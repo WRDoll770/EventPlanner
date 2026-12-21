@@ -1,0 +1,77 @@
+# Anforderungen
+
+Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in einem Issue besprechen.
+
+## 1. Server und Apps
+
+- Ein Server auf Docker-Basis, dazu eine Website und Apps für Mac, Windows und Linux. Alles in Rust.
+- Jede App funktioniert auch allein ohne Server.
+- Über den Server laufen Abgleich und Backups.
+- Anmeldung über OIDC (zum Beispiel Keycloak) oder mit lokalem Konto.
+- Die Apps prüfen, ob es Updates gibt. Ein Klick auf „Update“ lädt die neueste Version und installiert sie. Quelle ist der Server, mit dem die App verbunden ist.
+
+## 2. Projekte
+
+- Ein Projekt hat eine Location, eine Dauer und optional ein 3D-Modell.
+- Ein Modell-Viewer existiert bereits als Website. Der Projektinhaber liefert ihn nach, bitte keinen neuen bauen.
+- Eine Checkliste zeigt alles, was noch offen ist.
+
+## 3. Dateien und Freigaben
+
+- Dateien wie PDFs und Showfiles liegen im Projekt in frei anlegbaren Ordnern, zum Beispiel Licht, Ton und Video.
+- Freigeben lassen sich einzelne Dateien und ganze Ordner. Eine Ordnerfreigabe gilt auch für den Inhalt.
+- Freigaben nach außen gehen mit oder ohne Passwort oder mit Anmeldung.
+
+## 4. Strom
+
+- Pro Gerätetyp ist die Leistung in Watt festgelegt, eingetragen von Hand oder aus einem Import.
+- Man gibt die Zuleitungen an, zum Beispiel 1x 63 A und 1x 16 A, optional mit Sicherung.
+- Ein Rechner schlägt vor, welches Gerät auf welcher Zuleitung liegt.
+
+## 5. DMX
+
+- Man gibt die Nodes an und platziert sie direkt in 2D oder 3D.
+- Geräte und DMX-Kanäle kommen aus MVR- oder GDTF-Dateien, aus GrandMA3-Showfiles (sofern möglich) oder von Hand.
+- Aus der MVR-Datei entsteht automatisch eine 2D- und 3D-Ansicht, in der man Kabel zieht.
+- Die App schlägt vor, welche Geräte hintereinander hängen sollten. Alles bleibt von Hand änderbar.
+
+## 6. Material und Packliste
+
+- Material hat Titel, Beschreibung, Standort und Besonderheiten.
+- Man sieht, ob es im Zeitraum schon für ein anderes Projekt eingeplant ist.
+- Pro Projekt gibt es eine Packliste.
+- Einfache Bedienung ist hier besonders wichtig.
+
+## 7. Gemeinsame Bereiche
+
+- Ein eigener, globaler GDTF-Share zum Hochladen von `.gdtf`-Dateien
+- Ein Plugin-Share
+- Ein Wiki in der App
+
+## 8. Nutzer und Rechte
+
+- **Nur Admins** vergeben und entziehen Rechte. Jedes Recht lässt sich einzeln an- und ausschalten.
+- Auch ein Admin kann niemanden zum Admin machen. Admin wird man nur über eine Keycloak-Rolle oder als der eine lokale Admin, der bei der Einrichtung entsteht.
+
+## 9. Offline und Konflikte
+
+- Ohne Verbindung speichern App und Website zwischen und gleichen sofort ab, sobald sie wieder online sind.
+- Haben zwei Nutzer verschiedene Stände, gilt der neueste.
+- Ist ein Admin beteiligt, wird er gefragt: „keep mine“, „keep specific“ oder „keep user“.
+- Dürfen mehrere Personen entscheiden, gilt die erste Entscheidung.
+
+## 10. Temporärer Server im lokalen Netz
+
+- Ist der Hauptserver nicht erreichbar, kann ein festgelegter PC zum temporären Server werden. Er liefert dann auch die Website aus.
+- Beim Einrichten entsteht auf diesem PC ein eigener lokaler Admin.
+- Andere Geräte finden den temporären Server automatisch, ohne eine Adresse einzutippen.
+- Zusätzlich zur Adresse wird eine feste Kennung gespeichert. Ändert sich die Adresse per DHCP, übernehmen die Geräte die neue anhand dieser Kennung.
+- Beide Seiten prüfen sich gegenseitig per Token.
+- Der lokale Admin nimmt Anfragen an oder lehnt sie ab und kann alle auf einmal rauswerfen.
+- Erreicht nur ein anderes Gerät den Hauptserver, arbeiten trotzdem alle über den temporären Server. Er schickt die Daten über das verbundene Gerät.
+
+## 11. Qualität
+
+- Moderne Oberfläche, in der man sich schnell zurechtfindet.
+- Tests decken so viel wie möglich ab. Wo es geht, wird die Korrektheit mathematisch bewiesen.
+- Sinnvolle zusätzliche Funktionen sind willkommen, bitte zuerst als Issue vorschlagen.

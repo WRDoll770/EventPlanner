@@ -1,0 +1,53 @@
+# Event Planner
+
+Eine App, mit der Teams Veranstaltungen technisch planen: Projekte, Dateien, Strom, DMX, Material und Packlisten an einem Ort. Sie läuft als Website und als App für Mac, Windows und Linux. Sie funktioniert auch ohne Internet und gleicht sich später wieder ab.
+
+**Stand:** Das Projekt beginnt gerade. Es gibt noch keine benutzbare Version.
+
+## Was die App können soll
+
+- **Projekte** mit Location, Dauer und optional einem 3D-Modell
+- **Dateien** in Ordnern wie Licht, Ton und Video, mit Freigaben für Nutzer und nach außen
+- **Stromplaner:** Welches Gerät hängt an welcher Zuleitung, ohne sie zu überlasten?
+- **DMX-Planer:** Adressen, Nodes und Kabelwege in 2D und 3D, mit Import aus MVR und GDTF
+- **Material und Packliste:** Was ist wo, und ist es schon für ein anderes Projekt eingeplant?
+- **Checkliste** mit allem, was im Projekt noch offen ist
+- **GDTF-Share, Plugin-Share und Wiki**
+- **Nutzerverwaltung,** in der nur Admins Rechte vergeben
+- **Eigener Server** mit Docker, dazu ein temporärer Server im lokalen Netz, falls der Hauptserver ausfällt
+
+Die vollständigen Vorgaben stehen in [docs/ANFORDERUNGEN.md](docs/ANFORDERUNGEN.md), der technische Entwurf in [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md).
+
+## Mitarbeiten
+
+Alle offenen Aufgaben stehen in den [Issues](https://github.com/WRDoll770/EventPlanner/issues). Jedes Issue lässt sich einzeln bearbeiten.
+
+### Mit Claude Code
+
+1. Repository holen. Mit Schreibzugriff klonst du es direkt, sonst erstellst du auf GitHub zuerst einen Fork und klonst diesen.
+
+   ```sh
+   git clone https://github.com/WRDoll770/EventPlanner.git
+   cd EventPlanner
+   claude
+   ```
+
+2. Diesen Text an Claude schicken und die Nummer anpassen:
+
+   > Lies CLAUDE.md und bearbeite Issue #12. Prüfe zuerst, ob schon jemand daran arbeitet. Zeig mir vor dem Pull Request, was du geändert hast.
+
+   Noch kein Issue ausgesucht? Dann so:
+
+   > Lies CLAUDE.md und schlag mir drei offene Issues vor, an denen noch niemand arbeitet. Fang erst an, wenn ich eins ausgewählt habe.
+
+3. Das Ergebnis selbst ansehen und ausprobieren. Danach kann Claude den Pull Request öffnen.
+
+Claude Code liest die Regeln in [CLAUDE.md](CLAUDE.md) beim Start automatisch. Claude im Web unter [claude.ai/code](https://claude.ai/code) geht genauso: Repository auswählen und denselben Text schicken.
+
+### Ohne Claude
+
+Die Regeln in [CLAUDE.md](CLAUDE.md) gelten für alle: Issue übernehmen, eigener Branch, Tests, Pull Request.
+
+## Fragen und Ideen
+
+Bitte als [Issue](https://github.com/WRDoll770/EventPlanner/issues/new) schreiben. Das Repository ist öffentlich. Echte Kundendaten, Showfiles, Adressen und Passwörter gehören nicht hinein.
