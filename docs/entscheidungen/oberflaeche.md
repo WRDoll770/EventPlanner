@@ -1,8 +1,8 @@
 # Framework für die Oberfläche
 
-> **Stand 21.12.2026: Vorschlag, noch nicht entschieden.** Die Entscheidung trifft der Projektinhaber.
+> **Entschieden am 21.12.2026: Leptos 0.8.** Die Entscheidung des Projektinhabers steht in [#87](https://github.com/WRDoll770/EventPlanner/issues/87).
 
-## Empfehlung
+## Entscheidung und Gründe
 
 **Leptos 0.8, nur im Browser gerechnet (CSR), für Website und Tauri-App.**
 
@@ -12,7 +12,7 @@
 
 **Das größte Risiko ist die Pflege.** Der Hauptentwickler schrieb im Mai 2026, Leptos sei fertig und werde nur noch [„lightly maintained“](https://github.com/leptos-rs/leptos/issues/4707). Seitdem erschienen trotzdem vier stabile Versionen und mehrere Vorabversionen von 0.9. Wir sollten aber damit rechnen, Fehler im Framework notfalls selbst zu beheben.
 
-**Dioxus ist die bessere Wahl, wenn bezahlte Pflege wichtiger ist als Größe und Ruhe.** Technisch hat es alle Prüfungen ebenso bestanden.
+**Dioxus war die Alternative**, falls bezahlte Pflege wichtiger gewesen wäre als eine kleine Seite. Technisch hat es alle Prüfungen ebenso bestanden.
 
 ## Vergleich
 

@@ -23,6 +23,8 @@
 | `ep-app` | Desktop-App |
 | `ep-web` | Website |
 
+Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschieden am 21.12.2026, Gründe in [oberflaeche.md](entscheidungen/oberflaeche.md).
+
 ## Vorgeschlagene Bausteine
 
 | Zweck | Vorschlag |
