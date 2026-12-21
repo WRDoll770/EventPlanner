@@ -131,7 +131,6 @@ async fn endless_request_does_not_prevent_stopping() {
 struct Program {
     child: Child,
     /// Bleibt offen, damit der Server sein Protokoll weiter schreiben kann.
-    #[cfg_attr(not(unix), expect(dead_code))]
     output: BufReader<ChildStdout>,
     address: SocketAddr,
 }
