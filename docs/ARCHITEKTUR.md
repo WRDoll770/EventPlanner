@@ -47,7 +47,8 @@ Der zweite Hauptserver ist optional. „Hauptserver“ meint in den übrigen Abs
 - **Warum:** Zwei Server allein können einen Ausfall nicht von einer gestörten Leitung unterscheiden. Bestätigten beide endgültig, gäbe es zwei Wahrheiten.
 - **Geräte** leeren den Postausgang erst nach der Bestätigung von Server 1. Kommt sie über Server 2, muss das Gerät ihre Unterschrift prüfen können. Bestätigte Änderungen behalten sie 30 Tage, falls Server 1 vor der Übertragung an Server 2 verloren geht.
 - **Serverliste:** Adressen, Schlüssel und Rollen beider Server stehen in einer unterschriebenen Liste mit fortlaufender Nummer (`term`). Die höchste Nummer gilt. Erfährt ein früherer Server 1 von einer höheren Nummer, bestätigt er nichts mehr endgültig und liefert Fehlendes nach.
-- **Rollen ändern:** Geplanter Tausch nur, wenn beide verbunden und abgeglichen sind. Ist Server 1 dauerhaft verloren, macht ein Admin Server 2 auf dessen Website zu Server 1.
+- **Rückkehr:** Ist Server 1 wieder da, gleicht Server 2 von selbst zu ihm ab. Danach übernimmt Server 1 den Verkehr wieder. Das ist der Normalfall, niemand muss etwas tun.
+- **Rollen ändern:** Geplanter Tausch nur, wenn beide verbunden und abgeglichen sind. Nur wenn Server 1 dauerhaft verloren ist, macht ein Admin Server 2 auf dessen Website per Klick zu Server 1, nie von selbst (E8, entschieden am 21.12.2026).
 - **Konten:** Es bleibt bei einem lokalen Admin, sein Konto gilt auf beiden Servern.
 
 | Lage | Verhalten |
@@ -62,7 +63,6 @@ Offen, bis zur Antwort gilt der Vorschlag:
 
 | Nr. | Frage | Vorschlag |
 | --- | --- | --- |
-| E8 | Wer macht Server 2 zu Server 1, wenn dieser dauerhaft verloren ist? | Ein Admin per Klick, nie von selbst. |
 | E9 | Was dürfen Admins, während Server 2 einspringt? | Sperren und rauswerfen sofort. Neue Rechte und Konten erst wieder mit Server 1. |
 | E10 | Liegen beide Server unter derselben Domain? | Ja, als zwei Unteradressen, sonst ist im Browser nach dem Wechsel eine neue Anmeldung nötig. |
 
