@@ -1,0 +1,287 @@
+//! Wer darf was?
+//!
+//! Server und App rufen dieselbe Funktion [`Person::check`] auf. Verbindlich
+//! ist die Antwort des Servers, die App zeigt damit nur früher an, was geht.
+//!
+//! Der Adminstatus steht bewusst nicht im [`Account`], sondern entsteht bei
+//! jeder Anmeldung neu. Dafür gibt es genau zwei Quellen: die abgeschlossene
+//! [`InitialSetup`] und die [`KeycloakAdminRole`] aus einem geprüften Token.
+//! Eine Rechteänderung liefert nur einen neuen [`Account`] und kann deshalb
+//! niemanden zum Admin machen.
+//!
+//! [`Person`] und [`KeycloakAdminRole`] dürfen weder `Default` noch
+//! `Deserialize` bekommen. Das wäre ein weiterer Weg zum Adminstatus.
+
+use std::{error::Error, fmt};
+
+use crate::Id;
+
+/// Ein Einzelrecht. Es gilt auf dem ganzen Server, nicht nur für ein Projekt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub enum Permission {
+    EditProjects,
+    ViewAllFiles,
+    EditMaterial,
+    ResolveConflicts,
+}
+
+impl Permission {
+    /// Alle Rechte, zum Beispiel für die Liste in der Nutzerverwaltung.
+    pub const ALL: [Self; 4] = [
+        Self::EditProjects,
+        Self::ViewAllFiles,
+        Self::EditMaterial,
+        Self::ResolveConflicts,
+    ];
+
+    const fn applies_to(self, object: Object) -> bool {
+        match self {
+            Self::EditProjects => matches!(object, Object::Project(_)),
+            Self::ViewAllFiles => matches!(object, Object::File(_)),
+            Self::EditMaterial => matches!(object, Object::Material(_)),
+            Self::ResolveConflicts => matches!(object, Object::Conflict(_)),
+        }
+    }
+
+    const fn bit(self) -> u32 {
+        1 << self as u32
+    }
+}
+
+impl fmt::Display for Permission {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::EditProjects => "Projekte bearbeiten",
+            Self::ViewAllFiles => "Alle Dateien sehen",
+            Self::EditMaterial => "Material bearbeiten",
+            Self::ResolveConflicts => "Konflikte entscheiden",
+        })
+    }
+}
+
+/// Worauf sich eine Anfrage bezieht.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub enum Object {
+    Project(Id),
+    File(Id),
+    Material(Id),
+    Conflict(Id),
+}
+
+/// Die eingeschalteten Rechte eines Kontos.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub struct PermissionSet(u32);
+
+impl PermissionSet {
+    pub const EMPTY: Self = Self(0);
+
+    pub const fn contains(self, permission: Permission) -> bool {
+        self.0 & permission.bit() != 0
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = Permission> {
+        Permission::ALL
+            .into_iter()
+            .filter(move |permission| self.contains(*permission))
+    }
+
+    const fn with(self, permission: Permission, enabled: bool) -> Self {
+        if enabled {
+            Self(self.0 | permission.bit())
+        } else {
+            Self(self.0 & !permission.bit())
+        }
+    }
+}
+
+/// Zum Laden gespeicherter Rechte. Änderungen laufen über
+/// [`Person::change_permission`].
+impl FromIterator<Permission> for PermissionSet {
+    fn from_iter<T: IntoIterator<Item = Permission>>(permissions: T) -> Self {
+        permissions
+            .into_iter()
+            .fold(Self::EMPTY, |set, permission| set.with(permission, true))
+    }
+}
+
+/// Ein gespeichertes Konto. Es sagt nichts darüber, ob jemand Admin ist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub struct Account {
+    id: Id,
+    permissions: PermissionSet,
+}
+
+impl Account {
+    pub const fn new(id: Id, permissions: PermissionSet) -> Self {
+        Self { id, permissions }
+    }
+
+    pub const fn id(self) -> Id {
+        self.id
+    }
+
+    pub const fn permissions(self) -> PermissionSet {
+        self.permissions
+    }
+}
+
+/// Die Ersteinrichtung des Hauptservers. Dabei entsteht genau ein lokaler Admin.
+///
+/// Der lokale Admin eines temporären Servers gehört nicht hierher: Er verwaltet
+/// nur Verbindungen und hat keine Sonderrechte in Projekten.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub struct InitialSetup {
+    local_admin: Option<Id>,
+}
+
+impl InitialSetup {
+    /// Der Server ist noch nicht eingerichtet, es gibt keinen lokalen Admin.
+    pub const fn open() -> Self {
+        Self { local_admin: None }
+    }
+
+    /// Legt den lokalen Admin fest. Das geht nur ein einziges Mal.
+    pub const fn complete(&mut self, local_admin: Id) -> Result<(), SetupAlreadyCompleted> {
+        if self.local_admin.is_some() {
+            return Err(SetupAlreadyCompleted);
+        }
+        self.local_admin = Some(local_admin);
+        Ok(())
+    }
+
+    pub const fn local_admin(&self) -> Option<Id> {
+        self.local_admin
+    }
+}
+
+/// Der Server ist schon eingerichtet, der lokale Admin steht fest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetupAlreadyCompleted;
+
+impl fmt::Display for SetupAlreadyCompleted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Der Server ist bereits eingerichtet")
+    }
+}
+
+impl Error for SetupAlreadyCompleted {}
+
+/// Nachweis, dass ein geprüftes Keycloak-Token die Adminrolle enthält.
+#[derive(Debug)]
+pub struct KeycloakAdminRole(());
+
+impl KeycloakAdminRole {
+    /// Sucht die eingestellte Adminrolle in den Rollen des Tokens.
+    ///
+    /// Der Aufrufer muss Unterschrift, Aussteller, Zielgruppe und Ablauf des
+    /// Tokens vorher geprüft haben. Groß- und Kleinschreibung zählt. Ist keine
+    /// Adminrolle eingestellt, macht Keycloak niemanden zum Admin.
+    pub fn from_verified_token(token_roles: &[&str], admin_role: &str) -> Option<Self> {
+        (!admin_role.trim().is_empty() && token_roles.contains(&admin_role)).then_some(Self(()))
+    }
+}
+
+/// Eine angemeldete Person mit ihrem Konto und ihrem Adminstatus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Person {
+    account: Account,
+    is_admin: bool,
+}
+
+impl Person {
+    /// Anmeldung mit lokalem Konto. Admin ist nur das Konto aus der Einrichtung.
+    pub fn from_local_login(account: Account, setup: &InitialSetup) -> Self {
+        Self {
+            account,
+            is_admin: setup.local_admin == Some(account.id),
+        }
+    }
+
+    /// Anmeldung über Keycloak. Admin ist nur, wer dort gerade die Rolle hat.
+    pub const fn from_keycloak_login(
+        account: Account,
+        admin_role: Option<KeycloakAdminRole>,
+    ) -> Self {
+        Self {
+            account,
+            is_admin: admin_role.is_some(),
+        }
+    }
+
+    pub const fn account(self) -> Account {
+        self.account
+    }
+
+    pub const fn is_admin(self) -> bool {
+        self.is_admin
+    }
+
+    /// Darf die Person das? Admins dürfen alles, was zum Objekt passt.
+    pub const fn check(self, permission: Permission, object: Object) -> Result<(), Denied> {
+        if !permission.applies_to(object) {
+            return Err(Denied::WrongObject(permission));
+        }
+        if self.is_admin || self.account.permissions.contains(permission) {
+            Ok(())
+        } else {
+            Err(Denied::MissingPermission(permission))
+        }
+    }
+
+    /// Schaltet ein einzelnes Recht an oder aus und liefert das geänderte Konto.
+    ///
+    /// `self` ist die Person, die ändert. Das geht nur als Admin, auch beim
+    /// eigenen Konto.
+    pub const fn change_permission(
+        self,
+        target: Account,
+        permission: Permission,
+        enabled: bool,
+    ) -> Result<Account, Denied> {
+        if !self.is_admin {
+            return Err(Denied::NotAdmin);
+        }
+        Ok(Account {
+            id: target.id,
+            permissions: target.permissions.with(permission, enabled),
+        })
+    }
+}
+
+/// Warum etwas verboten ist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Denied {
+    /// Das Recht ist bei dieser Person ausgeschaltet.
+    MissingPermission(Permission),
+    /// Das Recht gilt nicht für diese Art von Objekt. Das ist ein Fehler im Aufruf.
+    WrongObject(Permission),
+    /// Rechte ändern dürfen nur Admins.
+    NotAdmin,
+}
+
+impl fmt::Display for Denied {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingPermission(permission) => {
+                write!(f, "Dafür fehlt das Recht „{permission}“")
+            }
+            Self::WrongObject(permission) => {
+                write!(f, "Das Recht „{permission}“ gilt hierfür nicht")
+            }
+            Self::NotAdmin => f.write_str("Nur Admins dürfen Rechte ändern"),
+        }
+    }
+}
+
+impl Error for Denied {}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(kani)]
+mod proofs;

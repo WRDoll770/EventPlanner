@@ -5,7 +5,12 @@
 //! sich die Regeln gründlich testen und beweisen.
 
 mod id;
+mod permission;
 mod timestamp;
 
 pub use id::{Id, ParseIdError};
+pub use permission::{
+    Account, Denied, InitialSetup, KeycloakAdminRole, Object, Permission, PermissionSet, Person,
+    SetupAlreadyCompleted,
+};
 pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};
