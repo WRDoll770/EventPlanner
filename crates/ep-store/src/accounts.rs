@@ -7,7 +7,7 @@ use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
     Store, StoreError,
-    encoding::{id_blob, parse_id},
+    encoding::{id_blob, parse_id, parse_permission, permission_code},
 };
 
 /// Eine Sitzung wird höchstens so oft verlängert. Sonst schriebe jede Anfrage in
@@ -188,11 +188,41 @@ impl Store {
                 .await?;
         }
         Ok(Some(SessionOwner {
-            // Einzelrechte lassen sich noch nicht speichern, das kommt mit der
-            // Nutzerverwaltung (#26). Bis dahin hat jedes Konto keine.
-            account: Account::new(read_id(&row, "id")?, PermissionSet::EMPTY),
+            account: self.with_permissions(read_id(&row, "id")?).await?,
             name: read_name(&row)?,
         }))
+    }
+
+    /// Speichert die Rechte eines Kontos. Wer das darf, prüft
+    /// [`ep_core::Person::change_permission`], von dort kommt auch `account`.
+    pub async fn save_permissions(&self, account: Account) -> Result<(), StoreError> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::query("DELETE FROM permissions WHERE account = ?")
+            .bind(id_blob(account.id()))
+            .execute(&mut *transaction)
+            .await?;
+        for permission in account.permissions().iter() {
+            sqlx::query("INSERT INTO permissions (account, permission) VALUES (?, ?)")
+                .bind(id_blob(account.id()))
+                .bind(permission_code(permission))
+                .execute(&mut *transaction)
+                .await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    async fn with_permissions(&self, id: Id) -> Result<Account, StoreError> {
+        let codes: Vec<i64> =
+            sqlx::query_scalar("SELECT permission FROM permissions WHERE account = ?")
+                .bind(id_blob(id))
+                .fetch_all(&self.pool)
+                .await?;
+        let permissions: Option<PermissionSet> = codes.into_iter().map(parse_permission).collect();
+        let permissions = permissions.ok_or(StoreError::DamagedAccount {
+            column: "permission",
+        })?;
+        Ok(Account::new(id, permissions))
     }
 
     pub async fn end_session(&self, token: &TokenHash) -> Result<(), StoreError> {

@@ -1,0 +1,354 @@
+//! Prüft, was der Abgleich speichert, am Server und am Gerät.
+
+use std::collections::BTreeSet;
+
+use ep_core::{
+    Accepted, Action, Change, ChangeContent, Choice, Confirmation, Decision, Entry, Field, Id,
+    Known, NotAccepted, ObjectRef, Permission, Place, Refusal, Scope, Signature, Timestamp, Value,
+    WallTime,
+};
+use ep_store::{Delivery, MainServer, Store, StoreError};
+use tempfile::TempDir;
+
+const DEVICE: Id = Id::from_u128(0xa);
+const KIM: Id = Id::from_u128(0x10);
+const ALEX: Id = Id::from_u128(0x20);
+const CASE: ObjectRef = ObjectRef {
+    project: Id::from_u128(1),
+    object: Id::from_u128(2),
+};
+/// Später als alles, was ein Test schreibt, außer absichtlich falschen Zeiten.
+const NOW: WallTime = WallTime::from_unix_millis(1_000);
+
+async fn open(directory: &TempDir, name: &str) -> Store {
+    Store::open(directory.path().join(name)).await.unwrap()
+}
+
+fn stamp(millis: u64) -> Timestamp {
+    Timestamp::from_parts(WallTime::from_unix_millis(millis), 0, DEVICE)
+}
+
+fn change(id: u128, millis: u64) -> ChangeContent {
+    ChangeContent {
+        timestamp: stamp(millis),
+        id: Id::from_u128(id),
+        author: KIM,
+        object: CASE,
+        action: Action::Set {
+            field: Field::new("title"),
+            value: Value::Integer(id as i64),
+        },
+        seen: BTreeSet::new(),
+        seen_decisions: BTreeSet::new(),
+    }
+}
+
+fn decision(millis: u64, scope: Scope) -> Decision {
+    Decision {
+        timestamp: stamp(millis),
+        author: KIM,
+        choice: Choice {
+            conflict: Id::from_u128(7),
+            object: CASE,
+            scope,
+            contenders: [Id::from_u128(1), Id::from_u128(2)].into(),
+            keep: Id::from_u128(1),
+        },
+    }
+}
+
+async fn write(store: &Store, content: &ChangeContent) {
+    let change = Change {
+        content: content.clone(),
+        signature: None,
+    };
+    store.save(&[change], Delivery::Pending).await.unwrap();
+}
+
+/// Nimmt alles an, außer Kennungen ab 100.
+fn judge(entry: Entry, known: Known<'_>) -> Result<Accepted, NotAccepted> {
+    if matches!(&entry, Entry::Change(change) if change.id >= Id::from_u128(100)) {
+        return Err(Refusal::Outdated.into());
+    }
+    let written_at = entry.timestamp();
+    let timestamp = written_at.settle(NOW, None, known.latest)?;
+    Ok(Accepted {
+        may_resolve: entry.timestamp().time() == WallTime::from_unix_millis(5),
+        entry: entry.with_timestamp(timestamp),
+        written_at,
+    })
+}
+
+async fn accept(server: &Store, entries: &[Entry]) -> Vec<Result<Confirmation, NotAccepted>> {
+    let signed: Vec<_> = entries
+        .iter()
+        .map(|entry| (entry.clone(), Signature::from_bytes([1])))
+        .collect();
+    let sign = |_: &Accepted, _: &Signature, place: Place| {
+        Signature::from_bytes(place.number.to_be_bytes())
+    };
+    server.accept(&signed, 1, &judge, &sign).await.unwrap()
+}
+
+async fn confirmed(server: &Store, entries: &[Entry]) -> Vec<Confirmation> {
+    let outcomes = accept(server, entries).await;
+    outcomes.into_iter().map(Result::unwrap).collect()
+}
+
+#[tokio::test]
+async fn server_numbers_without_gaps_and_repeats_the_same_confirmation() {
+    let directory = TempDir::new().unwrap();
+    let server = open(&directory, "server.db").await;
+    let entries = [
+        Entry::Change(change(1, 5)),
+        Entry::Change(change(100, 6)),
+        Entry::Decision(decision(7, Scope::Deletion)),
+        Entry::Change(change(2, 8)),
+    ];
+    let first = accept(&server, &entries).await;
+    let numbers: Vec<_> = first
+        .iter()
+        .map(|outcome| outcome.as_ref().ok().map(|c| c.place.number))
+        .collect();
+    assert_eq!(numbers, [Some(1), None, Some(2), Some(3)]);
+    assert_eq!(first[1], Err(Refusal::Outdated.into()));
+
+    assert_eq!(accept(&server, &entries).await, first);
+    server.close().await;
+    let server = open(&directory, "server.db").await;
+    let stored = server.confirmations_after(0, 10).await.unwrap();
+    assert_eq!(stored, first.into_iter().flatten().collect::<Vec<_>>());
+    assert_eq!(
+        server.confirmations_after(1, 1).await.unwrap(),
+        stored[1..2]
+    );
+    assert_eq!(
+        server.last_confirmation().await.unwrap().as_ref(),
+        stored.last()
+    );
+}
+
+#[tokio::test]
+async fn id_used_twice_is_refused_and_the_first_change_stays() {
+    let directory = TempDir::new().unwrap();
+    let server = open(&directory, "server.db").await;
+    confirmed(&server, &[Entry::Change(change(1, 5))]).await;
+    let outcome = accept(&server, &[Entry::Change(change(1, 6))]).await;
+    assert_eq!(outcome, [Err(Refusal::DuplicateId.into())]);
+    assert_eq!(server.load().await.unwrap().iter().count(), 1);
+}
+
+#[tokio::test]
+async fn confirmation_empties_the_outbox_and_corrects_the_time() {
+    let directory = TempDir::new().unwrap();
+    let (server, device) = (
+        open(&directory, "server.db").await,
+        open(&directory, "device.db").await,
+    );
+    let from_future = change(1, 9_000);
+    let chosen = decision(9_001, Scope::Field(Field::new("title")));
+    write(&device, &from_future).await;
+    device.save_decision(&chosen).await.unwrap();
+    device.save_decision(&chosen).await.unwrap();
+    let outgoing = device.outgoing(KIM, DEVICE).await.unwrap();
+    assert_eq!(
+        outgoing,
+        [Entry::Change(from_future.clone()), Entry::Decision(chosen)]
+    );
+    assert_eq!(device.snapshot().await.unwrap().pending_decisions.len(), 1);
+
+    let confirmations = confirmed(&server, &outgoing).await;
+    // Auch doppelt darf eine Bestätigung ankommen.
+    for _ in 0..2 {
+        device.confirm(&confirmations).await.unwrap();
+        // Die App kann noch die alte Fassung haben und erneut speichern.
+        write(&device, &from_future).await;
+        assert_eq!(device.outgoing(KIM, DEVICE).await.unwrap(), []);
+        assert_eq!(device.outbox().await.unwrap(), []);
+        let snapshot = device.snapshot().await.unwrap();
+        assert_eq!(snapshot, server.snapshot().await.unwrap());
+        assert_eq!(snapshot.history.latest_timestamp().unwrap().time(), NOW);
+        assert_eq!(snapshot.decisions.iter().count(), 1);
+        assert_eq!(snapshot.pending_decisions, []);
+    }
+    let copy = device.confirmations_after(0, 10).await.unwrap();
+    assert_eq!(copy, confirmations);
+}
+
+#[tokio::test]
+async fn devices_learn_who_may_resolve_conflicts() {
+    let directory = TempDir::new().unwrap();
+    let (server, device) = (
+        open(&directory, "server.db").await,
+        open(&directory, "device.db").await,
+    );
+    let entries = [Entry::Change(change(1, 5)), Entry::Change(change(2, 6))];
+    device
+        .confirm(&confirmed(&server, &entries).await)
+        .await
+        .unwrap();
+    let snapshot = device.snapshot().await.unwrap();
+    assert_eq!(snapshot.may_resolve, [Id::from_u128(1)].into());
+}
+
+#[tokio::test]
+async fn only_own_entries_of_the_signed_in_person_are_sent_in_order() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory, "device.db").await;
+    let (late, early) = (change(1, 9), change(2, 3));
+    let mut by_alex = change(3, 4);
+    by_alex.author = ALEX;
+    let mut from_elsewhere = change(4, 5);
+    from_elsewhere.timestamp = Timestamp::from_parts(NOW, 0, Id::from_u128(0xb));
+    for content in [&late, &early, &by_alex, &from_elsewhere] {
+        write(&store, content).await;
+    }
+    let decision = decision(5, Scope::Deletion);
+    store.save_decision(&decision).await.unwrap();
+    assert_eq!(
+        store.outgoing(KIM, DEVICE).await.unwrap(),
+        [
+            Entry::Change(early),
+            Entry::Decision(decision),
+            Entry::Change(late)
+        ]
+    );
+    assert_eq!(
+        store.outgoing(ALEX, DEVICE).await.unwrap(),
+        [Entry::Change(by_alex)]
+    );
+}
+
+#[tokio::test]
+async fn refused_entries_stay_visible_until_the_person_discards_them() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory, "device.db").await;
+    let refused = [
+        (
+            Entry::Change(change(1, 5)),
+            Refusal::MissingPermission(Permission::EditProjects),
+        ),
+        (
+            Entry::Decision(decision(6, Scope::Deletion)),
+            Refusal::AlreadyDecided,
+        ),
+    ];
+    write(&store, &change(1, 5)).await;
+    write(&store, &change(2, 7)).await;
+    store
+        .save_decision(&decision(6, Scope::Deletion))
+        .await
+        .unwrap();
+    for (entry, reason) in &refused {
+        store.refuse(entry, *reason).await.unwrap();
+    }
+    store.close().await;
+
+    let store = open(&directory, "device.db").await;
+    assert_eq!(store.refused().await.unwrap(), refused);
+    assert_eq!(
+        store.outgoing(KIM, DEVICE).await.unwrap(),
+        [Entry::Change(change(2, 7))]
+    );
+    assert_eq!(store.outbox().await.unwrap().len(), 1);
+    let snapshot = store.snapshot().await.unwrap();
+    assert_eq!(snapshot.history.iter().count(), 1);
+    assert_eq!(snapshot.pending_decisions, []);
+
+    // Was nicht abgelehnt ist, lässt sich so nicht löschen.
+    let waiting = Entry::Change(change(2, 7));
+    store.discard_refused(&waiting).await.unwrap();
+    for (entry, _) in &refused {
+        store.discard_refused(entry).await.unwrap();
+    }
+    assert_eq!(store.refused().await.unwrap(), []);
+    assert_eq!(store.outgoing(KIM, DEVICE).await.unwrap(), [waiting]);
+}
+
+#[tokio::test]
+async fn confirmation_outweighs_a_refusal() {
+    let directory = TempDir::new().unwrap();
+    let (server, device) = (
+        open(&directory, "server.db").await,
+        open(&directory, "device.db").await,
+    );
+    let entry = Entry::Change(change(1, 5));
+    write(&device, &change(1, 5)).await;
+    device.refuse(&entry, Refusal::Outdated).await.unwrap();
+    let confirmations = confirmed(&server, std::slice::from_ref(&entry)).await;
+    device.confirm(&confirmations).await.unwrap();
+    device.refuse(&entry, Refusal::Outdated).await.unwrap();
+    assert_eq!(device.refused().await.unwrap(), []);
+    assert_eq!(device.load().await.unwrap().iter().count(), 1);
+}
+
+#[tokio::test]
+async fn starting_over_brings_back_the_original_entries() {
+    let directory = TempDir::new().unwrap();
+    let (server, device) = (
+        open(&directory, "server.db").await,
+        open(&directory, "device.db").await,
+    );
+    let entries = [
+        Entry::Change(change(1, 9_000)),
+        Entry::Decision(decision(9_001, Scope::Deletion)),
+    ];
+    write(&device, &change(1, 9_000)).await;
+    let confirmations = confirmed(&server, &entries).await;
+    device.confirm(&confirmations).await.unwrap();
+
+    device.forget_confirmations().await.unwrap();
+    assert_eq!(device.last_confirmation().await.unwrap(), None);
+    assert_eq!(device.outgoing(KIM, DEVICE).await.unwrap(), entries);
+    device.confirm(&confirmations).await.unwrap();
+    assert_eq!(
+        device.snapshot().await.unwrap(),
+        server.snapshot().await.unwrap()
+    );
+}
+
+#[tokio::test]
+async fn one_place_cannot_be_given_to_two_entries() {
+    let directory = TempDir::new().unwrap();
+    let device = open(&directory, "device.db").await;
+    let first = confirmed(
+        &open(&directory, "one.db").await,
+        &[Entry::Change(change(1, 5))],
+    )
+    .await;
+    let mut second = confirmed(
+        &open(&directory, "two.db").await,
+        &[Entry::Change(change(2, 5))],
+    )
+    .await;
+    second[0].server_signature = Signature::from_bytes([9]);
+    device.confirm(&first).await.unwrap();
+    let error = device.confirm(&second).await.unwrap_err();
+    assert!(matches!(error, StoreError::PlaceTaken { number: 1 }));
+    assert_eq!(device.load().await.unwrap().iter().count(), 1);
+}
+
+#[tokio::test]
+async fn keys_are_stored_once_and_private() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory, "device.db").await;
+    assert_eq!(store.own_secret([1; 32]).await.unwrap(), [1; 32]);
+    assert_eq!(store.own_secret([2; 32]).await.unwrap(), [1; 32]);
+
+    assert_eq!(store.main_server().await.unwrap(), None);
+    for term in [1, u64::MAX] {
+        let server = MainServer {
+            public_key: [3; 32],
+            term,
+        };
+        store.save_main_server(&server).await.unwrap();
+        assert_eq!(store.main_server().await.unwrap(), Some(server));
+    }
+
+    #[cfg(unix)]
+    for file in std::fs::read_dir(directory.path()).unwrap() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = file.unwrap().metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+    }
+}

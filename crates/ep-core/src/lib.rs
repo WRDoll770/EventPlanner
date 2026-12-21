@@ -7,6 +7,7 @@
 mod account_name;
 mod change;
 mod conflict;
+mod entry;
 mod history;
 mod id;
 mod login_throttle;
@@ -20,6 +21,7 @@ pub use conflict::{
     Answer, Choice, Conflict, ConflictView, Contender, Decision, Decisions, NotInConflict,
     Rejected, ResolvedField, ResolvedObject, Scope,
 };
+pub use entry::{Accepted, Confirmation, Entry, Known, NotAccepted, Place, Refusal, judge};
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
 pub use login_throttle::{LoginThrottle, MustWait};

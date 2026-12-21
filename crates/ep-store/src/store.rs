@@ -1,6 +1,6 @@
-use std::path::Path;
+use std::{fs::OpenOptions, io, path::Path};
 
-use ep_core::{Change, History};
+use ep_core::{Change, ChangeContent, History};
 use sqlx::{
     Row, SqliteConnection, SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
@@ -10,6 +10,7 @@ use crate::{
     StoreError,
     encoding::{bind_content, id_blob, read_change},
     schema,
+    sync::read_written_at,
 };
 
 /// Ob eine Änderung endgültig gesichert ist.
@@ -43,9 +44,9 @@ impl Store {
     ///
     /// Eine ältere Datenbank wird dabei auf die aktuelle Version umgebaut.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        create_private(path.as_ref()).map_err(sqlx::Error::from)?;
         let options = SqliteConnectOptions::new()
             .filename(path)
-            .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
             // Im WAL-Modus übersteht nur `Full` auch einen Stromausfall direkt
             // nach dem Speichern.
@@ -78,25 +79,24 @@ impl Store {
         Ok(())
     }
 
-    /// Lädt alle Änderungen. Der Stand ergibt sich aus [`History::state`].
+    /// Lädt alle Änderungen außer den abgelehnten. Der Stand ergibt sich aus [`History::state`].
     pub async fn load(&self) -> Result<History, StoreError> {
-        sqlx::query("SELECT * FROM changes")
-            .fetch_all(&self.pool)
-            .await?
-            .iter()
-            .map(read_change)
-            .collect()
+        load_history(&mut *self.pool.acquire().await?).await
     }
 
     /// Alle Änderungen, die der Hauptserver noch nicht bestätigt hat, in der
     /// Reihenfolge, in der sie hier gespeichert wurden.
     pub async fn outbox(&self) -> Result<Vec<Change>, StoreError> {
-        sqlx::query("SELECT * FROM changes WHERE confirmed = 0 ORDER BY number")
-            .fetch_all(&self.pool)
-            .await?
-            .iter()
-            .map(read_change)
-            .collect()
+        sqlx::query(
+            "SELECT * FROM changes
+             WHERE confirmed = 0 AND number NOT IN (SELECT change FROM refused_changes)
+             ORDER BY number",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(read_change)
+        .collect()
     }
 
     /// Prüft, ob die Datenbank antwortet und ihre Tabelle lesbar ist.
@@ -124,38 +124,103 @@ async fn save_one(
     delivery: Delivery,
 ) -> Result<(), StoreError> {
     let is_confirmed = delivery == Delivery::Confirmed;
-    let same_id = sqlx::query("SELECT * FROM changes WHERE id = ?")
-        .bind(id_blob(change.content.id))
-        .fetch_all(&mut *connection)
-        .await?;
-    for row in &same_id {
-        let stored = read_change(row)?;
-        if stored.content != change.content {
-            continue;
-        }
+    if let Some(stored) = find_change(connection, &change.content).await? {
         // Dieselbe Regel wie in `History::insert`.
-        let signature = stored.signature.max(change.signature.clone());
+        let signature = stored.change.signature.max(change.signature.clone());
         sqlx::query(
             "UPDATE changes SET signature = ?, confirmed = max(confirmed, ?) WHERE number = ?",
         )
         .bind(signature.as_ref().map(|s| s.as_bytes()))
         .bind(is_confirmed)
-        .bind(row.try_get::<i64, _>("number")?)
-        .execute(connection)
+        .bind(stored.number)
+        .execute(&mut *connection)
         .await?;
+        if is_confirmed {
+            sqlx::query("DELETE FROM refused_changes WHERE change = ?")
+                .bind(stored.number)
+                .execute(connection)
+                .await?;
+        }
         return Ok(());
     }
+    insert_change(connection, change, is_confirmed).await?;
+    Ok(())
+}
 
+pub struct StoredChange {
+    pub number: i64,
+    pub change: Change,
+}
+
+/// Sucht eine Änderung. Hat der Hauptserver ihre Zeit berichtigt, findet sie
+/// auch, wer noch die alte Fassung hat. Sonst entstünde sie ein zweites Mal.
+pub async fn find_change(
+    connection: &mut SqliteConnection,
+    wanted: &ChangeContent,
+) -> Result<Option<StoredChange>, StoreError> {
+    let same_id = sqlx::query(
+        "SELECT changes.*, written_at
+         FROM changes LEFT JOIN confirmations ON change = changes.number
+         WHERE id = ?",
+    )
+    .bind(id_blob(wanted.id))
+    .fetch_all(connection)
+    .await?;
+    for row in &same_id {
+        let change = read_change(row)?;
+        let mut content = change.content.clone();
+        let mut is_same = content == *wanted;
+        if let Some(written_at) = read_written_at(row, "changes")? {
+            content.timestamp = written_at;
+            is_same |= content == *wanted;
+        }
+        if is_same {
+            let number = row.try_get("number")?;
+            return Ok(Some(StoredChange { number, change }));
+        }
+    }
+    Ok(None)
+}
+
+pub async fn load_history(connection: &mut SqliteConnection) -> Result<History, StoreError> {
+    sqlx::query("SELECT * FROM changes WHERE number NOT IN (SELECT change FROM refused_changes)")
+        .fetch_all(connection)
+        .await?
+        .iter()
+        .map(read_change)
+        .collect()
+}
+
+/// Legt eine neue Zeile an und liefert ihre Nummer.
+pub async fn insert_change(
+    connection: &mut SqliteConnection,
+    change: &Change,
+    is_confirmed: bool,
+) -> Result<i64, StoreError> {
     let insert = sqlx::query(
         "INSERT INTO changes
              (id, timestamp, author, project, object, seen, seen_decisions, action, field, value,
               signature, confirmed)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
-    bind_content(insert, &change.content)
+    let result = bind_content(insert, &change.content)
         .bind(change.signature.as_ref().map(|s| s.as_bytes()))
         .bind(is_confirmed)
         .execute(connection)
         .await?;
-    Ok(())
+    Ok(result.last_insert_rowid())
+}
+
+/// Legt die Datei so an, dass nur dieses Benutzerkonto sie lesen kann. Sie
+/// enthält den geheimen Schlüssel des Geräts. SQLite übernimmt die Rechte für
+/// seine Begleitdateien.
+fn create_private(path: &Path) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    match options.open(path) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+        _ => Ok(()),
+    }
 }

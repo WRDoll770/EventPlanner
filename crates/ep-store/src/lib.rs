@@ -9,7 +9,9 @@ mod encoding;
 mod error;
 mod schema;
 mod store;
+mod sync;
 
 pub use accounts::{LocalLogin, SessionOwner, TokenHash};
 pub use error::StoreError;
 pub use store::{Delivery, Store};
+pub use sync::{MainServer, Snapshot};

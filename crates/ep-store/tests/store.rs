@@ -163,7 +163,10 @@ async fn damaged_change_is_reported_and_not_skipped() {
             store.load().await.unwrap_err(),
             store.outbox().await.unwrap_err(),
         ] {
-            let StoreError::Damaged { number, column: c } = error else {
+            let StoreError::Damaged {
+                number, column: c, ..
+            } = error
+            else {
                 panic!("{column}: {error:?}");
             };
             assert_eq!((number, c), (2, column));
