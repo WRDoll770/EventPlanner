@@ -1,8 +1,8 @@
 //! Verfügbarkeit von Material.
 //!
-//! Die Funktionen hier melden nur. Sie ändern und löschen keine Buchung und
-//! lehnen auch keine ab. Ob eine Überbuchung erlaubt ist, entscheidet, wer die
-//! Buchung annimmt.
+//! Überbuchen ist erlaubt, die Oberfläche muss aber deutlich davor warnen.
+//! Darum melden die Funktionen hier nur. Sie ändern und löschen keine Buchung
+//! und lehnen auch keine ab.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -39,7 +39,8 @@ impl Material {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Unit {
     pub serial_number: Option<String>,
-    /// Eingetragenes Prüfdatum. Es hat keinen Einfluss auf die Verfügbarkeit.
+    /// Datum der nächsten fälligen Prüfung. Es hat keinen Einfluss auf die
+    /// Verfügbarkeit.
     pub inspection_date: Option<Day>,
     pub defective: bool,
 }
