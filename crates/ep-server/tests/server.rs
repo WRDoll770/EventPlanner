@@ -5,7 +5,7 @@ use std::{
     net::{SocketAddr, TcpStream},
     path::Path,
     process::{Child, ChildStdout, Command, Output, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use axum::{Router, routing::get};
@@ -130,6 +130,8 @@ async fn endless_request_does_not_prevent_stopping() {
 /// Das echte Programm. Es wird auch bei einem Testfehler beendet.
 struct Program {
     child: Child,
+    /// Bleibt offen, damit der Server sein Protokoll weiter schreiben kann.
+    #[cfg_attr(not(unix), expect(dead_code))]
     output: BufReader<ChildStdout>,
     address: SocketAddr,
 }
@@ -201,7 +203,7 @@ fn stop_signals_end_the_program_cleanly() {
             .unwrap();
         assert!(sent.success());
 
-        let start = Instant::now();
+        let start = std::time::Instant::now();
         let status = loop {
             if let Some(status) = program.child.try_wait().unwrap() {
                 break status;
