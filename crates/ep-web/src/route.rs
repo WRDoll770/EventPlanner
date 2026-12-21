@@ -10,6 +10,9 @@ use ep_core::Id;
 pub enum Route {
     Projects,
     Project(Id),
+    PackingList(Id),
+    Stock,
+    StockItem(Id),
     Unknown,
 }
 
@@ -18,7 +21,13 @@ impl Route {
         let path = hash.trim_start_matches('#').trim_matches('/');
         match path.split_once('/') {
             None if path.is_empty() || path == "projekte" => Self::Projects,
-            Some(("projekte", id)) => id.parse().map_or(Self::Unknown, Self::Project),
+            None if path == "material" => Self::Stock,
+            Some(("projekte", rest)) => match rest.split_once('/') {
+                None => rest.parse().map_or(Self::Unknown, Self::Project),
+                Some((id, "packliste")) => id.parse().map_or(Self::Unknown, Self::PackingList),
+                Some(_) => Self::Unknown,
+            },
+            Some(("material", id)) => id.parse().map_or(Self::Unknown, Self::StockItem),
             _ => Self::Unknown,
         }
     }
@@ -30,6 +39,9 @@ impl fmt::Display for Route {
         match self {
             Self::Projects | Self::Unknown => f.write_str("#/projekte"),
             Self::Project(id) => write!(f, "#/projekte/{id}"),
+            Self::PackingList(id) => write!(f, "#/projekte/{id}/packliste"),
+            Self::Stock => f.write_str("#/material"),
+            Self::StockItem(id) => write!(f, "#/material/{id}"),
         }
     }
 }
@@ -40,7 +52,14 @@ mod tests {
 
     #[test]
     fn links_lead_back_to_their_page() {
-        for route in [Route::Projects, Route::Project(Id::from_u128(7))] {
+        let id = Id::from_u128(7);
+        for route in [
+            Route::Projects,
+            Route::Project(id),
+            Route::PackingList(id),
+            Route::Stock,
+            Route::StockItem(id),
+        ] {
             assert_eq!(Route::parse(&route.to_string()), route);
         }
     }
@@ -50,7 +69,12 @@ mod tests {
         for start in ["", "#", "#/", "#/projekte/"] {
             assert_eq!(Route::parse(start), Route::Projects, "{start}");
         }
-        for wrong in ["#/gibt-es-nicht", "#/projekte/7", "#/projekte/7/8"] {
+        for wrong in [
+            "#/gibt-es-nicht",
+            "#/projekte/7",
+            "#/projekte/7/8",
+            "#/material/7",
+        ] {
             assert_eq!(Route::parse(wrong), Route::Unknown, "{wrong}");
         }
     }

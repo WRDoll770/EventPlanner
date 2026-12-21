@@ -7,8 +7,9 @@ use leptos::{ev, prelude::*, task::spawn_local};
 use crate::{
     browser::go_to,
     dialog::DialogFrame,
+    form::{Field, changed_text, described, focus},
     route::Route,
-    state::{AppState, app_state},
+    state::{AppState, app_state, on},
 };
 
 /// Legt ein Projekt an oder bearbeitet `project`.
@@ -22,23 +23,19 @@ pub fn ProjectDialog(project: Option<Project>) -> impl IntoView {
     let errors = RwSignal::new(Vec::<ProjectError>::new());
     let problem = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
-    let asks_to_discard = RwSignal::new(false);
     let close = move || state.dialog.set(None);
 
-    let on_escape = move |()| {
+    let is_dirty = move |()| {
         let original = seen
             .get_untracked()
             .as_ref()
             .map_or_else(ProjectDraft::default, ProjectDraft::from);
-        let is_unchanged = form.draft() == original;
-        asks_to_discard.set(!is_unchanged);
-        is_unchanged
+        form.draft() != original
     };
 
     let on_submit = move |event: ev::SubmitEvent| {
         event.prevent_default();
         problem.set(None);
-        asks_to_discard.set(false);
         let details = match form.draft().check() {
             Ok(details) => details,
             Err(found) => {
@@ -65,7 +62,7 @@ pub fn ProjectDialog(project: Option<Project>) -> impl IntoView {
                         draft.rebase(&before, &now);
                         form.fill(&draft);
                     }
-                    problem.set(Some(changed_text(&now, &fields)));
+                    problem.set(Some(changed_text(shown_values(&now, &fields))));
                     seen.set(Some(*now));
                 }
             }
@@ -89,7 +86,7 @@ pub fn ProjectDialog(project: Option<Project>) -> impl IntoView {
     view! {
         <DialogFrame
             title=if is_new { "Neues Projekt" } else { "Projekt bearbeiten" }
-            on_escape
+            is_dirty
             on_close=move |()| close()
         >
             // Eigene Prüfung, damit alle Hinweise deutsch und gleichzeitig dastehen.
@@ -112,14 +109,10 @@ pub fn ProjectDialog(project: Option<Project>) -> impl IntoView {
                 <Field id=NOTE label="Notiz" error=note_error>
                     <textarea id=NOTE rows="3" bind:value=form.note {..described(NOTE, note_error)}></textarea>
                 </Field>
-                <p role="alert" class="problem">
-                    {problem}
-                    {move || asks_to_discard.get().then_some("Deine Eingaben sind noch nicht gespeichert.")}
-                </p>
+                <p role="alert" class="problem">{problem}</p>
                 <div class="actions">
                     <button type="button" class="button" on:click=move |_| close()>
-                        {move || if asks_to_discard.get() { "Verwerfen" } else { "Abbrechen" }}
-                    </button>
+                        "Abbrechen"</button>
                     <button type="submit" class="button primary" disabled=saving>
                         {if is_new { "Anlegen" } else { "Speichern" }}
                     </button>
@@ -145,49 +138,6 @@ fn input_id(error: ProjectError) -> &'static str {
         | ProjectError::EndsBeforeStart
         | ProjectError::TooLong(ProjectField::Period) => LAST,
         ProjectError::TooLong(ProjectField::Note) => NOTE,
-    }
-}
-
-fn focus(id: &str) {
-    use wasm_bindgen::JsCast;
-    let input = document()
-        .get_element_by_id(id)
-        .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok());
-    if let Some(input) = input {
-        let _ = input.focus();
-    }
-}
-
-#[component]
-fn Field(
-    id: &'static str,
-    label: &'static str,
-    error: Signal<Option<String>>,
-    children: Children,
-) -> impl IntoView {
-    view! {
-        <div class="field">
-            <label for=id>{label}</label>
-            {children()}
-            <p id=error_id(id) class="problem">{error}</p>
-        </div>
-    }
-}
-
-fn error_id(input: &str) -> String {
-    format!("{input}-error")
-}
-
-/// Verbindet ein Eingabefeld für Screenreader mit seinem Fehlertext.
-fn described(
-    input: &'static str,
-    error: Signal<Option<String>>,
-) -> impl leptos::attr::Attribute + Clone {
-    view! {
-        <{..}
-            aria-describedby=error_id(input)
-            aria-invalid=move || error.read().is_some().then_some("true")
-        />
     }
 }
 
@@ -256,12 +206,13 @@ async fn save(
         None => new_id().map_err(|error| not_saved(&error))?,
     };
     let result = state
-        .write(Project::object(id), |history| match &seen {
-            None => Ok(details.create()),
+        .write(|history| match &seen {
+            None => Ok(on(Project::object(id), details.create())),
             Some(before) => {
                 let now = Project::find(history, id).map(Box::new);
                 details
                     .update(before, now.as_deref())
+                    .map(|actions| on(Project::object(id), actions))
                     .map_err(|error| (error, now))
             }
         })
@@ -286,30 +237,17 @@ async fn save(
     }
 }
 
-/// Zeigt, was jemand anderes eingetragen hat, bevor es überschrieben wird.
-fn changed_text(now: &Project, fields: &[ProjectField]) -> String {
-    let values: Vec<String> = fields
+fn shown_values(now: &Project, fields: &[ProjectField]) -> Vec<(&'static str, String)> {
+    fields
         .iter()
-        .map(|field| {
-            let (label, value) = match field {
-                ProjectField::Name => ("Name", now.name.clone()),
-                ProjectField::Location => ("Location", now.location.clone()),
-                ProjectField::Period => (
-                    "Dauer",
-                    now.period.map(crate::format::period).unwrap_or_default(),
-                ),
-                ProjectField::Note => ("Notiz", now.note.clone()),
-            };
-            if value.is_empty() {
-                format!("{label}: leer")
-            } else {
-                format!("{label}: „{value}“")
-            }
+        .map(|field| match field {
+            ProjectField::Name => ("Name", now.name.clone()),
+            ProjectField::Location => ("Location", now.location.clone()),
+            ProjectField::Period => (
+                "Dauer",
+                now.period.map(crate::format::period).unwrap_or_default(),
+            ),
+            ProjectField::Note => ("Notiz", now.note.clone()),
         })
-        .collect();
-    format!(
-        "Noch nicht gespeichert, denn inzwischen wurde etwas anderes eingetragen. {}. \
-         Mit „Speichern“ gelten deine Angaben.",
-        values.join(", ")
-    )
+        .collect()
 }

@@ -27,7 +27,7 @@ pub fn ProjectList() -> impl IntoView {
         <div class="head">
             <h1>"Projekte"</h1>
             <button class="button primary" on:click=move |_| {
-                state.dialog.set(Some(Dialog::Create));
+                state.dialog.set(Some(Dialog::CreateProject));
             }>"Neues Projekt"</button>
         </div>
         <Show

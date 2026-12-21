@@ -6,13 +6,16 @@
 
 mod change;
 mod date;
+mod edit;
 mod history;
 mod id;
 mod material;
+mod packing;
 mod period;
 mod permission;
 mod project;
 mod share;
+mod stock;
 mod timestamp;
 
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
@@ -23,6 +26,7 @@ pub use material::{
     Availability, Booking, Material, Overbooking, Unit, UnknownProjectError, availability,
     overbookings,
 };
+pub use packing::{Inventory, PackingEntry, Shortage};
 pub use period::{Day, Period, ReversedPeriodError};
 pub use permission::{
     Account, Denied, InitialSetup, KeycloakAdminRole, Object, Permission, PermissionSet, Person,
@@ -32,4 +36,5 @@ pub use project::{Project, ProjectDetails, ProjectDraft, ProjectError, ProjectFi
 pub use share::{
     AccessDenied, FileTree, LinkAccess, LinkProtection, PasswordCheck, ShareLink, TreeError,
 };
+pub use stock::{StockDetails, StockDraft, StockError, StockField, StockItem};
 pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};

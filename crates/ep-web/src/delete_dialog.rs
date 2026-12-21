@@ -1,17 +1,77 @@
-use ep_core::{Action, Project};
+use ep_core::{Action, History, ObjectRef, Project, StockItem};
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
-    browser::go_to, dialog::DialogFrame, project_list::display_name, route::Route, state::app_state,
+    browser::go_to,
+    dialog::DialogFrame,
+    format::count,
+    project_list::display_name,
+    route::Route,
+    state::{AppState, Deletion, app_state, on},
 };
 
+impl Deletion {
+    fn object(&self) -> ObjectRef {
+        match self {
+            Self::Project(project) => Project::object(project.id),
+            Self::Stock(item) => StockItem::object(item.id),
+        }
+    }
+
+    /// Der jetzige Stand. `None`, wenn es schon gelöscht ist.
+    fn refreshed(&self, history: &History) -> Option<Self> {
+        match self {
+            Self::Project(project) => Project::find(history, project.id).map(Self::Project),
+            Self::Stock(item) => StockItem::find(history, item.id).map(Self::Stock),
+        }
+    }
+
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Project(_) => "Projekt löschen?",
+            Self::Stock(_) => "Material löschen?",
+        }
+    }
+
+    fn name(&self) -> String {
+        match self {
+            Self::Project(project) => display_name(project),
+            Self::Stock(item) => item.title.clone(),
+        }
+    }
+
+    fn consequence(&self, state: AppState) -> String {
+        match self {
+            Self::Project(_) => {
+                "Es verschwindet mit allen Angaben und seiner Packliste.".to_owned()
+            }
+            Self::Stock(item) => match state.inventory.read().of_material(item.id).count() {
+                0 => "Es verschwindet mit allen Angaben.".to_owned(),
+                entries => format!(
+                    "Es steht noch auf {} und fehlt dort danach.",
+                    count(entries as i64, "Packliste", "Packlisten")
+                ),
+            },
+        }
+    }
+
+    /// Wohin es danach geht.
+    fn parent(&self) -> Route {
+        match self {
+            Self::Project(_) => Route::Projects,
+            Self::Stock(_) => Route::Stock,
+        }
+    }
+}
+
 #[component]
-pub fn DeleteDialog(project: Project) -> impl IntoView {
+pub fn DeleteDialog(deletion: Deletion) -> impl IntoView {
     let state = app_state();
     let saving = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);
     let close = move || state.dialog.set(None);
-    let project = RwSignal::new(project);
+    let title = deletion.title();
+    let deletion = RwSignal::new(deletion);
 
     let delete = move |_| {
         if saving.get_untracked() {
@@ -19,30 +79,27 @@ pub fn DeleteDialog(project: Project) -> impl IntoView {
         }
         saving.set(true);
         problem.set(None);
-        let shown = project.get_untracked();
+        let shown = deletion.get_untracked();
         spawn_local(async move {
             let result = state
-                .write(Project::object(shown.id), |history| {
-                    match Project::find(history, shown.id) {
-                        // Schon in einem anderen Tab gelöscht.
-                        None => Ok(Vec::new()),
-                        Some(now) if now == shown => Ok(vec![Action::Delete]),
-                        Some(now) => Err(now),
-                    }
+                .write(|history| match shown.refreshed(history) {
+                    // Schon in einem anderen Tab gelöscht.
+                    None => Ok(Vec::new()),
+                    Some(now) if now == shown => Ok(on(shown.object(), vec![Action::Delete])),
+                    Some(now) => Err(Box::new(now)),
                 })
                 .await;
             saving.set(false);
             match result {
                 Ok(Ok(())) => {
                     close();
-                    state.notify(format!("„{}“ ist gelöscht.", display_name(&shown)));
-                    go_to(Route::Projects);
+                    state.notify(format!("„{}“ ist gelöscht.", shown.name()));
+                    go_to(shown.parent());
                 }
                 Ok(Err(now)) => {
-                    project.set(now);
+                    deletion.set(*now);
                     problem.set(Some(
-                        "Das Projekt wurde inzwischen geändert. Möchtest du es trotzdem löschen?"
-                            .to_owned(),
+                        "Es wurde inzwischen geändert. Möchtest du es trotzdem löschen?".to_owned(),
                     ));
                 }
                 Err(error) => problem.set(Some(format!("Nicht gelöscht. {error}"))),
@@ -51,14 +108,12 @@ pub fn DeleteDialog(project: Project) -> impl IntoView {
     };
 
     view! {
-        <DialogFrame title="Projekt löschen?" on_escape=|()| true on_close=move |()| close()>
+        <DialogFrame title on_close=move |()| close()>
             <p>
-                {move || {
-                    format!(
-                        "„{}“ verschwindet mit allen Angaben. Wiederherstellen geht noch nicht.",
-                        display_name(&project.read()),
-                    )
-                }}
+                <b>{move || deletion.read().name()}</b>
+                <br />
+                {move || deletion.read().consequence(state)}
+                " Wiederherstellen geht noch nicht."
             </p>
             <p role="alert" class="problem">{problem}</p>
             <div class="actions">

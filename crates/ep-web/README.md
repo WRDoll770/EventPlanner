@@ -1,6 +1,6 @@
 # Website
 
-Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit lassen sich Projekte anlegen, suchen, bearbeiten und löschen. Alles liegt nur im Browser, einen Server gibt es dafür noch nicht.
+Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit gibt es Projekte, Material und Packlisten. Alles liegt nur im Browser, einen Server gibt es dafür noch nicht.
 
 ## Starten
 

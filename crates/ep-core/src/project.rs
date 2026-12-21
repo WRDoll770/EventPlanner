@@ -2,7 +2,10 @@
 
 use std::{error::Error, fmt};
 
-use crate::{Action, Date, Day, Field, History, Id, ObjectRef, ObjectState, Period, Value};
+use crate::{
+    Action, Date, Day, Field, History, Id, ObjectRef, ObjectState, Period, Value,
+    edit::{Edit, changes, text_value},
+};
 
 /// Ein Projekt, wie es sich aus dem Verlauf ergibt.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -278,23 +281,13 @@ impl ProjectDetails {
         now: Option<&Project>,
     ) -> Result<Vec<Action>, UpdateError> {
         let now = now.ok_or(UpdateError::Deleted)?;
-        let mut actions = Vec::new();
-        let mut changed_meanwhile = Vec::new();
-        for field in ProjectField::ALL {
-            let (old, current, new) = (before.value(field), now.value(field), self.value(field));
-            if new == old || new == current {
-                continue;
-            }
-            if current != old {
-                changed_meanwhile.push(field);
-            }
-            actions.push(set(field, new));
-        }
-        if changed_meanwhile.is_empty() {
-            Ok(actions)
-        } else {
-            Err(UpdateError::ChangedMeanwhile(changed_meanwhile))
-        }
+        let edits = ProjectField::ALL.map(|field| Edit {
+            field,
+            before: before.value(field),
+            now: now.value(field),
+            new: self.value(field),
+        });
+        changes(edits, ProjectField::to_field).map_err(UpdateError::ChangedMeanwhile)
     }
 
     fn value(&self, field: ProjectField) -> Value {
@@ -307,26 +300,18 @@ impl ProjectDetails {
     }
 }
 
-/// Das Projekt hat sich geändert, während es jemand bearbeitet hat.
+/// Etwas hat sich geändert, während es jemand bearbeitet hat.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UpdateError {
+pub enum UpdateError<F = ProjectField> {
     Deleted,
     /// Diese Angaben wurden inzwischen anders geändert.
-    ChangedMeanwhile(Vec<ProjectField>),
+    ChangedMeanwhile(Vec<F>),
 }
 
 fn set(field: ProjectField, value: Value) -> Action {
     Action::Set {
         field: field.to_field(),
         value,
-    }
-}
-
-fn text_value(text: &str) -> Value {
-    if text.is_empty() {
-        Value::Empty
-    } else {
-        Value::Text(text.to_owned())
     }
 }
 
