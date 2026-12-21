@@ -14,14 +14,14 @@
 | Paket | Aufgabe |
 | --- | --- |
 | `ep-core` | Zusammenführen, Konflikte, Rechte und Zustände, ohne Netz, Uhr oder Dateizugriff |
+| `planner-core` | Strom- und DMX-Planung, Import aus MVR und GDTF. [Vorhanden](../crates/planner-core/README.md), ohne Oberfläche |
 | `ep-store` | Datenbank und Dateiablage |
 | `ep-sync` | Protokoll, Verbindungen, Weiterleitung über andere Geräte |
+| `ep-sync-model` | Modell des Abgleichs zum Prüfen, kein Teil der App. Siehe [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md) |
 | `ep-server` | HTTP-Schnittstelle, Website, Anmeldung, Backups, Updates |
 | `ep-discovery` | Suche im lokalen Netz |
 | `ep-app` | Desktop-App |
 | `ep-web` | Website |
-
-Für den Strom- und DMX-Planer entsteht bereits ein erster Entwurf in Rust. Er ist noch nicht im Repository. Bitte vor Arbeit daran im Issue nachfragen.
 
 ## Vorgeschlagene Bausteine
 
@@ -46,22 +46,23 @@ Ein Konflikt entsteht nur, wenn zwei Personen dasselbe Feld geändert haben, ohn
 | --- | --- |
 | Nutzer und Nutzer | Der neueste Stand gilt, der andere liegt im Verlauf. |
 | Nutzer und Admin | Der Admin wird gefragt. Bis dahin gilt sein Wert vorläufig. |
-| Admin und Admin | Alle Berechtigten werden gefragt. Die erste Entscheidung, die den Hauptserver erreicht, gilt (offen, E4). |
+| Admin und Admin | Alle Berechtigten werden gefragt. Die erste Entscheidung, die den Hauptserver erreicht, gilt (E4). |
+
+„Admin“ steht hier für alle mit dem Recht „Konflikte entscheiden“. Umgesetzt ist das in `crates/ep-core/src/conflict.rs`. Dabei gilt außerdem:
+
+- Löscht jemand ein Objekt, das jemand anderes gleichzeitig ändert, ist das ebenfalls ein Konflikt.
+- Schreibt jemand ohne das Recht weiter, obwohl ein Konflikt offen ist, bleibt die Frage offen.
+- Wer eine schon getroffene Entscheidung noch nicht kannte, ersetzt sie nicht. Es entsteht eine neue Frage.
 
 ## Getroffene Entscheidungen
 
 - **E1 (21.12.2026):** Am temporären Server können die Apps alles. Der Browser arbeitet dort nur bei bestehender Verbindung und speichert nichts offline.
+- **E2 (21.12.2026):** Der festgelegte PC übernimmt nach 30 Sekunden ohne Hauptserver von selbst.
+- **E3 (21.12.2026):** Ein Gerät bleibt ohne Hauptserver 14 Tage angemeldet.
+- **E4 (21.12.2026):** Widersprechen sich zwei Admins, werden alle Berechtigten gefragt. Die erste Entscheidung, die den Hauptserver erreicht, gilt.
+- **E5 (21.12.2026):** Gäste ohne Konto dürfen am temporären Server nur lesen und nur in freigegebenen Projekten.
+- **E6 (21.12.2026):** Der Hauptserver braucht eine eigene Domain, damit HTTPS funktioniert.
 - **E7 (21.12.2026):** Material wird als Stückzahl geführt. Einzelne Geräte bekommen nur wo nötig zusätzlich eine Seriennummer.
-
-## Offene Entscheidungen
-
-| Nr. | Frage | Vorschlag |
-| --- | --- | --- |
-| E2 | Startet der temporäre Server von selbst? | Ja, nach 30 Sekunden ohne Hauptserver. |
-| E3 | Wie lange bleibt ein Gerät ohne Hauptserver angemeldet? | 14 Tage |
-| E4 | Was gilt, wenn zwei Admins sich widersprechen? | Es wird gefragt, die erste Entscheidung gilt. |
-| E5 | Dürfen Gäste ohne Konto am temporären Server mitarbeiten? | Nur lesen, nur in freigegebenen Projekten. |
-| E6 | Braucht der Hauptserver eine eigene Domain? | Ja, für HTTPS. |
 
 ## Reihenfolge
 
