@@ -5,16 +5,22 @@
 //! sich die Regeln gründlich testen und beweisen.
 
 mod change;
+mod date;
+mod edit;
 mod history;
 mod id;
 mod main_servers;
 mod material;
+mod packing;
 mod period;
 mod permission;
+mod project;
 mod share;
+mod stock;
 mod timestamp;
 
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
+pub use date::Date;
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
 pub use main_servers::{
@@ -26,12 +32,15 @@ pub use material::{
     Availability, Booking, Material, Overbooking, Unit, UnknownProjectError, availability,
     overbookings,
 };
+pub use packing::{Inventory, PackingEntry, Shortage};
 pub use period::{Day, Period, ReversedPeriodError};
 pub use permission::{
     Account, Denied, InitialSetup, KeycloakAdminRole, Object, Permission, PermissionSet, Person,
     SetupAlreadyCompleted,
 };
+pub use project::{Project, ProjectDetails, ProjectDraft, ProjectError, ProjectField, UpdateError};
 pub use share::{
     AccessDenied, FileTree, LinkAccess, LinkProtection, PasswordCheck, ShareLink, TreeError,
 };
+pub use stock::{StockDetails, StockDraft, StockError, StockField, StockItem};
 pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};

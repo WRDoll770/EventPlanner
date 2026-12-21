@@ -8,6 +8,7 @@ pub mod dmx;
 pub mod import;
 pub mod model;
 pub mod power;
+pub mod voltage_drop;
 
 use serde::Serialize;
 

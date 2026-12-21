@@ -284,3 +284,74 @@ fn unvollstaendige_geometrie_ergibt_keine_teilsumme() {
     assert_eq!(r.types[0].watts, None);
     assert!(r.notes.iter().any(|n| n.contains("verschachtelt")));
 }
+
+/// Gerät mit solchen Lichtquellen, wie sie viele Programme aus der Bibliothek exportieren.
+fn lamps(beams: &str) -> Mode {
+    gdtf_xml(&format!(
+        r#"<GDTF><FixtureType Name="Test"><Geometries><Geometry Name="Body">{beams}</Geometry></Geometries><DMXModes><DMXMode Name="M" Geometry="Body"/></DMXModes></FixtureType></GDTF>"#
+    ))
+    .unwrap()
+    .modes
+    .remove(0)
+}
+#[test]
+fn ausgeschriebener_vorgabewert_zaehlt_nicht_als_angabe() {
+    let default = r#"<Beam Name="A" LampType="Discharge" PowerConsumption="1000.000000"/>"#;
+    let real = r#"<Beam Name="B" LampType="LED" PowerConsumption="40"/>"#;
+    let two = format!("{default}{default}");
+    let mixed = format!("{default}{real}");
+    for beams in [default, &two, &mixed] {
+        let m = lamps(beams);
+        assert_eq!((m.watts, m.watts_source.as_str()), (None, "gdtf-vorgabe"));
+    }
+    assert_eq!(lamps(real).watts, Some(40.0));
+    // Auch mit anderem Lampentyp, denn der stimmt in solchen Dateien oft ebenso wenig.
+    let tungsten = r#"<Beam Name="A" LampType="Tungsten" PowerConsumption="1000"/>"#;
+    assert_eq!(lamps(tungsten).watts, None);
+    // Die Angabe für das ganze Gerät geht vor.
+    let whole = r#"<WiringObject Name="In" ComponentType="Consumer" ElectricalPayLoad="350"/>"#;
+    assert_eq!(lamps(&format!("{default}{whole}")).watts, Some(350.0));
+    let gd = zip(&[(
+        "description.xml",
+        PIXEL
+            .replace("WIRING", "")
+            .replace(r#""10""#, r#""1000""#)
+            .as_bytes(),
+    )]);
+    let r = import_gdtf(&gd).unwrap();
+    assert!(r.notes.iter().any(|n| n.contains("Vorgabewert")));
+}
+#[test]
+fn leerzeichen_im_dateinamen() {
+    let gd = zip(&[("description.xml", PIXEL.replace("WIRING", "").as_bytes())]);
+    let body = |spec: &str| {
+        format!(
+            r#"<ChildList><Fixture uuid="A"><GDTFSpec>{spec}</GDTFSpec><GDTFMode>A</GDTFMode></Fixture></ChildList>"#
+        )
+    };
+    for spec in ["Acme@Bar ", "Acme@Bar", "Acme@Bar .gdtf", "acme@bar.gdtf"] {
+        for file in ["Acme@Bar .gdtf", "Acme@Bar.gdtf"] {
+            let r = import_mvr(&mvr(&body(spec), &[(file, &gd)])).unwrap();
+            assert_eq!(r.types[0].channels, [2, 9], "{spec:?} {file:?}");
+        }
+    }
+    // Gibt es beide Schreibweisen, zählt die genau passende.
+    let other = zip(&[("description.xml", b"<GDTF><FixtureType Name='X'/></GDTF>")]);
+    let files: &[(&str, &[u8])] = &[
+        ("Acme@Bar .gdtf", &other),
+        ("Acme@Bar.gdtf", &gd),
+        ("Acme@Bar  .gdtf", &other),
+    ];
+    let r = import_mvr(&mvr(&body("Acme@Bar"), files)).unwrap();
+    assert_eq!(r.types[0].channels, [2, 9]);
+}
+#[test]
+fn geraete_ohne_position_werden_gemeldet() {
+    let at = |m: &str| {
+        let b = format!(r#"<ChildList><Fixture uuid="A">{m}</Fixture></ChildList>"#);
+        let r = import_mvr(&mvr(&b, &[])).unwrap();
+        r.notes.iter().any(|n| n.contains("1 Gerät ohne Position"))
+    };
+    assert!(at(""));
+    assert!(!at("<Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,0}</Matrix>"));
+}
