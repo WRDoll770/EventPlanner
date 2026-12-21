@@ -5,5 +5,12 @@
 //! sich die Regeln gründlich testen und beweisen.
 
 mod id;
+mod material;
+mod period;
 
 pub use id::{Id, ParseIdError};
+pub use material::{
+    Availability, Booking, Material, Overbooking, Unit, UnknownProjectError, availability,
+    overbookings,
+};
+pub use period::{Day, Period, ReversedPeriodError};
