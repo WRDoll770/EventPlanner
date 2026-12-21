@@ -4,6 +4,7 @@ description = "Strom- und DMX-Rechenkern des Event Planners, liest MVR und GDTF"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

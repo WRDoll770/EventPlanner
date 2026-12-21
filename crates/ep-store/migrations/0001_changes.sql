@@ -13,6 +13,7 @@ CREATE TABLE changes (
     field TEXT,
     value ANY,
     seen BLOB NOT NULL,
+    seen_decisions BLOB NOT NULL,
     signature BLOB,
     -- 0: liegt im Postausgang, 1: vom Hauptserver bestätigt.
     confirmed INTEGER NOT NULL CHECK (confirmed IN (0, 1))
