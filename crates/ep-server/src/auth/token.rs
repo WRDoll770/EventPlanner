@@ -108,7 +108,7 @@ fn hash(token: &str) -> TokenHash {
     Sha256::digest(token).into()
 }
 
-fn random_bytes<const N: usize>() -> [u8; N] {
+pub fn random_bytes<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];
     // Ohne sicheren Zufall darf kein Token entstehen.
     getrandom::fill(&mut bytes).expect("das Betriebssystem liefert keinen Zufall");

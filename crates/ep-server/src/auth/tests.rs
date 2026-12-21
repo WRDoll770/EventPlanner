@@ -181,7 +181,7 @@ async fn only_one_of_two_simultaneous_setups_succeeds() {
 /// Eine Anfrage, die an dieser Adresse gelingt, wenn die Person sie stellen darf.
 fn valid_body(path: &str, number: usize) -> Value {
     match path {
-        "/health" => Value::Null,
+        "/health" | "/api/sync" => Value::Null,
         "/api/setup" => json!({ "code": "", "name": "Eve", "password": PASSWORD }),
         "/api/session" => credentials("Alex", PASSWORD),
         "/api/password" => json!({ "current_password": PASSWORD, "new_password": PASSWORD }),
@@ -255,8 +255,10 @@ async fn no_endpoint_makes_an_admin() {
                 }
             }
         }
-        // Die Einrichtung ist schon abgeschlossen.
-        assert_eq!(has_succeeded, path != "/api/setup", "{path}");
+        // Die Einrichtung ist schon abgeschlossen. Der Abgleich braucht eine
+        // echte Verbindung, siehe `tests/sync.rs`.
+        let can_succeed = !["/api/setup", "/api/sync"].contains(&path);
+        assert_eq!(has_succeeded, can_succeed, "{path}");
     }
 
     let user = server.sign_in("Alex").await;

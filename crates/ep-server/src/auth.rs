@@ -30,7 +30,7 @@ use crate::{
 use password::Password;
 use token::{SessionToken, hash_from_request, random_id, removal_cookie};
 
-pub use token::SetupCode;
+pub use token::{SetupCode, random_bytes};
 
 /// So lange bleibt ein Gerät angemeldet, das sich nicht meldet (Entscheidung E3).
 /// Jede Nutzung verlängert die Sitzung wieder auf diese Dauer.
@@ -134,11 +134,8 @@ pub struct SignedIn {
     session: TokenHash,
 }
 
-impl FromRequestParts<AppState> for SignedIn {
-    type Rejection = ApiError;
-
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        let session = hash_from_request(&parts.headers).ok_or(ApiError::NotSignedIn)?;
+impl SignedIn {
+    async fn load(state: &AppState, session: TokenHash) -> Result<Self, ApiError> {
         let now = now();
         let owner = state
             .store
@@ -151,6 +148,20 @@ impl FromRequestParts<AppState> for SignedIn {
             name: owner.name,
             session,
         })
+    }
+
+    /// Prüft Sitzung und Rechte noch einmal, für lange offene Verbindungen.
+    pub async fn reload(&self, state: &AppState) -> Result<Self, ApiError> {
+        Self::load(state, self.session).await
+    }
+}
+
+impl FromRequestParts<AppState> for SignedIn {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let session = hash_from_request(&parts.headers).ok_or(ApiError::NotSignedIn)?;
+        Self::load(state, session).await
     }
 }
 
@@ -339,7 +350,7 @@ fn session_end(now: WallTime) -> WallTime {
     WallTime::from_unix_millis(now.as_unix_millis() + SESSION_LIFETIME.as_millis() as u64)
 }
 
-fn now() -> WallTime {
+pub fn now() -> WallTime {
     // Eine Uhr vor 1970 ist verstellt. Dann gilt 1970.
     let since_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)

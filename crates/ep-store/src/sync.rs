@@ -309,6 +309,15 @@ impl Store {
         .await?;
         Ok(())
     }
+
+    /// Vertraut beim nächsten Verbinden einem anderen Hauptserver. Nur aufrufen,
+    /// wenn die Person das ausdrücklich bestätigt.
+    pub async fn forget_main_server(&self) -> Result<(), StoreError> {
+        sqlx::query("DELETE FROM main_server")
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
 }
 
 /// Für beide.

@@ -344,6 +344,8 @@ async fn keys_are_stored_once_and_private() {
         store.save_main_server(&server).await.unwrap();
         assert_eq!(store.main_server().await.unwrap(), Some(server));
     }
+    store.forget_main_server().await.unwrap();
+    assert_eq!(store.main_server().await.unwrap(), None);
 
     #[cfg(unix)]
     for file in std::fs::read_dir(directory.path()).unwrap() {

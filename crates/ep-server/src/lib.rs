@@ -8,6 +8,7 @@ mod config;
 mod error;
 mod health;
 mod server;
+mod sync;
 
 pub use auth::SetupCode;
 pub use config::{Config, ConfigError, listen_address};

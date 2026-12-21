@@ -12,9 +12,11 @@ workspace = true
 
 [dependencies]
 argon2 = "0.6.0"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 ep-core = { path = "../ep-core" }
 ep-store = { path = "../ep-store" }
+ep-sync = { path = "../ep-sync" }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4.4"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -24,5 +26,8 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
 
 [dev-dependencies]
+ep-sync = { path = "../ep-sync", features = ["client"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tempfile = "3.27.0"
+tokio-tungstenite = "0.29.0"
 tower = { version = "0.5.3", default-features = false, features = ["util"] }

@@ -27,6 +27,8 @@ pub enum ApiError {
     NotSignedIn,
     Denied(Denied),
     Busy,
+    /// Diese Adresse spricht nur WebSocket.
+    NeedsWebSocket,
     /// Die Ursache steht nur im Protokoll.
     Internal,
 }
@@ -48,6 +50,7 @@ impl ApiError {
             | Self::Denied(_) => StatusCode::FORBIDDEN,
             Self::SetupCompleted(_) | Self::NameTaken => StatusCode::CONFLICT,
             Self::MustWait(_) => StatusCode::TOO_MANY_REQUESTS,
+            Self::NeedsWebSocket => StatusCode::UPGRADE_REQUIRED,
             Self::Busy => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -70,6 +73,7 @@ impl ApiError {
             Self::NotSignedIn => "Bitte melde dich an",
             Self::Denied(error) => return error.to_string(),
             Self::Busy => "Der Server ist gerade ausgelastet. Bitte versuch es gleich noch einmal",
+            Self::NeedsWebSocket => "Diese Adresse ist nur für den Abgleich der Apps",
             Self::Internal => "Auf dem Server ist ein Fehler aufgetreten",
         };
         text.to_owned()
