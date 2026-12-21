@@ -48,6 +48,16 @@ Claude Code liest die Regeln in [CLAUDE.md](CLAUDE.md) beim Start automatisch. C
 
 Die Regeln in [CLAUDE.md](CLAUDE.md) gelten für alle: Issue übernehmen, eigener Branch, Tests, Pull Request.
 
+### Bauen und testen
+
+Du brauchst [Rust über rustup](https://rustup.rs). Die passende Version lädt es beim ersten Aufruf selbst.
+
+```sh
+cargo test --workspace
+```
+
+Welche Prüfungen vor einem Pull Request durchlaufen müssen, steht in [CLAUDE.md](CLAUDE.md#prüfungen). GitHub führt sie bei jedem Pull Request automatisch aus.
+
 ## Fragen und Ideen
 
 Bitte als [Issue](https://github.com/WRDoll770/EventPlanner/issues/new) schreiben. Das Repository ist öffentlich. Echte Kundendaten, Showfiles, Adressen und Passwörter gehören nicht hinein.
