@@ -9,3 +9,9 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# Das Modell durchsucht Millionen Zustände. Ohne Optimierung dauert das zu lange.
+[profile.dev.package.ep-sync-model]
+opt-level = 3
+[profile.dev.package.stateright]
+opt-level = 3
