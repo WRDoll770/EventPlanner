@@ -6,6 +6,7 @@ pub mod dmx;
 pub mod import;
 pub mod model;
 pub mod power;
+mod wiring;
 
 use serde::Serialize;
 
