@@ -1,0 +1,44 @@
+# planner-core
+
+Rechenkern des Strom- und DMX-Planers. Er arbeitet ohne Netz, Uhr und Dateizugriff und lässt sich in Server, Desktop-App und Website verwenden.
+
+**Die Ergebnisse sind eine Planungshilfe. Eine Elektrofachkraft muss den Plan prüfen.** Darauf muss auch jede Oberfläche hinweisen, die diesen Kern nutzt.
+
+| Modul | Aufgabe |
+| --- | --- |
+| `model` | Projekt mit Geräten, Zuleitungen, Nodes, DMX-Linien und Einstellungen |
+| `power` | Ströme, Phasen, Reserve und Schieflast berechnen, Geräte auf Stromkreise verteilen |
+| `dmx` | Adressen prüfen und vergeben, Linien und Kabellängen vorschlagen |
+| `import` | `.mvr` und `.gdtf` einlesen |
+
+`report` wertet ein Projekt vollständig aus und sammelt alle Meldungen, Fehler zuerst.
+
+## Was sich aus Dateien auslesen lässt (geprüft am 21.12.2026)
+
+| Quelle | Auslesbar | Nicht oder nur unsicher |
+| --- | --- | --- |
+| MVR | Name, Nummer, Position, DMX-Modus, Adressen, GDTF-Dateien | Keine Leistung in Watt. Kabelverbindungen sieht die Norm vor, sie werden noch nicht übernommen. |
+| GDTF | Kanalzahl je Modus und Break, auch bei Geometrie-Verweisen | Die Leistung des Geräts (`WiringObject/ElectricalPayLoad`, `CosPhi`) und der Lichtquelle (`Beam/PowerConsumption`) dürfen fehlen. Fehlt sie, bleibt sie leer. Der Vorgabewert der Norm von 1000 W wird nicht eingesetzt. |
+| GrandMA3 `.show` | Nichts, es wurde keine öffentliche Beschreibung gefunden | Umweg: den Patch am Pult als MVR exportieren. |
+
+Quellen: [MVR-Norm](https://github.com/mvrdevelopment/spec/blob/main/mvr-spec.md) (DIN SPEC 15801), [GDTF-Norm](https://github.com/mvrdevelopment/spec/blob/main/gdtf-spec.md) (DIN SPEC 15800), [MVR-Export in GrandMA3](https://help.malighting.com/grandMA3/2.5/HTML/patch_mvr.html).
+
+## Annahmen
+
+Alle Werte stehen in `model::Settings` und sind änderbar:
+
+- 230 V, cos φ 0,9, 20 % Reserve, 100 % Gleichzeitigkeit (wirkt nur auf die Zuleitung)
+- Warnung ab 25 % Schieflast
+- höchstens 24 Geräte und 300 m je DMX-Linie, 1 m Zugabe je Kabel, Kabelweg entlang der Achsen
+
+Sie sind gewählt und nicht aus einer Norm abgeleitet. Die beiden DMX-Grenzen folgen Hinweisen von Enttec zu [Geräten](https://support.enttec.com/dmx/dmx-basics/how-many-fixtures-on-one-dmx-line) und [Länge](https://support.enttec.com/dmx/dmx-basics/how-far-can-you-run-dmx-cable) je Linie.
+
+## Grenzen
+
+- Nicht geprüft werden Einschaltströme, Spannungsfall, Leitungsquerschnitte, Selektivität, Fehlerstromschutz und Oberschwingungen im Neutralleiter.
+- Dreiphasige Geräte fehlen.
+- Die Vorschläge sind Näherungen. Sie sollen die eingestellten Grenzen einhalten und werden darauf mit Zufallsfällen getestet, finden aber nicht immer die beste Lösung. Bleibt ein Gerät offen, kann eine Verteilung von Hand trotzdem gelingen.
+
+## Tests
+
+`cargo test -p planner-core`. Alle Testdateien erzeugen die Tests selbst. Es liegen keine fremden MVR- oder GDTF-Dateien im Repository.
