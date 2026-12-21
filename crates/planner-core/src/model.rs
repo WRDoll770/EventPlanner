@@ -54,6 +54,7 @@ pub struct FixtureType {
     /// Kanalzahl je DMX-Break, in Reihenfolge der Breaks.
     pub channels: Vec<u32>,
     /// Woher die Wattzahl stammt: "manuell", "gdtf", "gdtf-lampe" oder leer.
+    /// "gdtf-vorgabe": In der Datei stand nur der Vorgabewert der Norm, `watts` ist deshalb leer.
     pub watts_source: String,
 }
 
