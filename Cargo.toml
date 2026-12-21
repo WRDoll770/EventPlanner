@@ -18,3 +18,12 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 opt-level = 3
 [profile.dev.package.stateright]
 opt-level = 3
+
+# Für die Website zählt vor allem, wie viel der Browser laden muss.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

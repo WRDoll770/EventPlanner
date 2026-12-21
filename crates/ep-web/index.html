@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>Event Planner</title>
+    <link rel="icon" href="data:,">
+    <link data-trunk rel="css" href="style.css">
+    <link data-trunk rel="copy-file" href="sw.js">
+    <link data-trunk rel="copy-file" href="assets/archivo.woff2">
+    <link data-trunk rel="copy-file" href="assets/archivo-LICENSE.txt">
+    <link data-trunk rel="rust" data-cargo-profile-release="web" data-wasm-opt="z" data-wasm-opt-params="--strip-debug --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue">
+  </head>
+  <body><noscript>Der Event Planner braucht JavaScript und WebAssembly.</noscript></body>
+</html>

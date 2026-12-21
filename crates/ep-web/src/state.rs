@@ -1,0 +1,109 @@
+use std::time::Duration;
+
+use ep_core::{Action, History, ObjectRef, Project};
+use ep_web_store::{Snapshot, StoreError, WebStore};
+use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
+
+const NOTICE_DURATION: Duration = Duration::from_secs(7);
+
+/// Ein geöffnetes Fenster über der Seite, immer zu einem Projekt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Dialog {
+    Create,
+    Edit(Project),
+    Delete(Project),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Data {
+    Loading,
+    Ready(Snapshot),
+    Failed(StoreError),
+}
+
+/// Gemeinsamer Zustand aller Seiten.
+#[derive(Clone, Copy)]
+pub struct AppState {
+    // Der Speicher gehört zum Browser und ist an diesen Thread gebunden.
+    store: StoredValue<Option<WebStore>, LocalStorage>,
+    pub data: RwSignal<Data>,
+    pub projects: Memo<Vec<Project>>,
+    /// Objekte, die noch auf keinem Hauptserver liegen.
+    pub waiting: Memo<usize>,
+    pub dialog: RwSignal<Option<Dialog>>,
+    pub notice: RwSignal<Option<String>>,
+    notice_timeout: StoredValue<Option<TimeoutHandle>>,
+}
+
+impl AppState {
+    /// Öffnet die Datenbank im Hintergrund.
+    pub fn start() -> Self {
+        let data = RwSignal::new(Data::Loading);
+        let state = Self {
+            store: StoredValue::new_local(None),
+            data,
+            projects: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => Project::all(&snapshot.history),
+                    _ => Vec::new(),
+                })
+            }),
+            waiting: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => snapshot.waiting.len(),
+                    _ => 0,
+                })
+            }),
+            dialog: RwSignal::new(None),
+            notice: RwSignal::new(None),
+            notice_timeout: StoredValue::new(None),
+        };
+        spawn_local(async move {
+            match WebStore::open().await {
+                Ok(store) => {
+                    store.on_change_elsewhere(move || spawn_local(state.reload()));
+                    state.store.set_value(Some(store));
+                    state.reload().await;
+                }
+                Err(error) => state.data.set(Data::Failed(error)),
+            }
+        });
+        state
+    }
+
+    async fn reload(self) {
+        let Some(store) = self.store.get_value() else {
+            return;
+        };
+        self.data.set(match store.load().await {
+            Ok(snapshot) => Data::Ready(snapshot),
+            Err(error) => Data::Failed(error),
+        });
+    }
+
+    /// Speichert und zeigt danach den neuen Stand. Siehe [`WebStore::write`].
+    pub async fn write<E>(
+        self,
+        object: ObjectRef,
+        plan: impl FnOnce(&History) -> Result<Vec<Action>, E>,
+    ) -> Result<Result<(), E>, StoreError> {
+        let store = self.store.get_value().ok_or(StoreError::Unavailable)?;
+        Ok(store.write(object, plan).await?.map(|snapshot| {
+            self.data.set(Data::Ready(snapshot));
+        }))
+    }
+
+    /// Zeigt kurz eine Bestätigung.
+    pub fn notify(self, text: impl Into<String>) {
+        if let Some(previous) = self.notice_timeout.get_value() {
+            previous.clear();
+        }
+        self.notice.set(Some(text.into()));
+        let timeout = set_timeout_with_handle(move || self.notice.set(None), NOTICE_DURATION);
+        self.notice_timeout.set_value(timeout.ok());
+    }
+}
+
+pub fn app_state() -> AppState {
+    expect_context()
+}
