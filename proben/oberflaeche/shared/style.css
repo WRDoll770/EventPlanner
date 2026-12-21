@@ -1,0 +1,5 @@
+body { font: 1rem/1.5 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; background: #fff; }
+label { display: block; margin-top: .75rem; }
+input { font: inherit; width: 100%; box-sizing: border-box; padding: .5rem; border: 1px solid #666; border-radius: .25rem; }
+button { font: inherit; margin-top: 1rem; padding: .5rem 1rem; color: #fff; background: #005a5a; border: 0; border-radius: .25rem; }
+:focus-visible { outline: 3px solid #b35900; outline-offset: 2px; }
