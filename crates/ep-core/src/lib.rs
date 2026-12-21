@@ -6,6 +6,8 @@
 
 mod id;
 mod join;
+mod timestamp;
 
 pub use id::{Id, ParseIdError};
 pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};
+pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};
