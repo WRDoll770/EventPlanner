@@ -31,12 +31,21 @@ pub fn DialogFrame(
             asks_to_discard.set(true);
         }
     };
+    // Öffnet ein Fenster ein anderes, meldet der Browser das Schließen des alten
+    // erst danach. Leptos kann dafür dasselbe Element weiterverwenden, das dann
+    // schon wieder offen ist. Das neue Fenster darf dadurch nicht zugehen.
+    let on_closed = move |event: ev::Event| {
+        let dialog: web_sys::HtmlDialogElement = event_target(&event);
+        if dialog.is_connected() && !dialog.open() {
+            on_close.run(());
+        }
+    };
     view! {
         <dialog
             node_ref=dialog
             aria-labelledby="dialog-title"
             on:cancel=on_cancel
-            on:close=move |_| on_close.run(())
+            on:close=on_closed
         >
             <h2 id="dialog-title">{title}</h2>
             <Show when=move || asks_to_discard.get()>

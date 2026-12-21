@@ -13,6 +13,15 @@ pub fn focus(id: &str) {
     }
 }
 
+/// Steht im Feld etwas, das der Browser nicht versteht, etwa ein halbes Datum?
+/// Der Wert ist dann leer, als hätte die Person nichts eingegeben.
+pub fn is_unreadable(id: &str) -> bool {
+    document()
+        .get_element_by_id(id)
+        .and_then(|element| element.dyn_into::<web_sys::HtmlInputElement>().ok())
+        .is_some_and(|input| input.validity().bad_input())
+}
+
 #[component]
 pub fn Field(
     id: &'static str,

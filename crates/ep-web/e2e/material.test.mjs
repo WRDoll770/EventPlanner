@@ -173,3 +173,128 @@ scenario("Material suchen, filtern, falsche Mengen und Löschen", async ({ open 
   await page.getByRole("link", { name: "Packliste" }).click();
   await page.getByRole("heading", { name: "Gelöschtes Material" }).waitFor();
 });
+
+const inDays = (days) => {
+  const date = new Date();
+  date.setDate(date.getDate() + days);
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((part) => String(part).padStart(2, "0")).join("-");
+};
+
+/** Öffnet die Seite eines Materials. */
+async function openStock(page, title) {
+  await nav(page, "Material");
+  await page.getByRole("main").getByRole("link", { name: new RegExp(title) }).click();
+  await heading(page, title).waitFor();
+}
+
+async function addUnit(page, { serial = "", due = "", defective = false, note = "" }) {
+  await button(page, "Gerät erfassen").click();
+  await page.getByLabel("Seriennummer").fill(serial);
+  await page.getByLabel("Nächste fällige Prüfung").fill(due);
+  await page.getByRole("checkbox", { name: /Defekt/ }).setChecked(defective);
+  await page.getByLabel("Bemerkung").fill(note);
+  await button(page, "Speichern").click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+}
+
+scenario("ein defektes Gerät senkt die freie Menge um eins", async ({ open }) => {
+  const page = await open();
+  await createStock(page, { title: "LED Spot", quantity: 10 });
+  await nav(page, "Projekte");
+  await createProject(page, { name: "Gala" });
+  const free = async (text) => {
+    await openProject(page, "Gala");
+    await button(page, "Material einplanen").click();
+    await page.getByRole("dialog").getByText(text, { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+  };
+  await openStock(page, "LED Spot");
+  await addUnit(page, { serial: "BEISPIEL-1" });
+  await free("10 frei");
+
+  await openStock(page, "LED Spot");
+  await button(page, "Gerät bearbeiten: BEISPIEL-1").click();
+  await page.getByText("Zählt nicht als verfügbar").click();
+  await button(page, "Speichern").click();
+  await page.getByText("1 defekt, 9 nutzbar").waitFor();
+  await free("9 frei");
+
+  // In der Liste steht weiter nur das Material, nicht das Gerät.
+  await nav(page, "Material");
+  await heading(page, "Material").waitFor();
+  assert.equal(await page.locator("main .row").count(), 1);
+
+  await openStock(page, "LED Spot");
+  await button(page, "Gerät bearbeiten: BEISPIEL-1").click();
+  const remove = page.getByRole("dialog").getByRole("button", { name: "Löschen" });
+  await remove.click();
+  await page.getByText("Die Stückzahl des Materials bleibt gleich.").waitFor();
+  await remove.click();
+  await page.getByText("Nur nötig, wenn du Seriennummern").waitFor();
+  await heading(page, "LED Spot").waitFor();
+  await free("10 frei");
+});
+
+scenario("fällige Prüfungen fallen auf, auch auf dem Handy", async ({ open }) => {
+  const page = await open();
+  await createStock(page, { title: "Kettenzug", quantity: 3 });
+  await openStock(page, "Kettenzug");
+  await addUnit(page, { serial: "BEISPIEL-1", due: inDays(-1) });
+  await addUnit(page, { serial: "BEISPIEL-2", due: inDays(30) });
+  await addUnit(page, { due: inDays(0), note: "Ohne Schild, blaue Kette" });
+  // Defekte Geräte sind nicht im Einsatz.
+  await addUnit(page, { serial: "BEISPIEL-4", due: inDays(-9), defective: true });
+  await page.getByText("Prüfung fällig bei 2 Geräten").waitFor();
+  assert.equal(await page.getByText(/überfällig/).count(), 1);
+  assert.equal(await page.getByText(/also heute/).count(), 1);
+  await page.getByText("Hier sind 4 Geräte erfasst, die Stückzahl ist aber nur 3.").waitFor();
+  await assertFitsPhone(page);
+
+  await button(page, "Gerät bearbeiten: Ohne Schild, blaue Kette").click();
+  await assertFitsPhone(page);
+  await page.getByLabel("Nächste fällige Prüfung").fill(inDays(365));
+  await button(page, "Speichern").click();
+  await page.getByText("Prüfung fällig bei 1 Gerät", { exact: true }).waitFor();
+}, { viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true });
+
+scenario("falsche Angaben zu einem Gerät und zwei Tabs", async ({ open }) => {
+  const page = await open();
+  await createStock(page, { title: "Hazer", quantity: 2 });
+  await openStock(page, "Hazer");
+  await button(page, "Gerät erfassen").click();
+  const dialog = page.getByRole("dialog");
+  await button(page, "Speichern").click();
+  await dialog.getByText("Bitte gib eine Seriennummer ein.").waitFor();
+  await page.getByLabel("Seriennummer").fill("BEISPIEL-1");
+  // Ein halbes Datum meldet der Browser als leer. Es darf nicht still verschwinden.
+  await page.getByLabel("Nächste fällige Prüfung").focus();
+  await page.keyboard.type("12");
+  await button(page, "Speichern").click();
+  await dialog.getByText("Bitte gib das ganze Datum ein oder lass das Feld leer.").waitFor();
+  await page.getByLabel("Nächste fällige Prüfung").fill("2027-05-01");
+  await button(page, "Speichern").click();
+  await dialog.waitFor({ state: "detached" });
+
+  const other = await open(new URL(page.url()).hash);
+  for (const tab of [page, other]) await button(tab, "Gerät bearbeiten: BEISPIEL-1").click();
+  await other.getByLabel("Nächste fällige Prüfung").fill("2028-05-01");
+  await button(other, "Speichern").click();
+  await other.getByRole("dialog").waitFor({ state: "detached" });
+  await page.getByLabel("Nächste fällige Prüfung").fill("2029-05-01");
+  await button(page, "Speichern").click();
+  await dialog.getByText("Nächste fällige Prüfung: „1. Mai 2028“").waitFor();
+  await button(page, "Speichern").click();
+  await other.getByText("Nächste fällige Prüfung: 1. Mai 2029").waitFor();
+});
+
+scenario("aus dem Einplanen heraus lässt sich das erste Material anlegen", async ({ open }) => {
+  const page = await open();
+  await createProject(page, { name: "Gala" });
+  await button(page, "Material einplanen").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Neues Material" }).click();
+  await page.getByLabel("Titel", { exact: true }).fill("Hazer");
+  await page.getByLabel("Stückzahl").fill("2");
+  await button(page, "Anlegen").click();
+  await page.getByText("Material angelegt.").waitFor();
+});

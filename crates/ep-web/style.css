@@ -73,6 +73,9 @@ main {
 }
 .head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .head h1 { flex: 1 1 280px; }
+.head h2 { flex: 1 1 180px; }
+section > .head { padding-bottom: 12px; }
+section > .warning { margin-bottom: 12px; }
 .back { color: var(--soft); min-height: 44px; display: inline-flex; align-items: center; justify-self: start; }
 .empty { padding: 34px 16px; text-align: center; color: var(--soft); }
 .empty h2 { color: var(--ink); }

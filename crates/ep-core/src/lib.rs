@@ -17,6 +17,7 @@ mod project;
 mod share;
 mod stock;
 mod timestamp;
+mod unit;
 
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
 pub use date::Date;
@@ -38,3 +39,4 @@ pub use share::{
 };
 pub use stock::{StockDetails, StockDraft, StockError, StockField, StockItem};
 pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};
+pub use unit::{StockUnit, UnitDetails, UnitDraft, UnitError, UnitField};
