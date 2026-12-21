@@ -1,0 +1,27 @@
+//! Oberfläche des Event Planners im Browser.
+
+mod app;
+mod browser;
+mod delete_dialog;
+mod dialog;
+mod form;
+mod format;
+mod packing_list;
+mod plan_dialog;
+mod project_dialog;
+mod project_list;
+mod project_page;
+mod quantity_dialog;
+mod route;
+mod state;
+mod stock_dialog;
+mod stock_list;
+mod stock_page;
+mod theme;
+mod timeline;
+
+fn main() {
+    console_error_panic_hook::set_once();
+    browser::register_service_worker();
+    leptos::mount::mount_to_body(app::App);
+}
