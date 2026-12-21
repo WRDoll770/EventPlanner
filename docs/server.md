@@ -1,6 +1,6 @@
 # Server betreiben
 
-> **Stand:** Der Server startet, legt seine Datenbank an und meldet, ob er bereit ist. Einrichtung und Anmeldung gehen über die Schnittstelle, eine Website gibt es noch nicht. Projekte und Abgleich fehlen noch.
+> **Stand:** Der Server startet, legt seine Datenbank an und meldet, ob er bereit ist. Einrichtung und Anmeldung, auch über Keycloak, gehen über die Schnittstelle, eine Website gibt es noch nicht. Projekte und Abgleich fehlen noch.
 
 ## Starten
 
@@ -61,12 +61,45 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `DELETE /api/session` | | alle | meldet dieses Gerät ab |
 | `PUT /api/password` | `current_password`, `new_password` | Angemeldete | ändert das eigene Passwort und meldet alle anderen Geräte ab |
 | `POST /api/accounts` | `name`, `password` | Admin | legt ein Konto ohne Rechte an |
+| `GET /api/oidc/login` | | alle, im Browser | leitet zur Anmeldung bei Keycloak weiter |
+| `GET /api/oidc/callback` | kommen von Keycloak | alle, im Browser | meldet an, setzt das Cookie und leitet zur Startseite |
 
 - Passwörter haben 12 bis 256 Zeichen. Bei Namen zählt die Groß- und Kleinschreibung nicht.
 - Nach 5 Fehlversuchen wartet ein Name 5 Sekunden, danach immer länger, höchstens 60. Der Server antwortet dann mit `429`. Wer schon angemeldet ist, merkt davon nichts.
-- Ein Gerät bleibt angemeldet, bis es sich 14 Tage lang nicht gemeldet hat.
+- Mit einem lokalen Konto bleibt ein Gerät angemeldet, bis es sich 14 Tage lang nicht gemeldet hat.
 - Das Cookie überträgt der Browser nur verschlüsselt oder an `localhost`. Von anderen Geräten aus geht die Anmeldung im Browser deshalb nur über HTTPS.
 - Keine Adresse macht ein Konto zum Admin.
+
+## Anmeldung über Keycloak
+
+Dein Team kann sich mit Konten aus Keycloak anmelden. Andere OIDC-Anbieter sollten auch gehen, geprüft ist nur Keycloak 26.8.
+
+**In Keycloak** richtest du im Realm deines Teams ein:
+
+1. Einen Client vom Typ „OpenID Connect“, zum Beispiel `event-planner`. Schalte „Client authentication“ ein und lass als Ablauf nur „Standard flow“ an.
+2. Unter „Valid redirect URIs“ die Adresse deines Servers mit `/api/oidc/callback` am Ende, zum Beispiel `https://plan.example.com/api/oidc/callback`.
+3. Eine Realm-Rolle für Admins, zum Beispiel `planner-admin`. Gib sie allen, die Admin sein sollen.
+4. Damit der Server die Rolle sieht, muss sie im ID-Token stehen. Öffne im Client unter „Client scopes“ den Eintrag `event-planner-dedicated` und lege einen Mapper „User Realm Role“ an: „Token Claim Name“ ist `realm_access.roles`, „Multivalued“ und „Add to ID token“ sind an.
+
+**Beim Server** kommen diese Werte in die Datei `.env` neben `compose.yaml`. Danach startest du ihn mit `docker compose up --detach --wait` neu.
+
+```sh
+EP_OIDC_ISSUER=https://login.example.com/realms/team
+EP_OIDC_CLIENT_ID=event-planner
+EP_OIDC_CLIENT_SECRET=steht im Client unter „Credentials“
+EP_OIDC_REDIRECT_URLS=https://plan.example.com/api/oidc/callback
+EP_OIDC_ADMIN_ROLE=planner-admin
+```
+
+Zum Anmelden öffnest du `https://plan.example.com/api/oidc/login` im Browser.
+
+- **Wer darf sich anmelden?** Alle, die sich bei diesem Client anmelden dürfen. Beim ersten Mal entsteht ein Konto ohne Rechte.
+- **Wer ist Admin?** Nur, wer bei der letzten Anmeldung die Rolle hatte. Entziehst du sie, gilt das ab der nächsten Anmeldung der Person, dann auf allen ihren Geräten. Eine Anmeldung über Keycloak gilt höchstens 14 Tage, auch bei täglicher Nutzung.
+- **Lokale Konten** bleiben getrennt, auch bei gleichem Namen oder gleicher E-Mail. Sie funktionieren weiter, wenn Keycloak ausfällt.
+- **Mehrere Adressen:** Trag alle Rücksprungadressen mit Leerzeichen getrennt ein, auch in Keycloak. Der Server nimmt die, unter der er gerade aufgerufen wird. Dafür muss der Proxy die Angabe `Host` weitergeben, bei nginx mit `proxy_set_header Host $host;`.
+- **Zwei Hauptserver:** Beide bekommen dieselben Werte. Wer sich an beiden anmeldet, hat dort dieselbe Kennung.
+- **Abmelden** beendet nur die Sitzung im Event Planner, nicht die bei Keycloak.
+- Ändert sich `EP_OIDC_ISSUER`, gelten alle als neue Personen und bekommen neue Konten.
 
 ## Daten
 
@@ -90,6 +123,12 @@ Diese Werte liest `compose.yaml` aus der Umgebung oder aus einer Datei `.env` da
 | --- | --- | --- |
 | `EP_PUBLISH` | Adresse und Port auf dem Rechner | `127.0.0.1:8080` |
 | `EP_LOG` | Protokoll: `error`, `warn`, `info` oder `debug` | `info` |
+| `EP_OIDC_ISSUER` | Adresse des Realms, genau wie Keycloak sie nennt | nur lokale Konten |
+| `EP_OIDC_CLIENT_ID` | Name des Clients in Keycloak | Pflicht mit Keycloak |
+| `EP_OIDC_CLIENT_SECRET` | Geheimnis des Clients | öffentlicher Client |
+| `EP_OIDC_REDIRECT_URLS` | erlaubte Rücksprungadressen, durch Leerzeichen getrennt | Pflicht mit Keycloak |
+| `EP_OIDC_ADMIN_ROLE` | Rolle, die jemanden zum Admin macht | niemand wird über Keycloak Admin |
+| `EP_OIDC_ROLES_CLAIM` | wo im Token die Rollen stehen | `realm_access.roles` |
 
 Ohne Docker, zum Beispiel beim Entwickeln, liest das Programm diese Variablen:
 
@@ -97,7 +136,7 @@ Ohne Docker, zum Beispiel beim Entwickeln, liest das Programm diese Variablen:
 | --- | --- | --- |
 | `EP_DATA_DIR` | Datenverzeichnis, muss schon vorhanden sein | Pflicht |
 | `EP_LISTEN` | IP-Adresse und Port | `127.0.0.1:8080` |
-| `EP_LOG` | wie oben | `info` |
+| `EP_LOG` und `EP_OIDC_…` | wie oben | wie oben |
 
 ```sh
 mkdir -p target/data
@@ -133,3 +172,5 @@ scripts/test-container.sh
 ```
 
 Das Skript nutzt ein eigenes Volume und lässt deine Daten in Ruhe. GitHub führt es bei jedem Pull Request aus.
+
+Die Anmeldung über Keycloak prüft `scripts/test-keycloak.sh` mit einem echten Keycloak in Docker. Auch das läuft bei jedem Pull Request.

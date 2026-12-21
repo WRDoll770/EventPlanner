@@ -10,6 +10,6 @@ mod error;
 mod schema;
 mod store;
 
-pub use accounts::{LocalLogin, SessionOwner, TokenHash};
+pub use accounts::{LocalLogin, LoginSource, OidcLogin, SessionOwner, TokenHash};
 pub use error::StoreError;
 pub use store::{Delivery, Store};

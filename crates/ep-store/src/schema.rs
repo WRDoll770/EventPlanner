@@ -10,6 +10,7 @@ use crate::StoreError;
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_changes.sql"),
     include_str!("../migrations/0002_accounts.sql"),
+    include_str!("../migrations/0003_oidc_logins.sql"),
 ];
 
 /// Bringt die Datenbank auf die neueste Version, ganz oder gar nicht.

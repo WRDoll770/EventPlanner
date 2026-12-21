@@ -60,7 +60,7 @@ async fn get_path(address: SocketAddr, path: &'static str) -> String {
 async fn health_reports_ready_only_with_a_working_database() {
     let directory = TempDir::new().unwrap();
     let store = Store::open(directory.path().join("test.db")).await.unwrap();
-    let server = start(router(store.clone(), SetupCode::generate()), PATIENCE).await;
+    let server = start(router(store.clone(), SetupCode::generate(), None), PATIENCE).await;
 
     let response = get_path(server.address, "/health").await;
     assert!(response.starts_with("HTTP/1.1 200 "), "{response}");

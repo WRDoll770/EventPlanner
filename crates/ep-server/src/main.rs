@@ -78,7 +78,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
             setup_code.to_readable()
         );
     }
-    let router = router(store.clone(), setup_code);
+    let router = router(store.clone(), setup_code, config.oidc);
     serve(listener, router, shutdown, REQUEST_GRACE).await?;
     if timeout(DATABASE_GRACE, store.close()).await.is_err() {
         warn!("Die Datenbank war noch beschäftigt. Gespeichertes ist trotzdem sicher");

@@ -11,10 +11,14 @@ workspace = true
 
 [dependencies]
 argon2 = "0.6.0"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 ep-core = { path = "../ep-core" }
 ep-store = { path = "../ep-store" }
 getrandom = "0.4.4"
+openidconnect = { version = "4.1.0", default-features = false, features = ["reqwest"] }
+# Dieselbe Version wie in `openidconnect`. Steht hier nur, damit der Server den
+# Zertifikaten des Betriebssystems vertraut.
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-native-roots"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
@@ -23,5 +27,6 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
 
 [dev-dependencies]
+rsa = "0.9.10"
 tempfile = "3.27.0"
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
