@@ -14,6 +14,7 @@
 | Paket | Aufgabe |
 | --- | --- |
 | `ep-core` | Zusammenführen, Konflikte, Rechte und Zustände, ohne Netz, Uhr oder Dateizugriff |
+| `planner-core` | Strom- und DMX-Planung, Import aus MVR und GDTF. [Vorhanden](../crates/planner-core/README.md), ohne Oberfläche |
 | `ep-store` | Datenbank und Dateiablage |
 | `ep-sync` | Protokoll, Verbindungen, Weiterleitung über andere Geräte |
 | `ep-sync-model` | Modell des Abgleichs zum Prüfen, kein Teil der App. Siehe [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md) |
@@ -21,8 +22,6 @@
 | `ep-discovery` | Suche im lokalen Netz |
 | `ep-app` | Desktop-App |
 | `ep-web` | Website |
-
-Für den Strom- und DMX-Planer entsteht bereits ein erster Entwurf in Rust. Er ist noch nicht im Repository. Bitte vor Arbeit daran im Issue nachfragen.
 
 ## Vorgeschlagene Bausteine
 

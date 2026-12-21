@@ -15,6 +15,8 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Ein Projekt hat eine Location, eine Dauer und optional ein 3D-Modell.
 - Ein Modell-Viewer existiert bereits als Website. Der Projektinhaber liefert ihn nach, bitte keinen neuen bauen.
 - Eine Checkliste zeigt alles, was noch offen ist.
+- Projekte lassen sich direkt als Kalender exportieren.
+- Der Server ist zugleich ein CalDAV-Server. Kalender-Apps zeigen darüber die Projekte mit ihrer Dauer als Termine. Ändern lassen sie sich nur im Event Planner.
 
 ## 3. Dateien und Freigaben
 
