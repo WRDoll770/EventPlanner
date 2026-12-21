@@ -64,3 +64,7 @@ Welche Prüfungen vor einem Pull Request durchlaufen müssen, steht in [CLAUDE.m
 ## Fragen und Ideen
 
 Bitte als [Issue](https://github.com/WRDoll770/EventPlanner/issues/new) schreiben. Das Repository ist öffentlich. Echte Kundendaten, Showfiles, Adressen und Passwörter gehören nicht hinein.
+
+## Lizenz
+
+Event Planner ist Open Source unter der [GNU Affero General Public License 3.0](LICENSE) (`AGPL-3.0-only`). Du darfst die App nutzen, ändern und weitergeben. Wer eine geänderte Version weitergibt oder anderen über ein Netzwerk anbietet, muss ihnen auch deren Quelltext unter derselben Lizenz anbieten.
