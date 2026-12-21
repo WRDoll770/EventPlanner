@@ -5,5 +5,7 @@
 //! sich die Regeln gründlich testen und beweisen.
 
 mod id;
+mod join;
 
 pub use id::{Id, ParseIdError};
+pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};
