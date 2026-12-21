@@ -5,5 +5,7 @@
 //! sich die Regeln gründlich testen und beweisen.
 
 mod id;
+mod timestamp;
 
 pub use id::{Id, ParseIdError};
+pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};
