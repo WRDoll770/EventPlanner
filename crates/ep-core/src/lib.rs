@@ -6,6 +6,7 @@
 
 mod account_name;
 mod change;
+mod conflict;
 mod history;
 mod id;
 mod login_throttle;
@@ -15,6 +16,10 @@ mod timestamp;
 
 pub use account_name::{AccountName, InvalidAccountName};
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
+pub use conflict::{
+    Answer, Choice, Conflict, ConflictView, Contender, Decision, Decisions, NotInConflict,
+    Rejected, ResolvedField, ResolvedObject, Scope,
+};
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
 pub use login_throttle::{LoginThrottle, MustWait};
