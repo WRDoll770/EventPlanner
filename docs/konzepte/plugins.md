@@ -1,8 +1,8 @@
 # Konzept: Plugins und Plugin-Share
 
-> **Stand:** 21.12.2026, Vorschlag zu Issue #3. Noch nicht freigegeben. Bitte nichts davon fest einbauen, bevor der Projektinhaber die [offenen Fragen](#10-offene-fragen-an-den-projektinhaber) beantwortet hat.
+> **Stand:** Vom Projektinhaber freigegeben am 21.12.2026 (#58). Gebaut ist davon noch nichts. Die [Entscheidungen P1 bis P7](#10-getroffene-entscheidungen) gelten, die Arbeit ist in [Folgeaufgaben](#11-folgeaufgaben) aufgeteilt.
 
-Vorgegeben ist nur, dass es einen Plugin-Share gibt ([Anforderungen, Abschnitt 7](../ANFORDERUNGEN.md)). Alles andere hier ist ein Vorschlag.
+Vorgegeben ist nur, dass es einen Plugin-Share gibt ([Anforderungen, Abschnitt 7](../ANFORDERUNGEN.md)). Alles andere legt dieses Konzept fest.
 
 ## 1. Kurzfassung
 
@@ -32,7 +32,7 @@ Plugins ersetzen auch nicht die eingebauten Berechnungen. Betrifft ein Ergebnis 
 
 | Möglichkeit | Abschottung | Website und Desktop gleich? | Bewertung |
 | --- | --- | --- | --- |
-| **`wasmi` als WebAssembly in der Oberfläche** | Zwei Schichten: Interpreter und WebAssembly des Browsers. Dazu ein Bereich ohne Zugriff auf die App. | Ja | **Empfohlen.** Langsamer, aber ein einziger Weg mit starken Grenzen. |
+| **`wasmi` als WebAssembly in der Oberfläche** | Zwei Schichten: Interpreter und WebAssembly des Browsers. Dazu ein Bereich ohne Zugriff auf die App. | Ja | **Gewählt.** Langsamer, aber ein einziger Weg mit starken Grenzen. |
 | `wasmtime` in der Desktop-App | Gut, aber eine Schicht. Übersetzt Plugins in Maschinencode, Fehler dabei können die Abschottung aufheben. | Nein, die Website braucht eine zweite Lösung. | Zweite Wahl, falls Plugins viel mehr Leistung brauchen. |
 | Plugin direkt in der WebAssembly-Umgebung des Browsers | Gut, eine Schicht | Ja | Schneller. Es fehlt eine Rechengrenze, die überall gleich ist, stoppen geht nur von außen nach Zeit. |
 | JavaScript in abgeschottetem `iframe` | Hängt ganz an den Einstellungen des Browsers | Ja | Nicht empfohlen. Mehr Angriffsfläche, und Geschriebenes soll Rust sein. |
@@ -56,7 +56,7 @@ Plugins ersetzen auch nicht die eingebauten Berechnungen. Betrifft ein Ergebnis 
 3. Der Worker liegt in einem `iframe` mit `sandbox="allow-scripts"`, also ohne Zugriff auf Speicher und Anmeldung der App. Eine Inhaltsrichtlinie (CSP) sperrt das Netz.
 4. Die App nimmt nur Daten im festen Format an und prüft sie wie Eingaben eines Unbekannten.
 
-Schicht 3 ist noch nicht ausprobiert. Folgeaufgabe C muss sie in den üblichen Browsern und in der Desktop-App nachweisen. Der Vorschlag setzt außerdem voraus, dass die Desktop-App ihre Oberfläche in einer Web-Ansicht zeigt, wie mit Tauri 2 vorgeschlagen. Fällt die Wahl anders aus, läuft `wasmi` dort in einem eigenen Prozess mit entzogenen Rechten.
+Schicht 3 ist noch nicht ausprobiert. Folgeaufgabe C (#91) muss sie in den üblichen Browsern und in der Desktop-App nachweisen. Das Konzept setzt außerdem voraus, dass die Desktop-App ihre Oberfläche in einer Web-Ansicht zeigt, wie mit Tauri 2 vorgeschlagen. Fällt die Wahl anders aus, läuft `wasmi` dort in einem eigenen Prozess mit entzogenen Rechten.
 
 ### Kurzer Versuch
 
@@ -135,11 +135,11 @@ permissions = ["packlist.read", "packlist.propose"]
 - `api` nennt die Fassung der Schnittstelle. Kennt die App sie nicht, installiert sie das Plugin nicht und sagt warum.
 - Unbekannte Dateien, doppelte Namen, Pfade wie `../`, Verknüpfungen und zu große Archive werden abgelehnt.
 
-**Startwerte für Grenzen,** geschätzt und in Folgeaufgabe C zu messen: Paket 5 MiB, entpackt 20 MiB, Arbeitsspeicher 64 MiB, Ergebnis 5 MiB, Laufzeit 10 Sekunden, dazu eine Grenze für Rechenschritte.
+**Startwerte für Grenzen,** geschätzt und in Folgeaufgabe C (#91) zu messen: Paket 5 MiB, entpackt 20 MiB, Arbeitsspeicher 64 MiB, Ergebnis 5 MiB, Laufzeit 10 Sekunden, dazu eine Grenze für Rechenschritte.
 
 ## 6. Unterschriften
 
-Es gibt zwei, weil sie zwei verschiedene Fragen beantworten. Vorgeschlagen ist Ed25519.
+Es gibt zwei, weil sie zwei verschiedene Fragen beantworten. Verwendet wird Ed25519.
 
 | Unterschrift | Frage | Schlüssel |
 | --- | --- | --- |
@@ -166,9 +166,9 @@ hochgeladen → automatisch geprüft → wartet auf Freigabe → freigegeben →
 
 **Automatische Prüfung** auf dem Server, ohne das Plugin auszuführen: Archiv, Größen, Angaben, Unterschrift, Versionsnummer, gültiges WebAssembly und keine verlangten Funktionen von außen.
 
-**Freigabe** durch einen Admin. Er sieht Autor, Beschreibung, Quelltext-Link, Berechtigungen und bei Updates jede Änderung daran. Die Seite empfiehlt einen Probelauf mit Beispieldaten. Die App behauptet nie, ein Plugin sei „sicher“, sondern nur „freigegeben von …“. Ob dafür später ein einzeln vergebbares Recht reicht, ist Frage P3.
+**Freigabe** durch einen Admin. Er sieht Autor, Beschreibung, Quelltext-Link, Berechtigungen und bei Updates jede Änderung daran. Die Seite empfiehlt einen Probelauf mit Beispieldaten. Die App behauptet nie, ein Plugin sei „sicher“, sondern nur „freigegeben von …“. Freigeben dürfen nur Admins (P3). Fehlt der Quelltext, weist die Seite darauf hin (P7).
 
-**Installieren.** Jede Person installiert für sich selbst. Installierte Plugins laufen ohne Internet und ohne Server. Eine App ganz ohne Server kann eine Datei direkt öffnen. Dann gibt es keine Freigabe, und die App warnt deutlich (Frage P4).
+**Installieren.** Jede Person installiert für sich selbst. Installierte Plugins laufen ohne Internet und ohne Server. Eine App ganz ohne Server kann eine Datei direkt öffnen. Dann gibt es keine Freigabe, und die App warnt deutlich. Mit Server lässt sich nichts ohne Freigabe installieren (P4).
 
 **Zurückziehen und sperren.**
 
@@ -182,7 +182,7 @@ hochgeladen → automatisch geprüft → wartet auf Freigabe → freigegeben →
 - Gesperrt wird eine Version, ein ganzes Plugin oder alles von einem Autorenschlüssel. Mit Grund, den Nutzer sehen.
 - Sperren geht im Notfall von jedem Gerät aus, auch ohne Freigabeschlüssel. Nur das Aufheben muss damit unterschrieben sein. Ein übernommener Server könnte so höchstens Plugins abschalten, aber keine gesperrten zurückbringen.
 - Die Sperrliste hat eine steigende Nummer. Eine ältere Liste nimmt kein Gerät an. Das verhindert den [Rückfall auf einen alten Stand](https://theupdateframework.io/security/). Ein übernommener Server könnte neue Sperren aber verschweigen.
-- Geräte holen sie bei jedem Abgleich. Ohne Verbindung kann eine Sperre nicht ankommen. Die App zeigt dann, wie alt ihre Liste ist (Frage P5).
+- Geräte holen sie bei jedem Abgleich. Ohne Verbindung kann eine Sperre nicht ankommen. Die App zeigt dann, wie alt ihre Liste ist. Ab 14 Tagen warnt sie deutlich, das Plugin läuft aber weiter (P5).
 - Beim Sperren sieht der Admin, welche übernommenen Änderungen von diesem Plugin stammen. Sie werden nicht automatisch rückgängig gemacht, damit keine spätere Arbeit verloren geht.
 
 **Temporärer Server.** Er gibt freigegebene Plugins und die Sperrliste unverändert weiter. Der lokale Admin kann dort Plugins für die laufende Sitzung abschalten, aber keine neuen freigeben.
@@ -218,7 +218,7 @@ Dafür müssten mehrere voneinander unabhängige Fehler zusammenkommen. Unmögli
 
 Diese Aussagen sind Entwurfsziele, keine Beweise. Die Folgeaufgaben müssen sie mit absichtlich bösartigen Testplugins prüfen.
 
-## 9. Alternativen zum Gesamtvorschlag
+## 9. Verworfene Alternativen
 
 | Alternative | Vorteil | Warum nicht zuerst |
 | --- | --- | --- |
@@ -228,35 +228,35 @@ Diese Aussagen sind Entwurfsziele, keine Beweise. Die Folgeaufgaben müssen sie 
 | **Keine Programme, nur Regeln und Vorlagen** | Kaum Risiko | Reicht für Hausregeln und Berichte, aber nicht für das Einlesen fremder Formate. |
 | **Ein weltweiter Share** für alle Server | Größere Auswahl | Jemand müsste ihn dauerhaft betreiben, prüfen und haften. Dateien lassen sich auch so austauschen. |
 
-## 10. Offene Fragen an den Projektinhaber
+## 10. Getroffene Entscheidungen
 
-| Nr. | Frage | Vorschlag |
-| --- | --- | --- |
-| P1 | Reicht es, wenn Plugins nur Berichte und Vorschläge liefern? | Ja, für die erste Version. |
-| P2 | Ein Share je Server oder ein gemeinsamer für alle? | Je Server. |
-| P3 | Wer darf Plugins freigeben? | Nur Admins. Hochladen ist ein einzeln vergebbares Recht. |
-| P4 | Darf man eine Plugin-Datei ohne Freigabe installieren? | Nur in einer App ohne Server, mit Warnung. Mit Server nie. |
-| P5 | Sollen Plugins stoppen, wenn die Sperrliste lange nicht aktualisiert wurde? | Nein, nur ab 14 Tagen deutlich warnen. Sonst fällt ein Plugin mitten in einer Veranstaltung ohne Internet aus. |
-| P6 | Ist etwa neunfach langsamere Ausführung für die zusätzliche Schicht in Ordnung? | Ja. |
-| P7 | Muss der Quelltext offen sein? | Nicht Pflicht. Fehlt er, sieht der Admin das vor der Freigabe. |
+Der Projektinhaber hat am 21.12.2026 alle Vorschläge übernommen (#58).
 
-Am stärksten wirken P1 und P2. Ändert sich P1, müssen die Abschnitte 3, 4 und 8 neu bewertet werden.
+- **P1:** In der ersten Version liefern Plugins nur Berichte, Dateien und Änderungsvorschläge. Geändert wird erst, wenn eine Person „Übernehmen“ wählt.
+- **P2:** Jeder Server bekommt seinen eigenen Plugin-Share.
+- **P3:** Nur Admins geben Plugins frei. Das Hochladen ist ein einzeln vergebbares Recht.
+- **P4:** Ohne Freigabe lässt sich ein Plugin nur in einer App ohne Server installieren, mit deutlicher Warnung.
+- **P5:** Plugins stoppen nicht, wenn die Sperrliste lange nicht aktualisiert wurde. Ab 14 Tagen warnt die App deutlich. Sonst fiele ein Plugin mitten in einer Veranstaltung ohne Internet aus.
+- **P6:** Für die zusätzliche Schutzschicht dürfen Plugins deutlich langsamer laufen, im Versuch etwa neunmal.
+- **P7:** Der Quelltext muss nicht offen sein. Fehlt er, sieht der Admin das vor der Freigabe.
+
+Soll P1 später gelockert werden, müssen die Abschnitte 3, 4 und 8 neu bewertet werden.
 
 ## 11. Folgeaufgaben
 
-Erst nach der Freigabe als Issues anlegen. Jede ist einzeln machbar.
+Jede Aufgabe hat ein eigenes Issue. Dort stehen Umfang und alle prüfbaren Punkte.
 
-| | Aufgabe | Fertig, wenn | Braucht |
-| --- | --- | --- | --- |
-| **A** | Datenformat für Eingaben, Berichte und Vorschläge festlegen | Format ist beschrieben und mit Version versehen. Ungültige und zu große Ergebnisse werden in Tests abgelehnt. Rechte, Nutzer und Schlüssel sind darin nicht darstellbar. | P1, #1, #5 |
-| **B** | Pakete lesen und Unterschriften prüfen, ohne Netz, Uhr und Dateizugriff | Tests für veränderte Pakete, falsche Schlüssel, `../`, übergroße Archive, unbekannte Berechtigungen und ältere Versionen | #1 |
-| **C** | Ausführung mit `wasmi` in der abgeschotteten Umgebung bauen | Bösartige Testplugins (Endlosschleife, Speicher, verlangte Funktionen, Riesenergebnis) werden gestoppt. Netz- und Speicherzugriff aus dem `iframe` scheitern nachweislich in Chrome, Firefox, Safari und der Desktop-App auf allen drei Systemen. Grenzen sind gemessen. | A, #2, #22 |
-| **D** | Regeln für Zustände, Freigabe und Sperrliste bauen | Tests für alle Übergänge. Gesperrtes startet nie, alte Listen werden abgelehnt, Aufheben geht nur mit Unterschrift. Nur wer es darf, kann freigeben. | P3, P5, #6 |
-| **E** | Freigabeschlüssel erzeugen, sichern und wechseln | Privater Schlüssel verlässt das Gerät des Admins nur in einer verschlüsselten Sicherung. Tests für Wechsel und Verlust. | B, D |
-| **F** | Share auf dem Server bauen: hochladen, prüfen, suchen, herunterladen, sperren | Schlechte Pakete werden abgelehnt, ohne sie auszuführen. Sperren kommen beim nächsten Abgleich an. | B, D, P2, #15, #19 |
-| **G** | Oberfläche zum Suchen, Installieren, Freigeben und Sperren bauen | Berechtigungen stehen in einfachen Worten vor der Installation. Ohne Verbindung erklärt die App, was nicht geht. | E, F, #21 |
-| **H** | Vorschau und Übernehmen von Vorschlägen bauen | Ohne Bestätigung ändert sich nichts. Zwischenzeitlich geänderte Werte werden nicht überschrieben. Plugin und Version stehen im Verlauf. | A, C, #21 |
-| **I** | Vorlage, Anleitung und zwei Beispielplugins schreiben | Eine Person ohne Vorwissen baut damit ein Plugin. Die Beispiele laufen in der automatischen Prüfung. | A, C |
-| **J** | Weitergabe über den temporären Server ergänzen | Plugins und Sperrliste kommen unverändert an. Der lokale Admin kann abschalten, aber nicht freigeben. | F, #30 |
+| | Issue | Aufgabe | Fertig, wenn | Braucht |
+| --- | --- | --- | --- | --- |
+| **A** | #88 | Datenformat für Eingaben, Berichte und Vorschläge festlegen | Format ist beschrieben und mit Version versehen. Ungültige und zu große Ergebnisse werden in Tests abgelehnt. Rechte, Nutzer und Schlüssel sind darin nicht darstellbar. | #5 |
+| **B** | #89 | Pakete lesen und Unterschriften prüfen, ohne Netz, Uhr und Dateizugriff | Tests für veränderte Pakete, falsche Schlüssel, `../`, übergroße Archive, unbekannte Berechtigungen und ältere Versionen | #1 |
+| **C** | #91 | Ausführung mit `wasmi` in der abgeschotteten Umgebung bauen | Bösartige Testplugins (Endlosschleife, Speicher, verlangte Funktionen, Riesenergebnis) werden gestoppt. Netz- und Speicherzugriff aus dem `iframe` scheitern nachweislich in Chrome, Firefox, Safari und der Desktop-App auf allen drei Systemen. Grenzen sind gemessen. | A, #21, #22 |
+| **D** | #90 | Regeln für Zustände, Freigabe und Sperrliste bauen | Tests für alle Übergänge. Gesperrtes startet nie, alte Listen werden abgelehnt, Aufheben geht nur mit Unterschrift. Nur wer es darf, kann freigeben. | #6 |
+| **E** | #92 | Freigabeschlüssel erzeugen, sichern und wechseln | Privater Schlüssel verlässt das Gerät des Admins nur in einer verschlüsselten Sicherung. Tests für Wechsel und Verlust. | B, D, #22 |
+| **F** | #93 | Share auf dem Server bauen: hochladen, prüfen, suchen, herunterladen, sperren | Schlechte Pakete werden abgelehnt, ohne sie auszuführen. Sperren kommen beim nächsten Abgleich an. | B, D, #15, #19 |
+| **G** | #95 | Oberfläche zum Suchen, Installieren, Freigeben und Sperren bauen | Berechtigungen stehen in einfachen Worten vor der Installation. Ohne Verbindung erklärt die App, was nicht geht. | C, E, F, #21 |
+| **H** | #94 | Vorschau und Übernehmen von Vorschlägen bauen | Ohne Bestätigung ändert sich nichts. Zwischenzeitlich geänderte Werte werden nicht überschrieben. Plugin und Version stehen im Verlauf. | A, C, #21 |
+| **I** | #96 | Vorlage, Anleitung und zwei Beispielplugins schreiben | Eine Person ohne Vorwissen baut damit ein Plugin. Die Beispiele laufen in der automatischen Prüfung. | A, B, C |
+| **J** | #97 | Weitergabe über den temporären Server ergänzen | Plugins und Sperrliste kommen unverändert an. Der lokale Admin kann abschalten, aber nicht freigeben. | F, #30 |
 
 **Reihenfolge:** Zuerst A, B und D. Danach C und E, dann F und H, zuletzt G, I und J. C zeigt, ob die vorgeschlagene Abschottung überall funktioniert, und sollte vor der Arbeit an F, G und H fertig sein.
