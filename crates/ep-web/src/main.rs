@@ -4,12 +4,19 @@ mod app;
 mod browser;
 mod delete_dialog;
 mod dialog;
+mod form;
 mod format;
+mod packing_list;
+mod plan_dialog;
 mod project_dialog;
 mod project_list;
 mod project_page;
+mod quantity_dialog;
 mod route;
 mod state;
+mod stock_dialog;
+mod stock_list;
+mod stock_page;
 mod timeline;
 
 fn main() {

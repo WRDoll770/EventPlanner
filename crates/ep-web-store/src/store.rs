@@ -59,7 +59,7 @@ impl WebStore {
         read(&transaction).await
     }
 
-    /// Schreibt Aktionen zu einem Objekt und liefert den Stand danach.
+    /// Schreibt Aktionen und liefert den Stand danach.
     ///
     /// `plan` bekommt den neuesten Stand, auch aus anderen Tabs, und bestimmt
     /// die Aktionen. Bis alles gespeichert ist, kann kein anderer Tab
@@ -67,12 +67,11 @@ impl WebStore {
     /// `plan` einen Fehler, wird nichts geschrieben.
     pub async fn write<E>(
         &self,
-        object: ObjectRef,
-        plan: impl FnOnce(&History) -> Result<Vec<Action>, E>,
+        plan: impl FnOnce(&History) -> Result<Vec<(ObjectRef, Action)>, E>,
     ) -> Result<Result<Snapshot, E>, StoreError> {
         let transaction = database::begin_write(&self.database)?;
         let committed = database::committed(&transaction);
-        let result = write_in(&transaction, object, plan).await;
+        let result = write_in(&transaction, plan).await;
         if !matches!(result, Ok(Ok(_))) {
             // Nach einem Fehler hat der Browser oft schon selbst abgebrochen.
             let _ = transaction.abort();
@@ -93,8 +92,7 @@ impl WebStore {
 
 async fn write_in<E>(
     transaction: &IdbTransaction,
-    object: ObjectRef,
-    plan: impl FnOnce(&History) -> Result<Vec<Action>, E>,
+    plan: impl FnOnce(&History) -> Result<Vec<(ObjectRef, Action)>, E>,
 ) -> Result<Result<Snapshot, E>, StoreError> {
     let device = own_id(transaction, DEVICE).await?;
     let author = own_id(transaction, AUTHOR).await?;
@@ -104,7 +102,7 @@ async fn write_in<E>(
         Err(error) => return Ok(Err(error)),
     };
     let changes = transaction.object_store(CHANGES)?;
-    for action in actions {
+    for (object, action) in actions {
         let now = WallTime::from_unix_millis(js_sys::Date::now() as u64);
         let content = snapshot
             .history

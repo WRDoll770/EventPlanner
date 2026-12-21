@@ -1,81 +1,12 @@
-// Klicktest der fertig gebauten Website in Chromium.
-// Vorher bauen: trunk build --release (im Ordner crates/ep-web)
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import { createRequire } from "node:module";
-import { after, before, test } from "node:test";
-
-const { chromium } = createRequire(import.meta.url)("playwright");
-const DIST = new URL("../dist/", import.meta.url);
-const TYPES = { html: "text/html", js: "text/javascript", wasm: "application/wasm", css: "text/css", woff2: "font/woff2" };
-
-let browser;
-before(async () => { browser = await chromium.launch(); });
-after(() => browser.close());
-
-/** Liefert die Website aus. `replaced` ersetzt einzelne Dateien. */
-async function serve() {
-  const replaced = new Map();
-  const server = createServer(async (request, response) => {
-    const path = request.url === "/" ? "index.html" : request.url.slice(1);
-    try {
-      const body = replaced.get(path) ?? (await readFile(new URL(path, DIST)));
-      response.writeHead(200, { "content-type": TYPES[path.split(".").pop()] }).end(body);
-    } catch {
-      response.writeHead(404).end();
-    }
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const stop = () => {
-    server.closeAllConnections();
-    return new Promise((resolve) => server.close(resolve));
-  };
-  return { url: `http://127.0.0.1:${server.address().port}/`, replaced, stop };
-}
-
-/** Startet mit leerem Browserspeicher. Unerwartete Fehler lassen den Test scheitern. */
-function scenario(name, run, options = {}) {
-  test(name, async () => {
-    const server = await serve();
-    const context = await browser.newContext({ locale: "de-DE", ...options });
-    context.setDefaultTimeout(8000);
-    const crashes = [];
-    context.on("weberror", (error) => crashes.push(String(error.error())));
-    const open = async (hash = "") => {
-      const page = await context.newPage();
-      await page.goto(server.url + hash);
-      await page.locator("h1").waitFor();
-      return page;
-    };
-    try {
-      await run({ open, server, context });
-      assert.deepEqual(crashes, []);
-    } finally {
-      await context.close();
-      await server.stop();
-    }
-  });
-}
-
-const button = (page, name) => page.getByRole("button", { name, exact: true });
-const heading = (page, name) => page.getByRole("heading", { level: 1, name, exact: true });
-
-async function create(page, { name, location = "", first = "2027-01-14", last = "2027-01-18" }) {
-  await button(page, "Neues Projekt").click();
-  await page.getByLabel("Name", { exact: true }).fill(name);
-  await page.getByLabel("Location").fill(location);
-  await page.getByLabel("Von, mit Aufbau").fill(first);
-  await page.getByLabel("Bis, mit Abbau").fill(last);
-  await button(page, "Anlegen").click();
-  await heading(page, name).waitFor();
-}
+import { DIST, assertFitsPhone, button, createProject, heading, scenario } from "./browser.mjs";
 
 scenario("anlegen, ohne Netz neu laden, ändern und noch einmal neu laden", async ({ open, server, context }) => {
   const page = await open();
   await page.getByText("Noch kein Projekt").waitFor();
   await page.evaluate(() => navigator.serviceWorker.ready);
-  await create(page, { name: "Winterklang", location: "Stadthalle" });
+  await createProject(page, { name: "Winterklang", location: "Stadthalle" });
   await page.getByText("14. bis 18. Jan. 2027 (5 Tage)").waitFor();
   await page.getByText("1 Eintrag wartet auf einen Server").waitFor();
 
@@ -141,7 +72,7 @@ scenario("Escape verwirft keine Eingaben ohne Rückfrage", async ({ open }) => {
 scenario("zwei Tabs überschreiben sich nicht unbemerkt", async ({ open }) => {
   const one = await open();
   const two = await open();
-  await create(one, { name: "Messe", location: "Halle 1" });
+  await createProject(one, { name: "Messe", location: "Halle 1" });
   await two.getByRole("link", { name: /Messe/ }).click();
 
   await button(one, "Bearbeiten").click();
@@ -213,7 +144,7 @@ scenario("schlägt das Speichern fehl, bleibt die Eingabe stehen und nichts Halb
 
 scenario("beschädigte Daten werden gemeldet und nicht übergangen", async ({ open }) => {
   const page = await open();
-  await create(page, { name: "Gala" });
+  await createProject(page, { name: "Gala" });
   await page.evaluate(() => new Promise((resolve, reject) => {
     const request = indexedDB.open("event-planner");
     request.onerror = reject;
@@ -231,9 +162,9 @@ scenario("beschädigte Daten werden gemeldet und nicht übergangen", async ({ op
 scenario("suchen, vergangene Projekte und unbekannte Adressen", async ({ open }) => {
   const page = await open();
   const list = page.getByRole("link", { name: "Alle Projekte" });
-  await create(page, { name: "Altes Fest", first: "2020-05-01", last: "2020-05-02" });
+  await createProject(page, { name: "Altes Fest", first: "2020-05-01", last: "2020-05-02" });
   await list.click();
-  await create(page, { name: "Zukunftsmesse", location: "Halle 9", first: "2090-05-01", last: "2090-05-02" });
+  await createProject(page, { name: "Zukunftsmesse", location: "Halle 9", first: "2090-05-01", last: "2090-05-02" });
   await list.click();
   const old = page.getByRole("link", { name: /Altes Fest/ });
   await page.getByRole("link", { name: /Zukunftsmesse/ }).waitFor();
@@ -275,24 +206,12 @@ scenario("eine neue Fassung der Website startet danach auch ohne Netz", async ({
 
 scenario("passt auf ein Handy", async ({ open }) => {
   const page = await open();
-  const check = async () => {
-    const problems = await page.evaluate(() => {
-      const found = [];
-      if (document.documentElement.scrollWidth > innerWidth) found.push("breiter als der Bildschirm");
-      for (const element of document.querySelectorAll("a, button, input, textarea, summary")) {
-        const { height, width, right } = element.getBoundingClientRect();
-        if (width > 0 && (height < 44 || right > innerWidth)) found.push(element.outerHTML.slice(0, 80));
-      }
-      return found;
-    });
-    assert.deepEqual(problems, []);
-  };
-  await check();
-  await create(page, { name: "Einsehrlangernameohneleerzeichen".repeat(3), location: "Halle ".repeat(20) });
-  await check();
+  await assertFitsPhone(page);
+  await createProject(page, { name: "Einsehrlangernameohneleerzeichen".repeat(3), location: "Halle ".repeat(20) });
+  await assertFitsPhone(page);
   await button(page, "Bearbeiten").click();
-  await check();
+  await assertFitsPhone(page);
   await button(page, "Abbrechen").click();
   await page.getByRole("link", { name: "Alle Projekte" }).click();
-  await check();
+  await assertFitsPhone(page);
 }, { viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true });

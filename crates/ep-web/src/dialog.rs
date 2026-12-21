@@ -3,16 +3,17 @@ use leptos::{ev, html, prelude::*};
 /// Rahmen für ein Fenster über der Seite.
 ///
 /// Der Browser hält den Tastaturfokus darin fest und gibt ihn danach zurück.
-/// `on_escape` läuft bei der Escape-Taste und bei „Zurück“ auf Android. Ist
-/// das Ergebnis `false`, bleibt das Fenster offen.
+/// Bei der Escape-Taste und bei „Zurück“ auf Android fragt es nach, falls
+/// `is_dirty` ungespeicherte Eingaben meldet.
 #[component]
 pub fn DialogFrame(
     title: &'static str,
-    #[prop(into)] on_escape: Callback<(), bool>,
+    #[prop(into, default = Callback::new(|()| false))] is_dirty: Callback<(), bool>,
     #[prop(into)] on_close: Callback<()>,
     children: Children,
 ) -> impl IntoView {
     let dialog = NodeRef::<html::Dialog>::new();
+    let asks_to_discard = RwSignal::new(false);
     Effect::new(move || {
         if let Some(dialog) = dialog.get() {
             // Schlägt nur fehl, wenn das Fenster schon offen ist.
@@ -25,8 +26,9 @@ pub fn DialogFrame(
         }
     });
     let on_cancel = move |event: ev::Event| {
-        if !on_escape.run(()) {
+        if is_dirty.run(()) {
             event.prevent_default();
+            asks_to_discard.set(true);
         }
     };
     view! {
@@ -37,6 +39,17 @@ pub fn DialogFrame(
             on:close=move |_| on_close.run(())
         >
             <h2 id="dialog-title">{title}</h2>
+            <Show when=move || asks_to_discard.get()>
+                <div class="discard" role="alert">
+                    <p>"Deine Eingaben sind noch nicht gespeichert."</p>
+                    <button type="button" class="button" on:click=move |_| on_close.run(())>
+                        "Verwerfen"
+                    </button>
+                    <button type="button" class="button" on:click=move |_| {
+                        asks_to_discard.set(false);
+                    }>"Weiter bearbeiten"</button>
+                </div>
+            </Show>
             {children()}
         </dialog>
     }

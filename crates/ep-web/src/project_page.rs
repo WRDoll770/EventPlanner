@@ -4,33 +4,78 @@ use leptos::prelude::*;
 use crate::{
     browser::today,
     format,
+    packing_list::PackingList,
     project_list::{display_name, location_text},
     route::Route,
-    state::{Dialog, app_state},
+    state::{Deletion, Dialog, app_state},
 };
 
+/// Bereich innerhalb eines Projekts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Overview,
+    PackingList,
+}
+
 #[component]
-pub fn ProjectPage(id: Id) -> impl IntoView {
+pub fn ProjectPage(id: Id, tab: Tab) -> impl IntoView {
     let state = app_state();
     let project = Memo::new(move |_| {
         state
             .projects
             .with(|projects| projects.iter().find(|project| project.id == id).cloned())
     });
+    let exists = Memo::new(move |_| project.read().is_some());
     view! {
         <a class="back" href=Route::Projects.to_string()>"Alle Projekte"</a>
-        {move || match project.get() {
-            Some(project) => view! { <Overview project /> }.into_any(),
-            None => view! { <Missing /> }.into_any(),
-        }}
+        <Show when=move || exists.get() fallback=|| view! { <Missing /> }>
+            {move || project.get().map(|project| view! { <Head project /> })}
+            <nav class="tabs" aria-label="Bereiche des Projekts">
+                <TabLink route=Route::Project(id) text="Überblick" on=tab == Tab::Overview />
+                <TabLink route=Route::PackingList(id) text="Packliste" on=tab == Tab::PackingList />
+            </nav>
+            {match tab {
+                Tab::Overview => {
+                    (move || project.get().map(|project| view! { <Overview project /> })).into_any()
+                }
+                Tab::PackingList => view! { <PackingList project=id /> }.into_any(),
+            }}
+        </Show>
+    }
+}
+
+#[component]
+fn TabLink(route: Route, text: &'static str, on: bool) -> impl IntoView {
+    view! {
+        <a href=route.to_string() class:on=on aria-current=on.then_some("page")>{text}</a>
+    }
+}
+
+#[component]
+fn Head(project: Project) -> impl IntoView {
+    let state = app_state();
+    let name = display_name(&project);
+    document().set_title(&format!("{name}, Event Planner"));
+    let id = project.id;
+    let (for_edit, for_delete) = (project.clone(), project);
+    view! {
+        <div class="head">
+            <h1>{name}</h1>
+            <button class="button primary" on:click=move |_| {
+                state.dialog.set(Some(Dialog::Plan(id)));
+            }>"Material einplanen"</button>
+            <button class="button" on:click=move |_| {
+                state.dialog.set(Some(Dialog::EditProject(for_edit.clone())));
+            }>"Bearbeiten"</button>
+            <button class="button danger" on:click=move |_| {
+                state.dialog.set(Some(Dialog::Delete(Deletion::Project(for_delete.clone()))));
+            }>"Löschen"</button>
+        </div>
     }
 }
 
 #[component]
 fn Overview(project: Project) -> impl IntoView {
-    let state = app_state();
-    let name = display_name(&project);
-    document().set_title(&format!("{name}, Event Planner"));
     let duration = project.period.map_or(
         view! { <dd>"Fehlt, bitte eintragen"</dd> }.into_any(),
         |period| {
@@ -43,17 +88,7 @@ fn Overview(project: Project) -> impl IntoView {
             .into_any()
         },
     );
-    let (for_edit, for_delete) = (project.clone(), project.clone());
     view! {
-        <div class="head">
-            <h1>{name}</h1>
-            <button class="button" on:click=move |_| {
-                state.dialog.set(Some(Dialog::Edit(for_edit.clone())));
-            }>"Bearbeiten"</button>
-            <button class="button danger" on:click=move |_| {
-                state.dialog.set(Some(Dialog::Delete(for_delete.clone())));
-            }>"Löschen"</button>
-        </div>
         <dl class="facts">
             <div><dt>"Location"</dt><dd>{location_text(&project)}</dd></div>
             <div><dt>"Dauer mit Auf- und Abbau"</dt>{duration}</div>

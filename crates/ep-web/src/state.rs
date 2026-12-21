@@ -1,17 +1,29 @@
 use std::time::Duration;
 
-use ep_core::{Action, History, ObjectRef, Project};
+use ep_core::{Action, History, Id, Inventory, ObjectRef, PackingEntry, Project, StockItem};
 use ep_web_store::{Snapshot, StoreError, WebStore};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
 const NOTICE_DURATION: Duration = Duration::from_secs(7);
 
-/// Ein geöffnetes Fenster über der Seite, immer zu einem Projekt.
+/// Ein geöffnetes Fenster über der Seite.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Dialog {
-    Create,
-    Edit(Project),
-    Delete(Project),
+    CreateProject,
+    EditProject(Project),
+    CreateStock,
+    EditStock(StockItem),
+    /// Material für dieses Projekt einplanen.
+    Plan(Id),
+    Quantity(PackingEntry),
+    Delete(Deletion),
+}
+
+/// Was gelöscht werden soll, so wie die Person es gesehen hat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Deletion {
+    Project(Project),
+    Stock(StockItem),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,10 +40,13 @@ pub struct AppState {
     store: StoredValue<Option<WebStore>, LocalStorage>,
     pub data: RwSignal<Data>,
     pub projects: Memo<Vec<Project>>,
+    pub inventory: Memo<Inventory>,
     /// Objekte, die noch auf keinem Hauptserver liegen.
     pub waiting: Memo<usize>,
     pub dialog: RwSignal<Option<Dialog>>,
     pub notice: RwSignal<Option<String>>,
+    /// Ein Fehler, der stehen bleibt, bis man ihn schließt.
+    pub alert: RwSignal<Option<String>>,
     notice_timeout: StoredValue<Option<TimeoutHandle>>,
 }
 
@@ -48,6 +63,12 @@ impl AppState {
                     _ => Vec::new(),
                 })
             }),
+            inventory: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => Inventory::from_history(&snapshot.history),
+                    _ => Inventory::default(),
+                })
+            }),
             waiting: Memo::new(move |_| {
                 data.with(|data| match data {
                     Data::Ready(snapshot) => snapshot.waiting.len(),
@@ -56,6 +77,7 @@ impl AppState {
             }),
             dialog: RwSignal::new(None),
             notice: RwSignal::new(None),
+            alert: RwSignal::new(None),
             notice_timeout: StoredValue::new(None),
         };
         spawn_local(async move {
@@ -84,11 +106,10 @@ impl AppState {
     /// Speichert und zeigt danach den neuen Stand. Siehe [`WebStore::write`].
     pub async fn write<E>(
         self,
-        object: ObjectRef,
-        plan: impl FnOnce(&History) -> Result<Vec<Action>, E>,
+        plan: impl FnOnce(&History) -> Result<Vec<(ObjectRef, Action)>, E>,
     ) -> Result<Result<(), E>, StoreError> {
         let store = self.store.get_value().ok_or(StoreError::Unavailable)?;
-        Ok(store.write(object, plan).await?.map(|snapshot| {
+        Ok(store.write(plan).await?.map(|snapshot| {
             self.data.set(Data::Ready(snapshot));
         }))
     }
@@ -102,6 +123,11 @@ impl AppState {
         let timeout = set_timeout_with_handle(move || self.notice.set(None), NOTICE_DURATION);
         self.notice_timeout.set_value(timeout.ok());
     }
+}
+
+/// Ordnet alle Aktionen demselben Objekt zu.
+pub fn on(object: ObjectRef, actions: Vec<Action>) -> Vec<(ObjectRef, Action)> {
+    actions.into_iter().map(|action| (object, action)).collect()
 }
 
 pub fn app_state() -> AppState {
