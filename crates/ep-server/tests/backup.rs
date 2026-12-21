@@ -7,7 +7,7 @@ use std::{
     process::{Command, Output, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant, SystemTime},
@@ -29,6 +29,8 @@ const LIMITS: FileLimits = FileLimits {
     max_file: 1 << 30,
     max_total: 1 << 40,
 };
+/// Großzügig, weil Rechner in der Prüfung langsam sein können.
+const PATIENCE: Duration = Duration::from_secs(60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn text(id: u128, value: &str) -> Change {
@@ -232,11 +234,13 @@ async fn backup_during_changes_is_consistent() {
     let stop = Arc::new(AtomicBool::new(false));
 
     let used = Arc::new(Mutex::new(HashSet::new()));
+    // Anzahl der Änderungen, die sicher gespeichert sind.
+    let saved = Arc::new(AtomicU64::new(0));
 
     // Speichert erst eine Datei und dann eine Änderung, die sie nennt.
     let writer = tokio::spawn({
         let (store, files) = (store.clone(), files.clone());
-        let (stop, used) = (Arc::clone(&stop), Arc::clone(&used));
+        let (stop, used, saved) = (Arc::clone(&stop), Arc::clone(&used), Arc::clone(&saved));
         async move {
             let mut id = 0;
             while !stop.load(Ordering::Relaxed) {
@@ -247,8 +251,8 @@ async fn backup_during_changes_is_consistent() {
                 put(&files, id, content.as_bytes());
                 let change = text(id, &hash.to_string());
                 store.save(&[change], Delivery::Confirmed).await.unwrap();
+                saved.fetch_add(1, Ordering::SeqCst);
             }
-            id
         }
     });
     // Räumt dabei ständig auf.
@@ -267,25 +271,34 @@ async fn backup_during_changes_is_consistent() {
 
     let backups = server.backups(&files);
     let mut finished = Vec::new();
-    let start = SystemTime::now();
-    for number in 0..5 {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let now = start + Duration::from_secs(number);
-        finished.push(backups.run(now).await.unwrap().path);
+    let (start, begin) = (SystemTime::now(), Instant::now());
+    let mut number = 0;
+    // Es zählen nur Backups, während derer wirklich etwas dazukam. Wie viele
+    // Versuche das braucht, hängt vom Rechner ab.
+    while finished.len() < 5 {
+        assert!(begin.elapsed() < PATIENCE, "Zu selten gleichzeitig");
+        number += 1;
+        let before = saved.load(Ordering::SeqCst);
+        let backup = backups.run(start + Duration::from_secs(number)).await;
+        let after = saved.load(Ordering::SeqCst);
+        if after > before {
+            finished.push((backup.unwrap().path, before, after));
+        } else {
+            backup.unwrap();
+        }
     }
     stop.store(true, Ordering::Relaxed);
-    let written = writer.await.unwrap();
+    writer.await.unwrap();
     cleaner.await.unwrap();
 
-    let mut previous = 0;
-    for path in finished {
+    for (path, before, after) in finished {
         let copy = Server::new();
         copy.restore(&path, &server.key).await.unwrap();
         let history = copy.open_store().await.load().await.unwrap();
         let files = copy.open_files();
-        let count = history.iter().count() as u128;
+        let count = history.iter().count() as u64;
         // Genau die ersten Änderungen, ohne Lücke, und alle ihre Dateien.
-        let expected: History = (1..=count)
+        let expected: History = (1..=u128::from(count))
             .map(|id| {
                 let hash = ContentHash::of(format!("Datei {id}").as_bytes());
                 assert!(files.find(hash).unwrap().is_some(), "Datei {id} fehlt");
@@ -293,10 +306,12 @@ async fn backup_during_changes_is_consistent() {
             })
             .collect();
         assert_eq!(history, expected);
-        assert!(count > previous, "Der Test hat nichts gleichzeitig getan");
-        previous = count;
+        // Eine Änderung kann gespeichert, aber noch nicht gezählt sein.
+        assert!(
+            (before..=after + 1).contains(&count),
+            "{before} {count} {after}"
+        );
     }
-    assert!(previous <= written);
 }
 
 #[tokio::test]
@@ -468,7 +483,7 @@ async fn backup_before_an_update_does_not_change_the_old_database() {
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
-        assert!(start.elapsed() < Duration::from_secs(20), "{what}");
+        assert!(start.elapsed() < PATIENCE, "{what}");
         thread::sleep(Duration::from_millis(20));
     }
 }
