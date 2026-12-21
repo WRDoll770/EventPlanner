@@ -7,9 +7,14 @@
 mod change;
 mod history;
 mod id;
+mod permission;
 mod timestamp;
 
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
+pub use permission::{
+    Account, Denied, InitialSetup, KeycloakAdminRole, Object, Permission, PermissionSet, Person,
+    SetupAlreadyCompleted,
+};
 pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};
