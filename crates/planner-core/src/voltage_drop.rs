@@ -66,6 +66,10 @@ fn judge(parts: &[Result<f64, String>], limit: f64) -> VoltageDrop {
         return open("Grenzwert ist ungültig");
     }
     let share: f64 = parts.iter().flatten().sum();
+    // Vergleiche mit NaN sind immer falsch und sähen sonst wie "in Ordnung" aus.
+    if !share.is_finite() {
+        return open("Ergebnis ist keine Zahl");
+    }
     let missing = parts.iter().find_map(|p| p.as_ref().err());
     let percent = de(share * 100.0);
     if share > limit + EPS {

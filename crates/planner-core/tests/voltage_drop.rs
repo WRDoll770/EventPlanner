@@ -180,6 +180,20 @@ fn fehlende_angaben_heissen_nicht_geprueft() {
     assert_eq!(at(&p, "S/L2/1").status, DropStatus::NotChecked); // ohne Gerät
 }
 #[test]
+fn ergebnis_ohne_zahl_heisst_nicht_geprueft() {
+    let mut p = project(&[(2300.0, 1.0, "S/L1/1")], &[("S/L1/1", cable(20.0, 2.5))]);
+    p.feeds[0].cable = cable(10.0, 6.0);
+    p.settings.simultaneity = f64::NAN;
+    for d in [at(&p, "S/L1/1"), evaluate(&p).feeds[0].voltage_drop.clone()] {
+        assert_eq!((d.status, d.share), (DropStatus::NotChecked, None));
+        assert_eq!(d.text, "nicht geprüft: Ergebnis ist keine Zahl");
+    }
+    // Eine unendlich große Summe ist ebenso unbrauchbar.
+    p.settings.simultaneity = 1.0;
+    p.feeds[0].cable = cable(f64::MAX, f64::MIN_POSITIVE);
+    assert_eq!(at(&p, "S/L1/1").status, DropStatus::NotChecked);
+}
+#[test]
 fn unbekannte_last_heisst_nicht_geprueft() {
     let mut p = project(
         &[(230.0, 1.0, "S/L1/1"), (230.0, 1.0, "S/L1/1")],
