@@ -26,6 +26,7 @@ pub use permission::{
     SetupAlreadyCompleted,
 };
 pub use share::{
-    AccessDenied, FileTree, LinkAccess, LinkProtection, PasswordCheck, ShareLink, TreeError,
+    AccessDenied, Displaced, DisplacedReason, FileTree, LinkAccess, LinkProtection, MergedEntry,
+    PasswordCheck, ShareLink, TreeError,
 };
 pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};
