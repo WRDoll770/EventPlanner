@@ -479,6 +479,7 @@ dependencies = [
  "proptest",
  "roxmltree",
  "serde",
+ "serde_json",
  "zip",
 ]
 

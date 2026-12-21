@@ -23,6 +23,14 @@ Rechenkern des Strom- und DMX-Planers. Er arbeitet ohne Netz, Uhr und Dateizugri
 
 Quellen: [MVR-Norm](https://github.com/mvrdevelopment/spec/blob/main/mvr-spec.md) (DIN SPEC 15801), [GDTF-Norm](https://github.com/mvrdevelopment/spec/blob/main/gdtf-spec.md) (DIN SPEC 15800), [MVR-Export in GrandMA3](https://help.malighting.com/grandMA3/2.5/HTML/patch_mvr.html).
 
+## Rechenregeln Strom
+
+U ist die eingestellte Spannung zwischen Außenleiter und Neutralleiter.
+
+- Einphasig: I = P ÷ (U · cos φ), auf einer Phase
+- Dreiphasig: I = P ÷ (3 · U · cos φ), auf jeder der drei Phasen. Das entspricht P = √3 · U<sub>LL</sub> · I · cos φ mit U<sub>LL</sub> = √3 · U. Quelle mit Rechenbeispiel: [Übungsblatt Dreiphasenwechselstrom](https://eee.elektronikschule.de/~baeurle/ftat3/mek/ub_dreiphasenwechselstrom.pdf), Aufgaben 2c und 4c
+- Dreiphasige Geräte (`FixtureType::three_phase`) hängen nur an Drehstromanschlüssen (`Feed::three_phase_outlets`, Kennung `<Zuleitung>/3P/<Nummer>`), einphasige nur an Stromkreisen (`<Zuleitung>/L<Phase>/<Nummer>`). Alles andere wird als Fehler gemeldet und nicht mitgerechnet.
+
 ## Annahmen
 
 Alle Werte stehen in `model::Settings` und sind änderbar:
@@ -36,7 +44,7 @@ Sie sind gewählt und nicht aus einer Norm abgeleitet. Die beiden DMX-Grenzen fo
 ## Grenzen
 
 - Nicht geprüft werden Einschaltströme, Spannungsfall, Leitungsquerschnitte, Selektivität, Fehlerstromschutz und Oberschwingungen im Neutralleiter.
-- Dreiphasige Geräte fehlen.
+- Dreiphasige Geräte gelten als symmetrisch. Ungleiche Lasten innerhalb eines Geräts werden nicht abgebildet, und GDTF-Dateien werden nicht darauf geprüft: Die Anschlussart gibt man je Gerätetyp an.
 - Die Vorschläge sind Näherungen. Sie sollen die eingestellten Grenzen einhalten und werden darauf mit Zufallsfällen getestet, finden aber nicht immer die beste Lösung. Bleibt ein Gerät offen, kann eine Verteilung von Hand trotzdem gelingen.
 
 ## Tests
