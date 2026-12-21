@@ -59,12 +59,10 @@ Der zweite Hauptserver ist optional. „Hauptserver“ meint in den übrigen Abs
 | Beide laufen, sehen sich nicht, manche Geräte erreichen nur Server 2 | Diese arbeiten vorläufig weiter. Nach dem Abgleich gelten die normalen Konfliktregeln. |
 | Beide sind weg | Der temporäre Server übernimmt. |
 
-Offen, bis zur Antwort gilt der Vorschlag:
+Entschieden am 21.12.2026:
 
-| Nr. | Frage | Vorschlag |
-| --- | --- | --- |
-| E9 | Was dürfen Admins, während Server 2 einspringt? | Sperren und rauswerfen sofort. Neue Rechte und Konten erst wieder mit Server 1. |
-| E10 | Liegen beide Server unter derselben Domain? | Ja, als zwei Unteradressen, sonst ist im Browser nach dem Wechsel eine neue Anmeldung nötig. |
+- **E9:** Während Server 2 einspringt, können Admins sofort sperren und rauswerfen. Neue Rechte und Konten vergeben sie erst wieder mit Server 1.
+- **E10:** Beide Server liegen unter derselben Domain, jeder mit eigener Subdomain, etwa `s1.example.com` und `s2.example.com`. So bleibt man im Browser nach einem Wechsel angemeldet.
 
 ## Konflikte
 
