@@ -17,7 +17,7 @@ impl Id {
     }
 
     pub const fn as_u128(self) -> u128 {
-     self.0
+        self.0
     }
 }
 
