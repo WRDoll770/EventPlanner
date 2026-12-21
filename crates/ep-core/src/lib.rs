@@ -5,15 +5,18 @@
 //! sich die Regeln gründlich testen und beweisen.
 
 mod change;
+mod date;
 mod history;
 mod id;
 mod material;
 mod period;
 mod permission;
+mod project;
 mod share;
 mod timestamp;
 
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
+pub use date::Date;
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
 pub use material::{
@@ -25,6 +28,7 @@ pub use permission::{
     Account, Denied, InitialSetup, KeycloakAdminRole, Object, Permission, PermissionSet, Person,
     SetupAlreadyCompleted,
 };
+pub use project::{Project, ProjectDetails, ProjectDraft, ProjectError, ProjectField, UpdateError};
 pub use share::{
     AccessDenied, FileTree, LinkAccess, LinkProtection, PasswordCheck, ShareLink, TreeError,
 };
