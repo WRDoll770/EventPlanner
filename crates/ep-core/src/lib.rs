@@ -5,12 +5,17 @@
 //! sich die Regeln gründlich testen und beweisen.
 
 mod change;
+mod conflict;
 mod history;
 mod id;
 mod permission;
 mod timestamp;
 
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
+pub use conflict::{
+    Answer, Choice, Conflict, ConflictView, Contender, Decision, Decisions, NotInConflict,
+    Rejected, ResolvedField, ResolvedObject, Scope,
+};
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
 pub use permission::{
