@@ -242,3 +242,45 @@ fn gdtf_ohne_endung_und_objekte_ohne_dmx() {
         r.notes
     );
 }
+
+#[test]
+fn uebergrosse_adresse_zaehlt_als_ungueltig() {
+    let xml = PIXEL.replace("WIRING", "");
+    let ohne = gdtf_xml(&xml.replace(r#"DMXOffset="7""#, r#"DMXOffset="abc""#)).unwrap();
+    for v in ["4294967295.1", "8388608.512", "8388609.1"] {
+        let g = gdtf_xml(&xml.replace(r#"DMXOffset="7""#, &format!(r#"DMXOffset="{v}""#))).unwrap();
+        assert_eq!(g.modes[0].breaks, ohne.modes[0].breaks, "{v}");
+    }
+    // Größte Adresse, die noch in u32 passt
+    let g = gdtf_xml(&xml.replace(r#"DMXOffset="7""#, r#"DMXOffset="8388608.511""#)).unwrap();
+    assert_eq!(g.modes[0].breaks[&2], u32::MAX);
+}
+
+#[test]
+fn unvollstaendige_geometrie_ergibt_keine_teilsumme() {
+    // Tief verschachtelt: Die zweite Lampe liegt hinter der Grenze.
+    let tief = |n: usize| {
+        format!(
+            r#"<GDTF><FixtureType Name="Tief"><Geometries><Geometry Name="A"><Beam Name="L1" PowerConsumption="10"/>{}<Beam Name="L2" PowerConsumption="500"/>{}</Geometry></Geometries><DMXModes><DMXMode Name="M" Geometry="A"><DMXChannels><DMXChannel Geometry="A" Offset="5"/></DMXChannels></DMXMode></DMXModes></FixtureType></GDTF>"#,
+            r#"<Geometry Name="G">"#.repeat(n),
+            "</Geometry>".repeat(n)
+        )
+    };
+    let paket = |n| zip(&[("description.xml", tief(n).as_bytes())]);
+    let gut = import_gdtf(&paket(39)).unwrap();
+    assert_eq!(gut.types[0].watts, Some(510.0));
+    assert!(!gut.notes.iter().any(|n| n.contains("verschachtelt")));
+
+    let zu_tief = import_gdtf(&paket(40)).unwrap();
+    assert_eq!(zu_tief.types[0].watts, None);
+    assert!(zu_tief.notes.iter().any(|n| n.contains("verschachtelt")));
+
+    let gd = paket(40);
+    let plan = mvr(
+        r#"<ChildList><Fixture uuid="A" name="X"><GDTFSpec>Tief</GDTFSpec><GDTFMode>M</GDTFMode></Fixture></ChildList>"#,
+        &[("Tief.gdtf", &gd)],
+    );
+    let r = import_mvr(&plan).unwrap();
+    assert_eq!(r.types[0].watts, None);
+    assert!(r.notes.iter().any(|n| n.contains("verschachtelt")));
+}

@@ -1,5 +1,5 @@
 //! Einlesen von .gdtf (DIN SPEC 15800) und .mvr (DIN SPEC 15801).
-use crate::dmx::parse_address;
+use crate::dmx::{SLOTS, parse_address};
 use crate::model::*;
 use roxmltree::Node as Xml;
 use serde::Serialize;
@@ -17,6 +17,8 @@ pub struct Mode {
     pub watts: Option<f64>,
     pub watts_source: String,
     pub cos_phi: Option<f64>,
+    /// Geometrie nicht vollständig ausgewertet: Kanalzahl unsicher, Leistung bleibt leer.
+    pub incomplete: bool,
 }
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct Gdtf {
@@ -94,11 +96,14 @@ struct Walk {
     lamp: f64,
     lamp_n: u32,
     visits: u32,
+    /// Zu groß oder zu tief verschachtelt, die Summen sind unvollständig.
+    cut: bool,
 }
 
 fn walk(top: &BTreeMap<&str, Xml>, g: Xml, ctx: &Ctx, depth: u32, w: &mut Walk) {
     w.visits += 1;
     if depth > 40 || w.visits > 50_000 {
+        w.cut = true;
         return;
     }
     w.seen
@@ -138,7 +143,8 @@ fn walk(top: &BTreeMap<&str, Xml>, g: Xml, ctx: &Ctx, depth: u32, w: &mut Walk) 
                 let off = b
                     .attribute("DMXOffset")
                     .and_then(parse_address)
-                    .map_or(1, |p| (p.universe - 1) * 512 + p.address);
+                    .and_then(|p| (p.universe - 1).checked_mul(SLOTS)?.checked_add(p.address))
+                    .unwrap_or(1);
                 c.offsets.insert(brk, off);
                 c.overwrite = Some((brk, off)); // Der letzte Break gilt für "Overwrite".
             }
@@ -243,7 +249,10 @@ pub fn gdtf_xml(xml: &str) -> Result<Gdtf, String> {
                 *e = (*e).max(end);
             }
         }
-        if w.consumer_n > 0 {
+        mode.incomplete = w.cut;
+        if w.cut {
+            // Eine Teilsumme wäre zu klein und sähe trotzdem gültig aus.
+        } else if w.consumer_n > 0 {
             mode.watts = Some(w.consumer);
             mode.watts_source = "gdtf".into();
             mode.cos_phi = w.cos;
@@ -294,8 +303,14 @@ pub fn import_gdtf(bytes: &[u8]) -> Result<Import, String> {
     if r.types.is_empty() {
         return Err("Die GDTF-Datei enthält keinen DMX-Modus".into());
     }
+    if g.modes.iter().any(|m| m.incomplete) {
+        r.notes.push(incomplete_note(&g.name));
+    }
     power_note(&mut r);
     Ok(r)
+}
+fn incomplete_note(name: &str) -> String {
+    format!("{name}: Geometrie zu groß oder verschachtelt, Kanäle und Watt bitte prüfen")
 }
 
 type M = [[f64; 3]; 4];
@@ -430,6 +445,13 @@ impl Mvr<'_> {
                 ..Default::default()
             },
         };
+        if let Some(g) = &self.gdtf[&key.0]
+            && g.modes.iter().any(|m| m.name == t.mode && m.incomplete)
+        {
+            self.out
+                .notes
+                .push(incomplete_note(&format!("{} / {}", g.name, t.mode)));
+        }
         self.out.types.push(t);
         self.types.insert(key, self.out.types.len() - 1);
         self.out.types.len() - 1
