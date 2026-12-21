@@ -5,6 +5,9 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 ## 1. Server und Apps
 
 - Ein Server auf Docker-Basis, dazu eine Website und Apps für Mac, Windows und Linux. Alles in Rust.
+- Es gibt bis zu zwei Hauptserver. Alle nutzen Server 1. Fällt er aus, übernimmt Server 2 von selbst. Ist Server 1 zurück, gleichen sich beide ab, und alle nutzen wieder Server 1.
+- Die Website läuft auf beiden Hauptservern. Solange Server 1 erreichbar ist, leitet Server 2 alles an ihn weiter.
+- Welcher Server der erste und welcher der zweite ist, stellen nur Admins ein, und zwar auf der Website. Die Apps kennen beide Adressen.
 - Jede App funktioniert auch allein ohne Server.
 - Über den Server laufen Abgleich und Backups.
 - Anmeldung über OIDC (zum Beispiel Keycloak) oder mit lokalem Konto.
@@ -15,6 +18,8 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Ein Projekt hat eine Location, eine Dauer und optional ein 3D-Modell.
 - Ein Modell-Viewer existiert bereits als Website. Der Projektinhaber liefert ihn nach, bitte keinen neuen bauen.
 - Eine Checkliste zeigt alles, was noch offen ist.
+- Projekte lassen sich direkt als Kalender exportieren.
+- Der Server ist zugleich ein CalDAV-Server. Kalender-Apps zeigen darüber die Projekte mit ihrer Dauer als Termine. Ändern lassen sie sich nur im Event Planner.
 
 ## 3. Dateien und Freigaben
 
@@ -45,7 +50,7 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 ## 7. Gemeinsame Bereiche
 
 - Ein eigener, globaler GDTF-Share zum Hochladen von `.gdtf`-Dateien
-- Ein Plugin-Share
+- Ein Plugin-Share zum Hoch- und Herunterladen von Plugins für Lichtpulte, zum Beispiel Lua-Plugins für die grandMA3. Der Event Planner führt sie nicht aus.
 - Ein Wiki in der App
 
 ## 8. Nutzer und Rechte
@@ -62,13 +67,13 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 
 ## 10. Temporärer Server im lokalen Netz
 
-- Ist der Hauptserver nicht erreichbar, kann ein festgelegter PC zum temporären Server werden. Er liefert dann auch die Website aus.
+- Ist kein Hauptserver erreichbar, kann ein festgelegter PC zum temporären Server werden. Er liefert dann auch die Website aus.
 - Beim Einrichten entsteht auf diesem PC ein eigener lokaler Admin.
 - Andere Geräte finden den temporären Server automatisch, ohne eine Adresse einzutippen.
 - Zusätzlich zur Adresse wird eine feste Kennung gespeichert. Ändert sich die Adresse per DHCP, übernehmen die Geräte die neue anhand dieser Kennung.
 - Beide Seiten prüfen sich gegenseitig per Token.
 - Der lokale Admin nimmt Anfragen an oder lehnt sie ab und kann alle auf einmal rauswerfen.
-- Erreicht nur ein anderes Gerät den Hauptserver, arbeiten trotzdem alle über den temporären Server. Er schickt die Daten über das verbundene Gerät.
+- Erreicht nur ein anderes Gerät einen Hauptserver, arbeiten trotzdem alle über den temporären Server. Er schickt die Daten über das verbundene Gerät.
 
 ## 11. Qualität
 

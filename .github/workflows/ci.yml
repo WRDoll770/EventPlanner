@@ -39,6 +39,9 @@ jobs:
       - run: rustup toolchain install
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      # Braucht Multicast, darum nicht Teil von „cargo test“.
+      - name: Suche im echten Netz des Rechners
+        run: cargo test --locked -p ep-discovery --test local_network -- --ignored --nocapture
 
   proofs:
     name: Beweise (Kani)
