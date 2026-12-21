@@ -287,6 +287,7 @@ fn to_type(id: String, g: &Gdtf, m: &Mode) -> FixtureType {
         cos_phi: m.cos_phi,
         channels: m.breaks.values().copied().collect(),
         watts_source: m.watts_source.clone(),
+        ..Default::default()
     }
 }
 /// Eine .gdtf-Datei ergibt einen Gerätetyp je DMX-Modus.
