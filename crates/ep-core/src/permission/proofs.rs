@@ -1,0 +1,94 @@
+//! Beweise für `cargo kani -p ep-core`. `kani::any()` steht für jeden möglichen Wert.
+
+use super::*;
+
+fn any_keycloak_role() -> Option<KeycloakAdminRole> {
+    kani::any::<bool>().then_some(KeycloakAdminRole(()))
+}
+
+/// Jede Person, die sich über einen der beiden Wege anmelden kann.
+fn any_person() -> Person {
+    let account = kani::any();
+    if kani::any() {
+        Person::from_local_login(account, &kani::any())
+    } else {
+        Person::from_keycloak_login(account, any_keycloak_role())
+    }
+}
+
+/// Keine Rechteänderung macht jemanden zum Admin, egal wer ändert, welches
+/// Konto betroffen ist und wie sich die Person danach anmeldet.
+///
+/// Die Konten sind beliebig, darum gilt das auch für jede Folge von Änderungen.
+#[kani::proof]
+fn permission_change_never_makes_an_admin() {
+    let before: Account = kani::any();
+    let setup: InitialSetup = kani::any();
+    let result = any_person().change_permission(before, kani::any(), kani::any());
+    kani::cover!(result.is_ok(), "eine Änderung gelingt");
+
+    if let Ok(after) = result {
+        assert!(after.id() == before.id());
+        assert!(
+            Person::from_local_login(after, &setup).is_admin()
+                == Person::from_local_login(before, &setup).is_admin()
+        );
+        // Ohne Rolle im Token bleibt die Person auch über Keycloak kein Admin.
+        assert!(!Person::from_keycloak_login(after, None).is_admin());
+    }
+}
+
+/// Wer kein Admin ist, ändert keine Rechte, auch nicht die eigenen.
+#[kani::proof]
+fn only_admins_change_permissions() {
+    let actor = any_person();
+    kani::assume(!actor.is_admin());
+    let target = if kani::any() {
+        actor.account()
+    } else {
+        kani::any()
+    };
+    kani::cover!(target.id() == actor.account().id(), "eigenes Konto");
+    kani::cover!(target.id() != actor.account().id(), "fremdes Konto");
+
+    assert!(actor.change_permission(target, kani::any(), kani::any()) == Err(Denied::NotAdmin));
+}
+
+/// Eine Änderung trifft genau das gewählte Recht.
+#[kani::proof]
+fn change_affects_only_the_chosen_permission() {
+    let target: Account = kani::any();
+    let changed: Permission = kani::any();
+    let other: Permission = kani::any();
+    let enabled = kani::any();
+    let result = any_person().change_permission(target, changed, enabled);
+    kani::cover!(result.is_ok(), "eine Änderung gelingt");
+
+    if let Ok(after) = result {
+        assert!(after.permissions().contains(changed) == enabled);
+        if other != changed {
+            assert!(after.permissions().contains(other) == target.permissions().contains(other));
+        }
+    }
+}
+
+/// Nach der Einrichtung bleibt es bei dem einen lokalen Admin.
+#[kani::proof]
+fn setup_completes_only_once() {
+    let mut setup = InitialSetup::open();
+    let first: Id = kani::any();
+    let second: Id = kani::any();
+
+    assert!(setup.local_admin().is_none());
+    assert!(setup.complete(first).is_ok());
+    assert!(setup.complete(second) == Err(SetupAlreadyCompleted));
+    assert!(setup.local_admin() == Some(first));
+}
+
+/// Fehlt ein neues Recht in `Permission::ALL`, ginge es beim Speichern verloren.
+#[kani::proof]
+#[kani::unwind(6)]
+fn every_permission_is_listed() {
+    let permission: Permission = kani::any();
+    assert!(Permission::ALL.contains(&permission));
+}
