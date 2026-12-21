@@ -15,6 +15,8 @@ pub struct Settings {
     pub simultaneity: f64,
     /// Ab dieser Abweichung (größte minus kleinste Phase, bezogen auf die Belastbarkeit) wird gewarnt.
     pub max_imbalance: f64,
+    /// Ab diesem Spannungsfall bis zum Gerät wird gewarnt, Anteil der Nennspannung.
+    pub max_voltage_drop: f64,
     /// Höchstzahl Geräte je Stromkreis (Einschaltstrom), 0 = keine Grenze.
     pub max_per_circuit: u32,
     /// Höchstzahl DMX-Geräte je Linie.
@@ -32,6 +34,7 @@ impl Default for Settings {
             reserve: 0.2,
             simultaneity: 1.0,
             max_imbalance: 0.25,
+            max_voltage_drop: 0.04,
             max_per_circuit: 0,
             max_per_line: 24,
             max_line_m: 300.0,
@@ -82,6 +85,16 @@ pub struct Fixture {
     pub shared_address: bool,
 }
 
+/// Kupferleitung. Fehlt eine Angabe, wird der Spannungsfall nicht geprüft.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Cable {
+    /// Einfache Länge, 0 = keine Leitung dazwischen.
+    pub length_m: Option<f64>,
+    /// Querschnitt je Leiter in mm².
+    pub area_mm2: Option<f64>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Feed {
@@ -101,6 +114,8 @@ pub struct Feed {
     pub three_phase_outlets: u32,
     /// Absicherung je Phase eines Drehstromanschlusses.
     pub three_phase_amps: f64,
+    /// Leitung vom Anschluss bis zum Verteiler.
+    pub cable: Cable,
     pub x: f64,
     pub y: f64,
     pub z: f64,
@@ -117,6 +132,7 @@ impl Default for Feed {
             circuit_amps: 16.0,
             three_phase_outlets: 0,
             three_phase_amps: 16.0,
+            cable: Cable::default(),
             x: 0.0,
             y: 0.0,
             z: 0.0,
@@ -210,6 +226,8 @@ pub struct Project {
     pub types: Vec<FixtureType>,
     pub fixtures: Vec<Fixture>,
     pub feeds: Vec<Feed>,
+    /// Leitung vom Verteiler bis zum letzten Gerät, Schlüssel ist die Stromkreis-Kennung.
+    pub circuit_cables: BTreeMap<String, Cable>,
     pub nodes: Vec<Node>,
     pub lines: Vec<Line>,
 }
