@@ -4,8 +4,9 @@
 //! - Dreiphasig, symmetrisch: I je Phase = P / (3 · U · cos φ).
 //!   Das ist P = √3 · U_LL · I · cos φ mit U_LL = √3 · U, Quelle in der `README.md`.
 use crate::model::*;
+use crate::voltage_drop::{self, DropStatus, VoltageDrop};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const EPS: f64 = 1e-9;
 
@@ -51,6 +52,8 @@ pub struct CircuitLoad {
     pub load: f64,
     pub watts: f64,
     pub fixtures: Vec<String>,
+    /// Vom Anschluss bis zum letzten Gerät, also einschließlich der Zuleitung.
+    pub voltage_drop: VoltageDrop,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct FeedLoad {
@@ -61,6 +64,8 @@ pub struct FeedLoad {
     pub phases: Vec<f64>,
     pub neutral: Option<f64>,
     pub watts: f64,
+    /// Nur bis zum Verteiler, auf der ungünstigsten Phase.
+    pub voltage_drop: VoltageDrop,
 }
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PowerReport {
@@ -102,29 +107,36 @@ pub fn evaluate(p: &Project) -> PowerReport {
                 load: 0.0,
                 watts: 0.0,
                 fixtures: vec![],
+                voltage_drop: VoltageDrop::default(),
             });
         }
     }
+    // Stromkreise mit Geräten, deren Last unten nicht mitzählt.
+    let mut incomplete = BTreeSet::new();
     for f in &p.fixtures {
+        let circuit = f.circuit.as_ref().and_then(|c| index.get(c)).copied();
         let Some(t) = types.get(f.type_id.as_str()) else {
+            incomplete.extend(circuit);
             r.missing_watts.push(f.id.clone());
             continue;
         };
         let Some(i) = current(t, s) else {
+            incomplete.extend(circuit);
             r.missing_watts.push(f.id.clone());
             continue;
         };
         let w = t.watts.unwrap_or(0.0);
         r.total_watts += w;
         r.total_amps += i * phases(t);
-        match f.circuit.as_ref().and_then(|c| index.get(c)) {
-            Some(&k) if r.circuits[k].phase.is_none() != t.three_phase => {
+        match circuit {
+            Some(k) if r.circuits[k].phase.is_none() != t.three_phase => {
                 r.wrong_outlet.push(f.id.clone());
                 if i > 0.0 {
+                    incomplete.insert(k);
                     r.unassigned.push(f.id.clone());
                 }
             }
-            Some(&k) => {
+            Some(k) => {
                 let c = &mut r.circuits[k];
                 c.load += i;
                 c.watts += w;
@@ -235,7 +247,20 @@ pub fn evaluate(p: &Project) -> PowerReport {
             phases: ph,
             neutral,
             watts,
+            voltage_drop: VoltageDrop::default(),
         });
+    }
+    voltage_drop::check(p, &mut r, &incomplete);
+    for (f, load) in p.feeds.iter().zip(&r.feeds) {
+        if load.voltage_drop.status == DropStatus::TooHigh {
+            r.issues.push(Issue::new(
+                Warning,
+                "strom",
+                "voltage_drop",
+                format!("{}: {}", f.name, load.voltage_drop.text),
+                vec![f.id.clone()],
+            ));
+        }
     }
     for c in &r.circuits {
         let feed = p
@@ -275,6 +300,15 @@ pub fn evaluate(p: &Project) -> PowerReport {
                     de(c.load),
                     de(c.usable)
                 ),
+                refs(),
+            ));
+        }
+        if c.voltage_drop.status == DropStatus::TooHigh {
+            r.issues.push(Issue::new(
+                Warning,
+                "strom",
+                "voltage_drop",
+                format!("{label}: {}", c.voltage_drop.text),
                 refs(),
             ));
         }
