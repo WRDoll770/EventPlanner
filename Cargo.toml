@@ -9,6 +9,8 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# `kani` setzt der gleichnamige Beweisprüfer beim Übersetzen.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 # Das Modell durchsucht Millionen Zustände. Ohne Optimierung dauert das zu lange.
 [profile.dev.package.ep-sync-model]
