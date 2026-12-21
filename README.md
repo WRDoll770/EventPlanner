@@ -12,7 +12,7 @@ Eine App, mit der Teams Veranstaltungen technisch planen: Projekte, Dateien, Str
 - **DMX-Planer:** Adressen, Nodes und Kabelwege in 2D und 3D, mit Import aus MVR und GDTF
 - **Material und Packliste:** Was ist wo, und ist es schon für ein anderes Projekt eingeplant?
 - **Checkliste** mit allem, was im Projekt noch offen ist
-- **GDTF-Share, Plugin-Share und Wiki**
+- **GDTF-Share, Plugin-Share** für Lichtpult-Plugins **und Wiki**
 - **Nutzerverwaltung,** in der nur Admins Rechte vergeben
 - **Eigener Server** mit Docker, dazu ein temporärer Server im lokalen Netz, falls der Hauptserver ausfällt
 
