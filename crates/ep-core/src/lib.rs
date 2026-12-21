@@ -6,11 +6,15 @@
 
 mod id;
 mod permission;
+mod share;
 mod timestamp;
 
 pub use id::{Id, ParseIdError};
 pub use permission::{
     Account, Denied, InitialSetup, KeycloakAdminRole, Object, Permission, PermissionSet, Person,
     SetupAlreadyCompleted,
+};
+pub use share::{
+    AccessDenied, FileTree, LinkAccess, LinkProtection, PasswordCheck, ShareLink, TreeError,
 };
 pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};
