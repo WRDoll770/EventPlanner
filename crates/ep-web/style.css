@@ -19,6 +19,9 @@
   --field: light-dark(#fff, #0a1618);
   --field-line: light-dark(#7d9194, #6c878b);
 }
+/* Alle Farben oben folgen color-scheme. Ohne Wahl entscheidet das Gerät. */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 
 * { box-sizing: border-box; min-width: 0; }
 body {
@@ -58,6 +61,8 @@ main:focus { outline: none; }
 .side nav a.on { background: #fff; color: #0c4249; }
 .storage { margin-top: auto; padding: 0 12px; font-size: 14px; line-height: 1.4; }
 .storage b, .storage span { display: block; }
+.theme { display: grid; gap: 4px; padding: 0 12px; font-size: 14px; }
+.theme select { font: inherit; color: #fff; background: #0c3a40; border: 1px solid #ffffff80; border-radius: 8px; min-height: 44px; padding: 0 10px; }
 main {
   padding: clamp(20px, 3vw, 40px) clamp(16px, 3.4vw, 52px) 90px;
   max-width: 1280px;
@@ -102,6 +107,7 @@ input, textarea {
   border-radius: 8px;
   background: var(--field);
 }
+::placeholder { color: var(--soft); opacity: 1; }
 textarea { resize: vertical; }
 [aria-invalid="true"] { border-color: var(--hot); }
 .problem { color: var(--hot); }
@@ -171,7 +177,9 @@ form { display: grid; gap: 16px; }
   .shell { display: block; }
   .side { position: static; height: auto; padding: 8px 16px 12px; flex-flow: row wrap; align-items: center; gap: 6px 12px; }
   .brand { padding: 0; }
-  .storage { margin: 0; padding: 0; flex-basis: 100%; }
+  .storage { margin: 0; padding: 0; flex: 1 1 180px; }
+  .theme { padding: 0; }
+  .theme span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .storage b, .storage span { display: inline; }
   .storage b::after { content: ". "; }
 }

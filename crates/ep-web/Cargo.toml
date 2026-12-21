@@ -22,10 +22,12 @@ wasm-bindgen = "0.2.130"
 version = "0.3.107"
 features = [
   "Document",
+  "Element",
   "HtmlDialogElement",
   "HtmlElement",
   "Location",
   "Navigator",
   "ServiceWorkerContainer",
+  "Storage",
   "Window",
 ]

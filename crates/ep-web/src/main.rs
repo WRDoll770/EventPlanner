@@ -10,6 +10,7 @@ mod project_list;
 mod project_page;
 mod route;
 mod state;
+mod theme;
 mod timeline;
 
 fn main() {

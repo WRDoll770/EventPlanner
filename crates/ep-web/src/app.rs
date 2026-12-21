@@ -9,6 +9,7 @@ use crate::{
     project_page::ProjectPage,
     route::Route,
     state::{AppState, Data, Dialog, app_state},
+    theme::ThemeChoice,
 };
 
 #[component]
@@ -91,6 +92,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                 </a>
             </nav>
             <StorageStatus />
+            <ThemeChoice />
         </header>
     }
 }
