@@ -22,7 +22,7 @@ curl http://localhost:8080/health
 | --- | --- |
 | Protokoll ansehen | `docker compose logs --follow` |
 | Beenden | `docker compose down` |
-| Neue Version holen | `git pull`, danach `docker compose up --build --detach --wait` |
+| Neue Version holen | `git pull`, danach `docker compose up --build --detach` |
 
 Nach einem Neustart des Rechners startet der Server von selbst wieder, außer du hast ihn beendet.
 
@@ -30,7 +30,7 @@ Nach einem Neustart des Rechners startet der Server von selbst wieder, außer du
 
 Alles Dauerhafte liegt im Container unter `/data`, im Docker-Volume `event-planner_data`. Es bleibt bei Neustarts, Updates und `docker compose down` erhalten.
 
-**Vorsicht:** `docker compose down --volumes` löscht alle Daten. Automatische Backups gibt es noch nicht (#20).
+**Vorsicht:** `docker compose down --volumes` löscht alle Daten. Automatische Backups entstehen erst, wenn du sie einrichtest, siehe [Backups](backup.md).
 
 Statt des Volumes geht auch ein eigener Ordner. Der Server läuft als Nutzer 65532, nicht als root. Dieser Nutzer muss dort schreiben dürfen, unter Linux zum Beispiel so:
 
@@ -48,6 +48,7 @@ Diese Werte liest `compose.yaml` aus der Umgebung oder aus einer Datei `.env` da
 | --- | --- | --- |
 | `EP_PUBLISH` | Adresse und Port auf dem Rechner | `127.0.0.1:8080` |
 | `EP_LOG` | Protokoll: `error`, `warn`, `info` oder `debug` | `info` |
+| `EP_BACKUP_…` | Backups, siehe [Backups](backup.md#einstellungen) | aus |
 
 Ohne Docker, zum Beispiel beim Entwickeln, liest das Programm diese Variablen:
 
@@ -56,6 +57,8 @@ Ohne Docker, zum Beispiel beim Entwickeln, liest das Programm diese Variablen:
 | `EP_DATA_DIR` | Datenverzeichnis, muss schon vorhanden sein | Pflicht |
 | `EP_LISTEN` | IP-Adresse und Port | `127.0.0.1:8080` |
 | `EP_LOG` | wie oben | `info` |
+| `EP_BACKUP_DIR` | Ordner für Backups, nötig zusammen mit `EP_BACKUP_KEY` | keiner |
+| `EP_BACKUP_KEY`, `EP_BACKUP_TIME`, `EP_BACKUP_KEEP_DAYS` | wie unter [Backups](backup.md#einstellungen) | aus |
 
 ```sh
 mkdir -p target/data
@@ -81,7 +84,7 @@ Docker fragt das alle 30 Sekunden ab und zeigt das Ergebnis mit `docker compose 
 
 ## Beenden
 
-Beim Stoppsignal nimmt der Server keine neuen Anfragen an. Laufende bekommen noch 6 Sekunden, dann schließt er die Datenbank. Gespeicherte Änderungen überstehen auch einen Absturz.
+Beim Stoppsignal nimmt der Server keine neuen Anfragen an. Laufende bekommen noch 6 Sekunden, dann schließt er die Datenbank. Ein laufendes Backup bricht er ab und beginnt es nach dem Start neu. Gespeicherte Änderungen überstehen auch einen Absturz.
 
 ## Container testen
 

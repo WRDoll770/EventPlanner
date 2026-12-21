@@ -3,10 +3,15 @@
 //! Der Server spricht unverschlüsseltes HTTP. Für HTTPS sorgt vorerst ein
 //! vorgeschalteter Proxy, siehe `docs/server.md`.
 
+pub mod backup;
 mod config;
+mod data_dir;
 mod health;
 mod server;
+mod update;
 
-pub use config::{Config, ConfigError, listen_address};
+pub use config::{BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, ConfigError, listen_address};
+pub use data_dir::{DataDir, DataDirError};
 pub use health::{HealthError, query_health};
 pub use server::{router, serve};
+pub use update::{backup_is_needed, open_database};

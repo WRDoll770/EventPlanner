@@ -1,0 +1,92 @@
+//! Automatische Backups und ihre Wiederherstellung, siehe `docs/backup.md`.
+
+mod archive;
+mod error;
+mod key;
+mod restore;
+mod run;
+mod schedule;
+
+use std::{
+    fs::{self, File, OpenOptions},
+    io,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+use tokio::task::spawn_blocking;
+
+pub use error::BackupError;
+pub use key::{BackupKey, InvalidBackupKey};
+pub use restore::{Restored, restore};
+pub use run::{Backups, Finished};
+pub use schedule::{InvalidTimeOfDay, TimeOfDay};
+
+/// Alle fertigen Backups in `folder`, die ältesten zuerst. Andere Dateien
+/// bleiben unbeachtet.
+pub fn list(folder: &Path) -> Result<Vec<(SystemTime, PathBuf)>, BackupError> {
+    let failed = |error| BackupError::io(folder, error);
+    if !folder.is_dir() {
+        return Err(BackupError::FolderMissing(folder.to_owned()));
+    }
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let name = entry.file_name();
+        if let Some(time) = name.to_str().and_then(schedule::parse_file_name) {
+            found.push((time, entry.path()));
+        }
+    }
+    found.sort_unstable();
+    Ok(found)
+}
+
+/// Führt etwas aus, das auf das Laufwerk wartet.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, BackupError> + Send + 'static,
+) -> Result<T, BackupError> {
+    match spawn_blocking(work).await {
+        Ok(result) => result,
+        Err(error) => match error.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            Err(_) => Err(BackupError::Cancelled),
+        },
+    }
+}
+
+/// Legt eine neue Datei an, auf Unix mit den angegebenen Zugriffsrechten.
+fn create_file(path: &Path, mode: u32) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode & 0o777);
+    #[cfg(not(unix))]
+    let _ = mode;
+    options.open(path)
+}
+
+/// Legt einen leeren Ordner an, in den nur der Server sehen darf. Ein Rest von
+/// einem früheren Versuch verschwindet.
+fn create_private_folder(path: &Path) -> io::Result<()> {
+    remove_folder(path)?;
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
+}
+
+fn remove_folder(path: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Sichert, dass Umbenennungen auch einen Stromausfall überstehen. Windows
+/// bietet das für Ordner nicht an.
+fn sync_folder(path: &Path) -> io::Result<()> {
+    if cfg!(unix) {
+        File::open(path)?.sync_all()?;
+    }
+    Ok(())
+}
