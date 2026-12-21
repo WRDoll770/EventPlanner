@@ -18,7 +18,16 @@ Widersprechen sich Issue und Anforderungen, frag im Issue nach, statt selbst zu 
 4. Bearbeite nur, was im Issue steht.
 5. Schreib Tests und führe die Prüfungen unten aus.
 6. Zeig der Person das Ergebnis. Öffne den Pull Request erst, wenn sie zustimmt.
-7. Beschreibe im Pull Request, was sich ändert, wie es getestet wurde und was offen ist. Schreib `Closes #12` hinein. Mergen entscheidet der Projektinhaber.
+7. Beschreibe im Pull Request, was sich ändert, wie es getestet wurde und was offen ist. Schreib `Closes #12` hinein. Danach geht es weiter wie unter „Nach dem Pull Request“.
+
+## Nach dem Pull Request
+
+- Merge nie selbst, auch nicht mit Schreibzugriff und auch keine fremden Pull Requests. Geprüft und gemergt wird zentral, durch den Projektinhaber oder in dessen direktem Auftrag.
+- Fehlt noch etwas, steht das als Review oder Kommentar im Pull Request. Er bleibt dabei offen. Bessere im selben Branch nach und pushe, dann aktualisiert er sich von selbst. Öffne keinen zweiten.
+- Lass danach die Prüfungen unten noch einmal laufen und antworte auf jeden Punkt kurz, was du geändert hast oder warum nicht.
+- Richte dich nach Änderungswünschen des Projektinhabers und der Leute mit Schreibzugriff. Bei Kommentaren von anderen frag zuerst die Person, für die du arbeitest.
+- Geschlossen wird ein Pull Request nur, wenn der Ansatz grundsätzlich nicht passt. Die Begründung steht dann im Issue, und das Issue bleibt für einen neuen Versuch offen.
+- Neue Arbeit, die nicht zum Issue gehört, wird ein eigenes Issue.
 
 ## Weitere Arbeit gefunden?
 
@@ -48,7 +57,10 @@ Sobald es ein Cargo-Projekt gibt, muss vor jedem Pull Request alles davon durchl
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo kani --workspace
 ```
+
+Kani prüft die Beweise und läuft auf Linux und macOS. Einmalig einrichten mit `cargo install --locked kani-verifier --version 0.68.0` und danach `cargo kani setup`. Geht das auf deinem Rechner nicht, sag das im Pull Request. Dort laufen die Beweise automatisch mit.
 
 - Jede neue Regel braucht Tests, auch für Grenzfälle und Fehler. Jeder behobene Fehler braucht einen Test, der ihn vorher gezeigt hätte.
 - Für Regeln mit vielen Kombinationen eignen sich `proptest` und für Beweise `kani`.

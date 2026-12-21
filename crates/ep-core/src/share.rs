@@ -14,7 +14,7 @@ use std::{
     fmt, iter,
 };
 
-use crate::{Id, Object, Permission, Person};
+use crate::{Id, Object, Permission, Person, WallTime};
 
 /// Ordner und Dateien eines Projekts mit ihren Freigaben.
 ///
@@ -182,7 +182,7 @@ impl FileTree {
 pub struct ShareLink {
     target: Id,
     protection: LinkProtection,
-    expires_at_unix_millis: Option<u64>,
+    expires_at: Option<WallTime>,
     revoked: bool,
 }
 
@@ -192,15 +192,15 @@ impl ShareLink {
         Self {
             target,
             protection,
-            expires_at_unix_millis: None,
+            expires_at: None,
             revoked: false,
         }
     }
 
     /// Ab diesem Zeitpunkt gilt der Link nicht mehr.
     #[must_use]
-    pub const fn expiring_at(mut self, unix_millis: u64) -> Self {
-        self.expires_at_unix_millis = Some(unix_millis);
+    pub const fn expiring_at(mut self, end: WallTime) -> Self {
+        self.expires_at = Some(end);
         self
     }
 
@@ -208,10 +208,7 @@ impl ShareLink {
         if self.revoked {
             return Err(AccessDenied::LinkRevoked);
         }
-        if self
-            .expires_at_unix_millis
-            .is_some_and(|end| access.now_unix_millis >= end)
-        {
+        if self.expires_at.is_some_and(|end| access.now >= end) {
             return Err(AccessDenied::LinkExpired);
         }
         match self.protection {
@@ -240,7 +237,7 @@ pub enum LinkProtection {
 /// Was beim Aufruf eines Links bekannt ist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LinkAccess {
-    pub now_unix_millis: u64,
+    pub now: WallTime,
     pub password: PasswordCheck,
     pub signed_in: bool,
 }

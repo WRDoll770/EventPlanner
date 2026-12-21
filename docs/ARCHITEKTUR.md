@@ -16,6 +16,7 @@
 | `ep-core` | Zusammenführen, Konflikte, Rechte und Zustände, ohne Netz, Uhr oder Dateizugriff |
 | `ep-store` | Datenbank und Dateiablage |
 | `ep-sync` | Protokoll, Verbindungen, Weiterleitung über andere Geräte |
+| `ep-sync-model` | Modell des Abgleichs zum Prüfen, kein Teil der App. Siehe [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md) |
 | `ep-server` | HTTP-Schnittstelle, Website, Anmeldung, Backups, Updates |
 | `ep-discovery` | Suche im lokalen Netz |
 | `ep-app` | Desktop-App |
@@ -51,13 +52,13 @@ Ein Konflikt entsteht nur, wenn zwei Personen dasselbe Feld geändert haben, ohn
 ## Getroffene Entscheidungen
 
 - **E1 (21.12.2026):** Am temporären Server können die Apps alles. Der Browser arbeitet dort nur bei bestehender Verbindung und speichert nichts offline.
+- **E2 (21.12.2026):** Der festgelegte PC übernimmt nach 30 Sekunden ohne Hauptserver von selbst.
 - **E7 (21.12.2026):** Material wird als Stückzahl geführt. Einzelne Geräte bekommen nur wo nötig zusätzlich eine Seriennummer.
 
 ## Offene Entscheidungen
 
 | Nr. | Frage | Vorschlag |
 | --- | --- | --- |
-| E2 | Startet der temporäre Server von selbst? | Ja, nach 30 Sekunden ohne Hauptserver. |
 | E3 | Wie lange bleibt ein Gerät ohne Hauptserver angemeldet? | 14 Tage |
 | E4 | Was gilt, wenn zwei Admins sich widersprechen? | Es wird gefragt, die erste Entscheidung gilt. |
 | E5 | Dürfen Gäste ohne Konto am temporären Server mitarbeiten? | Nur lesen, nur in freigegebenen Projekten. |

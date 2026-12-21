@@ -7,6 +7,7 @@
 mod id;
 mod permission;
 mod share;
+mod timestamp;
 
 pub use id::{Id, ParseIdError};
 pub use permission::{
@@ -16,3 +17,4 @@ pub use permission::{
 pub use share::{
     AccessDenied, FileTree, LinkAccess, LinkProtection, PasswordCheck, ShareLink, TreeError,
 };
+pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};

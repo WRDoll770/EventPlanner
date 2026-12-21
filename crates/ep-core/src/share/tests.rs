@@ -14,10 +14,10 @@ const USER: Id = Id::from_u128(101);
 const OTHER: Id = Id::from_u128(102);
 
 const LINK: Id = Id::from_u128(200);
-const NOW: u64 = 1_000;
+const NOW: WallTime = WallTime::from_unix_millis(1_000);
 
 const VISITOR: LinkAccess = LinkAccess {
-    now_unix_millis: NOW,
+    now: NOW,
     password: PasswordCheck::Missing,
     signed_in: false,
 };
@@ -206,15 +206,15 @@ fn file_link_reaches_neither_neighbors_nor_the_folder_above() {
 #[test]
 fn link_expires_exactly_at_the_given_time() {
     let tree = tree_with_link(ShareLink::new(PLAN, LinkProtection::Open).expiring_at(NOW));
-    let at = |now_unix_millis| {
+    let at = |millis| {
         let access = LinkAccess {
-            now_unix_millis,
+            now: WallTime::from_unix_millis(millis),
             ..VISITOR
         };
         tree.check_link(LINK, access, PLAN)
     };
-    assert_eq!(at(NOW - 1), Ok(()));
-    assert_eq!(at(NOW), Err(AccessDenied::LinkExpired));
+    assert_eq!(at(NOW.as_unix_millis() - 1), Ok(()));
+    assert_eq!(at(NOW.as_unix_millis()), Err(AccessDenied::LinkExpired));
     assert_eq!(at(u64::MAX), Err(AccessDenied::LinkExpired));
 }
 
@@ -222,7 +222,7 @@ fn link_expires_exactly_at_the_given_time() {
 fn link_without_expiry_never_expires() {
     let tree = tree_with_link(ShareLink::new(PLAN, LinkProtection::Open));
     let access = LinkAccess {
-        now_unix_millis: u64::MAX,
+        now: WallTime::from_unix_millis(u64::MAX),
         ..VISITOR
     };
     assert_eq!(tree.check_link(LINK, access, PLAN), Ok(()));
