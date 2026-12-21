@@ -50,7 +50,7 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 ## 7. Gemeinsame Bereiche
 
 - Ein eigener, globaler GDTF-Share zum Hochladen von `.gdtf`-Dateien
-- Ein Plugin-Share zum Hoch- und Herunterladen von Plugins für Lichtpulte, zum Beispiel Lua-Plugins für die grandMA3. Der Event Planner führt sie nicht aus.
+- Ein Plugin-Share zum Hoch- und Herunterladen von Plugins für Lichtpulte, zum Beispiel Lua-Plugins für die grandMA3. Der Event Planner führt sie nicht aus. Jedes Plugin hat eine eigene Seite mit Beschreibung, Bildern und allen Versionen zum Herunterladen.
 - Ein Wiki in der App
 
 ## 8. Nutzer und Rechte
