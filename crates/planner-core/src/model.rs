@@ -43,12 +43,36 @@ impl Default for Settings {
     }
 }
 
+/// Gewerk. Ton soll getrennten Strom bekommen, alle anderen dürfen sich Stromkreise teilen.
+#[derive(
+    Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Trade {
+    #[default]
+    Light,
+    Sound,
+    Video,
+    Other,
+}
+impl Trade {
+    pub fn label(self) -> &'static str {
+        match self {
+            Trade::Light => "Licht",
+            Trade::Sound => "Ton",
+            Trade::Video => "Video",
+            Trade::Other => "Sonstiges",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct FixtureType {
     pub id: String,
     pub name: String,
     pub mode: String,
+    pub trade: Trade,
     pub watts: Option<f64>,
     pub cos_phi: Option<f64>,
     /// Drehstromanschluss mit gleicher Last auf allen drei Phasen, etwa Kettenzüge oder große Dimmer.
