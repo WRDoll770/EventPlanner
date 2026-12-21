@@ -7,6 +7,8 @@
 mod id;
 mod material;
 mod period;
+mod permission;
+mod share;
 mod timestamp;
 
 pub use id::{Id, ParseIdError};
@@ -15,4 +17,11 @@ pub use material::{
     overbookings,
 };
 pub use period::{Day, Period, ReversedPeriodError};
+pub use permission::{
+    Account, Denied, InitialSetup, KeycloakAdminRole, Object, Permission, PermissionSet, Person,
+    SetupAlreadyCompleted,
+};
+pub use share::{
+    AccessDenied, FileTree, LinkAccess, LinkProtection, PasswordCheck, ShareLink, TreeError,
+};
 pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};
