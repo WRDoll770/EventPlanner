@@ -69,10 +69,10 @@ fn create_file(path: &Path, mode: u32) -> io::Result<File> {
 /// einem früheren Versuch verschwindet.
 fn create_private_folder(path: &Path) -> io::Result<()> {
     remove_folder(path)?;
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(path)
+    return std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(path);
+    #[cfg(not(unix))]
+    fs::create_dir(path)
 }
 
 fn remove_folder(path: &Path) -> io::Result<()> {
