@@ -1,0 +1,6 @@
+# Nur was der Bau braucht. So landet nichts anderes versehentlich im Bild.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!crates

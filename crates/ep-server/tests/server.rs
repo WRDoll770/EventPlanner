@@ -1,0 +1,256 @@
+//! Prüft den Server von außen: über das Netz und als eigenen Prozess.
+
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::{SocketAddr, TcpStream},
+    path::Path,
+    process::{Child, ChildStdout, Command, Output, Stdio},
+    time::{Duration, Instant},
+};
+
+use axum::{Router, routing::get};
+use ep_server::{HealthError, query_health, router, serve};
+use ep_store::Store;
+use tempfile::TempDir;
+use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
+
+/// Großzügig, weil Rechner in der Prüfung langsam sein können.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+struct Running {
+    address: SocketAddr,
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<std::io::Result<()>>,
+}
+
+async fn start(router: Router, grace: Duration) -> Running {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let shutdown = async {
+        let _ = stopped.await;
+    };
+    let task = tokio::spawn(serve(listener, router, shutdown, grace));
+    Running {
+        address,
+        stop,
+        task,
+    }
+}
+
+async fn get_path(address: SocketAddr, path: &'static str) -> String {
+    tokio::task::spawn_blocking(move || {
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream.set_read_timeout(Some(PATIENCE)).unwrap();
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut response = String::new();
+        // Bricht der Server ab, bleibt die Antwort leer.
+        let _ = stream.read_to_string(&mut response);
+        response
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn health_reports_ready_only_with_a_working_database() {
+    let directory = TempDir::new().unwrap();
+    let store = Store::open(directory.path().join("test.db")).await.unwrap();
+    let server = start(router(store.clone()), PATIENCE).await;
+
+    let response = get_path(server.address, "/health").await;
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+    query_health(server.address).await.unwrap();
+
+    store.close().await;
+    let response = get_path(server.address, "/health").await;
+    assert!(response.starts_with("HTTP/1.1 503 "), "{response}");
+    assert!(response.ends_with("\r\n\r\nnicht bereit\n"), "{response}");
+    assert!(matches!(
+        query_health(server.address).await,
+        Err(HealthError::NotReady)
+    ));
+
+    server.stop.send(()).unwrap();
+    server.task.await.unwrap().unwrap();
+    assert!(matches!(
+        query_health(server.address).await,
+        Err(HealthError::NoConnection(_))
+    ));
+}
+
+/// Ein Server mit einer Adresse, die erst nach `duration` antwortet.
+async fn start_slow(
+    duration: Duration,
+    grace: Duration,
+) -> (Running, tokio::sync::mpsc::Receiver<()>) {
+    let (entered, waiting) = tokio::sync::mpsc::channel(1);
+    let slow = move || async move {
+        entered.send(()).await.unwrap();
+        tokio::time::sleep(duration).await;
+        "fertig"
+    };
+    let router = Router::new().route("/slow", get(slow));
+    (start(router, grace).await, waiting)
+}
+
+#[tokio::test]
+async fn running_request_is_finished_before_stopping() {
+    let (server, mut waiting) = start_slow(Duration::from_millis(300), PATIENCE).await;
+    let request = tokio::spawn(get_path(server.address, "/slow"));
+    waiting.recv().await.unwrap();
+    server.stop.send(()).unwrap();
+
+    server.task.await.unwrap().unwrap();
+    assert!(request.await.unwrap().ends_with("fertig"));
+}
+
+#[tokio::test]
+async fn endless_request_does_not_prevent_stopping() {
+    let (server, mut waiting) = start_slow(PATIENCE * 10, Duration::from_millis(100)).await;
+    // Nicht abwarten: Diese Anfrage endet erst mit dem Test.
+    let mut stream = TcpStream::connect(server.address).unwrap();
+    stream
+        .write_all(b"GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .unwrap();
+    waiting.recv().await.unwrap();
+    server.stop.send(()).unwrap();
+
+    tokio::time::timeout(PATIENCE, server.task)
+        .await
+        .expect("Der Server wartet zu lange")
+        .unwrap()
+        .unwrap();
+}
+
+/// Das echte Programm. Es wird auch bei einem Testfehler beendet.
+struct Program {
+    child: Child,
+    output: BufReader<ChildStdout>,
+    address: SocketAddr,
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn command(data_dir: &Path, listen: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ep-server"));
+    command
+        .env("EP_DATA_DIR", data_dir)
+        .env("EP_LISTEN", listen)
+        .env_remove("EP_LOG");
+    command
+}
+
+fn start_program(data_dir: &Path) -> Program {
+    let mut child = command(data_dir, "127.0.0.1:0")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    let (_, rest) = line.split_once("http://").expect(&line);
+    let address = rest.split_whitespace().next().unwrap().parse().unwrap();
+    Program {
+        child,
+        output,
+        address,
+    }
+}
+
+fn health_command(data_dir: &Path, address: SocketAddr) -> Output {
+    command(data_dir, &address.to_string())
+        .arg("health")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn program_answers_and_starts_again_after_a_crash() {
+    let directory = TempDir::new().unwrap();
+    for _ in 0..2 {
+        let program = start_program(directory.path());
+        let output = health_command(directory.path(), program.address);
+        assert!(output.status.success(), "{output:?}");
+        let address = program.address;
+        // Beendet den Prozess hart.
+        drop(program);
+        assert!(!health_command(directory.path(), address).status.success());
+    }
+}
+
+// Windows kennt kein Stoppsignal, das ein Test an nur einen Prozess senden kann.
+#[cfg(unix)]
+#[test]
+fn stop_signals_end_the_program_cleanly() {
+    for signal in ["TERM", "INT"] {
+        let directory = TempDir::new().unwrap();
+        let mut program = start_program(directory.path());
+        let sent = Command::new("kill")
+            .args(["-s", signal, &program.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = program.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(start.elapsed() < PATIENCE, "{signal} beendet nicht");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(status.success(), "{signal}: {status}");
+        let mut log = String::new();
+        program.output.read_to_string(&mut log).unwrap();
+        assert!(log.contains("Der Server ist beendet"), "{log}");
+        // SQLite räumt sein Journal nur beim sauberen Schließen weg.
+        assert!(directory.path().join("event-planner.db").exists());
+        assert!(!directory.path().join("event-planner.db-wal").exists());
+    }
+}
+
+#[test]
+fn unusable_settings_are_explained() {
+    let directory = TempDir::new().unwrap();
+    let missing = directory.path().join("fehlt");
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let occupied = occupied.local_addr().unwrap().to_string();
+
+    let broken = TempDir::new().unwrap();
+    std::fs::write(broken.path().join("event-planner.db"), "keine Datenbank").unwrap();
+
+    for (data_dir, listen, expected) in [
+        (directory.path(), "überall", "EP_LISTEN"),
+        (missing.as_path(), "127.0.0.1:0", "Datenverzeichnis"),
+        (broken.path(), "127.0.0.1:0", "Datenbank"),
+        (directory.path(), &occupied, "nicht nutzbar"),
+    ] {
+        let output = command(data_dir, listen).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(text.contains(expected), "{text}");
+    }
+    assert!(!missing.exists());
+}
+
+#[test]
+fn unknown_command_shows_the_usage() {
+    let directory = TempDir::new().unwrap();
+    let output = command(directory.path(), "127.0.0.1:0")
+        .arg("start")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Aufruf:"));
+    assert!(!directory.path().join("event-planner.db").exists());
+}
