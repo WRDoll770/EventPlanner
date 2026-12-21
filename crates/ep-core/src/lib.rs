@@ -4,6 +4,8 @@
 //! dort kommt, etwa die aktuelle Zeit, wird als Wert übergeben. Nur so lassen
 //! sich die Regeln gründlich testen und beweisen.
 
+mod change;
+mod history;
 mod id;
 mod material;
 mod period;
@@ -11,6 +13,8 @@ mod permission;
 mod share;
 mod timestamp;
 
+pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
+pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
 pub use material::{
     Availability, Booking, Material, Overbooking, Unit, UnknownProjectError, availability,
