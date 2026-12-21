@@ -9,6 +9,9 @@ use std::io::{Cursor, Read};
 
 /// Obergrenze je entpackter Datei, schützt vor Zip-Bomben.
 const MAX_FILE: u64 = 64 << 20;
+/// Vorgabewert der Norm für `Beam/PowerConsumption`. Manche Programme schreiben ihn aus, obwohl niemand etwas
+/// angegeben hat. Auch `LampType` hilft nicht beim Unterscheiden, er ist dann oft ebenso falsch.
+const DEFAULT_LAMP_WATTS: f64 = 1000.0;
 /// Grenzen für Anschlüsse je Gerät, damit eine verfälschte Datei nicht den Speicher füllt.
 const MAX_WIRINGS: usize = 10_000;
 const MAX_DEPTH: usize = 40;
@@ -72,12 +75,22 @@ fn open(bytes: &[u8]) -> Result<zip::ZipArchive<Cursor<&[u8]>>, String> {
     zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|_| "Die Datei ist kein lesbares ZIP-Archiv".to_string())
 }
+/// Name zum Vergleichen: Groß- und Kleinschreibung und Leerzeichen am Rand oder vor der Endung zählen nicht.
+fn file_key(name: &str) -> String {
+    let name = name.trim().to_lowercase();
+    match name.strip_suffix(".gdtf") {
+        Some(stem) => format!("{}.gdtf", stem.trim_end()),
+        None => name,
+    }
+}
 fn read(z: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<Vec<u8>, String> {
     let real = z
         .file_names()
         .filter_map(Result::ok)
-        .find(|n| n.eq_ignore_ascii_case(name))
         .map(|n| n.into_owned())
+        .filter(|n| file_key(n) == file_key(name))
+        // Bei mehreren ähnlichen Namen gewinnt der genau gleiche.
+        .max_by_key(|n| n.eq_ignore_ascii_case(name))
         .ok_or(format!("{name} fehlt im Archiv"))?;
     let f = z.by_name(&real).map_err(|e| format!("{name}: {e}"))?;
     let mut v = vec![];
@@ -129,6 +142,8 @@ struct Walk {
     cos: Option<f64>,
     lamp: f64,
     lamp_n: u32,
+    /// Mindestens eine Lichtquelle hat nur den Vorgabewert der Norm.
+    lamp_default: bool,
     visits: u32,
     /// Zu groß oder zu tief verschachtelt, die Summen sind unvollständig.
     cut: bool,
@@ -149,6 +164,7 @@ fn walk(top: &BTreeMap<&str, Xml>, g: Xml, ctx: &Ctx, depth: u32, w: &mut Walk) 
             if let Some(p) = num(g, "PowerConsumption") {
                 w.lamp += p.max(0.0);
                 w.lamp_n += 1;
+                w.lamp_default |= p == DEFAULT_LAMP_WATTS;
             }
         }
         "WiringObject" if g.attribute("ComponentType") == Some("Consumer") => {
@@ -319,6 +335,9 @@ pub fn gdtf_xml(xml: &str) -> Result<Gdtf, String> {
             mode.watts = Some(w.consumer);
             mode.watts_source = "gdtf".into();
             mode.cos_phi = w.cos;
+        } else if w.lamp_default {
+            // Auch gemischt mit echten Angaben wäre die Summe falsch.
+            mode.watts_source = "gdtf-vorgabe".into();
         } else if w.lamp_n > 0 && w.lamp > 0.0 {
             mode.watts = Some(w.lamp);
             mode.watts_source = "gdtf-lampe".into();
@@ -421,6 +440,7 @@ struct Mvr<'z> {
     missing: BTreeSet<String>,
     bad_mode: BTreeSet<String>,
     unpatched: usize,
+    unplaced: usize,
     devices: Vec<Device>,
     specs: Vec<String>,
     ids: BTreeSet<String>,
@@ -608,6 +628,9 @@ impl Mvr<'_> {
         }
         let name = o.attribute("name").unwrap_or("").trim().to_string();
         let ti = self.type_for(&spec, &txt(o, "GDTFMode"), &name);
+        if child(o, "Matrix").is_none() && m[3] == [0.0; 3] {
+            self.unplaced += 1;
+        }
         let zero = addr.contains_key(&0);
         // MVR zählt Breaks ab 0, GDTF ab 1. Manche Programme schreiben auch im MVR ab 1.
         let breaks: Vec<u32> = self
@@ -682,6 +705,7 @@ pub fn import_mvr(bytes: &[u8]) -> Result<Import, String> {
         missing: BTreeSet::new(),
         bad_mode: BTreeSet::new(),
         unpatched: 0,
+        unplaced: 0,
         devices: vec![],
         specs: vec![],
         ids: BTreeSet::new(),
@@ -728,6 +752,12 @@ pub fn import_mvr(bytes: &[u8]) -> Result<Import, String> {
             devices(m.unpatched)
         ));
     }
+    if m.unplaced > 0 {
+        r.notes.push(format!(
+            "{} ohne Position im MVR, Abstände und Wege stimmen dafür nicht",
+            devices(m.unplaced)
+        ));
+    }
     let loose = r.lines.iter().filter(|l| l.node.is_empty()).count();
     if loose > 0 {
         r.notes.push(format!(
@@ -768,13 +798,15 @@ fn power_note(r: &mut Import) {
             r.types.len()
         ));
     }
-    if r.types
+    let default = r
+        .types
         .iter()
-        .any(|t| t.watts_source == "gdtf-lampe" && t.watts == Some(1000.0))
-    {
-        r.notes.push(
-            "1000 W ist der Vorgabewert der GDTF-Norm, diese Angabe bitte am Typenschild prüfen"
-                .into(),
-        );
+        .filter(|t| t.watts_source == "gdtf-vorgabe")
+        .count();
+    if default > 0 {
+        r.notes.push(format!(
+            "Gerätetypen nur mit dem Vorgabewert der GDTF-Norm (1000 W je Lichtquelle), er wurde nicht übernommen: {default} von {}",
+            r.types.len()
+        ));
     }
 }

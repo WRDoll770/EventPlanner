@@ -18,7 +18,7 @@ Rechenkern des Strom- und DMX-Planers. Er arbeitet ohne Netz, Uhr und Dateizugri
 | Quelle | Auslesbar | Nicht oder nur unsicher |
 | --- | --- | --- |
 | MVR | Name, Nummer, Position, DMX-Modus, Adressen, GDTF-Dateien, DMX-Kabel | Keine Leistung in Watt. Kabelverbindungen sieht die Norm vor, aber nicht jedes Programm schreibt sie. Stromkabel werden nicht übernommen. |
-| GDTF | Kanalzahl je Modus und Break, auch bei Geometrie-Verweisen | Die Leistung des Geräts (`WiringObject/ElectricalPayLoad`, `CosPhi`) und der Lichtquelle (`Beam/PowerConsumption`) dürfen fehlen. Fehlt sie, bleibt sie leer. Der Vorgabewert der Norm von 1000 W wird nicht eingesetzt. |
+| GDTF | Kanalzahl je Modus und Break, auch bei Geometrie-Verweisen | Die Leistung des Geräts (`WiringObject/ElectricalPayLoad`, `CosPhi`) und der Lichtquelle (`Beam/PowerConsumption`) dürfen fehlen. Fehlt sie, bleibt sie leer. Der Vorgabewert der Norm von 1000 W je Lichtquelle zählt nicht als Angabe, auch wenn er in der Datei steht. Scheinwerfer mit echten 1000 W muss man deshalb von Hand eintragen. |
 | GrandMA3 `.show` | Nichts, es wurde keine öffentliche Beschreibung gefunden | Umweg: den Patch am Pult als MVR exportieren. |
 
 Quellen: [MVR-Norm](https://github.com/mvrdevelopment/spec/blob/main/mvr-spec.md) (DIN SPEC 15801), [GDTF-Norm](https://github.com/mvrdevelopment/spec/blob/main/gdtf-spec.md) (DIN SPEC 15800), [MVR-Export in GrandMA3](https://help.malighting.com/grandMA3/2.5/HTML/patch_mvr.html).
