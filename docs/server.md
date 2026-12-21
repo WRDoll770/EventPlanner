@@ -99,6 +99,7 @@ Zum Anmelden öffnest du `https://plan.example.com/api/oidc/login` im Browser.
 - **Mehrere Adressen:** Trag alle Rücksprungadressen mit Leerzeichen getrennt ein, auch in Keycloak. Der Server nimmt die, unter der er gerade aufgerufen wird. Dafür muss der Proxy die Angabe `Host` weitergeben, bei nginx mit `proxy_set_header Host $host;`.
 - **Zwei Hauptserver:** Beide bekommen dieselben Werte. Wer sich an beiden anmeldet, hat dort dieselbe Kennung.
 - **Abmelden** beendet nur die Sitzung im Event Planner, nicht die bei Keycloak.
+- **Entzogene Rolle:** Ob der Server öfter nachfragen soll, klärt #109.
 - Ändert sich `EP_OIDC_ISSUER`, gelten alle als neue Personen und bekommen neue Konten.
 
 ## Daten
