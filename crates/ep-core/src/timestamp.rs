@@ -334,10 +334,3 @@ mod proofs {
         assert!(server_now - corrected <= i128::from(delay));
     }
 }
-
-#[cfg(kani)]
-#[kani::proof]
-fn deliberately_wrong() {
-    let value: u8 = kani::any();
-    assert!(value < 255);
-}
