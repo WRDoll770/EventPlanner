@@ -72,7 +72,7 @@ In keinem Zustand ist eine Regel verletzt. Auch das ist kein Beweis für andere 
 
 ### Was der Bau beachten muss
 
-Der Ablauf hält nur mit diesen Regeln. Die ersten drei stehen so noch nicht in der Architektur.
+Der Ablauf hält nur mit diesen Regeln.
 
 1. **Behalten bis zur Übertragung:** Ein Gerät vergisst eine bestätigte Änderung erst, wenn sie auf beiden Servern liegt. Eine feste Frist wie 30 Tage reicht allein nicht: War Server 2 länger nicht verbunden und geht Server 1 dann verloren, ist die Änderung überall weg.
 2. **Nach einem Wechsel erneut anbieten:** Erfährt ein Gerät von einer neueren Serverliste, legt es alle noch behaltenen Änderungen zurück in den Postausgang. Dem neuen Server 1 können sie fehlen.
