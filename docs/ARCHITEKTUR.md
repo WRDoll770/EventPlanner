@@ -24,6 +24,8 @@
 | `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, noch ohne Server |
 | `ep-web-store` | Speichert Änderungen im Browser, Gegenstück zu `ep-store` |
 
+Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschieden am 21.12.2026, Gründe in [oberflaeche.md](entscheidungen/oberflaeche.md).
+
 ## Vorgeschlagene Bausteine
 
 | Zweck | Vorschlag |
