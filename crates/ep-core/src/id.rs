@@ -9,6 +9,7 @@ const TEXT_LEN: usize = 32;
 /// hat jede Kennung genau eine Schreibweise: 32 kleine Hexadezimalziffern.
 /// Text und Zahl sortieren dadurch gleich.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct Id(u128);
 
 impl Id {

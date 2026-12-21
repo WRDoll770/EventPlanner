@@ -1,0 +1,190 @@
+use super::*;
+
+const ADMIN: Id = Id::from_u128(1);
+const USER: Id = Id::from_u128(2);
+const OTHER: Id = Id::from_u128(3);
+
+fn completed_setup() -> InitialSetup {
+    let mut setup = InitialSetup::open();
+    setup.complete(ADMIN).unwrap();
+    setup
+}
+
+fn local(id: Id, permissions: PermissionSet) -> Person {
+    Person::from_local_login(Account::new(id, permissions), &completed_setup())
+}
+
+/// Jede mögliche Kombination von Rechten.
+fn all_sets() -> impl Iterator<Item = PermissionSet> {
+    (0..1u32 << Permission::ALL.len()).map(|chosen| {
+        Permission::ALL
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| chosen & (1 << index) != 0)
+            .map(|(_, permission)| permission)
+            .collect()
+    })
+}
+
+fn matching_object(permission: Permission) -> Object {
+    let id = Id::from_u128(7);
+    match permission {
+        Permission::EditProjects => Object::Project(id),
+        Permission::ViewAllFiles => Object::File(id),
+        Permission::EditMaterial => Object::Material(id),
+        Permission::ResolveConflicts => Object::Conflict(id),
+    }
+}
+
+#[test]
+fn user_may_do_exactly_what_is_switched_on() {
+    for set in all_sets() {
+        for permission in Permission::ALL {
+            let expected = if set.contains(permission) {
+                Ok(())
+            } else {
+                Err(Denied::MissingPermission(permission))
+            };
+            let person = local(USER, set);
+            assert_eq!(
+                person.check(permission, matching_object(permission)),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn admin_needs_no_single_permissions() {
+    for permission in Permission::ALL {
+        let admin = local(ADMIN, PermissionSet::EMPTY);
+        assert_eq!(admin.check(permission, matching_object(permission)), Ok(()));
+    }
+}
+
+#[test]
+fn permission_does_not_carry_over_to_other_objects() {
+    let everything = Permission::ALL.into_iter().collect();
+    for person in [local(USER, everything), local(ADMIN, everything)] {
+        for permission in Permission::ALL {
+            for other in Permission::ALL.into_iter().filter(|p| *p != permission) {
+                assert_eq!(
+                    person.check(permission, matching_object(other)),
+                    Err(Denied::WrongObject(permission))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn permissions_survive_saving_and_loading() {
+    for set in all_sets() {
+        assert_eq!(set.iter().collect::<PermissionSet>(), set);
+    }
+}
+
+#[test]
+fn admin_switches_single_permissions() {
+    let admin = local(ADMIN, PermissionSet::EMPTY);
+    for before in all_sets() {
+        for permission in Permission::ALL {
+            for enabled in [true, false] {
+                let target = Account::new(USER, before);
+                let after = admin
+                    .change_permission(target, permission, enabled)
+                    .unwrap();
+
+                assert_eq!(after.id(), USER);
+                for p in Permission::ALL {
+                    let expected = if p == permission {
+                        enabled
+                    } else {
+                        before.contains(p)
+                    };
+                    assert_eq!(after.permissions().contains(p), expected);
+                }
+                // Auch mit allen Rechten bleibt die Person ein normales Konto.
+                assert!(!local(USER, after.permissions()).is_admin());
+            }
+        }
+    }
+}
+
+#[test]
+fn users_change_no_permissions_not_even_their_own() {
+    for set in all_sets() {
+        let user = local(USER, set);
+        for target in [user.account(), Account::new(OTHER, set)] {
+            for permission in Permission::ALL {
+                for enabled in [true, false] {
+                    assert_eq!(
+                        user.change_permission(target, permission, enabled),
+                        Err(Denied::NotAdmin)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn before_setup_nobody_is_a_local_admin() {
+    let account = Account::new(ADMIN, PermissionSet::EMPTY);
+    assert!(!Person::from_local_login(account, &InitialSetup::open()).is_admin());
+}
+
+#[test]
+fn second_setup_fails_and_keeps_the_first_admin() {
+    let mut setup = completed_setup();
+    assert_eq!(setup.complete(OTHER), Err(SetupAlreadyCompleted));
+    assert_eq!(setup.complete(ADMIN), Err(SetupAlreadyCompleted));
+    assert_eq!(setup.local_admin(), Some(ADMIN));
+    let other = Account::new(OTHER, PermissionSet::EMPTY);
+    assert!(!Person::from_local_login(other, &setup).is_admin());
+}
+
+#[test]
+fn keycloak_admin_needs_exactly_the_configured_role() {
+    let is_admin = |roles: &[&str], admin_role: &str| {
+        let role = KeycloakAdminRole::from_verified_token(roles, admin_role);
+        Person::from_keycloak_login(Account::new(USER, PermissionSet::EMPTY), role).is_admin()
+    };
+
+    assert!(is_admin(&["crew", "planner-admin"], "planner-admin"));
+
+    assert!(!is_admin(&[], "planner-admin"));
+    assert!(!is_admin(&["crew"], "planner-admin"));
+    assert!(!is_admin(&["Planner-Admin"], "planner-admin"));
+    assert!(!is_admin(&["planner-admin-test"], "planner-admin"));
+    assert!(!is_admin(&["admin"], "planner-admin"));
+    // Ohne eingestellte Rolle darf auch ein leerer Eintrag im Token nichts bewirken.
+    assert!(!is_admin(&["", " "], ""));
+    assert!(!is_admin(&["", " "], " "));
+}
+
+#[test]
+fn keycloak_login_ignores_the_local_admin() {
+    let account = Account::new(ADMIN, PermissionSet::EMPTY);
+    assert!(!Person::from_keycloak_login(account, None).is_admin());
+}
+
+#[test]
+fn reasons_are_readable() {
+    let user = local(USER, PermissionSet::EMPTY);
+    let project = Object::Project(OTHER);
+    let text = |result: Result<(), Denied>| result.unwrap_err().to_string();
+
+    assert_eq!(
+        text(user.check(Permission::EditProjects, project)),
+        "Dafür fehlt das Recht „Projekte bearbeiten“"
+    );
+    assert_eq!(
+        text(user.check(Permission::EditMaterial, project)),
+        "Das Recht „Material bearbeiten“ gilt hierfür nicht"
+    );
+    assert_eq!(
+        Denied::NotAdmin.to_string(),
+        "Nur Admins dürfen Rechte ändern"
+    );
+}
