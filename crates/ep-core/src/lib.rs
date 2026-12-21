@@ -8,6 +8,8 @@ mod change;
 mod conflict;
 mod history;
 mod id;
+mod material;
+mod period;
 mod permission;
 mod share;
 mod timestamp;
@@ -19,6 +21,11 @@ pub use conflict::{
 };
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
+pub use material::{
+    Availability, Booking, Material, Overbooking, Unit, UnknownProjectError, availability,
+    overbookings,
+};
+pub use period::{Day, Period, ReversedPeriodError};
 pub use permission::{
     Account, Denied, InitialSetup, KeycloakAdminRole, Object, Permission, PermissionSet, Person,
     SetupAlreadyCompleted,
