@@ -10,6 +10,8 @@ Du hilfst einer Person, an diesem öffentlichen Repository mitzuarbeiten. Sprich
 
 Widersprechen sich Issue und Anforderungen, frag im Issue nach, statt selbst zu entscheiden.
 
+Brauchst du eine Entscheidung, leg ein eigenes Issue an, dessen Titel mit `FRAGE AN MASTER:` beginnt. Schreib die Frage, einen Vorschlag und was bis zur Antwort gilt hinein. Such vorher, ob es die Frage schon gibt.
+
 ## Ablauf für eine Aufgabe
 
 1. Lies das Issue mit allen Kommentaren. Prüfe, ob es zugewiesen ist, ob jemand es übernommen hat oder ob es schon einen Pull Request dazu gibt. Wenn ja, schlag der Person ein anderes vor.
