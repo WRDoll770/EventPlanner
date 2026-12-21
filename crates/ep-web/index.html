@@ -4,6 +4,10 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light dark">
+    <script>
+      // Steht hier und nicht in Rust, damit eine dunkle Seite nicht erst hell aufblitzt.
+      try { document.documentElement.dataset.theme = localStorage.getItem("theme") ?? "system"; } catch {}
+    </script>
     <title>Event Planner</title>
     <link rel="icon" href="data:,">
     <link data-trunk rel="css" href="style.css">

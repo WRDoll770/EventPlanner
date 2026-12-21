@@ -17,6 +17,7 @@ mod state;
 mod stock_dialog;
 mod stock_list;
 mod stock_page;
+mod theme;
 mod timeline;
 
 fn main() {

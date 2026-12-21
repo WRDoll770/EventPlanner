@@ -14,6 +14,7 @@ use crate::{
     stock_dialog::StockDialog,
     stock_list::StockList,
     stock_page::StockPage,
+    theme::ThemeChoice,
 };
 
 #[component]
@@ -126,6 +127,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                 </a>
             </nav>
             <StorageStatus />
+            <ThemeChoice />
         </header>
     }
 }

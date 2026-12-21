@@ -204,6 +204,29 @@ scenario("eine neue Fassung der Website startet danach auch ohne Netz", async ({
   assert.equal(await page.locator('link[href*="style-neu.css"]').count() > 0, true);
 });
 
+scenario("Darstellung folgt dem Gerät oder der eigenen Wahl", async ({ open }) => {
+  const page = await open();
+  const isDark = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor !== "rgb(255, 255, 255)");
+  const choice = page.getByLabel("Darstellung");
+  await page.emulateMedia({ colorScheme: "dark" });
+  assert.equal(await isDark(), true);
+  await page.emulateMedia({ colorScheme: "light" });
+  assert.equal(await isDark(), false);
+
+  await choice.selectOption("Dunkel");
+  assert.equal(await isDark(), true);
+  await page.reload();
+  await heading(page, "Projekte").waitFor();
+  assert.equal(await isDark(), true);
+  assert.equal(await choice.inputValue(), "dark");
+
+  await page.emulateMedia({ colorScheme: "dark" });
+  await choice.selectOption("Hell");
+  assert.equal(await isDark(), false);
+  await choice.selectOption("System");
+  assert.equal(await isDark(), true);
+});
+
 scenario("passt auf ein Handy", async ({ open }) => {
   const page = await open();
   await assertFitsPhone(page);

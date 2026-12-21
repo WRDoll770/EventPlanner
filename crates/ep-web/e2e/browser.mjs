@@ -76,7 +76,7 @@ export async function assertFitsPhone(page) {
   const problems = await page.evaluate(() => {
     const found = [];
     if (document.documentElement.scrollWidth > innerWidth) found.push("breiter als der Bildschirm");
-    for (const element of document.querySelectorAll("a, button, input, textarea, summary")) {
+    for (const element of document.querySelectorAll("a, button, input, select, textarea, summary")) {
       // Bei Haken zählt die ganze Beschriftung, denn sie lässt sich mit antippen.
       const target = element.matches("[type=checkbox], [type=radio]") ? element.closest("label") : element;
       const { height, width, right } = target.getBoundingClientRect();
