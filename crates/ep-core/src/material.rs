@@ -74,7 +74,7 @@ impl Availability {
 }
 
 /// Tage, an denen mehr gebucht als verfügbar ist.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Overbooking {
     /// An allen Tagen dieses Zeitraums sind dieselben Projekte beteiligt.
     pub period: Period,
