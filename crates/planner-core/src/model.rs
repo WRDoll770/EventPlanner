@@ -48,6 +48,9 @@ pub struct FixtureType {
     pub mode: String,
     pub watts: Option<f64>,
     pub cos_phi: Option<f64>,
+    /// Drehstromanschluss mit gleicher Last auf allen drei Phasen, etwa Kettenzüge oder große Dimmer.
+    /// `watts` ist dann die Leistung des ganzen Geräts.
+    pub three_phase: bool,
     /// Kanalzahl je DMX-Break, in Reihenfolge der Breaks.
     pub channels: Vec<u32>,
     /// Woher die Wattzahl stammt: "manuell", "gdtf", "gdtf-lampe" oder leer.
@@ -94,6 +97,10 @@ pub struct Feed {
     pub circuits_per_phase: u32,
     /// Absicherung eines Endstromkreises.
     pub circuit_amps: f64,
+    /// Drehstromanschlüsse am Verteiler für dreiphasige Geräte, nur bei `phases` = 3.
+    pub three_phase_outlets: u32,
+    /// Absicherung je Phase eines Drehstromanschlusses.
+    pub three_phase_amps: f64,
     pub x: f64,
     pub y: f64,
     pub z: f64,
@@ -108,6 +115,8 @@ impl Default for Feed {
             fuse: None,
             circuits_per_phase: 1,
             circuit_amps: 16.0,
+            three_phase_outlets: 0,
+            three_phase_amps: 16.0,
             x: 0.0,
             y: 0.0,
             z: 0.0,
@@ -119,8 +128,10 @@ impl Default for Feed {
 pub struct Circuit {
     pub id: String,
     pub feed: usize,
-    pub phase: usize,
+    /// Phase ab 0, `None` = Drehstromanschluss auf allen dreien.
+    pub phase: Option<usize>,
     pub number: u32,
+    /// Absicherung je Phase.
     pub amps: f64,
 }
 
@@ -136,7 +147,8 @@ impl Feed {
     pub fn phase_count(&self) -> usize {
         if self.phases == 3 { 3 } else { 1 }
     }
-    /// Kennung eines Stromkreises: `<Zuleitung>/L<Phase>/<Nummer>`.
+    /// Kennung eines Stromkreises: `<Zuleitung>/L<Phase>/<Nummer>`,
+    /// eines Drehstromanschlusses: `<Zuleitung>/3P/<Nummer>`.
     pub fn circuits(&self, index: usize) -> Vec<Circuit> {
         let amps = self.circuit_amps.max(0.0).min(self.rating());
         let mut v = vec![];
@@ -145,11 +157,21 @@ impl Feed {
                 v.push(Circuit {
                     id: format!("{}/L{}/{}", self.id, p + 1, n),
                     feed: index,
-                    phase: p,
+                    phase: Some(p),
                     number: n,
                     amps,
                 });
             }
+        }
+        if self.phase_count() == 3 {
+            let amps = self.three_phase_amps.max(0.0).min(self.rating());
+            v.extend((1..=self.three_phase_outlets.min(200)).map(|n| Circuit {
+                id: format!("{}/3P/{}", self.id, n),
+                feed: index,
+                phase: None,
+                number: n,
+                amps,
+            }));
         }
         v
     }
