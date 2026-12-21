@@ -17,3 +17,9 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 opt-level = 3
 [profile.dev.package.stateright]
 opt-level = 3
+
+# Ohne Optimierung bräuchte jede Passwortprüfung in den Tests etwa eine Sekunde.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

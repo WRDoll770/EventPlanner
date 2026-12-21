@@ -7,7 +7,10 @@ use crate::StoreError;
 ///
 /// Neue kommen ans Ende. Veröffentlichte dürfen sich nicht mehr ändern, weil
 /// vorhandene Datenbanken sie schon hinter sich haben.
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_changes.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_changes.sql"),
+    include_str!("../migrations/0002_accounts.sql"),
+];
 
 /// Bringt die Datenbank auf die neueste Version, ganz oder gar nicht.
 pub async fn migrate(pool: &SqlitePool) -> Result<(), StoreError> {

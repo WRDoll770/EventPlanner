@@ -1,6 +1,6 @@
 use std::{env, error::Error, io, net::SocketAddr, process::ExitCode, time::Duration};
 
-use ep_server::{Config, listen_address, query_health, router, serve};
+use ep_server::{Config, SetupCode, listen_address, query_health, router, serve};
 use ep_store::Store;
 use tokio::{net::TcpListener, time::timeout};
 use tracing::{info, warn};
@@ -69,7 +69,17 @@ async fn run() -> Result<(), Box<dyn Error>> {
         listener.local_addr()?
     );
 
-    serve(listener, router(store.clone()), shutdown, REQUEST_GRACE).await?;
+    let setup_code = SetupCode::generate();
+    if store.initial_setup().await?.local_admin().is_none() {
+        // Ohne diesen Code geht es nicht weiter. Deshalb erscheint er auch, wenn
+        // `EP_LOG` nur Fehler zeigt.
+        println!(
+            "Der Server ist noch nicht eingerichtet. Einmalcode für die Einrichtung: {}",
+            setup_code.to_readable()
+        );
+    }
+    let router = router(store.clone(), setup_code);
+    serve(listener, router, shutdown, REQUEST_GRACE).await?;
     if timeout(DATABASE_GRACE, store.close()).await.is_err() {
         warn!("Die Datenbank war noch beschäftigt. Gespeichertes ist trotzdem sicher");
     }

@@ -1,6 +1,6 @@
 # Server betreiben
 
-> **Stand:** Der Server startet, legt seine Datenbank an und meldet, ob er bereit ist. Anmeldung, Projekte und Abgleich fehlen noch.
+> **Stand:** Der Server startet, legt seine Datenbank an und meldet, ob er bereit ist. Einrichtung und Anmeldung gehen über die Schnittstelle, eine Website gibt es noch nicht. Projekte und Abgleich fehlen noch.
 
 ## Starten
 
@@ -25,6 +25,48 @@ curl http://localhost:8080/health
 | Neue Version holen | `git pull`, danach `docker compose up --build --detach --wait` |
 
 Nach einem Neustart des Rechners startet der Server von selbst wieder, außer du hast ihn beendet.
+
+## Einrichten
+
+Beim ersten Start legst du den einen lokalen Admin an. Dafür brauchst du den Einmalcode aus dem Protokoll. So kann niemand Fremdes einen frisch gestarteten Server übernehmen.
+
+```sh
+docker compose logs | grep Einmalcode
+```
+
+Solange der Server nicht eingerichtet ist, entsteht bei jedem Start ein neuer Code. Es gilt immer der letzte.
+
+Schreib Code, Name und Passwort in eine Datei `setup.json`. Dann steht das Passwort nicht im Verlauf der Befehle:
+
+```json
+{ "code": "ABCDE-FGHJK-LMNPQ-RSTUV", "name": "Kim", "password": "hier dein Passwort" }
+```
+
+```sh
+curl --json @setup.json http://localhost:8080/api/setup
+rm setup.json
+```
+
+Danach ist die Einrichtung dauerhaft geschlossen. Es gibt keinen Weg, das Passwort des Admins ohne das alte zurückzusetzen. Bewahre es gut auf.
+
+## Konten und Anmeldung
+
+Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als `{"error": "…"}` mit einem Text für die Person.
+
+| Anfrage | Angaben | Wer | Wirkung |
+| --- | --- | --- | --- |
+| `POST /api/setup` | `code`, `name`, `password` | wer den Code hat | legt den lokalen Admin an, nur einmal |
+| `POST /api/session` | `name`, `password` | alle | meldet an und setzt das Cookie |
+| `GET /api/session` | | Angemeldete | zeigt Kennung, Name und ob die Person Admin ist |
+| `DELETE /api/session` | | alle | meldet dieses Gerät ab |
+| `PUT /api/password` | `current_password`, `new_password` | Angemeldete | ändert das eigene Passwort und meldet alle anderen Geräte ab |
+| `POST /api/accounts` | `name`, `password` | Admin | legt ein Konto ohne Rechte an |
+
+- Passwörter haben 12 bis 256 Zeichen. Bei Namen zählt die Groß- und Kleinschreibung nicht.
+- Nach 5 Fehlversuchen wartet ein Name 5 Sekunden, danach immer länger, höchstens 60. Der Server antwortet dann mit `429`. Wer schon angemeldet ist, merkt davon nichts.
+- Ein Gerät bleibt angemeldet, bis es sich 14 Tage lang nicht gemeldet hat.
+- Das Cookie überträgt der Browser nur verschlüsselt oder an `localhost`. Von anderen Geräten aus geht die Anmeldung im Browser deshalb nur über HTTPS.
+- Keine Adresse macht ein Konto zum Admin.
 
 ## Daten
 

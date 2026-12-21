@@ -1,0 +1,250 @@
+use std::time::Duration;
+
+use ep_core::{
+    Account, AccountName, Id, InitialSetup, PermissionSet, SetupAlreadyCompleted, WallTime,
+};
+use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
+
+use crate::{
+    Store, StoreError,
+    encoding::{id_blob, parse_id},
+};
+
+/// Eine Sitzung wird höchstens so oft verlängert. Sonst schriebe jede Anfrage in
+/// die Datenbank.
+const RENEW_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Ein Konto, mit dem man sich über Name und Passwort anmeldet.
+///
+/// Hat bewusst kein `Debug`, damit der Passwort-Hash in keinem Protokoll landet.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LocalLogin {
+    pub id: Id,
+    pub name: AccountName,
+    /// Argon2 im PHC-Format, nie das Passwort selbst.
+    pub password_hash: String,
+}
+
+/// Prüfsumme eines Sitzungstokens. Das Token selbst kennt nur das Gerät.
+pub type TokenHash = [u8; 32];
+
+/// Wem eine gültige Sitzung gehört.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionOwner {
+    pub account: Account,
+    pub name: AccountName,
+}
+
+impl Store {
+    pub async fn initial_setup(&self) -> Result<InitialSetup, StoreError> {
+        read_setup(&mut *self.pool.acquire().await?).await
+    }
+
+    /// Legt den lokalen Admin an und schließt die Einrichtung dauerhaft.
+    ///
+    /// Bei mehreren gleichzeitigen Aufrufen gelingt genau einer.
+    pub async fn complete_setup(
+        &self,
+        admin: &LocalLogin,
+    ) -> Result<Result<(), SetupAlreadyCompleted>, StoreError> {
+        // Sperrt vor dem Nachsehen, damit niemand dazwischenkommt.
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut setup = read_setup(&mut transaction).await?;
+        if let Err(error) = setup.complete(admin.id) {
+            return Ok(Err(error));
+        }
+        insert_login(&mut transaction, admin).await?;
+        sqlx::query("INSERT INTO initial_setup (only_row, local_admin) VALUES (1, ?)")
+            .bind(id_blob(admin.id))
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(Ok(()))
+    }
+
+    /// Speichert ein neues Konto. Liefert `false`, wenn der Name vergeben ist.
+    pub async fn create_local_login(&self, login: &LocalLogin) -> Result<bool, StoreError> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let is_taken: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM local_logins WHERE name_key = ?)")
+                .bind(login.name.key())
+                .fetch_one(&mut *transaction)
+                .await?;
+        if is_taken {
+            return Ok(false);
+        }
+        insert_login(&mut transaction, login).await?;
+        transaction.commit().await?;
+        Ok(true)
+    }
+
+    pub async fn local_login(&self, name: &AccountName) -> Result<Option<LocalLogin>, StoreError> {
+        sqlx::query(
+            "SELECT id, name, password_hash
+             FROM local_logins JOIN accounts ON id = account
+             WHERE name_key = ?",
+        )
+        .bind(name.key())
+        .fetch_optional(&self.pool)
+        .await?
+        .map(|row| {
+            Ok(LocalLogin {
+                id: read_id(&row, "id")?,
+                name: read_name(&row)?,
+                password_hash: row.try_get("password_hash")?,
+            })
+        })
+        .transpose()
+    }
+
+    /// Ersetzt das Passwort und beendet alle Sitzungen des Kontos außer `keep`.
+    ///
+    /// `login` ist der Stand, mit dem das alte Passwort geprüft wurde. Hat sich
+    /// das Passwort seitdem geändert, passiert nichts und es kommt `false`.
+    pub async fn change_password(
+        &self,
+        login: &LocalLogin,
+        new_hash: &str,
+        keep: &TokenHash,
+    ) -> Result<bool, StoreError> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let updated = sqlx::query(
+            "UPDATE local_logins SET password_hash = ? WHERE account = ? AND password_hash = ?",
+        )
+        .bind(new_hash)
+        .bind(id_blob(login.id))
+        .bind(&login.password_hash)
+        .execute(&mut *transaction)
+        .await?;
+        if updated.rows_affected() == 0 {
+            return Ok(false);
+        }
+        sqlx::query("DELETE FROM sessions WHERE account = ? AND token_hash <> ?")
+            .bind(id_blob(login.id))
+            .bind(keep.as_slice())
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(true)
+    }
+
+    /// Beginnt eine Sitzung und räumt abgelaufene weg.
+    ///
+    /// Wurde das Passwort seit dem Laden von `login` geändert, beginnt keine
+    /// Sitzung und es kommt `false`. Sonst bliebe jemand mit dem alten Passwort
+    /// angemeldet.
+    pub async fn start_session(
+        &self,
+        login: &LocalLogin,
+        token: &TokenHash,
+        now: WallTime,
+        expires_at: WallTime,
+    ) -> Result<bool, StoreError> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
+            .bind(millis(now))
+            .execute(&mut *transaction)
+            .await?;
+        let inserted = sqlx::query(
+            "INSERT INTO sessions (token_hash, account, expires_at)
+             SELECT ?, account, ? FROM local_logins WHERE account = ? AND password_hash = ?",
+        )
+        .bind(token.as_slice())
+        .bind(millis(expires_at))
+        .bind(id_blob(login.id))
+        .bind(&login.password_hash)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(inserted.rows_affected() == 1)
+    }
+
+    /// Wem die Sitzung gehört, falls sie noch gilt. Verlängert sie dabei bis
+    /// `extend_to`, aber höchstens einmal am Tag.
+    pub async fn session(
+        &self,
+        token: &TokenHash,
+        now: WallTime,
+        extend_to: WallTime,
+    ) -> Result<Option<SessionOwner>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, name, expires_at
+             FROM sessions JOIN accounts ON id = account
+             WHERE token_hash = ? AND expires_at > ?",
+        )
+        .bind(token.as_slice())
+        .bind(millis(now))
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let gained = millis(extend_to).saturating_sub(row.try_get("expires_at")?);
+        if i128::from(gained) >= RENEW_EVERY.as_millis() as i128 {
+            sqlx::query("UPDATE sessions SET expires_at = ? WHERE token_hash = ?")
+                .bind(millis(extend_to))
+                .bind(token.as_slice())
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(Some(SessionOwner {
+            // Einzelrechte lassen sich noch nicht speichern, das kommt mit der
+            // Nutzerverwaltung (#26). Bis dahin hat jedes Konto keine.
+            account: Account::new(read_id(&row, "id")?, PermissionSet::EMPTY),
+            name: read_name(&row)?,
+        }))
+    }
+
+    pub async fn end_session(&self, token: &TokenHash) -> Result<(), StoreError> {
+        sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+            .bind(token.as_slice())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+async fn read_setup(connection: &mut SqliteConnection) -> Result<InitialSetup, StoreError> {
+    let row = sqlx::query("SELECT local_admin FROM initial_setup")
+        .fetch_optional(connection)
+        .await?;
+    let mut setup = InitialSetup::open();
+    if let Some(row) = row {
+        setup
+            .complete(read_id(&row, "local_admin")?)
+            .expect("eine offene Einrichtung lässt sich abschließen");
+    }
+    Ok(setup)
+}
+
+async fn insert_login(
+    connection: &mut SqliteConnection,
+    login: &LocalLogin,
+) -> Result<(), StoreError> {
+    sqlx::query("INSERT INTO accounts (id, name) VALUES (?, ?)")
+        .bind(id_blob(login.id))
+        .bind(login.name.as_str())
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query("INSERT INTO local_logins (account, name_key, password_hash) VALUES (?, ?, ?)")
+        .bind(id_blob(login.id))
+        .bind(login.name.key())
+        .bind(&login.password_hash)
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
+fn read_id(row: &SqliteRow, column: &'static str) -> Result<Id, StoreError> {
+    parse_id(row.try_get(column)?).ok_or(StoreError::DamagedAccount { column })
+}
+
+fn read_name(row: &SqliteRow) -> Result<AccountName, StoreError> {
+    AccountName::new(row.try_get("name")?)
+        .map_err(|_| StoreError::DamagedAccount { column: "name" })
+}
+
+/// SQLite kennt nur Zahlen mit Vorzeichen. Der Rest liegt weit in der Zukunft.
+fn millis(time: WallTime) -> i64 {
+    i64::try_from(time.as_unix_millis()).unwrap_or(i64::MAX)
+}
