@@ -28,6 +28,7 @@ features = [
   "HtmlInputElement",
   "Location",
   "Navigator",
+  "Node",
   "ServiceWorkerContainer",
   "Storage",
   "Window",

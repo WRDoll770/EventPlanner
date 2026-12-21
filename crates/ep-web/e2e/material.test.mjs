@@ -173,3 +173,14 @@ scenario("Material suchen, filtern, falsche Mengen und Löschen", async ({ open 
   await page.getByRole("link", { name: "Packliste" }).click();
   await page.getByRole("heading", { name: "Gelöschtes Material" }).waitFor();
 });
+
+scenario("aus dem Einplanen heraus lässt sich das erste Material anlegen", async ({ open }) => {
+  const page = await open();
+  await createProject(page, { name: "Gala" });
+  await button(page, "Material einplanen").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Neues Material" }).click();
+  await page.getByLabel("Titel", { exact: true }).fill("Hazer");
+  await page.getByLabel("Stückzahl").fill("2");
+  await button(page, "Anlegen").click();
+  await page.getByText("Material angelegt.").waitFor();
+});
