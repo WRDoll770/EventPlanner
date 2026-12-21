@@ -38,6 +38,34 @@
 
 Versionen bitte beim Einbauen prüfen.
 
+## Zwei Hauptserver
+
+Der zweite Hauptserver ist optional. „Hauptserver“ meint in den übrigen Abschnitten Server 1.
+
+- **Reihenfolge der Geräte:** Server 1, dann Server 2, dann der temporäre Server im lokalen Netz. Der temporäre Server startet erst, wenn 30 Sekunden lang keiner der beiden erreichbar ist.
+- **Nur Server 1 bestätigt endgültig.** Server 2 hält eine vollständige Kopie. Erreicht er Server 1, leitet er alles weiter. Erreicht er ihn nicht, nimmt er Änderungen an und bestätigt sie vorläufig, wie der temporäre Server.
+- **Warum:** Zwei Server allein können einen Ausfall nicht von einer gestörten Leitung unterscheiden. Bestätigten beide endgültig, gäbe es zwei Wahrheiten.
+- **Geräte** leeren den Postausgang erst nach der Bestätigung von Server 1. Kommt sie über Server 2, muss das Gerät ihre Unterschrift prüfen können. Bestätigte Änderungen behalten sie 30 Tage, falls Server 1 vor der Übertragung an Server 2 verloren geht.
+- **Serverliste:** Adressen, Schlüssel und Rollen beider Server stehen in einer unterschriebenen Liste mit fortlaufender Nummer (`term`). Die höchste Nummer gilt. Erfährt ein früherer Server 1 von einer höheren Nummer, bestätigt er nichts mehr endgültig und liefert Fehlendes nach.
+- **Rollen ändern:** Geplanter Tausch nur, wenn beide verbunden und abgeglichen sind. Ist Server 1 dauerhaft verloren, macht ein Admin Server 2 auf dessen Website zu Server 1.
+- **Konten:** Es bleibt bei einem lokalen Admin, sein Konto gilt auf beiden Servern.
+
+| Lage | Verhalten |
+| --- | --- |
+| Server 1 ist aus | Server 2 bestätigt vorläufig. |
+| Gerät erreicht nur Server 2, die Server sehen sich | Server 2 leitet weiter, Server 1 bestätigt endgültig. |
+| Beide laufen, sehen sich nicht, Geräte erreichen beide | Alle bleiben bei Server 1. |
+| Beide laufen, sehen sich nicht, manche Geräte erreichen nur Server 2 | Diese arbeiten vorläufig weiter. Nach dem Abgleich gelten die normalen Konfliktregeln. |
+| Beide sind weg | Der temporäre Server übernimmt. |
+
+Offen, bis zur Antwort gilt der Vorschlag:
+
+| Nr. | Frage | Vorschlag |
+| --- | --- | --- |
+| E8 | Wer macht Server 2 zu Server 1, wenn dieser dauerhaft verloren ist? | Ein Admin per Klick, nie von selbst. |
+| E9 | Was dürfen Admins, während Server 2 einspringt? | Sperren und rauswerfen sofort. Neue Rechte und Konten erst wieder mit Server 1. |
+| E10 | Liegen beide Server unter derselben Domain? | Ja, als zwei Unteradressen, sonst ist im Browser nach dem Wechsel eine neue Anmeldung nötig. |
+
 ## Konflikte
 
 Ein Konflikt entsteht nur, wenn zwei Personen dasselbe Feld geändert haben, ohne die Änderung der anderen zu kennen.
@@ -70,3 +98,4 @@ Ein Konflikt entsteht nur, wenn zwei Personen dasselbe Feld geändert haben, ohn
 3. Keycloak, Auswahl bei Konflikten, Dateien und Backups
 4. Temporärer Server mit Annehmen, Rauswerfen und Rückgabe
 5. Weiterleitung über andere Geräte, danach Updates vom Server
+6. Zweiter Hauptserver, möglich ab Schritt 3. Das Modell dafür wird vor dem Bau des Abgleichs geprüft.
