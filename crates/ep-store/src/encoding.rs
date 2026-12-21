@@ -29,15 +29,24 @@ pub fn bind_content<'q>(
     query: Query<'q, Sqlite, SqliteArguments>,
     content: &'q ChangeContent,
 ) -> Query<'q, Sqlite, SqliteArguments> {
-    let seen: Vec<u8> = content.seen.iter().copied().flat_map(id_bytes).collect();
+    // Ohne `..`, damit ein neues Feld in `ep-core` auch hier auffällt.
+    let ChangeContent {
+        timestamp,
+        id,
+        author,
+        object: ObjectRef { project, object },
+        action,
+        seen,
+    } = content;
+    let seen: Vec<u8> = seen.iter().copied().flat_map(id_bytes).collect();
     let query = query
-        .bind(id_blob(content.id))
-        .bind(timestamp_blob(content.timestamp))
-        .bind(id_blob(content.author))
-        .bind(id_blob(content.object.project))
-        .bind(id_blob(content.object.object))
+        .bind(id_blob(*id))
+        .bind(timestamp_blob(*timestamp))
+        .bind(id_blob(*author))
+        .bind(id_blob(*project))
+        .bind(id_blob(*object))
         .bind(seen);
-    let (field, value) = match &content.action {
+    let (field, value) = match action {
         Action::Delete => {
             return query.bind(DELETE).bind(None::<&str>).bind(None::<i64>);
         }
