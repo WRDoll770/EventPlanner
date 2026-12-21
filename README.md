@@ -41,6 +41,9 @@ Alle offenen Aufgaben stehen in den [Issues](https://github.com/WRDoll770/EventP
    > Lies CLAUDE.md und schlag mir drei offene Issues vor, an denen noch niemand arbeitet. Fang erst an, wenn ich eins ausgewählt habe.
 
 3. Das Ergebnis selbst ansehen und ausprobieren. Danach kann Claude den Pull Request öffnen.
+4. Auf die Prüfung warten. Gemergt wird zentral, bitte nicht selbst mergen. Fehlt noch etwas, steht es im Pull Request. Dann diesen Text an Claude schicken:
+
+   > Lies die Rückmeldungen im Pull Request #34 und bessere im selben Branch nach.
 
 Claude Code liest die Regeln in [CLAUDE.md](CLAUDE.md) beim Start automatisch. Claude im Web unter [claude.ai/code](https://claude.ai/code) geht genauso: Repository auswählen und denselben Text schicken.
 

@@ -7,6 +7,7 @@
 mod id;
 mod material;
 mod period;
+mod timestamp;
 
 pub use id::{Id, ParseIdError};
 pub use material::{
@@ -14,3 +15,4 @@ pub use material::{
     overbookings,
 };
 pub use period::{Day, Period, ReversedPeriodError};
+pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};
