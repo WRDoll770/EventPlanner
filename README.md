@@ -4,6 +4,8 @@ Eine App, mit der Teams Veranstaltungen technisch planen: Projekte, Dateien, Str
 
 **Stand:** Das Projekt beginnt gerade. Es gibt noch keine benutzbare Version.
 
+Der Server startet schon als Docker-Container, kann aber noch nicht viel: [docs/server.md](docs/server.md).
+
 ## Was die App können soll
 
 - **Projekte** mit Location, Dauer und optional einem 3D-Modell
