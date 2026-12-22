@@ -11,6 +11,14 @@ services:
       - "${EP_PUBLISH:-127.0.0.1:8080}:8080"
     environment:
       EP_LOG: ${EP_LOG:-info}
+      # Anmeldung über Keycloak, siehe docs/server.md. Ohne Angabe gibt es nur
+      # lokale Konten.
+      EP_OIDC_ISSUER: ${EP_OIDC_ISSUER:-}
+      EP_OIDC_CLIENT_ID: ${EP_OIDC_CLIENT_ID:-}
+      EP_OIDC_CLIENT_SECRET: ${EP_OIDC_CLIENT_SECRET:-}
+      EP_OIDC_REDIRECT_URLS: ${EP_OIDC_REDIRECT_URLS:-}
+      EP_OIDC_ADMIN_ROLE: ${EP_OIDC_ADMIN_ROLE:-}
+      EP_OIDC_ROLES_CLAIM: ${EP_OIDC_ROLES_CLAIM:-}
     volumes:
       - data:/data
     # Außerhalb von /data und /tmp schreibt der Server nichts.

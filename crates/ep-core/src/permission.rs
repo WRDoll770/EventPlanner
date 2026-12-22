@@ -179,7 +179,8 @@ impl KeycloakAdminRole {
     /// Sucht die eingestellte Adminrolle in den Rollen des Tokens.
     ///
     /// Der Aufrufer muss Unterschrift, Aussteller, Zielgruppe und Ablauf des
-    /// Tokens vorher geprüft haben. Groß- und Kleinschreibung zählt. Ist keine
+    /// Tokens vorher geprüft haben. Rollen, die er sich bei der letzten Anmeldung
+    /// aus einem so geprüften Token gemerkt hat, gelten ebenfalls. Groß- und Kleinschreibung zählt. Ist keine
     /// Adminrolle eingestellt, macht Keycloak niemanden zum Admin.
     pub fn from_verified_token(token_roles: &[&str], admin_role: &str) -> Option<Self> {
         (!admin_role.trim().is_empty() && token_roles.contains(&admin_role)).then_some(Self(()))
@@ -261,6 +262,22 @@ impl Person {
         }
         Ok(Account::new(id, PermissionSet::EMPTY))
     }
+
+    /// Darf die Person für dieses lokale Konto ein neues Passwort setzen, ohne
+    /// das alte zu kennen?
+    ///
+    /// Das geht nur als Admin und nie beim lokalen Admin, auch nicht für ihn
+    /// selbst. Sonst käme ein Admin aus Keycloak an dessen Konto und bliebe
+    /// darüber Admin, wenn er seine Rolle verliert.
+    pub fn check_password_reset(self, target: Id, setup: &InitialSetup) -> Result<(), Denied> {
+        if !self.is_admin {
+            return Err(Denied::NotAdmin);
+        }
+        if setup.local_admin == Some(target) {
+            return Err(Denied::LocalAdminPassword);
+        }
+        Ok(())
+    }
 }
 
 /// Warum etwas verboten ist.
@@ -270,8 +287,10 @@ pub enum Denied {
     MissingPermission(Permission),
     /// Das Recht gilt nicht für diese Art von Objekt. Das ist ein Fehler im Aufruf.
     WrongObject(Permission),
-    /// Rechte ändern und Konten anlegen dürfen nur Admins.
+    /// Rechte ändern, Konten anlegen und Passwörter neu setzen dürfen nur Admins.
     NotAdmin,
+    /// Das Passwort des lokalen Admins setzt nur ein Befehl auf dem Server neu.
+    LocalAdminPassword,
 }
 
 impl fmt::Display for Denied {
@@ -284,6 +303,9 @@ impl fmt::Display for Denied {
                 write!(f, "Das Recht „{permission}“ gilt hierfür nicht")
             }
             Self::NotAdmin => f.write_str("Das dürfen nur Admins"),
+            Self::LocalAdminPassword => f.write_str(
+                "Das Passwort des lokalen Admins lässt sich nur direkt auf dem Server neu setzen",
+            ),
         }
     }
 }
