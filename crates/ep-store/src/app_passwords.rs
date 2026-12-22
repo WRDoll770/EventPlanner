@@ -80,18 +80,25 @@ impl Store {
     }
 
     /// Wem der Zugang gehört. Bei gesperrten und gelöschten Konten so, als gäbe es ihn nicht.
+    ///
+    /// Das gilt auch für Konten eines OIDC-Anbieters, die er seit `confirmed_after`
+    /// nicht bestätigt oder zuletzt abgelehnt hat.
     pub async fn app_password_owner(
         &self,
         user_name: &str,
+        confirmed_after: WallTime,
     ) -> Result<Option<AppPasswordOwner>, StoreError> {
         let row = sqlx::query(
             "SELECT id, name, password_hash
              FROM app_passwords JOIN accounts ON id = account
              WHERE user_name = ? AND deleted = 0 AND NOT EXISTS (
                  SELECT 1 FROM local_logins WHERE account = id AND blocked = 1
+             ) AND NOT EXISTS (
+                 SELECT 1 FROM oidc_logins WHERE account = id AND checked_at <= ?
              )",
         )
         .bind(user_name)
+        .bind(millis(confirmed_after))
         .fetch_optional(&self.pool)
         .await?;
         row.as_ref().map(read_owner).transpose()
