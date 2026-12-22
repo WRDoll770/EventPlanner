@@ -11,6 +11,8 @@ pub struct OidcSettings {
     pub encrypted_client_secret: Option<Vec<u8>>,
     /// Ohne Leerzeichen, weil es die Adressen in der Datenbank trennt.
     pub redirect_urls: Vec<String>,
+    /// Nur damit oder mit der Adminrolle darf sich jemand anmelden.
+    pub access_role: Option<String>,
     pub admin_role: Option<String>,
     pub roles_claim: String,
 }
@@ -87,14 +89,16 @@ async fn insert(
 ) -> Result<(), StoreError> {
     sqlx::query(
         "INSERT INTO oidc_settings (state, issuer, client_id, client_secret, redirect_urls,
-                                    admin_role, roles_claim, trial_name, trial_has_admin_role)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                    access_role, admin_role, roles_claim, trial_name,
+                                    trial_has_admin_role)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(state)
     .bind(&settings.issuer)
     .bind(&settings.client_id)
     .bind(&settings.encrypted_client_secret)
     .bind(settings.redirect_urls.join(" "))
+    .bind(&settings.access_role)
     .bind(&settings.admin_role)
     .bind(&settings.roles_claim)
     .bind(trial.map(|trial| &trial.name))
@@ -111,6 +115,7 @@ fn read_settings(row: &SqliteRow) -> Result<OidcSettings, StoreError> {
         client_id: row.try_get("client_id")?,
         encrypted_client_secret: row.try_get("client_secret")?,
         redirect_urls: redirect_urls.split(' ').map(str::to_owned).collect(),
+        access_role: row.try_get("access_role")?,
         admin_role: row.try_get("admin_role")?,
         roles_claim: row.try_get("roles_claim")?,
     })

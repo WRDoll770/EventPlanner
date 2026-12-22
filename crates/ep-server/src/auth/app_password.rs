@@ -10,7 +10,7 @@ use axum::{
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
 use ep_core::{AccountName, Id, WallTime};
-use ep_store::AppPassword;
+use ep_store::{AppPassword, LoginSource};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -136,6 +136,10 @@ impl CalendarLogin {
             .store
             .app_password_owner(&user.key(), WallTime::from_unix_millis(confirmed_after))
             .await?;
+        let owner = match owner {
+            Some(owner) if is_shut_out(state, &owner.source).await => None,
+            owner => owner,
+        };
         let hash = hash_typed(&password);
 
         // Zählen und Vergleichen in einem Zug. Kalender-Apps schicken viele
@@ -155,6 +159,22 @@ impl CalendarLogin {
             name: owner.name,
         })
     }
+}
+
+/// Fehlt dem Konto die Rolle, die der Anmeldedienst jetzt verlangt? Ist er
+/// abgeschaltet oder ein anderer, gilt nur die Frist seit der letzten Bestätigung.
+async fn is_shut_out(state: &AppState, source: &LoginSource) -> bool {
+    let LoginSource::Oidc {
+        issuer,
+        access_role,
+        admin_role,
+    } = source
+    else {
+        return false;
+    };
+    state.auth.oidc.active().await.is_some_and(|oidc| {
+        oidc.is_issuer(issuer) && !oidc.allows_login(access_role.as_deref(), admin_role.as_deref())
+    })
 }
 
 /// Benutzername und Passwort aus `Authorization: Basic …`.
