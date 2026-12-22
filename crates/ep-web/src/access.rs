@@ -10,7 +10,7 @@ use leptos::{ev, prelude::*, task::spawn_local};
 use crate::{
     api::{self, ApiError, ServerInfo},
     app::App,
-    browser::go_to,
+    browser::{go_to, keeps_sign_in},
     form::{Field, NewPassword, NewPasswordFields, described, focus},
     route::Route,
     session::{self, Account, Connection, Session, use_session},
@@ -25,6 +25,9 @@ enum Step {
     Choose,
     SetUp(ServerInfo),
     SignIn(ServerInfo),
+    /// Eine Anmeldung ginge hier sofort wieder verloren. Der Titel sagt, was die
+    /// Person vorhatte.
+    NeedsHttps(&'static str),
     /// Angemeldet mit einem temporären Passwort. Vorher geht nichts anderes.
     ReplacePassword(Account),
     Unreachable,
@@ -66,6 +69,7 @@ pub fn Access() -> impl IntoView {
         .into_any(),
         Step::Choose => view! { <Choose step /> }.into_any(),
         Step::SetUp(info) => view! { <SetUp info step /> }.into_any(),
+        Step::NeedsHttps(title) => view! { <NeedsHttps title /> }.into_any(),
         Step::SignIn(info) => view! { <SignIn info step password=typed /> }.into_any(),
         Step::ReplacePassword(account) => {
             view! { <ReplacePassword account step typed /> }.into_any()
@@ -132,6 +136,12 @@ async fn next_step() -> Step {
             Step::Open(None)
         }
         Err(ApiError::NotSignedIn) => match api::server_info().await {
+            // Vor dem Formular, damit niemand sein Passwort unverschlüsselt sendet.
+            Ok(info) if !keeps_sign_in() => Step::NeedsHttps(if info.is_set_up {
+                "Anmelden"
+            } else {
+                "Server einrichten"
+            }),
             Ok(info) if info.is_set_up => Step::SignIn(info),
             Ok(info) => Step::SetUp(info),
             Err(_) => Step::Unreachable,
@@ -243,6 +253,29 @@ fn Gate(title: &'static str, children: Children) -> impl IntoView {
             {children()}
             <ThemeChoice />
         </main>
+    }
+}
+
+/// Steht statt des Formulars, wenn die Seite ohne HTTPS geöffnet ist.
+#[component]
+fn NeedsHttps(title: &'static str) -> impl IntoView {
+    document().set_title(&format!("{title}, Event Planner"));
+    view! {
+        <Gate title>
+            <p>
+                "Diese Seite ist ohne HTTPS geöffnet, also unverschlüsselt. Dein Passwort könnte "
+                "jemand mitlesen, und der Browser merkt sich die Anmeldung nicht. Darum geht es "
+                "hier nicht weiter."
+            </p>
+            <p>
+                "Öffne die Seite mit " <b>"https://"</b> " am Anfang der Adresse. Klappt das nicht, "
+                "muss die Person, die den Server betreut, erst HTTPS dafür einrichten."
+            </p>
+            <p class="hint">
+                "Auf dem Rechner, auf dem der Server läuft, geht es auch ohne HTTPS, wenn in der "
+                "Adresse „localhost“ steht."
+            </p>
+        </Gate>
     }
 }
 
