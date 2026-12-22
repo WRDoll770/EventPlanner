@@ -15,7 +15,7 @@ Wiki-Seiten und Material, das auf keiner übernommenen Packliste steht, bleiben 
 
 ## Fertige Pakete
 
-GitHub baut sie bei jedem Pull Request und nach jeder Änderung an `main`. Sie hängen 14 Tage lang unten auf der Seite des jeweiligen Laufs unter [Desktop-App](https://github.com/WRDoll770/EventPlanner/actions/workflows/desktop.yml). Zum Herunterladen musst du bei GitHub angemeldet sein.
+GitHub baut sie nach jeder Änderung an `main`, für Linux und Windows auch bei jedem Pull Request. Sie hängen 14 Tage lang unten auf der Seite des jeweiligen Laufs unter [Desktop-App](https://github.com/WRDoll770/EventPlanner/actions/workflows/desktop.yml). Zum Herunterladen musst du bei GitHub angemeldet sein.
 
 Die Pakete sind nicht mit einem gekauften Zertifikat unterschrieben. macOS und Windows warnen darum beim ersten Start.
 

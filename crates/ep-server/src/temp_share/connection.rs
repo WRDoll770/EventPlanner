@@ -279,10 +279,19 @@ async fn send_all(
     sink: &mut SplitSink<WebSocket, Message>,
     messages: &mut mpsc::UnboundedReceiver<ServerMessage>,
 ) -> Result<Infallible, End> {
+    let mut local_address = state.temp_shares.watch_local_address();
+    // Jedes Gerät erfährt die Adresse gleich zu Beginn und bei jeder Änderung.
+    local_address.mark_changed();
     let mut ping = interval(PING_EVERY);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
+            // Die Adresse zuerst. Sonst zeigt das Gerät kurz einen falschen Code.
+            biased;
+            Ok(()) = local_address.changed() => {
+                let address = state.store.local_address().await.map_err(ApiError::from)?;
+                send(sink, &ServerMessage::LocalAddress { address }).await?;
+            }
             message = messages.recv() => send(sink, &message.ok_or(End(None))?).await?,
             _ = ping.tick() => {
                 // Hier fällt auf, wer abgemeldet wurde oder über Keycloak die Rolle

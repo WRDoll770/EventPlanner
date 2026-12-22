@@ -55,6 +55,8 @@ const NOT_COPIED: &[&str] = &[
     "refused_decisions",
     "withheld_confirmations",
     "main_server",
+    // Server 2 steht meist in einem anderen Netz.
+    "local_address",
     "device_pass",
     // Jede App meldet sich bei einem neuen Server 1 selbst wieder.
     "app_devices",

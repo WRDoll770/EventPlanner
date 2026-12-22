@@ -18,7 +18,7 @@ use ep_core::{
 use ep_sync::temp_share::{
     DownloadResult, Link, OfferedFile, PartHeader, ReadProblem, Refusal, ServerMessage, limits,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::{SignedIn, now};
@@ -32,7 +32,11 @@ pub type ToDevice = mpsc::UnboundedSender<ServerMessage>;
 pub struct ConnectionId(u64);
 
 #[derive(Default)]
-pub struct Relay(Mutex<State>);
+pub struct Relay {
+    state: Mutex<State>,
+    /// Meldet nur, dass sich etwas geändert hat. Die Adresse steht im Speicher.
+    local_address: watch::Sender<()>,
+}
 
 #[derive(Default)]
 struct State {
@@ -185,7 +189,15 @@ pub struct Device {
 
 impl Relay {
     fn state(&self) -> MutexGuard<'_, State> {
-        lock(&self.0)
+        lock(&self.state)
+    }
+
+    pub fn local_address_changed(&self) {
+        self.local_address.send_replace(());
+    }
+
+    pub fn watch_local_address(&self) -> watch::Receiver<()> {
+        self.local_address.subscribe()
     }
 
     pub fn new_connection(&self) -> ConnectionId {
