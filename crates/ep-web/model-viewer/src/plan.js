@@ -249,7 +249,8 @@ export function mountPlan(host, { label, onMove, onCable, onOpen }) {
   // Durchsichtig, sonst verdecken Wände und Decke den Plan.
   const glass = new THREE.MeshLambertMaterial({
     transparent: true,
-    opacity: 0.2,
+    opacity: 0.16,
+    flatShading: true, // viele Modelle bringen keine Angaben zum Licht mit
     depthWrite: false,
     side: THREE.DoubleSide,
   });

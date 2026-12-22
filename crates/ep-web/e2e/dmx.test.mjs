@@ -343,7 +343,7 @@ async function drag3d(page, start, end) {
 /** Quer, Tiefe und Höhe eines Nodes in Metern. */
 async function nodePosition(page, name) {
   await button(page, `Node bearbeiten: ${name}`).click();
-  const fields = ["Quer in m", "Tiefe in m", "Höhe in m"].map((label) => page.getByLabel(label).inputValue());
+  const fields = ["Quer in m", "Tiefe in m", "Höhe in m"].map((label) => page.getByRole("dialog").getByLabel(label).inputValue());
   await button(page, "Abbrechen").click();
   await closed(page);
   return (await Promise.all(fields)).map((text) => Number(text.replace(",", ".")));
