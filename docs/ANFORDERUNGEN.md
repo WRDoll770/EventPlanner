@@ -34,6 +34,7 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Man gibt die Zuleitungen an, zum Beispiel 1x 63 A und 1x 16 A, optional mit Sicherung.
 - Ein Rechner schlägt vor, welches Gerät auf welcher Zuleitung liegt.
 - Ton und Licht sollen getrennten Strom haben. Der Vorschlag trennt sie, wo es geht. Liegt doch beides zusammen, gibt es eine Meldung, aber keine Sperre.
+- Video und Licht dürfen ohne Meldung an einem Stromkreis liegen. Der Vorschlag trennt sie trotzdem, wo es geht.
 
 ## 5. DMX
 
