@@ -23,12 +23,6 @@ opt-level = 3
 [profile.dev.package.stateright]
 opt-level = 3
 
-# Ohne Optimierung bräuchte jede Passwortprüfung in den Tests etwa eine Sekunde.
-[profile.dev.package.argon2]
-opt-level = 3
-[profile.dev.package.blake2]
-opt-level = 3
-
 # Für die Website zählt vor allem, wie viel der Browser laden muss.
 [profile.web]
 inherits = "release"
@@ -37,3 +31,9 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = "debuginfo"
+
+# Ohne Optimierung bräuchte jede Passwortprüfung in den Tests etwa eine Sekunde.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

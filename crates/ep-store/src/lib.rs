@@ -1,9 +1,9 @@
 //! Dauerhafter Speicher für Server und Desktop-Apps.
 //!
-//! [`Store`] speichert von Projekten nur Änderungen. Den Stand berechnet
-//! `ep-core` daraus. Konten und Sitzungen liegen in eigenen Tabellen, weil sie
-//! den Server nicht verlassen. [`FileStore`] speichert die Inhalte von Dateien,
-//! jeden nur einmal.
+//! [`Store`] speichert von Projekten nur Änderungen. Den Stand berechnet `ep-core`
+//! daraus. Konten und Sitzungen liegen in eigenen Tabellen, weil sie den Server
+//! nicht verlassen. [`FileStore`] speichert die Inhalte von Dateien, jeden nur
+//! einmal.
 
 mod accounts;
 mod content_hash;
