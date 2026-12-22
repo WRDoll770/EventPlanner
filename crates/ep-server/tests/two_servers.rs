@@ -3,9 +3,10 @@
 mod common;
 
 use std::{
+    cell::RefCell,
     fs,
     io::{self, Read, Write},
-    sync::{Arc, Mutex},
+    sync::LazyLock,
 };
 
 use chacha20poly1305::{
@@ -42,6 +43,7 @@ struct Pair {
 impl Pair {
     /// Beide laufen, sind aber noch nicht verbunden.
     async fn new() -> Self {
+        LazyLock::force(&LOGGING);
         let first = Server::start(EDIT).await;
         let second = Server::start_empty().await;
         let line = Proxy::start(&second).await;
@@ -574,13 +576,19 @@ async fn client_secret(server: &Server) -> String {
     String::from_utf8(secret.unwrap()).unwrap()
 }
 
-/// Sammelt das Protokoll beider Server.
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
+thread_local! {
+    /// Das Protokoll des Tests in diesem Thread, sofern er es aufzeichnet.
+    static LOG: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+}
 
-impl Write for Log {
+struct LogWriter;
+
+impl Write for LogWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().write(bytes)
+        LOG.with_borrow_mut(|log| match log {
+            Some(log) => log.write(bytes),
+            None => Ok(bytes.len()),
+        })
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -588,23 +596,20 @@ impl Write for Log {
     }
 }
 
+/// Gilt für alle Tests, bevor ein Server läuft. `tracing` merkt sich beim ersten
+/// Auftreten einer Meldung, ob sie jemand braucht. Mit einem Empfänger in nur einem
+/// Thread fehlte sie dort, sobald ein anderer Test sie zuerst auslöste.
+static LOGGING: LazyLock<()> = LazyLock::new(|| {
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(|| LogWriter)
+        .init();
+});
+
 #[tokio::test]
 async fn second_server_reads_the_oidc_settings_and_nobody_else_sees_the_secret() {
-    let log = Log::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(move || writer.clone())
-        .finish();
-    // Gibt es nur einen Empfänger, schaltet `tracing` eine Meldung ganz ab, sobald
-    // ein anderer Test sie zuerst erreicht. Mit einem zweiten fragt es beide.
-    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
     // Alle Aufgaben dieses Tests laufen im selben Thread.
-    let _guard = tracing::subscriber::set_default(subscriber);
-    // Kennt `tracing` nur einen Empfänger, richtet es sich nach dem Thread, der
-    // eine Meldung zuerst erreicht. Das kann ein anderer Test sein, der nichts
-    // sammelt, und dann fehlt sie hier. Ab zwei fragt es immer alle.
-    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    LOG.set(Some(Vec::new()));
 
     let pair = Pair::new().await;
     pair.line.record();
@@ -627,7 +632,7 @@ async fn second_server_reads_the_oidc_settings_and_nobody_else_sees_the_secret()
     assert_eq!(client_secret(&pair.second).await, "zweites-geheimnis");
 
     let line = pair.line.recorded();
-    let log = log.0.lock().unwrap().clone();
+    let log = LOG.take().unwrap();
     let contains = |bytes: &[u8], part: &[u8]| bytes.windows(part.len()).any(|at| at == part);
     // Sonst prüfte der Rest nichts.
     assert!(contains(&line, b"oidc_key") && contains(&line, ISSUER.as_bytes()));

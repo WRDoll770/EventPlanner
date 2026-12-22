@@ -150,6 +150,50 @@ impl RefusalReceipt {
     }
 }
 
+/// Unterschriebener Platzhalter für eine Bestätigung, deren Inhalt die Person
+/// nicht sehen darf, weil sie keinen Zugriff auf die Datei hat.
+///
+/// Er verrät weder Projekt noch Datei. Die Prüfsumme sagt nur einem Gerät etwas,
+/// das den Eintrag schon hat: Es löscht ihn dann.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Withheld {
+    pub place: Place,
+    /// Die Unterschrift der Bestätigung. Damit kann das Gerät auch diesen Platz
+    /// als [`crate::LastKnown`] nennen.
+    pub confirmation: Signature,
+    pub entry: EntryDigest,
+    pub signature: Signature,
+}
+
+impl Withheld {
+    pub fn new(server: &SecretKey, confirmation: &Confirmation) -> Self {
+        let place = confirmation.place;
+        let entry = EntryDigest::of(&confirmation.accepted.original());
+        let confirmation = confirmation.server_signature.clone();
+        let signature = server.sign(&Self::bytes(place, &confirmation, entry));
+        Self {
+            place,
+            confirmation,
+            entry,
+            signature,
+        }
+    }
+
+    pub fn verify(&self, server: PublicKey) -> Result<(), BadSignature> {
+        let bytes = Self::bytes(self.place, &self.confirmation, self.entry);
+        server.verify(&bytes, &self.signature)
+    }
+
+    fn bytes(place: Place, confirmation: &Signature, entry: EntryDigest) -> Vec<u8> {
+        Encoder::new(Purpose::Withheld)
+            .term(place.term)
+            .number(place.number)
+            .signature(confirmation)
+            .bytes(&entry.0)
+            .finish()
+    }
+}
+
 /// Alles, worauf sich beide Seiten beim Verbinden einigen.
 ///
 /// Beide unterschreiben es und beweisen damit, dass sie ihren geheimen Schlüssel

@@ -10,7 +10,7 @@ use ep_core::{
 use ep_store::{Delivery, Store};
 use ep_sync::{
     ClientMessage, DataState, Handshake, Receipt, RefusalReceipt, SecretKey, ServerMessage,
-    SignedEntry, Standing, Welcome,
+    SignedEntry, Standing, Welcome, Withheld,
     client::{Link, Problem, Settings, Status, SyncClient, device_key},
 };
 use futures_util::{SinkExt, StreamExt};
@@ -296,7 +296,7 @@ async fn provisional_answers_keep_everything_in_the_outbox() {
 async fn wrong_answers_never_empty_the_outbox() {
     type Answer = fn(&FakeServer, &SignedEntry) -> ServerMessage;
     type Check = fn(&Problem) -> bool;
-    let answers: [(Answer, Check); 6] = [
+    let answers: [(Answer, Check); 8] = [
         (
             |server, signed| {
                 let place = Place {
@@ -324,6 +324,20 @@ async fn wrong_answers_never_empty_the_outbox() {
         (
             // Nummer 1 fehlt.
             |server, signed| ServerMessage::Confirmed(vec![server.confirm(signed, 2)]),
+            |problem| matches!(problem, Problem::Protocol(_)),
+        ),
+        (
+            |server, signed| {
+                let confirmation = server.confirm(signed, 1).confirmation;
+                ServerMessage::Withheld(vec![Withheld::new(&stranger(), &confirmation)])
+            },
+            |problem| matches!(problem, Problem::BadSignature),
+        ),
+        (
+            |server, signed| {
+                let confirmation = server.confirm(signed, 2).confirmation;
+                ServerMessage::Withheld(vec![Withheld::new(&server.key, &confirmation)])
+            },
             |problem| matches!(problem, Problem::Protocol(_)),
         ),
         (

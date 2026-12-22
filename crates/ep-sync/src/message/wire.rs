@@ -30,6 +30,8 @@ pub enum ClientMessage {
         last: Option<LastKnown>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data_state: Option<IdText>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        withheld: Option<Vec<u64>>,
     },
     Push {
         entries: Vec<SignedEntry>,
@@ -63,6 +65,9 @@ pub enum ServerMessage {
     },
     Confirmed {
         receipts: Vec<Receipt>,
+    },
+    Withheld {
+        places: Vec<Withheld>,
     },
     Refused {
         refusals: Vec<RefusalReceipt>,
@@ -185,6 +190,15 @@ pub struct Receipt {
 }
 
 #[derive(Serialize, Deserialize)]
+pub struct Withheld {
+    term: TermText,
+    number: u64,
+    confirmation: SignatureText,
+    entry: Bytes32,
+    signature: SignatureText,
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct RefusalReceipt {
     standing: Standing,
     entry: Bytes32,
@@ -196,7 +210,7 @@ pub struct RefusalReceipt {
 #[serde(try_from = "String", into = "&'static str")]
 struct Reason(Refusal);
 
-const REFUSALS: [Refusal; 10] = [
+const REFUSALS: [Refusal; 11] = [
     Refusal::MissingPermission(Permission::EditProjects),
     Refusal::MissingPermission(Permission::ViewAllFiles),
     Refusal::MissingPermission(Permission::EditMaterial),
@@ -207,6 +221,7 @@ const REFUSALS: [Refusal; 10] = [
     Refusal::AlreadyDecided,
     Refusal::Outdated,
     Refusal::TooLarge,
+    Refusal::FileNotShared,
 ];
 
 pub fn refusal_name(refusal: Refusal) -> &'static str {
@@ -223,6 +238,7 @@ pub fn refusal_name(refusal: Refusal) -> &'static str {
         Refusal::AlreadyDecided => "already_decided",
         Refusal::Outdated => "outdated",
         Refusal::TooLarge => "too_large",
+        Refusal::FileNotShared => "file_not_shared",
     }
 }
 
@@ -501,6 +517,32 @@ impl From<Receipt> for crate::Receipt {
     }
 }
 
+impl From<&crate::Withheld> for Withheld {
+    fn from(withheld: &crate::Withheld) -> Self {
+        Self {
+            term: withheld.place.term.into(),
+            number: withheld.place.number,
+            confirmation: (&withheld.confirmation).into(),
+            entry: Hex(withheld.entry.0),
+            signature: (&withheld.signature).into(),
+        }
+    }
+}
+
+impl From<Withheld> for crate::Withheld {
+    fn from(withheld: Withheld) -> Self {
+        Self {
+            place: Place {
+                term: withheld.term.into(),
+                number: withheld.number,
+            },
+            confirmation: withheld.confirmation.into(),
+            entry: EntryDigest(withheld.entry.0),
+            signature: withheld.signature.into(),
+        }
+    }
+}
+
 impl From<&crate::RefusalReceipt> for RefusalReceipt {
     fn from(receipt: &crate::RefusalReceipt) -> Self {
         Self {
@@ -557,6 +599,7 @@ impl From<&super::ClientMessage> for ClientMessage {
                 signature: (&proof.signature).into(),
                 last: proof.last.as_ref().map(Into::into),
                 data_state: proof.data_state.map(IdText),
+                withheld: proof.withheld.clone(),
             },
             super::ClientMessage::Push(entries) => Self::Push {
                 entries: entries.iter().map(Into::into).collect(),
@@ -584,10 +627,12 @@ impl From<ClientMessage> for super::ClientMessage {
                 signature,
                 last,
                 data_state,
+                withheld,
             } => Self::Proof(super::Proof {
                 signature: signature.into(),
                 last: last.map(Into::into),
                 data_state: data_state.map(|id| id.0),
+                withheld,
             }),
             ClientMessage::Push { entries } => {
                 Self::Push(entries.into_iter().map(Into::into).collect())
@@ -621,6 +666,9 @@ impl From<&super::ServerMessage> for ServerMessage {
             },
             super::ServerMessage::Confirmed(receipts) => Self::Confirmed {
                 receipts: receipts.iter().map(Into::into).collect(),
+            },
+            super::ServerMessage::Withheld(places) => Self::Withheld {
+                places: places.iter().map(Into::into).collect(),
             },
             super::ServerMessage::Refused(refusals) => Self::Refused {
                 refusals: refusals.iter().map(Into::into).collect(),
@@ -661,6 +709,9 @@ impl From<ServerMessage> for super::ServerMessage {
             },
             ServerMessage::Confirmed { receipts } => {
                 Self::Confirmed(receipts.into_iter().map(Into::into).collect())
+            }
+            ServerMessage::Withheld { places } => {
+                Self::Withheld(places.into_iter().map(Into::into).collect())
             }
             ServerMessage::Refused { refusals } => {
                 Self::Refused(refusals.into_iter().map(Into::into).collect())

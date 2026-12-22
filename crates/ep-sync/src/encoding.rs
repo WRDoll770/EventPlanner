@@ -19,6 +19,7 @@ pub enum Purpose {
     Entry,
     Confirmation,
     Refusal,
+    Withheld,
     ServerHandshake,
     DeviceHandshake,
     #[cfg(feature = "peer")]
@@ -33,6 +34,7 @@ impl Purpose {
             Self::Entry => "EventPlanner entry v1",
             Self::Confirmation => "EventPlanner confirmation v1",
             Self::Refusal => "EventPlanner refusal v1",
+            Self::Withheld => "EventPlanner withheld v1",
             Self::ServerHandshake => "EventPlanner server handshake v1",
             Self::DeviceHandshake => "EventPlanner device handshake v1",
             #[cfg(feature = "peer")]

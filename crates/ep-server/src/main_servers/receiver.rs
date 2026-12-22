@@ -431,6 +431,7 @@ impl Session<'_> {
                     let tables = std::mem::take(&mut tables);
                     let oidc = &self.state.copier.oidc;
                     oidc.replace_with_copy(&tables, oidc_key.as_ref()).await?;
+                    self.state.sync.shares_changed().await;
                     drop(turn);
                     answer(SecondMessage::RowsStored { revision }).await?;
                 }

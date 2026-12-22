@@ -13,7 +13,7 @@ use ep_core::{ClockOffset, Entry, Refusal};
 use ep_sync::{
     BadSignature, ClientMessage, DataState, EntryDigest, Fault, Handshake, Hello, Proof, PublicKey,
     Receipt, RefusalReceipt, Retry, SUPPORTED_VERSIONS, SecretKey, ServerMessage, SignedEntry,
-    Standing, limits,
+    Standing, Withheld, limits,
 };
 use ep_web_store::{
     Identity, StoreError, SyncError, TrustedServer, WebStore, local_time, random_bytes,
@@ -289,6 +289,7 @@ impl Runner {
             signature: handshake.sign_as_device(&identity.key),
             last: identity.last.clone(),
             data_state: identity.data_state,
+            withheld: Some(identity.withheld.iter().copied().collect()),
         }));
         let ServerMessage::Ready {
             resumed,
@@ -339,7 +340,7 @@ struct LiveConnection {
     socket: Socket,
     key: SecretKey,
     server: PublicKey,
-    /// Nummer der letzten Bestätigung, die diese Verbindung kennt.
+    /// Nummer des letzten Platzes, den diese Verbindung kennt.
     known: u64,
     /// Steht da, bis der Server alles zurückhat, was er seit dem Einspielen eines
     /// Backups nicht mehr kennt. Fehlt bei älteren Servern.
@@ -509,6 +510,7 @@ impl LiveConnection {
         let was_waiting = !self.in_flight.is_empty();
         match read(event)? {
             ServerMessage::Confirmed(receipts) => self.confirmed(receipts, runner).await?,
+            ServerMessage::Withheld(places) => self.withheld(places, runner).await?,
             ServerMessage::Refused(refusals) => self.refused(refusals, runner).await?,
             ServerMessage::Welcome(_) | ServerMessage::Ready { .. } => {
                 return Err(Problem::Protocol);
@@ -547,6 +549,23 @@ impl LiveConnection {
         if let Some(catch_up) = &mut self.catch_up {
             catch_up.has_moved = true;
         }
+        Ok(())
+    }
+
+    /// Löscht, was die Person nicht mehr sehen darf, und merkt sich die Plätze.
+    async fn withheld(&mut self, places: Vec<Withheld>, runner: &Runner) -> Result<(), Problem> {
+        let mut was_in_flight = false;
+        for withheld in &places {
+            withheld.verify(self.server)?;
+            let number = withheld.place.number;
+            if number > self.known + 1 {
+                return Err(Problem::Protocol);
+            }
+            self.known = self.known.max(number);
+            was_in_flight |= self.in_flight.remove(&withheld.entry).is_some();
+        }
+        runner.store.withhold(&places, was_in_flight).await?;
+        self.has_news = true;
         Ok(())
     }
 

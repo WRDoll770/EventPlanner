@@ -124,13 +124,14 @@ pub async fn change_permission(
         .store
         .change_permission(author, account, permission, enabled, now())
         .await??;
-    if exists {
-        // Ohne das Recht „Kurz teilen“ enden laufende Tempshares sofort (E17).
-        temp_share::recheck(&state).await;
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(ApiError::UnknownAccount)
+    if !exists {
+        return Err(ApiError::UnknownAccount);
     }
+    // Ohne das Recht „Kurz teilen“ enden laufende Tempshares sofort (E17).
+    temp_share::recheck(&state).await;
+    // Davon hängt ab, welche Dateien die Geräte der Person bekommen.
+    state.sync.recheck_sign_ins();
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

@@ -114,7 +114,7 @@ impl Store {
     }
 }
 
-async fn load_files(
+pub(crate) async fn load_files(
     connection: &mut SqliteConnection,
     project: Id,
 ) -> Result<ProjectFiles, StoreError> {
@@ -136,20 +136,26 @@ async fn load_files(
         .fetch_all(&mut *connection)
         .await?;
     let mut files = current_files(&read_confirmed(&changes, &decisions)?, project);
-
-    for row in sqlx::query("SELECT entry, account FROM file_shares WHERE project = ?")
-        .bind(&project_blob)
-        .fetch_all(connection)
-        .await?
-    {
-        let (entry, account) = (read_id(&row, "entry")?, read_id(&row, "account")?);
-        // Scheitert nur bei gelöschten Einträgen, und die sieht niemand.
-        let _ = files.tree.share_with(entry, account);
-    }
+    add_shares(connection, project, &mut files).await?;
     Ok(files)
 }
 
-fn current_files(snapshot: &Snapshot, project: Id) -> ProjectFiles {
+pub(crate) async fn add_shares(
+    connection: &mut SqliteConnection,
+    project: Id,
+    files: &mut ProjectFiles,
+) -> Result<(), StoreError> {
+    for row in sqlx::query("SELECT entry, account FROM file_shares WHERE project = ?")
+        .bind(id_blob(project))
+        .fetch_all(connection)
+        .await?
+    {
+        files.add_share(read_id(&row, "entry")?, read_id(&row, "account")?);
+    }
+    Ok(())
+}
+
+pub(crate) fn current_files(snapshot: &Snapshot, project: Id) -> ProjectFiles {
     let may_resolve = |change: &ChangeContent| snapshot.may_resolve.contains(&change.id);
     let view = ConflictView::new(&snapshot.history, &snapshot.decisions, &may_resolve);
     ProjectFiles::from_history(&view.current(), project)
