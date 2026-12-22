@@ -13,7 +13,7 @@ const ATTEMPT_COOKIE_NAME: &str = "__Host-ep_login";
 const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_GROUP: usize = 5;
 
-/// Einmalcode für die Ersteinrichtung.
+/// Einmalcode für die Ersteinrichtung oder zum Verbinden als zweiter Hauptserver.
 ///
 /// 20 Zeichen aus 32 sind 100 Bit. Durchprobieren ist damit aussichtslos, auch
 /// ohne Wartezeit.
@@ -27,6 +27,10 @@ impl SetupCode {
     /// Form zum Abtippen, zum Beispiel `ABCDE-FGHJK-LMNPQ-RSTUV`.
     pub fn to_readable(&self) -> String {
         in_groups(&self.0)
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
     }
 
     /// Striche, Leerzeichen und Kleinschreibung sind egal.
@@ -56,12 +60,16 @@ pub fn in_groups(characters: &[u8]) -> String {
 /// Das genügt nur für zufällige Codes. Passwörter, die sich jemand ausdenkt,
 /// brauchen Argon2.
 pub fn hash_typed(input: &str) -> TokenHash {
-    let input: Vec<u8> = input
+    Sha256::digest(normalize_code(input)).into()
+}
+
+/// Bringt einen abgetippten Code in die Form von [`SetupCode::as_bytes`].
+pub fn normalize_code(input: &str) -> Vec<u8> {
+    input
         .bytes()
         .filter(|byte| *byte != b'-' && !byte.is_ascii_whitespace())
         .map(|byte| byte.to_ascii_uppercase())
-        .collect();
-    Sha256::digest(input).into()
+        .collect()
 }
 
 /// Geheimer Ausweis einer Sitzung. Liegt nur im Cookie des Geräts.

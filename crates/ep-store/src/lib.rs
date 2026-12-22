@@ -1,8 +1,8 @@
 //! Dauerhafter Speicher für Server und Desktop-Apps.
 //!
 //! [`Store`] speichert von Projekten nur Änderungen. Den Stand berechnet `ep-core`
-//! daraus. Konten und Sitzungen liegen in eigenen Tabellen, weil sie den Server
-//! nicht verlassen. [`FileStore`] speichert die Inhalte von Dateien, jeden nur
+//! daraus. Konten und Sitzungen liegen in eigenen Tabellen. Sie verlassen den
+//! Server nur als [`ServerCopy`] für den zweiten Hauptserver. [`FileStore`] speichert die Inhalte von Dateien, jeden nur
 //! einmal.
 
 mod accounts;
@@ -14,6 +14,8 @@ mod file_error;
 mod files;
 mod oidc_settings;
 mod schema;
+mod server_copy;
+mod server_list;
 mod snapshot;
 mod store;
 mod sync;
@@ -29,6 +31,7 @@ pub use error::StoreError;
 pub use file_error::FileStoreError;
 pub use files::{Cleanup, FileLimits, FileStore, KeepAll, StoredFile, Upload};
 pub use oidc_settings::{OidcSettings, OidcTrial, SavedOidcSettings};
+pub use server_copy::{Cell, ServerCopy, TableCopy};
 pub use snapshot::{needs_migration, snapshot};
 pub use store::{Delivery, Store};
 pub use sync::{MainServer, Snapshot};
