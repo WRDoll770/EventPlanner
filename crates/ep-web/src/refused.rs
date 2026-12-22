@@ -51,7 +51,7 @@ pub fn refused_groups(snapshot: &Snapshot) -> Vec<RefusedGroup> {
                     .iter()
                     .map(|change| match &change.action {
                         Action::Set { field, value } => {
-                            let value = value_text(&wanted, field, value);
+                            let value = value_text(&wanted, object, field, value);
                             format!("{}: {value}", field_label(field))
                         }
                         Action::Delete => "Löschen".to_owned(),

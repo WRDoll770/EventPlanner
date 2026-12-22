@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { assertFitsPhone, button, heading, scenario } from "./browser.mjs";
+import { assertFitsPhone, button, createAccount, grant, heading, scenario, serveApp, setUp, signIn } from "./browser.mjs";
 
 const link = (page, name) => page.getByRole("main").getByRole("link", { name, exact: true });
 const dialog = (page) => page.getByRole("dialog");
@@ -232,3 +232,60 @@ scenario("Wiki passt auf ein Handy", async ({ open }) => {
   await heading(page, "Verlauf von „Zweite“").waitFor();
   await assertFitsPhone(page);
 }, { viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true });
+
+scenario("gelöschte Seite kommt unter „Gelöschtes“ mit Text und Links zurück", async ({ open }) => {
+  const page = await open();
+  await createPage(page, "Hazer", "Erst lüften");
+  const address = new URL(page.url()).hash;
+  await createPage(page, "Aufbau", `Siehe [Hazer](${address})`);
+  await link(page, "Hazer").click();
+  await heading(page, "Hazer").waitFor();
+  await button(page, "Löschen").click();
+  await dialog(page).getByText("Unter „Gelöschtes“ kannst du es wiederherstellen.").waitFor();
+  await dialog(page).getByRole("button", { name: "Löschen" }).click();
+  await dialog(page).waitFor({ state: "detached" });
+  await page.getByRole("navigation", { name: "Hauptmenü" }).getByRole("link", { name: "Gelöschtes" }).click();
+  await page.locator(".row.deleted").getByText("Wiki-Seite").waitFor();
+  await button(page, "Wiederherstellen: Hazer").click();
+  await page.getByText("Hier ist nichts").waitFor();
+  await openWiki(page);
+  await page.getByRole("link", { name: /^Aufbau/ }).click();
+  await link(page, "Hazer").click();
+  await page.getByText("Erst lüften").waitFor();
+});
+
+scenario("Wiki offline ändern, wieder verbinden, und das Recht prüft der Server", async ({ open, server, anotherBrowser }) => {
+  const page = await open();
+  await setUp(page, server);
+  await createPage(page, "Hazer", "alt");
+  await createAccount(page, "Alex");
+  const allSent = (one) => one.getByText("Alles ist auf dem Server").waitFor();
+  await allSent(page);
+
+  // Ohne das Recht darf Alex lesen, aber nicht ändern.
+  const alex = await (await anotherBrowser()).open();
+  await signIn(alex, "Alex");
+  await openWiki(alex);
+  await alex.getByRole("main").getByRole("link", { name: /^Hazer/ }).click();
+  await alex.getByText("alt", { exact: true }).waitFor();
+  await edit(alex, { text: "nicht erlaubt" });
+  await save(alex);
+  const refused = alex.getByRole("region", { name: "Abgelehnte Änderungen" });
+  await refused.getByText("Wiki-Seite. Dafür fehlt das Recht „Wiki bearbeiten“.").waitFor();
+  await refused.getByText("Text: nicht erlaubt").waitFor();
+  await alex.getByText("alt", { exact: true }).waitFor();
+  await refused.getByRole("button", { name: "Löschen: Hazer" }).click();
+  await refused.waitFor({ state: "detached" });
+
+  // Mit dem Recht kommt an, was ohne Verbindung entstanden ist.
+  await grant(page, "Alex", "edit_wiki");
+  await server.halt();
+  await alex.getByText("Offline").waitFor();
+  await edit(alex, { text: "Erst lüften" });
+  await save(alex);
+  await alex.getByText("wartet auf den Server").waitFor();
+  await server.restart();
+  for (const one of [alex, page]) await one.evaluate(() => dispatchEvent(new Event("online")));
+  await allSent(alex);
+  await page.getByText("Erst lüften").waitFor();
+}, { serve: serveApp });

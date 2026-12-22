@@ -34,8 +34,8 @@ mod wiki;
 pub use account_name::{AccountName, InvalidAccountName};
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
 pub use checklist::{
-    Checklist, ListedPoint, OpenPoint, PackingItem, Planner, PlannerPoint, ProjectChecklist,
-    ProjectFacts, Task, TaskError, TaskTitle, set_confirmed,
+    Checklist, ChecklistField, ListedPoint, OpenPoint, PackingItem, Planner, PlannerPoint,
+    ProjectChecklist, ProjectFacts, Task, TaskError, TaskTitle, set_confirmed,
 };
 pub use conflict::{
     Answer, Choice, Conflict, ConflictView, Contender, Decision, Decisions, NotInConflict,
@@ -44,7 +44,9 @@ pub use conflict::{
 pub use date::Date;
 pub use deleted::{DeletedContent, DeletedObject};
 pub use edit::RestoreError;
-pub use entry::{Accepted, Confirmation, Entry, Known, NotAccepted, Place, Refusal, judge};
+pub use entry::{
+    Accepted, Confirmation, Entry, Known, NotAccepted, Place, Refusal, judge, readmit,
+};
 pub use handover::hand_over;
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};

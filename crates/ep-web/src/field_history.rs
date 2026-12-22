@@ -10,7 +10,7 @@ use leptos::{prelude::*, task::spawn_local};
 use crate::{
     conflict_cards::{change_text, chosen_by},
     dialog::DialogFrame,
-    labels::{field_label, object_name, person_name, time_text},
+    labels::{field_label, object_title, person_name, time_text},
     route::Route,
     state::{AppState, Data, Dialog, app_state, on},
 };
@@ -57,7 +57,7 @@ impl Shown {
             })
         });
         Self {
-            object: object_name(&snapshot.current, object),
+            object: object_title(&snapshot.current, object),
             is_deleted,
             fields: fields
                 .iter()

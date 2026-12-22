@@ -263,6 +263,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         | "/api/main-servers"
         | "/api/peer"
         | "/api/app-passwords/{user}"
+        | "/api/accounts/{account}"
         | "/.well-known/caldav"
         | "/caldav"
         | "/caldav/"
@@ -339,6 +340,14 @@ async fn no_endpoint_makes_an_admin() {
         .await
         .unwrap();
 
+    // Alex wird noch gebraucht, darum gibt es ein eigenes Konto zum Löschen.
+    let robin = LocalLogin {
+        id: Id::from_u128(9),
+        name: AccountName::new("Robin").unwrap(),
+        password_hash: "unbenutzt".to_owned(),
+        is_temporary: false,
+    };
+    assert!(store.create_local_login(&robin).await.unwrap());
     server.add_files().await;
 
     let mut number = 0;
@@ -378,6 +387,7 @@ async fn no_endpoint_makes_an_admin() {
                     let method = Method::from_bytes(method.as_bytes()).unwrap();
                     let address = path
                         .replace("{user}", "kalender-test")
+                        .replace("{account}", &robin.id.to_string())
                         .replace("{*path}", &format!("{}/", kim.id));
                     let answer = server.call(method, &address, &cookie, body).await;
                     has_succeeded |= answer.status.is_success();
@@ -533,6 +543,86 @@ async fn admins_reset_passwords_of_other_local_accounts() {
         let body = credentials(name, password);
         assert_eq!(server.post("/api/session", "", body).await.status, status);
     }
+}
+
+#[tokio::test]
+async fn temporary_password_must_be_replaced_before_anything_else() {
+    let server = Server::with_accounts().await;
+    let kim = server.sign_in("Kim").await;
+    let new = json!({ "name": "Zoe", "password": PASSWORD, "is_temporary": true });
+    assert_eq!(server.post("/api/accounts", &kim, new).await.status, 201);
+    let devices = [server.sign_in("Zoe").await, server.sign_in("Zoe").await];
+    let zoe = &devices[0];
+    assert_eq!(server.session(zoe).await.body["needs_new_password"], true);
+    assert_eq!(server.session(&kim).await.body["needs_new_password"], false);
+
+    // Der Server hält alles andere zurück, nicht nur die Oberfläche.
+    for (method, path) in [
+        (Method::GET, "/api/people"),
+        (Method::GET, "/api/accounts"),
+        (Method::GET, "/api/app-passwords"),
+        (Method::GET, "/api/sync"),
+        (Method::GET, "/api/main-servers"),
+        (Method::GET, "/api/backups"),
+    ] {
+        let answer = server.call(method, path, zoe, Value::Null).await;
+        assert_eq!(answer.status, 403, "{path}");
+        assert_eq!(
+            answer.body["error"], "Bitte setz zuerst ein eigenes Passwort",
+            "{path}"
+        );
+    }
+
+    let change = async |current, new| {
+        let body = json!({ "current_password": current, "new_password": new });
+        let answer = server.call(Method::PUT, "/api/password", zoe, body).await;
+        answer.status.as_u16()
+    };
+    assert_eq!(change(PASSWORD, PASSWORD).await, 422);
+    assert_eq!(change(PASSWORD, "zu kurz").await, 422);
+    assert_eq!(change(OTHER_PASSWORD, OTHER_PASSWORD).await, 403);
+    assert_eq!(server.session(zoe).await.body["needs_new_password"], true);
+
+    assert_eq!(change(PASSWORD, OTHER_PASSWORD).await, 204);
+    assert_eq!(server.session(zoe).await.body["needs_new_password"], false);
+    let names = server
+        .call(Method::GET, "/api/people", zoe, Value::Null)
+        .await;
+    assert_eq!(names.status, 200);
+    assert_eq!(server.session(&devices[1]).await.status, 401);
+    // Ein selbst gesetztes Passwort darf wie bisher dasselbe bleiben.
+    assert_eq!(change(OTHER_PASSWORD, OTHER_PASSWORD).await, 204);
+}
+
+#[tokio::test]
+async fn reset_password_can_be_temporary() {
+    let server = Server::with_accounts().await;
+    let kim = server.sign_in("Kim").await;
+    for is_temporary in [true, false] {
+        let body = json!({
+            "name": "Alex", "new_password": PASSWORD, "is_temporary": is_temporary,
+        });
+        let path = "/api/accounts/password";
+        let answer = server.call(Method::PUT, path, &kim, body).await;
+        assert_eq!(answer.status, 204);
+        let alex = server.sign_in("Alex").await;
+        let session = server.session(&alex).await.body;
+        assert_eq!(session["needs_new_password"], is_temporary);
+    }
+}
+
+#[tokio::test]
+async fn person_with_temporary_password_can_sign_out() {
+    let server = Server::with_accounts().await;
+    let kim = server.sign_in("Kim").await;
+    let new = json!({ "name": "Zoe", "password": PASSWORD, "is_temporary": true });
+    assert_eq!(server.post("/api/accounts", &kim, new).await.status, 201);
+    let zoe = server.sign_in("Zoe").await;
+    let answer = server
+        .call(Method::DELETE, "/api/session", &zoe, Value::Null)
+        .await;
+    assert_eq!(answer.status, 204);
+    assert_eq!(server.session(&zoe).await.status, 401);
 }
 
 #[tokio::test]

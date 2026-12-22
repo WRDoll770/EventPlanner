@@ -16,11 +16,14 @@ use ep_core::{
     Account, AccountName, Action, Change, ConflictView, Entry, Field, Id, ObjectRef, Permission,
     PermissionSet, Person, Value, WallTime,
 };
-use ep_server::{Copier, OidcSettings, SetupCode, backup::BackupStatus, router, serve};
+use ep_server::{
+    BackupConfig, Copier, DataDir, OidcSettings, SetupCode,
+    backup::{self, BackupKey, BackupStatus, Backups},
+    router, serve,
+};
 use ep_store::{ContentHash, Delivery, FileLimits, FileStore, LocalLogin, Snapshot, Store};
 use ep_sync::client::{Link, Problem, Settings, Status, SyncClient, device_key};
 use sha2::{Digest, Sha256};
-use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -31,7 +34,9 @@ use tokio::{
     sync::{oneshot, watch},
     task::JoinHandle,
 };
+use tokio_util::sync::CancellationToken;
 
+const DATABASE: &str = "event-planner.db";
 /// Admin aus der Einrichtung.
 pub const KIM: Id = Id::from_u128(0x10);
 /// Normales Konto.
@@ -46,7 +51,7 @@ pub fn now() -> WallTime {
 
 pub fn case(number: u128) -> ObjectRef {
     ObjectRef {
-        project: Id::from_u128(1),
+        project: Id::from_u128(10),
         object: Id::from_u128(number),
     }
 }
@@ -152,6 +157,8 @@ pub struct Server {
     pub store: Store,
     running: Option<Running>,
     directory: TempDir,
+    backups: TempDir,
+    backup_key: BackupKey,
 }
 
 impl Server {
@@ -177,13 +184,13 @@ impl Server {
     /// Frisch gestartet und noch nicht eingerichtet.
     pub async fn start_empty() -> Self {
         let directory = TempDir::new().unwrap();
-        let store = Store::open(directory.path().join("server.db"))
-            .await
-            .unwrap();
+        let store = Store::open(directory.path().join(DATABASE)).await.unwrap();
         Self {
             running: Some(run(&store, directory.path()).await),
             store,
             directory,
+            backups: TempDir::new().unwrap(),
+            backup_key: BackupKey::generate(),
         }
     }
 
@@ -257,35 +264,36 @@ impl Server {
         self.running = Some(run(&self.store, self.directory.path()).await);
     }
 
-    /// Kopiert die Datenbank im laufenden Betrieb.
-    pub async fn backup(&mut self) -> PathBuf {
-        let copy = self.directory.path().join("backup.db");
-        let options = SqliteConnectOptions::new().filename(self.database());
-        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
-        sqlx::query("VACUUM INTO ?")
-            .bind(copy.to_str().unwrap())
-            .execute(&mut connection)
-            .await
-            .unwrap();
-        copy
+    /// Sichert alles im laufenden Betrieb.
+    pub async fn backup(&self) -> PathBuf {
+        let config = BackupConfig {
+            dir: self.backups.path().to_owned(),
+            key: self.backup_key.clone(),
+            time: "02:00".parse().unwrap(),
+            keep_days: 14,
+        };
+        let data = Arc::new(DataDir::lock(self.folder()).unwrap());
+        let backups = Backups::new(config, data, self.files().clone(), CancellationToken::new());
+        backups.run(SystemTime::now()).await.unwrap().path
     }
 
-    pub async fn restore(&mut self, backup: &PathBuf) {
-        for ending in ["-wal", "-shm"] {
-            let mut path = self.database().into_os_string();
-            path.push(ending);
-            assert!(!PathBuf::from(path).exists());
-        }
-        std::fs::copy(backup, self.database()).unwrap();
+    /// Spielt ein Backup wie mit `ep-server restore` ein und startet den Server.
+    pub async fn restore(&mut self, backup: &Path) {
+        let data = DataDir::lock(self.folder()).unwrap();
+        let now = SystemTime::now();
+        let restored = backup::restore(&data, backup, &self.backup_key, now).await;
+        assert!(restored.unwrap().replaced.is_some());
+        drop(data);
         self.restart().await;
     }
 
     fn database(&self) -> PathBuf {
-        self.directory.path().join("server.db")
+        self.directory.path().join(DATABASE)
     }
 }
 
 async fn run(store: &Store, directory: &Path) -> Running {
+    device_key(store).await.unwrap();
     // Nach einem Neustart hält eine alte Verbindung die Ablage noch kurz offen.
     let files = eventually("die Dateiablage ist frei", async || {
         let limits = FileLimits {
@@ -329,6 +337,7 @@ fn login(id: Id, name: &str) -> LocalLogin {
         id,
         name: AccountName::new(name).unwrap(),
         password_hash: "unbenutzt".into(),
+        is_temporary: false,
     }
 }
 
@@ -336,6 +345,13 @@ fn rand() -> u128 {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).unwrap();
     u128::from_ne_bytes(bytes)
+}
+
+async fn all_cookies(server: &Server) -> Vec<(Id, String)> {
+    vec![
+        (KIM, server.cookie(KIM).await),
+        (ALEX, server.cookie(ALEX).await),
+    ]
 }
 
 pub struct Device {
@@ -352,11 +368,12 @@ pub struct Device {
 impl Device {
     /// Ein Gerät, das noch nicht verbunden ist.
     pub async fn new(server: &Server, person: Id) -> Self {
-        let cookies = vec![
-            (KIM, server.cookie(KIM).await),
-            (ALEX, server.cookie(ALEX).await),
-        ];
-        Self::with_cookies(person, cookies).await
+        Self::with_cookies(person, all_cookies(server).await).await
+    }
+
+    /// Meldet sich neu an, nötig nach dem Einspielen eines Backups.
+    pub async fn sign_in(&mut self, server: &Server) {
+        self.cookies = all_cookies(server).await;
     }
 
     pub async fn with_cookies(person: Id, cookies: Vec<(Id, String)>) -> Self {

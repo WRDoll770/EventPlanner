@@ -1,12 +1,16 @@
 //! Übersetzt Einträge aus dem Verlauf in Text für die Oberfläche.
 
 use ep_core::{
-    Action, Date, Field, History, Id, ObjectRef, PackingField, Project, ProjectField, StockField,
-    StockItem, UnitField, Value, WallTime,
+    Action, ChecklistField, Date, Field, History, Id, ObjectRef, PackingField, Project,
+    ProjectField, StockField, StockItem, UnitField, Value, WallTime, WikiField, WikiPage,
 };
+use ep_planner::Part;
 use ep_web_store::Account;
 
 use crate::{browser::local_time, format};
+
+/// Verweis eines einzelnen Geräts auf sein Material.
+const UNIT_MATERIAL: &str = "unit.material";
 
 /// Name eines Objekts. Er ist auch bekannt, wenn es gerade als gelöscht gilt.
 pub fn object_name(current: &History, object: ObjectRef) -> String {
@@ -24,6 +28,10 @@ pub fn object_name(current: &History, object: ObjectRef) -> String {
             Some(Value::Id(id)) => material(id).or_else(|| Some("Gelöschtes Material".to_owned())),
             _ => None,
         },
+        Kind::WikiPage => named(object, WikiField::Title.to_field()),
+        Kind::Task => named(object, ChecklistField::TaskTitle.to_field()),
+        Kind::Confirmation => Some("Bestätigter Punkt".to_owned()),
+        Kind::Plan(part) => part.name(current, object),
         Kind::Other => None,
     }
     .unwrap_or_else(|| "Ohne Namen".to_owned())
@@ -37,7 +45,28 @@ pub fn object_kind(current: &History, object: ObjectRef) -> String {
         Kind::Stock => "Material".to_owned(),
         Kind::Unit => "Einzelnes Gerät".to_owned(),
         Kind::PackingEntry => format!("Packliste von {}", project()),
+        Kind::WikiPage => "Wiki-Seite".to_owned(),
+        Kind::Task => format!("Aufgabe in {}", project()),
+        Kind::Confirmation => format!("Checkliste von {}", project()),
+        Kind::Plan(part) => format!("{} in {}", part.label(), project()),
         Kind::Other => format!("Eintrag in {}", project()),
+    }
+}
+
+/// Name für Stellen, an denen nicht dabeisteht, was für ein Objekt es ist, zum
+/// Beispiel „Zuleitung Bühne links“.
+pub fn object_title(current: &History, object: ObjectRef) -> String {
+    let name = object_name(current, object);
+    match Kind::of(current, object) {
+        Kind::WikiPage => format!("Wiki-Seite {name}"),
+        Kind::Task => format!("Aufgabe {name}"),
+        Kind::Plan(part) => format!("{} {name}", part.label()),
+        Kind::Project
+        | Kind::Stock
+        | Kind::Unit
+        | Kind::PackingEntry
+        | Kind::Confirmation
+        | Kind::Other => name,
     }
 }
 
@@ -47,6 +76,10 @@ enum Kind {
     Stock,
     Unit,
     PackingEntry,
+    WikiPage,
+    Task,
+    Confirmation,
+    Plan(Part),
     Other,
 }
 
@@ -55,6 +88,9 @@ impl Kind {
         if object == Project::object(object.object) {
             return Self::Project;
         }
+        if object == WikiPage::object(object.object) {
+            return Self::WikiPage;
+        }
         let state = current.object_state(object);
         let has = |field| {
             let state = state.as_ref();
@@ -62,15 +98,19 @@ impl Kind {
         };
         if object == StockItem::object(object.object) {
             // Am Verweis auf das Material erkennt auch `ep-core` ein Gerät.
-            if has(Field::new("unit.material")) {
+            if has(Field::new(UNIT_MATERIAL)) {
                 Self::Unit
             } else {
                 Self::Stock
             }
         } else if has(PackingField::Material.to_field()) {
             Self::PackingEntry
+        } else if has(ChecklistField::TaskTitle.to_field()) {
+            Self::Task
+        } else if has(ChecklistField::Confirmed.to_field()) {
+            Self::Confirmation
         } else {
-            Self::Other
+            Part::of(current, object).map_or(Self::Other, Self::Plan)
         }
     }
 }
@@ -128,14 +168,42 @@ pub fn field_label(field: &Field) -> String {
         };
         (known.to_field(), label)
     });
-    let mut labels = project.into_iter().chain(stock).chain(unit).chain(packing);
+    let wiki = WikiField::ALL.map(|known| {
+        let label = match known {
+            WikiField::Title => "Titel",
+            WikiField::Text => "Text",
+        };
+        (known.to_field(), label)
+    });
+    let checklist = ChecklistField::ALL.map(|known| {
+        let label = match known {
+            ChecklistField::TaskTitle => "Aufgabe",
+            ChecklistField::TaskDone => "Erledigt",
+            ChecklistField::Confirmed => "Passt so",
+        };
+        (known.to_field(), label)
+    });
+    let mut labels = project
+        .into_iter()
+        .chain(stock)
+        .chain(unit)
+        .chain([(Field::new(UNIT_MATERIAL), "Material")])
+        .chain(packing)
+        .chain(wiki)
+        .chain(checklist);
     labels
         .find(|(known, _)| known == field)
-        .map_or_else(|| field.as_str().to_owned(), |(_, label)| label.to_owned())
+        .map(|(_, label)| label.to_owned())
+        .or_else(|| ep_planner::field_label(field.as_str()))
+        .unwrap_or_else(|| field.as_str().to_owned())
 }
 
-/// Der Wert eines Feldes zum Lesen.
-pub fn value_text(current: &History, field: &Field, value: &Value) -> String {
+/// Der Wert eines Feldes von `object` zum Lesen.
+pub fn value_text(current: &History, object: ObjectRef, field: &Field, value: &Value) -> String {
+    let planned = ep_planner::value_text(current, object.project, field.as_str(), value);
+    if let Some(text) = planned {
+        return text;
+    }
     match value {
         Value::Empty => "Leer".to_owned(),
         Value::Bool(true) => "Ja".to_owned(),
@@ -174,10 +242,11 @@ pub fn time_text(time: WallTime) -> String {
 #[cfg(test)]
 mod tests {
     use ep_core::{Change, PackingEntry};
+    use ep_planner::field::{CIRCUIT_CABLE_PREFIX, FEED_FUSE, FEED_MILLIAMPS, FEED_NAME};
 
     use super::*;
 
-    const GALA: Id = Id::from_u128(1);
+    const GALA: Id = Id::from_u128(10);
     const LAMP: Id = Id::from_u128(2);
 
     fn set(field: Field, value: Value) -> Action {
@@ -208,12 +277,27 @@ mod tests {
     fn every_kind_of_object_has_a_name() {
         let (project, lamp) = (Project::object(GALA), StockItem::object(LAMP));
         let unit = StockItem::object(Id::from_u128(3));
+        let page = WikiPage::object(Id::from_u128(6));
+        let [task, confirmed, feed] = [7, 8, 9].map(|id| ObjectRef {
+            project: GALA,
+            object: Id::from_u128(id),
+        });
+        let [title, passed] = [ChecklistField::TaskTitle, ChecklistField::Confirmed];
         let base = [
             (project, text(ProjectField::Name.to_field(), "Gala")),
             (lamp, text(StockField::Title.to_field(), "Lampe")),
             (unit, set(Field::new("unit.material"), Value::Id(LAMP))),
             (unit, text(UnitField::Note.to_field(), "Kratzer")),
             (project, Action::Delete),
+            (page, text(WikiField::Title.to_field(), "Hazer")),
+            (task, text(title.to_field(), "Rider lesen")),
+            (confirmed, set(passed.to_field(), Value::Bool(true))),
+            (
+                feed,
+                set(Field::new(FEED_MILLIAMPS), Value::Integer(63_000)),
+            ),
+            (feed, text(Field::new(FEED_NAME), "Bühne")),
+            (feed, Action::Delete),
         ];
         let plan = PackingEntry::plan(&History::default(), GALA, LAMP, 2, Id::from_u128(4));
         let packed = plan[0].0;
@@ -222,21 +306,49 @@ mod tests {
             object: Id::from_u128(5),
         };
         let current = history(base.into_iter().chain(plan));
-        for (object, name, kind) in [
-            (project, "Gala", "Projekt"),
-            (lamp, "Lampe", "Material"),
-            (unit, "Kratzer", "Einzelnes Gerät"),
-            (packed, "Lampe", "Packliste von Gala"),
-            (other, "Ohne Namen", "Eintrag in Gala"),
+        let point = "Bestätigter Punkt";
+        for (object, name, kind, title) in [
+            (project, "Gala", "Projekt", "Gala"),
+            (lamp, "Lampe", "Material", "Lampe"),
+            (unit, "Kratzer", "Einzelnes Gerät", "Kratzer"),
+            (packed, "Lampe", "Packliste von Gala", "Lampe"),
+            (page, "Hazer", "Wiki-Seite", "Wiki-Seite Hazer"),
+            (
+                task,
+                "Rider lesen",
+                "Aufgabe in Gala",
+                "Aufgabe Rider lesen",
+            ),
+            (confirmed, point, "Checkliste von Gala", point),
+            (feed, "Bühne", "Zuleitung in Gala", "Zuleitung Bühne"),
+            (other, "Ohne Namen", "Eintrag in Gala", "Ohne Namen"),
         ] {
             assert_eq!(object_name(&current, object), name);
             assert_eq!(object_kind(&current, object), kind);
+            assert_eq!(object_title(&current, object), title);
+        }
+    }
+
+    #[test]
+    fn every_known_field_has_a_label() {
+        let own = (ProjectField::ALL.map(ProjectField::to_field).into_iter())
+            .chain(StockField::ALL.map(StockField::to_field))
+            .chain(UnitField::ALL.map(UnitField::to_field))
+            .chain(PackingField::ALL.map(PackingField::to_field))
+            .chain(WikiField::ALL.map(WikiField::to_field))
+            .chain(ChecklistField::ALL.map(ChecklistField::to_field))
+            .chain([Field::new(UNIT_MATERIAL)]);
+        let planned = ep_planner::field::ALL.iter().copied().map(Field::new);
+        let cable = Field::new(format!("{CIRCUIT_CABLE_PREFIX}L1/2"));
+        for field in own.chain(planned).chain([cable]) {
+            assert_ne!(field_label(&field), field.as_str());
         }
     }
 
     #[test]
     fn values_are_readable() {
         let none = History::default();
+        let object = Project::object(GALA);
         let period = ProjectField::Period.to_field();
         let due = UnitField::InspectionDate.to_field();
         let note = ProjectField::Note.to_field();
@@ -247,11 +359,15 @@ mod tests {
             (&note, "2027-01-14", "2027-01-14"),
         ] {
             let value = Value::Text(value.to_owned());
-            assert_eq!(value_text(&none, field, &value), expected);
+            assert_eq!(value_text(&none, object, field, &value), expected);
         }
-        assert_eq!(value_text(&none, &note, &Value::Empty), "Leer");
-        assert_eq!(value_text(&none, &note, &Value::Bool(true)), "Ja");
+        assert_eq!(value_text(&none, object, &note, &Value::Empty), "Leer");
+        assert_eq!(value_text(&none, object, &note, &Value::Bool(true)), "Ja");
+        let fuse = Field::new(FEED_FUSE);
+        let amps = Value::Integer(32_000);
+        assert_eq!(value_text(&none, object, &fuse, &amps), "32 A");
         assert_eq!(field_label(&period), "Dauer");
+        assert_eq!(field_label(&WikiField::Text.to_field()), "Text");
         assert_eq!(field_label(&Field::new("neu.feld")), "neu.feld");
     }
 

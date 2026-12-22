@@ -121,6 +121,7 @@ proptest! {
         else { unreachable!() };
         prop_assert_eq!(&read[0], &receipt);
         prop_assert!(read[0].verify(server.public()).is_ok());
+        client_round_trip(&ClientMessage::Return(vec![receipt]));
     }
 }
 
@@ -146,6 +147,7 @@ fn all_other_messages_survive_the_transfer() {
     ] {
         client_round_trip(&ClientMessage::Proof(Proof {
             signature: signature.clone(),
+            data_state: last.as_ref().map(|_| Id::from_u128(9)),
             last,
         }));
     }
@@ -159,7 +161,16 @@ fn all_other_messages_survive_the_transfer() {
         account: Id::from_u128(7),
         signature: signature.clone(),
     }));
-    server_round_trip(&ServerMessage::Ready { resumed: true });
+    let state = DataState {
+        id: Id::from_u128(9),
+        newest: u64::MAX,
+    };
+    for data_state in [None, Some(state)] {
+        server_round_trip(&ServerMessage::Ready {
+            resumed: true,
+            data_state,
+        });
+    }
     server_round_trip(&ServerMessage::Refused(vec![RefusalReceipt {
         standing: Standing::Final,
         entry: EntryDigest([8; 32]),
@@ -240,7 +251,13 @@ fn newest_common_version_is_chosen() {
 fn unknown_details_are_ignored_but_wrong_ones_are_not() {
     let ready = r#"{"type":"ready","resumed":true,"neu":[1]}"#;
     let read = ServerMessage::from_json(ready).unwrap();
-    assert_eq!(read, ServerMessage::Ready { resumed: true });
+    let expected = ServerMessage::Ready {
+        resumed: true,
+        data_state: None,
+    };
+    assert_eq!(read, expected);
+    // Ohne Kennung sieht die Nachricht aus wie früher.
+    assert_eq!(expected.to_json(), r#"{"type":"ready","resumed":true}"#);
     let fault = ServerMessage::from_json(r#"{"type":"fault","reason":"aus der Zukunft"}"#);
     assert_eq!(fault.unwrap(), ServerMessage::Fault(Fault::Unknown));
     for wrong in ["", "{}", r#"{"type":"ready"}"#, r#"{"type":"neu"}"#] {

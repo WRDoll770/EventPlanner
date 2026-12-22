@@ -10,8 +10,13 @@ use std::{
     fmt,
 };
 
-use ep_core::{Change, Confirmation, Entry as SyncEntry, Id, Place, Refusal, Signature, Term};
-use ep_json::{DecisionEntry, Entry, SyncState, decode, decode_decision, encode, encode_decision};
+use ep_core::{
+    Accepted, Change, Confirmation, Entry as SyncEntry, Id, Place, Refusal, Signature, Term,
+};
+use ep_json::{
+    DecisionEntry, Entry, ServerReceipt, SyncState, decode, decode_decision, encode,
+    encode_decision,
+};
 use ep_sync::{LastKnown, PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::JsValue;
@@ -27,6 +32,8 @@ use crate::{
 const SERVER: &str = "server";
 /// Die letzte gespeicherte Bestätigung.
 const LAST: &str = "last_confirmation";
+/// Kennung des Hauptservers für den Stand, zu dem [`LAST`] gehört.
+const DATA_STATE: &str = "data_state";
 /// Steht da, wenn der Abgleich schon einmal von vorn begonnen hat. Dann können
 /// auch fremde Einträge schon da sein, ohne bestätigt zu sein.
 const RESTARTED: &str = "restarted";
@@ -38,6 +45,8 @@ pub struct Identity {
     /// Fehlt vor dem ersten Abgleich.
     pub server: Option<TrustedServer>,
     pub last: Option<LastKnown>,
+    /// Kennung des Servers für den Stand, zu dem `last` gehört.
+    pub data_state: Option<Id>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +99,7 @@ impl WebStore {
                 key: SecretKey::from_bytes(&key),
                 server: setting(transaction, SERVER, parse_server).await?,
                 last: setting(transaction, LAST, parse_last).await?,
+                data_state: setting(transaction, DATA_STATE, |text| text.parse().ok()).await?,
             })
         })
         .await
@@ -183,8 +193,11 @@ impl WebStore {
         self.update(async |transaction| {
             let mut rows = Rows::read(transaction).await?;
             for (entry, refusal) in refused {
-                // Eine Bestätigung wiegt schwerer.
-                if let Some(mut row) = rows.take(entry).filter(|row| !row.is_confirmed()) {
+                // Eine Bestätigung wiegt schwerer, eine frühere aber nicht.
+                let row = rows.take(entry);
+                let row = row.filter(|row| !row.is_confirmed() || row.returning().is_some());
+                if let Some(mut row) = row {
+                    row.unconfirm();
                     row.state_mut().refusal = Some(*refusal);
                     row.save(transaction).await?;
                 }
@@ -213,20 +226,95 @@ impl WebStore {
         Ok(())
     }
 
+    /// Merkt sich die Kennung des Hauptservers, wenn er den Stand hier kennt.
+    pub async fn follow_data_state(&self, id: Id) -> Result<(), StoreError> {
+        self.update(async |transaction| put_setting(transaction, DATA_STATE, &id.to_string()).await)
+            .await
+    }
+
     /// Beginnt mit dem Hauptserver von vorn.
     ///
     /// Nötig, wenn er Einträge nicht mehr kennt, die er schon bestätigt hatte,
-    /// etwa nach dem Einspielen eines Backups. Alles kommt in seiner
-    /// ursprünglichen Fassung zurück in den Postausgang. Gelöscht wird nichts.
-    pub async fn forget_confirmations(&self) -> Result<(), StoreError> {
+    /// etwa nach dem Einspielen eines Backups. Gelöscht wird nichts. `data_state`
+    /// ist seine neue Kennung. Alles Bestätigte steht danach in
+    /// [`Self::former_confirmations`].
+    ///
+    /// Ein älterer Server nennt keine Kennung und nimmt frühere Bestätigungen
+    /// nicht zurück. Dann kommt alles in seiner ursprünglichen Fassung in den
+    /// Postausgang, ebenso Einträge, zu denen hier keine Bestätigung steht.
+    ///
+    /// Hat ein anderer Tab seit `seen` schon weiter abgeglichen, geschieht nichts
+    /// und das Ergebnis ist [`SyncError::Gap`].
+    pub async fn start_over(
+        &self,
+        seen: &Identity,
+        data_state: Option<Id>,
+    ) -> Result<(), SyncError> {
         self.update(async |transaction| {
-            let rows = Rows::read(transaction).await?;
-            for mut row in rows.into_all().filter(Row::is_confirmed) {
-                row.unconfirm();
+            let last = setting(transaction, LAST, parse_last).await?;
+            let stored = setting(transaction, DATA_STATE, |text| text.parse().ok()).await?;
+            if last != seen.last || stored != seen.data_state {
+                return Err(SyncError::Gap);
+            }
+            let rows: Vec<_> = Rows::read(transaction).await?.into_all().collect();
+            let earlier = rows.iter().filter_map(Row::returning).max();
+            let round = earlier.map_or(0, |round| round.saturating_add(1));
+            for mut row in rows.into_iter().filter(Row::is_confirmed) {
+                match row.receipt_mut() {
+                    // Was von einem früheren Neubeginn übrig ist, behält seinen Platz.
+                    Some(receipt) if data_state.is_some() => {
+                        receipt.returning.get_or_insert(round);
+                    }
+                    _ => row.unconfirm(),
+                }
                 row.save(transaction).await?;
             }
+            match data_state {
+                Some(id) => put_setting(transaction, DATA_STATE, &id.to_string()).await?,
+                None => remove_setting(transaction, DATA_STATE).await?,
+            }
             remove_setting(transaction, LAST).await?;
-            put_setting(transaction, RESTARTED, "true").await
+            put_setting(transaction, RESTARTED, "true").await?;
+            Ok(())
+        })
+        .await?;
+        self.tell_other_tabs();
+        Ok(())
+    }
+
+    /// Bestätigungen aus der Zeit vor dem letzten Neubeginn, zu denen der
+    /// Hauptserver sich noch nicht wieder geäußert hat.
+    ///
+    /// Sie stehen in der Reihenfolge, in der er sie wieder aufnehmen kann.
+    pub async fn former_confirmations(&self) -> Result<Vec<Confirmation>, StoreError> {
+        let rows = Rows::read(&self.begin_read()?).await?;
+        let mut former: Vec<_> = rows
+            .into_all()
+            .filter_map(|row| Some((row.returning()?, row.confirmation()?)))
+            .collect();
+        former.sort_by_key(|(round, confirmation)| (*round, confirmation.place.number));
+        Ok(former
+            .into_iter()
+            .map(|(_, confirmation)| confirmation)
+            .collect())
+    }
+
+    /// Behandelt Einträge so, als wären sie nie bestätigt worden.
+    ///
+    /// Nötig, wenn der Hauptserver ihre frühere Bestätigung nicht anerkennen
+    /// kann, weil ein anderer sie unterschrieben hat. Eigene liegen danach wieder
+    /// im Postausgang.
+    pub async fn drop_former(&self, former: &[Confirmation]) -> Result<(), StoreError> {
+        self.update(async |transaction| {
+            let mut rows = Rows::read(transaction).await?;
+            for former in former {
+                let row = rows.take(&former.accepted.original());
+                if let Some(mut row) = row.filter(|row| row.returning().is_some()) {
+                    row.unconfirm();
+                    row.save(transaction).await?;
+                }
+            }
+            Ok::<_, StoreError>(())
         })
         .await?;
         self.tell_other_tabs();
@@ -295,37 +383,89 @@ impl Row {
             written_at: is_changed.then_some(accepted.written_at),
             refusal: None,
         };
+        let signature = Some(confirmation.device_signature.clone());
+        let may_resolve = accepted.may_resolve;
+        let receipt = Some(ServerReceipt {
+            place: confirmation.place,
+            signature: confirmation.server_signature.clone(),
+            returning: None,
+        });
         let content = match &accepted.entry {
             SyncEntry::Change(content) => RowContent::Change(Entry {
                 change: Change {
                     content: content.clone(),
-                    signature: Some(confirmation.device_signature.clone()),
+                    signature,
                 },
                 confirmed: true,
-                may_resolve: accepted.may_resolve,
+                may_resolve,
                 state,
+                receipt,
             }),
             SyncEntry::Decision(decision) => RowContent::Decision(DecisionEntry {
                 decision: decision.clone(),
                 confirmed: true,
                 state,
+                signature,
+                may_resolve,
+                receipt,
             }),
         };
         Self { key: None, content }
     }
 
-    /// Der Eintrag, wie ihn das Gerät geschrieben hat.
-    fn original(&self) -> SyncEntry {
-        let (entry, state) = match &self.content {
+    /// Die Umkehrung von [`Self::confirmed`]. `None`, wenn etwas dafür fehlt.
+    fn confirmation(&self) -> Option<Confirmation> {
+        let (entry, state) = self.entry();
+        let (signature, may_resolve, receipt) = match &self.content {
+            RowContent::Change(entry) => {
+                (&entry.change.signature, entry.may_resolve, &entry.receipt)
+            }
+            RowContent::Decision(entry) => (&entry.signature, entry.may_resolve, &entry.receipt),
+        };
+        let receipt = receipt.as_ref()?;
+        Some(Confirmation {
+            accepted: Accepted {
+                written_at: state.written_at.unwrap_or(entry.timestamp()),
+                entry,
+                may_resolve,
+            },
+            device_signature: signature.clone()?,
+            place: receipt.place,
+            server_signature: receipt.signature.clone(),
+        })
+    }
+
+    fn entry(&self) -> (SyncEntry, SyncState) {
+        match &self.content {
             RowContent::Change(entry) => {
                 (SyncEntry::Change(entry.change.content.clone()), entry.state)
             }
             RowContent::Decision(entry) => {
                 (SyncEntry::Decision(entry.decision.clone()), entry.state)
             }
-        };
+        }
+    }
+
+    /// Der Eintrag, wie ihn das Gerät geschrieben hat.
+    fn original(&self) -> SyncEntry {
+        let (entry, state) = self.entry();
         let written_at = state.written_at.unwrap_or(entry.timestamp());
         entry.with_timestamp(written_at)
+    }
+
+    /// Siehe [`ServerReceipt::returning`].
+    fn returning(&self) -> Option<u32> {
+        match &self.content {
+            RowContent::Change(entry) => entry.receipt.as_ref()?.returning,
+            RowContent::Decision(entry) => entry.receipt.as_ref()?.returning,
+        }
+    }
+
+    fn receipt_mut(&mut self) -> Option<&mut ServerReceipt> {
+        match &mut self.content {
+            RowContent::Change(entry) => entry.receipt.as_mut(),
+            RowContent::Decision(entry) => entry.receipt.as_mut(),
+        }
     }
 
     fn is_confirmed(&self) -> bool {
@@ -348,10 +488,12 @@ impl Row {
             (RowContent::Change(entry), SyncEntry::Change(content)) => {
                 entry.change.content = content;
                 entry.confirmed = false;
+                entry.receipt = None;
             }
             (RowContent::Decision(entry), SyncEntry::Decision(decision)) => {
                 entry.decision = decision;
                 entry.confirmed = false;
+                entry.receipt = None;
             }
             _ => unreachable!("`original` behält die Art des Eintrags"),
         }
@@ -505,4 +647,93 @@ fn parse_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
         *byte = u8::from_str_radix(&text[2 * index..2 * index + 2], 16).ok()?;
     }
     Some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use ep_core::{
+        Action, ChangeContent, Choice, Decision, Field, ObjectRef, Scope, Timestamp, Value,
+        WallTime,
+    };
+
+    use super::*;
+
+    const OBJECT: ObjectRef = ObjectRef {
+        project: Id::from_u128(1),
+        object: Id::from_u128(2),
+    };
+
+    fn time(millis: u64) -> Timestamp {
+        Timestamp::from_parts(WallTime::from_unix_millis(millis), 0, Id::from_u128(3))
+    }
+
+    fn change() -> SyncEntry {
+        SyncEntry::Change(ChangeContent {
+            timestamp: time(20),
+            id: Id::from_u128(4),
+            author: Id::from_u128(5),
+            object: OBJECT,
+            action: Action::Set {
+                field: Field::new("name"),
+                value: Value::Text("Gala".to_owned()),
+            },
+            seen: [Id::from_u128(6)].into(),
+            seen_decisions: [Id::from_u128(7)].into(),
+        })
+    }
+
+    fn decision() -> SyncEntry {
+        SyncEntry::Decision(Decision {
+            timestamp: time(20),
+            author: Id::from_u128(5),
+            choice: Choice {
+                conflict: Id::from_u128(8),
+                object: OBJECT,
+                scope: Scope::Deletion,
+                contenders: [Id::from_u128(9)].into(),
+                keep: Id::from_u128(9),
+            },
+        })
+    }
+
+    fn confirmation(entry: SyncEntry, written_at: Timestamp) -> Confirmation {
+        Confirmation {
+            accepted: Accepted {
+                entry,
+                written_at,
+                may_resolve: true,
+            },
+            device_signature: Signature::from_bytes(vec![1, 2]),
+            place: Place {
+                term: Term {
+                    promotions: 1,
+                    revision: 2,
+                },
+                number: 3,
+            },
+            server_signature: Signature::from_bytes(vec![4, 5]),
+        }
+    }
+
+    /// Fehlte danach etwas, erkennte der Server seine Unterschrift nicht wieder.
+    #[test]
+    fn row_keeps_the_whole_confirmation() {
+        for entry in [change(), decision()] {
+            for written_at in [time(20), time(90)] {
+                let confirmation = confirmation(entry.clone(), written_at);
+                let mut row = Row::confirmed(&confirmation);
+                assert!(row.is_confirmed());
+                assert_eq!(row.returning(), None);
+                assert_eq!(row.confirmation(), Some(confirmation.clone()));
+                row.receipt_mut().unwrap().returning = Some(0);
+                assert_eq!(row.confirmation(), Some(confirmation.clone()));
+
+                row.unconfirm();
+                assert!(!row.is_confirmed());
+                assert_eq!(row.confirmation(), None);
+                assert_eq!(row.returning(), None);
+                assert_eq!(row.entry().0, confirmation.accepted.original());
+            }
+        }
+    }
 }

@@ -87,6 +87,21 @@ impl Decisions {
         })
     }
 
+    /// Übernimmt eine Entscheidung wieder, die der Hauptserver schon einmal
+    /// angenommen und dann vergessen hatte, etwa durch ein altes Backup.
+    ///
+    /// Anders als bei [`Decisions::accept`] muss die Frage nicht mehr genau so
+    /// offen sein. Auch ohne Backup hätte eine spätere Änderung an der schon
+    /// getroffenen Entscheidung nichts geändert. Nur wenn inzwischen jemand
+    /// anders geantwortet hat, gilt dessen Antwort. Keiner der Stände hier ist
+    /// also schon unterlegen, und es entsteht weiterhin kein Kreis.
+    pub fn check_returned(&self, choice: &Choice) -> Result<(), Rejected> {
+        match self.earlier_answer(choice) {
+            Some(earlier) => Err(Rejected::AlreadyDecided(Box::new(earlier.clone()))),
+            None => Ok(()),
+        }
+    }
+
     /// Der Stand, wie ihn das Gerät mit seinen eigenen Entscheidungen zeigt, die
     /// der Hauptserver noch nicht bestätigt hat.
     ///

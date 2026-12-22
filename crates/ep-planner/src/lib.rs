@@ -10,6 +10,7 @@
 mod cable;
 mod cabling;
 mod checklist;
+mod describe;
 mod draft;
 mod merge;
 mod plan;
@@ -21,6 +22,7 @@ pub use cabling::{
     places, suggest_dmx,
 };
 pub use checklist::checklist_points;
+pub use describe::{Part, cable_text, field_label, fixture_name, type_name, value_text};
 pub use draft::{
     AXES, CABLE_AREA, CABLE_LENGTH, CableDraft, FeedDraft, LimitsDraft, MAX_NEW_FIXTURES,
     MAX_OUTPUTS, NodeDraft, PatchDraft, Problem, SettingsDraft, TypeDraft, number_text, patch_text,
@@ -34,69 +36,81 @@ pub use record::{Record, create, find, object, rebase, update};
 ///
 /// Sie stehen in gespeicherten Änderungen und dürfen sich nicht ändern.
 pub mod field {
-    pub const FEED_NAME: &str = "feed.name";
-    pub const FEED_MILLIAMPS: &str = "feed.milliamps";
-    pub const FEED_THREE_PHASE: &str = "feed.three_phase";
-    pub const FEED_FUSE: &str = "feed.fuse_milliamps";
-    pub const FEED_CIRCUITS: &str = "feed.circuits_per_phase";
-    pub const FEED_CIRCUIT_MILLIAMPS: &str = "feed.circuit_milliamps";
-    pub const FEED_OUTLETS: &str = "feed.three_phase_outlets";
-    pub const FEED_OUTLET_MILLIAMPS: &str = "feed.three_phase_milliamps";
-    /// Leitung bis zum Verteiler: Länge in mm und Querschnitt in Tausendstel mm²,
-    /// etwa `25000/2500`, `-` heißt unbekannt. Beides zusammen, damit sich die
-    /// Länge der einen Person nicht mit dem Querschnitt der anderen mischt.
-    pub const FEED_CABLE: &str = "feed.cable";
+    macro_rules! fields {
+        ($($(#[$doc:meta])* $name:ident = $text:literal;)*) => {
+            $($(#[$doc])* pub const $name: &str = $text;)*
+
+            /// Alle Felder außer denen mit [`CIRCUIT_CABLE_PREFIX`].
+            pub const ALL: &[&str] = &[$($name),*];
+        };
+    }
+
     /// Leitung ab dem Verteiler, ein Feld je Stromkreis, etwa
     /// `feed.circuit_cable.L1/2`. Der Wert ist wie bei [`FEED_CABLE`].
     pub const CIRCUIT_CABLE_PREFIX: &str = "feed.circuit_cable.";
 
-    pub const TYPE_NAME: &str = "fixture_type.name";
-    pub const TYPE_MODE: &str = "fixture_type.mode";
-    pub const TYPE_TRADE: &str = "fixture_type.trade";
-    pub const TYPE_MILLIWATTS: &str = "fixture_type.milliwatts";
-    pub const TYPE_WATTS_SOURCE: &str = "fixture_type.watts_source";
-    pub const TYPE_COS_PHI: &str = "fixture_type.cos_phi_thousandths";
-    pub const TYPE_THREE_PHASE: &str = "fixture_type.three_phase";
-    pub const TYPE_CHANNELS: &str = "fixture_type.channels";
-    /// Kennung in der importierten Datei.
-    pub const TYPE_ORIGIN: &str = "fixture_type.origin";
+    fields! {
+        FEED_NAME = "feed.name";
+        FEED_MILLIAMPS = "feed.milliamps";
+        FEED_THREE_PHASE = "feed.three_phase";
+        FEED_FUSE = "feed.fuse_milliamps";
+        FEED_CIRCUITS = "feed.circuits_per_phase";
+        FEED_CIRCUIT_MILLIAMPS = "feed.circuit_milliamps";
+        FEED_OUTLETS = "feed.three_phase_outlets";
+        FEED_OUTLET_MILLIAMPS = "feed.three_phase_milliamps";
+        /// Leitung bis zum Verteiler: Länge in mm und Querschnitt in Tausendstel mm²,
+        /// etwa `25000/2500`, `-` heißt unbekannt. Beides zusammen, damit sich die
+        /// Länge der einen Person nicht mit dem Querschnitt der anderen mischt.
+        FEED_CABLE = "feed.cable";
 
-    pub const FIXTURE_TYPE: &str = "fixture.type";
-    pub const FIXTURE_NAME: &str = "fixture.name";
-    pub const FIXTURE_NUMBER: &str = "fixture.number";
-    pub const FIXTURE_POSITION: &str = "fixture.position_mm";
-    pub const FIXTURE_PATCH: &str = "fixture.patch";
-    pub const FIXTURE_SHARED_ADDRESS: &str = "fixture.shared_address";
-    /// Stromkreis und ob er von Hand gewählt ist. Beides zusammen, damit sich
-    /// der Kreis der einen Person nicht mit der Sperre der anderen mischt.
-    pub const FIXTURE_CIRCUIT: &str = "fixture.circuit";
-    /// Kennung in der importierten Datei.
-    pub const FIXTURE_ORIGIN: &str = "fixture.origin";
+        TYPE_NAME = "fixture_type.name";
+        TYPE_MODE = "fixture_type.mode";
+        TYPE_TRADE = "fixture_type.trade";
+        TYPE_MILLIWATTS = "fixture_type.milliwatts";
+        TYPE_WATTS_SOURCE = "fixture_type.watts_source";
+        TYPE_COS_PHI = "fixture_type.cos_phi_thousandths";
+        TYPE_THREE_PHASE = "fixture_type.three_phase";
+        TYPE_CHANNELS = "fixture_type.channels";
+        /// Kennung in der importierten Datei.
+        TYPE_ORIGIN = "fixture_type.origin";
 
-    pub const NODE_NAME: &str = "node.name";
-    pub const NODE_POSITION: &str = "node.position_mm";
-    /// Universum je Ausgang, „-“ heißt frei wählbar.
-    pub const NODE_OUTPUTS: &str = "node.outputs";
-    /// Kennung in der importierten Datei.
-    pub const NODE_ORIGIN: &str = "node.origin";
+        FIXTURE_TYPE = "fixture.type";
+        FIXTURE_NAME = "fixture.name";
+        FIXTURE_NUMBER = "fixture.number";
+        FIXTURE_POSITION = "fixture.position_mm";
+        FIXTURE_PATCH = "fixture.patch";
+        FIXTURE_SHARED_ADDRESS = "fixture.shared_address";
+        /// Stromkreis und ob er von Hand gewählt ist. Beides zusammen, damit sich
+        /// der Kreis der einen Person nicht mit der Sperre der anderen mischt.
+        FIXTURE_CIRCUIT = "fixture.circuit";
+        /// Kennung in der importierten Datei.
+        FIXTURE_ORIGIN = "fixture.origin";
 
-    /// Node und Ausgang ab 1. Fehlt bei Linien, deren Node noch offen ist.
-    pub const LINE_OUTPUT: &str = "dmx_line.output";
-    pub const LINE_UNIVERSE: &str = "dmx_line.universe";
-    /// Geräte in Reihenfolge und ob sie von Hand gewählt ist, aus demselben
-    /// Grund wie bei [`FIXTURE_CIRCUIT`] zusammen.
-    pub const LINE_FIXTURES: &str = "dmx_line.fixtures";
+        NODE_NAME = "node.name";
+        NODE_POSITION = "node.position_mm";
+        /// Universum je Ausgang, „-“ heißt frei wählbar.
+        NODE_OUTPUTS = "node.outputs";
+        /// Kennung in der importierten Datei.
+        NODE_ORIGIN = "node.origin";
 
-    pub const VOLTAGE: &str = "power.millivolts";
-    pub const COS_PHI: &str = "power.cos_phi_thousandths";
-    pub const RESERVE: &str = "power.reserve_thousandths";
-    pub const SIMULTANEITY: &str = "power.simultaneity_thousandths";
-    pub const IMBALANCE: &str = "power.max_imbalance_thousandths";
-    pub const MAX_PER_CIRCUIT: &str = "power.max_per_circuit";
-    /// In Tausendstel Prozent, damit auch 3,25 % ohne Runden passen.
-    pub const MAX_VOLTAGE_DROP: &str = "power.max_voltage_drop_milli_percent";
+        /// Node und Ausgang ab 1. Fehlt bei Linien, deren Node noch offen ist.
+        LINE_OUTPUT = "dmx_line.output";
+        LINE_UNIVERSE = "dmx_line.universe";
+        /// Geräte in Reihenfolge und ob sie von Hand gewählt ist, aus demselben
+        /// Grund wie bei [`FIXTURE_CIRCUIT`] zusammen.
+        LINE_FIXTURES = "dmx_line.fixtures";
 
-    pub const MAX_PER_LINE: &str = "dmx.max_per_line";
-    pub const MAX_LINE_LENGTH: &str = "dmx.max_line_mm";
-    pub const CABLE_SLACK: &str = "dmx.slack_mm";
+        VOLTAGE = "power.millivolts";
+        COS_PHI = "power.cos_phi_thousandths";
+        RESERVE = "power.reserve_thousandths";
+        SIMULTANEITY = "power.simultaneity_thousandths";
+        IMBALANCE = "power.max_imbalance_thousandths";
+        MAX_PER_CIRCUIT = "power.max_per_circuit";
+        /// In Tausendstel Prozent, damit auch 3,25 % ohne Runden passen.
+        MAX_VOLTAGE_DROP = "power.max_voltage_drop_milli_percent";
+
+        MAX_PER_LINE = "dmx.max_per_line";
+        MAX_LINE_LENGTH = "dmx.max_line_mm";
+        CABLE_SLACK = "dmx.slack_mm";
+    }
 }

@@ -25,16 +25,18 @@ pub enum Permission {
     EditMaterial,
     ResolveConflicts,
     ShareTemporarily,
+    EditWiki,
 }
 
 impl Permission {
     /// Alle Rechte, zum Beispiel für die Liste in der Nutzerverwaltung.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::EditProjects,
         Self::ViewAllFiles,
         Self::EditMaterial,
         Self::ResolveConflicts,
         Self::ShareTemporarily,
+        Self::EditWiki,
     ];
 
     /// Fester Name für Schnittstellen. Er darf sich nicht mehr ändern.
@@ -45,6 +47,7 @@ impl Permission {
             Self::EditMaterial => "edit_material",
             Self::ResolveConflicts => "resolve_conflicts",
             Self::ShareTemporarily => "share_temporarily",
+            Self::EditWiki => "edit_wiki",
         }
     }
 
@@ -62,6 +65,7 @@ impl Permission {
             Self::EditMaterial => matches!(object, Object::Material(_)),
             Self::ResolveConflicts => matches!(object, Object::Conflict(_)),
             Self::ShareTemporarily => matches!(object, Object::TempShare),
+            Self::EditWiki => matches!(object, Object::WikiPage(_)),
         }
     }
 
@@ -78,6 +82,7 @@ impl fmt::Display for Permission {
             Self::EditMaterial => "Material bearbeiten",
             Self::ResolveConflicts => "Konflikte entscheiden",
             Self::ShareTemporarily => "Kurz teilen",
+            Self::EditWiki => "Wiki bearbeiten",
         })
     }
 }
@@ -92,6 +97,7 @@ pub enum Object {
     Conflict(Id),
     /// Ein neuer Tempshare. Er wird nie gespeichert und hat darum keine Kennung.
     TempShare,
+    WikiPage(Id),
 }
 
 /// Die eingeschalteten Rechte eines Kontos.
@@ -326,6 +332,23 @@ impl Person {
         Ok(())
     }
 
+    /// Darf die Person dieses Konto löschen?
+    ///
+    /// Das geht nur als Admin, nie beim lokalen Admin und nie beim eigenen Konto.
+    /// So bleibt immer jemand übrig, der den Server verwalten kann.
+    pub fn check_deletion(self, target: Id, setup: &InitialSetup) -> Result<(), Denied> {
+        if !self.is_admin {
+            return Err(Denied::NotAdmin);
+        }
+        if setup.local_admin == Some(target) {
+            return Err(Denied::LocalAdminDeleted);
+        }
+        if self.account.id == target {
+            return Err(Denied::OwnAccountDeleted);
+        }
+        Ok(())
+    }
+
     /// Darf die Person die Anmeldung über Keycloak einstellen?
     ///
     /// Das darf nur der lokale Admin. Wer Anbieter und Adminrolle festlegt,
@@ -352,6 +375,10 @@ pub enum Denied {
     LocalAdminPassword,
     /// Der lokale Admin lässt sich nicht sperren.
     LocalAdminBlocked,
+    /// Der lokale Admin lässt sich nicht löschen.
+    LocalAdminDeleted,
+    /// Das eigene Konto löscht nur ein anderer Admin.
+    OwnAccountDeleted,
     /// Die Anmeldung über Keycloak stellt nur der lokale Admin ein.
     NotLocalAdmin,
 }
@@ -370,6 +397,10 @@ impl fmt::Display for Denied {
                 "Das Passwort des lokalen Admins lässt sich nur direkt auf dem Server neu setzen",
             ),
             Self::LocalAdminBlocked => f.write_str("Der lokale Admin lässt sich nicht sperren"),
+            Self::LocalAdminDeleted => f.write_str("Der lokale Admin lässt sich nicht löschen"),
+            Self::OwnAccountDeleted => {
+                f.write_str("Dein eigenes Konto kann nur ein anderer Admin löschen")
+            }
             Self::NotLocalAdmin => {
                 f.write_str("Das darf nur der lokale Admin, der bei der Einrichtung entstanden ist")
             }

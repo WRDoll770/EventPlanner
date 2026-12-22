@@ -34,7 +34,7 @@ pub struct PermissionChange {
 }
 
 impl Store {
-    /// Alle Konten, nach Namen sortiert.
+    /// Alle Konten außer den gelöschten, nach Namen sortiert.
     pub async fn accounts(&self) -> Result<Vec<AccountOverview>, StoreError> {
         // Eine Transaktion, damit Konten und Rechte vom selben Stand sind.
         let mut transaction = self.pool.begin().await?;
@@ -52,7 +52,8 @@ impl Store {
             "SELECT id, name, issuer, admin_role, coalesce(blocked, 0) AS is_blocked
              FROM accounts
              LEFT JOIN local_logins ON local_logins.account = id
-             LEFT JOIN oidc_logins ON oidc_logins.account = id",
+             LEFT JOIN oidc_logins ON oidc_logins.account = id
+             WHERE deleted = 0",
         )
         .fetch_all(&mut *transaction)
         .await?
@@ -76,6 +77,19 @@ impl Store {
         Ok(accounts)
     }
 
+    /// Die Namen aller Konten, nach Namen sortiert. Auch gelöschte sind dabei, weil
+    /// ihre Einträge bleiben.
+    pub async fn account_names(&self) -> Result<Vec<(Id, AccountName)>, StoreError> {
+        let mut names = sqlx::query("SELECT id, name FROM accounts")
+            .fetch_all(&self.pool)
+            .await?
+            .iter()
+            .map(|row| Ok((read_id(row, "id")?, read_name(row, "name")?)))
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        names.sort_by_cached_key(|(id, name)| (name.key(), *id));
+        Ok(names)
+    }
+
     /// Schaltet ein einzelnes Recht und schreibt das ins Protokoll.
     ///
     /// Ob `author` das darf, entscheidet [`Person::change_permission`]. Liefert
@@ -97,11 +111,12 @@ impl Store {
             Ok(after) => after,
             Err(denied) => return Ok(Err(denied)),
         };
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?)")
-                .bind(id_blob(target))
-                .fetch_one(&mut *transaction)
-                .await?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ? AND deleted = 0)",
+        )
+        .bind(id_blob(target))
+        .fetch_one(&mut *transaction)
+        .await?;
         if !exists {
             return Ok(Ok(false));
         }
@@ -177,6 +192,39 @@ impl Store {
         }
         if blocked {
             sqlx::query("DELETE FROM sessions WHERE account = ?")
+                .bind(id_blob(account))
+                .execute(&mut *transaction)
+                .await?;
+        }
+        transaction.commit().await?;
+        Ok(true)
+    }
+
+    /// Löscht ein Konto mit Anmeldung, Sitzungen, Rechten, Dateifreigaben und
+    /// App-Passwörtern.
+    /// Kennung und Name bleiben, denn beides steht im Verlauf und im Protokoll.
+    ///
+    /// Ob das erlaubt ist, prüft vorher [`Person::check_deletion`]. Liefert
+    /// `false`, wenn es kein Konto mit dieser Kennung gibt.
+    pub async fn delete_account(&self, account: Id) -> Result<bool, StoreError> {
+        let mut transaction = self.write().await?;
+        let updated = sqlx::query("UPDATE accounts SET deleted = 1 WHERE id = ? AND deleted = 0")
+            .bind(id_blob(account))
+            .execute(&mut *transaction)
+            .await?;
+        if updated.rows_affected() == 0 {
+            return Ok(false);
+        }
+        for delete in [
+            "DELETE FROM sessions WHERE account = ?",
+            "DELETE FROM app_passwords WHERE account = ?",
+            "DELETE FROM permissions WHERE account = ?",
+            "DELETE FROM file_shares WHERE account = ?",
+            "DELETE FROM oidc_logins WHERE account = ?",
+            // Beim lokalen Admin scheitert das, weil die Einrichtung darauf verweist.
+            "DELETE FROM local_logins WHERE account = ?",
+        ] {
+            sqlx::query(delete)
                 .bind(id_blob(account))
                 .execute(&mut *transaction)
                 .await?;

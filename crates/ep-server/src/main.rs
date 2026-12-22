@@ -18,6 +18,7 @@ use ep_server::{
     serve, watch_oidc_logins, with_causes,
 };
 use ep_store::{FileLimits, FileStore};
+use ep_sync::client::device_key;
 use tokio::{net::TcpListener, time::timeout};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -132,6 +133,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
         }
     }
     let store = open_database(&data, VERSION).await?;
+    // Entstünde der Schlüssel erst beim ersten Verbinden, könnte er im ersten
+    // Backup fehlen. Nach dem Einspielen hielten die Geräte den Server dann für
+    // einen fremden.
+    device_key(&store).await?;
     let listener = bind(config.listen).await?;
     info!(
         version = VERSION,

@@ -11,11 +11,14 @@ use axum::{
     http::Method,
     response::Response,
 };
-use ep_core::{Accepted, Entry, Known, NotAccepted, Place, Signature, Term, judge};
-use ep_store::StoreError;
+use ep_core::{
+    Accepted, Confirmation, Entry, Id, Known, NotAccepted, Place, Signature, Term, judge,
+};
+use ep_store::{Store, StoreError};
 use ep_sync::{
-    ClientMessage, Fault, Handshake, Hello, PublicKey, Receipt, RefusalReceipt, SUPPORTED_VERSIONS,
-    SecretKey, ServerMessage, SignedEntry, Standing, Welcome, choose_version, limits,
+    ClientMessage, DataState, Fault, Handshake, Hello, LastKnown, PublicKey, Receipt,
+    RefusalReceipt, SUPPORTED_VERSIONS, SecretKey, ServerMessage, SignedEntry, Standing, Welcome,
+    choose_version, limits,
 };
 use futures_util::{
     SinkExt, StreamExt,
@@ -88,6 +91,73 @@ pub async fn server_key(state: &AppState) -> Result<&SecretKey, StoreError> {
     state.sync.key.get_or_try_init(create).await
 }
 
+/// Die Kennung für den Stand dieses Servers, siehe [`DataState`].
+pub async fn own_data_state(store: &Store) -> Result<Id, StoreError> {
+    match store.data_state().await? {
+        Some(id) => Ok(id),
+        None => store.own_data_state(new_id()).await,
+    }
+}
+
+pub fn new_id() -> Id {
+    Id::from_u128(u128::from_be_bytes(random_bytes()))
+}
+
+/// Kennt der Server den Stand, den die andere Seite nennt?
+///
+/// `data_state` allein genügt nicht: Wer die Datenbank von Hand ersetzt, ändert
+/// die Kennung nicht. Dann hilft noch die Unterschrift.
+pub async fn is_known_state(
+    store: &Store,
+    last: Option<&LastKnown>,
+    data_state: Option<Id>,
+) -> Result<bool, StoreError> {
+    let Some(last) = last else { return Ok(true) };
+    let own = own_data_state(store).await?;
+    Ok(data_state.is_none_or(|id| id == own)
+        && store.has_confirmation(last.place, &last.signature).await?)
+}
+
+/// Prüft, dass ein Server aus den eigenen Serverlisten jede dieser Bestätigungen
+/// endgültig unterschrieben hat.
+pub async fn verify_former(
+    store: &Store,
+    key: &SecretKey,
+    receipts: Vec<Receipt>,
+) -> Result<Vec<Confirmation>, FormerError> {
+    let lists = store.server_lists().await?;
+    receipts
+        .into_iter()
+        .map(|receipt| {
+            let term = receipt.confirmation.place.term;
+            let first = lists.iter().find(|signed| signed.list.term() == term);
+            // Die Liste von damals kann mit dem Backup verschwunden sein.
+            let signer = match first {
+                Some(signed) => PublicKey::from_bytes(&signed.list.first().key.0),
+                None => Some(key.public()),
+            };
+            let is_genuine = receipt.standing == Standing::Final
+                && signer.is_some_and(|signer| receipt.verify(signer).is_ok());
+            is_genuine
+                .then_some(receipt.confirmation)
+                .ok_or(FormerError::NotGenuine)
+        })
+        .collect()
+}
+
+/// Warum [`verify_former`] nichts annimmt.
+#[derive(Debug)]
+pub enum FormerError {
+    NotGenuine,
+    Store(StoreError),
+}
+
+impl From<StoreError> for FormerError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
 async fn connect(
     State(state): State<AppState>,
     signed_in: SignedIn,
@@ -149,7 +219,7 @@ impl From<StoreError> for End {
 impl From<ApiError> for End {
     fn from(error: ApiError) -> Self {
         Self::Fault(match error {
-            ApiError::NotSignedIn => Fault::NotSignedIn,
+            ApiError::NotSignedIn | ApiError::NewPasswordNeeded => Fault::NotSignedIn,
             _ => Fault::Internal,
         })
     }
@@ -213,11 +283,15 @@ async fn shake_hands(
     store
         .remember_device(device.id(), &device.to_bytes())
         .await?;
-    let resumed = match &proof.last {
-        Some(last) => store.has_confirmation(last.place, &last.signature).await?,
-        None => true,
+    let resumed = is_known_state(store, proof.last.as_ref(), proof.data_state).await?;
+    let ready = ServerMessage::Ready {
+        resumed,
+        data_state: Some(DataState {
+            id: own_data_state(store).await?,
+            newest: store.last_number().await?,
+        }),
     };
-    send(socket, &ServerMessage::Ready { resumed }).await?;
+    send(socket, &ready).await?;
     let sent = proof.last.filter(|_| resumed);
     Ok((device, sent.map_or(0, |last| last.place.number)))
 }
@@ -267,10 +341,12 @@ impl Session<'_> {
         answers: &mpsc::Sender<ServerMessage>,
     ) -> Result<Infallible, End> {
         loop {
-            let ClientMessage::Push(entries) = receive(stream).await? else {
-                return Err(Fault::BadMessage.into());
+            let given = match receive(stream).await? {
+                ClientMessage::Push(entries) => self.accept(entries).await?,
+                ClientMessage::Return(receipts) => self.readmit(receipts).await?,
+                _ => return Err(Fault::BadMessage.into()),
             };
-            for answer in self.accept(entries).await? {
+            for answer in given {
                 answers.send(answer).await.map_err(|_| End::Gone)?;
             }
         }
@@ -310,11 +386,48 @@ impl Session<'_> {
             .store
             .accept(&signed, term(self.state).await?, &judge, &sign)
             .await?;
+        let entries = signed.into_iter().map(|(entry, _)| entry);
+        self.answers(key, entries, outcomes)
+    }
+
+    /// Nimmt wieder auf, was diesem Server seit dem Einspielen eines Backups
+    /// fehlt.
+    ///
+    /// Anders als bei [`Session::accept`] darf es von jedem Gerät und jeder
+    /// Person stammen. Dass sie es schreiben durfte, hat der Server damals
+    /// geprüft und unterschrieben.
+    async fn readmit(&self, receipts: Vec<Receipt>) -> Result<Vec<ServerMessage>, End> {
+        self.signed_in.reload(self.state).await?;
+        let key = server_key(self.state).await?;
+        let store = &self.state.store;
+        let former = verify_former(store, key, receipts)
+            .await
+            .map_err(|error| match error {
+                FormerError::NotGenuine => Fault::BadSignature.into(),
+                FormerError::Store(error) => End::from(error),
+            })?;
+        let sign = |accepted: &Accepted, device_signature: &Signature, place: Place| {
+            Receipt::sign(key, STANDING, accepted, device_signature, place)
+        };
+        let outcomes = store.readmit(&former, term(self.state).await?, &sign);
+        let outcomes = outcomes.await?;
+        let entries = former.iter().map(|former| former.accepted.original());
+        self.answers(key, entries, outcomes)
+    }
+
+    /// Meldet Neues an alle Verbindungen und liefert, was nur dieses Gerät
+    /// erfahren muss.
+    fn answers(
+        &self,
+        key: &SecretKey,
+        entries: impl Iterator<Item = Entry>,
+        outcomes: Vec<Result<Confirmation, NotAccepted>>,
+    ) -> Result<Vec<ServerMessage>, End> {
         self.state.sync.news.send_replace(());
 
         let mut answers = Vec::new();
         let mut refusals = Vec::new();
-        for ((entry, _), outcome) in signed.iter().zip(outcomes) {
+        for (entry, outcome) in entries.zip(outcomes) {
             match outcome {
                 Ok(confirmation) if confirmation.place.number <= self.sent => {
                     let receipt = Receipt {
@@ -325,7 +438,7 @@ impl Session<'_> {
                 }
                 Ok(_) => {}
                 Err(NotAccepted::Refused(refusal)) => {
-                    refusals.push(RefusalReceipt::new(key, STANDING, entry, refusal));
+                    refusals.push(RefusalReceipt::new(key, STANDING, &entry, refusal));
                 }
                 Err(NotAccepted::WrongAuthor) => return Err(Fault::WrongSender.into()),
                 Err(error @ NotAccepted::TimestampsExhausted) => {
@@ -360,6 +473,7 @@ impl Session<'_> {
         answers: &mut mpsc::Receiver<ServerMessage>,
     ) -> Result<Infallible, End> {
         let mut news = self.state.sync.news.subscribe();
+        let mut returned = self.state.copier.returned();
         let mut sign_ins = self.state.sync.sign_ins.subscribe();
         let mut ping = interval(PING_EVERY);
         ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -368,6 +482,7 @@ impl Session<'_> {
             sent = self.send_confirmations(sink, sent).await?;
             tokio::select! {
                 changed = news.changed() => changed.map_err(|_| End::Gone)?,
+                changed = returned.changed() => changed.map_err(|_| End::Gone)?,
                 changed = sign_ins.changed() => {
                     changed.map_err(|_| End::Gone)?;
                     self.signed_in.reload(self.state).await?;

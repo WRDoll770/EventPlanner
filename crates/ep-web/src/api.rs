@@ -80,6 +80,8 @@ pub struct SessionInfo {
     pub is_local: bool,
     /// Darf die Person Konflikte entscheiden?
     pub may_resolve: bool,
+    /// Hat ein Admin das Passwort vergeben, und die Person noch kein eigenes?
+    pub needs_new_password: bool,
 }
 
 /// Wer in diesem Browser angemeldet ist.
@@ -97,6 +99,7 @@ pub async fn session() -> Result<SessionInfo, ApiError> {
             is_local,
             may_resolve: is_admin
                 || permissions.includes(&Permission::ResolveConflicts.code().into(), 0),
+            needs_new_password: flag("needs_new_password") == Some(true),
         }),
         _ => Err(ApiError::Unreachable),
     }
