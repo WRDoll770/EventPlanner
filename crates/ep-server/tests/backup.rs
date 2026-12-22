@@ -49,6 +49,7 @@ fn text(id: u128, value: &str) -> Change {
                 value: Value::Text(value.into()),
             },
             seen: [].into(),
+            seen_decisions: [].into(),
         },
         signature: None,
     }

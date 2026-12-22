@@ -14,6 +14,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # Enthält nur die nötigen Systembibliotheken, keine Shell und keine Paketverwaltung.
 FROM gcr.io/distroless/cc-debian13:nonroot
 COPY --from=build /ep-server /usr/local/bin/ep-server
+COPY LICENSE /usr/share/doc/event-planner/LICENSE
 # Ein neues Volume übernimmt den Besitzer von hier. Sonst gehörte es root und der
 # Server könnte nicht schreiben.
 COPY --from=build --chown=65532:65532 /data /data
