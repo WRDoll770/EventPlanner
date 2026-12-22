@@ -6,12 +6,12 @@ use ep_core::{
 use ep_web_store::{Snapshot, StoreError, WebStore};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
-use crate::protection::Protection;
+use crate::{power::PowerDialog, protection::Protection};
 
 const NOTICE_DURATION: Duration = Duration::from_secs(7);
 
 /// Ein geöffnetes Fenster über der Seite.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
     CreateProject,
     EditProject(Project),
@@ -25,6 +25,8 @@ pub enum Dialog {
     Quantity(PackingEntry),
     /// Eine Aufgabe dieses Projekts umbenennen oder löschen.
     EditTask(Id, Task),
+    /// Ein Fenster des Stromplaners für dieses Projekt.
+    Power(Id, PowerDialog),
     Delete(Deletion),
 }
 

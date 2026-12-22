@@ -11,6 +11,7 @@ pub enum Route {
     Projects,
     Project(Id),
     PackingList(Id),
+    Power(Id),
     Stock,
     StockItem(Id),
     Unknown,
@@ -25,6 +26,7 @@ impl Route {
             Some(("projekte", rest)) => match rest.split_once('/') {
                 None => rest.parse().map_or(Self::Unknown, Self::Project),
                 Some((id, "packliste")) => id.parse().map_or(Self::Unknown, Self::PackingList),
+                Some((id, "strom")) => id.parse().map_or(Self::Unknown, Self::Power),
                 Some(_) => Self::Unknown,
             },
             Some(("material", id)) => id.parse().map_or(Self::Unknown, Self::StockItem),
@@ -40,6 +42,7 @@ impl fmt::Display for Route {
             Self::Projects | Self::Unknown => f.write_str("#/projekte"),
             Self::Project(id) => write!(f, "#/projekte/{id}"),
             Self::PackingList(id) => write!(f, "#/projekte/{id}/packliste"),
+            Self::Power(id) => write!(f, "#/projekte/{id}/strom"),
             Self::Stock => f.write_str("#/material"),
             Self::StockItem(id) => write!(f, "#/material/{id}"),
         }
@@ -57,6 +60,7 @@ mod tests {
             Route::Projects,
             Route::Project(id),
             Route::PackingList(id),
+            Route::Power(id),
             Route::Stock,
             Route::StockItem(id),
         ] {

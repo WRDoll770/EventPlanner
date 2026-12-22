@@ -7,6 +7,7 @@ use crate::{
     checklist::ProjectChecklistView,
     format,
     packing_list::PackingList,
+    power::PowerPage,
     project_list::{display_name, location_text},
     route::Route,
     state::{Deletion, Dialog, app_state},
@@ -17,6 +18,7 @@ use crate::{
 pub enum Tab {
     Overview,
     PackingList,
+    Power,
 }
 
 #[component]
@@ -35,6 +37,7 @@ pub fn ProjectPage(id: Id, tab: Tab) -> impl IntoView {
             <nav class="tabs" aria-label="Bereiche des Projekts">
                 <TabLink route=Route::Project(id) text="Überblick" on=tab == Tab::Overview />
                 <TabLink route=Route::PackingList(id) text="Packliste" on=tab == Tab::PackingList />
+                <TabLink route=Route::Power(id) text="Strom" on=tab == Tab::Power />
             </nav>
             {match tab {
                 Tab::Overview => view! {
@@ -43,6 +46,7 @@ pub fn ProjectPage(id: Id, tab: Tab) -> impl IntoView {
                 }
                 .into_any(),
                 Tab::PackingList => view! { <PackingList project=id /> }.into_any(),
+                Tab::Power => view! { <PowerPage project=id /> }.into_any(),
             }}
         </Show>
     }
