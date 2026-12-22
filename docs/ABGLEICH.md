@@ -35,8 +35,8 @@ Ein Eintrag ist eine Änderung oder eine Entscheidung zu einem Konflikt. Alles l
 
 1. Das Gerät meldet sich mit dem Cookie der Anmeldung und schickt `hello`: Versionen, öffentlicher Schlüssel, Zufallswert.
 2. Der Server antwortet mit `welcome`: gewählte Version, Schlüssel, Zufallswert, Uhrzeit, Konto, Nummer der Serverliste und ob er endgültig bestätigt. Er unterschreibt das zusammen mit den Angaben des Geräts.
-3. Das Gerät prüft Unterschrift und Schlüssel. Dann schickt es `proof`: seine Unterschrift über dasselbe und die letzte Bestätigung, die es kennt.
-4. Der Server schickt `ready`. Danach sendet jede Seite unabhängig:
+3. Das Gerät prüft Unterschrift und Schlüssel. Dann schickt es `proof`: seine Unterschrift über dasselbe, die letzte Bestätigung, die es kennt, und die Kennung des Datenstands, zu dem sie gehört.
+4. Der Server schickt `ready` mit der Kennung seines Datenstands und der Nummer seiner letzten Bestätigung. Danach sendet jede Seite unabhängig:
    - das Gerät `push` mit seinem Postausgang, in Gruppen und in der Reihenfolge, in der die Einträge entstanden sind
    - der Server `confirmed` mit allem, was nach der letzten bekannten Bestätigung kam, auch von anderen Geräten, und jedes Neue sofort
    - der Server `refused` für Abgelehntes und `fault`, wenn er die Verbindung mit einem Grund beendet
@@ -45,7 +45,20 @@ Der Server nummeriert alles Bestätigte ohne Lücke. Die Bestätigung eines eige
 
 Er speichert zuerst dauerhaft und bestätigt danach. Bricht die Verbindung dazwischen ab, schickt das Gerät den Eintrag noch einmal. Der Server erkennt ihn wieder, speichert nichts doppelt und bestätigt erneut, auch wenn das Recht inzwischen fehlt.
 
-Kennt der Server die letzte Bestätigung des Geräts nicht, etwa nach dem Einspielen eines Backups, antwortet er mit `"resumed": false`. Das Gerät legt dann alles, was es selbst bestätigt bekommen hat, in der ursprünglichen Fassung zurück in den Postausgang und beginnt von vorn.
+## Nach dem Einspielen eines Backups
+
+Dem Server fehlt dann, was er nach dem Backup bestätigt hatte. Die Geräte haben es noch.
+
+1. `ep-server restore` gibt dem Datenstand eine neue zufällige Kennung und beendet alle Sitzungen.
+2. Beim nächsten Verbinden passt die Kennung des Geräts nicht mehr, und der Server antwortet mit `"resumed": false`. Dasselbe geschieht, wenn er die letzte Bestätigung des Geräts nicht kennt.
+3. Das Gerät hebt alle Bestätigungen als frühere auf und holt sich alles vom Server ab Nummer 1. Zu sehen ist weiter alles.
+4. Hat es alles bis zur Nummer aus `ready`, fehlt dem Server genau das, wozu keine neue Bestätigung kam. Das schickt es mit `return`, in der früheren Reihenfolge und vor seinem Postausgang. Dazu gehören auch Einträge anderer Personen und Geräte.
+5. Der Server prüft seine eigene Unterschrift auf jeder früheren Bestätigung. Sie belegt, dass er Unterschrift und Rechte damals geprüft hat. Heutige Rechte spielen deshalb keine Rolle. Zeit und Recht zu entscheiden bleiben, die Nummer ist neu. Kennt er den Eintrag schon, etwa von einem anderen Gerät, speichert er nichts doppelt.
+6. Er lehnt nur ab, wenn unter derselben Kennung etwas anderes gespeichert ist oder jemand den Konflikt seitdem neu entschieden hat. Das bleibt auf dem Gerät mit dem Grund stehen.
+
+An der letzten Bestätigung allein ließe sich ein Backup nicht immer erkennen: Danach kann dieselbe Nummer wieder demselben Eintrag gehören, obwohl davor einer fehlt.
+
+Vorläufige Bestätigungen und solche von einem anderen Server zählen nicht. Hat die Person einem neuen Server zugestimmt, kommen eigene Einträge zurück in den Postausgang und werden wie neue geprüft. So ist es auch bei einem älteren Server, der keinen Datenstand nennt.
 
 ## Was nur der Server festlegt
 
@@ -88,7 +101,7 @@ Bestätigte Änderungen löscht kein Gerät. Regel 1 des Modells für zwei Haupt
 
 Beide Seiten nennen alle Versionen, die sie sprechen, und nehmen die neueste gemeinsame. Jede neue Version muss auch die vorherige weiter unterstützen, damit Apps und Server nicht gleichzeitig aktualisiert werden müssen. Bisher gibt es nur Version 1.
 
-Unbekannte zusätzliche Angaben in einer Nachricht werden übergangen. Jede andere Änderung an den Nachrichten oder den unterschriebenen Bytes braucht eine neue Version. Ein Test hält die Form von Version 1 fest.
+Unbekannte zusätzliche Angaben in einer Nachricht werden übergangen. Eine neue Art von Nachricht geht deshalb auch ohne neue Version, solange nur die sie bekommen, die sie mit so einer Angabe ankündigen: `return` geht nur an Server, die in `ready` einen Datenstand nennen. Jede andere Änderung an den Nachrichten oder den unterschriebenen Bytes braucht eine neue Version. Ein Test hält die Form von Version 1 fest.
 
 ## Verbindung
 
@@ -105,6 +118,7 @@ Nach einer Abmeldung oder wenn ein anderer Server antwortet, versucht es das Ger
 
 - Alle angemeldeten Konten bekommen alle Projekte. Rechte zum Ansehen einzelner Projekte gibt es in den Anforderungen nicht.
 - Ändert ein Admin die Rechte, erfährt ein verbundenes Gerät das erst aus einer Ablehnung oder über `GET /api/session`.
-- Nach dem Einspielen eines Backups schickt jedes Gerät nur seine eigenen Einträge erneut. Was ein verlorenes Gerät geschrieben hat, holen die anderen nicht zurück (#129).
+- Ist ein Backup älter als die Serverliste, etwa von vor dem Verbinden mit Server 2, gleichen die Geräte danach nicht mehr mit dem Server ab (#221).
+- Was ein Browser bestätigt bekam, bevor die Website frühere Bestätigungen aufhob, kann er nach dem Einspielen eines Backups nur zurückbringen, wenn es sein eigener Eintrag ist.
 - Baut eine angenommene Änderung auf einer abgelehnten auf, bleibt diese bei allen anderen als fehlend vermerkt (`ObjectState::missing`).
 - Wird die Datenbank eines Geräts kopiert, haben zwei Geräte denselben Schlüssel. Das ist nicht vorgesehen.

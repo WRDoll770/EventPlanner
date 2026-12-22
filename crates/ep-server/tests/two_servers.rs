@@ -459,45 +459,6 @@ async fn stranger_at_the_address_of_the_second_server_gets_nothing() {
     pair.assert_same().await;
 }
 
-/// Was nach dem Backup kam, kennt Server 1 nicht mehr. Server 2 übernimmt seinen
-/// Stand, wirft das Übrige aber nicht weg.
-#[tokio::test]
-async fn copy_starts_over_after_the_first_server_restored_a_backup() {
-    let mut pair = Pair::connected().await;
-    let mut device = Device::new(&pair.first, ALEX).await;
-    device.connect(&pair.first.address()).await;
-    let old = device.write(case(1), "title", "im Backup").await;
-    pair.assert_same().await;
-    eventually("bestätigt", async || {
-        device.waiting().await.is_empty().then_some(())
-    })
-    .await;
-    pair.complete().await;
-    let backup = pair.first.backup().await;
-    let lost = device.write(case(2), "title", "danach").await;
-    eventually("beide sind kopiert", async || {
-        let copied = pair.second.store.last_confirmation().await.unwrap()?;
-        (copied.place.number == 2).then_some(())
-    })
-    .await;
-    device.disconnect();
-
-    pair.first.stop().await;
-    pair.first.restore(&backup).await;
-    let mut other = Device::new(&pair.first, ALEX).await;
-    other.connect(&pair.first.address()).await;
-    let new = other.write(case(3), "title", "neu nach dem Backup").await;
-    eventually("Server 2 hat den neuen Stand", async || {
-        let copied = pair.second.store.confirmations_after(0, 10).await.unwrap();
-        let copied: Vec<_> = copied.iter().map(|c| c.accepted.original()).collect();
-        (copied == [old.clone(), new.clone()]).then_some(())
-    })
-    .await;
-    let waiting = pair.second.store.outbox().await.unwrap();
-    assert_eq!(waiting.len(), 1);
-    assert_eq!(ep_core::Entry::Change(waiting[0].content.clone()), lost);
-}
-
 /// Zwei Listen mit derselben Nummer, siehe `compare_lists` in `ep-core`.
 #[tokio::test]
 async fn different_lists_with_the_same_number_stop_the_copy_and_are_reported() {

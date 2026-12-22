@@ -13,6 +13,7 @@ use ep_json::{
     Account, Answer, DecideRequest, Link, Overview, Place, ServerAnswer, ServerRequest, Snapshot,
     WriteRequest, decode, decode_decision,
 };
+use ep_store::Store;
 use serde_json::{Value as Json, json};
 use tempfile::TempDir;
 
@@ -358,6 +359,44 @@ async fn ended_session_is_noticed_and_nothing_is_lost() {
     alex.sign_in("Alex").await;
     alex.until_names(&["Gala"]).await;
     kim.until_names(&["Gala"]).await;
+}
+
+#[tokio::test]
+async fn changes_return_after_the_server_restored_a_backup() {
+    let folder = TempDir::new().unwrap();
+    let (server, mut kim) = server(&folder).await;
+    kim.write(&[project(GALA, "Gala")]).await;
+    kim.until_names(&["Gala"]).await;
+
+    let address = server.stop().await;
+    let database = folder.path().join("server.db");
+    let backup = folder.path().join("backup.db");
+    // Vorher schreiben, was SQLite noch in einer zweiten Datei hält.
+    Store::open(&database).await.unwrap().close().await;
+    fs::copy(&database, &backup).unwrap();
+    let server = TestServer::start(folder.path(), Some(&address)).await;
+    kim.write(&[project(FAIR, "Messe")]).await;
+    kim.until_names(&["Gala", "Messe"]).await;
+
+    server.stop().await;
+    Store::open(&database).await.unwrap().close().await;
+    fs::copy(&backup, &database).unwrap();
+    let store = Store::open(&database).await.unwrap();
+    // So endet auch `ep-server restore`.
+    store.finish_restore(Some(Id::from_u128(7))).await.unwrap();
+    store.close().await;
+    let server = TestServer::start(folder.path(), Some(&address)).await;
+    kim.until_link(Link::Expired).await;
+    assert_eq!(names(&kim.state().await), ["Gala", "Messe"]);
+    let answer = kim.send("DELETE", "api/session", Json::Null).await;
+    assert_eq!(answer.status, 204);
+    kim.sign_in("Kim").await;
+
+    // Der Server hat die Messe nur von Kims App.
+    let alex = alex(&server).await;
+    alex.until_names(&["Gala", "Messe"]).await;
+    kim.until_names(&["Gala", "Messe"]).await;
+    assert!(kim.state().await.refused.is_empty());
 }
 
 #[tokio::test]

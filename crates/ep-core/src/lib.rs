@@ -44,7 +44,9 @@ pub use conflict::{
 pub use date::Date;
 pub use deleted::{DeletedContent, DeletedObject};
 pub use edit::RestoreError;
-pub use entry::{Accepted, Confirmation, Entry, Known, NotAccepted, Place, Refusal, judge};
+pub use entry::{
+    Accepted, Confirmation, Entry, Known, NotAccepted, Place, Refusal, judge, readmit,
+};
 pub use handover::hand_over;
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};

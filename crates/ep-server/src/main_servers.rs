@@ -16,7 +16,7 @@ use axum::{
 };
 use ep_core::{Denied, Role, ServerList, Term};
 use ep_store::{Store, StoreError};
-use ep_sync::{client::device_key, peer};
+use ep_sync::{SecretKey, client::device_key, peer};
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
@@ -43,10 +43,15 @@ pub fn endpoints() -> [Endpoint; 3] {
 /// Die Nummer der geltenden Serverliste, wenn dieser Server endgültig bestätigen
 /// darf. Sonst `None`.
 pub async fn final_term(state: &AppState) -> Result<Option<Term>, StoreError> {
-    match state.store.server_list().await? {
-        None => Ok(Some(Term::default())),
-        Some(list) => Ok(is_first(state, &list).await?.then(|| list.term())),
-    }
+    final_term_for(&state.store, server_key(state).await?).await
+}
+
+async fn final_term_for(store: &Store, key: &SecretKey) -> Result<Option<Term>, StoreError> {
+    let own_key = key.public().into();
+    Ok(match store.server_list().await? {
+        None => Some(Term::default()),
+        Some(list) => (list.role_of(own_key) == Some(Role::First)).then(|| list.term()),
+    })
 }
 
 async fn is_first(state: &AppState, list: &ServerList) -> Result<bool, StoreError> {

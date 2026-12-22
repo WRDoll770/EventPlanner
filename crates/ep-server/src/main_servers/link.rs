@@ -2,7 +2,7 @@
 
 use std::{error::Error, fmt, time::Duration};
 
-use ep_core::{RoleChangeError, SignedServerList, Term};
+use ep_core::{Id, RoleChangeError, SignedServerList, Term};
 use ep_store::{FileStoreError, Store, StoreError};
 use ep_sync::{
     BadSignature, LastKnown, PublicKey, SecretKey,
@@ -13,7 +13,7 @@ use ep_sync::{
 };
 use tokio::time::timeout;
 
-use crate::auth::random_bytes;
+use crate::{auth::random_bytes, sync::FormerError};
 
 /// So lange darf das Verbinden insgesamt dauern.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -25,6 +25,7 @@ pub struct Greeted {
     pub second: PublicKey,
     pub lists: Vec<SignedServerList>,
     pub last: Option<LastKnown>,
+    pub data_state: Option<Id>,
 }
 
 /// Woran Server 1 den anderen erkennt.
@@ -98,6 +99,7 @@ async fn greet_unlimited(
         code: answer,
         lists,
         last,
+        data_state,
     } = receive(&mut receiver).await?
     else {
         return Err(LinkError::Protocol);
@@ -115,6 +117,7 @@ async fn greet_unlimited(
         second,
         lists,
         last,
+        data_state,
     })
 }
 
@@ -227,6 +230,15 @@ impl From<PeerFault> for LinkError {
 impl From<RoleChangeError> for LinkError {
     fn from(error: RoleChangeError) -> Self {
         Self::Role(error)
+    }
+}
+
+impl From<FormerError> for LinkError {
+    fn from(error: FormerError) -> Self {
+        match error {
+            FormerError::NotGenuine => Self::BadSignature,
+            FormerError::Store(error) => Self::Store(error),
+        }
     }
 }
 

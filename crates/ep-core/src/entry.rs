@@ -174,6 +174,23 @@ pub fn judge(
     })
 }
 
+/// Prüft einen Eintrag, den der Hauptserver schon einmal bestätigt hatte und nach
+/// dem Einspielen eines Backups nicht mehr kennt.
+///
+/// Dass die Bestätigung echt ist, muss vorher geprüft sein. Sie belegt auch, dass
+/// der Verfasser das nötige Recht hatte. Es zählt also nicht, ob er es heute noch
+/// hat, genau wie bei allem, was im Backup steht. Zeit und `may_resolve` bleiben,
+/// wie sie damals festgelegt wurden.
+pub fn readmit(accepted: Accepted, known: Known<'_>) -> Result<Accepted, NotAccepted> {
+    if let Entry::Decision(decision) = &accepted.entry {
+        known
+            .decisions
+            .check_returned(&decision.choice)
+            .map_err(|_| Refusal::AlreadyDecided)?;
+    }
+    Ok(accepted)
+}
+
 /// Warum der Hauptserver einen Eintrag endgültig ablehnt.
 ///
 /// Das Gerät erfährt den Grund und zeigt den Eintrag weiter an. In den

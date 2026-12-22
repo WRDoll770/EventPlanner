@@ -11,9 +11,9 @@ use std::{
 
 use ep_core::{ClockOffset, Entry, Refusal};
 use ep_sync::{
-    BadSignature, ClientMessage, EntryDigest, Fault, Handshake, Hello, Proof, PublicKey, Receipt,
-    RefusalReceipt, Retry, SUPPORTED_VERSIONS, SecretKey, ServerMessage, SignedEntry, Standing,
-    limits,
+    BadSignature, ClientMessage, DataState, EntryDigest, Fault, Handshake, Hello, Proof, PublicKey,
+    Receipt, RefusalReceipt, Retry, SUPPORTED_VERSIONS, SecretKey, ServerMessage, SignedEntry,
+    Standing, limits,
 };
 use ep_web_store::{
     Identity, StoreError, SyncError, TrustedServer, WebStore, local_time, random_bytes,
@@ -285,18 +285,27 @@ impl Runner {
         )
         .await?;
 
-        let mut last = identity.last.clone();
         socket.send(&ClientMessage::Proof(Proof {
             signature: handshake.sign_as_device(&identity.key),
-            last: last.clone(),
+            last: identity.last.clone(),
+            data_state: identity.data_state,
         }));
-        let ServerMessage::Ready { resumed } = within(SETUP_TIMEOUT, receive(&mut socket)).await?
+        let ServerMessage::Ready {
+            resumed,
+            data_state,
+        } = within(SETUP_TIMEOUT, receive(&mut socket)).await?
         else {
             return Err(Problem::Protocol);
         };
+        let id = data_state.map(|state| state.id);
+        let mut known = identity.last.as_ref().map_or(0, |last| last.place.number);
         if !resumed {
-            self.store.forget_confirmations().await?;
-            last = None;
+            self.store.start_over(&identity, id).await?;
+            known = 0;
+        } else if let Some(id) = id
+            && identity.data_state != Some(id)
+        {
+            self.store.follow_data_state(id).await?;
         }
         self.store
             .set_clock(ClockOffset::from_server_reply(welcome.time, received_at));
@@ -304,7 +313,8 @@ impl Runner {
             socket,
             key: identity.key,
             server: welcome.server,
-            known: last.map_or(0, |last| last.place.number),
+            known,
+            to_return: data_state,
             in_flight: HashMap::new(),
             provisional: HashSet::new(),
             has_news: !resumed,
@@ -331,6 +341,9 @@ struct LiveConnection {
     server: PublicKey,
     /// Nummer der letzten Bestätigung, die diese Verbindung kennt.
     known: u64,
+    /// Steht da, bis der Server alles zurückhat, was er seit dem Einspielen eines
+    /// Backups nicht mehr kennt. Fehlt bei älteren Servern.
+    to_return: Option<DataState>,
     /// Gesendet, aber noch ohne Antwort.
     in_flight: HashMap<EntryDigest, Entry>,
     /// Vorläufig bestätigt. Das gilt nur bis zum nächsten Verbinden, weil ein
@@ -418,6 +431,13 @@ impl LiveConnection {
         if !self.in_flight.is_empty() {
             return Ok(());
         }
+        // Neues kann auf dem aufbauen, was dem Server fehlt.
+        if let Some(state) = self.to_return {
+            if self.known < state.newest || self.return_former(runner).await? {
+                return Ok(());
+            }
+            self.to_return = None;
+        }
         let mut batch = Vec::new();
         let mut size = 0;
         let mut too_large = Vec::new();
@@ -450,6 +470,41 @@ impl LiveConnection {
         Ok(())
     }
 
+    /// Bringt dem Server die nächste Gruppe zurück, die ihm fehlt. Liefert, ob es
+    /// noch eine gab.
+    async fn return_former(&mut self, runner: &Runner) -> Result<bool, Problem> {
+        let mut batch = Vec::new();
+        let mut foreign = Vec::new();
+        let mut size = 0;
+        for confirmation in runner.store.former_confirmations().await? {
+            let receipt = Receipt {
+                standing: Standing::Final,
+                confirmation,
+            };
+            if receipt.verify(self.server).is_err() {
+                // Die Person hat inzwischen einem anderen Server zugestimmt.
+                foreign.push(receipt.confirmation);
+                continue;
+            }
+            size += receipt.json_size();
+            let original = receipt.confirmation.accepted.original();
+            self.in_flight.insert(EntryDigest::of(&original), original);
+            batch.push(receipt);
+            if size >= limits::BATCH {
+                break;
+            }
+        }
+        if !foreign.is_empty() {
+            runner.store.drop_former(&foreign).await?;
+            self.has_news = true;
+        }
+        if batch.is_empty() {
+            return Ok(false);
+        }
+        self.socket.send(&ClientMessage::Return(batch));
+        Ok(true)
+    }
+
     async fn handle(&mut self, event: SocketEvent, runner: &Runner) -> Result<(), Problem> {
         let was_waiting = !self.in_flight.is_empty();
         match read(event)? {
@@ -460,7 +515,7 @@ impl LiveConnection {
             }
             ServerMessage::Fault(fault) => return Err(Problem::Fault(fault)),
         }
-        if was_waiting {
+        if was_waiting || self.to_return.is_some() {
             self.push(runner).await?;
         }
         Ok(())

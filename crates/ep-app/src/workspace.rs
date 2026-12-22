@@ -260,6 +260,9 @@ impl Workspace {
                         decision,
                         confirmed: false,
                         state,
+                        signature: None,
+                        may_resolve: false,
+                        receipt: None,
                     });
                 }
             }
@@ -292,6 +295,9 @@ impl Contents {
                 decision: decision.clone(),
                 confirmed,
                 state: SyncState::default(),
+                signature: None,
+                may_resolve: false,
+                receipt: None,
             })
             .collect();
         Self { changes, decisions }
@@ -318,6 +324,8 @@ fn change_entry(
         confirmed,
         may_resolve,
         state: SyncState::default(),
+        // Bestätigungen führt `ep-store` selbst.
+        receipt: None,
     }
 }
 
