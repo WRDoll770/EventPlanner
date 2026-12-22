@@ -367,6 +367,7 @@ mod tests {
         let amps = Value::Integer(32_000);
         assert_eq!(value_text(&none, object, &fuse, &amps), "32 A");
         assert_eq!(field_label(&period), "Dauer");
+        assert_eq!(field_label(&WikiField::Text.to_field()), "Text");
         assert_eq!(field_label(&Field::new("neu.feld")), "neu.feld");
     }
 

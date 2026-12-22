@@ -68,6 +68,22 @@ pub struct Proof {
     /// Unterschrift über den [`crate::Handshake`].
     pub signature: Signature,
     pub last: Option<LastKnown>,
+    /// Kennung des Servers für den Stand, zu dem `last` gehört, siehe
+    /// [`DataState`]. Fehlt vor dem ersten Abgleich und bei älteren Geräten.
+    pub data_state: Option<Id>,
+}
+
+/// Welchen Stand der Server hat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DataState {
+    /// Bleibt gleich, bis jemand auf dem Server ein Backup einspielt. An der
+    /// letzten Bestätigung allein ließe sich das nicht immer erkennen: Danach
+    /// kann dieselbe Nummer wieder demselben Eintrag gehören, obwohl davor einer
+    /// fehlt.
+    pub id: Id,
+    /// Nummer der letzten Bestätigung. Hat das Gerät sie, kennt es alles vom
+    /// Server und weiß damit auch, was dort fehlt.
+    pub newest: u64,
 }
 
 /// Die letzte Bestätigung, die das Gerät gespeichert hat.
@@ -85,6 +101,10 @@ pub enum ClientMessage {
     Proof(Proof),
     /// Einträge aus dem Postausgang.
     Push(Vec<SignedEntry>),
+    /// Frühere Bestätigungen für Einträge, die dem Server seit dem Einspielen
+    /// eines Backups fehlen, auch von anderen Geräten. Nur an Server schicken,
+    /// die in [`ServerMessage::Ready`] einen [`DataState`] nennen.
+    Return(Vec<Receipt>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,6 +118,8 @@ pub enum ServerMessage {
     /// nicht, und beide beginnen von vorn.
     Ready {
         resumed: bool,
+        /// Fehlt bei älteren Servern.
+        data_state: Option<DataState>,
     },
     /// Bestätigte Einträge aller Geräte in der Reihenfolge des Hauptservers.
     Confirmed(Vec<Receipt>),

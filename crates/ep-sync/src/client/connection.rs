@@ -17,7 +17,7 @@ use futures_util::{
 use rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs};
 use tokio::{
     net::TcpStream,
-    sync::{Mutex, Notify},
+    sync::{Mutex, Notify, watch},
     time::timeout,
 };
 use tokio_tungstenite::{
@@ -33,8 +33,9 @@ use tracing::info;
 
 use super::{Problem, Runner, address::Address, random_bytes};
 use crate::{
-    ClientMessage, EntryDigest, Fault, Handshake, Hello, LastKnown, Proof, PublicKey, Receipt,
-    RefusalReceipt, SUPPORTED_VERSIONS, ServerMessage, SignedEntry, Standing, Welcome, limits,
+    ClientMessage, DataState, EntryDigest, Fault, Handshake, Hello, LastKnown, Proof, PublicKey,
+    Receipt, RefusalReceipt, SUPPORTED_VERSIONS, ServerMessage, SignedEntry, Standing, Welcome,
+    limits,
 };
 
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -45,6 +46,8 @@ pub const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Verbindung tot, auch wenn das System davon noch nichts weiß.
 pub const SILENCE_TIMEOUT: Duration = Duration::from_secs(50);
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(60);
+/// So viele frühere Bestätigungen lädt das Gerät höchstens auf einmal.
+const RETURN_AT_ONCE: u32 = 100;
 
 pub struct Connection<'a> {
     runner: &'a Runner,
@@ -53,10 +56,11 @@ pub struct Connection<'a> {
     account: Id,
     /// Nummer der letzten gespeicherten Bestätigung.
     known: u64,
+    /// Fehlt bei älteren Servern.
+    data_state: Option<DataState>,
 }
 
 /// Was auf dieser Verbindung unterwegs ist.
-#[derive(Default)]
 struct Transit {
     /// Bleibt gesperrt, während das Gerät den Postausgang liest oder eine
     /// Antwort speichert. Sonst könnte ein Eintrag gerade bestätigt werden und
@@ -64,6 +68,8 @@ struct Transit {
     /// für immer warten.
     entries: Mutex<TransitEntries>,
     answered: Notify,
+    /// Nummer der letzten gespeicherten Bestätigung.
+    known: watch::Sender<u64>,
 }
 
 #[derive(Default)]
@@ -124,16 +130,26 @@ impl<'a> Connection<'a> {
                 place: last.place,
                 signature: last.server_signature,
             }),
+            data_state: runner.store.data_state().await?,
         });
         send(&mut socket, &proof).await?;
-        let ServerMessage::Ready { resumed } = receive(&mut socket).await? else {
+        let ServerMessage::Ready {
+            resumed,
+            data_state,
+        } = receive(&mut socket).await?
+        else {
             return Err(Problem::Protocol("keine Freigabe"));
         };
+        let id = data_state.map(|state| state.id);
         if !resumed {
             info!("Der Server kennt den Stand dieses Geräts nicht. Der Abgleich beginnt von vorn");
-            runner.store.forget_confirmations().await?;
+            runner.store.start_over(id).await?;
             runner.data_changed();
             known = 0;
+        } else if let Some(id) = id
+            && runner.store.data_state().await? != Some(id)
+        {
+            runner.store.follow_data_state(id).await?;
         }
         let clock = ClockOffset::from_server_reply(welcome.time, received_at);
         runner
@@ -145,21 +161,31 @@ impl<'a> Connection<'a> {
             server: welcome.server,
             account: welcome.account,
             known,
+            data_state,
         })
     }
 
     /// Gleicht ab, bis die Verbindung endet.
     pub async fn run(self) -> Problem {
-        let transit = Transit::default();
+        let transit = Transit {
+            entries: Mutex::default(),
+            answered: Notify::new(),
+            known: watch::Sender::new(self.known),
+        };
         let (sink, stream) = self.socket.split();
         // Beides läuft unabhängig. Müsste das Senden auf das Empfangen warten,
         // könnten sich Gerät und Server bei vollen Puffern gegenseitig sperren.
-        let sending = push_outbox(self.runner, self.account, &transit, sink);
+        let sending = async {
+            let mut sink = sink;
+            if let Some(state) = self.data_state {
+                return_former(self.runner, state, self.server, &transit, &mut sink).await?;
+            }
+            push_outbox(self.runner, self.account, &transit, &mut sink).await
+        };
         let receiving = Receiver {
             runner: self.runner,
             transit: &transit,
             server: self.server,
-            known: self.known,
         }
         .run(stream);
         let result = tokio::select! {
@@ -186,12 +212,80 @@ async fn trust(runner: &Runner, welcome: &Welcome) -> Result<(), Problem> {
     }
 }
 
+/// Bringt dem Server zurück, was er seit dem Einspielen eines Backups nicht mehr
+/// kennt.
+///
+/// Das geschieht vor dem Postausgang, denn Neues kann darauf aufbauen.
+async fn return_former(
+    runner: &Runner,
+    data_state: DataState,
+    server: PublicKey,
+    transit: &Transit,
+    sink: &mut SplitSink<Socket, Message>,
+) -> Result<(), Problem> {
+    if runner.store.former_confirmations(1).await?.is_empty() {
+        return Ok(());
+    }
+    // Danach ist nur noch übrig, was dem Server wirklich fehlt.
+    let mut known = transit.known.subscribe();
+    let caught_up = known.wait_for(|known| *known >= data_state.newest).await;
+    caught_up.map_err(|_| Problem::Lost)?;
+    loop {
+        let mut batch = Vec::new();
+        let mut foreign = Vec::new();
+        let mut size = 0;
+        let mut transit_entries = transit.entries.lock().await;
+        let former = runner.store.former_confirmations(RETURN_AT_ONCE).await?;
+        if former.is_empty() {
+            return Ok(());
+        }
+        for confirmation in former {
+            let receipt = Receipt {
+                standing: Standing::Final,
+                confirmation,
+            };
+            if receipt.verify(server).is_err() {
+                // Die Person hat inzwischen einem anderen Server zugestimmt.
+                foreign.push(receipt.confirmation);
+                continue;
+            }
+            let original = receipt.confirmation.accepted.original();
+            size += receipt.json_size();
+            transit_entries
+                .in_flight
+                .insert(EntryDigest::of(&original), original);
+            batch.push(receipt);
+            if size >= limits::BATCH {
+                break;
+            }
+        }
+        if !foreign.is_empty() {
+            runner.store.drop_former(&foreign).await?;
+            runner.data_changed();
+        }
+        drop(transit_entries);
+        if !batch.is_empty() {
+            info!(count = batch.len(), "Einträge gehen zurück an den Server");
+            send(sink, &ClientMessage::Return(batch)).await?;
+            transit.all_answered().await;
+        }
+    }
+}
+
+impl Transit {
+    async fn all_answered(&self) {
+        while !self.entries.lock().await.in_flight.is_empty() {
+            self.answered.notified().await;
+        }
+    }
+}
+
 /// Sendet den Postausgang in kleinen Gruppen und wartet auf jede Antwort.
 async fn push_outbox(
     runner: &Runner,
     account: Id,
     transit: &Transit,
-    mut sink: SplitSink<Socket, Message>,
+    sink: &mut SplitSink<Socket, Message>,
 ) -> Result<Infallible, Problem> {
     let device = runner.key.public().id();
     loop {
@@ -227,10 +321,8 @@ async fn push_outbox(
             runner.wake.notified().await;
             continue;
         }
-        send(&mut sink, &ClientMessage::Push(batch)).await?;
-        while !transit.entries.lock().await.in_flight.is_empty() {
-            transit.answered.notified().await;
-        }
+        send(sink, &ClientMessage::Push(batch)).await?;
+        transit.all_answered().await;
     }
 }
 
@@ -238,11 +330,10 @@ struct Receiver<'a> {
     runner: &'a Runner,
     transit: &'a Transit,
     server: PublicKey,
-    known: u64,
 }
 
 impl Receiver<'_> {
-    async fn run(mut self, mut stream: SplitStream<Socket>) -> Result<Infallible, Problem> {
+    async fn run(self, mut stream: SplitStream<Socket>) -> Result<Infallible, Problem> {
         loop {
             match receive(&mut stream).await? {
                 ServerMessage::Confirmed(receipts) => self.confirmed(receipts).await?,
@@ -255,9 +346,10 @@ impl Receiver<'_> {
         }
     }
 
-    async fn confirmed(&mut self, receipts: Vec<Receipt>) -> Result<(), Problem> {
+    async fn confirmed(&self, receipts: Vec<Receipt>) -> Result<(), Problem> {
         let mut transit = self.transit.entries.lock().await;
         let mut confirmations: Vec<Confirmation> = Vec::with_capacity(receipts.len());
+        let mut known = *self.transit.known.borrow();
         for receipt in receipts {
             receipt.verify(self.server)?;
             let digest = EntryDigest::of(&receipt.confirmation.accepted.original());
@@ -266,10 +358,10 @@ impl Receiver<'_> {
                     let number = receipt.confirmation.place.number;
                     // Eine Lücke darf nicht unbemerkt bleiben: Das Gerät fragt
                     // später nur nach dem, was auf die letzte Nummer folgt.
-                    if number > self.known + 1 {
+                    if number > known + 1 {
                         return Err(Problem::Protocol("Lücke in den Bestätigungen"));
                     }
-                    self.known = self.known.max(number);
+                    known = known.max(number);
                     confirmations.push(receipt.confirmation);
                 }
                 Standing::Provisional => {
@@ -280,6 +372,7 @@ impl Receiver<'_> {
             transit.in_flight.remove(&digest);
         }
         self.runner.store.confirm(&confirmations).await?;
+        self.transit.known.send_replace(known);
         drop(transit);
         self.answered();
         Ok(())

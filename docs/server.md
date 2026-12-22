@@ -99,7 +99,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 ]
 ```
 
-Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt fünf Rechte:
+Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt sechs Rechte:
 
 | `permission` | Recht |
 | --- | --- |
@@ -108,6 +108,7 @@ Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt fünf Recht
 | `edit_material` | Material bearbeiten |
 | `resolve_conflicts` | Konflikte entscheiden |
 | `share_temporarily` | Kurz teilen: Dateien als [Tempshare](ARCHITEKTUR.md#tempshare) weitergeben |
+| `edit_wiki` | Wiki bearbeiten |
 
 - **Am Anfang** sind bei einem neuen Konto alle Rechte aus.
 - **Ein temporäres Passwort** (`is_temporary: true`) muss die Person nach der Anmeldung durch ein anderes ersetzen. Vorher lehnt der Server mit `403` alles ab, außer `GET /api/session`, `PUT /api/password` und dem Abmelden. Das gilt beim Anlegen und beim Zurücksetzen.

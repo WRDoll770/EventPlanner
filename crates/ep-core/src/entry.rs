@@ -9,7 +9,7 @@ use std::{collections::BTreeSet, error::Error, fmt};
 
 use crate::{
     ChangeContent, Decision, Decisions, Denied, History, Id, Object, ObjectRef, Permission, Person,
-    Rejected, Signature, Term, Timestamp, TimestampsExhausted, WallTime, stock::STOCK,
+    Rejected, Signature, Term, Timestamp, TimestampsExhausted, WallTime, stock::STOCK, wiki::WIKI,
 };
 
 /// Was Geräte und Server austauschen.
@@ -128,6 +128,9 @@ pub fn judge(
             Object::Material(change.object.object),
             Permission::EditMaterial,
         ),
+        Entry::Change(change) if change.object.project == WIKI => {
+            (Object::WikiPage(change.object.object), Permission::EditWiki)
+        }
         Entry::Change(change) => (
             Object::Project(change.object.project),
             Permission::EditProjects,
@@ -172,6 +175,23 @@ pub fn judge(
         written_at,
         may_resolve: person.check(Permission::ResolveConflicts, conflict).is_ok(),
     })
+}
+
+/// Prüft einen Eintrag, den der Hauptserver schon einmal bestätigt hatte und nach
+/// dem Einspielen eines Backups nicht mehr kennt.
+///
+/// Dass die Bestätigung echt ist, muss vorher geprüft sein. Sie belegt auch, dass
+/// der Verfasser das nötige Recht hatte. Es zählt also nicht, ob er es heute noch
+/// hat, genau wie bei allem, was im Backup steht. Zeit und `may_resolve` bleiben,
+/// wie sie damals festgelegt wurden.
+pub fn readmit(accepted: Accepted, known: Known<'_>) -> Result<Accepted, NotAccepted> {
+    if let Entry::Decision(decision) = &accepted.entry {
+        known
+            .decisions
+            .check_returned(&decision.choice)
+            .map_err(|_| Refusal::AlreadyDecided)?;
+    }
+    Ok(accepted)
 }
 
 /// Warum der Hauptserver einen Eintrag endgültig ablehnt.

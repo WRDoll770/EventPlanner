@@ -212,6 +212,7 @@ impl Texts {
                 let details = format!("Einzelnes Gerät von {}", title(unit.material));
                 (unit_name(unit), details, None)
             }
+            DeletedContent::WikiPage(page) => (page.title.clone(), "Wiki-Seite".to_owned(), None),
             DeletedContent::Packing(entry) => {
                 let project = project_name(entry.object.project);
                 let pieces = format!("{} Stück", entry.quantity);
@@ -270,7 +271,7 @@ fn planned_again(entry: &PackingEntry, inventory: &Inventory) -> Option<String> 
 
 #[cfg(test)]
 mod tests {
-    use ep_core::{Action, StockItem, StockUnit, Task, WallTime};
+    use ep_core::{Action, StockItem, StockUnit, Task, WallTime, WikiPage};
 
     use super::*;
 
@@ -411,6 +412,15 @@ mod tests {
                 },
                 "Hotel",
                 "Aufgabe in Gala, erledigt",
+            ),
+            (
+                DeletedContent::WikiPage(WikiPage {
+                    id: Id::from_u128(5),
+                    title: "Hazer".to_owned(),
+                    text: String::new(),
+                }),
+                "Hazer",
+                "Wiki-Seite",
             ),
         ] {
             let texts = Texts::new(&row(content), &inventory, &[project()]);

@@ -1,13 +1,13 @@
 //! Nachrichten zwischen den Hauptservern, als JSON über einen WebSocket.
 
-use ep_core::{MainServer, ServerList, Signature, SignedServerList};
+use ep_core::{Id, MainServer, ServerList, Signature, SignedServerList};
 use ep_store::{Cell, ContentHash};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
 use super::{CodeProof, PeerFault};
 use crate::{
-    LastKnown, PublicKey, Receipt, Unreadable,
-    hex::Hex,
+    DataState, LastKnown, PublicKey, Receipt, RefusalReceipt, Unreadable,
+    hex::{Hex, IdText},
     message::{
         to_json,
         wire::{self, TermText},
@@ -38,13 +38,22 @@ pub enum FirstMessage {
     },
     /// Ab hier kommen Daten. Ist `resumed` falsch, kennt Server 1 den Stand von
     /// Server 2 nicht, und die Bestätigungen beginnen von vorn.
-    Begin { resumed: bool },
+    Begin {
+        resumed: bool,
+        data_state: DataState,
+    },
     /// Ein Teil der Konten, Rechte und Ähnlichem.
     Rows { table: String, rows: Vec<Row> },
     /// Alle Zeilen sind da. Erst jetzt gelten sie, und zwar alle zusammen.
     RowsComplete { revision: i64 },
     /// Bestätigte Einträge in ihrer Reihenfolge.
     Confirmed { receipts: Vec<Receipt> },
+    /// Antwort auf [`SecondMessage::Returned`]. Was hier nicht steht, hat Server 1
+    /// wieder und bestätigt es bis zur Nummer `newest`.
+    ReturnsChecked {
+        refusals: Vec<RefusalReceipt>,
+        newest: u64,
+    },
     /// Diese Dateien hat Server 1.
     Files { files: Vec<FileInfo> },
     /// Als Nächstes kommt diese Datei.
@@ -69,8 +78,16 @@ pub enum SecondMessage {
         #[serde(with = "server_lists")]
         lists: Vec<SignedServerList>,
         last: Option<LastKnown>,
+        /// Zu welchem Stand von Server 1 `last` gehört.
+        #[serde(with = "optional_id")]
+        data_state: Option<Id>,
     },
     ListsStored,
+    /// Frühere Bestätigungen für Einträge, die Server 1 seit dem Einspielen eines
+    /// Backups nicht mehr kennt.
+    Returned {
+        receipts: Vec<Receipt>,
+    },
     /// Alles bis zu dieser Nummer ist dauerhaft gespeichert.
     Stored {
         number: u64,
@@ -262,7 +279,43 @@ mod signature {
     }
 }
 
-// Diese drei sehen hier genauso aus wie in den Nachrichten der Geräte.
+mod optional_id {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(id: &Option<Id>, serializer: S) -> Result<S::Ok, S::Error> {
+        id.map(IdText).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Id>, D::Error> {
+        Ok(Option::<IdText>::deserialize(deserializer)?.map(|id| id.0))
+    }
+}
+
+// Diese sehen hier genauso aus wie in den Nachrichten der Geräte.
+
+impl Serialize for DataState {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        wire::DataStateText::from(*self).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for DataState {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        wire::DataStateText::deserialize(deserializer).map(Into::into)
+    }
+}
+
+impl Serialize for RefusalReceipt {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        wire::RefusalReceipt::from(self).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RefusalReceipt {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        wire::RefusalReceipt::deserialize(deserializer).map(Into::into)
+    }
+}
 
 impl Serialize for PublicKey {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -390,6 +443,7 @@ mod tests {
                     },
                     signature: Signature::from_bytes([3; 64]),
                 }),
+                data_state: Some(Id::from_u128(8)),
             },
             SecondMessage::FilesMissing { files: vec![file] },
             SecondMessage::FileStored { hash: file.hash },

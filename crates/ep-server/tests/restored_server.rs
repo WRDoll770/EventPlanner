@@ -1,0 +1,309 @@
+//! Prüft, dass nach dem Einspielen eines Backups alles zurückkommt, was die
+//! Geräte oder Server 2 noch haben.
+
+mod common;
+
+use common::{ALEX, Device, KIM, Proxy, Server, case, eventually, http, title};
+use ep_core::{Accepted, Answer, Entry, Permission, Refusal, Signature};
+use ep_store::Snapshot;
+use ep_sync::{
+    Receipt, Standing,
+    client::{Problem, device_key},
+};
+use futures_util::future::join_all;
+use serde_json::json;
+
+const EDIT: &[Permission] = &[Permission::EditProjects];
+
+/// Wartet, bis alle denselben Stand haben und nichts mehr unterwegs ist.
+async fn converge(server: &Server, devices: &[&Device]) -> Snapshot {
+    eventually("alle haben denselben Stand", async || {
+        let expected = server.store.snapshot().await.unwrap();
+        for device in devices {
+            let store = &device.store;
+            if !device.waiting().await.is_empty()
+                || !store.former_confirmations(1).await.unwrap().is_empty()
+                || store.snapshot().await.unwrap() != expected
+            {
+                return None;
+            }
+        }
+        Some(expected)
+    })
+    .await
+}
+
+fn count(snapshot: &Snapshot) -> usize {
+    snapshot.history.iter().count()
+}
+
+/// Jeder Eintrag ist genau einmal bestätigt, ohne Lücke in den Nummern.
+async fn assert_confirmed_once(server: &Server, expected: usize) {
+    let confirmations = server.store.confirmations_after(0, 1000).await.unwrap();
+    let numbers: Vec<_> = confirmations.iter().map(|c| c.place.number).collect();
+    assert_eq!(numbers, (1..=expected as u64).collect::<Vec<_>>());
+}
+
+async fn sign_in_and_connect(server: &Server, devices: &mut [&mut Device]) {
+    for device in devices {
+        device.sign_in(server).await;
+        device.connect(&server.address()).await;
+    }
+}
+
+#[tokio::test]
+async fn devices_bring_back_what_a_restored_server_forgot() {
+    let mut server = Server::start(EDIT).await;
+    let mut one = Device::new(&server, ALEX).await;
+    let mut two = Device::new(&server, ALEX).await;
+    one.connect(&server.address()).await;
+    two.connect(&server.address()).await;
+    one.write(case(1), "title", "im Backup").await;
+    converge(&server, &[&one, &two]).await;
+    let backup = server.backup().await;
+    one.write(case(2), "title", "nicht im Backup").await;
+    converge(&server, &[&one, &two]).await;
+    two.write(case(1), "title", "auch nicht").await;
+    let before = converge(&server, &[&one, &two]).await;
+
+    server.stop().await;
+    server.restore(&backup).await;
+    // Die Sitzungen aus dem Backup gelten nicht mehr.
+    for device in [&mut one, &mut two] {
+        device.connect(&server.address()).await;
+        assert!(matches!(*device.stopped().await, Problem::NotSignedIn));
+    }
+    assert_eq!(count(&server.store.snapshot().await.unwrap()), 1);
+
+    sign_in_and_connect(&server, &mut [&mut one, &mut two]).await;
+    let after = converge(&server, &[&one, &two]).await;
+    assert_eq!(after, before);
+    assert_confirmed_once(&server, 3).await;
+
+    // Danach geht alles normal weiter.
+    one.write(case(1), "title", "ganz neu").await;
+    let state = converge(&server, &[&one, &two]).await;
+    assert_eq!(title(&state, case(1)), "ganz neu");
+    assert_confirmed_once(&server, 4).await;
+}
+
+/// Das Gerät, auf dem alles entstanden ist, gibt es nicht mehr. Ein anderes hat
+/// eine Kopie, obwohl dort jemand ohne jedes Recht angemeldet ist.
+#[tokio::test]
+async fn others_bring_back_the_entries_of_a_lost_device() {
+    let mut server = Server::start(EDIT).await;
+    let backup = server.backup().await;
+    let mut lost = Device::new(&server, KIM).await;
+    let mut user = Device::new(&server, ALEX).await;
+    lost.write(case(1), "title", "von Kim").await;
+    user.write(case(1), "title", "von Alex").await;
+    lost.connect(&server.address()).await;
+    user.connect(&server.address()).await;
+    converge(&server, &[&lost, &user]).await;
+    lost.answer(case(1), &Answer::KeepUser(ALEX)).await;
+    let before = eventually("die Entscheidung ist überall", async || {
+        let state = user.store.snapshot().await.unwrap();
+        (state.decisions.iter().count() == 1).then_some(state)
+    })
+    .await;
+    drop(lost);
+
+    server.stop().await;
+    server.restore(&backup).await;
+    server.allow(&[]).await;
+    sign_in_and_connect(&server, &mut [&mut user]).await;
+    let after = converge(&server, &[&user]).await;
+    // Dazu gehört auch, dass Kim entscheiden durfte.
+    assert_eq!(after, before);
+    assert_eq!(title(&after, case(1)), "von Alex");
+    assert_eq!(user.store.refused().await.unwrap(), []);
+}
+
+/// Unter der letzten Nummer steht zufällig wieder derselbe Eintrag. Nur an der
+/// neuen Kennung merkt das Gerät, dass davor etwas anderes steht.
+#[tokio::test]
+async fn same_last_confirmation_does_not_hide_a_gap() {
+    let mut server = Server::start(EDIT).await;
+    let backup = server.backup().await;
+    let mut one = Device::new(&server, ALEX).await;
+    one.connect(&server.address()).await;
+    one.write(case(1), "title", "fehlt sonst").await;
+    one.write(case(2), "title", "zuletzt").await;
+    converge(&server, &[&one]).await;
+    let old = server.store.confirmations_after(0, 10).await.unwrap();
+    one.disconnect();
+
+    server.stop().await;
+    server.restore(&backup).await;
+    let mut new = Device::new(&server, ALEX).await;
+    new.connect(&server.address()).await;
+    new.write(case(3), "title", "neu").await;
+    converge(&server, &[&new]).await;
+    let key = device_key(&server.store).await.unwrap();
+    let sign = |accepted: &Accepted, signature: &Signature, place| {
+        Receipt::sign(&key, Standing::Final, accepted, signature, place)
+    };
+    let again = server.store.readmit(&old[1..], old[1].place.term, &sign);
+    assert_eq!(again.await.unwrap(), [Ok(old[1].clone())]);
+
+    sign_in_and_connect(&server, &mut [&mut one, &mut new]).await;
+    let state = converge(&server, &[&one, &new]).await;
+    assert_eq!(count(&state), 3);
+    assert_confirmed_once(&server, 3).await;
+}
+
+/// Nach dem Backup entscheidet jemand noch einmal. Das zählt, und die frühere
+/// Entscheidung verschwindet nicht still.
+#[tokio::test]
+async fn decision_made_again_after_the_backup_wins() {
+    let mut server = Server::start(EDIT).await;
+    let mut first = Device::new(&server, KIM).await;
+    let mut second = Device::new(&server, KIM).await;
+    let mut user = Device::new(&server, ALEX).await;
+    first.write(case(1), "title", "von Kim").await;
+    user.write(case(1), "title", "von Alex").await;
+    for device in [&mut first, &mut second, &mut user] {
+        device.connect(&server.address()).await;
+    }
+    converge(&server, &[&first, &second, &user]).await;
+    let backup = server.backup().await;
+    second.disconnect();
+    user.disconnect();
+    first.answer(case(1), &Answer::KeepMine).await;
+    converge(&server, &[&first]).await;
+    first.disconnect();
+
+    server.stop().await;
+    server.restore(&backup).await;
+    sign_in_and_connect(&server, &mut [&mut second, &mut user]).await;
+    second.answer(case(1), &Answer::KeepUser(ALEX)).await;
+    converge(&server, &[&second, &user]).await;
+    sign_in_and_connect(&server, &mut [&mut first]).await;
+    let state = converge(&server, &[&first, &second, &user]).await;
+    assert_eq!(title(&state, case(1)), "von Alex");
+    let refused = first.store.refused().await.unwrap();
+    assert!(matches!(
+        refused[..],
+        [(Entry::Decision(_), Refusal::AlreadyDecided)]
+    ));
+}
+
+/// Reißt die Leitung beim Zurückbringen an vielen Stellen ab.
+#[tokio::test]
+async fn interruption_while_returning_neither_loses_nor_duplicates() {
+    let cuts = join_all((0..4).map(interrupt_a_group)).await;
+    // Sonst prüfte der Test keine Abbrüche.
+    assert!(cuts.iter().sum::<usize>() >= 16, "{cuts:?}");
+}
+
+async fn interrupt_a_group(group: usize) -> usize {
+    const SIZE: usize = 6;
+    let mut server = Server::start(EDIT).await;
+    let backup = server.backup().await;
+    let mut devices = Vec::new();
+    for index in 0..SIZE {
+        let mut device = Device::new(&server, ALEX).await;
+        device.connect(&server.address()).await;
+        device.write(case(index as u128), "title", "x").await;
+        device.write(case(index as u128), "note", "y").await;
+        devices.push(device);
+    }
+    let before = converge(&server, &devices.iter().collect::<Vec<_>>()).await;
+    assert_eq!(count(&before), SIZE * 2);
+
+    server.stop().await;
+    server.restore(&backup).await;
+    let mut lines = Vec::new();
+    for (index, device) in devices.iter_mut().enumerate() {
+        let line = Proxy::start(&server).await;
+        line.cut_once_after(1_000 + (index * 4 + group) * 500);
+        device.sign_in(&server).await;
+        device.connect(&line.address()).await;
+        lines.push(line);
+    }
+    let after = converge(&server, &devices.iter().collect::<Vec<_>>()).await;
+    assert_eq!(after, before);
+    assert_confirmed_once(&server, SIZE * 2).await;
+    lines.iter().filter(|line| line.was_cut()).count()
+}
+
+/// Verbindet zwei Server und wartet, bis `count` Einträge auf beiden liegen.
+async fn pair(first: &Server, second: &Server, line: &Proxy) {
+    let body = json!({
+        "address": line.address(),
+        "code": second.code(),
+        "own_address": first.address(),
+    });
+    let cookie = first.cookie(KIM).await;
+    let path = "/api/main-servers/second";
+    let answer = http(first.socket_address(), "POST", path, &cookie, &body).await;
+    assert_eq!(answer.status, 201, "{}", answer.body);
+}
+
+/// Wartet, bis beide Server genau dieselben Bestätigungen haben.
+async fn same_confirmations(first: &Server, second: &Server, count: usize) {
+    eventually("beide Server haben dasselbe", async || {
+        let one = first.store.confirmations_after(0, 1000).await.unwrap();
+        let two = second.store.confirmations_after(0, 1000).await.unwrap();
+        let former = second.store.former_confirmations(1).await.unwrap();
+        (one.len() == count && one == two && former.is_empty()).then_some(())
+    })
+    .await;
+}
+
+/// Kein Gerät ist mehr da, aber Server 2 hat alles.
+#[tokio::test]
+async fn second_server_brings_everything_back_to_the_first() {
+    let mut first = Server::start(EDIT).await;
+    let second = Server::start_empty().await;
+    let line = Proxy::start(&second).await;
+    pair(&first, &second, &line).await;
+    let backup = first.backup().await;
+    let mut device = Device::new(&first, ALEX).await;
+    device.connect(&first.address()).await;
+    // Mehr, als auf einmal zurückgeht.
+    for number in 0..150 {
+        device.write(case(number), "title", "danach").await;
+    }
+    same_confirmations(&first, &second, 150).await;
+    let before = device.store.snapshot().await.unwrap();
+    drop(device);
+
+    first.stop().await;
+    first.restore(&backup).await;
+    // Ein verbundenes Gerät erfährt davon sofort.
+    let mut new = Device::new(&first, ALEX).await;
+    new.connect(&first.address()).await;
+    same_confirmations(&first, &second, 150).await;
+    assert_eq!(converge(&first, &[&new]).await, before);
+    assert_eq!(second.store.snapshot().await.unwrap(), before);
+}
+
+/// Server 2 hat keinen eigenen Stand. Nach seinem Backup holt er nur nach.
+#[tokio::test]
+async fn restored_second_server_catches_up() {
+    let first = Server::start(EDIT).await;
+    let mut second = Server::start_empty().await;
+    let line = Proxy::start(&second).await;
+    pair(&first, &second, &line).await;
+    let mut device = Device::new(&first, ALEX).await;
+    device.connect(&first.address()).await;
+    device.write(case(1), "title", "im Backup").await;
+    same_confirmations(&first, &second, 1).await;
+    eventually("Konten sind kopiert", async || {
+        let setup = second.store.initial_setup().await.unwrap();
+        setup.local_admin()
+    })
+    .await;
+    let state = second.store.data_state().await.unwrap();
+    assert!(state.is_some());
+    let backup = second.backup().await;
+    device.write(case(2), "title", "danach").await;
+    same_confirmations(&first, &second, 2).await;
+
+    second.stop().await;
+    second.restore(&backup).await;
+    assert_eq!(second.store.data_state().await.unwrap(), state);
+    line.forward_to(&second);
+    same_confirmations(&first, &second, 2).await;
+}

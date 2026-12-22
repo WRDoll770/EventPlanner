@@ -85,6 +85,9 @@ impl DecideRequest {
                         decision,
                         confirmed: false,
                         state: SyncState::default(),
+                        signature: None,
+                        may_resolve: false,
+                        receipt: None,
                     })
                 })
                 .collect(),
@@ -178,6 +181,7 @@ mod tests {
             confirmed: true,
             may_resolve,
             state: SyncState::default(),
+            receipt: None,
         }
     }
 
@@ -205,6 +209,9 @@ mod tests {
             decision: decision(keep),
             confirmed: true,
             state: SyncState::default(),
+            signature: None,
+            may_resolve: false,
+            receipt: None,
         };
         let entries = [entry(10, false), entry(11, false)];
         Snapshot::new(Account::default(), entries, [decision])
