@@ -1,6 +1,6 @@
 # Website
 
-Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit gibt es Projekte mit Checkliste, Material mit einzelnen Geräten, Packlisten, den Stromplaner, den DMX-Planer, ein Wiki und die Auswahl bei Konflikten. Projekte lassen sich als Kalenderdatei (`.ics`) herunterladen, auch ohne Netz. Liefert der Hauptserver die Website aus, meldet man sich dort an. Die Einträge liegen aber noch nur im Browser, das Senden an den Server fehlt (#21).
+Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit gibt es Projekte mit Checkliste, Material mit einzelnen Geräten, Packlisten, den Stromplaner, den DMX-Planer, ein Wiki und die Auswahl bei Konflikten. Gelöschtes lässt sich wiederherstellen. Projekte lassen sich als Kalenderdatei (`.ics`) herunterladen, auch ohne Netz. Liefert der Hauptserver die Website aus, meldet man sich dort an. Die Einträge liegen aber noch nur im Browser, das Senden an den Server fehlt (#21).
 
 ## Starten
 
