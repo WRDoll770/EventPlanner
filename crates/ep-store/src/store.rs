@@ -203,8 +203,8 @@ pub async fn insert_change(
 ) -> Result<i64, StoreError> {
     let insert = sqlx::query(
         "INSERT INTO changes
-             (id, timestamp, author, project, object, seen, seen_decisions, action, field, value,
-              signature, confirmed)
+             (id, timestamp, author, project, object, seen, seen_decisions, action, field,
+              value, signature, confirmed)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
     let result = bind_content(insert, &change.content)

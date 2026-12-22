@@ -221,8 +221,8 @@ fn any_change() -> impl Strategy<Value = Change> {
         });
     let object = (any_id.clone(), any_id.clone())
         .prop_map(|(project, object)| ObjectRef { project, object });
-    let ids = prop::collection::btree_set(any_id.clone(), 0..4);
-    let seen = (ids.clone(), ids);
+    let seen = prop::collection::btree_set(any_id.clone(), 0..4);
+    let seen = (seen.clone(), seen);
     (timestamp, any_id.clone(), any_id, object, action, seen).prop_map(
         |(timestamp, id, author, object, action, (seen, seen_decisions))| Change {
             content: ChangeContent {
