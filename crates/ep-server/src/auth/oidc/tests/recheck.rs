@@ -1,6 +1,6 @@
 //! Prüft die stündliche Nachfrage beim Anbieter.
 
-use ep_core::WallTime;
+use ep_core::{MainServer, PublicKey, ServerList, Signature, SignedServerList, Term, WallTime};
 
 use super::*;
 use crate::auth::now;
@@ -295,4 +295,21 @@ async fn answer_to_outdated_settings_is_ignored() {
     // Danach geht es mit den neuen weiter.
     provider.check(&server, after(2 * HOUR)).await;
     assert_eq!(server.session(&device).await.body["is_admin"], true);
+}
+
+#[tokio::test]
+async fn second_server_leaves_asking_to_the_first() {
+    let (provider, server) = start().await;
+    sign_in(&provider, &server, &TokenPlan::new(&[])).await;
+    let other = |key: u8| MainServer {
+        key: PublicKey([key; 32]),
+        address: format!("https://s{key}.example.com"),
+    };
+    let list = SignedServerList {
+        list: ServerList::from_parts(Term::default(), other(1), None).unwrap(),
+        signer: PublicKey([1; 32]),
+        signature: Signature::from_bytes([1; 64]),
+    };
+    assert!(server.store.add_server_lists(None, &[list]).await.unwrap());
+    assert!(provider.check(&server, after(2 * HOUR)).await.is_empty());
 }

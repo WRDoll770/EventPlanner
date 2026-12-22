@@ -1,4 +1,4 @@
-use std::{error::Error, fmt};
+use std::{cmp::Ordering, error::Error, fmt};
 
 use crate::{Person, Signature};
 
@@ -310,6 +310,40 @@ pub struct SignedServerList {
     pub list: ServerList,
     pub signer: PublicKey,
     pub signature: Signature,
+}
+
+/// Wie die Serverlisten zweier Server zueinander stehen, aus Sicht des einen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListComparison {
+    /// Dem anderen fehlen keine Listen, uns auch nicht.
+    Same,
+    /// Dem anderen fehlen unsere Listen mit einer höheren Nummer als dieser.
+    TheirsIsOlder(Option<Term>),
+    /// Der andere kennt eine neuere Liste. Hier gilt die eigene nicht mehr.
+    TheirsIsNewer,
+    /// Zwei verschiedene Listen haben dieselbe Nummer. Das passiert, wenn ein
+    /// abgeschnittener Server 1 noch geändert wird, während jemand Server 2
+    /// befördert. Welche gilt, muss ein Admin entscheiden.
+    Conflict(Term),
+}
+
+/// Vergleicht alle bekannten Listen, jeweils die älteste zuerst.
+pub fn compare_lists(ours: &[SignedServerList], theirs: &[SignedServerList]) -> ListComparison {
+    let conflict = ours.iter().find(|own| {
+        theirs
+            .iter()
+            .any(|other| other.list.term == own.list.term && other.list != own.list)
+    });
+    if let Some(own) = conflict {
+        return ListComparison::Conflict(own.list.term);
+    }
+    let newest = |lists: &[SignedServerList]| lists.iter().map(|signed| signed.list.term).max();
+    let (own, other) = (newest(ours), newest(theirs));
+    match own.cmp(&other) {
+        Ordering::Less => ListComparison::TheirsIsNewer,
+        Ordering::Equal => ListComparison::Same,
+        Ordering::Greater => ListComparison::TheirsIsOlder(other),
+    }
 }
 
 /// Warum eine empfangene Serverliste nicht übernommen wird.

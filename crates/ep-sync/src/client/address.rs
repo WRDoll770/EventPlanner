@@ -9,6 +9,11 @@ pub struct Address(Uri);
 impl Address {
     /// Macht aus `https://planer.example.com` die Adresse des Abgleichs.
     pub fn parse(text: &str) -> Result<Self, BadAddress> {
+        Self::with_path(text, "/api/sync")
+    }
+
+    /// Wie [`Address::parse`], aber für einen anderen WebSocket des Servers.
+    pub fn with_path(text: &str, path: &'static str) -> Result<Self, BadAddress> {
         let uri: Uri = text.trim().parse().map_err(|_| BadAddress)?;
         let authority = uri.authority().ok_or(BadAddress)?;
         // Name und Passwort in der Adresse landeten leicht in Protokollen.
@@ -25,7 +30,7 @@ impl Address {
         Uri::builder()
             .scheme(scheme)
             .authority(authority.as_str())
-            .path_and_query("/api/sync")
+            .path_and_query(path)
             .build()
             .map(Self)
             .map_err(|_| BadAddress)
