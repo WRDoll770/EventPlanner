@@ -64,6 +64,8 @@ cargo kani --workspace
 
 Kani prüft die Beweise und läuft auf Linux und macOS. Einmalig einrichten mit `cargo install --locked kani-verifier --version 0.68.0` und danach `cargo kani setup`. Geht das auf deinem Rechner nicht, sag das im Pull Request. Dort laufen die Beweise automatisch mit.
 
+Pull Requests prüft GitHub auf Linux und Windows. macOS kommt erst nach dem Merge auf `main` dran, weil Macs dort knapp sind. Betrifft deine Änderung besonders macOS, starte „Prüfungen“ und „Desktop-App“ unter Actions von Hand für deinen Branch.
+
 - Jede neue Regel braucht Tests, auch für Grenzfälle und Fehler. Jeder behobene Fehler braucht einen Test, der ihn vorher gezeigt hätte.
 - Für Regeln mit vielen Kombinationen eignen sich `proptest` und für Beweise `kani`.
 - Nenne etwas nur „bewiesen“, wenn ein Beweis vorliegt. Bestandene Tests sind kein Beweis.
