@@ -85,7 +85,7 @@ pub struct FileStatus {
 /// Überträgt alles an Server 2, sobald es einen gibt.
 pub struct Copier {
     store: Store,
-    pub(super) files: FileStore,
+    pub files: FileStore,
     pub(super) oidc: Arc<OidcSettings>,
     wake: Notify,
     status: watch::Sender<CopyStatus>,

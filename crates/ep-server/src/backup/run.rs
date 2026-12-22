@@ -15,7 +15,7 @@ use super::{
     BackupError, BackupStatus,
     archive::{self, ArchiveWriter, is_portable},
     blocking, create_file, create_private_folder,
-    drive::{Drive, GoogleApi},
+    drive::{Drive, GoogleApi, Step},
     list, remove_folder, schedule, sync_folder,
 };
 use crate::{
@@ -36,6 +36,8 @@ const PARTIAL_END: &str = ".partial";
 #[derive(Clone)]
 pub struct Backups {
     config: BackupConfig,
+    /// Hier landen fertige Backups.
+    folder: PathBuf,
     data: Arc<DataDir>,
     files: FileStore,
     cancel: CancellationToken,
@@ -76,9 +78,12 @@ impl Backups {
         cancel: CancellationToken,
         google: GoogleApi,
     ) -> Self {
-        let drive = Arc::new(Drive::open(data.path(), config.clone(), google));
+        let folder = config.dir.clone().unwrap_or_else(|| data.backup_outbox());
+        let drive = Drive::open(data.path(), config.clone(), folder.clone(), google);
+        let drive = Arc::new(drive);
         Self {
             config,
+            folder,
             data,
             files,
             cancel,
@@ -94,7 +99,13 @@ impl Backups {
 
     /// Erstellt täglich ein Backup, bis `cancel` ausgelöst wird. Fehler stehen
     /// im Protokoll.
+    ///
+    /// Ohne eigenen Ordner bestimmt der Zeitplan für Google Drive, wann eines
+    /// entsteht, siehe [`upload_to_drive`](Self::upload_to_drive).
     pub async fn run_daily(&self) {
+        if self.config.is_drive_only() {
+            return;
+        }
         let mut wait_until = Instant::now();
         loop {
             if Instant::now() >= wait_until && self.is_due().await {
@@ -123,11 +134,13 @@ impl Backups {
     pub async fn upload_to_drive(&self) {
         loop {
             let now = SystemTime::now();
-            if self.drive.wants_upload(now) && self.newest_is_settled(now).await {
+            if self.config.is_drive_only() {
+                self.back_up_to_drive(now).await;
+            } else if self.drive.wants_upload(now) && self.newest_is_settled(now).await {
                 // Ist auf dem Server etwas beschädigt, bleiben auch in Drive alle.
                 let may_remove = !self.status.has_damaged_files();
                 tokio::select! {
-                    () = self.drive.upload(now, may_remove) => {}
+                    _ = self.drive.upload(now, may_remove) => {}
                     () = self.cancel.cancelled() => return,
                 }
             }
@@ -139,10 +152,42 @@ impl Backups {
         }
     }
 
+    /// Erstellt ein Backup, lädt es hoch und löscht es auf dem Server.
+    ///
+    /// Scheitert das Hochladen, bleibt es liegen und geht beim nächsten Mal hoch.
+    pub(super) async fn back_up_to_drive(&self, now: SystemTime) {
+        let folder = self.folder.clone();
+        // Vor dem ersten Backup gibt es den Ordner noch nicht.
+        let waiting = blocking(move || list(&folder)).await.unwrap_or_default();
+        let waiting = times(&waiting).into_iter().rfind(|time| *time <= now);
+        match self.drive.next_step(waiting, now) {
+            None => return,
+            Some(Step::Upload) => {}
+            Some(Step::Create) => {
+                self.drive.begin_creating();
+                let result = self.run(now).await;
+                self.drive.end_creating(result.as_ref().err());
+                match result {
+                    Ok(finished) => finished.log(),
+                    Err(_) => return,
+                }
+            }
+        }
+        // Ist auf dem Server etwas beschädigt, bleiben alle älteren.
+        let may_remove = !self.status.has_damaged_files();
+        let uploaded = tokio::select! {
+            uploaded = self.drive.upload(now, may_remove) => uploaded,
+            () = self.cancel.cancelled() => None,
+        };
+        if let Some(name) = uploaded {
+            self.remove(move |other| may_remove || other == name).await;
+        }
+    }
+
     /// Entsteht gerade ein neues Backup, lohnt es sich zu warten. Sonst ginge das
     /// von gestern hoch. Ist das neue gescheitert, ist das alte besser als keines.
     pub(super) async fn newest_is_settled(&self, now: SystemTime) -> bool {
-        let folder = self.config.dir.clone();
+        let folder = self.folder.clone();
         let is_due = match blocking(move || list(&folder)).await {
             Ok(backups) => schedule::is_due(&times(&backups), now, self.config.time),
             Err(_) => true,
@@ -151,7 +196,7 @@ impl Backups {
     }
 
     async fn is_due(&self) -> bool {
-        let folder = self.config.dir.clone();
+        let folder = self.folder.clone();
         let backups = blocking(move || list(&folder)).await;
         match backups {
             Ok(backups) => {
@@ -183,7 +228,7 @@ impl Backups {
         now: SystemTime,
         wrap: impl FnOnce(File) -> W + Send + 'static,
     ) -> Result<Finished, BackupError> {
-        let target = self.config.dir.join(schedule::file_name(now));
+        let target = self.folder.join(schedule::file_name(now));
         let mut partial = target.clone().into_os_string();
         partial.push(PARTIAL_END);
         let partial = PathBuf::from(partial);
@@ -204,10 +249,14 @@ impl Backups {
 
         // Ist auf dem Server etwas beschädigt, liegt der gute Stand vielleicht
         // nur noch in einem alten Backup.
-        let removed = if damaged.is_empty() {
-            self.remove_expired(now).await
-        } else {
+        let removed = if !damaged.is_empty() {
             0
+        } else if self.config.is_drive_only() {
+            // Ältere haben es nicht zu Google Drive geschafft und sind überholt.
+            let newest = schedule::file_name(now);
+            self.remove(move |name| name != newest).await
+        } else {
+            self.remove_expired(now).await
         };
         Ok(Finished {
             path: target,
@@ -224,11 +273,19 @@ impl Backups {
         wrap: impl FnOnce(File) -> W + Send + 'static,
     ) -> Result<(u64, Vec<ContentHash>), BackupError> {
         let temp = self.data.backup_temp();
-        let folder = self.config.dir.clone();
+        let folder = self.folder.clone();
+        let is_own = self.config.is_drive_only();
         blocking({
             let (temp, data) = (temp.clone(), Arc::clone(&self.data));
             move || {
-                check_folder(&folder, data.path())?;
+                if is_own {
+                    if !folder.is_dir() {
+                        create_private_folder(&folder)
+                            .map_err(|error| BackupError::io(&folder, error))?;
+                    }
+                } else {
+                    check_folder(&folder, data.path())?;
+                }
                 remove_partial(&folder)?;
                 create_private_folder(&temp).map_err(|error| BackupError::io(&temp, error))
             }
@@ -256,7 +313,7 @@ impl Backups {
         self.verify(partial, &temp.join("test.db")).await?;
 
         let (target, partial) = (target.to_owned(), partial.to_owned());
-        let folder = self.config.dir.clone();
+        let folder = self.folder.clone();
         blocking(move || {
             if target.exists() {
                 let error = io::ErrorKind::AlreadyExists.into();
@@ -344,16 +401,28 @@ impl Backups {
         check_database(database).await
     }
 
-    /// Ein altes Backup zu viel ist kein Grund, das neue als gescheitert zu
-    /// melden.
     async fn remove_expired(&self, now: SystemTime) -> usize {
-        let (folder, keep_days) = (self.config.dir.clone(), self.config.keep_days);
+        let (folder, keep_days) = (self.folder.clone(), self.config.keep_days);
+        // Lässt sich der Ordner nicht lesen, scheitert auch das Entfernen und
+        // meldet den Grund.
+        let backups = blocking(move || list(&folder)).await.unwrap_or_default();
+        let expired: Vec<_> = schedule::expired(&times(&backups), now, keep_days)
+            .into_iter()
+            .map(schedule::file_name)
+            .collect();
+        self.remove(move |name| expired.iter().any(|expired| expired == name))
+            .await
+    }
+
+    /// Entfernt die fertigen Backups auf dem Server, deren Name passt.
+    ///
+    /// Ein altes zu viel ist kein Grund, ein neues als gescheitert zu melden.
+    async fn remove(&self, is_gone: impl Fn(&str) -> bool + Send + 'static) -> usize {
+        let folder = self.folder.clone();
         let result = blocking(move || {
-            let backups = list(&folder)?;
-            let expired = schedule::expired(&times(&backups), now, keep_days);
             let mut removed = 0;
-            for (time, path) in backups {
-                if expired.contains(&time) {
+            for (time, path) in list(&folder)? {
+                if is_gone(&schedule::file_name(time)) {
                     fs::remove_file(&path).map_err(|error| BackupError::io(&path, error))?;
                     removed += 1;
                 }
@@ -578,7 +647,7 @@ mod tests {
         let files = FileStore::open(data.files(), limits).unwrap();
         Store::open(data.database()).await.unwrap().close().await;
         let config = BackupConfig {
-            dir: target.path().to_owned(),
+            dir: Some(target.path().to_owned()),
             key: BackupKey::generate(),
             time: "02:00".parse().unwrap(),
             keep_days: 1,

@@ -4,8 +4,9 @@
 use std::collections::BTreeSet;
 
 use ep_core::{
-    Accepted, Change, Confirmation, Decision, Decisions, Entry, History, Id, Known, NotAccepted,
-    ObjectRef, Place, Refusal, Signature, Term, Timestamp, is_file_change, readmit,
+    Accepted, Change, Confirmation, ContentOrigin, Decision, Decisions, Entry, FileContent,
+    History, Id, Known, NotAccepted, ObjectRef, Place, Refusal, Signature, Term, Timestamp,
+    is_file_change, readmit,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -18,6 +19,7 @@ use crate::{
     file_access::{is_shared_with, share_with_author},
     server_list::newest_term,
     store::{find_change, insert_change, load_history},
+    uploaded_contents::content_origin,
 };
 
 /// Der Hauptserver, mit dem dieses Gerät zuletzt verbunden war. Gibt es zwei,
@@ -50,6 +52,15 @@ pub struct Snapshot {
     pub pending_decisions: Vec<Decision>,
     /// Änderungen, die der Hauptserver noch nicht bestätigt hat.
     pub unconfirmed: BTreeSet<Id>,
+}
+
+/// Was [`Store::save_foreign`] mit einer Änderung getan hat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Foreign {
+    New,
+    Known,
+    /// Nicht gespeichert, die Kennung gehört schon zu einer anderen Änderung.
+    IdTaken,
 }
 
 /// Für den Hauptserver.
@@ -289,6 +300,51 @@ impl Store {
         // sie wählt, und vor allem, was auf ihr aufbaut.
         entries.sort_by_key(Entry::timestamp);
         Ok(entries)
+    }
+
+    /// Speichert Änderungen von einem anderen Gerät, die der Hauptserver noch nicht
+    /// bestätigt hat. Ihre Unterschriften müssen vorher geprüft sein.
+    ///
+    /// Das Ergebnis hat dieselbe Reihenfolge wie `changes`.
+    pub async fn save_foreign(&self, changes: &[Change]) -> Result<Vec<Foreign>, StoreError> {
+        let mut transaction = self.write().await?;
+        let mut results = Vec::with_capacity(changes.len());
+        for change in changes {
+            results.push(
+                if find_change(&mut transaction, &change.content)
+                    .await?
+                    .is_some()
+                {
+                    Foreign::Known
+                } else if is_id_taken(&mut transaction, change.content.id).await? {
+                    Foreign::IdTaken
+                } else {
+                    insert_change(&mut transaction, change, false).await?;
+                    Foreign::New
+                },
+            );
+        }
+        // Sonst weckt auch eine Wiederholung alle, die auf Neues warten.
+        if results.contains(&Foreign::New) {
+            transaction.commit().await?;
+        }
+        Ok(results)
+    }
+
+    /// Alle Dateien und Ordner, die dieses Gerät kennt, auch gelöschte.
+    pub async fn file_objects(&self) -> Result<BTreeSet<ObjectRef>, StoreError> {
+        let rows =
+            sqlx::query("SELECT * FROM changes WHERE field LIKE 'file.%' OR field LIKE 'folder.%'")
+                .fetch_all(&self.pool)
+                .await?;
+        let mut objects = BTreeSet::new();
+        for row in &rows {
+            let change = read_change(row)?.content;
+            if is_file_change(&change) {
+                objects.insert(change.object);
+            }
+        }
+        Ok(objects)
     }
 
     /// Übernimmt endgültige Bestätigungen des Hauptservers, alle oder keine.
@@ -786,15 +842,10 @@ async fn accept_one(
         if let Some(row) = row {
             return Ok(Ok(read_confirmation(connection, &row).await?));
         }
-    } else if let Entry::Change(change) = entry {
-        let is_taken: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM changes WHERE id = ?)")
-                .bind(id_blob(change.id))
-                .fetch_one(&mut *connection)
-                .await?;
-        if is_taken {
-            return Ok(Err(Refusal::DuplicateId.into()));
-        }
+    } else if let Entry::Change(change) = entry
+        && is_id_taken(connection, change.id).await?
+    {
+        return Ok(Err(Refusal::DuplicateId.into()));
     }
 
     let object = load_object(connection, entry.object()).await?;
@@ -802,7 +853,16 @@ async fn accept_one(
         .history
         .object_changes(entry.object())
         .any(is_file_change);
+    let content = match entry {
+        Entry::Change(change) => FileContent::of_change(change),
+        Entry::Decision(_) => None,
+    };
+    let content = match content {
+        Some(content) => content_origin(connection, entry.author(), content).await?,
+        None => ContentOrigin::Unknown,
+    };
     let known = Known {
+        content,
         is_shared: is_file && is_shared_with(connection, entry.object(), entry.author()).await?,
         history: &object.history,
         decisions: &object.decisions,
@@ -831,6 +891,15 @@ async fn accept_one(
         share_with_author(connection, change.object, change.author).await?;
     }
     Ok(Ok(confirmation))
+}
+
+async fn is_id_taken(connection: &mut SqliteConnection, id: Id) -> Result<bool, StoreError> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM changes WHERE id = ?)")
+            .bind(id_blob(id))
+            .fetch_one(connection)
+            .await?,
+    )
 }
 
 pub(crate) async fn last_number(connection: &mut SqliteConnection) -> Result<u64, StoreError> {

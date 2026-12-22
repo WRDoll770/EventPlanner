@@ -1,4 +1,4 @@
-use super::TempShareDenied;
+use std::{error::Error, fmt};
 
 /// Ein Bereich, der sicher innerhalb der Datei liegt. `end` gehört nicht mehr dazu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,7 +26,7 @@ impl ByteRange {
     ///
     /// Ungültige Angaben und mehrere Bereiche auf einmal darf ein Server
     /// übergehen. Dann gilt die ganze Datei.
-    pub(super) fn from_header(header: Option<&str>, size: u64) -> Result<Self, TempShareDenied> {
+    pub fn from_header(header: Option<&str>, size: u64) -> Result<Self, RangeNotSatisfiable> {
         let whole = Self {
             start: 0,
             end: size,
@@ -40,7 +40,7 @@ impl ByteRange {
             (Some(first), Some(last)) if first <= last => (first, last.saturating_add(1).min(size)),
             // `-500` meint die letzten 500 Bytes.
             (None, Some(0)) if first.is_empty() => {
-                return Err(TempShareDenied::RangeNotSatisfiable);
+                return Err(RangeNotSatisfiable);
             }
             // Für einen leeren Teil gibt es keine Antwort, nur für die leere Datei.
             (None, Some(_)) if first.is_empty() && size == 0 => return Ok(whole),
@@ -48,7 +48,7 @@ impl ByteRange {
             _ => return Ok(whole),
         };
         if start >= size {
-            return Err(TempShareDenied::RangeNotSatisfiable);
+            return Err(RangeNotSatisfiable);
         }
         Ok(Self {
             start,
@@ -57,6 +57,18 @@ impl ByteRange {
         })
     }
 }
+
+/// Der verlangte Bereich liegt außerhalb der Datei.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RangeNotSatisfiable;
+
+impl fmt::Display for RangeNotSatisfiable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Diesen Teil der Datei gibt es nicht")
+    }
+}
+
+impl Error for RangeNotSatisfiable {}
 
 fn single_range(header: &str) -> Option<(&str, &str)> {
     let (unit, range) = header.split_once('=')?;

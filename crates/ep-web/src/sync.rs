@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{Change, ClockOffset, Connection as Role, Entry, Refusal};
+use ep_core::{Change, ClockOffset, Connection as Role, Entry, Id, Refusal};
 use ep_sync::{
     BadSignature, ClientMessage, DataState, Distrust, EntryDigest, Fault, Handshake, Hello,
     KnownServers, Proof, PublicKey, Receipt, RefusalReceipt, Retry, SUPPORTED_VERSIONS, SecretKey,
@@ -85,6 +85,7 @@ pub fn start(state: AppState, session: Session, store: WebStore) -> SyncHandle {
         session,
         store,
         nudges,
+        people: BTreeSet::new(),
     };
     spawn_local(runner.run());
     SyncHandle(sender)
@@ -189,6 +190,8 @@ struct Runner {
     session: Session,
     store: WebStore,
     nudges: UnboundedReceiver<Nudge>,
+    /// Nach den Namen dieser Personen hat die Seite den Server schon gefragt.
+    people: BTreeSet<Id>,
 }
 
 impl Runner {
@@ -292,7 +295,7 @@ impl Runner {
 
     /// Fragt nach der Anmeldung. Beim WebSocket verrät der Browser nicht, warum
     /// der Server ablehnt. Dabei kommen auch Rechte und Namen auf den neuesten Stand.
-    async fn check_session(&self) -> Result<(), Problem> {
+    async fn check_session(&mut self) -> Result<(), Problem> {
         let SessionInfo {
             account,
             is_admin,
@@ -310,6 +313,7 @@ impl Runner {
         self.session.is_admin.set(is_admin);
         self.session.may_share.set(may_share);
         let names = api::people().await?;
+        self.people.extend(names.keys());
         if self.store.save_people(may_resolve, &names).await? {
             self.state.reload().await;
         }
@@ -320,7 +324,7 @@ impl Runner {
         Ok(())
     }
 
-    async fn open(&self) -> Result<LiveConnection, Problem> {
+    async fn open(&mut self) -> Result<LiveConnection, Problem> {
         self.check_session().await?;
         let mut socket = Socket::open("api/sync").ok_or(Problem::Unreachable)?;
         let identity = self.store.identity().await?;
@@ -414,6 +418,7 @@ impl Runner {
             in_flight: HashMap::new(),
             provisional: HashSet::new(),
             has_news: !resumed,
+            authors: BTreeSet::new(),
             catch_up: Some(CatchUp::default()),
         })
     }
@@ -438,6 +443,8 @@ struct LiveConnection {
     provisional: HashSet<EntryDigest>,
     /// Gibt es Gespeichertes, das die Seite noch nicht zeigt?
     has_news: bool,
+    /// Von diesen Personen kam etwas an, seit die Seite zuletzt neu gezeichnet hat.
+    authors: BTreeSet<Id>,
     /// Fehlt, sobald nach dem Verbinden alles nachgeholt ist.
     catch_up: Option<CatchUp>,
 }
@@ -479,6 +486,7 @@ impl LiveConnection {
             if self.has_news && self.socket.is_idle() {
                 self.has_news = false;
                 runner.state.reload().await;
+                self.ask_for_names(runner).await?;
             }
             let next = [
                 self.socket.next().map(Next::Event).boxed_local(),
@@ -501,6 +509,19 @@ impl LiveConnection {
                 Next::Quiet => self.finish_catch_up(runner),
             }
         }
+    }
+
+    /// Holt die Namen gleich, wenn jemand mit einem neuen Konto etwas einträgt.
+    ///
+    /// Kennt auch der Server die Person nicht, fragt die Seite ihretwegen nicht
+    /// noch einmal.
+    async fn ask_for_names(&mut self, runner: &mut Runner) -> Result<(), Problem> {
+        let authors = std::mem::take(&mut self.authors);
+        if !authors.is_subset(&runner.people) {
+            runner.check_session().await?;
+            runner.people.extend(authors);
+        }
+        Ok(())
     }
 
     fn finish_catch_up(&mut self, runner: &Runner) {
@@ -625,6 +646,7 @@ impl LiveConnection {
                 Standing::Provisional => self.server,
             })?;
             let original = receipt.confirmation.accepted.original();
+            self.authors.insert(original.author());
             let digest = EntryDigest::of(&original);
             self.in_flight.remove(&digest);
             match receipt.standing {

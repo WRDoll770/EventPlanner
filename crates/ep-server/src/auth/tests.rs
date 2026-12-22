@@ -4,7 +4,7 @@ use axum::{
     http::{HeaderMap, header},
 };
 use ep_core::Id;
-use ep_store::{AppPassword, FileLimits, FileStore};
+use ep_store::{AppPassword, ContentHash, FileLimits, FileStore};
 use ep_sync::{PassRequest, SecretKey, client::device_key, temp_share};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -308,6 +308,9 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
             "account": alex.to_string(),
             "enabled": true,
         }),
+        // Eine leere Datei.
+        "/api/files/upload" => json!({ "hash": ContentHash::of(b"").to_string(), "size": 0 }),
+        "/api/files/content" => Value::Null,
         "/api/accounts/permission-log" | "/api/backups" | "/api/people" => Value::Null,
         "/api/backups/drive"
         | "/api/backups/drive/connect"
@@ -459,6 +462,8 @@ async fn no_endpoint_makes_an_admin() {
             // Der Code dafür gilt nur einmal, siehe `tests/failover.rs`.
             "/api/session/handover/accept",
             "/api/peer",
+            // Braucht Angaben in der Adresse, siehe `tests/file_transfer.rs`.
+            "/api/files/content",
             "/api/main-servers/second",
             "/api/main-servers/second/reconnect",
             "/api/main-servers/swap",

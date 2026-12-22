@@ -4,13 +4,13 @@ use std::{error::Error, fmt, io, net::SocketAddr, time::Duration};
 
 use ep_core::{PassRejected, WallTime};
 use ep_sync::{
-    PassError, PublicKey, SecretKey, SignedPass,
-    join::{Answer, Hello, VERSIONS},
+    PassError, PublicKey, SecretKey, SignedPass, frame,
+    join::{Answer, Hello, MAX_MESSAGE, VERSIONS},
 };
 use tokio::{net::TcpStream, time::timeout};
 use tokio_rustls::client::TlsStream;
 
-use crate::{CheckError, Identity, IdentityError, frame, host::WAITING_EVERY, link};
+use crate::{CheckError, Identity, IdentityError, host::WAITING_EVERY, link};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Hört das Gerät so lange nichts, ist die Verbindung abgerissen.
@@ -55,7 +55,7 @@ pub async fn join(
         let mut stream = link::connect(address, &identity, pc)
             .await
             .map_err(JoinFailed::Connect)?;
-        frame::write(&mut stream, &hello.to_json())
+        frame::write(&mut stream, &hello.to_json(), MAX_MESSAGE)
             .await
             .map_err(JoinFailed::Lost)?;
         Ok(stream)
@@ -66,7 +66,7 @@ pub async fn join(
 
     let mut waiting = Some(waiting);
     loop {
-        let answer = timeout(SILENCE, frame::read(&mut stream))
+        let answer = timeout(SILENCE, frame::read(&mut stream, MAX_MESSAGE))
             .await
             .map_err(|late| JoinFailed::Lost(late.into()))?
             .map_err(JoinFailed::Lost)?;

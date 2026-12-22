@@ -28,6 +28,8 @@ const COPIED: &[&str] = &[
     "app_passwords",
     "devices",
     "file_shares",
+    // Ohne sie räumte Server 2 Inhalte weg, die gleich jemand verwendet.
+    "uploaded_contents",
     // Das Client-Secret darin ist verschlüsselt. Den Schlüssel dazu überträgt der
     // Server selbst, er steht nicht in der Datenbank.
     "oidc_settings",

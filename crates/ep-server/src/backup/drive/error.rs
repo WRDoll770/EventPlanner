@@ -29,6 +29,10 @@ pub enum DriveError {
     /// Jemand hat inzwischen getrennt oder angehalten.
     Stopped,
     NoBackup,
+    /// Zum Einspielen aus Google Drive fehlt die Verbindung.
+    NotConnected,
+    /// So heißt keines der Backups in Google Drive.
+    UnknownBackup,
     Backup(BackupError),
 }
 
@@ -80,6 +84,13 @@ impl fmt::Display for DriveError {
             }
             Self::Stopped => "Das Hochladen wurde angehalten",
             Self::NoBackup => "Auf dem Server gibt es noch kein Backup",
+            Self::NotConnected => {
+                "Dieser Server ist nicht mit Google Drive verbunden. Bitte verbinde ihn zuerst auf \
+                 der Website unter „Backups“"
+            }
+            Self::UnknownBackup => {
+                "In Google Drive liegt kein Backup mit diesem Namen. Alle zeigt „ep-server restore“"
+            }
             Self::Backup(_) => "Das Backup auf dem Server lässt sich nicht lesen",
         })
     }

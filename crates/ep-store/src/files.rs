@@ -439,27 +439,33 @@ impl Cleanup {
     pub fn find_unused(
         &self,
         in_use: &HashSet<ContentHash>,
+        cutoff: SystemTime,
     ) -> Result<Vec<ContentHash>, FileStoreError> {
         let stored = entries::<ContentHash>(&self.shared.contents)?;
+        let mut unused = Vec::new();
+        for (hash, metadata) in stored {
+            if !in_use.contains(&hash) && metadata.modified()? < cutoff {
+                unused.push(hash);
+            }
+        }
         let state = self.shared.state();
-        Ok(stored
-            .into_iter()
-            .map(|(hash, _)| hash)
-            .filter(|hash| !in_use.contains(hash) && !self.is_protected(&state, hash))
-            .collect())
+        unused.retain(|hash| !self.is_protected(&state, hash));
+        Ok(unused)
     }
 
-    /// Entfernt alle Inhalte, die nicht in `in_use` stehen und seit Beginn des
-    /// Aufräumens nicht gehalten wurden. Liefert die entfernten.
+    /// Entfernt alle Inhalte, die nicht in `in_use` stehen, seit Beginn des
+    /// Aufräumens nicht gehalten wurden und vor `cutoff` ankamen. Liefert die
+    /// entfernten.
     ///
     /// `in_use` muss nach [`FileStore::start_cleanup`] ermittelt sein und alles
     /// enthalten, was noch gebraucht wird, auch ältere Stände im Verlauf.
     pub fn remove_unused(
         self,
         in_use: &HashSet<ContentHash>,
+        cutoff: SystemTime,
     ) -> Result<Vec<ContentHash>, FileStoreError> {
         let mut removed = Vec::new();
-        for hash in self.find_unused(in_use)? {
+        for hash in self.find_unused(in_use, cutoff)? {
             // Einzeln gesperrt, damit Übertragungen nicht lange warten.
             let mut state = self.shared.state();
             if self.is_protected(&state, &hash) {

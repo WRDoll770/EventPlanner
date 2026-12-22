@@ -21,7 +21,7 @@ use crate::{
     backup::{self, BackupStatus},
     caldav,
     error::ApiError,
-    files,
+    files::{self, Uploads},
     main_servers::{
         self, Copier, Deputy, Gate, ListedWebsite, Receiving, answer_preflight, distribute,
         is_preflight, through_gate,
@@ -42,6 +42,7 @@ pub struct AppState {
     pub copier: Arc<Copier>,
     pub receiving: Arc<Receiving>,
     pub backups: Arc<BackupStatus>,
+    pub uploads: Arc<Uploads>,
     pub temp_shares: Arc<Relay>,
     pub deputy: Arc<Deputy>,
     /// Wer etwas speichern will, muss hier hindurch.
@@ -143,6 +144,7 @@ pub fn router(
         copier,
         receiving: Arc::new(Receiving::new()),
         backups,
+        uploads: Arc::default(),
         temp_shares: Arc::default(),
         deputy,
         gate: Arc::new(Gate::open()),

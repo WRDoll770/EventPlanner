@@ -1,6 +1,6 @@
 # Abgleich zwischen Gerät und Hauptserver
 
-> **Stand:** Gebaut für Desktop-Apps (#19) und Website (#21), mit einem oder zwei Hauptservern. Den zweiten und den Wechsel zwischen beiden beschreibt [ZWEITER-SERVER.md](ZWEITER-SERVER.md). Der temporäre Server kommt mit #30.
+> **Stand:** Gebaut für Desktop-Apps (#19) und Website (#21), mit einem oder zwei Hauptservern. Den zweiten und den Wechsel zwischen beiden beschreibt [ZWEITER-SERVER.md](ZWEITER-SERVER.md). Über den temporären Server läuft ein eigener, einfacherer Ablauf, siehe [TEMPORAERER-SERVER.md](TEMPORAERER-SERVER.md#abgleich-über-den-pc).
 
 Der Ablauf folgt den Regeln aus [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md).
 
@@ -90,9 +90,11 @@ Vorläufige Bestätigungen und solche von einem anderen Server zählen nicht. Ha
 
 ## Ablehnungen
 
-Endgültig abgelehnt wird ein Eintrag, wenn das Recht oder der Zugriff auf die Datei fehlt, jemand anderes den Konflikt zuerst entschieden hat, der Konflikt so nicht mehr besteht, unter derselben Kennung etwas anderes gespeichert ist, eine Nachricht im Chat ungültig ist oder jemand anderem gehört oder der Eintrag größer als 1 MiB ist.
+Endgültig abgelehnt wird ein Eintrag, wenn das Recht oder der Zugriff auf die Datei fehlt, der Inhalt einer Datei nicht hochgeladen ist, jemand anderes den Konflikt zuerst entschieden hat, der Konflikt so nicht mehr besteht, unter derselben Kennung etwas anderes gespeichert ist, eine Nachricht im Chat ungültig ist oder jemand anderem gehört oder der Eintrag größer als 1 MiB ist.
 
-Er verlässt dann den Postausgang und zählt nicht mehr zum sichtbaren Stand, bleibt aber mit dem Grund auf dem Gerät. Die Ablehnung ist unterschrieben und nennt die Prüfsumme des Eintrags. Das Gerät nimmt sie nur an, wenn es genau diesen Eintrag gerade gesendet hat.
+Den Inhalt einer Datei muss die App deshalb [hochladen](server.md#dateien-hoch--und-herunterladen), bevor sie die Datei oder ihre neue Fassung einträgt. Er darf auch aus einer anderen Datei stammen, die die Person sehen darf. Sonst käme jeder, der eine Prüfsumme kennt, mit einer eigenen neuen Datei an fremden Inhalt.
+
+Ein abgelehnter Eintrag verlässt den Postausgang und zählt nicht mehr zum sichtbaren Stand, bleibt aber mit dem Grund auf dem Gerät. Die Ablehnung ist unterschrieben und nennt die Prüfsumme des Eintrags. Das Gerät nimmt sie nur an, wenn es genau diesen Eintrag gerade gesendet hat.
 
 Jeder andere Fehler, zum Beispiel eine volle Festplatte am Server, beendet nur die Verbindung. Der Postausgang bleibt, wie er ist.
 
@@ -126,7 +128,7 @@ Bestätigte Änderungen löscht ein Gerät nur, wenn die Person eine Datei nicht
 
 Beide Seiten nennen alle Versionen, die sie sprechen, und nehmen die neueste gemeinsame. Jede neue Version muss auch die vorherige weiter unterstützen, damit Apps und Server nicht gleichzeitig aktualisiert werden müssen. Bisher gibt es nur Version 1.
 
-Unbekannte zusätzliche Angaben in einer Nachricht werden übergangen. Eine neue Art von Nachricht geht deshalb auch ohne neue Version, solange nur die sie bekommen, die sie mit so einer Angabe ankündigen: `return` geht nur an Server, die in `ready` einen Datenstand nennen, `withheld` und die Ablehnung wegen fehlenden Zugriffs nur an Geräte, die in `proof` ihre Platzhalter nennen. Jede andere Änderung an den Nachrichten oder den unterschriebenen Bytes braucht eine neue Version. Ein Test hält die Form von Version 1 fest.
+Unbekannte zusätzliche Angaben in einer Nachricht werden übergangen. Eine neue Art von Nachricht geht deshalb auch ohne neue Version, solange nur die sie bekommen, die sie mit so einer Angabe ankündigen: `return` geht nur an Server, die in `ready` einen Datenstand nennen, `withheld` und die Ablehnungen wegen fehlenden Zugriffs oder Inhalts nur an Geräte, die in `proof` ihre Platzhalter nennen. Jede andere Änderung an den Nachrichten oder den unterschriebenen Bytes braucht eine neue Version. Ein Test hält die Form von Version 1 fest.
 
 ## Verbindung
 
