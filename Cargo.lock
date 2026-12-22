@@ -552,6 +552,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ep-planner"
+version = "0.1.0"
+dependencies = [
+ "ep-core",
+ "planner-core",
+ "proptest",
+]
+
+[[package]]
 name = "ep-sync-model"
 version = "0.1.0"
 dependencies = [
@@ -564,9 +573,11 @@ version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
  "ep-core",
+ "ep-planner",
  "ep-web-store",
  "js-sys",
  "leptos",
+ "planner-core",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

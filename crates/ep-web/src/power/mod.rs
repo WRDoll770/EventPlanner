@@ -1,0 +1,57 @@
+//! Stromplaner: welches Gerät an welcher Zuleitung hängt und wo es eng wird.
+
+mod feed_dialog;
+mod feeds;
+mod fixture_dialog;
+mod fixtures;
+mod import_dialog;
+mod page;
+mod remove;
+mod save;
+mod settings_dialog;
+mod type_dialog;
+
+use ep_core::Id;
+use leptos::prelude::*;
+use planner_core::model::{Feed, Fixture, FixtureType, Project, Trade};
+
+pub use page::PowerPage;
+
+/// Die Fenster des Stromplaners. Sie bekommen den Stand, den die Person gesehen hat.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PowerDialog {
+    CreateFeed,
+    EditFeed(Feed),
+    CreateType,
+    EditType(FixtureType),
+    Fixture(Fixture),
+    Settings,
+    Import,
+}
+
+#[component]
+pub fn PowerDialogs(project: Id, dialog: PowerDialog) -> impl IntoView {
+    use feed_dialog::FeedDialog;
+    use fixture_dialog::FixtureDialog;
+    use import_dialog::ImportDialog;
+    use settings_dialog::SettingsDialog;
+    use type_dialog::TypeDialog;
+
+    match dialog {
+        PowerDialog::CreateFeed => view! { <FeedDialog project feed=None /> }.into_any(),
+        PowerDialog::EditFeed(feed) => view! { <FeedDialog project feed=Some(feed) /> }.into_any(),
+        PowerDialog::CreateType => view! { <TypeDialog project kind=None /> }.into_any(),
+        PowerDialog::EditType(kind) => view! { <TypeDialog project kind=Some(kind) /> }.into_any(),
+        PowerDialog::Fixture(fixture) => view! { <FixtureDialog project fixture /> }.into_any(),
+        PowerDialog::Settings => view! { <SettingsDialog project /> }.into_any(),
+        PowerDialog::Import => view! { <ImportDialog project /> }.into_any(),
+    }
+}
+
+const TRADES: [Trade; 4] = [Trade::Light, Trade::Sound, Trade::Video, Trade::Other];
+
+/// Fehlt die Leistung, oder lässt sich mit ihr nicht rechnen?
+fn lacks_watts(plan: &Project, fixture: &Fixture) -> bool {
+    let kind = plan.types.iter().find(|kind| kind.id == fixture.type_id);
+    kind.is_none_or(|kind| planner_core::power::current(kind, &plan.settings).is_none())
+}

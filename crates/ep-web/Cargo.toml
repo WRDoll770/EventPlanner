@@ -12,18 +12,23 @@ workspace = true
 
 [dependencies]
 ep-core = { path = "../ep-core" }
+ep-planner = { path = "../ep-planner" }
 ep-web-store = { path = "../ep-web-store" }
 console_error_panic_hook = "0.1.7"
 js-sys = "0.3.107"
 leptos = { version = "0.8.23", features = ["csr"] }
+planner-core = { path = "../planner-core" }
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4.80"
 
 [dependencies.web-sys]
 version = "0.3.107"
 features = [
+  "Blob",
   "Document",
   "Element",
+  "File",
+  "FileList",
   "HtmlDialogElement",
   "HtmlElement",
   "HtmlInputElement",

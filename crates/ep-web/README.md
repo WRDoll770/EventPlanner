@@ -1,6 +1,6 @@
 # Website
 
-Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit gibt es Projekte, Material mit einzelnen Geräten und Packlisten. Alles liegt nur im Browser, einen Server gibt es dafür noch nicht.
+Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit gibt es Projekte, Material mit einzelnen Geräten, Packlisten und den Stromplaner. Alles liegt nur im Browser, einen Server gibt es dafür noch nicht.
 
 ## Starten
 
@@ -33,6 +33,7 @@ npm test
 ## Aufbau
 
 - `ep-core` prüft Eingaben und berechnet Projekte aus den Änderungen.
+- `planner-core` rechnet den Strom, `ep-planner` macht daraus Änderungen für den Verlauf. Die Oberfläche dazu steht in `src/power`.
 - `ep-web-store` speichert die Änderungen im Browser. Es kennt Leptos nicht.
 - `src/state.rs` hält den gemeinsamen Zustand, die übrigen Dateien sind Seiten und Fenster.
 - `sw.js` lässt die Seite ohne Netz starten. Browser verlangen dafür HTTPS oder `localhost`.
