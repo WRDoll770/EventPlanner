@@ -18,6 +18,7 @@ use tracing::{error, info, warn};
 
 use crate::{
     auth::{self, Auth, SetupCode},
+    config::OidcConfig,
     error::ApiError,
     sync::{self, SyncState},
 };
@@ -62,11 +63,11 @@ pub fn endpoints() -> Vec<Endpoint> {
 }
 
 /// Beantwortet alle Anfragen. Der Einmalcode gilt nur, solange der Server noch
-/// nicht eingerichtet ist.
-pub fn router(store: Store, setup_code: SetupCode) -> Router {
+/// nicht eingerichtet ist. Ohne `oidc` gibt es nur lokale Konten.
+pub fn router(store: Store, setup_code: SetupCode, oidc: Option<OidcConfig>) -> Router {
     let state = AppState {
         store,
-        auth: Arc::new(Auth::new(setup_code)),
+        auth: Arc::new(Auth::new(setup_code, oidc)),
         sync: Arc::new(SyncState::new()),
     };
     endpoints()

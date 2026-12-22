@@ -1,0 +1,592 @@
+//! Prüft die Anmeldung mit einem nachgebauten Anbieter. Er liefert jedes
+//! gewünschte Token, auch falsche. Mit einem echten Keycloak prüft
+//! `scripts/test-keycloak.sh`.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex},
+    time::SystemTime,
+};
+
+use axum::{
+    Json, Router,
+    http::{HeaderValue, Method, Request, header::LOCATION},
+    routing::{get, post},
+};
+use openidconnect::{
+    Audience, EndUserEmail, EndUserUsername, IdToken, IssuerUrl, JsonWebKeyId, JsonWebKeySet,
+    PrivateSigningKey, StandardClaims, SubjectIdentifier,
+    core::{CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey},
+};
+use rsa::{RsaPrivateKey, pkcs1::EncodeRsaPrivateKey, pkcs8::LineEnding, rand_core::OsRng};
+use serde_json::json;
+use tokio::{net::TcpListener, task::JoinHandle};
+
+use super::*;
+use crate::auth::{
+    OIDC_CALLBACK_PATH,
+    tests::{Answer, PASSWORD, Server, cookie_from, credentials},
+};
+
+const CLIENT_ID: &str = "event-planner";
+const ADMIN_ROLE: &str = "planner-admin";
+const HOUR: Duration = Duration::from_secs(60 * 60);
+
+static KEY: LazyLock<CoreRsaPrivateSigningKey> = LazyLock::new(generate_key);
+
+fn generate_key() -> CoreRsaPrivateSigningKey {
+    let key = RsaPrivateKey::new(&mut OsRng, 2048).unwrap();
+    let pem = key.to_pkcs1_pem(LineEnding::LF).unwrap();
+    CoreRsaPrivateSigningKey::from_pem(&pem, Some(JsonWebKeyId::new("test".to_owned()))).unwrap()
+}
+
+/// Was im Token steht. Ohne Änderung ist es gültig.
+struct TokenPlan {
+    subject: &'static str,
+    username: &'static str,
+    roles: Value,
+    issuer: Option<&'static str>,
+    audience: Vec<&'static str>,
+    expires_at: SystemTime,
+    nonce: Option<&'static str>,
+    key: Option<CoreRsaPrivateSigningKey>,
+}
+
+impl TokenPlan {
+    fn new(roles: &[&str]) -> Self {
+        Self {
+            subject: "4711",
+            username: "robin",
+            roles: json!({ "realm_access": { "roles": roles } }),
+            issuer: None,
+            audience: vec![CLIENT_ID],
+            expires_at: SystemTime::now() + HOUR,
+            nonce: None,
+            key: None,
+        }
+    }
+}
+
+/// Ein Anbieter, der sich auf einem eigenen Port wie Keycloak verhält.
+struct Provider {
+    issuer: String,
+    /// Antwort des Anbieters auf den nächsten Code, dazu die erwartete Prüfsumme
+    /// des PKCE-Geheimnisses.
+    next: Arc<Mutex<Option<(String, String)>>>,
+    task: JoinHandle<()>,
+}
+
+impl Provider {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        let metadata = Json(json!({
+            "issuer": issuer,
+            "authorization_endpoint": format!("{issuer}/auth"),
+            "token_endpoint": format!("{issuer}/token"),
+            "jwks_uri": format!("{issuer}/keys"),
+            "response_types_supported": ["code"],
+            "subject_types_supported": ["public"],
+            "id_token_signing_alg_values_supported": ["RS256"],
+        }));
+        let keys = Json(JsonWebKeySet::new(vec![KEY.as_verification_key()]));
+        let next = Arc::new(Mutex::new(None::<(String, String)>));
+        let answers = next.clone();
+        let token = move |body: String| async move {
+            let form = query(&Url::parse(&format!("http://localhost/?{body}")).unwrap());
+            let (answer, challenge) = answers.lock().unwrap().take().expect("unerwarteter Code");
+            let verifier = PkceCodeVerifier::new(form["code_verifier"].clone());
+            let actual = PkceCodeChallenge::from_code_verifier_sha256(&verifier);
+            assert_eq!(actual.as_str(), challenge);
+            assert_eq!(form["code"], "ein-code");
+            Json(json!({
+                "access_token": "geheim-zugriff",
+                "token_type": "Bearer",
+                "id_token": answer,
+            }))
+        };
+        let router = Router::new()
+            .route("/.well-known/openid-configuration", get(async || metadata))
+            .route("/keys", get(async || keys))
+            .route("/token", post(token));
+        let task = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+        Self { issuer, next, task }
+    }
+
+    fn config(&self) -> OidcConfig {
+        OidcConfig {
+            issuer: IssuerUrl::new(self.issuer.clone()).unwrap(),
+            client_id: CLIENT_ID.to_owned(),
+            client_secret: Some("client-geheimnis".to_owned()),
+            redirect_urls: vec![callback_url("https://plan.example.com")],
+            admin_role: Some(ADMIN_ROLE.to_owned()),
+            roles_claim: "realm_access.roles".to_owned(),
+        }
+    }
+
+    fn sign(&self, plan: &TokenPlan, nonce: &str) -> String {
+        let Value::Object(extra) = plan.roles.clone() else {
+            panic!("Rollen müssen ein Objekt sein");
+        };
+        let audiences = plan
+            .audience
+            .iter()
+            .map(|name| Audience::new((*name).to_owned()));
+        let claims = Claims::new(
+            IssuerUrl::new(plan.issuer.unwrap_or(&self.issuer).to_owned()).unwrap(),
+            audiences.collect(),
+            plan.expires_at.into(),
+            SystemTime::now().into(),
+            StandardClaims::new(SubjectIdentifier::new(plan.subject.to_owned()))
+                .set_preferred_username(Some(EndUserUsername::new(plan.username.to_owned())))
+                .set_email(Some(EndUserEmail::new("alex@example.com".to_owned()))),
+            ExtraClaims(extra),
+        )
+        .set_nonce(Some(Nonce::new(plan.nonce.unwrap_or(nonce).to_owned())));
+        let key = plan.key.as_ref().unwrap_or(&KEY);
+        let token: IdToken<_, _, CoreJweContentEncryptionAlgorithm, _> = IdToken::new(
+            claims,
+            key,
+            CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+            None,
+            None,
+        )
+        .unwrap();
+        token.to_string()
+    }
+
+    /// Meldet sich mit diesem Token an. Liefert die Antwort auf den Rücksprung.
+    async fn sign_in(&self, server: &Server, plan: &TokenPlan) -> Answer {
+        let started = begin(server).await;
+        let token = self.sign(plan, &started.query["nonce"]);
+        let challenge = started.query["code_challenge"].clone();
+        *self.next.lock().unwrap() = Some((token, challenge));
+        started.come_back(server, "ein-code").await
+    }
+}
+
+fn callback_url(address: &str) -> RedirectUrl {
+    RedirectUrl::new(format!("{address}{OIDC_CALLBACK_PATH}")).unwrap()
+}
+
+fn query(url: &Url) -> HashMap<String, String> {
+    url.query_pairs().into_owned().collect()
+}
+
+/// Ein Browser, der gerade beim Anbieter ist.
+struct Started {
+    /// Was der Server dem Anbieter über den Browser mitgibt.
+    query: HashMap<String, String>,
+    cookie: String,
+}
+
+async fn begin(server: &Server) -> Started {
+    let answer = open(server, "/api/oidc/login", "").await;
+    assert_eq!(answer.status, 303);
+    let url = Url::parse(answer.headers[LOCATION].to_str().unwrap()).unwrap();
+    assert_eq!(url.path(), "/auth");
+    Started {
+        query: query(&url),
+        cookie: cookie_from(&answer.headers),
+    }
+}
+
+impl Started {
+    async fn come_back(&self, server: &Server, code: &str) -> Answer {
+        let path = format!(
+            "{OIDC_CALLBACK_PATH}?state={}&code={code}",
+            self.query["state"]
+        );
+        open(server, &path, &self.cookie).await
+    }
+}
+
+/// Öffnet eine Adresse so, wie der Browser es nach dem Anbieter tut.
+async fn open(server: &Server, path: &str, cookie: &str) -> Answer {
+    let request = Request::get(path)
+        .header("cookie", cookie)
+        .header("sec-fetch-site", "cross-site");
+    server.send(request, Value::Null).await
+}
+
+/// Prüft, dass die Anmeldung gelungen ist, und liefert das Cookie der Sitzung.
+fn session_cookie(answer: &Answer) -> String {
+    assert_eq!(answer.status, 303);
+    assert_eq!(answer.headers[LOCATION], "/");
+    let cookie = cookie_from(&answer.headers);
+    assert!(cookie.starts_with("__Host-ep_session="));
+    cookie
+}
+
+fn assert_no_session(answer: &Answer, status: u16) {
+    assert_eq!(answer.status, status);
+    assert_eq!(answer.headers.get(SET_COOKIE), None);
+}
+
+async fn start() -> (Provider, Server) {
+    let provider = Provider::start().await;
+    let server = Server::with_accounts_and_oidc(Some(provider.config())).await;
+    (provider, server)
+}
+
+#[tokio::test]
+async fn first_login_creates_an_account_and_later_ones_find_it() {
+    let (provider, server) = start().await;
+    let mut plan = TokenPlan::new(&["user"]);
+    let cookie = session_cookie(&provider.sign_in(&server, &plan).await);
+    let first = server.session(&cookie).await.body;
+    assert_eq!(first["name"], "robin");
+    assert_eq!(first["is_admin"], false);
+
+    // Beim Anbieter umbenannt, aber dieselbe Person.
+    plan.username = "robin.neu";
+    let cookie = session_cookie(&provider.sign_in(&server, &plan).await);
+    let second = server.session(&cookie).await.body;
+    assert_eq!(second["name"], "robin.neu");
+    assert_eq!(second["id"], first["id"]);
+
+    // Umgekehrt ist derselbe Name noch nicht dieselbe Person.
+    plan.subject = "4712";
+    let cookie = session_cookie(&provider.sign_in(&server, &plan).await);
+    assert_ne!(server.session(&cookie).await.body["id"], first["id"]);
+}
+
+#[tokio::test]
+async fn browser_receives_no_token_of_the_provider() {
+    let (provider, server) = start().await;
+    let started = begin(&server).await;
+    assert_eq!(started.query["code_challenge_method"], "S256");
+    assert_eq!(started.query["response_type"], "code");
+    assert_eq!(
+        started.query["redirect_uri"],
+        "https://plan.example.com/api/oidc/callback"
+    );
+
+    let answer = provider.sign_in(&server, &TokenPlan::new(&[])).await;
+    let cookies: Vec<_> = answer
+        .headers
+        .get_all(SET_COOKIE)
+        .iter()
+        .map(|cookie| {
+            cookie
+                .to_str()
+                .unwrap()
+                .split(['=', ';'])
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(cookies.len(), 2);
+    // Ein eigener Zufallswert, und der Anmeldeversuch wird gelöscht.
+    assert_eq!(
+        (cookies[0][0], cookies[0][1].len()),
+        ("__Host-ep_session", 64)
+    );
+    assert_eq!((cookies[1][0], cookies[1][1]), ("__Host-ep_login", ""));
+    assert_eq!(answer.body, Value::Null);
+}
+
+#[tokio::test]
+async fn admin_status_follows_the_role_of_the_latest_login() {
+    let (provider, server) = start().await;
+    let admin = TokenPlan::new(&["user", ADMIN_ROLE]);
+    let first = session_cookie(&provider.sign_in(&server, &admin).await);
+    assert_eq!(server.session(&first).await.body["is_admin"], true);
+    let create = async |cookie: &str, name| {
+        let answer = server.call(
+            Method::POST,
+            "/api/accounts",
+            cookie,
+            credentials(name, PASSWORD),
+        );
+        answer.await.status.as_u16()
+    };
+    assert_eq!(create(&first, "Neu 1").await, 201);
+
+    // Rolle entzogen: Nach der nächsten Anmeldung gilt das auch am ersten Gerät.
+    let revoked = TokenPlan::new(&["user"]);
+    let second = session_cookie(&provider.sign_in(&server, &revoked).await);
+    for cookie in [&first, &second] {
+        assert_eq!(server.session(cookie).await.body["is_admin"], false);
+        assert_eq!(create(cookie, "Neu 2").await, 403);
+    }
+}
+
+#[tokio::test]
+async fn only_the_configured_role_at_the_configured_place_makes_an_admin() {
+    let (provider, server) = start().await;
+    for roles in [
+        json!({}),
+        json!({ "roles": [ADMIN_ROLE], "is_admin": true }),
+        json!({ "realm_access": ADMIN_ROLE }),
+        json!({ "realm_access": { "roles": ADMIN_ROLE } }),
+        json!({ "realm_access": { "roles": [{ "name": ADMIN_ROLE }] } }),
+        json!({ "realm_access": { "roles": ["PLANNER-ADMIN", "planner"] } }),
+        json!({ "resource_access": { "other": { "roles": [ADMIN_ROLE] } } }),
+    ] {
+        let mut plan = TokenPlan::new(&[]);
+        plan.roles = roles.clone();
+        let cookie = session_cookie(&provider.sign_in(&server, &plan).await);
+        let session = server.session(&cookie).await;
+        assert_eq!(session.body["is_admin"], false, "{roles}");
+    }
+
+    // Andere Anbieter schreiben Rollen woandershin.
+    let mut config = provider.config();
+    config.roles_claim = "groups".to_owned();
+    let server = server.restart(Some(config)).await;
+    let mut plan = TokenPlan::new(&[]);
+    plan.roles = json!({ "groups": [ADMIN_ROLE] });
+    let cookie = session_cookie(&provider.sign_in(&server, &plan).await);
+    assert_eq!(server.session(&cookie).await.body["is_admin"], true);
+}
+
+#[tokio::test]
+async fn changed_settings_apply_to_existing_sessions() {
+    let (provider, server) = start().await;
+    let admin = TokenPlan::new(&[ADMIN_ROLE]);
+    let cookie = session_cookie(&provider.sign_in(&server, &admin).await);
+
+    let mut other_role = provider.config();
+    other_role.admin_role = Some("other".to_owned());
+    let mut no_role = provider.config();
+    no_role.admin_role = None;
+    let mut other_issuer = provider.config();
+    other_issuer.issuer = IssuerUrl::new("https://other.example.com".to_owned()).unwrap();
+    let mut server = server;
+    for (config, status, is_admin) in [
+        (Some(other_role), 200, json!(false)),
+        (Some(no_role), 200, json!(false)),
+        (Some(other_issuer), 401, Value::Null),
+        (None, 401, Value::Null),
+        (Some(provider.config()), 200, json!(true)),
+    ] {
+        server = server.restart(config).await;
+        let answer = server.session(&cookie).await;
+        assert_eq!(answer.status, status);
+        assert_eq!(answer.body["is_admin"], is_admin);
+    }
+}
+
+#[tokio::test]
+async fn invalid_tokens_are_rejected() {
+    let (provider, server) = start().await;
+    let plan = || TokenPlan::new(&[ADMIN_ROLE]);
+    let invalid = [
+        (
+            "abgelaufen",
+            TokenPlan {
+                expires_at: SystemTime::now() - HOUR,
+                ..plan()
+            },
+        ),
+        (
+            "gerade abgelaufen",
+            TokenPlan {
+                expires_at: SystemTime::now() - Duration::from_secs(1),
+                ..plan()
+            },
+        ),
+        (
+            "falscher Aussteller",
+            TokenPlan {
+                issuer: Some("https://evil.example.com"),
+                ..plan()
+            },
+        ),
+        (
+            "falsche Zielgruppe",
+            TokenPlan {
+                audience: vec!["other"],
+                ..plan()
+            },
+        ),
+        (
+            "keine Zielgruppe",
+            TokenPlan {
+                audience: vec![],
+                ..plan()
+            },
+        ),
+        (
+            "weitere Zielgruppe",
+            TokenPlan {
+                audience: vec![CLIENT_ID, "other"],
+                ..plan()
+            },
+        ),
+        (
+            "fremder Anmeldeversuch",
+            TokenPlan {
+                nonce: Some("other"),
+                ..plan()
+            },
+        ),
+        (
+            "fremder Schlüssel",
+            TokenPlan {
+                key: Some(generate_key()),
+                ..plan()
+            },
+        ),
+    ];
+    for (reason, plan) in invalid {
+        let answer = provider.sign_in(&server, &plan).await;
+        assert_eq!(answer.status, 401, "{reason}");
+        assert_no_session(&answer, 401);
+    }
+    // Ohne die Fehler gelingt es. Sonst prüfte der Test nichts.
+    session_cookie(&provider.sign_in(&server, &plan()).await);
+}
+
+#[tokio::test]
+async fn unsigned_token_is_rejected() {
+    let (provider, server) = start().await;
+    let started = begin(&server).await;
+    let signed = provider.sign(&TokenPlan::new(&[ADMIN_ROLE]), &started.query["nonce"]);
+    let payload = signed.split('.').nth(1).unwrap();
+    // Der Anfang heißt {"alg":"none"}.
+    let unsigned = format!("eyJhbGciOiJub25lIn0.{payload}.");
+    *provider.next.lock().unwrap() = Some((unsigned, started.query["code_challenge"].clone()));
+    assert_no_session(&started.come_back(&server, "ein-code").await, 401);
+}
+
+#[tokio::test]
+async fn return_works_only_in_the_browser_that_started() {
+    let (provider, server) = start().await;
+    let (own, other) = (begin(&server).await, begin(&server).await);
+    let state = &own.query["state"];
+    for (path, cookie) in [
+        (
+            format!("{OIDC_CALLBACK_PATH}?state={state}&code=ein-code"),
+            "",
+        ),
+        (
+            format!("{OIDC_CALLBACK_PATH}?state={state}&code=ein-code"),
+            other.cookie.as_str(),
+        ),
+        (
+            format!("{OIDC_CALLBACK_PATH}?code=ein-code"),
+            own.cookie.as_str(),
+        ),
+        (OIDC_CALLBACK_PATH.to_owned(), ""),
+    ] {
+        assert_no_session(&open(&server, &path, cookie).await, 400);
+    }
+    // Abgebrochen beim Anbieter.
+    let path = format!("{OIDC_CALLBACK_PATH}?state={state}&error=access_denied");
+    assert_no_session(&open(&server, &path, &own.cookie).await, 401);
+    // Der Anbieter wurde nie nach einem Token gefragt.
+    assert!(provider.next.lock().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn same_name_and_email_do_not_take_over_a_local_account() {
+    let (provider, server) = start().await;
+    let mut plan = TokenPlan::new(&[]);
+    // Beide gibt es schon als lokales Konto, „Kim“ ist der lokale Admin. Eine
+    // E-Mail haben lokale Konten nicht, das Token enthält aber immer eine.
+    for name in ["Alex", "Kim"] {
+        plan.username = name;
+        let cookie = session_cookie(&provider.sign_in(&server, &plan).await);
+        let session = server.session(&cookie).await.body;
+        let local = server.session(&server.sign_in(name).await).await.body;
+        assert_eq!(
+            (&session["name"], &local["name"]),
+            (&json!(name), &json!(name))
+        );
+        assert_ne!(session["id"], local["id"]);
+        assert_eq!(session["is_admin"], false);
+        assert_eq!(local["is_admin"], name == "Kim");
+
+        // Auch das Passwort des lokalen Kontos ist tabu, selbst wenn es stimmt.
+        let body = json!({ "current_password": PASSWORD, "new_password": "Nebelmaschine-82" });
+        let answer = server
+            .call(Method::PUT, "/api/password", &cookie, body)
+            .await;
+        assert_eq!(answer.status, 409);
+        server.sign_in(name).await;
+    }
+}
+
+#[tokio::test]
+async fn local_login_works_without_the_provider() {
+    let (provider, server) = start().await;
+    let started = begin(&server).await;
+    let cookie = session_cookie(&provider.sign_in(&server, &TokenPlan::new(&[])).await);
+    provider.task.abort();
+    assert!(provider.task.await.unwrap_err().is_cancelled());
+
+    // Auch ein Neustart gelingt ohne ihn.
+    let config = OidcConfig {
+        issuer: IssuerUrl::new(provider.issuer.clone()).unwrap(),
+        ..Provider::start().await.config()
+    };
+    let server = server.restart(Some(config)).await;
+    assert_no_session(&open(&server, "/api/oidc/login", "").await, 503);
+    assert_no_session(&started.come_back(&server, "ein-code").await, 503);
+    server.sign_in("Kim").await;
+    // Wer schon angemeldet ist, bleibt es.
+    assert_eq!(server.session(&cookie).await.status, 200);
+}
+
+#[tokio::test]
+async fn return_address_matches_the_called_one() {
+    let provider = Provider::start().await;
+    let mut config = provider.config();
+    config.redirect_urls = [
+        "https://s1.example.com",
+        "https://s2.example.com:8443",
+        "http://localhost:8080",
+    ]
+    .map(callback_url)
+    .to_vec();
+    let several = Oidc::new(config);
+    let single = Oidc::new(provider.config());
+    for (host, expected) in [
+        ("s1.example.com", Some("https://s1.example.com")),
+        ("S1.example.com:443", Some("https://s1.example.com")),
+        ("s2.example.com:8443", Some("https://s2.example.com:8443")),
+        ("localhost:8080", Some("http://localhost:8080")),
+        ("s2.example.com", None),
+        ("localhost", None),
+        ("evil.example.com", None),
+        ("", None),
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert(HOST, HeaderValue::from_static(host));
+        let expected = expected.map(callback_url);
+        assert_eq!(several.redirect_url(&headers), expected.as_ref(), "{host}");
+        assert!(single.redirect_url(&headers).is_some());
+    }
+    assert_eq!(several.redirect_url(&HeaderMap::new()), None);
+}
+
+#[tokio::test]
+async fn unused_provider_is_explained() {
+    let server = Server::with_accounts_and_oidc(None).await;
+    for path in ["/api/oidc/login", OIDC_CALLBACK_PATH] {
+        assert_no_session(&open(&server, path, "").await, 404);
+    }
+}
+
+#[test]
+fn account_id_depends_on_provider_and_person_only() {
+    let id = |issuer, subject| account_id(&IssuerUrl::new(issuer).unwrap(), subject);
+    let a = || "https://a.example.com".to_owned();
+    // Fester Wert: Er steht in Datenbanken und darf sich nie ändern.
+    assert_eq!(id(a(), "1").to_string(), "a4d6bfd7694e2336fb987d712bf9b729");
+    assert_ne!(id(a(), "1"), id(a(), "2"));
+    assert_ne!(id(a(), "1"), id("https://b.example.com".to_owned(), "1"));
+}
+
+#[test]
+fn unusual_names_are_shortened_instead_of_rejected() {
+    let name = |text: &str| account_name(text).map(|name| name.as_str().to_owned());
+    assert_eq!(name(" robin\n").as_deref(), Some("robin"));
+    assert_eq!(name("ro\0bin").as_deref(), Some("robin"));
+    assert_eq!(
+        name(&"ä".repeat(200)),
+        Some("ä".repeat(AccountName::MAX_CHARS))
+    );
+    assert_eq!(name(" \n"), None);
+}

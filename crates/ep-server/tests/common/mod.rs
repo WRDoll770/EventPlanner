@@ -200,7 +200,7 @@ async fn run(store: &Store) -> Running {
     let shutdown = async {
         let _ = stopped.await;
     };
-    let router = router(store.clone(), SetupCode::generate());
+    let router = router(store.clone(), SetupCode::generate(), None);
     let grace = Duration::from_secs(5);
     Running {
         address,

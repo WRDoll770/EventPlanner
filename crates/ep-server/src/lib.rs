@@ -11,6 +11,6 @@ mod server;
 mod sync;
 
 pub use auth::SetupCode;
-pub use config::{Config, ConfigError, listen_address};
+pub use config::{Config, ConfigError, OidcConfig, listen_address};
 pub use health::{HealthError, query_health};
 pub use server::{router, serve};
