@@ -9,12 +9,12 @@ use axum::{
     response::IntoResponse,
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
-use ep_core::{AccountName, Id};
+use ep_core::{AccountName, Id, WallTime};
 use ep_store::AppPassword;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Body, SignedIn, now,
+    Body, SESSION_LIFETIME, SignedIn, now,
     token::{hash_typed, in_groups, random_characters},
 };
 use crate::{
@@ -127,7 +127,15 @@ impl CalendarLogin {
     pub async fn check(state: &AppState, headers: &HeaderMap) -> Result<Self, ApiError> {
         let (user, password) = credentials(headers).ok_or(ApiError::NotSignedIn)?;
         let user = AccountName::new(&user).map_err(|_| ApiError::WrongLogin)?;
-        let owner = state.store.app_password_owner(&user.key()).await?;
+        // Ohne Bestätigung vom Anmeldedienst gilt der Kalender so lange wie eine
+        // Sitzung.
+        let confirmed_after = now()
+            .as_unix_millis()
+            .saturating_sub(SESSION_LIFETIME.as_millis() as u64);
+        let owner = state
+            .store
+            .app_password_owner(&user.key(), WallTime::from_unix_millis(confirmed_after))
+            .await?;
         let hash = hash_typed(&password);
 
         // Zählen und Vergleichen in einem Zug. Kalender-Apps schicken viele
