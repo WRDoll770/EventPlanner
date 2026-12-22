@@ -1,0 +1,191 @@
+// Klicktests für den Abgleich mit dem echten Server.
+import assert from "node:assert/strict";
+import { cp, rm } from "node:fs/promises";
+
+import { button, createAccount, createProject, createStock, heading, nav, scenario, serveApp, setUp, signIn, signOut } from "./browser.mjs";
+
+const allSent = (page) => page.getByText("Alles ist auf dem Server").waitFor();
+
+/** Der Browser erreicht den Server, der Abgleich kommt aber nie zustande. */
+const blockSync = (page) => page.routeWebSocket(/api\/sync/, () => {});
+
+scenario("Zwei Browser sehen dieselben Einträge, Neues sofort und Verpasstes danach", async ({ open, server, anotherBrowser }) => {
+  const page = await open();
+  await setUp(page, server);
+  await createProject(page, { name: "Stadtfest" });
+  await allSent(page);
+
+  const other = await (await anotherBrowser()).open();
+  await signIn(other, "Kim");
+  await other.getByRole("link", { name: /Stadtfest/ }).waitFor();
+  await other.getByText("Abgleich fertig.").waitFor();
+
+  // Ohne Neuladen in beide Richtungen.
+  await createStock(other, { title: "Movinghead", quantity: 4 });
+  await nav(page, "Material");
+  await page.getByText("Movinghead").first().waitFor();
+  await nav(page, "Projekte");
+  await createProject(page, { name: "Hafenkonzert" });
+  await nav(other, "Projekte");
+  await other.getByRole("link", { name: /Hafenkonzert/ }).waitFor();
+
+  // Während der Server aus ist, arbeiten beide weiter.
+  await server.halt();
+  await page.getByText("Offline").waitFor();
+  await nav(page, "Projekte");
+  await createProject(page, { name: "Sommerbühne" });
+  await nav(other, "Projekte");
+  await createProject(other, { name: "Wintermarkt" });
+  await page.getByText("wartet auf den Server").waitFor();
+  await server.restart();
+  for (const browser of [page, other]) {
+    await browser.evaluate(() => dispatchEvent(new Event("online")));
+    await browser.getByText("Abgleich fertig.").waitFor();
+    await allSent(browser);
+    await nav(browser, "Projekte");
+    for (const name of [/Sommerbühne/, /Wintermarkt/, /Hafenkonzert/, /Stadtfest/]) {
+      await browser.getByRole("link", { name }).waitFor();
+    }
+  }
+  // Nichts kam doppelt an.
+  assert.equal(await other.getByRole("link", { name: /Stadtfest/ }).count(), 1);
+}, { serve: serveApp });
+
+scenario("Zwei Tabs gleichen gemeinsam ab, auch nach dem Neuladen", async ({ open, server }) => {
+  const page = await open();
+  await setUp(page, server);
+  const second = await open();
+  await createProject(page, { name: "Stadtfest" });
+  await createProject(second, { name: "Hafenkonzert" });
+  await allSent(page);
+  await allSent(second);
+  await page.reload();
+  await allSent(page);
+  const rows = await page.evaluate(async () => {
+    const name = `event-planner-${localStorage.getItem("account-id")}`;
+    const request = (work) => new Promise((resolve, reject) => {
+      work.onsuccess = () => resolve(work.result);
+      work.onerror = reject;
+    });
+    const database = await request(indexedDB.open(name));
+    const changes = await request(database.transaction("changes").objectStore("changes").getAll());
+    database.close();
+    return changes.map((text) => JSON.parse(text)).map(({ id, confirmed }) => ({ id, confirmed }));
+  });
+  assert.ok(rows.length > 0 && rows.every((row) => row.confirmed));
+  assert.equal(new Set(rows.map((row) => row.id)).size, rows.length);
+}, { serve: serveApp });
+
+scenario("Abgelehntes bleibt mit Grund stehen, bis man es löscht", async ({ open, server, anotherBrowser }) => {
+  const page = await open();
+  await setUp(page, server);
+  await createProject(page, { name: "Stadtfest" });
+  await createAccount(page, "Alex");
+  await allSent(page);
+
+  // Alex darf noch nichts bearbeiten, sieht aber alles.
+  const alex = await (await anotherBrowser()).open();
+  await signIn(alex, "Alex");
+  await alex.getByRole("link", { name: /Stadtfest/ }).waitFor();
+  await createProject(alex, { name: "Privatparty" });
+  const refused = alex.getByRole("region", { name: "Abgelehnte Änderungen" });
+  await refused.getByText("Dafür fehlt das Recht „Projekte bearbeiten“.").waitFor();
+  await refused.getByText("Name: Privatparty").waitFor();
+  await alex.reload();
+  await refused.getByText("Privatparty", { exact: true }).waitFor();
+  await nav(alex, "Projekte");
+  await alex.getByRole("link", { name: /Stadtfest/ }).waitFor();
+  assert.equal(await alex.getByRole("link", { name: /Privatparty/ }).count(), 0);
+  await nav(page, "Projekte");
+  assert.equal(await page.getByRole("link", { name: /Privatparty/ }).count(), 0);
+
+  await refused.getByRole("button", { name: "Löschen: Privatparty" }).click();
+  await refused.waitFor({ state: "detached" });
+  await alex.reload();
+  await alex.getByRole("link", { name: /Stadtfest/ }).waitFor();
+  assert.equal(await refused.count(), 0);
+}, { serve: serveApp });
+
+scenario("Abmelden warnt vor Ungesendetem, und die nächste Person sieht nichts davon", async ({ open, server }) => {
+  const page = await open();
+  await setUp(page, server);
+  await createAccount(page, "Alex");
+  await blockSync(page);
+  await page.reload();
+  await createProject(page, { name: "Stadtfest" });
+  await button(page, "Abmelden").click();
+  await page.getByRole("dialog").getByText("noch nicht auf dem Server").waitFor();
+  await page.getByRole("dialog").getByRole("button", { name: "Abbrechen" }).click();
+  await heading(page, "Stadtfest").waitFor();
+  await signOut(page, "Trotzdem abmelden");
+
+  await signIn(page, "Alex");
+  await heading(page, "Projekte").waitFor();
+  await page.getByText("Alles ist auf dem Server").waitFor();
+  assert.equal(await page.getByRole("link", { name: /Stadtfest/ }).count(), 0);
+  await page.close();
+
+  // Mit funktionierendem Abgleich kommt es nach dem Anmelden doch noch an.
+  const later = await open();
+  await signOut(later, "Abmelden");
+  await signIn(later, "Kim");
+  await later.getByRole("link", { name: /Stadtfest/ }).waitFor();
+  await later.getByText("Abgleich fertig.").waitFor();
+  await allSent(later);
+}, { serve: serveApp });
+
+scenario("Nach dem Einspielen eines Backups sendet der Browser Verlorenes erneut", async ({ open, server, anotherBrowser }) => {
+  const page = await open();
+  await setUp(page, server);
+  await createProject(page, { name: "Stadtfest" });
+  await allSent(page);
+  const backup = `${server.data}-backup`;
+  await server.halt();
+  await cp(server.data, backup, { recursive: true });
+  await server.restart();
+  await nav(page, "Projekte");
+  await createProject(page, { name: "Hafenkonzert" });
+  await page.getByText("wartet auf den Server").waitFor();
+  await page.evaluate(() => dispatchEvent(new Event("online")));
+  await allSent(page);
+
+  await server.halt();
+  await rm(server.data, { recursive: true });
+  await cp(backup, server.data, { recursive: true });
+  await rm(backup, { recursive: true });
+  await server.restart();
+  await page.reload();
+  await page.getByText("Abgleich fertig.").waitFor();
+  await allSent(page);
+  const other = await (await anotherBrowser()).open();
+  await signIn(other, "Kim");
+  for (const name of [/Stadtfest/, /Hafenkonzert/]) await other.getByRole("link", { name }).waitFor();
+}, { serve: serveApp });
+
+scenario("Antwortet ein anderer Server, ruht der Abgleich bis zur Zustimmung", async ({ open, server }) => {
+  const page = await open();
+  await setUp(page, server);
+  await createProject(page, { name: "Stadtfest" });
+  await allSent(page);
+  // Der Browser kennt danach einen anderen Schlüssel, als der Server hat.
+  await page.evaluate(() => new Promise((resolve, reject) => {
+    const opening = indexedDB.open(`event-planner-${localStorage.getItem("account-id")}`);
+    opening.onerror = reject;
+    opening.onsuccess = () => {
+      const transaction = opening.result.transaction("settings", "readwrite");
+      const key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+      const server = { key, term: { promotions: 0, revision: 0 } };
+      transaction.objectStore("settings").put(JSON.stringify(server), "server");
+      transaction.oncomplete = () => { opening.result.close(); resolve(); };
+      transaction.onabort = reject;
+    };
+  }));
+  await page.reload();
+  await page.getByText("antwortet ein anderer Server als bisher").waitFor();
+  await nav(page, "Projekte");
+  await createProject(page, { name: "Hafenkonzert" });
+  await page.getByText("1 Eintrag wartet auf den Server").waitFor();
+  await button(page, "Neuem Server vertrauen").click();
+  await allSent(page);
+  assert.equal(await page.getByText("antwortet ein anderer Server").count(), 0);
+}, { serve: serveApp });

@@ -9,7 +9,9 @@ mod encoding;
 mod error;
 mod snapshot;
 mod store;
+mod sync;
 
 pub use error::StoreError;
 pub use snapshot::{Account, Snapshot};
-pub use store::{WebStore, new_id};
+pub use store::{WebStore, local_time, new_id, random_bytes};
+pub use sync::{Identity, SyncError, TrustedServer};

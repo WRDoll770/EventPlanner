@@ -15,8 +15,8 @@ use std::{
 use ep_core::{ListComparison, MainServer, Role, compare_lists};
 use ep_store::{ContentHash, FileStore, FileStoreError, Store, TableCopy};
 use ep_sync::{
-    Receipt, SecretKey, Standing,
-    client::{Retry, device_key},
+    Receipt, Retry, SecretKey, Standing,
+    client::device_key,
     limits,
     peer::{FileHash, FileInfo, FirstMessage, PART, Part, PeerSender, Row, SecondMessage},
 };

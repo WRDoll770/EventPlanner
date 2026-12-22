@@ -1,6 +1,6 @@
 # Server betreiben
 
-> **Stand:** Der Server liefert die Website aus. Einrichten, Anmelden (auch über Keycloak) und Abmelden gehen dort. Projekte und Material speichert die Website noch nur im Browser, den Abgleich nutzt sie noch nicht (#21). Projekte lassen sich als [Kalender](KALENDER.md) einbinden.
+> **Stand:** Der Server liefert die Website aus. Einrichten, Anmelden (auch über Keycloak) und Abmelden gehen dort. Die Website arbeitet auch offline und gleicht sich danach von selbst mit dem Server ab. Projekte lassen sich als [Kalender](KALENDER.md) einbinden.
 
 ## Starten
 

@@ -1,6 +1,8 @@
-use std::{collections::BTreeMap, convert::Infallible};
+use std::{cell::Cell, collections::BTreeMap, convert::Infallible, rc::Rc};
 
-use ep_core::{Action, Change, Choice, Decision, History, Id, ObjectRef, Rejected, WallTime};
+use ep_core::{
+    Action, Change, Choice, ClockOffset, Decision, History, Id, ObjectRef, Rejected, WallTime,
+};
 use ep_sync::SecretKey;
 use js_sys::Array;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -9,17 +11,17 @@ use web_sys::{BroadcastChannel, IdbDatabase, IdbTransaction};
 use crate::{
     Account, Snapshot, StoreError,
     database::{self, CHANGES, DECISIONS, SETTINGS},
-    encoding::{DecisionEntry, Entry, decode, decode_decision, encode, encode_decision},
+    encoding::{DecisionEntry, Entry, SyncState, decode, decode_decision, encode, encode_decision},
 };
 
-const DEVICE: &str = "device";
+pub(crate) const DEVICE: &str = "device";
 /// Der geheime Schlüssel, zu dem die Kennung [`DEVICE`] gehört.
-const KEY: &str = "key";
-const AUTHOR: &str = "author";
-// Diese beiden trägt erst der Abgleich ein. Ohne sie darf hier niemand
+pub(crate) const KEY: &str = "key";
+pub(crate) const AUTHOR: &str = "author";
+// Diese beiden trägt der Abgleich ein. Ohne sie darf hier niemand
 // entscheiden, und andere Personen haben keinen Namen.
-const MAY_RESOLVE: &str = "may_resolve";
-const NAMES: &str = "names";
+pub(crate) const MAY_RESOLVE: &str = "may_resolve";
+pub(crate) const NAMES: &str = "names";
 
 /// Die Datenbank dieses Browsers.
 #[derive(Clone, Debug)]
@@ -27,6 +29,8 @@ pub struct WebStore {
     database: IdbDatabase,
     /// Meldet anderen Tabs, dass sich etwas geändert hat.
     channel: BroadcastChannel,
+    /// Abweichung der Uhr, gemessen beim letzten Verbinden.
+    clock: Rc<Cell<Option<ClockOffset>>>,
 }
 
 impl WebStore {
@@ -48,6 +52,7 @@ impl WebStore {
         Ok(Self {
             database,
             channel: BroadcastChannel::new(&name)?,
+            clock: Rc::default(),
         })
     }
 
@@ -65,7 +70,7 @@ impl WebStore {
         &self,
         plan: impl FnOnce(&History) -> Result<Vec<(ObjectRef, Action)>, E>,
     ) -> Result<Result<Snapshot, E>, StoreError> {
-        self.change(async |transaction| write_in(transaction, plan).await)
+        self.change(async |transaction| write_in(transaction, self.now(), plan).await)
             .await
     }
 
@@ -77,7 +82,7 @@ impl WebStore {
         &self,
         choices: &[Choice],
     ) -> Result<Result<Snapshot, Rejected>, StoreError> {
-        self.change(async |transaction| decide_in(transaction, choices).await)
+        self.change(async |transaction| decide_in(transaction, self.now(), choices).await)
             .await
     }
 
@@ -112,9 +117,44 @@ impl WebStore {
             return result;
         }
         committed.await?;
-        // Nur ein Hinweis zum Neuladen. Gespeichert ist schon alles.
-        let _ = self.channel.post_message(&JsValue::NULL);
+        self.tell_other_tabs();
         result
+    }
+
+    /// Wie [`Self::change`], aber ohne neuen Stand und ohne Bescheid.
+    pub(crate) async fn update<T, E: From<StoreError>>(
+        &self,
+        work: impl AsyncFnOnce(&IdbTransaction) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let transaction = database::begin_write(&self.database)?;
+        let committed = database::committed(&transaction);
+        let result = work(&transaction).await;
+        if result.is_err() {
+            let _ = transaction.abort();
+            return result;
+        }
+        committed.await.map_err(StoreError::from)?;
+        result
+    }
+
+    /// Nur ein Hinweis zum Neuladen. Gespeichert ist schon alles.
+    pub(crate) fn tell_other_tabs(&self) {
+        let _ = self.channel.post_message(&JsValue::NULL);
+    }
+
+    pub(crate) fn begin_read(&self) -> Result<IdbTransaction, StoreError> {
+        database::begin_read(&self.database)
+    }
+
+    /// Neue Einträge bekommen ab jetzt möglichst die Zeit des Servers.
+    pub fn set_clock(&self, clock: ClockOffset) {
+        self.clock.set(Some(clock));
+    }
+
+    /// Die Uhrzeit für eigene Einträge.
+    fn now(&self) -> WallTime {
+        let local = local_time();
+        self.clock.get().map_or(local, |clock| clock.correct(local))
     }
 
     /// Ruft `callback` auf, sobald ein anderer Tab etwas gespeichert hat.
@@ -126,6 +166,7 @@ impl WebStore {
 
 async fn write_in<E>(
     transaction: &IdbTransaction,
+    now: WallTime,
     plan: impl FnOnce(&History) -> Result<Vec<(ObjectRef, Action)>, E>,
 ) -> Result<Result<Snapshot, E>, StoreError> {
     let device = device_id(transaction).await?;
@@ -140,7 +181,7 @@ async fn write_in<E>(
     for (object, action) in actions {
         let id = new_id()?;
         let content = snapshot
-            .view(|view| view.next_change(id, now(), device, author, object, action))
+            .view(|view| view.next_change(id, now, device, author, object, action))
             .map_err(|error| StoreError::Browser(error.to_string()))?;
         let entry = Entry {
             change: Change {
@@ -149,6 +190,7 @@ async fn write_in<E>(
             },
             confirmed: false,
             may_resolve: false,
+            state: SyncState::default(),
         };
         database::finished(&changes.add(&encode(&entry).into())?).await?;
         snapshot.add(entry);
@@ -159,13 +201,14 @@ async fn write_in<E>(
 
 async fn decide_in(
     transaction: &IdbTransaction,
+    now: WallTime,
     choices: &[Choice],
 ) -> Result<Result<Snapshot, Rejected>, StoreError> {
     let device = device_id(transaction).await?;
     let author = own_id(transaction, AUTHOR).await?;
     let mut snapshot = read(transaction).await?;
     let made = snapshot
-        .decide(choices, now(), device, author)
+        .decide(choices, now, device, author)
         .map_err(|error| StoreError::Browser(error.to_string()))?;
     let made = match made {
         Ok(made) => made,
@@ -176,6 +219,7 @@ async fn decide_in(
         let entry = DecisionEntry {
             decision,
             confirmed: false,
+            state: SyncState::default(),
         };
         database::finished(&decisions.add(&encode_decision(&entry).into())?).await?;
         snapshot.add_decision(entry);
@@ -192,27 +236,17 @@ async fn discard_in(
     if !snapshot.rejected.iter().any(|(own, _)| own == decision) {
         return Ok(snapshot);
     }
-    let unwanted = encode_decision(&DecisionEntry {
-        decision: decision.clone(),
-        confirmed: false,
-    });
     let decisions = transaction.object_store(DECISIONS)?;
-    let rows: Array = database::finished(&decisions.get_all()?)
-        .await?
-        .unchecked_into();
-    // Schlüssel und Einträge kommen in derselben Reihenfolge.
-    let keys: Array = database::finished(&decisions.get_all_keys()?)
-        .await?
-        .unchecked_into();
-    for (row, key) in rows.iter().zip(keys.iter()) {
-        if row.as_string().as_ref() == Some(&unwanted) {
+    for (key, entry) in read_rows(transaction, DECISIONS, decode_decision).await? {
+        if !entry.confirmed && entry.decision == *decision {
             database::finished(&decisions.delete(&key)?).await?;
         }
     }
     read(transaction).await
 }
 
-fn now() -> WallTime {
+/// Die Uhr dieses Geräts, auch wenn sie falsch geht.
+pub fn local_time() -> WallTime {
     WallTime::from_unix_millis(js_sys::Date::now() as u64)
 }
 
@@ -250,17 +284,30 @@ async fn read_all<T>(
         .collect()
 }
 
+/// Wie [`read_all`], mit dem Schlüssel jeder Zeile zum Ändern und Löschen.
+pub(crate) async fn read_rows<T>(
+    transaction: &IdbTransaction,
+    store: &str,
+    decode: fn(&str) -> Option<T>,
+) -> Result<Vec<(JsValue, T)>, StoreError> {
+    let entries = read_all(transaction, store, decode).await?;
+    let request = transaction.object_store(store)?.get_all_keys()?;
+    let keys: Array = database::finished(&request).await?.unchecked_into();
+    // Schlüssel und Einträge kommen in derselben Reihenfolge.
+    Ok(keys.iter().zip(entries).collect())
+}
+
 /// Kennung dieses Browsers.
 ///
 /// Beim Abgleich muss sie zu einem Schlüssel gehören, deshalb entsteht beides
 /// zusammen.
-async fn device_id(transaction: &IdbTransaction) -> Result<Id, StoreError> {
+pub(crate) async fn device_id(transaction: &IdbTransaction) -> Result<Id, StoreError> {
     if let Some(id) = setting(transaction, DEVICE, |text| text.parse().ok()).await? {
         return Ok(id);
     }
     let secret: [u8; 32] = random_bytes()?;
     let id = SecretKey::from_bytes(&secret).public().id();
-    let secret: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
+    let secret = crate::sync::to_hex(&secret);
     put_setting(transaction, KEY, &secret).await?;
     put_setting(transaction, DEVICE, &id.to_string()).await?;
     Ok(id)
@@ -278,7 +325,7 @@ async fn own_id(transaction: &IdbTransaction, name: &str) -> Result<Id, StoreErr
     Ok(id)
 }
 
-async fn put_setting(
+pub(crate) async fn put_setting(
     transaction: &IdbTransaction,
     name: &str,
     value: &str,
@@ -290,7 +337,7 @@ async fn put_setting(
 }
 
 /// Liest einen einzelnen Wert. `None`, wenn er noch nie gespeichert wurde.
-async fn setting<T>(
+pub(crate) async fn setting<T>(
     transaction: &IdbTransaction,
     name: &str,
     parse: fn(&str) -> Option<T>,
@@ -321,7 +368,8 @@ pub fn new_id() -> Result<Id, StoreError> {
     Ok(Id::from_u128(u128::from_be_bytes(random_bytes()?)))
 }
 
-fn random_bytes<const N: usize>() -> Result<[u8; N], StoreError> {
+/// Sicherer Zufall des Browsers.
+pub fn random_bytes<const N: usize>() -> Result<[u8; N], StoreError> {
     let mut bytes = [0; N];
     web_sys::window()
         .ok_or(StoreError::Unavailable)?

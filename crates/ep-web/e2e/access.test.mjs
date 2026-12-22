@@ -1,44 +1,7 @@
 // Klicktests für Ersteinrichtung, Anmelden und Abmelden mit dem echten Server.
 import assert from "node:assert/strict";
 
-import { assertFitsPhone, button, createProject, heading, scenario, serveApp } from "./browser.mjs";
-
-const PASSWORD = "nur-fuer-diesen-test";
-
-/** Legt den Admin Kim über die Seite an. Danach ist Kim angemeldet. */
-async function setUp(page, server) {
-  await heading(page, "Server einrichten").waitFor();
-  await page.getByLabel("Einmalcode").fill(server.code);
-  await page.getByLabel("Name").fill("Kim");
-  await page.getByLabel("Passwort, mindestens 12 Zeichen").fill(PASSWORD);
-  await page.getByLabel("Passwort wiederholen").fill(PASSWORD);
-  await button(page, "Einrichten").click();
-  await heading(page, "Projekte").waitFor();
-}
-
-async function signIn(page, name, password = PASSWORD) {
-  await heading(page, "Anmelden").waitFor();
-  await page.getByLabel("Name").fill(name);
-  await page.getByLabel("Passwort").fill(password);
-  await button(page, "Anmelden").click();
-}
-
-const signOut = async (page, confirm) => {
-  await button(page, "Abmelden").click();
-  await page.getByRole("dialog").getByRole("button", { name: confirm }).click();
-  await heading(page, "Anmelden").waitFor();
-};
-
-/** Legt über die Schnittstelle ein weiteres Konto an, eine Seite dafür fehlt noch. */
-const createAccount = (page, name) =>
-  page.evaluate(
-    async ([name, password]) => {
-      const headers = { "content-type": "application/json" };
-      const answer = await fetch("api/accounts", { method: "POST", headers, body: JSON.stringify({ name, password }) });
-      if (!answer.ok) throw new Error(`Status ${answer.status}`);
-    },
-    [name, PASSWORD],
-  );
+import { PASSWORD, assertFitsPhone, button, createAccount, createProject, heading, scenario, serveApp, setUp, signIn, signOut } from "./browser.mjs";
 
 scenario("Der Server lässt sich im Browser einrichten, Fehler werden erklärt", async ({ open, server }) => {
   const page = await open();
@@ -67,7 +30,7 @@ scenario("Der Server lässt sich im Browser einrichten, Fehler werden erklärt",
   assert.equal(authorIsAccount, true);
 }, { serve: serveApp, viewport: { width: 390, height: 844 } });
 
-scenario("Abmelden warnt, und die nächste Person sieht keine fremden Einträge", async ({ open, server }) => {
+scenario("Abmelden gilt für alle Tabs, danach kann sich jemand anderes anmelden", async ({ open, server }) => {
   const page = await open();
   await setUp(page, server);
   await createAccount(page, "Alex");
@@ -75,11 +38,8 @@ scenario("Abmelden warnt, und die nächste Person sieht keine fremden Einträge"
   const second = await open();
   await second.getByRole("link", { name: /Stadtfest/ }).waitFor();
 
-  await button(page, "Abmelden").click();
-  await page.getByRole("dialog").getByText("noch nicht auf dem Server").waitFor();
-  await page.getByRole("dialog").getByRole("button", { name: "Abbrechen" }).click();
-  await heading(page, "Stadtfest").waitFor();
-  await signOut(page, "Trotzdem abmelden");
+  await page.getByText("Alles ist auf dem Server").waitFor();
+  await signOut(page, "Abmelden");
   // Auch der zweite Tab zeigt nichts mehr.
   await heading(second, "Anmelden").waitFor();
 
@@ -87,8 +47,8 @@ scenario("Abmelden warnt, und die nächste Person sieht keine fremden Einträge"
   await page.getByRole("alert").getByText("falsch").waitFor();
   await signIn(page, "Alex");
   await heading(page, "Projekte").waitFor();
-  await page.getByText("Nichts wartet auf den Server").waitFor();
-  assert.equal(await page.getByRole("link", { name: /Stadtfest/ }).count(), 0);
+  // Auch andere Personen sehen, was auf dem Server liegt.
+  await page.getByRole("link", { name: /Stadtfest/ }).waitFor();
 
   await signOut(page, "Abmelden");
   await signIn(page, "Kim");
