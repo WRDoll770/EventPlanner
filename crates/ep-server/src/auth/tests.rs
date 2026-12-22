@@ -10,31 +10,36 @@ use tower::ServiceExt;
 use super::*;
 use crate::server::{endpoints, router};
 
-const PASSWORD: &str = "Kabeltrommel-81";
+pub(super) const PASSWORD: &str = "Kabeltrommel-81";
 const OTHER_PASSWORD: &str = "Nebelmaschine-82";
 
-struct Server {
+pub(super) struct Server {
     router: Router,
-    store: Store,
+    pub store: Store,
     code: String,
     directory: TempDir,
 }
 
-struct Answer {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: Value,
+pub(super) struct Answer {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    /// `Null`, wenn die Antwort kein JSON ist.
+    pub body: Value,
 }
 
 impl Server {
     async fn new() -> Self {
-        Self::open(TempDir::new().unwrap()).await
+        Self::open(TempDir::new().unwrap(), None).await
     }
 
     /// Mit eingerichtetem Admin „Kim“ und dem normalen Konto „Alex“. Beide haben
     /// dasselbe Passwort.
     async fn with_accounts() -> Self {
-        let server = Self::new().await;
+        Self::with_accounts_and_oidc(None).await
+    }
+
+    pub async fn with_accounts_and_oidc(oidc: Option<OidcConfig>) -> Self {
+        let server = Self::open(TempDir::new().unwrap(), oidc).await;
         let setup = server.setup_body(&server.code);
         assert_eq!(server.post("/api/setup", "", setup).await.status, 201);
         let kim = server.sign_in("Kim").await;
@@ -46,22 +51,28 @@ impl Server {
         server
     }
 
-    async fn open(directory: TempDir) -> Self {
+    pub async fn open(directory: TempDir, oidc: Option<OidcConfig>) -> Self {
         let store = Store::open(directory.path().join("test.db")).await.unwrap();
         let code = SetupCode::generate();
         Self {
             code: code.to_readable(),
-            router: router(store.clone(), code),
+            router: router(store.clone(), code, oidc),
             store,
             directory,
         }
+    }
+
+    /// Startet neu, mit denselben Daten.
+    pub async fn restart(self, oidc: Option<OidcConfig>) -> Self {
+        self.store.close().await;
+        Self::open(self.directory, oidc).await
     }
 
     fn setup_body(&self, code: &str) -> Value {
         json!({ "code": code, "name": "Kim", "password": PASSWORD })
     }
 
-    async fn send(&self, request: axum::http::request::Builder, body: Value) -> Answer {
+    pub async fn send(&self, request: axum::http::request::Builder, body: Value) -> Answer {
         let request = request
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body.to_string()))
@@ -76,7 +87,7 @@ impl Server {
         }
     }
 
-    async fn call(&self, method: Method, path: &str, cookie: &str, body: Value) -> Answer {
+    pub async fn call(&self, method: Method, path: &str, cookie: &str, body: Value) -> Answer {
         let request = Request::builder()
             .method(method)
             .uri(path)
@@ -89,7 +100,7 @@ impl Server {
     }
 
     /// Meldet an und liefert das Cookie in der Form `name=wert`.
-    async fn sign_in(&self, name: &str) -> String {
+    pub async fn sign_in(&self, name: &str) -> String {
         let answer = self
             .post("/api/session", "", credentials(name, PASSWORD))
             .await;
@@ -97,17 +108,17 @@ impl Server {
         cookie_from(&answer.headers)
     }
 
-    async fn session(&self, cookie: &str) -> Answer {
+    pub async fn session(&self, cookie: &str) -> Answer {
         self.call(Method::GET, "/api/session", cookie, Value::Null)
             .await
     }
 }
 
-fn credentials(name: &str, password: &str) -> Value {
+pub(super) fn credentials(name: &str, password: &str) -> Value {
     json!({ "name": name, "password": password })
 }
 
-fn cookie_from(headers: &HeaderMap) -> String {
+pub(super) fn cookie_from(headers: &HeaderMap) -> String {
     let text = headers[header::SET_COOKIE].to_str().unwrap();
     text.split(';').next().unwrap().to_owned()
 }
@@ -133,8 +144,7 @@ async fn setup_needs_the_code_and_works_only_once() {
     assert_eq!(server.post("/api/setup", "", body).await.status, 409);
 
     // Ein Neustart erzeugt einen neuen Code, öffnet aber nichts.
-    server.store.clone().close().await;
-    let server = Server::open(server.directory).await;
+    let server = server.restart(None).await;
     let answer = server
         .post("/api/setup", "", server.setup_body(&server.code))
         .await;
@@ -186,6 +196,8 @@ fn valid_body(path: &str, number: usize) -> Value {
         "/api/session" => credentials("Alex", PASSWORD),
         "/api/password" => json!({ "current_password": PASSWORD, "new_password": PASSWORD }),
         "/api/accounts" => credentials(&format!("Neu {number}"), PASSWORD),
+        "/api/accounts/password" => json!({ "name": "Alex", "new_password": PASSWORD }),
+        "/api/oidc/login" | OIDC_CALLBACK_PATH => Value::Null,
         _ => panic!("Bitte hier eine gültige Anfrage für {path} ergänzen"),
     }
 }
@@ -255,8 +267,10 @@ async fn no_endpoint_makes_an_admin() {
                 }
             }
         }
-        // Die Einrichtung ist schon abgeschlossen.
-        assert_eq!(has_succeeded, path != "/api/setup", "{path}");
+        // Die Einrichtung ist schon abgeschlossen. Die Anmeldung über OIDC braucht
+        // einen Anbieter, ihre Tests stehen in `oidc/tests.rs`.
+        let cannot_succeed = ["/api/setup", "/api/oidc/login", OIDC_CALLBACK_PATH];
+        assert_eq!(has_succeeded, !cannot_succeed.contains(&path), "{path}");
     }
 
     let user = server.sign_in("Alex").await;
@@ -342,6 +356,48 @@ async fn changing_the_password_signs_out_other_devices() {
     assert_eq!(server.session(&kim).await.status, 200);
     for (password, status) in [(PASSWORD, 401), (OTHER_PASSWORD, 204)] {
         let body = credentials("Alex", password);
+        assert_eq!(server.post("/api/session", "", body).await.status, status);
+    }
+}
+
+#[tokio::test]
+async fn admins_reset_passwords_of_other_local_accounts() {
+    let server = Server::with_accounts().await;
+    let devices = [server.sign_in("Alex").await, server.sign_in("Alex").await];
+    let kim = server.sign_in("Kim").await;
+    let reset = async |cookie, name, password| {
+        let body = json!({ "name": name, "new_password": password });
+        let path = "/api/accounts/password";
+        let answer = server.call(Method::PUT, path, cookie, body).await;
+        answer.status.as_u16()
+    };
+
+    assert_eq!(reset("", "Alex", OTHER_PASSWORD).await, 401);
+    // Ohne Adminstatus geht es bei keinem Konto. Die Antwort verrät auch nicht,
+    // welche es gibt.
+    for name in ["Alex", "Kim", "Unbekannt", ""] {
+        assert_eq!(reset(&devices[0], name, OTHER_PASSWORD).await, 403);
+    }
+    // Der lokale Admin kommt nur über den Befehl auf dem Server wieder hinein.
+    assert_eq!(reset(&kim, "KIM", OTHER_PASSWORD).await, 403);
+    assert_eq!(reset(&kim, "Unbekannt", OTHER_PASSWORD).await, 404);
+    assert_eq!(reset(&kim, "", OTHER_PASSWORD).await, 422);
+    assert_eq!(reset(&kim, "Alex", "zu kurz").await, 422);
+    for cookie in devices.iter().chain([&kim]) {
+        assert_eq!(server.session(cookie).await.status, 200);
+    }
+
+    assert_eq!(reset(&kim, "alex", OTHER_PASSWORD).await, 204);
+    for device in &devices {
+        assert_eq!(server.session(device).await.status, 401);
+    }
+    assert_eq!(server.session(&kim).await.status, 200);
+    for (name, password, status) in [
+        ("Alex", PASSWORD, 401),
+        ("Alex", OTHER_PASSWORD, 204),
+        ("Kim", PASSWORD, 204),
+    ] {
+        let body = credentials(name, password);
         assert_eq!(server.post("/api/session", "", body).await.status, status);
     }
 }

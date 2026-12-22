@@ -60,7 +60,7 @@ async fn get_path(address: SocketAddr, path: &'static str) -> String {
 async fn health_reports_ready_only_with_a_working_database() {
     let directory = TempDir::new().unwrap();
     let store = Store::open(directory.path().join("test.db")).await.unwrap();
-    let server = start(router(store.clone(), SetupCode::generate()), PATIENCE).await;
+    let server = start(router(store.clone(), SetupCode::generate(), None), PATIENCE).await;
 
     let response = get_path(server.address, "/health").await;
     assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
@@ -265,6 +265,80 @@ fn setup_code_from_the_log_opens_the_server_and_secrets_stay_out_of_it() {
     let mut log = String::new();
     program.output.read_to_string(&mut log).unwrap();
     assert!(!log.contains("Einmalcode"), "{log}");
+}
+
+fn reset_command(data_dir: &Path, input: &str) -> Output {
+    let mut child = command(data_dir, "127.0.0.1:0")
+        .arg("reset-admin-password")
+        .env("EP_LOG", "debug")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Lehnt der Befehl sofort ab, liest niemand mehr mit.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn reset_command_changes_only_the_password_of_the_existing_admin() {
+    const PASSWORD: &str = "Kabeltrommel-81";
+    const NEW_PASSWORD: &str = "Nebelmaschine-82";
+    let directory = TempDir::new().unwrap();
+    let refused = |input: &str, reason: &str| {
+        let output = reset_command(directory.path(), input);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert!(text.contains(reason), "{text}");
+    };
+    let new_line = format!("{NEW_PASSWORD}\n");
+    refused(&new_line, "noch nicht eingerichtet");
+    // Auch eine leere Datenbank entsteht dabei nicht.
+    assert!(!directory.path().join("event-planner.db").exists());
+
+    let mut program = start_program(directory.path());
+    let line = read_line_with(&mut program.output, "Einmalcode");
+    let code = line.trim().rsplit(' ').next().unwrap();
+    refused(&new_line, "noch nicht eingerichtet");
+
+    let setup = format!(r#"{{"code":"{code}","name":"Kim","password":"{PASSWORD}"}}"#);
+    let response = send(program.address, "POST", "/api/setup", "", &setup);
+    assert!(response.starts_with("HTTP/1.1 201 "), "{response}");
+    let sign_in = |password: &str| {
+        let body = format!(r#"{{"name":"Kim","password":"{password}"}}"#);
+        send(program.address, "POST", "/api/session", "", &body)
+    };
+    let session = |cookie: &str| send(program.address, "GET", "/api/session", cookie, "");
+    let cookie_from = |response: &str| {
+        let (_, cookie) = response.split_once("set-cookie: ").expect(response);
+        cookie.split_once(';').unwrap().0.to_owned()
+    };
+    let old_device = cookie_from(&sign_in(PASSWORD));
+
+    for input in ["", "\n", "zu kurz\n"] {
+        refused(input, "12 bis 256 Zeichen");
+    }
+    let response = session(&old_device);
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+    let (_, account) = response.split_once("\r\n\r\n").unwrap();
+
+    // Der Server läuft weiter. Windows beendet Zeilen mit „\r\n“.
+    let output = reset_command(directory.path(), &format!("{NEW_PASSWORD}\r\n"));
+    assert!(output.status.success(), "{output:?}");
+    let shown = [output.stdout, output.stderr].concat();
+    let shown = String::from_utf8(shown).unwrap();
+    assert!(shown.contains("„Kim“"), "{shown}");
+    for secret in [NEW_PASSWORD, "$argon2"] {
+        assert!(!shown.contains(secret), "{shown}");
+    }
+
+    assert!(session(&old_device).starts_with("HTTP/1.1 401 "));
+    assert!(sign_in(PASSWORD).starts_with("HTTP/1.1 401 "));
+    // Es ist noch dasselbe Konto und weiterhin Admin.
+    let response = session(&cookie_from(&sign_in(NEW_PASSWORD)));
+    assert!(response.ends_with(account), "{response}");
+    assert!(account.contains(r#""is_admin":true"#), "{account}");
 }
 
 fn health_command(data_dir: &Path, address: SocketAddr) -> Output {

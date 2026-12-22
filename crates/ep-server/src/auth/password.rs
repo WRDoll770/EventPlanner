@@ -14,6 +14,12 @@ const MAX_CHARS: usize = 256;
 #[serde(transparent)]
 pub struct Password(String);
 
+impl From<String> for Password {
+    fn from(text: String) -> Self {
+        Self(text)
+    }
+}
+
 impl Password {
     /// Gilt nur für neue Passwörter. Beim Anmelden zählt allein der Vergleich.
     pub fn has_valid_length(&self) -> bool {

@@ -1,6 +1,8 @@
 use std::{env, error::Error, io, net::SocketAddr, process::ExitCode, time::Duration};
 
-use ep_server::{Config, SetupCode, listen_address, query_health, router, serve};
+use ep_server::{
+    Config, SetupCode, listen_address, query_health, reset_admin_password, router, serve,
+};
 use ep_store::Store;
 use tokio::{net::TcpListener, time::timeout};
 use tracing::{info, warn};
@@ -11,8 +13,9 @@ const REQUEST_GRACE: Duration = Duration::from_secs(6);
 const DATABASE_GRACE: Duration = Duration::from_secs(2);
 
 const USAGE: &str = "Aufruf:
-  ep-server          startet den Server
-  ep-server health   prüft, ob der Server auf diesem Rechner bereit ist
+  ep-server                        startet den Server
+  ep-server health                 prüft, ob der Server auf diesem Rechner bereit ist
+  ep-server reset-admin-password   setzt das Passwort des lokalen Admins neu
 
 Die Einstellungen stehen in docs/server.md.";
 
@@ -22,6 +25,7 @@ async fn main() -> ExitCode {
     let result = match arguments.as_slice() {
         [] => run().await,
         [command] if command == "health" => health().await,
+        [command] if command == "reset-admin-password" => reset().await,
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -44,6 +48,10 @@ fn variable(name: &str) -> Option<String> {
 async fn health() -> Result<(), Box<dyn Error>> {
     query_health(listen_address(variable)?).await?;
     Ok(())
+}
+
+async fn reset() -> Result<(), Box<dyn Error>> {
+    reset_admin_password(&Config::read(variable)?).await
 }
 
 async fn run() -> Result<(), Box<dyn Error>> {
@@ -78,7 +86,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
             setup_code.to_readable()
         );
     }
-    let router = router(store.clone(), setup_code);
+    let router = router(store.clone(), setup_code, config.oidc);
     serve(listener, router, shutdown, REQUEST_GRACE).await?;
     if timeout(DATABASE_GRACE, store.close()).await.is_err() {
         warn!("Die Datenbank war noch beschäftigt. Gespeichertes ist trotzdem sicher");
