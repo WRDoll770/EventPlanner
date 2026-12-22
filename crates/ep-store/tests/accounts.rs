@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use ep_core::{Account, AccountName, Id, Permission, PermissionSet, WallTime};
+use ep_core::{AccountName, Id, WallTime};
 use ep_store::{
     AppPassword, LocalLogin, LoginSource, OidcLogin, OidcSettings, OidcTrial, RefreshToken,
     SavedOidcSettings, Store, TokenHash,
@@ -224,26 +224,6 @@ async fn resetting_an_unknown_account_creates_nothing() {
     store.create_local_login(&kim).await.unwrap();
     assert!(!store.reset_password(Id::from_u128(9), "neu").await.unwrap());
     assert!(store.local_login(&kim.name).await.unwrap() == Some(kim));
-}
-
-#[tokio::test]
-async fn permissions_are_loaded_with_the_session() {
-    let directory = TempDir::new().unwrap();
-    let store = open(&directory).await;
-    let kim = login(1, "Kim");
-    store.create_local_login(&kim).await.unwrap();
-    store
-        .start_session(&kim, &TOKEN, day(0), day(1))
-        .await
-        .unwrap();
-    let all: Vec<_> = Permission::ALL.to_vec();
-    for permissions in [&all[..], &all[1..2], &[]] {
-        let permissions: PermissionSet = permissions.iter().copied().collect();
-        let account = Account::new(kim.id, permissions);
-        store.save_permissions(account).await.unwrap();
-        let owner = store.session(&TOKEN, day(0), day(1)).await.unwrap();
-        assert_eq!(owner.unwrap().account, account);
-    }
 }
 
 fn oidc_login(id: u128, name: &str, admin_role: Option<&str>) -> OidcLogin {
@@ -598,4 +578,11 @@ async fn app_passwords_belong_to_one_account_and_are_revoked_one_by_one() {
     assert!(!store.revoke_app_password(kim.id, "b").await.unwrap());
     assert!(store.app_password_owner("b").await.unwrap().is_none());
     assert!(store.app_password_owner("a").await.unwrap().is_some());
+
+    // Eine Sperre schließt auch den Kalender, und das Entsperren öffnet ihn wieder.
+    for blocked in [true, false] {
+        assert!(store.set_blocked(kim.id, blocked).await.unwrap());
+        let owner = store.app_password_owner("a").await.unwrap();
+        assert_eq!(owner.is_none(), blocked);
+    }
 }

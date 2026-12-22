@@ -2,7 +2,10 @@
 
 mod common;
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
 use common::{ALEX, Device, KIM, Mode, PATIENCE, Proxy, Server, case, eventually, now, title};
 use ep_core::{
@@ -15,6 +18,10 @@ use ep_sync::{
     client::{Link, Problem},
 };
 use futures_util::{SinkExt, StreamExt, future::join_all};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
 const EDIT: &[Permission] = &[Permission::EditProjects];
@@ -333,6 +340,72 @@ async fn ended_session_stops_the_connection() {
     assert!(matches!(*device.stopped().await, Problem::NotSignedIn));
     assert_eq!(device.waiting().await, [entry]);
     assert_eq!(count(&server.store.snapshot().await.unwrap()), 0);
+}
+
+/// Rechte gelten sofort, auch wenn das Gerät die ganze Zeit verbunden bleibt.
+#[tokio::test]
+async fn withdrawn_permission_counts_on_an_open_connection() {
+    let server = Server::start(EDIT).await;
+    let mut device = Device::new(&server, ALEX).await;
+    device.connect(&server.address()).await;
+    device.write(case(1), "title", "erlaubt").await;
+    converge(&server, &[&device]).await;
+
+    server.allow(&[]).await;
+    device.write(case(1), "title", "verboten").await;
+    let refused = eventually("die Ablehnung kommt an", async || {
+        let refused = device.store.refused().await.unwrap();
+        (!refused.is_empty()).then_some(refused)
+    })
+    .await;
+    assert_eq!(refused.len(), 1);
+    device.online().await;
+    let snapshot = server.store.snapshot().await.unwrap();
+    assert_eq!(title(&snapshot, case(1)), "erlaubt");
+
+    server.allow(EDIT).await;
+    device.write(case(1), "title", "wieder erlaubt").await;
+    let state = converge(&server, &[&device]).await;
+    assert_eq!(title(&state, case(1)), "wieder erlaubt");
+}
+
+/// Ohne eigene Nachricht des Geräts und ohne auf das nächste Lebenszeichen zu
+/// warten.
+#[tokio::test]
+async fn blocking_an_account_disconnects_its_devices_at_once() {
+    let server = Server::start(EDIT).await;
+    let mut alex = Device::new(&server, ALEX).await;
+    let mut kim = Device::new(&server, KIM).await;
+    for device in [&mut alex, &mut kim] {
+        device.connect(&server.address()).await;
+        device.online().await;
+    }
+    // Hier käme sonst zufällig das erste Lebenszeichen dazwischen.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let start = Instant::now();
+    let request = block_request(&server, ALEX).await;
+    assert!(request.starts_with("HTTP/1.1 204"), "{request}");
+    let problem = alex.stopped().await;
+    assert!(matches!(*problem, Problem::Fault(Fault::NotSignedIn)));
+    assert!(start.elapsed() < Duration::from_secs(10));
+    kim.online().await;
+}
+
+/// Sperrt ein Konto als Kim über die Schnittstelle und liefert die Antwort.
+async fn block_request(server: &Server, account: Id) -> String {
+    let body = format!(r#"{{"account":"{account}","blocked":true}}"#);
+    let request = format!(
+        "PUT /api/accounts/blocked HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Cookie: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        server.cookie(KIM).await,
+        body.len()
+    );
+    let mut stream = TcpStream::connect(server.socket_address()).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    answer
 }
 
 #[tokio::test]

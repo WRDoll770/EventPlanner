@@ -3,6 +3,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, header},
 };
+use ep_core::Id;
 use ep_store::AppPassword;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -13,6 +14,8 @@ use crate::{
     config::OidcConfig,
     server::{endpoints, router},
 };
+
+mod accounts;
 
 pub(super) const PASSWORD: &str = "Kabeltrommel-81";
 const OTHER_PASSWORD: &str = "Nebelmaschine-82";
@@ -200,7 +203,7 @@ async fn only_one_of_two_simultaneous_setups_succeeds() {
 }
 
 /// Eine Anfrage, die an dieser Adresse gelingt, wenn die Person sie stellen darf.
-fn valid_body(path: &str, number: usize) -> Value {
+fn valid_body(path: &str, number: usize, alex: Id) -> Value {
     match path {
         "/health"
         | "/api/sync"
@@ -227,6 +230,11 @@ fn valid_body(path: &str, number: usize) -> Value {
         | "/api/oidc/settings/test-login"
         | "/api/oidc/settings/activate"
         | "/api/oidc/settings/turn-off" => Value::Null,
+        "/api/accounts/permission" => {
+            json!({ "account": alex.to_string(), "permission": "edit_projects", "enabled": true })
+        }
+        "/api/accounts/blocked" => json!({ "account": alex.to_string(), "blocked": false }),
+        "/api/accounts/permission-log" => Value::Null,
         _ => panic!("Bitte hier eine gültige Anfrage für {path} ergänzen"),
     }
 }
@@ -291,7 +299,7 @@ async fn no_endpoint_makes_an_admin() {
                             text.split(';').next().unwrap().to_owned()
                         }
                     };
-                    let mut body = valid_body(path, number);
+                    let mut body = valid_body(path, number, alex.id);
                     if path == "/api/setup" {
                         body["code"] = json!(server.code);
                     }

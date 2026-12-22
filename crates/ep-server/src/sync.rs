@@ -63,6 +63,8 @@ pub struct SyncState {
     key: OnceCell<SecretKey>,
     /// Ändert sich, sobald es neue Bestätigungen gibt.
     news: watch::Sender<()>,
+    /// Ändert sich, sobald Sitzungen vorzeitig enden.
+    sign_ins: watch::Sender<()>,
 }
 
 impl SyncState {
@@ -70,7 +72,14 @@ impl SyncState {
         Self {
             key: OnceCell::new(),
             news: watch::Sender::new(()),
+            sign_ins: watch::Sender::new(()),
         }
+    }
+
+    /// Trennt alle Geräte, deren Sitzung nicht mehr gilt, ohne auf das nächste
+    /// Lebenszeichen zu warten.
+    pub fn recheck_sign_ins(&self) {
+        self.sign_ins.send_replace(());
     }
 }
 
@@ -361,6 +370,7 @@ impl Session<'_> {
         answers: &mut mpsc::Receiver<ServerMessage>,
     ) -> Result<Infallible, End> {
         let mut news = self.state.sync.news.subscribe();
+        let mut sign_ins = self.state.sync.sign_ins.subscribe();
         let mut ping = interval(PING_EVERY);
         ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut sent = self.sent;
@@ -368,6 +378,10 @@ impl Session<'_> {
             sent = self.send_confirmations(sink, sent).await?;
             tokio::select! {
                 changed = news.changed() => changed.map_err(|_| End::Gone)?,
+                changed = sign_ins.changed() => {
+                    changed.map_err(|_| End::Gone)?;
+                    self.signed_in.reload(self.state).await?;
+                }
                 answer = answers.recv() => match answer.ok_or(End::Gone)? {
                     ServerMessage::Fault(fault) => return Err(fault.into()),
                     answer => send(sink, &answer).await?,

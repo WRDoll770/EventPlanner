@@ -404,6 +404,15 @@ async fn admin_status_follows_the_role_of_the_latest_login() {
         answer.await.status.as_u16()
     };
     assert_eq!(create(&first, "Neu 1").await, 201);
+    let kim = server.sign_in("Kim").await;
+    // Ob die Nutzerverwaltung die Person als Admin zeigt.
+    let is_listed_as_admin = async || {
+        let list = server.call(Method::GET, "/api/accounts", &kim, Value::Null);
+        let list = list.await.body;
+        let mut others = list.as_array().unwrap().iter();
+        others.find(|account| account["is_local"] == false).unwrap()["is_admin"].clone()
+    };
+    assert_eq!(is_listed_as_admin().await, true);
 
     // Rolle entzogen: Nach der nächsten Anmeldung gilt das auch am ersten Gerät.
     let revoked = TokenPlan::new(&["user"]);
@@ -412,6 +421,7 @@ async fn admin_status_follows_the_role_of_the_latest_login() {
         assert_eq!(server.session(cookie).await.body["is_admin"], false);
         assert_eq!(create(cookie, "Neu 2").await, 403);
     }
+    assert_eq!(is_listed_as_admin().await, false);
 }
 
 #[tokio::test]

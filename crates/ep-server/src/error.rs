@@ -13,6 +13,8 @@ use tracing::error;
 pub enum ApiError {
     /// Kein lesbares JSON mit genau den erwarteten Angaben.
     BadBody(StatusCode),
+    /// Die Angaben hinter dem Fragezeichen der Adresse stimmen nicht.
+    BadQuery,
     /// Die Anfrage kommt von einer fremden Website.
     ForeignSite,
     WrongSetupCode,
@@ -24,6 +26,10 @@ pub enum ApiError {
     NameTaken,
     /// Nur für Admins, sonst verriete die Antwort, welche Konten es gibt.
     UnknownAccount,
+    /// Passwort neu setzen und Sperren gehen nur bei lokalen Konten.
+    NotLocalAccount,
+    /// Nur nach dem richtigen Passwort.
+    AccountBlocked,
     /// Sagt absichtlich nicht, ob es den Namen gibt.
     WrongLogin,
     WrongCurrentPassword,
@@ -75,7 +81,9 @@ impl ApiError {
             | Self::AppPasswordLabel
             | Self::InvalidOidcSetting(_)
             | Self::OidcProviderUnusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::OidcAttemptMissing | Self::OidcUnknownAddress => StatusCode::BAD_REQUEST,
+            Self::BadQuery | Self::OidcAttemptMissing | Self::OidcUnknownAddress => {
+                StatusCode::BAD_REQUEST
+            }
             Self::OidcNotConfigured => StatusCode::NOT_FOUND,
             Self::WrongLogin | Self::NotSignedIn | Self::OidcFailed | Self::OidcClientRejected => {
                 StatusCode::UNAUTHORIZED
@@ -83,8 +91,11 @@ impl ApiError {
             Self::ForeignSite
             | Self::WrongSetupCode
             | Self::WrongCurrentPassword
+            | Self::AccountBlocked
             | Self::Denied(_) => StatusCode::FORBIDDEN,
-            Self::UnknownAccount | Self::UnknownAppPassword => StatusCode::NOT_FOUND,
+            Self::UnknownAccount | Self::NotLocalAccount | Self::UnknownAppPassword => {
+                StatusCode::NOT_FOUND
+            }
             Self::SetupCompleted(_)
             | Self::NameTaken
             | Self::NoLocalPassword
@@ -101,6 +112,7 @@ impl ApiError {
     fn message(&self) -> String {
         let text = match self {
             Self::BadBody(_) => "Die Anfrage ist kein JSON mit genau den erwarteten Angaben",
+            Self::BadQuery => "Die Angaben in der Adresse stimmen nicht",
             Self::ForeignSite => "Anfragen von anderen Websites sind nicht erlaubt",
             Self::WrongSetupCode => {
                 "Der Einmalcode stimmt nicht. Er steht im Protokoll des Servers"
@@ -113,7 +125,9 @@ impl ApiError {
             }
             Self::UnknownAppPassword => "Dieses App-Passwort gibt es nicht",
             Self::NameTaken => "Diesen Namen gibt es schon",
-            Self::UnknownAccount => "Ein lokales Konto mit diesem Namen gibt es nicht",
+            Self::UnknownAccount => "Dieses Konto gibt es nicht",
+            Self::NotLocalAccount => "Dieses lokale Konto gibt es nicht",
+            Self::AccountBlocked => "Dieses Konto ist gesperrt. Bitte wende dich an einen Admin",
             Self::WrongLogin => "Name oder Passwort ist falsch",
             Self::WrongCurrentPassword => "Das bisherige Passwort ist falsch",
             Self::MustWait(error) => return error.to_string(),

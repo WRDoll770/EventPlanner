@@ -244,3 +244,42 @@ fn only_the_local_admin_changes_login_settings() {
         Err(Denied::NotLocalAdmin)
     );
 }
+
+#[test]
+fn admins_block_every_account_except_the_local_admin() {
+    let setup = completed_setup();
+    let role = KeycloakAdminRole::from_verified_token(&["admin"], "admin");
+    let from_keycloak =
+        Person::from_keycloak_login(Account::new(OTHER, PermissionSet::EMPTY), role);
+    for admin in [local(ADMIN, PermissionSet::EMPTY), from_keycloak] {
+        assert_eq!(admin.check_account_overview(), Ok(()));
+        assert_eq!(admin.check_blocking(USER, &setup), Ok(()));
+        assert_eq!(
+            admin.check_blocking(ADMIN, &setup),
+            Err(Denied::LocalAdminBlocked)
+        );
+    }
+    let user = local(USER, Permission::ALL.into_iter().collect());
+    assert_eq!(user.check_account_overview(), Err(Denied::NotAdmin));
+    for target in [ADMIN, USER, OTHER] {
+        assert_eq!(user.check_blocking(target, &setup), Err(Denied::NotAdmin));
+    }
+}
+
+#[test]
+fn codes_name_exactly_one_permission() {
+    let codes = Permission::ALL.map(Permission::code);
+    assert_eq!(
+        codes,
+        [
+            "edit_projects",
+            "view_all_files",
+            "edit_material",
+            "resolve_conflicts"
+        ]
+    );
+    assert_eq!(codes.map(Permission::from_code), Permission::ALL.map(Some));
+    for unknown in ["", "admin", "Edit_Projects"] {
+        assert_eq!(Permission::from_code(unknown), None);
+    }
+}

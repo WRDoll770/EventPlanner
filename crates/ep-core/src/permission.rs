@@ -35,6 +35,23 @@ impl Permission {
         Self::ResolveConflicts,
     ];
 
+    /// Fester Name für Schnittstellen. Er darf sich nicht mehr ändern.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::EditProjects => "edit_projects",
+            Self::ViewAllFiles => "view_all_files",
+            Self::EditMaterial => "edit_material",
+            Self::ResolveConflicts => "resolve_conflicts",
+        }
+    }
+
+    /// Das Recht zu einem Namen aus [`Self::code`].
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|permission| permission.code() == code)
+    }
+
     const fn applies_to(self, object: Object) -> bool {
         match self {
             Self::EditProjects => matches!(object, Object::Project(_)),
@@ -279,6 +296,29 @@ impl Person {
         Ok(())
     }
 
+    /// Darf die Person alle Konten, ihre Rechte und das Protokoll sehen?
+    pub const fn check_account_overview(self) -> Result<(), Denied> {
+        if self.is_admin {
+            Ok(())
+        } else {
+            Err(Denied::NotAdmin)
+        }
+    }
+
+    /// Darf die Person dieses lokale Konto sperren oder entsperren?
+    ///
+    /// Das geht nur als Admin und nie beim lokalen Admin. Seine Anmeldung muss
+    /// immer möglich bleiben, auch wenn Keycloak ausfällt.
+    pub fn check_blocking(self, target: Id, setup: &InitialSetup) -> Result<(), Denied> {
+        if !self.is_admin {
+            return Err(Denied::NotAdmin);
+        }
+        if setup.local_admin == Some(target) {
+            return Err(Denied::LocalAdminBlocked);
+        }
+        Ok(())
+    }
+
     /// Darf die Person die Anmeldung über Keycloak einstellen?
     ///
     /// Das darf nur der lokale Admin. Wer Anbieter und Adminrolle festlegt,
@@ -299,10 +339,12 @@ pub enum Denied {
     MissingPermission(Permission),
     /// Das Recht gilt nicht für diese Art von Objekt. Das ist ein Fehler im Aufruf.
     WrongObject(Permission),
-    /// Rechte ändern, Konten anlegen und Passwörter neu setzen dürfen nur Admins.
+    /// Konten, Passwörter und Rechte verwalten dürfen nur Admins.
     NotAdmin,
     /// Das Passwort des lokalen Admins setzt nur ein Befehl auf dem Server neu.
     LocalAdminPassword,
+    /// Der lokale Admin lässt sich nicht sperren.
+    LocalAdminBlocked,
     /// Die Anmeldung über Keycloak stellt nur der lokale Admin ein.
     NotLocalAdmin,
 }
@@ -320,6 +362,7 @@ impl fmt::Display for Denied {
             Self::LocalAdminPassword => f.write_str(
                 "Das Passwort des lokalen Admins lässt sich nur direkt auf dem Server neu setzen",
             ),
+            Self::LocalAdminBlocked => f.write_str("Der lokale Admin lässt sich nicht sperren"),
             Self::NotLocalAdmin => {
                 f.write_str("Das darf nur der lokale Admin, der bei der Einrichtung entstanden ist")
             }

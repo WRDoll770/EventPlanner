@@ -17,6 +17,7 @@ mod schema;
 mod snapshot;
 mod store;
 mod sync;
+mod user_management;
 mod write;
 
 pub use accounts::{
@@ -31,3 +32,4 @@ pub use oidc_settings::{OidcSettings, OidcTrial, SavedOidcSettings};
 pub use snapshot::{needs_migration, snapshot};
 pub use store::{Delivery, Store};
 pub use sync::{MainServer, Snapshot};
+pub use user_management::{AccountOverview, PermissionChange};
