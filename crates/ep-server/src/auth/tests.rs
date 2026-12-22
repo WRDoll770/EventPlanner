@@ -103,10 +103,12 @@ impl Server {
     }
 
     pub async fn send(&self, request: axum::http::request::Builder, body: Value) -> Answer {
-        let request = request
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap();
+        let request = request.header(header::CONTENT_TYPE, "application/json");
+        self.send_text(request, &body.to_string()).await
+    }
+
+    pub async fn send_text(&self, request: axum::http::request::Builder, body: &str) -> Answer {
+        let request = request.body(Body::from(body.to_owned())).unwrap();
         let response = self.router.clone().oneshot(request).await.unwrap();
         let (parts, body) = response.into_parts();
         let bytes = to_bytes(body, usize::MAX).await.unwrap();

@@ -13,6 +13,19 @@ import { assertFitsPhone, button, createAccount, grant, heading, nav, scenario, 
 const JSQR = createRequire(import.meta.url).resolve("jsqr");
 
 const file = (name, size) => ({ name, mimeType: "application/octet-stream", buffer: randomBytes(size) });
+
+/** Legt eine Datei auf die Festplatte, für große und für solche, die sich ändern sollen. */
+async function onDisk(name, size, run) {
+  const folder = await mkdtemp(join(tmpdir(), "ep-share-"));
+  try {
+    const path = join(folder, name);
+    await writeFile(path, randomBytes(size));
+    await run(path);
+  } finally {
+    await rm(folder, { recursive: true });
+  }
+}
+
 const filesField = (page) => page.getByLabel("Dateien", { exact: true });
 const card = (page, name) => page.getByRole("listitem").filter({ has: page.getByRole("heading", { level: 2, name }) });
 const linkOn = (page, name) => card(page, name).locator("code").innerText();
@@ -112,10 +125,10 @@ scenario("Mehrere Dateien mit Passwort, auch leere, und der Code im Dunkeln", as
   assert.equal(await status(link), 200);
 }, { serve: serveApp, colorScheme: "dark" });
 
-scenario("Fortschritt sehen und einen laufenden Download abbrechen", async ({ open, server }) => {
+scenario("Fortschritt sehen und einen laufenden Download abbrechen", ({ open, server }) => onDisk("Film.bin", 45 * 1024 * 1024, async (path) => {
   const page = await open();
   await setUp(page, server);
-  await share(page, file("Film.bin", 45 * 1024 * 1024));
+  await share(page, path);
   const link = await linkOn(page, "Film.bin");
   // Dieser Empfänger nimmt nach dem Anfang nichts mehr ab.
   const [answer] = await once(get(`${link}/0`), "response");
@@ -132,7 +145,7 @@ scenario("Fortschritt sehen und einen laufenden Download abbrechen", async ({ op
   await filesField(page).waitFor();
   answer.resume();
   await aborted;
-}, { serve: serveApp });
+}), { serve: serveApp });
 
 scenario("Ohne das Recht fehlt der Knopf, und der Server lehnt selbst ab", async ({ open, server, anotherBrowser }) => {
   const page = await open();
@@ -222,24 +235,17 @@ scenario("Abgelaufenes lässt sich verlängern, mit demselben Link", async ({ op
   assert.equal(await status(link), 200);
 }, { serve: serveApp });
 
-scenario("Eine geänderte Datei fällt beiden Seiten auf", async ({ open, server }) => {
-  const folder = await mkdtemp(join(tmpdir(), "ep-share-"));
-  try {
-    const path = join(folder, "Plan.bin");
-    await writeFile(path, randomBytes(1000));
-    const page = await open();
-    await setUp(page, server);
-    await share(page, path);
-    const link = await linkOn(page, "Plan.bin");
-    await writeFile(path, randomBytes(2000));
-    const answer = await fetch(`${link}/0`);
-    assert.equal(answer.status, 503);
-    assert.match(await answer.text(), /nicht mehr lesen/);
-    await card(page, "Plan.bin").getByText("„Plan.bin“ lässt sich nicht mehr laden.").waitFor();
-  } finally {
-    await rm(folder, { recursive: true });
-  }
-}, { serve: serveApp });
+scenario("Eine geänderte Datei fällt beiden Seiten auf", ({ open, server }) => onDisk("Plan.bin", 1000, async (path) => {
+  const page = await open();
+  await setUp(page, server);
+  await share(page, path);
+  const link = await linkOn(page, "Plan.bin");
+  await writeFile(path, randomBytes(2000));
+  const answer = await fetch(`${link}/0`);
+  assert.equal(answer.status, 503);
+  assert.match(await answer.text(), /nicht mehr lesen/);
+  await card(page, "Plan.bin").getByText("„Plan.bin“ lässt sich nicht mehr laden.").waitFor();
+}), { serve: serveApp });
 
 scenario("Beim Schließen und Abmelden warnt die Seite, solange geteilt wird", async ({ open, server }) => {
   const page = await open();

@@ -404,8 +404,9 @@ impl Store {
 
     /// Beendet die Sitzung, deren Token der Anbieter bei `check` abgelehnt hat.
     ///
-    /// Hat danach keine Sitzung des Kontos mehr ein Token, enden auch die übrigen.
-    /// Für sie kann niemand mehr bestätigen, dass das Konto noch gilt.
+    /// Hat danach keine Sitzung des Kontos mehr ein Token, enden auch die übrigen,
+    /// und App-Passwörter gelten bis zur nächsten Anmeldung nicht mehr. Niemand kann
+    /// mehr bestätigen, dass das Konto noch gilt.
     pub async fn reject_oidc_session(&self, check: &OidcCheck) -> Result<(), StoreError> {
         let mut transaction = self.write().await?;
         sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
@@ -416,6 +417,13 @@ impl Store {
             "DELETE FROM sessions WHERE account = ?1 AND NOT EXISTS (
                  SELECT 1 FROM sessions WHERE account = ?1 AND refresh_token IS NOT NULL
              )",
+        )
+        .bind(id_blob(check.account))
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query(
+            "UPDATE oidc_logins SET checked_at = 0
+             WHERE account = ?1 AND NOT EXISTS (SELECT 1 FROM sessions WHERE account = ?1)",
         )
         .bind(id_blob(check.account))
         .execute(&mut *transaction)
@@ -470,25 +478,46 @@ impl Store {
         }))
     }
 
+    /// Meldet ein Gerät ab. Die Sitzung gilt sofort nicht mehr, auch wenn ihr Token
+    /// zum Nachfragen für den Kalender noch gebraucht wird.
     pub async fn end_session(&self, token: &TokenHash) -> Result<(), StoreError> {
         let mut write = self.write().await?;
-        sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+        sqlx::query("UPDATE sessions SET expires_at = 0 WHERE token_hash = ?")
             .bind(token.as_slice())
             .execute(&mut *write)
             .await?;
+        delete_expired_sessions(&mut write, WallTime::from_unix_millis(0)).await?;
         write.commit().await?;
         Ok(())
     }
 }
 
+/// Räumt abgelaufene Sitzungen weg.
+///
+/// Hat ein Konto App-Passwörter, bleibt von seinen Sitzungen mit einem Token zum
+/// Nachfragen immer die neueste stehen. Anmelden kann sich damit niemand mehr. Der
+/// Server erfährt so aber auch dann von einer Sperre, wenn die Person nur noch den
+/// Kalender nutzt.
 async fn delete_expired_sessions(
     connection: &mut SqliteConnection,
     now: WallTime,
 ) -> Result<(), StoreError> {
-    sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
-        .bind(millis(now))
-        .execute(connection)
-        .await?;
+    sqlx::query(
+        "DELETE FROM sessions
+         WHERE expires_at <= ? AND NOT (
+             refresh_token IS NOT NULL
+             AND EXISTS (SELECT 1 FROM app_passwords WHERE account = sessions.account)
+             AND NOT EXISTS (
+                 SELECT 1 FROM sessions AS newer
+                 WHERE newer.account = sessions.account AND newer.refresh_token IS NOT NULL
+                   AND (newer.expires_at, newer.token_hash)
+                       > (sessions.expires_at, sessions.token_hash)
+             )
+         )",
+    )
+    .bind(millis(now))
+    .execute(connection)
+    .await?;
     Ok(())
 }
 
@@ -554,7 +583,7 @@ pub fn read_source(row: &SqliteRow) -> Result<LoginSource, StoreError> {
     })
 }
 
-fn read_login(row: &SqliteRow) -> Result<LocalLogin, StoreError> {
+pub fn read_login(row: &SqliteRow) -> Result<LocalLogin, StoreError> {
     Ok(LocalLogin {
         id: read_id(row, "id")?,
         name: read_name(row, "name")?,

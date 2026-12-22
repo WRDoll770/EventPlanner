@@ -18,15 +18,18 @@ const { chromium } = createRequire(import.meta.url)("playwright");
 export const DIST = new URL("../dist/", import.meta.url);
 const TYPES = { html: "text/html", js: "text/javascript", wasm: "application/wasm", css: "text/css", woff2: "font/woff2" };
 
+/** Führt im Testbrowser auf diesen Rechner, zählt dort aber wie jede fremde Adresse als nicht sicher. */
+export const OTHER_HOST = "planer.test";
 // Unter diesen Namen erreicht der Browser den Server mit `serveBehindProxy`.
 const INTERNET = "plan.example.com";
 const LOCAL = "lan.example.com";
 
 let browser;
 before(async () => {
-  const names = `--host-resolver-rules=MAP ${INTERNET} 127.0.0.1, MAP ${LOCAL} 127.0.0.1`;
+  const hosts = [OTHER_HOST, INTERNET, LOCAL];
+  const names = `--host-resolver-rules=${hosts.map((host) => `MAP ${host} 127.0.0.1`).join()}`;
   // Ein Proxy aus der Umgebung würde die Namen selbst im Internet suchen.
-  const direct = [process.env.no_proxy ?? process.env.NO_PROXY, INTERNET, LOCAL].filter(Boolean).join();
+  const direct = [process.env.no_proxy ?? process.env.NO_PROXY, ...hosts].filter(Boolean).join();
   const env = { ...process.env, no_proxy: direct, NO_PROXY: direct };
   browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader", names], env });
 });

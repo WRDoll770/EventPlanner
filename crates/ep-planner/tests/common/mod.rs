@@ -52,6 +52,7 @@ impl Store {
         );
     }
 
+    #[allow(dead_code, reason = "nicht jede Testdatei importiert")]
     pub fn import(&mut self, import: &Import) -> Merged {
         let mut next = self.next + 5_000_000;
         let merged = merge(&self.history, PROJECT, import, || {
