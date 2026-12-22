@@ -1,0 +1,26 @@
+[package]
+name = "ep-store"
+description = "Dauerhafter Speicher des Event Planners für Server und Desktop-Apps"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+blake3 = "1.8.9"
+ep-core = { path = "../ep-core" }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
+
+[dev-dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+tempfile = "3.27.0"
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread"] }
+
+# Startet sich selbst als zweiten Prozess und braucht dafür ein eigenes `main`.
+[[test]]
+name = "crash"
+harness = false
