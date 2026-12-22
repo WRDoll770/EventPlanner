@@ -1,0 +1,565 @@
+//! Prüft die App mit einem echten Hauptserver, ohne Fenster.
+
+mod common;
+
+use std::{collections::BTreeSet, fs, time::Duration};
+
+use common::TestServer;
+use ep_app::Backend;
+use ep_core::{
+    Action, Answer as Reply, Field, Id, ObjectRef, PackingEntry, Project, StockItem, Value,
+};
+use ep_json::{
+    Account, Answer, DecideRequest, Link, Overview, Place, ServerAnswer, ServerRequest, Snapshot,
+    WriteRequest, decode, decode_decision,
+};
+use ep_store::Store;
+use serde_json::{Value as Json, json};
+use tempfile::TempDir;
+
+const PASSWORD: &str = "nur für Tests erfunden";
+const GALA: Id = Id::from_u128(1);
+const FAIR: Id = Id::from_u128(2);
+const LAMP: Id = Id::from_u128(3);
+/// Großzügig, weil Rechner in der Prüfung langsam sein können.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+fn named(object: ObjectRef, field: &str, text: &str) -> (ObjectRef, Action) {
+    let action = Action::Set {
+        field: Field::new(field),
+        value: Value::Text(text.to_owned()),
+    };
+    (object, action)
+}
+
+fn project(id: Id, name: &str) -> (ObjectRef, Action) {
+    named(Project::object(id), "name", name)
+}
+
+/// Der Stand, wie ihn die Oberfläche aus einer Antwort liest.
+fn read(answer: &Answer) -> Snapshot {
+    let account = Account {
+        id: Some(answer.author.parse().unwrap()),
+        may_resolve: answer.may_resolve,
+        ..Account::default()
+    };
+    let changes = answer.entries.iter().map(|text| decode(text).unwrap());
+    let decisions = &answer.decisions;
+    let decisions = decisions.iter().map(|text| decode_decision(text).unwrap());
+    Snapshot::new(account, changes, decisions)
+}
+
+fn names(state: &Snapshot) -> Vec<String> {
+    let projects = Project::all(&state.current).into_iter();
+    projects.map(|project| project.name).collect()
+}
+
+/// Eine App mit eigenem Ordner.
+struct App {
+    backend: Backend,
+    account: Option<Id>,
+    folder: TempDir,
+}
+
+impl App {
+    async fn new() -> Self {
+        let folder = TempDir::new().unwrap();
+        Self {
+            backend: Backend::open(folder.path()).await.unwrap(),
+            account: None,
+            folder,
+        }
+    }
+
+    async fn restart(self) -> Self {
+        drop(self.backend);
+        Self {
+            backend: Backend::open(self.folder.path()).await.unwrap(),
+            ..self
+        }
+    }
+
+    async fn send(&self, method: &str, path: &str, body: Json) -> ServerAnswer {
+        let request = ServerRequest {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            body: Some(body.to_string()),
+        };
+        self.backend.request(request).await.unwrap()
+    }
+
+    async fn sign_in(&mut self, name: &str) {
+        let body = json!({ "name": name, "password": PASSWORD });
+        let answer = self.send("POST", "api/session", body).await;
+        assert!(matches!(answer.status, 200 | 204), "{answer:?}");
+        let Place::SignedIn { id, .. } = self.place().await else {
+            panic!("nicht angemeldet");
+        };
+        self.account = Some(id.parse().unwrap());
+    }
+
+    async fn place(&self) -> Place {
+        self.backend.overview(0).await.place
+    }
+
+    async fn state(&self) -> Snapshot {
+        read(&self.backend.load(self.account).await.unwrap())
+    }
+
+    async fn write(&self, actions: &[(ObjectRef, Action)]) {
+        loop {
+            let request = WriteRequest::new(&self.state().await, actions);
+            let answer = self.backend.write(self.account, request).await.unwrap();
+            if answer.done {
+                return;
+            }
+        }
+    }
+
+    /// Wartet wie die Oberfläche auf Neues, bis `check` stimmt.
+    async fn until(&self, what: &str, check: impl AsyncFn(&Overview) -> bool) {
+        let waiting = async {
+            let mut seen = 0;
+            loop {
+                let overview = self.backend.overview(seen).await;
+                if check(&overview).await {
+                    return;
+                }
+                seen = overview.version;
+            }
+        };
+        let result = tokio::time::timeout(PATIENCE, waiting).await;
+        assert!(result.is_ok(), "Zu lange gewartet: {what}");
+    }
+
+    async fn until_link(&self, wanted: Link) {
+        let is_wanted = async |overview: &Overview| matches!(&overview.place, Place::SignedIn { link, .. } if *link == wanted);
+        self.until(&format!("{wanted:?}"), is_wanted).await;
+    }
+
+    async fn until_names(&self, wanted: &[&str]) {
+        let is_there = async |_: &Overview| {
+            let state = self.state().await;
+            names(&state) == wanted && state.waiting.is_empty()
+        };
+        self.until(&format!("{wanted:?}"), is_there).await;
+    }
+}
+
+/// Ein eingerichteter Server mit dem Admin Kim und dem Konto Alex.
+async fn server(folder: &TempDir) -> (TestServer, App) {
+    let server = TestServer::start(folder.path(), None).await;
+    let mut kim = App::new().await;
+    kim.backend.connect(Some(&server.address)).await.unwrap();
+    let body = json!({ "code": server.code, "name": "Kim", "password": PASSWORD });
+    let answer = kim.send("POST", "api/setup", body).await;
+    assert!(matches!(answer.status, 200..=204), "{answer:?}");
+    kim.sign_in("Kim").await;
+    let body = json!({ "name": "Alex", "password": PASSWORD });
+    let answer = kim.send("POST", "api/accounts", body).await;
+    assert!(matches!(answer.status, 200..=204), "{answer:?}");
+    (server, kim)
+}
+
+async fn alex(server: &TestServer) -> App {
+    let mut app = App::new().await;
+    app.backend.connect(Some(&server.address)).await.unwrap();
+    app.sign_in("Alex").await;
+    app
+}
+
+/// Schaltet ein Recht von Alex.
+async fn allow(kim: &App, alex: &App, permission: &str) {
+    let body = json!({
+        "account": alex.account.unwrap().to_string(),
+        "permission": permission,
+        "enabled": true,
+    });
+    let answer = kim.send("PUT", "api/accounts/permission", body).await;
+    assert!(matches!(answer.status, 200..=204), "{answer:?}");
+}
+
+#[tokio::test]
+async fn first_start_asks_and_remembers_the_choice() {
+    let folder = TempDir::new().unwrap();
+    let server = TestServer::start(folder.path(), None).await;
+    let app = App::new().await;
+    assert_eq!(app.place().await, Place::Undecided);
+    app.backend.connect(None).await.unwrap();
+    let app = app.restart().await;
+    assert_eq!(app.place().await, Place::Local);
+
+    let address = format!("{}/", server.address);
+    app.backend.connect(Some(&address)).await.unwrap();
+    let app = app.restart().await;
+    let signed_out = Place::SignedOut {
+        server: server.address.clone(),
+    };
+    assert_eq!(app.place().await, signed_out);
+
+    // Eine falsche Adresse ändert nichts.
+    for (address, reason) in [
+        ("http://planer.example.com", "https://"),
+        ("http://127.0.0.1:9", "nicht erreichbar"),
+        ("", "https://"),
+    ] {
+        let error = app.backend.connect(Some(address)).await.unwrap_err();
+        assert!(error.to_string().contains(reason), "{address}: {error}");
+    }
+    assert_eq!(app.place().await, signed_out);
+}
+
+#[tokio::test]
+async fn two_apps_share_their_changes_and_work_offline() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    let alex = alex(&server).await;
+    kim.write(&[project(GALA, "Gala")]).await;
+    alex.until_names(&["Gala"]).await;
+    kim.until_names(&["Gala"]).await;
+
+    // Ohne Server startet die App mit demselben Konto und denselben Daten.
+    let address = server.stop().await;
+    kim.until_link(Link::Offline).await;
+    let kim = kim.restart().await;
+    assert_eq!(names(&kim.state().await), ["Gala"]);
+    kim.write(&[project(GALA, "Gala im Park")]).await;
+    assert_eq!(kim.state().await.waiting.len(), 1);
+
+    // Der neue Server hat dieselben Daten und hört auf dieselbe Adresse.
+    let _server = TestServer::start(folder.path(), Some(&address)).await;
+    alex.until_names(&["Gala im Park"]).await;
+    kim.until_names(&["Gala im Park"]).await;
+}
+
+#[tokio::test]
+async fn session_stays_inside_the_app() {
+    let folder = TempDir::new().unwrap();
+    let (server, mut kim) = server(&folder).await;
+    let body = json!({ "name": "Kim", "password": PASSWORD });
+    let answer = kim.send("POST", "api/session", body).await;
+    assert!(!format!("{answer:?}").contains("ep_session"));
+    assert!(!format!("{:?}", kim.place().await).contains("ep_session"));
+
+    // Außerhalb der Schnittstelle fragt die App nichts ab.
+    for path in ["health", "https://example.com/api/x", "api/../health"] {
+        let request = ServerRequest {
+            method: "GET".to_owned(),
+            path: path.to_owned(),
+            body: None,
+        };
+        assert!(kim.backend.request(request).await.is_err(), "{path}");
+    }
+
+    let old = kim.account.take();
+    let answer = kim.send("DELETE", "api/session", Json::Null).await;
+    assert_eq!(answer.status, 204);
+    let signed_out = Place::SignedOut {
+        server: server.address.clone(),
+    };
+    assert_eq!(kim.place().await, signed_out);
+    let saved = fs::read_to_string(kim.folder.path().join("verbindung.json")).unwrap();
+    assert!(!saved.contains("ep_session"));
+    // Eine Seite, die noch das alte Konto zeigt, bekommt keine anderen Daten.
+    assert!(kim.backend.load(old).await.is_err());
+}
+
+/// Legt Zoe mit einem temporären Passwort an und meldet sie in einer App an.
+async fn zoe(server: &TestServer, kim: &App) -> App {
+    let body = json!({ "name": "Zoe", "password": PASSWORD, "is_temporary": true });
+    assert_eq!(kim.send("POST", "api/accounts", body).await.status, 201);
+    let app = App::new().await;
+    app.backend.connect(Some(&server.address)).await.unwrap();
+    let body = json!({ "name": "Zoe", "password": PASSWORD });
+    let answer = app.send("POST", "api/session", body).await;
+    assert_eq!(answer.status, 204, "{answer:?}");
+    app
+}
+
+async fn needs_new_password(app: &App) -> bool {
+    let answer = app.send("GET", "api/session", Json::Null).await;
+    assert_eq!(answer.status, 200, "{answer:?}");
+    let body: Json = serde_json::from_str(&answer.body.unwrap()).unwrap();
+    body["needs_new_password"].as_bool().unwrap()
+}
+
+#[tokio::test]
+async fn temporary_password_is_replaced_before_the_app_signs_in() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    kim.write(&[project(GALA, "Gala")]).await;
+    let mut zoe = zoe(&server, &kim).await;
+    let signed_out = Place::SignedOut {
+        server: server.address.clone(),
+    };
+    assert!(needs_new_password(&zoe).await);
+    assert_eq!(zoe.place().await, signed_out);
+    let answer = zoe.send("GET", "api/people", Json::Null).await;
+    assert_eq!(answer.status, 403);
+
+    let change = async |new: &str| {
+        let body = json!({ "current_password": PASSWORD, "new_password": new });
+        zoe.send("PUT", "api/password", body).await.status
+    };
+    assert_eq!(change(PASSWORD).await, 422);
+    assert_eq!(zoe.place().await, signed_out);
+    assert_eq!(change("ein ganz anderes Passwort").await, 204);
+    let Place::SignedIn { id, name, .. } = zoe.place().await else {
+        panic!("nicht angemeldet");
+    };
+    assert_eq!(name, "Zoe");
+    zoe.account = Some(id.parse().unwrap());
+    assert!(!needs_new_password(&zoe).await);
+    zoe.until_names(&["Gala"]).await;
+
+    // Auch nach einem Neustart ist Zoe noch angemeldet.
+    let zoe = zoe.restart().await;
+    zoe.until_link(Link::Online).await;
+}
+
+#[tokio::test]
+async fn sign_in_with_a_temporary_password_can_be_given_up() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    let zoe = zoe(&server, &kim).await;
+    let answer = zoe.send("DELETE", "api/session", Json::Null).await;
+    assert_eq!(answer.status, 204);
+    let answer = zoe.send("GET", "api/session", Json::Null).await;
+    assert_eq!(answer.status, 401);
+
+    // Das Cookie steht nie auf der Platte.
+    let body = json!({ "name": "Zoe", "password": PASSWORD });
+    let answer = zoe.send("POST", "api/session", body).await;
+    assert_eq!(answer.status, 204, "{answer:?}");
+    assert!(needs_new_password(&zoe).await);
+    let saved = fs::read_to_string(zoe.folder.path().join("verbindung.json")).unwrap();
+    assert!(!saved.contains("ep_session"));
+    let zoe = zoe.restart().await;
+    let answer = zoe.send("GET", "api/session", Json::Null).await;
+    assert_eq!(answer.status, 401);
+}
+
+#[tokio::test]
+async fn ended_session_is_noticed_and_nothing_is_lost() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    let mut alex = alex(&server).await;
+    allow(&kim, &alex, "edit_projects").await;
+    alex.until_link(Link::Online).await;
+    let body = json!({ "account": alex.account.unwrap().to_string(), "blocked": true });
+    let answer = kim.send("PUT", "api/accounts/blocked", body).await;
+    assert!(matches!(answer.status, 200..=204), "{answer:?}");
+    alex.until_link(Link::Expired).await;
+    alex.write(&[project(GALA, "Gala")]).await;
+
+    let body = json!({ "account": alex.account.unwrap().to_string(), "blocked": false });
+    kim.send("PUT", "api/accounts/blocked", body).await;
+    let answer = alex.send("DELETE", "api/session", Json::Null).await;
+    assert_eq!(answer.status, 204);
+    alex.sign_in("Alex").await;
+    alex.until_names(&["Gala"]).await;
+    kim.until_names(&["Gala"]).await;
+}
+
+#[tokio::test]
+async fn changes_return_after_the_server_restored_a_backup() {
+    let folder = TempDir::new().unwrap();
+    let (server, mut kim) = server(&folder).await;
+    kim.write(&[project(GALA, "Gala")]).await;
+    kim.until_names(&["Gala"]).await;
+
+    let address = server.stop().await;
+    let database = folder.path().join("server.db");
+    let backup = folder.path().join("backup.db");
+    // Vorher schreiben, was SQLite noch in einer zweiten Datei hält.
+    Store::open(&database).await.unwrap().close().await;
+    fs::copy(&database, &backup).unwrap();
+    let server = TestServer::start(folder.path(), Some(&address)).await;
+    kim.write(&[project(FAIR, "Messe")]).await;
+    kim.until_names(&["Gala", "Messe"]).await;
+
+    server.stop().await;
+    Store::open(&database).await.unwrap().close().await;
+    fs::copy(&backup, &database).unwrap();
+    let store = Store::open(&database).await.unwrap();
+    // So endet auch `ep-server restore`.
+    store.finish_restore(Some(Id::from_u128(7))).await.unwrap();
+    store.close().await;
+    let server = TestServer::start(folder.path(), Some(&address)).await;
+    kim.until_link(Link::Expired).await;
+    assert_eq!(names(&kim.state().await), ["Gala", "Messe"]);
+    let answer = kim.send("DELETE", "api/session", Json::Null).await;
+    assert_eq!(answer.status, 204);
+    kim.sign_in("Kim").await;
+
+    // Der Server hat die Messe nur von Kims App.
+    let alex = alex(&server).await;
+    alex.until_names(&["Gala", "Messe"]).await;
+    kim.until_names(&["Gala", "Messe"]).await;
+    assert!(kim.state().await.refused.is_empty());
+}
+
+#[tokio::test]
+async fn only_chosen_local_projects_reach_the_server() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    let mut app = App::new().await;
+    app.backend.connect(None).await.unwrap();
+    app.write(&[
+        named(StockItem::object(LAMP), "title", "Lampe"),
+        named(StockItem::object(Id::from_u128(4)), "title", "Kabel"),
+        project(GALA, "Gala"),
+        project(FAIR, "Messe"),
+    ])
+    .await;
+    let state = app.state().await;
+    let entry = Id::from_u128(9);
+    app.write(&PackingEntry::plan(&state.current, GALA, LAMP, 2, entry))
+        .await;
+
+    app.backend.connect(Some(&server.address)).await.unwrap();
+    app.sign_in("Alex").await;
+    // Anmelden allein gibt noch nichts weiter.
+    app.until_link(Link::Online).await;
+    assert!(names(&app.state().await).is_empty());
+
+    // Ohne das nötige Recht bleibt alles hier.
+    let chosen = BTreeSet::from([GALA]);
+    let error = app.backend.hand_over(&chosen).await.unwrap_err();
+    assert!(error.to_string().contains("Recht"), "{error}");
+    let local = read(&app.backend.load_local().await.unwrap());
+    assert_eq!(names(&local), ["Gala", "Messe"]);
+    assert!(names(&app.state().await).is_empty());
+
+    allow(&kim, &app, "edit_projects").await;
+    allow(&kim, &app, "edit_material").await;
+    // Mit der neuen Anmeldung kennt die App die Rechte sofort.
+    app.sign_in("Alex").await;
+    app.backend.hand_over(&chosen).await.unwrap();
+    kim.until_names(&["Gala"]).await;
+    let state = kim.state().await;
+    let stock = StockItem::all(&state.current);
+    assert_eq!(stock.len(), 1);
+    assert_eq!(stock[0].title, "Lampe");
+    assert!(
+        PackingEntry::find(
+            &state.current,
+            ObjectRef {
+                project: GALA,
+                object: entry
+            }
+        )
+        .is_some()
+    );
+
+    // Hier ist nur noch das andere, und das Übergebene ist wiederherstellbar.
+    let local = read(&app.backend.load_local().await.unwrap());
+    assert_eq!(names(&local), ["Messe"]);
+    assert!(local.history.object_state(Project::object(GALA)).is_some());
+
+    // Alex kann weiterarbeiten, und ein zweites Projekt nimmt das Material nicht doppelt mit.
+    app.until_names(&["Gala"]).await;
+    app.backend.hand_over(&[FAIR].into()).await.unwrap();
+    kim.until_names(&["Gala", "Messe"]).await;
+    assert!(app.state().await.refused.is_empty());
+    assert!(app.backend.hand_over(&[FAIR].into()).await.is_err());
+}
+
+#[tokio::test]
+async fn refused_changes_show_their_reason_until_discarded() {
+    let folder = TempDir::new().unwrap();
+    let (server, _kim) = server(&folder).await;
+    let alex = alex(&server).await;
+    alex.write(&[project(GALA, "Gala")]).await;
+    let is_refused = async |_: &Overview| alex.state().await.refused.len() == 1;
+    alex.until("Ablehnung", is_refused).await;
+    let state = alex.state().await;
+    assert!(names(&state).is_empty());
+    let ids = [state.refused[0].0.id].into();
+    let account = alex.account;
+    alex.backend.discard_refused(account, &ids).await.unwrap();
+    assert!(alex.state().await.refused.is_empty());
+}
+
+#[tokio::test]
+async fn admin_decides_a_conflict_in_the_app() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    let alex = alex(&server).await;
+    allow(&kim, &alex, "edit_projects").await;
+    kim.write(&[project(GALA, "Gala")]).await;
+    alex.until_names(&["Gala"]).await;
+    kim.until_names(&["Gala"]).await;
+
+    // Beide ändern dasselbe, ohne voneinander zu wissen.
+    let address = server.stop().await;
+    kim.until_link(Link::Offline).await;
+    alex.until_link(Link::Offline).await;
+    kim.write(&[project(GALA, "von Kim")]).await;
+    alex.write(&[project(GALA, "von Alex")]).await;
+    let _server = TestServer::start(folder.path(), Some(&address)).await;
+    let question = |state: &Snapshot| {
+        let answer = Reply::KeepUser(alex.account.unwrap());
+        state.view(|view| {
+            let object = view.object(Project::object(GALA)).unwrap();
+            object.answer(&answer, kim.account.unwrap()).ok()
+        })
+    };
+    let is_open = async |_: &Overview| {
+        let state = kim.state().await;
+        question(&state).is_some_and(|choices| !choices.is_empty())
+    };
+    kim.until("Konflikt", is_open).await;
+
+    let state = kim.state().await;
+    assert!(state.account.may_resolve);
+    let me = kim.account.unwrap();
+    let now = ep_core::WallTime::from_unix_millis(1);
+    let made = state.decide(&question(&state).unwrap(), now, me, me);
+    let request = DecideRequest::new(&state, made.unwrap().unwrap());
+    let answer = kim.backend.decide(kim.account, request).await.unwrap();
+    assert!(answer.done);
+    assert_eq!(names(&read(&answer)), ["von Alex"]);
+    kim.until_names(&["von Alex"]).await;
+    alex.until_names(&["von Alex"]).await;
+}
+
+#[tokio::test]
+async fn new_server_at_the_same_address_needs_consent() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    kim.write(&[project(GALA, "Gala")]).await;
+    kim.until_names(&["Gala"]).await;
+    let address = server.stop().await;
+    kim.until_link(Link::Offline).await;
+
+    // Dieselben Konten, aber ein neuer Schlüssel, wie nach einem Umzug.
+    let copy = TempDir::new().unwrap();
+    let store = ep_store::Store::open(folder.path().join("server.db"));
+    store.await.unwrap().close().await;
+    fs::copy(
+        folder.path().join("server.db"),
+        copy.path().join("server.db"),
+    )
+    .unwrap();
+    remove_key(copy.path()).await;
+    let _server = TestServer::start(copy.path(), Some(&address)).await;
+    kim.until_link(Link::OtherServer).await;
+    kim.write(&[project(GALA, "Gala im Park")]).await;
+    kim.backend.trust_new_server().await.unwrap();
+    kim.until_link(Link::Online).await;
+    kim.until_names(&["Gala im Park"]).await;
+}
+
+async fn remove_key(folder: &std::path::Path) {
+    use sqlx::Connection;
+
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(folder.join("server.db"));
+    let connection = sqlx::SqliteConnection::connect_with(&options).await;
+    let mut connection = connection.unwrap();
+    sqlx::query("DELETE FROM own_key")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+}

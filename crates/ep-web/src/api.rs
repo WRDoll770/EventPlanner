@@ -1,11 +1,19 @@
-//! Anfragen an den Hauptserver, von dem diese Seite stammt.
+//! Anfragen an den Hauptserver. Im Browser ist das der, von dem die Seite stammt,
+//! in der Desktop-App der, den die Person gewählt hat.
 
 pub mod accounts;
+pub mod app_passwords;
+pub mod backups;
+pub mod login_service;
 
 use std::collections::BTreeMap;
 
 use ep_core::{Id, Permission};
-use js_sys::{JSON, Object, Reflect};
+use ep_web_store::{
+    app::{self, ServerRequest},
+    is_desktop_app,
+};
+use js_sys::{Array, JSON, JsString, Object, Reflect};
 use leptos::prelude::window;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -68,8 +76,12 @@ pub async fn server_info() -> Result<ServerInfo, ApiError> {
 pub struct SessionInfo {
     pub account: Account,
     pub is_admin: bool,
+    /// Hat das Konto hier ein eigenes Passwort?
+    pub is_local: bool,
     /// Darf die Person Konflikte entscheiden?
     pub may_resolve: bool,
+    /// Hat ein Admin das Passwort vergeben, und die Person noch kein eigenes?
+    pub needs_new_password: bool,
 }
 
 /// Wer in diesem Browser angemeldet ist.
@@ -77,14 +89,17 @@ pub async fn session() -> Result<SessionInfo, ApiError> {
     let answer = send("GET", "api/session", &[]).await?;
     let text = |name| field(&answer, name).and_then(|value| value.as_string());
     let id = text("id").and_then(|id| id.parse().ok());
-    let is_admin = field(&answer, "is_admin").and_then(|value| value.as_bool());
+    let flag = |name| field(&answer, name).and_then(|value| value.as_bool());
+    let (is_admin, is_local) = (flag("is_admin"), flag("is_local"));
     let permissions = field(&answer, "permissions").map(|value| js_sys::Array::from(&value));
-    match (id, text("name"), is_admin, permissions) {
-        (Some(id), Some(name), Some(is_admin), Some(permissions)) => Ok(SessionInfo {
+    match (id, text("name"), is_admin.zip(is_local), permissions) {
+        (Some(id), Some(name), Some((is_admin, is_local)), Some(permissions)) => Ok(SessionInfo {
             account: Account { id, name },
             is_admin,
+            is_local,
             may_resolve: is_admin
                 || permissions.includes(&Permission::ResolveConflicts.code().into(), 0),
+            needs_new_password: flag("needs_new_password") == Some(true),
         }),
         _ => Err(ApiError::Unreachable),
     }
@@ -92,15 +107,10 @@ pub async fn session() -> Result<SessionInfo, ApiError> {
 
 /// Die Namen aller Personen, die auf dem Server ein Konto haben.
 pub async fn people() -> Result<BTreeMap<Id, String>, ApiError> {
-    let answer = send("GET", "api/people", &[]).await?;
-    let list: &js_sys::Array = answer.dyn_ref().ok_or(ApiError::Unreachable)?;
-    list.iter()
-        .map(|person| {
-            let text = |name| field(&person, name).and_then(|value| value.as_string());
-            Some((text("id")?.parse().ok()?, text("name")?))
-        })
-        .collect::<Option<_>>()
-        .ok_or(ApiError::Unreachable)
+    let people = read_list(&send("GET", "api/people", &[]).await?, |person| {
+        Some((text(person, "id")?.parse().ok()?, text(person, "name")?))
+    })?;
+    Ok(people.into_iter().collect())
 }
 
 pub async fn sign_in(name: &str, password: &str) -> Result<(), ApiError> {
@@ -110,6 +120,15 @@ pub async fn sign_in(name: &str, password: &str) -> Result<(), ApiError> {
 
 pub async fn sign_out() -> Result<(), ApiError> {
     send("DELETE", "api/session", &[]).await.map(drop)
+}
+
+/// Meldet danach alle anderen Geräte dieses Kontos ab.
+pub async fn change_password(current: &str, new: &str) -> Result<(), ApiError> {
+    let body = [
+        ("current_password", current.into()),
+        ("new_password", new.into()),
+    ];
+    send("PUT", "api/password", &body).await.map(drop)
 }
 
 /// Legt den lokalen Admin an. Angemeldet ist er danach noch nicht.
@@ -125,44 +144,77 @@ pub async fn set_up(code: &str, name: &str, password: &str) -> Result<(), ApiErr
 /// Liefert das JSON der Antwort, bei einer leeren Antwort `null`.
 async fn send(method: &str, path: &str, body: &[(&str, JsValue)]) -> Result<JsValue, ApiError> {
     let unreachable = |_: JsValue| ApiError::Unreachable;
-    let options = web_sys::RequestInit::new();
-    options.set_method(method);
-    options.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(
-        TIMEOUT_MILLIS,
-    )));
-    if !body.is_empty() {
+    let body = if body.is_empty() {
+        None
+    } else {
         let object = Object::new();
         for (name, value) in body {
             Reflect::set(&object, &(*name).into(), value).map_err(unreachable)?;
         }
-        let headers = web_sys::Headers::new().map_err(unreachable)?;
-        headers
-            .set("content-type", "application/json")
-            .map_err(unreachable)?;
-        options.set_headers_headers(&headers);
-        options.set_body(&JSON::stringify(&object).map_err(unreachable)?.into());
-    }
-    let response = JsFuture::from(window().fetch_with_str_and_init(path, &options))
-        .await
-        .map_err(unreachable)?;
-    let response: web_sys::Response = response.unchecked_into();
-
-    let is_json = response
-        .headers()
-        .get("content-type")
-        .is_ok_and(|kind| kind.is_some_and(|kind| kind.starts_with("application/json")));
-    let content = if is_json {
-        let content = response.json().map_err(unreachable)?;
-        Some(JsFuture::from(content).await.map_err(unreachable)?)
+        Some(JSON::stringify(&object).map_err(unreachable)?)
+    };
+    let (status, content) = if is_desktop_app() {
+        ask_app(method, path, body.map(String::from)).await?
     } else {
-        None
+        fetch(method, path, body).await.map_err(unreachable)?
     };
     let reason = content
         .as_ref()
         .and_then(|content| field(content, "error"))
         .and_then(|reason| reason.as_string());
-    judge(response.status(), content.is_some(), reason)?;
+    judge(status, content.is_some(), reason)?;
     Ok(content.unwrap_or(JsValue::NULL))
+}
+
+/// Fragt den Server, von dem die Seite stammt. Das Ergebnis sind der Status und,
+/// falls vorhanden, das JSON.
+async fn fetch(
+    method: &str,
+    path: &str,
+    body: Option<JsString>,
+) -> Result<(u16, Option<JsValue>), JsValue> {
+    let options = web_sys::RequestInit::new();
+    options.set_method(method);
+    options.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(
+        TIMEOUT_MILLIS,
+    )));
+    if let Some(body) = body {
+        let headers = web_sys::Headers::new()?;
+        headers.set("content-type", "application/json")?;
+        options.set_headers_headers(&headers);
+        options.set_body(&body);
+    }
+    let response = JsFuture::from(window().fetch_with_str_and_init(path, &options)).await?;
+    let response: web_sys::Response = response.unchecked_into();
+    let is_json = response
+        .headers()
+        .get("content-type")
+        .is_ok_and(|kind| kind.is_some_and(|kind| kind.starts_with("application/json")));
+    let content = if is_json {
+        Some(JsFuture::from(response.json()?).await?)
+    } else {
+        None
+    };
+    Ok((response.status(), content))
+}
+
+/// In der Desktop-App hat die Seite kein Netz. Die App fragt für sie den
+/// gewählten Server.
+async fn ask_app(
+    method: &str,
+    path: &str,
+    body: Option<String>,
+) -> Result<(u16, Option<JsValue>), ApiError> {
+    let request = ServerRequest {
+        method: method.to_owned(),
+        path: path.to_owned(),
+        body,
+    };
+    let answer = app::request(&request)
+        .await
+        .map_err(|_| ApiError::Unreachable)?;
+    let content = answer.body.map(|body| JSON::parse(&body)).transpose();
+    Ok((answer.status, content.map_err(|_| ApiError::Unreachable)?))
 }
 
 /// Ordnet eine Antwort ein. `reason` ist der Grund, den der Server nennt.
@@ -188,6 +240,21 @@ const NOT_SIGNED_IN: &str = "Bitte melde dich an";
 
 fn field(object: &JsValue, name: &str) -> Option<JsValue> {
     Reflect::get(object, &name.into()).ok()
+}
+
+fn text(object: &JsValue, name: &str) -> Option<String> {
+    field(object, name)?.as_string()
+}
+
+fn read_list<T>(
+    answer: &JsValue,
+    read: impl Fn(&JsValue) -> Option<T>,
+) -> Result<Vec<T>, ApiError> {
+    let list: &Array = answer.dyn_ref().ok_or(ApiError::Unreachable)?;
+    list.iter()
+        .map(|item| read(&item))
+        .collect::<Option<_>>()
+        .ok_or(ApiError::Unreachable)
 }
 
 #[cfg(test)]

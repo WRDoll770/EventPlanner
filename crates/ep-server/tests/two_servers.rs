@@ -196,6 +196,7 @@ async fn second_server_gets_everything_and_then_every_change() {
         id: Id::from_u128(0x30),
         name: ep_core::AccountName::new("Robin").unwrap(),
         password_hash: "geheimer Hash".into(),
+        is_temporary: false,
     };
     assert!(pair.first.store.create_local_login(&new).await.unwrap());
     pair.first.allow(&[]).await;
@@ -295,6 +296,7 @@ async fn there_is_only_one_local_admin_and_no_second_setup() {
         id: Id::from_u128(0x66),
         name: ep_core::AccountName::new("Eve").unwrap(),
         password_hash: String::new(),
+        is_temporary: false,
     };
     assert!(
         pair.second

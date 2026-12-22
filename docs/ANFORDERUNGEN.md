@@ -17,7 +17,9 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 ## 2. Projekte
 
 - Ein Projekt hat eine Location, eine Dauer und optional ein 3D-Modell.
-- Ein Modell-Viewer existiert bereits als Website. Der Projektinhaber liefert ihn nach, bitte keinen neuen bauen.
+- Der Modell-Viewer des Projektinhabers ist in die Website eingebaut (`crates/ep-web/model-viewer`), bitte keinen neuen bauen.
+- Auf der Website lässt er sich auch am Handy und am iPad steuern.
+- 3D-Modelle gibt der Server nur an Angemeldete heraus.
 - Eine Checkliste zeigt alles, was noch offen ist.
 - Projekte lassen sich direkt als Kalender exportieren.
 - Der Server ist zugleich ein CalDAV-Server. Kalender-Apps zeigen darüber die Projekte mit ihrer Dauer als Termine. Ändern lassen sie sich nur im Event Planner.
@@ -64,6 +66,9 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 ## 8. Nutzer und Rechte
 
 - **Nur Admins** vergeben und entziehen Rechte. Jedes Recht lässt sich einzeln an- und ausschalten.
+- In der Liste der Personen stehen gesperrte ganz unten.
+- Admins können Personen löschen, nur nicht sich selbst und nicht den lokalen Admin. Die Person verliert sofort jeden Zugang. Ihre Einträge und ihr Name im Verlauf bleiben.
+- Beim Anlegen einer Person und beim Zurücksetzen kann ein Passwort temporär sein. Dann muss die Person bei der nächsten Anmeldung ein eigenes setzen.
 - Auch ein Admin kann niemanden zum Admin machen. Admin wird man nur über eine Keycloak-Rolle oder als der eine lokale Admin, der bei der Einrichtung entsteht.
 
 ## 9. Offline und Konflikte

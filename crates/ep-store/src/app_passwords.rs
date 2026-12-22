@@ -86,7 +86,7 @@ impl Store {
         Ok(deleted.rows_affected() == 1)
     }
 
-    /// Wem der Zugang gehört. Bei gesperrten Konten so, als gäbe es ihn nicht.
+    /// Wem der Zugang gehört. Bei gesperrten und gelöschten Konten so, als gäbe es ihn nicht.
     pub async fn app_password_owner(
         &self,
         user_name: &str,
@@ -94,7 +94,7 @@ impl Store {
         let row = sqlx::query(
             "SELECT id, name, password_hash
              FROM app_passwords JOIN accounts ON id = account
-             WHERE user_name = ? AND NOT EXISTS (
+             WHERE user_name = ? AND deleted = 0 AND NOT EXISTS (
                  SELECT 1 FROM local_logins WHERE account = id AND blocked = 1
              )",
         )

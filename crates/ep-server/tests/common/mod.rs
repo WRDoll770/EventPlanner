@@ -18,7 +18,7 @@ use ep_core::{
 };
 use ep_server::{
     BackupConfig, Copier, DataDir, OidcSettings, SetupCode,
-    backup::{self, BackupKey, Backups},
+    backup::{self, BackupKey, BackupStatus, Backups},
     router, serve,
 };
 use ep_store::{ContentHash, Delivery, FileLimits, FileStore, LocalLogin, Snapshot, Store};
@@ -318,6 +318,7 @@ async fn run(store: &Store, directory: &Path) -> Running {
         setup_code,
         oidc.await.unwrap(),
         Arc::clone(&copier),
+        BackupStatus::not_configured().into(),
     );
     let grace = Duration::from_secs(5);
     Running {
@@ -336,6 +337,7 @@ fn login(id: Id, name: &str) -> LocalLogin {
         id,
         name: AccountName::new(name).unwrap(),
         password_hash: "unbenutzt".into(),
+        is_temporary: false,
     }
 }
 

@@ -4,7 +4,7 @@ use ep_core::{Id, Permission, WallTime};
 use js_sys::Array;
 use wasm_bindgen::{JsCast, JsValue};
 
-use super::{ApiError, field, send};
+use super::{ApiError, field, read_list, send, text};
 
 /// Ein Konto, wie es ein Admin sieht.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,8 +34,13 @@ pub async fn list() -> Result<Vec<Person>, ApiError> {
     read_list(&send("GET", "api/accounts", &[]).await?, read_person)
 }
 
-pub async fn create(name: &str, password: &str) -> Result<(), ApiError> {
-    let body = [("name", name.into()), ("password", password.into())];
+/// Ein temporäres Passwort muss die Person nach der Anmeldung ersetzen.
+pub async fn create(name: &str, password: &str, is_temporary: bool) -> Result<(), ApiError> {
+    let body = [
+        ("name", name.into()),
+        ("password", password.into()),
+        ("is_temporary", is_temporary.into()),
+    ];
     send("POST", "api/accounts", &body).await.map(drop)
 }
 
@@ -62,6 +67,26 @@ pub async fn set_blocked(person: Id, blocked: bool) -> Result<(), ApiError> {
     send("PUT", "api/accounts/blocked", &body).await.map(drop)
 }
 
+/// Einträge und Name der Person bleiben im Verlauf.
+pub async fn delete(person: Id) -> Result<(), ApiError> {
+    let path = format!("api/accounts/{person}");
+    send("DELETE", &path, &[]).await.map(drop)
+}
+
+/// Meldet danach alle Geräte dieser Person ab.
+pub async fn reset_password(
+    name: &str,
+    new_password: &str,
+    is_temporary: bool,
+) -> Result<(), ApiError> {
+    let body = [
+        ("name", name.into()),
+        ("new_password", new_password.into()),
+        ("is_temporary", is_temporary.into()),
+    ];
+    send("PUT", "api/accounts/password", &body).await.map(drop)
+}
+
 /// Die neuesten Einträge zuerst, auf Wunsch nur die vor einer Nummer.
 pub async fn permission_log(before: Option<u32>) -> Result<Vec<PermissionChange>, ApiError> {
     let mut path = "api/accounts/permission-log".to_owned();
@@ -69,17 +94,6 @@ pub async fn permission_log(before: Option<u32>) -> Result<Vec<PermissionChange>
         path.push_str(&format!("?before={before}"));
     }
     read_list(&send("GET", &path, &[]).await?, read_change)
-}
-
-fn read_list<T>(
-    answer: &JsValue,
-    read: impl Fn(&JsValue) -> Option<T>,
-) -> Result<Vec<T>, ApiError> {
-    let list: &Array = answer.dyn_ref().ok_or(ApiError::Unreachable)?;
-    list.iter()
-        .map(|item| read(&item))
-        .collect::<Option<_>>()
-        .ok_or(ApiError::Unreachable)
 }
 
 fn read_person(person: &JsValue) -> Option<Person> {
@@ -108,8 +122,4 @@ fn read_change(change: &JsValue) -> Option<PermissionChange> {
         permission: Permission::from_code(&text(change, "permission")?)?,
         enabled: field(change, "enabled")?.as_bool()?,
     })
-}
-
-fn text(object: &JsValue, name: &str) -> Option<String> {
-    field(object, name)?.as_string()
 }

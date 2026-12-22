@@ -3,8 +3,8 @@
 use std::{error::Error, fmt};
 
 use crate::{
-    Action, Date, Day, Field, History, Id, ObjectRef, ObjectState, StockItem, Unit, UpdateError,
-    Value,
+    Action, Date, Day, Field, History, Id, ObjectRef, ObjectState, RestoreError, StockItem, Unit,
+    UpdateError, Value,
     edit::{Edit, changes, text_value},
 };
 
@@ -88,6 +88,44 @@ impl StockUnit {
     /// Einsatz und brauchen keine Prüfung.
     pub fn needs_inspection(&self, today: Day) -> bool {
         !self.defective && self.inspection_date.is_some_and(|due| due <= today)
+    }
+
+    /// Aktionen, die bei `field` den alten Wert `old` zurückholen. Danach muss
+    /// das Gerät dieselben Regeln erfüllen wie nach dem Bearbeiten.
+    pub fn restore(&self, field: UnitField, old: &Value) -> Result<Vec<Action>, RestoreError> {
+        let text = || match old {
+            Value::Empty => Ok(""),
+            Value::Text(text) => Ok(text.as_str()),
+            _ => Err(RestoreError::Invalid),
+        };
+        let mut draft = UnitDraft::from(self);
+        match field {
+            UnitField::SerialNumber => draft.serial_number = text()?.to_owned(),
+            UnitField::Note => draft.note = text()?.to_owned(),
+            UnitField::InspectionDate => {
+                draft.inspection_date = match text()? {
+                    "" => None,
+                    text => {
+                        let day = Date::from_iso(text).and_then(Date::to_day);
+                        Some(day.ok_or(RestoreError::Invalid)?)
+                    }
+                };
+            }
+            UnitField::Defective => match old {
+                Value::Bool(defective) => draft.defective = *defective,
+                _ => return Err(RestoreError::Invalid),
+            },
+        }
+        let details = draft.check().map_err(|errors| {
+            if errors.contains(&UnitError::NotRecognizable) {
+                RestoreError::NotRecognizable
+            } else {
+                RestoreError::Invalid
+            }
+        })?;
+        details
+            .update(self, Some(self))
+            .map_err(|_| RestoreError::Invalid)
     }
 
     /// Für die Berechnung der Verfügbarkeit.
@@ -349,6 +387,67 @@ mod tests {
             long.check(),
             Err(vec![UnitError::TooLong(UnitField::SerialNumber)])
         );
+    }
+
+    #[test]
+    fn restoring_keeps_the_unit_recognizable() {
+        let only_serial = unit();
+        let described = StockUnit {
+            note: "Delle am Bügel".to_owned(),
+            ..unit()
+        };
+        let set = |field: UnitField, value: Value| {
+            let field = field.to_field();
+            Ok(vec![Action::Set { field, value }])
+        };
+        let serial = UnitField::SerialNumber;
+        assert_eq!(
+            only_serial.restore(serial, &Value::Empty),
+            Err(RestoreError::NotRecognizable)
+        );
+        assert_eq!(
+            described.restore(serial, &Value::Empty),
+            set(serial, Value::Empty)
+        );
+        let only_note = StockUnit {
+            serial_number: String::new(),
+            ..described.clone()
+        };
+        assert_eq!(
+            only_note.restore(UnitField::Note, &Value::Empty),
+            Err(RestoreError::NotRecognizable)
+        );
+        for (field, old) in [
+            (serial, Value::Text("BEISPIEL-0".to_owned())),
+            (
+                UnitField::InspectionDate,
+                Value::Text("2026-03-01".to_owned()),
+            ),
+            (UnitField::InspectionDate, Value::Empty),
+            (UnitField::Defective, Value::Bool(true)),
+            (UnitField::Note, Value::Empty),
+        ] {
+            assert_eq!(described.restore(field, &old), set(field, old));
+        }
+        // Was schon gilt, wird nicht noch einmal geschrieben.
+        assert_eq!(
+            described.restore(UnitField::Defective, &Value::Bool(false)),
+            Ok(vec![])
+        );
+    }
+
+    #[test]
+    fn restoring_rejects_damaged_values() {
+        for (field, old) in [
+            (UnitField::SerialNumber, Value::Integer(1)),
+            (UnitField::SerialNumber, Value::Text("x".repeat(201))),
+            (UnitField::InspectionDate, Value::Text("bald".to_owned())),
+            (UnitField::InspectionDate, Value::Bool(true)),
+            (UnitField::Defective, Value::Empty),
+            (UnitField::Note, Value::Bool(false)),
+        ] {
+            assert_eq!(unit().restore(field, &old), Err(RestoreError::Invalid));
+        }
     }
 
     #[test]

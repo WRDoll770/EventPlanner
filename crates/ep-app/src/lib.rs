@@ -1,13 +1,17 @@
 //! Desktop-App des Event Planners.
 //!
 //! Die Oberfläche ist dieselbe wie auf der Website. Diese App zeigt sie in einem
-//! Fenster und speichert, was dort eingegeben wird, mit `ep-store` in einer Datei.
+//! Fenster, speichert mit `ep-store`, was dort eingegeben wird, und gleicht es auf
+//! Wunsch mit einem Hauptserver ab.
 
 mod backend;
 mod error;
 mod identity;
+mod saved;
+mod server;
 #[cfg(feature = "window")]
 mod window;
+mod workspace;
 
 pub use backend::Backend;
 pub use error::AppError;

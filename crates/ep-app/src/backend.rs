@@ -1,128 +1,558 @@
 use std::{
     collections::BTreeSet,
-    fs,
-    path::Path,
-    time::{SystemTime, UNIX_EPOCH},
+    path::{Path, PathBuf},
+    sync::{Arc, Weak},
+    time::Duration,
 };
 
-use ep_core::{Action, Change, History, ObjectRef, WallTime};
-use ep_json::{Answer, Entry, SyncState, WriteRequest, encode};
-use ep_store::Store;
+use ep_core::{Id, Permission, StockItem, WallTime};
+use ep_json::{
+    Answer, DecideRequest, Link, Overview, Place, ServerAnswer, ServerRequest, WriteRequest,
+    decode_decision,
+};
+use ep_sync::{
+    Fault,
+    client::{self, Problem, Settings, Status, SyncClient, device_key, normalize_address},
+};
+use tokio::{
+    sync::{RwLock, watch},
+    task::JoinHandle,
+};
 
 use crate::{
     AppError,
-    identity::{Identity, new_id},
+    identity::Identity,
+    saved::{Login, Saved, SavedAccount},
+    server::Http,
+    workspace::{Person, Workspace, local_time, open_store},
 };
 
 const DATABASE: &str = "event-planner.db";
+/// So oft fragt die App nach Rechten und Namen.
+const CHECK_EVERY: Duration = Duration::from_secs(30);
 
-/// Speichert und lädt für die Oberfläche.
-#[derive(Clone, Debug)]
-pub struct Backend {
-    store: Store,
-    identity: Identity,
+/// Alles, was die Oberfläche von der App braucht.
+///
+/// Nur die App spricht mit dem Server. Die Oberfläche hat keinen Zugriff aufs
+/// Netz und bekommt das Cookie der Anmeldung nie zu sehen.
+#[derive(Clone)]
+pub struct Backend(Arc<Shared>);
+
+struct Shared {
+    folder: PathBuf,
+    /// Projekte ohne Server.
+    local: Workspace,
+    http: Http,
+    current: RwLock<Current>,
+    changes: watch::Sender<Counters>,
 }
 
-/// Warum [`Store::save_planned`] nichts gespeichert hat.
-enum NotWritten {
-    Outdated,
-    Failed(AppError),
+struct Current {
+    saved: Saved,
+    /// Vorhanden, solange in [`Current::saved`] jemand angemeldet ist.
+    online: Option<Online>,
+    /// Cookie einer Anmeldung mit temporärem Passwort. Bis die Person ein eigenes
+    /// gesetzt hat, gilt sie als abgemeldet. Nach einem Neustart meldet sie sich
+    /// noch einmal an.
+    unfinished: Option<String>,
+}
+
+/// Siehe [`Overview::version`] und [`Overview::data`].
+#[derive(Clone, Copy, Debug, Default)]
+struct Counters {
+    version: u64,
+    data: u64,
+}
+
+/// Der Speicher eines Kontos und sein laufender Abgleich.
+struct Online {
+    workspace: Workspace,
+    sync: SyncClient,
+    watching: JoinHandle<()>,
+}
+
+impl Drop for Online {
+    fn drop(&mut self) {
+        self.watching.abort();
+    }
+}
+
+impl Online {
+    /// Die Uhrzeit für neue Einträge, möglichst nach der Uhr des Servers.
+    fn now(&self) -> WallTime {
+        self.sync.status().borrow().correct(local_time())
+    }
 }
 
 impl Backend {
     /// Öffnet die Daten in `folder` und legt ihn an, falls es ihn nicht gibt.
+    /// Ist jemand angemeldet, beginnt auch der Abgleich.
     pub async fn open(folder: &Path) -> Result<Self, AppError> {
-        fs::create_dir_all(folder)?;
-        let store = Store::open(folder.join(DATABASE)).await?;
-        let identity = Identity::load_or_create(folder)?;
-        Ok(Self { store, identity })
+        let store = open_store(folder, DATABASE).await?;
+        let Identity { device, author } = Identity::load_or_create(folder)?;
+        let saved = Saved::load(folder);
+        let shared = Arc::new(Shared {
+            folder: folder.to_owned(),
+            local: Workspace {
+                store,
+                device,
+                author,
+            },
+            http: Http::new()?,
+            current: RwLock::new(Current {
+                saved: Saved::Undecided,
+                online: None,
+                unfinished: None,
+            }),
+            changes: watch::Sender::new(Counters {
+                version: 1,
+                data: 0,
+            }),
+        });
+        let online = match &saved {
+            Saved::Server {
+                address,
+                login: Some(login),
+            } => Some(shared.go_online(address, login).await?),
+            _ => None,
+        };
+        *shared.current.write().await = Current {
+            saved,
+            online,
+            unfinished: None,
+        };
+        Ok(Self(shared))
     }
 
-    pub async fn load(&self) -> Result<Answer, AppError> {
-        self.answer(true).await
+    /// Wartet, bis sich seit `seen` etwas geändert hat, und liefert dann alles.
+    /// Jede Übersicht hat eine höhere Nummer als 0.
+    pub async fn overview(&self, seen: u64) -> Overview {
+        let mut changes = self.0.changes.subscribe();
+        // Der Sender lebt so lange wie `self`, darum gelingt das Warten immer.
+        let _ = changes.wait_for(|now| now.version != seen).await;
+        let current = self.0.current.read().await;
+        // Erst danach lesen. Eine zu alte Nummer führt nur zu einer Antwort mehr.
+        let Counters { version, data } = *changes.borrow();
+        Overview {
+            version,
+            data,
+            place: current.place(),
+        }
     }
 
-    /// Speichert alles aus `request` oder nichts.
-    ///
-    /// Kannte die Oberfläche nicht den neuesten Stand, bekommt sie ihn und muss
-    /// neu entscheiden. Sonst überschriebe sie, was sie nie gesehen hat.
-    pub async fn write(&self, request: WriteRequest) -> Result<Answer, AppError> {
-        let written = self
-            .store
-            .save_planned(|history| {
-                if !request.has_seen(history) {
-                    return Err(NotWritten::Outdated);
+    /// Merkt sich die Adresse eines Servers. `None` heißt: ohne Server arbeiten.
+    pub async fn connect(&self, address: Option<&str>) -> Result<(), AppError> {
+        let saved = match address {
+            None => Saved::Local,
+            Some(text) => {
+                let address = normalize_address(&with_scheme(text))?;
+                self.0.http.check(&address).await?;
+                Saved::Server {
+                    address,
+                    login: None,
                 }
-                let actions = request.into_actions().ok_or(AppError::InvalidRequest);
-                actions
-                    .and_then(|actions| self.changes(history, actions))
-                    .map_err(NotWritten::Failed)
-            })
-            .await?;
-        match written {
-            Ok(()) => self.answer(true).await,
-            Err(NotWritten::Outdated) => self.answer(false).await,
-            Err(NotWritten::Failed(error)) => Err(error),
+            }
+        };
+        let mut current = self.0.current.write().await;
+        // Vorher muss sich die Person abmelden, dabei warnt die Oberfläche.
+        if current.online.is_some() {
+            return Err(AppError::InvalidRequest);
         }
+        self.0.replace(&mut current, saved, None)
     }
 
-    fn changes(
-        &self,
-        history: &History,
-        actions: Vec<(ObjectRef, Action)>,
-    ) -> Result<Vec<Change>, AppError> {
-        let Identity { device, author } = self.identity;
-        let mut history = history.clone();
-        let mut changes = Vec::with_capacity(actions.len());
-        for (object, action) in actions {
-            let content = history.next_change(new_id()?, now(), device, author, object, action)?;
-            let change = Change {
-                content,
-                signature: None,
+    /// Stellt eine Anfrage an den Server. Beim An- und Abmelden wechselt die App
+    /// dabei zum passenden Speicher.
+    pub async fn request(&self, request: ServerRequest) -> Result<ServerAnswer, AppError> {
+        let (address, session, unfinished) = {
+            let current = self.0.current.read().await;
+            let Saved::Server { address, login } = &current.saved else {
+                return Err(AppError::InvalidRequest);
             };
-            history.insert(change.clone());
-            changes.push(change);
+            let session = login.as_ref().map(|login| login.session.clone());
+            (address.clone(), session, current.unfinished.clone())
+        };
+        let is_question = request.method == "GET";
+        let is_sign_out = request.method == "DELETE" && request.path == "api/session";
+        let reply = self
+            .0
+            .http
+            .send(
+                &address,
+                session.as_deref().or(unfinished.as_deref()),
+                request,
+            )
+            .await?;
+        if is_sign_out && reply.answer.status == 204 {
+            let mut current = self.0.current.write().await;
+            let saved = Saved::Server {
+                address,
+                login: None,
+            };
+            self.0.replace(&mut current, saved, None)?;
+        } else if let Some(session) = reply.session {
+            self.sign_in(address, session, None).await?;
+        } else if let Some(session) = unfinished
+            && matches!(reply.answer.status, 200..=299)
+        {
+            // Vielleicht hat die Person gerade ihr eigenes Passwort gesetzt.
+            let result = self.sign_in(address, session.clone(), Some(&session)).await;
+            // Das neue Passwort gilt dann trotzdem. Die nächste Frage versucht das
+            // Anmelden noch einmal.
+            if is_question {
+                result?;
+            }
         }
-        Ok(changes)
+        Ok(reply.answer)
     }
 
-    async fn answer(&self, done: bool) -> Result<Answer, AppError> {
-        // In dieser Reihenfolge zählt eine Änderung nur dann als bestätigt, wenn
-        // sie es auch ist, selbst wenn dazwischen etwas dazukommt.
-        let history = self.store.load().await?;
-        let outbox = self.store.outbox().await?;
-        let waiting: BTreeSet<_> = outbox.iter().map(|change| &change.content).collect();
-        let entries = history
-            .iter()
-            .map(|(content, signature)| {
-                encode(&Entry {
-                    confirmed: !waiting.contains(content),
-                    may_resolve: false,
-                    // Mit einem Server gleicht die App noch nicht ab.
-                    state: SyncState::default(),
-                    receipt: None,
-                    change: Change {
-                        content: content.clone(),
-                        signature: signature.cloned(),
-                    },
-                })
-            })
-            .collect();
-        let Identity { device, author } = self.identity;
-        Ok(Answer {
-            done,
-            entries,
-            device: device.to_string(),
-            author: author.to_string(),
-        })
+    /// Wechselt zum Konto von `session`, sobald es kein temporäres Passwort mehr
+    /// hat. Mit `unfinished` nur, wenn diese Anmeldung noch offen ist.
+    async fn sign_in(
+        &self,
+        address: String,
+        session: String,
+        unfinished: Option<&str>,
+    ) -> Result<(), AppError> {
+        let account = self.0.http.account(&address, &session).await?;
+        let mut current = self.0.current.write().await;
+        if unfinished.is_some() && current.unfinished.as_deref() != unfinished {
+            return Ok(());
+        }
+        let Some(account) = account else {
+            if unfinished.is_none() {
+                let saved = Saved::Server {
+                    address,
+                    login: None,
+                };
+                self.0.replace(&mut current, saved, None)?;
+                current.unfinished = Some(session);
+            }
+            return Ok(());
+        };
+        let login = Login { session, account };
+        // Der alte Abgleich endet, bevor der neue dieselbe Datei öffnet.
+        current.online = None;
+        let online = self.0.go_online(&address, &login).await?;
+        let saved = Saved::Server {
+            address,
+            login: Some(login),
+        };
+        self.0.replace(&mut current, saved, Some(online))
+    }
+
+    /// `account` ist das Konto, mit dem die Oberfläche rechnet, bei allen
+    /// Funktionen für Daten. So landet nach einem Wechsel nichts beim falschen.
+    pub async fn load(&self, account: Option<Id>) -> Result<Answer, AppError> {
+        let current = self.0.current.read().await;
+        let (workspace, person, _) = self.0.workspace(&current, account)?;
+        workspace.load(&person).await
+    }
+
+    /// Siehe [`Workspace::write`].
+    pub async fn write(
+        &self,
+        account: Option<Id>,
+        request: WriteRequest,
+    ) -> Result<Answer, AppError> {
+        let current = self.0.current.read().await;
+        let (workspace, person, now) = self.0.workspace(&current, account)?;
+        let answer = workspace.write(request, now, &person).await?;
+        current.wake();
+        Ok(answer)
+    }
+
+    /// Siehe [`Workspace::decide`].
+    pub async fn decide(
+        &self,
+        account: Option<Id>,
+        request: DecideRequest,
+    ) -> Result<Answer, AppError> {
+        let current = self.0.current.read().await;
+        let (workspace, person, now) = self.0.workspace(&current, account)?;
+        let answer = workspace.decide(request, now, &person).await?;
+        current.wake();
+        Ok(answer)
+    }
+
+    /// Löscht eine eigene Entscheidung, die nicht gilt. `decision` ist wie von
+    /// [`ep_json::encode_decision`].
+    pub async fn discard_rejected(
+        &self,
+        account: Option<Id>,
+        decision: &str,
+    ) -> Result<(), AppError> {
+        let decision = decode_decision(decision).ok_or(AppError::InvalidRequest)?;
+        let current = self.0.current.read().await;
+        let (workspace, person, _) = self.0.workspace(&current, account)?;
+        workspace
+            .discard_rejected(&decision.decision, &person)
+            .await
+    }
+
+    /// Löscht abgelehnte Änderungen.
+    pub async fn discard_refused(
+        &self,
+        account: Option<Id>,
+        changes: &BTreeSet<Id>,
+    ) -> Result<(), AppError> {
+        let current = self.0.current.read().await;
+        let (workspace, ..) = self.0.workspace(&current, account)?;
+        workspace.discard_refused(changes).await
+    }
+
+    /// Gleicht ab jetzt mit dem Server ab, der gerade antwortet. Nur aufrufen,
+    /// wenn die Person das ausdrücklich bestätigt.
+    pub async fn trust_new_server(&self) -> Result<(), AppError> {
+        let mut current = self.0.current.write().await;
+        let Current {
+            saved:
+                Saved::Server {
+                    address,
+                    login: Some(login),
+                },
+            online: Some(online),
+            ..
+        } = &mut *current
+        else {
+            return Err(AppError::InvalidRequest);
+        };
+        online.workspace.store.forget_main_server().await?;
+        *online = self.0.go_online(address, login).await?;
+        self.0.announce(false);
+        Ok(())
+    }
+
+    /// Was ohne Server auf diesem Rechner liegt.
+    pub async fn load_local(&self) -> Result<Answer, AppError> {
+        self.0.local.load(&Person::default()).await
+    }
+
+    /// Übergibt ausgewählte Projekte dieses Rechners an das angemeldete Konto.
+    ///
+    /// Danach stehen sie hier unter den gelöschten. Bricht es dazwischen ab,
+    /// sind sie an beiden Stellen, und ein zweiter Versuch legt nichts doppelt an.
+    pub async fn hand_over(&self, projects: &BTreeSet<Id>) -> Result<(), AppError> {
+        let current = self.0.current.read().await;
+        let (Some(online), Some(login)) = (&current.online, current.login()) else {
+            return Err(AppError::InvalidRequest);
+        };
+        let local = &self.0.local;
+        loop {
+            let changes = local.for_target(projects, &online.workspace).await?;
+            for change in &changes {
+                let is_stock = change.object == StockItem::object(change.object.object);
+                let needed = if is_stock {
+                    Permission::EditMaterial
+                } else {
+                    Permission::EditProjects
+                };
+                // Sonst lehnte der Server sie erst ab, wenn sie hier weg sind.
+                if !login.account.may(needed) {
+                    return Err(AppError::MissingPermission(needed));
+                }
+            }
+            online.workspace.take(changes).await?;
+            current.wake();
+            let known = online.workspace.known_ids().await?;
+            let is_known = |id| known.contains(&id);
+            // Kam inzwischen etwas dazu, geht auch das noch mit.
+            if local
+                .remove_projects(projects, is_known, local_time())
+                .await?
+            {
+                break;
+            }
+        }
+        self.0.announce(true);
+        Ok(())
     }
 }
 
-/// Eine Uhr vor 1970 zählt als 1970. Die Reihenfolge der Änderungen stimmt
-/// trotzdem, darum kümmert sich [`History::next_change`].
-fn now() -> WallTime {
-    let elapsed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    WallTime::from_unix_millis(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+impl Current {
+    fn login(&self) -> Option<&Login> {
+        match &self.saved {
+            Saved::Server { login, .. } => login.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn wake(&self) {
+        if let Some(online) = &self.online {
+            online.sync.wake();
+        }
+    }
+
+    fn place(&self) -> Place {
+        let (address, login) = match &self.saved {
+            Saved::Undecided => return Place::Undecided,
+            Saved::Local => return Place::Local,
+            Saved::Server { address, login } => (address.clone(), login),
+        };
+        let (Some(login), Some(online)) = (login, &self.online) else {
+            return Place::SignedOut { server: address };
+        };
+        let (link, problem) = describe(&online.sync.status().borrow());
+        Place::SignedIn {
+            server: address,
+            id: login.account.id.clone(),
+            name: login.account.name.clone(),
+            is_admin: login.account.is_admin,
+            link,
+            problem,
+        }
+    }
+}
+
+impl Shared {
+    fn announce(&self, has_new_data: bool) {
+        self.changes.send_modify(|counters| {
+            counters.version += 1;
+            counters.data += u64::from(has_new_data);
+        });
+    }
+
+    fn replace(
+        &self,
+        current: &mut Current,
+        saved: Saved,
+        online: Option<Online>,
+    ) -> Result<(), AppError> {
+        saved.save(&self.folder)?;
+        *current = Current {
+            saved,
+            online,
+            unfinished: None,
+        };
+        self.announce(true);
+        Ok(())
+    }
+
+    fn workspace<'a>(
+        &'a self,
+        current: &'a Current,
+        account: Option<Id>,
+    ) -> Result<(&'a Workspace, Person, WallTime), AppError> {
+        match (&current.online, current.login()) {
+            (Some(online), Some(login)) if account == Some(online.workspace.author) => {
+                Ok((&online.workspace, login.account.person(), online.now()))
+            }
+            (None, _) if account.is_none() => Ok((&self.local, Person::default(), local_time())),
+            _ => Err(AppError::OtherAccount),
+        }
+    }
+
+    /// Öffnet den Speicher des Kontos und beginnt den Abgleich.
+    async fn go_online(self: &Arc<Self>, address: &str, login: &Login) -> Result<Online, AppError> {
+        let author = login.account.id().ok_or(AppError::NoPlanner)?;
+        let store = open_store(&self.folder, &format!("event-planner-{author}.db")).await?;
+        let device = device_key(&store)
+            .await
+            .map_err(AppError::from)?
+            .public()
+            .id();
+        let settings = Settings {
+            addresses: vec![address.to_owned()],
+            session: login.session.clone(),
+        };
+        let sync = SyncClient::start(store.clone(), settings).await?;
+        let watching = tokio::spawn(watch_sync(
+            Arc::downgrade(self),
+            sync.status(),
+            address.to_owned(),
+            login.session.clone(),
+        ));
+        Ok(Online {
+            workspace: Workspace {
+                store,
+                device,
+                author,
+            },
+            sync,
+            watching,
+        })
+    }
+
+    /// Holt Rechte und Namen. Ohne Netz bleibt der letzte bekannte Stand.
+    async fn refresh_account(&self, address: &str, session: &str) {
+        let Ok(Some(new)) = self.http.account(address, session).await else {
+            return;
+        };
+        let mut current = self.current.write().await;
+        let Saved::Server {
+            login: Some(login), ..
+        } = &mut current.saved
+        else {
+            return;
+        };
+        // Inzwischen kann sich jemand anderes angemeldet haben.
+        if login.session != session || login.account.id != new.id || login.account == new {
+            return;
+        }
+        let SavedAccount { .. } = std::mem::replace(&mut login.account, new);
+        // Klappt es nicht, fragt die App beim nächsten Start einfach neu.
+        let _ = current.saved.save(&self.folder);
+        self.announce(true);
+    }
+}
+
+/// Meldet der Oberfläche, was sich beim Abgleich tut.
+async fn watch_sync(
+    shared: Weak<Shared>,
+    mut status: watch::Receiver<Status>,
+    address: String,
+    session: String,
+) {
+    let mut revision = 0;
+    let mut was_online = false;
+    let mut next_check = tokio::time::interval(CHECK_EVERY);
+    loop {
+        let is_check = tokio::select! {
+            changed = status.changed() => match changed {
+                Ok(()) => false,
+                Err(_) => return,
+            },
+            _ = next_check.tick() => true,
+        };
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let (new_revision, is_online) = {
+            let status = status.borrow_and_update();
+            let is_online = matches!(status.link, client::Link::Online);
+            (status.revision, is_online)
+        };
+        if !is_check {
+            shared.announce(new_revision != revision);
+        }
+        revision = new_revision;
+        if is_check || (is_online && !was_online) {
+            shared.refresh_account(&address, &session).await;
+        }
+        was_online = is_online;
+    }
+}
+
+/// Kein Netz zu haben, ist kein Fehler und braucht keine Erklärung.
+fn describe(status: &Status) -> (Link, Option<String>) {
+    match &status.link {
+        client::Link::Connecting => (Link::Connecting, None),
+        client::Link::Online => (Link::Online, None),
+        client::Link::Offline(problem) | client::Link::Stopped(problem) => match &**problem {
+            Problem::Unreachable(_) | Problem::Lost => (Link::Offline, None),
+            Problem::NotSignedIn | Problem::Fault(Fault::NotSignedIn) => (Link::Expired, None),
+            Problem::OtherServer => (Link::OtherServer, None),
+            problem => (Link::Failing, Some(format!("{problem}."))),
+        },
+    }
+}
+
+/// Wer nur `planer.example.com` eintippt, meint die verschlüsselte Adresse.
+fn with_scheme(text: &str) -> String {
+    let text = text.trim();
+    if text.contains("://") {
+        text.to_owned()
+    } else {
+        format!("https://{text}")
+    }
 }

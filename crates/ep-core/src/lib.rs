@@ -12,6 +12,7 @@ mod date;
 mod deleted;
 mod edit;
 mod entry;
+mod handover;
 mod history;
 mod id;
 mod join;
@@ -25,6 +26,7 @@ mod project;
 mod project_files;
 mod share;
 mod stock;
+mod temp_share;
 mod timestamp;
 mod unit;
 mod wiki;
@@ -41,9 +43,11 @@ pub use conflict::{
 };
 pub use date::Date;
 pub use deleted::{DeletedContent, DeletedObject};
+pub use edit::RestoreError;
 pub use entry::{
     Accepted, Confirmation, Entry, Known, NotAccepted, Place, Refusal, judge, readmit,
 };
+pub use handover::hand_over;
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
 pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};
@@ -70,9 +74,13 @@ pub use project_files::{
 };
 pub use share::{
     AccessDenied, Displaced, DisplacedReason, FileTree, LinkAccess, LinkProtection, MergedEntry,
-    PasswordCheck, ShareLink, TreeError,
+    PasswordCheck, PersonShare, ShareLink, SharingDenied, TreeError,
 };
 pub use stock::{StockDetails, StockDraft, StockError, StockField, StockItem};
+pub use temp_share::{
+    ByteRange, Chunk, Download, DownloadStopped, FileStamp, NextStep, NotExtended, TempShare,
+    TempShareDenied, TempShareState,
+};
 pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};
 pub use unit::{StockUnit, UnitDetails, UnitDraft, UnitError, UnitField};
 pub use wiki::{WikiDetails, WikiDraft, WikiError, WikiField, WikiPage, WikiVersion};

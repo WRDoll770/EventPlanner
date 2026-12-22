@@ -6,6 +6,7 @@ use crate::{
     dialog::DialogFrame,
     form::{Field, changed_text, described, focus},
     state::{AppState, app_state, on},
+    stock_list::places,
 };
 
 /// Legt Material an oder bearbeitet `item`.
@@ -96,7 +97,16 @@ pub fn StockDialog(item: Option<StockItem>) -> impl IntoView {
                         <input id=QUANTITY inputmode="numeric" autocomplete="off" bind:value=form.quantity {..described(QUANTITY, quantity_error)} />
                     </Field>
                     <Field id=PLACE label="Standort" error=place_error>
-                        <input id=PLACE autocomplete="off" bind:value=form.place {..described(PLACE, place_error)} />
+                        <input id=PLACE list=KNOWN_PLACES autocomplete="off" bind:value=form.place {..described(PLACE, place_error)} />
+                        // Der Browser filtert die Vorschläge beim Tippen selbst.
+                        <datalist id=KNOWN_PLACES>
+                            {move || {
+                                places(&state.inventory.read().items)
+                                    .into_iter()
+                                    .map(|place| view! { <option value=place></option> })
+                                    .collect_view()
+                            }}
+                        </datalist>
                     </Field>
                 </div>
                 <Field id=DESCRIPTION label="Beschreibung" error=description_error>
@@ -120,6 +130,7 @@ pub fn StockDialog(item: Option<StockItem>) -> impl IntoView {
 const TITLE: &str = "stock-title";
 const QUANTITY: &str = "stock-quantity";
 const PLACE: &str = "stock-place";
+const KNOWN_PLACES: &str = "stock-known-places";
 const DESCRIPTION: &str = "stock-description";
 const SPECIFICS: &str = "stock-specifics";
 

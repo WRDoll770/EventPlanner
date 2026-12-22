@@ -2,14 +2,18 @@ use ep_web_store::is_desktop_app;
 use leptos::{ev, html, prelude::*};
 
 use crate::{
-    access::ConnectionHint,
+    access::{ChooseServer, ConnectionHint},
+    account_page::AccountPage,
+    backup_hint::BackupHint,
     browser::current_route,
     conflict_page::ConflictPage,
     delete_dialog::DeleteDialog,
     deleted_list::DeletedList,
     dmx::DmxDialogs,
-    field_history::FieldHistoryDialog,
+    field_history::HistoryDialog,
     format::count,
+    hand_over::HandOverDialog,
+    login_service_page::LoginServicePage,
     people_page::PeoplePage,
     plan_dialog::PlanDialog,
     power::PowerDialogs,
@@ -79,6 +83,7 @@ pub fn App() -> impl IntoView {
                 <ConnectionHint />
                 <RefusedHint />
                 <ProtectionHint />
+                <BackupHint />
                 {move || match shown.get() {
                     Shown::Loading => view! { <p class="empty">"Wird geladen …"</p> }.into_any(),
                     Shown::Failure(text) => view! { <Failure text /> }.into_any(),
@@ -96,6 +101,9 @@ pub fn App() -> impl IntoView {
                         Route::Dmx(id) => {
                             view! { <ProjectPage id tab=Tab::Dmx /> }.into_any()
                         }
+                        Route::Model(id) => {
+                            view! { <ProjectPage id tab=Tab::Model /> }.into_any()
+                        }
                         Route::Stock => view! { <StockList /> }.into_any(),
                         Route::StockItem(id) => view! { <StockPage id /> }.into_any(),
                         Route::Wiki => view! { <WikiList /> }.into_any(),
@@ -104,6 +112,8 @@ pub fn App() -> impl IntoView {
                         Route::Conflicts => view! { <ConflictPage /> }.into_any(),
                         Route::Deleted => view! { <DeletedList /> }.into_any(),
                         Route::People => view! { <PeoplePage /> }.into_any(),
+                        Route::LoginService => view! { <LoginServicePage /> }.into_any(),
+                        Route::Account => view! { <AccountPage /> }.into_any(),
                         Route::Unknown => view! { <UnknownPage /> }.into_any(),
                     },
                 }}
@@ -131,10 +141,11 @@ pub fn App() -> impl IntoView {
             Dialog::CreateWikiPage => view! { <WikiDialog page=None /> }.into_any(),
             Dialog::EditWikiPage(page) => view! { <WikiDialog page=Some(page) /> }.into_any(),
             Dialog::Dmx(project, dialog) => view! { <DmxDialogs project dialog /> }.into_any(),
-            Dialog::FieldHistory(object, field) => {
-                view! { <FieldHistoryDialog object field /> }.into_any()
+            Dialog::History(object, fields) => {
+                view! { <HistoryDialog object fields /> }.into_any()
             }
             Dialog::SignOut => view! { <SignOutDialog /> }.into_any(),
+            Dialog::HandOver => view! { <HandOverDialog /> }.into_any(),
             Dialog::Delete(deletion) => view! { <DeleteDialog deletion /> }.into_any(),
         })}
         <div class="notice" role="status">{move || state.notice.get()}</div>
@@ -166,7 +177,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
         )
     };
     let is_admin = use_session().is_admin;
-    let on_people = move || route.get() == Route::People;
+    let on_people = move || matches!(route.get(), Route::People | Route::LoginService);
     let on_deleted = move || route.get() == Route::Deleted;
     let on_stock = move || matches!(route.get(), Route::Stock | Route::StockItem(_));
     let on_wiki = move || {
@@ -240,6 +251,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
 fn StorageStatus() -> impl IntoView {
     let state = app_state();
     let session = use_session();
+    let choose_server = use_context::<ChooseServer>();
     let place = move || match session.connection.get() {
         Connection::NoServer if is_desktop_app() => "Nur auf diesem Rechner",
         Connection::NoServer => "Nur in diesem Browser",
@@ -268,12 +280,24 @@ fn StorageStatus() -> impl IntoView {
             <b>{place}</b>
             <span>{entries}</span>
         </p>
+        {choose_server
+            .filter(|_| is_desktop_app() && session.account().is_none())
+            .map(|ChooseServer(choose)| {
+                view! {
+                    <div class="account">
+                        <button on:click=move |_| choose.run(())>"Mit Server verbinden"</button>
+                    </div>
+                }
+            })}
         {session
             .account()
             .map(|account| {
+                let label = format!("Mein Konto: {}", account.name);
                 view! {
                     <div class="account">
-                        <span>{account.name}</span>
+                        <a href=Route::Account.to_string() aria-label=label>
+                            {account.name}
+                        </a>
                         <button on:click=move |_| state.dialog.set(Some(Dialog::SignOut))>
                             "Abmelden"
                         </button>

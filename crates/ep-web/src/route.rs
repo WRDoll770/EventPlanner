@@ -13,6 +13,8 @@ pub enum Route {
     PackingList(Id),
     Power(Id),
     Dmx(Id),
+    /// Das 3D-Modell der Location.
+    Model(Id),
     Stock,
     StockItem(Id),
     Wiki,
@@ -24,6 +26,10 @@ pub enum Route {
     Deleted,
     /// Konten und Rechte, nur für Admins.
     People,
+    /// Anmeldung über Keycloak einrichten, nur für den lokalen Admin.
+    LoginService,
+    /// Das eigene Konto.
+    Account,
     Unknown,
 }
 
@@ -37,11 +43,14 @@ impl Route {
             None if path == "konflikte" => Self::Conflicts,
             None if path == "geloeschtes" => Self::Deleted,
             None if path == "personen" => Self::People,
+            None if path == "keycloak" => Self::LoginService,
+            None if path == "konto" => Self::Account,
             Some(("projekte", rest)) => match rest.split_once('/') {
                 None => rest.parse().map_or(Self::Unknown, Self::Project),
                 Some((id, "packliste")) => id.parse().map_or(Self::Unknown, Self::PackingList),
                 Some((id, "strom")) => id.parse().map_or(Self::Unknown, Self::Power),
                 Some((id, "dmx")) => id.parse().map_or(Self::Unknown, Self::Dmx),
+                Some((id, "modell")) => id.parse().map_or(Self::Unknown, Self::Model),
                 Some(_) => Self::Unknown,
             },
             Some(("material", id)) => id.parse().map_or(Self::Unknown, Self::StockItem),
@@ -64,6 +73,7 @@ impl fmt::Display for Route {
             Self::PackingList(id) => write!(f, "#/projekte/{id}/packliste"),
             Self::Power(id) => write!(f, "#/projekte/{id}/strom"),
             Self::Dmx(id) => write!(f, "#/projekte/{id}/dmx"),
+            Self::Model(id) => write!(f, "#/projekte/{id}/modell"),
             Self::Stock => f.write_str("#/material"),
             Self::StockItem(id) => write!(f, "#/material/{id}"),
             Self::Wiki => f.write_str("#/wiki"),
@@ -72,6 +82,8 @@ impl fmt::Display for Route {
             Self::Conflicts => f.write_str("#/konflikte"),
             Self::Deleted => f.write_str("#/geloeschtes"),
             Self::People => f.write_str("#/personen"),
+            Self::LoginService => f.write_str("#/keycloak"),
+            Self::Account => f.write_str("#/konto"),
         }
     }
 }
@@ -89,6 +101,7 @@ mod tests {
             Route::PackingList(id),
             Route::Power(id),
             Route::Dmx(id),
+            Route::Model(id),
             Route::Stock,
             Route::StockItem(id),
             Route::Wiki,
@@ -97,6 +110,7 @@ mod tests {
             Route::Conflicts,
             Route::Deleted,
             Route::People,
+            Route::Account,
         ] {
             assert_eq!(Route::parse(&route.to_string()), route);
         }

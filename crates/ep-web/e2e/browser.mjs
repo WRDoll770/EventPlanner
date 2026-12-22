@@ -18,7 +18,7 @@ export const DIST = new URL("../dist/", import.meta.url);
 const TYPES = { html: "text/html", js: "text/javascript", wasm: "application/wasm", css: "text/css", woff2: "font/woff2" };
 
 let browser;
-before(async () => { browser = await chromium.launch(); });
+before(async () => { browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] }); });
 after(() => browser.close());
 
 /** Liefert die Website aus. `replaced` ersetzt einzelne Dateien. */
@@ -41,31 +41,32 @@ async function serveFiles() {
   return { url: `http://127.0.0.1:${server.address().port}/`, replaced, stop };
 }
 
-const SERVER = new URL("../../../target/debug/ep-server", import.meta.url);
+export const SERVER = new URL("../../../target/debug/ep-server", import.meta.url);
 
 /**
  * Startet den echten Hauptserver mit leerer Datenbank. `code` richtet ihn ein.
+ * `listen` ist seine Adresse, ohne Angabe mit einem freien Port. `settings` sind weitere Umgebungsvariablen.
  * Nach `halt` startet `restart` ihn unter derselben Adresse wieder. `backup` sichert alles beim
  * Neustart, `restore` spielt das ein und startet ihn danach.
  */
-export async function serveApp() {
+export async function serveApp({ listen = ANY_PORT, settings = {} } = {}) {
   const data = await mkdtemp(join(tmpdir(), "ep-web-e2e-"));
   const backups = await mkdtemp(join(tmpdir(), "ep-web-e2e-backup-"));
   const program = fileURLToPath(SERVER);
   const key = (await promisify(execFile)(program, ["backup-key"])).stdout.trim();
-  const settings = { EP_DATA_DIR: data, EP_BACKUP_DIR: backups, NO_COLOR: "1" };
-  const withKey = { ...settings, EP_BACKUP_KEY: key };
+  const common = { EP_DATA_DIR: data, EP_WEB_DIR: fileURLToPath(DIST), NO_COLOR: "1", ...settings };
+  const withBackup = { ...common, EP_BACKUP_DIR: backups, EP_BACKUP_KEY: key };
   let process;
-  const start = async (listen, common = settings) => {
-    const env = { ...common, EP_LISTEN: listen, EP_WEB_DIR: fileURLToPath(DIST) };
-    process = spawn(program, { env });
+  let isSetUp = false;
+  const start = async (listen, env = common) => {
+    process = spawn(program, { env: { ...env, EP_LISTEN: listen } });
     let log = "";
     return new Promise((resolve, reject) => {
       const read = (part) => {
         log += part;
         const address = log.match(/127\.0\.0\.1:\d+/)?.[0];
         const code = log.match(/Einmalcode[^:]*: (\S+)/)?.[1];
-        if (address && (code || listen !== ANY_PORT)) resolve({ address, code });
+        if (address && (code || isSetUp)) resolve({ address, code });
       };
       process.stdout.on("data", read);
       process.stderr.on("data", read);
@@ -81,7 +82,8 @@ export async function serveApp() {
     process.kill("SIGKILL");
     await exit;
   };
-  const { address, code } = await start(ANY_PORT);
+  const { address, code } = await start(listen);
+  isSetUp = true;
   let saved;
   return {
     url: `http://${address}/`,
@@ -92,12 +94,12 @@ export async function serveApp() {
       await halt();
       // Vor einem Update entsteht von selbst ein Backup.
       await writeFile(join(data, "server-version"), "0.0.0");
-      await start(address, withKey);
+      await start(address, withBackup);
       saved = join(backups, (await readdir(backups)).sort().at(-1));
     },
     restore: async () => {
       await halt();
-      await promisify(execFile)(program, ["restore", saved], { env: withKey });
+      await promisify(execFile)(program, ["restore", saved], { env: withBackup });
       await start(address);
     },
     stop: async () => {
@@ -199,14 +201,20 @@ export async function assertFitsPhone(page) {
 
 export const PASSWORD = "nur-fuer-diesen-test";
 
-/** Legt den Admin Kim über die Seite an. Danach ist Kim angemeldet. */
-export async function setUp(page, server) {
+/** Füllt die Ersteinrichtung aus. Danach fragt die Seite nach Keycloak. */
+export async function fillSetUp(page, server) {
   await heading(page, "Server einrichten").waitFor();
   await page.getByLabel("Einmalcode").fill(server.code);
   await page.getByLabel("Name").fill("Kim");
-  await page.getByLabel("Passwort, mindestens 12 Zeichen").fill(PASSWORD);
-  await page.getByLabel("Passwort wiederholen").fill(PASSWORD);
+  await page.getByLabel("Neues Passwort, mindestens 12 Zeichen").fill(PASSWORD);
+  await page.getByLabel("Neues Passwort wiederholen").fill(PASSWORD);
   await button(page, "Einrichten").click();
+}
+
+/** Legt den Admin Kim über die Seite an, ohne Keycloak. Danach ist Kim angemeldet. */
+export async function setUp(page, server) {
+  await fillSetUp(page, server);
+  await button(page, "Später").click();
   await heading(page, "Projekte").waitFor();
 }
 
@@ -223,21 +231,21 @@ export const signOut = async (page, confirm) => {
   await heading(page, "Anmelden").waitFor();
 };
 
-/** Legt über die Schnittstelle ein weiteres Konto an, eine Seite dafür fehlt noch. */
-/** Schaltet als angemeldeter Admin ein Recht ein. */
-export const grant = (page, name, permission) =>
+/** Schaltet als angemeldeter Admin ein Recht ein oder mit `enabled = false` aus. */
+export const grant = (page, name, permission, enabled = true) =>
   page.evaluate(
-    async ([name, permission]) => {
+    async ([name, permission, enabled]) => {
       const accounts = await (await fetch("api/accounts")).json();
       const account = accounts.find((one) => one.name === name).id;
       const headers = { "content-type": "application/json" };
-      const body = JSON.stringify({ account, permission, enabled: true });
+      const body = JSON.stringify({ account, permission, enabled });
       const answer = await fetch("api/accounts/permission", { method: "PUT", headers, body });
       if (!answer.ok) throw new Error(`Status ${answer.status}`);
     },
-    [name, permission],
+    [name, permission, enabled],
   );
 
+/** Legt über die Schnittstelle ein weiteres Konto an. */
 export const createAccount = (page, name) =>
   page.evaluate(
     async ([name, password]) => {

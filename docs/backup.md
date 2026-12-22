@@ -101,7 +101,9 @@ Probiere das Wiederherstellen ab und zu auf einem anderen Rechner aus. Nur so we
 
 ## Wenn etwas nicht klappt
 
-Fehler stehen im Protokoll. Ältere Backups bleiben dabei immer erhalten, und nach einer Stunde folgt der nächste Versuch.
+Admins sehen auf der Website oben einen Hinweis, wenn Backups nicht eingerichtet sind, das letzte gescheitert oder älter als zwei Tage ist oder Dateien auf dem Server beschädigt sind. Er verschwindet mit dem nächsten guten Backup. Nach einem Neustart zeigt er beschädigte Dateien erst wieder, wenn das nächste Backup fertig ist.
+
+Alle Fehler stehen auch im Protokoll. Ältere Backups bleiben dabei immer erhalten, und nach einer Stunde folgt der nächste Versuch.
 
 | Meldung | Was tun? |
 | --- | --- |

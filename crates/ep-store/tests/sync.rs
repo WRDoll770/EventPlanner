@@ -271,6 +271,26 @@ async fn refused_entries_stay_visible_until_the_person_discards_them() {
 }
 
 #[tokio::test]
+async fn only_unconfirmed_decisions_can_be_discarded() {
+    let directory = TempDir::new().unwrap();
+    let (server, device) = (
+        open(&directory, "server.db").await,
+        open(&directory, "device.db").await,
+    );
+    let (sent, waiting) = (decision(5, Scope::Deletion), decision(6, Scope::Deletion));
+    device.save_decision(&sent).await.unwrap();
+    let confirmations = confirmed(&server, &[Entry::Decision(sent.clone())]).await;
+    device.confirm(&confirmations).await.unwrap();
+    device.save_decision(&waiting).await.unwrap();
+
+    device.discard_decision(&sent).await.unwrap();
+    device.discard_decision(&waiting).await.unwrap();
+    let state = device.snapshot().await.unwrap();
+    assert_eq!(state.decisions.iter().collect::<Vec<_>>(), [&sent]);
+    assert_eq!(state.pending_decisions, []);
+}
+
+#[tokio::test]
 async fn confirmation_outweighs_a_refusal() {
     let directory = TempDir::new().unwrap();
     let (server, device) = (

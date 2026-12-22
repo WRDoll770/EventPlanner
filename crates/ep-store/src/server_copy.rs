@@ -27,6 +27,7 @@ const COPIED: &[&str] = &[
     "permission_log",
     "app_passwords",
     "devices",
+    "file_shares",
 ];
 
 /// Was Server 2 nicht als Tabelle übernimmt, mit dem Grund.

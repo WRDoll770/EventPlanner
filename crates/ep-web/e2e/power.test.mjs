@@ -189,6 +189,67 @@ scenario("zwei Tabs überschreiben sich nicht unbemerkt", async ({ open }) => {
   await second.getByText("1 Gerät, Video, je 200 W").waitFor();
 });
 
+const checklist = (page) => page.getByRole("region", { name: "Checkliste" });
+const openOverview = (page) => page.getByRole("link", { name: "Überblick", exact: true }).click();
+
+async function setWatts(page, name, watts) {
+  await button(page, `Bearbeiten: ${name}`).click();
+  await page.getByLabel("Leistung je Gerät in W").fill(watts);
+  await button(page, "Speichern").click();
+  await closed(page);
+}
+
+scenario("überlastete Zuleitung steht in der Checkliste, bis sie behoben ist", async ({ open }) => {
+  const page = await open();
+  await createProject(page, { name: "Gala", location: "Halle 1" });
+  await checklist(page).getByText("Alles erledigt").waitFor();
+  assert.equal(await checklist(page).getByText(SAFETY).count(), 0);
+  await openPower(page);
+  await createFeed(page, { name: "Saal" });
+  await createDevices(page, { name: "Fluter", watts: "2000" });
+  await button(page, "Vorschlag berechnen").click();
+  await page.getByText("Vorschlag gespeichert.").waitFor();
+  await setWatts(page, "Fluter", "4000");
+
+  await openOverview(page);
+  const point = checklist(page).getByRole("listitem").filter({ hasText: "Saal: L1 überlastet" });
+  await point.getByText("Lässt sich nicht bestätigen, nur beheben.").waitFor();
+  assert.equal(await point.getByRole("button").count(), 0);
+  await checklist(page).getByText("2 offen").waitFor();
+  await point.getByRole("link", { name: /^Zum Stromplaner: Saal: L1 überlastet/ }).click();
+  await setWatts(page, "Fluter", "2000");
+  await openOverview(page);
+  await checklist(page).getByText("Alles erledigt").waitFor();
+  assert.equal(await point.count(), 0);
+  // „Alles erledigt“ heißt nicht, dass der Plan geprüft ist.
+  await checklist(page).getByText(SAFETY).waitFor();
+});
+
+scenario("eine bestätigte Warnung ist nach einer neuen Leistung wieder offen", async ({ open }) => {
+  const page = await open();
+  await createProject(page, { name: "Gala", location: "Halle 1" });
+  await openPower(page);
+  await createFeed(page, { name: "Saal", preset: "CEE 32 A, Drehstrom" });
+  await createDevices(page, { name: "Fluter", watts: "2000" });
+  await button(page, "Vorschlag berechnen").click();
+  await page.getByText("Vorschlag gespeichert.").waitFor();
+  await setWatts(page, "Fluter", "2800");
+  await openOverview(page);
+  await checklist(page).getByText("2 offen").waitFor();
+  // 2800 W ÷ (230 V · 0,9) = 13,5 A
+  await page.getByRole("button", { name: /^Passt so: Stromkreis Saal L1.1 liegt mit 13,5 A/ }).click();
+  await checklist(page).getByText("1 offen").waitFor();
+  await page.reload();
+  await page.getByText("Bestätigt (1)").waitFor();
+
+  await openPower(page);
+  await setWatts(page, "Fluter", "2900");
+  await openOverview(page);
+  await checklist(page).getByText("2 offen").waitFor();
+  await page.getByRole("button", { name: /^Passt so: Stromkreis Saal L1.1 liegt mit 14 A/ }).waitFor();
+  assert.equal(await page.getByText(/^Bestätigt/).count(), 0);
+});
+
 async function setCable(page, name, { length, area }) {
   await button(page, name).click();
   await page.getByLabel("Länge der Leitung in m").fill(length);

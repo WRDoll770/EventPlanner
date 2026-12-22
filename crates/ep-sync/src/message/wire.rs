@@ -196,11 +196,12 @@ pub struct RefusalReceipt {
 #[serde(try_from = "String", into = "&'static str")]
 struct Reason(Refusal);
 
-const REFUSALS: [Refusal; 8] = [
+const REFUSALS: [Refusal; 9] = [
     Refusal::MissingPermission(Permission::EditProjects),
     Refusal::MissingPermission(Permission::ViewAllFiles),
     Refusal::MissingPermission(Permission::EditMaterial),
     Refusal::MissingPermission(Permission::ResolveConflicts),
+    Refusal::MissingPermission(Permission::ShareTemporarily),
     Refusal::DuplicateId,
     Refusal::AlreadyDecided,
     Refusal::Outdated,
@@ -214,6 +215,7 @@ pub fn refusal_name(refusal: Refusal) -> &'static str {
             Permission::ViewAllFiles => "needs_view_all_files",
             Permission::EditMaterial => "needs_edit_material",
             Permission::ResolveConflicts => "needs_resolve_conflicts",
+            Permission::ShareTemporarily => "needs_share_temporarily",
         },
         Refusal::DuplicateId => "duplicate_id",
         Refusal::AlreadyDecided => "already_decided",

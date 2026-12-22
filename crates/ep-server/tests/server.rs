@@ -9,7 +9,9 @@ use std::{
 };
 
 use axum::{Router, routing::get};
-use ep_server::{Copier, HealthError, OidcSettings, SetupCode, query_health, router, serve};
+use ep_server::{
+    Copier, HealthError, OidcSettings, SetupCode, backup::BackupStatus, query_health, router, serve,
+};
 use ep_store::{FileLimits, FileStore, Store};
 use tempfile::TempDir;
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
@@ -72,6 +74,7 @@ async fn health_reports_ready_only_with_a_working_database() {
         SetupCode::generate(),
         oidc.await.unwrap(),
         copier,
+        BackupStatus::not_configured().into(),
     );
     let server = start(router, PATIENCE).await;
 

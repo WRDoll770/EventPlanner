@@ -4,11 +4,12 @@ use ep_core::{
     Action, Choice, Decision, DeletedObject, Field, History, Id, Inventory, ObjectRef,
     PackingEntry, Project, Rejected, StockItem, StockUnit, Task, WikiPage,
 };
-use ep_web_store::{LocalStore, Snapshot, StoreError};
+use ep_web_store::{Account, LocalStore, Snapshot, StoreError, WebStore};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
 use crate::{
     conflict_cards::{Card, Open, Refusal, cards, open_scopes, refusals},
+    desktop,
     dmx::DmxDialog,
     power::PowerDialog,
     protection::Protection,
@@ -41,9 +42,12 @@ pub enum Dialog {
     EditWikiPage(WikiPage),
     /// Ein Fenster des DMX-Planers für dieses Projekt.
     Dmx(Id, DmxDialog),
-    FieldHistory(ObjectRef, Field),
+    /// Verlauf einer oder mehrerer Angaben eines Objekts.
+    History(ObjectRef, Vec<Field>),
     Delete(Deletion),
     SignOut,
+    /// Lokale Projekte für den Server auswählen, nur in der Desktop-App.
+    HandOver,
 }
 
 /// Was gelöscht werden soll, so wie die Person es gesehen hat.
@@ -85,8 +89,13 @@ pub struct AppState {
     pub deleted: Memo<Vec<DeletedObject>>,
     /// Kennung dieses Browsers, um eigene Löschungen zu erkennen.
     pub device: Memo<Option<Id>>,
+    /// Wer diesen Browser benutzt, und die Namen der anderen.
+    pub account: Memo<Account>,
     /// Objekte, die noch auf keinem Hauptserver liegen.
     pub waiting: Memo<usize>,
+    /// Projekte dieses Rechners, die nicht auf dem Server liegen. Gefüllt nur in
+    /// der Desktop-App, solange jemand angemeldet ist.
+    pub local_projects: RwSignal<Vec<Project>>,
     pub protection: RwSignal<Protection>,
     has_requested_protection: StoredValue<bool>,
     pub dialog: RwSignal<Option<Dialog>>,
@@ -162,12 +171,19 @@ impl AppState {
                     _ => None,
                 })
             }),
+            account: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => snapshot.account.clone(),
+                    _ => Account::default(),
+                })
+            }),
             waiting: Memo::new(move |_| {
                 data.with(|data| match data {
                     Data::Ready(snapshot) => snapshot.waiting.len(),
                     _ => 0,
                 })
             }),
+            local_projects: RwSignal::new(Vec::new()),
             protection: RwSignal::new(Protection::Unknown),
             has_requested_protection: StoredValue::new(false),
             dialog: RwSignal::new(None),
@@ -186,9 +202,15 @@ impl AppState {
                     });
                     state.store.set_value(Some(store.clone()));
                     state.reload().await;
-                    if let (Some(_), Some(store)) = (session.account(), store.browser()) {
+                    if session.account().is_none() {
+                        return;
+                    }
+                    if let Some(store) = store.browser() {
                         let handle = sync::start(state, session, store.clone());
                         state.sync.set_value(Some(handle));
+                    } else {
+                        desktop::watch(state, session);
+                        state.local_projects.set(desktop::local_projects().await);
                     }
                 }
                 Err(error) => state.data.set(Data::Failed(error)),
@@ -230,6 +252,14 @@ impl AppState {
         }))
     }
 
+    /// Der Speicher für 3D-Modelle. Sie sind kein Teil des Verlaufs, und in der
+    /// Desktop-App gibt es sie noch nicht.
+    pub fn models(self) -> Result<WebStore, StoreError> {
+        self.store
+            .with_value(|store| store.as_ref()?.browser().cloned())
+            .ok_or(StoreError::Unavailable)
+    }
+
     /// Entfernt eine eigene Entscheidung, die nicht gilt.
     pub async fn discard_rejected(self, decision: &Decision) -> Result<(), StoreError> {
         let store = self.store.get_value().ok_or(StoreError::Unavailable)?;
@@ -249,9 +279,7 @@ impl AppState {
     /// Gleicht ab jetzt mit dem Server ab, der gerade antwortet.
     pub async fn trust_new_server(self) -> Result<(), StoreError> {
         let store = self.store.get_value().ok_or(StoreError::Unavailable)?;
-        if let Some(store) = store.browser() {
-            store.forget_server().await?;
-        }
+        store.trust_new_server().await?;
         self.wake_sync();
         Ok(())
     }

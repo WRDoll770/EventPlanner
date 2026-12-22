@@ -7,16 +7,19 @@ use web_sys::{IdbDatabase, IdbObjectStoreParameters, IdbRequest, IdbTransaction}
 
 use crate::StoreError;
 
-/// Version 2 brachte [`DECISIONS`]. Seit Version 3 stehen Bestätigungen des
-/// Hauptservers in den Einträgen. Umzubauen gibt es dafür nichts, aber Tabs mit
-/// älterem Stand könnten diese Einträge nicht lesen und müssen neu laden.
-const VERSION: u32 = 3;
+/// Version 2 brachte [`DECISIONS`], Version 3 [`MODELS`]. Seit Version 4 stehen
+/// Bestätigungen des Hauptservers in den Einträgen. Umzubauen gibt es dafür
+/// nichts, aber Tabs mit älterem Stand könnten diese Einträge nicht lesen und
+/// müssen neu laden.
+const VERSION: u32 = 4;
 /// Änderungen als Text, in der Reihenfolge des Speicherns nummeriert.
 pub const CHANGES: &str = "changes";
 /// Entscheidungen zu Konflikten als Text, ebenso nummeriert.
 pub const DECISIONS: &str = "decisions";
 /// Einzelne Werte zu diesem Browser.
 pub const SETTINGS: &str = "settings";
+/// 3D-Modelle. Sie sind groß und werden darum nie mit dem Rest zusammen gelesen.
+pub const MODELS: &str = "models";
 
 pub async fn open(name: &str) -> Result<IdbDatabase, StoreError> {
     let factory = web_sys::window()
@@ -35,8 +38,10 @@ pub async fn open(name: &str) -> Result<IdbDatabase, StoreError> {
                 database.create_object_store_with_optional_parameters(name, &numbered)?;
             }
         }
-        if !existing.contains(SETTINGS) {
-            database.create_object_store(SETTINGS)?;
+        for name in [SETTINGS, MODELS] {
+            if !existing.contains(name) {
+                database.create_object_store(name)?;
+            }
         }
         Ok::<(), JsValue>(())
     });
@@ -51,6 +56,7 @@ pub async fn open(name: &str) -> Result<IdbDatabase, StoreError> {
     Ok(database)
 }
 
+/// Alles, woraus der Stand der App entsteht.
 fn all_stores() -> Array {
     Array::of3(&CHANGES.into(), &DECISIONS.into(), &SETTINGS.into())
 }
@@ -66,13 +72,22 @@ pub fn begin_read(database: &IdbDatabase) -> Result<IdbTransaction, StoreError> 
 /// Solange er läuft, wartet jeder andere schreibende Zugriff, auch aus anderen
 /// Tabs. Wird auf etwas anderes als die Datenbank gewartet, endet er vorzeitig.
 pub fn begin_write(database: &IdbDatabase) -> Result<IdbTransaction, StoreError> {
+    begin_write_in(database, &all_stores())
+}
+
+/// Wie [`begin_write`], aber nur in [`MODELS`].
+pub fn begin_model_write(database: &IdbDatabase) -> Result<IdbTransaction, StoreError> {
+    begin_write_in(database, &Array::of1(&MODELS.into()))
+}
+
+fn begin_write_in(database: &IdbDatabase, stores: &Array) -> Result<IdbTransaction, StoreError> {
     // `web-sys` bietet die Einstellung `durability` noch nicht fest an. Browser,
     // die sie nicht kennen, übergehen sie.
     let options = Object::new();
     Reflect::set(&options, &"durability".into(), &"strict".into())?;
     let transaction: Function = Reflect::get(database, &"transaction".into())?.unchecked_into();
     Ok(transaction
-        .call3(database, &all_stores(), &"readwrite".into(), &options)?
+        .call3(database, stores, &"readwrite".into(), &options)?
         .unchecked_into())
 }
 

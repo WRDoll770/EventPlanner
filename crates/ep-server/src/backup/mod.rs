@@ -6,6 +6,7 @@ mod key;
 mod restore;
 mod run;
 mod schedule;
+mod status;
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -21,6 +22,8 @@ pub use key::{BackupKey, InvalidBackupKey};
 pub use restore::{Restored, restore};
 pub use run::{Backups, Finished};
 pub use schedule::{InvalidTimeOfDay, TimeOfDay};
+pub use status::BackupStatus;
+pub(crate) use status::endpoint;
 
 /// Alle fertigen Backups in `folder`, die ältesten zuerst. Andere Dateien
 /// bleiben unbeachtet.
