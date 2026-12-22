@@ -2,22 +2,25 @@
 //!
 //! Er legt ohne Server ein Projekt an, schließt die App, startet sie neu und
 //! sucht das Projekt. Danach verbindet er sie mit einem Server auf diesem
-//! Rechner, übergibt das Projekt und meldet sich wieder ab. Außerdem prüft er,
-//! dass die Oberfläche sonst nichts darf. Aufruf siehe `README.md`. Die Daten liegen in einem eigenen Ordner, die der echten
+//! Rechner, übergibt das Projekt, meldet sich ab und über einen nachgebauten
+//! Anmeldedienst wieder an. Den Browser ersetzt er dabei. Außerdem prüft er, dass die Oberfläche sonst nichts darf. Aufruf siehe `README.md`. Die Daten liegen in einem eigenen Ordner, die der echten
 //! App bleiben unberührt.
 
 #[path = "../../tests/common/mod.rs"]
 mod common;
 
 use std::{
-    env, fs,
+    env, fs, io,
     process::{self, Command, ExitCode},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
 
-use common::TestServer;
+use common::{TestServer, browse, start_provider};
 use tauri::{Context, Manager, WebviewWindow};
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
@@ -31,10 +34,17 @@ const CODE: &str = "KLICKTEST_CODE";
 const LIMIT: Duration = Duration::from_secs(60);
 const HELPERS: &str = include_str!("helpers.js");
 /// Lädt sich die Seite zwischendurch neu, geht es mit dem nächsten Skript weiter.
-const STEPS: [(&str, &[&str]); 4] = [
+const STEPS: [(&str, &[&str]); 5] = [
     ("anlegen", &[include_str!("create.js")]),
     ("wiederfinden", &[include_str!("find.js")]),
     ("verbinden", &[include_str!("connect.js")]),
+    (
+        "im Browser anmelden",
+        &[
+            include_str!("sign_out.js"),
+            include_str!("browser_login.js"),
+        ],
+    ),
     (
         "abmelden",
         &[include_str!("sign_out.js"), include_str!("signed_out.js")],
@@ -58,7 +68,9 @@ fn run_all() -> ExitCode {
     // Der Server läuft hier weiter, während die App neu startet.
     let folder = TempDir::new().expect("Ordner für den Server");
     let runtime = Runtime::new().expect("Laufzeit");
-    let server = runtime.block_on(TestServer::start(folder.path(), None));
+    let server = runtime.block_on(async {
+        TestServer::start_with_provider(folder.path(), start_provider().await).await
+    });
     let names = STEPS.map(|(name, _)| name);
     for name in [CLEAR].into_iter().chain(names) {
         let status = Command::new(&program)
@@ -95,7 +107,7 @@ fn clear() -> ! {
 }
 
 fn run_app(scripts: &'static [&'static str]) -> ExitCode {
-    ep_app::app()
+    ep_app::app_with_browser(open_browser)
         .setup(move |app| {
             let window = app.get_webview_window("main").expect("Fenster");
             let app = app.handle().clone();
@@ -112,6 +124,17 @@ fn run_app(scripts: &'static [&'static str]) -> ExitCode {
         .run(context())
         .expect("Start der App");
     ExitCode::SUCCESS
+}
+
+/// Meldet sich anstelle der Person an. Beim ersten Mal tut sie nichts, damit das
+/// Skript abbrechen kann.
+fn open_browser(url: &str) -> io::Result<()> {
+    static IS_SECOND: AtomicBool = AtomicBool::new(false);
+    if IS_SECOND.swap(true, Ordering::Relaxed) {
+        let url = url.to_owned();
+        thread::spawn(move || Runtime::new().expect("Laufzeit").block_on(browse(&url)));
+    }
+    Ok(())
 }
 
 fn drive(window: &WebviewWindow, scripts: &[&str]) -> Result<(), String> {

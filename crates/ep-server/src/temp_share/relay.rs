@@ -1,0 +1,581 @@
+//! Alle laufenden Tempshares, nur im Arbeitsspeicher.
+//!
+//! Hier treffen sich Originalgeräte und Empfänger. Von einer Datei liegen dabei
+//! nie mehr als die Stücke vor, die ein [`Download`] gerade
+//! angefordert hat.
+
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
+
+use axum::body::Bytes;
+use ep_core::{
+    ByteRange, Chunk, Download, DownloadStopped, FileStamp, Id, MustWait, NextStep, NotExtended,
+    PasswordCheck, Person, TempShare, TempShareDenied, TempShareState, WallTime,
+};
+use ep_sync::temp_share::{
+    DownloadResult, Link, OfferedFile, PartHeader, ReadProblem, Refusal, ServerMessage, limits,
+};
+use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
+
+use crate::auth::{SignedIn, now};
+
+/// Nachrichten an ein Originalgerät. Ihre Zahl begrenzen die Downloads, die es
+/// gleichzeitig geben darf.
+pub type ToDevice = mpsc::UnboundedSender<ServerMessage>;
+
+/// Unterscheidet die Verbindungen der Originalgeräte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ConnectionId(u64);
+
+#[derive(Default)]
+pub struct Relay(Mutex<State>);
+
+#[derive(Default)]
+struct State {
+    shares: HashMap<Link, Share>,
+    requests: HashMap<u64, Request>,
+    last_number: u64,
+}
+
+struct Share {
+    owner: Arc<SignedIn>,
+    files: Vec<SharedFile>,
+    rules: Arc<Mutex<TempShare>>,
+    password: Option<PasswordGate>,
+    connection: ConnectionId,
+    /// `None`, solange das Gerät getrennt ist.
+    device: Option<ToDevice>,
+    downloads: usize,
+    ended: CancellationToken,
+}
+
+#[derive(Clone)]
+pub struct SharedFile {
+    pub name: String,
+    /// So meldet sie das Gerät zuletzt.
+    pub stamp: FileStamp,
+    /// Hat sie sich geändert, seit das Teilen begonnen hat?
+    pub has_changed: bool,
+}
+
+/// Was der Server statt des Passworts behält.
+#[derive(Clone)]
+pub struct PasswordGate {
+    pub hash: String,
+    /// Den bekommt der Browser nach dem richtigen Passwort als Cookie.
+    pub access: String,
+}
+
+struct Request {
+    link: Link,
+    file: usize,
+    chunk: Chunk,
+    answer: oneshot::Sender<Part>,
+}
+
+/// Die Antwort des Geräts auf eine Anforderung.
+pub type Part = Result<(FileStamp, Bytes), ReadProblem>;
+
+/// Was die öffentliche Seite zeigt.
+pub struct Overview {
+    pub sender: String,
+    pub files: Vec<SharedFile>,
+    pub needs_password: bool,
+}
+
+/// Warum ein Empfänger nichts bekommt.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NotAvailable {
+    /// Falscher, abgelaufener oder beendeter Link. Das Gerät kann auch zu lange
+    /// weg sein. Alles davon sieht für Empfänger gleich aus.
+    NotFound,
+    PasswordRequired,
+    WrongPassword,
+    MustWait(MustWait),
+    TooManyDownloads,
+    DeviceSilent,
+    Unreadable,
+    RangeNotSatisfiable {
+        size: u64,
+    },
+}
+
+impl From<TempShareDenied> for NotAvailable {
+    fn from(denied: TempShareDenied) -> Self {
+        match denied {
+            TempShareDenied::Expired | TempShareDenied::Ended => Self::NotFound,
+            TempShareDenied::PasswordRequired => Self::PasswordRequired,
+            TempShareDenied::WrongPassword => Self::WrongPassword,
+            TempShareDenied::MustWait(wait) => Self::MustWait(wait),
+            // Die Größe kennt nur, wer den Bereich geprüft hat.
+            TempShareDenied::RangeNotSatisfiable => Self::RangeNotSatisfiable { size: 0 },
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl State {
+    fn next_number(&mut self) -> u64 {
+        self.last_number += 1;
+        self.last_number
+    }
+
+    /// Bricht alles ab und vergisst den Tempshare.
+    fn end(&mut self, link: Link) {
+        let Some(share) = self.shares.remove(&link) else {
+            return;
+        };
+        lock(&share.rules).end();
+        share.ended.cancel();
+        share.tell(ServerMessage::Ended { link });
+        self.requests.retain(|_, request| request.link != link);
+    }
+
+    fn end_all(&mut self, is_affected: impl Fn(&Share) -> bool) {
+        let affected: Vec<_> = self
+            .shares
+            .iter()
+            .filter(|(_, share)| is_affected(share))
+            .map(|(link, _)| *link)
+            .collect();
+        for link in affected {
+            self.end(link);
+        }
+    }
+
+    fn of_account(&self, owner: &SignedIn) -> impl Iterator<Item = &Share> {
+        let account = owner.person.account().id();
+        self.shares
+            .values()
+            .filter(move |share| share.belongs_to(account))
+    }
+}
+
+impl Share {
+    fn tell(&self, message: ServerMessage) {
+        // Ist das Gerät gerade weg, räumt dessen Verbindung hinter sich auf.
+        if let Some(device) = &self.device {
+            let _ = device.send(message);
+        }
+    }
+
+    fn belongs_to(&self, account: Id) -> bool {
+        self.owner.person.account().id() == account
+    }
+
+    fn remaining(&self, now: WallTime) -> u64 {
+        let end = lock(&self.rules).expires_at().as_unix_millis();
+        end.saturating_sub(now.as_unix_millis())
+    }
+}
+
+/// Ein Originalgerät, das gerade verbunden ist.
+pub struct Device {
+    pub connection: ConnectionId,
+    pub owner: Arc<SignedIn>,
+    pub sender: ToDevice,
+}
+
+impl Relay {
+    fn state(&self) -> MutexGuard<'_, State> {
+        lock(&self.0)
+    }
+
+    pub fn new_connection(&self) -> ConnectionId {
+        ConnectionId(self.state().next_number())
+    }
+
+    /// Verbindet einen Tempshare, den der Server noch kennt, wieder mit seinem
+    /// Gerät. Alles, was seit dem Abbruch fehlt, fordert er noch einmal an.
+    ///
+    /// `None`, wenn er ihn nicht kennt.
+    pub fn resume(
+        &self,
+        device: &Device,
+        link: Link,
+        files: &[OfferedFile],
+    ) -> Option<Result<u64, Refusal>> {
+        let mut state = self.state();
+        let share = state.shares.get_mut(&link)?;
+        let has_same_names = share
+            .files
+            .iter()
+            .map(|file| &file.name)
+            .eq(files.iter().map(|file| &file.name));
+        if !share.belongs_to(device.owner.person.account().id()) || !has_same_names {
+            return Some(Err(Refusal::BadOffer));
+        }
+        share.owner = Arc::clone(&device.owner);
+        share.connection = device.connection;
+        share.device = Some(device.sender.clone());
+        let remaining = share.remaining(now());
+        for (number, request) in &state.requests {
+            if request.link == link {
+                let read = ServerMessage::read(*number, link, request.file, request.chunk);
+                let _ = device.sender.send(read);
+            }
+        }
+        Some(Ok(remaining))
+    }
+
+    /// Legt einen neuen Tempshare an und liefert die restlichen Millisekunden.
+    pub fn insert(
+        &self,
+        device: &Device,
+        link: Link,
+        files: Vec<OfferedFile>,
+        password: Option<PasswordGate>,
+        duration: Duration,
+    ) -> Result<u64, Refusal> {
+        let now = now();
+        let rules = TempShare::new(device.owner.person, now, duration, password.is_some())
+            .map_err(|_| Refusal::NotAllowed)?;
+        let mut state = self.state();
+        if state.of_account(&device.owner).count() >= limits::SHARES {
+            return Err(Refusal::TooMany);
+        }
+        let Entry::Vacant(place) = state.shares.entry(link) else {
+            // Dasselbe Gerät hat ihn gleichzeitig über zwei Verbindungen gemeldet.
+            return Err(Refusal::BadOffer);
+        };
+        let share = place.insert(Share {
+            owner: Arc::clone(&device.owner),
+            files: files
+                .into_iter()
+                .map(|file| SharedFile {
+                    stamp: file.stamp(),
+                    name: file.name,
+                    has_changed: false,
+                })
+                .collect(),
+            rules: Arc::new(Mutex::new(rules)),
+            password,
+            connection: device.connection,
+            device: Some(device.sender.clone()),
+            downloads: 0,
+            ended: CancellationToken::new(),
+        });
+        Ok(share.remaining(now))
+    }
+
+    pub fn extend(&self, person: Person, link: Link, duration: Duration) -> Result<u64, Refusal> {
+        let state = self.state();
+        let share = state
+            .shares
+            .get(&link)
+            .filter(|share| share.belongs_to(person.account().id()))
+            .ok_or(Refusal::NotFound)?;
+        let now = now();
+        lock(&share.rules)
+            .extend(person, now, duration)
+            .map_err(|error| match error {
+                NotExtended::Denied(_) => Refusal::NotAllowed,
+                NotExtended::Ended => Refusal::NotFound,
+            })?;
+        Ok(share.remaining(now))
+    }
+
+    /// Beendet einen Tempshare auf Wunsch des Absenders. Fremde bleiben, wie sie
+    /// sind.
+    pub fn end(&self, account: Id, link: Link) {
+        let mut state = self.state();
+        let is_own = |share: &Share| share.belongs_to(account);
+        if state.shares.get(&link).is_some_and(is_own) {
+            state.end(link);
+        }
+    }
+
+    /// Das Gerät ist getrennt. Seine Tempshares warten auf ein neues [`Self::resume`].
+    pub fn disconnect(&self, connection: ConnectionId) {
+        for share in self.state().shares.values_mut() {
+            if share.connection == connection {
+                share.device = None;
+            }
+        }
+    }
+
+    /// Beendet, was noch immer an dieser Verbindung hängt.
+    pub fn end_connection(&self, connection: ConnectionId) {
+        self.state().end_all(|share| share.connection == connection);
+    }
+
+    /// Alle, die gerade etwas teilen, je Verbindung einmal.
+    pub fn owners(&self) -> HashMap<ConnectionId, Arc<SignedIn>> {
+        let state = self.state();
+        let owners = state.shares.values();
+        owners
+            .map(|share| (share.connection, Arc::clone(&share.owner)))
+            .collect()
+    }
+
+    /// Übergibt eine Antwort des Geräts. Kommt sie zu spät, wartet niemand mehr
+    /// darauf.
+    pub fn answer(&self, connection: ConnectionId, request: u64, part: Part) {
+        let mut state = self.state();
+        let State {
+            shares, requests, ..
+        } = &mut *state;
+        let Entry::Occupied(entry) = requests.entry(request) else {
+            return;
+        };
+        let share = shares.get_mut(&entry.get().link);
+        let Some(share) = share.filter(|share| share.connection == connection) else {
+            return;
+        };
+        let request = entry.remove();
+        if let (Ok((stamp, _)), Some(file)) = (&part, share.files.get_mut(request.file)) {
+            file.has_changed |= file.stamp != *stamp;
+            file.stamp = *stamp;
+        }
+        let _ = request.answer.send(part);
+    }
+
+    pub fn answer_frame(&self, connection: ConnectionId, frame: &Bytes) -> bool {
+        let Some(header) = PartHeader::decode(frame) else {
+            return false;
+        };
+        let content = frame.slice(PartHeader::LENGTH..);
+        self.answer(connection, header.request, Ok((header.file, content)));
+        true
+    }
+
+    /// `None` für falsche und abgelaufene Links.
+    pub fn overview(&self, link: Link) -> Option<Overview> {
+        let state = self.state();
+        let share = state.shares.get(&link)?;
+        let rules = lock(&share.rules);
+        (rules.state(now()) == TempShareState::Active).then(|| Overview {
+            sender: share.owner.name.as_str().to_owned(),
+            files: share.files.clone(),
+            needs_password: rules.needs_password(),
+        })
+    }
+
+    /// Hat der Browser schon das richtige Passwort eingegeben?
+    pub fn check_access(&self, link: Link, access: Option<&str>) -> PasswordCheck {
+        let state = self.state();
+        let gate = state
+            .shares
+            .get(&link)
+            .and_then(|share| share.password.as_ref());
+        gate.map_or(PasswordCheck::Missing, |gate| gate.check(access))
+    }
+
+    /// Zählt einen Versuch und liefert, womit das Passwort zu vergleichen ist.
+    ///
+    /// `Ok(None)`, wenn es gar keins gibt.
+    pub fn begin_password_attempt(&self, link: Link) -> Result<Option<PasswordGate>, NotAvailable> {
+        let state = self.state();
+        let share = state.shares.get(&link).ok_or(NotAvailable::NotFound)?;
+        let mut rules = lock(&share.rules);
+        if share.password.is_none() {
+            return Ok(None);
+        }
+        rules.begin_password_attempt(now())?;
+        Ok(share.password.clone())
+    }
+
+    pub fn password_correct(&self, link: Link) {
+        if let Some(share) = self.state().shares.get(&link) {
+            lock(&share.rules).password_correct(now());
+        }
+    }
+
+    /// Prüft, ob gerade ein Download beginnen darf, und hält einen Platz frei.
+    pub fn reserve(
+        self: &Arc<Self>,
+        link: Link,
+        file: usize,
+        password: PasswordCheck,
+    ) -> Result<Slot, NotAvailable> {
+        let mut state = self.state();
+        let share = state.shares.get(&link).ok_or(NotAvailable::NotFound)?;
+        let stamp = share.files.get(file).map(|file| file.stamp);
+        lock(&share.rules).start_download(
+            now(),
+            password,
+            // Hier zählen nur Zustand und Passwort.
+            stamp.ok_or(NotAvailable::NotFound)?,
+            None,
+        )?;
+        let running: usize = state
+            .of_account(&share.owner)
+            .map(|share| share.downloads)
+            .sum();
+        if running >= limits::DOWNLOADS {
+            return Err(NotAvailable::TooManyDownloads);
+        }
+        let number = state.next_number();
+        let share = state.shares.get_mut(&link).ok_or(NotAvailable::NotFound)?;
+        share.downloads += 1;
+        Ok(Slot {
+            relay: Arc::clone(self),
+            link,
+            file,
+            number,
+            rules: Arc::clone(&share.rules),
+            ended: share.ended.clone(),
+            has_started: false,
+            result: DownloadResult::RecipientGone,
+        })
+    }
+}
+
+impl PasswordGate {
+    fn check(&self, access: Option<&str>) -> PasswordCheck {
+        match access {
+            // Beide Werte sind Prüfsummen. Was die Dauer des Vergleichs verrät,
+            // hilft nicht beim Erraten.
+            Some(access) if access == self.access => PasswordCheck::Correct,
+            // Ein altes Cookie ist kein falsches Passwort.
+            _ => PasswordCheck::Missing,
+        }
+    }
+}
+
+/// Ein laufender Download. Beim Verschwinden wird sein Platz wieder frei, und das
+/// Gerät erfährt, wie es ausging.
+pub struct Slot {
+    relay: Arc<Relay>,
+    link: Link,
+    file: usize,
+    number: u64,
+    rules: Arc<Mutex<TempShare>>,
+    ended: CancellationToken,
+    has_started: bool,
+    /// Bricht der Empfänger ab, verschwindet der Platz ohne weitere Nachricht.
+    result: DownloadResult,
+}
+
+impl Slot {
+    pub fn start(
+        &self,
+        password: PasswordCheck,
+        file: FileStamp,
+        range: Option<&str>,
+    ) -> Result<Download, NotAvailable> {
+        lock(&self.rules)
+            .start_download(now(), password, file, range)
+            .map_err(|denied| match denied {
+                TempShareDenied::RangeNotSatisfiable => {
+                    NotAvailable::RangeNotSatisfiable { size: file.size }
+                }
+                denied => denied.into(),
+            })
+    }
+
+    /// Meldet dem Gerät, dass jemand lädt.
+    pub fn announce(&mut self, range: ByteRange) {
+        self.has_started = true;
+        self.tell(ServerMessage::DownloadStarted {
+            download: self.number,
+            link: self.link,
+            file: self.file,
+            start: range.start(),
+            end: range.end(),
+        });
+    }
+
+    pub fn next_step(&self, download: &mut Download) -> NextStep {
+        download.next_step(&lock(&self.rules))
+    }
+
+    pub fn received(
+        &self,
+        download: &mut Download,
+        chunk: Chunk,
+        file: FileStamp,
+    ) -> Result<(), DownloadStopped> {
+        download.received(&lock(&self.rules), chunk, file)
+    }
+
+    pub fn report_progress(&self, position: u64) {
+        self.tell(ServerMessage::DownloadProgress {
+            download: self.number,
+            position,
+        });
+    }
+
+    pub const fn finish(&mut self, result: DownloadResult) {
+        self.result = result;
+    }
+
+    pub const fn ended(&self) -> &CancellationToken {
+        &self.ended
+    }
+
+    /// Fordert ein Stück an. Ist das Gerät gerade weg, bekommt es die Anforderung,
+    /// sobald es sich wieder meldet.
+    pub fn request(&self, chunk: Chunk) -> Pending {
+        let (answer, waiting) = oneshot::channel();
+        let mut state = self.relay.state();
+        let number = state.next_number();
+        // Fehlt der Tempshare, ist er beendet, und `waiting` meldet das sofort.
+        if let Some(share) = state.shares.get(&self.link) {
+            share.tell(ServerMessage::read(number, self.link, self.file, chunk));
+            let request = Request {
+                link: self.link,
+                file: self.file,
+                chunk,
+                answer,
+            };
+            state.requests.insert(number, request);
+        }
+        Pending {
+            relay: Arc::clone(&self.relay),
+            number,
+            answer: waiting,
+        }
+    }
+
+    fn tell(&self, message: ServerMessage) {
+        if let Some(share) = self.relay.state().shares.get(&self.link) {
+            share.tell(message);
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut state = self.relay.state();
+        // Unter demselben Link kann es inzwischen einen neuen Tempshare geben.
+        let share = state.shares.get_mut(&self.link);
+        let Some(share) = share.filter(|share| Arc::ptr_eq(&share.rules, &self.rules)) else {
+            return;
+        };
+        share.downloads -= 1;
+        if self.has_started {
+            share.tell(ServerMessage::DownloadEnded {
+                download: self.number,
+                result: self.result,
+            });
+        }
+    }
+}
+
+/// Eine Anforderung, auf deren Antwort jemand wartet.
+pub struct Pending {
+    relay: Arc<Relay>,
+    number: u64,
+    answer: oneshot::Receiver<Part>,
+}
+
+impl Pending {
+    /// `None`, wenn der Tempshare inzwischen beendet ist.
+    pub async fn part(&mut self) -> Option<Part> {
+        (&mut self.answer).await.ok()
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.relay.state().requests.remove(&self.number);
+    }
+}

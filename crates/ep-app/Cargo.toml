@@ -14,7 +14,7 @@ workspace = true
 [features]
 # Das Fenster. Ohne dieses Feature lassen sich Speichern und Laden überall
 # prüfen, auch wo die Systembibliotheken für Tauri fehlen.
-window = ["dep:tauri", "dep:tauri-build"]
+window = ["dep:open", "dep:tauri", "dep:tauri-build"]
 # Nimmt die gebaute Website in die App auf. `tauri build` schaltet es selbst ein.
 custom-protocol = ["tauri?/custom-protocol"]
 
@@ -35,16 +35,24 @@ ep-json = { path = "../ep-json" }
 ep-store = { path = "../ep-store" }
 ep-sync = { path = "../ep-sync", features = ["client"] }
 getrandom = "0.4.4"
+# Öffnet den Browser des Systems. Unter Windows ohne Umweg über `cmd`, das
+# Sonderzeichen in Adressen anders liest.
+open = { version = "5.4.5", optional = true, features = ["shellexecute-on-windows"] }
 # Dieselbe Version und Verschlüsselung wie im Server. Vertraut den Zertifikaten
 # des Betriebssystems, so wie der Abgleich.
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-native-roots"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
 tauri = { version = "2.13.1", optional = true, features = [] }
-tokio = { version = "1.55.0", features = ["macros", "rt", "sync", "time"] }
+tokio = { version = "1.55.0", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 
 [dev-dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 ep-server = { path = "../ep-server" }
+# Damit baut der Test einen Anmeldedienst nach, so wie in `ep-server`.
+openidconnect = { version = "4.1.0", default-features = false }
+rsa = "0.9.10"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tempfile = "3.27.0"
 tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "time"] }

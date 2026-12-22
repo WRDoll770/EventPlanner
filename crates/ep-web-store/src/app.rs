@@ -48,6 +48,17 @@ pub async fn request(request: &ServerRequest) -> Result<ServerAnswer, StoreError
     call("request", json!({ "request": request })).await
 }
 
+/// Öffnet den Browser des Systems zum Anmelden und wartet, bis die Person fertig
+/// ist. `false` heißt, dass der Versuch abgebrochen oder ersetzt wurde.
+pub async fn sign_in_with_browser() -> Result<bool, StoreError> {
+    call("sign_in_with_browser", json!({})).await
+}
+
+/// Hört auf, auf den Browser zu warten.
+pub async fn cancel_browser_login() -> Result<(), StoreError> {
+    call("cancel_browser_login", json!({})).await
+}
+
 /// Gleicht ab jetzt mit dem Server ab, der gerade antwortet.
 pub async fn trust_new_server() -> Result<(), StoreError> {
     call("trust_new_server", json!({})).await

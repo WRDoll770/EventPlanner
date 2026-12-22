@@ -155,6 +155,25 @@ try_settings() {
     grep --quiet "$2" "$work/answer" || fail "„$2“ fehlt: $(cat "$work/answer")"
 }
 
+# Meldet sich wie die Desktop-App über den Browser an. Das Cookie liegt danach in $1.
+sign_in_app() {
+    local jar=$1 name=$2 user_password=$3 secret=geheimnis-der-app state result code
+    state=$(printf 'a7%.0s' $(seq 32))
+    rm -f "$jar" "$jar.browser"
+    through_keycloak "$jar.browser" "$name" "$user_password" \
+        "$server/api/oidc/app-login?port=50123&state=$state&challenge=$(printf %s "$secret" | sha256sum | cut -d ' ' -f 1)"
+    result=$(curl --silent --show-error --max-time 20 --output /dev/null \
+        --write-out '%{http_code} %{redirect_url}' --cookie "$jar.browser" --cookie-jar "$jar.browser" "$callback")
+    code=${result##*code=}
+    [ "$result" = "303 http://127.0.0.1:50123/?state=$state&code=$code" ] ||
+        fail "Der Rücksprung zur App endet mit $result"
+    [ "$(session_status "$jar.browser")" = "401" ] || fail "Der Browser hat die Sitzung der App"
+    [ "$(post /api/oidc/app-session '{"code":"'"$code"'","secret":"'$secret'"}' --cookie-jar "$jar")" = "204" ] ||
+        fail "Die App bekommt keine Sitzung"
+    [ "$(post /api/oidc/app-session '{"code":"'"$code"'","secret":"'$secret'"}')" = "400" ] ||
+        fail "Der Einmalcode geht zweimal"
+}
+
 expect_session() {
     local found
     found=$(curl --silent --show-error --max-time 10 --cookie "$1" "${4:-$server}/api/session" |
@@ -265,6 +284,9 @@ expect_session "$work/sam" sam false
 sign_in "$work/sam2" sam sams-test-passwort http://127.0.0.1:18081
 expect_session "$work/sam2" sam false http://127.0.0.1:18081
 echo "Beide Rücksprungadressen gehen"
+sign_in_app "$work/app" sam sams-test-passwort
+expect_session "$work/app" sam false
+echo "Die Desktop-App kann sich anmelden"
 # Der Code im letzten Rücksprung ist verbraucht.
 status=$(curl --silent --max-time 20 --output /dev/null --write-out '%{http_code}' "$callback")
 [ "$status" = "400" ] || fail "Ein fremder Rücksprung endet mit $status"
@@ -283,8 +305,9 @@ set_enabled sam false
 expect_session "$work/sam" sam false
 restart_server_with_due_checks
 wait_until 401 session_status "$work/sam"
+wait_until 401 session_status "$work/app"
 wait_until 401 session_status "$work/sam2" http://127.0.0.1:18081
-echo "sam ist auf beiden Geräten abgemeldet"
+echo "sam ist auf allen Geräten abgemeldet"
 expect_calendar 401
 expect_session "$work/robin" robin false
 

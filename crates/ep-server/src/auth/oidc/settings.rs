@@ -4,7 +4,7 @@
 //! geklappt und der lokale Admin ihn aktiviert hat. Bis dahin bleibt alles, wie
 //! es ist.
 
-use std::{io, path::Path, sync::Arc};
+use std::{error::Error, io, path::Path, sync::Arc};
 
 use axum::{
     Json,
@@ -16,6 +16,7 @@ use ep_store::{
     OidcSettings as StoredSettings, OidcTrial, SavedOidcSettings, Store, StoreError, TableCopy,
 };
 use openidconnect::{DiscoveryError, core::CoreProviderMetadata};
+use rustls::CertificateError;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{RwLock, RwLockReadGuard};
 use tracing::{error, info, warn};
@@ -568,9 +569,8 @@ pub async fn test_provider(
                 "Der Test des Anmeldedienstes ist gescheitert"
             );
             ApiError::OidcProviderUnusable(match error {
-                DiscoveryError::Request(_) => {
-                    "Die Adresse des Anbieters ist nicht erreichbar. Bitte prüf sie und ob \
-                     der Anbieter läuft"
+                DiscoveryError::Request(error) => {
+                    rejected_certificate(&error).map_or(UNREACHABLE, certificate_problem)
                 }
                 DiscoveryError::Validation(_) => {
                     "Der Anbieter nennt sich selbst anders. Bitte trag seine Adresse genau so \
@@ -583,6 +583,46 @@ pub async fn test_provider(
             })
         })?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+const UNREACHABLE: &str = "Die Adresse des Anbieters ist nicht erreichbar. Bitte prüf sie und ob \
+                           der Anbieter läuft";
+
+/// Warum TLS das Zertifikat des Anbieters abgelehnt hat. `None`, wenn die
+/// Verbindung an etwas anderem gescheitert ist.
+pub(super) fn rejected_certificate<'a>(
+    error: &'a (dyn Error + 'static),
+) -> Option<&'a CertificateError> {
+    let mut next = Some(error);
+    while let Some(error) = next {
+        if let Some(rustls::Error::InvalidCertificate(reason)) = error.downcast_ref() {
+            return Some(reason);
+        }
+        // `source` überspringt bei `io::Error` den Fehler, der darin steckt.
+        let wrapped = error.downcast_ref().and_then(io::Error::get_ref);
+        next = match wrapped {
+            Some(wrapped) => Some(wrapped),
+            None => error.source(),
+        };
+    }
+    None
+}
+
+pub(super) fn certificate_problem(reason: &CertificateError) -> &'static str {
+    match reason {
+        CertificateError::Expired | CertificateError::ExpiredContext { .. } => {
+            "Das Zertifikat des Anbieters ist abgelaufen. Bitte erneuere es dort"
+        }
+        CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
+            "Das Zertifikat des Anbieters gilt nicht für diese Adresse. Bitte prüf die \
+             Adresse und das Zertifikat"
+        }
+        _ => {
+            "Der Server vertraut dem Zertifikat des Anbieters nicht. Stammt es von einer \
+             eigenen Zertifizierungsstelle, braucht der Server ihr Stammzertifikat, siehe \
+             docs/server.md"
+        }
+    }
 }
 
 /// Zweiter Schritt des Tests: schickt den Browser zur Probeanmeldung.

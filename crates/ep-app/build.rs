@@ -12,6 +12,8 @@ fn main() {
             "overview",
             "connect",
             "request",
+            "sign_in_with_browser",
+            "cancel_browser_login",
             "trust_new_server",
             "load_local",
             "hand_over",

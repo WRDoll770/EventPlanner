@@ -64,6 +64,8 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `PUT /api/accounts/password` | `name`, `new_password`, auf Wunsch `is_temporary` | Admin | setzt das Passwort eines anderen lokalen Kontos neu und meldet alle seine Geräte ab |
 | `GET /api/oidc/login` | | alle, im Browser | leitet zur Anmeldung bei Keycloak weiter |
 | `GET /api/oidc/callback` | kommen von Keycloak | alle, im Browser | meldet an, setzt das Cookie und leitet zur Startseite |
+| `GET /api/oidc/app-login` | `?port=…&state=…&challenge=…` | alle, im Browser | wie `login`, aber für die [Desktop-App](#desktop-app-und-keycloak): Danach geht der Browser mit einem Einmalcode zu `127.0.0.1` |
+| `POST /api/oidc/app-session` | `code`, `secret` | wer beides hat | tauscht den Einmalcode gegen eine Sitzung und setzt das Cookie |
 | `GET /api/sync` | WebSocket, siehe [ABGLEICH.md](ABGLEICH.md) | Angemeldete | gleicht Änderungen mit einem Gerät ab |
 | `/api/oidc/settings` und darunter | siehe [Keycloak](#anmeldung-über-keycloak) | nur der lokale Admin | stellt die Anmeldung über Keycloak ein |
 | `GET /api/files/shares` | `?project=…&entry=…` | wer die Datei oder den Ordner sieht | zeigt, für wen er freigegeben ist, siehe [Dateien freigeben](#dateien-freigeben) |
@@ -72,6 +74,10 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `POST /api/app-passwords` | `label` | Angemeldete | legt ein App-Passwort für den [Kalender](KALENDER.md) an |
 | `GET /api/app-passwords` | | Angemeldete | zeigt die eigenen App-Passwörter, aber nicht das Passwort selbst |
 | `DELETE /api/app-passwords/<Benutzername>` | | Angemeldete | widerruft ein eigenes App-Passwort |
+| `GET /api/temp-shares` | WebSocket, siehe [Tempshare](#tempshare) | Angemeldete mit „Kurz teilen“ | meldet ein Gerät an, das Dateien kurz weitergibt |
+| `GET /s/<Geheimnis>` | | alle mit dem Link | zeigt die geteilten Dateien |
+| `POST /s/<Geheimnis>` | Formular mit `password` | alle mit dem Link | prüft das Passwort und setzt dafür ein Cookie |
+| `GET /s/<Geheimnis>/<Nummer>` | auf Wunsch `Range` und `If-Range` | alle mit dem Link | lädt eine Datei, gezählt ab 0 |
 | `GET /api/main-servers` | | Admin | zeigt beide Hauptserver und den Stand der Kopie, siehe [ZWEITER-SERVER.md](ZWEITER-SERVER.md) |
 | `POST /api/main-servers/second` | `address`, `code`, `own_address` | Admin | verbindet einen neuen Server als Server 2 |
 | `GET /api/peer` | WebSocket | Server 1 | überträgt die Kopie an Server 2 |
@@ -129,6 +135,29 @@ Hochladen lassen sich Dateien noch nicht (#235). Freigaben für Personen kennt d
 - Freigeben braucht eine Verbindung zum Server. Eine zurückgenommene Freigabe gilt sofort nicht mehr.
 - Der Abgleich schickt Einträge zu Dateien nur an Geräte von Leuten mit Zugriff, siehe [ABGLEICH.md](ABGLEICH.md#dateien-nur-für-leute-mit-zugriff).
 
+## Tempshare
+
+Ein [Tempshare](ARCHITEKTUR.md#tempshare) gibt Dateien kurz weiter, auch an Leute ohne Konto. Die Datei bleibt auf dem Gerät des Absenders. Der Server reicht sie nur durch und speichert weder Inhalt noch Name oder Link. Eine Oberfläche zum Senden kommt mit #189.
+
+1. Das Gerät verbindet sich mit `/api/temp-shares` und schickt Schlüssel, Dateinamen, Dauer und auf Wunsch ein Passwort. Aus dem zufälligen Schlüssel ergibt sich der Link, aber nicht umgekehrt.
+2. Wer den Link öffnet, sieht Name, Größe und Absender. Erst ein Klick lädt.
+3. Der Server fordert die Datei in Stücken von höchstens 1 MiB beim Gerät an, höchstens 4 MiB auf einmal. Das nächste Stück holt er erst, wenn der Empfänger Platz hat.
+
+Die Nachrichten stehen in `crates/ep-sync/src/temp_share.rs`.
+
+| Fall | Was passiert |
+| --- | --- |
+| Verbindung des Geräts bricht ab | Es hat 60 Sekunden, um sich mit demselben Schlüssel wieder zu melden. Laufende Downloads warten so lange und gehen dann weiter. Danach endet der Tempshare. |
+| Gerät meldet sich später wieder, oder der Server wurde neu gestartet | Mit demselben Schlüssel entsteht derselbe Link. Unterbrochene Downloads lassen sich fortsetzen. |
+| Download bricht ab | Der Browser setzt mit `Range` und `If-Range` fort. Hat sich die Datei geändert, bekommt er sie von vorn. |
+| Datei ändert sich während des Downloads | Der Server trennt die Verbindung, der Download gilt im Browser als fehlgeschlagen. |
+| Recht „Kurz teilen“ entzogen, Konto gesperrt oder gelöscht | Alle Tempshares des Kontos enden sofort. Eine Abmeldung oder eine entzogene Rolle in Keycloak bemerkt der Server höchstens 20 Sekunden, nachdem sie bei ihm gilt. |
+| Link falsch, abgelaufen oder beendet, Gerät zu lange weg | Die Antwort ist immer dieselbe Seite mit `404`. |
+
+**Grenzen je Konto:** 20 Tempshares mit je 100 Dateien und 10 Downloads gleichzeitig. Mehr Downloads lehnt der Server mit `503` ab. Falsche Passwörter bremst er wie bei der Anmeldung, aber für alle Empfänger eines Links zusammen.
+
+Was ein Proxy davor braucht, steht unter [Von anderen Geräten erreichen](#von-anderen-geräten-erreichen).
+
 ## Passwort vergessen
 
 **Lokaler Admin:** Sein Passwort lässt sich nur direkt auf dem Server neu setzen, während der Server läuft:
@@ -163,6 +192,24 @@ Für die stündliche Nachfrage braucht der Server ein Token, das länger gilt al
 - „Revoke Refresh Token“ ist aus. Sonst kann ein Verbindungsabbruch im falschen Moment jemanden abmelden.
 
 Das Token liegt nur in der Datenbank des Servers. Er schickt es ausschließlich an Keycloak und schreibt es nicht ins Protokoll. Behandle Kopien der Datenbank trotzdem wie Passwörter.
+
+**Hat Keycloak ein Zertifikat von einer eigenen Zertifizierungsstelle**, etwa der deiner Firma, vertraut der Server ihm zuerst nicht. Gib ihm das Stammzertifikat mit:
+
+1. Lege neben `compose.yaml` den Ordner `certificates` an und kopiere das Stammzertifikat als Textdatei (PEM) hinein, zum Beispiel als `firma.pem`. Sie beginnt mit `-----BEGIN CERTIFICATE-----`. Ordner und Datei müssen für alle lesbar sein. Der geheime Schlüssel der Zertifizierungsstelle gehört nicht dorthin.
+2. Lege daneben die Datei `compose.override.yaml` an:
+
+   ```yaml
+   services:
+     server:
+       environment:
+         SSL_CERT_DIR: /certificates
+       volumes:
+         - ./certificates:/certificates:ro
+   ```
+
+3. Starte den Server mit `docker compose up --detach` neu.
+
+Die öffentlichen Zertifizierungsstellen gelten weiter. Abschalten lässt sich die Prüfung nicht.
 
 **Beim Server** richtet der lokale Admin die Anmeldung im laufenden Betrieb auf der Website ein, unter „Personen“ und dann „Anmeldung über Keycloak“. Admins aus Keycloak dürfen das nicht: Wer Anbieter und Adminrolle festlegt, bestimmt auch, wer Admin wird. Die Seite nutzt diese Schnittstelle:
 
@@ -221,6 +268,17 @@ Auf der Anmeldeseite erscheint dann zusätzlich „Mit dem Konto deines Teams an
 - **Abmelden** beendet nur die Sitzung im Event Planner, nicht die bei Keycloak. Das gespeicherte Token löscht der Server dabei. Nur wenn die Person App-Passwörter für den Kalender hat, behält er das letzte, um [weiter nachzufragen](KALENDER.md#konten-aus-keycloak).
 - Ändert sich die Adresse des Anbieters, gelten alle als neue Personen und bekommen neue Konten.
 
+### Desktop-App und Keycloak
+
+Die [Desktop-App](../crates/ep-app/README.md) öffnet zum Anmelden den normalen Browser. In Keycloak ist dafür nichts zusätzlich einzustellen, die Rücksprungadresse bleibt die des Servers.
+
+1. Die App lauscht auf einem freien Anschluss von `127.0.0.1`, denkt sich ein Geheimnis aus und öffnet `/api/oidc/app-login`. Von dem Geheimnis schickt sie nur die SHA-256-Prüfsumme (`challenge`) mit.
+2. Die Person meldet sich bei Keycloak an. Der Server prüft das wie bei der Website.
+3. Der Server schickt den Browser mit einem Einmalcode zurück zur App. Das Ziel ist immer `127.0.0.1`, also der Rechner, an dem sich die Person gerade angemeldet hat.
+4. Die App tauscht Code und Geheimnis gegen ihre eigene Sitzung. Der Browser bekommt sie nicht.
+
+Der Code gilt eine Minute und nur für einen Versuch. Wer ihn abfängt, kann ohne das Geheimnis nichts damit anfangen.
+
 ## Daten
 
 Alles Dauerhafte liegt im Container unter `/data`, im Docker-Volume `event-planner_data`. Es bleibt bei Neustarts, Updates und `docker compose down` erhalten.
@@ -275,6 +333,22 @@ Für den [Kalender](KALENDER.md) muss der Proxy außerdem `X-Forwarded-Proto` mi
 
 ```nginx
 proxy_set_header X-Forwarded-Proto $scheme;
+```
+
+Für den [Tempshare](#tempshare) darf der Proxy Downloads nicht zwischenspeichern und nicht zu früh abbrechen:
+
+- **Zwischenspeichern:** Der Server schickt `X-Accel-Buffering: no` mit, damit nginx keine Datei auf der Festplatte ablegt. Schalte das nicht mit `proxy_ignore_headers` ab. Nutzt du einen anderen Proxy, prüfe, dass er Antworten sofort weitergibt.
+- **Wartezeit:** Fehlt das Gerät des Absenders kurz, kommt bis zu 60 Sekunden lang nichts. Der Proxy muss länger warten. Bei nginx sind 60 Sekunden voreingestellt, das ist zu knapp.
+- **Protokoll:** Viele Proxys schreiben jede Adresse mit, also auch die Links. Bis zum Ablauf kann damit laden, wer das Protokoll lesen darf. Schalte es für `/s/` am besten aus.
+
+Bei nginx sieht das so aus. Übernimm die Zeilen mit `proxy_set_header` aus deinem `location /` auch hierher:
+
+```nginx
+location /s/ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_read_timeout 120s;
+    access_log off;
+}
 ```
 
 Mit `EP_PUBLISH=0.0.0.0:8080` nimmt der Server Anfragen aus dem ganzen Netz an, unverschlüsselt. Zum Ausprobieren im Browser reicht das nicht: Die Seite lädt auf anderen Geräten zwar, sagt dort aber nur, dass die Anmeldung HTTPS braucht. Ohne Verbindung startet die Seite dort auch nicht. Nutze es höchstens, wenn der Proxy auf einem anderen Rechner läuft, und nur in einem Netz, dem du vertraust.

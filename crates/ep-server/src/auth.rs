@@ -31,14 +31,14 @@ use crate::{
     error::ApiError,
     server::{AppState, Endpoint},
 };
-use oidc::settings;
+use oidc::{app_login, settings};
 use token::{SessionToken, hash_from_request, random_id, removal_cookie};
 
 pub use accounts::read_id;
 pub use app_password::CalendarLogin;
 pub use oidc::{CopyError, OidcSettings, watch_oidc_logins};
 pub use password::Password;
-pub use token::{SetupCode, normalize_code, random_bytes};
+pub use token::{SetupCode, cookie_value, hex, normalize_code, random_bytes};
 
 /// So lange bleibt ein Gerät angemeldet, das sich nicht meldet (Entscheidung E3).
 /// Mit lokalem Konto verlängert jede Nutzung die Sitzung wieder auf diese Dauer.
@@ -75,6 +75,8 @@ pub fn endpoints() -> Vec<Endpoint> {
         Endpoint::new(Method::PUT, "/api/accounts/password", reset_password),
         Endpoint::new(Method::GET, "/api/oidc/login", oidc::start),
         Endpoint::new(Method::GET, OIDC_CALLBACK_PATH, oidc::finish),
+        Endpoint::new(Method::GET, "/api/oidc/app-login", app_login::start),
+        Endpoint::new(Method::POST, "/api/oidc/app-session", app_login::redeem),
         Endpoint::new(Method::GET, "/api/oidc/settings", settings::show),
         Endpoint::new(Method::PUT, "/api/oidc/settings", settings::save),
         Endpoint::new(
@@ -116,6 +118,7 @@ pub struct Auth {
     /// Antwort, welche Konten es gibt.
     decoy_hash: String,
     oidc: Arc<OidcSettings>,
+    app_logins: app_login::AppLogins,
 }
 
 impl Auth {
@@ -132,6 +135,7 @@ impl Auth {
                 .hash()
                 .expect("die Einstellungen von Argon2 sind gültig"),
             oidc,
+            app_logins: app_login::AppLogins::default(),
         }
     }
 
@@ -153,7 +157,7 @@ impl Auth {
             .as_ref()
             .map_or(&self.decoy_hash, |login| &login.password_hash)
             .clone();
-        let is_correct = self.compute(move || password.matches(&hash)).await?;
+        let is_correct = self.matches(password, hash).await?;
         let login = login.filter(|_| is_correct);
         if login.is_some() {
             self.throttle(|throttle| throttle.succeeded(name));
@@ -161,8 +165,14 @@ impl Auth {
         Ok(login)
     }
 
-    async fn hash(&self, password: Password) -> Result<String, ApiError> {
+    pub async fn hash(&self, password: Password) -> Result<String, ApiError> {
         self.compute(move || password.hash()).await
+    }
+
+    /// Vergleicht mit einem Ergebnis von [`Self::hash`]. Fehlversuche zählt der
+    /// Aufrufer.
+    pub async fn matches(&self, password: Password, hash: String) -> Result<bool, ApiError> {
+        self.compute(move || password.matches(&hash)).await
     }
 
     fn throttle<T>(&self, action: impl FnOnce(&mut LoginThrottle) -> T) -> T {

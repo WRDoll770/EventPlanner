@@ -23,6 +23,7 @@ use axum::{
 use ep_calendar::{Event, write_calendar};
 use ep_core::{ConflictView, Id, Project, WallTime};
 use ep_store::{Snapshot, Store};
+pub use response::escape;
 use sha2::{Digest, Sha256};
 use tracing::debug;
 
@@ -319,7 +320,7 @@ fn report(calendar: &Calendar, report: &Report) -> Response {
 /// es und sagt es mit `X-Forwarded-Proto`. Das schützt Personen vor falsch
 /// eingerichteten Servern. Gegen jemanden, der die Angabe selbst fälscht, hilft
 /// es nicht, der verrät aber nur sein eigenes Passwort.
-fn is_protected(headers: &HeaderMap) -> bool {
+pub fn is_protected(headers: &HeaderMap) -> bool {
     if let Some(protocol) = headers.get("x-forwarded-proto") {
         // Bei mehreren Proxys steht der vorne, mit dem die App spricht.
         let first = protocol.to_str().unwrap_or_default().split(',').next();

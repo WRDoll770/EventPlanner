@@ -13,7 +13,7 @@ use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use tracing::info;
 
 use super::{AccountInfo, Body, SignedIn, now};
-use crate::{error::ApiError, server::AppState};
+use crate::{error::ApiError, server::AppState, temp_share};
 
 /// So viele Einträge des Protokolls kommen höchstens auf einmal.
 const LOG_PAGE: u32 = 100;
@@ -116,6 +116,8 @@ pub async fn change_permission(
     if !exists {
         return Err(ApiError::UnknownAccount);
     }
+    // Ohne das Recht „Kurz teilen“ enden laufende Tempshares sofort (E17).
+    temp_share::recheck(&state).await;
     // Davon hängt ab, welche Dateien die Geräte der Person bekommen.
     state.sync.recheck_sign_ins();
     Ok(StatusCode::NO_CONTENT)
@@ -145,6 +147,7 @@ pub async fn set_blocked(
         return Err(ApiError::NotLocalAccount);
     }
     state.sync.recheck_sign_ins();
+    temp_share::recheck(&state).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -162,6 +165,7 @@ pub async fn delete(
         return Err(ApiError::UnknownAccount);
     }
     state.sync.recheck_sign_ins();
+    temp_share::recheck(&state).await;
     info!("Konto {account} ist gelöscht, von {}", admin.account().id());
     Ok(StatusCode::NO_CONTENT)
 }
