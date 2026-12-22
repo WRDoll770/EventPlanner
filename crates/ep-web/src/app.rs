@@ -11,6 +11,7 @@ use crate::{
     dmx::DmxDialogs,
     field_history::HistoryDialog,
     format::count,
+    login_service_page::LoginServicePage,
     people_page::PeoplePage,
     plan_dialog::PlanDialog,
     power::PowerDialogs,
@@ -105,6 +106,7 @@ pub fn App() -> impl IntoView {
                         Route::Conflicts => view! { <ConflictPage /> }.into_any(),
                         Route::Deleted => view! { <DeletedList /> }.into_any(),
                         Route::People => view! { <PeoplePage /> }.into_any(),
+                        Route::LoginService => view! { <LoginServicePage /> }.into_any(),
                         Route::Account => view! { <AccountPage /> }.into_any(),
                         Route::Unknown => view! { <UnknownPage /> }.into_any(),
                     },
@@ -168,7 +170,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
         )
     };
     let is_admin = use_session().is_admin;
-    let on_people = move || route.get() == Route::People;
+    let on_people = move || matches!(route.get(), Route::People | Route::LoginService);
     let on_deleted = move || route.get() == Route::Deleted;
     let on_stock = move || matches!(route.get(), Route::Stock | Route::StockItem(_));
     let on_wiki = move || {

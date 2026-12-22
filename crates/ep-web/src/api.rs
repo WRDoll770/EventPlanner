@@ -2,6 +2,7 @@
 
 pub mod accounts;
 pub mod app_passwords;
+pub mod login_service;
 
 use std::collections::BTreeMap;
 

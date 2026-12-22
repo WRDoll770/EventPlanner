@@ -415,10 +415,20 @@ a.badge { min-height: 44px; padding: 10px 12px; }
 .account-section > .rows .row { padding-inline: 0; }
 .fresh-login { display: grid; gap: 14px; max-width: 640px; padding: 20px; border: 2px solid var(--main); border-radius: 14px; }
 .fresh-login h2:focus { outline: none; }
-.fresh-login dl { display: grid; }
-.fresh-login dl > div { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
-.fresh-login dt { font-size: 15px; color: var(--soft); }
-.fresh-login dd { grid-row: 2; overflow-wrap: anywhere; }
-.fresh-login dl .button { grid-column: 2; grid-row: 1 / 3; }
-.fresh-login code { font-family: ui-monospace, Consolas, monospace; user-select: all; }
+.copy-rows { display: grid; }
+.copy-rows > div { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+.copy-rows dt { font-size: 15px; color: var(--soft); }
+.copy-rows dd { grid-row: 2; overflow-wrap: anywhere; }
+.copy-rows .button { grid-column: 2; grid-row: 1 / 3; }
+.copy-rows code { font-family: ui-monospace, Consolas, monospace; user-select: all; }
 .fresh-login ol { display: grid; gap: 6px; margin: 0 0 12px; padding-left: 24px; }
+.login-service { max-width: 640px; }
+.login-service ol { display: grid; gap: 8px; margin: 0; padding-left: 24px; }
+.login-service .badge { justify-self: start; border-color: var(--main); color: var(--main); }
+.settings-list { display: grid; grid-template-columns: auto 1fr; gap: 6px 20px; }
+.settings-list dt { color: var(--soft); }
+.settings-list dd { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .settings-list { grid-template-columns: 1fr; gap: 0; }
+  .settings-list dd { margin-bottom: 8px; }
+}

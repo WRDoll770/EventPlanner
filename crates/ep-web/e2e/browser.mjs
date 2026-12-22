@@ -43,12 +43,13 @@ async function serveFiles() {
 const SERVER = new URL("../../../target/debug/ep-server", import.meta.url);
 
 /**
- * Startet den echten Hauptserver mit leerer Datenbank. `code` richtet ihn ein.
+ * Startet den echten Hauptserver mit leerer Datenbank, ohne Angabe auf einem freien Port. `code` richtet ihn ein.
  * `data` ist sein Datenordner. Nach `halt` startet `restart` ihn unter derselben Adresse wieder.
  */
-export async function serveApp() {
+export async function serveApp(listen = ANY_PORT) {
   const data = await mkdtemp(join(tmpdir(), "ep-web-e2e-"));
   let process;
+  let isSetUp = false;
   const start = async (listen) => {
     const env = { EP_LISTEN: listen, EP_DATA_DIR: data, EP_WEB_DIR: fileURLToPath(DIST), NO_COLOR: "1" };
     process = spawn(fileURLToPath(SERVER), { env });
@@ -58,7 +59,7 @@ export async function serveApp() {
         log += part;
         const address = log.match(/127\.0\.0\.1:\d+/)?.[0];
         const code = log.match(/Einmalcode[^:]*: (\S+)/)?.[1];
-        if (address && (code || listen !== ANY_PORT)) resolve({ address, code });
+        if (address && (code || isSetUp)) resolve({ address, code });
       };
       process.stdout.on("data", read);
       process.stderr.on("data", read);
@@ -74,7 +75,8 @@ export async function serveApp() {
     process.kill("SIGKILL");
     await exit;
   };
-  const { address, code } = await start(ANY_PORT);
+  const { address, code } = await start(listen);
+  isSetUp = true;
   return {
     url: `http://${address}/`,
     code,
@@ -180,14 +182,20 @@ export async function assertFitsPhone(page) {
 
 export const PASSWORD = "nur-fuer-diesen-test";
 
-/** Legt den Admin Kim über die Seite an. Danach ist Kim angemeldet. */
-export async function setUp(page, server) {
+/** Füllt die Ersteinrichtung aus. Danach fragt die Seite nach Keycloak. */
+export async function fillSetUp(page, server) {
   await heading(page, "Server einrichten").waitFor();
   await page.getByLabel("Einmalcode").fill(server.code);
   await page.getByLabel("Name").fill("Kim");
   await page.getByLabel("Neues Passwort, mindestens 12 Zeichen").fill(PASSWORD);
   await page.getByLabel("Neues Passwort wiederholen").fill(PASSWORD);
   await button(page, "Einrichten").click();
+}
+
+/** Legt den Admin Kim über die Seite an, ohne Keycloak. Danach ist Kim angemeldet. */
+export async function setUp(page, server) {
+  await fillSetUp(page, server);
+  await button(page, "Später").click();
   await heading(page, "Projekte").waitFor();
 }
 

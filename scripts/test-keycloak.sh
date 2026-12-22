@@ -8,7 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-image=quay.io/keycloak/keycloak:26.8.4
+image=quay.io/keycloak/keycloak:$(cat scripts/keycloak-version.txt)
 container=event-planner-test-keycloak
 keycloak=http://localhost:18180
 server=http://localhost:18081

@@ -24,6 +24,8 @@ pub enum Route {
     Deleted,
     /// Konten und Rechte, nur für Admins.
     People,
+    /// Anmeldung über Keycloak einrichten, nur für den lokalen Admin.
+    LoginService,
     /// Das eigene Konto.
     Account,
     Unknown,
@@ -39,6 +41,7 @@ impl Route {
             None if path == "konflikte" => Self::Conflicts,
             None if path == "geloeschtes" => Self::Deleted,
             None if path == "personen" => Self::People,
+            None if path == "keycloak" => Self::LoginService,
             None if path == "konto" => Self::Account,
             Some(("projekte", rest)) => match rest.split_once('/') {
                 None => rest.parse().map_or(Self::Unknown, Self::Project),
@@ -75,6 +78,7 @@ impl fmt::Display for Route {
             Self::Conflicts => f.write_str("#/konflikte"),
             Self::Deleted => f.write_str("#/geloeschtes"),
             Self::People => f.write_str("#/personen"),
+            Self::LoginService => f.write_str("#/keycloak"),
             Self::Account => f.write_str("#/konto"),
         }
     }

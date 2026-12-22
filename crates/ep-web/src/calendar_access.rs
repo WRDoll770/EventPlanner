@@ -7,7 +7,7 @@ use crate::{
         ApiError,
         app_passwords::{self, AppPassword, NewLogin},
     },
-    browser::copy,
+    copy_row::CopyRow,
     dialog::DialogFrame,
     form::{Field, focus},
     labels::time_text,
@@ -253,7 +253,7 @@ pub fn FreshLoginCard(fresh: FreshLogin) -> impl IntoView {
                         " Trag es gleich in der Kalender-App ein. Ist es weg, widerrufst du es "
                         "und legst ein neues an."
                     </p>
-                    <dl>
+                    <dl class="copy-rows">
                         <CopyRow name="Serveradresse" value=address />
                         <CopyRow name="Benutzername" value=login.user />
                         <CopyRow name="Passwort" value=login.password />
@@ -267,33 +267,6 @@ pub fn FreshLoginCard(fresh: FreshLogin) -> impl IntoView {
                 </section>
             }
         })
-    }
-}
-
-#[component]
-fn CopyRow(name: &'static str, value: String) -> impl IntoView {
-    let state = app_state();
-    let text = value.clone();
-    let on_click = move |_| {
-        let text = text.clone();
-        spawn_local(async move {
-            state.notify(if copy(&text).await {
-                format!("{name} kopiert.")
-            } else {
-                format!("Kopieren geht hier nicht. Bitte markier und kopier es selbst: {name}.")
-            });
-        });
-    };
-    view! {
-        <div>
-            <dt>{name}</dt>
-            <dd>
-                <code>{value}</code>
-            </dd>
-            <button class="button small" aria-label=format!("{name} kopieren") on:click=on_click>
-                "Kopieren"
-            </button>
-        </div>
     }
 }
 

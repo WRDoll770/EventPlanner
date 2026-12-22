@@ -9,6 +9,7 @@ use crate::{
     dialog::DialogFrame,
     form::{Field, NewPassword, NewPasswordFields},
     labels::time_text,
+    route::Route,
     session::{Connection, use_session},
     state::app_state,
 };
@@ -119,6 +120,9 @@ fn Management() -> impl IntoView {
             "alles. Wer Admin ist, legst du nicht hier fest, sondern über die Rolle in Keycloak. "
             "Dazu kommt der lokale Admin aus der Einrichtung des Servers."
         </p>
+        <div>
+            <a class="button" href=Route::LoginService.to_string()>"Anmeldung über Keycloak"</a>
+        </div>
         {move || {
             people
                 .problem

@@ -146,7 +146,7 @@ Für die stündliche Nachfrage braucht der Server ein Token, das länger gilt al
 
 Das Token liegt nur in der Datenbank des Servers. Er schickt es ausschließlich an Keycloak und schreibt es nicht ins Protokoll. Behandle Kopien der Datenbank trotzdem wie Passwörter.
 
-**Beim Server** richtet der lokale Admin die Anmeldung im laufenden Betrieb ein. Eine Seite dafür kommt mit #116, bis dahin geht es über die Schnittstelle. Admins aus Keycloak dürfen das nicht: Wer Anbieter und Adminrolle festlegt, bestimmt auch, wer Admin wird.
+**Beim Server** richtet der lokale Admin die Anmeldung im laufenden Betrieb auf der Website ein, unter „Personen“ und dann „Anmeldung über Keycloak“. Admins aus Keycloak dürfen das nicht: Wer Anbieter und Adminrolle festlegt, bestimmt auch, wer Admin wird. Die Seite nutzt diese Schnittstelle:
 
 | Anfrage | Wirkung |
 | --- | --- |
