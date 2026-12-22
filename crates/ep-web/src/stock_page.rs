@@ -7,6 +7,7 @@ use crate::{
     route::Route,
     state::{Deletion, Dialog, app_state},
     stock_list::{overbooked_text, place_text, project_names, usages},
+    unit_list::{UnitList, defective_text},
 };
 
 #[component]
@@ -67,7 +68,13 @@ fn Details(item: StockItem) -> impl IntoView {
                 })
         }}
         <dl class="facts">
-            <div><dt>"Stückzahl"</dt><dd>{item.quantity}</dd></div>
+            <div><dt>"Stückzahl"</dt><dd>
+                {item.quantity}
+                {move || {
+                    defective_text(&state.inventory.read(), id)
+                        .map(|text| view! { <span class="soft">{text}</span> })
+                }}
+            </dd></div>
             <div><dt>"Standort"</dt><dd>{place_text(&item)}</dd></div>
             {text_fact("Beschreibung", &item.description)}
             {text_fact("Besonderheiten", &item.specifics)}
@@ -102,5 +109,6 @@ fn Details(item: StockItem) -> impl IntoView {
                 view! { <ul class="rows">{rows}</ul> }.into_any()
             }}
         </section>
+        <UnitList material=id />
     }
 }

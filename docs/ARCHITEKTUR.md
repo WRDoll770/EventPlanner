@@ -8,7 +8,7 @@
 - Hauptserver, temporärer Server und Apps nutzen denselben Kern. Der temporäre Server ist die normale App mit eingeschalteter Serverfunktion und bestätigt nur vorläufig.
 - Geräte erkennen sich am Schlüssel, nicht an der Adresse.
 - Gespeichert wird eine Liste von Änderungen, der sichtbare Stand wird daraus berechnet. Unterlegene Stände bleiben im Verlauf.
-- Jede Änderung nennt ein Objekt und das Projekt, zu dem es gehört. Das Projekt selbst trägt darin zweimal seine eigene Kennung. Material gehört zu keinem Projekt und steht unter der Kennung 0.
+- Jede Änderung nennt ein Objekt und das Projekt, zu dem es gehört. Das Projekt selbst trägt darin zweimal seine eigene Kennung. Material und seine einzelnen Geräte gehören zu keinem Projekt und stehen unter der Kennung 0.
 
 ## Geplante Pakete
 
@@ -50,8 +50,10 @@ Der zweite Hauptserver ist optional. „Hauptserver“ meint in den übrigen Abs
 - **Reihenfolge der Geräte:** Server 1, dann Server 2, dann der temporäre Server im lokalen Netz. Der temporäre Server startet erst, wenn 30 Sekunden lang keiner der beiden erreichbar ist.
 - **Nur Server 1 bestätigt endgültig.** Server 2 hält eine vollständige Kopie. Erreicht er Server 1, leitet er alles weiter. Erreicht er ihn nicht, nimmt er Änderungen an und bestätigt sie vorläufig, wie der temporäre Server.
 - **Warum:** Zwei Server allein können einen Ausfall nicht von einer gestörten Leitung unterscheiden. Bestätigten beide endgültig, gäbe es zwei Wahrheiten.
-- **Geräte** leeren den Postausgang erst nach der Bestätigung von Server 1. Kommt sie über Server 2, muss das Gerät ihre Unterschrift prüfen können. Bestätigte Änderungen behalten sie 30 Tage, falls Server 1 vor der Übertragung an Server 2 verloren geht.
-- **Serverliste:** Adressen, Schlüssel und Rollen beider Server stehen in einer unterschriebenen Liste mit fortlaufender Nummer (`term`). Die höchste Nummer gilt. Erfährt ein früherer Server 1 von einer höheren Nummer, bestätigt er nichts mehr endgültig und liefert Fehlendes nach.
+- **Geräte** leeren den Postausgang erst nach der Bestätigung von Server 1. Kommt sie über Server 2, muss das Gerät ihre Unterschrift prüfen können. Bestätigte Änderungen behalten sie mindestens 30 Tage und so lange, bis Server 1 meldet, dass auch Server 2 sie hat. Sonst könnten sie mit Server 1 verloren gehen.
+- **Serverliste:** Adressen, Schlüssel und Rollen beider Server stehen in einer unterschriebenen Liste mit fortlaufender Nummer (`term`). Die höchste Nummer gilt. Eine Beförderung zählt dabei mehr als jede andere Änderung, sonst könnte ein abgeschnittener Server 1 sie mit eigenen Änderungen überstimmen. Erfährt ein früherer Server 1 von einer höheren Nummer, bestätigt er nichts mehr endgültig und liefert Fehlendes nach.
+- **Neue Liste am Gerät:** Übernommen wird nur eine neuere Liste, die ein bekannter Server unterschrieben hat. Danach bietet das Gerät alle noch behaltenen Änderungen erneut an. Endgültige Bestätigungen mit einer älteren Liste zählen nicht mehr.
+- **Wechselzeiten:** Nach 10 Sekunden ohne Server 1 nimmt ein Gerät Server 2, nach 60 Sekunden stabiler Verbindung geht es zurück. Beides sind einstellbare Startwerte. Die Regeln stehen in `ep-core`, Modul `main_servers`.
 - **Rückkehr:** Ist Server 1 wieder da, gleicht Server 2 von selbst zu ihm ab. Danach übernimmt Server 1 den Verkehr wieder. Das ist der Normalfall, niemand muss etwas tun.
 - **Rollen ändern:** Geplanter Tausch nur, wenn beide verbunden und abgeglichen sind. Nur wenn Server 1 dauerhaft verloren ist, macht ein Admin Server 2 auf dessen Website per Klick zu Server 1, nie von selbst (E8, entschieden am 21.12.2026).
 - **Konten:** Es bleibt bei einem lokalen Admin, sein Konto gilt auf beiden Servern.

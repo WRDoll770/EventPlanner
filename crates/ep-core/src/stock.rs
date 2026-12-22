@@ -3,7 +3,7 @@
 use std::{error::Error, fmt};
 
 use crate::{
-    Action, Field, History, Id, Material, ObjectRef, ObjectState, UpdateError, Value,
+    Action, Field, History, Id, Material, ObjectRef, ObjectState, StockUnit, UpdateError, Value,
     edit::{Edit, changes, text_value},
 };
 
@@ -49,7 +49,8 @@ impl StockItem {
     }
 
     fn from_state(id: Id, state: &ObjectState<'_>) -> Option<Self> {
-        if state.is_deleted() {
+        // Einzelne Geräte stehen unter derselben Kennung, sind aber kein Material.
+        if state.is_deleted() || StockUnit::is_unit(state) {
             return None;
         }
         let value = |field: StockField| match &state.fields.get(&field.to_field())?.current.action {
@@ -71,12 +72,12 @@ impl StockItem {
     }
 
     /// Für die Berechnung der Verfügbarkeit.
-    pub(crate) fn to_material(&self) -> Material {
+    pub(crate) fn to_material<'a>(&self, units: impl Iterator<Item = &'a StockUnit>) -> Material {
         Material {
             id: self.id,
             title: self.title.clone(),
             quantity: self.quantity,
-            units: Default::default(),
+            units: units.map(|unit| (unit.id, unit.to_unit())).collect(),
         }
     }
 

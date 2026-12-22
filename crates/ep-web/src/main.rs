@@ -20,6 +20,8 @@ mod stock_list;
 mod stock_page;
 mod theme;
 mod timeline;
+mod unit_dialog;
+mod unit_list;
 
 fn main() {
     console_error_panic_hook::set_once();

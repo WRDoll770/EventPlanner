@@ -33,5 +33,6 @@ features = [
   "ServiceWorkerContainer",
   "Storage",
   "StorageManager",
+  "ValidityState",
   "Window",
 ]

@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use ep_core::{Action, History, Id, Inventory, ObjectRef, PackingEntry, Project, StockItem};
+use ep_core::{
+    Action, History, Id, Inventory, ObjectRef, PackingEntry, Project, StockItem, StockUnit,
+};
 use ep_web_store::{Snapshot, StoreError, WebStore};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
@@ -15,6 +17,9 @@ pub enum Dialog {
     EditProject(Project),
     CreateStock,
     EditStock(StockItem),
+    /// Ein einzelnes Gerät zu diesem Material erfassen.
+    CreateUnit(Id),
+    EditUnit(StockUnit),
     /// Material für dieses Projekt einplanen.
     Plan(Id),
     Quantity(PackingEntry),
@@ -26,6 +31,7 @@ pub enum Dialog {
 pub enum Deletion {
     Project(Project),
     Stock(StockItem),
+    Unit(StockUnit),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,4 +1,4 @@
-use ep_core::{Action, History, ObjectRef, Project, StockItem};
+use ep_core::{Action, History, ObjectRef, Project, StockItem, StockUnit};
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
@@ -8,6 +8,7 @@ use crate::{
     project_list::display_name,
     route::Route,
     state::{AppState, Deletion, app_state, on},
+    unit_list::unit_name,
 };
 
 impl Deletion {
@@ -15,6 +16,7 @@ impl Deletion {
         match self {
             Self::Project(project) => Project::object(project.id),
             Self::Stock(item) => StockItem::object(item.id),
+            Self::Unit(unit) => StockUnit::object(unit.id),
         }
     }
 
@@ -23,6 +25,7 @@ impl Deletion {
         match self {
             Self::Project(project) => Project::find(history, project.id).map(Self::Project),
             Self::Stock(item) => StockItem::find(history, item.id).map(Self::Stock),
+            Self::Unit(unit) => StockUnit::find(history, unit.id).map(Self::Unit),
         }
     }
 
@@ -30,6 +33,7 @@ impl Deletion {
         match self {
             Self::Project(_) => "Projekt löschen?",
             Self::Stock(_) => "Material löschen?",
+            Self::Unit(_) => "Gerät löschen?",
         }
     }
 
@@ -37,6 +41,7 @@ impl Deletion {
         match self {
             Self::Project(project) => display_name(project),
             Self::Stock(item) => item.title.clone(),
+            Self::Unit(unit) => unit_name(unit),
         }
     }
 
@@ -52,6 +57,7 @@ impl Deletion {
                     count(entries as i64, "Packliste", "Packlisten")
                 ),
             },
+            Self::Unit(_) => "Die Stückzahl des Materials bleibt gleich.".to_owned(),
         }
     }
 
@@ -60,6 +66,7 @@ impl Deletion {
         match self {
             Self::Project(_) => Route::Projects,
             Self::Stock(_) => Route::Stock,
+            Self::Unit(unit) => Route::StockItem(unit.material),
         }
     }
 }
