@@ -1,0 +1,204 @@
+//! Anfragen an den Hauptserver, von dem diese Seite stammt.
+
+use ep_core::Permission;
+use js_sys::{JSON, Object, Reflect};
+use leptos::prelude::window;
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
+
+use crate::session::Account;
+
+/// So lange darf eine Antwort dauern. Die Anmeldung rechnet absichtlich langsam.
+const TIMEOUT_MILLIS: u32 = 15_000;
+
+/// Warum eine Anfrage scheitert.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ApiError {
+    /// Kein Netz, oder der Server antwortet nicht oder nicht verständlich.
+    Unreachable,
+    /// Unter dieser Adresse gibt es keinen Hauptserver, nur die Website.
+    NoServer,
+    NotSignedIn,
+    /// Der Server lehnt ab und nennt den Grund.
+    Refused(String),
+}
+
+impl ApiError {
+    /// Als ganzer Satz für die Person.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Unreachable | Self::NoServer => {
+                "Der Server ist gerade nicht erreichbar. Bitte versuch es später noch einmal."
+                    .to_owned()
+            }
+            Self::NotSignedIn => "Bitte melde dich an.".to_owned(),
+            Self::Refused(reason) => format!("{}.", reason.trim_end_matches('.')),
+        }
+    }
+}
+
+/// Was der Server vor der Anmeldung über sich verrät.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServerInfo {
+    pub is_set_up: bool,
+    /// Gibt es zusätzlich die Anmeldung über Keycloak oder Ähnliches?
+    pub has_oidc: bool,
+}
+
+/// Diese Adresse öffnet der Browser selbst, sie leitet zum Anmeldedienst.
+pub const OIDC_LOGIN: &str = "api/oidc/login";
+
+pub async fn server_info() -> Result<ServerInfo, ApiError> {
+    let answer = send("GET", "api/server", &[]).await?;
+    let flag = |name| field(&answer, name).and_then(|value| value.as_bool());
+    match (flag("is_set_up"), flag("has_oidc")) {
+        (Some(is_set_up), Some(has_oidc)) => Ok(ServerInfo {
+            is_set_up,
+            has_oidc,
+        }),
+        _ => Err(ApiError::Unreachable),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub account: Account,
+    /// Darf die Person Konflikte entscheiden?
+    pub may_resolve: bool,
+}
+
+/// Wer in diesem Browser angemeldet ist.
+pub async fn session() -> Result<SessionInfo, ApiError> {
+    let answer = send("GET", "api/session", &[]).await?;
+    let text = |name| field(&answer, name).and_then(|value| value.as_string());
+    let id = text("id").and_then(|id| id.parse().ok());
+    let is_admin = field(&answer, "is_admin").and_then(|value| value.as_bool());
+    let permissions = field(&answer, "permissions").map(|value| js_sys::Array::from(&value));
+    match (id, text("name"), is_admin, permissions) {
+        (Some(id), Some(name), Some(is_admin), Some(permissions)) => Ok(SessionInfo {
+            account: Account { id, name },
+            may_resolve: is_admin
+                || permissions.includes(&Permission::ResolveConflicts.code().into(), 0),
+        }),
+        _ => Err(ApiError::Unreachable),
+    }
+}
+
+pub async fn sign_in(name: &str, password: &str) -> Result<(), ApiError> {
+    let body = [("name", name), ("password", password)];
+    send("POST", "api/session", &body).await.map(drop)
+}
+
+pub async fn sign_out() -> Result<(), ApiError> {
+    send("DELETE", "api/session", &[]).await.map(drop)
+}
+
+/// Legt den lokalen Admin an. Angemeldet ist er danach noch nicht.
+pub async fn set_up(code: &str, name: &str, password: &str) -> Result<(), ApiError> {
+    let body = [("code", code), ("name", name), ("password", password)];
+    send("POST", "api/setup", &body).await.map(drop)
+}
+
+/// Liefert das JSON der Antwort, bei einer leeren Antwort `null`.
+async fn send(method: &str, path: &str, body: &[(&str, &str)]) -> Result<JsValue, ApiError> {
+    let unreachable = |_: JsValue| ApiError::Unreachable;
+    let options = web_sys::RequestInit::new();
+    options.set_method(method);
+    options.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(
+        TIMEOUT_MILLIS,
+    )));
+    if !body.is_empty() {
+        let object = Object::new();
+        for (name, value) in body {
+            Reflect::set(&object, &(*name).into(), &(*value).into()).map_err(unreachable)?;
+        }
+        let headers = web_sys::Headers::new().map_err(unreachable)?;
+        headers
+            .set("content-type", "application/json")
+            .map_err(unreachable)?;
+        options.set_headers_headers(&headers);
+        options.set_body(&JSON::stringify(&object).map_err(unreachable)?.into());
+    }
+    let response = JsFuture::from(window().fetch_with_str_and_init(path, &options))
+        .await
+        .map_err(unreachable)?;
+    let response: web_sys::Response = response.unchecked_into();
+
+    let is_json = response
+        .headers()
+        .get("content-type")
+        .is_ok_and(|kind| kind.is_some_and(|kind| kind.starts_with("application/json")));
+    let content = if is_json {
+        let content = response.json().map_err(unreachable)?;
+        Some(JsFuture::from(content).await.map_err(unreachable)?)
+    } else {
+        None
+    };
+    let reason = content
+        .as_ref()
+        .and_then(|content| field(content, "error"))
+        .and_then(|reason| reason.as_string());
+    judge(response.status(), content.is_some(), reason)?;
+    Ok(content.unwrap_or(JsValue::NULL))
+}
+
+/// Ordnet eine Antwort ein. `reason` ist der Grund, den der Server nennt.
+fn judge(status: u16, is_json: bool, reason: Option<String>) -> Result<(), ApiError> {
+    match (status, reason) {
+        (204, _) => Ok(()),
+        (200..=299, _) if is_json => Ok(()),
+        (500.., _) => Err(ApiError::Unreachable),
+        // Anmelden mit falschem Passwort ergibt auch 401, nennt aber den Grund.
+        (_, Some(reason)) if status != 401 || reason != NOT_SIGNED_IN => {
+            Err(ApiError::Refused(reason))
+        }
+        (401, _) => Err(ApiError::NotSignedIn),
+        // Ein Webserver nur mit den Dateien der Seite kennt die Adresse nicht
+        // oder liefert dafür die Startseite.
+        (404 | 405 | 200..=299, _) => Err(ApiError::NoServer),
+        _ => Err(ApiError::Unreachable),
+    }
+}
+
+/// So begründet der Server, dass die Sitzung fehlt oder abgelaufen ist.
+const NOT_SIGNED_IN: &str = "Bitte melde dich an";
+
+fn field(object: &JsValue, name: &str) -> Option<JsValue> {
+    Reflect::get(object, &name.into()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_are_told_apart() {
+        let reason = |text: &str| Some(text.to_owned());
+        assert_eq!(judge(204, false, None), Ok(()));
+        assert_eq!(judge(200, true, None), Ok(()));
+        assert_eq!(
+            judge(401, true, reason(NOT_SIGNED_IN)),
+            Err(ApiError::NotSignedIn)
+        );
+        assert_eq!(
+            judge(401, true, reason("Name oder Passwort ist falsch")),
+            Err(ApiError::Refused(
+                "Name oder Passwort ist falsch".to_owned()
+            ))
+        );
+        // Nur die Dateien der Website, einmal mit Startseite für alles.
+        for (status, is_json) in [(404, false), (200, false)] {
+            assert_eq!(judge(status, is_json, None), Err(ApiError::NoServer));
+        }
+        for status in [500, 502, 503, 403, 302] {
+            assert_eq!(judge(status, false, None), Err(ApiError::Unreachable));
+        }
+    }
+
+    #[test]
+    fn reasons_end_like_sentences() {
+        for reason in ["Zu kurz", "Zu kurz."] {
+            assert_eq!(ApiError::Refused(reason.to_owned()).text(), "Zu kurz.");
+        }
+    }
+}

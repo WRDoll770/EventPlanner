@@ -67,7 +67,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - run: rustup target add wasm32-unknown-unknown
-      # Dieselbe Version steht in crates/ep-web/README.md.
+      # Dieselbe Version steht in crates/ep-web/README.md und im Dockerfile.
       - name: Trunk installieren
         run: |
           curl -sSfL -o trunk.tar.gz https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-x86_64-unknown-linux-gnu.tar.gz
@@ -81,5 +81,7 @@ jobs:
         working-directory: crates/ep-web/model-viewer
       - run: trunk build --release --locked
         working-directory: crates/ep-web
+      # Die Klicktests melden sich am echten Server an.
+      - run: cargo build --locked --package ep-server
       - run: npm ci && npx playwright install --with-deps chromium && npm test
         working-directory: crates/ep-web/e2e

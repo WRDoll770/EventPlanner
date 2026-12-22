@@ -659,6 +659,60 @@ fn restoring_after_an_own_decision_that_is_not_confirmed_yet_is_asked() {
 }
 
 #[test]
+fn chosen_deletion_is_not_undone_through_a_later_one() {
+    let mut server = Device::new(id(0));
+    let (mut admin, mut other) = (Device::new(ADMIN), Device::new(OTHER_ADMIN));
+    admin.write(1, 0, Action::Delete);
+    other.write(2, 1, title("neu"));
+    admin.sync(&mut server);
+    other.sync(&mut server);
+    admin.write(3, 0, Action::Delete);
+    admin.sync(&mut server);
+
+    // Gewählt wird die ältere Löschung, davon weiß noch kein Gerät.
+    let conflict = admin.case().deletion_conflict.unwrap().id;
+    let choice = Answer::KeepSpecific([(conflict, id(1))].into());
+    let decision = admin.decide_one(&choice);
+    assert_eq!(server.accept(&decision), Ok(()));
+
+    // Das zweite Wiederherstellen kennt die ältere nur noch über die neuere.
+    other.write(4, 2, Action::Restore);
+    other.send(&mut admin);
+    admin.write(5, 3, Action::Restore);
+    admin.sync(&mut server);
+    let state = server.case();
+    assert_eq!(state.deletions, [id(1)]);
+    assert!(state.deletion_conflict.is_some());
+}
+
+#[test]
+fn chosen_value_stays_even_if_a_rejected_one_was_written_during_the_question() {
+    let (mut server, mut devices) = offline(&[(ADMIN, title("a")), (OTHER_ADMIN, title("b"))]);
+    let mut user = Device::new(USER);
+    // Der eine Admin wählt „a“, der andere schreibt davon nichts ahnend weiter.
+    let decision = devices[1].decide_one(&Answer::KeepUser(ADMIN));
+    assert_eq!(server.accept(&decision), Ok(()));
+    devices[0].write(3, 8, title("c"));
+    devices[0].send(&mut server);
+    user.sync(&mut server);
+    assert!(!user.title().1.is_empty());
+    user.write(4, 9, title("d"));
+    devices[0].write(5, 9, title("e"));
+    user.sync(&mut server);
+    devices[0].sync(&mut server);
+
+    let conflict = devices[0].case().fields[&Field::new("title")]
+        .conflict
+        .as_ref()
+        .unwrap()
+        .id;
+    let choice = Answer::KeepSpecific([(conflict, id(1))].into());
+    let decision = devices[0].decide_one(&choice);
+    assert_eq!(server.accept(&decision), Ok(()));
+    assert_eq!(server.title(), (id(1), vec![]));
+}
+
+#[test]
 fn open_question_about_a_field_does_not_prevent_restoring() {
     let (mut server, _) = offline(&[(ADMIN, title("a")), (USER, title("b"))]);
     let mut admin = Device::new(OTHER_ADMIN);

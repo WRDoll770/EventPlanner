@@ -4,6 +4,7 @@
 //! eine länger nicht geöffnete Website gespeichert hat. Davon ausgenommen ist
 //! nur „dauerhafter Speicher“, und ob es den gibt, entscheidet der Browser.
 
+use ep_web_store::is_desktop_app;
 use js_sys::{Promise, Reflect};
 use leptos::{prelude::*, task::spawn_local};
 use wasm_bindgen::{JsCast, JsValue};
@@ -35,6 +36,10 @@ impl Protection {
 
     /// Ohne klare Zusage gilt nichts als geschützt.
     async fn ask(question: fn(&web_sys::StorageManager) -> Result<Promise, JsValue>) -> Self {
+        // Die Desktop-App speichert in ihrer eigenen Datei.
+        if is_desktop_app() {
+            return Self::Protected;
+        }
         let Some(manager) = storage_manager() else {
             return Self::AtRisk;
         };

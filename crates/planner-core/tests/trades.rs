@@ -1,4 +1,4 @@
-//! Ton und Licht auf getrenntem Strom.
+//! Ton, Video und Licht auf getrenntem Strom.
 use planner_core::{model::*, power::*};
 use proptest::prelude::*;
 use std::collections::BTreeSet;
@@ -208,6 +208,89 @@ fn grosses_projekt_wird_ganz_getrennt() {
     assert_eq!(messages(&p), []);
 }
 
+/// Stromkreise, die Video zusammen mit Licht oder Sonstigem versorgen.
+fn video_shared(p: &Project) -> usize {
+    let r = evaluate(p);
+    let mixed = r.circuits.iter().filter(|c| {
+        c.trades.contains(&Video) && (c.trades.contains(&Light) || c.trades.contains(&Other))
+    });
+    mixed.count()
+}
+#[test]
+fn video_bekommt_eigene_stromkreise() {
+    // Alles passt auf einen Kreis, trotzdem wird getrennt. Der Weg über einen Kreis wäre kürzer.
+    for other in [Light, Other] {
+        let mut p = project(
+            vec![feed("S", 32.0, 1, 2)],
+            &[
+                (300.0, other),
+                (300.0, Video),
+                (300.0, other),
+                (300.0, Video),
+            ],
+        );
+        assert!(suggest(&mut p).unplaced.is_empty());
+        assert_eq!(video_shared(&p), 0);
+        assert!(evaluate(&p).issues.is_empty());
+    }
+}
+#[test]
+fn video_laesst_dem_licht_genug_stromkreise() {
+    // Das Video steht weit verteilt und bekäme ohne Grenze mehrere Kreise, das Licht braucht aber drei von vier.
+    let mut devices = vec![(2900.0, Light); 3];
+    devices.extend([(200.0, Video); 4]);
+    let mut p = project(vec![feed("S", 63.0, 1, 4)], &devices);
+    for (i, f) in p.fixtures.iter_mut().enumerate() {
+        f.y = 10.0 * i as f64;
+    }
+    assert!(suggest(&mut p).unplaced.is_empty());
+    assert_eq!(video_shared(&p), 0);
+}
+#[test]
+fn zu_wenig_stromkreise_video_und_licht_teilen_ohne_meldung() {
+    let mut p = project(
+        vec![feed("S", 16.0, 1, 1)],
+        &[(500.0, Light), (500.0, Video)],
+    );
+    assert_eq!(suggest(&mut p).placed, 2);
+    assert_eq!(video_shared(&p), 1);
+    assert!(evaluate(&p).issues.is_empty());
+}
+#[test]
+fn ton_geht_vor_video() {
+    // Zwei Kreise für drei Gewerke: Der Ton bleibt allein, Video und Licht teilen sich den anderen.
+    let mut p = project(
+        vec![feed("S", 32.0, 1, 2)],
+        &[(500.0, Light), (500.0, Sound), (500.0, Video)],
+    );
+    assert!(suggest(&mut p).unplaced.is_empty());
+    assert_eq!(video_shared(&p), 1);
+    assert!(messages(&p).iter().all(|m| m.0 == Severity::Info));
+}
+#[test]
+fn gesperrtes_video_haelt_das_licht_fern() {
+    let mut p = project(
+        vec![feed("A", 16.0, 1, 1), feed("B", 16.0, 1, 1)],
+        &[(500.0, Video), (500.0, Light)],
+    );
+    place(&mut p, &["B/L1/1"]);
+    p.fixtures[0].circuit_locked = true;
+    // Das Licht steht direkt an B, geht aber zu A.
+    (p.feeds[0].x, p.feeds[1].x) = (30.0, 1.0);
+    suggest(&mut p);
+    assert_eq!(p.fixtures[1].circuit.as_deref(), Some("A/L1/1"));
+}
+#[test]
+fn grosses_projekt_mit_ton_und_video_wird_ganz_getrennt() {
+    let trades = [Sound, Video, Light, Light, Light];
+    let devices: Vec<_> = (0..300).map(|i| (400.0, trades[i % 5])).collect();
+    let feeds = (0..8).map(|i| feed(&format!("Z{i}"), 63.0, 3, 6)).collect();
+    let mut p = project(feeds, &devices);
+    assert!(suggest(&mut p).unplaced.is_empty());
+    assert_eq!(messages(&p), []);
+    assert_eq!(video_shared(&p), 0);
+}
+
 fn arb() -> impl Strategy<Value = Project> {
     let trade = prop_oneof![Just(Light), Just(Sound), Just(Video)];
     (
@@ -233,6 +316,21 @@ proptest! {
         prop_assert!(with.unplaced.len() <= without.unplaced.len());
         let r = evaluate(&p);
         prop_assert!(r.issues.iter().all(|i| !i.code.contains("overload") && !i.code.contains("reserve")));
+    }
+    /// Video zu trennen lässt kein Gerät offen, mischt nicht mehr Ton und bringt ohne Ton keine neue Schieflast.
+    #[test] fn video_trennen_ist_nachrangig(mut p in arb()) {
+        let mut plain = p.clone();
+        for t in plain.types.iter_mut().filter(|t| t.trade == Video) {
+            t.trade = Light;
+        }
+        let rank = |p: &mut Project| {
+            let open = suggest(p).unplaced.len();
+            let r = evaluate(p);
+            let count = |code: &str| r.issues.iter().filter(|i| i.code == code).count();
+            let sound = p.types.iter().any(|t| t.trade == Sound);
+            (open, count("sound_shared_circuit"), !sound && count("imbalance") > 0)
+        };
+        prop_assert!(rank(&mut p) <= rank(&mut plain));
     }
     /// Jeder gemischte Stromkreis wird gemeldet, kein anderer.
     #[test] fn jede_mischung_wird_gemeldet(mut p in arb(), at in prop::collection::vec(0..20usize, 25)) {

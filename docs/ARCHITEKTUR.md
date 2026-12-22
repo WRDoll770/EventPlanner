@@ -23,9 +23,10 @@
 | `ep-sync-model` | Modell des Abgleichs zum Prüfen, kein Teil der App. Siehe [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md) |
 | `ep-server` | HTTP-Schnittstelle, Website, Anmeldung, [Kalender](KALENDER.md), Backups, Updates |
 | `ep-discovery` | Suche im lokalen Netz |
-| `ep-app` | Desktop-App |
-| `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten, Strom, DMX und Wiki, noch ohne Server |
-| `ep-web-store` | Speichert Änderungen im Browser, Gegenstück zu `ep-store` |
+| `ep-app` | Desktop-App mit Tauri 2. [Vorhanden](../crates/ep-app/README.md), noch ohne Server |
+| `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten, Strom, DMX und Wiki, mit Anmeldung und Abgleich |
+| `ep-web-store` | Speichert für die Oberfläche, im Browser oder über die Desktop-App |
+| `ep-json` | Änderungen und Entscheidungen als JSON, für den Browserspeicher und zwischen Oberfläche und Desktop-App |
 
 Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschieden am 21.12.2026, Gründe in [oberflaeche.md](entscheidungen/oberflaeche.md).
 
@@ -89,6 +90,74 @@ Ein Konflikt entsteht nur, wenn zwei Personen dasselbe Feld geändert haben, ohn
 - Schreibt jemand ohne das Recht weiter, obwohl ein Konflikt offen ist, bleibt die Frage offen.
 - Wer eine schon getroffene Entscheidung noch nicht kannte, ersetzt sie nicht. Es entsteht eine neue Frage.
 - Gelöschtes kommt nur zurück, wenn es jemand bewusst wiederherstellt. Eine Löschung, die dabei nicht bekannt war, gilt weiter. Ist jemand mit dem Recht beteiligt, wird gefragt.
+
+### Dateien
+
+Jede Datei und jeder Ordner ist ein eigenes Objekt im Verlauf. Der Inhalt ist ein Feld mit Prüfsumme und Größe. Die Konfliktregeln oben gelten dadurch je Datei, und Arbeit an verschiedenen Dateien stört sich nie.
+
+| Lage | Ergebnis |
+| --- | --- |
+| Verschiedene Dateien geändert, hinzugefügt oder gelöscht | Alles wird übernommen. |
+| Zwei neue Dateien mit demselben Namen im selben Ordner | Beide bleiben. Die Oberfläche unterscheidet sie durch einen Zusatz. |
+| Ordner gelöscht, gleichzeitig eine neue Datei darin angelegt | Die neue Datei bleibt und wandert an die Stelle, die `FileTree::from_merged` bestimmt. |
+| Dieselbe Datei umbenannt und inhaltlich geändert | Beides wird übernommen, es sind verschiedene Felder. |
+| Dieselbe Datei mit gleichem Inhalt | Kein Konflikt. |
+| Dieselbe Datei mit verschiedenem Inhalt | Neueste Fassung oder Frage, siehe Tabelle oben. |
+
+**Vergleichen:** Das Erkennen der Dateiart, der Textvergleich und das Lesen von Archiven stehen in einem eigenen Paket ohne Netz und Dateizugriff. Ausgeführt wird es auf dem Gerät der Person, die entscheidet, nie auf dem Server. MVR- und GDTF-Dateien sind ZIP-Archive und lassen sich deshalb ebenso öffnen.
+
+**Audio und Video** spielt der Browser selbst ab, mit gemeinsamem Start und Sprung an dieselbe Stelle. Formate, die er nicht kennt, zeigen nur die Angaben zur Datei und das Herunterladen. Umgewandelt wird nichts.
+
+**Fremder Inhalt:**
+
+- Archive werden nur im Arbeitsspeicher gelesen. Pfade daraus dienen nur der Anzeige und werden nie zum Schreiben benutzt.
+- Startwerte der Grenzen: 10.000 Einträge, 500 MB entpackt insgesamt, 100 MB je Eintrag, Archive in Archiven nur auf Klick und höchstens zwei Ebenen tief. Gezählt wird beim Entpacken, nicht nach den Angaben im Archiv.
+- Text wird immer als Text gezeigt. HTML und SVG werden nie ausgeführt, XML lädt nichts nach und löst keine Entitäten auf.
+- Wird eine Grenze überschritten oder ist die Datei beschädigt oder verschlüsselt, zeigt die App nur die Angaben zur Datei und das Herunterladen.
+
+Beide Fassungen bleiben gespeichert, mindestens solange die Frage offen ist.
+
+Entschieden am 22.12.2026:
+
+- **E11:** Neben den Fassungen gibt es „Beide behalten“. Die zweite Fassung wird eine eigene Datei.
+- **E12:** Löscht jemand eine Datei, die jemand anderes gleichzeitig ändert, und niemand mit dem Recht ist beteiligt, bleibt sie gelöscht. Sie liegt mit der späteren Änderung unter „Gelöschtes“ wie in einem Papierkorb und lässt sich wiederherstellen. Wer sie geändert hat, bekommt nach dem Abgleich eine Benachrichtigung.
+- **Wer entscheidet:** Nur Admins und Personen mit dem Recht „Konflikte entscheiden“. Schreibrecht an der Datei reicht nicht.
+- **E13:** Personen mit diesem Recht entscheiden nur über Dateien, die sie sehen dürfen. Admins entscheiden über alle. Jede Datei wird einzeln entschieden, deshalb können mehrere Personen die Konflikte eines Abgleichs lösen. Ist an einem Konflikt niemand beteiligt, der über diese Datei entscheiden darf, gilt die neueste Fassung, bei einer Löschung E12.
+
+## Tempshare
+
+Ein Tempshare gibt Dateien vom Originalgerät per QR-Code weiter. Der Server ist nur Vermittler.
+
+**Übertragung:** Das Originalgerät hält eine WebSocket-Verbindung zum Server. Lädt jemand herunter, fordert der Server die Datei stückweise an und reicht jedes Stück sofort weiter. Das nächste holt er erst, wenn der Empfänger Platz hat. Startwerte: 1 MiB je Stück, höchstens 4 MiB je Download im Arbeitsspeicher.
+
+**Nichts bleibt liegen:** Tempshares sind keine Objekte im Verlauf. Dateien, Dateinamen und Geheimnisse stehen weder in Datenbank, Abgleich und Backups noch im Protokoll. Nach einem Neustart des Servers meldet das Originalgerät seine laufenden Tempshares neu an. Antworten tragen `X-Accel-Buffering: no`, sonst speichert ein nginx davor große Dateien selbst zwischen.
+
+| QR-Code | Ziel |
+| --- | --- |
+| Hier im Netz | Temporärer Server oder die eingetragene lokale Adresse des Hauptservers. Gibt es beides nicht, bietet die Desktop-App die Datei selbst an (E16). |
+| Über das Internet | Der Hauptserver, mit dem das Originalgerät verbunden ist |
+
+Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Der lokale Code enthält die aktuelle IP-Adresse und erneuert sich, wenn sie sich ändert.
+
+**Zugang:** Der Link enthält ein zufälliges Geheimnis mit mindestens 128 Bit, dazu auf Wunsch ein Passwort. Er öffnet nur diese Dateien und gibt am temporären Server sonst keinen Zugriff. Die Seite dahinter zeigt Name, Größe und Absender. Erst ein Klick startet den Download, damit Link-Vorschauen in Messengern nichts laden.
+
+**Ende:** Voreingestellt ist 1 Stunde. Danach beginnen keine neuen Downloads, laufende dürfen fertig werden. „Beenden“ bricht alles sofort ab.
+
+| Fall | Verhalten |
+| --- | --- |
+| Empfänger bricht ab | Fortsetzen mit `Range` und `ETag` |
+| Originalgerät ist weg | 60 Sekunden warten, dann die Verbindung abbrechen. Der Download darf nie wie fertig aussehen. |
+| Datei ändert sich | Abbrechen und auf beiden Seiten melden, nie alte und neue Teile mischen |
+
+**Grenzen im Browser:** Am temporären Server gibt es kein HTTPS. Service Worker, Bildschirm wach halten, Speichern über die File System API und Web Crypto fehlen dort. Senden geht deshalb nur bei offener Seite, Empfangen als normaler Download. Die Übertragung ist dort nicht verschlüsselt, und die Oberfläche sagt das. Zwischen zwei Apps ist sie verschlüsselt.
+
+**Löschen beim Empfänger:** Einen Download aus dem Browser kann niemand zurückholen. Nur die Desktop-App löscht ihre eigene Kopie auf Wunsch nach einer einstellbaren Zeit.
+
+Entschieden am 22.12.2026:
+
+- **E14:** Einen Tempshare erstellt nur, wer das eigene Recht „Kurz teilen“ hat. Admins vergeben es wie jedes andere und dürfen es selbst immer.
+- **E15:** Wer den QR-Code hat, lädt ohne Konto und ohne Annahme am temporären Server, aber nur genau diese Dateien. Ein Passwort ist freiwillig.
+- **E16:** Läuft im lokalen Netz kein Server, bietet die Desktop-App die Datei dort selbst an.
 
 ## Checkliste
 

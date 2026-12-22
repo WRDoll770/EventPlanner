@@ -1,5 +1,5 @@
 use ep_core::Id;
-use ep_web_store::{Model, StoreError};
+use ep_web_store::{Model, StoreError, is_desktop_app};
 use js_sys::{ArrayBuffer, Uint8Array};
 use leptos::{ev, html, prelude::*, task::spawn_local};
 use wasm_bindgen::JsCast;
@@ -24,9 +24,25 @@ enum Stored {
     Failed(String),
 }
 
-/// Das 3D-Modell der Location. Es liegt nur in diesem Browser.
+/// Das 3D-Modell der Location.
 #[component]
 pub fn ModelPage(project: Id) -> impl IntoView {
+    if is_desktop_app() {
+        view! {
+            <div class="empty">
+                <h2>"3D-Modelle gibt es in der Desktop-App noch nicht"</h2>
+                <p>"Im Browser auf der Website kannst du schon eines wählen und hindurchlaufen."</p>
+            </div>
+        }
+        .into_any()
+    } else {
+        view! { <StoredModel project /> }.into_any()
+    }
+}
+
+/// Wählen, öffnen und entfernen. Das Modell liegt nur in diesem Browser.
+#[component]
+fn StoredModel(project: Id) -> impl IntoView {
     let state = app_state();
     let stored = RwSignal::new_local(Stored::Loading);
     let problem = RwSignal::new(None::<String>);

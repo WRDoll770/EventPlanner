@@ -16,6 +16,7 @@ mod message;
 #[cfg(feature = "peer")]
 pub mod peer;
 mod receipt;
+mod retry;
 mod server_list;
 
 pub use key::{BadSignature, PublicKey, SecretKey};
@@ -24,4 +25,5 @@ pub use message::{
     Welcome, choose_version, limits,
 };
 pub use receipt::{EntryDigest, Handshake, Receipt, RefusalReceipt, SignedEntry, Standing};
+pub use retry::Retry;
 pub use server_list::accept_lists;

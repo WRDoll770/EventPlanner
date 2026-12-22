@@ -9,6 +9,7 @@ mod change;
 mod checklist;
 mod conflict;
 mod date;
+mod deleted;
 mod edit;
 mod entry;
 mod history;
@@ -21,6 +22,7 @@ mod packing;
 mod period;
 mod permission;
 mod project;
+mod project_files;
 mod share;
 mod stock;
 mod timestamp;
@@ -38,6 +40,7 @@ pub use conflict::{
     Rejected, ResolvedField, ResolvedObject, Scope,
 };
 pub use date::Date;
+pub use deleted::{DeletedContent, DeletedObject};
 pub use entry::{Accepted, Confirmation, Entry, Known, NotAccepted, Place, Refusal, judge};
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
@@ -59,6 +62,10 @@ pub use permission::{
     SetupAlreadyCompleted,
 };
 pub use project::{Project, ProjectDetails, ProjectDraft, ProjectError, ProjectField, UpdateError};
+pub use project_files::{
+    FileContent, FileField, FileName, FileNameError, FileNode, FileVersion, NodeKind,
+    ParseFileContentError, ProjectFiles,
+};
 pub use share::{
     AccessDenied, Displaced, DisplacedReason, FileTree, LinkAccess, LinkProtection, MergedEntry,
     PasswordCheck, ShareLink, TreeError,

@@ -1,6 +1,6 @@
 # Server betreiben
 
-> **Stand:** Der Server startet, legt seine Datenbank an und meldet, ob er bereit ist. Einrichtung, Anmeldung (auch über Keycloak) und der Abgleich mit Geräten gehen bisher nur über die Schnittstelle, die Website nutzt sie noch nicht. Projekte lassen sich als [Kalender](KALENDER.md) einbinden.
+> **Stand:** Der Server liefert die Website aus. Einrichten, Anmelden (auch über Keycloak) und Abmelden gehen dort. Die Website arbeitet auch offline und gleicht sich danach von selbst mit dem Server ab. Projekte lassen sich als [Kalender](KALENDER.md) einbinden.
 
 ## Starten
 
@@ -12,7 +12,7 @@ cd EventPlanner
 docker compose up --detach --wait
 ```
 
-Der erste Start dauert einige Minuten, weil Docker den Server baut. Danach zeigt diese Adresse „bereit“:
+Der erste Start dauert einige Minuten, weil Docker den Server und die Website baut. Danach zeigt diese Adresse „bereit“:
 
 ```sh
 curl http://localhost:8080/health
@@ -38,16 +38,7 @@ docker compose logs | grep Einmalcode
 
 Solange der Server nicht eingerichtet ist, entsteht bei jedem Start ein neuer Code. Es gilt immer der letzte.
 
-Schreib Code, Name und Passwort in eine Datei `setup.json`. Dann steht das Passwort nicht im Verlauf der Befehle:
-
-```json
-{ "code": "ABCDE-FGHJK-LMNPQ-RSTUV", "name": "Kim", "password": "hier dein Passwort" }
-```
-
-```sh
-curl --json @setup.json http://localhost:8080/api/setup
-rm setup.json
-```
+Öffne dann <http://localhost:8080> im Browser und gib Code, Name und Passwort ein.
 
 Danach ist die Einrichtung dauerhaft geschlossen. Was bei einem vergessenen Passwort hilft, steht unter [Passwort vergessen](#passwort-vergessen).
 
@@ -57,6 +48,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 
 | Anfrage | Angaben | Wer | Wirkung |
 | --- | --- | --- | --- |
+| `GET /api/server` | | alle | zeigt, ob der Server eingerichtet ist und ob es die Anmeldung über Keycloak gibt |
 | `POST /api/setup` | `code`, `name`, `password` | wer den Code hat | legt den lokalen Admin an, nur einmal |
 | `POST /api/session` | `name`, `password` | alle | meldet an und setzt das Cookie |
 | `GET /api/session` | | Angemeldete | zeigt Kennung, Name, Einzelrechte und ob die Person Admin ist |
@@ -196,7 +188,7 @@ EP_OIDC_REDIRECT_URLS=https://plan.example.com/api/oidc/callback
 EP_OIDC_ADMIN_ROLE=planner-admin
 ```
 
-Zum Anmelden öffnest du `https://plan.example.com/api/oidc/login` im Browser.
+Auf der Anmeldeseite erscheint dann zusätzlich „Mit dem Konto deines Teams anmelden“.
 
 - **Wer darf sich anmelden?** Alle, die sich bei diesem Client anmelden dürfen. Beim ersten Mal entsteht ein Konto ohne Rechte.
 - **Wer ist Admin?** Nur, wer die Rolle hat. Eine Anmeldung über Keycloak gilt höchstens 14 Tage, auch bei täglicher Nutzung.
@@ -244,6 +236,7 @@ Ohne Docker, zum Beispiel beim Entwickeln, liest das Programm diese Variablen:
 | --- | --- | --- |
 | `EP_DATA_DIR` | Datenverzeichnis, muss schon vorhanden sein | Pflicht |
 | `EP_LISTEN` | IP-Adresse und Port | `127.0.0.1:8080` |
+| `EP_WEB_DIR` | Ordner mit der [fertig gebauten Website](../crates/ep-web/README.md) | nur die Schnittstelle |
 | `EP_LOG` und `EP_OIDC_…` | wie oben | wie oben |
 | `EP_BACKUP_DIR` | Ordner für Backups, nötig zusammen mit `EP_BACKUP_KEY` | keiner |
 | `EP_BACKUP_KEY`, `EP_BACKUP_TIME`, `EP_BACKUP_KEEP_DAYS` | wie unter [Backups](backup.md#einstellungen) | aus |

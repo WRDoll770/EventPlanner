@@ -2,15 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ep_core::{
     ChangeContent, Choice, ConflictView, Decision, Decisions, Denied, History, Id, ObjectRef,
-    Permission, Rejected, TimestampsExhausted, WallTime,
+    Permission, Refusal, Rejected, TimestampsExhausted, WallTime,
 };
+use ep_json::{DecisionEntry, Entry};
 
-use crate::encoding::{DecisionEntry, Entry};
-
-/// Wer diesen Browser benutzt und was er über andere weiß.
+/// Wer dieses Gerät benutzt und was er über andere weiß.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Account {
-    /// Fehlt, solange dieser Browser noch nichts gespeichert hat.
+    /// Fehlt, solange ein Browser noch nichts gespeichert hat.
     pub id: Option<Id>,
     /// Hat die Person das Recht „Konflikte entscheiden“?
     ///
@@ -21,7 +20,7 @@ pub struct Account {
     pub names: BTreeMap<Id, String>,
 }
 
-/// Alles, was dieser Browser gerade gespeichert hat.
+/// Alles, was dieses Gerät gerade gespeichert hat.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     /// Alle Änderungen, auch die unterlegenen.
@@ -31,12 +30,19 @@ pub struct Snapshot {
     pub current: History,
     /// Objekte mit Einträgen, die noch kein Hauptserver bestätigt hat.
     pub waiting: BTreeSet<ObjectRef>,
+    /// Kennung dieses Geräts. Fehlt, solange ein Browser noch nichts gespeichert hat.
+    pub device: Option<Id>,
     pub account: Account,
     /// Alle Entscheidungen, die hier gelten, auch noch nicht bestätigte eigene.
     pub decisions: Decisions,
     /// Eigene Entscheidungen, die nicht gelten, mit dem Grund. Sie bleiben, bis
     /// die Person sie zur Kenntnis genommen hat.
     pub rejected: Vec<(Decision, Rejected)>,
+    /// Eigene Änderungen, die der Hauptserver abgelehnt hat, mit dem Grund. Sie
+    /// zählen nicht mehr zum Stand und bleiben, bis die Person sie löscht.
+    pub refused: Vec<(ChangeContent, Refusal)>,
+    /// Eigene Entscheidungen, die der Hauptserver abgelehnt hat.
+    refused_decisions: Vec<(Decision, Refusal)>,
     /// Vom Hauptserver angenommen.
     confirmed: Decisions,
     /// Noch im Postausgang.
@@ -68,6 +74,10 @@ impl Snapshot {
 
     /// Danach ist [`Snapshot::refresh`] nötig.
     pub(crate) fn add(&mut self, entry: Entry) {
+        if let Some(refusal) = entry.state.refusal {
+            self.refused.push((entry.change.content, refusal));
+            return;
+        }
         let content = &entry.change.content;
         if !entry.confirmed {
             self.waiting.insert(content.object);
@@ -85,6 +95,8 @@ impl Snapshot {
     pub(crate) fn add_decision(&mut self, entry: DecisionEntry) {
         if entry.confirmed {
             self.confirmed.insert_confirmed(entry.decision);
+        } else if let Some(refusal) = entry.state.refusal {
+            self.refused_decisions.push((entry.decision, refusal));
         } else {
             self.waiting.insert(entry.decision.choice.object);
             self.pending.push(entry.decision);
@@ -100,6 +112,19 @@ impl Snapshot {
             &self.pending,
             &self.unconfirmed,
         );
+        for (decision, refusal) in &self.refused_decisions {
+            // Wer zuvorgekommen ist, steht in den angenommenen Entscheidungen.
+            let known = self
+                .confirmed
+                .check(&self.history, &may_resolve, &decision.choice);
+            let reason = known.err().unwrap_or(match refusal {
+                Refusal::MissingPermission(permission) => {
+                    Rejected::Denied(Denied::MissingPermission(*permission))
+                }
+                _ => Rejected::Outdated,
+            });
+            self.rejected.push((decision.clone(), reason));
+        }
         self.current = self.view(|view| view.current());
     }
 
@@ -162,6 +187,8 @@ impl Snapshot {
 mod tests {
     use ep_core::{Action, Answer, Change, Field, Value};
 
+    use ep_json::SyncState;
+
     use super::*;
 
     const ME: Id = Id::from_u128(3);
@@ -191,6 +218,7 @@ mod tests {
             },
             confirmed,
             may_resolve: false,
+            state: SyncState::default(),
         }
     }
 
@@ -257,6 +285,7 @@ mod tests {
         let entry = DecisionEntry {
             decision: decision.clone(),
             confirmed: false,
+            state: SyncState::default(),
         };
         let decided = Snapshot::new(me(true), changes, [entry]);
         assert_eq!(current_name(&decided), name("Kims"));
@@ -293,5 +322,47 @@ mod tests {
         let choices = open_choices(&snapshot, &Answer::KeepUser(KIM));
         assert_eq!(choices.len(), 2);
         assert_eq!(decide(&snapshot, &choices).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn refused_entries_do_not_count_but_stay_visible() {
+        let first = entry(1, KIM, name("Gala"), true);
+        let mut refused = entry(2, ME, name("Messe"), false);
+        let refusal = Refusal::MissingPermission(Permission::EditProjects);
+        refused.state.refusal = Some(refusal);
+        let content = refused.change.content.clone();
+        let snapshot = Snapshot::new(me(false), [first, refused], []);
+
+        assert_eq!(current_name(&snapshot), name("Gala"));
+        assert_eq!(snapshot.refused, [(content, refusal)]);
+        // Darauf wartet nichts mehr, der Server hat schon geantwortet.
+        assert!(snapshot.waiting.is_empty());
+    }
+
+    #[test]
+    fn refused_decision_is_explained_and_does_not_count() {
+        let mut mine = entry(10, ME, name("meins"), true);
+        mine.may_resolve = true;
+        let entries = [mine, entry(11, KIM, name("Kims"), true)];
+        let open = Snapshot::new(me(true), entries.clone(), []);
+        let choices = open_choices(&open, &Answer::KeepUser(KIM));
+        let decision = decide(&open, &choices).unwrap().remove(0);
+        let permission = Permission::ResolveConflicts;
+        let refused = DecisionEntry {
+            decision: decision.clone(),
+            confirmed: false,
+            state: SyncState {
+                refusal: Some(Refusal::MissingPermission(permission)),
+                ..SyncState::default()
+            },
+        };
+        let snapshot = Snapshot::new(me(true), entries, [refused]);
+        let reason = Rejected::Denied(Denied::MissingPermission(permission));
+        assert_eq!(snapshot.rejected, [(decision, reason)]);
+        assert_eq!(
+            snapshot.view(|view| view.state()[&OBJECT].conflicts().count()),
+            1
+        );
+        assert!(snapshot.waiting.is_empty());
     }
 }

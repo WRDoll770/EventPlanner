@@ -315,11 +315,6 @@ impl<'a> ConflictView<'a> {
             .collect()
     }
 
-    /// Alle Objekte, zu denen es Änderungen gibt.
-    pub(crate) fn objects(&self) -> impl Iterator<Item = ObjectRef> {
-        self.history.objects()
-    }
-
     /// Berechnet den Stand eines Objekts.
     pub fn object(&self, object: ObjectRef) -> Option<ResolvedObject<'a>> {
         let changes: Vec<_> = self.history.object_changes(object).collect();
@@ -583,7 +578,8 @@ impl<'a> Resolver<'a> {
     /// welche.
     ///
     /// Was die Person sah, aber nicht ersetzen durfte, bleibt auch auf Umwegen
-    /// bestehen.
+    /// bestehen. Dasselbe gilt für einen gewählten Stand, wenn sie von der
+    /// Entscheidung nichts wusste.
     fn replaced_through(
         &self,
         change: &ChangeContent,
@@ -593,7 +589,8 @@ impl<'a> Resolver<'a> {
         let mut replaced = BTreeSet::new();
         let mut open: Vec<Id> = direct.iter().copied().collect();
         while let Some(id) = open.pop() {
-            let was_kept = change.seen.contains(&id) && !direct.contains(&id);
+            let was_kept = !direct.contains(&id)
+                && (change.seen.contains(&id) || self.missed_decision(change, id));
             if !was_kept && replaced.insert(id) {
                 let earlier = self.by_id[&id].iter().filter(|c| passes(c));
                 open.extend(earlier.flat_map(|c| &self.replaced[*c]));
@@ -699,7 +696,9 @@ impl<'a> Resolver<'a> {
             .filter_map(|id| self.by_id.get(id))
             .flatten()
             .filter(|other| **other < change && (field.is_none() || field_of(other) == field))
-            .map(|other| self.contender(other, &scope))
+            // Was offen war, hängt nur von den Entscheidungen ab, die beim
+            // Schreiben bekannt waren. Spätere ändern daran nichts mehr.
+            .map(|other| self.contender_after(other, &scope, |d| self.knew(change, d)))
             .collect();
 
         let saw_open_question = !(self.may_resolve)(change)
@@ -717,23 +716,27 @@ impl<'a> Resolver<'a> {
                 };
                 is_open && needs_decision(a, b)
             });
-        // Wer nur den gewählten Stand kannte, hat von dem Konflikt nichts
-        // gesehen und baut einfach darauf auf.
-        let missed_decision = |id: Id| {
-            self.decisions.iter().any(|applied| {
-                let choice = &applied.decision.choice;
-                choice.keep == id
-                    && !change.seen_decisions.contains(&choice.conflict)
-                    && self.knew_any(change, &applied.losers)
-                    // Ob das Objekt bleibt, ist nur für Löschungen wichtig.
-                    && (!applied.is_deletion() || field.is_none())
-            })
-        };
         seen.iter()
-            .filter(|other| !(saw_open_question && other.may_resolve))
-            .map(|other| other.change.id)
-            .filter(|id| !missed_decision(*id))
+            .map(|other| other.change)
+            .filter(|other| !(saw_open_question && self.contender(other, &scope).may_resolve))
+            .map(|other| other.id)
+            .filter(|id| !self.missed_decision(change, *id))
             .collect()
+    }
+
+    /// Wurde `id` gewählt, ohne dass die Änderung diese Entscheidung kannte?
+    ///
+    /// Wer nur den gewählten Stand kannte, hat von dem Konflikt nichts gesehen
+    /// und baut einfach darauf auf.
+    fn missed_decision(&self, change: &ChangeContent, id: Id) -> bool {
+        self.decisions.iter().any(|applied| {
+            let choice = &applied.decision.choice;
+            choice.keep == id
+                && !self.knew(change, applied.decision)
+                && self.knew_any(change, &applied.losers)
+                // Ob das Objekt bleibt, ist nur für Löschungen wichtig.
+                && (!applied.is_deletion() || field_of(change).is_none())
+        })
     }
 
     /// Spricht `change` dagegen, dass das Objekt gelöscht ist?
@@ -792,12 +795,17 @@ impl<'a> Resolver<'a> {
         !is_known && !is_deleted_knowingly && !self.knew_answer(change, deletion, other)
     }
 
+    /// War die Entscheidung beim Schreiben der Änderung schon bekannt?
+    fn knew(&self, change: &ChangeContent, decision: &Decision) -> bool {
+        change.seen_decisions.contains(&decision.choice.conflict)
+    }
+
     /// Kannte die Änderung schon die Antwort, ob `a` oder `b` gilt?
     fn knew_answer(&self, change: &ChangeContent, a: &ChangeContent, b: &ChangeContent) -> bool {
         self.decisions.iter().any(|applied| {
             let choice = &applied.decision.choice;
             applied.is_deletion()
-                && change.seen_decisions.contains(&choice.conflict)
+                && self.knew(change, applied.decision)
                 && choice.contenders.contains(&a.id)
                 && choice.contenders.contains(&b.id)
         })
@@ -845,11 +853,22 @@ impl<'a> Resolver<'a> {
 
     /// Ein gewählter Stand zählt wie einer der Person, die ihn gewählt hat.
     fn contender(&self, change: &'a ChangeContent, scope: &Scope) -> Contender<'a> {
+        self.contender_after(change, scope, |_| true)
+    }
+
+    /// Wie [`Resolver::contender`], beachtet aber nur manche Entscheidungen.
+    fn contender_after(
+        &self,
+        change: &'a ChangeContent,
+        scope: &Scope,
+        counts: impl Fn(&Decision) -> bool,
+    ) -> Contender<'a> {
         let decision = self
             .decisions
             .iter()
             .filter(|applied| {
                 applied.decision.choice.keep == change.id
+                    && counts(applied.decision)
                     // „Behalten“ sagt nichts über den Wert eines Feldes.
                     && (*scope == Scope::Deletion || !applied.is_deletion())
             })

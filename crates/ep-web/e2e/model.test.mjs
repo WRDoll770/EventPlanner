@@ -221,3 +221,29 @@ scenario("Wischen dreht den Blick in Richtung des Fingers", async ({ open, conte
   await page.touchscreen.tap(195, 330);
   await page.locator(".mv-picked").getByText("Boden").waitFor();
 }, phone);
+
+scenario("Die Desktop-App sagt, dass es dort noch keine Modelle gibt", async ({ open, anotherBrowser }) => {
+  const website = await open();
+  await createProject(website, { name: "Sommerfest" });
+  const entries = await website.evaluate(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open("event-planner");
+    request.onerror = reject;
+    request.onsuccess = () => {
+      const all = request.result.transaction("changes").objectStore("changes").getAll();
+      all.onsuccess = () => { request.result.close(); resolve(all.result); };
+    };
+  }));
+
+  // So antwortet die App der Seite in ihrem Fenster.
+  const id = "0".repeat(31) + "7";
+  const answer = { entries, device: id, author: id, done: true };
+  const app = await anotherBrowser();
+  await app.context.addInitScript((answer) => {
+    window.__TAURI__ = { core: { invoke: async () => answer } };
+  }, answer);
+  const page = await app.open();
+  await openProject(page, "Sommerfest");
+  await openTab(page);
+  await page.getByRole("heading", { name: "3D-Modelle gibt es in der Desktop-App noch nicht" }).waitFor();
+  assert.equal(await page.locator("input[type=file]").count(), 0);
+});
