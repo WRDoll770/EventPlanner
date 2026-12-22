@@ -99,7 +99,7 @@ Jede angemeldete Desktop-App achtet darauf, ob sie den Hauptserver erreicht. Nac
 - **Entscheidungen des lokalen Admins** stehen auf dem PC in `lokale-geraete-….json`. Sie gelten auch nach einem Neustart und beim nächsten Ausfall.
 - **Zurück geht es**, wenn der PC den Hauptserver 60 Sekunden am Stück erreicht. Er beendet dann alle Verbindungen. Der Abgleich mit dem Hauptserver läuft auf jedem Gerät die ganze Zeit daneben und holt alles nach, sobald er ihn erreicht.
 
-Wer die App auf dem PC bedient, ist dort der lokale Admin. Ob er ein eigenes Passwort braucht, ist offen (#306).
+Wer die App auf dem PC bedient, ist dort der lokale Admin und braucht dafür kein eigenes Passwort (entschieden am 22.12.2026, #306). Über Geräte entscheiden lässt sich nur an diesem PC. Zusätzliche Rechte in Projekten bekommt dadurch niemand.
 
 Der Ablauf steht in `ep-app`, `temp_server.rs`, die Regel zum Einspringen in `ep-core`, `temporary_server_should_run`.
 
