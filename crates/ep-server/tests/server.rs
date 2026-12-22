@@ -9,7 +9,7 @@ use std::{
 };
 
 use axum::{Router, routing::get};
-use ep_server::{HealthError, query_health, router, serve};
+use ep_server::{HealthError, SetupCode, query_health, router, serve};
 use ep_store::Store;
 use tempfile::TempDir;
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
@@ -60,7 +60,7 @@ async fn get_path(address: SocketAddr, path: &'static str) -> String {
 async fn health_reports_ready_only_with_a_working_database() {
     let directory = TempDir::new().unwrap();
     let store = Store::open(directory.path().join("test.db")).await.unwrap();
-    let server = start(router(store.clone()), PATIENCE).await;
+    let server = start(router(store.clone(), SetupCode::generate()), PATIENCE).await;
 
     let response = get_path(server.address, "/health").await;
     assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
@@ -131,7 +131,6 @@ async fn endless_request_does_not_prevent_stopping() {
 struct Program {
     child: Child,
     /// Bleibt offen, damit der Server sein Protokoll weiter schreiben kann.
-    #[cfg_attr(not(unix), expect(dead_code))]
     output: BufReader<ChildStdout>,
     address: SocketAddr,
 }
@@ -153,13 +152,13 @@ fn command(data_dir: &Path, listen: &str) -> Command {
 }
 
 fn start_program(data_dir: &Path) -> Program {
-    let mut child = command(data_dir, "127.0.0.1:0")
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+    start_command(&mut command(data_dir, "127.0.0.1:0"))
+}
+
+fn start_command(command: &mut Command) -> Program {
+    let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
-    let mut line = String::new();
-    output.read_line(&mut line).unwrap();
+    let line = read_line_with(&mut output, "http://");
     let (_, rest) = line.split_once("http://").expect(&line);
     let address = rest.split_whitespace().next().unwrap().parse().unwrap();
     Program {
@@ -167,6 +166,105 @@ fn start_program(data_dir: &Path) -> Program {
         output,
         address,
     }
+}
+
+fn read_line_with(output: &mut impl BufRead, text: &str) -> String {
+    loop {
+        let mut line = String::new();
+        assert_ne!(output.read_line(&mut line).unwrap(), 0, "„{text}“ fehlt");
+        if line.contains(text) {
+            return line;
+        }
+    }
+}
+
+/// Schickt JSON und liefert die ganze Antwort. `cookie` ist `name=wert` oder leer.
+fn send(address: SocketAddr, method: &str, path: &str, cookie: &str, body: &str) -> String {
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream.set_read_timeout(Some(PATIENCE)).unwrap();
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nCookie: {cookie}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    response
+}
+
+#[test]
+fn setup_code_from_the_log_opens_the_server_and_secrets_stay_out_of_it() {
+    const PASSWORD: &str = "Kabeltrommel-81";
+    const NEW_PASSWORD: &str = "Nebelmaschine-82";
+    let directory = TempDir::new().unwrap();
+    let errors = directory.path().join("stderr.txt");
+    let mut program = start_command(
+        command(directory.path(), "127.0.0.1:0")
+            .env("EP_LOG", "debug")
+            .stderr(std::fs::File::create(&errors).unwrap()),
+    );
+    let line = read_line_with(&mut program.output, "Einmalcode");
+    let code = line.trim().rsplit(' ').next().unwrap();
+    let request = |method, path, cookie: &str, body: &str, status: &str| {
+        let response = send(program.address, method, path, cookie, body);
+        let expected = format!("HTTP/1.1 {status} ");
+        assert!(response.starts_with(&expected), "{path}: {response}");
+        response
+    };
+
+    let setup = format!(r#"{{"code":"{code}","name":"Kim","password":"{PASSWORD}"}}"#);
+    request("POST", "/api/setup", "", &setup, "201");
+    request("POST", "/api/setup", "", &setup, "409");
+
+    // Auch Fehler dürfen nichts verraten: falsches Passwort, Passwort im Namen,
+    // kaputtes JSON und eine unbekannte Angabe.
+    for (body, status) in [
+        (
+            format!(r#"{{"name":"Kim","password":"{NEW_PASSWORD}"}}"#),
+            "401",
+        ),
+        (format!(r#"{{"name":"{PASSWORD}","password":"x"}}"#), "401"),
+        (format!(r#"{{"name":"Kim","password":"{PASSWORD}""#), "400"),
+        (format!(r#"{{"name":"Kim","{PASSWORD}":1}}"#), "422"),
+    ] {
+        let response = request("POST", "/api/session", "", &body, status);
+        assert!(!response.contains(PASSWORD), "{response}");
+    }
+
+    let login = format!(r#"{{"name":"Kim","password":"{PASSWORD}"}}"#);
+    let response = request("POST", "/api/session", "", &login, "204");
+    let (_, cookie) = response.split_once("set-cookie: ").expect(&response);
+    let (cookie, _) = cookie.split_once(';').unwrap();
+    let (_, token) = cookie.split_once('=').unwrap();
+    assert_eq!(token.len(), 64);
+    let response = request("GET", "/api/session", cookie, "", "200");
+    assert!(response.contains(r#""is_admin":true"#), "{response}");
+    let change = format!(r#"{{"current_password":"{PASSWORD}","new_password":"{NEW_PASSWORD}"}}"#);
+    request("PUT", "/api/password", cookie, &change, "204");
+    request("DELETE", "/api/session", cookie, "", "204");
+    request("GET", "/api/session", cookie, "", "401");
+
+    program.child.kill().unwrap();
+    let mut log = line.clone();
+    program.output.read_to_string(&mut log).unwrap();
+    log.push_str(&std::fs::read_to_string(errors).unwrap());
+    // Sonst prüfte der Test ein leeres Protokoll.
+    assert!(log.contains("Der Server ist eingerichtet"), "{log}");
+    assert!(log.contains("INSERT INTO sessions"), "{log}");
+    for secret in [PASSWORD, NEW_PASSWORD, token, "$argon2"] {
+        assert!(!log.contains(secret), "{log}");
+    }
+
+    // Nach dem Neustart ist die Einrichtung geschlossen, ein Code erscheint nicht.
+    let mut program = start_program(directory.path());
+    let response = send(program.address, "POST", "/api/setup", "", &setup);
+    assert!(response.starts_with("HTTP/1.1 409 "), "{response}");
+    program.child.kill().unwrap();
+    let mut log = String::new();
+    program.output.read_to_string(&mut log).unwrap();
+    assert!(!log.contains("Einmalcode"), "{log}");
 }
 
 fn health_command(data_dir: &Path, address: SocketAddr) -> Output {

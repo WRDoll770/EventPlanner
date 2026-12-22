@@ -3,6 +3,7 @@ use leptos::prelude::*;
 
 use crate::{
     browser::today,
+    calendar::ExportButton,
     format,
     packing_list::PackingList,
     power::PowerPage,
@@ -103,6 +104,7 @@ fn Overview(project: Project) -> impl IntoView {
                     }
                 })}
         </dl>
+        <div><ExportButton project=project.id /></div>
     }
 }
 

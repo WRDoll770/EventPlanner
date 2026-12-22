@@ -251,6 +251,16 @@ impl Person {
             permissions: target.permissions.with(permission, enabled),
         })
     }
+
+    /// Legt ein neues Konto an. Es hat zunächst keine Rechte.
+    ///
+    /// `self` ist die Person, die das Konto anlegt. Das geht nur als Admin.
+    pub const fn create_account(self, id: Id) -> Result<Account, Denied> {
+        if !self.is_admin {
+            return Err(Denied::NotAdmin);
+        }
+        Ok(Account::new(id, PermissionSet::EMPTY))
+    }
 }
 
 /// Warum etwas verboten ist.
@@ -260,7 +270,7 @@ pub enum Denied {
     MissingPermission(Permission),
     /// Das Recht gilt nicht für diese Art von Objekt. Das ist ein Fehler im Aufruf.
     WrongObject(Permission),
-    /// Rechte ändern dürfen nur Admins.
+    /// Rechte ändern und Konten anlegen dürfen nur Admins.
     NotAdmin,
 }
 
@@ -273,7 +283,7 @@ impl fmt::Display for Denied {
             Self::WrongObject(permission) => {
                 write!(f, "Das Recht „{permission}“ gilt hierfür nicht")
             }
-            Self::NotAdmin => f.write_str("Nur Admins dürfen Rechte ändern"),
+            Self::NotAdmin => f.write_str("Das dürfen nur Admins"),
         }
     }
 }

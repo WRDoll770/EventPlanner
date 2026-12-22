@@ -54,6 +54,26 @@ fn only_admins_change_permissions() {
     assert!(actor.change_permission(target, kani::any(), kani::any()) == Err(Denied::NotAdmin));
 }
 
+/// Nur Admins legen Konten an. Ein neues Konto hat keine Rechte und ist auch nach
+/// der Anmeldung kein Admin, solange es nicht das Konto aus der Einrichtung ist.
+#[kani::proof]
+#[kani::unwind(6)]
+fn new_account_has_no_rights() {
+    let actor = any_person();
+    let id: Id = kani::any();
+    let setup: InitialSetup = kani::any();
+    let result = actor.create_account(id);
+    kani::cover!(result.is_ok(), "ein Konto entsteht");
+
+    assert!(result.is_ok() == actor.is_admin());
+    if let Ok(account) = result {
+        assert!(account.id() == id);
+        assert!(!account.permissions().contains(kani::any()));
+        let person = Person::from_local_login(account, &setup);
+        assert!(person.is_admin() == (setup.local_admin() == Some(id)));
+    }
+}
+
 /// Eine Änderung trifft genau das gewählte Recht.
 #[kani::proof]
 fn change_affects_only_the_chosen_permission() {

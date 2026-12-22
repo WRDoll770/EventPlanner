@@ -1,0 +1,351 @@
+//! Ersteinrichtung, lokale Konten und Anmeldung.
+
+mod password;
+mod token;
+
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    thread::available_parallelism,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use axum::{
+    Json,
+    extract::{FromRequest, FromRequestParts, Request, State, rejection::JsonRejection},
+    http::{HeaderName, HeaderValue, Method, StatusCode, header::SET_COOKIE, request::Parts},
+    response::IntoResponse,
+};
+use ep_core::{
+    Account, AccountName, LoginThrottle, PermissionSet, Person, SetupAlreadyCompleted, WallTime,
+};
+use ep_store::{LocalLogin, Store, TokenHash};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use tokio::{sync::Semaphore, time::timeout};
+use tracing::info;
+
+use crate::{
+    error::ApiError,
+    server::{AppState, Endpoint},
+};
+use password::Password;
+use token::{SessionToken, hash_from_request, random_id, removal_cookie};
+
+pub use token::SetupCode;
+
+/// So lange bleibt ein Gerät angemeldet, das sich nicht meldet (Entscheidung E3).
+/// Jede Nutzung verlängert die Sitzung wieder auf diese Dauer.
+const SESSION_LIFETIME: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+/// So lange wartet eine Anfrage höchstens auf einen freien Platz zum Rechnen.
+const HASH_QUEUE_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub fn endpoints() -> [Endpoint; 6] {
+    [
+        Endpoint::new(Method::POST, "/api/setup", complete_setup),
+        Endpoint::new(Method::GET, "/api/session", show_session),
+        Endpoint::new(Method::POST, "/api/session", sign_in),
+        Endpoint::new(Method::DELETE, "/api/session", sign_out),
+        Endpoint::new(Method::PUT, "/api/password", change_password),
+        Endpoint::new(Method::POST, "/api/accounts", create_account),
+    ]
+}
+
+/// Was die Anmeldung außer der Datenbank braucht.
+pub struct Auth {
+    setup_code: SetupCode,
+    throttle: Mutex<LoginThrottle>,
+    /// Eine Passwortprüfung braucht 19 MiB und einen ganzen Kern. Ohne Grenze
+    /// könnten viele Anmeldungen den Server lahmlegen.
+    hash_slots: Arc<Semaphore>,
+    /// Wird geprüft, wenn es den Namen nicht gibt. Sonst verriete die schnellere
+    /// Antwort, welche Konten es gibt.
+    decoy_hash: String,
+}
+
+impl Auth {
+    pub fn new(setup_code: SetupCode) -> Self {
+        let decoy: Password = serde_json::from_value("Attrappe".into()).expect("ist ein Text");
+        Self {
+            setup_code,
+            throttle: Mutex::default(),
+            hash_slots: Arc::new(Semaphore::new(
+                available_parallelism().map_or(1, usize::from),
+            )),
+            decoy_hash: decoy
+                .hash()
+                .expect("die Einstellungen von Argon2 sind gültig"),
+        }
+    }
+
+    /// Prüft Name und Passwort. `None` heißt, dass eines davon falsch ist.
+    async fn verify(
+        &self,
+        store: &Store,
+        name: &AccountName,
+        password: Password,
+    ) -> Result<Option<LocalLogin>, ApiError> {
+        self.throttle(|throttle| throttle.begin(name, now()))?;
+        let login = store.local_login(name).await?;
+        let hash = login
+            .as_ref()
+            .map_or(&self.decoy_hash, |login| &login.password_hash)
+            .clone();
+        let is_correct = self.compute(move || password.matches(&hash)).await?;
+        let login = login.filter(|_| is_correct);
+        if login.is_some() {
+            self.throttle(|throttle| throttle.succeeded(name));
+        }
+        Ok(login)
+    }
+
+    async fn hash(&self, password: Password) -> Result<String, ApiError> {
+        self.compute(move || password.hash()).await
+    }
+
+    fn throttle<T>(&self, action: impl FnOnce(&mut LoginThrottle) -> T) -> T {
+        action(&mut self.throttle.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    async fn compute<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<T, argon2::password_hash::Error> + Send + 'static,
+    ) -> Result<T, ApiError> {
+        let slot = timeout(HASH_QUEUE_TIMEOUT, self.hash_slots.clone().acquire_owned())
+            .await
+            .map_err(|_| ApiError::Busy)?
+            .map_err(|error| ApiError::internal(&error))?;
+        tokio::task::spawn_blocking(move || {
+            // Erst danach wieder frei, auch wenn die Anfrage inzwischen abbricht.
+            let _slot = slot;
+            work()
+        })
+        .await
+        .map_err(|error| ApiError::internal(&error))?
+        .map_err(|error| ApiError::internal(&error))
+    }
+}
+
+/// Die angemeldete Person hinter einer Anfrage. Ohne gültige Sitzung antwortet
+/// der Server mit 401, bevor er die Anfrage bearbeitet.
+///
+/// Konto und Adminstatus kommen bei jeder Anfrage frisch aus der Datenbank.
+pub struct SignedIn {
+    pub person: Person,
+    pub name: AccountName,
+    session: TokenHash,
+}
+
+impl FromRequestParts<AppState> for SignedIn {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let session = hash_from_request(&parts.headers).ok_or(ApiError::NotSignedIn)?;
+        let now = now();
+        let owner = state
+            .store
+            .session(&session, now, session_end(now))
+            .await?
+            .ok_or(ApiError::NotSignedIn)?;
+        let setup = state.store.initial_setup().await?;
+        Ok(Self {
+            person: Person::from_local_login(owner.account, &setup),
+            name: owner.name,
+            session,
+        })
+    }
+}
+
+/// JSON aus der Anfrage. Die Fehlermeldung wiederholt nichts vom Inhalt, weil
+/// darin Passwörter stehen können.
+struct Body<T>(T);
+
+impl<T: DeserializeOwned> FromRequest<AppState> for Body<T> {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &AppState) -> Result<Self, ApiError> {
+        let result: Result<Json<T>, JsonRejection> = Json::from_request(request, state).await;
+        match result {
+            Ok(Json(value)) => Ok(Self(value)),
+            Err(rejection) => Err(ApiError::BadBody(rejection.status())),
+        }
+    }
+}
+
+// Unbekannte Angaben sind überall ein Fehler. So merkt sofort, wer zum Beispiel
+// `is_admin` mitschickt, dass es das nicht gibt.
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetupRequest {
+    code: String,
+    name: String,
+    password: Password,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Credentials {
+    name: String,
+    password: Password,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasswordChange {
+    current_password: Password,
+    new_password: Password,
+}
+
+#[derive(Serialize)]
+struct AccountInfo {
+    id: String,
+    name: String,
+    is_admin: bool,
+}
+
+impl AccountInfo {
+    fn new(person: Person, name: &AccountName) -> Json<Self> {
+        Json(Self {
+            id: person.account().id().to_string(),
+            name: name.as_str().to_owned(),
+            is_admin: person.is_admin(),
+        })
+    }
+}
+
+async fn complete_setup(
+    State(state): State<AppState>,
+    Body(request): Body<SetupRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    // Vor dem Code prüfen: Nach der Einrichtung gibt es keinen gültigen mehr.
+    // Verbindlich ist die zweite Prüfung beim Speichern.
+    if state.store.initial_setup().await?.local_admin().is_some() {
+        return Err(SetupAlreadyCompleted.into());
+    }
+    if !state.auth.setup_code.matches(&request.code) {
+        return Err(ApiError::WrongSetupCode);
+    }
+    let account = Account::new(random_id(), PermissionSet::EMPTY);
+    let admin = new_login(&state, account, &request.name, request.password).await?;
+    state.store.complete_setup(&admin).await??;
+    info!("Der Server ist eingerichtet. Der Einmalcode gilt nicht mehr");
+
+    let person = Person::from_local_login(account, &state.store.initial_setup().await?);
+    Ok((StatusCode::CREATED, AccountInfo::new(person, &admin.name)))
+}
+
+async fn create_account(
+    State(state): State<AppState>,
+    signed_in: SignedIn,
+    Body(request): Body<Credentials>,
+) -> Result<impl IntoResponse, ApiError> {
+    // Vor dem Rechnen, damit nur Admins den Server damit beschäftigen können.
+    let account = signed_in.person.create_account(random_id())?;
+    let login = new_login(&state, account, &request.name, request.password).await?;
+    if !state.store.create_local_login(&login).await? {
+        return Err(ApiError::NameTaken);
+    }
+    let person = Person::from_local_login(account, &state.store.initial_setup().await?);
+    Ok((StatusCode::CREATED, AccountInfo::new(person, &login.name)))
+}
+
+async fn new_login(
+    state: &AppState,
+    account: Account,
+    name: &str,
+    password: Password,
+) -> Result<LocalLogin, ApiError> {
+    let name = AccountName::new(name)?;
+    if !password.has_valid_length() {
+        return Err(ApiError::PasswordLength);
+    }
+    Ok(LocalLogin {
+        id: account.id(),
+        name,
+        password_hash: state.auth.hash(password).await?,
+    })
+}
+
+async fn sign_in(
+    State(state): State<AppState>,
+    Body(request): Body<Credentials>,
+) -> Result<impl IntoResponse, ApiError> {
+    // Fehlversuche stehen nicht im Protokoll: Manche tippen ihr Passwort
+    // versehentlich in das Feld für den Namen.
+    let name = AccountName::new(&request.name).map_err(|_| ApiError::WrongLogin)?;
+    let login = state
+        .auth
+        .verify(&state.store, &name, request.password)
+        .await?
+        .ok_or(ApiError::WrongLogin)?;
+
+    let token = SessionToken::generate();
+    let now = now();
+    let has_started = state
+        .store
+        .start_session(&login, &token.hash(), now, session_end(now))
+        .await?;
+    if !has_started {
+        return Err(ApiError::WrongLogin);
+    }
+    Ok((StatusCode::NO_CONTENT, set_cookie(token.cookie())))
+}
+
+async fn show_session(signed_in: SignedIn) -> Json<AccountInfo> {
+    AccountInfo::new(signed_in.person, &signed_in.name)
+}
+
+/// Gelingt auch, wenn die Sitzung schon abgelaufen ist.
+async fn sign_out(
+    State(state): State<AppState>,
+    request: Request,
+) -> Result<impl IntoResponse, ApiError> {
+    if let Some(session) = hash_from_request(request.headers()) {
+        state.store.end_session(&session).await?;
+    }
+    Ok((StatusCode::NO_CONTENT, set_cookie(removal_cookie())))
+}
+
+/// Danach sind alle anderen Geräte dieses Kontos abgemeldet.
+async fn change_password(
+    State(state): State<AppState>,
+    signed_in: SignedIn,
+    Body(request): Body<PasswordChange>,
+) -> Result<StatusCode, ApiError> {
+    if !request.new_password.has_valid_length() {
+        return Err(ApiError::PasswordLength);
+    }
+    let login = state
+        .auth
+        .verify(&state.store, &signed_in.name, request.current_password)
+        .await?
+        .ok_or(ApiError::WrongCurrentPassword)?;
+    let new_hash = state.auth.hash(request.new_password).await?;
+    let has_changed = state
+        .store
+        .change_password(&login, &new_hash, &signed_in.session)
+        .await?;
+    if has_changed {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::WrongCurrentPassword)
+    }
+}
+
+fn set_cookie(cookie: HeaderValue) -> [(HeaderName, HeaderValue); 1] {
+    [(SET_COOKIE, cookie)]
+}
+
+fn session_end(now: WallTime) -> WallTime {
+    WallTime::from_unix_millis(now.as_unix_millis() + SESSION_LIFETIME.as_millis() as u64)
+}
+
+fn now() -> WallTime {
+    // Eine Uhr vor 1970 ist verstellt. Dann gilt 1970.
+    let since_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    WallTime::from_unix_millis(since_epoch.as_millis() as u64)
+}
+
+#[cfg(test)]
+mod tests;

@@ -28,13 +28,14 @@ pub enum Delivery {
     Confirmed,
 }
 
-/// Alle Änderungen dieses Geräts in einer SQLite-Datei.
+/// Alle Änderungen dieses Geräts und auf dem Server die Konten, in einer
+/// SQLite-Datei.
 ///
 /// Die Datei muss auf einem lokalen Laufwerk liegen. Auf Netzlaufwerken sind
 /// die Sperren von SQLite nicht zuverlässig.
 #[derive(Clone, Debug)]
 pub struct Store {
-    pool: SqlitePool,
+    pub(crate) pool: SqlitePool,
 }
 
 impl Store {

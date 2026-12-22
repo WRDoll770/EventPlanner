@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+ep-calendar = { path = "../ep-calendar" }
 ep-core = { path = "../ep-core" }
 ep-planner = { path = "../ep-planner" }
 ep-web-store = { path = "../ep-web-store" }
@@ -25,10 +26,12 @@ wasm-bindgen-futures = "0.4.80"
 version = "0.3.107"
 features = [
   "Blob",
+  "BlobPropertyBag",
   "Document",
   "Element",
   "File",
   "FileList",
+  "HtmlAnchorElement",
   "HtmlDialogElement",
   "HtmlElement",
   "HtmlInputElement",
@@ -38,6 +41,7 @@ features = [
   "ServiceWorkerContainer",
   "Storage",
   "StorageManager",
+  "Url",
   "ValidityState",
   "Window",
 ]
