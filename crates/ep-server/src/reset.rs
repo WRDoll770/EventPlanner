@@ -6,11 +6,13 @@ use std::{
 };
 
 use ep_core::AccountName;
-use ep_store::Store;
+use ep_store::{Store, needs_migration};
 
-use crate::{Config, auth::Password};
+use crate::{Config, auth::Password, data_dir::DATABASE};
 
 const NOT_SET_UP: &str = "Der Server ist noch nicht eingerichtet, es gibt keinen lokalen Admin";
+const OUTDATED: &str = "Die Datenbank stammt von einer älteren Version. Starte zuerst den Server, \
+                        er macht ein Backup und stellt sie um";
 
 /// Fragt nach einem neuen Passwort für den vorhandenen lokalen Admin und meldet
 /// alle seine Geräte ab. Einen neuen Admin legt das nie an.
@@ -19,10 +21,15 @@ const NOT_SET_UP: &str = "Der Server ist noch nicht eingerichtet, es gibt keinen
 /// Zugriff auf die Datenbank. Deshalb fragt er nicht nach dem alten Passwort.
 pub async fn reset_admin_password(config: &Config) -> Result<(), Box<dyn Error>> {
     // `Store::open` legte sonst eine leere Datenbank an.
-    if !config.database().is_file() {
+    let database = config.data_dir.join(DATABASE);
+    if !database.is_file() {
         return Err(NOT_SET_UP.into());
     }
-    let store = Store::open(config.database()).await?;
+    // `Store::open` baute sie sonst um, ohne dass es vorher ein Backup gibt.
+    if needs_migration(&database).await? {
+        return Err(OUTDATED.into());
+    }
+    let store = Store::open(database).await?;
     let admin = store.local_admin().await?.ok_or(NOT_SET_UP)?;
 
     let password = Password::from(read_password(&admin.name)?);

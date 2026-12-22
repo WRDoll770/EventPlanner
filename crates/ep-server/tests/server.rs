@@ -341,6 +341,19 @@ fn reset_command_changes_only_the_password_of_the_existing_admin() {
     assert!(account.contains(r#""is_admin":true"#), "{account}");
 }
 
+#[test]
+fn reset_command_leaves_an_outdated_database_to_the_server() {
+    let directory = TempDir::new().unwrap();
+    let database = directory.path().join("event-planner.db");
+    // Eine leere Datei ist für SQLite eine Datenbank ohne Tabellen.
+    std::fs::write(&database, "").unwrap();
+    let output = reset_command(directory.path(), "Nebelmaschine-82\n");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text.contains("Starte zuerst den Server"), "{text}");
+    assert_eq!(std::fs::read(&database).unwrap(), b"");
+}
+
 fn health_command(data_dir: &Path, address: SocketAddr) -> Output {
     command(data_dir, &address.to_string())
         .arg("health")
