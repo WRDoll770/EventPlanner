@@ -12,7 +12,7 @@ const LOCK: &str = "lock";
 const VERSION: &str = "server-version";
 const BACKUP_TEMP: &str = "backup-temp";
 const RESTORE_TEMP: &str = "restore-temp";
-const RESTORE_READY: &str = "restore-ready";
+const RESTORE_UNFINISHED: &str = "restore-unfinished";
 const REPLACED_PREFIX: &str = "replaced-";
 
 /// Das Datenverzeichnis des Servers.
@@ -51,7 +51,7 @@ impl DataDir {
     /// Scheitert, wenn eine Wiederherstellung mitten im Austausch der Daten
     /// abgebrochen ist. Der Server begänne sonst womöglich leer.
     pub fn check_complete(&self) -> Result<(), DataDirError> {
-        if self.restore_ready().exists() {
+        if self.restore_marker().exists() {
             return Err(DataDirError::UnfinishedRestore);
         }
         Ok(())
@@ -80,9 +80,10 @@ impl DataDir {
         self.path.join(RESTORE_TEMP)
     }
 
-    /// Eine geprüfte Wiederherstellung, die gerade an ihren Platz kommt.
-    pub fn restore_ready(&self) -> PathBuf {
-        self.path.join(RESTORE_READY)
+    /// Diese Datei gibt es, solange eine Wiederherstellung Daten austauscht.
+    /// Sie verschwindet erst, wenn alles an seinem Platz ist.
+    pub fn restore_marker(&self) -> PathBuf {
+        self.path.join(RESTORE_UNFINISHED)
     }
 
     /// Hierhin kommen Daten, die eine Wiederherstellung ersetzt.
@@ -112,7 +113,7 @@ impl DataDir {
         for entry in fs::read_dir(&self.path)? {
             let name = entry?.file_name();
             let is_helper = name.to_str().is_some_and(|name| {
-                [LOCK, BACKUP_TEMP, RESTORE_TEMP, RESTORE_READY].contains(&name)
+                [LOCK, BACKUP_TEMP, RESTORE_TEMP, RESTORE_UNFINISHED].contains(&name)
                     || name.starts_with(REPLACED_PREFIX)
                     // Legt Linux auf eigenen Laufwerken an, nur für root lesbar.
                     || name == "lost+found"

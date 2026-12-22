@@ -371,7 +371,7 @@ async fn interrupted_restore_blocks_the_server_until_it_is_repeated() {
     drop(files);
 
     // So sieht es nach einem Absturz mitten im Austausch aus.
-    fs::create_dir(server.path("restore-ready")).unwrap();
+    fs::write(server.path("restore-unfinished"), "").unwrap();
     fs::create_dir(server.path("replaced-frueher")).unwrap();
     let database = "event-planner.db";
     fs::rename(server.path(database), server.path("replaced-frueher/x.db")).unwrap();

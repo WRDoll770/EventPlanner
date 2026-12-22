@@ -104,32 +104,36 @@ pub(super) fn write_file(
 /// Bringt die geprüften Daten an ihren Platz und die alten zur Seite.
 fn swap(data: &DataDir, now: SystemTime) -> Result<Option<PathBuf>, BackupError> {
     let failed = |error| BackupError::io(data.path(), error);
-    let (temp, ready) = (data.restore_temp(), data.restore_ready());
+    let (temp, marker) = (data.restore_temp(), data.restore_marker());
     sync_folders(&temp).map_err(failed)?;
 
-    // Rest eines abgebrochenen Austauschs. Dieselben Daten liegen noch im Backup.
-    remove_folder(&ready).map_err(failed)?;
+    // Scheitert etwas vor der Markierung, sind die Daten noch unberührt. Stammt
+    // schon eine von einem früheren Versuch, bleibt sie dabei bestehen.
     let old = data.entries().map_err(failed)?;
     let replaced = data.replaced(&schedule::time_text(now));
     if !old.is_empty() {
         create_new_private_folder(&replaced)?;
     }
+    let file = File::create(&marker).map_err(|error| BackupError::io(&marker, error))?;
+    file.sync_all().map_err(failed)?;
+    drop(file);
+    sync_folder(data.path()).map_err(failed)?;
 
     // Ab hier startet der Server erst wieder, wenn alles fertig ist.
-    fs::rename(&temp, &ready).map_err(failed)?;
-    sync_folder(data.path()).map_err(failed)?;
     for name in &old {
         fs::rename(data.path().join(name), replaced.join(name)).map_err(failed)?;
     }
-    for entry in fs::read_dir(&ready).map_err(failed)? {
+    for entry in fs::read_dir(&temp).map_err(failed)? {
         let name = entry.map_err(failed)?.file_name();
-        fs::rename(ready.join(&name), data.path().join(&name)).map_err(failed)?;
+        fs::rename(temp.join(&name), data.path().join(&name)).map_err(failed)?;
     }
-    sync_folder(data.path()).map_err(failed)?;
     if !old.is_empty() {
         sync_folder(&replaced).map_err(failed)?;
     }
-    fs::remove_dir(&ready).map_err(failed)?;
+    fs::remove_dir(&temp).map_err(failed)?;
+    sync_folder(data.path()).map_err(failed)?;
+
+    fs::remove_file(&marker).map_err(failed)?;
     sync_folder(data.path()).map_err(failed)?;
     Ok((!old.is_empty()).then_some(replaced))
 }
@@ -152,4 +156,89 @@ fn sync_folders(folder: &Path) -> io::Result<()> {
         }
     }
     sync_folder(folder)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use ep_store::Store;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::{DataDirError, backup::archive::ArchiveWriter};
+
+    fn is_blocked(data: &DataDir) -> bool {
+        matches!(data.check_complete(), Err(DataDirError::UnfinishedRestore))
+    }
+
+    #[tokio::test]
+    async fn server_stays_blocked_until_a_restore_is_finished() {
+        let (folder, backups) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let data = DataDir::lock(folder.path()).unwrap();
+        let key = BackupKey::generate();
+        let empty = backups.path().join("empty.db");
+        Store::open(&empty).await.unwrap().close().await;
+        let database = fs::read(&empty).unwrap();
+        let write = |name: &str, extra: Option<&str>| {
+            let path = backups.path().join(name);
+            let file = File::create(&path).unwrap();
+            let mut archive = ArchiveWriter::new(file, &key, CancellationToken::new()).unwrap();
+            for name in [DATABASE].into_iter().chain(extra) {
+                let size = database.len() as u64;
+                archive.add(name, 0o600, size, &database[..]).unwrap();
+            }
+            archive.finish().unwrap();
+            path
+        };
+        let good = write("good", None);
+        // Dieser Ordner kann die Sperrdatei nicht ersetzen. So bricht der
+        // Austausch ab, nachdem die alten Daten schon zur Seite gelegt sind.
+        let stuck = write("stuck", Some("lock/file"));
+        fs::write(data.database(), "alt").unwrap();
+        fs::write(folder.path().join("server.key"), "geheim").unwrap();
+        let start = SystemTime::now();
+        let replaced = |seconds| {
+            let time = start + Duration::from_secs(seconds);
+            (time, data.replaced(&schedule::time_text(time)))
+        };
+
+        let (time, first) = replaced(0);
+        restore(&data, &stuck, &key, time).await.unwrap_err();
+        assert!(is_blocked(&data));
+        assert_eq!(fs::read(first.join(DATABASE)).unwrap(), b"alt");
+
+        // Dieser Versuch scheitert, bevor er etwas austauscht.
+        let (time, occupied) = replaced(10);
+        fs::create_dir(&occupied).unwrap();
+        fs::write(folder.path().join("rest"), "").unwrap();
+        restore(&data, &good, &key, time).await.unwrap_err();
+        assert!(is_blocked(&data));
+        // Ein unlesbares Backup ändert daran auch nichts.
+        restore(&data, &empty, &key, time).await.unwrap_err();
+        assert!(is_blocked(&data));
+
+        let (time, _) = replaced(20);
+        restore(&data, &good, &key, time).await.unwrap();
+        assert!(!is_blocked(&data));
+        assert_eq!(data.entries().unwrap(), [DATABASE]);
+        assert!(!data.restore_temp().exists());
+        // Die ursprünglichen Daten sind noch da.
+        assert_eq!(fs::read(first.join(DATABASE)).unwrap(), b"alt");
+        assert_eq!(fs::read(first.join("server.key")).unwrap(), b"geheim");
+    }
+
+    #[tokio::test]
+    async fn failure_before_the_first_swap_does_not_block_the_server() {
+        let folder = TempDir::new().unwrap();
+        let data = DataDir::lock(folder.path()).unwrap();
+        fs::write(data.database(), "alt").unwrap();
+        fs::create_dir(data.restore_temp()).unwrap();
+        let now = SystemTime::now();
+        fs::create_dir(data.replaced(&schedule::time_text(now))).unwrap();
+
+        swap(&data, now).unwrap_err();
+        data.check_complete().unwrap();
+        assert_eq!(fs::read(data.database()).unwrap(), b"alt");
+    }
 }
