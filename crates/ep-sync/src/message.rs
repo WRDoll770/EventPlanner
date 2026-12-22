@@ -1,0 +1,206 @@
+//! Nachrichten zwischen Gerät und Server, als JSON über einen WebSocket.
+//!
+//! Unbekannte Angaben werden überlesen. Was unterschrieben ist, darf eine neue
+//! Version trotzdem nur mit neuer Nummer ändern, sonst passt die Unterschrift
+//! nicht mehr.
+
+mod wire;
+
+use std::{error::Error, fmt};
+
+use ep_core::{Id, Place, Refusal, Signature, Term, WallTime};
+use serde::{Deserialize, Serialize};
+
+use crate::{PublicKey, Receipt, RefusalReceipt, SignedEntry, Standing};
+
+/// Diese Versionen versteht das Programm, die neueste zuletzt.
+///
+/// Kommt eine neue dazu, bleibt die vorherige stehen. So lassen sich Server und
+/// Apps nacheinander aktualisieren.
+pub const SUPPORTED_VERSIONS: &[u32] = &[1];
+
+/// Grenzen, die beide Seiten einhalten. Die Größe zählt als JSON.
+pub mod limits {
+    /// Ein einzelner Eintrag. Größere lehnt schon das Gerät ab.
+    pub const ENTRY: usize = 1024 * 1024;
+    /// Ab dieser Größe beginnt eine neue Nachricht.
+    pub const BATCH: usize = 1024 * 1024;
+    /// Eine ganze Nachricht. Darin haben `BATCH` und ein letzter Eintrag Platz.
+    pub const MESSAGE: usize = 4 * 1024 * 1024;
+}
+
+/// Wählt die neueste Version, die beide verstehen.
+pub fn choose_version(ours: &[u32], theirs: &[u32]) -> Option<u32> {
+    ours.iter()
+        .filter(|version| theirs.contains(version))
+        .max()
+        .copied()
+}
+
+/// Erste Nachricht des Geräts. Ihre Form bleibt in allen Versionen gleich.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hello {
+    pub versions: Vec<u32>,
+    pub device: PublicKey,
+    pub nonce: [u8; 32],
+}
+
+/// Antwort des Servers auf [`Hello`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Welcome {
+    pub version: u32,
+    pub server: PublicKey,
+    pub nonce: [u8; 32],
+    /// Bestätigt dieser Server gerade endgültig?
+    pub standing: Standing,
+    pub term: Term,
+    /// Uhrzeit des Servers, siehe [`ep_core::ClockOffset`].
+    pub time: WallTime,
+    /// Das angemeldete Konto.
+    pub account: Id,
+    /// Unterschrift über den [`crate::Handshake`].
+    pub signature: Signature,
+}
+
+/// Beweist, dass das Gerät seinen Schlüssel hat, und sagt, was es schon kennt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Proof {
+    /// Unterschrift über den [`crate::Handshake`].
+    pub signature: Signature,
+    pub last: Option<LastKnown>,
+}
+
+/// Die letzte Bestätigung, die das Gerät gespeichert hat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastKnown {
+    pub place: Place,
+    /// Daran erkennt der Server, ob er wirklich dieselbe Reihenfolge hat. Nach
+    /// dem Einspielen eines Backups könnte die Nummer neu vergeben sein.
+    pub signature: Signature,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClientMessage {
+    Hello(Hello),
+    Proof(Proof),
+    /// Einträge aus dem Postausgang.
+    Push(Vec<SignedEntry>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "lebt nur kurz und liegt nie in Listen"
+)]
+pub enum ServerMessage {
+    Welcome(Welcome),
+    /// Es geht los. Ist `resumed` falsch, kennt der Server den Stand des Geräts
+    /// nicht, und beide beginnen von vorn.
+    Ready {
+        resumed: bool,
+    },
+    /// Bestätigte Einträge aller Geräte in der Reihenfolge des Hauptservers.
+    Confirmed(Vec<Receipt>),
+    Refused(Vec<RefusalReceipt>),
+    /// Letzte Nachricht vor dem Trennen. Sie ändert nie etwas am Postausgang.
+    Fault(Fault),
+}
+
+/// Warum der Server die Verbindung beendet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fault {
+    /// Keine gemeinsame Version.
+    Version,
+    /// Die Anmeldung ist abgelaufen oder wurde beendet.
+    NotSignedIn,
+    /// Eine Nachricht war unlesbar, zu groß oder kam zur falschen Zeit.
+    BadMessage,
+    BadSignature,
+    /// Ein Eintrag stammt von einem anderen Gerät oder einer anderen Person.
+    WrongSender,
+    /// Fehler auf dem Server, zum Beispiel ein voller Speicher.
+    Internal,
+    /// Von einer neueren Version.
+    #[serde(other)]
+    Unknown,
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Version => "App und Server passen nicht zusammen. Bitte beide aktualisieren",
+            Self::NotSignedIn => "Bitte melde dich an",
+            Self::BadMessage => "Der Server versteht dieses Gerät nicht",
+            Self::BadSignature => "Der Server lehnt eine Unterschrift dieses Geräts ab",
+            Self::WrongSender => "Ein Eintrag gehört nicht zu diesem Gerät oder Konto",
+            Self::Internal => "Auf dem Server ist ein Fehler aufgetreten",
+            Self::Unknown => "Der Server hat die Verbindung beendet",
+        })
+    }
+}
+
+impl Error for Fault {}
+
+/// Die Nachricht ist kein gültiges JSON dieser Form.
+#[derive(Debug)]
+pub struct Unreadable(serde_json::Error);
+
+impl fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Die Nachricht ist nicht lesbar")
+    }
+}
+
+impl Error for Unreadable {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+impl ClientMessage {
+    pub fn to_json(&self) -> String {
+        to_json(&wire::ClientMessage::from(self))
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, Unreadable> {
+        let message: wire::ClientMessage = serde_json::from_str(text).map_err(Unreadable)?;
+        Ok(message.into())
+    }
+}
+
+impl ServerMessage {
+    pub fn to_json(&self) -> String {
+        to_json(&wire::ServerMessage::from(self))
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, Unreadable> {
+        let message: wire::ServerMessage = serde_json::from_str(text).map_err(Unreadable)?;
+        Ok(message.into())
+    }
+}
+
+impl SignedEntry {
+    /// Größe in einer Nachricht, zum Vergleich mit [`limits`].
+    pub fn json_size(&self) -> usize {
+        to_json(&wire::SignedEntry::from(self)).len()
+    }
+}
+
+/// Name einer Ablehnung in Nachrichten. Er wird auch unterschrieben.
+pub(crate) fn refusal_name(refusal: Refusal) -> &'static str {
+    wire::refusal_name(refusal)
+}
+
+impl Receipt {
+    pub fn json_size(&self) -> usize {
+        to_json(&wire::Receipt::from(self)).len()
+    }
+}
+
+fn to_json(value: &impl Serialize) -> String {
+    serde_json::to_string(value).expect("die Nachrichten bestehen nur aus darstellbaren Werten")
+}
+
+#[cfg(test)]
+mod tests;

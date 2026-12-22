@@ -1,0 +1,235 @@
+use super::*;
+use crate::{
+    Account, Action, Answer, Change, ConflictView, Field, InitialSetup, PermissionSet, Value,
+};
+
+const KIM: Id = Id::from_u128(0x10);
+const ALEX: Id = Id::from_u128(0x20);
+const DEVICE: Id = Id::from_u128(0xa);
+const CASE: ObjectRef = ObjectRef {
+    project: Id::from_u128(1),
+    object: Id::from_u128(2),
+};
+const NOON: u64 = 1_800_000_000_000;
+const HOUR: u64 = 3_600_000;
+
+fn at(millis: u64) -> WallTime {
+    WallTime::from_unix_millis(millis)
+}
+
+fn person(id: Id, permissions: &[Permission]) -> Person {
+    let permissions: PermissionSet = permissions.iter().copied().collect();
+    Person::from_local_login(Account::new(id, permissions), &InitialSetup::open())
+}
+
+/// Der gespeicherte Stand des Hauptservers.
+#[derive(Default)]
+struct Server {
+    history: History,
+    decisions: Decisions,
+    may_resolve: BTreeSet<Id>,
+    latest: Option<Timestamp>,
+}
+
+impl Server {
+    fn receive(
+        &mut self,
+        person: Person,
+        entry: Entry,
+        now: WallTime,
+    ) -> Result<Accepted, NotAccepted> {
+        let known = Known {
+            history: &self.history,
+            decisions: &self.decisions,
+            may_resolve: &self.may_resolve,
+            latest: self.latest,
+        };
+        let accepted = judge(person, entry, now, known)?;
+        self.latest = self.latest.max(Some(accepted.entry.timestamp()));
+        match accepted.entry.clone() {
+            Entry::Change(content) => {
+                if accepted.may_resolve {
+                    self.may_resolve.insert(content.id);
+                }
+                self.history.insert(Change {
+                    content,
+                    signature: None,
+                });
+            }
+            Entry::Decision(decision) => self.decisions.insert_confirmed(decision),
+        }
+        Ok(accepted)
+    }
+}
+
+fn change(id: u128, author: Id, millis: u64, value: &str) -> ChangeContent {
+    ChangeContent {
+        timestamp: Timestamp::from_parts(at(millis), 0, DEVICE),
+        id: Id::from_u128(id),
+        author,
+        object: CASE,
+        action: Action::Set {
+            field: Field::new("title"),
+            value: Value::Text(value.into()),
+        },
+        seen: BTreeSet::new(),
+        seen_decisions: BTreeSet::new(),
+    }
+}
+
+#[test]
+fn change_needs_the_permission_to_edit_projects() {
+    let entry = Entry::Change(change(1, ALEX, NOON, "Kiste"));
+    let others = [
+        Permission::ViewAllFiles,
+        Permission::EditMaterial,
+        Permission::ResolveConflicts,
+    ];
+    let refusal = Refusal::MissingPermission(Permission::EditProjects);
+    assert_eq!(
+        Server::default().receive(person(ALEX, &others), entry.clone(), at(NOON)),
+        Err(refusal.into())
+    );
+    assert_eq!(
+        refusal.to_string(),
+        "Dafür fehlt das Recht „Projekte bearbeiten“"
+    );
+
+    let alex = person(ALEX, &[Permission::EditProjects]);
+    let accepted = Server::default().receive(alex, entry.clone(), at(NOON));
+    let expected = Accepted {
+        written_at: entry.timestamp(),
+        entry,
+        may_resolve: false,
+    };
+    assert_eq!(accepted, Ok(expected));
+}
+
+#[test]
+fn material_has_its_own_permission() {
+    let material = Entry::Change(ChangeContent {
+        object: crate::StockItem::object(Id::from_u128(2)),
+        ..change(1, ALEX, NOON, "Kabel")
+    });
+    let project = Entry::Change(change(1, ALEX, NOON, "Kiste"));
+    for (entry, needed) in [
+        (material, Permission::EditMaterial),
+        (project, Permission::EditProjects),
+    ] {
+        for permission in Permission::ALL {
+            let alex = person(ALEX, &[permission]);
+            let result = Server::default().receive(alex, entry.clone(), at(NOON));
+            if permission == needed {
+                assert!(result.is_ok(), "{permission:?}");
+            } else {
+                assert_eq!(result, Err(Refusal::MissingPermission(needed).into()));
+            }
+        }
+    }
+}
+
+#[test]
+fn author_must_be_the_signed_in_person() {
+    // Auch dann, wenn die angemeldete Person alles darf.
+    let kim = person(KIM, &Permission::ALL);
+    let entry = Entry::Change(change(1, ALEX, NOON, "Kiste"));
+    assert_eq!(
+        Server::default().receive(kim, entry, at(NOON)),
+        Err(NotAccepted::WrongAuthor)
+    );
+}
+
+#[test]
+fn server_decides_who_may_resolve_conflicts() {
+    let kim = person(KIM, &Permission::ALL);
+    let entry = Entry::Change(change(1, KIM, NOON, "Kiste"));
+    let accepted = Server::default().receive(kim, entry, at(NOON)).unwrap();
+    assert!(accepted.may_resolve);
+}
+
+#[test]
+fn time_from_the_future_is_corrected_and_the_original_stays_known() {
+    let alex = person(ALEX, &[Permission::EditProjects]);
+    let mut server = Server::default();
+    let first = Entry::Change(change(1, ALEX, NOON + HOUR, "falsche Uhr"));
+    let accepted = server.receive(alex, first.clone(), at(NOON)).unwrap();
+    assert_eq!(accepted.entry.timestamp().time(), at(NOON));
+    assert_eq!(accepted.original(), first);
+
+    // Die zweite kennt die erste noch mit der falschen Zeit und bleibt neuer.
+    let mut second = change(2, ALEX, NOON + HOUR + 1, "auch falsch");
+    second.seen.insert(Id::from_u128(1));
+    let second = server.receive(alex, Entry::Change(second), at(NOON));
+    assert!(second.unwrap().entry.timestamp() > accepted.entry.timestamp());
+    let state = server.history.object_state(CASE).unwrap();
+    let title = &state.fields[&Field::new("title")];
+    assert_eq!(title.current.id, Id::from_u128(2));
+    assert!(title.concurrent.is_empty());
+
+    // Wer danach mit richtiger Uhr schreibt, gewinnt sofort.
+    let third = Entry::Change(change(3, ALEX, NOON + 1, "richtig"));
+    server.receive(alex, third, at(NOON + 1)).unwrap();
+    let state = server.history.object_state(CASE).unwrap();
+    let title = &state.fields[&Field::new("title")];
+    assert_eq!(title.current.id, Id::from_u128(3));
+}
+
+#[test]
+fn only_the_first_decision_counts() {
+    let everything = [Permission::EditProjects, Permission::ResolveConflicts];
+    let kim = person(KIM, &everything);
+    let alex = person(ALEX, &everything);
+    let mut server = Server::default();
+    for (id, person, author) in [(1, kim, KIM), (2, alex, ALEX)] {
+        let entry = Entry::Change(change(
+            id,
+            author,
+            NOON + id as u64,
+            "x".repeat(id as usize).as_str(),
+        ));
+        server.receive(person, entry, at(NOON + HOUR)).unwrap();
+    }
+
+    let decide = |server: &Server, author: Id| {
+        let may_resolve = |change: &ChangeContent| server.may_resolve.contains(&change.id);
+        let view = ConflictView::new(&server.history, &server.decisions, &may_resolve);
+        let state = view.object(CASE).unwrap();
+        let choice = state.answer(&Answer::KeepMine, author).unwrap().remove(0);
+        let decision = view.decide(choice, at(NOON + 3 * HOUR), DEVICE, author);
+        Entry::Decision(decision.unwrap())
+    };
+    let (by_kim, by_alex) = (decide(&server, KIM), decide(&server, ALEX));
+
+    let without = person(KIM, &[Permission::EditProjects]);
+    assert_eq!(
+        server.receive(without, by_kim.clone(), at(NOON + HOUR)),
+        Err(Refusal::MissingPermission(Permission::ResolveConflicts).into())
+    );
+    // Auch bei Entscheidungen gilt keine Zeit aus der Zukunft.
+    let accepted = server.receive(kim, by_kim, at(NOON + HOUR)).unwrap();
+    assert_eq!(accepted.entry.timestamp().time(), at(NOON + HOUR));
+    assert_eq!(
+        server.receive(alex, by_alex, at(NOON + HOUR)),
+        Err(Refusal::AlreadyDecided.into())
+    );
+}
+
+#[test]
+fn decision_about_something_unknown_is_outdated() {
+    let decision = Decision {
+        timestamp: Timestamp::from_parts(at(NOON), 0, DEVICE),
+        author: KIM,
+        choice: crate::Choice {
+            conflict: Id::from_u128(9),
+            object: CASE,
+            scope: crate::Scope::Deletion,
+            contenders: [Id::from_u128(1), Id::from_u128(2)].into(),
+            keep: Id::from_u128(1),
+        },
+    };
+    let kim = person(KIM, &Permission::ALL);
+    assert_eq!(
+        Server::default().receive(kim, Entry::Decision(decision), at(NOON)),
+        Err(Refusal::Outdated.into())
+    );
+}

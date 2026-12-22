@@ -7,7 +7,7 @@ use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
     Store, StoreError,
-    encoding::{id_blob, parse_id},
+    encoding::{id_blob, parse_id, parse_permission, permission_code},
 };
 
 /// Eine Sitzung wird höchstens so oft verlängert. Sonst schriebe jede Anfrage in
@@ -74,7 +74,7 @@ impl Store {
         admin: &LocalLogin,
     ) -> Result<Result<(), SetupAlreadyCompleted>, StoreError> {
         // Sperrt vor dem Nachsehen, damit niemand dazwischenkommt.
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         let mut setup = read_setup(&mut transaction).await?;
         if let Err(error) = setup.complete(admin.id) {
             return Ok(Err(error));
@@ -90,7 +90,7 @@ impl Store {
 
     /// Speichert ein neues Konto. Liefert `false`, wenn der Name vergeben ist.
     pub async fn create_local_login(&self, login: &LocalLogin) -> Result<bool, StoreError> {
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         let is_taken: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM local_logins WHERE name_key = ?)")
                 .bind(login.name.key())
@@ -127,7 +127,7 @@ impl Store {
         new_hash: &str,
         keep: &TokenHash,
     ) -> Result<bool, StoreError> {
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         let updated = sqlx::query(
             "UPDATE local_logins SET password_hash = ? WHERE account = ? AND password_hash = ?",
         )
@@ -168,7 +168,7 @@ impl Store {
     /// Ob das erlaubt ist, prüft vorher der Aufrufer. Liefert `false`, wenn es
     /// kein lokales Konto mit dieser Kennung gibt.
     pub async fn reset_password(&self, account: Id, new_hash: &str) -> Result<bool, StoreError> {
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         let updated = sqlx::query("UPDATE local_logins SET password_hash = ? WHERE account = ?")
             .bind(new_hash)
             .bind(id_blob(account))
@@ -197,7 +197,7 @@ impl Store {
         now: WallTime,
         expires_at: WallTime,
     ) -> Result<bool, StoreError> {
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         delete_expired_sessions(&mut transaction, now).await?;
         let inserted = sqlx::query(
             "INSERT INTO sessions (token_hash, account, expires_at)
@@ -224,7 +224,7 @@ impl Store {
         now: WallTime,
         expires_at: WallTime,
     ) -> Result<(), StoreError> {
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         delete_expired_sessions(&mut transaction, now).await?;
         sqlx::query(
             "INSERT INTO accounts (id, name) VALUES (?, ?)
@@ -288,26 +288,60 @@ impl Store {
         };
         let gained = millis(extend_to).saturating_sub(row.try_get("expires_at")?);
         if source == LoginSource::Local && i128::from(gained) >= RENEW_EVERY.as_millis() as i128 {
+            let mut write = self.write().await?;
             sqlx::query("UPDATE sessions SET expires_at = ? WHERE token_hash = ?")
                 .bind(millis(extend_to))
                 .bind(token.as_slice())
-                .execute(&self.pool)
+                .execute(&mut *write)
                 .await?;
+            write.commit().await?;
         }
         Ok(Some(SessionOwner {
-            // Einzelrechte lassen sich noch nicht speichern, das kommt mit der
-            // Nutzerverwaltung (#26). Bis dahin hat jedes Konto keine.
-            account: Account::new(read_id(&row, "id")?, PermissionSet::EMPTY),
+            account: self.with_permissions(read_id(&row, "id")?).await?,
             name: read_name(&row)?,
             source,
         }))
     }
 
+    /// Speichert die Rechte eines Kontos. Wer das darf, prüft
+    /// [`ep_core::Person::change_permission`], von dort kommt auch `account`.
+    pub async fn save_permissions(&self, account: Account) -> Result<(), StoreError> {
+        let mut transaction = self.write().await?;
+        sqlx::query("DELETE FROM permissions WHERE account = ?")
+            .bind(id_blob(account.id()))
+            .execute(&mut *transaction)
+            .await?;
+        for permission in account.permissions().iter() {
+            sqlx::query("INSERT INTO permissions (account, permission) VALUES (?, ?)")
+                .bind(id_blob(account.id()))
+                .bind(permission_code(permission))
+                .execute(&mut *transaction)
+                .await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    async fn with_permissions(&self, id: Id) -> Result<Account, StoreError> {
+        let codes: Vec<i64> =
+            sqlx::query_scalar("SELECT permission FROM permissions WHERE account = ?")
+                .bind(id_blob(id))
+                .fetch_all(&self.pool)
+                .await?;
+        let permissions: Option<PermissionSet> = codes.into_iter().map(parse_permission).collect();
+        let permissions = permissions.ok_or(StoreError::DamagedAccount {
+            column: "permission",
+        })?;
+        Ok(Account::new(id, permissions))
+    }
+
     pub async fn end_session(&self, token: &TokenHash) -> Result<(), StoreError> {
+        let mut write = self.write().await?;
         sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
             .bind(token.as_slice())
-            .execute(&self.pool)
+            .execute(&mut *write)
             .await?;
+        write.commit().await?;
         Ok(())
     }
 }

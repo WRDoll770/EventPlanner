@@ -1,6 +1,9 @@
 //! Prüft den Speicher von außen, mit einer echten Datei.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use ep_core::{
     Action, Change, ChangeContent, Field, History, Id, ObjectRef, Signature, Timestamp, Value,
@@ -117,6 +120,24 @@ async fn two_writers_save_the_same_change_only_once() {
     assert_eq!(a.outbox().await.unwrap().len(), 20);
 }
 
+/// Auf langsamen Laufwerken kann es dauern, bis alle anderen fertig sind.
+#[tokio::test]
+async fn saving_waits_for_a_slow_writer_instead_of_failing() {
+    let directory = TempDir::new().unwrap();
+    let store = Store::open(database(&directory)).await.unwrap();
+    let options = SqliteConnectOptions::new().filename(database(&directory));
+    let mut slow = SqliteConnection::connect_with(&options).await.unwrap();
+    let transaction = slow.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let release = async {
+        // Länger als die 5 Sekunden, die `sqlx` von sich aus wartet.
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        transaction.rollback().await.unwrap();
+    };
+    let changes = [text(1, "x")];
+    let (saved, ()) = tokio::join!(store.save(&changes, Delivery::Pending), release);
+    saved.unwrap();
+}
+
 #[tokio::test]
 async fn failed_save_keeps_nothing_of_the_group() {
     let directory = TempDir::new().unwrap();
@@ -163,7 +184,10 @@ async fn damaged_change_is_reported_and_not_skipped() {
             store.load().await.unwrap_err(),
             store.outbox().await.unwrap_err(),
         ] {
-            let StoreError::Damaged { number, column: c } = error else {
+            let StoreError::Damaged {
+                number, column: c, ..
+            } = error
+            else {
                 panic!("{column}: {error:?}");
             };
             assert_eq!((number, c), (2, column));

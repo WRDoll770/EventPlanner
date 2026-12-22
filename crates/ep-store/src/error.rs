@@ -5,12 +5,20 @@ use std::{error::Error, fmt};
 pub enum StoreError {
     /// Eine neuere Version der App hat die Datenbank schon umgebaut.
     NewerSchema { found: i64, supported: i64 },
-    /// Eine gespeicherte Änderung ist nicht lesbar. `number` ist ihre Zeile.
-    Damaged { number: i64, column: &'static str },
+    /// Eine gespeicherte Zeile ist nicht lesbar.
+    Damaged {
+        table: &'static str,
+        number: i64,
+        column: &'static str,
+    },
     /// Ein gespeichertes Konto ist nicht lesbar.
     DamagedAccount { column: &'static str },
     /// Die Datei der Datenbank ist in sich nicht stimmig.
     Corrupt { detail: String },
+    /// Ein gespeicherter Schlüssel ist nicht lesbar.
+    DamagedKey { column: &'static str },
+    /// Der Hauptserver hat denselben Platz an zwei verschiedene Einträge vergeben.
+    PlaceTaken { number: u64 },
     /// Fehler von SQLite, zum Beispiel weil der Speicher voll ist.
     Database(sqlx::Error),
 }
@@ -23,9 +31,14 @@ impl fmt::Display for StoreError {
                 "Die Datenbank hat Version {found}, diese App kennt nur Version {supported}. \
                  Bitte die App aktualisieren"
             ),
-            Self::Damaged { number, column } => write!(
+            Self::Damaged {
+                table,
+                number,
+                column,
+            } => write!(
                 f,
-                "Die gespeicherte Änderung {number} ist beschädigt (Spalte {column})"
+                "Ein gespeicherter Eintrag ist beschädigt \
+                 (Tabelle {table}, Zeile {number}, Spalte {column})"
             ),
             Self::DamagedAccount { column } => {
                 write!(
@@ -34,6 +47,16 @@ impl fmt::Display for StoreError {
                 )
             }
             Self::Corrupt { detail } => write!(f, "Die Datenbank ist beschädigt: {detail}"),
+            Self::DamagedKey { column } => {
+                write!(
+                    f,
+                    "Ein gespeicherter Schlüssel ist beschädigt (Spalte {column})"
+                )
+            }
+            Self::PlaceTaken { number } => write!(
+                f,
+                "Unter der Nummer {number} ist schon eine andere Bestätigung gespeichert"
+            ),
             Self::Database(_) => write!(f, "Die Datenbank meldet einen Fehler"),
         }
     }
@@ -46,7 +69,9 @@ impl Error for StoreError {
             Self::NewerSchema { .. }
             | Self::Damaged { .. }
             | Self::DamagedAccount { .. }
-            | Self::Corrupt { .. } => None,
+            | Self::Corrupt { .. }
+            | Self::DamagedKey { .. }
+            | Self::PlaceTaken { .. } => None,
         }
     }
 }
