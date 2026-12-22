@@ -1,8 +1,8 @@
 use ep_core::Id;
-use ep_planner::{load, number_text, suggest};
+use ep_planner::{checked_circuits, load, number_text, suggest};
 use leptos::{prelude::*, task::spawn_local};
 use planner_core::{
-    model::{Issue, Project, Settings, Severity, devices},
+    model::{Issue, Project, Severity, devices},
     power::{PowerReport, evaluate},
 };
 
@@ -85,7 +85,7 @@ pub fn PowerPage(project: Id) -> impl IntoView {
         </div>
         <Issues report />
         <div class="assumptions">
-            <p>{move || assumptions(&plan.read().settings)}</p>
+            <p>{move || report.with(|report| assumptions(&plan.read(), report))}</p>
             <button class="button" on:click=move |_| open(PowerDialog::Settings)>
                 "Annahmen ändern"
             </button>
@@ -122,7 +122,8 @@ async fn calculate(state: AppState, project: Id, plan: Project) -> Result<String
     })
 }
 
-fn assumptions(settings: &Settings) -> String {
+fn assumptions(plan: &Project, report: &PowerReport) -> String {
+    let settings = &plan.settings;
     let percent = |share: f64| number_text(share * 100.0);
     let mut text = format!(
         "Gerechnet mit {} V, Leistungsfaktor {}, {} % Reserve und {} % Gleichzeitigkeit.",
@@ -137,7 +138,14 @@ fn assumptions(settings: &Settings) -> String {
             devices(settings.max_per_circuit as usize)
         );
     }
-    text + " Spannungsfall, Einschaltströme und Kabelquerschnitte sind nicht geprüft."
+    let limit = percent(settings.max_voltage_drop);
+    text += &match checked_circuits(plan, report) {
+        (_, 0) => format!(" Spannungsfall noch nicht geprüft, Grenze {limit} %."),
+        (checked, used) => format!(
+            " Spannungsfall bei {checked} von {used} benutzten Stromkreisen geprüft, Grenze {limit} %."
+        ),
+    };
+    text + " Nicht geprüft sind Einschaltströme und ob die Querschnitte für den Strom reichen."
 }
 
 /// Alle Meldungen, das Dringendste zuerst.

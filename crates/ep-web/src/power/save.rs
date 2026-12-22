@@ -91,6 +91,7 @@ fn label(name: &str) -> &'static str {
         field::FEED_CIRCUIT_MILLIAMPS => "Absicherung je Stromkreis",
         field::FEED_OUTLETS => "Drehstromanschlüsse",
         field::FEED_OUTLET_MILLIAMPS => "Absicherung je Drehstromanschluss",
+        field::FEED_CABLE => "Leitung",
         field::TYPE_TRADE => "Gewerk",
         field::TYPE_MILLIWATTS | field::TYPE_WATTS_SOURCE => "Leistung",
         field::TYPE_COS_PHI | field::COS_PHI => "Leistungsfaktor",
@@ -100,6 +101,7 @@ fn label(name: &str) -> &'static str {
         field::SIMULTANEITY => "Gleichzeitigkeit",
         field::IMBALANCE => "Schieflast",
         field::MAX_PER_CIRCUIT => "Geräte je Stromkreis",
+        field::MAX_VOLTAGE_DROP => "Spannungsfall",
         _ => "weitere Angaben",
     }
 }

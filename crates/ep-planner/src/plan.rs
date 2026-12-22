@@ -1,12 +1,14 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ep_core::{Action, History, Id, ObjectRef, Project};
 use planner_core::{
     model::{self, Fixture},
-    power::{self, PowerOutcome},
+    power::{self, PowerOutcome, PowerReport},
+    voltage_drop::DropStatus,
 };
 
 use crate::{
+    cable::circuit_cables,
     find, object,
     record::{from_state, update},
 };
@@ -24,7 +26,10 @@ pub fn load(history: &History, project: Id) -> model::Project {
             continue;
         }
         let id = object.object;
-        plan.feeds.extend(from_state(id, state));
+        if let Some(feed) = from_state(id, state) {
+            plan.feeds.push(feed);
+            plan.circuit_cables.extend(circuit_cables(id, state));
+        }
         plan.types.extend(from_state(id, state));
         plan.fixtures.extend(from_state(id, state));
     }
@@ -74,6 +79,25 @@ pub fn circuit_label(plan: &model::Project, circuit: &str) -> Option<String> {
             None => format!("{} Drehstrom {}", feed.name, circuit.number),
         })
     })
+}
+
+/// Bei wie vielen Stromkreisen der Spannungsfall ein Ergebnis hat, und wie viele
+/// Stromkreise mit Geräten es gibt. Auch Geräte ohne bekannte Leistung zählen.
+pub fn checked_circuits(plan: &model::Project, report: &PowerReport) -> (usize, usize) {
+    let used: BTreeSet<&str> = plan
+        .fixtures
+        .iter()
+        .filter_map(|fixture| fixture.circuit.as_deref())
+        .collect();
+    let used = report
+        .circuits
+        .iter()
+        .filter(|one| used.contains(one.id.as_str()));
+    let is_checked = |one: &&_| {
+        let one: &power::CircuitLoad = one;
+        one.voltage_drop.status != DropStatus::NotChecked
+    };
+    (used.clone().filter(is_checked).count(), used.count())
 }
 
 /// Neue Geräte eines Typs mit fortlaufenden Namen, eines je Kennung.

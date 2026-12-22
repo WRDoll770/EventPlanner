@@ -1,5 +1,6 @@
 //! Stromplaner: welches Gerät an welcher Zuleitung hängt und wo es eng wird.
 
+mod cable;
 mod feed_dialog;
 mod feeds;
 mod fixture_dialog;
@@ -13,7 +14,7 @@ mod type_dialog;
 
 use ep_core::Id;
 use leptos::prelude::*;
-use planner_core::model::{Feed, Fixture, FixtureType, Project, Trade};
+use planner_core::model::{Cable, Feed, Fixture, FixtureType, Project, Trade};
 
 pub use page::PowerPage;
 
@@ -22,6 +23,8 @@ pub use page::PowerPage;
 pub enum PowerDialog {
     CreateFeed,
     EditFeed(Feed),
+    /// Kennung des Stromkreises und seine Leitung.
+    Cable(String, Cable),
     CreateType,
     EditType(FixtureType),
     Fixture(Fixture),
@@ -31,6 +34,7 @@ pub enum PowerDialog {
 
 #[component]
 pub fn PowerDialogs(project: Id, dialog: PowerDialog) -> impl IntoView {
+    use cable::CableDialog;
     use feed_dialog::FeedDialog;
     use fixture_dialog::FixtureDialog;
     use import_dialog::ImportDialog;
@@ -40,6 +44,9 @@ pub fn PowerDialogs(project: Id, dialog: PowerDialog) -> impl IntoView {
     match dialog {
         PowerDialog::CreateFeed => view! { <FeedDialog project feed=None /> }.into_any(),
         PowerDialog::EditFeed(feed) => view! { <FeedDialog project feed=Some(feed) /> }.into_any(),
+        PowerDialog::Cable(circuit, cable) => {
+            view! { <CableDialog project circuit cable /> }.into_any()
+        }
         PowerDialog::CreateType => view! { <TypeDialog project kind=None /> }.into_any(),
         PowerDialog::EditType(kind) => view! { <TypeDialog project kind=Some(kind) /> }.into_any(),
         PowerDialog::Fixture(fixture) => view! { <FixtureDialog project fixture /> }.into_any(),

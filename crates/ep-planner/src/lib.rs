@@ -7,16 +7,19 @@
 //!
 //! Dieses Paket greift nicht auf Netz, Uhr, Zufall oder Dateien zu.
 
+mod cable;
 mod draft;
 mod merge;
 mod plan;
 mod record;
 
+pub use cable::{circuit_cable, update_circuit_cable};
 pub use draft::{
-    FeedDraft, MAX_NEW_FIXTURES, Problem, SettingsDraft, TypeDraft, number_text, read_count,
+    CABLE_AREA, CABLE_LENGTH, CableDraft, FeedDraft, MAX_NEW_FIXTURES, Problem, SettingsDraft,
+    TypeDraft, number_text, read_count,
 };
 pub use merge::{Merged, merge};
-pub use plan::{circuit_label, load, natural_key, new_fixtures, suggest};
+pub use plan::{checked_circuits, circuit_label, load, natural_key, new_fixtures, suggest};
 pub use record::{Record, create, find, object, rebase, update};
 
 /// Namen der Felder im Verlauf.
@@ -31,6 +34,13 @@ pub mod field {
     pub const FEED_CIRCUIT_MILLIAMPS: &str = "feed.circuit_milliamps";
     pub const FEED_OUTLETS: &str = "feed.three_phase_outlets";
     pub const FEED_OUTLET_MILLIAMPS: &str = "feed.three_phase_milliamps";
+    /// Leitung bis zum Verteiler: Länge in mm und Querschnitt in Tausendstel mm²,
+    /// etwa `25000/2500`, `-` heißt unbekannt. Beides zusammen, damit sich die
+    /// Länge der einen Person nicht mit dem Querschnitt der anderen mischt.
+    pub const FEED_CABLE: &str = "feed.cable";
+    /// Leitung ab dem Verteiler, ein Feld je Stromkreis, etwa
+    /// `feed.circuit_cable.L1/2`. Der Wert ist wie bei [`FEED_CABLE`].
+    pub const CIRCUIT_CABLE_PREFIX: &str = "feed.circuit_cable.";
 
     pub const TYPE_NAME: &str = "fixture_type.name";
     pub const TYPE_MODE: &str = "fixture_type.mode";
@@ -61,4 +71,6 @@ pub mod field {
     pub const SIMULTANEITY: &str = "power.simultaneity_thousandths";
     pub const IMBALANCE: &str = "power.max_imbalance_thousandths";
     pub const MAX_PER_CIRCUIT: &str = "power.max_per_circuit";
+    /// In Tausendstel Prozent, damit auch 3,25 % ohne Runden passen.
+    pub const MAX_VOLTAGE_DROP: &str = "power.max_voltage_drop_milli_percent";
 }

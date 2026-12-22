@@ -5,6 +5,7 @@ use leptos::{ev, prelude::*, task::spawn_local};
 use planner_core::model::Feed;
 
 use super::{
+    cable::{CableFields, CableForm},
     remove::Remove,
     save::{edit, error_for, not_saved, show_failure, write},
 };
@@ -174,6 +175,10 @@ pub fn FeedDialog(project: Id, feed: Option<Feed>) -> impl IntoView {
                         </Field>
                     </div>
                 </Show>
+                <CableFields form=form.cable problems />
+                <p class="soft">
+                    "Einfache Länge vom Anschluss bis zum Verteiler, gerechnet als Kupfer. Fehlt etwas, wird der Spannungsfall nicht geprüft."
+                </p>
                 <p class="soft">"Wie viele Stromkreise es gibt, steht am Verteiler. Bitte prüf die Vorgabe."</p>
                 <p role="alert" class="problem">{problem}</p>
                 <div class="actions">
@@ -215,6 +220,7 @@ struct Form {
     circuit_amps: RwSignal<String>,
     outlets: RwSignal<String>,
     outlet_amps: RwSignal<String>,
+    cable: CableForm,
 }
 
 impl Form {
@@ -228,6 +234,7 @@ impl Form {
             circuit_amps: RwSignal::default(),
             outlets: RwSignal::default(),
             outlet_amps: RwSignal::default(),
+            cable: CableForm::default(),
         };
         form.fill(draft);
         form
@@ -242,6 +249,7 @@ impl Form {
         self.circuit_amps.set(draft.circuit_amps.clone());
         self.outlets.set(draft.outlets.clone());
         self.outlet_amps.set(draft.outlet_amps.clone());
+        self.cable.fill(&draft.cable);
     }
 
     fn apply(self, (_, amps, three_phase, circuits): &(&str, u32, bool, u32)) {
@@ -260,6 +268,7 @@ impl Form {
             circuit_amps: self.circuit_amps.get_untracked(),
             outlets: self.outlets.get_untracked(),
             outlet_amps: self.outlet_amps.get_untracked(),
+            cable: self.cable.draft(),
         }
     }
 }
