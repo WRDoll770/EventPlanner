@@ -114,12 +114,17 @@ Jede Datei und jeder Ordner ist ein eigenes Objekt im Verlauf. Der Inhalt ist ei
 - Text wird immer als Text gezeigt. HTML und SVG werden nie ausgeführt, XML lädt nichts nach und löst keine Entitäten auf.
 - Wird eine Grenze überschritten oder ist die Datei beschädigt oder verschlüsselt, zeigt die App nur die Angaben zur Datei und das Herunterladen.
 
-Beide Fassungen bleiben gespeichert, mindestens solange die Frage offen ist. Offen beim Projektinhaber, bis zur Antwort gilt der Vorschlag:
+Beide Fassungen bleiben gespeichert, mindestens solange die Frage offen ist.
+
+Entschieden am 22.12.2026:
+
+- **E11:** Neben den Fassungen gibt es „Beide behalten“. Die zweite Fassung wird eine eigene Datei.
+- **E12:** Löscht jemand eine Datei, die jemand anderes gleichzeitig ändert, und niemand mit dem Recht ist beteiligt, bleibt sie gelöscht. Sie liegt mit der späteren Änderung unter „Gelöschtes“ wie in einem Papierkorb und lässt sich wiederherstellen. Wer sie geändert hat, bekommt nach dem Abgleich eine Benachrichtigung.
+
+Offen beim Projektinhaber, bis zur Antwort gilt der Vorschlag:
 
 | Nr. | Frage | Vorschlag |
 | --- | --- | --- |
-| E11 | Gibt es neben den Fassungen auch „Beide behalten“? | Ja, die zweite Fassung wird eine eigene Datei. |
-| E12 | Zwei Personen ohne Recht: Eine löscht eine Datei, die andere ändert sie. Was gilt? | Sie bleibt gelöscht und lässt sich wiederherstellen, wie sonst auch. |
 | E13 | Sieht man beim Entscheiden auch Dateien, die nicht für einen freigegeben sind? | Nur Admins. Alle anderen entscheiden nur über Dateien, die sie sehen dürfen. |
 
 ## Checkliste

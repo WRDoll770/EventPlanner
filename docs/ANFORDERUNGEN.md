@@ -73,6 +73,8 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
   - Audio und Video zum Abspielen nebeneinander
   - ZIP-Dateien vorübergehend entpackt, mit Blick auf die Dateien darin
   - alle anderen mit Name, Zeitpunkt, Größe und Person
+- Gewählt wird eine Fassung, oder man behält beide. Die zweite wird dann eine eigene Datei.
+- Wird eine Datei gelöscht, die jemand anderes gleichzeitig geändert hat, bleibt sie wie in einem Papierkorb wiederherstellbar. Wer sie geändert hat, wird benachrichtigt.
 - Jede Fassung lässt sich herunterladen und am eigenen Rechner prüfen.
 - Der Vergleich lässt sich schließen, ohne zu entscheiden. Dann ändert sich nichts, und die Frage bleibt offen.
 
