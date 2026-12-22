@@ -583,7 +583,8 @@ impl<'a> Resolver<'a> {
     /// welche.
     ///
     /// Was die Person sah, aber nicht ersetzen durfte, bleibt auch auf Umwegen
-    /// bestehen.
+    /// bestehen. Dasselbe gilt für einen gewählten Stand, wenn sie von der
+    /// Entscheidung nichts wusste.
     fn replaced_through(
         &self,
         change: &ChangeContent,
@@ -593,7 +594,8 @@ impl<'a> Resolver<'a> {
         let mut replaced = BTreeSet::new();
         let mut open: Vec<Id> = direct.iter().copied().collect();
         while let Some(id) = open.pop() {
-            let was_kept = change.seen.contains(&id) && !direct.contains(&id);
+            let was_kept = !direct.contains(&id)
+                && (change.seen.contains(&id) || self.missed_decision(change, id));
             if !was_kept && replaced.insert(id) {
                 let earlier = self.by_id[&id].iter().filter(|c| passes(c));
                 open.extend(earlier.flat_map(|c| &self.replaced[*c]));
@@ -717,23 +719,26 @@ impl<'a> Resolver<'a> {
                 };
                 is_open && needs_decision(a, b)
             });
-        // Wer nur den gewählten Stand kannte, hat von dem Konflikt nichts
-        // gesehen und baut einfach darauf auf.
-        let missed_decision = |id: Id| {
-            self.decisions.iter().any(|applied| {
-                let choice = &applied.decision.choice;
-                choice.keep == id
-                    && !change.seen_decisions.contains(&choice.conflict)
-                    && self.knew_any(change, &applied.losers)
-                    // Ob das Objekt bleibt, ist nur für Löschungen wichtig.
-                    && (!applied.is_deletion() || field.is_none())
-            })
-        };
         seen.iter()
             .filter(|other| !(saw_open_question && other.may_resolve))
             .map(|other| other.change.id)
-            .filter(|id| !missed_decision(*id))
+            .filter(|id| !self.missed_decision(change, *id))
             .collect()
+    }
+
+    /// Wurde `id` gewählt, ohne dass die Änderung diese Entscheidung kannte?
+    ///
+    /// Wer nur den gewählten Stand kannte, hat von dem Konflikt nichts gesehen
+    /// und baut einfach darauf auf.
+    fn missed_decision(&self, change: &ChangeContent, id: Id) -> bool {
+        self.decisions.iter().any(|applied| {
+            let choice = &applied.decision.choice;
+            choice.keep == id
+                && !change.seen_decisions.contains(&choice.conflict)
+                && self.knew_any(change, &applied.losers)
+                // Ob das Objekt bleibt, ist nur für Löschungen wichtig.
+                && (!applied.is_deletion() || field_of(change).is_none())
+        })
     }
 
     /// Spricht `change` dagegen, dass das Objekt gelöscht ist?

@@ -659,6 +659,33 @@ fn restoring_after_an_own_decision_that_is_not_confirmed_yet_is_asked() {
 }
 
 #[test]
+fn chosen_deletion_is_not_undone_through_a_later_one() {
+    let mut server = Device::new(id(0));
+    let (mut admin, mut other) = (Device::new(ADMIN), Device::new(OTHER_ADMIN));
+    admin.write(1, 0, Action::Delete);
+    other.write(2, 1, title("neu"));
+    admin.sync(&mut server);
+    other.sync(&mut server);
+    admin.write(3, 0, Action::Delete);
+    admin.sync(&mut server);
+
+    // Gewählt wird die ältere Löschung, davon weiß noch kein Gerät.
+    let conflict = admin.case().deletion_conflict.unwrap().id;
+    let choice = Answer::KeepSpecific([(conflict, id(1))].into());
+    let decision = admin.decide_one(&choice);
+    assert_eq!(server.accept(&decision), Ok(()));
+
+    // Das zweite Wiederherstellen kennt die ältere nur noch über die neuere.
+    other.write(4, 2, Action::Restore);
+    other.send(&mut admin);
+    admin.write(5, 3, Action::Restore);
+    admin.sync(&mut server);
+    let state = server.case();
+    assert_eq!(state.deletions, [id(1)]);
+    assert!(state.deletion_conflict.is_some());
+}
+
+#[test]
 fn open_question_about_a_field_does_not_prevent_restoring() {
     let (mut server, _) = offline(&[(ADMIN, title("a")), (USER, title("b"))]);
     let mut admin = Device::new(OTHER_ADMIN);
