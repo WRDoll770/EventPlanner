@@ -23,6 +23,7 @@ mod snapshot;
 mod store;
 mod sync;
 mod temp_server;
+mod uploaded_contents;
 mod user_management;
 mod write;
 

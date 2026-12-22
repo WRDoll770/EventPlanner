@@ -350,7 +350,8 @@ struct Device {
     key: PublicKey,
     /// Bis zu dieser Nummer hat es zu jedem Platz einen Eintrag oder [`Withheld`].
     sent: u64,
-    /// Ältere Geräte verstehen [`Withheld`] und [`Refusal::FileNotShared`] nicht.
+    /// Ältere Geräte verstehen [`Withheld`] und die Ablehnungen von Dateien
+    /// nicht.
     understands_withheld: bool,
     /// Plätze, zu denen es nur [`Withheld`] hat.
     withheld: BTreeSet<u64>,
@@ -498,7 +499,7 @@ impl Session<'_> {
         for (entry, outcome) in entries.zip(outcomes) {
             match outcome {
                 Ok(confirmation) => confirmed.push(confirmation.place.number),
-                Err(NotAccepted::Refused(Refusal::FileNotShared))
+                Err(NotAccepted::Refused(Refusal::FileNotShared | Refusal::ContentMissing))
                     if !self.device.understands_withheld =>
                 {
                     return Err(Fault::Version.into());

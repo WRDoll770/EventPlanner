@@ -352,6 +352,14 @@ impl FileContent {
         }
     }
 
+    /// Der Inhalt, den eine Änderung einer Datei gibt.
+    pub fn of_change(change: &ChangeContent) -> Option<Self> {
+        match &change.action {
+            Action::Set { field, value } if field.as_str() == FILE_CONTENT => Self::read(value),
+            _ => None,
+        }
+    }
+
     fn value(self) -> Value {
         Value::Text(self.to_string())
     }

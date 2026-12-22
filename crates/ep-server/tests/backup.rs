@@ -268,7 +268,9 @@ async fn backup_during_changes_is_consistent() {
                 put(&files, u128::MAX, b"Rest");
                 let cleanup = files.start_cleanup();
                 let used = used.lock().unwrap().clone();
-                cleanup.remove_unused(&used).unwrap();
+                // Auch das gerade erst Angekommene gilt hier als alt.
+                let cutoff = SystemTime::now() + Duration::from_secs(86_400);
+                cleanup.remove_unused(&used, cutoff).unwrap();
                 tokio::task::yield_now().await;
             }
         }

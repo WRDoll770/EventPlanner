@@ -4,8 +4,9 @@
 use std::collections::BTreeSet;
 
 use ep_core::{
-    Accepted, Change, Confirmation, Decision, Decisions, Entry, History, Id, Known, NotAccepted,
-    ObjectRef, Place, Refusal, Signature, Term, Timestamp, is_file_change, readmit,
+    Accepted, Change, Confirmation, ContentOrigin, Decision, Decisions, Entry, FileContent,
+    History, Id, Known, NotAccepted, ObjectRef, Place, Refusal, Signature, Term, Timestamp,
+    is_file_change, readmit,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -17,6 +18,7 @@ use crate::{
     },
     file_access::{is_shared_with, share_with_author},
     store::{find_change, insert_change, load_history},
+    uploaded_contents::content_origin,
 };
 
 /// Der Hauptserver, dem dieses Gerät vertraut.
@@ -781,7 +783,16 @@ async fn accept_one(
         .history
         .object_changes(entry.object())
         .any(is_file_change);
+    let content = match entry {
+        Entry::Change(change) => FileContent::of_change(change),
+        Entry::Decision(_) => None,
+    };
+    let content = match content {
+        Some(content) => content_origin(connection, entry.author(), content).await?,
+        None => ContentOrigin::Unknown,
+    };
     let known = Known {
+        content,
         is_shared: is_file && is_shared_with(connection, entry.object(), entry.author()).await?,
         history: &object.history,
         decisions: &object.decisions,
