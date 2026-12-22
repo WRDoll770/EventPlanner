@@ -33,6 +33,7 @@ use oidc::Oidc;
 use password::Password;
 use token::{SessionToken, hash_from_request, random_id, removal_cookie};
 
+pub use oidc::watch_oidc_logins;
 pub use token::SetupCode;
 
 /// So lange bleibt ein Gerät angemeldet, das sich nicht meldet (Entscheidung E3).

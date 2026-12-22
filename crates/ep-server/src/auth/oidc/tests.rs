@@ -10,7 +10,7 @@ use std::{
 
 use axum::{
     Json, Router,
-    http::{HeaderValue, Method, Request, header::LOCATION},
+    http::{HeaderValue, Method, Request, StatusCode, header::LOCATION},
     routing::{get, post},
 };
 use openidconnect::{
@@ -39,6 +39,8 @@ fn generate_key() -> CoreRsaPrivateSigningKey {
     let pem = key.to_pkcs1_pem(LineEnding::LF).unwrap();
     CoreRsaPrivateSigningKey::from_pem(&pem, Some(JsonWebKeyId::new("test".to_owned()))).unwrap()
 }
+
+mod recheck;
 
 /// Was im Token steht. Ohne Änderung ist es gültig.
 struct TokenPlan {
@@ -73,14 +75,46 @@ struct Provider {
     /// Antwort des Anbieters auf den nächsten Code, dazu die erwartete Prüfsumme
     /// des PKCE-Geheimnisses.
     next: Arc<Mutex<Option<(String, String)>>>,
+    refresh: Arc<Mutex<Refresh>>,
     task: JoinHandle<()>,
+}
+
+/// Status und Inhalt.
+type Reply = (u16, Value);
+
+/// Wie der Anbieter auf Nachfragen antwortet.
+struct Refresh {
+    /// Was er anbietet, `None` ohne Angabe.
+    scopes: Option<Vec<&'static str>>,
+    /// Was die Antwort auf eine Anmeldung zusätzlich enthält. `NUMMER` steht
+    /// für eine laufende Nummer.
+    login_extra: Value,
+    logins: usize,
+    /// Antwort auf ein Token, mit Status.
+    answer: Box<dyn FnMut(&str) -> Reply + Send>,
+    /// Alle Token, mit denen der Server nachgefragt hat.
+    asked: Vec<String>,
+}
+
+impl Default for Refresh {
+    fn default() -> Self {
+        Self {
+            scopes: Some(vec!["openid", "profile", "offline_access"]),
+            login_extra: json!({ "refresh_token": "geheim-dauer-NUMMER" }),
+            logins: 0,
+            answer: Box::new(|_| panic!("unerwartete Nachfrage")),
+            asked: Vec::new(),
+        }
+    }
 }
 
 impl Provider {
     async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let issuer = format!("http://{}", listener.local_addr().unwrap());
-        let metadata = Json(json!({
+        let refresh = Arc::new(Mutex::new(Refresh::default()));
+        let (offered, refreshes) = (refresh.clone(), refresh.clone());
+        let metadata = json!({
             "issuer": issuer,
             "authorization_endpoint": format!("{issuer}/auth"),
             "token_endpoint": format!("{issuer}/token"),
@@ -88,29 +122,47 @@ impl Provider {
             "response_types_supported": ["code"],
             "subject_types_supported": ["public"],
             "id_token_signing_alg_values_supported": ["RS256"],
-        }));
+        });
+        let metadata = async move || {
+            let mut metadata = metadata.clone();
+            if let Some(scopes) = &offered.lock().unwrap().scopes {
+                metadata["scopes_supported"] = json!(scopes);
+            }
+            Json(metadata)
+        };
         let keys = Json(JsonWebKeySet::new(vec![KEY.as_verification_key()]));
         let next = Arc::new(Mutex::new(None::<(String, String)>));
         let answers = next.clone();
         let token = move |body: String| async move {
             let form = query(&Url::parse(&format!("http://localhost/?{body}")).unwrap());
+            let mut refresh = refreshes.lock().unwrap();
+            if form["grant_type"] == "refresh_token" {
+                let token = &form["refresh_token"];
+                refresh.asked.push(token.clone());
+                let (status, body) = (refresh.answer)(token);
+                return (StatusCode::from_u16(status).unwrap(), Json(body)).into_response();
+            }
             let (answer, challenge) = answers.lock().unwrap().take().expect("unerwarteter Code");
             let verifier = PkceCodeVerifier::new(form["code_verifier"].clone());
             let actual = PkceCodeChallenge::from_code_verifier_sha256(&verifier);
             assert_eq!(actual.as_str(), challenge);
             assert_eq!(form["code"], "ein-code");
-            Json(json!({
-                "access_token": "geheim-zugriff",
-                "token_type": "Bearer",
-                "id_token": answer,
-            }))
+            refresh.logins += 1;
+            let extra = refresh.login_extra.to_string();
+            let extra = extra.replace("NUMMER", &refresh.logins.to_string());
+            token_response(&answer, serde_json::from_str(&extra).unwrap()).into_response()
         };
         let router = Router::new()
-            .route("/.well-known/openid-configuration", get(async || metadata))
+            .route("/.well-known/openid-configuration", get(metadata))
             .route("/keys", get(async || keys))
             .route("/token", post(token));
         let task = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
-        Self { issuer, next, task }
+        Self {
+            issuer,
+            next,
+            refresh,
+            task,
+        }
     }
 
     fn config(&self) -> OidcConfig {
@@ -163,6 +215,20 @@ impl Provider {
         *self.next.lock().unwrap() = Some((token, challenge));
         started.come_back(server, "ein-code").await
     }
+}
+
+/// Eine gelungene Antwort mit Token, ergänzt um `extra`.
+fn token_response(id_token: &str, extra: Value) -> Json<Value> {
+    let mut body = json!({
+        "access_token": "geheim-zugriff",
+        "token_type": "Bearer",
+        "id_token": id_token,
+    });
+    let Value::Object(extra) = extra else {
+        panic!("Zusätze müssen ein Objekt sein");
+    };
+    body.as_object_mut().unwrap().extend(extra);
+    Json(body)
 }
 
 fn callback_url(address: &str) -> RedirectUrl {

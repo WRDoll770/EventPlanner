@@ -81,6 +81,14 @@ Dein Team kann sich mit Konten aus Keycloak anmelden. Andere OIDC-Anbieter sollt
 3. Eine Realm-Rolle für Admins, zum Beispiel `planner-admin`. Gib sie allen, die Admin sein sollen.
 4. Damit der Server die Rolle sieht, muss sie im ID-Token stehen. Öffne im Client unter „Client scopes“ den Eintrag `event-planner-dedicated` und lege einen Mapper „User Realm Role“ an: „Token Claim Name“ ist `realm_access.roles`, „Multivalued“ und „Add to ID token“ sind an.
 
+Für die stündliche Nachfrage braucht der Server ein Token, das länger gilt als die Sitzung im Browser („Offline Access“). In Keycloak ist das voreingestellt. Hast du daran etwas geändert, achte darauf:
+
+- Der Client hat den Client Scope `offline_access` als „Optional“, und alle, die sich anmelden, haben die Realm-Rolle `offline_access`. Sonst scheitert die Anmeldung.
+- „Offline Session Idle“ steht in den Realm-Einstellungen auf mindestens 14 Tagen. Voreingestellt sind 30. Endet die Sitzung in Keycloak früher, muss sich die Person neu anmelden.
+- „Revoke Refresh Token“ ist aus. Sonst kann ein Verbindungsabbruch im falschen Moment jemanden abmelden.
+
+Das Token liegt nur in der Datenbank des Servers. Er schickt es ausschließlich an Keycloak und schreibt es nicht ins Protokoll. Behandle Kopien der Datenbank trotzdem wie Passwörter.
+
 **Beim Server** kommen diese Werte in die Datei `.env` neben `compose.yaml`. Danach startest du ihn mit `docker compose up --detach --wait` neu.
 
 ```sh
@@ -94,12 +102,13 @@ EP_OIDC_ADMIN_ROLE=planner-admin
 Zum Anmelden öffnest du `https://plan.example.com/api/oidc/login` im Browser.
 
 - **Wer darf sich anmelden?** Alle, die sich bei diesem Client anmelden dürfen. Beim ersten Mal entsteht ein Konto ohne Rechte.
-- **Wer ist Admin?** Nur, wer bei der letzten Anmeldung die Rolle hatte. Entziehst du sie, gilt das ab der nächsten Anmeldung der Person, dann auf allen ihren Geräten. Eine Anmeldung über Keycloak gilt höchstens 14 Tage, auch bei täglicher Nutzung.
+- **Wer ist Admin?** Nur, wer die Rolle hat. Eine Anmeldung über Keycloak gilt höchstens 14 Tage, auch bei täglicher Nutzung.
+- **Wie schnell wirken Änderungen?** Der Server fragt für jedes angemeldete Konto etwa stündlich bei Keycloak nach. Entziehst du die Rolle oder sperrst du das Konto, wirkt das spätestens nach gut einer Stunde: Die Person ist dann auf allen Geräten kein Admin mehr oder überall abgemeldet. Meldet sie sich vorher neu an, gilt der neue Stand sofort.
+- **Keycloak nicht erreichbar?** Dann bleibt alles, wie es ist, höchstens bis zum Ende der 14 Tage. Der Server versucht es alle 5 Minuten wieder.
 - **Lokale Konten** bleiben getrennt, auch bei gleichem Namen oder gleicher E-Mail. Sie funktionieren weiter, wenn Keycloak ausfällt.
 - **Mehrere Adressen:** Trag alle Rücksprungadressen mit Leerzeichen getrennt ein, auch in Keycloak. Der Server nimmt die, unter der er gerade aufgerufen wird. Dafür muss der Proxy die Angabe `Host` weitergeben, bei nginx mit `proxy_set_header Host $host;`.
 - **Zwei Hauptserver:** Beide bekommen dieselben Werte. Wer sich an beiden anmeldet, hat dort dieselbe Kennung.
-- **Abmelden** beendet nur die Sitzung im Event Planner, nicht die bei Keycloak.
-- **Entzogene Rolle:** Künftig fragt der Server etwa stündlich bei Keycloak nach (#112). Bis dahin gilt die Regel oben.
+- **Abmelden** beendet nur die Sitzung im Event Planner, nicht die bei Keycloak. Das gespeicherte Token löscht der Server dabei.
 - Ändert sich `EP_OIDC_ISSUER`, gelten alle als neue Personen und bekommen neue Konten.
 
 ## Daten

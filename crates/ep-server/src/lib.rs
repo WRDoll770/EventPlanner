@@ -9,7 +9,7 @@ mod error;
 mod health;
 mod server;
 
-pub use auth::SetupCode;
+pub use auth::{SetupCode, watch_oidc_logins};
 pub use config::{Config, ConfigError, OidcConfig, listen_address};
 pub use health::{HealthError, query_health};
 pub use server::{router, serve};
