@@ -40,6 +40,7 @@ pub enum Dialog {
     Dmx(Id, DmxDialog),
     FieldHistory(ObjectRef, Field),
     Delete(Deletion),
+    SignOut,
 }
 
 /// Was gelöscht werden soll, so wie die Person es gesehen hat.
@@ -90,8 +91,8 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Öffnet die Datenbank im Hintergrund.
-    pub fn start() -> Self {
+    /// Öffnet die Datenbank des Kontos im Hintergrund.
+    pub fn start(account: Option<Id>) -> Self {
         let data = RwSignal::new(Data::Loading);
         let state = Self {
             store: StoredValue::new_local(None),
@@ -162,7 +163,7 @@ impl AppState {
         };
         spawn_local(async move { state.protection.set(Protection::current().await) });
         spawn_local(async move {
-            match WebStore::open().await {
+            match WebStore::open(account).await {
                 Ok(store) => {
                     store.on_change_elsewhere(move || spawn_local(state.reload()));
                     state.store.set_value(Some(store));

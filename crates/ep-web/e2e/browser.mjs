@@ -1,10 +1,16 @@
 // Gemeinsame Teile der Klicktests für die fertig gebaute Website in Chromium.
-// Vorher bauen: trunk build --release (im Ordner crates/ep-web)
+// Vorher bauen: trunk build --release (im Ordner crates/ep-web) und
+// cargo build --package ep-server
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 export const DIST = new URL("../dist/", import.meta.url);
@@ -15,7 +21,7 @@ before(async () => { browser = await chromium.launch(); });
 after(() => browser.close());
 
 /** Liefert die Website aus. `replaced` ersetzt einzelne Dateien. */
-async function serve() {
+async function serveFiles() {
   const replaced = new Map();
   const server = createServer(async (request, response) => {
     const path = request.url === "/" ? "index.html" : request.url.slice(1);
@@ -34,11 +40,59 @@ async function serve() {
   return { url: `http://127.0.0.1:${server.address().port}/`, replaced, stop };
 }
 
+const SERVER = new URL("../../../target/debug/ep-server", import.meta.url);
+
+/**
+ * Startet den echten Hauptserver mit leerer Datenbank. `code` richtet ihn ein.
+ * Nach `stop` startet `restart` ihn unter derselben Adresse wieder.
+ */
+export async function serveApp() {
+  const data = await mkdtemp(join(tmpdir(), "ep-web-e2e-"));
+  let process;
+  const start = async (listen) => {
+    const env = { EP_LISTEN: listen, EP_DATA_DIR: data, EP_WEB_DIR: fileURLToPath(DIST), NO_COLOR: "1" };
+    process = spawn(fileURLToPath(SERVER), { env });
+    let log = "";
+    return new Promise((resolve, reject) => {
+      const read = (part) => {
+        log += part;
+        const address = log.match(/127\.0\.0\.1:\d+/)?.[0];
+        const code = log.match(/Einmalcode[^:]*: (\S+)/)?.[1];
+        if (address && (code || listen !== ANY_PORT)) resolve({ address, code });
+      };
+      process.stdout.on("data", read);
+      process.stderr.on("data", read);
+      process.on("error", reject);
+      // Ohne Frist bliebe der ganze Lauf stehen, wenn sich der Text ändert.
+      setTimeout(() => reject(new Error(`Der Server wird nicht bereit: ${log}`)), 20_000).unref();
+      process.on("exit", () => reject(new Error(`Der Server ist beendet: ${log}`)));
+    });
+  };
+  const halt = async () => {
+    if (process.exitCode !== null || process.signalCode !== null) return;
+    const exit = once(process, "exit");
+    process.kill("SIGKILL");
+    await exit;
+  };
+  const { address, code } = await start(ANY_PORT);
+  return {
+    url: `http://${address}/`,
+    code,
+    halt,
+    restart: () => start(address),
+    stop: async () => {
+      await halt();
+      await rm(data, { recursive: true });
+    },
+  };
+}
+const ANY_PORT = "127.0.0.1:0";
+
 /**
  * Startet mit leerem Browserspeicher. Unerwartete Fehler lassen den Test scheitern.
  * `anotherBrowser` liefert einen zweiten Browser mit eigenem Speicher.
  */
-export function scenario(name, run, options = {}) {
+export function scenario(name, run, { serve = serveFiles, ...options } = {}) {
   test(name, async () => {
     const server = await serve();
     const contexts = [];

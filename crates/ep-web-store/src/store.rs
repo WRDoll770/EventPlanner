@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, convert::Infallible};
 
 use ep_core::{Action, Change, Choice, Decision, History, Id, ObjectRef, Rejected, WallTime};
+use ep_sync::SecretKey;
 use js_sys::Array;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{BroadcastChannel, IdbDatabase, IdbTransaction};
@@ -12,8 +13,10 @@ use crate::{
 };
 
 const DEVICE: &str = "device";
+/// Der geheime Schlüssel, zu dem die Kennung [`DEVICE`] gehört.
+const KEY: &str = "key";
 const AUTHOR: &str = "author";
-// Diese beiden trägt erst die Anmeldung ein. Ohne sie darf hier niemand
+// Diese beiden trägt erst der Abgleich ein. Ohne sie darf hier niemand
 // entscheiden, und andere Personen haben keinen Namen.
 const MAY_RESOLVE: &str = "may_resolve";
 const NAMES: &str = "names";
@@ -27,10 +30,25 @@ pub struct WebStore {
 }
 
 impl WebStore {
-    pub async fn open() -> Result<Self, StoreError> {
-        let database = database::open().await?;
-        let channel = BroadcastChannel::new("event-planner")?;
-        Ok(Self { database, channel })
+    /// Jedes Konto hat seine eigene Datenbank. So sieht und sendet niemand die
+    /// Änderungen einer anderen Person, die denselben Browser benutzt. `None`
+    /// steht für das Arbeiten ohne Server.
+    pub async fn open(account: Option<Id>) -> Result<Self, StoreError> {
+        let name = match account {
+            None => "event-planner".to_owned(),
+            Some(account) => format!("event-planner-{account}"),
+        };
+        let database = database::open(&name).await?;
+        if let Some(account) = account {
+            let transaction = database::begin_write(&database)?;
+            let committed = database::committed(&transaction);
+            put_setting(&transaction, AUTHOR, &account.to_string()).await?;
+            committed.await?;
+        }
+        Ok(Self {
+            database,
+            channel: BroadcastChannel::new(&name)?,
+        })
     }
 
     pub async fn load(&self) -> Result<Snapshot, StoreError> {
@@ -110,7 +128,7 @@ async fn write_in<E>(
     transaction: &IdbTransaction,
     plan: impl FnOnce(&History) -> Result<Vec<(ObjectRef, Action)>, E>,
 ) -> Result<Result<Snapshot, E>, StoreError> {
-    let device = own_id(transaction, DEVICE).await?;
+    let device = device_id(transaction).await?;
     let author = own_id(transaction, AUTHOR).await?;
     let mut snapshot = read(transaction).await?;
     snapshot.account.id = Some(author);
@@ -143,7 +161,7 @@ async fn decide_in(
     transaction: &IdbTransaction,
     choices: &[Choice],
 ) -> Result<Result<Snapshot, Rejected>, StoreError> {
-    let device = own_id(transaction, DEVICE).await?;
+    let device = device_id(transaction).await?;
     let author = own_id(transaction, AUTHOR).await?;
     let mut snapshot = read(transaction).await?;
     let made = snapshot
@@ -232,19 +250,43 @@ async fn read_all<T>(
         .collect()
 }
 
-/// Kennung dieses Browsers oder seines Nutzers. Beim ersten Mal entsteht sie neu.
+/// Kennung dieses Browsers.
 ///
-/// Solange es keine Anmeldung gibt, steht der Nutzer für „wer auch immer diesen
-/// Browser benutzt“. Den echten Autor legt später der Server fest.
+/// Beim Abgleich muss sie zu einem Schlüssel gehören, deshalb entsteht beides
+/// zusammen.
+async fn device_id(transaction: &IdbTransaction) -> Result<Id, StoreError> {
+    if let Some(id) = setting(transaction, DEVICE, |text| text.parse().ok()).await? {
+        return Ok(id);
+    }
+    let secret: [u8; 32] = random_bytes()?;
+    let id = SecretKey::from_bytes(&secret).public().id();
+    let secret: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
+    put_setting(transaction, KEY, &secret).await?;
+    put_setting(transaction, DEVICE, &id.to_string()).await?;
+    Ok(id)
+}
+
+/// Kennung des Nutzers. Beim ersten Mal entsteht sie neu.
+///
+/// Ohne Anmeldung steht der Nutzer für „wer auch immer diesen Browser benutzt“.
 async fn own_id(transaction: &IdbTransaction, name: &str) -> Result<Id, StoreError> {
     if let Some(id) = setting(transaction, name, |text| text.parse().ok()).await? {
         return Ok(id);
     }
     let id = new_id()?;
-    let settings = transaction.object_store(SETTINGS)?;
-    let request = settings.put_with_key(&id.to_string().into(), &name.into())?;
-    database::finished(&request).await?;
+    put_setting(transaction, name, &id.to_string()).await?;
     Ok(id)
+}
+
+async fn put_setting(
+    transaction: &IdbTransaction,
+    name: &str,
+    value: &str,
+) -> Result<(), StoreError> {
+    let settings = transaction.object_store(SETTINGS)?;
+    let request = settings.put_with_key(&value.into(), &name.into())?;
+    database::finished(&request).await?;
+    Ok(())
 }
 
 /// Liest einen einzelnen Wert. `None`, wenn er noch nie gespeichert wurde.
@@ -276,12 +318,16 @@ fn parse_names(text: &str) -> Option<BTreeMap<Id, String>> {
 
 /// Eine neue zufällige Kennung.
 pub fn new_id() -> Result<Id, StoreError> {
-    let mut bytes = [0; 16];
+    Ok(Id::from_u128(u128::from_be_bytes(random_bytes()?)))
+}
+
+fn random_bytes<const N: usize>() -> Result<[u8; N], StoreError> {
+    let mut bytes = [0; N];
     web_sys::window()
         .ok_or(StoreError::Unavailable)?
         .crypto()?
         .get_random_values_with_u8_array(&mut bytes)?;
-    Ok(Id::from_u128(u128::from_be_bytes(bytes)))
+    Ok(bytes)
 }
 
 #[cfg(test)]

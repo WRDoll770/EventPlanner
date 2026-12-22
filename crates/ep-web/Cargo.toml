@@ -26,6 +26,7 @@ wasm-bindgen-futures = "0.4.80"
 [dependencies.web-sys]
 version = "0.3.107"
 features = [
+  "AbortSignal",
   "Blob",
   "BlobPropertyBag",
   "Document",
@@ -33,6 +34,7 @@ features = [
   "Element",
   "File",
   "FileList",
+  "Headers",
   "HtmlAnchorElement",
   "HtmlDialogElement",
   "HtmlElement",
@@ -43,8 +45,11 @@ features = [
   "Navigator",
   "Node",
   "PointerEvent",
+  "RequestInit",
+  "Response",
   "ServiceWorkerContainer",
   "Storage",
+  "StorageEvent",
   "StorageManager",
   "Url",
   "ValidityState",

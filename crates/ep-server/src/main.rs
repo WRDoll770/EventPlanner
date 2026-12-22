@@ -11,7 +11,8 @@ use std::{
 };
 
 use ep_server::{
-    BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, Copier, DataDir, OidcSettings, SetupCode, backup,
+    BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, Copier, DataDir, OidcSettings, SetupCode,
+    Website, backup,
     backup::{BackupKey, Backups},
     backup_is_needed, listen_address, open_database, query_health, reset_admin_password, router,
     serve, watch_oidc_logins,
@@ -97,6 +98,13 @@ async fn run() -> Result<(), Box<dyn Error>> {
         .with_ansi(false)
         .init();
 
+    let website = match &config.web_dir {
+        None => None,
+        Some(directory) => Some(Website::open(directory).ok_or_else(|| {
+            let path = directory.display();
+            format!("Im Ordner {path} liegt keine fertig gebaute Website")
+        })?),
+    };
     let data = Arc::new(DataDir::lock(&config.data_dir)?);
     data.check_complete()?;
     let files = FileStore::open(data.files(), FILE_LIMITS)?;
@@ -158,6 +166,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
         shutdown.await;
         // Ein laufendes Backup soll das Beenden nicht aufhalten.
         cancel.cancel();
+    };
+    let router = match website {
+        Some(website) => website.serve_with(router),
+        None => router,
     };
     serve(listener, router, shutdown, REQUEST_GRACE).await?;
     watch.abort();
