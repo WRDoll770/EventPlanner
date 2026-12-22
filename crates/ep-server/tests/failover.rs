@@ -411,7 +411,7 @@ async fn device_changes_the_server_only_after_a_real_outage() {
         is_at(status, &both[1]) && status.is_provisional && status.on_second.contains(&entry.key())
     };
     device.status("Server 2 hat es", on_second).await;
-    assert_eq!(device.waiting().await, [entry.clone()]);
+    assert_eq!(device.waiting().await, std::slice::from_ref(&entry));
 
     pair.restart_first().await;
     let is_final =

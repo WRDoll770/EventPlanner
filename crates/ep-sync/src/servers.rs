@@ -411,7 +411,7 @@ mod tests {
     fn one_address_is_enough_and_the_list_brings_the_second() {
         let (one, two) = (address(1), address(2));
         let mut choice = choice(&[&one], None);
-        assert_eq!(choice.addresses(), [one.clone()]);
+        assert_eq!(choice.addresses(), std::slice::from_ref(&one));
         assert_eq!((choice.other(), choice.both().len()), (None, 0));
 
         choice.connected(Some(&list(1, 1, Some(2))), &one, at(5));

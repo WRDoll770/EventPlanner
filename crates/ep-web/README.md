@@ -38,6 +38,12 @@ npx playwright install chromium
 npm test
 ```
 
+`failover.test.mjs` schaltet einen von zwei Hauptservern ab. Es braucht `openssl` und die Namen `s1.planer.localhost` und `s2.planer.localhost`. Führen sie nicht von selbst auf deinen Rechner, trag sie in `/etc/hosts` ein:
+
+```
+127.0.0.1 s1.planer.localhost s2.planer.localhost
+```
+
 `npm run keycloak` prüft zusätzlich den ganzen Weg mit einem echten Keycloak: einrichten, testen, aktivieren, anmelden, abschalten. Es braucht Docker oder ein entpacktes Keycloak, siehe `e2e/keycloak.mjs`.
 
 ## Aufbau
@@ -47,6 +53,7 @@ npm test
 - `src/dmx/view.rs` rechnet zwischen Bildpunkten und Metern um, `src/dmx/map.rs` zeichnet den Plan von oben als SVG. In 3D zeichnet ihn `model-viewer/src/plan.js`, verbunden über `src/dmx/space.rs`.
 - `ep-web-store` speichert die Änderungen im Browser. Es kennt Leptos nicht.
 - `src/access.rs` zeigt Einrichtung und Anmeldung, `src/session.rs` weiß, wer angemeldet und ob der Server erreichbar ist.
+- `src/servers.rs` wählt zwischen den beiden Hauptservern und nimmt die Anmeldung mit, siehe [Wechsel auf den Geräten](../../docs/ZWEITER-SERVER.md#wechsel-auf-den-geräten).
 - `src/sync.rs` gleicht mit dem Hauptserver ab, `src/refused.rs` zeigt, was er abgelehnt hat.
 - `src/temp_share/` teilt Dateien kurz, siehe [Tempshare](../../docs/server.md#tempshare). `shares.rs` kennt den Stand ohne Netz und Uhr, `connection.rs` liest dem Server die Dateien vor. Der QR-Code entsteht im Browser.
 - `src/backup_hint.rs` warnt Admins, wenn es keine guten Backups des Servers gibt.
