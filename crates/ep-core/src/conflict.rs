@@ -701,7 +701,9 @@ impl<'a> Resolver<'a> {
             .filter_map(|id| self.by_id.get(id))
             .flatten()
             .filter(|other| **other < change && (field.is_none() || field_of(other) == field))
-            .map(|other| self.contender(other, &scope))
+            // Was offen war, hängt nur von den Entscheidungen ab, die beim
+            // Schreiben bekannt waren. Spätere ändern daran nichts mehr.
+            .map(|other| self.contender_after(other, &scope, |d| self.knew(change, d)))
             .collect();
 
         let saw_open_question = !(self.may_resolve)(change)
@@ -720,8 +722,9 @@ impl<'a> Resolver<'a> {
                 is_open && needs_decision(a, b)
             });
         seen.iter()
-            .filter(|other| !(saw_open_question && other.may_resolve))
-            .map(|other| other.change.id)
+            .map(|other| other.change)
+            .filter(|other| !(saw_open_question && self.contender(other, &scope).may_resolve))
+            .map(|other| other.id)
             .filter(|id| !self.missed_decision(change, *id))
             .collect()
     }
@@ -734,7 +737,7 @@ impl<'a> Resolver<'a> {
         self.decisions.iter().any(|applied| {
             let choice = &applied.decision.choice;
             choice.keep == id
-                && !change.seen_decisions.contains(&choice.conflict)
+                && !self.knew(change, applied.decision)
                 && self.knew_any(change, &applied.losers)
                 // Ob das Objekt bleibt, ist nur für Löschungen wichtig.
                 && (!applied.is_deletion() || field_of(change).is_none())
@@ -797,12 +800,17 @@ impl<'a> Resolver<'a> {
         !is_known && !is_deleted_knowingly && !self.knew_answer(change, deletion, other)
     }
 
+    /// War die Entscheidung beim Schreiben der Änderung schon bekannt?
+    fn knew(&self, change: &ChangeContent, decision: &Decision) -> bool {
+        change.seen_decisions.contains(&decision.choice.conflict)
+    }
+
     /// Kannte die Änderung schon die Antwort, ob `a` oder `b` gilt?
     fn knew_answer(&self, change: &ChangeContent, a: &ChangeContent, b: &ChangeContent) -> bool {
         self.decisions.iter().any(|applied| {
             let choice = &applied.decision.choice;
             applied.is_deletion()
-                && change.seen_decisions.contains(&choice.conflict)
+                && self.knew(change, applied.decision)
                 && choice.contenders.contains(&a.id)
                 && choice.contenders.contains(&b.id)
         })
@@ -850,11 +858,22 @@ impl<'a> Resolver<'a> {
 
     /// Ein gewählter Stand zählt wie einer der Person, die ihn gewählt hat.
     fn contender(&self, change: &'a ChangeContent, scope: &Scope) -> Contender<'a> {
+        self.contender_after(change, scope, |_| true)
+    }
+
+    /// Wie [`Resolver::contender`], beachtet aber nur manche Entscheidungen.
+    fn contender_after(
+        &self,
+        change: &'a ChangeContent,
+        scope: &Scope,
+        counts: impl Fn(&Decision) -> bool,
+    ) -> Contender<'a> {
         let decision = self
             .decisions
             .iter()
             .filter(|applied| {
                 applied.decision.choice.keep == change.id
+                    && counts(applied.decision)
                     // „Behalten“ sagt nichts über den Wert eines Feldes.
                     && (*scope == Scope::Deletion || !applied.is_deletion())
             })

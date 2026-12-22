@@ -686,6 +686,33 @@ fn chosen_deletion_is_not_undone_through_a_later_one() {
 }
 
 #[test]
+fn chosen_value_stays_even_if_a_rejected_one_was_written_during_the_question() {
+    let (mut server, mut devices) = offline(&[(ADMIN, title("a")), (OTHER_ADMIN, title("b"))]);
+    let mut user = Device::new(USER);
+    // Der eine Admin wählt „a“, der andere schreibt davon nichts ahnend weiter.
+    let decision = devices[1].decide_one(&Answer::KeepUser(ADMIN));
+    assert_eq!(server.accept(&decision), Ok(()));
+    devices[0].write(3, 8, title("c"));
+    devices[0].send(&mut server);
+    user.sync(&mut server);
+    assert!(!user.title().1.is_empty());
+    user.write(4, 9, title("d"));
+    devices[0].write(5, 9, title("e"));
+    user.sync(&mut server);
+    devices[0].sync(&mut server);
+
+    let conflict = devices[0].case().fields[&Field::new("title")]
+        .conflict
+        .as_ref()
+        .unwrap()
+        .id;
+    let choice = Answer::KeepSpecific([(conflict, id(1))].into());
+    let decision = devices[0].decide_one(&choice);
+    assert_eq!(server.accept(&decision), Ok(()));
+    assert_eq!(server.title(), (id(1), vec![]));
+}
+
+#[test]
 fn open_question_about_a_field_does_not_prevent_restoring() {
     let (mut server, _) = offline(&[(ADMIN, title("a")), (USER, title("b"))]);
     let mut admin = Device::new(OTHER_ADMIN);
