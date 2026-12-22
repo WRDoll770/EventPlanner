@@ -14,11 +14,12 @@ const openPage = async (page) => {
   await heading(page, "Anmeldung über Keycloak").waitFor();
 };
 
-async function enter(page, { issuer = REFUSING, secret = SECRET } = {}) {
+async function enter(page, { issuer = REFUSING, secret = SECRET, accessRole = "planner" } = {}) {
   await button(page, "Eintragen").click();
   await page.getByLabel("Adresse des Realms").fill(issuer);
   await page.getByLabel("Name des Clients").fill("event-planner");
   await page.getByLabel("Client-Secret").fill(secret);
+  await page.getByLabel("Zugangsrolle").fill(accessRole);
   await page.getByLabel("Adminrolle").fill("planner-admin");
   await button(page, "Speichern").click();
 }
@@ -41,9 +42,11 @@ scenario("Angaben speichern und testen, das Secret erscheint nie wieder", async 
   const page = await open();
   await setUp(page, server);
   await openPage(page);
-  await enter(page, { secret: "" });
+  await enter(page, { secret: "", accessRole: " " });
   await dialog(page).getByText("Bitte trag das Client-Secret ein.").waitFor();
+  await dialog(page).getByText("Bitte trag die Zugangsrolle ein.").waitFor();
   await page.getByLabel("Client-Secret").fill(SECRET);
+  await page.getByLabel("Zugangsrolle").fill("planner");
   await page.getByLabel("Adresse des Realms").fill("login.example.com");
   await button(page, "Speichern").click();
   await dialog(page).getByText("Die Adresse des Anbieters muss mit https:// beginnen").waitFor();

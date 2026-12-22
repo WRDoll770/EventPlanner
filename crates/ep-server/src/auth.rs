@@ -245,11 +245,20 @@ impl AnySession {
             LoginSource::Local => {
                 Person::from_local_login(owner.account, &state.store.initial_setup().await?)
             }
-            LoginSource::Oidc { issuer, admin_role } => {
+            LoginSource::Oidc {
+                issuer,
+                access_role,
+                admin_role,
+            } => {
                 let oidc = state.auth.oidc.active().await;
                 let oidc = oidc.ok_or(ApiError::NotSignedIn)?;
-                oidc.person(owner.account, issuer, admin_role.as_deref())
-                    .ok_or(ApiError::NotSignedIn)?
+                oidc.person(
+                    owner.account,
+                    issuer,
+                    access_role.as_deref(),
+                    admin_role.as_deref(),
+                )
+                .ok_or(ApiError::NotSignedIn)?
             }
         };
         Ok(Self {

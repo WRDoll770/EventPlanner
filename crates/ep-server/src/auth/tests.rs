@@ -287,6 +287,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
             "issuer": "https://127.0.0.1:1/realms/team",
             "client_id": "event-planner",
             "redirect_urls": ["https://plan.example.com/api/oidc/callback"],
+            "access_role": "planner",
             "admin_role": "planner-admin",
         }),
         "/api/oidc/settings/test"

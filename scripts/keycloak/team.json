@@ -3,7 +3,7 @@
   "enabled": true,
   "sslRequired": "external",
   "roles": {
-    "realm": [{ "name": "planner-admin" }]
+    "realm": [{ "name": "planner" }, { "name": "planner-admin" }]
   },
   "clients": [
     {
@@ -43,7 +43,7 @@
       "email": "robin@example.com",
       "emailVerified": true,
       "credentials": [{ "type": "password", "value": "robins-test-passwort" }],
-      "realmRoles": ["planner-admin", "offline_access"]
+      "realmRoles": ["planner", "planner-admin", "offline_access"]
     },
     {
       "username": "sam",
@@ -53,6 +53,16 @@
       "email": "sam@example.com",
       "emailVerified": true,
       "credentials": [{ "type": "password", "value": "sams-test-passwort" }],
+      "realmRoles": ["planner", "offline_access"]
+    },
+    {
+      "username": "alex",
+      "enabled": true,
+      "firstName": "Alex",
+      "lastName": "Beispiel",
+      "email": "alex@example.com",
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "alex-test-passwort" }],
       "realmRoles": ["offline_access"]
     }
   ]
