@@ -66,6 +66,7 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Haben zwei Nutzer verschiedene Stände, gilt der neueste.
 - Ist ein Admin beteiligt, wird er gefragt: „keep mine“, „keep specific“ oder „keep user“.
 - Entscheiden dürfen nur Admins und Personen mit dem eigenen Recht dafür. Schreibrecht an einer Datei reicht nicht.
+- Personen mit diesem Recht entscheiden nur über Dateien, die sie sehen dürfen, Admins über alle. Jede Datei wird einzeln entschieden, auch von verschiedenen Personen.
 - Dürfen mehrere Personen entscheiden, gilt die erste Entscheidung.
 - Wurden in zwei Ständen verschiedene Dateien geändert, hinzugefügt oder gelöscht, wird beides übernommen. Nur bei derselben Datei gilt die neueste Fassung, oder es wird gefragt.
 - Wer gefragt wird, sieht beide Fassungen einer Datei:
