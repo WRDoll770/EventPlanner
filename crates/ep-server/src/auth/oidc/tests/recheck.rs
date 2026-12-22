@@ -1,5 +1,6 @@
 //! Prüft die stündliche Nachfrage beim Anbieter.
 
+use base64::{Engine, prelude::BASE64_STANDARD};
 use ep_core::{MainServer, PublicKey, ServerList, Signature, SignedServerList, Term, WallTime};
 
 use super::*;
@@ -43,6 +44,30 @@ async fn sign_in(provider: &Provider, server: &Server, plan: &TokenPlan) -> Stri
 
 async fn status(server: &Server, cookie: &str) -> u16 {
     server.session(cookie).await.status.as_u16()
+}
+
+/// Legt mit dieser Sitzung ein App-Passwort an. Liefert die Angaben, mit denen sich
+/// die Kalender-App ausweist.
+async fn add_calendar(server: &Server, cookie: &str) -> String {
+    let body = json!({ "label": "Handy" });
+    let answer = server.call(Method::POST, "/api/app-passwords", cookie, body);
+    let answer = answer.await;
+    assert_eq!(answer.status, 201);
+    let text = |field: &str| answer.body[field].as_str().unwrap().to_owned();
+    let login = format!("{}:{}", text("user"), text("password"));
+    format!("Basic {}", BASE64_STANDARD.encode(login))
+}
+
+/// Womit der Server einer Kalender-App antwortet.
+async fn calendar_status(server: &Server, login: &str) -> u16 {
+    let request = Request::builder()
+        .method("PROPFIND")
+        .uri("/caldav/")
+        .header("x-forwarded-proto", "https")
+        .header("depth", "0")
+        .header(AUTHORIZATION, login);
+    // `Null` ergäbe keinen leeren Inhalt, sondern kaputtes XML.
+    server.send_text(request, "").await.status.as_u16()
 }
 
 #[tokio::test]
@@ -101,6 +126,51 @@ async fn blocked_account_is_signed_out_everywhere() {
     }
     assert_eq!(status(&server, &other).await, 200);
     assert_eq!(status(&server, &local).await, 200);
+}
+
+#[tokio::test]
+async fn blocked_account_loses_the_calendar_until_the_next_login() {
+    // Auch wer abgemeldet ist und nur noch den Kalender nutzt, wird geprüft.
+    for is_signed_out in [false, true] {
+        let (provider, server) = start().await;
+        let plan = TokenPlan::new(&[]);
+        let device = sign_in(&provider, &server, &plan).await;
+        let calendar = add_calendar(&server, &device).await;
+        let local = add_calendar(&server, &server.sign_in("Kim").await).await;
+        if is_signed_out {
+            server
+                .call(Method::DELETE, "/api/session", &device, Value::Null)
+                .await;
+            assert_eq!(status(&server, &device).await, 401);
+        }
+        provider.confirm(&plan, json!({}));
+        let asked = provider.check(&server, after(2 * HOUR)).await;
+        assert_eq!(asked, ["geheim-dauer-1"]);
+        assert_eq!(calendar_status(&server, &calendar).await, 207);
+
+        provider.answer(|_| blocked());
+        provider.check(&server, after(4 * HOUR)).await;
+        assert_eq!(calendar_status(&server, &calendar).await, 401);
+        assert_eq!(calendar_status(&server, &local).await, 207);
+
+        sign_in(&provider, &server, &plan).await;
+        assert_eq!(calendar_status(&server, &calendar).await, 207);
+    }
+}
+
+#[tokio::test]
+async fn calendar_keeps_working_while_the_provider_is_down() {
+    let (provider, server) = start().await;
+    let device = sign_in(&provider, &server, &TokenPlan::new(&[])).await;
+    let calendar = add_calendar(&server, &device).await;
+    provider.answer(|_| (503, json!({ "error": "unavailable" })));
+    let asked = provider.check(&server, after(2 * HOUR)).await;
+    assert_eq!(asked, ["geheim-dauer-1"]);
+    assert_eq!(calendar_status(&server, &calendar).await, 207);
+
+    provider.task.abort();
+    assert!(provider.check(&server, after(2 * HOUR)).await.is_empty());
+    assert_eq!(calendar_status(&server, &calendar).await, 207);
 }
 
 #[tokio::test]

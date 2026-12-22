@@ -1,7 +1,7 @@
 // Klicktests für Ersteinrichtung, Anmelden und Abmelden mit dem echten Server.
 import assert from "node:assert/strict";
 
-import { PASSWORD, assertFitsPhone, button, createAccount, createProject, heading, scenario, serveApp, setUp, signIn, signOut } from "./browser.mjs";
+import { OTHER_HOST, PASSWORD, assertFitsPhone, button, createAccount, createProject, heading, scenario, serveApp, setUp, signIn, signOut } from "./browser.mjs";
 
 scenario("Der Server lässt sich im Browser einrichten, Fehler werden erklärt", async ({ open, server }) => {
   const page = await open();
@@ -28,6 +28,34 @@ scenario("Der Server lässt sich im Browser einrichten, Fehler werden erklärt",
     return names.includes(`event-planner-${id}`) && localStorage.getItem("account-id") === id;
   });
   assert.equal(authorIsAccount, true);
+}, { serve: serveApp, viewport: { width: 390, height: 844 } });
+
+scenario("Ohne HTTPS erklärt die Seite, warum es nicht weitergeht, bevor jemand etwas eingibt", async ({ open, context, server }) => {
+  const other = await context.newPage();
+  const address = new URL(server.url);
+  address.hostname = OTHER_HOST;
+  const explains = async (title) => {
+    await other.goto(address.href);
+    await heading(other, title).waitFor();
+    await other.getByText("Diese Seite ist ohne HTTPS geöffnet").waitFor();
+    assert.equal(await other.getByRole("textbox").count(), 0);
+    assert.equal(await other.getByRole("button").count(), 0);
+    await assertFitsPhone(other);
+  };
+  await explains("Server einrichten");
+
+  // Auf dem eigenen Rechner geht beides wie bisher, auch über den Namen.
+  address.hostname = "localhost";
+  const page = await context.newPage();
+  await page.goto(address.href);
+  await setUp(page, server);
+  await signOut(page, "Abmelden");
+  await signIn(page, "Kim");
+  await heading(page, "Projekte").waitFor();
+
+  address.hostname = OTHER_HOST;
+  await explains("Anmelden");
+  await (await open()).getByLabel("Passwort").waitFor();
 }, { serve: serveApp, viewport: { width: 390, height: 844 } });
 
 scenario("Abmelden gilt für alle Tabs, danach kann sich jemand anderes anmelden", async ({ open, server }) => {

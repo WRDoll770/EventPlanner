@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prüft die Anmeldung mit einem echten Keycloak: Adminrolle, Entzug der Rolle,
-# Sperre, zwei Rücksprungadressen, Einrichten im laufenden Betrieb und den Ausfall
-# von Keycloak.
+# Sperre samt Kalender, zwei Rücksprungadressen, Einrichten im laufenden Betrieb und
+# den Ausfall von Keycloak.
 #
 # Keycloak läuft in Docker. Liegt es entpackt auf dem Rechner, geht es mit
 # EP_TEST_KEYCLOAK_HOME=/pfad/zu/keycloak auch ohne. Alle Konten sind erfunden.
@@ -174,9 +174,10 @@ find_user() {
         jq --raw-output '.[0].id')
 }
 
-block_user() {
+# Sperrt das Konto $1 mit `false` und gibt es mit `true` wieder frei.
+set_enabled() {
     find_user "$1"
-    curl "${api[@]}" --request PUT --json '{"enabled":false}' "$keycloak/admin/realms/team/users/$user"
+    curl "${api[@]}" --request PUT --json '{"enabled":'"$2"'}' "$keycloak/admin/realms/team/users/$user"
 }
 
 # Tut so, als wäre die letzte Bestätigung von Keycloak lange her. Der Server fragt
@@ -186,14 +187,43 @@ restart_server_with_due_checks() {
     python3 - "$work/event-planner.db" <<'PYTHON'
 import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as database:
-    database.execute("UPDATE oidc_logins SET checked_at = 0")
+    # Nicht länger, sonst gälten die App-Passwörter schon deshalb nicht mehr.
+    database.execute("UPDATE oidc_logins SET checked_at = (unixepoch() - 7200) * 1000")
 PYTHON
     start_server
+}
+
+# Zählt die Konten, deren Bestätigung nach restart_server_with_due_checks fehlt.
+due_accounts() {
+    python3 - "$work/event-planner.db" <<'PYTHON'
+import sqlite3, sys
+due = "SELECT count(*) FROM oidc_logins WHERE checked_at < (unixepoch() - 3600) * 1000"
+print(sqlite3.connect(sys.argv[1]).execute(due).fetchone()[0])
+PYTHON
 }
 
 session_status() {
     curl --silent --max-time 10 --output /dev/null --write-out '%{http_code}' \
         --cookie "$1" "${2:-$server}/api/session"
+}
+
+# Legt mit der Sitzung in $1 ein App-Passwort an und speichert die Zugangsdaten in $2.
+add_calendar() {
+    curl --fail --silent --show-error --max-time 10 --cookie "$1" --json '{"label":"Handy"}' \
+        "$server/api/app-passwords" |
+        jq --raw-output '"user = \"\(.user):\(.password)\""' >"$2"
+}
+
+calendar_status() {
+    curl --silent --max-time 10 --output /dev/null --write-out '%{http_code}' \
+        --config "$1" --request PROPFIND --header 'Depth: 0' "$server/caldav/"
+}
+
+expect_calendar() {
+    local status
+    status=$(calendar_status "$work/sam-calendar")
+    [ "$status" = "$1" ] || fail "Der Kalender von sam antwortet mit $status statt $1"
+    echo "Der Kalender von sam antwortet mit $status"
 }
 
 # Wartet, bis der Befehl die erwartete Ausgabe liefert.
@@ -247,13 +277,31 @@ wait_until false is_admin "$work/robin"
 expect_session "$work/robin" robin false
 
 echo "== Konto gesperrt"
-block_user sam
+add_calendar "$work/sam" "$work/sam-calendar"
+expect_calendar 207
+set_enabled sam false
 expect_session "$work/sam" sam false
 restart_server_with_due_checks
 wait_until 401 session_status "$work/sam"
 wait_until 401 session_status "$work/sam2" http://127.0.0.1:18081
 echo "sam ist auf beiden Geräten abgemeldet"
+expect_calendar 401
 expect_session "$work/robin" robin false
+
+echo "== Kalender nach der Freigabe, ohne offene Sitzung"
+set_enabled sam true
+expect_calendar 401
+sign_in "$work/sam" sam sams-test-passwort
+expect_calendar 207
+curl --fail --silent --show-error --max-time 10 --cookie "$work/sam" --request DELETE "$server/api/session"
+[ "$(session_status "$work/sam")" = "401" ] || fail "sam ist noch angemeldet"
+restart_server_with_due_checks
+wait_until 0 due_accounts
+expect_calendar 207
+set_enabled sam false
+restart_server_with_due_checks
+wait_until 401 calendar_status "$work/sam-calendar"
+echo "Nach der nächsten Sperre zeigt der Kalender nichts mehr"
 
 echo "== Neue Anmeldung nach dem Entzug"
 sign_in "$work/robin2" robin robins-test-passwort

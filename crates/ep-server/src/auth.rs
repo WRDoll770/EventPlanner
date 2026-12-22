@@ -36,7 +36,7 @@ use token::{SessionToken, hash_from_request, random_id, removal_cookie};
 
 pub use accounts::read_id;
 pub use app_password::CalendarLogin;
-pub use oidc::{OidcSettings, watch_oidc_logins};
+pub use oidc::{CopyError, OidcSettings, watch_oidc_logins};
 pub use password::Password;
 pub use token::{SetupCode, cookie_value, hex, normalize_code, random_bytes};
 

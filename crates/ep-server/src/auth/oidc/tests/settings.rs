@@ -450,3 +450,52 @@ async fn unusable_settings_are_refused() {
     }
     assert_eq!(show(&server).await["draft"], Value::Null);
 }
+
+/// So übernimmt Server 2 die Einstellungen von Server 1.
+#[tokio::test]
+async fn copied_settings_apply_without_restart() {
+    let provider = Provider::start().await;
+    let one = Server::with_accounts_and_oidc(None).await;
+    let two = Server::with_accounts_and_oidc(None).await;
+    let copy = async || {
+        let tables = one.store.server_copy().await.unwrap().tables;
+        let key = one.oidc.key_for_copy().unwrap();
+        let copied = two.oidc.replace_with_copy(&tables, key.as_ref()).await;
+        copied.unwrap();
+    };
+    copy().await;
+    assert!(two.oidc.active().await.is_none());
+
+    switch_to(&one, &provider, json!({ "client_secret": SECRET })).await;
+    copy().await;
+    assert_eq!(show(&two).await, show(&one).await);
+    provider.refresh.lock().unwrap().client.clear();
+    sign_in(&two, &provider, &TokenPlan::new(&[])).await;
+    assert_eq!(provider.refresh.lock().unwrap().client, CLIENT_WITH_SECRET);
+
+    // Dieselben Einstellungen noch einmal brechen keine laufende Anmeldung ab.
+    let before = two.oidc.active().await.unwrap();
+    copy().await;
+    assert!(Arc::ptr_eq(&before, &two.oidc.active().await.unwrap()));
+
+    assert_eq!(post(&one, TURN_OFF).await.status, 200);
+    copy().await;
+    assert!(two.oidc.active().await.is_none());
+}
+
+/// Startwerte gelten auf Server 2 nur, bis Server 1 etwas gespeichert hat.
+#[tokio::test]
+async fn copied_settings_replace_the_initial_ones() {
+    let provider = Provider::start().await;
+    let one = Server::with_accounts_and_oidc(None).await;
+    let two = Server::with_accounts_and_oidc(Some(provider.config())).await;
+    let copy = async || {
+        let tables = one.store.server_copy().await.unwrap().tables;
+        two.oidc.replace_with_copy(&tables, None).await.unwrap();
+    };
+    copy().await;
+    assert!(two.oidc.active().await.is_some());
+    assert_eq!(save(&one, request(&provider, json!({}))).await.status, 200);
+    copy().await;
+    assert!(two.oidc.active().await.is_none());
+}

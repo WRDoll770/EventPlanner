@@ -219,7 +219,7 @@ async fn deleting_removes_access_and_keeps_the_name() {
     assert!(store.local_login(&alex.name).await.unwrap().is_none());
     assert!(
         store
-            .app_password_owner("alex-app")
+            .app_password_owner("alex-app", WallTime::from_unix_millis(0))
             .await
             .unwrap()
             .is_none()
@@ -244,7 +244,13 @@ async fn deleting_removes_access_and_keeps_the_name() {
             .permissions()
             .contains(Permission::EditProjects)
     );
-    assert!(store.app_password_owner("zoe-app").await.unwrap().is_some());
+    assert!(
+        store
+            .app_password_owner("zoe-app", WallTime::from_unix_millis(0))
+            .await
+            .unwrap()
+            .is_some()
+    );
 
     let names = store.account_names().await.unwrap();
     let names: Vec<_> = names.iter().map(|(_, name)| name.as_str()).collect();
