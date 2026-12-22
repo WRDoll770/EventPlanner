@@ -10,14 +10,19 @@ pub fn month(date: Date) -> &'static str {
     MONTHS[usize::from(date.month) - 1]
 }
 
+pub fn day(day: Day) -> String {
+    let date = Date::from(day);
+    format!("{}. {} {}", date.day, month(date), date.year)
+}
+
 /// Zum Beispiel „14. bis 18. Jan. 2027“. Was gleich ist, steht nur einmal da.
 pub fn period(period: Period) -> String {
     let (first, last) = (Date::from(period.first()), Date::from(period.last()));
-    let end = format!("{}. {} {}", last.day, month(last), last.year);
+    let end = day(period.last());
     if first == last {
         end
     } else if first.year != last.year {
-        let start = format!("{}. {} {}", first.day, month(first), first.year);
+        let start = day(period.first());
         format!("{start} bis {end}")
     } else if first.month != last.month {
         format!("{}. {} bis {end}", first.day, month(first))

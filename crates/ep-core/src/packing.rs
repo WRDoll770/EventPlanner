@@ -3,8 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    Action, Availability, Booking, Field, History, Id, ObjectRef, ObjectState, Overbooking, Period,
-    Project, StockItem, Value, availability, overbookings, stock::read_quantity,
+    Action, Availability, Booking, Field, History, Id, Material, ObjectRef, ObjectState,
+    Overbooking, Period, Project, StockItem, StockUnit, Value, availability, overbookings,
+    stock::read_quantity,
 };
 
 // Diese Namen stehen in gespeicherten Änderungen und dürfen sich nicht ändern.
@@ -146,6 +147,8 @@ fn all_entries(history: &History) -> Vec<PackingEntry> {
 pub struct Inventory {
     /// Sortiert nach Titel.
     pub items: Vec<StockItem>,
+    /// Einzeln erfasste Geräte, sortiert nach Seriennummer.
+    pub units: Vec<StockUnit>,
     /// Einträge aller nicht gelöschten Projekte.
     pub entries: Vec<PackingEntry>,
     /// Dauer der Projekte. Projekte ohne lesbare Dauer fehlen.
@@ -167,6 +170,7 @@ impl Inventory {
         let known: BTreeSet<Id> = projects.iter().map(|project| project.id).collect();
         Self {
             items: StockItem::all(history),
+            units: StockUnit::all(history),
             entries: all_entries(history)
                 .into_iter()
                 .filter(|entry| known.contains(&entry.object.project))
@@ -180,6 +184,17 @@ impl Inventory {
 
     pub fn item(&self, id: Id) -> Option<&StockItem> {
         self.items.iter().find(|item| item.id == id)
+    }
+
+    pub fn units_of(&self, material: Id) -> impl Iterator<Item = &StockUnit> {
+        self.units
+            .iter()
+            .filter(move |unit| unit.material == material)
+    }
+
+    /// Mit den einzelnen Geräten, von denen die defekten nicht zählen.
+    pub fn material(&self, id: Id) -> Option<Material> {
+        Some(self.item(id)?.to_material(self.units_of(id)))
     }
 
     pub fn of_project(&self, project: Id) -> impl Iterator<Item = &PackingEntry> {
@@ -206,16 +221,14 @@ impl Inventory {
     /// Was während des Projekts noch frei ist. `None` ohne Dauer oder Material.
     pub fn availability(&self, project: Id, material: Id) -> Option<Availability> {
         let period = *self.periods.get(&project)?;
-        let material = self.item(material)?.to_material();
+        let material = self.material(material)?;
         availability(&material, &self.bookings(), &self.periods, period).ok()
     }
 
     /// Alle Überbuchungen eines Materials, nach Datum sortiert.
     pub fn overbookings(&self, material: Id) -> Vec<Overbooking> {
-        self.item(material)
-            .and_then(|item| {
-                overbookings(&item.to_material(), &self.bookings(), &self.periods).ok()
-            })
+        self.material(material)
+            .and_then(|material| overbookings(&material, &self.bookings(), &self.periods).ok())
             .unwrap_or_default()
     }
 
@@ -251,7 +264,8 @@ impl Inventory {
 mod tests {
     use super::*;
     use crate::{
-        Change, Date, ProjectDraft, StockDraft, StockError, StockField, UpdateError, WallTime,
+        Change, Date, ProjectDraft, StockDraft, StockError, StockField, UnitDraft, UpdateError,
+        WallTime,
     };
 
     const LAMP: Id = Id::from_u128(10);
@@ -397,6 +411,39 @@ mod tests {
         // Der alte Haken „zurück“ taucht beim nächsten Packen nicht wieder auf.
         fixture.on(object, read(&fixture).set_packed(true));
         assert!(!read(&fixture).returned);
+    }
+
+    #[test]
+    fn defective_units_reduce_what_is_free() {
+        let mut fixture = fixture();
+        let unit = StockUnit::object(Id::from_u128(20));
+        let defective = |defective| {
+            let draft = UnitDraft {
+                serial_number: "BEISPIEL-1".to_owned(),
+                defective,
+                ..UnitDraft::default()
+            };
+            draft.check().unwrap()
+        };
+        fixture.on(unit, defective(false).create(LAMP));
+        fixture.plan(A, 10);
+        let inventory = fixture.inventory();
+        // Das Gerät ist kein eigenes Material.
+        assert_eq!(inventory.items.len(), 1);
+        assert_eq!(inventory.units_of(LAMP).count(), 1);
+        assert_eq!(inventory.availability(A, LAMP).unwrap().usable, 10);
+        assert_eq!(inventory.shortage(A, LAMP), None);
+
+        let seen = StockUnit::find(&fixture.history, unit.object).unwrap();
+        let update = defective(true).update(&seen, Some(&seen)).unwrap();
+        fixture.on(unit, update);
+        assert_eq!(fixture.inventory().availability(A, LAMP).unwrap().usable, 9);
+        assert_eq!(fixture.inventory().shortage(A, LAMP).unwrap().missing, 1);
+
+        fixture.on(unit, vec![Action::Delete]);
+        let inventory = fixture.inventory();
+        assert_eq!((inventory.items.len(), inventory.units.len()), (1, 0));
+        assert_eq!(inventory.shortage(A, LAMP), None);
     }
 
     #[test]

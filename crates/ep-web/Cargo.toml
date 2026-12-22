@@ -31,5 +31,6 @@ features = [
   "Node",
   "ServiceWorkerContainer",
   "Storage",
+  "ValidityState",
   "Window",
 ]

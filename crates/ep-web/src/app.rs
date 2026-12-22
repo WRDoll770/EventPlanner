@@ -15,6 +15,7 @@ use crate::{
     stock_list::StockList,
     stock_page::StockPage,
     theme::ThemeChoice,
+    unit_dialog::UnitDialog,
 };
 
 #[component]
@@ -83,6 +84,12 @@ pub fn App() -> impl IntoView {
             }
             Dialog::CreateStock => view! { <StockDialog item=None /> }.into_any(),
             Dialog::EditStock(item) => view! { <StockDialog item=Some(item) /> }.into_any(),
+            Dialog::CreateUnit(material) => {
+                view! { <UnitDialog material unit=None /> }.into_any()
+            }
+            Dialog::EditUnit(unit) => {
+                view! { <UnitDialog material=unit.material unit=Some(unit) /> }.into_any()
+            }
             Dialog::Plan(project) => view! { <PlanDialog project /> }.into_any(),
             Dialog::Quantity(entry) => view! { <QuantityDialog entry /> }.into_any(),
             Dialog::Delete(deletion) => view! { <DeleteDialog deletion /> }.into_any(),
