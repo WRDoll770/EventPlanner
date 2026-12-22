@@ -31,6 +31,7 @@ use futures_util::{
 };
 use tokio::{
     sync::{Mutex, MutexGuard, mpsc, watch},
+    task::JoinHandle,
     time::{MissedTickBehavior, interval, timeout},
 };
 use tracing::{debug, error, info, warn};
@@ -57,6 +58,9 @@ const RETURN_AT_ONCE: u32 = 100;
 pub struct Receiving {
     newest: watch::Sender<u64>,
     writing: Mutex<()>,
+    /// Hat, wer gerade Dateien speichert. Eine neue Verbindung wartet darauf,
+    /// bis von der vorigen alles auf dem Laufwerk liegt.
+    storing_files: Mutex<()>,
 }
 
 impl Receiving {
@@ -64,6 +68,7 @@ impl Receiving {
         Self {
             newest: watch::Sender::new(0),
             writing: Mutex::default(),
+            storing_files: Mutex::default(),
         }
     }
 
@@ -348,11 +353,21 @@ impl Session<'_> {
         // Dateien bekommen eine eigene Aufgabe. Das Prüfen einer großen dauert
         // Minuten, und Änderungen sollen trotzdem sofort ankommen.
         let (jobs, file_jobs) = mpsc::channel(4);
-        let files = self.state.copier.files.clone();
+        let mut storing = spawn_storing(
+            Arc::clone(&receiving),
+            self.state.copier.files.clone(),
+            file_jobs,
+            answers.clone(),
+            {
+                let store = store.clone();
+                async move { store.closed().await }
+            },
+        );
         let mut newest = receiving.newest.subscribe();
         let result = tokio::select! {
             result = self.receive_all(stream, &answers, jobs) => result,
-            result = store_files(files, file_jobs, &answers) => result,
+            // Ein Fehler hier heißt, dass die Aufgabe abgestürzt ist.
+            result = &mut storing => result.unwrap_or(Err(PeerFault::Internal.into())),
             result = send_all(sink, waiting) => result,
             _ = newest.wait_for(|newest| *newest != number) => Err(End::Gone),
             () = store.closed() => Err(End::Gone),
@@ -646,12 +661,33 @@ fn read_part(
     Ok((!bytes.is_empty()).then(|| Part::new(bytes)))
 }
 
-/// Speichert Dateien eine nach der anderen.
+/// Speichert Dateien in einer Aufgabe, die die Verbindung überlebt. Sonst ginge
+/// bei jedem Abbruch verloren, was schon da ist und nur noch auf das Laufwerk
+/// wartet, und Server 1 müsste es noch einmal schicken.
+fn spawn_storing(
+    receiving: Arc<Receiving>,
+    files: FileStore,
+    jobs: mpsc::Receiver<FileJob>,
+    answers: mpsc::Sender<Answer>,
+    closed: impl Future<Output = ()> + Send + 'static,
+) -> JoinHandle<Result<Infallible, End>> {
+    tokio::spawn(async move {
+        tokio::select! {
+            result = store_files(&receiving, files, jobs, answers) => result,
+            () = closed => Err(End::Gone),
+        }
+    })
+}
+
+/// Speichert Dateien eine nach der anderen. Endet die Verbindung, kommt noch
+/// alles an die Reihe, was schon in `jobs` steht.
 async fn store_files(
+    receiving: &Receiving,
     files: FileStore,
     mut jobs: mpsc::Receiver<FileJob>,
-    answers: &mpsc::Sender<Answer>,
+    answers: mpsc::Sender<Answer>,
 ) -> Result<Infallible, End> {
+    let _turn = receiving.storing_files.lock().await;
     let answer =
         async |message: SecondMessage| answers.send(message.into()).await.map_err(|_| End::Gone);
     let mut current: Option<(FileInfo, Upload)> = None;
@@ -661,8 +697,17 @@ async fn store_files(
                 // Eine abgebrochene bleibt liegen und lässt sich fortsetzen.
                 drop(current.take());
                 let files = files.clone();
-                let upload =
-                    blocking(move || files.upload(UPLOADS, file.hash.0, file.size)).await?;
+                let upload = blocking(move || {
+                    // Die vorige Verbindung kann sie eben erst fertig haben.
+                    if files.find(file.hash.0)?.is_some() {
+                        return Ok(None);
+                    }
+                    files.upload(UPLOADS, file.hash.0, file.size).map(Some)
+                });
+                let Some(upload) = upload.await? else {
+                    answer(SecondMessage::FileStored { hash: file.hash }).await?;
+                    continue;
+                };
                 if upload.received() < file.size {
                     let offset = upload.received();
                     answer(SecondMessage::FileFrom { offset }).await?;
@@ -793,5 +838,127 @@ async fn receive(
             Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
             Some(Ok(Message::Close(_)) | Err(_)) | None => return Err(End::Gone),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::pending;
+
+    use ep_store::{ContentHash, FileLimits};
+    use ep_sync::peer::FileHash;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    const PIECE: usize = 1000;
+
+    /// Server 2 ohne Netz. Jede Verbindung ist ein Paar aus Kanälen.
+    struct Second {
+        receiving: Arc<Receiving>,
+        files: FileStore,
+        _directory: TempDir,
+    }
+
+    struct Connection {
+        jobs: mpsc::Sender<FileJob>,
+        answers: mpsc::Receiver<Answer>,
+    }
+
+    impl Second {
+        fn new() -> Self {
+            let directory = TempDir::new().unwrap();
+            let limits = FileLimits {
+                max_file: u64::MAX,
+                max_total: u64::MAX,
+            };
+            Self {
+                receiving: Arc::new(Receiving::new()),
+                files: FileStore::open(directory.path(), limits).unwrap(),
+                _directory: directory,
+            }
+        }
+
+        fn connect(&self) -> Connection {
+            let (jobs, file_jobs) = mpsc::channel(4);
+            let (answers, waiting) = mpsc::channel(16);
+            let (receiving, files) = (Arc::clone(&self.receiving), self.files.clone());
+            drop(spawn_storing(
+                receiving,
+                files,
+                file_jobs,
+                answers,
+                pending(),
+            ));
+            Connection {
+                jobs,
+                answers: waiting,
+            }
+        }
+    }
+
+    impl Connection {
+        async fn start(&mut self, content: &[u8]) -> SecondMessage {
+            let file = FileInfo {
+                hash: FileHash(ContentHash::of(content)),
+                size: content.len() as u64,
+            };
+            self.jobs.send(FileJob::Start(file)).await.ok().unwrap();
+            self.answer().await
+        }
+
+        async fn answer(&mut self) -> SecondMessage {
+            let answer = timeout(Duration::from_secs(30), self.answers.recv());
+            match answer.await.unwrap().unwrap() {
+                Answer::Message(message) => *message,
+                Answer::Part(_) => panic!("Danach hat niemand gefragt"),
+            }
+        }
+
+        /// Alles davon passt in die Warteschlange. Gespeichert ist danach noch
+        /// nichts, weil die Tests nur einen Thread haben.
+        fn send(&self, content: &[u8]) {
+            for piece in content.chunks(PIECE) {
+                let part = FileJob::Part(Part::new(piece.to_vec()));
+                self.jobs.try_send(part).ok().unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn parts_that_arrived_before_the_cut_are_not_sent_again() {
+        let second = Second::new();
+        let content = [7; 6 * PIECE];
+        let mut connection = second.connect();
+        let answer = connection.start(&content).await;
+        assert!(matches!(answer, SecondMessage::FileFrom { offset: 0 }));
+        connection.send(&content[..4 * PIECE]);
+        drop(connection);
+
+        let mut connection = second.connect();
+        let answer = connection.start(&content).await;
+        assert!(
+            matches!(answer, SecondMessage::FileFrom { offset: 4000 }),
+            "{answer:?}"
+        );
+        connection.send(&content[4 * PIECE..]);
+        let answer = connection.answer().await;
+        assert!(matches!(answer, SecondMessage::FileStored { .. }));
+    }
+
+    #[tokio::test]
+    async fn file_completed_after_the_cut_is_not_sent_again() {
+        let second = Second::new();
+        let content = [7; 3 * PIECE];
+        let mut connection = second.connect();
+        connection.start(&content).await;
+        connection.send(&content);
+        drop(connection);
+
+        let answer = second.connect().start(&content).await;
+        assert!(
+            matches!(answer, SecondMessage::FileStored { .. }),
+            "{answer:?}"
+        );
     }
 }
