@@ -48,7 +48,7 @@ impl Store {
         admin: &LocalLogin,
     ) -> Result<Result<(), SetupAlreadyCompleted>, StoreError> {
         // Sperrt vor dem Nachsehen, damit niemand dazwischenkommt.
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         let mut setup = read_setup(&mut transaction).await?;
         if let Err(error) = setup.complete(admin.id) {
             return Ok(Err(error));
@@ -64,7 +64,7 @@ impl Store {
 
     /// Speichert ein neues Konto. Liefert `false`, wenn der Name vergeben ist.
     pub async fn create_local_login(&self, login: &LocalLogin) -> Result<bool, StoreError> {
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         let is_taken: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM local_logins WHERE name_key = ?)")
                 .bind(login.name.key())
@@ -107,7 +107,7 @@ impl Store {
         new_hash: &str,
         keep: &TokenHash,
     ) -> Result<bool, StoreError> {
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         let updated = sqlx::query(
             "UPDATE local_logins SET password_hash = ? WHERE account = ? AND password_hash = ?",
         )
@@ -140,7 +140,7 @@ impl Store {
         now: WallTime,
         expires_at: WallTime,
     ) -> Result<bool, StoreError> {
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
             .bind(millis(now))
             .execute(&mut *transaction)
@@ -181,11 +181,13 @@ impl Store {
         };
         let gained = millis(extend_to).saturating_sub(row.try_get("expires_at")?);
         if i128::from(gained) >= RENEW_EVERY.as_millis() as i128 {
+            let mut write = self.write().await?;
             sqlx::query("UPDATE sessions SET expires_at = ? WHERE token_hash = ?")
                 .bind(millis(extend_to))
                 .bind(token.as_slice())
-                .execute(&self.pool)
+                .execute(&mut *write)
                 .await?;
+            write.commit().await?;
         }
         Ok(Some(SessionOwner {
             account: self.with_permissions(read_id(&row, "id")?).await?,
@@ -196,7 +198,7 @@ impl Store {
     /// Speichert die Rechte eines Kontos. Wer das darf, prüft
     /// [`ep_core::Person::change_permission`], von dort kommt auch `account`.
     pub async fn save_permissions(&self, account: Account) -> Result<(), StoreError> {
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         sqlx::query("DELETE FROM permissions WHERE account = ?")
             .bind(id_blob(account.id()))
             .execute(&mut *transaction)
@@ -226,10 +228,12 @@ impl Store {
     }
 
     pub async fn end_session(&self, token: &TokenHash) -> Result<(), StoreError> {
+        let mut write = self.write().await?;
         sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
             .bind(token.as_slice())
-            .execute(&self.pool)
+            .execute(&mut *write)
             .await?;
+        write.commit().await?;
         Ok(())
     }
 }

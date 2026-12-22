@@ -32,6 +32,7 @@ impl Store {
         password: &AppPassword,
         password_hash: &TokenHash,
     ) -> Result<(), StoreError> {
+        let mut write = self.write().await?;
         sqlx::query(
             "INSERT INTO app_passwords (user_name, account, label, password_hash, created_at)
              VALUES (?, ?, ?, ?, ?)",
@@ -41,8 +42,9 @@ impl Store {
         .bind(&password.label)
         .bind(password_hash.as_slice())
         .bind(millis(password.created_at))
-        .execute(&self.pool)
+        .execute(&mut *write)
         .await?;
+        write.commit().await?;
         Ok(())
     }
 
@@ -74,11 +76,13 @@ impl Store {
         account: Id,
         user_name: &str,
     ) -> Result<bool, StoreError> {
+        let mut write = self.write().await?;
         let deleted = sqlx::query("DELETE FROM app_passwords WHERE account = ? AND user_name = ?")
             .bind(id_blob(account))
             .bind(user_name)
-            .execute(&self.pool)
+            .execute(&mut *write)
             .await?;
+        write.commit().await?;
         Ok(deleted.rows_affected() == 1)
     }
 

@@ -1,6 +1,6 @@
 # Server betreiben
 
-> **Stand:** Der Server startet, legt seine Datenbank an und meldet, ob er bereit ist. Einrichtung, Anmeldung und der Abgleich mit Geräten gehen über die Schnittstelle. Projekte lassen sich als [Kalender](KALENDER.md) einbinden. Der Server liefert noch keine Website aus.
+> **Stand:** Der Server startet, legt seine Datenbank an und meldet, ob er bereit ist. Einrichtung, Anmeldung und der Abgleich mit Geräten gehen bisher nur über die Schnittstelle, die Website nutzt sie noch nicht. Projekte lassen sich als [Kalender](KALENDER.md) einbinden.
 
 ## Starten
 

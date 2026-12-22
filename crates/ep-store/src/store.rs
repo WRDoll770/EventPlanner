@@ -1,10 +1,11 @@
-use std::{fs::OpenOptions, io, path::Path, time::Duration};
+use std::{fs::OpenOptions, io, path::Path, sync::Arc, time::Duration};
 
 use ep_core::{Change, ChangeContent, History};
 use sqlx::{
     Row, SqliteConnection, SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
 };
+use tokio::sync::Mutex;
 
 use crate::{
     StoreError,
@@ -37,6 +38,8 @@ pub enum Delivery {
 #[derive(Clone, Debug)]
 pub struct Store {
     pub(crate) pool: SqlitePool,
+    /// Wer gerade schreiben darf, siehe [`Store::write`].
+    pub(crate) writer: Arc<Mutex<()>>,
 }
 
 impl Store {
@@ -48,9 +51,8 @@ impl Store {
         let options = SqliteConnectOptions::new()
             .filename(path)
             .journal_mode(SqliteJournalMode::Wal)
-            // So lange wartet das Speichern, wenn gerade andere schreiben. SQLite
-            // reiht Wartende nicht ein, auf langsamen Laufwerken dauert es deshalb
-            // manchmal lange. Warten ist besser, als eine Änderung abzulehnen.
+            // So lange wartet das Speichern auf andere Programme. Innerhalb
+            // dieses Programms geht es der Reihe nach, siehe `write.rs`.
             .busy_timeout(Duration::from_secs(30))
             // Im WAL-Modus übersteht nur `Full` auch einen Stromausfall direkt
             // nach dem Speichern.
@@ -60,7 +62,10 @@ impl Store {
             .pragma("fullfsync", "ON");
         let pool = SqlitePool::connect_with(options).await?;
         schema::migrate(&pool).await?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            writer: Arc::default(),
+        })
     }
 
     /// Speichert Änderungen zusammen mit ihrem Platz im Postausgang.
@@ -73,9 +78,7 @@ impl Store {
     /// durch späteres Speichern nicht wieder hinein. Eine Unterschrift wird wie
     /// in [`History::insert`] ergänzt und muss vorher geprüft sein.
     pub async fn save(&self, changes: &[Change], delivery: Delivery) -> Result<(), StoreError> {
-        // Sperrt vor dem Lesen. So kann kein anderer Schreiber dieselbe Änderung
-        // zwischen Nachsehen und Speichern anlegen.
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         for change in changes {
             save_one(&mut transaction, change, delivery).await?;
         }
@@ -203,8 +206,8 @@ pub async fn insert_change(
 ) -> Result<i64, StoreError> {
     let insert = sqlx::query(
         "INSERT INTO changes
-             (id, timestamp, author, project, object, seen, seen_decisions, action, field, value,
-              signature, confirmed)
+             (id, timestamp, author, project, object, seen, seen_decisions, action, field,
+              value, signature, confirmed)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
     let result = bind_content(insert, &change.content)
