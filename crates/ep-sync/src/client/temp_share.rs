@@ -416,7 +416,7 @@ impl Runner {
         let socket = timeout(SETUP_TIMEOUT, connect(&self.address, &self.session))
             .await
             .map_err(|_| Problem::Lost)??;
-        let (sink, stream) = socket.split();
+        let (sink, mut stream) = socket.split();
         let (messages, waiting_messages) = mpsc::unbounded_channel();
         let (parts, waiting_parts) = mpsc::channel(READY_PARTS);
         let mut answers = Answers {
@@ -440,18 +440,25 @@ impl Runner {
         // Server bei vollen Puffern gegenseitig sperren.
         let mut sending = pin!(send_all(sink, waiting_messages, waiting_parts));
         let end = tokio::select! {
-            end = self.serve(stream, &mut answers, retry) => end?,
+            end = self.serve(&mut stream, &mut answers, retry) => end?,
             () = &mut sending => return Err(Problem::Lost),
         };
-        // Der Server soll noch erfahren, was die Person beendet hat.
+        // Der Server soll noch erfahren, was die Person beendet hat. Legte die App
+        // zuerst auf, während noch etwas zu ihr unterwegs ist, verwürfe Windows das
+        // beim Server unter Umständen.
         drop(answers);
-        let _ = timeout(SETUP_TIMEOUT, sending).await;
+        let hang_up = async {
+            tokio::join!(sending, async {
+                while let Some(Ok(_)) = stream.next().await {}
+            })
+        };
+        let _ = timeout(SETUP_TIMEOUT, hang_up).await;
         Ok(end)
     }
 
     async fn serve(
         &mut self,
-        mut stream: SplitStream<Socket>,
+        stream: &mut SplitStream<Socket>,
         answers: &mut Answers,
         retry: &mut Retry,
     ) -> Result<End, Problem> {
@@ -587,6 +594,8 @@ mod tests {
     use std::fs;
 
     use tempfile::TempDir;
+    use tokio::{io::AsyncReadExt, net::TcpListener};
+    use tokio_tungstenite::accept_async;
 
     use super::*;
 
@@ -662,6 +671,39 @@ mod tests {
         assert_eq!(file.read(0, u64::MAX), Err(ReadProblem::Unreadable));
         assert_eq!(file.read(8, 3), Err(ReadProblem::FileChanged));
         assert!(file.read(u64::MAX, 1).is_err());
+    }
+
+    #[tokio::test]
+    async fn the_app_hangs_up_only_after_the_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let folder = TempDir::new().unwrap();
+        let path = chosen(&folder, "x").path;
+        let client = ShareClient::start(&address, "a=b".to_owned()).unwrap();
+        let chosen = client.choose(vec![path]).await.unwrap();
+        let hour = Duration::from_secs(3600);
+        let link = client.share(&chosen.id, None, hour).unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut server = accept_async(stream).await.unwrap();
+        assert!(matches!(server.next().await, Some(Ok(Message::Text(_)))));
+
+        client.remove(link);
+        let end = DeviceMessage::End { link }.to_json();
+        loop {
+            match server.next().await.unwrap().unwrap() {
+                // Die Anmeldung kann doppelt kommen.
+                Message::Text(text) if *text == *end => break,
+                Message::Text(_) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        // Noch liest der Server. Legte die App jetzt auf, während etwas zu ihr
+        // unterwegs ist, verwürfe Windows auch das Ende des Teilens.
+        let hung_up = timeout(Duration::from_millis(300), async {
+            let mut bytes = [0; 64];
+            while server.get_mut().read(&mut bytes).await.unwrap() > 0 {}
+        });
+        assert!(hung_up.await.is_err());
     }
 
     #[tokio::test]
