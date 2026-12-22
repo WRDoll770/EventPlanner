@@ -75,6 +75,8 @@ pub enum ApiError {
     /// Dieser Server ist Server 2. Mit der Adresse von Server 1.
     SecondServer(String),
     BadAddress(BadAddress),
+    /// Die Adresse für das lokale Netz geht so nicht, mit dem Grund.
+    InvalidLocalAddress(&'static str),
     /// Der zweite Hauptserver lässt sich nicht verbinden.
     NotConnected(LinkError),
     /// Die Ursache steht nur im Protokoll.
@@ -95,6 +97,7 @@ impl ApiError {
             | Self::SamePassword
             | Self::AppPasswordLabel
             | Self::InvalidOidcSetting(_)
+            | Self::InvalidLocalAddress(_)
             | Self::OidcProviderUnusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::BadQuery | Self::OidcAttemptMissing | Self::OidcUnknownAddress => {
                 StatusCode::BAD_REQUEST
@@ -185,7 +188,9 @@ impl ApiError {
                 "Der Anmeldedienst lehnt diesen Server ab. Wahrscheinlich stimmt in den \
                  Einstellungen das Client-Secret nicht. Bitte gib dem lokalen Admin Bescheid"
             }
-            Self::InvalidOidcSetting(reason) | Self::OidcProviderUnusable(reason) => reason,
+            Self::InvalidOidcSetting(reason)
+            | Self::InvalidLocalAddress(reason)
+            | Self::OidcProviderUnusable(reason) => reason,
             Self::OidcNoDraft => "Es gibt keine neuen Einstellungen. Bitte speichere sie zuerst",
             Self::OidcNotTested => {
                 "Die neuen Einstellungen sind noch nicht getestet. \

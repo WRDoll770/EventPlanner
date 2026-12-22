@@ -49,6 +49,8 @@ const NOT_COPIED: &[&str] = &[
     "main_server",
     // Das Client-Secret darin kann nur der eigene Server lesen (#161).
     "oidc_settings",
+    // Server 2 steht meist in einem anderen Netz.
+    "local_address",
     // Jeder Server hat seinen eigenen Schlüssel.
     "own_key",
     "copy_revision",

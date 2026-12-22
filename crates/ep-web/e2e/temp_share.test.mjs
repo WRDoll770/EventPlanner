@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { assertFitsPhone, button, createAccount, grant, heading, nav, scenario, serveApp, setUp, signIn, signOut } from "./browser.mjs";
+import { assertFitsPhone, button, createAccount, grant, heading, nav, scenario, serveApp, serveBehindProxy, setUp, signIn, signOut } from "./browser.mjs";
 
 const JSQR = createRequire(import.meta.url).resolve("jsqr");
 
@@ -26,9 +26,13 @@ async function share(page, files, { duration, password } = {}) {
   await button(page, "Teilen").click();
 }
 
+/** Der Abschnitt zu einem der beiden Codes. */
+const way = (page, name, title) =>
+  card(page, name).locator("section").filter({ has: page.getByRole("heading", { level: 3, name: title }) });
+
 /** Liest den Code vom Bildschirm ab wie eine Kamera. */
-async function scan(page, name) {
-  const picture = await card(page, name).getByRole("img", { name: "QR-Code mit dem Link" }).screenshot();
+async function scan(page, name, place = card(page, name)) {
+  const picture = await place.getByRole("img", { name: "QR-Code mit dem Link" }).screenshot();
   await page.addScriptTag({ path: JSQR });
   return page.evaluate(async (data) => {
     const image = new Image();
@@ -149,7 +153,10 @@ scenario("Ohne das Recht fehlt der Knopf, und der Server lehnt selbst ab", async
     const files = [{ name: "a", size: 1, modified_at: 1 }];
     const offer = { type: "offer", key: "11".repeat(32), files, password: null, duration_ms: 60_000 };
     socket.onopen = () => socket.send(JSON.stringify(offer));
-    socket.onmessage = ({ data }) => resolve(JSON.parse(data));
+    socket.onmessage = ({ data }) => {
+      const message = JSON.parse(data);
+      if (message.type !== "local_address") resolve(message);
+    };
     socket.onerror = reject;
   }));
   assert.equal(answer.type, "refused");
@@ -264,4 +271,88 @@ scenario("Kurz teilen auf dem Handy", async ({ open, server }) => {
   await share(page, file(name, 100), { password: "geheim" });
   assert.equal(await scan(page, name), await linkOn(page, name));
   await assertFitsPhone(page);
+}, { serve: serveApp, viewport: { width: 360, height: 740 } });
+
+async function enterLocalAddress(page, address) {
+  await page.getByRole("button", { name: /^Adresse (eintragen|ändern)$/ }).click();
+  await page.getByLabel("Adresse, zum Beispiel https://lan.example.com").fill(address);
+  await button(page, "Speichern").click();
+}
+
+scenario("Beide Codes führen zur selben Datei", async ({ open, server, anotherBrowser }) => {
+  const page = await open();
+  await setUp(page, server);
+  const plan = file("Plan.bin", 3_000_000);
+  await share(page, plan);
+  const [local, internet] = ["Hier im Netz", "Über das Internet"].map((title) => way(page, plan.name, title));
+  // Ohne Eintrag gibt es nur den einen Code.
+  await local.getByText("weil für den Server keine Adresse im lokalen Netz eingetragen ist").waitFor();
+  assert.equal(await local.getByRole("img").count(), 0);
+  const link = await scan(page, plan.name, internet);
+  assert.ok(link.startsWith(`${server.url}s/`), link);
+
+  await enterLocalAddress(page, "http://lan.example.com");
+  await page.getByText("Nicht gespeichert. Die Adresse muss mit https:// beginnen").waitFor();
+  await page.getByLabel("Adresse, zum Beispiel https://lan.example.com").fill(server.localUrl);
+  await button(page, "Speichern").click();
+  // Der neue Code erscheint, ohne neu zu teilen.
+  await local.getByRole("img").waitFor();
+  const localLink = await scan(page, plan.name, local);
+  assert.equal(localLink, link.replace(server.url, server.localUrl));
+  assert.equal(await local.locator("code").innerText(), localLink);
+  assert.equal(await scan(page, plan.name, internet), link);
+
+  for (const address of [link, localLink]) {
+    const guest = await (await anotherBrowser()).context.newPage();
+    await guest.goto(address);
+    const loaded = await load(guest);
+    assert.equal(loaded.name, plan.name);
+    assert.ok(loaded.content.equals(plan.buffer), address);
+  }
+
+  // Wer die Seite selbst über die lokale Adresse öffnet, hat keinen Code für das Internet.
+  const inside = await (await anotherBrowser()).context.newPage();
+  await inside.goto(server.localUrl);
+  await signIn(inside, "Kim");
+  await share(inside, file("Licht.bin", 10));
+  const insideLink = await scan(inside, "Licht.bin", way(inside, "Licht.bin", "Hier im Netz"));
+  assert.ok(insideLink.startsWith(`${server.localUrl}s/`), insideLink);
+  await way(inside, "Licht.bin", "Über das Internet").getByText("weil du die Seite über eine lokale Adresse").waitFor();
+
+  await button(page, "Adresse ändern").click();
+  await button(page, "Entfernen").click();
+  await local.getByText("keine Adresse im lokalen Netz eingetragen").waitFor();
+  assert.equal(await scan(page, plan.name, internet), link);
+}, { serve: serveBehindProxy, ignoreHTTPSErrors: true, serviceWorkers: "block" });
+
+scenario("Die lokale Adresse ändern nur Admins, auch auf dem Handy", async ({ open, server, anotherBrowser }) => {
+  const page = await open();
+  await setUp(page, server);
+  await createAccount(page, "Alex");
+  await grant(page, "Alex", "share_temporarily");
+  await nav(page, "Kurz teilen");
+  await enterLocalAddress(page, "https://ein-langer-name.im-lokalen-netz.lan.example.com:8443");
+  await page.getByText("Eingetragen ist").waitFor();
+  await share(page, file("Plan.bin", 10));
+  assert.equal(await scan(page, "Plan.bin"), await linkOn(page, "Plan.bin"));
+  assert.match(await linkOn(page, "Plan.bin"), /^https:\/\/ein-langer-name\./);
+  await assertFitsPhone(page);
+  await button(page, "Adresse ändern").click();
+  await assertFitsPhone(page);
+
+  const alex = await (await anotherBrowser()).open();
+  await signIn(alex, "Alex");
+  await nav(alex, "Kurz teilen");
+  await filesField(alex).waitFor();
+  await alex.getByText("Verbunden").waitFor();
+  assert.equal(await alex.getByText("Adresse im lokalen Netz").count(), 0);
+  // An der Oberfläche vorbei.
+  const change = (method) => alex.evaluate(async (method) => {
+    const headers = { "content-type": "application/json" };
+    const body = method === "PUT" ? JSON.stringify({ address: "https://falsch.example.com" }) : undefined;
+    return (await fetch("api/local-address", { method, headers, body })).status;
+  }, method);
+  assert.deepEqual([await change("PUT"), await change("DELETE")], [403, 403]);
+  await share(alex, file("Ton.bin", 10));
+  assert.match(await linkOn(alex, "Ton.bin"), /^https:\/\/ein-langer-name\./);
 }, { serve: serveApp, viewport: { width: 360, height: 740 } });

@@ -286,6 +286,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
             "redirect_urls": ["https://plan.example.com/api/oidc/callback"],
             "admin_role": "planner-admin",
         }),
+        "/api/local-address" => json!({ "address": "https://lan.example.com" }),
         "/api/oidc/settings/test"
         | "/api/oidc/settings/test-login"
         | "/api/oidc/settings/activate"
