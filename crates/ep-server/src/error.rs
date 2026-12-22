@@ -93,6 +93,12 @@ pub enum ApiError {
     ServerChanging,
     /// Die Rollen lassen sich so nicht ändern.
     Role(RoleChangeError),
+    /// Eine Angabe zu Google Drive ist unbrauchbar.
+    InvalidDriveSetting(&'static str),
+    /// Vorher fehlt noch ein anderer Schritt.
+    DriveNotReady(&'static str),
+    /// Das Verbinden mit Google hat nicht geklappt, mit dem Grund.
+    DriveNotConnected(String),
     BadAddress(BadAddress),
     /// Das Gerät hat nicht bewiesen, dass ihm sein Schlüssel gehört, oder dieser
     /// gehört schon zu einem anderen Konto.
@@ -119,6 +125,8 @@ impl ApiError {
             | Self::SamePassword
             | Self::AppPasswordLabel
             | Self::InvalidOidcSetting(_)
+            | Self::InvalidDriveSetting(_)
+            | Self::DriveNotConnected(_)
             | Self::OidcProviderUnusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::BadQuery
             | Self::OidcAttemptMissing
@@ -144,6 +152,7 @@ impl ApiError {
             Self::SetupCompleted(_)
             | Self::NameTaken
             | Self::NoLocalPassword
+            | Self::DriveNotReady(_)
             | Self::OidcNoDraft
             | Self::OidcNotTested
             | Self::OidcTrialOutdated => StatusCode::CONFLICT,
@@ -236,7 +245,11 @@ impl ApiError {
                 "Der Anmeldedienst lehnt diesen Server ab. Wahrscheinlich stimmt in den \
                  Einstellungen das Client-Secret nicht. Bitte gib dem lokalen Admin Bescheid"
             }
-            Self::InvalidOidcSetting(reason) | Self::OidcProviderUnusable(reason) => reason,
+            Self::InvalidOidcSetting(reason)
+            | Self::OidcProviderUnusable(reason)
+            | Self::InvalidDriveSetting(reason)
+            | Self::DriveNotReady(reason) => reason,
+            Self::DriveNotConnected(reason) => return reason.clone(),
             Self::OidcNoDraft => "Es gibt keine neuen Einstellungen. Bitte speichere sie zuerst",
             Self::OidcNotTested => {
                 "Die neuen Einstellungen sind noch nicht getestet. \

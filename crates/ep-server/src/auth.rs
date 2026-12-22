@@ -39,7 +39,7 @@ pub use accounts::{people, read_id};
 pub use app_password::CalendarLogin;
 pub use oidc::{CopyError, OidcSettings, watch_oidc_logins};
 pub use password::Password;
-pub use token::{SetupCode, cookie_value, hex, normalize_code, random_bytes};
+pub use token::{LoginAttempt, SetupCode, cookie_value, hex, normalize_code, random_bytes};
 
 /// So lange bleibt ein Gerät angemeldet, das sich nicht meldet (Entscheidung E3).
 /// Mit lokalem Konto verlängert jede Nutzung die Sitzung wieder auf diese Dauer.
