@@ -7,7 +7,7 @@ use tracing::level_filters::LevelFilter;
 
 use crate::{
     auth::OIDC_CALLBACK_PATH,
-    backup::{BackupKey, TimeOfDay},
+    backup::{BackupKey, DRIVE_CALLBACK_PATH, TimeOfDay},
 };
 
 const LISTEN: &str = "EP_LISTEN";
@@ -261,6 +261,14 @@ pub fn parse_redirect_url(text: &str) -> Option<RedirectUrl> {
     secure_url(text)
         .filter(|url| url.path() == OIDC_CALLBACK_PATH && url.query().is_none())
         .map(RedirectUrl::from_url)
+}
+
+/// Ist das eine Adresse dieses Servers, an die Google den Browser zurückschicken
+/// kann?
+pub fn is_drive_redirect_url(text: &str) -> bool {
+    secure_url(text).is_some_and(|url| {
+        url.path() == DRIVE_CALLBACK_PATH && url.query().is_none() && url.fragment().is_none()
+    })
 }
 
 /// Verlangt HTTPS, außer auf dem eigenen Rechner. Wer unterwegs mitlesen und

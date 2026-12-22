@@ -4,6 +4,7 @@
 pub mod accounts;
 pub mod app_passwords;
 pub mod backups;
+pub mod drive;
 pub mod login_service;
 
 use std::collections::BTreeMap;

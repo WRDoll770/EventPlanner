@@ -125,8 +125,9 @@ fn Management() -> impl IntoView {
             "alles. Wer Admin ist, legst du nicht hier fest, sondern über die Rolle in Keycloak. "
             "Dazu kommt der lokale Admin aus der Einrichtung des Servers."
         </p>
-        <div>
+        <div class="tools">
             <a class="button" href=Route::LoginService.to_string()>"Anmeldung über Keycloak"</a>
+            <a class="button" href=Route::Backups.to_string()>"Backups"</a>
         </div>
         {move || {
             people

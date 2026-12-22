@@ -59,6 +59,52 @@ Neuer Schlüssel: Erzeuge ihn wie oben und trage ihn ein. Ältere Backups brauch
 
 Jedes Backup enthält alles und steht für sich. Rechne also mit bis zu 15-mal so viel Platz, wie Datenbank und Dateien belegen. Dazu kommen Backups vor Updates.
 
+## Zusätzlich in Google Drive
+
+Der Server kann jedes Backup zusätzlich in Google Drive ablegen. Geht der Rechner samt Laufwerk kaputt, gibt es dort noch eine Kopie. Zuerst müssen die Backups selbst laufen, wie oben beschrieben.
+
+Google sieht nur verschlüsselte Dateien. **Lege den Schlüssel deshalb nicht ins selbe Drive.** Der Event Planner sieht in deinem Drive nur, was er selbst hochgeladen hat.
+
+### Verbinden
+
+Alles Nötige steht auch auf der Website unter „Personen“ → „Backups“. Dort findest du die Weiterleitungs-URI zum Kopieren.
+
+1. In der [Google Cloud](https://console.cloud.google.com) ein Projekt anlegen und darin die „Google Drive API“ aktivieren.
+2. „Google Auth Platform“ einrichten: Name der App, deine E-Mail-Adresse, Zielgruppe „Extern“.
+3. Unter „Branding“ Startseite, Link zur Datenschutzerklärung und deine Domain als autorisierte Domain eintragen. Ohne das klappt der nächste Schritt nicht.
+4. Unter „Zielgruppe“ auf „App veröffentlichen“ klicken. Bleibt die App auf „Test“, endet die Verbindung nach sieben Tagen.
+5. Unter „Clients“ einen Client vom Typ „Webanwendung“ anlegen und die Weiterleitungs-URI eintragen. Sie lautet `https://<deine Adresse>/api/backups/drive/callback`.
+6. Client-ID und Clientschlüssel auf der Website eintragen und auf „Mit Google verbinden“ klicken.
+
+Danach geht das neueste Backup gleich hoch. Das Verbinden geht nur im Browser, nicht in der Desktop-App. Google verlangt eine Adresse mit HTTPS und einem richtigen Domainnamen. Nur `localhost` geht auch ohne.
+
+Der Server braucht Zugriff auf `oauth2.googleapis.com` und `www.googleapis.com`, jeweils Port 443.
+
+### Zeiten und Anzahl
+
+| Einstellung | Am Anfang |
+| --- | --- |
+| Uhrzeit und Wochentage | jeden Tag um 04:00 Uhr |
+| Zeitzone | `Europe/Berlin`, Sommerzeit wird beachtet |
+| So viele Backups bleiben in Drive, 1 bis 365 | 7 |
+
+Hochgeladen wird immer das neueste fertige Backup, jedes nur einmal. Wann es entsteht, bestimmt weiter `EP_BACKUP_TIME`. Ältere Backups löscht der Server in Drive endgültig, ohne Papierkorb, aber erst wenn das neue vollständig angekommen ist. Platz brauchst du also für ein Backup mehr als eingestellt. Andere Dateien rührt er nicht an.
+
+Bricht die Verbindung ab, macht der Server dort weiter, wo er war. Klappt es gar nicht, versucht er es nach einer Stunde wieder. Admins sehen dann oben auf der Website einen Hinweis.
+
+„Trennen“ widerruft den Zugriff bei Google und löscht die Verbindung auf dem Server. Die Backups in Drive bleiben liegen.
+
+### Aus Google Drive wiederherstellen
+
+1. Das Backup in Drive aus dem Ordner „Event Planner Backups“ herunterladen und in den Ordner für Backups legen. Nutzer 65532 muss es lesen dürfen.
+2. Weiter wie unter [Wiederherstellen](#wiederherstellen).
+
+Nach jedem Wiederherstellen ist das Hochladen angehalten. Sonst würden ein Testserver und der richtige Server in denselben Ordner schreiben und dort Backups löschen. Klick nur auf dem Server auf „Fortsetzen“, mit dem ihr arbeitet.
+
+### Wo stehen die Zugangsdaten?
+
+Client-Secret und Verbindung stehen unverschlüsselt in `google-drive.json` im Datenverzeichnis, lesbar nur für den Server. Die Datei ist auch in jedem Backup, dort verschlüsselt. An Server 2 geht sie nicht.
+
 ## Wiederherstellen
 
 1. Server beenden: `docker compose down`
@@ -114,6 +160,10 @@ Alle Fehler stehen auch im Protokoll. Ältere Backups bleiben dabei immer erhalt
 | „Das Backup ist beschädigt“ | Ein anderes Backup nehmen. Kommt das bei neuen Backups vor, das Laufwerk prüfen. |
 | „Der Inhalt … ist auf dem Server beschädigt“ | Die Festplatte des Servers prüfen. Der gute Stand liegt vermutlich noch in einem älteren Backup. Bis zur Reparatur löscht der Server keine alten Backups. |
 | „Ohne Backup vor dem Update startet der Server nicht“ | Den genannten Grund beheben. Zur Not `EP_BACKUP_KEY` leer lassen, dann startet er ohne Backup. |
+| „Google ist vom Server aus nicht erreichbar“ | Die beiden Adressen oben in der Firewall erlauben. |
+| „Google erlaubt den Zugriff nicht mehr“ | Neu verbinden. Passiert es nach sieben Tagen wieder, die App in der Google Cloud veröffentlichen. |
+| „Der Speicherplatz bei Google reicht nicht“ | Platz schaffen oder weniger Backups in Drive lassen. |
+| „redirect_uri_mismatch“ auf der Seite von Google | Die Weiterleitungs-URI im Client genau so eintragen, wie die Website sie zeigt. |
 | „Eine Wiederherstellung wurde unterbrochen“ | Das Einspielen aus Schritt 3 wiederholen. |
 
 Vor einem Update dauert der Start so lange wie ein Backup. Docker zeigt den Server in dieser Zeit womöglich als „unhealthy“ an. Das vergeht von selbst.

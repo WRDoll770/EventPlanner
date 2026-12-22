@@ -23,6 +23,9 @@ ep-sync = { path = "../ep-sync", features = ["peer"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4.4"
 rpassword = "7.5.5"
+# Rechnet mit Zeitzonen. Ihre Daten stecken im Programm, weil sie im Container und
+# unter Windows sonst fehlen könnten.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 openidconnect = { version = "4.1.0", default-features = false, features = ["reqwest"] }
 # Dieselbe Version wie in `openidconnect`. Steht hier nur, damit der Server den
 # Zertifikaten des Betriebssystems vertraut.
