@@ -273,7 +273,7 @@ Für den [Kalender](KALENDER.md) muss der Proxy außerdem `X-Forwarded-Proto` mi
 proxy_set_header X-Forwarded-Proto $scheme;
 ```
 
-Mit `EP_PUBLISH=0.0.0.0:8080` nimmt der Server Anfragen aus dem ganzen Netz an, unverschlüsselt. Zum Ausprobieren im Browser reicht das nicht: Die Seite lädt auf anderen Geräten zwar, aber die Anmeldung führt ohne HTTPS nur zurück zum Anmeldefenster. Ohne Verbindung startet die Seite dort auch nicht. Nutze es höchstens, wenn der Proxy auf einem anderen Rechner läuft, und nur in einem Netz, dem du vertraust.
+Mit `EP_PUBLISH=0.0.0.0:8080` nimmt der Server Anfragen aus dem ganzen Netz an, unverschlüsselt. Zum Ausprobieren im Browser reicht das nicht: Die Seite lädt auf anderen Geräten zwar, sagt dort aber nur, dass die Anmeldung HTTPS braucht. Ohne Verbindung startet die Seite dort auch nicht. Nutze es höchstens, wenn der Proxy auf einem anderen Rechner läuft, und nur in einem Netz, dem du vertraust.
 
 ## Zustand prüfen
 

@@ -16,8 +16,12 @@ const { chromium } = createRequire(import.meta.url)("playwright");
 export const DIST = new URL("../dist/", import.meta.url);
 const TYPES = { html: "text/html", js: "text/javascript", wasm: "application/wasm", css: "text/css", woff2: "font/woff2" };
 
+/** Führt im Testbrowser auf diesen Rechner, zählt dort aber wie jede fremde Adresse als nicht sicher. */
+export const OTHER_HOST = "planer.test";
+
 let browser;
-before(async () => { browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] }); });
+const args = ["--enable-unsafe-swiftshader", `--host-resolver-rules=MAP ${OTHER_HOST} 127.0.0.1`];
+before(async () => { browser = await chromium.launch({ args }); });
 after(() => browser.close());
 
 /** Liefert die Website aus. `replaced` ersetzt einzelne Dateien. */
