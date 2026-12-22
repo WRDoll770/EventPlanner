@@ -1,4 +1,8 @@
-use ep_core::{ChangeContent, DeletedContent, DeletedObject, Id, Inventory, PackingEntry, Project};
+use ep_core::{
+    ChangeContent, DeletedContent, DeletedObject, History, Id, Inventory, ObjectRef, PackingEntry,
+    Project,
+};
+use ep_planner::{DeletedPart, Part};
 use ep_web_store::{Account, is_desktop_app};
 use leptos::{html, prelude::*, task::spawn_local};
 
@@ -6,10 +10,34 @@ use crate::{
     browser::local_time,
     format,
     project_list::{display_name, location_text},
-    state::{app_state, on},
+    state::app_state,
     stock_list::place_text,
     unit_list::unit_name,
 };
+
+/// Etwas Gelöschtes, von dem bekannt ist, was es war.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeletedRow {
+    object: DeletedObject,
+    /// Nur bei Teilen des Strom- und DMX-Plans.
+    part: Option<DeletedPart>,
+}
+
+impl DeletedRow {
+    /// Das zuletzt Gelöschte zuerst.
+    pub fn all(history: &History) -> Vec<Self> {
+        DeletedObject::all(history)
+            .into_iter()
+            .filter_map(|object| {
+                let part = match object.content {
+                    DeletedContent::Other => Some(DeletedPart::find(history, object.object())?),
+                    _ => None,
+                };
+                Some(Self { object, part })
+            })
+            .collect()
+    }
+}
 
 /// Alles Gelöschte. Von hier lässt es sich wiederherstellen.
 #[component]
@@ -19,15 +47,14 @@ pub fn DeletedList() -> impl IntoView {
     let title = NodeRef::<html::H1>::new();
     let restoring = RwSignal::new(false);
 
-    let restore = Callback::new(move |(deleted, name): (DeletedObject, String)| {
+    let restore = Callback::new(move |(object, name): (ObjectRef, String)| {
         if restoring.get_untracked() {
             return;
         }
         restoring.set(true);
         spawn_local(async move {
-            let object = deleted.object();
             let result = state
-                .write(|history| Ok::<_, ()>(on(object, history.restore(object))))
+                .write(|history| Ok::<_, ()>(ep_planner::restore(history, object)))
                 .await;
             restoring.set(false);
             match result {
@@ -69,9 +96,9 @@ pub fn DeletedList() -> impl IntoView {
             let rows = deleted
                 .into_iter()
                 .map(|deleted| {
-                    let texts = Texts::new(&deleted.content, &inventory, &projects);
-                    let when = when_and_who(&deleted.deletion, device, &account);
-                    row(deleted, texts, when, restoring, restore)
+                    let texts = Texts::new(&deleted, &inventory, &projects);
+                    let when = when_and_who(&deleted.object.deletion, device, &account);
+                    row(deleted.object, texts, when, restoring, restore)
                 })
                 .collect_view();
             view! { <ul class="rows">{rows}</ul> }.into_any()
@@ -84,13 +111,14 @@ fn row(
     texts: Texts,
     when: String,
     restoring: RwSignal<bool>,
-    restore: Callback<(DeletedObject, String)>,
+    restore: Callback<(ObjectRef, String)>,
 ) -> impl IntoView {
     let Texts {
         name,
         details,
         hint,
     } = texts;
+    let object = deleted.object();
     let changed = deleted.changed_since.then(|| {
         view! {
             <span class="problem">
@@ -112,7 +140,7 @@ fn row(
                 class="button"
                 aria-label=label
                 disabled=restoring
-                on:click=move |_| restore.run((deleted.clone(), name.clone()))
+                on:click=move |_| restore.run((object, name.clone()))
             >
                 "Wiederherstellen"
             </button>
@@ -154,13 +182,19 @@ struct Texts {
 }
 
 impl Texts {
-    fn new(content: &DeletedContent, inventory: &Inventory, projects: &[Project]) -> Self {
+    fn new(deleted: &DeletedRow, inventory: &Inventory, projects: &[Project]) -> Self {
         let title = |material| {
             inventory
                 .item(material)
                 .map_or("Gelöschtes Material".to_owned(), |item| item.title.clone())
         };
-        let (name, details, hint) = match content {
+        let project_name = |id| {
+            projects
+                .iter()
+                .find(|project| project.id == id)
+                .map_or(String::new(), display_name)
+        };
+        let (name, details, hint) = match &deleted.object.content {
             DeletedContent::Project(project) => {
                 let period = project
                     .period
@@ -179,10 +213,7 @@ impl Texts {
                 (unit_name(unit), details, None)
             }
             DeletedContent::Packing(entry) => {
-                let project = projects
-                    .iter()
-                    .find(|project| project.id == entry.object.project)
-                    .map_or(String::new(), display_name);
+                let project = project_name(entry.object.project);
                 let pieces = format!("{} Stück", entry.quantity);
                 let details = format!("Packliste von {project}, {pieces}");
                 (
@@ -190,6 +221,26 @@ impl Texts {
                     details,
                     planned_again(entry, inventory),
                 )
+            }
+            DeletedContent::Task { project, task } => {
+                let done = if task.done { ", erledigt" } else { "" };
+                let details = format!("Aufgabe in {}{done}", project_name(*project));
+                (task.title.clone(), details, None)
+            }
+            DeletedContent::Other => {
+                let project = project_name(deleted.object.object().project);
+                let (label, name) = deleted.part.as_ref().map_or(("Eintrag", None), |part| {
+                    (part.part.label(), part.name.clone())
+                });
+                let is_type =
+                    deleted.part.as_ref().map(|part| part.part) == Some(Part::FixtureType);
+                let fixtures = if is_type {
+                    ", kommt mit seinen Geräten zurück"
+                } else {
+                    ""
+                };
+                let details = format!("{label} in {project}{fixtures}");
+                (name.unwrap_or_default(), details, None)
             }
         };
         let name = if name.is_empty() {
@@ -219,7 +270,7 @@ fn planned_again(entry: &PackingEntry, inventory: &Inventory) -> Option<String> 
 
 #[cfg(test)]
 mod tests {
-    use ep_core::{Action, History, ObjectRef, StockItem, StockUnit, WallTime};
+    use ep_core::{Action, StockItem, StockUnit, Task, WallTime};
 
     use super::*;
 
@@ -271,23 +322,30 @@ mod tests {
         }
     }
 
+    fn deletion(author: Id, device: Id) -> ChangeContent {
+        let id = Id::from_u128(11);
+        let now = WallTime::from_unix_millis(0);
+        let object = Project::object(GALA);
+        History::default()
+            .next_change(id, now, device, author, object, Action::Delete)
+            .unwrap()
+    }
+
+    fn row(content: DeletedContent) -> DeletedRow {
+        DeletedRow {
+            object: DeletedObject {
+                content,
+                deletion: deletion(GALA, GALA),
+                changed_since: false,
+            },
+            part: None,
+        }
+    }
+
     #[test]
     fn deletion_names_the_person_or_else_the_device() {
         let (me, alex) = (Id::from_u128(7), Id::from_u128(8));
         let (here, elsewhere) = (Id::from_u128(9), Id::from_u128(10));
-        let deletion = |author, device| {
-            let object = Project::object(GALA);
-            History::default()
-                .next_change(
-                    Id::from_u128(11),
-                    WallTime::from_unix_millis(0),
-                    device,
-                    author,
-                    object,
-                    Action::Delete,
-                )
-                .unwrap()
-        };
         let mut account = Account {
             id: Some(me),
             ..Account::default()
@@ -342,8 +400,20 @@ mod tests {
                 "Lampe",
                 "Packliste von Gala, 6 Stück",
             ),
+            (
+                DeletedContent::Task {
+                    project: GALA,
+                    task: Task {
+                        id: Id::from_u128(5),
+                        title: "Hotel".to_owned(),
+                        done: true,
+                    },
+                },
+                "Hotel",
+                "Aufgabe in Gala, erledigt",
+            ),
         ] {
-            let texts = Texts::new(&content, &inventory, &[project()]);
+            let texts = Texts::new(&row(content), &inventory, &[project()]);
             assert_eq!(
                 (texts.name.as_str(), texts.details.as_str()),
                 (name, details)
@@ -353,11 +423,30 @@ mod tests {
     }
 
     #[test]
+    fn parts_of_the_plan_say_what_they_were() {
+        for (part, name, expected) in [
+            (Part::Feed, Some("Bühne"), ("Bühne", "Zuleitung in Gala")),
+            (Part::Fixture, None, ("Ohne Namen", "Gerät in Gala")),
+            (
+                Part::FixtureType,
+                Some("Spot"),
+                ("Spot", "Gerätetyp in Gala, kommt mit seinen Geräten zurück"),
+            ),
+        ] {
+            let mut row = row(DeletedContent::Other);
+            let name = name.map(str::to_owned);
+            row.part = Some(DeletedPart { part, name });
+            let texts = Texts::new(&row, &Inventory::default(), &[project()]);
+            assert_eq!((texts.name.as_str(), texts.details.as_str()), expected);
+        }
+    }
+
+    #[test]
     fn entry_warns_if_the_material_was_planned_again() {
         let mut inventory = Inventory::default();
         inventory.entries.push(entry(5, 2));
         let content = DeletedContent::Packing(entry(4, 6));
-        let texts = Texts::new(&content, &inventory, &[project()]);
+        let texts = Texts::new(&row(content), &inventory, &[project()]);
         assert_eq!(texts.name, "Gelöschtes Material");
         let hint = "Inzwischen stehen dort schon wieder 2 Stück. Diese hier kämen dazu.";
         assert_eq!(texts.hint.as_deref(), Some(hint));

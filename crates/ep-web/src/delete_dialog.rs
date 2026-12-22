@@ -61,8 +61,9 @@ impl Deletion {
             Self::Project(_) | Self::Stock(_) | Self::Unit(_) => {
                 " Unter „Gelöschtes“ kannst du es wiederherstellen."
             }
-            // Dort stehen diese beiden noch nicht.
-            Self::Task(..) | Self::WikiPage(_) => " Wiederherstellen geht noch nicht.",
+            Self::Task(..) => " Unter „Gelöschtes“ kannst du sie wiederherstellen.",
+            // Dort stehen Wiki-Seiten noch nicht.
+            Self::WikiPage(_) => " Wiederherstellen geht noch nicht.",
         }
     }
 

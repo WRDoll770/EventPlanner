@@ -195,7 +195,7 @@ scenario("alles geht auch ohne Ziehen", async ({ open }) => {
 
   await button(page, "Node bearbeiten: Rechts").click();
   await button(page.getByRole("dialog"), "Löschen").click();
-  await button(page, "Endgültig löschen").click();
+  await button(page, "Ja, löschen").click();
   await closed(page);
   await issue(page, "Eine DMX-Linie hat keinen Node mehr").waitFor();
   await button(page, "Linie bearbeiten: Linie ohne Node").click();
