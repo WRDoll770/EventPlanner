@@ -25,7 +25,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, BufReader},
-    net::TcpStream,
+    net::{TcpSocket, TcpStream},
     sync::{Semaphore, mpsc},
     task::JoinHandle,
     time::timeout,
@@ -327,7 +327,12 @@ async fn request(
         text += &format!("{name}: {value}\r\n");
     }
     text += &format!("Content-Length: {}\r\n\r\n{body}", body.len());
-    let mut stream = TcpStream::connect(address).await.unwrap();
+    let stream = TcpStream::connect(address).await.unwrap();
+    exchange(stream, &text).await
+}
+
+/// Schickt `text` und liest die Antwort bis zum Beginn des Inhalts.
+async fn exchange(mut stream: TcpStream, text: &str) -> Reply {
     stream.write_all(text.as_bytes()).await.unwrap();
     let mut body = BufReader::new(stream);
     let mut head = Vec::new();
@@ -428,7 +433,7 @@ async fn recipient_sees_the_files_and_loads_after_a_click() {
 #[tokio::test]
 async fn aborted_download_can_be_resumed_but_never_mixes_versions() {
     let mut file = File::new("Film.mov", 20 * MIB + 3);
-    let (server, mut sender) = start(&[file.clone()]).await;
+    let (server, mut sender) = start(std::slice::from_ref(&file)).await;
     let address = server.socket_address();
     let path = first_file(key(1).link());
     sender.share(&key(1)).await;
@@ -471,7 +476,7 @@ async fn aborted_download_can_be_resumed_but_never_mixes_versions() {
 #[tokio::test]
 async fn file_changed_or_lost_while_loading_never_looks_complete() {
     let file = File::new("Pult.show", 30 * MIB);
-    let (server, mut sender) = start(&[file.clone()]).await;
+    let (server, mut sender) = start(std::slice::from_ref(&file)).await;
     let address = server.socket_address();
     let link = key(1).link();
     sender.share(&key(1)).await;
@@ -512,7 +517,7 @@ async fn file_changed_or_lost_while_loading_never_looks_complete() {
 #[tokio::test]
 async fn sender_may_return_but_not_stay_away() {
     let file = File::new("Film.mov", 30 * MIB);
-    let (server, mut sender) = start(&[file.clone()]).await;
+    let (server, mut sender) = start(std::slice::from_ref(&file)).await;
     let address = server.socket_address();
     let path = first_file(key(1).link());
     sender.share(&key(1)).await;
@@ -602,7 +607,7 @@ async fn ending_stops_everything_and_all_dead_links_look_alike() {
 #[tokio::test]
 async fn running_download_may_finish_after_expiry() {
     let file = File::new("Film.mov", 20 * MIB);
-    let (server, mut sender) = start(&[file.clone()]).await;
+    let (server, mut sender) = start(std::slice::from_ref(&file)).await;
     let address = server.socket_address();
     let path = first_file(key(1).link());
     sender.allow_only(1);
@@ -622,7 +627,7 @@ async fn running_download_may_finish_after_expiry() {
 #[tokio::test]
 async fn password_protects_files_and_survives_a_restart() {
     let file = File::new("Plan.pdf", 1000);
-    let (mut server, mut sender) = start(&[file.clone()]).await;
+    let (mut server, mut sender) = start(std::slice::from_ref(&file)).await;
     let address = server.socket_address();
     let link = key(1).link();
     sender.offer(&key(1), HOUR, Some("Nebel & Licht"));
@@ -679,7 +684,7 @@ async fn password_protects_files_and_survives_a_restart() {
 #[tokio::test]
 async fn losing_the_right_ends_shares_at_once() {
     let file = File::new("Film.mov", 30 * MIB);
-    let (server, mut sender) = start(&[file.clone()]).await;
+    let (server, mut sender) = start(std::slice::from_ref(&file)).await;
     let address = server.socket_address();
     let kim = server.cookie(KIM).await;
     let change = async |enabled: bool| {
@@ -724,7 +729,7 @@ async fn losing_the_right_ends_shares_at_once() {
 #[tokio::test]
 async fn only_signed_in_devices_offer_and_nobody_takes_over() {
     let file = File::new("Plan.pdf", 1000);
-    let (server, mut sender) = start(&[file.clone()]).await;
+    let (server, mut sender) = start(std::slice::from_ref(&file)).await;
     let address = server.socket_address();
     assert_eq!(get(address, PATH, &[]).await.status, 401);
     sender.share(&key(1)).await;
@@ -789,7 +794,14 @@ async fn slow_recipient_slows_the_sender_down() {
     let (server, mut sender) = start(&[File::new("Film.mov", 500 * MIB)]).await;
     let address = server.socket_address();
     sender.share(&key(1)).await;
-    let mut download = get(address, &first_file(key(1).link()), &[]).await;
+    // Mit festem Puffer. Sonst nähme das Betriebssystem hier bis zu 32 MiB an, ohne
+    // dass der Empfänger etwas liest.
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(256 * 1024).unwrap();
+    let stream = socket.connect(address).await.unwrap();
+    let path = first_file(key(1).link());
+    let text = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let mut download = exchange(stream, &text).await;
     let mut read = 0;
     for _ in 0..5 {
         // Der Empfänger nimmt nichts ab: Die Anforderungen müssen aufhören.
@@ -800,9 +812,9 @@ async fn slow_recipient_slows_the_sender_down() {
             (before == after).then_some(after)
         })
         .await;
-        // 4 MiB im Server, der Rest sind Puffer des Betriebssystems.
+        // 4 MiB im Server, der Rest ist vor allem der Puffer zum Senden.
         let ahead = requested - read;
-        assert!(ahead <= 24 * MIB, "{ahead} Bytes voraus");
+        assert!(ahead <= 12 * MIB, "{ahead} Bytes voraus");
         let mut buffer = vec![0; 20 * MIB as usize];
         download.body.read_exact(&mut buffer).await.unwrap();
         read += buffer.len() as u64;
@@ -838,16 +850,17 @@ impl Program {
         let after = async |mark: &str| {
             eventually(mark, async || {
                 let text = fs::read_to_string(&output).unwrap();
-                let line = text.lines().find(|line| line.contains(mark))?;
-                line.rsplit(' ').next().map(str::to_owned)
+                let (_, rest) = text.split_once(mark)?;
+                let (value, _) = rest.split_once([' ', '\n'])?;
+                Some(value.to_owned())
             })
             .await
         };
         let address = after("http://").await;
         Self {
             child,
-            address: address.trim_start_matches("http://").parse().unwrap(),
-            code: after("Einmalcode").await,
+            address: address.parse().unwrap(),
+            code: after("Hauptserver: ").await,
         }
     }
 
@@ -888,7 +901,10 @@ async fn large_file_passes_through_without_leaving_a_trace() {
     let address = program.address;
 
     let setup = json!({ "code": program.code, "name": "Kim", "password": PASSWORD });
-    assert_eq!(http(address, "POST", "/api/setup", "", &setup).await.status, 201);
+    assert_eq!(
+        http(address, "POST", "/api/setup", "", &setup).await.status,
+        201
+    );
     let login = json!({ "name": "Kim", "password": PASSWORD });
     let login = http(address, "POST", "/api/session", "", &login).await;
     let (_, cookie) = login.head.split_once("set-cookie: ").unwrap();
@@ -949,7 +965,10 @@ async fn large_file_passes_through_without_leaving_a_trace() {
     sender.send(&DeviceMessage::End { link });
     sender.ended().await;
     get(address, &link.path(), &[]).await;
-    sender.outgoing.send(Message::text(format!("{NAME} {secret}"))).unwrap();
+    sender
+        .outgoing
+        .send(Message::text(format!("{NAME} {secret}")))
+        .unwrap();
     sender
         .wait_for("Grund für das Trennen", |message| {
             matches!(message, ServerMessage::Fault { .. }).then_some(())
@@ -1011,7 +1030,10 @@ async fn nginx_passes_files_on_without_a_temporary_file() {
         .unwrap();
     let nginx = Nginx(child);
     let address = SocketAddr::from(([127, 0, 0, 1], port));
-    eventually("nginx antwortet", async || TcpStream::connect(address).await.ok()).await;
+    eventually("nginx antwortet", async || {
+        TcpStream::connect(address).await.ok()
+    })
+    .await;
 
     for (port, is_buffered) in [(port, false), (other, true)] {
         let address = SocketAddr::from(([127, 0, 0, 1], port));

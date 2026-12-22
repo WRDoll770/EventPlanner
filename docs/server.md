@@ -72,6 +72,10 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `POST /api/app-passwords` | `label` | Angemeldete | legt ein App-Passwort für den [Kalender](KALENDER.md) an |
 | `GET /api/app-passwords` | | Angemeldete | zeigt die eigenen App-Passwörter, aber nicht das Passwort selbst |
 | `DELETE /api/app-passwords/<Benutzername>` | | Angemeldete | widerruft ein eigenes App-Passwort |
+| `GET /api/temp-shares` | WebSocket, siehe [Tempshare](#tempshare) | Angemeldete mit „Kurz teilen“ | meldet ein Gerät an, das Dateien kurz weitergibt |
+| `GET /s/<Geheimnis>` | | alle mit dem Link | zeigt die geteilten Dateien |
+| `POST /s/<Geheimnis>` | Formular mit `password` | alle mit dem Link | prüft das Passwort und setzt dafür ein Cookie |
+| `GET /s/<Geheimnis>/<Nummer>` | auf Wunsch `Range` und `If-Range` | alle mit dem Link | lädt eine Datei, gezählt ab 0 |
 | `GET /api/main-servers` | | Admin | zeigt beide Hauptserver und den Stand der Kopie, siehe [ZWEITER-SERVER.md](ZWEITER-SERVER.md) |
 | `POST /api/main-servers/second` | `address`, `code`, `own_address` | Admin | verbindet einen neuen Server als Server 2 |
 | `GET /api/peer` | WebSocket | Server 1 | überträgt die Kopie an Server 2 |
@@ -128,6 +132,29 @@ Hochladen lassen sich Dateien noch nicht (#235). Freigaben für Personen kennt d
 - Wer eine Datei nicht sehen darf, bekommt dieselbe Antwort wie bei einer, die es nicht gibt.
 - Freigeben braucht eine Verbindung zum Server. Eine zurückgenommene Freigabe gilt sofort nicht mehr.
 - Der Abgleich schickt die Einträge zu Dateien noch an alle Geräte. Das ändert #234.
+
+## Tempshare
+
+Ein [Tempshare](ARCHITEKTUR.md#tempshare) gibt Dateien kurz weiter, auch an Leute ohne Konto. Die Datei bleibt auf dem Gerät des Absenders. Der Server reicht sie nur durch und speichert weder Inhalt noch Name oder Link. Eine Oberfläche zum Senden kommt mit #189.
+
+1. Das Gerät verbindet sich mit `/api/temp-shares` und schickt Schlüssel, Dateinamen, Dauer und auf Wunsch ein Passwort. Aus dem zufälligen Schlüssel ergibt sich der Link, aber nicht umgekehrt.
+2. Wer den Link öffnet, sieht Name, Größe und Absender. Erst ein Klick lädt.
+3. Der Server fordert die Datei in Stücken von höchstens 1 MiB beim Gerät an, höchstens 4 MiB auf einmal. Das nächste Stück holt er erst, wenn der Empfänger Platz hat.
+
+Die Nachrichten stehen in `crates/ep-sync/src/temp_share.rs`.
+
+| Fall | Was passiert |
+| --- | --- |
+| Verbindung des Geräts bricht ab | Es hat 60 Sekunden, um sich mit demselben Schlüssel wieder zu melden. Laufende Downloads warten so lange und gehen dann weiter. Danach endet der Tempshare. |
+| Gerät meldet sich später wieder, oder der Server wurde neu gestartet | Mit demselben Schlüssel entsteht derselbe Link. Unterbrochene Downloads lassen sich fortsetzen. |
+| Download bricht ab | Der Browser setzt mit `Range` und `If-Range` fort. Hat sich die Datei geändert, bekommt er sie von vorn. |
+| Datei ändert sich während des Downloads | Der Server trennt die Verbindung, der Download gilt im Browser als fehlgeschlagen. |
+| Recht „Kurz teilen“ entzogen, Konto gesperrt oder gelöscht | Alle Tempshares des Kontos enden sofort. Eine Abmeldung oder eine entzogene Rolle in Keycloak bemerkt der Server höchstens 20 Sekunden, nachdem sie bei ihm gilt. |
+| Link falsch, abgelaufen oder beendet, Gerät zu lange weg | Die Antwort ist immer dieselbe Seite mit `404`. |
+
+**Grenzen je Konto:** 20 Tempshares mit je 100 Dateien und 10 Downloads gleichzeitig. Mehr Downloads lehnt der Server mit `503` ab. Falsche Passwörter bremst er wie bei der Anmeldung, aber für alle Empfänger eines Links zusammen.
+
+Was ein Proxy davor braucht, steht unter [Von anderen Geräten erreichen](#von-anderen-geräten-erreichen).
 
 ## Passwort vergessen
 
@@ -275,6 +302,22 @@ Für den [Kalender](KALENDER.md) muss der Proxy außerdem `X-Forwarded-Proto` mi
 
 ```nginx
 proxy_set_header X-Forwarded-Proto $scheme;
+```
+
+Für den [Tempshare](#tempshare) darf der Proxy Downloads nicht zwischenspeichern und nicht zu früh abbrechen:
+
+- **Zwischenspeichern:** Der Server schickt `X-Accel-Buffering: no` mit, damit nginx keine Datei auf der Festplatte ablegt. Schalte das nicht mit `proxy_ignore_headers` ab. Nutzt du einen anderen Proxy, prüfe, dass er Antworten sofort weitergibt.
+- **Wartezeit:** Fehlt das Gerät des Absenders kurz, kommt bis zu 60 Sekunden lang nichts. Der Proxy muss länger warten. Bei nginx sind 60 Sekunden voreingestellt, das ist zu knapp.
+- **Protokoll:** Viele Proxys schreiben jede Adresse mit, also auch die Links. Bis zum Ablauf kann damit laden, wer das Protokoll lesen darf. Schalte es für `/s/` am besten aus.
+
+Bei nginx sieht das so aus. Übernimm die Zeilen mit `proxy_set_header` aus deinem `location /` auch hierher:
+
+```nginx
+location /s/ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_read_timeout 120s;
+    access_log off;
+}
 ```
 
 Mit `EP_PUBLISH=0.0.0.0:8080` nimmt der Server Anfragen aus dem ganzen Netz an, unverschlüsselt. Zum Ausprobieren im Browser reicht das nicht: Die Seite lädt auf anderen Geräten zwar, aber die Anmeldung führt ohne HTTPS nur zurück zum Anmeldefenster. Ohne Verbindung startet die Seite dort auch nicht. Nutze es höchstens, wenn der Proxy auf einem anderen Rechner läuft, und nur in einem Netz, dem du vertraust.
