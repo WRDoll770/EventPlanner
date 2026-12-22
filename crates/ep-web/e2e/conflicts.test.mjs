@@ -21,7 +21,7 @@ const inDatabase = (page, work, data) => page.evaluate(([work, data]) => new Pro
   };
 }), [work, data]);
 
-/** Trägt ein, was später die Anmeldung einträgt, und lädt neu. */
+/** Trägt ein, was sonst die Anmeldung einträgt, und lädt neu. */
 async function signIn(page, name, mayResolve) {
   await inDatabase(page, `
     stores("settings").put(data.id, "author");
@@ -33,7 +33,7 @@ async function signIn(page, name, mayResolve) {
 }
 
 /**
- * Übernimmt die Rolle des Hauptservers, den die Website noch nicht erreicht:
+ * Übernimmt die Rolle des Hauptservers, den conflicts-server.test.mjs wirklich startet:
  * bestätigt alles und verteilt es. Bei zwei Entscheidungen zur selben Frage gilt
  * die aus dem zuerst genannten Browser. `admins` dürfen Konflikte entscheiden.
  */
