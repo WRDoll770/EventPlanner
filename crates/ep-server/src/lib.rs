@@ -4,14 +4,21 @@
 //! vorgeschalteter Proxy, siehe `docs/server.md`.
 
 mod auth;
+pub mod backup;
 mod config;
+mod data_dir;
 mod error;
 mod health;
 mod reset;
 mod server;
+mod update;
 
 pub use auth::SetupCode;
-pub use config::{Config, ConfigError, OidcConfig, listen_address};
+pub use config::{
+    BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, ConfigError, OidcConfig, listen_address,
+};
+pub use data_dir::{DataDir, DataDirError};
 pub use health::{HealthError, query_health};
 pub use reset::reset_admin_password;
 pub use server::{router, serve};
+pub use update::{backup_is_needed, open_database};

@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use ep_core::{Change, History};
+use futures_util::TryStreamExt;
 use sqlx::{
     Row, SqliteConnection, SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
@@ -107,6 +108,25 @@ impl Store {
         sqlx::query("SELECT number FROM changes LIMIT 1")
             .fetch_optional(&self.pool)
             .await?;
+        Ok(())
+    }
+
+    /// Prüft die ganze Datei und liest jede Änderung einmal.
+    ///
+    /// Das dauert bei vielen Änderungen lange, braucht aber wenig
+    /// Arbeitsspeicher. Gedacht ist es für den Test eines Backups.
+    pub async fn check_everything(&self) -> Result<(), StoreError> {
+        // Liefert „ok“ oder je Zeile einen Fehler. Der erste reicht.
+        let detail: String = sqlx::query_scalar("PRAGMA integrity_check(1)")
+            .fetch_one(&self.pool)
+            .await?;
+        if detail != "ok" {
+            return Err(StoreError::Corrupt { detail });
+        }
+        let mut rows = sqlx::query("SELECT * FROM changes").fetch(&self.pool);
+        while let Some(row) = rows.try_next().await? {
+            read_change(&row)?;
+        }
         Ok(())
     }
 

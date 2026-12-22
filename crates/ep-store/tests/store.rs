@@ -6,7 +6,7 @@ use ep_core::{
     Action, Change, ChangeContent, Field, History, Id, ObjectRef, Signature, Timestamp, Value,
     WallTime,
 };
-use ep_store::{Delivery, Store, StoreError};
+use ep_store::{Delivery, Store, StoreError, needs_migration, snapshot};
 use proptest::{collection::vec, prelude::*};
 use sqlx::{AssertSqlSafe, Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
@@ -308,4 +308,63 @@ proptest! {
             Ok(())
         })?;
     }
+}
+
+#[tokio::test]
+async fn snapshot_copies_an_open_database_without_replacing_anything() {
+    let directory = TempDir::new().unwrap();
+    let target = directory.path().join("copy.db");
+    let store = Store::open(database(&directory)).await.unwrap();
+    let (first, second) = ([text(1, "eins")], [text(2, "zwei")]);
+    store.save(&first, Delivery::Confirmed).await.unwrap();
+    store.save(&second, Delivery::Pending).await.unwrap();
+
+    snapshot(&database(&directory), &target).await.unwrap();
+    store
+        .save(&[text(3, "danach")], Delivery::Pending)
+        .await
+        .unwrap();
+    assert!(!needs_migration(&target).await.unwrap());
+    let copy = Store::open(&target).await.unwrap();
+    copy.check_everything().await.unwrap();
+    assert_eq!(copy.load().await.unwrap().iter().count(), 2);
+    assert_eq!(copy.outbox().await.unwrap(), second);
+    copy.close().await;
+
+    let before = std::fs::read(&target).unwrap();
+    assert!(snapshot(&database(&directory), &target).await.is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), before);
+
+    let missing = directory.path().join("missing.db");
+    let target = directory.path().join("other.db");
+    assert!(snapshot(&missing, &target).await.is_err());
+    assert!(needs_migration(&missing).await.is_err());
+    assert!(!missing.exists());
+}
+
+#[tokio::test]
+async fn full_check_finds_unreadable_changes_and_damaged_pages() {
+    let directory = TempDir::new().unwrap();
+    let path = database(&directory);
+    let store = Store::open(&path).await.unwrap();
+    let changes: Vec<_> = (1..=500).map(|id| text(id, "Wert")).collect();
+    store.save(&changes, Delivery::Confirmed).await.unwrap();
+    store.check_everything().await.unwrap();
+    execute(&path, "UPDATE changes SET action = 99 WHERE number = 400").await;
+    assert!(matches!(
+        store.check_everything().await,
+        Err(StoreError::Damaged { number: 400, .. })
+    ));
+    store.close().await;
+
+    // Der Index passt nicht mehr zur Tabelle.
+    let mut bytes = std::fs::read(&path).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle..middle + 4096].fill(0);
+    std::fs::write(&path, bytes).unwrap();
+    let store = Store::open(&path).await.unwrap();
+    assert!(matches!(
+        store.check_everything().await,
+        Err(StoreError::Corrupt { .. } | StoreError::Database(_))
+    ));
 }

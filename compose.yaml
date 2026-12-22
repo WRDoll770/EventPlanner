@@ -19,9 +19,15 @@ services:
       EP_OIDC_REDIRECT_URLS: ${EP_OIDC_REDIRECT_URLS:-}
       EP_OIDC_ADMIN_ROLE: ${EP_OIDC_ADMIN_ROLE:-}
       EP_OIDC_ROLES_CLAIM: ${EP_OIDC_ROLES_CLAIM:-}
+      # Erst mit einem Schlüssel entstehen Backups. Siehe docs/backup.md.
+      EP_BACKUP_KEY: ${EP_BACKUP_KEY:-}
+      EP_BACKUP_DIR: /backups
+      EP_BACKUP_TIME: ${EP_BACKUP_TIME:-}
+      EP_BACKUP_KEEP_DAYS: ${EP_BACKUP_KEEP_DAYS:-}
     volumes:
       - data:/data
-    # Außerhalb von /data und /tmp schreibt der Server nichts.
+      - "${EP_BACKUP_TARGET:-backups}:/backups"
+    # Außerhalb von /data, /backups und /tmp schreibt der Server nichts.
     read_only: true
     tmpfs:
       - /tmp
@@ -32,3 +38,4 @@ services:
 
 volumes:
   data:
+  backups:

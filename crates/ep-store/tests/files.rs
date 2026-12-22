@@ -467,3 +467,48 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn nothing_is_removed_while_everything_is_kept() {
+    let folder = TempDir::new().unwrap();
+    let files = open(&folder);
+    let hash = put(&files, 1, TEXT).hash();
+    let in_use = HashSet::new();
+
+    // Auch ein Aufräumen, das schon vorher begonnen hat, entfernt nichts.
+    let cleanup = files.start_cleanup();
+    let (first, second) = (files.keep_all(), files.keep_all());
+    assert!(cleanup.remove_unused(&in_use).unwrap().is_empty());
+    drop(first);
+    assert!(
+        files
+            .start_cleanup()
+            .remove_unused(&in_use)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Angefangene Übertragungen gehören nicht dazu.
+    let _unfinished = start(&files, 2, b"anderer Inhalt");
+    let contents = second.contents().unwrap();
+    assert_eq!(contents.len(), 1);
+    assert_eq!(
+        (contents[0].hash(), read(&contents[0])),
+        (hash, TEXT.to_vec())
+    );
+
+    // Die Liste schützt ihre Inhalte auch allein.
+    drop(second);
+    assert!(
+        files
+            .start_cleanup()
+            .remove_unused(&in_use)
+            .unwrap()
+            .is_empty()
+    );
+    drop(contents);
+    assert_eq!(
+        files.start_cleanup().remove_unused(&in_use).unwrap(),
+        [hash]
+    );
+}
