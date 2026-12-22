@@ -159,6 +159,54 @@ async fn blocked_account_loses_the_calendar_until_the_next_login() {
 }
 
 #[tokio::test]
+async fn missing_access_role_ends_sessions_and_calendar_until_the_next_login() {
+    let (provider, server) = start().await;
+    let plan = TokenPlan::new(&[]);
+    let devices = [
+        sign_in(&provider, &server, &plan).await,
+        sign_in(&provider, &server, &plan).await,
+    ];
+    let calendar = add_calendar(&server, &devices[0]).await;
+
+    provider.confirm(&TokenPlan::with_only(&["crew"]), json!({}));
+    let asked = provider.check(&server, after(2 * HOUR)).await;
+    assert_eq!(asked.len(), 1);
+    for device in &devices {
+        assert_eq!(status(&server, device).await, 401);
+    }
+    assert_eq!(calendar_status(&server, &calendar).await, 401);
+    assert!(provider.check(&server, after(4 * HOUR)).await.is_empty());
+
+    sign_in(&provider, &server, &plan).await;
+    assert_eq!(calendar_status(&server, &calendar).await, 207);
+}
+
+#[tokio::test]
+async fn losing_only_the_admin_role_keeps_the_access() {
+    let (provider, server) = start().await;
+    let device = sign_in(&provider, &server, &TokenPlan::with_only(&[ADMIN_ROLE])).await;
+    provider.confirm(&TokenPlan::new(&[]), json!({}));
+    provider.check(&server, after(2 * HOUR)).await;
+    let session = server.session(&device).await;
+    assert_eq!(session.status, 200);
+    assert_eq!(session.body["is_admin"], false);
+}
+
+#[tokio::test]
+async fn calendar_needs_the_access_role_that_is_configured_now() {
+    let (provider, server) = start().await;
+    let device = sign_in(&provider, &server, &TokenPlan::new(&[])).await;
+    let calendar = add_calendar(&server, &device).await;
+    let mut config = provider.config();
+    config.access_role = Some("other".to_owned());
+    let server = server.restart(Some(config)).await;
+    assert_eq!(calendar_status(&server, &calendar).await, 401);
+    // Abgeschaltet gilt nur die Frist seit der letzten Bestätigung.
+    let server = server.restart(None).await;
+    assert_eq!(calendar_status(&server, &calendar).await, 207);
+}
+
+#[tokio::test]
 async fn calendar_keeps_working_while_the_provider_is_down() {
     let (provider, server) = start().await;
     let device = sign_in(&provider, &server, &TokenPlan::new(&[])).await;

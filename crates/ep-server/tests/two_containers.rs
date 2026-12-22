@@ -215,6 +215,7 @@ async fn copy_is_complete_after_both_servers_crashed_midway() {
     let settings = json!({
         "issuer": "https://login.example.com/realms/team",
         "client_id": "event-planner",
+        "access_role": "planner",
         "client_secret": PASSWORD,
         "redirect_urls": ["https://s1.example.com/api/oidc/callback"],
     });

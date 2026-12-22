@@ -17,6 +17,7 @@ services:
       EP_OIDC_CLIENT_ID: ${EP_OIDC_CLIENT_ID:-}
       EP_OIDC_CLIENT_SECRET: ${EP_OIDC_CLIENT_SECRET:-}
       EP_OIDC_REDIRECT_URLS: ${EP_OIDC_REDIRECT_URLS:-}
+      EP_OIDC_ACCESS_ROLE: ${EP_OIDC_ACCESS_ROLE:-}
       EP_OIDC_ADMIN_ROLE: ${EP_OIDC_ADMIN_ROLE:-}
       EP_OIDC_ROLES_CLAIM: ${EP_OIDC_ROLES_CLAIM:-}
       # Erst mit einem Schlüssel entstehen Backups. Siehe docs/backup.md.
