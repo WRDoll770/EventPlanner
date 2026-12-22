@@ -95,7 +95,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 ]
 ```
 
-Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt vier Rechte:
+Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt fünf Rechte:
 
 | `permission` | Recht |
 | --- | --- |
@@ -103,7 +103,9 @@ Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt vier Rechte
 | `view_all_files` | Alle Dateien sehen |
 | `edit_material` | Material bearbeiten |
 | `resolve_conflicts` | Konflikte entscheiden |
+| `share_temporarily` | Kurz teilen: Dateien als [Tempshare](ARCHITEKTUR.md#tempshare) weitergeben |
 
+- **Am Anfang** sind bei einem neuen Konto alle Rechte aus.
 - **Rechte gelten sofort**, auch auf Geräten, die gerade verbunden sind. Änderungen, die ein Gerät ohne Verbindung gemacht hat, prüft der Server erst beim Abgleich. Fehlt das Recht dann, lehnt er sie ab.
 - **Admins** dürfen auch ohne Einzelrechte alles. `is_admin` lässt sich nur ansehen, nicht ändern.
 - **Eine Sperre** meldet alle Geräte des Kontos ab und trennt sie sofort. Rechte und Daten bleiben erhalten. Nach dem Entsperren muss sich die Person neu anmelden. Der lokale Admin lässt sich nicht sperren. App-Passwörter für den Kalender gelten währenddessen auch nicht. Konten aus Keycloak sperrst du in Keycloak.
