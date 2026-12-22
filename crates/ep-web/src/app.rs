@@ -97,6 +97,9 @@ pub fn App() -> impl IntoView {
                         Route::Dmx(id) => {
                             view! { <ProjectPage id tab=Tab::Dmx /> }.into_any()
                         }
+                        Route::Model(id) => {
+                            view! { <ProjectPage id tab=Tab::Model /> }.into_any()
+                        }
                         Route::Stock => view! { <StockList /> }.into_any(),
                         Route::StockItem(id) => view! { <StockPage id /> }.into_any(),
                         Route::Wiki => view! { <WikiList /> }.into_any(),

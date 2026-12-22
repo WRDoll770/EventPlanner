@@ -26,7 +26,7 @@ pub(crate) const NAMES: &str = "names";
 /// Die Datenbank dieses Browsers.
 #[derive(Clone, Debug)]
 pub struct WebStore {
-    database: IdbDatabase,
+    pub(crate) database: IdbDatabase,
     /// Meldet anderen Tabs, dass sich etwas geändert hat.
     channel: BroadcastChannel,
     /// Abweichung der Uhr, gemessen beim letzten Verbinden.
