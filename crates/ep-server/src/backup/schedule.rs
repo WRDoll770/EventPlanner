@@ -73,6 +73,11 @@ fn latest_planned(now: SystemTime, time: TimeOfDay) -> SystemTime {
     UNIX_EPOCH + planned
 }
 
+/// Der nächste geplante Zeitpunkt nach `now`.
+pub fn next_planned(now: SystemTime, time: TimeOfDay) -> SystemTime {
+    latest_planned(now, time) + DAY
+}
+
 /// Alle Backups, die älter als `keep_days` Tage sind, außer den drei neuesten.
 pub fn expired(backups: &[SystemTime], now: SystemTime, keep_days: u32) -> Vec<SystemTime> {
     let mut newest_first = backups.to_vec();

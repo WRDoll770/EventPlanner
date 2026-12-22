@@ -5,6 +5,7 @@ mod account_page;
 mod api;
 mod app;
 mod backup_hint;
+mod backups_page;
 mod browser;
 mod calendar;
 mod calendar_access;

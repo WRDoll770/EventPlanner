@@ -5,6 +5,7 @@ use crate::{
     access::{ChooseServer, ConnectionHint},
     account_page::AccountPage,
     backup_hint::BackupHint,
+    backups_page::BackupsPage,
     browser::current_route,
     conflict_page::ConflictPage,
     delete_dialog::DeleteDialog,
@@ -113,6 +114,7 @@ pub fn App() -> impl IntoView {
                         Route::Deleted => view! { <DeletedList /> }.into_any(),
                         Route::People => view! { <PeoplePage /> }.into_any(),
                         Route::LoginService => view! { <LoginServicePage /> }.into_any(),
+                        Route::Backups => view! { <BackupsPage /> }.into_any(),
                         Route::Account => view! { <AccountPage /> }.into_any(),
                         Route::Unknown => view! { <UnknownPage /> }.into_any(),
                     },
@@ -177,7 +179,12 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
         )
     };
     let is_admin = use_session().is_admin;
-    let on_people = move || matches!(route.get(), Route::People | Route::LoginService);
+    let on_people = move || {
+        matches!(
+            route.get(),
+            Route::People | Route::LoginService | Route::Backups
+        )
+    };
     let on_deleted = move || route.get() == Route::Deleted;
     let on_stock = move || matches!(route.get(), Route::Stock | Route::StockItem(_));
     let on_wiki = move || {

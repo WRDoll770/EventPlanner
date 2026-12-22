@@ -13,7 +13,7 @@ use std::{
 use ep_server::{
     BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, Copier, DataDir, OidcSettings, SetupCode,
     Website, backup,
-    backup::{BackupKey, BackupStatus, Backups},
+    backup::{BackupKey, BackupStatus, Backups, GoogleApi},
     backup_is_needed, listen_address, open_database, query_health, reset_admin_password, router,
     serve, watch_oidc_logins, with_causes,
 };
@@ -35,6 +35,9 @@ const FILE_LIMITS: FileLimits = FileLimits {
     max_file: u64::MAX,
     max_total: u64::MAX,
 };
+
+/// Ein nachgebautes Google auf dem eigenen Rechner, nur für die Klicktests.
+const GOOGLE_TEST_ADDRESS: &str = "EP_GOOGLE_TEST_ADDRESS";
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -110,9 +113,16 @@ async fn run() -> Result<(), Box<dyn Error>> {
     data.check_complete()?;
     let files = FileStore::open(data.files(), FILE_LIMITS)?;
     let cancel = CancellationToken::new();
-    let backups = config
-        .backup
-        .map(|backup| Backups::new(backup, Arc::clone(&data), files.clone(), cancel.clone()));
+    let google = match variable(GOOGLE_TEST_ADDRESS) {
+        None => GoogleApi::default(),
+        Some(address) => GoogleApi::for_tests(&address).ok_or(format!(
+            "{GOOGLE_TEST_ADDRESS} geht nur mit http://127.0.0.1"
+        ))?,
+    };
+    let backups = config.backup.map(|backup| {
+        let data = Arc::clone(&data);
+        Backups::with_google(backup, data, files.clone(), cancel.clone(), google)
+    });
 
     let mut shutdown = Box::pin(shutdown);
     if let Some(backups) = &backups
@@ -163,7 +173,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     };
     let backup_task = tokio::spawn(async move {
         if let Some(backups) = backups {
-            backups.run_daily().await;
+            tokio::join!(backups.run_daily(), backups.upload_to_drive());
         }
     });
     let oidc = OidcSettings::open(store.clone(), &config.data_dir, config.oidc).await?;
@@ -223,6 +233,12 @@ async fn restore(file: &OsStr) -> Result<(), Box<dyn Error>> {
     println!("Fertig: {} Dateien sind wiederhergestellt.", restored.files);
     if let Some(replaced) = restored.replaced {
         println!("Die bisherigen Daten liegen in {}.", replaced.display());
+    }
+    if backup::drive_is_paused(data.path()) {
+        println!(
+            "Das Hochladen zu Google Drive ist angehalten. Soll dieser Server wieder \
+             hochladen, setz es auf der Website unter „Backups“ fort."
+        );
     }
     Ok(())
 }

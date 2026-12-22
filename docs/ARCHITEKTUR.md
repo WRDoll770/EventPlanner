@@ -42,7 +42,7 @@ Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschie
 | Verschlüsselung | `rustls` |
 | Anmeldung | `openidconnect`, lokale Passwörter mit `argon2` |
 | Dateiablage nach Prüfsumme | `blake3` |
-| Backups | `tar`, verschlüsselt mit `age` |
+| Backups | `tar`, verschlüsselt mit `age`, auf Wunsch zusätzlich in Google Drive. Zeitzonen mit `jiff` |
 | Tests und Beweise | `proptest`, `kani`, `stateright` |
 
 Versionen bitte beim Einbauen prüfen.

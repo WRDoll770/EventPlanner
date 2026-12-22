@@ -26,6 +26,12 @@ pub fn local_time(time: WallTime) -> Option<String> {
     Some(format!("{day} um {hours}:{minutes:02} Uhr"))
 }
 
+/// Nur die Uhrzeit, zum Beispiel „3:00“.
+pub fn local_clock(time: WallTime) -> String {
+    let date = js_sys::Date::new(&(time.as_unix_millis() as f64).into());
+    format!("{}:{:02}", date.get_hours(), date.get_minutes())
+}
+
 fn local_day(date: &js_sys::Date) -> Option<Day> {
     let date = Date {
         year: date.get_full_year() as i32,

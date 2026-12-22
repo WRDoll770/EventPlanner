@@ -13,7 +13,7 @@ use tower::ServiceExt;
 use super::*;
 use crate::{
     Copier,
-    backup::BackupStatus,
+    backup::{BackupStatus, DRIVE_CALLBACK_PATH},
     config::OidcConfig,
     server::{endpoints, router},
 };
@@ -305,6 +305,23 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
             "enabled": true,
         }),
         "/api/accounts/permission-log" | "/api/backups" | "/api/people" => Value::Null,
+        "/api/backups/drive"
+        | "/api/backups/drive/connect"
+        | "/api/backups/drive/upload"
+        | "/api/backups/drive/disconnect"
+        | DRIVE_CALLBACK_PATH => Value::Null,
+        "/api/backups/drive/client" => json!({
+            "id": "client",
+            "secret": "geheim",
+            "redirect_url": "https://plan.example.com/api/backups/drive/callback",
+        }),
+        "/api/backups/drive/plan" => json!({
+            "time": "04:00",
+            "zone": "Europe/Berlin",
+            "weekdays": [1],
+            "keep": 7,
+        }),
+        "/api/backups/drive/paused" => json!({ "paused": true }),
         "/api/main-servers/second" => json!({
             // Port 9 verwirft alles, dort antwortet kein Server.
             "address": "http://127.0.0.1:9",
@@ -426,6 +443,14 @@ async fn no_endpoint_makes_an_admin() {
             "/api/oidc/settings/test",
             "/api/oidc/settings/test-login",
             "/api/oidc/settings/activate",
+            // Dieser Server hat keine Backups, siehe `backup/drive/tests.rs`.
+            "/api/backups/drive/client",
+            "/api/backups/drive/connect",
+            DRIVE_CALLBACK_PATH,
+            "/api/backups/drive/plan",
+            "/api/backups/drive/paused",
+            "/api/backups/drive/upload",
+            "/api/backups/drive/disconnect",
         ];
         let can_succeed = !cannot_succeed.contains(&path) && !path.contains("caldav");
         assert_eq!(has_succeeded, can_succeed, "{path}");

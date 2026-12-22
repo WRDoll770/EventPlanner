@@ -28,6 +28,8 @@ pub enum Route {
     People,
     /// Anmeldung über Keycloak einrichten, nur für den lokalen Admin.
     LoginService,
+    /// Backups und Google Drive, nur für Admins.
+    Backups,
     /// Das eigene Konto.
     Account,
     Unknown,
@@ -44,6 +46,7 @@ impl Route {
             None if path == "geloeschtes" => Self::Deleted,
             None if path == "personen" => Self::People,
             None if path == "keycloak" => Self::LoginService,
+            None if path == "backups" => Self::Backups,
             None if path == "konto" => Self::Account,
             Some(("projekte", rest)) => match rest.split_once('/') {
                 None => rest.parse().map_or(Self::Unknown, Self::Project),
@@ -83,6 +86,7 @@ impl fmt::Display for Route {
             Self::Deleted => f.write_str("#/geloeschtes"),
             Self::People => f.write_str("#/personen"),
             Self::LoginService => f.write_str("#/keycloak"),
+            Self::Backups => f.write_str("#/backups"),
             Self::Account => f.write_str("#/konto"),
         }
     }
@@ -110,6 +114,7 @@ mod tests {
             Route::Conflicts,
             Route::Deleted,
             Route::People,
+            Route::Backups,
             Route::Account,
         ] {
             assert_eq!(Route::parse(&route.to_string()), route);

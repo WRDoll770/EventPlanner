@@ -450,7 +450,11 @@ a.badge { min-height: 44px; padding: 10px 12px; }
 .fresh-login ol { display: grid; gap: 6px; margin: 0 0 12px; padding-left: 24px; }
 .login-service { max-width: 640px; }
 .login-service ol { display: grid; gap: 8px; margin: 0; padding-left: 24px; }
-.login-service .badge { justify-self: start; border-color: var(--main); color: var(--main); }
+.login-service .badge { justify-self: start; }
+.login-service .badge.calm { border-color: var(--main); color: var(--main); }
+.weekdays { border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 4px 12px; }
+.weekdays legend { padding: 0; margin-bottom: 4px; font-weight: 550; }
+.weekdays label { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .settings-list { display: grid; grid-template-columns: auto 1fr; gap: 6px 20px; }
 .settings-list dt { color: var(--soft); }
 .settings-list dd { overflow-wrap: anywhere; }

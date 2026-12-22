@@ -81,6 +81,12 @@ pub enum ApiError {
     OidcNotTested,
     /// Die Probeanmeldung gehört nicht zu den aktuellen Einstellungen.
     OidcTrialOutdated,
+    /// Eine Angabe zu Google Drive ist unbrauchbar.
+    InvalidDriveSetting(&'static str),
+    /// Vorher fehlt noch ein anderer Schritt.
+    DriveNotReady(&'static str),
+    /// Das Verbinden mit Google hat nicht geklappt, mit dem Grund.
+    DriveNotConnected(String),
     /// Dieser Server ist Server 2. Mit der Adresse von Server 1.
     SecondServer(String),
     BadAddress(BadAddress),
@@ -104,6 +110,8 @@ impl ApiError {
             | Self::SamePassword
             | Self::AppPasswordLabel
             | Self::InvalidOidcSetting(_)
+            | Self::InvalidDriveSetting(_)
+            | Self::DriveNotConnected(_)
             | Self::OidcProviderUnusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::BadQuery | Self::OidcAttemptMissing | Self::OidcUnknownAddress => {
                 StatusCode::BAD_REQUEST
@@ -127,6 +135,7 @@ impl ApiError {
             Self::SetupCompleted(_)
             | Self::NameTaken
             | Self::NoLocalPassword
+            | Self::DriveNotReady(_)
             | Self::OidcNoDraft
             | Self::OidcNotTested
             | Self::OidcTrialOutdated => StatusCode::CONFLICT,
@@ -211,7 +220,11 @@ impl ApiError {
                 "Der Anmeldedienst lehnt diesen Server ab. Wahrscheinlich stimmt in den \
                  Einstellungen das Client-Secret nicht. Bitte gib dem lokalen Admin Bescheid"
             }
-            Self::InvalidOidcSetting(reason) | Self::OidcProviderUnusable(reason) => reason,
+            Self::InvalidOidcSetting(reason)
+            | Self::OidcProviderUnusable(reason)
+            | Self::InvalidDriveSetting(reason)
+            | Self::DriveNotReady(reason) => reason,
+            Self::DriveNotConnected(reason) => return reason.clone(),
             Self::OidcNoDraft => "Es gibt keine neuen Einstellungen. Bitte speichere sie zuerst",
             Self::OidcNotTested => {
                 "Die neuen Einstellungen sind noch nicht getestet. \
