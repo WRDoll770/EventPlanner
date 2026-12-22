@@ -65,10 +65,10 @@ function gdtf(name, outputs, channels) {
  */
 export function mvr(fixtures, { channels, node } = {}) {
   const matrix = (x, y, z) => `<Matrix>{1,0,0}{0,1,0}{0,0,1}{${x * 1000},${y * 1000},${z * 1000}}</Matrix>`;
-  const objects = fixtures.map(({ number, x, y, address, cables = "" }) => `
-    <Fixture uuid="${uuid(number)}" name="Spot ${number}">
+  const objects = fixtures.map(({ number, name = `Spot ${number}`, id = 100 + number, x, y, address, cables = "" }) => `
+    <Fixture uuid="${uuid(number)}" name="${name}">
       ${matrix(x, y, 6)}
-      <GDTFSpec>Muster@Spot.gdtf</GDTFSpec><GDTFMode>Standard</GDTFMode><FixtureID>${100 + number}</FixtureID>
+      <GDTFSpec>Muster@Spot.gdtf</GDTFSpec><GDTFMode>Standard</GDTFMode><FixtureID>${id}</FixtureID>
       ${address ? `<Addresses><Address break="0">${address}</Address></Addresses>` : ""}
       <Connections>${cables}</Connections>
     </Fixture>`);

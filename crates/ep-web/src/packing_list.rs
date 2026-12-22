@@ -1,8 +1,8 @@
-use ep_core::{Id, ObjectRef, PackingEntry};
+use ep_core::{Id, ObjectRef, PackingEntry, PackingField};
 use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
-    field_history::OpenHint,
+    field_history::{OpenHint, has_history},
     state::{AppState, Dialog, app_state, on},
     stock_list::{place_text, project_names},
 };
@@ -181,6 +181,12 @@ fn Row(object: ObjectRef, entries: Memo<Vec<PackingEntry>>, step: RwSignal<Step>
             }
         });
     };
+    let quantity_changed =
+        Memo::new(move |_| has_history(state, object, &PackingField::Quantity.to_field()));
+    let show_history = move |_| {
+        let fields = vec![PackingField::Quantity.to_field()];
+        state.dialog.set(Some(Dialog::History(object, fields)));
+    };
     view! {
         <li class="row" class:done=checked>
             <label class="check">
@@ -189,15 +195,26 @@ fn Row(object: ObjectRef, entries: Memo<Vec<PackingEntry>>, step: RwSignal<Step>
                 <span class="row-text"><b>{title}</b>{specifics}{shortage}<OpenHint object /></span>
             </label>
             <Show when=move || step.get() == Step::Packing>
-                <button
-                    class="button"
-                    aria-label=move || format!("Menge ändern: {}", title())
-                    on:click=move |_| {
-                        state.dialog.set(entry.get_untracked().map(Dialog::Quantity));
-                    }
-                >
-                    "Menge"
-                </button>
+                <span class="row-actions">
+                    <Show when=move || quantity_changed.get()>
+                        <button
+                            class="button"
+                            aria-label=move || format!("Verlauf der Menge: {}", title())
+                            on:click=show_history
+                        >
+                            "Verlauf"
+                        </button>
+                    </Show>
+                    <button
+                        class="button"
+                        aria-label=move || format!("Menge ändern: {}", title())
+                        on:click=move |_| {
+                            state.dialog.set(entry.get_untracked().map(Dialog::Quantity));
+                        }
+                    >
+                        "Menge"
+                    </button>
+                </span>
             </Show>
         </li>
     }

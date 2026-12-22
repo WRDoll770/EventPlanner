@@ -426,6 +426,32 @@ async fn admin_status_follows_the_role_of_the_latest_login() {
 }
 
 #[tokio::test]
+async fn admin_from_the_provider_resets_every_local_password_except_the_local_admins() {
+    let (provider, server) = start().await;
+    let admin = TokenPlan::new(&["user", ADMIN_ROLE]);
+    let robin = session_cookie(&provider.sign_in(&server, &admin).await);
+    let kim = server.sign_in("Kim").await;
+    let reset = async |name| {
+        let body = json!({ "name": name, "new_password": "Nebelmaschine-82" });
+        let path = "/api/accounts/password";
+        let answer = server.call(Method::PUT, path, &robin, body).await;
+        answer.status.as_u16()
+    };
+
+    assert_eq!(reset("Kim").await, 403);
+    // Das eigene Konto hat kein Passwort im Event Planner und bekommt auch keins.
+    assert_eq!(reset("robin").await, 404);
+    assert_eq!(server.session(&robin).await.status, 200);
+    assert_eq!(server.session(&kim).await.status, 200);
+    server.sign_in("Kim").await;
+
+    assert_eq!(reset("Alex").await, 204);
+    let body = credentials("Alex", "Nebelmaschine-82");
+    let answer = server.call(Method::POST, "/api/session", "", body).await;
+    assert_eq!(answer.status, 204);
+}
+
+#[tokio::test]
 async fn only_the_configured_role_at_the_configured_place_makes_an_admin() {
     let (provider, server) = start().await;
     for roles in [
