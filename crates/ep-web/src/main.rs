@@ -18,6 +18,7 @@ mod format;
 mod labels;
 mod markdown;
 mod packing_list;
+mod people_page;
 mod plan_dialog;
 mod power;
 mod project_dialog;

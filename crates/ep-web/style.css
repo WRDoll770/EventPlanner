@@ -390,3 +390,13 @@ a.badge { min-height: 44px; padding: 10px 12px; }
   .row.deleted { flex-wrap: wrap; }
   .row.deleted .row-text { flex-basis: 100%; }
 }
+
+/* Personen */
+.people { display: grid; gap: 14px; }
+.person { display: grid; gap: 12px; padding: 16px 20px; border: 1px solid var(--line); border-radius: 14px; }
+.person .row-text { flex: 1 1 220px; }
+.rights { border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 0 20px; }
+.log > .button { margin-top: 12px; }
+@media (max-width: 600px) {
+  .person { padding: 14px; }
+}

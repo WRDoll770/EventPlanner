@@ -9,6 +9,7 @@ use crate::{
     dmx::DmxDialogs,
     field_history::FieldHistoryDialog,
     format::count,
+    people_page::PeoplePage,
     plan_dialog::PlanDialog,
     power::PowerDialogs,
     project_dialog::ProjectDialog,
@@ -101,6 +102,7 @@ pub fn App() -> impl IntoView {
                         Route::WikiHistory(id) => view! { <WikiHistory id /> }.into_any(),
                         Route::Conflicts => view! { <ConflictPage /> }.into_any(),
                         Route::Deleted => view! { <DeletedList /> }.into_any(),
+                        Route::People => view! { <PeoplePage /> }.into_any(),
                         Route::Unknown => view! { <UnknownPage /> }.into_any(),
                     },
                 }}
@@ -162,6 +164,8 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                 | Route::Dmx(_)
         )
     };
+    let is_admin = use_session().is_admin;
+    let on_people = move || route.get() == Route::People;
     let on_deleted = move || route.get() == Route::Deleted;
     let on_stock = move || matches!(route.get(), Route::Stock | Route::StockItem(_));
     let on_wiki = move || {
@@ -214,6 +218,15 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                 >
                     "Gelöschtes"
                 </a>
+                <Show when=move || is_admin.get()>
+                    <a
+                        href=Route::People.to_string()
+                        class:on=on_people
+                        aria-current=move || on_people().then_some("page")
+                    >
+                        "Personen"
+                    </a>
+                </Show>
             </nav>
             <StorageStatus />
             <ThemeChoice />
