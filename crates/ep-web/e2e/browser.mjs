@@ -170,7 +170,8 @@ export async function assertFitsPhone(page) {
       // Bei Haken zählt die ganze Beschriftung, denn sie lässt sich mit antippen.
       const target = element.matches("[type=checkbox], [type=radio]") ? element.closest("label") : element;
       const { height, width, right } = target.getBoundingClientRect();
-      if (width > 0 && (height < 44 || right > innerWidth)) found.push(element.outerHTML.slice(0, 80));
+      const isCut = element.matches("a, button") && element.scrollWidth > element.clientWidth + 1;
+      if (width > 0 && (height < 44 || right > innerWidth || isCut)) found.push(element.outerHTML.slice(0, 80));
     }
     return found;
   });
