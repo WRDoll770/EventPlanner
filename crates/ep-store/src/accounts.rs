@@ -554,7 +554,7 @@ pub fn read_source(row: &SqliteRow) -> Result<LoginSource, StoreError> {
     })
 }
 
-fn read_login(row: &SqliteRow) -> Result<LocalLogin, StoreError> {
+pub fn read_login(row: &SqliteRow) -> Result<LocalLogin, StoreError> {
     Ok(LocalLogin {
         id: read_id(row, "id")?,
         name: read_name(row, "name")?,
