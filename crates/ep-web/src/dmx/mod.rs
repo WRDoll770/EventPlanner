@@ -1,4 +1,4 @@
-//! DMX-Planer: Adressen, Nodes und Kabelwege in einer Draufsicht.
+//! DMX-Planer: Adressen, Nodes und Kabelwege im Plan, von oben oder in 3D.
 
 mod cable_dialog;
 mod fixture_dialog;
@@ -9,6 +9,7 @@ mod map;
 mod node_dialog;
 mod page;
 mod position;
+mod space;
 mod universes;
 mod view;
 

@@ -34,6 +34,7 @@ use crate::{
 use oidc::settings;
 use token::{SessionToken, hash_from_request, random_id, removal_cookie};
 
+pub use accounts::read_id;
 pub use app_password::CalendarLogin;
 pub use oidc::{OidcSettings, watch_oidc_logins};
 pub use password::Password;

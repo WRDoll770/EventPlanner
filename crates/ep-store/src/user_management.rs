@@ -200,7 +200,8 @@ impl Store {
         Ok(true)
     }
 
-    /// Löscht ein Konto mit Anmeldung, Sitzungen, Rechten und App-Passwörtern.
+    /// Löscht ein Konto mit Anmeldung, Sitzungen, Rechten, Dateifreigaben und
+    /// App-Passwörtern.
     /// Kennung und Name bleiben, denn beides steht im Verlauf und im Protokoll.
     ///
     /// Ob das erlaubt ist, prüft vorher [`Person::check_deletion`]. Liefert
@@ -218,6 +219,7 @@ impl Store {
             "DELETE FROM sessions WHERE account = ?",
             "DELETE FROM app_passwords WHERE account = ?",
             "DELETE FROM permissions WHERE account = ?",
+            "DELETE FROM file_shares WHERE account = ?",
             "DELETE FROM oidc_logins WHERE account = ?",
             // Beim lokalen Admin scheitert das, weil die Einrichtung darauf verweist.
             "DELETE FROM local_logins WHERE account = ?",

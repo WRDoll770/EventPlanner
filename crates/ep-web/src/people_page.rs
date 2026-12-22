@@ -475,7 +475,7 @@ fn DeleteDialog(person: Person, people: People) -> impl IntoView {
         <DialogFrame title="Person löschen?" on_close=move |()| close()>
             <p>
                 <b>{person.name}</b>
-                " wird auf allen Geräten abgemeldet und verliert alle Rechte und App-Passwörter. "
+                " wird auf allen Geräten abgemeldet und verliert alle Rechte, Dateifreigaben und App-Passwörter. "
                 "Was ein Gerät noch nicht abgeglichen hat, kommt nicht mehr an."
             </p>
             <p>"Projekte und andere Einträge bleiben, im Verlauf auch der Name."</p>

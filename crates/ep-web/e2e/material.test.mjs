@@ -349,3 +349,25 @@ scenario("aus dem Einplanen heraus lässt sich das erste Material anlegen", asyn
   await button(page, "Anlegen").click();
   await page.getByText("Material angelegt.").waitFor();
 });
+
+scenario("Beim Anlegen und Bearbeiten werden vorhandene Standorte vorgeschlagen", async ({ open }) => {
+  const page = await open();
+  // Was der Browser zum Feld anbietet. Seine Liste selbst ist im Test nicht zu sehen.
+  const suggested = () =>
+    page.getByLabel("Standort", { exact: true }).evaluate((input) => [...input.list.options].map((option) => option.value));
+  await createStock(page, { title: "Hazer", quantity: 2, place: "Regal 4" });
+  await createStock(page, { title: "LED Spot", quantity: 10, place: "Regal 1" });
+  await createStock(page, { title: "Kabel", quantity: 40, place: "Regal 4" });
+  await createStock(page, { title: "Klemmen", quantity: 80 });
+  await button(page, "Neues Material").click();
+  assert.deepEqual(await suggested(), ["Regal 1", "Regal 4"]);
+
+  await page.getByLabel("Titel", { exact: true }).fill("Traverse");
+  await page.getByLabel("Stückzahl").fill("6");
+  await page.getByLabel("Standort", { exact: true }).fill("Halle 2");
+  await button(page, "Anlegen").click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await page.getByRole("link", { name: /Klemmen/ }).click();
+  await button(page, "Bearbeiten").click();
+  assert.deepEqual(await suggested(), ["Halle 2", "Regal 1", "Regal 4"]);
+});

@@ -1,4 +1,4 @@
-//! Verbindung zum Viewer in `model-viewer/`.
+//! Verbindung zum Viewer in `model-viewer/`. Den Plan in 3D zeigt `dmx/space.rs`.
 
 use ep_web_store::{Model, Start};
 use js_sys::{Function, Object, Promise, Reflect};
@@ -54,7 +54,7 @@ impl Drop for Viewer {
 }
 
 /// Lädt den Viewer beim ersten Mal. Die meisten Besuche brauchen ihn nicht.
-async fn library() -> Result<JsValue, JsValue> {
+pub async fn library() -> Result<JsValue, JsValue> {
     let window = window();
     let loaded = Reflect::get(&window, &GLOBAL.into())?;
     if !loaded.is_undefined() {

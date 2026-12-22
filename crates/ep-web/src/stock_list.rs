@@ -193,7 +193,8 @@ pub fn matches(item: &StockItem, query: &str) -> bool {
         .all(|word| text.contains(&word.to_lowercase()))
 }
 
-fn places(items: &[StockItem]) -> BTreeSet<String> {
+/// Alle Standorte, jeder einmal, nach dem Alphabet.
+pub fn places(items: &[StockItem]) -> BTreeSet<String> {
     items
         .iter()
         .map(|item| item.place.clone())
