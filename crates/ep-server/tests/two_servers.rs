@@ -597,10 +597,6 @@ async fn second_server_reads_the_oidc_settings_and_nobody_else_sees_the_secret()
         .finish();
     // Alle Aufgaben dieses Tests laufen im selben Thread.
     let _guard = tracing::subscriber::set_default(subscriber);
-    // Kennt `tracing` nur einen Empfänger, richtet es sich nach dem Thread, der
-    // eine Meldung zuerst erreicht. Das kann ein anderer Test sein, der nichts
-    // sammelt, und dann fehlt sie hier. Ab zwei fragt es immer alle.
-    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
 
     let pair = Pair::new().await;
     pair.line.record();
