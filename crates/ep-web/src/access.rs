@@ -149,14 +149,17 @@ async fn desktop_step() -> Option<Step> {
         Ok(Place::Local) => Step::Open(None),
         Ok(Place::SignedOut { .. }) => return None,
         Ok(Place::SignedIn {
-            id, name, is_admin, ..
+            id,
+            name,
+            is_admin,
+            may_share,
+            ..
         }) => {
             let account = Account {
                 id: id.parse().ok()?,
                 name,
             };
-            // Teilen kann die App noch nicht.
-            session::remember(&account, is_admin, false);
+            session::remember(&account, is_admin, may_share);
             Step::Open(Some(account))
         }
         // Dann lassen sich auch die Daten nicht öffnen. Die Seite zeigt den Grund.

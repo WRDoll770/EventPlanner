@@ -1,15 +1,11 @@
 use std::collections::BTreeSet;
 
 use ep_core::{TempShare, WallTime};
-use ep_sync::temp_share::{DownloadResult, Link};
+use ep_sync::temp_share::{DownloadResult, Link, Share, Status, Transfer, TransferState};
+use ep_web_store::is_desktop_app;
 use leptos::prelude::*;
 
-use super::{
-    place::Place,
-    qr::QrImage,
-    shares::{Share, Status, Transfer, TransferState},
-    use_sharing,
-};
+use super::{place::Place, qr::QrImage, use_sharing};
 use crate::{
     browser::local_time,
     copy_row::CopyRow,
@@ -132,7 +128,7 @@ pub fn ShareCard(link: Link, now: RwSignal<WallTime>) -> impl IntoView {
             <div>
                 <h2 id=heading_id(link) tabindex="-1">{title}</h2>
                 <p role="status" class:problem=move || is_over.get()>{time}</p>
-                {share.has_password().then(|| view! {
+                {share.has_password.then(|| view! {
                     <p class="soft">"Mit Passwort geschützt. Gib es am besten getrennt vom Link weiter."</p>
                 })}
             </div>
@@ -208,10 +204,15 @@ pub fn heading_id(link: Link) -> String {
 /// Beide Wege zum Empfänger. Geht einer nicht, steht dort der Grund.
 #[component]
 fn Places(link: Link) -> impl IntoView {
-    let location = window().location();
-    let place = Place::of(&location.hostname().unwrap_or_default());
-    let is_readable = place.is_readable_by_others(&location.protocol().unwrap_or_default());
-    let address = format!("{}{}", use_session().server.get_untracked(), link.path());
+    let session = use_session();
+    // Die Desktop-App nennt die Adresse erst nach dem Start.
+    let server = Memo::new(move |_| session.server.get());
+    move || places(&server.get(), link)
+}
+
+fn places(server: &str, link: Link) -> impl IntoView + use<> {
+    let (place, is_readable) = Place::of_server(server);
+    let address = format!("{server}{}", link.path());
     let code = move || {
         view! {
             <QrImage text=address.clone() />
@@ -245,8 +246,14 @@ fn Places(link: Link) -> impl IntoView {
             view! {
                 {code()}
                 <p class="warning">
-                    "Der Link gilt nur auf diesem Gerät. Öffne die Seite über die Adresse, unter der "
-                    "auch andere den Server erreichen."
+                    "Der Link gilt nur auf diesem Gerät. "
+                    {if is_desktop_app() {
+                        "Verbinde die App über die Adresse, unter der auch andere den Server \
+                         erreichen."
+                    } else {
+                        "Öffne die Seite über die Adresse, unter der auch andere den Server \
+                         erreichen."
+                    }}
                 </p>
             }
             .into_any(),
@@ -270,8 +277,13 @@ fn Places(link: Link) -> impl IntoView {
 fn only_local() -> impl IntoView {
     view! {
         <p class="soft">
-            "Das geht gerade nicht, weil du die Seite über eine lokale Adresse geöffnet hast. Öffne "
-            "sie über die Internetadresse des Servers, dann steht der Code hier."
+            {if is_desktop_app() {
+                "Das geht gerade nicht, weil die App über eine lokale Adresse mit dem Server \
+                 verbunden ist. Mit der Internetadresse des Servers steht der Code hier."
+            } else {
+                "Das geht gerade nicht, weil du die Seite über eine lokale Adresse geöffnet hast. \
+                 Öffne sie über die Internetadresse des Servers, dann steht der Code hier."
+            }}
         </p>
     }
 }

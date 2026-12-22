@@ -1,42 +1,57 @@
-//! Was dieser Browser gerade teilt. Ohne Netz und Uhr, damit es sich testen lässt.
+//! Was dieses Gerät gerade teilt. Ohne Netz und Uhr, damit es sich testen lässt.
+//!
+//! Auf der Website führt die Seite selbst Buch, in der Desktop-App die App. Von
+//! dort kommt der Stand als JSON in die Oberfläche, ohne Schlüssel und Passwörter.
 
 use std::{collections::BTreeSet, fmt, time::Duration};
 
 use ep_core::WallTime;
-use ep_sync::temp_share::{
-    DeviceMessage, DownloadResult, Link, OfferedFile, Refusal, ServerMessage, ShareKey,
-};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use super::{DeviceMessage, DownloadResult, Link, OfferedFile, Refusal, ServerMessage, ShareKey};
 
 /// So viele Downloads zeigt ein Tempshare höchstens, laufende immer.
 const SHOWN_DOWNLOADS: usize = 8;
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Share {
-    key: ShareKey,
+    /// Nur dort vorhanden, wo auch gesendet wird.
+    #[serde(skip)]
+    secret: Option<Secret>,
     pub link: Link,
     pub files: Vec<OfferedFile>,
-    password: Option<String>,
+    pub has_password: bool,
     pub status: Status,
-    /// Dateien, an die der Browser nicht mehr herankommt, als Stellen in `files`.
+    /// Dateien, die sich nicht mehr lesen lassen, als Stellen in `files`.
     pub unreadable: BTreeSet<usize>,
     /// Der neueste steht vorn.
     pub downloads: Vec<Transfer>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Womit sich ein Tempshare nach einem Verbindungsabbruch wieder anmelden lässt.
+#[derive(Clone, PartialEq)]
+struct Secret {
+    key: ShareKey,
+    password: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Status {
     /// Der Server hat noch nicht geantwortet.
     Offering {
         duration: Duration,
     },
     Shared {
+        #[serde(serialize_with = "write_time", deserialize_with = "read_time")]
         until: WallTime,
     },
     Over(Over),
 }
 
 /// Warum ein Tempshare ohne Zutun der Person vorbei ist.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Over {
     Refused(Refusal),
     EndedByServer,
@@ -59,7 +74,7 @@ impl fmt::Display for Over {
 }
 
 /// Ein Download aus Sicht des Absenders.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Transfer {
     number: u64,
     /// Stelle in [`Share::files`].
@@ -71,7 +86,8 @@ pub struct Transfer {
     pub state: TransferState,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TransferState {
     Running,
     /// Seit dem letzten Verbindungsabbruch kam dazu nichts mehr.
@@ -99,17 +115,13 @@ impl Share {
     ) -> Self {
         Self {
             link: key.link(),
-            key,
             files,
-            password,
+            has_password: password.is_some(),
+            secret: Some(Secret { key, password }),
             status: Status::Offering { duration },
             unreadable: BTreeSet::new(),
             downloads: Vec::new(),
         }
-    }
-
-    pub const fn has_password(&self) -> bool {
-        self.password.is_some()
     }
 
     pub const fn is_over(&self) -> bool {
@@ -122,7 +134,7 @@ impl Share {
             .any(|transfer| transfer.state == TransferState::Running)
     }
 
-    /// Ginge beim Schließen der Seite etwas verloren?
+    /// Ginge beim Schließen etwas verloren?
     fn is_busy(&self, now: WallTime) -> bool {
         match self.status {
             Status::Offering { .. } => true,
@@ -135,15 +147,16 @@ impl Share {
     /// nur die restliche Zeit, sonst begänne sie nach einem Neustart des Servers
     /// von vorn.
     fn offer(&self, now: WallTime) -> Option<DeviceMessage> {
+        let Secret { key, password } = self.secret.clone()?;
         let duration_ms = match self.status {
             Status::Offering { duration } => millis(duration),
             Status::Shared { until } => until.as_unix_millis().saturating_sub(now.as_unix_millis()),
             Status::Over(_) => return None,
         };
         Some(DeviceMessage::Offer {
-            key: self.key.clone(),
+            key,
             files: self.files.clone(),
-            password: self.password.clone(),
+            password,
             duration_ms,
         })
     }
@@ -179,11 +192,20 @@ pub fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
+fn write_time<S: Serializer>(time: &WallTime, serializer: S) -> Result<S::Ok, S::Error> {
+    time.as_unix_millis().serialize(serializer)
+}
+
+fn read_time<'de, D: Deserializer<'de>>(deserializer: D) -> Result<WallTime, D::Error> {
+    u64::deserialize(deserializer).map(WallTime::from_unix_millis)
+}
+
 /// Der neueste steht vorn.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Shares {
     list: Vec<Share>,
     /// Von der Person beendet, aber der Server weiß es noch nicht.
+    #[serde(skip)]
     to_end: Vec<Link>,
 }
 
@@ -207,6 +229,11 @@ impl Shares {
 
     pub fn is_busy(&self, now: WallTime) -> bool {
         self.list.iter().any(|share| share.is_busy(now))
+    }
+
+    /// Lädt gerade jemand?
+    pub fn is_loading(&self) -> bool {
+        self.list.iter().any(Share::is_loading)
     }
 
     /// Hat der Server noch etwas zu erfahren oder zu holen?
@@ -257,7 +284,7 @@ impl Shares {
         }
     }
 
-    /// Der Browser kann diese Datei nicht mehr lesen.
+    /// Diese Datei lässt sich nicht mehr lesen.
     pub fn unreadable(&mut self, link: Link, file: usize) {
         if let Some(share) = self.get_mut(link) {
             share.unreadable.insert(file);
@@ -395,6 +422,36 @@ mod tests {
         assert_eq!(offered_time(&mut shares, 601_000), Some(3_000_000));
         // Abgelaufene bleiben angemeldet, damit sie sich verlängern lassen.
         assert_eq!(offered_time(&mut shares, u64::MAX), Some(0));
+    }
+
+    #[test]
+    fn the_page_of_the_app_sees_everything_but_the_secrets() {
+        let (mut shares, link) = shares();
+        shares.apply(&started(link, 1), at(0));
+        shares.unreadable(link, 0);
+        for message in [
+            ServerMessage::Shared {
+                link,
+                remaining_ms: 1_000,
+            },
+            ServerMessage::Refused {
+                link,
+                reason: Refusal::TooMany,
+            },
+        ] {
+            shares.apply(&message, at(5));
+            let text = serde_json::to_string(&shares).unwrap();
+            let key = serde_json::to_string(&ShareKey::from_bytes([1; 32])).unwrap();
+            assert!(!text.contains("geheim") && !text.contains(key.trim_matches('"')));
+            let mut read: Shares = serde_json::from_str(&text).unwrap();
+            let (seen, own) = (read.get(link).unwrap(), shares.get(link).unwrap());
+            assert!(seen.status == own.status && seen.files == own.files);
+            assert!(seen.has_password && seen.unreadable == own.unreadable);
+            assert!(seen.downloads == own.downloads);
+            assert_eq!(read.is_busy(at(6)), shares.is_busy(at(6)));
+            // Ohne Schlüssel lässt sich damit nichts anbieten.
+            assert!(read.greeting(at(6)).is_empty());
+        }
     }
 
     #[test]

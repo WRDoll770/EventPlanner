@@ -12,7 +12,10 @@ use ep_json::{
 };
 use ep_sync::{
     Fault,
-    client::{self, Problem, Settings, Status, SyncClient, device_key, normalize_address},
+    client::{
+        self, Problem, Settings, ShareClient, Status, SyncClient, device_key, normalize_address,
+    },
+    temp_share::{self, ChosenFiles, ShareOverview},
 };
 use tokio::{
     sync::{RwLock, watch},
@@ -68,6 +71,8 @@ struct Counters {
 struct Online {
     workspace: Workspace,
     sync: SyncClient,
+    /// Endet beim Abmelden, so wie die Tempshares auf dem Server.
+    shares: ShareClient,
     watching: JoinHandle<()>,
 }
 
@@ -318,7 +323,10 @@ impl Backend {
             return Err(AppError::InvalidRequest);
         };
         online.workspace.store.forget_main_server().await?;
-        *online = self.0.go_online(address, login).await?;
+        let mut new = self.0.go_online(address, login).await?;
+        // Was gerade geteilt wird, hat mit dem Abgleich nichts zu tun.
+        std::mem::swap(&mut new.shares, &mut online.shares);
+        *online = new;
         self.0.announce(false);
         Ok(())
     }
@@ -367,6 +375,72 @@ impl Backend {
         self.0.announce(true);
         Ok(())
     }
+
+    /// Wartet, bis sich beim Teilen seit `seen` etwas geändert hat. Bei 0 kommt
+    /// die Antwort sofort.
+    pub async fn shares(&self, seen: u64) -> Result<ShareOverview, AppError> {
+        let mut overview = self.sharing(ShareClient::overview).await?;
+        // Scheitert, sobald sich die Person abmeldet.
+        let now = overview.wait_for(|now| now.version != seen).await;
+        now.map(|now| now.clone())
+            .map_err(|_| AppError::NotSignedIn)
+    }
+
+    /// Merkt sich, was die Person im Fenster des Systems ausgewählt hat. Die
+    /// Oberfläche erfährt nur Namen und Größen und kann nur das teilen.
+    pub async fn choose_files(&self, paths: Vec<PathBuf>) -> Result<ChosenFiles, AppError> {
+        let current = self.0.current.read().await;
+        let online = current.online.as_ref().ok_or(AppError::NotSignedIn)?;
+        Ok(online.shares.choose(paths).await?)
+    }
+
+    /// Teilt die Auswahl `chosen`, siehe [`ChosenFiles::id`].
+    pub async fn share(
+        &self,
+        chosen: &str,
+        password: Option<String>,
+        duration: Duration,
+    ) -> Result<temp_share::Link, AppError> {
+        Ok(self
+            .sharing(|shares| shares.share(chosen, password, duration))
+            .await??)
+    }
+
+    pub async fn extend_share(
+        &self,
+        link: temp_share::Link,
+        duration: Duration,
+    ) -> Result<(), AppError> {
+        self.sharing(|shares| shares.extend(link, duration)).await
+    }
+
+    /// Beendet das Teilen, falls es noch läuft, und nimmt es aus der Liste.
+    pub async fn end_share(&self, link: temp_share::Link) -> Result<(), AppError> {
+        self.sharing(|shares| shares.remove(link)).await
+    }
+
+    /// Bräche beim Beenden der App etwas ab?
+    pub async fn is_sharing(&self) -> bool {
+        self.sharing(ShareClient::is_busy).await.unwrap_or(false)
+    }
+
+    /// Lädt gerade jemand etwas von diesem Rechner?
+    pub async fn is_loading(&self) -> bool {
+        self.sharing(ShareClient::is_loading).await.unwrap_or(false)
+    }
+
+    /// Siehe [`ShareClient::ask_to_close`].
+    pub async fn ask_to_close(&self, asks: bool) -> bool {
+        self.sharing(|shares| shares.ask_to_close(asks))
+            .await
+            .unwrap_or(false)
+    }
+
+    async fn sharing<T>(&self, use_it: impl FnOnce(&ShareClient) -> T) -> Result<T, AppError> {
+        let current = self.0.current.read().await;
+        let online = current.online.as_ref().ok_or(AppError::NotSignedIn)?;
+        Ok(use_it(&online.shares))
+    }
 }
 
 impl Current {
@@ -398,6 +472,7 @@ impl Current {
             id: login.account.id.clone(),
             name: login.account.name.clone(),
             is_admin: login.account.is_admin,
+            may_share: login.account.may(Permission::ShareTemporarily),
             link,
             problem,
         }
@@ -455,6 +530,7 @@ impl Shared {
             addresses: vec![address.to_owned()],
             session: login.session.clone(),
         };
+        let shares = ShareClient::start(address, login.session.clone())?;
         let sync = SyncClient::start(store.clone(), settings).await?;
         let watching = tokio::spawn(watch_sync(
             Arc::downgrade(self),
@@ -469,6 +545,7 @@ impl Shared {
                 author,
             },
             sync,
+            shares,
             watching,
         })
     }
@@ -526,6 +603,12 @@ async fn watch_sync(
             shared.announce(new_revision != revision);
         }
         revision = new_revision;
+        if is_online
+            && !was_online
+            && let Some(online) = &shared.current.read().await.online
+        {
+            online.shares.wake();
+        }
         if is_check || (is_online && !was_online) {
             shared.refresh_account(&address, &session).await;
         }

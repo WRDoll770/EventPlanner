@@ -2,6 +2,7 @@
 
 mod address;
 mod connection;
+mod temp_share;
 
 use std::{error::Error, fmt, sync::Arc, time::Duration};
 
@@ -22,6 +23,7 @@ pub(crate) use address::Address as SocketAddress;
 pub use address::{BadAddress, normalize_address};
 #[cfg(feature = "peer")]
 pub(crate) use connection::{SEND_TIMEOUT, SETUP_TIMEOUT, SILENCE_TIMEOUT, Socket, open_socket};
+pub use temp_share::{ShareClient, ShareError};
 
 /// Woher das Gerät seine Daten bekommt.
 #[derive(Clone)]

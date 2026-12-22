@@ -18,6 +18,10 @@ use crate::{
     message::to_json,
 };
 
+mod shares;
+
+pub use shares::{Over, Share, Shares, Status, Transfer, TransferState, millis};
+
 /// Hier meldet sich das Originalgerät an.
 pub const PATH: &str = "/api/temp-shares";
 /// Davor steht die Adresse des Servers, dahinter der [`Link`].
@@ -122,6 +126,30 @@ impl OfferedFile {
             modified_at: WallTime::from_unix_millis(self.modified_at),
         }
     }
+}
+
+/// Dateien, die die Person im Fenster des Systems gewählt hat. Die Oberfläche der
+/// Desktop-App erfährt davon nur dies und nie, wo sie liegen.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChosenFiles {
+    /// Damit teilt die Oberfläche genau diese Auswahl.
+    pub id: String,
+    pub files: Vec<OfferedFile>,
+}
+
+/// Alles zum Teilen, was die Desktop-App ihrer Oberfläche zeigt.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ShareOverview {
+    /// Steigt mit jeder Änderung.
+    pub version: u64,
+    pub shares: Shares,
+    pub is_connected: bool,
+    /// Ist die Verbindung weg oder gar nicht erst zustande gekommen?
+    pub is_broken: bool,
+    /// Woran die Verbindung scheitert, falls es nicht am Netz liegt.
+    pub problem: Option<String>,
+    /// Die Person will die App schließen, obwohl sie noch teilt.
+    pub asks_to_close: bool,
 }
 
 /// Vom Originalgerät an den Server.

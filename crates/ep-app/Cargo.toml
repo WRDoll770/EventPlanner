@@ -14,7 +14,13 @@ workspace = true
 [features]
 # Das Fenster. Ohne dieses Feature lassen sich Speichern und Laden überall
 # prüfen, auch wo die Systembibliotheken für Tauri fehlen.
-window = ["dep:tauri", "dep:tauri-build"]
+window = [
+    "dep:keepawake",
+    "dep:tauri",
+    "dep:tauri-build",
+    "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-single-instance",
+]
 # Nimmt die gebaute Website in die App auf. `tauri build` schaltet es selbst ein.
 custom-protocol = ["tauri?/custom-protocol"]
 
@@ -35,13 +41,23 @@ ep-json = { path = "../ep-json" }
 ep-store = { path = "../ep-store" }
 ep-sync = { path = "../ep-sync", features = ["client"] }
 getrandom = "0.4.4"
+# Verhindert auf allen drei Systemen, dass der Rechner einschläft.
+keepawake = { version = "0.6.1", optional = true }
 # Dieselbe Version und Verschlüsselung wie im Server. Vertraut den Zertifikaten
 # des Betriebssystems, so wie der Abgleich.
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-native-roots"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tauri = { version = "2.13.1", optional = true, features = [] }
+# Das Fenster des Systems zum Auswählen von Dateien.
+tauri-plugin-dialog = { version = "2.9.0", optional = true }
+# Ein zweiter Start holt das Fenster zurück, statt dieselben Daten zu öffnen.
+tauri-plugin-single-instance = { version = "2.5.5", optional = true }
 tokio = { version = "1.55.0", features = ["macros", "rt", "sync", "time"] }
+
+# Das Symbol neben der Uhr. Linux bekommt keins, siehe `background.rs`.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tauri = { version = "2.13.1", optional = true, features = ["tray-icon"] }
 
 [dev-dependencies]
 ep-server = { path = "../ep-server" }

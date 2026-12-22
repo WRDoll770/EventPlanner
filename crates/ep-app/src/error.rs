@@ -2,7 +2,7 @@ use std::{error::Error, fmt, io};
 
 use ep_core::{Denied, Permission, TimestampsExhausted};
 use ep_store::StoreError;
-use ep_sync::client::{BadAddress, StartError};
+use ep_sync::client::{BadAddress, ShareError, StartError};
 
 /// Warum die App nichts laden oder speichern konnte.
 ///
@@ -28,6 +28,7 @@ pub enum AppError {
     NoPlanner,
     NotSignedIn,
     MissingPermission(Permission),
+    Share(ShareError),
 }
 
 impl fmt::Display for AppError {
@@ -63,6 +64,7 @@ impl fmt::Display for AppError {
             Self::MissingPermission(permission) => {
                 write!(f, "{}.", Denied::MissingPermission(*permission))
             }
+            Self::Share(error) => write!(f, "{error}."),
         }
     }
 }
@@ -76,6 +78,7 @@ impl Error for AppError {
             Self::Clock(error) => Some(error),
             Self::Address(error) => Some(error),
             Self::Http(error) => Some(error),
+            Self::Share(error) => Some(error),
             Self::InvalidRequest
             | Self::OtherAccount
             | Self::ServerFailed
@@ -101,6 +104,12 @@ impl From<StoreError> for AppError {
 impl From<BadAddress> for AppError {
     fn from(error: BadAddress) -> Self {
         Self::Address(error)
+    }
+}
+
+impl From<ShareError> for AppError {
+    fn from(error: ShareError) -> Self {
+        Self::Share(error)
     }
 }
 

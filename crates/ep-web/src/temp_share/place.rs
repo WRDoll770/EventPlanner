@@ -11,6 +11,14 @@ pub enum Place {
 }
 
 impl Place {
+    /// Für die Adresse des Servers, zum Beispiel `https://planer.example.com`.
+    /// Dazu, ob unterwegs jemand mitlesen kann.
+    pub fn of_server(address: &str) -> (Self, bool) {
+        let (protocol, rest) = address.split_once("//").unwrap_or(("", address));
+        let place = Self::of(without_port(rest));
+        (place, place.is_readable_by_others(protocol))
+    }
+
     /// `host` ist der Servername aus der Adresse, IPv6 in eckigen Klammern.
     pub fn of(host: &str) -> Self {
         let host = host.trim_end_matches('.').to_lowercase();
@@ -55,9 +63,33 @@ impl Place {
     }
 }
 
+/// Bei IPv6 stehen auch in der Adresse selbst Doppelpunkte, dann aber in Klammern.
+fn without_port(host: &str) -> &str {
+    match host.rsplit_once(':') {
+        Some((name, port)) if !port.ends_with(']') => name,
+        _ => host,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_address_of_the_server_decides() {
+        for (address, place, is_readable) in [
+            ("https://planer.example.com", Place::Internet, false),
+            ("https://planer.example.com:8443", Place::Internet, false),
+            ("http://192.168.0.5:8080", Place::LocalNetwork, true),
+            ("https://192.168.0.5", Place::LocalNetwork, false),
+            ("http://127.0.0.1:8080", Place::ThisDevice, false),
+            ("http://[::1]:8080", Place::ThisDevice, false),
+            ("http://[::1]", Place::ThisDevice, false),
+            ("https://[fd00::1]", Place::LocalNetwork, false),
+        ] {
+            assert_eq!(Place::of_server(address), (place, is_readable), "{address}");
+        }
+    }
 
     #[test]
     fn addresses_are_told_apart() {

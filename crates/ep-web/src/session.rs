@@ -101,10 +101,7 @@ impl Session {
                 window().location().origin().unwrap_or_default()
             }),
             is_admin: RwSignal::new(account.is_some() && read(ACCOUNT_IS_ADMIN).is_some()),
-            // Die Desktop-App kann das noch nicht.
-            may_share: RwSignal::new(
-                account.is_some() && !is_desktop_app() && read(ACCOUNT_MAY_SHARE).is_some(),
-            ),
+            may_share: RwSignal::new(account.is_some() && read(ACCOUNT_MAY_SHARE).is_some()),
             account: StoredValue::new(account),
             problem: RwSignal::new(None),
             backups: RwSignal::new(None),

@@ -5,6 +5,8 @@
 //! Wunsch mit einem Hauptserver ab.
 
 mod backend;
+#[cfg(feature = "window")]
+mod background;
 mod error;
 mod identity;
 mod saved;
@@ -16,4 +18,4 @@ mod workspace;
 pub use backend::Backend;
 pub use error::AppError;
 #[cfg(feature = "window")]
-pub use window::{app, context};
+pub use window::{ChooseFiles, app, app_with_files, context};

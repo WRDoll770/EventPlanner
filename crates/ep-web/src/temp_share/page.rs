@@ -82,11 +82,24 @@ pub fn SharePage() -> impl IntoView {
                 })
         }}
         <Show when=move || !links.read().is_empty()>
-            <p class="stay-open">
-                <b>"Lass diese Seite offen, solange andere laden."</b>
-                " Schließt du sie oder schläft das Gerät ein, bricht die Übertragung ab. Auf dem Handy "
-                "muss auch der Bildschirm an bleiben."
-            </p>
+            {if is_desktop_app() {
+                view! {
+                    <p class="stay-open">
+                        <b>"Du kannst das Fenster schließen, das Teilen geht im Hintergrund weiter."</b>
+                        " Solange jemand lädt, schläft der Rechner nicht von selbst ein."
+                    </p>
+                }
+                    .into_any()
+            } else {
+                view! {
+                    <p class="stay-open">
+                        <b>"Lass diese Seite offen, solange andere laden."</b>
+                        " Schließt du sie oder schläft das Gerät ein, bricht die Übertragung ab. Auf dem "
+                        "Handy muss auch der Bildschirm an bleiben."
+                    </p>
+                }
+                    .into_any()
+            }}
         </Show>
         <ul class="shares">
             <For each=move || links.get() key=|link| *link let:link>
@@ -98,9 +111,6 @@ pub fn SharePage() -> impl IntoView {
 
 /// Warum sich gerade nichts Neues teilen lässt.
 fn obstacle(connection: Connection, may_share: bool) -> Option<&'static str> {
-    if is_desktop_app() {
-        return Some("In der Desktop-App geht das noch nicht. Öffne dafür die Website im Browser.");
-    }
     match connection {
         Connection::NoServer => Some(
             "Zum Teilen braucht es einen Server, der die Dateien weiterreicht. Hier gibt es keinen.",
