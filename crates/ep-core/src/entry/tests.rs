@@ -7,7 +7,7 @@ const KIM: Id = Id::from_u128(0x10);
 const ALEX: Id = Id::from_u128(0x20);
 const DEVICE: Id = Id::from_u128(0xa);
 const CASE: ObjectRef = ObjectRef {
-    project: Id::from_u128(1),
+    project: Id::from_u128(10),
     object: Id::from_u128(2),
 };
 const NOON: u64 = 1_800_000_000_000;
@@ -106,14 +106,19 @@ fn change_needs_the_permission_to_edit_projects() {
 }
 
 #[test]
-fn material_has_its_own_permission() {
+fn material_and_wiki_have_their_own_permissions() {
     let material = Entry::Change(ChangeContent {
         object: crate::StockItem::object(Id::from_u128(2)),
         ..change(1, ALEX, NOON, "Kabel")
     });
+    let page = Entry::Change(ChangeContent {
+        object: crate::WikiPage::object(Id::from_u128(2)),
+        ..change(1, ALEX, NOON, "Hazer")
+    });
     let project = Entry::Change(change(1, ALEX, NOON, "Kiste"));
     for (entry, needed) in [
         (material, Permission::EditMaterial),
+        (page, Permission::EditWiki),
         (project, Permission::EditProjects),
     ] {
         for permission in Permission::ALL {

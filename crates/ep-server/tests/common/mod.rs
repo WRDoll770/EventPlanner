@@ -46,7 +46,7 @@ pub fn now() -> WallTime {
 
 pub fn case(number: u128) -> ObjectRef {
     ObjectRef {
-        project: Id::from_u128(1),
+        project: Id::from_u128(10),
         object: Id::from_u128(number),
     }
 }

@@ -95,7 +95,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 ]
 ```
 
-Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt vier Rechte:
+Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt fünf Rechte:
 
 | `permission` | Recht |
 | --- | --- |
@@ -103,6 +103,7 @@ Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt vier Rechte
 | `view_all_files` | Alle Dateien sehen |
 | `edit_material` | Material bearbeiten |
 | `resolve_conflicts` | Konflikte entscheiden |
+| `edit_wiki` | Wiki bearbeiten |
 
 - **Rechte gelten sofort**, auch auf Geräten, die gerade verbunden sind. Änderungen, die ein Gerät ohne Verbindung gemacht hat, prüft der Server erst beim Abgleich. Fehlt das Recht dann, lehnt er sie ab.
 - **Admins** dürfen auch ohne Einzelrechte alles. `is_admin` lässt sich nur ansehen, nicht ändern.

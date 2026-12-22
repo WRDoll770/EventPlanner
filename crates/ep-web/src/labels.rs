@@ -2,7 +2,7 @@
 
 use ep_core::{
     Action, Date, Field, History, Id, ObjectRef, PackingField, Project, ProjectField, StockField,
-    StockItem, UnitField, Value, WallTime,
+    StockItem, UnitField, Value, WallTime, WikiField, WikiPage,
 };
 use ep_web_store::Account;
 
@@ -24,6 +24,7 @@ pub fn object_name(current: &History, object: ObjectRef) -> String {
             Some(Value::Id(id)) => material(id).or_else(|| Some("Gelöschtes Material".to_owned())),
             _ => None,
         },
+        Kind::WikiPage => named(object, WikiField::Title.to_field()),
         Kind::Other => None,
     }
     .unwrap_or_else(|| "Ohne Namen".to_owned())
@@ -37,6 +38,7 @@ pub fn object_kind(current: &History, object: ObjectRef) -> String {
         Kind::Stock => "Material".to_owned(),
         Kind::Unit => "Einzelnes Gerät".to_owned(),
         Kind::PackingEntry => format!("Packliste von {}", project()),
+        Kind::WikiPage => "Wiki-Seite".to_owned(),
         Kind::Other => format!("Eintrag in {}", project()),
     }
 }
@@ -47,6 +49,7 @@ enum Kind {
     Stock,
     Unit,
     PackingEntry,
+    WikiPage,
     Other,
 }
 
@@ -54,6 +57,9 @@ impl Kind {
     fn of(current: &History, object: ObjectRef) -> Self {
         if object == Project::object(object.object) {
             return Self::Project;
+        }
+        if object == WikiPage::object(object.object) {
+            return Self::WikiPage;
         }
         let state = current.object_state(object);
         let has = |field| {
@@ -128,7 +134,19 @@ pub fn field_label(field: &Field) -> String {
         };
         (known.to_field(), label)
     });
-    let mut labels = project.into_iter().chain(stock).chain(unit).chain(packing);
+    let wiki = WikiField::ALL.map(|known| {
+        let label = match known {
+            WikiField::Title => "Titel",
+            WikiField::Text => "Text",
+        };
+        (known.to_field(), label)
+    });
+    let mut labels = project
+        .into_iter()
+        .chain(stock)
+        .chain(unit)
+        .chain(packing)
+        .chain(wiki);
     labels
         .find(|(known, _)| known == field)
         .map_or_else(|| field.as_str().to_owned(), |(_, label)| label.to_owned())
@@ -177,7 +195,7 @@ mod tests {
 
     use super::*;
 
-    const GALA: Id = Id::from_u128(1);
+    const GALA: Id = Id::from_u128(10);
     const LAMP: Id = Id::from_u128(2);
 
     fn set(field: Field, value: Value) -> Action {
@@ -208,12 +226,14 @@ mod tests {
     fn every_kind_of_object_has_a_name() {
         let (project, lamp) = (Project::object(GALA), StockItem::object(LAMP));
         let unit = StockItem::object(Id::from_u128(3));
+        let page = WikiPage::object(Id::from_u128(6));
         let base = [
             (project, text(ProjectField::Name.to_field(), "Gala")),
             (lamp, text(StockField::Title.to_field(), "Lampe")),
             (unit, set(Field::new("unit.material"), Value::Id(LAMP))),
             (unit, text(UnitField::Note.to_field(), "Kratzer")),
             (project, Action::Delete),
+            (page, text(WikiField::Title.to_field(), "Hazer")),
         ];
         let plan = PackingEntry::plan(&History::default(), GALA, LAMP, 2, Id::from_u128(4));
         let packed = plan[0].0;
@@ -227,6 +247,7 @@ mod tests {
             (lamp, "Lampe", "Material"),
             (unit, "Kratzer", "Einzelnes Gerät"),
             (packed, "Lampe", "Packliste von Gala"),
+            (page, "Hazer", "Wiki-Seite"),
             (other, "Ohne Namen", "Eintrag in Gala"),
         ] {
             assert_eq!(object_name(&current, object), name);
@@ -252,6 +273,7 @@ mod tests {
         assert_eq!(value_text(&none, &note, &Value::Empty), "Leer");
         assert_eq!(value_text(&none, &note, &Value::Bool(true)), "Ja");
         assert_eq!(field_label(&period), "Dauer");
+        assert_eq!(field_label(&WikiField::Text.to_field()), "Text");
         assert_eq!(field_label(&Field::new("neu.feld")), "neu.feld");
     }
 

@@ -50,7 +50,7 @@ Kennt der Server die letzte Bestätigung des Geräts nicht, etwa nach dem Einspi
 ## Was nur der Server festlegt
 
 - **Verfasser:** Der Eintrag muss von der angemeldeten Person stammen. Änderungen einer anderen Person bleiben im Postausgang, bis sie sich wieder anmeldet.
-- **Rechte:** Der Server liest sie für jede Gruppe neu. Wer abgemeldet wird, bekommt spätestens nach 20 Sekunden nichts mehr, bei einer Sperre des Kontos sofort. Änderungen am Material brauchen „Material bearbeiten“, alle anderen „Projekte bearbeiten“, Entscheidungen „Konflikte entscheiden“. Einen Eintrag, der jemanden zum Admin macht, gibt es nicht.
+- **Rechte:** Der Server liest sie für jede Gruppe neu. Wer abgemeldet wird, bekommt spätestens nach 20 Sekunden nichts mehr, bei einer Sperre des Kontos sofort. Änderungen am Material brauchen „Material bearbeiten“, Änderungen an Wiki-Seiten „Wiki bearbeiten“, alle anderen „Projekte bearbeiten“, Entscheidungen „Konflikte entscheiden“. Einen Eintrag, der jemanden zum Admin macht, gibt es nicht.
 - **Recht zu entscheiden:** Ob die Person bei ihrer Änderung Konflikte entscheiden durfte, steht in der Bestätigung. So kommen alle Geräte zum selben Ergebnis.
 - **Endgültige Zeit:** Liegt die Zeit eines Eintrags in der Zukunft, gilt stattdessen die Zeit der Ankunft. Er kommt dabei immer nach allem, worauf er sich bezieht. Sonst gewänne ein Gerät mit falscher Uhr jeden Vergleich. Die ursprüngliche Zeit bleibt gespeichert, weil die Unterschrift des Geräts sonst nicht mehr passte.
 
@@ -103,7 +103,7 @@ Nach einer Abmeldung oder wenn ein anderer Server antwortet, versucht es das Ger
 
 ## Grenzen
 
-- Alle angemeldeten Konten bekommen alle Projekte. Rechte zum Ansehen einzelner Projekte gibt es in den Anforderungen nicht.
+- Alle angemeldeten Konten bekommen alle Projekte und alle Seiten des Wikis. Rechte zum Ansehen einzelner Projekte gibt es in den Anforderungen nicht.
 - Ändert ein Admin die Rechte, erfährt ein verbundenes Gerät das erst aus einer Ablehnung oder über `GET /api/session`.
 - Nach dem Einspielen eines Backups schickt jedes Gerät nur seine eigenen Einträge erneut. Was ein verlorenes Gerät geschrieben hat, holen die anderen nicht zurück (#129).
 - Baut eine angenommene Änderung auf einer abgelehnten auf, bleibt diese bei allen anderen als fehlend vermerkt (`ObjectState::missing`).

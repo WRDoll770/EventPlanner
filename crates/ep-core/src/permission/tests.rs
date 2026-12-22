@@ -33,6 +33,7 @@ fn matching_object(permission: Permission) -> Object {
         Permission::ViewAllFiles => Object::File(id),
         Permission::EditMaterial => Object::Material(id),
         Permission::ResolveConflicts => Object::Conflict(id),
+        Permission::EditWiki => Object::WikiPage(id),
     }
 }
 
@@ -275,7 +276,8 @@ fn codes_name_exactly_one_permission() {
             "edit_projects",
             "view_all_files",
             "edit_material",
-            "resolve_conflicts"
+            "resolve_conflicts",
+            "edit_wiki"
         ]
     );
     assert_eq!(codes.map(Permission::from_code), Permission::ALL.map(Some));
