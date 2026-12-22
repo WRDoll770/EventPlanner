@@ -212,13 +212,15 @@ impl Runner {
     async fn check_session(&self) -> Result<(), Problem> {
         let SessionInfo {
             account,
+            is_admin,
             may_resolve,
         } = api::session().await?;
         if Some(account.id) != self.session.account_id() {
             // In einem anderen Tab hat sich jemand anderes angemeldet.
             return Err(Problem::NotSignedIn);
         }
-        session::remember(&account);
+        session::remember(&account, is_admin);
+        self.session.is_admin.set(is_admin);
         let names = api::people().await?;
         if self.store.save_people(may_resolve, &names).await? {
             self.state.reload().await;

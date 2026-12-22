@@ -39,6 +39,7 @@ features = [
   "FileList",
   "Headers",
   "HtmlAnchorElement",
+  "HtmlDetailsElement",
   "HtmlDialogElement",
   "HtmlElement",
   "HtmlHeadElement",

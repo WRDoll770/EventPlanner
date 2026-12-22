@@ -20,6 +20,7 @@ mod markdown;
 mod model_page;
 mod model_viewer;
 mod packing_list;
+mod people_page;
 mod plan_dialog;
 mod power;
 mod project_dialog;

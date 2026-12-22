@@ -1,5 +1,7 @@
 //! Anfragen an den Hauptserver, von dem diese Seite stammt.
 
+pub mod accounts;
+
 use std::collections::BTreeMap;
 
 use ep_core::{Id, Permission};
@@ -65,6 +67,7 @@ pub async fn server_info() -> Result<ServerInfo, ApiError> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionInfo {
     pub account: Account,
+    pub is_admin: bool,
     /// Darf die Person Konflikte entscheiden?
     pub may_resolve: bool,
 }
@@ -79,6 +82,7 @@ pub async fn session() -> Result<SessionInfo, ApiError> {
     match (id, text("name"), is_admin, permissions) {
         (Some(id), Some(name), Some(is_admin), Some(permissions)) => Ok(SessionInfo {
             account: Account { id, name },
+            is_admin,
             may_resolve: is_admin
                 || permissions.includes(&Permission::ResolveConflicts.code().into(), 0),
         }),
@@ -100,7 +104,7 @@ pub async fn people() -> Result<BTreeMap<Id, String>, ApiError> {
 }
 
 pub async fn sign_in(name: &str, password: &str) -> Result<(), ApiError> {
-    let body = [("name", name), ("password", password)];
+    let body = [("name", name.into()), ("password", password.into())];
     send("POST", "api/session", &body).await.map(drop)
 }
 
@@ -110,12 +114,16 @@ pub async fn sign_out() -> Result<(), ApiError> {
 
 /// Legt den lokalen Admin an. Angemeldet ist er danach noch nicht.
 pub async fn set_up(code: &str, name: &str, password: &str) -> Result<(), ApiError> {
-    let body = [("code", code), ("name", name), ("password", password)];
+    let body = [
+        ("code", code.into()),
+        ("name", name.into()),
+        ("password", password.into()),
+    ];
     send("POST", "api/setup", &body).await.map(drop)
 }
 
 /// Liefert das JSON der Antwort, bei einer leeren Antwort `null`.
-async fn send(method: &str, path: &str, body: &[(&str, &str)]) -> Result<JsValue, ApiError> {
+async fn send(method: &str, path: &str, body: &[(&str, JsValue)]) -> Result<JsValue, ApiError> {
     let unreachable = |_: JsValue| ApiError::Unreachable;
     let options = web_sys::RequestInit::new();
     options.set_method(method);
@@ -125,7 +133,7 @@ async fn send(method: &str, path: &str, body: &[(&str, &str)]) -> Result<JsValue
     if !body.is_empty() {
         let object = Object::new();
         for (name, value) in body {
-            Reflect::set(&object, &(*name).into(), &(*value).into()).map_err(unreachable)?;
+            Reflect::set(&object, &(*name).into(), value).map_err(unreachable)?;
         }
         let headers = web_sys::Headers::new().map_err(unreachable)?;
         headers
