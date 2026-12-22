@@ -2,11 +2,16 @@
 
 use std::{error::Error, fmt};
 
-use ep_core::{ChangeContent, ConflictView, Id, Person, ProjectFiles, SharingDenied};
+use ep_core::{
+    ChangeContent, ConflictView, FileContent, FileField, Id, Person, ProjectFiles, SharingDenied,
+};
 use sqlx::SqliteConnection;
 
 use crate::{
-    Snapshot, Store, StoreError, accounts::read_id, encoding::id_blob, sync::read_confirmed,
+    Snapshot, Store, StoreError,
+    accounts::read_id,
+    encoding::{SET_TEXT, id_blob},
+    sync::read_confirmed,
 };
 
 /// Warum sich eine Freigabe nicht ändern lässt.
@@ -35,6 +40,34 @@ impl Store {
         // Eine Transaktion, damit Dateien und Freigaben vom selben Stand sind.
         let mut transaction = self.pool.begin().await?;
         load_files(&mut transaction, project).await
+    }
+
+    /// Alle Inhalte, auf die Änderungen nach der Stelle `after` verweisen, auch
+    /// frühere Fassungen und gelöschte Dateien. Dazu die Stelle, ab der es beim
+    /// nächsten Mal weitergeht. Am Anfang ist sie 0.
+    pub async fn file_contents_after(
+        &self,
+        after: i64,
+    ) -> Result<(Vec<FileContent>, i64), StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        let last: Option<i64> = sqlx::query_scalar("SELECT max(number) FROM changes")
+            .fetch_one(&mut *transaction)
+            .await?;
+        let last = last.unwrap_or(0);
+        // Fast immer gibt es nichts Neues.
+        if last <= after {
+            return Ok((Vec::new(), after));
+        }
+        let texts: Vec<String> = sqlx::query_scalar(
+            "SELECT value FROM changes WHERE number > ? AND field = ? AND action = ?",
+        )
+        .bind(after)
+        .bind(FileField::Content.of_file().as_str())
+        .bind(SET_TEXT)
+        .fetch_all(&mut *transaction)
+        .await?;
+        let contents = texts.iter().filter_map(|text| text.parse().ok());
+        Ok((contents.collect(), last))
     }
 
     /// Gibt eine Datei oder einen Ordner für ein Konto frei oder nimmt genau

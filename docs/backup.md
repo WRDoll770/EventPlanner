@@ -88,12 +88,13 @@ Auf einem neuen Rechner richtest du zuerst den Server nach [Server betreiben](se
 
 - **Alle müssen sich neu anmelden.** Sitzungen aus dem Backup gelten nicht mehr.
 - **Änderungen und Entscheidungen kommen zurück.** Sobald sich ein Gerät wieder verbindet, vergleicht es seinen Stand mit dem Server und schickt, was dort fehlt. Das gilt auch für Einträge anderer Personen, die es schon bekommen hatte. Server 2 macht dasselbe. Der Server nimmt nur an, was er selbst früher bestätigt hatte oder was er wie jede neue Änderung prüfen kann.
+- **Dateien holt der Server von Server 2**, falls es einen gibt. Dazu gehören auch frühere Fassungen. Große Dateien brauchen etwas Zeit. Wie viele noch kommen, zeigt [`second.returning_files`](ZWEITER-SERVER.md#zustand).
 - **Endgültig weg ist, was kein Gerät und auch Server 2 nicht mehr hat.** Lass deshalb nach dem Wiederherstellen alle Geräte einmal verbinden, auch die selten benutzten.
 
 Das kommt nicht von selbst zurück:
 
 - **Konten, Rechte, Sperren und App-Passwörter** sind so, wie sie im Backup stehen. Prüfe gleich, ob seitdem jemand gesperrt wurde, ein Recht verloren oder ein Passwort geändert hat, und hole das nach. Neuere Konten legst du neu an. Was solche Personen geschrieben haben, bleibt erhalten, aber ohne ihren Namen.
-- **Dateien** aus der Zeit nach dem Backup fehlen. Angefangene Übertragungen beginnen von vorn.
+- **Dateien** aus der Zeit nach dem Backup fehlen, wenn du keinen zweiten Hauptserver hast oder sie dort noch nicht angekommen waren. Angefangene Übertragungen beginnen von vorn.
 
 Hast du zwei Hauptserver, nimm für Server 1 möglichst ein Backup aus der Zeit nach dem Verbinden. Mit einem älteren gleichen die Geräte nicht mehr ab (#221).
 

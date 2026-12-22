@@ -188,7 +188,11 @@ export async function plan(page, title, quantity) {
 
 /** Prüft, dass nichts übersteht und alles groß genug zum Tippen ist. */
 export async function assertFitsPhone(page) {
-  const problems = await page.evaluate(() => {
+  const problems = await page.evaluate(async () => {
+    // Erst wenn der Browser den Text anordnet, fängt er an, die Schrift zu laden.
+    // Bis sie da ist, gilt eine andere mit anderer Breite.
+    document.body.getBoundingClientRect();
+    await document.fonts.ready;
     const found = [];
     if (document.documentElement.scrollWidth > innerWidth) found.push("breiter als der Bildschirm");
     for (const element of document.querySelectorAll("a, button, input, select, textarea, summary")) {
