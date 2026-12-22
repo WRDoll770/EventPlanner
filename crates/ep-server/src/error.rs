@@ -1,7 +1,7 @@
 use axum::{
     Json,
     http::{HeaderValue, StatusCode, header::RETRY_AFTER},
-    response::{IntoResponse, Response},
+    response::{Html, IntoResponse, Response},
 };
 use ep_core::{Denied, InvalidAccountName, MustWait, SetupAlreadyCompleted};
 use ep_store::StoreError;
@@ -27,6 +27,18 @@ pub enum ApiError {
     NotSignedIn,
     Denied(Denied),
     Busy,
+    /// Das Konto meldet sich über den OIDC-Anbieter an.
+    NoLocalPassword,
+    /// Es ist kein OIDC-Anbieter eingestellt.
+    OidcNotConfigured,
+    /// Zu der Adresse, unter der der Browser den Server aufruft, ist keine
+    /// Rücksprungadresse eingestellt.
+    OidcUnknownAddress,
+    /// Anmeldung nicht in diesem Browser begonnen oder zu lange her.
+    OidcAttemptMissing,
+    OidcUnavailable,
+    /// Abgebrochen oder abgelehnt. Der Grund steht nur im Protokoll.
+    OidcFailed,
     /// Die Ursache steht nur im Protokoll.
     Internal,
 }
@@ -41,14 +53,18 @@ impl ApiError {
         match self {
             Self::BadBody(status) => *status,
             Self::InvalidName(_) | Self::PasswordLength => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::WrongLogin | Self::NotSignedIn => StatusCode::UNAUTHORIZED,
+            Self::OidcAttemptMissing | Self::OidcUnknownAddress => StatusCode::BAD_REQUEST,
+            Self::OidcNotConfigured => StatusCode::NOT_FOUND,
+            Self::WrongLogin | Self::NotSignedIn | Self::OidcFailed => StatusCode::UNAUTHORIZED,
             Self::ForeignSite
             | Self::WrongSetupCode
             | Self::WrongCurrentPassword
             | Self::Denied(_) => StatusCode::FORBIDDEN,
-            Self::SetupCompleted(_) | Self::NameTaken => StatusCode::CONFLICT,
+            Self::SetupCompleted(_) | Self::NameTaken | Self::NoLocalPassword => {
+                StatusCode::CONFLICT
+            }
             Self::MustWait(_) => StatusCode::TOO_MANY_REQUESTS,
-            Self::Busy => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Busy | Self::OidcUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -70,6 +86,22 @@ impl ApiError {
             Self::NotSignedIn => "Bitte melde dich an",
             Self::Denied(error) => return error.to_string(),
             Self::Busy => "Der Server ist gerade ausgelastet. Bitte versuch es gleich noch einmal",
+            Self::NoLocalPassword => {
+                "Dieses Konto hat hier kein Passwort. Ändere es dort, wo du dich anmeldest"
+            }
+            Self::OidcNotConfigured => "Hier gibt es nur die Anmeldung mit Name und Passwort",
+            Self::OidcUnknownAddress => {
+                "Unter dieser Adresse ist die Anmeldung nicht eingerichtet. \
+                 Bitte gib dem Admin Bescheid"
+            }
+            Self::OidcAttemptMissing => {
+                "Die Anmeldung hat zu lange gedauert. Bitte melde dich noch einmal an"
+            }
+            Self::OidcUnavailable => {
+                "Der Anmeldedienst ist gerade nicht erreichbar. \
+                 Mit Name und Passwort eines lokalen Kontos geht die Anmeldung weiterhin"
+            }
+            Self::OidcFailed => "Die Anmeldung hat nicht geklappt. Bitte versuch es noch einmal",
             Self::Internal => "Auf dem Server ist ein Fehler aufgetreten",
         };
         text.to_owned()
@@ -85,6 +117,29 @@ impl IntoResponse for ApiError {
             response.headers_mut().insert(RETRY_AFTER, seconds);
         }
         response
+    }
+}
+
+/// Fehler auf einer Seite, die der Browser direkt öffnet. Dort steht statt JSON ein
+/// lesbarer Text.
+pub struct PageError(ApiError);
+
+impl<T: Into<ApiError>> From<T> for PageError {
+    fn from(error: T) -> Self {
+        Self(error.into())
+    }
+}
+
+impl IntoResponse for PageError {
+    fn into_response(self) -> Response {
+        // Die Meldungen sind feste Texte und enthalten nichts aus der Anfrage.
+        let page = format!(
+            "<!doctype html>\n<html lang=\"de\">\n<meta charset=\"utf-8\">\n\
+             <meta name=\"viewport\" content=\"width=device-width\">\n\
+             <title>Anmeldung</title>\n<p>{}.</p>\n<p><a href=\"/\">Zur Startseite</a></p>\n",
+            self.0.message()
+        );
+        (self.0.status(), Html(page)).into_response()
     }
 }
 

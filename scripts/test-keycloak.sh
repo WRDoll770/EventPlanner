@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# Prüft die Anmeldung mit einem echten Keycloak: Adminrolle, Entzug der Rolle, zwei
+# Rücksprungadressen und den Ausfall von Keycloak.
+#
+# Keycloak läuft in Docker. Liegt es entpackt auf dem Rechner, geht es mit
+# EP_TEST_KEYCLOAK_HOME=/pfad/zu/keycloak auch ohne. Alle Konten sind erfunden.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+image=quay.io/keycloak/keycloak:26.8.4
+container=event-planner-test-keycloak
+keycloak=http://localhost:18180
+server=http://localhost:18081
+password=nur-fuer-diesen-test
+work=$(mktemp -d)
+server_pid=
+keycloak_pid=
+
+stop_keycloak() {
+    if [ -n "$keycloak_pid" ]; then
+        kill "$keycloak_pid" && wait "$keycloak_pid" || true
+        keycloak_pid=
+    else
+        docker rm --force "$container" >/dev/null 2>&1 || true
+    fi
+}
+
+stop_server() {
+    if [ -n "$server_pid" ]; then
+        kill "$server_pid" && wait "$server_pid" || true
+        server_pid=
+    fi
+}
+
+cleanup() {
+    status=$?
+    if [ "$status" -ne 0 ]; then
+        cat "$work/server.log" || true
+        [ -n "$keycloak_pid" ] || docker logs --tail 50 "$container" || true
+    fi
+    stop_server
+    stop_keycloak
+    rm -rf "$work"
+    exit "$status"
+}
+trap cleanup EXIT
+
+fail() {
+    echo "Fehler: $*" >&2
+    exit 1
+}
+
+wait_for() {
+    for _ in $(seq 120); do
+        if curl --fail --silent --max-time 5 --output /dev/null "$1"; then
+            return
+        fi
+        sleep 1
+    done
+    fail "$1 antwortet nicht"
+}
+
+start_keycloak() {
+    local options=(start-dev --import-realm --db=dev-mem)
+    export KC_BOOTSTRAP_ADMIN_USERNAME=admin KC_BOOTSTRAP_ADMIN_PASSWORD=$password
+    if [ -n "${EP_TEST_KEYCLOAK_HOME:-}" ]; then
+        mkdir -p "$EP_TEST_KEYCLOAK_HOME/data/import"
+        cp scripts/keycloak/team.json "$EP_TEST_KEYCLOAK_HOME/data/import/"
+        "$EP_TEST_KEYCLOAK_HOME/bin/kc.sh" "${options[@]}" --http-port 18180 \
+            >"$work/keycloak.log" 2>&1 &
+        keycloak_pid=$!
+    else
+        docker run --detach --name "$container" --publish 127.0.0.1:18180:8080 \
+            --env KC_BOOTSTRAP_ADMIN_USERNAME --env KC_BOOTSTRAP_ADMIN_PASSWORD \
+            --volume "$PWD/scripts/keycloak:/opt/keycloak/data/import:ro" \
+            "$image" "${options[@]}" >/dev/null
+    fi
+    wait_for "$keycloak/realms/team/.well-known/openid-configuration"
+}
+
+start_server() {
+    EP_DATA_DIR="$work" EP_LISTEN=127.0.0.1:18081 EP_LOG=debug \
+        EP_OIDC_ISSUER="$keycloak/realms/team" \
+        EP_OIDC_CLIENT_ID=event-planner \
+        EP_OIDC_CLIENT_SECRET=$password \
+        EP_OIDC_REDIRECT_URLS="$server/api/oidc/callback http://127.0.0.1:18081/api/oidc/callback" \
+        EP_OIDC_ADMIN_ROLE=planner-admin \
+        target/debug/ep-server >>"$work/server.log" 2>&1 &
+    server_pid=$!
+    wait_for "$server/health"
+}
+
+# Schickt JSON an den Server und liefert nur den Status.
+post() {
+    curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}' \
+        "${@:3}" --json "$2" "$server$1"
+}
+
+# Meldet sich wie ein Browser über Keycloak an. Die Cookies liegen danach in $1.
+sign_in() {
+    local jar=$1 name=$2 user_password=$3 address=${4:-$server} form result
+    rm -f "$jar"
+    # Mit --location folgt curl der Weiterleitung zur Anmeldeseite von Keycloak.
+    form=$(curl --fail --silent --show-error --max-time 20 --location \
+        --cookie "$jar" --cookie-jar "$jar" "$address/api/oidc/login" |
+        sed -n 's/.*<form[^>]*action="\([^"]*\)".*/\1/p' | sed 's/&amp;/\&/g' | head -n 1)
+    [ -n "$form" ] || fail "Keycloak zeigt $name kein Anmeldeformular"
+    result=$(curl --silent --show-error --max-time 20 --output /dev/null \
+        --write-out '%{http_code} %{redirect_url}' --cookie "$jar" --cookie-jar "$jar" \
+        --data-urlencode "username=$name" --data-urlencode "password=$user_password" "$form")
+    case $result in
+    "302 $address/api/oidc/callback?"*) ;;
+    *) fail "Keycloak lehnt die Anmeldung von $name ab: ${result%%\?*}" ;;
+    esac
+    callback=${result#* }
+    result=$(curl --silent --show-error --max-time 20 --output /dev/null \
+        --write-out '%{http_code} %{redirect_url}' --cookie "$jar" --cookie-jar "$jar" "$callback")
+    [ "$result" = "303 $address/" ] || fail "Der Rücksprung von $name endet mit $result"
+}
+
+expect_session() {
+    local found
+    found=$(curl --silent --show-error --max-time 10 --cookie "$1" "${4:-$server}/api/session" |
+        jq --raw-output '"\(.name) \(.is_admin)"')
+    [ "$found" = "$2 $3" ] || fail "Erwartet ist „$2 $3“, angemeldet ist „$found“"
+    echo "$2 ist angemeldet, Admin: $3"
+}
+
+revoke_admin_role() {
+    local token user role
+    token=$(curl --fail --silent --show-error --max-time 20 \
+        --data "grant_type=password&client_id=admin-cli&username=admin&password=$password" \
+        "$keycloak/realms/master/protocol/openid-connect/token" | jq --raw-output .access_token)
+    local api=("--fail" "--silent" "--show-error" "--max-time" "20" "--header" "Authorization: Bearer $token")
+    user=$(curl "${api[@]}" "$keycloak/admin/realms/team/users?username=$1&exact=true" |
+        jq --raw-output '.[0].id')
+    role=$(curl "${api[@]}" "$keycloak/admin/realms/team/roles/planner-admin")
+    curl "${api[@]}" --request DELETE --json "[$role]" \
+        "$keycloak/admin/realms/team/users/$user/role-mappings/realm"
+}
+
+cargo build --locked --package ep-server
+echo "== Start"
+start_keycloak
+start_server
+code=$(sed -n 's/.*Einmalcode.*: //p' "$work/server.log")
+[ "$(post /api/setup '{"code":"'"$code"'","name":"Kim","password":"'$password'"}')" = "201" ] ||
+    fail "Die Einrichtung scheitert"
+
+echo "== Anmeldung"
+sign_in "$work/robin" robin robins-test-passwort
+expect_session "$work/robin" robin true
+sign_in "$work/sam" sam sams-test-passwort
+expect_session "$work/sam" sam false
+sign_in "$work/sam2" sam sams-test-passwort http://127.0.0.1:18081
+expect_session "$work/sam2" sam false http://127.0.0.1:18081
+echo "Beide Rücksprungadressen gehen"
+# Der Code im letzten Rücksprung ist verbraucht.
+status=$(curl --silent --max-time 20 --output /dev/null --write-out '%{http_code}' "$callback")
+[ "$status" = "400" ] || fail "Ein fremder Rücksprung endet mit $status"
+
+echo "== Rolle entzogen"
+revoke_admin_role robin
+sign_in "$work/robin2" robin robins-test-passwort
+expect_session "$work/robin2" robin false
+expect_session "$work/robin" robin false
+
+echo "== Keycloak ausgefallen"
+stop_keycloak
+stop_server
+start_server
+[ "$(post /api/session '{"name":"Kim","password":"'$password'"}')" = "204" ] ||
+    fail "Die lokale Anmeldung geht ohne Keycloak nicht"
+echo "Die lokale Anmeldung geht"
+status=$(curl --silent --max-time 20 --output /dev/null --write-out '%{http_code}' "$server/api/oidc/login")
+[ "$status" = "503" ] || fail "Ohne Keycloak antwortet die Anmeldung mit $status"
+
+echo "== Protokoll"
+stop_server
+grep --quiet "INSERT INTO oidc_logins" "$work/server.log" || fail "Das Protokoll ist unvollständig"
+session=$(awk '$6 == "__Host-ep_session" { print $7 }' "$work/robin")
+[ ${#session} = 64 ] || fail "Das Cookie der Sitzung fehlt"
+# „eyJ“ steht am Anfang jedes Tokens von Keycloak.
+for secret in "$password" "$session" eyJ "${callback##*code=}"; do
+    ! grep --quiet --fixed-strings -- "$secret" "$work/server.log" ||
+        fail "Im Protokoll steht ein Geheimnis"
+done
+echo "Keine Geheimnisse im Protokoll"

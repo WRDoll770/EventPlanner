@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use ep_core::{AccountName, Id, WallTime};
-use ep_store::{LocalLogin, Store, TokenHash};
+use ep_store::{LocalLogin, LoginSource, OidcLogin, Store, TokenHash};
 use tempfile::TempDir;
 use tokio::sync::Barrier;
 
@@ -176,4 +176,89 @@ async fn outdated_password_check_has_no_effect() {
     assert!(!store.change_password(&kim, "anders", &TOKEN).await.unwrap());
     let stored = store.local_login(&kim.name).await.unwrap().unwrap();
     assert_eq!(stored.password_hash, "neu");
+}
+
+fn oidc_login(id: u128, name: &str, admin_role: Option<&str>) -> OidcLogin {
+    OidcLogin {
+        id: Id::from_u128(id),
+        name: AccountName::new(name).unwrap(),
+        issuer: "https://login.example.com".to_owned(),
+        subject: format!("person {id}"),
+        admin_role: admin_role.map(str::to_owned),
+    }
+}
+
+#[tokio::test]
+async fn latest_oidc_login_sets_name_and_role_for_all_sessions() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory).await;
+    let mut robin = oidc_login(1, "Robin", Some("admin"));
+    store
+        .start_oidc_session(&robin, &TOKEN, day(0), day(14))
+        .await
+        .unwrap();
+    robin.name = AccountName::new("Robin Neu").unwrap();
+    robin.admin_role = None;
+    store
+        .start_oidc_session(&robin, &OTHER_TOKEN, day(1), day(15))
+        .await
+        .unwrap();
+    store.close().await;
+
+    let store = open(&directory).await;
+    for token in [&TOKEN, &OTHER_TOKEN] {
+        let owner = store.session(token, day(2), day(2)).await.unwrap().unwrap();
+        assert_eq!((owner.account.id(), &owner.name), (robin.id, &robin.name));
+        let issuer = robin.issuer.clone();
+        assert_eq!(
+            owner.source,
+            LoginSource::Oidc {
+                issuer,
+                admin_role: None
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn oidc_session_is_not_extended() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory).await;
+    let robin = oidc_login(1, "Robin", Some("admin"));
+    store
+        .start_oidc_session(&robin, &TOKEN, day(0), day(14))
+        .await
+        .unwrap();
+    assert!(
+        store
+            .session(&TOKEN, day(13), day(27))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(!is_signed_in(&store, &TOKEN, day(14)).await);
+}
+
+#[tokio::test]
+async fn oidc_account_does_not_touch_a_local_one_with_the_same_name() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory).await;
+    let kim = login(1, "Kim");
+    store.complete_setup(&kim).await.unwrap().unwrap();
+    let other = oidc_login(2, "Kim", None);
+    store
+        .start_oidc_session(&other, &TOKEN, day(0), day(14))
+        .await
+        .unwrap();
+    assert!(store.local_login(&kim.name).await.unwrap() == Some(kim.clone()));
+
+    // Eine zweite Kennung für dieselbe Person beim Anbieter ist ein Fehler, und es
+    // bleibt nichts Halbes zurück.
+    let mut twin = other.clone();
+    twin.id = Id::from_u128(3);
+    let result = store
+        .start_oidc_session(&twin, &OTHER_TOKEN, day(0), day(14))
+        .await;
+    assert!(result.is_err());
+    assert!(!is_signed_in(&store, &OTHER_TOKEN, day(1)).await);
 }

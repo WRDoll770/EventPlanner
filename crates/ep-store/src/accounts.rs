@@ -25,6 +25,20 @@ pub struct LocalLogin {
     pub password_hash: String,
 }
 
+/// Eine Anmeldung bei einem OIDC-Anbieter wie Keycloak, aus einem geprüften Token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OidcLogin {
+    pub id: Id,
+    pub name: AccountName,
+    /// Adresse des Anbieters.
+    pub issuer: String,
+    /// Kennung der Person beim Anbieter. Bleibt gleich, auch wenn sich dort Name
+    /// oder E-Mail ändern.
+    pub subject: String,
+    /// Die eingestellte Adminrolle, falls das Token sie enthielt.
+    pub admin_role: Option<String>,
+}
+
 /// Prüfsumme eines Sitzungstokens. Das Token selbst kennt nur das Gerät.
 pub type TokenHash = [u8; 32];
 
@@ -33,6 +47,18 @@ pub type TokenHash = [u8; 32];
 pub struct SessionOwner {
     pub account: Account,
     pub name: AccountName,
+    pub source: LoginSource,
+}
+
+/// Womit sich ein Konto anmeldet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoginSource {
+    Local,
+    Oidc {
+        issuer: String,
+        /// Stand der letzten Anmeldung, egal an welchem Gerät.
+        admin_role: Option<String>,
+    },
 }
 
 impl Store {
@@ -141,10 +167,7 @@ impl Store {
         expires_at: WallTime,
     ) -> Result<bool, StoreError> {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
-            .bind(millis(now))
-            .execute(&mut *transaction)
-            .await?;
+        delete_expired_sessions(&mut transaction, now).await?;
         let inserted = sqlx::query(
             "INSERT INTO sessions (token_hash, account, expires_at)
              SELECT ?, account, ? FROM local_logins WHERE account = ? AND password_hash = ?",
@@ -159,8 +182,52 @@ impl Store {
         Ok(inserted.rows_affected() == 1)
     }
 
+    /// Beginnt eine Sitzung nach einer Anmeldung beim OIDC-Anbieter.
+    ///
+    /// Beim ersten Mal entsteht das Konto. Danach übernimmt es Name und Adminrolle
+    /// aus `login`. Das gilt sofort für alle Geräte dieses Kontos.
+    pub async fn start_oidc_session(
+        &self,
+        login: &OidcLogin,
+        token: &TokenHash,
+        now: WallTime,
+        expires_at: WallTime,
+    ) -> Result<(), StoreError> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        delete_expired_sessions(&mut transaction, now).await?;
+        sqlx::query(
+            "INSERT INTO accounts (id, name) VALUES (?, ?)
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name",
+        )
+        .bind(id_blob(login.id))
+        .bind(login.name.as_str())
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query(
+            "INSERT INTO oidc_logins (account, issuer, subject, admin_role) VALUES (?, ?, ?, ?)
+             ON CONFLICT (account) DO UPDATE SET admin_role = excluded.admin_role",
+        )
+        .bind(id_blob(login.id))
+        .bind(&login.issuer)
+        .bind(&login.subject)
+        .bind(&login.admin_role)
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query("INSERT INTO sessions (token_hash, account, expires_at) VALUES (?, ?, ?)")
+            .bind(token.as_slice())
+            .bind(id_blob(login.id))
+            .bind(millis(expires_at))
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
     /// Wem die Sitzung gehört, falls sie noch gilt. Verlängert sie dabei bis
     /// `extend_to`, aber höchstens einmal am Tag.
+    ///
+    /// Sitzungen über einen OIDC-Anbieter verlängern sich nicht. Sonst bliebe
+    /// jemand Admin, der sich nach dem Entzug der Rolle nie neu anmeldet.
     pub async fn session(
         &self,
         token: &TokenHash,
@@ -168,8 +235,10 @@ impl Store {
         extend_to: WallTime,
     ) -> Result<Option<SessionOwner>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, name, expires_at
-             FROM sessions JOIN accounts ON id = account
+            "SELECT id, name, expires_at, issuer, admin_role
+             FROM sessions
+             JOIN accounts ON id = sessions.account
+             LEFT JOIN oidc_logins ON id = oidc_logins.account
              WHERE token_hash = ? AND expires_at > ?",
         )
         .bind(token.as_slice())
@@ -179,8 +248,15 @@ impl Store {
         let Some(row) = row else {
             return Ok(None);
         };
+        let source = match row.try_get("issuer")? {
+            None => LoginSource::Local,
+            Some(issuer) => LoginSource::Oidc {
+                issuer,
+                admin_role: row.try_get("admin_role")?,
+            },
+        };
         let gained = millis(extend_to).saturating_sub(row.try_get("expires_at")?);
-        if i128::from(gained) >= RENEW_EVERY.as_millis() as i128 {
+        if source == LoginSource::Local && i128::from(gained) >= RENEW_EVERY.as_millis() as i128 {
             sqlx::query("UPDATE sessions SET expires_at = ? WHERE token_hash = ?")
                 .bind(millis(extend_to))
                 .bind(token.as_slice())
@@ -192,6 +268,7 @@ impl Store {
             // Nutzerverwaltung (#26). Bis dahin hat jedes Konto keine.
             account: Account::new(read_id(&row, "id")?, PermissionSet::EMPTY),
             name: read_name(&row)?,
+            source,
         }))
     }
 
@@ -202,6 +279,17 @@ impl Store {
             .await?;
         Ok(())
     }
+}
+
+async fn delete_expired_sessions(
+    connection: &mut SqliteConnection,
+    now: WallTime,
+) -> Result<(), StoreError> {
+    sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
+        .bind(millis(now))
+        .execute(connection)
+        .await?;
+    Ok(())
 }
 
 async fn read_setup(connection: &mut SqliteConnection) -> Result<InitialSetup, StoreError> {
