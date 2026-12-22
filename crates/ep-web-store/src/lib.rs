@@ -17,6 +17,6 @@ pub use app::is_desktop_app;
 pub use ep_json::{Account, Snapshot};
 pub use error::StoreError;
 pub use local::LocalStore;
-pub use model::{Model, Start};
+pub use model::{Model, Placement, Start};
 pub use store::{WebStore, local_time, new_id, random_bytes};
 pub use sync::{Identity, SyncError, TrustedServer};

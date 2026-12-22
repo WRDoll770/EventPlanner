@@ -3,6 +3,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
+import { createLoader, disposeMaterials, disposeModel } from "./loader.js";
 
 // Beides wie in der Draufsicht, siehe `src/dmx/map.rs`.
 const REACH = 22; // so weit darf man danebentippen, in Bildpunkten
@@ -121,6 +122,7 @@ export function mountPlan(host, { label, onMove, onCable, onOpen }) {
   listen(window.matchMedia("(prefers-color-scheme: dark)"), "change", recolor);
   function recolor() {
     readColors();
+    glass.color.copy(colors.soft);
     rebuild();
   }
 
@@ -240,6 +242,48 @@ export function mountPlan(host, { label, onMove, onCable, onOpen }) {
     const snap = (value) => Math.round(value / plan.cell) * plan.cell;
     floor.position.set(snap(center.x), 0, snap(center.z));
     scene.add(floor);
+  }
+
+  /* ---------- Location ---------- */
+
+  // Durchsichtig, sonst verdecken Wände und Decke den Plan.
+  const glass = new THREE.MeshLambertMaterial({
+    transparent: true,
+    opacity: 0.2,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const site = new THREE.Group(); // ihr Nullpunkt ist die Mitte des Modells am Boden
+  scene.add(site);
+  let wanted = 0; // zählt mit, falls sich beim Laden jemand umentscheidet
+
+  function clearLocation() {
+    for (const model of site.children) {
+      model.traverse((one) => one.isMesh && one.geometry.dispose());
+    }
+    site.clear();
+    draw();
+  }
+  async function setLocation(data) {
+    const turn = ++wanted;
+    clearLocation();
+    if (!data) return;
+    const { scene: model } = await createLoader().parseAsync(data, "");
+    if (turn !== wanted) {
+      disposeModel(model);
+      return;
+    }
+    const box = new THREE.Box3().setFromObject(model);
+    if (box.isEmpty()) throw new Error("In dieser Datei ist nichts zu sehen.");
+    model.traverse((one) => {
+      if (!one.isMesh) return;
+      disposeMaterials(one);
+      one.material = glass;
+    });
+    const center = box.getCenter(new THREE.Vector3());
+    model.position.sub(center.setY(box.min.y));
+    site.add(model);
+    draw();
   }
 
   /* ---------- Zeichnen ---------- */
@@ -522,8 +566,17 @@ export function mountPlan(host, { label, onMove, onCable, onOpen }) {
   listen(canvas, "webglcontextrestored", draw);
 
   readColors();
+  glass.color.copy(colors.soft);
 
   return {
+    /** Zeigt den Inhalt einer .glb-Datei hinter dem Plan, ohne `data` nichts. */
+    setLocation,
+    /** Stelle im Plan in Metern und Drehung in Grad, von oben gegen den Uhrzeiger. */
+    placeLocation(at, degrees) {
+      site.position.copy(toScene(at));
+      site.rotation.y = (degrees * Math.PI) / 180;
+      draw();
+    },
     update(next) {
       plan = next;
       places = new Map(plan.marks.map((mark) => [mark.id, toScene(mark.at)]));
@@ -549,6 +602,9 @@ export function mountPlan(host, { label, onMove, onCable, onOpen }) {
     showAll,
     dispose() {
       gone.abort();
+      wanted++;
+      clearLocation();
+      glass.dispose();
       cancelAnimationFrame(frame);
       frame = -1; // danach zeichnet nichts mehr
       sizes.disconnect();

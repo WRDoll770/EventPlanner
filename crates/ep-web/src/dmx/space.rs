@@ -1,12 +1,15 @@
 //! Der Plan in 3D. Gezeichnet wird er von `model-viewer/src/plan.js`.
 
 use ep_core::Id;
-use js_sys::{Array, Function, Object, Reflect};
+use ep_web_store::Placement;
+use js_sys::{Array, ArrayBuffer, Function, Object, Promise, Reflect};
 use leptos::{html, prelude::*, task::spawn_local};
 use planner_core::model::Project;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+use wasm_bindgen_futures::JsFuture;
 use web_sys::HtmlElement;
 
+use super::location::Location;
 use super::map::{Marks, Route, Status, Tool, dialog_for, floor_cell, save_cable, save_move};
 use crate::{
     model_viewer::library,
@@ -79,9 +82,32 @@ impl PlanView {
         self.call("release", &JsValue::UNDEFINED);
     }
 
+    /// Zeigt das Modell hinter dem Plan, bei `None` keines. Fertig ist es erst,
+    /// wenn das Ergebnis da ist.
+    pub fn set_location(&self, data: Option<&ArrayBuffer>) -> Result<JsFuture, JsValue> {
+        let data = data.map_or(JsValue::NULL, JsValue::from);
+        let loading = self.function("setLocation")?.call1(&self.view, &data)?;
+        Ok(loading.dyn_into::<Promise>()?.into())
+    }
+
+    pub fn place_location(&self, placement: &Placement) {
+        let Placement { x, y, z, turn, .. } = *placement;
+        let at: Array = [x, y, z].map(JsValue::from).iter().collect();
+        let result = self
+            .function("placeLocation")
+            .and_then(|function| function.call2(&self.view, &at, &turn.into()));
+        if let Err(error) = result {
+            leptos::logging::error!("{error:?}");
+        }
+    }
+
+    fn function(&self, name: &str) -> Result<Function, JsValue> {
+        Reflect::get(&self.view, &name.into())?.dyn_into()
+    }
+
     fn call(&self, name: &str, value: &JsValue) {
-        let result = Reflect::get(&self.view, &name.into())
-            .and_then(|function| function.dyn_into::<Function>())
+        let result = self
+            .function(name)
             .and_then(|function| function.call1(&self.view, value));
         // Der Plan selbst ist unberührt. Den Fehler zeigt die Konsole.
         if let Err(error) = result {
@@ -187,6 +213,9 @@ pub fn Space(
         <div class="space" node_ref=host></div>
         <Show when=move || !is_ready.get()>
             <p class="empty">"Wird geladen …"</p>
+        </Show>
+        <Show when=move || is_ready.get()>
+            <Location project marks space />
         </Show>
     }
 }
