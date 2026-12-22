@@ -7,15 +7,17 @@
 
 use std::{
     env, fs,
-    process::{Command, ExitCode},
+    process::{self, Command, ExitCode},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 
-use tauri::{Manager, WebviewWindow};
+use tauri::{Context, Manager, WebviewWindow};
 
 const IDENTIFIER: &str = "io.github.wrdoll770.eventplanner.klicktest";
+/// Löscht die Daten des vorigen Klicktests.
+const CLEAR: &str = "leeren";
 const LIMIT: Duration = Duration::from_secs(60);
 const HELPERS: &str = include_str!("helpers.js");
 const STEPS: [(&str, &str); 2] = [
@@ -27,6 +29,9 @@ fn main() -> ExitCode {
     let Some(step) = env::args().nth(1) else {
         return run_all();
     };
+    if step == CLEAR {
+        clear();
+    }
     let script = STEPS.iter().find(|(name, _)| *name == step);
     run_app(script.expect("diesen Schritt gibt es nicht").1)
 }
@@ -34,7 +39,8 @@ fn main() -> ExitCode {
 /// Jeder Schritt läuft in einem eigenen Prozess, wie nach echtem Beenden.
 fn run_all() -> ExitCode {
     let program = env::current_exe().expect("eigener Pfad");
-    for (name, _) in STEPS {
+    let names = STEPS.map(|(name, _)| name);
+    for name in [CLEAR].into_iter().chain(names) {
         let status = Command::new(&program).arg(name).status().expect("Start");
         if !status.success() {
             eprintln!("„{name}“ ist gescheitert: {status}");
@@ -45,16 +51,27 @@ fn run_all() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn run_app(script: &'static str) -> ExitCode {
+fn context() -> Context {
     let mut context = ep_app::context();
     context.config_mut().identifier = IDENTIFIER.to_owned();
-    let is_first = script == STEPS[0].1;
+    context
+}
+
+/// Öffnet kein Fenster. Unter Windows ließe sich der Ordner sonst nicht löschen.
+fn clear() -> ! {
+    let mut context = context();
+    context.config_mut().app.windows.clear();
+    let app = ep_app::app().build(context).expect("Start ohne Fenster");
+    let folder = app.path().app_local_data_dir().expect("Datenordner");
+    if folder.exists() {
+        fs::remove_dir_all(folder).expect("alte Daten löschen");
+    }
+    process::exit(0)
+}
+
+fn run_app(script: &'static str) -> ExitCode {
     ep_app::app()
         .setup(move |app| {
-            let folder = app.path().app_local_data_dir()?;
-            if is_first && folder.exists() {
-                fs::remove_dir_all(folder)?;
-            }
             let window = app.get_webview_window("main").expect("Fenster");
             let app = app.handle().clone();
             thread::spawn(move || match drive(&window, script) {
@@ -67,7 +84,7 @@ fn run_app(script: &'static str) -> ExitCode {
             });
             Ok(())
         })
-        .run(context)
+        .run(context())
         .expect("Start der App");
     ExitCode::SUCCESS
 }
