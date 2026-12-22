@@ -274,3 +274,15 @@ impl From<Denied> for ApiError {
         Self::Denied(error)
     }
 }
+
+/// Der Fehler mit allen Ursachen in einer Zeile.
+pub fn with_causes(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        text.push_str(": ");
+        text.push_str(&error.to_string());
+        cause = error.source();
+    }
+    text
+}

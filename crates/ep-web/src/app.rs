@@ -4,6 +4,7 @@ use leptos::{ev, html, prelude::*};
 use crate::{
     access::ConnectionHint,
     account_page::AccountPage,
+    backup_hint::BackupHint,
     browser::current_route,
     conflict_page::ConflictPage,
     delete_dialog::DeleteDialog,
@@ -80,6 +81,7 @@ pub fn App() -> impl IntoView {
                 <ConnectionHint />
                 <RefusedHint />
                 <ProtectionHint />
+                <BackupHint />
                 {move || match shown.get() {
                     Shown::Loading => view! { <p class="empty">"Wird geladen …"</p> }.into_any(),
                     Shown::Failure(text) => view! { <Failure text /> }.into_any(),
