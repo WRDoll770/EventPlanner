@@ -40,7 +40,8 @@ pub use permission::{
 };
 pub use project::{Project, ProjectDetails, ProjectDraft, ProjectError, ProjectField, UpdateError};
 pub use share::{
-    AccessDenied, FileTree, LinkAccess, LinkProtection, PasswordCheck, ShareLink, TreeError,
+    AccessDenied, Displaced, DisplacedReason, FileTree, LinkAccess, LinkProtection, MergedEntry,
+    PasswordCheck, ShareLink, TreeError,
 };
 pub use stock::{StockDetails, StockDraft, StockError, StockField, StockItem};
 pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};
