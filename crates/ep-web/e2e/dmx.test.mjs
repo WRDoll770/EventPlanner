@@ -298,6 +298,8 @@ scenario("viele Adresskonflikte verdrängen auf dem Handy nichts aus der Checkli
   await page.getByRole("link", { name: "Überblick", exact: true }).click();
   const checklist = page.getByRole("region", { name: "Checkliste" });
   await checklist.getByText("Location fehlt").waitFor();
+  // Ohne Zuleitung und Node fehlen Angaben dafür mit Absicht.
+  assert.equal(await checklist.getByText(/ohne gültige Wattzahl|noch an keiner DMX-Linie/).count(), 0);
   const conflicts = checklist.getByRole("listitem").filter({ hasText: "Adresskonflikt" });
   assert.equal(await conflicts.count(), 5);
   await assertFitsPhone(page);
@@ -306,6 +308,9 @@ scenario("viele Adresskonflikte verdrängen auf dem Handy nichts aus der Checkli
   await assertFitsPhone(page);
   await conflicts.first().getByRole("link", { name: /^Zum DMX-Planer: Adresskonflikt/ }).click();
   await issue(page, "Adresskonflikt").first().waitFor();
+  await createNode(page, "Traverse");
+  await page.getByRole("link", { name: "Überblick", exact: true }).click();
+  await checklist.getByText(/noch an keiner DMX-Linie/).waitFor({ state: "attached" });
 }, { viewport: { width: 360, height: 640 } });
 
 const space = (page) => page.locator(".space > canvas").first();

@@ -634,7 +634,11 @@ async fn app_passwords_belong_to_one_account_and_are_revoked_one_by_one() {
         [old.clone(), new]
     );
     assert_eq!(store.app_passwords(alex.id).await.unwrap(), []);
-    let owner = store.app_password_owner("b").await.unwrap().unwrap();
+    let owner = store
+        .app_password_owner("b", day(0))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         (owner.account, owner.name, owner.password_hash),
         (kim.id, kim.name, TOKEN)
@@ -643,13 +647,132 @@ async fn app_passwords_belong_to_one_account_and_are_revoked_one_by_one() {
     assert!(!store.revoke_app_password(alex.id, "b").await.unwrap());
     assert!(store.revoke_app_password(kim.id, "b").await.unwrap());
     assert!(!store.revoke_app_password(kim.id, "b").await.unwrap());
-    assert!(store.app_password_owner("b").await.unwrap().is_none());
-    assert!(store.app_password_owner("a").await.unwrap().is_some());
+    assert!(
+        store
+            .app_password_owner("b", day(0))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .app_password_owner("a", day(0))
+            .await
+            .unwrap()
+            .is_some()
+    );
 
     // Eine Sperre schließt auch den Kalender, und das Entsperren öffnet ihn wieder.
     for blocked in [true, false] {
         assert!(store.set_blocked(kim.id, blocked).await.unwrap());
-        let owner = store.app_password_owner("a").await.unwrap();
+        let owner = store.app_password_owner("a", day(0)).await.unwrap();
         assert_eq!(owner.is_none(), blocked);
     }
+}
+
+async fn add_app_password(store: &Store, account: Id) {
+    let password = AppPassword {
+        user_name: "kalender".to_owned(),
+        label: "Handy".to_owned(),
+        created_at: day(0),
+    };
+    store
+        .create_app_password(account, &password, &[9; 32])
+        .await
+        .unwrap();
+}
+
+/// Ob das App-Passwort gilt, wenn eine Bestätigung 14 Tage reicht.
+async fn has_calendar(store: &Store, now: u64) -> bool {
+    let confirmed_after = day(now.saturating_sub(14));
+    let owner = store.app_password_owner("kalender", confirmed_after).await;
+    owner.unwrap().is_some()
+}
+
+#[tokio::test]
+async fn token_outlives_its_session_only_for_app_passwords() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory).await;
+    let robin = oidc_login(1, "Robin", None);
+    let issuer = robin.issuer.as_str();
+    start_with_token(&store, &robin, 1, "erstes", 0).await;
+    add_app_password(&store, robin.id).await;
+    start_with_token(&store, &robin, 2, "zweites", 1).await;
+    let token = async || {
+        let check = store.oidc_check(robin.id).await.unwrap();
+        check.map(|check| check.refresh_token.0)
+    };
+
+    // Beide Sitzungen sind abgelaufen, das neueste Token bleibt.
+    assert_eq!(due(&store, issuer, 20).await, [robin.id]);
+    assert_eq!(token().await.as_deref(), Some("zweites"));
+    for session in [1, 2] {
+        assert!(!is_signed_in(&store, &[session; 32], day(20)).await);
+    }
+    let check = store.oidc_check(robin.id).await.unwrap().unwrap();
+    store
+        .confirm_oidc_login(&check, &robin, Some(&refresh_token("ersatz")), day(20))
+        .await
+        .unwrap();
+    assert_eq!(token().await.as_deref(), Some("ersatz"));
+
+    // Eine neue Anmeldung löst es ab, auch wenn sie gleich wieder endet.
+    start_with_token(&store, &robin, 3, "drittes", 21).await;
+    assert_eq!(due(&store, issuer, 22).await, [robin.id]);
+    store.end_session(&[3; 32]).await.unwrap();
+    assert!(!is_signed_in(&store, &[3; 32], day(0)).await);
+    assert_eq!(token().await.as_deref(), Some("drittes"));
+
+    assert!(
+        store
+            .revoke_app_password(robin.id, "kalender")
+            .await
+            .unwrap()
+    );
+    assert!(due(&store, issuer, 23).await.is_empty());
+    assert_eq!(token().await, None);
+}
+
+#[tokio::test]
+async fn app_password_needs_a_recent_confirmation() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory).await;
+    let robin = oidc_login(1, "Robin", None);
+    // Ohne Token kann der Server nie nachfragen.
+    store
+        .start_oidc_session(&robin, &TOKEN, None, day(1), day(15))
+        .await
+        .unwrap();
+    add_app_password(&store, robin.id).await;
+    assert!(has_calendar(&store, 14).await);
+    assert!(!has_calendar(&store, 15).await);
+
+    // Eine Bestätigung zählt wie eine Anmeldung.
+    start_with_token(&store, &robin, 2, "a", 15).await;
+    assert!(has_calendar(&store, 28).await);
+    let check = store.oidc_check(robin.id).await.unwrap().unwrap();
+    store
+        .confirm_oidc_login(&check, &robin, None, day(20))
+        .await
+        .unwrap();
+    assert!(has_calendar(&store, 33).await);
+    assert!(!has_calendar(&store, 34).await);
+}
+
+#[tokio::test]
+async fn app_password_stops_when_the_last_token_is_rejected() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory).await;
+    let robin = oidc_login(1, "Robin", None);
+    start_with_token(&store, &robin, 1, "a", 1).await;
+    start_with_token(&store, &robin, 2, "b", 2).await;
+    add_app_password(&store, robin.id).await;
+    for is_valid in [true, false] {
+        let check = store.oidc_check(robin.id).await.unwrap().unwrap();
+        store.reject_oidc_session(&check).await.unwrap();
+        assert_eq!(has_calendar(&store, 2).await, is_valid);
+    }
+    // Das App-Passwort selbst bleibt erhalten.
+    start_with_token(&store, &robin, 3, "c", 3).await;
+    assert!(has_calendar(&store, 3).await);
 }
