@@ -1,13 +1,14 @@
 use std::time::Duration;
 
 use ep_core::{
-    Action, Choice, Decision, Field, History, Id, Inventory, ObjectRef, PackingEntry, Project,
-    Rejected, StockItem, StockUnit, Task, WikiPage,
+    Action, ChatMessage, Choice, Decision, Field, History, Id, Inventory, ObjectRef, PackingEntry,
+    Project, Rejected, StockItem, StockUnit, Task, WikiPage,
 };
 use ep_web_store::{Account, LocalStore, Snapshot, StoreError, WebStore};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
 use crate::{
+    chat::{self, Chat},
     conflict_cards::{Card, Open, Refusal, cards, open_scopes, refusals},
     deleted_list::DeletedRow,
     desktop,
@@ -60,6 +61,7 @@ pub enum Deletion {
     /// Eine Aufgabe dieses Projekts.
     Task(Id, Task),
     WikiPage(WikiPage),
+    Message(ChatMessage),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,6 +81,7 @@ pub struct AppState {
     pub projects: Memo<Vec<Project>>,
     pub inventory: Memo<Inventory>,
     pub wiki: Memo<Vec<WikiEntry>>,
+    pub chat: Chat,
     /// Karten mit allem, worüber noch jemand entscheiden muss.
     pub conflicts: Memo<Vec<Card>>,
     /// Dasselbe zum Nachsehen bei einzelnen Angaben.
@@ -136,6 +139,7 @@ impl AppState {
                     _ => Vec::new(),
                 })
             }),
+            chat: Chat::start(session, data),
             conflicts: Memo::new(move |_| {
                 data.with(|data| match data {
                     Data::Ready(snapshot) => cards(snapshot),
@@ -192,6 +196,7 @@ impl AppState {
             alert: RwSignal::new(None),
             notice_timeout: StoredValue::new(None),
         };
+        chat::notify_of_news(state);
         spawn_local(async move { state.protection.set(Protection::current().await) });
         spawn_local(async move {
             match LocalStore::open(session.account_id()).await {

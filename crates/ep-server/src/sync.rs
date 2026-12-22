@@ -64,7 +64,7 @@ pub struct SyncState {
     news: watch::Sender<()>,
     /// Ändert sich, sobald Sitzungen vorzeitig enden.
     sign_ins: watch::Sender<()>,
-    /// Alle Dateien und Freigaben, damit nicht jede Verbindung sie selbst liest.
+    /// Wer was sehen darf, damit nicht jede Verbindung sie selbst liest.
     file_access: Mutex<Option<FileAccess>>,
 }
 
@@ -583,7 +583,7 @@ impl Session<'_> {
         let is_checked = progress
             .checked
             .as_ref()
-            .is_some_and(|(before, checked)| *checked == person && before.has_same_files(&access));
+            .is_some_and(|(before, checked)| *checked == person && before.hides_the_same(&access));
         if !is_checked {
             let hidden = access.hidden_from(person);
             if !hidden.is_empty() && !self.device.understands_withheld {

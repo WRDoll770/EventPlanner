@@ -26,17 +26,19 @@ pub enum Permission {
     ResolveConflicts,
     ShareTemporarily,
     EditWiki,
+    WriteChat,
 }
 
 impl Permission {
     /// Alle Rechte, zum Beispiel für die Liste in der Nutzerverwaltung.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::EditProjects,
         Self::ViewAllFiles,
         Self::EditMaterial,
         Self::ResolveConflicts,
         Self::ShareTemporarily,
         Self::EditWiki,
+        Self::WriteChat,
     ];
 
     /// Fester Name für Schnittstellen. Er darf sich nicht mehr ändern.
@@ -48,6 +50,7 @@ impl Permission {
             Self::ResolveConflicts => "resolve_conflicts",
             Self::ShareTemporarily => "share_temporarily",
             Self::EditWiki => "edit_wiki",
+            Self::WriteChat => "write_chat",
         }
     }
 
@@ -66,6 +69,7 @@ impl Permission {
             Self::ResolveConflicts => matches!(object, Object::Conflict(_)),
             Self::ShareTemporarily => matches!(object, Object::TempShare),
             Self::EditWiki => matches!(object, Object::WikiPage(_)),
+            Self::WriteChat => matches!(object, Object::ChatMessage(_)),
         }
     }
 
@@ -83,6 +87,7 @@ impl fmt::Display for Permission {
             Self::ResolveConflicts => "Konflikte entscheiden",
             Self::ShareTemporarily => "Kurz teilen",
             Self::EditWiki => "Wiki bearbeiten",
+            Self::WriteChat => "Chatten",
         })
     }
 }
@@ -98,6 +103,7 @@ pub enum Object {
     /// Ein neuer Tempshare. Er wird nie gespeichert und hat darum keine Kennung.
     TempShare,
     WikiPage(Id),
+    ChatMessage(Id),
 }
 
 /// Die eingeschalteten Rechte eines Kontos.

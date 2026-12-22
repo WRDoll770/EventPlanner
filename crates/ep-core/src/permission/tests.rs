@@ -35,6 +35,7 @@ fn matching_object(permission: Permission) -> Object {
         Permission::ResolveConflicts => Object::Conflict(id),
         Permission::ShareTemporarily => Object::TempShare,
         Permission::EditWiki => Object::WikiPage(id),
+        Permission::WriteChat => Object::ChatMessage(id),
     }
 }
 
@@ -304,7 +305,8 @@ fn codes_name_exactly_one_permission() {
             "edit_material",
             "resolve_conflicts",
             "share_temporarily",
-            "edit_wiki"
+            "edit_wiki",
+            "write_chat"
         ]
     );
     assert_eq!(codes.map(Permission::from_code), Permission::ALL.map(Some));

@@ -1,8 +1,11 @@
-use ep_core::{Action, History, ObjectRef, Project, StockItem, StockUnit, Task, WikiPage};
+use ep_core::{
+    Action, ChatMessage, History, ObjectRef, Project, StockItem, StockUnit, Task, WikiPage,
+};
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
     browser::go_to,
+    chat::{chat_route, excerpt},
     dialog::DialogFrame,
     format::count,
     project_list::display_name,
@@ -20,6 +23,7 @@ impl Deletion {
             Self::Unit(unit) => StockUnit::object(unit.id),
             Self::Task(project, task) => Task::object(*project, task.id),
             Self::WikiPage(page) => WikiPage::object(page.id),
+            Self::Message(message) => ChatMessage::object(message.id),
         }
     }
 
@@ -33,6 +37,8 @@ impl Deletion {
                 Task::find(history, *project, task.id).map(|now| Self::Task(*project, now))
             }
             Self::WikiPage(page) => WikiPage::find(history, page.id).map(Self::WikiPage),
+            // Nachrichten ändern sich nie, nur der Server berichtigt manchmal die Zeit.
+            Self::Message(message) => ChatMessage::find(history, message.id).map(|_| self.clone()),
         }
     }
 
@@ -43,6 +49,7 @@ impl Deletion {
             Self::Unit(_) => "Gerät löschen?",
             Self::Task(..) => "Aufgabe löschen?",
             Self::WikiPage(_) => "Wiki-Seite löschen?",
+            Self::Message(_) => "Nachricht löschen?",
         }
     }
 
@@ -53,6 +60,7 @@ impl Deletion {
             Self::Unit(unit) => unit_name(unit),
             Self::Task(_, task) => task.title.clone(),
             Self::WikiPage(page) => page.title.clone(),
+            Self::Message(message) => excerpt(&message.text),
         }
     }
 
@@ -63,6 +71,10 @@ impl Deletion {
             }
             Self::Task(..) | Self::WikiPage(_) => {
                 " Unter „Gelöschtes“ kannst du sie wiederherstellen."
+            }
+            Self::Message(_) => {
+                " Wiederherstellen lässt sie sich nicht. Im gespeicherten Verlauf auf dem Server \
+                 und den Geräten bleibt der Text erhalten."
             }
         }
     }
@@ -86,17 +98,22 @@ impl Deletion {
                 1 => "Eine andere Seite verlinkt noch darauf.".to_owned(),
                 pages => format!("{pages} andere Seiten verlinken noch darauf."),
             },
+            Self::Message(_) => "Danach ist sie in keinem Chat mehr zu sehen.".to_owned(),
         }
     }
 
     /// Wohin es danach geht.
-    fn parent(&self) -> Route {
+    fn parent(&self, state: AppState) -> Route {
         match self {
             Self::Project(_) => Route::Projects,
             Self::Stock(_) => Route::Stock,
             Self::Unit(unit) => Route::StockItem(unit.material),
             Self::Task(project, _) => Route::Project(*project),
             Self::WikiPage(_) => Route::Wiki,
+            Self::Message(message) => match state.chat.me() {
+                Some(me) => chat_route(message.chat_for(me)),
+                None => Route::Chat,
+            },
         }
     }
 }
@@ -131,7 +148,7 @@ pub fn DeleteDialog(deletion: Deletion) -> impl IntoView {
                 Ok(Ok(())) => {
                     close();
                     state.notify(format!("„{}“ ist gelöscht.", shown.name()));
-                    go_to(shown.parent());
+                    go_to(shown.parent(state));
                 }
                 Ok(Err(now)) => {
                     deletion.set(*now);
