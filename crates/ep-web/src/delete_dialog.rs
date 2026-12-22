@@ -48,7 +48,8 @@ impl Deletion {
     fn consequence(&self, state: AppState) -> String {
         match self {
             Self::Project(_) => {
-                "Es verschwindet mit allen Angaben und seiner Packliste.".to_owned()
+                "Es verschwindet mit allen Angaben, seiner Packliste und seinem Stromplan."
+                    .to_owned()
             }
             Self::Stock(item) => match state.inventory.read().of_material(item.id).count() {
                 0 => "Es verschwindet mit allen Angaben.".to_owned(),

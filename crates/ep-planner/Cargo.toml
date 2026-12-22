@@ -1,0 +1,18 @@
+[package]
+name = "ep-planner"
+description = "Speichert Pläne aus planner-core als Änderungen im Verlauf von ep-core"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ep-core = { path = "../ep-core" }
+planner-core = { path = "../planner-core" }
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }

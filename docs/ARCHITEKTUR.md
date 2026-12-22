@@ -15,7 +15,8 @@
 | Paket | Aufgabe |
 | --- | --- |
 | `ep-core` | Zusammenführen, Konflikte, Rechte und Zustände, ohne Netz, Uhr oder Dateizugriff |
-| `planner-core` | Strom- und DMX-Planung, Import aus MVR und GDTF. [Vorhanden](../crates/planner-core/README.md), ohne Oberfläche |
+| `planner-core` | Strom- und DMX-Planung, Import aus MVR und GDTF. [Vorhanden](../crates/planner-core/README.md). Eine Oberfläche gibt es bisher nur für den Strom |
+| `ep-planner` | Speichert Pläne aus `planner-core` als Änderungen im Verlauf von `ep-core`, ohne Netz, Uhr oder Dateizugriff |
 | `ep-calendar` | Projekte als Kalendertermine im iCalendar-Format, ohne Netz, Uhr oder Dateizugriff |
 | `ep-store` | Datenbank und Dateiablage |
 | `ep-sync` | Protokoll, Verbindungen, Weiterleitung über andere Geräte |
@@ -23,7 +24,7 @@
 | `ep-server` | HTTP-Schnittstelle, Website, Anmeldung, Backups, Updates |
 | `ep-discovery` | Suche im lokalen Netz |
 | `ep-app` | Desktop-App |
-| `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material und Packlisten, noch ohne Server |
+| `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten und Strom, noch ohne Server |
 | `ep-web-store` | Speichert Änderungen im Browser, Gegenstück zu `ep-store` |
 
 Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschieden am 21.12.2026, Gründe in [oberflaeche.md](entscheidungen/oberflaeche.md).
