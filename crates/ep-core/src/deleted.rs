@@ -4,7 +4,7 @@ use std::{cmp::Reverse, collections::BTreeSet};
 
 use crate::{
     Action, ChangeContent, History, Id, ObjectRef, ObjectState, PackingEntry, Project, StockItem,
-    StockUnit,
+    StockUnit, WikiPage,
 };
 
 /// Ein gelöschtes Objekt mit den Angaben, die es nach dem Wiederherstellen hat.
@@ -23,6 +23,7 @@ pub enum DeletedContent {
     Stock(StockItem),
     Unit(StockUnit),
     Packing(PackingEntry),
+    WikiPage(WikiPage),
 }
 
 impl DeletedObject {
@@ -38,7 +39,9 @@ impl DeletedObject {
             .iter()
             .filter_map(|(object, state)| Self::from_state(*object, state))
             .filter(|deleted| match &deleted.content {
-                DeletedContent::Project(_) | DeletedContent::Stock(_) => true,
+                DeletedContent::Project(_)
+                | DeletedContent::Stock(_)
+                | DeletedContent::WikiPage(_) => true,
                 DeletedContent::Unit(unit) => exists(StockItem::object(unit.material)),
                 DeletedContent::Packing(entry) => exists(Project::object(entry.object.project)),
             })
@@ -56,6 +59,8 @@ impl DeletedObject {
         let deletion = state.deleted_by?;
         let content = if object == Project::object(object.project) {
             DeletedContent::Project(Project::read(object.project, state))
+        } else if object == WikiPage::object(object.object) {
+            DeletedContent::WikiPage(WikiPage::read(object.object, state))
         } else if object != StockItem::object(object.object) {
             DeletedContent::Packing(PackingEntry::read(object, state)?)
         } else if StockUnit::is_unit(state) {
@@ -96,12 +101,13 @@ fn is_changed_since(seen: &BTreeSet<Id>, state: &ObjectState<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Change, Field, ProjectDraft, StockDraft, UnitDraft, Value, WallTime};
+    use crate::{Change, Field, ProjectDraft, StockDraft, UnitDraft, Value, WallTime, WikiDraft};
 
-    const PROJECT: Id = Id::from_u128(1);
+    const PROJECT: Id = Id::from_u128(2);
     const LAMP: Id = Id::from_u128(10);
     const UNIT: Id = Id::from_u128(20);
     const ENTRY: Id = Id::from_u128(30);
+    const PAGE: Id = Id::from_u128(40);
     const DEVICE: Id = Id::from_u128(100);
     const OTHER_DEVICE: Id = Id::from_u128(101);
 
@@ -175,6 +181,12 @@ mod tests {
             StockUnit::object(UNIT),
             unit.check().unwrap().create(LAMP),
         );
+        let page = WikiDraft {
+            title: "Hazer".to_owned(),
+            text: "Erst lüften".to_owned(),
+        };
+        let actions = page.check().unwrap().create();
+        on(&mut history, WikiPage::object(PAGE), actions);
         for (object, action) in PackingEntry::plan(&history, PROJECT, LAMP, 4, ENTRY) {
             write(&mut history, DEVICE, 1, object, action);
         }
@@ -196,11 +208,13 @@ mod tests {
         let lamp = StockItem::find(&before, LAMP).unwrap();
         let unit = StockUnit::find(&before, UNIT).unwrap();
         let packing = PackingEntry::find(&before, entry()).unwrap();
+        let page = WikiPage::find(&before, PAGE).unwrap();
         for (object, content) in [
             (Project::object(PROJECT), DeletedContent::Project(project)),
             (StockItem::object(LAMP), DeletedContent::Stock(lamp)),
             (StockUnit::object(UNIT), DeletedContent::Unit(unit)),
             (entry(), DeletedContent::Packing(packing)),
+            (WikiPage::object(PAGE), DeletedContent::WikiPage(page)),
         ] {
             let mut history = before.clone();
             write(&mut history, DEVICE, 5, object, Action::Delete);

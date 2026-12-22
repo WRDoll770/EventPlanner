@@ -18,7 +18,7 @@ use serde_json::{Value as Json, json};
 use tempfile::TempDir;
 
 const PASSWORD: &str = "nur für Tests erfunden";
-const GALA: Id = Id::from_u128(1);
+const GALA: Id = Id::from_u128(10);
 const FAIR: Id = Id::from_u128(2);
 const LAMP: Id = Id::from_u128(3);
 /// Großzügig, weil Rechner in der Prüfung langsam sein können.

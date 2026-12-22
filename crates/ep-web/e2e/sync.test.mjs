@@ -118,7 +118,7 @@ scenario("Namen anderer Personen stehen im Verlauf, auch neue und ohne Netz", as
 
   // Alex gab es noch nicht, als Kim sich verbunden hat.
   await createAccount(page, "Alex");
-  await grant(page, "Alex", "edit_projects");
+  await grant(page, "Alex", "edit_wiki");
   const alex = await (await anotherBrowser()).open();
   await signIn(alex, "Alex");
   await nav(alex, "Wiki");

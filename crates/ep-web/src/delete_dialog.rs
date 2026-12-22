@@ -58,11 +58,11 @@ impl Deletion {
 
     fn restore_hint(&self) -> &'static str {
         match self {
-            Self::Project(_) | Self::Stock(_) | Self::Unit(_) => {
+            Self::Project(_) | Self::Stock(_) | Self::Unit(_) | Self::WikiPage(_) => {
                 " Unter „Gelöschtes“ kannst du es wiederherstellen."
             }
-            // Dort stehen diese beiden noch nicht.
-            Self::Task(..) | Self::WikiPage(_) => " Wiederherstellen geht noch nicht.",
+            // Dort stehen Aufgaben noch nicht.
+            Self::Task(..) => " Wiederherstellen geht noch nicht.",
         }
     }
 

@@ -9,7 +9,7 @@ use crate::{
 
 /// Das Wiki gehört zu keinem Projekt. Im Verlauf steht es deshalb unter dieser
 /// Kennung, die nie an ein Projekt vergeben wird. Unter 0 steht das Material.
-const WIKI: Id = Id::from_u128(1);
+pub(crate) const WIKI: Id = Id::from_u128(1);
 
 /// Eine Seite, wie sie sich aus dem Verlauf ergibt.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -46,18 +46,20 @@ impl WikiPage {
     }
 
     fn from_state(id: Id, state: &ObjectState<'_>) -> Option<Self> {
-        if state.is_deleted() {
-            return None;
-        }
+        (!state.is_deleted()).then(|| Self::read(id, state))
+    }
+
+    /// Liest die Angaben, auch die einer gelöschten Seite.
+    pub(crate) fn read(id: Id, state: &ObjectState<'_>) -> Self {
         let text = |field: WikiField| {
             let state = state.fields.get(&field.to_field())?;
             text_of(&state.current.action).map(str::to_owned)
         };
-        Some(Self {
+        Self {
             id,
             title: text(WikiField::Title).unwrap_or_default(),
             text: text(WikiField::Text).unwrap_or_default(),
-        })
+        }
     }
 
     fn value(&self, field: WikiField) -> Value {

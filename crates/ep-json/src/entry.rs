@@ -144,7 +144,7 @@ struct StoredTimestamp {
     device: String,
 }
 
-const REFUSALS: [(Refusal, &str); 9] = [
+const REFUSALS: [(Refusal, &str); 10] = [
     (
         Refusal::MissingPermission(Permission::EditProjects),
         "needs_edit_projects",
@@ -164,6 +164,10 @@ const REFUSALS: [(Refusal, &str); 9] = [
     (
         Refusal::MissingPermission(Permission::ShareTemporarily),
         "needs_share_temporarily",
+    ),
+    (
+        Refusal::MissingPermission(Permission::EditWiki),
+        "needs_edit_wiki",
     ),
     (Refusal::DuplicateId, "duplicate_id"),
     (Refusal::AlreadyDecided, "already_decided"),

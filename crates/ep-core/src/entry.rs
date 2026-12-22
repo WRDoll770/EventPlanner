@@ -9,7 +9,7 @@ use std::{collections::BTreeSet, error::Error, fmt};
 
 use crate::{
     ChangeContent, Decision, Decisions, Denied, History, Id, Object, ObjectRef, Permission, Person,
-    Rejected, Signature, Term, Timestamp, TimestampsExhausted, WallTime, stock::STOCK,
+    Rejected, Signature, Term, Timestamp, TimestampsExhausted, WallTime, stock::STOCK, wiki::WIKI,
 };
 
 /// Was Geräte und Server austauschen.
@@ -128,6 +128,9 @@ pub fn judge(
             Object::Material(change.object.object),
             Permission::EditMaterial,
         ),
+        Entry::Change(change) if change.object.project == WIKI => {
+            (Object::WikiPage(change.object.object), Permission::EditWiki)
+        }
         Entry::Change(change) => (
             Object::Project(change.object.project),
             Permission::EditProjects,

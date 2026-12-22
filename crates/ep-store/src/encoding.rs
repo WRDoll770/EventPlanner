@@ -138,6 +138,7 @@ pub const fn permission_code(permission: Permission) -> i64 {
         Permission::EditMaterial => 3,
         Permission::ResolveConflicts => 4,
         Permission::ShareTemporarily => 5,
+        Permission::EditWiki => 6,
     }
 }
 
