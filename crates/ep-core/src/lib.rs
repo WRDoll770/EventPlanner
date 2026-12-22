@@ -4,13 +4,16 @@
 //! dort kommt, etwa die aktuelle Zeit, wird als Wert übergeben. Nur so lassen
 //! sich die Regeln gründlich testen und beweisen.
 
+mod account_name;
 mod change;
+mod checklist;
 mod conflict;
 mod date;
 mod edit;
 mod history;
 mod id;
 mod join;
+mod login_throttle;
 mod main_servers;
 mod material;
 mod packing;
@@ -22,7 +25,9 @@ mod stock;
 mod timestamp;
 mod unit;
 
+pub use account_name::{AccountName, InvalidAccountName};
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
+pub use checklist::{Checklist, OpenPoint, PackingItem, Planner, PlannerPoint, ProjectFacts, Task};
 pub use conflict::{
     Answer, Choice, Conflict, ConflictView, Contender, Decision, Decisions, NotInConflict,
     Rejected, ResolvedField, ResolvedObject, Scope,
@@ -31,6 +36,7 @@ pub use date::Date;
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
 pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};
+pub use login_throttle::{LoginThrottle, MustWait};
 pub use main_servers::{
     ConfirmationCheck, Connection, Contact, Handling, ListRejected, MainServer, PublicKey, Role,
     RoleChangeError, ServerList, SignedServerList, SwitchTimes, Term, choose_connection,

@@ -2,12 +2,14 @@
 
 mod app;
 mod browser;
+mod calendar;
 mod delete_dialog;
 mod dialog;
 mod form;
 mod format;
 mod packing_list;
 mod plan_dialog;
+mod power;
 mod project_dialog;
 mod project_list;
 mod project_page;
