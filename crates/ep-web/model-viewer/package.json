@@ -1,0 +1,7 @@
+{
+  "name": "ep-web-model-viewer",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "node build.mjs" },
+  "devDependencies": { "esbuild": "0.28.2", "three": "0.170.0", "three-mesh-bvh": "0.9.18" }
+}

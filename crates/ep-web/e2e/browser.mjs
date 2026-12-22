@@ -17,7 +17,7 @@ export const DIST = new URL("../dist/", import.meta.url);
 const TYPES = { html: "text/html", js: "text/javascript", wasm: "application/wasm", css: "text/css", woff2: "font/woff2" };
 
 let browser;
-before(async () => { browser = await chromium.launch(); });
+before(async () => { browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] }); });
 after(() => browser.close());
 
 /** Liefert die Website aus. `replaced` ersetzt einzelne Dateien. */
@@ -40,18 +40,19 @@ async function serveFiles() {
   return { url: `http://127.0.0.1:${server.address().port}/`, replaced, stop };
 }
 
-const SERVER = new URL("../../../target/debug/ep-server", import.meta.url);
+export const SERVER = new URL("../../../target/debug/ep-server", import.meta.url);
 
 /**
- * Startet den echten Hauptserver mit leerer Datenbank, ohne Angabe auf einem freien Port. `code` richtet ihn ein.
+ * Startet den echten Hauptserver mit leerer Datenbank. `code` richtet ihn ein.
+ * `listen` ist seine Adresse, ohne Angabe mit einem freien Port. `settings` sind weitere Umgebungsvariablen.
  * `data` ist sein Datenordner. Nach `halt` startet `restart` ihn unter derselben Adresse wieder.
  */
-export async function serveApp(listen = ANY_PORT) {
+export async function serveApp({ listen = ANY_PORT, settings = {} } = {}) {
   const data = await mkdtemp(join(tmpdir(), "ep-web-e2e-"));
   let process;
   let isSetUp = false;
   const start = async (listen) => {
-    const env = { EP_LISTEN: listen, EP_DATA_DIR: data, EP_WEB_DIR: fileURLToPath(DIST), NO_COLOR: "1" };
+    const env = { EP_LISTEN: listen, EP_DATA_DIR: data, EP_WEB_DIR: fileURLToPath(DIST), NO_COLOR: "1", ...settings };
     process = spawn(fileURLToPath(SERVER), { env });
     let log = "";
     return new Promise((resolve, reject) => {

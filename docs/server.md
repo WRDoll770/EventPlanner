@@ -65,6 +65,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /api/oidc/callback` | kommen von Keycloak | alle, im Browser | meldet an, setzt das Cookie und leitet zur Startseite |
 | `GET /api/sync` | WebSocket, siehe [ABGLEICH.md](ABGLEICH.md) | Angemeldete | gleicht Änderungen mit einem Gerät ab |
 | `/api/oidc/settings` und darunter | siehe [Keycloak](#anmeldung-über-keycloak) | nur der lokale Admin | stellt die Anmeldung über Keycloak ein |
+| `GET /api/backups` | | Admin | zeigt, ob es gute [Backups](backup.md) gibt und woran das letzte gescheitert ist |
 | `POST /api/app-passwords` | `label` | Angemeldete | legt ein App-Passwort für den [Kalender](KALENDER.md) an |
 | `GET /api/app-passwords` | | Angemeldete | zeigt die eigenen App-Passwörter, aber nicht das Passwort selbst |
 | `DELETE /api/app-passwords/<Benutzername>` | | Angemeldete | widerruft ein eigenes App-Passwort |
@@ -259,7 +260,7 @@ Für den [Kalender](KALENDER.md) muss der Proxy außerdem `X-Forwarded-Proto` mi
 proxy_set_header X-Forwarded-Proto $scheme;
 ```
 
-Mit `EP_PUBLISH=0.0.0.0:8080` nimmt der Server Anfragen aus dem ganzen Netz an, unverschlüsselt. Nutze das nur zum Testen in einem Netz, dem du vertraust.
+Mit `EP_PUBLISH=0.0.0.0:8080` nimmt der Server Anfragen aus dem ganzen Netz an, unverschlüsselt. Zum Ausprobieren im Browser reicht das nicht: Die Seite lädt auf anderen Geräten zwar, aber die Anmeldung führt ohne HTTPS nur zurück zum Anmeldefenster. Ohne Verbindung startet die Seite dort auch nicht. Nutze es höchstens, wenn der Proxy auf einem anderen Rechner läuft, und nur in einem Netz, dem du vertraust.
 
 ## Zustand prüfen
 

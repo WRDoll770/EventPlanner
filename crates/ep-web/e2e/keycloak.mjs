@@ -139,4 +139,4 @@ scenario("Keycloak auf der Website einrichten, benutzen und abschalten", async (
   await button(robin, "Neu anmelden").click();
   await heading(robin, "Anmelden").waitFor();
   assert.equal(await robin.getByRole("link", { name: "Mit dem Konto deines Teams anmelden" }).count(), 0);
-}, { serve: () => serveApp(LISTEN) });
+}, { serve: () => serveApp({ listen: LISTEN }) });

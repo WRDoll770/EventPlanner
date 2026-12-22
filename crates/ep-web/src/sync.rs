@@ -226,6 +226,10 @@ impl Runner {
         if self.store.save_people(may_resolve, &names).await? {
             self.state.reload().await;
         }
+        // Daran soll der Abgleich nicht scheitern. Dann bleibt der letzte Stand.
+        if is_admin && let Ok(report) = api::backups::report().await {
+            self.session.backups.set(Some(report));
+        }
         Ok(())
     }
 

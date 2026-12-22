@@ -12,6 +12,7 @@ use tower::ServiceExt;
 use super::*;
 use crate::{
     Copier,
+    backup::BackupStatus,
     config::OidcConfig,
     server::{endpoints, router},
 };
@@ -81,6 +82,7 @@ impl Server {
                 code,
                 oidc.clone(),
                 Copier::new(store.clone(), files),
+                BackupStatus::not_configured().into(),
             ),
             oidc,
             store,
@@ -166,6 +168,22 @@ async fn website_learns_what_to_show_before_signing_in() {
         info(&server).await,
         json!({ "is_set_up": true, "has_oidc": false })
     );
+}
+
+#[tokio::test]
+async fn only_admins_see_how_the_backups_are_doing() {
+    let server = Server::with_accounts().await;
+    let ask = async |cookie: &str| {
+        let answer = server.call(Method::GET, "/api/backups", cookie, Value::Null);
+        answer.await
+    };
+    assert_eq!(ask("").await.status, 401);
+    let answer = ask(&server.sign_in("Alex").await).await;
+    assert_eq!(answer.status, 403);
+    assert_eq!(answer.body.get("is_configured"), None);
+    let answer = ask(&server.sign_in("Kim").await).await;
+    assert_eq!(answer.status, 200);
+    assert_eq!(answer.body["is_configured"], false);
 }
 
 #[tokio::test]
@@ -270,7 +288,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
             json!({ "account": alex.to_string(), "permission": "edit_projects", "enabled": true })
         }
         "/api/accounts/blocked" => json!({ "account": alex.to_string(), "blocked": false }),
-        "/api/accounts/permission-log" | "/api/people" => Value::Null,
+        "/api/accounts/permission-log" | "/api/backups" | "/api/people" => Value::Null,
         "/api/main-servers/second" => json!({
             // Port 9 verwirft alles, dort antwortet kein Server.
             "address": "http://127.0.0.1:9",
