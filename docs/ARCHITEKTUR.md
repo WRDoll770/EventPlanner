@@ -90,6 +90,39 @@ Ein Konflikt entsteht nur, wenn zwei Personen dasselbe Feld geändert haben, ohn
 - Wer eine schon getroffene Entscheidung noch nicht kannte, ersetzt sie nicht. Es entsteht eine neue Frage.
 - Gelöschtes kommt nur zurück, wenn es jemand bewusst wiederherstellt. Eine Löschung, die dabei nicht bekannt war, gilt weiter. Ist jemand mit dem Recht beteiligt, wird gefragt.
 
+### Dateien
+
+Jede Datei und jeder Ordner ist ein eigenes Objekt im Verlauf. Der Inhalt ist ein Feld mit Prüfsumme und Größe. Die Konfliktregeln oben gelten dadurch je Datei, und Arbeit an verschiedenen Dateien stört sich nie.
+
+| Lage | Ergebnis |
+| --- | --- |
+| Verschiedene Dateien geändert, hinzugefügt oder gelöscht | Alles wird übernommen. |
+| Zwei neue Dateien mit demselben Namen im selben Ordner | Beide bleiben. Die Oberfläche unterscheidet sie durch einen Zusatz. |
+| Ordner gelöscht, gleichzeitig eine neue Datei darin angelegt | Die neue Datei bleibt und wandert an die Stelle, die `FileTree::from_merged` bestimmt. |
+| Dieselbe Datei umbenannt und inhaltlich geändert | Beides wird übernommen, es sind verschiedene Felder. |
+| Dieselbe Datei mit gleichem Inhalt | Kein Konflikt. |
+| Dieselbe Datei mit verschiedenem Inhalt | Neueste Fassung oder Frage, siehe Tabelle oben. |
+
+**Vergleichen:** Das Erkennen der Dateiart, der Textvergleich und das Lesen von Archiven stehen in einem eigenen Paket ohne Netz und Dateizugriff. Ausgeführt wird es auf dem Gerät der Person, die entscheidet, nie auf dem Server. MVR- und GDTF-Dateien sind ZIP-Archive und lassen sich deshalb ebenso öffnen.
+
+**Audio und Video** spielt der Browser selbst ab, mit gemeinsamem Start und Sprung an dieselbe Stelle. Formate, die er nicht kennt, zeigen nur die Angaben zur Datei und das Herunterladen. Umgewandelt wird nichts.
+
+**Fremder Inhalt:**
+
+- Archive werden nur im Arbeitsspeicher gelesen. Pfade daraus dienen nur der Anzeige und werden nie zum Schreiben benutzt.
+- Startwerte der Grenzen: 10.000 Einträge, 500 MB entpackt insgesamt, 100 MB je Eintrag, Archive in Archiven nur auf Klick und höchstens zwei Ebenen tief. Gezählt wird beim Entpacken, nicht nach den Angaben im Archiv.
+- Text wird immer als Text gezeigt. HTML und SVG werden nie ausgeführt, XML lädt nichts nach und löst keine Entitäten auf.
+- Wird eine Grenze überschritten oder ist die Datei beschädigt oder verschlüsselt, zeigt die App nur die Angaben zur Datei und das Herunterladen.
+
+Beide Fassungen bleiben gespeichert, mindestens solange die Frage offen ist.
+
+Entschieden am 22.12.2026:
+
+- **E11:** Neben den Fassungen gibt es „Beide behalten“. Die zweite Fassung wird eine eigene Datei.
+- **E12:** Löscht jemand eine Datei, die jemand anderes gleichzeitig ändert, und niemand mit dem Recht ist beteiligt, bleibt sie gelöscht. Sie liegt mit der späteren Änderung unter „Gelöschtes“ wie in einem Papierkorb und lässt sich wiederherstellen. Wer sie geändert hat, bekommt nach dem Abgleich eine Benachrichtigung.
+- **Wer entscheidet:** Nur Admins und Personen mit dem Recht „Konflikte entscheiden“. Schreibrecht an der Datei reicht nicht.
+- **E13:** Personen mit diesem Recht entscheiden nur über Dateien, die sie sehen dürfen. Admins entscheiden über alle. Jede Datei wird einzeln entschieden, deshalb können mehrere Personen die Konflikte eines Abgleichs lösen. Ist an einem Konflikt niemand beteiligt, der über diese Datei entscheiden darf, gilt die neueste Fassung, bei einer Löschung E12.
+
 ## Tempshare
 
 Ein Tempshare gibt Dateien vom Originalgerät per QR-Code weiter. Der Server ist nur Vermittler.
