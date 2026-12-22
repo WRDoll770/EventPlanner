@@ -151,13 +151,13 @@ scenario("Annahmen ändern und ein Löschen erst nach Rückfrage", async ({ open
   await button(page.getByRole("dialog"), "Löschen").click();
   await button(page, "Behalten").click();
   await button(page.getByRole("dialog"), "Löschen").click();
-  await button(page, "Endgültig löschen").click();
+  await button(page, "Ja, löschen").click();
   await closed(page);
   await page.getByText("3 Geräte ohne Stromkreis").waitFor();
   await button(page, "Bearbeiten: Monitor").click();
   await button(page.getByRole("dialog"), "Löschen").click();
   await page.getByText("3 Geräte dieses Typs verschwinden mit.").waitFor();
-  await button(page, "Endgültig löschen").click();
+  await button(page, "Ja, löschen").click();
   await page.getByText("Noch keine Geräte.").waitFor();
   await page.reload();
   await page.getByText("Noch keine Zuleitung").waitFor();

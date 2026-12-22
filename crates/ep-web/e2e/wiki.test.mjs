@@ -241,7 +241,7 @@ scenario("gelöschte Seite kommt unter „Gelöschtes“ mit Text und Links zur�
   await link(page, "Hazer").click();
   await heading(page, "Hazer").waitFor();
   await button(page, "Löschen").click();
-  await dialog(page).getByText("Unter „Gelöschtes“ kannst du es wiederherstellen.").waitFor();
+  await dialog(page).getByText("Unter „Gelöschtes“ kannst du sie wiederherstellen.").waitFor();
   await dialog(page).getByRole("button", { name: "Löschen" }).click();
   await dialog(page).waitFor({ state: "detached" });
   await page.getByRole("navigation", { name: "Hauptmenü" }).getByRole("link", { name: "Gelöschtes" }).click();

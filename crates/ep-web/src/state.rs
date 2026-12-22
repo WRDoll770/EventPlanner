@@ -1,14 +1,15 @@
 use std::time::Duration;
 
 use ep_core::{
-    Action, Choice, Decision, DeletedObject, Field, History, Id, Inventory, ObjectRef,
-    PackingEntry, Project, Rejected, StockItem, StockUnit, Task, WikiPage,
+    Action, Choice, Decision, Field, History, Id, Inventory, ObjectRef, PackingEntry, Project,
+    Rejected, StockItem, StockUnit, Task, WikiPage,
 };
 use ep_web_store::{Account, LocalStore, Snapshot, StoreError, WebStore};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
 use crate::{
     conflict_cards::{Card, Open, Refusal, cards, open_scopes, refusals},
+    deleted_list::DeletedRow,
     desktop,
     dmx::DmxDialog,
     power::PowerDialog,
@@ -86,7 +87,7 @@ pub struct AppState {
     pub refusals: Memo<Vec<Refusal>>,
     /// Eigene Änderungen, die der Hauptserver abgelehnt hat.
     pub refused: Memo<Vec<RefusedGroup>>,
-    pub deleted: Memo<Vec<DeletedObject>>,
+    pub deleted: Memo<Vec<DeletedRow>>,
     /// Kennung dieses Browsers, um eigene Löschungen zu erkennen.
     pub device: Memo<Option<Id>>,
     /// Wer diesen Browser benutzt, und die Namen der anderen.
@@ -161,7 +162,7 @@ impl AppState {
             }),
             deleted: Memo::new(move |_| {
                 data.with(|data| match data {
-                    Data::Ready(snapshot) => DeletedObject::all(&snapshot.current),
+                    Data::Ready(snapshot) => DeletedRow::all(&snapshot.current),
                     _ => Vec::new(),
                 })
             }),

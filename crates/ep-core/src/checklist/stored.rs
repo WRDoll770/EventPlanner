@@ -69,6 +69,11 @@ impl Task {
         if state.is_deleted() {
             return None;
         }
+        Self::read(id, state)
+    }
+
+    /// Auch wenn die Aufgabe gelöscht ist. `None`, wenn es keine Aufgabe ist.
+    pub(crate) fn read(id: Id, state: &ObjectState<'_>) -> Option<Self> {
         let Some(Value::Text(title)) = value(state, TITLE) else {
             return None;
         };

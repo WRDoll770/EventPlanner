@@ -49,7 +49,7 @@ use crate::{
 };
 
 pub use recheck::watch_oidc_logins;
-pub use settings::OidcSettings;
+pub use settings::{CopyError, OidcSettings};
 
 /// So lange darf eine Antwort des Anbieters dauern.
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(10);

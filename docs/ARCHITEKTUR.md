@@ -171,6 +171,8 @@ Aufgaben und Bestätigungen sind Objekte des Projekts im Verlauf, siehe `crates/
 
 Strom- und DMX-Planer melden ihre Punkte als `PlannerPoint`, siehe `crates/ep-planner/src/checklist.rs`. Hinweise und Warnungen lassen sich bestätigen, Fehler wie eine Überlastung oder eine fehlende Leistung nur beheben. Eine Bestätigung hängt an der Regel, den betroffenen Dingen und den Werten in `Issue::cause`, nicht am Text oder an Namen.
 
+Nicht jedes Projekt nutzt beide Planer. Fehlende Leistung und fehlende Stromkreise stehen deshalb erst in der Checkliste, wenn es eine Zuleitung gibt, fehlende Adressen und Linien erst, wenn es einen Node gibt (entschieden in #224). Die Seiten der Planer zeigen immer alles.
+
 ## Getroffene Entscheidungen
 
 - **E1 (21.12.2026):** Am temporären Server können die Apps alles. Der Browser arbeitet dort nur bei bestehender Verbindung und speichert nichts offline.

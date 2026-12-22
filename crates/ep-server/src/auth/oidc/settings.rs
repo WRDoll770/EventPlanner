@@ -12,14 +12,20 @@ use axum::{
     http::{HeaderMap, StatusCode, header::SET_COOKIE},
     response::{AppendHeaders, Html, IntoResponse},
 };
-use ep_store::{OidcSettings as StoredSettings, OidcTrial, SavedOidcSettings, Store, StoreError};
+use ep_store::{
+    OidcSettings as StoredSettings, OidcTrial, SavedOidcSettings, Store, StoreError, TableCopy,
+};
 use openidconnect::{DiscoveryError, core::CoreProviderMetadata};
 use rustls::CertificateError;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{RwLock, RwLockReadGuard};
 use tracing::{error, info, warn};
 
-use super::{Callback, Oidc, secret::SecretKey, trial_state};
+use super::{
+    Callback, Oidc,
+    secret::{Key, SecretKey},
+    trial_state,
+};
 use crate::{
     auth::{Body, LocalAdmin, SignedIn, token::LoginAttempt},
     config::{DEFAULT_ROLES_CLAIM, OidcConfig, parse_issuer, parse_redirect_url},
@@ -32,6 +38,8 @@ use crate::{
 pub struct OidcSettings {
     pub(super) store: Store,
     key: SecretKey,
+    /// Gilt, solange noch nie etwas gespeichert wurde.
+    initial: Option<OidcConfig>,
     current: RwLock<Current>,
 }
 
@@ -68,31 +76,70 @@ impl OidcSettings {
     ) -> Result<Arc<Self>, StoreError> {
         let key = SecretKey::new(data_dir);
         let saved = store.oidc_settings().await?;
-        let current = if saved == SavedOidcSettings::default() {
-            Current {
-                active: initial.map(|config| Arc::new(Oidc::new(config))),
-                ..Current::default()
-            }
-        } else {
-            if initial.is_some() {
-                info!(
-                    "EP_OIDC_… hat keine Wirkung mehr, es gelten die gespeicherten Einstellungen"
-                );
-            }
-            let load = |stored| load(&key, stored).map(|config| Arc::new(Oidc::new(config)));
-            Current {
-                active: saved.active.and_then(load),
-                draft: saved
-                    .draft
-                    .and_then(|(stored, trial)| load(stored).map(|oidc| Draft { oidc, trial })),
-                trial: None,
-            }
-        };
-        Ok(Arc::new(Self {
+        if initial.is_some() && saved != SavedOidcSettings::default() {
+            info!("EP_OIDC_… hat keine Wirkung mehr, es gelten die gespeicherten Einstellungen");
+        }
+        let settings = Self {
             store,
             key,
-            current: RwLock::new(current),
-        }))
+            initial,
+            current: RwLock::default(),
+        };
+        let current = settings.load(saved, &Current::default());
+        *settings.current.write().await = current;
+        Ok(Arc::new(settings))
+    }
+
+    /// Macht aus dem Gespeicherten, was gilt. Was sich gegenüber `previous` nicht
+    /// geändert hat, bleibt dasselbe.
+    fn load(&self, saved: SavedOidcSettings, previous: &Current) -> Current {
+        let prepare = |config: OidcConfig| {
+            let draft = previous.draft.as_ref().map(|draft| &draft.oidc);
+            let mut known = previous.active.iter().chain(draft);
+            known
+                .find(|oidc| oidc.config == config)
+                .cloned()
+                .unwrap_or_else(|| Arc::new(Oidc::new(config)))
+        };
+        if saved == SavedOidcSettings::default() {
+            return Current {
+                active: self.initial.clone().map(prepare),
+                ..Current::default()
+            };
+        }
+        let load = |stored| load(&self.key, stored).map(prepare);
+        Current {
+            active: saved.active.and_then(load),
+            draft: saved
+                .draft
+                .and_then(|(stored, trial)| load(stored).map(|oidc| Draft { oidc, trial })),
+            trial: None,
+        }
+    }
+
+    /// Der Schlüssel zum Client-Secret, für Server 2. Darf nur verschlüsselt über
+    /// die Leitung und in kein Protokoll. `None`, wenn es keinen gibt.
+    pub fn key_for_copy(&self) -> io::Result<Option<Key>> {
+        self.key.read()
+    }
+
+    /// Übernimmt auf Server 2 die Tabellen von Server 1 und den Schlüssel dazu.
+    /// Die Einstellungen gelten sofort.
+    ///
+    /// Der Absender muss vorher geprüft sein.
+    pub async fn replace_with_copy(
+        &self,
+        tables: &[TableCopy],
+        key: Option<&Key>,
+    ) -> Result<(), CopyError> {
+        let mut current = self.current.write().await;
+        // Zuerst der Schlüssel. Bricht es danach ab, kommt beides noch einmal.
+        if let Some(key) = key {
+            self.key.replace(key).map_err(CopyError::Key)?;
+        }
+        self.store.replace_with_copy(tables).await?;
+        *current = self.load(self.store.oidc_settings().await?, &current);
+        Ok(())
     }
 
     /// Wonach sich der Server gerade richtet. `None`, wenn es nur lokale Konten gibt.
@@ -238,6 +285,19 @@ impl OidcSettings {
         self.replace(&mut current, active, Some(draft)).await?;
         info!("Die Probeanmeldung beim Anmeldedienst hat geklappt");
         Ok(())
+    }
+}
+
+/// Server 2 konnte die Kopie nicht speichern.
+#[derive(Debug)]
+pub enum CopyError {
+    Key(io::Error),
+    Store(StoreError),
+}
+
+impl From<StoreError> for CopyError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
     }
 }
 

@@ -18,7 +18,17 @@ Findet die App den Kalender nicht von selbst, gib `https://plan.example.com/cald
 - Wie schnell Änderungen erscheinen, bestimmt die Kalender-App. Sie fragt in Abständen nach.
 - Ein App-Passwort öffnet nur den Kalender. Geht ein Gerät verloren, widerrufst du seines, die anderen gelten weiter. Es gilt sofort nicht mehr, schon geladene Termine bleiben aber auf dem Gerät.
 - Wer sein Passwort ändert, behält seine App-Passwörter.
+- Wird ein Konto gesperrt oder gelöscht, zeigt ihm auch der Kalender nichts mehr. Bei Konten aus Keycloak dauert das bis zu gut einer Stunde, siehe [unten](#konten-aus-keycloak).
 - Nach 5 falschen Versuchen wartet ein Benutzername 5 Sekunden, danach immer länger, höchstens 60.
+
+## Konten aus Keycloak
+
+Der Server fragt etwa stündlich bei Keycloak nach, ob das Konto noch gilt. Hat es App-Passwörter, macht er das auch, wenn die Person sich abgemeldet oder lange nicht angemeldet hat. Dafür behält er ihr letztes [Token zum Nachfragen](server.md#anmeldung-über-keycloak), bis das letzte App-Passwort widerrufen ist.
+
+- **Keycloak lehnt ab**, zum Beispiel weil das Konto gesperrt ist: Die App-Passwörter gelten nicht mehr. Sobald sich die Person wieder im Event Planner anmeldet, gelten dieselben weiter. In der Kalender-App muss sie nichts ändern, außer die App hat das Passwort verworfen.
+- **Alle Sitzungen in Keycloak beendet:** Das sieht für den Server genauso aus wie eine Sperre. Auch dann reicht eine neue Anmeldung.
+- **Keycloak ist nicht erreichbar:** Der Kalender läuft weiter, höchstens 14 Tage ab der letzten Bestätigung.
+- **Der Server kann nicht nachfragen**, weil der Anmeldedienst kein dauerhaftes Token ausstellt oder die Anmeldung über Keycloak geändert oder abgeschaltet wurde: Auch dann gilt der Kalender noch höchstens 14 Tage und danach erst wieder nach einer neuen Anmeldung.
 
 ## Technisch
 
