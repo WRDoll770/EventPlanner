@@ -30,4 +30,4 @@ pub use receipt::{
     EntryDigest, Handshake, Receipt, RefusalReceipt, SignedEntry, Standing, Withheld,
 };
 pub use retry::Retry;
-pub use server_list::accept_lists;
+pub use server_list::{accept_lists, forgotten_lists};

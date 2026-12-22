@@ -143,7 +143,7 @@ Nach einer Abmeldung oder wenn ein anderer Server antwortet, versucht es das Ger
 - Was die Person schon gesehen hat, kann sie sich gemerkt oder kopiert haben. Gelöscht wird es erst, wenn sich das Gerät wieder verbindet.
 - Freigaben, die nach einem Backup entstanden, fehlen nach dem Einspielen. Jemand muss sie neu erteilen. Eigene Dateien sieht jeder weiter.
 - Alle Nummern der Platzhalter stehen in `proof`. Bei mehr als etwa 400.000 wäre diese Nachricht zu groß.
-- Ist ein Backup älter als die Serverliste, etwa von vor dem Verbinden mit Server 2, gleichen die Geräte danach nicht mehr mit dem Server ab (#221).
+- Ist ein Backup älter als die Serverliste, etwa von vor dem Verbinden mit Server 2, gleichen die Geräte erst wieder mit dem Server ab, wenn er die neuere Liste zurückhat. Wie das geht, steht in [ZWEITER-SERVER.md](ZWEITER-SERVER.md#nach-einem-backup-aus-der-zeit-vor-dem-verbinden).
 - Was ein Browser bestätigt bekam, bevor die Website frühere Bestätigungen aufhob, kann er nach dem Einspielen eines Backups nur zurückbringen, wenn es sein eigener Eintrag ist.
 - Baut eine angenommene Änderung auf einer abgelehnten auf, bleibt diese bei allen anderen als fehlend vermerkt (`ObjectState::missing`).
 - Wird die Datenbank eines Geräts kopiert, haben zwei Geräte denselben Schlüssel. Das ist nicht vorgesehen.

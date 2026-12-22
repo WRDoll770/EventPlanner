@@ -8,12 +8,12 @@ use std::{fs, io::Read, path::PathBuf};
 use common::{ALEX, Device, KIM, Proxy, Server, case, eventually, http, noise, put_file, title};
 use ep_core::{
     Accepted, Answer, Entry, FileContent, FileField, FileName, FileNode, Permission, Refusal,
-    Signature,
+    ServerList, Signature, Term,
 };
-use ep_store::{ContentHash, Snapshot};
+use ep_store::{ContentHash, MainServer, Snapshot};
 use ep_sync::{
     Receipt, Standing,
-    client::{Problem, device_key},
+    client::{Link, Problem, Status, device_key},
 };
 use futures_util::future::join_all;
 use serde_json::{Value, json};
@@ -282,6 +282,190 @@ async fn second_server_brings_everything_back_to_the_first() {
     same_confirmations(&first, &second, 150).await;
     assert_eq!(converge(&first, &[&new]).await, before);
     assert_eq!(second.store.snapshot().await.unwrap(), before);
+}
+
+/// Holt Server 2 auf Server 1 zurück, wie es ein Admin tut.
+async fn reconnect(first: &Server, line: &Proxy) -> (u16, Value) {
+    let body = json!({ "address": line.address() });
+    let cookie = first.cookie(KIM).await;
+    let path = "/api/main-servers/second/reconnect";
+    let answer = http(first.socket_address(), "POST", path, &cookie, &body).await;
+    (answer.status, answer.body)
+}
+
+/// Das Gerät will mit diesem Server nicht mehr abgleichen.
+async fn rejects_server(device: &Device) {
+    let is_outdated = |status: &Status| {
+        matches!(&status.link, Link::Offline(problem)
+                 if matches!(**problem, Problem::OutdatedServer))
+    };
+    device.status("das Gerät lehnt ab", is_outdated).await;
+}
+
+/// Server 1 weiß nach dem Backup nichts mehr von Server 2.
+#[tokio::test]
+async fn backup_from_before_pairing_works_again_after_reconnecting() {
+    let mut first = Server::start(EDIT).await;
+    let mut one = Device::new(&first, ALEX).await;
+    one.connect(&first.address()).await;
+    one.write(case(1), "title", "im Backup").await;
+    converge(&first, &[&one]).await;
+    let backup = first.backup().await;
+
+    let second = Server::start_empty().await;
+    let line = Proxy::start(&second).await;
+    pair(&first, &second, &line).await;
+    let mut lost = Device::new(&first, ALEX).await;
+    lost.connect(&first.address()).await;
+    lost.write(case(2), "title", "nur noch auf Server 2").await;
+    same_confirmations(&first, &second, 2).await;
+    drop(lost);
+    one.disconnect();
+    one.sign_in(&first).await;
+    one.connect(&first.address()).await;
+    one.write(case(3), "title", "auch auf dem Gerät").await;
+    same_confirmations(&first, &second, 3).await;
+    let before = converge(&first, &[&one]).await;
+    let lists = second.store.server_lists().await.unwrap();
+
+    first.stop().await;
+    first.restore(&backup).await;
+    assert_eq!(first.store.server_list().await.unwrap(), None);
+    one.sign_in(&first).await;
+    one.connect(&first.address()).await;
+    rejects_server(&one).await;
+
+    let (status, body) = reconnect(&first, &line).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(first.store.server_lists().await.unwrap(), lists);
+    one.connect(&first.address()).await;
+    same_confirmations(&first, &second, 3).await;
+    assert_eq!(converge(&first, &[&one]).await, before);
+    assert_eq!(second.store.snapshot().await.unwrap(), before);
+
+    // Danach geht alles normal weiter, und ein zweites Mal ist nicht nötig.
+    one.write(case(1), "title", "ganz neu").await;
+    same_confirmations(&first, &second, 4).await;
+    let (status, body) = reconnect(&first, &line).await;
+    assert_eq!(status, 409, "{body}");
+}
+
+/// Eine Liste mit der Nummer `term`, in der sonst alles gleich bleibt.
+async fn add_list(signer: &Server, servers: &[&Server], term: Term, is_promotion: bool) {
+    let known = signer.store.server_list().await.unwrap().unwrap();
+    let mut first = known.first().clone();
+    let mut second = known.second().unwrap().clone();
+    if is_promotion {
+        std::mem::swap(&mut first, &mut second);
+    }
+    let list = ServerList::from_parts(term, first, Some(second)).unwrap();
+    let signed = device_key(&signer.store).await.unwrap().sign_list(list);
+    for server in servers {
+        let added = server
+            .store
+            .add_server_lists(Some(known.term()), std::slice::from_ref(&signed))
+            .await;
+        assert!(added.unwrap());
+    }
+}
+
+/// Kennt Server 1 seinen zweiten noch, braucht es dafür niemanden.
+#[tokio::test]
+async fn first_server_fetches_a_newer_list_by_itself() {
+    let mut first = Server::start(EDIT).await;
+    let second = Server::start_empty().await;
+    let line = Proxy::start(&second).await;
+    pair(&first, &second, &line).await;
+    let backup = first.backup().await;
+    let term = Term {
+        promotions: 0,
+        revision: 2,
+    };
+    add_list(&first, &[&first, &second], term, false).await;
+    let mut device = Device::new(&first, ALEX).await;
+    device.connect(&first.address()).await;
+    device.write(case(1), "title", "danach").await;
+    same_confirmations(&first, &second, 1).await;
+    let before = converge(&first, &[&device]).await;
+
+    first.stop().await;
+    first.restore(&backup).await;
+    eventually("Server 1 hat die neue Liste", async || {
+        let list = first.store.server_list().await.unwrap()?;
+        (list.term() == term).then_some(())
+    })
+    .await;
+    sign_in_and_connect(&first, &mut [&mut device]).await;
+    same_confirmations(&first, &second, 1).await;
+    assert_eq!(converge(&first, &[&device]).await, before);
+}
+
+/// Server 2 wurde befördert. Der alte Server 1 darf auch mit einem Backup nicht
+/// wieder zum Hauptserver werden, egal wie alt es ist.
+#[tokio::test]
+async fn replaced_first_server_stays_rejected_with_any_backup() {
+    for is_paired in [false, true] {
+        let mut first = Server::start(EDIT).await;
+        let second = Server::start_empty().await;
+        let line = Proxy::start(&second).await;
+        let before_pairing = if is_paired {
+            None
+        } else {
+            Some(first.backup().await)
+        };
+        pair(&first, &second, &line).await;
+        let mut device = Device::new(&first, ALEX).await;
+        device.connect(&first.address()).await;
+        device.write(case(1), "title", "vorher").await;
+        same_confirmations(&first, &second, 1).await;
+        converge(&first, &[&device]).await;
+        // Nur ein Backup je Durchlauf, denn zwei in derselben Sekunde hießen gleich.
+        let backup = match before_pairing {
+            Some(backup) => backup,
+            None => first.backup().await,
+        };
+        first.stop().await;
+        let term = Term {
+            promotions: 1,
+            revision: 0,
+        };
+        add_list(&second, &[&second], term, true).await;
+
+        first.restore(&backup).await;
+        let list = first.store.server_list().await.unwrap();
+        let (status, body) = reconnect(&first, &line).await;
+        assert_eq!(status, if is_paired { 409 } else { 502 }, "{body}");
+        assert_eq!(first.store.server_list().await.unwrap(), list);
+        // Das Gerät kennt die Beförderung von Server 2.
+        let key = device_key(&first.store).await.unwrap().public();
+        let known = MainServer {
+            public_key: key.to_bytes(),
+            term,
+        };
+        device.store.save_main_server(&known).await.unwrap();
+        sign_in_and_connect(&first, &mut [&mut device]).await;
+        rejects_server(&device).await;
+        assert_eq!(second.store.last_number().await.unwrap(), 1);
+    }
+}
+
+/// Unter der genannten Adresse antwortet jemand anderes.
+#[tokio::test]
+async fn restored_server_does_not_take_lists_from_strangers() {
+    let server = Server::start(EDIT).await;
+    let other = Server::start(EDIT).await;
+    let second_of_other = Server::start_empty().await;
+    let line = Proxy::start(&second_of_other).await;
+    pair(&other, &second_of_other, &line).await;
+    let (status, body) = reconnect(&server, &line).await;
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(server.store.server_list().await.unwrap(), None);
+
+    let body = json!({ "address": line.address() });
+    let cookie = server.cookie(ALEX).await;
+    let path = "/api/main-servers/second/reconnect";
+    let answer = http(server.socket_address(), "POST", path, &cookie, &body).await;
+    assert_eq!(answer.status, 403, "{}", answer.body);
 }
 
 /// Server 2 hat keinen eigenen Stand. Nach seinem Backup holt er nur nach.
