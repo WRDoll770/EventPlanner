@@ -412,6 +412,23 @@ impl Raw {
         }
     }
 
+    /// Prüft, dass der Server auf das Ende der Verbindung wartet.
+    ///
+    /// Legte er sofort auf, käme bei Geräten unter Windows statt des Grundes oft
+    /// nur „Verbindung zurückgesetzt“ an.
+    async fn closes_cleanly(mut self) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        self.send(&ClientMessage::Push(vec![])).await;
+        let mut was_closed = false;
+        while let Some(message) = tokio::time::timeout(PATIENCE, self.socket.next())
+            .await
+            .unwrap()
+        {
+            was_closed |= message.unwrap().is_close();
+        }
+        assert!(was_closed);
+    }
+
     async fn hello(&mut self, versions: Vec<u32>) -> ServerMessage {
         let hello = Hello {
             versions,
@@ -502,6 +519,7 @@ async fn server_does_not_believe_author_device_or_signature() {
         let mut raw = Raw::signed_in(&server, ALEX).await;
         raw.send(&ClientMessage::Push(vec![entry])).await;
         assert_eq!(raw.receive().await, ServerMessage::Fault(expected));
+        raw.closes_cleanly().await;
     }
     assert_eq!(count(&server.store.snapshot().await.unwrap()), 0);
 
@@ -530,6 +548,7 @@ async fn device_must_prove_its_key_and_share_a_version() {
         let mut raw = Raw::open(&server, ALEX).await;
         let answer = raw.hello(versions).await;
         assert_eq!(answer, ServerMessage::Fault(Fault::Version));
+        raw.closes_cleanly().await;
     }
     // Ein neueres Gerät, das die vorherige Version noch kann.
     let mut raw = Raw::open(&server, ALEX).await;
