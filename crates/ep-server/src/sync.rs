@@ -64,7 +64,7 @@ pub struct SyncState {
     news: watch::Sender<()>,
     /// Ändert sich, sobald Sitzungen vorzeitig enden.
     sign_ins: watch::Sender<()>,
-    /// Alle Dateien und Freigaben, damit nicht jede Verbindung sie selbst liest.
+    /// Wer was sehen darf, damit nicht jede Verbindung sie selbst liest.
     file_access: Mutex<Option<FileAccess>>,
 }
 
@@ -179,12 +179,28 @@ impl From<StoreError> for FormerError {
     }
 }
 
+/// Fragt nach dem Öffnen, ob Konto und Rollen noch gelten, und trennt sonst gleich.
+/// Neue Rechte liest die Seite kurz nach dem Verbinden.
+async fn check_login(state: AppState, account: Id) {
+    match state.auth.check_opened(account).await {
+        Ok(false) => {}
+        Ok(true) => state.sync.recheck_sign_ins(),
+        Err(error) => error!(
+            error = &error as &dyn std::error::Error,
+            "Die Nachfrage beim Anmeldedienst ist fehlgeschlagen"
+        ),
+    }
+}
+
 async fn connect(
     State(state): State<AppState>,
     signed_in: SignedIn,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, ApiError> {
     let upgrade = upgrade.map_err(|_| ApiError::NeedsWebSocket)?;
+    // App und Website verbinden sich beim Öffnen. Darauf wartet hier niemand, denn
+    // der Anmeldedienst kann langsam oder ausgefallen sein.
+    tokio::spawn(check_login(state.clone(), signed_in.person.account().id()));
     Ok(upgrade
         .max_message_size(limits::MESSAGE)
         .max_frame_size(limits::MESSAGE)
@@ -583,7 +599,7 @@ impl Session<'_> {
         let is_checked = progress
             .checked
             .as_ref()
-            .is_some_and(|(before, checked)| *checked == person && before.has_same_files(&access));
+            .is_some_and(|(before, checked)| *checked == person && before.hides_the_same(&access));
         if !is_checked {
             let hidden = access.hidden_from(person);
             if !hidden.is_empty() && !self.device.understands_withheld {

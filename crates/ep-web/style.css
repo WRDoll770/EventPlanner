@@ -251,7 +251,8 @@ progress { width: 100%; height: 10px; accent-color: var(--main); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @media (max-width: 600px) {
   .filters { grid-template-columns: minmax(0, 1fr); }
-  .tabs a { padding-inline: 8px; }
+  .tabs { flex-wrap: wrap; gap: 0; }
+  .tabs a { padding-inline: 6px; }
   .steps label { flex: 1; justify-content: center; padding: 0 8px; }
   .row { padding-inline: 2px; gap: 10px; }
   .check { gap: 10px; }
@@ -482,3 +483,20 @@ a.badge { min-height: 44px; padding: 10px 12px; }
   .share { padding: 16px 14px; }
   .share-actions .button { flex: 1 1 140px; }
 }
+
+/* Chat */
+.chat { display: grid; gap: 16px; }
+.chat > .head > p { flex: 1 1 260px; }
+.chat-person { width: auto; flex: 0 1 260px; }
+.row-text > .chat-preview { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.messages { height: clamp(260px, 56dvh, 720px); overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 14px; }
+/* Wenige Nachrichten stehen unten beim Eingabefeld. */
+.messages > :first-child { margin-top: auto; }
+.messages > .button { align-self: center; flex: none; }
+.message { flex: none; align-self: flex-start; display: grid; gap: 4px; justify-items: start; max-width: min(85%, 620px); padding: 10px 14px; border-radius: 12px; background: var(--panel); overflow-wrap: anywhere; }
+.message.own { align-self: flex-end; border: 1px solid var(--main); }
+.message .soft { font-size: 14px; }
+.message-head { width: 100%; display: flex; flex-wrap: wrap; column-gap: 14px; align-items: center; justify-content: space-between; }
+.message-head .button { min-height: 44px; padding: 0; border: 0; background: none; color: var(--soft); font-weight: 400; text-decoration: underline; }
+.composer { grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: end; }
+.composer > .problem { grid-column: 1 / -1; }

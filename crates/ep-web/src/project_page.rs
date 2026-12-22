@@ -1,9 +1,10 @@
-use ep_core::{Id, Project, ProjectField};
+use ep_core::{ChatTarget, Id, Project, ProjectField};
 use leptos::prelude::*;
 
 use crate::{
     browser::today,
     calendar::ExportButton,
+    chat_page::ChatView,
     checklist::ProjectChecklistView,
     dmx::DmxPage,
     field_history::{FieldTools, has_history},
@@ -24,6 +25,7 @@ pub enum Tab {
     Power,
     Dmx,
     Model,
+    Chat,
 }
 
 #[component]
@@ -45,6 +47,9 @@ pub fn ProjectPage(id: Id, tab: Tab) -> impl IntoView {
                 <TabLink route=Route::Power(id) text="Strom" on=tab == Tab::Power />
                 <TabLink route=Route::Dmx(id) text="DMX" on=tab == Tab::Dmx />
                 <TabLink route=Route::Model(id) text="3D" on=tab == Tab::Model />
+                {state.chat.me().map(|_| view! {
+                    <TabLink route=Route::ProjectChat(id) text="Chat" on=tab == Tab::Chat />
+                })}
             </nav>
             {match tab {
                 Tab::Overview => view! {
@@ -56,6 +61,7 @@ pub fn ProjectPage(id: Id, tab: Tab) -> impl IntoView {
                 Tab::Power => view! { <PowerPage project=id /> }.into_any(),
                 Tab::Dmx => view! { <DmxPage project=id /> }.into_any(),
                 Tab::Model => view! { <ModelPage project=id /> }.into_any(),
+                Tab::Chat => view! { <ChatView chat=ChatTarget::Project(id) /> }.into_any(),
             }}
         </Show>
     }

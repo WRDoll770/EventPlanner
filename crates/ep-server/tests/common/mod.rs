@@ -484,7 +484,7 @@ impl Device {
         entries
     }
 
-    async fn status(&self, what: &str, matches: impl Fn(&Status) -> bool) -> Link {
+    pub async fn status(&self, what: &str, matches: impl Fn(&Status) -> bool) -> Link {
         let mut status = self.sync.as_ref().unwrap().status();
         let found = tokio::time::timeout(PATIENCE, status.wait_for(matches)).await;
         found.expect(what).unwrap().link.clone()

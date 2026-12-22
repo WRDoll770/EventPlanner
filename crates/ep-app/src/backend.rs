@@ -32,6 +32,9 @@ use crate::{
 const DATABASE: &str = "event-planner.db";
 /// So oft fragt die App nach Rechten und Namen.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
+/// Beim Verbinden fragt der Server bei Keycloak nach, ob sich Rollen geändert haben.
+/// Das Ergebnis holt die App kurz danach.
+const FIRST_CHECK: Duration = Duration::from_secs(3);
 /// So lange wartet die App auf die Anmeldung im Browser. Länger gilt der Versuch
 /// auch beim Server nicht.
 const BROWSER_LOGIN_LIMIT: Duration = Duration::from_secs(10 * 60);
@@ -601,6 +604,9 @@ async fn watch_sync(
         revision = new_revision;
         if is_check || (is_online && !was_online) {
             shared.refresh_account(&address, &session).await;
+        }
+        if is_online && !was_online {
+            next_check.reset_after(FIRST_CHECK);
         }
         was_online = is_online;
     }

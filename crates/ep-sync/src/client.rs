@@ -105,7 +105,10 @@ impl fmt::Display for Problem {
                 "Unter dieser Adresse antwortet ein anderer Server als bisher. \
                  Bitte einen Admin fragen"
             }
-            Self::OutdatedServer => "Dieser Server ist nicht mehr der Hauptserver",
+            Self::OutdatedServer => {
+                "Dieser Server ist nicht mehr der Hauptserver, oder er hat ein altes Backup \
+                 eingespielt. Bitte einen Admin fragen"
+            }
             Self::Protocol(_) => "Der Server antwortet unerwartet",
             Self::BadSignature => return BadSignature.fmt(f),
             Self::Fault(fault) => return fault.fmt(f),

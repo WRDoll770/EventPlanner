@@ -37,6 +37,9 @@ pub enum Expected<'a> {
     Key(ep_core::PublicKey),
     /// Beim ersten Verbinden daran, dass er den Einmalcode kennt.
     Code(&'a [u8]),
+    /// Nach einem Backup an seinen Serverlisten. Die prüft der Aufrufer, bevor er
+    /// ihm etwas schickt.
+    Lists,
 }
 
 /// Verbindet sich und prüft den anderen Server. Vorher bekommt er nichts außer
@@ -91,7 +94,7 @@ async fn greet_unlimited(
     handshake.verify(Side::Second, &signature)?;
     let code = match expected {
         Expected::Key(known) if known != second.into() => return Err(LinkError::OtherServer),
-        Expected::Key(_) => None,
+        Expected::Key(_) | Expected::Lists => None,
         Expected::Code(code) => Some(code),
     };
     let proof = FirstMessage::Proof {
