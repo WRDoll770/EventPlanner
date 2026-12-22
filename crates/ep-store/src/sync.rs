@@ -43,10 +43,10 @@ pub struct Snapshot {
 impl Store {
     /// Prüft empfangene Einträge und speichert die angenommenen dauerhaft.
     ///
-    /// Das Ergebnis hat dieselbe Reihenfolge wie `entries`. `judge` entscheidet über jeden neuen Eintrag, `sign` unterschreibt die
-    /// Bestätigung für den angegebenen Platz. Die Unterschriften der Geräte
-    /// müssen vorher geprüft sein. Was schon gespeichert ist, wird nur erneut
-    /// bestätigt.
+    /// Das Ergebnis hat dieselbe Reihenfolge wie `entries`. `judge` entscheidet
+    /// über jeden neuen Eintrag, `sign` unterschreibt die Bestätigung für den
+    /// angegebenen Platz. Die Unterschriften der Geräte müssen vorher geprüft
+    /// sein. Was schon gespeichert ist, wird nur erneut bestätigt.
     ///
     /// Erst nach `Ok` darf eine Bestätigung den Server verlassen. Bei einem
     /// Fehler ist nichts gespeichert.
