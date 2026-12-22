@@ -4,6 +4,8 @@ use ep_core::{Action, History, Id, Inventory, ObjectRef, PackingEntry, Project, 
 use ep_web_store::{Snapshot, StoreError, WebStore};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
+use crate::protection::Protection;
+
 const NOTICE_DURATION: Duration = Duration::from_secs(7);
 
 /// Ein geöffnetes Fenster über der Seite.
@@ -43,6 +45,8 @@ pub struct AppState {
     pub inventory: Memo<Inventory>,
     /// Objekte, die noch auf keinem Hauptserver liegen.
     pub waiting: Memo<usize>,
+    pub protection: RwSignal<Protection>,
+    has_requested_protection: StoredValue<bool>,
     pub dialog: RwSignal<Option<Dialog>>,
     pub notice: RwSignal<Option<String>>,
     /// Ein Fehler, der stehen bleibt, bis man ihn schließt.
@@ -75,11 +79,14 @@ impl AppState {
                     _ => 0,
                 })
             }),
+            protection: RwSignal::new(Protection::Unknown),
+            has_requested_protection: StoredValue::new(false),
             dialog: RwSignal::new(None),
             notice: RwSignal::new(None),
             alert: RwSignal::new(None),
             notice_timeout: StoredValue::new(None),
         };
+        spawn_local(async move { state.protection.set(Protection::current().await) });
         spawn_local(async move {
             match WebStore::open().await {
                 Ok(store) => {
@@ -111,7 +118,18 @@ impl AppState {
         let store = self.store.get_value().ok_or(StoreError::Unavailable)?;
         Ok(store.write(plan).await?.map(|snapshot| {
             self.data.set(Data::Ready(snapshot));
+            self.request_protection();
         }))
+    }
+
+    /// Bittet beim ersten Speichern um Schutz, vorher gibt es nichts zu
+    /// schützen. Je Besuch nur einmal, denn manche Browser fragen die Person.
+    fn request_protection(self) {
+        let is_open = self.protection.get_untracked() != Protection::Protected;
+        if is_open && !self.has_requested_protection.get_value() {
+            self.has_requested_protection.set_value(true);
+            spawn_local(async move { self.protection.set(Protection::request().await) });
+        }
     }
 
     /// Zeigt kurz eine Bestätigung.

@@ -8,6 +8,7 @@ use crate::{
     project_dialog::ProjectDialog,
     project_list::ProjectList,
     project_page::{ProjectPage, Tab},
+    protection::ProtectionHint,
     quantity_dialog::QuantityDialog,
     route::Route,
     state::{AppState, Data, Dialog, app_state},
@@ -58,6 +59,7 @@ pub fn App() -> impl IntoView {
                         <button class="button" on:click=move |_| state.alert.set(None)>"Schließen"</button>
                     </div>
                 })}
+                <ProtectionHint />
                 {move || match shown.get() {
                     Shown::Loading => view! { <p class="empty">"Wird geladen …"</p> }.into_any(),
                     Shown::Failure(text) => view! { <Failure text /> }.into_any(),

@@ -206,6 +206,10 @@ a.row:hover { background: var(--panel); }
 .amount { min-width: 44px; font-size: 20px; font-weight: 650; text-align: right; font-variant-numeric: tabular-nums; }
 .number { width: 92px; flex: none; text-align: right; }
 .warning, .alert { border: 1px solid var(--hot); border-radius: 10px; padding: 12px 16px; color: var(--hot); }
+details.warning { padding-block: 4px; }
+.warning > :not(summary) { color: var(--ink); margin-bottom: 12px; }
+.warning > p:empty { margin: 0; }
+.warning > ul { padding-left: 20px; list-style: disc; }
 .alert, .discard { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 .alert p, .discard p { flex: 1 1 200px; }
 .discard { background: var(--panel); border-radius: 10px; padding: 12px 16px; }

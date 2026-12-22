@@ -11,6 +11,7 @@ mod plan_dialog;
 mod project_dialog;
 mod project_list;
 mod project_page;
+mod protection;
 mod quantity_dialog;
 mod route;
 mod state;
