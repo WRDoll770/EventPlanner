@@ -278,6 +278,18 @@ impl Person {
         }
         Ok(())
     }
+
+    /// Darf die Person die Anmeldung über Keycloak einstellen?
+    ///
+    /// Das darf nur der lokale Admin. Wer Anbieter und Adminrolle festlegt,
+    /// bestimmt auch, wer Admin wird. Ein Admin darf aber niemanden dazu machen.
+    pub fn check_login_settings(self, setup: &InitialSetup) -> Result<(), Denied> {
+        if setup.local_admin == Some(self.account.id) {
+            Ok(())
+        } else {
+            Err(Denied::NotLocalAdmin)
+        }
+    }
 }
 
 /// Warum etwas verboten ist.
@@ -291,6 +303,8 @@ pub enum Denied {
     NotAdmin,
     /// Das Passwort des lokalen Admins setzt nur ein Befehl auf dem Server neu.
     LocalAdminPassword,
+    /// Die Anmeldung über Keycloak stellt nur der lokale Admin ein.
+    NotLocalAdmin,
 }
 
 impl fmt::Display for Denied {
@@ -306,6 +320,9 @@ impl fmt::Display for Denied {
             Self::LocalAdminPassword => f.write_str(
                 "Das Passwort des lokalen Admins lässt sich nur direkt auf dem Server neu setzen",
             ),
+            Self::NotLocalAdmin => {
+                f.write_str("Das darf nur der lokale Admin, der bei der Einrichtung entstanden ist")
+            }
         }
     }
 }

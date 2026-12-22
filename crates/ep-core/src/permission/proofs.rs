@@ -127,3 +127,19 @@ fn password_of_the_local_admin_is_never_reset() {
 
     assert!(result.is_ok() == (actor.is_admin() && !is_local_admin));
 }
+
+/// Die Anmeldung über Keycloak stellt nur ein, wessen Konto bei der Einrichtung
+/// entstanden ist. Die Adminrolle aus Keycloak genügt nicht.
+#[kani::proof]
+fn only_the_local_admin_changes_login_settings() {
+    let actor = any_person();
+    let setup: InitialSetup = kani::any();
+    let result = actor.check_login_settings(&setup);
+    kani::cover!(result.is_ok(), "der lokale Admin darf");
+    kani::cover!(
+        result.is_err() && actor.is_admin(),
+        "ein anderer Admin darf nicht"
+    );
+
+    assert!(result.is_ok() == (setup.local_admin() == Some(actor.account().id())));
+}

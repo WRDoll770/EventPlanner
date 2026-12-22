@@ -11,7 +11,7 @@ use std::{
 };
 
 use ep_server::{
-    BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, DataDir, SetupCode, backup,
+    BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, DataDir, OidcSettings, SetupCode, backup,
     backup::{BackupKey, Backups},
     backup_is_needed, listen_address, open_database, query_health, reset_admin_password, router,
     serve, watch_oidc_logins,
@@ -148,10 +148,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
             backups.run_daily().await;
         }
     });
-    let watch = config
-        .oidc
-        .clone()
-        .map(|oidc| tokio::spawn(watch_oidc_logins(store.clone(), oidc)));
+    let oidc = OidcSettings::open(store.clone(), &config.data_dir, config.oidc).await?;
+    let watch = tokio::spawn(watch_oidc_logins(oidc.clone()));
     let shutdown = async move {
         shutdown.await;
         // Ein laufendes Backup soll das Beenden nicht aufhalten.
@@ -159,14 +157,12 @@ async fn run() -> Result<(), Box<dyn Error>> {
     };
     serve(
         listener,
-        router(store.clone(), setup_code, config.oidc),
+        router(store.clone(), setup_code, oidc),
         shutdown,
         REQUEST_GRACE,
     )
     .await?;
-    if let Some(watch) = watch {
-        watch.abort();
-    }
+    watch.abort();
     if timeout(BACKUP_GRACE, backup_task).await.is_err() {
         warn!("Ein Backup war noch nicht abgebrochen. Den Rest entfernt das nächste");
     }

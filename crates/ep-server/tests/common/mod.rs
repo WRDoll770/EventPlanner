@@ -2,7 +2,7 @@
 
 use std::{
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -14,7 +14,7 @@ use ep_core::{
     Account, AccountName, Action, Answer, Change, ConflictView, Entry, Field, Id, ObjectRef,
     Permission, Value, WallTime,
 };
-use ep_server::{SetupCode, router, serve};
+use ep_server::{OidcSettings, SetupCode, router, serve};
 use ep_store::{Delivery, LocalLogin, Snapshot, Store};
 use ep_sync::client::{Link, Problem, Settings, Status, SyncClient, device_key};
 use sha2::{Digest, Sha256};
@@ -107,7 +107,7 @@ impl Server {
                 .unwrap()
         );
         let server = Self {
-            running: Some(run(&store).await),
+            running: Some(run(&store, directory.path()).await),
             store,
             directory,
         };
@@ -162,7 +162,7 @@ impl Server {
 
     pub async fn restart(&mut self) {
         self.store = Store::open(self.database()).await.unwrap();
-        self.running = Some(run(&self.store).await);
+        self.running = Some(run(&self.store, self.directory.path()).await);
     }
 
     /// Kopiert die Datenbank im laufenden Betrieb.
@@ -193,14 +193,15 @@ impl Server {
     }
 }
 
-async fn run(store: &Store) -> Running {
+async fn run(store: &Store, data_dir: &Path) -> Running {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (stop, stopped) = oneshot::channel::<()>();
     let shutdown = async {
         let _ = stopped.await;
     };
-    let router = router(store.clone(), SetupCode::generate(), None);
+    let oidc = OidcSettings::open(store.clone(), data_dir, None);
+    let router = router(store.clone(), SetupCode::generate(), oidc.await.unwrap());
     let grace = Duration::from_secs(5);
     Running {
         address,

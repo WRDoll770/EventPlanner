@@ -43,6 +43,18 @@ pub enum ApiError {
     OidcUnavailable,
     /// Abgebrochen oder abgelehnt. Der Grund steht nur im Protokoll.
     OidcFailed,
+    /// Der Anbieter kennt den Client nicht oder das Secret ist falsch.
+    OidcClientRejected,
+    /// Eine Angabe in den Einstellungen des Anbieters ist unbrauchbar.
+    InvalidOidcSetting(&'static str),
+    /// Der erste Schritt des Tests ist gescheitert, mit dem Grund.
+    OidcProviderUnusable(&'static str),
+    /// Es gibt keine gespeicherten Einstellungen, die noch nicht gelten.
+    OidcNoDraft,
+    /// Vor dem Aktivieren muss eine Probeanmeldung klappen.
+    OidcNotTested,
+    /// Die Probeanmeldung gehört nicht zu den aktuellen Einstellungen.
+    OidcTrialOutdated,
     /// Die Ursache steht nur im Protokoll.
     Internal,
 }
@@ -56,18 +68,26 @@ impl ApiError {
     fn status(&self) -> StatusCode {
         match self {
             Self::BadBody(status) => *status,
-            Self::InvalidName(_) | Self::PasswordLength => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::InvalidName(_)
+            | Self::PasswordLength
+            | Self::InvalidOidcSetting(_)
+            | Self::OidcProviderUnusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::OidcAttemptMissing | Self::OidcUnknownAddress => StatusCode::BAD_REQUEST,
             Self::OidcNotConfigured => StatusCode::NOT_FOUND,
-            Self::WrongLogin | Self::NotSignedIn | Self::OidcFailed => StatusCode::UNAUTHORIZED,
+            Self::WrongLogin | Self::NotSignedIn | Self::OidcFailed | Self::OidcClientRejected => {
+                StatusCode::UNAUTHORIZED
+            }
             Self::ForeignSite
             | Self::WrongSetupCode
             | Self::WrongCurrentPassword
             | Self::Denied(_) => StatusCode::FORBIDDEN,
             Self::UnknownAccount => StatusCode::NOT_FOUND,
-            Self::SetupCompleted(_) | Self::NameTaken | Self::NoLocalPassword => {
-                StatusCode::CONFLICT
-            }
+            Self::SetupCompleted(_)
+            | Self::NameTaken
+            | Self::NoLocalPassword
+            | Self::OidcNoDraft
+            | Self::OidcNotTested
+            | Self::OidcTrialOutdated => StatusCode::CONFLICT,
             Self::MustWait(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::NeedsWebSocket => StatusCode::UPGRADE_REQUIRED,
             Self::Busy | Self::OidcUnavailable => StatusCode::SERVICE_UNAVAILABLE,
@@ -110,6 +130,19 @@ impl ApiError {
                  Mit Name und Passwort eines lokalen Kontos geht die Anmeldung weiterhin"
             }
             Self::OidcFailed => "Die Anmeldung hat nicht geklappt. Bitte versuch es noch einmal",
+            Self::OidcClientRejected => {
+                "Der Anmeldedienst lehnt diesen Server ab. Wahrscheinlich stimmt in den \
+                 Einstellungen das Client-Secret nicht. Bitte gib dem lokalen Admin Bescheid"
+            }
+            Self::InvalidOidcSetting(reason) | Self::OidcProviderUnusable(reason) => reason,
+            Self::OidcNoDraft => "Es gibt keine neuen Einstellungen. Bitte speichere sie zuerst",
+            Self::OidcNotTested => {
+                "Die neuen Einstellungen sind noch nicht getestet. \
+                 Bitte mach zuerst die Probeanmeldung"
+            }
+            Self::OidcTrialOutdated => {
+                "Diese Probeanmeldung gilt nicht mehr. Bitte starte sie noch einmal"
+            }
             Self::Internal => "Auf dem Server ist ein Fehler aufgetreten",
         };
         text.to_owned()

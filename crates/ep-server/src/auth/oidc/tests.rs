@@ -10,7 +10,10 @@ use std::{
 
 use axum::{
     Json, Router,
-    http::{HeaderValue, Method, Request, StatusCode, header::LOCATION},
+    http::{
+        HeaderValue, Method, Request, StatusCode,
+        header::{AUTHORIZATION, LOCATION},
+    },
     routing::{get, post},
 };
 use openidconnect::{
@@ -20,7 +23,7 @@ use openidconnect::{
 };
 use rsa::{RsaPrivateKey, pkcs1::EncodeRsaPrivateKey, pkcs8::LineEnding, rand_core::OsRng};
 use serde_json::json;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::{net::TcpListener, sync::Barrier, task::JoinHandle};
 
 use super::*;
 use crate::auth::{
@@ -41,6 +44,7 @@ fn generate_key() -> CoreRsaPrivateSigningKey {
 }
 
 mod recheck;
+mod settings;
 
 /// Was im Token steht. Ohne Änderung ist es gültig.
 struct TokenPlan {
@@ -94,6 +98,10 @@ struct Refresh {
     answer: Box<dyn FnMut(&str) -> Reply + Send>,
     /// Alle Token, mit denen der Server nachgefragt hat.
     asked: Vec<String>,
+    /// Wie sich der Server zuletzt als Client ausgewiesen hat.
+    client: String,
+    /// Hält jede Antwort auf, siehe [`Provider::pause`].
+    gate: Option<Arc<Barrier>>,
 }
 
 impl Default for Refresh {
@@ -104,6 +112,8 @@ impl Default for Refresh {
             logins: 0,
             answer: Box::new(|_| panic!("unerwartete Nachfrage")),
             asked: Vec::new(),
+            client: String::new(),
+            gate: None,
         }
     }
 }
@@ -133,9 +143,16 @@ impl Provider {
         let keys = Json(JsonWebKeySet::new(vec![KEY.as_verification_key()]));
         let next = Arc::new(Mutex::new(None::<(String, String)>));
         let answers = next.clone();
-        let token = move |body: String| async move {
+        let token = move |headers: HeaderMap, body: String| async move {
+            let gate = refreshes.lock().unwrap().gate.clone();
+            if let Some(gate) = gate {
+                gate.wait().await;
+                gate.wait().await;
+            }
             let form = query(&Url::parse(&format!("http://localhost/?{body}")).unwrap());
             let mut refresh = refreshes.lock().unwrap();
+            let client = headers.get(AUTHORIZATION);
+            refresh.client = client.map_or("", |text| text.to_str().unwrap()).to_owned();
             if form["grant_type"] == "refresh_token" {
                 let token = &form["refresh_token"];
                 refresh.asked.push(token.clone());
@@ -163,6 +180,19 @@ impl Provider {
             refresh,
             task,
         }
+    }
+
+    /// Hält ab jetzt jede Antwort auf. Nach dem ersten `wait` ist die Anfrage
+    /// angekommen, nach dem zweiten geht die Antwort heraus.
+    fn pause(&self) -> Arc<Barrier> {
+        let gate = Arc::new(Barrier::new(2));
+        self.refresh.lock().unwrap().gate = Some(gate.clone());
+        gate
+    }
+
+    /// Neue Anfragen beantwortet der Anbieter wieder sofort.
+    fn resume(&self) {
+        self.refresh.lock().unwrap().gate = None;
     }
 
     fn config(&self) -> OidcConfig {
@@ -209,7 +239,10 @@ impl Provider {
 
     /// Meldet sich mit diesem Token an. Liefert die Antwort auf den Rücksprung.
     async fn sign_in(&self, server: &Server, plan: &TokenPlan) -> Answer {
-        let started = begin(server).await;
+        self.answer_login(server, begin(server).await, plan).await
+    }
+
+    async fn answer_login(&self, server: &Server, started: Started, plan: &TokenPlan) -> Answer {
         let token = self.sign(plan, &started.query["nonce"]);
         let challenge = started.query["code_challenge"].clone();
         *self.next.lock().unwrap() = Some((token, challenge));
@@ -247,17 +280,21 @@ struct Started {
 }
 
 async fn begin(server: &Server) -> Started {
-    let answer = open(server, "/api/oidc/login", "").await;
-    assert_eq!(answer.status, 303);
-    let url = Url::parse(answer.headers[LOCATION].to_str().unwrap()).unwrap();
-    assert_eq!(url.path(), "/auth");
-    Started {
-        query: query(&url),
-        cookie: cookie_from(&answer.headers),
-    }
+    Started::new(&open(server, "/api/oidc/login", "").await)
 }
 
 impl Started {
+    /// Liest die Weiterleitung zum Anbieter.
+    fn new(answer: &Answer) -> Self {
+        assert_eq!(answer.status, 303, "{}", answer.text);
+        let url = Url::parse(answer.headers[LOCATION].to_str().unwrap()).unwrap();
+        assert_eq!(url.path(), "/auth");
+        Self {
+            query: query(&url),
+            cookie: cookie_from(&answer.headers),
+        }
+    }
+
     async fn come_back(&self, server: &Server, code: &str) -> Answer {
         let path = format!(
             "{OIDC_CALLBACK_PATH}?state={}&code={code}",

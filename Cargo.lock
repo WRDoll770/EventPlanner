@@ -1126,6 +1126,7 @@ dependencies = [
  "age",
  "argon2",
  "axum",
+ "chacha20poly1305",
  "ep-core",
  "ep-store",
  "ep-sync",
