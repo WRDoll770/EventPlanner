@@ -66,6 +66,10 @@ async function startGoogle() {
       json({ id: "ordner" });
     } else if (url.pathname === "/drive/v3/files") {
       json({ files: [...google.files].map(([id, name]) => ({ id, name, size: String(google.uploads.get(id).size) })) });
+    } else if (url.searchParams.get("alt") === "media") {
+      const [first, last] = request.headers.range.match(/\d+/g).map(Number);
+      const { content } = google.uploads.get(url.pathname.split("/").at(-1));
+      response.writeHead(206).end(content.subarray(first, last + 1));
     } else {
       json({ trashed: false });
     }
@@ -216,6 +220,23 @@ scenario("Backups nur in Google Drive lassen nichts auf dem Server liegen", asyn
   for (let attempt = 0; attempt < 100 && added().length < 2; attempt++) await page.waitForTimeout(100);
   assert.equal(added().length, 2);
   await page.getByText("Das Hochladen läuft von selbst.").waitFor();
+
+  // Alles nach dem Backup ist nach dem Einspielen wieder weg.
+  await createAccount(page, "Zu spät");
+  await server.halt();
+  const newest = google.files.get(added().at(-1));
+  assert.ok((await server.run("restore")).includes(newest));
+  assert.ok((await server.run("restore", newest)).includes("aus Google Drive"));
+  await server.restart();
+  await page.reload();
+  await button(page, "Neu anmelden").click();
+  await signIn(page, "Kim");
+  await page.getByText("Alles ist auf dem Server").waitFor();
+  await page.getByRole("link", { name: "Personen" }).click();
+  await page.getByRole("link", { name: "Backups", exact: true }).waitFor();
+  assert.equal(await page.getByText("Zu spät").count(), 0);
+  await page.getByRole("link", { name: "Backups", exact: true }).click();
+  await page.getByText("Der Server lädt nichts hoch.").waitFor();
 
   await button(page, "Trennen").click();
   await page.getByText("Neue Backups gibt es erst wieder").waitFor();
