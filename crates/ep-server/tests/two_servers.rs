@@ -186,6 +186,11 @@ async fn second_server_gets_everything_and_then_every_change() {
 
     // Das Gerät merkt nichts, obwohl jetzt eine neue Serverliste gilt.
     device.write(case(1), "title", "neu").await;
+    // Danach verliert Alex das Recht dazu.
+    eventually("Server 1 bestätigt", async || {
+        device.waiting().await.is_empty().then_some(())
+    })
+    .await;
     put(&pair.first, b"Stageplot");
     let new = LocalLogin {
         id: Id::from_u128(0x30),
