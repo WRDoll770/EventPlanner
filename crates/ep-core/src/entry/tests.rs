@@ -106,6 +106,29 @@ fn change_needs_the_permission_to_edit_projects() {
 }
 
 #[test]
+fn material_has_its_own_permission() {
+    let material = Entry::Change(ChangeContent {
+        object: crate::StockItem::object(Id::from_u128(2)),
+        ..change(1, ALEX, NOON, "Kabel")
+    });
+    let project = Entry::Change(change(1, ALEX, NOON, "Kiste"));
+    for (entry, needed) in [
+        (material, Permission::EditMaterial),
+        (project, Permission::EditProjects),
+    ] {
+        for permission in Permission::ALL {
+            let alex = person(ALEX, &[permission]);
+            let result = Server::default().receive(alex, entry.clone(), at(NOON));
+            if permission == needed {
+                assert!(result.is_ok(), "{permission:?}");
+            } else {
+                assert_eq!(result, Err(Refusal::MissingPermission(needed).into()));
+            }
+        }
+    }
+}
+
+#[test]
 fn author_must_be_the_signed_in_person() {
     // Auch dann, wenn die angemeldete Person alles darf.
     let kim = person(KIM, &Permission::ALL);

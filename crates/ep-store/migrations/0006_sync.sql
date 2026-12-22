@@ -19,7 +19,9 @@ CREATE TABLE decisions (
 CREATE TABLE confirmations (
     -- Reihenfolge am Hauptserver, ohne Lücke ab 1.
     number INTEGER PRIMARY KEY,
-    term INTEGER NOT NULL,
+    -- Serverliste, die dabei galt.
+    promotions INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
     change INTEGER UNIQUE REFERENCES changes (number),
     decision INTEGER UNIQUE REFERENCES decisions (number),
     -- Zeitstempel des Geräts. Der endgültige steht beim Eintrag.
@@ -51,7 +53,9 @@ CREATE TABLE own_key (
 CREATE TABLE main_server (
     only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
     public_key BLOB NOT NULL,
-    term INTEGER NOT NULL
+    -- Neueste Serverliste, die das Gerät kennt.
+    promotions INTEGER NOT NULL,
+    revision INTEGER NOT NULL
 ) STRICT;
 
 -- Nur auf dem Server: Geräte, die sich schon einmal ausgewiesen haben.

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use ep_core::{
     Accepted, Change, Confirmation, Decision, Decisions, Entry, History, Id, Known, NotAccepted,
-    ObjectRef, Place, Refusal, Signature, Timestamp,
+    ObjectRef, Place, Refusal, Signature, Term, Timestamp,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -22,7 +22,7 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MainServer {
     pub public_key: [u8; 32],
-    pub term: u64,
+    pub term: Term,
 }
 
 /// Alles für die Sicht auf Projekte, gelesen in einem Zug.
@@ -53,7 +53,7 @@ impl Store {
     pub async fn accept(
         &self,
         entries: &[(Entry, Signature)],
-        term: u64,
+        term: Term,
         judge: &(dyn Fn(Entry, Known<'_>) -> Result<Accepted, NotAccepted> + Sync),
         sign: &(dyn Fn(&Accepted, &Signature, Place) -> Signature + Sync),
     ) -> Result<Vec<Result<Confirmation, NotAccepted>>, StoreError> {
@@ -287,13 +287,16 @@ impl Store {
     }
 
     pub async fn main_server(&self) -> Result<Option<MainServer>, StoreError> {
-        let row = sqlx::query("SELECT public_key, term FROM main_server")
+        let row = sqlx::query("SELECT public_key, promotions, revision FROM main_server")
             .fetch_optional(&self.pool)
             .await?;
         row.map(|row| {
             Ok(MainServer {
                 public_key: read_key(&row, "public_key")?,
-                term: from_sql(row.try_get("term")?),
+                term: Term {
+                    promotions: row.try_get("promotions")?,
+                    revision: row.try_get("revision")?,
+                },
             })
         })
         .transpose()
@@ -301,10 +304,12 @@ impl Store {
 
     pub async fn save_main_server(&self, server: &MainServer) -> Result<(), StoreError> {
         sqlx::query(
-            "INSERT OR REPLACE INTO main_server (only_row, public_key, term) VALUES (1, ?, ?)",
+            "INSERT OR REPLACE INTO main_server (only_row, public_key, promotions, revision)
+             VALUES (1, ?, ?, ?)",
         )
         .bind(server.public_key.as_slice())
-        .bind(to_sql(server.term))
+        .bind(server.term.promotions)
+        .bind(server.term.revision)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -357,7 +362,7 @@ async fn accept_one(
     connection: &mut SqliteConnection,
     entry: &Entry,
     device_signature: &Signature,
-    term: u64,
+    term: Term,
     judge: &(dyn Fn(Entry, Known<'_>) -> Result<Accepted, NotAccepted> + Sync),
     sign: &(dyn Fn(&Accepted, &Signature, Place) -> Signature + Sync),
 ) -> Result<Result<Confirmation, NotAccepted>, StoreError> {
@@ -460,12 +465,13 @@ async fn store_confirmation(
     // Bei einer Wiederholung steht die Zeile schon da.
     let inserted = sqlx::query(
         "INSERT INTO confirmations
-             (number, term, change, decision, written_at, may_resolve, signature)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+             (number, promotions, revision, change, decision, written_at, may_resolve, signature)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (number) DO NOTHING",
     )
     .bind(to_sql(confirmation.place.number))
-    .bind(to_sql(confirmation.place.term))
+    .bind(confirmation.place.term.promotions)
+    .bind(confirmation.place.term.revision)
     .bind(change)
     .bind(decision)
     .bind(timestamp_blob(accepted.written_at))
@@ -681,7 +687,10 @@ async fn read_confirmation(
         },
         device_signature: device_signature.ok_or_else(|| stored.damaged("signature"))?,
         place: Place {
-            term: from_sql(stored.get("term")?),
+            term: Term {
+                promotions: stored.get("promotions")?,
+                revision: stored.get("revision")?,
+            },
             number: from_sql(stored.get("number")?),
         },
         server_signature: Signature::from_bytes(stored.get::<Vec<u8>>("signature")?),

@@ -3,7 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
-    sync::{Arc, Mutex, PoisonError},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -14,7 +14,11 @@ use futures_util::{
     stream::{SplitSink, SplitStream},
 };
 use rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs};
-use tokio::{net::TcpStream, sync::Notify, time::timeout};
+use tokio::{
+    net::TcpStream,
+    sync::{Mutex, Notify},
+    time::timeout,
+};
 use tokio_tungstenite::{
     Connector, MaybeTlsStream, WebSocketStream, connect_async_tls_with_config,
     tungstenite::{
@@ -53,12 +57,21 @@ pub struct Connection<'a> {
 /// Was auf dieser Verbindung unterwegs ist.
 #[derive(Default)]
 struct Transit {
+    /// Bleibt gesperrt, während das Gerät den Postausgang liest oder eine
+    /// Antwort speichert. Sonst könnte ein Eintrag gerade bestätigt werden und
+    /// danach noch als unterwegs gelten. Auf seine Antwort würde das Gerät dann
+    /// für immer warten.
+    entries: Mutex<TransitEntries>,
+    answered: Notify,
+}
+
+#[derive(Default)]
+struct TransitEntries {
     /// Gesendet, aber noch ohne Antwort.
-    in_flight: Mutex<HashMap<EntryDigest, Entry>>,
+    in_flight: HashMap<EntryDigest, Entry>,
     /// Vorläufig bestätigt. Das merkt sich das Gerät nur bis zum nächsten
     /// Verbinden, weil ein einspringender Server seine Daten verlieren kann.
-    provisional: Mutex<HashSet<EntryDigest>>,
-    answered: Notify,
+    provisional: HashSet<EntryDigest>,
 }
 
 impl<'a> Connection<'a> {
@@ -183,9 +196,10 @@ async fn push_outbox(
     loop {
         let mut batch = Vec::new();
         let mut size = 0;
+        let mut transit_entries = transit.entries.lock().await;
         for entry in runner.store.outgoing(account, device).await? {
             let digest = EntryDigest::of(&entry);
-            if lock(&transit.provisional).contains(&digest) {
+            if transit_entries.provisional.contains(&digest) {
                 continue;
             }
             let signed = SignedEntry::new(entry, &runner.key);
@@ -199,18 +213,21 @@ async fn push_outbox(
                 continue;
             }
             size += entry_size;
-            lock(&transit.in_flight).insert(digest, signed.entry.clone());
+            transit_entries
+                .in_flight
+                .insert(digest, signed.entry.clone());
             batch.push(signed);
             if size >= limits::BATCH {
                 break;
             }
         }
+        drop(transit_entries);
         if batch.is_empty() {
             runner.wake.notified().await;
             continue;
         }
         send(&mut sink, &ClientMessage::Push(batch)).await?;
-        while !lock(&transit.in_flight).is_empty() {
+        while !transit.entries.lock().await.in_flight.is_empty() {
             transit.answered.notified().await;
         }
     }
@@ -238,7 +255,7 @@ impl Receiver<'_> {
     }
 
     async fn confirmed(&mut self, receipts: Vec<Receipt>) -> Result<(), Problem> {
-        let mut answered = Vec::with_capacity(receipts.len());
+        let mut transit = self.transit.entries.lock().await;
         let mut confirmations: Vec<Confirmation> = Vec::with_capacity(receipts.len());
         for receipt in receipts {
             receipt.verify(self.server)?;
@@ -254,27 +271,25 @@ impl Receiver<'_> {
                     self.known = self.known.max(number);
                     confirmations.push(receipt.confirmation);
                 }
-                Standing::Provisional => self.provisional(digest, receipt.confirmation).await?,
+                Standing::Provisional => {
+                    self.save_provisional(receipt.confirmation).await?;
+                    transit.provisional.insert(digest);
+                }
             }
-            answered.push(digest);
+            transit.in_flight.remove(&digest);
         }
         self.runner.store.confirm(&confirmations).await?;
-        self.answered(&answered);
+        drop(transit);
+        self.answered();
         Ok(())
     }
 
     /// Bei einer vorläufigen Bestätigung bleibt Eigenes im Postausgang. Fremdes
     /// wird gespeichert, gilt aber ebenfalls noch nicht als gesichert.
-    async fn provisional(
-        &self,
-        digest: EntryDigest,
-        confirmation: Confirmation,
-    ) -> Result<(), Problem> {
+    async fn save_provisional(&self, confirmation: Confirmation) -> Result<(), Problem> {
         let own_device = self.runner.key.public().id();
         match confirmation.accepted.original() {
-            entry if entry.timestamp().device() == own_device => {
-                lock(&self.transit.provisional).insert(digest);
-            }
+            entry if entry.timestamp().device() == own_device => {}
             Entry::Change(content) => {
                 let change = Change {
                     content,
@@ -290,12 +305,11 @@ impl Receiver<'_> {
     }
 
     async fn refused(&self, refusals: Vec<RefusalReceipt>) -> Result<(), Problem> {
-        let mut answered = Vec::with_capacity(refusals.len());
+        let mut transit = self.transit.entries.lock().await;
         for refusal in refusals {
             refusal.verify(self.server)?;
             // Nur was wirklich unterwegs ist, darf den Postausgang verlassen.
-            let waiting = lock(&self.transit.in_flight).get(&refusal.entry).cloned();
-            let Some(entry) = waiting else {
+            let Some(entry) = transit.in_flight.remove(&refusal.entry) else {
                 return Err(Problem::Protocol("Ablehnung ohne Anfrage"));
             };
             match refusal.standing {
@@ -304,21 +318,16 @@ impl Receiver<'_> {
                     self.runner.store.refuse(&entry, refusal.refusal).await?;
                 }
                 Standing::Provisional => {
-                    lock(&self.transit.provisional).insert(refusal.entry);
+                    transit.provisional.insert(refusal.entry);
                 }
             }
-            answered.push(refusal.entry);
         }
-        self.answered(&answered);
+        drop(transit);
+        self.answered();
         Ok(())
     }
 
-    fn answered(&self, digests: &[EntryDigest]) {
-        let mut in_flight = lock(&self.transit.in_flight);
-        for digest in digests {
-            in_flight.remove(digest);
-        }
-        drop(in_flight);
+    fn answered(&self) {
         self.transit.answered.notify_one();
         self.runner.data_changed();
     }
@@ -397,10 +406,6 @@ async fn receive(
             Some(Ok(Message::Close(_)) | Err(_)) | None => return Err(Problem::Lost),
         }
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn now() -> WallTime {

@@ -1,11 +1,16 @@
 use ep_core::{
     Accepted, Action, ChangeContent, Choice, Confirmation, Decision, Entry, Field, ObjectRef,
-    Permission, Scope, Timestamp, Value,
+    Permission, Scope, Term, Timestamp, Value,
 };
 use proptest::{collection::btree_set, prelude::*};
 
 use super::*;
 use crate::{EntryDigest, SecretKey};
+
+const TERM: Term = Term {
+    promotions: 1,
+    revision: 2,
+};
 
 fn any_id() -> impl Strategy<Value = Id> + Clone {
     any::<u128>().prop_map(Id::from_u128)
@@ -85,7 +90,8 @@ proptest! {
     /// Nach der Übertragung passt auch jede Unterschrift noch.
     #[test]
     fn entries_survive_the_transfer(entry in any_entry(), written_at in any_timestamp(),
-                                    term in any::<u64>(), number in any::<u64>(),
+                                    (promotions, revision) in any::<(u32, u32)>(),
+                                    number in any::<u64>(),
                                     may_resolve in any::<bool>()) {
         let (device, server) = (SecretKey::from_bytes(&[1; 32]), SecretKey::from_bytes(&[2; 32]));
         let signed = SignedEntry::new(entry.clone(), &device);
@@ -96,7 +102,7 @@ proptest! {
         prop_assert!(read[0].verify(device.public()).is_ok());
 
         let accepted = Accepted { entry, written_at, may_resolve };
-        let place = Place { term, number };
+        let place = Place { term: Term { promotions, revision }, number };
         let standing = Standing::Final;
         let server_signature =
             Receipt::sign(&server, standing, &accepted, &signed.signature, place);
@@ -126,7 +132,10 @@ fn all_other_messages_survive_the_transfer() {
         device: key.public(),
         nonce: [3; 32],
     }));
-    let place = Place { term: 1, number: 7 };
+    let place = Place {
+        term: TERM,
+        number: 7,
+    };
     for last in [
         None,
         Some(LastKnown {
@@ -144,7 +153,7 @@ fn all_other_messages_survive_the_transfer() {
         server: key.public(),
         nonce: [4; 32],
         standing: Standing::Provisional,
-        term: 5,
+        term: TERM,
         time: WallTime::from_unix_millis(6),
         account: Id::from_u128(7),
         signature: signature.clone(),
@@ -205,7 +214,10 @@ fn format_of_version_1_does_not_change() {
     // Auch die unterschriebenen Bytes müssen gleich bleiben.
     let digest = EntryDigest::of(&change);
     let text = serde_json::to_string(&crate::hex::Hex(digest.0)).unwrap();
-    assert_eq!(text, "\"DIGEST_PLACEHOLDER\"");
+    assert_eq!(
+        text,
+        "\"9952a60cecefdefe1935736a177fef71bf0df64ce4a06d3437b6f3c85cf64cc0\""
+    );
 }
 
 #[test]

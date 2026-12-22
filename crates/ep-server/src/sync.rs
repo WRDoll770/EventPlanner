@@ -11,7 +11,7 @@ use axum::{
     http::Method,
     response::Response,
 };
-use ep_core::{Accepted, Entry, Known, NotAccepted, Place, Signature, judge};
+use ep_core::{Accepted, Entry, Known, NotAccepted, Place, Signature, Term, judge};
 use ep_store::StoreError;
 use ep_sync::{
     ClientMessage, Fault, Handshake, Hello, LastKnown, PublicKey, Receipt, RefusalReceipt,
@@ -34,9 +34,12 @@ use crate::{
     server::{AppState, Endpoint},
 };
 
-/// Solange es nur einen Hauptserver gibt, wechselt seine Rolle nie. Der Wechsel
-/// kommt mit #79 bis #83.
-const TERM: u64 = 1;
+/// Nummer der ersten Serverliste. Solange dieser Server keinen zweiten kennt,
+/// ändert sie sich nicht. Das Einrichten kommt mit #80.
+const TERM: Term = Term {
+    promotions: 0,
+    revision: 0,
+};
 /// Dieser Server ist immer Hauptserver 1 und bestätigt deshalb endgültig.
 const STANDING: Standing = Standing::Final;
 

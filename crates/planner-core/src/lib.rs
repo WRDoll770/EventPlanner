@@ -2,10 +2,13 @@
 //!
 //! Die Ergebnisse sind eine Planungshilfe. Eine Elektrofachkraft muss den Plan prüfen.
 //! Annahmen und Grenzen stehen in der `README.md` dieses Pakets.
+mod wiring;
+
 pub mod dmx;
 pub mod import;
 pub mod model;
 pub mod power;
+pub mod voltage_drop;
 
 use serde::Serialize;
 

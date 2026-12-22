@@ -9,7 +9,7 @@ use std::{collections::BTreeSet, error::Error, fmt};
 
 use crate::{
     ChangeContent, Decision, Decisions, Denied, History, Id, Object, ObjectRef, Permission, Person,
-    Rejected, Signature, Timestamp, TimestampsExhausted, WallTime,
+    Rejected, Signature, Term, Timestamp, TimestampsExhausted, WallTime, stock::STOCK,
 };
 
 /// Was Geräte und Server austauschen.
@@ -89,9 +89,8 @@ pub struct Confirmation {
 /// Platz eines Eintrags in der Reihenfolge des Hauptservers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Place {
-    /// Wie oft die Rolle des Hauptservers schon gewechselt hat. Bei nur einem
-    /// Hauptserver bleibt das immer gleich.
-    pub term: u64,
+    /// Nummer der Serverliste, die beim Bestätigen galt.
+    pub term: Term,
     /// Zählt ohne Lücke ab 1.
     pub number: u64,
 }
@@ -125,6 +124,10 @@ pub fn judge(
     }
     let changes = || known.history.object_changes(entry.object());
     let (object, permission) = match &entry {
+        Entry::Change(change) if change.object.project == STOCK => (
+            Object::Material(change.object.object),
+            Permission::EditMaterial,
+        ),
         Entry::Change(change) => (
             Object::Project(change.object.project),
             Permission::EditProjects,

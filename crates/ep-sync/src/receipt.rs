@@ -1,6 +1,6 @@
 //! Was unterschrieben wird, und von wem.
 
-use ep_core::{Accepted, Confirmation, Entry, Id, Place, Refusal, Signature, WallTime};
+use ep_core::{Accepted, Confirmation, Entry, Id, Place, Refusal, Signature, Term, WallTime};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -103,7 +103,7 @@ impl Receipt {
         } = accepted;
         Encoder::new(Purpose::Confirmation)
             .byte(standing.code())
-            .number(place.term)
+            .term(place.term)
             .number(place.number)
             .timestamp(*written_at)
             .byte((*may_resolve).into())
@@ -166,7 +166,7 @@ pub struct Handshake {
     pub server: PublicKey,
     pub server_nonce: [u8; 32],
     pub standing: Standing,
-    pub term: u64,
+    pub term: Term,
     pub time: WallTime,
     pub account: Id,
 }
@@ -201,7 +201,7 @@ impl Handshake {
             .bytes(&self.server.to_bytes())
             .bytes(&self.server_nonce)
             .byte(self.standing.code())
-            .number(self.term)
+            .term(self.term)
             .number(self.time.as_unix_millis())
             .id(self.account)
             .finish()

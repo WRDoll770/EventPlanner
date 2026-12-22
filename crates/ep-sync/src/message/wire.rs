@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use ep_core::{
     Accepted, Action, ChangeContent, Choice, Confirmation, Decision, Entry, Field, Id, ObjectRef,
-    Permission, Place, Refusal, Scope, Timestamp, Value, WallTime,
+    Permission, Place, Refusal, Scope, Term, Timestamp, Value, WallTime,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,7 +46,7 @@ pub enum ServerMessage {
         server: KeyText,
         nonce: Bytes32,
         standing: Standing,
-        term: u64,
+        term: TermText,
         time: u64,
         account: IdText,
         signature: SignatureText,
@@ -85,9 +85,33 @@ impl From<KeyText> for Bytes32 {
     }
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct TermText {
+    promotions: u32,
+    revision: u32,
+}
+
+impl From<Term> for TermText {
+    fn from(term: Term) -> Self {
+        Self {
+            promotions: term.promotions,
+            revision: term.revision,
+        }
+    }
+}
+
+impl From<TermText> for Term {
+    fn from(text: TermText) -> Self {
+        Self {
+            promotions: text.promotions,
+            revision: text.revision,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct LastKnown {
-    term: u64,
+    term: TermText,
     number: u64,
     signature: SignatureText,
 }
@@ -108,7 +132,7 @@ pub struct SignedEntry {
 #[derive(Serialize, Deserialize)]
 pub struct Receipt {
     standing: Standing,
-    term: u64,
+    term: TermText,
     number: u64,
     written_at: TimestampText,
     may_resolve: bool,
@@ -395,7 +419,7 @@ impl From<&crate::Receipt> for Receipt {
         let confirmation = &receipt.confirmation;
         Self {
             standing: receipt.standing.into(),
-            term: confirmation.place.term,
+            term: confirmation.place.term.into(),
             number: confirmation.place.number,
             written_at: confirmation.accepted.written_at.into(),
             may_resolve: confirmation.accepted.may_resolve,
@@ -418,7 +442,7 @@ impl From<Receipt> for crate::Receipt {
                 },
                 device_signature: receipt.device_signature.into(),
                 place: Place {
-                    term: receipt.term,
+                    term: receipt.term.into(),
                     number: receipt.number,
                 },
                 server_signature: receipt.signature.into(),
@@ -460,7 +484,7 @@ impl From<&super::ClientMessage> for ClientMessage {
             super::ClientMessage::Proof(proof) => Self::Proof {
                 signature: (&proof.signature).into(),
                 last: proof.last.as_ref().map(|last| LastKnown {
-                    term: last.place.term,
+                    term: last.place.term.into(),
                     number: last.place.number,
                     signature: (&last.signature).into(),
                 }),
@@ -488,7 +512,7 @@ impl From<ClientMessage> for super::ClientMessage {
                 signature: signature.into(),
                 last: last.map(|last| super::LastKnown {
                     place: Place {
-                        term: last.term,
+                        term: last.term.into(),
                         number: last.number,
                     },
                     signature: last.signature.into(),
@@ -509,7 +533,7 @@ impl From<&super::ServerMessage> for ServerMessage {
                 server: KeyText(welcome.server),
                 nonce: Hex(welcome.nonce),
                 standing: welcome.standing.into(),
-                term: welcome.term,
+                term: welcome.term.into(),
                 time: welcome.time.as_unix_millis(),
                 account: IdText(welcome.account),
                 signature: (&welcome.signature).into(),
@@ -543,7 +567,7 @@ impl From<ServerMessage> for super::ServerMessage {
                 server: server.0,
                 nonce: nonce.0,
                 standing: standing.into(),
-                term,
+                term: term.into(),
                 time: WallTime::from_unix_millis(time),
                 account: account.0,
                 signature: signature.into(),

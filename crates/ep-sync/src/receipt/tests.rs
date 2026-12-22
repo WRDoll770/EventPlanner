@@ -28,7 +28,10 @@ fn receipt(standing: Standing) -> Receipt {
         may_resolve: false,
     };
     let device_signature = SignedEntry::new(entry(), &key(1)).signature;
-    let place = Place { term: 1, number: 9 };
+    let place = Place {
+        term: Term::default(),
+        number: 9,
+    };
     Receipt {
         standing,
         confirmation: Confirmation {
@@ -47,10 +50,11 @@ fn every_part_of_a_receipt_is_protected() {
     assert_eq!(receipt.verify(server), Ok(()));
     assert_eq!(receipt.verify(key(3).public()), Err(BadSignature));
 
-    let changes: [fn(&mut Receipt); 7] = [
+    let changes: [fn(&mut Receipt); 8] = [
         // Aus vorläufig darf nie endgültig werden und umgekehrt.
         |r| r.standing = Standing::Provisional,
-        |r| r.confirmation.place.term += 1,
+        |r| r.confirmation.place.term.promotions += 1,
+        |r| r.confirmation.place.term.revision += 1,
         |r| r.confirmation.place.number += 1,
         |r| r.confirmation.accepted.may_resolve = true,
         |r| {
@@ -108,7 +112,7 @@ fn handshake_signatures_cannot_be_swapped_or_reused() {
         server: key(2).public(),
         server_nonce: [2; 32],
         standing: Standing::Final,
-        term: 1,
+        term: Term::default(),
         time: WallTime::from_unix_millis(5),
         account: Id::from_u128(1),
     };

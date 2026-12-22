@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 
 use ep_core::{
-    Action, ChangeContent, Decision, Entry, Id, ObjectRef, Scope, Signature, Timestamp, Value,
+    Action, ChangeContent, Decision, Entry, Id, ObjectRef, Scope, Signature, Term, Timestamp, Value,
 };
 
 /// Wofür eine Unterschrift gilt. Der Text steht vor jedem Inhalt.
@@ -74,6 +74,11 @@ impl Encoder {
 
     pub fn signature(self, signature: &Signature) -> Self {
         self.bytes(signature.as_bytes())
+    }
+
+    pub fn term(self, term: Term) -> Self {
+        self.number(term.promotions.into())
+            .number(term.revision.into())
     }
 
     pub fn timestamp(self, timestamp: Timestamp) -> Self {

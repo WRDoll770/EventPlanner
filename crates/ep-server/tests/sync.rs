@@ -186,14 +186,25 @@ async fn interruption_after_the_confirmation_repeats_nothing() {
 /// Schritten von der Anmeldung bis nach der letzten Bestätigung.
 #[tokio::test]
 async fn interruption_at_any_point_neither_loses_nor_duplicates() {
+    // Mehrere kleine Gruppen, weil jedes Gerät alles aus seiner Gruppe speichert.
+    let cuts: usize = join_all((0..5).map(interrupt_a_group)).await.iter().sum();
+    // Sonst prüfte der Test keine Abbrüche.
+    assert!(cuts >= 20, "{cuts}");
+}
+
+/// Acht Geräte an einem Server, deren Leitung jeweils an einer anderen Stelle
+/// abreißt. Liefert, wie viele wirklich abgerissen sind.
+async fn interrupt_a_group(group: usize) -> usize {
     const STEP: usize = 150;
+    const SIZE: usize = 8;
     let server = Server::start(EDIT).await;
-    let devices = join_all((0..40u128).map(async |index| {
+    let devices = join_all((0..SIZE).map(async |index| {
         let proxy = Proxy::start(&server).await;
-        proxy.cut_once_after(index as usize * STEP);
+        // Verteilt, damit jede Gruppe frühe und späte Abbrüche hat.
+        proxy.cut_once_after((index * 5 + group) * STEP);
         let mut device = Device::new(&server, ALEX).await;
         for field in ["title", "note", "place"] {
-            device.write(case(100 + index), field, "x").await;
+            device.write(case(100 + index as u128), field, "x").await;
         }
         device.connect(&proxy.address()).await;
         eventually("der Postausgang ist leer", async || {
@@ -204,14 +215,13 @@ async fn interruption_at_any_point_neither_loses_nor_duplicates() {
     }))
     .await;
     let cuts = devices.iter().filter(|(_, proxy)| proxy.was_cut()).count();
-    // Sonst prüfte der Test keine Abbrüche.
-    assert!(cuts >= 20, "{cuts}");
     let devices: Vec<_> = devices.iter().map(|(device, _)| device).collect();
     let state = converge(&server, &devices).await;
-    assert_eq!(count(&state), 40 * 3);
+    assert_eq!(count(&state), SIZE * 3);
     let confirmations = server.store.confirmations_after(0, 1000).await.unwrap();
     let numbers: Vec<_> = confirmations.iter().map(|c| c.place.number).collect();
-    assert_eq!(numbers, (1..=120).collect::<Vec<_>>());
+    assert_eq!(numbers, (1..=SIZE as u64 * 3).collect::<Vec<_>>());
+    cuts
 }
 
 #[tokio::test]

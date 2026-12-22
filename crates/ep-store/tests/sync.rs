@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use ep_core::{
     Accepted, Action, Change, ChangeContent, Choice, Confirmation, Decision, Entry, Field, Id,
-    Known, NotAccepted, ObjectRef, Permission, Place, Refusal, Scope, Signature, Timestamp, Value,
-    WallTime,
+    Known, NotAccepted, ObjectRef, Permission, Place, Refusal, Scope, Signature, Term, Timestamp,
+    Value, WallTime,
 };
 use ep_store::{Delivery, MainServer, Store, StoreError};
 use tempfile::TempDir;
@@ -87,7 +87,12 @@ async fn accept(server: &Store, entries: &[Entry]) -> Vec<Result<Confirmation, N
     let sign = |_: &Accepted, _: &Signature, place: Place| {
         Signature::from_bytes(place.number.to_be_bytes())
     };
-    server.accept(&signed, 1, &judge, &sign).await.unwrap()
+    // Alle Teile der Nummer müssen das Speichern überstehen.
+    let term = Term {
+        promotions: 1,
+        revision: 2,
+    };
+    server.accept(&signed, term, &judge, &sign).await.unwrap()
 }
 
 async fn confirmed(server: &Store, entries: &[Entry]) -> Vec<Confirmation> {
@@ -336,10 +341,13 @@ async fn keys_are_stored_once_and_private() {
     assert_eq!(store.own_secret([2; 32]).await.unwrap(), [1; 32]);
 
     assert_eq!(store.main_server().await.unwrap(), None);
-    for term in [1, u64::MAX] {
+    for number in [0, u32::MAX] {
         let server = MainServer {
             public_key: [3; 32],
-            term,
+            term: Term {
+                promotions: number,
+                revision: number,
+            },
         };
         store.save_main_server(&server).await.unwrap();
         assert_eq!(store.main_server().await.unwrap(), Some(server));

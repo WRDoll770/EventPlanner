@@ -8,7 +8,7 @@ mod wire;
 
 use std::{error::Error, fmt};
 
-use ep_core::{Id, Place, Refusal, Signature, WallTime};
+use ep_core::{Id, Place, Refusal, Signature, Term, WallTime};
 use serde::{Deserialize, Serialize};
 
 use crate::{PublicKey, Receipt, RefusalReceipt, SignedEntry, Standing};
@@ -53,7 +53,7 @@ pub struct Welcome {
     pub nonce: [u8; 32],
     /// Bestätigt dieser Server gerade endgültig?
     pub standing: Standing,
-    pub term: u64,
+    pub term: Term,
     /// Uhrzeit des Servers, siehe [`ep_core::ClockOffset`].
     pub time: WallTime,
     /// Das angemeldete Konto.
