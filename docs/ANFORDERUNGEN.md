@@ -11,6 +11,7 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Jede App funktioniert auch allein ohne Server.
 - Über den Server laufen Abgleich und Backups.
 - Anmeldung über OIDC (zum Beispiel Keycloak) oder mit lokalem Konto.
+- OIDC richtet der lokale Admin auf der Website ein. Die Angaben werden direkt auf dem Server gespeichert. Die Anmeldung mit lokalem Konto bleibt immer möglich.
 - Die Apps prüfen, ob es Updates gibt. Ein Klick auf „Update“ lädt die neueste Version und installiert sie. Quelle ist der Server, mit dem die App verbunden ist.
 
 ## 2. Projekte
@@ -32,6 +33,7 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Pro Gerätetyp ist die Leistung in Watt festgelegt, eingetragen von Hand oder aus einem Import.
 - Man gibt die Zuleitungen an, zum Beispiel 1x 63 A und 1x 16 A, optional mit Sicherung.
 - Ein Rechner schlägt vor, welches Gerät auf welcher Zuleitung liegt.
+- Ton und Licht sollen getrennten Strom haben. Der Vorschlag trennt sie, wo es geht. Liegt doch beides zusammen, gibt es eine Meldung, aber keine Sperre.
 
 ## 5. DMX
 

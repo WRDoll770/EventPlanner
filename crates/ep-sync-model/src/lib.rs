@@ -8,6 +8,8 @@
 
 use stateright::{Model, Property};
 
+pub mod two_main_servers;
+
 /// Name der Eigenschaft: im Postausgang oder am Hauptserver.
 pub const NEVER_LOST: &str = "Jede Änderung liegt im Postausgang oder am Hauptserver";
 /// Name der Eigenschaft: keine doppelten Einträge am Hauptserver.

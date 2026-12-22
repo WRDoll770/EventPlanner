@@ -211,6 +211,150 @@ fn nachbarn_teilen_sich_einen_kreis() {
         assert_eq!(y.len(), 1, "{:?}", c.fixtures);
     }
 }
+fn three(mut p: Project, which: &[usize], outlets: u32, amps: f64) -> Project {
+    for &i in which {
+        p.types[i].three_phase = true;
+    }
+    for f in &mut p.feeds {
+        (f.three_phase_outlets, f.three_phase_amps) = (outlets, amps);
+    }
+    p
+}
+#[test]
+fn drehstrom_von_hand() {
+    let s = Settings::default();
+    let mut t = ty("a", Some(6900.0));
+    t.three_phase = true;
+    close(current(&t, &s).unwrap(), 10.0); // 6900 / (3 · 230)
+    t.watts = Some(4140.0);
+    t.cos_phi = Some(0.8);
+    close(current(&t, &s).unwrap(), 7.5); // 4140 / (3 · 230 · 0,8)
+    // Aufgabe aus der in der README genannten Quelle: 400 V, 7,19 A, cos φ 1 ergeben 4,98 kW.
+    t.watts = Some(4980.0);
+    t.cos_phi = Some(1.0);
+    let s = Settings {
+        voltage: 400.0 / 3f64.sqrt(),
+        ..s
+    };
+    assert!((current(&t, &s).unwrap() - 7.19).abs() < 0.005);
+}
+#[test]
+fn drehstrom_und_einphasig_an_derselben_zuleitung() {
+    // 6,9 kW dreiphasig (10 A je Phase), dazu 2300 W (10 A) auf L1 und 1150 W (5 A) auf L2
+    let mut p = three(
+        proj(vec![feed("S", 32.0, 3, 2, 16.0)], &[6900.0, 2300.0, 1150.0]),
+        &[0],
+        1,
+        16.0,
+    );
+    for (f, c) in p.fixtures.iter_mut().zip(["S/3P/1", "S/L1/1", "S/L2/1"]) {
+        f.circuit = Some(c.into());
+    }
+    let r = evaluate(&p);
+    for (got, want) in r.feeds[0].phases.iter().zip([20.0, 15.0, 10.0]) {
+        close(*got, want);
+    }
+    // Die symmetrische Last hebt sich im Neutralleiter auf.
+    close(r.feeds[0].neutral.unwrap(), neutral([10.0, 5.0, 0.0]));
+    close(r.total_amps, 45.0);
+    close(r.total_watts, 10350.0);
+    close(r.feeds[0].watts, 10350.0);
+    assert!(r.unassigned.is_empty() && r.wrong_outlet.is_empty());
+    let c = r.circuits.iter().find(|c| c.id == "S/3P/1").unwrap();
+    close(c.load, 10.0);
+    assert_eq!(c.phase, None);
+}
+#[test]
+fn falscher_anschluss_wird_gemeldet() {
+    let mut p = three(
+        proj(vec![feed("S", 32.0, 3, 2, 16.0)], &[3000.0, 500.0]),
+        &[0],
+        1,
+        16.0,
+    );
+    p.fixtures[0].circuit = Some("S/L1/1".into());
+    p.fixtures[1].circuit = Some("S/3P/1".into());
+    let r = evaluate(&p);
+    assert_eq!(r.wrong_outlet, ["f0", "f1"]);
+    assert_eq!(r.unassigned, ["f0", "f1"]);
+    assert!(codes(&p).contains(&"wrong_outlet".into()));
+    assert!(r.circuits.iter().all(|c| c.load == 0.0));
+    let mut free = p.clone();
+    assert_eq!(suggest(&mut free).placed, 2);
+    assert_eq!(free.fixtures[0].circuit.as_deref(), Some("S/3P/1"));
+    assert!(evaluate(&free).wrong_outlet.is_empty());
+    // Gesperrt bleibt gesperrt, das Gerät zählt aber als offen.
+    p.fixtures[0].circuit_locked = true;
+    let o = suggest(&mut p);
+    assert_eq!((o.placed, o.unplaced), (1, vec!["f0".to_string()]));
+    assert_eq!(p.fixtures[0].circuit.as_deref(), Some("S/L1/1"));
+}
+#[test]
+fn drehstromgeraet_ohne_passenden_anschluss_bleibt_offen() {
+    let w = &[3000.0];
+    let mut p = three(proj(vec![feed("S", 63.0, 3, 6, 16.0)], w), &[0], 0, 16.0);
+    assert_eq!(suggest(&mut p).unplaced, ["f0"]);
+    // Drehstromanschlüsse an einer einphasigen Zuleitung gibt es nicht.
+    let mut p = three(proj(vec![feed("S", 63.0, 1, 6, 16.0)], w), &[0], 2, 16.0);
+    assert_eq!(suggest(&mut p).unplaced, ["f0"]);
+    assert!(codes(&p).contains(&"outlet_without_phases".into()));
+    // Eine Zuleitung nur mit Drehstromanschlüssen ist gültig.
+    let mut p = three(proj(vec![feed("S", 32.0, 3, 0, 0.0)], w), &[0], 1, 32.0);
+    assert!(suggest(&mut p).unplaced.is_empty());
+    assert!(codes(&p).is_empty(), "{:?}", codes(&p));
+}
+#[test]
+fn drehstromanschluss_grenze_und_ueberlast() {
+    // 16 A je Phase = 11040 W, 80 % davon 8832 W
+    let mut p = three(
+        proj(vec![feed("S", 63.0, 3, 1, 16.0)], &[8832.0]),
+        &[0],
+        1,
+        16.0,
+    );
+    assert!(suggest(&mut p).unplaced.is_empty());
+    assert!(codes(&p).is_empty(), "{:?}", codes(&p));
+    p.types[0].watts = Some(11040.0);
+    assert_eq!(codes(&p), ["circuit_reserve"]);
+    p.types[0].watts = Some(11041.0);
+    let i = evaluate(&p).issues;
+    assert_eq!(i[0].code, "circuit_overload");
+    assert!(
+        i[0].text.starts_with("Drehstromanschluss S 1 "),
+        "{}",
+        i[0].text
+    );
+}
+#[test]
+fn zu_wenig_leistung_zaehlt_drehstrom_dreifach() {
+    // 32 A · 80 % · 3 = 76,8 A nutzbar, gebraucht werden 3 · 3 · 10 A = 90 A
+    let mut p = three(
+        proj(vec![feed("S", 32.0, 3, 1, 16.0)], &[6900.0; 3]),
+        &[0, 1, 2],
+        3,
+        16.0,
+    );
+    let o = suggest(&mut p);
+    assert!(o.capacity_short);
+    assert_eq!(o.placed, 2);
+}
+/// So wie vor der Einführung gespeichert: ohne die neuen Felder.
+#[test]
+fn alte_projekte_rechnen_wie_bisher() {
+    let mut p: Project = serde_json::from_str(
+        r#"{"types":[{"id":"t","name":"Spot","watts":2300,"cos_phi":1.0,"channels":[10]}],
+        "fixtures":[{"id":"f","type_id":"t"}],
+        "feeds":[{"id":"S","name":"S","amps":32,"phases":3,"circuits_per_phase":2,"circuit_amps":16}]}"#,
+    )
+    .unwrap();
+    assert!(!p.types[0].three_phase);
+    assert_eq!(p.feeds[0].three_phase_outlets, 0);
+    assert_eq!(p.feeds[0].circuits(0).len(), 6);
+    assert_eq!(suggest(&mut p).placed, 1);
+    let r = evaluate(&p);
+    close(r.total_amps, 10.0);
+    assert_eq!(p.fixtures[0].circuit.as_deref(), Some("S/L1/1"));
+}
 #[test]
 fn hoechstzahl_je_kreis() {
     let mut p = proj(vec![feed("S", 16.0, 1, 2, 16.0)], &[10.0; 7]);
@@ -220,6 +364,9 @@ fn hoechstzahl_je_kreis() {
     assert!(evaluate(&p).circuits.iter().all(|c| c.fixtures.len() == 3));
 }
 
+fn legs(three: bool) -> f64 {
+    if three { 3.0 } else { 1.0 }
+}
 fn arb() -> impl Strategy<Value = Project> {
     let f = (
         prop_oneof![Just(16.0), Just(32.0), Just(63.0), Just(125.0)],
@@ -227,11 +374,18 @@ fn arb() -> impl Strategy<Value = Project> {
         1u32..7,
         prop::option::of(5.0..130.0f64),
         prop_oneof![Just(10.0), Just(16.0), Just(32.0)],
+        (0u32..4, prop_oneof![Just(16.0), Just(32.0)]),
     );
     (
         prop::collection::vec(f, 0..4),
         prop::collection::vec(
-            (0.0..4000.0f64, any::<bool>(), 0usize..60, -20.0..20.0f64),
+            (
+                0.0..4000.0f64,
+                any::<bool>(),
+                0usize..60,
+                -20.0..20.0f64,
+                prop::bool::weighted(0.25),
+            ),
             0..60,
         ),
         0.0..0.5f64,
@@ -245,11 +399,18 @@ fn arb() -> impl Strategy<Value = Project> {
                     .map(|(i, x)| {
                         let mut f = feed(&format!("S{i}"), x.0, x.1, x.2, x.4);
                         f.fuse = x.3;
+                        (f.three_phase_outlets, f.three_phase_amps) = x.5;
                         f
                     })
                     .collect(),
                 &gs.iter().map(|g| g.0).collect::<Vec<_>>(),
             );
+            for (t, g) in p.types.iter_mut().zip(&gs) {
+                t.three_phase = g.4;
+                if g.4 {
+                    t.watts = t.watts.map(|w| w * 4.0);
+                }
+            }
             p.settings.reserve = res;
             p.settings.simultaneity = sim;
             p.settings.max_per_circuit = mpc;
@@ -292,16 +453,19 @@ proptest! {
     /// Kein Gerät geht verloren: Summe der Kreise + offene = Summe aller Geräte.
     #[test] fn bilanz(mut p in arb()) {
         suggest(&mut p); let r = evaluate(&p);
-        let open: f64 = p.fixtures.iter().filter(|f| r.unassigned.contains(&f.id)).map(|f| current(p.type_map()[f.type_id.as_str()], &p.settings).unwrap()).sum();
-        prop_assert!((r.circuits.iter().map(|c| c.load).sum::<f64>() + open - r.total_amps).abs() < 1e-6);
+        let open: f64 = p.fixtures.iter().filter(|f| r.unassigned.contains(&f.id)).map(|f| { let t = p.type_map()[f.type_id.as_str()]; current(t, &p.settings).unwrap() * legs(t.three_phase) }).sum();
+        prop_assert!((r.circuits.iter().map(|c| c.load * legs(c.phase.is_none())).sum::<f64>() + open - r.total_amps).abs() < 1e-6);
     }
     /// Offen bleibt ein Gerät nur, wenn es wirklich in keinen Kreis mehr passt.
     #[test] fn offen_nur_wenn_nichts_passt(mut p in arb()) {
         let o = suggest(&mut p); let r = evaluate(&p); let s = &p.settings;
         for id in &o.unplaced {
             let f = p.fixtures.iter().find(|f| &f.id == id).unwrap(); let a = current(p.type_map()[f.type_id.as_str()], s).unwrap();
-            for c in &r.circuits { let fl = r.feeds.iter().find(|f| f.id == c.feed).unwrap();
-                let fits = c.load + a <= c.usable - 1e-6 && fl.phases[c.phase] + a * s.simultaneity <= fl.usable - 1e-6 && (s.max_per_circuit == 0 || c.fixtures.len() < s.max_per_circuit as usize);
+            let three = p.type_map()[f.type_id.as_str()].three_phase;
+            if r.wrong_outlet.contains(id) { prop_assert!(f.circuit_locked); continue; }
+            for c in r.circuits.iter().filter(|c| c.phase.is_none() == three) { let fl = r.feeds.iter().find(|f| f.id == c.feed).unwrap();
+                let most = c.phase.map_or(0..3, |k| k..k + 1).map(|k| fl.phases[k]).fold(0.0, f64::max);
+                let fits = c.load + a <= c.usable - 1e-6 && most + a * s.simultaneity <= fl.usable - 1e-6 && (s.max_per_circuit == 0 || c.fixtures.len() < s.max_per_circuit as usize);
                 prop_assert!(!fits, "{} passt noch in {}", id, c.id); }
         }
     }
