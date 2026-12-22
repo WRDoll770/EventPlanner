@@ -1,0 +1,232 @@
+//! Übersetzt Änderungen in Text und zurück.
+//!
+//! Die Namen hier stehen in vorhandenen Datenbanken. Wer sie ändert, muss alte
+//! Einträge weiter lesen können.
+
+use ep_core::{
+    Action, Change, ChangeContent, Field, Id, ObjectRef, Signature, Timestamp, Value, WallTime,
+};
+use serde::{Deserialize, Serialize};
+
+/// Eine Änderung mit ihrem Platz im Postausgang.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub change: Change,
+    /// Hat der Hauptserver sie dauerhaft gespeichert? Sonst liegt sie im
+    /// Postausgang.
+    pub confirmed: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredEntry {
+    id: String,
+    time: u64,
+    counter: u32,
+    device: String,
+    author: String,
+    project: String,
+    object: String,
+    action: StoredAction,
+    seen: Vec<String>,
+    signature: Option<Vec<u8>>,
+    confirmed: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum StoredAction {
+    Set { field: String, value: StoredValue },
+    Delete,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StoredValue {
+    Empty,
+    Bool(bool),
+    Integer(i64),
+    Text(String),
+    Id(String),
+}
+
+pub fn encode(entry: &Entry) -> String {
+    let content = &entry.change.content;
+    let stored = StoredEntry {
+        id: content.id.to_string(),
+        time: content.timestamp.time().as_unix_millis(),
+        counter: content.timestamp.counter(),
+        device: content.device().to_string(),
+        author: content.author.to_string(),
+        project: content.object.project.to_string(),
+        object: content.object.object.to_string(),
+        action: match &content.action {
+            Action::Delete => StoredAction::Delete,
+            Action::Set { field, value } => StoredAction::Set {
+                field: field.as_str().to_owned(),
+                value: match value {
+                    Value::Empty => StoredValue::Empty,
+                    Value::Bool(value) => StoredValue::Bool(*value),
+                    Value::Integer(value) => StoredValue::Integer(*value),
+                    Value::Text(value) => StoredValue::Text(value.clone()),
+                    Value::Id(value) => StoredValue::Id(value.to_string()),
+                },
+            },
+        },
+        seen: content.seen.iter().map(Id::to_string).collect(),
+        signature: entry
+            .change
+            .signature
+            .as_ref()
+            .map(|signature| signature.as_bytes().to_vec()),
+        confirmed: entry.confirmed,
+    };
+    serde_json::to_string(&stored).expect("nur Texte und Zahlen, das lässt sich immer schreiben")
+}
+
+/// `None`, wenn der Text nicht von [`encode`] stammt.
+pub fn decode(text: &str) -> Option<Entry> {
+    let stored: StoredEntry = serde_json::from_str(text).ok()?;
+    let id = |text: &str| text.parse::<Id>().ok();
+    let action = match stored.action {
+        StoredAction::Delete => Action::Delete,
+        StoredAction::Set { field, value } => Action::Set {
+            field: Field::new(field),
+            value: match value {
+                StoredValue::Empty => Value::Empty,
+                StoredValue::Bool(value) => Value::Bool(value),
+                StoredValue::Integer(value) => Value::Integer(value),
+                StoredValue::Text(value) => Value::Text(value),
+                StoredValue::Id(value) => Value::Id(id(&value)?),
+            },
+        },
+    };
+    Some(Entry {
+        change: Change {
+            content: ChangeContent {
+                timestamp: Timestamp::from_parts(
+                    WallTime::from_unix_millis(stored.time),
+                    stored.counter,
+                    id(&stored.device)?,
+                ),
+                id: id(&stored.id)?,
+                author: id(&stored.author)?,
+                object: ObjectRef {
+                    project: id(&stored.project)?,
+                    object: id(&stored.object)?,
+                },
+                action,
+                seen: stored
+                    .seen
+                    .iter()
+                    .map(|text| id(text))
+                    .collect::<Option<_>>()?,
+            },
+            signature: stored.signature.map(Signature::from_bytes),
+        },
+        confirmed: stored.confirmed,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::{collection, option, prelude::*};
+
+    use super::*;
+
+    fn any_id() -> impl Strategy<Value = Id> {
+        any::<u128>().prop_map(Id::from_u128)
+    }
+
+    fn any_value() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            Just(Value::Empty),
+            any::<bool>().prop_map(Value::Bool),
+            any::<i64>().prop_map(Value::Integer),
+            any::<String>().prop_map(Value::Text),
+            any_id().prop_map(Value::Id),
+        ]
+    }
+
+    fn any_action() -> impl Strategy<Value = Action> {
+        prop_oneof![
+            Just(Action::Delete),
+            (any::<String>(), any_value()).prop_map(|(field, value)| Action::Set {
+                field: Field::new(field),
+                value,
+            }),
+        ]
+    }
+
+    prop_compose! {
+        fn any_entry()(
+            (time, counter, device) in (any::<u64>(), any::<u32>(), any_id()),
+            (id, author, project, object) in (any_id(), any_id(), any_id(), any_id()),
+            action in any_action(),
+            seen in collection::btree_set(any_id(), 0..4),
+            signature in option::of(collection::vec(any::<u8>(), 0..4)),
+            confirmed: bool,
+        ) -> Entry {
+            Entry {
+                change: Change {
+                    content: ChangeContent {
+                        timestamp: Timestamp::from_parts(
+                            WallTime::from_unix_millis(time),
+                            counter,
+                            device,
+                        ),
+                        id,
+                        author,
+                        object: ObjectRef { project, object },
+                        action,
+                        seen,
+                    },
+                    signature: signature.map(Signature::from_bytes),
+                },
+                confirmed,
+            }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn entries_survive_round_trip(entry in any_entry()) {
+            prop_assert_eq!(decode(&encode(&entry)), Some(entry));
+        }
+    }
+
+    const EXAMPLE: &str = concat!(
+        r#"{"id":"00000000000000000000000000000001","time":1800000000000,"counter":2,"#,
+        r#""device":"00000000000000000000000000000003","#,
+        r#""author":"00000000000000000000000000000004","#,
+        r#""project":"00000000000000000000000000000005","#,
+        r#""object":"00000000000000000000000000000005","#,
+        r#""action":{"set":{"field":"name","value":{"text":"Gala"}}},"#,
+        r#""seen":["00000000000000000000000000000006"],"signature":null,"confirmed":false}"#
+    );
+
+    /// Schlägt dieser Test fehl, lassen sich vorhandene Datenbanken nicht mehr
+    /// lesen.
+    #[test]
+    fn stored_form_stays_the_same() {
+        let entry = decode(EXAMPLE).unwrap();
+        assert_eq!(entry.change.content.timestamp.counter(), 2);
+        assert!(!entry.confirmed);
+        assert_eq!(encode(&entry), EXAMPLE);
+    }
+
+    #[test]
+    fn damaged_entries_are_noticed() {
+        for damaged in [
+            String::new(),
+            "{}".to_owned(),
+            EXAMPLE[..EXAMPLE.len() - 1].to_owned(),
+            EXAMPLE.replace("0006", "006"),
+            EXAMPLE.replace("confirmed", "bestätigt"),
+            EXAMPLE.replace("\"text\"", "\"unknown\""),
+            EXAMPLE.replace("\"counter\":2", "\"counter\":-2"),
+        ] {
+            assert_eq!(decode(&damaged), None, "{damaged}");
+        }
+    }
+}

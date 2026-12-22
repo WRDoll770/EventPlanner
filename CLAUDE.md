@@ -10,6 +10,8 @@ Du hilfst einer Person, an diesem öffentlichen Repository mitzuarbeiten. Sprich
 
 Widersprechen sich Issue und Anforderungen, frag im Issue nach, statt selbst zu entscheiden.
 
+Brauchst du eine Entscheidung, leg ein eigenes Issue an, dessen Titel mit `FRAGE AN MASTER:` beginnt. Schreib die Frage, einen Vorschlag und was bis zur Antwort gilt hinein. Such vorher, ob es die Frage schon gibt.
+
 ## Ablauf für eine Aufgabe
 
 1. Lies das Issue mit allen Kommentaren. Prüfe, ob es zugewiesen ist, ob jemand es übernommen hat oder ob es schon einen Pull Request dazu gibt. Wenn ja, schlag der Person ein anderes vor.
@@ -57,7 +59,10 @@ Sobald es ein Cargo-Projekt gibt, muss vor jedem Pull Request alles davon durchl
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo kani --workspace
 ```
+
+Kani prüft die Beweise und läuft auf Linux und macOS. Einmalig einrichten mit `cargo install --locked kani-verifier --version 0.68.0` und danach `cargo kani setup`. Geht das auf deinem Rechner nicht, sag das im Pull Request. Dort laufen die Beweise automatisch mit.
 
 - Jede neue Regel braucht Tests, auch für Grenzfälle und Fehler. Jeder behobene Fehler braucht einen Test, der ihn vorher gezeigt hätte.
 - Für Regeln mit vielen Kombinationen eignen sich `proptest` und für Beweise `kani`.
