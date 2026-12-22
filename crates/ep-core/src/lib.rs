@@ -9,6 +9,7 @@ mod date;
 mod edit;
 mod history;
 mod id;
+mod join;
 mod main_servers;
 mod material;
 mod packing;
@@ -24,6 +25,7 @@ pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Val
 pub use date::Date;
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
+pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};
 pub use main_servers::{
     ConfirmationCheck, Connection, Contact, Handling, ListRejected, MainServer, PublicKey, Role,
     RoleChangeError, ServerList, SignedServerList, SwitchTimes, Term, choose_connection,
