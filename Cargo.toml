@@ -13,16 +13,14 @@ unsafe_code = "forbid"
 # `kani` setzt der gleichnamige Beweisprüfer beim Übersetzen.
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
+# Ohne Optimierung dauert die Prüfsumme großer Dateien in Tests sehr lange.
+[profile.dev.package.blake3]
+opt-level = 3
+
 # Das Modell durchsucht Millionen Zustände. Ohne Optimierung dauert das zu lange.
 [profile.dev.package.ep-sync-model]
 opt-level = 3
 [profile.dev.package.stateright]
-opt-level = 3
-
-# Ohne Optimierung bräuchte jede Passwortprüfung in den Tests etwa eine Sekunde.
-[profile.dev.package.argon2]
-opt-level = 3
-[profile.dev.package.blake2]
 opt-level = 3
 
 # Für die Website zählt vor allem, wie viel der Browser laden muss.
@@ -33,3 +31,9 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = "debuginfo"
+
+# Ohne Optimierung bräuchte jede Passwortprüfung in den Tests etwa eine Sekunde.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

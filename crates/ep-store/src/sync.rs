@@ -59,7 +59,7 @@ impl Store {
     ) -> Result<Vec<Result<Confirmation, NotAccepted>>, StoreError> {
         // Sperrt vor dem Lesen. Nummern und Entscheidungen haben dadurch eine
         // eindeutige Reihenfolge.
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         let mut outcomes = Vec::with_capacity(entries.len());
         for (entry, device_signature) in entries {
             let outcome =
@@ -93,11 +93,13 @@ impl Store {
     /// Merkt sich den Schlüssel eines Geräts, damit sich seine Unterschriften
     /// auch später noch prüfen lassen.
     pub async fn remember_device(&self, id: Id, public_key: &[u8; 32]) -> Result<(), StoreError> {
+        let mut write = self.write().await?;
         sqlx::query("INSERT OR IGNORE INTO devices (id, public_key) VALUES (?, ?)")
             .bind(id_blob(id))
             .bind(public_key.as_slice())
-            .execute(&self.pool)
+            .execute(&mut *write)
             .await?;
+        write.commit().await?;
         Ok(())
     }
 
@@ -111,7 +113,7 @@ impl Store {
 impl Store {
     /// Legt eine eigene Entscheidung in den Postausgang.
     pub async fn save_decision(&self, decision: &Decision) -> Result<(), StoreError> {
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         if find_decision(&mut transaction, decision).await?.is_none() {
             insert_decision(&mut transaction, decision, None, false).await?;
         }
@@ -152,7 +154,7 @@ impl Store {
     /// damit den Postausgang und bekommen ihre endgültige Zeit, fremde kommen
     /// dazu.
     pub async fn confirm(&self, confirmations: &[Confirmation]) -> Result<(), StoreError> {
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         for confirmation in confirmations {
             store_confirmation(&mut transaction, confirmation).await?;
         }
@@ -164,7 +166,7 @@ impl Store {
     ///
     /// Er steht danach in [`Store::refused`] und zählt nicht mehr zum Stand.
     pub async fn refuse(&self, entry: &Entry, refusal: Refusal) -> Result<(), StoreError> {
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         let Some(row) = find(&mut transaction, entry).await? else {
             return Ok(());
         };
@@ -218,7 +220,7 @@ impl Store {
 
     /// Löscht einen abgelehnten Eintrag. Nur auf Wunsch der Person aufrufen.
     pub async fn discard_refused(&self, entry: &Entry) -> Result<(), StoreError> {
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         if let Some(row) = find(&mut transaction, entry).await? {
             let sql = match entry {
                 Entry::Change(_) => {
@@ -272,7 +274,7 @@ impl Store {
     /// etwa nach dem Einspielen eines Backups. Alles kommt in seiner
     /// ursprünglichen Fassung zurück in den Postausgang. Gelöscht wird nichts.
     pub async fn forget_confirmations(&self) -> Result<(), StoreError> {
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         for sql in [
             "UPDATE changes SET confirmed = 0, timestamp = written_at
              FROM confirmations WHERE change = changes.number",
@@ -303,6 +305,7 @@ impl Store {
     }
 
     pub async fn save_main_server(&self, server: &MainServer) -> Result<(), StoreError> {
+        let mut write = self.write().await?;
         sqlx::query(
             "INSERT OR REPLACE INTO main_server (only_row, public_key, promotions, revision)
              VALUES (1, ?, ?, ?)",
@@ -310,17 +313,20 @@ impl Store {
         .bind(server.public_key.as_slice())
         .bind(server.term.promotions)
         .bind(server.term.revision)
-        .execute(&self.pool)
+        .execute(&mut *write)
         .await?;
+        write.commit().await?;
         Ok(())
     }
 
     /// Vertraut beim nächsten Verbinden einem anderen Hauptserver. Nur aufrufen,
     /// wenn die Person das ausdrücklich bestätigt.
     pub async fn forget_main_server(&self) -> Result<(), StoreError> {
+        let mut write = self.write().await?;
         sqlx::query("DELETE FROM main_server")
-            .execute(&self.pool)
+            .execute(&mut *write)
             .await?;
+        write.commit().await?;
         Ok(())
     }
 }
@@ -332,7 +338,7 @@ impl Store {
     /// Gibt es noch keinen, wird `new_secret` gespeichert. Rufen mehrere das
     /// gleichzeitig auf, bekommen alle denselben.
     pub async fn own_secret(&self, new_secret: [u8; 32]) -> Result<[u8; 32], StoreError> {
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         sqlx::query("INSERT OR IGNORE INTO own_key (only_row, secret) VALUES (1, ?)")
             .bind(new_secret.as_slice())
             .execute(&mut *transaction)

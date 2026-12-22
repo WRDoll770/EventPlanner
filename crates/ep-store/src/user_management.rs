@@ -90,7 +90,7 @@ impl Store {
     ) -> Result<Result<bool, Denied>, StoreError> {
         // Sperrt vor dem Lesen. Sonst könnte die Änderung eines anderen Admins
         // dazwischenkommen und still verloren gehen.
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         let before = read_account(&mut transaction, target).await?;
         let after = match author.change_permission(before, permission, enabled) {
             Ok(after) => after,
@@ -165,7 +165,7 @@ impl Store {
     /// Ob das erlaubt ist, prüft vorher [`Person::check_blocking`]. Liefert
     /// `false`, wenn es kein lokales Konto mit dieser Kennung gibt.
     pub async fn set_blocked(&self, account: Id, blocked: bool) -> Result<bool, StoreError> {
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         let updated = sqlx::query("UPDATE local_logins SET blocked = ? WHERE account = ?")
             .bind(blocked)
             .bind(id_blob(account))
