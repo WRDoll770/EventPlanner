@@ -1,4 +1,4 @@
-use std::{fs::OpenOptions, io, path::Path};
+use std::{fs::OpenOptions, io, path::Path, time::Duration};
 
 use ep_core::{Change, ChangeContent, History};
 use sqlx::{
@@ -48,6 +48,10 @@ impl Store {
         let options = SqliteConnectOptions::new()
             .filename(path)
             .journal_mode(SqliteJournalMode::Wal)
+            // So lange wartet das Speichern, wenn gerade andere schreiben. SQLite
+            // reiht Wartende nicht ein, auf langsamen Laufwerken dauert es deshalb
+            // manchmal lange. Warten ist besser, als eine Änderung abzulehnen.
+            .busy_timeout(Duration::from_secs(30))
             // Im WAL-Modus übersteht nur `Full` auch einen Stromausfall direkt
             // nach dem Speichern.
             .synchronous(SqliteSynchronous::Full)
