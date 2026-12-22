@@ -182,8 +182,9 @@ Dein Team kann sich mit Konten aus Keycloak anmelden. Andere OIDC-Anbieter sollt
 
 1. Einen Client vom Typ „OpenID Connect“, zum Beispiel `event-planner`. Schalte „Client authentication“ ein und lass als Ablauf nur „Standard flow“ an.
 2. Unter „Valid redirect URIs“ die Adresse deines Servers mit `/api/oidc/callback` am Ende, zum Beispiel `https://plan.example.com/api/oidc/callback`.
-3. Eine Realm-Rolle für Admins, zum Beispiel `planner-admin`. Gib sie allen, die Admin sein sollen.
-4. Damit der Server die Rolle sieht, muss sie im ID-Token stehen. Öffne im Client unter „Client scopes“ den Eintrag `event-planner-dedicated` und lege einen Mapper „User Realm Role“ an: „Token Claim Name“ ist `realm_access.roles`, „Multivalued“ und „Add to ID token“ sind an.
+3. Eine Realm-Rolle für den Zugang, zum Beispiel `planner`. Gib sie allen, die den Event Planner nutzen dürfen. Alle anderen lehnt der Server ab, auch wenn Name und Passwort stimmen.
+4. Eine Realm-Rolle für Admins, zum Beispiel `planner-admin`. Gib sie allen, die Admin sein sollen. Die Zugangsrolle brauchen sie nicht zusätzlich.
+5. Damit der Server die Rollen sieht, müssen sie im ID-Token stehen. Öffne im Client unter „Client scopes“ den Eintrag `event-planner-dedicated` und lege einen Mapper „User Realm Role“ an: „Token Claim Name“ ist `realm_access.roles`, „Multivalued“ und „Add to ID token“ sind an.
 
 Für die stündliche Nachfrage braucht der Server ein Token, das länger gilt als die Sitzung im Browser („Offline Access“). In Keycloak ist das voreingestellt. Hast du daran etwas geändert, achte darauf:
 
@@ -230,16 +231,18 @@ Die öffentlichen Zertifizierungsstellen gelten weiter. Abschalten lässt sich d
   "client_id": "event-planner",
   "client_secret": "steht im Client unter „Credentials“",
   "redirect_urls": ["https://plan.example.com/api/oidc/callback"],
+  "access_role": "planner",
   "admin_role": "planner-admin",
   "roles_claim": "realm_access.roles"
 }
 ```
 
 - **Reihenfolge:** speichern, Probeanmeldung machen, aktivieren. Bis zum Aktivieren gilt das Bisherige weiter. Ohne gelungene Probeanmeldung lehnt der Server das Aktivieren ab.
-- **Probeanmeldung:** Sie zeigt den erkannten Namen und ob die Adminrolle gefunden wurde. Dabei entsteht weder ein Konto noch eine Sitzung.
+- **Probeanmeldung:** Sie zeigt den erkannten Namen und ob die Adminrolle gefunden wurde. Sie klappt nur mit einem Konto, das sich danach auch anmelden dürfte. So merkst du vor dem Aktivieren, wenn die Rolle falsch geschrieben ist oder der Mapper fehlt. Keycloak merkt sich deine Anmeldung: Für ein anderes Konto melde dich dort zuerst ab. Bei der Probe entsteht weder ein Konto noch eine Sitzung.
 - **Client-Secret:** Der Server zeigt es nie wieder an, nur `client_secret_is_set`. Lässt du es beim Ändern leer, bleibt das alte. Bei einer neuen Adresse des Anbieters musst du es neu eingeben. Für einen Client ohne Secret schickst du `"remove_client_secret": true`.
+- **Pflicht** ist `access_role`, die Zugangsrolle. Groß- und Kleinschreibung zählt.
 - **Optional** sind `admin_role` und `roles_claim`. Ohne Adminrolle wird niemand über Keycloak Admin.
-- **Sitzungen:** Ändern sich Anbieter, Client, Adminrolle oder das Feld mit den Rollen oder schaltest du ab, werden alle abgemeldet, die über Keycloak angemeldet sind.
+- **Sitzungen:** Ändern sich Anbieter, Client, Zugangsrolle, Adminrolle oder das Feld mit den Rollen oder schaltest du ab, werden alle abgemeldet, die über Keycloak angemeldet sind.
 - **Abschalten:** Die Einstellungen bleiben als Entwurf erhalten, außer es gibt schon einen neueren. Vor dem Einschalten brauchen sie eine neue Probeanmeldung.
 - **Lokale Konten** lassen sich nicht abschalten. Mit ihnen kommst du auch bei falschen Einstellungen immer hinein.
 - **Protokoll:** Jede Änderung steht dort mit Person und Zeit, solange `EP_LOG` auf `info` oder `debug` steht.
@@ -253,14 +256,17 @@ EP_OIDC_ISSUER=https://login.example.com/realms/team
 EP_OIDC_CLIENT_ID=event-planner
 EP_OIDC_CLIENT_SECRET=steht im Client unter „Credentials“
 EP_OIDC_REDIRECT_URLS=https://plan.example.com/api/oidc/callback
+EP_OIDC_ACCESS_ROLE=planner
 EP_OIDC_ADMIN_ROLE=planner-admin
 ```
 
+**Update von einer Version ohne Zugangsrolle:** Trag sie nach. Bis dahin kommen über Keycloak nur Admins hinein, alle anderen sind abgemeldet. Lokale Konten sind nicht betroffen.
+
 Auf der Anmeldeseite erscheint dann zusätzlich „Mit dem Konto deines Teams anmelden“.
 
-- **Wer darf sich anmelden?** Alle, die sich bei diesem Client anmelden dürfen. Beim ersten Mal entsteht ein Konto ohne Rechte.
+- **Wer darf sich anmelden?** Nur, wer die Zugangsrolle oder die Adminrolle hat. Beim ersten Mal entsteht ein Konto ohne Rechte.
 - **Wer ist Admin?** Nur, wer die Rolle hat. Eine Anmeldung über Keycloak gilt höchstens 14 Tage, auch bei täglicher Nutzung.
-- **Wie schnell wirken Änderungen?** Der Server fragt für jedes angemeldete Konto etwa stündlich bei Keycloak nach. Entziehst du die Rolle oder sperrst du das Konto, wirkt das spätestens nach gut einer Stunde: Die Person ist dann auf allen Geräten kein Admin mehr oder überall abgemeldet. Bei einer Sperre zeigt ihr auch der [Kalender](KALENDER.md#konten-aus-keycloak) nichts mehr. Meldet sie sich vorher neu an, gilt der neue Stand sofort.
+- **Wie schnell wirken Änderungen?** Der Server fragt für jedes angemeldete Konto etwa stündlich bei Keycloak nach. Entziehst du eine Rolle oder sperrst du das Konto, wirkt das spätestens nach gut einer Stunde: Ohne die Adminrolle ist die Person auf allen Geräten kein Admin mehr. Ohne Zugangs- und Adminrolle oder mit gesperrtem Konto ist sie überall abgemeldet. Dann zeigt ihr auch der [Kalender](KALENDER.md#konten-aus-keycloak) nichts mehr. Meldet sie sich vorher neu an, gilt der neue Stand sofort.
 - **Keycloak nicht erreichbar?** Dann bleibt alles, wie es ist, höchstens bis zum Ende der 14 Tage. Der Server versucht es alle 5 Minuten wieder.
 - **Lokale Konten** bleiben getrennt, auch bei gleichem Namen oder gleicher E-Mail. Sie funktionieren weiter, wenn Keycloak ausfällt.
 - **Mehrere Adressen:** Trag alle Rücksprungadressen ein, auch in Keycloak. Der Server nimmt die, unter der er gerade aufgerufen wird. Dafür muss der Proxy die Angabe `Host` weitergeben, bei nginx mit `proxy_set_header Host $host;`.
@@ -305,6 +311,7 @@ Diese Werte liest `compose.yaml` aus der Umgebung oder aus einer Datei `.env` da
 | `EP_OIDC_CLIENT_ID` | Name des Clients in Keycloak | Pflicht mit Keycloak |
 | `EP_OIDC_CLIENT_SECRET` | Geheimnis des Clients | öffentlicher Client |
 | `EP_OIDC_REDIRECT_URLS` | erlaubte Rücksprungadressen, durch Leerzeichen getrennt | Pflicht mit Keycloak |
+| `EP_OIDC_ACCESS_ROLE` | Rolle, ohne die sich niemand anmelden darf, außer mit der Adminrolle | nur Admins kommen über Keycloak hinein |
 | `EP_OIDC_ADMIN_ROLE` | Rolle, die jemanden zum Admin macht | niemand wird über Keycloak Admin |
 | `EP_OIDC_ROLES_CLAIM` | wo im Token die Rollen stehen | `realm_access.roles` |
 | `EP_BACKUP_…` | Backups, siehe [Backups](backup.md#einstellungen) | aus |

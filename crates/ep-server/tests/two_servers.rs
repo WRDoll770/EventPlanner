@@ -547,6 +547,7 @@ async fn save_oidc(pair: &Pair, secret: &str) {
         "client_id": "event-planner",
         "client_secret": secret,
         "redirect_urls": ["https://s1.example.com/api/oidc/callback"],
+        "access_role": "planner",
         "admin_role": "planner-admin",
     });
     let path = "/api/oidc/settings";

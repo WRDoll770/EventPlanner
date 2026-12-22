@@ -38,6 +38,8 @@ pub struct OidcLogin {
     /// Kennung der Person beim Anbieter. Bleibt gleich, auch wenn sich dort Name
     /// oder E-Mail ändern.
     pub subject: String,
+    /// Die eingestellte Zugangsrolle, falls das Token sie enthielt.
+    pub access_role: Option<String>,
     /// Die eingestellte Adminrolle, falls das Token sie enthielt.
     pub admin_role: Option<String>,
 }
@@ -76,6 +78,8 @@ pub enum LoginSource {
     Local,
     Oidc {
         issuer: String,
+        /// Wie `admin_role`.
+        access_role: Option<String>,
         /// Stand der letzten Anmeldung oder Nachfrage, egal an welchem Gerät.
         admin_role: Option<String>,
     },
@@ -250,7 +254,7 @@ impl Store {
 
     /// Beginnt eine Sitzung nach einer Anmeldung beim OIDC-Anbieter.
     ///
-    /// Beim ersten Mal entsteht das Konto. Danach übernimmt es Name und Adminrolle
+    /// Beim ersten Mal entsteht das Konto. Danach übernimmt es Name und Rollen
     /// aus `login`. Das gilt sofort für alle Geräte dieses Kontos.
     ///
     /// Ohne `refresh_token` kann der Server für diese Sitzung nicht nachfragen.
@@ -275,14 +279,16 @@ impl Store {
         .execute(&mut *transaction)
         .await?;
         sqlx::query(
-            "INSERT INTO oidc_logins (account, issuer, subject, admin_role, checked_at)
-             VALUES (?, ?, ?, ?, ?)
+            "INSERT INTO oidc_logins (account, issuer, subject, access_role, admin_role, checked_at)
+             VALUES (?, ?, ?, ?, ?, ?)
              ON CONFLICT (account) DO UPDATE
-             SET admin_role = excluded.admin_role, checked_at = excluded.checked_at",
+             SET access_role = excluded.access_role, admin_role = excluded.admin_role,
+                 checked_at = excluded.checked_at",
         )
         .bind(id_blob(login.id))
         .bind(&login.issuer)
         .bind(&login.subject)
+        .bind(&login.access_role)
         .bind(&login.admin_role)
         .bind(millis(now))
         .execute(&mut *transaction)
@@ -360,7 +366,7 @@ impl Store {
         .transpose()
     }
 
-    /// Übernimmt Name und Adminrolle, die der Anbieter bei `check` genannt hat, für
+    /// Übernimmt Name und Rollen, die der Anbieter bei `check` genannt hat, für
     /// alle Geräte des Kontos.
     ///
     /// Hat sich die Person währenddessen neu angemeldet, gilt der Stand der
@@ -382,9 +388,10 @@ impl Store {
                 .await?;
         }
         let updated = sqlx::query(
-            "UPDATE oidc_logins SET admin_role = ?, checked_at = ?
+            "UPDATE oidc_logins SET access_role = ?, admin_role = ?, checked_at = ?
              WHERE account = ? AND checked_at = ?",
         )
+        .bind(&login.access_role)
         .bind(&login.admin_role)
         .bind(millis(now))
         .bind(id_blob(check.account))
@@ -432,6 +439,29 @@ impl Store {
         Ok(())
     }
 
+    /// Beendet alles, was dieses Konto über den OIDC-Anbieter geöffnet hat, weil ihm
+    /// dort die Rolle für den Zugang fehlt: alle Sitzungen, und App-Passwörter gelten
+    /// bis zur nächsten Anmeldung nicht mehr. Rechte und Einträge bleiben.
+    ///
+    /// Gibt es das Konto nicht, passiert nichts.
+    pub async fn end_oidc_access(&self, account: Id) -> Result<(), StoreError> {
+        let mut transaction = self.write().await?;
+        for statement in [
+            "DELETE FROM sessions WHERE account IN (
+                 SELECT account FROM oidc_logins WHERE account = ?
+             )",
+            "UPDATE oidc_logins SET access_role = NULL, admin_role = NULL, checked_at = 0
+             WHERE account = ?",
+        ] {
+            sqlx::query(statement)
+                .bind(id_blob(account))
+                .execute(&mut *transaction)
+                .await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
     /// Wem die Sitzung gehört, falls sie noch gilt. Verlängert sie dabei bis
     /// `extend_to`, aber höchstens einmal am Tag.
     ///
@@ -445,7 +475,8 @@ impl Store {
         extend_to: WallTime,
     ) -> Result<Option<SessionOwner>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, name, expires_at, issuer, admin_role, coalesce(temporary, 0) AS temporary
+            "SELECT id, name, expires_at, issuer, access_role, admin_role,
+                    coalesce(temporary, 0) AS temporary
              FROM sessions
              JOIN accounts ON id = sessions.account
              LEFT JOIN local_logins ON id = local_logins.account
@@ -572,12 +603,13 @@ async fn insert_login(
     Ok(())
 }
 
-/// Braucht die Spalten `issuer` und `admin_role`, leer bei lokalen Konten.
+/// Braucht die Spalten `issuer`, `access_role` und `admin_role`, leer bei lokalen Konten.
 pub fn read_source(row: &SqliteRow) -> Result<LoginSource, StoreError> {
     Ok(match row.try_get("issuer")? {
         None => LoginSource::Local,
         Some(issuer) => LoginSource::Oidc {
             issuer,
+            access_role: row.try_get("access_role")?,
             admin_role: row.try_get("admin_role")?,
         },
     })

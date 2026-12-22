@@ -94,6 +94,17 @@ async fn stolen_code_is_worthless_and_no_code_works_twice() {
 }
 
 #[tokio::test]
+async fn app_gets_no_code_without_the_access_role() {
+    let (provider, server) = start().await;
+    let started = Started::new(&open(&server, &start_path(), "").await);
+    let answer = provider
+        .answer_login(&server, started, &TokenPlan::with_only(&["crew"]))
+        .await;
+    assert_no_session(&answer, 403);
+    assert_eq!(answer.headers.get(LOCATION), None);
+}
+
+#[tokio::test]
 async fn code_expires_after_a_minute() {
     let provider = Provider::start().await;
     let logins = AppLogins::default();
@@ -106,6 +117,7 @@ async fn code_expires_after_a_minute() {
                 name: AccountName::new("robin").unwrap(),
                 issuer: provider.issuer.clone(),
                 subject: "4711".to_owned(),
+                access_role: Some(ACCESS_ROLE.to_owned()),
                 admin_role: None,
             },
             refresh_token: None,

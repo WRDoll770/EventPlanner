@@ -14,9 +14,12 @@ use axum::{
 };
 use ep_server::OidcConfig;
 use openidconnect::{
-    Audience, EmptyAdditionalClaims, EndUserUsername, IssuerUrl, JsonWebKeyId, JsonWebKeySet,
-    Nonce, PrivateSigningKey, RedirectUrl, StandardClaims, SubjectIdentifier,
-    core::{CoreIdToken, CoreIdTokenClaims, CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey},
+    AdditionalClaims, Audience, EndUserUsername, IdToken, IdTokenClaims, IssuerUrl, JsonWebKeyId,
+    JsonWebKeySet, Nonce, PrivateSigningKey, RedirectUrl, StandardClaims, SubjectIdentifier,
+    core::{
+        CoreGenderClaim, CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm,
+        CoreRsaPrivateSigningKey,
+    },
 };
 use reqwest::{
     Client, Url,
@@ -24,11 +27,20 @@ use reqwest::{
     redirect::Policy,
 };
 use rsa::{RsaPrivateKey, pkcs1::EncodeRsaPrivateKey, pkcs8::LineEnding, rand_core::OsRng};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 const CLIENT_ID: &str = "event-planner";
 const CODE: &str = "code-des-anbieters";
+const ACCESS_ROLE: &str = "planner";
+
+#[derive(Debug, Deserialize, Serialize)]
+struct Roles {
+    roles: Vec<String>,
+}
+
+impl AdditionalClaims for Roles {}
 
 /// Startet den Anbieter und liefert seine Adresse. Er meldet jeden sofort als
 /// `robin` an.
@@ -78,21 +90,25 @@ fn token(key: &CoreRsaPrivateSigningKey, issuer: &str, nonce: &str) -> Value {
     let now = SystemTime::now();
     let person = StandardClaims::new(SubjectIdentifier::new("4711".to_owned()))
         .set_preferred_username(Some(EndUserUsername::new("robin".to_owned())));
-    let claims = CoreIdTokenClaims::new(
+    let claims = IdTokenClaims::<_, CoreGenderClaim>::new(
         IssuerUrl::new(issuer.to_owned()).unwrap(),
         vec![Audience::new(CLIENT_ID.to_owned())],
         (now + Duration::from_secs(3600)).into(),
         now.into(),
         person,
-        EmptyAdditionalClaims {},
+        Roles {
+            roles: vec![ACCESS_ROLE.to_owned()],
+        },
     )
     .set_nonce(Some(Nonce::new(nonce.to_owned())));
     let algorithm = CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256;
-    let id_token = CoreIdToken::new(claims, key, algorithm, None, None).unwrap();
+    let id_token = IdToken::<_, _, CoreJweContentEncryptionAlgorithm, _>::new(
+        claims, key, algorithm, None, None,
+    );
     json!({
         "access_token": "unbenutzt",
         "token_type": "Bearer",
-        "id_token": id_token.to_string(),
+        "id_token": id_token.unwrap().to_string(),
     })
 }
 
@@ -102,8 +118,9 @@ pub fn login_config(issuer: String, server: &str) -> OidcConfig {
         client_id: CLIENT_ID.to_owned(),
         client_secret: None,
         redirect_urls: vec![RedirectUrl::new(format!("{server}/api/oidc/callback")).unwrap()],
+        access_role: Some(ACCESS_ROLE.to_owned()),
         admin_role: None,
-        roles_claim: "realm_access.roles".to_owned(),
+        roles_claim: "roles".to_owned(),
     }
 }
 

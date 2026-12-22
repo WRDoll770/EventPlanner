@@ -270,6 +270,7 @@ fn oidc_login(id: u128, name: &str, admin_role: Option<&str>) -> OidcLogin {
         name: AccountName::new(name).unwrap(),
         issuer: "https://login.example.com".to_owned(),
         subject: format!("person {id}"),
+        access_role: Some("planner".to_owned()),
         admin_role: admin_role.map(str::to_owned),
     }
 }
@@ -329,6 +330,7 @@ async fn latest_oidc_login_sets_name_and_role_for_all_sessions() {
             owner.source,
             LoginSource::Oidc {
                 issuer,
+                access_role: Some("planner".to_owned()),
                 admin_role: None
             }
         );
@@ -538,6 +540,7 @@ fn settings(issuer: &str) -> OidcSettings {
             "https://a.example.com".into(),
             "https://b.example.com".into(),
         ],
+        access_role: Some("planner".to_owned()),
         admin_role: None,
         roles_claim: "groups".to_owned(),
     }
@@ -601,6 +604,44 @@ async fn only_oidc_sessions_end_with_the_settings() {
             is_robin_signed_in
         );
     }
+}
+
+#[tokio::test]
+async fn ending_oidc_access_touches_only_this_account() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory).await;
+    let kim = login(1, "Kim");
+    assert!(store.create_local_login(&kim).await.unwrap());
+    let started = store.start_session(&kim, &TOKEN, day(0), day(14));
+    assert!(started.await.unwrap());
+    let (robin, sam) = (oidc_login(2, "robin", None), oidc_login(3, "sam", None));
+    start_with_token(&store, &robin, 11, "robin 1", 1).await;
+    start_with_token(&store, &robin, 12, "robin 2", 1).await;
+    start_with_token(&store, &sam, 13, "sam", 1).await;
+
+    // Lokale und unbekannte Konten betrifft das nie.
+    for account in [robin.id, kim.id, Id::from_u128(9)] {
+        store.end_oidc_access(account).await.unwrap();
+    }
+    for (token, expected) in [
+        (&TOKEN, true),
+        (&[11; 32], false),
+        (&[12; 32], false),
+        (&[13; 32], true),
+    ] {
+        assert_eq!(is_signed_in(&store, token, day(2)).await, expected);
+    }
+    // Das Konto bleibt, nur ohne gemerkte Rollen.
+    let accounts = store.accounts().await.unwrap();
+    let left = accounts.iter().find(|one| one.account.id() == robin.id);
+    assert_eq!(
+        left.unwrap().source,
+        LoginSource::Oidc {
+            issuer: robin.issuer,
+            access_role: None,
+            admin_role: None,
+        }
+    );
 }
 
 #[tokio::test]

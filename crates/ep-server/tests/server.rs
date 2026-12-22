@@ -261,7 +261,7 @@ fn setup_code_from_the_log_opens_the_server_and_secrets_stay_out_of_it() {
     let response = request("GET", "/api/session", cookie, "", "200");
     assert!(response.contains(r#""is_admin":true"#), "{response}");
     let settings = format!(
-        r#"{{"issuer":"https://login.example.com","client_id":"event-planner",
+        r#"{{"issuer":"https://login.example.com","client_id":"event-planner","access_role":"planner",
             "client_secret":"{CLIENT_SECRET}",
             "redirect_urls":["https://plan.example.com/api/oidc/callback"]}}"#
     );
