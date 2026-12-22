@@ -18,6 +18,7 @@ const OIDC_ISSUER: &str = "EP_OIDC_ISSUER";
 const OIDC_CLIENT_ID: &str = "EP_OIDC_CLIENT_ID";
 const OIDC_CLIENT_SECRET: &str = "EP_OIDC_CLIENT_SECRET";
 const OIDC_REDIRECT_URLS: &str = "EP_OIDC_REDIRECT_URLS";
+const OIDC_ACCESS_ROLE: &str = "EP_OIDC_ACCESS_ROLE";
 const OIDC_ADMIN_ROLE: &str = "EP_OIDC_ADMIN_ROLE";
 const OIDC_ROLES_CLAIM: &str = "EP_OIDC_ROLES_CLAIM";
 
@@ -173,6 +174,9 @@ pub struct OidcConfig {
     /// Mindestens eine. Welche gilt, richtet sich nach der Adresse, unter der der
     /// Browser den Server aufruft.
     pub redirect_urls: Vec<RedirectUrl>,
+    /// Nur wer diese oder die Adminrolle hat, darf sich anmelden. Ohne Angabe
+    /// kommen nur Admins hinein.
+    pub access_role: Option<String>,
     /// Wer diese Rolle hat, ist Admin. Ohne Angabe macht der Anbieter niemanden
     /// zum Admin.
     pub admin_role: Option<String>,
@@ -187,6 +191,7 @@ impl OidcConfig {
             OIDC_CLIENT_ID,
             OIDC_CLIENT_SECRET,
             OIDC_REDIRECT_URLS,
+            OIDC_ACCESS_ROLE,
             OIDC_ADMIN_ROLE,
             OIDC_ROLES_CLAIM,
         ];
@@ -221,6 +226,7 @@ impl OidcConfig {
             client_id: required(OIDC_CLIENT_ID)?,
             client_secret: value(&variable, OIDC_CLIENT_SECRET),
             redirect_urls,
+            access_role: value(&variable, OIDC_ACCESS_ROLE),
             admin_role: value(&variable, OIDC_ADMIN_ROLE),
             roles_claim: value(&variable, OIDC_ROLES_CLAIM)
                 .unwrap_or_else(|| DEFAULT_ROLES_CLAIM.to_owned()),
@@ -236,6 +242,7 @@ impl fmt::Debug for OidcConfig {
             .field("client_id", &self.client_id)
             .field("client_secret_is_set", &self.client_secret.is_some())
             .field("redirect_urls", &self.redirect_urls)
+            .field("access_role", &self.access_role)
             .field("admin_role", &self.admin_role)
             .field("roles_claim", &self.roles_claim)
             .finish()
@@ -465,11 +472,13 @@ mod tests {
     fn oidc_needs_only_three_settings() {
         let config = read_oidc(&[]).unwrap();
         assert_eq!(config.client_secret, None);
+        assert_eq!(config.access_role, None);
         assert_eq!(config.admin_role, None);
         assert_eq!(config.roles_claim, "realm_access.roles");
 
         let config = read_oidc(&[
             (OIDC_CLIENT_SECRET, "streng geheim"),
+            (OIDC_ACCESS_ROLE, "planner"),
             (OIDC_ADMIN_ROLE, "planner-admin"),
             (OIDC_ROLES_CLAIM, "groups"),
             (
@@ -479,6 +488,7 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(config.redirect_urls.len(), 2);
+        assert_eq!(config.access_role.as_deref(), Some("planner"));
         assert_eq!(config.admin_role.as_deref(), Some("planner-admin"));
         assert_eq!(config.roles_claim, "groups");
         assert!(!format!("{config:?}").contains("streng geheim"));

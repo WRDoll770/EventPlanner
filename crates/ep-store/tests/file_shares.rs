@@ -192,6 +192,7 @@ async fn deleted_accounts_lose_their_shares_for_good() {
         name: AccountName::new("Robin").unwrap(),
         issuer: "https://login.example.com".to_owned(),
         subject: "robin".to_owned(),
+        access_role: Some("planner".to_owned()),
         admin_role: None,
     };
     let start = WallTime::from_unix_millis(0);

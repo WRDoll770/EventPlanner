@@ -599,6 +599,7 @@ async fn login_settings_and_their_secret_are_restored() {
         "client_id": "event-planner",
         "client_secret": "Seifenblasen-83",
         "redirect_urls": ["https://plan.example.com/api/oidc/callback"],
+        "access_role": "planner",
     });
     let cookie = sign_in(address).await;
     let saved = http(address, "PUT", SETTINGS, &cookie, &settings).await;

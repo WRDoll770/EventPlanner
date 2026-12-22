@@ -208,6 +208,7 @@ async fn add_accounts(store: &Store) {
         name: AccountName::new("Robin").unwrap(),
         issuer: "https://login.example.com".to_owned(),
         subject: "robin".to_owned(),
+        access_role: Some("planner".to_owned()),
         admin_role: None,
     };
     let end = WallTime::from_unix_millis(1_000);
@@ -244,6 +245,7 @@ async fn healthy(path: &Path) {
         client_id: "planner".to_owned(),
         encrypted_client_secret: None,
         redirect_urls: vec!["https://planner.example.com".to_owned()],
+        access_role: Some("planner".to_owned()),
         admin_role: None,
         roles_claim: "roles".to_owned(),
     };

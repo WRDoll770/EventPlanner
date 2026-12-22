@@ -215,8 +215,30 @@ impl KeycloakAdminRole {
     /// aus einem so geprüften Token gemerkt hat, gelten ebenfalls. Groß- und Kleinschreibung zählt. Ist keine
     /// Adminrolle eingestellt, macht Keycloak niemanden zum Admin.
     pub fn from_verified_token(token_roles: &[&str], admin_role: &str) -> Option<Self> {
-        (!admin_role.trim().is_empty() && token_roles.contains(&admin_role)).then_some(Self(()))
+        has_role(token_roles, admin_role).then_some(Self(()))
     }
+}
+
+/// Ohne eingestellte Rolle hat sie niemand, auch nicht mit einem leeren Eintrag im
+/// Token. Groß- und Kleinschreibung zählt.
+fn has_role(token_roles: &[&str], role: &str) -> bool {
+    !role.trim().is_empty() && token_roles.contains(&role)
+}
+
+/// Darf sich jemand mit diesen Rollen über Keycloak anmelden?
+///
+/// Das geht nur mit der Zugangsrolle oder der Adminrolle. Ist beides nicht
+/// eingestellt, kommt niemand hinein. Für die Rollen gilt dasselbe wie bei
+/// [`KeycloakAdminRole::from_verified_token`].
+pub fn keycloak_allows_login(
+    token_roles: &[&str],
+    access_role: Option<&str>,
+    admin_role: Option<&str>,
+) -> bool {
+    [access_role, admin_role]
+        .into_iter()
+        .flatten()
+        .any(|role| has_role(token_roles, role))
 }
 
 /// Eine angemeldete Person mit ihrem Konto und ihrem Adminstatus.
