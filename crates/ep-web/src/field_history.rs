@@ -194,7 +194,7 @@ async fn restore(
             if now.map(|(id, _)| id) != shown {
                 return Err("Die Angabe wurde inzwischen geändert. Sieh noch einmal nach.");
             }
-            Ok(vec![(object, old)])
+            Ok(vec![(object, old.clone())])
         })
         .await;
     match result {

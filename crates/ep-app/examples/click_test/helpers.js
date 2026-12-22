@@ -1,0 +1,20 @@
+const until = async (what, find) => {
+  const end = Date.now() + 15000;
+  for (;;) {
+    const found = find();
+    if (found) return found;
+    if (Date.now() > end) throw new Error(`„${what}“ kam nicht. Seite: ${document.body.innerText}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+};
+const shows = (text) => until(text, () => document.body.innerText.includes(text));
+const click = async (name) =>
+  (await until(name, () => [...document.querySelectorAll("button, a")].find((e) => e.textContent.trim() === name))).click();
+const fill = (label, value) => {
+  const input = [...document.querySelectorAll("label")].find((e) => e.textContent.trim().startsWith(label)).control;
+  input.value = value;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+};
+const check = (what, isTrue) => {
+  if (!isTrue) throw new Error(what);
+};

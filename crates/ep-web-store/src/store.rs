@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, convert::Infallible};
 
 use ep_core::{Action, Change, Choice, Decision, History, Id, ObjectRef, Rejected, WallTime};
+use ep_json::{DecisionEntry, Entry, decode, decode_decision, encode, encode_decision};
 use js_sys::Array;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{BroadcastChannel, IdbDatabase, IdbTransaction};
@@ -8,7 +9,6 @@ use web_sys::{BroadcastChannel, IdbDatabase, IdbTransaction};
 use crate::{
     Account, Snapshot, StoreError,
     database::{self, CHANGES, DECISIONS, SETTINGS},
-    encoding::{DecisionEntry, Entry, decode, decode_decision, encode, encode_decision},
 };
 
 const DEVICE: &str = "device";
@@ -222,11 +222,18 @@ async fn read_all<T>(
 ) -> Result<Vec<T>, StoreError> {
     let request = transaction.object_store(store)?.get_all()?;
     let rows: Array = database::finished(&request).await?.unchecked_into();
-    rows.iter()
+    decode_all(rows.iter().map(|row| row.as_string()), decode)
+}
+
+/// `None` steht für einen Eintrag, der nicht einmal Text ist.
+pub(crate) fn decode_all<T>(
+    rows: impl IntoIterator<Item = Option<String>>,
+    decode: fn(&str) -> Option<T>,
+) -> Result<Vec<T>, StoreError> {
+    rows.into_iter()
         .enumerate()
         .map(|(index, row)| {
-            row.as_string()
-                .and_then(|text| decode(&text))
+            row.and_then(|text| decode(&text))
                 .ok_or(StoreError::Damaged { number: index + 1 })
         })
         .collect()

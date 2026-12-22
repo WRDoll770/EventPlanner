@@ -1,3 +1,4 @@
+use ep_web_store::is_desktop_app;
 use leptos::{ev, html, prelude::*};
 
 use crate::{
@@ -220,7 +221,7 @@ fn StorageStatus() -> impl IntoView {
     let state = app_state();
     view! {
         <p class="storage">
-            <b>"Nur in diesem Browser"</b>
+            <b>{if is_desktop_app() { "Nur auf diesem Rechner" } else { "Nur in diesem Browser" }}</b>
             <span>
                 {move || match state.waiting.get() {
                     0 => "Noch kein Server verbunden".to_owned(),

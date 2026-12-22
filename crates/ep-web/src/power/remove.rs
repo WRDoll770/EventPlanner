@@ -37,7 +37,7 @@ where
                     // Schon in einem anderen Tab gelöscht.
                     None => Ok(Vec::new()),
                     Some(now) if now == seen.get_value() => {
-                        let objects = std::iter::once(object).chain(others);
+                        let objects = std::iter::once(object).chain(others.iter().copied());
                         Ok(objects.map(|object| (object, Action::Delete)).collect())
                     }
                     Some(_) => Err(not_saved(

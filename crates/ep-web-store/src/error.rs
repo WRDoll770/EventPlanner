@@ -18,6 +18,8 @@ pub enum StoreError {
     Damaged { number: usize },
     /// Alles andere, mit der Meldung des Browsers.
     Browser(String),
+    /// Die Desktop-App meldet einen Fehler, schon fertig formuliert.
+    App(String),
 }
 
 impl fmt::Display for StoreError {
@@ -38,6 +40,7 @@ impl fmt::Display for StoreError {
                 "Der gespeicherte Eintrag Nummer {number} ist beschädigt und lässt sich nicht lesen."
             ),
             Self::Browser(message) => write!(f, "Der Browser meldet: {message}"),
+            Self::App(message) => f.write_str(message),
         }
     }
 }
