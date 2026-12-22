@@ -32,6 +32,7 @@ const NOT_CHECKED: &[&str] = &[
     "refused_changes",
     "refused_decisions",
     "main_server",
+    "withheld_confirmations",
 ];
 
 /// Tabelle, Schaden und ein Teil der erwarteten Meldung.

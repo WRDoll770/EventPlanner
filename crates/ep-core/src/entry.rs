@@ -9,7 +9,8 @@ use std::{collections::BTreeSet, error::Error, fmt};
 
 use crate::{
     ChangeContent, Decision, Decisions, Denied, History, Id, Object, ObjectRef, Permission, Person,
-    Rejected, Signature, Term, Timestamp, TimestampsExhausted, WallTime, stock::STOCK, wiki::WIKI,
+    Rejected, Signature, Term, Timestamp, TimestampsExhausted, WallTime, is_file_change,
+    stock::STOCK, wiki::WIKI,
 };
 
 /// Was Geräte und Server austauschen.
@@ -104,6 +105,9 @@ pub struct Known<'a> {
     pub decisions: &'a Decisions,
     /// Die Änderungen daran, deren Verfasser entscheiden durften.
     pub may_resolve: &'a BTreeSet<Id>,
+    /// Ist das Objekt für die Person freigegeben? Zählt nur, wenn es eine Datei
+    /// oder ein Ordner ist, siehe [`crate::ProjectFiles::is_shared_with`].
+    pub is_shared: bool,
     /// Der größte Zeitstempel überhaupt.
     pub latest: Option<Timestamp>,
 }
@@ -143,6 +147,24 @@ pub fn judge(
     person
         .check(permission, object)
         .map_err(|_| Refusal::MissingPermission(permission))?;
+
+    if changes().any(is_file_change) {
+        let sees_all_files = person
+            .check(
+                Permission::ViewAllFiles,
+                Object::File(entry.object().object),
+            )
+            .is_ok();
+        if !known.is_shared && !sees_all_files {
+            return Err(Refusal::FileNotShared.into());
+        }
+    } else if let Entry::Change(change) = &entry
+        && is_file_change(change)
+        && changes().next().is_some()
+    {
+        // Sonst ließe sich zum Beispiel eine Aufgabe vor allen anderen verstecken.
+        return Err(Refusal::DuplicateId.into());
+    }
 
     let refers_to = match &entry {
         Entry::Change(change) => &change.seen,
@@ -209,6 +231,8 @@ pub enum Refusal {
     Outdated,
     /// Der Eintrag ist zu groß zum Übertragen.
     TooLarge,
+    /// Die Person hat keinen Zugriff auf die Datei oder den Ordner.
+    FileNotShared,
 }
 
 impl fmt::Display for Refusal {
@@ -221,6 +245,9 @@ impl fmt::Display for Refusal {
             Self::AlreadyDecided => f.write_str("Jemand anderes hat zuerst entschieden"),
             Self::Outdated => Rejected::Outdated.fmt(f),
             Self::TooLarge => f.write_str("Der Inhalt ist zu groß"),
+            Self::FileNotShared => {
+                f.write_str("Du hast keinen Zugriff auf diese Datei oder diesen Ordner")
+            }
         }
     }
 }

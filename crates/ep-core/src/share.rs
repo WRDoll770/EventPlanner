@@ -120,14 +120,18 @@ impl FileTree {
 
     /// Darf die angemeldete Person den Eintrag sehen?
     pub fn check_person(&self, person: Person, id: Id) -> Result<(), AccessDenied> {
-        let account = person.account().id();
         let sees_all_files = person
             .check(Permission::ViewAllFiles, Object::File(id))
             .is_ok();
-        let allowed = self
-            .path_up(id)
-            .any(|(entry, _)| sees_all_files || self.person_shares.contains(&(entry, account)));
+        let allowed = (sees_all_files && self.entries.contains_key(&id))
+            || self.is_shared_with(id, person.account().id());
         allowed.then_some(()).ok_or(AccessDenied::NotShared)
+    }
+
+    /// Ist der Eintrag oder ein Ordner darüber für das Konto freigegeben?
+    pub fn is_shared_with(&self, id: Id, account: Id) -> bool {
+        self.path_up(id)
+            .any(|(entry, _)| self.person_shares.contains(&(entry, account)))
     }
 
     /// Darf die Person den Eintrag freigeben und Freigaben zurücknehmen?

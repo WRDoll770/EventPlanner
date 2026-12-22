@@ -49,6 +49,7 @@ const NOT_COPIED: &[&str] = &[
     // Gibt es nur auf Geräten.
     "refused_changes",
     "refused_decisions",
+    "withheld_confirmations",
     "main_server",
     // Jeder Server hat seinen eigenen Schlüssel.
     "own_key",

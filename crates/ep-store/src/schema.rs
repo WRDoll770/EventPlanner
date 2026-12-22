@@ -23,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0015_deleted_accounts.sql"),
     include_str!("../migrations/0016_data_state.sql"),
     include_str!("../migrations/0020_access_role.sql"),
+    include_str!("../migrations/0017_withheld.sql"),
 ];
 
 /// Die Version, auf die [`migrate`] die Datenbank bringt.
