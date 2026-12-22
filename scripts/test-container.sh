@@ -48,6 +48,18 @@ expect_data() {
     echo "$1: Daten noch da"
 }
 
+# Schickt JSON und liefert nur den Status der Antwort.
+post() {
+    curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}' \
+        --json "$2" "http://$EP_PUBLISH$1"
+}
+
+expect_login() {
+    status=$(post /api/session '{"name":"Kim","password":"nur-fuer-diesen-test"}')
+    [ "$status" = "204" ] || fail "$1: Die Anmeldung endet mit $status"
+    echo "$1: Anmeldung geht"
+}
+
 echo "== Erster Start"
 start
 container=$(compose ps --quiet server)
@@ -61,6 +73,15 @@ echo "Der Prozess läuft als Nutzer $user"
 database "db.execute('''INSERT INTO changes
     (id, timestamp, author, project, object, action, field, value, seen, confirmed)
     VALUES (x'01', x'01', x'01', x'01', x'01', 0, 'title', 'bleibt', x'', 1)''')"
+
+echo "== Einrichtung"
+code=$(compose logs --no-log-prefix server | sed -n 's/.*Einmalcode.*: //p' | tail -n 1)
+setup='{"code":"'$code'","name":"Kim","password":"nur-fuer-diesen-test"}'
+[ "$(post /api/setup '{"code":"falsch","name":"Kim","password":"nur-fuer-diesen-test"}')" = "403" ] ||
+    fail "Ein falscher Einmalcode wird nicht abgelehnt"
+[ "$(post /api/setup "$setup")" = "201" ] || fail "Die Einrichtung scheitert"
+[ "$(post /api/setup "$setup")" = "409" ] || fail "Eine zweite Einrichtung ist möglich"
+expect_login "Nach der Einrichtung"
 
 echo "== Absturz"
 compose kill
@@ -79,3 +100,4 @@ compose down
 start
 [ "$(compose ps --quiet server)" != "$container" ] || fail "Der Container ist nicht neu"
 expect_data "In einem neuen Container"
+expect_login "In einem neuen Container"

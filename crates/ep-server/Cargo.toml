@@ -11,11 +11,18 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+argon2 = "0.6.0"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+ep-core = { path = "../ep-core" }
 ep-store = { path = "../ep-store" }
-tokio = { version = "1.55.0", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "time"] }
+getrandom = "0.4.4"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tokio = { version = "1.55.0", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+tower = { version = "0.5.3", default-features = false, features = ["util"] }

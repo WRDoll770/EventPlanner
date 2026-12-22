@@ -7,6 +7,8 @@ pub enum StoreError {
     NewerSchema { found: i64, supported: i64 },
     /// Eine gespeicherte Änderung ist nicht lesbar. `number` ist ihre Zeile.
     Damaged { number: i64, column: &'static str },
+    /// Ein gespeichertes Konto ist nicht lesbar.
+    DamagedAccount { column: &'static str },
     /// Fehler von SQLite, zum Beispiel weil der Speicher voll ist.
     Database(sqlx::Error),
 }
@@ -23,6 +25,12 @@ impl fmt::Display for StoreError {
                 f,
                 "Die gespeicherte Änderung {number} ist beschädigt (Spalte {column})"
             ),
+            Self::DamagedAccount { column } => {
+                write!(
+                    f,
+                    "Ein gespeichertes Konto ist beschädigt (Spalte {column})"
+                )
+            }
             Self::Database(_) => write!(f, "Die Datenbank meldet einen Fehler"),
         }
     }
@@ -32,7 +40,7 @@ impl Error for StoreError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Database(error) => Some(error),
-            Self::NewerSchema { .. } | Self::Damaged { .. } => None,
+            Self::NewerSchema { .. } | Self::Damaged { .. } | Self::DamagedAccount { .. } => None,
         }
     }
 }

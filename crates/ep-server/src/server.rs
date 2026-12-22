@@ -1,23 +1,100 @@
-use std::{io, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 
-use axum::{Router, extract::State, http::StatusCode, routing::get};
+use axum::{
+    Router,
+    extract::{Request, State},
+    handler::Handler,
+    http::{HeaderValue, Method, StatusCode, header::CACHE_CONTROL},
+    middleware::{Next, from_fn},
+    response::{IntoResponse, Response},
+    routing::{MethodFilter, MethodRouter, on},
+};
 use ep_store::Store;
 use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 use tracing::{error, info, warn};
 
+use crate::{
+    auth::{self, Auth, SetupCode},
+    error::ApiError,
+};
+
 /// So lange darf die Datenbank für die Statusabfrage brauchen.
 const DATABASE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Alle Adressen des Servers.
-pub fn router(store: Store) -> Router {
-    Router::new()
-        .route("/health", get(health))
-        .with_state(store)
+#[derive(Clone)]
+pub struct AppState {
+    pub store: Store,
+    pub auth: Arc<Auth>,
+}
+
+/// Eine Adresse des Servers mit der Funktion, die sie beantwortet.
+pub struct Endpoint {
+    pub path: &'static str,
+    handler: MethodRouter<AppState>,
+}
+
+impl Endpoint {
+    pub fn new<T: 'static>(
+        method: Method,
+        path: &'static str,
+        handler: impl Handler<T, AppState>,
+    ) -> Self {
+        let filter = MethodFilter::try_from(method).expect("die Methode ist bekannt");
+        Self {
+            path,
+            handler: on(filter, handler),
+        }
+    }
+}
+
+/// Alle Adressen des Servers. Neue gehören hierher, dann prüft der Test
+/// `no_endpoint_makes_an_admin` sie automatisch mit.
+pub fn endpoints() -> Vec<Endpoint> {
+    let mut endpoints = vec![Endpoint::new(Method::GET, "/health", health)];
+    endpoints.extend(auth::endpoints());
+    endpoints
+}
+
+/// Beantwortet alle Anfragen. Der Einmalcode gilt nur, solange der Server noch
+/// nicht eingerichtet ist.
+pub fn router(store: Store, setup_code: SetupCode) -> Router {
+    let state = AppState {
+        store,
+        auth: Arc::new(Auth::new(setup_code)),
+    };
+    endpoints()
+        .into_iter()
+        .fold(Router::new(), |router, endpoint| {
+            router.route(endpoint.path, endpoint.handler)
+        })
+        .layer(from_fn(protect))
+        .with_state(state)
+}
+
+/// Lehnt Änderungen ab, die eine fremde Website im Browser der angemeldeten
+/// Person auslöst, und hält Antworten aus Zwischenspeichern heraus.
+async fn protect(request: Request, next: Next) -> Response {
+    // Diese Angabe setzt der Browser selbst, eine Website kann sie nicht
+    // fälschen. Programme ohne Browser schicken sie nicht mit.
+    let is_foreign = request
+        .headers()
+        .get("sec-fetch-site")
+        .is_some_and(|site| site != "same-origin" && site != "none");
+    let mut response = if is_foreign && !request.method().is_safe() {
+        ApiError::ForeignSite.into_response()
+    } else {
+        next.run(request).await
+    };
+    response
+        .headers_mut()
+        .entry(CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
+    response
 }
 
 /// Ist ohne Anmeldung erreichbar. Einzelheiten stehen deshalb nur im Protokoll.
-async fn health(State(store): State<Store>) -> (StatusCode, &'static str) {
-    match timeout(DATABASE_TIMEOUT, store.check()).await {
+async fn health(State(state): State<AppState>) -> (StatusCode, &'static str) {
+    match timeout(DATABASE_TIMEOUT, state.store.check()).await {
         Ok(Ok(())) => return (StatusCode::OK, "bereit\n"),
         Ok(Err(error)) => error!(error = &error as &dyn std::error::Error, "Statusabfrage"),
         Err(_) => error!("Statusabfrage: Die Datenbank antwortet nicht"),

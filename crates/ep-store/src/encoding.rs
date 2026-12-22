@@ -152,7 +152,7 @@ pub fn id_blob(id: Id) -> Vec<u8> {
     id_bytes(id).to_vec()
 }
 
-fn parse_id(bytes: &[u8]) -> Option<Id> {
+pub fn parse_id(bytes: &[u8]) -> Option<Id> {
     let bytes = bytes.try_into().ok()?;
     Some(Id::from_u128(u128::from_be_bytes(bytes)))
 }
