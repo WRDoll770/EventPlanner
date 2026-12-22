@@ -23,7 +23,7 @@
 | `ep-sync` | Protokoll, Verbindungen, Weiterleitung über andere Geräte. Siehe [ABGLEICH.md](ABGLEICH.md) |
 | `ep-sync-model` | Modell des Abgleichs zum Prüfen, kein Teil der App. Siehe [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md) |
 | `ep-server` | HTTP-Schnittstelle, Website, Anmeldung, [Kalender](KALENDER.md), Backups, Updates |
-| `ep-discovery` | Suche im lokalen Netz |
+| `ep-discovery` | Suche im lokalen Netz, Verbindung und Beitritt zum temporären Server |
 | `ep-app` | Desktop-App mit Tauri 2. [Vorhanden](../crates/ep-app/README.md), mit und ohne Server |
 | `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten, Strom, DMX, Wiki und Chat, mit Anmeldung und Abgleich |
 | `ep-web-store` | Speichert für die Oberfläche, im Browser oder über die Desktop-App |
@@ -42,7 +42,7 @@ Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschie
 | Verschlüsselung | `rustls` |
 | Anmeldung | `openidconnect`, lokale Passwörter mit `argon2` |
 | Dateiablage nach Prüfsumme | `blake3` |
-| Backups | `tar`, verschlüsselt mit `age` |
+| Backups | `tar`, verschlüsselt mit `age`, auf Wunsch zusätzlich in Google Drive. Zeitzonen mit `jiff` |
 | Tests und Beweise | `proptest`, `kani`, `stateright` |
 
 Versionen bitte beim Einbauen prüfen.
@@ -142,7 +142,7 @@ Ein Tempshare gibt Dateien vom Originalgerät per QR-Code weiter. Der Server ist
 | Hier im Netz | Temporärer Server oder die eingetragene lokale Adresse des Hauptservers. Gibt es beides nicht, bietet die Desktop-App die Datei selbst an (E16). |
 | Über das Internet | Der Hauptserver, mit dem das Originalgerät verbunden ist |
 
-Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Der lokale Code enthält die aktuelle IP-Adresse und erneuert sich, wenn sie sich ändert.
+Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Der lokale Code enthält die aktuelle IP-Adresse und erneuert sich, wenn sie sich ändert. Beim Hauptserver ist es stattdessen die Adresse, die ein Admin einträgt, siehe [server.md](server.md#adresse-im-lokalen-netz).
 
 **Desktop-App:** Sie liest jedes Stück direkt von der Festplatte und nur aus Dateien, die die Person im Fenster des Systems ausgewählt hat. Die Oberfläche kennt weder deren Ort noch den Schlüssel. Beim Schließen fragt die App, ob sie im Hintergrund weiter teilen soll, und beendet sich dort nach dem Ablauf von selbst. Nach dem Beenden der App gelten ihre Links nicht mehr.
 
@@ -177,7 +177,8 @@ Entschieden am 22.12.2026:
 - Direktnachrichten schickt der Server nur an die beiden, siehe [ABGLEICH.md](ABGLEICH.md#direktnachrichten). Wer den Server betreibt, kommt trotzdem an die gespeicherten Daten. Sie sind nicht Ende zu Ende verschlüsselt.
 - Was gelesen und was stumm ist, merkt sich jeder Browser je Konto selbst.
 - Die Website benachrichtigt, solange sie irgendwo offen ist, und nur über HTTPS oder auf dem eigenen Rechner. Mehr erlauben Browser ohne die Push-Dienste ihrer Hersteller nicht.
-- Die Regeln stehen in `chat.rs` in `ep-core`. Noch offen sind Bilder, Dateien, Sprachnachrichten und Benachrichtigungen des Betriebssystems aus der Desktop-App.
+- Die Desktop-App benachrichtigt über das Betriebssystem, solange sie geöffnet ist. Dafür braucht sie kein Internet.
+- Die Regeln stehen in `chat.rs` in `ep-core`. Noch offen sind Bilder, Dateien und Sprachnachrichten.
 
 ## Checkliste
 

@@ -9,8 +9,8 @@ use ep_store::{Store, StoreError};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    BackupError, BackupKey, archive, blocking, create_file, create_private_folder, remove_folder,
-    run::check_database, schedule, sync_folder,
+    BackupError, BackupKey, archive, blocking, create_file, create_private_folder, drive,
+    remove_folder, run::check_database, schedule, sync_folder,
 };
 use crate::{
     data_dir::{DATABASE, DataDir},
@@ -85,6 +85,7 @@ async fn extract(temp: &Path, backup: &Path, key: &BackupKey) -> Result<usize, B
     let result = finish(&store).await;
     store.close().await;
     result?;
+    drive::pause_restored(temp).map_err(|error| BackupError::io(temp, error))?;
     Ok(files)
 }
 

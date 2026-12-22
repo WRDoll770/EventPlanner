@@ -6,6 +6,7 @@ mod card;
 mod connection;
 mod desktop;
 mod form;
+mod local_address;
 mod page;
 mod place;
 mod qr;
@@ -69,6 +70,8 @@ pub struct Sharing {
     problem: RwSignal<Option<String>>,
     /// Will die Person die Desktop-App schließen, obwohl sie noch teilt?
     asks_to_close: RwSignal<bool>,
+    /// Adresse des Servers im lokalen Netz, falls ein Admin eine eingetragen hat.
+    local_address: RwSignal<Option<String>>,
     nudges: StoredValue<UnboundedSender<Nudge>>,
 }
 
@@ -87,6 +90,7 @@ impl Sharing {
             is_broken: RwSignal::new(false),
             problem: RwSignal::new(None),
             asks_to_close: RwSignal::new(false),
+            local_address: RwSignal::new(None),
             nudges: StoredValue::new(sender),
         };
         if session.account().is_none() {

@@ -1,6 +1,6 @@
 # Temporärer Server
 
-> **Stand:** Der Hauptserver stellt Ausweise aus, und Admins können den PC festlegen (#274). Einspringen kann der PC noch nicht. Die weiteren Teile stehen in #30.
+> **Stand:** Der Hauptserver stellt Ausweise aus, und Admins können den PC festlegen (#274). Verbindung und Beitritt im lokalen Netz sind gebaut (#294), aber noch nicht in der App. Einspringen kann der PC deshalb noch nicht. Die weiteren Teile stehen in #30.
 
 Ist kein Hauptserver erreichbar, übernimmt nach 30 Sekunden ein festgelegter PC im lokalen Netz (E2). Dann ist niemand da, der Konten und Rechte kennt. Deshalb verteilt der Hauptserver vorher Ausweise, mit denen sich Gerät und PC gegenseitig prüfen.
 
@@ -37,8 +37,33 @@ Auf dem PC muss die Desktop-App angemeldet sein. Endet die letzte Sitzung dieses
 
 Server 2 bekommt die Auswahl mit. Die Liste der Apps bekommt er nicht, denn sie melden sich bei ihm selbst, sobald er Server 1 ist.
 
+## Beitritt im lokalen Netz
+
+Der PC meldet sich mit seiner Kennung im Netz, siehe [Bericht zur Suche](versuche/netzsuche.md). Unter dieser Adresse läuft der Beitritt so ab:
+
+1. **Schlüssel:** Beide verbinden sich mit TLS 1.3 und beweisen dabei ihren Geräteschlüssel. Das Gerät nimmt nur den Schlüssel an, der in seinem Ausweis als PC steht. Einem fremden PC zeigt es seinen Ausweis nicht.
+2. **Ausweis:** Das Gerät schickt seinen Ausweis. Der PC prüft Unterschrift, Ablauf und ob der Ausweis zum bewiesenen Schlüssel gehört. Passt etwas nicht, entsteht keine Anfrage.
+3. **Anfrage:** Der lokale Admin sieht das Gerät mit dem Namen aus dem Ausweis. Das Gerät wartet und hört alle 10 Sekunden, dass es noch warten muss.
+4. **Entscheidung:** Nach der Annahme gehört die Verbindung dem Abgleich. Vorher fließen keine Projektdaten.
+
+| Der lokale Admin | Wirkung |
+| --- | --- |
+| nimmt an | Das Gerät kommt herein, nach einem Abbruch auch ohne neue Anfrage. |
+| lehnt ab | Eine laufende Verbindung endet sofort. Die Person darf noch einmal anfragen. |
+| sperrt | Eine laufende Verbindung endet sofort. Anfragen geht erst wieder nach dem Entsperren. |
+| wirft alle raus | Alle laufenden Verbindungen enden sofort. Jedes Gerät muss neu anfragen. |
+
+Läuft der Ausweis während der Verbindung ab, endet sie ebenfalls. Ein Gerät fragt nur neu an, wenn die Person das möchte (`ask`). Sonst käme nach jedem Ablehnen gleich die nächste Anfrage.
+
+Die Annahme ersetzt keine Rechte. Was jemand sehen und ändern darf, steht im Ausweis und wird zusätzlich geprüft.
+
+Die Nachrichten stehen in `ep-sync`, `join.rs`, die Verbindung in `ep-discovery`: `Host` für den PC, `join` für das Gerät und `JoinDesk` für den lokalen Admin.
+
 ## Grenzen
 
 - Ein ausgestellter Ausweis lässt sich nicht zurückrufen. Sperrt ein Admin ein Konto oder nimmt ein Recht weg, erfährt ein Gerät ohne Verbindung davon nichts, höchstens 14 Tage lang. Der lokale Admin kann es am temporären Server trotzdem ablehnen, und endgültig prüft der Hauptserver jede Änderung selbst.
+- Ein Gerät kann auch einen älteren Ausweis zeigen, solange er noch gilt. Der PC merkt das nicht.
+- Gerät und PC müssen demselben Hauptserver vertrauen. Hat nur eines von beiden schon einen Wechsel des Hauptservers mitbekommen, erkennt der PC den Ausweis nicht an, bis auch das andere wieder verbunden war.
+- Der PC bearbeitet höchstens 64 Verbindungen ohne geprüften Ausweis und 256 wartende Geräte gleichzeitig. Wer das lokale Netz mit Verbindungen überflutet, kann den Beitritt aufhalten, kommt aber nicht herein.
 - Wer die Uhr des PCs zurückstellt, verlängert dort abgelaufene Ausweise.
 - Der PC kann nur weitergeben, was sein eigenes Konto sehen darf.

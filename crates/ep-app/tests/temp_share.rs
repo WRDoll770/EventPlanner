@@ -299,6 +299,33 @@ async fn an_expired_share_can_be_extended_and_an_ended_one_is_gone() {
 }
 
 #[tokio::test]
+async fn the_local_address_reaches_the_page_at_once() {
+    let folder = TempDir::new().unwrap();
+    let server = TestServer::start(folder.path(), None).await;
+    let app = App::start(&server.address, &server.code).await;
+    app.share(app.file("a.txt", b"Hallo"), None, HOUR).await;
+    assert_eq!(
+        app.backend
+            .shares(0)
+            .await
+            .unwrap()
+            .local_address
+            .as_deref(),
+        None
+    );
+    let address = "https://lan.example.com";
+    app.send("PUT", "api/local-address", json!({ "address": address }))
+        .await;
+    app.until_overview("Adresse", |now| {
+        now.local_address.as_deref() == Some(address)
+    })
+    .await;
+    app.send("DELETE", "api/local-address", json!({})).await;
+    app.until_overview("keine Adresse", |now| now.local_address.is_none())
+        .await;
+}
+
+#[tokio::test]
 async fn sharing_belongs_to_the_account() {
     let folder = TempDir::new().unwrap();
     let server = TestServer::start(folder.path(), None).await;

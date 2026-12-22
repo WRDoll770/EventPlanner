@@ -5,7 +5,11 @@ use ep_sync::temp_share::{DownloadResult, Link, Share, Status, Transfer, Transfe
 use ep_web_store::is_desktop_app;
 use leptos::prelude::*;
 
-use super::{place::Place, qr::QrImage, use_sharing};
+use super::{
+    place::{Place, Ways},
+    qr::QrImage,
+    use_sharing,
+};
 use crate::{
     browser::local_time,
     copy_row::CopyRow,
@@ -205,72 +209,83 @@ pub fn heading_id(link: Link) -> String {
 #[component]
 fn Places(link: Link) -> impl IntoView {
     let session = use_session();
-    // Die Desktop-App nennt die Adresse erst nach dem Start.
-    let server = Memo::new(move |_| session.server.get());
-    move || places(&server.get(), link)
-}
-
-fn places(server: &str, link: Link) -> impl IntoView + use<> {
-    let (place, is_readable) = Place::of_server(server);
-    let address = format!("{server}{}", link.path());
-    let code = move || {
-        view! {
-            <QrImage text=address.clone() />
-            <dl class="copy-rows">
-                <CopyRow name="Link" value=address.clone() />
-            </dl>
-            {is_readable
-                .then(|| {
-                    view! {
-                        <p class="warning">
-                            "Diese Übertragung ist nicht verschlüsselt. Wer im selben Netz mitliest, "
-                            "kann die Dateien sehen."
-                        </p>
-                    }
-                })}
+    let local_address = use_sharing().local_address;
+    // Die Desktop-App nennt die Adresse des Servers erst nach dem Start.
+    let ways = Memo::new(move |_| Ways::new(&session.server.read(), local_address.get()));
+    let local = move || {
+        match ways.get().local {
+        Some(server) => view! { <Code server link /> }.into_any(),
+        None => view! {
+            <p class="soft">
+                "Das geht noch nicht, weil für den Server keine Adresse im lokalen Netz eingetragen "
+                "ist. "
+                {move || if session.is_admin.get() {
+                    "Weiter unten kannst du sie eintragen. "
+                } else {
+                    "Ein Admin kann sie eintragen. "
+                }}
+                "Mit Internet klappt der andere Code auch hier."
+            </p>
         }
+        .into_any(),
+    }
     };
-    let (local, internet) = match place {
-        Place::Internet => (
-            view! {
-                <p class="soft">
-                    "Das geht noch nicht, weil für den Server keine Adresse im lokalen Netz bekannt "
-                    "ist. Mit Internet klappt der andere Code auch hier."
-                </p>
-            }
-            .into_any(),
-            code().into_any(),
-        ),
-        Place::LocalNetwork => (code().into_any(), only_local().into_any()),
-        Place::ThisDevice => (
-            view! {
-                {code()}
-                <p class="warning">
-                    "Der Link gilt nur auf diesem Gerät. "
-                    {if is_desktop_app() {
-                        "Verbinde die App über die Adresse, unter der auch andere den Server \
-                         erreichen."
-                    } else {
-                        "Öffne die Seite über die Adresse, unter der auch andere den Server \
-                         erreichen."
-                    }}
-                </p>
-            }
-            .into_any(),
-            only_local().into_any(),
-        ),
+    let internet = move || match ways.get().internet {
+        Some(server) => view! { <Code server link /> }.into_any(),
+        None => only_local().into_any(),
     };
     view! {
         <div class="share-places">
-            <section class:unavailable=place == Place::Internet>
+            <section class:unavailable=move || ways.read().local.is_none()>
                 <h3>"Hier im Netz"</h3>
                 {local}
+                <Show when=move || local_address.read().is_some()>
+                    <p class="soft">"Dieser Code geht nur im selben Netz wie der Server."</p>
+                </Show>
             </section>
-            <section class:unavailable=place != Place::Internet>
+            <section class:unavailable=move || ways.read().internet.is_none()>
                 <h3>"Über das Internet"</h3>
                 {internet}
             </section>
         </div>
+    }
+}
+
+/// Der Code zu einer der beiden Adressen des Servers.
+#[component]
+fn Code(server: String, link: Link) -> impl IntoView {
+    let (place, is_readable) = Place::of_server(&server);
+    let only_here = place == Place::ThisDevice;
+    let address = format!("{server}{}", link.path());
+    view! {
+        <QrImage text=address.clone() />
+        <dl class="copy-rows">
+            <CopyRow name="Link" value=address />
+        </dl>
+        {is_readable
+            .then(|| {
+                view! {
+                    <p class="warning">
+                        "Diese Übertragung ist nicht verschlüsselt. Wer im selben Netz mitliest, "
+                        "kann die Dateien sehen."
+                    </p>
+                }
+            })}
+        {only_here
+            .then(|| {
+                view! {
+                    <p class="warning">
+                        "Der Link gilt nur auf diesem Gerät. "
+                        {if is_desktop_app() {
+                            "Verbinde die App über die Adresse, unter der auch andere den Server \
+                             erreichen."
+                        } else {
+                            "Öffne die Seite über die Adresse, unter der auch andere den Server \
+                             erreichen."
+                        }}
+                    </p>
+                }
+            })}
     }
 }
 

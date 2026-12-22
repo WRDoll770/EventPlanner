@@ -20,7 +20,7 @@ impl Place {
     }
 
     /// `host` ist der Servername aus der Adresse, IPv6 in eckigen Klammern.
-    pub fn of(host: &str) -> Self {
+    fn of(host: &str) -> Self {
         let host = host.trim_end_matches('.').to_lowercase();
         let address = host.trim_start_matches('[').trim_end_matches(']');
         if let Ok(address) = address.parse::<IpAddr>() {
@@ -58,7 +58,7 @@ impl Place {
     }
 
     /// Kann unterwegs jemand mitlesen?
-    pub fn is_readable_by_others(self, protocol: &str) -> bool {
+    fn is_readable_by_others(self, protocol: &str) -> bool {
         self != Self::ThisDevice && protocol != "https:"
     }
 }
@@ -68,6 +68,36 @@ fn without_port(host: &str) -> &str {
     match host.rsplit_once(':') {
         Some((name, port)) if !port.ends_with(']') => name,
         _ => host,
+    }
+}
+
+/// Die Adressen des Servers für beide Codes. `None`, wo gerade keiner geht.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ways {
+    pub local: Option<String>,
+    pub internet: Option<String>,
+}
+
+impl Ways {
+    /// `server` ist die Adresse, über die dieses Gerät den Server erreicht.
+    /// `entered` hat ein Admin für das lokale Netz eingetragen und geht deshalb
+    /// dort immer vor.
+    pub fn new(server: &str, entered: Option<String>) -> Self {
+        let (place, _) = Place::of_server(server);
+        // Auch hinter einem Namen wie im Internet kann die lokale Adresse stecken.
+        let is_internet = place == Place::Internet && entered.as_deref() != Some(server);
+        let server = server.to_owned();
+        if is_internet {
+            Self {
+                local: entered,
+                internet: Some(server),
+            }
+        } else {
+            Self {
+                local: Some(entered.unwrap_or(server)),
+                internet: None,
+            }
+        }
     }
 }
 
@@ -116,6 +146,24 @@ mod tests {
             ("[2001:db8::1]", Place::Internet),
         ] {
             assert_eq!(Place::of(host), expected, "{host}");
+        }
+    }
+
+    #[test]
+    fn entered_address_only_changes_the_local_code() {
+        let ways = |server, entered: Option<&str>| {
+            let ways = Ways::new(server, entered.map(str::to_owned));
+            (ways.local, ways.internet)
+        };
+        let some = |text: &str| Some(text.to_owned());
+        let (plan, lan) = ("https://plan.example.com", "https://lan.example.com");
+        assert_eq!(ways(plan, None), (None, some(plan)));
+        assert_eq!(ways(plan, Some(lan)), (some(lan), some(plan)));
+        // Die Seite selbst ist über die lokale Adresse geöffnet.
+        assert_eq!(ways(lan, Some(lan)), (some(lan), None));
+        for own in ["http://192.168.0.5:8080", "http://localhost:8080"] {
+            assert_eq!(ways(own, None), (some(own), None));
+            assert_eq!(ways(own, Some(lan)), (some(lan), None));
         }
     }
 

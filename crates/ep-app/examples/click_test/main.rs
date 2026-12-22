@@ -24,7 +24,7 @@ use std::{
 };
 
 use common::{TestServer, browse, start_provider};
-use ep_app::ChooseFiles;
+use ep_app::System;
 use tauri::{Context, Manager, WebviewWindow};
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
@@ -121,8 +121,12 @@ fn clear() -> ! {
 }
 
 fn run_app(scripts: &'static [&'static str], shares: bool) -> ExitCode {
-    let choose: ChooseFiles = |_| Some(vec![PathBuf::from(env::var_os(FILE)?)]);
-    ep_app::app_with(open_browser, choose)
+    let system = System {
+        open_browser,
+        notify: |_, title, text| Ok(title == "angeklickt" && text == "<b>Text</b>"),
+        choose_files: |_| Some(vec![PathBuf::from(env::var_os(FILE)?)]),
+    };
+    ep_app::app_with(system)
         .setup(move |app| {
             let window = app.get_webview_window("main").expect("Fenster");
             let app = app.handle().clone();

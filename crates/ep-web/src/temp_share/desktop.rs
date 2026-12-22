@@ -23,6 +23,7 @@ pub async fn watch(sharing: Sharing) {
             is_connected,
             is_broken,
             problem,
+            local_address,
             asks_to_close,
         } = overview;
         seen = version;
@@ -30,6 +31,9 @@ pub async fn watch(sharing: Sharing) {
         sharing.is_connected.set(is_connected);
         sharing.is_broken.set(is_broken);
         sharing.problem.set(problem);
+        if sharing.local_address.read_untracked() != local_address {
+            sharing.local_address.set(local_address);
+        }
         if sharing.asks_to_close.get_untracked() != asks_to_close {
             sharing.asks_to_close.set(asks_to_close);
         }

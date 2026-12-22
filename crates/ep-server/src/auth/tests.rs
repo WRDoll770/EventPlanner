@@ -4,7 +4,7 @@ use axum::{
     http::{HeaderMap, header},
 };
 use ep_core::Id;
-use ep_store::{AppPassword, FileLimits, FileStore};
+use ep_store::{AppPassword, ContentHash, FileLimits, FileStore};
 use ep_sync::{PassRequest, SecretKey, client::device_key, temp_share};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -13,7 +13,7 @@ use tower::ServiceExt;
 use super::*;
 use crate::{
     Copier,
-    backup::BackupStatus,
+    backup::{BackupStatus, DRIVE_CALLBACK_PATH},
     config::OidcConfig,
     server::{endpoints, router},
 };
@@ -290,6 +290,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
             "access_role": "planner",
             "admin_role": "planner-admin",
         }),
+        "/api/local-address" => json!({ "address": "https://lan.example.com" }),
         "/api/oidc/settings/test"
         | "/api/oidc/settings/test-login"
         | "/api/oidc/settings/activate"
@@ -304,7 +305,27 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
             "account": alex.to_string(),
             "enabled": true,
         }),
+        // Eine leere Datei.
+        "/api/files/upload" => json!({ "hash": ContentHash::of(b"").to_string(), "size": 0 }),
+        "/api/files/content" => Value::Null,
         "/api/accounts/permission-log" | "/api/backups" | "/api/people" => Value::Null,
+        "/api/backups/drive"
+        | "/api/backups/drive/connect"
+        | "/api/backups/drive/upload"
+        | "/api/backups/drive/disconnect"
+        | DRIVE_CALLBACK_PATH => Value::Null,
+        "/api/backups/drive/client" => json!({
+            "id": "client",
+            "secret": "geheim",
+            "redirect_url": "https://plan.example.com/api/backups/drive/callback",
+        }),
+        "/api/backups/drive/plan" => json!({
+            "time": "04:00",
+            "zone": "Europe/Berlin",
+            "weekdays": [1],
+            "keep": 7,
+        }),
+        "/api/backups/drive/paused" => json!({ "paused": true }),
         // Die Unterschrift hängt von der Person ab und kommt später dazu.
         "/api/device-pass" => json!({}),
         "/api/temp-server" => json!({
@@ -434,6 +455,8 @@ async fn no_endpoint_makes_an_admin() {
             "/s/{link}",
             "/s/{link}/{file}",
             "/api/peer",
+            // Braucht Angaben in der Adresse, siehe `tests/file_transfer.rs`.
+            "/api/files/content",
             "/api/main-servers/second",
             "/api/main-servers/second/reconnect",
             "/api/oidc/login",
@@ -443,6 +466,14 @@ async fn no_endpoint_makes_an_admin() {
             "/api/oidc/settings/test",
             "/api/oidc/settings/test-login",
             "/api/oidc/settings/activate",
+            // Dieser Server hat keine Backups, siehe `backup/drive/tests.rs`.
+            "/api/backups/drive/client",
+            "/api/backups/drive/connect",
+            DRIVE_CALLBACK_PATH,
+            "/api/backups/drive/plan",
+            "/api/backups/drive/paused",
+            "/api/backups/drive/upload",
+            "/api/backups/drive/disconnect",
         ];
         let can_succeed = !cannot_succeed.contains(&path) && !path.contains("caldav");
         assert_eq!(has_succeeded, can_succeed, "{path}");

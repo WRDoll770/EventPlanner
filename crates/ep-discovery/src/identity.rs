@@ -2,6 +2,7 @@ use std::{error::Error, fmt, sync::Arc};
 
 use aws_lc_rs::{digest, rand::SystemRandom, signature::Ed25519KeyPair};
 use ep_core::Id;
+use ep_sync::SecretKey;
 use rustls::{
     crypto::aws_lc_rs::sign::any_eddsa_type,
     pki_types::PrivatePkcs8KeyDer,
@@ -26,6 +27,11 @@ impl Identity {
     pub fn from_pkcs8(pkcs8: &[u8]) -> Result<Self, IdentityError> {
         let key = any_eddsa_type(&PrivatePkcs8KeyDer::from(pkcs8)).map_err(|_| IdentityError)?;
         Self::from_signing_key(key)
+    }
+
+    /// Der Geräteschlüssel aus dem Abgleich. Die Kennung bleibt dieselbe.
+    pub fn from_secret_key(key: &SecretKey) -> Result<Self, IdentityError> {
+        Self::from_pkcs8(&key.to_pkcs8())
     }
 
     pub(crate) fn from_signing_key(key: Arc<dyn SigningKey>) -> Result<Self, IdentityError> {
@@ -95,6 +101,13 @@ mod tests {
     fn different_keys_give_different_ids() {
         let new = || Identity::from_pkcs8(&Identity::generate_pkcs8().unwrap()).unwrap();
         assert_ne!(new().id(), new().id());
+    }
+
+    #[test]
+    fn key_from_the_sync_keeps_its_id() {
+        let key = SecretKey::from_bytes(&[1; 32]);
+        let identity = Identity::from_secret_key(&key).unwrap();
+        assert_eq!(identity.id(), key.public().id());
     }
 
     #[test]

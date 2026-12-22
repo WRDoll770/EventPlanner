@@ -23,6 +23,7 @@ fn main() {
             "extend_share",
             "end_share",
             "answer_closing",
+            "show_notification",
         ]);
         let attributes = tauri_build::Attributes::new().app_manifest(commands);
         tauri_build::try_build(attributes).expect("Die Angaben für Tauri sind ungültig");

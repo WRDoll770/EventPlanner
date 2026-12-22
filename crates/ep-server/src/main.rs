@@ -13,11 +13,11 @@ use std::{
 use ep_server::{
     BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, Copier, DataDir, OidcSettings, SetupCode,
     Website, backup,
-    backup::{BackupKey, BackupStatus, Backups},
-    backup_is_needed, listen_address, open_database, query_health, reset_admin_password, router,
-    serve, watch_oidc_logins, with_causes,
+    backup::{BackupKey, BackupStatus, Backups, GoogleApi},
+    backup_is_needed, clean_files_regularly, listen_address, open_database, query_health,
+    reset_admin_password, router, serve, watch_oidc_logins, with_causes,
 };
-use ep_store::{FileLimits, FileStore};
+use ep_store::FileStore;
 use ep_sync::client::device_key;
 use tokio::{net::TcpListener, time::timeout};
 use tokio_util::sync::CancellationToken;
@@ -29,12 +29,8 @@ const REQUEST_GRACE: Duration = Duration::from_secs(6);
 const DATABASE_GRACE: Duration = Duration::from_secs(1);
 const BACKUP_GRACE: Duration = Duration::from_secs(1);
 
-/// Noch nimmt der Server keine Dateien an. Die echten Grenzen legt fest, wer
-/// das Hochladen baut.
-const FILE_LIMITS: FileLimits = FileLimits {
-    max_file: u64::MAX,
-    max_total: u64::MAX,
-};
+/// Ein nachgebautes Google auf dem eigenen Rechner, nur für die Klicktests.
+const GOOGLE_TEST_ADDRESS: &str = "EP_GOOGLE_TEST_ADDRESS";
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -108,11 +104,18 @@ async fn run() -> Result<(), Box<dyn Error>> {
     };
     let data = Arc::new(DataDir::lock(&config.data_dir)?);
     data.check_complete()?;
-    let files = FileStore::open(data.files(), FILE_LIMITS)?;
+    let files = FileStore::open(data.files(), config.files)?;
     let cancel = CancellationToken::new();
-    let backups = config
-        .backup
-        .map(|backup| Backups::new(backup, Arc::clone(&data), files.clone(), cancel.clone()));
+    let google = match variable(GOOGLE_TEST_ADDRESS) {
+        None => GoogleApi::default(),
+        Some(address) => GoogleApi::for_tests(&address).ok_or(format!(
+            "{GOOGLE_TEST_ADDRESS} geht nur mit http://127.0.0.1"
+        ))?,
+    };
+    let backups = config.backup.map(|backup| {
+        let data = Arc::clone(&data);
+        Backups::with_google(backup, data, files.clone(), cancel.clone(), google)
+    });
 
     let mut shutdown = Box::pin(shutdown);
     if let Some(backups) = &backups
@@ -163,11 +166,12 @@ async fn run() -> Result<(), Box<dyn Error>> {
     };
     let backup_task = tokio::spawn(async move {
         if let Some(backups) = backups {
-            backups.run_daily().await;
+            tokio::join!(backups.run_daily(), backups.upload_to_drive());
         }
     });
     let oidc = OidcSettings::open(store.clone(), &config.data_dir, config.oidc).await?;
     let watch = tokio::spawn(watch_oidc_logins(oidc.clone()));
+    let cleaning = tokio::spawn(clean_files_regularly(store.clone(), files.clone()));
     let copier = Copier::new(store.clone(), files, Arc::clone(&oidc));
     let router = router(
         store.clone(),
@@ -188,6 +192,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     };
     serve(listener, router, shutdown, REQUEST_GRACE).await?;
     watch.abort();
+    cleaning.abort();
     // Server 2 holt den Rest nach dem nächsten Start.
     copying.abort();
     if timeout(BACKUP_GRACE, backup_task).await.is_err() {
@@ -223,6 +228,12 @@ async fn restore(file: &OsStr) -> Result<(), Box<dyn Error>> {
     println!("Fertig: {} Dateien sind wiederhergestellt.", restored.files);
     if let Some(replaced) = restored.replaced {
         println!("Die bisherigen Daten liegen in {}.", replaced.display());
+    }
+    if backup::drive_is_paused(data.path()) {
+        println!(
+            "Das Hochladen zu Google Drive ist angehalten. Soll dieser Server wieder \
+             hochladen, setz es auf der Website unter „Backups“ fort."
+        );
     }
     Ok(())
 }

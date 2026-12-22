@@ -1,7 +1,11 @@
-//! Freigaben von Dateien und Ordnern für Personen.
+//! Dateien hochladen, herunterladen und für Personen freigeben.
 //!
 //! Wer einen Eintrag nicht sehen darf, bekommt dieselbe Antwort wie bei einem,
 //! den es nicht gibt.
+
+mod cleanup;
+mod download;
+mod upload;
 
 use std::collections::HashMap;
 
@@ -11,7 +15,7 @@ use axum::{
     http::{Method, StatusCode},
 };
 use ep_core::{Id, SharingDenied};
-use ep_store::ShareError;
+use ep_store::{FileStoreError, ShareError};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -20,13 +24,30 @@ use crate::{
     server::{AppState, Endpoint},
 };
 
+pub use cleanup::{Removed, clean_files, clean_files_regularly};
+pub use upload::{MAX_PART, Uploads};
+
 const SHARES: &str = "/api/files/shares";
 
 pub fn endpoints() -> Vec<Endpoint> {
-    vec![
+    let mut endpoints = vec![
         Endpoint::new(Method::GET, SHARES, list_shares),
         Endpoint::new(Method::PUT, SHARES, change_share),
-    ]
+        download::endpoint(),
+    ];
+    endpoints.extend(upload::endpoints());
+    endpoints
+}
+
+/// Arbeitet mit der Dateiablage, ohne andere Anfragen aufzuhalten.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, FileStoreError> + Send + 'static,
+) -> Result<T, ApiError> {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(result) => Ok(result?),
+        // Die Arbeit ist abgestürzt oder der Server wird beendet.
+        Err(error) => Err(ApiError::internal(&error)),
+    }
 }
 
 #[derive(Deserialize)]

@@ -5,6 +5,7 @@ use crate::{
     access::{ChooseServer, ConnectionHint},
     account_page::AccountPage,
     backup_hint::BackupHint,
+    backups_page::BackupsPage,
     browser::current_route,
     chat_page::{ChatList, DirectChatPage},
     conflict_page::ConflictPage,
@@ -124,6 +125,7 @@ pub fn App() -> impl IntoView {
                         Route::Share => view! { <SharePage /> }.into_any(),
                         Route::People => view! { <PeoplePage /> }.into_any(),
                         Route::LoginService => view! { <LoginServicePage /> }.into_any(),
+                        Route::Backups => view! { <BackupsPage /> }.into_any(),
                         Route::Account => view! { <AccountPage /> }.into_any(),
                         Route::Unknown => view! { <UnknownPage /> }.into_any(),
                     },
@@ -197,7 +199,12 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
     let on_share = move || route.get() == Route::Share;
     // Was gerade läuft, bleibt erreichbar, auch wenn das Recht inzwischen fehlt.
     let shows_share = Memo::new(move |_| may_share.get() || !sharing.shares.read().is_empty());
-    let on_people = move || matches!(route.get(), Route::People | Route::LoginService);
+    let on_people = move || {
+        matches!(
+            route.get(),
+            Route::People | Route::LoginService | Route::Backups
+        )
+    };
     let on_deleted = move || route.get() == Route::Deleted;
     let on_stock = move || matches!(route.get(), Route::Stock | Route::StockItem(_));
     let on_chat = move || {

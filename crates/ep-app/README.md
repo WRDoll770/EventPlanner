@@ -59,8 +59,9 @@ cargo run -p ep-app --features window,custom-protocol --example click_test
 - `src/server.rs` stellt Anfragen an den gewählten Server. Die Oberfläche selbst hat kein Netz.
 - `src/pass.rs` holt den [Ausweis](../../docs/TEMPORAERER-SERVER.md) für die Zeit ohne Hauptserver.
 - `src/saved.rs` merkt sich Server und Anmeldung.
+- `src/notification.rs` zeigt Benachrichtigungen des Betriebssystems und meldet, ob jemand sie anklickt. Unter Windows und macOS erscheinen sie nur in der installierten App unter ihrem Namen.
 - `src/window.rs` öffnet das Fenster und verbindet es mit dem Speicher.
-- `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern, über die App mit dem gewählten Server arbeiten, dessen Anmeldung im Browser öffnen und ausgewählte Dateien teilen. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.
+- `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern, über die App mit dem gewählten Server arbeiten, dessen Anmeldung im Browser öffnen, ausgewählte Dateien teilen und benachrichtigen. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.
 - `tauri.conf.json` verbietet der Oberfläche fremde Skripte und Zugriffe aufs Netz.
 
 ## Wo die Daten liegen

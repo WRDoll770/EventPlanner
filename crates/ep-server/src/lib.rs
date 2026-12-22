@@ -3,6 +3,7 @@
 //! Der Server spricht unverschlüsseltes HTTP. Für HTTPS sorgt vorerst ein
 //! vorgeschalteter Proxy, siehe `docs/server.md`.
 
+mod attachment;
 mod auth;
 pub mod backup;
 mod caldav;
@@ -26,6 +27,7 @@ pub use config::{
 };
 pub use data_dir::{DataDir, DataDirError};
 pub use error::with_causes;
+pub use files::{Removed, clean_files, clean_files_regularly};
 pub use health::{HealthError, query_health};
 pub use main_servers::Copier;
 pub use reset::reset_admin_password;

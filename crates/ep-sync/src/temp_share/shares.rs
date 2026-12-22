@@ -340,7 +340,11 @@ impl Shares {
                     transfer.state = TransferState::Done(result);
                 }
             }
-            ServerMessage::Read { .. } | ServerMessage::Fault { .. } | ServerMessage::Unknown => {}
+            // Betrifft keinen einzelnen Tempshare.
+            ServerMessage::Read { .. }
+            | ServerMessage::LocalAddress { .. }
+            | ServerMessage::Fault { .. }
+            | ServerMessage::Unknown => {}
         }
     }
 

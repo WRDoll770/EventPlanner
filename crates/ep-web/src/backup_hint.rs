@@ -7,10 +7,11 @@ use crate::{
     api::backups::{BackupFailure, BackupReport},
     browser::local_time,
     format::count,
+    route::Route,
     session::use_session,
 };
 
-const INSTRUCTIONS: &str = "https://github.com/WRDoll770/EventPlanner/blob/main/docs/backup.md";
+pub const INSTRUCTIONS: &str = "https://github.com/WRDoll770/EventPlanner/blob/main/docs/backup.md";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Problem {
@@ -18,6 +19,8 @@ enum Problem {
     Failed,
     Overdue,
     DamagedFiles,
+    /// Auf dem Server ist alles gut, nur in Google Drive fehlt das neueste.
+    NotInDrive,
 }
 
 impl Problem {
@@ -31,6 +34,8 @@ impl Problem {
             Some(Self::Overdue)
         } else if report.failure.is_some() {
             Some(Self::Failed)
+        } else if report.drive_failure.is_some() {
+            Some(Self::NotInDrive)
         } else {
             None
         }
@@ -41,6 +46,7 @@ impl Problem {
             Self::NotConfigured => "Es gibt keine Backups. Was tun?",
             Self::Failed => "Das letzte Backup ist gescheitert. Warum?",
             Self::Overdue => "Seit über zwei Tagen gibt es kein neues Backup. Warum?",
+            Self::NotInDrive => "Das neueste Backup fehlt in Google Drive. Warum?",
             Self::DamagedFiles => "Auf dem Server sind Dateien beschädigt. Was tun?",
         }
     }
@@ -88,6 +94,19 @@ pub fn BackupHint() -> impl IntoView {
                         };
                         view! { <p>{text}</p> }
                     })}
+                {report
+                    .drive_failure
+                    .filter(|_| problem == Problem::NotInDrive)
+                    .map(|failure| {
+                        view! {
+                            <Failed failure />
+                            <p>
+                                <a class="button" href=Route::Backups.to_string()>
+                                    "Zu den Backups"
+                                </a>
+                            </p>
+                        }
+                    })}
                 <a class="button" href=INSTRUCTIONS target="_blank" rel="noopener noreferrer">
                     "Anleitung zu Backups öffnen"
                 </a>
@@ -120,6 +139,7 @@ mod tests {
             is_overdue: false,
             failure: None,
             damaged_files: 0,
+            drive_failure: None,
         };
         assert_eq!(Problem::of(&good), None);
         let missing = BackupReport {
@@ -128,12 +148,18 @@ mod tests {
             ..good.clone()
         };
         assert_eq!(Problem::of(&missing), Some(Problem::NotConfigured));
-        let failed = BackupReport {
-            failure: Some(BackupFailure {
-                at: WallTime::from_unix_millis(2),
-                reason: "Kein Platz".to_owned(),
-            }),
+        let failure = Some(BackupFailure {
+            at: WallTime::from_unix_millis(2),
+            reason: "Kein Platz".to_owned(),
+        });
+        let not_in_drive = BackupReport {
+            drive_failure: failure.clone(),
             ..good
+        };
+        assert_eq!(Problem::of(&not_in_drive), Some(Problem::NotInDrive));
+        let failed = BackupReport {
+            failure,
+            ..not_in_drive
         };
         assert_eq!(Problem::of(&failed), Some(Problem::Failed));
         let overdue = BackupReport {

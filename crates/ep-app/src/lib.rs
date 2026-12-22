@@ -10,6 +10,8 @@ mod background;
 mod browser_login;
 mod error;
 mod identity;
+#[cfg(feature = "window")]
+mod notification;
 mod pass;
 mod saved;
 mod server;
@@ -20,4 +22,4 @@ mod workspace;
 pub use backend::Backend;
 pub use error::AppError;
 #[cfg(feature = "window")]
-pub use window::{ChooseFiles, OpenBrowser, app, app_with, context};
+pub use window::{System, app, app_with, context};

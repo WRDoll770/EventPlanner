@@ -16,6 +16,7 @@ workspace = true
 # prüfen, auch wo die Systembibliotheken für Tauri fehlen.
 window = [
     "dep:keepawake",
+    "dep:notify-rust",
     "dep:open",
     "dep:tauri",
     "dep:tauri-build",
@@ -44,6 +45,9 @@ ep-sync = { path = "../ep-sync", features = ["client"] }
 getrandom = "0.4.4"
 # Verhindert auf allen drei Systemen, dass der Rechner einschläft.
 keepawake = { version = "0.6.1", optional = true }
+# Benachrichtigungen des Betriebssystems. `tauri-plugin-notification` nutzt dasselbe
+# Paket, meldet am Rechner aber keinen Klick.
+notify-rust = { version = "4.19.1", optional = true }
 # Öffnet den Browser des Systems. Unter Windows ohne Umweg über `cmd`, das
 # Sonderzeichen in Adressen anders liest.
 open = { version = "5.4.5", optional = true, features = ["shellexecute-on-windows"] }

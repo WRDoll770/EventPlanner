@@ -9,6 +9,11 @@ const SPKI_PREFIX: [u8; 12] = [
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
 ];
 
+/// Was in jedem geheimen Ed25519-Schlüssel im Format PKCS #8 vorn steht (RFC 8410).
+const PKCS8_PREFIX: [u8; 16] = [
+    0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+];
+
 /// Geheimer Schlüssel eines Geräts oder Servers (Ed25519).
 ///
 /// Wird beim Aufräumen aus dem Speicher gelöscht.
@@ -23,6 +28,11 @@ impl SecretKey {
 
     pub fn public(&self) -> PublicKey {
         PublicKey(self.0.verifying_key())
+    }
+
+    /// Derselbe Schlüssel im Format PKCS #8, für TLS. Das Ergebnis ist geheim.
+    pub fn to_pkcs8(&self) -> Vec<u8> {
+        [&PKCS8_PREFIX[..], self.0.as_bytes()].concat()
     }
 
     /// `message` muss mit seinem Zweck beginnen. Sonst ließe sich eine
@@ -53,6 +63,11 @@ impl PublicKey {
             .ok()
             .filter(|key| !key.is_weak())
             .map(Self)
+    }
+
+    /// Liest den Schlüssel im Format SubjectPublicKeyInfo, wie ihn TLS überträgt.
+    pub fn from_spki(spki: &[u8]) -> Option<Self> {
+        Self::from_bytes(spki.strip_prefix(&SPKI_PREFIX)?.try_into().ok()?)
     }
 
     pub fn to_bytes(self) -> [u8; 32] {
@@ -137,6 +152,21 @@ mod tests {
         assert_eq!(PublicKey::from_bytes(&weak), None);
         let not_a_point = [2; 32];
         assert_eq!(PublicKey::from_bytes(&not_a_point), None);
+    }
+
+    #[test]
+    fn reads_only_ed25519_keys_from_spki() {
+        let key = SecretKey::from_bytes(&[1; 32]).public();
+        let spki = [&SPKI_PREFIX[..], &key.to_bytes()].concat();
+        assert_eq!(PublicKey::from_spki(&spki), Some(key));
+
+        let mut other_kind = spki.clone();
+        // OID von X25519 statt Ed25519.
+        other_kind[8] = 0x6e;
+        let too_long = [&spki[..], &[0]].concat();
+        for broken in [&[][..], &spki[1..], &spki[..43], &too_long, &other_kind] {
+            assert_eq!(PublicKey::from_spki(broken), None);
+        }
     }
 
     #[test]

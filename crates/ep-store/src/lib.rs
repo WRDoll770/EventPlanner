@@ -15,6 +15,7 @@ mod file_access;
 mod file_error;
 mod file_shares;
 mod files;
+mod local_address;
 mod oidc_settings;
 mod schema;
 mod server_copy;
@@ -23,6 +24,7 @@ mod snapshot;
 mod store;
 mod sync;
 mod temp_server;
+mod uploaded_contents;
 mod user_management;
 mod write;
 

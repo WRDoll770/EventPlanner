@@ -12,6 +12,7 @@ use tokio::sync::OnceCell;
 use crate::{
     AppError, Backend,
     background::{self, Background, CloseAnswer},
+    notification::{self, Notify},
 };
 
 /// Name des einzigen Fensters.
@@ -45,15 +46,16 @@ impl Data {
     }
 }
 
-/// Lässt die Person Dateien aussuchen und wartet darauf. `None` heißt abgebrochen.
-pub type ChooseFiles = fn(&WebviewWindow) -> Option<Vec<PathBuf>>;
-
-struct Chooser(ChooseFiles);
-
-/// Öffnet eine Adresse im normalen Browser des Systems.
-pub type OpenBrowser = fn(&str) -> io::Result<()>;
-
-struct Browser(OpenBrowser);
+/// Was das Betriebssystem für die App tut. Der Klicktest ersetzt es.
+#[derive(Clone, Copy)]
+pub struct System {
+    /// Öffnet eine Adresse im normalen Browser.
+    pub open_browser: fn(&str) -> io::Result<()>,
+    pub notify: Notify,
+    /// Lässt die Person Dateien aussuchen und wartet darauf. `None` heißt
+    /// abgebrochen.
+    pub choose_files: fn(&WebviewWindow) -> Option<Vec<PathBuf>>,
+}
 
 /// Der Text eines Fehlers geht so an die Person vor dem Bildschirm.
 type Reply<T> = Result<T, String>;
@@ -137,10 +139,10 @@ async fn request(
 async fn sign_in_with_browser(
     app: AppHandle,
     data: State<'_, Data>,
-    browser: State<'_, Browser>,
+    system: State<'_, System>,
 ) -> Reply<bool> {
     let backend = data.backend(&app).await?;
-    let is_signed_in = text(backend.sign_in_with_browser(browser.0).await)?;
+    let is_signed_in = text(backend.sign_in_with_browser(system.open_browser).await)?;
     if is_signed_in && let Some(window) = app.get_webview_window("main") {
         // Holt die App vor den Browser, wo das System es erlaubt.
         let _ = window.set_focus();
@@ -184,9 +186,9 @@ async fn choose_files(
     app: AppHandle,
     window: WebviewWindow,
     data: State<'_, Data>,
-    chooser: State<'_, Chooser>,
+    system: State<'_, System>,
 ) -> Reply<Option<ChosenFiles>> {
-    let choose = chooser.0;
+    let choose = system.choose_files;
     let choosing = tauri::async_runtime::spawn_blocking(move || choose(&window));
     match choosing.await.map_err(|error| error.to_string())? {
         Some(paths) => text(data.backend(&app).await?.choose_files(paths).await).map(Some),
@@ -231,6 +233,18 @@ async fn answer_closing(app: AppHandle, answer: CloseAnswer) -> Reply<()> {
     Ok(())
 }
 
+/// Zeigt eine Benachrichtigung des Betriebssystems. `true` heißt angeklickt.
+#[tauri::command]
+async fn show_notification(
+    app: AppHandle,
+    system: State<'_, System>,
+    title: String,
+    text: String,
+) -> Reply<bool> {
+    let notify = system.notify;
+    notification::show(app, notify, title, text).await
+}
+
 fn text<T>(result: Result<T, AppError>) -> Reply<T> {
     result.map_err(|error| error.to_string())
 }
@@ -249,22 +263,23 @@ fn read_id(id: &str) -> Reply<Id> {
 
 /// Die App mit allem, was die Oberfläche aufrufen kann.
 pub fn app() -> Builder<Wry> {
-    app_with(
-        |url| open::that_detached(url),
-        |window| {
+    app_with(System {
+        open_browser: |url| open::that_detached(url),
+        notify: notification::show_with_system,
+        choose_files: |window| {
             let dialog = window.dialog().file().set_title("Dateien zum Teilen");
             let chosen = dialog.set_parent(window).blocking_pick_files()?;
             // Auf diesen Systemen sind es immer normale Pfade.
             let paths = chosen.into_iter().filter_map(|file| file.into_path().ok());
             Some(paths.collect())
         },
-    )
+    })
 }
 
-/// Wie [`app`], aber `open` öffnet die Seite zum Anmelden, und `choose` sucht die
-/// Dateien zum Teilen aus. So kommt der Klicktest ohne echten Browser und ohne das
-/// Fenster des Systems aus.
-pub fn app_with(open: OpenBrowser, choose: ChooseFiles) -> Builder<Wry> {
+/// Wie [`app`], aber mit einem anderen Betriebssystem. So kommt der Klicktest ohne
+/// echten Browser, ohne echte Benachrichtigungen und ohne das Fenster des Systems
+/// zum Auswählen aus.
+pub fn app_with(system: System) -> Builder<Wry> {
     let stay = plugin::Builder::<Wry>::new("stay")
         .on_navigation(|_, url| is_own_page(url))
         .setup(|app, _| {
@@ -292,8 +307,7 @@ pub fn app_with(open: OpenBrowser, choose: ChooseFiles) -> Builder<Wry> {
         .plugin(stay)
         .manage(Data::default())
         .manage(Background::default())
-        .manage(Browser(open))
-        .manage(Chooser(choose))
+        .manage(system)
         .on_menu_event(|app, event| background::menu_clicked(app, &event))
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
@@ -322,6 +336,7 @@ pub fn app_with(open: OpenBrowser, choose: ChooseFiles) -> Builder<Wry> {
             extend_share,
             end_share,
             answer_closing,
+            show_notification,
         ])
 }
 

@@ -514,6 +514,11 @@ impl Answers {
     }
 
     fn handle(&mut self, message: &ServerMessage) {
+        if let ServerMessage::LocalAddress { address } = message {
+            self.shared
+                .update(|overview| overview.local_address.clone_from(address));
+            return;
+        }
         let ServerMessage::Read {
             request,
             link,
