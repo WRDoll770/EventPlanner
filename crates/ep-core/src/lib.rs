@@ -5,6 +5,7 @@
 //! sich die Regeln gründlich testen und beweisen.
 
 mod change;
+mod conflict;
 mod date;
 mod edit;
 mod history;
@@ -22,6 +23,10 @@ mod timestamp;
 mod unit;
 
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
+pub use conflict::{
+    Answer, Choice, Conflict, ConflictView, Contender, Decision, Decisions, NotInConflict,
+    Rejected, ResolvedField, ResolvedObject, Scope,
+};
 pub use date::Date;
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
