@@ -106,8 +106,10 @@ impl Store {
         }
 
         let app_passwords = sqlx::query(
-            "SELECT user_name, label, created_at, password_hash, id, name
-             FROM app_passwords JOIN accounts ON id = account",
+            "SELECT user_name, label, created_at, password_hash, id, name,
+                    issuer, access_role, admin_role
+             FROM app_passwords JOIN accounts ON id = app_passwords.account
+             LEFT JOIN oidc_logins ON id = oidc_logins.account",
         )
         .fetch_all(&self.pool)
         .await?;

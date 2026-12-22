@@ -5,7 +5,7 @@
 //! derselben Transaktion, in der sie schreibt, was inzwischen gespeichert ist.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     error::Error,
     fmt,
 };
@@ -17,7 +17,7 @@ use ep_json::{
     DecisionEntry, Entry, ServerReceipt, SyncState, decode, decode_decision, encode,
     encode_decision,
 };
-use ep_sync::{LastKnown, PublicKey, SecretKey};
+use ep_sync::{EntryDigest, LastKnown, PublicKey, SecretKey, Withheld};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::JsValue;
 use web_sys::IdbTransaction;
@@ -30,10 +30,12 @@ use crate::{
 
 /// Der Hauptserver, dem dieser Browser vertraut.
 const SERVER: &str = "server";
-/// Die letzte gespeicherte Bestätigung.
+/// Der letzte bekannte Platz in der Reihenfolge des Hauptservers.
 const LAST: &str = "last_confirmation";
 /// Kennung des Hauptservers für den Stand, zu dem [`LAST`] gehört.
 const DATA_STATE: &str = "data_state";
+/// Nummern der Plätze, deren Eintrag die Person nicht sehen darf.
+const WITHHELD: &str = "withheld";
 /// Steht da, wenn der Abgleich schon einmal von vorn begonnen hat. Dann können
 /// auch fremde Einträge schon da sein, ohne bestätigt zu sein.
 const RESTARTED: &str = "restarted";
@@ -47,6 +49,8 @@ pub struct Identity {
     pub last: Option<LastKnown>,
     /// Kennung des Servers für den Stand, zu dem `last` gehört.
     pub data_state: Option<Id>,
+    /// Nummern aller Plätze aus [`WebStore::withhold`].
+    pub withheld: BTreeSet<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +104,7 @@ impl WebStore {
                 server: setting(transaction, SERVER, parse_server).await?,
                 last: setting(transaction, LAST, parse_last).await?,
                 data_state: setting(transaction, DATA_STATE, |text| text.parse().ok()).await?,
+                withheld: read_withheld(transaction).await?,
             })
         })
         .await
@@ -226,6 +231,22 @@ impl WebStore {
         Ok(())
     }
 
+    /// Merkt sich Plätze, deren Einträge die Person nicht sehen darf, und löscht
+    /// hier, was davon da ist.
+    ///
+    /// Die Unterschriften müssen vorher geprüft sein. `was_in_flight` sagt, ob
+    /// ein Eintrag davon gerade an den Server unterwegs war.
+    pub async fn withhold(
+        &self,
+        places: &[Withheld],
+        was_in_flight: bool,
+    ) -> Result<(), SyncError> {
+        self.update(async |transaction| withhold_in(transaction, places, was_in_flight).await)
+            .await?;
+        self.tell_other_tabs();
+        Ok(())
+    }
+
     /// Merkt sich die Kennung des Hauptservers, wenn er den Stand hier kennt.
     pub async fn follow_data_state(&self, id: Id) -> Result<(), StoreError> {
         self.update(async |transaction| put_setting(transaction, DATA_STATE, &id.to_string()).await)
@@ -274,6 +295,7 @@ impl WebStore {
                 None => remove_setting(transaction, DATA_STATE).await?,
             }
             remove_setting(transaction, LAST).await?;
+            remove_setting(transaction, WITHHELD).await?;
             put_setting(transaction, RESTARTED, "true").await?;
             Ok(())
         })
@@ -333,6 +355,8 @@ async fn confirm_in(
     // erspart das, für jede Nachricht alles zu lesen.
     let is_restarted = setting(transaction, RESTARTED, |text| text.parse().ok()).await?;
     let is_restarted: bool = is_restarted.unwrap_or(false);
+    let mut withheld = read_withheld(transaction).await?;
+    let mut has_revealed = false;
     let mut rows = None;
     for confirmation in confirmations {
         let number = confirmation.place.number;
@@ -342,7 +366,9 @@ async fn confirm_in(
             return Err(SyncError::Gap);
         }
         let is_new = number > last_number;
-        if !is_new && !is_own {
+        let is_revealed = withheld.remove(&number);
+        has_revealed |= is_revealed;
+        if !is_new && !is_own && !is_revealed {
             // Hat schon ein anderer Tab gespeichert.
             continue;
         }
@@ -357,10 +383,65 @@ async fn confirm_in(
         row.save(transaction).await?;
         if is_new {
             last_number = number;
-            put_setting(transaction, LAST, &to_json(&StoredLast::from(confirmation))).await?;
+            let last = StoredLast::new(confirmation.place, &confirmation.server_signature);
+            put_setting(transaction, LAST, &to_json(&last)).await?;
+        }
+    }
+    if has_revealed {
+        put_setting(transaction, WITHHELD, &to_json(&withheld)).await?;
+    }
+    Ok(())
+}
+
+async fn withhold_in(
+    transaction: &IdbTransaction,
+    places: &[Withheld],
+    was_in_flight: bool,
+) -> Result<(), SyncError> {
+    let last = setting(transaction, LAST, parse_last).await?;
+    let mut last_number = last.map_or(0, |last| last.place.number);
+    let is_restarted = setting(transaction, RESTARTED, |text| text.parse().ok()).await?;
+    let is_restarted: bool = is_restarted.unwrap_or(false);
+    let mut withheld = read_withheld(transaction).await?;
+    // Meistens hatte der Browser diese Einträge nie. Dann muss er nichts suchen.
+    let mut may_be_stored = is_restarted || was_in_flight;
+    for place in places {
+        let number = place.place.number;
+        if number > last_number + 1 {
+            return Err(SyncError::Gap);
+        }
+        let is_new = number > last_number;
+        may_be_stored |= withheld.insert(number) && !is_new;
+        if is_new {
+            last_number = number;
+            let last = StoredLast::new(place.place, &place.confirmation);
+            put_setting(transaction, LAST, &to_json(&last)).await?;
+        }
+    }
+    put_setting(transaction, WITHHELD, &to_json(&withheld)).await?;
+    if !may_be_stored {
+        return Ok(());
+    }
+    let numbers: HashSet<u64> = places.iter().map(|place| place.place.number).collect();
+    let digests: HashSet<EntryDigest> = places.iter().map(|place| place.entry).collect();
+    for row in Rows::read(transaction).await?.into_all() {
+        let is_withheld = match row.confirmed_number() {
+            Some(number) => numbers.contains(&number),
+            None => digests.contains(&EntryDigest::of(&row.original())),
+        };
+        if is_withheld {
+            row.delete(transaction).await?;
         }
     }
     Ok(())
+}
+
+async fn read_withheld(transaction: &IdbTransaction) -> Result<BTreeSet<u64>, StoreError> {
+    let numbers = setting(transaction, WITHHELD, |text| {
+        serde_json::from_str(text).ok()
+    })
+    .await?;
+    Ok(numbers.unwrap_or_default())
 }
 
 /// Eine Zeile aus [`CHANGES`] oder [`DECISIONS`].
@@ -461,6 +542,16 @@ impl Row {
         }
     }
 
+    /// Der Platz, solange die Bestätigung gilt und nicht aus der Zeit vor dem
+    /// letzten Neubeginn stammt.
+    fn confirmed_number(&self) -> Option<u64> {
+        let receipt = match &self.content {
+            RowContent::Change(entry) => entry.receipt.as_ref()?,
+            RowContent::Decision(entry) => entry.receipt.as_ref()?,
+        };
+        receipt.returning.is_none().then_some(receipt.place.number)
+    }
+
     fn receipt_mut(&mut self) -> Option<&mut ServerReceipt> {
         match &mut self.content {
             RowContent::Change(entry) => entry.receipt.as_mut(),
@@ -498,6 +589,17 @@ impl Row {
             _ => unreachable!("`original` behält die Art des Eintrags"),
         }
         *self.state_mut() = SyncState::default();
+    }
+
+    async fn delete(self, transaction: &IdbTransaction) -> Result<(), StoreError> {
+        let Some(key) = &self.key else { return Ok(()) };
+        let store = match &self.content {
+            RowContent::Change(_) => CHANGES,
+            RowContent::Decision(_) => DECISIONS,
+        };
+        let request = transaction.object_store(store)?.delete(key)?;
+        database::finished(&request).await?;
+        Ok(())
     }
 
     async fn save(self, transaction: &IdbTransaction) -> Result<(), StoreError> {
@@ -609,12 +711,12 @@ struct StoredLast {
     signature: String,
 }
 
-impl From<&Confirmation> for StoredLast {
-    fn from(confirmation: &Confirmation) -> Self {
+impl StoredLast {
+    fn new(place: Place, signature: &Signature) -> Self {
         Self {
-            term: confirmation.place.term.into(),
-            number: confirmation.place.number,
-            signature: to_hex(confirmation.server_signature.as_bytes()),
+            term: place.term.into(),
+            number: place.number,
+            signature: to_hex(signature.as_bytes()),
         }
     }
 }
@@ -724,8 +826,10 @@ mod tests {
                 let mut row = Row::confirmed(&confirmation);
                 assert!(row.is_confirmed());
                 assert_eq!(row.returning(), None);
+                assert_eq!(row.confirmed_number(), Some(3));
                 assert_eq!(row.confirmation(), Some(confirmation.clone()));
                 row.receipt_mut().unwrap().returning = Some(0);
+                assert_eq!(row.confirmed_number(), None);
                 assert_eq!(row.confirmation(), Some(confirmation.clone()));
 
                 row.unconfirm();

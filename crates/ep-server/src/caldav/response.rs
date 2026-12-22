@@ -230,11 +230,11 @@ fn push(xml: &mut String, text: std::fmt::Arguments<'_>) {
         .expect("Schreiben in einen String gelingt immer");
 }
 
-/// Macht aus beliebigem Text gültigen XML-Inhalt.
+/// Macht aus beliebigem Text gültigen Inhalt für XML und HTML.
 ///
 /// `\r` muss maskiert sein, sonst macht der Leser aus dem Zeilenende von
 /// iCalendar ein einfaches `\n`. Andere Steuerzeichen verbietet XML ganz.
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for character in text.chars() {
         match character {

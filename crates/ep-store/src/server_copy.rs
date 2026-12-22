@@ -51,6 +51,7 @@ const NOT_COPIED: &[&str] = &[
     // Gibt es nur auf Geräten.
     "refused_changes",
     "refused_decisions",
+    "withheld_confirmations",
     "main_server",
     "device_pass",
     // Jede App meldet sich bei einem neuen Server 1 selbst wieder.

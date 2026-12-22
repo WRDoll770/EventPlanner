@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use ep_core::{
     Accepted, Change, Confirmation, Decision, Decisions, Entry, History, Id, Known, NotAccepted,
-    ObjectRef, Place, Refusal, Signature, Term, Timestamp, readmit,
+    ObjectRef, Place, Refusal, Signature, Term, Timestamp, is_file_change, readmit,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -15,6 +15,7 @@ use crate::{
         StoredRow, bind_decision, id_blob, parse_id, parse_refusal, parse_timestamp, read_change,
         read_decision, refusal_code, timestamp_blob,
     },
+    file_access::{is_shared_with, share_with_author},
     store::{find_change, insert_change, load_history},
 };
 
@@ -23,6 +24,14 @@ use crate::{
 pub struct MainServer {
     pub public_key: [u8; 32],
     pub term: Term,
+}
+
+/// Ein Platz in der Reihenfolge des Hauptservers mit der Unterschrift der
+/// Bestätigung, die dort steht.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedPlace {
+    pub place: Place,
+    pub signature: Signature,
 }
 
 /// Alles für die Sicht auf Projekte, gelesen in einem Zug.
@@ -155,12 +164,28 @@ impl Store {
         Ok(confirmations)
     }
 
+    /// Die Bestätigungen mit diesen Nummern in ihrer Reihenfolge.
+    pub async fn confirmations_at(
+        &self,
+        numbers: impl IntoIterator<Item = u64>,
+    ) -> Result<Vec<Confirmation>, StoreError> {
+        let mut connection = self.pool.acquire().await?;
+        let mut confirmations = Vec::new();
+        for number in numbers {
+            let row = sqlx::query("SELECT * FROM confirmations WHERE number = ?")
+                .bind(to_sql(number))
+                .fetch_optional(&mut *connection)
+                .await?;
+            if let Some(row) = row {
+                confirmations.push(read_confirmation(&mut connection, &row).await?);
+            }
+        }
+        Ok(confirmations)
+    }
+
     /// Nummer der letzten Bestätigung, ohne eine 0.
     pub async fn last_number(&self) -> Result<u64, StoreError> {
-        let last: Option<i64> = sqlx::query_scalar("SELECT max(number) FROM confirmations")
-            .fetch_one(&self.pool)
-            .await?;
-        Ok(last.map_or(0, from_sql))
+        last_number(&mut *self.pool.acquire().await?).await
     }
 
     /// Alles Bestätigte zu den Angaben der Projekte selbst, ohne ihren Inhalt.
@@ -269,9 +294,96 @@ impl Store {
         let mut transaction = self.write().await?;
         for confirmation in confirmations {
             store_confirmation(&mut transaction, confirmation).await?;
+            sqlx::query("DELETE FROM withheld_confirmations WHERE number = ?")
+                .bind(to_sql(confirmation.place.number))
+                .execute(&mut *transaction)
+                .await?;
         }
         transaction.commit().await?;
         Ok(())
+    }
+
+    /// Merkt sich Plätze, deren Einträge die Person nicht sehen darf, und löscht
+    /// hier, was davon da ist.
+    ///
+    /// Die Unterschriften müssen vorher geprüft sein. `entries` sind die Einträge
+    /// an diesen Plätzen, die noch ohne geltende Bestätigung gespeichert sind,
+    /// etwa im Postausgang. Alles andere findet sich über den Platz.
+    pub async fn withhold(
+        &self,
+        places: &[SignedPlace],
+        entries: &[Entry],
+    ) -> Result<(), StoreError> {
+        let mut transaction = self.write().await?;
+        for SignedPlace { place, signature } in places {
+            let row = sqlx::query("SELECT change, decision FROM confirmations WHERE number = ?")
+                .bind(to_sql(place.number))
+                .fetch_optional(&mut *transaction)
+                .await?;
+            if let Some(row) = row {
+                sqlx::query("DELETE FROM confirmations WHERE number = ?")
+                    .bind(to_sql(place.number))
+                    .execute(&mut *transaction)
+                    .await?;
+                delete_row(&mut transaction, "changes", row.try_get("change")?).await?;
+                delete_row(&mut transaction, "decisions", row.try_get("decision")?).await?;
+            }
+            sqlx::query(
+                "INSERT OR REPLACE INTO withheld_confirmations
+                     (number, promotions, revision, signature)
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(to_sql(place.number))
+            .bind(place.term.promotions)
+            .bind(place.term.revision)
+            .bind(signature.as_bytes())
+            .execute(&mut *transaction)
+            .await?;
+        }
+        for entry in entries {
+            let table = match entry {
+                Entry::Change(_) => "changes",
+                Entry::Decision(_) => "decisions",
+            };
+            let row = find(&mut transaction, entry).await?;
+            delete_row(&mut transaction, table, row).await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Nummern der Plätze aus [`Store::withhold`].
+    pub async fn withheld(&self) -> Result<Vec<u64>, StoreError> {
+        let numbers: Vec<i64> =
+            sqlx::query_scalar("SELECT number FROM withheld_confirmations ORDER BY number")
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(numbers.into_iter().map(from_sql).collect())
+    }
+
+    /// Der letzte Platz, den dieses Gerät kennt, mit oder ohne Eintrag.
+    pub async fn last_place(&self) -> Result<Option<SignedPlace>, StoreError> {
+        let row = sqlx::query(
+            "SELECT number, promotions, revision, signature FROM confirmations
+             UNION ALL
+             SELECT number, promotions, revision, signature FROM withheld_confirmations
+             ORDER BY number DESC LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|row| {
+            Ok(SignedPlace {
+                place: Place {
+                    term: Term {
+                        promotions: row.try_get("promotions")?,
+                        revision: row.try_get("revision")?,
+                    },
+                    number: from_sql(row.try_get("number")?),
+                },
+                signature: Signature::from_bytes(row.try_get::<Vec<u8>, _>("signature")?),
+            })
+        })
+        .transpose()
     }
 
     /// Nimmt einen Eintrag endgültig aus dem Postausgang, ohne ihn zu löschen.
@@ -446,6 +558,7 @@ impl Store {
                   signature
              FROM confirmations ORDER BY number",
             "DELETE FROM confirmations",
+            "DELETE FROM withheld_confirmations",
         ] {
             sqlx::query(sql).execute(&mut *transaction).await?;
         }
@@ -595,6 +708,19 @@ async fn write_data_state(connection: &mut SqliteConnection, id: Id) -> Result<(
     Ok(())
 }
 
+async fn delete_row(
+    connection: &mut SqliteConnection,
+    table: &'static str,
+    row: Option<i64>,
+) -> Result<(), StoreError> {
+    let sql = match table {
+        "changes" => "DELETE FROM changes WHERE number = ?",
+        _ => "DELETE FROM decisions WHERE number = ?",
+    };
+    sqlx::query(sql).bind(row).execute(connection).await?;
+    Ok(())
+}
+
 /// Vergisst die frühere Bestätigung der Zeile, falls es eine gibt.
 async fn unconfirm(
     connection: &mut SqliteConnection,
@@ -651,7 +777,12 @@ async fn accept_one(
     }
 
     let object = load_object(connection, entry.object()).await?;
+    let is_file = object
+        .history
+        .object_changes(entry.object())
+        .any(is_file_change);
     let known = Known {
+        is_shared: is_file && is_shared_with(connection, entry.object(), entry.author()).await?,
         history: &object.history,
         decisions: &object.decisions,
         may_resolve: &object.may_resolve,
@@ -661,12 +792,9 @@ async fn accept_one(
         Ok(accepted) => accepted,
         Err(error) => return Ok(Err(error)),
     };
-    let last: Option<i64> = sqlx::query_scalar("SELECT max(number) FROM confirmations")
-        .fetch_one(&mut *connection)
-        .await?;
     let place = Place {
         term,
-        number: last.map_or(0, from_sql) + 1,
+        number: last_number(connection).await? + 1,
     };
     let confirmation = Confirmation {
         server_signature: sign(&accepted, device_signature, place),
@@ -675,7 +803,20 @@ async fn accept_one(
         place,
     };
     store_confirmation(connection, &confirmation).await?;
+    if let Entry::Change(change) = entry
+        && !is_file
+        && is_file_change(change)
+    {
+        share_with_author(connection, change.object, change.author).await?;
+    }
     Ok(Ok(confirmation))
+}
+
+pub(crate) async fn last_number(connection: &mut SqliteConnection) -> Result<u64, StoreError> {
+    let last: Option<i64> = sqlx::query_scalar("SELECT max(number) FROM confirmations")
+        .fetch_one(connection)
+        .await?;
+    Ok(last.map_or(0, from_sql))
 }
 
 /// Speichert einen Eintrag als bestätigt, zusammen mit der Bestätigung.
@@ -1020,10 +1161,10 @@ pub fn read_key(row: &SqliteRow, column: &'static str) -> Result<[u8; 32], Store
 }
 
 /// SQLite kennt nur Zahlen mit Vorzeichen. Beide Richtungen passen zusammen.
-const fn to_sql(number: u64) -> i64 {
+pub(crate) const fn to_sql(number: u64) -> i64 {
     number.cast_signed()
 }
 
-const fn from_sql(number: i64) -> u64 {
+pub(crate) const fn from_sql(number: i64) -> u64 {
     number.cast_unsigned()
 }

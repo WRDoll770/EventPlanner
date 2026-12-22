@@ -25,6 +25,7 @@ use crate::{
     main_servers::{self, Copier, Receiving, only_on_first},
     sync::{self, SyncState},
     temp_server,
+    temp_share::{self, Relay},
 };
 
 /// So lange darf die Datenbank für die Statusabfrage brauchen.
@@ -38,6 +39,7 @@ pub struct AppState {
     pub copier: Arc<Copier>,
     pub receiving: Arc<Receiving>,
     pub backups: Arc<BackupStatus>,
+    pub temp_shares: Arc<Relay>,
 }
 
 /// Eine Adresse des Servers mit der Funktion, die sie beantwortet.
@@ -79,6 +81,7 @@ pub fn endpoints() -> Vec<Endpoint> {
     endpoints.extend(files::endpoints());
     endpoints.extend(temp_server::endpoints());
     endpoints.push(backup::endpoint());
+    endpoints.extend(temp_share::endpoints());
     endpoints
 }
 
@@ -100,6 +103,7 @@ pub fn router(
         copier,
         receiving: Arc::new(Receiving::new()),
         backups,
+        temp_shares: Arc::default(),
     };
     endpoints()
         .into_iter()

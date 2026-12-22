@@ -13,7 +13,7 @@ use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use tracing::info;
 
 use super::{AccountInfo, Body, SignedIn, now};
-use crate::{error::ApiError, server::AppState};
+use crate::{error::ApiError, server::AppState, temp_share};
 
 /// So viele Einträge des Protokolls kommen höchstens auf einmal.
 const LOG_PAGE: u32 = 100;
@@ -53,9 +53,20 @@ pub async fn list(
             LoginSource::Local => Person::from_local_login(account, &setup),
             // Ohne diesen Anbieter kann sich die Person nicht anmelden und ist
             // deshalb auch kein Admin.
-            LoginSource::Oidc { issuer, admin_role } => oidc
+            LoginSource::Oidc {
+                issuer,
+                access_role,
+                admin_role,
+            } => oidc
                 .as_ref()
-                .and_then(|oidc| oidc.person(account, issuer, admin_role.as_deref()))
+                .and_then(|oidc| {
+                    oidc.person(
+                        account,
+                        issuer,
+                        access_role.as_deref(),
+                        admin_role.as_deref(),
+                    )
+                })
                 .unwrap_or_else(|| Person::from_keycloak_login(account, None)),
         };
         ListedAccount {
@@ -113,11 +124,14 @@ pub async fn change_permission(
         .store
         .change_permission(author, account, permission, enabled, now())
         .await??;
-    if exists {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(ApiError::UnknownAccount)
+    if !exists {
+        return Err(ApiError::UnknownAccount);
     }
+    // Ohne das Recht „Kurz teilen“ enden laufende Tempshares sofort (E17).
+    temp_share::recheck(&state).await;
+    // Davon hängt ab, welche Dateien die Geräte der Person bekommen.
+    state.sync.recheck_sign_ins();
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -144,6 +158,7 @@ pub async fn set_blocked(
         return Err(ApiError::NotLocalAccount);
     }
     state.sync.recheck_sign_ins();
+    temp_share::recheck(&state).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -161,6 +176,7 @@ pub async fn delete(
         return Err(ApiError::UnknownAccount);
     }
     state.sync.recheck_sign_ins();
+    temp_share::recheck(&state).await;
     info!("Konto {account} ist gelöscht, von {}", admin.account().id());
     Ok(StatusCode::NO_CONTENT)
 }

@@ -86,6 +86,7 @@ async fn copy_replaces_everything_that_was_there() {
         name: AccountName::new("Robin").unwrap(),
         issuer: "https://login.example.com".to_owned(),
         subject: "robin".to_owned(),
+        access_role: Some("planner".to_owned()),
         admin_role: Some("planner-admin".to_owned()),
     };
     let token = RefreshToken("Token".to_owned());

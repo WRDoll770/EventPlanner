@@ -16,6 +16,7 @@ use axum::{
     },
     routing::{get, post},
 };
+use ep_store::LoginSource;
 use openidconnect::{
     Audience, EndUserEmail, EndUserUsername, IdToken, IssuerUrl, JsonWebKeyId, JsonWebKeySet,
     PrivateSigningKey, StandardClaims, SubjectIdentifier,
@@ -32,6 +33,7 @@ use crate::auth::{
 };
 
 const CLIENT_ID: &str = "event-planner";
+const ACCESS_ROLE: &str = "planner";
 const ADMIN_ROLE: &str = "planner-admin";
 const HOUR: Duration = Duration::from_secs(60 * 60);
 
@@ -60,7 +62,12 @@ struct TokenPlan {
 }
 
 impl TokenPlan {
+    /// Mit der Zugangsrolle und diesen Rollen.
     fn new(roles: &[&str]) -> Self {
+        Self::with_only(&[&[ACCESS_ROLE], roles].concat())
+    }
+
+    fn with_only(roles: &[&str]) -> Self {
         Self {
             subject: "4711",
             username: "robin",
@@ -202,6 +209,7 @@ impl Provider {
             client_id: CLIENT_ID.to_owned(),
             client_secret: Some("client-geheimnis".to_owned()),
             redirect_urls: vec![callback_url("https://plan.example.com")],
+            access_role: Some(ACCESS_ROLE.to_owned()),
             admin_role: Some(ADMIN_ROLE.to_owned()),
             roles_claim: "realm_access.roles".to_owned(),
         }
@@ -453,23 +461,34 @@ async fn admin_from_the_provider_resets_every_local_password_except_the_local_ad
 }
 
 #[tokio::test]
-async fn only_the_configured_role_at_the_configured_place_makes_an_admin() {
+async fn only_configured_roles_at_the_configured_place_count() {
     let (provider, server) = start().await;
     for roles in [
         json!({}),
-        json!({ "roles": [ADMIN_ROLE], "is_admin": true }),
+        json!({ "roles": [ACCESS_ROLE, ADMIN_ROLE], "is_admin": true }),
         json!({ "realm_access": ADMIN_ROLE }),
-        json!({ "realm_access": { "roles": ADMIN_ROLE } }),
+        json!({ "realm_access": { "roles": ACCESS_ROLE } }),
         json!({ "realm_access": { "roles": [{ "name": ADMIN_ROLE }] } }),
-        json!({ "realm_access": { "roles": ["PLANNER-ADMIN", "planner"] } }),
-        json!({ "resource_access": { "other": { "roles": [ADMIN_ROLE] } } }),
+        json!({ "realm_access": { "roles": ["PLANNER-ADMIN", "Planner", "crew", ""] } }),
+        json!({ "resource_access": { "other": { "roles": [ACCESS_ROLE, ADMIN_ROLE] } } }),
     ] {
         let mut plan = TokenPlan::new(&[]);
         plan.roles = roles.clone();
-        let cookie = session_cookie(&provider.sign_in(&server, &plan).await);
-        let session = server.session(&cookie).await;
-        assert_eq!(session.body["is_admin"], false, "{roles}");
+        let answer = provider.sign_in(&server, &plan).await;
+        assert_no_session(&answer, 403);
+        assert!(
+            answer.text.contains("nicht freigeschaltet"),
+            "{}",
+            answer.text
+        );
     }
+    // Es entsteht auch kein Konto.
+    let accounts = server.store.accounts().await.unwrap();
+    assert!(
+        accounts
+            .iter()
+            .all(|account| account.source == LoginSource::Local)
+    );
 
     // Andere Anbieter schreiben Rollen woandershin.
     let mut config = provider.config();
@@ -479,6 +498,55 @@ async fn only_the_configured_role_at_the_configured_place_makes_an_admin() {
     plan.roles = json!({ "groups": [ADMIN_ROLE] });
     let cookie = session_cookie(&provider.sign_in(&server, &plan).await);
     assert_eq!(server.session(&cookie).await.body["is_admin"], true);
+}
+
+#[tokio::test]
+async fn admin_role_alone_is_enough_to_sign_in() {
+    let (provider, server) = start().await;
+    let plan = TokenPlan::with_only(&[ADMIN_ROLE]);
+    let cookie = session_cookie(&provider.sign_in(&server, &plan).await);
+    assert_eq!(server.session(&cookie).await.body["is_admin"], true);
+}
+
+#[tokio::test]
+async fn refused_login_also_ends_older_sessions() {
+    let (provider, server) = start().await;
+    let device = session_cookie(&provider.sign_in(&server, &TokenPlan::new(&[])).await);
+    let mut sam = TokenPlan::new(&[]);
+    sam.subject = "4712";
+    let other = session_cookie(&provider.sign_in(&server, &sam).await);
+
+    let revoked = TokenPlan::with_only(&["crew"]);
+    assert_no_session(&provider.sign_in(&server, &revoked).await, 403);
+    assert_eq!(server.session(&device).await.status, 401);
+    assert_eq!(server.session(&other).await.status, 200);
+
+    // Mit der Rolle geht es wieder, und die alte Sitzung bleibt beendet.
+    session_cookie(&provider.sign_in(&server, &TokenPlan::new(&[])).await);
+    assert_eq!(server.session(&device).await.status, 401);
+}
+
+#[tokio::test]
+async fn existing_sessions_need_the_access_role_that_is_configured_now() {
+    let (provider, mut server) = start().await;
+    let user = session_cookie(&provider.sign_in(&server, &TokenPlan::new(&[])).await);
+    let admin = TokenPlan {
+        subject: "4712",
+        ..TokenPlan::with_only(&[ADMIN_ROLE])
+    };
+    let admin = session_cookie(&provider.sign_in(&server, &admin).await);
+    for (access_role, status) in [
+        (Some("other"), 401),
+        // So startet ein Server, bei dem sie noch nie eingestellt war.
+        (None, 401),
+        (Some(ACCESS_ROLE), 200),
+    ] {
+        let mut config = provider.config();
+        config.access_role = access_role.map(str::to_owned);
+        server = server.restart(Some(config)).await;
+        assert_eq!(server.session(&user).await.status, status);
+        assert_eq!(server.session(&admin).await.status, 200);
+    }
 }
 
 #[tokio::test]

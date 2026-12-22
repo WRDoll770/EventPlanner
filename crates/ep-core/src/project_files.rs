@@ -4,11 +4,17 @@
 //! an verschiedenen Dateien, stören sie sich deshalb nie. Der Inhalt selbst
 //! liegt in der Dateiablage, im Verlauf stehen nur Prüfsumme und Größe.
 
-use std::{cmp::Reverse, collections::BTreeMap, error::Error, fmt, str::FromStr};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt,
+    str::FromStr,
+};
 
 use crate::{
-    Action, ConflictView, Displaced, Field, FileTree, History, Id, MergedEntry, ObjectRef,
-    ObjectState, Timestamp, TreeError, UpdateError, Value,
+    Action, ChangeContent, ConflictView, Displaced, Field, FileTree, History, Id, MergedEntry,
+    ObjectRef, ObjectState, Timestamp, TreeError, UpdateError, Value,
     edit::{Edit, changes},
 };
 
@@ -19,6 +25,20 @@ const FILE_FOLDER: &str = "file.folder";
 const FILE_CONTENT: &str = "file.content";
 const FOLDER_NAME: &str = "folder.name";
 const FOLDER_FOLDER: &str = "folder.folder";
+
+/// Macht diese Änderung ihr Objekt zu einer Datei oder einem Ordner?
+///
+/// Ein Projekt selbst ist nie eine Datei, egal was jemand daran schreibt.
+pub fn is_file_change(change: &ChangeContent) -> bool {
+    let ObjectRef { project, object } = change.object;
+    let Action::Set { field, .. } = &change.action else {
+        return false;
+    };
+    let is_file_field = ["file.", "folder."]
+        .iter()
+        .any(|start| field.as_str().starts_with(start));
+    is_file_field && object != project
+}
 
 /// Eine Datei oder ein Ordner, wie er sich aus dem Verlauf ergibt.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,7 +100,11 @@ impl FileNode {
     /// Damit Konflikte und Entscheidungen zählen, gehört hier der Verlauf aus
     /// [`ConflictView::current`] hinein.
     pub fn find(history: &History, object: ObjectRef) -> Option<Self> {
-        Self::from_state(object, &history.object_state(object)?).map(|(node, _)| node)
+        let state = history.object_state(object)?;
+        if state.is_deleted() {
+            return None;
+        }
+        Self::from_state(object, &state).map(|(node, _)| node)
     }
 
     /// Aktionen, die einen neuen Ordner anlegen.
@@ -145,9 +169,10 @@ impl FileNode {
         changes([edit], FileField::of_file).map_err(UpdateError::ChangedMeanwhile)
     }
 
-    /// Dazu kommt, wann der Eintrag zuletzt einsortiert wurde.
+    /// Auch für Gelöschtes. Dazu kommt, wann der Eintrag zuletzt einsortiert
+    /// wurde.
     fn from_state(object: ObjectRef, state: &ObjectState<'_>) -> Option<(Self, Timestamp)> {
-        if state.is_deleted() || object.object == object.project {
+        if object.object == object.project {
             return None;
         }
         let find = |name: &str| {
@@ -193,6 +218,10 @@ pub struct ProjectFiles {
     pub tree: FileTree,
     /// Einträge, die nicht im gewünschten Ordner liegen können.
     pub displaced: Vec<Displaced>,
+    /// Gelöschte Einträge mit dem Ordner, in dem sie zuletzt lagen.
+    deleted: BTreeMap<Id, Option<Id>>,
+    /// Freigaben für alles, was nicht in `tree` steht.
+    other_shares: BTreeSet<(Id, Id)>,
 }
 
 impl ProjectFiles {
@@ -201,12 +230,18 @@ impl ProjectFiles {
     pub fn from_history(history: &History, project: Id) -> Self {
         let mut nodes = BTreeMap::new();
         let mut entries = BTreeMap::new();
+        let mut deleted = BTreeMap::new();
         for object in history.objects().filter(|o| o.project == project) {
-            let state = history.object_state(object);
-            let found = state.and_then(|state| FileNode::from_state(object, &state));
-            let Some((node, placed_at)) = found else {
+            let Some(state) = history.object_state(object) else {
                 continue;
             };
+            let Some((node, placed_at)) = FileNode::from_state(object, &state) else {
+                continue;
+            };
+            if state.is_deleted() {
+                deleted.insert(object.object, node.folder);
+                continue;
+            }
             let entry = MergedEntry {
                 is_folder: node.kind == NodeKind::Folder,
                 parent: node.folder,
@@ -220,7 +255,35 @@ impl ProjectFiles {
             nodes,
             tree,
             displaced,
+            deleted,
+            other_shares: BTreeSet::new(),
         }
+    }
+
+    /// Fügt eine gespeicherte Freigabe hinzu, auch für einen gelöschten Eintrag.
+    pub fn add_share(&mut self, id: Id, account: Id) {
+        if self.tree.share_with(id, account).is_err() {
+            self.other_shares.insert((id, account));
+        }
+    }
+
+    /// Ist der Eintrag für das Konto freigegeben, direkt oder über einen Ordner?
+    ///
+    /// Gelöschte Einträge bleiben für alle sichtbar, die sie zuletzt sahen.
+    /// Sonst erführen deren Geräte nie, dass sie gelöscht sind.
+    pub fn is_shared_with(&self, id: Id, account: Id) -> bool {
+        let mut checked = BTreeSet::new();
+        let mut next = Some(id);
+        while let Some(id) = next
+            && checked.insert(id)
+        {
+            if self.tree.is_shared_with(id, account) || self.other_shares.contains(&(id, account)) {
+                return true;
+            }
+            // Bei vorhandenen Einträgen hat der Baum schon alle Ordner geprüft.
+            next = self.deleted.get(&id).copied().flatten();
+        }
+        false
     }
 
     /// Was direkt in einem Ordner liegt: erst Ordner, dann Dateien, jeweils

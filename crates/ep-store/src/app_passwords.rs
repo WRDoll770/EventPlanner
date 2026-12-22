@@ -3,7 +3,7 @@ use sqlx::{Row, sqlite::SqliteRow};
 
 use crate::{
     Store, StoreError, TokenHash,
-    accounts::{millis, read_id, read_name},
+    accounts::{LoginSource, millis, read_id, read_name, read_source},
     encoding::id_blob,
 };
 
@@ -22,6 +22,7 @@ pub struct AppPassword {
 pub struct AppPasswordOwner {
     pub account: Id,
     pub name: AccountName,
+    pub source: LoginSource,
     pub password_hash: TokenHash,
 }
 
@@ -89,13 +90,12 @@ impl Store {
         confirmed_after: WallTime,
     ) -> Result<Option<AppPasswordOwner>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, name, password_hash
-             FROM app_passwords JOIN accounts ON id = account
+            "SELECT id, name, password_hash, issuer, access_role, admin_role
+             FROM app_passwords JOIN accounts ON id = app_passwords.account
+             LEFT JOIN oidc_logins ON id = oidc_logins.account
              WHERE user_name = ? AND deleted = 0 AND NOT EXISTS (
-                 SELECT 1 FROM local_logins WHERE account = id AND blocked = 1
-             ) AND NOT EXISTS (
-                 SELECT 1 FROM oidc_logins WHERE account = id AND checked_at <= ?
-             )",
+                 SELECT 1 FROM local_logins WHERE local_logins.account = id AND blocked = 1
+             ) AND (issuer IS NULL OR checked_at > ?)",
         )
         .bind(user_name)
         .bind(millis(confirmed_after))
@@ -114,12 +114,14 @@ pub fn read_app_password(row: &SqliteRow) -> Result<AppPassword, StoreError> {
     })
 }
 
-/// Braucht `id` und `name` des Kontos und `password_hash` des Zugangs.
+/// Braucht `id` und `name` des Kontos, `password_hash` des Zugangs und die Spalten
+/// für [`read_source`].
 pub fn read_owner(row: &SqliteRow) -> Result<AppPasswordOwner, StoreError> {
     let hash: &[u8] = row.try_get("password_hash")?;
     Ok(AppPasswordOwner {
         account: read_id(row, "id")?,
         name: read_name(row, "name")?,
+        source: read_source(row)?,
         password_hash: hash.try_into().map_err(|_| StoreError::DamagedAccount {
             column: "password_hash",
         })?,

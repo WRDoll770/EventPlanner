@@ -13,7 +13,7 @@ workspace = true
 [dependencies]
 age = { version = "0.13.0", default-features = false }
 argon2 = "0.6.0"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+axum = { version = "0.8.9", default-features = false, features = ["form", "http1", "json", "query", "tokio", "ws"] }
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 base64 = "0.22.1"
 ep-calendar = { path = "../ep-calendar" }
@@ -28,6 +28,9 @@ openidconnect = { version = "4.1.0", default-features = false, features = ["reqw
 # Zertifikaten des Betriebssystems vertraut.
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-native-roots"] }
 humantime = "2.4.0"
+# Dieselbe Version wie in `reqwest`. Steht hier nur, um abgelehnte Zertifikate zu
+# erkennen.
+rustls = { version = "0.23.49", default-features = false, features = ["std"] }
 roxmltree = "0.21.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -41,10 +44,12 @@ tracing-subscriber = { version = "0.3.24", default-features = false, features = 
 
 [dev-dependencies]
 ep-sync = { path = "../ep-sync", features = ["client"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "crypto"] }
 rsa = "0.9.10"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 hyper-util = { version = "0.1.20", features = ["client-legacy", "http1", "tokio"] }
 libdav = "0.12.0"
 tempfile = "3.27.0"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }
 tokio-tungstenite = "0.29.0"
 tower = { version = "0.5.3", default-features = false, features = ["util"] }

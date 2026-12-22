@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-    Account, Action, Answer, Change, ConflictView, Field, InitialSetup, PermissionSet, Value,
+    Account, Action, Answer, Change, Choice, ConflictView, Field, InitialSetup, PermissionSet,
+    Scope, Value,
 };
 
 const KIM: Id = Id::from_u128(0x10);
@@ -25,6 +26,7 @@ fn person(id: Id, permissions: &[Permission]) -> Person {
 /// Der gespeicherte Stand des Hauptservers.
 #[derive(Default)]
 struct Server {
+    is_shared: bool,
     history: History,
     decisions: Decisions,
     may_resolve: BTreeSet<Id>,
@@ -39,6 +41,7 @@ impl Server {
         now: WallTime,
     ) -> Result<Accepted, NotAccepted> {
         let known = Known {
+            is_shared: self.is_shared,
             history: &self.history,
             decisions: &self.decisions,
             may_resolve: &self.may_resolve,
@@ -242,6 +245,7 @@ fn returned_decision_counts_unless_someone_answered_again() {
     };
     let readmit_to = |server: &Server, accepted: &Accepted| {
         let known = Known {
+            is_shared: server.is_shared,
             history: &server.history,
             decisions: &server.decisions,
             may_resolve: &server.may_resolve,
@@ -290,4 +294,77 @@ fn decision_about_something_unknown_is_outdated() {
         Server::default().receive(kim, Entry::Decision(decision), at(NOON)),
         Err(Refusal::Outdated.into())
     );
+}
+
+/// Die Regel gilt für jeden Eintrag zu einer Datei, die es schon gibt.
+#[test]
+fn existing_files_need_access() {
+    let editor = person(
+        KIM,
+        &[Permission::EditProjects, Permission::ResolveConflicts],
+    );
+    let sees_all = person(KIM, &[Permission::EditProjects, Permission::ViewAllFiles]);
+    let set = |id, field: &str| {
+        let mut content = change(id, KIM, NOON, "Plan.pdf");
+        content.action = Action::Set {
+            field: Field::new(field),
+            value: Value::Text("Plan.pdf".into()),
+        };
+        content
+    };
+    let mut delete = change(3, KIM, NOON, "");
+    delete.action = Action::Delete;
+    let decision = Decision {
+        timestamp: Timestamp::from_parts(at(NOON), 0, DEVICE),
+        author: KIM,
+        choice: Choice {
+            conflict: Id::from_u128(1),
+            object: CASE,
+            scope: Scope::Deletion,
+            contenders: BTreeSet::new(),
+            keep: Id::from_u128(1),
+        },
+    };
+    for field in ["file.name", "folder.name"] {
+        let mut server = Server::default();
+        // Anlegen darf jeder, der Projekte bearbeiten darf.
+        server
+            .receive(editor, Entry::Change(set(1, field)), at(NOON))
+            .unwrap();
+        // Auch ein Feld, das nicht zu Dateien gehört, ändert die Datei.
+        for entry in [
+            Entry::Change(set(2, field)),
+            Entry::Change(set(2, "title")),
+            Entry::Change(delete.clone()),
+            Entry::Decision(decision.clone()),
+        ] {
+            let refused = server.receive(editor, entry, at(NOON));
+            assert_eq!(refused, Err(Refusal::FileNotShared.into()));
+        }
+        let accepted = server.receive(sees_all, Entry::Change(set(4, field)), at(NOON));
+        assert!(accepted.is_ok());
+        server.is_shared = true;
+        for entry in [Entry::Change(set(5, field)), Entry::Change(delete.clone())] {
+            assert!(server.receive(editor, entry, at(NOON)).is_ok());
+        }
+    }
+}
+
+/// Sonst verschwände eine Aufgabe bei allen, die sie bisher sehen.
+#[test]
+fn nothing_else_turns_into_a_file() {
+    let kim = person(KIM, &[Permission::EditProjects, Permission::ViewAllFiles]);
+    let mut server = Server {
+        is_shared: true,
+        ..Server::default()
+    };
+    let task = change(1, KIM, NOON, "Aufgabe");
+    server.receive(kim, Entry::Change(task), at(NOON)).unwrap();
+    let mut hide = change(2, KIM, NOON, "");
+    hide.action = Action::Set {
+        field: Field::new("file.name"),
+        value: Value::Empty,
+    };
+    let refused = server.receive(kim, Entry::Change(hide), at(NOON));
+    assert_eq!(refused, Err(Refusal::DuplicateId.into()));
 }

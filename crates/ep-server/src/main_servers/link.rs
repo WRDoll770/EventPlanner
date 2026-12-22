@@ -8,7 +8,7 @@ use ep_sync::{
     BadSignature, LastKnown, PublicKey, SecretKey,
     peer::{
         ConnectError, FirstMessage, Hex, Lost, PeerFault, PeerHandshake, PeerReceiver, PeerSender,
-        SUPPORTED_VERSIONS, SecondMessage, Side, connect,
+        SUPPORTED_VERSIONS, SecondFrame, SecondMessage, Side, connect,
     },
 };
 use tokio::time::timeout;
@@ -143,11 +143,22 @@ pub async fn send_lists(
 
 /// Die nächste Nachricht. Nennt Server 2 einen Grund zum Trennen, ist das ein
 /// Fehler.
-pub async fn receive(receiver: &mut PeerReceiver) -> Result<SecondMessage, LinkError> {
-    match receiver.receive().await? {
-        SecondMessage::Fault { reason } => Err(reason.into()),
-        message => Ok(message),
+async fn receive(receiver: &mut PeerReceiver) -> Result<SecondMessage, LinkError> {
+    match receive_frame(receiver).await? {
+        SecondFrame::Message(message) => Ok(*message),
+        SecondFrame::Part(_) => Err(LinkError::Protocol),
     }
+}
+
+/// Wie [`receive`], aber auch für Stücke von Dateien.
+pub async fn receive_frame(receiver: &mut PeerReceiver) -> Result<SecondFrame, LinkError> {
+    let frame = receiver.receive_frame().await?;
+    if let SecondFrame::Message(message) = &frame
+        && let SecondMessage::Fault { reason } = **message
+    {
+        return Err(reason.into());
+    }
+    Ok(frame)
 }
 
 /// Warum Server 1 nicht mit Server 2 verbunden ist.

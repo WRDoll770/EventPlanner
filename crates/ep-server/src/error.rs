@@ -3,7 +3,9 @@ use axum::{
     http::{HeaderValue, StatusCode, header::RETRY_AFTER},
     response::{Html, IntoResponse, Response},
 };
-use ep_core::{AccessDenied, Denied, InvalidAccountName, MustWait, SetupAlreadyCompleted};
+use ep_core::{
+    AccessDenied, AccountName, Denied, InvalidAccountName, MustWait, SetupAlreadyCompleted,
+};
 use ep_store::{NotChosen, StoreError};
 use ep_sync::{client::BadAddress, peer::PeerFault};
 use serde_json::json;
@@ -60,6 +62,13 @@ pub enum ApiError {
     OidcUnavailable,
     /// Abgebrochen oder abgelehnt. Der Grund steht nur im Protokoll.
     OidcFailed,
+    /// Dem Konto fehlt beim Anbieter die Rolle für den Zugang.
+    OidcRoleMissing,
+    /// Dasselbe bei einer Probeanmeldung, für den lokalen Admin.
+    OidcTrialRefused {
+        name: AccountName,
+        access_role: Option<String>,
+    },
     /// Der Anbieter kennt den Client nicht oder das Secret ist falsch.
     OidcClientRejected,
     /// Eine Angabe in den Einstellungen des Anbieters ist unbrauchbar.
@@ -114,6 +123,8 @@ impl ApiError {
             | Self::AccountBlocked
             | Self::NewPasswordNeeded
             | Self::WrongDeviceKey
+            | Self::OidcRoleMissing
+            | Self::OidcTrialRefused { .. }
             | Self::Denied(_) => StatusCode::FORBIDDEN,
             Self::UnknownAccount
             | Self::UnknownFile
@@ -190,6 +201,21 @@ impl ApiError {
                  Mit Name und Passwort eines lokalen Kontos geht die Anmeldung weiterhin"
             }
             Self::OidcFailed => "Die Anmeldung hat nicht geklappt. Bitte versuch es noch einmal",
+            Self::OidcRoleMissing => {
+                "Dein Konto ist für den Event Planner nicht freigeschaltet. Bitte den Admin, \
+                 dir in Keycloak die Zugangsrolle zu geben, und melde dich dann neu an"
+            }
+            Self::OidcTrialRefused { name, access_role } => {
+                let role = access_role.as_deref().unwrap_or_default();
+                return format!(
+                    "Mit diesen Einstellungen dürfte sich {} nicht anmelden. Im Token steht \
+                     weder die Zugangsrolle „{role}“ noch die Adminrolle. Bitte prüf in \
+                     Keycloak, ob das Konto die Rolle hat und ob der Mapper „User Realm Role“ \
+                     sie ins ID-Token schreibt. Für ein anderes Konto melde dich zuerst in \
+                     Keycloak ab",
+                    name.as_str()
+                );
+            }
             Self::OidcClientRejected => {
                 "Der Anmeldedienst lehnt diesen Server ab. Wahrscheinlich stimmt in den \
                  Einstellungen das Client-Secret nicht. Bitte gib dem lokalen Admin Bescheid"
@@ -242,15 +268,22 @@ impl<T: Into<ApiError>> From<T> for PageError {
 
 impl IntoResponse for PageError {
     fn into_response(self) -> Response {
-        // Die Meldungen sind feste Texte und enthalten nichts aus der Anfrage.
         let page = format!(
             "<!doctype html>\n<html lang=\"de\">\n<meta charset=\"utf-8\">\n\
              <meta name=\"viewport\" content=\"width=device-width\">\n\
              <title>Anmeldung</title>\n<p>{}.</p>\n<p><a href=\"/\">Zur Startseite</a></p>\n",
-            self.0.message()
+            escape_html(&self.0.message())
         );
         (self.0.status(), Html(page)).into_response()
     }
+}
+
+/// Manche Texte kommen vom Anbieter, etwa Namen. Sie dürfen auf einer Seite nichts
+/// auslösen.
+pub fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 impl From<StoreError> for ApiError {

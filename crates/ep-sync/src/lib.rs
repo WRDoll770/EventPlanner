@@ -3,7 +3,8 @@
 //! Ohne die Funktion `client` enthält das Paket nur das Protokoll: Schlüssel,
 //! Unterschriften und Nachrichten. Damit arbeitet auch der Server. Mit `client`
 //! kommt die Seite des Geräts dazu, siehe [`SyncClient`](client::SyncClient). `peer`
-//! ist das Protokoll zwischen den beiden Hauptservern.
+//! ist das Protokoll zwischen den beiden Hauptservern, [`temp_share`] das für den
+//! Tempshare.
 //!
 //! Den Ablauf beschreibt `docs/ABGLEICH.md`.
 
@@ -19,6 +20,7 @@ pub mod peer;
 mod receipt;
 mod retry;
 mod server_list;
+pub mod temp_share;
 
 pub use device_pass::{PassError, PassRequest, SignedPass};
 pub use key::{BadSignature, PublicKey, SecretKey};
@@ -26,6 +28,8 @@ pub use message::{
     ClientMessage, DataState, Fault, Hello, LastKnown, Proof, SUPPORTED_VERSIONS, ServerMessage,
     Unreadable, Welcome, choose_version, limits,
 };
-pub use receipt::{EntryDigest, Handshake, Receipt, RefusalReceipt, SignedEntry, Standing};
+pub use receipt::{
+    EntryDigest, Handshake, Receipt, RefusalReceipt, SignedEntry, Standing, Withheld,
+};
 pub use retry::Retry;
 pub use server_list::accept_lists;
