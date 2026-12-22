@@ -235,3 +235,32 @@ progress { width: 100%; height: 10px; accent-color: var(--main); }
   .row { padding-inline: 2px; gap: 10px; }
   .check { gap: 10px; }
 }
+
+/* Stromplaner */
+/* Bleibt beim Scrollen stehen, denn der Hinweis muss immer zu sehen sein. */
+.safety { position: sticky; top: 0; z-index: 1; padding: 10px 16px; border: 1px solid var(--hot); border-radius: 10px; background: var(--bg); }
+.tools { display: flex; flex-wrap: wrap; gap: 12px; }
+.assumptions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 16px; border-radius: 10px; background: var(--panel); }
+.assumptions p { flex: 1 1 280px; }
+.issue { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 12px; padding: 10px; border-bottom: 1px solid var(--line); }
+.issue span { overflow-wrap: anywhere; }
+.issue.error, .issue.warn > b { color: var(--hot); }
+.feed { display: grid; gap: 10px; }
+.meters { display: grid; gap: 8px; }
+.meter { display: grid; grid-template-columns: 32px minmax(0, 1fr) 190px; gap: 12px; align-items: center; }
+.meter.over { color: var(--hot); }
+.meter.over progress { accent-color: var(--hot); }
+.circuit { padding: 10px; border-bottom: 1px solid var(--line); }
+.circuit-head { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chips:not(:empty) { padding-top: 8px; }
+.chip { padding: 6px 12px; font-size: 15px; overflow-wrap: anywhere; }
+.chip.problem { border-color: var(--hot); }
+.type { border-bottom: 1px solid var(--line); }
+.type > .row { border-bottom: 0; }
+.type > details { padding: 0 10px 10px; }
+@media (max-width: 600px) {
+  .tools .button { flex: 1 1 140px; }
+  .meter { grid-template-columns: 28px minmax(0, 1fr); }
+  .meter span { grid-column: 2; }
+}

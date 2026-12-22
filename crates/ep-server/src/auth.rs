@@ -1,5 +1,6 @@
-//! Ersteinrichtung, lokale Konten und Anmeldung.
+//! Ersteinrichtung, Konten und Anmeldung.
 
+mod oidc;
 mod password;
 mod token;
 
@@ -19,27 +20,32 @@ use ep_core::{
     Account, AccountName, Denied, LoginThrottle, PermissionSet, Person, SetupAlreadyCompleted,
     WallTime,
 };
-use ep_store::{LocalLogin, Store, TokenHash};
+use ep_store::{LocalLogin, LoginSource, Store, TokenHash};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{sync::Semaphore, time::timeout};
 use tracing::info;
 
 use crate::{
+    config::OidcConfig,
     error::ApiError,
     server::{AppState, Endpoint},
 };
+use oidc::Oidc;
 use token::{SessionToken, hash_from_request, random_id, removal_cookie};
 
 pub use password::Password;
 pub use token::SetupCode;
 
 /// So lange bleibt ein Gerät angemeldet, das sich nicht meldet (Entscheidung E3).
-/// Jede Nutzung verlängert die Sitzung wieder auf diese Dauer.
+/// Mit lokalem Konto verlängert jede Nutzung die Sitzung wieder auf diese Dauer.
 const SESSION_LIFETIME: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// So lange wartet eine Anfrage höchstens auf einen freien Platz zum Rechnen.
 const HASH_QUEUE_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub fn endpoints() -> [Endpoint; 7] {
+/// Hierhin schickt der OIDC-Anbieter den Browser nach der Anmeldung zurück.
+pub const OIDC_CALLBACK_PATH: &str = "/api/oidc/callback";
+
+pub fn endpoints() -> [Endpoint; 9] {
     [
         Endpoint::new(Method::POST, "/api/setup", complete_setup),
         Endpoint::new(Method::GET, "/api/session", show_session),
@@ -48,6 +54,8 @@ pub fn endpoints() -> [Endpoint; 7] {
         Endpoint::new(Method::PUT, "/api/password", change_password),
         Endpoint::new(Method::POST, "/api/accounts", create_account),
         Endpoint::new(Method::PUT, "/api/accounts/password", reset_password),
+        Endpoint::new(Method::GET, "/api/oidc/login", oidc::start),
+        Endpoint::new(Method::GET, OIDC_CALLBACK_PATH, oidc::finish),
     ]
 }
 
@@ -61,10 +69,12 @@ pub struct Auth {
     /// Wird geprüft, wenn es den Namen nicht gibt. Sonst verriete die schnellere
     /// Antwort, welche Konten es gibt.
     decoy_hash: String,
+    /// Fehlt, wenn nur lokale Konten eingestellt sind.
+    oidc: Option<Oidc>,
 }
 
 impl Auth {
-    pub fn new(setup_code: SetupCode) -> Self {
+    pub fn new(setup_code: SetupCode, oidc: Option<OidcConfig>) -> Self {
         let decoy: Password = serde_json::from_value("Attrappe".into()).expect("ist ein Text");
         Self {
             setup_code,
@@ -75,6 +85,7 @@ impl Auth {
             decoy_hash: decoy
                 .hash()
                 .expect("die Einstellungen von Argon2 sind gültig"),
+            oidc: oidc.map(Oidc::new),
         }
     }
 
@@ -133,6 +144,7 @@ impl Auth {
 pub struct SignedIn {
     pub person: Person,
     pub name: AccountName,
+    has_local_password: bool,
     session: TokenHash,
 }
 
@@ -147,10 +159,20 @@ impl FromRequestParts<AppState> for SignedIn {
             .session(&session, now, session_end(now))
             .await?
             .ok_or(ApiError::NotSignedIn)?;
-        let setup = state.store.initial_setup().await?;
+        let person = match &owner.source {
+            LoginSource::Local => {
+                Person::from_local_login(owner.account, &state.store.initial_setup().await?)
+            }
+            LoginSource::Oidc { issuer, admin_role } => {
+                let oidc = state.auth.oidc.as_ref().ok_or(ApiError::NotSignedIn)?;
+                oidc.person(owner.account, issuer, admin_role.as_deref())
+                    .ok_or(ApiError::NotSignedIn)?
+            }
+        };
         Ok(Self {
-            person: Person::from_local_login(owner.account, &setup),
+            person,
             name: owner.name,
+            has_local_password: owner.source == LoginSource::Local,
             session,
         })
     }
@@ -347,6 +369,10 @@ async fn change_password(
     signed_in: SignedIn,
     Body(request): Body<PasswordChange>,
 ) -> Result<StatusCode, ApiError> {
+    // Ein lokales Konto mit demselben Namen gehört jemand anderem.
+    if !signed_in.has_local_password {
+        return Err(ApiError::NoLocalPassword);
+    }
     if !request.new_password.has_valid_length() {
         return Err(ApiError::PasswordLength);
     }

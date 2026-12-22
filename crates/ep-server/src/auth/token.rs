@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 /// `__Host-` verlangt vom Browser: nur verschlüsselt, nur dieser Server, alle Pfade.
 const COOKIE_NAME: &str = "__Host-ep_session";
+const ATTEMPT_COOKIE_NAME: &str = "__Host-ep_login";
 /// Ohne leicht verwechselbare Zeichen: kein I, O, 0 und 1. Genau 32, damit jedes
 /// Zeichen gleich wahrscheinlich ist.
 const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -53,11 +54,7 @@ pub struct SessionToken(String);
 
 impl SessionToken {
     pub fn generate() -> Self {
-        let mut text = String::new();
-        for byte in random_bytes::<32>() {
-            write!(text, "{byte:02x}").expect("Schreiben in einen String gelingt immer");
-        }
-        Self(text)
+        Self(hex(&random_bytes::<32>()))
     }
 
     /// Das ist der einzige Teil, den der Server speichert.
@@ -68,18 +65,51 @@ impl SessionToken {
     pub fn cookie(&self) -> HeaderValue {
         // Ob die Sitzung noch gilt, entscheidet der Server. Das Cookie lebt so
         // lange, wie Browser es höchstens erlauben, und muss nie erneuert werden.
-        cookie(&self.0, 400 * 24 * 60 * 60)
+        cookie(COOKIE_NAME, &self.0, 400 * 24 * 60 * 60, "Strict")
+    }
+}
+
+/// Geheimnis eines Anmeldeversuchs beim OIDC-Anbieter. Liegt nur im Cookie des
+/// Browsers, der ihn begonnen hat.
+///
+/// Alle Werte für den Anbieter sind daraus berechnet. Der Server muss sich so
+/// nichts merken, und niemand kann seinen Speicher mit Versuchen füllen.
+pub struct LoginAttempt(String);
+
+impl LoginAttempt {
+    pub fn generate() -> Self {
+        Self(hex(&random_bytes::<32>()))
+    }
+
+    pub fn from_request(headers: &HeaderMap) -> Option<Self> {
+        cookie_value(headers, ATTEMPT_COOKIE_NAME).map(|value| Self(value.to_owned()))
+    }
+
+    /// Ein eigener Wert für jeden `purpose`. Aus einem lassen sich weder die
+    /// anderen noch das Geheimnis berechnen.
+    pub fn derive(&self, purpose: &str) -> String {
+        hex(&Sha256::digest(format!("{purpose}:{}", self.0)))
+    }
+
+    /// `Lax`, weil der Browser vom Anbieter zurückkommt, also von einer fremden
+    /// Website. Bei `Strict` fehlte das Cookie dann.
+    pub fn cookie(&self) -> HeaderValue {
+        cookie(ATTEMPT_COOKIE_NAME, &self.0, 10 * 60, "Lax")
+    }
+
+    pub fn removal_cookie() -> HeaderValue {
+        cookie(ATTEMPT_COOKIE_NAME, "", 0, "Lax")
     }
 }
 
 /// Löscht das Cookie im Browser.
 pub fn removal_cookie() -> HeaderValue {
-    cookie("", 0)
+    cookie(COOKIE_NAME, "", 0, "Strict")
 }
 
-fn cookie(value: &str, max_age: u32) -> HeaderValue {
+fn cookie(name: &str, value: &str, max_age: u32, same_site: &str) -> HeaderValue {
     let text = format!(
-        "{COOKIE_NAME}={value}; Path=/; Max-Age={max_age}; Secure; HttpOnly; SameSite=Strict"
+        "{name}={value}; Path=/; Max-Age={max_age}; Secure; HttpOnly; SameSite={same_site}"
     );
     let mut header = HeaderValue::try_from(text).expect("das Cookie besteht nur aus ASCII");
     // Dann zeigen auch HTTP-Bibliotheken den Wert nicht in ihrem Protokoll.
@@ -89,14 +119,18 @@ fn cookie(value: &str, max_age: u32) -> HeaderValue {
 
 /// Prüfsumme des Tokens, das die Anfrage mitschickt.
 pub fn hash_from_request(headers: &HeaderMap) -> Option<TokenHash> {
+    cookie_value(headers, COOKIE_NAME).map(hash)
+}
+
+fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(COOKIE)
         .iter()
         .filter_map(|header| header.to_str().ok())
         .flat_map(|header| header.split(';'))
         .find_map(|pair| {
-            let (name, value) = pair.trim().split_once('=')?;
-            (name == COOKIE_NAME).then(|| hash(value))
+            let (found, value) = pair.trim().split_once('=')?;
+            (found == name).then_some(value)
         })
 }
 
@@ -106,6 +140,14 @@ pub fn random_id() -> Id {
 
 fn hash(token: &str) -> TokenHash {
     Sha256::digest(token).into()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut text = String::new();
+    for byte in bytes {
+        write!(text, "{byte:02x}").expect("Schreiben in einen String gelingt immer");
+    }
+    text
 }
 
 fn random_bytes<const N: usize>() -> [u8; N] {
@@ -161,6 +203,29 @@ mod tests {
         let own = format!("theme=dark; {COOKIE_NAME}={}", token.0);
         headers.append(COOKIE, own.parse().unwrap());
         assert_eq!(hash_from_request(&headers), Some(token.hash()));
+    }
+
+    #[test]
+    fn login_attempt_yields_separate_values_and_survives_the_cookie() {
+        let attempt = LoginAttempt::generate();
+        let (state, nonce) = (attempt.derive("state"), attempt.derive("nonce"));
+        assert_ne!(state, nonce);
+        assert_ne!(LoginAttempt::generate().derive("state"), state);
+
+        let cookie = attempt.cookie();
+        assert!(cookie.is_sensitive());
+        let text = cookie.to_str().unwrap();
+        assert!(!text.contains(&state));
+        for attribute in ["; Path=/", "; Secure", "; HttpOnly", "; SameSite=Lax"] {
+            assert!(text.contains(attribute), "{text}");
+        }
+        let pair = text.split(';').next().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.append(COOKIE, pair.parse().unwrap());
+        let found = LoginAttempt::from_request(&headers).unwrap();
+        assert_eq!(found.derive("state"), state);
+        // Ein Anmeldeversuch ist noch keine Sitzung.
+        assert_eq!(hash_from_request(&headers), None);
     }
 
     #[test]
