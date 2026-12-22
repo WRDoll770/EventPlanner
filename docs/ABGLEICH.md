@@ -35,15 +35,32 @@ Ein Eintrag ist eine Änderung oder eine Entscheidung zu einem Konflikt. Alles l
 
 1. Das Gerät meldet sich mit dem Cookie der Anmeldung und schickt `hello`: Versionen, öffentlicher Schlüssel, Zufallswert.
 2. Der Server antwortet mit `welcome`: gewählte Version, Schlüssel, Zufallswert, Uhrzeit, Konto, Nummer der Serverliste und ob er endgültig bestätigt. Er unterschreibt das zusammen mit den Angaben des Geräts.
-3. Das Gerät prüft Unterschrift und Schlüssel. Dann schickt es `proof`: seine Unterschrift über dasselbe, die letzte Bestätigung, die es kennt, und die Kennung des Datenstands, zu dem sie gehört.
+3. Das Gerät prüft Unterschrift und Schlüssel. Dann schickt es `proof`: seine Unterschrift über dasselbe, die letzte Bestätigung, die es kennt, die Kennung des Datenstands, zu dem sie gehört, und die Nummern aller Plätze, zu denen es nur einen Platzhalter hat.
 4. Der Server schickt `ready` mit der Kennung seines Datenstands und der Nummer seiner letzten Bestätigung. Danach sendet jede Seite unabhängig:
    - das Gerät `push` mit seinem Postausgang, in Gruppen und in der Reihenfolge, in der die Einträge entstanden sind
    - der Server `confirmed` mit allem, was nach der letzten bekannten Bestätigung kam, auch von anderen Geräten, und jedes Neue sofort
+   - der Server `withheld` statt `confirmed` für alles, was die Person nicht sehen darf, siehe [Dateien](#dateien-nur-für-leute-mit-zugriff)
    - der Server `refused` für Abgelehntes und `fault`, wenn er die Verbindung mit einem Grund beendet
 
 Der Server nummeriert alles Bestätigte ohne Lücke. Die Bestätigung eines eigenen Eintrags ist seine Stelle in dieser Reihe. Fehlt eine Nummer, trennt das Gerät und fragt neu.
 
 Er speichert zuerst dauerhaft und bestätigt danach. Bricht die Verbindung dazwischen ab, schickt das Gerät den Eintrag noch einmal. Der Server erkennt ihn wieder, speichert nichts doppelt und bestätigt erneut, auch wenn das Recht inzwischen fehlt.
+
+## Dateien nur für Leute mit Zugriff
+
+Name, Ordner, Größe und Prüfsumme einer Datei bekommt nur ein Gerät, dessen Person die Datei sehen darf: weil die Datei oder ein Ordner darüber für sie freigegeben ist, weil sie „Alle Dateien sehen“ hat oder weil sie Admin ist. Für Ordner gilt dasselbe. Eine Datei ist dabei immer ganz sichtbar oder gar nicht, mit allen früheren Fassungen. Welche Änderung zu einer Datei gehört, sagt `is_file_change` in `ep-core`, wer sie sieht `ProjectFiles::is_shared_with`.
+
+1. An der Stelle jeder verborgenen Bestätigung schickt der Server einen Platzhalter: Nummer, Unterschrift der Bestätigung und Prüfsumme des Eintrags, alles vom Server unterschrieben. Die Nummern bleiben so ohne Lücke. Projekt und Datei nennt er nicht.
+2. Das Gerät merkt sich den Platz. Hat es den Eintrag schon, löscht es ihn.
+3. Bekommt die Person Zugriff, schickt der Server alle fehlenden Bestätigungen mit ihren alten Nummern als `confirmed`. Verliert sie ihn, schickt er für die alten Nummern `withheld`. Das geschieht sofort, wenn sich eine Freigabe, der Ordner oder ein Recht ändert, und sonst beim nächsten Verbinden, denn in `proof` steht, wozu das Gerät nur Platzhalter hat.
+
+Wer eine Datei oder einen Ordner anlegt, bekommt beim Bestätigen eine eigene Freigabe dafür. Das gilt auch, wenn der Eintrag nach einem Backup zurückkommt. Eine gelöschte Datei sehen weiter alle, die sie zuletzt sahen, sonst erführen ihre Geräte nichts von der Löschung.
+
+Ändern, löschen, wiederherstellen und entscheiden darf nur, wer die Datei sieht. Geprüft wird beim Annehmen. Aus etwas anderem, zum Beispiel einer Aufgabe, kann nachträglich keine Datei werden, sonst ließe es sich vor allen anderen verstecken.
+
+Server 2 bekommt immer alles, dazu die Freigaben mit der Kopie der Konten.
+
+Ein älteres Gerät nennt in `proof` keine Platzhalter. Muss der Server ihm etwas vorenthalten, beendet er die Verbindung mit der Bitte, die App zu aktualisieren. Ohne solche Dateien gleicht es ab wie bisher.
 
 ## Nach dem Einspielen eines Backups
 
@@ -63,13 +80,13 @@ Vorläufige Bestätigungen und solche von einem anderen Server zählen nicht. Ha
 ## Was nur der Server festlegt
 
 - **Verfasser:** Der Eintrag muss von der angemeldeten Person stammen. Änderungen einer anderen Person bleiben im Postausgang, bis sie sich wieder anmeldet.
-- **Rechte:** Der Server liest sie für jede Gruppe neu. Wer abgemeldet wird, bekommt spätestens nach 20 Sekunden nichts mehr, bei einer Sperre des Kontos sofort. Änderungen am Material brauchen „Material bearbeiten“, Änderungen an Wiki-Seiten „Wiki bearbeiten“, alle anderen „Projekte bearbeiten“, Entscheidungen „Konflikte entscheiden“. Einen Eintrag, der jemanden zum Admin macht, gibt es nicht.
+- **Rechte:** Der Server liest sie für jede Gruppe neu. Wer abgemeldet wird, bekommt spätestens nach 20 Sekunden nichts mehr, bei einer Sperre des Kontos sofort. Änderungen am Material brauchen „Material bearbeiten“, Änderungen an Wiki-Seiten „Wiki bearbeiten“, alle anderen „Projekte bearbeiten“, Entscheidungen „Konflikte entscheiden“. Bei einer Datei, die es schon gibt, kommt der Zugriff auf sie dazu. Einen Eintrag, der jemanden zum Admin macht, gibt es nicht.
 - **Recht zu entscheiden:** Ob die Person bei ihrer Änderung Konflikte entscheiden durfte, steht in der Bestätigung. So kommen alle Geräte zum selben Ergebnis.
 - **Endgültige Zeit:** Liegt die Zeit eines Eintrags in der Zukunft, gilt stattdessen die Zeit der Ankunft. Er kommt dabei immer nach allem, worauf er sich bezieht. Sonst gewänne ein Gerät mit falscher Uhr jeden Vergleich. Die ursprüngliche Zeit bleibt gespeichert, weil die Unterschrift des Geräts sonst nicht mehr passte.
 
 ## Ablehnungen
 
-Endgültig abgelehnt wird ein Eintrag, wenn das Recht fehlt, jemand anderes den Konflikt zuerst entschieden hat, der Konflikt so nicht mehr besteht, unter derselben Kennung etwas anderes gespeichert ist oder der Eintrag größer als 1 MiB ist.
+Endgültig abgelehnt wird ein Eintrag, wenn das Recht oder der Zugriff auf die Datei fehlt, jemand anderes den Konflikt zuerst entschieden hat, der Konflikt so nicht mehr besteht, unter derselben Kennung etwas anderes gespeichert ist oder der Eintrag größer als 1 MiB ist.
 
 Er verlässt dann den Postausgang und zählt nicht mehr zum sichtbaren Stand, bleibt aber mit dem Grund auf dem Gerät. Die Ablehnung ist unterschrieben und nennt die Prüfsumme des Eintrags. Das Gerät nimmt sie nur an, wenn es genau diesen Eintrag gerade gesendet hat.
 
@@ -95,13 +112,13 @@ Der Server prüft die Unterschrift des Geräts und merkt sich dessen Schlüssel.
 
 Ältere Nummern in einzelnen Bestätigungen sind in Ordnung, solange sie direkt vom heutigen Server 1 kommen, denn dann hat er den Eintrag. Leitet jemand anderes Bestätigungen weiter (#30, #31, #81), muss das Gerät sie zusätzlich mit `ServerList::check_confirmation` prüfen.
 
-Bestätigte Änderungen löscht kein Gerät. Regel 1 des Modells für zwei Hauptserver ist damit eingehalten.
+Bestätigte Änderungen löscht ein Gerät nur, wenn die Person eine Datei nicht mehr sehen darf. Für alles andere ist Regel 1 des Modells für zwei Hauptserver damit eingehalten. Geht eine verborgene Änderung auf dem Server verloren, kann dieses Gerät sie nicht zurückbringen, wohl aber jedes andere mit Zugriff.
 
 ## Versionen
 
 Beide Seiten nennen alle Versionen, die sie sprechen, und nehmen die neueste gemeinsame. Jede neue Version muss auch die vorherige weiter unterstützen, damit Apps und Server nicht gleichzeitig aktualisiert werden müssen. Bisher gibt es nur Version 1.
 
-Unbekannte zusätzliche Angaben in einer Nachricht werden übergangen. Eine neue Art von Nachricht geht deshalb auch ohne neue Version, solange nur die sie bekommen, die sie mit so einer Angabe ankündigen: `return` geht nur an Server, die in `ready` einen Datenstand nennen. Jede andere Änderung an den Nachrichten oder den unterschriebenen Bytes braucht eine neue Version. Ein Test hält die Form von Version 1 fest.
+Unbekannte zusätzliche Angaben in einer Nachricht werden übergangen. Eine neue Art von Nachricht geht deshalb auch ohne neue Version, solange nur die sie bekommen, die sie mit so einer Angabe ankündigen: `return` geht nur an Server, die in `ready` einen Datenstand nennen, `withheld` und die Ablehnung wegen fehlenden Zugriffs nur an Geräte, die in `proof` ihre Platzhalter nennen. Jede andere Änderung an den Nachrichten oder den unterschriebenen Bytes braucht eine neue Version. Ein Test hält die Form von Version 1 fest.
 
 ## Verbindung
 
@@ -116,8 +133,12 @@ Nach einer Abmeldung oder wenn ein anderer Server antwortet, versucht es das Ger
 
 ## Grenzen
 
-- Alle angemeldeten Konten bekommen alle Projekte und alle Seiten des Wikis. Rechte zum Ansehen einzelner Projekte gibt es in den Anforderungen nicht.
+- Alle angemeldeten Konten bekommen alle Projekte und alle Seiten des Wikis. Verborgen sind nur Dateien und Ordner. Rechte zum Ansehen einzelner Projekte gibt es in den Anforderungen nicht.
 - Ändert ein Admin die Rechte, erfährt ein verbundenes Gerät das erst aus einer Ablehnung oder über `GET /api/session`.
+- Aus den Platzhaltern lässt sich ablesen, wie viele Änderungen an verborgenen Dateien es gibt und wann sie ankamen.
+- Was die Person schon gesehen hat, kann sie sich gemerkt oder kopiert haben. Gelöscht wird es erst, wenn sich das Gerät wieder verbindet.
+- Freigaben, die nach einem Backup entstanden, fehlen nach dem Einspielen. Jemand muss sie neu erteilen. Eigene Dateien sieht jeder weiter.
+- Alle Nummern der Platzhalter stehen in `proof`. Bei mehr als etwa 400.000 wäre diese Nachricht zu groß.
 - Ist ein Backup älter als die Serverliste, etwa von vor dem Verbinden mit Server 2, gleichen die Geräte danach nicht mehr mit dem Server ab (#221).
 - Was ein Browser bestätigt bekam, bevor die Website frühere Bestätigungen aufhob, kann er nach dem Einspielen eines Backups nur zurückbringen, wenn es sein eigener Eintrag ist.
 - Baut eine angenommene Änderung auf einer abgelehnten auf, bleibt diese bei allen anderen als fehlend vermerkt (`ObjectState::missing`).

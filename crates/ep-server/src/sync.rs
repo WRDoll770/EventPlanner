@@ -1,7 +1,7 @@
 //! Abgleich mit den Geräten über einen WebSocket. Den Ablauf beschreibt
 //! `docs/ABGLEICH.md`.
 
-use std::{convert::Infallible, time::Duration};
+use std::{collections::BTreeSet, convert::Infallible, time::Duration};
 
 use axum::{
     extract::{
@@ -12,20 +12,21 @@ use axum::{
     response::Response,
 };
 use ep_core::{
-    Accepted, Confirmation, Entry, Id, Known, NotAccepted, Place, Signature, Term, judge,
+    Accepted, Confirmation, Entry, Id, Known, NotAccepted, Person, Place, Refusal, Signature, Term,
+    judge,
 };
-use ep_store::{Store, StoreError};
+use ep_store::{FileAccess, Store, StoreError};
 use ep_sync::{
     ClientMessage, DataState, Fault, Handshake, Hello, LastKnown, PublicKey, Receipt,
     RefusalReceipt, SUPPORTED_VERSIONS, SecretKey, ServerMessage, SignedEntry, Standing, Welcome,
-    choose_version, limits,
+    Withheld, choose_version, limits,
 };
 use futures_util::{
     SinkExt, StreamExt,
     stream::{SplitSink, SplitStream},
 };
 use tokio::{
-    sync::{OnceCell, mpsc, watch},
+    sync::{Mutex, OnceCell, mpsc, watch},
     time::{MissedTickBehavior, interval, timeout},
 };
 use tracing::{debug, error};
@@ -63,6 +64,8 @@ pub struct SyncState {
     news: watch::Sender<()>,
     /// Ändert sich, sobald Sitzungen vorzeitig enden.
     sign_ins: watch::Sender<()>,
+    /// Alle Dateien und Freigaben, damit nicht jede Verbindung sie selbst liest.
+    file_access: Mutex<Option<FileAccess>>,
 }
 
 impl SyncState {
@@ -71,7 +74,25 @@ impl SyncState {
             key: OnceCell::new(),
             news: watch::Sender::new(()),
             sign_ins: watch::Sender::new(()),
+            file_access: Mutex::default(),
         }
+    }
+
+    /// Nach jeder Änderung an Freigaben aufrufen, sobald sie gespeichert ist.
+    /// Alle Geräte bekommen dann, was sie jetzt sehen dürfen, und löschen, was
+    /// nicht mehr.
+    pub async fn shares_changed(&self) {
+        *self.file_access.lock().await = None;
+        self.news.send_replace(());
+    }
+
+    async fn file_access(&self, store: &Store) -> Result<FileAccess, StoreError> {
+        // Bleibt gesperrt, bis alles gelesen ist. Sonst könnte ein älterer Stand
+        // eine Änderung an den Freigaben überdauern.
+        let mut known = self.file_access.lock().await;
+        let access = store.file_access(known.as_ref()).await?;
+        *known = Some(access.clone());
+        Ok(access)
     }
 
     /// Trennt alle Geräte, deren Sitzung nicht mehr gilt, ohne auf das nächste
@@ -172,11 +193,10 @@ async fn connect(
                 .await
                 .unwrap_or(Err(End::Gone));
             let session = match accepted {
-                Ok((device, sent)) => Session {
+                Ok(device) => Session {
                     state: &state,
                     signed_in,
                     device,
-                    sent,
                 },
                 Err(End::Gone) => return,
                 Err(End::Fault(fault)) => {
@@ -233,12 +253,12 @@ async fn term(state: &AppState) -> Result<Term, End> {
 
 /// Einigt sich mit dem Gerät und prüft, dass es seinen Schlüssel hat.
 ///
-/// Liefert den Schlüssel und die Nummer, bis zu der das Gerät alles kennt.
+/// Liefert das Gerät mit dem, was es schon kennt.
 async fn shake_hands(
     state: &AppState,
     signed_in: &SignedIn,
     socket: &mut WebSocket,
-) -> Result<(PublicKey, u64), End> {
+) -> Result<Device, End> {
     let ClientMessage::Hello(hello) = receive(socket).await? else {
         return Err(Fault::BadMessage.into());
     };
@@ -292,17 +312,49 @@ async fn shake_hands(
         }),
     };
     send(socket, &ready).await?;
-    let sent = proof.last.filter(|_| resumed);
-    Ok((device, sent.map_or(0, |last| last.place.number)))
+    let sent = match proof.last {
+        Some(last) if resumed => last.place.number,
+        _ => 0,
+    };
+    Ok(Device {
+        key: device,
+        sent,
+        understands_withheld: proof.withheld.is_some(),
+        withheld: proof
+            .withheld
+            .into_iter()
+            .flatten()
+            .filter(|number| *number <= sent)
+            .collect(),
+    })
+}
+
+/// Ein Gerät, das sich ausgewiesen hat, und sein Stand beim Verbinden.
+struct Device {
+    key: PublicKey,
+    /// Bis zu dieser Nummer hat es zu jedem Platz einen Eintrag oder [`Withheld`].
+    sent: u64,
+    /// Ältere Geräte verstehen [`Withheld`] und [`Refusal::FileNotShared`] nicht.
+    understands_withheld: bool,
+    /// Plätze, zu denen es nur [`Withheld`] hat.
+    withheld: BTreeSet<u64>,
+}
+
+/// Was die Seite, die empfängt, an die Seite gibt, die sendet.
+enum Answer {
+    /// Danach endet die Verbindung.
+    Fault(Fault),
+    Refused(Vec<RefusalReceipt>),
+    /// Das Gerät fragt mit einem Eintrag nach, den der Server schon bestätigt
+    /// hat. Was es davon erfährt, entscheidet sich erst beim Senden.
+    Confirmed(Vec<u64>),
 }
 
 /// Eine Verbindung, auf der sich beide Seiten ausgewiesen haben.
 struct Session<'a> {
     state: &'a AppState,
     signed_in: SignedIn,
-    device: PublicKey,
-    /// Bis zu dieser Nummer hat das Gerät alles bekommen.
-    sent: u64,
+    device: Device,
 }
 
 impl Session<'_> {
@@ -316,7 +368,7 @@ impl Session<'_> {
             match end {
                 // Die Seite, die sendet, beendet danach die Verbindung.
                 End::Fault(fault) => {
-                    let _ = answers.send(ServerMessage::Fault(fault)).await;
+                    let _ = answers.send(Answer::Fault(fault)).await;
                 }
                 End::Gone if answers.is_closed() => {}
                 End::Gone => return,
@@ -338,7 +390,7 @@ impl Session<'_> {
     async fn receive_all(
         &self,
         stream: &mut SplitStream<WebSocket>,
-        answers: &mpsc::Sender<ServerMessage>,
+        answers: &mpsc::Sender<Answer>,
     ) -> Result<Infallible, End> {
         loop {
             let given = match receive(stream).await? {
@@ -355,16 +407,16 @@ impl Session<'_> {
     /// Prüft und speichert, was das Gerät schickt.
     ///
     /// Neues bestätigt nicht diese Antwort, sondern [`Session::send_all`] in der
-    /// allgemeinen Reihenfolge. Hier stehen nur Ablehnungen und Bestätigungen,
-    /// die das Gerät schon einmal bekommen haben müsste.
-    async fn accept(&self, entries: Vec<SignedEntry>) -> Result<Vec<ServerMessage>, End> {
-        let device = self.device.id();
+    /// allgemeinen Reihenfolge. Hier stehen nur Ablehnungen und Plätze, die das
+    /// Gerät schon einmal bekommen haben könnte.
+    async fn accept(&self, entries: Vec<SignedEntry>) -> Result<Vec<Answer>, End> {
+        let device = self.device.key.id();
         for signed in &entries {
             if signed.entry.timestamp().device() != device {
                 return Err(Fault::WrongSender.into());
             }
             signed
-                .verify(self.device)
+                .verify(self.device.key)
                 .map_err(|_| Fault::BadSignature)?;
             if signed.json_size() > limits::ENTRY {
                 return Err(Fault::BadMessage.into());
@@ -396,7 +448,7 @@ impl Session<'_> {
     /// Anders als bei [`Session::accept`] darf es von jedem Gerät und jeder
     /// Person stammen. Dass sie es schreiben durfte, hat der Server damals
     /// geprüft und unterschrieben.
-    async fn readmit(&self, receipts: Vec<Receipt>) -> Result<Vec<ServerMessage>, End> {
+    async fn readmit(&self, receipts: Vec<Receipt>) -> Result<Vec<Answer>, End> {
         self.signed_in.reload(self.state).await?;
         let key = server_key(self.state).await?;
         let store = &self.state.store;
@@ -422,21 +474,19 @@ impl Session<'_> {
         key: &SecretKey,
         entries: impl Iterator<Item = Entry>,
         outcomes: Vec<Result<Confirmation, NotAccepted>>,
-    ) -> Result<Vec<ServerMessage>, End> {
+    ) -> Result<Vec<Answer>, End> {
         self.state.sync.news.send_replace(());
 
-        let mut answers = Vec::new();
+        let mut confirmed = Vec::new();
         let mut refusals = Vec::new();
         for (entry, outcome) in entries.zip(outcomes) {
             match outcome {
-                Ok(confirmation) if confirmation.place.number <= self.sent => {
-                    let receipt = Receipt {
-                        standing: STANDING,
-                        confirmation,
-                    };
-                    answers.push(ServerMessage::Confirmed(vec![receipt]));
+                Ok(confirmation) => confirmed.push(confirmation.place.number),
+                Err(NotAccepted::Refused(Refusal::FileNotShared))
+                    if !self.device.understands_withheld =>
+                {
+                    return Err(Fault::Version.into());
                 }
-                Ok(_) => {}
                 Err(NotAccepted::Refused(refusal)) => {
                     refusals.push(RefusalReceipt::new(key, STANDING, &entry, refusal));
                 }
@@ -447,8 +497,12 @@ impl Session<'_> {
                 }
             }
         }
+        let mut answers = Vec::new();
+        if !confirmed.is_empty() {
+            answers.push(Answer::Confirmed(confirmed));
+        }
         if !refusals.is_empty() {
-            answers.push(ServerMessage::Refused(refusals));
+            answers.push(Answer::Refused(refusals));
         }
         Ok(answers)
     }
@@ -457,7 +511,7 @@ impl Session<'_> {
     async fn send_all(
         &self,
         mut sink: SplitSink<WebSocket, Message>,
-        mut answers: mpsc::Receiver<ServerMessage>,
+        mut answers: mpsc::Receiver<Answer>,
     ) {
         let result = self.send_until_end(&mut sink, &mut answers).await;
         let Err(end) = result;
@@ -470,72 +524,179 @@ impl Session<'_> {
     async fn send_until_end(
         &self,
         sink: &mut SplitSink<WebSocket, Message>,
-        answers: &mut mpsc::Receiver<ServerMessage>,
+        answers: &mut mpsc::Receiver<Answer>,
     ) -> Result<Infallible, End> {
         let mut news = self.state.sync.news.subscribe();
         let mut returned = self.state.copier.returned();
         let mut sign_ins = self.state.sync.sign_ins.subscribe();
         let mut ping = interval(PING_EVERY);
         ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut sent = self.sent;
+        let mut person = self.signed_in.person;
+        let mut progress = Progress {
+            sent: self.device.sent,
+            withheld: self.device.withheld.clone(),
+            checked: None,
+        };
         loop {
-            sent = self.send_confirmations(sink, sent).await?;
+            self.catch_up(sink, person, &mut progress).await?;
             tokio::select! {
                 changed = news.changed() => changed.map_err(|_| End::Gone)?,
                 changed = returned.changed() => changed.map_err(|_| End::Gone)?,
                 changed = sign_ins.changed() => {
                     changed.map_err(|_| End::Gone)?;
-                    self.signed_in.reload(self.state).await?;
+                    person = self.signed_in.reload(self.state).await?.person;
                 }
                 answer = answers.recv() => match answer.ok_or(End::Gone)? {
-                    ServerMessage::Fault(fault) => return Err(fault.into()),
-                    answer => send(sink, &answer).await?,
+                    Answer::Fault(fault) => return Err(fault.into()),
+                    Answer::Refused(refusals) => {
+                        send(sink, &ServerMessage::Refused(refusals)).await?;
+                    }
+                    Answer::Confirmed(numbers) => {
+                        // Alles andere kommt ohnehin der Reihe nach.
+                        let is_again = |number: &u64| {
+                            let is_known = *number <= self.device.sent
+                                || progress.withheld.contains(number);
+                            *number <= progress.sent && is_known
+                        };
+                        let numbers = numbers.into_iter().filter(is_again).collect();
+                        self.send_places(sink, numbers, &progress.withheld).await?;
+                    }
                 },
                 _ = ping.tick() => {
                     // Wer abgemeldet wurde, bekommt auch nichts Neues mehr.
-                    self.signed_in.reload(self.state).await?;
+                    person = self.signed_in.reload(self.state).await?.person;
                     send_raw(sink, Message::Ping(Vec::new().into())).await?;
                 }
             }
         }
     }
 
-    /// Sendet alles nach `sent` und liefert die Nummer des Letzten.
-    async fn send_confirmations(
+    /// Bringt das Gerät auf den Stand, den die Person jetzt sehen darf.
+    async fn catch_up(
         &self,
         sink: &mut SplitSink<WebSocket, Message>,
-        mut sent: u64,
-    ) -> Result<u64, End> {
-        loop {
-            let confirmations = self
-                .state
-                .store
-                .confirmations_after(sent, LOAD_AT_ONCE)
-                .await?;
-            let Some(last) = confirmations.last() else {
-                return Ok(sent);
-            };
-            sent = last.place.number;
-            let mut batch = Vec::new();
-            let mut size = 0;
-            for confirmation in confirmations {
-                let receipt = Receipt {
-                    standing: STANDING,
-                    confirmation,
-                };
-                size += receipt.json_size();
-                batch.push(receipt);
-                if size >= limits::BATCH {
-                    let batch = std::mem::take(&mut batch);
-                    send(sink, &ServerMessage::Confirmed(batch)).await?;
-                    size = 0;
-                }
+        person: Person,
+        progress: &mut Progress,
+    ) -> Result<(), End> {
+        let store = &self.state.store;
+        let access = self.state.sync.file_access(store).await?;
+        let is_checked = progress
+            .checked
+            .as_ref()
+            .is_some_and(|(before, checked)| *checked == person && before.has_same_files(&access));
+        if !is_checked {
+            let hidden = access.hidden_from(person);
+            if !hidden.is_empty() && !self.device.understands_withheld {
+                return Err(Fault::Version.into());
             }
-            if !batch.is_empty() {
-                send(sink, &ServerMessage::Confirmed(batch)).await?;
+            // Was das Gerät noch nicht hat, kommt unten der Reihe nach.
+            let known_hidden: BTreeSet<u64> = hidden.range(..=progress.sent).copied().collect();
+            let changed: Vec<u64> = known_hidden
+                .symmetric_difference(&progress.withheld)
+                .copied()
+                .collect();
+            progress.withheld = hidden;
+            self.send_places(sink, changed, &progress.withheld).await?;
+            progress.checked = Some((access.clone(), person));
+        }
+        // Zu neueren Bestätigungen fehlt noch, wer sie sehen darf. Dafür gibt es
+        // eine neue Meldung.
+        while progress.sent < access.newest() {
+            let mut confirmations = store
+                .confirmations_after(progress.sent, LOAD_AT_ONCE)
+                .await?;
+            confirmations.retain(|confirmation| confirmation.place.number <= access.newest());
+            let Some(last) = confirmations.last() else {
+                return Ok(());
+            };
+            let sent = last.place.number;
+            self.send_all_of(sink, confirmations, &progress.withheld)
+                .await?;
+            progress.sent = sent;
+        }
+        Ok(())
+    }
+
+    async fn send_places(
+        &self,
+        sink: &mut SplitSink<WebSocket, Message>,
+        numbers: Vec<u64>,
+        withheld: &BTreeSet<u64>,
+    ) -> Result<(), End> {
+        for numbers in numbers.chunks(LOAD_AT_ONCE as usize) {
+            let numbers = numbers.iter().copied();
+            let confirmations = self.state.store.confirmations_at(numbers).await?;
+            self.send_all_of(sink, confirmations, withheld).await?;
+        }
+        Ok(())
+    }
+
+    /// Sendet diese Bestätigungen in ihrer Reihenfolge. Von allen in `withheld`
+    /// erfährt das Gerät nur den Platz.
+    async fn send_all_of(
+        &self,
+        sink: &mut SplitSink<WebSocket, Message>,
+        confirmations: Vec<Confirmation>,
+        withheld: &BTreeSet<u64>,
+    ) -> Result<(), End> {
+        let key = server_key(self.state).await?;
+        let mut receipts = Vec::new();
+        let mut size = 0;
+        let mut places = Vec::new();
+        for confirmation in confirmations {
+            if withheld.contains(&confirmation.place.number) {
+                send_receipts(sink, &mut receipts).await?;
+                size = 0;
+                places.push(Withheld::new(key, &confirmation));
+                continue;
+            }
+            send_withheld(sink, &mut places).await?;
+            let receipt = Receipt {
+                standing: STANDING,
+                confirmation,
+            };
+            size += receipt.json_size();
+            receipts.push(receipt);
+            if size >= limits::BATCH {
+                send_receipts(sink, &mut receipts).await?;
+                size = 0;
             }
         }
+        send_receipts(sink, &mut receipts).await?;
+        send_withheld(sink, &mut places).await
     }
+}
+
+/// Was das Gerät auf dieser Verbindung schon hat.
+struct Progress {
+    /// Bis zu dieser Nummer hat es zu jedem Platz einen Eintrag oder [`Withheld`].
+    sent: u64,
+    /// Plätze, deren Inhalt es nicht hat oder nicht bekommen darf.
+    withheld: BTreeSet<u64>,
+    /// Wofür `withheld` berechnet ist.
+    checked: Option<(FileAccess, Person)>,
+}
+
+async fn send_receipts(
+    sink: &mut SplitSink<WebSocket, Message>,
+    receipts: &mut Vec<Receipt>,
+) -> Result<(), End> {
+    if receipts.is_empty() {
+        return Ok(());
+    }
+    let message = ServerMessage::Confirmed(std::mem::take(receipts));
+    send(sink, &message).await
+}
+
+async fn send_withheld(
+    sink: &mut SplitSink<WebSocket, Message>,
+    places: &mut Vec<Withheld>,
+) -> Result<(), End> {
+    if places.is_empty() {
+        return Ok(());
+    }
+    let message = ServerMessage::Withheld(std::mem::take(places));
+    send(sink, &message).await
 }
 
 /// Liest bis zum Ende, ohne etwas davon zu beachten.

@@ -46,6 +46,7 @@ const NOT_COPIED: &[&str] = &[
     // Gibt es nur auf Geräten.
     "refused_changes",
     "refused_decisions",
+    "withheld_confirmations",
     "main_server",
     // Das Client-Secret darin kann nur der eigene Server lesen (#161).
     "oidc_settings",

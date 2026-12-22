@@ -370,6 +370,7 @@ impl Session<'_> {
                     let turn = self.turn().await?;
                     let tables = std::mem::take(&mut tables);
                     self.state.store.replace_with_copy(&tables).await?;
+                    self.state.sync.shares_changed().await;
                     drop(turn);
                     answer(SecondMessage::RowsStored { revision }).await?;
                 }

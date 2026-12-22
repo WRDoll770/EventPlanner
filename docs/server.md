@@ -127,7 +127,7 @@ Hochladen lassen sich Dateien noch nicht (#235). Freigaben für Personen kennt d
 - Admins und Personen mit dem Recht „Alle Dateien sehen“ sehen alles, auch ohne in der Liste zu stehen.
 - Wer eine Datei nicht sehen darf, bekommt dieselbe Antwort wie bei einer, die es nicht gibt.
 - Freigeben braucht eine Verbindung zum Server. Eine zurückgenommene Freigabe gilt sofort nicht mehr.
-- Der Abgleich schickt die Einträge zu Dateien noch an alle Geräte. Das ändert #234.
+- Der Abgleich schickt Einträge zu Dateien nur an Geräte von Leuten mit Zugriff, siehe [ABGLEICH.md](ABGLEICH.md#dateien-nur-für-leute-mit-zugriff).
 
 ## Passwort vergessen
 
