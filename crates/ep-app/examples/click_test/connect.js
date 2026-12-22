@@ -10,8 +10,8 @@ await click("Mit Server verbinden");
 await shows("Server einrichten");
 fill("Einmalcode", CODE);
 fill("Name", "Kim");
-fill("Passwort, mindestens 12 Zeichen", "nur für Tests erfunden");
-fill("Passwort wiederholen", "nur für Tests erfunden");
+fill("Neues Passwort, mindestens 12 Zeichen", "nur für Tests erfunden");
+fill("Neues Passwort wiederholen", "nur für Tests erfunden");
 await click("Einrichten");
 await shows("Verbunden");
 
@@ -36,3 +36,16 @@ for (const path of ["health", "http://127.0.0.1:9/api/x"]) {
   const answer = await window.__TAURI__.core.invoke("request", { request }).then(() => "erlaubt", String);
   check(`${path}: ${answer}`, answer.includes("Ungültiges"));
 }
+
+// Kalender-Apps brauchen die Adresse des Servers und nicht die der Oberfläche.
+location.hash = "#/konto";
+await shows("Projekte im Kalender");
+fill("Für welches Gerät?", "Handy");
+await click("App-Passwort anlegen");
+await shows("Neues App-Passwort für „Handy“");
+const address = document.querySelector(".fresh-login code").textContent;
+check(`Adresse ${address}`, address === SERVER);
+location.hash = "#/keycloak";
+await shows(`Das geht nur im Browser. Öffne dort ${SERVER}`);
+location.hash = "#/";
+await shows("Winterklang");

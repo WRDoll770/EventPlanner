@@ -331,8 +331,9 @@ fn SetUp(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
                 return;
             }
             step.set(match api::sign_in(&name, &password).await {
-                // Beim nächsten Öffnen der Seite kommt die Frage nicht noch einmal.
-                Ok(()) if !info.has_oidc => Step::OfferLoginService,
+                // Beim nächsten Öffnen der Seite kommt die Frage nicht noch einmal. In der
+                // Desktop-App geht die Einrichtung nicht.
+                Ok(()) if !info.has_oidc && !is_desktop_app() => Step::OfferLoginService,
                 Ok(()) => next_step().await,
                 // Der Admin ist angelegt, nur das Anmelden fehlt noch.
                 Err(_) => Step::SignIn(ServerInfo {

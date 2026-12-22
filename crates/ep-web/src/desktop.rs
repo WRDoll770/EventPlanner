@@ -51,6 +51,7 @@ pub fn watch(state: AppState, session: Session) {
 /// die Seite gleich neu.
 fn show(place: &Place, session: Session) -> bool {
     let Place::SignedIn {
+        server,
         id,
         is_admin,
         link,
@@ -63,6 +64,7 @@ fn show(place: &Place, session: Session) -> bool {
     if session.account_id().map(|id| id.to_string()).as_ref() != Some(id) {
         return false;
     }
+    session.server.set(server.clone());
     session.is_admin.set(*is_admin);
     session.problem.set(problem.clone());
     session.connection.set(match link {
