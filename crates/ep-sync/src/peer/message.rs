@@ -64,6 +64,11 @@ pub enum FirstMessage {
     Files { files: Vec<FileInfo> },
     /// Als Nächstes kommt diese Datei.
     FileStart { file: FileInfo },
+    /// Auf diese Inhalte verweisen Einträge, aber Server 1 hat sie nicht.
+    FilesWanted { hashes: Vec<FileHash> },
+    /// Server 1 braucht das Stück ab dieser Stelle. Es kommt als [`super::Part`]
+    /// oder gar nicht, dann mit [`SecondMessage::PartMissing`].
+    PartWanted { hash: FileHash, offset: u64 },
 }
 
 /// Von Server 2 an Server 1.
@@ -115,6 +120,14 @@ pub enum SecondMessage {
     },
     /// Die Datei passt nicht zu ihrer Prüfsumme.
     FileDamaged {
+        hash: FileHash,
+    },
+    /// Diese der gefragten Dateien hat Server 2.
+    FilesFound {
+        files: Vec<FileInfo>,
+    },
+    /// Das gefragte Stück gibt es nicht oder es ist nicht lesbar.
+    PartMissing {
         hash: FileHash,
     },
     /// Letzte Nachricht vor dem Trennen.
@@ -428,6 +441,26 @@ mod tests {
     }
 
     #[test]
+    fn questions_for_files_keep_their_form() {
+        let hash = FileHash(ContentHash::from_bytes([10; 32]));
+        let digits = "0a".repeat(32);
+        for (message, expected) in [
+            (
+                FirstMessage::FilesWanted { hashes: vec![hash] },
+                format!(r#"{{"type":"files_wanted","hashes":["{digits}"]}}"#),
+            ),
+            (
+                FirstMessage::PartWanted { hash, offset: 7 },
+                format!(r#"{{"type":"part_wanted","hash":"{digits}","offset":7}}"#),
+            ),
+        ] {
+            assert_eq!(message.to_json(), expected);
+            let read = FirstMessage::from_json(&expected).ok().unwrap();
+            assert_eq!(read.to_json(), expected);
+        }
+    }
+
+    #[test]
     fn answers_survive_the_line() {
         let key = SecretKey::from_bytes(&[1; 32]);
         let server = |byte: u8| MainServer {
@@ -454,6 +487,8 @@ mod tests {
             },
             SecondMessage::FilesMissing { files: vec![file] },
             SecondMessage::FileStored { hash: file.hash },
+            SecondMessage::FilesFound { files: vec![file] },
+            SecondMessage::PartMissing { hash: file.hash },
             SecondMessage::Fault {
                 reason: PeerFault::Version,
             },
