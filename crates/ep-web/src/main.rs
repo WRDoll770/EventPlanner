@@ -9,6 +9,7 @@ mod checklist;
 mod conflict_cards;
 mod conflict_page;
 mod delete_dialog;
+mod deleted_list;
 mod dialog;
 mod dmx;
 mod field_history;

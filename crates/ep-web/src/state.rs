@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use ep_core::{
-    Action, Choice, Decision, Field, History, Id, Inventory, ObjectRef, PackingEntry, Project,
-    Rejected, StockItem, StockUnit, Task, WikiPage,
+    Action, Choice, Decision, DeletedObject, Field, History, Id, Inventory, ObjectRef,
+    PackingEntry, Project, Rejected, StockItem, StockUnit, Task, WikiPage,
 };
 use ep_web_store::{Snapshot, StoreError, WebStore};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
@@ -82,6 +82,9 @@ pub struct AppState {
     pub refusals: Memo<Vec<Refusal>>,
     /// Eigene Änderungen, die der Hauptserver abgelehnt hat.
     pub refused: Memo<Vec<RefusedGroup>>,
+    pub deleted: Memo<Vec<DeletedObject>>,
+    /// Kennung dieses Browsers, um eigene Löschungen zu erkennen.
+    pub device: Memo<Option<Id>>,
     /// Objekte, die noch auf keinem Hauptserver liegen.
     pub waiting: Memo<usize>,
     pub protection: RwSignal<Protection>,
@@ -145,6 +148,18 @@ impl AppState {
                 data.with(|data| match data {
                     Data::Ready(snapshot) => refused_groups(snapshot),
                     _ => Vec::new(),
+                })
+            }),
+            deleted: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => DeletedObject::all(&snapshot.current),
+                    _ => Vec::new(),
+                })
+            }),
+            device: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => snapshot.device,
+                    _ => None,
                 })
             }),
             waiting: Memo::new(move |_| {

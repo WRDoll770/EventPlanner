@@ -107,6 +107,28 @@ impl Store {
         read_confirmed(&changes, &decisions)
     }
 
+    /// Steht unter diesem Platz genau diese Bestätigung?
+    ///
+    /// Nach dem Einspielen eines Backups kann dieselbe Nummer inzwischen einem
+    /// anderen Eintrag gehören. Das zeigt erst die Unterschrift.
+    pub async fn has_confirmation(
+        &self,
+        place: Place,
+        server_signature: &Signature,
+    ) -> Result<bool, StoreError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1 FROM confirmations
+                 WHERE number = ? AND promotions = ? AND revision = ? AND signature = ?)",
+        )
+        .bind(to_sql(place.number))
+        .bind(place.term.promotions)
+        .bind(place.term.revision)
+        .bind(server_signature.as_bytes())
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Merkt sich den Schlüssel eines Geräts, damit sich seine Unterschriften
     /// auch später noch prüfen lassen.
     pub async fn remember_device(&self, id: Id, public_key: &[u8; 32]) -> Result<(), StoreError> {
@@ -732,7 +754,7 @@ fn read_refusal(row: &SqliteRow, table: &'static str) -> Result<Refusal, StoreEr
     parse_refusal(row.get("reason")?).ok_or_else(|| row.damaged("reason"))
 }
 
-fn read_key(row: &SqliteRow, column: &'static str) -> Result<[u8; 32], StoreError> {
+pub fn read_key(row: &SqliteRow, column: &'static str) -> Result<[u8; 32], StoreError> {
     let bytes: &[u8] = row.try_get(column)?;
     bytes
         .try_into()

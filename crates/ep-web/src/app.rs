@@ -5,6 +5,7 @@ use crate::{
     browser::current_route,
     conflict_page::ConflictPage,
     delete_dialog::DeleteDialog,
+    deleted_list::DeletedList,
     dmx::DmxDialogs,
     field_history::FieldHistoryDialog,
     format::count,
@@ -99,6 +100,7 @@ pub fn App() -> impl IntoView {
                         Route::WikiPage(id) => view! { <WikiPageView id /> }.into_any(),
                         Route::WikiHistory(id) => view! { <WikiHistory id /> }.into_any(),
                         Route::Conflicts => view! { <ConflictPage /> }.into_any(),
+                        Route::Deleted => view! { <DeletedList /> }.into_any(),
                         Route::Unknown => view! { <UnknownPage /> }.into_any(),
                     },
                 }}
@@ -160,6 +162,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                 | Route::Dmx(_)
         )
     };
+    let on_deleted = move || route.get() == Route::Deleted;
     let on_stock = move || matches!(route.get(), Route::Stock | Route::StockItem(_));
     let on_wiki = move || {
         matches!(
@@ -204,6 +207,13 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                         }}
                     </a>
                 </Show>
+                <a
+                    href=Route::Deleted.to_string()
+                    class:on=on_deleted
+                    aria-current=move || on_deleted().then_some("page")
+                >
+                    "Gelöschtes"
+                </a>
             </nav>
             <StorageStatus />
             <ThemeChoice />

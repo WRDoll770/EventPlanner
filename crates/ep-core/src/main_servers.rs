@@ -15,8 +15,8 @@ pub use connection::{
     Connection, Contact, SwitchTimes, choose_connection, temporary_server_should_run,
 };
 pub use list::{
-    ConfirmationCheck, Handling, ListRejected, MainServer, PublicKey, Role, RoleChangeError,
-    ServerList, SignedServerList, Term,
+    ConfirmationCheck, Handling, ListComparison, ListRejected, MainServer, PublicKey, Role,
+    RoleChangeError, ServerList, SignedServerList, Term, compare_lists,
 };
 
 #[cfg(test)]

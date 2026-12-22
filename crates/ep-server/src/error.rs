@@ -5,8 +5,11 @@ use axum::{
 };
 use ep_core::{Denied, InvalidAccountName, MustWait, SetupAlreadyCompleted};
 use ep_store::StoreError;
+use ep_sync::{client::BadAddress, peer::PeerFault};
 use serde_json::json;
 use tracing::error;
+
+use crate::main_servers::LinkError;
 
 /// Warum eine Anfrage scheitert. Der Text geht an die Person vor dem Gerät.
 #[derive(Debug)]
@@ -63,6 +66,11 @@ pub enum ApiError {
     OidcNotTested,
     /// Die Probeanmeldung gehört nicht zu den aktuellen Einstellungen.
     OidcTrialOutdated,
+    /// Dieser Server ist Server 2. Mit der Adresse von Server 1.
+    SecondServer(String),
+    BadAddress(BadAddress),
+    /// Der zweite Hauptserver lässt sich nicht verbinden.
+    NotConnected(LinkError),
     /// Die Ursache steht nur im Protokoll.
     Internal,
 }
@@ -104,7 +112,17 @@ impl ApiError {
             | Self::OidcTrialOutdated => StatusCode::CONFLICT,
             Self::MustWait(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::NeedsWebSocket => StatusCode::UPGRADE_REQUIRED,
-            Self::Busy | Self::OidcUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Busy | Self::OidcUnavailable | Self::SecondServer(_) => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+            Self::BadAddress(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::NotConnected(error) => match error {
+                LinkError::Role(_) | LinkError::Fault(PeerFault::AlreadySetUp) => {
+                    StatusCode::CONFLICT
+                }
+                LinkError::Fault(PeerFault::WrongCode) => StatusCode::FORBIDDEN,
+                _ => StatusCode::BAD_GATEWAY,
+            },
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -164,6 +182,13 @@ impl ApiError {
             Self::OidcTrialOutdated => {
                 "Diese Probeanmeldung gilt nicht mehr. Bitte starte sie noch einmal"
             }
+            Self::SecondServer(first) => {
+                return format!(
+                    "Dieser Server hält nur eine Kopie. Bitte nutze den Hauptserver {first}"
+                );
+            }
+            Self::BadAddress(error) => return error.to_string(),
+            Self::NotConnected(error) => return error.to_string(),
             Self::Internal => "Auf dem Server ist ein Fehler aufgetreten",
         };
         text.to_owned()
@@ -208,6 +233,21 @@ impl IntoResponse for PageError {
 impl From<StoreError> for ApiError {
     fn from(error: StoreError) -> Self {
         Self::internal(&error)
+    }
+}
+
+impl From<LinkError> for ApiError {
+    fn from(error: LinkError) -> Self {
+        match error {
+            LinkError::Store(error) => error.into(),
+            error => Self::NotConnected(error),
+        }
+    }
+}
+
+impl From<BadAddress> for ApiError {
+    fn from(error: BadAddress) -> Self {
+        Self::BadAddress(error)
     }
 }
 

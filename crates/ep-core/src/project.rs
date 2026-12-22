@@ -3,8 +3,7 @@
 use std::{error::Error, fmt};
 
 use crate::{
-    Action, ChangeContent, ConflictView, Date, Day, Field, History, Id, ObjectRef, ObjectState,
-    Period, Value,
+    Action, Date, Day, Field, History, Id, ObjectRef, ObjectState, Period, Value,
     edit::{Edit, changes, text_value},
 };
 
@@ -52,29 +51,6 @@ impl Project {
             .filter(|(object, _)| object.object == object.project)
             .filter_map(|(object, state)| Self::from_state(object.project, state))
             .collect();
-        Self::sort(&mut projects);
-        projects
-    }
-
-    /// Wie [`Self::all`], beachtet aber auch Konflikte und Entscheidungen.
-    pub fn all_resolved(view: &ConflictView<'_>) -> Vec<Self> {
-        let mut projects: Vec<Self> = view
-            .objects()
-            .filter(|object| object.object == object.project)
-            .filter_map(|object| {
-                let state = view.object(object)?;
-                (!state.is_deleted()).then(|| {
-                    Self::from_fields(object.project, |field| {
-                        Some(state.fields.get(field)?.current)
-                    })
-                })
-            })
-            .collect();
-        Self::sort(&mut projects);
-        projects
-    }
-
-    fn sort(projects: &mut [Self]) {
         projects.sort_by_cached_key(|project| {
             let days = project.period.map(|period| (period.first(), period.last()));
             (
@@ -84,21 +60,24 @@ impl Project {
                 project.id,
             )
         });
+        projects
     }
 
     fn from_state(id: Id, state: &ObjectState<'_>) -> Option<Self> {
-        (!state.is_deleted())
-            .then(|| Self::from_fields(id, |field| Some(state.fields.get(field)?.current)))
+        (!state.is_deleted()).then(|| Self::read(id, state))
     }
 
-    /// `current` liefert zu einer Angabe die geltende Änderung.
-    fn from_fields<'a>(id: Id, current: impl Fn(&Field) -> Option<&'a ChangeContent>) -> Self {
-        let text = |field: ProjectField| match &current(&field.to_field())?.action {
-            Action::Set {
-                value: Value::Text(text),
-                ..
-            } => Some(text.clone()),
-            _ => None,
+    /// Die Angaben, auch wenn es gelöscht ist.
+    pub(crate) fn read(id: Id, state: &ObjectState<'_>) -> Self {
+        let text = |field: ProjectField| {
+            let state = state.fields.get(&field.to_field())?;
+            match &state.current.action {
+                Action::Set {
+                    value: Value::Text(text),
+                    ..
+                } => Some(text.clone()),
+                _ => None,
+            }
         };
         Self {
             id,

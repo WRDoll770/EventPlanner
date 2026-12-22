@@ -19,7 +19,7 @@ base64 = "0.22.1"
 ep-calendar = { path = "../ep-calendar" }
 ep-core = { path = "../ep-core" }
 ep-store = { path = "../ep-store" }
-ep-sync = { path = "../ep-sync" }
+ep-sync = { path = "../ep-sync", features = ["peer"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4.4"
 rpassword = "7.5.5"

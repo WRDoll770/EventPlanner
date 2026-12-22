@@ -1,0 +1,99 @@
+# Zweiter Hauptserver
+
+> **Stand:** Server 2 lässt sich verbinden und hält eine laufende Kopie (#80). Weiterleiten, Einspringen und Rollentausch kommen mit #81, die Seite zum Verwalten und das Trennen mit #82, der Wechsel in den Apps mit #83.
+
+Was die beiden Server dürfen und warum, steht in [ARCHITEKTUR.md](ARCHITEKTUR.md#zwei-hauptserver).
+
+## Verbinden
+
+Du brauchst einen neuen, leeren Server unter einer eigenen Adresse mit HTTPS. Richte ihn **nicht** ein. In seinem Protokoll steht der Einmalcode:
+
+```sh
+docker compose logs | grep Einmalcode
+```
+
+Dann schickt ein Admin diese Anfrage an Server 1:
+
+`POST /api/main-servers/second`
+
+```json
+{
+  "address": "https://s2.example.com",
+  "code": "ABCDE-FGHJK-LMNPQ-RSTUV",
+  "own_address": "https://s1.example.com"
+}
+```
+
+`own_address` ist die Adresse von Server 1 selbst. Beide Adressen stehen danach in der Serverliste.
+
+Bricht das Verbinden ab, geht dieselbe Anfrage noch einmal. Server 2 nimmt den Code an, bis die Konten von Server 1 angekommen sind. Nach einem Neustart steht ein neuer im Protokoll.
+
+## Zustand
+
+`GET /api/main-servers` zeigt Admins, wie es um die Kopie steht:
+
+| Angabe | Bedeutung |
+| --- | --- |
+| `first` | Adresse von Server 1, leer ohne zweiten Server |
+| `second.address` | Adresse von Server 2 |
+| `second.is_connected` | Sind beide gerade verbunden? |
+| `second.is_complete` | Hat Server 2 gerade alles? |
+| `second.missing_changes` | So viele Änderungen fehlen ihm. Leer, wenn er sich seit dem Start von Server 1 nicht gemeldet hat. |
+| `second.missing_files` | So viele Dateien fehlen ihm, soweit bekannt |
+| `second.problem` | Warum die Verbindung getrennt ist oder eine Datei nicht ankommt |
+
+## Was Server 2 bekommt
+
+| Daten | Wie |
+| --- | --- |
+| Änderungen und Entscheidungen | einzeln, mit den Unterschriften von Gerät und Server 1. Server 2 prüft die von Server 1. |
+| Konten, Passwort-Hashes, App-Passwörter, Rechte und ihr Protokoll, Anmeldungen, Schlüssel der Geräte | nach jeder Änderung ganz, Server 2 ersetzt seine in einem Schritt |
+| Dateien | jeder Inhalt einmal, in Stücken von 256 KiB |
+| Serverlisten | alle, auch ältere. Geräte brauchen verpasste der Reihe nach. |
+
+Seinen geheimen Schlüssel gibt kein Server heraus. Passwörter kennt auch Server 1 nur als Hash, Sitzungen nur als Prüfsumme.
+
+Änderungen gehen vor: Zwischen zwei Stücken einer großen Datei kommt alles Neue zuerst dran.
+
+Eine neue Tabelle in der Datenbank gehört in `COPIED` oder `NOT_COPIED` in `crates/ep-store/src/server_copy.rs`. Ein Test schlägt an, wenn das jemand vergisst. Änderungen an kopierten Tabellen bemerkt die Datenbank selbst.
+
+## Ablauf
+
+Server 1 baut die Verbindung zu `/api/peer` auf Server 2 auf. Alles läuft als JSON über einen WebSocket, nur Dateien als Bytes. Die Nachrichten stehen in `crates/ep-sync/src/peer`.
+
+1. `hello` und `welcome`: Versionen, Schlüssel und Zufallswerte. Server 2 unterschreibt alles zusammen.
+2. Server 1 prüft Schlüssel und Unterschrift. Passt etwas nicht, trennt er, bevor er mehr verschickt als seinen öffentlichen Schlüssel.
+3. `proof`: Server 1 unterschreibt dasselbe. Server 2 lässt nur den Server 1 aus seiner Serverliste herein.
+4. `ready`: Server 2 nennt seine Serverlisten und die letzte Bestätigung, die er hat.
+5. Server 1 vergleicht die Listen, schickt fehlende und danach alles, was Server 2 noch nicht hat.
+
+Beim ersten Verbinden kennt noch keiner den Schlüssel des anderen. Dann beweisen sich beide, dass sie den Einmalcode kennen, ohne ihn zu verschicken. In den Beweis gehen beide Schlüssel ein. Deshalb kann sich niemand dazwischensetzen.
+
+Unverschlüsselt verbindet sich Server 1 nur mit dem eigenen Rechner.
+
+## Wenn etwas dazwischenkommt
+
+- **Verbindung weg oder Server 2 aus:** Server 1 arbeitet normal weiter und versucht es immer wieder, höchstens alle 30 Sekunden. Danach kommt nur, was fehlt. Angefangene Dateien gehen dort weiter, wo sie aufgehört haben.
+- **Zwei Verbindungen gleichzeitig:** Nur die neueste darf auf Server 2 schreiben.
+- **Server 1 hat ein Backup eingespielt:** Server 2 beginnt von vorn. Was Server 1 nicht mehr kennt, bleibt auf Server 2 als unbestätigt liegen. Konten und Rechte gelten so, wie sie im Backup stehen.
+- **Verschiedene Serverlisten mit derselben Nummer:** Server 1 überträgt nichts mehr und meldet es bei `problem`. Entscheiden muss ein Admin.
+- **Eine Datei ist auf Server 1 beschädigt:** Sie wird übersprungen und gemeldet, alle anderen kommen an.
+- **Verschiedene Versionen:** Unterscheidet sich der Aufbau der Datenbanken, ruht die Kopie, bis beide Server aktualisiert sind.
+
+## Grenzen
+
+- Server 2 beantwortet bisher nur `/health` und die Verbindung von Server 1. Alles andere lehnt er mit `503` und der Adresse von Server 1 ab. Sonst überschriebe die nächste Übertragung, was dort jemand ändert.
+- Trennen lässt sich Server 2 noch nicht (#82).
+- Die Einstellungen für Keycloak überträgt Server 1 noch nicht (#161).
+- Dateien, die Server 1 aufräumt, bleiben auf Server 2 liegen.
+- HTTPS endet wie bei den Geräten am Proxy vor Server 2. Zwischen Proxy und Server müssen die Daten auf demselben Rechner bleiben.
+
+## Testen
+
+```sh
+cargo test -p ep-server --test two_servers
+docker compose build
+scripts/test-two-servers.sh
+```
+
+Der erste Befehl trennt die Leitung zwischen zwei Servern an vielen Stellen. Das Skript startet zwei Container, lässt beide mitten in einer Datei abstürzen und vergleicht danach alle Daten.

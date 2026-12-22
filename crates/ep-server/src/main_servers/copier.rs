@@ -1,0 +1,550 @@
+//! Server 1 hält die Kopie auf Server 2 aktuell.
+//!
+//! Das läuft neben allem anderen. Ist Server 2 nicht da, merkt davon niemand
+//! etwas, und nach dem nächsten Verbinden kommt nur, was fehlt.
+
+use std::{
+    collections::{HashSet, VecDeque},
+    fs::File,
+    future::ready,
+    io::{Read, Seek, SeekFrom},
+    sync::Arc,
+    time::Duration,
+};
+
+use ep_core::{ListComparison, MainServer, Role, compare_lists};
+use ep_store::{ContentHash, FileStore, FileStoreError, Store, TableCopy};
+use ep_sync::{
+    Receipt, Retry, SecretKey, Standing,
+    client::device_key,
+    limits,
+    peer::{FileHash, FileInfo, FirstMessage, PART, Part, PeerSender, Row, SecondMessage},
+};
+use tokio::{
+    sync::{Notify, mpsc, watch},
+    time::{MissedTickBehavior, interval, sleep},
+};
+use tracing::{debug, error, info, warn};
+
+use super::link::{Expected, Greeted, LinkError, greet, receive, send_lists};
+use crate::auth::random_bytes;
+
+const PING_EVERY: Duration = Duration::from_secs(20);
+/// So viele Bestätigungen lädt der Server höchstens auf einmal.
+const LOAD_AT_ONCE: u32 = 100;
+/// So viele Dateien stehen höchstens in einer Nachricht.
+const FILES_AT_ONCE: usize = 1000;
+
+/// Wie es um die Kopie auf Server 2 steht.
+#[derive(Clone, Debug, Default)]
+pub struct CopyStatus {
+    pub link: Link,
+    /// Bis zu dieser Nummer hat Server 2 alles gespeichert. `None`, solange er
+    /// sich seit dem Start nicht gemeldet hat.
+    pub stored: Option<u64>,
+    /// Dieser Stand der Konten und Rechte liegt auf Server 2.
+    pub rows: Option<i64>,
+    pub files: FileStatus,
+}
+
+#[derive(Clone, Debug, Default)]
+pub enum Link {
+    #[default]
+    Connecting,
+    Online,
+    /// Mit dem Grund. Der nächste Versuch kommt von selbst.
+    Offline(String),
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileStatus {
+    /// Weiß Server 1 von jeder Datei, ob Server 2 sie hat?
+    pub are_compared: bool,
+    pub missing: usize,
+    /// So viele davon passen schon auf Server 1 nicht zu ihrer Prüfsumme.
+    pub damaged: usize,
+}
+
+/// Überträgt alles an Server 2, sobald es einen gibt.
+pub struct Copier {
+    store: Store,
+    pub(super) files: FileStore,
+    wake: Notify,
+    status: watch::Sender<CopyStatus>,
+}
+
+impl Copier {
+    pub fn new(store: Store, files: FileStore) -> Arc<Self> {
+        Arc::new(Self {
+            store,
+            files,
+            wake: Notify::new(),
+            status: watch::Sender::default(),
+        })
+    }
+
+    pub(super) fn status(&self) -> CopyStatus {
+        self.status.borrow().clone()
+    }
+
+    /// Versucht sofort zu verbinden, statt die nächste Pause abzuwarten.
+    pub(super) fn wake(&self) {
+        self.wake.notify_one();
+    }
+
+    /// Läuft, solange der Server läuft.
+    pub async fn run(&self) {
+        tokio::select! {
+            () = self.run_forever() => {}
+            () = self.store.closed() => {}
+        }
+    }
+
+    async fn run_forever(&self) {
+        let mut retry = Retry::default();
+        let mut last_problem = None;
+        loop {
+            let problem = match self.second_uninterrupted().await {
+                Ok(Some((key, second))) => self.copy(&key, &second, &mut retry).await,
+                Ok(None) => {
+                    self.wake.notified().await;
+                    continue;
+                }
+                Err(problem) => problem,
+            };
+            let text = problem.to_string();
+            // Ein ausgeschalteter Server 2 soll nicht das Protokoll füllen.
+            if last_problem.as_ref() == Some(&text) {
+                debug!("Server 2 ist weiter getrennt: {text}");
+            } else {
+                warn!(
+                    error = &problem as &dyn std::error::Error,
+                    "Server 2 ist getrennt. Server 1 versucht es weiter"
+                );
+            }
+            last_problem = Some(text.clone());
+            self.set_link(Link::Offline(text));
+            tokio::select! {
+                () = sleep(retry.next_pause(u32::from_ne_bytes(random_bytes()))) => {}
+                () = self.wake.notified() => {}
+            }
+        }
+    }
+
+    /// Fragt die Datenbank auch dann zu Ende, wenn der Server währenddessen
+    /// endet. Sonst bliebe eine halb geöffnete Verbindung übrig, und SQLite
+    /// räumte sein Journal nicht weg.
+    async fn second_uninterrupted(&self) -> Result<Option<(SecretKey, MainServer)>, LinkError> {
+        let store = self.store.clone();
+        let question = tokio::spawn(async move { second(&store).await });
+        // Scheitert nur, wenn der Server gerade endet.
+        question.await.unwrap_or(Err(LinkError::Lost))
+    }
+
+    /// Überträgt, bis die Verbindung endet, und liefert den Grund.
+    async fn copy(&self, key: &SecretKey, second: &MainServer, retry: &mut Retry) -> LinkError {
+        let greeted = match greet(&second.address, key, Expected::Key(second.key)).await {
+            Ok(greeted) => greeted,
+            Err(problem) => return problem,
+        };
+        let problem = self.transfer(greeted).await;
+        // Meldet Server 2 jedes Mal denselben Fehler, werden die Pausen länger.
+        if matches!(problem, LinkError::Lost) {
+            retry.reset();
+        }
+        problem
+    }
+
+    async fn transfer(&self, greeted: Greeted) -> LinkError {
+        let Greeted {
+            mut sender,
+            mut receiver,
+            lists,
+            last,
+            ..
+        } = greeted;
+        let prepare = async {
+            let ours = self.store.server_lists().await?;
+            match compare_lists(&ours, &lists) {
+                ListComparison::Same => {}
+                ListComparison::TheirsIsOlder(known) => {
+                    let is_new = |term| known.is_none_or(|known| term > known);
+                    let missing = ours.into_iter().filter(|s| is_new(s.list.term()));
+                    send_lists(&mut sender, &mut receiver, missing.collect()).await?;
+                }
+                ListComparison::TheirsIsNewer => return Err(LinkError::NewerList),
+                ListComparison::Conflict(term) => return Err(LinkError::ListConflict(term)),
+            }
+            let resumed = match &last {
+                Some(last) => {
+                    self.store
+                        .has_confirmation(last.place, &last.signature)
+                        .await?
+                }
+                None => true,
+            };
+            sender.send(&FirstMessage::Begin { resumed }).await?;
+            Ok(last.filter(|_| resumed).map_or(0, |last| last.place.number))
+        };
+        let sent = match prepare.await {
+            Ok(sent) => sent,
+            Err(problem) => return problem,
+        };
+        info!("Server 2 ist verbunden");
+        self.status.send_replace(CopyStatus {
+            link: Link::Online,
+            stored: Some(sent),
+            ..CopyStatus::default()
+        });
+
+        // Ohne Grenze, damit sich beide Seiten nicht gegenseitig blockieren.
+        // Mehr als eine Antwort je gesendeter Nachricht kommt nicht.
+        let (answers, incoming) = mpsc::unbounded_channel();
+        let receiving = async {
+            loop {
+                match receive(&mut receiver).await {
+                    // Scheitert nur, wenn das Senden schon beendet ist.
+                    Ok(message) => drop(answers.send(message)),
+                    Err(problem) => return problem,
+                }
+            }
+        };
+        let mut transfer = Transfer {
+            copier: self,
+            sender,
+            sent,
+            rows: None,
+            offered: HashSet::new(),
+            open_offers: 0,
+            waiting: VecDeque::new(),
+            current: None,
+        };
+        tokio::select! {
+            problem = receiving => problem,
+            problem = transfer.run(incoming) => problem,
+        }
+    }
+
+    fn set_link(&self, link: Link) {
+        self.status.send_modify(|status| status.link = link);
+    }
+}
+
+/// Server 2, falls es ihn gibt und dieser Server Server 1 ist.
+async fn second(store: &Store) -> Result<Option<(SecretKey, MainServer)>, LinkError> {
+    let Some(list) = store.server_list().await? else {
+        return Ok(None);
+    };
+    let key = device_key(store).await?;
+    if list.role_of(key.public().into()) != Some(Role::First) {
+        return Ok(None);
+    }
+    Ok(list.second().map(|second| (key, second.clone())))
+}
+
+/// Eine Verbindung, über die gerade Daten laufen.
+struct Transfer<'a> {
+    copier: &'a Copier,
+    sender: PeerSender,
+    /// Bis zu dieser Nummer sind alle Bestätigungen verschickt.
+    sent: u64,
+    /// Dieser Stand der Konten und Rechte ist verschickt.
+    rows: Option<i64>,
+    /// Nach diesen Dateien hat Server 1 schon gefragt.
+    offered: HashSet<ContentHash>,
+    /// So viele dieser Fragen sind noch offen.
+    open_offers: usize,
+    /// Diese Dateien fehlen Server 2 noch.
+    waiting: VecDeque<FileInfo>,
+    current: Option<Sending>,
+}
+
+/// Wie weit die Datei ist, die gerade übertragen wird.
+enum Sending {
+    /// Server 2 sagt gleich, ab wo sie ihm fehlt.
+    Announced(FileInfo),
+    Reading {
+        info: FileInfo,
+        file: File,
+        left: u64,
+    },
+    /// Alles ist verschickt, Server 2 prüft noch.
+    Checking(FileInfo),
+}
+
+impl Sending {
+    fn hash(&self) -> FileHash {
+        match self {
+            Self::Announced(info) | Self::Reading { info, .. } | Self::Checking(info) => info.hash,
+        }
+    }
+}
+
+impl Transfer<'_> {
+    async fn run(&mut self, mut incoming: mpsc::UnboundedReceiver<SecondMessage>) -> LinkError {
+        match self.run_until_end(&mut incoming).await {
+            Ok(never) => match never {},
+            Err(problem) => problem,
+        }
+    }
+
+    /// Änderungen gehen immer vor. Von einer Datei kommt dazwischen höchstens ein
+    /// Stück, auch eine große hält deshalb nichts auf.
+    async fn run_until_end(
+        &mut self,
+        incoming: &mut mpsc::UnboundedReceiver<SecondMessage>,
+    ) -> Result<std::convert::Infallible, LinkError> {
+        let mut saved = self.copier.store.saved();
+        let mut added = self.copier.files.added();
+        let mut ping = interval(PING_EVERY);
+        ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut has_changes = true;
+        let mut has_files = true;
+        loop {
+            if has_changes {
+                self.send_rows().await?;
+                has_changes = self.send_confirmations().await?;
+            }
+            if has_files {
+                self.offer_files().await?;
+                has_files = false;
+            }
+            self.start_next_file().await?;
+            let is_reading = matches!(self.current, Some(Sending::Reading { .. }));
+            tokio::select! {
+                biased;
+                message = incoming.recv() => {
+                    self.handle(message.ok_or(LinkError::Lost)?).await?;
+                }
+                _ = ping.tick() => self.sender.ping().await?,
+                changed = added.changed() => {
+                    changed.map_err(|_| LinkError::Lost)?;
+                    has_files = true;
+                }
+                changed = saved.changed() => {
+                    changed.map_err(|_| LinkError::Lost)?;
+                    has_changes = true;
+                }
+                () = ready(()), if has_changes || is_reading => {
+                    if !has_changes {
+                        self.send_part().await?;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Schickt Konten und Rechte ganz, wenn sich dort etwas geändert hat.
+    async fn send_rows(&mut self) -> Result<(), LinkError> {
+        let store = &self.copier.store;
+        if self.rows == Some(store.copy_revision().await?) {
+            return Ok(());
+        }
+        let copy = store.server_copy().await?;
+        for TableCopy { table, rows } in copy.tables {
+            let mut batch = Vec::new();
+            let mut size = 0;
+            for row in rows.into_iter().map(Row) {
+                size += row.json_size();
+                batch.push(row);
+                if size >= limits::BATCH {
+                    self.send_batch(&table, std::mem::take(&mut batch)).await?;
+                    size = 0;
+                }
+            }
+            // Auch eine leere Tabelle muss Server 2 leeren.
+            self.send_batch(&table, batch).await?;
+        }
+        let revision = copy.revision;
+        self.sender
+            .send(&FirstMessage::RowsComplete { revision })
+            .await?;
+        self.rows = Some(revision);
+        Ok(())
+    }
+
+    async fn send_batch(&mut self, table: &str, rows: Vec<Row>) -> Result<(), LinkError> {
+        let table = table.to_owned();
+        Ok(self
+            .sender
+            .send(&FirstMessage::Rows { table, rows })
+            .await?)
+    }
+
+    /// Schickt die nächsten Bestätigungen. Liefert, ob es noch mehr gibt.
+    async fn send_confirmations(&mut self) -> Result<bool, LinkError> {
+        let store = &self.copier.store;
+        let confirmations = store.confirmations_after(self.sent, LOAD_AT_ONCE).await?;
+        let mut receipts = Vec::new();
+        let mut size = 0;
+        for confirmation in confirmations {
+            let number = confirmation.place.number;
+            let receipt = Receipt {
+                standing: Standing::Final,
+                confirmation,
+            };
+            size += receipt.json_size();
+            receipts.push(receipt);
+            self.sent = number;
+            if size >= limits::BATCH {
+                break;
+            }
+        }
+        if receipts.is_empty() {
+            return Ok(false);
+        }
+        self.sender
+            .send(&FirstMessage::Confirmed { receipts })
+            .await?;
+        Ok(true)
+    }
+
+    /// Fragt, welche der neuen Dateien Server 2 fehlen.
+    async fn offer_files(&mut self) -> Result<(), LinkError> {
+        let files = self.copier.files.clone();
+        let mut found = blocking(move || files.list()).await?;
+        found.retain(|(hash, _)| self.offered.insert(*hash));
+        for batch in found.chunks(FILES_AT_ONCE) {
+            let files = batch
+                .iter()
+                .map(|(hash, size)| FileInfo {
+                    hash: FileHash(*hash),
+                    size: *size,
+                })
+                .collect();
+            self.sender.send(&FirstMessage::Files { files }).await?;
+            self.open_offers += 1;
+        }
+        self.set_files(|_| {});
+        Ok(())
+    }
+
+    async fn start_next_file(&mut self) -> Result<(), LinkError> {
+        if self.current.is_none()
+            && let Some(file) = self.waiting.pop_front()
+        {
+            self.sender.send(&FirstMessage::FileStart { file }).await?;
+            self.current = Some(Sending::Announced(file));
+        }
+        Ok(())
+    }
+
+    async fn handle(&mut self, message: SecondMessage) -> Result<(), LinkError> {
+        let status = &self.copier.status;
+        match message {
+            SecondMessage::Stored { number } => {
+                status.send_modify(|status| status.stored = Some(number));
+            }
+            SecondMessage::RowsStored { revision } => {
+                status.send_modify(|status| status.rows = Some(revision));
+            }
+            SecondMessage::FilesMissing { files } => {
+                self.open_offers = self.open_offers.checked_sub(1).ok_or(LinkError::Protocol)?;
+                self.set_files(|status| status.missing += files.len());
+                self.waiting.extend(files);
+            }
+            SecondMessage::FileFrom { offset } => {
+                let Some(Sending::Announced(info)) = self.current else {
+                    return Err(LinkError::Protocol);
+                };
+                let left = info.size.checked_sub(offset).ok_or(LinkError::Protocol)?;
+                self.current = self.open(info, offset).await?.map(|file| Sending::Reading {
+                    info,
+                    file,
+                    left,
+                });
+                if self.current.is_none() {
+                    // Server 1 braucht sie nicht mehr.
+                    self.set_files(|status| status.missing -= 1);
+                }
+            }
+            SecondMessage::FileStored { hash } => {
+                self.finish(hash)?;
+                self.set_files(|status| status.missing -= 1);
+            }
+            SecondMessage::FileDamaged { hash } => {
+                self.finish(hash)?;
+                self.report_damage(hash);
+            }
+            _ => return Err(LinkError::Protocol),
+        }
+        Ok(())
+    }
+
+    async fn open(&self, info: FileInfo, offset: u64) -> Result<Option<File>, LinkError> {
+        let files = self.copier.files.clone();
+        blocking(move || {
+            let Some(stored) = files.find(info.hash.0)? else {
+                return Ok(None);
+            };
+            let mut file = stored.open()?;
+            file.seek(SeekFrom::Start(offset))?;
+            Ok(Some(file))
+        })
+        .await
+    }
+
+    async fn send_part(&mut self) -> Result<(), LinkError> {
+        let Some(Sending::Reading {
+            info,
+            mut file,
+            left,
+        }) = self.current.take()
+        else {
+            return Ok(());
+        };
+        let (file, bytes) = blocking(move || {
+            let mut bytes = Vec::new();
+            file.by_ref()
+                .take(left.min(PART as u64))
+                .read_to_end(&mut bytes)?;
+            Ok((file, bytes))
+        })
+        .await?;
+        if bytes.is_empty() {
+            // Die Datei ist kürzer geworden, seit Server 1 sie angeboten hat.
+            self.report_damage(info.hash);
+            return Ok(());
+        }
+        let left = left - bytes.len() as u64;
+        self.sender.send_part(&Part::new(bytes)).await?;
+        self.current = Some(if left == 0 {
+            Sending::Checking(info)
+        } else {
+            Sending::Reading { info, file, left }
+        });
+        Ok(())
+    }
+
+    fn finish(&mut self, hash: FileHash) -> Result<(), LinkError> {
+        match self.current.take() {
+            Some(sending) if sending.hash() == hash => Ok(()),
+            _ => Err(LinkError::Protocol),
+        }
+    }
+
+    /// Ein neuer Versuch hilft erst nach dem nächsten Verbinden. Sonst ginge
+    /// dieselbe beschädigte Datei endlos über die Leitung.
+    fn report_damage(&self, hash: FileHash) {
+        error!(hash = %hash.0, "Eine Datei auf Server 1 passt nicht zu ihrer Prüfsumme");
+        self.set_files(|status| status.damaged += 1);
+    }
+
+    fn set_files(&self, change: impl FnOnce(&mut FileStatus)) {
+        self.copier.status.send_modify(|status| {
+            status.files.are_compared = self.open_offers == 0;
+            change(&mut status.files);
+        });
+    }
+}
+
+/// Führt etwas aus, das auf das Laufwerk wartet.
+pub async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, FileStoreError> + Send + 'static,
+) -> Result<T, LinkError> {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(result) => Ok(result?),
+        // Die Arbeit ist abgestürzt oder der Server wird beendet.
+        Err(_) => Err(LinkError::Lost),
+    }
+}

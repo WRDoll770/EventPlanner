@@ -1,6 +1,6 @@
 # Abgleich zwischen Gerät und Hauptserver
 
-> **Stand:** Gebaut für einen Hauptserver, die Desktop-Apps (#19) und die Website (#21). Der Wechsel zwischen zwei Hauptservern kommt mit #80 bis #83, der temporäre Server mit #30.
+> **Stand:** Gebaut für einen Hauptserver, die Desktop-Apps (#19) und die Website (#21). Den zweiten Hauptserver beschreibt [ZWEITER-SERVER.md](ZWEITER-SERVER.md), der Wechsel dorthin kommt mit #81 und #83, der temporäre Server mit #30.
 
 Der Ablauf folgt den Regeln aus [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md).
 
@@ -78,7 +78,7 @@ Der Server prüft die Unterschrift des Geräts und merkt sich dessen Schlüssel.
 
 `standing` sagt, ob ein Server endgültig (`final`) oder nur vorläufig (`provisional`) antwortet. Nach einer vorläufigen Antwort bleibt der Eintrag im Postausgang. Das Gerät sendet ihn auf dieser Verbindung nicht noch einmal, auf der nächsten schon.
 
-`term` ist die Nummer der Serverliste aus `ep_core::Term`. Mit einem Server, der eine ältere Liste hat als das Gerät, gleicht es nicht ab. Ein einzelner Hauptserver bleibt bei der ersten Nummer und antwortet immer endgültig.
+`term` ist die Nummer der Serverliste aus `ep_core::Term`. Mit einem Server, der eine ältere Liste hat als das Gerät, gleicht es nicht ab. Ein einzelner Hauptserver bleibt bei der ersten Nummer. Mit dem Verbinden von Server 2 steigt sie. Geräte gleichen bisher nur mit Server 1 ab, und der antwortet immer endgültig.
 
 Ältere Nummern in einzelnen Bestätigungen sind in Ordnung, solange sie direkt vom heutigen Server 1 kommen, denn dann hat er den Eintrag. Leitet jemand anderes Bestätigungen weiter (#30, #31, #81), muss das Gerät sie zusätzlich mit `ServerList::check_confirmation` prüfen.
 

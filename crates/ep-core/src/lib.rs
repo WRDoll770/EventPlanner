@@ -9,6 +9,7 @@ mod change;
 mod checklist;
 mod conflict;
 mod date;
+mod deleted;
 mod edit;
 mod entry;
 mod history;
@@ -38,15 +39,16 @@ pub use conflict::{
     Rejected, ResolvedField, ResolvedObject, Scope,
 };
 pub use date::Date;
+pub use deleted::{DeletedContent, DeletedObject};
 pub use entry::{Accepted, Confirmation, Entry, Known, NotAccepted, Place, Refusal, judge};
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
 pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};
 pub use login_throttle::{LoginThrottle, MustWait};
 pub use main_servers::{
-    ConfirmationCheck, Connection, Contact, Handling, ListRejected, MainServer, PublicKey, Role,
-    RoleChangeError, ServerList, SignedServerList, SwitchTimes, Term, choose_connection,
-    temporary_server_should_run,
+    ConfirmationCheck, Connection, Contact, Handling, ListComparison, ListRejected, MainServer,
+    PublicKey, Role, RoleChangeError, ServerList, SignedServerList, SwitchTimes, Term,
+    choose_connection, compare_lists, temporary_server_should_run,
 };
 pub use material::{
     Availability, Booking, Material, Overbooking, Unit, UnknownProjectError, availability,

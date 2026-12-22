@@ -31,6 +31,8 @@ pub struct Snapshot {
     pub current: History,
     /// Objekte mit Einträgen, die noch kein Hauptserver bestätigt hat.
     pub waiting: BTreeSet<ObjectRef>,
+    /// Kennung dieses Browsers. Fehlt, solange er noch nichts gespeichert hat.
+    pub device: Option<Id>,
     pub account: Account,
     /// Alle Entscheidungen, die hier gelten, auch noch nicht bestätigte eigene.
     pub decisions: Decisions,

@@ -21,6 +21,10 @@ pub enum Purpose {
     Refusal,
     ServerHandshake,
     DeviceHandshake,
+    #[cfg(feature = "peer")]
+    FirstServerHandshake,
+    #[cfg(feature = "peer")]
+    SecondServerHandshake,
 }
 
 impl Purpose {
@@ -31,6 +35,10 @@ impl Purpose {
             Self::Refusal => "EventPlanner refusal v1",
             Self::ServerHandshake => "EventPlanner server handshake v1",
             Self::DeviceHandshake => "EventPlanner device handshake v1",
+            #[cfg(feature = "peer")]
+            Self::FirstServerHandshake => "EventPlanner first server handshake v1",
+            #[cfg(feature = "peer")]
+            Self::SecondServerHandshake => "EventPlanner second server handshake v1",
         }
     }
 }
