@@ -84,6 +84,11 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /api/files/shares` | `?project=…&entry=…` | wer die Datei oder den Ordner sieht | zeigt, für wen er freigegeben ist, siehe [Dateien freigeben](#dateien-freigeben) |
 | `PUT /api/files/shares` | `project`, `entry`, `account`, `enabled` | wer sie sieht und „Projekte bearbeiten“ hat, Admins immer | gibt für ein Konto frei oder nimmt es zurück |
 | `GET /api/backups` | | Admin | zeigt, ob es gute [Backups](backup.md) gibt und woran das letzte gescheitert ist |
+| `GET /api/backups/drive` | | Admin | zeigt, wie es um [Google Drive](backup.md#zusätzlich-in-google-drive) steht. Das Client-Secret steht nie in der Antwort |
+| `PUT /api/backups/drive/client`, `…/plan`, `…/paused` | siehe `backup/drive/api.rs` | Admin | speichert den Zugang aus der Google Cloud, Zeiten und Anzahl oder hält das Hochladen an |
+| `POST /api/backups/drive/upload`, `…/disconnect` | | Admin | lädt das neueste Backup gleich hoch oder trennt Google Drive |
+| `GET /api/backups/drive/connect` | | Admin, im Browser | leitet zu Google weiter |
+| `GET /api/backups/drive/callback` | kommt von Google | nur der Browser, der `connect` geöffnet hat | speichert die Verbindung und leitet zur Seite „Backups“ |
 | `POST /api/app-passwords` | `label` | Angemeldete | legt ein App-Passwort für den [Kalender](KALENDER.md) an |
 | `GET /api/app-passwords` | | Angemeldete | zeigt die eigenen App-Passwörter, aber nicht das Passwort selbst |
 | `DELETE /api/app-passwords/<Benutzername>` | | Angemeldete | widerruft ein eigenes App-Passwort |

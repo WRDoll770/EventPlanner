@@ -35,6 +35,8 @@ pub enum Route {
     People,
     /// Anmeldung über Keycloak einrichten, nur für den lokalen Admin.
     LoginService,
+    /// Backups und Google Drive, nur für Admins.
+    Backups,
     /// Das eigene Konto.
     Account,
     /// Welcher Stand der App und des Servers läuft.
@@ -55,6 +57,7 @@ impl Route {
             None if path == "teilen" => Self::Share,
             None if path == "personen" => Self::People,
             None if path == "keycloak" => Self::LoginService,
+            None if path == "backups" => Self::Backups,
             None if path == "konto" => Self::Account,
             None if path == "version" => Self::Version,
             Some(("projekte", rest)) => match rest.split_once('/') {
@@ -101,6 +104,7 @@ impl fmt::Display for Route {
             Self::Share => f.write_str("#/teilen"),
             Self::People => f.write_str("#/personen"),
             Self::LoginService => f.write_str("#/keycloak"),
+            Self::Backups => f.write_str("#/backups"),
             Self::Account => f.write_str("#/konto"),
             Self::Version => f.write_str("#/version"),
         }
@@ -133,6 +137,7 @@ mod tests {
             Route::Deleted,
             Route::Share,
             Route::People,
+            Route::Backups,
             Route::Account,
             Route::Version,
         ] {
