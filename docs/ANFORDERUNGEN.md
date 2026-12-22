@@ -65,6 +65,7 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Ohne Verbindung speichern App und Website zwischen und gleichen sofort ab, sobald sie wieder online sind.
 - Haben zwei Nutzer verschiedene Stände, gilt der neueste.
 - Ist ein Admin beteiligt, wird er gefragt: „keep mine“, „keep specific“ oder „keep user“.
+- Entscheiden dürfen nur Admins und Personen mit dem eigenen Recht dafür. Schreibrecht an einer Datei reicht nicht.
 - Dürfen mehrere Personen entscheiden, gilt die erste Entscheidung.
 - Wurden in zwei Ständen verschiedene Dateien geändert, hinzugefügt oder gelöscht, wird beides übernommen. Nur bei derselben Datei gilt die neueste Fassung, oder es wird gefragt.
 - Wer gefragt wird, sieht beide Fassungen einer Datei:
