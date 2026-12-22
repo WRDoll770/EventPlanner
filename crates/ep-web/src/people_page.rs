@@ -416,6 +416,7 @@ fn PasswordButton(person: Memo<Option<Person>>, people: People) -> impl IntoView
 fn PasswordDialog(person: Person, people: People) -> impl IntoView {
     let state = app_state();
     let new_password = NewPassword::default();
+    let is_temporary = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);
     let sending = RwSignal::new(false);
     let close = move || people.dialog.set(None);
@@ -436,7 +437,7 @@ fn PasswordDialog(person: Person, people: People) -> impl IntoView {
         sending.set(true);
         let name = person.name.clone();
         spawn_local(async move {
-            match accounts::reset_password(&name, &password).await {
+            match accounts::reset_password(&name, &password, is_temporary.get_untracked()).await {
                 Ok(()) => {
                     people.dialog.try_set(None);
                     state.notify(format!("{name} hat ein neues Passwort."));
@@ -457,6 +458,7 @@ fn PasswordDialog(person: Person, people: People) -> impl IntoView {
             <form novalidate on:submit=on_submit>
                 <p>{text}</p>
                 <NewPasswordFields input=new_password />
+                <TemporarySwitch is_temporary />
                 <p role="alert" class="problem">{problem}</p>
                 <div class="actions">
                     <button type="button" class="button" on:click=move |_| close()>"Abbrechen"</button>
@@ -467,6 +469,19 @@ fn PasswordDialog(person: Person, people: People) -> impl IntoView {
     }
 }
 
+#[component]
+fn TemporarySwitch(is_temporary: RwSignal<bool>) -> impl IntoView {
+    view! {
+        <label class="check">
+            <input type="checkbox" bind:checked=is_temporary />
+            <span class="row-text">
+                <b>"Temporäres Passwort"</b>
+                <span>"Muss bei der nächsten Anmeldung geändert werden"</span>
+            </span>
+        </label>
+    }
+}
+
 const NAME: &str = "person-name";
 
 #[component]
@@ -474,6 +489,7 @@ fn CreateDialog(people: People) -> impl IntoView {
     let state = app_state();
     let name = RwSignal::new(String::new());
     let new_password = NewPassword::default();
+    let is_temporary = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);
     let sending = RwSignal::new(false);
     let no_error = Signal::derive(|| None::<String>);
@@ -492,7 +508,7 @@ fn CreateDialog(people: People) -> impl IntoView {
         sending.set(true);
         spawn_local(async move {
             let name = name.get_untracked();
-            match accounts::create(&name, &password).await {
+            match accounts::create(&name, &password, is_temporary.get_untracked()).await {
                 Ok(()) => {
                     people.dialog.try_set(None);
                     state.notify(format!("{} ist angelegt, noch ohne Rechte.", name.trim()));
@@ -512,6 +528,7 @@ fn CreateDialog(people: People) -> impl IntoView {
                     <input id=NAME autocomplete="off" autocapitalize="none" bind:value=name />
                 </Field>
                 <NewPasswordFields input=new_password />
+                <TemporarySwitch is_temporary />
                 <p class="soft">
                     "Gib Name und Passwort persönlich weiter. Wer ein Konto in Keycloak hat, "
                     "braucht hier keins und erscheint nach der ersten Anmeldung von selbst."

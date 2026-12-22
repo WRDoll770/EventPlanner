@@ -149,7 +149,7 @@ impl From<StoreError> for End {
 impl From<ApiError> for End {
     fn from(error: ApiError) -> Self {
         Self::Fault(match error {
-            ApiError::NotSignedIn => Fault::NotSignedIn,
+            ApiError::NotSignedIn | ApiError::NewPasswordNeeded => Fault::NotSignedIn,
             _ => Fault::Internal,
         })
     }

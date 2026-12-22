@@ -234,3 +234,59 @@ scenario("Personen auf dem Handy", async ({ open, server }) => {
   await page.getByLabel("Bisheriges Passwort").waitFor();
   await assertFitsPhone(page);
 }, { serve: serveApp, viewport: { width: 360, height: 740 } });
+
+scenario("Ein temporäres Passwort muss vor allem anderen ersetzt werden", async ({ open, server, anotherBrowser }) => {
+  const page = await open();
+  await setUp(page, server);
+  await nav(page, "Personen");
+  await button(page, "Neue Person").click();
+  await page.getByLabel("Name", { exact: true }).fill("Alex");
+  await fillNewPassword(page, PASSWORD);
+  const temporary = page.getByLabel("Temporäres Passwort");
+  assert.equal(await temporary.isChecked(), false);
+  await temporary.check();
+  await button(page, "Anlegen").click();
+  await dialog(page).waitFor({ state: "detached" });
+
+  const alex = await (await anotherBrowser()).open();
+  await signIn(alex, "Alex");
+  await heading(alex, "Eigenes Passwort setzen").waitFor();
+  await assertFitsPhone(alex);
+  // Gerade erst eingetippt, also nicht noch einmal gefragt.
+  assert.equal(await alex.getByLabel("Temporäres Passwort").count(), 0);
+  await fillNewPassword(alex, PASSWORD);
+  await button(alex, "Speichern und weiter").click();
+  await alex.getByText("Bitte nimm ein anderes Passwort als das temporäre.").waitFor();
+
+  // Neu laden führt nicht daran vorbei.
+  await alex.reload();
+  await heading(alex, "Eigenes Passwort setzen").waitFor();
+  await button(alex, "Abmelden").click();
+  await heading(alex, "Anmelden").waitFor();
+  await signIn(alex, "Alex");
+  await heading(alex, "Eigenes Passwort setzen").waitFor();
+  await alex.reload();
+  const own = "nur-alex-kennt-das-hier";
+  await alex.getByLabel("Temporäres Passwort").fill("das-ist-falsch-1");
+  await fillNewPassword(alex, own);
+  await button(alex, "Speichern und weiter").click();
+  await alex.getByText("Das bisherige Passwort ist falsch.").waitFor();
+  await alex.getByLabel("Temporäres Passwort").fill(PASSWORD);
+  await button(alex, "Speichern und weiter").click();
+  await heading(alex, "Projekte").waitFor();
+  await alex.getByText("Alles ist auf dem Server").waitFor();
+
+  // Auch ein zurückgesetztes Passwort kann temporär sein.
+  await button(page, "Neues Passwort: Alex").click();
+  await fillNewPassword(page, PASSWORD);
+  await page.getByLabel("Temporäres Passwort").check();
+  await button(page, "Speichern").click();
+  await page.getByText("Alex hat ein neues Passwort.").waitFor();
+  await alex.evaluate(() => dispatchEvent(new Event("online")));
+  await button(alex, "Neu anmelden").click();
+  await signIn(alex, "Alex");
+  await heading(alex, "Eigenes Passwort setzen").waitFor();
+  await fillNewPassword(alex, own);
+  await button(alex, "Speichern und weiter").click();
+  await heading(alex, "Projekte").waitFor();
+}, { serve: serveApp });

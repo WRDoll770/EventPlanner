@@ -198,6 +198,30 @@ pub struct SignedIn {
 }
 
 impl SignedIn {
+    /// Wer noch ein temporäres Passwort hat, kommt damit nicht weiter.
+    async fn load(state: &AppState, session: TokenHash) -> Result<Self, ApiError> {
+        let session = AnySession::load(state, session).await?;
+        if session.needs_new_password {
+            return Err(ApiError::NewPasswordNeeded);
+        }
+        Ok(session.signed_in)
+    }
+
+    /// Prüft Sitzung und Rechte noch einmal, für lange offene Verbindungen.
+    pub async fn reload(&self, state: &AppState) -> Result<Self, ApiError> {
+        Self::load(state, self.session).await
+    }
+}
+
+/// Auch eine Sitzung, für die noch das temporäre Passwort zu ersetzen ist.
+///
+/// Nur für das, was die Person dafür braucht. Alles andere nimmt [`SignedIn`].
+struct AnySession {
+    signed_in: SignedIn,
+    needs_new_password: bool,
+}
+
+impl AnySession {
     async fn load(state: &AppState, session: TokenHash) -> Result<Self, ApiError> {
         let now = now();
         let owner = state
@@ -217,20 +241,27 @@ impl SignedIn {
             }
         };
         Ok(Self {
-            person,
-            name: owner.name,
-            has_local_password: owner.source == LoginSource::Local,
-            session,
+            signed_in: SignedIn {
+                person,
+                name: owner.name,
+                has_local_password: owner.source == LoginSource::Local,
+                session,
+            },
+            needs_new_password: owner.needs_new_password,
         })
-    }
-
-    /// Prüft Sitzung und Rechte noch einmal, für lange offene Verbindungen.
-    pub async fn reload(&self, state: &AppState) -> Result<Self, ApiError> {
-        Self::load(state, self.session).await
     }
 }
 
 impl FromRequestParts<AppState> for SignedIn {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let session = hash_from_request(&parts.headers).ok_or(ApiError::NotSignedIn)?;
+        Self::load(state, session).await
+    }
+}
+
+impl FromRequestParts<AppState> for AnySession {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
@@ -293,6 +324,16 @@ struct Credentials {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct NewAccount {
+    name: String,
+    password: Password,
+    /// Muss die Person bei der ersten Anmeldung ein eigenes setzen?
+    #[serde(default)]
+    is_temporary: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PasswordChange {
     current_password: Password,
     new_password: Password,
@@ -303,6 +344,8 @@ struct PasswordChange {
 struct PasswordReset {
     name: String,
     new_password: Password,
+    #[serde(default)]
+    is_temporary: bool,
 }
 
 #[derive(Serialize)]
@@ -336,6 +379,8 @@ struct SessionInfo {
     account: AccountInfo,
     /// Hat das Konto hier ein eigenes Passwort, oder kommt es aus Keycloak?
     is_local: bool,
+    /// Geht noch nichts außer Abmelden und dem Setzen eines eigenen Passworts?
+    needs_new_password: bool,
 }
 
 /// Was die Website vor der Anmeldung wissen muss.
@@ -365,7 +410,15 @@ async fn complete_setup(
         return Err(ApiError::WrongSetupCode);
     }
     let account = Account::new(random_id(), PermissionSet::EMPTY);
-    let admin = new_login(&state, account, &request.name, request.password).await?;
+    let is_temporary = false;
+    let admin = new_login(
+        &state,
+        account,
+        &request.name,
+        request.password,
+        is_temporary,
+    )
+    .await?;
     state.store.complete_setup(&admin).await??;
     info!("Der Server ist eingerichtet. Der Einmalcode gilt nicht mehr");
 
@@ -377,11 +430,18 @@ async fn complete_setup(
 async fn create_account(
     State(state): State<AppState>,
     signed_in: SignedIn,
-    Body(request): Body<Credentials>,
+    Body(request): Body<NewAccount>,
 ) -> Result<impl IntoResponse, ApiError> {
     // Vor dem Rechnen, damit nur Admins den Server damit beschäftigen können.
     let account = signed_in.person.create_account(random_id())?;
-    let login = new_login(&state, account, &request.name, request.password).await?;
+    let login = new_login(
+        &state,
+        account,
+        &request.name,
+        request.password,
+        request.is_temporary,
+    )
+    .await?;
     if !state.store.create_local_login(&login).await? {
         return Err(ApiError::NameTaken);
     }
@@ -410,7 +470,11 @@ async fn reset_password(
         return Err(ApiError::PasswordLength);
     }
     let new_hash = state.auth.hash(request.new_password).await?;
-    if state.store.reset_password(login.id, &new_hash).await? {
+    let has_changed = state
+        .store
+        .reset_password(login.id, &new_hash, request.is_temporary)
+        .await?;
+    if has_changed {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::NotLocalAccount)
@@ -422,6 +486,7 @@ async fn new_login(
     account: Account,
     name: &str,
     password: Password,
+    is_temporary: bool,
 ) -> Result<LocalLogin, ApiError> {
     let name = AccountName::new(name)?;
     if !password.has_valid_length() {
@@ -431,6 +496,7 @@ async fn new_login(
         id: account.id(),
         name,
         password_hash: state.auth.hash(password).await?,
+        is_temporary,
     })
 }
 
@@ -464,10 +530,16 @@ async fn sign_in(
     Ok((StatusCode::NO_CONTENT, set_cookie(token.cookie())))
 }
 
-async fn show_session(signed_in: SignedIn) -> Json<SessionInfo> {
+async fn show_session(
+    AnySession {
+        signed_in,
+        needs_new_password,
+    }: AnySession,
+) -> Json<SessionInfo> {
     Json(SessionInfo {
         account: AccountInfo::new(signed_in.person, &signed_in.name),
         is_local: signed_in.has_local_password,
+        needs_new_password,
     })
 }
 
@@ -485,7 +557,7 @@ async fn sign_out(
 /// Danach sind alle anderen Geräte dieses Kontos abgemeldet.
 async fn change_password(
     State(state): State<AppState>,
-    signed_in: SignedIn,
+    AnySession { signed_in, .. }: AnySession,
     Body(request): Body<PasswordChange>,
 ) -> Result<StatusCode, ApiError> {
     // Ein lokales Konto mit demselben Namen gehört jemand anderem.
@@ -495,11 +567,16 @@ async fn change_password(
     if !request.new_password.has_valid_length() {
         return Err(ApiError::PasswordLength);
     }
+    let is_same = request.new_password == request.current_password;
     let login = state
         .auth
         .verify(&state.store, &signed_in.name, request.current_password)
         .await?
         .ok_or(ApiError::WrongCurrentPassword)?;
+    // Sonst kennt der Admin es weiterhin.
+    if login.is_temporary && is_same {
+        return Err(ApiError::SamePassword);
+    }
     let new_hash = state.auth.hash(request.new_password).await?;
     let has_changed = state
         .store

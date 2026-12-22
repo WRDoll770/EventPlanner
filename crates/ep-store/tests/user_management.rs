@@ -15,6 +15,7 @@ fn login(id: u128, name: &str) -> LocalLogin {
         id: Id::from_u128(id),
         name: AccountName::new(name).unwrap(),
         password_hash: format!("hash {id}"),
+        is_temporary: false,
     }
 }
 

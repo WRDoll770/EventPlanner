@@ -38,6 +38,10 @@ pub enum ApiError {
     WrongCurrentPassword,
     MustWait(MustWait),
     NotSignedIn,
+    /// Zuerst ist das temporäre Passwort zu ersetzen.
+    NewPasswordNeeded,
+    /// Das neue Passwort ist dasselbe wie das temporäre.
+    SamePassword,
     Denied(Denied),
     Busy,
     /// Diese Adresse spricht nur WebSocket.
@@ -86,6 +90,7 @@ impl ApiError {
             Self::BadBody(status) => *status,
             Self::InvalidName(_)
             | Self::PasswordLength
+            | Self::SamePassword
             | Self::AppPasswordLabel
             | Self::InvalidOidcSetting(_)
             | Self::OidcProviderUnusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
@@ -100,6 +105,7 @@ impl ApiError {
             | Self::WrongSetupCode
             | Self::WrongCurrentPassword
             | Self::AccountBlocked
+            | Self::NewPasswordNeeded
             | Self::Denied(_) => StatusCode::FORBIDDEN,
             Self::UnknownAccount | Self::NotLocalAccount | Self::UnknownAppPassword => {
                 StatusCode::NOT_FOUND
@@ -149,6 +155,8 @@ impl ApiError {
             Self::WrongLogin => "Name oder Passwort ist falsch",
             Self::WrongCurrentPassword => "Das bisherige Passwort ist falsch",
             Self::MustWait(error) => return error.to_string(),
+            Self::NewPasswordNeeded => "Bitte setz zuerst ein eigenes Passwort",
+            Self::SamePassword => "Bitte nimm ein anderes Passwort als das temporäre",
             Self::NotSignedIn => "Bitte melde dich an",
             Self::Denied(error) => return error.to_string(),
             Self::Busy => "Der Server ist gerade ausgelastet. Bitte versuch es gleich noch einmal",

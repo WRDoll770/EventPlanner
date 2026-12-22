@@ -329,6 +329,7 @@ fn login(id: Id, name: &str) -> LocalLogin {
         id,
         name: AccountName::new(name).unwrap(),
         password_hash: "unbenutzt".into(),
+        is_temporary: false,
     }
 }
 

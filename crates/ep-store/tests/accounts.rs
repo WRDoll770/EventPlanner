@@ -19,6 +19,7 @@ fn login(id: u128, name: &str) -> LocalLogin {
         id: Id::from_u128(id),
         name: AccountName::new(name).unwrap(),
         password_hash: format!("hash {id}"),
+        is_temporary: false,
     }
 }
 
@@ -198,7 +199,7 @@ async fn reset_password_ends_every_session_of_only_this_account() {
             .unwrap();
     }
 
-    assert!(store.reset_password(alex.id, "neu").await.unwrap());
+    assert!(store.reset_password(alex.id, "neu", false).await.unwrap());
     assert!(!is_signed_in(&store, &TOKEN, day(1)).await);
     assert!(!is_signed_in(&store, &OTHER_TOKEN, day(1)).await);
     assert!(is_signed_in(&store, &[3; 32], day(1)).await);
@@ -217,12 +218,49 @@ async fn reset_password_ends_every_session_of_only_this_account() {
 }
 
 #[tokio::test]
+async fn only_an_own_password_ends_the_temporary_one() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory).await;
+    let alex = LocalLogin {
+        is_temporary: true,
+        ..login(2, "Alex")
+    };
+    assert!(store.create_local_login(&alex).await.unwrap());
+    let started = store.start_session(&alex, &TOKEN, day(0), day(14)).await;
+    assert!(started.unwrap());
+    let needs_new = async || {
+        let owner = store.session(&TOKEN, day(1), day(1)).await.unwrap();
+        owner.unwrap().needs_new_password
+    };
+    assert!(needs_new().await);
+
+    // Der Hash passt nicht mehr, also ändert sich nichts.
+    let outdated = login(2, "Alex");
+    let outdated = LocalLogin {
+        password_hash: "alt".to_owned(),
+        ..outdated
+    };
+    let changed = store.change_password(&outdated, "neu", &TOKEN).await;
+    assert!(!changed.unwrap());
+    assert!(needs_new().await);
+
+    let changed = store.change_password(&alex, "neu", &TOKEN).await;
+    assert!(changed.unwrap());
+    assert!(!needs_new().await);
+}
+
+#[tokio::test]
 async fn resetting_an_unknown_account_creates_nothing() {
     let directory = TempDir::new().unwrap();
     let store = open(&directory).await;
     let kim = login(1, "Kim");
     store.create_local_login(&kim).await.unwrap();
-    assert!(!store.reset_password(Id::from_u128(9), "neu").await.unwrap());
+    assert!(
+        !store
+            .reset_password(Id::from_u128(9), "neu", false)
+            .await
+            .unwrap()
+    );
     assert!(store.local_login(&kim.name).await.unwrap() == Some(kim));
 }
 
