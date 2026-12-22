@@ -11,9 +11,11 @@ mod error;
 mod local;
 mod snapshot;
 mod store;
+mod sync;
 
 pub use app::is_desktop_app;
 pub use error::StoreError;
 pub use local::LocalStore;
 pub use snapshot::{Account, Snapshot};
-pub use store::{WebStore, new_id};
+pub use store::{WebStore, local_time, new_id, random_bytes};
+pub use sync::{Identity, SyncError, TrustedServer};

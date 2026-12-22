@@ -24,7 +24,7 @@
 | `ep-server` | HTTP-Schnittstelle, Website, Anmeldung, [Kalender](KALENDER.md), Backups, Updates |
 | `ep-discovery` | Suche im lokalen Netz |
 | `ep-app` | Desktop-App mit Tauri 2. [Vorhanden](../crates/ep-app/README.md), noch ohne Server |
-| `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten, Strom, DMX und Wiki, noch ohne Server |
+| `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten, Strom, DMX und Wiki, mit Anmeldung und Abgleich |
 | `ep-web-store` | Speichert für die Oberfläche, im Browser oder über die Desktop-App |
 | `ep-json` | Änderungen und Entscheidungen als JSON, für den Browserspeicher und zwischen Oberfläche und Desktop-App |
 

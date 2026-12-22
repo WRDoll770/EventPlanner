@@ -4,8 +4,8 @@
 //! Einträge weiter lesen können.
 
 use ep_core::{
-    Action, Change, ChangeContent, Choice, Decision, Field, Id, ObjectRef, Scope, Signature,
-    Timestamp, Value, WallTime,
+    Action, Change, ChangeContent, Choice, Decision, Field, Id, ObjectRef, Permission, Refusal,
+    Scope, Signature, Timestamp, Value, WallTime,
 };
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +19,17 @@ pub struct Entry {
     /// Durfte die Person beim Schreiben Konflikte entscheiden? Das legt der
     /// Hauptserver beim Bestätigen fest.
     pub may_resolve: bool,
+    pub state: SyncState,
+}
+
+/// Was der Abgleich zu einem eigenen Eintrag festgehalten hat.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SyncState {
+    /// Der Zeitstempel, den das Gerät vergeben hatte, falls der Hauptserver ihn
+    /// ersetzt hat.
+    pub written_at: Option<Timestamp>,
+    /// Endgültig abgelehnt. Der Eintrag bleibt, bis die Person ihn löscht.
+    pub refusal: Option<Refusal>,
 }
 
 /// Eine Entscheidung mit ihrem Platz im Postausgang.
@@ -26,6 +37,7 @@ pub struct Entry {
 pub struct DecisionEntry {
     pub decision: Decision,
     pub confirmed: bool,
+    pub state: SyncState,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -48,6 +60,88 @@ struct StoredEntry {
     /// Fehlt in älteren Einträgen und steht nur da, wenn es stimmt.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     may_resolve: bool,
+    #[serde(flatten)]
+    state: StoredState,
+}
+
+/// Fehlt in den meisten Einträgen.
+#[derive(Serialize, Deserialize)]
+struct StoredState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    written_at: Option<StoredTimestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refused: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredTimestamp {
+    time: u64,
+    counter: u32,
+    device: String,
+}
+
+const REFUSALS: [(Refusal, &str); 8] = [
+    (
+        Refusal::MissingPermission(Permission::EditProjects),
+        "needs_edit_projects",
+    ),
+    (
+        Refusal::MissingPermission(Permission::ViewAllFiles),
+        "needs_view_all_files",
+    ),
+    (
+        Refusal::MissingPermission(Permission::EditMaterial),
+        "needs_edit_material",
+    ),
+    (
+        Refusal::MissingPermission(Permission::ResolveConflicts),
+        "needs_resolve_conflicts",
+    ),
+    (Refusal::DuplicateId, "duplicate_id"),
+    (Refusal::AlreadyDecided, "already_decided"),
+    (Refusal::Outdated, "outdated"),
+    (Refusal::TooLarge, "too_large"),
+];
+
+impl From<SyncState> for StoredState {
+    fn from(state: SyncState) -> Self {
+        let name = |refusal| {
+            let known = REFUSALS.iter().find(|(known, _)| *known == refusal);
+            known.expect("jede Ablehnung hat einen Namen").1.to_owned()
+        };
+        Self {
+            written_at: state.written_at.map(|timestamp| StoredTimestamp {
+                time: timestamp.time().as_unix_millis(),
+                counter: timestamp.counter(),
+                device: timestamp.device().to_string(),
+            }),
+            refused: state.refusal.map(name),
+        }
+    }
+}
+
+impl StoredState {
+    fn read(self) -> Option<SyncState> {
+        let refusal = |name: String| {
+            let known = REFUSALS.iter().find(|(_, known)| *known == name)?;
+            Some(known.0)
+        };
+        Some(SyncState {
+            written_at: match self.written_at {
+                None => None,
+                Some(stored) => Some(Timestamp::from_parts(
+                    WallTime::from_unix_millis(stored.time),
+                    stored.counter,
+                    stored.device.parse().ok()?,
+                )),
+            },
+            refusal: match self.refused {
+                None => None,
+                Some(name) => Some(refusal(name)?),
+            },
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -65,6 +159,8 @@ struct StoredDecision {
     contenders: Vec<String>,
     keep: String,
     confirmed: bool,
+    #[serde(flatten)]
+    state: StoredState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +240,7 @@ pub fn encode(entry: &Entry) -> String {
             .map(|signature| signature.as_bytes().to_vec()),
         confirmed: entry.confirmed,
         may_resolve: entry.may_resolve,
+        state: entry.state.into(),
     };
     serde_json::to_string(&stored).expect("nur Texte und Zahlen, das lässt sich immer schreiben")
 }
@@ -182,6 +279,7 @@ pub fn decode(text: &str) -> Option<Entry> {
         },
         confirmed: stored.confirmed,
         may_resolve: stored.may_resolve,
+        state: stored.state.read()?,
     })
 }
 
@@ -206,6 +304,7 @@ pub fn encode_decision(entry: &DecisionEntry) -> String {
         contenders: choice.contenders.iter().map(Id::to_string).collect(),
         keep: choice.keep.to_string(),
         confirmed: entry.confirmed,
+        state: entry.state.into(),
     };
     serde_json::to_string(&stored).expect("nur Texte und Zahlen, das lässt sich immer schreiben")
 }
@@ -240,6 +339,7 @@ pub fn decode_decision(text: &str) -> Option<DecisionEntry> {
             },
         },
         confirmed: stored.confirmed,
+        state: stored.state.read()?,
     })
 }
 
@@ -248,6 +348,22 @@ pub(crate) mod tests {
     use proptest::{collection, option, prelude::*};
 
     use super::*;
+
+    fn any_timestamp() -> impl Strategy<Value = Timestamp> {
+        (any::<u64>(), any::<u32>(), any_id()).prop_map(|(time, counter, device)| {
+            Timestamp::from_parts(WallTime::from_unix_millis(time), counter, device)
+        })
+    }
+
+    fn any_state() -> impl Strategy<Value = SyncState> {
+        let refusal = proptest::sample::select(REFUSALS.map(|(refusal, _)| refusal).to_vec());
+        (option::of(any_timestamp()), option::of(refusal)).prop_map(|(written_at, refusal)| {
+            SyncState {
+                written_at,
+                refusal,
+            }
+        })
+    }
 
     pub fn any_id() -> impl Strategy<Value = Id> {
         any::<u128>().prop_map(Id::from_u128)
@@ -276,7 +392,8 @@ pub(crate) mod tests {
 
     prop_compose! {
         fn any_entry()(
-            (time, counter, device) in (any::<u64>(), any::<u32>(), any_id()),
+            timestamp in any_timestamp(),
+            state in any_state(),
             (id, author, project, object) in (any_id(), any_id(), any_id(), any_id()),
             action in any_action(),
             seen in collection::btree_set(any_id(), 0..4),
@@ -287,11 +404,7 @@ pub(crate) mod tests {
             Entry {
                 change: Change {
                     content: ChangeContent {
-                        timestamp: Timestamp::from_parts(
-                            WallTime::from_unix_millis(time),
-                            counter,
-                            device,
-                        ),
+                        timestamp,
                         id,
                         author,
                         object: ObjectRef { project, object },
@@ -303,23 +416,24 @@ pub(crate) mod tests {
                 },
                 confirmed,
                 may_resolve,
+                state,
             }
         }
     }
 
     prop_compose! {
         fn any_decision()(
-            (time, counter, device) in (any::<u64>(), any::<u32>(), any_id()),
+            timestamp in any_timestamp(),
+            state in any_state(),
             (author, project, object) in (any_id(), any_id(), any_id()),
             (conflict, keep) in (any_id(), any_id()),
             field in option::of(any::<String>()),
             contenders in collection::btree_set(any_id(), 0..4),
             confirmed: bool,
         ) -> DecisionEntry {
-            let time = WallTime::from_unix_millis(time);
             DecisionEntry {
                 decision: Decision {
-                    timestamp: Timestamp::from_parts(time, counter, device),
+                    timestamp,
                     author,
                     choice: Choice {
                         conflict,
@@ -330,6 +444,7 @@ pub(crate) mod tests {
                     },
                 },
                 confirmed,
+                state,
             }
         }
     }

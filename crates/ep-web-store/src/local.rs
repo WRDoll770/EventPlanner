@@ -1,4 +1,4 @@
-use ep_core::{Action, Choice, Decision, Denied, History, ObjectRef, Permission, Rejected};
+use ep_core::{Action, Choice, Decision, Denied, History, Id, ObjectRef, Permission, Rejected};
 
 use crate::{Snapshot, StoreError, WebStore, app, is_desktop_app};
 
@@ -10,11 +10,22 @@ pub enum LocalStore {
 }
 
 impl LocalStore {
-    pub async fn open() -> Result<Self, StoreError> {
+    /// Im Browser hat jedes Konto seinen eigenen Speicher, siehe
+    /// [`WebStore::open`]. Die Desktop-App kennt noch keine Konten.
+    pub async fn open(account: Option<Id>) -> Result<Self, StoreError> {
         if is_desktop_app() {
             Ok(Self::App)
         } else {
-            WebStore::open().await.map(Self::Browser)
+            WebStore::open(account).await.map(Self::Browser)
+        }
+    }
+
+    /// Der Speicher, den die Website mit dem Server abgleicht. In der Desktop-App
+    /// gleicht sie nichts ab, das ist Aufgabe der App.
+    pub fn browser(&self) -> Option<&WebStore> {
+        match self {
+            Self::Browser(store) => Some(store),
+            Self::App => None,
         }
     }
 
@@ -64,6 +75,14 @@ impl LocalStore {
         match self {
             Self::Browser(store) => store.discard_rejected(decision).await,
             Self::App => self.load().await,
+        }
+    }
+
+    /// Löscht abgelehnte Änderungen. In der Desktop-App lehnt noch niemand ab.
+    pub async fn discard_refused(&self, changes: &[Id]) -> Result<(), StoreError> {
+        match self {
+            Self::Browser(store) => store.discard_refused(changes).await,
+            Self::App => Ok(()),
         }
     }
 

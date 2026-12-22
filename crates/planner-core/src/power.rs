@@ -439,13 +439,31 @@ pub struct PowerOutcome {
     pub capacity_short: bool,
 }
 
-/// Ein zu verteilendes Gerät: Index, Strom (je Phase) und Anschlussart.
+/// Gruppen für die Trennung, als Index in [`Bins::groups`]. Sonstiges zählt wie Licht.
+const LIGHT: usize = 0;
+const SOUND: usize = 1;
+const VIDEO: usize = 2;
+
+fn group(t: Trade) -> usize {
+    match t {
+        Trade::Light | Trade::Other => LIGHT,
+        Trade::Sound => SOUND,
+        Trade::Video => VIDEO,
+    }
+}
+
+/// Reihenfolge beim Verteilen: Ton, dann Video, sonst sind die freien Stromkreise schon weg.
+fn rank(group: usize) -> usize {
+    [2, 0, 1][group]
+}
+
+/// Ein zu verteilendes Gerät: Index, Strom (je Phase), Anschlussart und Gruppe.
 #[derive(Clone, Copy)]
 struct Item {
     index: usize,
     amps: f64,
     three_phase: bool,
-    sound: bool,
+    group: usize,
 }
 
 type Placement = Vec<(usize, Option<usize>)>;
@@ -456,12 +474,14 @@ struct Bins<'a> {
     load: Vec<f64>,
     count: Vec<u32>,
     phase: BTreeMap<(usize, usize), f64>,
-    /// Was je Stromkreis schon dranhängt: [anderes, Ton].
-    groups: Vec<[bool; 2]>,
+    /// Was je Stromkreis schon dranhängt: [Licht und Sonstiges, Ton, Video].
+    groups: Vec<[bool; 3]>,
     /// Welche Phasen (Zuleitung, Phase) dem Ton gehören, `None` = keine Vorgabe.
     sound_phases: Option<BTreeSet<(usize, usize)>>,
     /// So viele Stromkreise darf der Ton höchstens belegen, solange er anderswo unterkommt.
     sound_circuits: usize,
+    /// Dasselbe für Video.
+    video_circuits: usize,
     p: &'a Project,
 }
 impl<'a> Bins<'a> {
@@ -478,9 +498,10 @@ impl<'a> Bins<'a> {
             load: vec![0.0; n],
             count: vec![0; n],
             phase: BTreeMap::new(),
-            groups: vec![[false; 2]; n],
+            groups: vec![[false; 3]; n],
             sound_phases: None,
             sound_circuits: usize::MAX,
+            video_circuits: usize::MAX,
             p,
         }
     }
@@ -509,31 +530,61 @@ impl<'a> Bins<'a> {
                 <= self.p.feeds[c.feed].rating() * factor(s) + EPS
             && (s.max_per_circuit == 0 || self.count[k] < s.max_per_circuit)
     }
-    /// Passt und liegt nicht mit dem anderen Gewerk zusammen.
+    /// Zahl der Stromkreise, an denen diese Gruppe hängt.
+    fn used_by(&self, group: usize) -> usize {
+        self.groups.iter().filter(|g| g[group]).count()
+    }
+    /// Passt, und Ton liegt nicht mit anderem zusammen.
     fn separate(&self, k: usize, item: Item) -> bool {
-        let [own, other] = [item.sound, !item.sound].map(|s| self.groups[k][s as usize]);
+        let sound = item.group == SOUND;
+        let g = self.groups[k];
+        let other = if sound {
+            g[LIGHT] || g[VIDEO]
+        } else {
+            g[SOUND]
+        };
         !other
-            && (own
-                || !item.sound
-                || self.groups.iter().filter(|g| g[1]).count() < self.sound_circuits)
+            && (g[SOUND] || !sound || self.used_by(SOUND) < self.sound_circuits)
             && self.sound_phases.as_ref().is_none_or(|s| {
                 self.phases_of(k)
-                    .all(|ph| s.contains(&(self.circuits[k].feed, ph)) == item.sound)
+                    .all(|ph| s.contains(&(self.circuits[k].feed, ph)) == sound)
             })
             && self.fits(k, item)
     }
-    /// Bester Stromkreis, getrennt vom anderen Gewerk. Nur wenn das nicht geht, einer mit beidem.
+    /// Wie [`Bins::separate`], und auch Video und Licht liegen nicht zusammen.
+    fn apart(&self, k: usize, item: Item) -> bool {
+        let g = self.groups[k];
+        (match item.group {
+            LIGHT => !g[VIDEO],
+            VIDEO => !g[LIGHT] && (g[VIDEO] || self.used_by(VIDEO) < self.video_circuits),
+            _ => true,
+        }) && self.separate(k, item)
+    }
+    /// Bester Stromkreis nur für die eigene Gruppe. Geht das nicht, einer mit Video und Licht, zuletzt einer mit Ton
+    /// und anderem.
     fn pick(&self, item: Item, by: impl Fn(&usize, &usize) -> Ordering) -> Option<usize> {
         let all = 0..self.circuits.len();
-        let best = all.clone().filter(|&k| self.separate(k, item)).min_by(&by);
-        best.or_else(|| all.filter(|&k| self.fits(k, item)).min_by(&by))
+        let best = |ok: &dyn Fn(usize) -> bool| all.clone().filter(|&k| ok(k)).min_by(&by);
+        best(&|k| self.apart(k, item))
+            .or_else(|| best(&|k| self.separate(k, item)))
+            .or_else(|| best(&|k| self.fits(k, item)))
+    }
+    /// Stromkreise, die Video und Licht zugleich versorgen.
+    fn video_shared(&self) -> usize {
+        let both = |g: &&[bool; 3]| g[VIDEO] && g[LIGHT];
+        self.groups.iter().filter(both).count()
     }
     /// Wie stark Ton und anderes zusammenliegen: gemeinsame Stromkreise, dann Phasen, dann Zuleitungen.
     fn shared(&self) -> [usize; 3] {
         let mut phases: BTreeMap<(usize, usize), [bool; 2]> = BTreeMap::new();
         let mut feeds: BTreeMap<usize, [bool; 2]> = BTreeMap::new();
         let join = |a: &mut [bool; 2], b: &[bool; 2]| *a = [a[0] || b[0], a[1] || b[1]];
-        for (k, g) in self.groups.iter().enumerate() {
+        let pairs: Vec<[bool; 2]> = self
+            .groups
+            .iter()
+            .map(|g| [g[LIGHT] || g[VIDEO], g[SOUND]])
+            .collect();
+        for (k, g) in pairs.iter().enumerate() {
             let f = self.circuits[k].feed;
             join(feeds.entry(f).or_default(), g);
             for ph in self.phases_of(k) {
@@ -542,14 +593,14 @@ impl<'a> Bins<'a> {
         }
         let both = |g: &&[bool; 2]| g[0] && g[1];
         [
-            self.groups.iter().filter(both).count(),
+            pairs.iter().filter(both).count(),
             phases.values().filter(both).count(),
             feeds.values().filter(both).count(),
         ]
     }
     fn put(&mut self, k: usize, item: Item) {
         let amps = item.amps;
-        self.groups[k][item.sound as usize] = true;
+        self.groups[k][item.group] = true;
         self.load[k] += amps;
         self.count[k] += 1;
         for p in self.phases_of(k) {
@@ -637,7 +688,7 @@ pub fn suggest(p: &mut Project) -> PowerOutcome {
             else {
                 // Ohne gültige Wattzahl bleibt das Gerät, wo es ist, und zählt nur für die Trennung.
                 if let (Some(t), Some(&k)) = (types.get(f.type_id.as_str()), at(f)) {
-                    base.groups[k][(t.trade == Trade::Sound) as usize] = true;
+                    base.groups[k][group(t.trade)] = true;
                 }
                 continue;
             };
@@ -645,14 +696,14 @@ pub fn suggest(p: &mut Project) -> PowerOutcome {
                 index: i,
                 amps: a,
                 three_phase: t.three_phase,
-                sound: t.trade == Trade::Sound,
+                group: group(t.trade),
             };
             match at(f) {
                 Some(&k) if f.circuit_locked => {
                     if base.circuits[k].phase.is_none() == t.three_phase {
                         base.put(k, item);
                     } else if a > 0.0 {
-                        base.groups[k][item.sound as usize] = true;
+                        base.groups[k][item.group] = true;
                         wrong.push(i);
                     }
                 }
@@ -675,52 +726,83 @@ pub fn suggest(p: &mut Project) -> PowerOutcome {
                 .sum::<f64>()
         } + EPS;
         let circuits = base.circuits.clone();
-        // Erste Wahl hat am wenigsten offene Geräte, dann Ton und Licht möglichst getrennt, dann keine Schieflast
-        // über der Warngrenze, dann den kürzesten Kabelweg.
-        type Score = (usize, [usize; 3], f64, f64, f64);
-        let mut best: Option<(Score, Placement)> = None;
+        // Erste Wahl hat am wenigsten offene Geräte, dann Ton möglichst getrennt, dann keine Schieflast über der
+        // Warngrenze, dann Video und Licht möglichst getrennt, dann den kürzesten Kabelweg.
+        type Score = (usize, [usize; 3], bool, usize, f64, f64, f64);
+        let limit = p.settings.max_imbalance;
         let splits = splits(p, &base, &free);
-        let sound = |i: usize| types[p.fixtures[i].type_id.as_str()].trade == Trade::Sound;
-        let fills = [1.0, 0.75, 0.5, 0.34, 0.25, 0.0, -1.0];
-        for (split, fill) in splits.iter().flat_map(|s| fills.map(|f| (s, f))) {
+        // `video`: so viele Stromkreise darf Video belegen, `None` = verteilen, als wäre Video auch Licht.
+        let attempt = |split: &Split, video: Option<usize>, fill: f64| -> (Score, Placement) {
+            let merged = |g: usize| match g {
+                SOUND if split.ignore => LIGHT,
+                VIDEO if video.is_none() => LIGHT,
+                g => g,
+            };
             let mut b = base.clone();
             b.sound_phases = split.phases.clone();
             b.sound_circuits = split.circuits;
-            let mut items = free.clone();
-            if split.ignore {
-                items.iter_mut().for_each(|x| x.sound = false);
-                b.groups.fill([false; 2]);
+            b.video_circuits = video.unwrap_or(usize::MAX);
+            for (to, from) in b.groups.iter_mut().zip(&base.groups) {
+                *to = [false; 3];
+                (0..3)
+                    .filter(|&g| from[g])
+                    .for_each(|g| to[merged(g)] = true);
             }
+            let mut items = free.clone();
+            items.iter_mut().for_each(|x| x.group = merged(x.group));
             let v = if fill < 0.0 {
                 decreasing(&items, &mut b)
             } else {
                 grouped(p, &items, &mut b, fill)
             };
-            if split.ignore {
-                b.groups = base.groups.clone();
-                for (i, k) in v.iter().filter_map(|(i, k)| Some((*i, (*k)?))) {
-                    b.groups[k][sound(i) as usize] = true;
-                }
+            // Bewertet wird mit den wirklichen Gewerken.
+            b.groups = base.groups.clone();
+            for (i, k) in v.iter().filter_map(|(i, k)| Some((*i, (*k)?))) {
+                b.groups[k][group(types[p.fixtures[i].type_id.as_str()].trade)] = true;
             }
+            let imbalance = b.imbalance();
             let score = (
                 v.iter().filter(|x| x.1.is_none()).count(),
                 b.shared(),
-                b.imbalance().max(p.settings.max_imbalance),
+                imbalance > limit + EPS,
+                b.video_shared(),
+                imbalance.max(limit),
                 b.metres(&v),
-                b.imbalance(),
+                imbalance,
             );
-            let better = best.as_ref().is_none_or(|(o, _)| {
-                score
-                    .0
-                    .cmp(&o.0)
-                    .then(score.1.cmp(&o.1))
-                    .then(score.2.total_cmp(&o.2))
-                    .then(score.3.total_cmp(&o.3))
-                    .then(score.4.total_cmp(&o.4))
-                    .is_lt()
-            });
-            if better {
-                best = Some((score, v));
+            (score, v)
+        };
+        let better = |a: &Score, b: &Score| {
+            (a.0, a.1, a.2, a.3)
+                .cmp(&(b.0, b.1, b.2, b.3))
+                .then(a.4.total_cmp(&b.4))
+                .then(a.5.total_cmp(&b.5))
+                .then(a.6.total_cmp(&b.6))
+                .is_lt()
+        };
+        let mut best: Option<(Score, Placement, &Split)> = None;
+        let consider = |best: &mut Option<_>, split, video| {
+            for fill in [1.0, 0.75, 0.5, 0.34, 0.25, 0.0, -1.0] {
+                let (score, v) = attempt(split, video, fill);
+                if best.as_ref().is_none_or(|(old, _, _)| better(&score, old)) {
+                    *best = Some((score, v, split));
+                }
+            }
+        };
+        let video = [VIDEO, LIGHT].iter().all(|&g| present(&base, &free, g));
+        for split in &splits {
+            consider(&mut best, split, None);
+            if video {
+                consider(&mut best, split, Some(usize::MAX));
+            }
+        }
+        // Liegen Video und Licht noch zusammen, dem Video nur 1, 2, 4, 8 ... Stromkreise geben, damit für das Licht
+        // genug übrig bleiben.
+        if let Some((_, _, split)) = best.clone().filter(|b| b.0.3 > 0) {
+            let mut n = 1;
+            while n < circuits.len() {
+                consider(&mut best, split, Some(n));
+                n *= 2;
             }
         }
         let best = best.map(|x| x.1).unwrap_or_default();
@@ -754,8 +836,12 @@ pub fn suggest(p: &mut Project) -> PowerOutcome {
 struct Split {
     phases: Option<BTreeSet<(usize, usize)>>,
     circuits: usize,
-    /// Verteilen, als wäre alles dasselbe Gewerk. So kostet das Trennen nie einem Gerät den Strom.
+    /// Verteilen, als wäre der Ton auch Licht. So kostet das Trennen nie einem Gerät den Strom.
     ignore: bool,
+}
+
+fn present(base: &Bins, free: &[Item], group: usize) -> bool {
+    free.iter().any(|x| x.group == group) || base.used_by(group) > 0
 }
 
 /// Bis zu dieser Zahl werden alle Aufteilungen durchprobiert (2 hoch n).
@@ -768,10 +854,8 @@ fn splits(p: &Project, base: &Bins, free: &[Item]) -> Vec<Split> {
         circuits: usize::MAX,
         ignore: true,
     }];
-    let has = |sound: bool| {
-        free.iter().any(|x| x.sound == sound) || base.groups.iter().any(|g| g[sound as usize])
-    };
-    if !(has(true) && has(false)) {
+    let has = |group| present(base, free, group);
+    if !(has(SOUND) && (has(LIGHT) || has(VIDEO))) {
         return v;
     }
     // Eigene Zuleitungen für den Ton. Sind es viele, die nächsten 1, 2, 3 ... zum Ton.
@@ -788,7 +872,7 @@ fn splits(p: &Project, base: &Bins, free: &[Item]) -> Vec<Split> {
             let z = &p.feeds[f];
             let sound = free
                 .iter()
-                .filter(|x| x.sound)
+                .filter(|x| x.group == SOUND)
                 .map(|x| &p.fixtures[x.index]);
             sound
                 .map(|g| (z.x - g.x).abs() + (z.y - g.y).abs() + (z.z - g.z).abs())
@@ -840,9 +924,8 @@ fn grouped(p: &Project, free: &[Item], bins: &mut Bins, fill: f64) -> Placement 
         ((f.y / 2.0).round(), (f.z / 2.0).round(), f.x)
     };
     order.sort_by(|a, b| {
-        // Ton vor allem anderen, sonst sind die freien Stromkreise schon weg.
         let first = b.three_phase.cmp(&a.three_phase);
-        let first = first.then(b.sound.cmp(&a.sound));
+        let first = first.then(rank(a.group).cmp(&rank(b.group)));
         let (a, b) = (key(a.index), key(b.index));
         first
             .then(a.0.total_cmp(&b.0))
@@ -863,7 +946,7 @@ fn grouped(p: &Project, free: &[Item], bins: &mut Bins, fill: f64) -> Placement 
         // Neue Traverse: neuer Kreis, solange noch leere Kreise da sind.
         let stay = open
             .filter(|(k, b)| {
-                bins.separate(*k, item)
+                bins.apart(*k, item)
                     && bins.load[*k] + a
                         <= bins.circuits[*k].amps * factor(&p.settings) * fill + EPS
                     && (*b == band
@@ -871,7 +954,7 @@ fn grouped(p: &Project, free: &[Item], bins: &mut Bins, fill: f64) -> Placement 
                             .count
                             .iter()
                             .enumerate()
-                            .any(|(j, n)| *n == 0 && bins.separate(j, item)))
+                            .any(|(j, n)| *n == 0 && bins.apart(j, item)))
             })
             .map(|x| x.0);
         let pick = stay.or_else(|| {
@@ -897,7 +980,7 @@ fn decreasing(free: &[Item], bins: &mut Bins) -> Placement {
     order.sort_by(|a, b| {
         b.three_phase
             .cmp(&a.three_phase)
-            .then(b.sound.cmp(&a.sound))
+            .then(rank(a.group).cmp(&rank(b.group)))
             .then(b.amps.total_cmp(&a.amps))
             .then(a.index.cmp(&b.index))
     });

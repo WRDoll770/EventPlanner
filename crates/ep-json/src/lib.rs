@@ -6,5 +6,7 @@
 mod entry;
 mod write;
 
-pub use entry::{DecisionEntry, Entry, decode, decode_decision, encode, encode_decision};
+pub use entry::{
+    DecisionEntry, Entry, SyncState, decode, decode_decision, encode, encode_decision,
+};
 pub use write::{Answer, WriteRequest};

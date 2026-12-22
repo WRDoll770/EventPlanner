@@ -1,5 +1,7 @@
 //! Oberfläche des Event Planners im Browser.
 
+mod access;
+mod api;
 mod app;
 mod browser;
 mod calendar;
@@ -23,11 +25,15 @@ mod project_list;
 mod project_page;
 mod protection;
 mod quantity_dialog;
+mod refused;
 mod route;
+mod session;
+mod sign_out_dialog;
 mod state;
 mod stock_dialog;
 mod stock_list;
 mod stock_page;
+mod sync;
 mod task_dialog;
 mod theme;
 mod timeline;
@@ -41,5 +47,5 @@ mod wiki_page;
 fn main() {
     console_error_panic_hook::set_once();
     browser::register_service_worker();
-    leptos::mount::mount_to_body(app::App);
+    leptos::mount::mount_to_body(access::Access);
 }

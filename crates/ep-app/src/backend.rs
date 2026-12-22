@@ -6,7 +6,7 @@ use std::{
 };
 
 use ep_core::{Action, Change, History, ObjectRef, WallTime};
-use ep_json::{Answer, Entry, WriteRequest, encode};
+use ep_json::{Answer, Entry, SyncState, WriteRequest, encode};
 use ep_store::Store;
 
 use crate::{
@@ -98,6 +98,8 @@ impl Backend {
                 encode(&Entry {
                     confirmed: !waiting.contains(content),
                     may_resolve: false,
+                    // Mit einem Server gleicht die App noch nicht ab.
+                    state: SyncState::default(),
                     change: Change {
                         content: content.clone(),
                         signature: signature.cloned(),

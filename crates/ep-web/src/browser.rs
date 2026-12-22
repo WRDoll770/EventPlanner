@@ -7,6 +7,7 @@ use ep_web_store::is_desktop_app;
 use js_sys::Reflect;
 use leptos::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
 
 use crate::{format, route::Route};
 
@@ -32,6 +33,15 @@ fn local_day(date: &js_sys::Date) -> Option<Day> {
         day: date.get_date() as u8,
     };
     date.to_day()
+}
+
+pub async fn sleep(duration: Duration) {
+    let millis = i32::try_from(duration.as_millis()).unwrap_or(i32::MAX);
+    let done = js_sys::Promise::new(&mut |resolve, _| {
+        // Scheitert laut Standard nie.
+        let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, millis);
+    });
+    let _ = JsFuture::from(done).await;
 }
 
 pub fn current_route() -> Route {

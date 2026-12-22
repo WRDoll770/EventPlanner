@@ -70,7 +70,7 @@ fn is_own_page(url: &Url) -> bool {
         "http" | "https" => match url.host_str() {
             Some("tauri.localhost") => true,
             // `trunk serve` beim Entwickeln.
-            Some("127.0.0.1") => tauri::is_dev() && url.port() == Some(8080),
+            Some("127.0.0.1") => tauri::is_dev() && url.port() == Some(8081),
             _ => false,
         },
         _ => false,
