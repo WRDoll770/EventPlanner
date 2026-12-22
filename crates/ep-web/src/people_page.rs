@@ -1,7 +1,7 @@
-//! Nutzerverwaltung: Konten anlegen und sperren, Rechte schalten, Protokoll.
+//! Nutzerverwaltung: Konten anlegen, sperren und löschen, Rechte schalten, Protokoll.
 
 use ep_core::{Id, Permission};
-use leptos::{ev, prelude::*, task::spawn_local};
+use leptos::{ev, html, prelude::*, task::spawn_local};
 
 use crate::{
     access::Locked,
@@ -42,6 +42,7 @@ pub fn PeoplePage() -> impl IntoView {
 enum PeopleDialog {
     Create,
     Block(Person),
+    Delete(Person),
     NewPassword(Person),
 }
 
@@ -101,7 +102,11 @@ fn Management() -> impl IntoView {
             let matching = list
                 .iter()
                 .filter(|person| person.name.to_lowercase().contains(&query));
-            Some(matching.map(|person| person.id).collect::<Vec<_>>())
+            // Gesperrte stehen ganz unten, sonst bleibt die Reihenfolge nach Namen.
+            let (blocked, others): (Vec<_>, Vec<_>) =
+                matching.partition(|person| person.is_blocked);
+            let sorted = others.into_iter().chain(blocked);
+            Some(sorted.map(|person| person.id).collect::<Vec<_>>())
         })
     });
 
@@ -163,6 +168,9 @@ fn Management() -> impl IntoView {
                     PeopleDialog::Block(person) => {
                         view! { <BlockDialog person people /> }.into_any()
                     }
+                    PeopleDialog::Delete(person) => {
+                        view! { <DeleteDialog person people /> }.into_any()
+                    }
                     PeopleDialog::NewPassword(person) => {
                         view! { <PasswordDialog person people /> }.into_any()
                     }
@@ -202,6 +210,13 @@ fn PersonRow(id: Id, people: People) -> impl IntoView {
             .as_ref()
             .is_some_and(|person| person.is_local && !person.is_admin)
     });
+    // Den lokalen Admin und das eigene Konto lehnt auch der Server ab.
+    let can_delete = Memo::new(move |_| {
+        let person = person.read();
+        person
+            .as_ref()
+            .is_some_and(|person| !is_me && !(person.is_local && person.is_admin))
+    });
     let is_admin = Memo::new(move |_| person.read().as_ref().is_some_and(|person| person.is_admin));
     let is_local = Memo::new(move |_| person.read().as_ref().is_some_and(|person| person.is_local));
     let name = Memo::new(move |_| person.read().as_ref().map(|person| person.name.clone()));
@@ -212,6 +227,9 @@ fn PersonRow(id: Id, people: People) -> impl IntoView {
                 <Show when=move || can_manage.get()>
                     <PasswordButton person people />
                     <BlockButton person people />
+                </Show>
+                <Show when=move || can_delete.get()>
+                    <DeleteButton person people />
                 </Show>
             </div>
             <Show
@@ -305,6 +323,7 @@ fn PermissionSwitch(
 #[component]
 fn BlockButton(person: Memo<Option<Person>>, people: People) -> impl IntoView {
     let state = app_state();
+    let button = NodeRef::<html::Button>::new();
     let sending = RwSignal::new(false);
     let label = move || match person.read().as_ref() {
         Some(person) if person.is_blocked => "Entsperren",
@@ -333,6 +352,12 @@ fn BlockButton(person: Memo<Option<Person>>, people: People) -> impl IntoView {
                 Ok(()) => {
                     state.alert.set(None);
                     people.update(person.id, |person| person.is_blocked = false);
+                    // Die Zeile rückt nach oben und verliert dabei den Fokus.
+                    request_animation_frame(move || {
+                        if let Some(button) = button.try_get_untracked().flatten() {
+                            let _ = button.focus();
+                        }
+                    });
                     state.notify(format!("{} kann sich wieder anmelden.", person.name));
                 }
                 Err(error) => {
@@ -343,7 +368,7 @@ fn BlockButton(person: Memo<Option<Person>>, people: People) -> impl IntoView {
         });
     };
     view! {
-        <button class="button" aria-label=full_label on:click=on_click>
+        <button node_ref=button class="button" aria-label=full_label on:click=on_click>
             {label}
         </button>
     }
@@ -389,6 +414,77 @@ fn BlockDialog(person: Person, people: People) -> impl IntoView {
                 <button type="button" class="button" on:click=move |_| close()>"Abbrechen"</button>
                 <button type="button" class="button danger" disabled=sending on:click=block>
                     "Sperren"
+                </button>
+            </div>
+        </DialogFrame>
+    }
+}
+
+#[component]
+fn DeleteButton(person: Memo<Option<Person>>, people: People) -> impl IntoView {
+    let label = move || {
+        let name = person.with(|person| person.as_ref().map(|person| person.name.clone()));
+        format!("Löschen: {}", name.unwrap_or_default())
+    };
+    let on_click = move |_| {
+        if let Some(person) = person.get_untracked() {
+            people.dialog.set(Some(PeopleDialog::Delete(person)));
+        }
+    };
+    view! {
+        <button class="button" aria-label=label on:click=on_click>"Löschen"</button>
+    }
+}
+
+#[component]
+fn DeleteDialog(person: Person, people: People) -> impl IntoView {
+    let state = app_state();
+    let sending = RwSignal::new(false);
+    let problem = RwSignal::new(None::<String>);
+    let close = move || people.dialog.set(None);
+    let (id, name) = (person.id, person.name.clone());
+    let delete = move |_| {
+        if sending.get_untracked() {
+            return;
+        }
+        sending.set(true);
+        problem.set(None);
+        let name = name.clone();
+        spawn_local(async move {
+            match accounts::delete(id).await {
+                Ok(()) => {
+                    people.dialog.try_set(None);
+                    state.notify(format!("{name} ist gelöscht."));
+                    people.load().await;
+                }
+                Err(error) => {
+                    sending.try_set(false);
+                    problem.try_set(Some(format!("Nicht gelöscht. {}", error.text())));
+                }
+            }
+        });
+    };
+    let hint = if person.is_local {
+        "Das lässt sich nicht rückgängig machen. Soll die Person nur vorübergehend nicht \
+         hineinkommen, sperr das Konto."
+    } else {
+        "Lösch oder sperr das Konto auch in Keycloak. Sonst kann sich die Person wieder \
+         anmelden und erscheint hier neu, aber ohne Rechte."
+    };
+    view! {
+        <DialogFrame title="Person löschen?" on_close=move |()| close()>
+            <p>
+                <b>{person.name}</b>
+                " wird auf allen Geräten abgemeldet und verliert alle Rechte und App-Passwörter. "
+                "Was ein Gerät noch nicht abgeglichen hat, kommt nicht mehr an."
+            </p>
+            <p>"Projekte und andere Einträge bleiben, im Verlauf auch der Name."</p>
+            <p>{hint}</p>
+            <p role="alert" class="problem">{problem}</p>
+            <div class="actions">
+                <button type="button" class="button" on:click=move |_| close()>"Abbrechen"</button>
+                <button type="button" class="button danger" disabled=sending on:click=delete>
+                    "Löschen"
                 </button>
             </div>
         </DialogFrame>

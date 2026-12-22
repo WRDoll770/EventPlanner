@@ -265,8 +265,10 @@ impl Store {
         let mut transaction = self.write().await?;
         delete_expired_sessions(&mut transaction, now).await?;
         sqlx::query(
+            // Meldet sich eine gelöschte Person wieder über den Anbieter an, ist sie
+            // zurück, aber ohne Rechte.
             "INSERT INTO accounts (id, name) VALUES (?, ?)
-             ON CONFLICT (id) DO UPDATE SET name = excluded.name",
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name, deleted = 0",
         )
         .bind(id_blob(login.id))
         .bind(login.name.as_str())

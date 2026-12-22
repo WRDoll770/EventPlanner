@@ -67,6 +67,12 @@ pub async fn set_blocked(person: Id, blocked: bool) -> Result<(), ApiError> {
     send("PUT", "api/accounts/blocked", &body).await.map(drop)
 }
 
+/// Einträge und Name der Person bleiben im Verlauf.
+pub async fn delete(person: Id) -> Result<(), ApiError> {
+    let path = format!("api/accounts/{person}");
+    send("DELETE", &path, &[]).await.map(drop)
+}
+
 /// Meldet danach alle Geräte dieser Person ab.
 pub async fn reset_password(
     name: &str,
