@@ -86,6 +86,7 @@ Ein Konflikt entsteht nur, wenn zwei Personen dasselbe Feld geändert haben, ohn
 - Löscht jemand ein Objekt, das jemand anderes gleichzeitig ändert, ist das ebenfalls ein Konflikt.
 - Schreibt jemand ohne das Recht weiter, obwohl ein Konflikt offen ist, bleibt die Frage offen.
 - Wer eine schon getroffene Entscheidung noch nicht kannte, ersetzt sie nicht. Es entsteht eine neue Frage.
+- Gelöschtes kommt nur zurück, wenn es jemand bewusst wiederherstellt. Eine Löschung, die dabei nicht bekannt war, gilt weiter. Ist jemand mit dem Recht beteiligt, wird gefragt.
 
 ## Getroffene Entscheidungen
 

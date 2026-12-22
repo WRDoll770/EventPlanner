@@ -262,7 +262,7 @@ fn restore_without_a_deletion_changes_nothing() {
     write(&mut a, 1, NOON, DEVICE_A, set("title", "Case 1"));
     write(&mut a, 2, NOON, DEVICE_A, Action::Restore);
 
-    assert_eq!(seen_by(&a, 2), ids(&[]));
+    assert_eq!(seen_by(&a, 2), ids(&[1]));
     assert!(!is_deleted(&a));
     assert_eq!(field_ids(&a, "title"), (id(1), vec![]));
 }
