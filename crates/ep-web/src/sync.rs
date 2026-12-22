@@ -1,8 +1,6 @@
 //! Gleicht die Einträge dieses Browsers mit dem Hauptserver ab. Den Ablauf
 //! beschreibt `docs/ABGLEICH.md`.
 
-mod socket;
-
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
@@ -29,9 +27,9 @@ use crate::{
     api::{self, ApiError, SessionInfo},
     browser::sleep,
     session::{self, Connection, Session},
+    socket::{Socket, SocketEvent},
     state::AppState,
 };
-use socket::{Socket, SocketEvent};
 
 /// So lange darf jeder Schritt beim Verbinden dauern.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -214,6 +212,7 @@ impl Runner {
             account,
             is_admin,
             may_resolve,
+            may_share,
             needs_new_password,
             ..
         } = api::session().await?;
@@ -222,8 +221,9 @@ impl Runner {
             // In einem anderen Tab hat sich jemand anderes angemeldet.
             return Err(Problem::NotSignedIn);
         }
-        session::remember(&account, is_admin);
+        session::remember(&account, is_admin, may_share);
         self.session.is_admin.set(is_admin);
+        self.session.may_share.set(may_share);
         let names = api::people().await?;
         if self.store.save_people(may_resolve, &names).await? {
             self.state.reload().await;
@@ -237,7 +237,7 @@ impl Runner {
 
     async fn open(&self) -> Result<LiveConnection, Problem> {
         self.check_session().await?;
-        let mut socket = Socket::open().ok_or(Problem::Unreachable)?;
+        let mut socket = Socket::open("api/sync").ok_or(Problem::Unreachable)?;
         let identity = self.store.identity().await?;
         let nonce = random_bytes()?;
         within(SETUP_TIMEOUT, async {
@@ -247,11 +247,14 @@ impl Runner {
             }
         })
         .await?;
-        socket.send(&ClientMessage::Hello(Hello {
-            versions: SUPPORTED_VERSIONS.to_vec(),
-            device: identity.key.public(),
-            nonce,
-        }));
+        socket.send(
+            &ClientMessage::Hello(Hello {
+                versions: SUPPORTED_VERSIONS.to_vec(),
+                device: identity.key.public(),
+                nonce,
+            })
+            .to_json(),
+        );
         let ServerMessage::Welcome(welcome) = within(SETUP_TIMEOUT, receive(&mut socket)).await?
         else {
             return Err(Problem::Protocol);
@@ -285,11 +288,14 @@ impl Runner {
         )
         .await?;
 
-        socket.send(&ClientMessage::Proof(Proof {
-            signature: handshake.sign_as_device(&identity.key),
-            last: identity.last.clone(),
-            data_state: identity.data_state,
-        }));
+        socket.send(
+            &ClientMessage::Proof(Proof {
+                signature: handshake.sign_as_device(&identity.key),
+                last: identity.last.clone(),
+                data_state: identity.data_state,
+            })
+            .to_json(),
+        );
         let ServerMessage::Ready {
             resumed,
             data_state,
@@ -465,7 +471,7 @@ impl LiveConnection {
             self.refuse(&too_large, runner).await?;
         }
         if !batch.is_empty() {
-            self.socket.send(&ClientMessage::Push(batch));
+            self.socket.send(&ClientMessage::Push(batch).to_json());
         }
         Ok(())
     }
@@ -501,7 +507,7 @@ impl LiveConnection {
         if batch.is_empty() {
             return Ok(false);
         }
-        self.socket.send(&ClientMessage::Return(batch));
+        self.socket.send(&ClientMessage::Return(batch).to_json());
         Ok(true)
     }
 

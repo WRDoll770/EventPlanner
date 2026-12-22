@@ -11,6 +11,7 @@ use crate::api::backups::BackupReport;
 const ACCOUNT_ID: &str = "account-id";
 const ACCOUNT_NAME: &str = "account-name";
 const ACCOUNT_IS_ADMIN: &str = "account-is-admin";
+const ACCOUNT_MAY_SHARE: &str = "account-may-share";
 /// Gesetzt, wenn es unter dieser Adresse nur die Website gibt.
 const NO_SERVER: &str = "no-server";
 /// Wann zuletzt jemand abgemeldet wurde. Andere Tabs erfahren es dadurch.
@@ -67,6 +68,8 @@ pub struct Session {
     account: StoredValue<Option<Account>>,
     /// Entscheidet nur, was die Seite anbietet. Jede Anfrage prüft der Server.
     pub is_admin: RwSignal<bool>,
+    /// Gibt es hier „Kurz teilen“? Auch das entscheidet am Ende der Server.
+    pub may_share: RwSignal<bool>,
     pub connection: RwSignal<Connection>,
     /// Adresse des Hauptservers. Die Desktop-App nennt sie erst nach dem Start.
     pub server: RwSignal<String>,
@@ -98,6 +101,10 @@ impl Session {
                 window().location().origin().unwrap_or_default()
             }),
             is_admin: RwSignal::new(account.is_some() && read(ACCOUNT_IS_ADMIN).is_some()),
+            // Die Desktop-App kann das noch nicht.
+            may_share: RwSignal::new(
+                account.is_some() && !is_desktop_app() && read(ACCOUNT_MAY_SHARE).is_some(),
+            ),
             account: StoredValue::new(account),
             problem: RwSignal::new(None),
             backups: RwSignal::new(None),
@@ -118,7 +125,8 @@ pub fn use_session() -> Session {
 }
 
 /// Merkt sich das Konto, damit die Seite auch ohne Netz startet.
-pub fn remember(account: &Account, is_admin: bool) {
+pub fn remember(account: &Account, is_admin: bool, may_share: bool) {
+    write(ACCOUNT_MAY_SHARE, may_share.then_some("1"));
     write(ACCOUNT_IS_ADMIN, is_admin.then_some("1"));
     write(ACCOUNT_ID, Some(&account.id.to_string()));
     write(ACCOUNT_NAME, Some(&account.name));
@@ -130,6 +138,7 @@ pub fn forget() {
     write(ACCOUNT_ID, None);
     write(ACCOUNT_NAME, None);
     write(ACCOUNT_IS_ADMIN, None);
+    write(ACCOUNT_MAY_SHARE, None);
 }
 
 /// Wie [`forget`], beendet aber auch die Arbeit in den anderen Tabs.

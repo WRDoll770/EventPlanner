@@ -124,7 +124,7 @@ async fn next_step() -> Step {
     match api::session().await {
         Ok(info) if info.needs_new_password => Step::ReplacePassword(info.account),
         Ok(info) => {
-            session::remember(&info.account, info.is_admin);
+            session::remember(&info.account, info.is_admin, info.may_share);
             Step::Open(Some(info.account))
         }
         Err(ApiError::NoServer) => {
@@ -155,7 +155,8 @@ async fn desktop_step() -> Option<Step> {
                 id: id.parse().ok()?,
                 name,
             };
-            session::remember(&account, is_admin);
+            // Teilen kann die App noch nicht.
+            session::remember(&account, is_admin, false);
             Step::Open(Some(account))
         }
         // Dann lassen sich auch die Daten nicht öffnen. Die Seite zeigt den Grund.

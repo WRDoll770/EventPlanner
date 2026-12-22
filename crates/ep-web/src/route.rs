@@ -24,6 +24,8 @@ pub enum Route {
     Conflicts,
     /// Alles, was sich wiederherstellen lässt.
     Deleted,
+    /// Dateien kurz weitergeben.
+    Share,
     /// Konten und Rechte, nur für Admins.
     People,
     /// Anmeldung über Keycloak einrichten, nur für den lokalen Admin.
@@ -42,6 +44,7 @@ impl Route {
             None if path == "wiki" => Self::Wiki,
             None if path == "konflikte" => Self::Conflicts,
             None if path == "geloeschtes" => Self::Deleted,
+            None if path == "teilen" => Self::Share,
             None if path == "personen" => Self::People,
             None if path == "keycloak" => Self::LoginService,
             None if path == "konto" => Self::Account,
@@ -81,6 +84,7 @@ impl fmt::Display for Route {
             Self::WikiHistory(id) => write!(f, "#/wiki/{id}/verlauf"),
             Self::Conflicts => f.write_str("#/konflikte"),
             Self::Deleted => f.write_str("#/geloeschtes"),
+            Self::Share => f.write_str("#/teilen"),
             Self::People => f.write_str("#/personen"),
             Self::LoginService => f.write_str("#/keycloak"),
             Self::Account => f.write_str("#/konto"),
@@ -109,6 +113,7 @@ mod tests {
             Route::WikiHistory(id),
             Route::Conflicts,
             Route::Deleted,
+            Route::Share,
             Route::People,
             Route::Account,
         ] {
