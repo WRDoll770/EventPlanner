@@ -9,6 +9,7 @@ mod caldav;
 mod config;
 mod data_dir;
 mod error;
+mod files;
 mod health;
 mod main_servers;
 mod reset;

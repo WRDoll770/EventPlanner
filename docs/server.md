@@ -65,6 +65,8 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /api/oidc/callback` | kommen von Keycloak | alle, im Browser | meldet an, setzt das Cookie und leitet zur Startseite |
 | `GET /api/sync` | WebSocket, siehe [ABGLEICH.md](ABGLEICH.md) | Angemeldete | gleicht Änderungen mit einem Gerät ab |
 | `/api/oidc/settings` und darunter | siehe [Keycloak](#anmeldung-über-keycloak) | nur der lokale Admin | stellt die Anmeldung über Keycloak ein |
+| `GET /api/files/shares` | `?project=…&entry=…` | wer die Datei oder den Ordner sieht | zeigt, für wen er freigegeben ist, siehe [Dateien freigeben](#dateien-freigeben) |
+| `PUT /api/files/shares` | `project`, `entry`, `account`, `enabled` | wer sie sieht und „Projekte bearbeiten“ hat, Admins immer | gibt für ein Konto frei oder nimmt es zurück |
 | `POST /api/app-passwords` | `label` | Angemeldete | legt ein App-Passwort für den [Kalender](KALENDER.md) an |
 | `GET /api/app-passwords` | | Angemeldete | zeigt die eigenen App-Passwörter, aber nicht das Passwort selbst |
 | `DELETE /api/app-passwords/<Benutzername>` | | Angemeldete | widerruft ein eigenes App-Passwort |
@@ -110,6 +112,17 @@ Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt fünf Recht
 - **Admins** dürfen auch ohne Einzelrechte alles. `is_admin` lässt sich nur ansehen, nicht ändern.
 - **Eine Sperre** meldet alle Geräte des Kontos ab und trennt sie sofort. Rechte und Daten bleiben erhalten. Nach dem Entsperren muss sich die Person neu anmelden. Der lokale Admin lässt sich nicht sperren. App-Passwörter für den Kalender gelten währenddessen auch nicht. Konten aus Keycloak sperrst du in Keycloak.
 - **Das Protokoll** zeigt die neuesten 100 Änderungen zuerst. Ältere kommen mit `?before=` und der kleinsten `number` der letzten Antwort. `changed_at` zählt Millisekunden seit 1970. Sperren stehen nicht darin.
+
+## Dateien freigeben
+
+Hochladen lassen sich Dateien noch nicht (#235). Freigaben für Personen kennt der Server schon:
+
+- Eine Freigabe hängt an einer Datei oder einem Ordner. Beim Ordner gilt sie für alles, was gerade darin liegt.
+- `GET /api/files/shares` antwortet mit `may_change` und einer Liste `people` aus `account`, `name`, `is_direct` und `folder`. Bei einer Freigabe über einen Ordner darüber ist `is_direct` falsch, und `folder` nennt ihn, falls die fragende Person ihn sehen darf.
+- Admins und Personen mit dem Recht „Alle Dateien sehen“ sehen alles, auch ohne in der Liste zu stehen.
+- Wer eine Datei nicht sehen darf, bekommt dieselbe Antwort wie bei einer, die es nicht gibt.
+- Freigeben braucht eine Verbindung zum Server. Eine zurückgenommene Freigabe gilt sofort nicht mehr.
+- Der Abgleich schickt die Einträge zu Dateien noch an alle Geräte. Das ändert #234.
 
 ## Passwort vergessen
 

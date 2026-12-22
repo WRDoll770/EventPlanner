@@ -70,7 +70,7 @@ pub use project_files::{
 };
 pub use share::{
     AccessDenied, Displaced, DisplacedReason, FileTree, LinkAccess, LinkProtection, MergedEntry,
-    PasswordCheck, ShareLink, TreeError,
+    PasswordCheck, PersonShare, ShareLink, SharingDenied, TreeError,
 };
 pub use stock::{StockDetails, StockDraft, StockError, StockField, StockItem};
 pub use temp_share::{

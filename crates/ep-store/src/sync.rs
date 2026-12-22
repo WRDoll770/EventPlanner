@@ -656,7 +656,10 @@ async fn load_object(
 }
 
 /// Liest bestätigte Änderungen, dazu `may_resolve`, und Entscheidungen.
-fn read_confirmed(changes: &[SqliteRow], decisions: &[SqliteRow]) -> Result<Snapshot, StoreError> {
+pub fn read_confirmed(
+    changes: &[SqliteRow],
+    decisions: &[SqliteRow],
+) -> Result<Snapshot, StoreError> {
     let mut snapshot = Snapshot::default();
     for row in changes {
         let change = read_change(row)?;
