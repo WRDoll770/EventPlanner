@@ -304,15 +304,15 @@ async fn entry_that_is_too_large_does_not_block_the_others() {
 async fn changes_of_another_person_wait_until_they_sign_in() {
     let server = Server::start(EDIT).await;
     let mut shared = Device::new(&server, ALEX).await;
-    shared.write(case(1), "title", "von Alex").await;
+    let from_alex = shared.write(case(1), "title", "von Alex").await;
     shared.person = KIM;
     shared.write(case(2), "title", "von Kim").await;
     shared.connect(&server.address()).await;
-    eventually("Kims Änderung ist da", async || {
-        (count(&server.store.snapshot().await.unwrap()) == 1).then_some(())
+    eventually("nur die Änderung von Alex wartet noch", async || {
+        (shared.waiting().await == [from_alex.clone()]).then_some(())
     })
     .await;
-    assert_eq!(shared.waiting().await.len(), 1);
+    assert_eq!(count(&server.store.snapshot().await.unwrap()), 1);
     shared.person = ALEX;
     shared.connect(&server.address()).await;
     assert_eq!(count(&converge(&server, &[&shared]).await), 2);
