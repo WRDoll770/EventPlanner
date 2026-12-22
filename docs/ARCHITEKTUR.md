@@ -119,13 +119,11 @@ Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Der lokale Code
 
 **Löschen beim Empfänger:** Einen Download aus dem Browser kann niemand zurückholen. Nur die Desktop-App löscht ihre eigene Kopie auf Wunsch nach einer einstellbaren Zeit.
 
-Offen beim Projektinhaber, bis zur Antwort gilt der Vorschlag:
+Entschieden am 22.12.2026:
 
-| Nr. | Frage | Vorschlag |
-| --- | --- | --- |
-| E14 | Wer darf einen Tempshare erstellen? | Nur wer das neue Recht „Kurz teilen“ hat. Admins vergeben es wie jedes andere. |
-| E15 | Darf jeder mit dem QR-Code laden, auch ohne Konto und ohne Annahme am temporären Server? | Ja, aber nur genau diese Dateien. Ein Passwort ist freiwillig. |
-| E16 | Darf die Desktop-App die Datei selbst im lokalen Netz anbieten, wenn dort kein Server läuft? | Ja. Sonst ginge sie über das Internet, auch wenn beide nebeneinander stehen. |
+- **E14:** Einen Tempshare erstellt nur, wer das eigene Recht „Kurz teilen“ hat. Admins vergeben es wie jedes andere und dürfen es selbst immer.
+- **E15:** Wer den QR-Code hat, lädt ohne Konto und ohne Annahme am temporären Server, aber nur genau diese Dateien. Ein Passwort ist freiwillig.
+- **E16:** Läuft im lokalen Netz kein Server, bietet die Desktop-App die Datei dort selbst an.
 
 ## Checkliste
 
