@@ -5,6 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 edition = "2024"
 rust-version = "1.100"
+license = "AGPL-3.0-only"
 publish = false
 
 [workspace.lints.rust]
@@ -15,3 +16,18 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 # Ohne Optimierung dauert die Prüfsumme großer Dateien in Tests sehr lange.
 [profile.dev.package.blake3]
 opt-level = 3
+
+# Das Modell durchsucht Millionen Zustände. Ohne Optimierung dauert das zu lange.
+[profile.dev.package.ep-sync-model]
+opt-level = 3
+[profile.dev.package.stateright]
+opt-level = 3
+
+# Für die Website zählt vor allem, wie viel der Browser laden muss.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

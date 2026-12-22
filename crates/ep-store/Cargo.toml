@@ -4,6 +4,7 @@ description = "Dauerhafter Speicher des Event Planners für Server und Desktop-A
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]
