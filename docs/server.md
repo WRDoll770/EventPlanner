@@ -28,6 +28,8 @@ Nach einem Neustart des Rechners startet der Server von selbst wieder, außer du
 
 ## Einrichten
 
+Soll der Server nur die Kopie eines anderen werden, richte ihn nicht ein und lies [ZWEITER-SERVER.md](ZWEITER-SERVER.md).
+
 Beim ersten Start legst du den einen lokalen Admin an. Dafür brauchst du den Einmalcode aus dem Protokoll. So kann niemand Fremdes einen frisch gestarteten Server übernehmen.
 
 ```sh
@@ -65,6 +67,9 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `POST /api/app-passwords` | `label` | Angemeldete | legt ein App-Passwort für den [Kalender](KALENDER.md) an |
 | `GET /api/app-passwords` | | Angemeldete | zeigt die eigenen App-Passwörter, aber nicht das Passwort selbst |
 | `DELETE /api/app-passwords/<Benutzername>` | | Angemeldete | widerruft ein eigenes App-Passwort |
+| `GET /api/main-servers` | | Admin | zeigt beide Hauptserver und den Stand der Kopie, siehe [ZWEITER-SERVER.md](ZWEITER-SERVER.md) |
+| `POST /api/main-servers/second` | `address`, `code`, `own_address` | Admin | verbindet einen neuen Server als Server 2 |
+| `GET /api/peer` | WebSocket | Server 1 | überträgt die Kopie an Server 2 |
 
 - Passwörter haben 12 bis 256 Zeichen. Bei Namen zählt die Groß- und Kleinschreibung nicht.
 - Nach 5 Fehlversuchen wartet ein Name 5 Sekunden, danach immer länger, höchstens 60. Der Server antwortet dann mit `429`. Wer schon angemeldet ist, merkt davon nichts.
@@ -273,8 +278,9 @@ Beim Stoppsignal nimmt der Server keine neuen Anfragen an. Laufende bekommen noc
 ```sh
 docker compose build
 scripts/test-container.sh
+scripts/test-two-servers.sh
 ```
 
-Das Skript nutzt ein eigenes Volume und lässt deine Daten in Ruhe. GitHub führt es bei jedem Pull Request aus.
+Das zweite Skript prüft den zweiten Hauptserver und braucht zusätzlich Rust. Beide lassen deine Daten in Ruhe. GitHub führt sie bei jedem Pull Request aus.
 
 Die Anmeldung über Keycloak prüft `scripts/test-keycloak.sh` mit einem echten Keycloak in Docker. Auch das läuft bei jedem Pull Request.

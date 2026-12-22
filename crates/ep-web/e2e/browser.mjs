@@ -57,12 +57,14 @@ export async function serveApp() {
       const read = (part) => {
         log += part;
         const address = log.match(/127\.0\.0\.1:\d+/)?.[0];
-        const code = log.match(/Einmalcode für die Einrichtung: (\S+)/)?.[1];
+        const code = log.match(/Einmalcode[^:]*: (\S+)/)?.[1];
         if (address && (code || listen !== ANY_PORT)) resolve({ address, code });
       };
       process.stdout.on("data", read);
       process.stderr.on("data", read);
       process.on("error", reject);
+      // Ohne Frist bliebe der ganze Lauf stehen, wenn sich der Text ändert.
+      setTimeout(() => reject(new Error(`Der Server wird nicht bereit: ${log}`)), 20_000).unref();
       process.on("exit", () => reject(new Error(`Der Server ist beendet: ${log}`)));
     });
   };

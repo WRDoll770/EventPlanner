@@ -382,9 +382,17 @@ async fn full_check_finds_unreadable_changes_and_damaged_pages() {
     store.close().await;
 
     // Der Index passt nicht mehr zur Tabelle.
+    let options = SqliteConnectOptions::new().filename(&path);
+    let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+    let page: i64 =
+        sqlx::query_scalar("SELECT rootpage FROM sqlite_master WHERE name = 'changes_by_object'")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    connection.close().await.unwrap();
     let mut bytes = std::fs::read(&path).unwrap();
-    let middle = bytes.len() / 2;
-    bytes[middle..middle + 4096].fill(0);
+    let start = (page as usize - 1) * 4096;
+    bytes[start..start + 4096].fill(0);
     std::fs::write(&path, bytes).unwrap();
     let store = Store::open(&path).await.unwrap();
     assert!(matches!(

@@ -3,7 +3,7 @@
 use std::ops::{Deref, DerefMut};
 
 use sqlx::{Sqlite, SqliteConnection, Transaction};
-use tokio::sync::OwnedMutexGuard;
+use tokio::sync::{OwnedMutexGuard, watch};
 
 use crate::Store;
 
@@ -12,6 +12,7 @@ use crate::Store;
 pub struct Write {
     transaction: Transaction<'static, Sqlite>,
     _turn: OwnedMutexGuard<()>,
+    saved: watch::Sender<()>,
 }
 
 impl Store {
@@ -28,13 +29,16 @@ impl Store {
         Ok(Write {
             transaction: self.pool.begin_with("BEGIN IMMEDIATE").await?,
             _turn: turn,
+            saved: self.saved.clone(),
         })
     }
 }
 
 impl Write {
     pub async fn commit(self) -> Result<(), sqlx::Error> {
-        self.transaction.commit().await
+        self.transaction.commit().await?;
+        self.saved.send_replace(());
+        Ok(())
     }
 }
 

@@ -1,6 +1,9 @@
 //! Prüft das Einrichten im laufenden Betrieb.
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use ep_core::WallTime;
 use tempfile::TempDir;
@@ -174,11 +177,20 @@ async fn set_up_without_restart() {
     assert_eq!(provider.refresh.lock().unwrap().client, CLIENT_WITH_SECRET);
 }
 
+/// Ohne den Ordner für hochgeladene Dateien, der hier leer ist.
+fn files_in(folder: &Path) -> Vec<PathBuf> {
+    fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .collect()
+}
+
 fn copy(from: &Path, to: &Path, except: &str) {
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_name() != except {
-            fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+    for path in files_in(from) {
+        let name = path.file_name().unwrap();
+        if name != except {
+            fs::copy(&path, to.join(name)).unwrap();
         }
     }
 }
@@ -191,8 +203,8 @@ async fn copy_of_all_data_works_but_the_database_alone_hides_the_secret() {
     switch_to(&server, &provider, json!({ "client_secret": SECRET })).await;
     server.store.close().await;
     let source = server.directory.path();
-    for entry in fs::read_dir(source).unwrap() {
-        let bytes = fs::read(entry.unwrap().path()).unwrap();
+    for path in files_in(source) {
+        let bytes = fs::read(path).unwrap();
         let is_visible = |text: &str| {
             bytes
                 .windows(text.len())

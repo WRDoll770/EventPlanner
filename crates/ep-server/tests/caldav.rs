@@ -3,7 +3,6 @@
 //! Projekte entstehen wie im Betrieb auf einem Gerät und kommen über den
 //! Abgleich auf den Server.
 
-#[allow(dead_code, reason = "Der Abgleich braucht mehr davon")]
 mod common;
 
 use std::collections::BTreeMap;
