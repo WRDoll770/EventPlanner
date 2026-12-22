@@ -10,7 +10,7 @@ use axum::{
     },
     middleware::{Next, from_fn},
     response::{IntoResponse, Response},
-    routing::{MethodFilter, MethodRouter, on},
+    routing::{MethodFilter, MethodRouter, any, on},
 };
 use ep_store::Store;
 use tokio::{net::TcpListener, sync::oneshot, time::timeout};
@@ -18,6 +18,7 @@ use tracing::{error, info, warn};
 
 use crate::{
     auth::{self, Auth, OidcSettings, SetupCode},
+    caldav,
     error::ApiError,
     sync::{self, SyncState},
 };
@@ -50,6 +51,14 @@ impl Endpoint {
             handler: on(filter, handler),
         }
     }
+
+    /// Eine Adresse, die auch Methoden wie `PROPFIND` selbst unterscheidet.
+    pub fn any<T: 'static>(path: &'static str, handler: impl Handler<T, AppState>) -> Self {
+        Self {
+            path,
+            handler: any(handler),
+        }
+    }
 }
 
 /// Alle Adressen des Servers. Neue gehören hierher, dann prüft der Test
@@ -58,6 +67,7 @@ pub fn endpoints() -> Vec<Endpoint> {
     let mut endpoints = vec![Endpoint::new(Method::GET, "/health", health)];
     endpoints.extend(auth::endpoints());
     endpoints.push(sync::endpoint());
+    endpoints.extend(caldav::endpoints());
     endpoints
 }
 

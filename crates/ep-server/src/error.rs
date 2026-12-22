@@ -19,6 +19,8 @@ pub enum ApiError {
     SetupCompleted(SetupAlreadyCompleted),
     InvalidName(InvalidAccountName),
     PasswordLength,
+    AppPasswordLabel,
+    UnknownAppPassword,
     NameTaken,
     /// Nur für Admins, sonst verriete die Antwort, welche Konten es gibt.
     UnknownAccount,
@@ -70,6 +72,7 @@ impl ApiError {
             Self::BadBody(status) => *status,
             Self::InvalidName(_)
             | Self::PasswordLength
+            | Self::AppPasswordLabel
             | Self::InvalidOidcSetting(_)
             | Self::OidcProviderUnusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::OidcAttemptMissing | Self::OidcUnknownAddress => StatusCode::BAD_REQUEST,
@@ -81,7 +84,7 @@ impl ApiError {
             | Self::WrongSetupCode
             | Self::WrongCurrentPassword
             | Self::Denied(_) => StatusCode::FORBIDDEN,
-            Self::UnknownAccount => StatusCode::NOT_FOUND,
+            Self::UnknownAccount | Self::UnknownAppPassword => StatusCode::NOT_FOUND,
             Self::SetupCompleted(_)
             | Self::NameTaken
             | Self::NoLocalPassword
@@ -105,6 +108,10 @@ impl ApiError {
             Self::SetupCompleted(error) => return error.to_string(),
             Self::InvalidName(error) => return error.to_string(),
             Self::PasswordLength => "Das Passwort muss 12 bis 256 Zeichen lang sein",
+            Self::AppPasswordLabel => {
+                "Bitte gib an, wofür das App-Passwort ist, mit höchstens 64 Zeichen"
+            }
+            Self::UnknownAppPassword => "Dieses App-Passwort gibt es nicht",
             Self::NameTaken => "Diesen Namen gibt es schon",
             Self::UnknownAccount => "Ein lokales Konto mit diesem Namen gibt es nicht",
             Self::WrongLogin => "Name oder Passwort ist falsch",

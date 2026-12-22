@@ -6,6 +6,7 @@
 //! einmal.
 
 mod accounts;
+mod app_passwords;
 mod content_hash;
 mod encoding;
 mod error;
@@ -21,6 +22,7 @@ mod write;
 pub use accounts::{
     LocalLogin, LoginSource, OidcCheck, OidcLogin, RefreshToken, SessionOwner, TokenHash,
 };
+pub use app_passwords::{AppPassword, AppPasswordOwner};
 pub use content_hash::{ContentHash, HashingReader, ParseContentHashError};
 pub use error::StoreError;
 pub use file_error::FileStoreError;

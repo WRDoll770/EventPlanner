@@ -5,6 +5,7 @@
 
 mod auth;
 pub mod backup;
+mod caldav;
 mod config;
 mod data_dir;
 mod error;

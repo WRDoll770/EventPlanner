@@ -1,6 +1,6 @@
 # Server betreiben
 
-> **Stand:** Der Server startet, legt seine Datenbank an und meldet, ob er bereit ist. Einrichtung, Anmeldung (auch über Keycloak) und der Abgleich mit Geräten gehen bisher nur über die Schnittstelle, die Website nutzt sie noch nicht.
+> **Stand:** Der Server startet, legt seine Datenbank an und meldet, ob er bereit ist. Einrichtung, Anmeldung (auch über Keycloak) und der Abgleich mit Geräten gehen bisher nur über die Schnittstelle, die Website nutzt sie noch nicht. Projekte lassen sich als [Kalender](KALENDER.md) einbinden.
 
 ## Starten
 
@@ -66,6 +66,9 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /api/oidc/callback` | kommen von Keycloak | alle, im Browser | meldet an, setzt das Cookie und leitet zur Startseite |
 | `GET /api/sync` | WebSocket, siehe [ABGLEICH.md](ABGLEICH.md) | Angemeldete | gleicht Änderungen mit einem Gerät ab |
 | `/api/oidc/settings` und darunter | siehe [Keycloak](#anmeldung-über-keycloak) | nur der lokale Admin | stellt die Anmeldung über Keycloak ein |
+| `POST /api/app-passwords` | `label` | Angemeldete | legt ein App-Passwort für den [Kalender](KALENDER.md) an |
+| `GET /api/app-passwords` | | Angemeldete | zeigt die eigenen App-Passwörter, aber nicht das Passwort selbst |
+| `DELETE /api/app-passwords/<Benutzername>` | | Angemeldete | widerruft ein eigenes App-Passwort |
 
 - Passwörter haben 12 bis 256 Zeichen. Bei Namen zählt die Groß- und Kleinschreibung nicht.
 - Nach 5 Fehlversuchen wartet ein Name 5 Sekunden, danach immer länger, höchstens 60. Der Server antwortet dann mit `429`. Wer schon angemeldet ist, merkt davon nichts.
@@ -213,6 +216,12 @@ EP_DATA_DIR=target/data cargo run --package ep-server
 ## Von anderen Geräten erreichen
 
 Der Server verschlüsselt nicht selbst. Deshalb ist er ohne weitere Einstellung nur vom eigenen Rechner aus erreichbar. Für den Zugriff von außen gehört ein Proxy davor, der HTTPS übernimmt, zum Beispiel Caddy, nginx oder Traefik. Er läuft auf demselben Rechner und leitet an `127.0.0.1:8080` weiter. Der Proxy muss auch WebSockets durchlassen, sonst geht der Abgleich nicht. Bei nginx braucht das eine eigene Einstellung (`Upgrade` und `Connection`).
+
+Für den [Kalender](KALENDER.md) muss der Proxy außerdem `X-Forwarded-Proto` mitschicken. Daran erkennt der Server, dass die Verbindung verschlüsselt ist. Caddy und Traefik machen das von selbst, bei nginx gehört diese Zeile dazu:
+
+```nginx
+proxy_set_header X-Forwarded-Proto $scheme;
+```
 
 Mit `EP_PUBLISH=0.0.0.0:8080` nimmt der Server Anfragen aus dem ganzen Netz an, unverschlüsselt. Nutze das nur zum Testen in einem Netz, dem du vertraust.
 

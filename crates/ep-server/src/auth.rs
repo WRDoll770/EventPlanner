@@ -1,5 +1,6 @@
 //! Ersteinrichtung, Konten und Anmeldung.
 
+mod app_password;
 mod oidc;
 mod password;
 mod token;
@@ -32,6 +33,7 @@ use crate::{
 use oidc::settings;
 use token::{SessionToken, hash_from_request, random_id, removal_cookie};
 
+pub use app_password::CalendarLogin;
 pub use oidc::{OidcSettings, watch_oidc_logins};
 pub use password::Password;
 pub use token::{SetupCode, random_bytes};
@@ -45,8 +47,8 @@ const HASH_QUEUE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Hierhin schickt der OIDC-Anbieter den Browser nach der Anmeldung zurück.
 pub const OIDC_CALLBACK_PATH: &str = "/api/oidc/callback";
 
-pub fn endpoints() -> [Endpoint; 15] {
-    [
+pub fn endpoints() -> Vec<Endpoint> {
+    let mut endpoints = vec![
         Endpoint::new(Method::POST, "/api/setup", complete_setup),
         Endpoint::new(Method::GET, "/api/session", show_session),
         Endpoint::new(Method::POST, "/api/session", sign_in),
@@ -78,13 +80,18 @@ pub fn endpoints() -> [Endpoint; 15] {
             "/api/oidc/settings/turn-off",
             settings::turn_off,
         ),
-    ]
+    ];
+    endpoints.extend(app_password::endpoints());
+    endpoints
 }
 
 /// Was die Anmeldung außer der Datenbank braucht.
 pub struct Auth {
     setup_code: SetupCode,
     throttle: Mutex<LoginThrottle>,
+    /// Getrennt gezählt, damit eine falsch eingestellte Kalender-App niemanden
+    /// von der normalen Anmeldung aussperrt.
+    calendar_throttle: Mutex<LoginThrottle>,
     /// Eine Passwortprüfung braucht 19 MiB und einen ganzen Kern. Ohne Grenze
     /// könnten viele Anmeldungen den Server lahmlegen.
     hash_slots: Arc<Semaphore>,
@@ -100,6 +107,7 @@ impl Auth {
         Self {
             setup_code,
             throttle: Mutex::default(),
+            calendar_throttle: Mutex::default(),
             hash_slots: Arc::new(Semaphore::new(
                 available_parallelism().map_or(1, usize::from),
             )),

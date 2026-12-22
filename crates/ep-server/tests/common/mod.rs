@@ -284,15 +284,20 @@ impl Device {
         WallTime::from_unix_millis(now().as_unix_millis() + self.clock_error)
     }
 
-    /// Ändert ein Feld so wie die App: speichern, dann wecken.
+    /// Ändert ein Feld, siehe [`Self::change`].
     pub async fn write(&self, object: ObjectRef, field: &str, text: &str) -> Entry {
-        let snapshot = self.store.snapshot().await.unwrap();
-        let may_resolve =
-            |change: &ep_core::ChangeContent| snapshot.may_resolve.contains(&change.id);
         let action = Action::Set {
             field: Field::new(field),
             value: Value::Text(text.to_owned()),
         };
+        self.change(object, action).await
+    }
+
+    /// Ändert etwas so wie die App: speichern, dann wecken.
+    pub async fn change(&self, object: ObjectRef, action: Action) -> Entry {
+        let snapshot = self.store.snapshot().await.unwrap();
+        let may_resolve =
+            |change: &ep_core::ChangeContent| snapshot.may_resolve.contains(&change.id);
         let content = ConflictView::new(&snapshot.history, &snapshot.decisions, &may_resolve)
             .next_change(
                 Id::from_u128(rand()),

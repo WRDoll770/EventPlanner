@@ -15,6 +15,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0007_sync.sql"),
     include_str!("../migrations/0005_oidc_checks.sql"),
     include_str!("../migrations/0008_oidc_settings.sql"),
+    include_str!("../migrations/0009_app_passwords.sql"),
 ];
 
 /// Bringt die Datenbank auf die neueste Version, ganz oder gar nicht.

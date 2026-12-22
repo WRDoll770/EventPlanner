@@ -545,16 +545,16 @@ fn read_login(row: &SqliteRow) -> Result<LocalLogin, StoreError> {
     })
 }
 
-fn read_id(row: &SqliteRow, column: &'static str) -> Result<Id, StoreError> {
+pub fn read_id(row: &SqliteRow, column: &'static str) -> Result<Id, StoreError> {
     parse_id(row.try_get(column)?).ok_or(StoreError::DamagedAccount { column })
 }
 
-fn read_name(row: &SqliteRow) -> Result<AccountName, StoreError> {
+pub fn read_name(row: &SqliteRow) -> Result<AccountName, StoreError> {
     AccountName::new(row.try_get("name")?)
         .map_err(|_| StoreError::DamagedAccount { column: "name" })
 }
 
 /// SQLite kennt nur Zahlen mit Vorzeichen. Der Rest liegt weit in der Zukunft.
-fn millis(time: WallTime) -> i64 {
+pub fn millis(time: WallTime) -> i64 {
     i64::try_from(time.as_unix_millis()).unwrap_or(i64::MAX)
 }
