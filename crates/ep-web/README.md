@@ -1,6 +1,6 @@
 # Website
 
-Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit gibt es Projekte mit Checkliste, Material mit einzelnen Geräten, Packlisten, den Stromplaner, den DMX-Planer, ein Wiki und die Auswahl bei Konflikten. Gelöschtes lässt sich wiederherstellen. Projekte lassen sich als Kalenderdatei (`.ics`) herunterladen, auch ohne Netz. Liefert der Hauptserver die Website aus, meldet man sich dort an. Die Einträge gleichen sich dann mit ihm ab, siehe [ABGLEICH.md](../../docs/ABGLEICH.md). Ohne Hauptserver bleibt alles in diesem Browser.
+Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit gibt es Projekte mit Checkliste, Material mit einzelnen Geräten, Packlisten, den Stromplaner, den DMX-Planer, ein Wiki und die Auswahl bei Konflikten. Gelöschtes lässt sich wiederherstellen. Projekte lassen sich als Kalenderdatei (`.ics`) herunterladen, auch ohne Netz. Liefert der Hauptserver die Website aus, meldet man sich dort an, und Admins verwalten Personen und Rechte. Die Einträge gleichen sich dann mit ihm ab, siehe [ABGLEICH.md](../../docs/ABGLEICH.md). Ohne Hauptserver bleibt alles in diesem Browser.
 
 ## Starten
 

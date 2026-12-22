@@ -74,7 +74,7 @@ async fn next_step() -> Step {
     }
     match api::session().await {
         Ok(info) => {
-            session::remember(&info.account);
+            session::remember(&info.account, info.is_admin);
             Step::Open(Some(info.account))
         }
         Err(ApiError::NoServer) => {
