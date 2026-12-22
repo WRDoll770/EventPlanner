@@ -52,6 +52,7 @@ mod theme;
 mod timeline;
 mod unit_dialog;
 mod unit_list;
+mod version_page;
 mod wiki_dialog;
 mod wiki_history;
 mod wiki_list;

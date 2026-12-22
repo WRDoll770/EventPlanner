@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # In Pull Requests wäre `github.sha` ein vorläufiger Merge-Commit.
+  EP_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
 jobs:
   container:
     name: Container bauen und prüfen

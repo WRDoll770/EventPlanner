@@ -16,6 +16,7 @@ use crate::{
     backup::BackupStatus,
     config::OidcConfig,
     server::{endpoints, router},
+    version,
 };
 
 mod accounts;
@@ -175,6 +176,24 @@ async fn website_learns_what_to_show_before_signing_in() {
 }
 
 #[tokio::test]
+async fn only_signed_in_people_see_the_version() {
+    let server = Server::with_accounts().await;
+    let ask = async |path, cookie: &str| server.call(Method::GET, path, cookie, Value::Null).await;
+    let answer = ask(version::PATH, "").await;
+    assert_eq!(answer.status, 401);
+    assert_eq!(answer.body.get("version"), None);
+    // Auch was der Server allen über sich sagt, verrät sie nicht.
+    let public = ask("/api/server", "").await.body;
+    assert_eq!(public, json!({ "is_set_up": true, "has_oidc": false }));
+
+    let answer = ask(version::PATH, &server.sign_in("Alex").await).await;
+    assert_eq!(answer.status, 200);
+    let build = ep_version::Version::of_this_build();
+    let expected = json!({ "version": build.number, "commit": build.commit });
+    assert_eq!(answer.body, expected);
+}
+
+#[tokio::test]
 async fn only_admins_see_how_the_backups_are_doing() {
     let server = Server::with_accounts().await;
     let ask = async |cookie: &str| {
@@ -304,7 +323,9 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
             "account": alex.to_string(),
             "enabled": true,
         }),
-        "/api/accounts/permission-log" | "/api/backups" | "/api/people" => Value::Null,
+        "/api/accounts/permission-log" | "/api/backups" | "/api/people" | version::PATH => {
+            Value::Null
+        }
         // Die Unterschrift hängt von der Person ab und kommt später dazu.
         "/api/device-pass" => json!({}),
         "/api/temp-server" => json!({
@@ -596,6 +617,7 @@ async fn temporary_password_must_be_replaced_before_anything_else() {
         (Method::GET, "/api/sync"),
         (Method::GET, "/api/main-servers"),
         (Method::GET, "/api/backups"),
+        (Method::GET, version::PATH),
     ] {
         let answer = server.call(method, path, zoe, Value::Null).await;
         assert_eq!(answer.status, 403, "{path}");

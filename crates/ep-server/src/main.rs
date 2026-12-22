@@ -19,6 +19,7 @@ use ep_server::{
 };
 use ep_store::{FileLimits, FileStore};
 use ep_sync::client::device_key;
+use ep_version::Version;
 use tokio::{net::TcpListener, time::timeout};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -36,7 +37,10 @@ const FILE_LIMITS: FileLimits = FileLimits {
     max_total: u64::MAX,
 };
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Entscheidet auch, ob vor dem Start ein Backup nötig ist. Deshalb ohne Commit:
+/// Sonst entstünde bei jedem neuen Stand eines, auch wenn sich an den Daten nichts
+/// ändert. Ändert ein Stand die Datenbank, entsteht es ohnehin.
+const VERSION: &str = ep_version::NUMBER;
 
 const USAGE: &str = "Aufruf:
   ep-server                 startet den Server
@@ -138,8 +142,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
     // einen fremden.
     device_key(&store).await?;
     let listener = bind(config.listen).await?;
+    let build = Version::of_this_build();
     info!(
-        version = VERSION,
+        version = build.number,
+        commit = build.commit.as_deref().unwrap_or("unbekannt"),
         "Der Server läuft auf http://{}",
         listener.local_addr()?
     );

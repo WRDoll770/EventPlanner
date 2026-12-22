@@ -17,6 +17,8 @@ Wiki-Seiten und Material, das auf keiner übernommenen Packliste steht, bleiben 
 
 GitHub baut sie bei jedem Pull Request und nach jeder Änderung an `main`. Sie hängen 14 Tage lang unten auf der Seite des jeweiligen Laufs unter [Desktop-App](https://github.com/WRDoll770/EventPlanner/actions/workflows/desktop.yml). Zum Herunterladen musst du bei GitHub angemeldet sein.
 
+Am Ende jedes Dateinamens steht der kurze Git-Commit, zum Beispiel `Event Planner_0.1.0_amd64_1a2b3c4.deb`. Dieselben Zeichen zeigt die App unten in der Seitenleiste neben der Version. So erkennst du, welcher Stand läuft.
+
 Die Pakete sind nicht mit einem gekauften Zertifikat unterschrieben. macOS und Windows warnen darum beim ersten Start.
 
 ## Selbst bauen
@@ -27,6 +29,8 @@ Unter Linux brauchst du die [Systembibliotheken für Tauri](https://v2.tauri.app
 cd crates/ep-web && trunk build --release
 cd ../ep-app && npx @tauri-apps/cli@2.13.1 build
 ```
+
+Damit die App ihren Commit kennt, setz vorher `export EP_COMMIT=$(git rev-parse HEAD)`. Sonst zeigt sie „Commit unbekannt“. In die Dateinamen schreibt ihn danach `scripts/name-packages.sh "$EP_COMMIT" target/release/bundle` im Hauptordner.
 
 Die Pakete liegen danach in `target/release/bundle`. Zum Entwickeln läuft `trunk serve` in `crates/ep-web` und daneben `npx @tauri-apps/cli@2.13.1 dev` in diesem Ordner.
 

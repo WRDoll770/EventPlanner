@@ -1,7 +1,7 @@
 [package]
 name = "ep-app"
 description = "Desktop-App des Event Planners für macOS, Windows und Linux"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -50,6 +50,7 @@ tokio = { version = "1.55.0", features = ["io-util", "macros", "net", "rt", "syn
 [dev-dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 ep-server = { path = "../ep-server" }
+ep-version = { path = "../ep-version" }
 # Damit baut der Test einen Anmeldedienst nach, so wie in `ep-server`.
 openidconnect = { version = "4.1.0", default-features = false }
 rsa = "0.9.10"

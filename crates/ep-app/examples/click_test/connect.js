@@ -49,3 +49,12 @@ location.hash = "#/keycloak";
 await shows(`Das geht nur im Browser. Öffne dort ${SERVER}`);
 location.hash = "#/";
 await shows("Winterklang");
+
+// Server und App stammen hier aus demselben Bau.
+await click(`Version ${VERSION}`);
+await until("Version des Servers", () => {
+  const shown = [...document.querySelectorAll(".facts dd")].map((e) => e.textContent);
+  return shown.length === 2 && shown.every((text) => text === VERSION);
+});
+location.hash = "#/";
+await shows("Winterklang");

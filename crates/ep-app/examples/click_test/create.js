@@ -1,5 +1,7 @@
 // Beim ersten Start fragt die App.
 await shows("Mit oder ohne Server arbeiten?");
+// Website und App sind aus demselben Commit gebaut.
+await shows(`Version ${VERSION}`);
 await click("Ohne Server arbeiten");
 await shows("Noch kein Projekt");
 await shows("Nur auf diesem Rechner");
@@ -17,3 +19,9 @@ check("Warnung vor dem Browser", !document.body.innerText.includes("Dein Browser
 // Die App hat gespeichert, nicht das Fenster.
 const databases = await indexedDB.databases();
 check("Daten liegen im Fenster statt in der App", databases.length === 0);
+
+await click(`Version ${VERSION}`);
+await shows("Diese App");
+await shows("Gerade nicht bekannt");
+location.hash = "#/";
+await shows("Winterklang");
