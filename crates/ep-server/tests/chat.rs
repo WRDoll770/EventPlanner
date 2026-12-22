@@ -18,7 +18,7 @@ fn message_id(number: u128) -> Id {
 
 async fn say(device: &Device, id: u128, target: ChatTarget, text: &str) -> Entry {
     let object = ChatMessage::object(message_id(id));
-    let action = ChatMessage::create(target, text).unwrap();
+    let action = ChatMessage::create(target, text, &[]).unwrap();
     device.change(object, action).await
 }
 
@@ -138,7 +138,7 @@ async fn server_refuses_what_the_rules_forbid() {
     let foreign = delete(&alex, 2).await;
     assert_eq!(refused(&alex, &foreign).await, Refusal::ForeignMessage);
     let object = ChatMessage::object(message_id(2));
-    let changed = ChatMessage::create(GALA, "geändert").unwrap();
+    let changed = ChatMessage::create(GALA, "geändert", &[]).unwrap();
     let changed = kim.change(object, changed).await;
     assert_eq!(refused(&kim, &changed).await, Refusal::InvalidMessage);
 

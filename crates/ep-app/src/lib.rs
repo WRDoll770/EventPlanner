@@ -6,6 +6,7 @@
 
 mod backend;
 mod browser_login;
+mod download;
 mod error;
 mod identity;
 #[cfg(feature = "window")]

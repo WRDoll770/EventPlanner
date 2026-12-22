@@ -3,13 +3,13 @@
 
 use std::collections::HashSet;
 
-use ep_core::{ContentOrigin, FileContent, Id, ObjectRef, WallTime};
+use ep_core::{ChangeContent, ChatMessage, ContentOrigin, FileContent, Id, ObjectRef, WallTime};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
     ContentHash, Store, StoreError,
     accounts::read_id,
-    encoding::id_blob,
+    encoding::{DELETE, id_blob, read_change},
     file_access::is_shared_with,
     sync::{from_sql, read_key, to_sql},
 };
@@ -49,10 +49,10 @@ impl Store {
     }
 
     /// Alle Inhalte, die nicht entfernt werden dürfen: jede Fassung jeder Datei
-    /// im Verlauf und alles, was seit `cutoff` jemand hochgeladen hat.
+    /// im Verlauf, die Anhänge aller Nachrichten, die nicht gelöscht sind, und alles, was seit `cutoff` jemand hochgeladen hat.
     ///
     /// Was vorher hochgeladen und nie verwendet wurde, lässt sich danach auch
-    /// nicht mehr verwenden. Wer etwas anderes als Dateien von Projekten in die
+    /// nicht mehr verwenden. Wer noch etwas anderes in die
     /// Ablage legt, muss es hier ergänzen.
     pub async fn needed_contents(
         &self,
@@ -71,6 +71,7 @@ impl Store {
         )
         .fetch_all(&mut *transaction)
         .await?;
+        let attached = attached_contents(&mut transaction, 0).await?;
         let uploaded = sqlx::query("SELECT * FROM uploaded_contents")
             .fetch_all(&mut *transaction)
             .await?;
@@ -80,6 +81,7 @@ impl Store {
             .iter()
             .filter_map(|text| text.parse::<FileContent>().ok());
         let mut needed: HashSet<_> = used
+            .chain(attached)
             .map(|content| ContentHash::from_bytes(content.hash))
             .collect();
         for row in &uploaded {
@@ -87,6 +89,48 @@ impl Store {
         }
         Ok(needed)
     }
+}
+
+/// Die Inhalte, die eine Änderung verwendet: höchstens einer bei einer Datei, bei
+/// einer Nachricht im Chat alle Anhänge.
+pub(crate) fn contents_of(change: &ChangeContent) -> Vec<FileContent> {
+    let attached = ChatMessage::from_change(change)
+        .into_iter()
+        .flat_map(|message| message.attachments)
+        .map(|attachment| attachment.content);
+    FileContent::of_change(change)
+        .into_iter()
+        .chain(attached)
+        .collect()
+}
+
+/// Die Anhänge aller Nachrichten im Chat, die nicht gelöscht sind, ab der Änderung
+/// nach `after`.
+pub(crate) async fn attached_contents(
+    connection: &mut SqliteConnection,
+    after: i64,
+) -> Result<Vec<FileContent>, StoreError> {
+    // Nur Nachrichten mit Anhang haben in der ersten Zeile ein zweites Leerzeichen.
+    let rows = sqlx::query(
+        "SELECT * FROM changes AS message
+         WHERE number > ? AND project = ? AND field = ?
+             AND substr(value, 1, instr(value, char(10))) GLOB '* * *'
+             AND NOT EXISTS (
+                 SELECT 1 FROM changes AS deletion
+                 WHERE deletion.project = message.project
+                     AND deletion.object = message.object AND deletion.action = ?)",
+    )
+    .bind(after)
+    .bind(id_blob(ChatMessage::object(Id::from_u128(0)).project))
+    .bind(ChatMessage::field().as_str())
+    .bind(DELETE)
+    .fetch_all(connection)
+    .await?;
+    let mut contents = Vec::new();
+    for row in &rows {
+        contents.extend(contents_of(&read_change(row)?.content));
+    }
+    Ok(contents)
 }
 
 /// Liest eine Zeile aus `uploaded_contents`: das Konto und den Inhalt.

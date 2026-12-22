@@ -22,7 +22,9 @@ export const OTHER_HOST = "planer.test";
 
 let browser;
 let fullBrowser;
-const args = ["--enable-unsafe-swiftshader", `--host-resolver-rules=MAP ${OTHER_HOST} 127.0.0.1`];
+// Ein Mikrofon, das piept, und niemand fragt danach.
+const microphone = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"];
+const args = [...microphone, "--enable-unsafe-swiftshader", `--host-resolver-rules=MAP ${OTHER_HOST} 127.0.0.1`];
 before(async () => { browser = await chromium.launch({ args }); });
 after(() => Promise.all([browser.close(), fullBrowser?.close()]));
 

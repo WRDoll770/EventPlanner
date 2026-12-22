@@ -123,7 +123,7 @@ fn material_wiki_and_chat_have_their_own_permissions() {
     let greeting = crate::ChatTarget::Project(Id::from_u128(10));
     let message = Entry::Change(ChangeContent {
         object: crate::ChatMessage::object(Id::from_u128(3)),
-        action: crate::ChatMessage::create(greeting, "Hallo").unwrap(),
+        action: crate::ChatMessage::create(greeting, "Hallo", &[]).unwrap(),
         ..change(1, ALEX, NOON, "")
     });
     let project = Entry::Change(change(1, ALEX, NOON, "Kiste"));

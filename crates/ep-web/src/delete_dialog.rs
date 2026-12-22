@@ -8,6 +8,7 @@ use crate::{
     chat::{chat_route, excerpt},
     dialog::DialogFrame,
     format::count,
+    media::summary,
     project_list::display_name,
     route::Route,
     state::{AppState, Deletion, app_state, on},
@@ -60,7 +61,7 @@ impl Deletion {
             Self::Unit(unit) => unit_name(unit),
             Self::Task(_, task) => task.title.clone(),
             Self::WikiPage(page) => page.title.clone(),
-            Self::Message(message) => excerpt(&message.text),
+            Self::Message(message) => excerpt(&summary(message)),
         }
     }
 
@@ -74,7 +75,7 @@ impl Deletion {
             }
             Self::Message(_) => {
                 " Wiederherstellen lässt sie sich nicht. Im gespeicherten Verlauf auf dem Server \
-                 und den Geräten bleibt der Text erhalten."
+                 und den Geräten bleibt der Text erhalten, Dateien löscht der Server nach einigen Tagen."
             }
         }
     }

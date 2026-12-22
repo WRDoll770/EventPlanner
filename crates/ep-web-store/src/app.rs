@@ -8,7 +8,7 @@ use ep_json::{
     decode_decision, encode_decision,
 };
 pub use ep_json::{Link, Overview, Place, ServerAnswer, ServerRequest};
-use js_sys::{Function, JSON, Promise, Reflect};
+use js_sys::{ArrayBuffer, Function, JSON, Object, Promise, Reflect, Uint8Array};
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
 use wasm_bindgen::{JsCast, JsValue};
@@ -58,6 +58,32 @@ pub async fn sign_in_with_browser() -> Result<bool, StoreError> {
 /// `true` heißt, die Person hat sie angeklickt.
 pub async fn show_notification(title: &str, text: &str) -> Result<bool, StoreError> {
     call("show_notification", json!({ "title": title, "text": text })).await
+}
+
+/// Schickt rohe Bytes an den Server.
+pub async fn send_bytes(path: &str, bytes: &Uint8Array) -> Result<ServerAnswer, StoreError> {
+    // Der Körper der Anfrage sind die Bytes, darum steht der Pfad daneben.
+    let headers = Object::new();
+    Reflect::set(&headers, &"path".into(), &path.into())?;
+    let options = Object::new();
+    Reflect::set(&options, &"headers".into(), &headers)?;
+    read(&invoke("send_bytes", bytes, &options).await?)
+}
+
+/// Der Inhalt einer Datei an einer Chat-Nachricht.
+pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, StoreError> {
+    let arguments = json!({ "message": message.to_string(), "number": number });
+    let arguments = JSON::parse(&arguments.to_string())?;
+    let content = invoke("attachment", &arguments, &JsValue::UNDEFINED).await?;
+    let unreadable = |_| StoreError::App("Die Datei ist nicht lesbar.".to_owned());
+    content.dyn_into().map_err(unreadable)
+}
+
+/// Speichert eine Datei an einer Chat-Nachricht im Ordner für Downloads und liefert
+/// ihren Namen dort.
+pub async fn save_attachment(message: Id, number: usize, name: &str) -> Result<String, StoreError> {
+    let arguments = json!({ "message": message.to_string(), "number": number, "name": name });
+    call("save_attachment", arguments).await
 }
 
 /// Hört auf, auf den Browser zu warten.
@@ -191,15 +217,26 @@ fn texts<'a>(ids: impl IntoIterator<Item = &'a Id>) -> Vec<String> {
 }
 
 async fn call<T: DeserializeOwned>(command: &str, arguments: Json) -> Result<T, StoreError> {
+    let arguments = JSON::parse(&arguments.to_string())?;
+    read(&invoke(command, &arguments, &JsValue::UNDEFINED).await?)
+}
+
+async fn invoke(
+    command: &str,
+    arguments: &JsValue,
+    options: &JsValue,
+) -> Result<JsValue, StoreError> {
     let api = api().ok_or(StoreError::Unavailable)?;
     let invoke: Function = Reflect::get(&api, &"invoke".into())?.unchecked_into();
-    let arguments = JSON::parse(&arguments.to_string())?;
     let answer: Promise = invoke
-        .call2(&api, &command.into(), &arguments)?
+        .call3(&api, &command.into(), arguments, options)?
         .unchecked_into();
-    let answer = JsFuture::from(answer).await.map_err(|error| {
-        StoreError::App(error.as_string().unwrap_or_else(|| format!("{error:?}")))
-    })?;
-    let answer = String::from(JSON::stringify(&answer)?);
+    JsFuture::from(answer)
+        .await
+        .map_err(|error| StoreError::App(error.as_string().unwrap_or_else(|| format!("{error:?}"))))
+}
+
+fn read<T: DeserializeOwned>(answer: &JsValue) -> Result<T, StoreError> {
+    let answer = String::from(JSON::stringify(answer)?);
     serde_json::from_str(&answer).map_err(|error| StoreError::App(error.to_string()))
 }

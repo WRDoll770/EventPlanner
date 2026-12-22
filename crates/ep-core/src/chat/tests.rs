@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use proptest::prelude::*;
 
 use super::*;
-use crate::{Change, DeletedObject};
+use crate::{Change, DeletedObject, FileContent, FileName};
 
 const KIM: Id = Id::from_u128(0x10);
 const ALEX: Id = Id::from_u128(0x20);
@@ -53,13 +53,14 @@ fn message(target: ChatTarget, author: Id, sent: Timestamp) -> ChatMessage {
         author,
         sent,
         text: "Hallo".to_owned(),
+        attachments: Vec::new(),
     }
 }
 
 #[test]
 fn messages_come_back_as_written() {
     for target in [GALA, ChatTarget::Person(ALEX)] {
-        let action = ChatMessage::create(target, "  Hallo\n\nBis gleich \n").unwrap();
+        let action = ChatMessage::create(target, "  Hallo\n\nBis gleich \n", &[]).unwrap();
         let found = ChatMessage::from_change(&change(1, KIM, action)).unwrap();
         let expected = ChatMessage {
             text: "Hallo\n\nBis gleich".to_owned(),
@@ -69,15 +70,76 @@ fn messages_come_back_as_written() {
     }
 }
 
+fn attachments() -> Vec<Attachment> {
+    let content = |number: u8| FileContent {
+        hash: [number; 32],
+        size: number.into(),
+    };
+    vec![
+        Attachment {
+            name: FileName::new("Plan  Bühne 2.pdf").unwrap(),
+            content: content(1),
+            voice: None,
+        },
+        Attachment {
+            name: FileName::new("Sprachnachricht.webm").unwrap(),
+            content: content(2),
+            voice: Some(4200),
+        },
+    ]
+}
+
+#[test]
+fn attachments_come_back_as_written() {
+    for text in ["", "Hier\nfile x"] {
+        let action = ChatMessage::create(GALA, text, &attachments()).unwrap();
+        let found = ChatMessage::from_change(&change(1, KIM, action)).unwrap();
+        assert_eq!(found.attachments, attachments());
+        assert_eq!((found.target, found.text.as_str()), (GALA, text));
+    }
+    let many = vec![attachments()[0].clone(); ChatMessage::MAX_ATTACHMENTS + 1];
+    assert!(ChatMessage::create(GALA, "", &many[1..]).is_ok());
+    assert_eq!(
+        ChatMessage::create(GALA, "", &many),
+        Err(ChatError::TooManyAttachments)
+    );
+}
+
+#[test]
+fn damaged_attachments_make_the_message_invalid() {
+    let file = attachments()[0].to_string();
+    let head = format!("project {ALEX}");
+    let is_valid =
+        |content: String| ChatMessage::from_change(&change(1, KIM, written(&content))).is_some();
+    assert!(is_valid(format!("{head} 1\n{file}\n")));
+    for bad in [
+        format!("{head} 0\nHallo"),
+        format!("{head} 01\n{file}\n"),
+        format!("{head} 11\n{file}\n"),
+        format!("{head} 1 \n{file}\n"),
+        format!("{head} 1\n{file}"),
+        format!("{head} 2\n{file}\n"),
+        format!("{head} 1\n{file} \n"),
+        format!("{head} 1\n{}\n", file.replace("Plan", "../Plan")),
+        format!("{head} 1\n{}\n", file.replace("file", "voice")),
+        format!("{head} 1\n{}\n", file.replace("file", "link")),
+    ] {
+        assert!(!is_valid(bad.clone()), "{bad}");
+    }
+}
+
 #[test]
 fn text_must_not_be_empty_or_too_long() {
     let longest = "ä".repeat(ChatMessage::MAX_LENGTH);
-    assert!(ChatMessage::create(GALA, &longest).is_ok());
+    assert!(ChatMessage::create(GALA, &longest, &[]).is_ok());
     assert_eq!(
-        ChatMessage::create(GALA, &format!("{longest}x")),
+        ChatMessage::create(GALA, &format!("{longest}x"), &[]),
         Err(ChatError::TooLong)
     );
-    assert_eq!(ChatMessage::create(GALA, " \n\t"), Err(ChatError::Empty));
+    assert_eq!(
+        ChatMessage::create(GALA, " \n\t", &[]),
+        Err(ChatError::Empty)
+    );
 }
 
 #[test]
@@ -94,7 +156,7 @@ fn a_direct_message_is_only_for_two() {
 #[test]
 fn server_accepts_only_whole_messages() {
     let nothing = History::default();
-    let to_alex = ChatMessage::create(ChatTarget::Person(ALEX), "Hallo").unwrap();
+    let to_alex = ChatMessage::create(ChatTarget::Person(ALEX), "Hallo", &[]).unwrap();
     let good = change(1, KIM, to_alex.clone());
     assert_eq!(check_chat_change(&nothing, &good, false), Ok(()));
 
@@ -129,7 +191,7 @@ fn server_accepts_only_whole_messages() {
 #[test]
 fn messages_never_change_and_only_some_delete_them() {
     let check = |target, author, action, is_admin| {
-        let sent = change(1, KIM, ChatMessage::create(target, "Hallo").unwrap());
+        let sent = change(1, KIM, ChatMessage::create(target, "Hallo", &[]).unwrap());
         check_chat_change(&history([sent]), &change(2, author, action), is_admin)
     };
     let direct = ChatTarget::Person(ALEX);
@@ -142,7 +204,7 @@ fn messages_never_change_and_only_some_delete_them() {
         (direct, ZOE, true, Err(Refusal::ForeignMessage)),
     ] {
         assert_eq!(check(target, author, Action::Delete, is_admin), expected);
-        let edit = ChatMessage::create(target, "Anders").unwrap();
+        let edit = ChatMessage::create(target, "Anders", &[]).unwrap();
         for action in [edit, Action::Restore] {
             let refused = check(target, author, action, is_admin);
             assert_eq!(refused, Err(Refusal::InvalidMessage));
@@ -152,7 +214,7 @@ fn messages_never_change_and_only_some_delete_them() {
 
 #[test]
 fn deleted_messages_are_gone_for_good() {
-    let sent = change(1, KIM, ChatMessage::create(GALA, "Hallo").unwrap());
+    let sent = change(1, KIM, ChatMessage::create(GALA, "Hallo", &[]).unwrap());
     let mut history = history([sent]);
     assert_eq!(ChatMessage::all(&history).len(), 1);
     history.insert(Change {
@@ -224,7 +286,7 @@ proptest! {
     #[test]
     fn text_never_changes_the_target(text in "[a-z0-9 \n]{1,80}") {
         let direct = ChatTarget::Person(ALEX);
-        if let Ok(action) = ChatMessage::create(direct, &format!("project {KIM}\n{text}")) {
+        if let Ok(action) = ChatMessage::create(direct, &format!("project {KIM}\n{text}"), &[]) {
             let found = ChatMessage::from_change(&change(1, KIM, action)).unwrap();
             prop_assert_eq!(found.target, direct);
         }

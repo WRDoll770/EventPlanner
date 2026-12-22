@@ -2,9 +2,10 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
+use ep_core::Id;
 use ep_json::{ServerAnswer, ServerRequest};
 use reqwest::{
-    Client, Method, StatusCode, Url,
+    Client, Method, RequestBuilder, Response, StatusCode, Url,
     header::{CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, SET_COOKIE},
     redirect::Policy,
 };
@@ -14,7 +15,15 @@ use crate::{AppError, saved::SavedAccount};
 
 /// So lange darf eine Antwort dauern. Die Anmeldung rechnet absichtlich langsam.
 const TIMEOUT: Duration = Duration::from_secs(15);
-/// Mehr nimmt die App nicht an. Listen von Personen sind viel kleiner.
+/// So lange darf ein einzelner Teil einer Datei brauchen, auch bei schlechtem Netz.
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
+/// Große Dateien brauchen lange. Eine tote Verbindung fällt schon vorher auf, siehe
+/// [`SILENCE`].
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+/// So lange darf mitten in einer Antwort nichts kommen.
+const SILENCE: Duration = Duration::from_secs(60);
+/// Mehr nimmt die App nicht an. Listen von Personen sind viel
+/// kleiner, und größere Bilder zeigt der Chat nicht von selbst.
 const LARGEST_ANSWER: usize = 16 * 1024 * 1024;
 /// So nennt der Server das Cookie der Sitzung.
 const SESSION_COOKIE: &str = "__Host-ep_session";
@@ -49,6 +58,7 @@ impl Http {
     pub fn new() -> Result<Self, AppError> {
         let client = Client::builder()
             .timeout(TIMEOUT)
+            .read_timeout(SILENCE)
             // Sonst ginge das Cookie womöglich an einen fremden Server.
             .redirect(Policy::none())
             // Auch der Abgleich verbindet sich immer direkt.
@@ -72,39 +82,50 @@ impl Http {
             "DELETE" => Method::DELETE,
             _ => return Err(AppError::InvalidRequest),
         };
-        let mut sending = self.0.request(method, url);
-        if let Some(session) = session {
-            let mut cookie =
-                HeaderValue::try_from(session).map_err(|_| AppError::InvalidRequest)?;
-            cookie.set_sensitive(true);
-            sending = sending.header(COOKIE, cookie);
-        }
+        let mut sending = with_session(self.0.request(method, url), session)?;
         if let Some(body) = request.body {
             sending = sending.header(CONTENT_TYPE, "application/json").body(body);
         }
-        let mut response = sending.send().await.map_err(AppError::Http)?;
-        let status = response.status().as_u16();
-        let session = session_cookie(response.headers());
-        let is_json = response
-            .headers()
-            .get(CONTENT_TYPE)
-            .is_some_and(|kind| kind.as_bytes().starts_with(b"application/json"));
-        let mut content = Vec::new();
-        while let Some(part) = response.chunk().await.map_err(AppError::Http)? {
-            if content.len() + part.len() > LARGEST_ANSWER {
-                return Err(AppError::NoPlanner);
-            }
-            content.extend_from_slice(&part);
+        read(sending).await
+    }
+
+    /// Schickt einen Teil einer Datei.
+    pub async fn send_bytes(
+        &self,
+        server: &str,
+        session: &str,
+        path: &str,
+        bytes: Vec<u8>,
+    ) -> Result<ServerAnswer, AppError> {
+        let url = api_url(server, path).ok_or(AppError::InvalidRequest)?;
+        let sending = with_session(self.0.put(url), Some(session))?
+            .header(CONTENT_TYPE, "application/octet-stream")
+            .timeout(TRANSFER_TIMEOUT)
+            .body(bytes);
+        Ok(read(sending).await?.answer)
+    }
+
+    /// Beginnt, eine Datei an einer Chat-Nachricht zu laden.
+    pub async fn attachment(
+        &self,
+        server: &str,
+        session: &str,
+        message: Id,
+        number: usize,
+    ) -> Result<Response, AppError> {
+        let path = format!("api/chat/content?message={message}&attachment={number}");
+        let url = api_url(server, &path).ok_or(AppError::InvalidRequest)?;
+        let response = with_session(self.0.get(url), Some(session))?
+            .timeout(DOWNLOAD_TIMEOUT)
+            .send()
+            .await
+            .map_err(AppError::Http)?;
+        match response.status() {
+            StatusCode::OK => Ok(response),
+            StatusCode::UNAUTHORIZED => Err(AppError::NotSignedIn),
+            status if status.is_server_error() => Err(AppError::ServerFailed),
+            _ => Err(AppError::NoAttachment),
         }
-        let body = if is_json {
-            Some(String::from_utf8(content).map_err(|_| AppError::NoPlanner)?)
-        } else {
-            None
-        };
-        Ok(Reply {
-            answer: ServerAnswer { status, body },
-            session,
-        })
     }
 
     /// Antwortet unter dieser Adresse ein Event Planner?
@@ -173,6 +194,51 @@ impl Http {
             _ => Err(AppError::NoPlanner),
         }
     }
+}
+
+fn with_session(
+    request: RequestBuilder,
+    session: Option<&str>,
+) -> Result<RequestBuilder, AppError> {
+    let Some(session) = session else {
+        return Ok(request);
+    };
+    let mut cookie = HeaderValue::try_from(session).map_err(|_| AppError::InvalidRequest)?;
+    cookie.set_sensitive(true);
+    Ok(request.header(COOKIE, cookie))
+}
+
+/// Sendet und liest die ganze Antwort.
+async fn read(request: RequestBuilder) -> Result<Reply, AppError> {
+    let response = request.send().await.map_err(AppError::Http)?;
+    let status = response.status().as_u16();
+    let session = session_cookie(response.headers());
+    let is_json = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .is_some_and(|kind| kind.as_bytes().starts_with(b"application/json"));
+    let content = read_content(response).await?;
+    let body = if is_json {
+        Some(String::from_utf8(content).map_err(|_| AppError::NoPlanner)?)
+    } else {
+        None
+    };
+    Ok(Reply {
+        answer: ServerAnswer { status, body },
+        session,
+    })
+}
+
+/// Der ganze Inhalt, höchstens [`LARGEST_ANSWER`].
+pub async fn read_content(mut response: Response) -> Result<Vec<u8>, AppError> {
+    let mut content = Vec::new();
+    while let Some(part) = response.chunk().await.map_err(AppError::Http)? {
+        if content.len() + part.len() > LARGEST_ANSWER {
+            return Err(AppError::NoPlanner);
+        }
+        content.extend_from_slice(&part);
+    }
+    Ok(content)
 }
 
 /// `None`, wenn der Pfad nicht zur Schnittstelle dieses Servers gehört.

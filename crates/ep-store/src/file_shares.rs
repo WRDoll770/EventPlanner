@@ -12,6 +12,7 @@ use crate::{
     accounts::read_id,
     encoding::{SET_TEXT, id_blob},
     sync::read_confirmed,
+    uploaded_contents::attached_contents,
 };
 
 /// Warum sich eine Freigabe nicht ändern lässt.
@@ -43,7 +44,7 @@ impl Store {
     }
 
     /// Alle Inhalte, auf die Änderungen nach der Stelle `after` verweisen, auch
-    /// frühere Fassungen und gelöschte Dateien. Dazu die Stelle, ab der es beim
+    /// frühere Fassungen, gelöschte Dateien und Anhänge im Chat. Dazu die Stelle, ab der es beim
     /// nächsten Mal weitergeht. Am Anfang ist sie 0.
     pub async fn file_contents_after(
         &self,
@@ -66,8 +67,9 @@ impl Store {
         .bind(SET_TEXT)
         .fetch_all(&mut *transaction)
         .await?;
-        let contents = texts.iter().filter_map(|text| text.parse().ok());
-        Ok((contents.collect(), last))
+        let mut contents: Vec<_> = texts.iter().filter_map(|text| text.parse().ok()).collect();
+        contents.extend(attached_contents(&mut transaction, after).await?);
+        Ok((contents, last))
     }
 
     /// Gibt eine Datei oder einen Ordner für ein Konto frei oder nimmt genau

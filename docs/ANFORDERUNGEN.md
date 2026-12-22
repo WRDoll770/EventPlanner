@@ -70,6 +70,7 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Jedes Projekt hat einen Chat. Dazu gibt es Direktnachrichten zwischen zwei Personen, die für alle Projekte gelten.
 - Direktnachrichten bekommen nur die beiden, auch Admins nicht.
 - Verschicken lassen sich Text, Bilder, Sprachnachrichten und Dateien.
+- Text lässt sich formatieren: fett, kursiv, Listen, Zitate, Links und Code. Emojis sind auswählbar.
 - Der Chat funktioniert auch im lokalen Netz ohne Internet. Ohne Verbindung Geschriebenes wird später gesendet.
 - App und Website benachrichtigen über neue Nachrichten. Jeder Chat lässt sich stummschalten.
 

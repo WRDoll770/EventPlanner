@@ -69,7 +69,7 @@ impl Permission {
             Self::ResolveConflicts => matches!(object, Object::Conflict(_)),
             Self::ShareTemporarily => matches!(object, Object::TempShare),
             Self::EditWiki => matches!(object, Object::WikiPage(_)),
-            Self::WriteChat => matches!(object, Object::ChatMessage(_)),
+            Self::WriteChat => matches!(object, Object::ChatMessage(_) | Object::Upload),
         }
     }
 

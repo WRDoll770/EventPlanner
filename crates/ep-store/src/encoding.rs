@@ -15,7 +15,7 @@ use sqlx::{
 use crate::StoreError;
 
 // Diese Zahlen stehen in vorhandenen Datenbanken und dürfen sich nicht ändern.
-const DELETE: i64 = 0;
+pub const DELETE: i64 = 0;
 const SET_EMPTY: i64 = 1;
 const SET_BOOL: i64 = 2;
 const SET_INTEGER: i64 = 3;
