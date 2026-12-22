@@ -1,0 +1,182 @@
+use leptos::{ev, html, prelude::*};
+
+use crate::{
+    browser::current_route,
+    delete_dialog::DeleteDialog,
+    format::count,
+    plan_dialog::PlanDialog,
+    project_dialog::ProjectDialog,
+    project_list::ProjectList,
+    project_page::{ProjectPage, Tab},
+    protection::ProtectionHint,
+    quantity_dialog::QuantityDialog,
+    route::Route,
+    state::{AppState, Data, Dialog, app_state},
+    stock_dialog::StockDialog,
+    stock_list::StockList,
+    stock_page::StockPage,
+    theme::ThemeChoice,
+    unit_dialog::UnitDialog,
+};
+
+#[component]
+pub fn App() -> impl IntoView {
+    let state = AppState::start();
+    provide_context(state);
+    let route = RwSignal::new(current_route());
+    let listener = window_event_listener(ev::hashchange, move |_| route.set(current_route()));
+    on_cleanup(move || listener.remove());
+
+    // Nach einem Seitenwechsel beginnt auch der Screenreader oben. Beim ersten
+    // Laden macht er das von selbst.
+    let main = NodeRef::<html::Main>::new();
+    Effect::new(move |previous: Option<Route>| {
+        let route = route.get();
+        if previous.is_some_and(|previous| previous != route) {
+            if let Some(main) = main.get_untracked() {
+                let _ = main.focus();
+            }
+            window().scroll_to_with_x_and_y(0.0, 0.0);
+        }
+        route
+    });
+
+    // Eigener Zwischenwert, damit neue Daten nicht die ganze Seite neu aufbauen.
+    let shown = Memo::new(move |_| {
+        state.data.with(|data| match data {
+            Data::Loading => Shown::Loading,
+            Data::Ready(_) => Shown::Page,
+            Data::Failed(error) => Shown::Failure(error.to_string()),
+        })
+    });
+
+    view! {
+        <div class="shell">
+            <SideBar route />
+            <main node_ref=main tabindex="-1">
+                {move || state.alert.get().map(|text| view! {
+                    <div class="alert" role="alert">
+                        <p>{text}</p>
+                        <button class="button" on:click=move |_| state.alert.set(None)>"Schließen"</button>
+                    </div>
+                })}
+                <ProtectionHint />
+                {move || match shown.get() {
+                    Shown::Loading => view! { <p class="empty">"Wird geladen …"</p> }.into_any(),
+                    Shown::Failure(text) => view! { <Failure text /> }.into_any(),
+                    Shown::Page => match route.get() {
+                        Route::Projects => view! { <ProjectList /> }.into_any(),
+                        Route::Project(id) => {
+                            view! { <ProjectPage id tab=Tab::Overview /> }.into_any()
+                        }
+                        Route::PackingList(id) => {
+                            view! { <ProjectPage id tab=Tab::PackingList /> }.into_any()
+                        }
+                        Route::Stock => view! { <StockList /> }.into_any(),
+                        Route::StockItem(id) => view! { <StockPage id /> }.into_any(),
+                        Route::Unknown => view! { <UnknownPage /> }.into_any(),
+                    },
+                }}
+            </main>
+        </div>
+        {move || state.dialog.get().map(|dialog| match dialog {
+            Dialog::CreateProject => view! { <ProjectDialog project=None /> }.into_any(),
+            Dialog::EditProject(project) => {
+                view! { <ProjectDialog project=Some(project) /> }.into_any()
+            }
+            Dialog::CreateStock => view! { <StockDialog item=None /> }.into_any(),
+            Dialog::EditStock(item) => view! { <StockDialog item=Some(item) /> }.into_any(),
+            Dialog::CreateUnit(material) => {
+                view! { <UnitDialog material unit=None /> }.into_any()
+            }
+            Dialog::EditUnit(unit) => {
+                view! { <UnitDialog material=unit.material unit=Some(unit) /> }.into_any()
+            }
+            Dialog::Plan(project) => view! { <PlanDialog project /> }.into_any(),
+            Dialog::Quantity(entry) => view! { <QuantityDialog entry /> }.into_any(),
+            Dialog::Delete(deletion) => view! { <DeleteDialog deletion /> }.into_any(),
+        })}
+        <div class="notice" role="status">{move || state.notice.get()}</div>
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum Shown {
+    Loading,
+    Failure(String),
+    Page,
+}
+
+#[component]
+fn SideBar(route: RwSignal<Route>) -> impl IntoView {
+    let on_projects = move || {
+        matches!(
+            route.get(),
+            Route::Projects | Route::Project(_) | Route::PackingList(_)
+        )
+    };
+    let on_stock = move || matches!(route.get(), Route::Stock | Route::StockItem(_));
+    view! {
+        <header class="side">
+            <a class="brand" href=Route::Projects.to_string()>"Event Planner"</a>
+            <nav aria-label="Hauptmenü">
+                <a
+                    href=Route::Projects.to_string()
+                    class:on=on_projects
+                    aria-current=move || on_projects().then_some("page")
+                >
+                    "Projekte"
+                </a>
+                <a
+                    href=Route::Stock.to_string()
+                    class:on=on_stock
+                    aria-current=move || on_stock().then_some("page")
+                >
+                    "Material"
+                </a>
+            </nav>
+            <StorageStatus />
+            <ThemeChoice />
+        </header>
+    }
+}
+
+/// Sagt, wo die Daten gerade liegen.
+#[component]
+fn StorageStatus() -> impl IntoView {
+    let state = app_state();
+    view! {
+        <p class="storage">
+            <b>"Nur in diesem Browser"</b>
+            <span>
+                {move || match state.waiting.get() {
+                    0 => "Noch kein Server verbunden".to_owned(),
+                    waiting => {
+                        let waiting = i64::try_from(waiting).unwrap_or(i64::MAX);
+                        let entries = count(waiting, "Eintrag wartet", "Einträge warten");
+                        format!("{entries} auf einen Server")
+                    }
+                }}
+            </span>
+        </p>
+    }
+}
+
+#[component]
+fn Failure(text: String) -> impl IntoView {
+    view! {
+        <div role="alert" class="failure">
+            <h1>"Deine Daten lassen sich nicht öffnen"</h1>
+            <p>{text}</p>
+            <p>"Es wurde nichts gelöscht."</p>
+        </div>
+    }
+}
+
+#[component]
+fn UnknownPage() -> impl IntoView {
+    view! {
+        <h1>"Diese Seite gibt es nicht"</h1>
+        <p><a class="button" href=Route::Projects.to_string()>"Zu den Projekten"</a></p>
+    }
+}
