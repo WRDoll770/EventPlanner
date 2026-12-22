@@ -78,15 +78,16 @@ fn CloseDialog() -> impl IntoView {
                 {background_hint()}
             </p>
             <div class="actions">
-                <button type="button" class="button danger" on:click=move |_| answer(CloseAnswer::Quit)>
-                    "App beenden"
-                </button>
+                // Zuerst, damit die Eingabetaste nichts beendet.
                 <button
                     type="button"
                     class="button primary"
                     on:click=move |_| answer(CloseAnswer::ShareInBackground)
                 >
                     "Im Hintergrund teilen"
+                </button>
+                <button type="button" class="button danger" on:click=move |_| answer(CloseAnswer::Quit)>
+                    "App beenden"
                 </button>
             </div>
         </DialogFrame>

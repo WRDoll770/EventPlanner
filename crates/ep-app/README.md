@@ -11,6 +11,14 @@ Beim ersten Start fragt die App, ob du dich mit einem Server verbinden oder ohne
 
 Die Anmeldung über Keycloak oder Ähnliches geht in der App noch nicht. Wiki-Seiten und Material, das auf keiner übernommenen Packliste steht, bleiben auf dem Rechner.
 
+## Dateien kurz teilen
+
+Unter „Kurz teilen“ gibst du Dateien per QR-Code weiter, solange du an einem Server angemeldet bist und das Recht dazu hast. Die App liest sie direkt von der Festplatte. Änderst du eine Datei danach, lässt sie sich nicht mehr laden, bis du sie neu auswählst.
+
+- **Fenster schließen:** Die App fragt nach und teilt auf Wunsch im Hintergrund weiter. Unter macOS und Windows zeigt das ein Symbol neben der Uhr, unter Linux bleibt das Fenster klein in der Leiste. Ist die Zeit um, beendet sich die App von selbst.
+- **Netz weg:** Die App verbindet sich von selbst neu, und die Links gelten weiter. Downloads gehen weiter, wenn sie nach höchstens 60 Sekunden zurück ist.
+- **Ruhezustand:** Solange jemand lädt, schläft der Rechner nicht von selbst ein. Klappst du ihn zu, kann er trotzdem einschlafen.
+
 ## Fertige Pakete
 
 GitHub baut sie bei jedem Pull Request und nach jeder Änderung an `main`. Sie hängen 14 Tage lang unten auf der Seite des jeweiligen Laufs unter [Desktop-App](https://github.com/WRDoll770/EventPlanner/actions/workflows/desktop.yml). Zum Herunterladen musst du bei GitHub angemeldet sein.
@@ -42,11 +50,13 @@ cargo run -p ep-app --features window,custom-protocol --example click_test
 ## Aufbau
 
 - `src/backend.rs` beantwortet alles, was die Oberfläche von der App braucht, und startet den Abgleich mit `ep-sync`.
+- Das Senden beim Teilen steht in `crates/ep-sync/src/client/temp_share.rs`.
 - `src/workspace.rs` liest und schreibt eine Datenbank mit `ep-store`. Jedes Konto hat eine eigene.
+- `src/background.rs` teilt mit geschlossenem Fenster weiter und hält den Rechner wach.
 - `src/server.rs` stellt Anfragen an den gewählten Server. Die Oberfläche selbst hat kein Netz.
 - `src/saved.rs` merkt sich Server und Anmeldung.
 - `src/window.rs` öffnet das Fenster und verbindet es mit dem Speicher.
-- `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern und über die App mit dem gewählten Server arbeiten. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.
+- `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern, über die App mit dem gewählten Server arbeiten und ausgewählte Dateien teilen. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.
 - `tauri.conf.json` verbietet der Oberfläche fremde Skripte und Zugriffe aufs Netz.
 
 ## Wo die Daten liegen
