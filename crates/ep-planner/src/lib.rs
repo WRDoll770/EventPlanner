@@ -10,6 +10,7 @@
 mod cable;
 mod cabling;
 mod checklist;
+mod deleted;
 mod describe;
 mod draft;
 mod merge;
@@ -22,6 +23,7 @@ pub use cabling::{
     places, suggest_dmx,
 };
 pub use checklist::checklist_points;
+pub use deleted::{DeletedPart, restore};
 pub use describe::{Part, cable_text, field_label, fixture_name, type_name, value_text};
 pub use draft::{
     AXES, CABLE_AREA, CABLE_LENGTH, CableDraft, FeedDraft, LimitsDraft, MAX_NEW_FIXTURES,

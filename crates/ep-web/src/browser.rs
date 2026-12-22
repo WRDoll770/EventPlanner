@@ -53,6 +53,13 @@ pub fn go_to(route: Route) {
     let _ = window().location().set_hash(&route.to_string());
 }
 
+/// Bleibt eine Anmeldung bestehen? Das Cookie dafür behält der Browser nur über
+/// HTTPS oder auf dem eigenen Rechner. In der Desktop-App meldet sich nicht die
+/// Seite an, sondern die App.
+pub fn keeps_sign_in() -> bool {
+    is_desktop_app() || window().is_secure_context()
+}
+
 /// Legt Text in die Zwischenablage und sagt, ob das geklappt hat.
 pub async fn copy(text: &str) -> bool {
     // Ohne HTTPS gibt es die Zwischenablage im Browser nicht.
