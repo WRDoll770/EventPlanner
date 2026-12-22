@@ -1,7 +1,13 @@
 //! Fragt für offene Sitzungen und App-Passwörter beim Anbieter nach, ob Konto und
-//! Rollen noch gelten (Entscheidung #109).
+//! Rollen noch gelten (Entscheidung #109). Das passiert etwa stündlich und immer,
+//! wenn jemand die App oder die Website öffnet.
 
-use std::{error::Error, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    error::Error,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use ep_core::{Id, WallTime};
 use ep_store::{OidcCheck, OidcLogin, RefreshToken, StoreError};
@@ -19,6 +25,39 @@ const CHECK_AFTER: Duration = Duration::from_secs(60 * 60);
 /// So oft sucht der Server nach fälligen Konten. Nach einem Ausfall des Anbieters
 /// geht es deshalb schnell weiter.
 const ROUND_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// So lange löst dasselbe Konto beim Öffnen keine zweite Nachfrage aus. Viele Tabs
+/// oder ein wackliges Netz sollen den Anbieter nicht überhäufen.
+const OPENING_PAUSE: Duration = Duration::from_secs(10);
+
+/// Regelt, wann der Server nachfragt.
+#[derive(Default)]
+pub(super) struct Asking {
+    /// Es läuft immer nur eine Nachfrage. So bekommt der Anbieter nie viele
+    /// gleichzeitig, und kein Token geht zweimal hin. Manche Anbieter halten das für
+    /// Diebstahl und beenden die Sitzung.
+    turn: tokio::sync::Mutex<()>,
+    /// Wann ein Konto zuletzt geöffnet wurde.
+    opened: Mutex<HashMap<Id, WallTime>>,
+}
+
+impl Asking {
+    /// Merkt sich das Öffnen. Liefert, ob es eine Nachfrage auslöst.
+    fn is_due(&self, account: Id, now: WallTime) -> bool {
+        let mut opened = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
+        opened.retain(|_, last| {
+            // Gleichzeitige Verbindungen kommen nicht immer in der Reihenfolge ihrer
+            // Uhrzeit an, und die Uhr kann verstellt werden.
+            let distance = now.as_unix_millis().abs_diff(last.as_unix_millis());
+            u128::from(distance) < OPENING_PAUSE.as_millis()
+        });
+        if opened.contains_key(&account) {
+            return false;
+        }
+        opened.insert(account, now);
+        true
+    }
+}
 
 /// Was der Anbieter über eine Sitzung sagt.
 enum Verdict {
@@ -83,41 +122,78 @@ impl OidcSettings {
         };
         let client = oidc.client(metadata);
         for account in due {
+            let _turn = self.asking.turn.lock().await;
             self.check_account(&oidc, &client, account, now).await?;
         }
         Ok(())
     }
 
+    /// Fragt nach, weil jemand mit diesem Konto die App oder die Website geöffnet
+    /// hat. Liefert, ob dabei Sitzungen geendet haben.
+    ///
+    /// Das kann dauern. Der Aufrufer soll das Öffnen nicht darauf warten lassen.
+    /// Das Konto muss gerade gültig angemeldet sein. Dann stammt sein Token vom
+    /// eingestellten Anbieter, und ein anderer bekommt es nie zu sehen.
+    pub async fn check_opened(&self, account: Id, now: WallTime) -> Result<bool, StoreError> {
+        // Ohne Token gibt es nichts zu fragen, zum Beispiel bei lokalen Konten.
+        if self.store.oidc_check(account).await?.is_none()
+            || is_second(&self.store).await?
+            || !self.asking.is_due(account, now)
+        {
+            return Ok(false);
+        }
+        let _turn = self.asking.turn.lock().await;
+        // Erst jetzt, denn beim Warten können sich die Einstellungen ändern.
+        let Some(oidc) = self.active().await else {
+            return Ok(false);
+        };
+        let Ok(metadata) = oidc.metadata().await else {
+            return Ok(false);
+        };
+        let client = oidc.client(metadata);
+        self.check_account(&oidc, &client, account, now).await
+    }
+
     /// Eine Bestätigung genügt für alle Sitzungen des Kontos. Lehnt der Anbieter
     /// ab, endet nur diese Sitzung und die nächste ist dran: Er kann auch eine
     /// einzelne Anmeldung beendet haben. Bei einem gesperrten Konto lehnt er alle ab.
+    ///
+    /// Liefert, ob Sitzungen geendet haben. Der Aufrufer muss an der Reihe sein,
+    /// siehe [`Asking`].
     async fn check_account(
         &self,
         oidc: &Arc<Oidc>,
         client: &OidcClient,
         account: Id,
         now: WallTime,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
+        let mut has_ended = false;
         while let Some(check) = self.store.oidc_check(account).await? {
             let verdict = oidc.ask(client, &check).await;
             // Nach einer Änderung der Einstellungen zählt die Antwort nicht mehr.
             let still_active = self.hold(oidc).await;
             if still_active.is_none() {
-                return Ok(());
+                return Ok(has_ended);
             }
             match verdict {
                 Verdict::Confirmed { login, new_token } => {
-                    return self
-                        .store
+                    self.store
                         .confirm_oidc_login(&check, &login, new_token.as_ref(), now)
-                        .await;
+                        .await?;
+                    return Ok(has_ended);
                 }
-                Verdict::RoleMissing => return self.store.end_oidc_access(account).await,
-                Verdict::Rejected => self.store.reject_oidc_session(&check).await?,
-                Verdict::Unknown => return Ok(()),
+                Verdict::RoleMissing => {
+                    self.store.end_oidc_access(account).await?;
+                    return Ok(true);
+                }
+                Verdict::Rejected => {
+                    self.store.reject_oidc_session(&check).await?;
+                    has_ended = true;
+                }
+                Verdict::Unknown => return Ok(has_ended),
             }
         }
-        Ok(())
+        Ok(has_ended)
     }
 }
 

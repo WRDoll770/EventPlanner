@@ -13,6 +13,7 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Anmeldung über OIDC (zum Beispiel Keycloak) oder mit lokalem Konto.
 - OIDC richtet der lokale Admin auf der Website ein. Die Angaben werden direkt auf dem Server gespeichert. Die Anmeldung mit lokalem Konto bleibt immer möglich.
 - Über Keycloak darf sich nur anmelden, wer dort eine bestimmte Rolle hat, die Zugangsrolle. Der lokale Admin legt fest, wie sie heißt. Die Adminrolle genügt auch. Wer die Rolle verliert, verliert den Zugang.
+- Zugangs- und Adminrolle prüft der Server bei jeder Anmeldung und jedes Mal, wenn jemand die App oder die Website öffnet, dazu etwa stündlich. So wird man auch nachträglich Admin, ohne sich neu anzumelden.
 - Die Apps prüfen, ob es Updates gibt. Ein Klick auf „Update“ lädt die neueste Version und installiert sie. Quelle ist der Server, mit dem die App verbunden ist.
 
 ## 2. Projekte

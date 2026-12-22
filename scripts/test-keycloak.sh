@@ -274,6 +274,17 @@ is_admin() {
     curl --silent --max-time 10 --cookie "$1" "$server/api/session" | jq --raw-output .is_admin
 }
 
+# Verbindet sich mit der Sitzung in $1 so, wie App und Website es beim Öffnen tun.
+open_page() {
+    local status
+    # Die Verbindung bleibt offen, bis curl sie beendet.
+    status=$(curl --silent --http1.1 --max-time 1 --output /dev/null --write-out '%{http_code}' \
+        --cookie "$1" --header 'Connection: Upgrade' --header 'Upgrade: websocket' \
+        --header 'Sec-WebSocket-Version: 13' --header 'Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==' \
+        "$server/api/sync" || true)
+    [ "$status" = "101" ] || fail "Der Abgleich antwortet mit $status"
+}
+
 # Entzieht $1 die Rolle $2, mit `POST` als $3 bekommt $1 sie wieder.
 change_role() {
     local role
@@ -313,6 +324,18 @@ expect_session "$work/robin" robin true
 restart_server_with_due_checks
 wait_until false is_admin "$work/robin"
 expect_session "$work/robin" robin false
+
+echo "== Adminrolle beim Öffnen"
+change_role robin planner-admin POST
+expect_session "$work/robin" robin false
+open_page "$work/robin"
+wait_until true is_admin "$work/robin"
+change_role robin planner-admin
+# So lange löst ein zweites Öffnen keine Nachfrage aus.
+sleep 10
+open_page "$work/robin"
+wait_until false is_admin "$work/robin"
+echo "Die Rolle kommt und geht beim Öffnen, ohne neue Anmeldung"
 
 echo "== Zugangsrolle entzogen, ohne neue Anmeldung"
 add_calendar "$work/sam" "$work/sam-calendar"
