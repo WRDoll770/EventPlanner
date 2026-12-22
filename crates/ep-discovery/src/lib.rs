@@ -14,7 +14,6 @@
 
 mod desk;
 mod follow;
-mod frame;
 mod guest;
 mod handshake;
 mod host;

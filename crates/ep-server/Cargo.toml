@@ -43,6 +43,7 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
 
 [dev-dependencies]
+ep-discovery = { path = "../ep-discovery" }
 ep-sync = { path = "../ep-sync", features = ["client"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "crypto"] }
 rsa = "0.9.10"
