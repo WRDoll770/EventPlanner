@@ -51,6 +51,10 @@ struct Current {
     saved: Saved,
     /// Vorhanden, solange in [`Current::saved`] jemand angemeldet ist.
     online: Option<Online>,
+    /// Cookie einer Anmeldung mit temporärem Passwort. Bis die Person ein eigenes
+    /// gesetzt hat, gilt sie als abgemeldet. Nach einem Neustart meldet sie sich
+    /// noch einmal an.
+    unfinished: Option<String>,
 }
 
 /// Siehe [`Overview::version`] und [`Overview::data`].
@@ -98,6 +102,7 @@ impl Backend {
             current: RwLock::new(Current {
                 saved: Saved::Undecided,
                 online: None,
+                unfinished: None,
             }),
             changes: watch::Sender::new(Counters {
                 version: 1,
@@ -111,7 +116,11 @@ impl Backend {
             } => Some(shared.go_online(address, login).await?),
             _ => None,
         };
-        *shared.current.write().await = Current { saved, online };
+        *shared.current.write().await = Current {
+            saved,
+            online,
+            unfinished: None,
+        };
         Ok(Self(shared))
     }
 
@@ -155,19 +164,24 @@ impl Backend {
     /// Stellt eine Anfrage an den Server. Beim An- und Abmelden wechselt die App
     /// dabei zum passenden Speicher.
     pub async fn request(&self, request: ServerRequest) -> Result<ServerAnswer, AppError> {
-        let (address, session) = {
+        let (address, session, unfinished) = {
             let current = self.0.current.read().await;
             let Saved::Server { address, login } = &current.saved else {
                 return Err(AppError::InvalidRequest);
             };
             let session = login.as_ref().map(|login| login.session.clone());
-            (address.clone(), session)
+            (address.clone(), session, current.unfinished.clone())
         };
+        let is_question = request.method == "GET";
         let is_sign_out = request.method == "DELETE" && request.path == "api/session";
         let reply = self
             .0
             .http
-            .send(&address, session.as_deref(), request)
+            .send(
+                &address,
+                session.as_deref().or(unfinished.as_deref()),
+                request,
+            )
             .await?;
         if is_sign_out && reply.answer.status == 204 {
             let mut current = self.0.current.write().await;
@@ -177,19 +191,54 @@ impl Backend {
             };
             self.0.replace(&mut current, saved, None)?;
         } else if let Some(session) = reply.session {
-            let account = self.0.http.account(&address, &session).await?;
-            let login = Login { session, account };
-            let mut current = self.0.current.write().await;
-            // Der alte Abgleich endet, bevor der neue dieselbe Datei öffnet.
-            current.online = None;
-            let online = self.0.go_online(&address, &login).await?;
-            let saved = Saved::Server {
-                address,
-                login: Some(login),
-            };
-            self.0.replace(&mut current, saved, Some(online))?;
+            self.sign_in(address, session, None).await?;
+        } else if let Some(session) = unfinished
+            && matches!(reply.answer.status, 200..=299)
+        {
+            // Vielleicht hat die Person gerade ihr eigenes Passwort gesetzt.
+            let result = self.sign_in(address, session.clone(), Some(&session)).await;
+            // Das neue Passwort gilt dann trotzdem. Die nächste Frage versucht das
+            // Anmelden noch einmal.
+            if is_question {
+                result?;
+            }
         }
         Ok(reply.answer)
+    }
+
+    /// Wechselt zum Konto von `session`, sobald es kein temporäres Passwort mehr
+    /// hat. Mit `unfinished` nur, wenn diese Anmeldung noch offen ist.
+    async fn sign_in(
+        &self,
+        address: String,
+        session: String,
+        unfinished: Option<&str>,
+    ) -> Result<(), AppError> {
+        let account = self.0.http.account(&address, &session).await?;
+        let mut current = self.0.current.write().await;
+        if unfinished.is_some() && current.unfinished.as_deref() != unfinished {
+            return Ok(());
+        }
+        let Some(account) = account else {
+            if unfinished.is_none() {
+                let saved = Saved::Server {
+                    address,
+                    login: None,
+                };
+                self.0.replace(&mut current, saved, None)?;
+                current.unfinished = Some(session);
+            }
+            return Ok(());
+        };
+        let login = Login { session, account };
+        // Der alte Abgleich endet, bevor der neue dieselbe Datei öffnet.
+        current.online = None;
+        let online = self.0.go_online(&address, &login).await?;
+        let saved = Saved::Server {
+            address,
+            login: Some(login),
+        };
+        self.0.replace(&mut current, saved, Some(online))
     }
 
     /// `account` ist das Konto, mit dem die Oberfläche rechnet, bei allen
@@ -263,6 +312,7 @@ impl Backend {
                     login: Some(login),
                 },
             online: Some(online),
+            ..
         } = &mut *current
         else {
             return Err(AppError::InvalidRequest);
@@ -369,7 +419,11 @@ impl Shared {
         online: Option<Online>,
     ) -> Result<(), AppError> {
         saved.save(&self.folder)?;
-        *current = Current { saved, online };
+        *current = Current {
+            saved,
+            online,
+            unfinished: None,
+        };
         self.announce(true);
         Ok(())
     }
@@ -421,7 +475,7 @@ impl Shared {
 
     /// Holt Rechte und Namen. Ohne Netz bleibt der letzte bekannte Stand.
     async fn refresh_account(&self, address: &str, session: &str) {
-        let Ok(new) = self.http.account(address, session).await else {
+        let Ok(Some(new)) = self.http.account(address, session).await else {
             return;
         };
         let mut current = self.current.write().await;

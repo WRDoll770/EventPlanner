@@ -84,6 +84,14 @@ scenario("Gesperrte Personen fliegen raus und kommen erst nach dem Entsperren wi
   await dialog(page).getByText("wird auf allen Geräten abgemeldet").waitFor();
   await dialog(page).getByRole("button", { name: "Sperren" }).click();
   await page.getByText("Gesperrt", { exact: true }).waitFor();
+  // Gesperrte stehen ganz unten, auch nach dem Neuladen der Liste.
+  await page.getByLabel("Personen durchsuchen").fill("");
+  const names = () => page.locator(".person h2").allTextContents();
+  await page.getByRole("heading", { name: "Robin" }).waitFor();
+  assert.deepEqual(await names(), ["Kim (du)", "Robin", "Alex"]);
+  await page.reload();
+  await page.getByRole("heading", { name: "Robin" }).waitFor();
+  assert.deepEqual(await names(), ["Kim (du)", "Robin", "Alex"]);
   await alex.getByText("Du bist nicht mehr angemeldet.").waitFor();
   await button(alex, "Neu anmelden").click();
   await signIn(alex, "Alex");
@@ -91,6 +99,8 @@ scenario("Gesperrte Personen fliegen raus und kommen erst nach dem Entsperren wi
 
   await button(page, "Entsperren: Alex").click();
   await button(page, "Sperren: Alex").waitFor();
+  assert.deepEqual(await names(), ["Alex", "Kim (du)", "Robin"]);
+  await page.locator("button:focus", { hasText: "Sperren" }).waitFor();
   await button(alex, "Anmelden").click();
   await heading(alex, "Projekte").waitFor();
 
@@ -234,3 +244,96 @@ scenario("Personen auf dem Handy", async ({ open, server }) => {
   await page.getByLabel("Bisheriges Passwort").waitFor();
   await assertFitsPhone(page);
 }, { serve: serveApp, viewport: { width: 360, height: 740 } });
+
+scenario("Ein temporäres Passwort muss vor allem anderen ersetzt werden", async ({ open, server, anotherBrowser }) => {
+  const page = await open();
+  await setUp(page, server);
+  await nav(page, "Personen");
+  await button(page, "Neue Person").click();
+  await page.getByLabel("Name", { exact: true }).fill("Alex");
+  await fillNewPassword(page, PASSWORD);
+  const temporary = page.getByLabel("Temporäres Passwort");
+  assert.equal(await temporary.isChecked(), false);
+  await temporary.check();
+  await button(page, "Anlegen").click();
+  await dialog(page).waitFor({ state: "detached" });
+
+  const alex = await (await anotherBrowser()).open();
+  await signIn(alex, "Alex");
+  await heading(alex, "Eigenes Passwort setzen").waitFor();
+  await assertFitsPhone(alex);
+  // Gerade erst eingetippt, also nicht noch einmal gefragt.
+  assert.equal(await alex.getByLabel("Temporäres Passwort").count(), 0);
+  await fillNewPassword(alex, PASSWORD);
+  await button(alex, "Speichern und weiter").click();
+  await alex.getByText("Bitte nimm ein anderes Passwort als das temporäre.").waitFor();
+
+  // Neu laden führt nicht daran vorbei.
+  await alex.reload();
+  await heading(alex, "Eigenes Passwort setzen").waitFor();
+  await button(alex, "Abmelden").click();
+  await heading(alex, "Anmelden").waitFor();
+  await signIn(alex, "Alex");
+  await heading(alex, "Eigenes Passwort setzen").waitFor();
+  await alex.reload();
+  const own = "nur-alex-kennt-das-hier";
+  await alex.getByLabel("Temporäres Passwort").fill("das-ist-falsch-1");
+  await fillNewPassword(alex, own);
+  await button(alex, "Speichern und weiter").click();
+  await alex.getByText("Das bisherige Passwort ist falsch.").waitFor();
+  await alex.getByLabel("Temporäres Passwort").fill(PASSWORD);
+  await button(alex, "Speichern und weiter").click();
+  await heading(alex, "Projekte").waitFor();
+  await alex.getByText("Alles ist auf dem Server").waitFor();
+
+  // Auch ein zurückgesetztes Passwort kann temporär sein.
+  await button(page, "Neues Passwort: Alex").click();
+  await fillNewPassword(page, PASSWORD);
+  await page.getByLabel("Temporäres Passwort").check();
+  await button(page, "Speichern").click();
+  await page.getByText("Alex hat ein neues Passwort.").waitFor();
+  await alex.evaluate(() => dispatchEvent(new Event("online")));
+  await button(alex, "Neu anmelden").click();
+  await signIn(alex, "Alex");
+  await heading(alex, "Eigenes Passwort setzen").waitFor();
+  await fillNewPassword(alex, own);
+  await button(alex, "Speichern und weiter").click();
+  await heading(alex, "Projekte").waitFor();
+}, { serve: serveApp });
+
+scenario("Gelöschte Personen kommen nicht mehr hinein, ihre Einträge bleiben", async ({ open, server, anotherBrowser }) => {
+  const page = await open();
+  await setUp(page, server);
+  await createAccount(page, "Alex");
+  await nav(page, "Personen");
+  await toggle(page, "Alex", "Projekte bearbeiten");
+  const alex = await (await anotherBrowser()).open();
+  await signIn(alex, "Alex");
+  await createProject(alex, { name: "Stadtfest" });
+  await alex.getByText("Alles ist auf dem Server").waitFor();
+
+  // Nicht bei der eigenen Person, die hier auch der lokale Admin ist.
+  assert.equal(await page.getByRole("button", { name: /^Löschen/ }).count(), 1);
+  await button(page, "Löschen: Alex").click();
+  await dialog(page).getByText("wird auf allen Geräten abgemeldet").waitFor();
+  await dialog(page).getByRole("button", { name: "Abbrechen" }).click();
+  await dialog(page).waitFor({ state: "detached" });
+  await assertFitsPhone(page);
+  await button(page, "Löschen: Alex").click();
+  await dialog(page).getByRole("button", { name: "Löschen" }).click();
+  await page.getByText("Alex ist gelöscht.").waitFor();
+  await page.getByRole("heading", { name: "Alex" }).waitFor({ state: "detached" });
+
+  await alex.getByText("Du bist nicht mehr angemeldet.").waitFor();
+  await button(alex, "Neu anmelden").click();
+  await signIn(alex, "Alex");
+  await alex.getByText("Name oder Passwort ist falsch.").waitFor();
+
+  await nav(page, "Projekte");
+  await page.getByText("Stadtfest").first().click();
+  await heading(page, "Stadtfest").waitFor();
+  await page.getByText(/Alex/).first().waitFor({ state: "attached" });
+
+  // Der Name ist wieder frei.
+  await createAccount(page, "Alex");
+}, { serve: serveApp });

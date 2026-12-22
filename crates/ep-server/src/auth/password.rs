@@ -10,7 +10,7 @@ const MAX_CHARS: usize = 256;
 /// Ein Passwort im Klartext.
 ///
 /// Hat bewusst weder `Debug` noch `Display`, damit es in keinem Protokoll landet.
-#[derive(Deserialize)]
+#[derive(PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 pub struct Password(String);
 

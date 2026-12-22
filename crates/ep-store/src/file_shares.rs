@@ -13,7 +13,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShareError {
     Denied(SharingDenied),
-    /// Das Konto, für das freigegeben werden soll, gibt es nicht.
+    /// Das Konto, für das freigegeben werden soll, gibt es nicht oder nicht mehr.
     UnknownAccount,
 }
 
@@ -56,11 +56,12 @@ impl Store {
         if let Err(denied) = files.tree.check_sharing(person, project, entry) {
             return Ok(Err(ShareError::Denied(denied)));
         }
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?)")
-                .bind(id_blob(account))
-                .fetch_one(&mut *transaction)
-                .await?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ? AND deleted = 0)",
+        )
+        .bind(id_blob(account))
+        .fetch_one(&mut *transaction)
+        .await?;
         if !exists {
             return Ok(Err(ShareError::UnknownAccount));
         }

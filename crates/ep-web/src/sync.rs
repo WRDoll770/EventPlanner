@@ -214,9 +214,11 @@ impl Runner {
             account,
             is_admin,
             may_resolve,
+            needs_new_password,
             ..
         } = api::session().await?;
-        if Some(account.id) != self.session.account_id() {
+        // Das eigene Passwort setzt die Person auf der Seite nach der Anmeldung.
+        if needs_new_password || Some(account.id) != self.session.account_id() {
             // In einem anderen Tab hat sich jemand anderes angemeldet.
             return Err(Problem::NotSignedIn);
         }

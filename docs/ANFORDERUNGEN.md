@@ -66,6 +66,9 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 ## 8. Nutzer und Rechte
 
 - **Nur Admins** vergeben und entziehen Rechte. Jedes Recht lässt sich einzeln an- und ausschalten.
+- In der Liste der Personen stehen gesperrte ganz unten.
+- Admins können Personen löschen, nur nicht sich selbst und nicht den lokalen Admin. Die Person verliert sofort jeden Zugang. Ihre Einträge und ihr Name im Verlauf bleiben.
+- Beim Anlegen einer Person und beim Zurücksetzen kann ein Passwort temporär sein. Dann muss die Person bei der nächsten Anmeldung ein eigenes setzen.
 - Auch ein Admin kann niemanden zum Admin machen. Admin wird man nur über eine Keycloak-Rolle oder als der eine lokale Admin, der bei der Einrichtung entsteht.
 
 ## 9. Offline und Konflikte

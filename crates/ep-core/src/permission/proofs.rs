@@ -158,3 +158,23 @@ fn local_admin_is_never_blocked() {
 
     assert!(result.is_ok() == (actor.is_admin() && !is_local_admin));
 }
+
+/// Den lokalen Admin löscht niemand, und niemand löscht sich selbst. Alle anderen
+/// Konten dürfen genau die Admins löschen.
+#[kani::proof]
+fn local_admin_and_own_account_are_never_deleted() {
+    let actor = any_person();
+    let target: Id = kani::any();
+    let setup: InitialSetup = kani::any();
+    let is_local_admin = setup.local_admin() == Some(target);
+    let is_own = actor.account().id() == target;
+    let result = actor.check_deletion(target, &setup);
+    kani::cover!(result.is_ok(), "ein Admin darf");
+    kani::cover!(actor.is_admin() && is_local_admin, "beim lokalen Admin");
+    kani::cover!(
+        actor.is_admin() && is_own && !is_local_admin,
+        "beim eigenen Konto"
+    );
+
+    assert!(result.is_ok() == (actor.is_admin() && !is_local_admin && !is_own));
+}

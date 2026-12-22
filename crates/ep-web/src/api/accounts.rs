@@ -34,8 +34,13 @@ pub async fn list() -> Result<Vec<Person>, ApiError> {
     read_list(&send("GET", "api/accounts", &[]).await?, read_person)
 }
 
-pub async fn create(name: &str, password: &str) -> Result<(), ApiError> {
-    let body = [("name", name.into()), ("password", password.into())];
+/// Ein temporäres Passwort muss die Person nach der Anmeldung ersetzen.
+pub async fn create(name: &str, password: &str, is_temporary: bool) -> Result<(), ApiError> {
+    let body = [
+        ("name", name.into()),
+        ("password", password.into()),
+        ("is_temporary", is_temporary.into()),
+    ];
     send("POST", "api/accounts", &body).await.map(drop)
 }
 
@@ -62,9 +67,23 @@ pub async fn set_blocked(person: Id, blocked: bool) -> Result<(), ApiError> {
     send("PUT", "api/accounts/blocked", &body).await.map(drop)
 }
 
+/// Einträge und Name der Person bleiben im Verlauf.
+pub async fn delete(person: Id) -> Result<(), ApiError> {
+    let path = format!("api/accounts/{person}");
+    send("DELETE", &path, &[]).await.map(drop)
+}
+
 /// Meldet danach alle Geräte dieser Person ab.
-pub async fn reset_password(name: &str, new_password: &str) -> Result<(), ApiError> {
-    let body = [("name", name.into()), ("new_password", new_password.into())];
+pub async fn reset_password(
+    name: &str,
+    new_password: &str,
+    is_temporary: bool,
+) -> Result<(), ApiError> {
+    let body = [
+        ("name", name.into()),
+        ("new_password", new_password.into()),
+        ("is_temporary", is_temporary.into()),
+    ];
     send("PUT", "api/accounts/password", &body).await.map(drop)
 }
 

@@ -48,6 +48,7 @@ impl Server {
                 id,
                 name: AccountName::new(name).unwrap(),
                 password_hash: "unbenutzt".to_owned(),
+                is_temporary: false,
             };
             assert!(store.create_local_login(&login).await.unwrap());
         }
