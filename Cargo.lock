@@ -1606,6 +1606,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ep-compare"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "ep-core"
 version = "0.1.0"
 dependencies = [
