@@ -35,7 +35,7 @@ pub(crate) fn from_state<R: Record>(id: Id, state: &ObjectState<'_>) -> Option<R
 pub(crate) fn value<'a>(state: &ObjectState<'a>, name: &str) -> Option<&'a Value> {
     match &state.fields.get(&Field::new(name))?.current.action {
         Action::Set { value, .. } => Some(value),
-        Action::Delete => None,
+        Action::Delete | Action::Restore => None,
     }
 }
 

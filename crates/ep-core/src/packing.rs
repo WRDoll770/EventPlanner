@@ -103,7 +103,7 @@ impl PackingEntry {
         }
         let value = |name| match &state.fields.get(&Field::new(name))?.current.action {
             Action::Set { value, .. } => Some(value),
-            Action::Delete => None,
+            Action::Delete | Action::Restore => None,
         };
         let Some(Value::Id(material)) = value(MATERIAL) else {
             return None;

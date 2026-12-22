@@ -251,7 +251,7 @@ fn project_objects(history: &History, project: Id) -> impl Iterator<Item = Objec
 fn value<'a>(state: &ObjectState<'a>, name: &str) -> Option<&'a Value> {
     match &state.fields.get(&Field::new(name))?.current.action {
         Action::Set { value, .. } => Some(value),
-        Action::Delete => None,
+        Action::Delete | Action::Restore => None,
     }
 }
 
