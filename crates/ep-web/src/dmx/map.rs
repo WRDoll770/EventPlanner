@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ep_core::{Id, ObjectRef};
-use ep_planner::{Record, draw_cable, line_changes, load, object, patch_text};
+use ep_planner::{Record, draw_cable, fixture_name, line_changes, load, object, patch_text};
 use ep_web_store::new_id;
 use leptos::{ev, prelude::*, svg, task::spawn_local};
 use planner_core::{
@@ -10,7 +10,7 @@ use planner_core::{
 };
 
 use super::{
-    DmxDialog, full_name,
+    DmxDialog,
     space::{PlanView, Space},
     view::{Point, View, nearest},
 };
@@ -109,7 +109,7 @@ fn marks(plan: &Project, report: &DmxReport) -> Marks {
             } else {
                 fixture.fid.clone()
             },
-            title: format!("{}{separator}{address}{status_text}", full_name(fixture)),
+            title: format!("{}{separator}{address}{status_text}", fixture_name(fixture)),
             address,
             universes: kind
                 .map(|kind| universes_of(fixture, kind))

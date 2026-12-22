@@ -1,14 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ep_core::Id;
-use ep_planner::{output_label, patch_text};
+use ep_planner::{fixture_name, output_label, patch_text};
 use leptos::prelude::*;
 use planner_core::{
     dmx::{DmxReport, SLOTS, UniverseReport},
     model::{Project, devices},
 };
 
-use super::{DmxDialog, full_name};
+use super::DmxDialog;
 use crate::state::{Dialog, app_state};
 
 /// Wo ein Gerät in der Liste steht.
@@ -61,7 +61,7 @@ fn rows(plan: &Project, report: &DmxReport) -> BTreeMap<Group, Vec<Row>> {
         let row = Row {
             from: 0,
             fixture: fixture.id.clone(),
-            name: full_name(fixture),
+            name: fixture_name(fixture),
             address: String::new(),
             cable: String::new(),
             has_problem: false,

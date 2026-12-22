@@ -34,8 +34,8 @@ mod wiki;
 pub use account_name::{AccountName, InvalidAccountName};
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
 pub use checklist::{
-    Checklist, ListedPoint, OpenPoint, PackingItem, Planner, PlannerPoint, ProjectChecklist,
-    ProjectFacts, Task, TaskError, TaskTitle, set_confirmed,
+    Checklist, ChecklistField, ListedPoint, OpenPoint, PackingItem, Planner, PlannerPoint,
+    ProjectChecklist, ProjectFacts, Task, TaskError, TaskTitle, set_confirmed,
 };
 pub use conflict::{
     Answer, Choice, Conflict, ConflictView, Contender, Decision, Decisions, NotInConflict,

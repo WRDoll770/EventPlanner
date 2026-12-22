@@ -1,12 +1,9 @@
 use ep_core::{Id, ObjectRef};
-use ep_planner::{PatchDraft, Problem, field, object};
+use ep_planner::{PatchDraft, Problem, field, fixture_name, object};
 use leptos::{ev, prelude::*, task::spawn_local};
 use planner_core::model::Fixture;
 
-use super::{
-    full_name,
-    position::{Position, PositionFields},
-};
+use super::position::{Position, PositionFields};
 use crate::{
     dialog::DialogFrame,
     power::{
@@ -28,7 +25,7 @@ pub fn FixtureDialog(project: Id, fixture: Fixture) -> impl IntoView {
         types.find(|kind| kind.id == fixture.type_id).cloned()
     });
     let kind = StoredValue::new(kind.unwrap_or_default());
-    let title = full_name(&fixture);
+    let title = fixture_name(&fixture);
     let removable = fixture.clone();
     let original = StoredValue::new(PatchDraft::new(&fixture, &kind.read_value()));
     let form = Form::new(&original.get_value());

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use ep_core::Id;
-use ep_planner::{Place, connect, line_changes, load, place_of, places};
+use ep_planner::{Place, connect, fixture_name, line_changes, load, place_of, places};
 use ep_web_store::new_id;
 use leptos::{ev, prelude::*, task::spawn_local};
 use planner_core::{
@@ -9,7 +9,6 @@ use planner_core::{
     model::{Fixture, Line},
 };
 
-use super::full_name;
 use crate::{
     dialog::DialogFrame,
     power::{
@@ -32,7 +31,7 @@ struct Cable {
 pub fn CableDialog(project: Id, fixture: Fixture) -> impl IntoView {
     let state = app_state();
     let plan = plan_of(state, project);
-    let title = full_name(&fixture);
+    let title = fixture_name(&fixture);
     let id = StoredValue::new(fixture.id.clone());
     let cables: Vec<Cable> = plan.with_untracked(|plan| {
         let kind = plan.types.iter().find(|kind| kind.id == fixture.type_id);
