@@ -113,13 +113,7 @@ impl Store {
         .bind(name.key())
         .fetch_optional(&self.pool)
         .await?
-        .map(|row| {
-            Ok(LocalLogin {
-                id: read_id(&row, "id")?,
-                name: read_name(&row)?,
-                password_hash: row.try_get("password_hash")?,
-            })
-        })
+        .map(|row| read_login(&row))
         .transpose()
     }
 
@@ -148,6 +142,43 @@ impl Store {
         sqlx::query("DELETE FROM sessions WHERE account = ? AND token_hash <> ?")
             .bind(id_blob(login.id))
             .bind(keep.as_slice())
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(true)
+    }
+
+    /// Das Konto des lokalen Admins. `None`, solange der Server nicht eingerichtet
+    /// ist.
+    pub async fn local_admin(&self) -> Result<Option<LocalLogin>, StoreError> {
+        sqlx::query(
+            "SELECT id, name, password_hash
+             FROM initial_setup
+             JOIN local_logins ON account = local_admin
+             JOIN accounts ON id = account",
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .map(|row| read_login(&row))
+        .transpose()
+    }
+
+    /// Setzt ein vergessenes Passwort neu und beendet alle Sitzungen des Kontos.
+    ///
+    /// Ob das erlaubt ist, prüft vorher der Aufrufer. Liefert `false`, wenn es
+    /// kein lokales Konto mit dieser Kennung gibt.
+    pub async fn reset_password(&self, account: Id, new_hash: &str) -> Result<bool, StoreError> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let updated = sqlx::query("UPDATE local_logins SET password_hash = ? WHERE account = ?")
+            .bind(new_hash)
+            .bind(id_blob(account))
+            .execute(&mut *transaction)
+            .await?;
+        if updated.rows_affected() == 0 {
+            return Ok(false);
+        }
+        sqlx::query("DELETE FROM sessions WHERE account = ?")
+            .bind(id_blob(account))
             .execute(&mut *transaction)
             .await?;
         transaction.commit().await?;
@@ -321,6 +352,14 @@ async fn insert_login(
         .execute(connection)
         .await?;
     Ok(())
+}
+
+fn read_login(row: &SqliteRow) -> Result<LocalLogin, StoreError> {
+    Ok(LocalLogin {
+        id: read_id(row, "id")?,
+        name: read_name(row)?,
+        password_hash: row.try_get("password_hash")?,
+    })
 }
 
 fn read_id(row: &SqliteRow, column: &'static str) -> Result<Id, StoreError> {

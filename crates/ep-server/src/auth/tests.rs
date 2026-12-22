@@ -196,6 +196,7 @@ fn valid_body(path: &str, number: usize) -> Value {
         "/api/session" => credentials("Alex", PASSWORD),
         "/api/password" => json!({ "current_password": PASSWORD, "new_password": PASSWORD }),
         "/api/accounts" => credentials(&format!("Neu {number}"), PASSWORD),
+        "/api/accounts/password" => json!({ "name": "Alex", "new_password": PASSWORD }),
         "/api/oidc/login" | OIDC_CALLBACK_PATH => Value::Null,
         _ => panic!("Bitte hier eine gültige Anfrage für {path} ergänzen"),
     }
@@ -355,6 +356,48 @@ async fn changing_the_password_signs_out_other_devices() {
     assert_eq!(server.session(&kim).await.status, 200);
     for (password, status) in [(PASSWORD, 401), (OTHER_PASSWORD, 204)] {
         let body = credentials("Alex", password);
+        assert_eq!(server.post("/api/session", "", body).await.status, status);
+    }
+}
+
+#[tokio::test]
+async fn admins_reset_passwords_of_other_local_accounts() {
+    let server = Server::with_accounts().await;
+    let devices = [server.sign_in("Alex").await, server.sign_in("Alex").await];
+    let kim = server.sign_in("Kim").await;
+    let reset = async |cookie, name, password| {
+        let body = json!({ "name": name, "new_password": password });
+        let path = "/api/accounts/password";
+        let answer = server.call(Method::PUT, path, cookie, body).await;
+        answer.status.as_u16()
+    };
+
+    assert_eq!(reset("", "Alex", OTHER_PASSWORD).await, 401);
+    // Ohne Adminstatus geht es bei keinem Konto. Die Antwort verrät auch nicht,
+    // welche es gibt.
+    for name in ["Alex", "Kim", "Unbekannt", ""] {
+        assert_eq!(reset(&devices[0], name, OTHER_PASSWORD).await, 403);
+    }
+    // Der lokale Admin kommt nur über den Befehl auf dem Server wieder hinein.
+    assert_eq!(reset(&kim, "KIM", OTHER_PASSWORD).await, 403);
+    assert_eq!(reset(&kim, "Unbekannt", OTHER_PASSWORD).await, 404);
+    assert_eq!(reset(&kim, "", OTHER_PASSWORD).await, 422);
+    assert_eq!(reset(&kim, "Alex", "zu kurz").await, 422);
+    for cookie in devices.iter().chain([&kim]) {
+        assert_eq!(server.session(cookie).await.status, 200);
+    }
+
+    assert_eq!(reset(&kim, "alex", OTHER_PASSWORD).await, 204);
+    for device in &devices {
+        assert_eq!(server.session(device).await.status, 401);
+    }
+    assert_eq!(server.session(&kim).await.status, 200);
+    for (name, password, status) in [
+        ("Alex", PASSWORD, 401),
+        ("Alex", OTHER_PASSWORD, 204),
+        ("Kim", PASSWORD, 204),
+    ] {
+        let body = credentials(name, password);
         assert_eq!(server.post("/api/session", "", body).await.status, status);
     }
 }

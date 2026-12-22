@@ -17,7 +17,8 @@ use axum::{
     response::IntoResponse,
 };
 use ep_core::{
-    Account, AccountName, LoginThrottle, PermissionSet, Person, SetupAlreadyCompleted, WallTime,
+    Account, AccountName, Denied, LoginThrottle, PermissionSet, Person, SetupAlreadyCompleted,
+    WallTime,
 };
 use ep_store::{LocalLogin, LoginSource, Store, TokenHash};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -30,9 +31,9 @@ use crate::{
     server::{AppState, Endpoint},
 };
 use oidc::Oidc;
-use password::Password;
 use token::{SessionToken, hash_from_request, random_id, removal_cookie};
 
+pub use password::Password;
 pub use token::SetupCode;
 
 /// So lange bleibt ein Gerät angemeldet, das sich nicht meldet (Entscheidung E3).
@@ -44,7 +45,7 @@ const HASH_QUEUE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Hierhin schickt der OIDC-Anbieter den Browser nach der Anmeldung zurück.
 pub const OIDC_CALLBACK_PATH: &str = "/api/oidc/callback";
 
-pub fn endpoints() -> [Endpoint; 8] {
+pub fn endpoints() -> [Endpoint; 9] {
     [
         Endpoint::new(Method::POST, "/api/setup", complete_setup),
         Endpoint::new(Method::GET, "/api/session", show_session),
@@ -52,6 +53,7 @@ pub fn endpoints() -> [Endpoint; 8] {
         Endpoint::new(Method::DELETE, "/api/session", sign_out),
         Endpoint::new(Method::PUT, "/api/password", change_password),
         Endpoint::new(Method::POST, "/api/accounts", create_account),
+        Endpoint::new(Method::PUT, "/api/accounts/password", reset_password),
         Endpoint::new(Method::GET, "/api/oidc/login", oidc::start),
         Endpoint::new(Method::GET, OIDC_CALLBACK_PATH, oidc::finish),
     ]
@@ -217,6 +219,13 @@ struct PasswordChange {
     new_password: Password,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasswordReset {
+    name: String,
+    new_password: Password,
+}
+
 #[derive(Serialize)]
 struct AccountInfo {
     id: String,
@@ -268,6 +277,33 @@ async fn create_account(
     }
     let person = Person::from_local_login(account, &state.store.initial_setup().await?);
     Ok((StatusCode::CREATED, AccountInfo::new(person, &login.name)))
+}
+
+/// Setzt ein vergessenes Passwort neu. Danach sind alle Geräte dieses Kontos
+/// abgemeldet.
+async fn reset_password(
+    State(state): State<AppState>,
+    signed_in: SignedIn,
+    Body(request): Body<PasswordReset>,
+) -> Result<StatusCode, ApiError> {
+    // Zuerst, damit nur Admins erfahren, welche Konten es gibt.
+    if !signed_in.person.is_admin() {
+        return Err(Denied::NotAdmin.into());
+    }
+    let name = AccountName::new(&request.name)?;
+    let login = state.store.local_login(&name).await?;
+    let login = login.ok_or(ApiError::UnknownAccount)?;
+    let setup = state.store.initial_setup().await?;
+    signed_in.person.check_password_reset(login.id, &setup)?;
+    if !request.new_password.has_valid_length() {
+        return Err(ApiError::PasswordLength);
+    }
+    let new_hash = state.auth.hash(request.new_password).await?;
+    if state.store.reset_password(login.id, &new_hash).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::UnknownAccount)
+    }
 }
 
 async fn new_login(

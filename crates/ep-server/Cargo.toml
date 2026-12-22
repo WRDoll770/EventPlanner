@@ -16,6 +16,7 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "json
 ep-core = { path = "../ep-core" }
 ep-store = { path = "../ep-store" }
 getrandom = "0.4.4"
+rpassword = "7.5.5"
 openidconnect = { version = "4.1.0", default-features = false, features = ["reqwest"] }
 # Dieselbe Version wie in `openidconnect`. Steht hier nur, damit der Server den
 # Zertifikaten des Betriebssystems vertraut.
