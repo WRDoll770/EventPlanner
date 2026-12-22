@@ -21,9 +21,10 @@ use crate::{
     backup::{self, BackupStatus},
     caldav,
     error::ApiError,
-    files,
+    files::{self, Uploads},
     main_servers::{self, Copier, Receiving, only_on_first},
     sync::{self, SyncState},
+    temp_server,
     temp_share::{self, Relay},
 };
 
@@ -38,6 +39,7 @@ pub struct AppState {
     pub copier: Arc<Copier>,
     pub receiving: Arc<Receiving>,
     pub backups: Arc<BackupStatus>,
+    pub uploads: Arc<Uploads>,
     pub temp_shares: Arc<Relay>,
 }
 
@@ -78,7 +80,9 @@ pub fn endpoints() -> Vec<Endpoint> {
     endpoints.extend(caldav::endpoints());
     endpoints.extend(main_servers::endpoints());
     endpoints.extend(files::endpoints());
+    endpoints.extend(temp_server::endpoints());
     endpoints.push(backup::endpoint());
+    endpoints.extend(backup::drive_endpoints());
     endpoints.extend(temp_share::endpoints());
     endpoints
 }
@@ -101,6 +105,7 @@ pub fn router(
         copier,
         receiving: Arc::new(Receiving::new()),
         backups,
+        uploads: Arc::default(),
         temp_shares: Arc::default(),
     };
     endpoints()

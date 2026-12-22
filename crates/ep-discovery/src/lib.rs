@@ -5,15 +5,29 @@
 //! der gesuchten Kennung antwortet. [`Follower`] übernimmt nur so geprüfte
 //! Adressen.
 //!
-//! Das ist ein Versuch. Ergebnisse und Grenzen stehen in
-//! `docs/versuche/netzsuche.md`.
+//! Über [`join`] verbindet sich ein Gerät dauerhaft mit dem temporären Server, den
+//! auf dem PC ein [`Host`] vertritt. Wer herein darf, entscheidet der lokale Admin
+//! am [`JoinDesk`].
+//!
+//! Ergebnisse und Grenzen der Suche stehen in `docs/versuche/netzsuche.md`, der
+//! Ablauf des Beitritts in `docs/TEMPORAERER-SERVER.md`.
 
+mod desk;
 mod follow;
+mod frame;
+mod guest;
 mod handshake;
+mod host;
 mod identity;
+mod join;
+mod link;
 mod mdns;
 
+pub use desk::{Changes, JoinDesk, JoiningDevice};
 pub use follow::{Change, Follower};
+pub use guest::{Guest, GuestStream};
 pub use handshake::{CheckError, KeyServer, check_device};
+pub use host::Host;
 pub use identity::{Identity, IdentityError};
+pub use join::{JoinFailed, PcStream, join};
 pub use mdns::{Announcer, Browser, SearchError, Sighting};

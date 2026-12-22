@@ -1,7 +1,8 @@
-//! Benachrichtigungen des Browsers. Sie erscheinen auch, wenn gerade ein anderes
+//! Benachrichtigungen des Browsers und in der Desktop-App die des
+//! Betriebssystems. Sie erscheinen auch, wenn gerade ein anderes
 //! Programm vorn ist, aber nur, solange die Seite irgendwo offen ist.
 
-use ep_web_store::is_desktop_app;
+use ep_web_store::{app, is_desktop_app};
 use js_sys::Reflect;
 use leptos::{prelude::*, task::spawn_local};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -25,7 +26,7 @@ pub struct Notification {
 /// Darf diese Seite benachrichtigen?
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Permission {
-    /// In der Desktop-App gibt es sie noch nicht.
+    /// In der Desktop-App entscheiden die Einstellungen des Betriebssystems.
     DesktopApp,
     /// Browser bieten sie nur über HTTPS oder auf dem eigenen Rechner an.
     NeedsHttps,
@@ -75,8 +76,10 @@ pub fn is_page_in_use() -> bool {
 
 /// Zeigt sie, sofern erlaubt. Sonst steht im Menü, dass es Neues gibt.
 pub fn show(notification: Notification) {
-    if Permission::current() != Permission::Granted {
-        return;
+    match Permission::current() {
+        Permission::DesktopApp => return show_in_app(notification),
+        Permission::Granted => {}
+        _ => return,
     }
     spawn_local(async move {
         let options = NotificationOptions::new();
@@ -97,6 +100,18 @@ pub fn show(notification: Notification) {
                 crate::browser::go_to(route);
             });
             shown.set_onclick(Some(on_click.into_js_value().unchecked_ref()));
+        }
+    });
+}
+
+fn show_in_app(notification: Notification) {
+    spawn_local(async move {
+        let Notification {
+            title, text, route, ..
+        } = notification;
+        // Gelingt es nicht, zeigt immer noch das Menü, dass es Neues gibt.
+        if app::show_notification(&title, &text).await == Ok(true) {
+            crate::browser::go_to(route);
         }
     });
 }

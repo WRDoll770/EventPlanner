@@ -1,0 +1,121 @@
+//! Herunterladen der geltenden Fassung einer Datei, auch in Teilen.
+
+use axum::{
+    body::Body,
+    extract::{Query, State, rejection::QueryRejection},
+    http::{
+        HeaderMap, HeaderValue, Method, StatusCode,
+        header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE, RANGE},
+    },
+    response::{IntoResponse, Response},
+};
+use ep_core::{ByteRange, FileContent, NodeKind};
+use ep_store::{ContentHash, FileStoreError, StoredFile};
+use futures_util::StreamExt;
+use tokio::{
+    fs::File,
+    io::{AsyncReadExt, AsyncSeekExt, SeekFrom},
+};
+use tokio_util::io::ReaderStream;
+use tracing::warn;
+
+use super::{EntryQuery, blocking};
+use crate::{
+    attachment,
+    auth::SignedIn,
+    error::ApiError,
+    server::{AppState, Endpoint},
+};
+
+/// So viel liest der Server auf einmal in den Arbeitsspeicher.
+const PIECE: usize = 64 * 1024;
+
+pub fn endpoint() -> Endpoint {
+    Endpoint::new(Method::GET, "/api/files/content", download)
+}
+
+/// Prüft den Zugriff bei jeder Anfrage neu, also auch vor dem Fortsetzen.
+async fn download(
+    State(state): State<AppState>,
+    SignedIn { person, .. }: SignedIn,
+    query: Result<Query<EntryQuery>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Query(EntryQuery { project, entry }) = query.map_err(|_| ApiError::BadQuery)?;
+    let mut files = state.store.project_files(project).await?;
+    files
+        .tree
+        .check_person(person, entry)
+        .map_err(|_| ApiError::UnknownFile)?;
+    let node = files.nodes.remove(&entry).ok_or(ApiError::UnknownFile)?;
+    let content = match node.kind {
+        NodeKind::File(content) => content.ok_or(ApiError::ContentLost)?,
+        NodeKind::Folder => return Err(ApiError::IsFolder),
+    };
+    let hash = ContentHash::from_bytes(content.hash);
+    let store = state.copier.files.clone();
+    let Some(stored) = blocking(move || store.find(hash)).await? else {
+        warn!(%hash, "Der Inhalt einer Datei fehlt in der Ablage");
+        return Err(ApiError::ContentLost);
+    };
+    respond(stored, content, &node.name, &headers).await
+}
+
+async fn respond(
+    stored: StoredFile,
+    content: FileContent,
+    name: &str,
+    request: &HeaderMap,
+) -> Result<Response, ApiError> {
+    let size = stored.size();
+    let etag = format!("\"{}\"", ContentHash::from_bytes(content.hash));
+    // Gibt es inzwischen eine neue Fassung, beginnt der Download von vorn. Sonst
+    // mischten sich zwei Fassungen.
+    let is_same = request
+        .get(IF_RANGE)
+        .is_none_or(|tag| tag.as_bytes() == etag.as_bytes());
+    let range = request
+        .get(RANGE)
+        .filter(|_| is_same)
+        .and_then(|value| value.to_str().ok());
+    let Ok(range) = ByteRange::from_header(range, size) else {
+        let mut response = ApiError::RangeNotSatisfiable.into_response();
+        let whole = ascii(&format!("bytes */{size}"));
+        response.headers_mut().insert(CONTENT_RANGE, whole);
+        return Ok(response);
+    };
+
+    let length = range.end() - range.start();
+    let mut headers = attachment::headers(name);
+    headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    headers.insert(ETAG, ascii(&etag));
+    // Fehlt am Ende etwas, erkennt der Browser daran den Abbruch.
+    headers.insert(CONTENT_LENGTH, length.into());
+    let status = if range.is_partial() {
+        let text = format!("bytes {}-{}/{size}", range.start(), range.end() - 1);
+        headers.insert(CONTENT_RANGE, ascii(&text));
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    };
+
+    let (stored, file) = blocking(move || {
+        let file = stored.open()?;
+        Ok((stored, file))
+    })
+    .await?;
+    let mut file = File::from_std(file);
+    file.seek(SeekFrom::Start(range.start()))
+        .await
+        .map_err(FileStoreError::from)?;
+    let pieces = ReaderStream::with_capacity(file.take(length), PIECE).map(move |piece| {
+        // Bis zum letzten Stück darf das Aufräumen den Inhalt nicht entfernen.
+        let _ = &stored;
+        piece
+    });
+    Ok((status, headers, Body::from_stream(pieces)).into_response())
+}
+
+fn ascii(text: &str) -> HeaderValue {
+    HeaderValue::try_from(text).expect("besteht nur aus ASCII-Zeichen")
+}

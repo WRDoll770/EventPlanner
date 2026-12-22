@@ -1,0 +1,89 @@
+//! Kopfzeilen für Dateien, die jemand hochgeladen hat.
+
+use axum::http::{
+    HeaderMap, HeaderName, HeaderValue,
+    header::{
+        CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
+        X_CONTENT_TYPE_OPTIONS,
+    },
+};
+
+/// nginx speichert große Antworten sonst auf der Festplatte zwischen.
+const X_ACCEL_BUFFERING: HeaderName = HeaderName::from_static("x-accel-buffering");
+
+/// Der Browser soll die Datei immer speichern und nie anzeigen. Sonst liefe ein
+/// Skript aus einer HTML- oder SVG-Datei mit den Rechten der angemeldeten Person.
+pub fn headers(name: &str) -> HeaderMap {
+    let disposition = HeaderValue::try_from(disposition(name));
+    [
+        (
+            CONTENT_DISPOSITION,
+            disposition.expect("besteht nur aus ASCII-Zeichen"),
+        ),
+        (
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/octet-stream"),
+        ),
+        (X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+        (
+            CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("sandbox; default-src 'none'; frame-ancestors 'none'"),
+        ),
+        // Auch kein Proxy darf die Datei behalten oder umpacken.
+        (
+            CACHE_CONTROL,
+            HeaderValue::from_static("no-store, no-transform"),
+        ),
+        (X_ACCEL_BUFFERING, HeaderValue::from_static("no")),
+    ]
+    .into_iter()
+    .collect()
+}
+
+/// Der Name in zwei Formen: für alte Programme nur mit ASCII, dahinter der echte.
+fn disposition(name: &str) -> String {
+    let simple: String = name
+        .chars()
+        .map(|character| match character {
+            '"' | '\\' | '%' => '_',
+            ' '..='~' => character,
+            _ => '_',
+        })
+        .collect();
+    let mut exact = String::new();
+    for byte in name.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' | b'_' => {
+                exact.push(byte.into());
+            }
+            _ => exact.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    format!("attachment; filename=\"{simple}\"; filename*=UTF-8''{exact}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_cannot_break_out_of_the_header() {
+        for (name, simple, exact) in [
+            ("Plan.pdf", "Plan.pdf", "Plan.pdf"),
+            (
+                "a\"; b=ü%.html",
+                "a_; b=__.html",
+                "a%22%3B%20b%3D%C3%BC%25.html",
+            ),
+            (
+                "a\r\nSet-Cookie: b",
+                "a__Set-Cookie: b",
+                "a%0D%0ASet-Cookie%3A%20b",
+            ),
+            ("", "", ""),
+        ] {
+            let expected = format!("attachment; filename=\"{simple}\"; filename*=UTF-8''{exact}");
+            assert_eq!(headers(name)[CONTENT_DISPOSITION], expected);
+        }
+    }
+}

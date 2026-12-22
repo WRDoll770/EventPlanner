@@ -1,5 +1,6 @@
 //! Prüft eine ganze Datenbank, zum Beispiel aus einem Backup.
 
+use ep_core::WallTime;
 use futures_util::TryStreamExt;
 use sqlx::Row;
 
@@ -9,6 +10,7 @@ use crate::{
     app_passwords::{read_app_password, read_owner},
     encoding::{read_change, read_decision},
     sync::read_key,
+    uploaded_contents::read_upload,
 };
 
 /// So viele Bestätigungen liest die Prüfung auf einmal.
@@ -22,7 +24,8 @@ impl Store {
     ///
     /// Nicht gelesen werden Tabellen, die der Server nach dem Einspielen nicht
     /// braucht: Sitzungen, weil man sich neu anmelden kann, Schlüssel der
-    /// Geräte, weil er sie nur sammelt, und was es nur auf Geräten gibt.
+    /// Geräte, weil er sie nur sammelt, die Liste der Apps, weil sie sich wieder
+    /// melden, und was es nur auf Geräten gibt.
     pub async fn check_everything(&self) -> Result<(), StoreError> {
         self.check_file().await?;
         self.check_entries().await?;
@@ -33,6 +36,7 @@ impl Store {
         self.server_lists().await?;
         self.copy_revision().await?;
         self.data_state().await?;
+        self.temp_server(WallTime::from_unix_millis(0)).await?;
         if let Some(row) = sqlx::query("SELECT secret FROM own_key")
             .fetch_optional(&self.pool)
             .await?
@@ -123,6 +127,13 @@ impl Store {
             for column in ["project", "entry", "account"] {
                 read_id(row, column)?;
             }
+        }
+
+        let uploads = sqlx::query("SELECT * FROM uploaded_contents")
+            .fetch_all(&self.pool)
+            .await?;
+        for row in &uploads {
+            read_upload(row)?;
         }
         Ok(())
     }

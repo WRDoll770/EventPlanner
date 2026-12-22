@@ -4,14 +4,16 @@
 //! Unterschriften und Nachrichten. Damit arbeitet auch der Server. Mit `client`
 //! kommt die Seite des Geräts dazu, siehe [`SyncClient`](client::SyncClient). `peer`
 //! ist das Protokoll zwischen den beiden Hauptservern, [`temp_share`] das für den
-//! Tempshare.
+//! Tempshare, [`join`] das für den Beitritt zum temporären Server.
 //!
 //! Den Ablauf beschreibt `docs/ABGLEICH.md`.
 
 #[cfg(feature = "client")]
 pub mod client;
+mod device_pass;
 mod encoding;
 mod hex;
+pub mod join;
 mod key;
 mod message;
 #[cfg(feature = "peer")]
@@ -21,6 +23,7 @@ mod retry;
 mod server_list;
 pub mod temp_share;
 
+pub use device_pass::{PassError, PassRequest, SignedPass};
 pub use key::{BadSignature, PublicKey, SecretKey};
 pub use message::{
     ClientMessage, DataState, Fault, Hello, LastKnown, Proof, SUPPORTED_VERSIONS, ServerMessage,
