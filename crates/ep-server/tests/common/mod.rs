@@ -12,7 +12,7 @@ use std::{
 
 use ep_core::{
     Account, AccountName, Action, Answer, Change, ConflictView, Entry, Field, Id, ObjectRef,
-    Permission, Value, WallTime,
+    Permission, PermissionSet, Person, Value, WallTime,
 };
 use ep_server::{SetupCode, router, serve};
 use ep_store::{Delivery, LocalLogin, Snapshot, Store};
@@ -125,8 +125,15 @@ impl Server {
 
     /// Setzt die Rechte von Alex.
     pub async fn allow(&self, permissions: &[Permission]) {
-        let account = Account::new(ALEX, permissions.iter().copied().collect());
-        self.store.save_permissions(account).await.unwrap();
+        let setup = self.store.initial_setup().await.unwrap();
+        let kim = Person::from_local_login(Account::new(KIM, PermissionSet::EMPTY), &setup);
+        for permission in Permission::ALL {
+            let enabled = permissions.contains(&permission);
+            let changed = self
+                .store
+                .change_permission(kim, ALEX, permission, enabled, now());
+            assert_eq!(changed.await.unwrap(), Ok(true));
+        }
     }
 
     /// Meldet `person` an und liefert das Cookie.

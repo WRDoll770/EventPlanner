@@ -35,6 +35,23 @@ impl Permission {
         Self::ResolveConflicts,
     ];
 
+    /// Fester Name für Schnittstellen. Er darf sich nicht mehr ändern.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::EditProjects => "edit_projects",
+            Self::ViewAllFiles => "view_all_files",
+            Self::EditMaterial => "edit_material",
+            Self::ResolveConflicts => "resolve_conflicts",
+        }
+    }
+
+    /// Das Recht zu einem Namen aus [`Self::code`].
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|permission| permission.code() == code)
+    }
+
     const fn applies_to(self, object: Object) -> bool {
         match self {
             Self::EditProjects => matches!(object, Object::Project(_)),
@@ -261,6 +278,29 @@ impl Person {
         }
         Ok(Account::new(id, PermissionSet::EMPTY))
     }
+
+    /// Darf die Person alle Konten, ihre Rechte und das Protokoll sehen?
+    pub const fn check_account_overview(self) -> Result<(), Denied> {
+        if self.is_admin {
+            Ok(())
+        } else {
+            Err(Denied::NotAdmin)
+        }
+    }
+
+    /// Darf die Person dieses lokale Konto sperren oder entsperren?
+    ///
+    /// Das geht nur als Admin und nie beim lokalen Admin. Seine Anmeldung muss
+    /// immer möglich bleiben, auch wenn Keycloak ausfällt.
+    pub fn check_blocking(self, target: Id, setup: &InitialSetup) -> Result<(), Denied> {
+        if !self.is_admin {
+            return Err(Denied::NotAdmin);
+        }
+        if setup.local_admin == Some(target) {
+            return Err(Denied::LocalAdminBlocked);
+        }
+        Ok(())
+    }
 }
 
 /// Warum etwas verboten ist.
@@ -270,8 +310,10 @@ pub enum Denied {
     MissingPermission(Permission),
     /// Das Recht gilt nicht für diese Art von Objekt. Das ist ein Fehler im Aufruf.
     WrongObject(Permission),
-    /// Rechte ändern und Konten anlegen dürfen nur Admins.
+    /// Konten und Rechte verwalten dürfen nur Admins.
     NotAdmin,
+    /// Der lokale Admin lässt sich nicht sperren.
+    LocalAdminBlocked,
 }
 
 impl fmt::Display for Denied {
@@ -284,6 +326,7 @@ impl fmt::Display for Denied {
                 write!(f, "Das Recht „{permission}“ gilt hierfür nicht")
             }
             Self::NotAdmin => f.write_str("Das dürfen nur Admins"),
+            Self::LocalAdminBlocked => f.write_str("Der lokale Admin lässt sich nicht sperren"),
         }
     }
 }

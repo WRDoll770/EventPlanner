@@ -57,10 +57,14 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | --- | --- | --- | --- |
 | `POST /api/setup` | `code`, `name`, `password` | wer den Code hat | legt den lokalen Admin an, nur einmal |
 | `POST /api/session` | `name`, `password` | alle | meldet an und setzt das Cookie |
-| `GET /api/session` | | Angemeldete | zeigt Kennung, Name und ob die Person Admin ist |
+| `GET /api/session` | | Angemeldete | zeigt Kennung, Name, Einzelrechte und ob die Person Admin ist |
 | `DELETE /api/session` | | alle | meldet dieses Gerät ab |
 | `PUT /api/password` | `current_password`, `new_password` | Angemeldete | ändert das eigene Passwort und meldet alle anderen Geräte ab |
 | `POST /api/accounts` | `name`, `password` | Admin | legt ein Konto ohne Rechte an |
+| `GET /api/accounts` | | Admin | zeigt alle Konten, siehe [Nutzer verwalten](#nutzer-verwalten) |
+| `PUT /api/accounts/permission` | `account`, `permission`, `enabled` | Admin | schaltet ein einzelnes Recht |
+| `PUT /api/accounts/blocked` | `account`, `blocked` | Admin | sperrt oder entsperrt ein lokales Konto |
+| `GET /api/accounts/permission-log` | `?before=…` | Admin | zeigt, wer wann welches Recht geändert hat |
 | `GET /api/sync` | WebSocket, siehe [ABGLEICH.md](ABGLEICH.md) | Angemeldete | gleicht Änderungen mit einem Gerät ab |
 
 - Passwörter haben 12 bis 256 Zeichen. Bei Namen zählt die Groß- und Kleinschreibung nicht.
@@ -68,6 +72,37 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 - Ein Gerät bleibt angemeldet, bis es sich 14 Tage lang nicht gemeldet hat.
 - Das Cookie überträgt der Browser nur verschlüsselt oder an `localhost`. Von anderen Geräten aus geht die Anmeldung im Browser deshalb nur über HTTPS.
 - Keine Adresse macht ein Konto zum Admin.
+
+### Nutzer verwalten
+
+`GET /api/accounts` liefert alle Konten nach Namen sortiert:
+
+```json
+[
+  {
+    "id": "0123456789abcdef0123456789abcdef",
+    "name": "Alex",
+    "is_admin": false,
+    "permissions": ["edit_projects"],
+    "is_local": true,
+    "is_blocked": false
+  }
+]
+```
+
+Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt vier Rechte:
+
+| `permission` | Recht |
+| --- | --- |
+| `edit_projects` | Projekte bearbeiten |
+| `view_all_files` | Alle Dateien sehen |
+| `edit_material` | Material bearbeiten |
+| `resolve_conflicts` | Konflikte entscheiden |
+
+- **Rechte gelten sofort**, auch auf Geräten, die gerade verbunden sind. Änderungen, die ein Gerät ohne Verbindung gemacht hat, prüft der Server erst beim Abgleich. Fehlt das Recht dann, lehnt er sie ab.
+- **Admins** dürfen auch ohne Einzelrechte alles. `is_admin` lässt sich nur ansehen, nicht ändern.
+- **Eine Sperre** meldet alle Geräte des Kontos ab und trennt sie sofort. Rechte und Daten bleiben erhalten. Nach dem Entsperren muss sich die Person neu anmelden. Der lokale Admin lässt sich nicht sperren.
+- **Das Protokoll** zeigt die neuesten 100 Änderungen zuerst. Ältere kommen mit `?before=` und der kleinsten `number` der letzten Antwort. `changed_at` zählt Millisekunden seit 1970. Sperren stehen nicht darin.
 
 ## Daten
 

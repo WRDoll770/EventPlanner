@@ -10,8 +10,10 @@ mod error;
 mod schema;
 mod store;
 mod sync;
+mod user_management;
 
 pub use accounts::{LocalLogin, SessionOwner, TokenHash};
 pub use error::StoreError;
 pub use store::{Delivery, Store};
 pub use sync::{MainServer, Snapshot};
+pub use user_management::{AccountOverview, PermissionChange};

@@ -1,5 +1,6 @@
 //! Ersteinrichtung, lokale Konten und Anmeldung.
 
+mod accounts;
 mod password;
 mod token;
 
@@ -16,7 +17,8 @@ use axum::{
     response::IntoResponse,
 };
 use ep_core::{
-    Account, AccountName, LoginThrottle, PermissionSet, Person, SetupAlreadyCompleted, WallTime,
+    Account, AccountName, LoginThrottle, Permission, PermissionSet, Person, SetupAlreadyCompleted,
+    WallTime,
 };
 use ep_store::{LocalLogin, Store, TokenHash};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -38,7 +40,7 @@ const SESSION_LIFETIME: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// So lange wartet eine Anfrage höchstens auf einen freien Platz zum Rechnen.
 const HASH_QUEUE_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub fn endpoints() -> [Endpoint; 6] {
+pub fn endpoints() -> [Endpoint; 10] {
     [
         Endpoint::new(Method::POST, "/api/setup", complete_setup),
         Endpoint::new(Method::GET, "/api/session", show_session),
@@ -46,6 +48,18 @@ pub fn endpoints() -> [Endpoint; 6] {
         Endpoint::new(Method::DELETE, "/api/session", sign_out),
         Endpoint::new(Method::PUT, "/api/password", change_password),
         Endpoint::new(Method::POST, "/api/accounts", create_account),
+        Endpoint::new(Method::GET, "/api/accounts", accounts::list),
+        Endpoint::new(
+            Method::PUT,
+            "/api/accounts/permission",
+            accounts::change_permission,
+        ),
+        Endpoint::new(Method::PUT, "/api/accounts/blocked", accounts::set_blocked),
+        Endpoint::new(
+            Method::GET,
+            "/api/accounts/permission-log",
+            accounts::permission_log,
+        ),
     ]
 }
 
@@ -211,15 +225,23 @@ struct AccountInfo {
     id: String,
     name: String,
     is_admin: bool,
+    /// Die eingeschalteten Einzelrechte. Admins dürfen auch ohne sie alles.
+    permissions: Vec<&'static str>,
 }
 
 impl AccountInfo {
-    fn new(person: Person, name: &AccountName) -> Json<Self> {
-        Json(Self {
+    fn new(person: Person, name: &AccountName) -> Self {
+        Self {
             id: person.account().id().to_string(),
             name: name.as_str().to_owned(),
             is_admin: person.is_admin(),
-        })
+            permissions: person
+                .account()
+                .permissions()
+                .iter()
+                .map(Permission::code)
+                .collect(),
+        }
     }
 }
 
@@ -241,7 +263,8 @@ async fn complete_setup(
     info!("Der Server ist eingerichtet. Der Einmalcode gilt nicht mehr");
 
     let person = Person::from_local_login(account, &state.store.initial_setup().await?);
-    Ok((StatusCode::CREATED, AccountInfo::new(person, &admin.name)))
+    let info = AccountInfo::new(person, &admin.name);
+    Ok((StatusCode::CREATED, Json(info)))
 }
 
 async fn create_account(
@@ -256,7 +279,8 @@ async fn create_account(
         return Err(ApiError::NameTaken);
     }
     let person = Person::from_local_login(account, &state.store.initial_setup().await?);
-    Ok((StatusCode::CREATED, AccountInfo::new(person, &login.name)))
+    let info = AccountInfo::new(person, &login.name);
+    Ok((StatusCode::CREATED, Json(info)))
 }
 
 async fn new_login(
@@ -296,13 +320,18 @@ async fn sign_in(
         .start_session(&login, &token.hash(), now, session_end(now))
         .await?;
     if !has_started {
-        return Err(ApiError::WrongLogin);
+        // Das Passwort war richtig, deshalb darf die Person den Grund erfahren.
+        return Err(if state.store.is_blocked(login.id).await? {
+            ApiError::AccountBlocked
+        } else {
+            ApiError::WrongLogin
+        });
     }
     Ok((StatusCode::NO_CONTENT, set_cookie(token.cookie())))
 }
 
 async fn show_session(signed_in: SignedIn) -> Json<AccountInfo> {
-    AccountInfo::new(signed_in.person, &signed_in.name)
+    Json(AccountInfo::new(signed_in.person, &signed_in.name))
 }
 
 /// Gelingt auch, wenn die Sitzung schon abgelaufen ist.

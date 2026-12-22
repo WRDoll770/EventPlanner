@@ -112,3 +112,18 @@ fn every_permission_is_listed() {
     let permission: Permission = kani::any();
     assert!(Permission::ALL.contains(&permission));
 }
+
+/// Den lokalen Admin sperrt niemand, auch kein Admin. Bei allen anderen Konten
+/// dürfen es genau die Admins.
+#[kani::proof]
+fn local_admin_is_never_blocked() {
+    let actor = any_person();
+    let target: Id = kani::any();
+    let setup: InitialSetup = kani::any();
+    let is_local_admin = setup.local_admin() == Some(target);
+    let result = actor.check_blocking(target, &setup);
+    kani::cover!(result.is_ok(), "ein Admin darf");
+    kani::cover!(actor.is_admin() && is_local_admin, "ein Admin versucht es");
+
+    assert!(result.is_ok() == (actor.is_admin() && !is_local_admin));
+}

@@ -13,6 +13,8 @@ use tracing::error;
 pub enum ApiError {
     /// Kein lesbares JSON mit genau den erwarteten Angaben.
     BadBody(StatusCode),
+    /// Die Angaben hinter dem Fragezeichen der Adresse stimmen nicht.
+    BadQuery,
     /// Die Anfrage kommt von einer fremden Website.
     ForeignSite,
     WrongSetupCode,
@@ -20,6 +22,12 @@ pub enum ApiError {
     InvalidName(InvalidAccountName),
     PasswordLength,
     NameTaken,
+    /// Nur für Admins, sonst verriete die Antwort, welche Konten es gibt.
+    UnknownAccount,
+    /// Sperren lassen sich nur lokale Konten.
+    NotLocalAccount,
+    /// Nur nach dem richtigen Passwort.
+    AccountBlocked,
     /// Sagt absichtlich nicht, ob es den Namen gibt.
     WrongLogin,
     WrongCurrentPassword,
@@ -42,13 +50,16 @@ impl ApiError {
     fn status(&self) -> StatusCode {
         match self {
             Self::BadBody(status) => *status,
+            Self::BadQuery => StatusCode::BAD_REQUEST,
             Self::InvalidName(_) | Self::PasswordLength => StatusCode::UNPROCESSABLE_ENTITY,
             Self::WrongLogin | Self::NotSignedIn => StatusCode::UNAUTHORIZED,
             Self::ForeignSite
             | Self::WrongSetupCode
             | Self::WrongCurrentPassword
+            | Self::AccountBlocked
             | Self::Denied(_) => StatusCode::FORBIDDEN,
             Self::SetupCompleted(_) | Self::NameTaken => StatusCode::CONFLICT,
+            Self::UnknownAccount | Self::NotLocalAccount => StatusCode::NOT_FOUND,
             Self::MustWait(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::NeedsWebSocket => StatusCode::UPGRADE_REQUIRED,
             Self::Busy => StatusCode::SERVICE_UNAVAILABLE,
@@ -59,6 +70,7 @@ impl ApiError {
     fn message(&self) -> String {
         let text = match self {
             Self::BadBody(_) => "Die Anfrage ist kein JSON mit genau den erwarteten Angaben",
+            Self::BadQuery => "Die Angaben in der Adresse stimmen nicht",
             Self::ForeignSite => "Anfragen von anderen Websites sind nicht erlaubt",
             Self::WrongSetupCode => {
                 "Der Einmalcode stimmt nicht. Er steht im Protokoll des Servers"
@@ -67,6 +79,9 @@ impl ApiError {
             Self::InvalidName(error) => return error.to_string(),
             Self::PasswordLength => "Das Passwort muss 12 bis 256 Zeichen lang sein",
             Self::NameTaken => "Diesen Namen gibt es schon",
+            Self::UnknownAccount => "Dieses Konto gibt es nicht",
+            Self::NotLocalAccount => "Sperren lassen sich nur vorhandene lokale Konten",
+            Self::AccountBlocked => "Dieses Konto ist gesperrt. Bitte wende dich an einen Admin",
             Self::WrongLogin => "Name oder Passwort ist falsch",
             Self::WrongCurrentPassword => "Das bisherige Passwort ist falsch",
             Self::MustWait(error) => return error.to_string(),

@@ -7,7 +7,7 @@ use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
     Store, StoreError,
-    encoding::{id_blob, parse_id, parse_permission, permission_code},
+    encoding::{id_blob, parse_id, parse_permission},
 };
 
 /// Eine Sitzung wird höchstens so oft verlängert. Sonst schriebe jede Anfrage in
@@ -90,7 +90,7 @@ impl Store {
         .map(|row| {
             Ok(LocalLogin {
                 id: read_id(&row, "id")?,
-                name: read_name(&row)?,
+                name: read_name(&row, "name")?,
                 password_hash: row.try_get("password_hash")?,
             })
         })
@@ -130,9 +130,9 @@ impl Store {
 
     /// Beginnt eine Sitzung und räumt abgelaufene weg.
     ///
-    /// Wurde das Passwort seit dem Laden von `login` geändert, beginnt keine
-    /// Sitzung und es kommt `false`. Sonst bliebe jemand mit dem alten Passwort
-    /// angemeldet.
+    /// Wurde seit dem Laden von `login` das Passwort geändert oder ist das Konto
+    /// gesperrt, beginnt keine Sitzung und es kommt `false`. Sonst bliebe jemand
+    /// mit dem alten Passwort oder trotz Sperre angemeldet.
     pub async fn start_session(
         &self,
         login: &LocalLogin,
@@ -147,7 +147,8 @@ impl Store {
             .await?;
         let inserted = sqlx::query(
             "INSERT INTO sessions (token_hash, account, expires_at)
-             SELECT ?, account, ? FROM local_logins WHERE account = ? AND password_hash = ?",
+             SELECT ?, account, ? FROM local_logins
+             WHERE account = ? AND password_hash = ? AND blocked = 0",
         )
         .bind(token.as_slice())
         .bind(millis(expires_at))
@@ -188,41 +189,9 @@ impl Store {
                 .await?;
         }
         Ok(Some(SessionOwner {
-            account: self.with_permissions(read_id(&row, "id")?).await?,
-            name: read_name(&row)?,
+            account: read_account(&mut *self.pool.acquire().await?, read_id(&row, "id")?).await?,
+            name: read_name(&row, "name")?,
         }))
-    }
-
-    /// Speichert die Rechte eines Kontos. Wer das darf, prüft
-    /// [`ep_core::Person::change_permission`], von dort kommt auch `account`.
-    pub async fn save_permissions(&self, account: Account) -> Result<(), StoreError> {
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::query("DELETE FROM permissions WHERE account = ?")
-            .bind(id_blob(account.id()))
-            .execute(&mut *transaction)
-            .await?;
-        for permission in account.permissions().iter() {
-            sqlx::query("INSERT INTO permissions (account, permission) VALUES (?, ?)")
-                .bind(id_blob(account.id()))
-                .bind(permission_code(permission))
-                .execute(&mut *transaction)
-                .await?;
-        }
-        transaction.commit().await?;
-        Ok(())
-    }
-
-    async fn with_permissions(&self, id: Id) -> Result<Account, StoreError> {
-        let codes: Vec<i64> =
-            sqlx::query_scalar("SELECT permission FROM permissions WHERE account = ?")
-                .bind(id_blob(id))
-                .fetch_all(&self.pool)
-                .await?;
-        let permissions: Option<PermissionSet> = codes.into_iter().map(parse_permission).collect();
-        let permissions = permissions.ok_or(StoreError::DamagedAccount {
-            column: "permission",
-        })?;
-        Ok(Account::new(id, permissions))
     }
 
     pub async fn end_session(&self, token: &TokenHash) -> Result<(), StoreError> {
@@ -247,6 +216,22 @@ async fn read_setup(connection: &mut SqliteConnection) -> Result<InitialSetup, S
     Ok(setup)
 }
 
+pub async fn read_account(
+    connection: &mut SqliteConnection,
+    id: Id,
+) -> Result<Account, StoreError> {
+    let codes: Vec<i64> =
+        sqlx::query_scalar("SELECT permission FROM permissions WHERE account = ?")
+            .bind(id_blob(id))
+            .fetch_all(connection)
+            .await?;
+    let permissions: Option<PermissionSet> = codes.into_iter().map(parse_permission).collect();
+    let permissions = permissions.ok_or(StoreError::DamagedAccount {
+        column: "permission",
+    })?;
+    Ok(Account::new(id, permissions))
+}
+
 async fn insert_login(
     connection: &mut SqliteConnection,
     login: &LocalLogin,
@@ -265,16 +250,15 @@ async fn insert_login(
     Ok(())
 }
 
-fn read_id(row: &SqliteRow, column: &'static str) -> Result<Id, StoreError> {
+pub fn read_id(row: &SqliteRow, column: &'static str) -> Result<Id, StoreError> {
     parse_id(row.try_get(column)?).ok_or(StoreError::DamagedAccount { column })
 }
 
-fn read_name(row: &SqliteRow) -> Result<AccountName, StoreError> {
-    AccountName::new(row.try_get("name")?)
-        .map_err(|_| StoreError::DamagedAccount { column: "name" })
+pub fn read_name(row: &SqliteRow, column: &'static str) -> Result<AccountName, StoreError> {
+    AccountName::new(row.try_get(column)?).map_err(|_| StoreError::DamagedAccount { column })
 }
 
 /// SQLite kennt nur Zahlen mit Vorzeichen. Der Rest liegt weit in der Zukunft.
-fn millis(time: WallTime) -> i64 {
+pub fn millis(time: WallTime) -> i64 {
     i64::try_from(time.as_unix_millis()).unwrap_or(i64::MAX)
 }

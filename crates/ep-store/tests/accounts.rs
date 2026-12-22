@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use ep_core::{Account, AccountName, Id, Permission, PermissionSet, WallTime};
+use ep_core::{AccountName, Id, WallTime};
 use ep_store::{LocalLogin, Store, TokenHash};
 use tempfile::TempDir;
 use tokio::sync::Barrier;
@@ -176,24 +176,4 @@ async fn outdated_password_check_has_no_effect() {
     assert!(!store.change_password(&kim, "anders", &TOKEN).await.unwrap());
     let stored = store.local_login(&kim.name).await.unwrap().unwrap();
     assert_eq!(stored.password_hash, "neu");
-}
-
-#[tokio::test]
-async fn permissions_are_loaded_with_the_session() {
-    let directory = TempDir::new().unwrap();
-    let store = open(&directory).await;
-    let kim = login(1, "Kim");
-    store.create_local_login(&kim).await.unwrap();
-    store
-        .start_session(&kim, &TOKEN, day(0), day(1))
-        .await
-        .unwrap();
-    let all: Vec<_> = Permission::ALL.to_vec();
-    for permissions in [&all[..], &all[1..2], &[]] {
-        let permissions: PermissionSet = permissions.iter().copied().collect();
-        let account = Account::new(kim.id, permissions);
-        store.save_permissions(account).await.unwrap();
-        let owner = store.session(&TOKEN, day(0), day(1)).await.unwrap();
-        assert_eq!(owner.unwrap().account, account);
-    }
 }

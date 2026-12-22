@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 argon2 = "0.6.0"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 ep-core = { path = "../ep-core" }
 ep-store = { path = "../ep-store" }
 ep-sync = { path = "../ep-sync" }
