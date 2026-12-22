@@ -38,6 +38,60 @@ pub fn Field(
     }
 }
 
+const NEW_PASSWORD: &str = "new-password";
+const REPEATED_PASSWORD: &str = "new-password-repeated";
+
+/// Ein neues Passwort, zur Sicherheit zweimal eingegeben.
+#[derive(Clone, Copy, Default)]
+pub struct NewPassword {
+    password: RwSignal<String>,
+    repeated: RwSignal<String>,
+    error: RwSignal<Option<String>>,
+}
+
+impl NewPassword {
+    pub fn is_empty(self) -> bool {
+        self.password.read_untracked().is_empty() && self.repeated.read_untracked().is_empty()
+    }
+
+    /// Das Passwort, wenn beide Eingaben gleich sind. Die Länge prüft der Server.
+    pub fn check(self) -> Option<String> {
+        let password = self.password.get_untracked();
+        let differs = password != self.repeated.get_untracked();
+        self.error
+            .set(differs.then(|| "Die Passwörter sind verschieden.".to_owned()));
+        if differs {
+            focus(REPEATED_PASSWORD);
+            return None;
+        }
+        Some(password)
+    }
+
+    /// Geht auch, wenn das Formular inzwischen zu ist.
+    pub fn clear(self) {
+        self.password.try_set(String::new());
+        self.repeated.try_set(String::new());
+    }
+}
+
+#[component]
+pub fn NewPasswordFields(input: NewPassword) -> impl IntoView {
+    let NewPassword {
+        password,
+        repeated,
+        error,
+    } = input;
+    let no_error = Signal::derive(|| None::<String>);
+    view! {
+        <Field id=NEW_PASSWORD label="Neues Passwort, mindestens 12 Zeichen" error=no_error>
+            <input id=NEW_PASSWORD type="password" autocomplete="new-password" bind:value=password />
+        </Field>
+        <Field id=REPEATED_PASSWORD label="Neues Passwort wiederholen" error=error>
+            <input id=REPEATED_PASSWORD type="password" autocomplete="new-password" {..described(REPEATED_PASSWORD, error.into())} bind:value=repeated />
+        </Field>
+    }
+}
+
 fn error_id(input: &str) -> String {
     format!("{input}-error")
 }

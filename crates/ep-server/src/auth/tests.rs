@@ -199,7 +199,9 @@ async fn setup_needs_the_code_and_works_only_once() {
         admin
     );
     let kim = server.sign_in("Kim").await;
-    assert_eq!(server.session(&kim).await.body["is_admin"], true);
+    let session = server.session(&kim).await.body;
+    assert_eq!(session["is_admin"], true);
+    assert_eq!(session["is_local"], true);
 }
 
 #[tokio::test]

@@ -340,6 +340,7 @@ async fn first_login_creates_an_account_and_later_ones_find_it() {
     let first = server.session(&cookie).await.body;
     assert_eq!(first["name"], "robin");
     assert_eq!(first["is_admin"], false);
+    assert_eq!(first["is_local"], false);
 
     // Beim Anbieter umbenannt, aber dieselbe Person.
     plan.username = "robin.neu";

@@ -3,6 +3,7 @@ use leptos::{ev, html, prelude::*};
 
 use crate::{
     access::ConnectionHint,
+    account_page::AccountPage,
     browser::current_route,
     conflict_page::ConflictPage,
     delete_dialog::DeleteDialog,
@@ -104,6 +105,7 @@ pub fn App() -> impl IntoView {
                         Route::Conflicts => view! { <ConflictPage /> }.into_any(),
                         Route::Deleted => view! { <DeletedList /> }.into_any(),
                         Route::People => view! { <PeoplePage /> }.into_any(),
+                        Route::Account => view! { <AccountPage /> }.into_any(),
                         Route::Unknown => view! { <UnknownPage /> }.into_any(),
                     },
                 }}
@@ -271,9 +273,12 @@ fn StorageStatus() -> impl IntoView {
         {session
             .account()
             .map(|account| {
+                let label = format!("Mein Konto: {}", account.name);
                 view! {
                     <div class="account">
-                        <span>{account.name}</span>
+                        <a href=Route::Account.to_string() aria-label=label>
+                            {account.name}
+                        </a>
                         <button on:click=move |_| state.dialog.set(Some(Dialog::SignOut))>
                             "Abmelden"
                         </button>
