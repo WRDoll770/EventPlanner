@@ -90,6 +90,8 @@ pub struct SessionInfo {
     pub is_local: bool,
     /// Darf die Person Konflikte entscheiden?
     pub may_resolve: bool,
+    /// Darf die Person Dateien kurz teilen?
+    pub may_share: bool,
     /// Hat ein Admin das Passwort vergeben, und die Person noch kein eigenes?
     pub needs_new_password: bool,
 }
@@ -102,13 +104,16 @@ pub async fn session() -> Result<SessionInfo, ApiError> {
     let flag = |name| field(&answer, name).and_then(|value| value.as_bool());
     let (is_admin, is_local) = (flag("is_admin"), flag("is_local"));
     let permissions = field(&answer, "permissions").map(|value| js_sys::Array::from(&value));
+    let may = |is_admin, permissions: &Array, permission: Permission| {
+        is_admin || permissions.includes(&permission.code().into(), 0)
+    };
     match (id, text("name"), is_admin.zip(is_local), permissions) {
         (Some(id), Some(name), Some((is_admin, is_local)), Some(permissions)) => Ok(SessionInfo {
             account: Account { id, name },
             is_admin,
             is_local,
-            may_resolve: is_admin
-                || permissions.includes(&Permission::ResolveConflicts.code().into(), 0),
+            may_resolve: may(is_admin, &permissions, Permission::ResolveConflicts),
+            may_share: may(is_admin, &permissions, Permission::ShareTemporarily),
             needs_new_password: flag("needs_new_password") == Some(true),
         }),
         _ => Err(ApiError::Unreachable),

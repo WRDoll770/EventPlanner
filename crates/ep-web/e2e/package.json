@@ -3,5 +3,5 @@
   "private": true,
   "type": "module",
   "scripts": { "test": "node --test", "keycloak": "node --test keycloak.mjs" },
-  "devDependencies": { "playwright": "1.63.0" }
+  "devDependencies": { "jsqr": "1.4.0", "playwright": "1.63.0" }
 }
