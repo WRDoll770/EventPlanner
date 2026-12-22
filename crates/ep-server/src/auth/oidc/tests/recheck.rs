@@ -158,6 +158,99 @@ async fn blocked_account_loses_the_calendar_until_the_next_login() {
     }
 }
 
+async fn account_of(server: &Server, cookie: &str) -> Id {
+    let id = server.session(cookie).await.body["id"].clone();
+    id.as_str().unwrap().parse().unwrap()
+}
+
+#[tokio::test]
+async fn opening_applies_granted_and_revoked_roles_at_once() {
+    let (provider, server) = start().await;
+    let device = sign_in(&provider, &server, &TokenPlan::new(&[])).await;
+    let account = account_of(&server, &device).await;
+    let open = async |plan: TokenPlan, minutes| {
+        provider.confirm(&plan, json!({}));
+        let has_ended = server.oidc.check_opened(account, after(minutes * MINUTE));
+        has_ended.await.unwrap()
+    };
+
+    assert!(!open(TokenPlan::new(&[ADMIN_ROLE]), 1).await);
+    assert_eq!(server.session(&device).await.body["is_admin"], true);
+    assert!(!open(TokenPlan::new(&[]), 2).await);
+    assert_eq!(server.session(&device).await.body["is_admin"], false);
+    assert!(open(TokenPlan::with_only(&["crew"]), 3).await);
+    assert_eq!(status(&server, &device).await, 401);
+}
+
+#[tokio::test]
+async fn opening_changes_nothing_while_the_provider_is_down() {
+    let (provider, server) = start().await;
+    let device = sign_in(&provider, &server, &TokenPlan::new(&[ADMIN_ROLE])).await;
+    let account = account_of(&server, &device).await;
+    provider.answer(|_| (503, json!({ "error": "unavailable" })));
+    assert!(!server.oidc.check_opened(account, now()).await.unwrap());
+    provider.task.abort();
+    let later = server.oidc.check_opened(account, after(MINUTE));
+    assert!(!later.await.unwrap());
+    assert_eq!(server.session(&device).await.body["is_admin"], true);
+}
+
+#[tokio::test]
+async fn many_tabs_cause_one_request() {
+    let (provider, server) = start().await;
+    let plan = TokenPlan::new(&[]);
+    let device = sign_in(&provider, &server, &plan).await;
+    let account = account_of(&server, &device).await;
+    provider.confirm(&plan, json!({}));
+    let open = async |now| server.oidc.check_opened(account, now).await.unwrap();
+    let start = now();
+    let at = |seconds: u64| WallTime::from_unix_millis(start.as_unix_millis() + seconds * 1000);
+    tokio::join!(open(at(0)), open(at(0)), open(at(1)), open(at(9)));
+    let asked = || provider.refresh.lock().unwrap().asked.len();
+    assert_eq!(asked(), 1);
+    open(at(20)).await;
+    assert_eq!(asked(), 2);
+
+    let kim = account_of(&server, &server.sign_in("Kim").await).await;
+    assert!(!server.oidc.check_opened(kim, at(0)).await.unwrap());
+    assert_eq!(asked(), 2, "lokale Konten gehen den Anbieter nichts an");
+}
+
+/// Manche Anbieter tauschen das Token bei jeder Nachfrage aus und beenden die
+/// Sitzung, wenn das alte noch einmal kommt.
+#[tokio::test]
+async fn opening_and_hourly_check_never_use_a_token_twice() {
+    let (provider, server) = start().await;
+    let plan = TokenPlan::new(&[]);
+    let device = sign_in(&provider, &server, &plan).await;
+    let account = account_of(&server, &device).await;
+    let signed = provider.sign(&plan, "");
+    let mut valid = "geheim-dauer-1".to_owned();
+    provider.answer(move |token| {
+        if token != valid {
+            return blocked();
+        }
+        valid.push('+');
+        let Json(body) = token_response(&signed, json!({ "refresh_token": valid }));
+        (200, body)
+    });
+    let later = after(2 * HOUR);
+    // Beide sollen sich möglichst überschneiden. War eine schneller, fragt die
+    // andere vielleicht gar nicht mehr, auch das ist richtig.
+    let turn = server.oidc.asking.turn.lock().await;
+    let (opened, round, ()) = tokio::join!(
+        server.oidc.check_opened(account, later),
+        server.oidc.check_due_accounts(later),
+        async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            drop(turn);
+        }
+    );
+    assert!(!opened.unwrap());
+    round.unwrap();
+    assert_eq!(status(&server, &device).await, 200);
+}
+
 #[tokio::test]
 async fn missing_access_role_ends_sessions_and_calendar_until_the_next_login() {
     let (provider, server) = start().await;
