@@ -191,6 +191,7 @@ fn changes_that_claim_to_know_each_other_still_give_a_value() {
             object: CASE,
             action: set("title", "x"),
             seen: ids(seen),
+            seen_decisions: BTreeSet::new(),
         })
     };
     let history: History = [change(1, NOON, &[1, 2]), change(2, NOON + 1, &[1, 2])]
@@ -276,6 +277,7 @@ fn any_change() -> impl Strategy<Value = Change> {
                     },
                     action,
                     seen,
+                    seen_decisions: BTreeSet::new(),
                 },
                 signature: signature.map(|byte| Signature::from_bytes([byte])),
             },
