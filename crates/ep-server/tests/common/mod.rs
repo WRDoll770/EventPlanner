@@ -303,7 +303,10 @@ async fn run(store: &Store, directory: &Path) -> Running {
         FileStore::open(directory.join("files"), limits).ok()
     })
     .await;
-    let copier = Copier::new(store.clone(), files.clone());
+    let oidc = OidcSettings::open(store.clone(), directory, None)
+        .await
+        .unwrap();
+    let copier = Copier::new(store.clone(), files.clone(), Arc::clone(&oidc));
     let setup_code = SetupCode::generate();
     let code = setup_code.to_readable();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -312,11 +315,10 @@ async fn run(store: &Store, directory: &Path) -> Running {
     let shutdown = async {
         let _ = stopped.await;
     };
-    let oidc = OidcSettings::open(store.clone(), directory, None);
     let router = router(
         store.clone(),
         setup_code,
-        oidc.await.unwrap(),
+        oidc,
         Arc::clone(&copier),
         BackupStatus::not_configured().into(),
     );
@@ -540,6 +542,8 @@ struct Line {
     /// Nach so vielen Bytes trennt die Leitung, aber nur einmal.
     budget: AtomicUsize,
     was_cut: AtomicBool,
+    /// Was der Client sendet, je Verbindung. `None`, solange niemand es braucht.
+    recorded: Mutex<Option<Vec<Vec<u8>>>>,
 }
 
 impl Proxy {
@@ -553,6 +557,7 @@ impl Proxy {
             forwarded: AtomicU64::new(0),
             budget: AtomicUsize::new(usize::MAX),
             was_cut: AtomicBool::new(false),
+            recorded: Mutex::default(),
         });
         Self {
             address: listener.local_addr().unwrap(),
@@ -590,6 +595,19 @@ impl Proxy {
         self.line.forwarded.load(Ordering::SeqCst)
     }
 
+    /// Schreibt ab der nächsten Verbindung mit, was der Client sendet.
+    pub fn record(&self) {
+        *self.line.recorded.lock().unwrap() = Some(Vec::new());
+    }
+
+    /// Alles, was wer an der Leitung mitliest: der Inhalt der WebSocket-Rahmen
+    /// ohne die Maske, die nur gegen fehlerhafte Zwischenspeicher hilft.
+    pub fn recorded(&self) -> Vec<u8> {
+        let recorded = self.line.recorded.lock().unwrap();
+        let connections = recorded.as_ref().expect("`record` fehlt");
+        connections.iter().flat_map(|bytes| unmask(bytes)).collect()
+    }
+
     pub fn was_cut(&self) -> bool {
         self.line.was_cut.load(Ordering::SeqCst)
     }
@@ -613,6 +631,41 @@ impl Drop for Proxy {
     }
 }
 
+fn unmask(connection: &[u8]) -> Vec<u8> {
+    let head = b"\r\n\r\n";
+    let start = connection.windows(4).position(|part| part == head);
+    let Some(start) = start else {
+        return Vec::new();
+    };
+    let mut rest = &connection[start + 4..];
+    let mut content = Vec::new();
+    while let [_, length, after @ ..] = rest {
+        assert_eq!(length & 0x80, 0x80, "ein Client maskiert immer");
+        // Kurze Längen stehen im ersten Byte, längere dahinter.
+        let extra = match length & 0x7f {
+            126 => 2,
+            127 => 8,
+            _ => 0,
+        };
+        let Some((extended, after)) = after.split_at_checked(extra) else {
+            break;
+        };
+        let length = match extra {
+            0 => usize::from(length & 0x7f),
+            _ => extended
+                .iter()
+                .fold(0, |sum, byte| sum << 8 | usize::from(*byte)),
+        };
+        let Some((mask, after)) = after.split_first_chunk::<4>() else {
+            break;
+        };
+        let (payload, after) = after.split_at(length.min(after.len()));
+        content.extend(payload.iter().zip(mask.iter().cycle()).map(|(a, b)| a ^ b));
+        rest = after;
+    }
+    content
+}
+
 impl Line {
     async fn forward(self: Arc<Self>, client: TcpStream) {
         let mut cuts = self.cuts.subscribe();
@@ -623,18 +676,28 @@ impl Line {
         let Ok(server) = TcpStream::connect(target).await else {
             return;
         };
+        let number = self.recorded.lock().unwrap().as_mut().map(|connections| {
+            connections.push(Vec::new());
+            connections.len() - 1
+        });
         let (client_read, client_write) = client.into_split();
         let (server_read, server_write) = server.into_split();
         tokio::select! {
             // Zuerst, sonst käme noch durch, was genau beim Trennen eintrifft.
             biased;
             _ = cuts.changed() => {}
-            () = self.pump(client_read, server_write, Mode::SwallowUp) => {}
-            () = self.pump(server_read, client_write, Mode::SwallowDown) => {}
+            () = self.pump(client_read, server_write, Mode::SwallowUp, number) => {}
+            () = self.pump(server_read, client_write, Mode::SwallowDown, None) => {}
         }
     }
 
-    async fn pump(&self, mut from: OwnedReadHalf, mut to: OwnedWriteHalf, swallow: Mode) {
+    async fn pump(
+        &self,
+        mut from: OwnedReadHalf,
+        mut to: OwnedWriteHalf,
+        swallow: Mode,
+        record: Option<usize>,
+    ) {
         // Klein, damit ein Abbruch auch mitten in einer Nachricht trifft.
         let mut buffer = [0; 97];
         while let Ok(count @ 1..) = from.read(&mut buffer).await {
@@ -652,6 +715,11 @@ impl Line {
                 self.budget.store(left - count, Ordering::SeqCst);
             }
             self.forwarded.fetch_add(count as u64, Ordering::SeqCst);
+            if let Some(number) = record
+                && let Some(connections) = self.recorded.lock().unwrap().as_mut()
+            {
+                connections[number].extend(&buffer[..count]);
+            }
             if to.write_all(&buffer[..count]).await.is_err() {
                 return;
             }

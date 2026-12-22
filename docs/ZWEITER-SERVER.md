@@ -48,10 +48,13 @@ Bricht das Verbinden ab, geht dieselbe Anfrage noch einmal. Server 2 nimmt den C
 | --- | --- |
 | Änderungen und Entscheidungen | einzeln, mit den Unterschriften von Gerät und Server 1. Server 2 prüft die von Server 1. |
 | Konten, Passwort-Hashes, App-Passwörter, Rechte und ihr Protokoll, Anmeldungen, Schlüssel der Geräte | nach jeder Änderung ganz, Server 2 ersetzt seine in einem Schritt |
+| Einstellungen für die Anmeldung über Keycloak | zusammen mit den Konten. Der Schlüssel zum Client-Secret kommt zusätzlich verschlüsselt mit. |
 | Dateien | jeder Inhalt einmal, in Stücken von 256 KiB |
 | Serverlisten | alle, auch ältere. Geräte brauchen verpasste der Reihe nach. |
 
 Seinen geheimen Schlüssel gibt kein Server heraus. Passwörter kennt auch Server 1 nur als Hash, Sitzungen nur als Prüfsumme.
+
+Das Client-Secret liegt auf beiden Servern verschlüsselt in der Datenbank. Den Schlüssel dazu, die Datei `oidc-secret.key`, verschlüsselt Server 1 für jede Verbindung neu. Öffnen kann ihn nur Server 2, auch der Proxy davor nicht. Kopierte Einstellungen gelten auf Server 2 ohne Neustart. Bei Keycloak nachfragen darf weiter nur Server 1.
 
 Änderungen gehen vor: Zwischen zwei Stücken einer großen Datei kommt alles Neue zuerst dran.
 
@@ -61,7 +64,7 @@ Eine neue Tabelle in der Datenbank gehört in `COPIED` oder `NOT_COPIED` in `cra
 
 Server 1 baut die Verbindung zu `/api/peer` auf Server 2 auf. Alles läuft als JSON über einen WebSocket, nur Dateien als Bytes. Die Nachrichten stehen in `crates/ep-sync/src/peer`.
 
-1. `hello` und `welcome`: Versionen, Schlüssel und Zufallswerte. Server 2 unterschreibt alles zusammen.
+1. `hello` und `welcome`: Versionen, Schlüssel und Zufallswerte. Dazu nennt Server 2 einen Schlüssel, mit dem Server 1 Geheimnisse nur für diese Verbindung verschlüsselt. Server 2 unterschreibt alles zusammen.
 2. Server 1 prüft Schlüssel und Unterschrift. Passt etwas nicht, trennt er, bevor er mehr verschickt als seinen öffentlichen Schlüssel.
 3. `proof`: Server 1 unterschreibt dasselbe. Server 2 lässt nur den Server 1 aus seiner Serverliste herein.
 4. `ready`: Server 2 nennt seine Serverlisten, die letzte Bestätigung, die er hat, und den Datenstand, zu dem sie gehört.
@@ -79,13 +82,13 @@ Unverschlüsselt verbindet sich Server 1 nur mit dem eigenen Rechner.
 - **Server 2 hat ein Backup eingespielt:** Er bekommt, was ihm seitdem fehlt.
 - **Verschiedene Serverlisten mit derselben Nummer:** Server 1 überträgt nichts mehr und meldet es bei `problem`. Entscheiden muss ein Admin.
 - **Eine Datei ist auf Server 1 beschädigt:** Sie wird übersprungen und gemeldet, alle anderen kommen an.
-- **Verschiedene Versionen:** Unterscheidet sich der Aufbau der Datenbanken, ruht die Kopie, bis beide Server aktualisiert sind.
+- **Verschiedene Versionen:** Unterscheidet sich der Aufbau der Datenbanken oder das Protokoll, ruht die Kopie, bis beide Server aktualisiert sind.
 
 ## Grenzen
 
 - Server 2 beantwortet bisher nur `/health` und die Verbindung von Server 1. Alles andere lehnt er mit `503` und der Adresse von Server 1 ab. Sonst überschriebe die nächste Übertragung, was dort jemand ändert.
 - Trennen lässt sich Server 2 noch nicht (#82).
-- Die Einstellungen für Keycloak überträgt Server 1 noch nicht (#161).
+- Startwerte aus `EP_OIDC_…` überträgt Server 1 nicht. Sie gelten nur, solange niemand Einstellungen für Keycloak gespeichert hat. Trag sie bis dahin auf beiden Servern ein.
 - Dateien, die Server 1 aufräumt, bleiben auf Server 2 liegen.
 - HTTPS endet wie bei den Geräten am Proxy vor Server 2. Zwischen Proxy und Server müssen die Daten auf demselben Rechner bleiben.
 
