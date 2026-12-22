@@ -1,43 +1,22 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeMap, convert::Infallible};
 
-use ep_core::{Action, Change, History, Id, ObjectRef, WallTime};
+use ep_core::{Action, Change, Choice, Decision, History, Id, ObjectRef, Rejected, WallTime};
 use js_sys::Array;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{BroadcastChannel, IdbDatabase, IdbTransaction};
 
 use crate::{
-    StoreError,
-    database::{self, CHANGES, SETTINGS},
-    encoding::{Entry, decode, encode},
+    Account, Snapshot, StoreError,
+    database::{self, CHANGES, DECISIONS, SETTINGS},
+    encoding::{DecisionEntry, Entry, decode, decode_decision, encode, encode_decision},
 };
 
 const DEVICE: &str = "device";
 const AUTHOR: &str = "author";
-
-/// Alles, was dieser Browser gerade gespeichert hat.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Snapshot {
-    pub history: History,
-    /// Objekte mit Änderungen, die noch kein Hauptserver bestätigt hat.
-    pub waiting: BTreeSet<ObjectRef>,
-}
-
-impl Snapshot {
-    fn from_entries(entries: impl IntoIterator<Item = Entry>) -> Self {
-        let mut snapshot = Self::default();
-        for entry in entries {
-            snapshot.add(entry);
-        }
-        snapshot
-    }
-
-    fn add(&mut self, entry: Entry) {
-        if !entry.confirmed {
-            self.waiting.insert(entry.change.content.object);
-        }
-        self.history.insert(entry.change);
-    }
-}
+// Diese beiden trägt erst die Anmeldung ein. Ohne sie darf hier niemand
+// entscheiden, und andere Personen haben keinen Namen.
+const MAY_RESOLVE: &str = "may_resolve";
+const NAMES: &str = "names";
 
 /// Die Datenbank dieses Browsers.
 #[derive(Clone, Debug)]
@@ -55,23 +34,60 @@ impl WebStore {
     }
 
     pub async fn load(&self) -> Result<Snapshot, StoreError> {
-        let transaction = self.database.transaction_with_str(CHANGES)?;
-        read(&transaction).await
+        read(&database::begin_read(&self.database)?).await
     }
 
     /// Schreibt Aktionen und liefert den Stand danach.
     ///
-    /// `plan` bekommt den neuesten Stand, auch aus anderen Tabs, und bestimmt
-    /// die Aktionen. Bis alles gespeichert ist, kann kein anderer Tab
+    /// `plan` bekommt den geltenden Stand, auch mit Neuem aus anderen Tabs, und
+    /// bestimmt die Aktionen. Bis alles gespeichert ist, kann kein anderer Tab
     /// dazwischenkommen. Es werden alle Aktionen gespeichert oder keine. Meldet
     /// `plan` einen Fehler, wird nichts geschrieben.
     pub async fn write<E>(
         &self,
         plan: impl FnOnce(&History) -> Result<Vec<(ObjectRef, Action)>, E>,
     ) -> Result<Result<Snapshot, E>, StoreError> {
+        self.change(async |transaction| write_in(transaction, plan).await)
+            .await
+    }
+
+    /// Speichert Antworten auf offene Fragen, alle oder keine.
+    ///
+    /// Das braucht das Recht „Konflikte entscheiden“, und jede Frage muss noch
+    /// genau so offen sein. Endgültig prüft beides der Hauptserver.
+    pub async fn decide(
+        &self,
+        choices: &[Choice],
+    ) -> Result<Result<Snapshot, Rejected>, StoreError> {
+        self.change(async |transaction| decide_in(transaction, choices).await)
+            .await
+    }
+
+    /// Entfernt eigene Entscheidungen, die nicht gelten, nachdem die Person den
+    /// Grund gesehen hat. Alles andere bleibt.
+    pub async fn discard_rejected(&self, decision: &Decision) -> Result<Snapshot, StoreError> {
+        let result = self
+            .change(async |transaction| {
+                discard_in(transaction, decision)
+                    .await
+                    .map(Ok::<_, Infallible>)
+            })
+            .await?;
+        Ok(match result {
+            Ok(snapshot) => snapshot,
+            Err(never) => match never {},
+        })
+    }
+
+    /// Führt `work` ganz aus oder gar nicht und sagt danach den anderen Tabs
+    /// Bescheid.
+    async fn change<E>(
+        &self,
+        work: impl AsyncFnOnce(&IdbTransaction) -> Result<Result<Snapshot, E>, StoreError>,
+    ) -> Result<Result<Snapshot, E>, StoreError> {
         let transaction = database::begin_write(&self.database)?;
         let committed = database::committed(&transaction);
-        let result = write_in(&transaction, plan).await;
+        let result = work(&transaction).await;
         if !matches!(result, Ok(Ok(_))) {
             // Nach einem Fehler hat der Browser oft schon selbst abgebrochen.
             let _ = transaction.abort();
@@ -97,16 +113,16 @@ async fn write_in<E>(
     let device = own_id(transaction, DEVICE).await?;
     let author = own_id(transaction, AUTHOR).await?;
     let mut snapshot = read(transaction).await?;
-    let actions = match plan(&snapshot.history) {
+    snapshot.account.id = Some(author);
+    let actions = match plan(&snapshot.current) {
         Ok(actions) => actions,
         Err(error) => return Ok(Err(error)),
     };
     let changes = transaction.object_store(CHANGES)?;
     for (object, action) in actions {
-        let now = WallTime::from_unix_millis(js_sys::Date::now() as u64);
+        let id = new_id()?;
         let content = snapshot
-            .history
-            .next_change(new_id()?, now, device, author, object, action)
+            .view(|view| view.next_change(id, now(), device, author, object, action))
             .map_err(|error| StoreError::Browser(error.to_string()))?;
         let entry = Entry {
             change: Change {
@@ -114,26 +130,104 @@ async fn write_in<E>(
                 signature: None,
             },
             confirmed: false,
+            may_resolve: false,
         };
         database::finished(&changes.add(&encode(&entry).into())?).await?;
         snapshot.add(entry);
     }
+    snapshot.refresh();
     Ok(Ok(snapshot))
 }
 
+async fn decide_in(
+    transaction: &IdbTransaction,
+    choices: &[Choice],
+) -> Result<Result<Snapshot, Rejected>, StoreError> {
+    let device = own_id(transaction, DEVICE).await?;
+    let author = own_id(transaction, AUTHOR).await?;
+    let mut snapshot = read(transaction).await?;
+    let made = snapshot
+        .decide(choices, now(), device, author)
+        .map_err(|error| StoreError::Browser(error.to_string()))?;
+    let made = match made {
+        Ok(made) => made,
+        Err(rejected) => return Ok(Err(rejected)),
+    };
+    let decisions = transaction.object_store(DECISIONS)?;
+    for decision in made {
+        let entry = DecisionEntry {
+            decision,
+            confirmed: false,
+        };
+        database::finished(&decisions.add(&encode_decision(&entry).into())?).await?;
+        snapshot.add_decision(entry);
+    }
+    snapshot.refresh();
+    Ok(Ok(snapshot))
+}
+
+async fn discard_in(
+    transaction: &IdbTransaction,
+    decision: &Decision,
+) -> Result<Snapshot, StoreError> {
+    let snapshot = read(transaction).await?;
+    if !snapshot.rejected.iter().any(|(own, _)| own == decision) {
+        return Ok(snapshot);
+    }
+    let unwanted = encode_decision(&DecisionEntry {
+        decision: decision.clone(),
+        confirmed: false,
+    });
+    let decisions = transaction.object_store(DECISIONS)?;
+    let rows: Array = database::finished(&decisions.get_all()?)
+        .await?
+        .unchecked_into();
+    // Schlüssel und Einträge kommen in derselben Reihenfolge.
+    let keys: Array = database::finished(&decisions.get_all_keys()?)
+        .await?
+        .unchecked_into();
+    for (row, key) in rows.iter().zip(keys.iter()) {
+        if row.as_string().as_ref() == Some(&unwanted) {
+            database::finished(&decisions.delete(&key)?).await?;
+        }
+    }
+    read(transaction).await
+}
+
+fn now() -> WallTime {
+    WallTime::from_unix_millis(js_sys::Date::now() as u64)
+}
+
 async fn read(transaction: &IdbTransaction) -> Result<Snapshot, StoreError> {
-    let request = transaction.object_store(CHANGES)?.get_all()?;
+    let changes = read_all(transaction, CHANGES, decode).await?;
+    let decisions = read_all(transaction, DECISIONS, decode_decision).await?;
+    let account = Account {
+        id: setting(transaction, AUTHOR, |text| text.parse().ok()).await?,
+        may_resolve: setting(transaction, MAY_RESOLVE, |text| text.parse().ok())
+            .await?
+            .unwrap_or(false),
+        names: setting(transaction, NAMES, parse_names)
+            .await?
+            .unwrap_or_default(),
+    };
+    Ok(Snapshot::new(account, changes, decisions))
+}
+
+async fn read_all<T>(
+    transaction: &IdbTransaction,
+    store: &str,
+    decode: fn(&str) -> Option<T>,
+) -> Result<Vec<T>, StoreError> {
+    let request = transaction.object_store(store)?.get_all()?;
     let rows: Array = database::finished(&request).await?.unchecked_into();
-    let entries = rows
-        .iter()
+    rows.iter()
         .enumerate()
         .map(|(index, row)| {
             row.as_string()
                 .and_then(|text| decode(&text))
                 .ok_or(StoreError::Damaged { number: index + 1 })
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Snapshot::from_entries(entries))
+        .collect()
 }
 
 /// Kennung dieses Browsers oder seines Nutzers. Beim ersten Mal entsteht sie neu.
@@ -141,18 +235,41 @@ async fn read(transaction: &IdbTransaction) -> Result<Snapshot, StoreError> {
 /// Solange es keine Anmeldung gibt, steht der Nutzer für „wer auch immer diesen
 /// Browser benutzt“. Den echten Autor legt später der Server fest.
 async fn own_id(transaction: &IdbTransaction, name: &str) -> Result<Id, StoreError> {
+    if let Some(id) = setting(transaction, name, |text| text.parse().ok()).await? {
+        return Ok(id);
+    }
+    let id = new_id()?;
+    let settings = transaction.object_store(SETTINGS)?;
+    let request = settings.put_with_key(&id.to_string().into(), &name.into())?;
+    database::finished(&request).await?;
+    Ok(id)
+}
+
+/// Liest einen einzelnen Wert. `None`, wenn er noch nie gespeichert wurde.
+async fn setting<T>(
+    transaction: &IdbTransaction,
+    name: &str,
+    parse: fn(&str) -> Option<T>,
+) -> Result<Option<T>, StoreError> {
     let settings = transaction.object_store(SETTINGS)?;
     let stored = database::finished(&settings.get(&name.into())?).await?;
     if stored.is_undefined() {
-        let id = new_id()?;
-        let request = settings.put_with_key(&id.to_string().into(), &name.into())?;
-        database::finished(&request).await?;
-        return Ok(id);
+        return Ok(None);
     }
     stored
         .as_string()
-        .and_then(|text| text.parse().ok())
-        .ok_or_else(|| StoreError::Browser(format!("Die Kennung „{name}“ ist beschädigt")))
+        .and_then(|text| parse(&text))
+        .map(Some)
+        .ok_or_else(|| StoreError::Browser(format!("Die Angabe „{name}“ ist beschädigt")))
+}
+
+/// Namen als JSON-Objekt, die Kennung der Person ist der Schlüssel.
+fn parse_names(text: &str) -> Option<BTreeMap<Id, String>> {
+    serde_json::from_str::<BTreeMap<String, String>>(text)
+        .ok()?
+        .into_iter()
+        .map(|(id, name)| Some((id.parse().ok()?, name)))
+        .collect()
 }
 
 /// Eine neue zufällige Kennung.
@@ -169,40 +286,13 @@ pub fn new_id() -> Result<Id, StoreError> {
 mod tests {
     use super::*;
 
-    const OBJECT: ObjectRef = ObjectRef {
-        project: Id::from_u128(1),
-        object: Id::from_u128(1),
-    };
-
-    fn entry(history: &History, id: u128, confirmed: bool) -> Entry {
-        let content = history
-            .next_change(
-                Id::from_u128(id),
-                WallTime::from_unix_millis(1),
-                Id::from_u128(2),
-                Id::from_u128(3),
-                OBJECT,
-                Action::Delete,
-            )
-            .unwrap();
-        Entry {
-            change: Change {
-                content,
-                signature: None,
-            },
-            confirmed,
-        }
-    }
-
     #[test]
-    fn object_waits_until_every_change_is_confirmed() {
-        let empty = History::default();
-        let (first, second) = (entry(&empty, 10, true), entry(&empty, 11, false));
-
-        let confirmed = Snapshot::from_entries([first.clone()]);
-        assert!(confirmed.waiting.is_empty());
-        let mixed = Snapshot::from_entries([first, second]);
-        assert_eq!(mixed.waiting, BTreeSet::from([OBJECT]));
-        assert_eq!(mixed.history.iter().count(), 2);
+    fn names_need_valid_ids() {
+        let names = parse_names(r#"{"00000000000000000000000000000007":"Kim"}"#).unwrap();
+        assert_eq!(names[&Id::from_u128(7)], "Kim");
+        assert_eq!(parse_names("{}"), Some(BTreeMap::new()));
+        for damaged in ["", "[]", r#"{"7":"Kim"}"#] {
+            assert_eq!(parse_names(damaged), None, "{damaged}");
+        }
     }
 }

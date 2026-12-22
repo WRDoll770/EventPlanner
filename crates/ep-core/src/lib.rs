@@ -52,7 +52,7 @@ pub use material::{
     Availability, Booking, Material, Overbooking, Unit, UnknownProjectError, availability,
     overbookings,
 };
-pub use packing::{Inventory, PackingEntry, Shortage};
+pub use packing::{Inventory, PackingEntry, PackingField, Shortage};
 pub use period::{Day, Period, ReversedPeriodError};
 pub use permission::{
     Account, Denied, InitialSetup, KeycloakAdminRole, Object, Permission, PermissionSet, Person,

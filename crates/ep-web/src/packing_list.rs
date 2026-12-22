@@ -2,6 +2,7 @@ use ep_core::{Id, ObjectRef, PackingEntry};
 use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
+    field_history::OpenHint,
     state::{AppState, Dialog, app_state, on},
     stock_list::{place_text, project_names},
 };
@@ -185,7 +186,7 @@ fn Row(object: ObjectRef, entries: Memo<Vec<PackingEntry>>, step: RwSignal<Step>
             <label class="check">
                 <input type="checkbox" prop:checked=checked on:change=on_change />
                 <span class="amount">{move || entry.get().map(|entry| entry.quantity)}</span>
-                <span class="row-text"><b>{title}</b>{specifics}{shortage}</span>
+                <span class="row-text"><b>{title}</b>{specifics}{shortage}<OpenHint object /></span>
             </label>
             <Show when=move || step.get() == Step::Packing>
                 <button

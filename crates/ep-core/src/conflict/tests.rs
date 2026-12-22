@@ -814,6 +814,65 @@ fn conflict_id_is_stable_and_depends_on_every_part() {
     assert_eq!(all.len(), 7);
 }
 
+/// Der Stand eines Geräts mit eigenen Entscheidungen im Postausgang.
+fn with_pending(
+    device: &Device,
+    pending: &[Decision],
+    unconfirmed: &[u128],
+) -> (Device, Vec<(Decision, Rejected)>) {
+    let unconfirmed = unconfirmed.iter().copied().map(id).collect();
+    let (decisions, rejected) =
+        device
+            .decisions
+            .with_pending(&device.history, &may_resolve, pending, &unconfirmed);
+    let shown = Device {
+        decisions,
+        ..device.clone()
+    };
+    (shown, rejected)
+}
+
+#[test]
+fn own_decision_applies_before_the_server_confirms_it() {
+    let (mut server, devices) = offline(&[(ADMIN, title("admin")), (USER, title("nutzer"))]);
+    let decision = devices[0].decide_one(&Answer::KeepUser(USER));
+    let pending = [decision.clone()];
+    let (mut shown, rejected) = with_pending(&devices[0], &pending, &[]);
+    assert_eq!((shown.title(), rejected), ((id(2), vec![]), vec![]));
+
+    // Wer danach weiterschreibt, stellt die eigene Entscheidung nicht in Frage.
+    shown.write(3, 5, title("danach"));
+    shown.decisions = Decisions::default();
+    let (shown, rejected) = with_pending(&shown, &pending, &[3]);
+    assert_eq!((shown.title(), rejected), ((id(3), vec![]), vec![]));
+
+    // Nach der Bestätigung darf sie noch im Postausgang liegen.
+    assert_eq!(server.accept(&decision), Ok(()));
+    let (shown, rejected) = with_pending(&server, &pending, &[]);
+    assert_eq!((shown.title(), rejected), ((id(2), vec![]), vec![]));
+}
+
+#[test]
+fn own_decision_that_came_too_late_is_reported() {
+    let (mut server, devices) = offline(&[(ADMIN, title("a")), (OTHER_ADMIN, title("b"))]);
+    let first = devices[0].decide_one(&Answer::KeepMine);
+    let second = devices[1].decide_one(&Answer::KeepMine);
+
+    let mut asked_again = devices[1].clone();
+    let mut late = Device::new(USER);
+    late.write(3, 9, title("c"));
+    late.send(&mut asked_again);
+    let (shown, rejected) = with_pending(&asked_again, std::slice::from_ref(&second), &[]);
+    assert_eq!(rejected, [(second.clone(), Rejected::Outdated)]);
+    assert_eq!(shown.title().1, [id(3), id(2), id(1)]);
+
+    assert_eq!(server.accept(&first), Ok(()));
+    let (shown, rejected) = with_pending(&server, std::slice::from_ref(&second), &[]);
+    let reason = Rejected::AlreadyDecided(Box::new(first));
+    assert_eq!(rejected, [(second, reason)]);
+    assert_eq!(shown.title(), (id(1), vec![]));
+}
+
 #[test]
 fn state_lists_all_objects_and_unknown_ones_are_none() {
     let (server, _) = offline(&[(ADMIN, title("a")), (USER, title("b"))]);
@@ -1158,6 +1217,15 @@ proptest! {
                 let current = state[&CASE].fields[field].current;
                 prop_assert_eq!(field_of(current), Some(field));
             }
+        }
+
+        // Wer nur `current` liest, sieht denselben Stand.
+        let current = device.view().current();
+        let read = current.object_state(CASE).unwrap_or_default();
+        prop_assert_eq!(read.is_deleted(), state[&CASE].is_deleted());
+        prop_assert_eq!(read.fields.len(), state[&CASE].fields.len());
+        for (field, field_state) in &state[&CASE].fields {
+            prop_assert_eq!(read.fields[field].current, field_state.current);
         }
     }
 }

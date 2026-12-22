@@ -34,25 +34,33 @@ async function serve() {
   return { url: `http://127.0.0.1:${server.address().port}/`, replaced, stop };
 }
 
-/** Startet mit leerem Browserspeicher. Unerwartete Fehler lassen den Test scheitern. */
+/**
+ * Startet mit leerem Browserspeicher. Unerwartete Fehler lassen den Test scheitern.
+ * `anotherBrowser` liefert einen zweiten Browser mit eigenem Speicher.
+ */
 export function scenario(name, run, options = {}) {
   test(name, async () => {
     const server = await serve();
-    const context = await browser.newContext({ locale: "de-DE", ...options });
-    context.setDefaultTimeout(8000);
+    const contexts = [];
     const crashes = [];
-    context.on("weberror", (error) => crashes.push(String(error.error())));
-    const open = async (hash = "") => {
-      const page = await context.newPage();
-      await page.goto(server.url + hash);
-      await page.locator("h1").waitFor();
-      return page;
+    const anotherBrowser = async () => {
+      const context = await browser.newContext({ locale: "de-DE", ...options });
+      contexts.push(context);
+      context.setDefaultTimeout(8000);
+      context.on("weberror", (error) => crashes.push(String(error.error())));
+      const open = async (hash = "") => {
+        const page = await context.newPage();
+        await page.goto(server.url + hash);
+        await page.locator("h1").waitFor();
+        return page;
+      };
+      return { open, context };
     };
     try {
-      await run({ open, server, context });
+      await run({ ...(await anotherBrowser()), server, anotherBrowser });
       assert.deepEqual(crashes, []);
     } finally {
-      await context.close();
+      await Promise.all(contexts.map((context) => context.close()));
       await server.stop();
     }
   });

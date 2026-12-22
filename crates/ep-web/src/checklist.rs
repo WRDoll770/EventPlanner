@@ -1,8 +1,8 @@
 //! Was vor der Veranstaltung noch zu tun ist, auf der Seite des Projekts.
 
 use ep_core::{
-    ConflictView, Decisions, Id, Inventory, ListedPoint, ObjectRef, OpenPoint, Project,
-    ProjectChecklist, Task, set_confirmed,
+    Id, Inventory, ListedPoint, ObjectRef, OpenPoint, Project, ProjectChecklist, Task,
+    set_confirmed,
 };
 use leptos::{ev, prelude::*, task::spawn_local};
 
@@ -26,12 +26,9 @@ pub fn ProjectChecklistView(project: Id) -> impl IntoView {
             let Data::Ready(snapshot) = data else {
                 return ProjectChecklist::default();
             };
-            // Entscheidungen und Rechte anderer Personen kennt der Browser erst
-            // mit dem Abgleich. Bis dahin gilt jeder Widerspruch als offen,
-            // damit keiner unbemerkt bleibt.
-            let decisions = Decisions::default();
-            let view = ConflictView::new(&snapshot.history, &decisions, &|_| true);
-            ProjectChecklist::read(&view, &state.inventory.read(), project).unwrap_or_default()
+            snapshot
+                .view(|view| ProjectChecklist::read(&view, &state.inventory.read(), project))
+                .unwrap_or_default()
         })
     });
     // Zeilen enthalten nur ihren Text. Ändert er sich nicht, bleibt die Zeile
