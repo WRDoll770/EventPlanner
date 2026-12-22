@@ -25,7 +25,7 @@ const RESTORE: i64 = 6;
 const ID_LEN: usize = 16;
 
 /// Bindet den Inhalt in der Reihenfolge `id, timestamp, author, project,
-/// object, seen, action, field, value`.
+/// object, seen, seen_decisions, action, field, value`.
 pub fn bind_content<'q>(
     query: Query<'q, Sqlite, SqliteArguments>,
     content: &'q ChangeContent,
@@ -38,15 +38,16 @@ pub fn bind_content<'q>(
         object: ObjectRef { project, object },
         action,
         seen,
+        seen_decisions,
     } = content;
-    let seen: Vec<u8> = seen.iter().copied().flat_map(id_bytes).collect();
     let query = query
         .bind(id_blob(*id))
         .bind(timestamp_blob(*timestamp))
         .bind(id_blob(*author))
         .bind(id_blob(*project))
         .bind(id_blob(*object))
-        .bind(seen);
+        .bind(ids_blob(seen))
+        .bind(ids_blob(seen_decisions));
     let (field, value) = match action {
         Action::Delete => {
             return query.bind(DELETE).bind(None::<&str>).bind(None::<i64>);
@@ -82,6 +83,7 @@ pub fn read_change(row: &SqliteRow) -> Result<Change, StoreError> {
         },
         action: read_action(&row)?,
         seen: row.parse("seen", parse_ids)?,
+        seen_decisions: row.parse("seen_decisions", parse_ids)?,
     };
     let signature: Option<Vec<u8>> = row.get_optional("signature")?;
     Ok(Change {
@@ -158,6 +160,10 @@ pub fn id_blob(id: Id) -> Vec<u8> {
 fn parse_id(bytes: &[u8]) -> Option<Id> {
     let bytes = bytes.try_into().ok()?;
     Some(Id::from_u128(u128::from_be_bytes(bytes)))
+}
+
+fn ids_blob(ids: &BTreeSet<Id>) -> Vec<u8> {
+    ids.iter().copied().flat_map(id_bytes).collect()
 }
 
 fn parse_ids(bytes: &[u8]) -> Option<BTreeSet<Id>> {

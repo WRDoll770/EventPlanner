@@ -50,6 +50,19 @@ impl History {
             .map(|(content, signature)| (content, signature.as_ref()))
     }
 
+    /// Alle Objekte, zu denen es Änderungen gibt.
+    pub(crate) fn objects(&self) -> impl Iterator<Item = ObjectRef> {
+        self.objects.keys().copied()
+    }
+
+    /// Alle Änderungen an einem Objekt, die älteste zuerst.
+    pub(crate) fn object_changes(&self, object: ObjectRef) -> impl Iterator<Item = &ChangeContent> {
+        self.objects
+            .get(&object)
+            .into_iter()
+            .flat_map(|changes| changes.keys())
+    }
+
     /// Alle Änderungen an einem Feld, die neueste zuerst.
     pub fn field_changes<'a>(
         &'a self,
@@ -75,6 +88,9 @@ impl History {
     }
 
     /// Bereitet eine neue Änderung vor, die alles hier Sichtbare kennt.
+    ///
+    /// Konflikte und Entscheidungen beachtet das nicht. Wo ein Mensch etwas
+    /// ändert, ist deshalb [`crate::ConflictView::next_change`] richtig.
     ///
     /// Aufgenommen wird sie erst mit [`History::insert`], damit sie vorher
     /// gespeichert werden kann. `id` muss neu und zufällig sein.
@@ -110,6 +126,7 @@ impl History {
             object,
             action,
             seen,
+            seen_decisions: BTreeSet::new(),
         })
     }
 
