@@ -64,6 +64,8 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `PUT /api/accounts/password` | `name`, `new_password`, auf Wunsch `is_temporary` | Admin | setzt das Passwort eines anderen lokalen Kontos neu und meldet alle seine Geräte ab |
 | `GET /api/oidc/login` | | alle, im Browser | leitet zur Anmeldung bei Keycloak weiter |
 | `GET /api/oidc/callback` | kommen von Keycloak | alle, im Browser | meldet an, setzt das Cookie und leitet zur Startseite |
+| `GET /api/oidc/app-login` | `?port=…&state=…&challenge=…` | alle, im Browser | wie `login`, aber für die [Desktop-App](#desktop-app-und-keycloak): Danach geht der Browser mit einem Einmalcode zu `127.0.0.1` |
+| `POST /api/oidc/app-session` | `code`, `secret` | wer beides hat | tauscht den Einmalcode gegen eine Sitzung und setzt das Cookie |
 | `GET /api/sync` | WebSocket, siehe [ABGLEICH.md](ABGLEICH.md) | Angemeldete | gleicht Änderungen mit einem Gerät ab |
 | `/api/oidc/settings` und darunter | siehe [Keycloak](#anmeldung-über-keycloak) | nur der lokale Admin | stellt die Anmeldung über Keycloak ein |
 | `GET /api/files/shares` | `?project=…&entry=…` | wer die Datei oder den Ordner sieht | zeigt, für wen er freigegeben ist, siehe [Dateien freigeben](#dateien-freigeben) |
@@ -220,6 +222,17 @@ Auf der Anmeldeseite erscheint dann zusätzlich „Mit dem Konto deines Teams an
 - **Zwei Hauptserver:** Beide bekommen dieselben Werte und brauchen eine eigene Rücksprungadresse. Wer sich an beiden anmeldet, hat dort dieselbe Kennung.
 - **Abmelden** beendet nur die Sitzung im Event Planner, nicht die bei Keycloak. Das gespeicherte Token löscht der Server dabei. Nur wenn die Person App-Passwörter für den Kalender hat, behält er das letzte, um [weiter nachzufragen](KALENDER.md#konten-aus-keycloak).
 - Ändert sich die Adresse des Anbieters, gelten alle als neue Personen und bekommen neue Konten.
+
+### Desktop-App und Keycloak
+
+Die [Desktop-App](../crates/ep-app/README.md) öffnet zum Anmelden den normalen Browser. In Keycloak ist dafür nichts zusätzlich einzustellen, die Rücksprungadresse bleibt die des Servers.
+
+1. Die App lauscht auf einem freien Anschluss von `127.0.0.1`, denkt sich ein Geheimnis aus und öffnet `/api/oidc/app-login`. Von dem Geheimnis schickt sie nur die SHA-256-Prüfsumme (`challenge`) mit.
+2. Die Person meldet sich bei Keycloak an. Der Server prüft das wie bei der Website.
+3. Der Server schickt den Browser mit einem Einmalcode zurück zur App. Das Ziel ist immer `127.0.0.1`, also der Rechner, an dem sich die Person gerade angemeldet hat.
+4. Die App tauscht Code und Geheimnis gegen ihre eigene Sitzung. Der Browser bekommt sie nicht.
+
+Der Code gilt eine Minute und nur für einen Versuch. Wer ihn abfängt, kann ohne das Geheimnis nichts damit anfangen.
 
 ## Daten
 

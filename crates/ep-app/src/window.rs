@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, io};
 
 use ep_core::Id;
 use ep_json::{Answer, DecideRequest, Overview, ServerAnswer, ServerRequest, WriteRequest};
@@ -29,6 +29,9 @@ impl Data {
             .await
     }
 }
+
+/// Öffnet eine Adresse im normalen Browser des Systems.
+struct Browser(fn(&str) -> io::Result<()>);
 
 /// Der Text eines Fehlers geht so an die Person vor dem Bildschirm.
 type Reply<T> = Result<T, String>;
@@ -106,6 +109,29 @@ async fn request(
     text(backend.request(request).await)
 }
 
+/// Wartet, bis sich die Person im Browser angemeldet hat. `false` heißt abgebrochen.
+/// Welche Adresse sich öffnet, bestimmt die App und nicht die Oberfläche.
+#[tauri::command]
+async fn sign_in_with_browser(
+    app: AppHandle,
+    data: State<'_, Data>,
+    browser: State<'_, Browser>,
+) -> Reply<bool> {
+    let backend = data.backend(&app).await?;
+    let is_signed_in = text(backend.sign_in_with_browser(browser.0).await)?;
+    if is_signed_in && let Some(window) = app.get_webview_window("main") {
+        // Holt die App vor den Browser, wo das System es erlaubt.
+        let _ = window.set_focus();
+    }
+    Ok(is_signed_in)
+}
+
+#[tauri::command]
+async fn cancel_browser_login(app: AppHandle, data: State<'_, Data>) -> Reply<()> {
+    data.backend(&app).await?.cancel_browser_login();
+    Ok(())
+}
+
 #[tauri::command]
 async fn trust_new_server(app: AppHandle, data: State<'_, Data>) -> Reply<()> {
     text(data.backend(&app).await?.trust_new_server().await)
@@ -140,12 +166,19 @@ fn read_id(id: &str) -> Reply<Id> {
 
 /// Die App mit allem, was die Oberfläche aufrufen kann.
 pub fn app() -> Builder<Wry> {
+    app_with_browser(|url| open::that_detached(url))
+}
+
+/// Wie [`app`], aber `open` öffnet die Seite zum Anmelden. So kommt der Klicktest
+/// ohne echten Browser aus.
+pub fn app_with_browser(open: fn(&str) -> io::Result<()>) -> Builder<Wry> {
     let stay = plugin::Builder::<Wry>::new("stay")
         .on_navigation(|_, url| is_own_page(url))
         .build();
     Builder::default()
         .plugin(stay)
         .manage(Data::default())
+        .manage(Browser(open))
         .invoke_handler(tauri::generate_handler![
             load,
             write,
@@ -155,6 +188,8 @@ pub fn app() -> Builder<Wry> {
             overview,
             connect,
             request,
+            sign_in_with_browser,
+            cancel_browser_login,
             trust_new_server,
             load_local,
             hand_over,

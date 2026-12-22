@@ -5,6 +5,7 @@
 //! Wunsch mit einem Hauptserver ab.
 
 mod backend;
+mod browser_login;
 mod error;
 mod identity;
 mod pass;
@@ -17,4 +18,4 @@ mod workspace;
 pub use backend::Backend;
 pub use error::AppError;
 #[cfg(feature = "window")]
-pub use window::{app, context};
+pub use window::{app, app_with_browser, context};

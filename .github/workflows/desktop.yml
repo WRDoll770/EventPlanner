@@ -74,8 +74,10 @@ jobs:
           path: crates/ep-web/dist
       - run: cargo clippy --locked -p ep-app --features window --all-targets -- -D warnings
       - run: cargo test --locked -p ep-app --features window
+      # Ohne `-noreset` startet sich Xvfb neu, sobald die App zugeht. Der nächste
+      # Schritt findet dann manchmal keinen Bildschirm.
       - name: Projekt anlegen, App beenden, neu starten, Projekt ist da
-        run: ${{ matrix.name == 'Linux' && 'xvfb-run --auto-servernum' || '' }} cargo run --locked -p ep-app --features window,custom-protocol --example click_test
+        run: ${{ matrix.name == 'Linux' && 'xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24 -noreset"' || '' }} cargo run --locked -p ep-app --features window,custom-protocol --example click_test
       # Dieselbe Version steht in crates/ep-app/README.md.
       - name: Paket bauen
         run: npx --yes @tauri-apps/cli@2.13.1 build --ci --target ${{ matrix.target }} -- --locked

@@ -6,10 +6,12 @@ Der Event Planner als App für macOS, Windows und Linux, gebaut mit [Tauri 2](ht
 
 Beim ersten Start fragt die App, ob du dich mit einem Server verbinden oder ohne arbeiten willst. Das lässt sich später ändern, links unten oder auf der Seite zum Anmelden.
 
-- **Mit Server:** Adresse eingeben und mit dem lokalen Konto anmelden. Danach gleicht die App von selbst ab und startet auch offline mit deinen Daten. Die Adresse muss mit `https://` beginnen, nur auf dem eigenen Rechner genügt `http://`.
+- **Mit Server:** Adresse eingeben und anmelden, mit dem lokalen Konto oder über Keycloak. Danach gleicht die App von selbst ab und startet auch offline mit deinen Daten. Die Adresse muss mit `https://` beginnen, nur auf dem eigenen Rechner genügt `http://`.
 - **Ohne Server:** Alles bleibt auf diesem Rechner. Meldest du dich später an einem Server an, bietet die Seite „Projekte“ an, einzelne davon zu übernehmen. Ihr Verlauf und das Material auf ihren Packlisten kommen mit. Ohne Server stehen sie danach unter „Gelöschtes“ und lassen sich dort wiederherstellen.
 
-Die Anmeldung über Keycloak oder Ähnliches geht in der App noch nicht. Wiki-Seiten und Material, das auf keiner übernommenen Packliste steht, bleiben auf dem Rechner.
+Für die Anmeldung über Keycloak oder Ähnliches öffnet die App deinen normalen Browser. Danach geht es in der App von selbst weiter. Wie das abgesichert ist, steht in [docs/server.md](../../docs/server.md#desktop-app-und-keycloak).
+
+Wiki-Seiten und Material, das auf keiner übernommenen Packliste steht, bleiben auf dem Rechner.
 
 ## Fertige Pakete
 
@@ -43,11 +45,12 @@ cargo run -p ep-app --features window,custom-protocol --example click_test
 
 - `src/backend.rs` beantwortet alles, was die Oberfläche von der App braucht, und startet den Abgleich mit `ep-sync`.
 - `src/workspace.rs` liest und schreibt eine Datenbank mit `ep-store`. Jedes Konto hat eine eigene.
+- `src/browser_login.rs` wartet auf die Anmeldung im Browser und nimmt den Einmalcode entgegen.
 - `src/server.rs` stellt Anfragen an den gewählten Server. Die Oberfläche selbst hat kein Netz.
 - `src/pass.rs` holt den [Ausweis](../../docs/TEMPORAERER-SERVER.md) für die Zeit ohne Hauptserver.
 - `src/saved.rs` merkt sich Server und Anmeldung.
 - `src/window.rs` öffnet das Fenster und verbindet es mit dem Speicher.
-- `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern und über die App mit dem gewählten Server arbeiten. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.
+- `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern, über die App mit dem gewählten Server arbeiten und dessen Anmeldung im Browser öffnen. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.
 - `tauri.conf.json` verbietet der Oberfläche fremde Skripte und Zugriffe aufs Netz.
 
 ## Wo die Daten liegen

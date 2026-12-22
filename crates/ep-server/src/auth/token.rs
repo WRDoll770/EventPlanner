@@ -106,6 +106,26 @@ impl LoginAttempt {
         Self(hex(&random_bytes::<32>()))
     }
 
+    /// Ein Versuch der Desktop-App. Wohin es danach geht, steht mit im Cookie.
+    ///
+    /// Weil [`derive`](Self::derive) alles davon einrechnet, passt nach einer
+    /// Änderung kein Wert mehr zu dem, was der Anbieter zurückschickt.
+    pub fn for_app(app: &AppReturn) -> Self {
+        let Self(secret) = Self::generate();
+        let (state, challenge) = (hex(&app.state), hex(&app.challenge));
+        Self(format!("{secret}.{}.{state}.{challenge}", app.port))
+    }
+
+    /// `None` bei einer Anmeldung auf der Website.
+    pub fn app(&self) -> Option<AppReturn> {
+        let mut parts = self.0.split('.').skip(1);
+        Some(AppReturn {
+            port: parts.next()?.parse().ok()?,
+            state: parse_hex(parts.next()?)?,
+            challenge: parse_hex(parts.next()?)?,
+        })
+    }
+
     pub fn from_request(headers: &HeaderMap) -> Option<Self> {
         cookie_value(headers, ATTEMPT_COOKIE_NAME).map(|value| Self(value.to_owned()))
     }
@@ -125,6 +145,17 @@ impl LoginAttempt {
     pub fn removal_cookie() -> HeaderValue {
         cookie(ATTEMPT_COOKIE_NAME, "", 0, "Lax")
     }
+}
+
+/// Wo die Desktop-App auf das Ende einer Anmeldung im Browser wartet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppReturn {
+    /// Anschluss auf dem Rechner der Person.
+    pub port: u16,
+    /// Bekommt die App unverändert zurück.
+    pub state: [u8; 32],
+    /// Prüfsumme des Geheimnisses, das nur die App kennt.
+    pub challenge: TokenHash,
 }
 
 /// Löscht das Cookie im Browser.
@@ -167,12 +198,24 @@ fn hash(token: &str) -> TokenHash {
     Sha256::digest(token).into()
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     let mut text = String::new();
     for byte in bytes {
         write!(text, "{byte:02x}").expect("Schreiben in einen String gelingt immer");
     }
     text
+}
+
+/// Gegenstück zu [`hex`]. `None`, wenn Länge oder Zeichen nicht stimmen.
+pub fn parse_hex(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut bytes = [0; 32];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * index..2 * index + 2], 16).ok()?;
+    }
+    Some(bytes)
 }
 
 pub fn random_bytes<const N: usize>() -> [u8; N] {
@@ -251,6 +294,37 @@ mod tests {
         assert_eq!(found.derive("state"), state);
         // Ein Anmeldeversuch ist noch keine Sitzung.
         assert_eq!(hash_from_request(&headers), None);
+    }
+
+    #[test]
+    fn login_attempt_remembers_the_app_and_notices_changes() {
+        assert_eq!(LoginAttempt::generate().app(), None);
+        let app = AppReturn {
+            port: 50123,
+            state: random_bytes(),
+            challenge: random_bytes(),
+        };
+        let attempt = LoginAttempt::for_app(&app);
+        assert_eq!(attempt.app(), Some(app));
+        let changed = LoginAttempt(attempt.0.replace(".50123.", ".50124."));
+        assert_ne!(changed.derive("state"), attempt.derive("state"));
+    }
+
+    #[test]
+    fn hex_is_read_back_only_in_full() {
+        let bytes: [u8; 32] = random_bytes();
+        let text = hex(&bytes);
+        assert_eq!(parse_hex(&text), Some(bytes));
+        assert_eq!(parse_hex(&text.to_uppercase()), Some(bytes));
+        for wrong in [
+            "",
+            &text[1..],
+            &format!("{text}0"),
+            &"+1".repeat(32),
+            &"ä".repeat(32),
+        ] {
+            assert_eq!(parse_hex(wrong), None, "{wrong}");
+        }
     }
 
     #[test]

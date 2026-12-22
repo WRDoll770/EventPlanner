@@ -4,8 +4,8 @@ mod common;
 
 use std::{collections::BTreeSet, fs, time::Duration};
 
-use common::TestServer;
-use ep_app::Backend;
+use common::{TestServer, browse, start_provider};
+use ep_app::{AppError, Backend};
 use ep_core::{
     Action, Answer as Reply, DevicePass, Field, Id, ObjectRef, PackingEntry, Permission, Project,
     StockItem, Value,
@@ -18,6 +18,7 @@ use ep_store::Store;
 use ep_sync::{PublicKey, SignedPass};
 use serde_json::{Value as Json, json};
 use tempfile::TempDir;
+use tokio::sync::oneshot;
 
 const PASSWORD: &str = "nur für Tests erfunden";
 const GALA: Id = Id::from_u128(10);
@@ -628,4 +629,97 @@ async fn remove_key(folder: &std::path::Path) {
         .await
         .unwrap();
     connection.close().await.unwrap();
+}
+
+/// Ein Server, der nur die Anmeldung über einen Anbieter kennt, und eine App dazu.
+async fn server_with_provider(folder: &TempDir) -> (TestServer, App) {
+    let issuer = start_provider().await;
+    let server = TestServer::start_with_provider(folder.path(), issuer).await;
+    let app = App::new().await;
+    app.backend.connect(Some(&server.address)).await.unwrap();
+    (server, app)
+}
+
+/// Beginnt die Anmeldung und liefert die Adresse, die sich im Browser öffnet.
+async fn begin_browser_login(
+    app: &App,
+) -> (tokio::task::JoinHandle<Result<bool, AppError>>, String) {
+    let (opened, url) = oneshot::channel();
+    let backend = app.backend.clone();
+    let waiting = tokio::spawn(async move {
+        let open = |url: &str| {
+            opened.send(url.to_owned()).unwrap();
+            Ok(())
+        };
+        backend.sign_in_with_browser(open).await
+    });
+    (waiting, url.await.unwrap())
+}
+
+#[tokio::test]
+async fn login_service_signs_the_app_in_through_the_browser() {
+    let folder = TempDir::new().unwrap();
+    let (_server, app) = server_with_provider(&folder).await;
+    let (waiting, url) = begin_browser_login(&app).await;
+    let (visited, page) = browse(&url).await;
+    assert!(waiting.await.unwrap().unwrap());
+    assert!(page.contains("Du bist angemeldet"), "{page}");
+    let is_robin = |place: Place| matches!(place, Place::SignedIn { name, is_admin: false, .. } if name == "robin");
+    assert!(is_robin(app.place().await));
+    app.until_link(Link::Online).await;
+
+    // Was der Browser gesehen hat, reicht nicht für eine Sitzung.
+    let saved = fs::read_to_string(app.folder.path().join("verbindung.json")).unwrap();
+    let saved: Json = serde_json::from_str(&saved).unwrap();
+    let session = saved["Server"]["login"]["session"].as_str().unwrap();
+    let token = session.strip_prefix("__Host-ep_session=").unwrap();
+    assert!(!visited.iter().any(|url| url.contains(token)));
+
+    // Auch nach einem Neustart ist die Person angemeldet.
+    let app = app.restart().await;
+    assert!(is_robin(app.place().await));
+    app.until_link(Link::Online).await;
+    // Dann gibt es nichts anzumelden, und es öffnet sich auch nichts.
+    let open = |_: &str| panic!("Der Browser hat sich geöffnet");
+    let again = app.backend.sign_in_with_browser(open).await;
+    assert!(matches!(again, Err(AppError::InvalidRequest)));
+}
+
+#[tokio::test]
+async fn cancelled_browser_login_leaves_the_app_usable() {
+    let folder = TempDir::new().unwrap();
+    let (server, app) = server_with_provider(&folder).await;
+    let signed_out = Place::SignedOut {
+        server: server.address.clone(),
+    };
+
+    let (waiting, _) = begin_browser_login(&app).await;
+    app.backend.cancel_browser_login();
+    assert!(!waiting.await.unwrap().unwrap());
+    assert_eq!(app.place().await, signed_out);
+
+    // Ohne Browser gibt es einen Fehler statt endlosem Warten.
+    let missing = |_: &str| Err(std::io::Error::other("kein Browser"));
+    let result = app.backend.sign_in_with_browser(missing).await;
+    assert!(matches!(result, Err(AppError::Browser(_))));
+
+    // Ein neuer Versuch ersetzt den alten, und nur er zählt.
+    let (old, _) = begin_browser_login(&app).await;
+    let (new, url) = begin_browser_login(&app).await;
+    assert!(!old.await.unwrap().unwrap());
+    browse(&url).await;
+    assert!(new.await.unwrap().unwrap());
+    assert!(matches!(app.place().await, Place::SignedIn { .. }));
+}
+
+#[tokio::test]
+async fn login_for_a_server_no_longer_chosen_is_dropped() {
+    let folder = TempDir::new().unwrap();
+    let (_server, app) = server_with_provider(&folder).await;
+    let (waiting, url) = begin_browser_login(&app).await;
+    app.backend.connect(None).await.unwrap();
+    let (_, page) = browse(&url).await;
+    assert!(page.contains("nicht geklappt"), "{page}");
+    assert!(!waiting.await.unwrap().unwrap());
+    assert_eq!(app.place().await, Place::Local);
 }
