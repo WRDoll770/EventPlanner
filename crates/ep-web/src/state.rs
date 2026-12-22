@@ -41,7 +41,8 @@ pub enum Dialog {
     EditWikiPage(WikiPage),
     /// Ein Fenster des DMX-Planers für dieses Projekt.
     Dmx(Id, DmxDialog),
-    FieldHistory(ObjectRef, Field),
+    /// Verlauf einer oder mehrerer Angaben eines Objekts.
+    History(ObjectRef, Vec<Field>),
     Delete(Deletion),
     SignOut,
 }

@@ -3,12 +3,13 @@ use leptos::{ev, html, prelude::*};
 
 use crate::{
     access::ConnectionHint,
+    account_page::AccountPage,
     browser::current_route,
     conflict_page::ConflictPage,
     delete_dialog::DeleteDialog,
     deleted_list::DeletedList,
     dmx::DmxDialogs,
-    field_history::FieldHistoryDialog,
+    field_history::HistoryDialog,
     format::count,
     people_page::PeoplePage,
     plan_dialog::PlanDialog,
@@ -107,6 +108,7 @@ pub fn App() -> impl IntoView {
                         Route::Conflicts => view! { <ConflictPage /> }.into_any(),
                         Route::Deleted => view! { <DeletedList /> }.into_any(),
                         Route::People => view! { <PeoplePage /> }.into_any(),
+                        Route::Account => view! { <AccountPage /> }.into_any(),
                         Route::Unknown => view! { <UnknownPage /> }.into_any(),
                     },
                 }}
@@ -134,8 +136,8 @@ pub fn App() -> impl IntoView {
             Dialog::CreateWikiPage => view! { <WikiDialog page=None /> }.into_any(),
             Dialog::EditWikiPage(page) => view! { <WikiDialog page=Some(page) /> }.into_any(),
             Dialog::Dmx(project, dialog) => view! { <DmxDialogs project dialog /> }.into_any(),
-            Dialog::FieldHistory(object, field) => {
-                view! { <FieldHistoryDialog object field /> }.into_any()
+            Dialog::History(object, fields) => {
+                view! { <HistoryDialog object fields /> }.into_any()
             }
             Dialog::SignOut => view! { <SignOutDialog /> }.into_any(),
             Dialog::Delete(deletion) => view! { <DeleteDialog deletion /> }.into_any(),
@@ -274,9 +276,12 @@ fn StorageStatus() -> impl IntoView {
         {session
             .account()
             .map(|account| {
+                let label = format!("Mein Konto: {}", account.name);
                 view! {
                     <div class="account">
-                        <span>{account.name}</span>
+                        <a href=Route::Account.to_string() aria-label=label>
+                            {account.name}
+                        </a>
                         <button on:click=move |_| state.dialog.set(Some(Dialog::SignOut))>
                             "Abmelden"
                         </button>

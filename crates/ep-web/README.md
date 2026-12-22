@@ -68,4 +68,6 @@ Konflikte entstehen erst, wenn Änderungen anderer Personen in den Browser komme
 | `changes` | je bestätigter Änderung `confirmed` und ob der Verfasser entscheiden durfte (`may_resolve`) |
 | `decisions` | alle Entscheidungen, die der Server angenommen hat, mit `confirmed: true` |
 
-Eine eigene Entscheidung bleibt mit `confirmed: false` liegen, bis der Server sie bestätigt. Kam jemand zuvor, darf sie dort bleiben: Die Seite zeigt dann, wer was entschieden hat, und entfernt sie nach „Verstanden“.
+Eine eigene Entscheidung bleibt mit `confirmed: false` liegen, bis der Server sie bestätigt. Kam jemand zuvor, darf sie dort bleiben: Die Seite zeigt dann, wer was entschieden hat, und entfernt sie nach „Verstanden“. Dasselbe gilt, wenn das Recht inzwischen fehlt: Der Server lehnt sie ab, und die Frage bleibt offen.
+
+`e2e/conflicts.test.mjs` prüft Regeln und Ansichten im Einzelnen und spielt den Server selbst. `e2e/conflicts-server.test.mjs` prüft die wichtigsten Abläufe mit dem echten Server.

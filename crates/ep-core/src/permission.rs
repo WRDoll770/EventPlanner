@@ -24,15 +24,17 @@ pub enum Permission {
     ViewAllFiles,
     EditMaterial,
     ResolveConflicts,
+    ShareTemporarily,
 }
 
 impl Permission {
     /// Alle Rechte, zum Beispiel für die Liste in der Nutzerverwaltung.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::EditProjects,
         Self::ViewAllFiles,
         Self::EditMaterial,
         Self::ResolveConflicts,
+        Self::ShareTemporarily,
     ];
 
     /// Fester Name für Schnittstellen. Er darf sich nicht mehr ändern.
@@ -42,6 +44,7 @@ impl Permission {
             Self::ViewAllFiles => "view_all_files",
             Self::EditMaterial => "edit_material",
             Self::ResolveConflicts => "resolve_conflicts",
+            Self::ShareTemporarily => "share_temporarily",
         }
     }
 
@@ -58,6 +61,7 @@ impl Permission {
             Self::ViewAllFiles => matches!(object, Object::File(_)),
             Self::EditMaterial => matches!(object, Object::Material(_)),
             Self::ResolveConflicts => matches!(object, Object::Conflict(_)),
+            Self::ShareTemporarily => matches!(object, Object::TempShare),
         }
     }
 
@@ -73,6 +77,7 @@ impl fmt::Display for Permission {
             Self::ViewAllFiles => "Alle Dateien sehen",
             Self::EditMaterial => "Material bearbeiten",
             Self::ResolveConflicts => "Konflikte entscheiden",
+            Self::ShareTemporarily => "Kurz teilen",
         })
     }
 }
@@ -85,6 +90,8 @@ pub enum Object {
     File(Id),
     Material(Id),
     Conflict(Id),
+    /// Ein neuer Tempshare. Er wird nie gespeichert und hat darum keine Kennung.
+    TempShare,
 }
 
 /// Die eingeschalteten Rechte eines Kontos.

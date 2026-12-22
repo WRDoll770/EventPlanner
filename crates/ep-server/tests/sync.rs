@@ -124,6 +124,32 @@ async fn second_decision_is_refused_with_the_reason() {
     ));
 }
 
+/// Das Gerät hat die Frage beantwortet, ohne das Recht zu prüfen.
+#[tokio::test]
+async fn decision_without_the_permission_is_refused_and_the_question_stays_open() {
+    let server = Server::start(EDIT).await;
+    let mut admin = Device::new(&server, KIM).await;
+    let mut user = Device::new(&server, ALEX).await;
+    admin.write(case(1), "title", "von Kim").await;
+    user.write(case(1), "title", "von Alex").await;
+    admin.connect(&server.address()).await;
+    user.connect(&server.address()).await;
+    converge(&server, &[&admin, &user]).await;
+
+    user.answer(case(1), &Answer::KeepMine).await;
+    let state = converge(&server, &[&admin, &user]).await;
+    let missing = Refusal::MissingPermission(Permission::ResolveConflicts);
+    let refused = user.store.refused().await.unwrap();
+    assert!(matches!(&refused[..], [(Entry::Decision(_), refusal)] if *refusal == missing));
+    assert_eq!(state.decisions.iter().count(), 0);
+    assert_eq!(title(&state, case(1)), "von Kim");
+
+    // Die Frage ist noch offen, der Admin kann sie beantworten.
+    admin.answer(case(1), &Answer::KeepMine).await;
+    let state = converge(&server, &[&admin, &user]).await;
+    assert_eq!(state.decisions.iter().count(), 1);
+}
+
 /// Der Abbruch trifft, bevor der Server die Änderung hat.
 #[tokio::test]
 async fn interruption_before_the_server_stores_loses_nothing() {

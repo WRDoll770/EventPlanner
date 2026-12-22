@@ -1,4 +1,29 @@
+use std::{error::Error, fmt};
+
 use crate::{Action, Field, Value};
+
+/// Warum sich ein alter Stand nicht zurückholen lässt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreError {
+    /// Das Gerät hätte danach weder Seriennummer noch Bemerkung.
+    NotRecognizable,
+    /// Zurück im Lager kann nur sein, was gepackt ist.
+    NotPacked,
+    /// Der alte Wert ist beschädigt oder heute nicht erlaubt.
+    Invalid,
+}
+
+impl fmt::Display for RestoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotRecognizable => "Das Gerät braucht eine Seriennummer oder eine Bemerkung.",
+            Self::NotPacked => "Der Eintrag ist nicht als gepackt markiert.",
+            Self::Invalid => "Dieser alte Stand ist nicht gültig.",
+        })
+    }
+}
+
+impl Error for RestoreError {}
 
 /// Eine Angabe beim Bearbeiten: was die Person gesehen hat, was jetzt gilt und
 /// was sie eingegeben hat.

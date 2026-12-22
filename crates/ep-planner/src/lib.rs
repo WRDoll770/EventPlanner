@@ -9,6 +9,7 @@
 
 mod cable;
 mod cabling;
+mod checklist;
 mod draft;
 mod merge;
 mod plan;
@@ -19,6 +20,7 @@ pub use cabling::{
     CableError, Place, Suggested, connect, draw_cable, line_changes, output_label, place_of,
     places, suggest_dmx,
 };
+pub use checklist::checklist_points;
 pub use draft::{
     AXES, CABLE_AREA, CABLE_LENGTH, CableDraft, FeedDraft, LimitsDraft, MAX_NEW_FIXTURES,
     MAX_OUTPUTS, NodeDraft, PatchDraft, Problem, SettingsDraft, TypeDraft, number_text, patch_text,

@@ -35,6 +35,28 @@ pub enum Connection {
     Failing,
 }
 
+impl Connection {
+    /// Warum gerade nichts geht, das nur der Server kann. `None`, wenn es geht.
+    pub fn obstacle(self) -> Option<&'static str> {
+        match self {
+            Self::Online => None,
+            Self::NoServer => Some(
+                "Hier gibt es keinen Server, und ohne ihn gibt es keine Konten. Alles liegt nur \
+                 auf diesem Gerät.",
+            ),
+            Self::Connecting => Some("Die Verbindung zum Server wird gerade aufgebaut."),
+            Self::Offline => Some(
+                "Du bist offline. Konten und Rechte ändert nur der Server, damit eine Änderung \
+                 sofort überall gilt. Sobald die Verbindung wieder steht, geht es hier weiter.",
+            ),
+            Self::Expired => Some("Bitte melde dich neu an."),
+            Self::OtherServer | Self::Failing => {
+                Some("Der Abgleich mit dem Server ist gestört. Oben steht, woran es liegt.")
+            }
+        }
+    }
+}
+
 /// Sitzung, mit der die Seite gerade arbeitet. Das Konto wechselt nur durch
 /// Neuladen, damit nie Daten zweier Konten durcheinandergeraten.
 #[derive(Clone, Copy)]

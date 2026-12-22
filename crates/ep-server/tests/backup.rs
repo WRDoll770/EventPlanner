@@ -1,5 +1,7 @@
 //! Prüft Backup und Wiederherstellung von außen, mit echten Dateien.
 
+mod common;
+
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
@@ -13,6 +15,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use common::http;
 use ep_core::{
     Action, Change, ChangeContent, Field, History, Id, ObjectRef, Timestamp, Value, WallTime,
 };
@@ -22,6 +25,7 @@ use ep_server::{
     backup_is_needed,
 };
 use ep_store::{ContentHash, Delivery, FileLimits, FileStore, Store};
+use serde_json::json;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
@@ -540,6 +544,81 @@ fn program_backs_up_before_updates_and_restores() {
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("replaced-"), "{text}");
+}
+
+/// Das Client-Secret ist nur mit dem Schlüssel neben der Datenbank lesbar. Beide
+/// müssen im Backup sein.
+#[tokio::test(flavor = "multi_thread")]
+async fn login_settings_and_their_secret_are_restored() {
+    const SETTINGS: &str = "/api/oidc/settings";
+    let server = Server::new();
+    let start = || {
+        let path = server.target.path().join("log");
+        let log = fs::File::create(&path).unwrap();
+        let mut command = server.command();
+        // Backups macht dieser Test selbst.
+        command
+            .env_remove("EP_BACKUP_DIR")
+            .env_remove("EP_BACKUP_KEY");
+        let child = command.stdout(log).stderr(Stdio::null()).spawn();
+        (child.unwrap(), path)
+    };
+    // Das Wort nach `text` in einer Zeile des Protokolls.
+    let logged = |path: &Path, text: &str| {
+        let mut found = String::new();
+        wait_for(text, || {
+            let log = fs::read_to_string(path).unwrap();
+            let line = log
+                .split_inclusive('\n')
+                .filter(|line| line.ends_with('\n'));
+            let word = line.filter_map(|line| line.split_once(text)).next();
+            let word = word.and_then(|(_, rest)| rest.split_whitespace().next());
+            found = word.unwrap_or_default().to_owned();
+            !found.is_empty()
+        });
+        found
+    };
+    let credentials = json!({ "name": "Kim", "password": "Kabeltrommel-81" });
+    let sign_in = async |address| {
+        let answer = http(address, "POST", "/api/session", "", &credentials).await;
+        assert_eq!(answer.status, 204);
+        let (_, cookie) = answer.head.split_once("set-cookie: ").unwrap();
+        cookie.split(';').next().unwrap().to_owned()
+    };
+
+    let (mut child, log) = start();
+    let address = logged(&log, "http://").parse().unwrap();
+    let mut setup = credentials.clone();
+    setup["code"] = logged(&log, "zweiter Hauptserver: ").into();
+    let answer = http(address, "POST", "/api/setup", "", &setup).await;
+    assert_eq!(answer.status, 201);
+    let settings = json!({
+        "issuer": "https://login.example.com",
+        "client_id": "event-planner",
+        "client_secret": "Seifenblasen-83",
+        "redirect_urls": ["https://plan.example.com/api/oidc/callback"],
+    });
+    let cookie = sign_in(address).await;
+    let saved = http(address, "PUT", SETTINGS, &cookie, &settings).await;
+    assert_eq!(saved.status, 200);
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    let files = server.open_files();
+    let backup = server.backups(&files).run(SystemTime::now()).await.unwrap();
+    drop(files);
+    clear(server.data.path());
+    server.restore(&backup.path, &server.key).await.unwrap();
+
+    let (mut child, log) = start();
+    let address = logged(&log, "http://").parse().unwrap();
+    let cookie = sign_in(address).await;
+    let restored = http(address, "GET", SETTINGS, &cookie, &json!(null)).await;
+    child.kill().unwrap();
+    child.wait().unwrap();
+    // „Gesetzt“ meldet der Server nur, wenn er das Secret entschlüsseln konnte.
+    assert_eq!(restored.body["draft"]["client_secret_is_set"], true);
+    assert_eq!(restored.body, saved.body);
 }
 
 #[test]

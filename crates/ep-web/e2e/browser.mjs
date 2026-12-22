@@ -185,8 +185,8 @@ export async function setUp(page, server) {
   await heading(page, "Server einrichten").waitFor();
   await page.getByLabel("Einmalcode").fill(server.code);
   await page.getByLabel("Name").fill("Kim");
-  await page.getByLabel("Passwort, mindestens 12 Zeichen").fill(PASSWORD);
-  await page.getByLabel("Passwort wiederholen").fill(PASSWORD);
+  await page.getByLabel("Neues Passwort, mindestens 12 Zeichen").fill(PASSWORD);
+  await page.getByLabel("Neues Passwort wiederholen").fill(PASSWORD);
   await button(page, "Einrichten").click();
   await heading(page, "Projekte").waitFor();
 }
@@ -204,21 +204,21 @@ export const signOut = async (page, confirm) => {
   await heading(page, "Anmelden").waitFor();
 };
 
-/** Legt über die Schnittstelle ein weiteres Konto an, eine Seite dafür fehlt noch. */
-/** Schaltet als angemeldeter Admin ein Recht ein. */
-export const grant = (page, name, permission) =>
+/** Schaltet als angemeldeter Admin ein Recht ein oder mit `enabled = false` aus. */
+export const grant = (page, name, permission, enabled = true) =>
   page.evaluate(
-    async ([name, permission]) => {
+    async ([name, permission, enabled]) => {
       const accounts = await (await fetch("api/accounts")).json();
       const account = accounts.find((one) => one.name === name).id;
       const headers = { "content-type": "application/json" };
-      const body = JSON.stringify({ account, permission, enabled: true });
+      const body = JSON.stringify({ account, permission, enabled });
       const answer = await fetch("api/accounts/permission", { method: "PUT", headers, body });
       if (!answer.ok) throw new Error(`Status ${answer.status}`);
     },
-    [name, permission],
+    [name, permission, enabled],
   );
 
+/** Legt über die Schnittstelle ein weiteres Konto an. */
 export const createAccount = (page, name) =>
   page.evaluate(
     async ([name, password]) => {
