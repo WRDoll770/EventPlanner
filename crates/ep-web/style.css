@@ -356,6 +356,10 @@ dialog:has(.wiki-text) { width: min(920px, 100vw - 24px); }
 .space > canvas.over { cursor: move; }
 .space > canvas.cabling { cursor: crosshair; }
 .space > canvas + canvas { pointer-events: none; }
+.location { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; padding-top: 12px; }
+.location > .shown { display: flex; gap: 10px; align-items: center; min-height: 44px; font-weight: 550; }
+.location > .stacked { flex: 1 1 130px; max-width: 200px; }
+.location > p { flex: 1 1 100%; }
 .space + .empty { position: absolute; inset: 40% 0 auto; pointer-events: none; }
 .grid { fill: none; stroke: var(--line); vector-effect: non-scaling-stroke; }
 .cable { fill: none; stroke: var(--main); stroke-width: 2px; stroke-linejoin: round; opacity: 0.75; vector-effect: non-scaling-stroke; }

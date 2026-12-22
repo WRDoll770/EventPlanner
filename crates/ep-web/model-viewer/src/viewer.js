@@ -1,8 +1,7 @@
 import * as THREE from "three";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { MeshBVH, acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from "three-mesh-bvh";
+import { createLoader, disposeModel } from "./loader.js";
 import { TEMPLATE } from "./template.js";
 import { findStart } from "./start.js";
 
@@ -143,10 +142,7 @@ export function mountViewer(host, { data, start = null, onStart = null }) {
   let home = start; // Startpunkt
   let killY = -40;
 
-  // Ein fremdes Modell darf nichts aus dem Netz nachladen.
-  const manager = new THREE.LoadingManager();
-  manager.setURLModifier((url) => (/^(blob|data):/.test(url) ? url : "data:,"));
-  const loader = new GLTFLoader(manager).setMeshoptDecoder(MeshoptDecoder);
+  const loader = createLoader();
 
   function fail(message) {
     $("loading").hidden = false;
@@ -202,17 +198,6 @@ export function mountViewer(host, { data, start = null, onStart = null }) {
         : "Das Modell konnte nicht gelesen werden. Gebraucht wird eine .glb-Datei.",
     );
   });
-
-  function disposeModel(object) {
-    object.traverse((o) => {
-      if (!o.isMesh) return;
-      o.geometry.dispose();
-      for (const material of [o.material].flat()) {
-        for (const value of Object.values(material)) if (value?.isTexture) value.dispose();
-        material.dispose();
-      }
-    });
-  }
 
   /* ======================================================================
    Hilfsfunktionen Szene

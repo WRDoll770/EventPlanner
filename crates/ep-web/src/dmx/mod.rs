@@ -5,6 +5,7 @@ mod fixture_dialog;
 mod limits_dialog;
 mod line_dialog;
 mod lines;
+mod location;
 mod map;
 mod node_dialog;
 mod page;

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { assertFitsPhone, button, createProject, scenario } from "./browser.mjs";
+import { hall } from "./glb.mjs";
 import { cable, mvr, spots, uuid } from "./mvr.mjs";
 
 const closed = (page) => page.getByRole("dialog").waitFor({ state: "detached" });
@@ -342,7 +343,7 @@ async function drag3d(page, start, end) {
 /** Quer, Tiefe und Höhe eines Nodes in Metern. */
 async function nodePosition(page, name) {
   await button(page, `Node bearbeiten: ${name}`).click();
-  const fields = ["Quer in m", "Tiefe in m", "Höhe in m"].map((label) => page.getByLabel(label).inputValue());
+  const fields = ["Quer in m", "Tiefe in m", "Höhe in m"].map((label) => page.getByRole("dialog").getByLabel(label).inputValue());
   await button(page, "Abbrechen").click();
   await closed(page);
   return (await Promise.all(fields)).map((text) => Number(text.replace(",", ".")));
@@ -474,3 +475,67 @@ scenario("3D auf dem Handy: ein Finger zieht oder dreht, zwei Finger zoomen", as
   const moved = await changed(() => nodePosition(page, "Links"), before);
   assert.ok(moved[0] > before[0] + 0.2, `nicht nach rechts: ${moved}`);
 }, { viewport: { width: 360, height: 640 }, hasTouch: true });
+
+scenario("Location im 3D-Plan zeigen, ausrichten und wiederfinden", async ({ open }) => {
+  const page = await open();
+  await createProject(page, { name: "Sommerfest" });
+  await openDmx(page);
+  await createNode(page, "Links", { x: "4", y: "2" });
+  await show3d(page);
+  const choice = page.getByLabel("Location zeigen");
+  assert.equal(await choice.count(), 0); // ohne Modell gibt es nichts zu zeigen
+
+  await page.getByRole("link", { name: "3D", exact: true }).click();
+  await page.getByLabel("Modell wählen", { exact: true })
+    .setInputFiles({ name: "halle.glb", mimeType: "model/gltf-binary", buffer: hall() });
+  await page.getByRole("heading", { name: "halle.glb" }).waitFor();
+  await openDmx(page);
+  await show3d(page);
+  await choice.waitFor();
+  const empty = await space(page).screenshot();
+  await choice.check();
+  const ready = page.getByText("Die Stelle ist die Mitte des Modells am Boden.");
+  await ready.waitFor();
+  const picture = () => space(page).screenshot().then((image) => image.toString("base64"));
+  const shown = await changed(picture, empty.toString("base64"));
+  // Von selbst steht sie mitten unter dem Plan.
+  assert.equal(await page.getByLabel("Location quer in m").inputValue(), "4");
+  assert.equal(await page.getByLabel("Location Tiefe in m").inputValue(), "2");
+
+  await page.getByLabel("Location drehen in Grad").fill("30");
+  await page.getByLabel("Location quer in m").fill("5.5");
+  await page.getByLabel("Location quer in m").press("Tab");
+  await changed(picture, shown);
+
+  // Durch die Location hindurch lässt sich der Node wie vorher ziehen.
+  const before = await nodePosition(page, "Links");
+  const [x, y] = await find(page, "Node Links");
+  await drag3d(page, [x, y], [x + 60, y]);
+  await changed(() => nodePosition(page, "Links"), before);
+
+  await page.reload();
+  await show3d(page);
+  await ready.waitFor();
+  assert.equal(await choice.isChecked(), true);
+  assert.equal(await page.getByLabel("Location drehen in Grad").inputValue(), "30");
+  assert.equal(await page.getByLabel("Location quer in m").inputValue(), "5.5");
+  await choice.uncheck();
+  await ready.waitFor({ state: "detached" });
+});
+
+scenario("ein kaputtes Modell stört den 3D-Plan nicht", async ({ open }) => {
+  const page = await open();
+  await createProject(page, { name: "Gala" });
+  await page.getByRole("link", { name: "3D", exact: true }).click();
+  // Der Anfang stimmt, der Rest ist abgeschnitten.
+  await page.getByLabel("Modell wählen", { exact: true })
+    .setInputFiles({ name: "kaputt.glb", mimeType: "model/gltf-binary", buffer: hall().subarray(0, 200) });
+  await page.getByRole("heading", { name: "kaputt.glb" }).waitFor();
+  await openDmx(page);
+  await createNode(page, "Links");
+  await show3d(page);
+  await page.getByLabel("Location zeigen").check();
+  await page.getByText("Die Location ließ sich nicht anzeigen.").waitFor();
+  await find(page, "Node Links");
+  await assertFitsPhone(page);
+}, { viewport: { width: 360, height: 640 } });
