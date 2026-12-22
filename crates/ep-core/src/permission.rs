@@ -60,7 +60,7 @@ impl Permission {
 
     const fn applies_to(self, object: Object) -> bool {
         match self {
-            Self::EditProjects => matches!(object, Object::Project(_)),
+            Self::EditProjects => matches!(object, Object::Project(_) | Object::Upload),
             Self::ViewAllFiles => matches!(object, Object::File(_)),
             Self::EditMaterial => matches!(object, Object::Material(_)),
             Self::ResolveConflicts => matches!(object, Object::Conflict(_)),
@@ -98,6 +98,8 @@ pub enum Object {
     /// Ein neuer Tempshare. Er wird nie gespeichert und hat darum keine Kennung.
     TempShare,
     WikiPage(Id),
+    /// Ein Inhalt, den jemand hochlädt. Er gehört noch zu keiner Datei.
+    Upload,
 }
 
 /// Die eingeschalteten Rechte eines Kontos.

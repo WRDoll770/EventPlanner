@@ -22,6 +22,7 @@ mod server_list;
 mod snapshot;
 mod store;
 mod sync;
+mod uploaded_contents;
 mod user_management;
 mod write;
 

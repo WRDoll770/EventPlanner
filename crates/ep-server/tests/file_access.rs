@@ -31,6 +31,15 @@ fn content(number: u8) -> FileContent {
     }
 }
 
+/// Alle dürfen den Inhalt verwenden, den [`add_file`] nennt.
+async fn start() -> Server {
+    let server = Server::start(EDIT).await;
+    for person in [KIM, ALEX] {
+        server.has_uploaded(person, content(1)).await;
+    }
+    server
+}
+
 async fn add_folder(device: &Device, id: Id, title: &str) {
     for action in FileNode::create_folder(&name(title), None) {
         device.change(file(id), action).await;
@@ -137,7 +146,7 @@ async fn settle(server: &Server, devices: &[&Device]) {
 
 #[tokio::test]
 async fn files_arrive_with_a_share_and_leave_with_it() {
-    let server = Server::start(EDIT).await;
+    let server = start().await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
     kim.connect(&server.address()).await;
@@ -182,7 +191,7 @@ async fn files_arrive_with_a_share_and_leave_with_it() {
 
 #[tokio::test]
 async fn changes_of_shares_arrive_after_working_offline() {
-    let server = Server::start(EDIT).await;
+    let server = start().await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
     kim.connect(&server.address()).await;
@@ -207,7 +216,7 @@ async fn changes_of_shares_arrive_after_working_offline() {
 
 #[tokio::test]
 async fn deleted_files_disappear_everywhere_and_come_back() {
-    let server = Server::start(EDIT).await;
+    let server = start().await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
     kim.connect(&server.address()).await;
@@ -240,7 +249,7 @@ async fn deleted_files_disappear_everywhere_and_come_back() {
 
 #[tokio::test]
 async fn own_files_stay_visible_without_a_share() {
-    let server = Server::start(EDIT).await;
+    let server = start().await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
     let mut second = Device::new(&server, ALEX).await;
@@ -258,7 +267,7 @@ async fn own_files_stay_visible_without_a_share() {
 /// Alex benennt offline um, während Kim die Freigabe zurücknimmt.
 #[tokio::test]
 async fn change_without_access_is_refused_with_the_reason() {
-    let server = Server::start(EDIT).await;
+    let server = start().await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
     kim.connect(&server.address()).await;
@@ -293,7 +302,7 @@ async fn change_without_access_is_refused_with_the_reason() {
 /// Freigabe endet.
 #[tokio::test]
 async fn lost_answer_and_lost_access_do_not_block_the_outbox() {
-    let server = Server::start(EDIT).await;
+    let server = start().await;
     let line = Proxy::start(&server).await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
@@ -322,7 +331,7 @@ async fn lost_answer_and_lost_access_do_not_block_the_outbox() {
 
 #[tokio::test]
 async fn permission_to_see_all_files_takes_effect_at_once() {
-    let server = Server::start(EDIT).await;
+    let server = start().await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
     kim.connect(&server.address()).await;
@@ -349,7 +358,7 @@ async fn permission_to_see_all_files_takes_effect_at_once() {
 /// Nach dem Backup fehlen dem Server Dateien und Freigaben.
 #[tokio::test]
 async fn restored_server_gets_files_back_without_showing_them_to_everyone() {
-    let mut server = Server::start(EDIT).await;
+    let mut server = start().await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
     kim.connect(&server.address()).await;
@@ -399,7 +408,7 @@ async fn random_steps(seed: u64) {
         state ^= state << 17;
         state % limit
     };
-    let server = Server::start(EDIT).await;
+    let server = start().await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
     let folders = [200, 201].map(Id::from_u128);

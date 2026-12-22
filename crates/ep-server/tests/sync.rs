@@ -655,9 +655,10 @@ async fn placeholder_says_nothing_about_the_file() {
     let mut kim = Device::new(&server, KIM).await;
     kim.connect(&server.address()).await;
     let secret = case(0xabcdef);
+    let content = format!("{} 77", "ab".repeat(32));
+    server.has_uploaded(KIM, content.parse().unwrap()).await;
     kim.write(secret, "file.name", "Geheim.pdf").await;
-    kim.write(secret, "file.content", &format!("{} 77", "ab".repeat(32)))
-        .await;
+    kim.write(secret, "file.content", &content).await;
     converge(&server, &[&kim]).await;
 
     let mut raw = Raw::open(&server, ALEX).await;

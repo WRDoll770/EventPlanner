@@ -157,6 +157,7 @@ pub const fn refusal_code(refusal: Refusal) -> i64 {
         Refusal::Outdated => 102,
         Refusal::TooLarge => 103,
         Refusal::FileNotShared => 104,
+        Refusal::ContentMissing => 105,
     }
 }
 
@@ -167,6 +168,7 @@ pub fn parse_refusal(code: i64) -> Option<Refusal> {
         102 => Some(Refusal::Outdated),
         103 => Some(Refusal::TooLarge),
         104 => Some(Refusal::FileNotShared),
+        105 => Some(Refusal::ContentMissing),
         _ => parse_permission(code).map(Refusal::MissingPermission),
     }
 }

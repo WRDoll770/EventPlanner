@@ -1,9 +1,9 @@
 //! Prüft Freigaben von Dateien mit einer echten Datenbank.
 
 use ep_core::{
-    Accepted, Account, AccountName, Action, Entry, Field, FileContent, FileName, FileNode, Id,
-    InitialSetup, Known, Permission, PermissionSet, Person, Place, Signature, Term, Value,
-    WallTime,
+    Accepted, Account, AccountName, Action, ContentOrigin, Entry, Field, FileContent, FileName,
+    FileNode, Id, InitialSetup, Known, Permission, PermissionSet, Person, Place, Signature, Term,
+    Value, WallTime,
 };
 use ep_store::{FileAccess, LocalLogin, OidcLogin, ShareError, Store, snapshot};
 use tempfile::TempDir;
@@ -273,6 +273,81 @@ async fn whoever_creates_a_file_may_see_it() {
     accept_from(&store, ALEX, LATER, actions).await;
     assert!(alex_sees(&store, LATER).await);
     assert!(!alex_sees(&store, SOUND).await);
+}
+
+fn content(number: u8) -> FileContent {
+    FileContent {
+        hash: [number; 32],
+        size: number.into(),
+    }
+}
+
+/// `add_file` verwendet Inhalt 1.
+#[tokio::test]
+async fn origin_of_content_follows_uploads_and_shares() {
+    let directory = TempDir::new().unwrap();
+    let store = with_files(&directory).await;
+    let origin = async |account, content| store.content_origin(account, content).await.unwrap();
+    assert_eq!(origin(KIM, content(1)).await, ContentOrigin::Own);
+    assert_eq!(origin(ALEX, content(1)).await, ContentOrigin::HiddenFile);
+    assert_eq!(origin(ALEX, content(2)).await, ContentOrigin::Unknown);
+
+    // Auch über einen Ordner, und danach wieder nicht mehr.
+    share(&store, LIGHT, true).await;
+    assert_eq!(origin(ALEX, content(1)).await, ContentOrigin::Own);
+    share(&store, LIGHT, false).await;
+    assert_eq!(origin(ALEX, content(1)).await, ContentOrigin::HiddenFile);
+
+    let now = WallTime::from_unix_millis(5);
+    for content in [content(1), content(2)] {
+        store.remember_upload(ALEX, content, now).await.unwrap();
+        assert_eq!(origin(ALEX, content).await, ContentOrigin::Own);
+    }
+    assert_eq!(origin(KIM, content(2)).await, ContentOrigin::Unknown);
+    // Die Größe gehört dazu.
+    let other_size = FileContent {
+        size: 9,
+        ..content(2)
+    };
+    assert_eq!(origin(ALEX, other_size).await, ContentOrigin::Unknown);
+}
+
+#[tokio::test]
+async fn every_version_and_recent_uploads_are_needed() {
+    let directory = TempDir::new().unwrap();
+    let store = with_files(&directory).await;
+    let needed = async |cutoff| {
+        let needed = store.needed_contents(WallTime::from_unix_millis(cutoff));
+        let mut hashes: Vec<u8> = needed
+            .await
+            .unwrap()
+            .iter()
+            .map(|hash| hash.as_bytes()[0])
+            .collect();
+        hashes.sort_unstable();
+        hashes
+    };
+    let files = store.project_files(PROJECT).await.unwrap();
+    let plan = &files.nodes[&PLAN];
+    let replace = plan.replace_content(Some(plan), content(2)).unwrap();
+    accept(&store, PLAN, replace).await;
+    accept(&store, PLAN, vec![Action::Delete]).await;
+    for (number, time) in [(3, 100), (4, 200), (5, 100)] {
+        let time = WallTime::from_unix_millis(time);
+        let saved = store.remember_upload(ALEX, content(number), time);
+        saved.await.unwrap();
+    }
+    // Erneutes Hochladen verlängert die Frist.
+    let later = WallTime::from_unix_millis(300);
+    let saved = store.remember_upload(ALEX, content(5), later);
+    saved.await.unwrap();
+
+    assert_eq!(needed(100).await, [1, 2, 3, 4, 5]);
+    assert_eq!(needed(101).await, [1, 2, 4, 5]);
+    // Was nicht mehr geschützt ist, lässt sich auch nicht mehr verwenden.
+    let origin = store.content_origin(ALEX, content(3)).await.unwrap();
+    assert_eq!(origin, ContentOrigin::Unknown);
+    assert_eq!(needed(1000).await, [1, 2]);
 }
 
 /// Daran erkennt Server 1, welche Dateien ihm nach einem Backup fehlen.

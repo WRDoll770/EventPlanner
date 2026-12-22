@@ -220,6 +220,7 @@ impl Store {
             "DELETE FROM app_passwords WHERE account = ?",
             "DELETE FROM permissions WHERE account = ?",
             "DELETE FROM file_shares WHERE account = ?",
+            "DELETE FROM uploaded_contents WHERE account = ?",
             "DELETE FROM oidc_logins WHERE account = ?",
             // Beim lokalen Admin scheitert das, weil die Einrichtung darauf verweist.
             "DELETE FROM local_logins WHERE account = ?",

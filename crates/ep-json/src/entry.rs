@@ -144,7 +144,7 @@ struct StoredTimestamp {
     device: String,
 }
 
-const REFUSALS: [(Refusal, &str); 11] = [
+const REFUSALS: [(Refusal, &str); 12] = [
     (
         Refusal::MissingPermission(Permission::EditProjects),
         "needs_edit_projects",
@@ -174,6 +174,7 @@ const REFUSALS: [(Refusal, &str); 11] = [
     (Refusal::Outdated, "outdated"),
     (Refusal::TooLarge, "too_large"),
     (Refusal::FileNotShared, "file_not_shared"),
+    (Refusal::ContentMissing, "content_missing"),
 ];
 
 impl From<SyncState> for StoredState {

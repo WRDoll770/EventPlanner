@@ -14,7 +14,7 @@ mod download;
 mod range;
 
 pub use download::{Chunk, Download, DownloadStopped, FileStamp, NextStep};
-pub use range::ByteRange;
+pub use range::{ByteRange, RangeNotSatisfiable};
 
 /// Eine laufende oder beendete Weitergabe.
 ///
@@ -180,12 +180,18 @@ impl fmt::Display for TempShareDenied {
             Self::PasswordRequired => "Für diesen Link brauchst du ein Passwort",
             Self::WrongPassword => "Das Passwort ist falsch",
             Self::MustWait(wait) => return wait.fmt(f),
-            Self::RangeNotSatisfiable => "Diesen Teil der Datei gibt es nicht",
+            Self::RangeNotSatisfiable => return RangeNotSatisfiable.fmt(f),
         })
     }
 }
 
 impl Error for TempShareDenied {}
+
+impl From<RangeNotSatisfiable> for TempShareDenied {
+    fn from(_: RangeNotSatisfiable) -> Self {
+        Self::RangeNotSatisfiable
+    }
+}
 
 /// Warum sich ein Tempshare nicht verlängern lässt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

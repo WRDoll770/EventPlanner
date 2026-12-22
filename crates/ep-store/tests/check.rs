@@ -7,9 +7,9 @@ use std::{
 };
 
 use ep_core::{
-    Accepted, Account, AccountName, Action, ChangeContent, Choice, Decision, Entry, Id, Known,
-    MainServer, ObjectRef, Permission, PermissionSet, Person, Place, PublicKey, Scope, ServerList,
-    Signature, SignedServerList, Term, Timestamp, WallTime,
+    Accepted, Account, AccountName, Action, ChangeContent, Choice, Decision, Entry, FileContent,
+    Id, Known, MainServer, ObjectRef, Permission, PermissionSet, Person, Place, PublicKey, Scope,
+    ServerList, Signature, SignedServerList, Term, Timestamp, WallTime,
 };
 use ep_store::{
     AppPassword, LocalLogin, OidcLogin, OidcSettings, SavedOidcSettings, Store, StoreError,
@@ -102,6 +102,11 @@ const DAMAGE: &[(&str, &str, &str)] = &[
         "file_shares",
         "UPDATE file_shares SET entry = x'01'",
         "Spalte entry",
+    ),
+    (
+        "uploaded_contents",
+        "UPDATE uploaded_contents SET hash = x'01'",
+        "Spalte hash",
     ),
     (
         "oidc_settings",
@@ -259,6 +264,11 @@ async fn healthy(path: &Path) {
     };
     assert!(store.add_server_lists(None, &[list]).await.unwrap());
     store.own_secret([3; 32]).await.unwrap();
+    let content = FileContent {
+        hash: [1; 32],
+        size: 1,
+    };
+    store.remember_upload(ALEX, content, NOW).await.unwrap();
     store.close().await;
 
     execute(
