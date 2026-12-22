@@ -88,6 +88,22 @@ const shown = (page) =>
     return (await worker.getNotifications()).map(({ title, body, data }) => ({ title, body, data }));
   });
 
+/**
+ * Zählt in `notified`, was die Seite gemeldet hat. Wiederholt nach `shown` zu
+ * fragen geht nicht: Chromium verwirft dabei jede Benachrichtigung, die gerade
+ * erst entsteht.
+ */
+const countNotifications = (page) =>
+  page.evaluate(() => {
+    const worker = ServiceWorkerRegistration.prototype;
+    const show = worker.showNotification;
+    window.notified = 0;
+    worker.showNotification = async function (...all) {
+      await show.apply(this, all);
+      window.notified += 1;
+    };
+  });
+
 async function eventually(what, check) {
   for (let wait = 0; wait < 80; wait += 1) {
     if (await check()) return;
@@ -239,9 +255,11 @@ scenario("Benachrichtigung, wenn die Seite nicht vorn ist, und keine von stummen
   await kim.page.waitForTimeout(1200);
   assert.deepEqual(await shown(kim.page), []);
 
+  await countNotifications(kim.page);
   await lookAway(kim.page);
   await say(alex.page, "zwei");
-  await eventually("die Benachrichtigung ist da", async () => (await shown(kim.page)).length === 1);
+  await kim.page.waitForFunction(() => window.notified === 1);
+  await kim.page.waitForTimeout(500);
   const [one] = await shown(kim.page);
   assert.equal(one.title, "Alex in Stadtfest");
   assert.equal(one.body, "zwei");
