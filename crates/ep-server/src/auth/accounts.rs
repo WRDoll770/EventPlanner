@@ -116,6 +116,8 @@ pub async fn change_permission(
     if !exists {
         return Err(ApiError::UnknownAccount);
     }
+    // Ohne das Recht „Kurz teilen“ enden laufende Tempshares sofort (E17).
+    temp_share::recheck(&state).await;
     // Davon hängt ab, welche Dateien die Geräte der Person bekommen.
     state.sync.recheck_sign_ins();
     // Ohne das Recht „Kurz teilen“ enden laufende Tempshares sofort (E17).
