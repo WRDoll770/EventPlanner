@@ -153,6 +153,7 @@ scenario("Admins setzen anderen ein neues Passwort", async ({ open, server, anot
   await nav(page, "Personen");
   await button(page, "Neues Passwort: Alex").waitFor();
   // Der lokale Admin bekommt nur auf dem Server selbst ein neues.
+  await page.getByText("ep-server reset-admin-password").waitFor();
   assert.equal(await page.getByRole("button", { name: /^Neues Passwort/ }).count(), 1);
   await button(page, "Neues Passwort: Alex").click();
   const changed = "neues-passwort-fuer-alex";

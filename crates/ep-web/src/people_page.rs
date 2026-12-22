@@ -199,6 +199,7 @@ fn PersonRow(id: Id, people: People) -> impl IntoView {
             .is_some_and(|person| person.is_local && !person.is_admin)
     });
     let is_admin = Memo::new(move |_| person.read().as_ref().is_some_and(|person| person.is_admin));
+    let is_local = Memo::new(move |_| person.read().as_ref().is_some_and(|person| person.is_local));
     let name = Memo::new(move |_| person.read().as_ref().map(|person| person.name.clone()));
     view! {
         <li class="person">
@@ -211,7 +212,17 @@ fn PersonRow(id: Id, people: People) -> impl IntoView {
             </div>
             <Show
                 when=move || !is_admin.get()
-                fallback=|| view! { <p>"Darf alles, auch ohne einzelne Rechte."</p> }
+                fallback=move || {
+                    view! {
+                        <p>"Darf alles, auch ohne einzelne Rechte."</p>
+                        <Show when=move || is_local.get()>
+                            <p class="soft">
+                                "Ist dieses Passwort vergessen, setzt es auf dem Server der Befehl "
+                                <code>"ep-server reset-admin-password"</code> " neu."
+                            </p>
+                        </Show>
+                    }
+                }
             >
                 <fieldset class="rights">
                     <legend class="visually-hidden">
