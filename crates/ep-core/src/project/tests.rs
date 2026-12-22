@@ -1,7 +1,7 @@
 use proptest::prelude::*;
 
 use super::*;
-use crate::{Change, WallTime};
+use crate::{Change, ChangeContent, ConflictView, WallTime};
 
 const PROJECT: Id = Id::from_u128(1);
 const OTHER: Id = Id::from_u128(2);
