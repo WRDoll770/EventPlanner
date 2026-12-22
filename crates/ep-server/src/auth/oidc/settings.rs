@@ -4,7 +4,7 @@
 //! geklappt und der lokale Admin ihn aktiviert hat. Bis dahin bleibt alles, wie
 //! es ist.
 
-use std::{path::Path, sync::Arc};
+use std::{error::Error, io, path::Path, sync::Arc};
 
 use axum::{
     Json,
@@ -12,17 +12,24 @@ use axum::{
     http::{HeaderMap, StatusCode, header::SET_COOKIE},
     response::{AppendHeaders, Html, IntoResponse},
 };
-use ep_store::{OidcSettings as StoredSettings, OidcTrial, SavedOidcSettings, Store, StoreError};
+use ep_store::{
+    OidcSettings as StoredSettings, OidcTrial, SavedOidcSettings, Store, StoreError, TableCopy,
+};
 use openidconnect::{DiscoveryError, core::CoreProviderMetadata};
+use rustls::CertificateError;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{RwLock, RwLockReadGuard};
 use tracing::{error, info, warn};
 
-use super::{Callback, Oidc, secret::SecretKey, trial_state};
+use super::{
+    Callback, Oidc,
+    secret::{Key, SecretKey},
+    trial_state,
+};
 use crate::{
     auth::{Body, LocalAdmin, SignedIn, token::LoginAttempt},
     config::{DEFAULT_ROLES_CLAIM, OidcConfig, parse_issuer, parse_redirect_url},
-    error::{ApiError, PageError},
+    error::{ApiError, PageError, escape_html},
     server::AppState,
 };
 
@@ -31,6 +38,8 @@ use crate::{
 pub struct OidcSettings {
     pub(super) store: Store,
     key: SecretKey,
+    /// Gilt, solange noch nie etwas gespeichert wurde.
+    initial: Option<OidcConfig>,
     current: RwLock<Current>,
 }
 
@@ -67,31 +76,78 @@ impl OidcSettings {
     ) -> Result<Arc<Self>, StoreError> {
         let key = SecretKey::new(data_dir);
         let saved = store.oidc_settings().await?;
-        let current = if saved == SavedOidcSettings::default() {
-            Current {
-                active: initial.map(|config| Arc::new(Oidc::new(config))),
-                ..Current::default()
-            }
-        } else {
-            if initial.is_some() {
-                info!(
-                    "EP_OIDC_… hat keine Wirkung mehr, es gelten die gespeicherten Einstellungen"
-                );
-            }
-            let load = |stored| load(&key, stored).map(|config| Arc::new(Oidc::new(config)));
-            Current {
-                active: saved.active.and_then(load),
-                draft: saved
-                    .draft
-                    .and_then(|(stored, trial)| load(stored).map(|oidc| Draft { oidc, trial })),
-                trial: None,
-            }
-        };
-        Ok(Arc::new(Self {
+        if initial.is_some() && saved != SavedOidcSettings::default() {
+            info!("EP_OIDC_… hat keine Wirkung mehr, es gelten die gespeicherten Einstellungen");
+        }
+        let settings = Self {
             store,
             key,
-            current: RwLock::new(current),
-        }))
+            initial,
+            current: RwLock::default(),
+        };
+        let current = settings.load(saved, &Current::default());
+        if let Some(oidc) = &current.active
+            && oidc.config.access_role.is_none()
+        {
+            warn!(
+                "Für die Anmeldung über Keycloak ist keine Zugangsrolle eingestellt. \
+                 Deshalb kommen darüber nur Admins hinein"
+            );
+        }
+        *settings.current.write().await = current;
+        Ok(Arc::new(settings))
+    }
+
+    /// Macht aus dem Gespeicherten, was gilt. Was sich gegenüber `previous` nicht
+    /// geändert hat, bleibt dasselbe.
+    fn load(&self, saved: SavedOidcSettings, previous: &Current) -> Current {
+        let prepare = |config: OidcConfig| {
+            let draft = previous.draft.as_ref().map(|draft| &draft.oidc);
+            let mut known = previous.active.iter().chain(draft);
+            known
+                .find(|oidc| oidc.config == config)
+                .cloned()
+                .unwrap_or_else(|| Arc::new(Oidc::new(config)))
+        };
+        if saved == SavedOidcSettings::default() {
+            return Current {
+                active: self.initial.clone().map(prepare),
+                ..Current::default()
+            };
+        }
+        let load = |stored| load(&self.key, stored).map(prepare);
+        Current {
+            active: saved.active.and_then(load),
+            draft: saved
+                .draft
+                .and_then(|(stored, trial)| load(stored).map(|oidc| Draft { oidc, trial })),
+            trial: None,
+        }
+    }
+
+    /// Der Schlüssel zum Client-Secret, für Server 2. Darf nur verschlüsselt über
+    /// die Leitung und in kein Protokoll. `None`, wenn es keinen gibt.
+    pub fn key_for_copy(&self) -> io::Result<Option<Key>> {
+        self.key.read()
+    }
+
+    /// Übernimmt auf Server 2 die Tabellen von Server 1 und den Schlüssel dazu.
+    /// Die Einstellungen gelten sofort.
+    ///
+    /// Der Absender muss vorher geprüft sein.
+    pub async fn replace_with_copy(
+        &self,
+        tables: &[TableCopy],
+        key: Option<&Key>,
+    ) -> Result<(), CopyError> {
+        let mut current = self.current.write().await;
+        // Zuerst der Schlüssel. Bricht es danach ab, kommt beides noch einmal.
+        if let Some(key) = key {
+            self.key.replace(key).map_err(CopyError::Key)?;
+        }
+        self.store.replace_with_copy(tables).await?;
+        *current = self.load(self.store.oidc_settings().await?, &current);
+        Ok(())
     }
 
     /// Wonach sich der Server gerade richtet. `None`, wenn es nur lokale Konten gibt.
@@ -134,6 +190,10 @@ impl OidcSettings {
     async fn activate(&self, admin: &SignedIn) -> Result<(), ApiError> {
         let mut current = self.current.write().await;
         let draft = current.draft.clone().ok_or(ApiError::OidcNoDraft)?;
+        // Kann bei Entwürfen fehlen, die es schon vor der Zugangsrolle gab.
+        if draft.oidc.config.access_role.is_none() {
+            return Err(NO_ACCESS_ROLE);
+        }
         if draft.trial.is_none() {
             return Err(ApiError::OidcNotTested);
         }
@@ -200,6 +260,7 @@ impl OidcSettings {
                 .iter()
                 .map(|url| url.url().to_string())
                 .collect(),
+            access_role: config.access_role.clone(),
             admin_role: config.admin_role.clone(),
             roles_claim: config.roles_claim.clone(),
         })
@@ -240,14 +301,28 @@ impl OidcSettings {
     }
 }
 
+/// Server 2 konnte die Kopie nicht speichern.
+#[derive(Debug)]
+pub enum CopyError {
+    Key(io::Error),
+    Store(StoreError),
+}
+
+impl From<StoreError> for CopyError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
 /// Ändert sich etwas davon, enden alle Sitzungen des Anbieters. Entweder gelten
-/// ihre Token nicht mehr oder es steht nicht mehr fest, wer Admin ist.
-fn session_basis(oidc: Option<&Oidc>) -> Option<(&str, &str, Option<&str>, &str)> {
+/// ihre Token nicht mehr oder es steht nicht mehr fest, wer hineindarf und wer Admin
+/// ist.
+fn session_basis(oidc: Option<&Oidc>) -> Option<(&str, &str, [Option<&str>; 2], &str)> {
     oidc.map(|Oidc { config, .. }| {
         (
             config.issuer.as_str(),
             config.client_id.as_str(),
-            config.admin_role.as_deref(),
+            [config.access_role.as_deref(), config.admin_role.as_deref()],
             config.roles_claim.as_str(),
         )
     })
@@ -280,6 +355,7 @@ fn load(key: &SecretKey, stored: StoredSettings) -> Option<OidcConfig> {
         client_id: stored.client_id,
         client_secret,
         redirect_urls,
+        access_role: stored.access_role,
         admin_role: stored.admin_role,
         roles_claim: stored.roles_claim,
     })
@@ -308,11 +384,18 @@ pub struct SettingsRequest {
     #[serde(default)]
     remove_client_secret: bool,
     redirect_urls: Vec<String>,
+    /// Pflicht. Fehlt sie, soll die Antwort das verständlich sagen.
+    #[serde(default)]
+    access_role: Option<String>,
     #[serde(default)]
     admin_role: Option<String>,
     #[serde(default)]
     roles_claim: Option<String>,
 }
+
+const NO_ACCESS_ROLE: ApiError = ApiError::InvalidOidcSetting(
+    "Die Zugangsrolle fehlt. Nur wer sie in Keycloak hat, darf sich hier anmelden",
+);
 
 impl SettingsRequest {
     fn into_config(self, current: &Current) -> Result<OidcConfig, ApiError> {
@@ -337,6 +420,7 @@ impl SettingsRequest {
                 "Es braucht mindestens eine Rücksprungadresse. Jede beginnt mit https:// \
                  und endet mit /api/oidc/callback",
             ))?;
+        let access_role = filled(self.access_role).ok_or(NO_ACCESS_ROLE)?;
 
         let new_secret = self.client_secret.filter(|secret| !secret.is_empty());
         let client_secret = match (new_secret, self.remove_client_secret) {
@@ -371,6 +455,7 @@ impl SettingsRequest {
             client_id,
             client_secret,
             redirect_urls,
+            access_role: Some(access_role),
             admin_role: filled(self.admin_role),
             roles_claim: filled(self.roles_claim).unwrap_or_else(|| DEFAULT_ROLES_CLAIM.to_owned()),
         })
@@ -390,6 +475,9 @@ struct ConfigView {
     /// Mehr erfährt niemand über das Secret.
     client_secret_is_set: bool,
     redirect_urls: Vec<String>,
+    /// Fehlt nur bei Einstellungen, die es schon vor der Zugangsrolle gab, und bei
+    /// Startwerten ohne sie.
+    access_role: Option<String>,
     admin_role: Option<String>,
     roles_claim: String,
 }
@@ -437,6 +525,7 @@ impl ConfigView {
                 .iter()
                 .map(|url| url.url().to_string())
                 .collect(),
+            access_role: config.access_role.clone(),
             admin_role: config.admin_role.clone(),
             roles_claim: config.roles_claim.clone(),
         }
@@ -508,9 +597,8 @@ pub async fn test_provider(
                 "Der Test des Anmeldedienstes ist gescheitert"
             );
             ApiError::OidcProviderUnusable(match error {
-                DiscoveryError::Request(_) => {
-                    "Die Adresse des Anbieters ist nicht erreichbar. Bitte prüf sie und ob \
-                     der Anbieter läuft"
+                DiscoveryError::Request(error) => {
+                    rejected_certificate(&error).map_or(UNREACHABLE, certificate_problem)
                 }
                 DiscoveryError::Validation(_) => {
                     "Der Anbieter nennt sich selbst anders. Bitte trag seine Adresse genau so \
@@ -523,6 +611,46 @@ pub async fn test_provider(
             })
         })?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+const UNREACHABLE: &str = "Die Adresse des Anbieters ist nicht erreichbar. Bitte prüf sie und ob \
+                           der Anbieter läuft";
+
+/// Warum TLS das Zertifikat des Anbieters abgelehnt hat. `None`, wenn die
+/// Verbindung an etwas anderem gescheitert ist.
+pub(super) fn rejected_certificate<'a>(
+    error: &'a (dyn Error + 'static),
+) -> Option<&'a CertificateError> {
+    let mut next = Some(error);
+    while let Some(error) = next {
+        if let Some(rustls::Error::InvalidCertificate(reason)) = error.downcast_ref() {
+            return Some(reason);
+        }
+        // `source` überspringt bei `io::Error` den Fehler, der darin steckt.
+        let wrapped = error.downcast_ref().and_then(io::Error::get_ref);
+        next = match wrapped {
+            Some(wrapped) => Some(wrapped),
+            None => error.source(),
+        };
+    }
+    None
+}
+
+pub(super) fn certificate_problem(reason: &CertificateError) -> &'static str {
+    match reason {
+        CertificateError::Expired | CertificateError::ExpiredContext { .. } => {
+            "Das Zertifikat des Anbieters ist abgelaufen. Bitte erneuere es dort"
+        }
+        CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
+            "Das Zertifikat des Anbieters gilt nicht für diese Adresse. Bitte prüf die \
+             Adresse und das Zertifikat"
+        }
+        _ => {
+            "Der Server vertraut dem Zertifikat des Anbieters nicht. Stammt es von einer \
+             eigenen Zertifizierungsstelle, braucht der Server ihr Stammzertifikat, siehe \
+             docs/server.md"
+        }
+    }
 }
 
 /// Zweiter Schritt des Tests: schickt den Browser zur Probeanmeldung.
@@ -558,6 +686,14 @@ pub async fn finish_trial(
         .await
         .ok_or(ApiError::OidcTrialOutdated)?;
     let (login, _) = oidc.verified_login(headers, attempt, callback).await?;
+    // Sonst ließen sich Einstellungen aktivieren, mit denen niemand hineinkommt, zum
+    // Beispiel weil Keycloak die Rollen nicht ins Token schreibt.
+    if !oidc.allows(&login) {
+        return Err(ApiError::OidcTrialRefused {
+            name: login.name,
+            access_role: oidc.config.access_role.clone(),
+        });
+    }
     let trial = OidcTrial {
         name: login.name.as_str().to_owned(),
         has_admin_role: login.admin_role.is_some(),
@@ -582,11 +718,4 @@ pub async fn finish_trial(
         AppendHeaders([(SET_COOKIE, LoginAttempt::removal_cookie())]),
         Html(page),
     ))
-}
-
-/// Den Namen bestimmt der Anbieter. Er darf auf der Seite nichts auslösen.
-fn escape_html(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }

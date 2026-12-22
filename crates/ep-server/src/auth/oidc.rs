@@ -1,14 +1,15 @@
 //! Anmeldung über Keycloak oder einen anderen OIDC-Anbieter.
 //!
 //! Ablauf „Authorization Code“ mit PKCE. Der Browser bekommt nie ein Token des
-//! Anbieters zu sehen. Der Server prüft es und merkt sich Kennung, Name und
-//! Adminrolle. Aufgehoben wird nur das Token zum Nachfragen, siehe [`recheck`].
+//! Anbieters zu sehen. Der Server prüft es und merkt sich Kennung, Name,
+//! Zugangsrolle und Adminrolle. Aufgehoben wird nur das Token zum Nachfragen, siehe [`recheck`].
 
+pub mod app_login;
 mod recheck;
 mod secret;
 pub mod settings;
 
-use std::{borrow::Cow, error::Error, time::Duration};
+use std::{borrow::Cow, error::Error, sync::Arc, time::Duration};
 
 use axum::{
     extract::{Query, State},
@@ -18,7 +19,7 @@ use axum::{
     },
     response::{AppendHeaders, IntoResponse, Redirect, Response},
 };
-use ep_core::{Account, AccountName, Id, KeycloakAdminRole, Person};
+use ep_core::{Account, AccountName, Id, KeycloakAdminRole, Person, keycloak_allows_login};
 use ep_store::{OidcLogin, RefreshToken};
 use openidconnect::{
     AdditionalClaims, AuthenticationFlow, AuthorizationCode, Client, ClientId, ClientSecret,
@@ -48,8 +49,9 @@ use crate::{
     server::AppState,
 };
 
+use app_login::return_to_app;
 pub use recheck::watch_oidc_logins;
-pub use settings::OidcSettings;
+pub use settings::{CopyError, OidcSettings};
 
 /// So lange darf eine Antwort des Anbieters dauern.
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -57,6 +59,14 @@ const PROVIDER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Damit gilt das Token zum Nachfragen, bis der Anbieter es widerruft. Ohne diese
 /// Angabe endet es bei Keycloak schon nach 30 Minuten Pause.
 const OFFLINE_SCOPE: &str = "offline_access";
+
+/// Eine geprüfte Anmeldung, zu der es noch keine Sitzung gibt.
+struct VerifiedLogin {
+    /// Nach diesen Einstellungen ist sie geprüft.
+    oidc: Arc<Oidc>,
+    login: OidcLogin,
+    refresh_token: Option<RefreshToken>,
+}
 
 /// Alle Angaben im Token, die der Standard nicht kennt. Darunter sind die Rollen.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -114,16 +124,36 @@ impl Oidc {
     }
 
     /// Die Person zu einer gespeicherten Anmeldung. `None`, wenn inzwischen ein
-    /// anderer Anbieter eingestellt ist.
+    /// anderer Anbieter eingestellt ist oder für den Zugang eine andere Rolle nötig ist.
     pub fn person(
         &self,
         account: Account,
         issuer: &str,
-        saved_role: Option<&str>,
+        access_role: Option<&str>,
+        admin_role: Option<&str>,
     ) -> Option<Person> {
         // Auch die Adminrolle kann inzwischen anders heißen.
-        let role = saved_role.and_then(|role| self.admin_role(&[role]));
-        (issuer == self.config.issuer.as_str()).then(|| Person::from_keycloak_login(account, role))
+        let role = admin_role.and_then(|role| self.admin_role(&[role]));
+        (self.is_issuer(issuer) && self.allows_login(access_role, admin_role))
+            .then(|| Person::from_keycloak_login(account, role))
+    }
+
+    pub fn is_issuer(&self, issuer: &str) -> bool {
+        issuer == self.config.issuer.as_str()
+    }
+
+    /// Genügen diese gemerkten Rollen nach den Einstellungen für den Zugang?
+    pub fn allows_login(&self, access_role: Option<&str>, admin_role: Option<&str>) -> bool {
+        let roles: Vec<_> = access_role.into_iter().chain(admin_role).collect();
+        keycloak_allows_login(
+            &roles,
+            self.config.access_role.as_deref(),
+            self.config.admin_role.as_deref(),
+        )
+    }
+
+    fn allows(&self, login: &OidcLogin) -> bool {
+        self.allows_login(login.access_role.as_deref(), login.admin_role.as_deref())
     }
 
     fn admin_role(&self, roles: &[&str]) -> Option<KeycloakAdminRole> {
@@ -163,7 +193,8 @@ impl Oidc {
         Client::from_provider_metadata(metadata, client_id, secret)
     }
 
-    /// Was der Server sich aus den geprüften Angaben eines Tokens merkt.
+    /// Was der Server sich aus den geprüften Angaben eines Tokens merkt. Ob das für
+    /// den Zugang genügt, sagt erst [`Self::allows`].
     fn login(&self, claims: &Claims) -> Option<OidcLogin> {
         let subject = claims.subject().as_str();
         let username = claims.preferred_username().map(|name| name.as_str());
@@ -174,12 +205,14 @@ impl Oidc {
             .find_map(account_name)?;
 
         let roles = self.roles(claims);
+        let access_role = self.config.access_role.clone();
         let admin_role = self.config.admin_role.clone();
         Some(OidcLogin {
             id: account_id(&self.config.issuer, subject),
             name,
             issuer: self.config.issuer.to_string(),
             subject: subject.to_owned(),
+            access_role: access_role.filter(|role| roles.contains(&role.as_str())),
             admin_role: admin_role.filter(|_| self.admin_role(&roles).is_some()),
         })
     }
@@ -191,14 +224,12 @@ impl Oidc {
             .and_then(|key| claims.additional_claims().0.get(key));
         let roles = levels.try_fold(first, |value, key| value.map(|value| value.get(key)));
         let Some(Value::Array(roles)) = roles.flatten() else {
-            if self.config.admin_role.is_some() {
-                // Auch normal, wenn jemand gar keine Rolle hat.
-                info!(
-                    "Das Token enthält keine Rollen unter „{}“. Sollte die Person Admin \
-                     sein, fehlt beim Anmeldedienst eine Einstellung, siehe docs/server.md",
-                    self.config.roles_claim
-                );
-            }
+            // Auch normal, wenn jemand gar keine Rolle hat.
+            info!(
+                "Das Token enthält keine Rollen unter „{}“. Sollte die Person eine haben, \
+                 fehlt beim Anmeldedienst eine Einstellung, siehe docs/server.md",
+                self.config.roles_claim
+            );
             return Vec::new();
         };
         roles.iter().filter_map(Value::as_str).collect()
@@ -379,12 +410,18 @@ pub async fn start(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, PageError> {
+    Ok(begin(&state, &headers, LoginAttempt::generate()).await?)
+}
+
+async fn begin(
+    state: &AppState,
+    headers: &HeaderMap,
+    attempt: LoginAttempt,
+) -> Result<impl IntoResponse + use<>, ApiError> {
     let oidc = state.auth.oidc.active().await;
     let oidc = oidc.ok_or(ApiError::OidcNotConfigured)?;
-    let attempt = LoginAttempt::generate();
-    Ok(oidc
-        .redirect_to_provider(&headers, &attempt, oidc.login_state(&attempt))
-        .await?)
+    oidc.redirect_to_provider(headers, &attempt, oidc.login_state(&attempt))
+        .await
 }
 
 fn verifier(attempt: &LoginAttempt) -> PkceCodeVerifier {
@@ -422,23 +459,22 @@ pub async fn finish(
         .filter(|attempt| oidc.login_state(attempt) == callback.state)
         .ok_or(ApiError::OidcAttemptMissing)?;
     let (login, refresh_token) = oidc.verified_login(&headers, &attempt, callback).await?;
-
-    let still_active = settings.hold(&oidc).await;
-    if still_active.is_none() {
-        return Err(ApiError::OidcAttemptMissing.into());
+    if !oidc.allows(&login) {
+        refuse(&state, &oidc, &login).await?;
+        return Err(ApiError::OidcRoleMissing.into());
     }
-    let token = SessionToken::generate();
-    let now = now();
-    state
-        .store
-        .start_oidc_session(
-            &login,
-            &token.hash(),
-            refresh_token.as_ref(),
-            now,
-            session_end(now),
-        )
-        .await?;
+    let login = VerifiedLogin {
+        oidc,
+        login,
+        refresh_token,
+    };
+    if let Some(app) = attempt.app() {
+        // Eine Anmeldung auf der Website bleibt in diesem Browser, wie sie ist.
+        let removal = AppendHeaders([(SET_COOKIE, LoginAttempt::removal_cookie())]);
+        let redirect = return_to_app(&state.auth.app_logins, &app, login);
+        return Ok((removal, redirect).into_response());
+    }
+    let token = start_session(&state, &login).await?;
     Ok((
         AppendHeaders([
             (SET_COOKIE, token.cookie()),
@@ -447,6 +483,45 @@ pub async fn finish(
         Redirect::to("/"),
     )
         .into_response())
+}
+
+/// Hält fest, dass jemandem die Rolle für den Zugang fehlt. Ist die Person noch
+/// irgendwo angemeldet, endet das jetzt und nicht erst bei der nächsten Nachfrage.
+async fn refuse(state: &AppState, oidc: &Arc<Oidc>, login: &OidcLogin) -> Result<(), ApiError> {
+    info!(
+        account = %login.id,
+        "Eine Anmeldung ist abgelehnt, weil die Rolle für den Zugang fehlt"
+    );
+    let still_active = state.auth.oidc.hold(oidc).await;
+    if still_active.is_some() {
+        state.store.end_oidc_access(login.id).await?;
+    }
+    Ok(())
+}
+
+/// Beginnt die Sitzung, falls die Einstellungen noch gelten, nach denen die
+/// Anmeldung geprüft ist.
+async fn start_session(
+    state: &AppState,
+    verified: &VerifiedLogin,
+) -> Result<SessionToken, ApiError> {
+    let still_active = state.auth.oidc.hold(&verified.oidc).await;
+    if still_active.is_none() {
+        return Err(ApiError::OidcAttemptMissing);
+    }
+    let token = SessionToken::generate();
+    let now = now();
+    state
+        .store
+        .start_oidc_session(
+            &verified.login,
+            &token.hash(),
+            verified.refresh_token.as_ref(),
+            now,
+            session_end(now),
+        )
+        .await?;
+    Ok(token)
 }
 
 #[cfg(test)]

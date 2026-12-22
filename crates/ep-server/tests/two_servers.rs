@@ -2,7 +2,17 @@
 
 mod common;
 
-use std::io::Read;
+use std::{
+    cell::RefCell,
+    fs,
+    io::{self, Read, Write},
+    sync::LazyLock,
+};
+
+use chacha20poly1305::{
+    KeyInit, XChaCha20Poly1305,
+    aead::{Aead, Payload},
+};
 
 use common::{
     ALEX, Device, KIM, Mode, Proxy, Server, case, eventually, http, noise, put_file, title,
@@ -33,6 +43,7 @@ struct Pair {
 impl Pair {
     /// Beide laufen, sind aber noch nicht verbunden.
     async fn new() -> Self {
+        LazyLock::force(&LOGGING);
         let first = Server::start(EDIT).await;
         let second = Server::start_empty().await;
         let line = Proxy::start(&second).await;
@@ -398,6 +409,7 @@ async fn say_hello(
         version,
         server,
         nonce,
+        sealing_key,
         ..
     } = receiver.receive().await.unwrap()
     else {
@@ -411,6 +423,7 @@ async fn say_hello(
         first_nonce: [1; 32],
         second: server,
         second_nonce: nonce.0,
+        sealing_key,
     };
     let proof = FirstMessage::Proof {
         signature: handshake.sign(Side::First, key),
@@ -498,7 +511,7 @@ async fn damaged_file_does_not_hold_up_the_others() {
     let pair = Pair::new().await;
     let damaged = put(&pair.first, &noise(300_000, 3));
     let path = pair.first.folder().join("files/contents");
-    std::fs::write(path.join(damaged.to_string()), noise(300_000, 4)).unwrap();
+    fs::write(path.join(damaged.to_string()), noise(300_000, 4)).unwrap();
     let good = [put(&pair.first, b"eins"), put(&pair.first, b"zwei")];
     let (status, body) = pair.pair(pair.second.code()).await;
     assert_eq!(status, 201, "{body}");
@@ -526,4 +539,110 @@ async fn known_files_are_not_sent_again() {
     pair.complete().await;
     pair.assert_same().await;
     assert!(pair.line.forwarded() < 500_000);
+}
+
+const ISSUER: &str = "https://login.example.com/realms/team";
+
+async fn save_oidc(pair: &Pair, secret: &str) {
+    let settings = json!({
+        "issuer": ISSUER,
+        "client_id": "event-planner",
+        "client_secret": secret,
+        "redirect_urls": ["https://s1.example.com/api/oidc/callback"],
+        "access_role": "planner",
+        "admin_role": "planner-admin",
+    });
+    let path = "/api/oidc/settings";
+    let (status, body) = send(&pair.first, "PUT", path, &pair.admin, &settings).await;
+    assert_eq!(status, 200, "{body}");
+}
+
+fn oidc_key(server: &Server) -> Vec<u8> {
+    fs::read(server.folder().join("oidc-secret.key")).unwrap()
+}
+
+/// Entschlüsselt das Client-Secret nur mit dem, was auf diesem Server liegt.
+async fn client_secret(server: &Server) -> String {
+    let saved = server.store.oidc_settings().await.unwrap();
+    let (settings, _) = saved.draft.unwrap();
+    let encrypted = settings.encrypted_client_secret.unwrap();
+    let (nonce, encrypted) = encrypted.split_first_chunk::<24>().unwrap();
+    let payload = Payload {
+        msg: encrypted,
+        aad: settings.issuer.as_bytes(),
+    };
+    let key: [u8; 32] = oidc_key(server).try_into().unwrap();
+    let secret = XChaCha20Poly1305::new(&key.into()).decrypt(&(*nonce).into(), payload);
+    String::from_utf8(secret.unwrap()).unwrap()
+}
+
+thread_local! {
+    /// Das Protokoll des Tests in diesem Thread, sofern er es aufzeichnet.
+    static LOG: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+}
+
+struct LogWriter;
+
+impl Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        LOG.with_borrow_mut(|log| match log {
+            Some(log) => log.write(bytes),
+            None => Ok(bytes.len()),
+        })
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Gilt für alle Tests, bevor ein Server läuft. `tracing` merkt sich beim ersten
+/// Auftreten einer Meldung, ob sie jemand braucht. Mit einem Empfänger in nur einem
+/// Thread fehlte sie dort, sobald ein anderer Test sie zuerst auslöste.
+static LOGGING: LazyLock<()> = LazyLock::new(|| {
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(|| LogWriter)
+        .init();
+});
+
+#[tokio::test]
+async fn second_server_reads_the_oidc_settings_and_nobody_else_sees_the_secret() {
+    // Alle Aufgaben dieses Tests laufen im selben Thread.
+    LOG.set(Some(Vec::new()));
+
+    let pair = Pair::new().await;
+    pair.line.record();
+    save_oidc(&pair, "erstes-geheimnis").await;
+    let (status, body) = pair.pair(pair.second.code()).await;
+    assert_eq!(status, 201, "{body}");
+    pair.complete().await;
+    pair.assert_same().await;
+    let saved = pair.second.store.oidc_settings().await.unwrap();
+    assert_eq!(saved.draft.unwrap().0.issuer, ISSUER);
+    assert_eq!(client_secret(&pair.second).await, "erstes-geheimnis");
+
+    // Auch eine Änderung im Betrieb und ein neuer Schlüssel kommen an.
+    fs::remove_file(pair.first.folder().join("oidc-secret.key")).unwrap();
+    let old_key = oidc_key(&pair.second);
+    save_oidc(&pair, "zweites-geheimnis").await;
+    pair.assert_same().await;
+    pair.complete().await;
+    assert_ne!(oidc_key(&pair.second), old_key);
+    assert_eq!(client_secret(&pair.second).await, "zweites-geheimnis");
+
+    let line = pair.line.recorded();
+    let log = LOG.take().unwrap();
+    let contains = |bytes: &[u8], part: &[u8]| bytes.windows(part.len()).any(|at| at == part);
+    // Sonst prüfte der Rest nichts.
+    assert!(contains(&line, b"oidc_key") && contains(&line, ISSUER.as_bytes()));
+    assert!(contains(&log, "Server 2 ist verbunden".as_bytes()));
+    for key in [old_key, oidc_key(&pair.second)] {
+        let hex: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+        let debug = format!("{key:?}");
+        for hidden in [&key[..], hex.as_bytes(), debug.as_bytes(), b"geheimnis"] {
+            assert!(!contains(&line, hidden), "auf der Leitung");
+            assert!(!contains(&log, hidden), "im Protokoll");
+        }
+    }
 }

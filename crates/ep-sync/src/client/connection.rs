@@ -9,7 +9,7 @@ use std::{
 };
 
 use ep_core::{Change, ClockOffset, Confirmation, Entry, Id, Refusal, WallTime};
-use ep_store::{Delivery, MainServer};
+use ep_store::{Delivery, MainServer, SignedPlace};
 use futures_util::{
     SinkExt, StreamExt,
     stream::{SplitSink, SplitStream},
@@ -35,7 +35,7 @@ use super::{Problem, Runner, address::Address, random_bytes};
 use crate::{
     ClientMessage, DataState, EntryDigest, Fault, Handshake, Hello, LastKnown, Proof, PublicKey,
     Receipt, RefusalReceipt, SUPPORTED_VERSIONS, ServerMessage, SignedEntry, Standing, Welcome,
-    limits,
+    Withheld, limits,
 };
 
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -54,7 +54,7 @@ pub struct Connection<'a> {
     socket: Socket,
     server: PublicKey,
     account: Id,
-    /// Nummer der letzten gespeicherten Bestätigung.
+    /// Nummer des letzten bekannten Platzes in der Reihenfolge des Servers.
     known: u64,
     /// Fehlt bei älteren Servern.
     data_state: Option<DataState>,
@@ -68,7 +68,7 @@ struct Transit {
     /// für immer warten.
     entries: Mutex<TransitEntries>,
     answered: Notify,
-    /// Nummer der letzten gespeicherten Bestätigung.
+    /// Nummer des letzten bekannten Platzes in der Reihenfolge des Servers.
     known: watch::Sender<u64>,
 }
 
@@ -122,15 +122,16 @@ impl<'a> Connection<'a> {
         handshake.verify_server(&welcome.signature)?;
         trust(runner, &welcome).await?;
 
-        let last = runner.store.last_confirmation().await?;
+        let last = runner.store.last_place().await?;
         let mut known = last.as_ref().map_or(0, |last| last.place.number);
         let proof = ClientMessage::Proof(Proof {
             signature: handshake.sign_as_device(&runner.key),
             last: last.map(|last| LastKnown {
                 place: last.place,
-                signature: last.server_signature,
+                signature: last.signature,
             }),
             data_state: runner.store.data_state().await?,
+            withheld: Some(runner.store.withheld().await?),
         });
         send(&mut socket, &proof).await?;
         let ServerMessage::Ready {
@@ -186,6 +187,7 @@ impl<'a> Connection<'a> {
             runner: self.runner,
             transit: &transit,
             server: self.server,
+            former: None,
         }
         .run(stream);
         let result = tokio::select! {
@@ -330,13 +332,17 @@ struct Receiver<'a> {
     runner: &'a Runner,
     transit: &'a Transit,
     server: PublicKey,
+    /// Einträge aus der Zeit vor dem letzten Neubeginn. Das Gerät liest sie erst,
+    /// wenn der Server etwas davon vorenthält.
+    former: Option<HashMap<EntryDigest, Entry>>,
 }
 
 impl Receiver<'_> {
-    async fn run(self, mut stream: SplitStream<Socket>) -> Result<Infallible, Problem> {
+    async fn run(mut self, mut stream: SplitStream<Socket>) -> Result<Infallible, Problem> {
         loop {
             match receive(&mut stream).await? {
                 ServerMessage::Confirmed(receipts) => self.confirmed(receipts).await?,
+                ServerMessage::Withheld(places) => self.withheld(places).await?,
                 ServerMessage::Refused(refusals) => self.refused(refusals).await?,
                 ServerMessage::Welcome(_) | ServerMessage::Ready { .. } => {
                     return Err(Problem::Protocol("Begrüßung zur falschen Zeit"));
@@ -376,6 +382,46 @@ impl Receiver<'_> {
         drop(transit);
         self.answered();
         Ok(())
+    }
+
+    /// Löscht, was die Person nicht mehr sehen darf, und merkt sich die Plätze.
+    async fn withheld(&mut self, withheld: Vec<Withheld>) -> Result<(), Problem> {
+        let mut transit = self.transit.entries.lock().await;
+        let mut known = *self.transit.known.borrow();
+        let mut places = Vec::with_capacity(withheld.len());
+        let mut entries = Vec::new();
+        for withheld in withheld {
+            withheld.verify(self.server)?;
+            let number = withheld.place.number;
+            if number > known + 1 {
+                return Err(Problem::Protocol("Lücke in den Bestätigungen"));
+            }
+            known = known.max(number);
+            if let Some(entry) = transit.in_flight.remove(&withheld.entry) {
+                entries.push(entry);
+            } else if let Some(entry) = self.former().await?.remove(&withheld.entry) {
+                entries.push(entry);
+            }
+            places.push(SignedPlace {
+                place: withheld.place,
+                signature: withheld.confirmation,
+            });
+        }
+        self.runner.store.withhold(&places, &entries).await?;
+        self.transit.known.send_replace(known);
+        drop(transit);
+        self.answered();
+        Ok(())
+    }
+
+    async fn former(&mut self) -> Result<&mut HashMap<EntryDigest, Entry>, Problem> {
+        if self.former.is_none() {
+            let former = self.runner.store.former_confirmations(u32::MAX).await?;
+            let entries = former.into_iter().map(|former| former.accepted.original());
+            let by_digest = entries.map(|entry| (EntryDigest::of(&entry), entry));
+            self.former = Some(by_digest.collect());
+        }
+        Ok(self.former.get_or_insert_default())
     }
 
     /// Bei einer vorläufigen Bestätigung bleibt Eigenes im Postausgang. Fremdes
