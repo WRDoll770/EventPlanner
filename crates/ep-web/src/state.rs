@@ -6,7 +6,7 @@ use ep_core::{
 use ep_web_store::{Snapshot, StoreError, WebStore};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
-use crate::{power::PowerDialog, protection::Protection};
+use crate::{dmx::DmxDialog, power::PowerDialog, protection::Protection};
 
 const NOTICE_DURATION: Duration = Duration::from_secs(7);
 
@@ -25,6 +25,8 @@ pub enum Dialog {
     Quantity(PackingEntry),
     /// Ein Fenster des Stromplaners für dieses Projekt.
     Power(Id, PowerDialog),
+    /// Ein Fenster des DMX-Planers für dieses Projekt.
+    Dmx(Id, DmxDialog),
     Delete(Deletion),
 }
 

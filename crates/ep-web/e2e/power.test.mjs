@@ -1,48 +1,8 @@
 import assert from "node:assert/strict";
 import { assertFitsPhone, button, createProject, scenario } from "./browser.mjs";
+import { mvr, spots } from "./mvr.mjs";
 
 const SAFETY = "Eine Elektrofachkraft muss den Plan prüfen.";
-
-function crc32(bytes) {
-  let crc = ~0;
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-  }
-  return ~crc >>> 0;
-}
-
-/** Ein ZIP-Archiv mit einer einzigen, nicht gepackten Datei. */
-function zip(name, text) {
-  const [file, data] = [Buffer.from(name), Buffer.from(text)];
-  const shared = Buffer.alloc(26);
-  shared.writeUInt16LE(20, 0);
-  shared.writeUInt32LE(crc32(data), 10);
-  shared.writeUInt32LE(data.length, 14);
-  shared.writeUInt32LE(data.length, 18);
-  shared.writeUInt16LE(file.length, 22);
-  const local = Buffer.concat([Buffer.from("PK\x03\x04"), shared, file, data]);
-  const central = Buffer.concat([Buffer.from("PK\x01\x02\x14\0"), shared, Buffer.alloc(14), file]);
-  const end = Buffer.alloc(22);
-  end.write("PK\x05\x06");
-  end.writeUInt16LE(1, 8);
-  end.writeUInt16LE(1, 10);
-  end.writeUInt32LE(central.length, 12);
-  end.writeUInt32LE(local.length, 16);
-  return Buffer.concat([local, central, end]);
-}
-
-/** Eine selbst erzeugte MVR-Datei mit gleichen Scheinwerfern, ohne Leistung. */
-function mvr(count) {
-  const fixtures = Array.from({ length: count }, (_, index) => `
-    <Fixture uuid="0000000${index + 1}-aaaa-bbbb-cccc-000000000000" name="Spot ${index + 1}">
-      <Matrix>{1,0,0}{0,1,0}{0,0,1}{${index * 1000},0,6000}</Matrix>
-      <GDTFSpec>Muster@Spot.gdtf</GDTFSpec><GDTFMode>Standard</GDTFMode><FixtureID>${101 + index}</FixtureID>
-    </Fixture>`);
-  const xml = `<?xml version="1.0"?><GeneralSceneDescription verMajor="1" verMinor="6"><Scene><Layers>
-    <Layer name="Licht"><ChildList>${fixtures.join("")}</ChildList></Layer></Layers></Scene></GeneralSceneDescription>`;
-  return { name: "buehne.mvr", mimeType: "application/octet-stream", buffer: zip("GeneralSceneDescription.xml", xml) };
-}
 
 const closed = (page) => page.getByRole("dialog").waitFor({ state: "detached" });
 const openPower = (page) => page.getByRole("link", { name: "Strom", exact: true }).click();
@@ -84,7 +44,7 @@ scenario("MVR laden, Leistung eintragen, verteilen, umhängen, neu laden", async
   const page = await open();
   await createProject(page, { name: "Winterklang" });
   await openPower(page);
-  await loadMvr(page, mvr(4));
+  await loadMvr(page, mvr(spots(4)));
   await page.getByText("4 Geräte von 1 Gerätetyp gefunden. Bei 1 davon fehlt die Leistung.").waitFor();
   await button(page, "Übernehmen").click();
   await closed(page);
@@ -128,7 +88,7 @@ scenario("MVR laden, Leistung eintragen, verteilen, umhängen, neu laden", async
   await button(page, "Vorschlag berechnen").click();
   await page.getByText(/^(Vorschlag gespeichert|Der Vorschlag ist derselbe wie bisher)\.$/).waitFor();
   await moved.waitFor();
-  await loadMvr(page, mvr(5));
+  await loadMvr(page, mvr(spots(5)));
   await button(page, "Übernehmen").click();
   await page.getByText("1 Gerät übernommen. 4 waren schon da und bleiben, wie sie sind.").waitFor();
   await page.getByText("5 Geräte, Licht, je 1500 W").waitFor();
@@ -236,7 +196,7 @@ scenario("falsche Dateien ändern nichts", async ({ open }) => {
   await loadMvr(page, { name: "foto.mvr", mimeType: "", buffer: Buffer.from("kein Archiv") });
   await page.getByText("Die Datei ist kein lesbares ZIP-Archiv").waitFor();
   assert.equal(await button(page, "Übernehmen").isDisabled(), true);
-  await page.getByLabel("MVR-Datei").setInputFiles(mvr(0));
+  await page.getByLabel("MVR-Datei").setInputFiles(mvr(spots(0)));
   await page.getByText("In der Datei sind keine Geräte.").waitFor();
   await button(page, "Abbrechen").click();
   await page.getByText("Noch keine Geräte.").waitFor();

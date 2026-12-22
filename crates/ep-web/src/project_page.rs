@@ -3,6 +3,7 @@ use leptos::prelude::*;
 
 use crate::{
     browser::today,
+    dmx::DmxPage,
     format,
     packing_list::PackingList,
     power::PowerPage,
@@ -17,6 +18,7 @@ pub enum Tab {
     Overview,
     PackingList,
     Power,
+    Dmx,
 }
 
 #[component]
@@ -36,6 +38,7 @@ pub fn ProjectPage(id: Id, tab: Tab) -> impl IntoView {
                 <TabLink route=Route::Project(id) text="Überblick" on=tab == Tab::Overview />
                 <TabLink route=Route::PackingList(id) text="Packliste" on=tab == Tab::PackingList />
                 <TabLink route=Route::Power(id) text="Strom" on=tab == Tab::Power />
+                <TabLink route=Route::Dmx(id) text="DMX" on=tab == Tab::Dmx />
             </nav>
             {match tab {
                 Tab::Overview => {
@@ -43,6 +46,7 @@ pub fn ProjectPage(id: Id, tab: Tab) -> impl IntoView {
                 }
                 Tab::PackingList => view! { <PackingList project=id /> }.into_any(),
                 Tab::Power => view! { <PowerPage project=id /> }.into_any(),
+                Tab::Dmx => view! { <DmxPage project=id /> }.into_any(),
             }}
         </Show>
     }

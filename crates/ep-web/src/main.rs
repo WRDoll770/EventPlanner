@@ -4,6 +4,7 @@ mod app;
 mod browser;
 mod delete_dialog;
 mod dialog;
+mod dmx;
 mod form;
 mod format;
 mod packing_list;

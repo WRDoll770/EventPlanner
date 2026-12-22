@@ -1,19 +1,25 @@
 //! Verbindet den Rechenkern `planner-core` mit dem Verlauf aus `ep-core`.
 //!
-//! Zuleitungen, Gerätetypen und Geräte sind eigene Objekte im Projekt, jede
+//! Zuleitungen, Gerätetypen, Geräte, Nodes und DMX-Linien sind eigene Objekte im Projekt, jede
 //! Angabe ein eigenes Feld. So lassen sich Änderungen mehrerer Personen
 //! zusammenführen. Die Annahmen stehen beim Projekt selbst, damit zwei Geräte
 //! ohne Verbindung sie nicht doppelt anlegen.
 //!
 //! Dieses Paket greift nicht auf Netz, Uhr, Zufall oder Dateien zu.
 
+mod cabling;
 mod draft;
 mod merge;
 mod plan;
 mod record;
 
+pub use cabling::{
+    CableError, Place, Suggested, connect, draw_cable, line_changes, output_label, place_of,
+    places, suggest_dmx,
+};
 pub use draft::{
-    FeedDraft, MAX_NEW_FIXTURES, Problem, SettingsDraft, TypeDraft, number_text, read_count,
+    AXES, FeedDraft, LimitsDraft, MAX_NEW_FIXTURES, MAX_OUTPUTS, NodeDraft, PatchDraft, Problem,
+    SettingsDraft, TypeDraft, number_text, patch_text, read_count,
 };
 pub use merge::{Merged, merge};
 pub use plan::{circuit_label, load, natural_key, new_fixtures, suggest};
@@ -55,10 +61,28 @@ pub mod field {
     /// Kennung in der importierten Datei.
     pub const FIXTURE_ORIGIN: &str = "fixture.origin";
 
+    pub const NODE_NAME: &str = "node.name";
+    pub const NODE_POSITION: &str = "node.position_mm";
+    /// Universum je Ausgang, „-“ heißt frei wählbar.
+    pub const NODE_OUTPUTS: &str = "node.outputs";
+    /// Kennung in der importierten Datei.
+    pub const NODE_ORIGIN: &str = "node.origin";
+
+    /// Node und Ausgang ab 1. Fehlt bei Linien, deren Node noch offen ist.
+    pub const LINE_OUTPUT: &str = "dmx_line.output";
+    pub const LINE_UNIVERSE: &str = "dmx_line.universe";
+    /// Geräte in Reihenfolge und ob sie von Hand gewählt ist, aus demselben
+    /// Grund wie bei [`FIXTURE_CIRCUIT`] zusammen.
+    pub const LINE_FIXTURES: &str = "dmx_line.fixtures";
+
     pub const VOLTAGE: &str = "power.millivolts";
     pub const COS_PHI: &str = "power.cos_phi_thousandths";
     pub const RESERVE: &str = "power.reserve_thousandths";
     pub const SIMULTANEITY: &str = "power.simultaneity_thousandths";
     pub const IMBALANCE: &str = "power.max_imbalance_thousandths";
     pub const MAX_PER_CIRCUIT: &str = "power.max_per_circuit";
+
+    pub const MAX_PER_LINE: &str = "dmx.max_per_line";
+    pub const MAX_LINE_LENGTH: &str = "dmx.max_line_mm";
+    pub const CABLE_SLACK: &str = "dmx.slack_mm";
 }

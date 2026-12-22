@@ -1,10 +1,11 @@
 //! Pläne speichern, lesen, zusammenführen und verteilen.
 
-use ep_core::{
-    Action, Change, Field, History, Id, ObjectRef, Project, UpdateError, Value, WallTime,
-};
+mod common;
+
+use common::{PROJECT, Store, id, object};
+use ep_core::{Action, Field, ObjectRef, Project, UpdateError, Value};
 use ep_planner::{
-    Record, circuit_label, create, field, find, load, merge, natural_key, new_fixtures, rebase,
+    Merged, Record, circuit_label, create, field, find, load, natural_key, new_fixtures, rebase,
     suggest, update,
 };
 use planner_core::{
@@ -13,67 +14,6 @@ use planner_core::{
     power,
 };
 use proptest::{collection, option, prelude::*};
-
-const PROJECT: Id = Id::from_u128(1);
-
-fn id(value: u128) -> Id {
-    Id::from_u128(value)
-}
-
-fn object(value: u128) -> ObjectRef {
-    ObjectRef {
-        project: PROJECT,
-        object: id(value),
-    }
-}
-
-#[derive(Default)]
-struct Store {
-    history: History,
-    next: u128,
-}
-
-impl Store {
-    fn new_id(&mut self) -> Id {
-        self.next += 1;
-        id(1_000_000 + self.next)
-    }
-
-    fn write(&mut self, changes: impl IntoIterator<Item = (ObjectRef, Action)>) {
-        for (object, action) in changes {
-            let new = self.new_id();
-            let now = WallTime::from_unix_millis(1);
-            let content = self
-                .history
-                .next_change(new, now, id(2), id(3), object, action)
-                .unwrap();
-            self.history.insert(Change {
-                content,
-                signature: None,
-            });
-        }
-    }
-
-    fn add<R: Record>(&mut self, at: u128, record: &R) {
-        self.write(
-            create(record)
-                .into_iter()
-                .map(|action| (object(at), action)),
-        );
-    }
-
-    fn import(&mut self, import: &Import) -> (usize, usize) {
-        let mut next = self.next + 5_000_000;
-        let merged = merge(&self.history, PROJECT, import, || {
-            next += 1;
-            Ok::<_, ()>(id(next))
-        })
-        .unwrap();
-        self.next += 10_000;
-        self.write(merged.changes);
-        (merged.added, merged.known)
-    }
-}
 
 fn kind(at: u128, name: &str, watts: Option<f64>) -> FixtureType {
     FixtureType {
@@ -273,6 +213,9 @@ fn stored_form_stays_the_same() {
             ("power.simultaneity_thousandths", Value::Integer(1000)),
             ("power.max_imbalance_thousandths", Value::Integer(250)),
             ("power.max_per_circuit", Value::Integer(0)),
+            ("dmx.max_per_line", Value::Integer(24)),
+            ("dmx.max_line_mm", Value::Integer(300_000)),
+            ("dmx.slack_mm", Value::Integer(1000)),
         ]
     );
 }
@@ -403,6 +346,10 @@ fn fixtures_of_a_deleted_feed_have_no_circuit() {
     assert_eq!(circuit_label(&plan, circuit), None);
 }
 
+fn counts(merged: Merged) -> (usize, usize) {
+    (merged.added, merged.known)
+}
+
 fn imported(fixtures: &[(&str, &str)]) -> Import {
     Import {
         types: vec![FixtureType {
@@ -426,7 +373,7 @@ fn imported(fixtures: &[(&str, &str)]) -> Import {
 fn loading_a_file_twice_adds_nothing_and_keeps_edits() {
     let mut store = Store::default();
     let import = imported(&[("aaaa", "Spot 1"), ("bbbb", "Spot 2")]);
-    assert_eq!(store.import(&import), (2, 0));
+    assert_eq!(counts(store.import(&import)), (2, 0));
     let plan = load(&store.history, PROJECT);
     let before = plan.types[0].clone();
     let with_watts = FixtureType {
@@ -446,7 +393,7 @@ fn loading_a_file_twice_adds_nothing_and_keeps_edits() {
     for fixture in &mut import.fixtures {
         fixture.type_id = "acme@spot.gdtf|Mode 1".to_owned();
     }
-    assert_eq!(store.import(&import), (1, 2));
+    assert_eq!(counts(store.import(&import)), (1, 2));
     let plan = load(&store.history, PROJECT);
     assert_eq!(plan.types, [with_watts]);
     let names: Vec<_> = plan.fixtures.iter().map(|one| one.name.as_str()).collect();
@@ -456,9 +403,18 @@ fn loading_a_file_twice_adds_nothing_and_keeps_edits() {
 #[test]
 fn generated_file_ids_do_not_hide_other_devices() {
     let mut store = Store::default();
-    assert_eq!(store.import(&imported(&[("mvr-0", "Spot 1")])), (1, 0));
-    assert_eq!(store.import(&imported(&[("mvr-0", "Wash 1")])), (1, 0));
-    assert_eq!(store.import(&imported(&[("mvr-0", "Spot 1")])), (0, 1));
+    assert_eq!(
+        counts(store.import(&imported(&[("mvr-0", "Spot 1")]))),
+        (1, 0)
+    );
+    assert_eq!(
+        counts(store.import(&imported(&[("mvr-0", "Wash 1")]))),
+        (1, 0)
+    );
+    assert_eq!(
+        counts(store.import(&imported(&[("mvr-0", "Spot 1")]))),
+        (0, 1)
+    );
 }
 
 #[test]
@@ -469,7 +425,7 @@ fn deleted_devices_can_be_loaded_again() {
     let plan = load(&store.history, PROJECT);
     let gone = ep_planner::object(PROJECT, &plan.fixtures[0].id).unwrap();
     store.write([(gone, Action::Delete)]);
-    assert_eq!(store.import(&import), (1, 0));
+    assert_eq!(counts(store.import(&import)), (1, 0));
     assert_eq!(load(&store.history, PROJECT).fixtures.len(), 1);
 }
 
@@ -482,6 +438,9 @@ fn new_fixtures_continue_the_numbers() {
     let names: Vec<_> = new.iter().map(|(_, one)| one.name.as_str()).collect();
     assert_eq!(names, ["Spot 3", "Spot 4"]);
     assert!(new.iter().all(|(_, one)| one.type_id == spot.id));
+    // In der Draufsicht liegt keines auf einem anderen.
+    let places: Vec<_> = new.iter().map(|(_, one)| (one.x, one.y)).collect();
+    assert_eq!(places, [(0.0, -1.0), (1.0, -1.0)]);
 }
 
 #[test]

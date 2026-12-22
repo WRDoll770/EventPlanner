@@ -100,6 +100,8 @@ fn kette_ab_node() {
     assert_eq!(r.nodes.len(), 1);
     assert_eq!((r.nodes[0].name.as_str(), r.nodes[0].x), ("n", 2.0));
     assert_eq!(r.nodes[0].ports, [None, None]);
+    // Dieselbe Kennung wie in der Datei, damit man den Node beim nächsten Laden wiedererkennt.
+    assert_eq!(r.nodes[0].id, "n");
     let [l] = r.lines.as_slice() else {
         panic!("{:?}", r.lines)
     };

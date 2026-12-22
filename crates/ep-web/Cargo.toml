@@ -26,6 +26,7 @@ version = "0.3.107"
 features = [
   "Blob",
   "Document",
+  "DomRect",
   "Element",
   "File",
   "FileList",
@@ -33,11 +34,14 @@ features = [
   "HtmlElement",
   "HtmlInputElement",
   "Location",
+  "MouseEvent",
   "Navigator",
   "Node",
+  "PointerEvent",
   "ServiceWorkerContainer",
   "Storage",
   "StorageManager",
   "ValidityState",
+  "WheelEvent",
   "Window",
 ]

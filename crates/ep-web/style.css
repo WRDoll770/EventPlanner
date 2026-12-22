@@ -264,3 +264,43 @@ progress { width: 100%; height: 10px; accent-color: var(--main); }
   .meter { grid-template-columns: 28px minmax(0, 1fr); }
   .meter span { grid-column: 2; }
 }
+
+/* DMX-Planer */
+.map { display: grid; gap: 12px; }
+.map-tools { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.map-tools > select { flex: 1 1 170px; max-width: 260px; }
+.zoom { display: flex; gap: 8px; }
+.map-area { position: relative; }
+.map-area > .problem { position: absolute; inset: auto 10px 10px; padding: 10px 14px; border: 1px solid var(--hot); border-radius: 8px; background: var(--bg); pointer-events: none; }
+.map-area > svg { display: block; width: 100%; height: clamp(300px, 60vh, 640px); border: 1px solid var(--line); border-radius: 10px; background: var(--field); touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
+.map-area > svg.cabling { cursor: crosshair; }
+.grid { fill: none; stroke: var(--line); vector-effect: non-scaling-stroke; }
+.cable { fill: none; stroke: var(--main); stroke-width: 2px; stroke-linejoin: round; opacity: 0.75; vector-effect: non-scaling-stroke; }
+.cable.fault { stroke: var(--hot); stroke-width: 3px; stroke-dasharray: 8 5; opacity: 1; }
+.cable.new { stroke: var(--soft); stroke-dasharray: 5 5; }
+.cable.new.fits { stroke: var(--main); stroke-width: 4px; stroke-dasharray: none; }
+.symbol { transform: scale(var(--symbol)); }
+.symbol text { font-size: 11px; font-weight: 550; text-anchor: middle; fill: var(--ink); paint-order: stroke; stroke: var(--field); stroke-width: 3px; }
+.symbol .address { fill: var(--soft); }
+.symbol .sign { font-size: 15px; font-weight: 800; fill: var(--field); stroke: none; }
+.map-area > svg:not(.numbers) .number, .map-area > svg:not(.addresses) .address { display: none; }
+.ready { fill: var(--main); }
+.open { fill: var(--field); stroke: var(--main); stroke-width: 2.5px; }
+.silent { fill: var(--field); stroke: var(--soft); stroke-width: 1.5px; stroke-dasharray: 3 3; }
+.symbol .fault { fill: var(--hot); }
+.node { fill: var(--ink); stroke: var(--field); stroke-width: 2px; }
+.target .symbol > :is(circle, rect) { stroke: var(--hot); stroke-width: 4px; }
+.map .dim { opacity: 0.18; }
+.universe { display: grid; gap: 6px; padding: 12px 10px 4px; border-bottom: 1px solid var(--line); }
+.usage { display: block; width: 100%; height: 18px; border-radius: 4px; background: var(--panel); }
+.usage rect { fill: var(--main); }
+.usage rect.fault { fill: var(--hot); }
+.row-text > span.problem { color: var(--hot); }
+.outputs { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 12px; padding-top: 10px; }
+.outputs.wide { grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); padding-top: 0; }
+.outputs label, .stacked { display: grid; gap: 5px; font-weight: 550; font-size: 15px; }
+.outputs input, .stacked select { font-weight: 400; font-size: 16px; }
+@media (max-width: 600px) {
+  .map-tools > * { flex: 1 1 100%; max-width: none; }
+  .zoom .button { flex: 1; }
+}

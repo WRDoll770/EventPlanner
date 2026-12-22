@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use ep_core::{Action, Field, History, Id, ObjectRef, ObjectState, UpdateError, Value};
-use planner_core::model::{Feed, Fixture, FixtureType, Patch, Settings, Trade};
+use planner_core::model::{Feed, Fixture, FixtureType, Line, Node, Patch, Settings, Trade};
 
 use crate::field::*;
 
@@ -176,8 +176,6 @@ impl Record for FixtureType {
 
 impl Record for Fixture {
     fn values(&self) -> Vec<(&'static str, Value)> {
-        let position = [self.x, self.y, self.z].map(|metres| (metres * 1000.0).round() as i64);
-        let [x, y, z] = position;
         let patch: Vec<String> = self
             .patch
             .iter()
@@ -193,14 +191,7 @@ impl Record for Fixture {
             ),
             (FIXTURE_NAME, text(&self.name)),
             (FIXTURE_NUMBER, text(&self.fid)),
-            (
-                FIXTURE_POSITION,
-                if position == [0; 3] {
-                    Value::Empty
-                } else {
-                    Value::Text(format!("{x}/{y}/{z}"))
-                },
-            ),
+            (FIXTURE_POSITION, position([self.x, self.y, self.z])),
             (FIXTURE_PATCH, text(&patch.join(","))),
             (FIXTURE_SHARED_ADDRESS, Value::Bool(self.shared_address)),
             (
@@ -221,11 +212,7 @@ impl Record for Fixture {
         let Some(Value::Id(type_id)) = get(FIXTURE_TYPE) else {
             return None;
         };
-        let position = read_text(get(FIXTURE_POSITION));
-        let mut metres = position
-            .split('/')
-            .map(|part| part.parse::<i64>().map_or(0.0, |mm| mm as f64 / 1000.0));
-        let mut metres = || metres.next().unwrap_or_default();
+        let [x, y, z] = read_position(get(FIXTURE_POSITION));
         let circuit = read_text(get(FIXTURE_CIRCUIT));
         let circuit = circuit.split_once(' ');
         let patch = read_text(get(FIXTURE_PATCH));
@@ -234,9 +221,9 @@ impl Record for Fixture {
             type_id: type_id.to_string(),
             name: read_text(get(FIXTURE_NAME)),
             fid: read_text(get(FIXTURE_NUMBER)),
-            x: metres(),
-            y: metres(),
-            z: metres(),
+            x,
+            y,
+            z,
             patch: if patch.is_empty() {
                 Vec::new()
             } else {
@@ -260,6 +247,9 @@ impl Record for Settings {
             (SIMULTANEITY, thousandths(self.simultaneity)),
             (IMBALANCE, thousandths(self.max_imbalance)),
             (MAX_PER_CIRCUIT, number(self.max_per_circuit)),
+            (MAX_PER_LINE, number(self.max_per_line)),
+            (MAX_LINE_LENGTH, thousandths(self.max_line_m)),
+            (CABLE_SLACK, thousandths(self.slack_m)),
         ]
     }
 
@@ -273,7 +263,90 @@ impl Record for Settings {
             simultaneity: read(SIMULTANEITY, default.simultaneity),
             max_imbalance: read(IMBALANCE, default.max_imbalance),
             max_per_circuit: read_number(get(MAX_PER_CIRCUIT)).unwrap_or(default.max_per_circuit),
+            max_per_line: read_number(get(MAX_PER_LINE)).unwrap_or(default.max_per_line),
+            max_line_m: read(MAX_LINE_LENGTH, default.max_line_m),
+            slack_m: read(CABLE_SLACK, default.slack_m),
             ..default
+        })
+    }
+}
+
+impl Record for Node {
+    fn values(&self) -> Vec<(&'static str, Value)> {
+        let ports: Vec<String> = self
+            .ports
+            .iter()
+            .map(|port| port.map_or("-".to_owned(), |universe| universe.to_string()))
+            .collect();
+        vec![
+            // Auch ohne Ausgänge ein Text, denn daran erkennt man einen Node.
+            (NODE_OUTPUTS, Value::Text(ports.join(","))),
+            (NODE_NAME, text(&self.name)),
+            (NODE_POSITION, position([self.x, self.y, self.z])),
+        ]
+    }
+
+    fn from_values<'a>(id: Id, get: impl Fn(&str) -> Option<&'a Value>) -> Option<Self> {
+        let Some(Value::Text(ports)) = get(NODE_OUTPUTS) else {
+            return None;
+        };
+        let [x, y, z] = read_position(get(NODE_POSITION));
+        Some(Self {
+            id: id.to_string(),
+            name: read_text(get(NODE_NAME)),
+            x,
+            y,
+            z,
+            ports: ports
+                .split(',')
+                .filter(|port| !port.is_empty())
+                .map(|port| port.parse().ok())
+                .collect(),
+        })
+    }
+}
+
+impl Record for Line {
+    fn values(&self) -> Vec<(&'static str, Value)> {
+        let chosen = if self.locked { BY_HAND } else { AUTOMATIC };
+        vec![
+            (
+                LINE_FIXTURES,
+                Value::Text(format!("{chosen} {}", self.fixtures.join(","))),
+            ),
+            (
+                LINE_OUTPUT,
+                if self.node.is_empty() {
+                    Value::Empty
+                } else {
+                    Value::Text(format!("{}/{}", self.node, self.port.saturating_add(1)))
+                },
+            ),
+            (LINE_UNIVERSE, number(self.universe)),
+        ]
+    }
+
+    fn from_values<'a>(id: Id, get: impl Fn(&str) -> Option<&'a Value>) -> Option<Self> {
+        let Some(Value::Text(fixtures)) = get(LINE_FIXTURES) else {
+            return None;
+        };
+        let (chosen, fixtures) = fixtures.split_once(' ')?;
+        let output = read_text(get(LINE_OUTPUT));
+        let output = output
+            .split_once('/')
+            .and_then(|(node, port)| Some((node, port.parse::<usize>().ok()?.checked_sub(1)?)));
+        let (node, port) = output.unwrap_or_default();
+        Some(Self {
+            id: id.to_string(),
+            node: node.to_owned(),
+            port,
+            universe: read_number(get(LINE_UNIVERSE)).unwrap_or_default(),
+            fixtures: fixtures
+                .split(',')
+                .filter(|fixture| !fixture.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            locked: chosen == BY_HAND,
         })
     }
 }
@@ -306,6 +379,24 @@ fn read_patch(text: &str) -> Option<Patch> {
         universe: universe.parse().ok()?,
         address: address.parse().ok()?,
     })
+}
+
+fn position(metres: [f64; 3]) -> Value {
+    let position = metres.map(|metres| (metres * 1000.0).round() as i64);
+    let [x, y, z] = position;
+    if position == [0; 3] {
+        Value::Empty
+    } else {
+        Value::Text(format!("{x}/{y}/{z}"))
+    }
+}
+
+fn read_position(value: Option<&Value>) -> [f64; 3] {
+    let position = read_text(value);
+    let mut parts = position
+        .split('/')
+        .map(|part| part.parse::<i64>().map_or(0.0, |mm| mm as f64 / 1000.0));
+    [(); 3].map(|()| parts.next().unwrap_or_default())
 }
 
 fn text(text: &str) -> Value {
