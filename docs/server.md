@@ -22,7 +22,7 @@ curl http://localhost:8080/health
 | --- | --- |
 | Protokoll ansehen | `docker compose logs --follow` |
 | Beenden | `docker compose down` |
-| Neue Version holen | `git pull`, danach `docker compose up --build --detach --wait` |
+| Neue Version holen | `git pull`, danach `docker compose up --build --detach` |
 
 Nach einem Neustart des Rechners startet der Server von selbst wieder, außer du hast ihn beendet.
 
@@ -47,7 +47,7 @@ curl --json @setup.json http://localhost:8080/api/setup
 rm setup.json
 ```
 
-Danach ist die Einrichtung dauerhaft geschlossen. Es gibt keinen Weg, das Passwort des Admins ohne das alte zurückzusetzen. Bewahre es gut auf.
+Danach ist die Einrichtung dauerhaft geschlossen. Was bei einem vergessenen Passwort hilft, steht unter [Passwort vergessen](#passwort-vergessen).
 
 ## Konten und Anmeldung
 
@@ -61,6 +61,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `DELETE /api/session` | | alle | meldet dieses Gerät ab |
 | `PUT /api/password` | `current_password`, `new_password` | Angemeldete | ändert das eigene Passwort und meldet alle anderen Geräte ab |
 | `POST /api/accounts` | `name`, `password` | Admin | legt ein Konto ohne Rechte an |
+| `PUT /api/accounts/password` | `name`, `new_password` | Admin | setzt das Passwort eines anderen lokalen Kontos neu und meldet alle seine Geräte ab |
 | `GET /api/oidc/login` | | alle, im Browser | leitet zur Anmeldung bei Keycloak weiter |
 | `GET /api/oidc/callback` | kommen von Keycloak | alle, im Browser | meldet an, setzt das Cookie und leitet zur Startseite |
 | `GET /api/sync` | WebSocket, siehe [ABGLEICH.md](ABGLEICH.md) | Angemeldete | gleicht Änderungen mit einem Gerät ab |
@@ -70,6 +71,22 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 - Mit einem lokalen Konto bleibt ein Gerät angemeldet, bis es sich 14 Tage lang nicht gemeldet hat.
 - Das Cookie überträgt der Browser nur verschlüsselt oder an `localhost`. Von anderen Geräten aus geht die Anmeldung im Browser deshalb nur über HTTPS.
 - Keine Adresse macht ein Konto zum Admin.
+
+## Passwort vergessen
+
+**Lokaler Admin:** Sein Passwort lässt sich nur direkt auf dem Server neu setzen, während der Server läuft:
+
+```sh
+docker compose exec server ep-server reset-admin-password
+```
+
+Der Befehl zeigt den Namen des Kontos und fragt zweimal nach dem neuen Passwort. Beim Tippen siehst du nichts. So steht es weder im Protokoll noch im Verlauf der Befehle. Danach sind alle Geräte dieses Kontos abgemeldet. Einen neuen Admin legt der Befehl nicht an. Ist der Server noch nicht eingerichtet, lehnt er ab.
+
+Ohne Docker heißt der Befehl `ep-server reset-admin-password` und braucht dasselbe `EP_DATA_DIR` wie der Server. Führ ihn mit demselben Benutzer aus. Skripte können das Passwort als erste Zeile über die Standardeingabe schicken.
+
+**Andere lokale Konten:** Ein Admin setzt ein neues Passwort über `PUT /api/accounts/password`. Beim lokalen Admin lehnt der Server das immer ab, auch wenn ein Admin aus Keycloak fragt.
+
+**Konten aus Keycloak:** Ihr Passwort kennt nur Keycloak. Es lässt sich nur dort ändern.
 
 ## Anmeldung über Keycloak
 
@@ -107,7 +124,7 @@ Zum Anmelden öffnest du `https://plan.example.com/api/oidc/login` im Browser.
 
 Alles Dauerhafte liegt im Container unter `/data`, im Docker-Volume `event-planner_data`. Es bleibt bei Neustarts, Updates und `docker compose down` erhalten.
 
-**Vorsicht:** `docker compose down --volumes` löscht alle Daten. Automatische Backups gibt es noch nicht (#20).
+**Vorsicht:** `docker compose down --volumes` löscht alle Daten. Automatische Backups entstehen erst, wenn du sie einrichtest, siehe [Backups](backup.md).
 
 Statt des Volumes geht auch ein eigener Ordner. Der Server läuft als Nutzer 65532, nicht als root. Dieser Nutzer muss dort schreiben dürfen, unter Linux zum Beispiel so:
 
@@ -131,6 +148,7 @@ Diese Werte liest `compose.yaml` aus der Umgebung oder aus einer Datei `.env` da
 | `EP_OIDC_REDIRECT_URLS` | erlaubte Rücksprungadressen, durch Leerzeichen getrennt | Pflicht mit Keycloak |
 | `EP_OIDC_ADMIN_ROLE` | Rolle, die jemanden zum Admin macht | niemand wird über Keycloak Admin |
 | `EP_OIDC_ROLES_CLAIM` | wo im Token die Rollen stehen | `realm_access.roles` |
+| `EP_BACKUP_…` | Backups, siehe [Backups](backup.md#einstellungen) | aus |
 
 Ohne Docker, zum Beispiel beim Entwickeln, liest das Programm diese Variablen:
 
@@ -139,6 +157,8 @@ Ohne Docker, zum Beispiel beim Entwickeln, liest das Programm diese Variablen:
 | `EP_DATA_DIR` | Datenverzeichnis, muss schon vorhanden sein | Pflicht |
 | `EP_LISTEN` | IP-Adresse und Port | `127.0.0.1:8080` |
 | `EP_LOG` und `EP_OIDC_…` | wie oben | wie oben |
+| `EP_BACKUP_DIR` | Ordner für Backups, nötig zusammen mit `EP_BACKUP_KEY` | keiner |
+| `EP_BACKUP_KEY`, `EP_BACKUP_TIME`, `EP_BACKUP_KEEP_DAYS` | wie unter [Backups](backup.md#einstellungen) | aus |
 
 ```sh
 mkdir -p target/data
@@ -164,7 +184,7 @@ Docker fragt das alle 30 Sekunden ab und zeigt das Ergebnis mit `docker compose 
 
 ## Beenden
 
-Beim Stoppsignal nimmt der Server keine neuen Anfragen an. Laufende bekommen noch 6 Sekunden, dann schließt er die Datenbank. Gespeicherte Änderungen überstehen auch einen Absturz.
+Beim Stoppsignal nimmt der Server keine neuen Anfragen an. Laufende bekommen noch 6 Sekunden, dann schließt er die Datenbank. Ein laufendes Backup bricht er ab und beginnt es nach dem Start neu. Gespeicherte Änderungen überstehen auch einen Absturz.
 
 ## Container testen
 

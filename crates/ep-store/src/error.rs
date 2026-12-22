@@ -13,6 +13,8 @@ pub enum StoreError {
     },
     /// Ein gespeichertes Konto ist nicht lesbar.
     DamagedAccount { column: &'static str },
+    /// Die Datei der Datenbank ist in sich nicht stimmig.
+    Corrupt { detail: String },
     /// Ein gespeicherter Schlüssel ist nicht lesbar.
     DamagedKey { column: &'static str },
     /// Der Hauptserver hat denselben Platz an zwei verschiedene Einträge vergeben.
@@ -44,6 +46,7 @@ impl fmt::Display for StoreError {
                     "Ein gespeichertes Konto ist beschädigt (Spalte {column})"
                 )
             }
+            Self::Corrupt { detail } => write!(f, "Die Datenbank ist beschädigt: {detail}"),
             Self::DamagedKey { column } => {
                 write!(
                     f,
@@ -66,6 +69,7 @@ impl Error for StoreError {
             Self::NewerSchema { .. }
             | Self::Damaged { .. }
             | Self::DamagedAccount { .. }
+            | Self::Corrupt { .. }
             | Self::DamagedKey { .. }
             | Self::PlaceTaken { .. } => None,
         }

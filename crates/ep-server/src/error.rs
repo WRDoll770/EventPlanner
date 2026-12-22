@@ -20,6 +20,8 @@ pub enum ApiError {
     InvalidName(InvalidAccountName),
     PasswordLength,
     NameTaken,
+    /// Nur für Admins, sonst verriete die Antwort, welche Konten es gibt.
+    UnknownAccount,
     /// Sagt absichtlich nicht, ob es den Namen gibt.
     WrongLogin,
     WrongCurrentPassword,
@@ -62,6 +64,7 @@ impl ApiError {
             | Self::WrongSetupCode
             | Self::WrongCurrentPassword
             | Self::Denied(_) => StatusCode::FORBIDDEN,
+            Self::UnknownAccount => StatusCode::NOT_FOUND,
             Self::SetupCompleted(_) | Self::NameTaken | Self::NoLocalPassword => {
                 StatusCode::CONFLICT
             }
@@ -83,6 +86,7 @@ impl ApiError {
             Self::InvalidName(error) => return error.to_string(),
             Self::PasswordLength => "Das Passwort muss 12 bis 256 Zeichen lang sein",
             Self::NameTaken => "Diesen Namen gibt es schon",
+            Self::UnknownAccount => "Ein lokales Konto mit diesem Namen gibt es nicht",
             Self::WrongLogin => "Name oder Passwort ist falsch",
             Self::WrongCurrentPassword => "Das bisherige Passwort ist falsch",
             Self::MustWait(error) => return error.to_string(),

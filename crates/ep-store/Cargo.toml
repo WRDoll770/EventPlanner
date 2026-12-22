@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 blake3 = "1.8.9"
 ep-core = { path = "../ep-core" }
+futures-util = { version = "0.3.34", default-features = false }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tokio = { version = "1.55.0", features = ["sync"] }
 
