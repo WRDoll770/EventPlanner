@@ -67,6 +67,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `/api/oidc/settings` und darunter | siehe [Keycloak](#anmeldung-über-keycloak) | nur der lokale Admin | stellt die Anmeldung über Keycloak ein |
 | `GET /api/files/shares` | `?project=…&entry=…` | wer die Datei oder den Ordner sieht | zeigt, für wen er freigegeben ist, siehe [Dateien freigeben](#dateien-freigeben) |
 | `PUT /api/files/shares` | `project`, `entry`, `account`, `enabled` | wer sie sieht und „Projekte bearbeiten“ hat, Admins immer | gibt für ein Konto frei oder nimmt es zurück |
+| `GET /api/backups` | | Admin | zeigt, ob es gute [Backups](backup.md) gibt und woran das letzte gescheitert ist |
 | `POST /api/app-passwords` | `label` | Angemeldete | legt ein App-Passwort für den [Kalender](KALENDER.md) an |
 | `GET /api/app-passwords` | | Angemeldete | zeigt die eigenen App-Passwörter, aber nicht das Passwort selbst |
 | `DELETE /api/app-passwords/<Benutzername>` | | Angemeldete | widerruft ein eigenes App-Passwort |

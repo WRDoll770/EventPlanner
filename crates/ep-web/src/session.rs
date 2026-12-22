@@ -3,6 +3,8 @@
 use ep_core::Id;
 use leptos::{ev, prelude::*};
 
+use crate::api::backups::BackupReport;
+
 // Diese Namen stehen im Speicher des Browsers. Dort steht nie ein Geheimnis: Die
 // Sitzung liegt in einem Cookie, das die Seite nicht lesen kann.
 const ACCOUNT_ID: &str = "account-id";
@@ -67,6 +69,8 @@ pub struct Session {
     pub connection: RwSignal<Connection>,
     /// Woran der Abgleich scheitert, falls die Person davon wissen muss.
     pub problem: RwSignal<Option<String>>,
+    /// Nur bei Admins und erst, wenn der Server geantwortet hat.
+    pub backups: RwSignal<Option<BackupReport>>,
 }
 
 impl Session {
@@ -88,6 +92,7 @@ impl Session {
             is_admin: RwSignal::new(account.is_some() && read(ACCOUNT_IS_ADMIN).is_some()),
             account: StoredValue::new(account),
             problem: RwSignal::new(None),
+            backups: RwSignal::new(None),
         }
     }
 

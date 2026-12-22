@@ -1,0 +1,74 @@
+/* Der Viewer für 3D-Modelle. Farben und Grundformen kommen aus style.css. */
+.mv { position: relative; isolation: isolate; width: 100%; height: 100%; overflow: hidden; background: #bcd3e8; color: var(--ink); font-size: 15px; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.mv [hidden] { display: none !important; }
+.mv canvas { display: block; width: 100%; height: 100%; touch-action: none; outline: none; }
+.mv button { min-height: 44px; padding: 8px 14px; border: 1px solid var(--field-line); border-radius: 8px; background: var(--bg); color: var(--ink); font-weight: 550; cursor: pointer; touch-action: manipulation; }
+.mv button[aria-pressed="true"] { background: var(--main); border-color: var(--main); color: var(--on-main); }
+
+.mv-loading { position: absolute; inset: 0; z-index: 6; display: grid; place-content: center; justify-items: center; gap: 14px; padding: 24px; text-align: center; background: var(--panel); }
+.mv-spinner { width: 34px; height: 34px; border: 4px solid var(--line); border-top-color: var(--main); border-radius: 50%; animation: mv-spin 1s linear infinite; }
+@keyframes mv-spin { to { rotate: 1turn; } }
+
+.mv-panel { position: absolute; inset: 0 auto 0 0; z-index: 4; width: min(320px, 100%); overflow-y: auto; overscroll-behavior: contain; background: var(--bg); border-right: 1px solid var(--line); }
+.mv-panel section { display: grid; gap: 10px; padding: 16px; border-bottom: 1px solid var(--line); }
+.mv-panel label:not(.mv-item) { display: grid; grid-template-columns: 1fr auto; }
+.mv-panel input[type="range"] { grid-column: 1 / 3; min-height: 32px; padding: 0; accent-color: var(--main); }
+.mv-close { display: none; }
+.mv-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.mv-row button { flex: 1 1 auto; padding-inline: 10px; }
+.mv-tree ul { padding-left: 18px; }
+.mv-tree > ul { padding-left: 0; }
+.mv-tree .collapsed > ul { display: none; }
+.mv-tree .mv-item { display: flex; align-items: center; gap: 6px; min-height: 32px; }
+.mv-tree .caret { flex: none; width: 28px; min-height: 32px; padding: 0; border: 0; background: none; }
+.mv-tree button.caret::before { content: "▸"; }
+.mv-tree button.caret[aria-expanded="true"]::before { content: "▾"; }
+.mv-tree input { flex: none; width: 18px; min-height: 18px; margin: 0; accent-color: var(--main); }
+.mv-tree .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.mv-tree .count { color: var(--soft); font-size: 13px; }
+.mv-help { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 14px; }
+.mv-help dt { font-weight: 600; }
+.mv-help dd { color: var(--soft); }
+
+.mv .mv-start { position: absolute; inset: 0 0 0 320px; z-index: 3; display: none; place-content: center; border: 0; border-radius: 0; background: none; }
+.mv.ready .mv-start { display: grid; }
+.mv-start span { padding: 16px 24px; border-radius: 10px; background: var(--bg); color: var(--soft); font-weight: 400; }
+.mv-start b { display: block; color: var(--ink); font-size: 17px; }
+
+.mv-hud, .mv-touch, .mv-top { display: none; }
+.mv-hud { position: absolute; inset: 0; pointer-events: none; }
+.mv-crosshair { position: absolute; inset: 50% auto auto 50%; width: 8px; height: 8px; translate: -50% -50%; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1.5px #0009; }
+.mv-badge { position: absolute; top: 68px; right: 12px; padding: 6px 12px; border-radius: 8px; background: var(--bg); text-align: right; font-variant-numeric: tabular-nums; }
+.mv-badge > * { display: block; }
+.mv-badge span { color: var(--soft); font-size: 13px; }
+.mv-picked { position: absolute; left: 50%; top: calc(50% + 20px); translate: -50%; max-width: calc(100% - 24px); padding: 4px 12px; border-radius: 8px; background: var(--bg); pointer-events: none; }
+.mv-picked button { display: none; }
+.mv-toast { position: absolute; left: 50%; bottom: 40px; z-index: 5; translate: -50%; padding: 8px 16px; border-radius: 8px; background: var(--ink); color: var(--bg); opacity: 0; transition: opacity .25s; pointer-events: none; }
+.mv-toast.show { opacity: 1; }
+
+.mv.locked .mv-hud { display: block; }
+.mv.locked .mv-panel, .mv.locked .mv-start { display: none; }
+
+/* Handy und iPad */
+.mv-finger, .mv.touch .mv-mouse, .mv.touch .mv-start, .mv.drag .mv-start { display: none; }
+.mv.touch .mv-finger { display: grid; }
+.mv.touch.ready .mv-touch, .mv.touch.ready .mv-top { display: block; }
+.mv.touch.ready .mv-top { position: absolute; z-index: 2; top: calc(12px + env(safe-area-inset-top)); left: calc(12px + env(safe-area-inset-left)); display: flex; gap: 8px; }
+.mv.touch .mv-panel { visibility: hidden; padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom); }
+.mv.touch.panel-open .mv-panel { visibility: visible; }
+.mv.touch .mv-close { display: block; margin: 12px 16px 0; }
+.mv.touch .mv-tree .mv-item { min-height: 44px; }
+.mv.touch .mv-tree .caret { width: 44px; min-height: 44px; }
+.mv.touch .mv-tree input { width: 24px; min-height: 24px; }
+.mv-stick { position: absolute; left: calc(24px + env(safe-area-inset-left)); bottom: calc(28px + env(safe-area-inset-bottom)); width: 128px; height: 128px; border: 2px solid #fffc; border-radius: 50%; background: #10262a73; touch-action: none; }
+.mv-stick > div { position: absolute; inset: 36px; border-radius: 50%; background: #fff; box-shadow: 0 1px 5px #0008; }
+.mv-moves { position: absolute; right: calc(20px + env(safe-area-inset-right)); bottom: calc(28px + env(safe-area-inset-bottom)); display: grid; gap: 12px; }
+.mv .mv-moves button { min-width: 92px; min-height: 58px; touch-action: none; }
+.mv.touch .mv-picked { top: calc(68px + env(safe-area-inset-top)); display: flex; align-items: center; gap: 12px; width: max-content; padding: 6px 6px 6px 14px; pointer-events: auto; }
+.mv.touch .mv-picked button { display: block; }
+.mv.touch .mv-toast { bottom: 190px; }
+
+/* Maus ohne Zeigersperre */
+.mv.drag canvas { cursor: grab; }
+.mv.drag:not(.touch) .mv-picked { left: calc(50% + 160px); top: 12px; display: flex; align-items: center; gap: 12px; pointer-events: auto; }
+.mv.drag:not(.touch) .mv-picked button { display: block; }

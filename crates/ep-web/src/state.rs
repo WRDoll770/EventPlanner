@@ -4,7 +4,7 @@ use ep_core::{
     Action, Choice, Decision, DeletedObject, Field, History, Id, Inventory, ObjectRef,
     PackingEntry, Project, Rejected, StockItem, StockUnit, Task, WikiPage,
 };
-use ep_web_store::{Account, LocalStore, Snapshot, StoreError};
+use ep_web_store::{Account, LocalStore, Snapshot, StoreError, WebStore};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
 use crate::{
@@ -237,6 +237,14 @@ impl AppState {
             self.data.set(Data::Ready(Box::new(snapshot)));
             self.wake_sync();
         }))
+    }
+
+    /// Der Speicher für 3D-Modelle. Sie sind kein Teil des Verlaufs, und in der
+    /// Desktop-App gibt es sie noch nicht.
+    pub fn models(self) -> Result<WebStore, StoreError> {
+        self.store
+            .with_value(|store| store.as_ref()?.browser().cloned())
+            .ok_or(StoreError::Unavailable)
     }
 
     /// Entfernt eine eigene Entscheidung, die nicht gilt.

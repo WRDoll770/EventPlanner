@@ -18,6 +18,7 @@ use tracing::{error, info, warn};
 
 use crate::{
     auth::{self, Auth, OidcSettings, SetupCode},
+    backup::{self, BackupStatus},
     caldav,
     error::ApiError,
     files,
@@ -35,6 +36,7 @@ pub struct AppState {
     pub sync: Arc<SyncState>,
     pub copier: Arc<Copier>,
     pub receiving: Arc<Receiving>,
+    pub backups: Arc<BackupStatus>,
 }
 
 /// Eine Adresse des Servers mit der Funktion, die sie beantwortet.
@@ -74,6 +76,7 @@ pub fn endpoints() -> Vec<Endpoint> {
     endpoints.extend(caldav::endpoints());
     endpoints.extend(main_servers::endpoints());
     endpoints.extend(files::endpoints());
+    endpoints.push(backup::endpoint());
     endpoints
 }
 
@@ -86,6 +89,7 @@ pub fn router(
     setup_code: SetupCode,
     oidc: Arc<OidcSettings>,
     copier: Arc<Copier>,
+    backups: Arc<BackupStatus>,
 ) -> Router {
     let state = AppState {
         store,
@@ -93,6 +97,7 @@ pub fn router(
         sync: Arc::new(SyncState::new()),
         copier,
         receiving: Arc::new(Receiving::new()),
+        backups,
     };
     endpoints()
         .into_iter()
