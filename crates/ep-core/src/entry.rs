@@ -108,6 +108,9 @@ pub struct Known<'a> {
     /// Ist das Objekt für die Person freigegeben? Zählt nur, wenn es eine Datei
     /// oder ein Ordner ist, siehe [`crate::ProjectFiles::is_shared_with`].
     pub is_shared: bool,
+    /// Gibt es das Konto nicht mehr, an das eine neue Direktnachricht geht? Zählt
+    /// nur bei so einer Nachricht.
+    pub is_recipient_deleted: bool,
     /// Der größte Zeitstempel überhaupt.
     pub latest: Option<Timestamp>,
 }
@@ -155,7 +158,12 @@ pub fn judge(
     if let Entry::Change(change) = &entry
         && change.object.project == CHAT
     {
-        check_chat_change(known.history, change, person.is_admin())?;
+        check_chat_change(
+            known.history,
+            change,
+            person.is_admin(),
+            known.is_recipient_deleted,
+        )?;
     }
 
     if changes().any(is_file_change) {
@@ -245,6 +253,8 @@ pub enum Refusal {
     FileNotShared,
     /// Im Chat lässt sich nur Neues schreiben oder etwas löschen.
     InvalidMessage,
+    /// Das Konto, an das die Direktnachricht geht, gibt es nicht mehr.
+    RecipientDeleted,
     /// Die Nachricht im Chat stammt von jemand anderem.
     ForeignMessage,
 }
@@ -263,6 +273,9 @@ impl fmt::Display for Refusal {
                 f.write_str("Du hast keinen Zugriff auf diese Datei oder diesen Ordner")
             }
             Self::InvalidMessage => f.write_str("Das ist keine gültige Nachricht für den Chat"),
+            Self::RecipientDeleted => {
+                f.write_str("Die Person hat kein Konto mehr und bekommt die Nachricht nicht")
+            }
             Self::ForeignMessage => f.write_str("Diese Nachricht im Chat darfst du nicht löschen"),
         }
     }

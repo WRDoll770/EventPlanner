@@ -70,6 +70,7 @@ Konflikte entstehen erst, wenn Änderungen anderer Personen in den Browser komme
 | `settings`, `author` | Kennung des angemeldeten Kontos, trägt schon die Anmeldung ein |
 | `settings`, `may_resolve` | `true`, wenn die Person Konflikte entscheiden darf. Das steuert nur die Anzeige, endgültig prüft der Server. |
 | `settings`, `names` | Namen als JSON-Objekt, Kennung als Schlüssel |
+| `settings`, `absent` | wer gesperrt (`blocked`) oder gelöscht (`deleted`) ist, genauso aufgebaut |
 | `changes` | je bestätigter Änderung `confirmed` und ob der Verfasser entscheiden durfte (`may_resolve`). In `receipt` steht die Bestätigung des Servers, damit er den Eintrag nach dem Einspielen eines Backups wieder aufnimmt. |
 | `decisions` | alle Entscheidungen, die der Server angenommen hat, mit `confirmed: true` und `receipt` |
 

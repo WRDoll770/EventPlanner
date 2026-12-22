@@ -4,8 +4,9 @@
 use std::collections::BTreeSet;
 
 use ep_core::{
-    Accepted, Change, Confirmation, Decision, Decisions, Entry, History, Id, Known, NotAccepted,
-    ObjectRef, Place, Refusal, Signature, Term, Timestamp, is_file_change, readmit,
+    Accepted, Change, ChatMessage, ChatTarget, Confirmation, Decision, Decisions, Entry, History,
+    Id, Known, NotAccepted, ObjectRef, Place, Refusal, Signature, Term, Timestamp, is_file_change,
+    readmit,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -17,6 +18,7 @@ use crate::{
     },
     file_access::{is_shared_with, share_with_author},
     store::{find_change, insert_change, load_history},
+    user_management::is_deleted,
 };
 
 /// Der Hauptserver, dem dieses Gerät vertraut.
@@ -745,6 +747,22 @@ async fn unconfirm(
     Ok(())
 }
 
+/// Geht der Eintrag als Direktnachricht an ein gelöschtes Konto?
+async fn is_recipient_deleted(
+    connection: &mut SqliteConnection,
+    entry: &Entry,
+) -> Result<bool, StoreError> {
+    let Entry::Change(change) = entry else {
+        return Ok(false);
+    };
+    let Some(ChatTarget::Person(person)) =
+        ChatMessage::from_change(change).map(|message| message.target)
+    else {
+        return Ok(false);
+    };
+    is_deleted(connection, person).await
+}
+
 async fn accept_one(
     connection: &mut SqliteConnection,
     entry: &Entry,
@@ -783,6 +801,7 @@ async fn accept_one(
         .any(is_file_change);
     let known = Known {
         is_shared: is_file && is_shared_with(connection, entry.object(), entry.author()).await?,
+        is_recipient_deleted: is_recipient_deleted(connection, entry).await?,
         history: &object.history,
         decisions: &object.decisions,
         may_resolve: &object.may_resolve,
