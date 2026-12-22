@@ -79,6 +79,18 @@ impl TryFrom<Bytes32> for KeyText {
     }
 }
 
+impl From<PublicKey> for KeyText {
+    fn from(key: PublicKey) -> Self {
+        Self(key)
+    }
+}
+
+impl From<KeyText> for PublicKey {
+    fn from(text: KeyText) -> Self {
+        text.0
+    }
+}
+
 impl From<KeyText> for Bytes32 {
     fn from(key: KeyText) -> Self {
         Self(key.0.to_bytes())
@@ -473,6 +485,28 @@ impl From<RefusalReceipt> for crate::RefusalReceipt {
     }
 }
 
+impl From<&super::LastKnown> for LastKnown {
+    fn from(last: &super::LastKnown) -> Self {
+        Self {
+            term: last.place.term.into(),
+            number: last.place.number,
+            signature: (&last.signature).into(),
+        }
+    }
+}
+
+impl From<LastKnown> for super::LastKnown {
+    fn from(last: LastKnown) -> Self {
+        Self {
+            place: Place {
+                term: last.term.into(),
+                number: last.number,
+            },
+            signature: last.signature.into(),
+        }
+    }
+}
+
 impl From<&super::ClientMessage> for ClientMessage {
     fn from(message: &super::ClientMessage) -> Self {
         match message {
@@ -483,11 +517,7 @@ impl From<&super::ClientMessage> for ClientMessage {
             },
             super::ClientMessage::Proof(proof) => Self::Proof {
                 signature: (&proof.signature).into(),
-                last: proof.last.as_ref().map(|last| LastKnown {
-                    term: last.place.term.into(),
-                    number: last.place.number,
-                    signature: (&last.signature).into(),
-                }),
+                last: proof.last.as_ref().map(Into::into),
             },
             super::ClientMessage::Push(entries) => Self::Push {
                 entries: entries.iter().map(Into::into).collect(),
@@ -510,13 +540,7 @@ impl From<ClientMessage> for super::ClientMessage {
             }),
             ClientMessage::Proof { signature, last } => Self::Proof(super::Proof {
                 signature: signature.into(),
-                last: last.map(|last| super::LastKnown {
-                    place: Place {
-                        term: last.term.into(),
-                        number: last.number,
-                    },
-                    signature: last.signature.into(),
-                }),
+                last: last.map(Into::into),
             }),
             ClientMessage::Push { entries } => {
                 Self::Push(entries.into_iter().map(Into::into).collect())

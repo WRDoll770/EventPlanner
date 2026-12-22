@@ -48,6 +48,11 @@ impl Config {
         })
     }
 
+    /// Hier liegen die Inhalte hochgeladener Dateien.
+    pub fn files(&self) -> PathBuf {
+        self.data_dir.join("files")
+    }
+
     pub fn database(&self) -> PathBuf {
         self.data_dir.join("event-planner.db")
     }

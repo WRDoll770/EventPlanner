@@ -9,8 +9,8 @@ use std::{
 };
 
 use axum::{Router, routing::get};
-use ep_server::{HealthError, SetupCode, query_health, router, serve};
-use ep_store::Store;
+use ep_server::{Copier, HealthError, SetupCode, query_health, router, serve};
+use ep_store::{FileLimits, FileStore, Store};
 use tempfile::TempDir;
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 
@@ -60,7 +60,17 @@ async fn get_path(address: SocketAddr, path: &'static str) -> String {
 async fn health_reports_ready_only_with_a_working_database() {
     let directory = TempDir::new().unwrap();
     let store = Store::open(directory.path().join("test.db")).await.unwrap();
-    let server = start(router(store.clone(), SetupCode::generate()), PATIENCE).await;
+    let limits = FileLimits {
+        max_file: 0,
+        max_total: 0,
+    };
+    let files = FileStore::open(directory.path().join("files"), limits).unwrap();
+    let copier = Copier::new(store.clone(), files);
+    let server = start(
+        router(store.clone(), SetupCode::generate(), copier),
+        PATIENCE,
+    )
+    .await;
 
     let response = get_path(server.address, "/health").await;
     assert!(response.starts_with("HTTP/1.1 200 "), "{response}");

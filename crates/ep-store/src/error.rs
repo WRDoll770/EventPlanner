@@ -17,6 +17,8 @@ pub enum StoreError {
     DamagedKey { column: &'static str },
     /// Der Hauptserver hat denselben Platz an zwei verschiedene Einträge vergeben.
     PlaceTaken { number: u64 },
+    /// Die Daten von Server 1 passen nicht zum Aufbau dieser Datenbank.
+    UnusableCopy,
     /// Fehler von SQLite, zum Beispiel weil der Speicher voll ist.
     Database(sqlx::Error),
 }
@@ -54,6 +56,9 @@ impl fmt::Display for StoreError {
                 f,
                 "Unter der Nummer {number} ist schon eine andere Bestätigung gespeichert"
             ),
+            Self::UnusableCopy => {
+                write!(f, "Die Daten von Server 1 passen nicht zu dieser Datenbank")
+            }
             Self::Database(_) => write!(f, "Die Datenbank meldet einen Fehler"),
         }
     }
@@ -67,7 +72,8 @@ impl Error for StoreError {
             | Self::Damaged { .. }
             | Self::DamagedAccount { .. }
             | Self::DamagedKey { .. }
-            | Self::PlaceTaken { .. } => None,
+            | Self::PlaceTaken { .. }
+            | Self::UnusableCopy => None,
         }
     }
 }

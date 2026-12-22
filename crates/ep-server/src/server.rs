@@ -8,7 +8,7 @@ use axum::{
         HeaderValue, Method, StatusCode,
         header::{CACHE_CONTROL, UPGRADE},
     },
-    middleware::{Next, from_fn},
+    middleware::{Next, from_fn, from_fn_with_state},
     response::{IntoResponse, Response},
     routing::{MethodFilter, MethodRouter, on},
 };
@@ -19,6 +19,7 @@ use tracing::{error, info, warn};
 use crate::{
     auth::{self, Auth, SetupCode},
     error::ApiError,
+    main_servers::{self, Copier, Receiving, only_on_first},
     sync::{self, SyncState},
 };
 
@@ -30,6 +31,8 @@ pub struct AppState {
     pub store: Store,
     pub auth: Arc<Auth>,
     pub sync: Arc<SyncState>,
+    pub copier: Arc<Copier>,
+    pub receiving: Arc<Receiving>,
 }
 
 /// Eine Adresse des Servers mit der Funktion, die sie beantwortet.
@@ -58,22 +61,28 @@ pub fn endpoints() -> Vec<Endpoint> {
     let mut endpoints = vec![Endpoint::new(Method::GET, "/health", health)];
     endpoints.extend(auth::endpoints());
     endpoints.push(sync::endpoint());
+    endpoints.extend(main_servers::endpoints());
     endpoints
 }
 
 /// Beantwortet alle Anfragen. Der Einmalcode gilt nur, solange der Server noch
 /// nicht eingerichtet ist.
-pub fn router(store: Store, setup_code: SetupCode) -> Router {
+///
+/// Damit Server 2 seine Kopie bekommt, muss daneben [`Copier::run`] laufen.
+pub fn router(store: Store, setup_code: SetupCode, copier: Arc<Copier>) -> Router {
     let state = AppState {
         store,
         auth: Arc::new(Auth::new(setup_code)),
         sync: Arc::new(SyncState::new()),
+        copier,
+        receiving: Arc::new(Receiving::new()),
     };
     endpoints()
         .into_iter()
         .fold(Router::new(), |router, endpoint| {
             router.route(endpoint.path, endpoint.handler)
         })
+        .layer(from_fn_with_state(state.clone(), only_on_first))
         .layer(from_fn(protect))
         .with_state(state)
 }

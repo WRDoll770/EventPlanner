@@ -8,6 +8,7 @@ use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 use crate::{
     Store, StoreError,
     encoding::{id_blob, parse_id, parse_permission, permission_code},
+    server_list::has_server_list,
 };
 
 /// Eine Sitzung wird höchstens so oft verlängert. Sonst schriebe jede Anfrage in
@@ -52,6 +53,10 @@ impl Store {
         let mut setup = read_setup(&mut transaction).await?;
         if let Err(error) = setup.complete(admin.id) {
             return Ok(Err(error));
+        }
+        // Server 2 bekommt den Admin von Server 1.
+        if has_server_list(&mut transaction).await? {
+            return Ok(Err(SetupAlreadyCompleted));
         }
         insert_login(&mut transaction, admin).await?;
         sqlx::query("INSERT INTO initial_setup (only_row, local_admin) VALUES (1, ?)")
@@ -238,7 +243,7 @@ impl Store {
     }
 }
 
-async fn read_setup(connection: &mut SqliteConnection) -> Result<InitialSetup, StoreError> {
+pub async fn read_setup(connection: &mut SqliteConnection) -> Result<InitialSetup, StoreError> {
     let row = sqlx::query("SELECT local_admin FROM initial_setup")
         .fetch_optional(connection)
         .await?;

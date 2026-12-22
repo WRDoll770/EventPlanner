@@ -12,7 +12,7 @@ const COOKIE_NAME: &str = "__Host-ep_session";
 const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_GROUP: usize = 5;
 
-/// Einmalcode für die Ersteinrichtung.
+/// Einmalcode für die Ersteinrichtung oder zum Verbinden als zweiter Hauptserver.
 ///
 /// 20 Zeichen aus 32 sind 100 Bit. Durchprobieren ist damit aussichtslos, auch
 /// ohne Wartezeit.
@@ -33,17 +33,25 @@ impl SetupCode {
         groups.join("-")
     }
 
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
     /// Striche, Leerzeichen und Kleinschreibung sind egal.
     pub fn matches(&self, input: &str) -> bool {
-        let input: Vec<u8> = input
-            .bytes()
-            .filter(|byte| *byte != b'-' && !byte.is_ascii_whitespace())
-            .map(|byte| byte.to_ascii_uppercase())
-            .collect();
         // Vergleicht Prüfsummen. So verrät die Dauer nicht, wie viele Zeichen
         // schon stimmen.
-        Sha256::digest(input) == Sha256::digest(self.0)
+        Sha256::digest(normalize_code(input)) == Sha256::digest(self.0)
     }
+}
+
+/// Bringt einen abgetippten Code in die Form von [`SetupCode::as_bytes`].
+pub fn normalize_code(input: &str) -> Vec<u8> {
+    input
+        .bytes()
+        .filter(|byte| *byte != b'-' && !byte.is_ascii_whitespace())
+        .map(|byte| byte.to_ascii_uppercase())
+        .collect()
 }
 
 /// Geheimer Ausweis einer Sitzung. Liegt nur im Cookie des Geräts.

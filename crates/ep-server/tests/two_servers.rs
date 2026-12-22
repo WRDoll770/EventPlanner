@@ -1,0 +1,561 @@
+//! Prüft den zweiten Hauptserver mit zwei echten Servern über das Netz.
+
+mod common;
+
+use std::io::Read;
+
+use common::{
+    ALEX, Device, KIM, Mode, Proxy, Server, case, eventually, http, noise, put_file, title,
+};
+use ep_core::{Id, MainServer, Permission, ServerList, Term};
+use ep_store::{ContentHash, LocalLogin, Store};
+use ep_sync::{
+    PublicKey, SecretKey,
+    client::device_key,
+    peer::{
+        FirstMessage, Hex, PeerFault, PeerHandshake, SUPPORTED_VERSIONS, SecondMessage, Side,
+        connect,
+    },
+};
+use serde_json::{Value, json};
+
+const EDIT: &[Permission] = &[Permission::EditProjects];
+
+/// Zwei Server und die Leitung von Server 1 zu Server 2.
+struct Pair {
+    first: Server,
+    second: Server,
+    line: Proxy,
+    /// Anmeldung des Admins. Nur eine, weil auch jede neue kopiert wird.
+    admin: String,
+}
+
+impl Pair {
+    /// Beide laufen, sind aber noch nicht verbunden.
+    async fn new() -> Self {
+        let first = Server::start(EDIT).await;
+        let second = Server::start_empty().await;
+        let line = Proxy::start(&second).await;
+        Self {
+            admin: first.cookie(KIM).await,
+            first,
+            second,
+            line,
+        }
+    }
+
+    async fn connected() -> Self {
+        let pair = Self::new().await;
+        let (status, body) = pair.pair(pair.second.code()).await;
+        assert_eq!(status, 201, "{body}");
+        pair
+    }
+
+    fn body(&self, code: &str) -> Value {
+        json!({
+            "address": self.line.address(),
+            "code": code,
+            "own_address": self.first.address(),
+        })
+    }
+
+    async fn pair(&self, code: &str) -> (u16, Value) {
+        let path = "/api/main-servers/second";
+        send(&self.first, "POST", path, &self.admin, &self.body(code)).await
+    }
+
+    async fn status(&self) -> Value {
+        let (status, body) = send(
+            &self.first,
+            "GET",
+            "/api/main-servers",
+            &self.admin,
+            &Value::Null,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        body["second"].clone()
+    }
+
+    async fn complete(&self) {
+        eventually("die Kopie ist vollständig", async || {
+            (self.status().await["is_complete"] == true).then_some(())
+        })
+        .await;
+    }
+
+    async fn problem(&self, expected: &str) -> Value {
+        eventually(expected, async || {
+            let status = self.status().await;
+            let problem = status["problem"].as_str()?;
+            problem.contains(expected).then(|| status.clone())
+        })
+        .await
+    }
+
+    /// Wartet und vergleicht dann wirklich alles.
+    async fn assert_same(&self) {
+        eventually("beide Server haben dasselbe", async || {
+            let (one, two) = (&self.first, &self.second);
+            let is_same = one.store.snapshot().await.unwrap()
+                == two.store.snapshot().await.unwrap()
+                && one.store.confirmations_after(0, 100_000).await.unwrap()
+                    == two.store.confirmations_after(0, 100_000).await.unwrap()
+                && one.store.server_copy().await.unwrap().tables
+                    == two.store.server_copy().await.unwrap().tables
+                && one.store.server_lists().await.unwrap()
+                    == two.store.server_lists().await.unwrap()
+                && contents(one) == contents(two);
+            is_same.then_some(())
+        })
+        .await;
+    }
+}
+
+/// Alle Dateien mit ihrem Inhalt.
+fn contents(server: &Server) -> Vec<(ContentHash, Vec<u8>)> {
+    let mut found: Vec<_> = server
+        .files()
+        .list()
+        .unwrap()
+        .into_iter()
+        .map(|(hash, _)| {
+            let mut bytes = Vec::new();
+            let stored = server.files().find(hash).unwrap().unwrap();
+            stored.open().unwrap().read_to_end(&mut bytes).unwrap();
+            (hash, bytes)
+        })
+        .collect();
+    found.sort_unstable();
+    found
+}
+
+fn put(server: &Server, bytes: &[u8]) -> ContentHash {
+    put_file(server.files(), bytes)
+}
+
+async fn request(
+    server: &Server,
+    method: &str,
+    path: &str,
+    person: Id,
+    body: &Value,
+) -> (u16, Value) {
+    let cookie = server.cookie(person).await;
+    send(server, method, path, &cookie, body).await
+}
+
+async fn send(
+    server: &Server,
+    method: &str,
+    path: &str,
+    cookie: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let answer = http(server.socket_address(), method, path, cookie, body).await;
+    (answer.status, answer.body)
+}
+
+#[tokio::test]
+async fn second_server_gets_everything_and_then_every_change() {
+    let pair = Pair::new().await;
+    let mut device = Device::new(&pair.first, ALEX).await;
+    for number in 1..=250 {
+        device
+            .write(case(number), "title", &format!("Case {number}"))
+            .await;
+    }
+    device.connect(&pair.first.address()).await;
+    put(&pair.first, b"");
+    put(&pair.first, b"Rider");
+    put(&pair.first, &noise(700_000, 1));
+    eventually("alles liegt auf Server 1", async || {
+        device.waiting().await.is_empty().then_some(())
+    })
+    .await;
+
+    let (status, body) = pair.pair(pair.second.code()).await;
+    assert_eq!(status, 201, "{body}");
+    pair.complete().await;
+    pair.assert_same().await;
+    let copy = pair.second.store.snapshot().await.unwrap();
+    assert_eq!(copy.history.iter().count(), 250);
+    let status = pair.status().await;
+    assert_eq!(status["address"], json!(pair.line.address()));
+    assert_eq!(status["problem"], Value::Null);
+
+    // Das Gerät merkt nichts, obwohl jetzt eine neue Serverliste gilt.
+    device.write(case(1), "title", "neu").await;
+    put(&pair.first, b"Stageplot");
+    let new = LocalLogin {
+        id: Id::from_u128(0x30),
+        name: ep_core::AccountName::new("Robin").unwrap(),
+        password_hash: "geheimer Hash".into(),
+    };
+    assert!(pair.first.store.create_local_login(&new).await.unwrap());
+    pair.first.allow(&[]).await;
+    pair.assert_same().await;
+    let copy = pair.second.store.snapshot().await.unwrap();
+    assert_eq!(title(&copy, case(1)), "neu");
+    let copied = pair.second.store.local_login(&new.name).await.unwrap();
+    assert!(copied.unwrap() == new);
+
+    let newest = pair.second.store.last_confirmation().await.unwrap();
+    assert_eq!(newest.unwrap().place.term.revision, 1);
+    device.connect(&pair.first.address()).await;
+    device.online().await;
+}
+
+/// Die Prüfung zu „auch nach Abbruch mittendrin“.
+#[tokio::test]
+async fn interrupted_transfer_continues_where_it_stopped() {
+    let pair = Pair::new().await;
+    let mut device = Device::new(&pair.first, ALEX).await;
+    for number in 1..=300 {
+        device.write(case(number), "title", &"x".repeat(500)).await;
+    }
+    device.connect(&pair.first.address()).await;
+    eventually("alles liegt auf Server 1", async || {
+        device.waiting().await.is_empty().then_some(())
+    })
+    .await;
+    let large = noise(6_000_000, 2);
+    put(&pair.first, &large);
+    let (status, body) = pair.pair(pair.second.code()).await;
+    assert_eq!(status, 201, "{body}");
+
+    // Mitten in den Konten, den Änderungen und der Datei.
+    for bytes in [1_000, 60_000, 300_000, 1_500_000, 2_000_000] {
+        pair.line.cut_once_after(bytes);
+        eventually("die Leitung ist getrennt", async || {
+            pair.line.was_cut().then_some(())
+        })
+        .await;
+        pair.line.forget_cut();
+    }
+    pair.complete().await;
+    pair.assert_same().await;
+    // Von vorn wären es mehr als 9 MB.
+    let sent = pair.line.forwarded();
+    assert!(sent < 8_500_000, "{sent} Bytes übertragen");
+}
+
+#[tokio::test]
+async fn first_server_works_on_while_the_second_is_off() {
+    let mut pair = Pair::connected().await;
+    pair.complete().await;
+    let mut device = Device::new(&pair.first, ALEX).await;
+    device.connect(&pair.first.address()).await;
+    pair.line.set(Mode::Down);
+    pair.second.stop().await;
+    let status = pair.problem("nicht erreichbar").await;
+    assert_eq!(status["is_connected"], false);
+    assert_eq!(status["is_complete"], false);
+
+    device.write(case(1), "title", "ohne Server 2").await;
+    put(&pair.first, b"ohne Server 2");
+    eventually("Server 1 bestätigt", async || {
+        device.waiting().await.is_empty().then_some(())
+    })
+    .await;
+    assert_eq!(pair.status().await["missing_changes"], 1);
+
+    pair.second.restart().await;
+    pair.line.forward_to(&pair.second);
+    pair.line.set(Mode::Open);
+    pair.complete().await;
+    pair.assert_same().await;
+}
+
+#[tokio::test]
+async fn there_is_only_one_local_admin_and_no_second_setup() {
+    let pair = Pair::connected().await;
+    let setup = json!({
+        "code": pair.second.code(),
+        "name": "Eve",
+        "password": "Kabeltrommel-81",
+    });
+    let refused = async || {
+        let (status, body) = send(&pair.second, "POST", "/api/setup", "", &setup).await;
+        assert_eq!(status, 503, "{body}");
+        assert!(body.to_string().contains(&pair.first.address()), "{body}");
+    };
+    refused().await;
+    pair.complete().await;
+    refused().await;
+
+    let admin = pair.second.store.initial_setup().await.unwrap();
+    assert_eq!(admin.local_admin(), Some(KIM));
+    let eve = LocalLogin {
+        id: Id::from_u128(0x66),
+        name: ep_core::AccountName::new("Eve").unwrap(),
+        password_hash: String::new(),
+    };
+    assert!(
+        pair.second
+            .store
+            .complete_setup(&eve)
+            .await
+            .unwrap()
+            .is_err()
+    );
+
+    // Auch sonst ändert dort niemand etwas, was die Kopie überschreiben würde.
+    let cookie = pair.first.cookie(KIM).await;
+    pair.assert_same().await;
+    let account = json!({ "name": "Neu", "password": "Kabeltrommel-81" });
+    for (method, path) in [
+        ("POST", "/api/accounts"),
+        ("POST", "/api/session"),
+        ("GET", "/api/sync"),
+    ] {
+        let (status, body) = send(&pair.second, method, path, &cookie, &account).await;
+        assert_eq!(status, 503, "{path}: {body}");
+    }
+    let (status, _) = send(&pair.second, "GET", "/health", "", &Value::Null).await;
+    assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn only_an_admin_with_the_right_code_connects_an_empty_server() {
+    let pair = Pair::new().await;
+    let path = "/api/main-servers/second";
+    let body = pair.body(pair.second.code());
+    let (status, _) = request(&pair.first, "POST", path, ALEX, &body).await;
+    assert_eq!(status, 403);
+    let (status, _) = request(&pair.first, "GET", "/api/main-servers", ALEX, &body).await;
+    assert_eq!(status, 403);
+
+    let (status, body) = pair.pair("AAAAA-AAAAA-AAAAA-AAAAA").await;
+    assert_eq!(status, 403, "{body}");
+    assert!(body.to_string().contains("Einmalcode"), "{body}");
+    let mut unencrypted = pair.body(pair.second.code());
+    unencrypted["address"] = json!("http://s2.example.com");
+    let (status, body) = request(&pair.first, "POST", path, KIM, &unencrypted).await;
+    assert_eq!(status, 422, "{body}");
+    for server in [&pair.first, &pair.second] {
+        assert_eq!(server.store.server_list().await.unwrap(), None);
+    }
+
+    // Wer schon einen eigenen Admin hat, gibt ihn nicht her.
+    let other = Server::start(EDIT).await;
+    pair.line.forward_to(&other);
+    let (status, body) = pair.pair(other.code()).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(other.store.server_list().await.unwrap(), None);
+
+    pair.line.forward_to(&pair.second);
+    // Kleinschreibung und fehlende Striche sind egal.
+    let code = pair.second.code().replace('-', " ").to_lowercase();
+    assert_eq!(pair.pair(&code).await.0, 201);
+    let (status, body) = pair.pair(&code).await;
+    assert_eq!(status, 409, "{body}");
+}
+
+/// Egal wo das Verbinden abbricht: Danach geht es mit demselben Code noch einmal.
+#[tokio::test]
+async fn interrupted_connecting_can_be_repeated() {
+    let pair = Pair::new().await;
+    let mut failures = 0;
+    for bytes in (200..).step_by(250) {
+        pair.line.cut_once_after(bytes);
+        let (status, body) = pair.pair(pair.second.code()).await;
+        if status == 201 {
+            break;
+        }
+        failures += 1;
+        assert_eq!(status, 502, "{body}");
+        assert_eq!(pair.first.store.server_list().await.unwrap(), None);
+    }
+    assert!(failures > 5, "nur {failures} Abbrüche");
+    pair.line.cut_once_after(usize::MAX);
+    pair.complete().await;
+    pair.assert_same().await;
+}
+
+/// Baut die Verbindung wie Server 1 auf, aber mit einem eigenen Schlüssel.
+async fn say_hello(
+    server: &Server,
+    key: &SecretKey,
+    claimed: PublicKey,
+) -> Result<SecondMessage, ep_sync::peer::Lost> {
+    let (mut sender, mut receiver) = connect(&server.address()).await.unwrap();
+    let hello = FirstMessage::Hello {
+        versions: SUPPORTED_VERSIONS.to_vec(),
+        schema: Store::SCHEMA_VERSION,
+        server: claimed,
+        nonce: Hex([1; 32]),
+    };
+    sender.send(&hello).await.unwrap();
+    let SecondMessage::Welcome {
+        version,
+        server,
+        nonce,
+        ..
+    } = receiver.receive().await.unwrap()
+    else {
+        panic!("keine Begrüßung");
+    };
+    let handshake = PeerHandshake {
+        offered: SUPPORTED_VERSIONS.to_vec(),
+        version,
+        schema: Store::SCHEMA_VERSION,
+        first: claimed,
+        first_nonce: [1; 32],
+        second: server,
+        second_nonce: nonce.0,
+    };
+    let proof = FirstMessage::Proof {
+        signature: handshake.sign(Side::First, key),
+        code: None,
+    };
+    sender.send(&proof).await.unwrap();
+    receiver.receive().await
+}
+
+#[tokio::test]
+async fn stranger_gets_no_data_from_the_second_server() {
+    let pair = Pair::connected().await;
+    pair.complete().await;
+    let stranger = SecretKey::from_bytes(&[9; 32]);
+    let first = device_key(&pair.first.store).await.unwrap().public();
+    for (claimed, expected) in [
+        (stranger.public(), PeerFault::UnknownServer),
+        // Den Schlüssel von Server 1 kennt jeder, unterschreiben kann nur er.
+        (first, PeerFault::BadSignature),
+    ] {
+        let answer = say_hello(&pair.second, &stranger, claimed).await;
+        assert_eq!(answer, Ok(SecondMessage::Fault { reason: expected }));
+    }
+    let fresh = Server::start_empty().await;
+    let answer = say_hello(&fresh, &stranger, stranger.public()).await;
+    let reason = PeerFault::UnknownServer;
+    assert_eq!(answer, Ok(SecondMessage::Fault { reason }));
+}
+
+#[tokio::test]
+async fn stranger_at_the_address_of_the_second_server_gets_nothing() {
+    let pair = Pair::connected().await;
+    pair.complete().await;
+    let stranger = Server::start_empty().await;
+    pair.line.forward_to(&stranger);
+    pair.line.set(Mode::Down);
+    pair.line.set(Mode::Open);
+    put(&pair.first, b"geheim");
+    pair.problem("anderer Server").await;
+    assert!(contents(&stranger).is_empty());
+    let copy = stranger.store.server_copy().await.unwrap();
+    assert!(copy.tables.iter().all(|table| table.rows.is_empty()));
+
+    pair.line.forward_to(&pair.second);
+    pair.complete().await;
+    pair.assert_same().await;
+}
+
+/// Was nach dem Backup kam, kennt Server 1 nicht mehr. Server 2 übernimmt seinen
+/// Stand, wirft das Übrige aber nicht weg.
+#[tokio::test]
+async fn copy_starts_over_after_the_first_server_restored_a_backup() {
+    let mut pair = Pair::connected().await;
+    let mut device = Device::new(&pair.first, ALEX).await;
+    device.connect(&pair.first.address()).await;
+    let old = device.write(case(1), "title", "im Backup").await;
+    pair.assert_same().await;
+    eventually("bestätigt", async || {
+        device.waiting().await.is_empty().then_some(())
+    })
+    .await;
+    pair.complete().await;
+    let backup = pair.first.backup().await;
+    let lost = device.write(case(2), "title", "danach").await;
+    eventually("beide sind kopiert", async || {
+        let copied = pair.second.store.last_confirmation().await.unwrap()?;
+        (copied.place.number == 2).then_some(())
+    })
+    .await;
+    device.disconnect();
+
+    pair.first.stop().await;
+    pair.first.restore(&backup).await;
+    let mut other = Device::new(&pair.first, ALEX).await;
+    other.connect(&pair.first.address()).await;
+    let new = other.write(case(3), "title", "neu nach dem Backup").await;
+    eventually("Server 2 hat den neuen Stand", async || {
+        let copied = pair.second.store.confirmations_after(0, 10).await.unwrap();
+        let copied: Vec<_> = copied.iter().map(|c| c.accepted.original()).collect();
+        (copied == [old.clone(), new.clone()]).then_some(())
+    })
+    .await;
+    let waiting = pair.second.store.outbox().await.unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(ep_core::Entry::Change(waiting[0].content.clone()), lost);
+}
+
+/// Zwei Listen mit derselben Nummer, siehe `compare_lists` in `ep-core`.
+#[tokio::test]
+async fn different_lists_with_the_same_number_stop_the_copy_and_are_reported() {
+    let pair = Pair::connected().await;
+    pair.complete().await;
+    pair.line.set(Mode::Down);
+    let known = pair.first.store.server_list().await.unwrap().unwrap();
+    let term = Term {
+        promotions: 1,
+        revision: 0,
+    };
+    for (server, address) in [
+        (&pair.first, "https://eins.example.com"),
+        (&pair.second, "https://zwei.example.com"),
+    ] {
+        let first = MainServer {
+            key: known.first().key,
+            address: address.to_owned(),
+        };
+        let list = ServerList::from_parts(term, first, known.second().cloned()).unwrap();
+        let signed = device_key(&server.store).await.unwrap().sign_list(list);
+        let is_added = server
+            .store
+            .add_server_lists(Some(known.term()), &[signed])
+            .await;
+        assert!(is_added.unwrap());
+    }
+    put(&pair.first, b"nicht mehr kopieren");
+    pair.line.set(Mode::Open);
+
+    pair.problem("verschiedene Serverlisten").await;
+    assert!(contents(&pair.second).is_empty());
+}
+
+#[tokio::test]
+async fn damaged_file_does_not_hold_up_the_others() {
+    let pair = Pair::new().await;
+    let damaged = put(&pair.first, &noise(300_000, 3));
+    let path = pair.first.folder().join("files/contents");
+    std::fs::write(path.join(damaged.to_string()), noise(300_000, 4)).unwrap();
+    let good = [put(&pair.first, b"eins"), put(&pair.first, b"zwei")];
+    let (status, body) = pair.pair(pair.second.code()).await;
+    assert_eq!(status, 201, "{body}");
+
+    let status = pair.problem("beschädigt").await;
+    assert_eq!(status["is_complete"], false);
+    for hash in good {
+        eventually("die guten Dateien sind da", async || {
+            pair.second.files().find(hash).unwrap()
+        })
+        .await;
+    }
+    assert!(pair.second.files().find(damaged).unwrap().is_none());
+}
+
+/// Server 2 fragt nur nach Dateien, die ihm fehlen.
+#[tokio::test]
+async fn known_files_are_not_sent_again() {
+    let pair = Pair::new().await;
+    let bytes = noise(2_000_000, 5);
+    put(&pair.first, &bytes);
+    put(&pair.second, &bytes);
+    let (status, body) = pair.pair(pair.second.code()).await;
+    assert_eq!(status, 201, "{body}");
+    pair.complete().await;
+    pair.assert_same().await;
+    assert!(pair.line.forwarded() < 500_000);
+}

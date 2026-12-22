@@ -30,7 +30,7 @@ use crate::{
 use password::Password;
 use token::{SessionToken, hash_from_request, random_id, removal_cookie};
 
-pub use token::{SetupCode, random_bytes};
+pub use token::{SetupCode, normalize_code, random_bytes};
 
 /// So lange bleibt ein Gerät angemeldet, das sich nicht meldet (Entscheidung E3).
 /// Jede Nutzung verlängert die Sitzung wieder auf diese Dauer.
@@ -74,6 +74,11 @@ impl Auth {
                 .hash()
                 .expect("die Einstellungen von Argon2 sind gültig"),
         }
+    }
+
+    /// Damit weist sich auch Server 1 aus, der diesen Server verbinden will.
+    pub fn setup_code(&self) -> &SetupCode {
+        &self.setup_code
     }
 
     /// Prüft Name und Passwort. `None` heißt, dass eines davon falsch ist.
@@ -167,7 +172,7 @@ impl FromRequestParts<AppState> for SignedIn {
 
 /// JSON aus der Anfrage. Die Fehlermeldung wiederholt nichts vom Inhalt, weil
 /// darin Passwörter stehen können.
-struct Body<T>(T);
+pub struct Body<T>(pub T);
 
 impl<T: DeserializeOwned> FromRequest<AppState> for Body<T> {
     type Rejection = ApiError;

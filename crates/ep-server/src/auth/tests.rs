@@ -3,12 +3,16 @@ use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, header},
 };
+use ep_store::{FileLimits, FileStore};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
 use super::*;
-use crate::server::{endpoints, router};
+use crate::{
+    Copier,
+    server::{endpoints, router},
+};
 
 const PASSWORD: &str = "Kabeltrommel-81";
 const OTHER_PASSWORD: &str = "Nebelmaschine-82";
@@ -48,10 +52,17 @@ impl Server {
 
     async fn open(directory: TempDir) -> Self {
         let store = Store::open(directory.path().join("test.db")).await.unwrap();
+        let limits = FileLimits {
+            max_file: 0,
+            max_total: 0,
+        };
         let code = SetupCode::generate();
+        // Jedes Mal ein eigener Ordner, weil der vorige Server noch lebt.
+        let folder = directory.path().join(code.to_readable());
+        let files = FileStore::open(folder, limits).unwrap();
         Self {
             code: code.to_readable(),
-            router: router(store.clone(), code),
+            router: router(store.clone(), code, Copier::new(store.clone(), files)),
             store,
             directory,
         }
@@ -181,11 +192,17 @@ async fn only_one_of_two_simultaneous_setups_succeeds() {
 /// Eine Anfrage, die an dieser Adresse gelingt, wenn die Person sie stellen darf.
 fn valid_body(path: &str, number: usize) -> Value {
     match path {
-        "/health" | "/api/sync" => Value::Null,
+        "/health" | "/api/sync" | "/api/main-servers" | "/api/peer" => Value::Null,
         "/api/setup" => json!({ "code": "", "name": "Eve", "password": PASSWORD }),
         "/api/session" => credentials("Alex", PASSWORD),
         "/api/password" => json!({ "current_password": PASSWORD, "new_password": PASSWORD }),
         "/api/accounts" => credentials(&format!("Neu {number}"), PASSWORD),
+        "/api/main-servers/second" => json!({
+            // Port 9 verwirft alles, dort antwortet kein Server.
+            "address": "http://127.0.0.1:9",
+            "code": "",
+            "own_address": "http://127.0.0.1:8080",
+        }),
         _ => panic!("Bitte hier eine gültige Anfrage für {path} ergänzen"),
     }
 }
@@ -255,9 +272,16 @@ async fn no_endpoint_makes_an_admin() {
                 }
             }
         }
-        // Die Einrichtung ist schon abgeschlossen. Der Abgleich braucht eine
-        // echte Verbindung, siehe `tests/sync.rs`.
-        let can_succeed = !["/api/setup", "/api/sync"].contains(&path);
+        // Die Einrichtung ist schon abgeschlossen. Der Abgleich und der zweite
+        // Hauptserver brauchen eine echte Verbindung, siehe `tests/sync.rs` und
+        // `tests/two_servers.rs`.
+        let can_succeed = ![
+            "/api/setup",
+            "/api/sync",
+            "/api/peer",
+            "/api/main-servers/second",
+        ]
+        .contains(&path);
         assert_eq!(has_succeeded, can_succeed, "{path}");
     }
 

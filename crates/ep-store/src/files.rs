@@ -10,6 +10,7 @@ use std::{
 };
 
 use ep_core::Id;
+use tokio::sync::watch;
 
 use crate::{ContentHash, FileStoreError};
 
@@ -45,6 +46,8 @@ struct Shared {
     uploads: PathBuf,
     limits: FileLimits,
     state: Mutex<State>,
+    /// Ändert sich, sobald ein Inhalt vollständig ist.
+    added: watch::Sender<()>,
     /// Hält die Sperre des Ordners. Das Betriebssystem löst sie auch nach
     /// einem Absturz.
     _lock: File,
@@ -99,6 +102,7 @@ impl FileStore {
                 uploads,
                 limits,
                 state: Mutex::new(state),
+                added: watch::Sender::new(()),
                 _lock: lock,
             }),
         })
@@ -171,6 +175,19 @@ impl FileStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// Alle vollständigen Inhalte mit ihrer Größe, ohne bestimmte Reihenfolge.
+    pub fn list(&self) -> Result<Vec<(ContentHash, u64)>, FileStoreError> {
+        Ok(entries::<ContentHash>(&self.shared.contents)?
+            .into_iter()
+            .map(|(hash, metadata)| (hash, metadata.len()))
+            .collect())
+    }
+
+    /// Meldet sich, sobald ein Inhalt vollständig dazugekommen ist.
+    pub fn added(&self) -> watch::Receiver<()> {
+        self.shared.added.subscribe()
     }
 
     /// Beginnt, nicht mehr verwendete Inhalte zu entfernen.
@@ -339,6 +356,7 @@ impl Upload {
             self.shared.hold(&mut state, hash, size)
         };
         sync_folder(&self.shared.contents)?;
+        self.shared.added.send_replace(());
         Ok(stored)
     }
 

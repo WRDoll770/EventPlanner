@@ -5,12 +5,12 @@ use sqlx::{
     Row, SqliteConnection, SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 
 use crate::{
     StoreError,
     encoding::{bind_content, id_blob, read_change},
-    schema,
+    schema, server_copy,
     sync::read_written_at,
 };
 
@@ -40,6 +40,8 @@ pub struct Store {
     pub(crate) pool: SqlitePool,
     /// Wer gerade schreiben darf, siehe [`Store::write`].
     pub(crate) writer: Arc<Mutex<()>>,
+    /// Ändert sich, sobald etwas gespeichert ist.
+    pub(crate) saved: watch::Sender<()>,
 }
 
 impl Store {
@@ -62,9 +64,11 @@ impl Store {
             .pragma("fullfsync", "ON");
         let pool = SqlitePool::connect_with(options).await?;
         schema::migrate(&pool).await?;
+        server_copy::count_revisions(&pool).await?;
         Ok(Self {
             pool,
             writer: Arc::default(),
+            saved: watch::Sender::new(()),
         })
     }
 
@@ -104,6 +108,11 @@ impl Store {
         .iter()
         .map(read_change)
         .collect()
+    }
+
+    /// Meldet sich nach jedem Speichern über diesen `Store` und seine Klone.
+    pub fn saved(&self) -> watch::Receiver<()> {
+        self.saved.subscribe()
     }
 
     /// Prüft, ob die Datenbank antwortet und ihre Tabelle lesbar ist.

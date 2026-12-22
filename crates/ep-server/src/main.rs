@@ -1,7 +1,7 @@
-use std::{env, error::Error, io, net::SocketAddr, process::ExitCode, time::Duration};
+use std::{env, error::Error, io, net::SocketAddr, process::ExitCode, sync::Arc, time::Duration};
 
-use ep_server::{Config, SetupCode, listen_address, query_health, router, serve};
-use ep_store::Store;
+use ep_server::{Config, Copier, SetupCode, listen_address, query_health, router, serve};
+use ep_store::{FileLimits, FileStore, Store};
 use tokio::{net::TcpListener, time::timeout};
 use tracing::{info, warn};
 
@@ -9,6 +9,12 @@ use tracing::{info, warn};
 /// darunter bleiben.
 const REQUEST_GRACE: Duration = Duration::from_secs(6);
 const DATABASE_GRACE: Duration = Duration::from_secs(2);
+
+/// Grenzen kommen mit dem Hochladen (#24).
+const FILE_LIMITS: FileLimits = FileLimits {
+    max_file: u64::MAX,
+    max_total: u64::MAX,
+};
 
 const USAGE: &str = "Aufruf:
   ep-server          startet den Server
@@ -61,6 +67,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         let path = config.data_dir.display();
         return Err(format!("Das Datenverzeichnis {path} gibt es nicht").into());
     }
+    let files = FileStore::open(config.files(), FILE_LIMITS)?;
     let store = Store::open(config.database()).await?;
     let listener = bind(config.listen).await?;
     info!(
@@ -74,12 +81,17 @@ async fn run() -> Result<(), Box<dyn Error>> {
         // Ohne diesen Code geht es nicht weiter. Deshalb erscheint er auch, wenn
         // `EP_LOG` nur Fehler zeigt.
         println!(
-            "Der Server ist noch nicht eingerichtet. Einmalcode für die Einrichtung: {}",
+            "Der Server ist noch nicht eingerichtet. Einmalcode für die Einrichtung oder zum \
+             Verbinden als zweiter Hauptserver: {}",
             setup_code.to_readable()
         );
     }
-    let router = router(store.clone(), setup_code);
+    let copier = Copier::new(store.clone(), files);
+    let router = router(store.clone(), setup_code, Arc::clone(&copier));
+    let copying = tokio::spawn(async move { copier.run().await });
     serve(listener, router, shutdown, REQUEST_GRACE).await?;
+    // Server 2 holt den Rest nach dem nächsten Start.
+    copying.abort();
     if timeout(DATABASE_GRACE, store.close()).await.is_err() {
         warn!("Die Datenbank war noch beschäftigt. Gespeichertes ist trotzdem sicher");
     }
