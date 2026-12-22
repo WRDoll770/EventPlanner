@@ -46,7 +46,7 @@ pub use conflict::{
 };
 pub use date::Date;
 pub use deleted::{DeletedContent, DeletedObject};
-pub use device_pass::{DevicePass, PassRejected, TempServerPc};
+pub use device_pass::{ChangeRejected, DevicePass, PassRejected, TempServerPc};
 pub use edit::RestoreError;
 pub use entry::{
     Accepted, Confirmation, ContentOrigin, Entry, Known, NotAccepted, Place, Refusal, judge,

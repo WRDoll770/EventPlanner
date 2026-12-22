@@ -1,6 +1,6 @@
 # Abgleich zwischen Gerät und Hauptserver
 
-> **Stand:** Gebaut für einen Hauptserver, die Desktop-Apps (#19) und die Website (#21). Den zweiten Hauptserver beschreibt [ZWEITER-SERVER.md](ZWEITER-SERVER.md), der Wechsel dorthin kommt mit #81 und #83, der temporäre Server mit #30.
+> **Stand:** Gebaut für einen Hauptserver, die Desktop-Apps (#19) und die Website (#21). Den zweiten Hauptserver beschreibt [ZWEITER-SERVER.md](ZWEITER-SERVER.md), der Wechsel dorthin kommt mit #81 und #83. Über den temporären Server läuft ein eigener, einfacherer Ablauf, siehe [TEMPORAERER-SERVER.md](TEMPORAERER-SERVER.md#abgleich-über-den-pc).
 
 Der Ablauf folgt den Regeln aus [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md).
 

@@ -1943,6 +1943,7 @@ dependencies = [
  "chacha20poly1305",
  "ep-calendar",
  "ep-core",
+ "ep-discovery",
  "ep-store",
  "ep-sync",
  "futures-util",
