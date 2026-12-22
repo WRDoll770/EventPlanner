@@ -23,6 +23,7 @@ use tracing::{error, info, warn};
 
 use super::{
     Callback, Oidc,
+    recheck::Asking,
     secret::{Key, SecretKey},
     trial_state,
 };
@@ -41,6 +42,7 @@ pub struct OidcSettings {
     /// Gilt, solange noch nie etwas gespeichert wurde.
     initial: Option<OidcConfig>,
     current: RwLock<Current>,
+    pub(super) asking: Asking,
 }
 
 #[derive(Default)]
@@ -84,6 +86,7 @@ impl OidcSettings {
             key,
             initial,
             current: RwLock::default(),
+            asking: Asking::default(),
         };
         let current = settings.load(saved, &Current::default());
         if let Some(oidc) = &current.active

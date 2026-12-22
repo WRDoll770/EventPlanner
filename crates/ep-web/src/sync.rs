@@ -38,6 +38,9 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// So oft fragt die Seite, ob der Server noch da ist. Die Lebenszeichen auf der
 /// Verbindung selbst zeigt der Browser ihr nicht.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
+/// Beim Verbinden fragt der Server bei Keycloak nach, ob sich Rollen geändert haben.
+/// Das Ergebnis holt die Seite kurz danach.
+const FIRST_CHECK: Duration = Duration::from_secs(3);
 /// Kommt so lange nichts Neues, ist das Nachholen fertig.
 const QUIET: Duration = Duration::from_secs(1);
 /// So lange wartet die Seite mindestens zwischen zwei Versuchen.
@@ -387,7 +390,7 @@ enum Next {
 
 impl LiveConnection {
     async fn run(mut self, runner: &mut Runner) -> Result<Infallible, Problem> {
-        let mut next_check = Box::pin(sleep(CHECK_EVERY));
+        let mut next_check = Box::pin(sleep(FIRST_CHECK));
         self.push(runner).await?;
         loop {
             if self.has_news && self.socket.is_idle() {
