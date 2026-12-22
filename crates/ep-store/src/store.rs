@@ -1,10 +1,11 @@
-use std::{fs::OpenOptions, io, path::Path};
+use std::{fs::OpenOptions, io, path::Path, sync::Arc};
 
 use ep_core::{Change, ChangeContent, History};
 use sqlx::{
     Row, SqliteConnection, SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
 };
+use tokio::sync::Mutex;
 
 use crate::{
     StoreError,
@@ -37,6 +38,8 @@ pub enum Delivery {
 #[derive(Clone, Debug)]
 pub struct Store {
     pub(crate) pool: SqlitePool,
+    /// Wer gerade schreiben darf, siehe [`Store::write`].
+    pub(crate) writer: Arc<Mutex<()>>,
 }
 
 impl Store {
@@ -56,7 +59,10 @@ impl Store {
             .pragma("fullfsync", "ON");
         let pool = SqlitePool::connect_with(options).await?;
         schema::migrate(&pool).await?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            writer: Arc::default(),
+        })
     }
 
     /// Speichert Änderungen zusammen mit ihrem Platz im Postausgang.
@@ -69,9 +75,7 @@ impl Store {
     /// durch späteres Speichern nicht wieder hinein. Eine Unterschrift wird wie
     /// in [`History::insert`] ergänzt und muss vorher geprüft sein.
     pub async fn save(&self, changes: &[Change], delivery: Delivery) -> Result<(), StoreError> {
-        // Sperrt vor dem Lesen. So kann kein anderer Schreiber dieselbe Änderung
-        // zwischen Nachsehen und Speichern anlegen.
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut transaction = self.write().await?;
         for change in changes {
             save_one(&mut transaction, change, delivery).await?;
         }

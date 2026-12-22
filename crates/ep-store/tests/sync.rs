@@ -1,6 +1,6 @@
 //! Prüft, was der Abgleich speichert, am Server und am Gerät.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
 use ep_core::{
     Accepted, Action, Change, ChangeContent, Choice, Confirmation, Decision, Entry, Field, Id,
@@ -360,5 +360,33 @@ async fn keys_are_stored_once_and_private() {
         use std::os::unix::fs::PermissionsExt;
         let mode = file.unwrap().metadata().unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0, "{mode:o}");
+    }
+}
+
+/// SQLite lässt Schreiber nicht der Reihe nach an die Datenbank. Bei viel
+/// Andrang ginge einer sonst nach fünf Sekunden mit einem Fehler leer aus.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_slow_writers_all_get_their_turn() {
+    const WRITERS: u128 = 80;
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory, "server.db").await;
+    let writers: Vec<_> = (1..=WRITERS)
+        .map(|id| {
+            let store = store.clone();
+            tokio::spawn(async move {
+                let slow = |entry: Entry, known: Known<'_>| {
+                    std::thread::sleep(Duration::from_millis(90));
+                    judge(entry, known)
+                };
+                let sign = |_: &Accepted, _: &Signature, _: Place| Signature::from_bytes([1]);
+                let entry = Entry::Change(change(id, id as u64));
+                let signed = [(entry, Signature::from_bytes([1]))];
+                let term = Term::default();
+                store.accept(&signed, term, &slow, &sign).await.map(|_| ())
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.await.unwrap().unwrap();
     }
 }

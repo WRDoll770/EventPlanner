@@ -10,6 +10,7 @@ mod error;
 mod schema;
 mod store;
 mod sync;
+mod write;
 
 pub use accounts::{LocalLogin, SessionOwner, TokenHash};
 pub use error::StoreError;
