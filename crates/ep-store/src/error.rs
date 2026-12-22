@@ -9,6 +9,8 @@ pub enum StoreError {
     Damaged { number: i64, column: &'static str },
     /// Ein gespeichertes Konto ist nicht lesbar.
     DamagedAccount { column: &'static str },
+    /// Die Datei der Datenbank ist in sich nicht stimmig.
+    Corrupt { detail: String },
     /// Fehler von SQLite, zum Beispiel weil der Speicher voll ist.
     Database(sqlx::Error),
 }
@@ -31,6 +33,7 @@ impl fmt::Display for StoreError {
                     "Ein gespeichertes Konto ist beschädigt (Spalte {column})"
                 )
             }
+            Self::Corrupt { detail } => write!(f, "Die Datenbank ist beschädigt: {detail}"),
             Self::Database(_) => write!(f, "Die Datenbank meldet einen Fehler"),
         }
     }
@@ -40,7 +43,10 @@ impl Error for StoreError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Database(error) => Some(error),
-            Self::NewerSchema { .. } | Self::Damaged { .. } | Self::DamagedAccount { .. } => None,
+            Self::NewerSchema { .. }
+            | Self::Damaged { .. }
+            | Self::DamagedAccount { .. }
+            | Self::Corrupt { .. } => None,
         }
     }
 }

@@ -1,4 +1,4 @@
-use sqlx::{AssertSqlSafe, SqlitePool};
+use sqlx::{AssertSqlSafe, SqliteConnection, SqlitePool};
 
 use crate::StoreError;
 
@@ -17,6 +17,14 @@ const MIGRATIONS: &[&str] = &[
 /// Bringt die Datenbank auf die neueste Version, ganz oder gar nicht.
 pub async fn migrate(pool: &SqlitePool) -> Result<(), StoreError> {
     migrate_with(pool, MIGRATIONS).await
+}
+
+/// Ob [`migrate`] die Datenbank umbauen würde.
+pub async fn is_outdated(connection: &mut SqliteConnection) -> Result<bool, StoreError> {
+    let found: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(connection)
+        .await?;
+    Ok(usize::try_from(found).is_ok_and(|found| found < MIGRATIONS.len()))
 }
 
 async fn migrate_with(pool: &SqlitePool, migrations: &[&'static str]) -> Result<(), StoreError> {
