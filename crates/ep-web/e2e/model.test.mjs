@@ -15,9 +15,21 @@ async function openModel(page) {
   await page.locator(".mv.ready").waitFor();
 }
 
+const shownPosition = async (page) =>
+  (await page.locator("[data-id=hudInfo]").textContent()).match(/-?\d+\.\d/g)?.map(Number);
+
+/** Wartet auf eine Bewegung. Ohne Grafikkarte ist sie langsam, darum keine feste Zeit. */
+async function until(page, moved) {
+  for (let tries = 0; tries < 80; tries++) {
+    if (moved(await shownPosition(page))) return;
+    await page.waitForTimeout(100);
+  }
+  throw new Error(`Zu wenig Bewegung: ${await shownPosition(page)}`);
+}
+
 /** Wo man steht, sobald sich nichts mehr bewegt. */
 async function position(page) {
-  const read = async () => (await page.locator("[data-id=hudInfo]").textContent()).match(/-?\d+\.\d/g)?.map(Number);
+  const read = () => shownPosition(page);
   let last = null;
   for (let tries = 0; tries < 40; tries++) {
     const now = await read();
@@ -43,7 +55,7 @@ scenario("Modell wählen, hindurchlaufen, auch ohne Netz wiederfinden und entfer
   await page.locator(".mv-start").click();
   await page.locator(".mv.locked").waitFor();
   await page.keyboard.down("KeyW");
-  await page.waitForTimeout(1200);
+  await until(page, (now) => distance(start, now) > 1);
   await page.keyboard.up("KeyW");
   const there = await position(page);
   assert.ok(distance(start, there) > 0.5, `${start} ${there}`);
@@ -154,7 +166,7 @@ scenario("Am Handy mit zwei Fingern laufen und umsehen, antippen und ausblenden"
   await send("touchMove", walking);
   await send("touchStart", walking, { x: 250, y: 250, id: 2 });
   await send("touchMove", walking, { x: 200, y: 250, id: 2 });
-  await page.waitForTimeout(1000);
+  await until(page, (now) => distance(start, now) > 0.6);
   await send("touchEnd");
   const there = await position(page);
   assert.ok(distance(start, there) > 0.4, `${start} ${there}`);
@@ -166,7 +178,7 @@ scenario("Am Handy mit zwei Fingern laufen und umsehen, antippen und ausblenden"
 
   await page.getByRole("button", { name: "Gehen", exact: true }).tap();
   await send("touchStart", { ...(await middle("up")), id: 3 });
-  await page.waitForTimeout(500);
+  await until(page, (now) => now[1] > there[1] + 0.3);
   await send("touchEnd");
   assert.ok((await position(page))[1] > there[1] + 0.1);
 
