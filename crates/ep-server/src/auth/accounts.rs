@@ -53,9 +53,20 @@ pub async fn list(
             LoginSource::Local => Person::from_local_login(account, &setup),
             // Ohne diesen Anbieter kann sich die Person nicht anmelden und ist
             // deshalb auch kein Admin.
-            LoginSource::Oidc { issuer, admin_role } => oidc
+            LoginSource::Oidc {
+                issuer,
+                access_role,
+                admin_role,
+            } => oidc
                 .as_ref()
-                .and_then(|oidc| oidc.person(account, issuer, admin_role.as_deref()))
+                .and_then(|oidc| {
+                    oidc.person(
+                        account,
+                        issuer,
+                        access_role.as_deref(),
+                        admin_role.as_deref(),
+                    )
+                })
                 .unwrap_or_else(|| Person::from_keycloak_login(account, None)),
         };
         ListedAccount {
@@ -113,13 +124,14 @@ pub async fn change_permission(
         .store
         .change_permission(author, account, permission, enabled, now())
         .await??;
-    if exists {
-        // Ohne das Recht „Kurz teilen“ enden laufende Tempshares sofort (E17).
-        temp_share::recheck(&state).await;
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(ApiError::UnknownAccount)
+    if !exists {
+        return Err(ApiError::UnknownAccount);
     }
+    // Ohne das Recht „Kurz teilen“ enden laufende Tempshares sofort (E17).
+    temp_share::recheck(&state).await;
+    // Davon hängt ab, welche Dateien die Geräte der Person bekommen.
+    state.sync.recheck_sign_ins();
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

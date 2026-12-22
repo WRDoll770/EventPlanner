@@ -22,6 +22,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0014_temporary_passwords.sql"),
     include_str!("../migrations/0015_deleted_accounts.sql"),
     include_str!("../migrations/0016_data_state.sql"),
+    include_str!("../migrations/0020_access_role.sql"),
+    include_str!("../migrations/0017_withheld.sql"),
     include_str!("../migrations/0018_local_address.sql"),
 ];
 

@@ -1,14 +1,17 @@
 //! Prüft das Einrichten im laufenden Betrieb.
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
 use ep_core::WallTime;
+use rustls::{CertificateError, ServerConfig, pki_types::PrivateKeyDer};
 use tempfile::TempDir;
+use tokio_rustls::TlsAcceptor;
 
 use super::*;
+use crate::auth::oidc::settings::{certificate_problem, rejected_certificate};
 
 const SETTINGS: &str = "/api/oidc/settings";
 const TEST: &str = "/api/oidc/settings/test";
@@ -26,6 +29,7 @@ fn request(provider: &Provider, changes: Value) -> Value {
         "issuer": provider.issuer,
         "client_id": CLIENT_ID,
         "redirect_urls": ["https://plan.example.com/api/oidc/callback"],
+        "access_role": ACCESS_ROLE,
         "admin_role": ADMIN_ROLE,
     });
     let Value::Object(changes) = changes else {
@@ -70,7 +74,10 @@ async fn try_out(server: &Server, provider: &Provider, plan: &TokenPlan) -> Answ
 pub async fn switch_to(server: &Server, provider: &Provider, changes: Value) {
     let answer = save(server, request(provider, changes)).await;
     assert_eq!(answer.status, 200, "{}", answer.text);
-    let answer = try_out(server, provider, &TokenPlan::new(&[])).await;
+    // Hat beide Rollen, auch wenn `changes` sie umbenennt.
+    let mut plan = TokenPlan::new(&["other"]);
+    plan.roles["groups"] = json!([ACCESS_ROLE]);
+    let answer = try_out(server, provider, &plan).await;
     assert_eq!(answer.status, 200, "{}", answer.text);
     let answer = post(server, ACTIVATE).await;
     assert_eq!(answer.status, 200, "{}", answer.text);
@@ -130,6 +137,7 @@ async fn set_up_without_restart() {
         "client_id": CLIENT_ID,
         "client_secret_is_set": true,
         "redirect_urls": ["https://plan.example.com/api/oidc/callback"],
+        "access_role": ACCESS_ROLE,
         "admin_role": ADMIN_ROLE,
         "roles_claim": "realm_access.roles",
     });
@@ -327,6 +335,7 @@ async fn sessions_end_when_provider_or_role_change() {
             json!({ "redirect_urls": ["https://neu.example.com/api/oidc/callback"] }),
             200,
         ),
+        (json!({ "access_role": "other" }), 401),
         (json!({ "admin_role": "other" }), 401),
         (json!({ "admin_role": null }), 401),
         (json!({ "roles_claim": "groups" }), 401),
@@ -338,6 +347,59 @@ async fn sessions_end_when_provider_or_role_change() {
         assert_eq!(status(&server, &robin).await, status_after, "{changes}");
         assert_eq!(status(&server, &alex).await, 200);
     }
+}
+
+#[tokio::test]
+async fn access_role_is_required() {
+    let (provider, server) = start().await;
+    let before = show(&server).await;
+    for role in [Value::Null, json!(""), json!("  ")] {
+        let body = request(&provider, json!({ "access_role": role }));
+        let answer = save(&server, body).await;
+        assert_eq!(answer.status, 422);
+        assert!(answer.text.contains("Die Zugangsrolle fehlt"));
+    }
+    assert_eq!(show(&server).await, before);
+}
+
+/// Einen Entwurf von vor der Zugangsrolle gibt es nur noch in alten Datenbanken.
+#[tokio::test]
+async fn older_draft_without_access_role_cannot_be_activated() {
+    let (provider, server) = start().await;
+    assert_eq!(
+        save(&server, request(&provider, json!({}))).await.status,
+        200
+    );
+    try_out(&server, &provider, &TokenPlan::new(&[])).await;
+    let mut saved = server.store.oidc_settings().await.unwrap();
+    saved.draft.as_mut().unwrap().0.access_role = None;
+    server
+        .store
+        .save_oidc_settings(&saved, false)
+        .await
+        .unwrap();
+    let server = server.restart(None).await;
+    let answer = post(&server, ACTIVATE).await;
+    assert_eq!(answer.status, 422);
+    assert!(answer.text.contains("Die Zugangsrolle fehlt"));
+}
+
+#[tokio::test]
+async fn trial_fails_when_the_account_would_be_refused() {
+    let provider = Provider::start().await;
+    let server = Server::with_accounts_and_oidc(None).await;
+    let body = request(&provider, json!({ "access_role": "team & crew" }));
+    assert_eq!(save(&server, body).await.status, 200);
+    let plan = TokenPlan {
+        username: "<b>robin",
+        ..TokenPlan::with_only(&["crew"])
+    };
+    let answer = try_out(&server, &provider, &plan).await;
+    assert_no_session(&answer, 403);
+    assert!(answer.text.contains("&lt;b&gt;robin"), "{}", answer.text);
+    assert!(answer.text.contains("„team &amp; crew“"), "{}", answer.text);
+    assert_eq!(show(&server).await["draft"]["trial"], Value::Null);
+    assert_eq!(post(&server, ACTIVATE).await.status, 409);
 }
 
 #[tokio::test]
@@ -430,6 +492,65 @@ async fn test_explains_what_is_wrong() {
         assert!(answer.text.contains(expected), "{}", answer.text);
         server.sign_in("Alex").await;
     }
+}
+
+/// Antwortet mit einem Zertifikat, das niemand kennt.
+async fn untrusted_provider() -> (String, JoinHandle<()>) {
+    let certified = rcgen::generate_simple_self_signed(["127.0.0.1".to_owned()]).unwrap();
+    let key = PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certified.cert.der().clone()], key)
+        .unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(config));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("https://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            // Der Server bricht hier ab, weil er dem Zertifikat nicht traut.
+            assert!(acceptor.accept(stream).await.is_err());
+        }
+    });
+    (issuer, task)
+}
+
+#[tokio::test]
+async fn test_names_an_untrusted_certificate() {
+    let (issuer, task) = untrusted_provider().await;
+    let provider = Provider::start().await;
+    let server = Server::with_accounts_and_oidc(None).await;
+    let body = request(&provider, json!({ "issuer": issuer }));
+    assert_eq!(save(&server, body).await.status, 200);
+    let answer = post(&server, TEST).await;
+    assert_eq!(answer.status, 422);
+    assert!(
+        answer.text.contains("vertraut dem Zertifikat"),
+        "{}",
+        answer.text
+    );
+    assert!(!answer.text.contains("nicht erreichbar"));
+    assert!(!task.is_finished());
+    task.abort();
+}
+
+#[test]
+fn every_rejected_certificate_has_a_fitting_explanation() {
+    for (reason, expected) in [
+        (CertificateError::UnknownIssuer, "Stammzertifikat"),
+        (CertificateError::BadSignature, "Stammzertifikat"),
+        (CertificateError::Expired, "abgelaufen"),
+        (CertificateError::NotValidForName, "nicht für diese Adresse"),
+    ] {
+        let error = rustls::Error::InvalidCertificate(reason.clone());
+        let error = io::Error::other(io::Error::other(error));
+        assert_eq!(rejected_certificate(&error), Some(&reason));
+        assert!(certificate_problem(&reason).contains(expected));
+    }
+    let other = io::Error::other(rustls::Error::DecryptError);
+    assert_eq!(rejected_certificate(&other), None);
 }
 
 #[tokio::test]

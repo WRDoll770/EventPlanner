@@ -11,7 +11,7 @@ use std::{error::Error, fmt};
 use ep_core::{Id, Place, Refusal, Signature, Term, WallTime};
 use serde::{Deserialize, Serialize};
 
-use crate::{PublicKey, Receipt, RefusalReceipt, SignedEntry, Standing};
+use crate::{PublicKey, Receipt, RefusalReceipt, SignedEntry, Standing, Withheld};
 
 /// Diese Versionen versteht das Programm, die neueste zuletzt.
 ///
@@ -71,6 +71,9 @@ pub struct Proof {
     /// Kennung des Servers für den Stand, zu dem `last` gehört, siehe
     /// [`DataState`]. Fehlt vor dem ersten Abgleich und bei älteren Geräten.
     pub data_state: Option<Id>,
+    /// Nummern der Plätze, zu denen das Gerät nur [`Withheld`] bekommen hat. Fehlt
+    /// bei älteren Geräten, die das noch nicht verstehen.
+    pub withheld: Option<Vec<u64>>,
 }
 
 /// Welchen Stand der Server hat.
@@ -123,6 +126,9 @@ pub enum ServerMessage {
     },
     /// Bestätigte Einträge aller Geräte in der Reihenfolge des Hauptservers.
     Confirmed(Vec<Receipt>),
+    /// Plätze in dieser Reihenfolge, deren Inhalt die Person nicht oder nicht mehr
+    /// sehen darf. Nur an Geräte schicken, die in [`Proof`] `withheld` nennen.
+    Withheld(Vec<Withheld>),
     Refused(Vec<RefusalReceipt>),
     /// Letzte Nachricht vor dem Trennen. Sie ändert nie etwas am Postausgang.
     Fault(Fault),

@@ -1,6 +1,12 @@
 //! Server 2 nimmt die Kopie von Server 1 entgegen.
 
-use std::{collections::HashMap, convert::Infallible, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    convert::Infallible,
+    io::{Read, Seek, SeekFrom},
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     extract::{
@@ -9,14 +15,14 @@ use axum::{
     },
     response::Response,
 };
-use ep_core::{Entry, Id, Role, SignedServerList};
-use ep_store::{FileStore, FileStoreError, Store, StoreError, TableCopy, Upload};
+use ep_core::{Entry, Role, SignedServerList};
+use ep_store::{ContentHash, FileStore, FileStoreError, Store, StoreError, TableCopy, Upload};
 use ep_sync::{
     DataState, EntryDigest, LastKnown, PublicKey, Receipt, RefusalReceipt, SecretKey, Standing,
     accept_lists, choose_version, limits,
     peer::{
-        CodeProof, FileInfo, FirstMessage, Hex, Part, PeerFault, PeerHandshake, Row,
-        SUPPORTED_VERSIONS, SecondMessage, Side,
+        CodeProof, FileHash, FileInfo, FirstMessage, Hex, PART, Part, PeerFault, PeerHandshake,
+        Row, SUPPORTED_VERSIONS, SecondMessage, Side,
     },
 };
 use futures_util::{
@@ -25,11 +31,12 @@ use futures_util::{
 };
 use tokio::{
     sync::{Mutex, MutexGuard, mpsc, watch},
+    task::JoinHandle,
     time::{MissedTickBehavior, interval, timeout},
 };
 use tracing::{debug, error, info, warn};
 
-use super::seal::Opener;
+use super::{UPLOADS, seal::Opener};
 use crate::{
     auth::{CopyError, random_bytes},
     error::ApiError,
@@ -44,9 +51,6 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 const SEND_TIMEOUT: Duration = Duration::from_secs(60);
 /// So viele frühere Bestätigungen lädt der Server höchstens auf einmal.
 const RETURN_AT_ONCE: u32 = 100;
-/// Unter dieser Kennung liegen angefangene Dateien von Server 1. Sie bleibt
-/// gleich, damit eine Übertragung nach einem Neustart weitergehen kann.
-const UPLOADS: Id = Id::from_u128(0x4576_656e_7450_6c61_6e6e_6572_5365_7232);
 
 /// Sorgt dafür, dass immer nur die neueste Verbindung von Server 1 schreibt.
 ///
@@ -54,6 +58,9 @@ const UPLOADS: Id = Id::from_u128(0x4576_656e_7450_6c61_6e6e_6572_5365_7232);
 pub struct Receiving {
     newest: watch::Sender<u64>,
     writing: Mutex<()>,
+    /// Hat, wer gerade Dateien speichert. Eine neue Verbindung wartet darauf,
+    /// bis von der vorigen alles auf dem Laufwerk liegt.
+    storing_files: Mutex<()>,
 }
 
 impl Receiving {
@@ -61,6 +68,7 @@ impl Receiving {
         Self {
             newest: watch::Sender::new(0),
             writing: Mutex::default(),
+            storing_files: Mutex::default(),
         }
     }
 
@@ -304,6 +312,18 @@ struct Session<'a> {
     returned: Option<HashMap<EntryDigest, Entry>>,
 }
 
+/// Was an Server 1 geht.
+enum Answer {
+    Message(Box<SecondMessage>),
+    Part(Part),
+}
+
+impl From<SecondMessage> for Answer {
+    fn from(message: SecondMessage) -> Self {
+        Self::Message(Box::new(message))
+    }
+}
+
 /// Was zu einer Datei ankommt.
 enum FileJob {
     Start(FileInfo),
@@ -333,11 +353,21 @@ impl Session<'_> {
         // Dateien bekommen eine eigene Aufgabe. Das Prüfen einer großen dauert
         // Minuten, und Änderungen sollen trotzdem sofort ankommen.
         let (jobs, file_jobs) = mpsc::channel(4);
-        let files = self.state.copier.files.clone();
+        let mut storing = spawn_storing(
+            Arc::clone(&receiving),
+            self.state.copier.files.clone(),
+            file_jobs,
+            answers.clone(),
+            {
+                let store = store.clone();
+                async move { store.closed().await }
+            },
+        );
         let mut newest = receiving.newest.subscribe();
         let result = tokio::select! {
             result = self.receive_all(stream, &answers, jobs) => result,
-            result = store_files(files, file_jobs, &answers) => result,
+            // Ein Fehler hier heißt, dass die Aufgabe abgestürzt ist.
+            result = &mut storing => result.unwrap_or(Err(PeerFault::Internal.into())),
             result = send_all(sink, waiting) => result,
             _ = newest.wait_for(|newest| *newest != number) => Err(End::Gone),
             () = store.closed() => Err(End::Gone),
@@ -350,10 +380,12 @@ impl Session<'_> {
     async fn receive_all(
         &mut self,
         stream: &mut SplitStream<WebSocket>,
-        answers: &mpsc::Sender<SecondMessage>,
+        answers: &mpsc::Sender<Answer>,
         jobs: mpsc::Sender<FileJob>,
     ) -> Result<Infallible, End> {
-        let answer = async |message| answers.send(message).await.map_err(|_| End::Gone);
+        let answer = async |message: SecondMessage| {
+            answers.send(message.into()).await.map_err(|_| End::Gone)
+        };
         let mut tables: Vec<TableCopy> = Vec::new();
         // Vor `Begin` steht nicht fest, ab wo es weitergeht.
         let mut known = None;
@@ -399,6 +431,7 @@ impl Session<'_> {
                     let tables = std::mem::take(&mut tables);
                     let oidc = &self.state.copier.oidc;
                     oidc.replace_with_copy(&tables, oidc_key.as_ref()).await?;
+                    self.state.sync.shares_changed().await;
                     drop(turn);
                     answer(SecondMessage::RowsStored { revision }).await?;
                 }
@@ -418,6 +451,16 @@ impl Session<'_> {
                 (FirstMessage::FileStart { file }, Some(_)) => {
                     let start = jobs.send(FileJob::Start(file)).await;
                     start.map_err(|_| End::Gone)?;
+                }
+                (FirstMessage::FilesWanted { hashes }, Some(_)) => {
+                    let files = self.present(hashes).await?;
+                    answer(SecondMessage::FilesFound { files }).await?;
+                }
+                (FirstMessage::PartWanted { hash, offset }, Some(_)) => {
+                    let part = self.part(hash, offset).await?;
+                    let part =
+                        part.map_or(SecondMessage::PartMissing { hash }.into(), Answer::Part);
+                    answers.send(part).await.map_err(|_| End::Gone)?;
                 }
                 _ => return Err(PeerFault::BadMessage.into()),
             }
@@ -483,7 +526,7 @@ impl Session<'_> {
     async fn return_former(
         &mut self,
         known: u64,
-        answers: &mpsc::Sender<SecondMessage>,
+        answers: &mpsc::Sender<Answer>,
     ) -> Result<(), End> {
         if self.returned.is_some() || known < self.newest {
             return Ok(());
@@ -510,7 +553,7 @@ impl Session<'_> {
         }
         self.returned = Some(returned);
         let message = SecondMessage::Returned { receipts };
-        answers.send(message).await.map_err(|_| End::Gone)
+        answers.send(message.into()).await.map_err(|_| End::Gone)
     }
 
     async fn returns_checked(
@@ -558,6 +601,36 @@ impl Session<'_> {
         Ok(known)
     }
 
+    /// Welche dieser Inhalte gibt es hier?
+    async fn present(&self, wanted: Vec<FileHash>) -> Result<Vec<FileInfo>, End> {
+        let files = self.state.copier.files.clone();
+        blocking(move || {
+            let mut present = Vec::new();
+            for hash in wanted {
+                if let Some(stored) = files.find(hash.0)? {
+                    let size = stored.size();
+                    present.push(FileInfo { hash, size });
+                }
+            }
+            Ok(present)
+        })
+        .await
+    }
+
+    async fn part(&self, hash: FileHash, offset: u64) -> Result<Option<Part>, End> {
+        let files = self.state.copier.files.clone();
+        let read = blocking(move || Ok(read_part(&files, hash.0, offset)));
+        // Eine unlesbare Datei darf die Kopie nicht aufhalten.
+        Ok(read.await?.unwrap_or_else(|error| {
+            error!(
+                error = &error as &dyn std::error::Error,
+                hash = %hash.0,
+                "Eine Datei für Server 1 ist nicht lesbar"
+            );
+            None
+        }))
+    }
+
     async fn missing(&self, offered: Vec<FileInfo>) -> Result<Vec<FileInfo>, End> {
         let files = self.state.copier.files.clone();
         blocking(move || {
@@ -573,13 +646,51 @@ impl Session<'_> {
     }
 }
 
-/// Speichert Dateien eine nach der anderen.
+/// Liest ein Stück. `None`, wenn es den Inhalt nicht gibt oder er dort endet.
+fn read_part(
+    files: &FileStore,
+    hash: ContentHash,
+    offset: u64,
+) -> Result<Option<Part>, FileStoreError> {
+    let Some(stored) = files.find(hash)? else {
+        return Ok(None);
+    };
+    let mut file = stored.open()?;
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    file.take(PART as u64).read_to_end(&mut bytes)?;
+    Ok((!bytes.is_empty()).then(|| Part::new(bytes)))
+}
+
+/// Speichert Dateien in einer Aufgabe, die die Verbindung überlebt. Sonst ginge
+/// bei jedem Abbruch verloren, was schon da ist und nur noch auf das Laufwerk
+/// wartet, und Server 1 müsste es noch einmal schicken.
+fn spawn_storing(
+    receiving: Arc<Receiving>,
+    files: FileStore,
+    jobs: mpsc::Receiver<FileJob>,
+    answers: mpsc::Sender<Answer>,
+    closed: impl Future<Output = ()> + Send + 'static,
+) -> JoinHandle<Result<Infallible, End>> {
+    tokio::spawn(async move {
+        tokio::select! {
+            result = store_files(&receiving, files, jobs, answers) => result,
+            () = closed => Err(End::Gone),
+        }
+    })
+}
+
+/// Speichert Dateien eine nach der anderen. Endet die Verbindung, kommt noch
+/// alles an die Reihe, was schon in `jobs` steht.
 async fn store_files(
+    receiving: &Receiving,
     files: FileStore,
     mut jobs: mpsc::Receiver<FileJob>,
-    answers: &mpsc::Sender<SecondMessage>,
+    answers: mpsc::Sender<Answer>,
 ) -> Result<Infallible, End> {
-    let answer = async |message| answers.send(message).await.map_err(|_| End::Gone);
+    let _turn = receiving.storing_files.lock().await;
+    let answer =
+        async |message: SecondMessage| answers.send(message.into()).await.map_err(|_| End::Gone);
     let mut current: Option<(FileInfo, Upload)> = None;
     loop {
         let (file, upload) = match jobs.recv().await.ok_or(End::Gone)? {
@@ -587,8 +698,17 @@ async fn store_files(
                 // Eine abgebrochene bleibt liegen und lässt sich fortsetzen.
                 drop(current.take());
                 let files = files.clone();
-                let upload =
-                    blocking(move || files.upload(UPLOADS, file.hash.0, file.size)).await?;
+                let upload = blocking(move || {
+                    // Die vorige Verbindung kann sie eben erst fertig haben.
+                    if files.find(file.hash.0)?.is_some() {
+                        return Ok(None);
+                    }
+                    files.upload(UPLOADS, file.hash.0, file.size).map(Some)
+                });
+                let Some(upload) = upload.await? else {
+                    answer(SecondMessage::FileStored { hash: file.hash }).await?;
+                    continue;
+                };
                 if upload.received() < file.size {
                     let offset = upload.received();
                     answer(SecondMessage::FileFrom { offset }).await?;
@@ -626,13 +746,18 @@ async fn store_files(
 
 async fn send_all(
     sink: &mut SplitSink<WebSocket, Message>,
-    mut answers: mpsc::Receiver<SecondMessage>,
+    mut answers: mpsc::Receiver<Answer>,
 ) -> Result<Infallible, End> {
     let mut ping = interval(PING_EVERY);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
-            answer = answers.recv() => send(sink, &answer.ok_or(End::Gone)?).await?,
+            answer = answers.recv() => match answer.ok_or(End::Gone)? {
+                Answer::Message(message) => send(sink, &message).await?,
+                Answer::Part(part) => {
+                    send_raw(sink, Message::Binary(part.encode().into())).await?;
+                }
+            },
             _ = ping.tick() => send_raw(sink, Message::Ping(Vec::new().into())).await?,
         }
     }
@@ -714,5 +839,127 @@ async fn receive(
             Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
             Some(Ok(Message::Close(_)) | Err(_)) | None => return Err(End::Gone),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::pending;
+
+    use ep_store::{ContentHash, FileLimits};
+    use ep_sync::peer::FileHash;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    const PIECE: usize = 1000;
+
+    /// Server 2 ohne Netz. Jede Verbindung ist ein Paar aus Kanälen.
+    struct Second {
+        receiving: Arc<Receiving>,
+        files: FileStore,
+        _directory: TempDir,
+    }
+
+    struct Connection {
+        jobs: mpsc::Sender<FileJob>,
+        answers: mpsc::Receiver<Answer>,
+    }
+
+    impl Second {
+        fn new() -> Self {
+            let directory = TempDir::new().unwrap();
+            let limits = FileLimits {
+                max_file: u64::MAX,
+                max_total: u64::MAX,
+            };
+            Self {
+                receiving: Arc::new(Receiving::new()),
+                files: FileStore::open(directory.path(), limits).unwrap(),
+                _directory: directory,
+            }
+        }
+
+        fn connect(&self) -> Connection {
+            let (jobs, file_jobs) = mpsc::channel(4);
+            let (answers, waiting) = mpsc::channel(16);
+            let (receiving, files) = (Arc::clone(&self.receiving), self.files.clone());
+            drop(spawn_storing(
+                receiving,
+                files,
+                file_jobs,
+                answers,
+                pending(),
+            ));
+            Connection {
+                jobs,
+                answers: waiting,
+            }
+        }
+    }
+
+    impl Connection {
+        async fn start(&mut self, content: &[u8]) -> SecondMessage {
+            let file = FileInfo {
+                hash: FileHash(ContentHash::of(content)),
+                size: content.len() as u64,
+            };
+            self.jobs.send(FileJob::Start(file)).await.ok().unwrap();
+            self.answer().await
+        }
+
+        async fn answer(&mut self) -> SecondMessage {
+            let answer = timeout(Duration::from_secs(30), self.answers.recv());
+            match answer.await.unwrap().unwrap() {
+                Answer::Message(message) => *message,
+                Answer::Part(_) => panic!("Danach hat niemand gefragt"),
+            }
+        }
+
+        /// Alles davon passt in die Warteschlange. Gespeichert ist danach noch
+        /// nichts, weil die Tests nur einen Thread haben.
+        fn send(&self, content: &[u8]) {
+            for piece in content.chunks(PIECE) {
+                let part = FileJob::Part(Part::new(piece.to_vec()));
+                self.jobs.try_send(part).ok().unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn parts_that_arrived_before_the_cut_are_not_sent_again() {
+        let second = Second::new();
+        let content = [7; 6 * PIECE];
+        let mut connection = second.connect();
+        let answer = connection.start(&content).await;
+        assert!(matches!(answer, SecondMessage::FileFrom { offset: 0 }));
+        connection.send(&content[..4 * PIECE]);
+        drop(connection);
+
+        let mut connection = second.connect();
+        let answer = connection.start(&content).await;
+        assert!(
+            matches!(answer, SecondMessage::FileFrom { offset: 4000 }),
+            "{answer:?}"
+        );
+        connection.send(&content[4 * PIECE..]);
+        let answer = connection.answer().await;
+        assert!(matches!(answer, SecondMessage::FileStored { .. }));
+    }
+
+    #[tokio::test]
+    async fn file_completed_after_the_cut_is_not_sent_again() {
+        let second = Second::new();
+        let content = [7; 3 * PIECE];
+        let mut connection = second.connect();
+        connection.start(&content).await;
+        connection.send(&content);
+        drop(connection);
+
+        let answer = second.connect().start(&content).await;
+        assert!(
+            matches!(answer, SecondMessage::FileStored { .. }),
+            "{answer:?}"
+        );
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prüft die Anmeldung mit einem echten Keycloak: Adminrolle, Entzug der Rolle,
+# Prüft die Anmeldung mit einem echten Keycloak: Zugangsrolle, Adminrolle, Entzug,
 # Sperre samt Kalender, zwei Rücksprungadressen, Einrichten im laufenden Betrieb und
 # den Ausfall von Keycloak.
 #
@@ -85,6 +85,7 @@ start_server() {
         EP_OIDC_CLIENT_ID=event-planner \
         EP_OIDC_CLIENT_SECRET=$password \
         EP_OIDC_REDIRECT_URLS="$server/api/oidc/callback http://127.0.0.1:18081/api/oidc/callback" \
+        EP_OIDC_ACCESS_ROLE=planner \
         EP_OIDC_ADMIN_ROLE=planner-admin \
         target/debug/ep-server >>"$work/server.log" 2>&1 &
     server_pid=$!
@@ -126,6 +127,19 @@ sign_in() {
     [ "$result" = "303 $address/" ] || fail "Der Rücksprung von $name endet mit $result"
 }
 
+# Prüft, dass sich $1 bei Keycloak anmelden kann, der Server es aber ablehnt.
+expect_refused() {
+    local jar=$work/refused status
+    rm -f "$jar"
+    through_keycloak "$jar" "$1" "$2" "$server/api/oidc/login"
+    status=$(curl --silent --show-error --max-time 20 --output "$work/answer" \
+        --write-out '%{http_code}' --cookie "$jar" --cookie-jar "$jar" "$callback")
+    [ "$status" = "403" ] || fail "Die Anmeldung von $1 endet mit $status"
+    grep --quiet "nicht freigeschaltet" "$work/answer" || fail "Der Grund fehlt: $(cat "$work/answer")"
+    [ "$(session_status "$jar")" = "401" ] || fail "$1 hat trotzdem eine Sitzung"
+    echo "$1 kommt ohne Zugangsrolle nicht hinein"
+}
+
 # Schickt eine Anfrage zu den Einstellungen als lokaler Admin und prüft den Status.
 settings() {
     local expected=$1 method=$2 path=$3 status
@@ -136,11 +150,11 @@ settings() {
     ! grep --quiet "$password" "$work/answer" || fail "Die Antwort enthält das Client-Secret"
 }
 
-# Speichert mit dem Client-Secret $1 und der Adminrolle $2.
+# Speichert mit dem Client-Secret $1, der Adminrolle $2 und der Zugangsrolle $3.
 save_settings() {
     settings 200 PUT "" --json '{"issuer":"'"$keycloak/realms/team"'","client_id":"event-planner",
         "client_secret":"'"$1"'","redirect_urls":["'"$server/api/oidc/callback"'"],
-        "admin_role":"'"$2"'"}'
+        "admin_role":"'"$2"'","access_role":"'"${3:-planner}"'"}'
 }
 
 # Macht die Probeanmeldung als robin. Erwartet den Status $1 und den Text $2.
@@ -153,6 +167,25 @@ try_settings() {
         --write-out '%{http_code}' --cookie "$work/trial" "$callback")
     [ "$status" = "$1" ] || fail "Die Probeanmeldung endet mit $status"
     grep --quiet "$2" "$work/answer" || fail "„$2“ fehlt: $(cat "$work/answer")"
+}
+
+# Meldet sich wie die Desktop-App über den Browser an. Das Cookie liegt danach in $1.
+sign_in_app() {
+    local jar=$1 name=$2 user_password=$3 secret=geheimnis-der-app state result code
+    state=$(printf 'a7%.0s' $(seq 32))
+    rm -f "$jar" "$jar.browser"
+    through_keycloak "$jar.browser" "$name" "$user_password" \
+        "$server/api/oidc/app-login?port=50123&state=$state&challenge=$(printf %s "$secret" | sha256sum | cut -d ' ' -f 1)"
+    result=$(curl --silent --show-error --max-time 20 --output /dev/null \
+        --write-out '%{http_code} %{redirect_url}' --cookie "$jar.browser" --cookie-jar "$jar.browser" "$callback")
+    code=${result##*code=}
+    [ "$result" = "303 http://127.0.0.1:50123/?state=$state&code=$code" ] ||
+        fail "Der Rücksprung zur App endet mit $result"
+    [ "$(session_status "$jar.browser")" = "401" ] || fail "Der Browser hat die Sitzung der App"
+    [ "$(post /api/oidc/app-session '{"code":"'"$code"'","secret":"'$secret'"}' --cookie-jar "$jar")" = "204" ] ||
+        fail "Die App bekommt keine Sitzung"
+    [ "$(post /api/oidc/app-session '{"code":"'"$code"'","secret":"'$secret'"}')" = "400" ] ||
+        fail "Der Einmalcode geht zweimal"
 }
 
 expect_session() {
@@ -241,11 +274,12 @@ is_admin() {
     curl --silent --max-time 10 --cookie "$1" "$server/api/session" | jq --raw-output .is_admin
 }
 
-revoke_admin_role() {
+# Entzieht $1 die Rolle $2, mit `POST` als $3 bekommt $1 sie wieder.
+change_role() {
     local role
     find_user "$1"
-    role=$(curl "${api[@]}" "$keycloak/admin/realms/team/roles/planner-admin")
-    curl "${api[@]}" --request DELETE --json "[$role]" \
+    role=$(curl "${api[@]}" "$keycloak/admin/realms/team/roles/$2")
+    curl "${api[@]}" --request "${3:-DELETE}" --json "[$role]" \
         "$keycloak/admin/realms/team/users/$user/role-mappings/realm"
 }
 
@@ -265,26 +299,47 @@ expect_session "$work/sam" sam false
 sign_in "$work/sam2" sam sams-test-passwort http://127.0.0.1:18081
 expect_session "$work/sam2" sam false http://127.0.0.1:18081
 echo "Beide Rücksprungadressen gehen"
+sign_in_app "$work/app" sam sams-test-passwort
+expect_session "$work/app" sam false
+echo "Die Desktop-App kann sich anmelden"
+expect_refused alex alex-test-passwort
 # Der Code im letzten Rücksprung ist verbraucht.
 status=$(curl --silent --max-time 20 --output /dev/null --write-out '%{http_code}' "$callback")
 [ "$status" = "400" ] || fail "Ein fremder Rücksprung endet mit $status"
 
 echo "== Rolle entzogen, ohne neue Anmeldung"
-revoke_admin_role robin
+change_role robin planner-admin
 expect_session "$work/robin" robin true
 restart_server_with_due_checks
 wait_until false is_admin "$work/robin"
 expect_session "$work/robin" robin false
 
-echo "== Konto gesperrt"
+echo "== Zugangsrolle entzogen, ohne neue Anmeldung"
 add_calendar "$work/sam" "$work/sam-calendar"
+expect_calendar 207
+change_role sam planner
+expect_session "$work/sam" sam false
+restart_server_with_due_checks
+wait_until 401 session_status "$work/sam"
+wait_until 401 session_status "$work/app"
+wait_until 401 session_status "$work/sam2" http://127.0.0.1:18081
+expect_calendar 401
+expect_refused sam sams-test-passwort
+change_role sam planner POST
+sign_in "$work/sam" sam sams-test-passwort
+sign_in "$work/sam2" sam sams-test-passwort http://127.0.0.1:18081
+sign_in_app "$work/app" sam sams-test-passwort
+echo "Mit der Rolle kommt sam wieder hinein"
+
+echo "== Konto gesperrt"
 expect_calendar 207
 set_enabled sam false
 expect_session "$work/sam" sam false
 restart_server_with_due_checks
 wait_until 401 session_status "$work/sam"
+wait_until 401 session_status "$work/app"
 wait_until 401 session_status "$work/sam2" http://127.0.0.1:18081
-echo "sam ist auf beiden Geräten abgemeldet"
+echo "sam ist auf allen Geräten abgemeldet"
 expect_calendar 401
 expect_session "$work/robin" robin false
 
@@ -314,6 +369,9 @@ echo "== Einrichten im laufenden Betrieb"
 save_settings falsches-secret offline_access
 settings 204 POST /test
 try_settings 401 Client-Secret
+settings 409 POST /activate
+save_settings "$password" planner-admin vertippt
+try_settings 403 "weder die Zugangsrolle „vertippt“"
 settings 409 POST /activate
 save_settings "$password" offline_access
 try_settings 200 "Erkannter Name: robin"

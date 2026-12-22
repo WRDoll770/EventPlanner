@@ -49,7 +49,7 @@ impl Store {
                 .push(read_permission(&row)?);
         }
         let mut accounts = sqlx::query(
-            "SELECT id, name, issuer, admin_role, coalesce(blocked, 0) AS is_blocked
+            "SELECT id, name, issuer, access_role, admin_role, coalesce(blocked, 0) AS is_blocked
              FROM accounts
              LEFT JOIN local_logins ON local_logins.account = id
              LEFT JOIN oidc_logins ON oidc_logins.account = id

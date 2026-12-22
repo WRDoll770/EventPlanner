@@ -18,6 +18,8 @@ pub struct Settings {
     /// Mehr verrät der Server nicht über das Secret.
     pub has_client_secret: bool,
     pub redirect_urls: Vec<String>,
+    /// Leer nur bei Angaben, die es schon vor der Zugangsrolle gab.
+    pub access_role: String,
     pub admin_role: String,
     pub roles_claim: String,
 }
@@ -49,6 +51,7 @@ pub struct NewSettings {
     pub client_id: String,
     pub client_secret: NewSecret,
     pub redirect_urls: Vec<String>,
+    pub access_role: String,
     pub admin_role: String,
     pub roles_claim: String,
 }
@@ -70,6 +73,7 @@ pub async fn save(settings: &NewSettings) -> Result<LoginService, ApiError> {
         ("issuer", settings.issuer.as_str().into()),
         ("client_id", settings.client_id.as_str().into()),
         ("redirect_urls", urls.into()),
+        ("access_role", settings.access_role.as_str().into()),
         ("admin_role", settings.admin_role.as_str().into()),
         ("roles_claim", settings.roles_claim.as_str().into()),
     ];
@@ -130,6 +134,7 @@ fn read_settings(settings: &JsValue) -> Option<Settings> {
             .iter()
             .map(|url| url.as_string())
             .collect::<Option<_>>()?,
+        access_role: text(settings, "access_role").unwrap_or_default(),
         admin_role: text(settings, "admin_role").unwrap_or_default(),
         roles_claim: text(settings, "roles_claim")?,
     })
