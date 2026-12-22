@@ -167,6 +167,36 @@ fn keycloak_admin_needs_exactly_the_configured_role() {
 }
 
 #[test]
+fn keycloak_login_needs_the_access_or_the_admin_role() {
+    let (access, admin) = (Some("planner"), Some("planner-admin"));
+    for (roles, access_role, admin_role, expected) in [
+        (&["crew", "planner"][..], access, admin, true),
+        (&["planner-admin"], access, admin, true),
+        (&["planner"], access, None, true),
+        (&["planner-admin"], None, admin, true),
+        (&[], access, admin, false),
+        (&["crew"], access, admin, false),
+        (
+            &["Planner", "planner ", "planner-test"],
+            access,
+            admin,
+            false,
+        ),
+        // Was nicht eingestellt ist, öffnet auch nichts.
+        (&["planner-admin"], access, None, false),
+        (&["planner"], None, admin, false),
+        (&["planner", "planner-admin"], None, None, false),
+        (&["", " "], Some(""), Some(" "), false),
+    ] {
+        assert_eq!(
+            keycloak_allows_login(roles, access_role, admin_role),
+            expected,
+            "{roles:?} {access_role:?} {admin_role:?}"
+        );
+    }
+}
+
+#[test]
 fn keycloak_login_ignores_the_local_admin() {
     let account = Account::new(ADMIN, PermissionSet::EMPTY);
     assert!(!Person::from_keycloak_login(account, None).is_admin());
