@@ -5,17 +5,16 @@
 //! ihrer eigenen Datei. Gespeichert werden nur Einträge, der Stand ergibt sich
 //! daraus mit [`ep_core::ConflictView`].
 
-mod app;
+pub mod app;
 mod database;
 mod error;
 mod local;
-mod snapshot;
 mod store;
 mod sync;
 
 pub use app::is_desktop_app;
+pub use ep_json::{Account, Snapshot};
 pub use error::StoreError;
 pub use local::LocalStore;
-pub use snapshot::{Account, Snapshot};
 pub use store::{WebStore, local_time, new_id, random_bytes};
 pub use sync::{Identity, SyncError, TrustedServer};

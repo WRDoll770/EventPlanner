@@ -2,7 +2,7 @@ use ep_web_store::is_desktop_app;
 use leptos::{ev, html, prelude::*};
 
 use crate::{
-    access::ConnectionHint,
+    access::{ChooseServer, ConnectionHint},
     browser::current_route,
     conflict_page::ConflictPage,
     delete_dialog::DeleteDialog,
@@ -10,6 +10,7 @@ use crate::{
     dmx::DmxDialogs,
     field_history::FieldHistoryDialog,
     format::count,
+    hand_over::HandOverDialog,
     people_page::PeoplePage,
     plan_dialog::PlanDialog,
     power::PowerDialogs,
@@ -135,6 +136,7 @@ pub fn App() -> impl IntoView {
                 view! { <FieldHistoryDialog object field /> }.into_any()
             }
             Dialog::SignOut => view! { <SignOutDialog /> }.into_any(),
+            Dialog::HandOver => view! { <HandOverDialog /> }.into_any(),
             Dialog::Delete(deletion) => view! { <DeleteDialog deletion /> }.into_any(),
         })}
         <div class="notice" role="status">{move || state.notice.get()}</div>
@@ -240,6 +242,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
 fn StorageStatus() -> impl IntoView {
     let state = app_state();
     let session = use_session();
+    let choose_server = use_context::<ChooseServer>();
     let place = move || match session.connection.get() {
         Connection::NoServer if is_desktop_app() => "Nur auf diesem Rechner",
         Connection::NoServer => "Nur in diesem Browser",
@@ -268,6 +271,15 @@ fn StorageStatus() -> impl IntoView {
             <b>{place}</b>
             <span>{entries}</span>
         </p>
+        {choose_server
+            .filter(|_| is_desktop_app() && session.account().is_none())
+            .map(|ChooseServer(choose)| {
+                view! {
+                    <div class="account">
+                        <button on:click=move |_| choose.run(())>"Mit Server verbinden"</button>
+                    </div>
+                }
+            })}
         {session
             .account()
             .map(|account| {

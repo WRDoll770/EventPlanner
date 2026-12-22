@@ -1,6 +1,15 @@
 # Desktop-App
 
-Der Event Planner als App für macOS, Windows und Linux, gebaut mit [Tauri 2](https://v2.tauri.app). Sie zeigt dieselbe Oberfläche wie die [Website](../ep-web/README.md) und braucht weder Internet noch Server. Verbinden mit einem Server geht noch nicht, siehe [#22](https://github.com/WRDoll770/EventPlanner/issues/22).
+Der Event Planner als App für macOS, Windows und Linux, gebaut mit [Tauri 2](https://v2.tauri.app). Sie zeigt dieselbe Oberfläche wie die [Website](../ep-web/README.md) und braucht weder Internet noch Server.
+
+## Mit oder ohne Server
+
+Beim ersten Start fragt die App, ob du dich mit einem Server verbinden oder ohne arbeiten willst. Das lässt sich später ändern, links unten oder auf der Seite zum Anmelden.
+
+- **Mit Server:** Adresse eingeben und mit dem lokalen Konto anmelden. Danach gleicht die App von selbst ab und startet auch offline mit deinen Daten. Die Adresse muss mit `https://` beginnen, nur auf dem eigenen Rechner genügt `http://`.
+- **Ohne Server:** Alles bleibt auf diesem Rechner. Meldest du dich später an einem Server an, bietet die Seite „Projekte“ an, einzelne davon zu übernehmen. Ihr Verlauf und das Material auf ihren Packlisten kommen mit. Ohne Server stehen sie danach unter „Gelöschtes“ und lassen sich dort wiederherstellen.
+
+Die Anmeldung über Keycloak oder Ähnliches geht in der App noch nicht. Wiki-Seiten und Material, das auf keiner übernommenen Packliste steht, bleiben auf dem Rechner.
 
 ## Fertige Pakete
 
@@ -21,7 +30,7 @@ Die Pakete liegen danach in `target/release/bundle`. Zum Entwickeln läuft `trun
 
 ## Prüfen
 
-`cargo test --workspace` prüft Speichern und Laden ohne Fenster und braucht keine Systembibliotheken. Alles mit Fenster steckt hinter dem Feature `window`:
+`cargo test --workspace` prüft die App ohne Fenster, auch mit einem echten Server auf dem eigenen Rechner, und braucht keine Systembibliotheken. Alles mit Fenster steckt hinter dem Feature `window`:
 
 ```sh
 cargo clippy -p ep-app --features window --all-targets -- -D warnings
@@ -32,9 +41,12 @@ cargo run -p ep-app --features window,custom-protocol --example click_test
 
 ## Aufbau
 
-- `src/backend.rs` speichert mit `ep-store` und lädt den Stand.
+- `src/backend.rs` beantwortet alles, was die Oberfläche von der App braucht, und startet den Abgleich mit `ep-sync`.
+- `src/workspace.rs` liest und schreibt eine Datenbank mit `ep-store`. Jedes Konto hat eine eigene.
+- `src/server.rs` stellt Anfragen an den gewählten Server. Die Oberfläche selbst hat kein Netz.
+- `src/saved.rs` merkt sich Server und Anmeldung.
 - `src/window.rs` öffnet das Fenster und verbindet es mit dem Speicher.
-- `capabilities/main.json` legt fest, was die Oberfläche darf: nur Laden und Speichern. Eine neue Funktion muss dort und in `build.rs` stehen.
+- `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern und über die App mit dem gewählten Server arbeiten. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.
 - `tauri.conf.json` verbietet der Oberfläche fremde Skripte und Zugriffe aufs Netz.
 
 ## Wo die Daten liegen
@@ -45,4 +57,11 @@ cargo run -p ep-app --features window,custom-protocol --example click_test
 | Windows | `%LOCALAPPDATA%\io.github.wrdoll770.eventplanner` |
 | Linux | `~/.local/share/io.github.wrdoll770.eventplanner` |
 
-Alle Einträge stehen in `event-planner.db`. Der Name des Ordners darf sich nicht mehr ändern, sonst findet die App vorhandene Daten nicht.
+| Datei | Inhalt |
+| --- | --- |
+| `event-planner.db` | Alles, was ohne Server entstanden ist |
+| `event-planner-<Konto>.db` | Die Daten eines Kontos und der geheime Schlüssel dieses Geräts |
+| `verbindung.json` | Gewählter Server, Konto und Cookie der Anmeldung. Unter macOS und Linux darf nur dein Benutzerkonto sie lesen, unter Windows schützt sie der Ordner deines Benutzers. |
+| `geraet.json` | Kennung des Rechners für das Arbeiten ohne Server |
+
+Der Name des Ordners darf sich nicht mehr ändern, sonst findet die App vorhandene Daten nicht.

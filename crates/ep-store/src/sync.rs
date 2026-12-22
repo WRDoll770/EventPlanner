@@ -37,6 +37,8 @@ pub struct Snapshot {
     pub may_resolve: BTreeSet<Id>,
     /// Eigene Entscheidungen, die noch im Postausgang liegen.
     pub pending_decisions: Vec<Decision>,
+    /// Änderungen, die der Hauptserver noch nicht bestätigt hat.
+    pub unconfirmed: BTreeSet<Id>,
 }
 
 /// Für den Hauptserver.
@@ -280,31 +282,60 @@ impl Store {
         Ok(())
     }
 
+    /// Löscht eine eigene Entscheidung, die der Hauptserver nicht bestätigt hat.
+    /// Nur auf Wunsch der Person aufrufen.
+    pub async fn discard_decision(&self, decision: &Decision) -> Result<(), StoreError> {
+        let mut transaction = self.write().await?;
+        if let Some(row) = find_decision(&mut transaction, decision).await? {
+            // Der Grund der Ablehnung verschwindet mit.
+            sqlx::query("DELETE FROM decisions WHERE number = ? AND confirmed = 0")
+                .bind(row)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
     /// Liest alles, woraus sich der sichtbare Stand ergibt.
     pub async fn snapshot(&self) -> Result<Snapshot, StoreError> {
-        let mut transaction = self.pool.begin().await?;
-        let mut decisions = Decisions::default();
-        for row in &sqlx::query("SELECT * FROM decisions WHERE confirmed = 1")
-            .fetch_all(&mut *transaction)
-            .await?
-        {
-            decisions.insert_confirmed(read_decision(row)?);
+        load_snapshot(&mut *self.pool.begin().await?).await
+    }
+
+    /// Speichert eigene neue Einträge, die auf dem neuesten Stand beruhen.
+    ///
+    /// `plan` bekommt diesen Stand und bestimmt daraus die Einträge. Bis sie
+    /// gespeichert sind, kann niemand dazwischenkommen, auch kein anderer
+    /// Prozess. Es werden alle gespeichert oder keine. Meldet `plan` einen
+    /// Fehler, wird nichts geschrieben. Sie warten danach im Postausgang.
+    pub async fn save_planned<E>(
+        &self,
+        plan: impl FnOnce(&Snapshot) -> Result<Vec<Entry>, E>,
+    ) -> Result<Result<(), E>, StoreError> {
+        let mut transaction = self.write().await?;
+        let entries = match plan(&load_snapshot(&mut transaction).await?) {
+            Ok(entries) => entries,
+            Err(error) => return Ok(Err(error)),
+        };
+        for entry in entries {
+            if find(&mut transaction, &entry).await?.is_some() {
+                continue;
+            }
+            match entry {
+                Entry::Change(content) => {
+                    let change = Change {
+                        content,
+                        signature: None,
+                    };
+                    insert_change(&mut transaction, &change, false).await?;
+                }
+                Entry::Decision(decision) => {
+                    insert_decision(&mut transaction, &decision, None, false).await?;
+                }
+            }
         }
-        let may_resolve = sqlx::query(
-            "SELECT changes.number, id FROM changes JOIN confirmations ON change = changes.number
-             WHERE may_resolve = 1",
-        )
-        .fetch_all(&mut *transaction)
-        .await?
-        .iter()
-        .map(|row| StoredRow::new(row, "changes")?.parse("id", parse_id))
-        .collect::<Result<_, _>>()?;
-        Ok(Snapshot {
-            history: load_history(&mut transaction).await?,
-            decisions,
-            may_resolve,
-            pending_decisions: pending_decisions(&mut transaction).await?,
-        })
+        transaction.commit().await?;
+        Ok(Ok(()))
     }
 
     /// Beginnt mit dem Hauptserver von vorn.
@@ -617,6 +648,41 @@ async fn insert_decision(
         .execute(connection)
         .await?;
     Ok(result.last_insert_rowid())
+}
+
+async fn load_snapshot(connection: &mut SqliteConnection) -> Result<Snapshot, StoreError> {
+    let mut decisions = Decisions::default();
+    for row in &sqlx::query("SELECT * FROM decisions WHERE confirmed = 1")
+        .fetch_all(&mut *connection)
+        .await?
+    {
+        decisions.insert_confirmed(read_decision(row)?);
+    }
+    let may_resolve = sqlx::query(
+        "SELECT changes.number, id FROM changes JOIN confirmations ON change = changes.number
+         WHERE may_resolve = 1",
+    )
+    .fetch_all(&mut *connection)
+    .await?
+    .iter()
+    .map(|row| StoredRow::new(row, "changes")?.parse("id", parse_id))
+    .collect::<Result<_, _>>()?;
+    let unconfirmed = sqlx::query(
+        "SELECT number, id FROM changes
+         WHERE confirmed = 0 AND number NOT IN (SELECT change FROM refused_changes)",
+    )
+    .fetch_all(&mut *connection)
+    .await?
+    .iter()
+    .map(|row| StoredRow::new(row, "changes")?.parse("id", parse_id))
+    .collect::<Result<_, _>>()?;
+    Ok(Snapshot {
+        history: load_history(connection).await?,
+        decisions,
+        may_resolve,
+        pending_decisions: pending_decisions(connection).await?,
+        unconfirmed,
+    })
 }
 
 async fn pending_decisions(connection: &mut SqliteConnection) -> Result<Vec<Decision>, StoreError> {

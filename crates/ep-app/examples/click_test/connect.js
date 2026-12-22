@@ -1,0 +1,38 @@
+await shows("Winterklang");
+await click("Mit Server verbinden");
+await shows("Mit oder ohne Server arbeiten?");
+fill("Adresse des Servers", "http://127.0.0.1:9");
+await click("Mit Server verbinden");
+await shows("Der Server ist nicht erreichbar");
+fill("Adresse des Servers", SERVER);
+await click("Mit Server verbinden");
+
+await shows("Server einrichten");
+fill("Einmalcode", CODE);
+fill("Name", "Kim");
+fill("Passwort, mindestens 12 Zeichen", "nur für Tests erfunden");
+fill("Passwort wiederholen", "nur für Tests erfunden");
+await click("Einrichten");
+await shows("Verbunden");
+
+// Von allein kommt nichts auf den Server.
+await shows("Noch kein Projekt");
+await shows("1 Projekt liegt nur auf diesem Rechner.");
+await click("Projekte auswählen");
+await until("Fenster", () => document.querySelector("dialog[open]"));
+await click("Übernehmen");
+await shows("Wähl mindestens ein Projekt aus.");
+document.querySelector("dialog input[type=checkbox]").click();
+await click("Übernehmen");
+await shows("1 Projekt übernommen.");
+await until("Fenster zu", () => !document.querySelector("dialog[open]"));
+await shows("Winterklang");
+await shows("Alles ist auf dem Server");
+check("Hinweis bleibt", !document.body.innerText.includes("nur auf diesem Rechner"));
+
+// Über die App erreicht die Seite nur die Schnittstelle dieses Servers.
+for (const path of ["health", "http://127.0.0.1:9/api/x"]) {
+  const request = { method: "GET", path, body: null };
+  const answer = await window.__TAURI__.core.invoke("request", { request }).then(() => "erlaubt", String);
+  check(`${path}: ${answer}`, answer.includes("Ungültiges"));
+}

@@ -1,6 +1,7 @@
 //! Wer angemeldet ist und ob der Hauptserver erreichbar ist.
 
 use ep_core::Id;
+use ep_web_store::is_desktop_app;
 use leptos::{ev, prelude::*};
 
 // Diese Namen stehen im Speicher des Browsers. Dort steht nie ein Geheimnis: Die
@@ -103,7 +104,11 @@ pub fn forget_everywhere() {
     write(SIGNED_OUT, Some(&js_sys::Date::now().to_string()));
 }
 
+/// In der Desktop-App weiß die App, wer angemeldet ist.
 pub fn remembered() -> Option<Account> {
+    if is_desktop_app() {
+        return None;
+    }
     Some(Account {
         id: read(ACCOUNT_ID)?.parse().ok()?,
         name: read(ACCOUNT_NAME)?,

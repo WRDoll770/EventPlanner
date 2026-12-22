@@ -9,6 +9,7 @@ use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
 use crate::{
     conflict_cards::{Card, Open, Refusal, cards, open_scopes, refusals},
+    desktop,
     dmx::DmxDialog,
     power::PowerDialog,
     protection::Protection,
@@ -44,6 +45,8 @@ pub enum Dialog {
     FieldHistory(ObjectRef, Field),
     Delete(Deletion),
     SignOut,
+    /// Lokale Projekte für den Server auswählen, nur in der Desktop-App.
+    HandOver,
 }
 
 /// Was gelöscht werden soll, so wie die Person es gesehen hat.
@@ -87,6 +90,9 @@ pub struct AppState {
     pub device: Memo<Option<Id>>,
     /// Objekte, die noch auf keinem Hauptserver liegen.
     pub waiting: Memo<usize>,
+    /// Projekte dieses Rechners, die nicht auf dem Server liegen. Gefüllt nur in
+    /// der Desktop-App, solange jemand angemeldet ist.
+    pub local_projects: RwSignal<Vec<Project>>,
     pub protection: RwSignal<Protection>,
     has_requested_protection: StoredValue<bool>,
     pub dialog: RwSignal<Option<Dialog>>,
@@ -168,6 +174,7 @@ impl AppState {
                     _ => 0,
                 })
             }),
+            local_projects: RwSignal::new(Vec::new()),
             protection: RwSignal::new(Protection::Unknown),
             has_requested_protection: StoredValue::new(false),
             dialog: RwSignal::new(None),
@@ -186,9 +193,15 @@ impl AppState {
                     });
                     state.store.set_value(Some(store.clone()));
                     state.reload().await;
-                    if let (Some(_), Some(store)) = (session.account(), store.browser()) {
+                    if session.account().is_none() {
+                        return;
+                    }
+                    if let Some(store) = store.browser() {
                         let handle = sync::start(state, session, store.clone());
                         state.sync.set_value(Some(handle));
+                    } else {
+                        desktop::watch(state, session);
+                        state.local_projects.set(desktop::local_projects().await);
                     }
                 }
                 Err(error) => state.data.set(Data::Failed(error)),
@@ -249,9 +262,7 @@ impl AppState {
     /// Gleicht ab jetzt mit dem Server ab, der gerade antwortet.
     pub async fn trust_new_server(self) -> Result<(), StoreError> {
         let store = self.store.get_value().ok_or(StoreError::Unavailable)?;
-        if let Some(store) = store.browser() {
-            store.forget_server().await?;
-        }
+        store.trust_new_server().await?;
         self.wake_sync();
         Ok(())
     }
