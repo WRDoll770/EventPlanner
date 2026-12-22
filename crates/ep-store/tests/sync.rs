@@ -366,27 +366,27 @@ async fn keys_are_stored_once_and_private() {
 /// SQLite lässt Schreiber nicht der Reihe nach an die Datenbank. Bei viel
 /// Andrang ginge einer sonst irgendwann mit einem Fehler leer aus.
 #[tokio::test(flavor = "multi_thread")]
-async fn many_slow_writers_all_get_their_turn() {
-    const WRITERS: u128 = 80;
+async fn writers_get_their_turn_in_order() {
     let directory = TempDir::new().unwrap();
     let store = open(&directory, "server.db").await;
-    let writers: Vec<_> = (1..=WRITERS)
-        .map(|id| {
-            let store = store.clone();
-            tokio::spawn(async move {
-                let slow = |entry: Entry, known: Known<'_>| {
-                    std::thread::sleep(Duration::from_millis(90));
-                    judge(entry, known)
-                };
-                let sign = |_: &Accepted, _: &Signature, _: Place| Signature::from_bytes([1]);
-                let entry = Entry::Change(change(id, id as u64));
-                let signed = [(entry, Signature::from_bytes([1]))];
-                let term = Term::default();
-                store.accept(&signed, term, &slow, &sign).await.map(|_| ())
-            })
-        })
-        .collect();
-    for writer in writers {
-        writer.await.unwrap().unwrap();
+    let mut writers = Vec::new();
+    for id in 1..=20 {
+        let store = store.clone();
+        writers.push(tokio::spawn(async move {
+            let slow = |entry: Entry, known: Known<'_>| {
+                std::thread::sleep(Duration::from_millis(50));
+                judge(entry, known)
+            };
+            let sign = |_: &Accepted, _: &Signature, _: Place| Signature::from_bytes([1]);
+            let entry = Entry::Change(change(id, id as u64));
+            let signed = [(entry, Signature::from_bytes([1]))];
+            let accepted = store.accept(&signed, Term::default(), &slow, &sign).await;
+            accepted.unwrap().remove(0).unwrap().place.number
+        }));
+        // Damit feststeht, wer zuerst da war.
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    for (expected, writer) in (1..).zip(writers) {
+        assert_eq!(writer.await.unwrap(), expected);
     }
 }
