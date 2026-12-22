@@ -41,6 +41,7 @@ struct StoredEntry {
 enum StoredAction {
     Set { field: String, value: StoredValue },
     Delete,
+    Restore,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -65,6 +66,7 @@ pub fn encode(entry: &Entry) -> String {
         object: content.object.object.to_string(),
         action: match &content.action {
             Action::Delete => StoredAction::Delete,
+            Action::Restore => StoredAction::Restore,
             Action::Set { field, value } => StoredAction::Set {
                 field: field.as_str().to_owned(),
                 value: match value {
@@ -94,6 +96,7 @@ pub fn decode(text: &str) -> Option<Entry> {
     let id = |text: &str| text.parse::<Id>().ok();
     let action = match stored.action {
         StoredAction::Delete => Action::Delete,
+        StoredAction::Restore => Action::Restore,
         StoredAction::Set { field, value } => Action::Set {
             field: Field::new(field),
             value: match value {
@@ -160,6 +163,7 @@ mod tests {
     fn any_action() -> impl Strategy<Value = Action> {
         prop_oneof![
             Just(Action::Delete),
+            Just(Action::Restore),
             (any::<String>(), any_value()).prop_map(|(field, value)| Action::Set {
                 field: Field::new(field),
                 value,

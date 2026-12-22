@@ -104,13 +104,12 @@ impl History {
         action: Action,
     ) -> Result<ChangeContent, TimestampsExhausted> {
         let timestamp = Timestamp::next(self.latest_timestamp(), now, device)?;
-        let mut seen = BTreeSet::new();
+        let mut seen = self.latest_deletions_and_restores(object);
         if let Some(state) = self.object_state(object) {
-            seen.extend(state.deleted_by.map(|change| change.id));
             for (field, field_state) in &state.fields {
                 let is_affected = match &action {
                     Action::Set { field: target, .. } => *field == target,
-                    Action::Delete => true,
+                    Action::Delete | Action::Restore => true,
                 };
                 if is_affected {
                     seen.insert(field_state.current.id);
@@ -127,6 +126,25 @@ impl History {
             seen,
             seen_decisions: BTreeSet::new(),
         })
+    }
+
+    /// Alle Löschungen und Wiederherstellungen, die keine neuere kannte.
+    ///
+    /// Von ihnen aus ist über `seen` jede Löschung erreichbar, die noch gilt.
+    /// Wer diese hier kennt, kennt also alle.
+    fn latest_deletions_and_restores(&self, object: ObjectRef) -> BTreeSet<Id> {
+        let mut latest = BTreeSet::new();
+        let mut seen_by_newer: BTreeSet<Id> = BTreeSet::new();
+        let changes = self.objects.get(&object).into_iter().flatten();
+        for (change, _) in changes.rev() {
+            if matches!(change.action, Action::Delete | Action::Restore) {
+                if !seen_by_newer.contains(&change.id) {
+                    latest.insert(change.id);
+                }
+                seen_by_newer.extend(&change.seen);
+            }
+        }
+        latest
     }
 
     /// Berechnet den aktuellen Stand aller Objekte, auch der gelöschten.
@@ -164,11 +182,17 @@ impl FromIterator<Change> for History {
 /// Stand eines Objekts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ObjectState<'a> {
-    /// Die neueste Löschung. Ist sie gesetzt, gilt das Objekt als gelöscht.
+    /// Die neueste Löschung, die niemand aufgehoben hat. Ist sie gesetzt, gilt
+    /// das Objekt als gelöscht.
     ///
     /// Das bleibt auch dann so, wenn ein Gerät das Objekt später noch ändert,
     /// etwa weil es von der Löschung nichts wusste. Die Felder zeigen auch
     /// diese Änderungen, damit sie nicht unbemerkt verschwinden.
+    ///
+    /// Zurück kommt es nur mit [`Action::Restore`]. Das hebt jede Löschung auf,
+    /// die beim Wiederherstellen bekannt war, auch mittelbar über andere
+    /// Löschungen. Eine Löschung, von der es nichts wusste, gilt weiter, egal
+    /// welche von beiden neuer ist.
     pub deleted_by: Option<&'a ChangeContent>,
     pub fields: BTreeMap<&'a Field, FieldState<'a>>,
     /// Änderungen, auf die sich eine andere bezieht, die hier aber fehlen.
@@ -191,14 +215,21 @@ impl<'a> ObjectState<'a> {
         // Je Feld alles, was eine neuere Änderung schon kannte.
         let mut seen_by_newer: BTreeMap<&Field, BTreeSet<Id>> = BTreeMap::new();
 
+        // Was eine neuere Wiederherstellung kannte, auch über Löschungen.
+        let mut known_to_restore: BTreeSet<Id> = BTreeSet::new();
+
         // Von neu nach alt zählt ein Verweis nur, wenn er auf eine ältere
         // Änderung zeigt. Falsche Daten können so keinen Kreis bilden, in dem
         // jede Änderung als überholt gilt und gar kein Wert übrig bleibt.
         for change in changes.clone().rev() {
             match &change.action {
+                Action::Delete if known_to_restore.contains(&change.id) => {
+                    known_to_restore.extend(&change.seen);
+                }
                 Action::Delete => {
                     state.deleted_by.get_or_insert(change);
                 }
+                Action::Restore => known_to_restore.extend(&change.seen),
                 Action::Set { field, .. } => {
                     let seen = seen_by_newer.entry(field).or_default();
                     match state.fields.get_mut(field) {

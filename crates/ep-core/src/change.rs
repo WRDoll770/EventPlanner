@@ -51,6 +51,11 @@ pub enum Action {
     Set { field: Field, value: Value },
     /// Löscht das ganze Objekt.
     Delete,
+    /// Hebt die Löschungen auf, die beim Schreiben bekannt waren. Danach gilt
+    /// wieder der neueste Stand der Felder.
+    ///
+    /// Gibt es keine bekannte Löschung, bewirkt das nichts.
+    Restore,
 }
 
 /// Name eines Feldes, zum Beispiel `title`.
