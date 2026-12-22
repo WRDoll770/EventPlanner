@@ -48,20 +48,32 @@ async fn files(device: &Device) -> ProjectFiles {
 }
 
 async fn rename(device: &Device, id: Id, title: &str) {
-    let node = files(device).await.nodes.remove(&id).unwrap();
-    for action in node.rename(Some(&node), &name(title)).unwrap() {
+    rename_in(&files(device).await, device, id, title).await;
+}
+
+async fn rename_in(known: &ProjectFiles, device: &Device, id: Id, title: &str) {
+    let node = &known.nodes[&id];
+    for action in node.rename(Some(node), &name(title)).unwrap() {
         device.change(file(id), action).await;
     }
 }
 
 async fn move_to(device: &Device, id: Id, folder: Option<Id>) {
-    for action in files(device).await.move_to(id, folder).unwrap() {
+    move_in(&files(device).await, device, id, folder).await;
+}
+
+async fn move_in(known: &ProjectFiles, device: &Device, id: Id, folder: Option<Id>) {
+    for action in known.move_to(id, folder).unwrap() {
         device.change(file(id), action).await;
     }
 }
 
 async fn delete(device: &Device, id: Id) {
-    for (object, action) in files(device).await.delete(id) {
+    delete_in(&files(device).await, device, id).await;
+}
+
+async fn delete_in(known: &ProjectFiles, device: &Device, id: Id) {
+    for (object, action) in known.delete(id) {
         device.change(object, action).await;
     }
 }
@@ -411,7 +423,10 @@ async fn random_steps(seed: u64) {
     let mut created = 0;
     for step in 0..40_u32 {
         let device = if next(2) == 0 { &kim } else { &alex };
-        let known: Vec<Id> = files(device).await.nodes.into_keys().collect();
+        // Der Schritt geht von diesem Stand aus, wie bei einer Person vor dem
+        // Bildschirm. Währenddessen kann der Abgleich schon etwas entfernen.
+        let shown = files(device).await;
+        let known: Vec<Id> = shown.nodes.keys().copied().collect();
         let some = known
             .get(next(known.len().max(1) as u64) as usize)
             .copied()
@@ -423,12 +438,12 @@ async fn random_steps(seed: u64) {
                 let id = Id::from_u128(300 + created);
                 add_file(device, id, &format!("Datei {created}"), folder).await;
             }
-            (2, Some(id)) => rename(device, id, &format!("Name {step}")).await,
+            (2, Some(id)) => rename_in(&shown, device, id, &format!("Name {step}")).await,
             (3, Some(id)) => {
                 let folder = known.iter().copied().rfind(|id| folders.contains(id));
-                move_to(device, id, folder).await;
+                move_in(&shown, device, id, folder).await;
             }
-            (4, Some(id)) => delete(device, id).await,
+            (4, Some(id)) => delete_in(&shown, device, id).await,
             (5 | 6, _) => {
                 let entry = folders[next(2) as usize];
                 share(&server, entry, next(2) == 0).await;
