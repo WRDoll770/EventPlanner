@@ -12,7 +12,7 @@ for (const file of await readdir(at("../assets/"))) {
 }
 const { metafile } = await build({
   absWorkingDir: at(".").pathname,
-  entryPoints: { "model-viewer": "src/viewer.js" },
+  entryPoints: { "model-viewer": "src/index.js" },
   entryNames: "[name]-[hash]",
   outdir: "../assets",
   bundle: true,
