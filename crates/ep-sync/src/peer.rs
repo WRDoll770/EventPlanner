@@ -7,7 +7,9 @@ mod connection;
 mod message;
 
 pub use crate::hex::Hex;
-pub use connection::{ConnectError, Lost, PeerReceiver, PeerSender, connect, normalize_address};
+pub use connection::{
+    ConnectError, Lost, PeerReceiver, PeerSender, SecondFrame, connect, normalize_address,
+};
 pub use message::{FileHash, FileInfo, FirstMessage, Row, SecondMessage};
 
 use std::{error::Error, fmt};
@@ -24,7 +26,7 @@ use crate::{
 /// Unter diesem Pfad nimmt Server 2 die Verbindung an.
 pub const PATH: &str = "/api/peer";
 /// Versionen dieses Protokolls, die das Programm versteht, die neueste zuletzt.
-pub const SUPPORTED_VERSIONS: &[u32] = &[1];
+pub const SUPPORTED_VERSIONS: &[u32] = &[3];
 /// So groß ist ein Stück einer Datei höchstens.
 pub const PART: usize = 256 * 1024;
 

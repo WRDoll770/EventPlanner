@@ -86,19 +86,40 @@ impl PeerSender {
     }
 }
 
+/// Was von Server 2 ankommt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SecondFrame {
+    Message(SecondMessage),
+    /// Antwort auf [`FirstMessage::PartWanted`].
+    Part(Part),
+}
+
 pub struct PeerReceiver(SplitStream<Socket>);
 
 impl PeerReceiver {
-    /// Wartet auf die nächste Nachricht. Auch jedes Lebenszeichen beginnt die
-    /// Frist von vorn.
+    /// Wartet auf die nächste Nachricht, solange noch keine Dateien kommen dürfen.
     pub async fn receive(&mut self) -> Result<SecondMessage, Lost> {
+        match self.receive_frame().await? {
+            SecondFrame::Message(message) => Ok(message),
+            SecondFrame::Part(_) => Err(Lost),
+        }
+    }
+
+    /// Wartet auf die nächste Nachricht oder das nächste Stück einer Datei. Auch
+    /// jedes Lebenszeichen beginnt die Frist von vorn.
+    pub async fn receive_frame(&mut self) -> Result<SecondFrame, Lost> {
         loop {
             let next = timeout(SILENCE_TIMEOUT, self.0.next())
                 .await
                 .map_err(|_| Lost)?;
             match next {
                 Some(Ok(Message::Text(text))) => {
-                    return SecondMessage::from_json(&text).map_err(|_| Lost);
+                    return SecondMessage::from_json(&text)
+                        .map(SecondFrame::Message)
+                        .map_err(|_| Lost);
+                }
+                Some(Ok(Message::Binary(frame))) => {
+                    return Part::decode(&frame).map(SecondFrame::Part).ok_or(Lost);
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 _ => return Err(Lost),

@@ -1,6 +1,12 @@
 //! Server 2 nimmt die Kopie von Server 1 entgegen.
 
-use std::{collections::HashMap, convert::Infallible, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    convert::Infallible,
+    io::{Read, Seek, SeekFrom},
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     extract::{
@@ -9,14 +15,14 @@ use axum::{
     },
     response::Response,
 };
-use ep_core::{Entry, Id, Role, SignedServerList};
-use ep_store::{FileStore, FileStoreError, Store, StoreError, TableCopy, Upload};
+use ep_core::{Entry, Role, SignedServerList};
+use ep_store::{ContentHash, FileStore, FileStoreError, Store, StoreError, TableCopy, Upload};
 use ep_sync::{
     DataState, EntryDigest, LastKnown, PublicKey, Receipt, RefusalReceipt, SecretKey, Standing,
     accept_lists, choose_version, limits,
     peer::{
-        CodeProof, FileInfo, FirstMessage, Hex, Part, PeerFault, PeerHandshake, Row,
-        SUPPORTED_VERSIONS, SecondMessage, Side,
+        CodeProof, FileHash, FileInfo, FirstMessage, Hex, PART, Part, PeerFault, PeerHandshake,
+        Row, SUPPORTED_VERSIONS, SecondMessage, Side,
     },
 };
 use futures_util::{
@@ -29,6 +35,7 @@ use tokio::{
 };
 use tracing::{debug, error, info, warn};
 
+use super::UPLOADS;
 use crate::{auth::random_bytes, error::ApiError, server::AppState, sync::server_key};
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -38,9 +45,6 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 const SEND_TIMEOUT: Duration = Duration::from_secs(60);
 /// So viele frühere Bestätigungen lädt der Server höchstens auf einmal.
 const RETURN_AT_ONCE: u32 = 100;
-/// Unter dieser Kennung liegen angefangene Dateien von Server 1. Sie bleibt
-/// gleich, damit eine Übertragung nach einem Neustart weitergehen kann.
-const UPLOADS: Id = Id::from_u128(0x4576_656e_7450_6c61_6e6e_6572_5365_7232);
 
 /// Sorgt dafür, dass immer nur die neueste Verbindung von Server 1 schreibt.
 ///
@@ -277,6 +281,12 @@ struct Session<'a> {
     returned: Option<HashMap<EntryDigest, Entry>>,
 }
 
+/// Was an Server 1 geht.
+enum Answer {
+    Message(SecondMessage),
+    Part(Part),
+}
+
 /// Was zu einer Datei ankommt.
 enum FileJob {
     Start(FileInfo),
@@ -323,10 +333,15 @@ impl Session<'_> {
     async fn receive_all(
         &mut self,
         stream: &mut SplitStream<WebSocket>,
-        answers: &mpsc::Sender<SecondMessage>,
+        answers: &mpsc::Sender<Answer>,
         jobs: mpsc::Sender<FileJob>,
     ) -> Result<Infallible, End> {
-        let answer = async |message| answers.send(message).await.map_err(|_| End::Gone);
+        let answer = async |message| {
+            answers
+                .send(Answer::Message(message))
+                .await
+                .map_err(|_| End::Gone)
+        };
         let mut tables: Vec<TableCopy> = Vec::new();
         // Vor `Begin` steht nicht fest, ab wo es weitergeht.
         let mut known = None;
@@ -390,6 +405,18 @@ impl Session<'_> {
                     let start = jobs.send(FileJob::Start(file)).await;
                     start.map_err(|_| End::Gone)?;
                 }
+                (FirstMessage::FilesWanted { hashes }, Some(_)) => {
+                    let files = self.present(hashes).await?;
+                    answer(SecondMessage::FilesFound { files }).await?;
+                }
+                (FirstMessage::PartWanted { hash, offset }, Some(_)) => {
+                    let part = self.part(hash, offset).await?;
+                    let part = part.map_or(
+                        Answer::Message(SecondMessage::PartMissing { hash }),
+                        Answer::Part,
+                    );
+                    answers.send(part).await.map_err(|_| End::Gone)?;
+                }
                 _ => return Err(PeerFault::BadMessage.into()),
             }
         }
@@ -445,7 +472,7 @@ impl Session<'_> {
     async fn return_former(
         &mut self,
         known: u64,
-        answers: &mpsc::Sender<SecondMessage>,
+        answers: &mpsc::Sender<Answer>,
     ) -> Result<(), End> {
         if self.returned.is_some() || known < self.newest {
             return Ok(());
@@ -472,7 +499,10 @@ impl Session<'_> {
         }
         self.returned = Some(returned);
         let message = SecondMessage::Returned { receipts };
-        answers.send(message).await.map_err(|_| End::Gone)
+        answers
+            .send(Answer::Message(message))
+            .await
+            .map_err(|_| End::Gone)
     }
 
     async fn returns_checked(
@@ -520,6 +550,36 @@ impl Session<'_> {
         Ok(known)
     }
 
+    /// Welche dieser Inhalte gibt es hier?
+    async fn present(&self, wanted: Vec<FileHash>) -> Result<Vec<FileInfo>, End> {
+        let files = self.state.copier.files.clone();
+        blocking(move || {
+            let mut present = Vec::new();
+            for hash in wanted {
+                if let Some(stored) = files.find(hash.0)? {
+                    let size = stored.size();
+                    present.push(FileInfo { hash, size });
+                }
+            }
+            Ok(present)
+        })
+        .await
+    }
+
+    async fn part(&self, hash: FileHash, offset: u64) -> Result<Option<Part>, End> {
+        let files = self.state.copier.files.clone();
+        let read = blocking(move || Ok(read_part(&files, hash.0, offset)));
+        // Eine unlesbare Datei darf die Kopie nicht aufhalten.
+        Ok(read.await?.unwrap_or_else(|error| {
+            error!(
+                error = &error as &dyn std::error::Error,
+                hash = %hash.0,
+                "Eine Datei für Server 1 ist nicht lesbar"
+            );
+            None
+        }))
+    }
+
     async fn missing(&self, offered: Vec<FileInfo>) -> Result<Vec<FileInfo>, End> {
         let files = self.state.copier.files.clone();
         blocking(move || {
@@ -535,13 +595,34 @@ impl Session<'_> {
     }
 }
 
+/// Liest ein Stück. `None`, wenn es den Inhalt nicht gibt oder er dort endet.
+fn read_part(
+    files: &FileStore,
+    hash: ContentHash,
+    offset: u64,
+) -> Result<Option<Part>, FileStoreError> {
+    let Some(stored) = files.find(hash)? else {
+        return Ok(None);
+    };
+    let mut file = stored.open()?;
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    file.take(PART as u64).read_to_end(&mut bytes)?;
+    Ok((!bytes.is_empty()).then(|| Part::new(bytes)))
+}
+
 /// Speichert Dateien eine nach der anderen.
 async fn store_files(
     files: FileStore,
     mut jobs: mpsc::Receiver<FileJob>,
-    answers: &mpsc::Sender<SecondMessage>,
+    answers: &mpsc::Sender<Answer>,
 ) -> Result<Infallible, End> {
-    let answer = async |message| answers.send(message).await.map_err(|_| End::Gone);
+    let answer = async |message| {
+        answers
+            .send(Answer::Message(message))
+            .await
+            .map_err(|_| End::Gone)
+    };
     let mut current: Option<(FileInfo, Upload)> = None;
     loop {
         let (file, upload) = match jobs.recv().await.ok_or(End::Gone)? {
@@ -588,13 +669,18 @@ async fn store_files(
 
 async fn send_all(
     sink: &mut SplitSink<WebSocket, Message>,
-    mut answers: mpsc::Receiver<SecondMessage>,
+    mut answers: mpsc::Receiver<Answer>,
 ) -> Result<Infallible, End> {
     let mut ping = interval(PING_EVERY);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
-            answer = answers.recv() => send(sink, &answer.ok_or(End::Gone)?).await?,
+            answer = answers.recv() => match answer.ok_or(End::Gone)? {
+                Answer::Message(message) => send(sink, &message).await?,
+                Answer::Part(part) => {
+                    send_raw(sink, Message::Binary(part.encode().into())).await?;
+                }
+            },
             _ = ping.tick() => send_raw(sink, Message::Ping(Vec::new().into())).await?,
         }
     }

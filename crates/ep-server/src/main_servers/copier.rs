@@ -20,7 +20,9 @@ use ep_sync::{
     DataState, Receipt, RefusalReceipt, Retry, SecretKey, Standing,
     client::device_key,
     limits,
-    peer::{FileHash, FileInfo, FirstMessage, PART, Part, PeerSender, Row, SecondMessage},
+    peer::{
+        FileHash, FileInfo, FirstMessage, PART, Part, PeerSender, Row, SecondFrame, SecondMessage,
+    },
 };
 use tokio::{
     sync::{Notify, mpsc, watch},
@@ -29,8 +31,9 @@ use tokio::{
 use tracing::{debug, error, info, warn};
 
 use super::{
+    fetcher::Fetcher,
     final_term_for,
-    link::{Expected, Greeted, LinkError, greet, receive, send_lists},
+    link::{Expected, Greeted, LinkError, greet, receive_frame, send_lists},
 };
 use crate::{
     auth::random_bytes,
@@ -71,6 +74,10 @@ pub struct FileStatus {
     pub missing: usize,
     /// So viele davon passen schon auf Server 1 nicht zu ihrer Prüfsumme.
     pub damaged: usize,
+    /// So viele holt sich Server 1 gerade von Server 2.
+    pub returning: usize,
+    /// So viele fehlen Server 1 und sind auch auf Server 2 nicht brauchbar.
+    pub unusable: usize,
 }
 
 /// Überträgt alles an Server 2, sobald es einen gibt.
@@ -221,7 +228,7 @@ impl Copier {
         let (answers, incoming) = mpsc::unbounded_channel();
         let receiving = async {
             loop {
-                match receive(&mut receiver).await {
+                match receive_frame(&mut receiver).await {
                     // Scheitert nur, wenn das Senden schon beendet ist.
                     Ok(message) => drop(answers.send(message)),
                     Err(problem) => return problem,
@@ -238,6 +245,7 @@ impl Copier {
             open_offers: 0,
             waiting: VecDeque::new(),
             current: None,
+            fetcher: Fetcher::new(self.store.clone(), self.files.clone()),
         };
         tokio::select! {
             problem = receiving => problem,
@@ -278,6 +286,8 @@ struct Transfer<'a> {
     /// Diese Dateien fehlen Server 2 noch.
     waiting: VecDeque<FileInfo>,
     current: Option<Sending>,
+    /// Holt, was Server 1 selbst fehlt.
+    fetcher: Fetcher,
 }
 
 /// Wie weit die Datei ist, die gerade übertragen wird.
@@ -302,7 +312,7 @@ impl Sending {
 }
 
 impl Transfer<'_> {
-    async fn run(&mut self, mut incoming: mpsc::UnboundedReceiver<SecondMessage>) -> LinkError {
+    async fn run(&mut self, mut incoming: mpsc::UnboundedReceiver<SecondFrame>) -> LinkError {
         match self.run_until_end(&mut incoming).await {
             Ok(never) => match never {},
             Err(problem) => problem,
@@ -313,7 +323,7 @@ impl Transfer<'_> {
     /// Stück, auch eine große hält deshalb nichts auf.
     async fn run_until_end(
         &mut self,
-        incoming: &mut mpsc::UnboundedReceiver<SecondMessage>,
+        incoming: &mut mpsc::UnboundedReceiver<SecondFrame>,
     ) -> Result<std::convert::Infallible, LinkError> {
         let mut saved = self.copier.store.saved();
         let mut added = self.copier.files.added();
@@ -325,6 +335,9 @@ impl Transfer<'_> {
             if has_changes {
                 self.send_rows().await?;
                 has_changes = self.send_confirmations().await?;
+                if !has_changes {
+                    self.fetcher.ask(&mut self.sender).await?;
+                }
             }
             if has_files {
                 self.offer_files().await?;
@@ -335,9 +348,19 @@ impl Transfer<'_> {
             tokio::select! {
                 biased;
                 message = incoming.recv() => {
-                    self.handle(message.ok_or(LinkError::Lost)?).await?;
+                    match message.ok_or(LinkError::Lost)? {
+                        SecondFrame::Message(message) => self.handle(message).await?,
+                        SecondFrame::Part(part) => {
+                            self.fetcher.store_part(part, &mut self.sender).await?;
+                        }
+                    }
+                    self.show_fetched();
                 }
                 _ = ping.tick() => self.sender.ping().await?,
+                step = self.fetcher.next_step() => {
+                    self.fetcher.take_step(step, &mut self.sender).await?;
+                    self.show_fetched();
+                }
                 changed = added.changed() => {
                     changed.map_err(|_| LinkError::Lost)?;
                     has_files = true;
@@ -488,6 +511,8 @@ impl Transfer<'_> {
                 self.finish(hash)?;
                 self.report_damage(hash);
             }
+            SecondMessage::FilesFound { files } => self.fetcher.found(files),
+            SecondMessage::PartMissing { hash } => self.fetcher.part_missing(hash).await?,
             _ => return Err(LinkError::Protocol),
         }
         Ok(())
@@ -583,6 +608,16 @@ impl Transfer<'_> {
     fn report_damage(&self, hash: FileHash) {
         error!(hash = %hash.0, "Eine Datei auf Server 1 passt nicht zu ihrer Prüfsumme");
         self.set_files(|status| status.damaged += 1);
+    }
+
+    fn show_fetched(&self) {
+        let (returning, unusable) = (self.fetcher.open(), self.fetcher.unusable());
+        self.copier.status.send_if_modified(|status| {
+            let files = &mut status.files;
+            let is_new = (files.returning, files.unusable) != (returning, unusable);
+            (files.returning, files.unusable) = (returning, unusable);
+            is_new
+        });
     }
 
     fn set_files(&self, change: impl FnOnce(&mut FileStatus)) {

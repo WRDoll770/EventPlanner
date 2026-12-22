@@ -40,6 +40,7 @@ Bricht das Verbinden ab, geht dieselbe Anfrage noch einmal. Server 2 nimmt den C
 | `second.is_complete` | Hat Server 2 gerade alles? |
 | `second.missing_changes` | So viele Änderungen fehlen ihm. Leer, wenn er sich seit dem Start von Server 1 nicht gemeldet hat. |
 | `second.missing_files` | So viele Dateien fehlen ihm, soweit bekannt |
+| `second.returning_files` | So viele Dateien holt sich Server 1 gerade von ihm zurück |
 | `second.problem` | Warum die Verbindung getrennt ist oder eine Datei nicht ankommt |
 
 ## Was Server 2 bekommt
@@ -67,6 +68,8 @@ Server 1 baut die Verbindung zu `/api/peer` auf Server 2 auf. Alles läuft als J
 4. `ready`: Server 2 nennt seine Serverlisten, die letzte Bestätigung, die er hat, und den Datenstand, zu dem sie gehört.
 5. Server 1 vergleicht die Listen, schickt fehlende und danach alles, was Server 2 noch nicht hat.
 
+6. Fehlen Server 1 Dateien, auf die seine Einträge verweisen, fragt er Server 2 danach (`files_wanted`). Was es dort gibt, holt er Stück für Stück (`part_wanted`), auch frühere Fassungen.
+
 Beim ersten Verbinden kennt noch keiner den Schlüssel des anderen. Dann beweisen sich beide, dass sie den Einmalcode kennen, ohne ihn zu verschicken. In den Beweis gehen beide Schlüssel ein. Deshalb kann sich niemand dazwischensetzen.
 
 Unverschlüsselt verbindet sich Server 1 nur mit dem eigenen Rechner.
@@ -75,11 +78,11 @@ Unverschlüsselt verbindet sich Server 1 nur mit dem eigenen Rechner.
 
 - **Verbindung weg oder Server 2 aus:** Server 1 arbeitet normal weiter und versucht es immer wieder, höchstens alle 30 Sekunden. Danach kommt nur, was fehlt. Angefangene Dateien gehen dort weiter, wo sie aufgehört haben.
 - **Zwei Verbindungen gleichzeitig:** Nur die neueste darf auf Server 2 schreiben.
-- **Server 1 hat ein Backup eingespielt:** Server 2 merkt das am neuen Datenstand, holt sich alles von vorn und schickt danach zurück, was Server 1 fehlt. Der prüft es wie bei den Geräten, siehe [ABGLEICH.md](ABGLEICH.md#nach-dem-einspielen-eines-backups). Dateien kommen so nicht zurück (#222). Konten und Rechte gelten so, wie sie im Backup stehen. Stammt das Backup aus der Zeit vor dem Verbinden mit Server 2, geht der Abgleich nicht weiter (#221).
+- **Server 1 hat ein Backup eingespielt:** Server 2 merkt das am neuen Datenstand, holt sich alles von vorn und schickt danach zurück, was Server 1 fehlt. Der prüft es wie bei den Geräten, siehe [ABGLEICH.md](ABGLEICH.md#nach-dem-einspielen-eines-backups). Danach holt sich Server 1 die Dateien, die ihm fehlen. Bricht das ab, geht es an derselben Stelle weiter. Was nicht zur Prüfsumme passt, nimmt er nicht an und meldet es bei `problem`. Konten und Rechte gelten so, wie sie im Backup stehen. Stammt das Backup aus der Zeit vor dem Verbinden mit Server 2, geht der Abgleich nicht weiter (#221).
 - **Server 2 hat ein Backup eingespielt:** Er bekommt, was ihm seitdem fehlt.
 - **Verschiedene Serverlisten mit derselben Nummer:** Server 1 überträgt nichts mehr und meldet es bei `problem`. Entscheiden muss ein Admin.
 - **Eine Datei ist auf Server 1 beschädigt:** Sie wird übersprungen und gemeldet, alle anderen kommen an.
-- **Verschiedene Versionen:** Unterscheidet sich der Aufbau der Datenbanken, ruht die Kopie, bis beide Server aktualisiert sind.
+- **Verschiedene Versionen:** Unterscheiden sich der Aufbau der Datenbanken oder die Nachrichten, ruht die Kopie, bis beide Server aktualisiert sind.
 
 ## Grenzen
 

@@ -3,15 +3,20 @@
 
 mod common;
 
-use common::{ALEX, Device, KIM, Proxy, Server, case, eventually, http, title};
-use ep_core::{Accepted, Answer, Entry, Permission, Refusal, Signature};
-use ep_store::Snapshot;
+use std::{fs, io::Read, path::PathBuf};
+
+use common::{ALEX, Device, KIM, Proxy, Server, case, eventually, http, noise, put_file, title};
+use ep_core::{
+    Accepted, Answer, Entry, FileContent, FileField, FileName, FileNode, Permission, Refusal,
+    Signature,
+};
+use ep_store::{ContentHash, Snapshot};
 use ep_sync::{
     Receipt, Standing,
     client::{Problem, device_key},
 };
 use futures_util::future::join_all;
-use serde_json::json;
+use serde_json::{Value, json};
 
 const EDIT: &[Permission] = &[Permission::EditProjects];
 
@@ -306,4 +311,168 @@ async fn restored_second_server_catches_up() {
     assert_eq!(second.store.data_state().await.unwrap(), state);
     line.forward_to(&second);
     same_confirmations(&first, &second, 2).await;
+}
+
+/// Zwei verbundene Server und ein Backup von Server 1, in dem noch keine Datei
+/// steht.
+struct WithFiles {
+    first: Server,
+    second: Server,
+    line: Proxy,
+    backup: PathBuf,
+    entries: usize,
+}
+
+impl WithFiles {
+    async fn new() -> Self {
+        let first = Server::start(EDIT).await;
+        let second = Server::start_empty().await;
+        let line = Proxy::start(&second).await;
+        pair(&first, &second, &line).await;
+        let backup = first.backup().await;
+        Self {
+            first,
+            second,
+            line,
+            backup,
+            entries: 0,
+        }
+    }
+
+    /// Legt eine Datei mit diesen Fassungen an und wartet auf die Kopie.
+    async fn add(&mut self, number: u128, versions: &[&[u8]]) -> Vec<ContentHash> {
+        let mut device = Device::new(&self.first, ALEX).await;
+        device.connect(&self.first.address()).await;
+        let name = FileName::new("Plan.pdf").unwrap();
+        let mut hashes = Vec::new();
+        for bytes in versions {
+            let hash = put_file(self.first.files(), bytes);
+            let content = FileContent {
+                hash: *hash.as_bytes(),
+                size: bytes.len() as u64,
+            };
+            if hashes.is_empty() {
+                for action in FileNode::create_file(&name, None, content) {
+                    device.change(case(number), action).await;
+                    self.entries += 1;
+                }
+            } else {
+                let field = FileField::Content.of_file();
+                let text = content.to_string();
+                device.write(case(number), field.as_str(), &text).await;
+                self.entries += 1;
+            }
+            hashes.push(hash);
+        }
+        same_confirmations(&self.first, &self.second, self.entries).await;
+        for hash in &hashes {
+            eventually("Server 2 hat die Datei", async || {
+                self.second.files().find(*hash).unwrap()
+            })
+            .await;
+        }
+        hashes
+    }
+
+    async fn restore_first(&mut self) {
+        self.first.stop().await;
+        self.first.restore(&self.backup).await;
+        assert_eq!(self.first.files().list().unwrap(), []);
+    }
+
+    async fn status(&self, admin: &str) -> Value {
+        let address = self.first.socket_address();
+        let path = "/api/main-servers";
+        let answer = http(address, "GET", path, admin, &Value::Null).await;
+        answer.body["second"].clone()
+    }
+
+    async fn is_back(&self, hash: ContentHash, expected: &[u8]) {
+        let stored = eventually("die Datei ist zurück", async || {
+            self.first.files().find(hash).unwrap()
+        })
+        .await;
+        let mut bytes = Vec::new();
+        stored.open().unwrap().read_to_end(&mut bytes).unwrap();
+        assert!(bytes == expected, "der Inhalt ist ein anderer");
+    }
+}
+
+/// Auch die ältere Fassung, eine leere und eine aus mehreren Stücken.
+#[tokio::test]
+async fn second_server_brings_missing_files_back() {
+    let mut servers = WithFiles::new().await;
+    let large = noise(700_000, 1);
+    let versions: [&[u8]; 3] = [b"alte Fassung", &large, b""];
+    let hashes = servers.add(1, &versions).await;
+    // Darauf verweist kein Eintrag.
+    let unused = put_file(servers.second.files(), b"nicht mehr gebraucht");
+
+    servers.restore_first().await;
+    for (hash, bytes) in hashes.iter().zip(versions) {
+        servers.is_back(*hash, bytes).await;
+    }
+    same_confirmations(&servers.first, &servers.second, servers.entries).await;
+    let admin = servers.first.cookie(KIM).await;
+    let status = eventually("alles ist fertig", async || {
+        let status = servers.status(&admin).await;
+        (status["is_complete"] == true && status["returning_files"] == 0).then_some(status)
+    })
+    .await;
+    assert_eq!(status["problem"], Value::Null);
+    assert!(servers.first.files().find(unused).unwrap().is_none());
+
+    // Danach kommen neue Dateien wieder wie gewohnt bei Server 2 an.
+    servers.add(2, &[b"neu"]).await;
+}
+
+#[tokio::test]
+async fn interrupted_return_of_a_file_continues_where_it_stopped() {
+    let mut servers = WithFiles::new().await;
+    let large = noise(6_000_000, 2);
+    let hash = servers.add(1, &[&large]).await[0];
+    let before = servers.line.forwarded();
+    servers.line.cut_once_after(1_000_000);
+    servers.restore_first().await;
+    for next in [1_500_000, 2_000_000, usize::MAX] {
+        eventually("die Leitung ist getrennt", async || {
+            servers.line.was_cut().then_some(())
+        })
+        .await;
+        servers.line.forget_cut();
+        servers.line.cut_once_after(next);
+    }
+    servers.is_back(hash, &large).await;
+    // Von vorn wären es mehr als 10 MB.
+    let sent = servers.line.forwarded() - before;
+    assert!(sent < 8_000_000, "{sent} Bytes übertragen");
+}
+
+#[tokio::test]
+async fn first_server_does_not_accept_damaged_files() {
+    let mut servers = WithFiles::new().await;
+    let changed = servers.add(1, &[&noise(600_000, 3)]).await[0];
+    let shortened = servers.add(2, &[&noise(600_000, 4)]).await[0];
+    let good = servers.add(3, &[b"heil"]).await[0];
+    let contents = servers.second.folder().join("files/contents");
+    fs::write(contents.join(changed.to_string()), noise(600_000, 5)).unwrap();
+    fs::write(contents.join(shortened.to_string()), b"kurz").unwrap();
+
+    servers.restore_first().await;
+    servers.is_back(good, b"heil").await;
+    let admin = servers.first.cookie(KIM).await;
+    let status = eventually("beide Schäden sind gemeldet", async || {
+        let status = servers.status(&admin).await;
+        let problem = status["problem"].as_str()?;
+        problem
+            .starts_with("2 Dateien fehlen")
+            .then(|| status.clone())
+    })
+    .await;
+    assert_eq!(status["is_connected"], true);
+    for hash in [changed, shortened] {
+        assert!(servers.first.files().find(hash).unwrap().is_none());
+    }
+    // Auch der Platz dafür ist wieder frei.
+    assert_eq!(servers.first.files().used(), 4);
 }
