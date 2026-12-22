@@ -63,14 +63,16 @@ async fn run(folder: PathBuf, address: String) -> (String, String) {
         max_total: u64::MAX,
     };
     let files = FileStore::open(folder.join("files"), limits).unwrap();
-    let copier = Copier::new(store.clone(), files);
+    let oidc = OidcSettings::open(store.clone(), &folder, None)
+        .await
+        .unwrap();
+    let copier = Copier::new(store.clone(), files, Arc::clone(&oidc));
     let setup_code = SetupCode::generate();
     let code = setup_code.to_readable();
-    let oidc = OidcSettings::open(store.clone(), &folder, None).await;
     let router = router(
         store,
         setup_code,
-        oidc.unwrap(),
+        oidc,
         Arc::clone(&copier),
         BackupStatus::not_configured().into(),
     );

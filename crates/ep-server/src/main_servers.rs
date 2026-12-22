@@ -6,6 +6,7 @@ mod copier;
 mod link;
 mod pairing;
 mod receiver;
+mod seal;
 
 use axum::{
     Json,
