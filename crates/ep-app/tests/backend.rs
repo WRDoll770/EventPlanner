@@ -3,8 +3,8 @@
 use std::fs;
 
 use ep_app::Backend;
-use ep_core::{Action, Field, History, Id, ObjectRef, Value};
-use ep_json::{Answer, WriteRequest, decode};
+use ep_core::{Action, Field, Id, ObjectRef, Value};
+use ep_json::{Account, Answer, Snapshot, WriteRequest, decode};
 use tempfile::TempDir;
 
 const OBJECT: ObjectRef = ObjectRef {
@@ -21,14 +21,14 @@ fn name(text: &str) -> (ObjectRef, Action) {
 }
 
 /// Der Stand, den die Oberfläche aus einer Antwort liest.
-fn history(answer: &Answer) -> History {
+fn state(answer: &Answer) -> Snapshot {
     let entries = answer.entries.iter().map(|text| decode(text).unwrap());
-    entries.map(|entry| entry.change).collect::<History>()
+    Snapshot::new(Account::default(), entries, [])
 }
 
 fn shown_name(answer: &Answer) -> Value {
-    let history = history(answer);
-    let state = history.object_state(OBJECT).unwrap();
+    let state = state(answer);
+    let state = state.current.object_state(OBJECT).unwrap();
     match &state.fields[&Field::new("name")].current.action {
         Action::Set { value, .. } => value.clone(),
         other => panic!("{other:?}"),
@@ -40,15 +40,15 @@ async fn entries_are_there_after_a_restart() {
     let folder = TempDir::new().unwrap();
     let folder = folder.path().join("noch nicht da");
     let app = Backend::open(&folder).await.unwrap();
-    let empty = app.load().await.unwrap();
+    let empty = app.load(None).await.unwrap();
     assert!(empty.entries.is_empty());
-    let request = WriteRequest::new(&history(&empty), &[name("Gala"), name("Messe")]);
-    let written = app.write(request).await.unwrap();
+    let request = WriteRequest::new(&state(&empty), &[name("Gala"), name("Messe")]);
+    let written = app.write(None, request).await.unwrap();
     assert!(written.done);
     drop(app);
 
     let app = Backend::open(&folder).await.unwrap();
-    let loaded = app.load().await.unwrap();
+    let loaded = app.load(None).await.unwrap();
     assert_eq!(loaded, written);
     // Beide Aktionen gelten, die zweite folgt auf die erste.
     assert_eq!(shown_name(&loaded), Value::Text("Messe".to_owned()));
@@ -57,13 +57,17 @@ async fn entries_are_there_after_a_restart() {
     }
 
     // Auch nach dem Neustart ist es dasselbe Gerät.
-    let request = WriteRequest::new(&history(&loaded), &[name("Fest")]);
-    let written = history(&app.write(request).await.unwrap());
-    let devices: std::collections::BTreeSet<_> =
-        written.iter().map(|(change, _)| change.device()).collect();
+    let request = WriteRequest::new(&state(&loaded), &[name("Fest")]);
+    let written = state(&app.write(None, request).await.unwrap());
+    let devices: std::collections::BTreeSet<_> = written
+        .history
+        .iter()
+        .map(|(change, _)| change.device())
+        .collect();
     assert_eq!(devices, [loaded.device.parse().unwrap()].into());
     assert!(
         written
+            .history
             .iter()
             .all(|(change, _)| change.author.to_string() == loaded.author)
     );
@@ -74,17 +78,21 @@ async fn outdated_view_must_decide_again() {
     let folder = TempDir::new().unwrap();
     let one = Backend::open(folder.path()).await.unwrap();
     let two = Backend::open(folder.path()).await.unwrap();
-    let seen = history(&one.load().await.unwrap());
-    let first = one.write(WriteRequest::new(&seen, &[name("Gala")])).await;
+    let seen = state(&one.load(None).await.unwrap());
+    let first = one
+        .write(None, WriteRequest::new(&seen, &[name("Gala")]))
+        .await;
     assert!(first.unwrap().done);
 
-    let second = two.write(WriteRequest::new(&seen, &[name("Messe")])).await;
+    let second = two
+        .write(None, WriteRequest::new(&seen, &[name("Messe")]))
+        .await;
     let second = second.unwrap();
     assert!(!second.done);
     assert_eq!(shown_name(&second), Value::Text("Gala".to_owned()));
 
-    let again = WriteRequest::new(&history(&second), &[name("Messe")]);
-    let again = two.write(again).await.unwrap();
+    let again = WriteRequest::new(&state(&second), &[name("Messe")]);
+    let again = two.write(None, again).await.unwrap();
     assert!(again.done);
     assert_eq!(shown_name(&again), Value::Text("Messe".to_owned()));
 }
@@ -93,16 +101,16 @@ async fn outdated_view_must_decide_again() {
 async fn invalid_request_changes_nothing() {
     let folder = TempDir::new().unwrap();
     let app = Backend::open(folder.path()).await.unwrap();
-    let request = WriteRequest::new(&History::default(), &[name("Gala")]);
+    let request = WriteRequest::new(&Snapshot::default(), &[name("Gala")]);
     let text = serde_json::to_string(&request).unwrap();
     let broken = text.replace(&OBJECT.object.to_string(), "1");
     assert_ne!(broken, text);
     let error = app
-        .write(serde_json::from_str(&broken).unwrap())
+        .write(None, serde_json::from_str(&broken).unwrap())
         .await
         .unwrap_err();
     assert!(error.to_string().contains("Ungültiges"), "{error}");
-    assert!(app.load().await.unwrap().entries.is_empty());
+    assert!(app.load(None).await.unwrap().entries.is_empty());
 }
 
 #[tokio::test]
@@ -113,11 +121,11 @@ async fn damaged_files_are_reported() {
         "kaputt ".repeat(200),
     )
     .unwrap();
-    let error = Backend::open(folder.path()).await.unwrap_err();
+    let error = Backend::open(folder.path()).await.err().unwrap();
     assert!(error.to_string().contains("Datenbank"), "{error}");
 
     let blocked = folder.path().join("datei");
     fs::write(&blocked, "").unwrap();
-    let error = Backend::open(&blocked).await.unwrap_err();
+    let error = Backend::open(&blocked).await.err().unwrap();
     assert!(error.to_string().contains("Ordner"), "{error}");
 }

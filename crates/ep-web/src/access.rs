@@ -1,13 +1,17 @@
-//! Was vor der eigentlichen App kommt: Ersteinrichtung und Anmeldung.
+//! Was vor der eigentlichen App kommt: Ersteinrichtung und Anmeldung, in der
+//! Desktop-App auch die Wahl des Servers.
 
-use ep_web_store::is_desktop_app;
+use ep_web_store::{
+    app::{self as desktop_app, Place},
+    is_desktop_app,
+};
 use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
     api::{self, ApiError, ServerInfo},
     app::App,
     browser::go_to,
-    form::{Field, NewPassword, NewPasswordFields, focus},
+    form::{Field, NewPassword, NewPasswordFields, described, focus},
     route::Route,
     session::{self, Account, Connection, Session, use_session},
     state::app_state,
@@ -17,6 +21,8 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Step {
     Checking,
+    /// Mit einem Server oder ohne? Das fragt nur die Desktop-App.
+    Choose,
     SetUp(ServerInfo),
     SignIn(ServerInfo),
     Unreachable,
@@ -25,6 +31,10 @@ enum Step {
     /// `None` heißt, dass es hier keinen Server gibt.
     Open(Option<Account>),
 }
+
+/// Öffnet die Wahl des Servers.
+#[derive(Clone, Copy)]
+pub struct ChooseServer(pub Callback<()>);
 
 /// Entscheidet, ob sich erst jemand anmelden muss.
 #[component]
@@ -42,11 +52,15 @@ pub fn Access() -> impl IntoView {
     if step.get_untracked() == Step::Checking {
         check();
     }
+    provide_context(ChooseServer(Callback::new(move |()| {
+        step.set(Step::Choose)
+    })));
     move || match step.get() {
         Step::Checking => view! {
             <main class="gate"><p class="empty">"Wird geladen …"</p></main>
         }
         .into_any(),
+        Step::Choose => view! { <Choose step /> }.into_any(),
         Step::SetUp(info) => view! { <SetUp info step /> }.into_any(),
         Step::SignIn(info) => view! { <SignIn info step /> }.into_any(),
         Step::Unreachable => {
@@ -54,12 +68,14 @@ pub fn Access() -> impl IntoView {
             view! {
                 <Gate title="Der Server ist nicht erreichbar">
                     <p>
-                        "In diesem Browser ist niemand angemeldet. Dafür braucht es einmal eine "
-                        "Verbindung zum Server, danach geht es auch offline."
+                        {if is_desktop_app() { "Auf diesem Rechner" } else { "In diesem Browser" }}
+                        " ist niemand angemeldet. Dafür braucht es einmal eine Verbindung zum "
+                        "Server, danach geht es auch offline."
                     </p>
                     <button class="button primary" on:click=move |_| check()>
                         "Noch einmal versuchen"
                     </button>
+                    <ServerLine step />
                 </Gate>
             }
             .into_any()
@@ -92,9 +108,10 @@ pub fn Access() -> impl IntoView {
 }
 
 async fn next_step() -> Step {
-    // Die Desktop-App hat noch keinen Server, und ihre eigene Adresse ist keiner.
-    if is_desktop_app() {
-        return Step::Open(None);
+    if is_desktop_app()
+        && let Some(step) = desktop_step().await
+    {
+        return step;
     }
     match api::session().await {
         Ok(info) => {
@@ -114,6 +131,98 @@ async fn next_step() -> Step {
         Err(_) if session::has_no_server() => Step::Open(None),
         Err(_) => Step::Unreachable,
     }
+}
+
+/// `None`, wenn erst der Server gefragt werden muss.
+async fn desktop_step() -> Option<Step> {
+    Some(match desktop_app::overview(0).await.map(|now| now.place) {
+        Ok(Place::Undecided) => Step::Choose,
+        Ok(Place::Local) => Step::Open(None),
+        Ok(Place::SignedOut { .. }) => return None,
+        Ok(Place::SignedIn {
+            id, name, is_admin, ..
+        }) => {
+            let account = Account {
+                id: id.parse().ok()?,
+                name,
+            };
+            session::remember(&account, is_admin);
+            Step::Open(Some(account))
+        }
+        // Dann lassen sich auch die Daten nicht öffnen. Die Seite zeigt den Grund.
+        Err(_) => Step::Open(None),
+    })
+}
+
+const ADDRESS: &str = "server-address";
+
+/// Die erste Frage in der Desktop-App. Später führt die Seitenleiste hierher.
+#[component]
+fn Choose(step: RwSignal<Step>) -> impl IntoView {
+    document().set_title("Mit oder ohne Server, Event Planner");
+    let address = RwSignal::new(String::new());
+    let problem = RwSignal::new(None::<String>);
+    let sending = RwSignal::new(false);
+    let choose = move |address: Option<String>| {
+        if sending.get_untracked() {
+            return;
+        }
+        sending.set(true);
+        problem.set(None);
+        spawn_local(async move {
+            let result = desktop_app::connect(address.as_deref()).await;
+            sending.set(false);
+            match result {
+                Ok(()) => step.set(next_step().await),
+                Err(error) => {
+                    problem.set(Some(error.to_string()));
+                    focus(ADDRESS);
+                }
+            }
+        });
+    };
+    let on_submit = move |event: ev::SubmitEvent| {
+        event.prevent_default();
+        choose(Some(address.get_untracked()));
+    };
+    view! {
+        <Gate title="Mit oder ohne Server arbeiten?">
+            <p>"Du kannst das später ändern. Was auf diesem Rechner liegt, bleibt in jedem Fall."</p>
+            <form novalidate on:submit=on_submit>
+                <Field id=ADDRESS label="Adresse des Servers" error=problem>
+                    <input id=ADDRESS type="url" autocomplete="url" placeholder="planer.example.com" {..described(ADDRESS, problem.into())} bind:value=address />
+                </Field>
+                <button type="submit" class="button primary" disabled=sending>"Mit Server verbinden"</button>
+            </form>
+            <p>
+                "Ohne Server liegen deine Projekte nur auf diesem Rechner. Später wählst du aus, "
+                "welche davon auf einen Server kommen."
+            </p>
+            <button type="button" class="button" disabled=sending on:click=move |_| choose(None)>
+                "Ohne Server arbeiten"
+            </button>
+        </Gate>
+    }
+}
+
+/// Zeigt in der Desktop-App den gewählten Server und lässt ihn ändern.
+#[component]
+fn ServerLine(step: RwSignal<Step>) -> impl IntoView {
+    let server = RwSignal::new(String::new());
+    is_desktop_app().then(|| {
+        spawn_local(async move {
+            let place = desktop_app::overview(0).await.map(|now| now.place);
+            if let Ok(Place::SignedOut { server: address }) = place {
+                server.set(address);
+            }
+        });
+        view! {
+            <p class="hint">"Server: " {server}</p>
+            <button type="button" class="button" on:click=move |_| step.set(Step::Choose)>
+                "Anderer Server oder ohne Server"
+            </button>
+        }
+    })
 }
 
 #[component]
@@ -172,14 +281,22 @@ fn SignIn(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
                 <p role="alert" class="problem">{problem}</p>
                 <button type="submit" class="button primary" disabled=sending>"Anmelden"</button>
             </form>
-            {info
-                .has_oidc
+            {(info.has_oidc && is_desktop_app())
+                .then(|| {
+                    view! {
+                        <p class="hint">
+                            "Mit dem Konto deines Teams kannst du dich bisher nur im Browser anmelden."
+                        </p>
+                    }
+                })}
+            {(info.has_oidc && !is_desktop_app())
                 .then(|| {
                     view! {
                         <a class="button" href=api::OIDC_LOGIN>"Mit dem Konto deines Teams anmelden"</a>
                     }
                 })}
             <p class="hint">"Passwort vergessen? Ein Admin kann ein neues setzen."</p>
+            <ServerLine step />
         </Gate>
     }
 }
@@ -214,8 +331,9 @@ fn SetUp(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
                 return;
             }
             step.set(match api::sign_in(&name, &password).await {
-                // Beim nächsten Öffnen der Seite kommt die Frage nicht noch einmal.
-                Ok(()) if !info.has_oidc => Step::OfferLoginService,
+                // Beim nächsten Öffnen der Seite kommt die Frage nicht noch einmal. In der
+                // Desktop-App geht die Einrichtung nicht.
+                Ok(()) if !info.has_oidc && !is_desktop_app() => Step::OfferLoginService,
                 Ok(()) => next_step().await,
                 // Der Admin ist angelegt, nur das Anmelden fehlt noch.
                 Err(_) => Step::SignIn(ServerInfo {
@@ -264,8 +382,17 @@ pub fn ConnectionHint() -> impl IntoView {
     let session = use_session();
     let state = app_state();
     let sign_in_again = move |_| {
-        session::forget();
-        let _ = window().location().reload();
+        spawn_local(async move {
+            if is_desktop_app()
+                && let Err(error) = api::sign_out().await
+            {
+                // Sonst öffnete die App beim Neuladen wieder dasselbe Konto.
+                state.alert.set(Some(error.text()));
+                return;
+            }
+            session::forget();
+            let _ = window().location().reload();
+        });
     };
     let trust = move |_| {
         spawn_local(async move {
@@ -281,7 +408,8 @@ pub fn ConnectionHint() -> impl IntoView {
             view! {
                 <div class="alert" role="alert">
                     <p>
-                        "Du bist nicht mehr angemeldet. Deine Einträge bleiben in diesem Browser, "
+                        "Du bist nicht mehr angemeldet. Deine Einträge bleiben "
+                        {if is_desktop_app() { "auf diesem Rechner, " } else { "in diesem Browser, " }}
                         "bis du dich wieder anmeldest."
                     </p>
                     <button class="button" on:click=sign_in_again>"Neu anmelden"</button>

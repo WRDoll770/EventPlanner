@@ -6,6 +6,7 @@ use crate::{
     calendar::ExportButton,
     field_history::OpenHint,
     format,
+    hand_over::LocalProjectsHint,
     route::Route,
     state::{Dialog, app_state},
     timeline::Timeline,
@@ -35,6 +36,7 @@ pub fn ProjectList() -> impl IntoView {
                 <ExportButton />
             </Show>
         </div>
+        <LocalProjectsHint />
         <Show
             when=move || has_projects.get()
             fallback=|| {
@@ -155,7 +157,7 @@ pub fn location_text(project: &Project) -> String {
     }
 }
 
-fn period_text(period: Option<Period>, today: Day) -> String {
+pub fn period_text(period: Option<Period>, today: Day) -> String {
     period.map_or("Dauer fehlt".to_owned(), |period| {
         format!(
             "{} · {}",
