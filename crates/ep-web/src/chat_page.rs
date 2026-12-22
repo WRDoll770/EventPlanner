@@ -346,7 +346,8 @@ fn absence_text(name: &str, absence: Absence) -> String {
     match absence {
         Absence::Blocked => {
             format!(
-                "{name} ist gesperrt und kann hier nichts lesen. Schreiben geht erst nach dem Entsperren wieder."
+                "{name} ist gesperrt und kann hier nichts lesen. Schreiben geht erst nach dem \
+                 Entsperren wieder."
             )
         }
         Absence::Deleted => {
