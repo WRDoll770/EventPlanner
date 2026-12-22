@@ -55,7 +55,7 @@ impl StockItem {
         }
         let value = |field: StockField| match &state.fields.get(&field.to_field())?.current.action {
             Action::Set { value, .. } => Some(value),
-            Action::Delete => None,
+            Action::Delete | Action::Restore => None,
         };
         let text = |field| match value(field) {
             Some(Value::Text(text)) => text.clone(),

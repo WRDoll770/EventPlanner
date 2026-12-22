@@ -150,6 +150,137 @@ fn old_device_does_not_bring_back_a_deleted_object() {
     assert_eq!(state.fields[&Field::new("title")].current.id, id(3));
 }
 
+fn is_deleted(history: &History) -> bool {
+    history.object_state(CASE).unwrap().is_deleted()
+}
+
+fn seen_by(history: &History, change_id: u128) -> BTreeSet<Id> {
+    let mut changes = history.iter().map(|(content, _)| content);
+    let change = changes.find(|content| content.id == id(change_id));
+    change.unwrap().seen.clone()
+}
+
+#[test]
+fn restored_object_has_the_newest_value_of_every_field() {
+    let (mut a, mut b) = (History::default(), History::default());
+    write(&mut a, 1, NOON, DEVICE_A, set("title", "Case 1"));
+    write(&mut a, 2, NOON, DEVICE_A, set("location", "Regal 4"));
+    receive(&mut b, &a);
+    write(&mut a, 3, NOON + 1, DEVICE_A, Action::Delete);
+    // Gerät B weiß weder von der Löschung noch vom Wiederherstellen.
+    write(&mut b, 4, NOON + HOUR, DEVICE_B, set("title", "Case 2"));
+    write(&mut a, 5, NOON + 2, DEVICE_A, Action::Restore);
+    assert!(!is_deleted(&a));
+    assert_eq!(field_ids(&a, "title"), (id(1), vec![]));
+
+    exchange(&mut a, &mut b);
+    assert!(!is_deleted(&a));
+    assert_eq!(field_ids(&a, "title"), (id(4), vec![]));
+    assert_eq!(field_ids(&a, "location"), (id(2), vec![]));
+}
+
+/// Beide kannten denselben Stand: Das Objekt war gelöscht. Einer stellt es
+/// wieder her, der andere stellt es auch wieder her und löscht es erneut. Diese
+/// zweite Löschung kannte das erste Wiederherstellen nicht und umgekehrt.
+#[test]
+fn deletion_unknown_to_the_restore_applies_whichever_is_newer() {
+    for (restored_at, deleted_at) in [(NOON, NOON + HOUR), (NOON + HOUR, NOON)] {
+        let (mut a, mut b) = (History::default(), History::default());
+        write(&mut a, 1, NOON - HOUR, DEVICE_A, Action::Delete);
+        receive(&mut b, &a);
+        write(&mut a, 2, restored_at, DEVICE_A, Action::Restore);
+        write(&mut b, 3, deleted_at, DEVICE_B, Action::Restore);
+        write(&mut b, 4, deleted_at, DEVICE_B, Action::Delete);
+        exchange(&mut a, &mut b);
+
+        let deleted_by = a.object_state(CASE).unwrap().deleted_by;
+        assert_eq!(deleted_by.unwrap().id, id(4));
+
+        // Jetzt ist sie bekannt und lässt sich aufheben.
+        write(&mut a, 5, NOON, DEVICE_A, Action::Restore);
+        exchange(&mut a, &mut b);
+        assert!(!is_deleted(&b));
+    }
+}
+
+#[test]
+fn restore_undoes_all_known_deletions() {
+    let (mut a, mut b) = (History::default(), History::default());
+    write(&mut a, 1, NOON, DEVICE_A, Action::Delete);
+    write(&mut b, 2, NOON, DEVICE_B, Action::Delete);
+    exchange(&mut a, &mut b);
+    write(&mut a, 3, NOON, DEVICE_A, Action::Restore);
+
+    assert_eq!(seen_by(&a, 3), ids(&[1, 2]));
+    assert!(!is_deleted(&a));
+}
+
+#[test]
+fn restored_object_can_be_deleted_again() {
+    let mut a = History::default();
+    write(&mut a, 1, NOON, DEVICE_A, set("title", "Case 1"));
+    write(&mut a, 2, NOON, DEVICE_A, Action::Delete);
+    write(&mut a, 3, NOON, DEVICE_A, Action::Restore);
+    write(&mut a, 4, NOON, DEVICE_A, Action::Delete);
+
+    assert!(is_deleted(&a));
+    // Die erste Löschung kannte schon das Wiederherstellen.
+    assert_eq!(seen_by(&a, 4), ids(&[1, 3]));
+}
+
+/// Kommt eine Löschung verspätet an, die über eine andere schon bekannt war,
+/// verschwindet das Objekt nicht wieder.
+#[test]
+fn restore_also_covers_deletions_known_only_through_another_change() {
+    let mut a = History::default();
+    write(&mut a, 1, NOON, DEVICE_A, Action::Delete);
+    write(&mut a, 2, NOON, DEVICE_A, Action::Delete);
+    let mut b = without(&a, 1);
+    write(&mut b, 3, NOON, DEVICE_B, Action::Restore);
+    assert_eq!(seen_by(&b, 3), ids(&[2]));
+
+    exchange(&mut a, &mut b);
+    assert!(!is_deleted(&b));
+}
+
+#[test]
+fn restore_reports_a_deletion_that_has_not_arrived() {
+    let mut a = History::default();
+    write(&mut a, 1, NOON, DEVICE_A, set("title", "Case 1"));
+    write(&mut a, 2, NOON, DEVICE_A, Action::Delete);
+    write(&mut a, 3, NOON, DEVICE_A, Action::Restore);
+    let incomplete = without(&a, 2);
+
+    let state = incomplete.object_state(CASE).unwrap();
+    assert!(!state.is_deleted());
+    assert_eq!(state.missing, ids(&[2]));
+}
+
+#[test]
+fn restore_without_a_deletion_changes_nothing() {
+    let mut a = History::default();
+    write(&mut a, 1, NOON, DEVICE_A, set("title", "Case 1"));
+    write(&mut a, 2, NOON, DEVICE_A, Action::Restore);
+
+    assert_eq!(seen_by(&a, 2), ids(&[1]));
+    assert!(!is_deleted(&a));
+    assert_eq!(field_ids(&a, "title"), (id(1), vec![]));
+}
+
+/// Eine gefälschte Wiederherstellung kann keine Löschung vorab aufheben.
+#[test]
+fn restore_cannot_undo_a_newer_deletion() {
+    let mut a = History::default();
+    write(&mut a, 1, NOON, DEVICE_A, Action::Restore);
+    let mut forged = a.iter().next().unwrap().0.clone();
+    forged.id = id(2);
+    forged.seen = ids(&[3]);
+    a.insert(unsigned(forged));
+    write(&mut a, 3, NOON + 1, DEVICE_A, Action::Delete);
+
+    assert!(is_deleted(&a));
+}
+
 #[test]
 fn deletion_knows_the_visible_changes_of_all_fields() {
     let mut a = History::default();
@@ -252,6 +383,7 @@ fn any_change() -> impl Strategy<Value = Change> {
             value: Value::Integer(value),
         }),
         1 => Just(Action::Delete),
+        1 => Just(Action::Restore),
     ];
     (
         (0..6u64, 0..2u32, 0..3u128),
@@ -304,6 +436,7 @@ const DEVICES: usize = 3;
 enum Step {
     Set { field: usize },
     Delete,
+    Restore,
     Receive { from: usize },
 }
 
@@ -312,6 +445,7 @@ fn any_steps() -> impl Strategy<Value = Vec<(usize, u64, Step)>> {
     let step = prop_oneof![
         6 => (0..2usize).prop_map(|field| Step::Set { field }),
         1 => Just(Step::Delete),
+        1 => Just(Step::Restore),
         4 => (0..DEVICES).prop_map(|from| Step::Receive { from }),
     ];
     vec((0..DEVICES, 0..10u64, step), 0..40)
@@ -333,6 +467,7 @@ fn simulate(steps: Vec<(usize, u64, Step)>) -> (Vec<History>, BTreeMap<Id, BTree
             }
             Step::Set { field } => set(FIELDS[field], &number.to_string()),
             Step::Delete => Action::Delete,
+            Step::Restore => Action::Restore,
         };
         let before = devices[device].iter().map(|(c, _)| c.id).collect();
         known.insert(id(number as u128), before);
@@ -366,12 +501,16 @@ proptest! {
 
     /// Gilt auch bei fehlenden Vorgängern, die hier fast immer vorkommen.
     #[test]
-    fn newest_value_applies_and_deleted_stays_deleted(changes in vec(any_change(), 0..25)) {
+    fn newest_value_applies_and_only_a_restore_brings_back(changes in vec(any_change(), 0..25)) {
         let history: History = changes.iter().cloned().collect();
         for (object, state) in history.state() {
             let of_object = || changes.iter().map(|c| &c.content).filter(|c| c.object == object);
-            let is_deleted = of_object().any(|c| c.action == Action::Delete);
-            prop_assert_eq!(state.is_deleted(), is_deleted);
+            let has = |action| of_object().any(|c| c.action == action);
+            // Ohne Wiederherstellen kommt Gelöschtes nie zurück.
+            if !has(Action::Restore) {
+                prop_assert_eq!(state.is_deleted(), has(Action::Delete));
+            }
+            prop_assert!(!state.is_deleted() || has(Action::Delete));
             for change in of_object() {
                 if let Action::Set { field, .. } = &change.action {
                     prop_assert!(state.fields[field].current >= change);
@@ -384,7 +523,8 @@ proptest! {
     }
 
     /// Die Liste der gleichzeitigen Änderungen enthält genau die, von denen
-    /// kein späterer Schreiber desselben Feldes wusste.
+    /// kein späterer Schreiber desselben Feldes wusste. Gelöscht ist das
+    /// Objekt genau dann, wenn eine Löschung keinem Wiederherstellen bekannt war.
     #[test]
     fn devices_agree_and_report_exactly_the_real_conflicts(steps in any_steps()) {
         let (devices, known) = simulate(steps);
@@ -400,6 +540,17 @@ proptest! {
 
         let Some(state) = merged.object_state(CASE) else { return Ok(()); };
         prop_assert!(state.missing.is_empty());
+
+        let with = |action| {
+            let changes = merged.iter().map(|(content, _)| content);
+            changes.filter(move |c| c.action == action).collect::<Vec<_>>()
+        };
+        let restores = with(Action::Restore);
+        let newest_unknown = with(Action::Delete)
+            .into_iter()
+            .rfind(|deletion| !restores.iter().any(|r| known[&r.id].contains(&deletion.id)));
+        prop_assert_eq!(state.deleted_by, newest_unknown);
+
         for (field, field_state) in &state.fields {
             let all: Vec<Id> = merged.field_changes(CASE, field).map(|c| c.id).collect();
             let unknown: Vec<Id> = all

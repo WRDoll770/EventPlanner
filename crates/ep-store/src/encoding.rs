@@ -21,6 +21,7 @@ const SET_BOOL: i64 = 2;
 const SET_INTEGER: i64 = 3;
 const SET_TEXT: i64 = 4;
 const SET_ID: i64 = 5;
+const RESTORE: i64 = 6;
 
 const ID_LEN: usize = 16;
 
@@ -51,6 +52,9 @@ pub fn bind_content<'q>(
     let (field, value) = match action {
         Action::Delete => {
             return query.bind(DELETE).bind(None::<&str>).bind(None::<i64>);
+        }
+        Action::Restore => {
+            return query.bind(RESTORE).bind(None::<&str>).bind(None::<i64>);
         }
         Action::Set { field, value } => (field.as_str(), value),
     };
@@ -166,6 +170,7 @@ pub fn parse_refusal(code: i64) -> Option<Refusal> {
 fn read_action(row: &StoredRow<'_>) -> Result<Action, StoreError> {
     let value = match row.get("action")? {
         DELETE => return Ok(Action::Delete),
+        RESTORE => return Ok(Action::Restore),
         SET_EMPTY => Value::Empty,
         SET_BOOL => Value::Bool(row.get("value")?),
         SET_INTEGER => Value::Integer(row.get("value")?),

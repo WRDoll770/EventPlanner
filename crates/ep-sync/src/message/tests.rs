@@ -36,6 +36,7 @@ pub fn any_entry() -> impl Strategy<Value = Entry> {
             value
         }),
         Just(Action::Delete),
+        Just(Action::Restore),
     ];
     let object = (any_id(), any_id()).prop_map(|(project, object)| ObjectRef { project, object });
     let ids = btree_set(any_id(), 0..4);

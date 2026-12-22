@@ -235,6 +235,7 @@ enum EntryText {
 enum ActionText {
     Set { field: String, value: ValueText },
     Delete,
+    Restore,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -284,6 +285,7 @@ impl From<&Entry> for EntryText {
                 object: IdText(object.object),
                 action: match &change.action {
                     Action::Delete => ActionText::Delete,
+                    Action::Restore => ActionText::Restore,
                     Action::Set { field, value } => ActionText::Set {
                         field: field.as_str().to_owned(),
                         value: match value {
@@ -337,6 +339,7 @@ impl From<EntryText> for Entry {
                 },
                 action: match action {
                     ActionText::Delete => Action::Delete,
+                    ActionText::Restore => Action::Restore,
                     ActionText::Set { field, value } => Action::Set {
                         field: Field::new(field),
                         value: match value {

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ep_core::{
-    Action, History, Id, Inventory, ObjectRef, PackingEntry, Project, StockItem, StockUnit,
+    Action, History, Id, Inventory, ObjectRef, PackingEntry, Project, StockItem, StockUnit, Task,
 };
 use ep_web_store::{Snapshot, StoreError, WebStore};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
@@ -23,6 +23,8 @@ pub enum Dialog {
     /// Material für dieses Projekt einplanen.
     Plan(Id),
     Quantity(PackingEntry),
+    /// Eine Aufgabe dieses Projekts umbenennen oder löschen.
+    EditTask(Id, Task),
     /// Ein Fenster des Stromplaners für dieses Projekt.
     Power(Id, PowerDialog),
     Delete(Deletion),
@@ -34,6 +36,8 @@ pub enum Deletion {
     Project(Project),
     Stock(StockItem),
     Unit(StockUnit),
+    /// Eine Aufgabe dieses Projekts.
+    Task(Id, Task),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -119,6 +119,7 @@ impl Encoder {
             .ids(seen_decisions);
         match action {
             Action::Delete => this.byte(0),
+            Action::Restore => this.byte(2),
             Action::Set { field, value } => {
                 this.byte(1).bytes(field.as_str().as_bytes()).value(value)
             }
