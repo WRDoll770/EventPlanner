@@ -1,0 +1,311 @@
+//! Prüft den Speicher von außen, mit einer echten Datei.
+
+use std::path::{Path, PathBuf};
+
+use ep_core::{
+    Action, Change, ChangeContent, Field, History, Id, ObjectRef, Signature, Timestamp, Value,
+    WallTime,
+};
+use ep_store::{Delivery, Store, StoreError};
+use proptest::{collection::vec, prelude::*};
+use sqlx::{AssertSqlSafe, Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+use tempfile::TempDir;
+
+const DEVICE: Id = Id::from_u128(0xa);
+
+fn database(directory: &TempDir) -> PathBuf {
+    directory.path().join("event-planner.db")
+}
+
+fn change(id: u128, value: Value) -> Change {
+    Change {
+        content: ChangeContent {
+            timestamp: Timestamp::from_parts(WallTime::from_unix_millis(1), 0, DEVICE),
+            id: Id::from_u128(id),
+            author: Id::from_u128(0xc),
+            object: ObjectRef {
+                project: Id::from_u128(1),
+                object: Id::from_u128(2),
+            },
+            action: Action::Set {
+                field: Field::new("title"),
+                value,
+            },
+            seen: [Id::from_u128(7), Id::from_u128(8)].into(),
+            seen_decisions: [Id::from_u128(9)].into(),
+        },
+        signature: None,
+    }
+}
+
+fn text(id: u128, value: &str) -> Change {
+    change(id, Value::Text(value.into()))
+}
+
+/// Führt SQL an der App vorbei aus, zum Beispiel um etwas zu beschädigen.
+async fn execute(path: &Path, sql: &str) {
+    let options = SqliteConnectOptions::new().filename(path);
+    let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+    sqlx::raw_sql(AssertSqlSafe(sql.to_owned()))
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn new_change_is_in_history_and_outbox_after_reopening() {
+    let directory = TempDir::new().unwrap();
+    let changes = [text(2, "zwei"), text(1, "eins")];
+    let store = Store::open(database(&directory)).await.unwrap();
+    store.save(&changes, Delivery::Pending).await.unwrap();
+    store.close().await;
+
+    let store = Store::open(database(&directory)).await.unwrap();
+    assert_eq!(
+        store.load().await.unwrap(),
+        changes.iter().cloned().collect()
+    );
+    assert_eq!(store.outbox().await.unwrap(), changes);
+}
+
+#[tokio::test]
+async fn confirmed_change_leaves_the_outbox_for_good() {
+    let directory = TempDir::new().unwrap();
+    let store = Store::open(database(&directory)).await.unwrap();
+    let (first, second) = (text(1, "eins"), text(2, "zwei"));
+    let both = [first.clone(), second.clone()];
+    store.save(&both, Delivery::Pending).await.unwrap();
+
+    let confirmed = std::slice::from_ref(&first);
+    store.save(confirmed, Delivery::Confirmed).await.unwrap();
+    assert_eq!(store.outbox().await.unwrap(), std::slice::from_ref(&second));
+
+    store.save(&both, Delivery::Pending).await.unwrap();
+    assert_eq!(store.outbox().await.unwrap(), [second]);
+    assert_eq!(store.load().await.unwrap(), both.into_iter().collect());
+}
+
+#[tokio::test]
+async fn confirming_one_of_two_changes_with_the_same_id_keeps_the_other_pending() {
+    let directory = TempDir::new().unwrap();
+    let store = Store::open(database(&directory)).await.unwrap();
+    // Wahr und 1 sind für SQLite dieselbe Zahl, für die App nicht.
+    let (first, second) = (change(1, Value::Bool(true)), change(1, Value::Integer(1)));
+    let both = [first.clone(), second.clone()];
+    store.save(&both, Delivery::Pending).await.unwrap();
+    store.save(&[first], Delivery::Confirmed).await.unwrap();
+
+    assert_eq!(store.outbox().await.unwrap(), [second]);
+    assert_eq!(store.load().await.unwrap(), both.into_iter().collect());
+}
+
+#[tokio::test]
+async fn two_writers_save_the_same_change_only_once() {
+    let directory = TempDir::new().unwrap();
+    let a = Store::open(database(&directory)).await.unwrap();
+    let b = Store::open(database(&directory)).await.unwrap();
+    for id in 0..20 {
+        let changes = [text(id, "x")];
+        let (saved_a, saved_b) = tokio::join!(
+            a.save(&changes, Delivery::Pending),
+            b.save(&changes, Delivery::Pending)
+        );
+        saved_a.unwrap();
+        saved_b.unwrap();
+    }
+    assert_eq!(a.outbox().await.unwrap().len(), 20);
+}
+
+#[tokio::test]
+async fn failed_save_keeps_nothing_of_the_group() {
+    let directory = TempDir::new().unwrap();
+    let store = Store::open(database(&directory)).await.unwrap();
+    store
+        .save(&[text(1, "alt")], Delivery::Pending)
+        .await
+        .unwrap();
+    execute(
+        &database(&directory),
+        "CREATE TRIGGER fail BEFORE INSERT ON changes WHEN NEW.value = 'x'
+         BEGIN SELECT RAISE(ABORT, 'absichtlich'); END",
+    )
+    .await;
+
+    let group = [text(2, "geht"), text(3, "x")];
+    let result = store.save(&group, Delivery::Pending).await;
+    assert!(matches!(result, Err(StoreError::Database(_))));
+    assert_eq!(store.outbox().await.unwrap(), [text(1, "alt")]);
+}
+
+#[tokio::test]
+async fn damaged_change_is_reported_and_not_skipped() {
+    for (column, damaged) in [
+        ("id", "x'00'"),
+        ("timestamp", "x'00'"),
+        ("seen", "zeroblob(17)"),
+        ("seen_decisions", "zeroblob(17)"),
+        ("action", "99"),
+        ("value", "x'00'"),
+        ("value", "NULL"),
+        ("field", "NULL"),
+    ] {
+        let directory = TempDir::new().unwrap();
+        let store = Store::open(database(&directory)).await.unwrap();
+        store
+            .save(&[text(1, "x"), text(2, "x")], Delivery::Pending)
+            .await
+            .unwrap();
+        let sql = format!("UPDATE changes SET {column} = {damaged} WHERE number = 2");
+        execute(&database(&directory), &sql).await;
+
+        for error in [
+            store.load().await.unwrap_err(),
+            store.outbox().await.unwrap_err(),
+        ] {
+            let StoreError::Damaged { number, column: c } = error else {
+                panic!("{column}: {error:?}");
+            };
+            assert_eq!((number, c), (2, column));
+        }
+    }
+}
+
+#[tokio::test]
+async fn database_of_a_newer_app_is_refused() {
+    let directory = TempDir::new().unwrap();
+    let path = database(&directory);
+    let store = Store::open(&path).await.unwrap();
+    store
+        .save(&[text(1, "x")], Delivery::Pending)
+        .await
+        .unwrap();
+    store.close().await;
+    execute(&path, "PRAGMA user_version = 1000").await;
+
+    let error = Store::open(&path).await.unwrap_err();
+    assert!(matches!(error, StoreError::NewerSchema { found: 1000, .. }));
+}
+
+/// Wenige Kennungen, damit Wiederholungen oft vorkommen, und dazu Werte vom
+/// Rand des Erlaubten.
+fn any_change() -> impl Strategy<Value = Change> {
+    let any_id = prop_oneof![
+        4 => (0..4u128).prop_map(Id::from_u128),
+        1 => any::<u128>().prop_map(Id::from_u128),
+    ];
+    let value = prop_oneof![
+        Just(Value::Empty),
+        any::<bool>().prop_map(Value::Bool),
+        prop_oneof![0..2i64, any::<i64>()].prop_map(Value::Integer),
+        any::<String>().prop_map(Value::Text),
+        any_id.clone().prop_map(Value::Id),
+    ];
+    let action = prop_oneof![
+        5 => (any::<String>(), value).prop_map(|(field, value)| Action::Set {
+            field: Field::new(field),
+            value,
+        }),
+        1 => Just(Action::Delete),
+        1 => Just(Action::Restore),
+    ];
+    let timestamp = (
+        prop_oneof![0..3u64, any::<u64>(), Just(u64::MAX)],
+        any::<u32>(),
+        any_id.clone(),
+    )
+        .prop_map(|(millis, counter, device)| {
+            Timestamp::from_parts(WallTime::from_unix_millis(millis), counter, device)
+        });
+    let object = (any_id.clone(), any_id.clone())
+        .prop_map(|(project, object)| ObjectRef { project, object });
+    let seen = prop::collection::btree_set(any_id.clone(), 0..4);
+    let seen = (seen.clone(), seen);
+    (timestamp, any_id.clone(), any_id, object, action, seen).prop_map(
+        |(timestamp, id, author, object, action, (seen, seen_decisions))| Change {
+            content: ChangeContent {
+                timestamp,
+                id,
+                author,
+                object,
+                action,
+                seen,
+                seen_decisions,
+            },
+            signature: None,
+        },
+    )
+}
+
+#[tokio::test]
+async fn check_succeeds_until_the_table_is_missing() {
+    let directory = TempDir::new().unwrap();
+    let store = Store::open(database(&directory)).await.unwrap();
+    store.check().await.unwrap();
+    store
+        .save(&[text(1, "eins")], Delivery::Confirmed)
+        .await
+        .unwrap();
+    store.check().await.unwrap();
+
+    execute(&database(&directory), "DROP TABLE changes").await;
+    assert!(matches!(store.check().await, Err(StoreError::Database(_))));
+}
+
+/// Speichervorgänge, in denen dieselben Änderungen mehrfach vorkommen, mit und
+/// ohne Unterschrift.
+fn any_saves() -> impl Strategy<Value = Vec<(Vec<Change>, Delivery)>> {
+    vec(any_change(), 1..8).prop_flat_map(|changes| {
+        let signature = prop::option::of(vec(0..3u8, 0..3).prop_map(Signature::from_bytes));
+        let repeated =
+            (prop::sample::select(changes), signature).prop_map(|(change, signature)| Change {
+                signature,
+                ..change
+            });
+        let delivery = prop_oneof![
+            3 => Just(Delivery::Pending),
+            1 => Just(Delivery::Confirmed),
+        ];
+        vec((vec(repeated, 0..6), delivery), 0..6)
+    })
+}
+
+proptest! {
+    // Jeder Fall legt eine echte Datei an, deshalb weniger als üblich.
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn stored_history_equals_the_one_in_memory(saves in any_saves()) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let directory = TempDir::new().unwrap();
+            let store = Store::open(database(&directory)).await.unwrap();
+            let mut expected = History::default();
+            let mut order: Vec<ChangeContent> = Vec::new();
+            let mut confirmed: Vec<ChangeContent> = Vec::new();
+            for (changes, delivery) in saves {
+                store.save(&changes, delivery).await.unwrap();
+                for change in changes {
+                    if !order.contains(&change.content) {
+                        order.push(change.content.clone());
+                    }
+                    if delivery == Delivery::Confirmed {
+                        confirmed.push(change.content.clone());
+                    }
+                    expected.insert(change);
+                }
+            }
+
+            let loaded = store.load().await.unwrap();
+            prop_assert_eq!(loaded.state(), expected.state());
+            prop_assert_eq!(&loaded, &expected);
+
+            order.retain(|content| !confirmed.contains(content));
+            let outbox = store.outbox().await.unwrap();
+            let waiting: Vec<_> = outbox.iter().map(|c| c.content.clone()).collect();
+            prop_assert_eq!(waiting, order);
+            store.close().await;
+            Ok(())
+        })?;
+    }
+}

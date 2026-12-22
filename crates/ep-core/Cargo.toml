@@ -10,5 +10,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[dependencies]
+# Mit `pure` ist beim Übersetzen kein C-Compiler nötig, auch nicht für Windows
+# und die Website.
+blake3 = { version = "1.8.9", default-features = false, features = ["pure"] }
+
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+stateright = "0.31.0"

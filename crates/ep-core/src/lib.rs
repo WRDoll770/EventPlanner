@@ -5,11 +5,13 @@
 //! sich die Regeln gründlich testen und beweisen.
 
 mod change;
+mod conflict;
 mod date;
 mod deleted;
 mod edit;
 mod history;
 mod id;
+mod join;
 mod main_servers;
 mod material;
 mod packing;
@@ -22,10 +24,15 @@ mod timestamp;
 mod unit;
 
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
+pub use conflict::{
+    Answer, Choice, Conflict, ConflictView, Contender, Decision, Decisions, NotInConflict,
+    Rejected, ResolvedField, ResolvedObject, Scope,
+};
 pub use date::Date;
 pub use deleted::{DeletedContent, DeletedObject};
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
+pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};
 pub use main_servers::{
     ConfirmationCheck, Connection, Contact, Handling, ListRejected, MainServer, PublicKey, Role,
     RoleChangeError, ServerList, SignedServerList, SwitchTimes, Term, choose_connection,

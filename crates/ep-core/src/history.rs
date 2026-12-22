@@ -50,6 +50,19 @@ impl History {
             .map(|(content, signature)| (content, signature.as_ref()))
     }
 
+    /// Alle Objekte, zu denen es Änderungen gibt.
+    pub(crate) fn objects(&self) -> impl Iterator<Item = ObjectRef> {
+        self.objects.keys().copied()
+    }
+
+    /// Alle Änderungen an einem Objekt, die älteste zuerst.
+    pub(crate) fn object_changes(&self, object: ObjectRef) -> impl Iterator<Item = &ChangeContent> {
+        self.objects
+            .get(&object)
+            .into_iter()
+            .flat_map(|changes| changes.keys())
+    }
+
     /// Alle Änderungen an einem Feld, die neueste zuerst.
     pub fn field_changes<'a>(
         &'a self,
@@ -76,6 +89,9 @@ impl History {
 
     /// Bereitet eine neue Änderung vor, die alles hier Sichtbare kennt.
     ///
+    /// Konflikte und Entscheidungen beachtet das nicht. Wo ein Mensch etwas
+    /// ändert, ist deshalb [`crate::ConflictView::next_change`] richtig.
+    ///
     /// Aufgenommen wird sie erst mit [`History::insert`], damit sie vorher
     /// gespeichert werden kann. `id` muss neu und zufällig sein.
     pub fn next_change(
@@ -93,9 +109,7 @@ impl History {
             for (field, field_state) in &state.fields {
                 let is_affected = match &action {
                     Action::Set { field: target, .. } => *field == target,
-                    Action::Delete => true,
-                    // Hier zählen nur Löschungen, die Felder bleiben, wie sie sind.
-                    Action::Restore => false,
+                    Action::Delete | Action::Restore => true,
                 };
                 if is_affected {
                     seen.insert(field_state.current.id);
@@ -110,6 +124,7 @@ impl History {
             object,
             action,
             seen,
+            seen_decisions: BTreeSet::new(),
         })
     }
 
@@ -176,7 +191,7 @@ pub struct ObjectState<'a> {
     ///
     /// Zurück kommt es nur mit [`Action::Restore`]. Das hebt jede Löschung auf,
     /// die beim Wiederherstellen bekannt war, auch mittelbar über andere
-    /// Änderungen. Eine Löschung, von der es nichts wusste, gilt weiter, egal
+    /// Löschungen. Eine Löschung, von der es nichts wusste, gilt weiter, egal
     /// welche von beiden neuer ist.
     pub deleted_by: Option<&'a ChangeContent>,
     pub fields: BTreeMap<&'a Field, FieldState<'a>>,
@@ -200,23 +215,21 @@ impl<'a> ObjectState<'a> {
         // Je Feld alles, was eine neuere Änderung schon kannte.
         let mut seen_by_newer: BTreeMap<&Field, BTreeSet<Id>> = BTreeMap::new();
 
-        // Alles, was eine neuere Wiederherstellung kannte.
+        // Was eine neuere Wiederherstellung kannte, auch über Löschungen.
         let mut known_to_restore: BTreeSet<Id> = BTreeSet::new();
 
         // Von neu nach alt zählt ein Verweis nur, wenn er auf eine ältere
         // Änderung zeigt. Falsche Daten können so keinen Kreis bilden, in dem
         // jede Änderung als überholt gilt und gar kein Wert übrig bleibt.
         for change in changes.clone().rev() {
-            let is_known_to_restore = known_to_restore.contains(&change.id);
-            if is_known_to_restore || change.action == Action::Restore {
-                known_to_restore.extend(&change.seen);
-            }
             match &change.action {
-                Action::Delete if is_known_to_restore => {}
+                Action::Delete if known_to_restore.contains(&change.id) => {
+                    known_to_restore.extend(&change.seen);
+                }
                 Action::Delete => {
                     state.deleted_by.get_or_insert(change);
                 }
-                Action::Restore => {}
+                Action::Restore => known_to_restore.extend(&change.seen),
                 Action::Set { field, .. } => {
                     let seen = seen_by_newer.entry(field).or_default();
                     match state.fields.get_mut(field) {

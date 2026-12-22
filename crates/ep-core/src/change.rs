@@ -25,6 +25,9 @@ pub struct ChangeContent {
     /// Die letzten Änderungen, die das Gerät beim Schreiben an dieser Stelle
     /// kannte. Was diese ihrerseits kannten, steht nicht noch einmal hier.
     pub seen: BTreeSet<Id>,
+    /// Kennungen der Konflikte, deren Entscheidung das Gerät beim Schreiben
+    /// kannte, soweit der gewählte Stand in `seen` steht.
+    pub seen_decisions: BTreeSet<Id>,
 }
 
 impl ChangeContent {
