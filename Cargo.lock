@@ -1699,8 +1699,11 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "ep-core",
+ "ep-sync",
  "mdns-sd",
  "rustls",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
