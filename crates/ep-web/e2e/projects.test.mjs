@@ -238,3 +238,70 @@ scenario("passt auf ein Handy", async ({ open }) => {
   await page.getByRole("link", { name: "Alle Projekte" }).click();
   await assertFitsPhone(page);
 }, { viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true });
+
+/** Legt fest, wie der Browser auf die Bitte um dauerhaften Speicher antwortet. */
+const answerPersist = (context, answer) => context.addInitScript((answer) => {
+  if (!globalThis.StorageManager) return; // auf der leeren Startseite des Tabs
+  StorageManager.prototype.persisted = async () => false;
+  StorageManager.prototype.persist = async () => {
+    window.persistCalls = (window.persistCalls ?? 0) + 1;
+    return window.persistAnswer ?? answer;
+  };
+}, answer);
+const HINT = "Dein Browser darf deine Einträge löschen. Was hilft?";
+
+scenario("warnt, wenn der Browser ungesendete Einträge löschen darf", async ({ open, context }) => {
+  await answerPersist(context, false);
+  const page = await open();
+  await page.getByText("Noch kein Projekt").waitFor();
+  // Ohne Einträge gibt es nichts zu verlieren und nichts zu fragen.
+  assert.equal(await page.getByText(HINT).count(), 0);
+  assert.equal(await page.evaluate(() => window.persistCalls), undefined);
+
+  await createProject(page, { name: "Gala" });
+  await page.getByText(HINT).click();
+  await assertFitsPhone(page);
+  await button(page, "Schutz anfragen").click();
+  await page.getByText("Der Browser hat den Schutz abgelehnt.").waitFor();
+  assert.equal(await page.evaluate(() => window.persistCalls), 2);
+
+  await page.reload();
+  await page.getByText(HINT).click();
+  await page.evaluate(() => { window.persistAnswer = true; });
+  await button(page, "Schutz anfragen").click();
+  await page.getByText("Deine Daten sind jetzt geschützt.").waitFor();
+  assert.equal(await page.getByText(HINT).count(), 0);
+}, { viewport: { width: 360, height: 640 } });
+
+scenario("warnt nicht, wenn der Browser die Einträge behält", async ({ open, context }) => {
+  await answerPersist(context, true);
+  const page = await open();
+  await createProject(page, { name: "Gala" });
+  await page.waitForFunction(() => window.persistCalls === 1);
+  assert.equal(await page.getByText(HINT).count(), 0);
+});
+
+scenario("die Warnung verschwindet, sobald alles gesendet ist", async ({ open, context }) => {
+  await answerPersist(context, false);
+  const page = await open();
+  await createProject(page, { name: "Gala" });
+  await page.getByText(HINT).waitFor();
+  // Einen Server gibt es noch nicht, also trägt der Test die Bestätigung selbst ein.
+  await page.evaluate(() => new Promise((resolve, reject) => {
+    const opening = indexedDB.open("event-planner");
+    opening.onsuccess = () => {
+      const transaction = opening.result.transaction("changes", "readwrite");
+      transaction.objectStore("changes").openCursor().onsuccess = ({ target: { result: cursor } }) => {
+        if (!cursor) return;
+        cursor.update(cursor.value.replace('"confirmed":false', '"confirmed":true'));
+        cursor.continue();
+      };
+      transaction.oncomplete = () => { opening.result.close(); resolve(); };
+      transaction.onabort = reject;
+    };
+  }));
+  await page.reload();
+  await heading(page, "Gala").waitFor();
+  await page.getByText("Noch kein Server verbunden").waitFor();
+  assert.equal(await page.getByText(HINT).count(), 0);
+});
