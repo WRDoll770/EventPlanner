@@ -13,6 +13,8 @@ pub enum Route {
     PackingList(Id),
     Stock,
     StockItem(Id),
+    /// Widersprüche, über die jemand entscheiden muss.
+    Conflicts,
     Unknown,
 }
 
@@ -22,6 +24,7 @@ impl Route {
         match path.split_once('/') {
             None if path.is_empty() || path == "projekte" => Self::Projects,
             None if path == "material" => Self::Stock,
+            None if path == "konflikte" => Self::Conflicts,
             Some(("projekte", rest)) => match rest.split_once('/') {
                 None => rest.parse().map_or(Self::Unknown, Self::Project),
                 Some((id, "packliste")) => id.parse().map_or(Self::Unknown, Self::PackingList),
@@ -42,6 +45,7 @@ impl fmt::Display for Route {
             Self::PackingList(id) => write!(f, "#/projekte/{id}/packliste"),
             Self::Stock => f.write_str("#/material"),
             Self::StockItem(id) => write!(f, "#/material/{id}"),
+            Self::Conflicts => f.write_str("#/konflikte"),
         }
     }
 }
@@ -59,6 +63,7 @@ mod tests {
             Route::PackingList(id),
             Route::Stock,
             Route::StockItem(id),
+            Route::Conflicts,
         ] {
             assert_eq!(Route::parse(&route.to_string()), route);
         }

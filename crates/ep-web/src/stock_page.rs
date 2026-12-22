@@ -1,7 +1,8 @@
-use ep_core::{Id, StockItem};
+use ep_core::{Id, StockField, StockItem};
 use leptos::prelude::*;
 
 use crate::{
+    field_history::{FieldTools, has_history},
     format,
     project_list::display_name,
     route::Route,
@@ -36,9 +37,16 @@ fn Details(item: StockItem) -> impl IntoView {
     let id = item.id;
     document().set_title(&format!("{}, Event Planner", item.title));
     let (for_edit, for_delete) = (item.clone(), item.clone());
-    let text_fact = |label: &'static str, text: &str| {
-        (!text.is_empty()).then(|| {
-            view! { <div><dt>{label}</dt><dd class="note-text">{text.to_owned()}</dd></div> }
+    let object = StockItem::object(id);
+    let tools = move |field: StockField| {
+        view! { <dd class="tools"><FieldTools object field=field.to_field() /></dd> }
+    };
+    // Auch geleerte Angaben bleiben stehen, sonst käme niemand an ihren Verlauf.
+    let text_fact = |label: &'static str, text: &str, field: StockField| {
+        let is_empty = text.is_empty();
+        (!is_empty || has_history(state, object, &field.to_field())).then(|| {
+            let text = if is_empty { "Leer" } else { text }.to_owned();
+            view! { <div><dt>{label}</dt><dd class="note-text">{text}</dd>{tools(field)}</div> }
         })
     };
     view! {
@@ -68,16 +76,26 @@ fn Details(item: StockItem) -> impl IntoView {
                 })
         }}
         <dl class="facts">
+            {has_history(state, object, &StockField::Title.to_field())
+                .then(|| {
+                    view! {
+                        <div>
+                            <dt>"Titel"</dt>
+                            <dd>{item.title.clone()}</dd>
+                            {tools(StockField::Title)}
+                        </div>
+                    }
+                })}
             <div><dt>"Stückzahl"</dt><dd>
                 {item.quantity}
                 {move || {
                     defective_text(&state.inventory.read(), id)
                         .map(|text| view! { <span class="soft">{text}</span> })
                 }}
-            </dd></div>
-            <div><dt>"Standort"</dt><dd>{place_text(&item)}</dd></div>
-            {text_fact("Beschreibung", &item.description)}
-            {text_fact("Besonderheiten", &item.specifics)}
+            </dd>{tools(StockField::Quantity)}</div>
+            <div><dt>"Standort"</dt><dd>{place_text(&item)}</dd>{tools(StockField::Place)}</div>
+            {text_fact("Beschreibung", &item.description, StockField::Description)}
+            {text_fact("Besonderheiten", &item.specifics, StockField::Specifics)}
         </dl>
         <section>
             <h2>"Eingeplant für"</h2>

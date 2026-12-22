@@ -3,6 +3,7 @@ use leptos::prelude::*;
 
 use crate::{
     browser::today,
+    field_history::OpenHint,
     format,
     route::Route,
     state::{Dialog, app_state},
@@ -109,6 +110,7 @@ fn Lanes(projects: Vec<Project>, today: Day) -> impl IntoView {
                             <b>{display_name(&project)}</b>
                             <span>{location_text(&project)}</span>
                             <span>{period_text(project.period, today)}</span>
+                            <OpenHint object=Project::object(project.id) />
                         </span>
                         <span class="lane" aria-hidden="true">
                             {marker

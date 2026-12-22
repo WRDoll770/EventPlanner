@@ -23,7 +23,8 @@ use std::{
 };
 
 use crate::{
-    Action, ChangeContent, Field, History, Id, ObjectRef, Timestamp, TimestampsExhausted, WallTime,
+    Action, Change, ChangeContent, Field, History, Id, ObjectRef, Timestamp, TimestampsExhausted,
+    WallTime,
 };
 
 mod decision;
@@ -286,6 +287,25 @@ impl<'a> ConflictView<'a> {
         self.history
             .objects()
             .filter_map(|object| Some((object, self.object(object)?)))
+            .collect()
+    }
+
+    /// Ein Verlauf, in dem nur noch steht, was gerade gilt, auch vorläufig.
+    ///
+    /// Damit lesen [`crate::Project`], [`crate::StockItem`] und alle anderen den
+    /// Stand mit Konflikten und Entscheidungen, ohne sie selbst zu kennen. Zum
+    /// Schreiben und Weitergeben taugt er nicht, weil alles Frühere fehlt.
+    pub fn current(&self) -> History {
+        self.state()
+            .into_values()
+            .flat_map(|state| {
+                let values = state.fields.into_values().map(|field| field.current);
+                state.deleted_by.into_iter().chain(values)
+            })
+            .map(|change| Change {
+                content: change.clone(),
+                signature: None,
+            })
             .collect()
     }
 

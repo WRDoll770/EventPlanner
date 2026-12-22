@@ -2,10 +2,14 @@
 
 mod app;
 mod browser;
+mod conflict_cards;
+mod conflict_page;
 mod delete_dialog;
 mod dialog;
+mod field_history;
 mod form;
 mod format;
+mod labels;
 mod packing_list;
 mod plan_dialog;
 mod project_dialog;

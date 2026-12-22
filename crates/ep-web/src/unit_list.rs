@@ -3,6 +3,7 @@ use leptos::prelude::*;
 
 use crate::{
     browser::today,
+    field_history::OpenHint,
     format::{self, count},
     state::{Dialog, app_state},
 };
@@ -69,6 +70,7 @@ fn row(unit: &StockUnit, today: Day) -> impl IntoView + use<> {
     // Ohne Seriennummer steht die Bemerkung schon als Name da.
     let note = (!unit.serial_number.is_empty()).then(|| unit.note.clone());
     let label = format!("Gerät bearbeiten: {name}");
+    let object = StockUnit::object(unit.id);
     let unit = unit.clone();
     view! {
         <li class="row">
@@ -77,6 +79,7 @@ fn row(unit: &StockUnit, today: Day) -> impl IntoView + use<> {
                 {unit.defective.then(|| view! { <span class="problem">"Defekt"</span> })}
                 {inspection}
                 <span class="note-text">{note}</span>
+                <OpenHint object />
             </span>
             <button class="button" aria-label=label on:click=move |_| {
                 state.dialog.set(Some(Dialog::EditUnit(unit.clone())));

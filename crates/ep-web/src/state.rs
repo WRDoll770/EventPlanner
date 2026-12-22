@@ -1,12 +1,16 @@
 use std::time::Duration;
 
 use ep_core::{
-    Action, History, Id, Inventory, ObjectRef, PackingEntry, Project, StockItem, StockUnit,
+    Action, Choice, Decision, Field, History, Id, Inventory, ObjectRef, PackingEntry, Project,
+    Rejected, StockItem, StockUnit,
 };
 use ep_web_store::{Snapshot, StoreError, WebStore};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
-use crate::protection::Protection;
+use crate::{
+    conflict_cards::{Card, Open, Refusal, cards, open_scopes, refusals},
+    protection::Protection,
+};
 
 const NOTICE_DURATION: Duration = Duration::from_secs(7);
 
@@ -23,6 +27,7 @@ pub enum Dialog {
     /// Material für dieses Projekt einplanen.
     Plan(Id),
     Quantity(PackingEntry),
+    FieldHistory(ObjectRef, Field),
     Delete(Deletion),
 }
 
@@ -37,7 +42,7 @@ pub enum Deletion {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Data {
     Loading,
-    Ready(Snapshot),
+    Ready(Box<Snapshot>),
     Failed(StoreError),
 }
 
@@ -49,6 +54,12 @@ pub struct AppState {
     pub data: RwSignal<Data>,
     pub projects: Memo<Vec<Project>>,
     pub inventory: Memo<Inventory>,
+    /// Karten mit allem, worüber noch jemand entscheiden muss.
+    pub conflicts: Memo<Vec<Card>>,
+    /// Dasselbe zum Nachsehen bei einzelnen Angaben.
+    pub open: Memo<Open>,
+    /// Eigene Entscheidungen, die nicht gelten.
+    pub refusals: Memo<Vec<Refusal>>,
     /// Objekte, die noch auf keinem Hauptserver liegen.
     pub waiting: Memo<usize>,
     pub protection: RwSignal<Protection>,
@@ -69,14 +80,32 @@ impl AppState {
             data,
             projects: Memo::new(move |_| {
                 data.with(|data| match data {
-                    Data::Ready(snapshot) => Project::all(&snapshot.history),
+                    Data::Ready(snapshot) => Project::all(&snapshot.current),
                     _ => Vec::new(),
                 })
             }),
             inventory: Memo::new(move |_| {
                 data.with(|data| match data {
-                    Data::Ready(snapshot) => Inventory::from_history(&snapshot.history),
+                    Data::Ready(snapshot) => Inventory::from_history(&snapshot.current),
                     _ => Inventory::default(),
+                })
+            }),
+            conflicts: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => cards(snapshot),
+                    _ => Vec::new(),
+                })
+            }),
+            open: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => open_scopes(snapshot),
+                    _ => Open::new(),
+                })
+            }),
+            refusals: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => refusals(snapshot),
+                    _ => Vec::new(),
                 })
             }),
             waiting: Memo::new(move |_| {
@@ -106,12 +135,12 @@ impl AppState {
         state
     }
 
-    async fn reload(self) {
+    pub async fn reload(self) {
         let Some(store) = self.store.get_value() else {
             return;
         };
         self.data.set(match store.load().await {
-            Ok(snapshot) => Data::Ready(snapshot),
+            Ok(snapshot) => Data::Ready(Box::new(snapshot)),
             Err(error) => Data::Failed(error),
         });
     }
@@ -123,9 +152,24 @@ impl AppState {
     ) -> Result<Result<(), E>, StoreError> {
         let store = self.store.get_value().ok_or(StoreError::Unavailable)?;
         Ok(store.write(plan).await?.map(|snapshot| {
-            self.data.set(Data::Ready(snapshot));
+            self.data.set(Data::Ready(Box::new(snapshot)));
             self.request_protection();
         }))
+    }
+
+    /// Speichert Antworten auf Konflikte. Siehe [`WebStore::decide`].
+    pub async fn decide(self, choices: &[Choice]) -> Result<Result<(), Rejected>, StoreError> {
+        let store = self.store.get_value().ok_or(StoreError::Unavailable)?;
+        let result = store.decide(choices).await?;
+        Ok(result.map(|snapshot| self.data.set(Data::Ready(Box::new(snapshot)))))
+    }
+
+    /// Entfernt eine eigene Entscheidung, die nicht gilt.
+    pub async fn discard_rejected(self, decision: &Decision) -> Result<(), StoreError> {
+        let store = self.store.get_value().ok_or(StoreError::Unavailable)?;
+        let snapshot = store.discard_rejected(decision).await?;
+        self.data.set(Data::Ready(Box::new(snapshot)));
+        Ok(())
     }
 
     /// Bittet beim ersten Speichern um Schutz, vorher gibt es nichts zu
