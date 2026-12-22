@@ -6,7 +6,7 @@ use axum::{
 use ep_core::{
     AccessDenied, AccountName, Denied, InvalidAccountName, MustWait, SetupAlreadyCompleted,
 };
-use ep_store::StoreError;
+use ep_store::{NotChosen, StoreError};
 use ep_sync::{client::BadAddress, peer::PeerFault};
 use serde_json::json;
 use tracing::error;
@@ -84,6 +84,11 @@ pub enum ApiError {
     /// Dieser Server ist Server 2. Mit der Adresse von Server 1.
     SecondServer(String),
     BadAddress(BadAddress),
+    /// Das Gerät hat nicht bewiesen, dass ihm sein Schlüssel gehört, oder dieser
+    /// gehört schon zu einem anderen Konto.
+    WrongDeviceKey,
+    /// Der PC oder die Projekte für den temporären Server passen nicht.
+    TempServerNotChosen(NotChosen),
     /// Der zweite Hauptserver lässt sich nicht verbinden.
     NotConnected(LinkError),
     /// Die Ursache steht nur im Protokoll.
@@ -117,6 +122,7 @@ impl ApiError {
             | Self::WrongCurrentPassword
             | Self::AccountBlocked
             | Self::NewPasswordNeeded
+            | Self::WrongDeviceKey
             | Self::OidcRoleMissing
             | Self::OidcTrialRefused { .. }
             | Self::Denied(_) => StatusCode::FORBIDDEN,
@@ -135,7 +141,10 @@ impl ApiError {
             Self::Busy | Self::OidcUnavailable | Self::SecondServer(_) => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
-            Self::BadAddress(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::BadAddress(_) | Self::TempServerNotChosen(NotChosen::NoProjects) => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+            Self::TempServerNotChosen(_) => StatusCode::NOT_FOUND,
             Self::NotConnected(error) => match error {
                 LinkError::Role(_) | LinkError::Fault(PeerFault::AlreadySetUp) => {
                     StatusCode::CONFLICT
@@ -226,6 +235,8 @@ impl ApiError {
                 );
             }
             Self::BadAddress(error) => return error.to_string(),
+            Self::WrongDeviceKey => "Dieses Gerät konnte sich nicht ausweisen",
+            Self::TempServerNotChosen(error) => return error.to_string(),
             Self::NotConnected(error) => return error.to_string(),
             Self::Internal => "Auf dem Server ist ein Fehler aufgetreten",
         };

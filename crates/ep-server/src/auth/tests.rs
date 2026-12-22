@@ -5,7 +5,7 @@ use axum::{
 };
 use ep_core::Id;
 use ep_store::{AppPassword, FileLimits, FileStore};
-use ep_sync::temp_share;
+use ep_sync::{PassRequest, SecretKey, client::device_key, temp_share};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -305,6 +305,12 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
             "enabled": true,
         }),
         "/api/accounts/permission-log" | "/api/backups" | "/api/people" => Value::Null,
+        // Die Unterschrift hängt von der Person ab und kommt später dazu.
+        "/api/device-pass" => json!({}),
+        "/api/temp-server" => json!({
+            "device": alex.to_string(),
+            "projects": [files::PROJECT.to_string()],
+        }),
         "/api/main-servers/second" => json!({
             // Port 9 verwirft alles, dort antwortet kein Server.
             "address": "http://127.0.0.1:9",
@@ -358,6 +364,7 @@ async fn no_endpoint_makes_an_admin() {
     };
     assert!(store.create_local_login(&robin).await.unwrap());
     server.add_files().await;
+    let server_key = device_key(&server.store).await.unwrap().public();
 
     let mut number = 0;
     for path in paths {
@@ -389,6 +396,14 @@ async fn no_endpoint_makes_an_admin() {
                     let mut body = valid_body(path, number, alex.id);
                     if path == "/api/setup" {
                         body["code"] = json!(server.code);
+                    }
+                    if path == "/api/device-pass" {
+                        let (account, secret) = match actor {
+                            Some("Kim") => (kim.id, 1),
+                            _ => (alex.id, 2),
+                        };
+                        let device = SecretKey::from_bytes(&[secret; 32]);
+                        body = json!(PassRequest::new(&device, server_key, account));
                     }
                     if let (Some((key, value)), Some(object)) = (extra, body.as_object_mut()) {
                         object.insert((*key).to_owned(), value.clone());
