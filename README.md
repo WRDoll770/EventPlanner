@@ -18,7 +18,7 @@ Der Server startet schon als Docker-Container, kann aber noch nicht viel: [docs/
 - **Nutzerverwaltung,** in der nur Admins Rechte vergeben
 - **Eigener Server** mit Docker, dazu ein temporärer Server im lokalen Netz, falls der Hauptserver ausfällt
 
-Die vollständigen Vorgaben stehen in [docs/ANFORDERUNGEN.md](docs/ANFORDERUNGEN.md), der technische Entwurf in [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md).
+Die vollständigen Vorgaben stehen in [docs/ANFORDERUNGEN.md](docs/ANFORDERUNGEN.md), das technische Konzept in [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md).
 
 ## Mitarbeiten
 
