@@ -1,13 +1,13 @@
 //! Übersetzt Einträge aus dem Verlauf in Text für die Oberfläche.
 
 use ep_core::{
-    Action, ChecklistField, Date, Field, History, Id, ObjectRef, PackingField, Project,
-    ProjectField, StockField, StockItem, UnitField, Value, WallTime, WikiField, WikiPage,
+    Action, ChatMessage, ChecklistField, Date, Field, History, Id, ObjectRef, PackingField,
+    Project, ProjectField, StockField, StockItem, UnitField, Value, WallTime, WikiField, WikiPage,
 };
 use ep_planner::Part;
 use ep_web_store::Account;
 
-use crate::{browser::local_time, format};
+use crate::{browser::local_time, chat::excerpt, format};
 
 /// Verweis eines einzelnen Geräts auf sein Material.
 const UNIT_MATERIAL: &str = "unit.material";
@@ -29,6 +29,9 @@ pub fn object_name(current: &History, object: ObjectRef) -> String {
             _ => None,
         },
         Kind::WikiPage => named(object, WikiField::Title.to_field()),
+        Kind::Message => {
+            value_of(current, object, ChatMessage::field()).map(|value| message_text(&value))
+        }
         Kind::Task => named(object, ChecklistField::TaskTitle.to_field()),
         Kind::Confirmation => Some("Bestätigter Punkt".to_owned()),
         Kind::Plan(part) => part.name(current, object),
@@ -46,6 +49,7 @@ pub fn object_kind(current: &History, object: ObjectRef) -> String {
         Kind::Unit => "Einzelnes Gerät".to_owned(),
         Kind::PackingEntry => format!("Packliste von {}", project()),
         Kind::WikiPage => "Wiki-Seite".to_owned(),
+        Kind::Message => "Nachricht im Chat".to_owned(),
         Kind::Task => format!("Aufgabe in {}", project()),
         Kind::Confirmation => format!("Checkliste von {}", project()),
         Kind::Plan(part) => format!("{} in {}", part.label(), project()),
@@ -59,6 +63,7 @@ pub fn object_title(current: &History, object: ObjectRef) -> String {
     let name = object_name(current, object);
     match Kind::of(current, object) {
         Kind::WikiPage => format!("Wiki-Seite {name}"),
+        Kind::Message => format!("Nachricht {name}"),
         Kind::Task => format!("Aufgabe {name}"),
         Kind::Plan(part) => format!("{} {name}", part.label()),
         Kind::Project
@@ -77,6 +82,7 @@ enum Kind {
     Unit,
     PackingEntry,
     WikiPage,
+    Message,
     Task,
     Confirmation,
     Plan(Part),
@@ -90,6 +96,9 @@ impl Kind {
         }
         if object == WikiPage::object(object.object) {
             return Self::WikiPage;
+        }
+        if object == ChatMessage::object(object.object) {
+            return Self::Message;
         }
         let state = current.object_state(object);
         let has = |field| {
@@ -190,6 +199,7 @@ pub fn field_label(field: &Field) -> String {
         .chain([(Field::new(UNIT_MATERIAL), "Material")])
         .chain(packing)
         .chain(wiki)
+        .chain([(ChatMessage::field(), "Nachricht")])
         .chain(checklist);
     labels
         .find(|(known, _)| known == field)
@@ -210,7 +220,9 @@ pub fn value_text(current: &History, object: ObjectRef, field: &Field, value: &V
         Value::Bool(false) => "Nein".to_owned(),
         Value::Integer(number) => number.to_string(),
         Value::Text(text) => {
-            let known = if *field == ProjectField::Period.to_field() {
+            let known = if *field == ChatMessage::field() {
+                Some(message_text(value))
+            } else if *field == ProjectField::Period.to_field() {
                 Project::read_period(value).map(format::period)
             } else if *field == UnitField::InspectionDate.to_field() {
                 Date::from_iso(text).and_then(Date::to_day).map(format::day)
@@ -220,6 +232,18 @@ pub fn value_text(current: &History, object: ObjectRef, field: &Field, value: &V
             known.unwrap_or_else(|| text.clone())
         }
         Value::Id(id) => object_name(current, StockItem::object(*id)),
+    }
+}
+
+/// Vor dem Text steht in einer eigenen Zeile, wohin die Nachricht geht.
+fn message_text(value: &Value) -> String {
+    match value {
+        Value::Text(content) => excerpt(
+            content
+                .split_once('\n')
+                .map_or(content.as_str(), |(_, text)| text),
+        ),
+        _ => String::new(),
     }
 }
 

@@ -20,7 +20,7 @@ use tokio::sync::oneshot;
 
 const PASSWORD: &str = "nur für Tests erfunden";
 const GALA: Id = Id::from_u128(10);
-const FAIR: Id = Id::from_u128(2);
+const FAIR: Id = Id::from_u128(12);
 const LAMP: Id = Id::from_u128(3);
 /// Großzügig, weil Rechner in der Prüfung langsam sein können.
 const PATIENCE: Duration = Duration::from_secs(60);

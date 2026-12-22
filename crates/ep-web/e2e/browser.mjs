@@ -25,15 +25,14 @@ const INTERNET = "plan.example.com";
 const LOCAL = "lan.example.com";
 
 let browser;
-before(async () => {
-  const hosts = [OTHER_HOST, INTERNET, LOCAL];
-  const names = `--host-resolver-rules=${hosts.map((host) => `MAP ${host} 127.0.0.1`).join()}`;
-  // Ein Proxy aus der Umgebung würde die Namen selbst im Internet suchen.
-  const direct = [process.env.no_proxy ?? process.env.NO_PROXY, ...hosts].filter(Boolean).join();
-  const env = { ...process.env, no_proxy: direct, NO_PROXY: direct };
-  browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader", names], env });
-});
-after(() => browser.close());
+let fullBrowser;
+const hosts = [OTHER_HOST, INTERNET, LOCAL];
+const args = ["--enable-unsafe-swiftshader", `--host-resolver-rules=${hosts.map((host) => `MAP ${host} 127.0.0.1`).join()}`];
+// Ein Proxy aus der Umgebung würde die Namen selbst im Internet suchen.
+const direct = [process.env.no_proxy ?? process.env.NO_PROXY, ...hosts].filter(Boolean).join();
+const env = { ...process.env, no_proxy: direct, NO_PROXY: direct };
+before(async () => { browser = await chromium.launch({ args, env }); });
+after(() => Promise.all([browser.close(), fullBrowser?.close()]));
 
 /** Liefert die Website aus. `replaced` ersetzt einzelne Dateien. */
 async function serveFiles() {
@@ -176,14 +175,17 @@ export async function serveBehindProxy() {
 /**
  * Startet mit leerem Browserspeicher. Unerwartete Fehler lassen den Test scheitern.
  * `anotherBrowser` liefert einen zweiten Browser mit eigenem Speicher.
+ * `full` nimmt den ganzen Chromium statt des schlanken, denn nur der kann
+ * Benachrichtigungen.
  */
-export function scenario(name, run, { serve = serveFiles, ...options } = {}) {
+export function scenario(name, run, { serve = serveFiles, full = false, ...options } = {}) {
   test(name, async () => {
+    const program = full ? (fullBrowser ??= await chromium.launch({ args, channel: "chromium" })) : browser;
     const server = await serve();
     const contexts = [];
     const crashes = [];
     const anotherBrowser = async () => {
-      const context = await browser.newContext({ locale: "de-DE", ...options });
+      const context = await program.newContext({ locale: "de-DE", ...options });
       contexts.push(context);
       context.setDefaultTimeout(8000);
       context.on("weberror", (error) => crashes.push(String(error.error())));

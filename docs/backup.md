@@ -96,7 +96,7 @@ Das kommt nicht von selbst zurück:
 - **Konten, Rechte, Sperren und App-Passwörter** sind so, wie sie im Backup stehen. Prüfe gleich, ob seitdem jemand gesperrt wurde, ein Recht verloren oder ein Passwort geändert hat, und hole das nach. Neuere Konten legst du neu an. Was solche Personen geschrieben haben, bleibt erhalten, aber ohne ihren Namen.
 - **Dateien** aus der Zeit nach dem Backup fehlen, wenn du keinen zweiten Hauptserver hast oder sie dort noch nicht angekommen waren. Angefangene Übertragungen beginnen von vorn.
 
-Hast du zwei Hauptserver, nimm für Server 1 möglichst ein Backup aus der Zeit nach dem Verbinden. Mit einem älteren gleichen die Geräte nicht mehr ab (#221).
+Hast du zwei Hauptserver und stammt das Backup von Server 1 aus der Zeit vor dem Verbinden? Dann gleichen die Geräte erst wieder ab, wenn du Server 1 [die Adresse von Server 2 nennst](ZWEITER-SERVER.md#nach-einem-backup-aus-der-zeit-vor-dem-verbinden). Bei neueren Backups geht das von selbst.
 
 Probiere das Wiederherstellen ab und zu auf einem anderen Rechner aus. Nur so weißt du, dass auch der aufbewahrte Schlüssel stimmt.
 

@@ -28,6 +28,25 @@ Dann schickt ein Admin diese Anfrage an Server 1:
 
 Bricht das Verbinden ab, geht dieselbe Anfrage noch einmal. Server 2 nimmt den Code an, bis die Konten von Server 1 angekommen sind. Nach einem Neustart steht ein neuer im Protokoll.
 
+## Nach einem Backup aus der Zeit vor dem Verbinden
+
+Dann kennt Server 1 seinen zweiten nicht mehr. Die Geräte gleichen nicht mit ihm ab und melden, dass er nicht mehr der Hauptserver ist oder ein altes Backup eingespielt hat. Ein Admin schickt deshalb einmal diese Anfrage an Server 1:
+
+`POST /api/main-servers/second/reconnect`
+
+```json
+{ "address": "https://s2.example.com" }
+```
+
+Ein Einmalcode ist nicht nötig. Server 2 erkennt Server 1 an seinem Schlüssel, der im Backup steht. Server 1 bekommt die verlorenen Serverlisten zurück und übernimmt sie nur, wenn alle Bedingungen stimmen:
+
+- Die älteste hat er früher selbst unterschrieben, und jede weitere stammt von einem Server aus der Liste davor.
+- Nach der neuesten ist er selbst Server 1 und der andere Server 2.
+
+Wurde Server 2 inzwischen befördert, bleibt der alte Server 1 deshalb abgelöst. Danach holen Geräte und Server 2 alles zurück, was ihm fehlt.
+
+**Nicht neu verbinden:** Wer stattdessen einen anderen, leeren Server als Server 2 verbindet, vergibt dieselbe Nummer für eine zweite Serverliste. Der alte Server 2 lässt sich danach nicht mehr zurückholen.
+
 ## Zustand
 
 `GET /api/main-servers` zeigt Admins, wie es um die Kopie steht:
@@ -81,7 +100,8 @@ Unverschlüsselt verbindet sich Server 1 nur mit dem eigenen Rechner.
 
 - **Verbindung weg oder Server 2 aus:** Server 1 arbeitet normal weiter und versucht es immer wieder, höchstens alle 30 Sekunden. Danach kommt nur, was fehlt. Angefangene Dateien gehen dort weiter, wo sie aufgehört haben.
 - **Zwei Verbindungen gleichzeitig:** Nur die neueste darf auf Server 2 schreiben.
-- **Server 1 hat ein Backup eingespielt:** Server 2 merkt das am neuen Datenstand, holt sich alles von vorn und schickt danach zurück, was Server 1 fehlt. Der prüft es wie bei den Geräten, siehe [ABGLEICH.md](ABGLEICH.md#nach-dem-einspielen-eines-backups). Danach holt sich Server 1 die Dateien, die ihm fehlen. Bricht das ab, geht es an derselben Stelle weiter. Was nicht zur Prüfsumme passt, nimmt er nicht an und meldet es bei `problem`. Konten und Rechte gelten so, wie sie im Backup stehen. Stammt das Backup aus der Zeit vor dem Verbinden mit Server 2, geht der Abgleich nicht weiter (#221).
+- **Server 1 hat ein Backup eingespielt:** Server 2 merkt das am neuen Datenstand, holt sich alles von vorn und schickt danach zurück, was Server 1 fehlt. Der prüft es wie bei den Geräten, siehe [ABGLEICH.md](ABGLEICH.md#nach-dem-einspielen-eines-backups). Danach holt sich Server 1 die Dateien, die ihm fehlen. Bricht das ab, geht es an derselben Stelle weiter. Was nicht zur Prüfsumme passt, nimmt er nicht an und meldet es bei `problem`. Konten und Rechte gelten so, wie sie im Backup stehen.
+- **Die Serverliste im Backup ist veraltet:** Server 1 übernimmt die neueren Listen von Server 2, wenn er danach immer noch Server 1 ist. Weiß er nach dem Backup nichts mehr von Server 2, muss ihm ein Admin [dessen Adresse nennen](#nach-einem-backup-aus-der-zeit-vor-dem-verbinden).
 - **Server 2 hat ein Backup eingespielt:** Er bekommt, was ihm seitdem fehlt.
 - **Verschiedene Serverlisten mit derselben Nummer:** Server 1 überträgt nichts mehr und meldet es bei `problem`. Entscheiden muss ein Admin.
 - **Eine Datei ist auf Server 1 beschädigt:** Sie wird übersprungen und gemeldet, alle anderen kommen an.

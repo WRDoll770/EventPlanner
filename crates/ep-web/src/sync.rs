@@ -155,7 +155,9 @@ impl Problem {
             | Self::NotSignedIn
             | Self::OtherServer
             | Self::Fault(Fault::NotSignedIn) => return None,
-            Self::OutdatedServer => "Dieser Server ist nicht mehr der Hauptserver.".to_owned(),
+            Self::OutdatedServer => "Dieser Server ist nicht mehr der Hauptserver, oder er \
+                                     hat ein altes Backup eingespielt. Bitte frag einen Admin."
+                .to_owned(),
             Self::Protocol => "Der Server antwortet unerwartet.".to_owned(),
             Self::BadSignature => format!("{BadSignature}."),
             Self::Fault(fault) => format!("{fault}."),

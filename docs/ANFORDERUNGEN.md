@@ -65,6 +65,14 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Ein Plugin-Share zum Hoch- und Herunterladen von Plugins für Lichtpulte, zum Beispiel Lua-Plugins für die grandMA3. Der Event Planner führt sie nicht aus. Jedes Plugin hat eine eigene Seite mit Beschreibung, Bildern und allen Versionen zum Herunterladen.
 - Ein Wiki in der App
 
+**Chat:** Leute mit einem Konto schreiben sich direkt im Event Planner.
+
+- Jedes Projekt hat einen Chat. Dazu gibt es Direktnachrichten zwischen zwei Personen, die für alle Projekte gelten.
+- Direktnachrichten bekommen nur die beiden, auch Admins nicht.
+- Verschicken lassen sich Text, Bilder, Sprachnachrichten und Dateien.
+- Der Chat funktioniert auch im lokalen Netz ohne Internet. Ohne Verbindung Geschriebenes wird später gesendet.
+- App und Website benachrichtigen über neue Nachrichten. Jeder Chat lässt sich stummschalten.
+
 ## 8. Nutzer und Rechte
 
 - **Nur Admins** vergeben und entziehen Rechte. Jedes Recht lässt sich einzeln an- und ausschalten.
