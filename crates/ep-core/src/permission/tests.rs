@@ -183,8 +183,20 @@ fn reasons_are_readable() {
         text(user.check(Permission::EditMaterial, project)),
         "Das Recht „Material bearbeiten“ gilt hierfür nicht"
     );
-    assert_eq!(
-        Denied::NotAdmin.to_string(),
-        "Nur Admins dürfen Rechte ändern"
-    );
+    assert_eq!(Denied::NotAdmin.to_string(), "Das dürfen nur Admins");
+}
+
+#[test]
+fn only_admins_create_accounts_and_new_ones_have_no_rights() {
+    let admin = local(ADMIN, PermissionSet::EMPTY);
+    let account = admin.create_account(OTHER).unwrap();
+    assert_eq!(account, Account::new(OTHER, PermissionSet::EMPTY));
+    assert!(!Person::from_local_login(account, &completed_setup()).is_admin());
+
+    for set in all_sets() {
+        assert_eq!(
+            local(USER, set).create_account(OTHER),
+            Err(Denied::NotAdmin)
+        );
+    }
 }
