@@ -21,8 +21,8 @@ const LATER = { timeout: 120_000 };
 /** Zwei Server, davor je ein kleiner Proxy, der wie im echten Betrieb verschlüsselt. */
 async function servePair() {
   for (const host of HOSTS) {
-    const found = await lookup(host).catch(() => undefined);
-    assert.equal(found?.address, "127.0.0.1", `${host} muss auf diesen Rechner führen, zum Beispiel über /etc/hosts`);
+    const found = await lookup(host, { all: true }).catch(() => []);
+    assert.ok(found.some(({ address }) => address === "127.0.0.1"), `${host} muss auf diesen Rechner führen, zum Beispiel über /etc/hosts`);
   }
   const folder = await mkdtemp(join(tmpdir(), "ep-web-e2e-tls-"));
   const [key, cert] = [join(folder, "key.pem"), join(folder, "cert.pem")];
