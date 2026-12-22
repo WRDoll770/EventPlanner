@@ -8,9 +8,12 @@ use web_sys::{IdbDatabase, IdbObjectStoreParameters, IdbRequest, IdbTransaction}
 use crate::StoreError;
 
 const NAME: &str = "event-planner";
-const VERSION: u32 = 1;
+/// Version 2 brachte [`DECISIONS`].
+const VERSION: u32 = 2;
 /// Änderungen als Text, in der Reihenfolge des Speicherns nummeriert.
 pub const CHANGES: &str = "changes";
+/// Entscheidungen zu Konflikten als Text, ebenso nummeriert.
+pub const DECISIONS: &str = "decisions";
 /// Einzelne Werte zu diesem Browser.
 pub const SETTINGS: &str = "settings";
 
@@ -25,8 +28,15 @@ pub async fn open() -> Result<IdbDatabase, StoreError> {
         let database: IdbDatabase = for_upgrade.result()?.unchecked_into();
         let numbered = IdbObjectStoreParameters::new();
         numbered.set_auto_increment(true);
-        database.create_object_store_with_optional_parameters(CHANGES, &numbered)?;
-        database.create_object_store(SETTINGS)?;
+        let existing = database.object_store_names();
+        for name in [CHANGES, DECISIONS] {
+            if !existing.contains(name) {
+                database.create_object_store_with_optional_parameters(name, &numbered)?;
+            }
+        }
+        if !existing.contains(SETTINGS) {
+            database.create_object_store(SETTINGS)?;
+        }
         Ok::<(), JsValue>(())
     });
     request.set_onupgradeneeded(Some(on_upgrade.unchecked_ref()));
@@ -40,6 +50,15 @@ pub async fn open() -> Result<IdbDatabase, StoreError> {
     Ok(database)
 }
 
+fn all_stores() -> Array {
+    Array::of3(&CHANGES.into(), &DECISIONS.into(), &SETTINGS.into())
+}
+
+/// Beginnt einen Zugriff, der nur liest.
+pub fn begin_read(database: &IdbDatabase) -> Result<IdbTransaction, StoreError> {
+    Ok(database.transaction_with_str_sequence(&all_stores())?)
+}
+
 /// Beginnt einen Zugriff, der erst nach dem Schreiben auf das Laufwerk als
 /// fertig gilt.
 ///
@@ -50,10 +69,9 @@ pub fn begin_write(database: &IdbDatabase) -> Result<IdbTransaction, StoreError>
     // die sie nicht kennen, übergehen sie.
     let options = Object::new();
     Reflect::set(&options, &"durability".into(), &"strict".into())?;
-    let stores = Array::of2(&CHANGES.into(), &SETTINGS.into());
     let transaction: Function = Reflect::get(database, &"transaction".into())?.unchecked_into();
     Ok(transaction
-        .call3(database, &stores, &"readwrite".into(), &options)?
+        .call3(database, &all_stores(), &"readwrite".into(), &options)?
         .unchecked_into())
 }
 

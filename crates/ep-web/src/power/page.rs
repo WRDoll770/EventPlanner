@@ -21,7 +21,7 @@ use crate::{
 pub fn plan_of(state: AppState, project: Id) -> Memo<Project> {
     Memo::new(move |_| {
         state.data.with(|data| match data {
-            Data::Ready(snapshot) => load(&snapshot.history, project),
+            Data::Ready(snapshot) => load(&snapshot.current, project),
             _ => Project::default(),
         })
     })

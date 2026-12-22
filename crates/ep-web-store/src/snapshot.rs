@@ -1,0 +1,297 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use ep_core::{
+    ChangeContent, Choice, ConflictView, Decision, Decisions, Denied, History, Id, ObjectRef,
+    Permission, Rejected, TimestampsExhausted, WallTime,
+};
+
+use crate::encoding::{DecisionEntry, Entry};
+
+/// Wer diesen Browser benutzt und was er über andere weiß.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Account {
+    /// Fehlt, solange dieser Browser noch nichts gespeichert hat.
+    pub id: Option<Id>,
+    /// Hat die Person das Recht „Konflikte entscheiden“?
+    ///
+    /// Das ist der letzte bekannte Stand. Ob es wirklich gilt, prüft der
+    /// Hauptserver, wenn eine Entscheidung dort ankommt.
+    pub may_resolve: bool,
+    /// Bekannte Namen, auch der eigene.
+    pub names: BTreeMap<Id, String>,
+}
+
+/// Alles, was dieser Browser gerade gespeichert hat.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    /// Alle Änderungen, auch die unterlegenen.
+    pub history: History,
+    /// Nur, was gerade gilt, siehe [`ConflictView::current`]. Projekte, Material
+    /// und Packlisten werden hieraus gelesen.
+    pub current: History,
+    /// Objekte mit Einträgen, die noch kein Hauptserver bestätigt hat.
+    pub waiting: BTreeSet<ObjectRef>,
+    pub account: Account,
+    /// Alle Entscheidungen, die hier gelten, auch noch nicht bestätigte eigene.
+    pub decisions: Decisions,
+    /// Eigene Entscheidungen, die nicht gelten, mit dem Grund. Sie bleiben, bis
+    /// die Person sie zur Kenntnis genommen hat.
+    pub rejected: Vec<(Decision, Rejected)>,
+    /// Vom Hauptserver angenommen.
+    confirmed: Decisions,
+    /// Noch im Postausgang.
+    pending: Vec<Decision>,
+    unconfirmed: BTreeSet<Id>,
+    /// Änderungen, deren Verfasser Konflikte entscheiden durften.
+    may_resolve: BTreeSet<Id>,
+}
+
+impl Snapshot {
+    pub(crate) fn new(
+        account: Account,
+        changes: impl IntoIterator<Item = Entry>,
+        decisions: impl IntoIterator<Item = DecisionEntry>,
+    ) -> Self {
+        let mut snapshot = Self {
+            account,
+            ..Self::default()
+        };
+        for entry in changes {
+            snapshot.add(entry);
+        }
+        for entry in decisions {
+            snapshot.add_decision(entry);
+        }
+        snapshot.refresh();
+        snapshot
+    }
+
+    /// Danach ist [`Snapshot::refresh`] nötig.
+    pub(crate) fn add(&mut self, entry: Entry) {
+        let content = &entry.change.content;
+        if !entry.confirmed {
+            self.waiting.insert(content.object);
+            self.unconfirmed.insert(content.id);
+        }
+        // Bei eigenen, noch nicht bestätigten Änderungen weiß es nur dieses Gerät.
+        let is_own = !entry.confirmed && self.account.id == Some(content.author);
+        if entry.may_resolve || (is_own && self.account.may_resolve) {
+            self.may_resolve.insert(content.id);
+        }
+        self.history.insert(entry.change);
+    }
+
+    /// Danach ist [`Snapshot::refresh`] nötig.
+    pub(crate) fn add_decision(&mut self, entry: DecisionEntry) {
+        if entry.confirmed {
+            self.confirmed.insert_confirmed(entry.decision);
+        } else {
+            self.waiting.insert(entry.decision.choice.object);
+            self.pending.push(entry.decision);
+        }
+    }
+
+    /// Berechnet neu, was gilt.
+    pub(crate) fn refresh(&mut self) {
+        let may_resolve = |change: &ChangeContent| self.may_resolve.contains(&change.id);
+        (self.decisions, self.rejected) = self.confirmed.with_pending(
+            &self.history,
+            &may_resolve,
+            &self.pending,
+            &self.unconfirmed,
+        );
+        self.current = self.view(|view| view.current());
+    }
+
+    /// Sicht mit Konflikten und Entscheidungen.
+    pub fn view<T>(&self, read: impl FnOnce(ConflictView<'_>) -> T) -> T {
+        let may_resolve = |change: &ChangeContent| self.may_resolve.contains(&change.id);
+        read(ConflictView::new(
+            &self.history,
+            &self.decisions,
+            &may_resolve,
+        ))
+    }
+
+    /// Wartet diese Entscheidung noch auf den Hauptserver?
+    pub fn is_pending(&self, decision: &Decision) -> bool {
+        self.pending.contains(decision)
+    }
+
+    /// Macht aus Auswahlen Entscheidungen der Person `author`.
+    ///
+    /// Jede Frage muss noch genau so offen sein, wie die Person sie gesehen hat,
+    /// sonst gilt keine der Antworten. Beantwortet eine davon weitere mit, etwa
+    /// weil das Objekt gelöscht wird, fehlen diese im Ergebnis.
+    pub(crate) fn decide(
+        &self,
+        choices: &[Choice],
+        now: WallTime,
+        device: Id,
+        author: Id,
+    ) -> Result<Result<Vec<Decision>, Rejected>, TimestampsExhausted> {
+        if !self.account.may_resolve {
+            let denied = Denied::MissingPermission(Permission::ResolveConflicts);
+            return Ok(Err(Rejected::Denied(denied)));
+        }
+        let may_resolve = |change: &ChangeContent| self.may_resolve.contains(&change.id);
+        let mut decisions = self.decisions.clone();
+        for choice in choices {
+            if let Err(rejected) = decisions.check(&self.history, &may_resolve, choice) {
+                return Ok(Err(rejected));
+            }
+        }
+        let mut made = Vec::new();
+        for choice in choices {
+            if decisions
+                .check(&self.history, &may_resolve, choice)
+                .is_err()
+            {
+                continue;
+            }
+            let view = ConflictView::new(&self.history, &decisions, &may_resolve);
+            let decision = view.decide(choice.clone(), now, device, author)?;
+            decisions.insert_confirmed(decision.clone());
+            made.push(decision);
+        }
+        Ok(Ok(made))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ep_core::{Action, Answer, Change, Field, Value};
+
+    use super::*;
+
+    const ME: Id = Id::from_u128(3);
+    const KIM: Id = Id::from_u128(4);
+    const OBJECT: ObjectRef = ObjectRef {
+        project: Id::from_u128(1),
+        object: Id::from_u128(1),
+    };
+
+    fn name(text: &str) -> Action {
+        Action::Set {
+            field: Field::new("name"),
+            value: Value::Text(text.to_owned()),
+        }
+    }
+
+    /// Eine Änderung, die von keiner anderen weiß.
+    fn entry(id: u128, author: Id, action: Action, confirmed: bool) -> Entry {
+        let now = WallTime::from_unix_millis(id as u64);
+        let content = History::default()
+            .next_change(Id::from_u128(id), now, author, author, OBJECT, action)
+            .unwrap();
+        Entry {
+            change: Change {
+                content,
+                signature: None,
+            },
+            confirmed,
+            may_resolve: false,
+        }
+    }
+
+    fn me(may_resolve: bool) -> Account {
+        Account {
+            id: Some(ME),
+            may_resolve,
+            names: BTreeMap::new(),
+        }
+    }
+
+    fn open_choices(snapshot: &Snapshot, answer: &Answer) -> Vec<Choice> {
+        snapshot.view(|view| view.object(OBJECT).unwrap().answer(answer, ME).unwrap())
+    }
+
+    fn current_name(snapshot: &Snapshot) -> Action {
+        let state = snapshot.current.object_state(OBJECT).unwrap();
+        state.fields[&Field::new("name")].current.action.clone()
+    }
+
+    fn decide(snapshot: &Snapshot, choices: &[Choice]) -> Result<Vec<Decision>, Rejected> {
+        let now = WallTime::from_unix_millis(100);
+        snapshot.decide(choices, now, ME, ME).unwrap()
+    }
+
+    #[test]
+    fn object_waits_until_every_entry_is_confirmed() {
+        let (first, second) = (
+            entry(10, ME, name("a"), true),
+            entry(11, ME, name("b"), false),
+        );
+        let confirmed = Snapshot::new(me(false), [first.clone()], []);
+        assert!(confirmed.waiting.is_empty());
+        let mixed = Snapshot::new(me(false), [first, second], []);
+        assert_eq!(mixed.waiting, BTreeSet::from([OBJECT]));
+        assert_eq!(mixed.history.iter().count(), 2);
+    }
+
+    #[test]
+    fn own_right_counts_before_the_server_confirms_a_change() {
+        let changes = || {
+            [
+                entry(10, ME, name("meins"), false),
+                entry(11, KIM, name("Kims"), true),
+            ]
+        };
+        let user = Snapshot::new(me(false), changes(), []);
+        assert_eq!(current_name(&user), name("Kims"));
+        let admin = Snapshot::new(me(true), changes(), []);
+        assert_eq!(current_name(&admin), name("meins"));
+        assert_eq!(open_choices(&admin, &Answer::KeepMine).len(), 1);
+    }
+
+    #[test]
+    fn decision_applies_at_once_and_survives_loading() {
+        let changes = [
+            entry(10, ME, name("meins"), false),
+            entry(11, KIM, name("Kims"), true),
+        ];
+        let open = Snapshot::new(me(true), changes.clone(), []);
+        let choices = open_choices(&open, &Answer::KeepUser(KIM));
+        let decision = decide(&open, &choices).unwrap().remove(0);
+
+        let entry = DecisionEntry {
+            decision: decision.clone(),
+            confirmed: false,
+        };
+        let decided = Snapshot::new(me(true), changes, [entry]);
+        assert_eq!(current_name(&decided), name("Kims"));
+        assert!(decided.is_pending(&decision));
+        assert!(decided.rejected.is_empty());
+
+        // Dieselbe Frage lässt sich kein zweites Mal beantworten.
+        let error = decide(&decided, &choices).unwrap_err();
+        assert_eq!(error, Rejected::AlreadyDecided(Box::new(decision)));
+    }
+
+    #[test]
+    fn without_the_right_nothing_is_decided() {
+        let mut kims = entry(11, KIM, name("Kims"), true);
+        kims.may_resolve = true;
+        let user = Snapshot::new(me(false), [entry(10, ME, name("meins"), false), kims], []);
+        let choices = open_choices(&user, &Answer::KeepMine);
+        let denied = Denied::MissingPermission(Permission::ResolveConflicts);
+        assert_eq!(decide(&user, &choices), Err(Rejected::Denied(denied)));
+    }
+
+    #[test]
+    fn deleting_answers_the_open_fields_too() {
+        // Kim hat gelöscht und nichts von den Änderungen gewusst.
+        let snapshot = Snapshot::new(
+            me(true),
+            [
+                entry(10, ME, name("meins"), false),
+                entry(11, KIM, name("Kims"), true),
+                entry(12, KIM, Action::Delete, true),
+            ],
+            [],
+        );
+        let choices = open_choices(&snapshot, &Answer::KeepUser(KIM));
+        assert_eq!(choices.len(), 2);
+        assert_eq!(decide(&snapshot, &choices).unwrap().len(), 1);
+    }
+}

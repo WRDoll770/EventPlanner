@@ -216,7 +216,7 @@ fn CircuitRow(
         <li class="circuit">
             <div class="circuit-head">{head}</div>
             <button
-                class="button cable"
+                class="button circuit-cable"
                 aria-label=move || format!("{}: {}", cable_button(), circuit_name())
                 on:click=move |_| {
                     let dialog = PowerDialog::Cable(id.get_value(), cable.get_untracked());

@@ -15,6 +15,28 @@ const QUANTITY: &str = "packing.quantity";
 const PACKED: &str = "packing.packed";
 const RETURNED: &str = "packing.returned";
 
+/// Eine Angabe eines Eintrags der Packliste.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PackingField {
+    Material,
+    Quantity,
+    Packed,
+    Returned,
+}
+
+impl PackingField {
+    pub const ALL: [Self; 4] = [Self::Material, Self::Quantity, Self::Packed, Self::Returned];
+
+    pub fn to_field(self) -> Field {
+        Field::new(match self {
+            Self::Material => MATERIAL,
+            Self::Quantity => QUANTITY,
+            Self::Packed => PACKED,
+            Self::Returned => RETURNED,
+        })
+    }
+}
+
 /// Ein Eintrag der Packliste. Er bucht zugleich das Material.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PackingEntry {

@@ -2,8 +2,10 @@ use leptos::{ev, html, prelude::*};
 
 use crate::{
     browser::current_route,
+    conflict_page::ConflictPage,
     delete_dialog::DeleteDialog,
     dmx::DmxDialogs,
+    field_history::FieldHistoryDialog,
     format::count,
     plan_dialog::PlanDialog,
     power::PowerDialogs,
@@ -90,6 +92,7 @@ pub fn App() -> impl IntoView {
                         Route::Wiki => view! { <WikiList /> }.into_any(),
                         Route::WikiPage(id) => view! { <WikiPageView id /> }.into_any(),
                         Route::WikiHistory(id) => view! { <WikiHistory id /> }.into_any(),
+                        Route::Conflicts => view! { <ConflictPage /> }.into_any(),
                         Route::Unknown => view! { <UnknownPage /> }.into_any(),
                     },
                 }}
@@ -117,6 +120,9 @@ pub fn App() -> impl IntoView {
             Dialog::CreateWikiPage => view! { <WikiDialog page=None /> }.into_any(),
             Dialog::EditWikiPage(page) => view! { <WikiDialog page=Some(page) /> }.into_any(),
             Dialog::Dmx(project, dialog) => view! { <DmxDialogs project dialog /> }.into_any(),
+            Dialog::FieldHistory(object, field) => {
+                view! { <FieldHistoryDialog object field /> }.into_any()
+            }
             Dialog::Delete(deletion) => view! { <DeleteDialog deletion /> }.into_any(),
         })}
         <div class="notice" role="status">{move || state.notice.get()}</div>
@@ -132,6 +138,11 @@ enum Shown {
 
 #[component]
 fn SideBar(route: RwSignal<Route>) -> impl IntoView {
+    let state = app_state();
+    let on_conflicts = move || route.get() == Route::Conflicts;
+    let open = Memo::new(move |_| state.conflicts.read().len() + state.refusals.read().len());
+    // Meistens gibt es nichts zu klären, dann fehlt auch der Menüpunkt.
+    let shows_conflicts = Memo::new(move |_| open.get() > 0 || on_conflicts());
     let on_projects = move || {
         matches!(
             route.get(),
@@ -174,6 +185,18 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                 >
                     "Wiki"
                 </a>
+                <Show when=move || shows_conflicts.get()>
+                    <a
+                        href=Route::Conflicts.to_string()
+                        class:on=on_conflicts
+                        aria-current=move || on_conflicts().then_some("page")
+                    >
+                        {move || match open.get() {
+                            0 => "Konflikte".to_owned(),
+                            open => format!("Konflikte ({open})"),
+                        }}
+                    </a>
+                </Show>
             </nav>
             <StorageStatus />
             <ThemeChoice />

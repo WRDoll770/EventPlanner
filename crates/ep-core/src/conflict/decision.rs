@@ -1,7 +1,13 @@
-use std::{collections::BTreeMap, error::Error, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt,
+};
 
 use super::{Choice, ConflictView};
-use crate::{ChangeContent, Denied, History, Id, Object, ObjectRef, Permission, Person, Timestamp};
+use crate::{
+    Change, ChangeContent, Denied, History, Id, Object, ObjectRef, Permission, Person, Timestamp,
+};
 
 /// Eine Antwort auf einen Konflikt.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +60,18 @@ impl Decisions {
             )
             .map_err(Rejected::Denied)?;
 
+        self.check(history, may_resolve, choice)?;
+        self.insert_confirmed(decision);
+        Ok(())
+    }
+
+    /// Ist die Frage noch genau so offen? Das Recht der Person prüft das nicht.
+    pub fn check(
+        &self,
+        history: &History,
+        may_resolve: &dyn Fn(&ChangeContent) -> bool,
+        choice: &Choice,
+    ) -> Result<(), Rejected> {
         let state = ConflictView::new(history, self, may_resolve).object(choice.object);
         let is_open = state.is_some_and(|state| {
             state
@@ -61,7 +79,6 @@ impl Decisions {
                 .any(|conflict| conflict.keep_change(choice.keep).as_ref() == Some(choice))
         });
         if is_open {
-            self.insert_confirmed(decision);
             return Ok(());
         }
         Err(match self.earlier_answer(choice) {
@@ -70,10 +87,53 @@ impl Decisions {
         })
     }
 
+    /// Der Stand, wie ihn das Gerät mit seinen eigenen Entscheidungen zeigt, die
+    /// der Hauptserver noch nicht bestätigt hat.
+    ///
+    /// Jede wird so geprüft, wie es der Hauptserver tun wird: Er kennt alles
+    /// Bestätigte und bekommt den Postausgang der Reihe nach. `unconfirmed` sind
+    /// die Kennungen der Änderungen, die dort noch liegen. Was nicht mehr passt,
+    /// steht mit dem Grund im zweiten Ergebnis.
+    pub fn with_pending(
+        &self,
+        history: &History,
+        may_resolve: &dyn Fn(&ChangeContent) -> bool,
+        pending: &[Decision],
+        unconfirmed: &BTreeSet<Id>,
+    ) -> (Self, Vec<(Decision, Rejected)>) {
+        let mut decisions = self.clone();
+        let mut rejected = Vec::new();
+        let mut pending: Vec<&Decision> = pending.iter().collect();
+        pending.sort_by_key(|decision| decision.timestamp);
+        for decision in pending {
+            let is_confirmed = self
+                .of_object(decision.choice.object)
+                .any(|known| known.author == decision.author && known.choice == decision.choice);
+            if is_confirmed {
+                continue;
+            }
+            let known_then: History = history
+                .object_changes(decision.choice.object)
+                .filter(|change| {
+                    !unconfirmed.contains(&change.id) || change.timestamp < decision.timestamp
+                })
+                .map(|change| Change {
+                    content: change.clone(),
+                    signature: None,
+                })
+                .collect();
+            match decisions.check(&known_then, may_resolve, &decision.choice) {
+                Ok(()) => decisions.insert_confirmed(decision.clone()),
+                Err(reason) => rejected.push((decision.clone(), reason)),
+            }
+        }
+        (decisions, rejected)
+    }
+
     /// Übernimmt eine Entscheidung, die der Hauptserver angenommen hat.
     ///
     /// Eigene, noch nicht bestätigte Entscheidungen gehören nicht hierher. Um
-    /// ihre Wirkung schon anzuzeigen, reicht eine Kopie.
+    /// ihre Wirkung schon anzuzeigen, gibt es [`Decisions::with_pending`].
     pub fn insert_confirmed(&mut self, decision: Decision) {
         self.objects
             .entry(decision.choice.object)

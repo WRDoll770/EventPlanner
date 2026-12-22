@@ -1,4 +1,4 @@
-use ep_core::{Id, Project};
+use ep_core::{Id, Project, ProjectField};
 use leptos::prelude::*;
 
 use crate::{
@@ -6,6 +6,7 @@ use crate::{
     calendar::ExportButton,
     checklist::ProjectChecklistView,
     dmx::DmxPage,
+    field_history::{FieldTools, has_history},
     format,
     packing_list::PackingList,
     power::PowerPage,
@@ -88,6 +89,19 @@ fn Head(project: Project) -> impl IntoView {
 
 #[component]
 fn Overview(project: Project) -> impl IntoView {
+    let state = app_state();
+    let object = Project::object(project.id);
+    let tools = move |field: ProjectField| {
+        view! { <dd class="field-tools"><FieldTools object field=field.to_field() /></dd> }
+    };
+    // Auch eine geleerte Notiz bleibt stehen, sonst käme niemand an ihren Verlauf.
+    let shows_note =
+        !project.note.is_empty() || has_history(state, object, &ProjectField::Note.to_field());
+    let note = if project.note.is_empty() {
+        "Leer".to_owned()
+    } else {
+        project.note.clone()
+    };
     let duration = project.period.map_or(
         view! { <dd>"Fehlt, bitte eintragen"</dd> }.into_any(),
         |period| {
@@ -102,12 +116,30 @@ fn Overview(project: Project) -> impl IntoView {
     );
     view! {
         <dl class="facts">
-            <div><dt>"Location"</dt><dd>{location_text(&project)}</dd></div>
-            <div><dt>"Dauer mit Auf- und Abbau"</dt>{duration}</div>
-            {(!project.note.is_empty())
+            {has_history(state, object, &ProjectField::Name.to_field())
                 .then(|| {
                     view! {
-                        <div><dt>"Notiz"</dt><dd class="note-text">{project.note.clone()}</dd></div>
+                        <div>
+                            <dt>"Name"</dt>
+                            <dd>{display_name(&project)}</dd>
+                            {tools(ProjectField::Name)}
+                        </div>
+                    }
+                })}
+            <div>
+                <dt>"Location"</dt>
+                <dd>{location_text(&project)}</dd>
+                {tools(ProjectField::Location)}
+            </div>
+            <div><dt>"Dauer mit Auf- und Abbau"</dt>{duration}{tools(ProjectField::Period)}</div>
+            {shows_note
+                .then(|| {
+                    view! {
+                        <div>
+                            <dt>"Notiz"</dt>
+                            <dd class="note-text">{note}</dd>
+                            {tools(ProjectField::Note)}
+                        </div>
                     }
                 })}
         </dl>

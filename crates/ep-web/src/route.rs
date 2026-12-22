@@ -18,6 +18,8 @@ pub enum Route {
     Wiki,
     WikiPage(Id),
     WikiHistory(Id),
+    /// Widersprüche, über die jemand entscheiden muss.
+    Conflicts,
     Unknown,
 }
 
@@ -28,6 +30,7 @@ impl Route {
             None if path.is_empty() || path == "projekte" => Self::Projects,
             None if path == "material" => Self::Stock,
             None if path == "wiki" => Self::Wiki,
+            None if path == "konflikte" => Self::Conflicts,
             Some(("projekte", rest)) => match rest.split_once('/') {
                 None => rest.parse().map_or(Self::Unknown, Self::Project),
                 Some((id, "packliste")) => id.parse().map_or(Self::Unknown, Self::PackingList),
@@ -60,6 +63,7 @@ impl fmt::Display for Route {
             Self::Wiki => f.write_str("#/wiki"),
             Self::WikiPage(id) => write!(f, "#/wiki/{id}"),
             Self::WikiHistory(id) => write!(f, "#/wiki/{id}/verlauf"),
+            Self::Conflicts => f.write_str("#/konflikte"),
         }
     }
 }
@@ -82,6 +86,7 @@ mod tests {
             Route::Wiki,
             Route::WikiPage(id),
             Route::WikiHistory(id),
+            Route::Conflicts,
         ] {
             assert_eq!(Route::parse(&route.to_string()), route);
         }
