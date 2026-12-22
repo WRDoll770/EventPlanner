@@ -6,7 +6,7 @@ use common::{PROJECT, Store, id, object};
 use ep_core::{Action, Field, ObjectRef, Project, UpdateError, Value};
 use ep_planner::{
     Merged, Record, checked_circuits, circuit_cable, circuit_label, create, field, find, load,
-    merge, natural_key, new_fixtures, rebase, suggest, update, update_circuit_cable,
+    natural_key, new_fixtures, rebase, suggest, update, update_circuit_cable,
 };
 use planner_core::{
     import::Import,
