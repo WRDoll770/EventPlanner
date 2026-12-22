@@ -157,13 +157,13 @@ pub fn has_no_server() -> bool {
     read(NO_SERVER).is_some()
 }
 
-fn read(key: &str) -> Option<String> {
+pub fn read(key: &str) -> Option<String> {
     window().local_storage().ok()??.get_item(key).ok()?
 }
 
 /// Verbietet der Browser das Merken, fragt die Seite beim nächsten Start wieder
 /// den Server.
-fn write(key: &str, value: Option<&str>) {
+pub fn write(key: &str, value: Option<&str>) {
     if let Ok(Some(storage)) = window().local_storage() {
         let _ = match value {
             Some(value) => storage.set_item(key, value),

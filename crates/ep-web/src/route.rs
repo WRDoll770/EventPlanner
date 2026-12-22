@@ -20,6 +20,11 @@ pub enum Route {
     Wiki,
     WikiPage(Id),
     WikiHistory(Id),
+    /// Alle Chats.
+    Chat,
+    ProjectChat(Id),
+    /// Direktnachrichten mit dieser Person.
+    DirectChat(Id),
     /// Widersprüche, über die jemand entscheiden muss.
     Conflicts,
     /// Alles, was sich wiederherstellen lässt.
@@ -40,6 +45,7 @@ impl Route {
             None if path.is_empty() || path == "projekte" => Self::Projects,
             None if path == "material" => Self::Stock,
             None if path == "wiki" => Self::Wiki,
+            None if path == "chat" => Self::Chat,
             None if path == "konflikte" => Self::Conflicts,
             None if path == "geloeschtes" => Self::Deleted,
             None if path == "personen" => Self::People,
@@ -50,10 +56,12 @@ impl Route {
                 Some((id, "packliste")) => id.parse().map_or(Self::Unknown, Self::PackingList),
                 Some((id, "strom")) => id.parse().map_or(Self::Unknown, Self::Power),
                 Some((id, "dmx")) => id.parse().map_or(Self::Unknown, Self::Dmx),
+                Some((id, "chat")) => id.parse().map_or(Self::Unknown, Self::ProjectChat),
                 Some((id, "modell")) => id.parse().map_or(Self::Unknown, Self::Model),
                 Some(_) => Self::Unknown,
             },
             Some(("material", id)) => id.parse().map_or(Self::Unknown, Self::StockItem),
+            Some(("chat", id)) => id.parse().map_or(Self::Unknown, Self::DirectChat),
             Some(("wiki", rest)) => match rest.split_once('/') {
                 None => rest.parse().map_or(Self::Unknown, Self::WikiPage),
                 Some((id, "verlauf")) => id.parse().map_or(Self::Unknown, Self::WikiHistory),
@@ -79,6 +87,9 @@ impl fmt::Display for Route {
             Self::Wiki => f.write_str("#/wiki"),
             Self::WikiPage(id) => write!(f, "#/wiki/{id}"),
             Self::WikiHistory(id) => write!(f, "#/wiki/{id}/verlauf"),
+            Self::Chat => f.write_str("#/chat"),
+            Self::ProjectChat(id) => write!(f, "#/projekte/{id}/chat"),
+            Self::DirectChat(id) => write!(f, "#/chat/{id}"),
             Self::Conflicts => f.write_str("#/konflikte"),
             Self::Deleted => f.write_str("#/geloeschtes"),
             Self::People => f.write_str("#/personen"),
@@ -107,6 +118,9 @@ mod tests {
             Route::Wiki,
             Route::WikiPage(id),
             Route::WikiHistory(id),
+            Route::Chat,
+            Route::ProjectChat(id),
+            Route::DirectChat(id),
             Route::Conflicts,
             Route::Deleted,
             Route::People,

@@ -58,3 +58,16 @@ self.addEventListener("fetch", (event) => {
   }
   event.respondWith(caches.open(CACHE).then(async (cache) => (await cache.match(request)) ?? fetch(request)));
 });
+
+// Ein Klick auf eine Benachrichtigung öffnet den Chat, möglichst in einem Tab,
+// der schon offen ist.
+self.addEventListener("notificationclick", (event) => {
+  const { notification } = event;
+  notification.close();
+  event.waitUntil((async () => {
+    const [tab] = await self.clients.matchAll({ type: "window" });
+    if (!tab) return self.clients.openWindow(new URL(notification.data, self.registration.scope));
+    await tab.focus();
+    tab.postMessage(notification.data);
+  })());
+});

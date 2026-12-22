@@ -1,28 +1,36 @@
-//! Wer welche Datei sieht, für alle Projekte auf einmal. Damit weiß der
-//! Hauptserver beim Abgleich, was er welchem Gerät vorenthalten muss.
+//! Wer welche Datei und welche Direktnachricht sieht. Damit weiß der Hauptserver
+//! beim Abgleich, was er welchem Gerät vorenthalten muss.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
-use ep_core::{Id, Object, ObjectRef, Permission, Person, ProjectFiles};
+use ep_core::{ChatMessage, Id, Object, ObjectRef, Permission, Person, ProjectFiles};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
     Store, StoreError,
     accounts::read_id,
-    encoding::id_blob,
+    encoding::{id_blob, read_change},
     file_shares::{add_shares, current_files},
     sync::{from_sql, last_number, read_confirmed, to_sql},
 };
 
-/// Ein Stand aller Dateien und ihrer Freigaben.
+/// Ein Stand aller Dateien mit ihren Freigaben und aller Direktnachrichten.
 #[derive(Clone, Debug)]
 pub struct FileAccess {
-    /// Bis zu dieser Bestätigung sind alle Dateien enthalten.
+    /// Bis zu dieser Bestätigung ist alles enthalten.
     newest: u64,
     files: Arc<Files>,
+    direct: Arc<BTreeMap<Id, DirectMessage>>,
+}
+
+#[derive(Clone, Debug)]
+struct DirectMessage {
+    only_for: [Id; 2],
+    /// Die Nummern aller Bestätigungen dazu, auch die einer Löschung.
+    numbers: Vec<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -37,18 +45,24 @@ impl FileAccess {
         self.newest
     }
 
-    /// Sind Dateien und Freigaben dieselben? Es können trotzdem andere Einträge
+    /// Verbirgt der andere Stand dasselbe? Es können trotzdem andere Einträge
     /// dazugekommen sein.
-    pub fn has_same_files(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.files, &other.files)
+    pub fn hides_the_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.files, &other.files) && Arc::ptr_eq(&self.direct, &other.direct)
     }
 
     /// Nummern aller Bestätigungen, deren Inhalt die Person nicht erfahren darf.
     ///
     /// Eine Datei ist immer ganz sichtbar oder gar nicht, auch mit allen
-    /// früheren Fassungen.
+    /// früheren Fassungen. Direktnachrichten sehen nur die beiden, zwischen denen
+    /// sie gewechselt wurden, auch kein Admin.
     pub fn hidden_from(&self, person: Person) -> BTreeSet<u64> {
         let account = person.account().id();
+        let direct = self
+            .direct
+            .values()
+            .filter(|message| !message.only_for.contains(&account))
+            .flat_map(|message| &message.numbers);
         self.files
             .numbers
             .iter()
@@ -60,6 +74,7 @@ impl FileAccess {
                     && files.is_none_or(|files| !files.is_shared_with(object.object, account))
             })
             .flat_map(|(_, numbers)| numbers)
+            .chain(direct)
             .copied()
             .collect()
     }
@@ -72,15 +87,55 @@ impl Store {
     pub async fn file_access(&self, known: Option<&FileAccess>) -> Result<FileAccess, StoreError> {
         let mut transaction = self.pool.begin().await?;
         let newest = last_number(&mut transaction).await?;
-        if let Some(known) = known
-            && !has_new_files(&mut transaction, known.newest).await?
-        {
-            let files = known.files.clone();
-            return Ok(FileAccess { newest, files });
-        }
-        let files = Arc::new(load_all(&mut transaction).await?);
-        Ok(FileAccess { newest, files })
+        let direct = load_direct(&mut transaction, known).await?;
+        let files = match known {
+            Some(known) if !has_new_files(&mut transaction, known.newest).await? => {
+                known.files.clone()
+            }
+            _ => Arc::new(load_all(&mut transaction).await?),
+        };
+        Ok(FileAccess {
+            newest,
+            files,
+            direct,
+        })
     }
+}
+
+/// Ergänzt, was seit `known` an Direktnachrichten dazukam. Bestätigungen kommen
+/// immer nur hinten dazu.
+async fn load_direct(
+    connection: &mut SqliteConnection,
+    known: Option<&FileAccess>,
+) -> Result<Arc<BTreeMap<Id, DirectMessage>>, StoreError> {
+    let mut direct = known.map_or_else(Arc::default, |known| known.direct.clone());
+    let rows = sqlx::query(
+        "SELECT changes.*, confirmations.number AS place
+         FROM confirmations JOIN changes ON change = changes.number
+         WHERE confirmations.number > ? AND project = ?
+         ORDER BY confirmations.number",
+    )
+    .bind(to_sql(known.map_or(0, |known| known.newest)))
+    .bind(id_blob(ChatMessage::object(Id::from_u128(0)).project))
+    .fetch_all(connection)
+    .await?;
+    for row in rows {
+        let change = read_change(&row)?.content;
+        let id = change.object.object;
+        let place = from_sql(row.try_get("place")?);
+        if let Some(only_for) = ChatMessage::from_change(&change).and_then(|new| new.only_for()) {
+            let message = DirectMessage {
+                only_for,
+                numbers: vec![place],
+            };
+            Arc::make_mut(&mut direct).entry(id).or_insert(message);
+        } else if direct.contains_key(&id)
+            && let Some(message) = Arc::make_mut(&mut direct).get_mut(&id)
+        {
+            message.numbers.push(place);
+        }
+    }
+    Ok(direct)
 }
 
 /// Gibt es Bestätigungen nach `number`, die eine Datei oder einen Ordner
