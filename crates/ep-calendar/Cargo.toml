@@ -1,0 +1,20 @@
+[package]
+name = "ep-calendar"
+description = "Projekte als Kalendertermine im iCalendar-Format, ohne Netz, Uhr oder Dateizugriff"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ep-core = { path = "../ep-core" }
+
+[dev-dependencies]
+# Unabhängiger Parser und Kalender, um die Ausgabe zu prüfen.
+calcard = "0.3.14"
+chrono = { version = "0.4", default-features = false }
+proptest = { version = "1", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true
