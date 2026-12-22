@@ -89,7 +89,7 @@ impl PeerSender {
 /// Was von Server 2 ankommt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SecondFrame {
-    Message(SecondMessage),
+    Message(Box<SecondMessage>),
     /// Antwort auf [`FirstMessage::PartWanted`].
     Part(Part),
 }
@@ -100,7 +100,7 @@ impl PeerReceiver {
     /// Wartet auf die nächste Nachricht, solange noch keine Dateien kommen dürfen.
     pub async fn receive(&mut self) -> Result<SecondMessage, Lost> {
         match self.receive_frame().await? {
-            SecondFrame::Message(message) => Ok(message),
+            SecondFrame::Message(message) => Ok(*message),
             SecondFrame::Part(_) => Err(Lost),
         }
     }
@@ -115,7 +115,7 @@ impl PeerReceiver {
             match next {
                 Some(Ok(Message::Text(text))) => {
                     return SecondMessage::from_json(&text)
-                        .map(SecondFrame::Message)
+                        .map(|message| SecondFrame::Message(Box::new(message)))
                         .map_err(|_| Lost);
                 }
                 Some(Ok(Message::Binary(frame))) => {

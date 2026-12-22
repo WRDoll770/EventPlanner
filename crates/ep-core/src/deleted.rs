@@ -4,7 +4,7 @@ use std::{cmp::Reverse, collections::BTreeSet};
 
 use crate::{
     Action, ChangeContent, History, Id, ObjectRef, ObjectState, PackingEntry, Project, StockItem,
-    StockUnit, WikiPage,
+    StockUnit, Task, WikiPage,
 };
 
 /// Ein gelöschtes Objekt mit den Angaben, die es nach dem Wiederherstellen hat.
@@ -24,6 +24,14 @@ pub enum DeletedContent {
     Unit(StockUnit),
     Packing(PackingEntry),
     WikiPage(WikiPage),
+    /// Eine eigene Aufgabe aus der Checkliste des Projekts `project`.
+    Task {
+        project: Id,
+        task: Task,
+    },
+    /// Etwas in einem Projekt, das nur ein anderes Paket kennt, zum Beispiel ein
+    /// Teil des Stromplans.
+    Other,
 }
 
 impl DeletedObject {
@@ -44,6 +52,9 @@ impl DeletedObject {
                 | DeletedContent::WikiPage(_) => true,
                 DeletedContent::Unit(unit) => exists(StockItem::object(unit.material)),
                 DeletedContent::Packing(entry) => exists(Project::object(entry.object.project)),
+                DeletedContent::Task { .. } | DeletedContent::Other => {
+                    exists(Project::object(deleted.object().project))
+                }
             })
             .collect();
         deleted.sort_by_key(|one| Reverse((one.deletion.timestamp, one.deletion.id)));
@@ -54,7 +65,7 @@ impl DeletedObject {
         self.deletion.object
     }
 
-    /// `None`, wenn es nicht gelöscht ist oder niemand sagen kann, was es war.
+    /// `None`, wenn es nicht gelöscht ist oder als Einzelgerät kein Material hat.
     fn from_state(object: ObjectRef, state: &ObjectState<'_>) -> Option<Self> {
         let deletion = state.deleted_by?;
         let content = if object == Project::object(object.project) {
@@ -62,7 +73,14 @@ impl DeletedObject {
         } else if object == WikiPage::object(object.object) {
             DeletedContent::WikiPage(WikiPage::read(object.object, state))
         } else if object != StockItem::object(object.object) {
-            DeletedContent::Packing(PackingEntry::read(object, state)?)
+            if let Some(entry) = PackingEntry::read(object, state) {
+                DeletedContent::Packing(entry)
+            } else if let Some(task) = Task::read(object.object, state) {
+                let project = object.project;
+                DeletedContent::Task { project, task }
+            } else {
+                DeletedContent::Other
+            }
         } else if StockUnit::is_unit(state) {
             DeletedContent::Unit(StockUnit::read(object.object, state)?)
         } else {
@@ -234,6 +252,38 @@ mod tests {
                 crate::Inventory::from_history(&before)
             );
         }
+    }
+
+    #[test]
+    fn tasks_come_back_and_unknown_things_are_left_to_others() {
+        let mut history = fixture();
+        let own = |id| Task::object(PROJECT, Id::from_u128(id));
+        let set = |field: &str, value| Action::Set {
+            field: Field::new(field),
+            value,
+        };
+        let title = Value::Text("Hotel".to_owned());
+        on(&mut history, own(50), vec![set("task.title", title)]);
+        let done = set("task.done", Value::Bool(true));
+        on(&mut history, own(50), vec![done, Action::Delete]);
+        let task = Task {
+            id: Id::from_u128(50),
+            title: "Hotel".to_owned(),
+            done: true,
+        };
+        let deleted = DeletedObject::all(&history);
+        let project = PROJECT;
+        let expected = DeletedContent::Task { project, task };
+        assert_eq!(deleted[0].content, expected);
+
+        let feed = set("feed.milliamps", Value::Integer(1));
+        on(&mut history, own(51), vec![feed, Action::Delete]);
+        let deleted = DeletedObject::all(&history);
+        assert_eq!(deleted.len(), 2);
+        assert_eq!(deleted[0].content, DeletedContent::Other);
+
+        on(&mut history, Project::object(PROJECT), vec![Action::Delete]);
+        assert_eq!(objects(&history), [Project::object(PROJECT)]);
     }
 
     #[test]

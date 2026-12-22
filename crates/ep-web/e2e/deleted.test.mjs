@@ -177,3 +177,56 @@ scenario("zwei Tabs und ein voller Speicher", async ({ open }) => {
   // Der andere Tab erfährt es von selbst.
   await other.getByText("Hier ist nichts").waitFor();
 });
+
+scenario("Aufgaben und Teile des Plans kommen mit einem Klick zurück", async ({ open }) => {
+  const page = await open();
+  const closed = () => page.getByRole("dialog").waitFor({ state: "detached" });
+  const save = async () => { await button(page, "Speichern").click(); await closed(); };
+  const toProject = async (tab) => {
+    await nav(page, "Projekte");
+    await page.getByRole("link", { name: /Gala/ }).click();
+    if (tab) await page.getByRole("link", { name: tab, exact: true }).click();
+  };
+  const removePart = async (name) => {
+    await button(page, name).click();
+    await button(page.getByRole("dialog"), "Löschen").click();
+    await page.getByRole("dialog").getByText("Unter „Gelöschtes“ kannst du es wiederherstellen.").waitFor();
+    await button(page, "Ja, löschen").click();
+    await closed();
+  };
+  await createProject(page, { name: "Gala" });
+  await page.getByLabel("Neue Aufgabe").fill("Hotel buchen");
+  await page.getByLabel("Neue Aufgabe").press("Enter");
+  await button(page, "Aufgabe bearbeiten: Hotel buchen").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Löschen" }).click();
+  await page.getByRole("dialog").getByText("Unter „Gelöschtes“ kannst du sie wiederherstellen.").waitFor();
+  await page.getByRole("dialog").getByRole("button", { name: "Löschen" }).click();
+  await closed();
+
+  await toProject("Strom");
+  await button(page, "Neue Zuleitung").click();
+  await page.getByLabel("Name", { exact: true }).fill("Bühne");
+  await save();
+  await button(page, "Geräte anlegen").click();
+  await page.getByLabel("Gerätetyp", { exact: true }).fill("Spot");
+  await page.getByLabel("Leistung je Gerät in W").fill("100");
+  await page.getByLabel("Anzahl").fill("3");
+  await save();
+  await removePart("Zuleitung bearbeiten: Bühne");
+  await removePart("Bearbeiten: Spot");
+
+  // Die drei Geräte stehen nicht einzeln da, sie kommen mit ihrem Typ.
+  await nav(page, "Gelöschtes");
+  await row(page, "Hotel buchen").getByText("Aufgabe in Gala").waitFor();
+  await row(page, "Bühne").getByText("Zuleitung in Gala").waitFor();
+  await row(page, "Spot").getByText("Gerätetyp in Gala, kommt mit seinen Geräten zurück").waitFor();
+  assert.equal(await page.locator(".row.deleted").count(), 3);
+  for (const name of ["Hotel buchen", "Bühne", "Spot"]) await restore(page, name);
+  await page.getByText("Hier ist nichts").waitFor();
+
+  await toProject();
+  await button(page, "Aufgabe bearbeiten: Hotel buchen").waitFor();
+  await page.getByRole("link", { name: "Strom", exact: true }).click();
+  await button(page, "Zuleitung bearbeiten: Bühne").waitFor();
+  await page.getByText("3 Geräte ohne Stromkreis").waitFor();
+});

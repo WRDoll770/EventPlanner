@@ -1,5 +1,5 @@
 use ep_core::{AccountName, Id, WallTime};
-use sqlx::Row;
+use sqlx::{Row, sqlite::SqliteRow};
 
 use crate::{
     Store, StoreError, TokenHash,
@@ -58,14 +58,7 @@ impl Store {
         .fetch_all(&self.pool)
         .await?
         .iter()
-        .map(|row| {
-            let created_at: i64 = row.try_get("created_at")?;
-            Ok(AppPassword {
-                user_name: row.try_get("user_name")?,
-                label: row.try_get("label")?,
-                created_at: WallTime::from_unix_millis(created_at.unsigned_abs()),
-            })
-        })
+        .map(read_app_password)
         .collect()
     }
 
@@ -87,30 +80,48 @@ impl Store {
     }
 
     /// Wem der Zugang gehört. Bei gesperrten und gelöschten Konten so, als gäbe es ihn nicht.
+    ///
+    /// Das gilt auch für Konten eines OIDC-Anbieters, die er seit `confirmed_after`
+    /// nicht bestätigt oder zuletzt abgelehnt hat.
     pub async fn app_password_owner(
         &self,
         user_name: &str,
+        confirmed_after: WallTime,
     ) -> Result<Option<AppPasswordOwner>, StoreError> {
         let row = sqlx::query(
             "SELECT id, name, password_hash
              FROM app_passwords JOIN accounts ON id = account
              WHERE user_name = ? AND deleted = 0 AND NOT EXISTS (
                  SELECT 1 FROM local_logins WHERE account = id AND blocked = 1
+             ) AND NOT EXISTS (
+                 SELECT 1 FROM oidc_logins WHERE account = id AND checked_at <= ?
              )",
         )
         .bind(user_name)
+        .bind(millis(confirmed_after))
         .fetch_optional(&self.pool)
         .await?;
-        row.map(|row| {
-            let hash: &[u8] = row.try_get("password_hash")?;
-            Ok(AppPasswordOwner {
-                account: read_id(&row, "id")?,
-                name: read_name(&row, "name")?,
-                password_hash: hash.try_into().map_err(|_| StoreError::DamagedAccount {
-                    column: "password_hash",
-                })?,
-            })
-        })
-        .transpose()
+        row.as_ref().map(read_owner).transpose()
     }
+}
+
+pub fn read_app_password(row: &SqliteRow) -> Result<AppPassword, StoreError> {
+    let created_at: i64 = row.try_get("created_at")?;
+    Ok(AppPassword {
+        user_name: row.try_get("user_name")?,
+        label: row.try_get("label")?,
+        created_at: WallTime::from_unix_millis(created_at.unsigned_abs()),
+    })
+}
+
+/// Braucht `id` und `name` des Kontos und `password_hash` des Zugangs.
+pub fn read_owner(row: &SqliteRow) -> Result<AppPasswordOwner, StoreError> {
+    let hash: &[u8] = row.try_get("password_hash")?;
+    Ok(AppPasswordOwner {
+        account: read_id(row, "id")?,
+        name: read_name(row, "name")?,
+        password_hash: hash.try_into().map_err(|_| StoreError::DamagedAccount {
+            column: "password_hash",
+        })?,
+    })
 }

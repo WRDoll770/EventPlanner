@@ -44,6 +44,9 @@ pub struct PeerHandshake {
     pub first_nonce: [u8; 32],
     pub second: PublicKey,
     pub second_nonce: [u8; 32],
+    /// Damit verschlüsselt Server 1, was auch ein Proxy vor Server 2 nicht lesen
+    /// darf. Server 2 erzeugt ihn für jede Verbindung neu.
+    pub sealing_key: String,
 }
 
 /// Welche Seite etwas unterschreibt. So lässt sich nichts zurückspiegeln.
@@ -101,6 +104,7 @@ impl PeerHandshake {
             .bytes(&self.first_nonce)
             .bytes(&self.second.to_bytes())
             .bytes(&self.second_nonce)
+            .bytes(self.sealing_key.as_bytes())
             .finish()
     }
 }
@@ -195,6 +199,7 @@ mod tests {
             first_nonce: [3; 32],
             second: SecretKey::from_bytes(&[2; 32]).public(),
             second_nonce: [4; 32],
+            sealing_key: "eins".to_owned(),
         }
     }
 
@@ -214,6 +219,7 @@ mod tests {
             change(&|h| h.first_nonce = [5; 32]),
             change(&|h| h.second = other_key),
             change(&|h| h.second_nonce = [5; 32]),
+            change(&|h| h.sealing_key = "zwei".to_owned()),
         ]
     }
 

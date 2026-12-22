@@ -21,7 +21,8 @@ use ep_sync::{
     client::device_key,
     limits,
     peer::{
-        FileHash, FileInfo, FirstMessage, PART, Part, PeerSender, Row, SecondFrame, SecondMessage,
+        FileHash, FileInfo, FirstMessage, Hex, PART, Part, PeerSender, Row, SecondFrame,
+        SecondMessage,
     },
 };
 use tokio::{
@@ -34,9 +35,10 @@ use super::{
     fetcher::Fetcher,
     final_term_for,
     link::{Expected, Greeted, LinkError, greet, receive_frame, send_lists},
+    seal::seal,
 };
 use crate::{
-    auth::random_bytes,
+    auth::{OidcSettings, random_bytes},
     sync::{is_known_state, own_data_state, verify_former},
 };
 
@@ -84,6 +86,7 @@ pub struct FileStatus {
 pub struct Copier {
     store: Store,
     pub(super) files: FileStore,
+    pub(super) oidc: Arc<OidcSettings>,
     wake: Notify,
     status: watch::Sender<CopyStatus>,
     /// Ändert sich, sobald Server 2 etwas zurückgebracht hat.
@@ -91,10 +94,11 @@ pub struct Copier {
 }
 
 impl Copier {
-    pub fn new(store: Store, files: FileStore) -> Arc<Self> {
+    pub fn new(store: Store, files: FileStore, oidc: Arc<OidcSettings>) -> Arc<Self> {
         Arc::new(Self {
             store,
             files,
+            oidc,
             wake: Notify::new(),
             status: watch::Sender::default(),
             returned: watch::Sender::default(),
@@ -185,6 +189,7 @@ impl Copier {
             lists,
             last,
             data_state,
+            sealing_key,
             ..
         } = greeted;
         let prepare = async {
@@ -238,6 +243,7 @@ impl Copier {
         let mut transfer = Transfer {
             copier: self,
             key,
+            sealing_key,
             sender,
             sent,
             rows: None,
@@ -274,6 +280,7 @@ async fn second(store: &Store) -> Result<Option<(SecretKey, MainServer)>, LinkEr
 struct Transfer<'a> {
     copier: &'a Copier,
     key: &'a SecretKey,
+    sealing_key: String,
     sender: PeerSender,
     /// Bis zu dieser Nummer sind alle Bestätigungen verschickt.
     sent: u64,
@@ -349,7 +356,7 @@ impl Transfer<'_> {
                 biased;
                 message = incoming.recv() => {
                     match message.ok_or(LinkError::Lost)? {
-                        SecondFrame::Message(message) => self.handle(message).await?,
+                        SecondFrame::Message(message) => self.handle(*message).await?,
                         SecondFrame::Part(part) => {
                             self.fetcher.store_part(part, &mut self.sender).await?;
                         }
@@ -378,7 +385,7 @@ impl Transfer<'_> {
         }
     }
 
-    /// Schickt Konten und Rechte ganz, wenn sich dort etwas geändert hat.
+    /// Schickt Konten, Rechte und Einstellungen ganz, wenn sich dort etwas geändert hat.
     async fn send_rows(&mut self) -> Result<(), LinkError> {
         let store = &self.copier.store;
         if self.rows == Some(store.copy_revision().await?) {
@@ -400,11 +407,29 @@ impl Transfer<'_> {
             self.send_batch(&table, batch).await?;
         }
         let revision = copy.revision;
+        // Erst nach den Zeilen lesen: Der Schlüssel entsteht immer vor ihnen.
+        let oidc_key = self.sealed_oidc_key()?;
         self.sender
-            .send(&FirstMessage::RowsComplete { revision })
+            .send(&FirstMessage::RowsComplete { revision, oidc_key })
             .await?;
         self.rows = Some(revision);
         Ok(())
+    }
+
+    fn sealed_oidc_key(&self) -> Result<Option<Hex<Vec<u8>>>, LinkError> {
+        let key = self.copier.oidc.key_for_copy().unwrap_or_else(|error| {
+            // Alles andere soll trotzdem ankommen.
+            error!(
+                error = &error as &dyn std::error::Error,
+                "Server 2 bekommt den Schlüssel zum Client-Secret nicht, er ist nicht lesbar"
+            );
+            None
+        });
+        let Some(key) = key else {
+            return Ok(None);
+        };
+        let sealed = seal(&self.sealing_key, &key).ok_or(LinkError::Protocol)?;
+        Ok(Some(Hex(sealed)))
     }
 
     async fn send_batch(&mut self, table: &str, rows: Vec<Row>) -> Result<(), LinkError> {

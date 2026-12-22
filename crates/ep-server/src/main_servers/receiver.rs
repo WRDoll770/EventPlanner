@@ -35,8 +35,13 @@ use tokio::{
 };
 use tracing::{debug, error, info, warn};
 
-use super::UPLOADS;
-use crate::{auth::random_bytes, error::ApiError, server::AppState, sync::server_key};
+use super::{UPLOADS, seal::Opener};
+use crate::{
+    auth::{CopyError, random_bytes},
+    error::ApiError,
+    server::AppState,
+    sync::server_key,
+};
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
 const PING_EVERY: Duration = Duration::from_secs(20);
@@ -122,6 +127,21 @@ impl From<StoreError> for End {
     }
 }
 
+impl From<CopyError> for End {
+    fn from(error: CopyError) -> Self {
+        match error {
+            CopyError::Store(error) => error.into(),
+            CopyError::Key(error) => {
+                error!(
+                    error = &error as &dyn std::error::Error,
+                    "Der Schlüssel zum Client-Secret lässt sich nicht speichern"
+                );
+                Self::Fault(PeerFault::Internal)
+            }
+        }
+    }
+}
+
 impl From<FileStoreError> for End {
     fn from(error: FileStoreError) -> Self {
         error!(
@@ -152,6 +172,7 @@ async fn shake_hands<'a>(
         return Err(PeerFault::Version.into());
     }
     let key = server_key(state).await?;
+    let opener = Opener::generate();
     let handshake = PeerHandshake {
         offered: versions,
         version,
@@ -160,11 +181,13 @@ async fn shake_hands<'a>(
         first_nonce: nonce.0,
         second: key.public(),
         second_nonce: random_bytes(),
+        sealing_key: opener.sealing_key(),
     };
     let welcome = SecondMessage::Welcome {
         version,
         server: handshake.second,
         nonce: Hex(handshake.second_nonce),
+        sealing_key: handshake.sealing_key.clone(),
         signature: handshake.sign(Side::Second, key),
     };
     send(socket, &welcome).await?;
@@ -193,6 +216,7 @@ async fn shake_hands<'a>(
         number: state.receiving.begin(),
         first,
         own: key.public(),
+        opener,
         lists: Vec::new(),
         last: None,
         newest: 0,
@@ -270,6 +294,8 @@ struct Session<'a> {
     number: u64,
     first: PublicKey,
     own: PublicKey,
+    /// Öffnet, was Server 1 für diese Verbindung verschlüsselt hat.
+    opener: Opener,
     /// Alle bekannten Serverlisten. Sie sagen, wer eine ältere Bestätigung
     /// unterschrieben haben muss.
     lists: Vec<SignedServerList>,
@@ -283,8 +309,14 @@ struct Session<'a> {
 
 /// Was an Server 1 geht.
 enum Answer {
-    Message(SecondMessage),
+    Message(Box<SecondMessage>),
     Part(Part),
+}
+
+impl From<SecondMessage> for Answer {
+    fn from(message: SecondMessage) -> Self {
+        Self::Message(Box::new(message))
+    }
 }
 
 /// Was zu einer Datei ankommt.
@@ -336,11 +368,8 @@ impl Session<'_> {
         answers: &mpsc::Sender<Answer>,
         jobs: mpsc::Sender<FileJob>,
     ) -> Result<Infallible, End> {
-        let answer = async |message| {
-            answers
-                .send(Answer::Message(message))
-                .await
-                .map_err(|_| End::Gone)
+        let answer = async |message: SecondMessage| {
+            answers.send(message.into()).await.map_err(|_| End::Gone)
         };
         let mut tables: Vec<TableCopy> = Vec::new();
         // Vor `Begin` steht nicht fest, ab wo es weitergeht.
@@ -381,10 +410,12 @@ impl Session<'_> {
                         }),
                     }
                 }
-                (FirstMessage::RowsComplete { revision }, Some(_)) => {
+                (FirstMessage::RowsComplete { revision, oidc_key }, Some(_)) => {
+                    let oidc_key = self.open_key(oidc_key)?;
                     let turn = self.turn().await?;
                     let tables = std::mem::take(&mut tables);
-                    self.state.store.replace_with_copy(&tables).await?;
+                    let oidc = &self.state.copier.oidc;
+                    oidc.replace_with_copy(&tables, oidc_key.as_ref()).await?;
                     drop(turn);
                     answer(SecondMessage::RowsStored { revision }).await?;
                 }
@@ -411,15 +442,22 @@ impl Session<'_> {
                 }
                 (FirstMessage::PartWanted { hash, offset }, Some(_)) => {
                     let part = self.part(hash, offset).await?;
-                    let part = part.map_or(
-                        Answer::Message(SecondMessage::PartMissing { hash }),
-                        Answer::Part,
-                    );
+                    let part =
+                        part.map_or(SecondMessage::PartMissing { hash }.into(), Answer::Part);
                     answers.send(part).await.map_err(|_| End::Gone)?;
                 }
                 _ => return Err(PeerFault::BadMessage.into()),
             }
         }
+    }
+
+    fn open_key(&self, sealed: Option<Hex<Vec<u8>>>) -> Result<Option<[u8; 32]>, End> {
+        let Some(Hex(sealed)) = sealed else {
+            return Ok(None);
+        };
+        let key = self.opener.open(&sealed).ok_or(PeerFault::BadMessage)?;
+        let key = key.try_into().map_err(|_| PeerFault::BadMessage)?;
+        Ok(Some(key))
     }
 
     async fn add_lists(&mut self, new: Vec<SignedServerList>) -> Result<(), End> {
@@ -499,10 +537,7 @@ impl Session<'_> {
         }
         self.returned = Some(returned);
         let message = SecondMessage::Returned { receipts };
-        answers
-            .send(Answer::Message(message))
-            .await
-            .map_err(|_| End::Gone)
+        answers.send(message.into()).await.map_err(|_| End::Gone)
     }
 
     async fn returns_checked(
@@ -617,12 +652,8 @@ async fn store_files(
     mut jobs: mpsc::Receiver<FileJob>,
     answers: &mpsc::Sender<Answer>,
 ) -> Result<Infallible, End> {
-    let answer = async |message| {
-        answers
-            .send(Answer::Message(message))
-            .await
-            .map_err(|_| End::Gone)
-    };
+    let answer =
+        async |message: SecondMessage| answers.send(message.into()).await.map_err(|_| End::Gone);
     let mut current: Option<(FileInfo, Upload)> = None;
     loop {
         let (file, upload) = match jobs.recv().await.ok_or(End::Gone)? {
