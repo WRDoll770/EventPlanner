@@ -13,16 +13,18 @@ use rustls::{
     CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct, ServerConfig,
     ServerConnection, SignatureScheme,
     client::{
-        Resumption,
+        AlwaysResolvesClientRawPublicKeys, Resumption,
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     },
     crypto::{CryptoProvider, aws_lc_rs, verify_tls13_signature_with_raw_key},
     pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime},
-    server::AlwaysResolvesServerRawPublicKeys,
     version::TLS13,
 };
 
-use crate::identity::{Identity, id_of_public_key};
+use crate::{
+    identity::{Identity, id_of_public_key},
+    link::server_config,
+};
 
 /// So lange darf ein Gegenüber den ganzen Verbindungsaufbau hinziehen.
 const SERVER_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -39,16 +41,9 @@ pub struct KeyServer {
 
 impl KeyServer {
     pub fn bind(address: SocketAddr, identity: &Identity) -> io::Result<Self> {
-        let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-            .with_protocol_versions(&[&TLS13])
-            .map_err(io::Error::other)?
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
-                identity.certified_key(),
-            )));
         Ok(Self {
             listener: TcpListener::bind(address)?,
-            config: Arc::new(config),
+            config: Arc::new(server_config(identity)?),
         })
     }
 
@@ -95,21 +90,14 @@ fn answer(stream: TcpStream, config: Arc<ServerConfig>) -> io::Result<()> {
 /// berechnet ist, und mit dem geheimen Schlüssel genau diese Verbindung
 /// unterschreiben. Eine mitgeschnittene Antwort nützt einem Angreifer nichts.
 pub fn check_device(id: Id, address: SocketAddr, timeout: Duration) -> Result<(), CheckError> {
-    let provider = Arc::new(aws_lc_rs::default_provider());
-    let mut config = ClientConfig::builder_with_provider(Arc::clone(&provider))
-        .with_protocol_versions(&[&TLS13])
-        .map_err(CheckError::Protocol)?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(ExpectedDevice { id, provider }))
-        .with_no_client_auth();
-    config.enable_sni = false;
-    // Eine fortgesetzte Sitzung würde den Schlüssel nicht noch einmal prüfen.
-    config.resumption = Resumption::disabled();
-
-    // Wird weder geprüft noch gesendet, rustls verlangt aber einen Namen.
-    let name = ServerName::try_from("device.invalid").expect("fester, gültiger Name");
+    // Jedes Gerät verlangt auch von der Gegenseite einen Schlüssel. Ein neuer verrät
+    // nicht, wer hier nachsieht.
+    let throwaway = Identity::generate_pkcs8()
+        .and_then(|pkcs8| Identity::from_pkcs8(&pkcs8))
+        .map_err(|_| CheckError::Protocol(rustls::Error::FailedToGetRandomBytes))?;
+    let config = client_config(id, &throwaway).map_err(CheckError::Protocol)?;
     let mut connection =
-        ClientConnection::new(Arc::new(config), name).map_err(CheckError::Protocol)?;
+        ClientConnection::new(Arc::new(config), unused_name()).map_err(CheckError::Protocol)?;
 
     let started = Instant::now();
     let stream = TcpStream::connect_timeout(&address, timeout).map_err(CheckError::Unreachable)?;
@@ -120,6 +108,28 @@ pub fn check_device(id: Id, address: SocketAddr, timeout: Duration) -> Result<()
             .map_err(CheckError::from_io)?;
     }
     Ok(())
+}
+
+/// Einstellungen, um sich mit dem Schlüssel `own` genau mit dem Gerät `id` zu
+/// verbinden.
+pub(crate) fn client_config(id: Id, own: &Identity) -> Result<ClientConfig, rustls::Error> {
+    let provider = Arc::new(aws_lc_rs::default_provider());
+    let mut config = ClientConfig::builder_with_provider(Arc::clone(&provider))
+        .with_protocol_versions(&[&TLS13])?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(ExpectedDevice { id, provider }))
+        .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(
+            own.certified_key(),
+        )));
+    config.enable_sni = false;
+    // Eine fortgesetzte Sitzung würde den Schlüssel nicht noch einmal prüfen.
+    config.resumption = Resumption::disabled();
+    Ok(config)
+}
+
+/// Wird weder geprüft noch gesendet, rustls verlangt aber einen Namen.
+pub(crate) fn unused_name() -> ServerName<'static> {
+    ServerName::try_from("device.invalid").expect("fester, gültiger Name")
 }
 
 /// Nimmt nur den Schlüssel an, aus dem die erwartete Kennung berechnet ist.
@@ -161,12 +171,7 @@ impl ServerCertVerifier for ExpectedDevice {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls13_signature_with_raw_key(
-            message,
-            &SubjectPublicKeyInfoDer::from(cert.as_ref()),
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
+        verify_raw_key_signature(&self.provider, message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -178,6 +183,20 @@ impl ServerCertVerifier for ExpectedDevice {
     fn requires_raw_public_keys(&self) -> bool {
         true
     }
+}
+
+pub(crate) fn verify_raw_key_signature(
+    provider: &CryptoProvider,
+    message: &[u8],
+    public_key: &CertificateDer<'_>,
+    dss: &DigitallySignedStruct,
+) -> Result<HandshakeSignatureValid, rustls::Error> {
+    verify_tls13_signature_with_raw_key(
+        message,
+        &SubjectPublicKeyInfoDer::from(public_key.as_ref()),
+        dss,
+        &provider.signature_verification_algorithms,
+    )
 }
 
 /// Warum ein Gerät nicht bestätigt wurde.
@@ -192,7 +211,7 @@ pub enum CheckError {
 }
 
 impl CheckError {
-    fn from_io(error: io::Error) -> Self {
+    pub(crate) fn from_io(error: io::Error) -> Self {
         match error.get_ref().and_then(|inner| inner.downcast_ref()) {
             Some(rustls::Error::InvalidCertificate(_)) => Self::WrongKey,
             Some(other) => Self::Protocol(other.clone()),

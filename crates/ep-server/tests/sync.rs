@@ -692,7 +692,9 @@ async fn placeholder_says_nothing_about_the_file() {
     kim.connect(&server.address()).await;
     let secret = case(0xabcdef);
     kim.write(secret, "file.name", "Geheim.pdf").await;
-    kim.write(secret, "file.content", &format!("{} 77", "ab".repeat(32)))
+    // Kürzere Texte stehen manchmal zufällig in einer Prüfsumme oder Unterschrift.
+    let (id, hash) = (secret.object.to_string(), "ab".repeat(32));
+    kim.write(secret, "file.content", &format!("{hash} 77"))
         .await;
     converge(&server, &[&kim]).await;
 
@@ -704,7 +706,7 @@ async fn placeholder_says_nothing_about_the_file() {
     while places < 2 {
         let message = raw.receive().await;
         let text = message.to_json();
-        for part in ["Geheim", "file.", "abab", " 77", "abcdef"] {
+        for part in ["Geheim", "file.", &hash, " 77", &id] {
             assert!(!text.contains(part), "{text}");
         }
         let ServerMessage::Withheld(withheld) = message else {

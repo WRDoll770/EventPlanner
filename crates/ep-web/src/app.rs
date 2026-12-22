@@ -25,13 +25,14 @@ use crate::{
     quantity_dialog::QuantityDialog,
     refused::RefusedHint,
     route::Route,
-    session::{Connection, use_session},
+    session::{Connection, Session, use_session},
     sign_out_dialog::SignOutDialog,
     state::{AppState, Data, Dialog, app_state},
     stock_dialog::StockDialog,
     stock_list::StockList,
     stock_page::StockPage,
     task_dialog::TaskDialog,
+    temp_share::{SharePage, Sharing, use_sharing},
     theme::ThemeChoice,
     unit_dialog::UnitDialog,
     wiki_dialog::WikiDialog,
@@ -44,6 +45,7 @@ use crate::{
 pub fn App() -> impl IntoView {
     let state = AppState::start(use_session());
     provide_context(state);
+    provide_context(Sharing::start(use_session()));
     let route = RwSignal::new(current_route());
     let listener = window_event_listener(ev::hashchange, move |_| route.set(current_route()));
     on_cleanup(move || listener.remove());
@@ -119,6 +121,7 @@ pub fn App() -> impl IntoView {
                         Route::WikiHistory(id) => view! { <WikiHistory id /> }.into_any(),
                         Route::Conflicts => view! { <ConflictPage /> }.into_any(),
                         Route::Deleted => view! { <DeletedList /> }.into_any(),
+                        Route::Share => view! { <SharePage /> }.into_any(),
                         Route::People => view! { <PeoplePage /> }.into_any(),
                         Route::LoginService => view! { <LoginServicePage /> }.into_any(),
                         Route::Account => view! { <AccountPage /> }.into_any(),
@@ -184,7 +187,15 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                 | Route::Dmx(_)
         )
     };
-    let is_admin = use_session().is_admin;
+    let Session {
+        is_admin,
+        may_share,
+        ..
+    } = use_session();
+    let sharing = use_sharing();
+    let on_share = move || route.get() == Route::Share;
+    // Was gerade läuft, bleibt erreichbar, auch wenn das Recht inzwischen fehlt.
+    let shows_share = Memo::new(move |_| may_share.get() || !sharing.shares.read().is_empty());
     let on_people = move || matches!(route.get(), Route::People | Route::LoginService);
     let on_deleted = move || route.get() == Route::Deleted;
     let on_stock = move || matches!(route.get(), Route::Stock | Route::StockItem(_));
@@ -225,6 +236,15 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                 >
                     "Wiki"
                 </a>
+                <Show when=move || shows_share.get()>
+                    <a
+                        href=Route::Share.to_string()
+                        class:on=on_share
+                        aria-current=move || on_share().then_some("page")
+                    >
+                        "Kurz teilen"
+                    </a>
+                </Show>
                 {state
                     .chat
                     .me()

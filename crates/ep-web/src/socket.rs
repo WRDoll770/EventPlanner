@@ -1,6 +1,8 @@
-use ep_sync::ClientMessage;
+//! Verbindungen zum Hauptserver, die offen bleiben.
+
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures_util::{Stream, StreamExt};
+use js_sys::Uint8Array;
 use leptos::prelude::document;
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{MessageEvent, Url, WebSocket};
@@ -23,16 +25,32 @@ pub struct Socket {
     _handlers: Handlers,
 }
 
+/// Sendet, solange der [`Socket`] dazu offen ist. Danach geht alles verloren.
+#[derive(Clone)]
+pub struct Outgoing(WebSocket);
+
+impl Outgoing {
+    pub fn send(&self, text: &str) {
+        let _ = self.0.send_with_str(text);
+    }
+
+    pub fn send_bytes(&self, bytes: &Uint8Array) {
+        let _ = self.0.send_with_array_buffer_view(bytes);
+    }
+}
+
 struct Handlers {
     _on_event: Closure<dyn FnMut(web_sys::Event)>,
     _on_message: Closure<dyn FnMut(MessageEvent)>,
 }
 
 impl Socket {
+    /// `path` ist eine Adresse des Servers, von dem die Seite stammt.
+    ///
     /// `None`, wenn der Browser die Verbindung gar nicht erst versucht.
-    pub fn open() -> Option<Self> {
+    pub fn open(path: &str) -> Option<Self> {
         let page = document().base_uri().ok()??;
-        let url = Url::new_with_base("api/sync", &page).ok()?;
+        let url = Url::new_with_base(path, &page).ok()?;
         url.set_protocol(if url.protocol() == "https:" {
             "wss:"
         } else {
@@ -58,8 +76,13 @@ impl Socket {
 
     /// Scheitert das Senden, ist die Verbindung zu. Das meldet dann
     /// [`Self::next`].
-    pub fn send(&self, message: &ClientMessage) {
-        let _ = self.socket.send_with_str(&message.to_json());
+    pub fn send(&self, text: &str) {
+        let _ = self.socket.send_with_str(text);
+    }
+
+    /// Zum Senden aus einer Aufgabe, die neben der Verbindung läuft.
+    pub fn outgoing(&self) -> Outgoing {
+        Outgoing(self.socket.clone())
     }
 
     pub async fn next(&mut self) -> SocketEvent {
