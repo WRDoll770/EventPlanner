@@ -2,6 +2,7 @@
 
 mod address;
 mod connection;
+mod servers;
 
 use std::{error::Error, fmt, sync::Arc, time::Duration};
 

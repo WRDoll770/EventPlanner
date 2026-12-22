@@ -172,7 +172,7 @@ pub async fn count_revisions(pool: &SqlitePool) -> Result<(), StoreError> {
     Ok(())
 }
 
-async fn read_revision(connection: &mut SqliteConnection) -> Result<i64, StoreError> {
+pub async fn read_revision(connection: &mut SqliteConnection) -> Result<i64, StoreError> {
     Ok(sqlx::query_scalar("SELECT revision FROM copy_revision")
         .fetch_one(connection)
         .await?)

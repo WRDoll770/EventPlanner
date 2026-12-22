@@ -1,4 +1,7 @@
-//! Das Verbinden von Server 1 zu Server 2, bis beide wissen, mit wem sie reden.
+//! Das Verbinden der Hauptserver, bis beide wissen, mit wem sie reden.
+//!
+//! Meist verbindet sich Server 1. Nur um eine neue Serverliste mitzuteilen, tut es
+//! auch Server 2. In den Nachrichten heißt immer „Server 1“, wer sich verbindet.
 
 use std::{error::Error, fmt, time::Duration};
 
@@ -13,6 +16,7 @@ use ep_sync::{
 };
 use tokio::time::timeout;
 
+use super::interim::TakeError;
 use crate::{auth::random_bytes, sync::FormerError};
 
 /// So lange darf das Verbinden insgesamt dauern.
@@ -22,7 +26,7 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct Greeted {
     pub sender: PeerSender,
     pub receiver: PeerReceiver,
-    pub second: PublicKey,
+    pub other: PublicKey,
     /// Damit verschlüsselt Server 1 Geheimnisse für diese Verbindung.
     pub sealing_key: String,
     pub lists: Vec<SignedServerList>,
@@ -121,7 +125,7 @@ async fn greet_unlimited(
     Ok(Greeted {
         sender,
         receiver,
-        second,
+        other: second,
         sealing_key: handshake.sealing_key,
         lists,
         last,
@@ -176,8 +180,11 @@ pub enum LinkError {
     Fault(PeerFault),
     /// Beide haben verschiedene Serverlisten mit derselben Nummer.
     ListConflict(Term),
-    /// Server 2 kennt eine neuere Serverliste, etwa nach einer Beförderung.
+    /// Server 2 kennt eine neuere Serverliste, die dieser Server nicht von selbst
+    /// übernehmen darf.
     NewerList,
+    /// Die neuere Liste gibt diesem Server eine andere Rolle.
+    Replaced,
     Role(RoleChangeError),
     Store(StoreError),
     Files(FileStoreError),
@@ -204,6 +211,7 @@ impl fmt::Display for LinkError {
                 "Server 2 hat eine neuere Serverliste. Dieser Server ist vielleicht nicht \
                  mehr Server 1. Bis ein Admin das geklärt hat, wird nichts übertragen",
             ),
+            Self::Replaced => f.write_str("Die Hauptserver haben ihre Rollen gewechselt"),
             Self::Role(error) => error.fmt(f),
             Self::Store(error) => error.fmt(f),
             Self::Files(error) => error.fmt(f),
@@ -257,6 +265,15 @@ impl From<FormerError> for LinkError {
         match error {
             FormerError::NotGenuine => Self::BadSignature,
             FormerError::Store(error) => Self::Store(error),
+        }
+    }
+}
+
+impl From<TakeError> for LinkError {
+    fn from(error: TakeError) -> Self {
+        match error {
+            TakeError::BadSignature => Self::BadSignature,
+            TakeError::Store(error) => Self::Store(error),
         }
     }
 }

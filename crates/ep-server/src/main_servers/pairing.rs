@@ -1,12 +1,16 @@
 //! Ein Admin auf Server 1 verbindet einen neuen, leeren Server als Server 2 oder
-//! findet Server 2 nach dem Einspielen eines Backups wieder.
+//! findet Server 2 nach dem Einspielen eines Backups wieder. Danach gleichen beide
+//! bei jedem Verbinden ihre Serverlisten ab.
 
-use ep_core::{MainServer, Person, RoleChangeError, ServerList, SignedServerList};
+use ep_core::{
+    ListComparison, MainServer, Person, RoleChangeError, ServerList, SignedServerList,
+    compare_lists,
+};
 use ep_store::Store;
-use ep_sync::{PublicKey, SecretKey, forgotten_lists};
-use tracing::info;
+use ep_sync::{PublicKey, SecretKey, accept_lists, forgotten_lists};
+use tracing::{info, warn};
 
-use super::link::{Expected, LinkError, greet, send_lists};
+use super::link::{Expected, Greeted, LinkError, greet, send_lists};
 use crate::{auth::normalize_code, server::AppState, sync::server_key};
 
 /// Verbindet den Server unter `address`, wenn `code` aus seinem Protokoll stammt.
@@ -38,7 +42,7 @@ pub async fn pair(
         })
     });
     let second = MainServer {
-        key: greeted.second.into(),
+        key: greeted.other.into(),
         address,
     };
     let list = base.connect_second(actor, own_key, second)?;
@@ -66,31 +70,94 @@ pub async fn pair(
 /// früher selbst unterschrieben hat.
 pub async fn reconnect(state: &AppState, address: &str) -> Result<(), LinkError> {
     let known = state.store.server_list().await?;
-    if known.is_some_and(|list| list.second().is_some()) {
+    if known.as_ref().is_some_and(|list| list.second().is_some()) {
         return Err(RoleChangeError::SecondServerExists.into());
     }
     let key = server_key(state).await?;
     let greeted = greet(address, key, Expected::Lists).await?;
-    recover_lists(&state.store, key, greeted.second, &greeted.lists).await
+    let known = known.as_ref();
+    adopt_lists(&state.store, key, known, greeted.other, &greeted.lists).await
 }
 
-/// Übernimmt von Server 2 neuere Serverlisten, wenn dieser Server danach immer
-/// noch Server 1 ist.
+/// Gleicht die Serverlisten ab. Danach haben beide Server dieselben.
+///
+/// Ist dieser Server nach der neuesten nicht mehr Server 1, kommt
+/// [`LinkError::Replaced`]. Die neue Rolle gilt dann schon.
+pub async fn exchange_lists(
+    store: &Store,
+    key: &SecretKey,
+    greeted: &mut Greeted,
+) -> Result<(), LinkError> {
+    let ours = store.server_lists().await?;
+    match compare_lists(&ours, &greeted.lists) {
+        ListComparison::Same => Ok(()),
+        ListComparison::TheirsIsOlder(known) => {
+            let is_new = |term| known.is_none_or(|known| term > known);
+            let missing = ours.into_iter().filter(|s| is_new(s.list.term()));
+            send_lists(
+                &mut greeted.sender,
+                &mut greeted.receiver,
+                missing.collect(),
+            )
+            .await
+        }
+        ListComparison::TheirsIsNewer => {
+            let known = ours.last().map(|signed| &signed.list);
+            adopt_lists(store, key, known, greeted.other, &greeted.lists).await
+        }
+        ListComparison::Conflict(term) => Err(LinkError::ListConflict(term)),
+    }
+}
+
+/// Übernimmt neuere Serverlisten, etwa nach einer Beförderung oder dem Einspielen
+/// eines Backups. Unterschrieben haben muss sie einer der bekannten Hauptserver.
+async fn adopt_lists(
+    store: &Store,
+    key: &SecretKey,
+    known: Option<&ServerList>,
+    other: PublicKey,
+    received: &[SignedServerList],
+) -> Result<(), LinkError> {
+    // Ohne eine bekannte Liste ist der andere ein Fremder. Von ihm lässt sich
+    // dieser Server die Rolle nicht nehmen.
+    let Some(known) = known else {
+        return recover_lists(store, key, other, received).await;
+    };
+    let missing = received.iter().filter(|s| s.list.term() > known.term());
+    let missing: Vec<_> = missing.cloned().collect();
+    let newest = accept_lists(Some(known), &missing).map_err(|_| LinkError::BadSignature)?;
+    let newest = newest.ok_or(LinkError::Protocol)?;
+    let own_role = newest.role_of(key.public().into());
+    if own_role.is_none() || newest.role_of(other.into()).is_none() {
+        return Err(LinkError::NewerList);
+    }
+    if !store.add_server_lists(Some(known.term()), &missing).await? {
+        // Die Liste hat sich gerade geändert. Der nächste Versuch beginnt neu.
+        return Err(LinkError::Lost);
+    }
+    if own_role == known.role_of(key.public().into()) {
+        info!("Die Serverliste ist wieder auf dem neuesten Stand");
+        return Ok(());
+    }
+    warn!("Inzwischen haben die Hauptserver andere Rollen. Dieser Server übernimmt seine neue");
+    Err(LinkError::Replaced)
+}
+
+/// Übernimmt nach dem Einspielen eines Backups von Server 2 die vergessenen
+/// Serverlisten, wenn dieser Server danach immer noch Server 1 ist.
 ///
 /// Wurde Server 2 inzwischen befördert, ändert sich hier nichts. Sonst gäbe es
 /// zwei Server, die endgültig bestätigen.
-pub async fn recover_lists(
+async fn recover_lists(
     store: &Store,
     key: &SecretKey,
     second: PublicKey,
     received: &[SignedServerList],
 ) -> Result<(), LinkError> {
-    let known = store.server_list().await?;
-    let missing = forgotten_lists(key.public(), second, known.as_ref(), received)
+    let missing = forgotten_lists(key.public(), second, None, received)
         .map_err(|_| LinkError::BadSignature)?
         .ok_or(LinkError::NewerList)?;
-    let term = known.map(|list| list.term());
-    if !store.add_server_lists(term, &missing).await? {
+    if !store.add_server_lists(None, &missing).await? {
         // Die Liste hat sich gerade geändert. Der nächste Versuch beginnt neu.
         return Err(LinkError::Lost);
     }

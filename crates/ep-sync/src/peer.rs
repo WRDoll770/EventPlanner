@@ -1,7 +1,8 @@
 //! Protokoll zwischen den beiden Hauptservern.
 //!
 //! Server 1 baut die Verbindung auf und schickt alles, Server 2 speichert es und
-//! meldet, was angekommen ist. Den Ablauf beschreibt `docs/ZWEITER-SERVER.md`.
+//! meldet, was angekommen ist. Nach einem Wechsel der Rollen kann auch Server 2 sich
+//! melden, aber nur, um die Serverlisten auszutauschen. Den Ablauf beschreibt `docs/ZWEITER-SERVER.md`.
 
 mod connection;
 mod message;
@@ -10,7 +11,7 @@ pub use crate::hex::Hex;
 pub use connection::{
     ConnectError, Lost, PeerReceiver, PeerSender, SecondFrame, connect, normalize_address,
 };
-pub use message::{FileHash, FileInfo, FirstMessage, Row, SecondMessage};
+pub use message::{FileHash, FileInfo, FirstMessage, InterimEntry, Row, SecondMessage};
 
 use std::{error::Error, fmt};
 
@@ -26,7 +27,7 @@ use crate::{
 /// Unter diesem Pfad nimmt Server 2 die Verbindung an.
 pub const PATH: &str = "/api/peer";
 /// Versionen dieses Protokolls, die das Programm versteht, die neueste zuletzt.
-pub const SUPPORTED_VERSIONS: &[u32] = &[3];
+pub const SUPPORTED_VERSIONS: &[u32] = &[4];
 /// So groß ist ein Stück einer Datei höchstens.
 pub const PART: usize = 256 * 1024;
 

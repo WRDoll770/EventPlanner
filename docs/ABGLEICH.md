@@ -112,9 +112,13 @@ Der Server prüft die Unterschrift des Geräts und merkt sich dessen Schlüssel.
 
 `standing` sagt, ob ein Server endgültig (`final`) oder nur vorläufig (`provisional`) antwortet. Nach einer vorläufigen Antwort bleibt der Eintrag im Postausgang. Das Gerät sendet ihn auf dieser Verbindung nicht noch einmal, auf der nächsten schon.
 
-`term` ist die Nummer der Serverliste aus `ep_core::Term`. Mit einem Server, der eine ältere Liste hat als das Gerät, gleicht es nicht ab. Ein einzelner Hauptserver bleibt bei der ersten Nummer. Mit dem Verbinden von Server 2 steigt sie. Geräte gleichen bisher nur mit Server 1 ab, und der antwortet immer endgültig.
+`term` ist die Nummer der Serverliste aus `ep_core::Term`. Mit einem Server, der eine ältere Liste hat als das Gerät, gleicht es nicht ab. Ein einzelner Hauptserver bleibt bei der ersten Nummer. Mit dem Verbinden von Server 2 und jedem Wechsel der Rollen steigt sie.
 
-Ältere Nummern in einzelnen Bestätigungen sind in Ordnung, solange sie direkt vom heutigen Server 1 kommen, denn dann hat er den Eintrag. Leitet jemand anderes Bestätigungen weiter (#30, #31, #81), muss das Gerät sie zusätzlich mit `ServerList::check_confirmation` prüfen.
+Mit `ready` schickt der Server alle unterschriebenen Serverlisten. Das Gerät übernimmt neuere, wenn ein bekannter Hauptserver sie unterschrieben hat, und prüft, ob der Server nach der neuesten so antworten darf: Server 1 endgültig, Server 2 nur vorläufig. Geräte, die Serverlisten nicht verstehen, sagen das in `proof`. Sie bekommen von Server 2 und nach einem Wechsel die Aufforderung, sich zu aktualisieren.
+
+Ältere Nummern in einzelnen Bestätigungen sind in Ordnung, solange sie direkt vom heutigen Server 1 kommen, denn dann hat er den Eintrag. Unterschrieben haben muss sie, wer damals Server 1 war. Springt Server 2 ein, gibt er auch Bestätigungen von Server 1 aus seiner Kopie weiter. Leitet jemand anderes welche weiter (#30, #31), muss das Gerät sie zusätzlich mit `ServerList::check_confirmation` prüfen.
+
+Wer einspringt, nennt keinen Datenstand. Kennt er die letzte Bestätigung des Geräts nicht, beginnt das Gerät deshalb nicht von vorn, denn ihm fehlt vielleicht nur das Neueste von Server 1.
 
 Bestätigte Änderungen löscht ein Gerät nur, wenn die Person eine Datei nicht mehr sehen darf. Für alles andere ist Regel 1 des Modells für zwei Hauptserver damit eingehalten. Geht eine verborgene Änderung auf dem Server verloren, kann dieses Gerät sie nicht zurückbringen, wohl aber jedes andere mit Zugriff.
 

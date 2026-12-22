@@ -3,10 +3,11 @@
 use std::collections::BTreeSet;
 
 use ep_core::{
-    Accepted, Action, ChangeContent, Choice, Confirmation, Decision, Entry, Field, Id, ObjectRef,
-    Permission, Place, Refusal, Scope, Term, Timestamp, Value, WallTime,
+    Accepted, Action, ChangeContent, Choice, Confirmation, Decision, Entry, Field, Id, MainServer,
+    ObjectRef, Permission, Place, Refusal, Scope, ServerList, SignedServerList, Term, Timestamp,
+    Value, WallTime,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
 use crate::{
     EntryDigest, PublicKey,
@@ -32,6 +33,8 @@ pub enum ClientMessage {
         data_state: Option<IdText>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         withheld: Option<Vec<u64>>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        understands_lists: bool,
     },
     Push {
         entries: Vec<SignedEntry>,
@@ -62,6 +65,8 @@ pub enum ServerMessage {
         resumed: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data_state: Option<DataStateText>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty", with = "server_lists")]
+        lists: Vec<SignedServerList>,
     },
     Confirmed {
         receipts: Vec<Receipt>,
@@ -606,6 +611,7 @@ impl From<&super::ClientMessage> for ClientMessage {
                 last: proof.last.as_ref().map(Into::into),
                 data_state: proof.data_state.map(IdText),
                 withheld: proof.withheld.clone(),
+                understands_lists: proof.understands_lists,
             },
             super::ClientMessage::Push(entries) => Self::Push {
                 entries: entries.iter().map(Into::into).collect(),
@@ -634,11 +640,13 @@ impl From<ClientMessage> for super::ClientMessage {
                 last,
                 data_state,
                 withheld,
+                understands_lists,
             } => Self::Proof(super::Proof {
                 signature: signature.into(),
                 last: last.map(Into::into),
                 data_state: data_state.map(|id| id.0),
                 withheld,
+                understands_lists,
             }),
             ClientMessage::Push { entries } => {
                 Self::Push(entries.into_iter().map(Into::into).collect())
@@ -666,9 +674,11 @@ impl From<&super::ServerMessage> for ServerMessage {
             super::ServerMessage::Ready {
                 resumed,
                 data_state,
+                lists,
             } => Self::Ready {
                 resumed: *resumed,
                 data_state: data_state.map(Into::into),
+                lists: lists.clone(),
             },
             super::ServerMessage::Confirmed(receipts) => Self::Confirmed {
                 receipts: receipts.iter().map(Into::into).collect(),
@@ -709,9 +719,11 @@ impl From<ServerMessage> for super::ServerMessage {
             ServerMessage::Ready {
                 resumed,
                 data_state,
+                lists,
             } => Self::Ready {
                 resumed,
                 data_state: data_state.map(Into::into),
+                lists,
             },
             ServerMessage::Confirmed { receipts } => {
                 Self::Confirmed(receipts.into_iter().map(Into::into).collect())
@@ -724,6 +736,84 @@ impl From<ServerMessage> for super::ServerMessage {
             }
             ServerMessage::Fault { reason } => Self::Fault(reason),
         }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct ServerText {
+    key: Hex<[u8; 32]>,
+    address: String,
+}
+
+impl From<&MainServer> for ServerText {
+    fn from(server: &MainServer) -> Self {
+        Self {
+            key: Hex(server.key.0),
+            address: server.address.clone(),
+        }
+    }
+}
+
+impl From<ServerText> for MainServer {
+    fn from(text: ServerText) -> Self {
+        Self {
+            key: ep_core::PublicKey(text.key.0),
+            address: text.address,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct ListText {
+    term: TermText,
+    first: ServerText,
+    second: Option<ServerText>,
+    signer: Hex<[u8; 32]>,
+    signature: Hex<Vec<u8>>,
+}
+
+impl From<&SignedServerList> for ListText {
+    fn from(signed: &SignedServerList) -> Self {
+        Self {
+            term: signed.list.term().into(),
+            first: signed.list.first().into(),
+            second: signed.list.second().map(Into::into),
+            signer: Hex(signed.signer.0),
+            signature: (&signed.signature).into(),
+        }
+    }
+}
+
+impl TryFrom<ListText> for SignedServerList {
+    type Error = ep_core::RoleChangeError;
+
+    fn try_from(text: ListText) -> Result<Self, Self::Error> {
+        let second = text.second.map(Into::into);
+        Ok(Self {
+            list: ServerList::from_parts(text.term.into(), text.first.into(), second)?,
+            signer: ep_core::PublicKey(text.signer.0),
+            signature: text.signature.into(),
+        })
+    }
+}
+
+pub mod server_lists {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(
+        lists: &[SignedServerList],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(lists.iter().map(ListText::from))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<SignedServerList>, D::Error> {
+        Vec::<ListText>::deserialize(deserializer)?
+            .into_iter()
+            .map(|text| text.try_into().map_err(Error::custom))
+            .collect()
     }
 }
 

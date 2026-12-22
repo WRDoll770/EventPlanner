@@ -293,9 +293,9 @@ async fn there_is_only_one_local_admin_and_no_second_setup() {
         "password": "Kabeltrommel-81",
     });
     let refused = async || {
+        // Server 2 leitet auch das weiter, und Server 1 ist schon eingerichtet.
         let (status, body) = send(&pair.second, "POST", "/api/setup", "", &setup).await;
-        assert_eq!(status, 503, "{body}");
-        assert!(body.to_string().contains(&pair.first.address()), "{body}");
+        assert_eq!(status, 409, "{body}");
     };
     refused().await;
     pair.complete().await;
@@ -318,18 +318,6 @@ async fn there_is_only_one_local_admin_and_no_second_setup() {
             .is_err()
     );
 
-    // Auch sonst ändert dort niemand etwas, was die Kopie überschreiben würde.
-    let cookie = pair.first.cookie(KIM).await;
-    pair.assert_same().await;
-    let account = json!({ "name": "Neu", "password": "Kabeltrommel-81" });
-    for (method, path) in [
-        ("POST", "/api/accounts"),
-        ("POST", "/api/session"),
-        ("GET", "/api/sync"),
-    ] {
-        let (status, body) = send(&pair.second, method, path, &cookie, &account).await;
-        assert_eq!(status, 503, "{path}: {body}");
-    }
     let (status, _) = send(&pair.second, "GET", "/health", "", &Value::Null).await;
     assert_eq!(status, 200);
 }

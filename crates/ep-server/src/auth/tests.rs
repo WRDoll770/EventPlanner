@@ -264,6 +264,8 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         | "/api/server"
         | "/api/sync"
         | "/api/main-servers"
+        | "/api/main-servers/swap"
+        | "/api/main-servers/promote"
         | "/api/peer"
         | "/api/app-passwords/{user}"
         | "/api/accounts/{account}"
@@ -424,7 +426,9 @@ async fn no_endpoint_makes_an_admin() {
         // Die Einrichtung ist schon abgeschlossen. Die Anmeldung über OIDC braucht
         // einen Anbieter, ihre Tests stehen in `oidc/tests.rs`. Der Abgleich
         // braucht eine echte Verbindung, siehe `tests/sync.rs`,
-        // genauso der zweite Hauptserver, siehe `tests/two_servers.rs`. Den Kalender öffnet nur ein App-Passwort, siehe `tests/caldav.rs`.
+        // genauso der zweite Hauptserver, siehe `tests/two_servers.rs` und
+        // `tests/failover.rs`. Den Kalender öffnet nur ein App-Passwort, siehe
+        // `tests/caldav.rs`.
         let cannot_succeed = [
             "/api/setup",
             "/api/sync",
@@ -436,6 +440,8 @@ async fn no_endpoint_makes_an_admin() {
             "/api/peer",
             "/api/main-servers/second",
             "/api/main-servers/second/reconnect",
+            "/api/main-servers/swap",
+            "/api/main-servers/promote",
             "/api/oidc/login",
             "/api/oidc/app-login",
             "/api/oidc/app-session",

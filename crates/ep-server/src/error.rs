@@ -4,7 +4,8 @@ use axum::{
     response::{Html, IntoResponse, Response},
 };
 use ep_core::{
-    AccessDenied, AccountName, Denied, InvalidAccountName, MustWait, SetupAlreadyCompleted,
+    AccessDenied, AccountName, Denied, InvalidAccountName, MustWait, RoleChangeError,
+    SetupAlreadyCompleted,
 };
 use ep_store::{NotChosen, StoreError};
 use ep_sync::{client::BadAddress, peer::PeerFault};
@@ -81,8 +82,14 @@ pub enum ApiError {
     OidcNotTested,
     /// Die Probeanmeldung gehört nicht zu den aktuellen Einstellungen.
     OidcTrialOutdated,
-    /// Dieser Server ist Server 2. Mit der Adresse von Server 1.
-    SecondServer(String),
+    /// Server 2 springt ein, und das hier darf nur Server 1.
+    NeedsFirstServer,
+    /// Server 2 leitet weiter, aber Server 1 antwortet gerade nicht.
+    FirstServerGone,
+    /// Die Rollen der Hauptserver ändern sich gerade.
+    ServerChanging,
+    /// Die Rollen lassen sich so nicht ändern.
+    Role(RoleChangeError),
     BadAddress(BadAddress),
     /// Das Gerät hat nicht bewiesen, dass ihm sein Schlüssel gehört, oder dieser
     /// gehört schon zu einem anderen Konto.
@@ -138,9 +145,13 @@ impl ApiError {
             | Self::OidcTrialOutdated => StatusCode::CONFLICT,
             Self::MustWait(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::NeedsWebSocket => StatusCode::UPGRADE_REQUIRED,
-            Self::Busy | Self::OidcUnavailable | Self::SecondServer(_) => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            Self::Busy
+            | Self::OidcUnavailable
+            | Self::NeedsFirstServer
+            | Self::FirstServerGone
+            | Self::ServerChanging => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Role(RoleChangeError::NotAdmin) => StatusCode::FORBIDDEN,
+            Self::Role(_) => StatusCode::CONFLICT,
             Self::BadAddress(_) | Self::TempServerNotChosen(NotChosen::NoProjects) => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
@@ -229,11 +240,18 @@ impl ApiError {
             Self::OidcTrialOutdated => {
                 "Diese Probeanmeldung gilt nicht mehr. Bitte starte sie noch einmal"
             }
-            Self::SecondServer(first) => {
-                return format!(
-                    "Dieser Server hält nur eine Kopie. Bitte nutze den Hauptserver {first}"
-                );
+            Self::NeedsFirstServer => {
+                "Server 1 ist gerade nicht erreichbar, und so lange geht das nicht. \
+                 Anmelden, Arbeiten und Sperren gehen weiter"
             }
+            Self::FirstServerGone => {
+                "Server 1 ist gerade nicht erreichbar. Bitte versuch es gleich noch einmal, \
+                 Server 2 springt nach wenigen Sekunden ein"
+            }
+            Self::ServerChanging => {
+                "Die Hauptserver wechseln sich gerade ab. Bitte versuch es gleich noch einmal"
+            }
+            Self::Role(error) => return error.to_string(),
             Self::BadAddress(error) => return error.to_string(),
             Self::WrongDeviceKey => "Dieses Gerät konnte sich nicht ausweisen",
             Self::TempServerNotChosen(error) => return error.to_string(),
@@ -288,6 +306,9 @@ pub fn escape_html(text: &str) -> String {
 
 impl From<StoreError> for ApiError {
     fn from(error: StoreError) -> Self {
+        if matches!(error, StoreError::RolesChanged) {
+            return Self::ServerChanging;
+        }
         Self::internal(&error)
     }
 }
@@ -298,6 +319,12 @@ impl From<LinkError> for ApiError {
             LinkError::Store(error) => error.into(),
             error => Self::NotConnected(error),
         }
+    }
+}
+
+impl From<RoleChangeError> for ApiError {
+    fn from(error: RoleChangeError) -> Self {
+        Self::Role(error)
     }
 }
 

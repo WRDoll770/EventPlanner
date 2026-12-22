@@ -439,6 +439,17 @@ impl Store {
         Ok(())
     }
 
+    /// Konten, deren letzte Anmeldung der Anbieter für ungültig erklärt hat. Sie
+    /// dürfen erst nach einer neuen wieder etwas.
+    pub async fn revoked_oidc_accounts(&self) -> Result<Vec<Id>, StoreError> {
+        sqlx::query("SELECT account FROM oidc_logins WHERE checked_at = 0")
+            .fetch_all(&self.pool)
+            .await?
+            .iter()
+            .map(|row| read_id(row, "account"))
+            .collect()
+    }
+
     /// Beendet alles, was dieses Konto über den OIDC-Anbieter geöffnet hat, weil ihm
     /// dort die Rolle für den Zugang fehlt: alle Sitzungen, und App-Passwörter gelten
     /// bis zur nächsten Anmeldung nicht mehr. Rechte und Einträge bleiben.
@@ -529,7 +540,7 @@ impl Store {
 /// Nachfragen immer die neueste stehen. Anmelden kann sich damit niemand mehr. Der
 /// Server erfährt so aber auch dann von einer Sperre, wenn die Person nur noch den
 /// Kalender nutzt.
-async fn delete_expired_sessions(
+pub async fn delete_expired_sessions(
     connection: &mut SqliteConnection,
     now: WallTime,
 ) -> Result<(), StoreError> {

@@ -1,0 +1,605 @@
+//! Prüft mit zwei echten Servern, dass Server 2 weiterleitet, bei einem Ausfall
+//! einspringt und danach nichts fehlt.
+
+mod common;
+
+use common::{ALEX, Device, KIM, Mode, Proxy, Server, case, eventually, http, title};
+use ep_core::{AccountName, ConflictView, Permission, Role};
+use ep_store::Snapshot;
+use ep_sync::client::device_key;
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+};
+
+const EDIT: &[Permission] = &[Permission::EditProjects];
+const PASSWORD: &str = "Kabeltrommel-81";
+
+/// Zwei verbundene Server und die Leitungen zwischen ihnen.
+struct Pair {
+    first: Server,
+    second: Server,
+    to_first: Proxy,
+    to_second: Proxy,
+    /// Anmeldung des Admins, gültig auf beiden.
+    admin: String,
+}
+
+impl Pair {
+    async fn new() -> Self {
+        let first = Server::start(EDIT).await;
+        let second = Server::start_empty().await;
+        let pair = Self {
+            to_first: Proxy::start(&first).await,
+            to_second: Proxy::start(&second).await,
+            admin: first.cookie(KIM).await,
+            first,
+            second,
+        };
+        let body = json!({
+            "address": pair.to_second.address(),
+            "code": pair.second.code(),
+            "own_address": pair.to_first.address(),
+        });
+        let path = "/api/main-servers/second";
+        assert_eq!(pair.as_admin(&pair.first, "POST", path, body).await.0, 201);
+        pair.same().await;
+        pair
+    }
+
+    async fn as_admin(
+        &self,
+        server: &Server,
+        method: &str,
+        path: &str,
+        body: Value,
+    ) -> (u16, Value) {
+        send(server, method, path, &self.admin, body).await
+    }
+
+    fn addresses(&self) -> Vec<String> {
+        vec![self.first.address(), self.second.address()]
+    }
+
+    /// Ein Gerät von Alex, das zuerst Server 1 versucht und dann Server 2.
+    async fn device(&self) -> Device {
+        let mut device = Device::new(&self.first, ALEX).await;
+        self.same().await;
+        device.connect_to(self.addresses()).await;
+        device.online().await;
+        device
+    }
+
+    fn cut(&self) {
+        self.to_first.set(Mode::Down);
+        self.to_second.set(Mode::Down);
+    }
+
+    fn reconnect(&self) {
+        self.to_first.set(Mode::Open);
+        self.to_second.set(Mode::Open);
+    }
+
+    async fn restart_first(&mut self) {
+        self.first.restart().await;
+        self.to_first.forward_to(&self.first);
+    }
+
+    async fn restart_second(&mut self) {
+        self.second.restart().await;
+        self.to_second.forward_to(&self.second);
+    }
+
+    /// Wartet, bis beide Datenbanken dasselbe enthalten.
+    async fn same(&self) {
+        eventually("beide Server haben dasselbe", async || {
+            let (one, two) = (&self.first.store, &self.second.store);
+            let is_same = one.confirmations_after(0, 10_000).await.unwrap()
+                == two.confirmations_after(0, 10_000).await.unwrap()
+                && one.server_copy().await.unwrap().tables
+                    == two.server_copy().await.unwrap().tables
+                && one.server_lists().await.unwrap() == two.server_lists().await.unwrap()
+                && one.former_confirmations(1).await.unwrap().is_empty()
+                && two.former_confirmations(1).await.unwrap().is_empty();
+            is_same.then_some(())
+        })
+        .await;
+    }
+
+    async fn stands_in(&self) {
+        eventually("Server 2 springt ein", async || {
+            let info = self.info(&self.second).await;
+            (info["is_standing_in"] == true).then_some(())
+        })
+        .await;
+    }
+
+    async fn info(&self, server: &Server) -> Value {
+        let path = "/api/main-servers";
+        self.as_admin(server, "GET", path, Value::Null).await.1
+    }
+
+    async fn is_handed_back(&self) {
+        eventually("Server 2 leitet wieder weiter", async || {
+            let info = self.info(&self.second).await;
+            let is_done = info["is_standing_in"] == false && !has_interim(&self.second);
+            is_done.then_some(())
+        })
+        .await;
+    }
+
+    /// Wartet, bis der Tausch möglich ist, und tauscht.
+    async fn swap(&self, first: &Server) {
+        eventually("die Rollen sind getauscht", async || {
+            let path = "/api/main-servers/swap";
+            let (status, body) = self.as_admin(first, "POST", path, Value::Null).await;
+            assert!([204, 409].contains(&status), "{status}: {body}");
+            (status == 204).then_some(())
+        })
+        .await;
+    }
+
+    async fn promote(&self) -> (u16, Value) {
+        let path = "/api/main-servers/promote";
+        self.as_admin(&self.second, "POST", path, Value::Null).await
+    }
+}
+
+async fn send(
+    server: &Server,
+    method: &str,
+    path: &str,
+    cookie: &str,
+    body: Value,
+) -> (u16, Value) {
+    let answer = http(server.socket_address(), method, path, cookie, &body).await;
+    (answer.status, answer.body)
+}
+
+fn has_interim(server: &Server) -> bool {
+    server.store.interim_path().exists()
+}
+
+async fn role(server: &Server) -> Role {
+    let list = server.store.server_list().await.unwrap().unwrap();
+    let key = device_key(&server.store).await.unwrap().public();
+    list.role_of(key.into()).unwrap()
+}
+
+/// Wartet, bis alle Geräte dasselbe haben und nichts mehr wartet.
+async fn converge(server: &Server, devices: &[&Device]) -> Snapshot {
+    eventually("alle haben denselben Stand", async || {
+        for device in devices {
+            if !device.waiting().await.is_empty() {
+                return None;
+            }
+        }
+        // Erst jetzt, sonst fehlt darin, was eben noch unterwegs war.
+        let expected = server.store.snapshot().await.unwrap();
+        for device in devices {
+            if device.store.snapshot().await.unwrap() != expected {
+                return None;
+            }
+        }
+        Some(expected)
+    })
+    .await
+}
+
+async fn sees(device: &Device, number: u128, text: &str) {
+    eventually("das Gerät sieht die Änderung", async || {
+        let snapshot = device.store.snapshot().await.unwrap();
+        let is_there = snapshot
+            .history
+            .iter()
+            .any(|(change, _)| change.object == case(number));
+        (is_there && title(&snapshot, case(number)) == text).then_some(())
+    })
+    .await;
+}
+
+async fn sign_in(server: &Server, name: &str) -> (u16, String) {
+    let body = json!({ "name": name, "password": PASSWORD });
+    let answer = http(server.socket_address(), "POST", "/api/session", "", &body).await;
+    let cookie = answer
+        .head
+        .lines()
+        .find_map(|line| line.strip_prefix("set-cookie: "));
+    let cookie = cookie.and_then(|cookie| cookie.split(';').next());
+    (answer.status, cookie.unwrap_or_default().to_owned())
+}
+
+async fn is_signed_in(server: &Server, cookie: &str) -> bool {
+    let answer = send(server, "GET", "/api/session", cookie, Value::Null);
+    answer.await.0 == 200
+}
+
+/// Geräte erreichen nur Server 2, die Server sehen sich.
+#[tokio::test]
+async fn second_server_forwards_everything_to_the_first() {
+    let pair = Pair::new().await;
+    // Dieses Gerät war noch nie mit Server 1 verbunden.
+    let mut device = Device::new(&pair.first, ALEX).await;
+    device.connect(&pair.second.address()).await;
+    device.write(case(1), "title", "über Server 2").await;
+    let state = converge(&pair.first, &[&device]).await;
+    assert_eq!(title(&state, case(1)), "über Server 2");
+    let known = device.store.main_server().await.unwrap().unwrap();
+    let first = device_key(&pair.first.store).await.unwrap().public();
+    assert_eq!(known.public_key, first.to_bytes());
+
+    // Auch Anmelden und alles andere landet auf Server 1.
+    let account = json!({ "name": "Robin", "password": PASSWORD });
+    let path = "/api/accounts";
+    let (status, body) = pair.as_admin(&pair.second, "POST", path, account).await;
+    assert_eq!(status, 201, "{body}");
+    let (status, cookie) = sign_in(&pair.second, "Robin").await;
+    assert_eq!(status, 204);
+    assert!(is_signed_in(&pair.first, &cookie).await);
+    assert!(is_signed_in(&pair.second, &cookie).await);
+    let path = "/gibt/es/nicht";
+    let (status, _) = pair.as_admin(&pair.second, "GET", path, Value::Null).await;
+    assert_eq!(status, 404);
+    assert!(!has_interim(&pair.second));
+
+    // Der Weg zu Server 1 ist geschützt, der zu Server 2 hier nicht. Für das
+    // App-Passwort des Kalenders zählt der ganze Weg.
+    let calendar = async |host: &str| {
+        let mut stream = TcpStream::connect(pair.second.socket_address())
+            .await
+            .unwrap();
+        let request = format!("GET /caldav/ HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer.split(' ').nth(1).unwrap().to_owned()
+    };
+    assert_eq!(calendar("s2.example.com").await, "403");
+    assert_eq!(calendar("localhost").await, "401");
+    pair.same().await;
+}
+
+#[tokio::test]
+async fn second_server_stands_in_and_hands_everything_back() {
+    let mut pair = Pair::new().await;
+    let account = json!({ "name": "Robin", "password": PASSWORD });
+    let path = "/api/accounts";
+    let (status, body) = pair.as_admin(&pair.first, "POST", path, account).await;
+    assert_eq!(status, 201, "{body}");
+    let name = AccountName::new("Robin").unwrap();
+    let robin = pair.first.store.local_login(&name).await.unwrap().unwrap();
+    let robin = robin.id.to_string();
+    let (_, robins_cookie) = sign_in(&pair.first, "Robin").await;
+    let one = pair.device().await;
+    let two = pair.device().await;
+    one.write(case(1), "title", "vorher").await;
+    converge(&pair.first, &[&one, &two]).await;
+    pair.same().await;
+
+    pair.first.stop().await;
+    pair.stands_in().await;
+    one.write(case(1), "title", "beim Einspringen").await;
+    sees(&two, 1, "beim Einspringen").await;
+    two.write(case(2), "title", "neu").await;
+    sees(&one, 2, "neu").await;
+    // Vorläufig Bestätigtes bleibt im Postausgang, und die Kopie von Server 1 bleibt
+    // unverändert.
+    assert_eq!(one.waiting().await.len(), 1);
+    assert_eq!(pair.second.store.last_number().await.unwrap(), 1);
+
+    // Anmelden und der Ausweis fürs Gerät gehen weiter.
+    let (status, new_cookie) = sign_in(&pair.second, "Robin").await;
+    assert_eq!(status, 204);
+    let (status, ended_cookie) = sign_in(&pair.second, "Robin").await;
+    assert_eq!(status, 204);
+    let ended = send(
+        &pair.second,
+        "DELETE",
+        "/api/session",
+        &ended_cookie,
+        Value::Null,
+    );
+    assert_eq!(ended.await.0, 204);
+    assert!(is_signed_in(&pair.second, &new_cookie).await);
+    assert!(is_signed_in(&pair.second, &robins_cookie).await);
+    assert!(!is_signed_in(&pair.second, &ended_cookie).await);
+
+    // Neue Rechte und Konten vergibt nur Server 1, und das steht auch da (E9).
+    let right = json!({ "account": robin, "permission": "edit_projects", "enabled": true });
+    let unblock = json!({ "account": robin, "blocked": false });
+    let account = json!({ "name": "Neu", "password": PASSWORD });
+    for (method, path, body) in [
+        ("PUT", "/api/accounts/permission", right),
+        ("POST", "/api/accounts", account),
+        ("PUT", "/api/accounts/blocked", unblock),
+        ("POST", "/api/main-servers/swap", Value::Null),
+        ("GET", "/api/oidc/settings/test-login", Value::Null),
+    ] {
+        let (status, body) = pair.as_admin(&pair.second, method, path, body).await;
+        assert_eq!(status, 503, "{path}: {body}");
+        let text = body["error"].as_str().unwrap();
+        assert!(
+            text.contains("Server 1 ist gerade nicht erreichbar"),
+            "{text}"
+        );
+    }
+    // Lesen geht.
+    let (status, _) = pair
+        .as_admin(&pair.second, "GET", "/api/accounts", Value::Null)
+        .await;
+    assert_eq!(status, 200);
+
+    // Sperren gilt sofort.
+    let block = json!({ "account": ALEX.to_string(), "blocked": true });
+    let path = "/api/accounts/blocked";
+    let (status, body) = pair.as_admin(&pair.second, "PUT", path, block).await;
+    assert_eq!(status, 204, "{body}");
+    one.stopped().await;
+    two.stopped().await;
+
+    pair.restart_first().await;
+    pair.is_handed_back().await;
+    pair.same().await;
+    let state = pair.first.store.snapshot().await.unwrap();
+    // Alex war erst danach gesperrt.
+    assert_eq!(title(&state, case(1)), "beim Einspringen");
+    assert_eq!(title(&state, case(2)), "neu");
+    for server in [&pair.first, &pair.second] {
+        assert!(is_signed_in(server, &new_cookie).await);
+        assert!(is_signed_in(server, &robins_cookie).await);
+        assert!(!is_signed_in(server, &ended_cookie).await);
+    }
+    let accounts = pair.first.store.accounts().await.unwrap();
+    let is_blocked = |overview: &&ep_store::AccountOverview| overview.is_blocked;
+    let blocked: Vec<_> = accounts.iter().filter(is_blocked).collect();
+    assert_eq!(blocked.len(), 1);
+    assert_eq!(blocked[0].account.id(), ALEX);
+}
+
+/// Die Leitung zwischen den Servern ist weg, beide laufen. Manche Geräte erreichen
+/// nur einen davon.
+#[tokio::test]
+async fn both_sides_have_the_same_state_after_the_separation() {
+    let pair = Pair::new().await;
+    let both = pair.device().await;
+    let mut left = pair.device().await;
+    let mut right = pair.device().await;
+    left.connect(&pair.first.address()).await;
+    // Bei derselben Person gäbe es keinen Konflikt.
+    right.person = KIM;
+    right.connect(&pair.second.address()).await;
+    left.write(case(1), "title", "vorher").await;
+    converge(&pair.first, &[&both, &left, &right]).await;
+
+    pair.cut();
+    pair.stands_in().await;
+    left.write(case(1), "title", "links").await;
+    right.write(case(1), "title", "rechts").await;
+    for number in 2..150 {
+        left.write(case(number * 2), "title", "nur links").await;
+        right
+            .write(case(number * 2 + 1), "title", "nur rechts")
+            .await;
+    }
+    // Wer beide erreicht, bleibt bei Server 1 und bekommt es sofort endgültig.
+    both.write(case(2), "title", "bei Server 1").await;
+    converge(&pair.first, &[&both, &left]).await;
+    let interim = pair.second.store.open_interim().await.unwrap().unwrap();
+    eventually("Server 2 hat alles von rechts", async || {
+        (interim.last_number().await.unwrap() == 150).then_some(())
+    })
+    .await;
+    interim.close().await;
+    assert_eq!(right.waiting().await.len(), 149);
+
+    pair.reconnect();
+    let state = converge(&pair.first, &[&both, &left, &right]).await;
+    pair.is_handed_back().await;
+    pair.same().await;
+    assert_eq!(state.history.iter().count(), 1 + 149 + 149 + 1);
+    // Zwei Personen haben dasselbe Feld geändert. Es gelten die normalen Konfliktregeln.
+    let may_resolve = |change: &ep_core::ChangeContent| state.may_resolve.contains(&change.id);
+    let view = ConflictView::new(&state.history, &state.decisions, &may_resolve);
+    let field = &view.object(case(1)).unwrap().fields[&ep_core::Field::new("title")];
+    assert!(field.conflict.is_some());
+}
+
+/// Server 2 fällt mitten im Einspringen auch noch aus.
+#[tokio::test]
+async fn standing_in_survives_a_restart_of_the_second_server() {
+    let mut pair = Pair::new().await;
+    let device = pair.device().await;
+    pair.first.stop().await;
+    pair.stands_in().await;
+    device.write(case(1), "title", "vor dem Neustart").await;
+    let mut other = Device::with_cookies(KIM, vec![(KIM, pair.admin.clone())]).await;
+    other.connect(&pair.second.address()).await;
+    sees(&other, 1, "vor dem Neustart").await;
+    drop(other);
+
+    pair.second.stop().await;
+    pair.restart_second().await;
+    pair.stands_in().await;
+    assert!(has_interim(&pair.second));
+    // Das Gerät ist jetzt weg. Trotzdem fehlt nachher nichts.
+    drop(device);
+    pair.restart_first().await;
+    pair.is_handed_back().await;
+    pair.same().await;
+    let state = pair.first.store.snapshot().await.unwrap();
+    assert_eq!(title(&state, case(1)), "vor dem Neustart");
+}
+
+/// Solange beide weg sind, bleibt alles auf dem Gerät.
+#[tokio::test]
+async fn nothing_is_lost_while_both_servers_are_off() {
+    let mut pair = Pair::new().await;
+    let mut device = pair.device().await;
+    pair.second.stop().await;
+    pair.first.stop().await;
+    device.offline().await;
+    device.write(case(1), "title", "ganz ohne Server").await;
+    assert_eq!(device.waiting().await.len(), 1);
+    pair.restart_second().await;
+    pair.restart_first().await;
+    device.connect_to(pair.addresses()).await;
+    converge(&pair.first, &[&device]).await;
+    pair.same().await;
+}
+
+#[tokio::test]
+async fn planned_swap_changes_the_roles_without_a_gap() {
+    let pair = Pair::new().await;
+    let one = pair.device().await;
+    let mut two = pair.device().await;
+    two.connect(&pair.second.address()).await;
+    two.online().await;
+    one.write(case(1), "title", "vorher").await;
+    converge(&pair.first, &[&one, &two]).await;
+
+    // Während jemand schreibt.
+    let writing = async {
+        for number in 10..60 {
+            one.write(case(number), "title", "beim Tausch").await;
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::join!(writing, pair.swap(&pair.first));
+    eventually("Server 2 ist jetzt Server 1", async || {
+        let has_led = role(&pair.second).await == Role::First;
+        (has_led && role(&pair.first).await == Role::Second).then_some(())
+    })
+    .await;
+    two.write(case(2), "title", "nachher").await;
+    let state = converge(&pair.second, &[&one, &two]).await;
+    assert_eq!(state.history.iter().count(), 52);
+    pair.same().await;
+    let last = pair.first.store.last_confirmation().await.unwrap().unwrap();
+    assert_eq!(last.place.term.promotions, 0);
+    assert_eq!(last.place.term.revision, 2);
+
+    // Und zurück.
+    pair.swap(&pair.second).await;
+    one.write(case(3), "title", "wieder wie am Anfang").await;
+    converge(&pair.first, &[&one, &two]).await;
+    pair.same().await;
+    assert_eq!(role(&pair.first).await, Role::First);
+}
+
+#[tokio::test]
+async fn roles_change_only_when_it_is_safe() {
+    let pair = Pair::new().await;
+    let alex = pair.first.cookie(ALEX).await;
+    pair.same().await;
+    let (swap, promote) = ("/api/main-servers/swap", "/api/main-servers/promote");
+    for path in [swap, promote] {
+        for server in [&pair.first, &pair.second] {
+            let answer = send(server, "POST", path, &alex, Value::Null).await;
+            assert_eq!(answer.0, 403, "{path}: {}", answer.1);
+            let answer = send(server, "POST", path, "", Value::Null).await;
+            assert_eq!(answer.0, 401, "{path}: {}", answer.1);
+        }
+    }
+    let (status, body) = pair.promote().await;
+    assert_eq!(status, 409, "{body}");
+    assert!(body.to_string().contains("erreichbar"), "{body}");
+    let (status, body) = pair
+        .as_admin(&pair.first, "POST", promote, Value::Null)
+        .await;
+    assert_eq!(status, 409, "{body}");
+
+    // Solange Server 2 etwas fehlt, gibt es keinen Tausch.
+    pair.to_second.set(Mode::Down);
+    let lists = pair.first.store.server_lists().await.unwrap();
+    let (status, body) = pair.as_admin(&pair.first, "POST", swap, Value::Null).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(pair.first.store.server_lists().await.unwrap(), lists);
+    // Danach geht es sofort normal weiter.
+    let device = pair.device_without_waiting().await;
+    device.write(case(1), "title", "geht").await;
+    converge(&pair.first, &[&device]).await;
+
+    let alone = Server::start(&[Permission::EditProjects]).await;
+    let kim = alone.cookie(KIM).await;
+    for path in [swap, promote] {
+        let (status, body) = send(&alone, "POST", path, &kim, Value::Null).await;
+        assert_eq!(status, 409, "{body}");
+    }
+}
+
+/// Server 1 ist verloren und kommt später doch wieder.
+#[tokio::test]
+async fn old_first_server_confirms_nothing_after_the_promotion() {
+    let mut pair = Pair::new().await;
+    let mut one = pair.device().await;
+    let lost = pair.device().await;
+    one.write(case(1), "title", "vorher").await;
+    converge(&pair.first, &[&one, &lost]).await;
+    pair.same().await;
+    // Das hat Server 1 noch endgültig bestätigt, aber nicht mehr übertragen.
+    pair.cut();
+    one.disconnect();
+    lost.write(case(2), "title", "nur auf Server 1").await;
+    converge(&pair.first, &[&lost]).await;
+    drop(lost);
+    let addresses = pair.addresses();
+    pair.first.stop().await;
+    one.connect_to(addresses).await;
+
+    pair.stands_in().await;
+    one.write(case(3), "title", "vorläufig").await;
+    let mut other = Device::with_cookies(KIM, vec![(KIM, pair.admin.clone())]).await;
+    other.connect(&pair.second.address()).await;
+    sees(&other, 3, "vorläufig").await;
+    let (status, body) = pair.promote().await;
+    assert_eq!(status, 204, "{body}");
+    // Was vorläufig war, bestätigt der neue Server 1 endgültig.
+    let state = converge(&pair.second, &[&one, &other]).await;
+    assert_eq!(title(&state, case(3)), "vorläufig");
+    assert_eq!(state.history.iter().count(), 2);
+    assert!(!has_interim(&pair.second));
+    assert_eq!(role(&pair.second).await, Role::First);
+
+    // Der alte Server 1 weiß noch nichts davon. Wer es weiß, glaubt ihm nicht.
+    pair.restart_first().await;
+    let mut informed = other;
+    informed.connect(&pair.first.address()).await;
+    informed
+        .write(case(4), "title", "nicht bei dem alten")
+        .await;
+    informed.offline().await;
+    assert_eq!(informed.waiting().await.len(), 1);
+
+    // Sobald er es erfährt, bestätigt er nichts mehr und bringt zurück, was fehlte.
+    let before = pair.first.store.last_confirmation().await.unwrap().unwrap();
+    assert_eq!(before.place.term.promotions, 0);
+    pair.reconnect();
+    pair.same().await;
+    let mut late = Device::with_cookies(KIM, vec![(KIM, pair.admin.clone())]).await;
+    late.connect(&pair.first.address()).await;
+    late.write(case(5), "title", "über den alten").await;
+    let state = converge(&pair.second, &[&one, &late, &informed]).await;
+    assert_eq!(state.history.iter().count(), 5);
+    assert_eq!(title(&state, case(2)), "nur auf Server 1");
+    pair.same().await;
+    assert_eq!(role(&pair.first).await, Role::Second);
+    let last = pair.first.store.last_confirmation().await.unwrap().unwrap();
+    assert_eq!(last.place.term.promotions, 1);
+
+    // Und jetzt springt er selbst für den neuen Server 1 ein.
+    pair.second.stop().await;
+    eventually("der alte Server 1 springt ein", async || {
+        let info = pair.info(&pair.first).await;
+        (info["is_standing_in"] == true).then_some(())
+    })
+    .await;
+}
+
+impl Pair {
+    async fn device_without_waiting(&self) -> Device {
+        let mut device = Device::new(&self.first, ALEX).await;
+        device.connect(&self.first.address()).await;
+        device
+    }
+}
