@@ -32,6 +32,8 @@ const NOT_CHECKED: &[&str] = &[
     "refused_changes",
     "refused_decisions",
     "main_server",
+    "device_pass",
+    "app_devices",
     "withheld_confirmations",
 ];
 
@@ -122,6 +124,16 @@ const DAMAGE: &[(&str, &str, &str)] = &[
         "data_state",
         "UPDATE data_state SET id = x'01'",
         "Spalte id",
+    ),
+    (
+        "temp_server",
+        "UPDATE temp_server SET public_key = x'01'",
+        "Spalte public_key",
+    ),
+    (
+        "temp_server_projects",
+        "UPDATE temp_server_projects SET project = x'01'",
+        "Spalte project",
     ),
     (
         "copy_revision",
@@ -266,7 +278,10 @@ async fn healthy(path: &Path) {
     execute(
         path,
         "INSERT INTO file_shares SELECT zeroblob(16), zeroblob(16), id
-         FROM accounts WHERE name = 'Alex'",
+         FROM accounts WHERE name = 'Alex';
+         INSERT INTO temp_server SELECT 1, zeroblob(16), zeroblob(32), id
+         FROM accounts WHERE name = 'Alex';
+         INSERT INTO temp_server_projects VALUES (zeroblob(16))",
     )
     .await;
 }

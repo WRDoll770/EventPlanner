@@ -27,6 +27,7 @@ use crate::{
     AppError,
     browser_login::BrowserLogin,
     identity::Identity,
+    pass,
     saved::{Login, Saved, SavedAccount},
     server::Http,
     workspace::{Person, Workspace, local_time, open_store},
@@ -35,6 +36,9 @@ use crate::{
 const DATABASE: &str = "event-planner.db";
 /// So oft fragt die App nach Rechten und Namen.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
+/// Beim Verbinden fragt der Server bei Keycloak nach, ob sich Rollen geändert haben.
+/// Das Ergebnis holt die App kurz danach.
+const FIRST_CHECK: Duration = Duration::from_secs(3);
 /// So lange wartet die App auf die Anmeldung im Browser. Länger gilt der Versuch
 /// auch beim Server nicht.
 const BROWSER_LOGIN_LIMIT: Duration = Duration::from_secs(10 * 60);
@@ -605,18 +609,20 @@ impl Shared {
         };
         let shares = ShareClient::start(address, login.session.clone())?;
         let sync = SyncClient::start(store.clone(), settings).await?;
+        let workspace = Workspace {
+            store,
+            device,
+            author,
+        };
         let watching = tokio::spawn(watch_sync(
             Arc::downgrade(self),
+            workspace.clone(),
             sync.status(),
             address.to_owned(),
             login.session.clone(),
         ));
         Ok(Online {
-            workspace: Workspace {
-                store,
-                device,
-                author,
-            },
+            workspace,
             sync,
             shares,
             watching,
@@ -646,9 +652,11 @@ impl Shared {
     }
 }
 
-/// Meldet der Oberfläche, was sich beim Abgleich tut.
+/// Meldet der Oberfläche, was sich beim Abgleich tut, und hält Rechte, Namen und
+/// Ausweis aktuell.
 async fn watch_sync(
     shared: Weak<Shared>,
+    workspace: Workspace,
     mut status: watch::Receiver<Status>,
     address: String,
     session: String,
@@ -684,6 +692,12 @@ async fn watch_sync(
         }
         if is_check || (is_online && !was_online) {
             shared.refresh_account(&address, &session).await;
+            // Klappt es nicht, gilt der bisherige Ausweis bis zu seinem Ablauf.
+            let Workspace { store, author, .. } = &workspace;
+            let _ = pass::refresh(&shared.http, store, *author, &address, &session).await;
+        }
+        if is_online && !was_online {
+            next_check.reset_after(FIRST_CHECK);
         }
         was_online = is_online;
     }

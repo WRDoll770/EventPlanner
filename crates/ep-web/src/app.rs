@@ -6,6 +6,7 @@ use crate::{
     account_page::AccountPage,
     backup_hint::BackupHint,
     browser::current_route,
+    chat_page::{ChatList, DirectChatPage},
     conflict_page::ConflictPage,
     delete_dialog::DeleteDialog,
     deleted_list::DeletedList,
@@ -106,6 +107,13 @@ pub fn App() -> impl IntoView {
                         Route::Model(id) => {
                             view! { <ProjectPage id tab=Tab::Model /> }.into_any()
                         }
+                        Route::ProjectChat(id) => {
+                            view! { <ProjectPage id tab=Tab::Chat /> }.into_any()
+                        }
+                        Route::Chat => view! { <ChatList /> }.into_any(),
+                        Route::DirectChat(id) => {
+                            view! { <DirectChatPage person=id /> }.into_any()
+                        }
                         Route::Stock => view! { <StockList /> }.into_any(),
                         Route::StockItem(id) => view! { <StockPage id /> }.into_any(),
                         Route::Wiki => view! { <WikiList /> }.into_any(),
@@ -192,6 +200,12 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
     let on_people = move || matches!(route.get(), Route::People | Route::LoginService);
     let on_deleted = move || route.get() == Route::Deleted;
     let on_stock = move || matches!(route.get(), Route::Stock | Route::StockItem(_));
+    let on_chat = move || {
+        matches!(
+            route.get(),
+            Route::Chat | Route::ProjectChat(_) | Route::DirectChat(_)
+        )
+    };
     let on_wiki = move || {
         matches!(
             route.get(),
@@ -232,6 +246,23 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                         "Kurz teilen"
                     </a>
                 </Show>
+                {state
+                    .chat
+                    .me()
+                    .map(|_| {
+                        view! {
+                            <a
+                                href=Route::Chat.to_string()
+                                class:on=on_chat
+                                aria-current=move || on_chat().then_some("page")
+                            >
+                                {move || match state.chat.unread_count() {
+                                    0 => "Chat".to_owned(),
+                                    unread => format!("Chat ({unread})"),
+                                }}
+                            </a>
+                        }
+                    })}
                 <Show when=move || shows_conflicts.get()>
                     <a
                         href=Route::Conflicts.to_string()

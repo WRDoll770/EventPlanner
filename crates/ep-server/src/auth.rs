@@ -19,10 +19,10 @@ use axum::{
     response::IntoResponse,
 };
 use ep_core::{
-    Account, AccountName, Denied, LoginThrottle, Permission, PermissionSet, Person,
+    Account, AccountName, Denied, Id, LoginThrottle, Permission, PermissionSet, Person,
     SetupAlreadyCompleted, WallTime,
 };
-use ep_store::{LocalLogin, LoginSource, Store, TokenHash};
+use ep_store::{LocalLogin, LoginSource, Store, StoreError, TokenHash};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{sync::Semaphore, time::timeout};
 use tracing::info;
@@ -137,6 +137,12 @@ impl Auth {
             oidc,
             app_logins: app_login::AppLogins::default(),
         }
+    }
+
+    /// Fragt beim Anmeldedienst nach, ob Konto und Rollen noch gelten, weil jemand
+    /// die App oder die Website geöffnet hat. Liefert, ob Sitzungen geendet haben.
+    pub async fn check_opened(&self, account: Id) -> Result<bool, StoreError> {
+        self.oidc.check_opened(account, now()).await
     }
 
     /// Damit weist sich auch Server 1 aus, der diesen Server verbinden will.

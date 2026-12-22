@@ -210,18 +210,21 @@ pub struct RefusalReceipt {
 #[serde(try_from = "String", into = "&'static str")]
 struct Reason(Refusal);
 
-const REFUSALS: [Refusal; 11] = [
+const REFUSALS: [Refusal; 14] = [
     Refusal::MissingPermission(Permission::EditProjects),
     Refusal::MissingPermission(Permission::ViewAllFiles),
     Refusal::MissingPermission(Permission::EditMaterial),
     Refusal::MissingPermission(Permission::ResolveConflicts),
     Refusal::MissingPermission(Permission::ShareTemporarily),
     Refusal::MissingPermission(Permission::EditWiki),
+    Refusal::MissingPermission(Permission::WriteChat),
     Refusal::DuplicateId,
     Refusal::AlreadyDecided,
     Refusal::Outdated,
     Refusal::TooLarge,
     Refusal::FileNotShared,
+    Refusal::InvalidMessage,
+    Refusal::ForeignMessage,
 ];
 
 pub fn refusal_name(refusal: Refusal) -> &'static str {
@@ -233,12 +236,15 @@ pub fn refusal_name(refusal: Refusal) -> &'static str {
             Permission::ResolveConflicts => "needs_resolve_conflicts",
             Permission::ShareTemporarily => "needs_share_temporarily",
             Permission::EditWiki => "needs_edit_wiki",
+            Permission::WriteChat => "needs_write_chat",
         },
         Refusal::DuplicateId => "duplicate_id",
         Refusal::AlreadyDecided => "already_decided",
         Refusal::Outdated => "outdated",
         Refusal::TooLarge => "too_large",
         Refusal::FileNotShared => "file_not_shared",
+        Refusal::InvalidMessage => "invalid_message",
+        Refusal::ForeignMessage => "foreign_message",
     }
 }
 

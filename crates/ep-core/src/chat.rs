@@ -1,0 +1,262 @@
+//! Chat: Nachrichten in Projekten und zwischen zwei Personen.
+//!
+//! Eine Nachricht ist ein Objekt mit einem einzigen Feld, das sich nie ändert.
+//! Darum gibt es im Chat keine Konflikte. Löschen lässt sie sich.
+
+use std::{collections::BTreeMap, error::Error, fmt};
+
+use crate::{
+    Action, ChangeContent, Field, History, Id, ObjectRef, Refusal, Timestamp, Value, WallTime,
+};
+
+/// Der Chat steht im Verlauf unter dieser Kennung, so wie das Wiki unter seiner.
+pub(crate) const CHAT: Id = Id::from_u128(2);
+
+// Diese Namen stehen in gespeicherten Änderungen und dürfen sich nicht ändern.
+const MESSAGE: &str = "message";
+const PROJECT: &str = "project";
+const PERSON: &str = "person";
+
+/// Wohin eine Nachricht geht.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ChatTarget {
+    /// Alle mit Konto sehen sie, so wie das Projekt selbst.
+    Project(Id),
+    /// Nur diese Person und der Verfasser sehen sie.
+    Person(Id),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatMessage {
+    pub id: Id,
+    pub target: ChatTarget,
+    pub author: Id,
+    pub sent: Timestamp,
+    pub text: String,
+}
+
+impl ChatMessage {
+    /// Höchstlänge in Zeichen.
+    pub const MAX_LENGTH: usize = 4000;
+
+    pub const fn object(id: Id) -> ObjectRef {
+        ObjectRef {
+            project: CHAT,
+            object: id,
+        }
+    }
+
+    /// Das Feld, in dem Ziel und Text stehen.
+    pub fn field() -> Field {
+        Field::new(MESSAGE)
+    }
+
+    /// Prüft den Text und liefert die Aktion, die eine neue Nachricht anlegt.
+    ///
+    /// Ziel und Text stehen zusammen in einem Feld. So kommt nie eine halbe
+    /// Nachricht an, und der Server weiß sofort, für wen sie ist.
+    pub fn create(target: ChatTarget, text: &str) -> Result<Action, ChatError> {
+        let text = text.trim();
+        check_text(text)?;
+        let (kind, id) = match target {
+            ChatTarget::Project(id) => (PROJECT, id),
+            ChatTarget::Person(id) => (PERSON, id),
+        };
+        Ok(Action::Set {
+            field: Self::field(),
+            value: Value::Text(format!("{kind} {id}\n{text}")),
+        })
+    }
+
+    /// Die Nachricht, die diese Änderung anlegt. `None`, wenn sie keine gültige
+    /// Nachricht enthält.
+    pub fn from_change(change: &ChangeContent) -> Option<Self> {
+        let Action::Set {
+            field,
+            value: Value::Text(content),
+        } = &change.action
+        else {
+            return None;
+        };
+        if change.object.project != CHAT || change.object.object == CHAT || *field != Self::field()
+        {
+            return None;
+        }
+        let (head, text) = content.split_once('\n')?;
+        let (kind, id) = head.split_once(' ')?;
+        let id = id.parse().ok()?;
+        let target = match kind {
+            PROJECT => ChatTarget::Project(id),
+            // Sonst zeigte jeder Browser ein Gespräch mit sich selbst.
+            PERSON if id != change.author => ChatTarget::Person(id),
+            _ => return None,
+        };
+        check_text(text).ok()?;
+        Some(Self {
+            id: change.object.object,
+            target,
+            author: change.author,
+            sent: change.timestamp,
+            text: text.to_owned(),
+        })
+    }
+
+    /// `None`, wenn sie unbekannt oder gelöscht ist.
+    pub fn find(history: &History, id: Id) -> Option<Self> {
+        let object = Self::object(id);
+        if history.object_state(object)?.is_deleted() {
+            return None;
+        }
+        Self::created(history, object)
+    }
+
+    /// Alle nicht gelöschten Nachrichten, die älteste zuerst.
+    pub fn all(history: &History) -> Vec<Self> {
+        let mut messages: Vec<Self> = history
+            .objects()
+            .filter(|object| object.project == CHAT)
+            .filter_map(|object| Self::find(history, object.object))
+            .collect();
+        messages.sort_by_key(|message| (message.sent, message.id));
+        messages
+    }
+
+    /// Die Nachricht, wie sie angelegt wurde, auch wenn sie inzwischen gelöscht ist.
+    fn created(history: &History, object: ObjectRef) -> Option<Self> {
+        history.object_changes(object).find_map(Self::from_change)
+    }
+
+    /// Die beiden, die eine Direktnachricht sehen dürfen. `None` bei Nachrichten
+    /// in einem Projekt.
+    pub const fn only_for(&self) -> Option<[Id; 2]> {
+        match self.target {
+            ChatTarget::Project(_) => None,
+            ChatTarget::Person(person) => Some([self.author, person]),
+        }
+    }
+
+    /// In welchem Chat `me` die Nachricht sieht. Eine Direktnachricht steht bei
+    /// beiden im Chat mit der jeweils anderen Person.
+    pub fn chat_for(&self, me: Id) -> ChatTarget {
+        match self.target {
+            ChatTarget::Person(person) if person == me => ChatTarget::Person(self.author),
+            target => target,
+        }
+    }
+
+    /// Löschen darf der Verfasser, in Projekten auch ein Admin. Direktnachrichten
+    /// gehen Admins nichts an.
+    pub fn may_delete(&self, person: Id, is_admin: bool) -> bool {
+        self.author == person || (is_admin && self.only_for().is_none())
+    }
+}
+
+fn check_text(text: &str) -> Result<(), ChatError> {
+    if text.trim().is_empty() {
+        Err(ChatError::Empty)
+    } else if text.chars().count() > ChatMessage::MAX_LENGTH {
+        Err(ChatError::TooLong)
+    } else {
+        Ok(())
+    }
+}
+
+/// Prüft eine Änderung im Chat. `history` enthält alles Bestätigte zu diesem
+/// Objekt. Das Recht „Chatten“ ist schon geprüft.
+pub(crate) fn check_chat_change(
+    history: &History,
+    change: &ChangeContent,
+    is_admin: bool,
+) -> Result<(), Refusal> {
+    let is_new = history.object_changes(change.object).next().is_none();
+    if is_new {
+        let message = ChatMessage::from_change(change);
+        return message.map(|_| ()).ok_or(Refusal::InvalidMessage);
+    }
+    // Eine Nachricht ändern oder zurückholen geht nicht.
+    if change.action != Action::Delete {
+        return Err(Refusal::InvalidMessage);
+    }
+    match ChatMessage::created(history, change.object) {
+        Some(message) if message.may_delete(change.author, is_admin) => Ok(()),
+        _ => Err(Refusal::ForeignMessage),
+    }
+}
+
+/// Was an der Eingabe nicht stimmt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatError {
+    Empty,
+    TooLong,
+}
+
+impl fmt::Display for ChatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("Bitte schreib erst eine Nachricht."),
+            Self::TooLong => write!(
+                f,
+                "Das ist zu lang. Erlaubt sind {} Zeichen.",
+                ChatMessage::MAX_LENGTH
+            ),
+        }
+    }
+}
+
+impl Error for ChatError {}
+
+/// Was jemand schon gelesen hat.
+///
+/// Gemerkt wird je Chat und Gerät der Verfasser die letzte gelesene Nachricht.
+/// Ein Zeitpunkt für alle zusammen reicht nicht: Eine Nachricht, die ohne Netz
+/// entstand, kommt später an als neuere von anderen und wäre dann nie ungelesen.
+/// Vom selben Gerät kommen Nachrichten dagegen immer in ihrer Reihenfolge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadMarks {
+    /// Alles bis dahin zählt als gelesen. So ist in einem neuen Browser nicht
+    /// der ganze alte Chat ungelesen.
+    pub since: WallTime,
+    /// Chat und Gerät mit der letzten gelesenen Nachricht.
+    pub seen: BTreeMap<(ChatTarget, Id), Timestamp>,
+}
+
+impl ReadMarks {
+    pub const fn new(since: WallTime) -> Self {
+        Self {
+            since,
+            seen: BTreeMap::new(),
+        }
+    }
+
+    /// Hat `me` die Nachricht noch nicht gelesen? Eigene sind immer gelesen.
+    pub fn is_unread(&self, message: &ChatMessage, me: Id) -> bool {
+        let key = (message.chat_for(me), message.sent.device());
+        let is_seen = self
+            .seen
+            .get(&key)
+            .is_some_and(|last| *last >= message.sent);
+        message.author != me && message.sent.time() > self.since && !is_seen
+    }
+
+    /// Merkt sich die Nachricht als gelesen und meldet, ob das etwas ändert.
+    pub fn mark(&mut self, message: &ChatMessage, me: Id) -> bool {
+        let is_unread = self.is_unread(message, me);
+        if is_unread {
+            let key = (message.chat_for(me), message.sent.device());
+            self.seen.insert(key, message.sent);
+        }
+        is_unread
+    }
+
+    /// Übernimmt, was in einem anderen Tab gelesen wurde.
+    pub fn merge(&mut self, other: &Self) {
+        self.since = self.since.max(other.since);
+        for (key, sent) in &other.seen {
+            let last = self.seen.entry(*key).or_insert(*sent);
+            *last = (*last).max(*sent);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

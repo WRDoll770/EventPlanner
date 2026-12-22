@@ -3,8 +3,8 @@
 use std::{cmp::Reverse, collections::BTreeSet};
 
 use crate::{
-    Action, ChangeContent, History, Id, ObjectRef, ObjectState, PackingEntry, Project, StockItem,
-    StockUnit, Task, WikiPage,
+    Action, ChangeContent, ChatMessage, History, Id, ObjectRef, ObjectState, PackingEntry, Project,
+    StockItem, StockUnit, Task, WikiPage,
 };
 
 /// Ein gelöschtes Objekt mit den Angaben, die es nach dem Wiederherstellen hat.
@@ -68,6 +68,10 @@ impl DeletedObject {
     /// `None`, wenn es nicht gelöscht ist oder als Einzelgerät kein Material hat.
     fn from_state(object: ObjectRef, state: &ObjectState<'_>) -> Option<Self> {
         let deletion = state.deleted_by?;
+        // Gelöschte Nachrichten im Chat bleiben gelöscht.
+        if object == ChatMessage::object(object.object) {
+            return None;
+        }
         let content = if object == Project::object(object.project) {
             DeletedContent::Project(Project::read(object.project, state))
         } else if object == WikiPage::object(object.object) {
@@ -121,7 +125,7 @@ mod tests {
     use super::*;
     use crate::{Change, Field, ProjectDraft, StockDraft, UnitDraft, Value, WallTime, WikiDraft};
 
-    const PROJECT: Id = Id::from_u128(2);
+    const PROJECT: Id = Id::from_u128(5);
     const LAMP: Id = Id::from_u128(10);
     const UNIT: Id = Id::from_u128(20);
     const ENTRY: Id = Id::from_u128(30);

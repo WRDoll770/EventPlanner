@@ -109,7 +109,7 @@ fn change_needs_the_permission_to_edit_projects() {
 }
 
 #[test]
-fn material_and_wiki_have_their_own_permissions() {
+fn material_wiki_and_chat_have_their_own_permissions() {
     let material = Entry::Change(ChangeContent {
         object: crate::StockItem::object(Id::from_u128(2)),
         ..change(1, ALEX, NOON, "Kabel")
@@ -118,8 +118,15 @@ fn material_and_wiki_have_their_own_permissions() {
         object: crate::WikiPage::object(Id::from_u128(2)),
         ..change(1, ALEX, NOON, "Hazer")
     });
+    let greeting = crate::ChatTarget::Project(Id::from_u128(10));
+    let message = Entry::Change(ChangeContent {
+        object: crate::ChatMessage::object(Id::from_u128(3)),
+        action: crate::ChatMessage::create(greeting, "Hallo").unwrap(),
+        ..change(1, ALEX, NOON, "")
+    });
     let project = Entry::Change(change(1, ALEX, NOON, "Kiste"));
     for (entry, needed) in [
+        (message, Permission::WriteChat),
         (material, Permission::EditMaterial),
         (page, Permission::EditWiki),
         (project, Permission::EditProjects),

@@ -10,6 +10,7 @@ mod background;
 mod browser_login;
 mod error;
 mod identity;
+mod pass;
 mod saved;
 mod server;
 #[cfg(feature = "window")]

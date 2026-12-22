@@ -22,6 +22,7 @@ mod server_list;
 mod snapshot;
 mod store;
 mod sync;
+mod temp_server;
 mod user_management;
 mod write;
 
@@ -40,4 +41,5 @@ pub use server_copy::{Cell, ServerCopy, TableCopy};
 pub use snapshot::{needs_migration, snapshot};
 pub use store::{Delivery, Store};
 pub use sync::{MainServer, SignedPlace, Snapshot};
+pub use temp_server::{AppDevice, ChosenPc, NotChosen};
 pub use user_management::{AccountOverview, PermissionChange};

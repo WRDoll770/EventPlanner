@@ -1,12 +1,14 @@
 //! Prüft, was die beiden Hauptserver füreinander speichern.
 
+use std::collections::BTreeSet;
+
 use ep_core::{
-    Account, AccountName, Id, MainServer, Permission, PermissionSet, Person, PublicKey, ServerList,
-    Signature, SignedServerList, Term, WallTime,
+    Account, AccountName, Action, Change, ChangeContent, Id, MainServer, Permission, PermissionSet,
+    Person, Project, PublicKey, ServerList, Signature, SignedServerList, Term, Timestamp, WallTime,
 };
 use ep_store::{
-    AppPassword, Cell, ContentHash, FileLimits, FileStore, LocalLogin, OidcLogin, RefreshToken,
-    Store, StoreError,
+    AppPassword, Cell, ContentHash, Delivery, FileLimits, FileStore, LocalLogin, OidcLogin,
+    RefreshToken, Store, StoreError,
 };
 use tempfile::TempDir;
 
@@ -272,4 +274,48 @@ fn complete_files_are_listed_and_announced() {
     assert!(added.has_changed().unwrap());
     added.mark_unchanged();
     assert_eq!(files.list().unwrap(), [(hash, 5)]);
+}
+
+#[tokio::test]
+async fn second_server_knows_the_chosen_pc() {
+    let directory = TempDir::new().unwrap();
+    let one = open(&directory, "one.db").await;
+    let two = open(&directory, "two.db").await;
+    one.complete_setup(&login(KIM, "Kim"))
+        .await
+        .unwrap()
+        .unwrap();
+    let (pc, project, now) = (
+        Id::from_u128(8),
+        Id::from_u128(10),
+        WallTime::from_unix_millis(1),
+    );
+    let known = one.remember_app(pc, PublicKey([8; 32]), KIM, now).await;
+    assert!(known.unwrap());
+    let project_exists = Change {
+        content: ChangeContent {
+            timestamp: Timestamp::from_parts(now, 0, pc),
+            id: Id::from_u128(1),
+            author: KIM,
+            object: Project::object(project),
+            action: Action::Delete,
+            seen: BTreeSet::new(),
+            seen_decisions: BTreeSet::new(),
+        },
+        signature: None,
+    };
+    one.save(&[project_exists], Delivery::Pending)
+        .await
+        .unwrap();
+    let chosen = one.choose_temp_server(pc, &[project].into()).await;
+    assert_eq!(chosen.unwrap(), Ok(()));
+
+    // Zweimal, denn die Kopie muss sich auch ersetzen lassen.
+    for _ in 0..2 {
+        let copy = one.server_copy().await.unwrap();
+        two.replace_with_copy(&copy.tables).await.unwrap();
+        let expected = one.temp_server(now).await.unwrap();
+        assert!(expected.is_some());
+        assert_eq!(two.temp_server(now).await.unwrap(), expected);
+    }
 }
