@@ -3,7 +3,7 @@ use std::time::Duration;
 use ep_core::{
     Action, History, Id, Inventory, ObjectRef, PackingEntry, Project, StockItem, StockUnit,
 };
-use ep_web_store::{Snapshot, StoreError, WebStore};
+use ep_web_store::{LocalStore, Snapshot, StoreError};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
 use crate::protection::Protection;
@@ -44,8 +44,8 @@ pub enum Data {
 /// Gemeinsamer Zustand aller Seiten.
 #[derive(Clone, Copy)]
 pub struct AppState {
-    // Der Speicher gehört zum Browser und ist an diesen Thread gebunden.
-    store: StoredValue<Option<WebStore>, LocalStorage>,
+    // Der Speicher des Browsers ist an diesen Thread gebunden.
+    store: StoredValue<Option<LocalStore>, LocalStorage>,
     pub data: RwSignal<Data>,
     pub projects: Memo<Vec<Project>>,
     pub inventory: Memo<Inventory>,
@@ -94,7 +94,7 @@ impl AppState {
         };
         spawn_local(async move { state.protection.set(Protection::current().await) });
         spawn_local(async move {
-            match WebStore::open().await {
+            match LocalStore::open().await {
                 Ok(store) => {
                     store.on_change_elsewhere(move || spawn_local(state.reload()));
                     state.store.set_value(Some(store));
@@ -116,10 +116,10 @@ impl AppState {
         });
     }
 
-    /// Speichert und zeigt danach den neuen Stand. Siehe [`WebStore::write`].
+    /// Speichert und zeigt danach den neuen Stand. Siehe [`LocalStore::write`].
     pub async fn write<E>(
         self,
-        plan: impl FnOnce(&History) -> Result<Vec<(ObjectRef, Action)>, E>,
+        plan: impl Fn(&History) -> Result<Vec<(ObjectRef, Action)>, E>,
     ) -> Result<Result<(), E>, StoreError> {
         let store = self.store.get_value().ok_or(StoreError::Unavailable)?;
         Ok(store.write(plan).await?.map(|snapshot| {

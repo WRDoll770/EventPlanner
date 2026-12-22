@@ -1,6 +1,7 @@
 //! Was die Oberfläche direkt vom Browser braucht.
 
 use ep_core::{Date, Day};
+use ep_web_store::is_desktop_app;
 use js_sys::Reflect;
 use leptos::prelude::*;
 
@@ -35,9 +36,8 @@ pub fn register_service_worker() {
     let has = |object: &wasm_bindgen::JsValue, name: &str| {
         Reflect::get(object, &name.into()).is_ok_and(|value| !value.is_undefined())
     };
-    let window = window();
-    let navigator = window.navigator();
-    if has(&navigator, "serviceWorker") && !has(&window, "__TAURI_INTERNALS__") {
+    let navigator = window().navigator();
+    if has(&navigator, "serviceWorker") && !is_desktop_app() {
         // Ohne ihn läuft die Seite normal weiter, nur nicht ohne Netz. Den
         // Fehler zeigt der Browser in der Konsole.
         let _ = navigator.service_worker().register("sw.js");

@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use ep_core::{Action, Change, History, Id, ObjectRef, WallTime};
+use ep_json::{Entry, decode, encode};
 use js_sys::Array;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{BroadcastChannel, IdbDatabase, IdbTransaction};
@@ -8,7 +9,6 @@ use web_sys::{BroadcastChannel, IdbDatabase, IdbTransaction};
 use crate::{
     StoreError,
     database::{self, CHANGES, SETTINGS},
-    encoding::{Entry, decode, encode},
 };
 
 const DEVICE: &str = "device";
@@ -29,6 +29,21 @@ impl Snapshot {
             snapshot.add(entry);
         }
         snapshot
+    }
+
+    /// `None` steht für einen Eintrag, der nicht einmal Text ist.
+    pub(crate) fn decode(
+        rows: impl IntoIterator<Item = Option<String>>,
+    ) -> Result<Self, StoreError> {
+        let entries = rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| {
+                row.and_then(|text| decode(&text))
+                    .ok_or(StoreError::Damaged { number: index + 1 })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self::from_entries(entries))
     }
 
     fn add(&mut self, entry: Entry) {
@@ -124,16 +139,7 @@ async fn write_in<E>(
 async fn read(transaction: &IdbTransaction) -> Result<Snapshot, StoreError> {
     let request = transaction.object_store(CHANGES)?.get_all()?;
     let rows: Array = database::finished(&request).await?.unchecked_into();
-    let entries = rows
-        .iter()
-        .enumerate()
-        .map(|(index, row)| {
-            row.as_string()
-                .and_then(|text| decode(&text))
-                .ok_or(StoreError::Damaged { number: index + 1 })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Snapshot::from_entries(entries))
+    Snapshot::decode(rows.iter().map(|row| row.as_string()))
 }
 
 /// Kennung dieses Browsers oder seines Nutzers. Beim ersten Mal entsteht sie neu.

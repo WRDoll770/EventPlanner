@@ -289,3 +289,67 @@ proptest! {
         })?;
     }
 }
+
+#[tokio::test]
+async fn write_is_based_on_the_latest_state_and_all_or_nothing() {
+    let directory = TempDir::new().unwrap();
+    let store = Store::open(database(&directory)).await.unwrap();
+    store
+        .save(&[text(1, "eins")], Delivery::Confirmed)
+        .await
+        .unwrap();
+
+    let refused = store.write(|_| Err::<Vec<Change>, _>("nein")).await.unwrap();
+    assert_eq!(refused, Err("nein"));
+    assert_eq!(store.load().await.unwrap().iter().count(), 1);
+
+    let written = store
+        .write(|history| {
+            assert_eq!(history.iter().count(), 1);
+            Ok::<_, ()>(vec![text(2, "zwei"), text(3, "drei")])
+        })
+        .await
+        .unwrap();
+    assert_eq!(written, Ok(()));
+    let waiting = store.outbox().await.unwrap();
+    assert_eq!(waiting, [text(2, "zwei"), text(3, "drei")]);
+    assert_eq!(store.load().await.unwrap().iter().count(), 3);
+}
+
+/// Zwei gleichzeitig laufende Apps dürfen sich nicht überholen.
+#[tokio::test(flavor = "multi_thread")]
+async fn parallel_writes_see_each_other() {
+    let directory = TempDir::new().unwrap();
+    let mut tasks = Vec::new();
+    for task in 0..4_u128 {
+        let store = Store::open(database(&directory)).await.unwrap();
+        tasks.push(tokio::spawn(async move {
+            for round in 0..5 {
+                let plan = |history: &History| {
+                    let count = history.iter().count();
+                    Ok::<_, ()>(vec![text(task * 100 + round, &count.to_string())])
+                };
+                store.write(plan).await.unwrap().unwrap();
+            }
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+    let store = Store::open(database(&directory)).await.unwrap();
+    // Jeder Schreiber hat eine andere Zahl vorgefunden, keiner einen alten Stand.
+    let found: std::collections::BTreeSet<_> = store
+        .outbox()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|change| match change.content.action {
+            Action::Set {
+                value: Value::Text(count),
+                ..
+            } => count.parse::<usize>().unwrap(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(found, (0..20).collect());
+}
