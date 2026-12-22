@@ -56,6 +56,16 @@ impl Deletion {
         }
     }
 
+    fn restore_hint(&self) -> &'static str {
+        match self {
+            Self::Project(_) | Self::Stock(_) | Self::Unit(_) => {
+                " Unter „Gelöschtes“ kannst du es wiederherstellen."
+            }
+            // Dort stehen diese beiden noch nicht.
+            Self::Task(..) | Self::WikiPage(_) => " Wiederherstellen geht noch nicht.",
+        }
+    }
+
     fn consequence(&self, state: AppState) -> String {
         match self {
             Self::Project(_) => {
@@ -139,7 +149,7 @@ pub fn DeleteDialog(deletion: Deletion) -> impl IntoView {
                 <b>{move || deletion.read().name()}</b>
                 <br />
                 {move || deletion.read().consequence(state)}
-                " Wiederherstellen geht noch nicht."
+                {move || deletion.read().restore_hint()}
             </p>
             <p role="alert" class="problem">{problem}</p>
             <div class="actions">

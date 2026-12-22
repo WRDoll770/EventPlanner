@@ -9,6 +9,7 @@ mod change;
 mod checklist;
 mod conflict;
 mod date;
+mod deleted;
 mod edit;
 mod history;
 mod id;
@@ -37,6 +38,7 @@ pub use conflict::{
     Rejected, ResolvedField, ResolvedObject, Scope,
 };
 pub use date::Date;
+pub use deleted::{DeletedContent, DeletedObject};
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
 pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};

@@ -123,6 +123,11 @@ impl PackingEntry {
         if state.is_deleted() {
             return None;
         }
+        Self::read(object, state)
+    }
+
+    /// Die Angaben, auch wenn es gelöscht ist.
+    pub(crate) fn read(object: ObjectRef, state: &ObjectState<'_>) -> Option<Self> {
         let value = |name| match &state.fields.get(&Field::new(name))?.current.action {
             Action::Set { value, .. } => Some(value),
             Action::Delete | Action::Restore => None,

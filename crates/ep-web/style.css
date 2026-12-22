@@ -366,3 +366,9 @@ a.badge { min-height: 44px; padding: 10px 12px; }
 @media (max-width: 600px) {
   .conflict { padding: 16px 14px; }
 }
+
+/* Gelöschtes: Auf dem Handy steht der Knopf unter dem Text. */
+@media (max-width: 600px) {
+  .row.deleted { flex-wrap: wrap; }
+  .row.deleted .row-text { flex-basis: 100%; }
+}
