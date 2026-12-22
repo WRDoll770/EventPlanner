@@ -1,7 +1,10 @@
 //! Eingaben prüfen.
 
-use ep_planner::{FeedDraft, SettingsDraft, TypeDraft, field, number_text, read_count};
-use planner_core::model::{Feed, FixtureType, Settings, Trade};
+use ep_planner::{
+    CABLE_AREA, CABLE_LENGTH, CableDraft, FeedDraft, SettingsDraft, TypeDraft, field, number_text,
+    read_count,
+};
+use planner_core::model::{Cable, Feed, FixtureType, Settings, Trade};
 use proptest::prelude::*;
 
 fn fields<T: std::fmt::Debug>(result: Result<T, Vec<(&'static str, String)>>) -> Vec<&'static str> {
@@ -108,6 +111,54 @@ fn counts_have_a_limit() {
     assert_eq!(read_count(" 5 ", 5), Some(5));
     for wrong in ["6", "-1", "+1", "1,5", "eins", "99999999999"] {
         assert_eq!(read_count(wrong, 5), None, "{wrong}");
+    }
+}
+
+#[test]
+fn unknown_cable_stays_unknown() {
+    let check = |length: &str, area: &str| {
+        CableDraft {
+            length: length.to_owned(),
+            area: area.to_owned(),
+        }
+        .check()
+    };
+    assert_eq!(check("", " "), Ok(Cable::default()));
+    let cable = |length_m, area_mm2| Cable { length_m, area_mm2 };
+    assert_eq!(check("12,5", ""), Ok(cable(Some(12.5), None)));
+    assert_eq!(check("0", "2,5"), Ok(cable(Some(0.0), Some(2.5))));
+    assert_eq!(fields(check("-1", "0")), [CABLE_LENGTH, CABLE_AREA]);
+    assert_eq!(fields(check("1.000", "1.5")), [CABLE_LENGTH, CABLE_AREA]);
+}
+
+#[test]
+fn feed_checks_its_cable() {
+    let feed = Feed {
+        name: "Bühne".to_owned(),
+        cable: Cable {
+            length_m: Some(50.0),
+            area_mm2: Some(16.0),
+        },
+        ..Default::default()
+    };
+    let mut draft = FeedDraft::from(&feed);
+    assert_eq!(draft.check().unwrap(), feed);
+    draft.cable.area = "dick".to_owned();
+    assert_eq!(fields(draft.check()), [CABLE_AREA]);
+}
+
+#[test]
+fn limit_for_the_voltage_drop_cannot_be_switched_off() {
+    let settings = Settings::default();
+    let mut draft = SettingsDraft::from(&settings);
+    assert_eq!(draft.max_voltage_drop, "4");
+    draft.max_voltage_drop = "3,25".to_owned();
+    let share = draft.check(&settings).unwrap().max_voltage_drop;
+    assert!((share - 0.0325).abs() < 1e-12);
+    for wrong in ["", "0", "10,1", "100"] {
+        draft.max_voltage_drop = wrong.to_owned();
+        let found = fields(draft.check(&settings));
+        assert!(found.contains(&field::MAX_VOLTAGE_DROP), "{wrong}");
     }
 }
 

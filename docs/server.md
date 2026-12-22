@@ -1,6 +1,6 @@
 # Server betreiben
 
-> **Stand:** Der Server liefert die Website aus. Einrichten, Anmelden (auch über Keycloak) und Abmelden gehen dort. Projekte und Material speichert die Website noch nur im Browser, der Abgleich mit dem Server fehlt (#21).
+> **Stand:** Der Server liefert die Website aus. Einrichten, Anmelden (auch über Keycloak) und Abmelden gehen dort. Projekte und Material speichert die Website noch nur im Browser, den Abgleich nutzt sie noch nicht (#21).
 
 ## Starten
 
@@ -56,6 +56,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `PUT /api/accounts/password` | `name`, `new_password` | Admin | setzt das Passwort eines anderen lokalen Kontos neu und meldet alle seine Geräte ab |
 | `GET /api/oidc/login` | | alle, im Browser | leitet zur Anmeldung bei Keycloak weiter |
 | `GET /api/oidc/callback` | kommen von Keycloak | alle, im Browser | meldet an, setzt das Cookie und leitet zur Startseite |
+| `GET /api/sync` | WebSocket, siehe [ABGLEICH.md](ABGLEICH.md) | Angemeldete | gleicht Änderungen mit einem Gerät ab |
 
 - Passwörter haben 12 bis 256 Zeichen. Bei Namen zählt die Groß- und Kleinschreibung nicht.
 - Nach 5 Fehlversuchen wartet ein Name 5 Sekunden, danach immer länger, höchstens 60. Der Server antwortet dann mit `429`. Wer schon angemeldet ist, merkt davon nichts.
@@ -159,7 +160,7 @@ EP_DATA_DIR=target/data cargo run --package ep-server
 
 ## Von anderen Geräten erreichen
 
-Der Server verschlüsselt nicht selbst. Deshalb ist er ohne weitere Einstellung nur vom eigenen Rechner aus erreichbar. Für den Zugriff von außen gehört ein Proxy davor, der HTTPS übernimmt, zum Beispiel Caddy, nginx oder Traefik. Er läuft auf demselben Rechner und leitet an `127.0.0.1:8080` weiter.
+Der Server verschlüsselt nicht selbst. Deshalb ist er ohne weitere Einstellung nur vom eigenen Rechner aus erreichbar. Für den Zugriff von außen gehört ein Proxy davor, der HTTPS übernimmt, zum Beispiel Caddy, nginx oder Traefik. Er läuft auf demselben Rechner und leitet an `127.0.0.1:8080` weiter. Der Proxy muss auch WebSockets durchlassen, sonst geht der Abgleich nicht. Bei nginx braucht das eine eigene Einstellung (`Upgrade` und `Connection`).
 
 Mit `EP_PUBLISH=0.0.0.0:8080` nimmt der Server Anfragen aus dem ganzen Netz an, unverschlüsselt. Nutze das nur zum Testen in einem Netz, dem du vertraust.
 

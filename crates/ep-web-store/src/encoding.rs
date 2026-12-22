@@ -1,10 +1,11 @@
-//! Übersetzt Änderungen in Text und zurück.
+//! Übersetzt Änderungen und Entscheidungen in Text und zurück.
 //!
 //! Die Namen hier stehen in vorhandenen Datenbanken. Wer sie ändert, muss alte
 //! Einträge weiter lesen können.
 
 use ep_core::{
-    Action, Change, ChangeContent, Field, Id, ObjectRef, Signature, Timestamp, Value, WallTime,
+    Action, Change, ChangeContent, Choice, Decision, Field, Id, ObjectRef, Scope, Signature,
+    Timestamp, Value, WallTime,
 };
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +15,16 @@ pub struct Entry {
     pub change: Change,
     /// Hat der Hauptserver sie dauerhaft gespeichert? Sonst liegt sie im
     /// Postausgang.
+    pub confirmed: bool,
+    /// Durfte die Person beim Schreiben Konflikte entscheiden? Das legt der
+    /// Hauptserver beim Bestätigen fest.
+    pub may_resolve: bool,
+}
+
+/// Eine Entscheidung mit ihrem Platz im Postausgang.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecisionEntry {
+    pub decision: Decision,
     pub confirmed: bool,
 }
 
@@ -33,6 +44,26 @@ struct StoredEntry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     seen_decisions: Vec<String>,
     signature: Option<Vec<u8>>,
+    confirmed: bool,
+    /// Fehlt in älteren Einträgen und steht nur da, wenn es stimmt.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    may_resolve: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredDecision {
+    time: u64,
+    counter: u32,
+    device: String,
+    author: String,
+    project: String,
+    object: String,
+    conflict: String,
+    /// `null`: Es geht darum, ob das Objekt gelöscht ist.
+    field: Option<String>,
+    contenders: Vec<String>,
+    keep: String,
     confirmed: bool,
 }
 
@@ -86,6 +117,7 @@ pub fn encode(entry: &Entry) -> String {
             .as_ref()
             .map(|signature| signature.as_bytes().to_vec()),
         confirmed: entry.confirmed,
+        may_resolve: entry.may_resolve,
     };
     serde_json::to_string(&stored).expect("nur Texte und Zahlen, das lässt sich immer schreiben")
 }
@@ -137,6 +169,65 @@ pub fn decode(text: &str) -> Option<Entry> {
             signature: stored.signature.map(Signature::from_bytes),
         },
         confirmed: stored.confirmed,
+        may_resolve: stored.may_resolve,
+    })
+}
+
+pub fn encode_decision(entry: &DecisionEntry) -> String {
+    let Decision {
+        timestamp,
+        author,
+        choice,
+    } = &entry.decision;
+    let stored = StoredDecision {
+        time: timestamp.time().as_unix_millis(),
+        counter: timestamp.counter(),
+        device: timestamp.device().to_string(),
+        author: author.to_string(),
+        project: choice.object.project.to_string(),
+        object: choice.object.object.to_string(),
+        conflict: choice.conflict.to_string(),
+        field: match &choice.scope {
+            Scope::Field(field) => Some(field.as_str().to_owned()),
+            Scope::Deletion => None,
+        },
+        contenders: choice.contenders.iter().map(Id::to_string).collect(),
+        keep: choice.keep.to_string(),
+        confirmed: entry.confirmed,
+    };
+    serde_json::to_string(&stored).expect("nur Texte und Zahlen, das lässt sich immer schreiben")
+}
+
+/// `None`, wenn der Text nicht von [`encode_decision`] stammt.
+pub fn decode_decision(text: &str) -> Option<DecisionEntry> {
+    let stored: StoredDecision = serde_json::from_str(text).ok()?;
+    let id = |text: &str| text.parse::<Id>().ok();
+    Some(DecisionEntry {
+        decision: Decision {
+            timestamp: Timestamp::from_parts(
+                WallTime::from_unix_millis(stored.time),
+                stored.counter,
+                id(&stored.device)?,
+            ),
+            author: id(&stored.author)?,
+            choice: Choice {
+                conflict: id(&stored.conflict)?,
+                object: ObjectRef {
+                    project: id(&stored.project)?,
+                    object: id(&stored.object)?,
+                },
+                scope: stored
+                    .field
+                    .map_or(Scope::Deletion, |field| Scope::Field(Field::new(field))),
+                contenders: stored
+                    .contenders
+                    .iter()
+                    .map(|text| id(text))
+                    .collect::<Option<_>>()?,
+                keep: id(&stored.keep)?,
+            },
+        },
+        confirmed: stored.confirmed,
     })
 }
 
@@ -179,7 +270,7 @@ mod tests {
             seen in collection::btree_set(any_id(), 0..4),
             seen_decisions in collection::btree_set(any_id(), 0..4),
             signature in option::of(collection::vec(any::<u8>(), 0..4)),
-            confirmed: bool,
+            (confirmed, may_resolve) in any::<(bool, bool)>(),
         ) -> Entry {
             Entry {
                 change: Change {
@@ -199,11 +290,44 @@ mod tests {
                     signature: signature.map(Signature::from_bytes),
                 },
                 confirmed,
+                may_resolve,
+            }
+        }
+    }
+
+    prop_compose! {
+        fn any_decision()(
+            (time, counter, device) in (any::<u64>(), any::<u32>(), any_id()),
+            (author, project, object) in (any_id(), any_id(), any_id()),
+            (conflict, keep) in (any_id(), any_id()),
+            field in option::of(any::<String>()),
+            contenders in collection::btree_set(any_id(), 0..4),
+            confirmed: bool,
+        ) -> DecisionEntry {
+            let time = WallTime::from_unix_millis(time);
+            DecisionEntry {
+                decision: Decision {
+                    timestamp: Timestamp::from_parts(time, counter, device),
+                    author,
+                    choice: Choice {
+                        conflict,
+                        object: ObjectRef { project, object },
+                        scope: field.map_or(Scope::Deletion, |f| Scope::Field(Field::new(f))),
+                        contenders,
+                        keep,
+                    },
+                },
+                confirmed,
             }
         }
     }
 
     proptest! {
+        #[test]
+        fn decisions_survive_round_trip(entry in any_decision()) {
+            prop_assert_eq!(decode_decision(&encode_decision(&entry)), Some(entry));
+        }
+
         #[test]
         fn entries_survive_round_trip(entry in any_entry()) {
             prop_assert_eq!(decode(&encode(&entry)), Some(entry));
@@ -228,6 +352,25 @@ mod tests {
         assert_eq!(entry.change.content.timestamp.counter(), 2);
         assert!(!entry.confirmed);
         assert_eq!(encode(&entry), EXAMPLE);
+    }
+
+    /// Auch diese Form steht in vorhandenen Datenbanken.
+    #[test]
+    fn stored_form_of_decisions_stays_the_same() {
+        const DECISION: &str = concat!(
+            r#"{"time":1800000000000,"counter":2,"#,
+            r#""device":"00000000000000000000000000000003","#,
+            r#""author":"00000000000000000000000000000004","#,
+            r#""project":"00000000000000000000000000000005","#,
+            r#""object":"00000000000000000000000000000005","#,
+            r#""conflict":"00000000000000000000000000000006","field":"name","#,
+            r#""contenders":["00000000000000000000000000000007"],"#,
+            r#""keep":"00000000000000000000000000000007","confirmed":true}"#
+        );
+        let entry = decode_decision(DECISION).unwrap();
+        assert_eq!(encode_decision(&entry), DECISION);
+        assert_eq!(decode_decision(&DECISION.replace("0007", "007")), None);
+        assert_eq!(decode_decision(EXAMPLE), None);
     }
 
     #[test]

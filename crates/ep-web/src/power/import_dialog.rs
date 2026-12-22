@@ -1,5 +1,5 @@
 use ep_core::Id;
-use ep_planner::merge;
+use ep_planner::{Merged, merge};
 use ep_web_store::new_id;
 use js_sys::Uint8Array;
 use leptos::{ev, prelude::*, task::spawn_local};
@@ -59,10 +59,10 @@ pub fn ImportDialog(project: Id) -> impl IntoView {
         busy.set(true);
         problem.set(None);
         spawn_local(async move {
-            let (mut added, mut known) = (0, 0);
+            let mut report = String::new();
             let result = write::<()>(state, project, |history| {
                 let merged = merge(history, project, &found, new_id).map_err(not_saved)?;
-                (added, known) = (merged.added as i64, merged.known as i64);
+                report = outcome(&merged);
                 Ok(merged.changes)
             })
             .await;
@@ -70,13 +70,7 @@ pub fn ImportDialog(project: Id) -> impl IntoView {
             match result {
                 Ok(()) => {
                     close();
-                    let added = count(added, "Gerät", "Geräte");
-                    state.notify(match known {
-                        0 => format!("{added} übernommen."),
-                        known => format!(
-                            "{added} übernommen. {known} waren schon da und bleiben, wie sie sind."
-                        ),
-                    });
+                    state.notify(report);
                 }
                 Err(Failure::Text(text)) => problem.set(Some(text)),
                 Err(Failure::Changed(..)) => {}
@@ -106,7 +100,8 @@ pub fn ImportDialog(project: Id) -> impl IntoView {
                     }}
                 </p>
                 {move || {
-                    let notes = import.read().as_ref().map(notes).unwrap_or_default();
+                    let notes = import.read().as_ref().map(|import| import.notes.clone());
+                    let notes = notes.unwrap_or_default();
                     (!notes.is_empty())
                         .then(|| {
                             let notes = notes.into_iter();
@@ -156,16 +151,28 @@ fn summary(import: &Import) -> String {
         0 => String::new(),
         types => format!(" Bei {types} davon fehlt die Leistung."),
     };
-    format!("{fixtures} von {types} gefunden.{missing}")
+    let lines = match import.lines.len() as i64 {
+        0 => String::new(),
+        lines => format!(" Dazu {}.", count(lines, "DMX-Linie", "DMX-Linien")),
+    };
+    format!("{fixtures} von {types} gefunden.{missing}{lines}")
 }
 
-fn notes(import: &Import) -> Vec<String> {
-    let mut notes = import.notes.clone();
-    if !import.lines.is_empty() || !import.skipped_connections.is_empty() {
-        notes.push(
-            "Kabel aus der Datei werden noch nicht gespeichert. Das kommt mit dem DMX-Planer."
-                .to_owned(),
-        );
+fn outcome(merged: &Merged) -> String {
+    let added = count(merged.added as i64, "Gerät", "Geräte");
+    let mut text = match merged.known {
+        0 => format!("{added} übernommen."),
+        known => {
+            format!("{added} übernommen. {known} waren schon da und bleiben, wie sie sind.")
+        }
+    };
+    if merged.lines > 0 {
+        let lines = count(merged.lines as i64, "DMX-Linie", "DMX-Linien");
+        text += &format!(" Dazu {lines}.");
     }
-    notes
+    if merged.known_lines > 0 {
+        let lines = count(merged.known_lines as i64, "DMX-Linie", "DMX-Linien");
+        text += &format!(" {lines} ausgelassen, weil Geräte darin schon verkabelt sind.");
+    }
+    text
 }

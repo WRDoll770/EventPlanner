@@ -29,6 +29,8 @@ pub enum ApiError {
     NotSignedIn,
     Denied(Denied),
     Busy,
+    /// Diese Adresse spricht nur WebSocket.
+    NeedsWebSocket,
     /// Das Konto meldet sich über den OIDC-Anbieter an.
     NoLocalPassword,
     /// Es ist kein OIDC-Anbieter eingestellt.
@@ -67,6 +69,7 @@ impl ApiError {
                 StatusCode::CONFLICT
             }
             Self::MustWait(_) => StatusCode::TOO_MANY_REQUESTS,
+            Self::NeedsWebSocket => StatusCode::UPGRADE_REQUIRED,
             Self::Busy | Self::OidcUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -90,6 +93,7 @@ impl ApiError {
             Self::NotSignedIn => "Bitte melde dich an",
             Self::Denied(error) => return error.to_string(),
             Self::Busy => "Der Server ist gerade ausgelastet. Bitte versuch es gleich noch einmal",
+            Self::NeedsWebSocket => "Diese Adresse ist nur für den Abgleich der Apps",
             Self::NoLocalPassword => {
                 "Dieses Konto hat hier kein Passwort. Ändere es dort, wo du dich anmeldest"
             }

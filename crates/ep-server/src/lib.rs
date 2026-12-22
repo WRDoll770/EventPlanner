@@ -11,6 +11,7 @@ mod error;
 mod health;
 mod reset;
 mod server;
+mod sync;
 mod update;
 mod website;
 

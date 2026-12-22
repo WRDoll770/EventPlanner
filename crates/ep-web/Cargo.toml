@@ -19,6 +19,7 @@ console_error_panic_hook = "0.1.7"
 js-sys = "0.3.107"
 leptos = { version = "0.8.23", features = ["csr"] }
 planner-core = { path = "../planner-core" }
+pulldown-cmark = { version = "0.13.6", default-features = false }
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4.80"
 
@@ -29,6 +30,7 @@ features = [
   "Blob",
   "BlobPropertyBag",
   "Document",
+  "DomRect",
   "Element",
   "File",
   "FileList",
@@ -37,9 +39,12 @@ features = [
   "HtmlDialogElement",
   "HtmlElement",
   "HtmlInputElement",
+  "HtmlTextAreaElement",
   "Location",
+  "MouseEvent",
   "Navigator",
   "Node",
+  "PointerEvent",
   "RequestInit",
   "Response",
   "ServiceWorkerContainer",
@@ -48,5 +53,9 @@ features = [
   "StorageManager",
   "Url",
   "ValidityState",
+  "WheelEvent",
   "Window",
 ]
+
+[dev-dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }

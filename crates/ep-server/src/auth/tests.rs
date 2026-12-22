@@ -209,7 +209,7 @@ async fn only_one_of_two_simultaneous_setups_succeeds() {
 /// Eine Anfrage, die an dieser Adresse gelingt, wenn die Person sie stellen darf.
 fn valid_body(path: &str, number: usize) -> Value {
     match path {
-        "/health" | "/api/server" => Value::Null,
+        "/health" | "/api/server" | "/api/sync" => Value::Null,
         "/api/setup" => json!({ "code": "", "name": "Eve", "password": PASSWORD }),
         "/api/session" => credentials("Alex", PASSWORD),
         "/api/password" => json!({ "current_password": PASSWORD, "new_password": PASSWORD }),
@@ -286,8 +286,14 @@ async fn no_endpoint_makes_an_admin() {
             }
         }
         // Die Einrichtung ist schon abgeschlossen. Die Anmeldung über OIDC braucht
-        // einen Anbieter, ihre Tests stehen in `oidc/tests.rs`.
-        let cannot_succeed = ["/api/setup", "/api/oidc/login", OIDC_CALLBACK_PATH];
+        // einen Anbieter, ihre Tests stehen in `oidc/tests.rs`. Der Abgleich
+        // braucht eine echte Verbindung, siehe `tests/sync.rs`.
+        let cannot_succeed = [
+            "/api/setup",
+            "/api/sync",
+            "/api/oidc/login",
+            OIDC_CALLBACK_PATH,
+        ];
         assert_eq!(has_succeeded, !cannot_succeed.contains(&path), "{path}");
     }
 

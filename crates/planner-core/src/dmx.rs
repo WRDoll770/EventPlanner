@@ -393,26 +393,27 @@ pub fn evaluate(p: &Project) -> DmxReport {
             }
         }
         let len: f64 = seg.iter().sum();
-        if l.fixtures.len() > 32 {
+        // Gelöschte Geräte stehen noch in der Linie, zählen aber nicht mehr.
+        let count = seg.len();
+        if count > 32 {
             r.issues.push(Issue::new(
                 Error,
                 "dmx",
                 "line_count",
                 format!(
                     "{name}: {} Geräte, mehr als 32 Empfänger erlaubt RS-485 ohne Splitter nicht",
-                    l.fixtures.len()
+                    count
                 ),
                 vec![l.id.clone()],
             ));
-        } else if l.fixtures.len() > s.max_per_line as usize {
+        } else if count > s.max_per_line as usize {
             r.issues.push(Issue::new(
                 Warning,
                 "dmx",
                 "line_planned",
                 format!(
                     "{name}: {} Geräte, geplant sind höchstens {}",
-                    l.fixtures.len(),
-                    s.max_per_line
+                    count, s.max_per_line
                 ),
                 vec![l.id.clone()],
             ));

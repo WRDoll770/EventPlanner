@@ -1,6 +1,6 @@
 # Website
 
-Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit gibt es Projekte mit Checkliste, Material mit einzelnen Geräten, Packlisten und den Stromplaner. Projekte lassen sich als Kalenderdatei (`.ics`) herunterladen, auch ohne Netz. Liefert der Hauptserver die Website aus, meldet man sich dort an. Die Einträge liegen aber noch nur im Browser, das Senden an den Server fehlt (#21).
+Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit gibt es Projekte mit Checkliste, Material mit einzelnen Geräten, Packlisten, den Stromplaner, den DMX-Planer, ein Wiki und die Auswahl bei Konflikten. Projekte lassen sich als Kalenderdatei (`.ics`) herunterladen, auch ohne Netz. Liefert der Hauptserver die Website aus, meldet man sich dort an. Die Einträge liegen aber noch nur im Browser, das Senden an den Server fehlt (#21).
 
 ## Starten
 
@@ -27,7 +27,7 @@ EP_DATA_DIR=target/data EP_WEB_DIR=crates/ep-web/dist cargo run --package ep-ser
 
 ## Klicktest
 
-Er prüft die Dateien aus `dist/` in Chromium, auch ohne Netz und mit zwei Tabs. Für die Anmeldung startet er den echten Hauptserver.
+Er prüft die Dateien aus `dist/` in Chromium, auch ohne Netz, mit zwei Tabs und mit zwei Browsern. Für die Anmeldung startet er den echten Hauptserver.
 
 ```sh
 trunk build --release
@@ -41,9 +41,27 @@ npm test
 ## Aufbau
 
 - `ep-core` prüft Eingaben und berechnet Projekte aus den Änderungen.
-- `planner-core` rechnet den Strom, `ep-planner` macht daraus Änderungen für den Verlauf. Die Oberfläche dazu steht in `src/power`.
+- `planner-core` rechnet Strom und DMX, `ep-planner` macht daraus Änderungen für den Verlauf. Die Oberfläche dazu steht in `src/power` und `src/dmx`.
+- `src/dmx/view.rs` rechnet zwischen Bildpunkten und Metern um, `src/dmx/map.rs` zeichnet die Draufsicht als SVG.
 - `ep-web-store` speichert die Änderungen im Browser. Es kennt Leptos nicht.
 - `src/access.rs` zeigt Einrichtung und Anmeldung, `src/session.rs` weiß, wer angemeldet und ob der Server erreichbar ist.
 - `src/state.rs` hält den gemeinsamen Zustand, die übrigen Dateien sind Seiten und Fenster.
+- `src/markdown.rs` zeigt den Text des Wikis an. Er gilt als fremd, darum entsteht daraus nie HTML als Text. Bitte dort kein `inner_html` einbauen.
 - `sw.js` lässt die Seite ohne Netz starten. Browser verlangen dafür HTTPS oder `localhost`.
 - Die Schrift Archivo liegt in `assets/` und steht unter der [SIL Open Font License](assets/archivo-LICENSE.txt).
+
+## Konflikte
+
+Die Regeln stehen in `ep-core`. `Snapshot::current` enthält nur, was gerade gilt, auch vorläufig. Daraus lesen alle Seiten Projekte, Material und Packlisten. `Snapshot::history` enthält alle Änderungen und ist für Verläufe da.
+
+Konflikte entstehen erst, wenn Änderungen anderer Personen in den Browser kommen. Dafür fehlt noch der Abgleich. Er muss in die Datenbank des Kontos eintragen, `event-planner-` und dahinter die Kennung:
+
+| Wo | Was |
+| --- | --- |
+| `settings`, `author` | Kennung des angemeldeten Kontos, trägt schon die Anmeldung ein |
+| `settings`, `may_resolve` | `true`, wenn die Person Konflikte entscheiden darf. Das steuert nur die Anzeige, endgültig prüft der Server. |
+| `settings`, `names` | Namen als JSON-Objekt, Kennung als Schlüssel |
+| `changes` | je bestätigter Änderung `confirmed` und ob der Verfasser entscheiden durfte (`may_resolve`) |
+| `decisions` | alle Entscheidungen, die der Server angenommen hat, mit `confirmed: true` |
+
+Eine eigene Entscheidung bleibt mit `confirmed: false` liegen, bis der Server sie bestätigt. Kam jemand zuvor, darf sie dort bleiben: Die Seite zeigt dann, wer was entschieden hat, und entfernt sie nach „Verstanden“.

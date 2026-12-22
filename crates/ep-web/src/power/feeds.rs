@@ -1,11 +1,16 @@
 use ep_core::Id;
+use ep_planner::circuit_label;
 use leptos::prelude::*;
 use planner_core::{
     model::{Feed, Fixture, Project, de, devices},
     power::PowerReport,
 };
 
-use super::{PowerDialog, lacks_watts};
+use super::{
+    PowerDialog,
+    cable::{cable_text, drop_text},
+    lacks_watts,
+};
 use crate::state::{Dialog, app_state};
 
 /// Zuleitungen mit Auslastung und den Geräten an ihren Stromkreisen.
@@ -72,6 +77,14 @@ fn FeedSection(
             })
         })
     };
+    let supply_drop = move || {
+        report.with(|report| {
+            let load = report.feeds.iter().find(|load| load.id == id.get_value())?;
+            let (text, is_problem) = drop_text(&load.voltage_drop);
+            let class = if is_problem { "problem" } else { "soft" };
+            Some(view! { <p class=class>{format!("Bis zum Verteiler: {text}")}</p> })
+        })
+    };
     view! {
         <section class="feed">
             <div class="head">
@@ -88,6 +101,7 @@ fn FeedSection(
                 </button>
             </div>
             <p class="soft">{move || description(&feed.read())}</p>
+            {supply_drop}
             <div class="meters">{phases}</div>
             <ul class="rows">
                 <For each=move || circuits.get() key=|id| id.clone() let:id>
@@ -108,7 +122,11 @@ fn description(feed: &Feed) -> String {
         .fuse
         .map(|fuse| format!(", Vorsicherung {} A", de(fuse)))
         .unwrap_or_default();
-    format!("{} A, {kind}{fuse}", de(feed.amps))
+    let cable = match cable_text(&feed.cable) {
+        text if text.is_empty() => text,
+        text => format!(", {text}"),
+    };
+    format!("{} A, {kind}{fuse}{cable}", de(feed.amps))
 }
 
 /// Balken mit Text. Der Text sagt alles, die Farbe hilft nur.
@@ -137,6 +155,7 @@ fn CircuitRow(
     plan: Memo<Project>,
     report: Memo<PowerReport>,
 ) -> impl IntoView {
+    let state = app_state();
     let id = StoredValue::new(id);
     // Auch Geräte, die in der Rechnung fehlen.
     let fixtures = Memo::new(move |_| {
@@ -173,12 +192,39 @@ fn CircuitRow(
                 de(load.load),
                 de(load.usable)
             );
-            Some(view! { <b>{name}</b><span class=class>{text}</span> })
+            let (drop, is_problem) = drop_text(&load.voltage_drop);
+            let drop_class = if is_problem { "problem" } else { "soft" };
+            Some(view! {
+                <b>{name}</b>
+                <span class=class>{text}</span>
+                <span class=drop_class>{drop}</span>
+            })
         })
     };
+    let cable = Memo::new(move |_| {
+        let plan = plan.read();
+        let cable = id.with_value(|id| plan.circuit_cables.get(id).cloned());
+        cable.unwrap_or_default()
+    });
+    let cable_button = move || match cable_text(&cable.read()) {
+        text if text.is_empty() => "Leitung eintragen".to_owned(),
+        text => text,
+    };
+    let circuit_name =
+        move || id.with_value(|id| circuit_label(&plan.read(), id).unwrap_or_default());
     view! {
         <li class="circuit">
             <div class="circuit-head">{head}</div>
+            <button
+                class="button circuit-cable"
+                aria-label=move || format!("{}: {}", cable_button(), circuit_name())
+                on:click=move |_| {
+                    let dialog = PowerDialog::Cable(id.get_value(), cable.get_untracked());
+                    state.dialog.set(Some(Dialog::Power(project, dialog)));
+                }
+            >
+                {cable_button}
+            </button>
             <ul class="chips">
                 <For
                     each=move || fixtures.get()

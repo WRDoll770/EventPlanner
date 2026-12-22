@@ -10,6 +10,7 @@ mod checklist;
 mod conflict;
 mod date;
 mod edit;
+mod entry;
 mod history;
 mod id;
 mod join;
@@ -24,6 +25,7 @@ mod share;
 mod stock;
 mod timestamp;
 mod unit;
+mod wiki;
 
 pub use account_name::{AccountName, InvalidAccountName};
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
@@ -36,6 +38,7 @@ pub use conflict::{
     Rejected, ResolvedField, ResolvedObject, Scope,
 };
 pub use date::Date;
+pub use entry::{Accepted, Confirmation, Entry, Known, NotAccepted, Place, Refusal, judge};
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
 pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};
@@ -49,7 +52,7 @@ pub use material::{
     Availability, Booking, Material, Overbooking, Unit, UnknownProjectError, availability,
     overbookings,
 };
-pub use packing::{Inventory, PackingEntry, Shortage};
+pub use packing::{Inventory, PackingEntry, PackingField, Shortage};
 pub use period::{Day, Period, ReversedPeriodError};
 pub use permission::{
     Account, Denied, InitialSetup, KeycloakAdminRole, Object, Permission, PermissionSet, Person,
@@ -63,3 +66,4 @@ pub use share::{
 pub use stock::{StockDetails, StockDraft, StockError, StockField, StockItem};
 pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};
 pub use unit::{StockUnit, UnitDetails, UnitDraft, UnitError, UnitField};
+pub use wiki::{WikiDetails, WikiDraft, WikiError, WikiField, WikiPage, WikiVersion};

@@ -235,8 +235,14 @@ pub(crate) fn connect(devices: &[Device], gdtfs: &[Gdtf], out: &mut Import) {
                         .filter(|w| is_dmx(w) && is_output(Some(w)) == Some(true))
                         .map(|w| w.path.clone())
                         .collect();
+                    // Die Kennung aus der Datei bleibt gleich, wenn sie später noch einmal geladen wird.
+                    let is_unique = by_uuid.get(d.uuid.as_str()) == Some(&Some(p.device));
                     let node = Node {
-                        id: format!("mvr-node-{}", p.device),
+                        id: if is_unique {
+                            d.uuid.clone()
+                        } else {
+                            format!("mvr-node-{}", p.device)
+                        },
                         name: name(p.device),
                         x: d.position[0],
                         y: d.position[1],

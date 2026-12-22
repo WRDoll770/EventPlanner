@@ -4,6 +4,7 @@ use ep_core::{Id, Inventory, Project, StockItem};
 use leptos::prelude::*;
 
 use crate::{
+    field_history::OpenHint,
     format,
     project_list::display_name,
     route::Route,
@@ -106,6 +107,7 @@ fn row(item: &StockItem, inventory: &Inventory, projects: &[Project]) -> impl In
                     {(!planned.is_empty())
                         .then(|| view! { <span>"Eingeplant: " {planned.join(", ")}</span> })}
                     {warning.map(|text| view! { <span class="problem">{text}</span> })}
+                    <OpenHint object=StockItem::object(item.id) />
                 </span>
             </a>
         </li>

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use ep_core::{AccountName, Id, WallTime};
+use ep_core::{Account, AccountName, Id, Permission, PermissionSet, WallTime};
 use ep_store::{LocalLogin, LoginSource, OidcLogin, Store, TokenHash};
 use tempfile::TempDir;
 use tokio::sync::Barrier;
@@ -221,6 +221,26 @@ async fn resetting_an_unknown_account_creates_nothing() {
     store.create_local_login(&kim).await.unwrap();
     assert!(!store.reset_password(Id::from_u128(9), "neu").await.unwrap());
     assert!(store.local_login(&kim.name).await.unwrap() == Some(kim));
+}
+
+#[tokio::test]
+async fn permissions_are_loaded_with_the_session() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory).await;
+    let kim = login(1, "Kim");
+    store.create_local_login(&kim).await.unwrap();
+    store
+        .start_session(&kim, &TOKEN, day(0), day(1))
+        .await
+        .unwrap();
+    let all: Vec<_> = Permission::ALL.to_vec();
+    for permissions in [&all[..], &all[1..2], &[]] {
+        let permissions: PermissionSet = permissions.iter().copied().collect();
+        let account = Account::new(kim.id, permissions);
+        store.save_permissions(account).await.unwrap();
+        let owner = store.session(&TOKEN, day(0), day(1)).await.unwrap();
+        assert_eq!(owner.unwrap().account, account);
+    }
 }
 
 fn oidc_login(id: u128, name: &str, admin_role: Option<&str>) -> OidcLogin {

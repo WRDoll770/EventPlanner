@@ -34,6 +34,14 @@ impl Project {
         Self::from_state(id, &history.object_state(Self::object(id))?)
     }
 
+    /// Liest den gespeicherten Wert von [`ProjectField::Period`].
+    pub fn read_period(value: &Value) -> Option<Period> {
+        match value {
+            Value::Text(text) => parse_period(text),
+            _ => None,
+        }
+    }
+
     /// Alle nicht gelöschten Projekte, sortiert nach Beginn, Ende und Name.
     /// Projekte ohne Dauer stehen am Schluss.
     pub fn all(history: &History) -> Vec<Self> {
