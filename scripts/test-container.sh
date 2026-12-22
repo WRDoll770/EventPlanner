@@ -71,8 +71,8 @@ echo "Der Prozess läuft als Nutzer $user"
 # Die Tabelle hat der Server angelegt. Eine Schnittstelle zum Speichern gibt es
 # noch nicht, deshalb kommt die Zeile direkt hinein.
 database "db.execute('''INSERT INTO changes
-    (id, timestamp, author, project, object, action, field, value, seen, confirmed)
-    VALUES (x'01', x'01', x'01', x'01', x'01', 0, 'title', 'bleibt', x'', 1)''')"
+    (id, timestamp, author, project, object, action, field, value, seen, seen_decisions, confirmed)
+    VALUES (x'01', x'01', x'01', x'01', x'01', 0, 'title', 'bleibt', x'', x'', 1)''')"
 
 echo "== Einrichtung"
 code=$(compose logs --no-log-prefix server | sed -n 's/.*Einmalcode.*: //p' | tail -n 1)
