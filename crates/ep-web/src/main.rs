@@ -2,6 +2,7 @@
 
 mod app;
 mod browser;
+mod calendar;
 mod delete_dialog;
 mod dialog;
 mod form;

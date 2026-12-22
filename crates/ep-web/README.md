@@ -1,6 +1,6 @@
 # Website
 
-Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit gibt es Projekte, Material mit einzelnen Geräten und Packlisten. Alles liegt nur im Browser, einen Server gibt es dafür noch nicht.
+Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit gibt es Projekte, Material mit einzelnen Geräten und Packlisten. Projekte lassen sich als Kalenderdatei (`.ics`) herunterladen, auch ohne Netz. Alles liegt nur im Browser, einen Server gibt es dafür noch nicht.
 
 ## Starten
 
