@@ -351,19 +351,21 @@ fn Message(message: ChatMessage, me: Id) -> impl IntoView {
     };
     view! {
         <article class="message" class:own=is_own>
-            <p class="message-head">
-                <b>{move || person_name(&state.account.read(), author)}</b>
-                " "
-                <span class="soft">{time_text(message.sent.time())}</span>
-            </p>
+            <div class="message-head">
+                <p>
+                    <b>{move || person_name(&state.account.read(), author)}</b>
+                    " "
+                    <span class="soft">{time_text(message.sent.time())}</span>
+                </p>
+                <Show when=may_delete>
+                    <button class="button small" aria-label=label.clone() on:click=delete.clone()>
+                        "Löschen"
+                    </button>
+                </Show>
+            </div>
             <p class="note-text">{message.text}</p>
             <Show when=move || is_waiting.get()>
                 <p class="soft">"Wird gesendet, sobald der Server erreichbar ist."</p>
-            </Show>
-            <Show when=may_delete>
-                <button class="button small" aria-label=label.clone() on:click=delete.clone()>
-                    "Löschen"
-                </button>
             </Show>
         </article>
     }

@@ -472,5 +472,7 @@ a.badge { min-height: 44px; padding: 10px 12px; }
 .message { flex: none; align-self: flex-start; display: grid; gap: 4px; justify-items: start; max-width: min(85%, 620px); padding: 10px 14px; border-radius: 12px; background: var(--panel); overflow-wrap: anywhere; }
 .message.own { align-self: flex-end; border: 1px solid var(--main); }
 .message .soft { font-size: 14px; }
+.message-head { width: 100%; display: flex; flex-wrap: wrap; column-gap: 14px; align-items: center; justify-content: space-between; }
+.message-head .button { min-height: 44px; padding: 0; border: 0; background: none; color: var(--soft); font-weight: 400; text-decoration: underline; }
 .composer { grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: end; }
 .composer > .problem { grid-column: 1 / -1; }

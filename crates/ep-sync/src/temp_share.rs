@@ -1,0 +1,420 @@
+//! Nachrichten zwischen Originalgerät und Server beim Tempshare.
+//!
+//! Alles läuft als JSON über einen WebSocket, nur der Inhalt der Dateien als
+//! Bytes, siehe [`PartHeader`]. Den Ablauf beschreibt `docs/server.md`.
+//!
+//! Schlüssel, Links und Nachrichten haben bewusst kein `Debug`, damit weder
+//! Geheimnisse noch Dateinamen in einem Protokoll landen.
+
+use std::{error::Error, fmt, str::FromStr};
+
+use ep_core::{Chunk, FileStamp, Id, WallTime};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    Fault, Unreadable,
+    hex::{Hex, IdText},
+    message::to_json,
+};
+
+/// Hier meldet sich das Originalgerät an.
+pub const PATH: &str = "/api/temp-shares";
+/// Davor steht die Adresse des Servers, dahinter der [`Link`].
+pub const PAGE_PATH: &str = "/s/";
+
+/// Grenzen, die der Server durchsetzt.
+pub mod limits {
+    /// Dateien in einem Tempshare.
+    pub const FILES: usize = 100;
+    /// Zeichen eines Dateinamens.
+    pub const NAME: usize = 255;
+    /// Zeichen eines Passworts.
+    pub const PASSWORD: usize = 256;
+    /// Gleichzeitige Tempshares eines Kontos, auch abgelaufene.
+    pub const SHARES: usize = 20;
+    /// Gleichzeitige Downloads aus allen Tempshares eines Kontos.
+    pub const DOWNLOADS: usize = 10;
+    /// Eine ganze Nachricht. Ein Stück einer Datei hat darin Platz.
+    pub const MESSAGE: usize = 2 * 1024 * 1024;
+}
+
+/// Damit weist sich das Originalgerät als Absender aus.
+///
+/// Er muss zufällig sein und bleibt auf dem Gerät. Der [`Link`] ist daraus
+/// berechnet, aber nicht umgekehrt. Wer nur den Link hat, kann deshalb nach einem
+/// Neustart des Servers nichts anderes unter ihm anbieten.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ShareKey(Hex<[u8; 32]>);
+
+impl ShareKey {
+    pub const fn from_bytes(random: [u8; 32]) -> Self {
+        Self(Hex(random))
+    }
+
+    pub fn link(&self) -> Link {
+        let digest = self.derive("link");
+        let (secret, _) = digest.split_at(16);
+        let secret = secret.try_into().expect("das sind 16 Bytes");
+        Link(IdText(Id::from_u128(u128::from_be_bytes(secret))))
+    }
+
+    /// Ein eigener Wert für jeden `purpose`. Aus einem lassen sich weder die
+    /// anderen noch der Schlüssel berechnen.
+    pub fn derive(&self, purpose: &str) -> [u8; 32] {
+        Sha256::new()
+            .chain_update("EventPlanner temp share v1 ")
+            .chain_update(self.0.0)
+            .chain_update(purpose)
+            .finalize()
+            .into()
+    }
+}
+
+/// Das Geheimnis im Link, 128 Bit. Wer es hat, darf laden.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Link(IdText);
+
+impl Link {
+    /// Der Teil der Adresse nach dem Servernamen.
+    pub fn path(self) -> String {
+        format!("{PAGE_PATH}{}", self.0.0)
+    }
+}
+
+impl FromStr for Link {
+    type Err = InvalidLink;
+
+    fn from_str(text: &str) -> Result<Self, InvalidLink> {
+        text.parse()
+            .map(|id| Self(IdText(id)))
+            .map_err(|_| InvalidLink)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidLink;
+
+impl fmt::Display for InvalidLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Dieser Link ist unvollständig")
+    }
+}
+
+impl Error for InvalidLink {}
+
+/// Eine Datei, die das Originalgerät anbietet.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfferedFile {
+    /// Ohne Ordner.
+    pub name: String,
+    pub size: u64,
+    /// Millisekunden seit 1970.
+    pub modified_at: u64,
+}
+
+impl OfferedFile {
+    pub const fn stamp(&self) -> FileStamp {
+        FileStamp {
+            size: self.size,
+            modified_at: WallTime::from_unix_millis(self.modified_at),
+        }
+    }
+}
+
+/// Vom Originalgerät an den Server.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DeviceMessage {
+    /// Legt einen Tempshare an oder meldet ihn nach einem Abbruch wieder an.
+    ///
+    /// Kennt der Server ihn noch, gelten Dauer und Passwort von damals weiter.
+    /// Sonst zählt diese Nachricht, zum Beispiel nach einem Neustart des Servers.
+    /// Deshalb gehört hier immer die restliche Zeit hinein.
+    Offer {
+        key: ShareKey,
+        files: Vec<OfferedFile>,
+        password: Option<String>,
+        duration_ms: u64,
+    },
+    /// Verlängert, auch nach dem Ablauf.
+    Extend { link: Link, duration_ms: u64 },
+    /// Beendet sofort, auch laufende Downloads.
+    End { link: Link },
+    /// Antwort auf [`ServerMessage::Read`], wenn das Lesen nicht geht.
+    Failed { request: u64, problem: ReadProblem },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadProblem {
+    /// Das Gerät merkt selbst, dass sich die Datei geändert hat.
+    FileChanged,
+    /// Die Datei fehlt oder lässt sich nicht lesen.
+    #[serde(other)]
+    Unreadable,
+}
+
+/// Vom Server an das Originalgerät.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMessage {
+    /// Antwort auf `Offer` und `Extend`. Bei 0 ist der Tempshare abgelaufen und
+    /// lässt sich noch verlängern.
+    Shared { link: Link, remaining_ms: u64 },
+    /// Antwort auf `Offer` und `Extend`, wenn es nicht geht.
+    Refused { link: Link, reason: Refusal },
+    /// Der Tempshare ist beendet, auf Wunsch oder weil das Recht fehlt. Auch alle
+    /// Downloads daraus sind abgebrochen.
+    Ended { link: Link },
+    /// Das Gerät soll diesen Teil lesen und mit einem [`PartHeader`] und den
+    /// Bytes antworten.
+    ///
+    /// Bei `length` 0 will der Server nur Größe und Änderungszeit wissen. Darauf
+    /// wartet ein neuer Empfänger, deshalb gehört diese Antwort vor alle Stücke,
+    /// die noch nicht gelesen sind.
+    Read {
+        request: u64,
+        link: Link,
+        /// Stelle in der Liste aus `Offer`, von 0 an.
+        file: usize,
+        start: u64,
+        length: u64,
+    },
+    /// Jemand lädt. `start` und `end` sind der verlangte Teil der Datei.
+    DownloadStarted {
+        download: u64,
+        link: Link,
+        file: usize,
+        start: u64,
+        end: u64,
+    },
+    /// Bis hierhin hat der Server die Datei weitergereicht.
+    DownloadProgress { download: u64, position: u64 },
+    /// Danach kommt zu diesem Download nichts mehr.
+    DownloadEnded {
+        download: u64,
+        result: DownloadResult,
+    },
+    /// Letzte Nachricht vor dem Trennen.
+    Fault { fault: Fault },
+    /// Von einem neueren Server.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Warum der Server einen Tempshare nicht anlegt oder verlängert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refusal {
+    /// Das Recht „Kurz teilen“ fehlt.
+    NotAllowed,
+    /// Das Konto teilt schon zu viel gleichzeitig, siehe [`limits::SHARES`].
+    TooMany,
+    /// Anzahl oder Namen der Dateien oder das Passwort passen nicht.
+    BadOffer,
+    /// Diesen Tempshare gibt es nicht oder er ist beendet.
+    NotFound,
+    #[serde(other)]
+    Unknown,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotAllowed => "Dir fehlt das Recht „Kurz teilen“",
+            Self::TooMany => "Du teilst schon zu viel gleichzeitig. Bitte beende zuerst etwas",
+            Self::BadOffer => "Diese Dateien oder dieses Passwort gehen so nicht",
+            Self::NotFound => "Das Teilen wurde schon beendet",
+            Self::Unknown => "Der Server lehnt das Teilen ab",
+        })
+    }
+}
+
+impl Error for Refusal {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadResult {
+    /// Alles ist weitergereicht.
+    Finished,
+    ShareEnded,
+    FileChanged,
+    Unreadable,
+    /// Der Empfänger hat abgebrochen oder lange nichts abgenommen.
+    RecipientGone,
+    #[serde(other)]
+    Failed,
+}
+
+impl fmt::Display for DownloadResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Finished => "Fertig geladen",
+            Self::ShareEnded => "Das Teilen wurde beendet",
+            Self::FileChanged => "Die Datei wurde während des Downloads geändert",
+            Self::Unreadable => "Die Datei lässt sich nicht mehr lesen",
+            Self::RecipientGone => "Der Empfänger hat abgebrochen",
+            Self::Failed => "Bei der Übertragung ist ein Fehler aufgetreten",
+        })
+    }
+}
+
+/// Steht vor den Bytes, die das Originalgerät schickt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartHeader {
+    /// Aus [`ServerMessage::Read`].
+    pub request: u64,
+    /// Stand der Datei direkt nach dem Lesen.
+    pub file: FileStamp,
+}
+
+impl PartHeader {
+    pub const LENGTH: usize = 24;
+
+    /// Eine ganze Antwort: Kopf und Inhalt.
+    pub fn frame(self, content: &[u8]) -> Vec<u8> {
+        let mut frame = Vec::with_capacity(Self::LENGTH + content.len());
+        for number in [
+            self.request,
+            self.file.size,
+            self.file.modified_at.as_unix_millis(),
+        ] {
+            frame.extend(number.to_be_bytes());
+        }
+        frame.extend(content);
+        frame
+    }
+
+    /// Der Inhalt beginnt nach [`Self::LENGTH`] Bytes.
+    pub fn decode(frame: &[u8]) -> Option<Self> {
+        let (numbers, _) = frame.get(..Self::LENGTH)?.as_chunks();
+        let [request, size, modified_at] = numbers else {
+            return None;
+        };
+        Some(Self {
+            request: u64::from_be_bytes(*request),
+            file: FileStamp {
+                size: u64::from_be_bytes(*size),
+                modified_at: WallTime::from_unix_millis(u64::from_be_bytes(*modified_at)),
+            },
+        })
+    }
+}
+
+impl DeviceMessage {
+    pub fn to_json(&self) -> String {
+        to_json(self)
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, Unreadable> {
+        serde_json::from_str(text).map_err(Unreadable)
+    }
+}
+
+impl ServerMessage {
+    pub fn to_json(&self) -> String {
+        to_json(self)
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, Unreadable> {
+        serde_json::from_str(text).map_err(Unreadable)
+    }
+
+    pub const fn read(request: u64, link: Link, file: usize, chunk: Chunk) -> Self {
+        Self::Read {
+            request,
+            link,
+            file,
+            start: chunk.start,
+            length: chunk.length,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key() -> ShareKey {
+        ShareKey::from_bytes([7; 32])
+    }
+
+    #[test]
+    fn link_belongs_to_exactly_one_key() {
+        let link = key().link();
+        assert!(link == key().link());
+        assert!(link != ShareKey::from_bytes([8; 32]).link());
+
+        // Diese Form darf sich nie ändern, sonst gelten gedruckte Codes nicht mehr.
+        assert_eq!(link.path(), "/s/3deda66706db505be359a17cf3315c45");
+        let text = link.path().replace(PAGE_PATH, "");
+        assert!(text.parse() == Ok(link));
+        for wrong in ["", "abc", &text.to_uppercase(), &format!("{text}0")] {
+            assert!(wrong.parse::<Link>().is_err(), "{wrong}");
+        }
+        // Der Schlüssel lässt sich aus nichts ablesen, was der Server zeigt.
+        assert_ne!(key().derive("link"), key().derive("access"));
+    }
+
+    #[test]
+    fn messages_survive_as_json() {
+        let link = key().link();
+        let offer = DeviceMessage::Offer {
+            key: key(),
+            files: vec![OfferedFile {
+                name: "Plan ä.pdf".into(),
+                size: u64::MAX,
+                modified_at: 5,
+            }],
+            password: None,
+            duration_ms: 1,
+        };
+        let failed = DeviceMessage::Failed {
+            request: 3,
+            problem: ReadProblem::FileChanged,
+        };
+        for message in [offer, failed, DeviceMessage::End { link }] {
+            assert!(DeviceMessage::from_json(&message.to_json()).unwrap() == message);
+        }
+        let chunk = Chunk {
+            start: 1,
+            length: 2,
+        };
+        for message in [
+            ServerMessage::read(9, link, 0, chunk),
+            ServerMessage::Ended { link },
+            ServerMessage::Refused {
+                link,
+                reason: Refusal::TooMany,
+            },
+        ] {
+            assert!(ServerMessage::from_json(&message.to_json()).unwrap() == message);
+        }
+    }
+
+    #[test]
+    fn old_apps_survive_new_messages() {
+        let message = ServerMessage::from_json(r#"{"type":"neu","link":1}"#).unwrap();
+        assert!(message == ServerMessage::Unknown);
+        assert!(DeviceMessage::from_json(r#"{"type":"neu"}"#).is_err());
+        assert!(DeviceMessage::from_json(r#"{"type":"end","link":"kurz"}"#).is_err());
+    }
+
+    #[test]
+    fn parts_carry_the_state_of_the_file() {
+        let header = PartHeader {
+            request: 1,
+            file: FileStamp {
+                size: u64::MAX,
+                modified_at: WallTime::from_unix_millis(3),
+            },
+        };
+        let frame = header.frame(b"Inhalt");
+        assert_eq!(PartHeader::decode(&frame), Some(header));
+        assert_eq!(&frame[PartHeader::LENGTH..], b"Inhalt");
+        assert_eq!(PartHeader::decode(&frame[..23]), None);
+    }
+}

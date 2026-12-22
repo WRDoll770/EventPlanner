@@ -58,7 +58,7 @@ impl From<Hex<Vec<u8>>> for Signature {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IdText(pub Id);
 
 impl Serialize for IdText {

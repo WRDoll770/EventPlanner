@@ -5,6 +5,7 @@ use axum::{
 };
 use ep_core::Id;
 use ep_store::{AppPassword, FileLimits, FileStore};
+use ep_sync::temp_share;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -269,7 +270,10 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         | "/.well-known/caldav"
         | "/caldav"
         | "/caldav/"
-        | "/caldav/{*path}" => Value::Null,
+        | "/caldav/{*path}"
+        | temp_share::PATH
+        | "/s/{link}"
+        | "/s/{link}/{file}" => Value::Null,
         "/api/app-passwords" => json!({ "label": "Handy" }),
         "/api/setup" => json!({ "code": "", "name": "Eve", "password": PASSWORD }),
         "/api/session" => credentials("Alex", PASSWORD),
@@ -407,6 +411,11 @@ async fn no_endpoint_makes_an_admin() {
         let cannot_succeed = [
             "/api/setup",
             "/api/sync",
+            // Ohne verbundenes Originalgerät gibt es nichts zu laden, siehe
+            // `tests/temp_share.rs`.
+            temp_share::PATH,
+            "/s/{link}",
+            "/s/{link}/{file}",
             "/api/peer",
             "/api/main-servers/second",
             "/api/oidc/login",

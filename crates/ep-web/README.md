@@ -50,6 +50,7 @@ npm test
 - `src/sync.rs` gleicht mit dem Hauptserver ab, `src/refused.rs` zeigt, was er abgelehnt hat.
 - `src/backup_hint.rs` warnt Admins, wenn es keine guten Backups des Servers gibt.
 - `src/state.rs` hält den gemeinsamen Zustand, die übrigen Dateien sind Seiten und Fenster.
+- `src/chat.rs` weiß, was im Chat neu und was stumm ist, `src/chat_page.rs` zeigt ihn, `src/notification.rs` benachrichtigt über den Browser.
 - `src/markdown.rs` zeigt den Text des Wikis an. Er gilt als fremd, darum entsteht daraus nie HTML als Text. Bitte dort kein `inner_html` einbauen.
 - `model-viewer/` zeigt 3D-Modelle und den DMX-Plan in 3D und ist JavaScript, weil es auf [three.js](https://threejs.org) aufbaut. Gebaut liegt es in `assets/`, darum braucht `trunk build` kein Node. Nach einer Änderung in `model-viewer/src` dort `npm ci && npm run build` ausführen und alles zusammen einchecken.
 - Modelle (`.glb`) liegen zurzeit nur in diesem Browser. In der Desktop-App gibt es sie noch nicht. `ep-web-store` hält sie getrennt vom Verlauf.
