@@ -9,10 +9,11 @@ use crate::StoreError;
 /// vorhandene Datenbanken sie schon hinter sich haben.
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_changes.sql"),
-    include_str!("../migrations/0002_accounts.sql"),
-    include_str!("../migrations/0003_oidc_logins.sql"),
-    include_str!("../migrations/0004_oidc_checks.sql"),
-    include_str!("../migrations/0007_oidc_settings.sql"),
+    include_str!("../migrations/0002_seen_decisions.sql"),
+    include_str!("../migrations/0003_accounts.sql"),
+    include_str!("../migrations/0004_oidc_logins.sql"),
+    include_str!("../migrations/0005_oidc_checks.sql"),
+    include_str!("../migrations/0008_oidc_settings.sql"),
 ];
 
 /// Bringt die Datenbank auf die neueste Version, ganz oder gar nicht.
@@ -90,6 +91,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rows, [(1, 2)]);
+    }
+
+    #[tokio::test]
+    async fn changes_from_version_1_stay_readable() {
+        let pool = memory().await;
+        migrate_with(&pool, &MIGRATIONS[..1]).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO changes
+                 (id, timestamp, author, project, object, action, seen, confirmed)
+             VALUES (zeroblob(16), zeroblob(28), zeroblob(16), zeroblob(16),
+                     zeroblob(16), 0, zeroblob(16), 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        migrate(&pool).await.unwrap();
+        let row = sqlx::query("SELECT * FROM changes")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let content = crate::encoding::read_change(&row).unwrap().content;
+        assert_eq!(content.seen.len(), 1);
+        assert!(content.seen_decisions.is_empty());
     }
 
     #[tokio::test]

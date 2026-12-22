@@ -1,0 +1,60 @@
+// Legt die Seite im Browser ab, damit sie ohne Netz startet. Muss JavaScript
+// sein, weil der Browser hier kein WebAssembly als Einstieg annimmt.
+const CACHE = "event-planner";
+const PAGE = "./";
+// So lange darf ein schlechtes Netz den Start aufhalten.
+const PATIENCE = 4000;
+
+// Alle Dateien der Seite tragen ihre Prüfsumme im Namen, nur die Schrift nicht.
+function filesOf(html) {
+  const found = html.matchAll(/["'](\.?\/?[\w./-]+\.(?:js|wasm|css))["']/g);
+  return [...new Set([...found].map((match) => match[1])), "archivo.woff2"];
+}
+
+// Speichert eine Fassung der Seite erst, wenn alle ihre Dateien da sind. Bis
+// dahin startet ohne Netz die vorherige.
+async function keep(response) {
+  const html = await response.clone().text();
+  const files = filesOf(html);
+  if (!files.some((file) => file.endsWith(".wasm"))) return; // nicht unsere Seite
+  const cache = await caches.open(CACHE);
+  for (const file of files) {
+    if (!(await cache.match(file))) await cache.add(file);
+  }
+  await cache.put(PAGE, response);
+  const wanted = new Set([PAGE, ...files].map((file) => new URL(file, self.registration.scope).href));
+  for (const request of await cache.keys()) {
+    if (!wanted.has(request.url)) await cache.delete(request);
+  }
+}
+
+async function openPage(event) {
+  try {
+    const response = await fetch(event.request, { signal: AbortSignal.timeout(PATIENCE) });
+    if (response.ok) {
+      event.waitUntil(keep(response.clone()).catch(() => {}));
+      return response;
+    }
+  } catch {
+    // Kein Netz oder zu langsam, siehe unten.
+  }
+  const cache = await caches.open(CACHE);
+  return (await cache.match(PAGE)) ?? fetch(event.request);
+}
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(fetch(PAGE, { cache: "reload" }).then(keep).then(() => self.skipWaiting()));
+});
+
+self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+
+self.addEventListener("fetch", (event) => {
+  const { request } = event;
+  if (request.method !== "GET" || new URL(request.url).origin !== self.location.origin) return;
+  if (request.mode === "navigate") {
+    // Nur die Startseite. Andere Adressen des Servers gehören nicht der App.
+    if (request.url.split(/[?#]/)[0] === self.registration.scope) event.respondWith(openPage(event));
+    return;
+  }
+  event.respondWith(caches.open(CACHE).then(async (cache) => (await cache.match(request)) ?? fetch(request)));
+});

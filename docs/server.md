@@ -1,6 +1,6 @@
 # Server betreiben
 
-> **Stand:** Der Server startet, legt seine Datenbank an und meldet, ob er bereit ist. Einrichtung und Anmeldung, auch über Keycloak, gehen über die Schnittstelle, eine Website gibt es noch nicht. Projekte und Abgleich fehlen noch.
+> **Stand:** Der Server startet, legt seine Datenbank an und meldet, ob er bereit ist. Einrichtung und Anmeldung, auch über Keycloak, gehen bisher nur über die Schnittstelle, die Website nutzt sie noch nicht. Projekte und Abgleich fehlen noch.
 
 ## Starten
 
