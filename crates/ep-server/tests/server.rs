@@ -67,12 +67,14 @@ async fn health_reports_ready_only_with_a_working_database() {
         max_total: 0,
     };
     let files = FileStore::open(directory.path().join("files"), limits).unwrap();
-    let copier = Copier::new(store.clone(), files);
-    let oidc = OidcSettings::open(store.clone(), directory.path(), None);
+    let oidc = OidcSettings::open(store.clone(), directory.path(), None)
+        .await
+        .unwrap();
+    let copier = Copier::new(store.clone(), files, oidc.clone());
     let router = router(
         store.clone(),
         SetupCode::generate(),
-        oidc.await.unwrap(),
+        oidc,
         copier,
         BackupStatus::not_configured().into(),
     );
