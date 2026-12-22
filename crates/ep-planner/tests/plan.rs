@@ -5,13 +5,14 @@ mod common;
 use common::{PROJECT, Store, id, object};
 use ep_core::{Action, Field, ObjectRef, Project, UpdateError, Value};
 use ep_planner::{
-    Merged, Record, circuit_label, create, field, find, load, natural_key, new_fixtures, rebase,
-    suggest, update,
+    Merged, Record, checked_circuits, circuit_cable, circuit_label, create, field, find, load,
+    merge, natural_key, new_fixtures, rebase, suggest, update, update_circuit_cable,
 };
 use planner_core::{
     import::Import,
-    model::{Feed, Fixture, FixtureType, Patch, Settings, Trade},
+    model::{Cable, Feed, Fixture, FixtureType, Patch, Settings, Trade},
     power,
+    voltage_drop::DropStatus,
 };
 use proptest::{collection, option, prelude::*};
 
@@ -94,14 +95,22 @@ prop_compose! {
 }
 
 prop_compose! {
+    fn any_cable()(
+        length_m in option::of(milli(10_000_001)), area_mm2 in option::of(milli(1_000_001)),
+    ) -> Cable {
+        Cable { length_m, area_mm2 }
+    }
+}
+
+prop_compose! {
     fn any_feed()(
         name in ".{0,8}", amps in milli(1_000_000), three_phase: bool, fuse in option::of(milli(1_000_000)),
         circuits_per_phase: u32, circuit_amps in milli(1_000_000),
-        three_phase_outlets: u32, three_phase_amps in milli(1_000_000),
+        three_phase_outlets: u32, three_phase_amps in milli(1_000_000), cable in any_cable(),
     ) -> Feed {
         Feed {
             id: id(5).to_string(), name, amps, phases: if three_phase { 3 } else { 1 }, fuse,
-            circuits_per_phase, circuit_amps, three_phase_outlets, three_phase_amps,
+            circuits_per_phase, circuit_amps, three_phase_outlets, three_phase_amps, cable,
             ..Default::default()
         }
     }
@@ -201,8 +210,20 @@ fn stored_form_stays_the_same() {
             ("feed.circuit_milliamps", Value::Integer(16_000)),
             ("feed.three_phase_outlets", Value::Integer(0)),
             ("feed.three_phase_milliamps", Value::Integer(16_000)),
+            ("feed.cable", Value::Empty),
         ]
     );
+    let with_cable = |length_m, area_mm2| {
+        let cable = Cable { length_m, area_mm2 };
+        let feed = Feed {
+            cable,
+            ..feed(5, "Bühne")
+        };
+        feed.values().pop().unwrap().1
+    };
+    assert_eq!(with_cable(Some(25.0), Some(2.5)), text("25000/2500"));
+    assert_eq!(with_cable(Some(0.0), None), text("0/-"));
+    assert_eq!(with_cable(None, Some(1.5)), text("-/1500"));
     let names: Vec<_> = Settings::default().values().into_iter().collect();
     assert_eq!(
         names,
@@ -213,6 +234,7 @@ fn stored_form_stays_the_same() {
             ("power.simultaneity_thousandths", Value::Integer(1000)),
             ("power.max_imbalance_thousandths", Value::Integer(250)),
             ("power.max_per_circuit", Value::Integer(0)),
+            ("power.max_voltage_drop_milli_percent", Value::Integer(4000)),
             ("dmx.max_per_line", Value::Integer(24)),
             ("dmx.max_line_mm", Value::Integer(300_000)),
             ("dmx.slack_mm", Value::Integer(1000)),
@@ -451,4 +473,140 @@ fn numbers_in_names_sort_by_value() {
         names,
         ["7", "Spot", "Spot 1", "Spot 1b", "spot 2", "Spot 10"]
     );
+}
+
+fn cable(length_m: f64, area_mm2: f64) -> Cable {
+    Cable {
+        length_m: Some(length_m),
+        area_mm2: Some(area_mm2),
+    }
+}
+
+/// Die Kennung eines Stromkreises der Zuleitung aus [`example`].
+fn circuit(rest: &str) -> String {
+    format!("{}/{rest}", id(20))
+}
+
+impl Store {
+    fn set_cable(&mut self, circuit: &str, new: &Cable) {
+        let before = circuit_cable(&self.history, PROJECT, circuit).unwrap();
+        let changes = update_circuit_cable(&self.history, PROJECT, circuit, &before, new);
+        self.write(changes.unwrap());
+    }
+
+    fn attach(&mut self, fixture: u128, circuit: &str) {
+        let before = find::<Fixture>(&self.history, object(fixture)).unwrap();
+        let new = Fixture {
+            circuit: Some(circuit.to_owned()),
+            ..before.clone()
+        };
+        let actions = update(&before, Some(&before), &new).unwrap();
+        self.write(actions.into_iter().map(|action| (object(fixture), action)));
+    }
+}
+
+#[test]
+fn circuit_cables_are_stored_and_removed_one_by_one() {
+    let mut store = example();
+    let (first, outlet) = (circuit("L1/2"), circuit("L3/4"));
+    store.set_cable(&first, &cable(25.0, 2.5));
+    store.set_cable(&outlet, &cable(5.0, 1.5));
+    let state = store.history.object_state(object(20)).unwrap();
+    // Schlägt das fehl, lassen sich vorhandene Pläne nicht mehr lesen.
+    let name = Field::new("feed.circuit_cable.L1/2");
+    let Action::Set { value, .. } = &state.fields[&name].current.action else {
+        panic!("gelöscht");
+    };
+    assert_eq!(*value, Value::Text("25000/2500".to_owned()));
+
+    let cables = load(&store.history, PROJECT).circuit_cables;
+    assert_eq!(cables.len(), 2);
+    assert_eq!(cables[&first], cable(25.0, 2.5));
+    store.set_cable(&first, &Cable::default());
+    let cables = load(&store.history, PROJECT).circuit_cables;
+    assert_eq!(cables.into_keys().collect::<Vec<_>>(), [outlet]);
+    store.write([(object(20), Action::Delete)]);
+    assert!(load(&store.history, PROJECT).circuit_cables.is_empty());
+}
+
+#[test]
+fn cable_needs_an_existing_circuit() {
+    let store = example();
+    let missing = format!("{}/L1/1", id(77));
+    for wrong in [
+        circuit("L1/5"),
+        circuit("3P/1"),
+        circuit(""),
+        missing,
+        "L1".to_owned(),
+    ] {
+        assert_eq!(circuit_cable(&store.history, PROJECT, &wrong), None);
+        let (before, new) = (Cable::default(), cable(1.0, 1.5));
+        let result = update_circuit_cable(&store.history, PROJECT, &wrong, &before, &new);
+        assert_eq!(result, Err(UpdateError::Deleted), "{wrong}");
+    }
+}
+
+#[test]
+fn cable_changed_meanwhile_is_not_overwritten() {
+    let mut store = example();
+    let at = circuit("L1/1");
+    let seen = Cable::default();
+    let theirs = cable(80.0, 1.5);
+    store.set_cable(&at, &theirs);
+    let edit = |new: &Cable| update_circuit_cable(&store.history, PROJECT, &at, &seen, new);
+    assert_eq!(
+        edit(&cable(10.0, 2.5)),
+        Err(UpdateError::ChangedMeanwhile(vec![theirs.clone()]))
+    );
+    // Nichts geändert oder dasselbe eingetragen ist kein Widerspruch.
+    assert_eq!(edit(&seen), Ok(vec![]));
+    assert_eq!(edit(&theirs), Ok(vec![]));
+}
+
+#[test]
+fn stored_cables_lead_to_a_result_only_when_nothing_is_missing() {
+    let mut store = example();
+    let at = circuit("L1/1");
+    store.attach(30, &at);
+    let result = |store: &Store| {
+        let plan = load(&store.history, PROJECT);
+        let report = power::evaluate(&plan);
+        let load = report.circuits.iter().find(|one| one.id == at).unwrap();
+        let checked = checked_circuits(&plan, &report);
+        (load.voltage_drop.status, checked)
+    };
+    assert_eq!(result(&store), (DropStatus::NotChecked, (0, 1)));
+    store.set_cable(&at, &cable(10.0, 2.5));
+    // Die Zuleitung fehlt noch.
+    assert_eq!(result(&store), (DropStatus::NotChecked, (0, 1)));
+
+    let before = find::<Feed>(&store.history, object(20)).unwrap();
+    let new = Feed {
+        cable: cable(20.0, 16.0),
+        ..before.clone()
+    };
+    let actions = update(&before, Some(&before), &new).unwrap();
+    assert_eq!(actions.len(), 1);
+    store.write(actions.into_iter().map(|action| (object(20), action)));
+    assert_eq!(result(&store), (DropStatus::Ok, (1, 1)));
+
+    // 2 · 200 m · 1000 W ÷ (56 · 1,5 mm² · 230 V · 230 V) = 9 %
+    store.set_cable(&at, &cable(200.0, 1.5));
+    assert_eq!(result(&store), (DropStatus::TooHigh, (1, 1)));
+
+    // Ein Gerät ohne bekannte Leistung zählt als belegter, offener Stromkreis.
+    store.attach(32, &circuit("L2/1"));
+    assert_eq!(result(&store).1, (1, 2));
+}
+
+proptest! {
+    #[test]
+    fn limit_for_the_voltage_drop_is_stored_exactly(milli_percent in 100..=10_000_i32) {
+        let settings = Settings {
+            max_voltage_drop: f64::from(milli_percent) / 1000.0 / 100.0,
+            ..Default::default()
+        };
+        survives(&settings);
+    }
 }

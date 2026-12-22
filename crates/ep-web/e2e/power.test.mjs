@@ -189,6 +189,78 @@ scenario("zwei Tabs überschreiben sich nicht unbemerkt", async ({ open }) => {
   await second.getByText("1 Gerät, Video, je 200 W").waitFor();
 });
 
+async function setCable(page, name, { length, area }) {
+  await button(page, name).click();
+  await page.getByLabel("Länge der Leitung in m").fill(length);
+  await page.getByLabel("Querschnitt in mm²").fill(area);
+  await button(page, "Speichern").click();
+  await closed(page);
+}
+
+scenario("lange, dünne Leitung wird gemeldet, fehlende Angaben gelten nie als in Ordnung", async ({ open }) => {
+  const page = await open();
+  await createProject(page, { name: "Winterklang" });
+  await openPower(page);
+  await createFeed(page, { name: "Bühne" });
+  await createDevices(page, { name: "Fluter", watts: "2000" });
+  await page.getByText("Spannungsfall noch nicht geprüft").waitFor();
+  await button(page, "Vorschlag berechnen").click();
+  await page.getByText("Vorschlag gespeichert.").waitFor();
+  const row = circuit(page, "L1.1");
+  await row.getByText("Spannungsfall nicht geprüft: Länge und Querschnitt fehlen").waitFor();
+  await page.getByText("Spannungsfall bei 0 von 1 benutzten Stromkreisen geprüft, Grenze 4 %.").waitFor();
+
+  await setCable(page, "Leitung eintragen: Bühne L1.1", { length: "10", area: "" });
+  await row.getByText("Spannungsfall nicht geprüft: Querschnitt fehlt").waitFor();
+  await setCable(page, "Leitung 10 m: Bühne L1.1", { length: "10", area: "2,5" });
+  await row.getByText("Spannungsfall nicht geprüft: Zuleitung, Länge und Querschnitt fehlen").waitFor();
+  await setCable(page, "Zuleitung bearbeiten: Bühne", { length: "5", area: "2,5" });
+  await page.getByText("16 A, einphasig, Leitung 5 m, 2,5 mm²").waitFor();
+  await page.getByText("Bis zum Verteiler: Spannungsfall 0,3 %").waitFor();
+  await row.getByText("Spannungsfall 0,8 %").waitFor();
+  await page.getByText("Spannungsfall bei 1 von 1 benutzten Stromkreisen geprüft").waitFor();
+  const warning = page.locator(".issue.warn", { hasText: "Spannungsfall" });
+  assert.equal(await warning.count(), 0);
+
+  // 2 · 2000 W ÷ (56 · 230² V²) · (100 m ÷ 1,5 mm² + 5 m ÷ 2,5 mm²) = 9,3 %
+  const long = "Leitung 100 m, 1,5 mm²: Bühne L1.1";
+  await setCable(page, "Leitung 10 m, 2,5 mm²: Bühne L1.1", { length: "100", area: "1,5" });
+  await warning.filter({ hasText: "Spannungsfall 9,3 %, eingestellt sind höchstens 4 %" }).waitFor();
+  await page.reload();
+  await warning.waitFor();
+  await button(page, long).waitFor();
+
+  // Die Grenze lässt sich ändern, und leere Angaben nehmen das Ergebnis zurück.
+  await button(page, "Annahmen ändern").click();
+  await page.getByLabel("Spannungsfall melden über %").fill("0");
+  await button(page, "Speichern").click();
+  await page.getByText("Bitte gib eine Zahl von 0,1 bis 10 ein").waitFor();
+  await page.getByLabel("Spannungsfall melden über %").fill("9,5");
+  await button(page, "Speichern").click();
+  await closed(page);
+  await page.getByText("Grenze 9,5 %.").waitFor();
+  assert.equal(await warning.count(), 0);
+  await setCable(page, long, { length: "", area: "" });
+  await row.getByText("Spannungsfall nicht geprüft: Länge und Querschnitt fehlen").waitFor();
+});
+
+scenario("zwei Tabs tragen dieselbe Leitung ein", async ({ open }) => {
+  const first = await open();
+  await createProject(first, { name: "Gala" });
+  await openPower(first);
+  await createFeed(first, { name: "Saal" });
+  const second = await open(new URL(first.url()).hash);
+  await button(first, "Leitung eintragen: Saal L1.1").click();
+  await first.getByLabel("Länge der Leitung in m").fill("20");
+  await setCable(second, "Leitung eintragen: Saal L1.1", { length: "80", area: "1,5" });
+  await button(first, "Speichern").click();
+  await first.getByText("Länge in m: „80“, Querschnitt in mm²: „1,5“").waitFor();
+  assert.equal(await first.getByLabel("Länge der Leitung in m").inputValue(), "20");
+  await button(first, "Speichern").click();
+  await closed(first);
+  await button(second, "Leitung 20 m: Saal L1.1").waitFor();
+});
+
 scenario("falsche Dateien ändern nichts", async ({ open }) => {
   const page = await open();
   await createProject(page, { name: "Gala" });
@@ -223,6 +295,10 @@ scenario("Stromplan auf dem Handy und ohne Netz, der Hinweis bleibt sichtbar", a
   await page.getByText("Vorschlag gespeichert.").waitFor();
   await page.getByText("Einzelne Geräte").click();
   await assertFitsPhone(page);
+  await button(page, "Leitung eintragen: Bühne L1.1").click();
+  await assertFitsPhone(page);
+  await button(page, "Abbrechen").click();
+  await closed(page);
   await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
   assert.ok(await page.evaluate(() => scrollY > 300));
   const { y } = await safety.boundingBox();

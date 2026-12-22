@@ -91,6 +91,7 @@ fn label(name: &str) -> &'static str {
         field::FEED_CIRCUIT_MILLIAMPS => "Absicherung je Stromkreis",
         field::FEED_OUTLETS => "Drehstromanschlüsse",
         field::FEED_OUTLET_MILLIAMPS => "Absicherung je Drehstromanschluss",
+        field::FEED_CABLE => "Leitung",
         field::TYPE_TRADE => "Gewerk",
         field::TYPE_MILLIWATTS | field::TYPE_WATTS_SOURCE => "Leistung",
         field::TYPE_COS_PHI | field::COS_PHI => "Leistungsfaktor",
@@ -110,6 +111,7 @@ fn label(name: &str) -> &'static str {
         field::MAX_PER_LINE => "Geräte je Linie",
         field::MAX_LINE_LENGTH => "Länge je Linie",
         field::CABLE_SLACK => "Zugabe je Kabel",
+        field::MAX_VOLTAGE_DROP => "Spannungsfall",
         _ => "weitere Angaben",
     }
 }

@@ -2,7 +2,7 @@
 
 use planner_core::{
     dmx::{SLOTS, parse_address},
-    model::{Feed, Fixture, FixtureType, Node, Patch, Settings, Trade},
+    model::{Cable, Feed, Fixture, FixtureType, Node, Patch, Settings, Trade},
 };
 
 use crate::field::*;
@@ -22,8 +22,16 @@ const MAX_NAME: usize = 200;
 const MAX_AMPS: f64 = 1000.0;
 const MAX_WATTS: f64 = 1_000_000.0;
 const MAX_CIRCUITS: u32 = 100;
+const MAX_LENGTH_M: f64 = 10_000.0;
+const MAX_AREA_MM2: f64 = 1000.0;
 
-/// Was an einer Eingabe nicht stimmt: das Feld aus [`crate::field`] und der Text dazu.
+/// Namen der beiden Eingaben einer Leitung in [`Problem`]. Gespeichert werden
+/// sie zusammen in einem Feld.
+pub const CABLE_LENGTH: &str = "cable.length";
+pub const CABLE_AREA: &str = "cable.area";
+
+/// Was an einer Eingabe nicht stimmt: das Feld aus [`crate::field`],
+/// [`CABLE_LENGTH`] oder [`CABLE_AREA`], und der Text dazu.
 pub type Problem = (&'static str, String);
 
 /// Zahl zum Bearbeiten, mit Komma und ohne überflüssige Nullen.
@@ -143,12 +151,43 @@ impl Checker {
         position
     }
 
+    fn cable(&mut self, draft: &CableDraft) -> Cable {
+        Cable {
+            length_m: self.optional(CABLE_LENGTH, &draft.length, 0.0, MAX_LENGTH_M),
+            area_mm2: self.optional(CABLE_AREA, &draft.area, 0.1, MAX_AREA_MM2),
+        }
+    }
+
     fn finish<T>(self, value: T) -> Result<T, Vec<Problem>> {
         if self.0.is_empty() {
             Ok(value)
         } else {
             Err(self.0)
         }
+    }
+}
+
+/// Eingaben für eine Leitung. Leer heißt unbekannt.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CableDraft {
+    pub length: String,
+    pub area: String,
+}
+
+impl From<&Cable> for CableDraft {
+    fn from(cable: &Cable) -> Self {
+        Self {
+            length: cable.length_m.map(number_text).unwrap_or_default(),
+            area: cable.area_mm2.map(number_text).unwrap_or_default(),
+        }
+    }
+}
+
+impl CableDraft {
+    pub fn check(&self) -> Result<Cable, Vec<Problem>> {
+        let mut checker = Checker::default();
+        let cable = checker.cable(self);
+        checker.finish(cable)
     }
 }
 
@@ -163,6 +202,7 @@ pub struct FeedDraft {
     pub circuit_amps: String,
     pub outlets: String,
     pub outlet_amps: String,
+    pub cable: CableDraft,
 }
 
 impl From<&Feed> for FeedDraft {
@@ -176,6 +216,7 @@ impl From<&Feed> for FeedDraft {
             circuit_amps: number_text(feed.circuit_amps),
             outlets: feed.three_phase_outlets.to_string(),
             outlet_amps: number_text(feed.three_phase_amps),
+            cable: (&feed.cable).into(),
         }
     }
 }
@@ -200,6 +241,7 @@ impl FeedDraft {
         };
         let circuit_amps =
             checker.required(FEED_CIRCUIT_MILLIAMPS, &self.circuit_amps, 1.0, MAX_AMPS);
+        let cable = checker.cable(&self.cable);
         if checker.0.is_empty() && circuits_per_phase == 0 && three_phase_outlets == 0 {
             checker.fail(
                 FEED_CIRCUITS,
@@ -215,6 +257,7 @@ impl FeedDraft {
             circuit_amps,
             three_phase_outlets,
             three_phase_amps,
+            cable,
             ..default
         })
     }
@@ -310,6 +353,7 @@ pub struct SettingsDraft {
     pub max_imbalance: String,
     /// Leer heißt unbegrenzt.
     pub max_per_circuit: String,
+    pub max_voltage_drop: String,
 }
 
 impl From<&Settings> for SettingsDraft {
@@ -325,6 +369,7 @@ impl From<&Settings> for SettingsDraft {
                 0 => String::new(),
                 max => max.to_string(),
             },
+            max_voltage_drop: percent(settings.max_voltage_drop),
         }
     }
 }
@@ -341,6 +386,8 @@ impl SettingsDraft {
         let simultaneity = checker.required(SIMULTANEITY, &self.simultaneity, 1.0, 100.0);
         let max_imbalance = checker.required(IMBALANCE, &self.max_imbalance, 0.0, 100.0);
         let max_per_circuit = checker.count(MAX_PER_CIRCUIT, &self.max_per_circuit, 1000);
+        let max_voltage_drop =
+            checker.required(MAX_VOLTAGE_DROP, &self.max_voltage_drop, 0.1, 10.0);
         checker.finish(Settings {
             voltage,
             cos_phi,
@@ -348,6 +395,7 @@ impl SettingsDraft {
             simultaneity: simultaneity / 100.0,
             max_imbalance: max_imbalance / 100.0,
             max_per_circuit,
+            max_voltage_drop: max_voltage_drop / 100.0,
             ..before.clone()
         })
     }

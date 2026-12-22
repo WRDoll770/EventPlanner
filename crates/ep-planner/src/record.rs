@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use ep_core::{Action, Field, History, Id, ObjectRef, ObjectState, UpdateError, Value};
-use planner_core::model::{Feed, Fixture, FixtureType, Line, Node, Patch, Settings, Trade};
+use planner_core::model::{Cable, Feed, Fixture, FixtureType, Line, Node, Patch, Settings, Trade};
 
 use crate::field::*;
 
@@ -109,6 +109,7 @@ impl Record for Feed {
             (FEED_CIRCUIT_MILLIAMPS, thousandths(self.circuit_amps)),
             (FEED_OUTLETS, number(self.three_phase_outlets)),
             (FEED_OUTLET_MILLIAMPS, thousandths(self.three_phase_amps)),
+            (FEED_CABLE, cable_value(&self.cable)),
         ]
     }
 
@@ -133,6 +134,7 @@ impl Record for Feed {
                 .unwrap_or(default.three_phase_outlets),
             three_phase_amps: read_thousandths(get(FEED_OUTLET_MILLIAMPS))
                 .unwrap_or(default.three_phase_amps),
+            cable: read_cable(get(FEED_CABLE)),
             ..default
         })
     }
@@ -247,6 +249,7 @@ impl Record for Settings {
             (SIMULTANEITY, thousandths(self.simultaneity)),
             (IMBALANCE, thousandths(self.max_imbalance)),
             (MAX_PER_CIRCUIT, number(self.max_per_circuit)),
+            (MAX_VOLTAGE_DROP, thousandths(self.max_voltage_drop * 100.0)),
             (MAX_PER_LINE, number(self.max_per_line)),
             (MAX_LINE_LENGTH, thousandths(self.max_line_m)),
             (CABLE_SLACK, thousandths(self.slack_m)),
@@ -263,10 +266,11 @@ impl Record for Settings {
             simultaneity: read(SIMULTANEITY, default.simultaneity),
             max_imbalance: read(IMBALANCE, default.max_imbalance),
             max_per_circuit: read_number(get(MAX_PER_CIRCUIT)).unwrap_or(default.max_per_circuit),
+            max_voltage_drop: read_thousandths(get(MAX_VOLTAGE_DROP))
+                .map_or(default.max_voltage_drop, |percent| percent / 100.0),
             max_per_line: read_number(get(MAX_PER_LINE)).unwrap_or(default.max_per_line),
             max_line_m: read(MAX_LINE_LENGTH, default.max_line_m),
             slack_m: read(CABLE_SLACK, default.slack_m),
-            ..default
         })
     }
 }
@@ -354,6 +358,7 @@ impl Record for Line {
 // Auch das steht in gespeicherten Änderungen und darf sich nicht ändern.
 const BY_HAND: &str = "hand";
 const AUTOMATIC: &str = "auto";
+const UNKNOWN: &str = "-";
 
 fn trade_name(trade: Trade) -> &'static str {
     match trade {
@@ -422,6 +427,29 @@ fn thousandths(number: f64) -> Value {
 
 fn optional(number: Option<f64>) -> Value {
     number.map_or(Value::Empty, thousandths)
+}
+
+/// Siehe [`FEED_CABLE`].
+pub(crate) fn cable_value(cable: &Cable) -> Value {
+    let part = |number| match optional(number) {
+        Value::Integer(number) => number.to_string(),
+        _ => UNKNOWN.to_owned(),
+    };
+    match (part(cable.length_m), part(cable.area_mm2)) {
+        (length, area) if length == UNKNOWN && area == UNKNOWN => Value::Empty,
+        (length, area) => Value::Text(format!("{length}/{area}")),
+    }
+}
+
+/// Was sich nicht lesen lässt, ist unbekannt und wird damit nicht geprüft.
+pub(crate) fn read_cable(value: Option<&Value>) -> Cable {
+    let text = read_text(value);
+    let (length, area) = text.split_once('/').unwrap_or_default();
+    let read = |part: &str| Some(part.parse::<i64>().ok()? as f64 / 1000.0);
+    Cable {
+        length_m: read(length),
+        area_mm2: read(area),
+    }
 }
 
 fn read_text(value: Option<&Value>) -> String {
