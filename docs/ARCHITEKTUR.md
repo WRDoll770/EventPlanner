@@ -23,7 +23,7 @@
 | `ep-sync` | Protokoll, Verbindungen, Weiterleitung über andere Geräte. Siehe [ABGLEICH.md](ABGLEICH.md) |
 | `ep-sync-model` | Modell des Abgleichs zum Prüfen, kein Teil der App. Siehe [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md) |
 | `ep-server` | HTTP-Schnittstelle, Website, Anmeldung, [Kalender](KALENDER.md), Backups, Updates |
-| `ep-discovery` | Suche im lokalen Netz |
+| `ep-discovery` | Suche im lokalen Netz, Verbindung und Beitritt zum temporären Server |
 | `ep-app` | Desktop-App mit Tauri 2. [Vorhanden](../crates/ep-app/README.md), mit und ohne Server |
 | `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten, Strom, DMX, Wiki und Chat, mit Anmeldung und Abgleich |
 | `ep-web-store` | Speichert für die Oberfläche, im Browser oder über die Desktop-App |
@@ -176,7 +176,8 @@ Entschieden am 22.12.2026:
 - Gelöschte und gesperrte Personen stehen nicht zur Auswahl. Eine Nachricht, die ohne Netz an ein inzwischen gelöschtes Konto entstand, lehnt der Server ab. Sie bleibt mit dem Grund beim Verfasser stehen. Wer gesperrt ist, liest nach dem Entsperren, was in der Zwischenzeit ankam.
 - Was gelesen und was stumm ist, merkt sich jeder Browser je Konto selbst.
 - Die Website benachrichtigt, solange sie irgendwo offen ist, und nur über HTTPS oder auf dem eigenen Rechner. Mehr erlauben Browser ohne die Push-Dienste ihrer Hersteller nicht.
-- Die Regeln stehen in `chat.rs` in `ep-core`. Noch offen sind Bilder, Dateien, Sprachnachrichten und Benachrichtigungen des Betriebssystems aus der Desktop-App.
+- Die Desktop-App benachrichtigt über das Betriebssystem, solange sie geöffnet ist. Dafür braucht sie kein Internet.
+- Die Regeln stehen in `chat.rs` in `ep-core`. Noch offen sind Bilder, Dateien und Sprachnachrichten.
 
 ## Checkliste
 

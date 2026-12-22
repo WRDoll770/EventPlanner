@@ -54,6 +54,12 @@ pub async fn sign_in_with_browser() -> Result<bool, StoreError> {
     call("sign_in_with_browser", json!({})).await
 }
 
+/// Zeigt eine Benachrichtigung des Betriebssystems und wartet, bis sie weg ist.
+/// `true` heißt, die Person hat sie angeklickt.
+pub async fn show_notification(title: &str, text: &str) -> Result<bool, StoreError> {
+    call("show_notification", json!({ "title": title, "text": text })).await
+}
+
 /// Hört auf, auf den Browser zu warten.
 pub async fn cancel_browser_login() -> Result<(), StoreError> {
     call("cancel_browser_login", json!({})).await

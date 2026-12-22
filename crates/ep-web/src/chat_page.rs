@@ -211,8 +211,8 @@ fn NotificationHint() -> impl IntoView {
                 "Dieser Browser bietet hier keine Benachrichtigungen an. Neues zeigt das Menü."
             }
             Permission::DesktopApp => {
-                "Neues zeigen das Menü und eine kurze Meldung im Fenster. Benachrichtigungen des \
-                 Betriebssystems gibt es in der App noch nicht."
+                "Solange die App geöffnet ist, meldet sie neue Nachrichten auch, wenn du gerade etwas \
+                 anderes machst. Kommt nichts an, erlaube es in den Einstellungen des Systems."
             }
         };
         view! { <p class="soft">{text}</p> }.into_any()
