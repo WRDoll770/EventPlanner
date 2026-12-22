@@ -35,4 +35,6 @@ pub use receipt::{
 };
 pub use retry::Retry;
 pub use server_list::{accept_lists, forgotten_lists};
-pub use servers::{Distrust, KnownServers, ServerChoice, is_same_address};
+pub use servers::{
+    Distrust, KnownServers, ServerChoice, is_same_address, lists_from_json, lists_to_json,
+};

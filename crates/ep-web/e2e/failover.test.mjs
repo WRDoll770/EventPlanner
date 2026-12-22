@@ -1,0 +1,125 @@
+// Klicktest mit zwei echten Hauptservern: Server 1 fällt aus, die Seite wechselt.
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { lookup } from "node:dns/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createServer } from "node:tls";
+import { promisify } from "node:util";
+
+import { createProject, heading, nav, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+
+/** Zwei Adressen derselben Domain, beide auf diesem Rechner. Cookies gelten je Adresse. */
+const HOSTS = ["s1.planer.localhost", "s2.planer.localhost"];
+
+/** Nach 10 Sekunden springt Server 2 ein, nach 60 geht es zurück. */
+const SOON = { timeout: 45_000 };
+const LATER = { timeout: 120_000 };
+
+/** Zwei Server, davor je ein kleiner Proxy, der wie im echten Betrieb verschlüsselt. */
+async function servePair() {
+  for (const host of HOSTS) {
+    const found = await lookup(host).catch(() => undefined);
+    assert.equal(found?.address, "127.0.0.1", `${host} muss auf diesen Rechner führen, zum Beispiel über /etc/hosts`);
+  }
+  const folder = await mkdtemp(join(tmpdir(), "ep-web-e2e-tls-"));
+  const [key, cert] = [join(folder, "key.pem"), join(folder, "cert.pem")];
+  const names = `subjectAltName=${HOSTS.map((host) => `DNS:${host}`).join(",")}`;
+  await promisify(execFile)("openssl", [
+    "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "2",
+    "-subj", "/CN=Event Planner Test", "-addext", names, "-addext", "basicConstraints=critical,CA:FALSE",
+    "-keyout", key, "-out", cert,
+  ]);
+  const secrets = { key: await readFile(key), cert: await readFile(cert) };
+  const start = async (host) => {
+    const server = await serveApp({ settings: { SSL_CERT_FILE: cert } });
+    const sockets = new Set();
+    const proxy = createServer(secrets, (outside) => {
+      const inside = connect(Number(new URL(server.url).port), "127.0.0.1");
+      for (const [one, other] of [[outside, inside], [inside, outside]]) {
+        sockets.add(one);
+        one.on("error", () => {});
+        one.on("close", () => { sockets.delete(one); other.destroy(); });
+        one.pipe(other);
+      }
+    });
+    await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    const stop = async () => {
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolve) => proxy.close(resolve));
+      await server.stop();
+    };
+    return { ...server, address: `https://${host}:${proxy.address().port}`, stop };
+  };
+  const [first, second] = await Promise.all(HOSTS.map(start));
+  const stop = async () => {
+    await Promise.all([first.stop(), second.stop()]);
+    await rm(folder, { recursive: true });
+  };
+  return { url: `${first.address}/`, code: first.code, first, second, stop };
+}
+
+scenario("Server 1 fällt aus, die Seite arbeitet mit Server 2 weiter und kehrt zurück", async ({ open, server, anotherBrowser }) => {
+  const { first, second } = server;
+  const page = await open();
+  await setUp(page, server);
+  await createProject(page, { name: "Stadtfest" });
+  await page.getByText("Alles ist auf dem Server").waitFor();
+  const status = await page.evaluate(async (body) => {
+    const headers = { "content-type": "application/json" };
+    const answer = await fetch("api/main-servers/second", { method: "POST", headers, body: JSON.stringify(body) });
+    return `${answer.status} ${await answer.text()}`;
+  }, { address: second.address, code: second.code, own_address: first.address });
+  assert.match(status, /^201 /);
+
+  // Eingetragen hat die Person nur eine Adresse, zu sehen sind beide.
+  await page.getByRole("link", { name: "Mein Konto" }).click();
+  await page.getByText(`Server 1: ${first.address} (gerade verbunden)`).waitFor(SOON);
+  await page.getByText(`Server 2: ${second.address}`).waitFor();
+  const notReady = page.getByText("klappt der Wechsel gerade noch nicht");
+  await notReady.waitFor({ state: "detached", ...SOON });
+
+  await first.halt();
+  await page.getByText("Offline", { exact: true }).waitFor();
+  await nav(page, "Projekte");
+  await createProject(page, { name: "Hafenkonzert" });
+  await page.getByText("1 Eintrag wartet auf den Server").waitFor();
+  await page.getByText("Verbunden mit Server 2").waitFor(SOON);
+  const provisional = page.getByText("1 Eintrag ist auf Server 2 gesichert, aber noch nicht endgültig");
+  await provisional.waitFor();
+  assert.equal(await page.getByText("Nicht angemeldet").count(), 0);
+
+  // Auch wer die Seite jetzt neu öffnet, findet alles wieder, obwohl ihr Server aus ist.
+  await page.reload();
+  await provisional.waitFor(SOON);
+  await page.getByRole("link", { name: "Mein Konto" }).click();
+  await page.getByText(`Server 2: ${second.address} (gerade verbunden)`).waitFor();
+
+  // Wer Server 2 direkt öffnet, sieht denselben Stand und kann mitarbeiten.
+  const other = await (await anotherBrowser()).context.newPage();
+  await other.goto(second.address);
+  await signIn(other, "Kim");
+  await heading(other, "Projekte").waitFor();
+  await other.getByRole("link", { name: /Hafenkonzert/ }).waitFor();
+  await createProject(other, { name: "Wintermarkt" });
+  await nav(page, "Projekte");
+  await page.getByRole("link", { name: /Wintermarkt/ }).waitFor();
+
+  await first.restart();
+  for (const one of [page, other]) {
+    await one.getByText("Verbunden mit Server 2").waitFor({ state: "detached", ...LATER });
+    await one.getByText("Alles ist auf dem Server").waitFor(LATER);
+    await one.getByRole("link", { name: "Mein Konto" }).click();
+    await one.getByText(`Server 1: ${first.address} (gerade verbunden)`).waitFor(LATER);
+    await nav(one, "Projekte");
+    for (const name of [/Stadtfest/, /Hafenkonzert/, /Wintermarkt/]) {
+      await one.getByRole("link", { name }).waitFor();
+      assert.equal(await one.getByRole("link", { name }).count(), 1);
+    }
+  }
+  // Auch andere Anfragen gehen jetzt wieder an Server 1, hier von der Seite von Server 2.
+  await nav(other, "Personen");
+  await other.getByText("Kim").first().waitFor();
+}, { serve: servePair });

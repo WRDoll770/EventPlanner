@@ -1,5 +1,5 @@
-//! Anfragen an den Hauptserver. Im Browser ist das der, von dem die Seite stammt,
-//! in der Desktop-App der, den die Person gewählt hat.
+//! Anfragen an den Hauptserver. Im Browser ist das der, mit dem die Seite gerade
+//! arbeitet, siehe [`servers`]. In der Desktop-App wählt ihn die App.
 
 pub mod accounts;
 pub mod app_passwords;
@@ -18,7 +18,7 @@ use leptos::prelude::window;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
-use crate::session::Account;
+use crate::{servers, session::Account};
 
 /// So lange darf eine Antwort dauern. Die Anmeldung rechnet absichtlich langsam.
 const TIMEOUT_MILLIS: u32 = 15_000;
@@ -28,6 +28,9 @@ const TIMEOUT_MILLIS: u32 = 15_000;
 pub enum ApiError {
     /// Kein Netz, oder der Server antwortet nicht oder nicht verständlich.
     Unreachable,
+    /// Der Server ist da, kann das aber gerade nicht, und nennt den Grund. Das kommt
+    /// zum Beispiel vor, solange Server 2 einspringt.
+    Unavailable(String),
     /// Unter dieser Adresse gibt es keinen Hauptserver, nur die Website.
     NoServer,
     NotSignedIn,
@@ -44,7 +47,9 @@ impl ApiError {
                     .to_owned()
             }
             Self::NotSignedIn => "Bitte melde dich an.".to_owned(),
-            Self::Refused(reason) => format!("{}.", reason.trim_end_matches('.')),
+            Self::Refused(reason) | Self::Unavailable(reason) => {
+                format!("{}.", reason.trim_end_matches('.'))
+            }
         }
     }
 }
@@ -88,12 +93,32 @@ pub struct SessionInfo {
 
 /// Wer in diesem Browser angemeldet ist.
 pub async fn session() -> Result<SessionInfo, ApiError> {
-    let answer = send("GET", "api/session", &[]).await?;
-    let text = |name| field(&answer, name).and_then(|value| value.as_string());
+    read_session(&send("GET", "api/session", &[]).await?)
+}
+
+/// Wer in diesem Browser bei einem anderen Hauptserver angemeldet ist.
+pub async fn session_at(server: &str) -> Result<SessionInfo, ApiError> {
+    read_session(&send_to(Some(server), "GET", "api/session", &[]).await?)
+}
+
+/// Nimmt die Anmeldung vom jetzigen Hauptserver zu `server` mit.
+///
+/// Gelingt auch, wenn der Browser das Cookie dort ablehnt, weil die Adressen nicht
+/// zur selben Domain gehören.
+pub async fn hand_over_session(server: &str) -> Result<(), ApiError> {
+    let offer = send("POST", "api/session/handover", &[]).await?;
+    let code = field(&offer, "code").ok_or(ApiError::Unreachable)?;
+    let path = "api/session/handover/accept";
+    let accepted = send_to(Some(server), "POST", path, &[("code", code)]).await;
+    accepted.map(drop)
+}
+
+fn read_session(answer: &JsValue) -> Result<SessionInfo, ApiError> {
+    let text = |name| field(answer, name).and_then(|value| value.as_string());
     let id = text("id").and_then(|id| id.parse().ok());
-    let flag = |name| field(&answer, name).and_then(|value| value.as_bool());
+    let flag = |name| field(answer, name).and_then(|value| value.as_bool());
     let (is_admin, is_local) = (flag("is_admin"), flag("is_local"));
-    let permissions = field(&answer, "permissions").map(|value| js_sys::Array::from(&value));
+    let permissions = field(answer, "permissions").map(|value| js_sys::Array::from(&value));
     let may = |is_admin, permissions: &Array, permission: Permission| {
         is_admin || permissions.includes(&permission.code().into(), 0)
     };
@@ -148,6 +173,16 @@ pub async fn set_up(code: &str, name: &str, password: &str) -> Result<(), ApiErr
 
 /// Liefert das JSON der Antwort, bei einer leeren Antwort `null`.
 async fn send(method: &str, path: &str, body: &[(&str, JsValue)]) -> Result<JsValue, ApiError> {
+    send_to(servers::current().as_deref(), method, path, body).await
+}
+
+/// `server` ist die Adresse eines Hauptservers, von dem die Seite nicht stammt.
+async fn send_to(
+    server: Option<&str>,
+    method: &str,
+    path: &str,
+    body: &[(&str, JsValue)],
+) -> Result<JsValue, ApiError> {
     let unreachable = |_: JsValue| ApiError::Unreachable;
     let body = if body.is_empty() {
         None
@@ -161,7 +196,9 @@ async fn send(method: &str, path: &str, body: &[(&str, JsValue)]) -> Result<JsVa
     let (status, content) = if is_desktop_app() {
         ask_app(method, path, body.map(String::from)).await?
     } else {
-        fetch(method, path, body).await.map_err(unreachable)?
+        fetch(server, method, path, body)
+            .await
+            .map_err(unreachable)?
     };
     let reason = content
         .as_ref()
@@ -171,9 +208,9 @@ async fn send(method: &str, path: &str, body: &[(&str, JsValue)]) -> Result<JsVa
     Ok(content.unwrap_or(JsValue::NULL))
 }
 
-/// Fragt den Server, von dem die Seite stammt. Das Ergebnis sind der Status und,
-/// falls vorhanden, das JSON.
+/// Das Ergebnis sind der Status und, falls vorhanden, das JSON.
 async fn fetch(
+    server: Option<&str>,
     method: &str,
     path: &str,
     body: Option<JsString>,
@@ -183,13 +220,18 @@ async fn fetch(
     options.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(
         TIMEOUT_MILLIS,
     )));
+    if server.is_some() {
+        // Sonst schickt der Browser das Cookie der Sitzung nicht mit.
+        options.set_credentials(web_sys::RequestCredentials::Include);
+    }
     if let Some(body) = body {
         let headers = web_sys::Headers::new()?;
         headers.set("content-type", "application/json")?;
         options.set_headers_headers(&headers);
         options.set_body(&body);
     }
-    let response = JsFuture::from(window().fetch_with_str_and_init(path, &options)).await?;
+    let url = servers::url(server, path);
+    let response = JsFuture::from(window().fetch_with_str_and_init(&url, &options)).await?;
     let response: web_sys::Response = response.unchecked_into();
     let is_json = response
         .headers()
@@ -227,6 +269,7 @@ fn judge(status: u16, is_json: bool, reason: Option<String>) -> Result<(), ApiEr
     match (status, reason) {
         (204, _) => Ok(()),
         (200..=299, _) if is_json => Ok(()),
+        (503, Some(reason)) => Err(ApiError::Unavailable(reason)),
         (500.., _) => Err(ApiError::Unreachable),
         // Anmelden mit falschem Passwort ergibt auch 401, nennt aber den Grund.
         (_, Some(reason)) if status != 401 || reason != NOT_SIGNED_IN => {
@@ -279,6 +322,13 @@ mod tests {
             judge(401, true, reason("Name oder Passwort ist falsch")),
             Err(ApiError::Refused(
                 "Name oder Passwort ist falsch".to_owned()
+            ))
+        );
+        // Solange Server 2 einspringt, nennt er so den Grund.
+        assert_eq!(
+            judge(503, true, reason("Das geht nur mit Server 1")),
+            Err(ApiError::Unavailable(
+                "Das geht nur mit Server 1".to_owned()
             ))
         );
         // Nur die Dateien der Website, einmal mit Startseite für alles.

@@ -10,7 +10,12 @@ use ep_core::{
     compare_lists,
 };
 
-use crate::{PublicKey, Standing, Welcome, accept_lists};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    PublicKey, Standing, Welcome, accept_lists,
+    message::{to_json, wire},
+};
 
 /// Was das Gerät über die Hauptserver gespeichert hat.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -20,6 +25,26 @@ pub struct KnownServers {
     pub last: Option<(PublicKey, Term)>,
     /// Alle geprüften Serverlisten, die älteste zuerst.
     pub lists: Vec<SignedServerList>,
+}
+
+/// Serverlisten als JSON, um sie auf dem Gerät zu speichern.
+pub fn lists_to_json(lists: &[SignedServerList]) -> String {
+    #[derive(Serialize)]
+    #[serde(transparent)]
+    struct Lists<'a>(
+        #[serde(serialize_with = "wire::server_lists::serialize")] &'a [SignedServerList],
+    );
+
+    to_json(&Lists(lists))
+}
+
+/// Das Gegenstück zu [`lists_to_json`]. Prüft keine Unterschriften.
+pub fn lists_from_json(text: &str) -> Option<Vec<SignedServerList>> {
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Lists(#[serde(with = "wire::server_lists")] Vec<SignedServerList>);
+
+    serde_json::from_str(text).ok().map(|Lists(lists)| lists)
 }
 
 /// Warum das Gerät einem Server nicht vertraut.
@@ -363,6 +388,14 @@ mod tests {
         assert_eq!(signer(1), key(1).public());
         assert_eq!(signer(2), key(2).public());
         assert_eq!(signer(5), key(7).public());
+    }
+
+    #[test]
+    fn lists_survive_being_stored() {
+        let lists = both_known().lists;
+        assert_eq!(lists_from_json(&lists_to_json(&lists)), Some(lists));
+        assert_eq!(lists_from_json("[]"), Some(Vec::new()));
+        assert_eq!(lists_from_json("[{}]"), None);
     }
 
     const fn at(seconds: u64) -> Duration {

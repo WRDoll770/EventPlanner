@@ -95,8 +95,10 @@ pub struct AppState {
     pub device: Memo<Option<Id>>,
     /// Wer diesen Browser benutzt, und die Namen der anderen.
     pub account: Memo<Account>,
-    /// Objekte, die noch auf keinem Hauptserver liegen.
+    /// Objekte, die noch nicht endgültig auf dem Server liegen.
     pub waiting: Memo<usize>,
+    /// Davon alle, die Server 2 schon vorläufig gespeichert hat.
+    pub on_second: Memo<usize>,
     /// Projekte dieses Rechners, die nicht auf dem Server liegen. Gefüllt nur in
     /// der Desktop-App, solange jemand angemeldet ist.
     pub local_projects: RwSignal<Vec<Project>>,
@@ -186,6 +188,16 @@ impl AppState {
                 data.with(|data| match data {
                     Data::Ready(snapshot) => snapshot.waiting.len(),
                     _ => 0,
+                })
+            }),
+            on_second: Memo::new(move |_| {
+                session.on_second.with(|entries| {
+                    data.with(|data| match data {
+                        Data::Ready(snapshot) if !entries.is_empty() => {
+                            snapshot.saved_on_second(entries).len()
+                        }
+                        _ => 0,
+                    })
                 })
             }),
             local_projects: RwSignal::new(Vec::new()),
