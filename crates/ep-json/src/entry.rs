@@ -4,8 +4,8 @@
 //! Einträge weiter lesen können.
 
 use ep_core::{
-    Action, Change, ChangeContent, Choice, Decision, Field, Id, ObjectRef, Permission, Refusal,
-    Scope, Signature, Timestamp, Value, WallTime,
+    Action, Change, ChangeContent, Choice, Decision, Field, Id, ObjectRef, Permission, Place,
+    Refusal, Scope, Signature, Term, Timestamp, Value, WallTime,
 };
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +20,22 @@ pub struct Entry {
     /// Hauptserver beim Bestätigen fest.
     pub may_resolve: bool,
     pub state: SyncState,
+    /// Fehlt bei allem, was gespeichert wurde, bevor es dieses Feld gab.
+    pub receipt: Option<ServerReceipt>,
+}
+
+/// Womit der Hauptserver einen Eintrag bestätigt hat.
+///
+/// Zusammen mit dem Eintrag ergibt das die vollständige Bestätigung. Fehlt der
+/// Eintrag dem Server nach dem Einspielen eines Backups, nimmt er ihn nur damit
+/// wieder auf.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerReceipt {
+    pub place: Place,
+    pub signature: Signature,
+    /// Steht da, solange offen ist, ob der Server den Eintrag noch kennt. Die
+    /// Zahl zählt, wie oft der Abgleich schon von vorn begonnen hat.
+    pub returning: Option<u32>,
 }
 
 /// Was der Abgleich zu einem eigenen Eintrag festgehalten hat.
@@ -38,6 +54,12 @@ pub struct DecisionEntry {
     pub decision: Decision,
     pub confirmed: bool,
     pub state: SyncState,
+    /// Unterschrift des Geräts. Sie steht hier erst nach dem Bestätigen.
+    pub signature: Option<Signature>,
+    /// Durfte die Person beim Bestätigen Konflikte entscheiden?
+    pub may_resolve: bool,
+    /// Wie bei [`Entry::receipt`].
+    pub receipt: Option<ServerReceipt>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -62,6 +84,47 @@ struct StoredEntry {
     may_resolve: bool,
     #[serde(flatten)]
     state: StoredState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt: Option<StoredReceipt>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredReceipt {
+    promotions: u32,
+    revision: u32,
+    number: u64,
+    signature: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    returning: Option<u32>,
+}
+
+impl From<&ServerReceipt> for StoredReceipt {
+    fn from(receipt: &ServerReceipt) -> Self {
+        Self {
+            promotions: receipt.place.term.promotions,
+            revision: receipt.place.term.revision,
+            number: receipt.place.number,
+            signature: receipt.signature.as_bytes().to_vec(),
+            returning: receipt.returning,
+        }
+    }
+}
+
+impl From<StoredReceipt> for ServerReceipt {
+    fn from(stored: StoredReceipt) -> Self {
+        Self {
+            place: Place {
+                term: Term {
+                    promotions: stored.promotions,
+                    revision: stored.revision,
+                },
+                number: stored.number,
+            },
+            signature: Signature::from_bytes(stored.signature),
+            returning: stored.returning,
+        }
+    }
 }
 
 /// Fehlt in den meisten Einträgen.
@@ -161,6 +224,13 @@ struct StoredDecision {
     confirmed: bool,
     #[serde(flatten)]
     state: StoredState,
+    // Diese drei fehlen in älteren Einträgen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signature: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    may_resolve: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt: Option<StoredReceipt>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,6 +311,7 @@ pub fn encode(entry: &Entry) -> String {
         confirmed: entry.confirmed,
         may_resolve: entry.may_resolve,
         state: entry.state.into(),
+        receipt: entry.receipt.as_ref().map(StoredReceipt::from),
     };
     serde_json::to_string(&stored).expect("nur Texte und Zahlen, das lässt sich immer schreiben")
 }
@@ -280,6 +351,7 @@ pub fn decode(text: &str) -> Option<Entry> {
         confirmed: stored.confirmed,
         may_resolve: stored.may_resolve,
         state: stored.state.read()?,
+        receipt: stored.receipt.map(ServerReceipt::from),
     })
 }
 
@@ -305,6 +377,12 @@ pub fn encode_decision(entry: &DecisionEntry) -> String {
         keep: choice.keep.to_string(),
         confirmed: entry.confirmed,
         state: entry.state.into(),
+        signature: entry
+            .signature
+            .as_ref()
+            .map(|signature| signature.as_bytes().to_vec()),
+        may_resolve: entry.may_resolve,
+        receipt: entry.receipt.as_ref().map(StoredReceipt::from),
     };
     serde_json::to_string(&stored).expect("nur Texte und Zahlen, das lässt sich immer schreiben")
 }
@@ -340,6 +418,9 @@ pub fn decode_decision(text: &str) -> Option<DecisionEntry> {
         },
         confirmed: stored.confirmed,
         state: stored.state.read()?,
+        signature: stored.signature.map(Signature::from_bytes),
+        may_resolve: stored.may_resolve,
+        receipt: stored.receipt.map(ServerReceipt::from),
     })
 }
 
@@ -363,6 +444,21 @@ pub(crate) mod tests {
                 refusal,
             }
         })
+    }
+
+    fn any_signature() -> impl Strategy<Value = Signature> {
+        collection::vec(any::<u8>(), 0..4).prop_map(Signature::from_bytes)
+    }
+
+    prop_compose! {
+        fn any_receipt()(
+            (promotions, revision, number) in any::<(u32, u32, u64)>(),
+            signature in any_signature(),
+            returning in option::of(any::<u32>()),
+        ) -> ServerReceipt {
+            let term = Term { promotions, revision };
+            ServerReceipt { place: Place { term, number }, signature, returning }
+        }
     }
 
     pub fn any_id() -> impl Strategy<Value = Id> {
@@ -398,8 +494,9 @@ pub(crate) mod tests {
             action in any_action(),
             seen in collection::btree_set(any_id(), 0..4),
             seen_decisions in collection::btree_set(any_id(), 0..4),
-            signature in option::of(collection::vec(any::<u8>(), 0..4)),
+            signature in option::of(any_signature()),
             (confirmed, may_resolve) in any::<(bool, bool)>(),
+            receipt in option::of(any_receipt()),
         ) -> Entry {
             Entry {
                 change: Change {
@@ -412,11 +509,12 @@ pub(crate) mod tests {
                         seen,
                         seen_decisions,
                     },
-                    signature: signature.map(Signature::from_bytes),
+                    signature,
                 },
                 confirmed,
                 may_resolve,
                 state,
+                receipt,
             }
         }
     }
@@ -429,7 +527,9 @@ pub(crate) mod tests {
             (conflict, keep) in (any_id(), any_id()),
             field in option::of(any::<String>()),
             contenders in collection::btree_set(any_id(), 0..4),
-            confirmed: bool,
+            signature in option::of(any_signature()),
+            (confirmed, may_resolve) in any::<(bool, bool)>(),
+            receipt in option::of(any_receipt()),
         ) -> DecisionEntry {
             DecisionEntry {
                 decision: Decision {
@@ -445,6 +545,9 @@ pub(crate) mod tests {
                 },
                 confirmed,
                 state,
+                signature,
+                may_resolve,
+                receipt,
             }
         }
     }
@@ -498,6 +601,23 @@ pub(crate) mod tests {
         assert_eq!(encode_decision(&entry), DECISION);
         assert_eq!(decode_decision(&DECISION.replace("0007", "007")), None);
         assert_eq!(decode_decision(EXAMPLE), None);
+    }
+
+    /// Damit steht jeder Eintrag im Browser, den der Hauptserver bestätigt hat.
+    #[test]
+    fn stored_form_of_receipts_stays_the_same() {
+        let confirmed = EXAMPLE.replace(
+            r#""confirmed":false}"#,
+            concat!(
+                r#""confirmed":true,"receipt":{"promotions":1,"revision":2,"number":3,"#,
+                r#""signature":[4,5],"returning":6}}"#
+            ),
+        );
+        let entry = decode(&confirmed).unwrap();
+        let receipt = entry.receipt.as_ref().unwrap();
+        assert_eq!(receipt.place.number, 3);
+        assert_eq!(receipt.returning, Some(6));
+        assert_eq!(encode(&entry), confirmed);
     }
 
     #[test]

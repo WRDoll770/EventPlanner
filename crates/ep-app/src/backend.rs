@@ -100,6 +100,7 @@ impl Backend {
                     may_resolve: false,
                     // Mit einem Server gleicht die App noch nicht ab.
                     state: SyncState::default(),
+                    receipt: None,
                     change: Change {
                         content: content.clone(),
                         signature: signature.cloned(),

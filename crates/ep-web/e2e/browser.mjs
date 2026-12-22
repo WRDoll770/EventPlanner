@@ -2,15 +2,16 @@
 // Vorher bauen: trunk build --release (im Ordner crates/ep-web) und
 // cargo build --package ep-server
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 export const DIST = new URL("../dist/", import.meta.url);
@@ -44,14 +45,20 @@ const SERVER = new URL("../../../target/debug/ep-server", import.meta.url);
 
 /**
  * Startet den echten Hauptserver mit leerer Datenbank. `code` richtet ihn ein.
- * `data` ist sein Datenordner. Nach `halt` startet `restart` ihn unter derselben Adresse wieder.
+ * Nach `halt` startet `restart` ihn unter derselben Adresse wieder. `backup` sichert alles beim
+ * Neustart, `restore` spielt das ein und startet ihn danach.
  */
 export async function serveApp() {
   const data = await mkdtemp(join(tmpdir(), "ep-web-e2e-"));
+  const backups = await mkdtemp(join(tmpdir(), "ep-web-e2e-backup-"));
+  const program = fileURLToPath(SERVER);
+  const key = (await promisify(execFile)(program, ["backup-key"])).stdout.trim();
+  const settings = { EP_DATA_DIR: data, EP_BACKUP_DIR: backups, NO_COLOR: "1" };
+  const withKey = { ...settings, EP_BACKUP_KEY: key };
   let process;
-  const start = async (listen) => {
-    const env = { EP_LISTEN: listen, EP_DATA_DIR: data, EP_WEB_DIR: fileURLToPath(DIST), NO_COLOR: "1" };
-    process = spawn(fileURLToPath(SERVER), { env });
+  const start = async (listen, common = settings) => {
+    const env = { ...common, EP_LISTEN: listen, EP_WEB_DIR: fileURLToPath(DIST) };
+    process = spawn(program, { env });
     let log = "";
     return new Promise((resolve, reject) => {
       const read = (part) => {
@@ -75,15 +82,27 @@ export async function serveApp() {
     await exit;
   };
   const { address, code } = await start(ANY_PORT);
+  let saved;
   return {
     url: `http://${address}/`,
     code,
-    data,
     halt,
     restart: () => start(address),
+    backup: async () => {
+      await halt();
+      // Vor einem Update entsteht von selbst ein Backup.
+      await writeFile(join(data, "server-version"), "0.0.0");
+      await start(address, withKey);
+      saved = join(backups, (await readdir(backups)).sort().at(-1));
+    },
+    restore: async () => {
+      await halt();
+      await promisify(execFile)(program, ["restore", saved], { env: withKey });
+      await start(address);
+    },
     stop: async () => {
       await halt();
-      await rm(data, { recursive: true });
+      for (const folder of [data, backups]) await rm(folder, { recursive: true });
     },
   };
 }

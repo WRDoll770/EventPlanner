@@ -12,10 +12,12 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{ListComparison, MainServer, Role, compare_lists};
+use ep_core::{
+    Accepted, ListComparison, MainServer, NotAccepted, Place, Role, Signature, compare_lists,
+};
 use ep_store::{ContentHash, FileStore, FileStoreError, Store, TableCopy};
 use ep_sync::{
-    Receipt, Retry, SecretKey, Standing,
+    DataState, Receipt, RefusalReceipt, Retry, SecretKey, Standing,
     client::device_key,
     limits,
     peer::{FileHash, FileInfo, FirstMessage, PART, Part, PeerSender, Row, SecondMessage},
@@ -26,8 +28,14 @@ use tokio::{
 };
 use tracing::{debug, error, info, warn};
 
-use super::link::{Expected, Greeted, LinkError, greet, receive, send_lists};
-use crate::auth::random_bytes;
+use super::{
+    final_term_for,
+    link::{Expected, Greeted, LinkError, greet, receive, send_lists},
+};
+use crate::{
+    auth::random_bytes,
+    sync::{is_known_state, own_data_state, verify_former},
+};
 
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// So viele Bestätigungen lädt der Server höchstens auf einmal.
@@ -71,6 +79,8 @@ pub struct Copier {
     pub(super) files: FileStore,
     wake: Notify,
     status: watch::Sender<CopyStatus>,
+    /// Ändert sich, sobald Server 2 etwas zurückgebracht hat.
+    returned: watch::Sender<()>,
 }
 
 impl Copier {
@@ -80,7 +90,13 @@ impl Copier {
             files,
             wake: Notify::new(),
             status: watch::Sender::default(),
+            returned: watch::Sender::default(),
         })
+    }
+
+    /// Meldet sich, wenn es durch Server 2 neue Bestätigungen gibt.
+    pub fn returned(&self) -> watch::Receiver<()> {
+        self.returned.subscribe()
     }
 
     pub(super) fn status(&self) -> CopyStatus {
@@ -147,7 +163,7 @@ impl Copier {
             Ok(greeted) => greeted,
             Err(problem) => return problem,
         };
-        let problem = self.transfer(greeted).await;
+        let problem = self.transfer(key, greeted).await;
         // Meldet Server 2 jedes Mal denselben Fehler, werden die Pausen länger.
         if matches!(problem, LinkError::Lost) {
             retry.reset();
@@ -155,12 +171,13 @@ impl Copier {
         problem
     }
 
-    async fn transfer(&self, greeted: Greeted) -> LinkError {
+    async fn transfer(&self, key: &SecretKey, greeted: Greeted) -> LinkError {
         let Greeted {
             mut sender,
             mut receiver,
             lists,
             last,
+            data_state,
             ..
         } = greeted;
         let prepare = async {
@@ -175,15 +192,17 @@ impl Copier {
                 ListComparison::TheirsIsNewer => return Err(LinkError::NewerList),
                 ListComparison::Conflict(term) => return Err(LinkError::ListConflict(term)),
             }
-            let resumed = match &last {
-                Some(last) => {
-                    self.store
-                        .has_confirmation(last.place, &last.signature)
-                        .await?
-                }
-                None => true,
+            let resumed = is_known_state(&self.store, last.as_ref(), data_state).await?;
+            let data_state = DataState {
+                id: own_data_state(&self.store).await?,
+                newest: self.store.last_number().await?,
             };
-            sender.send(&FirstMessage::Begin { resumed }).await?;
+            sender
+                .send(&FirstMessage::Begin {
+                    resumed,
+                    data_state,
+                })
+                .await?;
             Ok(last.filter(|_| resumed).map_or(0, |last| last.place.number))
         };
         let sent = match prepare.await {
@@ -211,6 +230,7 @@ impl Copier {
         };
         let mut transfer = Transfer {
             copier: self,
+            key,
             sender,
             sent,
             rows: None,
@@ -245,6 +265,7 @@ async fn second(store: &Store) -> Result<Option<(SecretKey, MainServer)>, LinkEr
 /// Eine Verbindung, über die gerade Daten laufen.
 struct Transfer<'a> {
     copier: &'a Copier,
+    key: &'a SecretKey,
     sender: PeerSender,
     /// Bis zu dieser Nummer sind alle Bestätigungen verschickt.
     sent: u64,
@@ -435,6 +456,7 @@ impl Transfer<'_> {
             SecondMessage::Stored { number } => {
                 status.send_modify(|status| status.stored = Some(number));
             }
+            SecondMessage::Returned { receipts } => self.readmit(receipts).await?,
             SecondMessage::RowsStored { revision } => {
                 status.send_modify(|status| status.rows = Some(revision));
             }
@@ -468,6 +490,39 @@ impl Transfer<'_> {
             }
             _ => return Err(LinkError::Protocol),
         }
+        Ok(())
+    }
+
+    /// Nimmt wieder auf, was Server 1 seit dem Einspielen eines Backups fehlt. Die
+    /// neuen Bestätigungen gehen wie alle anderen an Server 2 und die Geräte.
+    async fn readmit(&mut self, receipts: Vec<Receipt>) -> Result<(), LinkError> {
+        let store = &self.copier.store;
+        let former = verify_former(store, self.key, receipts).await?;
+        // Wer nicht mehr Server 1 ist, darf nichts endgültig bestätigen.
+        let term = final_term_for(store, self.key).await?;
+        let term = term.ok_or(LinkError::NewerList)?;
+        let sign = |accepted: &Accepted, signature: &Signature, place: Place| {
+            Receipt::sign(self.key, Standing::Final, accepted, signature, place)
+        };
+        let outcomes = store.readmit(&former, term, &sign).await?;
+        self.copier.returned.send_replace(());
+        let refusals = former
+            .iter()
+            .zip(outcomes)
+            .filter_map(|(former, outcome)| match outcome {
+                Err(NotAccepted::Refused(refusal)) => {
+                    let entry = former.accepted.original();
+                    let standing = Standing::Final;
+                    Some(RefusalReceipt::new(self.key, standing, &entry, refusal))
+                }
+                _ => None,
+            })
+            .collect();
+        let newest = store.last_number().await?;
+        info!(count = former.len(), "Server 2 hat Einträge zurückgebracht");
+        self.sender
+            .send(&FirstMessage::ReturnsChecked { refusals, newest })
+            .await?;
         Ok(())
     }
 

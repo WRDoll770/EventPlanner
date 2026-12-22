@@ -219,6 +219,7 @@ mod tests {
             confirmed,
             may_resolve: false,
             state: SyncState::default(),
+            receipt: None,
         }
     }
 
@@ -286,6 +287,9 @@ mod tests {
             decision: decision.clone(),
             confirmed: false,
             state: SyncState::default(),
+            signature: None,
+            may_resolve: false,
+            receipt: None,
         };
         let decided = Snapshot::new(me(true), changes, [entry]);
         assert_eq!(current_name(&decided), name("Kims"));
@@ -355,6 +359,9 @@ mod tests {
                 refusal: Some(Refusal::MissingPermission(permission)),
                 ..SyncState::default()
             },
+            signature: None,
+            may_resolve: false,
+            receipt: None,
         };
         let snapshot = Snapshot::new(me(true), entries, [refused]);
         let reason = Rejected::Denied(Denied::MissingPermission(permission));

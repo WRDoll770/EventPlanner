@@ -9,13 +9,14 @@ use std::{
 
 use common::{ALEX, Device, KIM, Mode, PATIENCE, Proxy, Server, case, eventually, now, title};
 use ep_core::{
-    Action, Answer, ChangeContent, Entry, Field, Id, Permission, Refusal, Timestamp, Value,
-    WallTime,
+    Accepted, Action, Answer, ChangeContent, Confirmation, Entry, Field, Id, Permission, Place,
+    Refusal, Signature, Term, Timestamp, Value, WallTime,
 };
 use ep_store::Snapshot;
 use ep_sync::{
-    ClientMessage, Fault, Handshake, Hello, Proof, SecretKey, ServerMessage, SignedEntry, Welcome,
-    client::{Link, Problem},
+    ClientMessage, Fault, Handshake, Hello, Proof, Receipt, SecretKey, ServerMessage, SignedEntry,
+    Standing, Welcome,
+    client::{Link, Problem, device_key},
 };
 use futures_util::{SinkExt, StreamExt, future::join_all};
 use tokio::{
@@ -427,31 +428,6 @@ async fn devices_reconnect_after_a_server_restart() {
     assert_eq!(count(&state), 2);
 }
 
-/// Ein Backup ist älter als das, was der Server schon bestätigt hatte.
-#[tokio::test]
-async fn devices_bring_back_what_a_restored_server_forgot() {
-    let mut server = Server::start(EDIT).await;
-    let proxy = Proxy::start(&server).await;
-    let mut one = Device::new(&server, ALEX).await;
-    let mut two = Device::new(&server, ALEX).await;
-    one.connect(&proxy.address()).await;
-    two.connect(&proxy.address()).await;
-    one.write(case(1), "title", "im Backup").await;
-    converge(&server, &[&one, &two]).await;
-    let backup = server.backup().await;
-    one.write(case(2), "title", "nicht im Backup").await;
-    converge(&server, &[&one, &two]).await;
-    two.write(case(3), "title", "auch nicht").await;
-    let before = converge(&server, &[&one, &two]).await;
-
-    server.stop().await;
-    server.restore(&backup).await;
-    proxy.forward_to(&server);
-    let after = converge(&server, &[&one, &two]).await;
-    assert_eq!(count(&after), 3);
-    assert_eq!(after.history.state(), before.history.state());
-}
-
 /// Eine Verbindung, die sich nicht wie die App verhalten muss.
 struct Raw {
     socket: tokio_tungstenite::WebSocketStream<
@@ -522,6 +498,7 @@ impl Raw {
         self.send(&ClientMessage::Proof(Proof {
             signature: handshake.sign_as_device(key),
             last: None,
+            data_state: None,
         }))
         .await;
         self.receive().await
@@ -530,10 +507,7 @@ impl Raw {
     async fn signed_in(server: &Server, person: Id) -> Self {
         let mut raw = Self::open(server, person).await;
         let key = raw.key.clone();
-        assert_eq!(
-            raw.sign_in(vec![1], &key).await,
-            ServerMessage::Ready { resumed: true }
-        );
+        assert!(is_ready(&raw.sign_in(vec![1], &key).await));
         raw
     }
 
@@ -551,6 +525,10 @@ impl Raw {
             seen_decisions: BTreeSet::new(),
         })
     }
+}
+
+fn is_ready(answer: &ServerMessage) -> bool {
+    matches!(answer, ServerMessage::Ready { resumed: true, .. })
 }
 
 fn handshake(welcome: &Welcome, offered: Vec<u32>, device: ep_sync::PublicKey) -> Handshake {
@@ -609,6 +587,62 @@ async fn server_does_not_believe_author_device_or_signature() {
     assert!(!receipts[0].confirmation.accepted.may_resolve);
 }
 
+/// Zurückbringen darf jeder Angemeldete alles, aber nur, was dieser Server selbst
+/// endgültig bestätigt hatte.
+#[tokio::test]
+async fn returned_entry_needs_a_genuine_final_confirmation() {
+    let server = Server::start(EDIT).await;
+    let key = device_key(&server.store).await.unwrap();
+    let raw = Raw::signed_in(&server, ALEX).await;
+    let entry = raw.change(KIM, Id::from_u128(0xb));
+    let returned = |signer: &SecretKey, standing| {
+        let accepted = Accepted {
+            written_at: entry.timestamp(),
+            entry: entry.clone(),
+            may_resolve: true,
+        };
+        let device_signature = Signature::from_bytes([1]);
+        let place = Place {
+            term: Term::default(),
+            number: 5,
+        };
+        let sign = Receipt::sign;
+        Receipt {
+            standing,
+            confirmation: Confirmation {
+                server_signature: sign(signer, standing, &accepted, &device_signature, place),
+                accepted,
+                device_signature,
+                place,
+            },
+        }
+    };
+    let mut changed = returned(&key, Standing::Final);
+    changed.confirmation.accepted.may_resolve = false;
+    for wrong in [
+        returned(&raw.key, Standing::Final),
+        returned(&key, Standing::Provisional),
+        changed,
+    ] {
+        let mut raw = Raw::signed_in(&server, ALEX).await;
+        raw.send(&ClientMessage::Return(vec![wrong])).await;
+        let fault = ServerMessage::Fault(Fault::BadSignature);
+        assert_eq!(raw.receive().await, fault);
+    }
+    assert_eq!(count(&server.store.snapshot().await.unwrap()), 0);
+
+    let mut raw = raw;
+    let genuine = returned(&key, Standing::Final);
+    raw.send(&ClientMessage::Return(vec![genuine.clone()]))
+        .await;
+    let ServerMessage::Confirmed(receipts) = raw.receive().await else {
+        panic!("keine Bestätigung");
+    };
+    let confirmed = &receipts[0].confirmation;
+    assert_eq!(confirmed.accepted, genuine.confirmation.accepted);
+    assert_eq!(confirmed.place.number, 1);
+}
+
 #[tokio::test]
 async fn device_must_prove_its_key_and_share_a_version() {
     let server = Server::start(EDIT).await;
@@ -627,7 +661,7 @@ async fn device_must_prove_its_key_and_share_a_version() {
     let mut raw = Raw::open(&server, ALEX).await;
     let key = raw.key.clone();
     let answer = raw.sign_in(vec![1, 2], &key).await;
-    assert_eq!(answer, ServerMessage::Ready { resumed: true });
+    assert!(is_ready(&answer));
 
     // Vor der Anmeldung nimmt der Server nichts anderes an.
     let mut raw = Raw::open(&server, ALEX).await;

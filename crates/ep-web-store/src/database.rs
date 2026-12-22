@@ -7,8 +7,10 @@ use web_sys::{IdbDatabase, IdbObjectStoreParameters, IdbRequest, IdbTransaction}
 
 use crate::StoreError;
 
-/// Version 2 brachte [`DECISIONS`].
-const VERSION: u32 = 2;
+/// Version 2 brachte [`DECISIONS`]. Seit Version 3 stehen Bestätigungen des
+/// Hauptservers in den Einträgen. Umzubauen gibt es dafür nichts, aber Tabs mit
+/// älterem Stand könnten diese Einträge nicht lesen und müssen neu laden.
+const VERSION: u32 = 3;
 /// Änderungen als Text, in der Reihenfolge des Speicherns nummeriert.
 pub const CHANGES: &str = "changes";
 /// Entscheidungen zu Konflikten als Text, ebenso nummeriert.

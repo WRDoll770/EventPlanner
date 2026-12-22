@@ -5,13 +5,18 @@ use std::{
     time::SystemTime,
 };
 
+use ep_store::{Store, StoreError};
 use tokio_util::sync::CancellationToken;
 
 use super::{
     BackupError, BackupKey, archive, blocking, create_file, create_private_folder, remove_folder,
     run::check_database, schedule, sync_folder,
 };
-use crate::data_dir::{DATABASE, DataDir};
+use crate::{
+    data_dir::{DATABASE, DataDir},
+    main_servers,
+    sync::new_id,
+};
 
 /// Ergebnis einer Wiederherstellung.
 #[derive(Debug, PartialEq, Eq)]
@@ -74,8 +79,21 @@ async fn extract(temp: &Path, backup: &Path, key: &BackupKey) -> Result<usize, B
     .await?;
     // Baut eine ältere Datenbank schon hier um. Gelingt das nicht, gelten noch
     // die alten Daten.
-    check_database(&temp.join(DATABASE)).await?;
+    let database = temp.join(DATABASE);
+    check_database(&database).await?;
+    let store = Store::open(&database).await?;
+    let result = finish(&store).await;
+    store.close().await;
+    result?;
     Ok(files)
+}
+
+/// Sorgt dafür, dass alte Sitzungen enden und Geräte und Server 2 zurückbringen,
+/// was seit dem Backup dazukam.
+async fn finish(store: &Store) -> Result<(), StoreError> {
+    // Server 2 folgt dem Stand von Server 1 und hat keinen eigenen.
+    let is_second = main_servers::is_second(store).await?;
+    store.finish_restore((!is_second).then(new_id)).await
 }
 
 /// Schreibt eine Datei aus einem Backup und bringt sie auf das Laufwerk.
@@ -162,7 +180,6 @@ fn sync_folders(folder: &Path) -> io::Result<()> {
 mod tests {
     use std::time::Duration;
 
-    use ep_store::Store;
     use tempfile::TempDir;
 
     use super::*;

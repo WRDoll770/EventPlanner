@@ -232,7 +232,7 @@ pub async fn find_change(
 ) -> Result<Option<StoredChange>, StoreError> {
     let same_id = sqlx::query(
         "SELECT changes.*, written_at
-         FROM changes LEFT JOIN confirmations ON change = changes.number
+         FROM changes LEFT JOIN all_confirmations ON change = changes.number
          WHERE id = ?",
     )
     .bind(id_blob(wanted.id))

@@ -9,8 +9,8 @@ use ep_core::{
 };
 use ep_store::{Delivery, Store};
 use ep_sync::{
-    ClientMessage, Handshake, Receipt, RefusalReceipt, SecretKey, ServerMessage, SignedEntry,
-    Standing, Welcome,
+    ClientMessage, DataState, Handshake, Receipt, RefusalReceipt, SecretKey, ServerMessage,
+    SignedEntry, Standing, Welcome,
     client::{Link, Problem, Settings, Status, SyncClient, device_key},
 };
 use futures_util::{SinkExt, StreamExt};
@@ -30,6 +30,12 @@ const FIRST_TERM: Term = Term {
 const LATER_TERM: Term = Term {
     promotions: 1,
     revision: 0,
+};
+
+/// Freigabe eines älteren Servers.
+const READY: ServerMessage = ServerMessage::Ready {
+    resumed: true,
+    data_state: None,
 };
 
 struct Device {
@@ -162,7 +168,22 @@ impl FakeServer {
         let Some(ClientMessage::Proof(_)) = peer.receive().await else {
             panic!("kein Nachweis");
         };
-        peer.send(&ServerMessage::Ready { resumed: true }).await;
+        peer.send(&READY).await;
+        peer
+    }
+
+    /// Wie [`Self::accept`], kennt aber den Stand des Geräts nicht mehr.
+    async fn accept_from_the_start(&self, data_state: Option<DataState>) -> Peer {
+        let mut peer = self.greet().await;
+        let Some(ClientMessage::Proof(proof)) = peer.receive().await else {
+            panic!("kein Nachweis");
+        };
+        assert_eq!(proof.last.unwrap().place.number, 1);
+        peer.send(&ServerMessage::Ready {
+            resumed: false,
+            data_state,
+        })
+        .await;
         peer
     }
 
@@ -329,7 +350,7 @@ async fn wrong_answers_never_empty_the_outbox() {
             |problem| matches!(problem, Problem::Protocol(_)),
         ),
         (
-            |_, _| ServerMessage::Ready { resumed: false },
+            |_, _| READY,
             |problem| matches!(problem, Problem::Protocol(_)),
         ),
     ];
@@ -442,5 +463,45 @@ async fn confirmation_during_sending_does_not_stop_the_outbox() {
             .await;
         // Das Gerät macht mit den nächsten weiter.
         assert!(!peer.pushed().await.is_empty(), "{delay:?}");
+    }
+}
+
+/// Was tut das Gerät, wenn der Server eine Bestätigung nicht mehr kennt?
+#[tokio::test]
+async fn forgotten_confirmation_goes_back_to_a_server_that_can_use_it() {
+    let new_state = DataState {
+        id: Id::from_u128(5),
+        newest: 0,
+    };
+    for (data_state, other_key) in [
+        (Some(new_state), false),
+        // Ein älterer Server versteht das nicht.
+        (None, false),
+        // Die Bestätigung hat ein anderer Server unterschrieben.
+        (Some(new_state), true),
+    ] {
+        let mut server = FakeServer::new().await;
+        let device = Device::new().await;
+        let entry = device.write(1).await;
+        let client = device.connect(&server).await;
+        let mut peer = server.accept().await;
+        let receipt = server.confirm(&peer.pushed().await[0], 1);
+        peer.send(&ServerMessage::Confirmed(vec![receipt.clone()]))
+            .await;
+        wait_for(&client, |status| status.revision > 0).await;
+        drop((client, peer));
+        if other_key {
+            server.key = stranger();
+            device.store.forget_main_server().await.unwrap();
+        }
+
+        let _client = device.connect(&server).await;
+        let mut peer = server.accept_from_the_start(data_state).await;
+        if data_state.is_some() && !other_key {
+            let returned = peer.receive().await.unwrap();
+            assert_eq!(returned, ClientMessage::Return(vec![receipt]));
+        } else {
+            assert_eq!(peer.pushed().await[0].entry, entry);
+        }
     }
 }

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use ep_core::{
     Accepted, Change, Confirmation, Decision, Decisions, Entry, History, Id, Known, NotAccepted,
-    ObjectRef, Place, Refusal, Signature, Term, Timestamp,
+    ObjectRef, Place, Refusal, Signature, Term, Timestamp, readmit,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -62,12 +62,75 @@ impl Store {
         let mut transaction = self.write().await?;
         let mut outcomes = Vec::with_capacity(entries.len());
         for (entry, device_signature) in entries {
-            let outcome =
-                accept_one(&mut transaction, entry, device_signature, term, judge, sign).await?;
+            let judge = |known: Known<'_>| judge(entry.clone(), known);
+            let outcome = accept_one(
+                &mut transaction,
+                entry,
+                device_signature,
+                term,
+                &judge,
+                sign,
+            )
+            .await?;
             outcomes.push(outcome);
         }
         transaction.commit().await?;
         Ok(outcomes)
+    }
+
+    /// Nimmt Einträge wieder auf, die dieser Server schon einmal bestätigt hatte
+    /// und seit dem Einspielen eines Backups nicht mehr kennt.
+    ///
+    /// Sonst wie [`Store::accept`]. Die früheren Bestätigungen müssen vorher
+    /// geprüft sein, sie ersetzen die Prüfung der Rechte.
+    pub async fn readmit(
+        &self,
+        former: &[Confirmation],
+        term: Term,
+        sign: &(dyn Fn(&Accepted, &Signature, Place) -> Signature + Sync),
+    ) -> Result<Vec<Result<Confirmation, NotAccepted>>, StoreError> {
+        let mut transaction = self.write().await?;
+        let mut outcomes = Vec::with_capacity(former.len());
+        for former in former {
+            let accepted = &former.accepted;
+            let judge = |known: Known<'_>| readmit(accepted.clone(), known);
+            let (entry, signature) = (accepted.original(), &former.device_signature);
+            let outcome =
+                accept_one(&mut transaction, &entry, signature, term, &judge, sign).await?;
+            outcomes.push(outcome);
+        }
+        transaction.commit().await?;
+        Ok(outcomes)
+    }
+
+    /// Die Kennung für den Stand dieses Servers. Gibt es noch keine, wird `new`
+    /// gespeichert.
+    pub async fn own_data_state(&self, new: Id) -> Result<Id, StoreError> {
+        let mut transaction = self.write().await?;
+        sqlx::query("INSERT OR IGNORE INTO data_state (only_row, id) VALUES (1, ?)")
+            .bind(id_blob(new))
+            .execute(&mut *transaction)
+            .await?;
+        let state = read_data_state(&mut transaction).await?;
+        transaction.commit().await?;
+        Ok(state.unwrap_or(new))
+    }
+
+    /// Macht eine Datenbank aus einem Backup bereit für den Betrieb.
+    ///
+    /// Alle Sitzungen enden, weil sich seit dem Backup jemand abgemeldet haben
+    /// oder gesperrt worden sein kann. An `data_state` erkennen Geräte, dass sie
+    /// alles vergleichen müssen. Server 2 bekommt keine, denn er folgt Server 1.
+    pub async fn finish_restore(&self, data_state: Option<Id>) -> Result<(), StoreError> {
+        let mut transaction = self.write().await?;
+        sqlx::query("DELETE FROM sessions")
+            .execute(&mut *transaction)
+            .await?;
+        if let Some(id) = data_state {
+            write_data_state(&mut transaction, id).await?;
+        }
+        transaction.commit().await?;
+        Ok(())
     }
 
     /// Bestätigungen nach `number` in ihrer Reihenfolge, höchstens `limit`.
@@ -88,6 +151,14 @@ impl Store {
             confirmations.push(read_confirmation(&mut connection, row).await?);
         }
         Ok(confirmations)
+    }
+
+    /// Nummer der letzten Bestätigung, ohne eine 0.
+    pub async fn last_number(&self) -> Result<u64, StoreError> {
+        let last: Option<i64> = sqlx::query_scalar("SELECT max(number) FROM confirmations")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(last.map_or(0, from_sql))
     }
 
     /// Alles Bestätigte zu den Angaben der Projekte selbst, ohne ihren Inhalt.
@@ -209,7 +280,9 @@ impl Store {
         let Some(row) = find(&mut transaction, entry).await? else {
             return Ok(());
         };
-        // Eine Bestätigung wiegt schwerer.
+        // Eine frühere Bestätigung gilt damit nicht mehr, eine jetzige wiegt
+        // schwerer.
+        unconfirm(&mut transaction, entry, row).await?;
         let sql = match entry {
             Entry::Change(_) => {
                 "INSERT OR REPLACE INTO refused_changes (change, reason)
@@ -291,7 +364,8 @@ impl Store {
             decisions.insert_confirmed(read_decision(row)?);
         }
         let may_resolve = sqlx::query(
-            "SELECT changes.number, id FROM changes JOIN confirmations ON change = changes.number
+            "SELECT changes.number, id
+             FROM changes JOIN all_confirmations ON change = changes.number
              WHERE may_resolve = 1",
         )
         .fetch_all(&mut *transaction)
@@ -307,21 +381,92 @@ impl Store {
         })
     }
 
+    /// Die Kennung für den Stand des Hauptservers, zu dem die Bestätigungen hier
+    /// gehören. `None` vor dem ersten Abgleich.
+    pub async fn data_state(&self) -> Result<Option<Id>, StoreError> {
+        read_data_state(&mut *self.pool.acquire().await?).await
+    }
+
+    /// Merkt sich die Kennung des Hauptservers, wenn er den Stand hier kennt.
+    pub async fn follow_data_state(&self, id: Id) -> Result<(), StoreError> {
+        let mut transaction = self.write().await?;
+        write_data_state(&mut transaction, id).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
     /// Beginnt mit dem Hauptserver von vorn.
     ///
     /// Nötig, wenn er Einträge nicht mehr kennt, die er schon bestätigt hatte,
-    /// etwa nach dem Einspielen eines Backups. Alles kommt in seiner
-    /// ursprünglichen Fassung zurück in den Postausgang. Gelöscht wird nichts.
-    pub async fn forget_confirmations(&self) -> Result<(), StoreError> {
+    /// etwa nach dem Einspielen eines Backups. Gelöscht wird nichts. `data_state`
+    /// ist seine neue Kennung. Alles Bestätigte steht danach in
+    /// [`Store::former_confirmations`].
+    ///
+    /// Ein älterer Server nennt keine Kennung und nimmt frühere Bestätigungen
+    /// nicht zurück. Dann kommt alles in seiner ursprünglichen Fassung in den
+    /// Postausgang.
+    pub async fn start_over(&self, data_state: Option<Id>) -> Result<(), StoreError> {
         let mut transaction = self.write().await?;
         for sql in [
-            "UPDATE changes SET confirmed = 0, timestamp = written_at
-             FROM confirmations WHERE change = changes.number",
-            "UPDATE decisions SET confirmed = 0, timestamp = written_at
-             FROM confirmations WHERE decision = decisions.number",
+            // Was von einem früheren Neubeginn übrig ist, steht weiter vorn.
+            "INSERT INTO former_confirmations
+                 (number, promotions, revision, change, decision, written_at, may_resolve,
+                  signature)
+             SELECT number, promotions, revision, change, decision, written_at, may_resolve,
+                  signature
+             FROM confirmations ORDER BY number",
             "DELETE FROM confirmations",
         ] {
             sqlx::query(sql).execute(&mut *transaction).await?;
+        }
+        match data_state {
+            Some(id) => write_data_state(&mut transaction, id).await?,
+            None => {
+                for sql in [
+                    "UPDATE changes SET confirmed = 0, timestamp = written_at
+                     FROM former_confirmations WHERE change = changes.number",
+                    "UPDATE decisions SET confirmed = 0, timestamp = written_at
+                     FROM former_confirmations WHERE decision = decisions.number",
+                    "DELETE FROM former_confirmations",
+                    "DELETE FROM data_state",
+                ] {
+                    sqlx::query(sql).execute(&mut *transaction).await?;
+                }
+            }
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Bestätigungen aus der Zeit vor dem letzten Neubeginn, zu denen der
+    /// Hauptserver sich noch nicht wieder geäußert hat, höchstens `limit`.
+    ///
+    /// Sie stehen in der Reihenfolge, in der er sie wieder aufnehmen kann.
+    pub async fn former_confirmations(&self, limit: u32) -> Result<Vec<Confirmation>, StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        let rows = sqlx::query("SELECT * FROM former_confirmations ORDER BY position LIMIT ?")
+            .bind(limit)
+            .fetch_all(&mut *transaction)
+            .await?;
+        let mut confirmations = Vec::with_capacity(rows.len());
+        for row in &rows {
+            confirmations.push(read_confirmation(&mut transaction, row).await?);
+        }
+        Ok(confirmations)
+    }
+
+    /// Behandelt Einträge so, als wären sie nie bestätigt worden.
+    ///
+    /// Nötig, wenn der Hauptserver ihre frühere Bestätigung nicht anerkennen
+    /// kann, weil ein anderer sie unterschrieben hat. Eigene liegen danach wieder
+    /// im Postausgang.
+    pub async fn drop_former(&self, former: &[Confirmation]) -> Result<(), StoreError> {
+        let mut transaction = self.write().await?;
+        for former in former {
+            let original = former.accepted.original();
+            if let Some(row) = find(&mut transaction, &original).await? {
+                unconfirm(&mut transaction, &original, row).await?;
+            }
         }
         transaction.commit().await?;
         Ok(())
@@ -403,12 +548,53 @@ impl Store {
     }
 }
 
+async fn read_data_state(connection: &mut SqliteConnection) -> Result<Option<Id>, StoreError> {
+    let bytes: Option<Vec<u8>> = sqlx::query_scalar("SELECT id FROM data_state")
+        .fetch_optional(connection)
+        .await?;
+    bytes
+        .map(|bytes| parse_id(&bytes).ok_or(StoreError::DamagedKey { column: "id" }))
+        .transpose()
+}
+
+async fn write_data_state(connection: &mut SqliteConnection, id: Id) -> Result<(), StoreError> {
+    sqlx::query("INSERT OR REPLACE INTO data_state (only_row, id) VALUES (1, ?)")
+        .bind(id_blob(id))
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
+/// Vergisst die frühere Bestätigung der Zeile, falls es eine gibt.
+async fn unconfirm(
+    connection: &mut SqliteConnection,
+    entry: &Entry,
+    row: i64,
+) -> Result<(), StoreError> {
+    let [reset, delete] = match entry {
+        Entry::Change(_) => [
+            "UPDATE changes SET confirmed = 0, timestamp = written_at
+             FROM former_confirmations WHERE change = changes.number AND change = ?",
+            "DELETE FROM former_confirmations WHERE change = ?",
+        ],
+        Entry::Decision(_) => [
+            "UPDATE decisions SET confirmed = 0, timestamp = written_at
+             FROM former_confirmations WHERE decision = decisions.number AND decision = ?",
+            "DELETE FROM former_confirmations WHERE decision = ?",
+        ],
+    };
+    for sql in [reset, delete] {
+        sqlx::query(sql).bind(row).execute(&mut *connection).await?;
+    }
+    Ok(())
+}
+
 async fn accept_one(
     connection: &mut SqliteConnection,
     entry: &Entry,
     device_signature: &Signature,
     term: Term,
-    judge: &(dyn Fn(Entry, Known<'_>) -> Result<Accepted, NotAccepted> + Sync),
+    judge: &(dyn Fn(Known<'_>) -> Result<Accepted, NotAccepted> + Sync),
     sign: &(dyn Fn(&Accepted, &Signature, Place) -> Signature + Sync),
 ) -> Result<Result<Confirmation, NotAccepted>, StoreError> {
     if let Some(row) = find(connection, entry).await? {
@@ -441,7 +627,7 @@ async fn accept_one(
         may_resolve: &object.may_resolve,
         latest: latest_timestamp(connection).await?,
     };
-    let accepted = match judge(entry.clone(), known) {
+    let accepted = match judge(known) {
         Ok(accepted) => accepted,
         Err(error) => return Ok(Err(error)),
     };
@@ -503,10 +689,13 @@ async fn store_confirmation(
         Some(_) => "DELETE FROM refused_changes WHERE change = ?",
         None => "DELETE FROM refused_decisions WHERE decision = ?",
     };
-    sqlx::query(forget_refusal)
-        .bind(row)
-        .execute(&mut *connection)
-        .await?;
+    let forget_former = match change {
+        Some(_) => "DELETE FROM former_confirmations WHERE change = ?",
+        None => "DELETE FROM former_confirmations WHERE decision = ?",
+    };
+    for sql in [forget_refusal, forget_former] {
+        sqlx::query(sql).bind(row).execute(&mut *connection).await?;
+    }
     // Bei einer Wiederholung steht die Zeile schon da.
     let inserted = sqlx::query(
         "INSERT INTO confirmations
@@ -577,7 +766,7 @@ async fn find_decision(
 ) -> Result<Option<i64>, StoreError> {
     let rows = sqlx::query(
         "SELECT decisions.*, written_at
-         FROM decisions LEFT JOIN confirmations ON decision = decisions.number
+         FROM decisions LEFT JOIN all_confirmations ON decision = decisions.number
          WHERE project = ? AND object = ? AND conflict = ?",
     )
     .bind(id_blob(wanted.choice.object.project))

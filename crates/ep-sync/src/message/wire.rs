@@ -28,9 +28,14 @@ pub enum ClientMessage {
     Proof {
         signature: SignatureText,
         last: Option<LastKnown>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_state: Option<IdText>,
     },
     Push {
         entries: Vec<SignedEntry>,
+    },
+    Return {
+        receipts: Vec<Receipt>,
     },
 }
 
@@ -53,6 +58,8 @@ pub enum ServerMessage {
     },
     Ready {
         resumed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_state: Option<DataStateText>,
     },
     Confirmed {
         receipts: Vec<Receipt>,
@@ -117,6 +124,30 @@ impl From<TermText> for Term {
         Self {
             promotions: text.promotions,
             revision: text.revision,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct DataStateText {
+    id: IdText,
+    newest: u64,
+}
+
+impl From<super::DataState> for DataStateText {
+    fn from(state: super::DataState) -> Self {
+        Self {
+            id: IdText(state.id),
+            newest: state.newest,
+        }
+    }
+}
+
+impl From<DataStateText> for super::DataState {
+    fn from(text: DataStateText) -> Self {
+        Self {
+            id: text.id.0,
+            newest: text.newest,
         }
     }
 }
@@ -521,9 +552,13 @@ impl From<&super::ClientMessage> for ClientMessage {
             super::ClientMessage::Proof(proof) => Self::Proof {
                 signature: (&proof.signature).into(),
                 last: proof.last.as_ref().map(Into::into),
+                data_state: proof.data_state.map(IdText),
             },
             super::ClientMessage::Push(entries) => Self::Push {
                 entries: entries.iter().map(Into::into).collect(),
+            },
+            super::ClientMessage::Return(receipts) => Self::Return {
+                receipts: receipts.iter().map(Into::into).collect(),
             },
         }
     }
@@ -541,12 +576,20 @@ impl From<ClientMessage> for super::ClientMessage {
                 device: device.0,
                 nonce: nonce.0,
             }),
-            ClientMessage::Proof { signature, last } => Self::Proof(super::Proof {
+            ClientMessage::Proof {
+                signature,
+                last,
+                data_state,
+            } => Self::Proof(super::Proof {
                 signature: signature.into(),
                 last: last.map(Into::into),
+                data_state: data_state.map(|id| id.0),
             }),
             ClientMessage::Push { entries } => {
                 Self::Push(entries.into_iter().map(Into::into).collect())
+            }
+            ClientMessage::Return { receipts } => {
+                Self::Return(receipts.into_iter().map(Into::into).collect())
             }
         }
     }
@@ -565,7 +608,13 @@ impl From<&super::ServerMessage> for ServerMessage {
                 account: IdText(welcome.account),
                 signature: (&welcome.signature).into(),
             },
-            super::ServerMessage::Ready { resumed } => Self::Ready { resumed: *resumed },
+            super::ServerMessage::Ready {
+                resumed,
+                data_state,
+            } => Self::Ready {
+                resumed: *resumed,
+                data_state: data_state.map(Into::into),
+            },
             super::ServerMessage::Confirmed(receipts) => Self::Confirmed {
                 receipts: receipts.iter().map(Into::into).collect(),
             },
@@ -599,7 +648,13 @@ impl From<ServerMessage> for super::ServerMessage {
                 account: account.0,
                 signature: signature.into(),
             }),
-            ServerMessage::Ready { resumed } => Self::Ready { resumed },
+            ServerMessage::Ready {
+                resumed,
+                data_state,
+            } => Self::Ready {
+                resumed,
+                data_state: data_state.map(Into::into),
+            },
             ServerMessage::Confirmed { receipts } => {
                 Self::Confirmed(receipts.into_iter().map(Into::into).collect())
             }

@@ -191,6 +191,7 @@ async fn write_in<E>(
             confirmed: false,
             may_resolve: false,
             state: SyncState::default(),
+            receipt: None,
         };
         database::finished(&changes.add(&encode(&entry).into())?).await?;
         snapshot.add(entry);
@@ -220,6 +221,9 @@ async fn decide_in(
             decision,
             confirmed: false,
             state: SyncState::default(),
+            signature: None,
+            may_resolve: false,
+            receipt: None,
         };
         database::finished(&decisions.add(&encode_decision(&entry).into())?).await?;
         snapshot.add_decision(entry);
