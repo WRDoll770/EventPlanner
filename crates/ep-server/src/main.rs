@@ -11,7 +11,7 @@ use std::{
 };
 
 use ep_server::{
-    BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, DataDir, backup,
+    BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, DataDir, SetupCode, backup,
     backup::{BackupKey, Backups},
     backup_is_needed, listen_address, open_database, query_health, router, serve,
 };
@@ -123,6 +123,15 @@ async fn run() -> Result<(), Box<dyn Error>> {
         listener.local_addr()?
     );
 
+    let setup_code = SetupCode::generate();
+    if store.initial_setup().await?.local_admin().is_none() {
+        // Ohne diesen Code geht es nicht weiter. Deshalb erscheint er auch, wenn
+        // `EP_LOG` nur Fehler zeigt.
+        println!(
+            "Der Server ist noch nicht eingerichtet. Einmalcode für die Einrichtung: {}",
+            setup_code.to_readable()
+        );
+    }
     if backups.is_none() {
         warn!("Es gibt keine Backups, weil {BACKUP_KEY} fehlt. Siehe docs/backup.md");
     }
@@ -136,7 +145,13 @@ async fn run() -> Result<(), Box<dyn Error>> {
         // Ein laufendes Backup soll das Beenden nicht aufhalten.
         cancel.cancel();
     };
-    serve(listener, router(store.clone()), shutdown, REQUEST_GRACE).await?;
+    serve(
+        listener,
+        router(store.clone(), setup_code),
+        shutdown,
+        REQUEST_GRACE,
+    )
+    .await?;
     if timeout(BACKUP_GRACE, backup_task).await.is_err() {
         warn!("Ein Backup war noch nicht abgebrochen. Den Rest entfernt das nächste");
     }

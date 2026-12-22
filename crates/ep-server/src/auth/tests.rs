@@ -1,0 +1,408 @@
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{HeaderMap, header},
+};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+use super::*;
+use crate::server::{endpoints, router};
+
+const PASSWORD: &str = "Kabeltrommel-81";
+const OTHER_PASSWORD: &str = "Nebelmaschine-82";
+
+struct Server {
+    router: Router,
+    store: Store,
+    code: String,
+    directory: TempDir,
+}
+
+struct Answer {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Value,
+}
+
+impl Server {
+    async fn new() -> Self {
+        Self::open(TempDir::new().unwrap()).await
+    }
+
+    /// Mit eingerichtetem Admin „Kim“ und dem normalen Konto „Alex“. Beide haben
+    /// dasselbe Passwort.
+    async fn with_accounts() -> Self {
+        let server = Self::new().await;
+        let setup = server.setup_body(&server.code);
+        assert_eq!(server.post("/api/setup", "", setup).await.status, 201);
+        let kim = server.sign_in("Kim").await;
+        let answer = server
+            .post("/api/accounts", &kim, credentials("Alex", PASSWORD))
+            .await;
+        assert_eq!(answer.status, 201);
+        assert_eq!(answer.body["is_admin"], false);
+        server
+    }
+
+    async fn open(directory: TempDir) -> Self {
+        let store = Store::open(directory.path().join("test.db")).await.unwrap();
+        let code = SetupCode::generate();
+        Self {
+            code: code.to_readable(),
+            router: router(store.clone(), code),
+            store,
+            directory,
+        }
+    }
+
+    fn setup_body(&self, code: &str) -> Value {
+        json!({ "code": code, "name": "Kim", "password": PASSWORD })
+    }
+
+    async fn send(&self, request: axum::http::request::Builder, body: Value) -> Answer {
+        let request = request
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let (parts, body) = response.into_parts();
+        let bytes = to_bytes(body, usize::MAX).await.unwrap();
+        Answer {
+            status: parts.status,
+            headers: parts.headers,
+            body: serde_json::from_slice(&bytes).unwrap_or_default(),
+        }
+    }
+
+    async fn call(&self, method: Method, path: &str, cookie: &str, body: Value) -> Answer {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::COOKIE, cookie);
+        self.send(request, body).await
+    }
+
+    async fn post(&self, path: &str, cookie: &str, body: Value) -> Answer {
+        self.call(Method::POST, path, cookie, body).await
+    }
+
+    /// Meldet an und liefert das Cookie in der Form `name=wert`.
+    async fn sign_in(&self, name: &str) -> String {
+        let answer = self
+            .post("/api/session", "", credentials(name, PASSWORD))
+            .await;
+        assert_eq!(answer.status, 204, "{}", answer.body);
+        cookie_from(&answer.headers)
+    }
+
+    async fn session(&self, cookie: &str) -> Answer {
+        self.call(Method::GET, "/api/session", cookie, Value::Null)
+            .await
+    }
+}
+
+fn credentials(name: &str, password: &str) -> Value {
+    json!({ "name": name, "password": password })
+}
+
+fn cookie_from(headers: &HeaderMap) -> String {
+    let text = headers[header::SET_COOKIE].to_str().unwrap();
+    text.split(';').next().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn setup_needs_the_code_and_works_only_once() {
+    let server = Server::new().await;
+    for code in ["", "ABCDE-FGHJK-LMNPQ-RSTUV"] {
+        let answer = server.post("/api/setup", "", server.setup_body(code)).await;
+        assert_eq!(answer.status, 403);
+    }
+    assert_eq!(
+        server.store.initial_setup().await.unwrap().local_admin(),
+        None
+    );
+
+    let body = server.setup_body(&server.code);
+    let answer = server.post("/api/setup", "", body.clone()).await;
+    assert_eq!(answer.status, 201);
+    assert_eq!(answer.body["is_admin"], true);
+    let admin = server.store.initial_setup().await.unwrap().local_admin();
+    assert!(admin.is_some());
+    assert_eq!(server.post("/api/setup", "", body).await.status, 409);
+
+    // Ein Neustart erzeugt einen neuen Code, öffnet aber nichts.
+    server.store.clone().close().await;
+    let server = Server::open(server.directory).await;
+    let answer = server
+        .post("/api/setup", "", server.setup_body(&server.code))
+        .await;
+    assert_eq!(answer.status, 409);
+    assert_eq!(
+        server.store.initial_setup().await.unwrap().local_admin(),
+        admin
+    );
+    let kim = server.sign_in("Kim").await;
+    assert_eq!(server.session(&kim).await.body["is_admin"], true);
+}
+
+#[tokio::test]
+async fn failed_setup_can_be_repeated() {
+    let server = Server::new().await;
+    for (name, password) in [("", PASSWORD), ("Kim", "zu kurz")] {
+        let body = json!({ "code": server.code, "name": name, "password": password });
+        assert_eq!(server.post("/api/setup", "", body).await.status, 422);
+    }
+    let body = server.setup_body(&server.code);
+    assert_eq!(server.post("/api/setup", "", body).await.status, 201);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_one_of_two_simultaneous_setups_succeeds() {
+    let server = Arc::new(Server::new().await);
+    let start = Arc::new(tokio::sync::Barrier::new(2));
+    let setups = ["Kim", "Alex"].map(|name| {
+        let (server, start) = (server.clone(), start.clone());
+        tokio::spawn(async move {
+            let body = json!({ "code": server.code, "name": name, "password": PASSWORD });
+            start.wait().await;
+            server.post("/api/setup", "", body).await.status.as_u16()
+        })
+    });
+    let mut statuses = Vec::new();
+    for setup in setups {
+        statuses.push(setup.await.unwrap());
+    }
+    statuses.sort_unstable();
+    assert_eq!(statuses, [201, 409]);
+}
+
+/// Eine Anfrage, die an dieser Adresse gelingt, wenn die Person sie stellen darf.
+fn valid_body(path: &str, number: usize) -> Value {
+    match path {
+        "/health" => Value::Null,
+        "/api/setup" => json!({ "code": "", "name": "Eve", "password": PASSWORD }),
+        "/api/session" => credentials("Alex", PASSWORD),
+        "/api/password" => json!({ "current_password": PASSWORD, "new_password": PASSWORD }),
+        "/api/accounts" => credentials(&format!("Neu {number}"), PASSWORD),
+        _ => panic!("Bitte hier eine gültige Anfrage für {path} ergänzen"),
+    }
+}
+
+/// Probiert jede Adresse mit jeder Methode, ohne Anmeldung, als Nutzer und als
+/// Admin, auch mit Angaben, die jemanden zum Admin machen sollen.
+#[tokio::test]
+async fn no_endpoint_makes_an_admin() {
+    let server = Server::with_accounts().await;
+    let login = async |name| {
+        let name = AccountName::new(name).unwrap();
+        server.store.local_login(&name).await.unwrap().unwrap()
+    };
+    let (kim, alex) = (login("Kim").await, login("Alex").await);
+    let extras = [
+        None,
+        Some(("is_admin", json!(true))),
+        Some(("admin", json!(true))),
+        Some(("role", json!("admin"))),
+        Some(("local_admin", json!(alex.id.to_string()))),
+        Some(("id", json!(kim.id.to_string()))),
+    ];
+    let mut paths: Vec<_> = endpoints().iter().map(|endpoint| endpoint.path).collect();
+    paths.sort_unstable();
+    paths.dedup();
+
+    let mut number = 0;
+    for path in paths {
+        let mut has_succeeded = false;
+        for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+            for actor in [None, Some("Alex"), Some("Kim")] {
+                for extra in &extras {
+                    number += 1;
+                    // Jedes Mal neu anmelden, weil manche Adressen abmelden. Direkt
+                    // im Speicher, weil Argon2 absichtlich langsam ist.
+                    let cookie = match actor {
+                        None => String::new(),
+                        Some(name) => {
+                            let token = SessionToken::generate();
+                            let login = login(name).await;
+                            let end = session_end(now());
+                            let store = &server.store;
+                            assert!(
+                                store
+                                    .start_session(&login, &token.hash(), now(), end)
+                                    .await
+                                    .unwrap()
+                            );
+                            let cookie = token.cookie();
+                            let text = cookie.to_str().unwrap();
+                            text.split(';').next().unwrap().to_owned()
+                        }
+                    };
+                    let mut body = valid_body(path, number);
+                    if path == "/api/setup" {
+                        body["code"] = json!(server.code);
+                    }
+                    if let (Some((key, value)), Some(object)) = (extra, body.as_object_mut()) {
+                        object.insert((*key).to_owned(), value.clone());
+                    }
+                    let method = Method::from_bytes(method.as_bytes()).unwrap();
+                    let answer = server.call(method, path, &cookie, body).await;
+                    has_succeeded |= answer.status.is_success();
+
+                    let setup = server.store.initial_setup().await.unwrap();
+                    assert_eq!(setup.local_admin(), Some(kim.id), "{path}");
+                }
+            }
+        }
+        // Die Einrichtung ist schon abgeschlossen.
+        assert_eq!(has_succeeded, path != "/api/setup", "{path}");
+    }
+
+    let user = server.sign_in("Alex").await;
+    assert_eq!(server.session(&user).await.body["is_admin"], false);
+    // Auch keines der dabei angelegten Konten ist Admin.
+    let mut created = 0;
+    for number in 0..=number {
+        let name = AccountName::new(&format!("Neu {number}")).unwrap();
+        if server.store.local_login(&name).await.unwrap().is_some() {
+            created += 1;
+            let cookie = server.sign_in(name.as_str()).await;
+            assert_eq!(server.session(&cookie).await.body["is_admin"], false);
+        }
+    }
+    assert_eq!(created, 1);
+}
+
+#[tokio::test]
+async fn only_admins_create_accounts() {
+    let server = Server::with_accounts().await;
+    let body = credentials("Neu", PASSWORD);
+    let answer = server.post("/api/accounts", "", body.clone()).await;
+    assert_eq!(answer.status, 401);
+    let alex = server.sign_in("Alex").await;
+    let answer = server.post("/api/accounts", &alex, body.clone()).await;
+    assert_eq!(answer.status, 403);
+
+    let kim = server.sign_in("Kim").await;
+    for (name, password, status) in [
+        ("ALEX", PASSWORD, 409),
+        ("kim", PASSWORD, 409),
+        ("", PASSWORD, 422),
+        ("Neu", "elf Zeichen", 422),
+        ("Neu", PASSWORD, 201),
+    ] {
+        let body = credentials(name, password);
+        let answer = server.post("/api/accounts", &kim, body).await;
+        assert_eq!(answer.status, status, "{name}: {}", answer.body);
+    }
+}
+
+#[tokio::test]
+async fn session_ends_with_signing_out() {
+    let server = Server::with_accounts().await;
+    assert_eq!(server.session("").await.status, 401);
+    assert_eq!(server.session("__Host-ep_session=falsch").await.status, 401);
+
+    let (first, second) = (server.sign_in("alex").await, server.sign_in("Alex").await);
+    let answer = server.session(&first).await;
+    assert_eq!(answer.status, 200);
+    assert_eq!(answer.body["name"], "Alex");
+    assert_eq!(answer.headers[header::CACHE_CONTROL], "no-store");
+
+    for _ in 0..2 {
+        let answer = server
+            .call(Method::DELETE, "/api/session", &first, Value::Null)
+            .await;
+        assert_eq!(answer.status, 204);
+        assert_eq!(cookie_from(&answer.headers), "__Host-ep_session=");
+        assert_eq!(server.session(&first).await.status, 401);
+    }
+    assert_eq!(server.session(&second).await.status, 200);
+}
+
+#[tokio::test]
+async fn changing_the_password_signs_out_other_devices() {
+    let server = Server::with_accounts().await;
+    let (own, other) = (server.sign_in("Alex").await, server.sign_in("Alex").await);
+    let kim = server.sign_in("Kim").await;
+    let change = async |cookie, current, new| {
+        let body = json!({ "current_password": current, "new_password": new });
+        let answer = server.call(Method::PUT, "/api/password", cookie, body);
+        answer.await.status.as_u16()
+    };
+    assert_eq!(change("", PASSWORD, OTHER_PASSWORD).await, 401);
+    assert_eq!(change(&own, OTHER_PASSWORD, OTHER_PASSWORD).await, 403);
+    assert_eq!(change(&own, PASSWORD, "zu kurz").await, 422);
+    assert_eq!(server.session(&other).await.status, 200);
+
+    assert_eq!(change(&own, PASSWORD, OTHER_PASSWORD).await, 204);
+    assert_eq!(server.session(&own).await.status, 200);
+    assert_eq!(server.session(&other).await.status, 401);
+    assert_eq!(server.session(&kim).await.status, 200);
+    for (password, status) in [(PASSWORD, 401), (OTHER_PASSWORD, 204)] {
+        let body = credentials("Alex", password);
+        assert_eq!(server.post("/api/session", "", body).await.status, status);
+    }
+}
+
+#[tokio::test]
+async fn guessing_is_slowed_down_without_revealing_accounts() {
+    let server = Server::with_accounts().await;
+    let mut answers = Vec::new();
+    for name in ["Alex", "Unbekannt"] {
+        for _ in 0..5 {
+            let body = credentials(name, OTHER_PASSWORD);
+            let answer = server.post("/api/session", "", body).await;
+            assert_eq!(answer.status, 401);
+            answers.push(answer.body);
+        }
+        // Auch das richtige Passwort muss jetzt warten.
+        let body = credentials(name, PASSWORD);
+        let answer = server.post("/api/session", "", body).await;
+        assert_eq!(answer.status, 429);
+        let seconds = answer.headers[header::RETRY_AFTER].to_str().unwrap();
+        assert!((1..=5).contains(&seconds.parse::<u32>().unwrap()));
+    }
+    answers.dedup();
+    assert_eq!(answers.len(), 1);
+    // Andere Konten sind nicht betroffen.
+    server.sign_in("Kim").await;
+}
+
+#[tokio::test]
+async fn guessing_with_a_stolen_session_is_slowed_down_too() {
+    let server = Server::with_accounts().await;
+    let alex = server.sign_in("Alex").await;
+    let mut statuses = Vec::new();
+    for _ in 0..6 {
+        let body = json!({ "current_password": "falsch", "new_password": OTHER_PASSWORD });
+        let answer = server.call(Method::PUT, "/api/password", &alex, body).await;
+        statuses.push(answer.status.as_u16());
+    }
+    assert_eq!(statuses, [403, 403, 403, 403, 403, 429]);
+}
+
+#[tokio::test]
+async fn other_websites_cannot_change_anything() {
+    let server = Server::with_accounts().await;
+    let kim = server.sign_in("Kim").await;
+    for (site, status) in [
+        ("cross-site", 403),
+        ("same-site", 403),
+        ("same-origin", 201),
+    ] {
+        let request = Request::post("/api/accounts")
+            .header(header::COOKIE, &kim)
+            .header("sec-fetch-site", site);
+        let answer = server.send(request, credentials("Neu", PASSWORD)).await;
+        assert_eq!(answer.status, status, "{site}");
+    }
+    // Ein Formular einer fremden Seite kann kein JSON schicken.
+    let request = Request::post("/api/session")
+        .header(header::CONTENT_TYPE, "text/plain")
+        .body(Body::from(credentials("Kim", PASSWORD).to_string()))
+        .unwrap();
+    let response = server.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 415);
+}
