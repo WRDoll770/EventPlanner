@@ -467,3 +467,25 @@ async fn parallel_writes_see_each_other() {
         .collect();
     assert_eq!(found, (0..20).collect());
 }
+
+/// Schließen mehrere Verbindungen im selben Moment, räumt SQLite nicht auf.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn only_the_database_itself_is_left_after_closing() {
+    let directories: Vec<_> = (0..64).map(|_| TempDir::new().unwrap()).collect();
+    let rounds = directories.iter().map(|directory| {
+        let path = database(directory);
+        tokio::spawn(async move {
+            let store = Store::open(path).await.unwrap();
+            store.check_everything().await.unwrap();
+            store.close().await;
+        })
+    });
+    for round in rounds.collect::<Vec<_>>() {
+        round.await.unwrap();
+    }
+    for directory in &directories {
+        let files = std::fs::read_dir(directory.path()).unwrap();
+        let paths: Vec<_> = files.map(|entry| entry.unwrap().path()).collect();
+        assert_eq!(paths, [database(directory)]);
+    }
+}
