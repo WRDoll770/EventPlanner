@@ -17,9 +17,13 @@ use tracing::{info, warn};
 use crate::{BadSignature, Fault, SecretKey};
 use address::Address;
 use connection::Connection;
-use retry::Retry;
 
+#[cfg(feature = "peer")]
+pub(crate) use address::Address as SocketAddress;
 pub use address::BadAddress;
+#[cfg(feature = "peer")]
+pub(crate) use connection::{SEND_TIMEOUT, SETUP_TIMEOUT, SILENCE_TIMEOUT, Socket, open_socket};
+pub use retry::Retry;
 
 /// Woher das Gerät seine Daten bekommt.
 #[derive(Clone)]

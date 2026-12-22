@@ -4,7 +4,7 @@
 //! Version trotzdem nur mit neuer Nummer ändern, sonst passt die Unterschrift
 //! nicht mehr.
 
-mod wire;
+pub(crate) mod wire;
 
 use std::{error::Error, fmt};
 
@@ -144,7 +144,7 @@ impl Error for Fault {}
 
 /// Die Nachricht ist kein gültiges JSON dieser Form.
 #[derive(Debug)]
-pub struct Unreadable(serde_json::Error);
+pub struct Unreadable(pub(crate) serde_json::Error);
 
 impl fmt::Display for Unreadable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -198,7 +198,7 @@ impl Receipt {
     }
 }
 
-fn to_json(value: &impl Serialize) -> String {
+pub(crate) fn to_json(value: &impl Serialize) -> String {
     serde_json::to_string(value).expect("die Nachrichten bestehen nur aus darstellbaren Werten")
 }
 

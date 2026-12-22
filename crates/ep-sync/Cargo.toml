@@ -23,6 +23,8 @@ client = [
     "dep:tokio-tungstenite",
     "dep:tracing",
 ]
+# Das Protokoll zwischen den beiden Hauptservern.
+peer = ["client", "dep:blake3"]
 
 [dependencies]
 ed25519-dalek = "3.0.0"
@@ -31,6 +33,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 
+blake3 = { version = "1.8.9", optional = true }
 ep-store = { path = "../ep-store", optional = true }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"], optional = true }
 getrandom = { version = "0.4.4", optional = true }
@@ -42,8 +45,9 @@ tokio-tungstenite = { version = "0.29.0", features = ["rustls-tls-native-roots"]
 tracing = { version = "0.1.45", optional = true }
 
 [dev-dependencies]
-# Schaltet für alle Tests dieses Pakets auch die Seite des Geräts ein.
-ep-sync = { path = ".", features = ["client"] }
+# Schaltet für alle Tests dieses Pakets auch die Seite des Geräts und
+# das Protokoll zwischen den Hauptservern ein.
+ep-sync = { path = ".", features = ["peer"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 tempfile = "3.27.0"
 tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread"] }

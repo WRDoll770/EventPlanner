@@ -2,7 +2,8 @@
 //!
 //! Ohne die Funktion `client` enthält das Paket nur das Protokoll: Schlüssel,
 //! Unterschriften und Nachrichten. Damit arbeitet auch der Server. Mit `client`
-//! kommt die Seite des Geräts dazu, siehe [`SyncClient`](client::SyncClient).
+//! kommt die Seite des Geräts dazu, siehe [`SyncClient`](client::SyncClient). `peer`
+//! ist das Protokoll zwischen den beiden Hauptservern.
 //!
 //! Den Ablauf beschreibt `docs/ABGLEICH.md`.
 
@@ -12,11 +13,15 @@ mod encoding;
 mod hex;
 mod key;
 mod message;
+#[cfg(feature = "peer")]
+pub mod peer;
 mod receipt;
+mod server_list;
 
 pub use key::{BadSignature, PublicKey, SecretKey};
 pub use message::{
-    ClientMessage, Fault, Hello, LastKnown, Proof, SUPPORTED_VERSIONS, ServerMessage, Welcome,
-    choose_version, limits,
+    ClientMessage, Fault, Hello, LastKnown, Proof, SUPPORTED_VERSIONS, ServerMessage, Unreadable,
+    Welcome, choose_version, limits,
 };
 pub use receipt::{EntryDigest, Handshake, Receipt, RefusalReceipt, SignedEntry, Standing};
+pub use server_list::accept_lists;
