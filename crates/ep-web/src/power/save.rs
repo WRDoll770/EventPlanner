@@ -1,7 +1,7 @@
 use std::fmt::Display;
 
 use ep_core::{Action, History, Id, ObjectRef, Project, UpdateError};
-use ep_planner::{Problem, Record, field, find, rebase, update};
+use ep_planner::{Problem, Record, field, field_label, find, rebase, update};
 use leptos::prelude::*;
 
 use crate::state::{AppState, on};
@@ -71,7 +71,7 @@ pub fn show_failure<R: Record>(
         fill(&merged);
     }
     *seen = *now;
-    let mut names: Vec<&str> = fields.into_iter().map(label).collect();
+    let mut names: Vec<String> = fields.into_iter().map(label).collect();
     names.dedup();
     format!(
         "Noch nicht gespeichert, denn inzwischen wurde etwas anderes eingetragen bei: {}. \
@@ -80,40 +80,13 @@ pub fn show_failure<R: Record>(
     )
 }
 
-/// Wie die Angabe in den Fenstern heißt.
-fn label(name: &str) -> &'static str {
-    match name {
-        field::FEED_NAME | field::TYPE_NAME | field::FIXTURE_NAME | field::NODE_NAME => "Name",
-        field::FEED_MILLIAMPS => "Anschluss",
-        field::FEED_THREE_PHASE | field::TYPE_THREE_PHASE => "Drehstrom",
-        field::FEED_FUSE => "Vorsicherung",
-        field::FEED_CIRCUITS => "Stromkreise je Phase",
-        field::FEED_CIRCUIT_MILLIAMPS => "Absicherung je Stromkreis",
-        field::FEED_OUTLETS => "Drehstromanschlüsse",
-        field::FEED_OUTLET_MILLIAMPS => "Absicherung je Drehstromanschluss",
-        field::FEED_CABLE => "Leitung",
-        field::TYPE_TRADE => "Gewerk",
-        field::TYPE_MILLIWATTS | field::TYPE_WATTS_SOURCE => "Leistung",
-        field::TYPE_COS_PHI | field::COS_PHI => "Leistungsfaktor",
-        field::FIXTURE_CIRCUIT => "Stromkreis",
-        field::VOLTAGE => "Spannung",
-        field::RESERVE => "Reserve",
-        field::SIMULTANEITY => "Gleichzeitigkeit",
-        field::IMBALANCE => "Schieflast",
-        field::MAX_PER_CIRCUIT => "Geräte je Stromkreis",
-        field::TYPE_CHANNELS => "DMX-Kanäle",
-        field::FIXTURE_POSITION | field::NODE_POSITION => "Position",
-        field::FIXTURE_PATCH => "Adresse",
-        field::FIXTURE_SHARED_ADDRESS => "Multipatch",
-        field::NODE_OUTPUTS => "Ausgänge",
-        field::LINE_OUTPUT => "Ausgang",
-        field::LINE_FIXTURES => "Reihenfolge der Geräte",
-        field::MAX_PER_LINE => "Geräte je Linie",
-        field::MAX_LINE_LENGTH => "Länge je Linie",
-        field::CABLE_SLACK => "Zugabe je Kabel",
-        field::MAX_VOLTAGE_DROP => "Spannungsfall",
-        _ => "weitere Angaben",
-    }
+fn label(name: &str) -> String {
+    let name = match name {
+        // Die Quelle steht nicht im Fenster, sie ändert sich mit der Leistung.
+        field::TYPE_WATTS_SOURCE => field::TYPE_MILLIWATTS,
+        name => name,
+    };
+    field_label(name).unwrap_or_else(|| "weitere Angaben".to_owned())
 }
 
 /// Der Fehlertext zu einem Feld.
