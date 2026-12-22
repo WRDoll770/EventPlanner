@@ -11,6 +11,7 @@ use crate::{
     dialog::DialogFrame,
     form::{Field, focus},
     labels::time_text,
+    session::use_session,
     state::app_state,
 };
 
@@ -238,11 +239,12 @@ const FRESH_TITLE: &str = "fresh-login";
 /// Zeigt das neue Passwort, bis die Person „Fertig“ drückt.
 #[component]
 pub fn FreshLoginCard(fresh: FreshLogin) -> impl IntoView {
+    let session = use_session();
     move || {
         fresh.get().map(|(label, login)| {
             // Sonst übersieht man auf dem Handy, dass sich oben etwas getan hat.
             Effect::new(|| focus(FRESH_TITLE));
-            let address = window().location().origin().unwrap_or_default();
+            let address = session.server.get_untracked();
             view! {
                 <section class="fresh-login" aria-labelledby=FRESH_TITLE>
                     <h2 id=FRESH_TITLE tabindex="-1">

@@ -1,6 +1,7 @@
 //! Wer angemeldet ist und ob der Hauptserver erreichbar ist.
 
 use ep_core::Id;
+use ep_web_store::is_desktop_app;
 use leptos::{ev, prelude::*};
 
 use crate::api::backups::BackupReport;
@@ -67,6 +68,8 @@ pub struct Session {
     /// Entscheidet nur, was die Seite anbietet. Jede Anfrage prüft der Server.
     pub is_admin: RwSignal<bool>,
     pub connection: RwSignal<Connection>,
+    /// Adresse des Hauptservers. Die Desktop-App nennt sie erst nach dem Start.
+    pub server: RwSignal<String>,
     /// Woran der Abgleich scheitert, falls die Person davon wissen muss.
     pub problem: RwSignal<Option<String>>,
     /// Nur bei Admins und erst, wenn der Server geantwortet hat.
@@ -88,6 +91,11 @@ impl Session {
             connection: RwSignal::new(match account {
                 Some(_) => Connection::Connecting,
                 None => Connection::NoServer,
+            }),
+            server: RwSignal::new(if is_desktop_app() {
+                String::new()
+            } else {
+                window().location().origin().unwrap_or_default()
             }),
             is_admin: RwSignal::new(account.is_some() && read(ACCOUNT_IS_ADMIN).is_some()),
             account: StoredValue::new(account),
@@ -130,7 +138,11 @@ pub fn forget_everywhere() {
     write(SIGNED_OUT, Some(&js_sys::Date::now().to_string()));
 }
 
+/// In der Desktop-App weiß die App, wer angemeldet ist.
 pub fn remembered() -> Option<Account> {
+    if is_desktop_app() {
+        return None;
+    }
     Some(Account {
         id: read(ACCOUNT_ID)?.parse().ok()?,
         name: read(ACCOUNT_NAME)?,

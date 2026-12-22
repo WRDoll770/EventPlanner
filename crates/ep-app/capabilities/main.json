@@ -1,7 +1,19 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Alles, was die Oberfläche darf: Änderungen laden und speichern. Kein Zugriff auf Dateien, Netz oder andere Programme.",
+  "description": "Alles, was die Oberfläche darf: Änderungen laden und speichern, und über die App mit dem gewählten Hauptserver arbeiten. Kein eigener Zugriff auf Dateien, Netz oder andere Programme.",
   "windows": ["main"],
-  "permissions": ["allow-load", "allow-write"]
+  "permissions": [
+    "allow-load",
+    "allow-write",
+    "allow-decide",
+    "allow-discard-rejected",
+    "allow-discard-refused",
+    "allow-overview",
+    "allow-connect",
+    "allow-request",
+    "allow-trust-new-server",
+    "allow-load-local",
+    "allow-hand-over"
+  ]
 }

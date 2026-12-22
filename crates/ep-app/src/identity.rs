@@ -1,16 +1,16 @@
-use std::{fs, io::Write, path::Path};
+use std::{fs, path::Path};
 
 use ep_core::Id;
 use serde::{Deserialize, Serialize};
 
-use crate::AppError;
+use crate::{AppError, saved::write_private};
 
 const FILE: &str = "geraet.json";
 
 /// Wer an diesem Rechner etwas ändert, solange es keine Anmeldung gibt.
 ///
-/// Der Verfasser steht für „wer auch immer diese App benutzt“. Beim Verbinden
-/// mit einem Server treten die echten Kennungen an diese Stelle.
+/// Der Verfasser steht für „wer auch immer diese App benutzt“. Wer Projekte an
+/// einen Server übergibt, steht dort mit seinem Konto.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Identity {
     pub device: Id,
@@ -41,13 +41,7 @@ impl Identity {
             author: identity.author.to_string(),
         };
         let text = serde_json::to_string(&stored).expect("nur Texte, das geht immer");
-        // Erst vollständig schreiben, dann umbenennen. So steht nach einem
-        // Absturz nie eine halbe Datei da.
-        let unfinished = path.with_extension("neu");
-        let mut file = fs::File::create(&unfinished)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        fs::rename(&unfinished, &path)?;
+        write_private(&path, &text)?;
         Ok(identity)
     }
 
