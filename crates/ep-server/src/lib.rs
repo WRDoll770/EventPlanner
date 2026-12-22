@@ -22,7 +22,7 @@ mod website;
 
 pub use auth::{OidcSettings, SetupCode, watch_oidc_logins};
 pub use config::{
-    BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, ConfigError, OidcConfig, listen_address,
+    BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, ConfigError, DATA_DIR, OidcConfig, listen_address,
 };
 pub use data_dir::{DataDir, DataDirError};
 pub use error::with_causes;
