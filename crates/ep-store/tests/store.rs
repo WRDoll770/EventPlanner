@@ -205,6 +205,7 @@ fn any_change() -> impl Strategy<Value = Change> {
             value,
         }),
         1 => Just(Action::Delete),
+        1 => Just(Action::Restore),
     ];
     let timestamp = (
         prop_oneof![0..3u64, any::<u64>(), Just(u64::MAX)],
