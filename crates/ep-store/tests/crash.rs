@@ -50,6 +50,7 @@ fn group(number: u128) -> Vec<Change> {
                         value: Value::Text("x".repeat(200)),
                     },
                     seen: BTreeSet::new(),
+                    seen_decisions: BTreeSet::new(),
                 },
                 signature: None,
             }

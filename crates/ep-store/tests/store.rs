@@ -32,6 +32,7 @@ fn change(id: u128, value: Value) -> Change {
                 value,
             },
             seen: [Id::from_u128(7), Id::from_u128(8)].into(),
+            seen_decisions: [Id::from_u128(9)].into(),
         },
         signature: None,
     }
@@ -143,6 +144,7 @@ async fn damaged_change_is_reported_and_not_skipped() {
         ("id", "x'00'"),
         ("timestamp", "x'00'"),
         ("seen", "zeroblob(17)"),
+        ("seen_decisions", "zeroblob(17)"),
         ("action", "99"),
         ("value", "x'00'"),
         ("value", "NULL"),
@@ -217,8 +219,9 @@ fn any_change() -> impl Strategy<Value = Change> {
     let object = (any_id.clone(), any_id.clone())
         .prop_map(|(project, object)| ObjectRef { project, object });
     let seen = prop::collection::btree_set(any_id.clone(), 0..4);
+    let seen = (seen.clone(), seen);
     (timestamp, any_id.clone(), any_id, object, action, seen).prop_map(
-        |(timestamp, id, author, object, action, seen)| Change {
+        |(timestamp, id, author, object, action, (seen, seen_decisions))| Change {
             content: ChangeContent {
                 timestamp,
                 id,
@@ -226,6 +229,7 @@ fn any_change() -> impl Strategy<Value = Change> {
                 object,
                 action,
                 seen,
+                seen_decisions,
             },
             signature: None,
         },

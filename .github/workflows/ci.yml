@@ -39,6 +39,9 @@ jobs:
       - run: rustup toolchain install
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      # Braucht Multicast, darum nicht Teil von „cargo test“.
+      - name: Suche im echten Netz des Rechners
+        run: cargo test --locked -p ep-discovery --test local_network -- --ignored --nocapture
 
   proofs:
     name: Beweise (Kani)
@@ -53,3 +56,26 @@ jobs:
       - run: cargo install --locked kani-verifier --version 0.68.0
       - run: cargo kani setup
       - run: cargo kani --workspace
+
+  website:
+    name: Website bauen und durchklicken
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: rustup target add wasm32-unknown-unknown
+      # Dieselbe Version steht in crates/ep-web/README.md.
+      - name: Trunk installieren
+        run: |
+          curl -sSfL -o trunk.tar.gz https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-x86_64-unknown-linux-gnu.tar.gz
+          echo "755255661b7742c87dcf7f966d71c5b0b36cc45ab937305f3a5d297c46f5e797  trunk.tar.gz" | sha256sum --check
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf trunk.tar.gz -C "$HOME/.local/bin" trunk
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: trunk build --release --locked
+        working-directory: crates/ep-web
+      - run: npm ci && npx playwright install --with-deps chromium && npm test
+        working-directory: crates/ep-web/e2e
