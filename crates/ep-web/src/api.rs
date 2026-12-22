@@ -1,6 +1,8 @@
 //! Anfragen an den Hauptserver, von dem diese Seite stammt.
 
-use ep_core::Permission;
+use std::collections::BTreeMap;
+
+use ep_core::{Id, Permission};
 use js_sys::{JSON, Object, Reflect};
 use leptos::prelude::window;
 use wasm_bindgen::{JsCast, JsValue};
@@ -82,6 +84,19 @@ pub async fn session() -> Result<SessionInfo, ApiError> {
         }),
         _ => Err(ApiError::Unreachable),
     }
+}
+
+/// Die Namen aller Personen, die auf dem Server ein Konto haben.
+pub async fn people() -> Result<BTreeMap<Id, String>, ApiError> {
+    let answer = send("GET", "api/people", &[]).await?;
+    let list: &js_sys::Array = answer.dyn_ref().ok_or(ApiError::Unreachable)?;
+    list.iter()
+        .map(|person| {
+            let text = |name| field(&person, name).and_then(|value| value.as_string());
+            Some((text("id")?.parse().ok()?, text("name")?))
+        })
+        .collect::<Option<_>>()
+        .ok_or(ApiError::Unreachable)
 }
 
 pub async fn sign_in(name: &str, password: &str) -> Result<(), ApiError> {

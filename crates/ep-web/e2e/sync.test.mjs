@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { cp, rm } from "node:fs/promises";
 
-import { button, createAccount, createProject, createStock, heading, nav, scenario, serveApp, setUp, signIn, signOut } from "./browser.mjs";
+import { button, createAccount, createProject, createStock, grant, heading, nav, scenario, serveApp, setUp, signIn, signOut } from "./browser.mjs";
 
 const allSent = (page) => page.getByText("Alles ist auf dem Server").waitFor();
 
@@ -104,6 +104,43 @@ scenario("Abgelehntes bleibt mit Grund stehen, bis man es löscht", async ({ ope
   await alex.reload();
   await alex.getByRole("link", { name: /Stadtfest/ }).waitFor();
   assert.equal(await refused.count(), 0);
+}, { serve: serveApp });
+
+scenario("Namen anderer Personen stehen im Verlauf, auch neue und ohne Netz", async ({ open, context, server, anotherBrowser }) => {
+  const page = await open();
+  await setUp(page, server);
+  await nav(page, "Wiki");
+  await button(page, "Neue Seite").click();
+  await page.getByLabel("Titel", { exact: true }).fill("Hazer");
+  await button(page, "Anlegen").click();
+  await page.getByRole("main").getByRole("link", { name: "Verlauf" }).click();
+  await page.getByRole("listitem").getByText(/^Du, /).waitFor();
+  await allSent(page);
+
+  // Alex gab es noch nicht, als Kim sich verbunden hat.
+  await createAccount(page, "Alex");
+  await grant(page, "Alex", "edit_projects");
+  const alex = await (await anotherBrowser()).open();
+  await signIn(alex, "Alex");
+  await nav(alex, "Wiki");
+  await alex.getByRole("link", { name: /^Hazer/ }).click();
+  await button(alex, "Bearbeiten").click();
+  await alex.getByLabel("Text", { exact: true }).fill("Erst lüften");
+  await button(alex, "Speichern").click();
+  await alex.getByRole("dialog").waitFor({ state: "detached" });
+  await alex.getByRole("main").getByRole("link", { name: "Verlauf" }).click();
+  await alex.getByRole("listitem").getByText(/^Kim, /).waitFor();
+  await alex.getByRole("listitem").getByText(/^Du, /).waitFor();
+
+  // Ohne Neuladen: Die nächste Nachfrage beim Server bringt den Namen mit.
+  await page.getByRole("listitem").getByText(/, gilt jetzt$/).nth(1).waitFor();
+  await page.getByRole("listitem").getByText(/^Alex, /).waitFor({ timeout: 40_000 });
+  assert.equal(await page.getByText("Unbekannte Person").count(), 0);
+
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await context.setOffline(true);
+  await page.reload();
+  await page.getByRole("listitem").getByText(/^Alex, /).waitFor();
 }, { serve: serveApp });
 
 scenario("Abmelden warnt vor Ungesendetem, und die nächste Person sieht nichts davon", async ({ open, server }) => {

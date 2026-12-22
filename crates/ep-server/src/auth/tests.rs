@@ -268,7 +268,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
             json!({ "account": alex.to_string(), "permission": "edit_projects", "enabled": true })
         }
         "/api/accounts/blocked" => json!({ "account": alex.to_string(), "blocked": false }),
-        "/api/accounts/permission-log" => Value::Null,
+        "/api/accounts/permission-log" | "/api/people" => Value::Null,
         "/api/main-servers/second" => json!({
             // Port 9 verwirft alles, dort antwortet kein Server.
             "address": "http://127.0.0.1:9",

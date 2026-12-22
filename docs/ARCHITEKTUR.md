@@ -1,6 +1,6 @@
-# Architektur (Entwurf)
+# Architektur
 
-> Dieser Entwurf ist noch nicht freigegeben. Bitte nichts, das auf einer offenen Entscheidung beruht, ohne Rückfrage im Issue fest einbauen.
+> Das Konzept für Server, Abgleich, Offline-Betrieb und temporären Server ist seit dem 22.12.2026 vom Projektinhaber freigegeben. Neue offene Punkte werden hier markiert. Bitte nichts, das darauf beruht, ohne Rückfrage im Issue fest einbauen.
 
 ## Grundideen
 
@@ -30,9 +30,9 @@
 
 Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschieden am 21.12.2026, Gründe in [oberflaeche.md](entscheidungen/oberflaeche.md).
 
-## Vorgeschlagene Bausteine
+## Bausteine
 
-| Zweck | Vorschlag |
+| Zweck | Baustein |
 | --- | --- |
 | Server | `axum` auf `tokio`, Live-Meldungen über WebSocket |
 | Datenbank | SQLite über `sqlx` |

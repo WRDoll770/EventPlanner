@@ -165,8 +165,12 @@ fn parallel_edits_are_reported_and_nothing_is_lost() {
     assert_eq!(a.page(PAGE), b.page(PAGE));
     assert_eq!(a.page(PAGE).unwrap().title, "Hazer");
     assert_eq!(WikiPage::overridden(&a.history, PAGE), [WikiField::Text]);
-    let texts: Vec<String> = contents(&a).into_iter().map(|version| version.1).collect();
-    assert!(texts.contains(&"von A".to_owned()) && texts.contains(&"von B".to_owned()));
+    let authors: Vec<(String, Id)> = WikiVersion::all(&a.history, PAGE)
+        .into_iter()
+        .map(|version| (version.content, version.author))
+        .collect();
+    assert!(authors.contains(&("von A".to_owned(), A)));
+    assert!(authors.contains(&("von B".to_owned(), B)));
 
     // Wer danach speichert, hat beide Fassungen vor sich gehabt.
     b.edit(PAGE, "Hazer", "beides");
