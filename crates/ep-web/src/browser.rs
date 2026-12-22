@@ -59,6 +59,12 @@ pub fn go_to(route: Route) {
     let _ = window().location().set_hash(&route.to_string());
 }
 
+/// Tippt die Person auf dem Bildschirm statt auf einer echten Tastatur?
+pub fn has_touch_keyboard() -> bool {
+    let query = window().match_media("(pointer: coarse)");
+    query.ok().flatten().is_some_and(|query| query.matches())
+}
+
 /// Bleibt eine Anmeldung bestehen? Das Cookie dafür behält der Browser nur über
 /// HTTPS oder auf dem eigenen Rechner. In der Desktop-App meldet sich nicht die
 /// Seite an, sondern die App.

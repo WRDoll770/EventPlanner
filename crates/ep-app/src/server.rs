@@ -153,6 +153,16 @@ impl Http {
             path: path.to_owned(),
             body: None,
         };
+        self.ask(server, session, request).await
+    }
+
+    /// Stellt eine Anfrage, auf die der Server mit `T` antwortet.
+    pub async fn ask<T: DeserializeOwned>(
+        &self,
+        server: &str,
+        session: Option<&str>,
+        request: ServerRequest,
+    ) -> Result<T, AppError> {
         let answer = self.send(server, session, request).await?.answer;
         match (StatusCode::from_u16(answer.status), answer.body) {
             (Ok(StatusCode::OK), Some(body)) => {

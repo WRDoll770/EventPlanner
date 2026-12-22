@@ -107,7 +107,7 @@ fn setup_completes_only_once() {
 
 /// Fehlt ein neues Recht in `Permission::ALL`, ginge es beim Speichern verloren.
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(8)]
 fn every_permission_is_listed() {
     let permission: Permission = kani::any();
     assert!(Permission::ALL.contains(&permission));

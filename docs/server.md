@@ -85,6 +85,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /s/<Geheimnis>/<Nummer>` | auf Wunsch `Range` und `If-Range` | alle mit dem Link | lädt eine Datei, gezählt ab 0 |
 | `GET /api/main-servers` | | Admin | zeigt beide Hauptserver und den Stand der Kopie, siehe [ZWEITER-SERVER.md](ZWEITER-SERVER.md) |
 | `POST /api/main-servers/second` | `address`, `code`, `own_address` | Admin | verbindet einen neuen Server als Server 2 |
+| `POST /api/main-servers/second/reconnect` | `address` | Admin | findet Server 2 [nach einem alten Backup](ZWEITER-SERVER.md#nach-einem-backup-aus-der-zeit-vor-dem-verbinden) wieder |
 | `GET /api/peer` | WebSocket | Server 1 | überträgt die Kopie an Server 2 |
 
 - Passwörter haben 12 bis 256 Zeichen. Bei Namen zählt die Groß- und Kleinschreibung nicht.
@@ -110,7 +111,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 ]
 ```
 
-Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt sechs Rechte:
+Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt sieben Rechte:
 
 | `permission` | Recht |
 | --- | --- |
@@ -120,6 +121,7 @@ Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt sechs Recht
 | `resolve_conflicts` | Konflikte entscheiden |
 | `share_temporarily` | Kurz teilen: Dateien als [Tempshare](ARCHITEKTUR.md#tempshare) weitergeben |
 | `edit_wiki` | Wiki bearbeiten |
+| `write_chat` | Chatten: im Chat von Projekten und Direktnachrichten schreiben |
 
 - **Am Anfang** sind bei einem neuen Konto alle Rechte aus.
 - **Ein temporäres Passwort** (`is_temporary: true`) muss die Person nach der Anmeldung durch ein anderes ersetzen. Vorher lehnt der Server mit `403` alles ab, außer `GET /api/session`, `PUT /api/password` und dem Abmelden. Das gilt beim Anlegen und beim Zurücksetzen.

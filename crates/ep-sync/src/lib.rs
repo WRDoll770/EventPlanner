@@ -10,6 +10,7 @@
 
 #[cfg(feature = "client")]
 pub mod client;
+mod device_pass;
 mod encoding;
 mod hex;
 mod key;
@@ -21,6 +22,7 @@ mod retry;
 mod server_list;
 pub mod temp_share;
 
+pub use device_pass::{PassError, PassRequest, SignedPass};
 pub use key::{BadSignature, PublicKey, SecretKey};
 pub use message::{
     ClientMessage, DataState, Fault, Hello, LastKnown, Proof, SUPPORTED_VERSIONS, ServerMessage,
@@ -30,4 +32,4 @@ pub use receipt::{
     EntryDigest, Handshake, Receipt, RefusalReceipt, SignedEntry, Standing, Withheld,
 };
 pub use retry::Retry;
-pub use server_list::accept_lists;
+pub use server_list::{accept_lists, forgotten_lists};

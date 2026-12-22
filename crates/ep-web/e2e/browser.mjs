@@ -21,9 +21,10 @@ const TYPES = { html: "text/html", js: "text/javascript", wasm: "application/was
 export const OTHER_HOST = "planer.test";
 
 let browser;
+let fullBrowser;
 const args = ["--enable-unsafe-swiftshader", `--host-resolver-rules=MAP ${OTHER_HOST} 127.0.0.1`];
 before(async () => { browser = await chromium.launch({ args }); });
-after(() => browser.close());
+after(() => Promise.all([browser.close(), fullBrowser?.close()]));
 
 /** Liefert die Website aus. `replaced` ersetzt einzelne Dateien. */
 async function serveFiles() {
@@ -117,14 +118,17 @@ const ANY_PORT = "127.0.0.1:0";
 /**
  * Startet mit leerem Browserspeicher. Unerwartete Fehler lassen den Test scheitern.
  * `anotherBrowser` liefert einen zweiten Browser mit eigenem Speicher.
+ * `full` nimmt den ganzen Chromium statt des schlanken, denn nur der kann
+ * Benachrichtigungen.
  */
-export function scenario(name, run, { serve = serveFiles, ...options } = {}) {
+export function scenario(name, run, { serve = serveFiles, full = false, ...options } = {}) {
   test(name, async () => {
+    const program = full ? (fullBrowser ??= await chromium.launch({ args, channel: "chromium" })) : browser;
     const server = await serve();
     const contexts = [];
     const crashes = [];
     const anotherBrowser = async () => {
-      const context = await browser.newContext({ locale: "de-DE", ...options });
+      const context = await program.newContext({ locale: "de-DE", ...options });
       contexts.push(context);
       context.setDefaultTimeout(8000);
       context.on("weberror", (error) => crashes.push(String(error.error())));

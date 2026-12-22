@@ -62,6 +62,10 @@ Server 2 bekommt immer alles, dazu die Freigaben mit der Kopie der Konten.
 
 Ein älteres Gerät nennt in `proof` keine Platzhalter. Muss der Server ihm etwas vorenthalten, beendet er die Verbindung mit der Bitte, die App zu aktualisieren. Ohne solche Dateien gleicht es ab wie bisher.
 
+## Direktnachrichten
+
+Eine Direktnachricht bekommen nur die Person, die sie schrieb, und die, an die sie geht. Für Admins gilt keine Ausnahme. Alle anderen Geräte bekommen wie bei Dateien einen Platzhalter, ebenso für die Löschung. Wer die beiden sind, steht in der Nachricht selbst und ändert sich nie. Server 2 bekommt auch sie.
+
 ## Nach dem Einspielen eines Backups
 
 Dem Server fehlt dann, was er nach dem Backup bestätigt hatte. Die Geräte haben es noch.
@@ -80,13 +84,13 @@ Vorläufige Bestätigungen und solche von einem anderen Server zählen nicht. Ha
 ## Was nur der Server festlegt
 
 - **Verfasser:** Der Eintrag muss von der angemeldeten Person stammen. Änderungen einer anderen Person bleiben im Postausgang, bis sie sich wieder anmeldet.
-- **Rechte:** Der Server liest sie für jede Gruppe neu. Wer abgemeldet wird, bekommt spätestens nach 20 Sekunden nichts mehr, bei einer Sperre des Kontos sofort. Änderungen am Material brauchen „Material bearbeiten“, Änderungen an Wiki-Seiten „Wiki bearbeiten“, alle anderen „Projekte bearbeiten“, Entscheidungen „Konflikte entscheiden“. Bei einer Datei, die es schon gibt, kommt der Zugriff auf sie dazu. Einen Eintrag, der jemanden zum Admin macht, gibt es nicht.
+- **Rechte:** Der Server liest sie für jede Gruppe neu. Wer abgemeldet wird, bekommt spätestens nach 20 Sekunden nichts mehr, bei einer Sperre des Kontos sofort. Änderungen am Material brauchen „Material bearbeiten“, Änderungen an Wiki-Seiten „Wiki bearbeiten“, Nachrichten im Chat „Chatten“, alle anderen „Projekte bearbeiten“, Entscheidungen „Konflikte entscheiden“. Bei einer Datei, die es schon gibt, kommt der Zugriff auf sie dazu. Einen Eintrag, der jemanden zum Admin macht, gibt es nicht.
 - **Recht zu entscheiden:** Ob die Person bei ihrer Änderung Konflikte entscheiden durfte, steht in der Bestätigung. So kommen alle Geräte zum selben Ergebnis.
 - **Endgültige Zeit:** Liegt die Zeit eines Eintrags in der Zukunft, gilt stattdessen die Zeit der Ankunft. Er kommt dabei immer nach allem, worauf er sich bezieht. Sonst gewänne ein Gerät mit falscher Uhr jeden Vergleich. Die ursprüngliche Zeit bleibt gespeichert, weil die Unterschrift des Geräts sonst nicht mehr passte.
 
 ## Ablehnungen
 
-Endgültig abgelehnt wird ein Eintrag, wenn das Recht oder der Zugriff auf die Datei fehlt, jemand anderes den Konflikt zuerst entschieden hat, der Konflikt so nicht mehr besteht, unter derselben Kennung etwas anderes gespeichert ist oder der Eintrag größer als 1 MiB ist.
+Endgültig abgelehnt wird ein Eintrag, wenn das Recht oder der Zugriff auf die Datei fehlt, jemand anderes den Konflikt zuerst entschieden hat, der Konflikt so nicht mehr besteht, unter derselben Kennung etwas anderes gespeichert ist, eine Nachricht im Chat ungültig ist oder jemand anderem gehört oder der Eintrag größer als 1 MiB ist.
 
 Er verlässt dann den Postausgang und zählt nicht mehr zum sichtbaren Stand, bleibt aber mit dem Grund auf dem Gerät. Die Ablehnung ist unterschrieben und nennt die Prüfsumme des Eintrags. Das Gerät nimmt sie nur an, wenn es genau diesen Eintrag gerade gesendet hat.
 
@@ -133,13 +137,13 @@ Nach einer Abmeldung oder wenn ein anderer Server antwortet, versucht es das Ger
 
 ## Grenzen
 
-- Alle angemeldeten Konten bekommen alle Projekte und alle Seiten des Wikis. Verborgen sind nur Dateien und Ordner. Rechte zum Ansehen einzelner Projekte gibt es in den Anforderungen nicht.
+- Alle angemeldeten Konten bekommen alle Projekte und alle Seiten des Wikis. Verborgen sind nur Dateien, Ordner und Direktnachrichten. Rechte zum Ansehen einzelner Projekte gibt es in den Anforderungen nicht.
 - Ändert ein Admin die Rechte, erfährt ein verbundenes Gerät das erst aus einer Ablehnung oder über `GET /api/session`.
-- Aus den Platzhaltern lässt sich ablesen, wie viele Änderungen an verborgenen Dateien es gibt und wann sie ankamen.
+- Aus den Platzhaltern lässt sich ablesen, wie viele Änderungen an verborgenen Dateien und wie viele fremde Direktnachrichten es zusammen gibt und wann sie ankamen.
 - Was die Person schon gesehen hat, kann sie sich gemerkt oder kopiert haben. Gelöscht wird es erst, wenn sich das Gerät wieder verbindet.
 - Freigaben, die nach einem Backup entstanden, fehlen nach dem Einspielen. Jemand muss sie neu erteilen. Eigene Dateien sieht jeder weiter.
 - Alle Nummern der Platzhalter stehen in `proof`. Bei mehr als etwa 400.000 wäre diese Nachricht zu groß.
-- Ist ein Backup älter als die Serverliste, etwa von vor dem Verbinden mit Server 2, gleichen die Geräte danach nicht mehr mit dem Server ab (#221).
+- Ist ein Backup älter als die Serverliste, etwa von vor dem Verbinden mit Server 2, gleichen die Geräte erst wieder mit dem Server ab, wenn er die neuere Liste zurückhat. Wie das geht, steht in [ZWEITER-SERVER.md](ZWEITER-SERVER.md#nach-einem-backup-aus-der-zeit-vor-dem-verbinden).
 - Was ein Browser bestätigt bekam, bevor die Website frühere Bestätigungen aufhob, kann er nach dem Einspielen eines Backups nur zurückbringen, wenn es sein eigener Eintrag ist.
 - Baut eine angenommene Änderung auf einer abgelehnten auf, bleibt diese bei allen anderen als fehlend vermerkt (`ObjectState::missing`).
 - Wird die Datenbank eines Geräts kopiert, haben zwei Geräte denselben Schlüssel. Das ist nicht vorgesehen.

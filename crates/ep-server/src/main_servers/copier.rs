@@ -35,6 +35,7 @@ use super::{
     fetcher::Fetcher,
     final_term_for,
     link::{Expected, Greeted, LinkError, greet, receive_frame, send_lists},
+    pairing::recover_lists,
     seal::seal,
 };
 use crate::{
@@ -190,7 +191,7 @@ impl Copier {
             last,
             data_state,
             sealing_key,
-            ..
+            second,
         } = greeted;
         let prepare = async {
             let ours = self.store.server_lists().await?;
@@ -201,7 +202,10 @@ impl Copier {
                     let missing = ours.into_iter().filter(|s| is_new(s.list.term()));
                     send_lists(&mut sender, &mut receiver, missing.collect()).await?;
                 }
-                ListComparison::TheirsIsNewer => return Err(LinkError::NewerList),
+                // Dieser Server hat ein Backup eingespielt.
+                ListComparison::TheirsIsNewer => {
+                    recover_lists(&self.store, key, second, &lists).await?;
+                }
                 ListComparison::Conflict(term) => return Err(LinkError::ListConflict(term)),
             }
             let resumed = is_known_state(&self.store, last.as_ref(), data_state).await?;

@@ -5,7 +5,7 @@ use axum::{
 };
 use ep_core::Id;
 use ep_store::{AppPassword, FileLimits, FileStore};
-use ep_sync::temp_share;
+use ep_sync::{PassRequest, SecretKey, client::device_key, temp_share};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -322,12 +322,19 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
             "keep": 7,
         }),
         "/api/backups/drive/paused" => json!({ "paused": true }),
+        // Die Unterschrift hängt von der Person ab und kommt später dazu.
+        "/api/device-pass" => json!({}),
+        "/api/temp-server" => json!({
+            "device": alex.to_string(),
+            "projects": [files::PROJECT.to_string()],
+        }),
         "/api/main-servers/second" => json!({
             // Port 9 verwirft alles, dort antwortet kein Server.
             "address": "http://127.0.0.1:9",
             "code": "",
             "own_address": "http://127.0.0.1:8080",
         }),
+        "/api/main-servers/second/reconnect" => json!({ "address": "http://127.0.0.1:9" }),
         _ => panic!("Bitte hier eine gültige Anfrage für {path} ergänzen"),
     }
 }
@@ -374,6 +381,7 @@ async fn no_endpoint_makes_an_admin() {
     };
     assert!(store.create_local_login(&robin).await.unwrap());
     server.add_files().await;
+    let server_key = device_key(&server.store).await.unwrap().public();
 
     let mut number = 0;
     for path in paths {
@@ -406,6 +414,14 @@ async fn no_endpoint_makes_an_admin() {
                     if path == "/api/setup" {
                         body["code"] = json!(server.code);
                     }
+                    if path == "/api/device-pass" {
+                        let (account, secret) = match actor {
+                            Some("Kim") => (kim.id, 1),
+                            _ => (alex.id, 2),
+                        };
+                        let device = SecretKey::from_bytes(&[secret; 32]);
+                        body = json!(PassRequest::new(&device, server_key, account));
+                    }
                     if let (Some((key, value)), Some(object)) = (extra, body.as_object_mut()) {
                         object.insert((*key).to_owned(), value.clone());
                     }
@@ -436,6 +452,7 @@ async fn no_endpoint_makes_an_admin() {
             "/s/{link}/{file}",
             "/api/peer",
             "/api/main-servers/second",
+            "/api/main-servers/second/reconnect",
             "/api/oidc/login",
             "/api/oidc/app-login",
             "/api/oidc/app-session",

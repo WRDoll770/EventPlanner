@@ -8,7 +8,7 @@
 - Hauptserver, temporärer Server und Apps nutzen denselben Kern. Der temporäre Server ist die normale App mit eingeschalteter Serverfunktion und bestätigt nur vorläufig.
 - Geräte erkennen sich am Schlüssel, nicht an der Adresse.
 - Gespeichert wird eine Liste von Änderungen, der sichtbare Stand wird daraus berechnet. Unterlegene Stände bleiben im Verlauf.
-- Jede Änderung nennt ein Objekt und das Projekt, zu dem es gehört. Das Projekt selbst trägt darin zweimal seine eigene Kennung. Material und seine einzelnen Geräte gehören zu keinem Projekt und stehen unter der Kennung 0. Seiten des Wikis stehen aus demselben Grund unter der Kennung 1.
+- Jede Änderung nennt ein Objekt und das Projekt, zu dem es gehört. Das Projekt selbst trägt darin zweimal seine eigene Kennung. Material und seine einzelnen Geräte gehören zu keinem Projekt und stehen unter der Kennung 0. Seiten des Wikis stehen aus demselben Grund unter der Kennung 1, Nachrichten im Chat unter der Kennung 2.
 
 ## Geplante Pakete
 
@@ -25,7 +25,7 @@
 | `ep-server` | HTTP-Schnittstelle, Website, Anmeldung, [Kalender](KALENDER.md), Backups, Updates |
 | `ep-discovery` | Suche im lokalen Netz |
 | `ep-app` | Desktop-App mit Tauri 2. [Vorhanden](../crates/ep-app/README.md), mit und ohne Server |
-| `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten, Strom, DMX und Wiki, mit Anmeldung und Abgleich |
+| `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten, Strom, DMX, Wiki und Chat, mit Anmeldung und Abgleich |
 | `ep-web-store` | Speichert für die Oberfläche, im Browser oder über die Desktop-App |
 | `ep-json` | Änderungen und Entscheidungen als JSON und der Stand daraus, für den Browserspeicher und zwischen Oberfläche und Desktop-App |
 
@@ -74,6 +74,10 @@ Entschieden am 21.12.2026:
 
 - **E9:** Während Server 2 einspringt, können Admins sofort sperren und rauswerfen. Neue Rechte und Konten vergeben sie erst wieder mit Server 1.
 - **E10:** Beide Server liegen unter derselben Domain, jeder mit eigener Subdomain, etwa `s1.example.com` und `s2.example.com`. So bleibt man im Browser nach einem Wechsel angemeldet.
+
+## Temporärer Server
+
+Wie sich Gerät und PC ohne Hauptserver gegenseitig prüfen, wie ein Admin den PC festlegt und was davon gebaut ist, steht in [TEMPORAERER-SERVER.md](TEMPORAERER-SERVER.md).
 
 ## Konflikte
 
@@ -162,6 +166,16 @@ Entschieden am 22.12.2026:
 - **E17:** Verliert der Absender das Recht „Kurz teilen“, enden seine Tempshares sofort. Laufende Downloads brechen ab.
 - **E18:** Nach dem Ablauf lässt sich ein abgebrochener Download nicht fortsetzen.
 - **E19:** Der Absender kann einen Tempshare verlängern, auch nach dem Ablauf, solange sein Gerät die Datei noch anbietet. Link und Passwort bleiben gleich. Ein beendeter Tempshare bleibt beendet.
+
+## Chat
+
+- Eine Nachricht ist ein eigenes Objekt im Verlauf mit einem einzigen Feld. Darin stehen Ziel (Projekt oder Person) und Text zusammen, damit nie nur ein Teil ankommt. So nutzt der Chat denselben Abgleich wie alles andere, auch ohne Netz.
+- Eine Nachricht lässt sich nicht ändern, nur löschen: die eigene immer, im Chat eines Projekts auch durch Admins. Wiederherstellen geht nicht. Deshalb gibt es im Chat keine Konflikte. Der Text einer gelöschten Nachricht bleibt im Verlauf gespeichert.
+- Schreiben und löschen braucht das Recht „Chatten“. Den Chat eines Projekts lesen alle mit einem Konto, wie das Projekt selbst.
+- Direktnachrichten schickt der Server nur an die beiden, siehe [ABGLEICH.md](ABGLEICH.md#direktnachrichten). Wer den Server betreibt, kommt trotzdem an die gespeicherten Daten. Sie sind nicht Ende zu Ende verschlüsselt.
+- Was gelesen und was stumm ist, merkt sich jeder Browser je Konto selbst.
+- Die Website benachrichtigt, solange sie irgendwo offen ist, und nur über HTTPS oder auf dem eigenen Rechner. Mehr erlauben Browser ohne die Push-Dienste ihrer Hersteller nicht.
+- Die Regeln stehen in `chat.rs` in `ep-core`. Noch offen sind Bilder, Dateien, Sprachnachrichten und Benachrichtigungen des Betriebssystems aus der Desktop-App.
 
 ## Checkliste
 
