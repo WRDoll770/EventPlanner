@@ -1,5 +1,5 @@
-//! Fragt für offene Sitzungen beim Anbieter nach, ob Konto und Adminrolle noch
-//! gelten (Entscheidung #109).
+//! Fragt für offene Sitzungen und App-Passwörter beim Anbieter nach, ob Konto und
+//! Adminrolle noch gelten (Entscheidung #109).
 
 use std::{error::Error, sync::Arc, time::Duration};
 

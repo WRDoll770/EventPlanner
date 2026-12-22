@@ -259,6 +259,7 @@ fn every_warning_reopens_when_its_cause_changes() {
 fn points_name_the_planner_that_can_fix_them() {
     let mut plan = in_reserve();
     plan.types[0].channels = vec![10];
+    plan.nodes = vec![Node::default()];
     let planners: BTreeSet<(Planner, String)> = checklist_points(&plan)
         .into_iter()
         .map(|point| (point.planner, point.rule))
@@ -270,6 +271,43 @@ fn points_name_the_planner_that_can_fix_them() {
     ];
     let expected = expected.map(|(planner, rule)| (planner, rule.to_owned()));
     assert_eq!(planners, BTreeSet::from(expected));
+}
+
+#[test]
+fn gaps_of_an_unused_planner_do_not_appear() {
+    let mut plan = in_reserve();
+    let feeds = std::mem::take(&mut plan.feeds);
+    plan.types[0].channels = vec![10];
+    plan.types.push(kind("unknown", None, Trade::Light));
+    let mut patched = fixture("two", "spot", "");
+    patched.patch = vec![Some(Patch {
+        universe: 1,
+        address: 1,
+    })];
+    plan.fixtures.push(patched);
+    plan.fixtures.push(fixture("three", "unknown", ""));
+    let none = BTreeSet::new();
+    assert_eq!(open_rules(&plan, &none), [""; 0]);
+
+    let mut with_node = plan.clone();
+    with_node.nodes = vec![Node::default()];
+    assert_eq!(open_rules(&with_node, &none), ["unpatched", "unwired"]);
+    let mut with_feed = plan.clone();
+    with_feed.feeds = feeds;
+    let rules = [
+        "missing_watts",
+        "unassigned",
+        "circuit_reserve",
+        "feed_reserve",
+    ];
+    assert_eq!(open_rules(&with_feed, &none), rules);
+
+    // Zwei Geräte auf überschneidenden Adressen sind auch ohne Node ein Fehler.
+    plan.fixtures[0].patch = vec![Some(Patch {
+        universe: 1,
+        address: 5,
+    })];
+    assert_eq!(open_rules(&plan, &none), ["overlap"]);
 }
 
 prop_compose! {

@@ -64,19 +64,21 @@ impl Server {
                 .await
                 .unwrap();
         }
-        let oidc = OidcSettings::open(store.clone(), directory.path(), None);
         let limits = FileLimits {
             max_file: 0,
             max_total: 0,
         };
         let files = FileStore::open(directory.path().join("files"), limits).unwrap();
-        let copier = Copier::new(store.clone(), files);
+        let oidc = OidcSettings::open(store.clone(), directory.path(), None)
+            .await
+            .unwrap();
+        let copier = Copier::new(store.clone(), files, oidc.clone());
         let code = SetupCode::generate();
         let server = Self {
             router: router(
                 store.clone(),
                 code,
-                oidc.await.unwrap(),
+                oidc,
                 copier,
                 BackupStatus::not_configured().into(),
             ),

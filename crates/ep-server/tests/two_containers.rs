@@ -211,6 +211,17 @@ async fn copy_is_complete_after_both_servers_crashed_midway() {
     let answer = first.call("POST", path, &cookie, connect).await;
     assert_eq!(answer.status, 201, "{}", answer.body);
 
+    println!("== Keycloak einstellen");
+    let settings = json!({
+        "issuer": "https://login.example.com/realms/team",
+        "client_id": "event-planner",
+        "client_secret": PASSWORD,
+        "redirect_urls": ["https://s1.example.com/api/oidc/callback"],
+    });
+    let path = "/api/oidc/settings";
+    let answer = first.call("PUT", path, &cookie, settings).await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+
     println!("== Beide stürzen mitten in der Übertragung ab");
     second.received_at_least(20_000_000).await;
     second.kill();
@@ -265,6 +276,10 @@ async fn copy_is_complete_after_both_servers_crashed_midway() {
     let admin = two.initial_setup().await.unwrap().local_admin();
     assert_eq!(admin, Some(person));
     assert!(one.server_copy().await.unwrap().tables == two.server_copy().await.unwrap().tables);
+    let saved = two.oidc_settings().await.unwrap().draft.unwrap().0;
+    assert!(saved.encrypted_client_secret.is_some());
+    let key = |server: &Server| fs::read(server.data.join("oidc-secret.key")).unwrap();
+    assert!(key(&first) == key(&second));
     let confirmations = one.confirmations_after(0, 1000).await.unwrap();
     assert_eq!(confirmations.len(), 201);
     assert_eq!(
