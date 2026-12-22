@@ -39,12 +39,22 @@ impl From<ApiError> for TransferError {
 /// Bringt den Inhalt zum Server. `report` erfährt, wie viele Bytes schon da sind.
 pub async fn upload(data: &Blob, report: impl Fn(u64)) -> Result<FileContent, TransferError> {
     let content = content_of(data).await?;
+    send(data, content, report).await?;
+    Ok(content)
+}
+
+/// Wie [`upload`], wenn Prüfsumme und Größe schon bekannt sind.
+pub async fn send(
+    data: &Blob,
+    content: FileContent,
+    report: impl Fn(u64),
+) -> Result<(), TransferError> {
     let mut progress = files::begin_upload(content).await?;
     loop {
         progress = match progress {
             Progress::Complete => {
                 report(content.size);
-                return Ok(content);
+                return Ok(());
             }
             Progress::Checking | Progress::AskAgain => {
                 sleep(ASK_AGAIN).await;
@@ -60,7 +70,8 @@ pub async fn upload(data: &Blob, report: impl Fn(u64)) -> Result<FileContent, Tr
     }
 }
 
-async fn content_of(data: &Blob) -> Result<FileContent, TransferError> {
+/// Prüfsumme und Größe. Bei großen Dateien dauert das.
+pub async fn content_of(data: &Blob) -> Result<FileContent, TransferError> {
     let size = data.size() as u64;
     let mut hasher = blake3::Hasher::new();
     let mut start = 0;

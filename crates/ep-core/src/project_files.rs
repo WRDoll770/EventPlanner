@@ -68,6 +68,8 @@ pub enum FileField {
 }
 
 impl FileField {
+    pub const ALL: [Self; 3] = [Self::Name, Self::Folder, Self::Content];
+
     /// Das Feld einer Datei, zum Beispiel um einen Konflikt zuzuordnen.
     pub fn of_file(self) -> Field {
         Field::new(match self {

@@ -86,6 +86,17 @@ pub async fn save_attachment(message: Id, number: usize, name: &str) -> Result<S
     call("save_attachment", arguments).await
 }
 
+/// Speichert eine Datei aus einem Projekt im Ordner für Downloads und liefert ihren
+/// Namen dort.
+pub async fn save_file(file: ObjectRef, name: &str) -> Result<String, StoreError> {
+    let arguments = json!({
+        "project": file.project.to_string(),
+        "entry": file.object.to_string(),
+        "name": name,
+    });
+    call("save_file", arguments).await
+}
+
 /// Hört auf, auf den Browser zu warten.
 pub async fn cancel_browser_login() -> Result<(), StoreError> {
     call("cancel_browser_login", json!({})).await

@@ -542,3 +542,18 @@ a.badge { min-height: 44px; padding: 10px 12px; }
 .message audio, .picked audio { max-width: 100%; }
 .message progress { min-width: 200px; }
 .message-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Dateien im Projekt */
+.place { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.path { display: flex; flex-wrap: wrap; }
+.path li { min-width: 0; }
+.path li::after { content: "/"; padding: 0 8px; color: var(--soft); }
+.path a { display: inline-flex; align-items: center; min-height: 44px; }
+.row.entry { flex-wrap: wrap; }
+.entry .row-text { flex: 1 1 260px; min-width: 0; color: inherit; text-decoration: none; }
+a.row-text:hover b { text-decoration: underline; }
+.entry .row-actions, .uploads .row-actions { flex: 0 1 auto; flex-wrap: wrap; }
+.uploads { display: grid; gap: 12px; padding-top: 8px; }
+.uploads li { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+.uploads .row-text { flex: 1 1 260px; min-width: 0; }
+.uploads progress { margin-top: 6px; }

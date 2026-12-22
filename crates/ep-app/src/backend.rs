@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{Id, Permission, StockItem, WallTime};
+use ep_core::{Id, ObjectRef, Permission, StockItem, WallTime};
 use ep_json::{
     Answer, DecideRequest, Link, Overview, Place, ServerAnswer, ServerRequest, WriteRequest,
     decode_decision,
@@ -247,6 +247,18 @@ impl Backend {
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
         let response = http.attachment(&address, &session, message, number).await?;
+        download::save(response, folder, name).await
+    }
+
+    /// Speichert eine Datei aus einem Projekt, sonst wie [`Self::save_attachment`].
+    pub async fn save_file(
+        &self,
+        file: ObjectRef,
+        folder: &Path,
+        name: &str,
+    ) -> Result<String, AppError> {
+        let (address, session) = self.signed_in_server().await?;
+        let response = self.0.http.file(&address, &session, file).await?;
         download::save(response, folder, name).await
     }
 

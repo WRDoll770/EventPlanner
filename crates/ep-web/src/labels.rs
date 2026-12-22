@@ -1,8 +1,9 @@
 //! Übersetzt Einträge aus dem Verlauf in Text für die Oberfläche.
 
 use ep_core::{
-    Action, ChatMessage, ChecklistField, Date, Field, History, Id, ObjectRef, PackingField,
-    Project, ProjectField, StockField, StockItem, UnitField, Value, WallTime, WikiField, WikiPage,
+    Action, ChatMessage, ChecklistField, Date, Field, FileContent, FileField, FileNode, History,
+    Id, ObjectRef, PackingField, Project, ProjectField, StockField, StockItem, UnitField, Value,
+    WallTime, WikiField, WikiPage,
 };
 use ep_planner::Part;
 use ep_web_store::Account;
@@ -34,6 +35,10 @@ pub fn object_name(current: &History, object: ObjectRef) -> String {
         }
         Kind::Task => named(object, ChecklistField::TaskTitle.to_field()),
         Kind::Confirmation => Some("Bestätigter Punkt".to_owned()),
+        Kind::File => named(object, FileField::Name.of_file()),
+        Kind::Folder => FileField::Name
+            .of_folder()
+            .and_then(|field| named(object, field)),
         Kind::Plan(part) => part.name(current, object),
         Kind::Other => None,
     }
@@ -52,6 +57,8 @@ pub fn object_kind(current: &History, object: ObjectRef) -> String {
         Kind::Message => "Nachricht im Chat".to_owned(),
         Kind::Task => format!("Aufgabe in {}", project()),
         Kind::Confirmation => format!("Checkliste von {}", project()),
+        Kind::File => format!("Datei in {}", project()),
+        Kind::Folder => format!("Ordner in {}", project()),
         Kind::Plan(part) => format!("{} in {}", part.label(), project()),
         Kind::Other => format!("Eintrag in {}", project()),
     }
@@ -65,6 +72,8 @@ pub fn object_title(current: &History, object: ObjectRef) -> String {
         Kind::WikiPage => format!("Wiki-Seite {name}"),
         Kind::Message => format!("Nachricht {name}"),
         Kind::Task => format!("Aufgabe {name}"),
+        Kind::File => format!("Datei {name}"),
+        Kind::Folder => format!("Ordner {name}"),
         Kind::Plan(part) => format!("{} {name}", part.label()),
         Kind::Project
         | Kind::Stock
@@ -85,6 +94,8 @@ enum Kind {
     Message,
     Task,
     Confirmation,
+    File,
+    Folder,
     Plan(Part),
     Other,
 }
@@ -118,6 +129,13 @@ impl Kind {
             Self::Task
         } else if has(ChecklistField::Confirmed.to_field()) {
             Self::Confirmation
+        } else if FileField::ALL.iter().any(|field| has(field.of_file())) {
+            Self::File
+        } else if FileField::ALL
+            .iter()
+            .any(|field| field.of_folder().is_some_and(&has))
+        {
+            Self::Folder
         } else {
             Part::of(current, object).map_or(Self::Other, Self::Plan)
         }
@@ -192,6 +210,18 @@ pub fn field_label(field: &Field) -> String {
         };
         (known.to_field(), label)
     });
+    let files = FileField::ALL.map(|known| {
+        let label = match known {
+            FileField::Name => "Name",
+            FileField::Folder => "Liegt in",
+            FileField::Content => "Inhalt",
+        };
+        (known, label)
+    });
+    let folders = files
+        .into_iter()
+        .filter_map(|(known, label)| Some((known.of_folder()?, label)));
+    let files = files.map(|(known, label)| (known.of_file(), label));
     let mut labels = project
         .into_iter()
         .chain(stock)
@@ -200,7 +230,9 @@ pub fn field_label(field: &Field) -> String {
         .chain(packing)
         .chain(wiki)
         .chain([(ChatMessage::field(), "Nachricht")])
-        .chain(checklist);
+        .chain(checklist)
+        .chain(files)
+        .chain(folders);
     labels
         .find(|(known, _)| known == field)
         .map(|(_, label)| label.to_owned())
@@ -214,7 +246,11 @@ pub fn value_text(current: &History, object: ObjectRef, field: &Field, value: &V
     if let Some(text) = planned {
         return text;
     }
+    let is_folder = *field == FileField::Folder.of_file()
+        || Some(field) == FileField::Folder.of_folder().as_ref();
     match value {
+        Value::Empty if is_folder => "Oberste Ebene".to_owned(),
+        Value::Id(id) if is_folder => object_name(current, FileNode::object(object.project, *id)),
         Value::Empty => "Leer".to_owned(),
         Value::Bool(true) => "Ja".to_owned(),
         Value::Bool(false) => "Nein".to_owned(),
@@ -222,6 +258,9 @@ pub fn value_text(current: &History, object: ObjectRef, field: &Field, value: &V
         Value::Text(text) => {
             let known = if *field == ChatMessage::field() {
                 Some(message_text(value))
+            } else if *field == FileField::Content.of_file() {
+                FileContent::read(value)
+                    .map(|content| format!("Fassung mit {}", format::file_size(content.size)))
             } else if *field == ProjectField::Period.to_field() {
                 Project::read_period(value).map(format::period)
             } else if *field == UnitField::InspectionDate.to_field() {
