@@ -17,7 +17,8 @@ use axum::{
     response::IntoResponse,
 };
 use ep_core::{
-    Account, AccountName, LoginThrottle, PermissionSet, Person, SetupAlreadyCompleted, WallTime,
+    Account, AccountName, Denied, LoginThrottle, PermissionSet, Person, SetupAlreadyCompleted,
+    WallTime,
 };
 use ep_store::{LocalLogin, LoginSource, Store, TokenHash};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -25,15 +26,14 @@ use tokio::{sync::Semaphore, time::timeout};
 use tracing::info;
 
 use crate::{
-    config::OidcConfig,
     error::ApiError,
     server::{AppState, Endpoint},
 };
-use oidc::Oidc;
+use oidc::settings;
 use password::Password;
 use token::{SessionToken, hash_from_request, random_id, removal_cookie};
 
-pub use oidc::watch_oidc_logins;
+pub use oidc::{OidcSettings, watch_oidc_logins};
 pub use token::SetupCode;
 
 /// So lange bleibt ein Gerät angemeldet, das sich nicht meldet (Entscheidung E3).
@@ -45,7 +45,7 @@ const HASH_QUEUE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Hierhin schickt der OIDC-Anbieter den Browser nach der Anmeldung zurück.
 pub const OIDC_CALLBACK_PATH: &str = "/api/oidc/callback";
 
-pub fn endpoints() -> [Endpoint; 8] {
+pub fn endpoints() -> [Endpoint; 14] {
     [
         Endpoint::new(Method::POST, "/api/setup", complete_setup),
         Endpoint::new(Method::GET, "/api/session", show_session),
@@ -55,6 +55,28 @@ pub fn endpoints() -> [Endpoint; 8] {
         Endpoint::new(Method::POST, "/api/accounts", create_account),
         Endpoint::new(Method::GET, "/api/oidc/login", oidc::start),
         Endpoint::new(Method::GET, OIDC_CALLBACK_PATH, oidc::finish),
+        Endpoint::new(Method::GET, "/api/oidc/settings", settings::show),
+        Endpoint::new(Method::PUT, "/api/oidc/settings", settings::save),
+        Endpoint::new(
+            Method::POST,
+            "/api/oidc/settings/test",
+            settings::test_provider,
+        ),
+        Endpoint::new(
+            Method::GET,
+            "/api/oidc/settings/test-login",
+            settings::start_trial,
+        ),
+        Endpoint::new(
+            Method::POST,
+            "/api/oidc/settings/activate",
+            settings::activate,
+        ),
+        Endpoint::new(
+            Method::POST,
+            "/api/oidc/settings/turn-off",
+            settings::turn_off,
+        ),
     ]
 }
 
@@ -68,12 +90,11 @@ pub struct Auth {
     /// Wird geprüft, wenn es den Namen nicht gibt. Sonst verriete die schnellere
     /// Antwort, welche Konten es gibt.
     decoy_hash: String,
-    /// Fehlt, wenn nur lokale Konten eingestellt sind.
-    oidc: Option<Oidc>,
+    oidc: Arc<OidcSettings>,
 }
 
 impl Auth {
-    pub fn new(setup_code: SetupCode, oidc: Option<OidcConfig>) -> Self {
+    pub fn new(setup_code: SetupCode, oidc: Arc<OidcSettings>) -> Self {
         let decoy: Password = serde_json::from_value("Attrappe".into()).expect("ist ein Text");
         Self {
             setup_code,
@@ -84,7 +105,7 @@ impl Auth {
             decoy_hash: decoy
                 .hash()
                 .expect("die Einstellungen von Argon2 sind gültig"),
-            oidc: oidc.map(Oidc::new),
+            oidc,
         }
     }
 
@@ -163,7 +184,8 @@ impl FromRequestParts<AppState> for SignedIn {
                 Person::from_local_login(owner.account, &state.store.initial_setup().await?)
             }
             LoginSource::Oidc { issuer, admin_role } => {
-                let oidc = state.auth.oidc.as_ref().ok_or(ApiError::NotSignedIn)?;
+                let oidc = state.auth.oidc.active().await;
+                let oidc = oidc.ok_or(ApiError::NotSignedIn)?;
                 oidc.person(owner.account, issuer, admin_role.as_deref())
                     .ok_or(ApiError::NotSignedIn)?
             }
@@ -174,6 +196,24 @@ impl FromRequestParts<AppState> for SignedIn {
             has_local_password: owner.source == LoginSource::Local,
             session,
         })
+    }
+}
+
+/// Der lokale Admin, angemeldet mit seinem Passwort. Alle anderen lehnt der Server
+/// ab, auch Admins aus Keycloak.
+pub struct LocalAdmin(pub SignedIn);
+
+impl FromRequestParts<AppState> for LocalAdmin {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let signed_in = SignedIn::from_request_parts(parts, state).await?;
+        if !signed_in.has_local_password {
+            return Err(Denied::NotLocalAdmin.into());
+        }
+        let setup = state.store.initial_setup().await?;
+        signed_in.person.check_login_settings(&setup)?;
+        Ok(Self(signed_in))
     }
 }
 

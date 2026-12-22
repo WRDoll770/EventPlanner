@@ -14,8 +14,7 @@ use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 use tracing::{error, info, warn};
 
 use crate::{
-    auth::{self, Auth, SetupCode},
-    config::OidcConfig,
+    auth::{self, Auth, OidcSettings, SetupCode},
     error::ApiError,
 };
 
@@ -57,8 +56,8 @@ pub fn endpoints() -> Vec<Endpoint> {
 }
 
 /// Beantwortet alle Anfragen. Der Einmalcode gilt nur, solange der Server noch
-/// nicht eingerichtet ist. Ohne `oidc` gibt es nur lokale Konten.
-pub fn router(store: Store, setup_code: SetupCode, oidc: Option<OidcConfig>) -> Router {
+/// nicht eingerichtet ist.
+pub fn router(store: Store, setup_code: SetupCode, oidc: Arc<OidcSettings>) -> Router {
     let state = AppState {
         store,
         auth: Arc::new(Auth::new(setup_code, oidc)),

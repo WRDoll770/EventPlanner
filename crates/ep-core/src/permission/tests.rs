@@ -200,3 +200,25 @@ fn only_admins_create_accounts_and_new_ones_have_no_rights() {
         );
     }
 }
+
+#[test]
+fn only_the_local_admin_changes_login_settings() {
+    let setup = completed_setup();
+    let admin = local(ADMIN, PermissionSet::EMPTY);
+    assert_eq!(admin.check_login_settings(&setup), Ok(()));
+    let role = KeycloakAdminRole::from_verified_token(&["admin"], "admin");
+    let from_keycloak =
+        Person::from_keycloak_login(Account::new(OTHER, PermissionSet::EMPTY), role);
+    assert!(from_keycloak.is_admin());
+    let user = local(USER, Permission::ALL.into_iter().collect());
+    for person in [from_keycloak, user] {
+        assert_eq!(
+            person.check_login_settings(&setup),
+            Err(Denied::NotLocalAdmin)
+        );
+    }
+    assert_eq!(
+        admin.check_login_settings(&InitialSetup::open()),
+        Err(Denied::NotLocalAdmin)
+    );
+}

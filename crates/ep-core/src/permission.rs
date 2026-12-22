@@ -262,6 +262,18 @@ impl Person {
         }
         Ok(Account::new(id, PermissionSet::EMPTY))
     }
+
+    /// Darf die Person die Anmeldung über Keycloak einstellen?
+    ///
+    /// Das darf nur der lokale Admin. Wer Anbieter und Adminrolle festlegt,
+    /// bestimmt auch, wer Admin wird. Ein Admin darf aber niemanden dazu machen.
+    pub fn check_login_settings(self, setup: &InitialSetup) -> Result<(), Denied> {
+        if setup.local_admin == Some(self.account.id) {
+            Ok(())
+        } else {
+            Err(Denied::NotLocalAdmin)
+        }
+    }
 }
 
 /// Warum etwas verboten ist.
@@ -273,6 +285,8 @@ pub enum Denied {
     WrongObject(Permission),
     /// Rechte ändern und Konten anlegen dürfen nur Admins.
     NotAdmin,
+    /// Die Anmeldung über Keycloak stellt nur der lokale Admin ein.
+    NotLocalAdmin,
 }
 
 impl fmt::Display for Denied {
@@ -285,6 +299,9 @@ impl fmt::Display for Denied {
                 write!(f, "Das Recht „{permission}“ gilt hierfür nicht")
             }
             Self::NotAdmin => f.write_str("Das dürfen nur Admins"),
+            Self::NotLocalAdmin => {
+                f.write_str("Das darf nur der lokale Admin, der bei der Einrichtung entstanden ist")
+            }
         }
     }
 }

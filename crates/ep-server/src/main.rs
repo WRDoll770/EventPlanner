@@ -1,7 +1,7 @@
 use std::{env, error::Error, io, net::SocketAddr, process::ExitCode, time::Duration};
 
 use ep_server::{
-    Config, SetupCode, listen_address, query_health, router, serve, watch_oidc_logins,
+    Config, OidcSettings, SetupCode, listen_address, query_health, router, serve, watch_oidc_logins,
 };
 use ep_store::Store;
 use tokio::{net::TcpListener, time::timeout};
@@ -80,15 +80,11 @@ async fn run() -> Result<(), Box<dyn Error>> {
             setup_code.to_readable()
         );
     }
-    let watch = config
-        .oidc
-        .clone()
-        .map(|oidc| tokio::spawn(watch_oidc_logins(store.clone(), oidc)));
-    let router = router(store.clone(), setup_code, config.oidc);
+    let oidc = OidcSettings::open(store.clone(), &config.data_dir, config.oidc).await?;
+    let watch = tokio::spawn(watch_oidc_logins(oidc.clone()));
+    let router = router(store.clone(), setup_code, oidc);
     serve(listener, router, shutdown, REQUEST_GRACE).await?;
-    if let Some(watch) = watch {
-        watch.abort();
-    }
+    watch.abort();
     if timeout(DATABASE_GRACE, store.close()).await.is_err() {
         warn!("Die Datenbank war noch beschäftigt. Gespeichertes ist trotzdem sicher");
     }

@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 argon2 = "0.6.0"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 ep-core = { path = "../ep-core" }
 ep-store = { path = "../ep-store" }
 getrandom = "0.4.4"

@@ -3,7 +3,10 @@
 use std::sync::Arc;
 
 use ep_core::{AccountName, Id, WallTime};
-use ep_store::{LocalLogin, LoginSource, OidcLogin, RefreshToken, Store, TokenHash};
+use ep_store::{
+    LocalLogin, LoginSource, OidcLogin, OidcSettings, OidcTrial, RefreshToken, SavedOidcSettings,
+    Store, TokenHash,
+};
 use tempfile::TempDir;
 use tokio::sync::Barrier;
 
@@ -412,4 +415,78 @@ async fn signing_out_removes_the_token_from_the_file() {
         .unwrap();
     store.close().await;
     assert!(!is_on_disk());
+}
+
+fn settings(issuer: &str) -> OidcSettings {
+    OidcSettings {
+        issuer: issuer.to_owned(),
+        client_id: "event-planner".to_owned(),
+        encrypted_client_secret: Some(vec![0, 1, 255]),
+        redirect_urls: vec![
+            "https://a.example.com".into(),
+            "https://b.example.com".into(),
+        ],
+        admin_role: None,
+        roles_claim: "groups".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn oidc_settings_are_replaced_and_survive_reopening() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory).await;
+    assert_eq!(
+        store.oidc_settings().await.unwrap(),
+        SavedOidcSettings::default()
+    );
+    let trial = OidcTrial {
+        name: "robin".to_owned(),
+        has_admin_role: true,
+    };
+    let both = SavedOidcSettings {
+        active: Some(settings("https://a.example.com")),
+        draft: Some((settings("https://b.example.com"), Some(trial))),
+    };
+    let only_draft = SavedOidcSettings {
+        active: None,
+        draft: Some((settings("https://c.example.com"), None)),
+    };
+    let mut store = store;
+    for saved in [both, only_draft] {
+        store.save_oidc_settings(&saved, false).await.unwrap();
+        store.close().await;
+        store = open(&directory).await;
+        assert_eq!(store.oidc_settings().await.unwrap(), saved);
+    }
+}
+
+#[tokio::test]
+async fn only_oidc_sessions_end_with_the_settings() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory).await;
+    let kim = login(1, "Kim");
+    assert!(store.create_local_login(&kim).await.unwrap());
+    let end = day(14);
+    assert!(
+        store
+            .start_session(&kim, &TOKEN, day(0), end)
+            .await
+            .unwrap()
+    );
+    let robin = oidc_login(2, "robin", None);
+    store
+        .start_oidc_session(&robin, &OTHER_TOKEN, None, day(0), end)
+        .await
+        .unwrap();
+    for (end_sessions, is_robin_signed_in) in [(false, true), (true, false)] {
+        store
+            .save_oidc_settings(&SavedOidcSettings::default(), end_sessions)
+            .await
+            .unwrap();
+        assert!(is_signed_in(&store, &TOKEN, day(1)).await);
+        assert_eq!(
+            is_signed_in(&store, &OTHER_TOKEN, day(1)).await,
+            is_robin_signed_in
+        );
+    }
 }

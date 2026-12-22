@@ -8,7 +8,10 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 use super::*;
-use crate::server::{endpoints, router};
+use crate::{
+    config::OidcConfig,
+    server::{endpoints, router},
+};
 
 pub(super) const PASSWORD: &str = "Kabeltrommel-81";
 const OTHER_PASSWORD: &str = "Nebelmaschine-82";
@@ -16,8 +19,9 @@ const OTHER_PASSWORD: &str = "Nebelmaschine-82";
 pub(super) struct Server {
     router: Router,
     pub store: Store,
+    pub oidc: Arc<OidcSettings>,
     code: String,
-    directory: TempDir,
+    pub directory: TempDir,
 }
 
 pub(super) struct Answer {
@@ -25,6 +29,7 @@ pub(super) struct Answer {
     pub headers: HeaderMap,
     /// `Null`, wenn die Antwort kein JSON ist.
     pub body: Value,
+    pub text: String,
 }
 
 impl Server {
@@ -53,10 +58,14 @@ impl Server {
 
     pub async fn open(directory: TempDir, oidc: Option<OidcConfig>) -> Self {
         let store = Store::open(directory.path().join("test.db")).await.unwrap();
+        let oidc = OidcSettings::open(store.clone(), directory.path(), oidc)
+            .await
+            .unwrap();
         let code = SetupCode::generate();
         Self {
             code: code.to_readable(),
-            router: router(store.clone(), code, oidc),
+            router: router(store.clone(), code, oidc.clone()),
+            oidc,
             store,
             directory,
         }
@@ -84,6 +93,7 @@ impl Server {
             status: parts.status,
             headers: parts.headers,
             body: serde_json::from_slice(&bytes).unwrap_or_default(),
+            text: String::from_utf8(bytes.into()).unwrap(),
         }
     }
 
@@ -197,6 +207,17 @@ fn valid_body(path: &str, number: usize) -> Value {
         "/api/password" => json!({ "current_password": PASSWORD, "new_password": PASSWORD }),
         "/api/accounts" => credentials(&format!("Neu {number}"), PASSWORD),
         "/api/oidc/login" | OIDC_CALLBACK_PATH => Value::Null,
+        "/api/oidc/settings" => json!({
+            // Dort lauscht niemand.
+            "issuer": "https://127.0.0.1:1/realms/team",
+            "client_id": "event-planner",
+            "redirect_urls": ["https://plan.example.com/api/oidc/callback"],
+            "admin_role": "planner-admin",
+        }),
+        "/api/oidc/settings/test"
+        | "/api/oidc/settings/test-login"
+        | "/api/oidc/settings/activate"
+        | "/api/oidc/settings/turn-off" => Value::Null,
         _ => panic!("Bitte hier eine gültige Anfrage für {path} ergänzen"),
     }
 }
@@ -266,9 +287,16 @@ async fn no_endpoint_makes_an_admin() {
                 }
             }
         }
-        // Die Einrichtung ist schon abgeschlossen. Die Anmeldung über OIDC braucht
-        // einen Anbieter, ihre Tests stehen in `oidc/tests.rs`.
-        let cannot_succeed = ["/api/setup", "/api/oidc/login", OIDC_CALLBACK_PATH];
+        // Die Einrichtung ist schon abgeschlossen. Alles Übrige braucht einen
+        // OIDC-Anbieter, die Tests dafür stehen in `oidc/tests.rs`.
+        let cannot_succeed = [
+            "/api/setup",
+            "/api/oidc/login",
+            OIDC_CALLBACK_PATH,
+            "/api/oidc/settings/test",
+            "/api/oidc/settings/test-login",
+            "/api/oidc/settings/activate",
+        ];
         assert_eq!(has_succeeded, !cannot_succeed.contains(&path), "{path}");
     }
 

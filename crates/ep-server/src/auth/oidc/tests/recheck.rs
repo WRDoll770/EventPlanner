@@ -32,10 +32,7 @@ impl Provider {
     /// Eine Runde zu dieser Zeit. Liefert die Token, mit denen nachgefragt wurde.
     async fn check(&self, server: &Server, now: WallTime) -> Vec<String> {
         self.refresh.lock().unwrap().asked.clear();
-        Oidc::new(self.config())
-            .check_due_accounts(&server.store, now)
-            .await
-            .unwrap();
+        server.oidc.check_due_accounts(now).await.unwrap();
         self.refresh.lock().unwrap().asked.clone()
     }
 }
@@ -275,4 +272,27 @@ async fn only_lasting_tokens_are_kept() {
         assert_eq!(!asked.is_empty(), is_asked, "{case}");
         assert_eq!(status(&server, &device).await, 200, "{case}");
     }
+}
+
+/// Ändert der lokale Admin die Einstellungen, während eine Antwort unterwegs ist,
+/// zählt sie nicht mehr. Sonst gälte eine Rolle nach den alten Regeln weiter.
+#[tokio::test]
+async fn answer_to_outdated_settings_is_ignored() {
+    let (provider, server) = start().await;
+    let device = sign_in(&provider, &server, &TokenPlan::new(&[])).await;
+    provider.confirm(&TokenPlan::new(&[ADMIN_ROLE]), json!({}));
+    let gate = provider.pause();
+    tokio::join!(provider.check(&server, after(2 * HOUR)), async {
+        gate.wait().await;
+        // Wechselt die Einstellungen, ohne dass die Sitzung endet.
+        let secret = json!({ "client_secret": "neues-geheimnis" });
+        provider.resume();
+        settings::switch_to(&server, &provider, secret).await;
+        gate.wait().await;
+    });
+    assert_eq!(server.session(&device).await.body["is_admin"], false);
+
+    // Danach geht es mit den neuen weiter.
+    provider.check(&server, after(2 * HOUR)).await;
+    assert_eq!(server.session(&device).await.body["is_admin"], true);
 }

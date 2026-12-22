@@ -1,18 +1,18 @@
 //! Fragt für offene Sitzungen beim Anbieter nach, ob Konto und Adminrolle noch
 //! gelten (Entscheidung #109).
 
-use std::{error::Error, time::Duration};
+use std::{error::Error, sync::Arc, time::Duration};
 
 use ep_core::{Id, WallTime};
-use ep_store::{OidcCheck, OidcLogin, RefreshToken, Store, StoreError};
+use ep_store::{OidcCheck, OidcLogin, RefreshToken, StoreError};
 use openidconnect::{
     Nonce, OAuth2TokenResponse, RequestTokenError, TokenResponse, core::CoreErrorResponseType,
 };
 use tokio::time::{MissedTickBehavior, interval};
 use tracing::{error, info, warn};
 
-use super::{Oidc, OidcClient};
-use crate::{auth::now, config::OidcConfig};
+use super::{Oidc, OidcClient, OidcSettings};
+use crate::auth::now;
 
 /// Nach dieser Zeit braucht ein Konto eine neue Bestätigung des Anbieters.
 const CHECK_AFTER: Duration = Duration::from_secs(60 * 60);
@@ -35,13 +35,12 @@ enum Verdict {
 }
 
 /// Fragt etwa stündlich nach, bis die Aufgabe abgebrochen wird.
-pub async fn watch_oidc_logins(store: Store, config: OidcConfig) {
-    let oidc = Oidc::new(config);
+pub async fn watch_oidc_logins(settings: Arc<OidcSettings>) {
     let mut rounds = interval(ROUND_EVERY);
     rounds.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         rounds.tick().await;
-        if let Err(error) = oidc.check_due_accounts(&store, now()).await {
+        if let Err(error) = settings.check_due_accounts(now()).await {
             error!(
                 error = &error as &dyn Error,
                 "Die Nachfrage beim Anmeldedienst ist fehlgeschlagen"
@@ -50,20 +49,20 @@ pub async fn watch_oidc_logins(store: Store, config: OidcConfig) {
     }
 }
 
-impl Oidc {
-    /// Eine Runde. Fragt nacheinander, damit der Anbieter nie viele Anfragen
+impl OidcSettings {
+    /// Eine Runde nach den gerade geltenden Einstellungen. Fragt nacheinander, damit der Anbieter nie viele Anfragen
     /// gleichzeitig bekommt.
-    pub(super) async fn check_due_accounts(
-        &self,
-        store: &Store,
-        now: WallTime,
-    ) -> Result<(), StoreError> {
+    pub(super) async fn check_due_accounts(&self, now: WallTime) -> Result<(), StoreError> {
+        let Some(oidc) = self.active().await else {
+            return Ok(());
+        };
         let checked_before = now
             .as_unix_millis()
             .saturating_sub(CHECK_AFTER.as_millis() as u64);
-        let due = store
+        let due = self
+            .store
             .due_oidc_accounts(
-                self.config.issuer.as_str(),
+                oidc.config.issuer.as_str(),
                 WallTime::from_unix_millis(checked_before),
                 now,
             )
@@ -72,12 +71,12 @@ impl Oidc {
             return Ok(());
         }
         // Den Grund hat `metadata` schon ins Protokoll geschrieben.
-        let Ok(metadata) = self.metadata().await else {
+        let Ok(metadata) = oidc.metadata().await else {
             return Ok(());
         };
-        let client = self.client(metadata);
+        let client = oidc.client(metadata);
         for account in due {
-            self.check_account(store, &client, account, now).await?;
+            self.check_account(&oidc, &client, account, now).await?;
         }
         Ok(())
     }
@@ -87,25 +86,34 @@ impl Oidc {
     /// einzelne Anmeldung beendet haben. Bei einem gesperrten Konto lehnt er alle ab.
     async fn check_account(
         &self,
-        store: &Store,
+        oidc: &Arc<Oidc>,
         client: &OidcClient,
         account: Id,
         now: WallTime,
     ) -> Result<(), StoreError> {
-        while let Some(check) = store.oidc_check(account).await? {
-            match self.ask(client, &check).await {
+        while let Some(check) = self.store.oidc_check(account).await? {
+            let verdict = oidc.ask(client, &check).await;
+            // Nach einer Änderung der Einstellungen zählt die Antwort nicht mehr.
+            let still_active = self.hold(oidc).await;
+            if still_active.is_none() {
+                return Ok(());
+            }
+            match verdict {
                 Verdict::Confirmed { login, new_token } => {
-                    return store
+                    return self
+                        .store
                         .confirm_oidc_login(&check, &login, new_token.as_ref(), now)
                         .await;
                 }
-                Verdict::Rejected => store.reject_oidc_session(&check).await?,
+                Verdict::Rejected => self.store.reject_oidc_session(&check).await?,
                 Verdict::Unknown => return Ok(()),
             }
         }
         Ok(())
     }
+}
 
+impl Oidc {
     async fn ask(&self, client: &OidcClient, check: &OidcCheck) -> Verdict {
         let account = check.account;
         let refresh_token = openidconnect::RefreshToken::new(check.refresh_token.0.clone());

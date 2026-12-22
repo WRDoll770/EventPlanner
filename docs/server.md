@@ -63,6 +63,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `POST /api/accounts` | `name`, `password` | Admin | legt ein Konto ohne Rechte an |
 | `GET /api/oidc/login` | | alle, im Browser | leitet zur Anmeldung bei Keycloak weiter |
 | `GET /api/oidc/callback` | kommen von Keycloak | alle, im Browser | meldet an, setzt das Cookie und leitet zur Startseite |
+| `/api/oidc/settings` und darunter | siehe [Keycloak](#anmeldung-über-keycloak) | nur der lokale Admin | stellt die Anmeldung über Keycloak ein |
 
 - Passwörter haben 12 bis 256 Zeichen. Bei Namen zählt die Groß- und Kleinschreibung nicht.
 - Nach 5 Fehlversuchen wartet ein Name 5 Sekunden, danach immer länger, höchstens 60. Der Server antwortet dann mit `429`. Wer schon angemeldet ist, merkt davon nichts.
@@ -89,7 +90,42 @@ Für die stündliche Nachfrage braucht der Server ein Token, das länger gilt al
 
 Das Token liegt nur in der Datenbank des Servers. Er schickt es ausschließlich an Keycloak und schreibt es nicht ins Protokoll. Behandle Kopien der Datenbank trotzdem wie Passwörter.
 
-**Beim Server** kommen diese Werte in die Datei `.env` neben `compose.yaml`. Danach startest du ihn mit `docker compose up --detach --wait` neu.
+**Beim Server** richtet der lokale Admin die Anmeldung im laufenden Betrieb ein. Eine Seite dafür kommt mit #116, bis dahin geht es über die Schnittstelle. Admins aus Keycloak dürfen das nicht: Wer Anbieter und Adminrolle festlegt, bestimmt auch, wer Admin wird.
+
+| Anfrage | Wirkung |
+| --- | --- |
+| `GET /api/oidc/settings` | zeigt unter `active`, was gilt, und unter `draft`, was gespeichert ist, aber noch nicht gilt |
+| `PUT /api/oidc/settings` | speichert einen neuen Entwurf |
+| `POST /api/oidc/settings/test` | prüft, ob Keycloak unter der Adresse im Entwurf antwortet |
+| `GET /api/oidc/settings/test-login` | Probeanmeldung mit dem Entwurf, im Browser öffnen |
+| `POST /api/oidc/settings/activate` | der Entwurf gilt ab jetzt |
+| `POST /api/oidc/settings/turn-off` | schaltet die Anmeldung über Keycloak ab |
+
+`PUT` nimmt diese Angaben an:
+
+```json
+{
+  "issuer": "https://login.example.com/realms/team",
+  "client_id": "event-planner",
+  "client_secret": "steht im Client unter „Credentials“",
+  "redirect_urls": ["https://plan.example.com/api/oidc/callback"],
+  "admin_role": "planner-admin",
+  "roles_claim": "realm_access.roles"
+}
+```
+
+- **Reihenfolge:** speichern, Probeanmeldung machen, aktivieren. Bis zum Aktivieren gilt das Bisherige weiter. Ohne gelungene Probeanmeldung lehnt der Server das Aktivieren ab.
+- **Probeanmeldung:** Sie zeigt den erkannten Namen und ob die Adminrolle gefunden wurde. Dabei entsteht weder ein Konto noch eine Sitzung.
+- **Client-Secret:** Der Server zeigt es nie wieder an, nur `client_secret_is_set`. Lässt du es beim Ändern leer, bleibt das alte. Bei einer neuen Adresse des Anbieters musst du es neu eingeben. Für einen Client ohne Secret schickst du `"remove_client_secret": true`.
+- **Optional** sind `admin_role` und `roles_claim`. Ohne Adminrolle wird niemand über Keycloak Admin.
+- **Sitzungen:** Ändern sich Anbieter, Client, Adminrolle oder das Feld mit den Rollen oder schaltest du ab, werden alle abgemeldet, die über Keycloak angemeldet sind.
+- **Abschalten:** Die Einstellungen bleiben als Entwurf erhalten, außer es gibt schon einen neueren. Vor dem Einschalten brauchen sie eine neue Probeanmeldung.
+- **Lokale Konten** lassen sich nicht abschalten. Mit ihnen kommst du auch bei falschen Einstellungen immer hinein.
+- **Protokoll:** Jede Änderung steht dort mit Person und Zeit, solange `EP_LOG` auf `info` oder `debug` steht.
+
+Das Secret liegt verschlüsselt in der Datenbank. Der Schlüssel dazu ist die Datei `oidc-secret.key` daneben im Datenverzeichnis. Sichere immer beides zusammen. Fehlt der Schlüssel, startet der Server trotzdem und du gibst das Secret neu ein.
+
+**Startwerte:** Solange noch nie etwas gespeichert wurde, gelten die Variablen `EP_OIDC_…` aus der Datei `.env` neben `compose.yaml`, ohne Probeanmeldung. Ab dem ersten Speichern oder Abschalten haben sie keine Wirkung mehr.
 
 ```sh
 EP_OIDC_ISSUER=https://login.example.com/realms/team
@@ -106,10 +142,10 @@ Zum Anmelden öffnest du `https://plan.example.com/api/oidc/login` im Browser.
 - **Wie schnell wirken Änderungen?** Der Server fragt für jedes angemeldete Konto etwa stündlich bei Keycloak nach. Entziehst du die Rolle oder sperrst du das Konto, wirkt das spätestens nach gut einer Stunde: Die Person ist dann auf allen Geräten kein Admin mehr oder überall abgemeldet. Meldet sie sich vorher neu an, gilt der neue Stand sofort.
 - **Keycloak nicht erreichbar?** Dann bleibt alles, wie es ist, höchstens bis zum Ende der 14 Tage. Der Server versucht es alle 5 Minuten wieder.
 - **Lokale Konten** bleiben getrennt, auch bei gleichem Namen oder gleicher E-Mail. Sie funktionieren weiter, wenn Keycloak ausfällt.
-- **Mehrere Adressen:** Trag alle Rücksprungadressen mit Leerzeichen getrennt ein, auch in Keycloak. Der Server nimmt die, unter der er gerade aufgerufen wird. Dafür muss der Proxy die Angabe `Host` weitergeben, bei nginx mit `proxy_set_header Host $host;`.
-- **Zwei Hauptserver:** Beide bekommen dieselben Werte. Wer sich an beiden anmeldet, hat dort dieselbe Kennung.
+- **Mehrere Adressen:** Trag alle Rücksprungadressen ein, auch in Keycloak. Der Server nimmt die, unter der er gerade aufgerufen wird. Dafür muss der Proxy die Angabe `Host` weitergeben, bei nginx mit `proxy_set_header Host $host;`.
+- **Zwei Hauptserver:** Beide bekommen dieselben Werte und brauchen eine eigene Rücksprungadresse. Wer sich an beiden anmeldet, hat dort dieselbe Kennung.
 - **Abmelden** beendet nur die Sitzung im Event Planner, nicht die bei Keycloak. Das gespeicherte Token löscht der Server dabei.
-- Ändert sich `EP_OIDC_ISSUER`, gelten alle als neue Personen und bekommen neue Konten.
+- Ändert sich die Adresse des Anbieters, gelten alle als neue Personen und bekommen neue Konten.
 
 ## Daten
 
@@ -127,7 +163,7 @@ Der Ordner muss auf einem lokalen Laufwerk liegen. Auf Netzlaufwerken kann die D
 
 ## Einstellungen
 
-Diese Werte liest `compose.yaml` aus der Umgebung oder aus einer Datei `.env` daneben:
+Diese Werte liest `compose.yaml` aus der Umgebung oder aus einer Datei `.env` daneben. Die Zeilen mit `EP_OIDC_…` sind nur [Startwerte](#anmeldung-über-keycloak):
 
 | Variable | Bedeutung | Ohne Angabe |
 | --- | --- | --- |
