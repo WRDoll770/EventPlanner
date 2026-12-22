@@ -21,7 +21,6 @@ custom-protocol = ["tauri?/custom-protocol"]
 [[bin]]
 name = "event-planner"
 path = "src/main.rs"
-required-features = ["window"]
 
 [[example]]
 name = "click_test"
