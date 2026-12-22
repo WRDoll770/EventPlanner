@@ -236,6 +236,21 @@ fn any_change() -> impl Strategy<Value = Change> {
     )
 }
 
+#[tokio::test]
+async fn check_succeeds_until_the_table_is_missing() {
+    let directory = TempDir::new().unwrap();
+    let store = Store::open(database(&directory)).await.unwrap();
+    store.check().await.unwrap();
+    store
+        .save(&[text(1, "eins")], Delivery::Confirmed)
+        .await
+        .unwrap();
+    store.check().await.unwrap();
+
+    execute(&database(&directory), "DROP TABLE changes").await;
+    assert!(matches!(store.check().await, Err(StoreError::Database(_))));
+}
+
 /// Speichervorgänge, in denen dieselben Änderungen mehrfach vorkommen, mit und
 /// ohne Unterschrift.
 fn any_saves() -> impl Strategy<Value = Vec<(Vec<Change>, Delivery)>> {
