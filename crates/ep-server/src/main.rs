@@ -14,7 +14,7 @@ use ep_server::{
     BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, DataDir, SetupCode, backup,
     backup::{BackupKey, Backups},
     backup_is_needed, listen_address, open_database, query_health, reset_admin_password, router,
-    serve,
+    serve, watch_oidc_logins,
 };
 use ep_store::{FileLimits, FileStore};
 use tokio::{net::TcpListener, time::timeout};
@@ -148,6 +148,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
             backups.run_daily().await;
         }
     });
+    let watch = config
+        .oidc
+        .clone()
+        .map(|oidc| tokio::spawn(watch_oidc_logins(store.clone(), oidc)));
     let shutdown = async move {
         shutdown.await;
         // Ein laufendes Backup soll das Beenden nicht aufhalten.
@@ -160,6 +164,9 @@ async fn run() -> Result<(), Box<dyn Error>> {
         REQUEST_GRACE,
     )
     .await?;
+    if let Some(watch) = watch {
+        watch.abort();
+    }
     if timeout(BACKUP_GRACE, backup_task).await.is_err() {
         warn!("Ein Backup war noch nicht abgebrochen. Den Rest entfernt das nächste");
     }

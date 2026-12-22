@@ -33,6 +33,7 @@ use crate::{
 use oidc::Oidc;
 use token::{SessionToken, hash_from_request, random_id, removal_cookie};
 
+pub use oidc::watch_oidc_logins;
 pub use password::Password;
 pub use token::{SetupCode, random_bytes};
 

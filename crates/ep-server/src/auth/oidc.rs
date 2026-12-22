@@ -1,8 +1,10 @@
 //! Anmeldung über Keycloak oder einen anderen OIDC-Anbieter.
 //!
 //! Ablauf „Authorization Code“ mit PKCE. Der Browser bekommt nie ein Token des
-//! Anbieters zu sehen. Der Server prüft es, merkt sich Kennung, Name und Adminrolle
-//! und wirft es weg.
+//! Anbieters zu sehen. Der Server prüft es und merkt sich Kennung, Name und
+//! Adminrolle. Aufgehoben wird nur das Token zum Nachfragen, siehe [`recheck`].
+
+mod recheck;
 
 use std::{borrow::Cow, error::Error, time::Duration};
 
@@ -15,12 +17,12 @@ use axum::{
     response::{AppendHeaders, IntoResponse, Redirect},
 };
 use ep_core::{Account, AccountName, Id, KeycloakAdminRole, Person};
-use ep_store::OidcLogin;
+use ep_store::{OidcLogin, RefreshToken};
 use openidconnect::{
     AdditionalClaims, AuthenticationFlow, AuthorizationCode, Client, ClientId, ClientSecret,
     CsrfToken, EmptyExtraTokenFields, EndpointMaybeSet, EndpointNotSet, EndpointSet, IdTokenClaims,
-    IdTokenFields, Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, RequestTokenError,
-    Scope, StandardErrorResponse, StandardTokenResponse, TokenResponse,
+    IdTokenFields, Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl,
+    RequestTokenError, Scope, StandardErrorResponse, StandardTokenResponse, TokenResponse,
     core::{
         CoreAuthDisplay, CoreAuthPrompt, CoreErrorResponseType, CoreGenderClaim, CoreJsonWebKey,
         CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm, CoreProviderMetadata,
@@ -44,8 +46,14 @@ use crate::{
     server::AppState,
 };
 
+pub use recheck::watch_oidc_logins;
+
 /// So lange darf eine Antwort des Anbieters dauern.
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Damit gilt das Token zum Nachfragen, bis der Anbieter es widerruft. Ohne diese
+/// Angabe endet es bei Keycloak schon nach 30 Minuten Pause.
+const OFFLINE_SCOPE: &str = "offline_access";
 
 /// Alle Angaben im Token, die der Standard nicht kennt. Darunter sind die Rollen.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -55,6 +63,17 @@ impl AdditionalClaims for ExtraClaims {}
 
 pub type Claims = IdTokenClaims<ExtraClaims, CoreGenderClaim>;
 
+type OidcTokenResponse = StandardTokenResponse<
+    IdTokenFields<
+        ExtraClaims,
+        EmptyExtraTokenFields,
+        CoreGenderClaim,
+        CoreJweContentEncryptionAlgorithm,
+        CoreJwsSigningAlgorithm,
+    >,
+    CoreTokenType,
+>;
+
 type OidcClient = Client<
     ExtraClaims,
     CoreAuthDisplay,
@@ -63,16 +82,7 @@ type OidcClient = Client<
     CoreJsonWebKey,
     CoreAuthPrompt,
     StandardErrorResponse<CoreErrorResponseType>,
-    StandardTokenResponse<
-        IdTokenFields<
-            ExtraClaims,
-            EmptyExtraTokenFields,
-            CoreGenderClaim,
-            CoreJweContentEncryptionAlgorithm,
-            CoreJwsSigningAlgorithm,
-        >,
-        CoreTokenType,
-    >,
+    OidcTokenResponse,
     CoreTokenIntrospectionResponse,
     CoreRevocableToken,
     CoreRevocationErrorResponse,
@@ -138,13 +148,16 @@ impl Oidc {
 
     /// Fragt den Anbieter jedes Mal nach Adressen und Schlüsseln. So startet der
     /// Server auch ohne ihn, und neue Schlüssel gelten sofort.
-    async fn client(&self) -> Result<OidcClient, ApiError> {
-        let metadata = CoreProviderMetadata::discover_async(self.config.issuer.clone(), &self.http)
+    async fn metadata(&self) -> Result<CoreProviderMetadata, ApiError> {
+        CoreProviderMetadata::discover_async(self.config.issuer.clone(), &self.http)
             .await
-            .map_err(|error| unavailable(&error))?;
+            .map_err(|error| unavailable(&error))
+    }
+
+    fn client(&self, metadata: CoreProviderMetadata) -> OidcClient {
         let secret = self.config.client_secret.clone().map(ClientSecret::new);
         let client_id = ClientId::new(self.config.client_id.clone());
-        Ok(Client::from_provider_metadata(metadata, client_id, secret))
+        Client::from_provider_metadata(metadata, client_id, secret)
     }
 
     /// Was der Server sich aus den geprüften Angaben eines Tokens merkt.
@@ -210,6 +223,31 @@ fn account_name(text: &str) -> Option<AccountName> {
     AccountName::new(&text).ok()
 }
 
+fn offers_offline_tokens(metadata: &CoreProviderMetadata) -> bool {
+    metadata
+        .scopes_supported()
+        .is_some_and(|scopes| scopes.iter().any(|scope| scope.as_str() == OFFLINE_SCOPE))
+}
+
+/// Das Token zum Nachfragen, falls es lange genug gilt.
+///
+/// Ein kurzlebiges wäre schlimmer als keines: Sein Ablauf sähe später aus wie ein
+/// gesperrtes Konto.
+fn lasting_token(response: &OidcTokenResponse, was_requested: bool) -> Option<RefreshToken> {
+    // Fehlt die Angabe, hat der Anbieter alles Verlangte gewährt.
+    let is_lasting = response.scopes().map_or(was_requested, |scopes| {
+        scopes.iter().any(|scope| scope.as_str() == OFFLINE_SCOPE)
+    });
+    let token = response.refresh_token().filter(|_| is_lasting);
+    if token.is_none() {
+        warn!(
+            "Der Anmeldedienst erlaubt keine spätere Nachfrage. Eine entzogene Rolle \
+             oder Sperre wirkt bei dieser Sitzung erst bei der nächsten Anmeldung"
+        );
+    }
+    token.map(|token| RefreshToken(token.secret().clone()))
+}
+
 fn unavailable(cause: &(dyn Error + 'static)) -> ApiError {
     warn!(error = cause, "Der Anmeldedienst antwortet nicht richtig");
     ApiError::OidcUnavailable
@@ -236,7 +274,16 @@ pub async fn start(
     let redirect_url = oidc
         .redirect_url(&headers)
         .ok_or(ApiError::OidcUnknownAddress)?;
-    let client = oidc.client().await?;
+    let metadata = oidc.metadata().await?;
+    let mut scopes = vec![
+        // Enthält bei Keycloak den Benutzernamen.
+        Scope::new("profile".to_owned()),
+    ];
+    // Manche Anbieter lehnen unbekannte Angaben ab.
+    if offers_offline_tokens(&metadata) {
+        scopes.push(Scope::new(OFFLINE_SCOPE.to_owned()));
+    }
+    let client = oidc.client(metadata);
 
     let attempt = LoginAttempt::generate();
     let state = CsrfToken::new(attempt.derive("state"));
@@ -247,8 +294,7 @@ pub async fn start(
             move || state,
             move || nonce,
         )
-        // Enthält bei Keycloak den Benutzernamen.
-        .add_scope(Scope::new("profile".to_owned()))
+        .add_scopes(scopes)
         .set_pkce_challenge(PkceCodeChallenge::from_code_verifier_sha256(&verifier(
             &attempt,
         )))
@@ -297,7 +343,9 @@ pub async fn finish(
         return Err(ApiError::OidcFailed.into());
     };
 
-    let client = oidc.client().await?;
+    let metadata = oidc.metadata().await?;
+    let asked_for_lasting = offers_offline_tokens(&metadata);
+    let client = oidc.client(metadata);
     let response = client
         .exchange_code(AuthorizationCode::new(code))
         .map_err(|error| unavailable(&error))?
@@ -326,11 +374,18 @@ pub async fn finish(
         ApiError::OidcFailed
     })?;
 
+    let refresh_token = lasting_token(&response, asked_for_lasting);
     let token = SessionToken::generate();
     let now = now();
     state
         .store
-        .start_oidc_session(&login, &token.hash(), now, session_end(now))
+        .start_oidc_session(
+            &login,
+            &token.hash(),
+            refresh_token.as_ref(),
+            now,
+            session_end(now),
+        )
         .await?;
     Ok((
         AppendHeaders([

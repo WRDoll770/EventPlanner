@@ -17,7 +17,9 @@ mod store;
 mod sync;
 mod write;
 
-pub use accounts::{LocalLogin, LoginSource, OidcLogin, SessionOwner, TokenHash};
+pub use accounts::{
+    LocalLogin, LoginSource, OidcCheck, OidcLogin, RefreshToken, SessionOwner, TokenHash,
+};
 pub use content_hash::{ContentHash, HashingReader, ParseContentHashError};
 pub use error::StoreError;
 pub use file_error::FileStoreError;

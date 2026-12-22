@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Prüft die Anmeldung mit einem echten Keycloak: Adminrolle, Entzug der Rolle, zwei
-# Rücksprungadressen und den Ausfall von Keycloak.
+# Prüft die Anmeldung mit einem echten Keycloak: Adminrolle, Entzug der Rolle,
+# Sperre, zwei Rücksprungadressen und den Ausfall von Keycloak.
 #
 # Keycloak läuft in Docker. Liegt es entpackt auf dem Rechner, geht es mit
 # EP_TEST_KEYCLOAK_HOME=/pfad/zu/keycloak auch ohne. Alle Konten sind erfunden.
@@ -126,14 +126,57 @@ expect_session() {
     echo "$2 ist angemeldet, Admin: $3"
 }
 
-revoke_admin_role() {
-    local token user role
+# Liefert über $api und $user den Zugang zur Verwaltung und die Kennung von $1.
+find_user() {
+    local token
     token=$(curl --fail --silent --show-error --max-time 20 \
         --data "grant_type=password&client_id=admin-cli&username=admin&password=$password" \
         "$keycloak/realms/master/protocol/openid-connect/token" | jq --raw-output .access_token)
-    local api=("--fail" "--silent" "--show-error" "--max-time" "20" "--header" "Authorization: Bearer $token")
+    api=("--fail" "--silent" "--show-error" "--max-time" "20" "--header" "Authorization: Bearer $token")
     user=$(curl "${api[@]}" "$keycloak/admin/realms/team/users?username=$1&exact=true" |
         jq --raw-output '.[0].id')
+}
+
+block_user() {
+    find_user "$1"
+    curl "${api[@]}" --request PUT --json '{"enabled":false}' "$keycloak/admin/realms/team/users/$user"
+}
+
+# Tut so, als wäre die letzte Bestätigung von Keycloak lange her. Der Server fragt
+# dann gleich nach dem Start nach.
+restart_server_with_due_checks() {
+    stop_server
+    python3 - "$work/event-planner.db" <<'PYTHON'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as database:
+    database.execute("UPDATE oidc_logins SET checked_at = 0")
+PYTHON
+    start_server
+}
+
+session_status() {
+    curl --silent --max-time 10 --output /dev/null --write-out '%{http_code}' \
+        --cookie "$1" "${2:-$server}/api/session"
+}
+
+# Wartet, bis der Befehl die erwartete Ausgabe liefert.
+wait_until() {
+    local expected=$1
+    shift
+    for _ in $(seq 20); do
+        [ "$("$@")" != "$expected" ] || return 0
+        sleep 0.5
+    done
+    fail "„$*“ liefert nicht $expected"
+}
+
+is_admin() {
+    curl --silent --max-time 10 --cookie "$1" "$server/api/session" | jq --raw-output .is_admin
+}
+
+revoke_admin_role() {
+    local role
+    find_user "$1"
     role=$(curl "${api[@]}" "$keycloak/admin/realms/team/roles/planner-admin")
     curl "${api[@]}" --request DELETE --json "[$role]" \
         "$keycloak/admin/realms/team/users/$user/role-mappings/realm"
@@ -159,16 +202,35 @@ echo "Beide Rücksprungadressen gehen"
 status=$(curl --silent --max-time 20 --output /dev/null --write-out '%{http_code}' "$callback")
 [ "$status" = "400" ] || fail "Ein fremder Rücksprung endet mit $status"
 
-echo "== Rolle entzogen"
+echo "== Rolle entzogen, ohne neue Anmeldung"
 revoke_admin_role robin
+expect_session "$work/robin" robin true
+restart_server_with_due_checks
+wait_until false is_admin "$work/robin"
+expect_session "$work/robin" robin false
+
+echo "== Konto gesperrt"
+block_user sam
+expect_session "$work/sam" sam false
+restart_server_with_due_checks
+wait_until 401 session_status "$work/sam"
+wait_until 401 session_status "$work/sam2" http://127.0.0.1:18081
+echo "sam ist auf beiden Geräten abgemeldet"
+expect_session "$work/robin" robin false
+
+echo "== Neue Anmeldung nach dem Entzug"
 sign_in "$work/robin2" robin robins-test-passwort
 expect_session "$work/robin2" robin false
 expect_session "$work/robin" robin false
 
 echo "== Keycloak ausgefallen"
 stop_keycloak
-stop_server
-start_server
+unavailable='Der Anmeldedienst antwortet nicht richtig'
+! grep --quiet "$unavailable" "$work/server.log" || fail "Keycloak war schon vorher nicht erreichbar"
+restart_server_with_due_checks
+wait_until 0 sh -c "grep --quiet '$unavailable' '$work/server.log'; echo \$?"
+expect_session "$work/robin" robin false
+echo "Wer angemeldet ist, bleibt es"
 [ "$(post /api/session '{"name":"Kim","password":"'$password'"}')" = "204" ] ||
     fail "Die lokale Anmeldung geht ohne Keycloak nicht"
 echo "Die lokale Anmeldung geht"
