@@ -25,6 +25,8 @@ enum Step {
     Choose,
     SetUp(ServerInfo),
     SignIn(ServerInfo),
+    /// Ohne HTTPS verwirft der Browser das Cookie der Anmeldung.
+    NeedsHttps,
     Unreachable,
     /// Direkt nach der Ersteinrichtung.
     OfferLoginService,
@@ -63,6 +65,7 @@ pub fn Access() -> impl IntoView {
         Step::Choose => view! { <Choose step /> }.into_any(),
         Step::SetUp(info) => view! { <SetUp info step /> }.into_any(),
         Step::SignIn(info) => view! { <SignIn info step /> }.into_any(),
+        Step::NeedsHttps => view! { <NeedsHttps /> }.into_any(),
         Step::Unreachable => {
             document().set_title("Server nicht erreichbar, Event Planner");
             view! {
@@ -123,6 +126,7 @@ async fn next_step() -> Step {
             Step::Open(None)
         }
         Err(ApiError::NotSignedIn) => match api::server_info().await {
+            Ok(_) if !is_desktop_app() && !window().is_secure_context() => Step::NeedsHttps,
             Ok(info) if info.is_set_up => Step::SignIn(info),
             Ok(info) => Step::SetUp(info),
             Err(_) => Step::Unreachable,
@@ -234,6 +238,27 @@ fn Gate(title: &'static str, children: Children) -> impl IntoView {
             {children()}
             <ThemeChoice />
         </main>
+    }
+}
+
+/// Kommt vor jedem Eingabefeld. Sonst ginge das Passwort erst offen durchs Netz.
+#[component]
+fn NeedsHttps() -> impl IntoView {
+    document().set_title("HTTPS fehlt, Event Planner");
+    view! {
+        <Gate title="Hier geht es nur mit HTTPS">
+            <p>
+                "Diese Seite ist nicht verschlüsselt geöffnet. Dein Passwort könnte im Netz "
+                "mitgelesen werden, und der Browser merkt sich die Anmeldung so nicht."
+            </p>
+            <p>
+                "Öffne die Adresse, die mit " <b>"https://"</b>
+                " beginnt. Kennst du sie nicht, frag die Person, die den Server betreibt."
+            </p>
+            <p class="hint">
+                "Sitzt du direkt am Rechner mit dem Server, geht statt der Adresse auch „localhost“."
+            </p>
+        </Gate>
     }
 }
 

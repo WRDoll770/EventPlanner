@@ -1,7 +1,7 @@
 // Klicktests für Ersteinrichtung, Anmelden und Abmelden mit dem echten Server.
 import assert from "node:assert/strict";
 
-import { PASSWORD, assertFitsPhone, button, createAccount, createProject, heading, scenario, serveApp, setUp, signIn, signOut } from "./browser.mjs";
+import { OTHER_NAME, PASSWORD, assertFitsPhone, button, createAccount, createProject, heading, scenario, serveApp, setUp, signIn, signOut } from "./browser.mjs";
 
 scenario("Der Server lässt sich im Browser einrichten, Fehler werden erklärt", async ({ open, server }) => {
   const page = await open();
@@ -105,3 +105,21 @@ scenario("Ohne Server und ohne Anmeldung erklärt die Seite, was fehlt", async (
   await button(page, "Noch einmal versuchen").click();
   await heading(page, "Anmelden").waitFor();
 }, { serve: serveApp });
+
+scenario("Ohne HTTPS erklärt die Seite das Problem, bevor jemand etwas eintippt", async ({ open, server, anotherBrowser }) => {
+  const unsafe = await (await anotherBrowser()).open();
+  const address = server.url.replace("127.0.0.1", OTHER_NAME);
+  const isExplained = async () => {
+    await unsafe.goto(address);
+    await heading(unsafe, "Hier geht es nur mit HTTPS").waitFor();
+    assert.equal(await unsafe.locator("input").count(), 0);
+  };
+  await isExplained();
+  await assertFitsPhone(unsafe);
+
+  // Am Rechner selbst geht es wie bisher, auch über den Namen.
+  const page = await open();
+  await page.goto(server.url.replace("127.0.0.1", "localhost"));
+  await setUp(page, server);
+  await isExplained();
+}, { serve: serveApp, viewport: { width: 390, height: 844 } });
