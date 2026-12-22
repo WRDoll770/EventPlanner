@@ -7,6 +7,7 @@ use crate::{
     app::App,
     form::{Field, described, focus},
     session::{self, Account, Connection, Session, use_session},
+    state::app_state,
     theme::ThemeChoice,
 };
 
@@ -17,7 +18,7 @@ enum Step {
     SignIn(ServerInfo),
     Unreachable,
     /// `None` heißt, dass es hier keinen Server gibt.
-    Open(Option<Account>, Connection),
+    Open(Option<Account>),
 }
 
 /// Entscheidet, ob sich erst jemand anmelden muss.
@@ -26,7 +27,7 @@ pub fn Access() -> impl IntoView {
     // Wer hier schon angemeldet war, kann sofort und auch ohne Netz arbeiten. Ob
     // die Sitzung noch gilt, klärt sich danach.
     let step = RwSignal::new(match session::remembered() {
-        Some(account) => Step::Open(Some(account), Connection::Online),
+        Some(account) => Step::Open(Some(account)),
         None => Step::Checking,
     });
     let check = move || {
@@ -58,8 +59,8 @@ pub fn Access() -> impl IntoView {
             }
             .into_any()
         }
-        Step::Open(account, connection) => {
-            provide_context(Session::start(account, connection));
+        Step::Open(account) => {
+            provide_context(Session::start(account));
             view! { <App /> }.into_any()
         }
     }
@@ -67,13 +68,13 @@ pub fn Access() -> impl IntoView {
 
 async fn next_step() -> Step {
     match api::session().await {
-        Ok(account) => {
-            session::remember(&account);
-            Step::Open(Some(account), Connection::Online)
+        Ok(info) => {
+            session::remember(&info.account);
+            Step::Open(Some(info.account))
         }
         Err(ApiError::NoServer) => {
             session::remember_no_server();
-            Step::Open(None, Connection::NoServer)
+            Step::Open(None)
         }
         Err(ApiError::NotSignedIn) => match api::server_info().await {
             Ok(info) if info.is_set_up => Step::SignIn(info),
@@ -81,7 +82,7 @@ async fn next_step() -> Step {
             Err(_) => Step::Unreachable,
         },
         // Ohne Netz startet auch eine Website, zu der nie ein Server gehörte.
-        Err(_) if session::has_no_server() => Step::Open(None, Connection::NoServer),
+        Err(_) if session::has_no_server() => Step::Open(None),
         Err(_) => Step::Unreachable,
     }
 }
@@ -225,24 +226,59 @@ fn SetUp(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
     }
 }
 
-/// Steht über der Seite, wenn die Anmeldung nicht mehr gilt. Die Arbeit geht
-/// weiter, denn alles liegt in diesem Browser.
+/// Steht über der Seite, wenn beim Abgleich jemand etwas tun muss. Die Arbeit
+/// geht weiter, denn alles liegt auch in diesem Browser.
 #[component]
-pub fn ExpiredHint() -> impl IntoView {
+pub fn ConnectionHint() -> impl IntoView {
     let session = use_session();
+    let state = app_state();
     let sign_in_again = move |_| {
         session::forget();
         let _ = window().location().reload();
     };
-    view! {
-        <Show when=move || session.connection.get() == Connection::Expired>
-            <div class="alert" role="alert">
-                <p>
-                    "Du bist nicht mehr angemeldet. Deine Einträge bleiben in diesem Browser, "
-                    "bis du dich wieder anmeldest."
-                </p>
-                <button class="button" on:click=sign_in_again>"Neu anmelden"</button>
-            </div>
-        </Show>
+    let trust = move |_| {
+        spawn_local(async move {
+            match state.trust_new_server().await {
+                Ok(()) => session.connection.set(Connection::Connecting),
+                Err(error) => state.alert.set(Some(error.to_string())),
+            }
+        });
+    };
+    move || {
+        match session.connection.get() {
+        Connection::Expired => Some(
+            view! {
+                <div class="alert" role="alert">
+                    <p>
+                        "Du bist nicht mehr angemeldet. Deine Einträge bleiben in diesem Browser, "
+                        "bis du dich wieder anmeldest."
+                    </p>
+                    <button class="button" on:click=sign_in_again>"Neu anmelden"</button>
+                </div>
+            }
+            .into_any(),
+        ),
+        Connection::OtherServer => Some(
+            view! {
+                <div class="alert" role="alert">
+                    <p>
+                        "Unter dieser Adresse antwortet ein anderer Server als bisher, darum ruht der "
+                        "Abgleich. Frag einen Admin, ob der Server neu aufgesetzt wurde."
+                    </p>
+                    <button class="button" on:click=trust>"Neuem Server vertrauen"</button>
+                </div>
+            }
+            .into_any(),
+        ),
+        Connection::Failing => session.problem.get().map(|problem| {
+            view! {
+                <div class="alert" role="alert">
+                    <p>{format!("Der Abgleich klappt gerade nicht. {problem}")}</p>
+                </div>
+            }
+            .into_any()
+        }),
+        _ => None,
+    }
     }
 }

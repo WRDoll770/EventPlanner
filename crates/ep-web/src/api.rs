@@ -59,13 +59,23 @@ pub async fn server_info() -> Result<ServerInfo, ApiError> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub account: Account,
+    pub is_admin: bool,
+}
+
 /// Wer in diesem Browser angemeldet ist.
-pub async fn session() -> Result<Account, ApiError> {
+pub async fn session() -> Result<SessionInfo, ApiError> {
     let answer = send("GET", "api/session", &[]).await?;
     let text = |name| field(&answer, name).and_then(|value| value.as_string());
     let id = text("id").and_then(|id| id.parse().ok());
-    match (id, text("name")) {
-        (Some(id), Some(name)) => Ok(Account { id, name }),
+    let is_admin = field(&answer, "is_admin").and_then(|value| value.as_bool());
+    match (id, text("name"), is_admin) {
+        (Some(id), Some(name), Some(is_admin)) => Ok(SessionInfo {
+            account: Account { id, name },
+            is_admin,
+        }),
         _ => Err(ApiError::Unreachable),
     }
 }

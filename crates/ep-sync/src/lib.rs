@@ -13,6 +13,7 @@ mod hex;
 mod key;
 mod message;
 mod receipt;
+mod retry;
 
 pub use key::{BadSignature, PublicKey, SecretKey};
 pub use message::{
@@ -20,3 +21,4 @@ pub use message::{
     choose_version, limits,
 };
 pub use receipt::{EntryDigest, Handshake, Receipt, RefusalReceipt, SignedEntry, Standing};
+pub use retry::Retry;

@@ -2,7 +2,6 @@
 
 mod address;
 mod connection;
-mod retry;
 
 use std::{error::Error, fmt, sync::Arc, time::Duration};
 
@@ -14,10 +13,9 @@ use tokio::{
 };
 use tracing::{info, warn};
 
-use crate::{BadSignature, Fault, SecretKey};
+use crate::{BadSignature, Fault, Retry, SecretKey};
 use address::Address;
 use connection::Connection;
-use retry::Retry;
 
 pub use address::BadAddress;
 

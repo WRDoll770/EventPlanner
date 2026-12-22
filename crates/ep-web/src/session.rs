@@ -1,14 +1,7 @@
 //! Wer angemeldet ist und ob der Hauptserver erreichbar ist.
 
-use std::time::Duration;
-
 use ep_core::Id;
-use leptos::{ev, prelude::*, task::spawn_local};
-
-use crate::api::{self, ApiError};
-
-/// So oft fragt die Seite nach, solange sie offline ist.
-const RETRY_PAUSE: Duration = Duration::from_secs(30);
+use leptos::{ev, prelude::*};
 
 // Diese Namen stehen im Speicher des Browsers. Dort steht nie ein Geheimnis: Die
 // Sitzung liegt in einem Cookie, das die Seite nicht lesen kann.
@@ -29,10 +22,16 @@ pub struct Account {
 pub enum Connection {
     /// Die Website läuft für sich allein, ohne Hauptserver und Konto.
     NoServer,
+    Connecting,
+    /// Änderungen gehen sofort in beide Richtungen.
     Online,
     Offline,
     /// Der Server ist erreichbar, kennt die Anmeldung aber nicht mehr.
     Expired,
+    /// Unter der Adresse antwortet ein anderer Server als bisher.
+    OtherServer,
+    /// Der Abgleich scheitert an etwas anderem, siehe [`Session::problem`].
+    Failing,
 }
 
 /// Sitzung, mit der die Seite gerade arbeitet. Das Konto wechselt nur durch
@@ -41,20 +40,29 @@ pub enum Connection {
 pub struct Session {
     account: StoredValue<Option<Account>>,
     pub connection: RwSignal<Connection>,
+    /// Woran der Abgleich scheitert, falls die Person davon wissen muss.
+    pub problem: RwSignal<Option<String>>,
 }
 
 impl Session {
-    /// Beginnt zu arbeiten und behält die Verbindung im Blick. `None` heißt, dass
-    /// es keinen Server gibt.
-    pub fn start(account: Option<Account>, connection: Connection) -> Self {
-        let session = Self {
-            account: StoredValue::new(account),
-            connection: RwSignal::new(connection),
-        };
-        if session.account().is_some() {
-            session.watch();
+    /// `None` heißt, dass es keinen Server gibt.
+    pub fn start(account: Option<Account>) -> Self {
+        if account.is_some() {
+            // Nach dem Abmelden soll auch in anderen Tabs nichts mehr zu sehen sein.
+            let _ = window_event_listener(ev::storage, move |event| {
+                if event.key().as_deref() == Some(SIGNED_OUT) {
+                    let _ = window().location().reload();
+                }
+            });
         }
-        session
+        Self {
+            connection: RwSignal::new(match account {
+                Some(_) => Connection::Connecting,
+                None => Connection::NoServer,
+            }),
+            account: StoredValue::new(account),
+            problem: RwSignal::new(None),
+        }
     }
 
     pub fn account(self) -> Option<Account> {
@@ -63,52 +71,6 @@ impl Session {
 
     pub fn account_id(self) -> Option<Id> {
         self.account().map(|account| account.id)
-    }
-
-    fn watch(self) {
-        let check = move || spawn_local(self.check());
-        check();
-        let listeners = [
-            window_event_listener(ev::online, move |_| check()),
-            window_event_listener(ev::offline, move |_| check()),
-            window_event_listener(ev::focus, move |_| check()),
-            // Nach dem Abmelden soll auch in anderen Tabs nichts mehr zu sehen sein.
-            window_event_listener(ev::storage, move |event| {
-                if event.key().as_deref() == Some(SIGNED_OUT) {
-                    let _ = window().location().reload();
-                }
-            }),
-        ];
-        let timer = set_interval_with_handle(
-            move || {
-                if self.connection.get_untracked() == Connection::Offline {
-                    check();
-                }
-            },
-            RETRY_PAUSE,
-        );
-        on_cleanup(move || {
-            listeners.into_iter().for_each(|listener| listener.remove());
-            if let Ok(timer) = timer {
-                timer.clear();
-            }
-        });
-    }
-
-    async fn check(self) {
-        let connection = match api::session().await {
-            Ok(account) if Some(account.id) != self.account_id() => {
-                // In einem anderen Tab hat sich jemand anderes angemeldet.
-                Connection::Expired
-            }
-            Ok(account) => {
-                remember(&account);
-                Connection::Online
-            }
-            Err(ApiError::NotSignedIn) => Connection::Expired,
-            Err(_) => Connection::Offline,
-        };
-        self.connection.set(connection);
     }
 }
 

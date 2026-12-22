@@ -1,6 +1,6 @@
 # Website
 
-Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit gibt es Projekte mit Checkliste, Material mit einzelnen Geräten, Packlisten, den Stromplaner, den DMX-Planer, ein Wiki und die Auswahl bei Konflikten. Projekte lassen sich als Kalenderdatei (`.ics`) herunterladen, auch ohne Netz. Liefert der Hauptserver die Website aus, meldet man sich dort an. Die Einträge liegen aber noch nur im Browser, das Senden an den Server fehlt (#21).
+Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit gibt es Projekte mit Checkliste, Material mit einzelnen Geräten, Packlisten, den Stromplaner, den DMX-Planer, ein Wiki und die Auswahl bei Konflikten. Projekte lassen sich als Kalenderdatei (`.ics`) herunterladen, auch ohne Netz. Liefert der Hauptserver die Website aus, meldet man sich dort an. Die Einträge gleichen sich dann mit ihm ab, siehe [ABGLEICH.md](../../docs/ABGLEICH.md). Ohne Hauptserver bleibt alles in diesem Browser.
 
 ## Starten
 
@@ -45,6 +45,7 @@ npm test
 - `src/dmx/view.rs` rechnet zwischen Bildpunkten und Metern um, `src/dmx/map.rs` zeichnet die Draufsicht als SVG.
 - `ep-web-store` speichert die Änderungen im Browser. Es kennt Leptos nicht.
 - `src/access.rs` zeigt Einrichtung und Anmeldung, `src/session.rs` weiß, wer angemeldet und ob der Server erreichbar ist.
+- `src/sync.rs` gleicht mit dem Hauptserver ab, `src/refused.rs` zeigt, was er abgelehnt hat.
 - `src/state.rs` hält den gemeinsamen Zustand, die übrigen Dateien sind Seiten und Fenster.
 - `src/markdown.rs` zeigt den Text des Wikis an. Er gilt als fremd, darum entsteht daraus nie HTML als Text. Bitte dort kein `inner_html` einbauen.
 - `sw.js` lässt die Seite ohne Netz starten. Browser verlangen dafür HTTPS oder `localhost`.
@@ -54,7 +55,7 @@ npm test
 
 Die Regeln stehen in `ep-core`. `Snapshot::current` enthält nur, was gerade gilt, auch vorläufig. Daraus lesen alle Seiten Projekte, Material und Packlisten. `Snapshot::history` enthält alle Änderungen und ist für Verläufe da.
 
-Konflikte entstehen erst, wenn Änderungen anderer Personen in den Browser kommen. Dafür fehlt noch der Abgleich. Er muss in die Datenbank des Kontos eintragen, `event-planner-` und dahinter die Kennung:
+Konflikte entstehen erst, wenn Änderungen anderer Personen in den Browser kommen. Der Abgleich trägt sie in die Datenbank des Kontos ein, `event-planner-` und dahinter die Kennung:
 
 | Wo | Was |
 | --- | --- |

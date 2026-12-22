@@ -1,7 +1,7 @@
 use leptos::{ev, html, prelude::*};
 
 use crate::{
-    access::ExpiredHint,
+    access::ConnectionHint,
     browser::current_route,
     conflict_page::ConflictPage,
     delete_dialog::DeleteDialog,
@@ -15,6 +15,7 @@ use crate::{
     project_page::{ProjectPage, Tab},
     protection::ProtectionHint,
     quantity_dialog::QuantityDialog,
+    refused::RefusedHint,
     route::Route,
     session::{Connection, use_session},
     sign_out_dialog::SignOutDialog,
@@ -33,7 +34,7 @@ use crate::{
 
 #[component]
 pub fn App() -> impl IntoView {
-    let state = AppState::start(use_session().account_id());
+    let state = AppState::start(use_session());
     provide_context(state);
     let route = RwSignal::new(current_route());
     let listener = window_event_listener(ev::hashchange, move |_| route.set(current_route()));
@@ -72,7 +73,8 @@ pub fn App() -> impl IntoView {
                         <button class="button" on:click=move |_| state.alert.set(None)>"Schließen"</button>
                     </div>
                 })}
-                <ExpiredHint />
+                <ConnectionHint />
+                <RefusedHint />
                 <ProtectionHint />
                 {move || match shown.get() {
                     Shown::Loading => view! { <p class="empty">"Wird geladen …"</p> }.into_any(),
@@ -216,9 +218,11 @@ fn StorageStatus() -> impl IntoView {
     let session = use_session();
     let place = move || match session.connection.get() {
         Connection::NoServer => "Nur in diesem Browser",
+        Connection::Connecting => "Verbindet sich",
         Connection::Online => "Verbunden",
         Connection::Offline => "Offline",
         Connection::Expired => "Nicht angemeldet",
+        Connection::OtherServer | Connection::Failing => "Abgleich gestört",
     };
     let entries = move || {
         let waiting = state.waiting.get();
@@ -229,7 +233,7 @@ fn StorageStatus() -> impl IntoView {
         );
         match (waiting, session.connection.get()) {
             (0, Connection::NoServer) => "Noch kein Server verbunden".to_owned(),
-            (0, _) => "Nichts wartet auf den Server".to_owned(),
+            (0, _) => "Alles ist auf dem Server".to_owned(),
             (_, Connection::NoServer) => format!("{text} auf einen Server"),
             _ => format!("{text} auf den Server"),
         }

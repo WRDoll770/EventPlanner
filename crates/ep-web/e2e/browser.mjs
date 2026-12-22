@@ -44,7 +44,7 @@ const SERVER = new URL("../../../target/debug/ep-server", import.meta.url);
 
 /**
  * Startet den echten Hauptserver mit leerer Datenbank. `code` richtet ihn ein.
- * Nach `stop` startet `restart` ihn unter derselben Adresse wieder.
+ * `data` ist sein Datenordner. Nach `halt` startet `restart` ihn unter derselben Adresse wieder.
  */
 export async function serveApp() {
   const data = await mkdtemp(join(tmpdir(), "ep-web-e2e-"));
@@ -76,6 +76,7 @@ export async function serveApp() {
   return {
     url: `http://${address}/`,
     code,
+    data,
     halt,
     restart: () => start(address),
     stop: async () => {
@@ -173,3 +174,40 @@ export async function assertFitsPhone(page) {
   });
   assert.deepEqual(problems, []);
 }
+
+export const PASSWORD = "nur-fuer-diesen-test";
+
+/** Legt den Admin Kim über die Seite an. Danach ist Kim angemeldet. */
+export async function setUp(page, server) {
+  await heading(page, "Server einrichten").waitFor();
+  await page.getByLabel("Einmalcode").fill(server.code);
+  await page.getByLabel("Name").fill("Kim");
+  await page.getByLabel("Passwort, mindestens 12 Zeichen").fill(PASSWORD);
+  await page.getByLabel("Passwort wiederholen").fill(PASSWORD);
+  await button(page, "Einrichten").click();
+  await heading(page, "Projekte").waitFor();
+}
+
+export async function signIn(page, name, password = PASSWORD) {
+  await heading(page, "Anmelden").waitFor();
+  await page.getByLabel("Name").fill(name);
+  await page.getByLabel("Passwort").fill(password);
+  await button(page, "Anmelden").click();
+}
+
+export const signOut = async (page, confirm) => {
+  await button(page, "Abmelden").click();
+  await page.getByRole("dialog").getByRole("button", { name: confirm }).click();
+  await heading(page, "Anmelden").waitFor();
+};
+
+/** Legt über die Schnittstelle ein weiteres Konto an, eine Seite dafür fehlt noch. */
+export const createAccount = (page, name) =>
+  page.evaluate(
+    async ([name, password]) => {
+      const headers = { "content-type": "application/json" };
+      const answer = await fetch("api/accounts", { method: "POST", headers, body: JSON.stringify({ name, password }) });
+      if (!answer.ok) throw new Error(`Status ${answer.status}`);
+    },
+    [name, PASSWORD],
+  );

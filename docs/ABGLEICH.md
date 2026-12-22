@@ -1,6 +1,6 @@
 # Abgleich zwischen Gerät und Hauptserver
 
-> **Stand:** Gebaut für einen Hauptserver und die Desktop-Apps (#19). Die Website nutzt dieselben Nachrichten, ihre Seite der Verbindung fehlt noch. Der Wechsel zwischen zwei Hauptservern kommt mit #80 bis #83, der temporäre Server mit #30.
+> **Stand:** Gebaut für einen Hauptserver, die Desktop-Apps (#19) und die Website (#21). Der Wechsel zwischen zwei Hauptservern kommt mit #80 bis #83, der temporäre Server mit #30.
 
 Der Ablauf folgt den Regeln aus [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md).
 
@@ -11,6 +11,7 @@ Der Ablauf folgt den Regeln aus [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md).
 | Verbindung des Geräts, nur mit `features = ["client"]` | `ep-sync`, `client.rs` |
 | Verbindung des Servers, `GET /api/sync` | `ep-server`, `sync.rs` |
 | Dauerhaft Gespeichertes | `ep-store`, `sync.rs` |
+| Dasselbe für die Website | Verbindung in `ep-web`, `sync.rs`, Gespeichertes in `ep-web-store`, `sync.rs` |
 
 ## So nutzt ihn eine App
 
@@ -19,6 +20,14 @@ Der Ablauf folgt den Regeln aus [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md).
 3. Eigene Änderungen mit `Store::save` speichern, Entscheidungen mit `Store::save_decision`, danach `SyncClient::wake` aufrufen.
 4. `SyncClient::status` zeigt, ob das Gerät verbunden ist und warum nicht. Steigt dort `revision`, gibt es Neues: `Store::snapshot` und `Store::refused` neu laden.
 5. Abgelehntes aus `Store::refused` mit dem Grund anzeigen. Erst `Store::discard_refused` löscht es, auf Wunsch der Person.
+
+## Unterschiede bei der Website
+
+- Der Abgleich beginnt nach dem Anmelden von selbst. Jeder offene Tab hat eine eigene Verbindung, alle teilen sich Datenbank und Schlüssel. Beim Speichern prüft jeder Tab in derselben Transaktion, was schon da ist. Deshalb kommt nichts doppelt an, und es entsteht keine Lücke.
+- Beim WebSocket verrät der Browser nicht, warum ein Server ablehnt, und zeigt die Lebenszeichen nicht. Die Seite fragt deshalb vor dem Verbinden und danach alle 30 Sekunden `GET /api/session`.
+- Der geheime Schlüssel liegt in der Datenbank des Browsers. Lesen kann ihn nur diese Website, aber auch jedes Skript, das in ihr läuft.
+- Von einem Hauptserver, der nur einspringt, zeigt die Website fremde Änderungen erst, wenn sie endgültig bestätigt sind. Eigene bleiben im Postausgang.
+- Ob die Person Konflikte entscheiden darf, weiß die Website bisher nur von Admins. Die Einzelrechte kommen mit #26, ebenso die Namen anderer Personen.
 
 ## Ablauf
 

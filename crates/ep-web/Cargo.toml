@@ -14,8 +14,11 @@ workspace = true
 ep-calendar = { path = "../ep-calendar" }
 ep-core = { path = "../ep-core" }
 ep-planner = { path = "../ep-planner" }
+ep-sync = { path = "../ep-sync" }
 ep-web-store = { path = "../ep-web-store" }
 console_error_panic_hook = "0.1.7"
+futures-channel = "0.3.34"
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 js-sys = "0.3.107"
 leptos = { version = "0.8.23", features = ["csr"] }
 planner-core = { path = "../planner-core" }
@@ -41,6 +44,7 @@ features = [
   "HtmlInputElement",
   "HtmlTextAreaElement",
   "Location",
+  "MessageEvent",
   "MouseEvent",
   "Navigator",
   "Node",
@@ -53,6 +57,7 @@ features = [
   "StorageManager",
   "Url",
   "ValidityState",
+  "WebSocket",
   "WheelEvent",
   "Window",
 ]
