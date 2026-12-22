@@ -3,7 +3,7 @@ use std::{fs::OpenOptions, io, path::Path, sync::Arc, time::Duration};
 use ep_core::{Change, ChangeContent, History};
 use futures_util::TryStreamExt;
 use sqlx::{
-    Row, SqliteConnection, SqlitePool,
+    ConnectOptions, Connection, Row, SqliteConnection, SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
 };
 use tokio::sync::{Mutex, watch};
@@ -153,7 +153,17 @@ impl Store {
     ///
     /// Gespeicherte Änderungen sind auch ohne diesen Aufruf sicher.
     pub async fn close(self) {
+        let options = self.pool.connect_options();
         self.pool.close().await;
+        // Nur die letzte Verbindung räumt die Dateien `-wal` und `-shm` weg.
+        // Schließen zwei im selben Moment, hält sich keine für die letzte.
+        // Diese hier ist allein. Klappt es nicht, bleiben die Dateien liegen,
+        // und das nächste Öffnen übernimmt sie.
+        if let Ok(mut connection) = options.connect().await {
+            let read = sqlx::query("SELECT count(*) FROM sqlite_schema");
+            let _ = read.execute(&mut connection).await;
+            let _ = connection.close().await;
+        }
     }
 }
 
