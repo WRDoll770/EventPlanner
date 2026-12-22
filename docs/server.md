@@ -47,7 +47,7 @@ curl --json @setup.json http://localhost:8080/api/setup
 rm setup.json
 ```
 
-Danach ist die Einrichtung dauerhaft geschlossen. Es gibt keinen Weg, das Passwort des Admins ohne das alte zurückzusetzen. Bewahre es gut auf.
+Danach ist die Einrichtung dauerhaft geschlossen. Was bei einem vergessenen Passwort hilft, steht unter [Passwort vergessen](#passwort-vergessen).
 
 ## Konten und Anmeldung
 
@@ -61,12 +61,29 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `DELETE /api/session` | | alle | meldet dieses Gerät ab |
 | `PUT /api/password` | `current_password`, `new_password` | Angemeldete | ändert das eigene Passwort und meldet alle anderen Geräte ab |
 | `POST /api/accounts` | `name`, `password` | Admin | legt ein Konto ohne Rechte an |
+| `PUT /api/accounts/password` | `name`, `new_password` | Admin | setzt das Passwort eines anderen lokalen Kontos neu und meldet alle seine Geräte ab |
 
 - Passwörter haben 12 bis 256 Zeichen. Bei Namen zählt die Groß- und Kleinschreibung nicht.
 - Nach 5 Fehlversuchen wartet ein Name 5 Sekunden, danach immer länger, höchstens 60. Der Server antwortet dann mit `429`. Wer schon angemeldet ist, merkt davon nichts.
 - Ein Gerät bleibt angemeldet, bis es sich 14 Tage lang nicht gemeldet hat.
 - Das Cookie überträgt der Browser nur verschlüsselt oder an `localhost`. Von anderen Geräten aus geht die Anmeldung im Browser deshalb nur über HTTPS.
 - Keine Adresse macht ein Konto zum Admin.
+
+## Passwort vergessen
+
+**Lokaler Admin:** Sein Passwort lässt sich nur direkt auf dem Server neu setzen, während der Server läuft:
+
+```sh
+docker compose exec server ep-server reset-admin-password
+```
+
+Der Befehl zeigt den Namen des Kontos und fragt zweimal nach dem neuen Passwort. Beim Tippen siehst du nichts. So steht es weder im Protokoll noch im Verlauf der Befehle. Danach sind alle Geräte dieses Kontos abgemeldet. Einen neuen Admin legt der Befehl nicht an. Ist der Server noch nicht eingerichtet, lehnt er ab.
+
+Ohne Docker heißt der Befehl `ep-server reset-admin-password` und braucht dasselbe `EP_DATA_DIR` wie der Server. Führ ihn mit demselben Benutzer aus. Skripte können das Passwort als erste Zeile über die Standardeingabe schicken.
+
+**Andere lokale Konten:** Ein Admin setzt ein neues Passwort über `PUT /api/accounts/password`. Beim lokalen Admin lehnt der Server das immer ab, auch wenn ein Admin aus Keycloak fragt.
+
+**Konten aus Keycloak:** Ihr Passwort kennt nur Keycloak. Es lässt sich nur dort ändern.
 
 ## Daten
 

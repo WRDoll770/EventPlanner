@@ -200,3 +200,25 @@ fn only_admins_create_accounts_and_new_ones_have_no_rights() {
         );
     }
 }
+
+#[test]
+fn admins_reset_every_password_except_the_local_admins() {
+    let setup = completed_setup();
+    let role = KeycloakAdminRole::from_verified_token(&["admin"], "admin");
+    let from_keycloak =
+        Person::from_keycloak_login(Account::new(OTHER, PermissionSet::EMPTY), role);
+    for admin in [local(ADMIN, PermissionSet::EMPTY), from_keycloak] {
+        assert_eq!(admin.check_password_reset(USER, &setup), Ok(()));
+        assert_eq!(
+            admin.check_password_reset(ADMIN, &setup),
+            Err(Denied::LocalAdminPassword)
+        );
+    }
+    let user = local(USER, Permission::ALL.into_iter().collect());
+    for target in [ADMIN, USER, OTHER] {
+        assert_eq!(
+            user.check_password_reset(target, &setup),
+            Err(Denied::NotAdmin)
+        );
+    }
+}

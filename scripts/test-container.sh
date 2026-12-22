@@ -83,6 +83,13 @@ setup='{"code":"'$code'","name":"Kim","password":"nur-fuer-diesen-test"}'
 [ "$(post /api/setup "$setup")" = "409" ] || fail "Eine zweite Einrichtung ist möglich"
 expect_login "Nach der Einrichtung"
 
+echo "== Passwort des Admins neu setzen"
+echo "nur-fuer-diesen-test-2" | compose exec -T server ep-server reset-admin-password
+[ "$(post /api/session '{"name":"Kim","password":"nur-fuer-diesen-test"}')" = "401" ] ||
+    fail "Das alte Passwort gilt noch"
+echo "nur-fuer-diesen-test" | compose exec -T server ep-server reset-admin-password
+expect_login "Nach dem Zurücksetzen"
+
 echo "== Absturz"
 compose kill
 start
