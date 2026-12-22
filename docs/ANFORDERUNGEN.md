@@ -66,6 +66,14 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Haben zwei Nutzer verschiedene Stände, gilt der neueste.
 - Ist ein Admin beteiligt, wird er gefragt: „keep mine“, „keep specific“ oder „keep user“.
 - Dürfen mehrere Personen entscheiden, gilt die erste Entscheidung.
+- Wurden in zwei Ständen verschiedene Dateien geändert, hinzugefügt oder gelöscht, wird beides übernommen. Nur bei derselben Datei gilt die neueste Fassung, oder es wird gefragt.
+- Wer gefragt wird, sieht beide Fassungen einer Datei:
+  - Textdateien wie XML und JSON nebeneinander mit markierten Unterschieden, wie bei Git
+  - Fotos und andere anzeigbare Dateien nebeneinander
+  - ZIP-Dateien vorübergehend entpackt, mit Blick auf die Dateien darin
+  - alle anderen mit Name, Zeitpunkt, Größe und Person
+- Jede Fassung lässt sich herunterladen und am eigenen Rechner prüfen.
+- Der Vergleich lässt sich schließen, ohne zu entscheiden. Dann ändert sich nichts, und die Frage bleibt offen.
 
 ## 10. Temporärer Server im lokalen Netz
 

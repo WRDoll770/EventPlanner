@@ -90,6 +90,36 @@ Ein Konflikt entsteht nur, wenn zwei Personen dasselbe Feld geändert haben, ohn
 - Wer eine schon getroffene Entscheidung noch nicht kannte, ersetzt sie nicht. Es entsteht eine neue Frage.
 - Gelöschtes kommt nur zurück, wenn es jemand bewusst wiederherstellt. Eine Löschung, die dabei nicht bekannt war, gilt weiter. Ist jemand mit dem Recht beteiligt, wird gefragt.
 
+### Dateien
+
+Jede Datei und jeder Ordner ist ein eigenes Objekt im Verlauf. Der Inhalt ist ein Feld mit Prüfsumme und Größe. Die Konfliktregeln oben gelten dadurch je Datei, und Arbeit an verschiedenen Dateien stört sich nie.
+
+| Lage | Ergebnis |
+| --- | --- |
+| Verschiedene Dateien geändert, hinzugefügt oder gelöscht | Alles wird übernommen. |
+| Zwei neue Dateien mit demselben Namen im selben Ordner | Beide bleiben. Die Oberfläche unterscheidet sie durch einen Zusatz. |
+| Ordner gelöscht, gleichzeitig eine neue Datei darin angelegt | Die neue Datei bleibt und wandert an die Stelle, die `FileTree::from_merged` bestimmt. |
+| Dieselbe Datei umbenannt und inhaltlich geändert | Beides wird übernommen, es sind verschiedene Felder. |
+| Dieselbe Datei mit gleichem Inhalt | Kein Konflikt. |
+| Dieselbe Datei mit verschiedenem Inhalt | Neueste Fassung oder Frage, siehe Tabelle oben. |
+
+**Vergleichen:** Das Erkennen der Dateiart, der Textvergleich und das Lesen von Archiven stehen in einem eigenen Paket ohne Netz und Dateizugriff. Ausgeführt wird es auf dem Gerät der Person, die entscheidet, nie auf dem Server. MVR- und GDTF-Dateien sind ZIP-Archive und lassen sich deshalb ebenso öffnen.
+
+**Fremder Inhalt:**
+
+- Archive werden nur im Arbeitsspeicher gelesen. Pfade daraus dienen nur der Anzeige und werden nie zum Schreiben benutzt.
+- Startwerte der Grenzen: 10.000 Einträge, 500 MB entpackt insgesamt, 100 MB je Eintrag, Archive in Archiven nur auf Klick und höchstens zwei Ebenen tief. Gezählt wird beim Entpacken, nicht nach den Angaben im Archiv.
+- Text wird immer als Text gezeigt. HTML und SVG werden nie ausgeführt, XML lädt nichts nach und löst keine Entitäten auf.
+- Wird eine Grenze überschritten oder ist die Datei beschädigt oder verschlüsselt, zeigt die App nur die Angaben zur Datei und das Herunterladen.
+
+Beide Fassungen bleiben gespeichert, mindestens solange die Frage offen ist. Offen beim Projektinhaber, bis zur Antwort gilt der Vorschlag:
+
+| Nr. | Frage | Vorschlag |
+| --- | --- | --- |
+| E11 | Gibt es neben den Fassungen auch „Beide behalten“? | Ja, die zweite Fassung wird eine eigene Datei. |
+| E12 | Zwei Personen ohne Recht: Eine löscht eine Datei, die andere ändert sie. Was gilt? | Sie bleibt gelöscht und lässt sich wiederherstellen, wie sonst auch. |
+| E13 | Sieht man beim Entscheiden auch Dateien, die nicht für einen freigegeben sind? | Nur Admins. Alle anderen entscheiden nur über Dateien, die sie sehen dürfen. |
+
 ## Checkliste
 
 Die offenen Punkte eines Projekts werden immer neu aus den Daten berechnet, siehe `crates/ep-core/src/checklist.rs`. Gespeichert werden nur eigene Aufgaben und Bestätigungen mit „Passt so“. Eine Bestätigung gilt für genau eine Ursache. Ändert sich diese, ist der Punkt wieder offen. Konflikte, eigene Aufgaben und eine fehlende Projektdauer lassen sich nicht bestätigen.
