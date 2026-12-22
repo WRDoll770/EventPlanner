@@ -91,6 +91,41 @@ Ein Konflikt entsteht nur, wenn zwei Personen dasselbe Feld geändert haben, ohn
 - Wer eine schon getroffene Entscheidung noch nicht kannte, ersetzt sie nicht. Es entsteht eine neue Frage.
 - Gelöschtes kommt nur zurück, wenn es jemand bewusst wiederherstellt. Eine Löschung, die dabei nicht bekannt war, gilt weiter. Ist jemand mit dem Recht beteiligt, wird gefragt.
 
+## Tempshare
+
+Ein Tempshare gibt Dateien vom Originalgerät per QR-Code weiter. Der Server ist nur Vermittler.
+
+**Übertragung:** Das Originalgerät hält eine WebSocket-Verbindung zum Server. Lädt jemand herunter, fordert der Server die Datei stückweise an und reicht jedes Stück sofort weiter. Das nächste holt er erst, wenn der Empfänger Platz hat. Startwerte: 1 MiB je Stück, höchstens 4 MiB je Download im Arbeitsspeicher.
+
+**Nichts bleibt liegen:** Tempshares sind keine Objekte im Verlauf. Dateien, Dateinamen und Geheimnisse stehen weder in Datenbank, Abgleich und Backups noch im Protokoll. Nach einem Neustart des Servers meldet das Originalgerät seine laufenden Tempshares neu an. Antworten tragen `X-Accel-Buffering: no`, sonst speichert ein nginx davor große Dateien selbst zwischen.
+
+| QR-Code | Ziel |
+| --- | --- |
+| Hier im Netz | Temporärer Server oder die eingetragene lokale Adresse des Hauptservers. Gibt es beides nicht, bietet die Desktop-App die Datei selbst an (E16). |
+| Über das Internet | Der Hauptserver, mit dem das Originalgerät verbunden ist |
+
+Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Der lokale Code enthält die aktuelle IP-Adresse und erneuert sich, wenn sie sich ändert.
+
+**Zugang:** Der Link enthält ein zufälliges Geheimnis mit mindestens 128 Bit, dazu auf Wunsch ein Passwort. Er öffnet nur diese Dateien und gibt am temporären Server sonst keinen Zugriff. Die Seite dahinter zeigt Name, Größe und Absender. Erst ein Klick startet den Download, damit Link-Vorschauen in Messengern nichts laden.
+
+**Ende:** Voreingestellt ist 1 Stunde. Danach beginnen keine neuen Downloads, laufende dürfen fertig werden. „Beenden“ bricht alles sofort ab.
+
+| Fall | Verhalten |
+| --- | --- |
+| Empfänger bricht ab | Fortsetzen mit `Range` und `ETag` |
+| Originalgerät ist weg | 60 Sekunden warten, dann die Verbindung abbrechen. Der Download darf nie wie fertig aussehen. |
+| Datei ändert sich | Abbrechen und auf beiden Seiten melden, nie alte und neue Teile mischen |
+
+**Grenzen im Browser:** Am temporären Server gibt es kein HTTPS. Service Worker, Bildschirm wach halten, Speichern über die File System API und Web Crypto fehlen dort. Senden geht deshalb nur bei offener Seite, Empfangen als normaler Download. Die Übertragung ist dort nicht verschlüsselt, und die Oberfläche sagt das. Zwischen zwei Apps ist sie verschlüsselt.
+
+**Löschen beim Empfänger:** Einen Download aus dem Browser kann niemand zurückholen. Nur die Desktop-App löscht ihre eigene Kopie auf Wunsch nach einer einstellbaren Zeit.
+
+Entschieden am 22.12.2026:
+
+- **E14:** Einen Tempshare erstellt nur, wer das eigene Recht „Kurz teilen“ hat. Admins vergeben es wie jedes andere und dürfen es selbst immer.
+- **E15:** Wer den QR-Code hat, lädt ohne Konto und ohne Annahme am temporären Server, aber nur genau diese Dateien. Ein Passwort ist freiwillig.
+- **E16:** Läuft im lokalen Netz kein Server, bietet die Desktop-App die Datei dort selbst an.
+
 ## Checkliste
 
 Die offenen Punkte eines Projekts werden immer neu aus den Daten berechnet, siehe `crates/ep-core/src/checklist.rs`. Gespeichert werden nur eigene Aufgaben und Bestätigungen mit „Passt so“. Eine Bestätigung gilt für genau eine Ursache. Ändert sich diese, ist der Punkt wieder offen. Konflikte, eigene Aufgaben und eine fehlende Projektdauer lassen sich nicht bestätigen.
