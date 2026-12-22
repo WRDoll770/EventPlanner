@@ -1,9 +1,11 @@
 use leptos::{ev, html, prelude::*};
 
 use crate::{
+    access::ExpiredHint,
     browser::current_route,
     conflict_page::ConflictPage,
     delete_dialog::DeleteDialog,
+    deleted_list::DeletedList,
     dmx::DmxDialogs,
     field_history::FieldHistoryDialog,
     format::count,
@@ -15,6 +17,8 @@ use crate::{
     protection::ProtectionHint,
     quantity_dialog::QuantityDialog,
     route::Route,
+    session::{Connection, use_session},
+    sign_out_dialog::SignOutDialog,
     state::{AppState, Data, Dialog, app_state},
     stock_dialog::StockDialog,
     stock_list::StockList,
@@ -30,7 +34,7 @@ use crate::{
 
 #[component]
 pub fn App() -> impl IntoView {
-    let state = AppState::start();
+    let state = AppState::start(use_session().account_id());
     provide_context(state);
     let route = RwSignal::new(current_route());
     let listener = window_event_listener(ev::hashchange, move |_| route.set(current_route()));
@@ -69,6 +73,7 @@ pub fn App() -> impl IntoView {
                         <button class="button" on:click=move |_| state.alert.set(None)>"Schließen"</button>
                     </div>
                 })}
+                <ExpiredHint />
                 <ProtectionHint />
                 {move || match shown.get() {
                     Shown::Loading => view! { <p class="empty">"Wird geladen …"</p> }.into_any(),
@@ -93,6 +98,7 @@ pub fn App() -> impl IntoView {
                         Route::WikiPage(id) => view! { <WikiPageView id /> }.into_any(),
                         Route::WikiHistory(id) => view! { <WikiHistory id /> }.into_any(),
                         Route::Conflicts => view! { <ConflictPage /> }.into_any(),
+                        Route::Deleted => view! { <DeletedList /> }.into_any(),
                         Route::Unknown => view! { <UnknownPage /> }.into_any(),
                     },
                 }}
@@ -123,6 +129,7 @@ pub fn App() -> impl IntoView {
             Dialog::FieldHistory(object, field) => {
                 view! { <FieldHistoryDialog object field /> }.into_any()
             }
+            Dialog::SignOut => view! { <SignOutDialog /> }.into_any(),
             Dialog::Delete(deletion) => view! { <DeleteDialog deletion /> }.into_any(),
         })}
         <div class="notice" role="status">{move || state.notice.get()}</div>
@@ -153,6 +160,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                 | Route::Dmx(_)
         )
     };
+    let on_deleted = move || route.get() == Route::Deleted;
     let on_stock = move || matches!(route.get(), Route::Stock | Route::StockItem(_));
     let on_wiki = move || {
         matches!(
@@ -197,6 +205,13 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                         }}
                     </a>
                 </Show>
+                <a
+                    href=Route::Deleted.to_string()
+                    class:on=on_deleted
+                    aria-current=move || on_deleted().then_some("page")
+                >
+                    "Gelöschtes"
+                </a>
             </nav>
             <StorageStatus />
             <ThemeChoice />
@@ -204,24 +219,48 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
     }
 }
 
-/// Sagt, wo die Daten gerade liegen.
+/// Sagt, wo die Daten gerade liegen und wer angemeldet ist.
 #[component]
 fn StorageStatus() -> impl IntoView {
     let state = app_state();
+    let session = use_session();
+    let place = move || match session.connection.get() {
+        Connection::NoServer => "Nur in diesem Browser",
+        Connection::Online => "Verbunden",
+        Connection::Offline => "Offline",
+        Connection::Expired => "Nicht angemeldet",
+    };
+    let entries = move || {
+        let waiting = state.waiting.get();
+        let text = count(
+            i64::try_from(waiting).unwrap_or(i64::MAX),
+            "Eintrag wartet",
+            "Einträge warten",
+        );
+        match (waiting, session.connection.get()) {
+            (0, Connection::NoServer) => "Noch kein Server verbunden".to_owned(),
+            (0, _) => "Nichts wartet auf den Server".to_owned(),
+            (_, Connection::NoServer) => format!("{text} auf einen Server"),
+            _ => format!("{text} auf den Server"),
+        }
+    };
     view! {
         <p class="storage">
-            <b>"Nur in diesem Browser"</b>
-            <span>
-                {move || match state.waiting.get() {
-                    0 => "Noch kein Server verbunden".to_owned(),
-                    waiting => {
-                        let waiting = i64::try_from(waiting).unwrap_or(i64::MAX);
-                        let entries = count(waiting, "Eintrag wartet", "Einträge warten");
-                        format!("{entries} auf einen Server")
-                    }
-                }}
-            </span>
+            <b>{place}</b>
+            <span>{entries}</span>
         </p>
+        {session
+            .account()
+            .map(|account| {
+                view! {
+                    <div class="account">
+                        <span>{account.name}</span>
+                        <button on:click=move |_| state.dialog.set(Some(Dialog::SignOut))>
+                            "Abmelden"
+                        </button>
+                    </div>
+                }
+            })}
     }
 }
 

@@ -4,13 +4,14 @@ use axum::{
     http::{HeaderMap, header},
 };
 use ep_core::Id;
-use ep_store::AppPassword;
+use ep_store::{AppPassword, FileLimits, FileStore};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
 use super::*;
 use crate::{
+    Copier,
     config::OidcConfig,
     server::{endpoints, router},
 };
@@ -65,10 +66,22 @@ impl Server {
         let oidc = OidcSettings::open(store.clone(), directory.path(), oidc)
             .await
             .unwrap();
+        let limits = FileLimits {
+            max_file: 0,
+            max_total: 0,
+        };
         let code = SetupCode::generate();
+        // Jedes Mal ein eigener Ordner, weil der vorige Server noch lebt.
+        let folder = directory.path().join(code.to_readable());
+        let files = FileStore::open(folder, limits).unwrap();
         Self {
             code: code.to_readable(),
-            router: router(store.clone(), code, oidc.clone()),
+            router: router(
+                store.clone(),
+                code,
+                oidc.clone(),
+                Copier::new(store.clone(), files),
+            ),
             oidc,
             store,
             directory,
@@ -135,6 +148,24 @@ pub(super) fn credentials(name: &str, password: &str) -> Value {
 pub(super) fn cookie_from(headers: &HeaderMap) -> String {
     let text = headers[header::SET_COOKIE].to_str().unwrap();
     text.split(';').next().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn website_learns_what_to_show_before_signing_in() {
+    let info = async |server: &Server| {
+        let answer = server.call(Method::GET, "/api/server", "", Value::Null);
+        answer.await.body
+    };
+    let server = Server::new().await;
+    assert_eq!(
+        info(&server).await,
+        json!({ "is_set_up": false, "has_oidc": false })
+    );
+    let server = Server::with_accounts().await;
+    assert_eq!(
+        info(&server).await,
+        json!({ "is_set_up": true, "has_oidc": false })
+    );
 }
 
 #[tokio::test]
@@ -206,7 +237,10 @@ async fn only_one_of_two_simultaneous_setups_succeeds() {
 fn valid_body(path: &str, number: usize, alex: Id) -> Value {
     match path {
         "/health"
+        | "/api/server"
         | "/api/sync"
+        | "/api/main-servers"
+        | "/api/peer"
         | "/api/app-passwords/{user}"
         | "/.well-known/caldav"
         | "/caldav"
@@ -235,6 +269,12 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         }
         "/api/accounts/blocked" => json!({ "account": alex.to_string(), "blocked": false }),
         "/api/accounts/permission-log" => Value::Null,
+        "/api/main-servers/second" => json!({
+            // Port 9 verwirft alles, dort antwortet kein Server.
+            "address": "http://127.0.0.1:9",
+            "code": "",
+            "own_address": "http://127.0.0.1:8080",
+        }),
         _ => panic!("Bitte hier eine gültige Anfrage für {path} ergänzen"),
     }
 }
@@ -320,11 +360,13 @@ async fn no_endpoint_makes_an_admin() {
         }
         // Die Einrichtung ist schon abgeschlossen. Die Anmeldung über OIDC braucht
         // einen Anbieter, ihre Tests stehen in `oidc/tests.rs`. Der Abgleich
-        // braucht eine echte Verbindung, siehe `tests/sync.rs`. Den
-        // Kalender öffnet nur ein App-Passwort, siehe `tests/caldav.rs`.
+        // braucht eine echte Verbindung, siehe `tests/sync.rs`,
+        // genauso der zweite Hauptserver, siehe `tests/two_servers.rs`. Den Kalender öffnet nur ein App-Passwort, siehe `tests/caldav.rs`.
         let cannot_succeed = [
             "/api/setup",
             "/api/sync",
+            "/api/peer",
+            "/api/main-servers/second",
             "/api/oidc/login",
             OIDC_CALLBACK_PATH,
             "/api/oidc/settings/test",

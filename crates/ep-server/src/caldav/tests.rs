@@ -7,12 +7,12 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use ep_core::{
     Accepted, AccountName, Action, Entry, History, Place, ProjectDraft, Signature, Term,
 };
-use ep_store::{AppPassword, LocalLogin, TokenHash};
+use ep_store::{AppPassword, FileLimits, FileStore, LocalLogin, TokenHash};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
 use super::*;
-use crate::{OidcSettings, SetupCode, server::router};
+use crate::{Copier, OidcSettings, SetupCode, server::router};
 
 const KIM: Id = Id::from_u128(0x10);
 const ALEX: Id = Id::from_u128(0x20);
@@ -64,8 +64,15 @@ impl Server {
                 .unwrap();
         }
         let oidc = OidcSettings::open(store.clone(), directory.path(), None);
+        let limits = FileLimits {
+            max_file: 0,
+            max_total: 0,
+        };
+        let files = FileStore::open(directory.path().join("files"), limits).unwrap();
+        let copier = Copier::new(store.clone(), files);
+        let code = SetupCode::generate();
         let server = Self {
-            router: router(store.clone(), SetupCode::generate(), oidc.await.unwrap()),
+            router: router(store.clone(), code, oidc.await.unwrap(), copier),
             store,
             _directory: directory,
         };

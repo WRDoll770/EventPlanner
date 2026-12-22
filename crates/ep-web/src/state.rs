@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use ep_core::{
-    Action, Choice, Decision, Field, History, Id, Inventory, ObjectRef, PackingEntry, Project,
-    Rejected, StockItem, StockUnit, Task, WikiPage,
+    Action, Choice, Decision, DeletedObject, Field, History, Id, Inventory, ObjectRef,
+    PackingEntry, Project, Rejected, StockItem, StockUnit, Task, WikiPage,
 };
 use ep_web_store::{Snapshot, StoreError, WebStore};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
@@ -40,6 +40,7 @@ pub enum Dialog {
     Dmx(Id, DmxDialog),
     FieldHistory(ObjectRef, Field),
     Delete(Deletion),
+    SignOut,
 }
 
 /// Was gelöscht werden soll, so wie die Person es gesehen hat.
@@ -75,6 +76,9 @@ pub struct AppState {
     pub open: Memo<Open>,
     /// Eigene Entscheidungen, die nicht gelten.
     pub refusals: Memo<Vec<Refusal>>,
+    pub deleted: Memo<Vec<DeletedObject>>,
+    /// Kennung dieses Browsers, um eigene Löschungen zu erkennen.
+    pub device: Memo<Option<Id>>,
     /// Objekte, die noch auf keinem Hauptserver liegen.
     pub waiting: Memo<usize>,
     pub protection: RwSignal<Protection>,
@@ -87,8 +91,8 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Öffnet die Datenbank im Hintergrund.
-    pub fn start() -> Self {
+    /// Öffnet die Datenbank des Kontos im Hintergrund.
+    pub fn start(account: Option<Id>) -> Self {
         let data = RwSignal::new(Data::Loading);
         let state = Self {
             store: StoredValue::new_local(None),
@@ -132,6 +136,18 @@ impl AppState {
                     _ => Vec::new(),
                 })
             }),
+            deleted: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => DeletedObject::all(&snapshot.current),
+                    _ => Vec::new(),
+                })
+            }),
+            device: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => snapshot.device,
+                    _ => None,
+                })
+            }),
             waiting: Memo::new(move |_| {
                 data.with(|data| match data {
                     Data::Ready(snapshot) => snapshot.waiting.len(),
@@ -147,7 +163,7 @@ impl AppState {
         };
         spawn_local(async move { state.protection.set(Protection::current().await) });
         spawn_local(async move {
-            match WebStore::open().await {
+            match WebStore::open(account).await {
                 Ok(store) => {
                     store.on_change_elsewhere(move || spawn_local(state.reload()));
                     state.store.set_value(Some(store));

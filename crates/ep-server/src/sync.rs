@@ -14,9 +14,8 @@ use axum::{
 use ep_core::{Accepted, Entry, Known, NotAccepted, Place, Signature, Term, judge};
 use ep_store::StoreError;
 use ep_sync::{
-    ClientMessage, Fault, Handshake, Hello, LastKnown, PublicKey, Receipt, RefusalReceipt,
-    SUPPORTED_VERSIONS, SecretKey, ServerMessage, SignedEntry, Standing, Welcome, choose_version,
-    limits,
+    ClientMessage, Fault, Handshake, Hello, PublicKey, Receipt, RefusalReceipt, SUPPORTED_VERSIONS,
+    SecretKey, ServerMessage, SignedEntry, Standing, Welcome, choose_version, limits,
 };
 use futures_util::{
     SinkExt, StreamExt,
@@ -31,16 +30,12 @@ use tracing::{debug, error};
 use crate::{
     auth::{SignedIn, now, random_bytes},
     error::ApiError,
+    main_servers::final_term,
     server::{AppState, Endpoint},
 };
 
-/// Nummer der ersten Serverliste. Solange dieser Server keinen zweiten kennt,
-/// ändert sie sich nicht. Das Einrichten kommt mit #80.
-const TERM: Term = Term {
-    promotions: 0,
-    revision: 0,
-};
-/// Dieser Server ist immer Hauptserver 1 und bestätigt deshalb endgültig.
+/// Geräte gleichen bisher nur mit Server 1 ab, und der bestätigt endgültig. Server
+/// 2 lehnt sie schon vorher ab, siehe [`only_on_first`](crate::main_servers::only_on_first).
 const STANDING: Standing = Standing::Final;
 
 /// So lange darf jeder Schritt beim Verbinden dauern.
@@ -85,7 +80,7 @@ impl SyncState {
 
 /// Der Schlüssel des Servers. Er entsteht beim ersten Verbinden und liegt danach
 /// in der Datenbank, damit ihn auch ein Backup enthält.
-async fn server_key(state: &AppState) -> Result<&SecretKey, StoreError> {
+pub async fn server_key(state: &AppState) -> Result<&SecretKey, StoreError> {
     let create = async || {
         let secret = state.store.own_secret(random_bytes()).await?;
         Ok(SecretKey::from_bytes(&secret))
@@ -160,6 +155,12 @@ impl From<ApiError> for End {
     }
 }
 
+/// Die Nummer der geltenden Serverliste. Ohne Rolle als Server 1 darf keine
+/// Bestätigung entstehen, auch nicht auf einer schon offenen Verbindung.
+async fn term(state: &AppState) -> Result<Term, End> {
+    Ok(final_term(state).await?.ok_or(Fault::Internal)?)
+}
+
 /// Einigt sich mit dem Gerät und prüft, dass es seinen Schlüssel hat.
 ///
 /// Liefert den Schlüssel und die Nummer, bis zu der das Gerät alles kennt.
@@ -186,7 +187,7 @@ async fn shake_hands(
         server: key.public(),
         server_nonce: random_bytes(),
         standing: STANDING,
-        term: TERM,
+        term: term(state).await?,
         time: now(),
         account: signed_in.person.account().id(),
     };
@@ -213,23 +214,12 @@ async fn shake_hands(
         .remember_device(device.id(), &device.to_bytes())
         .await?;
     let resumed = match &proof.last {
-        Some(last) => is_known(state, last).await?,
+        Some(last) => store.has_confirmation(last.place, &last.signature).await?,
         None => true,
     };
     send(socket, &ServerMessage::Ready { resumed }).await?;
     let sent = proof.last.filter(|_| resumed);
     Ok((device, sent.map_or(0, |last| last.place.number)))
-}
-
-/// Hat dieser Server die letzte Bestätigung des Geräts wirklich ausgestellt?
-async fn is_known(state: &AppState, last: &LastKnown) -> Result<bool, StoreError> {
-    let Some(before) = last.place.number.checked_sub(1) else {
-        return Ok(false);
-    };
-    let stored = state.store.confirmations_after(before, 1).await?;
-    Ok(stored.first().is_some_and(|stored| {
-        stored.place == last.place && stored.server_signature == last.signature
-    }))
 }
 
 /// Eine Verbindung, auf der sich beide Seiten ausgewiesen haben.
@@ -318,7 +308,7 @@ impl Session<'_> {
         let outcomes = self
             .state
             .store
-            .accept(&signed, TERM, &judge, &sign)
+            .accept(&signed, term(self.state).await?, &judge, &sign)
             .await?;
         self.state.sync.news.send_replace(());
 

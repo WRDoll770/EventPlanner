@@ -37,7 +37,7 @@ use token::{SessionToken, hash_from_request, random_id, removal_cookie};
 pub use app_password::CalendarLogin;
 pub use oidc::{OidcSettings, watch_oidc_logins};
 pub use password::Password;
-pub use token::{SetupCode, random_bytes};
+pub use token::{SetupCode, normalize_code, random_bytes};
 
 /// So lange bleibt ein Gerät angemeldet, das sich nicht meldet (Entscheidung E3).
 /// Mit lokalem Konto verlängert jede Nutzung die Sitzung wieder auf diese Dauer.
@@ -50,6 +50,7 @@ pub const OIDC_CALLBACK_PATH: &str = "/api/oidc/callback";
 
 pub fn endpoints() -> Vec<Endpoint> {
     let mut endpoints = vec![
+        Endpoint::new(Method::GET, "/api/server", describe_server),
         Endpoint::new(Method::POST, "/api/setup", complete_setup),
         Endpoint::new(Method::GET, "/api/session", show_session),
         Endpoint::new(Method::POST, "/api/session", sign_in),
@@ -129,6 +130,11 @@ impl Auth {
                 .expect("die Einstellungen von Argon2 sind gültig"),
             oidc,
         }
+    }
+
+    /// Damit weist sich auch Server 1 aus, der diesen Server verbinden will.
+    pub fn setup_code(&self) -> &SetupCode {
+        &self.setup_code
     }
 
     /// Prüft Name und Passwort. `None` heißt, dass eines davon falsch ist.
@@ -252,7 +258,7 @@ impl FromRequestParts<AppState> for LocalAdmin {
 
 /// JSON aus der Anfrage. Die Fehlermeldung wiederholt nichts vom Inhalt, weil
 /// darin Passwörter stehen können.
-struct Body<T>(T);
+pub struct Body<T>(pub T);
 
 impl<T: DeserializeOwned> FromRequest<AppState> for Body<T> {
     type Rejection = ApiError;
@@ -321,6 +327,20 @@ impl AccountInfo {
                 .collect(),
         }
     }
+}
+
+/// Was die Website vor der Anmeldung wissen muss.
+#[derive(Serialize)]
+struct ServerInfo {
+    is_set_up: bool,
+    has_oidc: bool,
+}
+
+async fn describe_server(State(state): State<AppState>) -> Result<Json<ServerInfo>, ApiError> {
+    Ok(Json(ServerInfo {
+        is_set_up: state.store.initial_setup().await?.local_admin().is_some(),
+        has_oidc: state.auth.oidc.active().await.is_some(),
+    }))
 }
 
 async fn complete_setup(

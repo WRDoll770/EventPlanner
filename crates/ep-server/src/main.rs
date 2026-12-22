@@ -11,7 +11,8 @@ use std::{
 };
 
 use ep_server::{
-    BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, DataDir, OidcSettings, SetupCode, backup,
+    BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, Copier, DataDir, OidcSettings, SetupCode,
+    Website, backup,
     backup::{BackupKey, Backups},
     backup_is_needed, listen_address, open_database, query_health, reset_admin_password, router,
     serve, watch_oidc_logins,
@@ -97,6 +98,13 @@ async fn run() -> Result<(), Box<dyn Error>> {
         .with_ansi(false)
         .init();
 
+    let website = match &config.web_dir {
+        None => None,
+        Some(directory) => Some(Website::open(directory).ok_or_else(|| {
+            let path = directory.display();
+            format!("Im Ordner {path} liegt keine fertig gebaute Website")
+        })?),
+    };
     let data = Arc::new(DataDir::lock(&config.data_dir)?);
     data.check_complete()?;
     let files = FileStore::open(data.files(), FILE_LIMITS)?;
@@ -136,7 +144,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
         // Ohne diesen Code geht es nicht weiter. Deshalb erscheint er auch, wenn
         // `EP_LOG` nur Fehler zeigt.
         println!(
-            "Der Server ist noch nicht eingerichtet. Einmalcode für die Einrichtung: {}",
+            "Der Server ist noch nicht eingerichtet. Einmalcode für die Einrichtung oder zum \
+             Verbinden als zweiter Hauptserver: {}",
             setup_code.to_readable()
         );
     }
@@ -150,19 +159,22 @@ async fn run() -> Result<(), Box<dyn Error>> {
     });
     let oidc = OidcSettings::open(store.clone(), &config.data_dir, config.oidc).await?;
     let watch = tokio::spawn(watch_oidc_logins(oidc.clone()));
+    let copier = Copier::new(store.clone(), files);
+    let router = router(store.clone(), setup_code, oidc, Arc::clone(&copier));
+    let copying = tokio::spawn(async move { copier.run().await });
     let shutdown = async move {
         shutdown.await;
         // Ein laufendes Backup soll das Beenden nicht aufhalten.
         cancel.cancel();
     };
-    serve(
-        listener,
-        router(store.clone(), setup_code, oidc),
-        shutdown,
-        REQUEST_GRACE,
-    )
-    .await?;
+    let router = match website {
+        Some(website) => website.serve_with(router),
+        None => router,
+    };
+    serve(listener, router, shutdown, REQUEST_GRACE).await?;
     watch.abort();
+    // Server 2 holt den Rest nach dem nächsten Start.
+    copying.abort();
     if timeout(BACKUP_GRACE, backup_task).await.is_err() {
         warn!("Ein Backup war noch nicht abgebrochen. Den Rest entfernt das nächste");
     }

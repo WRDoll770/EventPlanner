@@ -28,12 +28,18 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Freigeben lassen sich einzelne Dateien und ganze Ordner. Eine Ordnerfreigabe gilt auch für den Inhalt.
 - Freigaben nach außen gehen mit oder ohne Passwort oder mit Anmeldung.
 
+**Tempshare:** Dateien beliebiger Größe kurz per QR-Code weitergeben, vor allem im lokalen Netz.
+
+- Die Datei bleibt nur auf dem Originalgerät und wird erst beim Abruf durchgereicht. Muss sie doch woanders zwischengespeichert werden, wird sie dort nach einer einstellbaren Zeit gelöscht.
+- Es gibt zwei QR-Codes. Der lokale zeigt auf das Gerät im Netz, über das die Website läuft. Der zweite geht online über den Server, für alle, die nicht im selben Netz sind.
+
 ## 4. Strom
 
 - Pro Gerätetyp ist die Leistung in Watt festgelegt, eingetragen von Hand oder aus einem Import.
 - Man gibt die Zuleitungen an, zum Beispiel 1x 63 A und 1x 16 A, optional mit Sicherung.
 - Ein Rechner schlägt vor, welches Gerät auf welcher Zuleitung liegt.
 - Ton und Licht sollen getrennten Strom haben. Der Vorschlag trennt sie, wo es geht. Liegt doch beides zusammen, gibt es eine Meldung, aber keine Sperre.
+- Video und Licht dürfen ohne Meldung an einem Stromkreis liegen. Der Vorschlag trennt sie trotzdem, wo es geht.
 
 ## 5. DMX
 

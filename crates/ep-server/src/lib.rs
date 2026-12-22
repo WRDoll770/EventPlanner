@@ -10,10 +10,12 @@ mod config;
 mod data_dir;
 mod error;
 mod health;
+mod main_servers;
 mod reset;
 mod server;
 mod sync;
 mod update;
+mod website;
 
 pub use auth::{OidcSettings, SetupCode, watch_oidc_logins};
 pub use config::{
@@ -21,6 +23,8 @@ pub use config::{
 };
 pub use data_dir::{DataDir, DataDirError};
 pub use health::{HealthError, query_health};
+pub use main_servers::Copier;
 pub use reset::reset_admin_password;
 pub use server::{router, serve};
 pub use update::{backup_is_needed, open_database};
+pub use website::Website;

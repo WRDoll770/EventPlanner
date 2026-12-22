@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
+    error::Error,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -36,14 +37,14 @@ use crate::{
     RefusalReceipt, SUPPORTED_VERSIONS, ServerMessage, SignedEntry, Standing, Welcome, limits,
 };
 
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// So lange darf jeder Schritt beim Verbinden dauern.
-const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
+pub const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Der Server meldet sich alle 20 Sekunden. Bleibt er so lange still, ist die
 /// Verbindung tot, auch wenn das System davon noch nichts weiß.
-const SILENCE_TIMEOUT: Duration = Duration::from_secs(50);
-const SEND_TIMEOUT: Duration = Duration::from_secs(60);
+pub const SILENCE_TIMEOUT: Duration = Duration::from_secs(50);
+pub const SEND_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct Connection<'a> {
     runner: &'a Runner,
@@ -334,15 +335,30 @@ impl Receiver<'_> {
 }
 
 async fn connect(address: &Address, session: &str) -> Result<Socket, Problem> {
-    let mut request = address
-        .uri()
-        .clone()
-        .into_client_request()
-        .map_err(|error| Problem::Unreachable(error.into()))?;
     let mut cookie = HeaderValue::try_from(session).map_err(|_| Problem::NotSignedIn)?;
     cookie.set_sensitive(true);
-    request.headers_mut().insert(COOKIE, cookie);
+    match open_socket(address, Some(cookie)).await {
+        Ok(socket) => Ok(socket),
+        Err(error) => match error.downcast_ref() {
+            Some(tungstenite::Error::Http(response))
+                if response.status() == StatusCode::UNAUTHORIZED =>
+            {
+                Err(Problem::NotSignedIn)
+            }
+            _ => Err(Problem::Unreachable(error)),
+        },
+    }
+}
 
+/// Öffnet einen WebSocket, verschlüsselt oder zum eigenen Rechner.
+pub async fn open_socket(
+    address: &Address,
+    cookie: Option<HeaderValue>,
+) -> Result<Socket, Box<dyn Error + Send + Sync>> {
+    let mut request = address.uri().clone().into_client_request()?;
+    if let Some(cookie) = cookie {
+        request.headers_mut().insert(COOKIE, cookie);
+    }
     let connector = if address.uri().scheme_str() == Some("wss") {
         Connector::Rustls(tls_config()?)
     } else {
@@ -351,25 +367,18 @@ async fn connect(address: &Address, session: &str) -> Result<Socket, Problem> {
     let config = WebSocketConfig::default()
         .max_message_size(Some(limits::MESSAGE))
         .max_frame_size(Some(limits::MESSAGE));
-    match connect_async_tls_with_config(request, Some(config), true, Some(connector)).await {
-        Ok((socket, _)) => Ok(socket),
-        Err(tungstenite::Error::Http(response))
-            if response.status() == StatusCode::UNAUTHORIZED =>
-        {
-            Err(Problem::NotSignedIn)
-        }
-        Err(error) => Err(Problem::Unreachable(error.into())),
-    }
+    let (socket, _) =
+        connect_async_tls_with_config(request, Some(config), true, Some(connector)).await?;
+    Ok(socket)
 }
 
 /// Vertraut denselben Ausstellern wie das Betriebssystem. So gehen auch eigene
 /// Zertifikate einer Firma.
-fn tls_config() -> Result<Arc<ClientConfig>, Problem> {
+fn tls_config() -> Result<Arc<ClientConfig>, rustls::Error> {
     let mut roots = RootCertStore::empty();
     roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
     let config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-        .with_safe_default_protocol_versions()
-        .map_err(|error| Problem::Unreachable(error.into()))?
+        .with_safe_default_protocol_versions()?
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(Arc::new(config))

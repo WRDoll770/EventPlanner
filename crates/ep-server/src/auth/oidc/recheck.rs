@@ -12,7 +12,7 @@ use tokio::time::{MissedTickBehavior, interval};
 use tracing::{error, info, warn};
 
 use super::{Oidc, OidcClient, OidcSettings};
-use crate::auth::now;
+use crate::{auth::now, main_servers::is_second};
 
 /// Nach dieser Zeit braucht ein Konto eine neue Bestätigung des Anbieters.
 const CHECK_AFTER: Duration = Duration::from_secs(60 * 60);
@@ -56,6 +56,11 @@ impl OidcSettings {
         let Some(oidc) = self.active().await else {
             return Ok(());
         };
+        // Server 2 bekommt das Ergebnis mit der Kopie. Fragte er selbst nach,
+        // würde die nächste Übertragung es überschreiben.
+        if is_second(&self.store).await? {
+            return Ok(());
+        }
         let checked_before = now
             .as_unix_millis()
             .saturating_sub(CHECK_AFTER.as_millis() as u64);
