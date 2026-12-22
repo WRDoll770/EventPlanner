@@ -56,4 +56,4 @@ scenario("Ein gescheitertes Backup zeigt den Grund, nach dem nächsten guten ist
   await page.reload();
   await page.getByText("Alles ist auf dem Server").waitFor();
   await page.getByText("Das letzte Backup ist gescheitert.").waitFor({ state: "detached" });
-}, { serve: () => serveApp({ EP_BACKUP_KEY: key, EP_BACKUP_DIR: target }) });
+}, { serve: () => serveApp({ settings: { EP_BACKUP_KEY: key, EP_BACKUP_DIR: target } }) });

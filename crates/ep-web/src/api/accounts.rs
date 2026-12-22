@@ -4,7 +4,7 @@ use ep_core::{Id, Permission, WallTime};
 use js_sys::Array;
 use wasm_bindgen::{JsCast, JsValue};
 
-use super::{ApiError, field, send};
+use super::{ApiError, field, read_list, send, text};
 
 /// Ein Konto, wie es ein Admin sieht.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,17 +77,6 @@ pub async fn permission_log(before: Option<u32>) -> Result<Vec<PermissionChange>
     read_list(&send("GET", &path, &[]).await?, read_change)
 }
 
-fn read_list<T>(
-    answer: &JsValue,
-    read: impl Fn(&JsValue) -> Option<T>,
-) -> Result<Vec<T>, ApiError> {
-    let list: &Array = answer.dyn_ref().ok_or(ApiError::Unreachable)?;
-    list.iter()
-        .map(|item| read(&item))
-        .collect::<Option<_>>()
-        .ok_or(ApiError::Unreachable)
-}
-
 fn read_person(person: &JsValue) -> Option<Person> {
     let flag = |name| field(person, name)?.as_bool();
     let permissions: Array = field(person, "permissions")?.dyn_into().ok()?;
@@ -114,8 +103,4 @@ fn read_change(change: &JsValue) -> Option<PermissionChange> {
         permission: Permission::from_code(&text(change, "permission")?)?,
         enabled: field(change, "enabled")?.as_bool()?,
     })
-}
-
-fn text(object: &JsValue, name: &str) -> Option<String> {
-    field(object, name)?.as_string()
 }
