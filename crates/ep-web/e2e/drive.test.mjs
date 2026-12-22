@@ -156,7 +156,7 @@ scenario("Google Drive einrichten, einstellen, anhalten und trennen", async ({ o
 
   google.isFull = true;
   await button(page, "Jetzt hochladen").click();
-  await page.getByText("Der Speicherplatz bei Google reicht nicht.").waitFor();
+  await page.getByRole("status").filter({ hasText: "Der Speicherplatz bei Google reicht nicht." }).waitFor();
   await picture(page, "gescheitert-handy");
   google.isFull = false;
   await button(page, "Jetzt hochladen").click();
