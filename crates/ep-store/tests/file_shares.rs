@@ -1,10 +1,11 @@
 //! Prüft Freigaben von Dateien mit einer echten Datenbank.
 
 use ep_core::{
-    Accepted, Account, AccountName, Action, Entry, FileContent, FileName, FileNode, Id,
-    InitialSetup, Known, Permission, PermissionSet, Person, Place, Signature, Term, WallTime,
+    Accepted, Account, AccountName, Action, Entry, Field, FileContent, FileName, FileNode, Id,
+    InitialSetup, Known, Permission, PermissionSet, Person, Place, Signature, Term, Value,
+    WallTime,
 };
-use ep_store::{LocalLogin, OidcLogin, ShareError, Store, snapshot};
+use ep_store::{FileAccess, LocalLogin, OidcLogin, ShareError, Store, snapshot};
 use tempfile::TempDir;
 
 const PROJECT: Id = Id::from_u128(0xa0);
@@ -54,8 +55,12 @@ async fn add_file(store: &Store, id: Id, folder: Id) {
     accept(store, id, actions).await;
 }
 
-/// Bestätigt Änderungen an einem Eintrag, so wie der Abgleich.
+/// Bestätigt Änderungen des Admins Kim an einem Eintrag, so wie der Abgleich.
 async fn accept(store: &Store, id: Id, actions: Vec<Action>) {
+    accept_from(store, KIM, id, actions).await;
+}
+
+async fn accept_from(store: &Store, author: Id, id: Id, actions: Vec<Action>) {
     for action in actions {
         let history = store.load().await.unwrap();
         let number = history.iter().count() as u64 + 1;
@@ -64,7 +69,7 @@ async fn accept(store: &Store, id: Id, actions: Vec<Action>) {
                 Id::from_u128(number.into()),
                 WallTime::from_unix_millis(number * 1000),
                 Id::from_u128(1),
-                Id::from_u128(2),
+                author,
                 FileNode::object(PROJECT, id),
                 action,
             )
@@ -162,7 +167,8 @@ async fn shares_survive_a_restart_and_are_part_of_every_copy() {
         .tables
         .iter()
         .find(|table| table.table == "file_shares");
-    assert_eq!(shares.unwrap().rows.len(), 1);
+    // Drei davon hat Kim durch das Anlegen, eine kommt von `share`.
+    assert_eq!(shares.unwrap().rows.len(), 4);
     store.close().await;
 
     let database = directory.path().join("test.db");
@@ -215,4 +221,56 @@ async fn deleted_accounts_lose_their_shares_for_good() {
     assert!(alex_sees(&store, PLAN).await);
     assert_eq!(share_plan().await, Ok(()));
     assert!(sees_plan().await);
+}
+
+fn hidden_from_alex(access: &FileAccess) -> Vec<u64> {
+    access.hidden_from(person(ALEX)).into_iter().collect()
+}
+
+#[tokio::test]
+async fn hidden_confirmations_follow_shares_and_new_files() {
+    let directory = TempDir::new().unwrap();
+    let store = with_files(&directory).await;
+    let access = store.file_access(None).await.unwrap();
+    let newest = store.last_number().await.unwrap();
+    assert_eq!(access.newest(), newest);
+    // Ohne Freigabe fehlt Alex alles, dem Admin nichts.
+    assert_eq!(hidden_from_alex(&access), (1..=newest).collect::<Vec<_>>());
+    assert!(access.hidden_from(person(KIM)).is_empty());
+
+    // Eine Aufgabe ändert an den Dateien nichts.
+    let task = vec![Action::Set {
+        field: Field::new("title"),
+        value: Value::Empty,
+    }];
+    accept(&store, LATER, task).await;
+    let later = store.file_access(Some(&access)).await.unwrap();
+    assert!(later.has_same_files(&access));
+    assert_eq!(later.newest(), newest + 1);
+    assert_eq!(hidden_from_alex(&later), hidden_from_alex(&access));
+
+    // Auch das Löschen einer Datei betrifft sie.
+    accept(&store, PLAN, vec![Action::Delete]).await;
+    let deleted = store.file_access(Some(&later)).await.unwrap();
+    assert!(!deleted.has_same_files(&later));
+    assert!(hidden_from_alex(&deleted).contains(&(newest + 2)));
+
+    share(&store, LIGHT, true).await;
+    let shared = store.file_access(None).await.unwrap();
+    let hidden = store.confirmations_at(hidden_from_alex(&shared)).await;
+    let hidden = hidden.unwrap();
+    assert!(!hidden.is_empty());
+    for confirmation in hidden {
+        assert_eq!(confirmation.accepted.entry.object().object, SOUND);
+    }
+}
+
+#[tokio::test]
+async fn whoever_creates_a_file_may_see_it() {
+    let directory = TempDir::new().unwrap();
+    let store = with_files(&directory).await;
+    let actions = FileNode::create_folder(&name("Neu"), None);
+    accept_from(&store, ALEX, LATER, actions).await;
+    assert!(alex_sees(&store, LATER).await);
+    assert!(!alex_sees(&store, SOUND).await);
 }

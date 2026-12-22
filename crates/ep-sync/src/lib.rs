@@ -24,6 +24,8 @@ pub use message::{
     ClientMessage, DataState, Fault, Hello, LastKnown, Proof, SUPPORTED_VERSIONS, ServerMessage,
     Unreadable, Welcome, choose_version, limits,
 };
-pub use receipt::{EntryDigest, Handshake, Receipt, RefusalReceipt, SignedEntry, Standing};
+pub use receipt::{
+    EntryDigest, Handshake, Receipt, RefusalReceipt, SignedEntry, Standing, Withheld,
+};
 pub use retry::Retry;
 pub use server_list::accept_lists;
