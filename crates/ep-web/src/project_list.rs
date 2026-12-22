@@ -3,6 +3,7 @@ use leptos::prelude::*;
 
 use crate::{
     browser::today,
+    calendar::ExportButton,
     format,
     route::Route,
     state::{Dialog, app_state},
@@ -29,6 +30,9 @@ pub fn ProjectList() -> impl IntoView {
             <button class="button primary" on:click=move |_| {
                 state.dialog.set(Some(Dialog::CreateProject));
             }>"Neues Projekt"</button>
+            <Show when=move || has_projects.get()>
+                <ExportButton />
+            </Show>
         </div>
         <Show
             when=move || has_projects.get()

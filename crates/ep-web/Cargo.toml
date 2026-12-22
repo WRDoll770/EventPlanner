@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+ep-calendar = { path = "../ep-calendar" }
 ep-core = { path = "../ep-core" }
 ep-web-store = { path = "../ep-web-store" }
 console_error_panic_hook = "0.1.7"
@@ -22,8 +23,11 @@ wasm-bindgen-futures = "0.4.80"
 [dependencies.web-sys]
 version = "0.3.107"
 features = [
+  "Blob",
+  "BlobPropertyBag",
   "Document",
   "Element",
+  "HtmlAnchorElement",
   "HtmlDialogElement",
   "HtmlElement",
   "HtmlInputElement",
@@ -33,6 +37,7 @@ features = [
   "ServiceWorkerContainer",
   "Storage",
   "StorageManager",
+  "Url",
   "ValidityState",
   "Window",
 ]
