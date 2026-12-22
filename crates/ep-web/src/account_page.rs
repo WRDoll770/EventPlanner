@@ -1,10 +1,11 @@
-//! Das eigene Konto: Hier ändert jede Person ihr Passwort selbst.
+//! Das eigene Konto: Passwort ändern und Zugänge für Kalender-Apps verwalten.
 
 use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
     access::Locked,
     api,
+    calendar_access::{CalendarSection, FreshLogin, FreshLoginCard},
     form::{Field, NewPassword, NewPasswordFields, focus},
     session::use_session,
     state::app_state,
@@ -15,13 +16,21 @@ pub fn AccountPage() -> impl IntoView {
     document().set_title("Mein Konto, Event Planner");
     let session = use_session();
     let obstacle = Memo::new(move |_| session.connection.get().obstacle());
+    let fresh = FreshLogin::new(None);
     let name = session.account().map(|account| account.name);
     view! {
         <h1>"Mein Konto"</h1>
         {name.map(|name| view! { <p>"Angemeldet als "<b>{name}</b></p> })}
+        <FreshLoginCard fresh />
         {move || match obstacle.get() {
             Some(text) => view! { <Locked text /> }.into_any(),
-            None => view! { <PasswordSection /> }.into_any(),
+            None => {
+                view! {
+                    <PasswordSection />
+                    <CalendarSection fresh />
+                }
+                    .into_any()
+            }
         }}
     }
 }

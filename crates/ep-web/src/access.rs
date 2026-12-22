@@ -10,7 +10,9 @@ use leptos::{ev, prelude::*, task::spawn_local};
 use crate::{
     api::{self, ApiError, ServerInfo},
     app::App,
+    browser::go_to,
     form::{Field, NewPassword, NewPasswordFields, described, focus},
+    route::Route,
     session::{self, Account, Connection, Session, use_session},
     state::app_state,
     theme::ThemeChoice,
@@ -24,6 +26,8 @@ enum Step {
     SetUp(ServerInfo),
     SignIn(ServerInfo),
     Unreachable,
+    /// Direkt nach der Ersteinrichtung.
+    OfferLoginService,
     /// `None` heißt, dass es hier keinen Server gibt.
     Open(Option<Account>),
 }
@@ -72,6 +76,26 @@ pub fn Access() -> impl IntoView {
                         "Noch einmal versuchen"
                     </button>
                     <ServerLine step />
+                </Gate>
+            }
+            .into_any()
+        }
+        Step::OfferLoginService => {
+            document().set_title("Server eingerichtet, Event Planner");
+            let go_on = move || spawn_local(async move { step.set(next_step().await) });
+            let set_up_now = move |_| {
+                go_to(Route::LoginService);
+                go_on();
+            };
+            view! {
+                <Gate title="Der Server ist eingerichtet">
+                    <p>
+                        "Hat dein Team Konten in Keycloak? Dann können sich alle damit anmelden. "
+                        "Sonst legst du die Konten unter „Personen“ selbst an."
+                    </p>
+                    <button class="button primary" on:click=set_up_now>"Keycloak einrichten"</button>
+                    <button class="button" on:click=move |_| go_on()>"Später"</button>
+                    <p class="hint">"Du findest die Einrichtung jederzeit unter „Personen“."</p>
                 </Gate>
             }
             .into_any()
@@ -307,6 +331,8 @@ fn SetUp(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
                 return;
             }
             step.set(match api::sign_in(&name, &password).await {
+                // Beim nächsten Öffnen der Seite kommt die Frage nicht noch einmal.
+                Ok(()) if !info.has_oidc => Step::OfferLoginService,
                 Ok(()) => next_step().await,
                 // Der Admin ist angelegt, nur das Anmelden fehlt noch.
                 Err(_) => Step::SignIn(ServerInfo {
@@ -339,7 +365,7 @@ fn SetUp(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
 
 /// Steht statt einer Seite, die gerade nicht geht.
 #[component]
-pub fn Locked(text: &'static str) -> impl IntoView {
+pub fn Locked(#[prop(into)] text: String) -> impl IntoView {
     view! {
         <div class="empty">
             <h2>"Gerade gesperrt"</h2>

@@ -1,6 +1,6 @@
 # Website
 
-Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit gibt es Projekte mit Checkliste, Material mit einzelnen Geräten, Packlisten, den Stromplaner, den DMX-Planer, 3D-Modelle, ein Wiki und die Auswahl bei Konflikten. Gelöschtes lässt sich wiederherstellen. Projekte lassen sich als Kalenderdatei (`.ics`) herunterladen, auch ohne Netz. Liefert der Hauptserver die Website aus, meldet man sich dort an, und Admins verwalten Personen und Rechte. Die Einträge gleichen sich dann mit ihm ab, siehe [ABGLEICH.md](../../docs/ABGLEICH.md). Ohne Hauptserver bleibt alles in diesem Browser.
+Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit gibt es Projekte mit Checkliste, Material mit einzelnen Geräten, Packlisten, den Stromplaner, den DMX-Planer, 3D-Modelle, ein Wiki und die Auswahl bei Konflikten. Gelöschtes lässt sich wiederherstellen. Projekte lassen sich als Kalenderdatei (`.ics`) herunterladen, auch ohne Netz. Liefert der Hauptserver die Website aus, meldet man sich dort an, legt unter „Mein Konto“ App-Passwörter für [Kalender-Apps](../../docs/KALENDER.md) an, und Admins verwalten Personen und Rechte. Der lokale Admin richtet dort auch die Anmeldung über Keycloak ein. Die Einträge gleichen sich dann mit ihm ab, siehe [ABGLEICH.md](../../docs/ABGLEICH.md). Ohne Hauptserver bleibt alles in diesem Browser.
 
 ## Starten
 
@@ -37,6 +37,8 @@ npm ci
 npx playwright install chromium
 npm test
 ```
+
+`npm run keycloak` prüft zusätzlich den ganzen Weg mit einem echten Keycloak: einrichten, testen, aktivieren, anmelden, abschalten. Es braucht Docker oder ein entpacktes Keycloak, siehe `e2e/keycloak.mjs`.
 
 ## Aufbau
 

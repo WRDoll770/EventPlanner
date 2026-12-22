@@ -573,7 +573,7 @@ pub async fn finish_trial(
          <title>Probeanmeldung</title>\n<p>Die Probeanmeldung hat geklappt.</p>\n\
          <p>Erkannter Name: {}</p>\n<p>{role}.</p>\n\
          <p>Die Einstellungen gelten erst, wenn du sie aktivierst.</p>\n\
-         <p><a href=\"/\">Zur Startseite</a></p>\n",
+         <p><a href=\"/#/keycloak\">Zurück zu den Einstellungen</a></p>\n",
         escape_html(&trial.name)
     );
     let settings = settings.clone();
