@@ -1,5 +1,6 @@
 //! Was vor der eigentlichen App kommt: Ersteinrichtung und Anmeldung.
 
+use ep_web_store::is_desktop_app;
 use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
@@ -67,6 +68,10 @@ pub fn Access() -> impl IntoView {
 }
 
 async fn next_step() -> Step {
+    // Die Desktop-App hat noch keinen Server, und ihre eigene Adresse ist keiner.
+    if is_desktop_app() {
+        return Step::Open(None);
+    }
     match api::session().await {
         Ok(info) => {
             session::remember(&info.account);

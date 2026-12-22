@@ -11,6 +11,7 @@ use std::{
 };
 
 use ep_core::{Change, Confirmation, Entry as SyncEntry, Id, Place, Refusal, Signature, Term};
+use ep_json::{DecisionEntry, Entry, SyncState, decode, decode_decision, encode, encode_decision};
 use ep_sync::{LastKnown, PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::JsValue;
@@ -19,7 +20,6 @@ use web_sys::IdbTransaction;
 use crate::{
     StoreError, WebStore,
     database::{self, CHANGES, DECISIONS, SETTINGS},
-    encoding::{DecisionEntry, Entry, SyncState, decode, decode_decision, encode, encode_decision},
     store::{AUTHOR, KEY, MAY_RESOLVE, NAMES, device_id, put_setting, read_rows, setting},
 };
 

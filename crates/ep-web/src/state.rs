@@ -4,7 +4,7 @@ use ep_core::{
     Action, Choice, Decision, DeletedObject, Field, History, Id, Inventory, ObjectRef,
     PackingEntry, Project, Rejected, StockItem, StockUnit, Task, WikiPage,
 };
-use ep_web_store::{Account, Snapshot, StoreError, WebStore};
+use ep_web_store::{Account, LocalStore, Snapshot, StoreError};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
 use crate::{
@@ -67,8 +67,8 @@ pub enum Data {
 /// Gemeinsamer Zustand aller Seiten.
 #[derive(Clone, Copy)]
 pub struct AppState {
-    // Der Speicher gehört zum Browser und ist an diesen Thread gebunden.
-    store: StoredValue<Option<WebStore>, LocalStorage>,
+    // Der Speicher des Browsers ist an diesen Thread gebunden.
+    store: StoredValue<Option<LocalStore>, LocalStorage>,
     sync: StoredValue<Option<SyncHandle>>,
     pub data: RwSignal<Data>,
     pub projects: Memo<Vec<Project>>,
@@ -185,7 +185,7 @@ impl AppState {
         };
         spawn_local(async move { state.protection.set(Protection::current().await) });
         spawn_local(async move {
-            match WebStore::open(session.account_id()).await {
+            match LocalStore::open(session.account_id()).await {
                 Ok(store) => {
                     store.on_change_elsewhere(move || {
                         spawn_local(state.reload());
@@ -194,8 +194,8 @@ impl AppState {
                     });
                     state.store.set_value(Some(store.clone()));
                     state.reload().await;
-                    if session.account().is_some() {
-                        let handle = sync::start(state, session, store);
+                    if let (Some(_), Some(store)) = (session.account(), store.browser()) {
+                        let handle = sync::start(state, session, store.clone());
                         state.sync.set_value(Some(handle));
                     }
                 }
@@ -215,10 +215,10 @@ impl AppState {
         });
     }
 
-    /// Speichert und zeigt danach den neuen Stand. Siehe [`WebStore::write`].
+    /// Speichert und zeigt danach den neuen Stand. Siehe [`LocalStore::write`].
     pub async fn write<E>(
         self,
-        plan: impl FnOnce(&History) -> Result<Vec<(ObjectRef, Action)>, E>,
+        plan: impl FnMut(&History) -> Result<Vec<(ObjectRef, Action)>, E>,
     ) -> Result<Result<(), E>, StoreError> {
         let store = self.store.get_value().ok_or(StoreError::Unavailable)?;
         Ok(store.write(plan).await?.map(|snapshot| {
@@ -228,7 +228,7 @@ impl AppState {
         }))
     }
 
-    /// Speichert Antworten auf Konflikte. Siehe [`WebStore::decide`].
+    /// Speichert Antworten auf Konflikte. Siehe [`LocalStore::decide`].
     pub async fn decide(self, choices: &[Choice]) -> Result<Result<(), Rejected>, StoreError> {
         let store = self.store.get_value().ok_or(StoreError::Unavailable)?;
         let result = store.decide(choices).await?;
@@ -257,7 +257,9 @@ impl AppState {
     /// Gleicht ab jetzt mit dem Server ab, der gerade antwortet.
     pub async fn trust_new_server(self) -> Result<(), StoreError> {
         let store = self.store.get_value().ok_or(StoreError::Unavailable)?;
-        store.forget_server().await?;
+        if let Some(store) = store.browser() {
+            store.forget_server().await?;
+        }
         self.wake_sync();
         Ok(())
     }

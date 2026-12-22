@@ -4,13 +4,12 @@ use ep_core::{
     ChangeContent, Choice, ConflictView, Decision, Decisions, Denied, History, Id, ObjectRef,
     Permission, Refusal, Rejected, TimestampsExhausted, WallTime,
 };
+use ep_json::{DecisionEntry, Entry};
 
-use crate::encoding::{DecisionEntry, Entry};
-
-/// Wer diesen Browser benutzt und was er über andere weiß.
+/// Wer dieses Gerät benutzt und was er über andere weiß.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Account {
-    /// Fehlt, solange dieser Browser noch nichts gespeichert hat.
+    /// Fehlt, solange ein Browser noch nichts gespeichert hat.
     pub id: Option<Id>,
     /// Hat die Person das Recht „Konflikte entscheiden“?
     ///
@@ -21,7 +20,7 @@ pub struct Account {
     pub names: BTreeMap<Id, String>,
 }
 
-/// Alles, was dieser Browser gerade gespeichert hat.
+/// Alles, was dieses Gerät gerade gespeichert hat.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     /// Alle Änderungen, auch die unterlegenen.
@@ -31,7 +30,7 @@ pub struct Snapshot {
     pub current: History,
     /// Objekte mit Einträgen, die noch kein Hauptserver bestätigt hat.
     pub waiting: BTreeSet<ObjectRef>,
-    /// Kennung dieses Browsers. Fehlt, solange er noch nichts gespeichert hat.
+    /// Kennung dieses Geräts. Fehlt, solange ein Browser noch nichts gespeichert hat.
     pub device: Option<Id>,
     pub account: Account,
     /// Alle Entscheidungen, die hier gelten, auch noch nicht bestätigte eigene.
@@ -188,8 +187,9 @@ impl Snapshot {
 mod tests {
     use ep_core::{Action, Answer, Change, Field, Value};
 
+    use ep_json::SyncState;
+
     use super::*;
-    use crate::encoding::SyncState;
 
     const ME: Id = Id::from_u128(3);
     const KIM: Id = Id::from_u128(4);

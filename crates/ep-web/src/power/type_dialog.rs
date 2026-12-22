@@ -92,7 +92,7 @@ pub fn TypeDialog(project: Id, kind: Option<FixtureType>) -> impl IntoView {
                             edit(history, object, &before, &new)?
                         };
                         let plan = load(history, project);
-                        for (object, fixture) in new_fixtures(&plan, &new, ids) {
+                        for (object, fixture) in new_fixtures(&plan, &new, ids.clone()) {
                             let object = ObjectRef { project, object };
                             changes.extend(on(object, create(&fixture)));
                         }

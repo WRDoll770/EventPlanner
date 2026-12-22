@@ -1,5 +1,5 @@
 use ep_core::{ChangeContent, DeletedContent, DeletedObject, Id, Inventory, PackingEntry, Project};
-use ep_web_store::Account;
+use ep_web_store::{Account, is_desktop_app};
 use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{
@@ -123,15 +123,23 @@ fn row(
 fn when_and_who(deletion: &ChangeContent, device: Option<Id>, account: &Account) -> String {
     let when =
         local_time(deletion.timestamp.time()).map_or(String::new(), |time| format!(" am {time}"));
-    format!("Gelöscht{when} {}", by_whom(deletion, device, account))
+    let here = if is_desktop_app() {
+        "auf diesem Rechner"
+    } else {
+        "in diesem Browser"
+    };
+    format!(
+        "Gelöscht{when} {}",
+        by_whom(deletion, device, account, here)
+    )
 }
 
-/// Ohne Server gibt es keine Namen. Dann steht hier nur, ob es dieser Browser war.
-fn by_whom(deletion: &ChangeContent, device: Option<Id>, account: &Account) -> String {
+/// Ohne Server gibt es keine Namen. Dann steht hier nur, ob es dieses Gerät war.
+fn by_whom(deletion: &ChangeContent, device: Option<Id>, account: &Account, here: &str) -> String {
     match account.names.get(&deletion.author) {
         Some(_) if account.id == Some(deletion.author) => "von dir".to_owned(),
         Some(name) => format!("von {name}"),
-        None if Some(deletion.device()) == device => "in diesem Browser".to_owned(),
+        None if Some(deletion.device()) == device => here.to_owned(),
         None => "auf einem anderen Gerät".to_owned(),
     }
 }
@@ -285,10 +293,10 @@ mod tests {
             ..Account::default()
         };
         let text = |account: &Account, author, device| {
-            by_whom(&deletion(author, device), Some(here), account)
+            by_whom(&deletion(author, device), Some(here), account, "hier")
         };
         // Ohne Server kennt der Browser nicht einmal den eigenen Namen.
-        assert_eq!(text(&account, me, here), "in diesem Browser");
+        assert_eq!(text(&account, me, here), "hier");
         assert_eq!(text(&account, alex, elsewhere), "auf einem anderen Gerät");
 
         account.names = [(me, "Kim".to_owned()), (alex, "Alex".to_owned())].into();

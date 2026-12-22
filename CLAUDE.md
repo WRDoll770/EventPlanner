@@ -6,7 +6,7 @@ Du hilfst einer Person, an diesem öffentlichen Repository mitzuarbeiten. Sprich
 
 - `README.md`: worum es geht
 - `docs/ANFORDERUNGEN.md`: was die App können muss. Das ist verbindlich.
-- `docs/ARCHITEKTUR.md`: technischer Entwurf. Er ist noch nicht freigegeben, offene Punkte sind dort markiert.
+- `docs/ARCHITEKTUR.md`: technisches Konzept. Es ist freigegeben, offene Punkte sind dort markiert.
 
 Widersprechen sich Issue und Anforderungen, frag im Issue nach, statt selbst zu entscheiden.
 
