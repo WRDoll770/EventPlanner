@@ -69,9 +69,9 @@ where
             }
         >
             <div class="discard" role="alert">
-                <p>{question}</p>
+                <p>{question}" Unter „Gelöschtes“ kannst du es wiederherstellen."</p>
                 <button type="button" class="button danger" disabled=saving on:click=remove>
-                    "Endgültig löschen"
+                    "Ja, löschen"
                 </button>
                 <button type="button" class="button" on:click=move |_| asks.set(false)>
                     "Behalten"
