@@ -17,6 +17,7 @@ console_error_panic_hook = "0.1.7"
 js-sys = "0.3.107"
 leptos = { version = "0.8.23", features = ["csr"] }
 wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4.80"
 
 [dependencies.web-sys]
 version = "0.3.107"
@@ -31,6 +32,7 @@ features = [
   "Node",
   "ServiceWorkerContainer",
   "Storage",
+  "StorageManager",
   "ValidityState",
   "Window",
 ]
