@@ -71,6 +71,28 @@ impl Timestamp {
         Ok(Self::from_parts(time, counter, device))
     }
 
+    /// Legt am Hauptserver die endgültige Zeit einer empfangenen Änderung fest.
+    ///
+    /// Normalerweise bleibt der Zeitstempel des Geräts. Lag dessen Uhr in der
+    /// Zukunft, würde die Änderung aber zu Unrecht lange als die neueste gelten.
+    /// Dann zählt der Empfang bei `now`. Dasselbe gilt, wenn sie nicht nach
+    /// `newest_seen` liegt, der neuesten Änderung, auf die sie sich bezieht.
+    ///
+    /// `latest` ist der größte endgültige Zeitstempel. So behalten mehrere
+    /// Änderungen aus der Zukunft die Reihenfolge, in der sie ankommen.
+    pub fn settle(
+        self,
+        now: WallTime,
+        newest_seen: Option<Self>,
+        latest: Option<Self>,
+    ) -> Result<Self, TimestampsExhausted> {
+        if self.time <= now && newest_seen < Some(self) {
+            Ok(self)
+        } else {
+            Self::next(latest.max(newest_seen), now, self.device)
+        }
+    }
+
     pub const fn time(self) -> WallTime {
         self.time
     }
@@ -240,6 +262,38 @@ mod tests {
     }
 
     #[test]
+    fn plausible_timestamp_is_final() {
+        let written = stamp(NOON, 3, DEVICE_A);
+        let latest = Some(stamp(NOON + HOUR, 0, DEVICE_B));
+        for now in [NOON, NOON + HOUR] {
+            for seen in [None, Some(stamp(NOON, 2, DEVICE_B))] {
+                assert_eq!(written.settle(at(now), seen, latest), Ok(written));
+            }
+        }
+    }
+
+    #[test]
+    fn timestamps_from_the_future_move_to_the_arrival_and_keep_their_order() {
+        let latest = stamp(NOON - HOUR, 0, DEVICE_B);
+        let first = stamp(NOON + HOUR, 0, DEVICE_A);
+        let second = stamp(NOON + HOUR, 1, DEVICE_A);
+        let first = first.settle(at(NOON), None, Some(latest)).unwrap();
+        assert_eq!(first, stamp(NOON, 0, DEVICE_A));
+        let second = second.settle(at(NOON), Some(first), Some(first)).unwrap();
+        assert_eq!(second, stamp(NOON, 1, DEVICE_A));
+    }
+
+    #[test]
+    fn final_timestamp_follows_everything_it_refers_to() {
+        let seen = stamp(NOON, 5, DEVICE_B);
+        let written = stamp(NOON - HOUR, 0, DEVICE_A);
+        assert_eq!(
+            written.settle(at(NOON), Some(seen), Some(seen)),
+            Ok(stamp(NOON, 6, DEVICE_A))
+        );
+    }
+
+    #[test]
     fn correction_removes_the_offset() {
         // Uhr des Geräts, während der Server zwölf Uhr meldet.
         for local in [NOON - HOUR, NOON, NOON + HOUR] {
@@ -309,6 +363,27 @@ mod proofs {
             Err(TimestampsExhausted) => {
                 assert!(latest.time.0 == u64::MAX && latest.counter == u32::MAX);
             }
+        }
+    }
+
+    /// Die endgültige Zeit liegt nach allem, worauf sich die Änderung bezieht,
+    /// und nie später als der Empfang oder das schon Gespeicherte. War der
+    /// Zeitstempel des Geräts möglich, bleibt er.
+    #[kani::proof]
+    fn settled_timestamp_is_plausible() {
+        let written = any_timestamp();
+        let now = any_time();
+        let latest = any_timestamp();
+        let seen = kani::any::<bool>().then(any_timestamp);
+        kani::assume(latest.counter < u32::MAX);
+        kani::assume(seen.is_none_or(|seen| seen <= latest));
+
+        let settled = written.settle(now, seen, Some(latest)).unwrap();
+        assert!(seen.is_none_or(|seen| settled > seen));
+        assert!(settled.time <= now.max(latest.time));
+        assert!(settled.device == written.device);
+        if written.time <= now && seen.is_none_or(|seen| written > seen) {
+            assert!(settled == written);
         }
     }
 

@@ -11,6 +11,7 @@ mod conflict;
 mod date;
 mod deleted;
 mod edit;
+mod entry;
 mod history;
 mod id;
 mod join;
@@ -39,6 +40,7 @@ pub use conflict::{
 };
 pub use date::Date;
 pub use deleted::{DeletedContent, DeletedObject};
+pub use entry::{Accepted, Confirmation, Entry, Known, NotAccepted, Place, Refusal, judge};
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
 pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};

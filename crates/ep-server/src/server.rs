@@ -4,7 +4,10 @@ use axum::{
     Router,
     extract::{Request, State},
     handler::Handler,
-    http::{HeaderValue, Method, StatusCode, header::CACHE_CONTROL},
+    http::{
+        HeaderValue, Method, StatusCode,
+        header::{CACHE_CONTROL, UPGRADE},
+    },
     middleware::{Next, from_fn},
     response::{IntoResponse, Response},
     routing::{MethodFilter, MethodRouter, on},
@@ -17,6 +20,7 @@ use crate::{
     auth::{self, Auth, SetupCode},
     config::OidcConfig,
     error::ApiError,
+    sync::{self, SyncState},
 };
 
 /// So lange darf die Datenbank für die Statusabfrage brauchen.
@@ -26,6 +30,7 @@ const DATABASE_TIMEOUT: Duration = Duration::from_secs(3);
 pub struct AppState {
     pub store: Store,
     pub auth: Arc<Auth>,
+    pub sync: Arc<SyncState>,
 }
 
 /// Eine Adresse des Servers mit der Funktion, die sie beantwortet.
@@ -53,6 +58,7 @@ impl Endpoint {
 pub fn endpoints() -> Vec<Endpoint> {
     let mut endpoints = vec![Endpoint::new(Method::GET, "/health", health)];
     endpoints.extend(auth::endpoints());
+    endpoints.push(sync::endpoint());
     endpoints
 }
 
@@ -62,6 +68,7 @@ pub fn router(store: Store, setup_code: SetupCode, oidc: Option<OidcConfig>) -> 
     let state = AppState {
         store,
         auth: Arc::new(Auth::new(setup_code, oidc)),
+        sync: Arc::new(SyncState::new()),
     };
     endpoints()
         .into_iter()
@@ -81,7 +88,9 @@ async fn protect(request: Request, next: Next) -> Response {
         .headers()
         .get("sec-fetch-site")
         .is_some_and(|site| site != "same-origin" && site != "none");
-    let mut response = if is_foreign && !request.method().is_safe() {
+    // Ein WebSocket beginnt mit GET, kann danach aber alles ändern.
+    let can_change = !request.method().is_safe() || request.headers().contains_key(UPGRADE);
+    let mut response = if is_foreign && can_change {
         ApiError::ForeignSite.into_response()
     } else {
         next.run(request).await

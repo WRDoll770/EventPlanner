@@ -1,6 +1,6 @@
 # Modell des Abgleichs
 
-Das Paket `crates/ep-sync-model` prüft mit [Stateright](https://www.stateright.rs) den geplanten Ablauf beim Abgleich, bevor er gebaut wird (Issue #12). Der echte Abgleich (#19) muss zu den Regeln unten passen.
+Das Paket `crates/ep-sync-model` prüft mit [Stateright](https://www.stateright.rs) den geplanten Ablauf beim Abgleich, bevor er gebaut wird (Issue #12). Der echte Abgleich steht in [ABGLEICH.md](ABGLEICH.md) und muss zu den Regeln unten passen.
 
 ## Ergebnis
 
@@ -52,7 +52,7 @@ Nicht im Modell enthalten:
 - Mehr als ein temporärer Server und die Weiterleitung über andere Geräte (#31).
 - Verlust oder Defekt eines Geräts oder des Hauptservers. Beide behalten in diesem Modell, was sie dauerhaft gespeichert haben. Dagegen helfen Backups (#20) und der zweite Hauptserver.
 - Ein Hauptserver, der zwischen Speichern und Bestätigen abstürzt. Speichern und Bestätigen sind im Modell ein Schritt. Eine Bestätigung, die danach verloren geht, ist enthalten.
-- Verteilen von Änderungen an andere Geräte, Konflikte, Rechte und abgelehnte Änderungen. Für abgelehnte Änderungen fehlt noch eine Regel, wann sie den Postausgang verlassen.
+- Verteilen von Änderungen an andere Geräte, Konflikte, Rechte und abgelehnte Änderungen. Gebaut ist es so: Eine unterschriebene, endgültige Ablehnung des Hauptservers nimmt die Änderung aus dem Postausgang. Sie bleibt mit dem Grund auf dem Gerät sichtbar.
 - Gefälschte oder beschädigte Nachrichten. Reicht der temporäre Server Bestätigungen weiter, muss das Gerät prüfen können, dass sie wirklich vom Hauptserver stammen.
 
 Stateright unterscheidet Zustände an einer 64-Bit-Prüfsumme. Dass zwei verschiedene Zustände dieselbe haben und einer deshalb übersprungen wird, ist bei dieser Anzahl sehr unwahrscheinlich, aber nicht ausgeschlossen.

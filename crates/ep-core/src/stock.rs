@@ -9,7 +9,7 @@ use crate::{
 
 /// Material gehört zu keinem Projekt. Im Verlauf steht es deshalb unter dieser
 /// Kennung, die nie an ein Projekt vergeben wird.
-const STOCK: Id = Id::from_u128(0);
+pub(crate) const STOCK: Id = Id::from_u128(0);
 
 /// Eine Sorte Material, wie sie sich aus dem Verlauf ergibt.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
