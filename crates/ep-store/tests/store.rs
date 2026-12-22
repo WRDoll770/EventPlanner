@@ -6,10 +6,10 @@ use std::{
 };
 
 use ep_core::{
-    Action, Change, ChangeContent, Field, History, Id, ObjectRef, Signature, Timestamp, Value,
-    WallTime,
+    Action, Change, ChangeContent, Entry, Field, History, Id, ObjectRef, Signature, Timestamp,
+    Value, WallTime,
 };
-use ep_store::{Delivery, Store, StoreError, needs_migration, snapshot};
+use ep_store::{Delivery, Snapshot, Store, StoreError, needs_migration, snapshot};
 use proptest::{collection::vec, prelude::*};
 use sqlx::{AssertSqlSafe, Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
@@ -411,16 +411,17 @@ async fn write_is_based_on_the_latest_state_and_all_or_nothing() {
         .unwrap();
 
     let refused = store
-        .save_planned(|_| Err::<Vec<Change>, _>("nein"))
+        .save_planned(|_| Err::<Vec<Entry>, _>("nein"))
         .await
         .unwrap();
     assert_eq!(refused, Err("nein"));
     assert_eq!(store.load().await.unwrap().iter().count(), 1);
 
     let written = store
-        .save_planned(|history| {
-            assert_eq!(history.iter().count(), 1);
-            Ok::<_, ()>(vec![text(2, "zwei"), text(3, "drei")])
+        .save_planned(|state| {
+            assert_eq!(state.history.iter().count(), 1);
+            let new = [text(2, "zwei"), text(3, "drei")];
+            Ok::<_, ()>(new.map(|change| Entry::Change(change.content)).into())
         })
         .await
         .unwrap();
@@ -439,9 +440,10 @@ async fn parallel_writes_see_each_other() {
         let store = Store::open(database(&directory)).await.unwrap();
         tasks.push(tokio::spawn(async move {
             for round in 0..5 {
-                let plan = |history: &History| {
-                    let count = history.iter().count();
-                    Ok::<_, ()>(vec![text(task * 100 + round, &count.to_string())])
+                let plan = |state: &Snapshot| {
+                    let count = state.history.iter().count();
+                    let change = text(task * 100 + round, &count.to_string());
+                    Ok::<_, ()>(vec![Entry::Change(change.content)])
                 };
                 store.save_planned(plan).await.unwrap().unwrap();
             }

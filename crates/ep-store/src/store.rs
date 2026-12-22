@@ -94,29 +94,6 @@ impl Store {
         Ok(())
     }
 
-    /// Speichert eigene neue Änderungen, die auf dem neuesten Stand beruhen.
-    ///
-    /// `plan` bekommt diesen Stand und bestimmt daraus die Änderungen. Bis sie
-    /// gespeichert sind, kann niemand dazwischenkommen, auch kein anderer
-    /// Prozess. Es werden alle gespeichert oder keine. Meldet `plan` einen
-    /// Fehler, wird nichts geschrieben. Sie warten danach im Postausgang.
-    pub async fn save_planned<E>(
-        &self,
-        plan: impl FnOnce(&History) -> Result<Vec<Change>, E>,
-    ) -> Result<Result<(), E>, StoreError> {
-        let mut transaction = self.write().await?;
-        let history = load_history(&mut transaction).await?;
-        let changes = match plan(&history) {
-            Ok(changes) => changes,
-            Err(error) => return Ok(Err(error)),
-        };
-        for change in &changes {
-            save_one(&mut transaction, change, Delivery::Pending).await?;
-        }
-        transaction.commit().await?;
-        Ok(Ok(()))
-    }
-
     /// Lädt alle Änderungen außer den abgelehnten. Der Stand ergibt sich aus [`History::state`].
     pub async fn load(&self) -> Result<History, StoreError> {
         load_history(&mut *self.pool.acquire().await?).await

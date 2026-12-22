@@ -27,7 +27,7 @@ struct Cable {
     chosen: RwSignal<Option<Place>>,
 }
 
-/// Hängt ein Gerät um, ohne in der Draufsicht zu ziehen.
+/// Hängt ein Gerät um, ohne im Plan zu ziehen.
 #[component]
 pub fn CableDialog(project: Id, fixture: Fixture) -> impl IntoView {
     let state = app_state();

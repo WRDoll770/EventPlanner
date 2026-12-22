@@ -3,14 +3,17 @@ use std::{cell::Cell, collections::BTreeMap, convert::Infallible, rc::Rc};
 use ep_core::{
     Action, Change, Choice, ClockOffset, Decision, History, Id, ObjectRef, Rejected, WallTime,
 };
-use ep_json::{DecisionEntry, Entry, SyncState, decode, decode_decision, encode, encode_decision};
+use ep_json::{
+    Account, DecisionEntry, Entry, Snapshot, SyncState, decode, decode_decision, encode,
+    encode_decision,
+};
 use ep_sync::SecretKey;
 use js_sys::Array;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{BroadcastChannel, IdbDatabase, IdbTransaction};
 
 use crate::{
-    Account, Snapshot, StoreError,
+    StoreError,
     database::{self, CHANGES, DECISIONS, SETTINGS},
 };
 

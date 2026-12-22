@@ -12,6 +12,7 @@ mod date;
 mod deleted;
 mod edit;
 mod entry;
+mod handover;
 mod history;
 mod id;
 mod join;
@@ -44,6 +45,7 @@ pub use date::Date;
 pub use deleted::{DeletedContent, DeletedObject};
 pub use edit::RestoreError;
 pub use entry::{Accepted, Confirmation, Entry, Known, NotAccepted, Place, Refusal, judge};
+pub use handover::hand_over;
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
 pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};
@@ -70,7 +72,7 @@ pub use project_files::{
 };
 pub use share::{
     AccessDenied, Displaced, DisplacedReason, FileTree, LinkAccess, LinkProtection, MergedEntry,
-    PasswordCheck, ShareLink, TreeError,
+    PasswordCheck, PersonShare, ShareLink, SharingDenied, TreeError,
 };
 pub use stock::{StockDetails, StockDraft, StockError, StockField, StockItem};
 pub use temp_share::{

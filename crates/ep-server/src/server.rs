@@ -21,6 +21,7 @@ use crate::{
     backup::{self, BackupStatus},
     caldav,
     error::ApiError,
+    files,
     main_servers::{self, Copier, Receiving, only_on_first},
     sync::{self, SyncState},
 };
@@ -74,6 +75,7 @@ pub fn endpoints() -> Vec<Endpoint> {
     endpoints.push(sync::endpoint());
     endpoints.extend(caldav::endpoints());
     endpoints.extend(main_servers::endpoints());
+    endpoints.extend(files::endpoints());
     endpoints.push(backup::endpoint());
     endpoints
 }

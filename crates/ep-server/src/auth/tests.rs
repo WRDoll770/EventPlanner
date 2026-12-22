@@ -18,6 +18,7 @@ use crate::{
 };
 
 mod accounts;
+mod files;
 
 pub(super) const PASSWORD: &str = "Kabeltrommel-81";
 const OTHER_PASSWORD: &str = "Nebelmaschine-82";
@@ -288,6 +289,12 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
             json!({ "account": alex.to_string(), "permission": "edit_projects", "enabled": true })
         }
         "/api/accounts/blocked" => json!({ "account": alex.to_string(), "blocked": false }),
+        "/api/files/shares" => json!({
+            "project": files::PROJECT.to_string(),
+            "entry": files::PLAN.to_string(),
+            "account": alex.to_string(),
+            "enabled": true,
+        }),
         "/api/accounts/permission-log" | "/api/backups" | "/api/people" => Value::Null,
         "/api/main-servers/second" => json!({
             // Port 9 verwirft alles, dort antwortet kein Server.
@@ -331,6 +338,8 @@ async fn no_endpoint_makes_an_admin() {
         .create_app_password(kim.id, &password, &[0; 32])
         .await
         .unwrap();
+
+    server.add_files().await;
 
     let mut number = 0;
     for path in paths {

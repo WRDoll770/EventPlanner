@@ -1,0 +1,220 @@
+//! Anfragen an den Hauptserver.
+
+use std::{collections::BTreeMap, time::Duration};
+
+use ep_json::{ServerAnswer, ServerRequest};
+use reqwest::{
+    Client, Method, StatusCode, Url,
+    header::{CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, SET_COOKIE},
+    redirect::Policy,
+};
+use serde::{Deserialize, de::DeserializeOwned};
+
+use crate::{AppError, saved::SavedAccount};
+
+/// So lange darf eine Antwort dauern. Die Anmeldung rechnet absichtlich langsam.
+const TIMEOUT: Duration = Duration::from_secs(15);
+/// Mehr nimmt die App nicht an. Listen von Personen sind viel kleiner.
+const LARGEST_ANSWER: usize = 16 * 1024 * 1024;
+/// So nennt der Server das Cookie der Sitzung.
+const SESSION_COOKIE: &str = "__Host-ep_session";
+
+#[derive(Clone, Debug)]
+pub struct Http(Client);
+
+pub struct Reply {
+    pub answer: ServerAnswer,
+    /// Neues Cookie der Sitzung, falls der Server eines gesetzt hat.
+    pub session: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SessionInfo {
+    id: String,
+    name: String,
+    is_admin: bool,
+    permissions: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct PersonInfo {
+    id: String,
+    name: String,
+}
+
+impl Http {
+    pub fn new() -> Result<Self, AppError> {
+        let client = Client::builder()
+            .timeout(TIMEOUT)
+            // Sonst ginge das Cookie womöglich an einen fremden Server.
+            .redirect(Policy::none())
+            // Auch der Abgleich verbindet sich immer direkt.
+            .no_proxy()
+            .build()
+            .map_err(AppError::Http)?;
+        Ok(Self(client))
+    }
+
+    pub async fn send(
+        &self,
+        server: &str,
+        session: Option<&str>,
+        request: ServerRequest,
+    ) -> Result<Reply, AppError> {
+        let url = api_url(server, &request.path).ok_or(AppError::InvalidRequest)?;
+        let method = match request.method.as_str() {
+            "GET" => Method::GET,
+            "POST" => Method::POST,
+            "PUT" => Method::PUT,
+            "DELETE" => Method::DELETE,
+            _ => return Err(AppError::InvalidRequest),
+        };
+        let mut sending = self.0.request(method, url);
+        if let Some(session) = session {
+            let mut cookie =
+                HeaderValue::try_from(session).map_err(|_| AppError::InvalidRequest)?;
+            cookie.set_sensitive(true);
+            sending = sending.header(COOKIE, cookie);
+        }
+        if let Some(body) = request.body {
+            sending = sending.header(CONTENT_TYPE, "application/json").body(body);
+        }
+        let mut response = sending.send().await.map_err(AppError::Http)?;
+        let status = response.status().as_u16();
+        let session = session_cookie(response.headers());
+        let is_json = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .is_some_and(|kind| kind.as_bytes().starts_with(b"application/json"));
+        let mut content = Vec::new();
+        while let Some(part) = response.chunk().await.map_err(AppError::Http)? {
+            if content.len() + part.len() > LARGEST_ANSWER {
+                return Err(AppError::NoPlanner);
+            }
+            content.extend_from_slice(&part);
+        }
+        let body = if is_json {
+            Some(String::from_utf8(content).map_err(|_| AppError::NoPlanner)?)
+        } else {
+            None
+        };
+        Ok(Reply {
+            answer: ServerAnswer { status, body },
+            session,
+        })
+    }
+
+    /// Antwortet unter dieser Adresse ein Event Planner?
+    pub async fn check(&self, server: &str) -> Result<(), AppError> {
+        #[derive(Deserialize)]
+        #[expect(dead_code, reason = "es zählt nur, ob die Angabe da ist")]
+        struct ServerInfo {
+            is_set_up: bool,
+        }
+        self.get::<ServerInfo>(server, None, "api/server").await?;
+        Ok(())
+    }
+
+    /// Wer mit `session` angemeldet ist, mit den Namen aller Personen.
+    pub async fn account(&self, server: &str, session: &str) -> Result<SavedAccount, AppError> {
+        let info: SessionInfo = self.get(server, Some(session), "api/session").await?;
+        let people: Vec<PersonInfo> = self.get(server, Some(session), "api/people").await?;
+        Ok(SavedAccount {
+            id: info.id,
+            name: info.name,
+            is_admin: info.is_admin,
+            permissions: info.permissions,
+            names: people
+                .into_iter()
+                .map(|person| (person.id, person.name))
+                .collect::<BTreeMap<_, _>>(),
+        })
+    }
+
+    async fn get<T: DeserializeOwned>(
+        &self,
+        server: &str,
+        session: Option<&str>,
+        path: &str,
+    ) -> Result<T, AppError> {
+        let request = ServerRequest {
+            method: "GET".to_owned(),
+            path: path.to_owned(),
+            body: None,
+        };
+        let answer = self.send(server, session, request).await?.answer;
+        match (StatusCode::from_u16(answer.status), answer.body) {
+            (Ok(StatusCode::OK), Some(body)) => {
+                serde_json::from_str(&body).map_err(|_| AppError::NoPlanner)
+            }
+            (Ok(StatusCode::UNAUTHORIZED), _) => Err(AppError::NotSignedIn),
+            (Ok(status), _) if status.is_server_error() => Err(AppError::ServerFailed),
+            _ => Err(AppError::NoPlanner),
+        }
+    }
+}
+
+/// `None`, wenn der Pfad nicht zur Schnittstelle dieses Servers gehört.
+fn api_url(server: &str, path: &str) -> Option<Url> {
+    let server = Url::parse(server).ok()?;
+    let url = server.join(path).ok()?;
+    let is_api = url.origin() == server.origin()
+        && url.path().starts_with("/api/")
+        && url.username().is_empty()
+        && url.password().is_none();
+    is_api.then_some(url)
+}
+
+fn session_cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|header| {
+            let pair = header.to_str().ok()?.split(';').next()?.trim();
+            let (name, value) = pair.split_once('=')?;
+            (name == SESSION_COOKIE && !value.is_empty()).then(|| pair.to_owned())
+        })
+        .next_back()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_stay_at_the_interface_of_the_server() {
+        let server = "https://planer.example.com";
+        let url = |path| api_url(server, path).map(String::from);
+        assert_eq!(
+            url("api/accounts?a=b").as_deref(),
+            Some("https://planer.example.com/api/accounts?a=b")
+        );
+        for foreign in [
+            "health",
+            "api/../health",
+            "api/%2e%2e/health",
+            "//example.com/api/x",
+            "https://example.com/api/x",
+            "https://kim@planer.example.com/api/x",
+            "http://planer.example.com/api/x",
+            "\\\\example.com/api/x",
+        ] {
+            assert_eq!(url(foreign), None, "{foreign}");
+        }
+    }
+
+    #[test]
+    fn only_a_new_session_counts() {
+        let headers = |values: &[&'static str]| {
+            let values = values.iter().map(|value| HeaderValue::from_static(value));
+            values.map(|value| (SET_COOKIE, value)).collect()
+        };
+        let new = headers(&["other=1; Path=/", "__Host-ep_session=abc; Path=/; Secure"]);
+        assert_eq!(
+            session_cookie(&new).as_deref(),
+            Some("__Host-ep_session=abc")
+        );
+        let ended = headers(&["__Host-ep_session=; Max-Age=0"]);
+        assert_eq!(session_cookie(&ended), None);
+    }
+}

@@ -1,5 +1,6 @@
 //! Hier richtet der lokale Admin die Anmeldung über Keycloak ein.
 
+use ep_web_store::is_desktop_app;
 use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
@@ -35,6 +36,14 @@ pub fn LoginServicePage() -> impl IntoView {
         <h1>"Anmeldung über Keycloak"</h1>
         {move || match obstacle.get() {
             Some(text) => view! { <Locked text /> }.into_any(),
+            // Die Probeanmeldung führt über Keycloak zurück in denselben Browser.
+            None if is_desktop_app() => view! {
+                <Locked text=format!(
+                    "Das geht nur im Browser. Öffne dort {} und melde dich als lokaler Admin an.",
+                    session.server.get(),
+                ) />
+            }
+            .into_any(),
             None => view! { <Management page /> }.into_any(),
         }}
         // Das Fenster bleibt offen, wenn die Verbindung kurz abbricht. Sonst wären
@@ -191,7 +200,7 @@ fn progress(service: &LoginService) -> (&'static str, &'static str) {
 fn Steps(page: Page) -> impl IntoView {
     let state = app_state();
     let service = move || page.service.get();
-    let origin = window().location().origin().unwrap_or_default();
+    let origin = use_session().server.get_untracked();
     let turn_off = move |_| page.dialog.set(Some(ServiceDialog::TurnOff));
     let activate = move |_| {
         page.run(async move {
@@ -426,7 +435,7 @@ fn EditDialog(service: LoginService, page: Page) -> impl IntoView {
         has_client_secret: false,
         redirect_urls: vec![format!(
             "{}{CALLBACK_PATH}",
-            window().location().origin().unwrap_or_default()
+            use_session().server.get_untracked()
         )],
         admin_role: String::new(),
         roles_claim: "realm_access.roles".to_owned(),

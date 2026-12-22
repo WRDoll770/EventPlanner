@@ -236,11 +236,12 @@ scenario("Die Desktop-App sagt, dass es dort noch keine Modelle gibt", async ({ 
 
   // So antwortet die App der Seite in ihrem Fenster.
   const id = "0".repeat(31) + "7";
-  const answer = { entries, device: id, author: id, done: true };
+  const known = { entries, decisions: [], device: id, author: id, may_resolve: false, names: {}, done: true };
+  const answers = { overview: { version: 1, data: 0, place: "local" }, load: known };
   const app = await anotherBrowser();
-  await app.context.addInitScript((answer) => {
-    window.__TAURI__ = { core: { invoke: async () => answer } };
-  }, answer);
+  await app.context.addInitScript((answers) => {
+    window.__TAURI__ = { core: { invoke: async (command) => answers[command] } };
+  }, answers);
   const page = await app.open();
   await openProject(page, "Sommerfest");
   await openTab(page);

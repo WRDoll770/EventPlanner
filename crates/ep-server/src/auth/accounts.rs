@@ -206,7 +206,7 @@ pub async fn permission_log(
     Ok(Json(changes.into_iter().map(LogEntry::from).collect()))
 }
 
-fn read_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Id, D::Error> {
+pub fn read_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Id, D::Error> {
     String::deserialize(deserializer)?
         .parse()
         .map_err(D::Error::custom)

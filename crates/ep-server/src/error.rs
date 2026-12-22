@@ -3,7 +3,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header::RETRY_AFTER},
     response::{Html, IntoResponse, Response},
 };
-use ep_core::{Denied, InvalidAccountName, MustWait, SetupAlreadyCompleted};
+use ep_core::{AccessDenied, Denied, InvalidAccountName, MustWait, SetupAlreadyCompleted};
 use ep_store::StoreError;
 use ep_sync::{client::BadAddress, peer::PeerFault};
 use serde_json::json;
@@ -27,8 +27,10 @@ pub enum ApiError {
     AppPasswordLabel,
     UnknownAppPassword,
     NameTaken,
-    /// Nur für Admins, sonst verriete die Antwort, welche Konten es gibt.
+    /// Nur für Angemeldete, denn die sehen die Namen aller Konten ohnehin.
     UnknownAccount,
+    /// Nicht vorhanden oder nicht freigegeben. Beides antwortet gleich.
+    UnknownFile,
     /// Passwort neu setzen und Sperren gehen nur bei lokalen Konten.
     NotLocalAccount,
     /// Nur nach dem richtigen Passwort.
@@ -107,9 +109,10 @@ impl ApiError {
             | Self::AccountBlocked
             | Self::NewPasswordNeeded
             | Self::Denied(_) => StatusCode::FORBIDDEN,
-            Self::UnknownAccount | Self::NotLocalAccount | Self::UnknownAppPassword => {
-                StatusCode::NOT_FOUND
-            }
+            Self::UnknownAccount
+            | Self::UnknownFile
+            | Self::NotLocalAccount
+            | Self::UnknownAppPassword => StatusCode::NOT_FOUND,
             Self::SetupCompleted(_)
             | Self::NameTaken
             | Self::NoLocalPassword
@@ -150,6 +153,7 @@ impl ApiError {
             Self::UnknownAppPassword => "Dieses App-Passwort gibt es nicht",
             Self::NameTaken => "Diesen Namen gibt es schon",
             Self::UnknownAccount => "Dieses Konto gibt es nicht",
+            Self::UnknownFile => return AccessDenied::NotShared.to_string(),
             Self::NotLocalAccount => "Dieses lokale Konto gibt es nicht",
             Self::AccountBlocked => "Dieses Konto ist gesperrt. Bitte wende dich an einen Admin",
             Self::WrongLogin => "Name oder Passwort ist falsch",

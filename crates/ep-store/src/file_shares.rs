@@ -1,0 +1,122 @@
+//! Freigaben von Dateien und Ordnern für Personen, auf dem Hauptserver.
+
+use std::{error::Error, fmt};
+
+use ep_core::{ChangeContent, ConflictView, Id, Person, ProjectFiles, SharingDenied};
+use sqlx::SqliteConnection;
+
+use crate::{
+    Snapshot, Store, StoreError, accounts::read_id, encoding::id_blob, sync::read_confirmed,
+};
+
+/// Warum sich eine Freigabe nicht ändern lässt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShareError {
+    Denied(SharingDenied),
+    /// Das Konto, für das freigegeben werden soll, gibt es nicht.
+    UnknownAccount,
+}
+
+impl fmt::Display for ShareError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Denied(error) => error.fmt(f),
+            Self::UnknownAccount => f.write_str("Dieses Konto gibt es nicht"),
+        }
+    }
+}
+
+impl Error for ShareError {}
+
+impl Store {
+    /// Alle bestätigten Dateien und Ordner eines Projekts. Der Baum enthält die
+    /// Freigaben für Personen, aber noch keine Links.
+    pub async fn project_files(&self, project: Id) -> Result<ProjectFiles, StoreError> {
+        // Eine Transaktion, damit Dateien und Freigaben vom selben Stand sind.
+        let mut transaction = self.pool.begin().await?;
+        load_files(&mut transaction, project).await
+    }
+
+    /// Gibt eine Datei oder einen Ordner für ein Konto frei oder nimmt genau
+    /// diese Freigabe zurück. Ist es schon so, bleibt alles, wie es ist.
+    ///
+    /// Ob `person` das darf, entscheidet [`ep_core::FileTree::check_sharing`].
+    pub async fn change_share(
+        &self,
+        person: Person,
+        project: Id,
+        entry: Id,
+        account: Id,
+        enabled: bool,
+    ) -> Result<Result<(), ShareError>, StoreError> {
+        // Sperrt vor dem Lesen, damit sich der Zugriff der Person nicht zwischen
+        // Prüfen und Speichern ändert.
+        let mut transaction = self.write().await?;
+        let files = load_files(&mut transaction, project).await?;
+        if let Err(denied) = files.tree.check_sharing(person, project, entry) {
+            return Ok(Err(ShareError::Denied(denied)));
+        }
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?)")
+                .bind(id_blob(account))
+                .fetch_one(&mut *transaction)
+                .await?;
+        if !exists {
+            return Ok(Err(ShareError::UnknownAccount));
+        }
+        let sql = if enabled {
+            "INSERT OR IGNORE INTO file_shares (project, entry, account) VALUES (?, ?, ?)"
+        } else {
+            "DELETE FROM file_shares WHERE project = ? AND entry = ? AND account = ?"
+        };
+        sqlx::query(sql)
+            .bind(id_blob(project))
+            .bind(id_blob(entry))
+            .bind(id_blob(account))
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(Ok(()))
+    }
+}
+
+async fn load_files(
+    connection: &mut SqliteConnection,
+    project: Id,
+) -> Result<ProjectFiles, StoreError> {
+    let project_blob = id_blob(project);
+    // Ein Objekt gehört zu den Dateien, sobald eines seiner Felder dazugehört.
+    // Gebraucht wird es dann ganz, auch Löschen und Wiederherstellen.
+    let changes = sqlx::query(
+        "SELECT changes.*, may_resolve
+         FROM changes JOIN confirmations ON change = changes.number
+         WHERE project = ?1 AND object IN (
+             SELECT object FROM changes
+             WHERE project = ?1 AND (field GLOB 'file.*' OR field GLOB 'folder.*'))",
+    )
+    .bind(&project_blob)
+    .fetch_all(&mut *connection)
+    .await?;
+    let decisions = sqlx::query("SELECT * FROM decisions WHERE project = ? AND confirmed = 1")
+        .bind(&project_blob)
+        .fetch_all(&mut *connection)
+        .await?;
+    let mut files = current_files(&read_confirmed(&changes, &decisions)?, project);
+
+    for row in sqlx::query("SELECT entry, account FROM file_shares WHERE project = ?")
+        .bind(&project_blob)
+        .fetch_all(connection)
+        .await?
+    {
+        let (entry, account) = (read_id(&row, "entry")?, read_id(&row, "account")?);
+        // Scheitert nur bei gelöschten Einträgen, und die sieht niemand.
+        let _ = files.tree.share_with(entry, account);
+    }
+    Ok(files)
+}
+
+fn current_files(snapshot: &Snapshot, project: Id) -> ProjectFiles {
+    let may_resolve = |change: &ChangeContent| snapshot.may_resolve.contains(&change.id);
+    let view = ConflictView::new(&snapshot.history, &snapshot.decisions, &may_resolve);
+    ProjectFiles::from_history(&view.current(), project)
+}
