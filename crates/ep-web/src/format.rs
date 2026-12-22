@@ -37,6 +37,23 @@ pub fn megabytes(bytes: f64) -> String {
     format!("{megabytes:.1} MB").replace('.', ",")
 }
 
+/// Die genaue Größe einer Datei, zum Beispiel „1,5 GB“. Gerechnet wird mit 1000
+/// wie auf der Seite für die Empfänger.
+pub fn file_size(bytes: u64) -> String {
+    let units = [
+        ("TB", 1_000_000_000_000),
+        ("GB", 1_000_000_000),
+        ("MB", 1_000_000),
+        ("KB", 1_000),
+    ];
+    for (unit, size) in units {
+        if bytes >= size {
+            return format!("{},{} {unit}", bytes / size, bytes % size * 10 / size);
+        }
+    }
+    format!("{bytes} Bytes")
+}
+
 pub fn length(period: Period) -> String {
     count(
         days_between(period.first(), period.last()) + 1,
@@ -123,5 +140,18 @@ mod tests {
     fn file_sizes_never_read_as_nothing() {
         assert_eq!(megabytes(1_123_476.0), "1,1 MB");
         assert_eq!(megabytes(12.0), "0,1 MB");
+    }
+
+    #[test]
+    fn file_sizes_use_the_largest_fitting_unit() {
+        for (bytes, expected) in [
+            (0, "0 Bytes"),
+            (999, "999 Bytes"),
+            (1_000, "1,0 KB"),
+            (4_294_967_296, "4,2 GB"),
+            (u64::MAX, "18446744,0 TB"),
+        ] {
+            assert_eq!(file_size(bytes), expected);
+        }
     }
 }

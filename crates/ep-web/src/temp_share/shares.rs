@@ -1,0 +1,523 @@
+//! Was dieser Browser gerade teilt. Ohne Netz und Uhr, damit es sich testen lässt.
+
+use std::{collections::BTreeSet, fmt, time::Duration};
+
+use ep_core::WallTime;
+use ep_sync::temp_share::{
+    DeviceMessage, DownloadResult, Link, OfferedFile, Refusal, ServerMessage, ShareKey,
+};
+
+/// So viele Downloads zeigt ein Tempshare höchstens, laufende immer.
+const SHOWN_DOWNLOADS: usize = 8;
+
+#[derive(Clone, PartialEq)]
+pub struct Share {
+    key: ShareKey,
+    pub link: Link,
+    pub files: Vec<OfferedFile>,
+    password: Option<String>,
+    pub status: Status,
+    /// Dateien, an die der Browser nicht mehr herankommt, als Stellen in `files`.
+    pub unreadable: BTreeSet<usize>,
+    /// Der neueste steht vorn.
+    pub downloads: Vec<Transfer>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// Der Server hat noch nicht geantwortet.
+    Offering {
+        duration: Duration,
+    },
+    Shared {
+        until: WallTime,
+    },
+    Over(Over),
+}
+
+/// Warum ein Tempshare ohne Zutun der Person vorbei ist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Over {
+    Refused(Refusal),
+    EndedByServer,
+    SignedOut,
+}
+
+impl fmt::Display for Over {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(reason) => write!(f, "{reason}."),
+            Self::EndedByServer => f.write_str(
+                "Der Server hat das Teilen beendet. Vielleicht fehlt dir inzwischen das Recht \
+                 „Kurz teilen“.",
+            ),
+            Self::SignedOut => {
+                f.write_str("Du bist nicht mehr angemeldet, darum hat der Server es beendet.")
+            }
+        }
+    }
+}
+
+/// Ein Download aus Sicht des Absenders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Transfer {
+    number: u64,
+    /// Stelle in [`Share::files`].
+    pub file: usize,
+    /// Bis hierhin ist die Datei beim Empfänger.
+    pub position: u64,
+    /// Bis hierhin will er sie haben.
+    pub end: u64,
+    pub state: TransferState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferState {
+    Running,
+    /// Seit dem letzten Verbindungsabbruch kam dazu nichts mehr.
+    Interrupted,
+    Done(DownloadResult),
+}
+
+impl Transfer {
+    /// Ganze Prozent. 100 erst, wenn wirklich alles weitergereicht ist.
+    pub fn percent(&self) -> u8 {
+        if self.position >= self.end {
+            return 100;
+        }
+        let percent = u128::from(self.position) * 100 / u128::from(self.end);
+        u8::try_from(percent).unwrap_or(99)
+    }
+}
+
+impl Share {
+    pub fn new(
+        key: ShareKey,
+        files: Vec<OfferedFile>,
+        password: Option<String>,
+        duration: Duration,
+    ) -> Self {
+        Self {
+            link: key.link(),
+            key,
+            files,
+            password,
+            status: Status::Offering { duration },
+            unreadable: BTreeSet::new(),
+            downloads: Vec::new(),
+        }
+    }
+
+    pub const fn has_password(&self) -> bool {
+        self.password.is_some()
+    }
+
+    pub const fn is_over(&self) -> bool {
+        matches!(self.status, Status::Over(_))
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.downloads
+            .iter()
+            .any(|transfer| transfer.state == TransferState::Running)
+    }
+
+    /// Ginge beim Schließen der Seite etwas verloren?
+    fn is_busy(&self, now: WallTime) -> bool {
+        match self.status {
+            Status::Offering { .. } => true,
+            Status::Shared { until } => now < until || self.is_loading(),
+            Status::Over(_) => false,
+        }
+    }
+
+    /// Meldet den Tempshare an, auch nach einem Verbindungsabbruch. Dann zählt
+    /// nur die restliche Zeit, sonst begänne sie nach einem Neustart des Servers
+    /// von vorn.
+    fn offer(&self, now: WallTime) -> Option<DeviceMessage> {
+        let duration_ms = match self.status {
+            Status::Offering { duration } => millis(duration),
+            Status::Shared { until } => until.as_unix_millis().saturating_sub(now.as_unix_millis()),
+            Status::Over(_) => return None,
+        };
+        Some(DeviceMessage::Offer {
+            key: self.key.clone(),
+            files: self.files.clone(),
+            password: self.password.clone(),
+            duration_ms,
+        })
+    }
+
+    fn over(&mut self, reason: Over) {
+        self.status = Status::Over(reason);
+        self.interrupt();
+    }
+
+    fn interrupt(&mut self) {
+        for transfer in &mut self.downloads {
+            if transfer.state == TransferState::Running {
+                transfer.state = TransferState::Interrupted;
+            }
+        }
+    }
+
+    fn started(&mut self, transfer: Transfer) {
+        self.downloads
+            .retain(|known| known.number != transfer.number);
+        self.downloads.insert(0, transfer);
+        while self.downloads.len() > SHOWN_DOWNLOADS {
+            let is_old = |transfer: &Transfer| transfer.state != TransferState::Running;
+            let Some(oldest) = self.downloads.iter().rposition(is_old) else {
+                break;
+            };
+            self.downloads.remove(oldest);
+        }
+    }
+}
+
+pub fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Der neueste steht vorn.
+#[derive(Clone, Default, PartialEq)]
+pub struct Shares {
+    list: Vec<Share>,
+    /// Von der Person beendet, aber der Server weiß es noch nicht.
+    to_end: Vec<Link>,
+}
+
+impl Shares {
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Alles, worauf der Server schon geantwortet hat.
+    pub fn answered(&self) -> Vec<Link> {
+        self.list
+            .iter()
+            .filter(|share| !matches!(share.status, Status::Offering { .. }))
+            .map(|share| share.link)
+            .collect()
+    }
+
+    pub fn get(&self, link: Link) -> Option<&Share> {
+        self.list.iter().find(|share| share.link == link)
+    }
+
+    pub fn is_busy(&self, now: WallTime) -> bool {
+        self.list.iter().any(|share| share.is_busy(now))
+    }
+
+    /// Hat der Server noch etwas zu erfahren oder zu holen?
+    pub fn needs_server(&self) -> bool {
+        !self.to_end.is_empty() || self.list.iter().any(|share| !share.is_over())
+    }
+
+    pub fn add(&mut self, share: Share) {
+        self.list.insert(0, share);
+    }
+
+    /// Nimmt ihn aus der Liste. Läuft er noch, muss es auch der Server erfahren.
+    pub fn remove(&mut self, link: Link) {
+        if self.get(link).is_some_and(|share| !share.is_over()) {
+            self.to_end.push(link);
+        }
+        self.list.retain(|share| share.link != link);
+    }
+
+    /// Nachrichten für eine neue Verbindung.
+    pub fn greeting(&mut self, now: WallTime) -> Vec<DeviceMessage> {
+        let mut messages = self.take_ends();
+        messages.extend(self.list.iter().filter_map(|share| share.offer(now)));
+        messages
+    }
+
+    pub fn offer(&self, link: Link, now: WallTime) -> Option<DeviceMessage> {
+        self.get(link)?.offer(now)
+    }
+
+    pub fn take_ends(&mut self) -> Vec<DeviceMessage> {
+        let ends = self.to_end.drain(..);
+        ends.map(|link| DeviceMessage::End { link }).collect()
+    }
+
+    /// Die Verbindung ist weg. Was danach weitergeht, meldet der Server.
+    pub fn disconnected(&mut self) {
+        for share in &mut self.list {
+            share.interrupt();
+        }
+    }
+
+    /// Der Server hat alles beendet, weil die Anmeldung nicht mehr gilt.
+    pub fn signed_out(&mut self) {
+        self.to_end.clear();
+        for share in self.list.iter_mut().filter(|share| !share.is_over()) {
+            share.over(Over::SignedOut);
+        }
+    }
+
+    /// Der Browser kann diese Datei nicht mehr lesen.
+    pub fn unreadable(&mut self, link: Link, file: usize) {
+        if let Some(share) = self.get_mut(link) {
+            share.unreadable.insert(file);
+        }
+    }
+
+    pub fn apply(&mut self, message: &ServerMessage, now: WallTime) {
+        match *message {
+            ServerMessage::Shared { link, remaining_ms } => {
+                if let Some(share) = self.get_mut(link) {
+                    let until = now.as_unix_millis().saturating_add(remaining_ms);
+                    share.status = Status::Shared {
+                        until: WallTime::from_unix_millis(until),
+                    };
+                }
+            }
+            ServerMessage::Refused { link, reason } => {
+                if let Some(share) = self.get_mut(link) {
+                    share.over(Over::Refused(reason));
+                }
+            }
+            ServerMessage::Ended { link } => {
+                if let Some(share) = self.get_mut(link) {
+                    share.over(Over::EndedByServer);
+                }
+            }
+            ServerMessage::DownloadStarted {
+                download,
+                link,
+                file,
+                start,
+                end,
+            } => {
+                let share = self.get_mut(link);
+                if let Some(share) = share.filter(|share| file < share.files.len()) {
+                    share.started(Transfer {
+                        number: download,
+                        file,
+                        position: start,
+                        end,
+                        state: TransferState::Running,
+                    });
+                }
+            }
+            ServerMessage::DownloadProgress { download, position } => {
+                if let Some(transfer) = self.transfer(download) {
+                    transfer.position = position;
+                    transfer.state = TransferState::Running;
+                }
+            }
+            ServerMessage::DownloadEnded { download, result } => {
+                if let Some(transfer) = self.transfer(download) {
+                    transfer.state = TransferState::Done(result);
+                }
+            }
+            ServerMessage::Read { .. } | ServerMessage::Fault { .. } | ServerMessage::Unknown => {}
+        }
+    }
+
+    /// Nur was noch läuft, ändert sich durch Nachrichten des Servers.
+    fn get_mut(&mut self, link: Link) -> Option<&mut Share> {
+        self.list
+            .iter_mut()
+            .find(|share| share.link == link && !share.is_over())
+    }
+
+    fn transfer(&mut self, number: u64) -> Option<&mut Transfer> {
+        self.list
+            .iter_mut()
+            .filter(|share| !share.is_over())
+            .flat_map(|share| &mut share.downloads)
+            .find(|transfer| transfer.number == number)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOUR: Duration = Duration::from_secs(60 * 60);
+
+    fn at(millis: u64) -> WallTime {
+        WallTime::from_unix_millis(millis)
+    }
+
+    fn shares() -> (Shares, Link) {
+        let file = OfferedFile {
+            name: "Plan.pdf".to_owned(),
+            size: 200,
+            modified_at: 1,
+        };
+        let key = ShareKey::from_bytes([1; 32]);
+        let share = Share::new(key, vec![file], Some("geheim".to_owned()), HOUR);
+        let link = share.link;
+        let mut shares = Shares::default();
+        shares.add(share);
+        (shares, link)
+    }
+
+    fn started(link: Link, download: u64) -> ServerMessage {
+        ServerMessage::DownloadStarted {
+            download,
+            link,
+            file: 0,
+            start: 0,
+            end: 200,
+        }
+    }
+
+    fn offered_time(shares: &mut Shares, now: u64) -> Option<u64> {
+        match shares.greeting(at(now)).as_slice() {
+            [
+                DeviceMessage::Offer {
+                    duration_ms,
+                    password,
+                    ..
+                },
+            ] => {
+                assert_eq!(password.as_deref(), Some("geheim"));
+                Some(*duration_ms)
+            }
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn reconnecting_never_restarts_the_clock() {
+        let (mut shares, link) = shares();
+        assert_eq!(offered_time(&mut shares, 0), Some(3_600_000));
+        // Ohne Antwort hat die Zeit noch nicht begonnen.
+        assert!(shares.answered().is_empty());
+        assert_eq!(offered_time(&mut shares, 500), Some(3_600_000));
+        let remaining_ms = 3_600_000;
+        shares.apply(&ServerMessage::Shared { link, remaining_ms }, at(1_000));
+        assert_eq!(offered_time(&mut shares, 601_000), Some(3_000_000));
+        // Abgelaufene bleiben angemeldet, damit sie sich verlängern lassen.
+        assert_eq!(offered_time(&mut shares, u64::MAX), Some(0));
+    }
+
+    #[test]
+    fn only_what_would_be_lost_holds_the_page_open() {
+        let (mut shares, link) = shares();
+        assert!(shares.is_busy(at(0)));
+        let remaining_ms = 1_000;
+        shares.apply(&ServerMessage::Shared { link, remaining_ms }, at(0));
+        assert!(shares.is_busy(at(999)));
+        assert!(!shares.is_busy(at(1_000)));
+        assert!(shares.needs_server());
+        shares.apply(&started(link, 1), at(1_000));
+        assert!(shares.is_busy(at(1_000)));
+        shares.apply(&ServerMessage::Ended { link }, at(1_000));
+        assert!(!shares.is_busy(at(0)));
+        assert!(!shares.needs_server());
+        assert!(!shares.is_empty());
+    }
+
+    #[test]
+    fn the_server_learns_about_an_end_even_later() {
+        let (mut shares, link) = shares();
+        shares.remove(link);
+        assert!(shares.is_empty() && shares.needs_server());
+        assert!(shares.greeting(at(0)) == [DeviceMessage::End { link }]);
+        assert!(!shares.needs_server());
+    }
+
+    #[test]
+    fn what_the_server_ended_stays_visible_and_is_not_offered_again() {
+        for (message, expected) in [
+            (
+                ServerMessage::Ended { link: shares().1 },
+                Over::EndedByServer,
+            ),
+            (
+                ServerMessage::Refused {
+                    link: shares().1,
+                    reason: Refusal::NotAllowed,
+                },
+                Over::Refused(Refusal::NotAllowed),
+            ),
+        ] {
+            let (mut shares, link) = shares();
+            shares.apply(&started(link, 1), at(0));
+            shares.apply(&message, at(0));
+            // Zu spät, der Grund bleibt stehen.
+            shares.apply(&ServerMessage::Ended { link }, at(0));
+            shares.signed_out();
+            let share = shares.get(link).unwrap();
+            assert_eq!(share.status, Status::Over(expected));
+            assert!(!share.is_loading());
+            assert!(shares.greeting(at(0)).is_empty());
+            shares.remove(link);
+            assert!(!shares.needs_server());
+        }
+    }
+
+    #[test]
+    fn downloads_continue_after_an_interruption() {
+        let (mut shares, link) = shares();
+        shares.apply(&started(link, 5), at(0));
+        let state = |shares: &Shares| shares.get(link).unwrap().downloads[0];
+        shares.disconnected();
+        assert_eq!(state(&shares).state, TransferState::Interrupted);
+        let progress = ServerMessage::DownloadProgress {
+            download: 5,
+            position: 199,
+        };
+        shares.apply(&progress, at(0));
+        assert_eq!(state(&shares).state, TransferState::Running);
+        assert_eq!(state(&shares).percent(), 99);
+        // Nach einem Neustart zählt der Server wieder von vorn.
+        shares.apply(&started(link, 5), at(0));
+        assert_eq!(shares.get(link).unwrap().downloads.len(), 1);
+        assert_eq!(state(&shares).percent(), 0);
+    }
+
+    #[test]
+    fn old_downloads_make_room_but_running_ones_stay() {
+        let (mut shares, link) = shares();
+        for download in 0..20 {
+            shares.apply(&started(link, download), at(0));
+            if download != 3 {
+                let result = DownloadResult::Finished;
+                shares.apply(&ServerMessage::DownloadEnded { download, result }, at(0));
+            }
+        }
+        let downloads = &shares.get(link).unwrap().downloads;
+        assert_eq!(downloads.len(), SHOWN_DOWNLOADS);
+        assert_eq!(downloads[0].number, 19);
+        assert!(shares.get(link).unwrap().is_loading());
+    }
+
+    #[test]
+    fn empty_files_are_complete_at_once() {
+        let transfer = Transfer {
+            number: 1,
+            file: 0,
+            position: 0,
+            end: 0,
+            state: TransferState::Running,
+        };
+        assert_eq!(transfer.percent(), 100);
+    }
+
+    #[test]
+    fn unknown_files_and_links_change_nothing() {
+        let (mut shares, link) = shares();
+        let before = shares.clone();
+        shares.apply(
+            &ServerMessage::DownloadStarted {
+                download: 1,
+                link,
+                file: 1,
+                start: 0,
+                end: 1,
+            },
+            at(0),
+        );
+        let foreign = ShareKey::from_bytes([2; 32]).link();
+        shares.apply(&started(foreign, 1), at(0));
+        shares.apply(&ServerMessage::Ended { link: foreign }, at(0));
+        assert!(shares == before);
+    }
+}

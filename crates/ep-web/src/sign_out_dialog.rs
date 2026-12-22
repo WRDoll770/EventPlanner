@@ -3,7 +3,7 @@ use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
     api, browser::go_to, dialog::DialogFrame, format::count, route::Route, session,
-    state::app_state,
+    state::app_state, temp_share::use_sharing,
 };
 
 /// Meldet ab und warnt vorher, wenn noch nicht alles auf dem Server ist.
@@ -54,10 +54,17 @@ pub fn SignOutDialog() -> impl IntoView {
             })
         }
     };
+    let sharing = use_sharing();
+    let share_warning = move || {
+        sharing.is_busy().then(|| {
+            view! { <p class="warning">"Du teilst gerade Dateien. Beim Abmelden endet das."</p> }
+        })
+    };
     let has_waiting = move || state.waiting.get() > 0;
     view! {
         <DialogFrame title="Abmelden?" on_close=move |()| close()>
             {warning}
+            {share_warning}
             <p role="alert" class="problem">{problem}</p>
             <div class="actions">
                 <button type="button" class="button" on:click=move |_| close()>"Abbrechen"</button>
