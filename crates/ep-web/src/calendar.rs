@@ -156,6 +156,7 @@ mod tests {
                     object: Project::object(project),
                     action,
                     seen: Default::default(),
+                    seen_decisions: Default::default(),
                 },
                 signature: None,
             });
