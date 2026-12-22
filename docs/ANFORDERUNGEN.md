@@ -70,6 +70,7 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Wer gefragt wird, sieht beide Fassungen einer Datei:
   - Textdateien wie XML und JSON nebeneinander mit markierten Unterschieden, wie bei Git
   - Fotos und andere anzeigbare Dateien nebeneinander
+  - Audio und Video zum Abspielen nebeneinander
   - ZIP-Dateien vorübergehend entpackt, mit Blick auf die Dateien darin
   - alle anderen mit Name, Zeitpunkt, Größe und Person
 - Jede Fassung lässt sich herunterladen und am eigenen Rechner prüfen.
