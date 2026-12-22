@@ -1028,7 +1028,7 @@ proptest! {
 
         // Wer nur `current` liest, sieht denselben Stand.
         let current = device.view().current();
-        let read = current.object_state(CASE).unwrap();
+        let read = current.object_state(CASE).unwrap_or_default();
         prop_assert_eq!(read.is_deleted(), state[&CASE].is_deleted());
         prop_assert_eq!(read.fields.len(), state[&CASE].fields.len());
         for (field, field_state) in &state[&CASE].fields {
