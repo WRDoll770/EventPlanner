@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use super::{
-    BackupError,
+    BackupError, BackupStatus,
     archive::{self, ArchiveWriter, is_portable},
     blocking, create_file, create_private_folder, list, remove_folder, schedule, sync_folder,
 };
@@ -37,6 +37,7 @@ pub struct Backups {
     data: Arc<DataDir>,
     files: FileStore,
     cancel: CancellationToken,
+    status: Arc<BackupStatus>,
 }
 
 /// Ein fertiges und geprüftes Backup.
@@ -66,7 +67,13 @@ impl Backups {
             data,
             files,
             cancel,
+            status: Arc::new(BackupStatus::configured()),
         }
+    }
+
+    /// Wie die letzten Backups ausgegangen sind.
+    pub fn status(&self) -> Arc<BackupStatus> {
+        Arc::clone(&self.status)
     }
 
     /// Erstellt täglich ein Backup, bis `cancel` ausgelöst wird. Fehler stehen
@@ -99,7 +106,13 @@ impl Backups {
         let folder = self.config.dir.clone();
         let backups = blocking(move || list(&folder)).await;
         match backups {
-            Ok(backups) => schedule::is_due(&times(&backups), SystemTime::now(), self.config.time),
+            Ok(backups) => {
+                let (times, now) = (times(&backups), SystemTime::now());
+                // Backups aus der Zukunft zählen auch hier nicht.
+                self.status
+                    .found(times.iter().copied().filter(|time| *time <= now).max());
+                schedule::is_due(&times, now, self.config.time)
+            }
             // Der Versuch scheitert dann auch und meldet den Grund.
             Err(_) => true,
         }
@@ -110,7 +123,9 @@ impl Backups {
     ///
     /// Bei einem Fehler bleiben alle vorhandenen Backups, wie sie sind.
     pub async fn run(&self, now: SystemTime) -> Result<Finished, BackupError> {
-        self.run_with(now, |file| file).await
+        let result = self.run_with(now, |file| file).await;
+        self.status.finished(now, &result);
+        result
     }
 
     /// `wrap` erlaubt Tests, Fehler beim Schreiben auszulösen.

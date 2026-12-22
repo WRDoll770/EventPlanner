@@ -1,6 +1,7 @@
 //! Anfragen an den Hauptserver, von dem diese Seite stammt.
 
 pub mod accounts;
+pub mod backups;
 
 use std::collections::BTreeMap;
 

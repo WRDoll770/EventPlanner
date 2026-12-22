@@ -16,7 +16,7 @@ use ep_core::{
     Account, AccountName, Action, Change, ConflictView, Entry, Field, Id, ObjectRef, Permission,
     PermissionSet, Person, Value, WallTime,
 };
-use ep_server::{Copier, OidcSettings, SetupCode, router, serve};
+use ep_server::{Copier, OidcSettings, SetupCode, backup::BackupStatus, router, serve};
 use ep_store::{ContentHash, Delivery, FileLimits, FileStore, LocalLogin, Snapshot, Store};
 use ep_sync::client::{Link, Problem, Settings, Status, SyncClient, device_key};
 use sha2::{Digest, Sha256};
@@ -310,6 +310,7 @@ async fn run(store: &Store, directory: &Path) -> Running {
         setup_code,
         oidc.await.unwrap(),
         Arc::clone(&copier),
+        BackupStatus::not_configured().into(),
     );
     let grace = Duration::from_secs(5);
     Running {
