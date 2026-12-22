@@ -6,6 +6,7 @@ mod calendar;
 mod checklist;
 mod delete_dialog;
 mod dialog;
+mod dmx;
 mod form;
 mod format;
 mod markdown;

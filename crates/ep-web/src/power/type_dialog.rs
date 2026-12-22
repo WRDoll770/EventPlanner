@@ -24,6 +24,7 @@ const TRADE: &str = "type-trade";
 const WATTS: &str = "type-watts";
 const COUNT: &str = "type-count";
 const COS_PHI: &str = "type-cos-phi";
+const CHANNELS: &str = "type-channels";
 /// Die Anzahl ist kein Feld im Verlauf.
 const COUNT_FIELD: &str = "count";
 
@@ -122,6 +123,7 @@ pub fn TypeDialog(project: Id, kind: Option<FixtureType>) -> impl IntoView {
     let name_error = error_for(problems, field::TYPE_NAME);
     let watts_error = error_for(problems, field::TYPE_MILLIWATTS);
     let cos_phi_error = error_for(problems, field::TYPE_COS_PHI);
+    let channels_error = error_for(problems, field::TYPE_CHANNELS);
     let count_error = error_for(problems, COUNT_FIELD);
 
     view! {
@@ -168,6 +170,9 @@ pub fn TypeDialog(project: Id, kind: Option<FixtureType>) -> impl IntoView {
                     </Field>
                     <Field id=COS_PHI label="Leistungsfaktor, falls bekannt" error=cos_phi_error>
                         <input id=COS_PHI inputmode="decimal" autocomplete="off" placeholder="Wie in den Annahmen" bind:value=form.cos_phi {..described(COS_PHI, cos_phi_error)} />
+                    </Field>
+                    <Field id=CHANNELS label="DMX-Kanäle je Gerät" error=channels_error>
+                        <input id=CHANNELS autocomplete="off" placeholder="Kein DMX" bind:value=form.channels {..described(CHANNELS, channels_error)} />
                     </Field>
                 </div>
                 <label class="check">
@@ -227,6 +232,7 @@ struct Form {
     watts: RwSignal<String>,
     cos_phi: RwSignal<String>,
     three_phase: RwSignal<bool>,
+    channels: RwSignal<String>,
     /// Wie viele Geräte dazukommen.
     amount: RwSignal<String>,
 }
@@ -239,6 +245,7 @@ impl Form {
             watts: RwSignal::default(),
             cos_phi: RwSignal::default(),
             three_phase: RwSignal::default(),
+            channels: RwSignal::default(),
             amount: RwSignal::default(),
         };
         form.fill(draft);
@@ -251,6 +258,7 @@ impl Form {
         self.watts.set(draft.watts.clone());
         self.cos_phi.set(draft.cos_phi.clone());
         self.three_phase.set(draft.three_phase);
+        self.channels.set(draft.channels.clone());
     }
 
     fn draft(self) -> TypeDraft {
@@ -260,6 +268,7 @@ impl Form {
             watts: self.watts.get_untracked(),
             cos_phi: self.cos_phi.get_untracked(),
             three_phase: self.three_phase.get_untracked(),
+            channels: self.channels.get_untracked(),
         }
     }
 }

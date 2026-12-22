@@ -314,6 +314,25 @@ proptest! {
     #[test] fn kabel_reichen(l in 0.01..400.0f64) { let c = pick_cables(l); let s: f64 = c.iter().sum(); prop_assert!(s + 1e-6 >= l); prop_assert!(c.iter().all(|x| CABLES.contains(x))); }
     #[test] fn absolute_hin_und_zurueck(n in 1u32..200000) { let p = from_absolute(n).unwrap(); prop_assert!((1..=512).contains(&p.address)); prop_assert_eq!((p.universe - 1) * 512 + p.address, n); }
 }
+/// Gelöschte Geräte stehen noch in der Linie, belasten sie aber nicht.
+#[test]
+fn geloeschte_geraete_zaehlen_nicht() {
+    let mut p = proj(&[(1, 1, 1), (1, 1, 2)]);
+    p.settings.max_per_line = 2;
+    p.nodes.push(node("N", vec![None], 0.0));
+    let line = |fixtures: &[&str]| Line {
+        id: "L".into(),
+        node: "N".into(),
+        universe: 1,
+        fixtures: fixtures.iter().map(|f| f.to_string()).collect(),
+        ..Default::default()
+    };
+    p.lines = vec![line(&["f0", "weg", "f1"])];
+    assert_eq!(codes(&p), [""; 0]);
+    p.settings.max_per_line = 1;
+    assert_eq!(codes(&p), ["line_planned"]);
+}
+
 /// Reihenfolge gegen alle Permutationen.
 #[test]
 fn weg_gegen_optimum() {

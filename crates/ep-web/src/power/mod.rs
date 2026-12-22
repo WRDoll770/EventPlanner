@@ -6,8 +6,8 @@ mod fixture_dialog;
 mod fixtures;
 mod import_dialog;
 mod page;
-mod remove;
-mod save;
+pub mod remove;
+pub mod save;
 mod settings_dialog;
 mod type_dialog;
 
@@ -15,7 +15,7 @@ use ep_core::Id;
 use leptos::prelude::*;
 use planner_core::model::{Feed, Fixture, FixtureType, Project, Trade};
 
-pub use page::PowerPage;
+pub use page::{Issues, PowerPage, Safety, plan_of};
 
 /// Die Fenster des Stromplaners. Sie bekommen den Stand, den die Person gesehen hat.
 #[derive(Clone, Debug, PartialEq)]

@@ -1,12 +1,23 @@
 //! Eingaben aus Formularen. Zahlen kommen als Text, wie die Person sie tippt.
 
-use planner_core::model::{Feed, FixtureType, Settings, Trade};
+use planner_core::{
+    dmx::{SLOTS, parse_address},
+    model::{Feed, Fixture, FixtureType, Node, Patch, Settings, Trade},
+};
 
 use crate::field::*;
 
 /// So viele Geräte lassen sich auf einmal anlegen.
 pub const MAX_NEW_FIXTURES: u32 = 500;
 
+/// So viele Ausgänge darf ein Node haben.
+pub const MAX_OUTPUTS: u32 = 64;
+/// Namen der drei Eingaben einer Position in [`Problem`].
+pub const AXES: [&str; 3] = ["x", "y", "z"];
+
+/// Mehr Universen kennt sACN nicht (ANSI E1.31).
+const MAX_UNIVERSE: u32 = 63_999;
+const MAX_METRES: f64 = 10_000.0;
 const MAX_NAME: usize = 200;
 const MAX_AMPS: f64 = 1000.0;
 const MAX_WATTS: f64 = 1_000_000.0;
@@ -32,6 +43,28 @@ fn read_decimal(text: &str) -> Option<f64> {
         return None;
     }
     format!("{whole}.{fraction}").parse().ok()
+}
+
+/// Wie [`read_decimal`], auch mit Minus davor. Leer zählt als 0.
+fn read_metres(text: &str) -> Option<f64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(0.0);
+    }
+    let positive = text.strip_prefix(['-', '−']);
+    let metres = read_decimal(positive.unwrap_or(text))?;
+    let is_allowed = metres <= MAX_METRES;
+    is_allowed.then_some(if positive.is_some() { -metres } else { metres })
+}
+
+fn metres_text(metres: f64) -> String {
+    let text = number_text(metres);
+    if text == "-0" { "0".to_owned() } else { text }
+}
+
+/// Zum Beispiel „2.101“ für Universum 2, Adresse 101.
+pub fn patch_text(patch: Patch) -> String {
+    format!("{}.{}", patch.universe, patch.address)
 }
 
 /// Eine ganze Zahl bis `max`. Leer zählt als 0.
@@ -94,6 +127,20 @@ impl Checker {
             self.fail(field, format!("Bitte gib eine ganze Zahl bis {max} ein."));
             0
         })
+    }
+
+    fn position(&mut self, texts: &[String; 3]) -> [f64; 3] {
+        let mut position = [0.0; 3];
+        for ((axis, text), metres) in AXES.into_iter().zip(texts).zip(&mut position) {
+            match read_metres(text) {
+                Some(read) => *metres = read,
+                None => self.fail(
+                    axis,
+                    "Bitte gib Meter ein, zum Beispiel 2,5 oder -4, ohne Tausenderpunkt.",
+                ),
+            }
+        }
+        position
     }
 
     fn finish<T>(self, value: T) -> Result<T, Vec<Problem>> {
@@ -182,6 +229,8 @@ pub struct TypeDraft {
     pub watts: String,
     pub cos_phi: String,
     pub three_phase: bool,
+    /// Belegt ein Gerät mehrere Bereiche, stehen sie mit Plus dazwischen.
+    pub channels: String,
 }
 
 impl From<&FixtureType> for TypeDraft {
@@ -192,8 +241,24 @@ impl From<&FixtureType> for TypeDraft {
             watts: kind.watts.map(number_text).unwrap_or_default(),
             cos_phi: kind.cos_phi.map(number_text).unwrap_or_default(),
             three_phase: kind.three_phase,
+            channels: channels_text(&kind.channels),
         }
     }
+}
+
+fn channels_text(channels: &[u32]) -> String {
+    let channels: Vec<String> = channels.iter().map(u32::to_string).collect();
+    channels.join(" + ")
+}
+
+/// Leer heißt: braucht kein DMX.
+fn read_channels(text: &str) -> Option<Vec<u32>> {
+    if text.trim().is_empty() {
+        return Some(Vec::new());
+    }
+    text.split('+')
+        .map(|part| read_count(part, SLOTS).filter(|channels| *channels > 0))
+        .collect()
 }
 
 impl TypeDraft {
@@ -203,13 +268,26 @@ impl TypeDraft {
         let name = checker.name(TYPE_NAME, &self.name);
         let watts = checker.optional(TYPE_MILLIWATTS, &self.watts, 0.0, MAX_WATTS);
         let cos_phi = checker.optional(TYPE_COS_PHI, &self.cos_phi, 0.1, 1.0);
-        let is_unchanged = self.watts.trim() == Self::from(before).watts;
+        let original = Self::from(before);
+        let is_unchanged = self.watts.trim() == original.watts;
+        let channels = if self.channels == original.channels {
+            before.channels.clone()
+        } else {
+            read_channels(&self.channels).unwrap_or_else(|| {
+                checker.fail(
+                    TYPE_CHANNELS,
+                    format!("Bitte gib eine Zahl von 1 bis {SLOTS} ein, mehrere Bereiche mit +."),
+                );
+                Vec::new()
+            })
+        };
         checker.finish(FixtureType {
             name,
             trade: self.trade,
             watts: if is_unchanged { before.watts } else { watts },
             cos_phi,
             three_phase: self.three_phase,
+            channels,
             watts_source: if is_unchanged {
                 before.watts_source.clone()
             } else if watts.is_some() {
@@ -270,6 +348,172 @@ impl SettingsDraft {
             simultaneity: simultaneity / 100.0,
             max_imbalance: max_imbalance / 100.0,
             max_per_circuit,
+            ..before.clone()
+        })
+    }
+}
+
+/// Eingaben für Position und Adressen eines Geräts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PatchDraft {
+    /// In Metern, siehe [`AXES`].
+    pub position: [String; 3],
+    /// Eine je Bereich des Gerätetyps. Leer heißt: noch keine Adresse.
+    pub addresses: Vec<String>,
+    pub shared_address: bool,
+}
+
+impl PatchDraft {
+    pub fn new(fixture: &Fixture, kind: &FixtureType) -> Self {
+        let address = |index| fixture.patch.get(index).copied().flatten();
+        Self {
+            position: [fixture.x, fixture.y, fixture.z].map(metres_text),
+            addresses: (0..kind.channels.len())
+                .map(|index| address(index).map(patch_text).unwrap_or_default())
+                .collect(),
+            shared_address: fixture.shared_address,
+        }
+    }
+
+    /// `before` liefert alles, was nicht im Formular steht.
+    pub fn check(&self, before: &Fixture, kind: &FixtureType) -> Result<Fixture, Vec<Problem>> {
+        let mut checker = Checker::default();
+        let [x, y, z] = checker.position(&self.position);
+        let original = Self::new(before, kind);
+        let mut patch = before.patch.clone();
+        for (index, text) in self.addresses.iter().enumerate() {
+            if original.addresses.get(index) == Some(text) {
+                continue;
+            }
+            if patch.len() <= index {
+                patch.resize(index + 1, None);
+            }
+            let channels = kind.channels.get(index).copied().unwrap_or(1);
+            match read_patch(text, channels) {
+                Ok(read) => patch[index] = read,
+                Err(error) => checker.fail(FIXTURE_PATCH, error),
+            }
+        }
+        checker.finish(Fixture {
+            x,
+            y,
+            z,
+            patch,
+            shared_address: self.shared_address,
+            ..before.clone()
+        })
+    }
+}
+
+fn read_patch(text: &str, channels: u32) -> Result<Option<Patch>, String> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let patch = parse_address(text)
+        .filter(|patch| patch.universe <= MAX_UNIVERSE)
+        .ok_or("Bitte gib Universum und Adresse ein, zum Beispiel 2.101.")?;
+    let last = (SLOTS + 1).saturating_sub(channels).max(1);
+    if patch.address > last {
+        return Err(format!(
+            "Mit {channels} Kanälen passt das Gerät höchstens auf Adresse {}.{last}.",
+            patch.universe
+        ));
+    }
+    Ok(Some(patch))
+}
+
+/// Eingaben für einen Node.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodeDraft {
+    pub name: String,
+    pub position: [String; 3],
+    /// Festes Universum je Ausgang. Leer heißt: frei wählbar.
+    pub outputs: Vec<String>,
+}
+
+impl From<&Node> for NodeDraft {
+    fn from(node: &Node) -> Self {
+        Self {
+            name: node.name.clone(),
+            position: [node.x, node.y, node.z].map(metres_text),
+            outputs: node
+                .ports
+                .iter()
+                .map(|port| {
+                    port.map(|universe| universe.to_string())
+                        .unwrap_or_default()
+                })
+                .collect(),
+        }
+    }
+}
+
+impl NodeDraft {
+    pub fn check(&self) -> Result<Node, Vec<Problem>> {
+        let mut checker = Checker::default();
+        let name = checker.name(NODE_NAME, &self.name);
+        let [x, y, z] = checker.position(&self.position);
+        if self.outputs.is_empty() || self.outputs.len() > MAX_OUTPUTS as usize {
+            checker.fail(
+                NODE_OUTPUTS,
+                format!("Ein Node braucht 1 bis {MAX_OUTPUTS} Ausgänge."),
+            );
+        }
+        let mut ports = Vec::new();
+        for (text, number) in self.outputs.iter().zip(1..) {
+            let universe = read_count(text, MAX_UNIVERSE);
+            if universe.is_none() {
+                checker.fail(
+                    NODE_OUTPUTS,
+                    format!("Ausgang {number}: Bitte gib ein Universum bis {MAX_UNIVERSE} ein."),
+                );
+            }
+            ports.push(universe.filter(|universe| *universe > 0));
+        }
+        checker.finish(Node {
+            id: String::new(),
+            name,
+            x,
+            y,
+            z,
+            ports,
+        })
+    }
+}
+
+/// Eingaben für die Grenzen einer DMX-Linie.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LimitsDraft {
+    pub max_per_line: String,
+    pub max_line_m: String,
+    pub slack_m: String,
+}
+
+impl From<&Settings> for LimitsDraft {
+    fn from(settings: &Settings) -> Self {
+        Self {
+            max_per_line: settings.max_per_line.to_string(),
+            max_line_m: number_text(settings.max_line_m),
+            slack_m: number_text(settings.slack_m),
+        }
+    }
+}
+
+impl LimitsDraft {
+    /// `before` liefert alles, was nicht im Formular steht.
+    pub fn check(&self, before: &Settings) -> Result<Settings, Vec<Problem>> {
+        let mut checker = Checker::default();
+        // Mehr als 32 Empfänger erlaubt RS-485 ohne Splitter nicht.
+        let max_per_line = checker.count(MAX_PER_LINE, &self.max_per_line, 32);
+        if checker.0.is_empty() && max_per_line == 0 {
+            checker.fail(MAX_PER_LINE, "Bitte gib mindestens 1 ein.");
+        }
+        let max_line_m = checker.required(MAX_LINE_LENGTH, &self.max_line_m, 1.0, MAX_METRES);
+        let slack_m = checker.required(CABLE_SLACK, &self.slack_m, 0.0, 100.0);
+        checker.finish(Settings {
+            max_per_line,
+            max_line_m,
+            slack_m,
             ..before.clone()
         })
     }

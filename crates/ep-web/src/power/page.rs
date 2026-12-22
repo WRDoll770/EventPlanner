@@ -12,7 +12,10 @@ use super::{
     fixtures::Fixtures,
     save::{Failure, not_saved, write},
 };
-use crate::state::{AppState, Data, Dialog, app_state};
+use crate::{
+    format::count,
+    state::{AppState, Data, Dialog, app_state},
+};
 
 /// Der Plan eines Projekts, wie er gerade gespeichert ist.
 pub fn plan_of(state: AppState, project: Id) -> Memo<Project> {
@@ -35,6 +38,7 @@ pub fn PowerPage(project: Id) -> impl IntoView {
     let state = app_state();
     let plan = plan_of(state, project);
     let report = report_of(plan);
+    let issues = Memo::new(move |_| report.with(|report| report.issues.clone()));
     let calculating = RwSignal::new(false);
     let open = move |dialog: PowerDialog| {
         state.dialog.set(Some(Dialog::Power(project, dialog)));
@@ -63,10 +67,7 @@ pub fn PowerPage(project: Id) -> impl IntoView {
     };
 
     view! {
-        <p class="safety">
-            <b>"Nur eine Planungshilfe."</b>
-            " Eine Elektrofachkraft muss den Plan prüfen."
-        </p>
+        <Safety />
         <div class="tools">
             <button
                 class="button primary"
@@ -83,7 +84,7 @@ pub fn PowerPage(project: Id) -> impl IntoView {
             </button>
             <button class="button" on:click=move |_| open(PowerDialog::Import)>"MVR laden"</button>
         </div>
-        <Issues report />
+        <Issues issues />
         <div class="assumptions">
             <p>{move || assumptions(&plan.read().settings)}</p>
             <button class="button" on:click=move |_| open(PowerDialog::Settings)>
@@ -140,31 +141,64 @@ fn assumptions(settings: &Settings) -> String {
     text + " Spannungsfall, Einschaltströme und Kabelquerschnitte sind nicht geprüft."
 }
 
-/// Alle Meldungen, das Dringendste zuerst.
+/// Der Hinweis, den jede Seite mit Ergebnissen aus `planner-core` braucht.
 #[component]
-fn Issues(report: Memo<PowerReport>) -> impl IntoView {
-    let issues = Memo::new(move |_| {
-        let mut issues: Vec<Issue> = report.with(|report| report.issues.clone());
+pub fn Safety() -> impl IntoView {
+    view! {
+        <p class="safety">
+            <b>"Nur eine Planungshilfe."</b>
+            " Eine Elektrofachkraft muss den Plan prüfen."
+        </p>
+    }
+}
+
+/// Alle Meldungen, das Dringendste zuerst. Was über `limit` hinausgeht, steht
+/// zum Aufklappen darunter.
+#[component]
+pub fn Issues(issues: Memo<Vec<Issue>>, #[prop(optional)] limit: Option<usize>) -> impl IntoView {
+    let sorted = Memo::new(move |_| {
+        let mut issues: Vec<Issue> = issues.get();
         issues.sort_by_key(|issue| issue.severity);
         issues
     });
+    let limit = limit.unwrap_or(usize::MAX);
+    let first = move || sorted.get().into_iter().take(limit);
+    let rest = move || sorted.get().into_iter().skip(limit);
     view! {
-        <Show when=move || !issues.read().is_empty()>
-            <section aria-labelledby="power-issues">
-                <h2 id="power-issues" class="place">"Meldungen"</h2>
+        <Show when=move || !sorted.read().is_empty()>
+            <section aria-labelledby="issues">
+                <h2 id="issues" class="place">"Meldungen"</h2>
                 <ul class="rows issues">
-                    <For each=move || issues.get() key=|issue| issue.text.clone() let:issue>
-                        {
-                            let (class, kind) = match issue.severity {
-                                Severity::Error => ("issue error", "Fehler"),
-                                Severity::Warning => ("issue warn", "Warnung"),
-                                Severity::Info => ("issue", "Hinweis"),
-                            };
-                            view! { <li class=class><b>{kind}</b><span>{issue.text}</span></li> }
-                        }
+                    <For each=first key=|issue| issue.text.clone() let:issue>
+                        <IssueRow issue />
                     </For>
                 </ul>
+                <Show when=move || { sorted.read().len() > limit }>
+                    <details>
+                        <summary>
+                            {move || {
+                                let more = sorted.read().len().saturating_sub(limit) as i64;
+                                count(more, "weitere Meldung", "weitere Meldungen")
+                            }}
+                        </summary>
+                        <ul class="rows issues">
+                            <For each=rest key=|issue| issue.text.clone() let:issue>
+                                <IssueRow issue />
+                            </For>
+                        </ul>
+                    </details>
+                </Show>
             </section>
         </Show>
     }
+}
+
+#[component]
+fn IssueRow(issue: Issue) -> impl IntoView {
+    let (class, kind) = match issue.severity {
+        Severity::Error => ("issue error", "Fehler"),
+        Severity::Warning => ("issue warn", "Warnung"),
+        Severity::Info => ("issue", "Hinweis"),
+    };
+    view! { <li class=class><b>{kind}</b><span>{issue.text}</span></li> }
 }
