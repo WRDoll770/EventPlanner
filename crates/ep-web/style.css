@@ -346,6 +346,12 @@ dialog:has(.wiki-text) { width: min(920px, 100vw - 24px); }
 .map-area > .problem { position: absolute; inset: auto 10px 10px; padding: 10px 14px; border: 1px solid var(--hot); border-radius: 8px; background: var(--bg); pointer-events: none; }
 .map-area > svg { display: block; width: 100%; height: clamp(300px, 60vh, 640px); border: 1px solid var(--line); border-radius: 10px; background: var(--field); touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
 .map-area > svg.cabling { cursor: crosshair; }
+.space { position: relative; height: clamp(300px, 60vh, 640px); border: 1px solid var(--line); border-radius: 10px; background: var(--field); overflow: hidden; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.space > canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+.space > canvas.over { cursor: move; }
+.space > canvas.cabling { cursor: crosshair; }
+.space > canvas + canvas { pointer-events: none; }
+.space + .empty { position: absolute; inset: 40% 0 auto; pointer-events: none; }
 .grid { fill: none; stroke: var(--line); vector-effect: non-scaling-stroke; }
 .cable { fill: none; stroke: var(--main); stroke-width: 2px; stroke-linejoin: round; opacity: 0.75; vector-effect: non-scaling-stroke; }
 .cable.fault { stroke: var(--hot); stroke-width: 3px; stroke-dasharray: 8 5; opacity: 1; }

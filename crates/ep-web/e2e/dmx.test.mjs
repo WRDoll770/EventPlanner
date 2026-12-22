@@ -5,7 +5,7 @@ import { cable, mvr, spots, uuid } from "./mvr.mjs";
 const closed = (page) => page.getByRole("dialog").waitFor({ state: "detached" });
 const openDmx = (page) => page.getByRole("link", { name: "DMX", exact: true }).click();
 const issue = (page, text) => page.locator(".issue").filter({ hasText: text });
-/** Gerät oder Node in der Draufsicht. Der Titel beginnt mit dem Namen. */
+/** Gerät oder Node im Plan von oben. Der Titel beginnt mit dem Namen. */
 const mark = (page, name) => page.locator(".mark").filter({ has: page.locator("title", { hasText: name }) });
 
 async function save(page) {
@@ -306,3 +306,171 @@ scenario("viele Adresskonflikte verdrängen auf dem Handy nichts aus der Checkli
   await conflicts.first().getByRole("link", { name: /^Zum DMX-Planer: Adresskonflikt/ }).click();
   await issue(page, "Adresskonflikt").first().waitFor();
 }, { viewport: { width: 360, height: 640 } });
+
+const space = (page) => page.locator(".space > canvas").first();
+async function show3d(page) {
+  await page.getByLabel("3D", { exact: true }).check();
+  await page.getByText("Daneben ziehen dreht die Ansicht.").waitFor();
+  await space(page).scrollIntoViewIfNeeded();
+  await page.getByText("Wird geladen …").waitFor({ state: "detached" });
+}
+
+/** Tastet die Fläche mit der Maus ab, bis der Hinweis zum Namen passt. */
+async function find(page, name) {
+  await space(page).scrollIntoViewIfNeeded();
+  const found = await space(page).evaluate((canvas, name) => {
+    const { left, top, right, bottom } = canvas.getBoundingClientRect();
+    for (let clientY = top + 4; clientY < bottom; clientY += 9) {
+      for (let clientX = left + 4; clientX < right; clientX += 9) {
+        canvas.dispatchEvent(new PointerEvent("pointermove", { clientX, clientY, pointerType: "mouse" }));
+        if (canvas.title.startsWith(name)) return [clientX, clientY];
+      }
+    }
+    return null;
+  }, name);
+  assert.ok(found, `${name} ist in 3D nicht zu finden.`);
+  return found;
+}
+
+async function drag3d(page, start, end) {
+  await page.mouse.move(...start);
+  await page.mouse.down();
+  await page.mouse.move(...end, { steps: 8 });
+  await page.mouse.up();
+}
+
+/** Quer, Tiefe und Höhe eines Nodes in Metern. */
+async function nodePosition(page, name) {
+  await button(page, `Node bearbeiten: ${name}`).click();
+  const fields = ["Quer in m", "Tiefe in m", "Höhe in m"].map((label) => page.getByLabel(label).inputValue());
+  await button(page, "Abbrechen").click();
+  await closed(page);
+  return (await Promise.all(fields)).map((text) => Number(text.replace(",", ".")));
+}
+/** Wartet, bis sich ein Wert gegenüber `before` geändert hat. */
+async function changed(read, before) {
+  for (let tries = 0; tries < 30; tries++) {
+    const now = await read();
+    if (String(now) !== String(before)) return now;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Es bleibt bei ${before}.`);
+}
+const cableMeters = async (page) =>
+  Number((await page.locator(".universe, .row-text").allTextContents()).join(" ").match(/([\d,]+) m Kabel/)[1].replace(",", "."));
+
+scenario("Node in 3D verschieben, Höhe ändern und Kabel ziehen, 2D zeigt dasselbe", async ({ open }) => {
+  const page = await open();
+  await createProject(page, { name: "Winterklang" });
+  await openDmx(page);
+  const fixtures = spots(3).map((one, index) => ({ ...one, x: index * 3, address: `1.${1 + index * 16}` }));
+  await loadMvr(page, mvr(fixtures, { channels: 16 }), "3 Geräte übernommen.");
+  await createNode(page, "Links", { x: "-3", y: "0" });
+  await show3d(page);
+
+  await page.getByLabel("Kabel ziehen").check();
+  await drag3d(page, await find(page, "Node Links"), await find(page, "Spot 1"));
+  await page.getByText("Kabel gespeichert.").waitFor();
+  await drag3d(page, await find(page, "Spot 1"), await find(page, "Spot 3"));
+  const wired = ["Links Ausgang 1: Spot 1 (101)", "Links Ausgang 1: Spot 3 (103)"];
+  assert.deepEqual(await changed(() => order(page, 1), wired.slice(0, 1)), wired);
+
+  await page.getByLabel("Verschieben").check();
+  const before = await nodePosition(page, "Links");
+  const length = await cableMeters(page);
+  let [x, y] = await find(page, "Node Links");
+  await drag3d(page, [x, y], [x - 60, y + 50]);
+  const moved = await changed(() => nodePosition(page, "Links"), before);
+  assert.ok(moved[0] < before[0] - 0.2, `nicht nach links: ${moved}`);
+  assert.ok(moved[1] < before[1] - 0.2, `nicht nach vorn: ${moved}`);
+  assert.equal(moved[2], before[2]);
+
+  await page.getByLabel("Höhe ändern").check();
+  [x, y] = await find(page, "Node Links");
+  await drag3d(page, [x, y], [x + 30, y - 60]);
+  const raised = await changed(() => nodePosition(page, "Links"), moved);
+  assert.ok(raised[2] > moved[2] + 0.2, `nicht höher: ${raised}`);
+  assert.deepEqual(raised.slice(0, 2), moved.slice(0, 2));
+
+  // Das Kabel ist genau um den neuen Weg entlang der Achsen länger.
+  // Spot 1 hängt in 6 m Höhe, siehe `mvr`.
+  const way = (at) => Math.abs(at[0]) + Math.abs(at[1]) + Math.abs(at[2] - 6);
+  const longer = (await cableMeters(page)) - length;
+  assert.ok(Math.abs(longer - (way(raised) - way(before))) < 0.11, `${longer} statt ${way(raised) - way(before)}`);
+
+  // Antippen öffnet das Fenster, auch in 3D.
+  await page.mouse.click(...(await find(page, "Node Links")));
+  await page.getByRole("dialog", { name: "Node bearbeiten" }).waitFor();
+  await button(page, "Abbrechen").click();
+  await closed(page);
+
+  await page.getByLabel("Von oben").check();
+  assert.equal(await page.getByLabel("Verschieben").isChecked(), true);
+  await mark(page, "Node Links").waitFor();
+  const transform = await mark(page, "Node Links").getAttribute("transform");
+  assert.deepEqual(transform.match(/-?[\d.]+/g).map(Number), [raised[0], -raised[1]]);
+  await page.reload();
+  assert.deepEqual(await nodePosition(page, "Links"), raised);
+});
+
+scenario("ohne 3D im Browser bleibt der Plan von oben nutzbar", async ({ open, context }) => {
+  await context.addInitScript(() => {
+    const original = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+      return kind.startsWith("webgl") ? null : original.call(this, kind, ...rest);
+    };
+  });
+  const page = await open();
+  await createProject(page, { name: "Gala" });
+  await openDmx(page);
+  await createNode(page, "Links");
+  await page.getByLabel("3D", { exact: true }).click();
+  await page.getByText("Dieser Browser kann den Plan gerade nicht in 3D zeigen.").waitFor();
+  assert.equal(await page.getByLabel("Von oben").isChecked(), true);
+  const before = await nodePosition(page, "Links");
+  await drag(page, "Node Links", [60, 0]);
+  await changed(() => nodePosition(page, "Links"), before);
+});
+
+scenario("3D auf dem Handy: ein Finger zieht oder dreht, zwei Finger zoomen", async ({ open, context }) => {
+  const page = await open();
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await createProject(page, { name: "Messe" });
+  await openDmx(page);
+  await createNode(page, "Links", { x: "0", y: "0" });
+  await context.setOffline(true); // ohne Netz geht 3D genauso
+  await show3d(page);
+  await assertFitsPhone(page);
+  const client = await context.newCDPSession(page);
+  const touch = (type, points) =>
+    client.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+  const swipe = async (from, to) => {
+    await touch("touchStart", [from]);
+    for (let step = 1; step <= 5; step++) {
+      await touch("touchMove", [from.map((value, axis) => value + ((to[axis] - value) * step) / 5)]);
+    }
+    await touch("touchEnd", []);
+  };
+  const before = await nodePosition(page, "Links");
+  await space(page).scrollIntoViewIfNeeded();
+  const box = await space(page).boundingBox();
+  const middle = [box.x + box.width / 2, box.y + box.height / 2];
+
+  // Neben dem Node dreht sich nur die Ansicht, und zwei Finger verschieben ihn auch dann
+  // nicht, wenn einer auf ihm liegt.
+  await swipe([box.x + 30, box.y + 40], [box.x + 90, box.y + 40]);
+  await touch("touchStart", [middle]);
+  await touch("touchStart", [middle, [middle[0] + 50, middle[1] + 50]]);
+  await touch("touchMove", [middle, [middle[0] + 90, middle[1] + 90]]);
+  await touch("touchEnd", []);
+  assert.deepEqual(await nodePosition(page, "Links"), before);
+
+  await space(page).scrollIntoViewIfNeeded();
+  await button(page, "Alles zeigen").click();
+  await space(page).scrollIntoViewIfNeeded();
+  const now = await space(page).boundingBox();
+  const center = [now.x + now.width / 2, now.y + now.height / 2];
+  await swipe(center, [center[0] + 60, center[1]]);
+  const moved = await changed(() => nodePosition(page, "Links"), before);
+  assert.ok(moved[0] > before[0] + 0.2, `nicht nach rechts: ${moved}`);
+}, { viewport: { width: 360, height: 640 }, hasTouch: true });
