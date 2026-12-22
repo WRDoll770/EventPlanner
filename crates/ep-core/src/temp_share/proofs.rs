@@ -77,6 +77,11 @@ fn ended_share_stays_ended() {
     match kani::any::<u8>() {
         0 => share.end(),
         1 => share.password_correct(any_time()),
+        2 => {
+            let person = Person::from_local_login(kani::any(), &kani::any());
+            let duration = Duration::from_millis(kani::any());
+            assert!(share.extend(person, any_time(), duration).is_err());
+        }
         _ => {
             let result = share.begin_password_attempt(any_time());
             assert!(result == Err(TempShareDenied::Ended));

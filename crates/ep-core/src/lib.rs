@@ -73,8 +73,8 @@ pub use share::{
 };
 pub use stock::{StockDetails, StockDraft, StockError, StockField, StockItem};
 pub use temp_share::{
-    ByteRange, Chunk, Download, DownloadStopped, FileStamp, NextStep, TempShare, TempShareDenied,
-    TempShareState,
+    ByteRange, Chunk, Download, DownloadStopped, FileStamp, NextStep, NotExtended, TempShare,
+    TempShareDenied, TempShareState,
 };
 pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};
 pub use unit::{StockUnit, UnitDetails, UnitDraft, UnitError, UnitField};

@@ -106,6 +106,52 @@ fn ended_share_stays_ended_before_and_after_its_time() {
 }
 
 #[test]
+fn extending_works_before_and_after_expiry() {
+    let admin = person(ADMIN, PermissionSet::EMPTY);
+    let quarter = Duration::from_millis(HOUR / 4);
+    for (time, end) in [
+        (0, HOUR + HOUR / 4),
+        (HOUR - 1, HOUR + HOUR / 4),
+        (HOUR, HOUR + HOUR / 4),
+        // Nach dem Ablauf zählt die neue Zeit ab jetzt.
+        (3 * HOUR, 3 * HOUR + HOUR / 4),
+    ] {
+        let mut share = share_with(false);
+        assert_eq!(share.extend(admin, at(time), quarter), Ok(()));
+        assert_eq!(share.expires_at(), at(end));
+        let download = |time| share.start_download(at(time), PasswordCheck::Missing, file(1), None);
+        assert!(download(time).is_ok());
+        assert_eq!(download(end), Err(TempShareDenied::Expired));
+    }
+}
+
+#[test]
+fn extending_needs_the_permission_and_a_share_that_is_not_ended() {
+    let duration = TempShare::DEFAULT_DURATION;
+    let own = [Permission::ShareTemporarily].into_iter().collect();
+    let mut share = share_with(false);
+    assert_eq!(
+        share.extend(person(USER, PermissionSet::EMPTY), at(0), duration),
+        Err(NotExtended::Denied(Denied::MissingPermission(
+            Permission::ShareTemporarily
+        )))
+    );
+    assert_eq!(share.expires_at(), at(HOUR));
+    assert_eq!(share.extend(person(USER, own), at(0), duration), Ok(()));
+    assert_eq!(
+        share.extend(person(USER, own), at(0), Duration::MAX),
+        Ok(())
+    );
+
+    share.end();
+    assert_eq!(
+        share.extend(person(USER, own), at(0), duration),
+        Err(NotExtended::Ended)
+    );
+    assert_eq!(share.state(at(0)), TempShareState::Ended);
+}
+
+#[test]
 fn very_long_duration_does_not_overflow() {
     let admin = person(ADMIN, PermissionSet::EMPTY);
     let share = TempShare::new(admin, at(0), Duration::MAX, false).unwrap();

@@ -40,9 +40,8 @@ impl TempShare {
         needs_password: bool,
     ) -> Result<Self, Denied> {
         person.check(Permission::ShareTemporarily, Object::TempShare)?;
-        let millis = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
         Ok(Self {
-            expires_at: WallTime::from_unix_millis(now.as_unix_millis().saturating_add(millis)),
+            expires_at: later(now, duration),
             ended: false,
             needs_password,
             attempts: Attempts::none(now),
@@ -67,6 +66,30 @@ impl TempShare {
         }
     }
 
+    /// Verlängert um `duration`, auch wenn die Zeit schon abgelaufen ist. Dann
+    /// zählt sie ab jetzt. Link und Passwort bleiben gleich.
+    ///
+    /// Das geht nur mit dem Recht „Kurz teilen“ oder als Admin und nicht mehr
+    /// nach dem Beenden. Dass nur der Absender seinen eigenen Tempshare
+    /// verlängert, prüft der Aufrufer.
+    pub fn extend(
+        &mut self,
+        person: Person,
+        now: WallTime,
+        duration: Duration,
+    ) -> Result<(), NotExtended> {
+        person
+            .check(Permission::ShareTemporarily, Object::TempShare)
+            .map_err(NotExtended::Denied)?;
+        if self.ended {
+            return Err(NotExtended::Ended);
+        }
+        self.expires_at = later(self.expires_at.max(now), duration);
+        Ok(())
+    }
+
+    /// Auch nötig, sobald der Absender das Recht „Kurz teilen“ verliert.
+    ///
     /// Bricht auch laufende Downloads ab und lässt sich nicht zurücknehmen.
     pub const fn end(&mut self) {
         self.ended = true;
@@ -123,6 +146,11 @@ impl TempShare {
     }
 }
 
+fn later(start: WallTime, duration: Duration) -> WallTime {
+    let millis = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+    WallTime::from_unix_millis(start.as_unix_millis().saturating_add(millis))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TempShareState {
     Active,
@@ -158,6 +186,26 @@ impl fmt::Display for TempShareDenied {
 }
 
 impl Error for TempShareDenied {}
+
+/// Warum sich ein Tempshare nicht verlängern lässt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotExtended {
+    Denied(Denied),
+    Ended,
+}
+
+impl fmt::Display for NotExtended {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Denied(denied) => denied.fmt(f),
+            Self::Ended => {
+                f.write_str("Das Teilen wurde beendet und lässt sich nicht mehr verlängern")
+            }
+        }
+    }
+}
+
+impl Error for NotExtended {}
 
 #[cfg(test)]
 mod tests;
