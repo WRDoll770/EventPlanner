@@ -62,6 +62,12 @@ pub async fn set_blocked(person: Id, blocked: bool) -> Result<(), ApiError> {
     send("PUT", "api/accounts/blocked", &body).await.map(drop)
 }
 
+/// Meldet danach alle Geräte dieser Person ab.
+pub async fn reset_password(name: &str, new_password: &str) -> Result<(), ApiError> {
+    let body = [("name", name.into()), ("new_password", new_password.into())];
+    send("PUT", "api/accounts/password", &body).await.map(drop)
+}
+
 /// Die neuesten Einträge zuerst, auf Wunsch nur die vor einer Nummer.
 pub async fn permission_log(before: Option<u32>) -> Result<Vec<PermissionChange>, ApiError> {
     let mut path = "api/accounts/permission-log".to_owned();

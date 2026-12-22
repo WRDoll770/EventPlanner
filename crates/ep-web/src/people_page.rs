@@ -4,9 +4,10 @@ use ep_core::{Id, Permission};
 use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
+    access::Locked,
     api::accounts::{self, PermissionChange, Person},
     dialog::DialogFrame,
-    form::{Field, described, focus},
+    form::{Field, NewPassword, NewPasswordFields},
     labels::time_text,
     session::{Connection, use_session},
     state::app_state,
@@ -14,24 +15,11 @@ use crate::{
 
 /// Warum die Verwaltung gerade zu ist.
 fn locked_text(connection: Connection, is_admin: bool) -> Option<&'static str> {
-    match connection {
-        Connection::NoServer => Some(
-            "Hier gibt es keinen Server, und ohne ihn gibt es keine Konten. Alles liegt nur in \
-             diesem Browser.",
-        ),
-        // Wer kein Admin ist, dem hilft auch keine Verbindung.
-        _ if !is_admin => Some("Personen und ihre Rechte verwalten nur Admins."),
-        Connection::Online => None,
-        Connection::Connecting => Some("Die Verbindung zum Server wird gerade aufgebaut."),
-        Connection::Offline => Some(
-            "Du bist offline. Rechte und Konten ändert nur der Server, damit eine Änderung sofort \
-             für alle gilt. Sobald die Verbindung wieder steht, geht es hier weiter.",
-        ),
-        Connection::Expired => Some("Bitte melde dich neu an."),
-        Connection::OtherServer | Connection::Failing => {
-            Some("Der Abgleich mit dem Server ist gestört. Oben steht, woran es liegt.")
-        }
+    // Wer kein Admin ist, dem hilft auch keine Verbindung.
+    if connection != Connection::NoServer && !is_admin {
+        return Some("Personen und ihre Rechte verwalten nur Admins.");
     }
+    connection.obstacle()
 }
 
 #[component]
@@ -43,10 +31,7 @@ pub fn PeoplePage() -> impl IntoView {
         None => view! { <Management /> }.into_any(),
         Some(text) => view! {
             <h1>"Personen"</h1>
-            <div class="empty">
-                <h2>"Gerade gesperrt"</h2>
-                <p>{text}</p>
-            </div>
+            <Locked text />
         }
         .into_any(),
     }
@@ -56,6 +41,7 @@ pub fn PeoplePage() -> impl IntoView {
 enum PeopleDialog {
     Create,
     Block(Person),
+    NewPassword(Person),
 }
 
 /// Zustand der Seite, solange sie offen ist.
@@ -173,6 +159,9 @@ fn Management() -> impl IntoView {
                     PeopleDialog::Block(person) => {
                         view! { <BlockDialog person people /> }.into_any()
                     }
+                    PeopleDialog::NewPassword(person) => {
+                        view! { <PasswordDialog person people /> }.into_any()
+                    }
                 })
         }}
     }
@@ -201,8 +190,9 @@ fn PersonRow(id: Id, people: People) -> impl IntoView {
             {person.is_blocked.then(|| view! { <span class="badge">"Gesperrt"</span> })}
         })
     };
-    // Der lokale Admin lässt sich nie sperren.
-    let can_block = Memo::new(move |_| {
+    // Der lokale Admin lässt sich nie sperren, und sein Passwort setzt nur ein
+    // Befehl auf dem Server neu.
+    let can_manage = Memo::new(move |_| {
         let person = person.read();
         person
             .as_ref()
@@ -214,7 +204,8 @@ fn PersonRow(id: Id, people: People) -> impl IntoView {
         <li class="person">
             <div class="head">
                 <div class="row-text">{text}</div>
-                <Show when=move || can_block.get()>
+                <Show when=move || can_manage.get()>
+                    <PasswordButton person people />
                     <BlockButton person people />
                 </Show>
             </div>
@@ -389,42 +380,104 @@ fn BlockDialog(person: Person, people: People) -> impl IntoView {
     }
 }
 
+#[component]
+fn PasswordButton(person: Memo<Option<Person>>, people: People) -> impl IntoView {
+    let label = move || {
+        let name = person.with(|person| person.as_ref().map(|person| person.name.clone()));
+        format!("Neues Passwort: {}", name.unwrap_or_default())
+    };
+    let on_click = move |_| {
+        if let Some(person) = person.get_untracked() {
+            people.dialog.set(Some(PeopleDialog::NewPassword(person)));
+        }
+    };
+    view! {
+        <button class="button" aria-label=label on:click=on_click>"Neues Passwort"</button>
+    }
+}
+
+/// Für Leute, die ihr Passwort vergessen haben.
+#[component]
+fn PasswordDialog(person: Person, people: People) -> impl IntoView {
+    let state = app_state();
+    let new_password = NewPassword::default();
+    let problem = RwSignal::new(None::<String>);
+    let sending = RwSignal::new(false);
+    let close = move || people.dialog.set(None);
+    let text = format!(
+        "{} wird auf allen Geräten abgemeldet und braucht danach das neue Passwort. Gib es \
+         persönlich weiter.",
+        person.name
+    );
+    let on_submit = move |event: ev::SubmitEvent| {
+        event.prevent_default();
+        problem.set(None);
+        let Some(password) = new_password.check() else {
+            return;
+        };
+        if sending.get_untracked() {
+            return;
+        }
+        sending.set(true);
+        let name = person.name.clone();
+        spawn_local(async move {
+            match accounts::reset_password(&name, &password).await {
+                Ok(()) => {
+                    people.dialog.try_set(None);
+                    state.notify(format!("{name} hat ein neues Passwort."));
+                }
+                Err(error) => {
+                    sending.try_set(false);
+                    problem.try_set(Some(error.text()));
+                }
+            }
+        });
+    };
+    view! {
+        <DialogFrame
+            title="Neues Passwort setzen"
+            is_dirty=move |()| !new_password.is_empty()
+            on_close=move |()| close()
+        >
+            <form novalidate on:submit=on_submit>
+                <p>{text}</p>
+                <NewPasswordFields input=new_password />
+                <p role="alert" class="problem">{problem}</p>
+                <div class="actions">
+                    <button type="button" class="button" on:click=move |_| close()>"Abbrechen"</button>
+                    <button type="submit" class="button primary" disabled=sending>"Speichern"</button>
+                </div>
+            </form>
+        </DialogFrame>
+    }
+}
+
 const NAME: &str = "person-name";
-const PASSWORD: &str = "person-password";
-const REPEATED: &str = "person-password-repeated";
 
 #[component]
 fn CreateDialog(people: People) -> impl IntoView {
     let state = app_state();
     let name = RwSignal::new(String::new());
-    let password = RwSignal::new(String::new());
-    let repeated = RwSignal::new(String::new());
-    let repeated_error = RwSignal::new(None::<String>);
+    let new_password = NewPassword::default();
     let problem = RwSignal::new(None::<String>);
     let sending = RwSignal::new(false);
     let no_error = Signal::derive(|| None::<String>);
     let close = move || people.dialog.set(None);
-    let is_dirty = move |()| {
-        [name, password, repeated]
-            .iter()
-            .any(|input| !input.read_untracked().is_empty())
-    };
+    let is_dirty = move |()| !name.read_untracked().is_empty() || !new_password.is_empty();
 
     let on_submit = move |event: ev::SubmitEvent| {
         event.prevent_default();
         problem.set(None);
-        let differs = password.get_untracked() != repeated.get_untracked();
-        repeated_error.set(differs.then(|| "Die Passwörter sind verschieden.".to_owned()));
-        if differs {
-            return focus(REPEATED);
-        }
+        let Some(password) = new_password.check() else {
+            return;
+        };
         if sending.get_untracked() {
             return;
         }
         sending.set(true);
         spawn_local(async move {
             let name = name.get_untracked();
-            match accounts::create(&name, &password.get_untracked()).await {
+            match accounts::create(&name, &password).await {
                 Ok(()) => {
                     people.dialog.try_set(None);
                     state.notify(format!("{} ist angelegt, noch ohne Rechte.", name.trim()));
@@ -443,12 +496,7 @@ fn CreateDialog(people: People) -> impl IntoView {
                 <Field id=NAME label="Name" error=no_error>
                     <input id=NAME autocomplete="off" autocapitalize="none" bind:value=name />
                 </Field>
-                <Field id=PASSWORD label="Passwort, mindestens 12 Zeichen" error=no_error>
-                    <input id=PASSWORD type="password" autocomplete="new-password" bind:value=password />
-                </Field>
-                <Field id=REPEATED label="Passwort wiederholen" error=repeated_error>
-                    <input id=REPEATED type="password" autocomplete="new-password" {..described(REPEATED, repeated_error.into())} bind:value=repeated />
-                </Field>
+                <NewPasswordFields input=new_password />
                 <p class="soft">
                     "Gib Name und Passwort persönlich weiter. Wer ein Konto in Keycloak hat, "
                     "braucht hier keins und erscheint nach der ersten Anmeldung von selbst."

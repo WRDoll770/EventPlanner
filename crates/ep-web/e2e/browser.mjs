@@ -185,8 +185,8 @@ export async function setUp(page, server) {
   await heading(page, "Server einrichten").waitFor();
   await page.getByLabel("Einmalcode").fill(server.code);
   await page.getByLabel("Name").fill("Kim");
-  await page.getByLabel("Passwort, mindestens 12 Zeichen").fill(PASSWORD);
-  await page.getByLabel("Passwort wiederholen").fill(PASSWORD);
+  await page.getByLabel("Neues Passwort, mindestens 12 Zeichen").fill(PASSWORD);
+  await page.getByLabel("Neues Passwort wiederholen").fill(PASSWORD);
   await button(page, "Einrichten").click();
   await heading(page, "Projekte").waitFor();
 }

@@ -6,7 +6,7 @@ use leptos::{ev, prelude::*, task::spawn_local};
 use crate::{
     api::{self, ApiError, ServerInfo},
     app::App,
-    form::{Field, described, focus},
+    form::{Field, NewPassword, NewPasswordFields, focus},
     session::{self, Account, Connection, Session, use_session},
     state::app_state,
     theme::ThemeChoice,
@@ -107,7 +107,6 @@ fn Gate(title: &'static str, children: Children) -> impl IntoView {
 const CODE: &str = "setup-code";
 const NAME: &str = "login-name";
 const PASSWORD: &str = "login-password";
-const REPEATED: &str = "login-password-repeated";
 
 #[component]
 fn SignIn(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
@@ -167,9 +166,7 @@ fn SetUp(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
     document().set_title("Server einrichten, Event Planner");
     let code = RwSignal::new(String::new());
     let name = RwSignal::new(String::new());
-    let password = RwSignal::new(String::new());
-    let repeated = RwSignal::new(String::new());
-    let repeated_error = RwSignal::new(None::<String>);
+    let new_password = NewPassword::default();
     let problem = RwSignal::new(None::<String>);
     let sending = RwSignal::new(false);
     let no_error = Signal::derive(|| None::<String>);
@@ -177,18 +174,15 @@ fn SetUp(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
     let on_submit = move |event: ev::SubmitEvent| {
         event.prevent_default();
         problem.set(None);
-        let differs = password.get_untracked() != repeated.get_untracked();
-        repeated_error.set(differs.then(|| "Die Passwörter sind verschieden.".to_owned()));
-        if differs {
-            return focus(REPEATED);
-        }
+        let Some(password) = new_password.check() else {
+            return;
+        };
         if sending.get_untracked() {
             return;
         }
         sending.set(true);
         spawn_local(async move {
             let (code, name) = (code.get_untracked(), name.get_untracked());
-            let password = password.get_untracked();
             let result = api::set_up(code.trim(), &name, &password).await;
             sending.set(false);
             if let Err(error) = result {
@@ -218,16 +212,22 @@ fn SetUp(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
                 <Field id=NAME label="Name" error=no_error>
                     <input id=NAME autocomplete="username" autocapitalize="none" bind:value=name />
                 </Field>
-                <Field id=PASSWORD label="Passwort, mindestens 12 Zeichen" error=no_error>
-                    <input id=PASSWORD type="password" autocomplete="new-password" bind:value=password />
-                </Field>
-                <Field id=REPEATED label="Passwort wiederholen" error=repeated_error>
-                    <input id=REPEATED type="password" autocomplete="new-password" {..described(REPEATED, repeated_error.into())} bind:value=repeated />
-                </Field>
+                <NewPasswordFields input=new_password />
                 <p role="alert" class="problem">{problem}</p>
                 <button type="submit" class="button primary" disabled=sending>"Einrichten"</button>
             </form>
         </Gate>
+    }
+}
+
+/// Steht statt einer Seite, die gerade nicht geht.
+#[component]
+pub fn Locked(text: &'static str) -> impl IntoView {
+    view! {
+        <div class="empty">
+            <h2>"Gerade gesperrt"</h2>
+            <p>{text}</p>
+        </div>
     }
 }
 

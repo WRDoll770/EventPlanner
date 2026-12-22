@@ -330,6 +330,14 @@ impl AccountInfo {
     }
 }
 
+#[derive(Serialize)]
+struct SessionInfo {
+    #[serde(flatten)]
+    account: AccountInfo,
+    /// Hat das Konto hier ein eigenes Passwort, oder kommt es aus Keycloak?
+    is_local: bool,
+}
+
 /// Was die Website vor der Anmeldung wissen muss.
 #[derive(Serialize)]
 struct ServerInfo {
@@ -456,8 +464,11 @@ async fn sign_in(
     Ok((StatusCode::NO_CONTENT, set_cookie(token.cookie())))
 }
 
-async fn show_session(signed_in: SignedIn) -> Json<AccountInfo> {
-    Json(AccountInfo::new(signed_in.person, &signed_in.name))
+async fn show_session(signed_in: SignedIn) -> Json<SessionInfo> {
+    Json(SessionInfo {
+        account: AccountInfo::new(signed_in.person, &signed_in.name),
+        is_local: signed_in.has_local_password,
+    })
 }
 
 /// Gelingt auch, wenn die Sitzung schon abgelaufen ist.

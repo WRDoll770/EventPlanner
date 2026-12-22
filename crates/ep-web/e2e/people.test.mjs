@@ -17,8 +17,8 @@ async function toggle(page, name, permission) {
 async function create(page, name) {
   await button(page, "Neue Person").click();
   await page.getByLabel("Name", { exact: true }).fill(name);
-  await page.getByLabel("Passwort, mindestens 12 Zeichen").fill(PASSWORD);
-  await page.getByLabel("Passwort wiederholen").fill(PASSWORD);
+  await page.getByLabel("Neues Passwort, mindestens 12 Zeichen").fill(PASSWORD);
+  await page.getByLabel("Neues Passwort wiederholen").fill(PASSWORD);
   await button(page, "Anlegen").click();
 }
 
@@ -98,6 +98,90 @@ scenario("Gesperrte Personen fliegen raus und kommen erst nach dem Entsperren wi
   await page.getByText("Niemand heißt so.").waitFor();
 }, { serve: serveApp });
 
+async function fillNewPassword(page, password, repeated = password) {
+  await page.getByLabel("Neues Passwort, mindestens 12 Zeichen").fill(password);
+  await page.getByLabel("Neues Passwort wiederholen").fill(repeated);
+}
+
+scenario("Eigenes Passwort ändern meldet die anderen Geräte ab", async ({ open, context, server, anotherBrowser }) => {
+  const page = await open();
+  await setUp(page, server);
+  const other = await (await anotherBrowser()).open();
+  await signIn(other, "Kim");
+  await other.getByText("Alles ist auf dem Server").waitFor();
+
+  await page.getByRole("link", { name: "Mein Konto: Kim" }).click();
+  await heading(page, "Mein Konto").waitFor();
+  const changed = "ein-ganz-anderes-passwort";
+  await page.getByLabel("Bisheriges Passwort").fill("das-ist-falsch-1");
+  await fillNewPassword(page, changed, "vertippt");
+  await button(page, "Passwort ändern").click();
+  await page.getByText("Die Passwörter sind verschieden.").waitFor();
+  await fillNewPassword(page, "kurz");
+  await button(page, "Passwort ändern").click();
+  await page.getByText("muss 12 bis 256 Zeichen lang sein").waitFor();
+  await fillNewPassword(page, changed);
+  await button(page, "Passwort ändern").click();
+  await page.getByText("Das bisherige Passwort ist falsch.").waitFor();
+  await page.getByLabel("Bisheriges Passwort").fill(PASSWORD);
+  await button(page, "Passwort ändern").click();
+  await page.getByText("Passwort geändert.").waitFor();
+  assert.equal(await page.getByLabel("Bisheriges Passwort").inputValue(), "");
+
+  await other.evaluate(() => dispatchEvent(new Event("online")));
+  await button(other, "Neu anmelden").click();
+  await signIn(other, "Kim");
+  await other.getByText("Name oder Passwort ist falsch.").waitFor();
+  await signIn(other, "Kim", changed);
+  await heading(other, "Projekte").waitFor();
+
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await context.setOffline(true);
+  await server.halt();
+  await page.getByText("Du bist offline.").waitFor();
+  assert.equal(await page.getByLabel("Bisheriges Passwort").count(), 0);
+}, { serve: serveApp });
+
+scenario("Admins setzen anderen ein neues Passwort", async ({ open, server, anotherBrowser }) => {
+  const page = await open();
+  await setUp(page, server);
+  await createAccount(page, "Alex");
+  const alex = await (await anotherBrowser()).open();
+  await signIn(alex, "Alex");
+  await alex.getByText("Alles ist auf dem Server").waitFor();
+
+  await nav(page, "Personen");
+  await button(page, "Neues Passwort: Alex").waitFor();
+  // Der lokale Admin bekommt nur auf dem Server selbst ein neues.
+  assert.equal(await page.getByRole("button", { name: /^Neues Passwort/ }).count(), 1);
+  await button(page, "Neues Passwort: Alex").click();
+  const changed = "neues-passwort-fuer-alex";
+  await fillNewPassword(page, changed);
+  await button(page, "Speichern").click();
+  await page.getByText("Alex hat ein neues Passwort.").waitFor();
+
+  await alex.evaluate(() => dispatchEvent(new Event("online")));
+  await button(alex, "Neu anmelden").click();
+  await signIn(alex, "Alex");
+  await alex.getByText("Name oder Passwort ist falsch.").waitFor();
+  await signIn(alex, "Alex", changed);
+  await heading(alex, "Projekte").waitFor();
+}, { serve: serveApp });
+
+scenario("Wer über Keycloak kommt, hat hier kein Passwort", async ({ open, server }) => {
+  const page = await open();
+  await setUp(page, server);
+  await page.getByText("Alles ist auf dem Server").waitFor();
+  // Nur die eine Angabe ist nachgestellt, der echte Server hat hier kein Keycloak.
+  await page.route("**/api/session", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), is_local: false } });
+  });
+  await page.getByRole("link", { name: "Mein Konto: Kim" }).click();
+  await page.getByText("Du meldest dich über Keycloak an.").waitFor();
+  assert.equal(await page.getByLabel("Bisheriges Passwort").count(), 0);
+}, { serve: serveApp, serviceWorkers: "block" });
+
 scenario("Ohne Adminstatus oder ohne Verbindung ist die Verwaltung zu", async ({ open, context, server, anotherBrowser }) => {
   const page = await open();
   await setUp(page, server);
@@ -143,5 +227,9 @@ scenario("Personen auf dem Handy", async ({ open, server }) => {
   await page.getByText("Protokoll: wer wann").click();
   await page.getByText("Noch hat niemand ein Recht geändert.").waitFor();
   await button(page, "Neue Person").click();
+  await assertFitsPhone(page);
+  await button(page, "Abbrechen").click();
+  await page.getByRole("link", { name: "Mein Konto: Kim" }).click();
+  await page.getByLabel("Bisheriges Passwort").waitFor();
   await assertFitsPhone(page);
 }, { serve: serveApp, viewport: { width: 360, height: 740 } });
