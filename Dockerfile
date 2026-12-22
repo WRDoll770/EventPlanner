@@ -30,7 +30,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/source/target \
     cargo build --release --locked --package ep-server \
     && cp target/release/ep-server /ep-server \
-    && mkdir /data
+    && mkdir /data /backups
 
 # Enthält nur die nötigen Systembibliotheken, keine Shell und keine Paketverwaltung.
 FROM gcr.io/distroless/cc-debian13:nonroot
@@ -40,6 +40,7 @@ COPY LICENSE /usr/share/doc/event-planner/LICENSE
 # Ein neues Volume übernimmt den Besitzer von hier. Sonst gehörte es root und der
 # Server könnte nicht schreiben.
 COPY --from=build --chown=65532:65532 /data /data
+COPY --from=build --chown=65532:65532 /backups /backups
 USER 65532:65532
 ENV EP_LISTEN=0.0.0.0:8080 EP_DATA_DIR=/data \
     EP_WEB_DIR=/usr/share/event-planner/website

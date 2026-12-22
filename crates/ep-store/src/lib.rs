@@ -12,11 +12,13 @@ mod error;
 mod file_error;
 mod files;
 mod schema;
+mod snapshot;
 mod store;
 
 pub use accounts::{LocalLogin, LoginSource, OidcLogin, SessionOwner, TokenHash};
-pub use content_hash::{ContentHash, ParseContentHashError};
+pub use content_hash::{ContentHash, HashingReader, ParseContentHashError};
 pub use error::StoreError;
 pub use file_error::FileStoreError;
-pub use files::{Cleanup, FileLimits, FileStore, StoredFile, Upload};
+pub use files::{Cleanup, FileLimits, FileStore, KeepAll, StoredFile, Upload};
+pub use snapshot::{needs_migration, snapshot};
 pub use store::{Delivery, Store};

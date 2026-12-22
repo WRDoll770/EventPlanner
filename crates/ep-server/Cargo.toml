@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+age = { version = "0.13.0", default-features = false }
 argon2 = "0.6.0"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 ep-core = { path = "../ep-core" }
@@ -21,15 +22,19 @@ openidconnect = { version = "4.1.0", default-features = false, features = ["reqw
 # Dieselbe Version wie in `openidconnect`. Steht hier nur, damit der Server den
 # Zertifikaten des Betriebssystems vertraut.
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-native-roots"] }
+humantime = "2.4.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
+tar = { version = "0.4.47", default-features = false }
 tokio = { version = "1.55.0", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tower-http = { version = "0.6.11", default-features = false, features = ["fs"] }
+tokio-util = { version = "0.7.20", default-features = false }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
 
 [dev-dependencies]
 rsa = "0.9.10"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 tempfile = "3.27.0"
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
