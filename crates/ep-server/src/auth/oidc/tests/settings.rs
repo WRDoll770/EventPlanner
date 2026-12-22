@@ -1,14 +1,17 @@
 //! Prüft das Einrichten im laufenden Betrieb.
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
 use ep_core::WallTime;
+use rustls::{CertificateError, ServerConfig, pki_types::PrivateKeyDer};
 use tempfile::TempDir;
+use tokio_rustls::TlsAcceptor;
 
 use super::*;
+use crate::auth::oidc::settings::{certificate_problem, rejected_certificate};
 
 const SETTINGS: &str = "/api/oidc/settings";
 const TEST: &str = "/api/oidc/settings/test";
@@ -430,6 +433,65 @@ async fn test_explains_what_is_wrong() {
         assert!(answer.text.contains(expected), "{}", answer.text);
         server.sign_in("Alex").await;
     }
+}
+
+/// Antwortet mit einem Zertifikat, das niemand kennt.
+async fn untrusted_provider() -> (String, JoinHandle<()>) {
+    let certified = rcgen::generate_simple_self_signed(["127.0.0.1".to_owned()]).unwrap();
+    let key = PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certified.cert.der().clone()], key)
+        .unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(config));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("https://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            // Der Server bricht hier ab, weil er dem Zertifikat nicht traut.
+            assert!(acceptor.accept(stream).await.is_err());
+        }
+    });
+    (issuer, task)
+}
+
+#[tokio::test]
+async fn test_names_an_untrusted_certificate() {
+    let (issuer, task) = untrusted_provider().await;
+    let provider = Provider::start().await;
+    let server = Server::with_accounts_and_oidc(None).await;
+    let body = request(&provider, json!({ "issuer": issuer }));
+    assert_eq!(save(&server, body).await.status, 200);
+    let answer = post(&server, TEST).await;
+    assert_eq!(answer.status, 422);
+    assert!(
+        answer.text.contains("vertraut dem Zertifikat"),
+        "{}",
+        answer.text
+    );
+    assert!(!answer.text.contains("nicht erreichbar"));
+    assert!(!task.is_finished());
+    task.abort();
+}
+
+#[test]
+fn every_rejected_certificate_has_a_fitting_explanation() {
+    for (reason, expected) in [
+        (CertificateError::UnknownIssuer, "Stammzertifikat"),
+        (CertificateError::BadSignature, "Stammzertifikat"),
+        (CertificateError::Expired, "abgelaufen"),
+        (CertificateError::NotValidForName, "nicht für diese Adresse"),
+    ] {
+        let error = rustls::Error::InvalidCertificate(reason.clone());
+        let error = io::Error::other(io::Error::other(error));
+        assert_eq!(rejected_certificate(&error), Some(&reason));
+        assert!(certificate_problem(&reason).contains(expected));
+    }
+    let other = io::Error::other(rustls::Error::DecryptError);
+    assert_eq!(rejected_certificate(&other), None);
 }
 
 #[tokio::test]

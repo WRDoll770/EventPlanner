@@ -166,6 +166,24 @@ Für die stündliche Nachfrage braucht der Server ein Token, das länger gilt al
 
 Das Token liegt nur in der Datenbank des Servers. Er schickt es ausschließlich an Keycloak und schreibt es nicht ins Protokoll. Behandle Kopien der Datenbank trotzdem wie Passwörter.
 
+**Hat Keycloak ein Zertifikat von einer eigenen Zertifizierungsstelle**, etwa der deiner Firma, vertraut der Server ihm zuerst nicht. Gib ihm das Stammzertifikat mit:
+
+1. Lege neben `compose.yaml` den Ordner `certificates` an und kopiere das Stammzertifikat als Textdatei (PEM) hinein, zum Beispiel als `firma.pem`. Sie beginnt mit `-----BEGIN CERTIFICATE-----`. Ordner und Datei müssen für alle lesbar sein. Der geheime Schlüssel der Zertifizierungsstelle gehört nicht dorthin.
+2. Lege daneben die Datei `compose.override.yaml` an:
+
+   ```yaml
+   services:
+     server:
+       environment:
+         SSL_CERT_DIR: /certificates
+       volumes:
+         - ./certificates:/certificates:ro
+   ```
+
+3. Starte den Server mit `docker compose up --detach` neu.
+
+Die öffentlichen Zertifizierungsstellen gelten weiter. Abschalten lässt sich die Prüfung nicht.
+
 **Beim Server** richtet der lokale Admin die Anmeldung im laufenden Betrieb auf der Website ein, unter „Personen“ und dann „Anmeldung über Keycloak“. Admins aus Keycloak dürfen das nicht: Wer Anbieter und Adminrolle festlegt, bestimmt auch, wer Admin wird. Die Seite nutzt diese Schnittstelle:
 
 | Anfrage | Wirkung |
