@@ -6,6 +6,7 @@ mod api;
 mod app;
 mod browser;
 mod calendar;
+mod calendar_access;
 mod checklist;
 mod conflict_cards;
 mod conflict_page;

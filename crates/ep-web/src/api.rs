@@ -1,11 +1,12 @@
 //! Anfragen an den Hauptserver, von dem diese Seite stammt.
 
 pub mod accounts;
+pub mod app_passwords;
 
 use std::collections::BTreeMap;
 
 use ep_core::{Id, Permission};
-use js_sys::{JSON, Object, Reflect};
+use js_sys::{Array, JSON, Object, Reflect};
 use leptos::prelude::window;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -96,15 +97,10 @@ pub async fn session() -> Result<SessionInfo, ApiError> {
 
 /// Die Namen aller Personen, die auf dem Server ein Konto haben.
 pub async fn people() -> Result<BTreeMap<Id, String>, ApiError> {
-    let answer = send("GET", "api/people", &[]).await?;
-    let list: &js_sys::Array = answer.dyn_ref().ok_or(ApiError::Unreachable)?;
-    list.iter()
-        .map(|person| {
-            let text = |name| field(&person, name).and_then(|value| value.as_string());
-            Some((text("id")?.parse().ok()?, text("name")?))
-        })
-        .collect::<Option<_>>()
-        .ok_or(ApiError::Unreachable)
+    let people = read_list(&send("GET", "api/people", &[]).await?, |person| {
+        Some((text(person, "id")?.parse().ok()?, text(person, "name")?))
+    })?;
+    Ok(people.into_iter().collect())
 }
 
 pub async fn sign_in(name: &str, password: &str) -> Result<(), ApiError> {
@@ -201,6 +197,21 @@ const NOT_SIGNED_IN: &str = "Bitte melde dich an";
 
 fn field(object: &JsValue, name: &str) -> Option<JsValue> {
     Reflect::get(object, &name.into()).ok()
+}
+
+fn text(object: &JsValue, name: &str) -> Option<String> {
+    field(object, name)?.as_string()
+}
+
+fn read_list<T>(
+    answer: &JsValue,
+    read: impl Fn(&JsValue) -> Option<T>,
+) -> Result<Vec<T>, ApiError> {
+    let list: &Array = answer.dyn_ref().ok_or(ApiError::Unreachable)?;
+    list.iter()
+        .map(|item| read(&item))
+        .collect::<Option<_>>()
+        .ok_or(ApiError::Unreachable)
 }
 
 #[cfg(test)]

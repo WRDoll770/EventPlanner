@@ -53,6 +53,16 @@ pub fn go_to(route: Route) {
     let _ = window().location().set_hash(&route.to_string());
 }
 
+/// Legt Text in die Zwischenablage und sagt, ob das geklappt hat.
+pub async fn copy(text: &str) -> bool {
+    // Ohne HTTPS gibt es die Zwischenablage im Browser nicht.
+    if !window().is_secure_context() {
+        return false;
+    }
+    let done = window().navigator().clipboard().write_text(text);
+    JsFuture::from(done).await.is_ok()
+}
+
 /// Bietet einen im Browser erzeugten Text als Datei zum Herunterladen an.
 pub fn download(name: &str, media_type: &str, text: &str) -> Result<(), JsValue> {
     let options = web_sys::BlobPropertyBag::new();

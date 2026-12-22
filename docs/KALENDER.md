@@ -6,16 +6,8 @@ Der Server zeigt Projekte in jeder Kalender-App, die CalDAV kann. Jedes Projekt 
 
 Du brauchst einen Server, der über HTTPS erreichbar ist, siehe [server.md](server.md#von-anderen-geräten-erreichen).
 
-1. Leg für jedes Gerät ein eigenes App-Passwort an. In der App geht das noch nicht, nur über die Schnittstelle:
-
-   ```sh
-   curl --json '{"name": "Kim", "password": "dein Passwort"}' --cookie-jar cookies https://plan.example.com/api/session
-   curl --json '{"label": "Handy"}' --cookie cookies https://plan.example.com/api/app-passwords
-   rm cookies
-   ```
-
-   Die Antwort enthält Benutzername und Passwort. Das Passwort zeigt der Server nur dieses eine Mal.
-2. Füge in der Kalender-App ein CalDAV-Konto hinzu, mit der Adresse des Servers und diesen beiden Angaben. Striche und Großschreibung im Passwort sind egal.
+1. Leg für jedes Gerät ein eigenes App-Passwort an. Tippe auf der Website oben auf deinen Namen. Der Teil „Projekte im Kalender“ führt dich durch. Das Passwort zeigt der Server nur dieses eine Mal.
+2. Füge in der Kalender-App ein CalDAV-Konto hinzu und trag die drei angezeigten Angaben ein: Serveradresse, Benutzername und Passwort. Die Schritte für iPhone, Mac, Android und Thunderbird stehen direkt darunter. Striche und Großschreibung im Passwort sind egal.
 
 Findet die App den Kalender nicht von selbst, gib `https://plan.example.com/caldav/` ein.
 
