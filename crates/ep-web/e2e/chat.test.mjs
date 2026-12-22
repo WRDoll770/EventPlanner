@@ -67,6 +67,20 @@ const everythingStored = (page) =>
 /** Als wäre gerade ein anderes Programm vorn. */
 const lookAway = (page) => page.evaluate(() => { document.hasFocus = () => false; });
 const lookBack = (page) => page.evaluate(() => { delete document.hasFocus; dispatchEvent(new Event("focus")); });
+/** Merkt sich ab dem nächsten Laden, wie viele Benachrichtigungen Chromium fertig angenommen hat. */
+const countShown = (page) => page.addInitScript(() => {
+  const { prototype } = ServiceWorkerRegistration;
+  const show = prototype.showNotification;
+  window.shownCount = 0;
+  prototype.showNotification = async function (...values) {
+    await show.apply(this, values);
+    window.shownCount += 1;
+  };
+});
+/**
+ * Erst fragen, wenn keine mehr unterwegs ist: `getNotifications` räumt in Chromium auf und verwirft dabei
+ * auch eine, die gerade erst entsteht.
+ */
 const shown = (page) =>
   page.evaluate(async () => {
     const worker = await navigator.serviceWorker.ready;
@@ -163,6 +177,7 @@ scenario("Ohne Netz geschrieben, später gesendet und trotzdem ungelesen", async
 scenario("Benachrichtigung, wenn die Seite nicht vorn ist, und keine von stummen Chats", async (tools) => {
   const { kim, alex } = await three(tools);
   await kim.context.grantPermissions(["notifications"]);
+  await countShown(kim.page);
   await kim.page.reload();
   await kim.page.evaluate(() => navigator.serviceWorker.ready);
   await allSent(kim.page);
@@ -179,6 +194,7 @@ scenario("Benachrichtigung, wenn die Seite nicht vorn ist, und keine von stummen
 
   await lookAway(kim.page);
   await say(alex.page, "zwei");
+  await kim.page.waitForFunction(() => window.shownCount === 1);
   await eventually("die Benachrichtigung ist da", async () => (await shown(kim.page)).length === 1);
   const [one] = await shown(kim.page);
   assert.equal(one.title, "Alex in Stadtfest");
