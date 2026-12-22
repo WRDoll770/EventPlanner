@@ -368,11 +368,12 @@ fn SignInWithBrowser(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
         });
     };
     let cancel = move |_| {
-        spawn_local(async {
+        spawn_local(async move {
             // Ohne Abbruch endet das Warten in der App nach zehn Minuten von selbst.
             let _ = desktop_app::cancel_browser_login().await;
+            // Erst jetzt, sonst könnte der Abbruch einen neuen Versuch treffen.
+            step.set(Step::SignIn(info));
         });
-        step.set(Step::SignIn(info));
     };
     open();
     view! {
