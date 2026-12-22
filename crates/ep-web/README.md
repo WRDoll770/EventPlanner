@@ -58,6 +58,7 @@ Konflikte entstehen erst, wenn Änderungen anderer Personen in den Browser komme
 
 | Wo | Was |
 | --- | --- |
+| `settings`, `device` und `key` | Kennung und geheimer Schlüssel dieses Browsers, entstehen beim ersten Speichern |
 | `settings`, `author` | Kennung des angemeldeten Kontos, trägt schon die Anmeldung ein |
 | `settings`, `may_resolve` | `true`, wenn die Person Konflikte entscheiden darf. Das steuert nur die Anzeige, endgültig prüft der Server. |
 | `settings`, `names` | Namen als JSON-Objekt, Kennung als Schlüssel |

@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, convert::Infallible};
 
 use ep_core::{Action, Change, Choice, Decision, History, Id, ObjectRef, Rejected, WallTime};
+use ep_sync::SecretKey;
 use js_sys::Array;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{BroadcastChannel, IdbDatabase, IdbTransaction};
@@ -12,6 +13,8 @@ use crate::{
 };
 
 const DEVICE: &str = "device";
+/// Der geheime Schlüssel, zu dem die Kennung [`DEVICE`] gehört.
+const KEY: &str = "key";
 const AUTHOR: &str = "author";
 // Diese beiden trägt erst der Abgleich ein. Ohne sie darf hier niemand
 // entscheiden, und andere Personen haben keinen Namen.
@@ -125,7 +128,7 @@ async fn write_in<E>(
     transaction: &IdbTransaction,
     plan: impl FnOnce(&History) -> Result<Vec<(ObjectRef, Action)>, E>,
 ) -> Result<Result<Snapshot, E>, StoreError> {
-    let device = own_id(transaction, DEVICE).await?;
+    let device = device_id(transaction).await?;
     let author = own_id(transaction, AUTHOR).await?;
     let mut snapshot = read(transaction).await?;
     snapshot.account.id = Some(author);
@@ -158,7 +161,7 @@ async fn decide_in(
     transaction: &IdbTransaction,
     choices: &[Choice],
 ) -> Result<Result<Snapshot, Rejected>, StoreError> {
-    let device = own_id(transaction, DEVICE).await?;
+    let device = device_id(transaction).await?;
     let author = own_id(transaction, AUTHOR).await?;
     let mut snapshot = read(transaction).await?;
     let made = snapshot
@@ -245,7 +248,23 @@ async fn read_all<T>(
         .collect()
 }
 
-/// Kennung dieses Browsers oder seines Nutzers. Beim ersten Mal entsteht sie neu.
+/// Kennung dieses Browsers.
+///
+/// Beim Abgleich muss sie zu einem Schlüssel gehören, deshalb entsteht beides
+/// zusammen.
+async fn device_id(transaction: &IdbTransaction) -> Result<Id, StoreError> {
+    if let Some(id) = setting(transaction, DEVICE, |text| text.parse().ok()).await? {
+        return Ok(id);
+    }
+    let secret: [u8; 32] = random_bytes()?;
+    let id = SecretKey::from_bytes(&secret).public().id();
+    let secret: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
+    put_setting(transaction, KEY, &secret).await?;
+    put_setting(transaction, DEVICE, &id.to_string()).await?;
+    Ok(id)
+}
+
+/// Kennung des Nutzers. Beim ersten Mal entsteht sie neu.
 ///
 /// Ohne Anmeldung steht der Nutzer für „wer auch immer diesen Browser benutzt“.
 async fn own_id(transaction: &IdbTransaction, name: &str) -> Result<Id, StoreError> {
@@ -297,12 +316,16 @@ fn parse_names(text: &str) -> Option<BTreeMap<Id, String>> {
 
 /// Eine neue zufällige Kennung.
 pub fn new_id() -> Result<Id, StoreError> {
-    let mut bytes = [0; 16];
+    Ok(Id::from_u128(u128::from_be_bytes(random_bytes()?)))
+}
+
+fn random_bytes<const N: usize>() -> Result<[u8; N], StoreError> {
+    let mut bytes = [0; N];
     web_sys::window()
         .ok_or(StoreError::Unavailable)?
         .crypto()?
         .get_random_values_with_u8_array(&mut bytes)?;
-    Ok(Id::from_u128(u128::from_be_bytes(bytes)))
+    Ok(bytes)
 }
 
 #[cfg(test)]
