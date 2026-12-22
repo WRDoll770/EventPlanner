@@ -84,6 +84,14 @@ scenario("Gesperrte Personen fliegen raus und kommen erst nach dem Entsperren wi
   await dialog(page).getByText("wird auf allen Geräten abgemeldet").waitFor();
   await dialog(page).getByRole("button", { name: "Sperren" }).click();
   await page.getByText("Gesperrt", { exact: true }).waitFor();
+  // Gesperrte stehen ganz unten, auch nach dem Neuladen der Liste.
+  await page.getByLabel("Personen durchsuchen").fill("");
+  const names = () => page.locator(".person h2").allTextContents();
+  await page.getByRole("heading", { name: "Robin" }).waitFor();
+  assert.deepEqual(await names(), ["Kim (du)", "Robin", "Alex"]);
+  await page.reload();
+  await page.getByRole("heading", { name: "Robin" }).waitFor();
+  assert.deepEqual(await names(), ["Kim (du)", "Robin", "Alex"]);
   await alex.getByText("Du bist nicht mehr angemeldet.").waitFor();
   await button(alex, "Neu anmelden").click();
   await signIn(alex, "Alex");
@@ -91,6 +99,8 @@ scenario("Gesperrte Personen fliegen raus und kommen erst nach dem Entsperren wi
 
   await button(page, "Entsperren: Alex").click();
   await button(page, "Sperren: Alex").waitFor();
+  assert.deepEqual(await names(), ["Alex", "Kim (du)", "Robin"]);
+  await page.locator("button:focus", { hasText: "Sperren" }).waitFor();
   await button(alex, "Anmelden").click();
   await heading(alex, "Projekte").waitFor();
 
@@ -289,4 +299,41 @@ scenario("Ein temporäres Passwort muss vor allem anderen ersetzt werden", async
   await fillNewPassword(alex, own);
   await button(alex, "Speichern und weiter").click();
   await heading(alex, "Projekte").waitFor();
+}, { serve: serveApp });
+
+scenario("Gelöschte Personen kommen nicht mehr hinein, ihre Einträge bleiben", async ({ open, server, anotherBrowser }) => {
+  const page = await open();
+  await setUp(page, server);
+  await createAccount(page, "Alex");
+  await nav(page, "Personen");
+  await toggle(page, "Alex", "Projekte bearbeiten");
+  const alex = await (await anotherBrowser()).open();
+  await signIn(alex, "Alex");
+  await createProject(alex, { name: "Stadtfest" });
+  await alex.getByText("Alles ist auf dem Server").waitFor();
+
+  // Nicht bei der eigenen Person, die hier auch der lokale Admin ist.
+  assert.equal(await page.getByRole("button", { name: /^Löschen/ }).count(), 1);
+  await button(page, "Löschen: Alex").click();
+  await dialog(page).getByText("wird auf allen Geräten abgemeldet").waitFor();
+  await dialog(page).getByRole("button", { name: "Abbrechen" }).click();
+  await dialog(page).waitFor({ state: "detached" });
+  await assertFitsPhone(page);
+  await button(page, "Löschen: Alex").click();
+  await dialog(page).getByRole("button", { name: "Löschen" }).click();
+  await page.getByText("Alex ist gelöscht.").waitFor();
+  await page.getByRole("heading", { name: "Alex" }).waitFor({ state: "detached" });
+
+  await alex.getByText("Du bist nicht mehr angemeldet.").waitFor();
+  await button(alex, "Neu anmelden").click();
+  await signIn(alex, "Alex");
+  await alex.getByText("Name oder Passwort ist falsch.").waitFor();
+
+  await nav(page, "Projekte");
+  await page.getByText("Stadtfest").first().click();
+  await heading(page, "Stadtfest").waitFor();
+  await page.getByText(/Alex/).first().waitFor({ state: "attached" });
+
+  // Der Name ist wieder frei.
+  await createAccount(page, "Alex");
 }, { serve: serveApp });

@@ -263,6 +263,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         | "/api/main-servers"
         | "/api/peer"
         | "/api/app-passwords/{user}"
+        | "/api/accounts/{account}"
         | "/.well-known/caldav"
         | "/caldav"
         | "/caldav/"
@@ -339,6 +340,14 @@ async fn no_endpoint_makes_an_admin() {
         .await
         .unwrap();
 
+    // Alex wird noch gebraucht, darum gibt es ein eigenes Konto zum Löschen.
+    let robin = LocalLogin {
+        id: Id::from_u128(9),
+        name: AccountName::new("Robin").unwrap(),
+        password_hash: "unbenutzt".to_owned(),
+        is_temporary: false,
+    };
+    assert!(store.create_local_login(&robin).await.unwrap());
     server.add_files().await;
 
     let mut number = 0;
@@ -378,6 +387,7 @@ async fn no_endpoint_makes_an_admin() {
                     let method = Method::from_bytes(method.as_bytes()).unwrap();
                     let address = path
                         .replace("{user}", "kalender-test")
+                        .replace("{account}", &robin.id.to_string())
                         .replace("{*path}", &format!("{}/", kim.id));
                     let answer = server.call(method, &address, &cookie, body).await;
                     has_succeeded |= answer.status.is_success();

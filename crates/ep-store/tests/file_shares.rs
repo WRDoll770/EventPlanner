@@ -4,7 +4,7 @@ use ep_core::{
     Accepted, Account, AccountName, Action, Entry, FileContent, FileName, FileNode, Id,
     InitialSetup, Known, Permission, PermissionSet, Person, Place, Signature, Term, WallTime,
 };
-use ep_store::{LocalLogin, ShareError, Store, snapshot};
+use ep_store::{LocalLogin, OidcLogin, ShareError, Store, snapshot};
 use tempfile::TempDir;
 
 const PROJECT: Id = Id::from_u128(0xa0);
@@ -173,4 +173,46 @@ async fn shares_survive_a_restart_and_are_part_of_every_copy() {
         assert!(alex_sees(&store, PLAN).await);
         store.close().await;
     }
+}
+
+/// Über den Anbieter kommt dieselbe Kennung zurück, aber kein alter Zugriff.
+#[tokio::test]
+async fn deleted_accounts_lose_their_shares_for_good() {
+    let directory = TempDir::new().unwrap();
+    let store = with_files(&directory).await;
+    share(&store, LIGHT, true).await;
+    let robin = OidcLogin {
+        id: Id::from_u128(3),
+        name: AccountName::new("Robin").unwrap(),
+        issuer: "https://login.example.com".to_owned(),
+        subject: "robin".to_owned(),
+        admin_role: None,
+    };
+    let start = WallTime::from_unix_millis(0);
+    let end = WallTime::from_unix_millis(1000);
+    let sign_in = async |token| {
+        let started = store.start_oidc_session(&robin, token, None, start, end);
+        started.await.unwrap();
+    };
+    let sees_plan = async || {
+        let files = store.project_files(PROJECT).await.unwrap();
+        files.tree.check_person(person(robin.id), PLAN).is_ok()
+    };
+    let share_plan = async || {
+        let changed = store.change_share(person(KIM), PROJECT, PLAN, robin.id, true);
+        changed.await.unwrap()
+    };
+    sign_in(&[1; 32]).await;
+    assert_eq!(share_plan().await, Ok(()));
+    assert!(sees_plan().await);
+
+    assert!(store.delete_account(robin.id).await.unwrap());
+    assert!(!sees_plan().await);
+    assert_eq!(share_plan().await, Err(ShareError::UnknownAccount));
+    sign_in(&[2; 32]).await;
+    assert!(!sees_plan().await);
+    // Andere Freigaben bleiben, und Robin lässt sich neu etwas freigeben.
+    assert!(alex_sees(&store, PLAN).await);
+    assert_eq!(share_plan().await, Ok(()));
+    assert!(sees_plan().await);
 }

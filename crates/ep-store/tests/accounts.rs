@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use ep_core::{AccountName, Id, WallTime};
+use ep_core::{Account, AccountName, Id, Permission, PermissionSet, Person, WallTime};
 use ep_store::{
     AppPassword, LocalLogin, LoginSource, OidcLogin, OidcSettings, OidcTrial, RefreshToken,
     SavedOidcSettings, Store, TokenHash,
@@ -272,6 +272,35 @@ fn oidc_login(id: u128, name: &str, admin_role: Option<&str>) -> OidcLogin {
         subject: format!("person {id}"),
         admin_role: admin_role.map(str::to_owned),
     }
+}
+
+#[tokio::test]
+async fn deleted_person_returns_from_the_provider_without_permissions() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory).await;
+    let kim = login(1, "Kim");
+    store.complete_setup(&kim).await.unwrap().unwrap();
+    let setup = store.initial_setup().await.unwrap();
+    let admin = Person::from_local_login(Account::new(kim.id, PermissionSet::EMPTY), &setup);
+    let robin = oidc_login(2, "Robin", None);
+    let sign_in = async |token| {
+        let started = store.start_oidc_session(&robin, token, None, day(0), day(14));
+        started.await.unwrap();
+    };
+    sign_in(&TOKEN).await;
+    let edit = Permission::EditProjects;
+    let changed = store.change_permission(admin, robin.id, edit, true, day(0));
+    assert_eq!(changed.await.unwrap(), Ok(true));
+
+    assert!(store.delete_account(robin.id).await.unwrap());
+    assert!(!is_signed_in(&store, &TOKEN, day(1)).await);
+    assert_eq!(store.accounts().await.unwrap().len(), 1);
+
+    sign_in(&OTHER_TOKEN).await;
+    assert!(is_signed_in(&store, &OTHER_TOKEN, day(1)).await);
+    let accounts = store.accounts().await.unwrap();
+    assert_eq!(accounts.len(), 2);
+    assert_eq!(accounts[1].account.permissions(), PermissionSet::EMPTY);
 }
 
 #[tokio::test]

@@ -60,6 +60,7 @@ pub fn endpoints() -> Vec<Endpoint> {
         Endpoint::new(Method::GET, "/api/people", accounts::list_names),
         Endpoint::new(Method::POST, "/api/accounts", create_account),
         Endpoint::new(Method::GET, "/api/accounts", accounts::list),
+        Endpoint::new(Method::DELETE, "/api/accounts/{account}", accounts::delete),
         Endpoint::new(
             Method::PUT,
             "/api/accounts/permission",

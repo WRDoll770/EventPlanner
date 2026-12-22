@@ -399,6 +399,17 @@ async fn withdrawn_permission_counts_on_an_open_connection() {
 /// warten.
 #[tokio::test]
 async fn blocking_an_account_disconnects_its_devices_at_once() {
+    let body = format!(r#"{{"account":"{ALEX}","blocked":true}}"#);
+    disconnects_alex_at_once("PUT /api/accounts/blocked", &body).await;
+}
+
+#[tokio::test]
+async fn deleting_an_account_disconnects_its_devices_at_once() {
+    disconnects_alex_at_once(&format!("DELETE /api/accounts/{ALEX}"), "").await;
+}
+
+/// Kims Anfrage trennt Alex, aber nicht Kim selbst.
+async fn disconnects_alex_at_once(request: &str, body: &str) {
     let server = Server::start(EDIT).await;
     let mut alex = Device::new(&server, ALEX).await;
     let mut kim = Device::new(&server, KIM).await;
@@ -410,19 +421,18 @@ async fn blocking_an_account_disconnects_its_devices_at_once() {
     tokio::time::sleep(Duration::from_secs(1)).await;
 
     let start = Instant::now();
-    let request = block_request(&server, ALEX).await;
-    assert!(request.starts_with("HTTP/1.1 204"), "{request}");
+    let answer = send_as_kim(&server, request, body).await;
+    assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
     let problem = alex.stopped().await;
     assert!(matches!(*problem, Problem::Fault(Fault::NotSignedIn)));
     assert!(start.elapsed() < Duration::from_secs(10));
     kim.online().await;
 }
 
-/// Sperrt ein Konto als Kim über die Schnittstelle und liefert die Antwort.
-async fn block_request(server: &Server, account: Id) -> String {
-    let body = format!(r#"{{"account":"{account}","blocked":true}}"#);
+/// Schickt eine Anfrage wie `DELETE /pfad` als Kim und liefert die Antwort.
+async fn send_as_kim(server: &Server, request: &str, body: &str) -> String {
     let request = format!(
-        "PUT /api/accounts/blocked HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+        "{request} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
          Cookie: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         server.cookie(KIM).await,
         body.len()

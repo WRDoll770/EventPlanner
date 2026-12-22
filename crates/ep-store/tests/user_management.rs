@@ -1,9 +1,9 @@
-//! Prüft Rechte, ihr Protokoll und Sperren mit einer echten Datei.
+//! Prüft Rechte, ihr Protokoll, Sperren und Löschen mit einer echten Datei.
 
 use ep_core::{
     Account, AccountName, Denied, Id, InitialSetup, Permission, PermissionSet, Person, WallTime,
 };
-use ep_store::{LocalLogin, Store, TokenHash};
+use ep_store::{AppPassword, LocalLogin, Store, TokenHash};
 use tempfile::TempDir;
 
 const TOKEN: TokenHash = [1; 32];
@@ -192,4 +192,73 @@ async fn blocking_ends_sessions_and_prevents_new_ones() {
             .unwrap()
     );
     assert!(!store.set_blocked(Id::from_u128(9), true).await.unwrap());
+}
+
+#[tokio::test]
+async fn deleting_removes_access_and_keeps_the_name() {
+    let directory = TempDir::new().unwrap();
+    let (store, kim, [alex, zoe]) = with_accounts(&directory).await;
+    for (login, token, user) in [(&alex, &TOKEN, "alex-app"), (&zoe, &[8; 32], "zoe-app")] {
+        assert!(store.start_session(login, token, START, END).await.unwrap());
+        let edit = Permission::EditProjects;
+        let changed = store.change_permission(kim, login.id, edit, true, START);
+        assert_eq!(changed.await.unwrap(), Ok(true));
+        let password = AppPassword {
+            user_name: user.to_owned(),
+            label: "Test".to_owned(),
+            created_at: START,
+        };
+        let created = store.create_app_password(login.id, &password, &[7; 32]);
+        created.await.unwrap();
+    }
+
+    assert!(store.delete_account(alex.id).await.unwrap());
+    assert!(!store.delete_account(alex.id).await.unwrap());
+    assert!(!store.delete_account(Id::from_u128(9)).await.unwrap());
+    assert!(store.session(&TOKEN, START, START).await.unwrap().is_none());
+    assert!(store.local_login(&alex.name).await.unwrap().is_none());
+    assert!(
+        store
+            .app_password_owner("alex-app")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // `alex` wurde vorher geladen, wie bei einer gleichzeitigen Anmeldung.
+    assert!(
+        !store
+            .start_session(&alex, &TOKEN, START, END)
+            .await
+            .unwrap()
+    );
+
+    // Zoe merkt davon nichts.
+    let owner = store
+        .session(&[8; 32], START, START)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        owner
+            .account
+            .permissions()
+            .contains(Permission::EditProjects)
+    );
+    assert!(store.app_password_owner("zoe-app").await.unwrap().is_some());
+
+    let names = store.account_names().await.unwrap();
+    let names: Vec<_> = names.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names, ["Alex", "kim", "Zoe"]);
+    assert_eq!(store.accounts().await.unwrap().len(), 2);
+    assert_eq!(store.permission_changes(None, 10).await.unwrap().len(), 2);
+}
+
+/// Die Regel prüft vorher `Person::check_deletion`. Selbst ohne sie bliebe alles.
+#[tokio::test]
+async fn deleting_the_local_admin_changes_nothing() {
+    let directory = TempDir::new().unwrap();
+    let (store, kim, _) = with_accounts(&directory).await;
+    assert!(store.delete_account(kim.account().id()).await.is_err());
+    assert!(store.local_admin().await.unwrap().is_some());
+    assert_eq!(store.accounts().await.unwrap().len(), 3);
 }
