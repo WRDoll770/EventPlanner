@@ -37,6 +37,12 @@ for (const path of ["health", "http://127.0.0.1:9/api/x"]) {
   check(`${path}: ${answer}`, answer.includes("Ungültiges"));
 }
 
+// Die App meldet zurück, ob jemand die Benachrichtigung angeklickt hat.
+for (const title of ["angeklickt", "übersehen"]) {
+  const isClicked = await window.__TAURI__.core.invoke("show_notification", { title, text: "<b>Text</b>" });
+  check(`Benachrichtigung „${title}“: ${isClicked}`, isClicked === (title === "angeklickt"));
+}
+
 // Kalender-Apps brauchen die Adresse des Servers und nicht die der Oberfläche.
 location.hash = "#/konto";
 await shows("Projekte im Kalender");
