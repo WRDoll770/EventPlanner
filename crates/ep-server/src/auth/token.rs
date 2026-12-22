@@ -178,7 +178,7 @@ pub fn hash_from_request(headers: &HeaderMap) -> Option<TokenHash> {
     cookie_value(headers, COOKIE_NAME).map(hash)
 }
 
-fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(COOKIE)
         .iter()
