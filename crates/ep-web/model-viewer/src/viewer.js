@@ -613,7 +613,9 @@ export function mountViewer(host, { data, start = null, onStart = null }) {
     look.x = e.clientX;
     look.y = e.clientY;
     look.way += Math.hypot(dx, dy);
-    turn(-dx, -dy, 0.0042); // die Szene folgt dem Finger
+    // Der Finger zeigt, wohin man schaut. Eine gezogene Maus zieht dagegen das Bild.
+    const way = e.pointerType === "mouse" ? -1 : 1;
+    turn(way * dx, way * dy, 0.0042);
   });
   listen(canvas, "pointerup", (e) => {
     if (e.pointerId !== look?.id) return;

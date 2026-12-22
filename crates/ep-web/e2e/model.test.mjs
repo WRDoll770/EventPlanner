@@ -185,3 +185,39 @@ scenario("Am Handy mit zwei Fingern laufen und umsehen, antippen und ausblenden"
   await button(page, "Menü").tap();
   assert.equal(await page.locator(".mv-tree input:not(:checked)").count(), 1);
 }, phone);
+
+scenario("Wischen dreht den Blick in Richtung des Fingers", async ({ open, context }) => {
+  const page = await open();
+  await createProject(page, { name: "Sommerfest" });
+  await openTab(page);
+  await choose(page, file(hall()));
+  await openModel(page);
+  const input = await context.newCDPSession(page);
+  const send = (type, ...touchPoints) => input.send("Input.dispatchTouchEvent", { type, touchPoints });
+  const swipe = async (dx, dy) => {
+    await send("touchStart", { x: 190, y: 250, id: 1 });
+    for (let step = 1; step <= 5; step++) await send("touchMove", { x: 190 + (dx * step) / 5, y: 250 + (dy * step) / 5, id: 1 });
+    await send("touchEnd");
+  };
+  /** Läuft geradeaus und liefert die Richtung. */
+  const walk = async () => {
+    const from = await position(page);
+    const { x, y, width, height } = await page.locator("[data-id=stick]").boundingBox();
+    const middle = { x: x + width / 2, y: y + height / 2, id: 1 };
+    await send("touchStart", middle);
+    await send("touchMove", { ...middle, y: middle.y - 40 });
+    await until(page, (now) => distance(from, now) > 1);
+    await send("touchEnd");
+    const to = await position(page);
+    return [to[0] - from[0], to[2] - from[2]];
+  };
+
+  const before = await walk();
+  await swipe(150, 0);
+  const after = await walk();
+  assert.ok(before[0] * after[1] - before[1] * after[0] > 0, `nicht nach rechts: ${before} ${after}`);
+
+  await swipe(0, 340);
+  await page.touchscreen.tap(195, 330);
+  await page.locator(".mv-picked").getByText("Boden").waitFor();
+}, phone);
