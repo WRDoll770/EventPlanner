@@ -1,6 +1,6 @@
 [package]
 name = "ep-json"
-description = "Änderungen als JSON, für den Browserspeicher und die Desktop-App"
+description = "Änderungen als JSON und der Stand daraus, für Browser und Desktop-App"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true

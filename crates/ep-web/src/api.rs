@@ -1,4 +1,5 @@
-//! Anfragen an den Hauptserver, von dem diese Seite stammt.
+//! Anfragen an den Hauptserver. Im Browser ist das der, von dem die Seite stammt,
+//! in der Desktop-App der, den die Person gewählt hat.
 
 pub mod accounts;
 pub mod backups;
@@ -6,7 +7,11 @@ pub mod backups;
 use std::collections::BTreeMap;
 
 use ep_core::{Id, Permission};
-use js_sys::{JSON, Object, Reflect};
+use ep_web_store::{
+    app::{self, ServerRequest},
+    is_desktop_app,
+};
+use js_sys::{JSON, JsString, Object, Reflect};
 use leptos::prelude::window;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -139,44 +144,77 @@ pub async fn set_up(code: &str, name: &str, password: &str) -> Result<(), ApiErr
 /// Liefert das JSON der Antwort, bei einer leeren Antwort `null`.
 async fn send(method: &str, path: &str, body: &[(&str, JsValue)]) -> Result<JsValue, ApiError> {
     let unreachable = |_: JsValue| ApiError::Unreachable;
-    let options = web_sys::RequestInit::new();
-    options.set_method(method);
-    options.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(
-        TIMEOUT_MILLIS,
-    )));
-    if !body.is_empty() {
+    let body = if body.is_empty() {
+        None
+    } else {
         let object = Object::new();
         for (name, value) in body {
             Reflect::set(&object, &(*name).into(), value).map_err(unreachable)?;
         }
-        let headers = web_sys::Headers::new().map_err(unreachable)?;
-        headers
-            .set("content-type", "application/json")
-            .map_err(unreachable)?;
-        options.set_headers_headers(&headers);
-        options.set_body(&JSON::stringify(&object).map_err(unreachable)?.into());
-    }
-    let response = JsFuture::from(window().fetch_with_str_and_init(path, &options))
-        .await
-        .map_err(unreachable)?;
-    let response: web_sys::Response = response.unchecked_into();
-
-    let is_json = response
-        .headers()
-        .get("content-type")
-        .is_ok_and(|kind| kind.is_some_and(|kind| kind.starts_with("application/json")));
-    let content = if is_json {
-        let content = response.json().map_err(unreachable)?;
-        Some(JsFuture::from(content).await.map_err(unreachable)?)
+        Some(JSON::stringify(&object).map_err(unreachable)?)
+    };
+    let (status, content) = if is_desktop_app() {
+        ask_app(method, path, body.map(String::from)).await?
     } else {
-        None
+        fetch(method, path, body).await.map_err(unreachable)?
     };
     let reason = content
         .as_ref()
         .and_then(|content| field(content, "error"))
         .and_then(|reason| reason.as_string());
-    judge(response.status(), content.is_some(), reason)?;
+    judge(status, content.is_some(), reason)?;
     Ok(content.unwrap_or(JsValue::NULL))
+}
+
+/// Fragt den Server, von dem die Seite stammt. Das Ergebnis sind der Status und,
+/// falls vorhanden, das JSON.
+async fn fetch(
+    method: &str,
+    path: &str,
+    body: Option<JsString>,
+) -> Result<(u16, Option<JsValue>), JsValue> {
+    let options = web_sys::RequestInit::new();
+    options.set_method(method);
+    options.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(
+        TIMEOUT_MILLIS,
+    )));
+    if let Some(body) = body {
+        let headers = web_sys::Headers::new()?;
+        headers.set("content-type", "application/json")?;
+        options.set_headers_headers(&headers);
+        options.set_body(&body);
+    }
+    let response = JsFuture::from(window().fetch_with_str_and_init(path, &options)).await?;
+    let response: web_sys::Response = response.unchecked_into();
+    let is_json = response
+        .headers()
+        .get("content-type")
+        .is_ok_and(|kind| kind.is_some_and(|kind| kind.starts_with("application/json")));
+    let content = if is_json {
+        Some(JsFuture::from(response.json()?).await?)
+    } else {
+        None
+    };
+    Ok((response.status(), content))
+}
+
+/// In der Desktop-App hat die Seite kein Netz. Die App fragt für sie den
+/// gewählten Server.
+async fn ask_app(
+    method: &str,
+    path: &str,
+    body: Option<String>,
+) -> Result<(u16, Option<JsValue>), ApiError> {
+    let request = ServerRequest {
+        method: method.to_owned(),
+        path: path.to_owned(),
+        body,
+    };
+    let answer = app::request(&request)
+        .await
+        .map_err(|_| ApiError::Unreachable)?;
+    let content = answer.body.map(|body| JSON::parse(&body)).transpose();
+    Ok((answer.status, content.map_err(|_| ApiError::Unreachable)?))
 }
 
 /// Ordnet eine Antwort ein. `reason` ist der Grund, den der Server nennt.

@@ -1,3 +1,6 @@
+// Beim ersten Start fragt die App.
+await shows("Mit oder ohne Server arbeiten?");
+await click("Ohne Server arbeiten");
 await shows("Noch kein Projekt");
 await shows("Nur auf diesem Rechner");
 await click("Neues Projekt");

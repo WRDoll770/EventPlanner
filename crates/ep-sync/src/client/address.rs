@@ -41,6 +41,20 @@ impl Address {
     }
 }
 
+/// Prüft die Adresse eines Servers und bringt sie auf eine einheitliche Form
+/// ohne Schrägstrich am Ende.
+///
+/// Es gelten dieselben Regeln wie für [`super::Settings::addresses`].
+pub fn normalize_address(text: &str) -> Result<String, BadAddress> {
+    let address = Address::parse(text)?;
+    let scheme = match address.uri().scheme_str() {
+        Some("wss") => "https",
+        _ => "http",
+    };
+    let authority = address.uri().authority().ok_or(BadAddress)?;
+    Ok(format!("{scheme}://{authority}"))
+}
+
 fn is_own_computer(host: &str) -> bool {
     let ip = host.trim_start_matches('[').trim_end_matches(']');
     host.eq_ignore_ascii_case("localhost") || ip.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
@@ -64,6 +78,20 @@ impl Error for BadAddress {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn addresses_get_one_form() {
+        for text in [
+            "https://planer.example.com",
+            " https://planer.example.com/ ",
+        ] {
+            let address = normalize_address(text).unwrap();
+            assert_eq!(address, "https://planer.example.com");
+        }
+        let local = normalize_address("http://127.0.0.1:8080/").unwrap();
+        assert_eq!(local, "http://127.0.0.1:8080");
+        assert_eq!(normalize_address("http://192.0.2.1"), Err(BadAddress));
+    }
 
     #[test]
     fn only_encrypted_or_local_addresses_are_used() {

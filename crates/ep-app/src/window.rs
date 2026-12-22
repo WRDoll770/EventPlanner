@@ -1,8 +1,11 @@
-use ep_json::{Answer, WriteRequest};
+use std::collections::BTreeSet;
+
+use ep_core::Id;
+use ep_json::{Answer, DecideRequest, Overview, ServerAnswer, ServerRequest, WriteRequest};
 use tauri::{AppHandle, Builder, Context, Manager, State, Url, Wry, plugin};
 use tokio::sync::OnceCell;
 
-use crate::Backend;
+use crate::{AppError, Backend};
 
 /// Öffnet die Daten beim ersten Zugriff. Klappt das nicht, zeigt die Oberfläche
 /// den Grund, und der nächste Zugriff versucht es noch einmal.
@@ -27,23 +30,112 @@ impl Data {
     }
 }
 
+/// Der Text eines Fehlers geht so an die Person vor dem Bildschirm.
+type Reply<T> = Result<T, String>;
+
 #[tauri::command]
-async fn load(app: AppHandle, data: State<'_, Data>) -> Result<Answer, String> {
+async fn load(app: AppHandle, data: State<'_, Data>, account: Option<String>) -> Reply<Answer> {
     let backend = data.backend(&app).await?;
-    backend.load().await.map_err(|error| error.to_string())
+    text(backend.load(read_account(account)?).await)
 }
 
 #[tauri::command]
 async fn write(
     app: AppHandle,
     data: State<'_, Data>,
+    account: Option<String>,
     request: WriteRequest,
-) -> Result<Answer, String> {
+) -> Reply<Answer> {
     let backend = data.backend(&app).await?;
-    backend
-        .write(request)
-        .await
-        .map_err(|error| error.to_string())
+    text(backend.write(read_account(account)?, request).await)
+}
+
+#[tauri::command]
+async fn decide(
+    app: AppHandle,
+    data: State<'_, Data>,
+    account: Option<String>,
+    request: DecideRequest,
+) -> Reply<Answer> {
+    let backend = data.backend(&app).await?;
+    text(backend.decide(read_account(account)?, request).await)
+}
+
+#[tauri::command]
+async fn discard_rejected(
+    app: AppHandle,
+    data: State<'_, Data>,
+    account: Option<String>,
+    decision: String,
+) -> Reply<()> {
+    let backend = data.backend(&app).await?;
+    let account = read_account(account)?;
+    text(backend.discard_rejected(account, &decision).await)
+}
+
+#[tauri::command]
+async fn discard_refused(
+    app: AppHandle,
+    data: State<'_, Data>,
+    account: Option<String>,
+    changes: Vec<String>,
+) -> Reply<()> {
+    let backend = data.backend(&app).await?;
+    let account = read_account(account)?;
+    text(backend.discard_refused(account, &read_ids(&changes)?).await)
+}
+
+#[tauri::command]
+async fn overview(app: AppHandle, data: State<'_, Data>, seen: u64) -> Reply<Overview> {
+    Ok(data.backend(&app).await?.overview(seen).await)
+}
+
+#[tauri::command]
+async fn connect(app: AppHandle, data: State<'_, Data>, address: Option<String>) -> Reply<()> {
+    let backend = data.backend(&app).await?;
+    text(backend.connect(address.as_deref()).await)
+}
+
+#[tauri::command]
+async fn request(
+    app: AppHandle,
+    data: State<'_, Data>,
+    request: ServerRequest,
+) -> Reply<ServerAnswer> {
+    let backend = data.backend(&app).await?;
+    text(backend.request(request).await)
+}
+
+#[tauri::command]
+async fn trust_new_server(app: AppHandle, data: State<'_, Data>) -> Reply<()> {
+    text(data.backend(&app).await?.trust_new_server().await)
+}
+
+#[tauri::command]
+async fn load_local(app: AppHandle, data: State<'_, Data>) -> Reply<Answer> {
+    text(data.backend(&app).await?.load_local().await)
+}
+
+#[tauri::command]
+async fn hand_over(app: AppHandle, data: State<'_, Data>, projects: Vec<String>) -> Reply<()> {
+    let backend = data.backend(&app).await?;
+    text(backend.hand_over(&read_ids(&projects)?).await)
+}
+
+fn text<T>(result: Result<T, AppError>) -> Reply<T> {
+    result.map_err(|error| error.to_string())
+}
+
+fn read_account(account: Option<String>) -> Reply<Option<Id>> {
+    account.as_deref().map(read_id).transpose()
+}
+
+fn read_ids(ids: &[String]) -> Reply<BTreeSet<Id>> {
+    ids.iter().map(|id| read_id(id)).collect()
+}
+
+fn read_id(id: &str) -> Reply<Id> {
+    text(id.parse().map_err(|_| AppError::InvalidRequest))
 }
 
 /// Die App mit allem, was die Oberfläche aufrufen kann.
@@ -54,7 +146,19 @@ pub fn app() -> Builder<Wry> {
     Builder::default()
         .plugin(stay)
         .manage(Data::default())
-        .invoke_handler(tauri::generate_handler![load, write])
+        .invoke_handler(tauri::generate_handler![
+            load,
+            write,
+            decide,
+            discard_rejected,
+            discard_refused,
+            overview,
+            connect,
+            request,
+            trust_new_server,
+            load_local,
+            hand_over,
+        ])
 }
 
 /// Angaben aus `tauri.conf.json`, die Rechte der Oberfläche und die Website.

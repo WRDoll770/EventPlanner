@@ -1,3 +1,4 @@
+use ep_web_store::is_desktop_app;
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
@@ -43,8 +44,12 @@ pub fn SignOutDialog() -> impl IntoView {
                 <p class="warning">
                     {entries}
                     " noch nicht auf dem Server. Niemand sonst kann das sehen, und du selbst erst "
-                    "wieder, wenn du dich in diesem Browser anmeldest. Lösch bis dahin keine "
-                    "Browserdaten."
+                    {if is_desktop_app() {
+                        "wieder, wenn du dich auf diesem Rechner anmeldest."
+                    } else {
+                        "wieder, wenn du dich in diesem Browser anmeldest. Lösch bis dahin keine \
+                         Browserdaten."
+                    }}
                 </p>
             })
         }

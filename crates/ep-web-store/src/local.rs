@@ -1,20 +1,23 @@
-use ep_core::{Action, Choice, Decision, Denied, History, Id, ObjectRef, Permission, Rejected};
+use ep_core::{Action, Choice, Decision, History, Id, ObjectRef, Rejected};
+use ep_json::Snapshot;
 
-use crate::{Snapshot, StoreError, WebStore, app, is_desktop_app};
+use crate::{StoreError, WebStore, app, is_desktop_app};
 
 /// Der Speicher dieses Geräts, im Browser oder in der Desktop-App.
+///
+/// Jedes Konto hat seinen eigenen, siehe [`WebStore::open`].
 #[derive(Clone, Debug)]
 pub enum LocalStore {
     Browser(WebStore),
-    App,
+    /// Mit dem Konto, für das die Seite arbeitet.
+    App(Option<Id>),
 }
 
 impl LocalStore {
-    /// Im Browser hat jedes Konto seinen eigenen Speicher, siehe
-    /// [`WebStore::open`]. Die Desktop-App kennt noch keine Konten.
+    /// `None` steht für das Arbeiten ohne Server.
     pub async fn open(account: Option<Id>) -> Result<Self, StoreError> {
         if is_desktop_app() {
-            Ok(Self::App)
+            Ok(Self::App(account))
         } else {
             WebStore::open(account).await.map(Self::Browser)
         }
@@ -25,14 +28,14 @@ impl LocalStore {
     pub fn browser(&self) -> Option<&WebStore> {
         match self {
             Self::Browser(store) => Some(store),
-            Self::App => None,
+            Self::App(_) => None,
         }
     }
 
     pub async fn load(&self) -> Result<Snapshot, StoreError> {
         match self {
             Self::Browser(store) => store.load().await,
-            Self::App => app::load().await,
+            Self::App(account) => app::load(*account).await,
         }
     }
 
@@ -48,51 +51,52 @@ impl LocalStore {
     ) -> Result<Result<Snapshot, E>, StoreError> {
         match self {
             Self::Browser(store) => store.write(plan).await,
-            Self::App => app::write(plan).await,
+            Self::App(account) => app::write(*account, plan).await,
         }
     }
 
     /// Speichert Antworten auf offene Fragen, alle oder keine.
-    ///
-    /// Die Desktop-App kennt noch keine Anmeldung. Darum hat dort niemand das
-    /// nötige Recht.
     pub async fn decide(
         &self,
         choices: &[Choice],
     ) -> Result<Result<Snapshot, Rejected>, StoreError> {
         match self {
             Self::Browser(store) => store.decide(choices).await,
-            Self::App => {
-                let denied = Denied::MissingPermission(Permission::ResolveConflicts);
-                Ok(Err(Rejected::Denied(denied)))
-            }
+            Self::App(account) => app::decide(*account, choices).await,
         }
     }
 
-    /// Entfernt eigene Entscheidungen, die nicht gelten. In der Desktop-App gibt
-    /// es noch keine.
+    /// Entfernt eigene Entscheidungen, die nicht gelten.
     pub async fn discard_rejected(&self, decision: &Decision) -> Result<Snapshot, StoreError> {
         match self {
             Self::Browser(store) => store.discard_rejected(decision).await,
-            Self::App => self.load().await,
+            Self::App(account) => app::discard_rejected(*account, decision).await,
         }
     }
 
-    /// Löscht abgelehnte Änderungen. In der Desktop-App lehnt noch niemand ab.
+    /// Löscht abgelehnte Änderungen.
     pub async fn discard_refused(&self, changes: &[Id]) -> Result<(), StoreError> {
         match self {
             Self::Browser(store) => store.discard_refused(changes).await,
-            Self::App => Ok(()),
+            Self::App(account) => app::discard_refused(*account, changes).await,
         }
     }
 
-    /// Ruft `callback` auf, sobald etwas anderes als diese Seite gespeichert hat.
-    ///
-    /// In der Desktop-App geschieht das noch nicht. Es kommt mit dem Abgleich.
+    /// Vertraut ab jetzt dem Server, der gerade antwortet. Nur aufrufen, wenn
+    /// die Person das ausdrücklich bestätigt.
+    pub async fn trust_new_server(&self) -> Result<(), StoreError> {
+        match self {
+            Self::Browser(store) => store.forget_server().await,
+            Self::App(_) => app::trust_new_server().await,
+        }
+    }
+
+    /// Ruft `callback` auf, sobald ein anderer Tab etwas gespeichert hat. Was die
+    /// Desktop-App vom Server holt, meldet [`app::overview`].
     pub fn on_change_elsewhere(&self, callback: impl FnMut() + 'static) {
         match self {
             Self::Browser(store) => store.on_change_elsewhere(callback),
-            Self::App => {}
+            Self::App(_) => {}
         }
     }
 }

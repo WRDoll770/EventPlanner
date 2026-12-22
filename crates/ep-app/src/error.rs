@@ -1,7 +1,8 @@
 use std::{error::Error, fmt, io};
 
-use ep_core::TimestampsExhausted;
+use ep_core::{Denied, Permission, TimestampsExhausted};
 use ep_store::StoreError;
+use ep_sync::client::{BadAddress, StartError};
 
 /// Warum die App nichts laden oder speichern konnte.
 ///
@@ -16,6 +17,17 @@ pub enum AppError {
     Clock(TimestampsExhausted),
     /// Die Oberfläche hat etwas geschickt, das es nicht geben dürfte.
     InvalidRequest,
+    /// Die Oberfläche rechnet mit einem anderen Konto als die App.
+    OtherAccount,
+    Address(BadAddress),
+    /// Der Server ist nicht erreichbar.
+    Http(reqwest::Error),
+    /// Der Server meldet einen eigenen Fehler.
+    ServerFailed,
+    /// Unter der Adresse antwortet etwas anderes.
+    NoPlanner,
+    NotSignedIn,
+    MissingPermission(Permission),
 }
 
 impl fmt::Display for AppError {
@@ -34,6 +46,23 @@ impl fmt::Display for AppError {
             Self::InvalidRequest => {
                 f.write_str("Die Oberfläche hat etwas Ungültiges geschickt. Starte die App neu.")
             }
+            Self::OtherAccount => {
+                f.write_str("Hier ist inzwischen jemand anderes angemeldet. Starte die App neu.")
+            }
+            Self::Address(error) => write!(f, "{error}."),
+            Self::Http(_) => {
+                f.write_str("Der Server ist nicht erreichbar. Prüf die Adresse und dein Netz.")
+            }
+            Self::ServerFailed => {
+                f.write_str("Der Server hat gerade ein Problem. Versuch es später noch einmal.")
+            }
+            Self::NoPlanner => {
+                f.write_str("Unter dieser Adresse antwortet kein Server des Event Planners.")
+            }
+            Self::NotSignedIn => f.write_str("Bitte melde dich an."),
+            Self::MissingPermission(permission) => {
+                write!(f, "{}.", Denied::MissingPermission(*permission))
+            }
         }
     }
 }
@@ -45,7 +74,14 @@ impl Error for AppError {
             Self::Store(error) => Some(error),
             Self::Random(error) => Some(error),
             Self::Clock(error) => Some(error),
-            Self::InvalidRequest => None,
+            Self::Address(error) => Some(error),
+            Self::Http(error) => Some(error),
+            Self::InvalidRequest
+            | Self::OtherAccount
+            | Self::ServerFailed
+            | Self::NoPlanner
+            | Self::NotSignedIn
+            | Self::MissingPermission(_) => None,
         }
     }
 }
@@ -59,6 +95,21 @@ impl From<io::Error> for AppError {
 impl From<StoreError> for AppError {
     fn from(error: StoreError) -> Self {
         Self::Store(error)
+    }
+}
+
+impl From<BadAddress> for AppError {
+    fn from(error: BadAddress) -> Self {
+        Self::Address(error)
+    }
+}
+
+impl From<StartError> for AppError {
+    fn from(error: StartError) -> Self {
+        match error {
+            StartError::Address(error) => Self::Address(error),
+            StartError::Store(error) => Self::Store(error),
+        }
     }
 }
 
