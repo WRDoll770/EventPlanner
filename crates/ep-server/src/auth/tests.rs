@@ -310,6 +310,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
             "code": "",
             "own_address": "http://127.0.0.1:8080",
         }),
+        "/api/main-servers/second/reconnect" => json!({ "address": "http://127.0.0.1:9" }),
         _ => panic!("Bitte hier eine gültige Anfrage für {path} ergänzen"),
     }
 }
@@ -418,6 +419,7 @@ async fn no_endpoint_makes_an_admin() {
             "/s/{link}/{file}",
             "/api/peer",
             "/api/main-servers/second",
+            "/api/main-servers/second/reconnect",
             "/api/oidc/login",
             "/api/oidc/app-login",
             "/api/oidc/app-session",

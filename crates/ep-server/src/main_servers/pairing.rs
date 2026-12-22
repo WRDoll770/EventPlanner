@@ -1,6 +1,10 @@
-//! Ein Admin auf Server 1 verbindet einen neuen, leeren Server als Server 2.
+//! Ein Admin auf Server 1 verbindet einen neuen, leeren Server als Server 2 oder
+//! findet Server 2 nach dem Einspielen eines Backups wieder.
 
-use ep_core::{MainServer, Person, RoleChangeError, ServerList};
+use ep_core::{MainServer, Person, RoleChangeError, ServerList, SignedServerList};
+use ep_store::Store;
+use ep_sync::{PublicKey, SecretKey, forgotten_lists};
+use tracing::info;
 
 use super::link::{Expected, LinkError, greet, send_lists};
 use crate::{auth::normalize_code, server::AppState, sync::server_key};
@@ -51,5 +55,45 @@ pub async fn pair(
         // Jemand anderes war gleichzeitig schneller.
         return Err(RoleChangeError::SecondServerExists.into());
     }
+    Ok(())
+}
+
+/// Findet Server 2 unter `address` wieder, wenn dieser Server ein Backup aus der
+/// Zeit vor dem Verbinden eingespielt hat.
+///
+/// Ein Einmalcode ist nicht nötig: Server 2 erkennt Server 1 an dessen Schlüssel,
+/// denn der steht im Backup. Server 1 erkennt Server 2 an der Serverliste, die er
+/// früher selbst unterschrieben hat.
+pub async fn reconnect(state: &AppState, address: &str) -> Result<(), LinkError> {
+    let known = state.store.server_list().await?;
+    if known.is_some_and(|list| list.second().is_some()) {
+        return Err(RoleChangeError::SecondServerExists.into());
+    }
+    let key = server_key(state).await?;
+    let greeted = greet(address, key, Expected::Lists).await?;
+    recover_lists(&state.store, key, greeted.second, &greeted.lists).await
+}
+
+/// Übernimmt von Server 2 neuere Serverlisten, wenn dieser Server danach immer
+/// noch Server 1 ist.
+///
+/// Wurde Server 2 inzwischen befördert, ändert sich hier nichts. Sonst gäbe es
+/// zwei Server, die endgültig bestätigen.
+pub async fn recover_lists(
+    store: &Store,
+    key: &SecretKey,
+    second: PublicKey,
+    received: &[SignedServerList],
+) -> Result<(), LinkError> {
+    let known = store.server_list().await?;
+    let missing = forgotten_lists(key.public(), second, known.as_ref(), received)
+        .map_err(|_| LinkError::BadSignature)?
+        .ok_or(LinkError::NewerList)?;
+    let term = known.map(|list| list.term());
+    if !store.add_server_lists(term, &missing).await? {
+        // Die Liste hat sich gerade geändert. Der nächste Versuch beginnt neu.
+        return Err(LinkError::Lost);
+    }
+    info!("Die Serverliste ist nach dem Backup wieder auf dem neuesten Stand");
     Ok(())
 }
