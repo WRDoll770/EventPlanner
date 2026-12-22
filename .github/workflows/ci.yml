@@ -75,6 +75,10 @@ jobs:
           mkdir -p "$HOME/.local/bin"
           tar -xzf trunk.tar.gz -C "$HOME/.local/bin" trunk
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # Die gebaute Datei in assets/ muss zum Quelltext passen.
+      - name: Modell-Viewer nachbauen
+        run: npm ci --ignore-scripts && npm run build && git diff --exit-code -- ..
+        working-directory: crates/ep-web/model-viewer
       - run: trunk build --release --locked
         working-directory: crates/ep-web
       - run: npm ci && npx playwright install --with-deps chromium && npm test

@@ -188,6 +188,11 @@ impl AppState {
         Ok(result.map(|snapshot| self.data.set(Data::Ready(Box::new(snapshot)))))
     }
 
+    /// Der Speicher für Modelle. Sie sind kein Teil des Verlaufs.
+    pub fn models(self) -> Result<WebStore, StoreError> {
+        self.store.get_value().ok_or(StoreError::Unavailable)
+    }
+
     /// Entfernt eine eigene Entscheidung, die nicht gilt.
     pub async fn discard_rejected(self, decision: &Decision) -> Result<(), StoreError> {
         let store = self.store.get_value().ok_or(StoreError::Unavailable)?;

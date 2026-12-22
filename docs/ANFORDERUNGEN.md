@@ -17,7 +17,9 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 ## 2. Projekte
 
 - Ein Projekt hat eine Location, eine Dauer und optional ein 3D-Modell.
-- Ein Modell-Viewer existiert bereits als Website. Der Projektinhaber liefert ihn nach, bitte keinen neuen bauen.
+- Der Modell-Viewer des Projektinhabers ist in die Website eingebaut (`crates/ep-web/model-viewer`), bitte keinen neuen bauen.
+- Auf der Website lässt er sich auch am Handy und am iPad steuern.
+- 3D-Modelle gibt der Server nur an Angemeldete heraus.
 - Eine Checkliste zeigt alles, was noch offen ist.
 - Projekte lassen sich direkt als Kalender exportieren.
 - Der Server ist zugleich ein CalDAV-Server. Kalender-Apps zeigen darüber die Projekte mit ihrer Dauer als Termine. Ändern lassen sie sich nur im Event Planner.

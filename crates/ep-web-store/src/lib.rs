@@ -7,9 +7,11 @@
 mod database;
 mod encoding;
 mod error;
+mod model;
 mod snapshot;
 mod store;
 
 pub use error::StoreError;
+pub use model::{Model, Start};
 pub use snapshot::{Account, Snapshot};
 pub use store::{WebStore, new_id};
