@@ -22,6 +22,7 @@ async fn with_files(directory: &TempDir) -> Store {
         id,
         name: AccountName::new(name).unwrap(),
         password_hash: "unbenutzt".to_owned(),
+        is_temporary: false,
     };
     store
         .complete_setup(&login(KIM, "Kim"))

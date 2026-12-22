@@ -34,6 +34,9 @@ struct SessionInfo {
     name: String,
     is_admin: bool,
     permissions: Vec<String>,
+    /// Ältere Server kennen das noch nicht.
+    #[serde(default)]
+    needs_new_password: bool,
 }
 
 #[derive(Deserialize)]
@@ -115,11 +118,19 @@ impl Http {
         Ok(())
     }
 
-    /// Wer mit `session` angemeldet ist, mit den Namen aller Personen.
-    pub async fn account(&self, server: &str, session: &str) -> Result<SavedAccount, AppError> {
+    /// Wer mit `session` angemeldet ist, mit den Namen aller Personen. `None`,
+    /// solange die Person ihr temporäres Passwort noch ersetzen muss.
+    pub async fn account(
+        &self,
+        server: &str,
+        session: &str,
+    ) -> Result<Option<SavedAccount>, AppError> {
         let info: SessionInfo = self.get(server, Some(session), "api/session").await?;
+        if info.needs_new_password {
+            return Ok(None);
+        }
         let people: Vec<PersonInfo> = self.get(server, Some(session), "api/people").await?;
-        Ok(SavedAccount {
+        Ok(Some(SavedAccount {
             id: info.id,
             name: info.name,
             is_admin: info.is_admin,
@@ -128,7 +139,7 @@ impl Http {
                 .into_iter()
                 .map(|person| (person.id, person.name))
                 .collect::<BTreeMap<_, _>>(),
-        })
+        }))
     }
 
     async fn get<T: DeserializeOwned>(

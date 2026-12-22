@@ -263,6 +263,81 @@ async fn session_stays_inside_the_app() {
     assert!(kim.backend.load(old).await.is_err());
 }
 
+/// Legt Zoe mit einem temporären Passwort an und meldet sie in einer App an.
+async fn zoe(server: &TestServer, kim: &App) -> App {
+    let body = json!({ "name": "Zoe", "password": PASSWORD, "is_temporary": true });
+    assert_eq!(kim.send("POST", "api/accounts", body).await.status, 201);
+    let app = App::new().await;
+    app.backend.connect(Some(&server.address)).await.unwrap();
+    let body = json!({ "name": "Zoe", "password": PASSWORD });
+    let answer = app.send("POST", "api/session", body).await;
+    assert_eq!(answer.status, 204, "{answer:?}");
+    app
+}
+
+async fn needs_new_password(app: &App) -> bool {
+    let answer = app.send("GET", "api/session", Json::Null).await;
+    assert_eq!(answer.status, 200, "{answer:?}");
+    let body: Json = serde_json::from_str(&answer.body.unwrap()).unwrap();
+    body["needs_new_password"].as_bool().unwrap()
+}
+
+#[tokio::test]
+async fn temporary_password_is_replaced_before_the_app_signs_in() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    kim.write(&[project(GALA, "Gala")]).await;
+    let mut zoe = zoe(&server, &kim).await;
+    let signed_out = Place::SignedOut {
+        server: server.address.clone(),
+    };
+    assert!(needs_new_password(&zoe).await);
+    assert_eq!(zoe.place().await, signed_out);
+    let answer = zoe.send("GET", "api/people", Json::Null).await;
+    assert_eq!(answer.status, 403);
+
+    let change = async |new: &str| {
+        let body = json!({ "current_password": PASSWORD, "new_password": new });
+        zoe.send("PUT", "api/password", body).await.status
+    };
+    assert_eq!(change(PASSWORD).await, 422);
+    assert_eq!(zoe.place().await, signed_out);
+    assert_eq!(change("ein ganz anderes Passwort").await, 204);
+    let Place::SignedIn { id, name, .. } = zoe.place().await else {
+        panic!("nicht angemeldet");
+    };
+    assert_eq!(name, "Zoe");
+    zoe.account = Some(id.parse().unwrap());
+    assert!(!needs_new_password(&zoe).await);
+    zoe.until_names(&["Gala"]).await;
+
+    // Auch nach einem Neustart ist Zoe noch angemeldet.
+    let zoe = zoe.restart().await;
+    zoe.until_link(Link::Online).await;
+}
+
+#[tokio::test]
+async fn sign_in_with_a_temporary_password_can_be_given_up() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    let zoe = zoe(&server, &kim).await;
+    let answer = zoe.send("DELETE", "api/session", Json::Null).await;
+    assert_eq!(answer.status, 204);
+    let answer = zoe.send("GET", "api/session", Json::Null).await;
+    assert_eq!(answer.status, 401);
+
+    // Das Cookie steht nie auf der Platte.
+    let body = json!({ "name": "Zoe", "password": PASSWORD });
+    let answer = zoe.send("POST", "api/session", body).await;
+    assert_eq!(answer.status, 204, "{answer:?}");
+    assert!(needs_new_password(&zoe).await);
+    let saved = fs::read_to_string(zoe.folder.path().join("verbindung.json")).unwrap();
+    assert!(!saved.contains("ep_session"));
+    let zoe = zoe.restart().await;
+    let answer = zoe.send("GET", "api/session", Json::Null).await;
+    assert_eq!(answer.status, 401);
+}
+
 #[tokio::test]
 async fn ended_session_is_noticed_and_nothing_is_lost() {
     let folder = TempDir::new().unwrap();

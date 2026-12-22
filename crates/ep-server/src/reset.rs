@@ -36,7 +36,12 @@ pub async fn reset_admin_password(config: &Config) -> Result<(), Box<dyn Error>>
     if !password.has_valid_length() {
         return Err("Das Passwort muss 12 bis 256 Zeichen lang sein".into());
     }
-    if !store.reset_password(admin.id, &password.hash()?).await? {
+    // Wer den Befehl ausführt, ist der Admin selbst.
+    let is_temporary = false;
+    if !store
+        .reset_password(admin.id, &password.hash()?, is_temporary)
+        .await?
+    {
         return Err(NOT_SET_UP.into());
     }
     store.close().await;

@@ -25,6 +25,8 @@ enum Step {
     Choose,
     SetUp(ServerInfo),
     SignIn(ServerInfo),
+    /// Angemeldet mit einem temporären Passwort. Vorher geht nichts anderes.
+    ReplacePassword(Account),
     Unreachable,
     /// Direkt nach der Ersteinrichtung.
     OfferLoginService,
@@ -45,6 +47,8 @@ pub fn Access() -> impl IntoView {
         Some(account) => Step::Open(Some(account)),
         None => Step::Checking,
     });
+    // Damit die Person das temporäre Passwort nicht gleich noch einmal eintippt.
+    let typed = RwSignal::new(String::new());
     let check = move || {
         step.set(Step::Checking);
         spawn_local(async move { step.set(next_step().await) });
@@ -62,7 +66,10 @@ pub fn Access() -> impl IntoView {
         .into_any(),
         Step::Choose => view! { <Choose step /> }.into_any(),
         Step::SetUp(info) => view! { <SetUp info step /> }.into_any(),
-        Step::SignIn(info) => view! { <SignIn info step /> }.into_any(),
+        Step::SignIn(info) => view! { <SignIn info step password=typed /> }.into_any(),
+        Step::ReplacePassword(account) => {
+            view! { <ReplacePassword account step typed /> }.into_any()
+        }
         Step::Unreachable => {
             document().set_title("Server nicht erreichbar, Event Planner");
             view! {
@@ -101,6 +108,7 @@ pub fn Access() -> impl IntoView {
             .into_any()
         }
         Step::Open(account) => {
+            typed.set(String::new());
             provide_context(Session::start(account));
             view! { <App /> }.into_any()
         }
@@ -114,6 +122,7 @@ async fn next_step() -> Step {
         return step;
     }
     match api::session().await {
+        Ok(info) if info.needs_new_password => Step::ReplacePassword(info.account),
         Ok(info) => {
             session::remember(&info.account, info.is_admin);
             Step::Open(Some(info.account))
@@ -242,10 +251,9 @@ const NAME: &str = "login-name";
 const PASSWORD: &str = "login-password";
 
 #[component]
-fn SignIn(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
+fn SignIn(info: ServerInfo, step: RwSignal<Step>, password: RwSignal<String>) -> impl IntoView {
     document().set_title("Anmelden, Event Planner");
     let name = RwSignal::new(String::new());
-    let password = RwSignal::new(String::new());
     let problem = RwSignal::new(None::<String>);
     let sending = RwSignal::new(false);
     let no_error = Signal::derive(|| None::<String>);
@@ -297,6 +305,78 @@ fn SignIn(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
                 })}
             <p class="hint">"Passwort vergessen? Ein Admin kann ein neues setzen."</p>
             <ServerLine step />
+        </Gate>
+    }
+}
+
+/// Ersetzt das temporäre Passwort durch ein eigenes.
+#[component]
+fn ReplacePassword(
+    account: Account,
+    step: RwSignal<Step>,
+    typed: RwSignal<String>,
+) -> impl IntoView {
+    document().set_title("Eigenes Passwort setzen, Event Planner");
+    // Nach dem Neuladen der Seite ist es nicht mehr bekannt.
+    let must_type = typed.read_untracked().is_empty();
+    let new_password = NewPassword::default();
+    let problem = RwSignal::new(None::<String>);
+    let sending = RwSignal::new(false);
+    let no_error = Signal::derive(|| None::<String>);
+
+    let on_submit = move |event: ev::SubmitEvent| {
+        event.prevent_default();
+        problem.set(None);
+        let Some(password) = new_password.check() else {
+            return;
+        };
+        if sending.get_untracked() {
+            return;
+        }
+        sending.set(true);
+        spawn_local(async move {
+            let result = api::change_password(&typed.get_untracked(), &password).await;
+            sending.set(false);
+            match result {
+                Ok(()) => step.set(next_step().await),
+                Err(error) => problem.set(Some(error.text())),
+            }
+        });
+    };
+    let sign_out = move |_| {
+        spawn_local(async move {
+            match api::sign_out().await {
+                Ok(()) => {
+                    typed.set(String::new());
+                    step.set(next_step().await);
+                }
+                Err(error) => problem.set(Some(error.text())),
+            }
+        });
+    };
+    view! {
+        <Gate title="Eigenes Passwort setzen">
+            <p>
+                "Hallo " <b>{account.name}</b>
+                ", dein Passwort ist nur temporär. Wähl jetzt ein eigenes, das nur du kennst. "
+                "Danach geht es weiter."
+            </p>
+            <form novalidate on:submit=on_submit>
+                {must_type
+                    .then(|| {
+                        view! {
+                            <Field id=PASSWORD label="Temporäres Passwort" error=no_error>
+                                <input id=PASSWORD type="password" autocomplete="current-password" bind:value=typed />
+                            </Field>
+                        }
+                    })}
+                <NewPasswordFields input=new_password />
+                <p role="alert" class="problem">{problem}</p>
+                <button type="submit" class="button primary" disabled=sending>
+                    "Speichern und weiter"
+                </button>
+            </form>
+            <button class="button" on:click=sign_out>"Abmelden"</button>
         </Gate>
     }
 }
