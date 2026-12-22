@@ -175,8 +175,14 @@ impl FileTree {
         iter::successors(find(id), move |(_, entry)| entry.parent.and_then(find))
     }
 
+    /// Der Ordner, in dem der Eintrag liegt. `None` auf der obersten Ebene und
+    /// für unbekannte Einträge.
+    pub fn parent_of(&self, id: Id) -> Option<Id> {
+        self.entries.get(&id)?.parent
+    }
+
     /// Ist `id` der Eintrag `top` oder liegt es irgendwo darin?
-    fn is_within(&self, id: Id, top: Id) -> bool {
+    pub fn is_within(&self, id: Id, top: Id) -> bool {
         self.path_up(id).any(|(entry, _)| entry == top)
     }
 }
