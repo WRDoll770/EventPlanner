@@ -172,7 +172,7 @@ pub fn HistoryDialog(object: ObjectRef, fields: Vec<Field>) -> impl IntoView {
         let can_restore = !versions.is_open && !is_deleted;
         let field = versions.field;
         view! {
-            <section>
+            <section class="history-field">
             {has_sections.then(|| view! { <h3>{field_label(&field)}</h3> })}
             {versions.is_open.then(|| view! {
                 <p class="hint">
@@ -238,7 +238,7 @@ async fn restore(
                     "Die Angabe wurde inzwischen geändert. Sieh noch einmal nach.".to_owned(),
                 );
             }
-            let actions = restoring(current, object, field, old);
+            let actions = restoring(current, object, field, old.clone());
             Ok(on(object, actions.map_err(|error| error.to_string())?))
         })
         .await;

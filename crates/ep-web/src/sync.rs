@@ -1,0 +1,558 @@
+//! Gleicht die Einträge dieses Browsers mit dem Hauptserver ab. Den Ablauf
+//! beschreibt `docs/ABGLEICH.md`.
+
+mod socket;
+
+use std::{
+    collections::{HashMap, HashSet},
+    convert::Infallible,
+    time::Duration,
+};
+
+use ep_core::{ClockOffset, Entry, Refusal};
+use ep_sync::{
+    BadSignature, ClientMessage, EntryDigest, Fault, Handshake, Hello, Proof, PublicKey, Receipt,
+    RefusalReceipt, Retry, SUPPORTED_VERSIONS, SecretKey, ServerMessage, SignedEntry, Standing,
+    limits,
+};
+use ep_web_store::{
+    Identity, StoreError, SyncError, TrustedServer, WebStore, local_time, random_bytes,
+};
+use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
+use futures_util::{
+    FutureExt, StreamExt,
+    future::{Either, select, select_all},
+};
+use leptos::{ev, prelude::*, task::spawn_local};
+
+use crate::{
+    api::{self, ApiError, SessionInfo},
+    browser::sleep,
+    session::{self, Connection, Session},
+    state::AppState,
+};
+use socket::{Socket, SocketEvent};
+
+/// So lange darf jeder Schritt beim Verbinden dauern.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
+/// So oft fragt die Seite, ob der Server noch da ist. Die Lebenszeichen auf der
+/// Verbindung selbst zeigt der Browser ihr nicht.
+const CHECK_EVERY: Duration = Duration::from_secs(30);
+/// Kommt so lange nichts Neues, ist das Nachholen fertig.
+const QUIET: Duration = Duration::from_secs(1);
+/// So lange wartet die Seite mindestens zwischen zwei Versuchen.
+const MIN_PAUSE: Duration = Duration::from_millis(500);
+
+/// Stößt den laufenden Abgleich an.
+#[derive(Clone, Debug)]
+pub struct SyncHandle(UnboundedSender<Nudge>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Nudge {
+    /// Es liegt Neues im Postausgang.
+    Outbox,
+    /// Das Netz oder die Anmeldung kann sich geändert haben.
+    Network,
+}
+
+impl SyncHandle {
+    /// Es liegt Neues im Postausgang.
+    pub fn wake(&self) {
+        let _ = self.0.unbounded_send(Nudge::Outbox);
+    }
+}
+
+/// Beginnt den Abgleich. Er läuft, solange die Seite offen ist.
+pub fn start(state: AppState, session: Session, store: WebStore) -> SyncHandle {
+    let (sender, nudges) = futures_channel::mpsc::unbounded();
+    let nudge = {
+        let sender = sender.clone();
+        move || {
+            let _ = sender.unbounded_send(Nudge::Network);
+        }
+    };
+    let _ = window_event_listener(ev::online, {
+        let nudge = nudge.clone();
+        move |_| nudge()
+    });
+    let _ = window_event_listener(ev::offline, {
+        let nudge = nudge.clone();
+        move |_| nudge()
+    });
+    let _ = window_event_listener(ev::focus, move |_| nudge());
+    let runner = Runner {
+        state,
+        session,
+        store,
+        nudges,
+    };
+    spawn_local(runner.run());
+    SyncHandle(sender)
+}
+
+/// Warum eine Verbindung nicht zustande kam oder endete.
+#[derive(Debug)]
+enum Problem {
+    Unreachable,
+    NotSignedIn,
+    /// Unter der Adresse antwortet ein anderer Server als bisher.
+    OtherServer,
+    /// Der Server hat eine ältere Rolle als die, die dieser Browser kennt.
+    OutdatedServer,
+    /// Der Server hält sich nicht an das Protokoll.
+    Protocol,
+    BadSignature,
+    Fault(Fault),
+    Storage(StoreError),
+}
+
+impl From<StoreError> for Problem {
+    fn from(error: StoreError) -> Self {
+        Self::Storage(error)
+    }
+}
+
+impl From<SyncError> for Problem {
+    fn from(error: SyncError) -> Self {
+        match error {
+            SyncError::Store(error) => Self::Storage(error),
+            // Beim nächsten Verbinden kommt das Fehlende.
+            SyncError::Gap => Self::Unreachable,
+        }
+    }
+}
+
+impl From<BadSignature> for Problem {
+    fn from(_: BadSignature) -> Self {
+        Self::BadSignature
+    }
+}
+
+impl From<ApiError> for Problem {
+    fn from(error: ApiError) -> Self {
+        match error {
+            ApiError::NotSignedIn => Self::NotSignedIn,
+            _ => Self::Unreachable,
+        }
+    }
+}
+
+impl Problem {
+    fn connection(&self) -> Connection {
+        match self {
+            Self::Unreachable => Connection::Offline,
+            Self::NotSignedIn | Self::Fault(Fault::NotSignedIn) => Connection::Expired,
+            Self::OtherServer => Connection::OtherServer,
+            _ => Connection::Failing,
+        }
+    }
+
+    /// Was die Person wissen muss. Kein Netz zu haben, ist kein Fehler.
+    fn text(&self) -> Option<String> {
+        let reason = match self {
+            Self::Unreachable
+            | Self::NotSignedIn
+            | Self::OtherServer
+            | Self::Fault(Fault::NotSignedIn) => return None,
+            Self::OutdatedServer => "Dieser Server ist nicht mehr der Hauptserver.".to_owned(),
+            Self::Protocol => "Der Server antwortet unerwartet.".to_owned(),
+            Self::BadSignature => format!("{BadSignature}."),
+            Self::Fault(fault) => format!("{fault}."),
+            Self::Storage(error) => error.to_string(),
+        };
+        Some(reason)
+    }
+}
+
+struct Runner {
+    state: AppState,
+    session: Session,
+    store: WebStore,
+    nudges: UnboundedReceiver<Nudge>,
+}
+
+impl Runner {
+    async fn run(mut self) {
+        let mut retry = Retry::default();
+        loop {
+            let problem = self.connect_and_sync(&mut retry).await;
+            self.session.connection.set(problem.connection());
+            self.session.problem.set(problem.text());
+            let random = random_bytes().map_or(0, u32::from_ne_bytes);
+            let pause = sleep(retry.next_pause(random));
+            if let Either::Right((nudge, _)) = select(Box::pin(pause), self.nudges.next()).await {
+                if nudge.is_none() {
+                    return;
+                }
+                // Schnelles Tippen soll keine Flut von Versuchen auslösen.
+                sleep(MIN_PAUSE).await;
+            }
+        }
+    }
+
+    /// Verbindet und gleicht ab. Kehrt erst zurück, wenn die Verbindung vorbei ist.
+    async fn connect_and_sync(&mut self, retry: &mut Retry) -> Problem {
+        let connection = match self.open().await {
+            Ok(connection) => connection,
+            Err(problem) => return problem,
+        };
+        self.session.connection.set(Connection::Online);
+        self.session.problem.set(None);
+        let Err(problem) = connection.run(self).await;
+        // Lehnt der Server diesen Browser jedes Mal ab, werden die Pausen trotz
+        // gelungener Verbindung länger.
+        if matches!(problem, Problem::Unreachable) {
+            retry.reset();
+        }
+        problem
+    }
+
+    /// Fragt nach der Anmeldung. Beim WebSocket verrät der Browser nicht, warum
+    /// der Server ablehnt. Dabei kommen auch Rechte und Namen auf den neuesten Stand.
+    async fn check_session(&self) -> Result<(), Problem> {
+        let SessionInfo {
+            account,
+            is_admin,
+            may_resolve,
+        } = api::session().await?;
+        if Some(account.id) != self.session.account_id() {
+            // In einem anderen Tab hat sich jemand anderes angemeldet.
+            return Err(Problem::NotSignedIn);
+        }
+        session::remember(&account, is_admin);
+        self.session.is_admin.set(is_admin);
+        let names = api::people().await?;
+        if self.store.save_people(may_resolve, &names).await? {
+            self.state.reload().await;
+        }
+        Ok(())
+    }
+
+    async fn open(&self) -> Result<LiveConnection, Problem> {
+        self.check_session().await?;
+        let mut socket = Socket::open().ok_or(Problem::Unreachable)?;
+        let identity = self.store.identity().await?;
+        let nonce = random_bytes()?;
+        within(SETUP_TIMEOUT, async {
+            match socket.next().await {
+                SocketEvent::Open => Ok(()),
+                _ => Err(Problem::Unreachable),
+            }
+        })
+        .await?;
+        socket.send(&ClientMessage::Hello(Hello {
+            versions: SUPPORTED_VERSIONS.to_vec(),
+            device: identity.key.public(),
+            nonce,
+        }));
+        let ServerMessage::Welcome(welcome) = within(SETUP_TIMEOUT, receive(&mut socket)).await?
+        else {
+            return Err(Problem::Protocol);
+        };
+        let received_at = local_time();
+        if !SUPPORTED_VERSIONS.contains(&welcome.version) {
+            return Err(Problem::Fault(Fault::Version));
+        }
+        let handshake = Handshake {
+            offered: SUPPORTED_VERSIONS.to_vec(),
+            version: welcome.version,
+            device: identity.key.public(),
+            device_nonce: nonce,
+            server: welcome.server,
+            server_nonce: welcome.nonce,
+            standing: welcome.standing,
+            term: welcome.term,
+            time: welcome.time,
+            account: welcome.account,
+        };
+        handshake.verify_server(&welcome.signature)?;
+        if Some(welcome.account) != self.session.account_id() {
+            return Err(Problem::NotSignedIn);
+        }
+        self.trust(
+            &identity,
+            TrustedServer {
+                key: welcome.server,
+                term: welcome.term,
+            },
+        )
+        .await?;
+
+        let mut last = identity.last.clone();
+        socket.send(&ClientMessage::Proof(Proof {
+            signature: handshake.sign_as_device(&identity.key),
+            last: last.clone(),
+        }));
+        let ServerMessage::Ready { resumed } = within(SETUP_TIMEOUT, receive(&mut socket)).await?
+        else {
+            return Err(Problem::Protocol);
+        };
+        if !resumed {
+            self.store.forget_confirmations().await?;
+            last = None;
+        }
+        self.store
+            .set_clock(ClockOffset::from_server_reply(welcome.time, received_at));
+        Ok(LiveConnection {
+            socket,
+            key: identity.key,
+            server: welcome.server,
+            known: last.map_or(0, |last| last.place.number),
+            in_flight: HashMap::new(),
+            provisional: HashSet::new(),
+            has_news: !resumed,
+            catch_up: Some(CatchUp::default()),
+        })
+    }
+
+    /// Vertraut beim ersten Verbinden dem Schlüssel des Servers und danach nur
+    /// noch diesem.
+    async fn trust(&self, identity: &Identity, current: TrustedServer) -> Result<(), Problem> {
+        match identity.server {
+            Some(known) if known.key != current.key => Err(Problem::OtherServer),
+            Some(known) if known.term > current.term => Err(Problem::OutdatedServer),
+            Some(known) if known == current => Ok(()),
+            _ => Ok(self.store.trust_server(current).await?),
+        }
+    }
+}
+
+/// Eine Verbindung, auf der sich beide Seiten ausgewiesen haben.
+struct LiveConnection {
+    socket: Socket,
+    key: SecretKey,
+    server: PublicKey,
+    /// Nummer der letzten Bestätigung, die diese Verbindung kennt.
+    known: u64,
+    /// Gesendet, aber noch ohne Antwort.
+    in_flight: HashMap<EntryDigest, Entry>,
+    /// Vorläufig bestätigt. Das gilt nur bis zum nächsten Verbinden, weil ein
+    /// einspringender Server seine Daten verlieren kann.
+    provisional: HashSet<EntryDigest>,
+    /// Gibt es Gespeichertes, das die Seite noch nicht zeigt?
+    has_news: bool,
+    /// Fehlt, sobald nach dem Verbinden alles nachgeholt ist.
+    catch_up: Option<CatchUp>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct CatchUp {
+    has_moved: bool,
+    has_refused: bool,
+}
+
+impl CatchUp {
+    /// Hat der Abgleich nichts bewegt, braucht es auch keine Nachricht.
+    fn text(self) -> Option<&'static str> {
+        match self {
+            Self {
+                has_refused: true, ..
+            } => Some("Abgleich fertig. Etwas wurde abgelehnt, der Grund steht oben."),
+            Self {
+                has_moved: true, ..
+            } => Some("Abgleich fertig."),
+            _ => None,
+        }
+    }
+}
+
+/// Worauf eine offene Verbindung wartet.
+enum Next {
+    Event(SocketEvent),
+    Nudge(Option<Nudge>),
+    Check,
+    Quiet,
+}
+
+impl LiveConnection {
+    async fn run(mut self, runner: &mut Runner) -> Result<Infallible, Problem> {
+        let mut next_check = Box::pin(sleep(CHECK_EVERY));
+        self.push(runner).await?;
+        loop {
+            if self.has_news && self.socket.is_idle() {
+                self.has_news = false;
+                runner.state.reload().await;
+            }
+            let next = [
+                self.socket.next().map(Next::Event).boxed_local(),
+                runner.nudges.next().map(Next::Nudge).boxed_local(),
+                (&mut next_check).map(|()| Next::Check).boxed_local(),
+                quiet(self.catch_up.is_some())
+                    .map(|()| Next::Quiet)
+                    .boxed_local(),
+            ];
+            let (next, ..) = select_all(next).await;
+            match next {
+                Next::Event(event) => self.handle(event, runner).await?,
+                Next::Nudge(Some(Nudge::Outbox)) => self.push(runner).await?,
+                Next::Nudge(Some(Nudge::Network)) => runner.check_session().await?,
+                Next::Nudge(None) => return Err(Problem::Unreachable),
+                Next::Check => {
+                    next_check = Box::pin(sleep(CHECK_EVERY));
+                    runner.check_session().await?;
+                }
+                Next::Quiet => self.finish_catch_up(runner),
+            }
+        }
+    }
+
+    fn finish_catch_up(&mut self, runner: &Runner) {
+        if !self.in_flight.is_empty() {
+            return;
+        }
+        if let Some(text) = self.catch_up.take().and_then(CatchUp::text) {
+            runner.state.notify(text);
+        }
+    }
+
+    /// Sendet die nächste Gruppe aus dem Postausgang, sobald auf die vorige alle
+    /// Antworten da sind.
+    async fn push(&mut self, runner: &Runner) -> Result<(), Problem> {
+        if !self.in_flight.is_empty() {
+            return Ok(());
+        }
+        let mut batch = Vec::new();
+        let mut size = 0;
+        let mut too_large = Vec::new();
+        for entry in runner.store.outgoing(self.key.public().id()).await? {
+            let digest = EntryDigest::of(&entry);
+            if self.provisional.contains(&digest) {
+                continue;
+            }
+            let signed = SignedEntry::new(entry, &self.key);
+            let entry_size = signed.json_size();
+            if entry_size > limits::ENTRY {
+                // Der Server nähme die Nachricht nie an, und alles dahinter
+                // bliebe für immer liegen.
+                too_large.push((signed.entry, Refusal::TooLarge));
+                continue;
+            }
+            size += entry_size;
+            self.in_flight.insert(digest, signed.entry.clone());
+            batch.push(signed);
+            if size >= limits::BATCH {
+                break;
+            }
+        }
+        if !too_large.is_empty() {
+            self.refuse(&too_large, runner).await?;
+        }
+        if !batch.is_empty() {
+            self.socket.send(&ClientMessage::Push(batch));
+        }
+        Ok(())
+    }
+
+    async fn handle(&mut self, event: SocketEvent, runner: &Runner) -> Result<(), Problem> {
+        let was_waiting = !self.in_flight.is_empty();
+        match read(event)? {
+            ServerMessage::Confirmed(receipts) => self.confirmed(receipts, runner).await?,
+            ServerMessage::Refused(refusals) => self.refused(refusals, runner).await?,
+            ServerMessage::Welcome(_) | ServerMessage::Ready { .. } => {
+                return Err(Problem::Protocol);
+            }
+            ServerMessage::Fault(fault) => return Err(Problem::Fault(fault)),
+        }
+        if was_waiting {
+            self.push(runner).await?;
+        }
+        Ok(())
+    }
+
+    async fn confirmed(&mut self, receipts: Vec<Receipt>, runner: &Runner) -> Result<(), Problem> {
+        let mut confirmations = Vec::with_capacity(receipts.len());
+        for receipt in receipts {
+            receipt.verify(self.server)?;
+            let digest = EntryDigest::of(&receipt.confirmation.accepted.original());
+            self.in_flight.remove(&digest);
+            match receipt.standing {
+                Standing::Final => {
+                    let number = receipt.confirmation.place.number;
+                    if number > self.known + 1 {
+                        return Err(Problem::Protocol);
+                    }
+                    self.known = self.known.max(number);
+                    confirmations.push(receipt.confirmation);
+                }
+                // Eigenes bleibt im Postausgang, bis Hauptserver 1 zustimmt.
+                Standing::Provisional => {
+                    self.provisional.insert(digest);
+                }
+            }
+        }
+        runner.store.confirm(&confirmations).await?;
+        self.has_news = true;
+        if let Some(catch_up) = &mut self.catch_up {
+            catch_up.has_moved = true;
+        }
+        Ok(())
+    }
+
+    async fn refused(
+        &mut self,
+        refusals: Vec<RefusalReceipt>,
+        runner: &Runner,
+    ) -> Result<(), Problem> {
+        let mut refused = Vec::new();
+        for refusal in refusals {
+            refusal.verify(self.server)?;
+            // Nur was wirklich unterwegs ist, darf den Postausgang verlassen.
+            let entry = self.in_flight.remove(&refusal.entry);
+            let entry = entry.ok_or(Problem::Protocol)?;
+            match refusal.standing {
+                Standing::Final => refused.push((entry, refusal.refusal)),
+                Standing::Provisional => {
+                    self.provisional.insert(refusal.entry);
+                }
+            }
+        }
+        self.refuse(&refused, runner).await
+    }
+
+    async fn refuse(
+        &mut self,
+        refused: &[(Entry, Refusal)],
+        runner: &Runner,
+    ) -> Result<(), Problem> {
+        runner.store.refuse(refused).await?;
+        self.has_news = true;
+        if let Some(catch_up) = &mut self.catch_up {
+            catch_up.has_refused = true;
+        }
+        Ok(())
+    }
+}
+
+/// Meldet sich nach einer ruhigen Sekunde, sofern jemand darauf wartet.
+async fn quiet(is_wanted: bool) {
+    if is_wanted {
+        sleep(QUIET).await;
+    } else {
+        std::future::pending().await
+    }
+}
+
+async fn receive(socket: &mut Socket) -> Result<ServerMessage, Problem> {
+    match read(socket.next().await)? {
+        ServerMessage::Fault(fault) => Err(Problem::Fault(fault)),
+        message => Ok(message),
+    }
+}
+
+fn read(event: SocketEvent) -> Result<ServerMessage, Problem> {
+    match event {
+        SocketEvent::Text(text) => ServerMessage::from_json(&text).map_err(|_| Problem::Protocol),
+        SocketEvent::Open | SocketEvent::Unexpected => Err(Problem::Protocol),
+        SocketEvent::Closed => Err(Problem::Unreachable),
+    }
+}
+
+async fn within<T>(
+    limit: Duration,
+    work: impl Future<Output = Result<T, Problem>>,
+) -> Result<T, Problem> {
+    match select(Box::pin(work), Box::pin(sleep(limit))).await {
+        Either::Left((result, _)) => result,
+        Either::Right(_) => Err(Problem::Unreachable),
+    }
+}

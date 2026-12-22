@@ -1,6 +1,6 @@
-# Architektur (Entwurf)
+# Architektur
 
-> Dieser Entwurf ist noch nicht freigegeben. Bitte nichts, das auf einer offenen Entscheidung beruht, ohne Rückfrage im Issue fest einbauen.
+> Das Konzept für Server, Abgleich, Offline-Betrieb und temporären Server ist seit dem 22.12.2026 vom Projektinhaber freigegeben. Neue offene Punkte werden hier markiert. Bitte nichts, das darauf beruht, ohne Rückfrage im Issue fest einbauen.
 
 ## Grundideen
 
@@ -8,29 +8,32 @@
 - Hauptserver, temporärer Server und Apps nutzen denselben Kern. Der temporäre Server ist die normale App mit eingeschalteter Serverfunktion und bestätigt nur vorläufig.
 - Geräte erkennen sich am Schlüssel, nicht an der Adresse.
 - Gespeichert wird eine Liste von Änderungen, der sichtbare Stand wird daraus berechnet. Unterlegene Stände bleiben im Verlauf.
-- Jede Änderung nennt ein Objekt und das Projekt, zu dem es gehört. Das Projekt selbst trägt darin zweimal seine eigene Kennung. Material und seine einzelnen Geräte gehören zu keinem Projekt und stehen unter der Kennung 0.
+- Jede Änderung nennt ein Objekt und das Projekt, zu dem es gehört. Das Projekt selbst trägt darin zweimal seine eigene Kennung. Material und seine einzelnen Geräte gehören zu keinem Projekt und stehen unter der Kennung 0. Seiten des Wikis stehen aus demselben Grund unter der Kennung 1.
 
 ## Geplante Pakete
 
 | Paket | Aufgabe |
 | --- | --- |
 | `ep-core` | Zusammenführen, Konflikte, Rechte und Zustände, ohne Netz, Uhr oder Dateizugriff |
-| `planner-core` | Strom- und DMX-Planung, Import aus MVR und GDTF. [Vorhanden](../crates/planner-core/README.md), ohne Oberfläche |
+| `planner-core` | Strom- und DMX-Planung, Import aus MVR und GDTF. [Vorhanden](../crates/planner-core/README.md). Die Oberfläche dazu steht in `ep-web` |
+| `ep-planner` | Speichert Pläne aus `planner-core` als Änderungen im Verlauf von `ep-core`, ohne Netz, Uhr oder Dateizugriff |
 | `ep-calendar` | Projekte als Kalendertermine im iCalendar-Format, ohne Netz, Uhr oder Dateizugriff |
+| `ep-compare` | Dateiart erkennen und Texte vergleichen, ohne Netz, Uhr oder Dateizugriff |
 | `ep-store` | Datenbank und Dateiablage |
-| `ep-sync` | Protokoll, Verbindungen, Weiterleitung über andere Geräte |
+| `ep-sync` | Protokoll, Verbindungen, Weiterleitung über andere Geräte. Siehe [ABGLEICH.md](ABGLEICH.md) |
 | `ep-sync-model` | Modell des Abgleichs zum Prüfen, kein Teil der App. Siehe [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md) |
-| `ep-server` | HTTP-Schnittstelle, Website, Anmeldung, Backups, Updates |
+| `ep-server` | HTTP-Schnittstelle, Website, Anmeldung, [Kalender](KALENDER.md), Backups, Updates |
 | `ep-discovery` | Suche im lokalen Netz |
-| `ep-app` | Desktop-App |
-| `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material und Packlisten, noch ohne Server |
-| `ep-web-store` | Speichert Änderungen im Browser, Gegenstück zu `ep-store` |
+| `ep-app` | Desktop-App mit Tauri 2. [Vorhanden](../crates/ep-app/README.md), noch ohne Server |
+| `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten, Strom, DMX und Wiki, mit Anmeldung und Abgleich |
+| `ep-web-store` | Speichert für die Oberfläche, im Browser oder über die Desktop-App |
+| `ep-json` | Änderungen und Entscheidungen als JSON, für den Browserspeicher und zwischen Oberfläche und Desktop-App |
 
 Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschieden am 21.12.2026, Gründe in [oberflaeche.md](entscheidungen/oberflaeche.md).
 
-## Vorgeschlagene Bausteine
+## Bausteine
 
-| Zweck | Vorschlag |
+| Zweck | Baustein |
 | --- | --- |
 | Server | `axum` auf `tokio`, Live-Meldungen über WebSocket |
 | Datenbank | SQLite über `sqlx` |
@@ -39,13 +42,14 @@ Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschie
 | Verschlüsselung | `rustls` |
 | Anmeldung | `openidconnect`, lokale Passwörter mit `argon2` |
 | Dateiablage nach Prüfsumme | `blake3` |
+| Backups | `tar`, verschlüsselt mit `age` |
 | Tests und Beweise | `proptest`, `kani`, `stateright` |
 
 Versionen bitte beim Einbauen prüfen.
 
 ## Zwei Hauptserver
 
-Der zweite Hauptserver ist optional. „Hauptserver“ meint in den übrigen Abschnitten Server 1.
+Der zweite Hauptserver ist optional. „Hauptserver“ meint in den übrigen Abschnitten Server 1. Was davon gebaut ist und wie man ihn verbindet, steht in [ZWEITER-SERVER.md](ZWEITER-SERVER.md).
 
 - **Reihenfolge der Geräte:** Server 1, dann Server 2, dann der temporäre Server im lokalen Netz. Der temporäre Server startet erst, wenn 30 Sekunden lang keiner der beiden erreichbar ist.
 - **Nur Server 1 bestätigt endgültig.** Server 2 hält eine vollständige Kopie. Erreicht er Server 1, leitet er alles weiter. Erreicht er ihn nicht, nimmt er Änderungen an und bestätigt sie vorläufig, wie der temporäre Server.
@@ -86,6 +90,83 @@ Ein Konflikt entsteht nur, wenn zwei Personen dasselbe Feld geändert haben, ohn
 - Löscht jemand ein Objekt, das jemand anderes gleichzeitig ändert, ist das ebenfalls ein Konflikt.
 - Schreibt jemand ohne das Recht weiter, obwohl ein Konflikt offen ist, bleibt die Frage offen.
 - Wer eine schon getroffene Entscheidung noch nicht kannte, ersetzt sie nicht. Es entsteht eine neue Frage.
+- Gelöschtes kommt nur zurück, wenn es jemand bewusst wiederherstellt. Eine Löschung, die dabei nicht bekannt war, gilt weiter. Ist jemand mit dem Recht beteiligt, wird gefragt.
+
+### Dateien
+
+Jede Datei und jeder Ordner ist ein eigenes Objekt im Verlauf. Der Inhalt ist ein Feld mit Prüfsumme und Größe. Die Konfliktregeln oben gelten dadurch je Datei, und Arbeit an verschiedenen Dateien stört sich nie.
+
+| Lage | Ergebnis |
+| --- | --- |
+| Verschiedene Dateien geändert, hinzugefügt oder gelöscht | Alles wird übernommen. |
+| Zwei neue Dateien mit demselben Namen im selben Ordner | Beide bleiben. Die Oberfläche unterscheidet sie durch einen Zusatz. |
+| Ordner gelöscht, gleichzeitig eine neue Datei darin angelegt | Die neue Datei bleibt und wandert an die Stelle, die `FileTree::from_merged` bestimmt. |
+| Dieselbe Datei umbenannt und inhaltlich geändert | Beides wird übernommen, es sind verschiedene Felder. |
+| Dieselbe Datei mit gleichem Inhalt | Kein Konflikt. |
+| Dieselbe Datei mit verschiedenem Inhalt | Neueste Fassung oder Frage, siehe Tabelle oben. |
+
+**Vergleichen:** Das Erkennen der Dateiart, der Textvergleich und das Lesen von Archiven stehen in einem eigenen Paket ohne Netz und Dateizugriff. Ausgeführt wird es auf dem Gerät der Person, die entscheidet, nie auf dem Server. MVR- und GDTF-Dateien sind ZIP-Archive und lassen sich deshalb ebenso öffnen.
+
+**Audio und Video** spielt der Browser selbst ab, mit gemeinsamem Start und Sprung an dieselbe Stelle. Formate, die er nicht kennt, zeigen nur die Angaben zur Datei und das Herunterladen. Umgewandelt wird nichts.
+
+**Fremder Inhalt:**
+
+- Archive werden nur im Arbeitsspeicher gelesen. Pfade daraus dienen nur der Anzeige und werden nie zum Schreiben benutzt.
+- Startwerte der Grenzen: 10.000 Einträge, 500 MB entpackt insgesamt, 100 MB je Eintrag, Archive in Archiven nur auf Klick und höchstens zwei Ebenen tief. Gezählt wird beim Entpacken, nicht nach den Angaben im Archiv.
+- Text wird immer als Text gezeigt. HTML und SVG werden nie ausgeführt, XML lädt nichts nach und löst keine Entitäten auf.
+- Wird eine Grenze überschritten oder ist die Datei beschädigt oder verschlüsselt, zeigt die App nur die Angaben zur Datei und das Herunterladen.
+
+Beide Fassungen bleiben gespeichert, mindestens solange die Frage offen ist.
+
+Entschieden am 22.12.2026:
+
+- **E11:** Neben den Fassungen gibt es „Beide behalten“. Die zweite Fassung wird eine eigene Datei.
+- **E12:** Löscht jemand eine Datei, die jemand anderes gleichzeitig ändert, und niemand mit dem Recht ist beteiligt, bleibt sie gelöscht. Sie liegt mit der späteren Änderung unter „Gelöschtes“ wie in einem Papierkorb und lässt sich wiederherstellen. Wer sie geändert hat, bekommt nach dem Abgleich eine Benachrichtigung.
+- **Wer entscheidet:** Nur Admins und Personen mit dem Recht „Konflikte entscheiden“. Schreibrecht an der Datei reicht nicht.
+- **E13:** Personen mit diesem Recht entscheiden nur über Dateien, die sie sehen dürfen. Admins entscheiden über alle. Jede Datei wird einzeln entschieden, deshalb können mehrere Personen die Konflikte eines Abgleichs lösen. Ist an einem Konflikt niemand beteiligt, der über diese Datei entscheiden darf, gilt die neueste Fassung, bei einer Löschung E12.
+
+## Tempshare
+
+Ein Tempshare gibt Dateien vom Originalgerät per QR-Code weiter. Der Server ist nur Vermittler.
+
+**Übertragung:** Das Originalgerät hält eine WebSocket-Verbindung zum Server. Lädt jemand herunter, fordert der Server die Datei stückweise an und reicht jedes Stück sofort weiter. Das nächste holt er erst, wenn der Empfänger Platz hat. Startwerte: 1 MiB je Stück, höchstens 4 MiB je Download im Arbeitsspeicher.
+
+**Nichts bleibt liegen:** Tempshares sind keine Objekte im Verlauf. Dateien, Dateinamen und Geheimnisse stehen weder in Datenbank, Abgleich und Backups noch im Protokoll. Nach einem Neustart des Servers meldet das Originalgerät seine laufenden Tempshares neu an. Antworten tragen `X-Accel-Buffering: no`, sonst speichert ein nginx davor große Dateien selbst zwischen.
+
+| QR-Code | Ziel |
+| --- | --- |
+| Hier im Netz | Temporärer Server oder die eingetragene lokale Adresse des Hauptservers. Gibt es beides nicht, bietet die Desktop-App die Datei selbst an (E16). |
+| Über das Internet | Der Hauptserver, mit dem das Originalgerät verbunden ist |
+
+Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Der lokale Code enthält die aktuelle IP-Adresse und erneuert sich, wenn sie sich ändert.
+
+**Zugang:** Der Link enthält ein zufälliges Geheimnis mit mindestens 128 Bit, dazu auf Wunsch ein Passwort. Er öffnet nur diese Dateien und gibt am temporären Server sonst keinen Zugriff. Die Seite dahinter zeigt Name, Größe und Absender. Erst ein Klick startet den Download, damit Link-Vorschauen in Messengern nichts laden.
+
+**Ende:** Voreingestellt ist 1 Stunde. Danach beginnen keine neuen Downloads, laufende dürfen fertig werden. „Beenden“ bricht alles sofort ab.
+
+| Fall | Verhalten |
+| --- | --- |
+| Empfänger bricht ab | Fortsetzen mit `Range` und `ETag` |
+| Originalgerät ist weg | 60 Sekunden warten, dann die Verbindung abbrechen. Der Download darf nie wie fertig aussehen. |
+| Datei ändert sich | Abbrechen und auf beiden Seiten melden, nie alte und neue Teile mischen |
+
+**Grenzen im Browser:** Am temporären Server gibt es kein HTTPS. Service Worker, Bildschirm wach halten, Speichern über die File System API und Web Crypto fehlen dort. Senden geht deshalb nur bei offener Seite, Empfangen als normaler Download. Die Übertragung ist dort nicht verschlüsselt, und die Oberfläche sagt das. Zwischen zwei Apps ist sie verschlüsselt.
+
+**Löschen beim Empfänger:** Einen Download aus dem Browser kann niemand zurückholen. Nur die Desktop-App löscht ihre eigene Kopie auf Wunsch nach einer einstellbaren Zeit.
+
+Entschieden am 22.12.2026:
+
+- **E14:** Einen Tempshare erstellt nur, wer das eigene Recht „Kurz teilen“ hat. Admins vergeben es wie jedes andere und dürfen es selbst immer.
+- **E15:** Wer den QR-Code hat, lädt ohne Konto und ohne Annahme am temporären Server, aber nur genau diese Dateien. Ein Passwort ist freiwillig.
+- **E16:** Läuft im lokalen Netz kein Server, bietet die Desktop-App die Datei dort selbst an.
+
+## Checkliste
+
+Die offenen Punkte eines Projekts werden immer neu aus den Daten berechnet, siehe `crates/ep-core/src/checklist.rs`. Gespeichert werden nur eigene Aufgaben und Bestätigungen mit „Passt so“. Eine Bestätigung gilt für genau eine Ursache. Ändert sich diese, ist der Punkt wieder offen. Konflikte, eigene Aufgaben und eine fehlende Projektdauer lassen sich nicht bestätigen.
+
+Aufgaben und Bestätigungen sind Objekte des Projekts im Verlauf, siehe `crates/ep-core/src/checklist/stored.rs`. Die Kennung einer Bestätigung ist zugleich die Kennung ihres Objekts. Zurückgenommen wird sie mit einem Feld und nicht durch Löschen, weil gelöschte Objekte gelöscht bleiben.
+
+Strom- und DMX-Planer melden ihre Punkte als `PlannerPoint` und legen selbst fest, welche man bestätigen darf.
 
 ## Getroffene Entscheidungen
 

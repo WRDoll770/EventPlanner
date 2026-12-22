@@ -206,6 +206,8 @@ pub struct ResolvedObject<'a> {
     pub missing: BTreeSet<Id>,
     /// Alle Löschungen, die noch zählen.
     deletions: Vec<Id>,
+    /// Alle Wiederherstellungen, die keine neuere Änderung ersetzt.
+    restores: Vec<Id>,
 }
 
 /// Stand eines Feldes.
@@ -282,6 +284,10 @@ impl<'a> ConflictView<'a> {
         }
     }
 
+    pub(crate) const fn history(&self) -> &'a History {
+        self.history
+    }
+
     /// Berechnet den Stand aller Objekte, auch der gelöschten.
     pub fn state(&self) -> BTreeMap<ObjectRef, ResolvedObject<'a>> {
         self.history
@@ -331,10 +337,16 @@ impl<'a> ConflictView<'a> {
         let mut seen = BTreeSet::new();
         if let Some(state) = self.object(object) {
             seen.extend(&state.deletions);
+            seen.extend(&state.restores);
+            if action == Action::Restore {
+                // Damit steht fest, dass die Frage beim Schreiben offen war.
+                let conflict = state.deletion_conflict.iter();
+                seen.extend(conflict.flat_map(|c| &c.contenders).map(|c| c.change.id));
+            }
             for (field, field_state) in &state.fields {
                 let is_affected = match &action {
                     Action::Set { field: target, .. } => *field == target,
-                    Action::Delete => true,
+                    Action::Delete | Action::Restore => true,
                 };
                 if is_affected {
                     seen.extend(&field_state.heads);
@@ -394,6 +406,8 @@ struct Resolver<'a> {
     by_id: BTreeMap<Id, Vec<&'a ChangeContent>>,
     may_resolve: &'a dyn Fn(&ChangeContent) -> bool,
     decisions: Vec<Applied<'a>>,
+    /// Je Änderung, was sie ersetzt, siehe [`Resolver::find_replaced`].
+    replaced: BTreeMap<&'a ChangeContent, BTreeSet<Id>>,
 }
 
 /// Eine Entscheidung, deren gewählter Stand hier bekannt ist.
@@ -413,10 +427,14 @@ fn is_delete(change: &ChangeContent) -> bool {
     change.action == Action::Delete
 }
 
+fn is_restore(change: &ChangeContent) -> bool {
+    change.action == Action::Restore
+}
+
 fn field_of(change: &ChangeContent) -> Option<&Field> {
     match &change.action {
         Action::Set { field, .. } => Some(field),
-        Action::Delete => None,
+        Action::Delete | Action::Restore => None,
     }
 }
 
@@ -444,13 +462,21 @@ impl<'a> Resolver<'a> {
                 Some(Applied { decision, losers })
             })
             .collect();
-        Self {
+        let mut resolver = Self {
             object,
             changes,
             by_id,
             may_resolve: view.may_resolve,
             decisions,
+            replaced: BTreeMap::new(),
+        };
+        // Von alt nach neu, weil neuere Änderungen auf älteren aufbauen.
+        for index in 0..resolver.changes.len() {
+            let change = resolver.changes[index];
+            let replaced = resolver.find_replaced(change);
+            resolver.replaced.insert(change, replaced);
         }
+        resolver
     }
 
     fn resolve(&self) -> ResolvedObject<'a> {
@@ -491,6 +517,7 @@ impl<'a> Resolver<'a> {
                 .copied()
                 .collect(),
             deletions: deletions.iter().map(|change| change.id).collect(),
+            restores: self.latest_restores(),
         }
     }
 
@@ -499,7 +526,7 @@ impl<'a> Resolver<'a> {
         let scope = Scope::Field(field.clone());
         let mut heads: Vec<&ChangeContent> = Vec::new();
         for change in changes {
-            let replaced = self.replaced_by(change);
+            let replaced = &self.replaced[change];
             heads.retain(|head| !replaced.contains(&head.id));
             heads.push(change);
         }
@@ -527,16 +554,70 @@ impl<'a> Resolver<'a> {
     }
 
     fn live_deletions(&self) -> Vec<&'a ChangeContent> {
-        let losers = self.losers(true);
+        let (losers, undone) = (self.losers(true), self.undone_deletions());
         self.changes
             .iter()
             .copied()
-            .filter(|change| is_delete(change) && !losers.contains(&change.id))
+            .filter(|change| is_delete(change))
+            .filter(|change| !losers.contains(&change.id) && !undone.contains(&change.id))
+            .collect()
+    }
+
+    /// Alle Löschungen, die ein Wiederherstellen aufhebt.
+    ///
+    /// Dazu gehören auch die, von denen nur eine aufgehobene Löschung wusste.
+    fn undone_deletions(&self) -> BTreeSet<Id> {
+        let restores = self.changes.iter().filter(|c| is_restore(c));
+        restores
+            .flat_map(|restore| self.replaced_through(restore, is_delete))
+            .filter(|id| self.by_id[id].iter().any(|c| is_delete(c)))
+            .collect()
+    }
+
+    /// Was die Änderung direkt oder über andere ersetzt. `passes` sagt, über
+    /// welche.
+    ///
+    /// Was die Person sah, aber nicht ersetzen durfte, bleibt auch auf Umwegen
+    /// bestehen. Dasselbe gilt für einen gewählten Stand, wenn sie von der
+    /// Entscheidung nichts wusste.
+    fn replaced_through(
+        &self,
+        change: &ChangeContent,
+        passes: impl Fn(&ChangeContent) -> bool,
+    ) -> BTreeSet<Id> {
+        let direct = &self.replaced[change];
+        let mut replaced = BTreeSet::new();
+        let mut open: Vec<Id> = direct.iter().copied().collect();
+        while let Some(id) = open.pop() {
+            let was_kept = !direct.contains(&id)
+                && (change.seen.contains(&id) || self.missed_decision(change, id));
+            if !was_kept && replaced.insert(id) {
+                let earlier = self.by_id[&id].iter().filter(|c| passes(c));
+                open.extend(earlier.flat_map(|c| &self.replaced[*c]));
+            }
+        }
+        replaced
+    }
+
+    fn latest_restores(&self) -> Vec<Id> {
+        let losers = self.losers(true);
+        let of_object = || self.changes.iter().filter(|c| field_of(c).is_none());
+        let replaced: BTreeSet<Id> = of_object()
+            .flat_map(|change| &self.replaced[*change])
+            .copied()
+            .collect();
+        of_object()
+            .filter(|change| is_restore(change))
+            .map(|change| change.id)
+            .filter(|id| !losers.contains(id) && !replaced.contains(id))
             .collect()
     }
 
     /// Prüft, ob eine Löschung und eine andere Änderung nichts voneinander
     /// wussten und deshalb jemand entscheiden muss.
+    ///
+    /// Ein Wiederherstellen widerspricht auch einer Löschung, die es kannte,
+    /// aber nicht aufheben durfte.
     fn deletion_conflict(&self, deletions: &[&'a ChangeContent]) -> Option<Conflict<'a>> {
         if deletions.is_empty() {
             return None;
@@ -544,9 +625,6 @@ impl<'a> Resolver<'a> {
         let replaced = self.replaced_by_deletions(deletions);
         let known = self.known_deletions(deletions);
         let (value_losers, deletion_losers) = (self.losers(false), self.losers(true));
-        let is_unaware = |change: &ChangeContent, deletion: &ChangeContent| {
-            !known[&change.id].contains(&deletion.id)
-        };
         let opposing: Vec<&ChangeContent> = self
             .changes
             .iter()
@@ -556,19 +634,15 @@ impl<'a> Resolver<'a> {
                     && !replaced.contains(&change.id)
                     && !value_losers.contains(&change.id)
                     && !deletion_losers.contains(&change.id)
-                    && deletions.iter().any(|d| is_unaware(change, d))
+                    && deletions.iter().any(|d| self.opposes(change, d, &known))
             })
             .collect();
 
         let scope = Scope::Deletion;
         let is_open = deletions.iter().any(|deletion| {
-            opposing.iter().any(|change| {
-                is_unaware(change, deletion)
-                    && needs_decision(
-                        &self.contender(deletion, &scope),
-                        &self.contender(change, &scope),
-                    )
-            })
+            opposing
+                .iter()
+                .any(|change| self.contradicts(change, deletion, &known))
         });
         is_open
             .then(|| {
@@ -580,18 +654,10 @@ impl<'a> Resolver<'a> {
 
     /// Alles, was die Löschungen direkt oder über andere Änderungen ersetzen.
     fn replaced_by_deletions(&self, deletions: &[&ChangeContent]) -> BTreeSet<Id> {
-        let mut replaced = BTreeSet::new();
-        let mut open = deletions.to_vec();
-        while let Some(change) = open.pop() {
-            for id in self.replaced_by(change) {
-                if replaced.insert(id) {
-                    // Andere Löschungen zählen selbst oder sind unterlegen.
-                    let sets = self.by_id[&id].iter().filter(|c| !is_delete(c));
-                    open.extend(sets);
-                }
-            }
-        }
-        replaced
+        deletions
+            .iter()
+            .flat_map(|deletion| self.replaced_through(deletion, |_| true))
+            .collect()
     }
 
     /// Je Änderung die Löschungen, von denen sie direkt oder indirekt wusste.
@@ -617,7 +683,9 @@ impl<'a> Resolver<'a> {
     ///
     /// Das sind die, die sie kannte, außer sie hätte damit eine offene Frage
     /// oder eine Entscheidung übergangen.
-    fn replaced_by(&self, change: &ChangeContent) -> BTreeSet<Id> {
+    ///
+    /// Dafür muss `replaced` alle älteren Änderungen schon enthalten.
+    fn find_replaced(&self, change: &ChangeContent) -> BTreeSet<Id> {
         let field = field_of(change);
         let scope = field.map_or(Scope::Deletion, |field| Scope::Field(field.clone()));
         // Ein Verweis zählt nur auf ältere Änderungen. Falsche Daten können so
@@ -628,38 +696,119 @@ impl<'a> Resolver<'a> {
             .filter_map(|id| self.by_id.get(id))
             .flatten()
             .filter(|other| **other < change && (field.is_none() || field_of(other) == field))
-            .map(|other| self.contender(other, &scope))
+            // Was offen war, hängt nur von den Entscheidungen ab, die beim
+            // Schreiben bekannt waren. Spätere ändern daran nichts mehr.
+            .map(|other| self.contender_after(other, &scope, |d| self.knew(change, d)))
             .collect();
 
         let saw_open_question = !(self.may_resolve)(change)
             && any_pair(&seen, |a, b| {
-                let same_question = match (field_of(a.change), field_of(b.change)) {
-                    (Some(a), Some(b)) => a == b,
-                    (None, None) => false,
-                    _ => {
-                        !a.change.seen.contains(&b.change.id)
-                            && !b.change.seen.contains(&a.change.id)
+                let is_open = match (is_delete(a.change), is_delete(b.change)) {
+                    (true, true) => false,
+                    (true, false) => self.was_deletion_open(change, &seen, a.change, b.change),
+                    (false, true) => self.was_deletion_open(change, &seen, b.change, a.change),
+                    // Um Felder geht es beim Wiederherstellen nicht.
+                    (false, false) => {
+                        !is_restore(change)
+                            && field_of(a.change).is_some()
+                            && field_of(a.change) == field_of(b.change)
                     }
                 };
-                same_question && needs_decision(a, b)
+                is_open && needs_decision(a, b)
             });
-        // Wer nur den gewählten Stand kannte, hat von dem Konflikt nichts
-        // gesehen und baut einfach darauf auf.
-        let missed_decision = |id: Id| {
-            self.decisions.iter().any(|applied| {
-                let choice = &applied.decision.choice;
-                choice.keep == id
-                    && !change.seen_decisions.contains(&choice.conflict)
-                    && self.knew_any(change, &applied.losers)
-                    // Ob das Objekt bleibt, ist nur für Löschungen wichtig.
-                    && (!applied.is_deletion() || field.is_none())
-            })
-        };
         seen.iter()
-            .filter(|other| !(saw_open_question && other.may_resolve))
-            .map(|other| other.change.id)
-            .filter(|id| !missed_decision(*id))
+            .map(|other| other.change)
+            .filter(|other| !(saw_open_question && self.contender(other, &scope).may_resolve))
+            .map(|other| other.id)
+            .filter(|id| !self.missed_decision(change, *id))
             .collect()
+    }
+
+    /// Wurde `id` gewählt, ohne dass die Änderung diese Entscheidung kannte?
+    ///
+    /// Wer nur den gewählten Stand kannte, hat von dem Konflikt nichts gesehen
+    /// und baut einfach darauf auf.
+    fn missed_decision(&self, change: &ChangeContent, id: Id) -> bool {
+        self.decisions.iter().any(|applied| {
+            let choice = &applied.decision.choice;
+            choice.keep == id
+                && !self.knew(change, applied.decision)
+                && self.knew_any(change, &applied.losers)
+                // Ob das Objekt bleibt, ist nur für Löschungen wichtig.
+                && (!applied.is_deletion() || field_of(change).is_none())
+        })
+    }
+
+    /// Spricht `change` dagegen, dass das Objekt gelöscht ist?
+    ///
+    /// Eine Änderung tut das, wenn sie von der Löschung nichts wusste. Ein
+    /// Wiederherstellen tut es immer, solange es sie nicht aufgehoben hat.
+    fn opposes(
+        &self,
+        change: &ChangeContent,
+        deletion: &ChangeContent,
+        known: &BTreeMap<Id, BTreeSet<Id>>,
+    ) -> bool {
+        if is_restore(change) {
+            !self.replaced[change].contains(&deletion.id)
+        } else {
+            !known[&change.id].contains(&deletion.id)
+        }
+    }
+
+    /// Muss jemand zwischen der Änderung und der Löschung entscheiden?
+    fn contradicts(
+        &self,
+        change: &'a ChangeContent,
+        deletion: &'a ChangeContent,
+        known: &BTreeMap<Id, BTreeSet<Id>>,
+    ) -> bool {
+        let scope = Scope::Deletion;
+        // Hat ein Wiederherstellen eine Löschung nicht aufgehoben, die die
+        // Person sah, muss sie das erfahren, auch bei der eigenen.
+        let is_ineffective = is_restore(change) && change.seen.contains(&deletion.id);
+        self.opposes(change, deletion, known)
+            && (is_ineffective
+                || needs_decision(
+                    &self.contender(deletion, &scope),
+                    &self.contender(change, &scope),
+                ))
+    }
+
+    /// War offen, ob das Objekt gelöscht ist oder wegen `other` bleibt?
+    /// `seen` ist alles, was beim Schreiben von `change` zu sehen war.
+    fn was_deletion_open(
+        &self,
+        change: &ChangeContent,
+        seen: &[Contender<'_>],
+        deletion: &ChangeContent,
+        other: &ChangeContent,
+    ) -> bool {
+        let is_known = if is_restore(other) {
+            self.replaced[other].contains(&deletion.id)
+        } else {
+            other.seen.contains(&deletion.id)
+        };
+        let is_deleted_knowingly = seen
+            .iter()
+            .any(|c| is_delete(c.change) && self.replaced[c.change].contains(&other.id));
+        !is_known && !is_deleted_knowingly && !self.knew_answer(change, deletion, other)
+    }
+
+    /// War die Entscheidung beim Schreiben der Änderung schon bekannt?
+    fn knew(&self, change: &ChangeContent, decision: &Decision) -> bool {
+        change.seen_decisions.contains(&decision.choice.conflict)
+    }
+
+    /// Kannte die Änderung schon die Antwort, ob `a` oder `b` gilt?
+    fn knew_answer(&self, change: &ChangeContent, a: &ChangeContent, b: &ChangeContent) -> bool {
+        self.decisions.iter().any(|applied| {
+            let choice = &applied.decision.choice;
+            applied.is_deletion()
+                && self.knew(change, applied.decision)
+                && choice.contenders.contains(&a.id)
+                && choice.contenders.contains(&b.id)
+        })
     }
 
     /// Kannte die Änderung eine der genannten, direkt oder über andere?
@@ -704,11 +853,22 @@ impl<'a> Resolver<'a> {
 
     /// Ein gewählter Stand zählt wie einer der Person, die ihn gewählt hat.
     fn contender(&self, change: &'a ChangeContent, scope: &Scope) -> Contender<'a> {
+        self.contender_after(change, scope, |_| true)
+    }
+
+    /// Wie [`Resolver::contender`], beachtet aber nur manche Entscheidungen.
+    fn contender_after(
+        &self,
+        change: &'a ChangeContent,
+        scope: &Scope,
+        counts: impl Fn(&Decision) -> bool,
+    ) -> Contender<'a> {
         let decision = self
             .decisions
             .iter()
             .filter(|applied| {
                 applied.decision.choice.keep == change.id
+                    && counts(applied.decision)
                     // „Behalten“ sagt nichts über den Wert eines Feldes.
                     && (*scope == Scope::Deletion || !applied.is_deletion())
             })

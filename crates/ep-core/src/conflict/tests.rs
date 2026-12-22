@@ -562,6 +562,172 @@ fn kept_object_can_be_deleted_again_and_a_missed_decision_is_asked() {
     }
 }
 
+/// Eine Person löscht, danach stellt eine andere das Objekt wieder her.
+#[test]
+fn anyone_can_restore_a_known_deletion_and_delete_again() {
+    for (deletes, restores) in [(ADMIN, USER), (USER, ADMIN), (USER, OTHER_USER)] {
+        let mut server = Device::new(id(0));
+        let (mut a, mut b) = (Device::new(deletes), Device::new(restores));
+        a.write(1, 0, title("Case 1"));
+        a.write(2, 1, Action::Delete);
+        a.sync(&mut server);
+        b.sync(&mut server);
+        b.write(3, 2, Action::Restore);
+        b.sync(&mut server);
+        assert_eq!(server.deletion(), (false, vec![]));
+        assert_eq!(server.title(), (id(1), vec![]));
+
+        a.sync(&mut server);
+        a.write(4, 3, Action::Delete);
+        a.sync(&mut server);
+        assert_eq!(server.deletion(), (true, vec![]));
+    }
+}
+
+#[test]
+fn restoring_against_an_unknown_deletion_asks_the_admin() {
+    let mut server = Device::new(id(0));
+    let (mut admin, mut user) = (Device::new(ADMIN), Device::new(USER));
+    admin.write(1, 0, Action::Delete);
+    user.write(2, 1, Action::Delete);
+    admin.write(3, 2, Action::Restore);
+    admin.sync(&mut server);
+    user.sync(&mut server);
+    assert_eq!(server.deletion(), (false, vec![id(3), id(2)]));
+
+    admin.sync(&mut server);
+    for (answer, deleted) in [(Answer::KeepMine, false), (Answer::KeepUser(USER), true)] {
+        let mut server = server.clone();
+        assert_eq!(server.accept(&admin.decide_one(&answer)), Ok(()));
+        assert_eq!(server.deletion(), (deleted, vec![]));
+    }
+}
+
+#[test]
+fn user_cannot_settle_an_open_question_by_restoring() {
+    let (mut server, _) = offline(&[(ADMIN, Action::Delete), (USER, title("a"))]);
+    // Auch ein zweites Mal hilft nicht.
+    for change_id in [3, 4] {
+        let mut other = Device::new(OTHER_USER);
+        other.sync(&mut server);
+        other.write(change_id, 9, Action::Restore);
+        other.sync(&mut server);
+        let (deleted, open) = server.deletion();
+        assert!(deleted);
+        assert!(open.contains(&id(change_id)) && open.contains(&id(1)));
+    }
+
+    let mut admin = Device::new(OTHER_ADMIN);
+    admin.sync(&mut server);
+    admin.write(5, 9, Action::Restore);
+    admin.sync(&mut server);
+    assert_eq!(server.deletion(), (false, vec![]));
+}
+
+#[test]
+fn restoring_after_a_decision_to_delete_asks_only_if_it_was_missed() {
+    for knows_decision in [true, false] {
+        let (mut server, devices) = offline(&[(ADMIN, Action::Delete), (USER, title("a"))]);
+        let mut other = Device::new(OTHER_USER);
+        other.sync(&mut server);
+        server
+            .accept(&devices[0].decide_one(&Answer::KeepMine))
+            .unwrap();
+        if knows_decision {
+            other.sync(&mut server);
+        }
+        other.write(3, 9, Action::Restore);
+        other.send(&mut server);
+        let question = if knows_decision {
+            vec![]
+        } else {
+            vec![id(3), id(1)]
+        };
+        assert_eq!(server.deletion(), (!knows_decision, question));
+    }
+}
+
+/// Die Entscheidung ist angenommen, aber noch nicht zurück beim Gerät.
+#[test]
+fn restoring_after_an_own_decision_that_is_not_confirmed_yet_is_asked() {
+    let (mut server, mut devices) = offline(&[(ADMIN, Action::Delete), (USER, title("a"))]);
+    let decision = devices[0].decide_one(&Answer::KeepMine);
+    server.accept(&decision).unwrap();
+    devices[0].write(3, 9, Action::Restore);
+    devices[0].send(&mut server);
+    assert_eq!(server.deletion().1, [id(3), id(1)]);
+}
+
+#[test]
+fn chosen_deletion_is_not_undone_through_a_later_one() {
+    let mut server = Device::new(id(0));
+    let (mut admin, mut other) = (Device::new(ADMIN), Device::new(OTHER_ADMIN));
+    admin.write(1, 0, Action::Delete);
+    other.write(2, 1, title("neu"));
+    admin.sync(&mut server);
+    other.sync(&mut server);
+    admin.write(3, 0, Action::Delete);
+    admin.sync(&mut server);
+
+    // Gewählt wird die ältere Löschung, davon weiß noch kein Gerät.
+    let conflict = admin.case().deletion_conflict.unwrap().id;
+    let choice = Answer::KeepSpecific([(conflict, id(1))].into());
+    let decision = admin.decide_one(&choice);
+    assert_eq!(server.accept(&decision), Ok(()));
+
+    // Das zweite Wiederherstellen kennt die ältere nur noch über die neuere.
+    other.write(4, 2, Action::Restore);
+    other.send(&mut admin);
+    admin.write(5, 3, Action::Restore);
+    admin.sync(&mut server);
+    let state = server.case();
+    assert_eq!(state.deletions, [id(1)]);
+    assert!(state.deletion_conflict.is_some());
+}
+
+#[test]
+fn chosen_value_stays_even_if_a_rejected_one_was_written_during_the_question() {
+    let (mut server, mut devices) = offline(&[(ADMIN, title("a")), (OTHER_ADMIN, title("b"))]);
+    let mut user = Device::new(USER);
+    // Der eine Admin wählt „a“, der andere schreibt davon nichts ahnend weiter.
+    let decision = devices[1].decide_one(&Answer::KeepUser(ADMIN));
+    assert_eq!(server.accept(&decision), Ok(()));
+    devices[0].write(3, 8, title("c"));
+    devices[0].send(&mut server);
+    user.sync(&mut server);
+    assert!(!user.title().1.is_empty());
+    user.write(4, 9, title("d"));
+    devices[0].write(5, 9, title("e"));
+    user.sync(&mut server);
+    devices[0].sync(&mut server);
+
+    let conflict = devices[0].case().fields[&Field::new("title")]
+        .conflict
+        .as_ref()
+        .unwrap()
+        .id;
+    let choice = Answer::KeepSpecific([(conflict, id(1))].into());
+    let decision = devices[0].decide_one(&choice);
+    assert_eq!(server.accept(&decision), Ok(()));
+    assert_eq!(server.title(), (id(1), vec![]));
+}
+
+#[test]
+fn open_question_about_a_field_does_not_prevent_restoring() {
+    let (mut server, _) = offline(&[(ADMIN, title("a")), (USER, title("b"))]);
+    let mut admin = Device::new(OTHER_ADMIN);
+    admin.sync(&mut server);
+    admin.write(3, 3, Action::Delete);
+    admin.sync(&mut server);
+    let mut user = Device::new(OTHER_USER);
+    user.sync(&mut server);
+    user.write(4, 4, Action::Restore);
+    user.sync(&mut server);
+    assert_eq!(server.deletion(), (false, vec![]));
+    // Die Frage zum Feld ist damit wieder offen.
+    assert_eq!(server.title().1, [id(2), id(1)]);
+}
+
 #[test]
 fn deleting_ends_open_questions_about_fields() {
     let (mut server, _) = offline(&[(ADMIN, title("a")), (USER, title("b"))]);
@@ -779,6 +945,7 @@ enum Step {
         field: usize,
     },
     Delete,
+    Restore,
     Sync,
     /// Änderungen direkt an ein anderes Gerät geben, ohne den Hauptserver.
     Send {
@@ -795,6 +962,7 @@ fn any_steps() -> impl Strategy<Value = Vec<(usize, u64, Step)>> {
     let step = prop_oneof![
         6 => (0..FIELDS.len()).prop_map(|field| Step::Set { field }),
         1 => Just(Step::Delete),
+        1 => Just(Step::Restore),
         5 => Just(Step::Sync),
         2 => (0..PEOPLE.len()).prop_map(|to| Step::Send { to }),
         4 => (0..4usize, 0..4usize).prop_map(|(conflict, keep)| Step::Decide { conflict, keep }),
@@ -828,6 +996,7 @@ fn simulate(steps: Vec<(usize, u64, Step)>) -> Run {
         let action = match step {
             Step::Set { field } => set(FIELDS[field], &number.to_string()),
             Step::Delete => Action::Delete,
+            Step::Restore => Action::Restore,
             Step::Sync => {
                 run.devices[index].sync(&mut run.server);
                 continue;
@@ -855,7 +1024,8 @@ fn simulate(steps: Vec<(usize, u64, Step)>) -> Run {
                 let applies = match (&conflict.scope, &action) {
                     (Scope::Field(open), Action::Set { field, .. }) => open == field,
                     (Scope::Deletion, Action::Set { .. }) => false,
-                    (_, Action::Delete) => true,
+                    (Scope::Field(_), Action::Restore) => false,
+                    (_, Action::Delete) | (Scope::Deletion, Action::Restore) => true,
                 };
                 let entitled = conflict.contenders.iter().filter(|c| c.may_resolve);
                 asked_about.extend(entitled.filter(|_| applies).map(|c| c.change.id));
@@ -983,6 +1153,83 @@ proptest! {
         }
     }
 
+    /// Eine Löschung hört nur auf zu gelten, wenn sie jemand bewusst aufhebt
+    /// oder in einem Konflikt abwählt, und nur, wenn die Person das durfte.
+    #[test]
+    fn no_deletion_is_undone_unnoticed(steps in any_steps()) {
+        let run = simulate(steps);
+        let Some(state) = run.server.view().object(CASE) else { return Ok(()); };
+        let changes: Vec<_> = run.server.history.iter().map(|(c, _)| c).collect();
+        for deletion in changes.iter().filter(|c| is_delete(c)) {
+            let explained = state.deletions.contains(&deletion.id)
+                || run.lost_by_decision(deletion.id, true)
+                || changes.iter().filter(|c| is_restore(c)).any(|restore| {
+                    let written = &run.written[&restore.id];
+                    let missed_decision = run.server.decisions.iter().any(|d| {
+                        d.choice.keep == deletion.id
+                            && !written.decisions.contains(&d.choice.conflict)
+                            && changes.iter().any(|c| {
+                                !is_delete(c)
+                                    && d.choice.contenders.contains(&c.id)
+                                    && written.changes.contains(&c.id)
+                            })
+                    });
+                    written.changes.contains(&deletion.id)
+                        && (may_resolve(restore) || !written.asked_about.contains(&deletion.id))
+                        && !missed_decision
+                });
+            prop_assert!(explained, "{:?}", deletion.id);
+        }
+    }
+
+    /// Sieht die Person keine offene Frage und gibt es keine Entscheidung,
+    /// hebt ein Wiederherstellen alles auf, was sie als gelöscht sah.
+    #[test]
+    fn restore_undoes_everything_seen_if_nothing_is_open(steps in any_steps()) {
+        let steps = steps.into_iter().filter(|(_, _, step)| !matches!(step, Step::Decide { .. }));
+        let run = simulate(steps.collect());
+        let Some(state) = run.server.view().object(CASE) else { return Ok(()); };
+        for (restore, _) in run.server.history.iter().filter(|(c, _)| is_restore(c)) {
+            let written = &run.written[&restore.id];
+            if may_resolve(restore) || written.asked_about.is_empty() {
+                prop_assert!(state.deletions.iter().all(|d| !written.changes.contains(d)));
+            }
+        }
+    }
+
+    /// Ein Wiederherstellen wirkt auf alles, was die Person sah, oder es bleibt
+    /// eine Frage.
+    #[test]
+    fn no_restore_is_ignored_unnoticed(steps in any_steps()) {
+        let run = simulate(steps);
+        let Some(state) = run.server.view().object(CASE) else { return Ok(()); };
+        if state.deletion_conflict.is_some() { return Ok(()); }
+        for (restore, _) in run.server.history.iter().filter(|(c, _)| is_restore(c)) {
+            for deletion in &state.deletions {
+                let explained = !run.written[&restore.id].changes.contains(deletion)
+                    || run.lost_by_decision(restore.id, true)
+                    || run.server.history.iter().any(|(c, _)| {
+                        is_delete(c) && run.written[&c.id].changes.contains(&restore.id)
+                    });
+                prop_assert!(explained, "{:?} {:?}", restore.id, deletion);
+            }
+        }
+    }
+
+    /// Ohne Personen mit dem Recht gilt genau die einfache Regel aus `History`.
+    #[test]
+    fn without_entitled_people_the_history_decides(steps in any_steps()) {
+        let steps = steps.into_iter().map(|(device, millis, step)| (2 + device % 2, millis, step));
+        let run = simulate(steps.collect());
+        let Some(state) = run.server.view().object(CASE) else { return Ok(()); };
+        let simple = run.server.history.object_state(CASE).unwrap();
+        prop_assert_eq!(state.conflicts().count(), 0);
+        prop_assert_eq!(state.deleted_by, simple.deleted_by);
+        for (field, field_state) in &state.fields {
+            prop_assert_eq!(field_state.current, simple.fields[field].current);
+        }
+    }
+
     /// Nach einer Antwort je Frage ist irgendwann alles geklärt.
     #[test]
     fn answering_every_question_ends(steps in any_steps(), keep in 0..4usize) {
@@ -1041,6 +1288,7 @@ fn any_change() -> impl Strategy<Value = Change> {
     let action = prop_oneof![
         3 => (0..2usize, 0..3u8).prop_map(|(field, value)| set(FIELDS[field], &value.to_string())),
         1 => Just(Action::Delete),
+        1 => Just(Action::Restore),
     ];
     let some_ids = || prop::collection::btree_set((0..8u128).prop_map(id), 0..4);
     (0..6u64, 0..8u128, 0..PEOPLE.len(), action, some_ids()).prop_map(

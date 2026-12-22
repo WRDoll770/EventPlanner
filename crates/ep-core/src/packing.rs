@@ -142,9 +142,14 @@ impl PackingEntry {
         if state.is_deleted() {
             return None;
         }
+        Self::read(object, state)
+    }
+
+    /// Die Angaben, auch wenn es gelöscht ist.
+    pub(crate) fn read(object: ObjectRef, state: &ObjectState<'_>) -> Option<Self> {
         let value = |name| match &state.fields.get(&Field::new(name))?.current.action {
             Action::Set { value, .. } => Some(value),
-            Action::Delete => None,
+            Action::Delete | Action::Restore => None,
         };
         let Some(Value::Id(material)) = value(MATERIAL) else {
             return None;
@@ -159,7 +164,7 @@ impl PackingEntry {
         })
     }
 
-    fn booking(&self) -> Booking {
+    pub(crate) fn booking(&self) -> Booking {
         Booking {
             project: self.object.project,
             material: self.material,
@@ -221,6 +226,10 @@ impl Inventory {
                 .filter_map(|project| Some((project.id, project.period?)))
                 .collect(),
         }
+    }
+
+    pub(crate) const fn periods(&self) -> &BTreeMap<Id, Period> {
+        &self.periods
     }
 
     pub fn item(&self, id: Id) -> Option<&StockItem> {

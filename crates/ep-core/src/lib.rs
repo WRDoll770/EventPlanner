@@ -4,38 +4,53 @@
 //! dort kommt, etwa die aktuelle Zeit, wird als Wert übergeben. Nur so lassen
 //! sich die Regeln gründlich testen und beweisen.
 
+mod account_name;
 mod change;
+mod checklist;
 mod conflict;
 mod date;
+mod deleted;
 mod edit;
+mod entry;
 mod history;
 mod id;
 mod join;
+mod login_throttle;
 mod main_servers;
 mod material;
 mod packing;
 mod period;
 mod permission;
 mod project;
+mod project_files;
 mod share;
 mod stock;
 mod timestamp;
 mod unit;
+mod wiki;
 
+pub use account_name::{AccountName, InvalidAccountName};
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
+pub use checklist::{
+    Checklist, ListedPoint, OpenPoint, PackingItem, Planner, PlannerPoint, ProjectChecklist,
+    ProjectFacts, Task, TaskError, TaskTitle, set_confirmed,
+};
 pub use conflict::{
     Answer, Choice, Conflict, ConflictView, Contender, Decision, Decisions, NotInConflict,
     Rejected, ResolvedField, ResolvedObject, Scope,
 };
 pub use date::Date;
+pub use deleted::{DeletedContent, DeletedObject};
 pub use edit::RestoreError;
+pub use entry::{Accepted, Confirmation, Entry, Known, NotAccepted, Place, Refusal, judge};
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
 pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};
+pub use login_throttle::{LoginThrottle, MustWait};
 pub use main_servers::{
-    ConfirmationCheck, Connection, Contact, Handling, ListRejected, MainServer, PublicKey, Role,
-    RoleChangeError, ServerList, SignedServerList, SwitchTimes, Term, choose_connection,
-    temporary_server_should_run,
+    ConfirmationCheck, Connection, Contact, Handling, ListComparison, ListRejected, MainServer,
+    PublicKey, Role, RoleChangeError, ServerList, SignedServerList, SwitchTimes, Term,
+    choose_connection, compare_lists, temporary_server_should_run,
 };
 pub use material::{
     Availability, Booking, Material, Overbooking, Unit, UnknownProjectError, availability,
@@ -48,6 +63,10 @@ pub use permission::{
     SetupAlreadyCompleted,
 };
 pub use project::{Project, ProjectDetails, ProjectDraft, ProjectError, ProjectField, UpdateError};
+pub use project_files::{
+    FileContent, FileField, FileName, FileNameError, FileNode, FileVersion, NodeKind,
+    ParseFileContentError, ProjectFiles,
+};
 pub use share::{
     AccessDenied, Displaced, DisplacedReason, FileTree, LinkAccess, LinkProtection, MergedEntry,
     PasswordCheck, ShareLink, TreeError,
@@ -55,3 +74,4 @@ pub use share::{
 pub use stock::{StockDetails, StockDraft, StockError, StockField, StockItem};
 pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};
 pub use unit::{StockUnit, UnitDetails, UnitDraft, UnitError, UnitField};
+pub use wiki::{WikiDetails, WikiDraft, WikiError, WikiField, WikiPage, WikiVersion};

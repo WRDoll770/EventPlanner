@@ -64,9 +64,11 @@ impl Project {
     }
 
     fn from_state(id: Id, state: &ObjectState<'_>) -> Option<Self> {
-        if state.is_deleted() {
-            return None;
-        }
+        (!state.is_deleted()).then(|| Self::read(id, state))
+    }
+
+    /// Die Angaben, auch wenn es gelöscht ist.
+    pub(crate) fn read(id: Id, state: &ObjectState<'_>) -> Self {
         let text = |field: ProjectField| {
             let state = state.fields.get(&field.to_field())?;
             match &state.current.action {
@@ -77,13 +79,13 @@ impl Project {
                 _ => None,
             }
         };
-        Some(Self {
+        Self {
             id,
             name: text(ProjectField::Name).unwrap_or_default(),
             location: text(ProjectField::Location).unwrap_or_default(),
             period: text(ProjectField::Period).and_then(|text| parse_period(&text)),
             note: text(ProjectField::Note).unwrap_or_default(),
-        })
+        }
     }
 
     fn value(&self, field: ProjectField) -> Value {

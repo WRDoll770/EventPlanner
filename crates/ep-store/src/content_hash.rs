@@ -13,6 +13,14 @@ use std::{
 pub struct ContentHash([u8; blake3::OUT_LEN]);
 
 impl ContentHash {
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
     pub fn of(bytes: &[u8]) -> Self {
         Self(*blake3::hash(bytes).as_bytes())
     }
@@ -23,6 +31,44 @@ impl ContentHash {
         let mut hasher = blake3::Hasher::new();
         hasher.update_reader(reader)?;
         Ok(Self(*hasher.finalize().as_bytes()))
+    }
+}
+
+/// Reicht einen Inhalt durch und berechnet dabei seine Prüfsumme.
+#[derive(Debug)]
+pub struct HashingReader<R> {
+    inner: R,
+    hasher: blake3::Hasher,
+}
+
+impl<R> HashingReader<R> {
+    pub fn new(inner: R) -> Self {
+        Self {
+            inner,
+            hasher: blake3::Hasher::new(),
+        }
+    }
+
+    /// Prüfsumme von allem, was bisher gelesen wurde.
+    pub fn hash(&self) -> ContentHash {
+        ContentHash(*self.hasher.finalize().as_bytes())
+    }
+
+    /// Anzahl der bisher gelesenen Bytes.
+    pub fn len(&self) -> u64 {
+        self.hasher.count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl<R: Read> Read for HashingReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.inner.read(buffer)?;
+        self.hasher.update(&buffer[..count]);
+        Ok(count)
     }
 }
 
@@ -81,6 +127,12 @@ mod tests {
             ContentHash::of_reader(bytes.as_slice()).unwrap(),
             ContentHash::of(&bytes)
         );
+
+        let mut reader = HashingReader::new(bytes.as_slice());
+        assert!(reader.is_empty());
+        assert_eq!(io::copy(&mut reader, &mut io::sink()).unwrap(), 1_000_003);
+        assert_eq!(reader.len(), 1_000_003);
+        assert_eq!(reader.hash(), ContentHash::of(&bytes));
     }
 
     #[test]

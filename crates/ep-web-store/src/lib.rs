@@ -1,15 +1,21 @@
-//! Speichert Änderungen und Entscheidungen dieses Browsers in seiner Datenbank (IndexedDB).
+//! Speichert Änderungen und Entscheidungen dieses Geräts.
 //!
-//! Entspricht `ep-store` auf Server und Desktop: Gespeichert werden nur
-//! Einträge, der Stand ergibt sich daraus mit [`ep_core::ConflictView`]. Alle Tabs
-//! derselben Website teilen sich eine Datenbank.
+//! Im Browser liegen sie in seiner Datenbank (IndexedDB), und alle Tabs
+//! derselben Website teilen sie sich. In der Desktop-App speichert die App in
+//! ihrer eigenen Datei. Gespeichert werden nur Einträge, der Stand ergibt sich
+//! daraus mit [`ep_core::ConflictView`].
 
+mod app;
 mod database;
-mod encoding;
 mod error;
+mod local;
 mod snapshot;
 mod store;
+mod sync;
 
+pub use app::is_desktop_app;
 pub use error::StoreError;
+pub use local::LocalStore;
 pub use snapshot::{Account, Snapshot};
-pub use store::{WebStore, new_id};
+pub use store::{WebStore, local_time, new_id, random_bytes};
+pub use sync::{Identity, SyncError, TrustedServer};

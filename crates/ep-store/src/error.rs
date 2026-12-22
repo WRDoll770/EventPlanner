@@ -5,8 +5,22 @@ use std::{error::Error, fmt};
 pub enum StoreError {
     /// Eine neuere Version der App hat die Datenbank schon umgebaut.
     NewerSchema { found: i64, supported: i64 },
-    /// Eine gespeicherte Änderung ist nicht lesbar. `number` ist ihre Zeile.
-    Damaged { number: i64, column: &'static str },
+    /// Eine gespeicherte Zeile ist nicht lesbar.
+    Damaged {
+        table: &'static str,
+        number: i64,
+        column: &'static str,
+    },
+    /// Ein gespeichertes Konto ist nicht lesbar.
+    DamagedAccount { column: &'static str },
+    /// Die Datei der Datenbank ist in sich nicht stimmig.
+    Corrupt { detail: String },
+    /// Ein gespeicherter Schlüssel ist nicht lesbar.
+    DamagedKey { column: &'static str },
+    /// Der Hauptserver hat denselben Platz an zwei verschiedene Einträge vergeben.
+    PlaceTaken { number: u64 },
+    /// Die Daten von Server 1 passen nicht zum Aufbau dieser Datenbank.
+    UnusableCopy,
     /// Fehler von SQLite, zum Beispiel weil der Speicher voll ist.
     Database(sqlx::Error),
 }
@@ -19,10 +33,35 @@ impl fmt::Display for StoreError {
                 "Die Datenbank hat Version {found}, diese App kennt nur Version {supported}. \
                  Bitte die App aktualisieren"
             ),
-            Self::Damaged { number, column } => write!(
+            Self::Damaged {
+                table,
+                number,
+                column,
+            } => write!(
                 f,
-                "Die gespeicherte Änderung {number} ist beschädigt (Spalte {column})"
+                "Ein gespeicherter Eintrag ist beschädigt \
+                 (Tabelle {table}, Zeile {number}, Spalte {column})"
             ),
+            Self::DamagedAccount { column } => {
+                write!(
+                    f,
+                    "Ein gespeichertes Konto ist beschädigt (Spalte {column})"
+                )
+            }
+            Self::Corrupt { detail } => write!(f, "Die Datenbank ist beschädigt: {detail}"),
+            Self::DamagedKey { column } => {
+                write!(
+                    f,
+                    "Ein gespeicherter Schlüssel ist beschädigt (Spalte {column})"
+                )
+            }
+            Self::PlaceTaken { number } => write!(
+                f,
+                "Unter der Nummer {number} ist schon eine andere Bestätigung gespeichert"
+            ),
+            Self::UnusableCopy => {
+                write!(f, "Die Daten von Server 1 passen nicht zu dieser Datenbank")
+            }
             Self::Database(_) => write!(f, "Die Datenbank meldet einen Fehler"),
         }
     }
@@ -32,7 +71,13 @@ impl Error for StoreError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Database(error) => Some(error),
-            Self::NewerSchema { .. } | Self::Damaged { .. } => None,
+            Self::NewerSchema { .. }
+            | Self::Damaged { .. }
+            | Self::DamagedAccount { .. }
+            | Self::Corrupt { .. }
+            | Self::DamagedKey { .. }
+            | Self::PlaceTaken { .. }
+            | Self::UnusableCopy => None,
         }
     }
 }

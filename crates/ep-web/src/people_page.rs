@@ -1,0 +1,605 @@
+//! Nutzerverwaltung: Konten anlegen und sperren, Rechte schalten, Protokoll.
+
+use ep_core::{Id, Permission};
+use leptos::{ev, prelude::*, task::spawn_local};
+
+use crate::{
+    api::accounts::{self, PermissionChange, Person},
+    dialog::DialogFrame,
+    form::{Field, described, focus},
+    labels::time_text,
+    session::{Connection, use_session},
+    state::app_state,
+};
+
+/// Warum die Verwaltung gerade zu ist.
+fn locked_text(connection: Connection, is_admin: bool) -> Option<&'static str> {
+    match connection {
+        Connection::NoServer => Some(
+            "Hier gibt es keinen Server, und ohne ihn gibt es keine Konten. Alles liegt nur in \
+             diesem Browser.",
+        ),
+        // Wer kein Admin ist, dem hilft auch keine Verbindung.
+        _ if !is_admin => Some("Personen und ihre Rechte verwalten nur Admins."),
+        Connection::Online => None,
+        Connection::Connecting => Some("Die Verbindung zum Server wird gerade aufgebaut."),
+        Connection::Offline => Some(
+            "Du bist offline. Rechte und Konten ändert nur der Server, damit eine Änderung sofort \
+             für alle gilt. Sobald die Verbindung wieder steht, geht es hier weiter.",
+        ),
+        Connection::Expired => Some("Bitte melde dich neu an."),
+        Connection::OtherServer | Connection::Failing => {
+            Some("Der Abgleich mit dem Server ist gestört. Oben steht, woran es liegt.")
+        }
+    }
+}
+
+#[component]
+pub fn PeoplePage() -> impl IntoView {
+    document().set_title("Personen, Event Planner");
+    let session = use_session();
+    let locked = Memo::new(move |_| locked_text(session.connection.get(), session.is_admin.get()));
+    move || match locked.get() {
+        None => view! { <Management /> }.into_any(),
+        Some(text) => view! {
+            <h1>"Personen"</h1>
+            <div class="empty">
+                <h2>"Gerade gesperrt"</h2>
+                <p>{text}</p>
+            </div>
+        }
+        .into_any(),
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum PeopleDialog {
+    Create,
+    Block(Person),
+}
+
+/// Zustand der Seite, solange sie offen ist.
+#[derive(Clone, Copy)]
+struct People {
+    list: RwSignal<Option<Vec<Person>>>,
+    problem: RwSignal<Option<String>>,
+    dialog: RwSignal<Option<PeopleDialog>>,
+    /// Zählt Rechteänderungen, damit das Protokoll nachlädt.
+    changes: RwSignal<u32>,
+}
+
+impl People {
+    async fn load(self) {
+        let result = accounts::list().await;
+        // Die Seite kann inzwischen zu sein.
+        match result {
+            Ok(list) => {
+                self.problem.try_set(None);
+                self.list.try_set(Some(list));
+            }
+            Err(error) => {
+                self.problem.try_set(Some(error.text()));
+            }
+        }
+    }
+
+    fn update(self, person: Id, change: impl FnOnce(&mut Person)) {
+        self.list.try_update(|list| {
+            let mut people = list.iter_mut().flatten();
+            if let Some(person) = people.find(|other| other.id == person) {
+                change(person);
+            }
+        });
+    }
+}
+
+#[component]
+fn Management() -> impl IntoView {
+    let people = People {
+        list: RwSignal::new(None),
+        problem: RwSignal::new(None),
+        dialog: RwSignal::new(None),
+        changes: RwSignal::new(0),
+    };
+    let query = RwSignal::new(String::new());
+    let retry = move |_| spawn_local(people.load());
+    spawn_local(people.load());
+
+    // Nur wer in welcher Reihenfolge zu sehen ist. So behält eine Zeile beim
+    // Schalten den Tastaturfokus.
+    let shown = Memo::new(move |_| {
+        let query = query.read().trim().to_lowercase();
+        people.list.with(|list| {
+            let list = list.as_ref()?;
+            let matching = list
+                .iter()
+                .filter(|person| person.name.to_lowercase().contains(&query));
+            Some(matching.map(|person| person.id).collect::<Vec<_>>())
+        })
+    });
+
+    view! {
+        <div class="head">
+            <h1>"Personen"</h1>
+            <button
+                class="button primary"
+                on:click=move |_| people.dialog.set(Some(PeopleDialog::Create))
+            >
+                "Neue Person"
+            </button>
+        </div>
+        <p class="soft">
+            "Ein Recht gilt sofort, auch auf Geräten, die gerade verbunden sind. Admins dürfen "
+            "alles. Wer Admin ist, legst du nicht hier fest, sondern über die Rolle in Keycloak. "
+            "Dazu kommt der lokale Admin aus der Einrichtung des Servers."
+        </p>
+        {move || {
+            people
+                .problem
+                .get()
+                .map(|text| {
+                    view! {
+                        <div class="alert" role="alert">
+                            <p>{text}</p>
+                            <button class="button" on:click=retry>"Noch einmal versuchen"</button>
+                        </div>
+                    }
+                })
+        }}
+        <input
+            type="search"
+            placeholder="Name suchen"
+            aria-label="Personen durchsuchen"
+            bind:value=query
+        />
+        {move || match shown.with(|shown| shown.as_ref().map(Vec::is_empty)) {
+            None if people.problem.read().is_some() => None,
+            None => Some(view! { <p class="empty">"Wird geladen …"</p> }),
+            Some(true) => Some(view! { <p class="empty">"Niemand heißt so."</p> }),
+            Some(false) => None,
+        }}
+        <ul class="people">
+            <For each=move || shown.get().unwrap_or_default() key=|id| *id let:id>
+                <PersonRow id people />
+            </For>
+        </ul>
+        <PermissionLog changes=people.changes />
+        {move || {
+            people
+                .dialog
+                .get()
+                .map(|dialog| match dialog {
+                    PeopleDialog::Create => view! { <CreateDialog people /> }.into_any(),
+                    PeopleDialog::Block(person) => {
+                        view! { <BlockDialog person people /> }.into_any()
+                    }
+                })
+        }}
+    }
+}
+
+#[component]
+fn PersonRow(id: Id, people: People) -> impl IntoView {
+    let is_me = use_session().account_id() == Some(id);
+    let person = Memo::new(move |_| {
+        people.list.with(|list| {
+            let mut list = list.iter().flatten();
+            list.find(|person| person.id == id).cloned()
+        })
+    });
+    let text = move || {
+        let person = person.get()?;
+        let source = if person.is_local {
+            "Meldet sich mit Name und Passwort an"
+        } else {
+            "Konto aus Keycloak, dort lässt es sich auch sperren"
+        };
+        Some(view! {
+            <h2>{person.name}{is_me.then_some(" (du)")}</h2>
+            <span>{source}</span>
+            {person.is_admin.then(|| view! { <span class="badge calm">"Admin"</span> })}
+            {person.is_blocked.then(|| view! { <span class="badge">"Gesperrt"</span> })}
+        })
+    };
+    // Der lokale Admin lässt sich nie sperren.
+    let can_block = Memo::new(move |_| {
+        let person = person.read();
+        person
+            .as_ref()
+            .is_some_and(|person| person.is_local && !person.is_admin)
+    });
+    let is_admin = Memo::new(move |_| person.read().as_ref().is_some_and(|person| person.is_admin));
+    let name = Memo::new(move |_| person.read().as_ref().map(|person| person.name.clone()));
+    view! {
+        <li class="person">
+            <div class="head">
+                <div class="row-text">{text}</div>
+                <Show when=move || can_block.get()>
+                    <BlockButton person people />
+                </Show>
+            </div>
+            <Show
+                when=move || !is_admin.get()
+                fallback=|| view! { <p>"Darf alles, auch ohne einzelne Rechte."</p> }
+            >
+                <fieldset class="rights">
+                    <legend class="visually-hidden">
+                        {move || format!("Rechte von {}", name.get().unwrap_or_default())}
+                    </legend>
+                    {Permission::ALL
+                        .map(|permission| {
+                            view! { <PermissionSwitch id person permission people /> }
+                        })}
+                </fieldset>
+            </Show>
+        </li>
+    }
+}
+
+#[component]
+fn PermissionSwitch(
+    id: Id,
+    person: Memo<Option<Person>>,
+    permission: Permission,
+    people: People,
+) -> impl IntoView {
+    let state = app_state();
+    let is_on = Memo::new(move |_| {
+        let person = person.read();
+        person
+            .as_ref()
+            .is_some_and(|person| person.permissions.contains(&permission))
+    });
+    let sending = RwSignal::new(false);
+    let on_change = move |event: ev::Event| {
+        let input: web_sys::HtmlInputElement = event_target(&event);
+        let enabled = input.checked();
+        if sending.get_untracked() {
+            input.set_checked(!enabled);
+            return;
+        }
+        sending.set(true);
+        spawn_local(async move {
+            let result = accounts::change_permission(id, permission, enabled).await;
+            sending.try_set(false);
+            match result {
+                Ok(()) => {
+                    state.alert.set(None);
+                    people.update(id, |person| {
+                        person.permissions.retain(|other| *other != permission);
+                        if enabled {
+                            person.permissions.push(permission);
+                        }
+                    });
+                    people.changes.try_update(|changes| *changes += 1);
+                }
+                Err(error) => {
+                    // Der Haken zeigt nur, was auf dem Server gilt.
+                    input.set_checked(!enabled);
+                    let text = format!("Das Recht ist nicht geändert. {}", error.text());
+                    state.alert.set(Some(text));
+                }
+            }
+        });
+    };
+    view! {
+        <label class="check">
+            <input
+                type="checkbox"
+                prop:checked=is_on
+                aria-busy=move || sending.get().to_string()
+                on:change=on_change
+            />
+            <span>{permission.to_string()}</span>
+        </label>
+    }
+}
+
+/// Bleibt beim Umschalten derselbe Knopf, damit der Tastaturfokus nicht springt.
+#[component]
+fn BlockButton(person: Memo<Option<Person>>, people: People) -> impl IntoView {
+    let state = app_state();
+    let sending = RwSignal::new(false);
+    let label = move || match person.read().as_ref() {
+        Some(person) if person.is_blocked => "Entsperren",
+        _ => "Sperren",
+    };
+    let full_label = move || {
+        let name = person.with(|person| person.as_ref().map(|person| person.name.clone()));
+        format!("{}: {}", label(), name.unwrap_or_default())
+    };
+    let on_click = move |_| {
+        let Some(person) = person.get_untracked() else {
+            return;
+        };
+        if !person.is_blocked {
+            people.dialog.set(Some(PeopleDialog::Block(person)));
+            return;
+        }
+        if sending.get_untracked() {
+            return;
+        }
+        sending.set(true);
+        spawn_local(async move {
+            let result = accounts::set_blocked(person.id, false).await;
+            sending.try_set(false);
+            match result {
+                Ok(()) => {
+                    state.alert.set(None);
+                    people.update(person.id, |person| person.is_blocked = false);
+                    state.notify(format!("{} kann sich wieder anmelden.", person.name));
+                }
+                Err(error) => {
+                    let text = format!("Nicht entsperrt. {}", error.text());
+                    state.alert.set(Some(text));
+                }
+            }
+        });
+    };
+    view! {
+        <button class="button" aria-label=full_label on:click=on_click>
+            {label}
+        </button>
+    }
+}
+
+#[component]
+fn BlockDialog(person: Person, people: People) -> impl IntoView {
+    let state = app_state();
+    let sending = RwSignal::new(false);
+    let problem = RwSignal::new(None::<String>);
+    let close = move || people.dialog.set(None);
+    let (id, name) = (person.id, person.name.clone());
+    let block = move |_| {
+        if sending.get_untracked() {
+            return;
+        }
+        sending.set(true);
+        problem.set(None);
+        let name = name.clone();
+        spawn_local(async move {
+            match accounts::set_blocked(id, true).await {
+                Ok(()) => {
+                    people.update(id, |person| person.is_blocked = true);
+                    people.dialog.try_set(None);
+                    state.notify(format!("{name} ist gesperrt."));
+                }
+                Err(error) => {
+                    sending.try_set(false);
+                    problem.try_set(Some(format!("Nicht gesperrt. {}", error.text())));
+                }
+            }
+        });
+    };
+    view! {
+        <DialogFrame title="Konto sperren?" on_close=move |()| close()>
+            <p>
+                {person.name}
+                " wird auf allen Geräten abgemeldet und kann sich nicht mehr anmelden. Rechte und "
+                "Einträge bleiben. Du kannst das Konto jederzeit wieder entsperren."
+            </p>
+            <p role="alert" class="problem">{problem}</p>
+            <div class="actions">
+                <button type="button" class="button" on:click=move |_| close()>"Abbrechen"</button>
+                <button type="button" class="button danger" disabled=sending on:click=block>
+                    "Sperren"
+                </button>
+            </div>
+        </DialogFrame>
+    }
+}
+
+const NAME: &str = "person-name";
+const PASSWORD: &str = "person-password";
+const REPEATED: &str = "person-password-repeated";
+
+#[component]
+fn CreateDialog(people: People) -> impl IntoView {
+    let state = app_state();
+    let name = RwSignal::new(String::new());
+    let password = RwSignal::new(String::new());
+    let repeated = RwSignal::new(String::new());
+    let repeated_error = RwSignal::new(None::<String>);
+    let problem = RwSignal::new(None::<String>);
+    let sending = RwSignal::new(false);
+    let no_error = Signal::derive(|| None::<String>);
+    let close = move || people.dialog.set(None);
+    let is_dirty = move |()| {
+        [name, password, repeated]
+            .iter()
+            .any(|input| !input.read_untracked().is_empty())
+    };
+
+    let on_submit = move |event: ev::SubmitEvent| {
+        event.prevent_default();
+        problem.set(None);
+        let differs = password.get_untracked() != repeated.get_untracked();
+        repeated_error.set(differs.then(|| "Die Passwörter sind verschieden.".to_owned()));
+        if differs {
+            return focus(REPEATED);
+        }
+        if sending.get_untracked() {
+            return;
+        }
+        sending.set(true);
+        spawn_local(async move {
+            let name = name.get_untracked();
+            match accounts::create(&name, &password.get_untracked()).await {
+                Ok(()) => {
+                    people.dialog.try_set(None);
+                    state.notify(format!("{} ist angelegt, noch ohne Rechte.", name.trim()));
+                    people.load().await;
+                }
+                Err(error) => {
+                    sending.try_set(false);
+                    problem.try_set(Some(error.text()));
+                }
+            }
+        });
+    };
+    view! {
+        <DialogFrame title="Neue Person" is_dirty on_close=move |()| close()>
+            <form novalidate on:submit=on_submit>
+                <Field id=NAME label="Name" error=no_error>
+                    <input id=NAME autocomplete="off" autocapitalize="none" bind:value=name />
+                </Field>
+                <Field id=PASSWORD label="Passwort, mindestens 12 Zeichen" error=no_error>
+                    <input id=PASSWORD type="password" autocomplete="new-password" bind:value=password />
+                </Field>
+                <Field id=REPEATED label="Passwort wiederholen" error=repeated_error>
+                    <input id=REPEATED type="password" autocomplete="new-password" {..described(REPEATED, repeated_error.into())} bind:value=repeated />
+                </Field>
+                <p class="soft">
+                    "Gib Name und Passwort persönlich weiter. Wer ein Konto in Keycloak hat, "
+                    "braucht hier keins und erscheint nach der ersten Anmeldung von selbst."
+                </p>
+                <p role="alert" class="problem">{problem}</p>
+                <div class="actions">
+                    <button type="button" class="button" on:click=move |_| close()>"Abbrechen"</button>
+                    <button type="submit" class="button primary" disabled=sending>"Anlegen"</button>
+                </div>
+            </form>
+        </DialogFrame>
+    }
+}
+
+fn change_text(change: &PermissionChange) -> String {
+    let PermissionChange {
+        author,
+        person,
+        permission,
+        enabled,
+        ..
+    } = change;
+    let verb = if *enabled { "gegeben" } else { "entzogen" };
+    format!("{author} hat {person} „{permission}“ {verb}")
+}
+
+/// Zugeklappt, denn meistens geht es um die Rechte selbst.
+#[component]
+fn PermissionLog(changes: RwSignal<u32>) -> impl IntoView {
+    let is_open = RwSignal::new(false);
+    let entries = RwSignal::new(None::<Vec<PermissionChange>>);
+    let has_more = RwSignal::new(false);
+    let loading = RwSignal::new(false);
+    let problem = RwSignal::new(None::<String>);
+    // Antworten auf eine ältere Anfrage zählen nicht mehr.
+    let request = StoredValue::new(0_u32);
+
+    let load = move |before: Option<u32>| {
+        request.update_value(|request| *request += 1);
+        let mine = request.get_value();
+        loading.set(true);
+        spawn_local(async move {
+            let result = accounts::permission_log(before).await;
+            if request.try_get_value() != Some(mine) {
+                return;
+            }
+            loading.set(false);
+            problem.set(None);
+            match result {
+                Ok(page) => {
+                    has_more.set(page.last().is_some_and(|change| change.number > 1));
+                    entries.update(|entries| match entries {
+                        Some(entries) if before.is_some() => entries.extend(page),
+                        _ => *entries = Some(page),
+                    });
+                }
+                Err(error) => problem.set(Some(error.text())),
+            }
+        });
+    };
+    Effect::new(move || {
+        changes.track();
+        if is_open.get() {
+            load(None);
+        }
+    });
+    let load_older = move |_| {
+        let oldest = entries.with_untracked(|entries| Some(entries.as_ref()?.last()?.number));
+        load(oldest);
+    };
+    let on_toggle = move |event: ev::Event| {
+        let details: web_sys::HtmlDetailsElement = event_target(&event);
+        is_open.set(details.open());
+    };
+    view! {
+        <details class="log" on:toggle=on_toggle>
+            <summary>"Protokoll: wer wann welches Recht geändert hat"</summary>
+            <p role="alert" class="problem">{problem}</p>
+            {move || match entries.get() {
+                None => None,
+                Some(entries) if entries.is_empty() => {
+                    Some(view! { <p class="empty">"Noch hat niemand ein Recht geändert."</p> }.into_any())
+                }
+                Some(entries) => {
+                    let rows = entries
+                        .iter()
+                        .map(|change| {
+                            view! {
+                                <li class="row">
+                                    <span class="row-text">
+                                        <b>{change_text(change)}</b>
+                                        <span>{time_text(change.at)}</span>
+                                    </span>
+                                </li>
+                            }
+                        })
+                        .collect_view();
+                    Some(view! { <ul class="rows">{rows}</ul> }.into_any())
+                }
+            }}
+            <Show when=move || has_more.get()>
+                <button class="button" disabled=loading on:click=load_older>
+                    "Ältere anzeigen"
+                </button>
+            </Show>
+        </details>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ep_core::WallTime;
+
+    use super::*;
+
+    #[test]
+    fn only_connected_admins_get_in() {
+        use Connection::*;
+        for connection in [
+            NoServer,
+            Connecting,
+            Online,
+            Offline,
+            Expired,
+            OtherServer,
+            Failing,
+        ] {
+            assert!(locked_text(connection, false).is_some(), "{connection:?}");
+            let is_open = locked_text(connection, true).is_none();
+            assert_eq!(is_open, connection == Online, "{connection:?}");
+        }
+    }
+
+    #[test]
+    fn log_says_who_did_what() {
+        let mut change = PermissionChange {
+            number: 1,
+            at: WallTime::from_unix_millis(0),
+            author: "Kim".to_owned(),
+            person: "Alex".to_owned(),
+            permission: Permission::EditProjects,
+            enabled: true,
+        };
+        assert_eq!(
+            change_text(&change),
+            "Kim hat Alex „Projekte bearbeiten“ gegeben"
+        );
+        change.enabled = false;
+        assert_eq!(
+            change_text(&change),
+            "Kim hat Alex „Projekte bearbeiten“ entzogen"
+        );
+    }
+}

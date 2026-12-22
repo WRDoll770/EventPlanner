@@ -1,21 +1,27 @@
 use std::time::Duration;
 
 use ep_core::{
-    Action, Choice, Decision, Field, History, Id, Inventory, ObjectRef, PackingEntry, Project,
-    Rejected, StockItem, StockUnit,
+    Action, Choice, Decision, DeletedObject, Field, History, Id, Inventory, ObjectRef,
+    PackingEntry, Project, Rejected, StockItem, StockUnit, Task, WikiPage,
 };
-use ep_web_store::{Snapshot, StoreError, WebStore};
+use ep_web_store::{LocalStore, Snapshot, StoreError};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
 use crate::{
     conflict_cards::{Card, Open, Refusal, cards, open_scopes, refusals},
+    dmx::DmxDialog,
+    power::PowerDialog,
     protection::Protection,
+    refused::{RefusedGroup, refused_groups},
+    session::Session,
+    sync::{self, SyncHandle},
+    wiki_list::WikiEntry,
 };
 
 const NOTICE_DURATION: Duration = Duration::from_secs(7);
 
 /// Ein geöffnetes Fenster über der Seite.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
     CreateProject,
     EditProject(Project),
@@ -27,9 +33,18 @@ pub enum Dialog {
     /// Material für dieses Projekt einplanen.
     Plan(Id),
     Quantity(PackingEntry),
+    /// Eine Aufgabe dieses Projekts umbenennen oder löschen.
+    EditTask(Id, Task),
+    /// Ein Fenster des Stromplaners für dieses Projekt.
+    Power(Id, PowerDialog),
+    CreateWikiPage,
+    EditWikiPage(WikiPage),
+    /// Ein Fenster des DMX-Planers für dieses Projekt.
+    Dmx(Id, DmxDialog),
     /// Verlauf einer oder mehrerer Angaben eines Objekts.
     History(ObjectRef, Vec<Field>),
     Delete(Deletion),
+    SignOut,
 }
 
 /// Was gelöscht werden soll, so wie die Person es gesehen hat.
@@ -38,6 +53,9 @@ pub enum Deletion {
     Project(Project),
     Stock(StockItem),
     Unit(StockUnit),
+    /// Eine Aufgabe dieses Projekts.
+    Task(Id, Task),
+    WikiPage(WikiPage),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,17 +68,24 @@ pub enum Data {
 /// Gemeinsamer Zustand aller Seiten.
 #[derive(Clone, Copy)]
 pub struct AppState {
-    // Der Speicher gehört zum Browser und ist an diesen Thread gebunden.
-    store: StoredValue<Option<WebStore>, LocalStorage>,
+    // Der Speicher des Browsers ist an diesen Thread gebunden.
+    store: StoredValue<Option<LocalStore>, LocalStorage>,
+    sync: StoredValue<Option<SyncHandle>>,
     pub data: RwSignal<Data>,
     pub projects: Memo<Vec<Project>>,
     pub inventory: Memo<Inventory>,
+    pub wiki: Memo<Vec<WikiEntry>>,
     /// Karten mit allem, worüber noch jemand entscheiden muss.
     pub conflicts: Memo<Vec<Card>>,
     /// Dasselbe zum Nachsehen bei einzelnen Angaben.
     pub open: Memo<Open>,
     /// Eigene Entscheidungen, die nicht gelten.
     pub refusals: Memo<Vec<Refusal>>,
+    /// Eigene Änderungen, die der Hauptserver abgelehnt hat.
+    pub refused: Memo<Vec<RefusedGroup>>,
+    pub deleted: Memo<Vec<DeletedObject>>,
+    /// Kennung dieses Browsers, um eigene Löschungen zu erkennen.
+    pub device: Memo<Option<Id>>,
     /// Objekte, die noch auf keinem Hauptserver liegen.
     pub waiting: Memo<usize>,
     pub protection: RwSignal<Protection>,
@@ -73,11 +98,13 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Öffnet die Datenbank im Hintergrund.
-    pub fn start() -> Self {
+    /// Öffnet die Datenbank des Kontos im Hintergrund und beginnt danach den
+    /// Abgleich.
+    pub fn start(session: Session) -> Self {
         let data = RwSignal::new(Data::Loading);
         let state = Self {
             store: StoredValue::new_local(None),
+            sync: StoredValue::new(None),
             data,
             projects: Memo::new(move |_| {
                 data.with(|data| match data {
@@ -89,6 +116,15 @@ impl AppState {
                 data.with(|data| match data {
                     Data::Ready(snapshot) => Inventory::from_history(&snapshot.current),
                     _ => Inventory::default(),
+                })
+            }),
+            wiki: Memo::new(move |previous: Option<&Vec<WikiEntry>>| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => {
+                        let known = previous.map_or(&[][..], Vec::as_slice);
+                        WikiEntry::all(&snapshot.current, known)
+                    }
+                    _ => Vec::new(),
                 })
             }),
             conflicts: Memo::new(move |_| {
@@ -109,6 +145,24 @@ impl AppState {
                     _ => Vec::new(),
                 })
             }),
+            refused: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => refused_groups(snapshot),
+                    _ => Vec::new(),
+                })
+            }),
+            deleted: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => DeletedObject::all(&snapshot.current),
+                    _ => Vec::new(),
+                })
+            }),
+            device: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => snapshot.device,
+                    _ => None,
+                })
+            }),
             waiting: Memo::new(move |_| {
                 data.with(|data| match data {
                     Data::Ready(snapshot) => snapshot.waiting.len(),
@@ -124,11 +178,19 @@ impl AppState {
         };
         spawn_local(async move { state.protection.set(Protection::current().await) });
         spawn_local(async move {
-            match WebStore::open().await {
+            match LocalStore::open(session.account_id()).await {
                 Ok(store) => {
-                    store.on_change_elsewhere(move || spawn_local(state.reload()));
-                    state.store.set_value(Some(store));
+                    store.on_change_elsewhere(move || {
+                        spawn_local(state.reload());
+                        // Schließt sich der andere Tab, bliebe es sonst liegen.
+                        state.wake_sync();
+                    });
+                    state.store.set_value(Some(store.clone()));
                     state.reload().await;
+                    if let (Some(_), Some(store)) = (session.account(), store.browser()) {
+                        let handle = sync::start(state, session, store.clone());
+                        state.sync.set_value(Some(handle));
+                    }
                 }
                 Err(error) => state.data.set(Data::Failed(error)),
             }
@@ -146,23 +208,27 @@ impl AppState {
         });
     }
 
-    /// Speichert und zeigt danach den neuen Stand. Siehe [`WebStore::write`].
+    /// Speichert und zeigt danach den neuen Stand. Siehe [`LocalStore::write`].
     pub async fn write<E>(
         self,
-        plan: impl FnOnce(&History) -> Result<Vec<(ObjectRef, Action)>, E>,
+        plan: impl FnMut(&History) -> Result<Vec<(ObjectRef, Action)>, E>,
     ) -> Result<Result<(), E>, StoreError> {
         let store = self.store.get_value().ok_or(StoreError::Unavailable)?;
         Ok(store.write(plan).await?.map(|snapshot| {
             self.data.set(Data::Ready(Box::new(snapshot)));
             self.request_protection();
+            self.wake_sync();
         }))
     }
 
-    /// Speichert Antworten auf Konflikte. Siehe [`WebStore::decide`].
+    /// Speichert Antworten auf Konflikte. Siehe [`LocalStore::decide`].
     pub async fn decide(self, choices: &[Choice]) -> Result<Result<(), Rejected>, StoreError> {
         let store = self.store.get_value().ok_or(StoreError::Unavailable)?;
         let result = store.decide(choices).await?;
-        Ok(result.map(|snapshot| self.data.set(Data::Ready(Box::new(snapshot)))))
+        Ok(result.map(|snapshot| {
+            self.data.set(Data::Ready(Box::new(snapshot)));
+            self.wake_sync();
+        }))
     }
 
     /// Entfernt eine eigene Entscheidung, die nicht gilt.
@@ -171,6 +237,32 @@ impl AppState {
         let snapshot = store.discard_rejected(decision).await?;
         self.data.set(Data::Ready(Box::new(snapshot)));
         Ok(())
+    }
+
+    /// Löscht abgelehnte Änderungen.
+    pub async fn discard_refused(self, changes: &[Id]) -> Result<(), StoreError> {
+        let store = self.store.get_value().ok_or(StoreError::Unavailable)?;
+        store.discard_refused(changes).await?;
+        self.reload().await;
+        Ok(())
+    }
+
+    /// Gleicht ab jetzt mit dem Server ab, der gerade antwortet.
+    pub async fn trust_new_server(self) -> Result<(), StoreError> {
+        let store = self.store.get_value().ok_or(StoreError::Unavailable)?;
+        if let Some(store) = store.browser() {
+            store.forget_server().await?;
+        }
+        self.wake_sync();
+        Ok(())
+    }
+
+    fn wake_sync(self) {
+        self.sync.with_value(|sync| {
+            if let Some(sync) = sync {
+                sync.wake();
+            }
+        });
     }
 
     /// Bittet beim ersten Speichern um Schutz, vorher gibt es nichts zu

@@ -32,12 +32,13 @@ U ist die eingestellte Spannung zwischen Außenleiter und Neutralleiter.
 - Dreiphasig: I = P ÷ (3 · U · cos φ), auf jeder der drei Phasen. Das entspricht P = √3 · U<sub>LL</sub> · I · cos φ mit U<sub>LL</sub> = √3 · U. Quelle mit Rechenbeispiel: [Übungsblatt Dreiphasenwechselstrom](https://eee.elektronikschule.de/~baeurle/ftat3/mek/ub_dreiphasenwechselstrom.pdf), Aufgaben 2c und 4c
 - Dreiphasige Geräte (`FixtureType::three_phase`) hängen nur an Drehstromanschlüssen (`Feed::three_phase_outlets`, Kennung `<Zuleitung>/3P/<Nummer>`), einphasige nur an Stromkreisen (`<Zuleitung>/L<Phase>/<Nummer>`). Alles andere wird als Fehler gemeldet und nicht mitgerechnet.
 
-### Ton und Licht trennen
+### Ton, Video und Licht trennen
 
 - Jeder Gerätetyp hat ein Gewerk (`FixtureType::trade`): Licht, Ton, Video oder Sonstiges. Ohne Angabe gilt Licht, auch nach einem Import.
 - Der Vorschlag gibt dem Ton möglichst eine eigene Zuleitung, sonst eigene Phasen, sonst eigene Stromkreise. Wichtiger ist nur, dass jedes Gerät Strom bekommt.
 - Ein gemeinsamer Stromkreis ergibt eine Warnung, eine gemeinsame Zuleitung einen Hinweis. Gesperrt wird nichts.
-- Annahme: Video und Sonstiges zählen wie Licht. Sie dürfen ohne Meldung mit Licht zusammenliegen, mit Ton nicht.
+- Video und Licht legt der Vorschlag auf getrennte Stromkreise, wenn es geht. Wichtiger sind Strom für jedes Gerät, die Trennung vom Ton und eine Schieflast unter der Warngrenze. Liegen Video und Licht doch zusammen, gibt es keine Meldung.
+- Annahme: Sonstiges zählt wie Licht.
 
 ### Spannungsfall
 

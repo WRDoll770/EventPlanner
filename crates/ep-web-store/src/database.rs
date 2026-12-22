@@ -7,7 +7,6 @@ use web_sys::{IdbDatabase, IdbObjectStoreParameters, IdbRequest, IdbTransaction}
 
 use crate::StoreError;
 
-const NAME: &str = "event-planner";
 /// Version 2 brachte [`DECISIONS`].
 const VERSION: u32 = 2;
 /// Änderungen als Text, in der Reihenfolge des Speicherns nummeriert.
@@ -17,11 +16,11 @@ pub const DECISIONS: &str = "decisions";
 /// Einzelne Werte zu diesem Browser.
 pub const SETTINGS: &str = "settings";
 
-pub async fn open() -> Result<IdbDatabase, StoreError> {
+pub async fn open(name: &str) -> Result<IdbDatabase, StoreError> {
     let factory = web_sys::window()
         .and_then(|window| window.indexed_db().ok().flatten())
         .ok_or(StoreError::Unavailable)?;
-    let request = factory.open_with_u32(NAME, VERSION)?;
+    let request = factory.open_with_u32(name, VERSION)?;
     let for_upgrade = request.clone();
     let on_upgrade = Closure::once_into_js(move || {
         // Scheitert etwas davon, bricht der Browser das Öffnen mit Fehler ab.

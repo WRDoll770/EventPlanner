@@ -4,8 +4,8 @@
 //! Einträge weiter lesen können.
 
 use ep_core::{
-    Action, Change, ChangeContent, Choice, Decision, Field, Id, ObjectRef, Scope, Signature,
-    Timestamp, Value, WallTime,
+    Action, Change, ChangeContent, Choice, Decision, Field, Id, ObjectRef, Permission, Refusal,
+    Scope, Signature, Timestamp, Value, WallTime,
 };
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +19,17 @@ pub struct Entry {
     /// Durfte die Person beim Schreiben Konflikte entscheiden? Das legt der
     /// Hauptserver beim Bestätigen fest.
     pub may_resolve: bool,
+    pub state: SyncState,
+}
+
+/// Was der Abgleich zu einem eigenen Eintrag festgehalten hat.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SyncState {
+    /// Der Zeitstempel, den das Gerät vergeben hatte, falls der Hauptserver ihn
+    /// ersetzt hat.
+    pub written_at: Option<Timestamp>,
+    /// Endgültig abgelehnt. Der Eintrag bleibt, bis die Person ihn löscht.
+    pub refusal: Option<Refusal>,
 }
 
 /// Eine Entscheidung mit ihrem Platz im Postausgang.
@@ -26,6 +37,7 @@ pub struct Entry {
 pub struct DecisionEntry {
     pub decision: Decision,
     pub confirmed: bool,
+    pub state: SyncState,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -48,6 +60,88 @@ struct StoredEntry {
     /// Fehlt in älteren Einträgen und steht nur da, wenn es stimmt.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     may_resolve: bool,
+    #[serde(flatten)]
+    state: StoredState,
+}
+
+/// Fehlt in den meisten Einträgen.
+#[derive(Serialize, Deserialize)]
+struct StoredState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    written_at: Option<StoredTimestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refused: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredTimestamp {
+    time: u64,
+    counter: u32,
+    device: String,
+}
+
+const REFUSALS: [(Refusal, &str); 8] = [
+    (
+        Refusal::MissingPermission(Permission::EditProjects),
+        "needs_edit_projects",
+    ),
+    (
+        Refusal::MissingPermission(Permission::ViewAllFiles),
+        "needs_view_all_files",
+    ),
+    (
+        Refusal::MissingPermission(Permission::EditMaterial),
+        "needs_edit_material",
+    ),
+    (
+        Refusal::MissingPermission(Permission::ResolveConflicts),
+        "needs_resolve_conflicts",
+    ),
+    (Refusal::DuplicateId, "duplicate_id"),
+    (Refusal::AlreadyDecided, "already_decided"),
+    (Refusal::Outdated, "outdated"),
+    (Refusal::TooLarge, "too_large"),
+];
+
+impl From<SyncState> for StoredState {
+    fn from(state: SyncState) -> Self {
+        let name = |refusal| {
+            let known = REFUSALS.iter().find(|(known, _)| *known == refusal);
+            known.expect("jede Ablehnung hat einen Namen").1.to_owned()
+        };
+        Self {
+            written_at: state.written_at.map(|timestamp| StoredTimestamp {
+                time: timestamp.time().as_unix_millis(),
+                counter: timestamp.counter(),
+                device: timestamp.device().to_string(),
+            }),
+            refused: state.refusal.map(name),
+        }
+    }
+}
+
+impl StoredState {
+    fn read(self) -> Option<SyncState> {
+        let refusal = |name: String| {
+            let known = REFUSALS.iter().find(|(_, known)| *known == name)?;
+            Some(known.0)
+        };
+        Some(SyncState {
+            written_at: match self.written_at {
+                None => None,
+                Some(stored) => Some(Timestamp::from_parts(
+                    WallTime::from_unix_millis(stored.time),
+                    stored.counter,
+                    stored.device.parse().ok()?,
+                )),
+            },
+            refusal: match self.refused {
+                None => None,
+                Some(name) => Some(refusal(name)?),
+            },
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -65,23 +159,65 @@ struct StoredDecision {
     contenders: Vec<String>,
     keep: String,
     confirmed: bool,
+    #[serde(flatten)]
+    state: StoredState,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum StoredAction {
+pub enum StoredAction {
     Set { field: String, value: StoredValue },
     Delete,
+    Restore,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum StoredValue {
+pub enum StoredValue {
     Empty,
     Bool(bool),
     Integer(i64),
     Text(String),
     Id(String),
+}
+
+impl From<&Action> for StoredAction {
+    fn from(action: &Action) -> Self {
+        match action {
+            Action::Delete => Self::Delete,
+            Action::Restore => Self::Restore,
+            Action::Set { field, value } => Self::Set {
+                field: field.as_str().to_owned(),
+                value: match value {
+                    Value::Empty => StoredValue::Empty,
+                    Value::Bool(value) => StoredValue::Bool(*value),
+                    Value::Integer(value) => StoredValue::Integer(*value),
+                    Value::Text(value) => StoredValue::Text(value.clone()),
+                    Value::Id(value) => StoredValue::Id(value.to_string()),
+                },
+            },
+        }
+    }
+}
+
+impl StoredAction {
+    /// `None`, wenn eine Kennung darin ungültig ist.
+    pub fn into_action(self) -> Option<Action> {
+        Some(match self {
+            Self::Delete => Action::Delete,
+            Self::Restore => Action::Restore,
+            Self::Set { field, value } => Action::Set {
+                field: Field::new(field),
+                value: match value {
+                    StoredValue::Empty => Value::Empty,
+                    StoredValue::Bool(value) => Value::Bool(value),
+                    StoredValue::Integer(value) => Value::Integer(value),
+                    StoredValue::Text(value) => Value::Text(value),
+                    StoredValue::Id(value) => Value::Id(value.parse().ok()?),
+                },
+            },
+        })
+    }
 }
 
 pub fn encode(entry: &Entry) -> String {
@@ -94,19 +230,7 @@ pub fn encode(entry: &Entry) -> String {
         author: content.author.to_string(),
         project: content.object.project.to_string(),
         object: content.object.object.to_string(),
-        action: match &content.action {
-            Action::Delete => StoredAction::Delete,
-            Action::Set { field, value } => StoredAction::Set {
-                field: field.as_str().to_owned(),
-                value: match value {
-                    Value::Empty => StoredValue::Empty,
-                    Value::Bool(value) => StoredValue::Bool(*value),
-                    Value::Integer(value) => StoredValue::Integer(*value),
-                    Value::Text(value) => StoredValue::Text(value.clone()),
-                    Value::Id(value) => StoredValue::Id(value.to_string()),
-                },
-            },
-        },
+        action: StoredAction::from(&content.action),
         seen: content.seen.iter().map(Id::to_string).collect(),
         seen_decisions: content.seen_decisions.iter().map(Id::to_string).collect(),
         signature: entry
@@ -116,6 +240,7 @@ pub fn encode(entry: &Entry) -> String {
             .map(|signature| signature.as_bytes().to_vec()),
         confirmed: entry.confirmed,
         may_resolve: entry.may_resolve,
+        state: entry.state.into(),
     };
     serde_json::to_string(&stored).expect("nur Texte und Zahlen, das lässt sich immer schreiben")
 }
@@ -124,19 +249,6 @@ pub fn encode(entry: &Entry) -> String {
 pub fn decode(text: &str) -> Option<Entry> {
     let stored: StoredEntry = serde_json::from_str(text).ok()?;
     let id = |text: &str| text.parse::<Id>().ok();
-    let action = match stored.action {
-        StoredAction::Delete => Action::Delete,
-        StoredAction::Set { field, value } => Action::Set {
-            field: Field::new(field),
-            value: match value {
-                StoredValue::Empty => Value::Empty,
-                StoredValue::Bool(value) => Value::Bool(value),
-                StoredValue::Integer(value) => Value::Integer(value),
-                StoredValue::Text(value) => Value::Text(value),
-                StoredValue::Id(value) => Value::Id(id(&value)?),
-            },
-        },
-    };
     Some(Entry {
         change: Change {
             content: ChangeContent {
@@ -151,7 +263,7 @@ pub fn decode(text: &str) -> Option<Entry> {
                     project: id(&stored.project)?,
                     object: id(&stored.object)?,
                 },
-                action,
+                action: stored.action.into_action()?,
                 seen: stored
                     .seen
                     .iter()
@@ -167,6 +279,7 @@ pub fn decode(text: &str) -> Option<Entry> {
         },
         confirmed: stored.confirmed,
         may_resolve: stored.may_resolve,
+        state: stored.state.read()?,
     })
 }
 
@@ -191,6 +304,7 @@ pub fn encode_decision(entry: &DecisionEntry) -> String {
         contenders: choice.contenders.iter().map(Id::to_string).collect(),
         keep: choice.keep.to_string(),
         confirmed: entry.confirmed,
+        state: entry.state.into(),
     };
     serde_json::to_string(&stored).expect("nur Texte und Zahlen, das lässt sich immer schreiben")
 }
@@ -225,16 +339,33 @@ pub fn decode_decision(text: &str) -> Option<DecisionEntry> {
             },
         },
         confirmed: stored.confirmed,
+        state: stored.state.read()?,
     })
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use proptest::{collection, option, prelude::*};
 
     use super::*;
 
-    fn any_id() -> impl Strategy<Value = Id> {
+    fn any_timestamp() -> impl Strategy<Value = Timestamp> {
+        (any::<u64>(), any::<u32>(), any_id()).prop_map(|(time, counter, device)| {
+            Timestamp::from_parts(WallTime::from_unix_millis(time), counter, device)
+        })
+    }
+
+    fn any_state() -> impl Strategy<Value = SyncState> {
+        let refusal = proptest::sample::select(REFUSALS.map(|(refusal, _)| refusal).to_vec());
+        (option::of(any_timestamp()), option::of(refusal)).prop_map(|(written_at, refusal)| {
+            SyncState {
+                written_at,
+                refusal,
+            }
+        })
+    }
+
+    pub fn any_id() -> impl Strategy<Value = Id> {
         any::<u128>().prop_map(Id::from_u128)
     }
 
@@ -248,9 +379,10 @@ mod tests {
         ]
     }
 
-    fn any_action() -> impl Strategy<Value = Action> {
+    pub fn any_action() -> impl Strategy<Value = Action> {
         prop_oneof![
             Just(Action::Delete),
+            Just(Action::Restore),
             (any::<String>(), any_value()).prop_map(|(field, value)| Action::Set {
                 field: Field::new(field),
                 value,
@@ -260,7 +392,8 @@ mod tests {
 
     prop_compose! {
         fn any_entry()(
-            (time, counter, device) in (any::<u64>(), any::<u32>(), any_id()),
+            timestamp in any_timestamp(),
+            state in any_state(),
             (id, author, project, object) in (any_id(), any_id(), any_id(), any_id()),
             action in any_action(),
             seen in collection::btree_set(any_id(), 0..4),
@@ -271,11 +404,7 @@ mod tests {
             Entry {
                 change: Change {
                     content: ChangeContent {
-                        timestamp: Timestamp::from_parts(
-                            WallTime::from_unix_millis(time),
-                            counter,
-                            device,
-                        ),
+                        timestamp,
                         id,
                         author,
                         object: ObjectRef { project, object },
@@ -287,23 +416,24 @@ mod tests {
                 },
                 confirmed,
                 may_resolve,
+                state,
             }
         }
     }
 
     prop_compose! {
         fn any_decision()(
-            (time, counter, device) in (any::<u64>(), any::<u32>(), any_id()),
+            timestamp in any_timestamp(),
+            state in any_state(),
             (author, project, object) in (any_id(), any_id(), any_id()),
             (conflict, keep) in (any_id(), any_id()),
             field in option::of(any::<String>()),
             contenders in collection::btree_set(any_id(), 0..4),
             confirmed: bool,
         ) -> DecisionEntry {
-            let time = WallTime::from_unix_millis(time);
             DecisionEntry {
                 decision: Decision {
-                    timestamp: Timestamp::from_parts(time, counter, device),
+                    timestamp,
                     author,
                     choice: Choice {
                         conflict,
@@ -314,6 +444,7 @@ mod tests {
                     },
                 },
                 confirmed,
+                state,
             }
         }
     }

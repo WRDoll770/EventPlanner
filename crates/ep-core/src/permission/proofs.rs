@@ -54,6 +54,26 @@ fn only_admins_change_permissions() {
     assert!(actor.change_permission(target, kani::any(), kani::any()) == Err(Denied::NotAdmin));
 }
 
+/// Nur Admins legen Konten an. Ein neues Konto hat keine Rechte und ist auch nach
+/// der Anmeldung kein Admin, solange es nicht das Konto aus der Einrichtung ist.
+#[kani::proof]
+#[kani::unwind(6)]
+fn new_account_has_no_rights() {
+    let actor = any_person();
+    let id: Id = kani::any();
+    let setup: InitialSetup = kani::any();
+    let result = actor.create_account(id);
+    kani::cover!(result.is_ok(), "ein Konto entsteht");
+
+    assert!(result.is_ok() == actor.is_admin());
+    if let Ok(account) = result {
+        assert!(account.id() == id);
+        assert!(!account.permissions().contains(kani::any()));
+        let person = Person::from_local_login(account, &setup);
+        assert!(person.is_admin() == (setup.local_admin() == Some(id)));
+    }
+}
+
 /// Eine Änderung trifft genau das gewählte Recht.
 #[kani::proof]
 fn change_affects_only_the_chosen_permission() {
@@ -91,4 +111,50 @@ fn setup_completes_only_once() {
 fn every_permission_is_listed() {
     let permission: Permission = kani::any();
     assert!(Permission::ALL.contains(&permission));
+}
+
+/// Niemand setzt über die Schnittstelle das Passwort des lokalen Admins neu, auch
+/// kein Admin. Bei allen anderen Konten dürfen es genau die Admins.
+#[kani::proof]
+fn password_of_the_local_admin_is_never_reset() {
+    let actor = any_person();
+    let target: Id = kani::any();
+    let setup: InitialSetup = kani::any();
+    let is_local_admin = setup.local_admin() == Some(target);
+    let result = actor.check_password_reset(target, &setup);
+    kani::cover!(result.is_ok(), "ein Admin darf");
+    kani::cover!(actor.is_admin() && is_local_admin, "ein Admin versucht es");
+
+    assert!(result.is_ok() == (actor.is_admin() && !is_local_admin));
+}
+
+/// Die Anmeldung über Keycloak stellt nur ein, wessen Konto bei der Einrichtung
+/// entstanden ist. Die Adminrolle aus Keycloak genügt nicht.
+#[kani::proof]
+fn only_the_local_admin_changes_login_settings() {
+    let actor = any_person();
+    let setup: InitialSetup = kani::any();
+    let result = actor.check_login_settings(&setup);
+    kani::cover!(result.is_ok(), "der lokale Admin darf");
+    kani::cover!(
+        result.is_err() && actor.is_admin(),
+        "ein anderer Admin darf nicht"
+    );
+
+    assert!(result.is_ok() == (setup.local_admin() == Some(actor.account().id())));
+}
+
+/// Den lokalen Admin sperrt niemand, auch kein Admin. Bei allen anderen Konten
+/// dürfen es genau die Admins.
+#[kani::proof]
+fn local_admin_is_never_blocked() {
+    let actor = any_person();
+    let target: Id = kani::any();
+    let setup: InitialSetup = kani::any();
+    let is_local_admin = setup.local_admin() == Some(target);
+    let result = actor.check_blocking(target, &setup);
+    kani::cover!(result.is_ok(), "ein Admin darf");
+    kani::cover!(actor.is_admin() && is_local_admin, "ein Admin versucht es");
+
+    assert!(result.is_ok() == (actor.is_admin() && !is_local_admin));
 }

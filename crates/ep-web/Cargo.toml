@@ -11,28 +11,57 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+ep-calendar = { path = "../ep-calendar" }
 ep-core = { path = "../ep-core" }
+ep-planner = { path = "../ep-planner" }
+ep-sync = { path = "../ep-sync" }
 ep-web-store = { path = "../ep-web-store" }
 console_error_panic_hook = "0.1.7"
+futures-channel = "0.3.34"
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 js-sys = "0.3.107"
 leptos = { version = "0.8.23", features = ["csr"] }
+planner-core = { path = "../planner-core" }
+pulldown-cmark = { version = "0.13.6", default-features = false }
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4.80"
 
 [dependencies.web-sys]
 version = "0.3.107"
 features = [
+  "AbortSignal",
+  "Blob",
+  "BlobPropertyBag",
   "Document",
+  "DomRect",
   "Element",
+  "File",
+  "FileList",
+  "Headers",
+  "HtmlAnchorElement",
+  "HtmlDetailsElement",
   "HtmlDialogElement",
   "HtmlElement",
   "HtmlInputElement",
+  "HtmlTextAreaElement",
   "Location",
+  "MessageEvent",
+  "MouseEvent",
   "Navigator",
   "Node",
+  "PointerEvent",
+  "RequestInit",
+  "Response",
   "ServiceWorkerContainer",
   "Storage",
+  "StorageEvent",
   "StorageManager",
+  "Url",
   "ValidityState",
+  "WebSocket",
+  "WheelEvent",
   "Window",
 ]
+
+[dev-dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }

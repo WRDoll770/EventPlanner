@@ -1,0 +1,134 @@
+//! Wer angemeldet ist und ob der Hauptserver erreichbar ist.
+
+use ep_core::Id;
+use leptos::{ev, prelude::*};
+
+// Diese Namen stehen im Speicher des Browsers. Dort steht nie ein Geheimnis: Die
+// Sitzung liegt in einem Cookie, das die Seite nicht lesen kann.
+const ACCOUNT_ID: &str = "account-id";
+const ACCOUNT_NAME: &str = "account-name";
+const ACCOUNT_IS_ADMIN: &str = "account-is-admin";
+/// Gesetzt, wenn es unter dieser Adresse nur die Website gibt.
+const NO_SERVER: &str = "no-server";
+/// Wann zuletzt jemand abgemeldet wurde. Andere Tabs erfahren es dadurch.
+const SIGNED_OUT: &str = "signed-out";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub id: Id,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Connection {
+    /// Die Website läuft für sich allein, ohne Hauptserver und Konto.
+    NoServer,
+    Connecting,
+    /// Änderungen gehen sofort in beide Richtungen.
+    Online,
+    Offline,
+    /// Der Server ist erreichbar, kennt die Anmeldung aber nicht mehr.
+    Expired,
+    /// Unter der Adresse antwortet ein anderer Server als bisher.
+    OtherServer,
+    /// Der Abgleich scheitert an etwas anderem, siehe [`Session::problem`].
+    Failing,
+}
+
+/// Sitzung, mit der die Seite gerade arbeitet. Das Konto wechselt nur durch
+/// Neuladen, damit nie Daten zweier Konten durcheinandergeraten.
+#[derive(Clone, Copy)]
+pub struct Session {
+    account: StoredValue<Option<Account>>,
+    /// Entscheidet nur, was die Seite anbietet. Jede Anfrage prüft der Server.
+    pub is_admin: RwSignal<bool>,
+    pub connection: RwSignal<Connection>,
+    /// Woran der Abgleich scheitert, falls die Person davon wissen muss.
+    pub problem: RwSignal<Option<String>>,
+}
+
+impl Session {
+    /// `None` heißt, dass es keinen Server gibt.
+    pub fn start(account: Option<Account>) -> Self {
+        if account.is_some() {
+            // Nach dem Abmelden soll auch in anderen Tabs nichts mehr zu sehen sein.
+            let _ = window_event_listener(ev::storage, move |event| {
+                if event.key().as_deref() == Some(SIGNED_OUT) {
+                    let _ = window().location().reload();
+                }
+            });
+        }
+        Self {
+            connection: RwSignal::new(match account {
+                Some(_) => Connection::Connecting,
+                None => Connection::NoServer,
+            }),
+            is_admin: RwSignal::new(account.is_some() && read(ACCOUNT_IS_ADMIN).is_some()),
+            account: StoredValue::new(account),
+            problem: RwSignal::new(None),
+        }
+    }
+
+    pub fn account(self) -> Option<Account> {
+        self.account.get_value()
+    }
+
+    pub fn account_id(self) -> Option<Id> {
+        self.account().map(|account| account.id)
+    }
+}
+
+pub fn use_session() -> Session {
+    expect_context()
+}
+
+/// Merkt sich das Konto, damit die Seite auch ohne Netz startet.
+pub fn remember(account: &Account, is_admin: bool) {
+    write(ACCOUNT_IS_ADMIN, is_admin.then_some("1"));
+    write(ACCOUNT_ID, Some(&account.id.to_string()));
+    write(ACCOUNT_NAME, Some(&account.name));
+    write(NO_SERVER, None);
+}
+
+/// Beim nächsten Start ist wieder die Anmeldung nötig. Die Einträge bleiben.
+pub fn forget() {
+    write(ACCOUNT_ID, None);
+    write(ACCOUNT_NAME, None);
+    write(ACCOUNT_IS_ADMIN, None);
+}
+
+/// Wie [`forget`], beendet aber auch die Arbeit in den anderen Tabs.
+pub fn forget_everywhere() {
+    forget();
+    write(SIGNED_OUT, Some(&js_sys::Date::now().to_string()));
+}
+
+pub fn remembered() -> Option<Account> {
+    Some(Account {
+        id: read(ACCOUNT_ID)?.parse().ok()?,
+        name: read(ACCOUNT_NAME)?,
+    })
+}
+
+pub fn remember_no_server() {
+    write(NO_SERVER, Some("1"));
+}
+
+pub fn has_no_server() -> bool {
+    read(NO_SERVER).is_some()
+}
+
+fn read(key: &str) -> Option<String> {
+    window().local_storage().ok()??.get_item(key).ok()?
+}
+
+/// Verbietet der Browser das Merken, fragt die Seite beim nächsten Start wieder
+/// den Server.
+fn write(key: &str, value: Option<&str>) {
+    if let Ok(Some(storage)) = window().local_storage() {
+        let _ = match value {
+            Some(value) => storage.set_item(key, value),
+            None => storage.remove_item(key),
+        };
+    }
+}

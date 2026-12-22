@@ -31,3 +31,15 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = "debuginfo"
+
+# Ohne Optimierung bräuchte jede Passwortprüfung in den Tests etwa eine Sekunde.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+
+# Die Tests erzeugen damit Schlüssel. Ohne Optimierung dauert das viele Sekunden.
+[profile.dev.package.rsa]
+opt-level = 3
+[profile.dev.package.num-bigint-dig]
+opt-level = 3

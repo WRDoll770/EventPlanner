@@ -4,7 +4,7 @@ Eine App, mit der Teams Veranstaltungen technisch planen: Projekte, Dateien, Str
 
 **Stand:** Das Projekt beginnt gerade. Es gibt noch keine benutzbare Version.
 
-Der Server startet schon als Docker-Container, kann aber noch nicht viel: [docs/server.md](docs/server.md).
+Der Server startet schon als Docker-Container, kann aber noch nicht viel: [docs/server.md](docs/server.md). Wie du Backups einrichtest und wiederherstellst, steht in [docs/backup.md](docs/backup.md).
 
 ## Was die App können soll
 
@@ -18,7 +18,7 @@ Der Server startet schon als Docker-Container, kann aber noch nicht viel: [docs/
 - **Nutzerverwaltung,** in der nur Admins Rechte vergeben
 - **Eigener Server** mit Docker, dazu ein temporärer Server im lokalen Netz, falls der Hauptserver ausfällt
 
-Die vollständigen Vorgaben stehen in [docs/ANFORDERUNGEN.md](docs/ANFORDERUNGEN.md), der technische Entwurf in [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md).
+Die vollständigen Vorgaben stehen in [docs/ANFORDERUNGEN.md](docs/ANFORDERUNGEN.md), das technische Konzept in [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md).
 
 ## Mitarbeiten
 

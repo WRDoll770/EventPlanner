@@ -1,8 +1,13 @@
 //! Was die Oberfläche direkt vom Browser braucht.
 
+use std::time::Duration;
+
 use ep_core::{Date, Day, WallTime};
+use ep_web_store::is_desktop_app;
 use js_sys::Reflect;
 use leptos::prelude::*;
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
 
 use crate::{format, route::Route};
 
@@ -30,6 +35,15 @@ fn local_day(date: &js_sys::Date) -> Option<Day> {
     date.to_day()
 }
 
+pub async fn sleep(duration: Duration) {
+    let millis = i32::try_from(duration.as_millis()).unwrap_or(i32::MAX);
+    let done = js_sys::Promise::new(&mut |resolve, _| {
+        // Scheitert laut Standard nie.
+        let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, millis);
+    });
+    let _ = JsFuture::from(done).await;
+}
+
 pub fn current_route() -> Route {
     Route::parse(&window().location().hash().unwrap_or_default())
 }
@@ -39,17 +53,36 @@ pub fn go_to(route: Route) {
     let _ = window().location().set_hash(&route.to_string());
 }
 
+/// Bietet einen im Browser erzeugten Text als Datei zum Herunterladen an.
+pub fn download(name: &str, media_type: &str, text: &str) -> Result<(), JsValue> {
+    let options = web_sys::BlobPropertyBag::new();
+    options.set_type(media_type);
+    let parts = js_sys::Array::of1(&text.into());
+    let file = web_sys::Blob::new_with_str_sequence_and_options(&parts, &options)?;
+    let address = web_sys::Url::create_object_url_with_blob(&file)?;
+    let link: web_sys::HtmlAnchorElement = document().create_element("a")?.unchecked_into();
+    link.set_href(&address);
+    link.set_download(name);
+    link.click();
+    // Der Browser liest die Datei erst nach dem Klick. Gibt man sie zu früh
+    // frei, bricht das Herunterladen in manchen Browsern ab.
+    let release = move || {
+        let _ = web_sys::Url::revoke_object_url(&address);
+    };
+    set_timeout(release, Duration::from_secs(60));
+    Ok(())
+}
+
 /// Lässt die Seite nach dem ersten Besuch ohne Netz starten.
 ///
 /// In der Desktop-App liegen die Dateien schon auf dem Rechner. Ohne HTTPS
 /// bietet der Browser die Funktion nicht an.
 pub fn register_service_worker() {
-    let has = |object: &wasm_bindgen::JsValue, name: &str| {
+    let has = |object: &JsValue, name: &str| {
         Reflect::get(object, &name.into()).is_ok_and(|value| !value.is_undefined())
     };
-    let window = window();
-    let navigator = window.navigator();
-    if has(&navigator, "serviceWorker") && !has(&window, "__TAURI_INTERNALS__") {
+    let navigator = window().navigator();
+    if has(&navigator, "serviceWorker") && !is_desktop_app() {
         // Ohne ihn läuft die Seite normal weiter, nur nicht ohne Netz. Den
         // Fehler zeigt der Browser in der Konsole.
         let _ = navigator.service_worker().register("sw.js");

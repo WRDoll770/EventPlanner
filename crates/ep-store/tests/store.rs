@@ -1,12 +1,15 @@
 //! Prüft den Speicher von außen, mit einer echten Datei.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use ep_core::{
     Action, Change, ChangeContent, Field, History, Id, ObjectRef, Signature, Timestamp, Value,
     WallTime,
 };
-use ep_store::{Delivery, Store, StoreError};
+use ep_store::{Delivery, Store, StoreError, needs_migration, snapshot};
 use proptest::{collection::vec, prelude::*};
 use sqlx::{AssertSqlSafe, Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
@@ -117,6 +120,24 @@ async fn two_writers_save_the_same_change_only_once() {
     assert_eq!(a.outbox().await.unwrap().len(), 20);
 }
 
+/// Auf langsamen Laufwerken kann es dauern, bis alle anderen fertig sind.
+#[tokio::test]
+async fn saving_waits_for_a_slow_writer_instead_of_failing() {
+    let directory = TempDir::new().unwrap();
+    let store = Store::open(database(&directory)).await.unwrap();
+    let options = SqliteConnectOptions::new().filename(database(&directory));
+    let mut slow = SqliteConnection::connect_with(&options).await.unwrap();
+    let transaction = slow.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let release = async {
+        // Länger als die 5 Sekunden, die `sqlx` von sich aus wartet.
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        transaction.rollback().await.unwrap();
+    };
+    let changes = [text(1, "x")];
+    let (saved, ()) = tokio::join!(store.save(&changes, Delivery::Pending), release);
+    saved.unwrap();
+}
+
 #[tokio::test]
 async fn failed_save_keeps_nothing_of_the_group() {
     let directory = TempDir::new().unwrap();
@@ -163,7 +184,10 @@ async fn damaged_change_is_reported_and_not_skipped() {
             store.load().await.unwrap_err(),
             store.outbox().await.unwrap_err(),
         ] {
-            let StoreError::Damaged { number, column: c } = error else {
+            let StoreError::Damaged {
+                number, column: c, ..
+            } = error
+            else {
                 panic!("{column}: {error:?}");
             };
             assert_eq!((number, c), (2, column));
@@ -207,6 +231,7 @@ fn any_change() -> impl Strategy<Value = Change> {
             value,
         }),
         1 => Just(Action::Delete),
+        1 => Just(Action::Restore),
     ];
     let timestamp = (
         prop_oneof![0..3u64, any::<u64>(), Just(u64::MAX)],
@@ -306,5 +331,161 @@ proptest! {
             store.close().await;
             Ok(())
         })?;
+    }
+}
+
+#[tokio::test]
+async fn snapshot_copies_an_open_database_without_replacing_anything() {
+    let directory = TempDir::new().unwrap();
+    let target = directory.path().join("copy.db");
+    let store = Store::open(database(&directory)).await.unwrap();
+    let (first, second) = ([text(1, "eins")], [text(2, "zwei")]);
+    store.save(&first, Delivery::Confirmed).await.unwrap();
+    store.save(&second, Delivery::Pending).await.unwrap();
+
+    snapshot(&database(&directory), &target).await.unwrap();
+    store
+        .save(&[text(3, "danach")], Delivery::Pending)
+        .await
+        .unwrap();
+    assert!(!needs_migration(&target).await.unwrap());
+    let copy = Store::open(&target).await.unwrap();
+    copy.check_everything().await.unwrap();
+    assert_eq!(copy.load().await.unwrap().iter().count(), 2);
+    assert_eq!(copy.outbox().await.unwrap(), second);
+    copy.close().await;
+
+    let before = std::fs::read(&target).unwrap();
+    assert!(snapshot(&database(&directory), &target).await.is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), before);
+
+    let missing = directory.path().join("missing.db");
+    let target = directory.path().join("other.db");
+    assert!(snapshot(&missing, &target).await.is_err());
+    assert!(needs_migration(&missing).await.is_err());
+    assert!(!missing.exists());
+}
+
+#[tokio::test]
+async fn full_check_finds_unreadable_changes_and_damaged_pages() {
+    let directory = TempDir::new().unwrap();
+    let path = database(&directory);
+    let store = Store::open(&path).await.unwrap();
+    let changes: Vec<_> = (1..=500).map(|id| text(id, "Wert")).collect();
+    store.save(&changes, Delivery::Confirmed).await.unwrap();
+    store.check_everything().await.unwrap();
+    execute(&path, "UPDATE changes SET action = 99 WHERE number = 400").await;
+    assert!(matches!(
+        store.check_everything().await,
+        Err(StoreError::Damaged { number: 400, .. })
+    ));
+    store.close().await;
+
+    // Der Index passt nicht mehr zur Tabelle.
+    let options = SqliteConnectOptions::new().filename(&path);
+    let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+    let page: i64 =
+        sqlx::query_scalar("SELECT rootpage FROM sqlite_master WHERE name = 'changes_by_object'")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    connection.close().await.unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    let start = (page as usize - 1) * 4096;
+    bytes[start..start + 4096].fill(0);
+    std::fs::write(&path, bytes).unwrap();
+    let store = Store::open(&path).await.unwrap();
+    assert!(matches!(
+        store.check_everything().await,
+        Err(StoreError::Corrupt { .. } | StoreError::Database(_))
+    ));
+}
+
+#[tokio::test]
+async fn write_is_based_on_the_latest_state_and_all_or_nothing() {
+    let directory = TempDir::new().unwrap();
+    let store = Store::open(database(&directory)).await.unwrap();
+    store
+        .save(&[text(1, "eins")], Delivery::Confirmed)
+        .await
+        .unwrap();
+
+    let refused = store
+        .save_planned(|_| Err::<Vec<Change>, _>("nein"))
+        .await
+        .unwrap();
+    assert_eq!(refused, Err("nein"));
+    assert_eq!(store.load().await.unwrap().iter().count(), 1);
+
+    let written = store
+        .save_planned(|history| {
+            assert_eq!(history.iter().count(), 1);
+            Ok::<_, ()>(vec![text(2, "zwei"), text(3, "drei")])
+        })
+        .await
+        .unwrap();
+    assert_eq!(written, Ok(()));
+    let waiting = store.outbox().await.unwrap();
+    assert_eq!(waiting, [text(2, "zwei"), text(3, "drei")]);
+    assert_eq!(store.load().await.unwrap().iter().count(), 3);
+}
+
+/// Zwei gleichzeitig laufende Apps dürfen sich nicht überholen.
+#[tokio::test(flavor = "multi_thread")]
+async fn parallel_writes_see_each_other() {
+    let directory = TempDir::new().unwrap();
+    let mut tasks = Vec::new();
+    for task in 0..4_u128 {
+        let store = Store::open(database(&directory)).await.unwrap();
+        tasks.push(tokio::spawn(async move {
+            for round in 0..5 {
+                let plan = |history: &History| {
+                    let count = history.iter().count();
+                    Ok::<_, ()>(vec![text(task * 100 + round, &count.to_string())])
+                };
+                store.save_planned(plan).await.unwrap().unwrap();
+            }
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+    let store = Store::open(database(&directory)).await.unwrap();
+    // Jeder Schreiber hat eine andere Zahl vorgefunden, keiner einen alten Stand.
+    let found: std::collections::BTreeSet<_> = store
+        .outbox()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|change| match change.content.action {
+            Action::Set {
+                value: Value::Text(count),
+                ..
+            } => count.parse::<usize>().unwrap(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(found, (0..20).collect());
+}
+
+/// Schließen mehrere Verbindungen im selben Moment, räumt SQLite nicht auf.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn only_the_database_itself_is_left_after_closing() {
+    let directories: Vec<_> = (0..64).map(|_| TempDir::new().unwrap()).collect();
+    let rounds = directories.iter().map(|directory| {
+        let path = database(directory);
+        tokio::spawn(async move {
+            let store = Store::open(path).await.unwrap();
+            store.check_everything().await.unwrap();
+            store.close().await;
+        })
+    });
+    for round in rounds.collect::<Vec<_>>() {
+        round.await.unwrap();
+    }
+    for directory in &directories {
+        let files = std::fs::read_dir(directory.path()).unwrap();
+        let paths: Vec<_> = files.map(|entry| entry.unwrap().path()).collect();
+        assert_eq!(paths, [database(directory)]);
     }
 }

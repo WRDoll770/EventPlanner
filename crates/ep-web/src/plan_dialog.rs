@@ -82,14 +82,14 @@ pub fn PlanDialog(project: Id) -> impl IntoView {
                                 return Err("Das Projekt wurde inzwischen gelöscht.".to_owned());
                             }
                             let mut changes = Vec::new();
-                            for ((&material, &quantity), id) in wanted.iter().zip(ids) {
+                            for ((&material, &quantity), id) in wanted.iter().zip(&ids) {
                                 if StockItem::find(history, material).is_none() {
                                     return Err(
                                         "Gewähltes Material wurde inzwischen gelöscht.".to_owned()
                                     );
                                 }
                                 changes.extend(PackingEntry::plan(
-                                    history, project, material, quantity, id,
+                                    history, project, material, quantity, *id,
                                 ));
                             }
                             Ok(changes)

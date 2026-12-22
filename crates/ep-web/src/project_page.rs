@@ -3,9 +3,13 @@ use leptos::prelude::*;
 
 use crate::{
     browser::today,
+    calendar::ExportButton,
+    checklist::ProjectChecklistView,
+    dmx::DmxPage,
     field_history::{FieldTools, has_history},
     format,
     packing_list::PackingList,
+    power::PowerPage,
     project_list::{display_name, location_text},
     route::Route,
     state::{Deletion, Dialog, app_state},
@@ -16,6 +20,8 @@ use crate::{
 pub enum Tab {
     Overview,
     PackingList,
+    Power,
+    Dmx,
 }
 
 #[component]
@@ -34,12 +40,18 @@ pub fn ProjectPage(id: Id, tab: Tab) -> impl IntoView {
             <nav class="tabs" aria-label="Bereiche des Projekts">
                 <TabLink route=Route::Project(id) text="Überblick" on=tab == Tab::Overview />
                 <TabLink route=Route::PackingList(id) text="Packliste" on=tab == Tab::PackingList />
+                <TabLink route=Route::Power(id) text="Strom" on=tab == Tab::Power />
+                <TabLink route=Route::Dmx(id) text="DMX" on=tab == Tab::Dmx />
             </nav>
             {match tab {
-                Tab::Overview => {
-                    (move || project.get().map(|project| view! { <Overview project /> })).into_any()
+                Tab::Overview => view! {
+                    {move || project.get().map(|project| view! { <Overview project /> })}
+                    <ProjectChecklistView project=id />
                 }
+                .into_any(),
                 Tab::PackingList => view! { <PackingList project=id /> }.into_any(),
+                Tab::Power => view! { <PowerPage project=id /> }.into_any(),
+                Tab::Dmx => view! { <DmxPage project=id /> }.into_any(),
             }}
         </Show>
     }
@@ -80,7 +92,7 @@ fn Overview(project: Project) -> impl IntoView {
     let state = app_state();
     let object = Project::object(project.id);
     let tools = move |field: ProjectField| {
-        view! { <dd class="tools"><FieldTools object field=field.to_field() /></dd> }
+        view! { <dd class="field-tools"><FieldTools object field=field.to_field() /></dd> }
     };
     // Auch eine geleerte Notiz bleibt stehen, sonst käme niemand an ihren Verlauf.
     let shows_note =
@@ -131,6 +143,7 @@ fn Overview(project: Project) -> impl IntoView {
                     }
                 })}
         </dl>
+        <div><ExportButton project=project.id /></div>
     }
 }
 

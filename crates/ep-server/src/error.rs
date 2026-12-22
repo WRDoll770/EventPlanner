@@ -1,0 +1,276 @@
+use axum::{
+    Json,
+    http::{HeaderValue, StatusCode, header::RETRY_AFTER},
+    response::{Html, IntoResponse, Response},
+};
+use ep_core::{Denied, InvalidAccountName, MustWait, SetupAlreadyCompleted};
+use ep_store::StoreError;
+use ep_sync::{client::BadAddress, peer::PeerFault};
+use serde_json::json;
+use tracing::error;
+
+use crate::main_servers::LinkError;
+
+/// Warum eine Anfrage scheitert. Der Text geht an die Person vor dem Gerät.
+#[derive(Debug)]
+pub enum ApiError {
+    /// Kein lesbares JSON mit genau den erwarteten Angaben.
+    BadBody(StatusCode),
+    /// Die Angaben hinter dem Fragezeichen der Adresse stimmen nicht.
+    BadQuery,
+    /// Die Anfrage kommt von einer fremden Website.
+    ForeignSite,
+    WrongSetupCode,
+    SetupCompleted(SetupAlreadyCompleted),
+    InvalidName(InvalidAccountName),
+    PasswordLength,
+    AppPasswordLabel,
+    UnknownAppPassword,
+    NameTaken,
+    /// Nur für Admins, sonst verriete die Antwort, welche Konten es gibt.
+    UnknownAccount,
+    /// Passwort neu setzen und Sperren gehen nur bei lokalen Konten.
+    NotLocalAccount,
+    /// Nur nach dem richtigen Passwort.
+    AccountBlocked,
+    /// Sagt absichtlich nicht, ob es den Namen gibt.
+    WrongLogin,
+    WrongCurrentPassword,
+    MustWait(MustWait),
+    NotSignedIn,
+    Denied(Denied),
+    Busy,
+    /// Diese Adresse spricht nur WebSocket.
+    NeedsWebSocket,
+    /// Das Konto meldet sich über den OIDC-Anbieter an.
+    NoLocalPassword,
+    /// Es ist kein OIDC-Anbieter eingestellt.
+    OidcNotConfigured,
+    /// Zu der Adresse, unter der der Browser den Server aufruft, ist keine
+    /// Rücksprungadresse eingestellt.
+    OidcUnknownAddress,
+    /// Anmeldung nicht in diesem Browser begonnen oder zu lange her.
+    OidcAttemptMissing,
+    OidcUnavailable,
+    /// Abgebrochen oder abgelehnt. Der Grund steht nur im Protokoll.
+    OidcFailed,
+    /// Der Anbieter kennt den Client nicht oder das Secret ist falsch.
+    OidcClientRejected,
+    /// Eine Angabe in den Einstellungen des Anbieters ist unbrauchbar.
+    InvalidOidcSetting(&'static str),
+    /// Der erste Schritt des Tests ist gescheitert, mit dem Grund.
+    OidcProviderUnusable(&'static str),
+    /// Es gibt keine gespeicherten Einstellungen, die noch nicht gelten.
+    OidcNoDraft,
+    /// Vor dem Aktivieren muss eine Probeanmeldung klappen.
+    OidcNotTested,
+    /// Die Probeanmeldung gehört nicht zu den aktuellen Einstellungen.
+    OidcTrialOutdated,
+    /// Dieser Server ist Server 2. Mit der Adresse von Server 1.
+    SecondServer(String),
+    BadAddress(BadAddress),
+    /// Der zweite Hauptserver lässt sich nicht verbinden.
+    NotConnected(LinkError),
+    /// Die Ursache steht nur im Protokoll.
+    Internal,
+}
+
+impl ApiError {
+    pub fn internal(cause: &(dyn std::error::Error + 'static)) -> Self {
+        error!(error = cause, "Eine Anfrage ist fehlgeschlagen");
+        Self::Internal
+    }
+
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::BadBody(status) => *status,
+            Self::InvalidName(_)
+            | Self::PasswordLength
+            | Self::AppPasswordLabel
+            | Self::InvalidOidcSetting(_)
+            | Self::OidcProviderUnusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::BadQuery | Self::OidcAttemptMissing | Self::OidcUnknownAddress => {
+                StatusCode::BAD_REQUEST
+            }
+            Self::OidcNotConfigured => StatusCode::NOT_FOUND,
+            Self::WrongLogin | Self::NotSignedIn | Self::OidcFailed | Self::OidcClientRejected => {
+                StatusCode::UNAUTHORIZED
+            }
+            Self::ForeignSite
+            | Self::WrongSetupCode
+            | Self::WrongCurrentPassword
+            | Self::AccountBlocked
+            | Self::Denied(_) => StatusCode::FORBIDDEN,
+            Self::UnknownAccount | Self::NotLocalAccount | Self::UnknownAppPassword => {
+                StatusCode::NOT_FOUND
+            }
+            Self::SetupCompleted(_)
+            | Self::NameTaken
+            | Self::NoLocalPassword
+            | Self::OidcNoDraft
+            | Self::OidcNotTested
+            | Self::OidcTrialOutdated => StatusCode::CONFLICT,
+            Self::MustWait(_) => StatusCode::TOO_MANY_REQUESTS,
+            Self::NeedsWebSocket => StatusCode::UPGRADE_REQUIRED,
+            Self::Busy | Self::OidcUnavailable | Self::SecondServer(_) => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+            Self::BadAddress(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::NotConnected(error) => match error {
+                LinkError::Role(_) | LinkError::Fault(PeerFault::AlreadySetUp) => {
+                    StatusCode::CONFLICT
+                }
+                LinkError::Fault(PeerFault::WrongCode) => StatusCode::FORBIDDEN,
+                _ => StatusCode::BAD_GATEWAY,
+            },
+            Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    fn message(&self) -> String {
+        let text = match self {
+            Self::BadBody(_) => "Die Anfrage ist kein JSON mit genau den erwarteten Angaben",
+            Self::BadQuery => "Die Angaben in der Adresse stimmen nicht",
+            Self::ForeignSite => "Anfragen von anderen Websites sind nicht erlaubt",
+            Self::WrongSetupCode => {
+                "Der Einmalcode stimmt nicht. Er steht im Protokoll des Servers"
+            }
+            Self::SetupCompleted(error) => return error.to_string(),
+            Self::InvalidName(error) => return error.to_string(),
+            Self::PasswordLength => "Das Passwort muss 12 bis 256 Zeichen lang sein",
+            Self::AppPasswordLabel => {
+                "Bitte gib an, wofür das App-Passwort ist, mit höchstens 64 Zeichen"
+            }
+            Self::UnknownAppPassword => "Dieses App-Passwort gibt es nicht",
+            Self::NameTaken => "Diesen Namen gibt es schon",
+            Self::UnknownAccount => "Dieses Konto gibt es nicht",
+            Self::NotLocalAccount => "Dieses lokale Konto gibt es nicht",
+            Self::AccountBlocked => "Dieses Konto ist gesperrt. Bitte wende dich an einen Admin",
+            Self::WrongLogin => "Name oder Passwort ist falsch",
+            Self::WrongCurrentPassword => "Das bisherige Passwort ist falsch",
+            Self::MustWait(error) => return error.to_string(),
+            Self::NotSignedIn => "Bitte melde dich an",
+            Self::Denied(error) => return error.to_string(),
+            Self::Busy => "Der Server ist gerade ausgelastet. Bitte versuch es gleich noch einmal",
+            Self::NeedsWebSocket => "Diese Adresse ist nur für den Abgleich der Apps",
+            Self::NoLocalPassword => {
+                "Dieses Konto hat hier kein Passwort. Ändere es dort, wo du dich anmeldest"
+            }
+            Self::OidcNotConfigured => "Hier gibt es nur die Anmeldung mit Name und Passwort",
+            Self::OidcUnknownAddress => {
+                "Unter dieser Adresse ist die Anmeldung nicht eingerichtet. \
+                 Bitte gib dem Admin Bescheid"
+            }
+            Self::OidcAttemptMissing => {
+                "Die Anmeldung hat zu lange gedauert. Bitte melde dich noch einmal an"
+            }
+            Self::OidcUnavailable => {
+                "Der Anmeldedienst ist gerade nicht erreichbar. \
+                 Mit Name und Passwort eines lokalen Kontos geht die Anmeldung weiterhin"
+            }
+            Self::OidcFailed => "Die Anmeldung hat nicht geklappt. Bitte versuch es noch einmal",
+            Self::OidcClientRejected => {
+                "Der Anmeldedienst lehnt diesen Server ab. Wahrscheinlich stimmt in den \
+                 Einstellungen das Client-Secret nicht. Bitte gib dem lokalen Admin Bescheid"
+            }
+            Self::InvalidOidcSetting(reason) | Self::OidcProviderUnusable(reason) => reason,
+            Self::OidcNoDraft => "Es gibt keine neuen Einstellungen. Bitte speichere sie zuerst",
+            Self::OidcNotTested => {
+                "Die neuen Einstellungen sind noch nicht getestet. \
+                 Bitte mach zuerst die Probeanmeldung"
+            }
+            Self::OidcTrialOutdated => {
+                "Diese Probeanmeldung gilt nicht mehr. Bitte starte sie noch einmal"
+            }
+            Self::SecondServer(first) => {
+                return format!(
+                    "Dieser Server hält nur eine Kopie. Bitte nutze den Hauptserver {first}"
+                );
+            }
+            Self::BadAddress(error) => return error.to_string(),
+            Self::NotConnected(error) => return error.to_string(),
+            Self::Internal => "Auf dem Server ist ein Fehler aufgetreten",
+        };
+        text.to_owned()
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let body = Json(json!({ "error": self.message() }));
+        let mut response = (self.status(), body).into_response();
+        if let Self::MustWait(wait) = self {
+            let seconds = HeaderValue::from(wait.as_whole_seconds());
+            response.headers_mut().insert(RETRY_AFTER, seconds);
+        }
+        response
+    }
+}
+
+/// Fehler auf einer Seite, die der Browser direkt öffnet. Dort steht statt JSON ein
+/// lesbarer Text.
+pub struct PageError(ApiError);
+
+impl<T: Into<ApiError>> From<T> for PageError {
+    fn from(error: T) -> Self {
+        Self(error.into())
+    }
+}
+
+impl IntoResponse for PageError {
+    fn into_response(self) -> Response {
+        // Die Meldungen sind feste Texte und enthalten nichts aus der Anfrage.
+        let page = format!(
+            "<!doctype html>\n<html lang=\"de\">\n<meta charset=\"utf-8\">\n\
+             <meta name=\"viewport\" content=\"width=device-width\">\n\
+             <title>Anmeldung</title>\n<p>{}.</p>\n<p><a href=\"/\">Zur Startseite</a></p>\n",
+            self.0.message()
+        );
+        (self.0.status(), Html(page)).into_response()
+    }
+}
+
+impl From<StoreError> for ApiError {
+    fn from(error: StoreError) -> Self {
+        Self::internal(&error)
+    }
+}
+
+impl From<LinkError> for ApiError {
+    fn from(error: LinkError) -> Self {
+        match error {
+            LinkError::Store(error) => error.into(),
+            error => Self::NotConnected(error),
+        }
+    }
+}
+
+impl From<BadAddress> for ApiError {
+    fn from(error: BadAddress) -> Self {
+        Self::BadAddress(error)
+    }
+}
+
+impl From<SetupAlreadyCompleted> for ApiError {
+    fn from(error: SetupAlreadyCompleted) -> Self {
+        Self::SetupCompleted(error)
+    }
+}
+
+impl From<InvalidAccountName> for ApiError {
+    fn from(error: InvalidAccountName) -> Self {
+        Self::InvalidName(error)
+    }
+}
+
+impl From<MustWait> for ApiError {
+    fn from(error: MustWait) -> Self {
+        Self::MustWait(error)
+    }
+}
+
+impl From<Denied> for ApiError {
+    fn from(error: Denied) -> Self {
+        Self::Denied(error)
+    }
+}

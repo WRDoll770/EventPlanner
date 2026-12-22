@@ -57,9 +57,14 @@ impl StockUnit {
         if state.is_deleted() {
             return None;
         }
+        Self::read(id, state)
+    }
+
+    /// Die Angaben, auch wenn es gelöscht ist.
+    pub(crate) fn read(id: Id, state: &ObjectState<'_>) -> Option<Self> {
         let value = |field: Field| match &state.fields.get(&field)?.current.action {
             Action::Set { value, .. } => Some(value),
-            Action::Delete => None,
+            Action::Delete | Action::Restore => None,
         };
         let text = |field: UnitField| match value(field.to_field()) {
             Some(Value::Text(text)) => text.as_str(),

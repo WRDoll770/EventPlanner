@@ -1,10 +1,16 @@
 // Gemeinsame Teile der Klicktests für die fertig gebaute Website in Chromium.
-// Vorher bauen: trunk build --release (im Ordner crates/ep-web)
+// Vorher bauen: trunk build --release (im Ordner crates/ep-web) und
+// cargo build --package ep-server
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 export const DIST = new URL("../dist/", import.meta.url);
@@ -15,7 +21,7 @@ before(async () => { browser = await chromium.launch(); });
 after(() => browser.close());
 
 /** Liefert die Website aus. `replaced` ersetzt einzelne Dateien. */
-async function serve() {
+async function serveFiles() {
   const replaced = new Map();
   const server = createServer(async (request, response) => {
     const path = request.url === "/" ? "index.html" : request.url.slice(1);
@@ -34,11 +40,60 @@ async function serve() {
   return { url: `http://127.0.0.1:${server.address().port}/`, replaced, stop };
 }
 
+const SERVER = new URL("../../../target/debug/ep-server", import.meta.url);
+
+/**
+ * Startet den echten Hauptserver mit leerer Datenbank. `code` richtet ihn ein.
+ * `data` ist sein Datenordner. Nach `halt` startet `restart` ihn unter derselben Adresse wieder.
+ */
+export async function serveApp() {
+  const data = await mkdtemp(join(tmpdir(), "ep-web-e2e-"));
+  let process;
+  const start = async (listen) => {
+    const env = { EP_LISTEN: listen, EP_DATA_DIR: data, EP_WEB_DIR: fileURLToPath(DIST), NO_COLOR: "1" };
+    process = spawn(fileURLToPath(SERVER), { env });
+    let log = "";
+    return new Promise((resolve, reject) => {
+      const read = (part) => {
+        log += part;
+        const address = log.match(/127\.0\.0\.1:\d+/)?.[0];
+        const code = log.match(/Einmalcode[^:]*: (\S+)/)?.[1];
+        if (address && (code || listen !== ANY_PORT)) resolve({ address, code });
+      };
+      process.stdout.on("data", read);
+      process.stderr.on("data", read);
+      process.on("error", reject);
+      // Ohne Frist bliebe der ganze Lauf stehen, wenn sich der Text ändert.
+      setTimeout(() => reject(new Error(`Der Server wird nicht bereit: ${log}`)), 20_000).unref();
+      process.on("exit", () => reject(new Error(`Der Server ist beendet: ${log}`)));
+    });
+  };
+  const halt = async () => {
+    if (process.exitCode !== null || process.signalCode !== null) return;
+    const exit = once(process, "exit");
+    process.kill("SIGKILL");
+    await exit;
+  };
+  const { address, code } = await start(ANY_PORT);
+  return {
+    url: `http://${address}/`,
+    code,
+    data,
+    halt,
+    restart: () => start(address),
+    stop: async () => {
+      await halt();
+      await rm(data, { recursive: true });
+    },
+  };
+}
+const ANY_PORT = "127.0.0.1:0";
+
 /**
  * Startet mit leerem Browserspeicher. Unerwartete Fehler lassen den Test scheitern.
  * `anotherBrowser` liefert einen zweiten Browser mit eigenem Speicher.
  */
-export function scenario(name, run, options = {}) {
+export function scenario(name, run, { serve = serveFiles, ...options } = {}) {
   test(name, async () => {
     const server = await serve();
     const contexts = [];
@@ -79,6 +134,33 @@ export async function createProject(page, { name, location = "", first = "2027-0
   await heading(page, name).waitFor();
 }
 
+export const nav = (page, name) => page.getByRole("navigation", { name: "Hauptmenü" }).getByRole("link", { name }).click();
+
+export async function createStock(page, { title, quantity, place = "", specifics = "" }) {
+  await nav(page, "Material");
+  await button(page, "Neues Material").click();
+  await page.getByLabel("Titel", { exact: true }).fill(title);
+  await page.getByLabel("Stückzahl").fill(String(quantity));
+  await page.getByLabel("Standort", { exact: true }).fill(place);
+  await page.getByLabel("Besonderheiten").fill(specifics);
+  await button(page, "Anlegen").click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+}
+
+export async function openProject(page, name) {
+  await nav(page, "Projekte");
+  await page.getByRole("link", { name: new RegExp(name) }).click();
+  await heading(page, name).waitFor();
+}
+
+/** Drei Schritte ab der Projektseite: öffnen, Menge eingeben, bestätigen. */
+export async function plan(page, title, quantity) {
+  await button(page, "Material einplanen").click();
+  await page.getByRole("dialog").getByLabel(title).fill(String(quantity));
+  await button(page, "Einplanen").click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+}
+
 /** Prüft, dass nichts übersteht und alles groß genug zum Tippen ist. */
 export async function assertFitsPhone(page) {
   const problems = await page.evaluate(() => {
@@ -88,9 +170,61 @@ export async function assertFitsPhone(page) {
       // Bei Haken zählt die ganze Beschriftung, denn sie lässt sich mit antippen.
       const target = element.matches("[type=checkbox], [type=radio]") ? element.closest("label") : element;
       const { height, width, right } = target.getBoundingClientRect();
-      if (width > 0 && (height < 44 || right > innerWidth)) found.push(element.outerHTML.slice(0, 80));
+      const isCut = element.matches("a, button") && element.scrollWidth > element.clientWidth + 1;
+      if (width > 0 && (height < 44 || right > innerWidth || isCut)) found.push(element.outerHTML.slice(0, 80));
     }
     return found;
   });
   assert.deepEqual(problems, []);
 }
+
+export const PASSWORD = "nur-fuer-diesen-test";
+
+/** Legt den Admin Kim über die Seite an. Danach ist Kim angemeldet. */
+export async function setUp(page, server) {
+  await heading(page, "Server einrichten").waitFor();
+  await page.getByLabel("Einmalcode").fill(server.code);
+  await page.getByLabel("Name").fill("Kim");
+  await page.getByLabel("Passwort, mindestens 12 Zeichen").fill(PASSWORD);
+  await page.getByLabel("Passwort wiederholen").fill(PASSWORD);
+  await button(page, "Einrichten").click();
+  await heading(page, "Projekte").waitFor();
+}
+
+export async function signIn(page, name, password = PASSWORD) {
+  await heading(page, "Anmelden").waitFor();
+  await page.getByLabel("Name").fill(name);
+  await page.getByLabel("Passwort").fill(password);
+  await button(page, "Anmelden").click();
+}
+
+export const signOut = async (page, confirm) => {
+  await button(page, "Abmelden").click();
+  await page.getByRole("dialog").getByRole("button", { name: confirm }).click();
+  await heading(page, "Anmelden").waitFor();
+};
+
+/** Legt über die Schnittstelle ein weiteres Konto an, eine Seite dafür fehlt noch. */
+/** Schaltet als angemeldeter Admin ein Recht ein. */
+export const grant = (page, name, permission) =>
+  page.evaluate(
+    async ([name, permission]) => {
+      const accounts = await (await fetch("api/accounts")).json();
+      const account = accounts.find((one) => one.name === name).id;
+      const headers = { "content-type": "application/json" };
+      const body = JSON.stringify({ account, permission, enabled: true });
+      const answer = await fetch("api/accounts/permission", { method: "PUT", headers, body });
+      if (!answer.ok) throw new Error(`Status ${answer.status}`);
+    },
+    [name, permission],
+  );
+
+export const createAccount = (page, name) =>
+  page.evaluate(
+    async ([name, password]) => {
+      const headers = { "content-type": "application/json" };
+      const answer = await fetch("api/accounts", { method: "POST", headers, body: JSON.stringify({ name, password }) });
+      if (!answer.ok) throw new Error(`Status ${answer.status}`);
+    },
+    [name, PASSWORD],
+  );

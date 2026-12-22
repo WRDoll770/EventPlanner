@@ -1,7 +1,7 @@
 use proptest::prelude::*;
 
 use super::*;
-use crate::{Change, WallTime};
+use crate::{Change, ChangeContent, ConflictView, WallTime};
 
 const PROJECT: Id = Id::from_u128(1);
 const OTHER: Id = Id::from_u128(2);
@@ -238,4 +238,63 @@ proptest! {
         let expected = Project::find(&history_with(PROJECT, &new), PROJECT);
         prop_assert_eq!(Project::find(&history, PROJECT), expected);
     }
+}
+
+#[test]
+fn resolved_projects_follow_decisions_and_deletions() {
+    let mut history = history_with(PROJECT, &draft());
+    for (project, name) in [(OTHER, "Sommerfest"), (Id::from_u128(3), "Gelöscht")] {
+        let draft = ProjectDraft {
+            name: name.to_owned(),
+            ..draft()
+        };
+        let actions = draft.check().unwrap().create();
+        apply(&mut history, Project::object(project), actions);
+    }
+    apply(
+        &mut history,
+        Project::object(Id::from_u128(3)),
+        vec![Action::Delete],
+    );
+    // Zwei Personen benennen dasselbe Projekt gleichzeitig um, eine davon darf
+    // Konflikte entscheiden.
+    let admin = Id::from_u128(201);
+    let object = Project::object(PROJECT);
+    let renames =
+        [(admin, "Von der Leitung", 2), (AUTHOR, "Neuer", 3)].map(|(author, name, time)| {
+            let action = set(ProjectField::Name, text_value(name));
+            let time = WallTime::from_unix_millis(time);
+            let id = Id::from_u128(5_000 + author.as_u128());
+            history
+                .next_change(id, time, DEVICE, author, object, action)
+                .unwrap()
+        });
+    for content in &renames {
+        history.insert(Change {
+            content: content.clone(),
+            signature: None,
+        });
+    }
+    let may_resolve = |change: &ChangeContent| change.author == admin;
+    let mut decisions = crate::Decisions::default();
+    let names = |decisions: &crate::Decisions| -> Vec<String> {
+        let view = ConflictView::new(&history, decisions, &may_resolve);
+        let projects = Project::all(&view.current());
+        projects.into_iter().map(|project| project.name).collect()
+    };
+    // Ohne Konflikte gälte der neueste Stand.
+    assert_eq!(Project::find(&history, PROJECT).unwrap().name, "Neuer");
+    assert_eq!(names(&decisions), ["Sommerfest", "Von der Leitung"]);
+
+    let view = ConflictView::new(&history, &decisions, &may_resolve);
+    let choice = view
+        .object(object)
+        .unwrap()
+        .answer(&crate::Answer::KeepUser(AUTHOR), admin)
+        .unwrap()
+        .remove(0);
+    let time = WallTime::from_unix_millis(4);
+    let decision = view.decide(choice, time, DEVICE, admin).unwrap();
+    decisions.insert_confirmed(decision);
+    assert_eq!(names(&decisions), ["Neuer", "Sommerfest"]);
 }

@@ -10,6 +10,7 @@ use std::{
 };
 
 use ep_core::Id;
+use tokio::sync::watch;
 
 use crate::{ContentHash, FileStoreError};
 
@@ -32,8 +33,8 @@ pub struct FileLimits {
 /// `tokio::task::spawn_blocking`.
 ///
 /// Klone benutzen dieselbe Ablage. Ein zweites Programm kann den Ordner erst
-/// öffnen, wenn hier alle Klone, [`Upload`], [`StoredFile`] und [`Cleanup`]
-/// weg sind.
+/// öffnen, wenn hier alle Klone, [`Upload`], [`StoredFile`], [`Cleanup`] und
+/// [`KeepAll`] weg sind.
 #[derive(Clone, Debug)]
 pub struct FileStore {
     shared: Arc<Shared>,
@@ -45,6 +46,8 @@ struct Shared {
     uploads: PathBuf,
     limits: FileLimits,
     state: Mutex<State>,
+    /// Ändert sich, sobald ein Inhalt vollständig ist.
+    added: watch::Sender<()>,
     /// Hält die Sperre des Ordners. Das Betriebssystem löst sie auch nach
     /// einem Absturz.
     _lock: File,
@@ -61,6 +64,8 @@ struct State {
     /// gehalten wurde.
     cleanups: HashMap<u64, HashSet<ContentHash>>,
     next_cleanup: u64,
+    /// Anzahl der [`KeepAll`]. Solange es eines gibt, wird nichts entfernt.
+    keep_all: usize,
 }
 
 impl FileStore {
@@ -99,6 +104,7 @@ impl FileStore {
                 uploads,
                 limits,
                 state: Mutex::new(state),
+                added: watch::Sender::new(()),
                 _lock: lock,
             }),
         })
@@ -173,6 +179,19 @@ impl FileStore {
         }
     }
 
+    /// Alle vollständigen Inhalte mit ihrer Größe, ohne bestimmte Reihenfolge.
+    pub fn list(&self) -> Result<Vec<(ContentHash, u64)>, FileStoreError> {
+        Ok(entries::<ContentHash>(&self.shared.contents)?
+            .into_iter()
+            .map(|(hash, metadata)| (hash, metadata.len()))
+            .collect())
+    }
+
+    /// Meldet sich, sobald ein Inhalt vollständig dazugekommen ist.
+    pub fn added(&self) -> watch::Receiver<()> {
+        self.shared.added.subscribe()
+    }
+
     /// Beginnt, nicht mehr verwendete Inhalte zu entfernen.
     ///
     /// Die Reihenfolge ist wichtig: erst diesen Aufruf, dann nachsehen, welche
@@ -187,6 +206,18 @@ impl FileStore {
         Cleanup {
             shared: Arc::clone(&self.shared),
             number,
+        }
+    }
+
+    /// Verhindert, dass Inhalte entfernt werden, solange das Ergebnis lebt.
+    ///
+    /// Für ein stimmiges Backup gilt diese Reihenfolge: erst dieser Aufruf,
+    /// dann die Datenbank sichern, dann [`KeepAll::contents`]. Jeder Inhalt, den
+    /// die gesicherte Datenbank verwendet, ist dann in der Liste.
+    pub fn keep_all(&self) -> KeepAll {
+        self.shared.state().keep_all += 1;
+        KeepAll {
+            shared: Arc::clone(&self.shared),
         }
     }
 
@@ -339,6 +370,7 @@ impl Upload {
             self.shared.hold(&mut state, hash, size)
         };
         sync_folder(&self.shared.contents)?;
+        self.shared.added.send_replace(());
         Ok(stored)
     }
 
@@ -448,16 +480,42 @@ impl Cleanup {
     }
 
     fn is_protected(&self, state: &State, hash: &ContentHash) -> bool {
-        state
-            .cleanups
-            .get(&self.number)
-            .is_none_or(|seen| seen.contains(hash))
+        state.keep_all > 0
+            || state
+                .cleanups
+                .get(&self.number)
+                .is_none_or(|seen| seen.contains(hash))
     }
 }
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
         self.shared.state().cleanups.remove(&self.number);
+    }
+}
+
+/// Schützt alle Inhalte vor dem Aufräumen, siehe [`FileStore::keep_all`].
+#[derive(Debug)]
+pub struct KeepAll {
+    shared: Arc<Shared>,
+}
+
+impl KeepAll {
+    /// Alle vollständigen Inhalte, nach Prüfsumme sortiert.
+    pub fn contents(&self) -> Result<Vec<StoredFile>, FileStoreError> {
+        let mut stored = entries::<ContentHash>(&self.shared.contents)?;
+        stored.sort_unstable_by_key(|(hash, _)| *hash);
+        let mut state = self.shared.state();
+        Ok(stored
+            .into_iter()
+            .map(|(hash, metadata)| self.shared.hold(&mut state, hash, metadata.len()))
+            .collect())
+    }
+}
+
+impl Drop for KeepAll {
+    fn drop(&mut self) {
+        self.shared.state().keep_all -= 1;
     }
 }
 

@@ -1,0 +1,243 @@
+//! Das Verbinden von Server 1 zu Server 2, bis beide wissen, mit wem sie reden.
+
+use std::{error::Error, fmt, time::Duration};
+
+use ep_core::{RoleChangeError, SignedServerList, Term};
+use ep_store::{FileStoreError, Store, StoreError};
+use ep_sync::{
+    BadSignature, LastKnown, PublicKey, SecretKey,
+    peer::{
+        ConnectError, FirstMessage, Hex, Lost, PeerFault, PeerHandshake, PeerReceiver, PeerSender,
+        SUPPORTED_VERSIONS, SecondMessage, Side, connect,
+    },
+};
+use tokio::time::timeout;
+
+use crate::auth::random_bytes;
+
+/// So lange darf das Verbinden insgesamt dauern.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Server 2 hat sich ausgewiesen und Server 1 erkannt.
+pub struct Greeted {
+    pub sender: PeerSender,
+    pub receiver: PeerReceiver,
+    pub second: PublicKey,
+    pub lists: Vec<SignedServerList>,
+    pub last: Option<LastKnown>,
+}
+
+/// Woran Server 1 den anderen erkennt.
+#[derive(Clone, Copy)]
+pub enum Expected<'a> {
+    /// Am Schlüssel aus der Serverliste.
+    Key(ep_core::PublicKey),
+    /// Beim ersten Verbinden daran, dass er den Einmalcode kennt.
+    Code(&'a [u8]),
+}
+
+/// Verbindet sich und prüft den anderen Server. Vorher bekommt er nichts außer
+/// dem öffentlichen Schlüssel dieses Servers.
+pub async fn greet(
+    address: &str,
+    key: &SecretKey,
+    expected: Expected<'_>,
+) -> Result<Greeted, LinkError> {
+    timeout(SETUP_TIMEOUT, greet_unlimited(address, key, expected))
+        .await
+        .unwrap_or(Err(LinkError::Lost))
+}
+
+async fn greet_unlimited(
+    address: &str,
+    key: &SecretKey,
+    expected: Expected<'_>,
+) -> Result<Greeted, LinkError> {
+    let (mut sender, mut receiver) = connect(address).await?;
+    let first_nonce = random_bytes();
+    let hello = FirstMessage::Hello {
+        versions: SUPPORTED_VERSIONS.to_vec(),
+        schema: Store::SCHEMA_VERSION,
+        server: key.public(),
+        nonce: Hex(first_nonce),
+    };
+    sender.send(&hello).await?;
+    let SecondMessage::Welcome {
+        version,
+        server: second,
+        nonce,
+        signature,
+    } = receive(&mut receiver).await?
+    else {
+        return Err(LinkError::Protocol);
+    };
+    if !SUPPORTED_VERSIONS.contains(&version) {
+        return Err(PeerFault::Version.into());
+    }
+    let handshake = PeerHandshake {
+        offered: SUPPORTED_VERSIONS.to_vec(),
+        version,
+        schema: Store::SCHEMA_VERSION,
+        first: key.public(),
+        first_nonce,
+        second,
+        second_nonce: nonce.0,
+    };
+    handshake.verify(Side::Second, &signature)?;
+    let code = match expected {
+        Expected::Key(known) if known != second.into() => return Err(LinkError::OtherServer),
+        Expected::Key(_) => None,
+        Expected::Code(code) => Some(code),
+    };
+    let proof = FirstMessage::Proof {
+        signature: handshake.sign(Side::First, key),
+        code: code.map(|code| handshake.prove_code(Side::First, code)),
+    };
+    sender.send(&proof).await?;
+    let SecondMessage::Ready {
+        code: answer,
+        lists,
+        last,
+    } = receive(&mut receiver).await?
+    else {
+        return Err(LinkError::Protocol);
+    };
+    if let Some(code) = code {
+        let is_right =
+            answer.is_some_and(|proof| handshake.verify_code(Side::Second, code, &proof));
+        if !is_right {
+            return Err(LinkError::OtherServer);
+        }
+    }
+    Ok(Greeted {
+        sender,
+        receiver,
+        second,
+        lists,
+        last,
+    })
+}
+
+/// Schickt Serverlisten und wartet, bis Server 2 sie gespeichert hat.
+pub async fn send_lists(
+    sender: &mut PeerSender,
+    receiver: &mut PeerReceiver,
+    lists: Vec<SignedServerList>,
+) -> Result<(), LinkError> {
+    sender.send(&FirstMessage::Lists { lists }).await?;
+    match timeout(SETUP_TIMEOUT, receive(receiver)).await {
+        Ok(Ok(SecondMessage::ListsStored)) => Ok(()),
+        Ok(Ok(_)) => Err(LinkError::Protocol),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(LinkError::Lost),
+    }
+}
+
+/// Die nächste Nachricht. Nennt Server 2 einen Grund zum Trennen, ist das ein
+/// Fehler.
+pub async fn receive(receiver: &mut PeerReceiver) -> Result<SecondMessage, LinkError> {
+    match receiver.receive().await? {
+        SecondMessage::Fault { reason } => Err(reason.into()),
+        message => Ok(message),
+    }
+}
+
+/// Warum Server 1 nicht mit Server 2 verbunden ist.
+#[derive(Debug)]
+pub enum LinkError {
+    Unreachable(ConnectError),
+    Lost,
+    /// Unter der Adresse antwortet nicht der erwartete Server.
+    OtherServer,
+    BadSignature,
+    Protocol,
+    Fault(PeerFault),
+    /// Beide haben verschiedene Serverlisten mit derselben Nummer.
+    ListConflict(Term),
+    /// Server 2 kennt eine neuere Serverliste, etwa nach einer Beförderung.
+    NewerList,
+    Role(RoleChangeError),
+    Store(StoreError),
+    Files(FileStoreError),
+}
+
+impl fmt::Display for LinkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreachable(error) => error.fmt(f),
+            Self::Lost => Lost.fmt(f),
+            Self::OtherServer => {
+                f.write_str("Unter der Adresse von Server 2 antwortet ein anderer Server")
+            }
+            Self::BadSignature => BadSignature.fmt(f),
+            Self::Protocol => f.write_str("Server 2 antwortet unerwartet"),
+            Self::Fault(fault) => fault.fmt(f),
+            Self::ListConflict(term) => write!(
+                f,
+                "Beide Server haben verschiedene Serverlisten mit derselben Nummer ({}.{}). \
+                 Ein Admin muss entscheiden, welche gilt. Bis dahin wird nichts übertragen",
+                term.promotions, term.revision
+            ),
+            Self::NewerList => f.write_str(
+                "Server 2 hat eine neuere Serverliste. Dieser Server ist vielleicht nicht \
+                 mehr Server 1. Bis ein Admin das geklärt hat, wird nichts übertragen",
+            ),
+            Self::Role(error) => error.fmt(f),
+            Self::Store(error) => error.fmt(f),
+            Self::Files(error) => error.fmt(f),
+        }
+    }
+}
+
+impl Error for LinkError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Unreachable(error) => error.source(),
+            Self::Store(error) => error.source(),
+            Self::Files(error) => error.source(),
+            _ => None,
+        }
+    }
+}
+
+impl From<ConnectError> for LinkError {
+    fn from(error: ConnectError) -> Self {
+        Self::Unreachable(error)
+    }
+}
+
+impl From<Lost> for LinkError {
+    fn from(_: Lost) -> Self {
+        Self::Lost
+    }
+}
+
+impl From<BadSignature> for LinkError {
+    fn from(_: BadSignature) -> Self {
+        Self::BadSignature
+    }
+}
+
+impl From<PeerFault> for LinkError {
+    fn from(fault: PeerFault) -> Self {
+        Self::Fault(fault)
+    }
+}
+
+impl From<RoleChangeError> for LinkError {
+    fn from(error: RoleChangeError) -> Self {
+        Self::Role(error)
+    }
+}
+
+impl From<StoreError> for LinkError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl From<FileStoreError> for LinkError {
+    fn from(error: FileStoreError) -> Self {
+        Self::Files(error)
+    }
+}

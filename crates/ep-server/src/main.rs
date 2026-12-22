@@ -1,20 +1,52 @@
-use std::{env, error::Error, io, net::SocketAddr, process::ExitCode, time::Duration};
+use std::{
+    env,
+    error::Error,
+    ffi::OsStr,
+    io,
+    net::SocketAddr,
+    path::Path,
+    process::ExitCode,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
-use ep_server::{Config, listen_address, query_health, router, serve};
-use ep_store::Store;
+use ep_server::{
+    BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, Copier, DataDir, OidcSettings, SetupCode,
+    Website, backup,
+    backup::{BackupKey, Backups},
+    backup_is_needed, listen_address, open_database, query_health, reset_admin_password, router,
+    serve, watch_oidc_logins,
+};
+use ep_store::{FileLimits, FileStore};
 use tokio::{net::TcpListener, time::timeout};
+use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 /// Docker bricht 10 Sekunden nach dem Stoppsignal hart ab. Beides zusammen muss
 /// darunter bleiben.
 const REQUEST_GRACE: Duration = Duration::from_secs(6);
-const DATABASE_GRACE: Duration = Duration::from_secs(2);
+const DATABASE_GRACE: Duration = Duration::from_secs(1);
+const BACKUP_GRACE: Duration = Duration::from_secs(1);
+
+/// Noch nimmt der Server keine Dateien an. Die echten Grenzen legt fest, wer
+/// das Hochladen baut.
+const FILE_LIMITS: FileLimits = FileLimits {
+    max_file: u64::MAX,
+    max_total: u64::MAX,
+};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const USAGE: &str = "Aufruf:
-  ep-server          startet den Server
-  ep-server health   prüft, ob der Server auf diesem Rechner bereit ist
+  ep-server                 startet den Server
+  ep-server health          prüft, ob der Server auf diesem Rechner bereit ist
+  ep-server backup-key      erzeugt einen neuen Schlüssel für Backups
+  ep-server restore         zeigt alle vorhandenen Backups
+  ep-server restore DATEI   ersetzt alle Daten durch die aus dem Backup
+  ep-server reset-admin-password
+                            setzt das Passwort des lokalen Admins neu
 
-Die Einstellungen stehen in docs/server.md.";
+Die Einstellungen stehen in docs/server.md, alles zu Backups in docs/backup.md.";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -22,6 +54,13 @@ async fn main() -> ExitCode {
     let result = match arguments.as_slice() {
         [] => run().await,
         [command] if command == "health" => health().await,
+        [command] if command == "reset-admin-password" => reset().await,
+        [command] if command == "backup-key" => {
+            println!("{}", BackupKey::generate().expose());
+            Ok(())
+        }
+        [command] if command == "restore" => list_backups(),
+        [command, file] if command == "restore" => restore(file).await,
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -46,6 +85,10 @@ async fn health() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+async fn reset() -> Result<(), Box<dyn Error>> {
+    reset_admin_password(&Config::read(variable)?).await
+}
+
 async fn run() -> Result<(), Box<dyn Error>> {
     // Zuerst, damit auch ein Signal während des Starts sauber beendet.
     let shutdown = stop_signal()?;
@@ -55,25 +98,117 @@ async fn run() -> Result<(), Box<dyn Error>> {
         .with_ansi(false)
         .init();
 
-    // Nicht selbst anlegen: Bei einem Tippfehler begänne sonst unbemerkt ein
-    // leerer Server.
-    if !config.data_dir.is_dir() {
-        let path = config.data_dir.display();
-        return Err(format!("Das Datenverzeichnis {path} gibt es nicht").into());
+    let website = match &config.web_dir {
+        None => None,
+        Some(directory) => Some(Website::open(directory).ok_or_else(|| {
+            let path = directory.display();
+            format!("Im Ordner {path} liegt keine fertig gebaute Website")
+        })?),
+    };
+    let data = Arc::new(DataDir::lock(&config.data_dir)?);
+    data.check_complete()?;
+    let files = FileStore::open(data.files(), FILE_LIMITS)?;
+    let cancel = CancellationToken::new();
+    let backups = config
+        .backup
+        .map(|backup| Backups::new(backup, Arc::clone(&data), files.clone(), cancel.clone()));
+
+    let mut shutdown = Box::pin(shutdown);
+    if let Some(backups) = &backups
+        && backup_is_needed(&data, VERSION).await?
+    {
+        info!("Vor dem Update entsteht ein Backup. Der Server startet danach");
+        tokio::select! {
+            result = backups.run(SystemTime::now()) => result
+                .map_err(|error| {
+                    let error = with_causes(&error);
+                    format!("Ohne Backup vor dem Update startet der Server nicht: {error}")
+                })?
+                .log(),
+            () = &mut shutdown => {
+                cancel.cancel();
+                return Ok(());
+            }
+        }
     }
-    let store = Store::open(config.database()).await?;
+    let store = open_database(&data, VERSION).await?;
     let listener = bind(config.listen).await?;
     info!(
-        version = env!("CARGO_PKG_VERSION"),
+        version = VERSION,
         "Der Server läuft auf http://{}",
         listener.local_addr()?
     );
 
-    serve(listener, router(store.clone()), shutdown, REQUEST_GRACE).await?;
+    let setup_code = SetupCode::generate();
+    if store.initial_setup().await?.local_admin().is_none() {
+        // Ohne diesen Code geht es nicht weiter. Deshalb erscheint er auch, wenn
+        // `EP_LOG` nur Fehler zeigt.
+        println!(
+            "Der Server ist noch nicht eingerichtet. Einmalcode für die Einrichtung oder zum \
+             Verbinden als zweiter Hauptserver: {}",
+            setup_code.to_readable()
+        );
+    }
+    if backups.is_none() {
+        warn!("Es gibt keine Backups, weil {BACKUP_KEY} fehlt. Siehe docs/backup.md");
+    }
+    let backup_task = tokio::spawn(async move {
+        if let Some(backups) = backups {
+            backups.run_daily().await;
+        }
+    });
+    let oidc = OidcSettings::open(store.clone(), &config.data_dir, config.oidc).await?;
+    let watch = tokio::spawn(watch_oidc_logins(oidc.clone()));
+    let copier = Copier::new(store.clone(), files);
+    let router = router(store.clone(), setup_code, oidc, Arc::clone(&copier));
+    let copying = tokio::spawn(async move { copier.run().await });
+    let shutdown = async move {
+        shutdown.await;
+        // Ein laufendes Backup soll das Beenden nicht aufhalten.
+        cancel.cancel();
+    };
+    let router = match website {
+        Some(website) => website.serve_with(router),
+        None => router,
+    };
+    serve(listener, router, shutdown, REQUEST_GRACE).await?;
+    watch.abort();
+    // Server 2 holt den Rest nach dem nächsten Start.
+    copying.abort();
+    if timeout(BACKUP_GRACE, backup_task).await.is_err() {
+        warn!("Ein Backup war noch nicht abgebrochen. Den Rest entfernt das nächste");
+    }
     if timeout(DATABASE_GRACE, store.close()).await.is_err() {
         warn!("Die Datenbank war noch beschäftigt. Gespeichertes ist trotzdem sicher");
     }
     info!("Der Server ist beendet");
+    Ok(())
+}
+
+fn list_backups() -> Result<(), Box<dyn Error>> {
+    let folder = variable(BACKUP_DIR).ok_or(format!("Die Umgebungsvariable {BACKUP_DIR} fehlt"))?;
+    let backups = backup::list(Path::new(&folder))?;
+    if backups.is_empty() {
+        println!("In {folder} liegt noch kein Backup.");
+    }
+    for (_, path) in backups {
+        println!("{}", path.display());
+    }
+    Ok(())
+}
+
+async fn restore(file: &OsStr) -> Result<(), Box<dyn Error>> {
+    let config = Config::read(variable)?;
+    let Some(BackupConfig { key, .. }) = config.backup else {
+        return Err(format!("Die Umgebungsvariable {BACKUP_KEY} fehlt").into());
+    };
+    let data = DataDir::lock(config.data_dir)?;
+    println!("Das Backup wird geprüft und eingelesen. Das kann dauern.");
+    let restored = backup::restore(&data, Path::new(file), &key, SystemTime::now()).await?;
+    println!("Fertig: {} Dateien sind wiederhergestellt.", restored.files);
+    if let Some(replaced) = restored.replaced {
+        println!("Die bisherigen Daten liegen in {}.", replaced.display());
+    }
     Ok(())
 }
 

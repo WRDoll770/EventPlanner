@@ -6,7 +6,8 @@ use crate::{Id, Timestamp};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
     pub content: ChangeContent,
-    /// Kommt erst mit dem Abgleich dazu und bezieht sich auf `content`.
+    /// Unterschrift des Geräts. Sie bezieht sich auf `content` mit dem
+    /// Zeitstempel, den das Gerät vergeben hat, siehe [`crate::Accepted`].
     pub signature: Option<Signature>,
 }
 
@@ -51,6 +52,11 @@ pub enum Action {
     Set { field: Field, value: Value },
     /// Löscht das ganze Objekt.
     Delete,
+    /// Hebt die Löschungen auf, die beim Schreiben bekannt waren. Danach gilt
+    /// wieder der neueste Stand der Felder.
+    ///
+    /// Gibt es keine bekannte Löschung, bewirkt das nichts.
+    Restore,
 }
 
 /// Name eines Feldes, zum Beispiel `title`.
@@ -84,8 +90,8 @@ pub enum Value {
 
 /// Unterschrift einer Änderung.
 ///
-/// Das Verfahren ist noch nicht festgelegt. Dieses Paket bewahrt die Bytes nur
-/// auf und prüft sie nicht.
+/// Dieses Paket bewahrt die Bytes nur auf. Erzeugt und geprüft werden sie in
+/// `ep-sync`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Signature(Vec<u8>);
 

@@ -78,7 +78,7 @@ async function exchange(pages, admins) {
 
 async function edit(page, values) {
   await button(page, "Bearbeiten").click();
-  for (const [label, value] of Object.entries(values)) await page.getByLabel(label).fill(value);
+  for (const [label, value] of Object.entries(values)) await page.getByRole("dialog").getByLabel(label).fill(value);
   await button(page, "Speichern").click();
   await page.getByRole("dialog").waitFor({ state: "detached" });
 }

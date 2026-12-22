@@ -6,15 +6,24 @@ use ep_core::Id;
 ///
 /// So braucht der Server keine Regeln für Unterseiten, und dieselben Adressen
 /// gelten in der Desktop-App, wo es keinen Server gibt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Route {
     Projects,
     Project(Id),
     PackingList(Id),
+    Power(Id),
+    Dmx(Id),
     Stock,
     StockItem(Id),
+    Wiki,
+    WikiPage(Id),
+    WikiHistory(Id),
     /// Widersprüche, über die jemand entscheiden muss.
     Conflicts,
+    /// Alles, was sich wiederherstellen lässt.
+    Deleted,
+    /// Konten und Rechte, nur für Admins.
+    People,
     Unknown,
 }
 
@@ -24,13 +33,23 @@ impl Route {
         match path.split_once('/') {
             None if path.is_empty() || path == "projekte" => Self::Projects,
             None if path == "material" => Self::Stock,
+            None if path == "wiki" => Self::Wiki,
             None if path == "konflikte" => Self::Conflicts,
+            None if path == "geloeschtes" => Self::Deleted,
+            None if path == "personen" => Self::People,
             Some(("projekte", rest)) => match rest.split_once('/') {
                 None => rest.parse().map_or(Self::Unknown, Self::Project),
                 Some((id, "packliste")) => id.parse().map_or(Self::Unknown, Self::PackingList),
+                Some((id, "strom")) => id.parse().map_or(Self::Unknown, Self::Power),
+                Some((id, "dmx")) => id.parse().map_or(Self::Unknown, Self::Dmx),
                 Some(_) => Self::Unknown,
             },
             Some(("material", id)) => id.parse().map_or(Self::Unknown, Self::StockItem),
+            Some(("wiki", rest)) => match rest.split_once('/') {
+                None => rest.parse().map_or(Self::Unknown, Self::WikiPage),
+                Some((id, "verlauf")) => id.parse().map_or(Self::Unknown, Self::WikiHistory),
+                Some(_) => Self::Unknown,
+            },
             _ => Self::Unknown,
         }
     }
@@ -43,9 +62,16 @@ impl fmt::Display for Route {
             Self::Projects | Self::Unknown => f.write_str("#/projekte"),
             Self::Project(id) => write!(f, "#/projekte/{id}"),
             Self::PackingList(id) => write!(f, "#/projekte/{id}/packliste"),
+            Self::Power(id) => write!(f, "#/projekte/{id}/strom"),
+            Self::Dmx(id) => write!(f, "#/projekte/{id}/dmx"),
             Self::Stock => f.write_str("#/material"),
             Self::StockItem(id) => write!(f, "#/material/{id}"),
+            Self::Wiki => f.write_str("#/wiki"),
+            Self::WikiPage(id) => write!(f, "#/wiki/{id}"),
+            Self::WikiHistory(id) => write!(f, "#/wiki/{id}/verlauf"),
             Self::Conflicts => f.write_str("#/konflikte"),
+            Self::Deleted => f.write_str("#/geloeschtes"),
+            Self::People => f.write_str("#/personen"),
         }
     }
 }
@@ -61,9 +87,16 @@ mod tests {
             Route::Projects,
             Route::Project(id),
             Route::PackingList(id),
+            Route::Power(id),
+            Route::Dmx(id),
             Route::Stock,
             Route::StockItem(id),
+            Route::Wiki,
+            Route::WikiPage(id),
+            Route::WikiHistory(id),
             Route::Conflicts,
+            Route::Deleted,
+            Route::People,
         ] {
             assert_eq!(Route::parse(&route.to_string()), route);
         }
@@ -79,6 +112,8 @@ mod tests {
             "#/projekte/7",
             "#/projekte/7/8",
             "#/material/7",
+            "#/wiki/7",
+            "#/wiki/00000000000000000000000000000007/x",
         ] {
             assert_eq!(Route::parse(wrong), Route::Unknown, "{wrong}");
         }

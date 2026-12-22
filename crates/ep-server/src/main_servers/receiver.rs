@@ -1,0 +1,595 @@
+//! Server 2 nimmt die Kopie von Server 1 entgegen.
+
+use std::{convert::Infallible, sync::Arc, time::Duration};
+
+use axum::{
+    extract::{
+        State, WebSocketUpgrade,
+        ws::{Message, WebSocket, rejection::WebSocketUpgradeRejection},
+    },
+    response::Response,
+};
+use ep_core::{Id, Role, SignedServerList};
+use ep_store::{FileStore, FileStoreError, Store, StoreError, TableCopy, Upload};
+use ep_sync::{
+    LastKnown, PublicKey, Receipt, SecretKey, Standing, accept_lists, choose_version, limits,
+    peer::{
+        CodeProof, FileInfo, FirstMessage, Hex, Part, PeerFault, PeerHandshake, Row,
+        SUPPORTED_VERSIONS, SecondMessage, Side,
+    },
+};
+use futures_util::{
+    SinkExt, StreamExt,
+    stream::{SplitSink, SplitStream},
+};
+use tokio::{
+    sync::{Mutex, MutexGuard, mpsc, watch},
+    time::{MissedTickBehavior, interval, timeout},
+};
+use tracing::{debug, error, info, warn};
+
+use crate::{auth::random_bytes, error::ApiError, server::AppState, sync::server_key};
+
+const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
+const PING_EVERY: Duration = Duration::from_secs(20);
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(50);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+const SEND_TIMEOUT: Duration = Duration::from_secs(60);
+/// Unter dieser Kennung liegen angefangene Dateien von Server 1. Sie bleibt
+/// gleich, damit eine Übertragung nach einem Neustart weitergehen kann.
+const UPLOADS: Id = Id::from_u128(0x4576_656e_7450_6c61_6e6e_6572_5365_7232);
+
+/// Sorgt dafür, dass immer nur die neueste Verbindung von Server 1 schreibt.
+///
+/// Sonst könnten Reste einer abgebrochenen einen neueren Stand überschreiben.
+pub struct Receiving {
+    newest: watch::Sender<u64>,
+    writing: Mutex<()>,
+}
+
+impl Receiving {
+    pub fn new() -> Self {
+        Self {
+            newest: watch::Sender::new(0),
+            writing: Mutex::default(),
+        }
+    }
+
+    /// Beendet alle älteren Verbindungen.
+    fn begin(&self) -> u64 {
+        let mut number = 0;
+        self.newest.send_modify(|newest| {
+            *newest += 1;
+            number = *newest;
+        });
+        number
+    }
+}
+
+pub async fn connect(
+    State(state): State<AppState>,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Result<Response, ApiError> {
+    let upgrade = upgrade.map_err(|_| ApiError::NeedsWebSocket)?;
+    Ok(upgrade
+        .max_message_size(limits::MESSAGE)
+        .max_frame_size(limits::MESSAGE)
+        .on_upgrade(async move |mut socket| {
+            let end = match timeout(SETUP_TIMEOUT, shake_hands(&state, &mut socket)).await {
+                Ok(Ok(Some(session))) => {
+                    let (mut sink, mut stream) = socket.split();
+                    let end = session.run(&mut sink, &mut stream).await;
+                    say_goodbye(&mut sink, &mut stream, &end).await;
+                    return;
+                }
+                Ok(Ok(None)) => End::Gone,
+                Ok(Err(end)) => end,
+                Err(_) => End::Gone,
+            };
+            let (mut sink, mut stream) = socket.split();
+            say_goodbye(&mut sink, &mut stream, &end).await;
+        }))
+}
+
+/// Warum eine Verbindung endet.
+#[derive(Debug)]
+enum End {
+    Gone,
+    /// Server 1 erfährt noch den Grund.
+    Fault(PeerFault),
+}
+
+impl From<PeerFault> for End {
+    fn from(fault: PeerFault) -> Self {
+        Self::Fault(fault)
+    }
+}
+
+impl From<StoreError> for End {
+    fn from(error: StoreError) -> Self {
+        error!(
+            error = &error as &dyn std::error::Error,
+            "Kopie von Server 1"
+        );
+        Self::Fault(PeerFault::Internal)
+    }
+}
+
+impl From<FileStoreError> for End {
+    fn from(error: FileStoreError) -> Self {
+        error!(
+            error = &error as &dyn std::error::Error,
+            "Dateien von Server 1"
+        );
+        Self::Fault(PeerFault::Internal)
+    }
+}
+
+/// Prüft, wer sich verbindet. `None`, wenn die Verbindung damit fertig ist, weil
+/// sie nur zum Verbinden der Server da war.
+async fn shake_hands<'a>(
+    state: &'a AppState,
+    socket: &mut WebSocket,
+) -> Result<Option<Session<'a>>, End> {
+    let FirstMessage::Hello {
+        versions,
+        schema,
+        server: first,
+        nonce,
+    } = receive_message(socket).await?
+    else {
+        return Err(PeerFault::BadMessage.into());
+    };
+    let version = choose_version(SUPPORTED_VERSIONS, &versions).ok_or(PeerFault::Version)?;
+    if schema != Store::SCHEMA_VERSION {
+        return Err(PeerFault::Version.into());
+    }
+    let key = server_key(state).await?;
+    let handshake = PeerHandshake {
+        offered: versions,
+        version,
+        schema,
+        first,
+        first_nonce: nonce.0,
+        second: key.public(),
+        second_nonce: random_bytes(),
+    };
+    let welcome = SecondMessage::Welcome {
+        version,
+        server: handshake.second,
+        nonce: Hex(handshake.second_nonce),
+        signature: handshake.sign(Side::Second, key),
+    };
+    send(socket, &welcome).await?;
+    let FirstMessage::Proof { signature, code } = receive_message(socket).await? else {
+        return Err(PeerFault::BadMessage.into());
+    };
+    handshake
+        .verify(Side::First, &signature)
+        .map_err(|_| PeerFault::BadSignature)?;
+    if let Some(code) = code {
+        become_second(state, key, &handshake, &code, socket).await?;
+        return Ok(None);
+    }
+
+    let list = state.store.server_list().await?;
+    let is_known = list.is_some_and(|list| {
+        list.role_of(first.into()) == Some(Role::First)
+            && list.role_of(key.public().into()) == Some(Role::Second)
+    });
+    if !is_known {
+        warn!("Ein fremder Server wollte sich verbinden und wurde abgelehnt");
+        return Err(PeerFault::UnknownServer.into());
+    }
+    let mut session = Session {
+        state,
+        number: state.receiving.begin(),
+        first,
+        own: key.public(),
+        lists: Vec::new(),
+        last: None,
+    };
+    let turn = session.turn().await?;
+    let lists = state.store.server_lists().await?;
+    let last = state
+        .store
+        .last_confirmation()
+        .await?
+        .map(|last| LastKnown {
+            place: last.place,
+            signature: last.server_signature,
+        });
+    drop(turn);
+    let ready = SecondMessage::Ready {
+        code: None,
+        lists: lists.clone(),
+        last: last.clone(),
+    };
+    send(socket, &ready).await?;
+    session.lists = lists;
+    session.last = last;
+    info!("Server 1 ist verbunden");
+    Ok(Some(session))
+}
+
+/// Ordnet diesen neuen Server dem anderen unter.
+async fn become_second(
+    state: &AppState,
+    key: &SecretKey,
+    handshake: &PeerHandshake,
+    proof: &CodeProof,
+    socket: &mut WebSocket,
+) -> Result<(), End> {
+    // Vor dem Code prüfen: Nach der Einrichtung gibt es keinen gültigen mehr.
+    // Verbindlich ist die zweite Prüfung beim Speichern.
+    if state.store.initial_setup().await?.local_admin().is_some() {
+        return Err(PeerFault::AlreadySetUp.into());
+    }
+    let code = state.auth.setup_code();
+    if !handshake.verify_code(Side::First, code.as_bytes(), proof) {
+        return Err(PeerFault::WrongCode.into());
+    }
+    let ready = SecondMessage::Ready {
+        code: Some(handshake.prove_code(Side::Second, code.as_bytes())),
+        lists: Vec::new(),
+        last: None,
+    };
+    send(socket, &ready).await?;
+    let FirstMessage::Lists { lists } = receive_message(socket).await? else {
+        return Err(PeerFault::BadMessage.into());
+    };
+    let newest = accept_lists(None, &lists).map_err(|_| PeerFault::BadSignature)?;
+    let newest = newest.ok_or(PeerFault::BadMessage)?;
+    if newest.first().key != handshake.first.into()
+        || newest.role_of(key.public().into()) != Some(Role::Second)
+    {
+        return Err(PeerFault::UnknownServer.into());
+    }
+    if !state.store.become_second(&lists).await? {
+        return Err(PeerFault::AlreadySetUp.into());
+    }
+    info!("Dieser Server ist jetzt Server 2. Eine eigene Einrichtung gibt es nicht mehr");
+    send(socket, &SecondMessage::ListsStored).await
+}
+
+/// Eine Verbindung, auf der sich Server 1 ausgewiesen hat.
+struct Session<'a> {
+    state: &'a AppState,
+    number: u64,
+    first: PublicKey,
+    own: PublicKey,
+    /// Alle bekannten Serverlisten. Sie sagen, wer eine ältere Bestätigung
+    /// unterschrieben haben muss.
+    lists: Vec<SignedServerList>,
+    last: Option<LastKnown>,
+}
+
+/// Was zu einer Datei ankommt.
+enum FileJob {
+    Start(FileInfo),
+    Part(Part),
+}
+
+impl Session<'_> {
+    /// Wartet, bis keine ältere Verbindung mehr schreibt.
+    async fn turn(&self) -> Result<MutexGuard<'_, ()>, End> {
+        let guard = self.state.receiving.writing.lock().await;
+        if *self.state.receiving.newest.borrow() == self.number {
+            Ok(guard)
+        } else {
+            Err(End::Gone)
+        }
+    }
+
+    async fn run(
+        mut self,
+        sink: &mut SplitSink<WebSocket, Message>,
+        stream: &mut SplitStream<WebSocket>,
+    ) -> End {
+        let receiving = Arc::clone(&self.state.receiving);
+        let number = self.number;
+        let store = self.state.store.clone();
+        let (answers, waiting) = mpsc::channel(16);
+        // Dateien bekommen eine eigene Aufgabe. Das Prüfen einer großen dauert
+        // Minuten, und Änderungen sollen trotzdem sofort ankommen.
+        let (jobs, file_jobs) = mpsc::channel(4);
+        let files = self.state.copier.files.clone();
+        let mut newest = receiving.newest.subscribe();
+        let result = tokio::select! {
+            result = self.receive_all(stream, &answers, jobs) => result,
+            result = store_files(files, file_jobs, &answers) => result,
+            result = send_all(sink, waiting) => result,
+            _ = newest.wait_for(|newest| *newest != number) => Err(End::Gone),
+            () = store.closed() => Err(End::Gone),
+        };
+        debug!("Server 1 ist getrennt");
+        let Err(end) = result;
+        end
+    }
+
+    async fn receive_all(
+        &mut self,
+        stream: &mut SplitStream<WebSocket>,
+        answers: &mpsc::Sender<SecondMessage>,
+        jobs: mpsc::Sender<FileJob>,
+    ) -> Result<Infallible, End> {
+        let answer = async |message| answers.send(message).await.map_err(|_| End::Gone);
+        let mut tables: Vec<TableCopy> = Vec::new();
+        // Vor `Begin` steht nicht fest, ab wo es weitergeht.
+        let mut known = None;
+        loop {
+            let message = match receive(stream).await? {
+                Frame::Message(message) => *message,
+                Frame::Part(part) => {
+                    jobs.send(FileJob::Part(part))
+                        .await
+                        .map_err(|_| End::Gone)?;
+                    continue;
+                }
+            };
+            match (message, &mut known) {
+                (FirstMessage::Lists { lists }, None) => {
+                    self.add_lists(lists).await?;
+                    answer(SecondMessage::ListsStored).await?;
+                }
+                (FirstMessage::Begin { resumed }, None) => {
+                    known = Some(self.begin(resumed).await?);
+                }
+                (FirstMessage::Rows { table, rows }, Some(_)) => {
+                    let rows = rows.into_iter().map(|Row(cells)| cells);
+                    match tables.last_mut() {
+                        Some(last) if last.table == table => last.rows.extend(rows),
+                        _ => tables.push(TableCopy {
+                            table,
+                            rows: rows.collect(),
+                        }),
+                    }
+                }
+                (FirstMessage::RowsComplete { revision }, Some(_)) => {
+                    let turn = self.turn().await?;
+                    let tables = std::mem::take(&mut tables);
+                    self.state.store.replace_with_copy(&tables).await?;
+                    drop(turn);
+                    answer(SecondMessage::RowsStored { revision }).await?;
+                }
+                (FirstMessage::Confirmed { receipts }, Some(known)) => {
+                    *known = self.confirmed(receipts, *known).await?;
+                    answer(SecondMessage::Stored { number: *known }).await?;
+                }
+                (FirstMessage::Files { files }, Some(_)) => {
+                    let files = self.missing(files).await?;
+                    answer(SecondMessage::FilesMissing { files }).await?;
+                }
+                (FirstMessage::FileStart { file }, Some(_)) => {
+                    let start = jobs.send(FileJob::Start(file)).await;
+                    start.map_err(|_| End::Gone)?;
+                }
+                _ => return Err(PeerFault::BadMessage.into()),
+            }
+        }
+    }
+
+    async fn add_lists(&mut self, new: Vec<SignedServerList>) -> Result<(), End> {
+        let current = self.lists.last().map(|signed| &signed.list);
+        let newest = accept_lists(current, &new).map_err(|error| {
+            warn!(
+                error = &error as &dyn std::error::Error,
+                "Server 1 schickt eine Serverliste, die nicht passt"
+            );
+            PeerFault::BadSignature
+        })?;
+        let newest = newest.ok_or(PeerFault::BadMessage)?;
+        // Einen Wechsel der Rollen gibt es erst mit #81.
+        if newest.first().key != self.first.into()
+            || newest.role_of(self.own.into()) != Some(Role::Second)
+        {
+            return Err(PeerFault::UnknownServer.into());
+        }
+        let term = current.map(|list| list.term());
+        let turn = self.turn().await?;
+        let is_added = self.state.store.add_server_lists(term, &new).await?;
+        drop(turn);
+        if !is_added {
+            return Err(End::Gone);
+        }
+        self.lists.extend(new);
+        Ok(())
+    }
+
+    /// Liefert die Nummer, nach der es weitergeht.
+    async fn begin(&self, resumed: bool) -> Result<u64, End> {
+        if resumed {
+            return Ok(self.last.as_ref().map_or(0, |last| last.place.number));
+        }
+        // Server 1 hat ein Backup eingespielt. Was er nicht mehr kennt, bleibt
+        // hier als unbestätigt liegen und geht so nicht verloren.
+        warn!("Server 1 kennt den Stand dieser Kopie nicht. Sie beginnt von vorn");
+        let _turn = self.turn().await?;
+        self.state.store.forget_confirmations().await?;
+        Ok(0)
+    }
+
+    /// Prüft und speichert Bestätigungen und liefert die Nummer der letzten.
+    async fn confirmed(&self, receipts: Vec<Receipt>, mut known: u64) -> Result<u64, End> {
+        let mut confirmations = Vec::with_capacity(receipts.len());
+        for receipt in receipts {
+            let place = receipt.confirmation.place;
+            let signer = self
+                .lists
+                .iter()
+                .find(|signed| signed.list.term() == place.term)
+                .and_then(|signed| PublicKey::from_bytes(&signed.list.first().key.0))
+                .ok_or(PeerFault::BadMessage)?;
+            receipt
+                .verify(signer)
+                .map_err(|_| PeerFault::BadSignature)?;
+            // Eine Lücke fiele später niemandem mehr auf.
+            if receipt.standing != Standing::Final || place.number != known + 1 {
+                return Err(PeerFault::BadMessage.into());
+            }
+            known = place.number;
+            confirmations.push(receipt.confirmation);
+        }
+        let _turn = self.turn().await?;
+        self.state.store.confirm(&confirmations).await?;
+        Ok(known)
+    }
+
+    async fn missing(&self, offered: Vec<FileInfo>) -> Result<Vec<FileInfo>, End> {
+        let files = self.state.copier.files.clone();
+        blocking(move || {
+            let mut missing = Vec::new();
+            for file in offered {
+                if files.find(file.hash.0)?.is_none() {
+                    missing.push(file);
+                }
+            }
+            Ok(missing)
+        })
+        .await
+    }
+}
+
+/// Speichert Dateien eine nach der anderen.
+async fn store_files(
+    files: FileStore,
+    mut jobs: mpsc::Receiver<FileJob>,
+    answers: &mpsc::Sender<SecondMessage>,
+) -> Result<Infallible, End> {
+    let answer = async |message| answers.send(message).await.map_err(|_| End::Gone);
+    let mut current: Option<(FileInfo, Upload)> = None;
+    loop {
+        let (file, upload) = match jobs.recv().await.ok_or(End::Gone)? {
+            FileJob::Start(file) => {
+                // Eine abgebrochene bleibt liegen und lässt sich fortsetzen.
+                drop(current.take());
+                let files = files.clone();
+                let upload =
+                    blocking(move || files.upload(UPLOADS, file.hash.0, file.size)).await?;
+                if upload.received() < file.size {
+                    let offset = upload.received();
+                    answer(SecondMessage::FileFrom { offset }).await?;
+                }
+                (file, upload)
+            }
+            FileJob::Part(part) => {
+                let (file, mut upload) = current.take().ok_or(PeerFault::BadMessage)?;
+                let upload = blocking(move || {
+                    upload.write_part(upload.received(), &part.bytes, part.checksum)?;
+                    Ok(upload)
+                })
+                .await?;
+                (file, upload)
+            }
+        };
+        if upload.received() < file.size {
+            current = Some((file, upload));
+            continue;
+        }
+        let hash = file.hash;
+        let finished = blocking(move || match upload.finish() {
+            Ok(_) => Ok(true),
+            Err(FileStoreError::DamagedFile) => Ok(false),
+            Err(error) => Err(error),
+        });
+        answer(if finished.await? {
+            SecondMessage::FileStored { hash }
+        } else {
+            SecondMessage::FileDamaged { hash }
+        })
+        .await?;
+    }
+}
+
+async fn send_all(
+    sink: &mut SplitSink<WebSocket, Message>,
+    mut answers: mpsc::Receiver<SecondMessage>,
+) -> Result<Infallible, End> {
+    let mut ping = interval(PING_EVERY);
+    ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            answer = answers.recv() => send(sink, &answer.ok_or(End::Gone)?).await?,
+            _ = ping.tick() => send_raw(sink, Message::Ping(Vec::new().into())).await?,
+        }
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, FileStoreError> + Send + 'static,
+) -> Result<T, End> {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(result) => Ok(result?),
+        // Die Arbeit ist abgestürzt oder der Server wird beendet.
+        Err(_) => Err(PeerFault::Internal.into()),
+    }
+}
+
+/// Nennt den Grund und legt auf. Danach liest der Server noch kurz weiter, sonst
+/// verwirft das andere System unter Umständen die letzte Nachricht.
+async fn say_goodbye(
+    sink: &mut SplitSink<WebSocket, Message>,
+    stream: &mut SplitStream<WebSocket>,
+    end: &End,
+) {
+    if let End::Fault(reason) = end {
+        let _ = send(sink, &SecondMessage::Fault { reason: *reason }).await;
+    }
+    let _ = timeout(CLOSE_TIMEOUT, async {
+        let _ = sink.close().await;
+        while let Some(Ok(_)) = stream.next().await {}
+    })
+    .await;
+}
+
+async fn send(
+    sink: &mut (impl SinkExt<Message> + Unpin),
+    message: &SecondMessage,
+) -> Result<(), End> {
+    send_raw(sink, Message::text(message.to_json())).await
+}
+
+async fn send_raw(sink: &mut (impl SinkExt<Message> + Unpin), message: Message) -> Result<(), End> {
+    timeout(SEND_TIMEOUT, sink.send(message))
+        .await
+        .map_err(|_| End::Gone)?
+        .map_err(|_| End::Gone)
+}
+
+enum Frame {
+    Message(Box<FirstMessage>),
+    Part(Part),
+}
+
+async fn receive_message(socket: &mut WebSocket) -> Result<FirstMessage, End> {
+    match receive(socket).await? {
+        Frame::Message(message) => Ok(*message),
+        Frame::Part(_) => Err(PeerFault::BadMessage.into()),
+    }
+}
+
+/// Wartet auf die nächste Nachricht. Auch jedes Lebenszeichen beginnt die Frist
+/// von vorn.
+async fn receive(
+    stream: &mut (impl StreamExt<Item = Result<Message, axum::Error>> + Unpin),
+) -> Result<Frame, End> {
+    loop {
+        let next = timeout(SILENCE_TIMEOUT, stream.next())
+            .await
+            .map_err(|_| End::Gone)?;
+        match next {
+            Some(Ok(Message::Text(text))) => {
+                return FirstMessage::from_json(&text)
+                    .map(|message| Frame::Message(Box::new(message)))
+                    .map_err(|_| PeerFault::BadMessage.into());
+            }
+            Some(Ok(Message::Binary(frame))) => {
+                return Part::decode(&frame)
+                    .map(Frame::Part)
+                    .ok_or(PeerFault::BadMessage.into());
+            }
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+            Some(Ok(Message::Close(_)) | Err(_)) | None => return Err(End::Gone),
+        }
+    }
+}

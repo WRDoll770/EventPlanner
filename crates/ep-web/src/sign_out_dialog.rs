@@ -1,0 +1,72 @@
+use leptos::{prelude::*, task::spawn_local};
+
+use crate::{
+    api, browser::go_to, dialog::DialogFrame, format::count, route::Route, session,
+    state::app_state,
+};
+
+/// Meldet ab und warnt vorher, wenn noch nicht alles auf dem Server ist.
+#[component]
+pub fn SignOutDialog() -> impl IntoView {
+    let state = app_state();
+    let sending = RwSignal::new(false);
+    let problem = RwSignal::new(None::<String>);
+    let close = move || state.dialog.set(None);
+
+    let sign_out = move |_| {
+        if sending.get_untracked() {
+            return;
+        }
+        sending.set(true);
+        problem.set(None);
+        spawn_local(async move {
+            match api::sign_out().await {
+                Ok(()) => {
+                    session::forget_everywhere();
+                    // Die nächste Person soll nicht auf derselben Seite landen.
+                    go_to(Route::Projects);
+                    let _ = window().location().reload();
+                }
+                Err(error) => {
+                    sending.set(false);
+                    problem.set(Some(format!("Du bist noch angemeldet. {}", error.text())));
+                }
+            }
+        });
+    };
+    let warning = move || match state.waiting.get() {
+        0 => None,
+        waiting => {
+            let waiting = i64::try_from(waiting).unwrap_or(i64::MAX);
+            let entries = count(waiting, "Eintrag ist", "Einträge sind");
+            Some(view! {
+                <p class="warning">
+                    {entries}
+                    " noch nicht auf dem Server. Niemand sonst kann das sehen, und du selbst erst "
+                    "wieder, wenn du dich in diesem Browser anmeldest. Lösch bis dahin keine "
+                    "Browserdaten."
+                </p>
+            })
+        }
+    };
+    let has_waiting = move || state.waiting.get() > 0;
+    view! {
+        <DialogFrame title="Abmelden?" on_close=move |()| close()>
+            {warning}
+            <p role="alert" class="problem">{problem}</p>
+            <div class="actions">
+                <button type="button" class="button" on:click=move |_| close()>"Abbrechen"</button>
+                <button
+                    type="button"
+                    class="button"
+                    class:danger=has_waiting
+                    class:primary=move || !has_waiting()
+                    disabled=sending
+                    on:click=sign_out
+                >
+                    {move || if has_waiting() { "Trotzdem abmelden" } else { "Abmelden" }}
+                </button>
+            </div>
+        </DialogFrame>
+    }
+}

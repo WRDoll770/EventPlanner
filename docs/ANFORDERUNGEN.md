@@ -28,12 +28,18 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Freigeben lassen sich einzelne Dateien und ganze Ordner. Eine Ordnerfreigabe gilt auch für den Inhalt.
 - Freigaben nach außen gehen mit oder ohne Passwort oder mit Anmeldung.
 
+**Tempshare:** Dateien beliebiger Größe kurz per QR-Code weitergeben, vor allem im lokalen Netz.
+
+- Die Datei bleibt nur auf dem Originalgerät und wird erst beim Abruf durchgereicht. Muss sie doch woanders zwischengespeichert werden, wird sie dort nach einer einstellbaren Zeit gelöscht.
+- Es gibt zwei QR-Codes. Der lokale zeigt auf das Gerät im Netz, über das die Website läuft. Der zweite geht online über den Server, für alle, die nicht im selben Netz sind.
+
 ## 4. Strom
 
 - Pro Gerätetyp ist die Leistung in Watt festgelegt, eingetragen von Hand oder aus einem Import.
 - Man gibt die Zuleitungen an, zum Beispiel 1x 63 A und 1x 16 A, optional mit Sicherung.
 - Ein Rechner schlägt vor, welches Gerät auf welcher Zuleitung liegt.
 - Ton und Licht sollen getrennten Strom haben. Der Vorschlag trennt sie, wo es geht. Liegt doch beides zusammen, gibt es eine Meldung, aber keine Sperre.
+- Video und Licht dürfen ohne Meldung an einem Stromkreis liegen. Der Vorschlag trennt sie trotzdem, wo es geht.
 
 ## 5. DMX
 
@@ -65,7 +71,20 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Ohne Verbindung speichern App und Website zwischen und gleichen sofort ab, sobald sie wieder online sind.
 - Haben zwei Nutzer verschiedene Stände, gilt der neueste.
 - Ist ein Admin beteiligt, wird er gefragt: „keep mine“, „keep specific“ oder „keep user“.
+- Entscheiden dürfen nur Admins und Personen mit dem eigenen Recht dafür. Schreibrecht an einer Datei reicht nicht.
+- Personen mit diesem Recht entscheiden nur über Dateien, die sie sehen dürfen, Admins über alle. Jede Datei wird einzeln entschieden, auch von verschiedenen Personen.
 - Dürfen mehrere Personen entscheiden, gilt die erste Entscheidung.
+- Wurden in zwei Ständen verschiedene Dateien geändert, hinzugefügt oder gelöscht, wird beides übernommen. Nur bei derselben Datei gilt die neueste Fassung, oder es wird gefragt.
+- Wer gefragt wird, sieht beide Fassungen einer Datei:
+  - Textdateien wie XML und JSON nebeneinander mit markierten Unterschieden, wie bei Git
+  - Fotos und andere anzeigbare Dateien nebeneinander
+  - Audio und Video zum Abspielen nebeneinander
+  - ZIP-Dateien vorübergehend entpackt, mit Blick auf die Dateien darin
+  - alle anderen mit Name, Zeitpunkt, Größe und Person
+- Gewählt wird eine Fassung, oder man behält beide. Die zweite wird dann eine eigene Datei.
+- Wird eine Datei gelöscht, die jemand anderes gleichzeitig geändert hat, bleibt sie wie in einem Papierkorb wiederherstellbar. Wer sie geändert hat, wird benachrichtigt.
+- Jede Fassung lässt sich herunterladen und am eigenen Rechner prüfen.
+- Der Vergleich lässt sich schließen, ohne zu entscheiden. Dann ändert sich nichts, und die Frage bleibt offen.
 
 ## 10. Temporärer Server im lokalen Netz
 

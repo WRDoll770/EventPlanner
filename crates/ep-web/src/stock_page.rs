@@ -39,7 +39,7 @@ fn Details(item: StockItem) -> impl IntoView {
     let (for_edit, for_delete) = (item.clone(), item.clone());
     let object = StockItem::object(id);
     let tools = move |field: StockField| {
-        view! { <dd class="tools"><FieldTools object field=field.to_field() /></dd> }
+        view! { <dd class="field-tools"><FieldTools object field=field.to_field() /></dd> }
     };
     // Auch geleerte Angaben bleiben stehen, sonst käme niemand an ihren Verlauf.
     let text_fact = |label: &'static str, text: &str, field: StockField| {
