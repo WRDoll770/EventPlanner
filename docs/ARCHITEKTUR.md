@@ -8,7 +8,7 @@
 - Hauptserver, temporärer Server und Apps nutzen denselben Kern. Der temporäre Server ist die normale App mit eingeschalteter Serverfunktion und bestätigt nur vorläufig.
 - Geräte erkennen sich am Schlüssel, nicht an der Adresse.
 - Gespeichert wird eine Liste von Änderungen, der sichtbare Stand wird daraus berechnet. Unterlegene Stände bleiben im Verlauf.
-- Jede Änderung nennt ein Objekt und das Projekt, zu dem es gehört. Das Projekt selbst trägt darin zweimal seine eigene Kennung. Material und seine einzelnen Geräte gehören zu keinem Projekt und stehen unter der Kennung 0.
+- Jede Änderung nennt ein Objekt und das Projekt, zu dem es gehört. Das Projekt selbst trägt darin zweimal seine eigene Kennung. Material und seine einzelnen Geräte gehören zu keinem Projekt und stehen unter der Kennung 0. Seiten des Wikis stehen aus demselben Grund unter der Kennung 1.
 
 ## Geplante Pakete
 
@@ -23,7 +23,7 @@
 | `ep-server` | HTTP-Schnittstelle, Website, Anmeldung, Backups, Updates |
 | `ep-discovery` | Suche im lokalen Netz |
 | `ep-app` | Desktop-App |
-| `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material und Packlisten, noch ohne Server |
+| `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten und Wiki, noch ohne Server |
 | `ep-web-store` | Speichert Änderungen im Browser, Gegenstück zu `ep-store` |
 
 Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschieden am 21.12.2026, Gründe in [oberflaeche.md](entscheidungen/oberflaeche.md).

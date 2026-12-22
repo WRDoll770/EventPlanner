@@ -17,6 +17,10 @@ use crate::{
     stock_page::StockPage,
     theme::ThemeChoice,
     unit_dialog::UnitDialog,
+    wiki_dialog::WikiDialog,
+    wiki_history::WikiHistory,
+    wiki_list::WikiList,
+    wiki_page::WikiPageView,
 };
 
 #[component]
@@ -74,6 +78,9 @@ pub fn App() -> impl IntoView {
                         }
                         Route::Stock => view! { <StockList /> }.into_any(),
                         Route::StockItem(id) => view! { <StockPage id /> }.into_any(),
+                        Route::Wiki => view! { <WikiList /> }.into_any(),
+                        Route::WikiPage(id) => view! { <WikiPageView id /> }.into_any(),
+                        Route::WikiHistory(id) => view! { <WikiHistory id /> }.into_any(),
                         Route::Unknown => view! { <UnknownPage /> }.into_any(),
                     },
                 }}
@@ -94,6 +101,8 @@ pub fn App() -> impl IntoView {
             }
             Dialog::Plan(project) => view! { <PlanDialog project /> }.into_any(),
             Dialog::Quantity(entry) => view! { <QuantityDialog entry /> }.into_any(),
+            Dialog::CreateWikiPage => view! { <WikiDialog page=None /> }.into_any(),
+            Dialog::EditWikiPage(page) => view! { <WikiDialog page=Some(page) /> }.into_any(),
             Dialog::Delete(deletion) => view! { <DeleteDialog deletion /> }.into_any(),
         })}
         <div class="notice" role="status">{move || state.notice.get()}</div>
@@ -116,6 +125,12 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
         )
     };
     let on_stock = move || matches!(route.get(), Route::Stock | Route::StockItem(_));
+    let on_wiki = move || {
+        matches!(
+            route.get(),
+            Route::Wiki | Route::WikiPage(_) | Route::WikiHistory(_)
+        )
+    };
     view! {
         <header class="side">
             <a class="brand" href=Route::Projects.to_string()>"Event Planner"</a>
@@ -133,6 +148,13 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                     aria-current=move || on_stock().then_some("page")
                 >
                     "Material"
+                </a>
+                <a
+                    href=Route::Wiki.to_string()
+                    class:on=on_wiki
+                    aria-current=move || on_wiki().then_some("page")
+                >
+                    "Wiki"
                 </a>
             </nav>
             <StorageStatus />

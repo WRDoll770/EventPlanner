@@ -1,6 +1,6 @@
 # Website
 
-Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit gibt es Projekte, Material mit einzelnen Geräten und Packlisten. Alles liegt nur im Browser, einen Server gibt es dafür noch nicht.
+Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit gibt es Projekte, Material mit einzelnen Geräten, Packlisten und ein Wiki. Alles liegt nur im Browser, einen Server gibt es dafür noch nicht.
 
 ## Starten
 
@@ -35,5 +35,6 @@ npm test
 - `ep-core` prüft Eingaben und berechnet Projekte aus den Änderungen.
 - `ep-web-store` speichert die Änderungen im Browser. Es kennt Leptos nicht.
 - `src/state.rs` hält den gemeinsamen Zustand, die übrigen Dateien sind Seiten und Fenster.
+- `src/markdown.rs` zeigt den Text des Wikis an. Er gilt als fremd, darum entsteht daraus nie HTML als Text. Bitte dort kein `inner_html` einbauen.
 - `sw.js` lässt die Seite ohne Netz starten. Browser verlangen dafür HTTPS oder `localhost`.
 - Die Schrift Archivo liegt in `assets/` und steht unter der [SIL Open Font License](assets/archivo-LICENSE.txt).

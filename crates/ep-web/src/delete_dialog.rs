@@ -1,4 +1,4 @@
-use ep_core::{Action, History, ObjectRef, Project, StockItem, StockUnit};
+use ep_core::{Action, History, ObjectRef, Project, StockItem, StockUnit, WikiPage};
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
@@ -9,6 +9,7 @@ use crate::{
     route::Route,
     state::{AppState, Deletion, app_state, on},
     unit_list::unit_name,
+    wiki_list::pages_linking_to,
 };
 
 impl Deletion {
@@ -17,6 +18,7 @@ impl Deletion {
             Self::Project(project) => Project::object(project.id),
             Self::Stock(item) => StockItem::object(item.id),
             Self::Unit(unit) => StockUnit::object(unit.id),
+            Self::WikiPage(page) => WikiPage::object(page.id),
         }
     }
 
@@ -26,6 +28,7 @@ impl Deletion {
             Self::Project(project) => Project::find(history, project.id).map(Self::Project),
             Self::Stock(item) => StockItem::find(history, item.id).map(Self::Stock),
             Self::Unit(unit) => StockUnit::find(history, unit.id).map(Self::Unit),
+            Self::WikiPage(page) => WikiPage::find(history, page.id).map(Self::WikiPage),
         }
     }
 
@@ -34,6 +37,7 @@ impl Deletion {
             Self::Project(_) => "Projekt löschen?",
             Self::Stock(_) => "Material löschen?",
             Self::Unit(_) => "Gerät löschen?",
+            Self::WikiPage(_) => "Wiki-Seite löschen?",
         }
     }
 
@@ -42,6 +46,7 @@ impl Deletion {
             Self::Project(project) => display_name(project),
             Self::Stock(item) => item.title.clone(),
             Self::Unit(unit) => unit_name(unit),
+            Self::WikiPage(page) => page.title.clone(),
         }
     }
 
@@ -58,6 +63,11 @@ impl Deletion {
                 ),
             },
             Self::Unit(_) => "Die Stückzahl des Materials bleibt gleich.".to_owned(),
+            Self::WikiPage(page) => match pages_linking_to(&state.wiki.read(), page.id) {
+                0 => "Sie verschwindet mit ihrem Verlauf.".to_owned(),
+                1 => "Eine andere Seite verlinkt noch darauf.".to_owned(),
+                pages => format!("{pages} andere Seiten verlinken noch darauf."),
+            },
         }
     }
 
@@ -67,6 +77,7 @@ impl Deletion {
             Self::Project(_) => Route::Projects,
             Self::Stock(_) => Route::Stock,
             Self::Unit(unit) => Route::StockItem(unit.material),
+            Self::WikiPage(_) => Route::Wiki,
         }
     }
 }

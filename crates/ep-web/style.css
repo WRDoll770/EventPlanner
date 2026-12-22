@@ -235,3 +235,32 @@ progress { width: 100%; height: 10px; accent-color: var(--main); }
   .row { padding-inline: 2px; gap: 10px; }
   .check { gap: 10px; }
 }
+
+/* Wiki */
+.markdown { display: grid; gap: 14px; max-width: 760px; overflow-wrap: anywhere; }
+.markdown h2 { font-size: 26px; margin-top: 10px; }
+.markdown h3 { font-size: 21px; margin-top: 6px; }
+.markdown :is(h3, h4, h5, h6) { margin-bottom: 0; line-height: 1.25; }
+.markdown :is(h4, h5, h6) { font-size: 17px; margin-top: 4px; }
+.markdown :is(ul, ol) { margin: 0; padding-left: 26px; list-style: revert; }
+.markdown li > p + p { margin-top: 10px; }
+.markdown blockquote { margin: 0; padding-left: 16px; border-left: 4px solid var(--line); color: var(--soft); display: grid; gap: 14px; }
+.markdown code { font-family: ui-monospace, Consolas, monospace; font-size: 0.92em; background: var(--panel); border-radius: 4px; padding: 1px 5px; }
+.markdown pre { margin: 0; padding: 14px 16px; background: var(--panel); border-radius: 8px; overflow-x: auto; overflow-wrap: normal; }
+.markdown pre code { padding: 0; }
+.markdown hr { width: 100%; border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+.markdown a { color: var(--main); text-underline-offset: 3px; }
+.markdown .table { overflow-x: auto; }
+.markdown table { border-collapse: collapse; }
+.markdown td { border: 1px solid var(--line); padding: 8px 12px; text-align: left; vertical-align: top; min-width: 90px; }
+.markdown .table-head { background: var(--panel); font-weight: 650; }
+dialog:has(.wiki-text) { width: min(920px, 100vw - 24px); }
+.editor:not([hidden]) { display: grid; gap: 12px; }
+.wiki-text { min-height: min(46dvh, 420px); }
+.preview { border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; min-height: min(46dvh, 420px); }
+.insert { display: flex; gap: 12px; }
+.insert select { flex: 1; }
+.version { border-bottom: 1px solid var(--line); padding: 12px 0; display: grid; gap: 12px; }
+.version > .head > p { flex: 1 1 260px; }
+.version b, .version .soft { display: block; }
+.version > .old { background: var(--panel); border-radius: 8px; padding: 14px 16px; }
