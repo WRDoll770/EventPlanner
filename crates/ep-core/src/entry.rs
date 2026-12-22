@@ -10,7 +10,7 @@ use std::{collections::BTreeSet, error::Error, fmt};
 use crate::{
     ChangeContent, Decision, Decisions, Denied, FileContent, History, Id, Object, ObjectRef,
     Permission, Person, Rejected, Signature, Term, Timestamp, TimestampsExhausted, WallTime,
-    is_file_change, stock::STOCK, wiki::WIKI,
+    chat::CHAT, chat::check_chat_change, is_file_change, stock::STOCK, wiki::WIKI,
 };
 
 /// Was Geräte und Server austauschen.
@@ -168,6 +168,10 @@ pub fn judge(
         Entry::Change(change) if change.object.project == WIKI => {
             (Object::WikiPage(change.object.object), Permission::EditWiki)
         }
+        Entry::Change(change) if change.object.project == CHAT => (
+            Object::ChatMessage(change.object.object),
+            Permission::WriteChat,
+        ),
         Entry::Change(change) => (
             Object::Project(change.object.project),
             Permission::EditProjects,
@@ -180,6 +184,12 @@ pub fn judge(
     person
         .check(permission, object)
         .map_err(|_| Refusal::MissingPermission(permission))?;
+
+    if let Entry::Change(change) = &entry
+        && change.object.project == CHAT
+    {
+        check_chat_change(known.history, change, person.is_admin())?;
+    }
 
     if changes().any(is_file_change) {
         let sees_all_files = person
@@ -272,6 +282,10 @@ pub enum Refusal {
     TooLarge,
     /// Die Person hat keinen Zugriff auf die Datei oder den Ordner.
     FileNotShared,
+    /// Im Chat lässt sich nur Neues schreiben oder etwas löschen.
+    InvalidMessage,
+    /// Die Nachricht im Chat stammt von jemand anderem.
+    ForeignMessage,
     /// Die Person hat den Inhalt der Datei nicht hochgeladen und sieht ihn auch
     /// nicht in einer anderen Datei.
     ContentMissing,
@@ -290,6 +304,8 @@ impl fmt::Display for Refusal {
             Self::FileNotShared => {
                 f.write_str("Du hast keinen Zugriff auf diese Datei oder diesen Ordner")
             }
+            Self::InvalidMessage => f.write_str("Das ist keine gültige Nachricht für den Chat"),
+            Self::ForeignMessage => f.write_str("Diese Nachricht im Chat darfst du nicht löschen"),
             Self::ContentMissing => f.write_str(
                 "Der Inhalt der Datei ist nicht hochgeladen. Bitte lade sie noch einmal hoch",
             ),

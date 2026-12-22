@@ -17,6 +17,8 @@ const CONTAINER = "event-planner-click-test-keycloak";
 const REALM = "http://localhost:18180/realms/team";
 // Nur diese Adresse kennt der Client in scripts/keycloak/team.json.
 const LISTEN = "127.0.0.1:18081";
+const ADMIN_PASSWORD = "nur-fuer-diesen-test";
+const ADMIN = { KC_BOOTSTRAP_ADMIN_USERNAME: "admin", KC_BOOTSTRAP_ADMIN_PASSWORD: ADMIN_PASSWORD };
 const OPTIONS = ["start-dev", "--import-realm", "--db=dev-mem"];
 
 let stopKeycloak;
@@ -26,12 +28,15 @@ before(async () => {
     mkdirSync(`${home}/data/import`, { recursive: true });
     cpSync(`${SCRIPTS}keycloak/team.json`, `${home}/data/import/team.json`);
     // Als eigene Gruppe, denn das Skript startet Java als weiteren Prozess.
-    const keycloak = spawn(`${home}/bin/kc.sh`, [...OPTIONS, "--http-port", "18180"], { detached: true, stdio: "ignore" });
+    const keycloak = spawn(`${home}/bin/kc.sh`, [...OPTIONS, "--http-port", "18180"], {
+      detached: true, stdio: "ignore", env: { ...process.env, ...ADMIN },
+    });
     stopKeycloak = () => process.kill(-keycloak.pid);
   } else {
     const version = readFileSync(`${SCRIPTS}keycloak-version.txt`, "utf8").trim();
     execFileSync("docker", [
       "run", "--detach", "--name", CONTAINER, "--publish", "127.0.0.1:18180:8080",
+      ...Object.entries(ADMIN).flatMap(([name, value]) => ["--env", `${name}=${value}`]),
       "--volume", `${SCRIPTS}keycloak:/opt/keycloak/data/import:ro`,
       `quay.io/keycloak/keycloak:${version}`, ...OPTIONS,
     ]);
@@ -45,6 +50,26 @@ before(async () => {
   throw new Error("Keycloak antwortet nicht");
 });
 after(() => stopKeycloak?.());
+
+// So lange löst ein zweites Öffnen keine Nachfrage aus.
+const OPENING_PAUSE = 10_000;
+
+/** Gibt die Adminrolle in Keycloak mit `POST` und entzieht sie mit `DELETE`. */
+async function changeAdminRole(method, name) {
+  const base = "http://localhost:18180";
+  const login = await fetch(`${base}/realms/master/protocol/openid-connect/token`, {
+    method: "POST",
+    body: new URLSearchParams({ grant_type: "password", client_id: "admin-cli", username: "admin", password: ADMIN_PASSWORD }),
+  });
+  const headers = { authorization: `Bearer ${(await login.json()).access_token}`, "content-type": "application/json" };
+  const get = async (path) => (await fetch(`${base}/admin/realms/team/${path}`, { headers })).json();
+  const [user] = await get(`users?username=${name}&exact=true`);
+  const role = await get("roles/planner-admin");
+  const answer = await fetch(`${base}/admin/realms/team/users/${user.id}/role-mappings/realm`, {
+    method, headers, body: JSON.stringify([role]),
+  });
+  assert.equal(answer.status, 204);
+}
 
 const dialog = (page) => page.getByRole("dialog");
 const badge = (page, text) => page.locator(".badge").getByText(text, { exact: true });
@@ -138,6 +163,17 @@ scenario("Keycloak auf der Website einrichten, benutzen und abschalten", async (
   await robin.getByRole("link", { name: "Personen" }).click();
   await robin.getByRole("link", { name: "Anmeldung über Keycloak" }).click();
   await robin.getByText("Das darf nur der lokale Admin").waitFor();
+
+  // Rollen gelten beim nächsten Öffnen, ohne neue Anmeldung.
+  await changeAdminRole("DELETE", "robin");
+  await robin.waitForTimeout(OPENING_PAUSE);
+  await robin.reload();
+  await robin.getByText("Alles ist auf dem Server").waitFor();
+  await robin.getByRole("link", { name: "Personen" }).waitFor({ state: "detached" });
+  await changeAdminRole("POST", "robin");
+  await robin.waitForTimeout(OPENING_PAUSE);
+  await robin.reload();
+  await robin.getByRole("link", { name: "Personen" }).waitFor();
 
   const alex = await (await anotherBrowser()).open();
   await alex.getByRole("link", { name: "Mit dem Konto deines Teams anmelden" }).click();

@@ -23,7 +23,7 @@ Findet die App den Kalender nicht von selbst, gib `https://plan.example.com/cald
 
 ## Konten aus Keycloak
 
-Der Server fragt etwa stündlich bei Keycloak nach, ob das Konto noch gilt. Hat es App-Passwörter, macht er das auch, wenn die Person sich abgemeldet oder lange nicht angemeldet hat. Dafür behält er ihr letztes [Token zum Nachfragen](server.md#anmeldung-über-keycloak), bis das letzte App-Passwort widerrufen ist.
+Der Server fragt etwa stündlich bei Keycloak nach, ob das Konto noch gilt, und jedes Mal, wenn die Person die App oder die Website öffnet. Hat es App-Passwörter, macht er das auch, wenn die Person sich abgemeldet oder lange nicht angemeldet hat. Dafür behält er ihr letztes [Token zum Nachfragen](server.md#anmeldung-über-keycloak), bis das letzte App-Passwort widerrufen ist.
 
 - **Keycloak lehnt ab**, zum Beispiel weil das Konto gesperrt ist: Die App-Passwörter gelten nicht mehr. Sobald sich die Person wieder im Event Planner anmeldet, gelten dieselben weiter. In der Kalender-App muss sie nichts ändern, außer die App hat das Passwort verworfen.
 - **Die Zugangsrolle fehlt:** Hat das Konto weder sie noch die Adminrolle, gelten die App-Passwörter nicht mehr, bis die Person eine davon hat und sich neu anmeldet. Trägt der lokale Admin eine andere Zugangsrolle ein, müssen sich alle ohne Adminrolle einmal neu anmelden.

@@ -8,6 +8,8 @@ mod backup_hint;
 mod browser;
 mod calendar;
 mod calendar_access;
+mod chat;
+mod chat_page;
 mod checklist;
 mod conflict_cards;
 mod conflict_page;
@@ -26,6 +28,7 @@ mod login_service_page;
 mod markdown;
 mod model_page;
 mod model_viewer;
+mod notification;
 mod packing_list;
 mod people_page;
 mod plan_dialog;
@@ -57,5 +60,6 @@ mod wiki_page;
 fn main() {
     console_error_panic_hook::set_once();
     browser::register_service_worker();
+    notification::follow_clicks();
     leptos::mount::mount_to_body(access::Access);
 }

@@ -13,6 +13,7 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Anmeldung über OIDC (zum Beispiel Keycloak) oder mit lokalem Konto.
 - OIDC richtet der lokale Admin auf der Website ein. Die Angaben werden direkt auf dem Server gespeichert. Die Anmeldung mit lokalem Konto bleibt immer möglich.
 - Über Keycloak darf sich nur anmelden, wer dort eine bestimmte Rolle hat, die Zugangsrolle. Der lokale Admin legt fest, wie sie heißt. Die Adminrolle genügt auch. Wer die Rolle verliert, verliert den Zugang.
+- Zugangs- und Adminrolle prüft der Server bei jeder Anmeldung und jedes Mal, wenn jemand die App oder die Website öffnet, dazu etwa stündlich. So wird man auch nachträglich Admin, ohne sich neu anzumelden.
 - Die Apps prüfen, ob es Updates gibt. Ein Klick auf „Update“ lädt die neueste Version und installiert sie. Quelle ist der Server, mit dem die App verbunden ist.
 
 ## 2. Projekte
@@ -63,6 +64,14 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Ein eigener, globaler GDTF-Share zum Hochladen von `.gdtf`-Dateien
 - Ein Plugin-Share zum Hoch- und Herunterladen von Plugins für Lichtpulte, zum Beispiel Lua-Plugins für die grandMA3. Der Event Planner führt sie nicht aus. Jedes Plugin hat eine eigene Seite mit Beschreibung, Bildern und allen Versionen zum Herunterladen.
 - Ein Wiki in der App
+
+**Chat:** Leute mit einem Konto schreiben sich direkt im Event Planner.
+
+- Jedes Projekt hat einen Chat. Dazu gibt es Direktnachrichten zwischen zwei Personen, die für alle Projekte gelten.
+- Direktnachrichten bekommen nur die beiden, auch Admins nicht.
+- Verschicken lassen sich Text, Bilder, Sprachnachrichten und Dateien.
+- Der Chat funktioniert auch im lokalen Netz ohne Internet. Ohne Verbindung Geschriebenes wird später gesendet.
+- App und Website benachrichtigen über neue Nachrichten. Jeder Chat lässt sich stummschalten.
 
 ## 8. Nutzer und Rechte
 

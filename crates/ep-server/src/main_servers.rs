@@ -38,10 +38,15 @@ pub use receiver::Receiving;
 /// bleibt gleich, damit eine Übertragung nach einem Neustart weitergehen kann.
 const UPLOADS: Id = Id::from_u128(0x4576_656e_7450_6c61_6e6e_6572_5365_7232);
 
-pub fn endpoints() -> [Endpoint; 3] {
+pub fn endpoints() -> [Endpoint; 4] {
     [
         Endpoint::new(Method::GET, "/api/main-servers", show),
         Endpoint::new(Method::POST, "/api/main-servers/second", connect_second),
+        Endpoint::new(
+            Method::POST,
+            "/api/main-servers/second/reconnect",
+            reconnect_second,
+        ),
         Endpoint::new(Method::GET, peer::PATH, receiver::connect),
     ]
 }
@@ -221,4 +226,24 @@ async fn connect_second(
     state.copier.wake();
     let info = second_info(&state, address).await?;
     Ok((StatusCode::CREATED, Json(info)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FormerSecond {
+    /// Adresse von Server 2.
+    address: String,
+}
+
+/// Nach dem Einspielen eines Backups, das Server 2 noch nicht kennt.
+async fn reconnect_second(
+    State(state): State<AppState>,
+    signed_in: SignedIn,
+    Body(request): Body<FormerSecond>,
+) -> Result<Json<SecondInfo>, ApiError> {
+    check_admin(&signed_in)?;
+    let address = peer::normalize_address(&request.address)?;
+    pairing::reconnect(&state, &address).await?;
+    state.copier.wake();
+    Ok(Json(second_info(&state, address).await?))
 }

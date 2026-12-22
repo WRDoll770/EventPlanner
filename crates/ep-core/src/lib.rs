@@ -6,6 +6,7 @@
 
 mod account_name;
 mod change;
+mod chat;
 mod checklist;
 mod conflict;
 mod date;
@@ -33,6 +34,7 @@ mod wiki;
 
 pub use account_name::{AccountName, InvalidAccountName};
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
+pub use chat::{ChatError, ChatMessage, ChatTarget, ReadMarks};
 pub use checklist::{
     Checklist, ChecklistField, ListedPoint, OpenPoint, PackingItem, Planner, PlannerPoint,
     ProjectChecklist, ProjectFacts, Task, TaskError, TaskTitle, set_confirmed,

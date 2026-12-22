@@ -139,6 +139,7 @@ pub const fn permission_code(permission: Permission) -> i64 {
         Permission::ResolveConflicts => 4,
         Permission::ShareTemporarily => 5,
         Permission::EditWiki => 6,
+        Permission::WriteChat => 7,
     }
 }
 
@@ -157,7 +158,8 @@ pub const fn refusal_code(refusal: Refusal) -> i64 {
         Refusal::Outdated => 102,
         Refusal::TooLarge => 103,
         Refusal::FileNotShared => 104,
-        // 105 und 106 verwendet der Chat (#279).
+        Refusal::InvalidMessage => 105,
+        Refusal::ForeignMessage => 106,
         Refusal::ContentMissing => 107,
     }
 }
@@ -169,6 +171,8 @@ pub fn parse_refusal(code: i64) -> Option<Refusal> {
         102 => Some(Refusal::Outdated),
         103 => Some(Refusal::TooLarge),
         104 => Some(Refusal::FileNotShared),
+        105 => Some(Refusal::InvalidMessage),
+        106 => Some(Refusal::ForeignMessage),
         107 => Some(Refusal::ContentMissing),
         _ => parse_permission(code).map(Refusal::MissingPermission),
     }
