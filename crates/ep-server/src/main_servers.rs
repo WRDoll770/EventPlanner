@@ -3,9 +3,11 @@
 //! `docs/ZWEITER-SERVER.md`.
 
 mod copier;
+mod fetcher;
 mod link;
 mod pairing;
 mod receiver;
+mod seal;
 
 use axum::{
     Json,
@@ -14,7 +16,7 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use ep_core::{Denied, Role, ServerList, Term};
+use ep_core::{Denied, Id, Role, ServerList, Term};
 use ep_store::{Store, StoreError};
 use ep_sync::{SecretKey, client::device_key, peer};
 use serde::{Deserialize, Serialize};
@@ -31,6 +33,10 @@ pub use copier::Copier;
 use copier::{CopyStatus, Link};
 pub use link::LinkError;
 pub use receiver::Receiving;
+
+/// Unter dieser Kennung liegen angefangene Dateien vom anderen Hauptserver. Sie
+/// bleibt gleich, damit eine Übertragung nach einem Neustart weitergehen kann.
+const UPLOADS: Id = Id::from_u128(0x4576_656e_7450_6c61_6e6e_6572_5365_7232);
 
 pub fn endpoints() -> [Endpoint; 3] {
     [
@@ -121,6 +127,8 @@ struct SecondInfo {
     missing_changes: Option<u64>,
     /// So viele Dateien fehlen ihm noch, soweit Server 1 das schon weiß.
     missing_files: usize,
+    /// So viele Dateien holt sich Server 1 gerade von ihm zurück.
+    returning_files: usize,
     /// Warum die Verbindung getrennt ist oder eine Datei nicht ankommt.
     problem: Option<String>,
 }
@@ -161,6 +169,10 @@ async fn second_info(state: &AppState, address: String) -> Result<SecondInfo, Ap
             "{} Dateien sind auf Server 1 beschädigt und lassen sich nicht übertragen",
             files.damaged
         )),
+        Link::Online if files.unusable > 0 => Some(format!(
+            "{} Dateien fehlen auf Server 1 und sind auch auf Server 2 beschädigt",
+            files.unusable
+        )),
         Link::Online => None,
     };
     Ok(SecondInfo {
@@ -173,6 +185,7 @@ async fn second_info(state: &AppState, address: String) -> Result<SecondInfo, Ap
             && files.missing == 0,
         missing_changes,
         missing_files: files.missing,
+        returning_files: files.returning,
         problem,
     })
 }

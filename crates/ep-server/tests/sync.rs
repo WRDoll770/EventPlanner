@@ -470,6 +470,7 @@ struct Raw {
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
     key: SecretKey,
+    understands_withheld: bool,
 }
 
 impl Raw {
@@ -480,7 +481,11 @@ impl Raw {
         request.headers_mut().insert("cookie", cookie);
         let (socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
         let key = SecretKey::from_bytes(&[42; 32]);
-        Self { socket, key }
+        Self {
+            socket,
+            key,
+            understands_withheld: false,
+        }
     }
 
     async fn send(&mut self, message: &ClientMessage) {
@@ -535,6 +540,7 @@ impl Raw {
             signature: handshake.sign_as_device(key),
             last: None,
             data_state: None,
+            withheld: self.understands_withheld.then(Vec::new),
         }))
         .await;
         self.receive().await
@@ -621,6 +627,55 @@ async fn server_does_not_believe_author_device_or_signature() {
         panic!("keine Bestätigung");
     };
     assert!(!receipts[0].confirmation.accepted.may_resolve);
+}
+
+/// Eine App von vor der Zugriffsprüfung bekommt keine Dateinamen, sondern die
+/// Aufforderung, sie zu aktualisieren. Alles andere geht mit ihr wie bisher.
+#[tokio::test]
+async fn older_app_never_gets_files_it_may_not_show() {
+    let server = Server::start(EDIT).await;
+    let mut kim = Device::new(&server, KIM).await;
+    kim.connect(&server.address()).await;
+    kim.write(case(1), "title", "Aufgabe").await;
+    converge(&server, &[&kim]).await;
+    let mut old = Raw::signed_in(&server, ALEX).await;
+    assert!(matches!(old.receive().await, ServerMessage::Confirmed(_)));
+
+    kim.write(case(2), "file.name", "Geheim.pdf").await;
+    assert_eq!(old.receive().await, ServerMessage::Fault(Fault::Version));
+    old.closes_cleanly().await;
+    let mut admin = Raw::signed_in(&server, KIM).await;
+    assert!(matches!(admin.receive().await, ServerMessage::Confirmed(_)));
+}
+
+/// Was über die Leitung geht, verrät weder Namen noch Kennung oder Prüfsumme.
+#[tokio::test]
+async fn placeholder_says_nothing_about_the_file() {
+    let server = Server::start(EDIT).await;
+    let mut kim = Device::new(&server, KIM).await;
+    kim.connect(&server.address()).await;
+    let secret = case(0xabcdef);
+    kim.write(secret, "file.name", "Geheim.pdf").await;
+    kim.write(secret, "file.content", &format!("{} 77", "ab".repeat(32)))
+        .await;
+    converge(&server, &[&kim]).await;
+
+    let mut raw = Raw::open(&server, ALEX).await;
+    raw.understands_withheld = true;
+    let key = raw.key.clone();
+    assert!(is_ready(&raw.sign_in(vec![1], &key).await));
+    let mut places = 0;
+    while places < 2 {
+        let message = raw.receive().await;
+        let text = message.to_json();
+        for part in ["Geheim", "file.", "abab", " 77", "abcdef"] {
+            assert!(!text.contains(part), "{text}");
+        }
+        let ServerMessage::Withheld(withheld) = message else {
+            panic!("{message:?}");
+        };
+        places += withheld.len();
+    }
 }
 
 /// Zurückbringen darf jeder Angemeldete alles, aber nur, was dieser Server selbst

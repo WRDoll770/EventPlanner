@@ -1,7 +1,8 @@
 use std::{
     collections::BTreeSet,
+    io,
     path::{Path, PathBuf},
-    sync::{Arc, Weak},
+    sync::{Arc, Mutex, PoisonError, Weak},
     time::Duration,
 };
 
@@ -18,12 +19,13 @@ use ep_sync::{
     temp_share::{self, ChosenFiles, ShareOverview},
 };
 use tokio::{
-    sync::{RwLock, watch},
+    sync::{RwLock, oneshot, watch},
     task::JoinHandle,
 };
 
 use crate::{
     AppError,
+    browser_login::BrowserLogin,
     identity::Identity,
     saved::{Login, Saved, SavedAccount},
     server::Http,
@@ -33,6 +35,9 @@ use crate::{
 const DATABASE: &str = "event-planner.db";
 /// So oft fragt die App nach Rechten und Namen.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
+/// So lange wartet die App auf die Anmeldung im Browser. Länger gilt der Versuch
+/// auch beim Server nicht.
+const BROWSER_LOGIN_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 /// Alles, was die Oberfläche von der App braucht.
 ///
@@ -48,6 +53,8 @@ struct Shared {
     http: Http,
     current: RwLock<Current>,
     changes: watch::Sender<Counters>,
+    /// Bricht das Warten auf den Browser ab, sobald der Sender verschwindet.
+    browser_login: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 struct Current {
@@ -113,6 +120,7 @@ impl Backend {
                 version: 1,
                 data: 0,
             }),
+            browser_login: Mutex::default(),
         });
         let online = match &saved {
             Saved::Server {
@@ -209,6 +217,71 @@ impl Backend {
             }
         }
         Ok(reply.answer)
+    }
+
+    /// Meldet über Keycloak oder Ähnliches an. `open` öffnet die Adresse im normalen
+    /// Browser des Systems.
+    ///
+    /// Wartet auf die Person und liefert `false`, wenn der Versuch abgebrochen oder
+    /// durch einen neueren ersetzt wurde.
+    pub async fn sign_in_with_browser(
+        &self,
+        open: impl FnOnce(&str) -> io::Result<()> + Send,
+    ) -> Result<bool, AppError> {
+        let address = self.signed_out_server().await;
+        let address = address.ok_or(AppError::InvalidRequest)?;
+        let (keep_waiting, cancelled) = oneshot::channel();
+        self.replace_browser_login(Some(keep_waiting));
+        let login = BrowserLogin::start(&address).await?;
+        open(login.url()).map_err(AppError::Browser)?;
+        let returned = tokio::select! {
+            returned = login.returned() => returned?,
+            _ = cancelled => return Ok(false),
+            () = tokio::time::sleep(BROWSER_LOGIN_LIMIT) => return Err(AppError::BrowserTimeout),
+        };
+        let result = self.redeem(address, &returned.code, login.secret()).await;
+        returned.show(matches!(result, Ok(true))).await;
+        result
+    }
+
+    /// Hört auf, auf den Browser zu warten. Wer sich dort noch anmeldet, bleibt in
+    /// der App abgemeldet.
+    pub fn cancel_browser_login(&self) {
+        self.replace_browser_login(None);
+    }
+
+    fn replace_browser_login(&self, new: Option<oneshot::Sender<()>>) {
+        let waiting = &self.0.browser_login;
+        *waiting.lock().unwrap_or_else(PoisonError::into_inner) = new;
+    }
+
+    /// Der gewählte Server, solange dort niemand angemeldet ist.
+    async fn signed_out_server(&self) -> Option<String> {
+        match &self.0.current.read().await.saved {
+            Saved::Server {
+                address,
+                login: None,
+            } => Some(address.clone()),
+            _ => None,
+        }
+    }
+
+    /// Tauscht den Einmalcode gegen eine Sitzung und wechselt zu ihrem Konto.
+    async fn redeem(&self, address: String, code: &str, secret: &str) -> Result<bool, AppError> {
+        // Während die Person im Browser war, kann sich hier etwas geändert haben.
+        if self.signed_out_server().await.as_ref() != Some(&address) {
+            return Ok(false);
+        }
+        let body = serde_json::json!({ "code": code, "secret": secret });
+        let request = ServerRequest {
+            method: "POST".to_owned(),
+            path: "api/oidc/app-session".to_owned(),
+            body: Some(body.to_string()),
+        };
+        let reply = self.0.http.send(&address, None, request).await?;
+        let session = reply.session.ok_or(AppError::BrowserLoginFailed)?;
+        self.sign_in(address, session, None).await?;
+        Ok(true)
     }
 
     /// Wechselt zum Konto von `session`, sobald es kein temporäres Passwort mehr

@@ -16,6 +16,7 @@ workspace = true
 # prüfen, auch wo die Systembibliotheken für Tauri fehlen.
 window = [
     "dep:keepawake",
+    "dep:open",
     "dep:tauri",
     "dep:tauri-build",
     "dep:tauri-plugin-dialog",
@@ -43,17 +44,21 @@ ep-sync = { path = "../ep-sync", features = ["client"] }
 getrandom = "0.4.4"
 # Verhindert auf allen drei Systemen, dass der Rechner einschläft.
 keepawake = { version = "0.6.1", optional = true }
+# Öffnet den Browser des Systems. Unter Windows ohne Umweg über `cmd`, das
+# Sonderzeichen in Adressen anders liest.
+open = { version = "5.4.5", optional = true, features = ["shellexecute-on-windows"] }
 # Dieselbe Version und Verschlüsselung wie im Server. Vertraut den Zertifikaten
 # des Betriebssystems, so wie der Abgleich.
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-native-roots"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
 tauri = { workspace = true, optional = true }
 # Das Fenster des Systems zum Auswählen von Dateien.
 tauri-plugin-dialog = { version = "2.9.0", optional = true }
 # Ein zweiter Start holt das Fenster zurück, statt dieselben Daten zu öffnen.
 tauri-plugin-single-instance = { version = "2.5.5", optional = true }
-tokio = { version = "1.55.0", features = ["macros", "rt", "sync", "time"] }
+tokio = { version = "1.55.0", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 
 # Das Symbol neben der Uhr. Linux bekommt keins, siehe `background.rs`.
 # `tauri build` achtet nicht darauf, für welches System ein Feature gilt, und
@@ -63,7 +68,11 @@ tokio = { version = "1.55.0", features = ["macros", "rt", "sync", "time"] }
 tauri = { workspace = true, optional = true, features = ["tray-icon"] }
 
 [dev-dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 ep-server = { path = "../ep-server" }
+# Damit baut der Test einen Anmeldedienst nach, so wie in `ep-server`.
+openidconnect = { version = "4.1.0", default-features = false }
+rsa = "0.9.10"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tempfile = "3.27.0"
 tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "time"] }

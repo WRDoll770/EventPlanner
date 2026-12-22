@@ -1,5 +1,5 @@
 //! Fragt für offene Sitzungen und App-Passwörter beim Anbieter nach, ob Konto und
-//! Adminrolle noch gelten (Entscheidung #109).
+//! Rollen noch gelten (Entscheidung #109).
 
 use std::{error::Error, sync::Arc, time::Duration};
 
@@ -27,6 +27,8 @@ enum Verdict {
         login: OidcLogin,
         new_token: Option<RefreshToken>,
     },
+    /// Das Konto gilt noch, hat aber keine Rolle für den Zugang mehr.
+    RoleMissing,
     /// Der Anbieter hat ausdrücklich abgelehnt, zum Beispiel weil das Konto
     /// gesperrt ist.
     Rejected,
@@ -110,6 +112,7 @@ impl OidcSettings {
                         .confirm_oidc_login(&check, &login, new_token.as_ref(), now)
                         .await;
                 }
+                Verdict::RoleMissing => return self.store.end_oidc_access(account).await,
                 Verdict::Rejected => self.store.reject_oidc_session(&check).await?,
                 Verdict::Unknown => return Ok(()),
             }
@@ -154,6 +157,10 @@ impl Oidc {
             warn!(%account, "Das neue Token gehört nicht zu diesem Konto");
             return Verdict::Unknown;
         };
+        if !self.allows(&login) {
+            info!(%account, "Die Rolle für den Zugang fehlt, alle Sitzungen des Kontos enden");
+            return Verdict::RoleMissing;
+        }
         let new_token = response
             .refresh_token()
             .map(|token| RefreshToken(token.secret().clone()));

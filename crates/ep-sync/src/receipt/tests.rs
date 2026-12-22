@@ -103,6 +103,29 @@ fn refusal_names_exactly_one_entry_and_reason() {
 }
 
 #[test]
+fn every_part_of_a_placeholder_is_protected() {
+    let server = key(2).public();
+    let confirmation = receipt(Standing::Final).confirmation;
+    let withheld = Withheld::new(&key(2), &confirmation);
+    assert_eq!(withheld.entry, EntryDigest::of(&entry()));
+    assert_eq!(withheld.confirmation, confirmation.server_signature);
+    assert_eq!(withheld.verify(server), Ok(()));
+    assert_eq!(withheld.verify(key(3).public()), Err(BadSignature));
+    let changes: [fn(&mut Withheld); 5] = [
+        |w| w.place.term.promotions += 1,
+        |w| w.place.term.revision += 1,
+        |w| w.place.number += 1,
+        |w| w.confirmation = Signature::from_bytes([0]),
+        |w| w.entry.0[0] ^= 1,
+    ];
+    for change in changes {
+        let mut changed = withheld.clone();
+        change(&mut changed);
+        assert_eq!(changed.verify(server), Err(BadSignature), "{changed:?}");
+    }
+}
+
+#[test]
 fn handshake_signatures_cannot_be_swapped_or_reused() {
     let handshake = Handshake {
         offered: vec![1],

@@ -29,6 +29,12 @@ pub enum AppError {
     NotSignedIn,
     MissingPermission(Permission),
     Share(ShareError),
+    /// Der Browser lässt sich nicht öffnen oder kann nicht hierher zurück.
+    Browser(io::Error),
+    /// Im Browser hat sich zu lange niemand angemeldet.
+    BrowserTimeout,
+    /// Der Server nimmt den Einmalcode aus dem Browser nicht an.
+    BrowserLoginFailed,
 }
 
 impl fmt::Display for AppError {
@@ -65,6 +71,15 @@ impl fmt::Display for AppError {
                 write!(f, "{}.", Denied::MissingPermission(*permission))
             }
             Self::Share(error) => write!(f, "{error}."),
+            Self::Browser(error) => {
+                write!(f, "Die Anmeldung im Browser geht hier nicht: {error}")
+            }
+            Self::BrowserTimeout => {
+                f.write_str("Im Browser hat sich niemand angemeldet. Bitte versuch es noch einmal.")
+            }
+            Self::BrowserLoginFailed => {
+                f.write_str("Die Anmeldung hat nicht geklappt. Bitte versuch es noch einmal.")
+            }
         }
     }
 }
@@ -72,7 +87,7 @@ impl fmt::Display for AppError {
 impl Error for AppError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Folder(error) => Some(error),
+            Self::Folder(error) | Self::Browser(error) => Some(error),
             Self::Store(error) => Some(error),
             Self::Random(error) => Some(error),
             Self::Clock(error) => Some(error),
@@ -84,6 +99,8 @@ impl Error for AppError {
             | Self::ServerFailed
             | Self::NoPlanner
             | Self::NotSignedIn
+            | Self::BrowserTimeout
+            | Self::BrowserLoginFailed
             | Self::MissingPermission(_) => None,
         }
     }

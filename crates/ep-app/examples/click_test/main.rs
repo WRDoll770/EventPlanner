@@ -2,24 +2,29 @@
 //!
 //! Er legt ohne Server ein Projekt an, schließt die App, startet sie neu und
 //! sucht das Projekt. Danach verbindet er sie mit einem Server auf diesem
-//! Rechner, übergibt das Projekt, teilt eine Datei auch mit geschlossenem Fenster
-//! und meldet sich wieder ab. Außerdem prüft er,
-//! dass die Oberfläche sonst nichts darf. Aufruf siehe `README.md`. Die Daten liegen in einem eigenen Ordner, die der echten
+//! Rechner, übergibt das Projekt, teilt eine Datei auch mit geschlossenem Fenster,
+//! meldet sich ab und über einen nachgebauten Anmeldedienst wieder an. Den Browser
+//! ersetzt er dabei. Außerdem prüft er, dass die Oberfläche sonst nichts darf.
+//! Aufruf siehe `README.md`. Die Daten liegen in einem eigenen Ordner, die der echten
 //! App bleiben unberührt.
 
 #[path = "../../tests/common/mod.rs"]
 mod common;
 
 use std::{
-    env, fs,
+    env, fs, io,
     path::PathBuf,
     process::{self, Command, ExitCode},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
 
-use common::TestServer;
+use common::{TestServer, browse, start_provider};
+use ep_app::ChooseFiles;
 use tauri::{Context, Manager, WebviewWindow};
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
@@ -38,11 +43,18 @@ const SHARE: &str = "teilen";
 const LIMIT: Duration = Duration::from_secs(60);
 const HELPERS: &str = include_str!("helpers.js");
 /// Lädt sich die Seite zwischendurch neu, geht es mit dem nächsten Skript weiter.
-const STEPS: [(&str, &[&str]); 5] = [
+const STEPS: [(&str, &[&str]); 6] = [
     ("anlegen", &[include_str!("create.js")]),
     ("wiederfinden", &[include_str!("find.js")]),
     ("verbinden", &[include_str!("connect.js")]),
     (SHARE, &[include_str!("share.js")]),
+    (
+        "im Browser anmelden",
+        &[
+            include_str!("sign_out.js"),
+            include_str!("browser_login.js"),
+        ],
+    ),
     (
         "abmelden",
         &[include_str!("sign_out.js"), include_str!("signed_out.js")],
@@ -67,7 +79,9 @@ fn run_all() -> ExitCode {
     // Der Server läuft hier weiter, während die App neu startet.
     let folder = TempDir::new().expect("Ordner für den Server");
     let runtime = Runtime::new().expect("Laufzeit");
-    let server = runtime.block_on(TestServer::start(folder.path(), None));
+    let server = runtime.block_on(async {
+        TestServer::start_with_provider(folder.path(), start_provider().await).await
+    });
     let file = folder.path().join("Lageplan.txt");
     fs::write(&file, CONTENT).expect("Datei zum Teilen");
     let names = STEPS.map(|(name, _)| name);
@@ -107,7 +121,8 @@ fn clear() -> ! {
 }
 
 fn run_app(scripts: &'static [&'static str], shares: bool) -> ExitCode {
-    ep_app::app_with_files(|_| Some(vec![PathBuf::from(env::var_os(FILE)?)]))
+    let choose: ChooseFiles = |_| Some(vec![PathBuf::from(env::var_os(FILE)?)]);
+    ep_app::app_with(open_browser, choose)
         .setup(move |app| {
             let window = app.get_webview_window("main").expect("Fenster");
             let app = app.handle().clone();
@@ -174,6 +189,17 @@ fn run_next(window: &WebviewWindow, script: &str) -> Result<(), String> {
     let forget = window.eval("delete window.result");
     forget.map_err(|error| error.to_string())?;
     run_script(window, script, false)
+}
+
+/// Meldet sich anstelle der Person an. Beim ersten Mal tut sie nichts, damit das
+/// Skript abbrechen kann.
+fn open_browser(url: &str) -> io::Result<()> {
+    static IS_SECOND: AtomicBool = AtomicBool::new(false);
+    if IS_SECOND.swap(true, Ordering::Relaxed) {
+        let url = url.to_owned();
+        thread::spawn(move || Runtime::new().expect("Laufzeit").block_on(browse(&url)));
+    }
+    Ok(())
 }
 
 fn drive(window: &WebviewWindow, scripts: &[&str]) -> Result<(), String> {

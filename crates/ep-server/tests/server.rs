@@ -67,12 +67,14 @@ async fn health_reports_ready_only_with_a_working_database() {
         max_total: 0,
     };
     let files = FileStore::open(directory.path().join("files"), limits).unwrap();
-    let copier = Copier::new(store.clone(), files);
-    let oidc = OidcSettings::open(store.clone(), directory.path(), None);
+    let oidc = OidcSettings::open(store.clone(), directory.path(), None)
+        .await
+        .unwrap();
+    let copier = Copier::new(store.clone(), files, oidc.clone());
     let router = router(
         store.clone(),
         SetupCode::generate(),
-        oidc.await.unwrap(),
+        oidc,
         copier,
         BackupStatus::not_configured().into(),
     );
@@ -259,7 +261,7 @@ fn setup_code_from_the_log_opens_the_server_and_secrets_stay_out_of_it() {
     let response = request("GET", "/api/session", cookie, "", "200");
     assert!(response.contains(r#""is_admin":true"#), "{response}");
     let settings = format!(
-        r#"{{"issuer":"https://login.example.com","client_id":"event-planner",
+        r#"{{"issuer":"https://login.example.com","client_id":"event-planner","access_role":"planner",
             "client_secret":"{CLIENT_SECRET}",
             "redirect_urls":["https://plan.example.com/api/oidc/callback"]}}"#
     );

@@ -629,3 +629,77 @@ proptest! {
         prop_assert!(listed.iter().eq(files.nodes.keys()));
     }
 }
+
+#[test]
+fn shares_reach_into_folders_and_outlive_deletion() {
+    let mut device = Device::new(ANNA);
+    device.add_folder(LIGHT, "Licht", None);
+    device.add_folder(PLANS, "Pläne", Some(LIGHT));
+    device.add_file(PLAN, "Plan.pdf", Some(PLANS), 1);
+    device.add_file(SHOW, "Show.zip", None, 1);
+    let with_share = |device: &Device, id| {
+        let mut files = device.files();
+        files.add_share(id, BEN);
+        files
+    };
+    let files = with_share(&device, LIGHT);
+    for id in [LIGHT, PLANS, PLAN] {
+        assert!(files.is_shared_with(id, BEN));
+        assert!(!files.is_shared_with(id, ANNA));
+    }
+    for id in [SHOW, NEW] {
+        assert!(!files.is_shared_with(id, BEN));
+    }
+
+    // Erst nur die Datei, dann der ganze Ordner.
+    for deleted in [PLAN, LIGHT] {
+        device.delete(deleted);
+        let files = with_share(&device, LIGHT);
+        assert!(!files.nodes.contains_key(&deleted));
+        for id in [LIGHT, PLANS, PLAN] {
+            assert!(files.is_shared_with(id, BEN), "{id}");
+        }
+        assert!(!files.is_shared_with(SHOW, BEN));
+    }
+    let files = with_share(&device, PLAN);
+    assert!(files.is_shared_with(PLAN, BEN));
+    assert!(!files.is_shared_with(PLANS, BEN));
+}
+
+/// Gleichzeitiges Verschieben kann Ordner im Kreis ineinander legen.
+#[test]
+fn deleted_folders_in_a_circle_do_not_block_the_search() {
+    let mut device = Device::new(ANNA);
+    device.add_folder(LIGHT, "Licht", None);
+    device.add_folder(PLANS, "Pläne", None);
+    let place = |folder| set(FOLDER_FOLDER, Value::Id(folder));
+    device.write(object(LIGHT), [place(PLANS), Action::Delete]);
+    device.write(object(PLANS), [place(LIGHT), Action::Delete]);
+    let mut files = device.files();
+    assert!(!files.is_shared_with(LIGHT, BEN));
+    files.add_share(PLANS, BEN);
+    assert!(files.is_shared_with(LIGHT, BEN));
+}
+
+#[test]
+fn only_objects_with_file_fields_are_files() {
+    let change = |object, action| ChangeContent {
+        timestamp: Timestamp::from_parts(WallTime::from_unix_millis(1), 0, ANNA),
+        id: NEW,
+        author: ANNA,
+        object,
+        action,
+        seen: BTreeSet::new(),
+        seen_decisions: BTreeSet::new(),
+    };
+    let actions = FileNode::create_file(&name("Plan.pdf"), Some(LIGHT), content(1))
+        .into_iter()
+        .chain(FileNode::create_folder(&name("Licht"), Some(PLANS)));
+    for action in actions {
+        assert!(is_file_change(&change(object(PLAN), action.clone())));
+        assert!(!is_file_change(&change(object(PROJECT), action)));
+    }
+    for action in [set("title", Value::Empty), Action::Delete] {
+        assert!(!is_file_change(&change(object(PLAN), action)));
+    }
+}

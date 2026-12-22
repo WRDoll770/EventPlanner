@@ -81,7 +81,8 @@ scenario("Keycloak auf der Website einrichten, benutzen und abschalten", async (
     "Adresse des Realms": REALM,
     "Name des Clients": "vertippt",
     "Client-Secret": "falsches-secret",
-    Adminrolle: "planner-admin",
+    Zugangsrolle: "vertippt",
+    Adminrolle: "vertippt",
   });
   await badge(page, "Gespeichert").waitFor();
   let trial = await openTrial(page);
@@ -111,9 +112,15 @@ scenario("Keycloak auf der Website einrichten, benutzen und abschalten", async (
   await trial.close();
   assert.equal(await button(page, "Aktivieren").count(), 0);
 
+  // Keycloak kennt robin schon vom letzten Versuch und fragt nicht noch einmal.
   await change(page, { "Client-Secret": "nur-fuer-diesen-test" });
   trial = await openTrial(page);
-  // Keycloak kennt robin schon vom letzten Versuch und fragt nicht noch einmal.
+  await trial.getByText("Im Token steht weder die Zugangsrolle „vertippt“ noch die Adminrolle").waitFor();
+  await trial.close();
+  assert.equal(await button(page, "Aktivieren").count(), 0);
+
+  await change(page, { Zugangsrolle: "planner", Adminrolle: "planner-admin" });
+  trial = await openTrial(page);
   await trial.getByText("Erkannter Name: robin").waitFor();
   await trial.close();
   await page.evaluate(() => dispatchEvent(new Event("focus")));
@@ -131,6 +138,11 @@ scenario("Keycloak auf der Website einrichten, benutzen und abschalten", async (
   await robin.getByRole("link", { name: "Personen" }).click();
   await robin.getByRole("link", { name: "Anmeldung über Keycloak" }).click();
   await robin.getByText("Das darf nur der lokale Admin").waitFor();
+
+  const alex = await (await anotherBrowser()).open();
+  await alex.getByRole("link", { name: "Mit dem Konto deines Teams anmelden" }).click();
+  await signInAtKeycloak(alex, "alex", "alex-test-passwort");
+  await alex.getByText("nicht freigeschaltet").waitFor();
 
   await button(page, "Abschalten").click();
   await dialog(page).getByRole("button", { name: "Abschalten" }).click();

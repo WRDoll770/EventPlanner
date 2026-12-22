@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, path::PathBuf, time::Duration};
+use std::{collections::BTreeSet, io, path::PathBuf, time::Duration};
 
 use ep_core::Id;
 use ep_json::{Answer, DecideRequest, Overview, ServerAnswer, ServerRequest, WriteRequest};
@@ -49,6 +49,11 @@ impl Data {
 pub type ChooseFiles = fn(&WebviewWindow) -> Option<Vec<PathBuf>>;
 
 struct Chooser(ChooseFiles);
+
+/// Öffnet eine Adresse im normalen Browser des Systems.
+pub type OpenBrowser = fn(&str) -> io::Result<()>;
+
+struct Browser(OpenBrowser);
 
 /// Der Text eines Fehlers geht so an die Person vor dem Bildschirm.
 type Reply<T> = Result<T, String>;
@@ -124,6 +129,29 @@ async fn request(
 ) -> Reply<ServerAnswer> {
     let backend = data.backend(&app).await?;
     text(backend.request(request).await)
+}
+
+/// Wartet, bis sich die Person im Browser angemeldet hat. `false` heißt abgebrochen.
+/// Welche Adresse sich öffnet, bestimmt die App und nicht die Oberfläche.
+#[tauri::command]
+async fn sign_in_with_browser(
+    app: AppHandle,
+    data: State<'_, Data>,
+    browser: State<'_, Browser>,
+) -> Reply<bool> {
+    let backend = data.backend(&app).await?;
+    let is_signed_in = text(backend.sign_in_with_browser(browser.0).await)?;
+    if is_signed_in && let Some(window) = app.get_webview_window("main") {
+        // Holt die App vor den Browser, wo das System es erlaubt.
+        let _ = window.set_focus();
+    }
+    Ok(is_signed_in)
+}
+
+#[tauri::command]
+async fn cancel_browser_login(app: AppHandle, data: State<'_, Data>) -> Reply<()> {
+    data.backend(&app).await?.cancel_browser_login();
+    Ok(())
 }
 
 #[tauri::command]
@@ -221,18 +249,22 @@ fn read_id(id: &str) -> Reply<Id> {
 
 /// Die App mit allem, was die Oberfläche aufrufen kann.
 pub fn app() -> Builder<Wry> {
-    app_with_files(|window| {
-        let dialog = window.dialog().file().set_title("Dateien zum Teilen");
-        let chosen = dialog.set_parent(window).blocking_pick_files()?;
-        // Auf diesen Systemen sind es immer normale Pfade.
-        let paths = chosen.into_iter().filter_map(|file| file.into_path().ok());
-        Some(paths.collect())
-    })
+    app_with(
+        |url| open::that_detached(url),
+        |window| {
+            let dialog = window.dialog().file().set_title("Dateien zum Teilen");
+            let chosen = dialog.set_parent(window).blocking_pick_files()?;
+            // Auf diesen Systemen sind es immer normale Pfade.
+            let paths = chosen.into_iter().filter_map(|file| file.into_path().ok());
+            Some(paths.collect())
+        },
+    )
 }
 
-/// Wie [`app`], aber `choose` sucht die Dateien zum Teilen aus. So kommt der
-/// Klicktest ohne das Fenster des Systems aus.
-pub fn app_with_files(choose: ChooseFiles) -> Builder<Wry> {
+/// Wie [`app`], aber `open` öffnet die Seite zum Anmelden, und `choose` sucht die
+/// Dateien zum Teilen aus. So kommt der Klicktest ohne echten Browser und ohne das
+/// Fenster des Systems aus.
+pub fn app_with(open: OpenBrowser, choose: ChooseFiles) -> Builder<Wry> {
     let stay = plugin::Builder::<Wry>::new("stay")
         .on_navigation(|_, url| is_own_page(url))
         .setup(|app, _| {
@@ -260,6 +292,7 @@ pub fn app_with_files(choose: ChooseFiles) -> Builder<Wry> {
         .plugin(stay)
         .manage(Data::default())
         .manage(Background::default())
+        .manage(Browser(open))
         .manage(Chooser(choose))
         .on_menu_event(|app, event| background::menu_clicked(app, &event))
         .on_window_event(|window, event| match event {
@@ -278,6 +311,8 @@ pub fn app_with_files(choose: ChooseFiles) -> Builder<Wry> {
             overview,
             connect,
             request,
+            sign_in_with_browser,
+            cancel_browser_login,
             trust_new_server,
             load_local,
             hand_over,

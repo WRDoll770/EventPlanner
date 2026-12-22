@@ -20,7 +20,7 @@ use crate::auth::token::random_bytes;
 const FILE: &str = "oidc-secret.key";
 const NONCE_BYTES: usize = 24;
 
-type Key = [u8; 32];
+pub type Key = [u8; 32];
 
 /// Der Schlüssel in seiner eigenen Datei. Sie entsteht erst, wenn es etwas zu
 /// verschlüsseln gibt.
@@ -73,9 +73,17 @@ impl SecretKey {
         String::from_utf8(secret).map_err(|_| SecretError::WrongKey)
     }
 
+    /// Übernimmt den Schlüssel von Server 1.
+    pub fn replace(&self, key: &Key) -> io::Result<()> {
+        if self.read()?.as_ref() == Some(key) {
+            return Ok(());
+        }
+        self.write(key)
+    }
+
     /// `None`, wenn es keinen brauchbaren Schlüssel gibt. Ein Lesefehler ist
     /// etwas anderes: Dann darf kein neuer den vorhandenen ersetzen.
-    fn read(&self) -> io::Result<Option<Key>> {
+    pub fn read(&self) -> io::Result<Option<Key>> {
         match fs::read(&self.path) {
             Ok(bytes) => {
                 let key = Key::try_from(bytes.as_slice()).ok();
@@ -89,17 +97,22 @@ impl SecretKey {
         }
     }
 
-    /// Erst fertig schreiben, dann umbenennen. So gibt es nach einem Absturz nie
-    /// einen halben Schlüssel.
     fn create(&self) -> io::Result<Key> {
         let key = random_bytes();
+        self.write(&key)?;
+        Ok(key)
+    }
+
+    /// Erst fertig schreiben, dann umbenennen. So gibt es nach einem Absturz nie
+    /// einen halben Schlüssel.
+    fn write(&self, key: &Key) -> io::Result<()> {
         let unfinished = self.path.with_extension("new");
         let mut options = OpenOptions::new();
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&unfinished)?;
-        file.write_all(&key)?;
+        file.write_all(key)?;
         file.sync_all()?;
         fs::rename(&unfinished, &self.path)?;
         // Sonst könnte nach einem Stromausfall nur der neue Name fehlen. Windows
@@ -109,7 +122,7 @@ impl SecretKey {
         {
             File::open(directory)?.sync_all()?;
         }
-        Ok(key)
+        Ok(())
     }
 }
 

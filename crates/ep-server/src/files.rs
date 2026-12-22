@@ -127,5 +127,6 @@ async fn change_share(
             ShareError::Denied(SharingDenied::Denied(denied)) => denied.into(),
             ShareError::UnknownAccount => ApiError::UnknownAccount,
         })?;
+    state.sync.shares_changed().await;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -169,7 +169,7 @@ fn progress(service: &LoginService) -> (&'static str, &'static str) {
     match &service.draft {
         None if is_active => (
             "Aktiv",
-            "Dein Team kann sich mit den Konten aus Keycloak anmelden.",
+            "Wer in Keycloak die Zugangsrolle oder die Adminrolle hat, kann sich anmelden.",
         ),
         None => (
             "Nicht eingerichtet",
@@ -296,8 +296,16 @@ fn Guide() -> impl IntoView {
                 </li>
                 <li>"Trag die Adresse von oben unter „Valid redirect URIs“ ein."</li>
                 <li>
-                    "Leg unter „Realm roles“ eine Rolle für Admins an, zum Beispiel "
-                    <code>"planner-admin"</code> ", und gib sie allen, die Admin sein sollen."
+                    "Leg unter „Realm roles“ die Zugangsrolle an, zum Beispiel "
+                    <code>"planner"</code>
+                    ", und gib sie allen, die den Event Planner nutzen dürfen. Alle anderen kommen "
+                    "nicht hinein."
+                </li>
+                <li>
+                    "Leg dort auch eine Rolle für Admins an, zum Beispiel "
+                    <code>"planner-admin"</code>
+                    ", und gib sie allen, die Admin sein sollen. Sie brauchen die Zugangsrolle nicht "
+                    "zusätzlich."
                 </li>
                 <li>
                     "Öffne im Client unter „Client scopes“ den Eintrag, der auf „-dedicated“ endet. "
@@ -318,6 +326,11 @@ fn Facts(settings: Settings) -> impl IntoView {
     } else {
         "Keines"
     };
+    let access_role = if settings.access_role.is_empty() {
+        "Fehlt, nur Admins kommen hinein".to_owned()
+    } else {
+        settings.access_role
+    };
     let admin_role = if settings.admin_role.is_empty() {
         "Keine, niemand wird über Keycloak Admin".to_owned()
     } else {
@@ -327,6 +340,7 @@ fn Facts(settings: Settings) -> impl IntoView {
         ("Adresse des Realms", settings.issuer),
         ("Client", settings.client_id),
         ("Client-Secret", secret.to_owned()),
+        ("Zugangsrolle", access_role),
         ("Adminrolle", admin_role),
         ("Rücksprung zu", settings.redirect_urls.join(", ")),
     ];
@@ -348,8 +362,8 @@ fn TestStep(trial: Option<Trial>, page: Page) -> impl IntoView {
         let role = if trial.has_admin_role {
             "Die Adminrolle ist vorhanden."
         } else {
-            "Dieses Konto hat keine Adminrolle. Sollte es eine haben, prüf die Rolle und den \
-             Mapper in Keycloak."
+            "Dieses Konto darf sich anmelden, ist aber kein Admin. Sollte es einer sein, prüf \
+             die Adminrolle in Keycloak."
         };
         view! {
             <p>
@@ -362,8 +376,9 @@ fn TestStep(trial: Option<Trial>, page: Page) -> impl IntoView {
             <h2>"3. Testen"</h2>
             {result}
             <p>
-                "Prüft zuerst die Adresse. Danach meldest du dich zur Probe an. Dabei entsteht kein "
-                "Konto, und du bleibst hier angemeldet."
+                "Prüft zuerst die Adresse. Danach meldest du dich zur Probe an, mit einem Konto, das "
+                "die Zugangsrolle oder die Adminrolle hat. Dabei entsteht kein Konto im Event "
+                "Planner, und du bleibst hier angemeldet."
             </p>
             <div>
                 <button class="button" disabled=page.sending on:click=test>"Testen"</button>
@@ -407,6 +422,7 @@ fn TroubleGuide() -> impl IntoView {
 const ISSUER: &str = "login-issuer";
 const CLIENT: &str = "login-client";
 const SECRET: &str = "login-secret";
+const ACCESS_ROLE: &str = "login-access-role";
 const ADMIN_ROLE: &str = "login-admin-role";
 const REDIRECT_URLS: &str = "login-redirect-urls";
 const ROLES_CLAIM: &str = "login-roles-claim";
@@ -437,11 +453,13 @@ fn EditDialog(service: LoginService, page: Page) -> impl IntoView {
             "{}{CALLBACK_PATH}",
             use_session().server.get_untracked()
         )],
+        access_role: String::new(),
         admin_role: String::new(),
         roles_claim: "realm_access.roles".to_owned(),
     });
     let issuer = RwSignal::new(initial.issuer);
     let client = RwSignal::new(initial.client_id);
+    let access_role = RwSignal::new(initial.access_role);
     let admin_role = RwSignal::new(initial.admin_role);
     let redirect_urls = RwSignal::new(initial.redirect_urls.join("\n"));
     let roles_claim = RwSignal::new(initial.roles_claim);
@@ -451,6 +469,7 @@ fn EditDialog(service: LoginService, page: Page) -> impl IntoView {
         [
             issuer,
             client,
+            access_role,
             admin_role,
             redirect_urls,
             roles_claim,
@@ -463,6 +482,7 @@ fn EditDialog(service: LoginService, page: Page) -> impl IntoView {
         move |()| before.get_value() != entries() || has_none.get_untracked() != has_public_client;
 
     let secret_error = RwSignal::new(None::<String>);
+    let access_error = RwSignal::new(None::<String>);
     let problem = RwSignal::new(None::<String>);
     let sending = RwSignal::new(false);
     let no_error = Signal::derive(|| None::<String>);
@@ -483,10 +503,16 @@ fn EditDialog(service: LoginService, page: Page) -> impl IntoView {
                 .is_none()
                 .then(|| "Bitte trag das Client-Secret ein.".to_owned()),
         );
+        let has_access_role = !access_role.read_untracked().trim().is_empty();
+        access_error.set((!has_access_role).then(|| "Bitte trag die Zugangsrolle ein.".to_owned()));
         let Some(client_secret) = client_secret else {
             focus(SECRET);
             return;
         };
+        if !has_access_role {
+            focus(ACCESS_ROLE);
+            return;
+        }
         let settings = NewSettings {
             issuer: issuer.get_untracked(),
             client_id: client.get_untracked(),
@@ -496,6 +522,7 @@ fn EditDialog(service: LoginService, page: Page) -> impl IntoView {
                 .split_whitespace()
                 .map(str::to_owned)
                 .collect(),
+            access_role: access_role.get_untracked(),
             admin_role: admin_role.get_untracked(),
             roles_claim: roles_claim.get_untracked(),
         };
@@ -549,8 +576,21 @@ fn EditDialog(service: LoginService, page: Page) -> impl IntoView {
                     <span>"Der Client hat kein Secret"</span>
                 </label>
                 <Field
+                    id=ACCESS_ROLE
+                    label="Zugangsrolle. Nur wer sie in Keycloak hat, darf sich hier anmelden"
+                    error=access_error
+                >
+                    <input
+                        id=ACCESS_ROLE
+                        bind:value=access_role
+                        autocomplete="off"
+                        autocapitalize="none"
+                        {..described(ACCESS_ROLE, access_error.into())}
+                    />
+                </Field>
+                <Field
                     id=ADMIN_ROLE
-                    label="Adminrolle. Wer sie in Keycloak hat, ist hier Admin. Leer heißt: niemand"
+                    label="Adminrolle. Wer sie hat, darf sich anmelden und ist hier Admin. Leer heißt: niemand"
                     error=no_error
                 >
                     <input
@@ -654,6 +694,7 @@ mod tests {
             client_id: "event-planner".to_owned(),
             has_client_secret: true,
             redirect_urls: Vec::new(),
+            access_role: "planner".to_owned(),
             admin_role: String::new(),
             roles_claim: "realm_access.roles".to_owned(),
         };
