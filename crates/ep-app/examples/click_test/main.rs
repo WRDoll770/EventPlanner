@@ -143,7 +143,6 @@ fn close_while_sharing(window: &WebviewWindow) -> Result<(), String> {
         "document.querySelector('.copy-rows dd code').textContent",
     )
     .ok_or("Kein Link")?;
-    let link = link.trim_matches('"').to_owned();
     window.close().map_err(text)?;
     run_next(window, include_str!("close.js"))?;
     // Unter Linux wird das Fenster nur klein.
@@ -154,13 +153,17 @@ fn close_while_sharing(window: &WebviewWindow) -> Result<(), String> {
         }
         thread::sleep(Duration::from_millis(100));
     }
-    let loading = async { reqwest::get(format!("{link}/0")).await?.text().await };
+    let address = format!("{link}/0");
+    let loading = async {
+        let response = reqwest::get(&address).await?;
+        Ok((response.status(), response.text().await?))
+    };
     let runtime = Runtime::new().expect("Laufzeit");
-    let content = runtime
+    let (status, content) = runtime
         .block_on(loading)
-        .map_err(|error| error.to_string())?;
-    if content != CONTENT {
-        return Err(format!("Falscher Inhalt: {content}"));
+        .map_err(|error: reqwest::Error| error.to_string())?;
+    if !status.is_success() || content != CONTENT {
+        return Err(format!("{address} liefert {status}: „{content}“"));
     }
     window.show().map_err(text)?;
     run_next(window, include_str!("end_share.js"))
@@ -225,11 +228,14 @@ fn run_script(window: &WebviewWindow, script: &str, may_reload: bool) -> Result<
     Err(format!("Zeit abgelaufen, Stand: „{last}“, Seite: {page}"))
 }
 
+/// Das Skript muss einen Text liefern.
 fn evaluate(window: &WebviewWindow, script: &str) -> Option<String> {
     let (sender, receiver) = mpsc::channel();
-    let send = move |answer| {
+    let send = move |answer: String| {
         let _ = sender.send(answer);
     };
     window.eval_with_callback(script, send).ok()?;
-    receiver.recv_timeout(Duration::from_secs(5)).ok()
+    let answer = receiver.recv_timeout(Duration::from_secs(5)).ok()?;
+    // Der Text kommt als JSON an, unter macOS mit `\/` statt `/`.
+    serde_json::from_str(&answer).ok()
 }

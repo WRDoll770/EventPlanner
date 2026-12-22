@@ -48,7 +48,7 @@ keepawake = { version = "0.6.1", optional = true }
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-native-roots"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-tauri = { version = "2.13.1", optional = true, features = [] }
+tauri = { workspace = true, optional = true }
 # Das Fenster des Systems zum Auswählen von Dateien.
 tauri-plugin-dialog = { version = "2.9.0", optional = true }
 # Ein zweiter Start holt das Fenster zurück, statt dieselben Daten zu öffnen.
@@ -56,8 +56,11 @@ tauri-plugin-single-instance = { version = "2.5.5", optional = true }
 tokio = { version = "1.55.0", features = ["macros", "rt", "sync", "time"] }
 
 # Das Symbol neben der Uhr. Linux bekommt keins, siehe `background.rs`.
+# `tauri build` achtet nicht darauf, für welches System ein Feature gilt, und
+# verlangte sonst unter Linux eine Bibliothek, die die App nicht benutzt. Bei
+# Angaben aus dem Workspace sieht es nicht nach.
 [target.'cfg(not(target_os = "linux"))'.dependencies]
-tauri = { version = "2.13.1", optional = true, features = ["tray-icon"] }
+tauri = { workspace = true, optional = true, features = ["tray-icon"] }
 
 [dev-dependencies]
 ep-server = { path = "../ep-server" }
