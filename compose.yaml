@@ -1,0 +1,26 @@
+name: event-planner
+
+services:
+  server:
+    build: .
+    image: event-planner-server
+    restart: unless-stopped
+    ports:
+      # Nur von diesem Rechner aus erreichbar, weil der Server nicht
+      # verschlüsselt. Siehe docs/server.md.
+      - "${EP_PUBLISH:-127.0.0.1:8080}:8080"
+    environment:
+      EP_LOG: ${EP_LOG:-info}
+    volumes:
+      - data:/data
+    # Außerhalb von /data und /tmp schreibt der Server nichts.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  data:
