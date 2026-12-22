@@ -1,5 +1,6 @@
 //! Anfragen an den Hauptserver, von dem diese Seite stammt.
 
+use ep_core::Permission;
 use js_sys::{JSON, Object, Reflect};
 use leptos::prelude::window;
 use wasm_bindgen::{JsCast, JsValue};
@@ -62,7 +63,8 @@ pub async fn server_info() -> Result<ServerInfo, ApiError> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionInfo {
     pub account: Account,
-    pub is_admin: bool,
+    /// Darf die Person Konflikte entscheiden?
+    pub may_resolve: bool,
 }
 
 /// Wer in diesem Browser angemeldet ist.
@@ -71,10 +73,12 @@ pub async fn session() -> Result<SessionInfo, ApiError> {
     let text = |name| field(&answer, name).and_then(|value| value.as_string());
     let id = text("id").and_then(|id| id.parse().ok());
     let is_admin = field(&answer, "is_admin").and_then(|value| value.as_bool());
-    match (id, text("name"), is_admin) {
-        (Some(id), Some(name), Some(is_admin)) => Ok(SessionInfo {
+    let permissions = field(&answer, "permissions").map(|value| js_sys::Array::from(&value));
+    match (id, text("name"), is_admin, permissions) {
+        (Some(id), Some(name), Some(is_admin), Some(permissions)) => Ok(SessionInfo {
             account: Account { id, name },
-            is_admin,
+            may_resolve: is_admin
+                || permissions.includes(&Permission::ResolveConflicts.code().into(), 0),
         }),
         _ => Err(ApiError::Unreachable),
     }

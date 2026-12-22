@@ -2,7 +2,7 @@
 
 use std::{
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -12,9 +12,9 @@ use std::{
 
 use ep_core::{
     Account, AccountName, Action, Answer, Change, ConflictView, Entry, Field, Id, ObjectRef,
-    Permission, Value, WallTime,
+    Permission, PermissionSet, Person, Value, WallTime,
 };
-use ep_server::{SetupCode, router, serve};
+use ep_server::{OidcSettings, SetupCode, router, serve};
 use ep_store::{Delivery, LocalLogin, Snapshot, Store};
 use ep_sync::client::{Link, Problem, Settings, Status, SyncClient, device_key};
 use sha2::{Digest, Sha256};
@@ -107,7 +107,7 @@ impl Server {
                 .unwrap()
         );
         let server = Self {
-            running: Some(run(&store).await),
+            running: Some(run(&store, directory.path()).await),
             store,
             directory,
         };
@@ -125,8 +125,15 @@ impl Server {
 
     /// Setzt die Rechte von Alex.
     pub async fn allow(&self, permissions: &[Permission]) {
-        let account = Account::new(ALEX, permissions.iter().copied().collect());
-        self.store.save_permissions(account).await.unwrap();
+        let setup = self.store.initial_setup().await.unwrap();
+        let kim = Person::from_local_login(Account::new(KIM, PermissionSet::EMPTY), &setup);
+        for permission in Permission::ALL {
+            let enabled = permissions.contains(&permission);
+            let changed = self
+                .store
+                .change_permission(kim, ALEX, permission, enabled, now());
+            assert_eq!(changed.await.unwrap(), Ok(true));
+        }
     }
 
     /// Meldet `person` an und liefert das Cookie.
@@ -162,7 +169,7 @@ impl Server {
 
     pub async fn restart(&mut self) {
         self.store = Store::open(self.database()).await.unwrap();
-        self.running = Some(run(&self.store).await);
+        self.running = Some(run(&self.store, self.directory.path()).await);
     }
 
     /// Kopiert die Datenbank im laufenden Betrieb.
@@ -193,14 +200,15 @@ impl Server {
     }
 }
 
-async fn run(store: &Store) -> Running {
+async fn run(store: &Store, data_dir: &Path) -> Running {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (stop, stopped) = oneshot::channel::<()>();
     let shutdown = async {
         let _ = stopped.await;
     };
-    let router = router(store.clone(), SetupCode::generate(), None);
+    let oidc = OidcSettings::open(store.clone(), data_dir, None);
+    let router = router(store.clone(), SetupCode::generate(), oidc.await.unwrap());
     let grace = Duration::from_secs(5);
     Running {
         address,
@@ -283,15 +291,20 @@ impl Device {
         WallTime::from_unix_millis(now().as_unix_millis() + self.clock_error)
     }
 
-    /// Ändert ein Feld so wie die App: speichern, dann wecken.
+    /// Ändert ein Feld, siehe [`Self::change`].
     pub async fn write(&self, object: ObjectRef, field: &str, text: &str) -> Entry {
-        let snapshot = self.store.snapshot().await.unwrap();
-        let may_resolve =
-            |change: &ep_core::ChangeContent| snapshot.may_resolve.contains(&change.id);
         let action = Action::Set {
             field: Field::new(field),
             value: Value::Text(text.to_owned()),
         };
+        self.change(object, action).await
+    }
+
+    /// Ändert etwas so wie die App: speichern, dann wecken.
+    pub async fn change(&self, object: ObjectRef, action: Action) -> Entry {
+        let snapshot = self.store.snapshot().await.unwrap();
+        let may_resolve =
+            |change: &ep_core::ChangeContent| snapshot.may_resolve.contains(&change.id);
         let content = ConflictView::new(&snapshot.history, &snapshot.decisions, &may_resolve)
             .next_change(
                 Id::from_u128(rand()),

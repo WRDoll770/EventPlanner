@@ -27,7 +27,7 @@ Der Ablauf folgt den Regeln aus [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md).
 - Beim WebSocket verrät der Browser nicht, warum ein Server ablehnt, und zeigt die Lebenszeichen nicht. Die Seite fragt deshalb vor dem Verbinden und danach alle 30 Sekunden `GET /api/session`.
 - Der geheime Schlüssel liegt in der Datenbank des Browsers. Lesen kann ihn nur diese Website, aber auch jedes Skript, das in ihr läuft.
 - Von einem Hauptserver, der nur einspringt, zeigt die Website fremde Änderungen erst, wenn sie endgültig bestätigt sind. Eigene bleiben im Postausgang.
-- Ob die Person Konflikte entscheiden darf, weiß die Website bisher nur von Admins. Die Einzelrechte kommen mit #26, ebenso die Namen anderer Personen.
+- Den Namen anderer Personen kennt die Website noch nicht, der Server verrät ihn nur Admins (#178).
 
 ## Ablauf
 
@@ -50,7 +50,7 @@ Kennt der Server die letzte Bestätigung des Geräts nicht, etwa nach dem Einspi
 ## Was nur der Server festlegt
 
 - **Verfasser:** Der Eintrag muss von der angemeldeten Person stammen. Änderungen einer anderen Person bleiben im Postausgang, bis sie sich wieder anmeldet.
-- **Rechte:** Der Server liest sie für jede Gruppe neu. Wer abgemeldet wird, bekommt spätestens nach 20 Sekunden nichts mehr. Änderungen am Material brauchen „Material bearbeiten“, alle anderen „Projekte bearbeiten“, Entscheidungen „Konflikte entscheiden“. Einen Eintrag, der jemanden zum Admin macht, gibt es nicht.
+- **Rechte:** Der Server liest sie für jede Gruppe neu. Wer abgemeldet wird, bekommt spätestens nach 20 Sekunden nichts mehr, bei einer Sperre des Kontos sofort. Änderungen am Material brauchen „Material bearbeiten“, alle anderen „Projekte bearbeiten“, Entscheidungen „Konflikte entscheiden“. Einen Eintrag, der jemanden zum Admin macht, gibt es nicht.
 - **Recht zu entscheiden:** Ob die Person bei ihrer Änderung Konflikte entscheiden durfte, steht in der Bestätigung. So kommen alle Geräte zum selben Ergebnis.
 - **Endgültige Zeit:** Liegt die Zeit eines Eintrags in der Zukunft, gilt stattdessen die Zeit der Ankunft. Er kommt dabei immer nach allem, worauf er sich bezieht. Sonst gewänne ein Gerät mit falscher Uhr jeden Vergleich. Die ursprüngliche Zeit bleibt gespeichert, weil die Unterschrift des Geräts sonst nicht mehr passte.
 
@@ -104,7 +104,7 @@ Nach einer Abmeldung oder wenn ein anderer Server antwortet, versucht es das Ger
 ## Grenzen
 
 - Alle angemeldeten Konten bekommen alle Projekte. Rechte zum Ansehen einzelner Projekte gibt es in den Anforderungen nicht.
-- Einzelne Rechte speichert die Datenbank, aber noch keine Adresse des Servers vergibt sie (#26). Bis dahin darf nur der Admin etwas ändern.
+- Ändert ein Admin die Rechte, erfährt ein verbundenes Gerät das erst aus einer Ablehnung oder über `GET /api/session`.
 - Nach dem Einspielen eines Backups schickt jedes Gerät nur seine eigenen Einträge erneut. Was ein verlorenes Gerät geschrieben hat, holen die anderen nicht zurück (#129).
 - Baut eine angenommene Änderung auf einer abgelehnten auf, bleibt diese bei allen anderen als fehlend vermerkt (`ObjectState::missing`).
 - Wird die Datenbank eines Geräts kopiert, haben zwei Geräte denselben Schlüssel. Das ist nicht vorgesehen.

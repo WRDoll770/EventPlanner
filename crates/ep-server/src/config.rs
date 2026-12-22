@@ -21,7 +21,7 @@ const OIDC_ADMIN_ROLE: &str = "EP_OIDC_ADMIN_ROLE";
 const OIDC_ROLES_CLAIM: &str = "EP_OIDC_ROLES_CLAIM";
 
 /// Hier stehen bei Keycloak die Rollen des Realms.
-const DEFAULT_ROLES_CLAIM: &str = "realm_access.roles";
+pub const DEFAULT_ROLES_CLAIM: &str = "realm_access.roles";
 pub const BACKUP_DIR: &str = "EP_BACKUP_DIR";
 pub const BACKUP_KEY: &str = "EP_BACKUP_KEY";
 const BACKUP_TIME: &str = "EP_BACKUP_TIME";
@@ -46,7 +46,8 @@ pub struct Config {
     pub web_dir: Option<PathBuf>,
     /// Wie ausführlich das Protokoll ist.
     pub log: LevelFilter,
-    /// Fehlt, wenn es nur lokale Konten gibt.
+    /// Startwerte für die Anmeldung über Keycloak. Sie gelten nur, solange in der
+    /// Datenbank noch keine Einstellungen gespeichert sind.
     pub oidc: Option<OidcConfig>,
     /// Fehlt, solange kein Schlüssel für Backups eingetragen ist.
     pub backup: Option<BackupConfig>,
@@ -165,26 +166,21 @@ impl OidcConfig {
         let required = |name| value(&variable, name).ok_or(ConfigError::Missing(name));
 
         let issuer = required(OIDC_ISSUER)?;
-        let issuer = secure_url(&issuer)
-            .and_then(|_| IssuerUrl::new(issuer.clone()).ok())
-            .ok_or(ConfigError::Invalid {
-                name: OIDC_ISSUER,
-                value: issuer,
-                expected: "eine Adresse mit https://, zum Beispiel \
-                           https://login.example.com/realms/team",
-            })?;
+        let issuer = parse_issuer(&issuer).ok_or(ConfigError::Invalid {
+            name: OIDC_ISSUER,
+            value: issuer,
+            expected: "eine Adresse mit https://, zum Beispiel \
+                       https://login.example.com/realms/team",
+        })?;
         let redirect_urls = required(OIDC_REDIRECT_URLS)?
             .split_whitespace()
             .map(|text| {
-                secure_url(text)
-                    .filter(|url| url.path() == OIDC_CALLBACK_PATH && url.query().is_none())
-                    .map(RedirectUrl::from_url)
-                    .ok_or_else(|| ConfigError::Invalid {
-                        name: OIDC_REDIRECT_URLS,
-                        value: text.to_owned(),
-                        expected: "eine Adresse mit https:// und /api/oidc/callback am Ende, \
-                                   mehrere durch Leerzeichen getrennt",
-                    })
+                parse_redirect_url(text).ok_or_else(|| ConfigError::Invalid {
+                    name: OIDC_REDIRECT_URLS,
+                    value: text.to_owned(),
+                    expected: "eine Adresse mit https:// und /api/oidc/callback am Ende, \
+                               mehrere durch Leerzeichen getrennt",
+                })
             })
             .collect::<Result<Vec<_>, _>>()?;
         if redirect_urls.is_empty() {
@@ -208,11 +204,26 @@ impl fmt::Debug for OidcConfig {
         f.debug_struct("OidcConfig")
             .field("issuer", &self.issuer)
             .field("client_id", &self.client_id)
+            .field("client_secret_is_set", &self.client_secret.is_some())
             .field("redirect_urls", &self.redirect_urls)
             .field("admin_role", &self.admin_role)
             .field("roles_claim", &self.roles_claim)
-            .finish_non_exhaustive()
+            .finish()
     }
+}
+
+/// Die Adresse eines OIDC-Anbieters, falls sie brauchbar ist.
+pub fn parse_issuer(text: &str) -> Option<IssuerUrl> {
+    secure_url(text)?;
+    IssuerUrl::new(text.to_owned()).ok()
+}
+
+/// Eine Adresse, an die der Anbieter den Browser zurückschickt, falls sie
+/// brauchbar ist.
+pub fn parse_redirect_url(text: &str) -> Option<RedirectUrl> {
+    secure_url(text)
+        .filter(|url| url.path() == OIDC_CALLBACK_PATH && url.query().is_none())
+        .map(RedirectUrl::from_url)
 }
 
 /// Verlangt HTTPS, außer auf dem eigenen Rechner. Wer unterwegs mitlesen und

@@ -10,7 +10,10 @@ use std::{
 
 use axum::{
     Json, Router,
-    http::{HeaderValue, Method, Request, header::LOCATION},
+    http::{
+        HeaderValue, Method, Request, StatusCode,
+        header::{AUTHORIZATION, LOCATION},
+    },
     routing::{get, post},
 };
 use openidconnect::{
@@ -20,7 +23,7 @@ use openidconnect::{
 };
 use rsa::{RsaPrivateKey, pkcs1::EncodeRsaPrivateKey, pkcs8::LineEnding, rand_core::OsRng};
 use serde_json::json;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::{net::TcpListener, sync::Barrier, task::JoinHandle};
 
 use super::*;
 use crate::auth::{
@@ -39,6 +42,9 @@ fn generate_key() -> CoreRsaPrivateSigningKey {
     let pem = key.to_pkcs1_pem(LineEnding::LF).unwrap();
     CoreRsaPrivateSigningKey::from_pem(&pem, Some(JsonWebKeyId::new("test".to_owned()))).unwrap()
 }
+
+mod recheck;
+mod settings;
 
 /// Was im Token steht. Ohne Änderung ist es gültig.
 struct TokenPlan {
@@ -73,14 +79,52 @@ struct Provider {
     /// Antwort des Anbieters auf den nächsten Code, dazu die erwartete Prüfsumme
     /// des PKCE-Geheimnisses.
     next: Arc<Mutex<Option<(String, String)>>>,
+    refresh: Arc<Mutex<Refresh>>,
     task: JoinHandle<()>,
+}
+
+/// Status und Inhalt.
+type Reply = (u16, Value);
+
+/// Wie der Anbieter auf Nachfragen antwortet.
+struct Refresh {
+    /// Was er anbietet, `None` ohne Angabe.
+    scopes: Option<Vec<&'static str>>,
+    /// Was die Antwort auf eine Anmeldung zusätzlich enthält. `NUMMER` steht
+    /// für eine laufende Nummer.
+    login_extra: Value,
+    logins: usize,
+    /// Antwort auf ein Token, mit Status.
+    answer: Box<dyn FnMut(&str) -> Reply + Send>,
+    /// Alle Token, mit denen der Server nachgefragt hat.
+    asked: Vec<String>,
+    /// Wie sich der Server zuletzt als Client ausgewiesen hat.
+    client: String,
+    /// Hält jede Antwort auf, siehe [`Provider::pause`].
+    gate: Option<Arc<Barrier>>,
+}
+
+impl Default for Refresh {
+    fn default() -> Self {
+        Self {
+            scopes: Some(vec!["openid", "profile", "offline_access"]),
+            login_extra: json!({ "refresh_token": "geheim-dauer-NUMMER" }),
+            logins: 0,
+            answer: Box::new(|_| panic!("unerwartete Nachfrage")),
+            asked: Vec::new(),
+            client: String::new(),
+            gate: None,
+        }
+    }
 }
 
 impl Provider {
     async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let issuer = format!("http://{}", listener.local_addr().unwrap());
-        let metadata = Json(json!({
+        let refresh = Arc::new(Mutex::new(Refresh::default()));
+        let (offered, refreshes) = (refresh.clone(), refresh.clone());
+        let metadata = json!({
             "issuer": issuer,
             "authorization_endpoint": format!("{issuer}/auth"),
             "token_endpoint": format!("{issuer}/token"),
@@ -88,29 +132,67 @@ impl Provider {
             "response_types_supported": ["code"],
             "subject_types_supported": ["public"],
             "id_token_signing_alg_values_supported": ["RS256"],
-        }));
+        });
+        let metadata = async move || {
+            let mut metadata = metadata.clone();
+            if let Some(scopes) = &offered.lock().unwrap().scopes {
+                metadata["scopes_supported"] = json!(scopes);
+            }
+            Json(metadata)
+        };
         let keys = Json(JsonWebKeySet::new(vec![KEY.as_verification_key()]));
         let next = Arc::new(Mutex::new(None::<(String, String)>));
         let answers = next.clone();
-        let token = move |body: String| async move {
+        let token = move |headers: HeaderMap, body: String| async move {
+            let gate = refreshes.lock().unwrap().gate.clone();
+            if let Some(gate) = gate {
+                gate.wait().await;
+                gate.wait().await;
+            }
             let form = query(&Url::parse(&format!("http://localhost/?{body}")).unwrap());
+            let mut refresh = refreshes.lock().unwrap();
+            let client = headers.get(AUTHORIZATION);
+            refresh.client = client.map_or("", |text| text.to_str().unwrap()).to_owned();
+            if form["grant_type"] == "refresh_token" {
+                let token = &form["refresh_token"];
+                refresh.asked.push(token.clone());
+                let (status, body) = (refresh.answer)(token);
+                return (StatusCode::from_u16(status).unwrap(), Json(body)).into_response();
+            }
             let (answer, challenge) = answers.lock().unwrap().take().expect("unerwarteter Code");
             let verifier = PkceCodeVerifier::new(form["code_verifier"].clone());
             let actual = PkceCodeChallenge::from_code_verifier_sha256(&verifier);
             assert_eq!(actual.as_str(), challenge);
             assert_eq!(form["code"], "ein-code");
-            Json(json!({
-                "access_token": "geheim-zugriff",
-                "token_type": "Bearer",
-                "id_token": answer,
-            }))
+            refresh.logins += 1;
+            let extra = refresh.login_extra.to_string();
+            let extra = extra.replace("NUMMER", &refresh.logins.to_string());
+            token_response(&answer, serde_json::from_str(&extra).unwrap()).into_response()
         };
         let router = Router::new()
-            .route("/.well-known/openid-configuration", get(async || metadata))
+            .route("/.well-known/openid-configuration", get(metadata))
             .route("/keys", get(async || keys))
             .route("/token", post(token));
         let task = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
-        Self { issuer, next, task }
+        Self {
+            issuer,
+            next,
+            refresh,
+            task,
+        }
+    }
+
+    /// Hält ab jetzt jede Antwort auf. Nach dem ersten `wait` ist die Anfrage
+    /// angekommen, nach dem zweiten geht die Antwort heraus.
+    fn pause(&self) -> Arc<Barrier> {
+        let gate = Arc::new(Barrier::new(2));
+        self.refresh.lock().unwrap().gate = Some(gate.clone());
+        gate
+    }
+
+    /// Neue Anfragen beantwortet der Anbieter wieder sofort.
+    fn resume(&self) {
+        self.refresh.lock().unwrap().gate = None;
     }
 
     fn config(&self) -> OidcConfig {
@@ -157,12 +239,29 @@ impl Provider {
 
     /// Meldet sich mit diesem Token an. Liefert die Antwort auf den Rücksprung.
     async fn sign_in(&self, server: &Server, plan: &TokenPlan) -> Answer {
-        let started = begin(server).await;
+        self.answer_login(server, begin(server).await, plan).await
+    }
+
+    async fn answer_login(&self, server: &Server, started: Started, plan: &TokenPlan) -> Answer {
         let token = self.sign(plan, &started.query["nonce"]);
         let challenge = started.query["code_challenge"].clone();
         *self.next.lock().unwrap() = Some((token, challenge));
         started.come_back(server, "ein-code").await
     }
+}
+
+/// Eine gelungene Antwort mit Token, ergänzt um `extra`.
+fn token_response(id_token: &str, extra: Value) -> Json<Value> {
+    let mut body = json!({
+        "access_token": "geheim-zugriff",
+        "token_type": "Bearer",
+        "id_token": id_token,
+    });
+    let Value::Object(extra) = extra else {
+        panic!("Zusätze müssen ein Objekt sein");
+    };
+    body.as_object_mut().unwrap().extend(extra);
+    Json(body)
 }
 
 fn callback_url(address: &str) -> RedirectUrl {
@@ -181,17 +280,21 @@ struct Started {
 }
 
 async fn begin(server: &Server) -> Started {
-    let answer = open(server, "/api/oidc/login", "").await;
-    assert_eq!(answer.status, 303);
-    let url = Url::parse(answer.headers[LOCATION].to_str().unwrap()).unwrap();
-    assert_eq!(url.path(), "/auth");
-    Started {
-        query: query(&url),
-        cookie: cookie_from(&answer.headers),
-    }
+    Started::new(&open(server, "/api/oidc/login", "").await)
 }
 
 impl Started {
+    /// Liest die Weiterleitung zum Anbieter.
+    fn new(answer: &Answer) -> Self {
+        assert_eq!(answer.status, 303, "{}", answer.text);
+        let url = Url::parse(answer.headers[LOCATION].to_str().unwrap()).unwrap();
+        assert_eq!(url.path(), "/auth");
+        Self {
+            query: query(&url),
+            cookie: cookie_from(&answer.headers),
+        }
+    }
+
     async fn come_back(&self, server: &Server, code: &str) -> Answer {
         let path = format!(
             "{OIDC_CALLBACK_PATH}?state={}&code={code}",
@@ -301,6 +404,15 @@ async fn admin_status_follows_the_role_of_the_latest_login() {
         answer.await.status.as_u16()
     };
     assert_eq!(create(&first, "Neu 1").await, 201);
+    let kim = server.sign_in("Kim").await;
+    // Ob die Nutzerverwaltung die Person als Admin zeigt.
+    let is_listed_as_admin = async || {
+        let list = server.call(Method::GET, "/api/accounts", &kim, Value::Null);
+        let list = list.await.body;
+        let mut others = list.as_array().unwrap().iter();
+        others.find(|account| account["is_local"] == false).unwrap()["is_admin"].clone()
+    };
+    assert_eq!(is_listed_as_admin().await, true);
 
     // Rolle entzogen: Nach der nächsten Anmeldung gilt das auch am ersten Gerät.
     let revoked = TokenPlan::new(&["user"]);
@@ -309,6 +421,7 @@ async fn admin_status_follows_the_role_of_the_latest_login() {
         assert_eq!(server.session(cookie).await.body["is_admin"], false);
         assert_eq!(create(cookie, "Neu 2").await, 403);
     }
+    assert_eq!(is_listed_as_admin().await, false);
 }
 
 #[tokio::test]

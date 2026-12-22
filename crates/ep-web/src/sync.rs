@@ -210,15 +210,17 @@ impl Runner {
     /// Fragt nach der Anmeldung. Beim WebSocket verrät der Browser nicht, warum
     /// der Server ablehnt.
     async fn check_session(&self) -> Result<(), Problem> {
-        let SessionInfo { account, is_admin } = api::session().await?;
+        let SessionInfo {
+            account,
+            may_resolve,
+        } = api::session().await?;
         if Some(account.id) != self.session.account_id() {
             // In einem anderen Tab hat sich jemand anderes angemeldet.
             return Err(Problem::NotSignedIn);
         }
         session::remember(&account);
         let names = BTreeMap::from([(account.id, account.name)]);
-        // Einzelne Rechte nennt der Server noch nicht, Admins haben alle.
-        if self.store.save_people(is_admin, &names).await? {
+        if self.store.save_people(may_resolve, &names).await? {
             self.state.reload().await;
         }
         Ok(())
