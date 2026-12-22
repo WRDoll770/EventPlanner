@@ -131,7 +131,9 @@ scenario("Namen anderer Personen stehen im Verlauf, auch neue und ohne Netz", as
   await page.getByRole("listitem").getByText(/^Du, /).waitFor();
   await allSent(page);
 
-  // Alex gab es noch nicht, als Kim sich verbunden hat.
+  // Alex gab es noch nicht, als Kim sich verbunden hat, und auch nicht bei der
+  // Nachfrage drei Sekunden danach. Die nächste käme erst nach 30 Sekunden.
+  await page.waitForTimeout(4000);
   await createAccount(page, "Alex");
   await grant(page, "Alex", "edit_wiki");
   const alex = await (await anotherBrowser()).open();
@@ -146,9 +148,9 @@ scenario("Namen anderer Personen stehen im Verlauf, auch neue und ohne Netz", as
   await alex.getByRole("listitem").getByText(/^Kim, /).waitFor();
   await alex.getByRole("listitem").getByText(/^Du, /).waitFor();
 
-  // Ohne Neuladen: Die nächste Nachfrage beim Server bringt den Namen mit.
+  // Ohne Neuladen: Mit dem ersten Eintrag holt die Seite auch den Namen.
   await page.getByRole("listitem").getByText(/, gilt jetzt$/).nth(1).waitFor();
-  await page.getByRole("listitem").getByText(/^Alex, /).waitFor({ timeout: 40_000 });
+  await page.getByRole("listitem").getByText(/^Alex, /).waitFor();
   assert.equal(await page.getByText("Unbekannte Person").count(), 0);
 
   await page.evaluate(() => navigator.serviceWorker.ready);
@@ -156,6 +158,31 @@ scenario("Namen anderer Personen stehen im Verlauf, auch neue und ohne Netz", as
   await page.reload();
   await page.getByRole("listitem").getByText(/^Alex, /).waitFor();
 }, { serve: serveApp });
+
+scenario("Kennt der Server einen Namen nicht, fragt die Seite nur einmal danach", async ({ open, server, anotherBrowser }) => {
+  const page = await open();
+  await setUp(page, server);
+  let requests = 0;
+  await page.route(/api\/people$/, async (route) => {
+    requests += 1;
+    const answer = await route.fetch();
+    const people = await answer.json();
+    await route.fulfill({ response: answer, json: people.filter(({ name }) => name !== "Alex") });
+  });
+  await page.waitForTimeout(4000);
+  await createAccount(page, "Alex");
+  await grant(page, "Alex", "edit_projects");
+  const alex = await (await anotherBrowser()).open();
+  await signIn(alex, "Alex");
+  requests = 0;
+  for (const name of ["Stadtfest", "Herbstball", "Messe"]) {
+    await nav(alex, "Projekte");
+    await createProject(alex, { name });
+    await nav(page, "Projekte");
+    await page.getByRole("link", { name: new RegExp(name) }).waitFor();
+  }
+  assert.equal(requests, 1);
+}, { serve: serveApp, serviceWorkers: "block" });
 
 scenario("Gelöschtes nennt die Person, die es gelöscht hat", async ({ open, server, anotherBrowser }) => {
   const page = await open();
