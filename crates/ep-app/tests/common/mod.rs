@@ -92,6 +92,7 @@ async fn run(folder: PathBuf, address: String, issuer: Option<String>) -> (Strin
         Arc::clone(&copier),
         BackupStatus::not_configured().into(),
     );
+    tokio::spawn(async move { copier.run().await });
     let forever = std::future::pending();
     tokio::spawn(serve(listener, router, forever, Duration::ZERO));
     (address, code)

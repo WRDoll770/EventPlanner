@@ -58,7 +58,7 @@ pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};
 pub use login_throttle::{LoginThrottle, MustWait};
 pub use main_servers::{
     ConfirmationCheck, Connection, Contact, Handling, ListComparison, ListRejected, MainServer,
-    PublicKey, Role, RoleChangeError, ServerList, SignedServerList, SwitchTimes, Term,
+    PublicKey, Role, RoleChangeError, ServerList, ServerWatch, SignedServerList, SwitchTimes, Term,
     choose_connection, compare_lists, temporary_server_should_run,
 };
 pub use material::{

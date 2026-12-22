@@ -45,6 +45,8 @@ pub const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Der Server meldet sich alle 20 Sekunden. Bleibt er so lange still, ist die
 /// Verbindung tot, auch wenn das System davon noch nichts weiß.
 pub const SILENCE_TIMEOUT: Duration = Duration::from_secs(50);
+/// So lange darf ein Server brauchen, um [`is_answering`] zu beantworten.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(60);
 /// So viele frühere Bestätigungen lädt das Gerät höchstens auf einmal.
 const RETURN_AT_ONCE: u32 = 100;
@@ -53,6 +55,7 @@ pub struct Connection<'a> {
     runner: &'a Runner,
     socket: Socket,
     server: PublicKey,
+    standing: Standing,
     servers: Servers,
     account: Id,
     /// Nummer des letzten bekannten Platzes in der Reihenfolge des Servers.
@@ -164,11 +167,16 @@ impl<'a> Connection<'a> {
             runner,
             socket,
             server: welcome.server,
+            standing: welcome.standing,
             servers,
             account: welcome.account,
             known,
             data_state,
         })
+    }
+
+    pub fn standing(&self) -> Standing {
+        self.standing
     }
 
     /// Gleicht ab, bis die Verbindung endet.
@@ -349,6 +357,7 @@ impl Receiver<'_> {
         let mut transit = self.transit.entries.lock().await;
         let mut confirmations: Vec<Confirmation> = Vec::with_capacity(receipts.len());
         let mut known = *self.transit.known.borrow();
+        let mut provisional = Vec::new();
         for receipt in receipts {
             receipt.verify(match receipt.standing {
                 // Springt Server 2 nur ein, gibt er weiter, was Server 1 früher
@@ -356,7 +365,8 @@ impl Receiver<'_> {
                 Standing::Final => self.servers.signer(receipt.confirmation.place.term),
                 Standing::Provisional => self.server,
             })?;
-            let digest = EntryDigest::of(&receipt.confirmation.accepted.original());
+            let original = receipt.confirmation.accepted.original();
+            let digest = EntryDigest::of(&original);
             match receipt.standing {
                 Standing::Final => {
                     let number = receipt.confirmation.place.number;
@@ -371,6 +381,7 @@ impl Receiver<'_> {
                 Standing::Provisional => {
                     self.save_provisional(receipt.confirmation).await?;
                     transit.provisional.insert(digest);
+                    provisional.push(original.key());
                 }
             }
             transit.in_flight.remove(&digest);
@@ -378,6 +389,10 @@ impl Receiver<'_> {
         self.runner.store.confirm(&confirmations).await?;
         self.transit.known.send_replace(known);
         drop(transit);
+        if !provisional.is_empty() {
+            let status = &self.runner.status;
+            status.send_modify(|status| status.on_second.extend(provisional));
+        }
         self.answered();
         Ok(())
     }
@@ -484,6 +499,21 @@ async fn connect(address: &Address, session: &str) -> Result<Socket, Problem> {
             }
             _ => Err(Problem::Unreachable(error)),
         },
+    }
+}
+
+/// Antwortet unter dieser Adresse ein Hauptserver, der Geräte annimmt?
+///
+/// Ohne Anmeldung lehnt er ab, aber erst, wenn er bereit ist. Leitet er weiter,
+/// kommt die Ablehnung vom anderen. Das Cookie bekommt er dabei nicht.
+pub async fn is_answering(address: &Address) -> bool {
+    match timeout(PROBE_TIMEOUT, open_socket(address, None)).await {
+        Ok(Err(error)) => matches!(
+            error.downcast_ref(),
+            Some(tungstenite::Error::Http(response))
+                if response.status() == StatusCode::UNAUTHORIZED
+        ),
+        _ => false,
     }
 }
 

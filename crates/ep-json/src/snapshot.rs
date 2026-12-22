@@ -143,6 +143,24 @@ impl Snapshot {
         self.may_resolve.contains(&change.id)
     }
 
+    /// Wartende Objekte, von denen Server 2 schon alles vorläufig gespeichert hat.
+    ///
+    /// `entries` sind die Einträge, die er bestätigt hat, siehe
+    /// [`Entry::key`](ep_core::Entry::key).
+    pub fn saved_on_second(&self, entries: &BTreeSet<Id>) -> BTreeSet<ObjectRef> {
+        let changes = self.history.iter().map(|(change, _)| change);
+        let only_here = changes
+            .filter(|change| self.unconfirmed.contains(&change.id))
+            .filter(|change| !entries.contains(&change.id))
+            .map(|change| change.object);
+        let decisions = self.pending.iter().map(|decision| &decision.choice);
+        let undecided = decisions
+            .filter(|choice| !entries.contains(&choice.conflict))
+            .map(|choice| choice.object);
+        let only_here: BTreeSet<_> = only_here.chain(undecided).collect();
+        &self.waiting - &only_here
+    }
+
     /// Wartet diese Entscheidung noch auf den Hauptserver?
     pub fn is_pending(&self, decision: &Decision) -> bool {
         self.pending.contains(decision)

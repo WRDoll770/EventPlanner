@@ -263,6 +263,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         "/health"
         | "/api/server"
         | "/api/sync"
+        | "/api/session/handover"
         | "/api/main-servers"
         | "/api/main-servers/swap"
         | "/api/main-servers/promote"
@@ -279,6 +280,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         "/api/app-passwords" => json!({ "label": "Handy" }),
         "/api/setup" => json!({ "code": "", "name": "Eve", "password": PASSWORD }),
         "/api/session" => credentials("Alex", PASSWORD),
+        "/api/session/handover/accept" => json!({ "code": "" }),
         "/api/password" => json!({ "current_password": PASSWORD, "new_password": PASSWORD }),
         "/api/accounts" => credentials(&format!("Neu {number}"), PASSWORD),
         "/api/accounts/password" => json!({ "name": "Alex", "new_password": PASSWORD }),
@@ -437,6 +439,8 @@ async fn no_endpoint_makes_an_admin() {
             temp_share::PATH,
             "/s/{link}",
             "/s/{link}/{file}",
+            // Der Code dafür gilt nur einmal, siehe `tests/failover.rs`.
+            "/api/session/handover/accept",
             "/api/peer",
             "/api/main-servers/second",
             "/api/main-servers/second/reconnect",

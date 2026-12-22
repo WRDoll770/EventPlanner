@@ -14,7 +14,7 @@ use std::{
 
 use ep_core::{
     Account, AccountName, Action, Change, ConflictView, Entry, Field, Id, ObjectRef, Permission,
-    PermissionSet, Person, Value, WallTime,
+    PermissionSet, Person, SwitchTimes, Value, WallTime,
 };
 use ep_server::{
     BackupConfig, Copier, DataDir, OidcSettings, SetupCode,
@@ -360,6 +360,8 @@ pub struct Device {
     pub store: Store,
     pub person: Id,
     pub sync: Option<SyncClient>,
+    /// Wann es den Hauptserver wechselt.
+    pub times: SwitchTimes,
     /// So viele Millisekunden geht die Uhr vor.
     pub clock_error: u64,
     id: Id,
@@ -388,6 +390,7 @@ impl Device {
             store,
             person,
             sync: None,
+            times: SwitchTimes::default(),
             clock_error: 0,
             cookies,
             _directory: directory,
@@ -407,6 +410,7 @@ impl Device {
         let settings = Settings {
             addresses,
             session: session.clone(),
+            times: self.times,
         };
         self.disconnect();
         let sync = SyncClient::start(self.store.clone(), settings).await;

@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
 use ep_core::{Id, Permission};
+use ep_sync::is_same_address;
 use serde::{Deserialize, Serialize};
 
 use crate::{AppError, workspace::Person};
@@ -15,8 +16,13 @@ pub enum Saved {
     Undecided,
     Local,
     Server {
-        /// Geprüft von [`ep_sync::client::normalize_address`].
+        /// Von der Person eingetragen. Geprüft von
+        /// [`ep_sync::client::normalize_address`].
         address: String,
+        /// Adressen beider Hauptserver aus der Serverliste, zuerst die von Server 1.
+        /// Leer, solange es keinen zweiten gibt.
+        #[serde(default)]
+        servers: Vec<String>,
         login: Option<Login>,
     },
 }
@@ -67,6 +73,23 @@ impl SavedAccount {
 }
 
 impl Saved {
+    /// Alle Adressen, unter denen sich jemand anmelden kann, die beste zuerst.
+    pub fn addresses(&self) -> Vec<String> {
+        let Self::Server {
+            address, servers, ..
+        } = self
+        else {
+            return Vec::new();
+        };
+        let mut all = vec![address.clone()];
+        for server in servers {
+            if !all.iter().any(|known| is_same_address(known, server)) {
+                all.push(server.clone());
+            }
+        }
+        all
+    }
+
     /// Fehlt die Datei oder ist sie unlesbar, wählt die Person noch einmal. An
     /// den Projekten ändert das nichts.
     pub fn load(folder: &Path) -> Self {
@@ -114,6 +137,7 @@ mod tests {
     fn signed_in() -> Saved {
         Saved::Server {
             address: "https://planer.example.com".to_owned(),
+            servers: vec!["https://s1.example.com".to_owned()],
             login: Some(Login {
                 session: "cookie=geheim".to_owned(),
                 account: SavedAccount {
@@ -137,6 +161,19 @@ mod tests {
         }
         fs::write(folder.path().join(FILE), "{").unwrap();
         assert_eq!(Saved::load(folder.path()), Saved::Undecided);
+    }
+
+    #[test]
+    fn choice_of_an_older_version_still_counts() {
+        let folder = TempDir::new().unwrap();
+        let old = r#"{"Server":{"address":"https://planer.example.com","login":null}}"#;
+        fs::write(folder.path().join(FILE), old).unwrap();
+        let expected = Saved::Server {
+            address: "https://planer.example.com".to_owned(),
+            servers: Vec::new(),
+            login: None,
+        };
+        assert_eq!(Saved::load(folder.path()), expected);
     }
 
     #[test]

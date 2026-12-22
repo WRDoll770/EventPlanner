@@ -43,6 +43,15 @@ impl Entry {
         }
     }
 
+    /// Woran die Oberfläche den Eintrag erkennt: die Kennung der Änderung, bei einer
+    /// Entscheidung die des Konflikts.
+    pub const fn key(&self) -> Id {
+        match self {
+            Self::Change(change) => change.id,
+            Self::Decision(decision) => decision.choice.conflict,
+        }
+    }
+
     #[must_use]
     pub fn with_timestamp(mut self, timestamp: Timestamp) -> Self {
         match &mut self {

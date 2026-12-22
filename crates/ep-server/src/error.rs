@@ -60,6 +60,9 @@ pub enum ApiError {
     OidcUnknownAddress,
     /// Anmeldung nicht in diesem Browser begonnen oder zu lange her.
     OidcAttemptMissing,
+    /// Der Code, mit dem die Website ihre Anmeldung zum anderen Hauptserver
+    /// mitnimmt, ist verbraucht oder abgelaufen.
+    HandoverMissing,
     OidcUnavailable,
     /// Abgebrochen oder abgelehnt. Der Grund steht nur im Protokoll.
     OidcFailed,
@@ -117,9 +120,10 @@ impl ApiError {
             | Self::AppPasswordLabel
             | Self::InvalidOidcSetting(_)
             | Self::OidcProviderUnusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::BadQuery | Self::OidcAttemptMissing | Self::OidcUnknownAddress => {
-                StatusCode::BAD_REQUEST
-            }
+            Self::BadQuery
+            | Self::OidcAttemptMissing
+            | Self::HandoverMissing
+            | Self::OidcUnknownAddress => StatusCode::BAD_REQUEST,
             Self::OidcNotConfigured => StatusCode::NOT_FOUND,
             Self::WrongLogin | Self::NotSignedIn | Self::OidcFailed | Self::OidcClientRejected => {
                 StatusCode::UNAUTHORIZED
@@ -207,6 +211,7 @@ impl ApiError {
             Self::OidcAttemptMissing => {
                 "Die Anmeldung hat zu lange gedauert. Bitte melde dich noch einmal an"
             }
+            Self::HandoverMissing => "Der Code ist abgelaufen oder schon benutzt",
             Self::OidcUnavailable => {
                 "Der Anmeldedienst ist gerade nicht erreichbar. \
                  Mit Name und Passwort eines lokalen Kontos geht die Anmeldung weiterhin"
