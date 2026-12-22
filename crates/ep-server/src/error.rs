@@ -100,6 +100,8 @@ pub enum ApiError {
     /// Dieser Server ist Server 2. Mit der Adresse von Server 1.
     SecondServer(String),
     BadAddress(BadAddress),
+    /// Die Adresse für das lokale Netz geht so nicht, mit dem Grund.
+    InvalidLocalAddress(&'static str),
     /// Das Gerät hat nicht bewiesen, dass ihm sein Schlüssel gehört, oder dieser
     /// gehört schon zu einem anderen Konto.
     WrongDeviceKey,
@@ -125,6 +127,7 @@ impl ApiError {
             | Self::SamePassword
             | Self::AppPasswordLabel
             | Self::InvalidOidcSetting(_)
+            | Self::InvalidLocalAddress(_)
             | Self::InvalidDriveSetting(_)
             | Self::DriveNotConnected(_)
             | Self::OidcProviderUnusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
@@ -280,6 +283,7 @@ impl ApiError {
                  Einstellungen das Client-Secret nicht. Bitte gib dem lokalen Admin Bescheid"
             }
             Self::InvalidOidcSetting(reason)
+            | Self::InvalidLocalAddress(reason)
             | Self::OidcProviderUnusable(reason)
             | Self::InvalidDriveSetting(reason)
             | Self::DriveNotReady(reason) => reason,

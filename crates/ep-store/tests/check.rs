@@ -116,6 +116,11 @@ const DAMAGE: &[(&str, &str, &str)] = &[
         "Datenbank meldet einen Fehler",
     ),
     (
+        "local_address",
+        "UPDATE local_address SET address = CAST(x'ff' AS TEXT)",
+        "Datenbank meldet einen Fehler",
+    ),
+    (
         "server_lists",
         "UPDATE server_lists SET signer = x'01'",
         "Spalte signer",
@@ -266,6 +271,8 @@ async fn healthy(path: &Path) {
         draft: None,
     };
     store.save_oidc_settings(&saved, false).await.unwrap();
+    let address = Some("https://lan.example.com");
+    store.set_local_address(address).await.unwrap();
     let key = PublicKey([1; 32]);
     let first = MainServer {
         key,
