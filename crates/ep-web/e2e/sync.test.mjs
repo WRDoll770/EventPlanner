@@ -143,6 +143,28 @@ scenario("Namen anderer Personen stehen im Verlauf, auch neue und ohne Netz", as
   await page.getByRole("listitem").getByText(/^Alex, /).waitFor();
 }, { serve: serveApp });
 
+scenario("Gelöschtes nennt die Person, die es gelöscht hat", async ({ open, server, anotherBrowser }) => {
+  const page = await open();
+  await setUp(page, server);
+  await createProject(page, { name: "Stadtfest" });
+  await allSent(page);
+  await createAccount(page, "Alex");
+  await grant(page, "Alex", "edit_projects");
+
+  const alex = await (await anotherBrowser()).open();
+  await signIn(alex, "Alex");
+  await alex.getByRole("link", { name: /Stadtfest/ }).click();
+  await button(alex, "Löschen").click();
+  await alex.getByRole("dialog").getByRole("button", { name: "Löschen" }).click();
+  await nav(alex, "Gelöschtes");
+  await alex.getByText(/^Gelöscht am .* Uhr von dir$/).waitFor();
+
+  await nav(page, "Gelöschtes");
+  await page.getByRole("listitem").getByText(/^Gelöscht am .* Uhr/).waitFor();
+  await page.evaluate(() => dispatchEvent(new Event("online")));
+  await page.getByText(/^Gelöscht am .* Uhr von Alex$/).waitFor();
+}, { serve: serveApp });
+
 scenario("Abmelden warnt vor Ungesendetem, und die nächste Person sieht nichts davon", async ({ open, server }) => {
   const page = await open();
   await setUp(page, server);
