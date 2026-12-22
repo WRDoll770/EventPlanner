@@ -25,6 +25,7 @@ mod share;
 mod stock;
 mod timestamp;
 mod unit;
+mod wiki;
 
 pub use account_name::{AccountName, InvalidAccountName};
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
@@ -65,3 +66,4 @@ pub use share::{
 pub use stock::{StockDetails, StockDraft, StockError, StockField, StockItem};
 pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};
 pub use unit::{StockUnit, UnitDetails, UnitDraft, UnitError, UnitField};
+pub use wiki::{WikiDetails, WikiDraft, WikiError, WikiField, WikiPage, WikiVersion};

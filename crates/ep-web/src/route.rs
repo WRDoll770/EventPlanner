@@ -12,8 +12,12 @@ pub enum Route {
     Project(Id),
     PackingList(Id),
     Power(Id),
+    Dmx(Id),
     Stock,
     StockItem(Id),
+    Wiki,
+    WikiPage(Id),
+    WikiHistory(Id),
     Unknown,
 }
 
@@ -23,13 +27,20 @@ impl Route {
         match path.split_once('/') {
             None if path.is_empty() || path == "projekte" => Self::Projects,
             None if path == "material" => Self::Stock,
+            None if path == "wiki" => Self::Wiki,
             Some(("projekte", rest)) => match rest.split_once('/') {
                 None => rest.parse().map_or(Self::Unknown, Self::Project),
                 Some((id, "packliste")) => id.parse().map_or(Self::Unknown, Self::PackingList),
                 Some((id, "strom")) => id.parse().map_or(Self::Unknown, Self::Power),
+                Some((id, "dmx")) => id.parse().map_or(Self::Unknown, Self::Dmx),
                 Some(_) => Self::Unknown,
             },
             Some(("material", id)) => id.parse().map_or(Self::Unknown, Self::StockItem),
+            Some(("wiki", rest)) => match rest.split_once('/') {
+                None => rest.parse().map_or(Self::Unknown, Self::WikiPage),
+                Some((id, "verlauf")) => id.parse().map_or(Self::Unknown, Self::WikiHistory),
+                Some(_) => Self::Unknown,
+            },
             _ => Self::Unknown,
         }
     }
@@ -43,8 +54,12 @@ impl fmt::Display for Route {
             Self::Project(id) => write!(f, "#/projekte/{id}"),
             Self::PackingList(id) => write!(f, "#/projekte/{id}/packliste"),
             Self::Power(id) => write!(f, "#/projekte/{id}/strom"),
+            Self::Dmx(id) => write!(f, "#/projekte/{id}/dmx"),
             Self::Stock => f.write_str("#/material"),
             Self::StockItem(id) => write!(f, "#/material/{id}"),
+            Self::Wiki => f.write_str("#/wiki"),
+            Self::WikiPage(id) => write!(f, "#/wiki/{id}"),
+            Self::WikiHistory(id) => write!(f, "#/wiki/{id}/verlauf"),
         }
     }
 }
@@ -61,8 +76,12 @@ mod tests {
             Route::Project(id),
             Route::PackingList(id),
             Route::Power(id),
+            Route::Dmx(id),
             Route::Stock,
             Route::StockItem(id),
+            Route::Wiki,
+            Route::WikiPage(id),
+            Route::WikiHistory(id),
         ] {
             assert_eq!(Route::parse(&route.to_string()), route);
         }
@@ -78,6 +97,8 @@ mod tests {
             "#/projekte/7",
             "#/projekte/7/8",
             "#/material/7",
+            "#/wiki/7",
+            "#/wiki/00000000000000000000000000000007/x",
         ] {
             assert_eq!(Route::parse(wrong), Route::Unknown, "{wrong}");
         }

@@ -19,6 +19,7 @@ const RESERVE: &str = "power-reserve";
 const SIMULTANEITY: &str = "power-simultaneity";
 const IMBALANCE: &str = "power-imbalance";
 const MAX_PER_CIRCUIT: &str = "power-max-per-circuit";
+const VOLTAGE_DROP: &str = "power-voltage-drop";
 
 /// Ändert, womit gerechnet wird.
 #[component]
@@ -76,6 +77,7 @@ pub fn SettingsDialog(project: Id) -> impl IntoView {
     let simultaneity_error = error_for(problems, field::SIMULTANEITY);
     let imbalance_error = error_for(problems, field::IMBALANCE);
     let max_error = error_for(problems, field::MAX_PER_CIRCUIT);
+    let drop_error = error_for(problems, field::MAX_VOLTAGE_DROP);
 
     view! {
         <DialogFrame
@@ -103,9 +105,15 @@ pub fn SettingsDialog(project: Id) -> impl IntoView {
                     <Field id=MAX_PER_CIRCUIT label="Höchstens Geräte je Stromkreis" error=max_error>
                         <input id=MAX_PER_CIRCUIT inputmode="numeric" autocomplete="off" placeholder="Unbegrenzt" bind:value=form.max_per_circuit {..described(MAX_PER_CIRCUIT, max_error)} />
                     </Field>
+                    <Field id=VOLTAGE_DROP label="Spannungsfall melden über %" error=drop_error>
+                        <input id=VOLTAGE_DROP inputmode="decimal" autocomplete="off" bind:value=form.max_voltage_drop {..described(VOLTAGE_DROP, drop_error)} />
+                    </Field>
                 </div>
                 <p class="soft">
                     "Die Gleichzeitigkeit gilt nur für Zuleitungen, nie für einzelne Stromkreise."
+                </p>
+                <p class="soft">
+                    "Beim Spannungsfall gelten nach DIN VDE 0100-520 höchstens 4 % vom Hausanschluss bis zum Gerät. Gerechnet wird erst ab deinem Anschluss. Ist der Weg im Haus lang, nimm einen kleineren Wert."
                 </p>
                 <p role="alert" class="problem">{problem}</p>
                 <div class="actions">
@@ -129,6 +137,7 @@ struct Form {
     simultaneity: RwSignal<String>,
     max_imbalance: RwSignal<String>,
     max_per_circuit: RwSignal<String>,
+    max_voltage_drop: RwSignal<String>,
 }
 
 impl Form {
@@ -140,6 +149,7 @@ impl Form {
             simultaneity: RwSignal::default(),
             max_imbalance: RwSignal::default(),
             max_per_circuit: RwSignal::default(),
+            max_voltage_drop: RwSignal::default(),
         };
         form.fill(&settings.into());
         form
@@ -152,6 +162,7 @@ impl Form {
         self.simultaneity.set(draft.simultaneity.clone());
         self.max_imbalance.set(draft.max_imbalance.clone());
         self.max_per_circuit.set(draft.max_per_circuit.clone());
+        self.max_voltage_drop.set(draft.max_voltage_drop.clone());
     }
 
     fn draft(self) -> SettingsDraft {
@@ -162,6 +173,7 @@ impl Form {
             simultaneity: self.simultaneity.get_untracked(),
             max_imbalance: self.max_imbalance.get_untracked(),
             max_per_circuit: self.max_per_circuit.get_untracked(),
+            max_voltage_drop: self.max_voltage_drop.get_untracked(),
         }
     }
 }

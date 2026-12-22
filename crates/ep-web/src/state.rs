@@ -2,11 +2,12 @@ use std::time::Duration;
 
 use ep_core::{
     Action, History, Id, Inventory, ObjectRef, PackingEntry, Project, StockItem, StockUnit, Task,
+    WikiPage,
 };
 use ep_web_store::{Snapshot, StoreError, WebStore};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
-use crate::{power::PowerDialog, protection::Protection};
+use crate::{dmx::DmxDialog, power::PowerDialog, protection::Protection, wiki_list::WikiEntry};
 
 const NOTICE_DURATION: Duration = Duration::from_secs(7);
 
@@ -27,6 +28,10 @@ pub enum Dialog {
     EditTask(Id, Task),
     /// Ein Fenster des Stromplaners für dieses Projekt.
     Power(Id, PowerDialog),
+    CreateWikiPage,
+    EditWikiPage(WikiPage),
+    /// Ein Fenster des DMX-Planers für dieses Projekt.
+    Dmx(Id, DmxDialog),
     Delete(Deletion),
 }
 
@@ -38,6 +43,7 @@ pub enum Deletion {
     Unit(StockUnit),
     /// Eine Aufgabe dieses Projekts.
     Task(Id, Task),
+    WikiPage(WikiPage),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +61,7 @@ pub struct AppState {
     pub data: RwSignal<Data>,
     pub projects: Memo<Vec<Project>>,
     pub inventory: Memo<Inventory>,
+    pub wiki: Memo<Vec<WikiEntry>>,
     /// Objekte, die noch auf keinem Hauptserver liegen.
     pub waiting: Memo<usize>,
     pub protection: RwSignal<Protection>,
@@ -83,6 +90,15 @@ impl AppState {
                 data.with(|data| match data {
                     Data::Ready(snapshot) => Inventory::from_history(&snapshot.history),
                     _ => Inventory::default(),
+                })
+            }),
+            wiki: Memo::new(move |previous: Option<&Vec<WikiEntry>>| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => {
+                        let known = previous.map_or(&[][..], Vec::as_slice);
+                        WikiEntry::all(&snapshot.history, known)
+                    }
+                    _ => Vec::new(),
                 })
             }),
             waiting: Memo::new(move |_| {

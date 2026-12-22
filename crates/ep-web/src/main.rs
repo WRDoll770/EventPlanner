@@ -6,8 +6,10 @@ mod calendar;
 mod checklist;
 mod delete_dialog;
 mod dialog;
+mod dmx;
 mod form;
 mod format;
+mod markdown;
 mod packing_list;
 mod plan_dialog;
 mod power;
@@ -26,6 +28,10 @@ mod theme;
 mod timeline;
 mod unit_dialog;
 mod unit_list;
+mod wiki_dialog;
+mod wiki_history;
+mod wiki_list;
+mod wiki_page;
 
 fn main() {
     console_error_panic_hook::set_once();
