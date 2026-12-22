@@ -45,8 +45,9 @@ const HASH_QUEUE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Hierhin schickt der OIDC-Anbieter den Browser nach der Anmeldung zurück.
 pub const OIDC_CALLBACK_PATH: &str = "/api/oidc/callback";
 
-pub fn endpoints() -> [Endpoint; 9] {
+pub fn endpoints() -> [Endpoint; 10] {
     [
+        Endpoint::new(Method::GET, "/api/server", describe_server),
         Endpoint::new(Method::POST, "/api/setup", complete_setup),
         Endpoint::new(Method::GET, "/api/session", show_session),
         Endpoint::new(Method::POST, "/api/session", sign_in),
@@ -241,6 +242,20 @@ impl AccountInfo {
             is_admin: person.is_admin(),
         })
     }
+}
+
+/// Was die Website vor der Anmeldung wissen muss.
+#[derive(Serialize)]
+struct ServerInfo {
+    is_set_up: bool,
+    has_oidc: bool,
+}
+
+async fn describe_server(State(state): State<AppState>) -> Result<Json<ServerInfo>, ApiError> {
+    Ok(Json(ServerInfo {
+        is_set_up: state.store.initial_setup().await?.local_admin().is_some(),
+        has_oidc: state.auth.oidc.is_some(),
+    }))
 }
 
 async fn complete_setup(

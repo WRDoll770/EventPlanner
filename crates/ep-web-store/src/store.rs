@@ -43,15 +43,26 @@ impl Snapshot {
 #[derive(Clone, Debug)]
 pub struct WebStore {
     database: IdbDatabase,
+    /// Das angemeldete Konto. Es ist der Autor aller Änderungen.
+    account: Option<Id>,
     /// Meldet anderen Tabs, dass sich etwas geändert hat.
     channel: BroadcastChannel,
 }
 
 impl WebStore {
-    pub async fn open() -> Result<Self, StoreError> {
-        let database = database::open().await?;
-        let channel = BroadcastChannel::new("event-planner")?;
-        Ok(Self { database, channel })
+    /// Jedes Konto hat seine eigene Datenbank. So sieht und sendet niemand die
+    /// Änderungen einer anderen Person, die denselben Browser benutzt. `None`
+    /// steht für das Arbeiten ohne Server.
+    pub async fn open(account: Option<Id>) -> Result<Self, StoreError> {
+        let name = match account {
+            None => "event-planner".to_owned(),
+            Some(account) => format!("event-planner-{account}"),
+        };
+        Ok(Self {
+            database: database::open(&name).await?,
+            account,
+            channel: BroadcastChannel::new(&name)?,
+        })
     }
 
     pub async fn load(&self) -> Result<Snapshot, StoreError> {
@@ -71,7 +82,7 @@ impl WebStore {
     ) -> Result<Result<Snapshot, E>, StoreError> {
         let transaction = database::begin_write(&self.database)?;
         let committed = database::committed(&transaction);
-        let result = write_in(&transaction, plan).await;
+        let result = write_in(&transaction, self.account, plan).await;
         if !matches!(result, Ok(Ok(_))) {
             // Nach einem Fehler hat der Browser oft schon selbst abgebrochen.
             let _ = transaction.abort();
@@ -92,10 +103,14 @@ impl WebStore {
 
 async fn write_in<E>(
     transaction: &IdbTransaction,
+    account: Option<Id>,
     plan: impl FnOnce(&History) -> Result<Vec<(ObjectRef, Action)>, E>,
 ) -> Result<Result<Snapshot, E>, StoreError> {
     let device = own_id(transaction, DEVICE).await?;
-    let author = own_id(transaction, AUTHOR).await?;
+    let author = match account {
+        Some(account) => account,
+        None => own_id(transaction, AUTHOR).await?,
+    };
     let mut snapshot = read(transaction).await?;
     let actions = match plan(&snapshot.history) {
         Ok(actions) => actions,
@@ -138,7 +153,7 @@ async fn read(transaction: &IdbTransaction) -> Result<Snapshot, StoreError> {
 
 /// Kennung dieses Browsers oder seines Nutzers. Beim ersten Mal entsteht sie neu.
 ///
-/// Solange es keine Anmeldung gibt, steht der Nutzer für „wer auch immer diesen
+/// Ohne Anmeldung steht der Nutzer für „wer auch immer diesen
 /// Browser benutzt“. Den echten Autor legt später der Server fest.
 async fn own_id(transaction: &IdbTransaction, name: &str) -> Result<Id, StoreError> {
     let settings = transaction.object_store(SETTINGS)?;

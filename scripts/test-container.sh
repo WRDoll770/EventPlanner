@@ -74,6 +74,11 @@ database "db.execute('''INSERT INTO changes
     (id, timestamp, author, project, object, action, field, value, seen, confirmed)
     VALUES (x'01', x'01', x'01', x'01', x'01', 0, 'title', 'bleibt', x'', 1)''')"
 
+echo "== Website"
+curl --fail --silent --show-error --max-time 10 "http://$EP_PUBLISH/" | grep --quiet "Event Planner" ||
+    fail "Der Server liefert die Website nicht aus"
+echo "Der Server liefert die Website aus"
+
 echo "== Einrichtung"
 code=$(compose logs --no-log-prefix server | sed -n 's/.*Einmalcode.*: //p' | tail -n 1)
 setup='{"code":"'$code'","name":"Kim","password":"nur-fuer-diesen-test"}'

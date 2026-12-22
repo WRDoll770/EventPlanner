@@ -124,6 +124,24 @@ pub(super) fn cookie_from(headers: &HeaderMap) -> String {
 }
 
 #[tokio::test]
+async fn website_learns_what_to_show_before_signing_in() {
+    let info = async |server: &Server| {
+        let answer = server.call(Method::GET, "/api/server", "", Value::Null);
+        answer.await.body
+    };
+    let server = Server::new().await;
+    assert_eq!(
+        info(&server).await,
+        json!({ "is_set_up": false, "has_oidc": false })
+    );
+    let server = Server::with_accounts().await;
+    assert_eq!(
+        info(&server).await,
+        json!({ "is_set_up": true, "has_oidc": false })
+    );
+}
+
+#[tokio::test]
 async fn setup_needs_the_code_and_works_only_once() {
     let server = Server::new().await;
     for code in ["", "ABCDE-FGHJK-LMNPQ-RSTUV"] {
@@ -191,7 +209,7 @@ async fn only_one_of_two_simultaneous_setups_succeeds() {
 /// Eine Anfrage, die an dieser Adresse gelingt, wenn die Person sie stellen darf.
 fn valid_body(path: &str, number: usize) -> Value {
     match path {
-        "/health" => Value::Null,
+        "/health" | "/api/server" => Value::Null,
         "/api/setup" => json!({ "code": "", "name": "Eve", "password": PASSWORD }),
         "/api/session" => credentials("Alex", PASSWORD),
         "/api/password" => json!({ "current_password": PASSWORD, "new_password": PASSWORD }),

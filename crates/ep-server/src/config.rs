@@ -9,6 +9,7 @@ use crate::auth::OIDC_CALLBACK_PATH;
 const LISTEN: &str = "EP_LISTEN";
 const DATA_DIR: &str = "EP_DATA_DIR";
 const LOG: &str = "EP_LOG";
+const WEB_DIR: &str = "EP_WEB_DIR";
 const OIDC_ISSUER: &str = "EP_OIDC_ISSUER";
 const OIDC_CLIENT_ID: &str = "EP_OIDC_CLIENT_ID";
 const OIDC_CLIENT_SECRET: &str = "EP_OIDC_CLIENT_SECRET";
@@ -30,6 +31,9 @@ pub struct Config {
     pub listen: SocketAddr,
     /// Hier liegt alles, was einen Neustart überstehen muss.
     pub data_dir: PathBuf,
+    /// Ordner mit der fertig gebauten Website. Fehlt, wenn der Server nur die
+    /// Schnittstelle anbietet.
+    pub web_dir: Option<PathBuf>,
     /// Wie ausführlich das Protokoll ist.
     pub log: LevelFilter,
     /// Fehlt, wenn es nur lokale Konten gibt.
@@ -58,6 +62,7 @@ impl Config {
         };
         Ok(Self {
             oidc: OidcConfig::read(&variable)?,
+            web_dir: value(&variable, WEB_DIR).map(PathBuf::from),
             listen: listen_address(variable)?,
             data_dir: data_dir.into(),
             log,
@@ -219,6 +224,7 @@ mod tests {
         let expected = Config {
             listen: "127.0.0.1:8080".parse().unwrap(),
             data_dir: "/data".into(),
+            web_dir: None,
             log: LevelFilter::INFO,
             oidc: None,
         };
@@ -234,7 +240,14 @@ mod tests {
 
     #[test]
     fn all_settings_are_used() {
-        let config = read(&[(DATA_DIR, "daten"), (LISTEN, "[::]:80"), (LOG, "debug")]).unwrap();
+        let config = read(&[
+            (DATA_DIR, "daten"),
+            (LISTEN, "[::]:80"),
+            (LOG, "debug"),
+            (WEB_DIR, "dist"),
+        ])
+        .unwrap();
+        assert_eq!(config.web_dir, Some("dist".into()));
         assert_eq!(config.listen, "[::]:80".parse().unwrap());
         assert_eq!(config.log, LevelFilter::DEBUG);
         assert_eq!(

@@ -1,7 +1,7 @@
 use std::{env, error::Error, io, net::SocketAddr, process::ExitCode, time::Duration};
 
 use ep_server::{
-    Config, SetupCode, listen_address, query_health, reset_admin_password, router, serve,
+    Config, SetupCode, Website, listen_address, query_health, reset_admin_password, router, serve,
 };
 use ep_store::Store;
 use tokio::{net::TcpListener, time::timeout};
@@ -69,6 +69,13 @@ async fn run() -> Result<(), Box<dyn Error>> {
         let path = config.data_dir.display();
         return Err(format!("Das Datenverzeichnis {path} gibt es nicht").into());
     }
+    let website = match &config.web_dir {
+        None => None,
+        Some(directory) => Some(Website::open(directory).ok_or_else(|| {
+            let path = directory.display();
+            format!("Im Ordner {path} liegt keine fertig gebaute Website")
+        })?),
+    };
     let store = Store::open(config.database()).await?;
     let listener = bind(config.listen).await?;
     info!(
@@ -87,6 +94,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
         );
     }
     let router = router(store.clone(), setup_code, config.oidc);
+    let router = match website {
+        Some(website) => website.serve_with(router),
+        None => router,
+    };
     serve(listener, router, shutdown, REQUEST_GRACE).await?;
     if timeout(DATABASE_GRACE, store.close()).await.is_err() {
         warn!("Die Datenbank war noch beschäftigt. Gespeichertes ist trotzdem sicher");
