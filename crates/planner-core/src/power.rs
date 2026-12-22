@@ -85,6 +85,17 @@ pub struct PowerReport {
     pub issues: Vec<Issue>,
 }
 
+impl Issue {
+    fn because_drop(self, drop: &VoltageDrop, s: &Settings) -> Self {
+        // Tausendstel Prozent, so wie die Grenze gespeichert wird.
+        self.because(
+            "drop_milli_percent",
+            milli(drop.share.unwrap_or(0.0) * 100.0),
+        )
+        .because("limit_milli_percent", milli(s.max_voltage_drop * 100.0))
+    }
+}
+
 fn factor(s: &Settings) -> f64 {
     (1.0 - s.reserve).clamp(0.0, 1.0)
 }
@@ -186,19 +197,24 @@ pub fn evaluate(p: &Project) -> PowerReport {
                     vec![f.id.clone()],
                 ));
             } else if *v > usable + EPS {
-                r.issues.push(Issue::new(
-                    Warning,
-                    "strom",
-                    "feed_reserve",
-                    format!(
-                        "{}: L{} liegt mit {} A in der Reserve (geplant bis {} A)",
-                        f.name,
-                        k + 1,
-                        de(*v),
-                        de(usable)
-                    ),
-                    vec![f.id.clone()],
-                ));
+                r.issues.push(
+                    Issue::new(
+                        Warning,
+                        "strom",
+                        "feed_reserve",
+                        format!(
+                            "{}: L{} liegt mit {} A in der Reserve (geplant bis {} A)",
+                            f.name,
+                            k + 1,
+                            de(*v),
+                            de(usable)
+                        ),
+                        vec![f.id.clone()],
+                    )
+                    .because("phase", k + 1)
+                    .because("load_ma", milli(*v))
+                    .because("usable_ma", milli(usable)),
+                );
             }
         }
         if ph.len() == 3 && rating > 0.0 {
@@ -206,17 +222,22 @@ pub fn evaluate(p: &Project) -> PowerReport {
                 .iter()
                 .fold((f64::MAX, 0.0f64), |(l, h), v| (l.min(*v), h.max(*v)));
             if (hi - lo) / rating > s.max_imbalance + EPS {
-                r.issues.push(Issue::new(
-                    Warning,
-                    "strom",
-                    "imbalance",
-                    format!(
-                        "{}: Schieflast, {} A zwischen stärkster und schwächster Phase",
-                        f.name,
-                        de(hi - lo)
-                    ),
-                    vec![f.id.clone()],
-                ));
+                r.issues.push(
+                    Issue::new(
+                        Warning,
+                        "strom",
+                        "imbalance",
+                        format!(
+                            "{}: Schieflast, {} A zwischen stärkster und schwächster Phase",
+                            f.name,
+                            de(hi - lo)
+                        ),
+                        vec![f.id.clone()],
+                    )
+                    .because("difference_ma", milli(hi - lo))
+                    .because("rating_ma", milli(rating))
+                    .because("limit_milli", milli(s.max_imbalance)),
+                );
             }
         }
         let single = f.circuits_per_phase > 0;
@@ -269,32 +290,39 @@ pub fn evaluate(p: &Project) -> PowerReport {
             let on = own().filter(|c| c.phase.is_none_or(|p| p == ph));
             mixes_sound(&on.flat_map(|c| &c.trades).copied().collect())
         });
-        r.issues.push(Issue::new(
-            Info,
-            "strom",
-            "sound_shared_feed",
-            format!(
-                "{}: {} an derselben Zuleitung, {}",
-                f.name,
-                trade_names(&trades),
-                if shared_phase {
-                    "auch auf derselben Phase"
-                } else {
-                    "aber auf getrennten Phasen"
-                }
-            ),
-            vec![f.id.clone()],
-        ));
+        r.issues.push(
+            Issue::new(
+                Info,
+                "strom",
+                "sound_shared_feed",
+                format!(
+                    "{}: {} an derselben Zuleitung, {}",
+                    f.name,
+                    trade_names(&trades),
+                    if shared_phase {
+                        "auch auf derselben Phase"
+                    } else {
+                        "aber auf getrennten Phasen"
+                    }
+                ),
+                vec![f.id.clone()],
+            )
+            .because("trades", trade_keys(&trades))
+            .because("shared_phase", shared_phase),
+        );
     }
     for (f, load) in p.feeds.iter().zip(&r.feeds) {
         if load.voltage_drop.status == DropStatus::TooHigh {
-            r.issues.push(Issue::new(
-                Warning,
-                "strom",
-                "voltage_drop",
-                format!("{}: {}", f.name, load.voltage_drop.text),
-                vec![f.id.clone()],
-            ));
+            r.issues.push(
+                Issue::new(
+                    Warning,
+                    "strom",
+                    "voltage_drop",
+                    format!("{}: {}", f.name, load.voltage_drop.text),
+                    vec![f.id.clone()],
+                )
+                .because_drop(&load.voltage_drop, s),
+            );
         }
     }
     for c in &r.circuits {
@@ -326,48 +354,66 @@ pub fn evaluate(p: &Project) -> PowerReport {
                 refs(),
             ));
         } else if c.load > c.usable + EPS {
-            r.issues.push(Issue::new(
-                Warning,
-                "strom",
-                "circuit_reserve",
-                format!(
-                    "{label} liegt mit {} A in der Reserve (geplant bis {} A)",
-                    de(c.load),
-                    de(c.usable)
-                ),
-                refs(),
-            ));
+            r.issues.push(
+                Issue::new(
+                    Warning,
+                    "strom",
+                    "circuit_reserve",
+                    format!(
+                        "{label} liegt mit {} A in der Reserve (geplant bis {} A)",
+                        de(c.load),
+                        de(c.usable)
+                    ),
+                    refs(),
+                )
+                .because("circuit", &c.id)
+                .because("load_ma", milli(c.load))
+                .because("usable_ma", milli(c.usable)),
+            );
         }
         if mixes_sound(&c.trades) {
-            r.issues.push(Issue::new(
-                Warning,
-                "strom",
-                "sound_shared_circuit",
-                format!("{label}: {} am selben Stromkreis", trade_names(&c.trades)),
-                refs(),
-            ));
+            r.issues.push(
+                Issue::new(
+                    Warning,
+                    "strom",
+                    "sound_shared_circuit",
+                    format!("{label}: {} am selben Stromkreis", trade_names(&c.trades)),
+                    refs(),
+                )
+                .because("circuit", &c.id)
+                .because("trades", trade_keys(&c.trades)),
+            );
         }
         if c.voltage_drop.status == DropStatus::TooHigh {
-            r.issues.push(Issue::new(
-                Warning,
-                "strom",
-                "voltage_drop",
-                format!("{label}: {}", c.voltage_drop.text),
-                refs(),
-            ));
+            r.issues.push(
+                Issue::new(
+                    Warning,
+                    "strom",
+                    "voltage_drop",
+                    format!("{label}: {}", c.voltage_drop.text),
+                    refs(),
+                )
+                .because("circuit", &c.id)
+                .because_drop(&c.voltage_drop, s),
+            );
         }
         if s.max_per_circuit > 0 && c.fixtures.len() > s.max_per_circuit as usize {
-            r.issues.push(Issue::new(
-                Warning,
-                "strom",
-                "circuit_count",
-                format!(
-                    "{label}: {} Geräte, eingestellt sind höchstens {}",
-                    c.fixtures.len(),
-                    s.max_per_circuit
-                ),
-                refs(),
-            ));
+            r.issues.push(
+                Issue::new(
+                    Warning,
+                    "strom",
+                    "circuit_count",
+                    format!(
+                        "{label}: {} Geräte, eingestellt sind höchstens {}",
+                        c.fixtures.len(),
+                        s.max_per_circuit
+                    ),
+                    refs(),
+                )
+                .because("circuit", &c.id)
+                .because("count", c.fixtures.len())
+                .because("limit", s.max_per_circuit),
+            );
         }
     }
     if !r.missing_watts.is_empty() {
@@ -403,18 +449,31 @@ pub fn evaluate(p: &Project) -> PowerReport {
             r.unassigned.clone(),
         ));
     }
-    let est: Vec<String> = p
+    let lamp_only = |f: &&Fixture| {
+        let t = types.get(f.type_id.as_str())?;
+        (t.watts_source == "gdtf-lampe").then_some(*t)
+    };
+    let est: Vec<&Fixture> = p
         .fixtures
         .iter()
-        .filter(|f| {
-            types
-                .get(f.type_id.as_str())
-                .is_some_and(|t| t.watts_source == "gdtf-lampe")
-        })
-        .map(|f| f.id.clone())
+        .filter(|f| lamp_only(f).is_some())
         .collect();
     if !est.is_empty() {
-        r.issues.push(Issue::new(Warning, "strom", "lamp_only", format!("{} nur mit der Leistung der Lichtquelle aus GDTF gerechnet, das ganze Gerät braucht meist mehr", devices(est.len())), est));
+        let mut issue = Issue::new(
+            Warning,
+            "strom",
+            "lamp_only",
+            format!(
+                "{} nur mit der Leistung der Lichtquelle aus GDTF gerechnet, das ganze Gerät braucht meist mehr",
+                devices(est.len())
+            ),
+            est.iter().map(|f| f.id.clone()).collect(),
+        );
+        for t in est.iter().filter_map(lamp_only) {
+            let watts = t.watts.map(milli).unwrap_or_default();
+            issue = issue.because(&format!("milliwatts {}", t.id), watts);
+        }
+        r.issues.push(issue);
     }
     r
 }
@@ -422,6 +481,19 @@ pub fn evaluate(p: &Project) -> PowerReport {
 /// Ton liegt mit etwas anderem zusammen.
 fn mixes_sound(t: &BTreeSet<Trade>) -> bool {
     t.contains(&Trade::Sound) && t.len() > 1
+}
+/// Feste Kennungen für [`Issue::cause`], unabhängig von den Texten der Oberfläche.
+fn trade_keys(t: &BTreeSet<Trade>) -> String {
+    let keys: Vec<&str> = t
+        .iter()
+        .map(|t| match t {
+            Trade::Light => "light",
+            Trade::Sound => "sound",
+            Trade::Video => "video",
+            Trade::Other => "other",
+        })
+        .collect();
+    keys.join(" ")
 }
 /// "Licht und Ton", "Licht, Ton und Video".
 fn trade_names(t: &BTreeSet<Trade>) -> String {

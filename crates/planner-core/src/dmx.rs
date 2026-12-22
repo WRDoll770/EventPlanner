@@ -182,6 +182,8 @@ pub fn evaluate(p: &Project) -> DmxReport {
                     ),
                     refs,
                 )
+                .because("universe", s.universe)
+                .because("address", s.from)
             } else {
                 Issue::new(
                     Error,
@@ -407,29 +409,37 @@ pub fn evaluate(p: &Project) -> DmxReport {
                 vec![l.id.clone()],
             ));
         } else if count > s.max_per_line as usize {
-            r.issues.push(Issue::new(
-                Warning,
-                "dmx",
-                "line_planned",
-                format!(
-                    "{name}: {} Geräte, geplant sind höchstens {}",
-                    count, s.max_per_line
-                ),
-                vec![l.id.clone()],
-            ));
+            r.issues.push(
+                Issue::new(
+                    Warning,
+                    "dmx",
+                    "line_planned",
+                    format!(
+                        "{name}: {} Geräte, geplant sind höchstens {}",
+                        count, s.max_per_line
+                    ),
+                    vec![l.id.clone()],
+                )
+                .because("count", count)
+                .because("limit", s.max_per_line),
+            );
         }
         if len > s.max_line_m + 1e-9 {
-            r.issues.push(Issue::new(
-                Warning,
-                "dmx",
-                "line_length",
-                format!(
-                    "{name}: {} m Kabel, eingestellt sind höchstens {} m",
-                    de(len),
-                    de(s.max_line_m)
-                ),
-                vec![l.id.clone()],
-            ));
+            r.issues.push(
+                Issue::new(
+                    Warning,
+                    "dmx",
+                    "line_length",
+                    format!(
+                        "{name}: {} m Kabel, eingestellt sind höchstens {} m",
+                        de(len),
+                        de(s.max_line_m)
+                    ),
+                    vec![l.id.clone()],
+                )
+                .because("length_mm", milli(len))
+                .because("limit_mm", milli(s.max_line_m)),
+            );
         }
         r.lines.push(LineReport {
             id: l.id.clone(),

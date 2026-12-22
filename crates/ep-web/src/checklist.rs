@@ -1,14 +1,18 @@
 //! Was vor der Veranstaltung noch zu tun ist, auf der Seite des Projekts.
 
+use std::collections::BTreeSet;
+
 use ep_core::{
-    Id, Inventory, ListedPoint, ObjectRef, OpenPoint, Project, ProjectChecklist, Task,
+    Id, Inventory, ListedPoint, ObjectRef, OpenPoint, Planner, Project, ProjectChecklist, Task,
     set_confirmed,
 };
+use ep_planner::checklist_points;
 use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
     form::focus,
     format::{self, count},
+    power::{Safety, plan_of},
     route::Route,
     state::{Data, Dialog, app_state, on},
     stock_list::project_names,
@@ -18,16 +22,30 @@ use crate::{
 
 const HEADING: &str = "checklist-heading";
 
+/// So viele Punkte stehen je Planer offen da, der Rest zum Aufklappen. Sonst
+/// verdrängen hundert Adresskonflikte alles andere.
+const VISIBLE_PER_PLANNER: usize = 5;
+
 #[component]
 pub fn ProjectChecklistView(project: Id) -> impl IntoView {
     let state = app_state();
+    let plan = plan_of(state, project);
+    // Ändert sich nur anderes im Projekt, muss niemand neu rechnen.
+    let planner_points = Memo::new(move |_| checklist_points(&plan.read()));
+    let has_power_plan = Memo::new(move |_| {
+        let plan = plan.read();
+        !plan.feeds.is_empty() || !plan.fixtures.is_empty()
+    });
     let checklist = Memo::new(move |_| {
         state.data.with(|data| {
             let Data::Ready(snapshot) = data else {
                 return ProjectChecklist::default();
             };
             snapshot
-                .view(|view| ProjectChecklist::read(&view, &state.inventory.read(), project))
+                .view(|view| {
+                    let points = planner_points.read();
+                    ProjectChecklist::read(&view, &state.inventory.read(), &points, project)
+                })
                 .unwrap_or_default()
         })
     });
@@ -44,6 +62,8 @@ pub fn ProjectChecklistView(project: Id) -> impl IntoView {
         })
     };
     let open = rows(|checklist| &checklist.open);
+    let split = Memo::new(move |_| split_rows(open.get()));
+    let has_more = Memo::new(move |_| !split.read().1.is_empty());
     let confirmed = rows(|checklist| &checklist.confirmed);
     let has_confirmed = Memo::new(move |_| !confirmed.read().is_empty());
     let task_ids = Memo::new(move |_| {
@@ -66,12 +86,35 @@ pub fn ProjectChecklistView(project: Id) -> impl IntoView {
                 <h2 id=HEADING tabindex="-1">"Checkliste"</h2>
                 <p class="soft" role="status">{summary}</p>
             </div>
+            // Auch wenn nichts offen ist, denn das heißt nicht, dass der Plan sicher ist.
+            <Show when=move || has_power_plan.get()>
+                <Safety />
+            </Show>
             <Show when=move || !open.read().is_empty()>
                 <ul class="rows">
-                    <For each=move || open.get() key=PointRow::clone let(row)>
+                    <For each=move || split.get().0 key=PointRow::clone let(row)>
                         <PointItem project row is_confirmed=false />
                     </For>
                 </ul>
+            </Show>
+            <Show when=move || has_more.get()>
+                <details>
+                    <summary>
+                        {move || {
+                            let more = i64::try_from(split.read().1.len()).unwrap_or(i64::MAX);
+                            count(
+                                more,
+                                "weitere Meldung der Planer",
+                                "weitere Meldungen der Planer",
+                            )
+                        }}
+                    </summary>
+                    <ul class="rows">
+                        <For each=move || split.get().1 key=PointRow::clone let(row)>
+                            <PointItem project row is_confirmed=false />
+                        </For>
+                    </ul>
+                </details>
             </Show>
             <Show when=move || has_confirmed.get()>
                 <details>
@@ -111,6 +154,23 @@ struct PointRow {
     detail: String,
     fix: Option<Fix>,
     confirmation: Option<Id>,
+    /// Nur bei Punkten der Planer: wer meldet und welche Dinge betroffen sind.
+    /// Gleich benannte Geräte ergeben sonst zwei gleiche Zeilen.
+    planner: Option<(Planner, BTreeSet<String>)>,
+}
+
+/// Trennt ab, was über [`VISIBLE_PER_PLANNER`] hinausgeht.
+fn split_rows(rows: Vec<PointRow>) -> (Vec<PointRow>, Vec<PointRow>) {
+    let (mut power, mut dmx) = (0, 0);
+    rows.into_iter().partition(|row| {
+        let shown = match &row.planner {
+            None => return true,
+            Some((Planner::Power, _)) => &mut power,
+            Some((Planner::Dmx, _)) => &mut dmx,
+        };
+        *shown += 1;
+        *shown <= VISIBLE_PER_PLANNER
+    })
 }
 
 impl PointRow {
@@ -224,9 +284,19 @@ impl PointRow {
                 format!("Noch {} offen", entries(unpacked.len())),
                 packing_list,
             ),
-            // Beides kommt hier noch nicht vor: Die Planer melden nichts, und
-            // Aufgaben stehen in ihrer eigenen Liste.
-            OpenPoint::Planner(point) => (point.message.clone(), String::new(), None),
+            OpenPoint::Planner(point) => (
+                point.message.clone(),
+                if point.confirmable {
+                    String::new()
+                } else {
+                    "Lässt sich nicht bestätigen, nur beheben.".to_owned()
+                },
+                Some(match point.planner {
+                    Planner::Power => Fix::Page(Route::Power(project), "Zum Stromplaner"),
+                    Planner::Dmx => Fix::Page(Route::Dmx(project), "Zum DMX-Planer"),
+                }),
+            ),
+            // Kommt hier nicht vor, Aufgaben stehen in ihrer eigenen Liste.
             OpenPoint::Task { title, .. } => (title.clone(), String::new(), None),
         };
         Self {
@@ -234,6 +304,10 @@ impl PointRow {
             detail,
             fix,
             confirmation: listed.confirmation,
+            planner: match &listed.point {
+                OpenPoint::Planner(point) => Some((point.planner, point.affected.clone())),
+                _ => None,
+            },
         }
     }
 }
@@ -379,5 +453,27 @@ fn TaskItem(project: Id, id: Id, checklist: Memo<ProjectChecklist>) -> impl Into
                 "Bearbeiten"
             </button>
         </li>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_planner_points_are_folded_away() {
+        let row = |planner: Option<Planner>, number: usize| PointRow {
+            title: number.to_string(),
+            detail: String::new(),
+            fix: None,
+            confirmation: None,
+            planner: planner.map(|planner| (planner, BTreeSet::new())),
+        };
+        let other = (0..9).map(|number| row(None, number));
+        let power = (0..5).map(|number| row(Some(Planner::Power), number));
+        let dmx = (0..7).map(|number| row(Some(Planner::Dmx), number));
+        let (shown, more) = split_rows(other.chain(power).chain(dmx).collect());
+        assert_eq!(shown.len(), 9 + 5 + 5);
+        assert_eq!(more, [5, 6].map(|number| row(Some(Planner::Dmx), number)));
     }
 }

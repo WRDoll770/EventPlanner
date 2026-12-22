@@ -166,7 +166,7 @@ Die offenen Punkte eines Projekts werden immer neu aus den Daten berechnet, sieh
 
 Aufgaben und Bestätigungen sind Objekte des Projekts im Verlauf, siehe `crates/ep-core/src/checklist/stored.rs`. Die Kennung einer Bestätigung ist zugleich die Kennung ihres Objekts. Zurückgenommen wird sie mit einem Feld und nicht durch Löschen, weil gelöschte Objekte gelöscht bleiben.
 
-Strom- und DMX-Planer melden ihre Punkte als `PlannerPoint` und legen selbst fest, welche man bestätigen darf.
+Strom- und DMX-Planer melden ihre Punkte als `PlannerPoint`, siehe `crates/ep-planner/src/checklist.rs`. Hinweise und Warnungen lassen sich bestätigen, Fehler wie eine Überlastung oder eine fehlende Leistung nur beheben. Eine Bestätigung hängt an der Regel, den betroffenen Dingen und den Werten in `Issue::cause`, nicht am Text oder an Namen.
 
 ## Getroffene Entscheidungen
 

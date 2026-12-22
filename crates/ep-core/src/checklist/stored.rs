@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, error::Error, fmt};
 
-use super::{OpenPoint, PackingItem, ProjectFacts, Task};
+use super::{OpenPoint, PackingItem, PlannerPoint, ProjectFacts, Task};
 use crate::{
     Action, ConflictView, Field, History, Id, Inventory, ObjectRef, ObjectState, PackingEntry,
     Project, UpdateError, Value,
@@ -136,8 +136,6 @@ pub struct ListedPoint {
 }
 
 /// Die Checkliste eines Projekts, gelesen aus dem Verlauf.
-///
-/// Punkte der Planer fehlen darin noch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProjectChecklist {
     /// Alle eigenen Aufgaben, auch erledigte. In `open` stehen sie nicht noch
@@ -148,9 +146,14 @@ pub struct ProjectChecklist {
 }
 
 impl ProjectChecklist {
-    /// `inventory` muss aus demselben Verlauf stammen wie `view`. `None`, wenn
-    /// das Projekt unbekannt oder gelöscht ist.
-    pub fn read(view: &ConflictView<'_>, inventory: &Inventory, project: Id) -> Option<Self> {
+    /// `inventory` und `planner_points` müssen aus demselben Verlauf stammen wie
+    /// `view`. `None`, wenn das Projekt unbekannt oder gelöscht ist.
+    pub fn read(
+        view: &ConflictView<'_>,
+        inventory: &Inventory,
+        planner_points: &[PlannerPoint],
+        project: Id,
+    ) -> Option<Self> {
         let history = view.history();
         let details = Project::find(history, project)?;
         let tasks = Task::all(history, project);
@@ -189,7 +192,7 @@ impl ProjectChecklist {
             packing_list: &packing_list,
             objects: &objects,
             tasks: &[],
-            planner_points: &[],
+            planner_points,
             confirmed: &confirmed,
         };
         let listed = |points: Vec<OpenPoint>| {
@@ -361,7 +364,7 @@ mod tests {
             let decisions = Decisions::default();
             let view = ConflictView::new(&self.history, &decisions, &|_| true);
             let inventory = Inventory::from_history(&self.history);
-            ProjectChecklist::read(&view, &inventory, PROJECT).unwrap()
+            ProjectChecklist::read(&view, &inventory, &[], PROJECT).unwrap()
         }
 
         fn overbooking(&self) -> Option<ListedPoint> {
@@ -543,6 +546,9 @@ mod tests {
         let decisions = Decisions::default();
         let view = ConflictView::new(&fixture.history, &decisions, &|_| true);
         let inventory = Inventory::from_history(&fixture.history);
-        assert_eq!(ProjectChecklist::read(&view, &inventory, PROJECT), None);
+        assert_eq!(
+            ProjectChecklist::read(&view, &inventory, &[], PROJECT),
+            None
+        );
     }
 }
