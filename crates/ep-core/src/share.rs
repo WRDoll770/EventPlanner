@@ -16,10 +16,14 @@ use std::{
 
 use crate::{Id, Object, Permission, Person, WallTime};
 
+mod merged;
+
+pub use merged::{Displaced, DisplacedReason, MergedEntry};
+
 /// Ordner und Dateien eines Projekts mit ihren Freigaben.
 ///
-/// Einen Ordner in sich selbst gibt es nie, weil jede Änderung das prüft. Beim
-/// Laden müssen Ordner vor ihrem Inhalt hinzugefügt werden.
+/// Einen Ordner in sich selbst gibt es nie, weil jede Änderung das prüft.
+/// Geladen wird mit [`FileTree::from_merged`].
 ///
 /// Wer einen Baum ändern darf, prüft der Aufrufer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -302,5 +306,7 @@ impl fmt::Display for TreeError {
 
 impl Error for TreeError {}
 
+#[cfg(test)]
+mod merged_tests;
 #[cfg(test)]
 mod tests;
