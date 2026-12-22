@@ -56,7 +56,7 @@ impl History {
     }
 
     /// Alle Änderungen an einem Objekt, die älteste zuerst.
-    pub(crate) fn object_changes(&self, object: ObjectRef) -> impl Iterator<Item = &ChangeContent> {
+    pub fn object_changes(&self, object: ObjectRef) -> impl Iterator<Item = &ChangeContent> {
         self.objects
             .get(&object)
             .into_iter()

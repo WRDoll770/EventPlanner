@@ -11,8 +11,8 @@ services:
       - "${EP_PUBLISH:-127.0.0.1:8080}:8080"
     environment:
       EP_LOG: ${EP_LOG:-info}
-      # Anmeldung über Keycloak, siehe docs/server.md. Ohne Angabe gibt es nur
-      # lokale Konten.
+      # Startwerte für die Anmeldung über Keycloak, siehe docs/server.md. Sie
+      # gelten nur, solange auf dem Server noch nichts gespeichert ist.
       EP_OIDC_ISSUER: ${EP_OIDC_ISSUER:-}
       EP_OIDC_CLIENT_ID: ${EP_OIDC_CLIENT_ID:-}
       EP_OIDC_CLIENT_SECRET: ${EP_OIDC_CLIENT_SECRET:-}

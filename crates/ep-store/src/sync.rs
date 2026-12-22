@@ -90,6 +90,23 @@ impl Store {
         Ok(confirmations)
     }
 
+    /// Alles Bestätigte zu den Angaben der Projekte selbst, ohne ihren Inhalt.
+    pub async fn projects(&self) -> Result<Snapshot, StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        let changes = sqlx::query(
+            "SELECT changes.*, may_resolve
+             FROM changes JOIN confirmations ON change = changes.number
+             WHERE project = object",
+        )
+        .fetch_all(&mut *transaction)
+        .await?;
+        let decisions =
+            sqlx::query("SELECT * FROM decisions WHERE project = object AND confirmed = 1")
+                .fetch_all(&mut *transaction)
+                .await?;
+        read_confirmed(&changes, &decisions)
+    }
+
     /// Merkt sich den Schlüssel eines Geräts, damit sich seine Unterschriften
     /// auch später noch prüfen lassen.
     pub async fn remember_device(&self, id: Id, public_key: &[u8; 32]) -> Result<(), StoreError> {
@@ -593,17 +610,11 @@ async fn pending_decisions(connection: &mut SqliteConnection) -> Result<Vec<Deci
     .collect()
 }
 
-struct ObjectData {
-    history: History,
-    decisions: Decisions,
-    may_resolve: BTreeSet<Id>,
-}
-
 /// Alles Bestätigte zu einem Objekt.
 async fn load_object(
     connection: &mut SqliteConnection,
     object: ObjectRef,
-) -> Result<ObjectData, StoreError> {
+) -> Result<Snapshot, StoreError> {
     let changes = sqlx::query(
         "SELECT changes.*, may_resolve
          FROM changes JOIN confirmations ON change = changes.number
@@ -613,28 +624,29 @@ async fn load_object(
     .bind(id_blob(object.object))
     .fetch_all(&mut *connection)
     .await?;
-    let mut data = ObjectData {
-        history: History::default(),
-        decisions: Decisions::default(),
-        may_resolve: BTreeSet::new(),
-    };
-    for row in &changes {
-        let change = read_change(row)?;
-        if row.try_get("may_resolve")? {
-            data.may_resolve.insert(change.content.id);
-        }
-        data.history.insert(change);
-    }
     let decisions =
         sqlx::query("SELECT * FROM decisions WHERE project = ? AND object = ? AND confirmed = 1")
             .bind(id_blob(object.project))
             .bind(id_blob(object.object))
             .fetch_all(connection)
             .await?;
-    for row in &decisions {
-        data.decisions.insert_confirmed(read_decision(row)?);
+    read_confirmed(&changes, &decisions)
+}
+
+/// Liest bestätigte Änderungen, dazu `may_resolve`, und Entscheidungen.
+fn read_confirmed(changes: &[SqliteRow], decisions: &[SqliteRow]) -> Result<Snapshot, StoreError> {
+    let mut snapshot = Snapshot::default();
+    for row in changes {
+        let change = read_change(row)?;
+        if row.try_get("may_resolve")? {
+            snapshot.may_resolve.insert(change.content.id);
+        }
+        snapshot.history.insert(change);
     }
-    Ok(data)
+    for row in decisions {
+        snapshot.decisions.insert_confirmed(read_decision(row)?);
+    }
+    Ok(snapshot)
 }
 
 async fn latest_timestamp(

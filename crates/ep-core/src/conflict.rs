@@ -315,6 +315,11 @@ impl<'a> ConflictView<'a> {
             .collect()
     }
 
+    /// Alle Objekte, zu denen es Änderungen gibt.
+    pub(crate) fn objects(&self) -> impl Iterator<Item = ObjectRef> {
+        self.history.objects()
+    }
+
     /// Berechnet den Stand eines Objekts.
     pub fn object(&self, object: ObjectRef) -> Option<ResolvedObject<'a>> {
         let changes: Vec<_> = self.history.object_changes(object).collect();

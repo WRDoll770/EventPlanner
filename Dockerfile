@@ -15,8 +15,10 @@ FROM trunk-$BUILDARCH AS website
 RUN tar -xzf /trunk.tar.gz -C /usr/local/bin trunk
 WORKDIR /source
 COPY . .
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/source/target \
+# Eigene Zwischenspeicher, weil Server und Website gleichzeitig gebaut werden.
+# Zwei Cargos im selben Ordner kämen sich dabei in die Quere.
+RUN --mount=type=cache,id=website-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=website-target,target=/source/target \
     rustup target add wasm32-unknown-unknown \
     && cd crates/ep-web \
     && trunk build --release --locked --dist /website
