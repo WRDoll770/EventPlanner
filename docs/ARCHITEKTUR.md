@@ -18,16 +18,16 @@
 | `planner-core` | Strom- und DMX-Planung, Import aus MVR und GDTF. [Vorhanden](../crates/planner-core/README.md). Die Oberfläche dazu steht in `ep-web` |
 | `ep-planner` | Speichert Pläne aus `planner-core` als Änderungen im Verlauf von `ep-core`, ohne Netz, Uhr oder Dateizugriff |
 | `ep-calendar` | Projekte als Kalendertermine im iCalendar-Format, ohne Netz, Uhr oder Dateizugriff |
-| `ep-compare` | Dateiart erkennen und Texte vergleichen, ohne Netz, Uhr oder Dateizugriff |
+| `ep-compare` | Dateiart erkennen, Texte und ZIP-Archive vergleichen, ohne Netz, Uhr oder Dateizugriff |
 | `ep-store` | Datenbank und Dateiablage |
 | `ep-sync` | Protokoll, Verbindungen, Weiterleitung über andere Geräte. Siehe [ABGLEICH.md](ABGLEICH.md) |
 | `ep-sync-model` | Modell des Abgleichs zum Prüfen, kein Teil der App. Siehe [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md) |
 | `ep-server` | HTTP-Schnittstelle, Website, Anmeldung, [Kalender](KALENDER.md), Backups, Updates |
 | `ep-discovery` | Suche im lokalen Netz |
-| `ep-app` | Desktop-App mit Tauri 2. [Vorhanden](../crates/ep-app/README.md), noch ohne Server |
+| `ep-app` | Desktop-App mit Tauri 2. [Vorhanden](../crates/ep-app/README.md), mit und ohne Server |
 | `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten, Strom, DMX und Wiki, mit Anmeldung und Abgleich |
 | `ep-web-store` | Speichert für die Oberfläche, im Browser oder über die Desktop-App |
-| `ep-json` | Änderungen und Entscheidungen als JSON, für den Browserspeicher und zwischen Oberfläche und Desktop-App |
+| `ep-json` | Änderungen und Entscheidungen als JSON und der Stand daraus, für den Browserspeicher und zwischen Oberfläche und Desktop-App |
 
 Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschieden am 21.12.2026, Gründe in [oberflaeche.md](entscheidungen/oberflaeche.md).
 
@@ -127,7 +127,7 @@ Entschieden am 22.12.2026:
 
 ## Tempshare
 
-Ein Tempshare gibt Dateien vom Originalgerät per QR-Code weiter. Der Server ist nur Vermittler.
+Ein Tempshare gibt Dateien vom Originalgerät per QR-Code weiter. Der Server ist nur Vermittler. Die Regeln für Ablauf, Passwortversuche und Stücke stehen in `crates/ep-core/src/temp_share.rs`.
 
 **Übertragung:** Das Originalgerät hält eine WebSocket-Verbindung zum Server. Lädt jemand herunter, fordert der Server die Datei stückweise an und reicht jedes Stück sofort weiter. Das nächste holt er erst, wenn der Empfänger Platz hat. Startwerte: 1 MiB je Stück, höchstens 4 MiB je Download im Arbeitsspeicher.
 
@@ -142,7 +142,7 @@ Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Der lokale Code
 
 **Zugang:** Der Link enthält ein zufälliges Geheimnis mit mindestens 128 Bit, dazu auf Wunsch ein Passwort. Er öffnet nur diese Dateien und gibt am temporären Server sonst keinen Zugriff. Die Seite dahinter zeigt Name, Größe und Absender. Erst ein Klick startet den Download, damit Link-Vorschauen in Messengern nichts laden.
 
-**Ende:** Voreingestellt ist 1 Stunde. Danach beginnen keine neuen Downloads, laufende dürfen fertig werden. „Beenden“ bricht alles sofort ab.
+**Ende:** Voreingestellt ist 1 Stunde. Danach beginnen keine neuen Downloads, laufende dürfen fertig werden. Bricht einer nach dem Ablauf ab, lässt er sich erst fortsetzen, wenn der Absender verlängert. „Beenden“ bricht alles sofort ab.
 
 | Fall | Verhalten |
 | --- | --- |
@@ -159,6 +159,9 @@ Entschieden am 22.12.2026:
 - **E14:** Einen Tempshare erstellt nur, wer das eigene Recht „Kurz teilen“ hat. Admins vergeben es wie jedes andere und dürfen es selbst immer.
 - **E15:** Wer den QR-Code hat, lädt ohne Konto und ohne Annahme am temporären Server, aber nur genau diese Dateien. Ein Passwort ist freiwillig.
 - **E16:** Läuft im lokalen Netz kein Server, bietet die Desktop-App die Datei dort selbst an.
+- **E17:** Verliert der Absender das Recht „Kurz teilen“, enden seine Tempshares sofort. Laufende Downloads brechen ab.
+- **E18:** Nach dem Ablauf lässt sich ein abgebrochener Download nicht fortsetzen.
+- **E19:** Der Absender kann einen Tempshare verlängern, auch nach dem Ablauf, solange sein Gerät die Datei noch anbietet. Link und Passwort bleiben gleich. Ein beendeter Tempshare bleibt beendet.
 
 ## Checkliste
 
@@ -166,7 +169,7 @@ Die offenen Punkte eines Projekts werden immer neu aus den Daten berechnet, sieh
 
 Aufgaben und Bestätigungen sind Objekte des Projekts im Verlauf, siehe `crates/ep-core/src/checklist/stored.rs`. Die Kennung einer Bestätigung ist zugleich die Kennung ihres Objekts. Zurückgenommen wird sie mit einem Feld und nicht durch Löschen, weil gelöschte Objekte gelöscht bleiben.
 
-Strom- und DMX-Planer melden ihre Punkte als `PlannerPoint` und legen selbst fest, welche man bestätigen darf.
+Strom- und DMX-Planer melden ihre Punkte als `PlannerPoint`, siehe `crates/ep-planner/src/checklist.rs`. Hinweise und Warnungen lassen sich bestätigen, Fehler wie eine Überlastung oder eine fehlende Leistung nur beheben. Eine Bestätigung hängt an der Regel, den betroffenen Dingen und den Werten in `Issue::cause`, nicht am Text oder an Namen.
 
 ## Getroffene Entscheidungen
 

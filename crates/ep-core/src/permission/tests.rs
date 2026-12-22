@@ -33,6 +33,7 @@ fn matching_object(permission: Permission) -> Object {
         Permission::ViewAllFiles => Object::File(id),
         Permission::EditMaterial => Object::Material(id),
         Permission::ResolveConflicts => Object::Conflict(id),
+        Permission::ShareTemporarily => Object::TempShare,
         Permission::EditWiki => Object::WikiPage(id),
     }
 }
@@ -268,6 +269,31 @@ fn admins_block_every_account_except_the_local_admin() {
 }
 
 #[test]
+fn admins_delete_every_account_except_their_own_and_the_local_admin() {
+    let setup = completed_setup();
+    let role = KeycloakAdminRole::from_verified_token(&["admin"], "admin");
+    let from_keycloak =
+        Person::from_keycloak_login(Account::new(OTHER, PermissionSet::EMPTY), role);
+    let local_admin = local(ADMIN, PermissionSet::EMPTY);
+    for admin in [local_admin, from_keycloak] {
+        assert_eq!(admin.check_deletion(USER, &setup), Ok(()));
+        assert_eq!(
+            admin.check_deletion(ADMIN, &setup),
+            Err(Denied::LocalAdminDeleted)
+        );
+    }
+    assert_eq!(local_admin.check_deletion(OTHER, &setup), Ok(()));
+    assert_eq!(
+        from_keycloak.check_deletion(OTHER, &setup),
+        Err(Denied::OwnAccountDeleted)
+    );
+    let user = local(USER, Permission::ALL.into_iter().collect());
+    for target in [ADMIN, USER, OTHER] {
+        assert_eq!(user.check_deletion(target, &setup), Err(Denied::NotAdmin));
+    }
+}
+
+#[test]
 fn codes_name_exactly_one_permission() {
     let codes = Permission::ALL.map(Permission::code);
     assert_eq!(
@@ -277,6 +303,7 @@ fn codes_name_exactly_one_permission() {
             "view_all_files",
             "edit_material",
             "resolve_conflicts",
+            "share_temporarily",
             "edit_wiki"
         ]
     );

@@ -1,6 +1,5 @@
 // Klicktests für den Abgleich mit dem echten Server.
 import assert from "node:assert/strict";
-import { cp, rm } from "node:fs/promises";
 
 import { button, createAccount, createProject, createStock, grant, heading, nav, scenario, serveApp, setUp, signIn, signOut } from "./browser.mjs";
 
@@ -143,6 +142,28 @@ scenario("Namen anderer Personen stehen im Verlauf, auch neue und ohne Netz", as
   await page.getByRole("listitem").getByText(/^Alex, /).waitFor();
 }, { serve: serveApp });
 
+scenario("Gelöschtes nennt die Person, die es gelöscht hat", async ({ open, server, anotherBrowser }) => {
+  const page = await open();
+  await setUp(page, server);
+  await createProject(page, { name: "Stadtfest" });
+  await allSent(page);
+  await createAccount(page, "Alex");
+  await grant(page, "Alex", "edit_projects");
+
+  const alex = await (await anotherBrowser()).open();
+  await signIn(alex, "Alex");
+  await alex.getByRole("link", { name: /Stadtfest/ }).click();
+  await button(alex, "Löschen").click();
+  await alex.getByRole("dialog").getByRole("button", { name: "Löschen" }).click();
+  await nav(alex, "Gelöschtes");
+  await alex.getByText(/^Gelöscht am .* Uhr von dir$/).waitFor();
+
+  await nav(page, "Gelöschtes");
+  await page.getByRole("listitem").getByText(/^Gelöscht am .* Uhr/).waitFor();
+  await page.evaluate(() => dispatchEvent(new Event("online")));
+  await page.getByText(/^Gelöscht am .* Uhr von Alex$/).waitFor();
+}, { serve: serveApp });
+
 scenario("Abmelden warnt vor Ungesendetem, und die nächste Person sieht nichts davon", async ({ open, server }) => {
   const page = await open();
   await setUp(page, server);
@@ -171,32 +192,47 @@ scenario("Abmelden warnt vor Ungesendetem, und die nächste Person sieht nichts 
   await allSent(later);
 }, { serve: serveApp });
 
-scenario("Nach dem Einspielen eines Backups sendet der Browser Verlorenes erneut", async ({ open, server, anotherBrowser }) => {
+scenario("Nach dem Einspielen eines Backups bringen die Browser alles zurück", async ({ open, server, context, anotherBrowser }) => {
   const page = await open();
   await setUp(page, server);
+  await createAccount(page, "Alex");
   await createProject(page, { name: "Stadtfest" });
   await allSent(page);
-  const backup = `${server.data}-backup`;
-  await server.halt();
-  await cp(server.data, backup, { recursive: true });
-  await server.restart();
+  await server.backup();
+  await page.evaluate(() => dispatchEvent(new Event("online")));
+
+  // Danach kommt von beiden etwas dazu.
   await nav(page, "Projekte");
   await createProject(page, { name: "Hafenkonzert" });
-  await page.getByText("wartet auf den Server").waitFor();
-  await page.evaluate(() => dispatchEvent(new Event("online")));
   await allSent(page);
+  await grant(page, "Alex", "edit_projects");
+  const alex = await (await anotherBrowser()).open();
+  await signIn(alex, "Alex");
+  await alex.getByRole("link", { name: /Hafenkonzert/ }).waitFor();
+  await createProject(alex, { name: "Sommerbühne" });
+  await allSent(alex);
+  // Kims Browser ist verloren, und Alex darf laut Backup nichts bearbeiten.
+  await context.close();
 
-  await server.halt();
-  await rm(server.data, { recursive: true });
-  await cp(backup, server.data, { recursive: true });
-  await rm(backup, { recursive: true });
-  await server.restart();
-  await page.reload();
-  await page.getByText("Abgleich fertig.").waitFor();
-  await allSent(page);
-  const other = await (await anotherBrowser()).open();
-  await signIn(other, "Kim");
-  for (const name of [/Stadtfest/, /Hafenkonzert/]) await other.getByRole("link", { name }).waitFor();
+  await server.restore();
+  await alex.reload();
+  await button(alex, "Neu anmelden").click();
+  await signIn(alex, "Alex");
+  await alex.getByText("Abgleich fertig.").waitFor();
+  await allSent(alex);
+
+  const kim = await (await anotherBrowser()).open();
+  await signIn(kim, "Kim");
+  await createProject(kim, { name: "Wintermarkt" });
+  await nav(alex, "Projekte");
+  await nav(kim, "Projekte");
+  for (const browser of [kim, alex]) {
+    for (const name of [/Stadtfest/, /Hafenkonzert/, /Sommerbühne/, /Wintermarkt/]) {
+      await browser.getByRole("link", { name }).waitFor();
+      assert.equal(await browser.getByRole("link", { name }).count(), 1);
+    }
+    assert.equal(await browser.getByRole("region", { name: "Abgelehnte Änderungen" }).count(), 0);
+  }
 }, { serve: serveApp });
 
 scenario("Antwortet ein anderer Server, ruht der Abgleich bis zur Zustimmung", async ({ open, server }) => {

@@ -1,7 +1,10 @@
 //! Wer angemeldet ist und ob der Hauptserver erreichbar ist.
 
 use ep_core::Id;
+use ep_web_store::is_desktop_app;
 use leptos::{ev, prelude::*};
+
+use crate::api::backups::BackupReport;
 
 // Diese Namen stehen im Speicher des Browsers. Dort steht nie ein Geheimnis: Die
 // Sitzung liegt in einem Cookie, das die Seite nicht lesen kann.
@@ -35,6 +38,28 @@ pub enum Connection {
     Failing,
 }
 
+impl Connection {
+    /// Warum gerade nichts geht, das nur der Server kann. `None`, wenn es geht.
+    pub fn obstacle(self) -> Option<&'static str> {
+        match self {
+            Self::Online => None,
+            Self::NoServer => Some(
+                "Hier gibt es keinen Server, und ohne ihn gibt es keine Konten. Alles liegt nur \
+                 auf diesem Gerät.",
+            ),
+            Self::Connecting => Some("Die Verbindung zum Server wird gerade aufgebaut."),
+            Self::Offline => Some(
+                "Du bist offline. Konten und Rechte ändert nur der Server, damit eine Änderung \
+                 sofort überall gilt. Sobald die Verbindung wieder steht, geht es hier weiter.",
+            ),
+            Self::Expired => Some("Bitte melde dich neu an."),
+            Self::OtherServer | Self::Failing => {
+                Some("Der Abgleich mit dem Server ist gestört. Oben steht, woran es liegt.")
+            }
+        }
+    }
+}
+
 /// Sitzung, mit der die Seite gerade arbeitet. Das Konto wechselt nur durch
 /// Neuladen, damit nie Daten zweier Konten durcheinandergeraten.
 #[derive(Clone, Copy)]
@@ -43,8 +68,12 @@ pub struct Session {
     /// Entscheidet nur, was die Seite anbietet. Jede Anfrage prüft der Server.
     pub is_admin: RwSignal<bool>,
     pub connection: RwSignal<Connection>,
+    /// Adresse des Hauptservers. Die Desktop-App nennt sie erst nach dem Start.
+    pub server: RwSignal<String>,
     /// Woran der Abgleich scheitert, falls die Person davon wissen muss.
     pub problem: RwSignal<Option<String>>,
+    /// Nur bei Admins und erst, wenn der Server geantwortet hat.
+    pub backups: RwSignal<Option<BackupReport>>,
 }
 
 impl Session {
@@ -63,9 +92,15 @@ impl Session {
                 Some(_) => Connection::Connecting,
                 None => Connection::NoServer,
             }),
+            server: RwSignal::new(if is_desktop_app() {
+                String::new()
+            } else {
+                window().location().origin().unwrap_or_default()
+            }),
             is_admin: RwSignal::new(account.is_some() && read(ACCOUNT_IS_ADMIN).is_some()),
             account: StoredValue::new(account),
             problem: RwSignal::new(None),
+            backups: RwSignal::new(None),
         }
     }
 
@@ -103,7 +138,11 @@ pub fn forget_everywhere() {
     write(SIGNED_OUT, Some(&js_sys::Date::now().to_string()));
 }
 
+/// In der Desktop-App weiß die App, wer angemeldet ist.
 pub fn remembered() -> Option<Account> {
+    if is_desktop_app() {
+        return None;
+    }
     Some(Account {
         id: read(ACCOUNT_ID)?.parse().ok()?,
         name: read(ACCOUNT_NAME)?,

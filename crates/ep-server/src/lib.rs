@@ -9,6 +9,7 @@ mod caldav;
 mod config;
 mod data_dir;
 mod error;
+mod files;
 mod health;
 mod main_servers;
 mod reset;
@@ -22,6 +23,7 @@ pub use config::{
     BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, ConfigError, OidcConfig, listen_address,
 };
 pub use data_dir::{DataDir, DataDirError};
+pub use error::with_causes;
 pub use health::{HealthError, query_health};
 pub use main_servers::Copier;
 pub use reset::reset_admin_password;

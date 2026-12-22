@@ -9,13 +9,14 @@ use std::{
 
 use common::{ALEX, Device, KIM, Mode, PATIENCE, Proxy, Server, case, eventually, now, title};
 use ep_core::{
-    Action, Answer, ChangeContent, Entry, Field, Id, Permission, Refusal, Timestamp, Value,
-    WallTime,
+    Accepted, Action, Answer, ChangeContent, Confirmation, Entry, Field, Id, Permission, Place,
+    Refusal, Signature, Term, Timestamp, Value, WallTime,
 };
 use ep_store::Snapshot;
 use ep_sync::{
-    ClientMessage, Fault, Handshake, Hello, Proof, SecretKey, ServerMessage, SignedEntry, Welcome,
-    client::{Link, Problem},
+    ClientMessage, Fault, Handshake, Hello, Proof, Receipt, SecretKey, ServerMessage, SignedEntry,
+    Standing, Welcome,
+    client::{Link, Problem, device_key},
 };
 use futures_util::{SinkExt, StreamExt, future::join_all};
 use tokio::{
@@ -122,6 +123,32 @@ async fn second_decision_is_refused_with_the_reason() {
         refused[..],
         [(Entry::Decision(_), Refusal::AlreadyDecided)]
     ));
+}
+
+/// Das Gerät hat die Frage beantwortet, ohne das Recht zu prüfen.
+#[tokio::test]
+async fn decision_without_the_permission_is_refused_and_the_question_stays_open() {
+    let server = Server::start(EDIT).await;
+    let mut admin = Device::new(&server, KIM).await;
+    let mut user = Device::new(&server, ALEX).await;
+    admin.write(case(1), "title", "von Kim").await;
+    user.write(case(1), "title", "von Alex").await;
+    admin.connect(&server.address()).await;
+    user.connect(&server.address()).await;
+    converge(&server, &[&admin, &user]).await;
+
+    user.answer(case(1), &Answer::KeepMine).await;
+    let state = converge(&server, &[&admin, &user]).await;
+    let missing = Refusal::MissingPermission(Permission::ResolveConflicts);
+    let refused = user.store.refused().await.unwrap();
+    assert!(matches!(&refused[..], [(Entry::Decision(_), refusal)] if *refusal == missing));
+    assert_eq!(state.decisions.iter().count(), 0);
+    assert_eq!(title(&state, case(1)), "von Kim");
+
+    // Die Frage ist noch offen, der Admin kann sie beantworten.
+    admin.answer(case(1), &Answer::KeepMine).await;
+    let state = converge(&server, &[&admin, &user]).await;
+    assert_eq!(state.decisions.iter().count(), 1);
 }
 
 /// Der Abbruch trifft, bevor der Server die Änderung hat.
@@ -373,6 +400,17 @@ async fn withdrawn_permission_counts_on_an_open_connection() {
 /// warten.
 #[tokio::test]
 async fn blocking_an_account_disconnects_its_devices_at_once() {
+    let body = format!(r#"{{"account":"{ALEX}","blocked":true}}"#);
+    disconnects_alex_at_once("PUT /api/accounts/blocked", &body).await;
+}
+
+#[tokio::test]
+async fn deleting_an_account_disconnects_its_devices_at_once() {
+    disconnects_alex_at_once(&format!("DELETE /api/accounts/{ALEX}"), "").await;
+}
+
+/// Kims Anfrage trennt Alex, aber nicht Kim selbst.
+async fn disconnects_alex_at_once(request: &str, body: &str) {
     let server = Server::start(EDIT).await;
     let mut alex = Device::new(&server, ALEX).await;
     let mut kim = Device::new(&server, KIM).await;
@@ -384,19 +422,18 @@ async fn blocking_an_account_disconnects_its_devices_at_once() {
     tokio::time::sleep(Duration::from_secs(1)).await;
 
     let start = Instant::now();
-    let request = block_request(&server, ALEX).await;
-    assert!(request.starts_with("HTTP/1.1 204"), "{request}");
+    let answer = send_as_kim(&server, request, body).await;
+    assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
     let problem = alex.stopped().await;
     assert!(matches!(*problem, Problem::Fault(Fault::NotSignedIn)));
     assert!(start.elapsed() < Duration::from_secs(10));
     kim.online().await;
 }
 
-/// Sperrt ein Konto als Kim über die Schnittstelle und liefert die Antwort.
-async fn block_request(server: &Server, account: Id) -> String {
-    let body = format!(r#"{{"account":"{account}","blocked":true}}"#);
+/// Schickt eine Anfrage wie `DELETE /pfad` als Kim und liefert die Antwort.
+async fn send_as_kim(server: &Server, request: &str, body: &str) -> String {
     let request = format!(
-        "PUT /api/accounts/blocked HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+        "{request} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
          Cookie: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         server.cookie(KIM).await,
         body.len()
@@ -425,31 +462,6 @@ async fn devices_reconnect_after_a_server_restart() {
     let state = converge(&server, &[&one]).await;
     assert_eq!(title(&state, case(1)), "währenddessen");
     assert_eq!(count(&state), 2);
-}
-
-/// Ein Backup ist älter als das, was der Server schon bestätigt hatte.
-#[tokio::test]
-async fn devices_bring_back_what_a_restored_server_forgot() {
-    let mut server = Server::start(EDIT).await;
-    let proxy = Proxy::start(&server).await;
-    let mut one = Device::new(&server, ALEX).await;
-    let mut two = Device::new(&server, ALEX).await;
-    one.connect(&proxy.address()).await;
-    two.connect(&proxy.address()).await;
-    one.write(case(1), "title", "im Backup").await;
-    converge(&server, &[&one, &two]).await;
-    let backup = server.backup().await;
-    one.write(case(2), "title", "nicht im Backup").await;
-    converge(&server, &[&one, &two]).await;
-    two.write(case(3), "title", "auch nicht").await;
-    let before = converge(&server, &[&one, &two]).await;
-
-    server.stop().await;
-    server.restore(&backup).await;
-    proxy.forward_to(&server);
-    let after = converge(&server, &[&one, &two]).await;
-    assert_eq!(count(&after), 3);
-    assert_eq!(after.history.state(), before.history.state());
 }
 
 /// Eine Verbindung, die sich nicht wie die App verhalten muss.
@@ -522,6 +534,7 @@ impl Raw {
         self.send(&ClientMessage::Proof(Proof {
             signature: handshake.sign_as_device(key),
             last: None,
+            data_state: None,
         }))
         .await;
         self.receive().await
@@ -530,10 +543,7 @@ impl Raw {
     async fn signed_in(server: &Server, person: Id) -> Self {
         let mut raw = Self::open(server, person).await;
         let key = raw.key.clone();
-        assert_eq!(
-            raw.sign_in(vec![1], &key).await,
-            ServerMessage::Ready { resumed: true }
-        );
+        assert!(is_ready(&raw.sign_in(vec![1], &key).await));
         raw
     }
 
@@ -551,6 +561,10 @@ impl Raw {
             seen_decisions: BTreeSet::new(),
         })
     }
+}
+
+fn is_ready(answer: &ServerMessage) -> bool {
+    matches!(answer, ServerMessage::Ready { resumed: true, .. })
 }
 
 fn handshake(welcome: &Welcome, offered: Vec<u32>, device: ep_sync::PublicKey) -> Handshake {
@@ -609,6 +623,62 @@ async fn server_does_not_believe_author_device_or_signature() {
     assert!(!receipts[0].confirmation.accepted.may_resolve);
 }
 
+/// Zurückbringen darf jeder Angemeldete alles, aber nur, was dieser Server selbst
+/// endgültig bestätigt hatte.
+#[tokio::test]
+async fn returned_entry_needs_a_genuine_final_confirmation() {
+    let server = Server::start(EDIT).await;
+    let key = device_key(&server.store).await.unwrap();
+    let raw = Raw::signed_in(&server, ALEX).await;
+    let entry = raw.change(KIM, Id::from_u128(0xb));
+    let returned = |signer: &SecretKey, standing| {
+        let accepted = Accepted {
+            written_at: entry.timestamp(),
+            entry: entry.clone(),
+            may_resolve: true,
+        };
+        let device_signature = Signature::from_bytes([1]);
+        let place = Place {
+            term: Term::default(),
+            number: 5,
+        };
+        let sign = Receipt::sign;
+        Receipt {
+            standing,
+            confirmation: Confirmation {
+                server_signature: sign(signer, standing, &accepted, &device_signature, place),
+                accepted,
+                device_signature,
+                place,
+            },
+        }
+    };
+    let mut changed = returned(&key, Standing::Final);
+    changed.confirmation.accepted.may_resolve = false;
+    for wrong in [
+        returned(&raw.key, Standing::Final),
+        returned(&key, Standing::Provisional),
+        changed,
+    ] {
+        let mut raw = Raw::signed_in(&server, ALEX).await;
+        raw.send(&ClientMessage::Return(vec![wrong])).await;
+        let fault = ServerMessage::Fault(Fault::BadSignature);
+        assert_eq!(raw.receive().await, fault);
+    }
+    assert_eq!(count(&server.store.snapshot().await.unwrap()), 0);
+
+    let mut raw = raw;
+    let genuine = returned(&key, Standing::Final);
+    raw.send(&ClientMessage::Return(vec![genuine.clone()]))
+        .await;
+    let ServerMessage::Confirmed(receipts) = raw.receive().await else {
+        panic!("keine Bestätigung");
+    };
+    let confirmed = &receipts[0].confirmation;
+    assert_eq!(confirmed.accepted, genuine.confirmation.accepted);
+    assert_eq!(confirmed.place.number, 1);
+}
+
 #[tokio::test]
 async fn device_must_prove_its_key_and_share_a_version() {
     let server = Server::start(EDIT).await;
@@ -627,7 +697,7 @@ async fn device_must_prove_its_key_and_share_a_version() {
     let mut raw = Raw::open(&server, ALEX).await;
     let key = raw.key.clone();
     let answer = raw.sign_in(vec![1, 2], &key).await;
-    assert_eq!(answer, ServerMessage::Ready { resumed: true });
+    assert!(is_ready(&answer));
 
     // Vor der Anmeldung nimmt der Server nichts anderes an.
     let mut raw = Raw::open(&server, ALEX).await;

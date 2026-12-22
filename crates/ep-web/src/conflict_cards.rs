@@ -8,7 +8,7 @@ use ep_core::{
 };
 use ep_web_store::Snapshot;
 
-use crate::labels::{field_label, object_kind, object_name, person_name, value_text};
+use crate::labels::{field_label, object_kind, object_name, object_title, person_name, value_text};
 
 /// Alle offenen Fragen zu einem Objekt.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,7 +186,7 @@ fn edited_text(contenders: &[&Contender<'_>]) -> String {
 /// Der Wert, den eine Änderung an einem Feld gesetzt hat.
 pub fn change_text(snapshot: &Snapshot, change: &ChangeContent) -> String {
     if let Action::Set { field, value } = &change.action {
-        value_text(&snapshot.current, field, value)
+        value_text(&snapshot.current, change.object, field, value)
     } else {
         "Kein Wert".to_owned()
     }
@@ -206,7 +206,7 @@ pub struct Verdict {
 impl Verdict {
     fn new(snapshot: &Snapshot, decision: &Decision) -> Self {
         let choice = &decision.choice;
-        let name = object_name(&snapshot.current, choice.object);
+        let name = object_title(&snapshot.current, choice.object);
         let kept = snapshot
             .history
             .iter()

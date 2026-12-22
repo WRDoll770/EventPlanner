@@ -23,7 +23,7 @@ use crate::{
     state::{AppState, Dialog, app_state},
 };
 
-/// So viele Meldungen stehen offen über der Draufsicht.
+/// So viele Meldungen stehen offen über dem Plan.
 const VISIBLE_ISSUES: usize = 5;
 
 #[component]

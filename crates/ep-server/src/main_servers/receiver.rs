@@ -1,6 +1,6 @@
 //! Server 2 nimmt die Kopie von Server 1 entgegen.
 
-use std::{convert::Infallible, sync::Arc, time::Duration};
+use std::{collections::HashMap, convert::Infallible, sync::Arc, time::Duration};
 
 use axum::{
     extract::{
@@ -9,10 +9,11 @@ use axum::{
     },
     response::Response,
 };
-use ep_core::{Id, Role, SignedServerList};
+use ep_core::{Entry, Id, Role, SignedServerList};
 use ep_store::{FileStore, FileStoreError, Store, StoreError, TableCopy, Upload};
 use ep_sync::{
-    LastKnown, PublicKey, Receipt, SecretKey, Standing, accept_lists, choose_version, limits,
+    DataState, EntryDigest, LastKnown, PublicKey, Receipt, RefusalReceipt, SecretKey, Standing,
+    accept_lists, choose_version, limits,
     peer::{
         CodeProof, FileInfo, FirstMessage, Hex, Part, PeerFault, PeerHandshake, Row,
         SUPPORTED_VERSIONS, SecondMessage, Side,
@@ -35,6 +36,8 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(50);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 const SEND_TIMEOUT: Duration = Duration::from_secs(60);
+/// So viele frühere Bestätigungen lädt der Server höchstens auf einmal.
+const RETURN_AT_ONCE: u32 = 100;
 /// Unter dieser Kennung liegen angefangene Dateien von Server 1. Sie bleibt
 /// gleich, damit eine Übertragung nach einem Neustart weitergehen kann.
 const UPLOADS: Id = Id::from_u128(0x4576_656e_7450_6c61_6e6e_6572_5365_7232);
@@ -188,6 +191,8 @@ async fn shake_hands<'a>(
         own: key.public(),
         lists: Vec::new(),
         last: None,
+        newest: 0,
+        returned: None,
     };
     let turn = session.turn().await?;
     let lists = state.store.server_lists().await?;
@@ -199,11 +204,13 @@ async fn shake_hands<'a>(
             place: last.place,
             signature: last.server_signature,
         });
+    let data_state = state.store.data_state().await?;
     drop(turn);
     let ready = SecondMessage::Ready {
         code: None,
         lists: lists.clone(),
         last: last.clone(),
+        data_state,
     };
     send(socket, &ready).await?;
     session.lists = lists;
@@ -233,6 +240,7 @@ async fn become_second(
         code: Some(handshake.prove_code(Side::Second, code.as_bytes())),
         lists: Vec::new(),
         last: None,
+        data_state: None,
     };
     send(socket, &ready).await?;
     let FirstMessage::Lists { lists } = receive_message(socket).await? else {
@@ -262,6 +270,11 @@ struct Session<'a> {
     /// unterschrieben haben muss.
     lists: Vec<SignedServerList>,
     last: Option<LastKnown>,
+    /// Bis zu dieser Nummer kommt sicher noch etwas von Server 1. Vorher steht
+    /// nicht fest, was ihm fehlt.
+    newest: u64,
+    /// An Server 1 zurückgeschickt, aber noch ohne Antwort.
+    returned: Option<HashMap<EntryDigest, Entry>>,
 }
 
 /// Was zu einer Datei ankommt.
@@ -332,8 +345,16 @@ impl Session<'_> {
                     self.add_lists(lists).await?;
                     answer(SecondMessage::ListsStored).await?;
                 }
-                (FirstMessage::Begin { resumed }, None) => {
-                    known = Some(self.begin(resumed).await?);
+                (
+                    FirstMessage::Begin {
+                        resumed,
+                        data_state,
+                    },
+                    None,
+                ) => {
+                    let start = self.begin(resumed, data_state).await?;
+                    known = Some(start);
+                    self.return_former(start, answers).await?;
                 }
                 (FirstMessage::Rows { table, rows }, Some(_)) => {
                     let rows = rows.into_iter().map(|Row(cells)| cells);
@@ -355,6 +376,11 @@ impl Session<'_> {
                 (FirstMessage::Confirmed { receipts }, Some(known)) => {
                     *known = self.confirmed(receipts, *known).await?;
                     answer(SecondMessage::Stored { number: *known }).await?;
+                    self.return_former(*known, answers).await?;
+                }
+                (FirstMessage::ReturnsChecked { refusals, newest }, Some(known)) => {
+                    self.returns_checked(refusals, newest).await?;
+                    self.return_former(*known, answers).await?;
                 }
                 (FirstMessage::Files { files }, Some(_)) => {
                     let files = self.missing(files).await?;
@@ -397,16 +423,75 @@ impl Session<'_> {
     }
 
     /// Liefert die Nummer, nach der es weitergeht.
-    async fn begin(&self, resumed: bool) -> Result<u64, End> {
+    async fn begin(&mut self, resumed: bool, data_state: DataState) -> Result<u64, End> {
+        self.newest = data_state.newest;
+        let store = &self.state.store;
+        let _turn = self.turn().await?;
         if resumed {
+            if store.data_state().await? != Some(data_state.id) {
+                store.follow_data_state(data_state.id).await?;
+            }
             return Ok(self.last.as_ref().map_or(0, |last| last.place.number));
         }
-        // Server 1 hat ein Backup eingespielt. Was er nicht mehr kennt, bleibt
-        // hier als unbestätigt liegen und geht so nicht verloren.
+        // Server 1 hat ein Backup eingespielt. Was er nicht mehr kennt, bekommt er
+        // von hier zurück.
         warn!("Server 1 kennt den Stand dieser Kopie nicht. Sie beginnt von vorn");
-        let _turn = self.turn().await?;
-        self.state.store.forget_confirmations().await?;
+        store.start_over(Some(data_state.id)).await?;
         Ok(0)
+    }
+
+    /// Schickt Server 1 die nächsten Einträge, die ihm seit dem Einspielen eines
+    /// Backups fehlen, sobald hier alles von ihm angekommen ist.
+    async fn return_former(
+        &mut self,
+        known: u64,
+        answers: &mpsc::Sender<SecondMessage>,
+    ) -> Result<(), End> {
+        if self.returned.is_some() || known < self.newest {
+            return Ok(());
+        }
+        let former = self.state.store.former_confirmations(RETURN_AT_ONCE);
+        let mut returned = HashMap::new();
+        let mut receipts = Vec::new();
+        let mut size = 0;
+        for confirmation in former.await? {
+            let original = confirmation.accepted.original();
+            let receipt = Receipt {
+                standing: Standing::Final,
+                confirmation,
+            };
+            size += receipt.json_size();
+            returned.insert(EntryDigest::of(&original), original);
+            receipts.push(receipt);
+            if size >= limits::BATCH {
+                break;
+            }
+        }
+        if receipts.is_empty() {
+            return Ok(());
+        }
+        self.returned = Some(returned);
+        let message = SecondMessage::Returned { receipts };
+        answers.send(message).await.map_err(|_| End::Gone)
+    }
+
+    async fn returns_checked(
+        &mut self,
+        refusals: Vec<RefusalReceipt>,
+        newest: u64,
+    ) -> Result<(), End> {
+        let returned = self.returned.take().ok_or(PeerFault::BadMessage)?;
+        self.newest = newest;
+        let _turn = self.turn().await?;
+        for refusal in refusals {
+            refusal
+                .verify(self.first)
+                .map_err(|_| PeerFault::BadSignature)?;
+            let entry = returned.get(&refusal.entry).ok_or(PeerFault::BadMessage)?;
+            let store = &self.state.store;
+            store.refuse(entry, refusal.refusal).await?;
+        }
+        Ok(())
     }
 
     /// Prüft und speichert Bestätigungen und liefert die Nummer der letzten.

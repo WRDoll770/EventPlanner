@@ -8,6 +8,7 @@ use crate::{
     dmx::DmxPage,
     field_history::{FieldTools, has_history},
     format,
+    model_page::ModelPage,
     packing_list::PackingList,
     power::PowerPage,
     project_list::{display_name, location_text},
@@ -22,6 +23,7 @@ pub enum Tab {
     PackingList,
     Power,
     Dmx,
+    Model,
 }
 
 #[component]
@@ -42,6 +44,7 @@ pub fn ProjectPage(id: Id, tab: Tab) -> impl IntoView {
                 <TabLink route=Route::PackingList(id) text="Packliste" on=tab == Tab::PackingList />
                 <TabLink route=Route::Power(id) text="Strom" on=tab == Tab::Power />
                 <TabLink route=Route::Dmx(id) text="DMX" on=tab == Tab::Dmx />
+                <TabLink route=Route::Model(id) text="3D" on=tab == Tab::Model />
             </nav>
             {match tab {
                 Tab::Overview => view! {
@@ -52,6 +55,7 @@ pub fn ProjectPage(id: Id, tab: Tab) -> impl IntoView {
                 Tab::PackingList => view! { <PackingList project=id /> }.into_any(),
                 Tab::Power => view! { <PowerPage project=id /> }.into_any(),
                 Tab::Dmx => view! { <DmxPage project=id /> }.into_any(),
+                Tab::Model => view! { <ModelPage project=id /> }.into_any(),
             }}
         </Show>
     }

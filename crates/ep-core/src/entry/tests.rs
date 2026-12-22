@@ -219,6 +219,59 @@ fn only_the_first_decision_counts() {
     );
 }
 
+/// Der Hauptserver vergisst durch ein Backup alles und bekommt es zurück.
+#[test]
+fn returned_decision_counts_unless_someone_answered_again() {
+    let everything = [Permission::EditProjects, Permission::ResolveConflicts];
+    let (kim, alex) = (person(KIM, &everything), person(ALEX, &everything));
+    let changes = |server: &mut Server, changes: &[(u128, Person)]| {
+        for (id, person) in changes {
+            let author = person.account().id();
+            let entry = change(*id, author, NOON + *id as u64, &id.to_string());
+            let entry = Entry::Change(entry);
+            server.receive(*person, entry, at(NOON + HOUR)).unwrap();
+        }
+    };
+    let decide = |server: &Server, author: Id| {
+        let may_resolve = |change: &ChangeContent| server.may_resolve.contains(&change.id);
+        let view = ConflictView::new(&server.history, &server.decisions, &may_resolve);
+        let state = view.object(CASE).unwrap();
+        let choice = state.answer(&Answer::KeepMine, author).unwrap().remove(0);
+        let decision = view.decide(choice, at(NOON + HOUR), DEVICE, author);
+        Entry::Decision(decision.unwrap())
+    };
+    let readmit_to = |server: &Server, accepted: &Accepted| {
+        let known = Known {
+            history: &server.history,
+            decisions: &server.decisions,
+            may_resolve: &server.may_resolve,
+            latest: server.latest,
+        };
+        readmit(accepted.clone(), known)
+    };
+    let mut before = Server::default();
+    changes(&mut before, &[(1, kim), (2, alex)]);
+    let decision = decide(&before, KIM);
+    let decided = before.receive(kim, decision, at(NOON + 2 * HOUR)).unwrap();
+
+    // Inzwischen steht noch etwas zur Wahl. Eine neue Entscheidung wäre veraltet,
+    // die schon getroffene gilt trotzdem.
+    let mut after = Server::default();
+    changes(&mut after, &[(1, kim), (2, alex), (3, alex)]);
+    assert_eq!(
+        after.receive(kim, decided.original(), at(NOON + 2 * HOUR)),
+        Err(Refusal::Outdated.into())
+    );
+    assert_eq!(readmit_to(&after, &decided), Ok(decided.clone()));
+
+    let again = decide(&after, ALEX);
+    after.receive(alex, again, at(NOON + 2 * HOUR)).unwrap();
+    assert_eq!(
+        readmit_to(&after, &decided),
+        Err(Refusal::AlreadyDecided.into())
+    );
+}
+
 #[test]
 fn decision_about_something_unknown_is_outdated() {
     let decision = Decision {

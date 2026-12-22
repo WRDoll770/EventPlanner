@@ -64,7 +64,7 @@ Server 1 baut die Verbindung zu `/api/peer` auf Server 2 auf. Alles läuft als J
 1. `hello` und `welcome`: Versionen, Schlüssel und Zufallswerte. Server 2 unterschreibt alles zusammen.
 2. Server 1 prüft Schlüssel und Unterschrift. Passt etwas nicht, trennt er, bevor er mehr verschickt als seinen öffentlichen Schlüssel.
 3. `proof`: Server 1 unterschreibt dasselbe. Server 2 lässt nur den Server 1 aus seiner Serverliste herein.
-4. `ready`: Server 2 nennt seine Serverlisten und die letzte Bestätigung, die er hat.
+4. `ready`: Server 2 nennt seine Serverlisten, die letzte Bestätigung, die er hat, und den Datenstand, zu dem sie gehört.
 5. Server 1 vergleicht die Listen, schickt fehlende und danach alles, was Server 2 noch nicht hat.
 
 Beim ersten Verbinden kennt noch keiner den Schlüssel des anderen. Dann beweisen sich beide, dass sie den Einmalcode kennen, ohne ihn zu verschicken. In den Beweis gehen beide Schlüssel ein. Deshalb kann sich niemand dazwischensetzen.
@@ -75,7 +75,8 @@ Unverschlüsselt verbindet sich Server 1 nur mit dem eigenen Rechner.
 
 - **Verbindung weg oder Server 2 aus:** Server 1 arbeitet normal weiter und versucht es immer wieder, höchstens alle 30 Sekunden. Danach kommt nur, was fehlt. Angefangene Dateien gehen dort weiter, wo sie aufgehört haben.
 - **Zwei Verbindungen gleichzeitig:** Nur die neueste darf auf Server 2 schreiben.
-- **Server 1 hat ein Backup eingespielt:** Server 2 beginnt von vorn. Was Server 1 nicht mehr kennt, bleibt auf Server 2 als unbestätigt liegen. Konten und Rechte gelten so, wie sie im Backup stehen.
+- **Server 1 hat ein Backup eingespielt:** Server 2 merkt das am neuen Datenstand, holt sich alles von vorn und schickt danach zurück, was Server 1 fehlt. Der prüft es wie bei den Geräten, siehe [ABGLEICH.md](ABGLEICH.md#nach-dem-einspielen-eines-backups). Dateien kommen so nicht zurück (#222). Konten und Rechte gelten so, wie sie im Backup stehen. Stammt das Backup aus der Zeit vor dem Verbinden mit Server 2, geht der Abgleich nicht weiter (#221).
+- **Server 2 hat ein Backup eingespielt:** Er bekommt, was ihm seitdem fehlt.
 - **Verschiedene Serverlisten mit derselben Nummer:** Server 1 überträgt nichts mehr und meldet es bei `problem`. Entscheiden muss ein Admin.
 - **Eine Datei ist auf Server 1 beschädigt:** Sie wird übersprungen und gemeldet, alle anderen kommen an.
 - **Verschiedene Versionen:** Unterscheidet sich der Aufbau der Datenbanken, ruht die Kopie, bis beide Server aktualisiert sind.
@@ -91,9 +92,9 @@ Unverschlüsselt verbindet sich Server 1 nur mit dem eigenen Rechner.
 ## Testen
 
 ```sh
-cargo test -p ep-server --test two_servers
+cargo test -p ep-server --test two_servers --test restored_server
 docker compose build
 scripts/test-two-servers.sh
 ```
 
-Der erste Befehl trennt die Leitung zwischen zwei Servern an vielen Stellen. Das Skript startet zwei Container, lässt beide mitten in einer Datei abstürzen und vergleicht danach alle Daten.
+Der erste Befehl trennt die Leitung zwischen zwei Servern an vielen Stellen und spielt Backups ein. Das Skript startet zwei Container, lässt beide mitten in einer Datei abstürzen und vergleicht danach alle Daten.

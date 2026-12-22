@@ -27,6 +27,7 @@ const COPIED: &[&str] = &[
     "permission_log",
     "app_passwords",
     "devices",
+    "file_shares",
 ];
 
 /// Was Server 2 nicht als Tabelle übernimmt, mit dem Grund.
@@ -36,6 +37,10 @@ const NOT_COPIED: &[&str] = &[
     "changes",
     "decisions",
     "confirmations",
+    // Steht beim Verbinden in den Nachrichten.
+    "data_state",
+    // Schickt umgekehrt Server 2 an Server 1.
+    "former_confirmations",
     // Kommen einzeln und unterschrieben als Serverlisten.
     "server_lists",
     // Gibt es nur auf Geräten.

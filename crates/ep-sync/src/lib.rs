@@ -21,8 +21,8 @@ mod server_list;
 
 pub use key::{BadSignature, PublicKey, SecretKey};
 pub use message::{
-    ClientMessage, Fault, Hello, LastKnown, Proof, SUPPORTED_VERSIONS, ServerMessage, Unreadable,
-    Welcome, choose_version, limits,
+    ClientMessage, DataState, Fault, Hello, LastKnown, Proof, SUPPORTED_VERSIONS, ServerMessage,
+    Unreadable, Welcome, choose_version, limits,
 };
 pub use receipt::{EntryDigest, Handshake, Receipt, RefusalReceipt, SignedEntry, Standing};
 pub use retry::Retry;

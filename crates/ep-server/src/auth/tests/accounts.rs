@@ -24,6 +24,12 @@ impl Server {
         let answer = self.call(Method::PUT, path, cookie, body).await;
         answer.status.as_u16()
     }
+
+    async fn delete(&self, cookie: &str, account: &str) -> u16 {
+        let path = format!("/api/accounts/{account}");
+        let answer = self.call(Method::DELETE, &path, cookie, Value::Null).await;
+        answer.status.as_u16()
+    }
 }
 
 #[tokio::test]
@@ -47,13 +53,12 @@ async fn only_admins_reach_the_user_management() {
             let switched = server.switch(cookie, account, "edit_projects", false).await;
             assert_eq!(switched, status);
             assert_eq!(server.block(cookie, account, true).await, status);
+            assert_eq!(server.delete(cookie, account).await, status);
         }
     }
     let session = server.session(&alex).await.body;
-    assert_eq!(
-        session["permissions"].as_array().unwrap().len(),
-        Permission::ALL.len()
-    );
+    let permissions = session["permissions"].as_array().unwrap();
+    assert_eq!(permissions.len(), Permission::ALL.len());
     assert_eq!(session["is_admin"], false);
 }
 
@@ -198,4 +203,52 @@ async fn the_local_admin_cannot_be_blocked() {
     assert_eq!(server.session(&kim).await.status, 200);
     let unknown = "00000000000000000000000000000001";
     assert_eq!(server.block(&kim, unknown, true).await, 404);
+}
+
+#[tokio::test]
+async fn deleted_accounts_are_gone_but_keep_their_name_in_the_history() {
+    let server = Server::with_accounts().await;
+    let (kim, alex) = (server.sign_in("Kim").await, server.sign_in("Alex").await);
+    let (kim_id, id) = (server.id("Kim").await, server.id("Alex").await);
+    let edit = "edit_projects";
+    assert_eq!(server.switch(&kim, &id, edit, true).await, 204);
+
+    assert_eq!(server.delete(&kim, &id).await, 204);
+    assert_eq!(server.session(&alex).await.status, 401);
+    let list = server.get("/api/accounts", &kim).await.body;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["id"], *kim_id);
+    let names = server.get("/api/people", &kim).await.body;
+    assert_eq!(
+        names,
+        json!([{ "id": id, "name": "Alex" }, { "id": kim_id, "name": "Kim" }])
+    );
+    let log = server.get("/api/accounts/permission-log", &kim).await.body;
+    assert_eq!(log[0]["account"]["name"], "Alex");
+
+    // Die Anmeldung klingt wie bei einem Konto, das es nie gab.
+    let body = credentials("Alex", PASSWORD);
+    assert_eq!(server.post("/api/session", "", body).await.status, 401);
+    assert_eq!(server.delete(&kim, &id).await, 404);
+    assert_eq!(server.switch(&kim, &id, edit, true).await, 404);
+    assert_eq!(server.block(&kim, &id, false).await, 404);
+
+    // Der Name ist wieder frei. Das neue Konto erbt nichts.
+    let new = credentials("Alex", PASSWORD);
+    assert_eq!(server.post("/api/accounts", &kim, new).await.status, 201);
+    assert_ne!(server.id("Alex").await, id);
+    let alex = server.sign_in("Alex").await;
+    assert_eq!(server.session(&alex).await.body["permissions"], json!([]));
+}
+
+#[tokio::test]
+async fn the_local_admin_cannot_be_deleted() {
+    let server = Server::with_accounts().await;
+    let kim = server.sign_in("Kim").await;
+    let id = server.id("Kim").await;
+    assert_eq!(server.delete(&kim, &id).await, 403);
+    assert_eq!(server.session(&kim).await.status, 200);
+    for unknown in ["00000000000000000000000000000001", "kaputt"] {
+        assert_eq!(server.delete(&kim, unknown).await, 404);
+    }
 }

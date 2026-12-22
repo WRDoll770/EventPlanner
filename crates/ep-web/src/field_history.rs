@@ -1,15 +1,18 @@
 use std::collections::BTreeSet;
 
-use ep_core::{Action, Field, History, Id, ObjectRef, Scope};
+use ep_core::{
+    Action, Field, History, Id, ObjectRef, PackingEntry, PackingField, RestoreError, Scope,
+    StockUnit, UnitField,
+};
 use ep_web_store::Snapshot;
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
     conflict_cards::{change_text, chosen_by},
     dialog::DialogFrame,
-    labels::{field_label, object_name, person_name, time_text},
+    labels::{field_label, object_title, person_name, time_text},
     route::Route,
-    state::{AppState, Data, Dialog, app_state},
+    state::{AppState, Data, Dialog, app_state, on},
 };
 
 /// Eine frühere oder die jetzige Fassung eines Feldes.
@@ -26,52 +29,69 @@ struct Version {
     is_different: bool,
 }
 
-/// Alles, was das Fenster zeigt.
+/// Alle Fassungen eines Feldes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Versions {
-    object: String,
+    field: Field,
     /// Die neueste zuerst.
     list: Vec<Version>,
     /// Muss über das Feld oder das ganze Objekt noch jemand entscheiden?
     is_open: bool,
-    is_deleted: bool,
 }
 
-impl Versions {
-    fn new(snapshot: &Snapshot, object: ObjectRef, field: &Field) -> Self {
-        let (is_open, is_deleted) = snapshot.view(|view| {
-            view.object(object).map_or((false, false), |state| {
-                let mut scopes = state.conflicts().map(|conflict| &conflict.scope);
-                let is_open = scopes.any(|scope| {
-                    *scope == Scope::Deletion || *scope == Scope::Field(field.clone())
-                });
-                (is_open, state.is_deleted())
+/// Alles, was das Fenster zeigt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Shown {
+    object: String,
+    is_deleted: bool,
+    /// Nur Felder, die schon einmal ausgefüllt wurden.
+    fields: Vec<Versions>,
+}
+
+impl Shown {
+    fn new(snapshot: &Snapshot, object: ObjectRef, fields: &[Field]) -> Self {
+        let (open, is_deleted) = snapshot.view(|view| {
+            view.object(object).map_or_else(Default::default, |state| {
+                let scopes = state.conflicts().map(|conflict| conflict.scope.clone());
+                (scopes.collect::<BTreeSet<_>>(), state.is_deleted())
             })
         });
-        let current = current_change(&snapshot.current, object, field);
-        let chosen_by = chosen_by(snapshot, object, field);
         Self {
-            object: object_name(&snapshot.current, object),
-            list: snapshot
-                .history
-                .field_changes(object, field)
-                .map(|change| Version {
-                    change: change.id,
-                    action: change.action.clone(),
-                    value: change_text(snapshot, change),
-                    person: person_name(&snapshot.account, change.author),
-                    time: time_text(change.timestamp.time()),
-                    chosen_by: chosen_by.get(&change.id).cloned(),
-                    is_current: current.as_ref().is_some_and(|(id, _)| *id == change.id),
-                    is_different: current
-                        .as_ref()
-                        .is_some_and(|(_, action)| *action != change.action),
-                })
-                .collect(),
-            is_open,
+            object: object_title(&snapshot.current, object),
             is_deleted,
+            fields: fields
+                .iter()
+                .map(|field| Versions {
+                    field: field.clone(),
+                    list: versions(snapshot, object, field),
+                    is_open: open.contains(&Scope::Deletion)
+                        || open.contains(&Scope::Field(field.clone())),
+                })
+                .filter(|versions| !versions.list.is_empty())
+                .collect(),
         }
     }
+}
+
+fn versions(snapshot: &Snapshot, object: ObjectRef, field: &Field) -> Vec<Version> {
+    let current = current_change(&snapshot.current, object, field);
+    let chosen_by = chosen_by(snapshot, object, field);
+    snapshot
+        .history
+        .field_changes(object, field)
+        .map(|change| Version {
+            change: change.id,
+            action: change.action.clone(),
+            value: change_text(snapshot, change),
+            person: person_name(&snapshot.account, change.author),
+            time: time_text(change.timestamp.time()),
+            chosen_by: chosen_by.get(&change.id).cloned(),
+            is_current: current.as_ref().is_some_and(|(id, _)| *id == change.id),
+            is_different: current
+                .as_ref()
+                .is_some_and(|(_, action)| *action != change.action),
+        })
+        .collect()
 }
 
 /// Die geltende Änderung an einem Feld.
@@ -81,35 +101,34 @@ fn current_change(current: &History, object: ObjectRef, field: &Field) -> Option
     Some((change.id, change.action.clone()))
 }
 
-/// Zeigt alle Fassungen eines Feldes und holt eine alte zurück.
+/// Zeigt alle Fassungen der Felder und holt eine alte zurück.
 #[component]
-pub fn FieldHistoryDialog(object: ObjectRef, field: Field) -> impl IntoView {
+pub fn HistoryDialog(object: ObjectRef, fields: Vec<Field>) -> impl IntoView {
     let state = app_state();
-    let label = field_label(&field);
+    let has_sections = fields.len() > 1;
     let problem = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
     let close = move || state.dialog.set(None);
-    let for_restore = field.clone();
-    let versions = Memo::new(move |_| {
+    let shown = Memo::new(move |_| {
         state.data.with(|data| match data {
-            Data::Ready(snapshot) => Some(Versions::new(snapshot, object, &field)),
+            Data::Ready(snapshot) => Some(Shown::new(snapshot, object, &fields)),
             _ => None,
         })
     });
 
-    let restore = Callback::new(move |old: Action| {
+    let restore = Callback::new(move |(field, old): (Field, Action)| {
         if saving.get_untracked() {
             return;
         }
-        let shown = versions.with_untracked(|versions| {
-            let list = &versions.as_ref()?.list;
+        let current = shown.with_untracked(|shown| {
+            let mut fields = shown.as_ref()?.fields.iter();
+            let list = &fields.find(|versions| versions.field == field)?.list;
             list.iter().find(|v| v.is_current).map(|v| v.change)
         });
         saving.set(true);
         problem.set(None);
-        let field = for_restore.clone();
         spawn_local(async move {
-            let result = restore(state, object, &field, shown, old).await;
+            let result = restore(state, object, &field, current, old).await;
             saving.set(false);
             match result {
                 Ok(()) => {
@@ -121,13 +140,17 @@ pub fn FieldHistoryDialog(object: ObjectRef, field: Field) -> impl IntoView {
         });
     });
 
-    let row = move |version: Version, can_restore: bool| {
+    let row = move |field: Field, version: Version, can_restore: bool| {
         let button = (can_restore && version.is_different).then(|| {
-            let label = format!("Zurückholen: {}", version.value);
+            let label = if has_sections {
+                format!("{} zurückholen: {}", field_label(&field), version.value)
+            } else {
+                format!("Zurückholen: {}", version.value)
+            };
             let action = version.action.clone();
             view! {
                 <button class="button" aria-label=label disabled=saving on:click=move |_| {
-                    restore.run(action.clone());
+                    restore.run((field.clone(), action.clone()));
                 }>"Zurückholen"</button>
             }
         });
@@ -145,24 +168,43 @@ pub fn FieldHistoryDialog(object: ObjectRef, field: Field) -> impl IntoView {
             </li>
         }
     };
+    let section = move |versions: Versions, is_deleted: bool| {
+        let can_restore = !versions.is_open && !is_deleted;
+        let field = versions.field;
+        view! {
+            <section class="history-field">
+            {has_sections.then(|| view! { <h3>{field_label(&field)}</h3> })}
+            {versions.is_open.then(|| view! {
+                <p class="hint">
+                    "Hier muss erst jemand entscheiden, was gilt. Danach lässt sich ein alter Stand zurückholen."
+                </p>
+            })}
+            <ul class="rows history">
+                {versions
+                    .list
+                    .into_iter()
+                    .map(|version| row(field.clone(), version, can_restore))
+                    .collect_view()}
+            </ul>
+            </section>
+        }
+    };
     view! {
         <DialogFrame title="Verlauf" on_close=move |()| close()>
-            {move || versions.get().map(|versions| {
-                let can_restore = !versions.is_open && !versions.is_deleted;
+            {move || shown.get().map(|shown| {
+                let title = match shown.fields.first() {
+                    Some(only) if !has_sections => {
+                        format!("{}, {}", shown.object, field_label(&only.field))
+                    }
+                    _ => shown.object,
+                };
                 view! {
-                    <p><b>{format!("{}, {label}", versions.object)}</b></p>
-                    {versions.is_open.then(|| view! {
-                        <p class="hint">
-                            "Hier muss erst jemand entscheiden, was gilt. Danach lässt sich ein alter Stand zurückholen."
-                        </p>
-                    })}
-                    <ul class="rows history">
-                        {versions
-                            .list
-                            .into_iter()
-                            .map(|version| row(version, can_restore))
-                            .collect_view()}
-                    </ul>
+                    <p><b>{title}</b></p>
+                    {shown
+                        .fields
+                        .into_iter()
+                        .map(|versions| section(versions, shown.is_deleted))
+                        .collect_view()}
                 }
             })}
             <p role="alert" class="problem">{problem}</p>
@@ -188,13 +230,16 @@ async fn restore(
                 .object_state(object)
                 .is_none_or(|state| state.is_deleted())
             {
-                return Err("Es wurde inzwischen gelöscht.");
+                return Err("Es wurde inzwischen gelöscht.".to_owned());
             }
             let now = current_change(current, object, field);
             if now.map(|(id, _)| id) != shown {
-                return Err("Die Angabe wurde inzwischen geändert. Sieh noch einmal nach.");
+                return Err(
+                    "Die Angabe wurde inzwischen geändert. Sieh noch einmal nach.".to_owned(),
+                );
             }
-            Ok(vec![(object, old.clone())])
+            let actions = restoring(current, object, field, old.clone());
+            Ok(on(object, actions.map_err(|error| error.to_string())?))
         })
         .await;
     match result {
@@ -202,6 +247,34 @@ async fn restore(
         Ok(Err(text)) => Err(format!("Nicht zurückgeholt. {text}")),
         Err(error) => Err(format!("Nicht zurückgeholt. {error}")),
     }
+}
+
+/// Was zu schreiben ist, damit danach auch die übrigen Angaben passen.
+fn restoring(
+    current: &History,
+    object: ObjectRef,
+    field: &Field,
+    old: Action,
+) -> Result<Vec<Action>, RestoreError> {
+    let Action::Set { value, .. } = &old else {
+        return Err(RestoreError::Invalid);
+    };
+    let unit_field = UnitField::ALL.into_iter().find(|f| f.to_field() == *field);
+    if let Some(unit_field) = unit_field
+        && object == StockUnit::object(object.object)
+        && let Some(unit) = StockUnit::find(current, object.object)
+    {
+        return unit.restore(unit_field, value);
+    }
+    let packing_field = PackingField::ALL
+        .into_iter()
+        .find(|f| f.to_field() == *field);
+    if let Some(packing_field) = packing_field
+        && let Some(entry) = PackingEntry::find(current, object)
+    {
+        return entry.restore(packing_field, value);
+    }
+    Ok(vec![old])
 }
 
 /// Steht neben einer Angabe: ob sie nur vorläufig gilt, und ihr Verlauf, sobald
@@ -234,7 +307,7 @@ pub fn HistoryButton(object: ObjectRef, field: Field) -> impl IntoView {
     let label = field_label(&field);
     view! {
         <button class="button small" on:click=move |_| {
-            state.dialog.set(Some(Dialog::FieldHistory(object, field.clone())));
+            state.dialog.set(Some(Dialog::History(object, vec![field.clone()])));
         }>"Verlauf"<span class="visually-hidden">{format!(" von {label}")}</span></button>
     }
 }

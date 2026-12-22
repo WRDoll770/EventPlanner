@@ -21,7 +21,7 @@ const inDatabase = (page, work, data) => page.evaluate(([work, data]) => new Pro
   };
 }), [work, data]);
 
-/** Trägt ein, was später die Anmeldung einträgt, und lädt neu. */
+/** Trägt ein, was sonst die Anmeldung einträgt, und lädt neu. */
 async function signIn(page, name, mayResolve) {
   await inDatabase(page, `
     stores("settings").put(data.id, "author");
@@ -33,7 +33,7 @@ async function signIn(page, name, mayResolve) {
 }
 
 /**
- * Übernimmt die Rolle des Hauptservers, den die Website noch nicht erreicht:
+ * Übernimmt die Rolle des Hauptservers, den conflicts-server.test.mjs wirklich startet:
  * bestätigt alles und verteilt es. Bei zwei Entscheidungen zur selben Frage gilt
  * die aus dem zuerst genannten Browser. `admins` dürfen Konflikte entscheiden.
  */
@@ -206,6 +206,40 @@ scenario("mehrere Felder einzeln auswählen", async (browser) => {
   await alex.getByRole("link", { name: /Gala/ }).click();
   await location(alex, "Halle 3").waitFor();
   await location(alex, "von Alex").waitFor();
+});
+
+scenario("ein Konflikt im Stromplan nennt Art, Name, Angabe und Einheit", async (browser) => {
+  const { alex, kim, admins } = await twoOffline(browser);
+  const both = [alex, kim];
+  await alex.getByRole("link", { name: "Strom", exact: true }).click();
+  await button(alex, "Neue Zuleitung").click();
+  await alex.getByLabel("Name", { exact: true }).fill("Bühne links");
+  await alex.getByLabel("Anschluss", { exact: true }).selectOption("CEE 63 A, Drehstrom");
+  await button(alex, "Speichern").click();
+  await alex.getByRole("dialog").waitFor({ state: "detached" });
+  await exchange(both, admins);
+
+  await kim.getByRole("link", { name: "Strom", exact: true }).click();
+  for (const [page, fuse] of [[alex, "32"], [kim, "50"]]) {
+    await button(page, "Zuleitung bearbeiten: Bühne links").click();
+    await page.getByLabel("Vorsicherung in A, falls kleiner").fill(fuse);
+    await button(page, "Speichern").click();
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+  }
+  await exchange(both, admins);
+
+  await openConflicts(alex);
+  const feed = alex.getByRole("region", { name: "Bühne links" });
+  await feed.getByText("Zuleitung in Gala · 1 Angabe offen").waitFor();
+  await feed.locator(".option", { hasText: "32 A" }).waitFor();
+  await feed.locator(".option", { hasText: "50 A" }).waitFor();
+  await button(alex, "Verlauf von Vorsicherung").click();
+  await alex.getByRole("dialog").getByText("Zuleitung Bühne links, Vorsicherung").waitFor();
+  await button(alex, "Schließen").click();
+  await button(alex, "Die von Kim behalten").click();
+  await alex.getByText("Zuletzt entschieden").click();
+  await alex.getByText("Zuleitung Bühne links, Vorsicherung").waitFor();
+  await alex.getByText("Es gilt: 50 A").waitFor();
 });
 
 scenario("löschen gegen ändern: das Projekt lässt sich behalten", async (browser) => {

@@ -1,12 +1,23 @@
 //! Spricht mit der Desktop-App (`ep-app`), in deren Fenster die Seite läuft.
 
-use ep_core::{Action, History, ObjectRef};
-use ep_json::{Answer, WriteRequest, decode};
-use js_sys::{Function, JSON, Object, Promise, Reflect};
+use std::collections::BTreeSet;
+
+use ep_core::{Action, Choice, Decision, Id, ObjectRef, Rejected};
+use ep_json::{
+    Account, Answer, DecideRequest, DecisionEntry, Snapshot, SyncState, WriteRequest, decode,
+    decode_decision, encode_decision,
+};
+pub use ep_json::{Link, Overview, Place, ServerAnswer, ServerRequest};
+use js_sys::{Function, JSON, Promise, Reflect};
+use serde::de::DeserializeOwned;
+use serde_json::{Value as Json, json};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
-use crate::{Account, Snapshot, StoreError, store::decode_all};
+use crate::{
+    StoreError,
+    store::{decode_all, local_time},
+};
 
 /// Läuft die Seite in der Desktop-App statt im Browser?
 pub fn is_desktop_app() -> bool {
@@ -21,25 +32,105 @@ fn api() -> Option<JsValue> {
     (!core.is_undefined()).then_some(core)
 }
 
-pub async fn load() -> Result<Snapshot, StoreError> {
-    snapshot(call("load", &Object::new()).await?)
+/// Wartet, bis sich seit der Übersicht mit der Nummer `seen` etwas geändert hat.
+/// Bei 0 kommt die Antwort sofort.
+pub async fn overview(seen: u64) -> Result<Overview, StoreError> {
+    call("overview", json!({ "seen": seen })).await
 }
 
-pub async fn write<E>(
-    mut plan: impl FnMut(&History) -> Result<Vec<(ObjectRef, Action)>, E>,
+/// Merkt sich die Adresse eines Servers. `None` heißt: ohne Server arbeiten.
+pub async fn connect(address: Option<&str>) -> Result<(), StoreError> {
+    call("connect", json!({ "address": address })).await
+}
+
+/// Stellt eine Anfrage an den Server.
+pub async fn request(request: &ServerRequest) -> Result<ServerAnswer, StoreError> {
+    call("request", json!({ "request": request })).await
+}
+
+/// Gleicht ab jetzt mit dem Server ab, der gerade antwortet.
+pub async fn trust_new_server() -> Result<(), StoreError> {
+    call("trust_new_server", json!({})).await
+}
+
+/// Was ohne Server auf diesem Rechner liegt, egal wer angemeldet ist.
+pub async fn load_local() -> Result<Snapshot, StoreError> {
+    snapshot(call("load_local", json!({})).await?)
+}
+
+/// Übergibt Projekte dieses Rechners an das angemeldete Konto.
+pub async fn hand_over(projects: &BTreeSet<Id>) -> Result<(), StoreError> {
+    call("hand_over", json!({ "projects": texts(projects) })).await
+}
+
+pub(crate) async fn load(account: Option<Id>) -> Result<Snapshot, StoreError> {
+    snapshot(call("load", json!({ "account": text(account) })).await?)
+}
+
+pub(crate) async fn write<E>(
+    account: Option<Id>,
+    mut plan: impl FnMut(&ep_core::History) -> Result<Vec<(ObjectRef, Action)>, E>,
 ) -> Result<Result<Snapshot, E>, StoreError> {
-    let mut known = load().await?;
+    save(account, "write", |known| {
+        plan(&known.current).map(|actions| to_json(&WriteRequest::new(known, &actions)))
+    })
+    .await
+}
+
+pub(crate) async fn decide(
+    account: Option<Id>,
+    choices: &[Choice],
+) -> Result<Result<Snapshot, Rejected>, StoreError> {
+    save(account, "decide", |known| {
+        // Zeit und Gerät legt die App fest. Hier geht es nur darum, ob die Fragen
+        // noch offen sind.
+        let me = known.account.id.unwrap_or(Id::from_u128(0));
+        match known.decide(choices, local_time(), me, me) {
+            Ok(made) => made.map(|made| to_json(&DecideRequest::new(known, made))),
+            // Die App meldet denselben Fehler, denn sie rechnet genauso.
+            Err(_) => Ok(to_json(&DecideRequest::new(known, Vec::new()))),
+        }
+    })
+    .await
+}
+
+pub(crate) async fn discard_rejected(
+    account: Option<Id>,
+    decision: &Decision,
+) -> Result<Snapshot, StoreError> {
+    let decision = encode_decision(&DecisionEntry {
+        decision: decision.clone(),
+        confirmed: false,
+        state: SyncState::default(),
+        signature: None,
+        may_resolve: false,
+        receipt: None,
+    });
+    let arguments = json!({ "account": text(account), "decision": decision });
+    let () = call("discard_rejected", arguments).await?;
+    load(account).await
+}
+
+pub(crate) async fn discard_refused(account: Option<Id>, changes: &[Id]) -> Result<(), StoreError> {
+    let arguments = json!({ "account": text(account), "changes": texts(changes) });
+    call("discard_refused", arguments).await
+}
+
+/// Schickt, was `plan` aus dem neuesten Stand macht. Kennt die App schon einen
+/// neueren, läuft `plan` damit noch einmal.
+async fn save<E>(
+    account: Option<Id>,
+    command: &str,
+    mut plan: impl FnMut(&Snapshot) -> Result<Json, E>,
+) -> Result<Result<Snapshot, E>, StoreError> {
+    let mut known = load(account).await?;
     loop {
-        let actions = match plan(&known.current) {
-            Ok(actions) => actions,
+        let request = match plan(&known) {
+            Ok(request) => request,
             Err(error) => return Ok(Err(error)),
         };
-        let request = WriteRequest::new(&known.history, &actions);
-        let request =
-            serde_json::to_string(&request).map_err(|error| StoreError::App(error.to_string()))?;
-        let arguments = Object::new();
-        Reflect::set(&arguments, &"request".into(), &JSON::parse(&request)?)?;
-        let answer = call("write", &arguments).await?;
+        let arguments = json!({ "account": text(account), "request": request });
+        let answer: Answer = call(command, arguments).await?;
         let is_done = answer.done;
         known = snapshot(answer)?;
         if is_done {
@@ -49,26 +140,45 @@ pub async fn write<E>(
 }
 
 fn snapshot(answer: Answer) -> Result<Snapshot, StoreError> {
-    let entries = decode_all(answer.entries.into_iter().map(Some), decode)?;
+    let changes = decode_all(answer.entries.into_iter().map(Some), decode)?;
+    let decisions = decode_all(answer.decisions.into_iter().map(Some), decode_decision)?;
     let id = |text: &str| {
         let damaged = || StoreError::App(format!("Die Kennung „{text}“ ist beschädigt."));
         text.parse().map_err(|_| damaged())
     };
-    // Ohne Anmeldung darf hier niemand entscheiden, und niemand hat einen Namen.
+    let names = answer
+        .names
+        .into_iter()
+        .map(|(person, name)| Ok((id(&person)?, name)))
+        .collect::<Result<_, StoreError>>()?;
     let account = Account {
         id: Some(id(&answer.author)?),
-        ..Account::default()
+        may_resolve: answer.may_resolve,
+        names,
     };
-    let mut snapshot = Snapshot::new(account, entries, []);
+    let mut snapshot = Snapshot::new(account, changes, decisions);
     snapshot.device = Some(id(&answer.device)?);
     Ok(snapshot)
 }
 
-async fn call(command: &str, arguments: &Object) -> Result<Answer, StoreError> {
+fn to_json(request: &impl serde::Serialize) -> Json {
+    serde_json::to_value(request).expect("nur Texte und Zahlen, das lässt sich immer schreiben")
+}
+
+fn text(account: Option<Id>) -> Option<String> {
+    account.map(|id| id.to_string())
+}
+
+fn texts<'a>(ids: impl IntoIterator<Item = &'a Id>) -> Vec<String> {
+    ids.into_iter().map(Id::to_string).collect()
+}
+
+async fn call<T: DeserializeOwned>(command: &str, arguments: Json) -> Result<T, StoreError> {
     let api = api().ok_or(StoreError::Unavailable)?;
     let invoke: Function = Reflect::get(&api, &"invoke".into())?.unchecked_into();
+    let arguments = JSON::parse(&arguments.to_string())?;
     let answer: Promise = invoke
-        .call2(&api, &command.into(), arguments)?
+        .call2(&api, &command.into(), &arguments)?
         .unchecked_into();
     let answer = JsFuture::from(answer).await.map_err(|error| {
         StoreError::App(error.as_string().unwrap_or_else(|| format!("{error:?}")))

@@ -3,7 +3,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header::RETRY_AFTER},
     response::{Html, IntoResponse, Response},
 };
-use ep_core::{Denied, InvalidAccountName, MustWait, SetupAlreadyCompleted};
+use ep_core::{AccessDenied, Denied, InvalidAccountName, MustWait, SetupAlreadyCompleted};
 use ep_store::StoreError;
 use ep_sync::{client::BadAddress, peer::PeerFault};
 use serde_json::json;
@@ -27,8 +27,10 @@ pub enum ApiError {
     AppPasswordLabel,
     UnknownAppPassword,
     NameTaken,
-    /// Nur für Admins, sonst verriete die Antwort, welche Konten es gibt.
+    /// Nur für Angemeldete, denn die sehen die Namen aller Konten ohnehin.
     UnknownAccount,
+    /// Nicht vorhanden oder nicht freigegeben. Beides antwortet gleich.
+    UnknownFile,
     /// Passwort neu setzen und Sperren gehen nur bei lokalen Konten.
     NotLocalAccount,
     /// Nur nach dem richtigen Passwort.
@@ -38,6 +40,10 @@ pub enum ApiError {
     WrongCurrentPassword,
     MustWait(MustWait),
     NotSignedIn,
+    /// Zuerst ist das temporäre Passwort zu ersetzen.
+    NewPasswordNeeded,
+    /// Das neue Passwort ist dasselbe wie das temporäre.
+    SamePassword,
     Denied(Denied),
     Busy,
     /// Diese Adresse spricht nur WebSocket.
@@ -86,6 +92,7 @@ impl ApiError {
             Self::BadBody(status) => *status,
             Self::InvalidName(_)
             | Self::PasswordLength
+            | Self::SamePassword
             | Self::AppPasswordLabel
             | Self::InvalidOidcSetting(_)
             | Self::OidcProviderUnusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
@@ -100,10 +107,12 @@ impl ApiError {
             | Self::WrongSetupCode
             | Self::WrongCurrentPassword
             | Self::AccountBlocked
+            | Self::NewPasswordNeeded
             | Self::Denied(_) => StatusCode::FORBIDDEN,
-            Self::UnknownAccount | Self::NotLocalAccount | Self::UnknownAppPassword => {
-                StatusCode::NOT_FOUND
-            }
+            Self::UnknownAccount
+            | Self::UnknownFile
+            | Self::NotLocalAccount
+            | Self::UnknownAppPassword => StatusCode::NOT_FOUND,
             Self::SetupCompleted(_)
             | Self::NameTaken
             | Self::NoLocalPassword
@@ -144,11 +153,14 @@ impl ApiError {
             Self::UnknownAppPassword => "Dieses App-Passwort gibt es nicht",
             Self::NameTaken => "Diesen Namen gibt es schon",
             Self::UnknownAccount => "Dieses Konto gibt es nicht",
+            Self::UnknownFile => return AccessDenied::NotShared.to_string(),
             Self::NotLocalAccount => "Dieses lokale Konto gibt es nicht",
             Self::AccountBlocked => "Dieses Konto ist gesperrt. Bitte wende dich an einen Admin",
             Self::WrongLogin => "Name oder Passwort ist falsch",
             Self::WrongCurrentPassword => "Das bisherige Passwort ist falsch",
             Self::MustWait(error) => return error.to_string(),
+            Self::NewPasswordNeeded => "Bitte setz zuerst ein eigenes Passwort",
+            Self::SamePassword => "Bitte nimm ein anderes Passwort als das temporäre",
             Self::NotSignedIn => "Bitte melde dich an",
             Self::Denied(error) => return error.to_string(),
             Self::Busy => "Der Server ist gerade ausgelastet. Bitte versuch es gleich noch einmal",
@@ -273,4 +285,16 @@ impl From<Denied> for ApiError {
     fn from(error: Denied) -> Self {
         Self::Denied(error)
     }
+}
+
+/// Der Fehler mit allen Ursachen in einer Zeile.
+pub fn with_causes(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        text.push_str(": ");
+        text.push_str(&error.to_string());
+        cause = error.source();
+    }
+    text
 }

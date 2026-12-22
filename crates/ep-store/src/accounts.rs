@@ -24,6 +24,8 @@ pub struct LocalLogin {
     pub name: AccountName,
     /// Argon2 im PHC-Format, nie das Passwort selbst.
     pub password_hash: String,
+    /// Hat ein Admin das Passwort vergeben und soll die Person es ersetzen?
+    pub is_temporary: bool,
 }
 
 /// Eine Anmeldung bei einem OIDC-Anbieter wie Keycloak, aus einem geprüften Token.
@@ -64,6 +66,8 @@ pub struct SessionOwner {
     pub account: Account,
     pub name: AccountName,
     pub source: LoginSource,
+    /// Fehlt noch ein eigenes Passwort anstelle des temporären?
+    pub needs_new_password: bool,
 }
 
 /// Womit sich ein Konto anmeldet.
@@ -126,7 +130,7 @@ impl Store {
 
     pub async fn local_login(&self, name: &AccountName) -> Result<Option<LocalLogin>, StoreError> {
         sqlx::query(
-            "SELECT id, name, password_hash
+            "SELECT id, name, password_hash, temporary
              FROM local_logins JOIN accounts ON id = account
              WHERE name_key = ?",
         )
@@ -149,7 +153,8 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let mut transaction = self.write().await?;
         let updated = sqlx::query(
-            "UPDATE local_logins SET password_hash = ? WHERE account = ? AND password_hash = ?",
+            "UPDATE local_logins SET password_hash = ?, temporary = 0
+             WHERE account = ? AND password_hash = ?",
         )
         .bind(new_hash)
         .bind(id_blob(login.id))
@@ -172,7 +177,7 @@ impl Store {
     /// ist.
     pub async fn local_admin(&self) -> Result<Option<LocalLogin>, StoreError> {
         sqlx::query(
-            "SELECT id, name, password_hash
+            "SELECT id, name, password_hash, temporary
              FROM initial_setup
              JOIN local_logins ON account = local_admin
              JOIN accounts ON id = account",
@@ -185,15 +190,24 @@ impl Store {
 
     /// Setzt ein vergessenes Passwort neu und beendet alle Sitzungen des Kontos.
     ///
-    /// Ob das erlaubt ist, prüft vorher der Aufrufer. Liefert `false`, wenn es
-    /// kein lokales Konto mit dieser Kennung gibt.
-    pub async fn reset_password(&self, account: Id, new_hash: &str) -> Result<bool, StoreError> {
+    /// Ist es `is_temporary`, muss die Person es nach der Anmeldung ersetzen. Ob das
+    /// alles erlaubt ist, prüft vorher der Aufrufer. Liefert `false`, wenn es kein
+    /// lokales Konto mit dieser Kennung gibt.
+    pub async fn reset_password(
+        &self,
+        account: Id,
+        new_hash: &str,
+        is_temporary: bool,
+    ) -> Result<bool, StoreError> {
         let mut transaction = self.write().await?;
-        let updated = sqlx::query("UPDATE local_logins SET password_hash = ? WHERE account = ?")
-            .bind(new_hash)
-            .bind(id_blob(account))
-            .execute(&mut *transaction)
-            .await?;
+        let updated = sqlx::query(
+            "UPDATE local_logins SET password_hash = ?, temporary = ? WHERE account = ?",
+        )
+        .bind(new_hash)
+        .bind(is_temporary)
+        .bind(id_blob(account))
+        .execute(&mut *transaction)
+        .await?;
         if updated.rows_affected() == 0 {
             return Ok(false);
         }
@@ -251,8 +265,10 @@ impl Store {
         let mut transaction = self.write().await?;
         delete_expired_sessions(&mut transaction, now).await?;
         sqlx::query(
+            // Meldet sich eine gelöschte Person wieder über den Anbieter an, ist sie
+            // zurück, aber ohne Rechte.
             "INSERT INTO accounts (id, name) VALUES (?, ?)
-             ON CONFLICT (id) DO UPDATE SET name = excluded.name",
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name, deleted = 0",
         )
         .bind(id_blob(login.id))
         .bind(login.name.as_str())
@@ -421,9 +437,10 @@ impl Store {
         extend_to: WallTime,
     ) -> Result<Option<SessionOwner>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, name, expires_at, issuer, admin_role
+            "SELECT id, name, expires_at, issuer, admin_role, coalesce(temporary, 0) AS temporary
              FROM sessions
              JOIN accounts ON id = sessions.account
+             LEFT JOIN local_logins ON id = local_logins.account
              LEFT JOIN oidc_logins ON id = oidc_logins.account
              WHERE token_hash = ? AND expires_at > ?",
         )
@@ -449,6 +466,7 @@ impl Store {
             account: read_account(&mut *self.pool.acquire().await?, read_id(&row, "id")?).await?,
             name: read_name(&row, "name")?,
             source,
+            needs_new_password: row.try_get("temporary")?,
         }))
     }
 
@@ -512,12 +530,16 @@ async fn insert_login(
         .bind(login.name.as_str())
         .execute(&mut *connection)
         .await?;
-    sqlx::query("INSERT INTO local_logins (account, name_key, password_hash) VALUES (?, ?, ?)")
-        .bind(id_blob(login.id))
-        .bind(login.name.key())
-        .bind(&login.password_hash)
-        .execute(connection)
-        .await?;
+    sqlx::query(
+        "INSERT INTO local_logins (account, name_key, password_hash, temporary)
+         VALUES (?, ?, ?, ?)",
+    )
+    .bind(id_blob(login.id))
+    .bind(login.name.key())
+    .bind(&login.password_hash)
+    .bind(login.is_temporary)
+    .execute(connection)
+    .await?;
     Ok(())
 }
 
@@ -537,6 +559,7 @@ fn read_login(row: &SqliteRow) -> Result<LocalLogin, StoreError> {
         id: read_id(row, "id")?,
         name: read_name(row, "name")?,
         password_hash: row.try_get("password_hash")?,
+        is_temporary: row.try_get("temporary")?,
     })
 }
 

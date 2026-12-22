@@ -1,4 +1,4 @@
-//! DMX-Planer: Adressen, Nodes und Kabelwege in einer Draufsicht.
+//! DMX-Planer: Adressen, Nodes und Kabelwege im Plan, von oben oder in 3D.
 
 mod cable_dialog;
 mod fixture_dialog;
@@ -9,6 +9,7 @@ mod map;
 mod node_dialog;
 mod page;
 mod position;
+mod space;
 mod universes;
 mod view;
 
@@ -55,14 +56,5 @@ pub fn DmxDialogs(project: Id, dialog: DmxDialog) -> impl IntoView {
         DmxDialog::Cable(fixture) => view! { <CableDialog project fixture /> }.into_any(),
         DmxDialog::Line(line) => view! { <LineDialog project line /> }.into_any(),
         DmxDialog::Limits => view! { <LimitsDialog project /> }.into_any(),
-    }
-}
-
-/// Zum Beispiel „Spot 3 (103)“.
-fn full_name(fixture: &Fixture) -> String {
-    if fixture.fid.is_empty() {
-        fixture.name.clone()
-    } else {
-        format!("{} ({})", fixture.name, fixture.fid)
     }
 }

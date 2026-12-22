@@ -84,13 +84,26 @@ docker run --rm --volume event-planner_data:/data busybox sh -c 'rm -r /data/rep
 
 Auf einem neuen Rechner richtest du zuerst den Server nach [Server betreiben](server.md) ein, mit demselben Schlüssel und Ordner in `.env`. Dann geht es weiter wie oben.
 
-**Was fehlt danach?** Alles, was nach dem Backup dazukam. Angefangene Übertragungen von Dateien beginnen von vorn.
+**Was fehlt danach?** Zuerst alles, was nach dem Backup dazukam. Das meiste holen die Geräte und Server 2 von selbst zurück:
+
+- **Alle müssen sich neu anmelden.** Sitzungen aus dem Backup gelten nicht mehr.
+- **Änderungen und Entscheidungen kommen zurück.** Sobald sich ein Gerät wieder verbindet, vergleicht es seinen Stand mit dem Server und schickt, was dort fehlt. Das gilt auch für Einträge anderer Personen, die es schon bekommen hatte. Server 2 macht dasselbe. Der Server nimmt nur an, was er selbst früher bestätigt hatte oder was er wie jede neue Änderung prüfen kann.
+- **Endgültig weg ist, was kein Gerät und auch Server 2 nicht mehr hat.** Lass deshalb nach dem Wiederherstellen alle Geräte einmal verbinden, auch die selten benutzten.
+
+Das kommt nicht von selbst zurück:
+
+- **Konten, Rechte, Sperren und App-Passwörter** sind so, wie sie im Backup stehen. Prüfe gleich, ob seitdem jemand gesperrt wurde, ein Recht verloren oder ein Passwort geändert hat, und hole das nach. Neuere Konten legst du neu an. Was solche Personen geschrieben haben, bleibt erhalten, aber ohne ihren Namen.
+- **Dateien** aus der Zeit nach dem Backup fehlen. Angefangene Übertragungen beginnen von vorn.
+
+Hast du zwei Hauptserver, nimm für Server 1 möglichst ein Backup aus der Zeit nach dem Verbinden. Mit einem älteren gleichen die Geräte nicht mehr ab (#221).
 
 Probiere das Wiederherstellen ab und zu auf einem anderen Rechner aus. Nur so weißt du, dass auch der aufbewahrte Schlüssel stimmt.
 
 ## Wenn etwas nicht klappt
 
-Fehler stehen im Protokoll. Ältere Backups bleiben dabei immer erhalten, und nach einer Stunde folgt der nächste Versuch.
+Admins sehen auf der Website oben einen Hinweis, wenn Backups nicht eingerichtet sind, das letzte gescheitert oder älter als zwei Tage ist oder Dateien auf dem Server beschädigt sind. Er verschwindet mit dem nächsten guten Backup. Nach einem Neustart zeigt er beschädigte Dateien erst wieder, wenn das nächste Backup fertig ist.
+
+Alle Fehler stehen auch im Protokoll. Ältere Backups bleiben dabei immer erhalten, und nach einer Stunde folgt der nächste Versuch.
 
 | Meldung | Was tun? |
 | --- | --- |

@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 use super::*;
-use crate::{Copier, OidcSettings, SetupCode, server::router};
+use crate::{Copier, OidcSettings, SetupCode, backup::BackupStatus, server::router};
 
 const KIM: Id = Id::from_u128(0x10);
 const ALEX: Id = Id::from_u128(0x20);
@@ -48,6 +48,7 @@ impl Server {
                 id,
                 name: AccountName::new(name).unwrap(),
                 password_hash: "unbenutzt".to_owned(),
+                is_temporary: false,
             };
             assert!(store.create_local_login(&login).await.unwrap());
         }
@@ -72,7 +73,13 @@ impl Server {
         let copier = Copier::new(store.clone(), files);
         let code = SetupCode::generate();
         let server = Self {
-            router: router(store.clone(), code, oidc.await.unwrap(), copier),
+            router: router(
+                store.clone(),
+                code,
+                oidc.await.unwrap(),
+                copier,
+                BackupStatus::not_configured().into(),
+            ),
             store,
             _directory: directory,
         };

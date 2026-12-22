@@ -261,6 +261,84 @@ scenario("falsche Angaben zu einem Gerät und zwei Tabs", async ({ open }) => {
   await other.getByText("Nächste fällige Prüfung: 1. Mai 2029").waitFor();
 });
 
+scenario("Verlauf eines Geräts, Zurückholen nur mit Seriennummer oder Bemerkung, auch ohne Netz", async ({ open, context }) => {
+  const page = await open();
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await createStock(page, { title: "Hazer", quantity: 2 });
+  await openStock(page, "Hazer");
+  await context.setOffline(true);
+  await addUnit(page, { note: "Delle am Bügel", due: "2027-05-01" });
+  const change = async (name, values) => {
+    await button(page, `Gerät bearbeiten: ${name}`).click();
+    for (const [label, value] of Object.entries(values)) await page.getByLabel(label).fill(value);
+    await button(page, "Speichern").click();
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+  };
+  await change("Delle am Bügel", { Seriennummer: "BEISPIEL-1", "Nächste fällige Prüfung": "2028-05-01" });
+  await change("BEISPIEL-1", { Seriennummer: "", Bemerkung: "Neuer Bügel" });
+  await change("Neuer Bügel", { Seriennummer: "BEISPIEL-2", Bemerkung: "" });
+
+  const dialog = page.getByRole("dialog");
+  await button(page, "Verlauf: BEISPIEL-2").click();
+  // Nur Angaben, zu denen schon einmal etwas eingetragen wurde.
+  assert.deepEqual(await dialog.getByRole("heading", { level: 3 }).allTextContents(), ["Seriennummer", "Nächste Prüfung", "Bemerkung"]);
+  assert.deepEqual(await dialog.locator("li b").allTextContents(), [
+    "BEISPIEL-2", "Leer", "BEISPIEL-1", "1. Mai 2028", "1. Mai 2027", "Leer", "Neuer Bügel", "Delle am Bügel",
+  ]);
+  // Die Bemerkung ist leer, also bleibt die Seriennummer nötig.
+  await button(page, "Seriennummer zurückholen: Leer").click();
+  await dialog.getByText("Nicht zurückgeholt. Das Gerät braucht eine Seriennummer oder eine Bemerkung.").waitFor();
+  await button(page, "Bemerkung zurückholen: Delle am Bügel").click();
+  await page.getByRole("status").getByText("Zurückgeholt.").waitFor();
+  await button(page, "Verlauf: BEISPIEL-2").click();
+  await button(page, "Seriennummer zurückholen: Leer").click();
+  await button(page, "Verlauf: Delle am Bügel").click();
+  await button(page, "Nächste Prüfung zurückholen: 1. Mai 2027").click();
+  await page.getByText("Nächste fällige Prüfung: 1. Mai 2027").waitFor();
+  await page.reload();
+  await page.getByText("Nächste fällige Prüfung: 1. Mai 2027").waitFor();
+  await button(page, "Gerät bearbeiten: Delle am Bügel").waitFor();
+});
+
+scenario("Verlauf der Menge: eine höhere ist noch nicht gepackt, auch ohne Netz", async ({ open, context }) => {
+  const page = await open();
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await createStock(page, { title: "Kabel", quantity: 50 });
+  await nav(page, "Projekte");
+  await createProject(page, { name: "Gala" });
+  await context.setOffline(true);
+  await plan(page, "Kabel", 8);
+  assert.equal(await page.getByRole("button", { name: /^Verlauf/ }).count(), 0);
+  const setQuantity = async (quantity) => {
+    await button(page, "Menge ändern: Kabel").click();
+    await page.getByLabel("Stückzahl").fill(String(quantity));
+    await button(page, "Speichern").click();
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+  };
+  await setQuantity(3);
+  await setQuantity(5);
+  await page.getByRole("checkbox", { name: /Kabel/ }).click();
+  await page.getByText("1 von 1 gepackt").waitFor();
+  const amount = (text) => page.locator(".check .amount").getByText(text, { exact: true }).waitFor();
+
+  // Weniger lässt den Haken stehen.
+  await button(page, "Verlauf der Menge: Kabel").click();
+  assert.deepEqual(await page.getByRole("dialog").locator("li b").allTextContents(), ["5", "3", "8"]);
+  await assertFitsPhone(page);
+  await button(page, "Zurückholen: 3").click();
+  await amount("3");
+  await page.getByText("1 von 1 gepackt").waitFor();
+
+  await button(page, "Verlauf der Menge: Kabel").click();
+  await button(page, "Zurückholen: 8").click();
+  await amount("8");
+  await page.getByText("0 von 1 gepackt").waitFor();
+  await page.reload();
+  await amount("8");
+  await page.getByText("0 von 1 gepackt").waitFor();
+  await assertFitsPhone(page);
+}, { viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true });
+
 scenario("aus dem Einplanen heraus lässt sich das erste Material anlegen", async ({ open }) => {
   const page = await open();
   await createProject(page, { name: "Gala" });
@@ -270,4 +348,26 @@ scenario("aus dem Einplanen heraus lässt sich das erste Material anlegen", asyn
   await page.getByLabel("Stückzahl").fill("2");
   await button(page, "Anlegen").click();
   await page.getByText("Material angelegt.").waitFor();
+});
+
+scenario("Beim Anlegen und Bearbeiten werden vorhandene Standorte vorgeschlagen", async ({ open }) => {
+  const page = await open();
+  // Was der Browser zum Feld anbietet. Seine Liste selbst ist im Test nicht zu sehen.
+  const suggested = () =>
+    page.getByLabel("Standort", { exact: true }).evaluate((input) => [...input.list.options].map((option) => option.value));
+  await createStock(page, { title: "Hazer", quantity: 2, place: "Regal 4" });
+  await createStock(page, { title: "LED Spot", quantity: 10, place: "Regal 1" });
+  await createStock(page, { title: "Kabel", quantity: 40, place: "Regal 4" });
+  await createStock(page, { title: "Klemmen", quantity: 80 });
+  await button(page, "Neues Material").click();
+  assert.deepEqual(await suggested(), ["Regal 1", "Regal 4"]);
+
+  await page.getByLabel("Titel", { exact: true }).fill("Traverse");
+  await page.getByLabel("Stückzahl").fill("6");
+  await page.getByLabel("Standort", { exact: true }).fill("Halle 2");
+  await button(page, "Anlegen").click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await page.getByRole("link", { name: /Klemmen/ }).click();
+  await button(page, "Bearbeiten").click();
+  assert.deepEqual(await suggested(), ["Halle 2", "Regal 1", "Regal 4"]);
 });

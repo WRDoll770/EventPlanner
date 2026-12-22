@@ -31,6 +31,12 @@ pub fn period(period: Period) -> String {
     }
 }
 
+/// Die Größe einer Datei in Megabyte, zum Beispiel „1,1 MB“.
+pub fn megabytes(bytes: f64) -> String {
+    let megabytes = (bytes / 1e6).max(0.1);
+    format!("{megabytes:.1} MB").replace('.', ",")
+}
+
 pub fn length(period: Period) -> String {
     count(
         days_between(period.first(), period.last()) + 1,
@@ -111,5 +117,11 @@ mod tests {
         }
         let single = span("2027-01-14", "2027-01-14");
         assert_eq!(progress(single, day("2027-01-14")), "Ist heute");
+    }
+
+    #[test]
+    fn file_sizes_never_read_as_nothing() {
+        assert_eq!(megabytes(1_123_476.0), "1,1 MB");
+        assert_eq!(megabytes(12.0), "0,1 MB");
     }
 }

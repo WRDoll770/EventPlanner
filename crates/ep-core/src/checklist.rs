@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod stored;
 
-pub use stored::{ListedPoint, ProjectChecklist, TaskError, TaskTitle, set_confirmed};
+pub use stored::{
+    ChecklistField, ListedPoint, ProjectChecklist, TaskError, TaskTitle, set_confirmed,
+};
 
 use crate::{Booking, Day, Id, Material, ObjectRef, Overbooking, Period, ResolvedObject};
 
@@ -63,6 +65,9 @@ pub struct Task {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PlannerPoint {
     pub planner: Planner,
+    /// Darf man den Punkt mit „Passt so“ bestätigen? Was sich nicht bestätigen
+    /// lässt, steht in der Checkliste zuerst.
+    pub confirmable: bool,
     /// Feste Kennung der Regel, zum Beispiel `overload`.
     pub rule: String,
     /// Kennungen der betroffenen Dinge, so wie der Planer sie führt.
@@ -73,8 +78,6 @@ pub struct PlannerPoint {
     /// Text für die Oberfläche. Er zählt nicht zur Ursache, damit eine neue
     /// Formulierung keine Bestätigung aufhebt.
     pub message: String,
-    /// Darf man den Punkt mit „Passt so“ bestätigen?
-    pub confirmable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

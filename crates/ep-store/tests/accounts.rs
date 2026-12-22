@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use ep_core::{AccountName, Id, WallTime};
+use ep_core::{Account, AccountName, Id, Permission, PermissionSet, Person, WallTime};
 use ep_store::{
     AppPassword, LocalLogin, LoginSource, OidcLogin, OidcSettings, OidcTrial, RefreshToken,
     SavedOidcSettings, Store, TokenHash,
@@ -19,6 +19,7 @@ fn login(id: u128, name: &str) -> LocalLogin {
         id: Id::from_u128(id),
         name: AccountName::new(name).unwrap(),
         password_hash: format!("hash {id}"),
+        is_temporary: false,
     }
 }
 
@@ -198,7 +199,7 @@ async fn reset_password_ends_every_session_of_only_this_account() {
             .unwrap();
     }
 
-    assert!(store.reset_password(alex.id, "neu").await.unwrap());
+    assert!(store.reset_password(alex.id, "neu", false).await.unwrap());
     assert!(!is_signed_in(&store, &TOKEN, day(1)).await);
     assert!(!is_signed_in(&store, &OTHER_TOKEN, day(1)).await);
     assert!(is_signed_in(&store, &[3; 32], day(1)).await);
@@ -217,12 +218,49 @@ async fn reset_password_ends_every_session_of_only_this_account() {
 }
 
 #[tokio::test]
+async fn only_an_own_password_ends_the_temporary_one() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory).await;
+    let alex = LocalLogin {
+        is_temporary: true,
+        ..login(2, "Alex")
+    };
+    assert!(store.create_local_login(&alex).await.unwrap());
+    let started = store.start_session(&alex, &TOKEN, day(0), day(14)).await;
+    assert!(started.unwrap());
+    let needs_new = async || {
+        let owner = store.session(&TOKEN, day(1), day(1)).await.unwrap();
+        owner.unwrap().needs_new_password
+    };
+    assert!(needs_new().await);
+
+    // Der Hash passt nicht mehr, also ändert sich nichts.
+    let outdated = login(2, "Alex");
+    let outdated = LocalLogin {
+        password_hash: "alt".to_owned(),
+        ..outdated
+    };
+    let changed = store.change_password(&outdated, "neu", &TOKEN).await;
+    assert!(!changed.unwrap());
+    assert!(needs_new().await);
+
+    let changed = store.change_password(&alex, "neu", &TOKEN).await;
+    assert!(changed.unwrap());
+    assert!(!needs_new().await);
+}
+
+#[tokio::test]
 async fn resetting_an_unknown_account_creates_nothing() {
     let directory = TempDir::new().unwrap();
     let store = open(&directory).await;
     let kim = login(1, "Kim");
     store.create_local_login(&kim).await.unwrap();
-    assert!(!store.reset_password(Id::from_u128(9), "neu").await.unwrap());
+    assert!(
+        !store
+            .reset_password(Id::from_u128(9), "neu", false)
+            .await
+            .unwrap()
+    );
     assert!(store.local_login(&kim.name).await.unwrap() == Some(kim));
 }
 
@@ -234,6 +272,35 @@ fn oidc_login(id: u128, name: &str, admin_role: Option<&str>) -> OidcLogin {
         subject: format!("person {id}"),
         admin_role: admin_role.map(str::to_owned),
     }
+}
+
+#[tokio::test]
+async fn deleted_person_returns_from_the_provider_without_permissions() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory).await;
+    let kim = login(1, "Kim");
+    store.complete_setup(&kim).await.unwrap().unwrap();
+    let setup = store.initial_setup().await.unwrap();
+    let admin = Person::from_local_login(Account::new(kim.id, PermissionSet::EMPTY), &setup);
+    let robin = oidc_login(2, "Robin", None);
+    let sign_in = async |token| {
+        let started = store.start_oidc_session(&robin, token, None, day(0), day(14));
+        started.await.unwrap();
+    };
+    sign_in(&TOKEN).await;
+    let edit = Permission::EditProjects;
+    let changed = store.change_permission(admin, robin.id, edit, true, day(0));
+    assert_eq!(changed.await.unwrap(), Ok(true));
+
+    assert!(store.delete_account(robin.id).await.unwrap());
+    assert!(!is_signed_in(&store, &TOKEN, day(1)).await);
+    assert_eq!(store.accounts().await.unwrap().len(), 1);
+
+    sign_in(&OTHER_TOKEN).await;
+    assert!(is_signed_in(&store, &OTHER_TOKEN, day(1)).await);
+    let accounts = store.accounts().await.unwrap();
+    assert_eq!(accounts.len(), 2);
+    assert_eq!(accounts[1].account.permissions(), PermissionSet::EMPTY);
 }
 
 #[tokio::test]

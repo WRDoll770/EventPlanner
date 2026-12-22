@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ep_core::{Id, ObjectRef};
-use ep_planner::{Record, draw_cable, line_changes, load, object, patch_text};
+use ep_planner::{Record, draw_cable, fixture_name, line_changes, load, object, patch_text};
 use ep_web_store::new_id;
 use leptos::{ev, prelude::*, svg, task::spawn_local};
 use planner_core::{
@@ -10,7 +10,8 @@ use planner_core::{
 };
 
 use super::{
-    DmxDialog, full_name,
+    DmxDialog,
+    space::{PlanView, Space},
     view::{Point, View, nearest},
 };
 use crate::{
@@ -30,7 +31,7 @@ const SCALE_WITH_ADDRESSES: f64 = 0.024;
 const MIN_SYMBOL: f64 = 0.02;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Status {
+pub(super) enum Status {
     Node,
     /// Hat Adresse und Kabel.
     Ready,
@@ -43,17 +44,19 @@ enum Status {
 
 /// Ein Gerät oder Node, wie es in der Draufsicht steht.
 #[derive(Clone, Debug, PartialEq)]
-struct Mark {
-    at: Point,
-    status: Status,
+pub(super) struct Mark {
+    pub at: Point,
+    /// Höhe in Metern, nur in 3D zu sehen.
+    pub height: f64,
+    pub status: Status,
     /// Steht direkt am Zeichen.
-    label: String,
+    pub label: String,
     address: String,
-    title: String,
-    universes: BTreeSet<u32>,
+    pub title: String,
+    pub universes: BTreeSet<u32>,
 }
 
-type Marks = BTreeMap<String, Mark>;
+pub(super) type Marks = BTreeMap<String, Mark>;
 
 fn marks(plan: &Project, report: &DmxReport) -> Marks {
     let types = plan.type_map();
@@ -99,13 +102,14 @@ fn marks(plan: &Project, report: &DmxReport) -> Marks {
         let separator = if address.is_empty() { "" } else { ", " };
         let mark = Mark {
             at: [fixture.x, fixture.y],
+            height: fixture.z,
             status,
             label: if fixture.fid.is_empty() {
                 fixture.name.clone()
             } else {
                 fixture.fid.clone()
             },
-            title: format!("{}{separator}{address}{status_text}", full_name(fixture)),
+            title: format!("{}{separator}{address}{status_text}", fixture_name(fixture)),
             address,
             universes: kind
                 .map(|kind| universes_of(fixture, kind))
@@ -117,6 +121,7 @@ fn marks(plan: &Project, report: &DmxReport) -> Marks {
         let own = plan.lines.iter().filter(|line| line.node == node.id);
         let mark = Mark {
             at: [node.x, node.y],
+            height: node.z,
             status: Status::Node,
             label: node.name.clone(),
             address: String::new(),
@@ -130,12 +135,12 @@ fn marks(plan: &Project, report: &DmxReport) -> Marks {
 
 /// Ein Kabelweg vom Node über alle Geräte.
 #[derive(Clone, Debug, PartialEq)]
-struct Route {
+pub(super) struct Route {
     id: String,
-    stops: Vec<String>,
-    universe: u32,
-    is_faulty: bool,
-    title: String,
+    pub stops: Vec<String>,
+    pub universe: u32,
+    pub is_faulty: bool,
+    pub title: String,
 }
 
 fn routes(plan: &Project, report: &DmxReport) -> Vec<Route> {
@@ -166,8 +171,10 @@ fn routes(plan: &Project, report: &DmxReport) -> Vec<Route> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tool {
+pub(super) enum Tool {
     Move,
+    /// Nur in 3D.
+    Height,
     Cable,
 }
 
@@ -191,7 +198,7 @@ struct Press {
     is_drag: bool,
 }
 
-/// Draufsicht mit allen Geräten, Nodes und Kabeln.
+/// Alle Geräte, Nodes und Kabel, von oben oder in 3D.
 #[component]
 pub fn Map(project: Id, plan: Memo<Project>, report: Memo<DmxReport>) -> impl IntoView {
     let state = app_state();
@@ -217,6 +224,15 @@ pub fn Map(project: Id, plan: Memo<Project>, report: Memo<DmxReport>) -> impl In
     // Gibt es das gewählte Universum nicht mehr, gilt wieder „alle“.
     let focus = Memo::new(move |_| wanted.get().filter(|one| universes.read().contains(one)));
     let problem = RwSignal::new(None::<String>);
+    let is_3d = RwSignal::new(false);
+    let space = StoredValue::new_local(None::<PlanView>);
+    let show_3d = move |on: bool| {
+        problem.set(None);
+        if !on && tool.get_untracked() == Tool::Height {
+            tool.set(Tool::Move);
+        }
+        is_3d.set(on);
+    };
     let grab = RwSignal::new(None::<Grab>);
     let press = StoredValue::new(None::<Press>);
     let saving = RwSignal::new(false);
@@ -254,6 +270,10 @@ pub fn Map(project: Id, plan: Memo<Project>, report: Memo<DmxReport>) -> impl In
         })
     });
     let zoom = move |factor: f64, pixel: Option<[f64; 2]>| {
+        if is_3d.get_untracked() {
+            space.with_value(|space| space.iter().for_each(|space| space.zoom(factor)));
+            return;
+        }
         let size = size.get_untracked();
         let pixel = pixel.unwrap_or(size.map(|pixels| pixels / 2.0));
         let zoomed = view.get_untracked().zoomed(factor, pixel, size);
@@ -325,7 +345,7 @@ pub fn Map(project: Id, plan: Memo<Project>, report: Memo<DmxReport>) -> impl In
         };
         let pointer = held.view.to_plan(now, size);
         match held_thing.tool {
-            Tool::Move => {
+            Tool::Move | Tool::Height => {
                 let origin = marks
                     .read_untracked()
                     .get(&held_thing.id)
@@ -372,7 +392,17 @@ pub fn Map(project: Id, plan: Memo<Project>, report: Memo<DmxReport>) -> impl In
         spawn_local(async move {
             let result = match (&held.tool, &held.target) {
                 (Tool::Cable, Some(target)) => save_cable(state, project, &held.id, target).await,
-                _ => save_move(state, project, &plan.get_untracked(), &held).await,
+                _ => {
+                    save_move(
+                        state,
+                        project,
+                        &plan.get_untracked(),
+                        &held.id,
+                        held.at,
+                        None,
+                    )
+                    .await
+                }
             };
             // Erst jetzt loslassen, sonst springt das Gerät kurz zurück.
             grab.set(None);
@@ -423,7 +453,7 @@ pub fn Map(project: Id, plan: Memo<Project>, report: Memo<DmxReport>) -> impl In
         plan.with(|plan| {
             let nodes = count(plan.nodes.len() as i64, "Node", "Nodes");
             format!(
-                "Draufsicht mit {} und {nodes}. Alles lässt sich auch in den Listen darunter ändern.",
+                "Plan mit {} und {nodes}. Alles lässt sich auch in den Listen darunter ändern.",
                 devices(plan.fixtures.len())
             )
         })
@@ -432,11 +462,19 @@ pub fn Map(project: Id, plan: Memo<Project>, report: Memo<DmxReport>) -> impl In
 
     view! {
         <section class="map" aria-labelledby="map-title">
-            <h2 id="map-title">"Draufsicht"</h2>
+            <h2 id="map-title">"Plan"</h2>
             <div class="map-tools">
+                <fieldset class="steps">
+                    <legend class="visually-hidden">"Ansicht"</legend>
+                    <Choice name="map-view" text="Von oben" checked=move || !is_3d.get() on_choose=move |()| show_3d(false) />
+                    <Choice name="map-view" text="3D" checked=is_3d on_choose=move |()| show_3d(true) />
+                </fieldset>
                 <fieldset class="steps">
                     <legend class="visually-hidden">"Was Ziehen bewirkt"</legend>
                     <ToolChoice tool one=Tool::Move text="Verschieben" />
+                    <Show when=move || is_3d.get()>
+                        <ToolChoice tool one=Tool::Height text="Höhe ändern" />
+                    </Show>
                     <ToolChoice tool one=Tool::Cable text="Kabel ziehen" />
                 </fieldset>
                 <select
@@ -462,10 +500,31 @@ pub fn Map(project: Id, plan: Memo<Project>, report: Memo<DmxReport>) -> impl In
                     <button class="button" aria-label="Verkleinern" on:click=move |_| zoom(1.5, None)>
                         "−"
                     </button>
-                    <button class="button" on:click=move |_| chosen_view.set(None)>"Alles zeigen"</button>
+                    <button class="button" on:click=move |_| {
+                        chosen_view.set(None);
+                        space.with_value(|space| space.iter().for_each(PlanView::show_all));
+                    }>"Alles zeigen"</button>
                 </div>
             </div>
             <div class="map-area">
+            <Show when=move || is_3d.get()>
+                <Space
+                    project
+                    plan
+                    marks
+                    routes
+                    focus
+                    tool
+                    problem
+                    label=Signal::derive(summary)
+                    space
+                    on_failure=move |text| {
+                        show_3d(false);
+                        problem.set(Some(text));
+                    }
+                />
+            </Show>
+            <Show when=move || !is_3d.get()>
             <svg
                 node_ref=canvas
                 role="img"
@@ -552,6 +611,7 @@ pub fn Map(project: Id, plan: Memo<Project>, report: Memo<DmxReport>) -> impl In
                     }
                 </For>
             </svg>
+            </Show>
             // Liegt über dem Plan, damit er beim nächsten Ziehen nicht verrutscht.
             <p role="alert" class="problem">{problem}</p>
             </div>
@@ -560,12 +620,19 @@ pub fn Map(project: Id, plan: Memo<Project>, report: Memo<DmxReport>) -> impl In
                     Tool::Move => {
                         "Zieh ein Gerät oder einen Node an seine Stelle. Antippen öffnet Position und Adresse. "
                     }
+                    Tool::Height => {
+                        "Zieh ein Gerät oder einen Node nach oben oder unten. Antippen öffnet Position und Adresse. "
+                    }
                     Tool::Cable => {
                         "Zieh vom Node zum ersten Gerät und dann von Gerät zu Gerät. Antippen öffnet die Auswahl als Liste. "
                     }
                 }}
+                {move || is_3d.get().then_some("Daneben ziehen dreht die Ansicht. ")}
                 "Gefüllt heißt fertig, leer heißt Adresse oder Kabel fehlt, ein Ausrufezeichen heißt Fehler. "
-                {move || format!("Ein Kästchen ist {} m breit.", de(grid()))}
+                {move || {
+                    let cell = if is_3d.get() { floor_cell(&marks.read()) } else { grid() };
+                    format!("Ein Kästchen ist {} m breit.", de(cell))
+                }}
             </p>
         </section>
     }
@@ -574,16 +641,37 @@ pub fn Map(project: Id, plan: Memo<Project>, report: Memo<DmxReport>) -> impl In
 #[component]
 fn ToolChoice(tool: RwSignal<Tool>, one: Tool, text: &'static str) -> impl IntoView {
     view! {
+        <Choice name="map-tool" text checked=move || tool.get() == one on_choose=move |()| tool.set(one) />
+    }
+}
+
+#[component]
+fn Choice(
+    name: &'static str,
+    text: &'static str,
+    #[prop(into)] checked: Signal<bool>,
+    #[prop(into)] on_choose: Callback<()>,
+) -> impl IntoView {
+    view! {
         <label>
-            <input
-                type="radio"
-                name="map-tool"
-                prop:checked=move || tool.get() == one
-                on:change=move |_| tool.set(one)
-            />
+            <input type="radio" name=name prop:checked=checked on:change=move |_| on_choose.run(()) />
             {text}
         </label>
     }
+}
+
+/// Wie breit ein Kästchen am Boden ist, damit es nicht zu viele werden.
+pub(super) fn floor_cell(marks: &Marks) -> f64 {
+    let side = |axis: usize| {
+        let along = || marks.values().map(|mark| mark.at[axis]);
+        along().fold(f64::MIN, f64::max) - along().fold(f64::MAX, f64::min)
+    };
+    let widest = side(0).max(side(1));
+    let mut cell = 1.0;
+    while widest / cell > 40.0 {
+        cell *= 5.0;
+    }
+    cell
 }
 
 /// Das Raster hinter allem, genau so groß wie der Ausschnitt.
@@ -632,40 +720,44 @@ fn points(stops: impl IntoIterator<Item = Point>) -> String {
     stops.collect::<Vec<_>>().join(" ")
 }
 
-fn dialog_for(plan: &Project, id: &str, tool: Tool) -> Option<DmxDialog> {
+pub(super) fn dialog_for(plan: &Project, id: &str, tool: Tool) -> Option<DmxDialog> {
     if let Some(node) = plan.nodes.iter().find(|one| one.id == id) {
         return Some(DmxDialog::EditNode(node.clone()));
     }
     let fixture = plan.fixtures.iter().find(|one| one.id == id)?.clone();
     Some(match tool {
-        Tool::Move => DmxDialog::Fixture(fixture),
+        Tool::Move | Tool::Height => DmxDialog::Fixture(fixture),
         Tool::Cable => DmxDialog::Cable(fixture),
     })
 }
 
-async fn save_move(
+/// Ohne `height` bleibt die Höhe, wie sie ist.
+pub(super) async fn save_move(
     state: AppState,
     project: Id,
     plan: &Project,
-    held: &Grab,
+    id: &str,
+    [x, y]: Point,
+    height: Option<f64>,
 ) -> Result<(), String> {
-    let [x, y] = held.at;
-    if let Some(node) = plan.nodes.iter().find(|one| one.id == held.id) {
+    if let Some(node) = plan.nodes.iter().find(|one| one.id == id) {
         let new = Node {
             x,
             y,
+            z: height.unwrap_or(node.z),
             ..node.clone()
         };
-        return save(state, project, &held.id, node, &new).await;
+        return save(state, project, id, node, &new).await;
     }
-    match plan.fixtures.iter().find(|one| one.id == held.id) {
+    match plan.fixtures.iter().find(|one| one.id == id) {
         Some(fixture) => {
             let new = Fixture {
                 x,
                 y,
+                z: height.unwrap_or(fixture.z),
                 ..fixture.clone()
             };
-            save(state, project, &held.id, fixture, &new).await
+            save(state, project, id, fixture, &new).await
         }
         None => Err("Nicht gespeichert. Es wurde inzwischen gelöscht.".to_owned()),
     }
@@ -691,7 +783,12 @@ async fn save<R: Record>(
     })
 }
 
-async fn save_cable(state: AppState, project: Id, from: &str, to: &str) -> Result<(), String> {
+pub(super) async fn save_cable(
+    state: AppState,
+    project: Id,
+    from: &str,
+    to: &str,
+) -> Result<(), String> {
     let result = write::<()>(state, project, |history| {
         // Gerechnet wird auf dem neuesten Stand, auch aus anderen Tabs.
         let plan = load(history, project);

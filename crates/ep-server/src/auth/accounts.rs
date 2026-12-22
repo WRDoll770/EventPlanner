@@ -1,15 +1,16 @@
-//! Nutzerverwaltung: Konten ansehen und sperren, Rechte schalten, Protokoll.
+//! Nutzerverwaltung: Konten ansehen, sperren und löschen, Rechte schalten, Protokoll.
 //!
 //! Den Adminstatus zeigt sie nur an. Eine Adresse, um ihn zu ändern, gibt es nicht.
 
 use axum::{
     Json,
-    extract::{FromRequestParts, Query, State, rejection::QueryRejection},
+    extract::{FromRequestParts, Path, Query, State, rejection::QueryRejection},
     http::{StatusCode, request::Parts},
 };
 use ep_core::{AccountName, Id, Permission, Person};
 use ep_store::{LoginSource, PermissionChange};
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
+use tracing::info;
 
 use super::{AccountInfo, Body, SignedIn, now};
 use crate::{error::ApiError, server::AppState};
@@ -72,16 +73,16 @@ pub struct ListedName {
     name: String,
 }
 
-/// Die Namen aller Konten für alle Angemeldeten, auch gesperrter, weil deren
-/// Einträge bleiben. Rechte und Sperren sehen nur Admins.
+/// Die Namen aller Konten für alle Angemeldeten, auch gesperrter und gelöschter,
+/// weil deren Einträge bleiben. Rechte und Sperren sehen nur Admins.
 pub async fn list_names(
     State(state): State<AppState>,
     _: SignedIn,
 ) -> Result<Json<Vec<ListedName>>, ApiError> {
-    let accounts = state.store.accounts().await?;
-    let names = accounts.into_iter().map(|overview| ListedName {
-        id: overview.account.id().to_string(),
-        name: overview.name.as_str().to_owned(),
+    let accounts = state.store.account_names().await?;
+    let names = accounts.into_iter().map(|(id, name)| ListedName {
+        id: id.to_string(),
+        name: name.as_str().to_owned(),
     });
     Ok(Json(names.collect()))
 }
@@ -146,6 +147,24 @@ pub async fn set_blocked(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Meldet alle Geräte des Kontos ab und trennt offene Verbindungen. Was diese
+/// Person eingetragen hat, bleibt mit ihrem Namen.
+pub async fn delete(
+    State(state): State<AppState>,
+    Admin(admin): Admin,
+    Path(account): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let account = account.parse().map_err(|_| ApiError::UnknownAccount)?;
+    let setup = state.store.initial_setup().await?;
+    admin.check_deletion(account, &setup)?;
+    if !state.store.delete_account(account).await? {
+        return Err(ApiError::UnknownAccount);
+    }
+    state.sync.recheck_sign_ins();
+    info!("Konto {account} ist gelöscht, von {}", admin.account().id());
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LogQuery {
@@ -206,7 +225,7 @@ pub async fn permission_log(
     Ok(Json(changes.into_iter().map(LogEntry::from).collect()))
 }
 
-fn read_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Id, D::Error> {
+pub fn read_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Id, D::Error> {
     String::deserialize(deserializer)?
         .parse()
         .map_err(D::Error::custom)

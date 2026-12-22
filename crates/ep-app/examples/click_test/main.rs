@@ -1,9 +1,13 @@
 //! Klicktest für die fertige App, mit echtem Fenster auf jedem System.
 //!
-//! Er legt ein Projekt an, schließt die App, startet sie neu und sucht das
-//! Projekt. Außerdem prüft er, dass die Oberfläche sonst nichts darf. Aufruf
-//! siehe `README.md`. Die Daten liegen in einem eigenen Ordner, die der echten
+//! Er legt ohne Server ein Projekt an, schließt die App, startet sie neu und
+//! sucht das Projekt. Danach verbindet er sie mit einem Server auf diesem
+//! Rechner, übergibt das Projekt und meldet sich wieder ab. Außerdem prüft er,
+//! dass die Oberfläche sonst nichts darf. Aufruf siehe `README.md`. Die Daten liegen in einem eigenen Ordner, die der echten
 //! App bleiben unberührt.
+
+#[path = "../../tests/common/mod.rs"]
+mod common;
 
 use std::{
     env, fs,
@@ -13,16 +17,28 @@ use std::{
     time::{Duration, Instant},
 };
 
+use common::TestServer;
 use tauri::{Context, Manager, WebviewWindow};
+use tempfile::TempDir;
+use tokio::runtime::Runtime;
 
 const IDENTIFIER: &str = "io.github.wrdoll770.eventplanner.klicktest";
 /// Löscht die Daten des vorigen Klicktests.
 const CLEAR: &str = "leeren";
+/// Adresse und Einmalcode des Servers für die einzelnen Schritte.
+const SERVER: &str = "KLICKTEST_SERVER";
+const CODE: &str = "KLICKTEST_CODE";
 const LIMIT: Duration = Duration::from_secs(60);
 const HELPERS: &str = include_str!("helpers.js");
-const STEPS: [(&str, &str); 2] = [
-    ("anlegen", include_str!("create.js")),
-    ("wiederfinden", include_str!("find.js")),
+/// Lädt sich die Seite zwischendurch neu, geht es mit dem nächsten Skript weiter.
+const STEPS: [(&str, &[&str]); 4] = [
+    ("anlegen", &[include_str!("create.js")]),
+    ("wiederfinden", &[include_str!("find.js")]),
+    ("verbinden", &[include_str!("connect.js")]),
+    (
+        "abmelden",
+        &[include_str!("sign_out.js"), include_str!("signed_out.js")],
+    ),
 ];
 
 fn main() -> ExitCode {
@@ -32,16 +48,25 @@ fn main() -> ExitCode {
     if step == CLEAR {
         clear();
     }
-    let script = STEPS.iter().find(|(name, _)| *name == step);
-    run_app(script.expect("diesen Schritt gibt es nicht").1)
+    let scripts = STEPS.iter().find(|(name, _)| *name == step);
+    run_app(scripts.expect("diesen Schritt gibt es nicht").1)
 }
 
 /// Jeder Schritt läuft in einem eigenen Prozess, wie nach echtem Beenden.
 fn run_all() -> ExitCode {
     let program = env::current_exe().expect("eigener Pfad");
+    // Der Server läuft hier weiter, während die App neu startet.
+    let folder = TempDir::new().expect("Ordner für den Server");
+    let runtime = Runtime::new().expect("Laufzeit");
+    let server = runtime.block_on(TestServer::start(folder.path(), None));
     let names = STEPS.map(|(name, _)| name);
     for name in [CLEAR].into_iter().chain(names) {
-        let status = Command::new(&program).arg(name).status().expect("Start");
+        let status = Command::new(&program)
+            .arg(name)
+            .env(SERVER, &server.address)
+            .env(CODE, &server.code)
+            .status()
+            .expect("Start");
         if !status.success() {
             eprintln!("„{name}“ ist gescheitert: {status}");
             return ExitCode::FAILURE;
@@ -69,12 +94,12 @@ fn clear() -> ! {
     process::exit(0)
 }
 
-fn run_app(script: &'static str) -> ExitCode {
+fn run_app(scripts: &'static [&'static str]) -> ExitCode {
     ep_app::app()
         .setup(move |app| {
             let window = app.get_webview_window("main").expect("Fenster");
             let app = app.handle().clone();
-            thread::spawn(move || match drive(&window, script) {
+            thread::spawn(move || match drive(&window, scripts) {
                 // So wie die Person es tut. Damit endet auch die App.
                 Ok(()) => window.close().expect("Schließen"),
                 Err(problem) => {
@@ -89,20 +114,37 @@ fn run_app(script: &'static str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn drive(window: &WebviewWindow, scripts: &[&str]) -> Result<(), String> {
+    let (last, others) = scripts.split_last().expect("jeder Schritt hat ein Skript");
+    for script in others {
+        run_script(window, script, true)?;
+    }
+    run_script(window, last, false)
+}
+
 /// Startet das Skript, sobald die Seite steht, und wartet auf sein Ergebnis.
-fn drive(window: &WebviewWindow, script: &str) -> Result<(), String> {
+fn run_script(window: &WebviewWindow, script: &str, may_reload: bool) -> Result<(), String> {
+    let value = |name| env::var(name).unwrap_or_default();
+    let constants = format!(
+        "const SERVER = {:?}, CODE = {:?};",
+        value(SERVER),
+        value(CODE)
+    );
     let started = Instant::now();
     let mut has_started = false;
     let mut last = String::new();
     while started.elapsed() < LIMIT {
         thread::sleep(Duration::from_millis(200));
         if !has_started {
-            has_started = evaluate(window, "String(!!document.querySelector('h1'))")
-                .is_some_and(|answer| answer.contains("true"));
+            has_started = evaluate(
+                window,
+                "String(!!document.querySelector('h1') && window.result === undefined)",
+            )
+            .is_some_and(|answer| answer.contains("true"));
             if has_started {
                 let start = format!(
                     "window.result = 'läuft';
-                     (async () => {{ {HELPERS}\n{script} }})().then(
+                     (async () => {{ {constants}\n{HELPERS}\n{script} }})().then(
                          () => {{ window.result = 'fertig'; }},
                          (error) => {{ window.result = 'Fehler: ' + error; }});"
                 );
@@ -111,7 +153,9 @@ fn drive(window: &WebviewWindow, script: &str) -> Result<(), String> {
             continue;
         }
         last = evaluate(window, "String(window.result)").unwrap_or_default();
-        if last.contains("fertig") {
+        // Beim Neuladen verschwindet das Ergebnis des Skripts.
+        let has_reloaded = last.contains("undefined");
+        if last.contains("fertig") || has_reloaded && may_reload {
             return Ok(());
         }
         if last.contains("Fehler") {

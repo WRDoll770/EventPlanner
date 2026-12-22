@@ -23,10 +23,39 @@ pub struct LoginThrottle {
     names: HashMap<String, Attempts>,
 }
 
-#[derive(Debug)]
-struct Attempts {
+/// Fehlversuche bei einem einzelnen Passwort.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Attempts {
     count: u32,
     last: WallTime,
+}
+
+impl Attempts {
+    pub(crate) const fn none(now: WallTime) -> Self {
+        Self {
+            count: 0,
+            last: now,
+        }
+    }
+
+    /// Zählt einen Versuch oder nennt die Wartezeit, siehe [`LoginThrottle::begin`].
+    pub(crate) fn begin(&mut self, now: WallTime) -> Result<(), MustWait> {
+        // Wurde die Uhr zurückgestellt, beginnt die Wartezeit neu. Sonst dauerte
+        // sie, bis die Uhr den alten Stand wieder erreicht.
+        self.last = self.last.min(now);
+
+        let elapsed = since(self.last, now);
+        if elapsed >= FORGET_AFTER {
+            self.count = 0;
+        }
+        let wait = wait_after(self.count).saturating_sub(elapsed);
+        if !wait.is_zero() {
+            return Err(MustWait(wait));
+        }
+        self.count = self.count.saturating_add(1);
+        self.last = now;
+        Ok(())
+    }
 }
 
 impl LoginThrottle {
@@ -40,25 +69,10 @@ impl LoginThrottle {
         if !self.names.contains_key(&key) && self.names.len() >= MAX_NAMES {
             self.make_room(now);
         }
-        let attempts = self.names.entry(key).or_insert(Attempts {
-            count: 0,
-            last: now,
-        });
-        // Wurde die Uhr zurückgestellt, beginnt die Wartezeit neu. Sonst dauerte
-        // sie, bis die Uhr den alten Stand wieder erreicht.
-        attempts.last = attempts.last.min(now);
-
-        let elapsed = since(attempts.last, now);
-        if elapsed >= FORGET_AFTER {
-            attempts.count = 0;
-        }
-        let wait = wait_after(attempts.count).saturating_sub(elapsed);
-        if !wait.is_zero() {
-            return Err(MustWait(wait));
-        }
-        attempts.count = attempts.count.saturating_add(1);
-        attempts.last = now;
-        Ok(())
+        self.names
+            .entry(key)
+            .or_insert(Attempts::none(now))
+            .begin(now)
     }
 
     /// Das Passwort war richtig, frühere Fehlversuche zählen nicht mehr.

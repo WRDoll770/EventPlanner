@@ -21,6 +21,7 @@ fn login(id: Id, name: &str) -> LocalLogin {
         id,
         name: AccountName::new(name).unwrap(),
         password_hash: format!("Hash von {name}"),
+        is_temporary: false,
     }
 }
 

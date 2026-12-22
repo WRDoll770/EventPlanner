@@ -1,12 +1,18 @@
-//! Was vor der eigentlichen App kommt: Ersteinrichtung und Anmeldung.
+//! Was vor der eigentlichen App kommt: Ersteinrichtung und Anmeldung, in der
+//! Desktop-App auch die Wahl des Servers.
 
-use ep_web_store::is_desktop_app;
+use ep_web_store::{
+    app::{self as desktop_app, Place},
+    is_desktop_app,
+};
 use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
     api::{self, ApiError, ServerInfo},
     app::App,
-    form::{Field, described, focus},
+    browser::go_to,
+    form::{Field, NewPassword, NewPasswordFields, described, focus},
+    route::Route,
     session::{self, Account, Connection, Session, use_session},
     state::app_state,
     theme::ThemeChoice,
@@ -15,12 +21,22 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Step {
     Checking,
+    /// Mit einem Server oder ohne? Das fragt nur die Desktop-App.
+    Choose,
     SetUp(ServerInfo),
     SignIn(ServerInfo),
+    /// Angemeldet mit einem temporären Passwort. Vorher geht nichts anderes.
+    ReplacePassword(Account),
     Unreachable,
+    /// Direkt nach der Ersteinrichtung.
+    OfferLoginService,
     /// `None` heißt, dass es hier keinen Server gibt.
     Open(Option<Account>),
 }
+
+/// Öffnet die Wahl des Servers.
+#[derive(Clone, Copy)]
+pub struct ChooseServer(pub Callback<()>);
 
 /// Entscheidet, ob sich erst jemand anmelden muss.
 #[component]
@@ -31,6 +47,8 @@ pub fn Access() -> impl IntoView {
         Some(account) => Step::Open(Some(account)),
         None => Step::Checking,
     });
+    // Damit die Person das temporäre Passwort nicht gleich noch einmal eintippt.
+    let typed = RwSignal::new(String::new());
     let check = move || {
         step.set(Step::Checking);
         spawn_local(async move { step.set(next_step().await) });
@@ -38,29 +56,59 @@ pub fn Access() -> impl IntoView {
     if step.get_untracked() == Step::Checking {
         check();
     }
+    provide_context(ChooseServer(Callback::new(move |()| {
+        step.set(Step::Choose)
+    })));
     move || match step.get() {
         Step::Checking => view! {
             <main class="gate"><p class="empty">"Wird geladen …"</p></main>
         }
         .into_any(),
+        Step::Choose => view! { <Choose step /> }.into_any(),
         Step::SetUp(info) => view! { <SetUp info step /> }.into_any(),
-        Step::SignIn(info) => view! { <SignIn info step /> }.into_any(),
+        Step::SignIn(info) => view! { <SignIn info step password=typed /> }.into_any(),
+        Step::ReplacePassword(account) => {
+            view! { <ReplacePassword account step typed /> }.into_any()
+        }
         Step::Unreachable => {
             document().set_title("Server nicht erreichbar, Event Planner");
             view! {
                 <Gate title="Der Server ist nicht erreichbar">
                     <p>
-                        "In diesem Browser ist niemand angemeldet. Dafür braucht es einmal eine "
-                        "Verbindung zum Server, danach geht es auch offline."
+                        {if is_desktop_app() { "Auf diesem Rechner" } else { "In diesem Browser" }}
+                        " ist niemand angemeldet. Dafür braucht es einmal eine Verbindung zum "
+                        "Server, danach geht es auch offline."
                     </p>
                     <button class="button primary" on:click=move |_| check()>
                         "Noch einmal versuchen"
                     </button>
+                    <ServerLine step />
+                </Gate>
+            }
+            .into_any()
+        }
+        Step::OfferLoginService => {
+            document().set_title("Server eingerichtet, Event Planner");
+            let go_on = move || spawn_local(async move { step.set(next_step().await) });
+            let set_up_now = move |_| {
+                go_to(Route::LoginService);
+                go_on();
+            };
+            view! {
+                <Gate title="Der Server ist eingerichtet">
+                    <p>
+                        "Hat dein Team Konten in Keycloak? Dann können sich alle damit anmelden. "
+                        "Sonst legst du die Konten unter „Personen“ selbst an."
+                    </p>
+                    <button class="button primary" on:click=set_up_now>"Keycloak einrichten"</button>
+                    <button class="button" on:click=move |_| go_on()>"Später"</button>
+                    <p class="hint">"Du findest die Einrichtung jederzeit unter „Personen“."</p>
                 </Gate>
             }
             .into_any()
         }
         Step::Open(account) => {
+            typed.set(String::new());
             provide_context(Session::start(account));
             view! { <App /> }.into_any()
         }
@@ -68,11 +116,13 @@ pub fn Access() -> impl IntoView {
 }
 
 async fn next_step() -> Step {
-    // Die Desktop-App hat noch keinen Server, und ihre eigene Adresse ist keiner.
-    if is_desktop_app() {
-        return Step::Open(None);
+    if is_desktop_app()
+        && let Some(step) = desktop_step().await
+    {
+        return step;
     }
     match api::session().await {
+        Ok(info) if info.needs_new_password => Step::ReplacePassword(info.account),
         Ok(info) => {
             session::remember(&info.account, info.is_admin);
             Step::Open(Some(info.account))
@@ -92,6 +142,98 @@ async fn next_step() -> Step {
     }
 }
 
+/// `None`, wenn erst der Server gefragt werden muss.
+async fn desktop_step() -> Option<Step> {
+    Some(match desktop_app::overview(0).await.map(|now| now.place) {
+        Ok(Place::Undecided) => Step::Choose,
+        Ok(Place::Local) => Step::Open(None),
+        Ok(Place::SignedOut { .. }) => return None,
+        Ok(Place::SignedIn {
+            id, name, is_admin, ..
+        }) => {
+            let account = Account {
+                id: id.parse().ok()?,
+                name,
+            };
+            session::remember(&account, is_admin);
+            Step::Open(Some(account))
+        }
+        // Dann lassen sich auch die Daten nicht öffnen. Die Seite zeigt den Grund.
+        Err(_) => Step::Open(None),
+    })
+}
+
+const ADDRESS: &str = "server-address";
+
+/// Die erste Frage in der Desktop-App. Später führt die Seitenleiste hierher.
+#[component]
+fn Choose(step: RwSignal<Step>) -> impl IntoView {
+    document().set_title("Mit oder ohne Server, Event Planner");
+    let address = RwSignal::new(String::new());
+    let problem = RwSignal::new(None::<String>);
+    let sending = RwSignal::new(false);
+    let choose = move |address: Option<String>| {
+        if sending.get_untracked() {
+            return;
+        }
+        sending.set(true);
+        problem.set(None);
+        spawn_local(async move {
+            let result = desktop_app::connect(address.as_deref()).await;
+            sending.set(false);
+            match result {
+                Ok(()) => step.set(next_step().await),
+                Err(error) => {
+                    problem.set(Some(error.to_string()));
+                    focus(ADDRESS);
+                }
+            }
+        });
+    };
+    let on_submit = move |event: ev::SubmitEvent| {
+        event.prevent_default();
+        choose(Some(address.get_untracked()));
+    };
+    view! {
+        <Gate title="Mit oder ohne Server arbeiten?">
+            <p>"Du kannst das später ändern. Was auf diesem Rechner liegt, bleibt in jedem Fall."</p>
+            <form novalidate on:submit=on_submit>
+                <Field id=ADDRESS label="Adresse des Servers" error=problem>
+                    <input id=ADDRESS type="url" autocomplete="url" placeholder="planer.example.com" {..described(ADDRESS, problem.into())} bind:value=address />
+                </Field>
+                <button type="submit" class="button primary" disabled=sending>"Mit Server verbinden"</button>
+            </form>
+            <p>
+                "Ohne Server liegen deine Projekte nur auf diesem Rechner. Später wählst du aus, "
+                "welche davon auf einen Server kommen."
+            </p>
+            <button type="button" class="button" disabled=sending on:click=move |_| choose(None)>
+                "Ohne Server arbeiten"
+            </button>
+        </Gate>
+    }
+}
+
+/// Zeigt in der Desktop-App den gewählten Server und lässt ihn ändern.
+#[component]
+fn ServerLine(step: RwSignal<Step>) -> impl IntoView {
+    let server = RwSignal::new(String::new());
+    is_desktop_app().then(|| {
+        spawn_local(async move {
+            let place = desktop_app::overview(0).await.map(|now| now.place);
+            if let Ok(Place::SignedOut { server: address }) = place {
+                server.set(address);
+            }
+        });
+        view! {
+            <p class="hint">"Server: " {server}</p>
+            <button type="button" class="button" on:click=move |_| step.set(Step::Choose)>
+                "Anderer Server oder ohne Server"
+            </button>
+        }
+    })
+}
+
 #[component]
 fn Gate(title: &'static str, children: Children) -> impl IntoView {
     view! {
@@ -107,13 +249,11 @@ fn Gate(title: &'static str, children: Children) -> impl IntoView {
 const CODE: &str = "setup-code";
 const NAME: &str = "login-name";
 const PASSWORD: &str = "login-password";
-const REPEATED: &str = "login-password-repeated";
 
 #[component]
-fn SignIn(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
+fn SignIn(info: ServerInfo, step: RwSignal<Step>, password: RwSignal<String>) -> impl IntoView {
     document().set_title("Anmelden, Event Planner");
     let name = RwSignal::new(String::new());
-    let password = RwSignal::new(String::new());
     let problem = RwSignal::new(None::<String>);
     let sending = RwSignal::new(false);
     let no_error = Signal::derive(|| None::<String>);
@@ -149,14 +289,94 @@ fn SignIn(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
                 <p role="alert" class="problem">{problem}</p>
                 <button type="submit" class="button primary" disabled=sending>"Anmelden"</button>
             </form>
-            {info
-                .has_oidc
+            {(info.has_oidc && is_desktop_app())
+                .then(|| {
+                    view! {
+                        <p class="hint">
+                            "Mit dem Konto deines Teams kannst du dich bisher nur im Browser anmelden."
+                        </p>
+                    }
+                })}
+            {(info.has_oidc && !is_desktop_app())
                 .then(|| {
                     view! {
                         <a class="button" href=api::OIDC_LOGIN>"Mit dem Konto deines Teams anmelden"</a>
                     }
                 })}
             <p class="hint">"Passwort vergessen? Ein Admin kann ein neues setzen."</p>
+            <ServerLine step />
+        </Gate>
+    }
+}
+
+/// Ersetzt das temporäre Passwort durch ein eigenes.
+#[component]
+fn ReplacePassword(
+    account: Account,
+    step: RwSignal<Step>,
+    typed: RwSignal<String>,
+) -> impl IntoView {
+    document().set_title("Eigenes Passwort setzen, Event Planner");
+    // Nach dem Neuladen der Seite ist es nicht mehr bekannt.
+    let must_type = typed.read_untracked().is_empty();
+    let new_password = NewPassword::default();
+    let problem = RwSignal::new(None::<String>);
+    let sending = RwSignal::new(false);
+    let no_error = Signal::derive(|| None::<String>);
+
+    let on_submit = move |event: ev::SubmitEvent| {
+        event.prevent_default();
+        problem.set(None);
+        let Some(password) = new_password.check() else {
+            return;
+        };
+        if sending.get_untracked() {
+            return;
+        }
+        sending.set(true);
+        spawn_local(async move {
+            let result = api::change_password(&typed.get_untracked(), &password).await;
+            sending.set(false);
+            match result {
+                Ok(()) => step.set(next_step().await),
+                Err(error) => problem.set(Some(error.text())),
+            }
+        });
+    };
+    let sign_out = move |_| {
+        spawn_local(async move {
+            match api::sign_out().await {
+                Ok(()) => {
+                    typed.set(String::new());
+                    step.set(next_step().await);
+                }
+                Err(error) => problem.set(Some(error.text())),
+            }
+        });
+    };
+    view! {
+        <Gate title="Eigenes Passwort setzen">
+            <p>
+                "Hallo " <b>{account.name}</b>
+                ", dein Passwort ist nur temporär. Wähl jetzt ein eigenes, das nur du kennst. "
+                "Danach geht es weiter."
+            </p>
+            <form novalidate on:submit=on_submit>
+                {must_type
+                    .then(|| {
+                        view! {
+                            <Field id=PASSWORD label="Temporäres Passwort" error=no_error>
+                                <input id=PASSWORD type="password" autocomplete="current-password" bind:value=typed />
+                            </Field>
+                        }
+                    })}
+                <NewPasswordFields input=new_password />
+                <p role="alert" class="problem">{problem}</p>
+                <button type="submit" class="button primary" disabled=sending>
+                    "Speichern und weiter"
+                </button>
+            </form>
+            <button class="button" on:click=sign_out>"Abmelden"</button>
         </Gate>
     }
 }
@@ -167,9 +387,7 @@ fn SetUp(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
     document().set_title("Server einrichten, Event Planner");
     let code = RwSignal::new(String::new());
     let name = RwSignal::new(String::new());
-    let password = RwSignal::new(String::new());
-    let repeated = RwSignal::new(String::new());
-    let repeated_error = RwSignal::new(None::<String>);
+    let new_password = NewPassword::default();
     let problem = RwSignal::new(None::<String>);
     let sending = RwSignal::new(false);
     let no_error = Signal::derive(|| None::<String>);
@@ -177,18 +395,15 @@ fn SetUp(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
     let on_submit = move |event: ev::SubmitEvent| {
         event.prevent_default();
         problem.set(None);
-        let differs = password.get_untracked() != repeated.get_untracked();
-        repeated_error.set(differs.then(|| "Die Passwörter sind verschieden.".to_owned()));
-        if differs {
-            return focus(REPEATED);
-        }
+        let Some(password) = new_password.check() else {
+            return;
+        };
         if sending.get_untracked() {
             return;
         }
         sending.set(true);
         spawn_local(async move {
             let (code, name) = (code.get_untracked(), name.get_untracked());
-            let password = password.get_untracked();
             let result = api::set_up(code.trim(), &name, &password).await;
             sending.set(false);
             if let Err(error) = result {
@@ -196,6 +411,9 @@ fn SetUp(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
                 return;
             }
             step.set(match api::sign_in(&name, &password).await {
+                // Beim nächsten Öffnen der Seite kommt die Frage nicht noch einmal. In der
+                // Desktop-App geht die Einrichtung nicht.
+                Ok(()) if !info.has_oidc && !is_desktop_app() => Step::OfferLoginService,
                 Ok(()) => next_step().await,
                 // Der Admin ist angelegt, nur das Anmelden fehlt noch.
                 Err(_) => Step::SignIn(ServerInfo {
@@ -218,16 +436,22 @@ fn SetUp(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
                 <Field id=NAME label="Name" error=no_error>
                     <input id=NAME autocomplete="username" autocapitalize="none" bind:value=name />
                 </Field>
-                <Field id=PASSWORD label="Passwort, mindestens 12 Zeichen" error=no_error>
-                    <input id=PASSWORD type="password" autocomplete="new-password" bind:value=password />
-                </Field>
-                <Field id=REPEATED label="Passwort wiederholen" error=repeated_error>
-                    <input id=REPEATED type="password" autocomplete="new-password" {..described(REPEATED, repeated_error.into())} bind:value=repeated />
-                </Field>
+                <NewPasswordFields input=new_password />
                 <p role="alert" class="problem">{problem}</p>
                 <button type="submit" class="button primary" disabled=sending>"Einrichten"</button>
             </form>
         </Gate>
+    }
+}
+
+/// Steht statt einer Seite, die gerade nicht geht.
+#[component]
+pub fn Locked(#[prop(into)] text: String) -> impl IntoView {
+    view! {
+        <div class="empty">
+            <h2>"Gerade gesperrt"</h2>
+            <p>{text}</p>
+        </div>
     }
 }
 
@@ -238,8 +462,17 @@ pub fn ConnectionHint() -> impl IntoView {
     let session = use_session();
     let state = app_state();
     let sign_in_again = move |_| {
-        session::forget();
-        let _ = window().location().reload();
+        spawn_local(async move {
+            if is_desktop_app()
+                && let Err(error) = api::sign_out().await
+            {
+                // Sonst öffnete die App beim Neuladen wieder dasselbe Konto.
+                state.alert.set(Some(error.text()));
+                return;
+            }
+            session::forget();
+            let _ = window().location().reload();
+        });
     };
     let trust = move |_| {
         spawn_local(async move {
@@ -255,7 +488,8 @@ pub fn ConnectionHint() -> impl IntoView {
             view! {
                 <div class="alert" role="alert">
                     <p>
-                        "Du bist nicht mehr angemeldet. Deine Einträge bleiben in diesem Browser, "
+                        "Du bist nicht mehr angemeldet. Deine Einträge bleiben "
+                        {if is_desktop_app() { "auf diesem Rechner, " } else { "in diesem Browser, " }}
                         "bis du dich wieder anmeldest."
                     </p>
                     <button class="button" on:click=sign_in_again>"Neu anmelden"</button>

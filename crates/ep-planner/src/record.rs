@@ -356,7 +356,7 @@ impl Record for Line {
 }
 
 // Auch das steht in gespeicherten Änderungen und darf sich nicht ändern.
-const BY_HAND: &str = "hand";
+pub(crate) const BY_HAND: &str = "hand";
 const AUTOMATIC: &str = "auto";
 const UNKNOWN: &str = "-";
 
@@ -369,7 +369,7 @@ fn trade_name(trade: Trade) -> &'static str {
     }
 }
 
-fn read_trade(name: &str) -> Trade {
+pub(crate) fn read_trade(name: &str) -> Trade {
     match name {
         "light" => Trade::Light,
         "sound" => Trade::Sound,
@@ -378,7 +378,7 @@ fn read_trade(name: &str) -> Trade {
     }
 }
 
-fn read_patch(text: &str) -> Option<Patch> {
+pub(crate) fn read_patch(text: &str) -> Option<Patch> {
     let (universe, address) = text.split_once('.')?;
     Some(Patch {
         universe: universe.parse().ok()?,
@@ -396,7 +396,7 @@ fn position(metres: [f64; 3]) -> Value {
     }
 }
 
-fn read_position(value: Option<&Value>) -> [f64; 3] {
+pub(crate) fn read_position(value: Option<&Value>) -> [f64; 3] {
     let position = read_text(value);
     let mut parts = position
         .split('/')

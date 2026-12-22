@@ -13,11 +13,12 @@ use std::{
 use ep_server::{
     BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, Copier, DataDir, OidcSettings, SetupCode,
     Website, backup,
-    backup::{BackupKey, Backups},
+    backup::{BackupKey, BackupStatus, Backups},
     backup_is_needed, listen_address, open_database, query_health, reset_admin_password, router,
-    serve, watch_oidc_logins,
+    serve, watch_oidc_logins, with_causes,
 };
 use ep_store::{FileLimits, FileStore};
+use ep_sync::client::device_key;
 use tokio::{net::TcpListener, time::timeout};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -132,6 +133,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
         }
     }
     let store = open_database(&data, VERSION).await?;
+    // Entstünde der Schlüssel erst beim ersten Verbinden, könnte er im ersten
+    // Backup fehlen. Nach dem Einspielen hielten die Geräte den Server dann für
+    // einen fremden.
+    device_key(&store).await?;
     let listener = bind(config.listen).await?;
     info!(
         version = VERSION,
@@ -152,6 +157,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
     if backups.is_none() {
         warn!("Es gibt keine Backups, weil {BACKUP_KEY} fehlt. Siehe docs/backup.md");
     }
+    let backup_status = match &backups {
+        Some(backups) => backups.status(),
+        None => Arc::new(BackupStatus::not_configured()),
+    };
     let backup_task = tokio::spawn(async move {
         if let Some(backups) = backups {
             backups.run_daily().await;
@@ -160,7 +169,13 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let oidc = OidcSettings::open(store.clone(), &config.data_dir, config.oidc).await?;
     let watch = tokio::spawn(watch_oidc_logins(oidc.clone()));
     let copier = Copier::new(store.clone(), files);
-    let router = router(store.clone(), setup_code, oidc, Arc::clone(&copier));
+    let router = router(
+        store.clone(),
+        setup_code,
+        oidc,
+        Arc::clone(&copier),
+        backup_status,
+    );
     let copying = tokio::spawn(async move { copier.run().await });
     let shutdown = async move {
         shutdown.await;
@@ -241,15 +256,4 @@ fn stop_signal() -> io::Result<impl Future<Output = ()> + Send + 'static> {
     Ok(async move {
         interrupt.recv().await;
     })
-}
-
-fn with_causes(error: &dyn Error) -> String {
-    let mut text = error.to_string();
-    let mut cause = error.source();
-    while let Some(error) = cause {
-        text.push_str(": ");
-        text.push_str(&error.to_string());
-        cause = error.source();
-    }
-    text
 }

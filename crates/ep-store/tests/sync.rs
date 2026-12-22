@@ -271,6 +271,26 @@ async fn refused_entries_stay_visible_until_the_person_discards_them() {
 }
 
 #[tokio::test]
+async fn only_unconfirmed_decisions_can_be_discarded() {
+    let directory = TempDir::new().unwrap();
+    let (server, device) = (
+        open(&directory, "server.db").await,
+        open(&directory, "device.db").await,
+    );
+    let (sent, waiting) = (decision(5, Scope::Deletion), decision(6, Scope::Deletion));
+    device.save_decision(&sent).await.unwrap();
+    let confirmations = confirmed(&server, &[Entry::Decision(sent.clone())]).await;
+    device.confirm(&confirmations).await.unwrap();
+    device.save_decision(&waiting).await.unwrap();
+
+    device.discard_decision(&sent).await.unwrap();
+    device.discard_decision(&waiting).await.unwrap();
+    let state = device.snapshot().await.unwrap();
+    assert_eq!(state.decisions.iter().collect::<Vec<_>>(), [&sent]);
+    assert_eq!(state.pending_decisions, []);
+}
+
+#[tokio::test]
 async fn confirmation_outweighs_a_refusal() {
     let directory = TempDir::new().unwrap();
     let (server, device) = (
@@ -302,7 +322,8 @@ async fn starting_over_brings_back_the_original_entries() {
     let confirmations = confirmed(&server, &entries).await;
     device.confirm(&confirmations).await.unwrap();
 
-    device.forget_confirmations().await.unwrap();
+    // Ein älterer Server, der frühere Bestätigungen nicht zurücknimmt.
+    device.start_over(None).await.unwrap();
     assert_eq!(device.last_confirmation().await.unwrap(), None);
     assert_eq!(device.outgoing(KIM, DEVICE).await.unwrap(), entries);
     device.confirm(&confirmations).await.unwrap();
@@ -310,6 +331,91 @@ async fn starting_over_brings_back_the_original_entries() {
         device.snapshot().await.unwrap(),
         server.snapshot().await.unwrap()
     );
+}
+
+/// Der Server hat ein Backup eingespielt und kennt nur noch den ersten Eintrag.
+#[tokio::test]
+async fn former_confirmations_bring_entries_back_unchanged() {
+    let directory = TempDir::new().unwrap();
+    let (server, restored, device) = (
+        open(&directory, "server.db").await,
+        open(&directory, "restored.db").await,
+        open(&directory, "device.db").await,
+    );
+    let mut foreign = change(5, 6);
+    foreign.timestamp = Timestamp::from_parts(foreign.timestamp.time(), 0, Id::from_u128(0xb));
+    let entries = [
+        Entry::Change(change(1, 3)),
+        Entry::Change(change(2, 9_000)),
+        Entry::Change(foreign),
+        Entry::Decision(decision(7, Scope::Deletion)),
+    ];
+    let confirmations = confirmed(&server, &entries).await;
+    device.confirm(&confirmations).await.unwrap();
+    let before = device.snapshot().await.unwrap();
+    let known = confirmed(&restored, &entries[..1]).await;
+
+    let (old, new) = (Id::from_u128(1), Id::from_u128(2));
+    device.follow_data_state(old).await.unwrap();
+    device.start_over(Some(new)).await.unwrap();
+    assert_eq!(device.data_state().await.unwrap(), Some(new));
+    assert_eq!(device.last_confirmation().await.unwrap(), None);
+    // Für die Person ändert sich nichts, und nichts gilt als ungesendet.
+    assert_eq!(device.snapshot().await.unwrap(), before);
+    assert_eq!(device.outgoing(KIM, DEVICE).await.unwrap(), []);
+    let former = device.former_confirmations(10).await.unwrap();
+    assert_eq!(former, confirmations);
+
+    device.confirm(&known).await.unwrap();
+    // Ein zweiter Neubeginn mittendrin verliert davon nichts.
+    device.start_over(Some(old)).await.unwrap();
+    device.confirm(&known).await.unwrap();
+    let missing = device.former_confirmations(10).await.unwrap();
+    assert_eq!(missing, confirmations[1..]);
+
+    let sign = |_: &Accepted, _: &Signature, _: Place| Signature::from_bytes([3]);
+    for _ in 0..2 {
+        // Auch doppelt darf etwas zurückkommen.
+        let term = Term::default();
+        let outcomes = restored.readmit(&missing, term, &sign).await.unwrap();
+        let again: Vec<_> = outcomes.into_iter().map(Result::unwrap).collect();
+        device.confirm(&again).await.unwrap();
+        assert_eq!(restored.last_number().await.unwrap(), 4);
+    }
+    assert_eq!(device.former_confirmations(10).await.unwrap(), []);
+    // Auch die damals berichtigte Zeit und das Recht zu entscheiden bleiben.
+    assert_eq!(restored.snapshot().await.unwrap(), before);
+    assert_eq!(device.snapshot().await.unwrap(), before);
+}
+
+#[tokio::test]
+async fn former_entries_can_be_refused_or_dropped() {
+    let directory = TempDir::new().unwrap();
+    let (server, device) = (
+        open(&directory, "server.db").await,
+        open(&directory, "device.db").await,
+    );
+    let entries = [
+        Entry::Change(change(1, 9_000)),
+        Entry::Decision(decision(9_001, Scope::Deletion)),
+    ];
+    let confirmations = confirmed(&server, &entries).await;
+    device.confirm(&confirmations).await.unwrap();
+    device.start_over(Some(Id::from_u128(1))).await.unwrap();
+
+    let refusal = Refusal::AlreadyDecided;
+    device.refuse(&entries[1], refusal).await.unwrap();
+    let refused = device.refused().await.unwrap();
+    assert_eq!(refused, [(entries[1].clone(), refusal)]);
+    assert_eq!(device.snapshot().await.unwrap().decisions.iter().count(), 0);
+
+    device.drop_former(&confirmations[..1]).await.unwrap();
+    assert_eq!(device.former_confirmations(10).await.unwrap(), []);
+    assert_eq!(device.outgoing(KIM, DEVICE).await.unwrap(), entries[..1]);
+    // Jetzige Bestätigungen gehen dabei nicht verloren.
+    device.confirm(&confirmations[..1]).await.unwrap();
+    device.drop_former(&confirmations[..1]).await.unwrap();
+    assert_eq!(device.outgoing(KIM, DEVICE).await.unwrap(), []);
 }
 
 #[tokio::test]

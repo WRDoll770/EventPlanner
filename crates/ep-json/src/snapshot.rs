@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::{DecisionEntry, Entry};
 use ep_core::{
     ChangeContent, Choice, ConflictView, Decision, Decisions, Denied, History, Id, ObjectRef,
     Permission, Refusal, Rejected, TimestampsExhausted, WallTime,
 };
-use ep_json::{DecisionEntry, Entry};
 
 /// Wer dieses Gerät benutzt und was er über andere weiß.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -53,7 +53,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub(crate) fn new(
+    pub fn new(
         account: Account,
         changes: impl IntoIterator<Item = Entry>,
         decisions: impl IntoIterator<Item = DecisionEntry>,
@@ -73,7 +73,7 @@ impl Snapshot {
     }
 
     /// Danach ist [`Snapshot::refresh`] nötig.
-    pub(crate) fn add(&mut self, entry: Entry) {
+    pub fn add(&mut self, entry: Entry) {
         if let Some(refusal) = entry.state.refusal {
             self.refused.push((entry.change.content, refusal));
             return;
@@ -92,7 +92,7 @@ impl Snapshot {
     }
 
     /// Danach ist [`Snapshot::refresh`] nötig.
-    pub(crate) fn add_decision(&mut self, entry: DecisionEntry) {
+    pub fn add_decision(&mut self, entry: DecisionEntry) {
         if entry.confirmed {
             self.confirmed.insert_confirmed(entry.decision);
         } else if let Some(refusal) = entry.state.refusal {
@@ -104,7 +104,7 @@ impl Snapshot {
     }
 
     /// Berechnet neu, was gilt.
-    pub(crate) fn refresh(&mut self) {
+    pub fn refresh(&mut self) {
         let may_resolve = |change: &ChangeContent| self.may_resolve.contains(&change.id);
         (self.decisions, self.rejected) = self.confirmed.with_pending(
             &self.history,
@@ -138,6 +138,11 @@ impl Snapshot {
         ))
     }
 
+    /// Durfte, wer diese Änderung schrieb, Konflikte entscheiden, soweit bekannt?
+    pub(crate) fn could_resolve(&self, change: &ChangeContent) -> bool {
+        self.may_resolve.contains(&change.id)
+    }
+
     /// Wartet diese Entscheidung noch auf den Hauptserver?
     pub fn is_pending(&self, decision: &Decision) -> bool {
         self.pending.contains(decision)
@@ -148,7 +153,7 @@ impl Snapshot {
     /// Jede Frage muss noch genau so offen sein, wie die Person sie gesehen hat,
     /// sonst gilt keine der Antworten. Beantwortet eine davon weitere mit, etwa
     /// weil das Objekt gelöscht wird, fehlen diese im Ergebnis.
-    pub(crate) fn decide(
+    pub fn decide(
         &self,
         choices: &[Choice],
         now: WallTime,
@@ -187,9 +192,8 @@ impl Snapshot {
 mod tests {
     use ep_core::{Action, Answer, Change, Field, Value};
 
-    use ep_json::SyncState;
-
     use super::*;
+    use crate::SyncState;
 
     const ME: Id = Id::from_u128(3);
     const KIM: Id = Id::from_u128(4);
@@ -219,6 +223,7 @@ mod tests {
             confirmed,
             may_resolve: false,
             state: SyncState::default(),
+            receipt: None,
         }
     }
 
@@ -286,6 +291,9 @@ mod tests {
             decision: decision.clone(),
             confirmed: false,
             state: SyncState::default(),
+            signature: None,
+            may_resolve: false,
+            receipt: None,
         };
         let decided = Snapshot::new(me(true), changes, [entry]);
         assert_eq!(current_name(&decided), name("Kims"));
@@ -355,6 +363,9 @@ mod tests {
                 refusal: Some(Refusal::MissingPermission(permission)),
                 ..SyncState::default()
             },
+            signature: None,
+            may_resolve: false,
+            receipt: None,
         };
         let snapshot = Snapshot::new(me(true), entries, [refused]);
         let reason = Rejected::Denied(Denied::MissingPermission(permission));
