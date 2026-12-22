@@ -364,7 +364,7 @@ async fn keys_are_stored_once_and_private() {
 }
 
 /// SQLite lässt Schreiber nicht der Reihe nach an die Datenbank. Bei viel
-/// Andrang ginge einer sonst nach fünf Sekunden mit einem Fehler leer aus.
+/// Andrang ginge einer sonst irgendwann mit einem Fehler leer aus.
 #[tokio::test(flavor = "multi_thread")]
 async fn many_slow_writers_all_get_their_turn() {
     const WRITERS: u128 = 80;

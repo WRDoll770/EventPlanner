@@ -18,8 +18,8 @@ impl Store {
     /// Wartet, bis diese Anfrage an der Reihe ist, und beginnt zu schreiben.
     ///
     /// SQLite sperrt zwar selbst, lässt Wartende aber nicht der Reihe nach dran.
-    /// Bei viel Andrang bekäme einer nach fünf Sekunden einen Fehler. Diese
-    /// Frist gilt so nur noch gegenüber anderen Programmen.
+    /// Bei viel Andrang liefe für einen die Wartezeit ab und er bekäme einen
+    /// Fehler. Sie gilt so nur noch gegenüber anderen Programmen.
     ///
     /// Gesperrt wird vor dem Lesen. Was die Transaktion liest, kann deshalb
     /// niemand ändern, bevor sie fertig ist.
