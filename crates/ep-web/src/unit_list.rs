@@ -1,4 +1,4 @@
-use ep_core::{Day, Id, Inventory, StockUnit};
+use ep_core::{Day, Id, Inventory, StockUnit, UnitField};
 use leptos::prelude::*;
 
 use crate::{
@@ -70,6 +70,7 @@ fn row(unit: &StockUnit, today: Day) -> impl IntoView + use<> {
     // Ohne Seriennummer steht die Bemerkung schon als Name da.
     let note = (!unit.serial_number.is_empty()).then(|| unit.note.clone());
     let label = format!("Gerät bearbeiten: {name}");
+    let history_label = format!("Verlauf: {name}");
     let object = StockUnit::object(unit.id);
     let unit = unit.clone();
     view! {
@@ -81,9 +82,15 @@ fn row(unit: &StockUnit, today: Day) -> impl IntoView + use<> {
                 <span class="note-text">{note}</span>
                 <OpenHint object />
             </span>
-            <button class="button" aria-label=label on:click=move |_| {
-                state.dialog.set(Some(Dialog::EditUnit(unit.clone())));
-            }>"Bearbeiten"</button>
+            <span class="row-actions">
+                <button class="button" aria-label=history_label on:click=move |_| {
+                    let fields = UnitField::ALL.map(UnitField::to_field).into();
+                    state.dialog.set(Some(Dialog::History(object, fields)));
+                }>"Verlauf"</button>
+                <button class="button" aria-label=label on:click=move |_| {
+                    state.dialog.set(Some(Dialog::EditUnit(unit.clone())));
+                }>"Bearbeiten"</button>
+            </span>
         </li>
     }
 }
