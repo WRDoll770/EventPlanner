@@ -4,7 +4,7 @@ use ep_core::{
     Action, Choice, Decision, DeletedObject, Field, History, Id, Inventory, ObjectRef,
     PackingEntry, Project, Rejected, StockItem, StockUnit, Task, WikiPage,
 };
-use ep_web_store::{LocalStore, Snapshot, StoreError};
+use ep_web_store::{Account, LocalStore, Snapshot, StoreError};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
 use crate::{
@@ -85,6 +85,8 @@ pub struct AppState {
     pub deleted: Memo<Vec<DeletedObject>>,
     /// Kennung dieses Browsers, um eigene Löschungen zu erkennen.
     pub device: Memo<Option<Id>>,
+    /// Wer diesen Browser benutzt, und die Namen der anderen.
+    pub account: Memo<Account>,
     /// Objekte, die noch auf keinem Hauptserver liegen.
     pub waiting: Memo<usize>,
     pub protection: RwSignal<Protection>,
@@ -160,6 +162,12 @@ impl AppState {
                 data.with(|data| match data {
                     Data::Ready(snapshot) => snapshot.device,
                     _ => None,
+                })
+            }),
+            account: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => snapshot.account.clone(),
+                    _ => Account::default(),
                 })
             }),
             waiting: Memo::new(move |_| {

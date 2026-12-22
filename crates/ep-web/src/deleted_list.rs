@@ -1,5 +1,5 @@
-use ep_core::{DeletedContent, DeletedObject, Id, Inventory, PackingEntry, Project};
-use ep_web_store::is_desktop_app;
+use ep_core::{ChangeContent, DeletedContent, DeletedObject, Id, Inventory, PackingEntry, Project};
+use ep_web_store::{Account, is_desktop_app};
 use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{
@@ -65,11 +65,12 @@ pub fn DeletedList() -> impl IntoView {
             let inventory = state.inventory.read();
             let projects = state.projects.read();
             let device = state.device.get();
+            let account = state.account.read();
             let rows = deleted
                 .into_iter()
                 .map(|deleted| {
                     let texts = Texts::new(&deleted.content, &inventory, &projects);
-                    let when = when_and_where(&deleted, device);
+                    let when = when_and_who(&deleted.deletion, device, &account);
                     row(deleted, texts, when, restoring, restore)
                 })
                 .collect_view();
@@ -119,17 +120,28 @@ fn row(
     }
 }
 
-/// Namen gibt es erst mit der Anmeldung. Bis dahin steht hier nur, ob es dieses
-/// Gerät war.
-fn when_and_where(deleted: &DeletedObject, device: Option<Id>) -> String {
-    let when = local_time(deleted.deletion.timestamp.time())
-        .map_or(String::new(), |time| format!(" am {time}"));
-    let place = match Some(deleted.deletion.device()) == device {
-        true if is_desktop_app() => "auf diesem Rechner",
-        true => "in diesem Browser",
-        false => "auf einem anderen Gerät",
+fn when_and_who(deletion: &ChangeContent, device: Option<Id>, account: &Account) -> String {
+    let when =
+        local_time(deletion.timestamp.time()).map_or(String::new(), |time| format!(" am {time}"));
+    let here = if is_desktop_app() {
+        "auf diesem Rechner"
+    } else {
+        "in diesem Browser"
     };
-    format!("Gelöscht{when} {place}")
+    format!(
+        "Gelöscht{when} {}",
+        by_whom(deletion, device, account, here)
+    )
+}
+
+/// Ohne Server gibt es keine Namen. Dann steht hier nur, ob es dieses Gerät war.
+fn by_whom(deletion: &ChangeContent, device: Option<Id>, account: &Account, here: &str) -> String {
+    match account.names.get(&deletion.author) {
+        Some(_) if account.id == Some(deletion.author) => "von dir".to_owned(),
+        Some(name) => format!("von {name}"),
+        None if Some(deletion.device()) == device => here.to_owned(),
+        None => "auf einem anderen Gerät".to_owned(),
+    }
 }
 
 /// Was in einer Zeile über das Objekt selbst steht.
@@ -207,7 +219,7 @@ fn planned_again(entry: &PackingEntry, inventory: &Inventory) -> Option<String> 
 
 #[cfg(test)]
 mod tests {
-    use ep_core::{ObjectRef, StockItem, StockUnit};
+    use ep_core::{Action, History, ObjectRef, StockItem, StockUnit, WallTime};
 
     use super::*;
 
@@ -257,6 +269,47 @@ mod tests {
             defective: false,
             note: String::new(),
         }
+    }
+
+    #[test]
+    fn deletion_names_the_person_or_else_the_device() {
+        let (me, alex) = (Id::from_u128(7), Id::from_u128(8));
+        let (here, elsewhere) = (Id::from_u128(9), Id::from_u128(10));
+        let deletion = |author, device| {
+            let object = Project::object(GALA);
+            History::default()
+                .next_change(
+                    Id::from_u128(11),
+                    WallTime::from_unix_millis(0),
+                    device,
+                    author,
+                    object,
+                    Action::Delete,
+                )
+                .unwrap()
+        };
+        let mut account = Account {
+            id: Some(me),
+            ..Account::default()
+        };
+        let text = |account: &Account, author, device| {
+            by_whom(&deletion(author, device), Some(here), account, "hier")
+        };
+        // Ohne Server kennt der Browser nicht einmal den eigenen Namen.
+        assert_eq!(text(&account, me, here), "hier");
+        assert_eq!(text(&account, alex, elsewhere), "auf einem anderen Gerät");
+
+        account.names = [(me, "Kim".to_owned()), (alex, "Alex".to_owned())].into();
+        assert_eq!(text(&account, me, here), "von dir");
+        assert_eq!(text(&account, me, elsewhere), "von dir");
+        assert_eq!(text(&account, alex, elsewhere), "von Alex");
+        // Zwei Personen an einem Browser: Der Name zählt, nicht das Gerät.
+        assert_eq!(text(&account, alex, here), "von Alex");
+        let stranger = Id::from_u128(12);
+        assert_eq!(
+            text(&account, stranger, elsewhere),
+            "auf einem anderen Gerät"
+        );
     }
 
     #[test]
