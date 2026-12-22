@@ -624,6 +624,7 @@ impl Shared {
             Arc::downgrade(self),
             workspace.clone(),
             sync.status(),
+            self.http.clone(),
             address.to_owned(),
             login.session.clone(),
         ));
@@ -635,11 +636,8 @@ impl Shared {
         })
     }
 
-    /// Holt Rechte und Namen. Ohne Netz bleibt der letzte bekannte Stand.
-    async fn refresh_account(&self, address: &str, session: &str) {
-        let Ok(Some(new)) = self.http.account(address, session).await else {
-            return;
-        };
+    /// Übernimmt neue Rechte und Namen des Kontos, das mit `session` angemeldet ist.
+    async fn update_account(&self, session: &str, new: SavedAccount) {
         let mut current = self.current.write().await;
         let Saved::Server {
             login: Some(login), ..
@@ -664,6 +662,7 @@ async fn watch_sync(
     shared: Weak<Shared>,
     workspace: Workspace,
     mut status: watch::Receiver<Status>,
+    http: Http,
     address: String,
     session: String,
 ) {
@@ -678,23 +677,33 @@ async fn watch_sync(
             },
             _ = next_check.tick() => true,
         };
-        let Some(shared) = shared.upgrade() else {
-            return;
-        };
         let (new_revision, is_online) = {
             let status = status.borrow_and_update();
             let is_online = matches!(status.link, client::Link::Online);
             (status.revision, is_online)
         };
         if !is_check {
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
             shared.announce(new_revision != revision);
         }
         revision = new_revision;
         if is_check || (is_online && !was_online) {
-            shared.refresh_account(&address, &session).await;
+            // Eine Anfrage kann lange dauern. Hielte sie `shared` fest, liefen Abgleich
+            // und temporärer Server nach dem Schließen weiter.
+            let account = http.account(&address, &session).await;
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
+            // Ohne Netz bleibt der letzte bekannte Stand.
+            if let Ok(Some(account)) = account {
+                shared.update_account(&session, account).await;
+            }
+            drop(shared);
             // Klappt es nicht, gilt der bisherige Ausweis bis zu seinem Ablauf.
             let Workspace { store, author, .. } = &workspace;
-            let _ = pass::refresh(&shared.http, store, *author, &address, &session).await;
+            let _ = pass::refresh(&http, store, *author, &address, &session).await;
         }
         if is_online && !was_online {
             next_check.reset_after(FIRST_CHECK);

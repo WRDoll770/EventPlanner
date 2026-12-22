@@ -461,3 +461,27 @@ async fn pc_chosen_during_a_short_contact_takes_over() {
     server.stop().await;
     kim.until_status(TempServerStatus::Hosting).await;
 }
+
+/// Der Hauptserver nimmt Verbindungen an, antwortet aber nicht. Die laufende Anfrage
+/// darf die geschlossene App nicht festhalten, sonst gäbe es den PC kurz doppelt.
+#[tokio::test]
+async fn closed_app_stops_hosting_even_while_a_request_hangs() {
+    let mut team = Team::new(TIMES).await;
+    let address = team.lose_server().await;
+    let address = address.trim_start_matches("http://");
+    let _silent = std::net::TcpListener::bind(address).unwrap();
+    let cable = team.pc.cable.clone();
+    // Beim Start fragt die App den Hauptserver sofort.
+    let pc = team.pc.restart().await;
+    pc.until_status(TempServerStatus::Hosting).await;
+    assert_eq!(cable.0.lock().unwrap().len(), 1);
+
+    drop(pc.backend);
+    let gone = async {
+        while !cable.0.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let result = tokio::time::timeout(Duration::from_secs(5), gone).await;
+    assert!(result.is_ok(), "Der PC meldet sich weiter im Netz");
+}
