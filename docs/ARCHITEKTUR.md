@@ -175,7 +175,8 @@ Entschieden am 22.12.2026:
 - Direktnachrichten schickt der Server nur an die beiden, siehe [ABGLEICH.md](ABGLEICH.md#direktnachrichten). Wer den Server betreibt, kommt trotzdem an die gespeicherten Daten. Sie sind nicht Ende zu Ende verschlüsselt.
 - Was gelesen und was stumm ist, merkt sich jeder Browser je Konto selbst.
 - Die Website benachrichtigt, solange sie irgendwo offen ist, und nur über HTTPS oder auf dem eigenen Rechner. Mehr erlauben Browser ohne die Push-Dienste ihrer Hersteller nicht.
-- Die Regeln stehen in `chat.rs` in `ep-core`. Noch offen sind Bilder, Dateien, Sprachnachrichten und Benachrichtigungen des Betriebssystems aus der Desktop-App.
+- Die Desktop-App benachrichtigt über das Betriebssystem, solange sie geöffnet ist. Dafür braucht sie kein Internet.
+- Die Regeln stehen in `chat.rs` in `ep-core`. Noch offen sind Bilder, Dateien und Sprachnachrichten.
 
 ## Checkliste
 

@@ -5,7 +5,10 @@ use ep_json::{Answer, DecideRequest, Overview, ServerAnswer, ServerRequest, Writ
 use tauri::{AppHandle, Builder, Context, Manager, State, Url, Wry, plugin};
 use tokio::sync::OnceCell;
 
-use crate::{AppError, Backend};
+use crate::{
+    AppError, Backend,
+    notification::{self, Notify},
+};
 
 /// Öffnet die Daten beim ersten Zugriff. Klappt das nicht, zeigt die Oberfläche
 /// den Grund, und der nächste Zugriff versucht es noch einmal.
@@ -30,8 +33,13 @@ impl Data {
     }
 }
 
-/// Öffnet eine Adresse im normalen Browser des Systems.
-struct Browser(fn(&str) -> io::Result<()>);
+/// Was das Betriebssystem für die App tut. Der Klicktest ersetzt es.
+#[derive(Clone, Copy)]
+pub struct System {
+    /// Öffnet eine Adresse im normalen Browser.
+    pub open_browser: fn(&str) -> io::Result<()>,
+    pub notify: Notify,
+}
 
 /// Der Text eines Fehlers geht so an die Person vor dem Bildschirm.
 type Reply<T> = Result<T, String>;
@@ -115,10 +123,10 @@ async fn request(
 async fn sign_in_with_browser(
     app: AppHandle,
     data: State<'_, Data>,
-    browser: State<'_, Browser>,
+    system: State<'_, System>,
 ) -> Reply<bool> {
     let backend = data.backend(&app).await?;
-    let is_signed_in = text(backend.sign_in_with_browser(browser.0).await)?;
+    let is_signed_in = text(backend.sign_in_with_browser(system.open_browser).await)?;
     if is_signed_in && let Some(window) = app.get_webview_window("main") {
         // Holt die App vor den Browser, wo das System es erlaubt.
         let _ = window.set_focus();
@@ -148,6 +156,18 @@ async fn hand_over(app: AppHandle, data: State<'_, Data>, projects: Vec<String>)
     text(backend.hand_over(&read_ids(&projects)?).await)
 }
 
+/// Zeigt eine Benachrichtigung des Betriebssystems. `true` heißt angeklickt.
+#[tauri::command]
+async fn show_notification(
+    app: AppHandle,
+    system: State<'_, System>,
+    title: String,
+    text: String,
+) -> Reply<bool> {
+    let notify = system.notify;
+    notification::show(app, notify, title, text).await
+}
+
 fn text<T>(result: Result<T, AppError>) -> Reply<T> {
     result.map_err(|error| error.to_string())
 }
@@ -166,19 +186,22 @@ fn read_id(id: &str) -> Reply<Id> {
 
 /// Die App mit allem, was die Oberfläche aufrufen kann.
 pub fn app() -> Builder<Wry> {
-    app_with_browser(|url| open::that_detached(url))
+    app_with(System {
+        open_browser: |url| open::that_detached(url),
+        notify: notification::show_with_system,
+    })
 }
 
-/// Wie [`app`], aber `open` öffnet die Seite zum Anmelden. So kommt der Klicktest
-/// ohne echten Browser aus.
-pub fn app_with_browser(open: fn(&str) -> io::Result<()>) -> Builder<Wry> {
+/// Wie [`app`], aber mit einem anderen Betriebssystem. So kommt der Klicktest ohne
+/// echten Browser und ohne echte Benachrichtigungen aus.
+pub fn app_with(system: System) -> Builder<Wry> {
     let stay = plugin::Builder::<Wry>::new("stay")
         .on_navigation(|_, url| is_own_page(url))
         .build();
     Builder::default()
         .plugin(stay)
         .manage(Data::default())
-        .manage(Browser(open))
+        .manage(system)
         .invoke_handler(tauri::generate_handler![
             load,
             write,
@@ -193,6 +216,7 @@ pub fn app_with_browser(open: fn(&str) -> io::Result<()>) -> Builder<Wry> {
             trust_new_server,
             load_local,
             hand_over,
+            show_notification,
         ])
 }
 
