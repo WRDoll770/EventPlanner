@@ -3,6 +3,7 @@ use leptos::{ev, html, prelude::*};
 use crate::{
     browser::current_route,
     delete_dialog::DeleteDialog,
+    deleted_list::DeletedList,
     format::count,
     plan_dialog::PlanDialog,
     project_dialog::ProjectDialog,
@@ -74,6 +75,7 @@ pub fn App() -> impl IntoView {
                         }
                         Route::Stock => view! { <StockList /> }.into_any(),
                         Route::StockItem(id) => view! { <StockPage id /> }.into_any(),
+                        Route::Deleted => view! { <DeletedList /> }.into_any(),
                         Route::Unknown => view! { <UnknownPage /> }.into_any(),
                     },
                 }}
@@ -115,6 +117,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
             Route::Projects | Route::Project(_) | Route::PackingList(_)
         )
     };
+    let on_deleted = move || route.get() == Route::Deleted;
     let on_stock = move || matches!(route.get(), Route::Stock | Route::StockItem(_));
     view! {
         <header class="side">
@@ -133,6 +136,13 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                     aria-current=move || on_stock().then_some("page")
                 >
                     "Material"
+                </a>
+                <a
+                    href=Route::Deleted.to_string()
+                    class:on=on_deleted
+                    aria-current=move || on_deleted().then_some("page")
+                >
+                    "Gelöschtes"
                 </a>
             </nav>
             <StorageStatus />

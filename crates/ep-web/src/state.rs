@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use ep_core::{
-    Action, History, Id, Inventory, ObjectRef, PackingEntry, Project, StockItem, StockUnit,
+    Action, DeletedObject, History, Id, Inventory, ObjectRef, PackingEntry, Project, StockItem,
+    StockUnit,
 };
 use ep_web_store::{Snapshot, StoreError, WebStore};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
@@ -49,6 +50,9 @@ pub struct AppState {
     pub data: RwSignal<Data>,
     pub projects: Memo<Vec<Project>>,
     pub inventory: Memo<Inventory>,
+    pub deleted: Memo<Vec<DeletedObject>>,
+    /// Kennung dieses Browsers, um eigene Löschungen zu erkennen.
+    pub device: Memo<Option<Id>>,
     /// Objekte, die noch auf keinem Hauptserver liegen.
     pub waiting: Memo<usize>,
     pub protection: RwSignal<Protection>,
@@ -77,6 +81,18 @@ impl AppState {
                 data.with(|data| match data {
                     Data::Ready(snapshot) => Inventory::from_history(&snapshot.history),
                     _ => Inventory::default(),
+                })
+            }),
+            deleted: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => DeletedObject::all(&snapshot.history),
+                    _ => Vec::new(),
+                })
+            }),
+            device: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => snapshot.device,
+                    _ => None,
                 })
             }),
             waiting: Memo::new(move |_| {

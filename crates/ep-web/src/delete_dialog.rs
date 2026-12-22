@@ -120,7 +120,7 @@ pub fn DeleteDialog(deletion: Deletion) -> impl IntoView {
                 <b>{move || deletion.read().name()}</b>
                 <br />
                 {move || deletion.read().consequence(state)}
-                " Wiederherstellen geht noch nicht."
+                " Unter „Gelöschtes“ kannst du es wiederherstellen."
             </p>
             <p role="alert" class="problem">{problem}</p>
             <div class="actions">

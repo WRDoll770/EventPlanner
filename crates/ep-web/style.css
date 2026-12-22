@@ -235,3 +235,9 @@ progress { width: 100%; height: 10px; accent-color: var(--main); }
   .row { padding-inline: 2px; gap: 10px; }
   .check { gap: 10px; }
 }
+
+/* Gelöschtes: Auf dem Handy steht der Knopf unter dem Text. */
+@media (max-width: 600px) {
+  .row.deleted { flex-wrap: wrap; }
+  .row.deleted .row-text { flex-basis: 100%; }
+}

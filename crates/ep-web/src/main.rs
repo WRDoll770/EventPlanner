@@ -3,6 +3,7 @@
 mod app;
 mod browser;
 mod delete_dialog;
+mod deleted_list;
 mod dialog;
 mod form;
 mod format;

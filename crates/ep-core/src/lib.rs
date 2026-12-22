@@ -6,6 +6,7 @@
 
 mod change;
 mod date;
+mod deleted;
 mod edit;
 mod history;
 mod id;
@@ -22,6 +23,7 @@ mod unit;
 
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
 pub use date::Date;
+pub use deleted::{DeletedContent, DeletedObject};
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
 pub use main_servers::{

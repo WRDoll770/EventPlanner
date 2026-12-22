@@ -20,6 +20,8 @@ pub struct Snapshot {
     pub history: History,
     /// Objekte mit Änderungen, die noch kein Hauptserver bestätigt hat.
     pub waiting: BTreeSet<ObjectRef>,
+    /// Kennung dieses Browsers. Fehlt, solange er noch nichts gespeichert hat.
+    pub device: Option<Id>,
 }
 
 impl Snapshot {
@@ -55,8 +57,11 @@ impl WebStore {
     }
 
     pub async fn load(&self) -> Result<Snapshot, StoreError> {
-        let transaction = self.database.transaction_with_str(CHANGES)?;
-        read(&transaction).await
+        let stores = Array::of2(&CHANGES.into(), &SETTINGS.into());
+        let transaction = self.database.transaction_with_str_sequence(&stores)?;
+        let mut snapshot = read(&transaction).await?;
+        snapshot.device = stored_id(&transaction, DEVICE).await?;
+        Ok(snapshot)
     }
 
     /// Schreibt Aktionen und liefert den Stand danach.
@@ -97,6 +102,7 @@ async fn write_in<E>(
     let device = own_id(transaction, DEVICE).await?;
     let author = own_id(transaction, AUTHOR).await?;
     let mut snapshot = read(transaction).await?;
+    snapshot.device = Some(device);
     let actions = match plan(&snapshot.history) {
         Ok(actions) => actions,
         Err(error) => return Ok(Err(error)),
@@ -141,17 +147,26 @@ async fn read(transaction: &IdbTransaction) -> Result<Snapshot, StoreError> {
 /// Solange es keine Anmeldung gibt, steht der Nutzer für „wer auch immer diesen
 /// Browser benutzt“. Den echten Autor legt später der Server fest.
 async fn own_id(transaction: &IdbTransaction, name: &str) -> Result<Id, StoreError> {
+    if let Some(id) = stored_id(transaction, name).await? {
+        return Ok(id);
+    }
+    let id = new_id()?;
+    let settings = transaction.object_store(SETTINGS)?;
+    let request = settings.put_with_key(&id.to_string().into(), &name.into())?;
+    database::finished(&request).await?;
+    Ok(id)
+}
+
+async fn stored_id(transaction: &IdbTransaction, name: &str) -> Result<Option<Id>, StoreError> {
     let settings = transaction.object_store(SETTINGS)?;
     let stored = database::finished(&settings.get(&name.into())?).await?;
     if stored.is_undefined() {
-        let id = new_id()?;
-        let request = settings.put_with_key(&id.to_string().into(), &name.into())?;
-        database::finished(&request).await?;
-        return Ok(id);
+        return Ok(None);
     }
     stored
         .as_string()
         .and_then(|text| text.parse().ok())
+        .map(Some)
         .ok_or_else(|| StoreError::Browser(format!("Die Kennung „{name}“ ist beschädigt")))
 }
 
