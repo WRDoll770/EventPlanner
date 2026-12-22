@@ -9,8 +9,8 @@ use std::{
 };
 
 use axum::{Router, routing::get};
-use ep_server::{HealthError, SetupCode, query_health, router, serve};
-use ep_store::Store;
+use ep_server::{Copier, HealthError, OidcSettings, SetupCode, query_health, router, serve};
+use ep_store::{FileLimits, FileStore, Store};
 use tempfile::TempDir;
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 
@@ -60,7 +60,20 @@ async fn get_path(address: SocketAddr, path: &'static str) -> String {
 async fn health_reports_ready_only_with_a_working_database() {
     let directory = TempDir::new().unwrap();
     let store = Store::open(directory.path().join("test.db")).await.unwrap();
-    let server = start(router(store.clone(), SetupCode::generate(), None), PATIENCE).await;
+    let limits = FileLimits {
+        max_file: 0,
+        max_total: 0,
+    };
+    let files = FileStore::open(directory.path().join("files"), limits).unwrap();
+    let copier = Copier::new(store.clone(), files);
+    let oidc = OidcSettings::open(store.clone(), directory.path(), None);
+    let router = router(
+        store.clone(),
+        SetupCode::generate(),
+        oidc.await.unwrap(),
+        copier,
+    );
+    let server = start(router, PATIENCE).await;
 
     let response = get_path(server.address, "/health").await;
     assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
@@ -198,6 +211,7 @@ fn send(address: SocketAddr, method: &str, path: &str, cookie: &str, body: &str)
 fn setup_code_from_the_log_opens_the_server_and_secrets_stay_out_of_it() {
     const PASSWORD: &str = "Kabeltrommel-81";
     const NEW_PASSWORD: &str = "Nebelmaschine-82";
+    const CLIENT_SECRET: &str = "Seifenblasen-83";
     let directory = TempDir::new().unwrap();
     let errors = directory.path().join("stderr.txt");
     let mut program = start_command(
@@ -241,6 +255,18 @@ fn setup_code_from_the_log_opens_the_server_and_secrets_stay_out_of_it() {
     assert_eq!(token.len(), 64);
     let response = request("GET", "/api/session", cookie, "", "200");
     assert!(response.contains(r#""is_admin":true"#), "{response}");
+    let settings = format!(
+        r#"{{"issuer":"https://login.example.com","client_id":"event-planner",
+            "client_secret":"{CLIENT_SECRET}",
+            "redirect_urls":["https://plan.example.com/api/oidc/callback"]}}"#
+    );
+    let response = request("PUT", "/api/oidc/settings", cookie, &settings, "200");
+    assert!(response.contains(r#""client_secret_is_set":true"#));
+    assert!(!response.contains(CLIENT_SECRET), "{response}");
+    // Auch ein Tippfehler im Namen der Angabe verrät nichts.
+    let typo = settings.replace("client_secret", "client-secret");
+    let response = request("PUT", "/api/oidc/settings", cookie, &typo, "422");
+    assert!(!response.contains(CLIENT_SECRET), "{response}");
     let change = format!(r#"{{"current_password":"{PASSWORD}","new_password":"{NEW_PASSWORD}"}}"#);
     request("PUT", "/api/password", cookie, &change, "204");
     request("DELETE", "/api/session", cookie, "", "204");
@@ -253,7 +279,19 @@ fn setup_code_from_the_log_opens_the_server_and_secrets_stay_out_of_it() {
     // Sonst prüfte der Test ein leeres Protokoll.
     assert!(log.contains("Der Server ist eingerichtet"), "{log}");
     assert!(log.contains("INSERT INTO sessions"), "{log}");
-    for secret in [PASSWORD, NEW_PASSWORD, token, "$argon2"] {
+    let change = log
+        .lines()
+        .find(|line| line.contains("Einstellungen gespeichert"));
+    let change = change.expect(&log);
+    for part in [
+        "Kim",
+        "account=",
+        "login.example.com",
+        "client_secret_is_set: true",
+    ] {
+        assert!(change.contains(part), "{change}");
+    }
+    for secret in [PASSWORD, NEW_PASSWORD, CLIENT_SECRET, token, "$argon2"] {
         assert!(!log.contains(secret), "{log}");
     }
 

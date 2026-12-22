@@ -11,10 +11,10 @@ use std::{
 };
 
 use ep_server::{
-    BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, DataDir, SetupCode, backup,
+    BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, Copier, DataDir, OidcSettings, SetupCode, backup,
     backup::{BackupKey, Backups},
     backup_is_needed, listen_address, open_database, query_health, reset_admin_password, router,
-    serve,
+    serve, watch_oidc_logins,
 };
 use ep_store::{FileLimits, FileStore};
 use tokio::{net::TcpListener, time::timeout};
@@ -136,7 +136,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
         // Ohne diesen Code geht es nicht weiter. Deshalb erscheint er auch, wenn
         // `EP_LOG` nur Fehler zeigt.
         println!(
-            "Der Server ist noch nicht eingerichtet. Einmalcode für die Einrichtung: {}",
+            "Der Server ist noch nicht eingerichtet. Einmalcode für die Einrichtung oder zum \
+             Verbinden als zweiter Hauptserver: {}",
             setup_code.to_readable()
         );
     }
@@ -148,18 +149,20 @@ async fn run() -> Result<(), Box<dyn Error>> {
             backups.run_daily().await;
         }
     });
+    let oidc = OidcSettings::open(store.clone(), &config.data_dir, config.oidc).await?;
+    let watch = tokio::spawn(watch_oidc_logins(oidc.clone()));
+    let copier = Copier::new(store.clone(), files);
+    let router = router(store.clone(), setup_code, oidc, Arc::clone(&copier));
+    let copying = tokio::spawn(async move { copier.run().await });
     let shutdown = async move {
         shutdown.await;
         // Ein laufendes Backup soll das Beenden nicht aufhalten.
         cancel.cancel();
     };
-    serve(
-        listener,
-        router(store.clone(), setup_code, config.oidc),
-        shutdown,
-        REQUEST_GRACE,
-    )
-    .await?;
+    serve(listener, router, shutdown, REQUEST_GRACE).await?;
+    watch.abort();
+    // Server 2 holt den Rest nach dem nächsten Start.
+    copying.abort();
     if timeout(BACKUP_GRACE, backup_task).await.is_err() {
         warn!("Ein Backup war noch nicht abgebrochen. Den Rest entfernt das nächste");
     }

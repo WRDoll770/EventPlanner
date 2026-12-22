@@ -14,9 +14,8 @@ use axum::{
 use ep_core::{Accepted, Entry, Known, NotAccepted, Place, Signature, Term, judge};
 use ep_store::StoreError;
 use ep_sync::{
-    ClientMessage, Fault, Handshake, Hello, LastKnown, PublicKey, Receipt, RefusalReceipt,
-    SUPPORTED_VERSIONS, SecretKey, ServerMessage, SignedEntry, Standing, Welcome, choose_version,
-    limits,
+    ClientMessage, Fault, Handshake, Hello, PublicKey, Receipt, RefusalReceipt, SUPPORTED_VERSIONS,
+    SecretKey, ServerMessage, SignedEntry, Standing, Welcome, choose_version, limits,
 };
 use futures_util::{
     SinkExt, StreamExt,
@@ -31,16 +30,12 @@ use tracing::{debug, error};
 use crate::{
     auth::{SignedIn, now, random_bytes},
     error::ApiError,
+    main_servers::final_term,
     server::{AppState, Endpoint},
 };
 
-/// Nummer der ersten Serverliste. Solange dieser Server keinen zweiten kennt,
-/// ändert sie sich nicht. Das Einrichten kommt mit #80.
-const TERM: Term = Term {
-    promotions: 0,
-    revision: 0,
-};
-/// Dieser Server ist immer Hauptserver 1 und bestätigt deshalb endgültig.
+/// Geräte gleichen bisher nur mit Server 1 ab, und der bestätigt endgültig. Server
+/// 2 lehnt sie schon vorher ab, siehe [`only_on_first`](crate::main_servers::only_on_first).
 const STANDING: Standing = Standing::Final;
 
 /// So lange darf jeder Schritt beim Verbinden dauern.
@@ -63,6 +58,8 @@ pub struct SyncState {
     key: OnceCell<SecretKey>,
     /// Ändert sich, sobald es neue Bestätigungen gibt.
     news: watch::Sender<()>,
+    /// Ändert sich, sobald Sitzungen vorzeitig enden.
+    sign_ins: watch::Sender<()>,
 }
 
 impl SyncState {
@@ -70,13 +67,20 @@ impl SyncState {
         Self {
             key: OnceCell::new(),
             news: watch::Sender::new(()),
+            sign_ins: watch::Sender::new(()),
         }
+    }
+
+    /// Trennt alle Geräte, deren Sitzung nicht mehr gilt, ohne auf das nächste
+    /// Lebenszeichen zu warten.
+    pub fn recheck_sign_ins(&self) {
+        self.sign_ins.send_replace(());
     }
 }
 
 /// Der Schlüssel des Servers. Er entsteht beim ersten Verbinden und liegt danach
 /// in der Datenbank, damit ihn auch ein Backup enthält.
-async fn server_key(state: &AppState) -> Result<&SecretKey, StoreError> {
+pub async fn server_key(state: &AppState) -> Result<&SecretKey, StoreError> {
     let create = async || {
         let secret = state.store.own_secret(random_bytes()).await?;
         Ok(SecretKey::from_bytes(&secret))
@@ -151,6 +155,12 @@ impl From<ApiError> for End {
     }
 }
 
+/// Die Nummer der geltenden Serverliste. Ohne Rolle als Server 1 darf keine
+/// Bestätigung entstehen, auch nicht auf einer schon offenen Verbindung.
+async fn term(state: &AppState) -> Result<Term, End> {
+    Ok(final_term(state).await?.ok_or(Fault::Internal)?)
+}
+
 /// Einigt sich mit dem Gerät und prüft, dass es seinen Schlüssel hat.
 ///
 /// Liefert den Schlüssel und die Nummer, bis zu der das Gerät alles kennt.
@@ -177,7 +187,7 @@ async fn shake_hands(
         server: key.public(),
         server_nonce: random_bytes(),
         standing: STANDING,
-        term: TERM,
+        term: term(state).await?,
         time: now(),
         account: signed_in.person.account().id(),
     };
@@ -204,23 +214,12 @@ async fn shake_hands(
         .remember_device(device.id(), &device.to_bytes())
         .await?;
     let resumed = match &proof.last {
-        Some(last) => is_known(state, last).await?,
+        Some(last) => store.has_confirmation(last.place, &last.signature).await?,
         None => true,
     };
     send(socket, &ServerMessage::Ready { resumed }).await?;
     let sent = proof.last.filter(|_| resumed);
     Ok((device, sent.map_or(0, |last| last.place.number)))
-}
-
-/// Hat dieser Server die letzte Bestätigung des Geräts wirklich ausgestellt?
-async fn is_known(state: &AppState, last: &LastKnown) -> Result<bool, StoreError> {
-    let Some(before) = last.place.number.checked_sub(1) else {
-        return Ok(false);
-    };
-    let stored = state.store.confirmations_after(before, 1).await?;
-    Ok(stored.first().is_some_and(|stored| {
-        stored.place == last.place && stored.server_signature == last.signature
-    }))
 }
 
 /// Eine Verbindung, auf der sich beide Seiten ausgewiesen haben.
@@ -309,7 +308,7 @@ impl Session<'_> {
         let outcomes = self
             .state
             .store
-            .accept(&signed, TERM, &judge, &sign)
+            .accept(&signed, term(self.state).await?, &judge, &sign)
             .await?;
         self.state.sync.news.send_replace(());
 
@@ -361,6 +360,7 @@ impl Session<'_> {
         answers: &mut mpsc::Receiver<ServerMessage>,
     ) -> Result<Infallible, End> {
         let mut news = self.state.sync.news.subscribe();
+        let mut sign_ins = self.state.sync.sign_ins.subscribe();
         let mut ping = interval(PING_EVERY);
         ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut sent = self.sent;
@@ -368,6 +368,10 @@ impl Session<'_> {
             sent = self.send_confirmations(sink, sent).await?;
             tokio::select! {
                 changed = news.changed() => changed.map_err(|_| End::Gone)?,
+                changed = sign_ins.changed() => {
+                    changed.map_err(|_| End::Gone)?;
+                    self.signed_in.reload(self.state).await?;
+                }
                 answer = answers.recv() => match answer.ok_or(End::Gone)? {
                     ServerMessage::Fault(fault) => return Err(fault.into()),
                     answer => send(sink, &answer).await?,

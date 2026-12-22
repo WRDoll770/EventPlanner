@@ -13,7 +13,7 @@ const ATTEMPT_COOKIE_NAME: &str = "__Host-ep_login";
 const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_GROUP: usize = 5;
 
-/// Einmalcode für die Ersteinrichtung.
+/// Einmalcode für die Ersteinrichtung oder zum Verbinden als zweiter Hauptserver.
 ///
 /// 20 Zeichen aus 32 sind 100 Bit. Durchprobieren ist damit aussichtslos, auch
 /// ohne Wartezeit.
@@ -21,30 +21,55 @@ pub struct SetupCode([u8; 20]);
 
 impl SetupCode {
     pub fn generate() -> Self {
-        Self(random_bytes().map(|byte| CODE_ALPHABET[usize::from(byte) % CODE_ALPHABET.len()]))
+        Self(random_characters())
     }
 
     /// Form zum Abtippen, zum Beispiel `ABCDE-FGHJK-LMNPQ-RSTUV`.
     pub fn to_readable(&self) -> String {
-        let groups: Vec<_> = self
-            .0
-            .chunks(CODE_GROUP)
-            .map(String::from_utf8_lossy)
-            .collect();
-        groups.join("-")
+        in_groups(&self.0)
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
     }
 
     /// Striche, Leerzeichen und Kleinschreibung sind egal.
     pub fn matches(&self, input: &str) -> bool {
-        let input: Vec<u8> = input
-            .bytes()
-            .filter(|byte| *byte != b'-' && !byte.is_ascii_whitespace())
-            .map(|byte| byte.to_ascii_uppercase())
-            .collect();
         // Vergleicht Prüfsummen. So verrät die Dauer nicht, wie viele Zeichen
         // schon stimmen.
-        Sha256::digest(input) == Sha256::digest(self.0)
+        hash_typed(input) == TokenHash::from(Sha256::digest(self.0))
     }
+}
+
+/// Zufällige Zeichen, die sich beim Abtippen nicht verwechseln lassen.
+pub fn random_characters<const N: usize>() -> [u8; N] {
+    random_bytes().map(|byte| CODE_ALPHABET[usize::from(byte) % CODE_ALPHABET.len()])
+}
+
+pub fn in_groups(characters: &[u8]) -> String {
+    let groups: Vec<_> = characters
+        .chunks(CODE_GROUP)
+        .map(String::from_utf8_lossy)
+        .collect();
+    groups.join("-")
+}
+
+/// Prüfsumme eines abgetippten Codes. Striche, Leerzeichen und Kleinschreibung
+/// sind egal.
+///
+/// Das genügt nur für zufällige Codes. Passwörter, die sich jemand ausdenkt,
+/// brauchen Argon2.
+pub fn hash_typed(input: &str) -> TokenHash {
+    Sha256::digest(normalize_code(input)).into()
+}
+
+/// Bringt einen abgetippten Code in die Form von [`SetupCode::as_bytes`].
+pub fn normalize_code(input: &str) -> Vec<u8> {
+    input
+        .bytes()
+        .filter(|byte| *byte != b'-' && !byte.is_ascii_whitespace())
+        .map(|byte| byte.to_ascii_uppercase())
+        .collect()
 }
 
 /// Geheimer Ausweis einer Sitzung. Liegt nur im Cookie des Geräts.

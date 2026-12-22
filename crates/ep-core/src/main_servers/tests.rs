@@ -475,3 +475,55 @@ proptest! {
         prop_assert_eq!(current, expected);
     }
 }
+
+// Vergleich der Listen zweier Server
+
+#[test]
+fn servers_notice_who_is_missing_lists() {
+    let first = sign(&ServerList::new(server(A)), A);
+    let second = sign(&two_servers(), A);
+    let promoted = two_servers().promote_second(admin(), B, false).unwrap();
+    let third = sign(&promoted, B);
+    let all = [first, second, third];
+
+    assert_eq!(compare_lists(&all, &all), ListComparison::Same);
+    assert_eq!(compare_lists(&[], &[]), ListComparison::Same);
+    assert_eq!(
+        compare_lists(&all, &all[..1]),
+        ListComparison::TheirsIsOlder(Some(all[0].list.term()))
+    );
+    assert_eq!(
+        compare_lists(&all, &[]),
+        ListComparison::TheirsIsOlder(None)
+    );
+    assert_eq!(
+        compare_lists(&all[..2], &all),
+        ListComparison::TheirsIsNewer
+    );
+}
+
+/// Server A ist abgeschnitten. B wird befördert, während ein Admin auf A den
+/// Server B durch C ersetzt und danach C befördert.
+#[test]
+fn different_lists_with_the_same_number_are_a_conflict() {
+    let known = sign(&two_servers(), A);
+    let promoted_b = two_servers().promote_second(admin(), B, false).unwrap();
+    let with_c = two_servers()
+        .remove_second(admin(), A)
+        .unwrap()
+        .connect_second(admin(), A, server(C))
+        .unwrap();
+    let promoted_c = with_c.promote_second(admin(), C, false).unwrap();
+    assert_eq!(promoted_b.term(), promoted_c.term());
+
+    let b = [known.clone(), sign(&promoted_b, B)];
+    let c = [known, sign(&with_c, A), sign(&promoted_c, C)];
+    let conflict = ListComparison::Conflict(promoted_b.term());
+    assert_eq!(compare_lists(&b, &c), conflict);
+    assert_eq!(compare_lists(&c, &b), conflict);
+
+    // Eine neuere Liste verdeckt den Widerspruch nicht.
+    let later = promoted_c.remove_second(admin(), C).unwrap();
+    let c = [&c[..], &[sign(&later, C)]].concat();
+    assert_eq!(compare_lists(&b, &c), conflict);
+}

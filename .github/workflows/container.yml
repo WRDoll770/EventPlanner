@@ -19,3 +19,5 @@ jobs:
           persist-credentials: false
       - run: docker compose build
       - run: scripts/test-container.sh
+      - run: rustup toolchain install
+      - run: scripts/test-two-servers.sh

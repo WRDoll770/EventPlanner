@@ -13,7 +13,15 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0003_accounts.sql"),
     include_str!("../migrations/0004_oidc_logins.sql"),
     include_str!("../migrations/0007_sync.sql"),
+    include_str!("../migrations/0005_oidc_checks.sql"),
+    include_str!("../migrations/0008_oidc_settings.sql"),
+    include_str!("../migrations/0009_app_passwords.sql"),
+    include_str!("../migrations/0010_user_management.sql"),
+    include_str!("../migrations/0011_second_server.sql"),
 ];
+
+/// Die Version, auf die [`migrate`] die Datenbank bringt.
+pub const VERSION: i64 = MIGRATIONS.len() as i64;
 
 /// Bringt die Datenbank auf die neueste Version, ganz oder gar nicht.
 pub async fn migrate(pool: &SqlitePool) -> Result<(), StoreError> {

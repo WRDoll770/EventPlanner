@@ -43,7 +43,7 @@
       "email": "robin@example.com",
       "emailVerified": true,
       "credentials": [{ "type": "password", "value": "robins-test-passwort" }],
-      "realmRoles": ["planner-admin"]
+      "realmRoles": ["planner-admin", "offline_access"]
     },
     {
       "username": "sam",
@@ -52,7 +52,8 @@
       "lastName": "Beispiel",
       "email": "sam@example.com",
       "emailVerified": true,
-      "credentials": [{ "type": "password", "value": "sams-test-passwort" }]
+      "credentials": [{ "type": "password", "value": "sams-test-passwort" }],
+      "realmRoles": ["offline_access"]
     }
   ]
 }

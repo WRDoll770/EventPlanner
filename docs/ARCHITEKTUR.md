@@ -21,7 +21,7 @@
 | `ep-store` | Datenbank und Dateiablage |
 | `ep-sync` | Protokoll, Verbindungen, Weiterleitung über andere Geräte. Siehe [ABGLEICH.md](ABGLEICH.md) |
 | `ep-sync-model` | Modell des Abgleichs zum Prüfen, kein Teil der App. Siehe [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md) |
-| `ep-server` | HTTP-Schnittstelle, Website, Anmeldung, Backups, Updates |
+| `ep-server` | HTTP-Schnittstelle, Website, Anmeldung, [Kalender](KALENDER.md), Backups, Updates |
 | `ep-discovery` | Suche im lokalen Netz |
 | `ep-app` | Desktop-App |
 | `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten, Strom, DMX und Wiki, noch ohne Server |
@@ -47,7 +47,7 @@ Versionen bitte beim Einbauen prüfen.
 
 ## Zwei Hauptserver
 
-Der zweite Hauptserver ist optional. „Hauptserver“ meint in den übrigen Abschnitten Server 1.
+Der zweite Hauptserver ist optional. „Hauptserver“ meint in den übrigen Abschnitten Server 1. Was davon gebaut ist und wie man ihn verbindet, steht in [ZWEITER-SERVER.md](ZWEITER-SERVER.md).
 
 - **Reihenfolge der Geräte:** Server 1, dann Server 2, dann der temporäre Server im lokalen Netz. Der temporäre Server startet erst, wenn 30 Sekunden lang keiner der beiden erreichbar ist.
 - **Nur Server 1 bestätigt endgültig.** Server 2 hält eine vollständige Kopie. Erreicht er Server 1, leitet er alles weiter. Erreicht er ihn nicht, nimmt er Änderungen an und bestätigt sie vorläufig, wie der temporäre Server.

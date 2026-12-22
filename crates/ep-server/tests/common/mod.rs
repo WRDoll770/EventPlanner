@@ -1,8 +1,10 @@
 //! Server, Geräte und eine störbare Leitung für die Tests des Abgleichs.
 
+#![allow(dead_code, reason = "nicht jeder Test braucht alles")]
+
 use std::{
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -11,11 +13,11 @@ use std::{
 };
 
 use ep_core::{
-    Account, AccountName, Action, Answer, Change, ConflictView, Entry, Field, Id, ObjectRef,
-    Permission, Value, WallTime,
+    Account, AccountName, Action, Change, ConflictView, Entry, Field, Id, ObjectRef, Permission,
+    PermissionSet, Person, Value, WallTime,
 };
-use ep_server::{SetupCode, router, serve};
-use ep_store::{Delivery, LocalLogin, Snapshot, Store};
+use ep_server::{Copier, OidcSettings, SetupCode, router, serve};
+use ep_store::{ContentHash, Delivery, FileLimits, FileStore, LocalLogin, Snapshot, Store};
 use ep_sync::client::{Link, Problem, Settings, Status, SyncClient, device_key};
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -76,10 +78,74 @@ pub fn title(snapshot: &Snapshot, object: ObjectRef) -> String {
     text.clone()
 }
 
+/// Lässt sich nicht zusammenfassen und wiederholt sich nicht.
+pub fn noise(length: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed | 1;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect()
+}
+
+pub fn put_file(files: &FileStore, bytes: &[u8]) -> ContentHash {
+    let hash = ContentHash::of(bytes);
+    let mut upload = files
+        .upload(Id::from_u128(7), hash, bytes.len() as u64)
+        .unwrap();
+    upload.write_part(0, bytes, hash).unwrap();
+    upload.finish().unwrap();
+    hash
+}
+
+pub struct Answer {
+    pub status: u16,
+    pub head: String,
+    pub body: serde_json::Value,
+}
+
+/// Schickt eine einzelne Anfrage mit JSON.
+pub async fn http(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    cookie: &str,
+    body: &serde_json::Value,
+) -> Answer {
+    let body = body.to_string();
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Cookie: {cookie}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    let reading = stream.read_to_string(&mut answer);
+    tokio::time::timeout(PATIENCE, reading)
+        .await
+        .unwrap()
+        .unwrap();
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    Answer {
+        status: head.split(' ').nth(1).unwrap().parse().unwrap(),
+        head: head.to_owned(),
+        body: serde_json::from_str(body).unwrap_or_default(),
+    }
+}
+
 struct Running {
     address: SocketAddr,
     stop: oneshot::Sender<()>,
     task: JoinHandle<std::io::Result<()>>,
+    copying: JoinHandle<()>,
+    files: FileStore,
+    /// Einmalcode aus dem Protokoll.
+    code: String,
 }
 
 pub struct Server {
@@ -91,10 +157,8 @@ pub struct Server {
 impl Server {
     /// Mit dem Admin Kim und dem Konto Alex, das `permissions` hat.
     pub async fn start(permissions: &[Permission]) -> Self {
-        let directory = TempDir::new().unwrap();
-        let store = Store::open(directory.path().join("server.db"))
-            .await
-            .unwrap();
+        let server = Self::start_empty().await;
+        let store = &server.store;
         store
             .complete_setup(&login(KIM, "Kim"))
             .await
@@ -106,13 +170,33 @@ impl Server {
                 .await
                 .unwrap()
         );
-        let server = Self {
-            running: Some(run(&store).await),
-            store,
-            directory,
-        };
         server.allow(permissions).await;
         server
+    }
+
+    /// Frisch gestartet und noch nicht eingerichtet.
+    pub async fn start_empty() -> Self {
+        let directory = TempDir::new().unwrap();
+        let store = Store::open(directory.path().join("server.db"))
+            .await
+            .unwrap();
+        Self {
+            running: Some(run(&store, directory.path()).await),
+            store,
+            directory,
+        }
+    }
+
+    pub fn files(&self) -> &FileStore {
+        &self.running.as_ref().unwrap().files
+    }
+
+    pub fn code(&self) -> &str {
+        &self.running.as_ref().unwrap().code
+    }
+
+    pub fn folder(&self) -> &Path {
+        self.directory.path()
     }
 
     pub fn socket_address(&self) -> SocketAddr {
@@ -125,8 +209,15 @@ impl Server {
 
     /// Setzt die Rechte von Alex.
     pub async fn allow(&self, permissions: &[Permission]) {
-        let account = Account::new(ALEX, permissions.iter().copied().collect());
-        self.store.save_permissions(account).await.unwrap();
+        let setup = self.store.initial_setup().await.unwrap();
+        let kim = Person::from_local_login(Account::new(KIM, PermissionSet::EMPTY), &setup);
+        for permission in Permission::ALL {
+            let enabled = permissions.contains(&permission);
+            let changed = self
+                .store
+                .change_permission(kim, ALEX, permission, enabled, now());
+            assert_eq!(changed.await.unwrap(), Ok(true));
+        }
     }
 
     /// Meldet `person` an und liefert das Cookie.
@@ -157,12 +248,13 @@ impl Server {
         let running = self.running.take().unwrap();
         running.stop.send(()).unwrap();
         running.task.await.unwrap().unwrap();
+        running.copying.abort();
         self.store.clone().close().await;
     }
 
     pub async fn restart(&mut self) {
         self.store = Store::open(self.database()).await.unwrap();
-        self.running = Some(run(&self.store).await);
+        self.running = Some(run(&self.store, self.directory.path()).await);
     }
 
     /// Kopiert die Datenbank im laufenden Betrieb.
@@ -193,19 +285,40 @@ impl Server {
     }
 }
 
-async fn run(store: &Store) -> Running {
+async fn run(store: &Store, directory: &Path) -> Running {
+    // Nach einem Neustart hält eine alte Verbindung die Ablage noch kurz offen.
+    let files = eventually("die Dateiablage ist frei", async || {
+        let limits = FileLimits {
+            max_file: u64::MAX,
+            max_total: u64::MAX,
+        };
+        FileStore::open(directory.join("files"), limits).ok()
+    })
+    .await;
+    let copier = Copier::new(store.clone(), files.clone());
+    let setup_code = SetupCode::generate();
+    let code = setup_code.to_readable();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (stop, stopped) = oneshot::channel::<()>();
     let shutdown = async {
         let _ = stopped.await;
     };
-    let router = router(store.clone(), SetupCode::generate(), None);
+    let oidc = OidcSettings::open(store.clone(), directory, None);
+    let router = router(
+        store.clone(),
+        setup_code,
+        oidc.await.unwrap(),
+        Arc::clone(&copier),
+    );
     let grace = Duration::from_secs(5);
     Running {
         address,
         stop,
         task: tokio::spawn(serve(listener, router, shutdown, grace)),
+        copying: tokio::spawn(async move { copier.run().await }),
+        files,
+        code,
     }
 }
 
@@ -231,13 +344,21 @@ pub struct Device {
     /// So viele Millisekunden geht die Uhr vor.
     pub clock_error: u64,
     id: Id,
-    cookies: [(Id, String); 2],
+    cookies: Vec<(Id, String)>,
     _directory: TempDir,
 }
 
 impl Device {
     /// Ein Gerät, das noch nicht verbunden ist.
     pub async fn new(server: &Server, person: Id) -> Self {
+        let cookies = vec![
+            (KIM, server.cookie(KIM).await),
+            (ALEX, server.cookie(ALEX).await),
+        ];
+        Self::with_cookies(person, cookies).await
+    }
+
+    pub async fn with_cookies(person: Id, cookies: Vec<(Id, String)>) -> Self {
         let directory = TempDir::new().unwrap();
         let store = Store::open(directory.path().join("device.db"))
             .await
@@ -248,10 +369,7 @@ impl Device {
             person,
             sync: None,
             clock_error: 0,
-            cookies: [
-                (KIM, server.cookie(KIM).await),
-                (ALEX, server.cookie(ALEX).await),
-            ],
+            cookies,
             _directory: directory,
         }
     }
@@ -283,15 +401,20 @@ impl Device {
         WallTime::from_unix_millis(now().as_unix_millis() + self.clock_error)
     }
 
-    /// Ändert ein Feld so wie die App: speichern, dann wecken.
+    /// Ändert ein Feld, siehe [`Self::change`].
     pub async fn write(&self, object: ObjectRef, field: &str, text: &str) -> Entry {
-        let snapshot = self.store.snapshot().await.unwrap();
-        let may_resolve =
-            |change: &ep_core::ChangeContent| snapshot.may_resolve.contains(&change.id);
         let action = Action::Set {
             field: Field::new(field),
             value: Value::Text(text.to_owned()),
         };
+        self.change(object, action).await
+    }
+
+    /// Ändert etwas so wie die App: speichern, dann wecken.
+    pub async fn change(&self, object: ObjectRef, action: Action) -> Entry {
+        let snapshot = self.store.snapshot().await.unwrap();
+        let may_resolve =
+            |change: &ep_core::ChangeContent| snapshot.may_resolve.contains(&change.id);
         let content = ConflictView::new(&snapshot.history, &snapshot.decisions, &may_resolve)
             .next_change(
                 Id::from_u128(rand()),
@@ -312,7 +435,7 @@ impl Device {
     }
 
     /// Beantwortet den einen offenen Konflikt an einem Objekt.
-    pub async fn answer(&self, object: ObjectRef, answer: &Answer) {
+    pub async fn answer(&self, object: ObjectRef, answer: &ep_core::Answer) {
         let snapshot = self.store.snapshot().await.unwrap();
         let may_resolve =
             |change: &ep_core::ChangeContent| snapshot.may_resolve.contains(&change.id);
@@ -326,7 +449,7 @@ impl Device {
         self.wake();
     }
 
-    fn wake(&self) {
+    pub fn wake(&self) {
         if let Some(sync) = &self.sync {
             sync.wake();
         }
@@ -334,8 +457,10 @@ impl Device {
 
     /// Alles von allen Personen, was noch im Postausgang liegt.
     pub async fn waiting(&self) -> Vec<Entry> {
-        let mut entries = self.store.outgoing(KIM, self.id).await.unwrap();
-        entries.extend(self.store.outgoing(ALEX, self.id).await.unwrap());
+        let mut entries = Vec::new();
+        for (person, _) in &self.cookies {
+            entries.extend(self.store.outgoing(*person, self.id).await.unwrap());
+        }
         entries
     }
 
@@ -392,6 +517,8 @@ struct Line {
     cuts: watch::Sender<()>,
     target: Mutex<SocketAddr>,
     swallowed: AtomicU64,
+    /// So viele Bytes sind angekommen.
+    forwarded: AtomicU64,
     /// Nach so vielen Bytes trennt die Leitung, aber nur einmal.
     budget: AtomicUsize,
     was_cut: AtomicBool,
@@ -405,6 +532,7 @@ impl Proxy {
             cuts: watch::Sender::new(()),
             target: Mutex::new(server.socket_address()),
             swallowed: AtomicU64::new(0),
+            forwarded: AtomicU64::new(0),
             budget: AtomicUsize::new(usize::MAX),
             was_cut: AtomicBool::new(false),
         });
@@ -439,8 +567,17 @@ impl Proxy {
         self.line.budget.store(bytes, Ordering::SeqCst);
     }
 
+    /// So viele Bytes hat die Leitung bisher in beide Richtungen übertragen.
+    pub fn forwarded(&self) -> u64 {
+        self.line.forwarded.load(Ordering::SeqCst)
+    }
+
     pub fn was_cut(&self) -> bool {
         self.line.was_cut.load(Ordering::SeqCst)
+    }
+
+    pub fn forget_cut(&self) {
+        self.line.was_cut.store(false, Ordering::SeqCst);
     }
 
     /// Wartet, bis die Leitung etwas verschluckt hat.
@@ -496,6 +633,7 @@ impl Line {
             if left != usize::MAX {
                 self.budget.store(left - count, Ordering::SeqCst);
             }
+            self.forwarded.fetch_add(count as u64, Ordering::SeqCst);
             if to.write_all(&buffer[..count]).await.is_err() {
                 return;
             }

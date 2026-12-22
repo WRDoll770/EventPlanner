@@ -1,5 +1,7 @@
 //! Ersteinrichtung, Konten und Anmeldung.
 
+mod accounts;
+mod app_password;
 mod oidc;
 mod password;
 mod token;
@@ -17,8 +19,8 @@ use axum::{
     response::IntoResponse,
 };
 use ep_core::{
-    Account, AccountName, Denied, LoginThrottle, PermissionSet, Person, SetupAlreadyCompleted,
-    WallTime,
+    Account, AccountName, Denied, LoginThrottle, Permission, PermissionSet, Person,
+    SetupAlreadyCompleted, WallTime,
 };
 use ep_store::{LocalLogin, LoginSource, Store, TokenHash};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -26,15 +28,16 @@ use tokio::{sync::Semaphore, time::timeout};
 use tracing::info;
 
 use crate::{
-    config::OidcConfig,
     error::ApiError,
     server::{AppState, Endpoint},
 };
-use oidc::Oidc;
+use oidc::settings;
 use token::{SessionToken, hash_from_request, random_id, removal_cookie};
 
+pub use app_password::CalendarLogin;
+pub use oidc::{OidcSettings, watch_oidc_logins};
 pub use password::Password;
-pub use token::{SetupCode, random_bytes};
+pub use token::{SetupCode, normalize_code, random_bytes};
 
 /// So lange bleibt ein Gerät angemeldet, das sich nicht meldet (Entscheidung E3).
 /// Mit lokalem Konto verlängert jede Nutzung die Sitzung wieder auf diese Dauer.
@@ -45,48 +48,92 @@ const HASH_QUEUE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Hierhin schickt der OIDC-Anbieter den Browser nach der Anmeldung zurück.
 pub const OIDC_CALLBACK_PATH: &str = "/api/oidc/callback";
 
-pub fn endpoints() -> [Endpoint; 9] {
-    [
+pub fn endpoints() -> Vec<Endpoint> {
+    let mut endpoints = vec![
         Endpoint::new(Method::POST, "/api/setup", complete_setup),
         Endpoint::new(Method::GET, "/api/session", show_session),
         Endpoint::new(Method::POST, "/api/session", sign_in),
         Endpoint::new(Method::DELETE, "/api/session", sign_out),
         Endpoint::new(Method::PUT, "/api/password", change_password),
         Endpoint::new(Method::POST, "/api/accounts", create_account),
+        Endpoint::new(Method::GET, "/api/accounts", accounts::list),
+        Endpoint::new(
+            Method::PUT,
+            "/api/accounts/permission",
+            accounts::change_permission,
+        ),
+        Endpoint::new(Method::PUT, "/api/accounts/blocked", accounts::set_blocked),
+        Endpoint::new(
+            Method::GET,
+            "/api/accounts/permission-log",
+            accounts::permission_log,
+        ),
         Endpoint::new(Method::PUT, "/api/accounts/password", reset_password),
         Endpoint::new(Method::GET, "/api/oidc/login", oidc::start),
         Endpoint::new(Method::GET, OIDC_CALLBACK_PATH, oidc::finish),
-    ]
+        Endpoint::new(Method::GET, "/api/oidc/settings", settings::show),
+        Endpoint::new(Method::PUT, "/api/oidc/settings", settings::save),
+        Endpoint::new(
+            Method::POST,
+            "/api/oidc/settings/test",
+            settings::test_provider,
+        ),
+        Endpoint::new(
+            Method::GET,
+            "/api/oidc/settings/test-login",
+            settings::start_trial,
+        ),
+        Endpoint::new(
+            Method::POST,
+            "/api/oidc/settings/activate",
+            settings::activate,
+        ),
+        Endpoint::new(
+            Method::POST,
+            "/api/oidc/settings/turn-off",
+            settings::turn_off,
+        ),
+    ];
+    endpoints.extend(app_password::endpoints());
+    endpoints
 }
 
 /// Was die Anmeldung außer der Datenbank braucht.
 pub struct Auth {
     setup_code: SetupCode,
     throttle: Mutex<LoginThrottle>,
+    /// Getrennt gezählt, damit eine falsch eingestellte Kalender-App niemanden
+    /// von der normalen Anmeldung aussperrt.
+    calendar_throttle: Mutex<LoginThrottle>,
     /// Eine Passwortprüfung braucht 19 MiB und einen ganzen Kern. Ohne Grenze
     /// könnten viele Anmeldungen den Server lahmlegen.
     hash_slots: Arc<Semaphore>,
     /// Wird geprüft, wenn es den Namen nicht gibt. Sonst verriete die schnellere
     /// Antwort, welche Konten es gibt.
     decoy_hash: String,
-    /// Fehlt, wenn nur lokale Konten eingestellt sind.
-    oidc: Option<Oidc>,
+    oidc: Arc<OidcSettings>,
 }
 
 impl Auth {
-    pub fn new(setup_code: SetupCode, oidc: Option<OidcConfig>) -> Self {
+    pub fn new(setup_code: SetupCode, oidc: Arc<OidcSettings>) -> Self {
         let decoy: Password = serde_json::from_value("Attrappe".into()).expect("ist ein Text");
         Self {
             setup_code,
             throttle: Mutex::default(),
+            calendar_throttle: Mutex::default(),
             hash_slots: Arc::new(Semaphore::new(
                 available_parallelism().map_or(1, usize::from),
             )),
             decoy_hash: decoy
                 .hash()
                 .expect("die Einstellungen von Argon2 sind gültig"),
-            oidc: oidc.map(Oidc::new),
+            oidc,
         }
+    }
+
+    /// Damit weist sich auch Server 1 aus, der diesen Server verbinden will.
+    pub fn setup_code(&self) -> &SetupCode {
+        &self.setup_code
     }
 
     /// Prüft Name und Passwort. `None` heißt, dass eines davon falsch ist.
@@ -161,7 +208,8 @@ impl SignedIn {
                 Person::from_local_login(owner.account, &state.store.initial_setup().await?)
             }
             LoginSource::Oidc { issuer, admin_role } => {
-                let oidc = state.auth.oidc.as_ref().ok_or(ApiError::NotSignedIn)?;
+                let oidc = state.auth.oidc.active().await;
+                let oidc = oidc.ok_or(ApiError::NotSignedIn)?;
                 oidc.person(owner.account, issuer, admin_role.as_deref())
                     .ok_or(ApiError::NotSignedIn)?
             }
@@ -189,9 +237,27 @@ impl FromRequestParts<AppState> for SignedIn {
     }
 }
 
+/// Der lokale Admin, angemeldet mit seinem Passwort. Alle anderen lehnt der Server
+/// ab, auch Admins aus Keycloak.
+pub struct LocalAdmin(pub SignedIn);
+
+impl FromRequestParts<AppState> for LocalAdmin {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let signed_in = SignedIn::from_request_parts(parts, state).await?;
+        if !signed_in.has_local_password {
+            return Err(Denied::NotLocalAdmin.into());
+        }
+        let setup = state.store.initial_setup().await?;
+        signed_in.person.check_login_settings(&setup)?;
+        Ok(Self(signed_in))
+    }
+}
+
 /// JSON aus der Anfrage. Die Fehlermeldung wiederholt nichts vom Inhalt, weil
 /// darin Passwörter stehen können.
-struct Body<T>(T);
+pub struct Body<T>(pub T);
 
 impl<T: DeserializeOwned> FromRequest<AppState> for Body<T> {
     type Rejection = ApiError;
@@ -242,15 +308,23 @@ struct AccountInfo {
     id: String,
     name: String,
     is_admin: bool,
+    /// Die eingeschalteten Einzelrechte. Admins dürfen auch ohne sie alles.
+    permissions: Vec<&'static str>,
 }
 
 impl AccountInfo {
-    fn new(person: Person, name: &AccountName) -> Json<Self> {
-        Json(Self {
+    fn new(person: Person, name: &AccountName) -> Self {
+        Self {
             id: person.account().id().to_string(),
             name: name.as_str().to_owned(),
             is_admin: person.is_admin(),
-        })
+            permissions: person
+                .account()
+                .permissions()
+                .iter()
+                .map(Permission::code)
+                .collect(),
+        }
     }
 }
 
@@ -272,7 +346,8 @@ async fn complete_setup(
     info!("Der Server ist eingerichtet. Der Einmalcode gilt nicht mehr");
 
     let person = Person::from_local_login(account, &state.store.initial_setup().await?);
-    Ok((StatusCode::CREATED, AccountInfo::new(person, &admin.name)))
+    let info = AccountInfo::new(person, &admin.name);
+    Ok((StatusCode::CREATED, Json(info)))
 }
 
 async fn create_account(
@@ -287,7 +362,8 @@ async fn create_account(
         return Err(ApiError::NameTaken);
     }
     let person = Person::from_local_login(account, &state.store.initial_setup().await?);
-    Ok((StatusCode::CREATED, AccountInfo::new(person, &login.name)))
+    let info = AccountInfo::new(person, &login.name);
+    Ok((StatusCode::CREATED, Json(info)))
 }
 
 /// Setzt ein vergessenes Passwort neu. Danach sind alle Geräte dieses Kontos
@@ -303,7 +379,7 @@ async fn reset_password(
     }
     let name = AccountName::new(&request.name)?;
     let login = state.store.local_login(&name).await?;
-    let login = login.ok_or(ApiError::UnknownAccount)?;
+    let login = login.ok_or(ApiError::NotLocalAccount)?;
     let setup = state.store.initial_setup().await?;
     signed_in.person.check_password_reset(login.id, &setup)?;
     if !request.new_password.has_valid_length() {
@@ -313,7 +389,7 @@ async fn reset_password(
     if state.store.reset_password(login.id, &new_hash).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err(ApiError::UnknownAccount)
+        Err(ApiError::NotLocalAccount)
     }
 }
 
@@ -354,13 +430,18 @@ async fn sign_in(
         .start_session(&login, &token.hash(), now, session_end(now))
         .await?;
     if !has_started {
-        return Err(ApiError::WrongLogin);
+        // Das Passwort war richtig, deshalb darf die Person den Grund erfahren.
+        return Err(if state.store.is_blocked(login.id).await? {
+            ApiError::AccountBlocked
+        } else {
+            ApiError::WrongLogin
+        });
     }
     Ok((StatusCode::NO_CONTENT, set_cookie(token.cookie())))
 }
 
 async fn show_session(signed_in: SignedIn) -> Json<AccountInfo> {
-    AccountInfo::new(signed_in.person, &signed_in.name)
+    Json(AccountInfo::new(signed_in.person, &signed_in.name))
 }
 
 /// Gelingt auch, wenn die Sitzung schon abgelaufen ist.
