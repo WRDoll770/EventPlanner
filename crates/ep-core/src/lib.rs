@@ -28,6 +28,7 @@ pub use conflict::{
     Rejected, ResolvedField, ResolvedObject, Scope,
 };
 pub use date::Date;
+pub use edit::RestoreError;
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
 pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};

@@ -27,7 +27,8 @@ pub enum Dialog {
     /// Material für dieses Projekt einplanen.
     Plan(Id),
     Quantity(PackingEntry),
-    FieldHistory(ObjectRef, Field),
+    /// Verlauf einer oder mehrerer Angaben eines Objekts.
+    History(ObjectRef, Vec<Field>),
     Delete(Deletion),
 }
 

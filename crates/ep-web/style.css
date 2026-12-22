@@ -253,7 +253,10 @@ a.badge { min-height: 44px; padding: 10px 12px; }
 .option:has(input) { cursor: pointer; border-color: var(--field-line); }
 .option:has(:checked) { border-color: var(--main); }
 .option .note-text, .history .note-text { max-height: 12em; overflow: auto; }
+dialog h3 { margin: 0 0 8px; font-size: 18px; }
+.row-actions { flex: none; display: flex; gap: 8px; }
 [hidden] { display: none; }
 @media (max-width: 600px) {
+  .row-actions { flex-direction: column; }
   .conflict { padding: 16px 14px; }
 }

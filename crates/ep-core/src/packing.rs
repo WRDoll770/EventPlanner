@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     Action, Availability, Booking, Field, History, Id, Material, ObjectRef, ObjectState,
-    Overbooking, Period, Project, StockItem, StockUnit, Value, availability, overbookings,
-    stock::read_quantity,
+    Overbooking, Period, Project, RestoreError, StockDetails, StockItem, StockUnit, Value,
+    availability, overbookings, stock::read_quantity,
 };
 
 // Diese Namen stehen in gespeicherten Änderungen und dürfen sich nicht ändern.
@@ -117,6 +117,25 @@ impl PackingEntry {
             return Vec::new();
         }
         vec![set(RETURNED, Value::Bool(returned))]
+    }
+
+    /// Aktionen, die bei `field` den alten Wert `old` zurückholen, mit denselben
+    /// Folgen wie beim Ändern von Hand.
+    pub fn restore(&self, field: PackingField, old: &Value) -> Result<Vec<Action>, RestoreError> {
+        match (field, old) {
+            (PackingField::Quantity, Value::Integer(quantity)) => u32::try_from(*quantity)
+                .ok()
+                .filter(|quantity| (1..=StockDetails::MAX_QUANTITY).contains(quantity))
+                .map(|quantity| self.set_quantity(quantity))
+                .ok_or(RestoreError::Invalid),
+            (PackingField::Packed, Value::Bool(packed)) => Ok(self.set_packed(*packed)),
+            (PackingField::Returned, Value::Bool(true)) if !self.packed => {
+                Err(RestoreError::NotPacked)
+            }
+            (PackingField::Returned, Value::Bool(returned)) => Ok(self.set_returned(*returned)),
+            // Das Material eines Eintrags bleibt für immer gleich.
+            _ => Err(RestoreError::Invalid),
+        }
     }
 
     fn from_state(object: ObjectRef, state: &ObjectState<'_>) -> Option<Self> {
@@ -433,6 +452,72 @@ mod tests {
         // Der alte Haken „zurück“ taucht beim nächsten Packen nicht wieder auf.
         fixture.on(object, read(&fixture).set_packed(true));
         assert!(!read(&fixture).returned);
+    }
+
+    #[test]
+    fn restoring_a_higher_quantity_unpacks_the_entry() {
+        let mut fixture = fixture();
+        let object = fixture.plan(A, 5).object;
+        let read = |fixture: &Fixture| PackingEntry::find(&fixture.history, object).unwrap();
+        let quantity =
+            |entry: PackingEntry, old| entry.restore(PackingField::Quantity, &Value::Integer(old));
+        fixture.on(object, read(&fixture).set_quantity(2));
+        fixture.on(object, read(&fixture).set_packed(true));
+        fixture.on(object, read(&fixture).set_returned(true));
+
+        fixture.on(object, quantity(read(&fixture), 1).unwrap());
+        let entry = read(&fixture);
+        assert_eq!(
+            (entry.quantity, entry.packed, entry.returned),
+            (1, true, true)
+        );
+        fixture.on(object, quantity(entry, 5).unwrap());
+        let entry = read(&fixture);
+        assert_eq!(
+            (entry.quantity, entry.packed, entry.returned),
+            (5, false, false)
+        );
+
+        for wrong in [-1, 0, 1_000_001, i64::MAX] {
+            assert_eq!(quantity(entry, wrong), Err(RestoreError::Invalid));
+        }
+    }
+
+    #[test]
+    fn restoring_a_check_mark_follows_the_same_rules_as_setting_it() {
+        let entry = fixture().plan(A, 2);
+        let yes = Value::Bool(true);
+        assert_eq!(
+            entry.restore(PackingField::Returned, &yes),
+            Err(RestoreError::NotPacked)
+        );
+        assert_eq!(
+            entry.restore(PackingField::Packed, &yes),
+            Ok(entry.set_packed(true))
+        );
+        let packed = PackingEntry {
+            packed: true,
+            ..entry
+        };
+        assert_eq!(
+            packed.restore(PackingField::Returned, &yes),
+            Ok(packed.set_returned(true))
+        );
+        let returned = PackingEntry {
+            returned: true,
+            ..packed
+        };
+        let undone = returned
+            .restore(PackingField::Packed, &Value::Bool(false))
+            .unwrap();
+        assert_eq!(undone.len(), 2);
+        for (field, old) in [
+            (PackingField::Material, Value::Id(B)),
+            (PackingField::Packed, Value::Empty),
+            (PackingField::Quantity, Value::Text("2".to_owned())),
+        ] {
+            assert_eq!(entry.restore(field, &old), Err(RestoreError::Invalid));
+        }
     }
 
     #[test]

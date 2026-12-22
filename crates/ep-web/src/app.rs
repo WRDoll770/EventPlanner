@@ -4,7 +4,7 @@ use crate::{
     browser::current_route,
     conflict_page::ConflictPage,
     delete_dialog::DeleteDialog,
-    field_history::FieldHistoryDialog,
+    field_history::HistoryDialog,
     format::count,
     plan_dialog::PlanDialog,
     project_dialog::ProjectDialog,
@@ -97,8 +97,8 @@ pub fn App() -> impl IntoView {
             }
             Dialog::Plan(project) => view! { <PlanDialog project /> }.into_any(),
             Dialog::Quantity(entry) => view! { <QuantityDialog entry /> }.into_any(),
-            Dialog::FieldHistory(object, field) => {
-                view! { <FieldHistoryDialog object field /> }.into_any()
+            Dialog::History(object, fields) => {
+                view! { <HistoryDialog object fields /> }.into_any()
             }
             Dialog::Delete(deletion) => view! { <DeleteDialog deletion /> }.into_any(),
         })}
