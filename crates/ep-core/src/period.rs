@@ -28,7 +28,7 @@ impl Day {
 }
 
 /// Ein Zeitraum aus ganzen Tagen. Erster und letzter Tag zählen mit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Period {
     /// Nie nach `last`.
     pub(crate) first: Day,
