@@ -81,6 +81,12 @@ Ein Konflikt entsteht nur, wenn zwei Personen dasselbe Feld geändert haben, ohn
 | Nutzer und Admin | Der Admin wird gefragt. Bis dahin gilt sein Wert vorläufig. |
 | Admin und Admin | Alle Berechtigten werden gefragt. Die erste Entscheidung, die den Hauptserver erreicht, gilt (E4). |
 
+„Admin“ steht hier für alle mit dem Recht „Konflikte entscheiden“. Umgesetzt ist das in `crates/ep-core/src/conflict.rs`. Dabei gilt außerdem:
+
+- Löscht jemand ein Objekt, das jemand anderes gleichzeitig ändert, ist das ebenfalls ein Konflikt.
+- Schreibt jemand ohne das Recht weiter, obwohl ein Konflikt offen ist, bleibt die Frage offen.
+- Wer eine schon getroffene Entscheidung noch nicht kannte, ersetzt sie nicht. Es entsteht eine neue Frage.
+
 ## Getroffene Entscheidungen
 
 - **E1 (21.12.2026):** Am temporären Server können die Apps alles. Der Browser arbeitet dort nur bei bestehender Verbindung und speichert nichts offline.

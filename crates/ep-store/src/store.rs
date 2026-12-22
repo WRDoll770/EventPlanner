@@ -116,6 +116,17 @@ impl Store {
             .collect()
     }
 
+    /// Prüft, ob die Datenbank antwortet und ihre Tabelle lesbar ist.
+    ///
+    /// Liest höchstens eine Zeile und ist damit auch bei vielen Änderungen
+    /// schnell. Ob noch Platz zum Speichern ist, zeigt sich erst beim Speichern.
+    pub async fn check(&self) -> Result<(), StoreError> {
+        sqlx::query("SELECT number FROM changes LIMIT 1")
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Wartet auf laufende Zugriffe und schließt die Datenbank.
     ///
     /// Gespeicherte Änderungen sind auch ohne diesen Aufruf sicher.
@@ -163,9 +174,9 @@ async fn save_one(
 
     let insert = sqlx::query(
         "INSERT INTO changes
-             (id, timestamp, author, project, object, seen, action, field, value,
-              signature, confirmed)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             (id, timestamp, author, project, object, seen, seen_decisions, action, field,
+              value, signature, confirmed)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
     bind_content(insert, &change.content)
         .bind(change.signature.as_ref().map(|s| s.as_bytes()))

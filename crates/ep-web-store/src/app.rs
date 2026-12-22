@@ -35,8 +35,8 @@ pub async fn write<E>(
             Err(error) => return Ok(Err(error)),
         };
         let request = WriteRequest::new(&known.history, &actions);
-        let request = serde_json::to_string(&request)
-            .map_err(|error| StoreError::App(error.to_string()))?;
+        let request =
+            serde_json::to_string(&request).map_err(|error| StoreError::App(error.to_string()))?;
         let arguments = Object::new();
         Reflect::set(&arguments, &"request".into(), &JSON::parse(&request)?)?;
         let answer = call("write", &arguments).await?;

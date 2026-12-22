@@ -32,6 +32,7 @@ fn change(id: u128, value: Value) -> Change {
                 value,
             },
             seen: [Id::from_u128(7), Id::from_u128(8)].into(),
+            seen_decisions: [Id::from_u128(9)].into(),
         },
         signature: None,
     }
@@ -143,6 +144,7 @@ async fn damaged_change_is_reported_and_not_skipped() {
         ("id", "x'00'"),
         ("timestamp", "x'00'"),
         ("seen", "zeroblob(17)"),
+        ("seen_decisions", "zeroblob(17)"),
         ("action", "99"),
         ("value", "x'00'"),
         ("value", "NULL"),
@@ -217,8 +219,9 @@ fn any_change() -> impl Strategy<Value = Change> {
     let object = (any_id.clone(), any_id.clone())
         .prop_map(|(project, object)| ObjectRef { project, object });
     let seen = prop::collection::btree_set(any_id.clone(), 0..4);
+    let seen = (seen.clone(), seen);
     (timestamp, any_id.clone(), any_id, object, action, seen).prop_map(
-        |(timestamp, id, author, object, action, seen)| Change {
+        |(timestamp, id, author, object, action, (seen, seen_decisions))| Change {
             content: ChangeContent {
                 timestamp,
                 id,
@@ -226,10 +229,26 @@ fn any_change() -> impl Strategy<Value = Change> {
                 object,
                 action,
                 seen,
+                seen_decisions,
             },
             signature: None,
         },
     )
+}
+
+#[tokio::test]
+async fn check_succeeds_until_the_table_is_missing() {
+    let directory = TempDir::new().unwrap();
+    let store = Store::open(database(&directory)).await.unwrap();
+    store.check().await.unwrap();
+    store
+        .save(&[text(1, "eins")], Delivery::Confirmed)
+        .await
+        .unwrap();
+    store.check().await.unwrap();
+
+    execute(&database(&directory), "DROP TABLE changes").await;
+    assert!(matches!(store.check().await, Err(StoreError::Database(_))));
 }
 
 /// Speichervorgänge, in denen dieselben Änderungen mehrfach vorkommen, mit und
@@ -299,7 +318,10 @@ async fn write_is_based_on_the_latest_state_and_all_or_nothing() {
         .await
         .unwrap();
 
-    let refused = store.write(|_| Err::<Vec<Change>, _>("nein")).await.unwrap();
+    let refused = store
+        .write(|_| Err::<Vec<Change>, _>("nein"))
+        .await
+        .unwrap();
     assert_eq!(refused, Err("nein"));
     assert_eq!(store.load().await.unwrap().iter().count(), 1);
 

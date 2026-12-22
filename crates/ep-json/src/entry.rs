@@ -29,6 +29,9 @@ struct StoredEntry {
     object: String,
     action: StoredAction,
     seen: Vec<String>,
+    /// Fehlt in älteren Einträgen und wird leer nicht geschrieben.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    seen_decisions: Vec<String>,
     signature: Option<Vec<u8>>,
     confirmed: bool,
 }
@@ -99,6 +102,7 @@ pub fn encode(entry: &Entry) -> String {
         object: content.object.object.to_string(),
         action: StoredAction::from(&content.action),
         seen: content.seen.iter().map(Id::to_string).collect(),
+        seen_decisions: content.seen_decisions.iter().map(Id::to_string).collect(),
         signature: entry
             .change
             .signature
@@ -130,6 +134,11 @@ pub fn decode(text: &str) -> Option<Entry> {
                 action: stored.action.into_action()?,
                 seen: stored
                     .seen
+                    .iter()
+                    .map(|text| id(text))
+                    .collect::<Option<_>>()?,
+                seen_decisions: stored
+                    .seen_decisions
                     .iter()
                     .map(|text| id(text))
                     .collect::<Option<_>>()?,
@@ -176,6 +185,7 @@ pub(crate) mod tests {
             (id, author, project, object) in (any_id(), any_id(), any_id(), any_id()),
             action in any_action(),
             seen in collection::btree_set(any_id(), 0..4),
+            seen_decisions in collection::btree_set(any_id(), 0..4),
             signature in option::of(collection::vec(any::<u8>(), 0..4)),
             confirmed: bool,
         ) -> Entry {
@@ -192,6 +202,7 @@ pub(crate) mod tests {
                         object: ObjectRef { project, object },
                         action,
                         seen,
+                        seen_decisions,
                     },
                     signature: signature.map(Signature::from_bytes),
                 },

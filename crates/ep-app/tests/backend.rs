@@ -103,7 +103,11 @@ async fn invalid_request_changes_nothing() {
 #[tokio::test]
 async fn damaged_files_are_reported() {
     let folder = TempDir::new().unwrap();
-    fs::write(folder.path().join("event-planner.db"), "kaputt ".repeat(200)).unwrap();
+    fs::write(
+        folder.path().join("event-planner.db"),
+        "kaputt ".repeat(200),
+    )
+    .unwrap();
     let error = Backend::open(folder.path()).await.unwrap_err();
     assert!(error.to_string().contains("Datenbank"), "{error}");
 
