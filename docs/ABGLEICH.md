@@ -27,7 +27,7 @@ Der Ablauf folgt den Regeln aus [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md).
 - Beim WebSocket verrät der Browser nicht, warum ein Server ablehnt, und zeigt die Lebenszeichen nicht. Die Seite fragt deshalb vor dem Verbinden und danach alle 30 Sekunden `GET /api/session`.
 - Der geheime Schlüssel liegt in der Datenbank des Browsers. Lesen kann ihn nur diese Website, aber auch jedes Skript, das in ihr läuft.
 - Von einem Hauptserver, der nur einspringt, zeigt die Website fremde Änderungen erst, wenn sie endgültig bestätigt sind. Eigene bleiben im Postausgang.
-- Den Namen anderer Personen kennt die Website noch nicht, der Server verrät ihn nur Admins (#178).
+- Bei derselben Gelegenheit holt sie mit `GET /api/people` die Namen aller Personen und merkt sie sich für die Zeit ohne Verbindung.
 
 ## Ablauf
 

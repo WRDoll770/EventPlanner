@@ -204,6 +204,20 @@ export const signOut = async (page, confirm) => {
 };
 
 /** Legt über die Schnittstelle ein weiteres Konto an, eine Seite dafür fehlt noch. */
+/** Schaltet als angemeldeter Admin ein Recht ein. */
+export const grant = (page, name, permission) =>
+  page.evaluate(
+    async ([name, permission]) => {
+      const accounts = await (await fetch("api/accounts")).json();
+      const account = accounts.find((one) => one.name === name).id;
+      const headers = { "content-type": "application/json" };
+      const body = JSON.stringify({ account, permission, enabled: true });
+      const answer = await fetch("api/accounts/permission", { method: "PUT", headers, body });
+      if (!answer.ok) throw new Error(`Status ${answer.status}`);
+    },
+    [name, permission],
+  );
+
 export const createAccount = (page, name) =>
   page.evaluate(
     async ([name, password]) => {

@@ -112,6 +112,7 @@ pub struct WikiVersion {
     /// Kennung der Änderung, aus der sie stammt.
     pub change: Id,
     pub timestamp: Timestamp,
+    pub author: Id,
     pub field: WikiField,
     pub content: String,
     /// Ist das der Inhalt, den die Seite jetzt zeigt?
@@ -132,6 +133,7 @@ impl WikiVersion {
                 versions.push(Self {
                     change: change.id,
                     timestamp: change.timestamp,
+                    author: change.author,
                     field,
                     content: content.to_owned(),
                     is_current: content == current,

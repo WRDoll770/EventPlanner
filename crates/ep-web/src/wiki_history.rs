@@ -2,7 +2,7 @@ use ep_core::{Id, WikiField, WikiPage, WikiVersion};
 use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{
-    browser::local_time,
+    labels::{person_name, time_text},
     markdown::Markdown,
     route::Route,
     state::{AppState, Data, app_state, on},
@@ -68,8 +68,9 @@ pub fn WikiHistory(id: Id) -> impl IntoView {
 
 #[component]
 fn Version(version: WikiVersion, restore: Callback<WikiVersion>) -> impl IntoView {
+    let state = app_state();
     let is_open = RwSignal::new(false);
-    let time = local_time(version.timestamp.time()).unwrap_or("Unbekannte Zeit".to_owned());
+    let time = time_text(version.timestamp.time());
     let is_text = version.field == WikiField::Text;
     let what = match version.field {
         WikiField::Title => format!("Titel: „{}“", version.content),
@@ -80,13 +81,21 @@ fn Version(version: WikiVersion, restore: Callback<WikiVersion>) -> impl IntoVie
     let can_open = is_text && !version.content.is_empty();
     let content = version.content.clone();
     let name = format!("{what}, {time}");
+    let author = version.author;
+    let person = Memo::new(move |_| {
+        state.data.with(|data| match data {
+            Data::Ready(snapshot) => person_name(&snapshot.account, author),
+            _ => String::new(),
+        })
+    });
+    let who_and_when = move || format!("{}, {time}", person.get());
     let (open_label, restore_label) = (format!("Ansehen: {name}"), format!("Zurückholen: {name}"));
     view! {
         <li class="version">
             <div class="head">
                 <p>
                     <b>{what}</b>
-                    <span class="soft">{time}{is_current.then_some(", gilt jetzt")}</span>
+                    <span class="soft">{who_and_when}{is_current.then_some(", gilt jetzt")}</span>
                 </p>
                 {can_open
                     .then(|| {
