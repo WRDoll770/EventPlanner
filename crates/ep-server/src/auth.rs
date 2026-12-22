@@ -38,7 +38,7 @@ pub use accounts::read_id;
 pub use app_password::CalendarLogin;
 pub use oidc::{OidcSettings, watch_oidc_logins};
 pub use password::Password;
-pub use token::{SetupCode, normalize_code, random_bytes};
+pub use token::{SetupCode, cookie_value, hex, normalize_code, random_bytes};
 
 /// So lange bleibt ein Gerät angemeldet, das sich nicht meldet (Entscheidung E3).
 /// Mit lokalem Konto verlängert jede Nutzung die Sitzung wieder auf diese Dauer.
@@ -153,7 +153,7 @@ impl Auth {
             .as_ref()
             .map_or(&self.decoy_hash, |login| &login.password_hash)
             .clone();
-        let is_correct = self.compute(move || password.matches(&hash)).await?;
+        let is_correct = self.matches(password, hash).await?;
         let login = login.filter(|_| is_correct);
         if login.is_some() {
             self.throttle(|throttle| throttle.succeeded(name));
@@ -161,8 +161,14 @@ impl Auth {
         Ok(login)
     }
 
-    async fn hash(&self, password: Password) -> Result<String, ApiError> {
+    pub async fn hash(&self, password: Password) -> Result<String, ApiError> {
         self.compute(move || password.hash()).await
+    }
+
+    /// Vergleicht mit einem Ergebnis von [`Self::hash`]. Fehlversuche zählt der
+    /// Aufrufer.
+    pub async fn matches(&self, password: Password, hash: String) -> Result<bool, ApiError> {
+        self.compute(move || password.matches(&hash)).await
     }
 
     fn throttle<T>(&self, action: impl FnOnce(&mut LoginThrottle) -> T) -> T {
