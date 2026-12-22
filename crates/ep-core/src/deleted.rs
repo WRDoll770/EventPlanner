@@ -1,0 +1,301 @@
+//! Gelöschtes, das sich wiederherstellen lässt.
+
+use std::{cmp::Reverse, collections::BTreeSet};
+
+use crate::{
+    Action, ChangeContent, History, Id, ObjectRef, ObjectState, PackingEntry, Project, StockItem,
+    StockUnit,
+};
+
+/// Ein gelöschtes Objekt mit den Angaben, die es nach dem Wiederherstellen hat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeletedObject {
+    pub content: DeletedContent,
+    /// Die Löschung, die gerade gilt.
+    pub deletion: ChangeContent,
+    /// Zeigt eine Angabe einen Wert, den man beim Löschen nicht kannte?
+    pub changed_since: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeletedContent {
+    Project(Project),
+    Stock(StockItem),
+    Unit(StockUnit),
+    Packing(PackingEntry),
+}
+
+impl DeletedObject {
+    /// Alles Gelöschte, das zuletzt Gelöschte zuerst.
+    ///
+    /// Einträge gelöschter Projekte und Geräte gelöschten Materials fehlen,
+    /// denn allein wiederhergestellt wären sie nirgends zu sehen. Sie stehen
+    /// hier, sobald das Projekt oder Material wieder da ist.
+    pub fn all(history: &History) -> Vec<Self> {
+        let states = history.state();
+        let exists = |object| states.get(&object).is_some_and(|state| !state.is_deleted());
+        let mut deleted: Vec<Self> = states
+            .iter()
+            .filter_map(|(object, state)| Self::from_state(*object, state))
+            .filter(|deleted| match &deleted.content {
+                DeletedContent::Project(_) | DeletedContent::Stock(_) => true,
+                DeletedContent::Unit(unit) => exists(StockItem::object(unit.material)),
+                DeletedContent::Packing(entry) => exists(Project::object(entry.object.project)),
+            })
+            .collect();
+        deleted.sort_by_key(|one| Reverse((one.deletion.timestamp, one.deletion.id)));
+        deleted
+    }
+
+    pub const fn object(&self) -> ObjectRef {
+        self.deletion.object
+    }
+
+    /// `None`, wenn es nicht gelöscht ist oder niemand sagen kann, was es war.
+    fn from_state(object: ObjectRef, state: &ObjectState<'_>) -> Option<Self> {
+        let deletion = state.deleted_by?;
+        let content = if object == Project::object(object.project) {
+            DeletedContent::Project(Project::read(object.project, state))
+        } else if object != StockItem::object(object.object) {
+            DeletedContent::Packing(PackingEntry::read(object, state)?)
+        } else if StockUnit::is_unit(state) {
+            DeletedContent::Unit(StockUnit::read(object.object, state)?)
+        } else {
+            DeletedContent::Stock(StockItem::read(object.object, state))
+        };
+        Some(Self {
+            content,
+            changed_since: is_changed_since(&deletion.seen, state),
+            deletion: deletion.clone(),
+        })
+    }
+}
+
+impl History {
+    /// Aktionen, die ein Objekt wiederherstellen. Keine, wenn es schon wieder
+    /// da ist, etwa weil es jemand anderes zurückgeholt hat.
+    pub fn restore(&self, object: ObjectRef) -> Vec<Action> {
+        let is_deleted = self
+            .object_state(object)
+            .is_some_and(|state| state.is_deleted());
+        if is_deleted {
+            vec![Action::Restore]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+/// Eine Löschung kennt den Wert jeder Angabe, der beim Löschen zu sehen war.
+/// Die Uhrzeit hilft hier nicht: Eine ältere Änderung kann später eintreffen.
+fn is_changed_since(seen: &BTreeSet<Id>, state: &ObjectState<'_>) -> bool {
+    let mut fields = state.fields.values();
+    fields.any(|field| !seen.contains(&field.current.id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Change, Field, ProjectDraft, StockDraft, UnitDraft, Value, WallTime};
+
+    const PROJECT: Id = Id::from_u128(1);
+    const LAMP: Id = Id::from_u128(10);
+    const UNIT: Id = Id::from_u128(20);
+    const ENTRY: Id = Id::from_u128(30);
+    const DEVICE: Id = Id::from_u128(100);
+    const OTHER_DEVICE: Id = Id::from_u128(101);
+
+    fn write(history: &mut History, device: Id, time: u64, object: ObjectRef, action: Action) {
+        // Je Gerät eigene Kennungen, damit getrennte Verläufe zusammenpassen.
+        let id = Id::from_u128(device.as_u128() * 1_000 + history.iter().count() as u128);
+        let now = WallTime::from_unix_millis(time);
+        let content = history
+            .next_change(id, now, device, device, object, action)
+            .unwrap();
+        history.insert(Change {
+            content,
+            signature: None,
+        });
+    }
+
+    fn on(history: &mut History, object: ObjectRef, actions: Vec<Action>) {
+        for action in actions {
+            write(history, DEVICE, 1, object, action);
+        }
+    }
+
+    fn receive(to: &mut History, from: &History) {
+        for (content, _) in from.iter() {
+            to.insert(Change {
+                content: content.clone(),
+                signature: None,
+            });
+        }
+    }
+
+    fn entry() -> ObjectRef {
+        ObjectRef {
+            project: PROJECT,
+            object: ENTRY,
+        }
+    }
+
+    /// Ein Projekt mit einer Lampe auf der Packliste und einem einzelnen Gerät.
+    fn fixture() -> History {
+        let mut history = History::default();
+        let day = crate::Day::from_days_since_1970;
+        let project = ProjectDraft {
+            name: "Gala".to_owned(),
+            location: "Stadthalle".to_owned(),
+            first: Some(day(1)),
+            last: Some(day(2)),
+            note: "Strom ab 8 Uhr".to_owned(),
+        };
+        let lamp = StockDraft {
+            title: "Lampe".to_owned(),
+            quantity: Some(10),
+            ..StockDraft::default()
+        };
+        let unit = UnitDraft {
+            serial_number: "BEISPIEL-1".to_owned(),
+            ..UnitDraft::default()
+        };
+        on(
+            &mut history,
+            Project::object(PROJECT),
+            project.check().unwrap().create(),
+        );
+        on(
+            &mut history,
+            StockItem::object(LAMP),
+            lamp.check().unwrap().create(),
+        );
+        on(
+            &mut history,
+            StockUnit::object(UNIT),
+            unit.check().unwrap().create(LAMP),
+        );
+        for (object, action) in PackingEntry::plan(&history, PROJECT, LAMP, 4, ENTRY) {
+            write(&mut history, DEVICE, 1, object, action);
+        }
+        history
+    }
+
+    fn objects(history: &History) -> Vec<ObjectRef> {
+        DeletedObject::all(history)
+            .iter()
+            .map(DeletedObject::object)
+            .collect()
+    }
+
+    #[test]
+    fn every_kind_comes_back_with_all_details() {
+        let before = fixture();
+        assert_eq!(objects(&before), []);
+        let project = Project::find(&before, PROJECT).unwrap();
+        let lamp = StockItem::find(&before, LAMP).unwrap();
+        let unit = StockUnit::find(&before, UNIT).unwrap();
+        let packing = PackingEntry::find(&before, entry()).unwrap();
+        for (object, content) in [
+            (Project::object(PROJECT), DeletedContent::Project(project)),
+            (StockItem::object(LAMP), DeletedContent::Stock(lamp)),
+            (StockUnit::object(UNIT), DeletedContent::Unit(unit)),
+            (entry(), DeletedContent::Packing(packing)),
+        ] {
+            let mut history = before.clone();
+            write(&mut history, DEVICE, 5, object, Action::Delete);
+            let deleted = DeletedObject::all(&history);
+            assert_eq!(deleted.len(), 1);
+            assert_eq!(deleted[0].content, content);
+            assert_eq!(deleted[0].object(), object);
+            assert_eq!(deleted[0].deletion.author, DEVICE);
+            assert!(!deleted[0].changed_since);
+
+            let actions = history.restore(object);
+            on(&mut history, object, actions);
+            assert_eq!(objects(&history), []);
+            assert_eq!(Project::all(&history), Project::all(&before));
+            assert_eq!(
+                crate::Inventory::from_history(&history),
+                crate::Inventory::from_history(&before)
+            );
+        }
+    }
+
+    #[test]
+    fn last_deleted_comes_first() {
+        let mut history = fixture();
+        write(&mut history, DEVICE, 5, entry(), Action::Delete);
+        write(
+            &mut history,
+            DEVICE,
+            6,
+            StockUnit::object(UNIT),
+            Action::Delete,
+        );
+        assert_eq!(objects(&history), [StockUnit::object(UNIT), entry()]);
+    }
+
+    #[test]
+    fn parts_wait_until_their_project_or_material_is_back() {
+        for (parent, part) in [
+            (Project::object(PROJECT), entry()),
+            (StockItem::object(LAMP), StockUnit::object(UNIT)),
+        ] {
+            let mut history = fixture();
+            on(&mut history, part, vec![Action::Delete]);
+            on(&mut history, parent, vec![Action::Delete]);
+            assert_eq!(objects(&history), [parent]);
+            on(&mut history, parent, vec![Action::Restore]);
+            assert_eq!(objects(&history), [part]);
+        }
+    }
+
+    /// Die Änderung ist mal älter und mal neuer als die Löschung.
+    #[test]
+    fn change_unknown_to_the_deletion_is_reported_and_kept() {
+        for changed_at in [3, 9] {
+            let mut history = fixture();
+            let mut other = history.clone();
+            let project = Project::object(PROJECT);
+            write(&mut history, DEVICE, 6, project, Action::Delete);
+            let rename = Action::Set {
+                field: Field::new("name"),
+                value: Value::Text("Gala Nord".to_owned()),
+            };
+            write(&mut other, OTHER_DEVICE, changed_at, project, rename);
+            assert!(!DeletedObject::all(&history)[0].changed_since);
+
+            receive(&mut history, &other);
+            let deleted = DeletedObject::all(&history);
+            assert!(deleted[0].changed_since, "{changed_at}");
+            on(&mut history, project, vec![Action::Restore]);
+            assert_eq!(Project::find(&history, PROJECT).unwrap().name, "Gala Nord");
+
+            // Wer jetzt löscht, kennt die Änderung.
+            on(&mut history, project, vec![Action::Delete]);
+            assert!(!DeletedObject::all(&history)[0].changed_since);
+        }
+    }
+
+    #[test]
+    fn restoring_twice_writes_nothing() {
+        let mut history = fixture();
+        let project = Project::object(PROJECT);
+        assert_eq!(history.restore(project), []);
+        assert_eq!(history.restore(Project::object(Id::from_u128(9))), []);
+        on(&mut history, project, vec![Action::Delete]);
+        assert_eq!(history.restore(project), [Action::Restore]);
+        on(&mut history, project, vec![Action::Restore]);
+        assert_eq!(history.restore(project), []);
+    }
+
+    /// Kam bisher nur die Löschung an, ist unklar, was ein Eintrag war.
+    #[test]
+    fn deletion_without_any_details() {
+        let mut history = History::default();
+        on(&mut history, entry(), vec![Action::Delete]);
+        on(&mut history, Project::object(PROJECT), vec![Action::Delete]);
+        assert_eq!(objects(&history), [Project::object(PROJECT)]);
+    }
+}

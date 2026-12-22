@@ -1,7 +1,7 @@
 use proptest::prelude::*;
 
 use super::*;
-use crate::{Change, WallTime};
+use crate::{Change, ChangeContent, ConflictView, WallTime};
 
 const PROJECT: Id = Id::from_u128(1);
 const OTHER: Id = Id::from_u128(2);
@@ -279,7 +279,7 @@ fn resolved_projects_follow_decisions_and_deletions() {
     let mut decisions = crate::Decisions::default();
     let names = |decisions: &crate::Decisions| -> Vec<String> {
         let view = ConflictView::new(&history, decisions, &may_resolve);
-        let projects = Project::all_resolved(&view);
+        let projects = Project::all(&view.current());
         projects.into_iter().map(|project| project.name).collect()
     };
     // Ohne Konflikte gälte der neueste Stand.

@@ -51,7 +51,10 @@ pub fn QuantityDialog(entry: PackingEntry) -> impl IntoView {
             match result {
                 Ok(Ok(())) => {
                     close();
-                    state.notify("Packliste gespeichert.");
+                    state.notify(match quantity {
+                        Some(_) => "Packliste gespeichert.",
+                        None => "Von der Packliste genommen. Es steht jetzt unter „Gelöschtes“.",
+                    });
                 }
                 Ok(Err(None)) => error.set(Some(
                     "Der Eintrag wurde inzwischen von der Packliste genommen.".to_owned(),

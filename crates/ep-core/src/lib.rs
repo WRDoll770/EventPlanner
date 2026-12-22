@@ -9,6 +9,7 @@ mod change;
 mod checklist;
 mod conflict;
 mod date;
+mod deleted;
 mod edit;
 mod entry;
 mod history;
@@ -38,6 +39,7 @@ pub use conflict::{
     Rejected, ResolvedField, ResolvedObject, Scope,
 };
 pub use date::Date;
+pub use deleted::{DeletedContent, DeletedObject};
 pub use entry::{Accepted, Confirmation, Entry, Known, NotAccepted, Place, Refusal, judge};
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
