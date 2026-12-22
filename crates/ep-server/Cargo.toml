@@ -13,11 +13,14 @@ workspace = true
 [dependencies]
 argon2 = "0.6.0"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+base64 = "0.22.1"
+ep-calendar = { path = "../ep-calendar" }
 ep-core = { path = "../ep-core" }
 ep-store = { path = "../ep-store" }
 ep-sync = { path = "../ep-sync" }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4.4"
+roxmltree = "0.21.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
@@ -27,6 +30,8 @@ tracing-subscriber = { version = "0.3.24", default-features = false, features = 
 
 [dev-dependencies]
 ep-sync = { path = "../ep-sync", features = ["client"] }
+hyper-util = { version = "0.1.20", features = ["client-legacy", "http1", "tokio"] }
+libdav = "0.12.0"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tempfile = "3.27.0"
 tokio-tungstenite = "0.29.0"

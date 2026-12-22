@@ -1,6 +1,6 @@
 # Server betreiben
 
-> **Stand:** Der Server startet, legt seine Datenbank an und meldet, ob er bereit ist. Einrichtung, Anmeldung und der Abgleich mit Geräten gehen über die Schnittstelle. Der Server liefert noch keine Website aus.
+> **Stand:** Der Server startet, legt seine Datenbank an und meldet, ob er bereit ist. Einrichtung, Anmeldung und der Abgleich mit Geräten gehen über die Schnittstelle. Projekte lassen sich als [Kalender](KALENDER.md) einbinden. Der Server liefert noch keine Website aus.
 
 ## Starten
 
@@ -62,6 +62,9 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `PUT /api/password` | `current_password`, `new_password` | Angemeldete | ändert das eigene Passwort und meldet alle anderen Geräte ab |
 | `POST /api/accounts` | `name`, `password` | Admin | legt ein Konto ohne Rechte an |
 | `GET /api/sync` | WebSocket, siehe [ABGLEICH.md](ABGLEICH.md) | Angemeldete | gleicht Änderungen mit einem Gerät ab |
+| `POST /api/app-passwords` | `label` | Angemeldete | legt ein App-Passwort für den [Kalender](KALENDER.md) an |
+| `GET /api/app-passwords` | | Angemeldete | zeigt die eigenen App-Passwörter, aber nicht das Passwort selbst |
+| `DELETE /api/app-passwords/<Benutzername>` | | Angemeldete | widerruft ein eigenes App-Passwort |
 
 - Passwörter haben 12 bis 256 Zeichen. Bei Namen zählt die Groß- und Kleinschreibung nicht.
 - Nach 5 Fehlversuchen wartet ein Name 5 Sekunden, danach immer länger, höchstens 60. Der Server antwortet dann mit `429`. Wer schon angemeldet ist, merkt davon nichts.
@@ -108,6 +111,12 @@ EP_DATA_DIR=target/data cargo run --package ep-server
 ## Von anderen Geräten erreichen
 
 Der Server verschlüsselt nicht selbst. Deshalb ist er ohne weitere Einstellung nur vom eigenen Rechner aus erreichbar. Für den Zugriff von außen gehört ein Proxy davor, der HTTPS übernimmt, zum Beispiel Caddy, nginx oder Traefik. Er läuft auf demselben Rechner und leitet an `127.0.0.1:8080` weiter. Der Proxy muss auch WebSockets durchlassen, sonst geht der Abgleich nicht. Bei nginx braucht das eine eigene Einstellung (`Upgrade` und `Connection`).
+
+Für den [Kalender](KALENDER.md) muss der Proxy außerdem `X-Forwarded-Proto` mitschicken. Daran erkennt der Server, dass die Verbindung verschlüsselt ist. Caddy und Traefik machen das von selbst, bei nginx gehört diese Zeile dazu:
+
+```nginx
+proxy_set_header X-Forwarded-Proto $scheme;
+```
 
 Mit `EP_PUBLISH=0.0.0.0:8080` nimmt der Server Anfragen aus dem ganzen Netz an, unverschlüsselt. Nutze das nur zum Testen in einem Netz, dem du vertraust.
 

@@ -19,6 +19,8 @@ pub enum ApiError {
     SetupCompleted(SetupAlreadyCompleted),
     InvalidName(InvalidAccountName),
     PasswordLength,
+    AppPasswordLabel,
+    UnknownAppPassword,
     NameTaken,
     /// Sagt absichtlich nicht, ob es den Namen gibt.
     WrongLogin,
@@ -42,13 +44,16 @@ impl ApiError {
     fn status(&self) -> StatusCode {
         match self {
             Self::BadBody(status) => *status,
-            Self::InvalidName(_) | Self::PasswordLength => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::InvalidName(_) | Self::PasswordLength | Self::AppPasswordLabel => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
             Self::WrongLogin | Self::NotSignedIn => StatusCode::UNAUTHORIZED,
             Self::ForeignSite
             | Self::WrongSetupCode
             | Self::WrongCurrentPassword
             | Self::Denied(_) => StatusCode::FORBIDDEN,
             Self::SetupCompleted(_) | Self::NameTaken => StatusCode::CONFLICT,
+            Self::UnknownAppPassword => StatusCode::NOT_FOUND,
             Self::MustWait(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::NeedsWebSocket => StatusCode::UPGRADE_REQUIRED,
             Self::Busy => StatusCode::SERVICE_UNAVAILABLE,
@@ -66,6 +71,10 @@ impl ApiError {
             Self::SetupCompleted(error) => return error.to_string(),
             Self::InvalidName(error) => return error.to_string(),
             Self::PasswordLength => "Das Passwort muss 12 bis 256 Zeichen lang sein",
+            Self::AppPasswordLabel => {
+                "Bitte gib an, wofür das App-Passwort ist, mit höchstens 64 Zeichen"
+            }
+            Self::UnknownAppPassword => "Dieses App-Passwort gibt es nicht",
             Self::NameTaken => "Diesen Namen gibt es schon",
             Self::WrongLogin => "Name oder Passwort ist falsch",
             Self::WrongCurrentPassword => "Das bisherige Passwort ist falsch",

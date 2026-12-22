@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use ep_core::{Account, AccountName, Id, Permission, PermissionSet, WallTime};
-use ep_store::{LocalLogin, Store, TokenHash};
+use ep_store::{AppPassword, LocalLogin, Store, TokenHash};
 use tempfile::TempDir;
 use tokio::sync::Barrier;
 
@@ -196,4 +196,48 @@ async fn permissions_are_loaded_with_the_session() {
         let owner = store.session(&TOKEN, day(0), day(1)).await.unwrap();
         assert_eq!(owner.unwrap().account, account);
     }
+}
+
+#[tokio::test]
+async fn app_passwords_belong_to_one_account_and_are_revoked_one_by_one() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory).await;
+    let (kim, alex) = (login(1, "Kim"), login(2, "Alex"));
+    for login in [&kim, &alex] {
+        assert!(store.create_local_login(login).await.unwrap());
+    }
+    let password = |user: &str, created_at| AppPassword {
+        user_name: user.to_owned(),
+        label: "Handy".to_owned(),
+        created_at,
+    };
+    let (old, new) = (password("b", day(1)), password("a", day(2)));
+    for (password, hash) in [(&new, &OTHER_TOKEN), (&old, &TOKEN)] {
+        store
+            .create_app_password(kim.id, password, hash)
+            .await
+            .unwrap();
+    }
+    // Ein Name gehört nie zwei Zugängen.
+    let taken = store.create_app_password(alex.id, &old, &OTHER_TOKEN).await;
+    assert!(taken.is_err());
+    store.close().await;
+
+    let store = open(&directory).await;
+    assert_eq!(
+        store.app_passwords(kim.id).await.unwrap(),
+        [old.clone(), new]
+    );
+    assert_eq!(store.app_passwords(alex.id).await.unwrap(), []);
+    let owner = store.app_password_owner("b").await.unwrap().unwrap();
+    assert_eq!(
+        (owner.account, owner.name, owner.password_hash),
+        (kim.id, kim.name, TOKEN)
+    );
+
+    assert!(!store.revoke_app_password(alex.id, "b").await.unwrap());
+    assert!(store.revoke_app_password(kim.id, "b").await.unwrap());
+    assert!(!store.revoke_app_password(kim.id, "b").await.unwrap());
+    assert!(store.app_password_owner("b").await.unwrap().is_none());
+    assert!(store.app_password_owner("a").await.unwrap().is_some());
 }

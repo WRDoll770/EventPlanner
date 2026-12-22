@@ -1,0 +1,109 @@
+use ep_core::{AccountName, Id, WallTime};
+use sqlx::Row;
+
+use crate::{
+    Store, StoreError, TokenHash,
+    accounts::{millis, read_id, read_name},
+    encoding::id_blob,
+};
+
+/// Ein Zugang für eine Kalender-App, ohne das Passwort.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppPassword {
+    /// Eindeutig auf dem Server, in Kleinbuchstaben.
+    pub user_name: String,
+    /// Woran die Person den Zugang erkennt.
+    pub label: String,
+    pub created_at: WallTime,
+}
+
+/// Wem ein App-Passwort gehört. Hat bewusst kein `Debug`, wie [`crate::LocalLogin`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct AppPasswordOwner {
+    pub account: Id,
+    pub name: AccountName,
+    pub password_hash: TokenHash,
+}
+
+impl Store {
+    pub async fn create_app_password(
+        &self,
+        account: Id,
+        password: &AppPassword,
+        password_hash: &TokenHash,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "INSERT INTO app_passwords (user_name, account, label, password_hash, created_at)
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&password.user_name)
+        .bind(id_blob(account))
+        .bind(&password.label)
+        .bind(password_hash.as_slice())
+        .bind(millis(password.created_at))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Alle App-Passwörter eines Kontos, das älteste zuerst.
+    pub async fn app_passwords(&self, account: Id) -> Result<Vec<AppPassword>, StoreError> {
+        sqlx::query(
+            "SELECT user_name, label, created_at FROM app_passwords
+             WHERE account = ? ORDER BY created_at, user_name",
+        )
+        .bind(id_blob(account))
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(|row| {
+            let created_at: i64 = row.try_get("created_at")?;
+            Ok(AppPassword {
+                user_name: row.try_get("user_name")?,
+                label: row.try_get("label")?,
+                created_at: WallTime::from_unix_millis(created_at.unsigned_abs()),
+            })
+        })
+        .collect()
+    }
+
+    /// Widerruft ein App-Passwort. Liefert `false`, wenn dieses Konto keines mit
+    /// dem Namen hat.
+    pub async fn revoke_app_password(
+        &self,
+        account: Id,
+        user_name: &str,
+    ) -> Result<bool, StoreError> {
+        let deleted = sqlx::query("DELETE FROM app_passwords WHERE account = ? AND user_name = ?")
+            .bind(id_blob(account))
+            .bind(user_name)
+            .execute(&self.pool)
+            .await?;
+        Ok(deleted.rows_affected() == 1)
+    }
+
+    pub async fn app_password_owner(
+        &self,
+        user_name: &str,
+    ) -> Result<Option<AppPasswordOwner>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, name, password_hash
+             FROM app_passwords JOIN accounts ON id = account
+             WHERE user_name = ?",
+        )
+        .bind(user_name)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|row| {
+            let hash: &[u8] = row.try_get("password_hash")?;
+            Ok(AppPasswordOwner {
+                account: read_id(&row, "id")?,
+                name: read_name(&row)?,
+                password_hash: hash.try_into().map_err(|_| StoreError::DamagedAccount {
+                    column: "password_hash",
+                })?,
+            })
+        })
+        .transpose()
+    }
+}

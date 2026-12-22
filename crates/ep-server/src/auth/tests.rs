@@ -3,6 +3,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, header},
 };
+use ep_store::AppPassword;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -181,7 +182,14 @@ async fn only_one_of_two_simultaneous_setups_succeeds() {
 /// Eine Anfrage, die an dieser Adresse gelingt, wenn die Person sie stellen darf.
 fn valid_body(path: &str, number: usize) -> Value {
     match path {
-        "/health" | "/api/sync" => Value::Null,
+        "/health"
+        | "/api/sync"
+        | "/api/app-passwords/{user}"
+        | "/.well-known/caldav"
+        | "/caldav"
+        | "/caldav/"
+        | "/caldav/{*path}" => Value::Null,
+        "/api/app-passwords" => json!({ "label": "Handy" }),
         "/api/setup" => json!({ "code": "", "name": "Eve", "password": PASSWORD }),
         "/api/session" => credentials("Alex", PASSWORD),
         "/api/password" => json!({ "current_password": PASSWORD, "new_password": PASSWORD }),
@@ -211,6 +219,17 @@ async fn no_endpoint_makes_an_admin() {
     let mut paths: Vec<_> = endpoints().iter().map(|endpoint| endpoint.path).collect();
     paths.sort_unstable();
     paths.dedup();
+
+    let password = AppPassword {
+        user_name: "kalender-test".to_owned(),
+        label: "Handy".to_owned(),
+        created_at: now(),
+    };
+    let store = &server.store;
+    store
+        .create_app_password(kim.id, &password, &[0; 32])
+        .await
+        .unwrap();
 
     let mut number = 0;
     for path in paths {
@@ -247,7 +266,10 @@ async fn no_endpoint_makes_an_admin() {
                         object.insert((*key).to_owned(), value.clone());
                     }
                     let method = Method::from_bytes(method.as_bytes()).unwrap();
-                    let answer = server.call(method, path, &cookie, body).await;
+                    let address = path
+                        .replace("{user}", "kalender-test")
+                        .replace("{*path}", &format!("{}/", kim.id));
+                    let answer = server.call(method, &address, &cookie, body).await;
                     has_succeeded |= answer.status.is_success();
 
                     let setup = server.store.initial_setup().await.unwrap();
@@ -256,8 +278,9 @@ async fn no_endpoint_makes_an_admin() {
             }
         }
         // Die Einrichtung ist schon abgeschlossen. Der Abgleich braucht eine
-        // echte Verbindung, siehe `tests/sync.rs`.
-        let can_succeed = !["/api/setup", "/api/sync"].contains(&path);
+        // echte Verbindung, siehe `tests/sync.rs`. Den Kalender öffnet nur ein
+        // App-Passwort, siehe `tests/caldav.rs`.
+        let can_succeed = !["/api/setup", "/api/sync"].contains(&path) && !path.contains("caldav");
         assert_eq!(has_succeeded, can_succeed, "{path}");
     }
 
@@ -407,4 +430,45 @@ async fn other_websites_cannot_change_anything() {
         .unwrap();
     let response = server.router.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), 415);
+}
+
+#[tokio::test]
+async fn everyone_manages_only_their_own_app_passwords() {
+    let server = Server::with_accounts().await;
+    let (kim, alex) = (server.sign_in("Kim").await, server.sign_in("Alex").await);
+    let path = "/api/app-passwords";
+    let body = json!({ "label": " Handy " });
+    assert_eq!(server.post(path, "", body.clone()).await.status, 401);
+    for label in ["", "  ", &"x".repeat(65)] {
+        let answer = server.post(path, &alex, json!({ "label": label })).await;
+        assert_eq!(answer.status, 422);
+    }
+
+    let created = server.post(path, &alex, body.clone()).await;
+    assert_eq!(created.status, 201);
+    let other = server.post(path, &alex, body).await;
+    assert_ne!(created.body["user"], other.body["user"]);
+    assert_ne!(created.body["password"], other.body["password"]);
+
+    let list = async |cookie| {
+        let answer = server.call(Method::GET, path, cookie, Value::Null).await;
+        assert_eq!(answer.status, 200);
+        answer.body.as_array().unwrap().clone()
+    };
+    let own = list(&alex).await;
+    assert_eq!(own.len(), 2);
+    for entry in &own {
+        assert_eq!(entry["label"], "Handy");
+        assert!(entry.get("password").is_none());
+    }
+    assert!(list(&kim).await.is_empty());
+
+    let one = format!("{path}/{}", created.body["user"].as_str().unwrap());
+    for (cookie, status) in [("", 401), (&kim, 404), (&alex, 204), (&alex, 404)] {
+        let answer = server.call(Method::DELETE, &one, cookie, Value::Null).await;
+        assert_eq!(answer.status, status);
+    }
+    let left = list(&alex).await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["user"], other.body["user"]);
 }

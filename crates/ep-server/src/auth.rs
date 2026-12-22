@@ -1,5 +1,6 @@
 //! Ersteinrichtung, lokale Konten und Anmeldung.
 
+mod app_password;
 mod password;
 mod token;
 
@@ -30,6 +31,7 @@ use crate::{
 use password::Password;
 use token::{SessionToken, hash_from_request, random_id, removal_cookie};
 
+pub use app_password::CalendarLogin;
 pub use token::{SetupCode, random_bytes};
 
 /// So lange bleibt ein Gerät angemeldet, das sich nicht meldet (Entscheidung E3).
@@ -38,21 +40,26 @@ const SESSION_LIFETIME: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// So lange wartet eine Anfrage höchstens auf einen freien Platz zum Rechnen.
 const HASH_QUEUE_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub fn endpoints() -> [Endpoint; 6] {
-    [
+pub fn endpoints() -> Vec<Endpoint> {
+    let mut endpoints = vec![
         Endpoint::new(Method::POST, "/api/setup", complete_setup),
         Endpoint::new(Method::GET, "/api/session", show_session),
         Endpoint::new(Method::POST, "/api/session", sign_in),
         Endpoint::new(Method::DELETE, "/api/session", sign_out),
         Endpoint::new(Method::PUT, "/api/password", change_password),
         Endpoint::new(Method::POST, "/api/accounts", create_account),
-    ]
+    ];
+    endpoints.extend(app_password::endpoints());
+    endpoints
 }
 
 /// Was die Anmeldung außer der Datenbank braucht.
 pub struct Auth {
     setup_code: SetupCode,
     throttle: Mutex<LoginThrottle>,
+    /// Getrennt gezählt, damit eine falsch eingestellte Kalender-App niemanden
+    /// von der normalen Anmeldung aussperrt.
+    calendar_throttle: Mutex<LoginThrottle>,
     /// Eine Passwortprüfung braucht 19 MiB und einen ganzen Kern. Ohne Grenze
     /// könnten viele Anmeldungen den Server lahmlegen.
     hash_slots: Arc<Semaphore>,
@@ -67,6 +74,7 @@ impl Auth {
         Self {
             setup_code,
             throttle: Mutex::default(),
+            calendar_throttle: Mutex::default(),
             hash_slots: Arc::new(Semaphore::new(
                 available_parallelism().map_or(1, usize::from),
             )),

@@ -4,6 +4,7 @@
 //! vorgeschalteter Proxy, siehe `docs/server.md`.
 
 mod auth;
+mod caldav;
 mod config;
 mod error;
 mod health;

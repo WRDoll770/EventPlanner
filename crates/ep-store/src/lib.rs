@@ -5,6 +5,7 @@
 //! den Server nicht verlassen.
 
 mod accounts;
+mod app_passwords;
 mod encoding;
 mod error;
 mod schema;
@@ -12,6 +13,7 @@ mod store;
 mod sync;
 
 pub use accounts::{LocalLogin, SessionOwner, TokenHash};
+pub use app_passwords::{AppPassword, AppPasswordOwner};
 pub use error::StoreError;
 pub use store::{Delivery, Store};
 pub use sync::{MainServer, Snapshot};
