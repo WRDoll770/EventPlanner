@@ -127,7 +127,7 @@ Entschieden am 22.12.2026:
 
 ## Tempshare
 
-Ein Tempshare gibt Dateien vom Originalgerät per QR-Code weiter. Der Server ist nur Vermittler.
+Ein Tempshare gibt Dateien vom Originalgerät per QR-Code weiter. Der Server ist nur Vermittler. Die Regeln für Ablauf, Passwortversuche und Stücke stehen in `crates/ep-core/src/temp_share.rs`.
 
 **Übertragung:** Das Originalgerät hält eine WebSocket-Verbindung zum Server. Lädt jemand herunter, fordert der Server die Datei stückweise an und reicht jedes Stück sofort weiter. Das nächste holt er erst, wenn der Empfänger Platz hat. Startwerte: 1 MiB je Stück, höchstens 4 MiB je Download im Arbeitsspeicher.
 
@@ -142,7 +142,7 @@ Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Der lokale Code
 
 **Zugang:** Der Link enthält ein zufälliges Geheimnis mit mindestens 128 Bit, dazu auf Wunsch ein Passwort. Er öffnet nur diese Dateien und gibt am temporären Server sonst keinen Zugriff. Die Seite dahinter zeigt Name, Größe und Absender. Erst ein Klick startet den Download, damit Link-Vorschauen in Messengern nichts laden.
 
-**Ende:** Voreingestellt ist 1 Stunde. Danach beginnen keine neuen Downloads, laufende dürfen fertig werden. „Beenden“ bricht alles sofort ab.
+**Ende:** Voreingestellt ist 1 Stunde. Danach beginnen keine neuen Downloads, laufende dürfen fertig werden. Bricht einer nach dem Ablauf ab, lässt er sich nicht mehr fortsetzen. „Beenden“ bricht alles sofort ab.
 
 | Fall | Verhalten |
 | --- | --- |

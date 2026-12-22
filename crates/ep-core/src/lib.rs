@@ -25,6 +25,7 @@ mod project;
 mod project_files;
 mod share;
 mod stock;
+mod temp_share;
 mod timestamp;
 mod unit;
 mod wiki;
@@ -71,6 +72,10 @@ pub use share::{
     PasswordCheck, ShareLink, TreeError,
 };
 pub use stock::{StockDetails, StockDraft, StockError, StockField, StockItem};
+pub use temp_share::{
+    ByteRange, Chunk, Download, DownloadStopped, FileStamp, NextStep, TempShare, TempShareDenied,
+    TempShareState,
+};
 pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};
 pub use unit::{StockUnit, UnitDetails, UnitDraft, UnitError, UnitField};
 pub use wiki::{WikiDetails, WikiDraft, WikiError, WikiField, WikiPage, WikiVersion};

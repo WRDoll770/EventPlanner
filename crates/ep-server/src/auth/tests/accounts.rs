@@ -50,7 +50,8 @@ async fn only_admins_reach_the_user_management() {
         }
     }
     let session = server.session(&alex).await.body;
-    assert_eq!(session["permissions"].as_array().unwrap().len(), 4);
+    let permissions = session["permissions"].as_array().unwrap();
+    assert_eq!(permissions.len(), Permission::ALL.len());
     assert_eq!(session["is_admin"], false);
 }
 
