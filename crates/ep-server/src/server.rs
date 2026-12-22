@@ -81,6 +81,7 @@ pub fn endpoints() -> Vec<Endpoint> {
     endpoints.extend(files::endpoints());
     endpoints.extend(temp_server::endpoints());
     endpoints.push(backup::endpoint());
+    endpoints.extend(backup::drive_endpoints());
     endpoints.extend(temp_share::endpoints());
     endpoints
 }

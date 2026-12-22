@@ -1,6 +1,7 @@
 //! Automatische Backups und ihre Wiederherstellung, siehe `docs/backup.md`.
 
 mod archive;
+mod drive;
 mod error;
 mod key;
 mod restore;
@@ -17,6 +18,8 @@ use std::{
 
 use tokio::task::spawn_blocking;
 
+pub(crate) use drive::{CALLBACK_PATH as DRIVE_CALLBACK_PATH, endpoints as drive_endpoints};
+pub use drive::{GoogleApi, is_paused as drive_is_paused};
 pub use error::BackupError;
 pub use key::{BackupKey, InvalidBackupKey};
 pub use restore::{Restored, restore};
