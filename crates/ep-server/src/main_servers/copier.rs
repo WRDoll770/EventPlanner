@@ -187,7 +187,11 @@ impl Copier {
                 Ok(Some(target)) if !is_done(&target) => {
                     let result = tokio::select! {
                         result = self.connect(&target, &mut retry) => result,
-                        _ = roles.changed() => Ok(()),
+                        _ = roles.changed() => {
+                            self.status.send_replace(CopyStatus::default());
+                            retry.reset();
+                            continue;
+                        }
                     };
                     match result {
                         Ok(()) => {

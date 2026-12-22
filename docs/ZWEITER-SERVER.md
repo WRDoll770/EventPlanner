@@ -159,6 +159,7 @@ Unverschlüsselt verbindet sich Server 1 nur mit dem eigenen Rechner.
 
 - Wer Server 2 betreibt, kann alles mitlesen, was er weiterleitet, auch Passwörter bei der Anmeldung. Er hält ohnehin alle Daten.
 - Neue Konten aus Keycloak entstehen nur mit Server 1. Wer sich beim Einspringen über Keycloak anmeldet, muss es danach noch einmal tun. Eine entzogene Rolle fällt in dieser Zeit nur beim Anmelden auf.
+- Beide Server müssen sich gegenseitig unter den Adressen aus der Serverliste erreichen. Kommt nur Server 2 zu Server 1 durch, aber nicht umgekehrt, behält er seinen Zwischenstand und springt weiter ein.
 - Der Zwischenstand gehört nicht zum Backup von Server 2. Die Änderungen darin liegen auch noch auf den Geräten.
 - Ein alter Server 1, der von einer Beförderung noch nichts weiß, nimmt weiter Änderungen an Konten und Rechten an. Der neue Server 1 überschreibt sie.
 - Lehnt Server 1 einen vorläufigen Eintrag ab, sehen ihn andere Geräte, die ihn von Server 2 hatten, weiter als unbestätigt.
