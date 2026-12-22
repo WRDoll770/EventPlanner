@@ -7,7 +7,7 @@ use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
     Store, StoreError,
-    encoding::{id_blob, parse_id, parse_permission, permission_code},
+    encoding::{id_blob, parse_id, parse_permission},
 };
 
 /// Eine Sitzung wird höchstens so oft verlängert. Sonst schriebe jede Anfrage in
@@ -39,6 +39,21 @@ pub struct OidcLogin {
     pub admin_role: Option<String>,
 }
 
+/// Token des OIDC-Anbieters, mit dem der Server dort später nachfragt.
+///
+/// Hat bewusst kein `Debug`, damit es in keinem Protokoll landet.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RefreshToken(pub String);
+
+/// Eine fällige Nachfrage beim OIDC-Anbieter.
+pub struct OidcCheck {
+    pub account: Id,
+    pub refresh_token: RefreshToken,
+    session: TokenHash,
+    /// Stand des Kontos, als die Nachfrage begann.
+    checked_at: i64,
+}
+
 /// Prüfsumme eines Sitzungstokens. Das Token selbst kennt nur das Gerät.
 pub type TokenHash = [u8; 32];
 
@@ -56,7 +71,7 @@ pub enum LoginSource {
     Local,
     Oidc {
         issuer: String,
-        /// Stand der letzten Anmeldung, egal an welchem Gerät.
+        /// Stand der letzten Anmeldung oder Nachfrage, egal an welchem Gerät.
         admin_role: Option<String>,
     },
 }
@@ -187,9 +202,9 @@ impl Store {
 
     /// Beginnt eine Sitzung und räumt abgelaufene weg.
     ///
-    /// Wurde das Passwort seit dem Laden von `login` geändert, beginnt keine
-    /// Sitzung und es kommt `false`. Sonst bliebe jemand mit dem alten Passwort
-    /// angemeldet.
+    /// Wurde seit dem Laden von `login` das Passwort geändert oder ist das Konto
+    /// gesperrt, beginnt keine Sitzung und es kommt `false`. Sonst bliebe jemand
+    /// mit dem alten Passwort oder trotz Sperre angemeldet.
     pub async fn start_session(
         &self,
         login: &LocalLogin,
@@ -201,7 +216,8 @@ impl Store {
         delete_expired_sessions(&mut transaction, now).await?;
         let inserted = sqlx::query(
             "INSERT INTO sessions (token_hash, account, expires_at)
-             SELECT ?, account, ? FROM local_logins WHERE account = ? AND password_hash = ?",
+             SELECT ?, account, ? FROM local_logins
+             WHERE account = ? AND password_hash = ? AND blocked = 0",
         )
         .bind(token.as_slice())
         .bind(millis(expires_at))
@@ -217,10 +233,13 @@ impl Store {
     ///
     /// Beim ersten Mal entsteht das Konto. Danach übernimmt es Name und Adminrolle
     /// aus `login`. Das gilt sofort für alle Geräte dieses Kontos.
+    ///
+    /// Ohne `refresh_token` kann der Server für diese Sitzung nicht nachfragen.
     pub async fn start_oidc_session(
         &self,
         login: &OidcLogin,
         token: &TokenHash,
+        refresh_token: Option<&RefreshToken>,
         now: WallTime,
         expires_at: WallTime,
     ) -> Result<(), StoreError> {
@@ -235,21 +254,151 @@ impl Store {
         .execute(&mut *transaction)
         .await?;
         sqlx::query(
-            "INSERT INTO oidc_logins (account, issuer, subject, admin_role) VALUES (?, ?, ?, ?)
-             ON CONFLICT (account) DO UPDATE SET admin_role = excluded.admin_role",
+            "INSERT INTO oidc_logins (account, issuer, subject, admin_role, checked_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT (account) DO UPDATE
+             SET admin_role = excluded.admin_role, checked_at = excluded.checked_at",
         )
         .bind(id_blob(login.id))
         .bind(&login.issuer)
         .bind(&login.subject)
         .bind(&login.admin_role)
+        .bind(millis(now))
         .execute(&mut *transaction)
         .await?;
-        sqlx::query("INSERT INTO sessions (token_hash, account, expires_at) VALUES (?, ?, ?)")
-            .bind(token.as_slice())
-            .bind(id_blob(login.id))
-            .bind(millis(expires_at))
+        sqlx::query(
+            "INSERT INTO sessions (token_hash, account, expires_at, refresh_token)
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(token.as_slice())
+        .bind(id_blob(login.id))
+        .bind(millis(expires_at))
+        .bind(refresh_token.map(|token| &token.0))
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Konten dieses Anbieters, deren Angaben seit `checked_before` niemand
+    /// bestätigt hat, die ältesten zuerst. Räumt abgelaufene Sitzungen weg.
+    ///
+    /// Ein Konto steht nur einmal darin, egal wie viele Sitzungen es hat.
+    pub async fn due_oidc_accounts(
+        &self,
+        issuer: &str,
+        checked_before: WallTime,
+        now: WallTime,
+    ) -> Result<Vec<Id>, StoreError> {
+        let mut connection = self.pool.acquire().await?;
+        delete_expired_sessions(&mut connection, now).await?;
+        sqlx::query(
+            "SELECT account FROM oidc_logins
+             WHERE issuer = ?
+               -- In der Zukunft liegt der Zeitpunkt nur, wenn die Uhr verstellt war.
+               AND (checked_at <= ? OR checked_at > ?)
+               AND EXISTS (
+                   SELECT 1 FROM sessions
+                   WHERE sessions.account = oidc_logins.account AND refresh_token IS NOT NULL
+               )
+             ORDER BY checked_at",
+        )
+        .bind(issuer)
+        .bind(millis(checked_before))
+        .bind(millis(now))
+        .fetch_all(&mut *connection)
+        .await?
+        .iter()
+        .map(|row| read_id(row, "account"))
+        .collect()
+    }
+
+    /// Womit der Server für dieses Konto nachfragen kann. Nimmt die neueste
+    /// Sitzung mit einem Token.
+    pub async fn oidc_check(&self, account: Id) -> Result<Option<OidcCheck>, StoreError> {
+        let row = sqlx::query(
+            "SELECT token_hash, refresh_token, checked_at
+             FROM sessions JOIN oidc_logins USING (account)
+             WHERE account = ? AND refresh_token IS NOT NULL
+             ORDER BY expires_at DESC LIMIT 1",
+        )
+        .bind(id_blob(account))
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|row| {
+            let session: &[u8] = row.try_get("token_hash")?;
+            Ok(OidcCheck {
+                account,
+                refresh_token: RefreshToken(row.try_get("refresh_token")?),
+                session: session.try_into().map_err(|_| StoreError::DamagedAccount {
+                    column: "token_hash",
+                })?,
+                checked_at: row.try_get("checked_at")?,
+            })
+        })
+        .transpose()
+    }
+
+    /// Übernimmt Name und Adminrolle, die der Anbieter bei `check` genannt hat, für
+    /// alle Geräte des Kontos.
+    ///
+    /// Hat sich die Person währenddessen neu angemeldet, gilt der Stand der
+    /// Anmeldung. `new_token` ersetzt das benutzte Token auf jeden Fall, aber nur,
+    /// wenn dessen Sitzung noch besteht.
+    pub async fn confirm_oidc_login(
+        &self,
+        check: &OidcCheck,
+        login: &OidcLogin,
+        new_token: Option<&RefreshToken>,
+        now: WallTime,
+    ) -> Result<(), StoreError> {
+        let mut transaction = self.write().await?;
+        if let Some(token) = new_token {
+            sqlx::query("UPDATE sessions SET refresh_token = ? WHERE token_hash = ?")
+                .bind(&token.0)
+                .bind(check.session.as_slice())
+                .execute(&mut *transaction)
+                .await?;
+        }
+        let updated = sqlx::query(
+            "UPDATE oidc_logins SET admin_role = ?, checked_at = ?
+             WHERE account = ? AND checked_at = ?",
+        )
+        .bind(&login.admin_role)
+        .bind(millis(now))
+        .bind(id_blob(check.account))
+        .bind(check.checked_at)
+        .execute(&mut *transaction)
+        .await?;
+        if updated.rows_affected() == 1 {
+            sqlx::query("UPDATE accounts SET name = ? WHERE id = ?")
+                .bind(login.name.as_str())
+                .bind(id_blob(check.account))
+                .execute(&mut *transaction)
+                .await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Beendet die Sitzung, deren Token der Anbieter bei `check` abgelehnt hat.
+    ///
+    /// Hat danach keine Sitzung des Kontos mehr ein Token, enden auch die übrigen.
+    /// Für sie kann niemand mehr bestätigen, dass das Konto noch gilt.
+    pub async fn reject_oidc_session(&self, check: &OidcCheck) -> Result<(), StoreError> {
+        let mut transaction = self.write().await?;
+        sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+            .bind(check.session.as_slice())
             .execute(&mut *transaction)
             .await?;
+        sqlx::query(
+            "DELETE FROM sessions WHERE account = ?1 AND NOT EXISTS (
+                 SELECT 1 FROM sessions WHERE account = ?1 AND refresh_token IS NOT NULL
+             )",
+        )
+        .bind(id_blob(check.account))
+        .execute(&mut *transaction)
+        .await?;
         transaction.commit().await?;
         Ok(())
     }
@@ -258,7 +407,8 @@ impl Store {
     /// `extend_to`, aber höchstens einmal am Tag.
     ///
     /// Sitzungen über einen OIDC-Anbieter verlängern sich nicht. Sonst bliebe
-    /// jemand Admin, der sich nach dem Entzug der Rolle nie neu anmeldet.
+    /// jemand Admin, dem die Rolle entzogen ist, solange der Server den Anbieter
+    /// nicht erreicht.
     pub async fn session(
         &self,
         token: &TokenHash,
@@ -279,13 +429,7 @@ impl Store {
         let Some(row) = row else {
             return Ok(None);
         };
-        let source = match row.try_get("issuer")? {
-            None => LoginSource::Local,
-            Some(issuer) => LoginSource::Oidc {
-                issuer,
-                admin_role: row.try_get("admin_role")?,
-            },
-        };
+        let source = read_source(&row)?;
         let gained = millis(extend_to).saturating_sub(row.try_get("expires_at")?);
         if source == LoginSource::Local && i128::from(gained) >= RENEW_EVERY.as_millis() as i128 {
             let mut write = self.write().await?;
@@ -297,42 +441,10 @@ impl Store {
             write.commit().await?;
         }
         Ok(Some(SessionOwner {
-            account: self.with_permissions(read_id(&row, "id")?).await?,
-            name: read_name(&row)?,
+            account: read_account(&mut *self.pool.acquire().await?, read_id(&row, "id")?).await?,
+            name: read_name(&row, "name")?,
             source,
         }))
-    }
-
-    /// Speichert die Rechte eines Kontos. Wer das darf, prüft
-    /// [`ep_core::Person::change_permission`], von dort kommt auch `account`.
-    pub async fn save_permissions(&self, account: Account) -> Result<(), StoreError> {
-        let mut transaction = self.write().await?;
-        sqlx::query("DELETE FROM permissions WHERE account = ?")
-            .bind(id_blob(account.id()))
-            .execute(&mut *transaction)
-            .await?;
-        for permission in account.permissions().iter() {
-            sqlx::query("INSERT INTO permissions (account, permission) VALUES (?, ?)")
-                .bind(id_blob(account.id()))
-                .bind(permission_code(permission))
-                .execute(&mut *transaction)
-                .await?;
-        }
-        transaction.commit().await?;
-        Ok(())
-    }
-
-    async fn with_permissions(&self, id: Id) -> Result<Account, StoreError> {
-        let codes: Vec<i64> =
-            sqlx::query_scalar("SELECT permission FROM permissions WHERE account = ?")
-                .bind(id_blob(id))
-                .fetch_all(&self.pool)
-                .await?;
-        let permissions: Option<PermissionSet> = codes.into_iter().map(parse_permission).collect();
-        let permissions = permissions.ok_or(StoreError::DamagedAccount {
-            column: "permission",
-        })?;
-        Ok(Account::new(id, permissions))
     }
 
     pub async fn end_session(&self, token: &TokenHash) -> Result<(), StoreError> {
@@ -370,6 +482,22 @@ async fn read_setup(connection: &mut SqliteConnection) -> Result<InitialSetup, S
     Ok(setup)
 }
 
+pub async fn read_account(
+    connection: &mut SqliteConnection,
+    id: Id,
+) -> Result<Account, StoreError> {
+    let codes: Vec<i64> =
+        sqlx::query_scalar("SELECT permission FROM permissions WHERE account = ?")
+            .bind(id_blob(id))
+            .fetch_all(connection)
+            .await?;
+    let permissions: Option<PermissionSet> = codes.into_iter().map(parse_permission).collect();
+    let permissions = permissions.ok_or(StoreError::DamagedAccount {
+        column: "permission",
+    })?;
+    Ok(Account::new(id, permissions))
+}
+
 async fn insert_login(
     connection: &mut SqliteConnection,
     login: &LocalLogin,
@@ -388,24 +516,34 @@ async fn insert_login(
     Ok(())
 }
 
+/// Braucht die Spalten `issuer` und `admin_role`, leer bei lokalen Konten.
+pub fn read_source(row: &SqliteRow) -> Result<LoginSource, StoreError> {
+    Ok(match row.try_get("issuer")? {
+        None => LoginSource::Local,
+        Some(issuer) => LoginSource::Oidc {
+            issuer,
+            admin_role: row.try_get("admin_role")?,
+        },
+    })
+}
+
 fn read_login(row: &SqliteRow) -> Result<LocalLogin, StoreError> {
     Ok(LocalLogin {
         id: read_id(row, "id")?,
-        name: read_name(row)?,
+        name: read_name(row, "name")?,
         password_hash: row.try_get("password_hash")?,
     })
 }
 
-fn read_id(row: &SqliteRow, column: &'static str) -> Result<Id, StoreError> {
+pub fn read_id(row: &SqliteRow, column: &'static str) -> Result<Id, StoreError> {
     parse_id(row.try_get(column)?).ok_or(StoreError::DamagedAccount { column })
 }
 
-fn read_name(row: &SqliteRow) -> Result<AccountName, StoreError> {
-    AccountName::new(row.try_get("name")?)
-        .map_err(|_| StoreError::DamagedAccount { column: "name" })
+pub fn read_name(row: &SqliteRow, column: &'static str) -> Result<AccountName, StoreError> {
+    AccountName::new(row.try_get(column)?).map_err(|_| StoreError::DamagedAccount { column })
 }
 
 /// SQLite kennt nur Zahlen mit Vorzeichen. Der Rest liegt weit in der Zukunft.
-fn millis(time: WallTime) -> i64 {
+pub fn millis(time: WallTime) -> i64 {
     i64::try_from(time.as_unix_millis()).unwrap_or(i64::MAX)
 }

@@ -1,6 +1,6 @@
 # Server betreiben
 
-> **Stand:** Der Server startet, legt seine Datenbank an und meldet, ob er bereit ist. Einrichtung, Anmeldung (auch über Keycloak) und der Abgleich mit Geräten gehen bisher nur über die Schnittstelle, die Website nutzt sie noch nicht.
+> **Stand:** Der Server startet, legt seine Datenbank an und meldet, ob er bereit ist. Einrichtung, Anmeldung (auch über Keycloak) und der Abgleich mit Geräten gehen bisher nur über die Schnittstelle, die Website nutzt sie noch nicht. Projekte lassen sich als [Kalender](KALENDER.md) einbinden.
 
 ## Starten
 
@@ -57,20 +57,59 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | --- | --- | --- | --- |
 | `POST /api/setup` | `code`, `name`, `password` | wer den Code hat | legt den lokalen Admin an, nur einmal |
 | `POST /api/session` | `name`, `password` | alle | meldet an und setzt das Cookie |
-| `GET /api/session` | | Angemeldete | zeigt Kennung, Name und ob die Person Admin ist |
+| `GET /api/session` | | Angemeldete | zeigt Kennung, Name, Einzelrechte und ob die Person Admin ist |
 | `DELETE /api/session` | | alle | meldet dieses Gerät ab |
 | `PUT /api/password` | `current_password`, `new_password` | Angemeldete | ändert das eigene Passwort und meldet alle anderen Geräte ab |
 | `POST /api/accounts` | `name`, `password` | Admin | legt ein Konto ohne Rechte an |
+| `GET /api/accounts` | | Admin | zeigt alle Konten, siehe [Nutzer verwalten](#nutzer-verwalten) |
+| `PUT /api/accounts/permission` | `account`, `permission`, `enabled` | Admin | schaltet ein einzelnes Recht |
+| `PUT /api/accounts/blocked` | `account`, `blocked` | Admin | sperrt oder entsperrt ein lokales Konto |
+| `GET /api/accounts/permission-log` | `?before=…` | Admin | zeigt, wer wann welches Recht geändert hat |
 | `PUT /api/accounts/password` | `name`, `new_password` | Admin | setzt das Passwort eines anderen lokalen Kontos neu und meldet alle seine Geräte ab |
 | `GET /api/oidc/login` | | alle, im Browser | leitet zur Anmeldung bei Keycloak weiter |
 | `GET /api/oidc/callback` | kommen von Keycloak | alle, im Browser | meldet an, setzt das Cookie und leitet zur Startseite |
 | `GET /api/sync` | WebSocket, siehe [ABGLEICH.md](ABGLEICH.md) | Angemeldete | gleicht Änderungen mit einem Gerät ab |
+| `/api/oidc/settings` und darunter | siehe [Keycloak](#anmeldung-über-keycloak) | nur der lokale Admin | stellt die Anmeldung über Keycloak ein |
+| `POST /api/app-passwords` | `label` | Angemeldete | legt ein App-Passwort für den [Kalender](KALENDER.md) an |
+| `GET /api/app-passwords` | | Angemeldete | zeigt die eigenen App-Passwörter, aber nicht das Passwort selbst |
+| `DELETE /api/app-passwords/<Benutzername>` | | Angemeldete | widerruft ein eigenes App-Passwort |
 
 - Passwörter haben 12 bis 256 Zeichen. Bei Namen zählt die Groß- und Kleinschreibung nicht.
 - Nach 5 Fehlversuchen wartet ein Name 5 Sekunden, danach immer länger, höchstens 60. Der Server antwortet dann mit `429`. Wer schon angemeldet ist, merkt davon nichts.
 - Mit einem lokalen Konto bleibt ein Gerät angemeldet, bis es sich 14 Tage lang nicht gemeldet hat.
 - Das Cookie überträgt der Browser nur verschlüsselt oder an `localhost`. Von anderen Geräten aus geht die Anmeldung im Browser deshalb nur über HTTPS.
 - Keine Adresse macht ein Konto zum Admin.
+
+### Nutzer verwalten
+
+`GET /api/accounts` liefert alle Konten nach Namen sortiert:
+
+```json
+[
+  {
+    "id": "0123456789abcdef0123456789abcdef",
+    "name": "Alex",
+    "is_admin": false,
+    "permissions": ["edit_projects"],
+    "is_local": true,
+    "is_blocked": false
+  }
+]
+```
+
+Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt vier Rechte:
+
+| `permission` | Recht |
+| --- | --- |
+| `edit_projects` | Projekte bearbeiten |
+| `view_all_files` | Alle Dateien sehen |
+| `edit_material` | Material bearbeiten |
+| `resolve_conflicts` | Konflikte entscheiden |
+
+- **Rechte gelten sofort**, auch auf Geräten, die gerade verbunden sind. Änderungen, die ein Gerät ohne Verbindung gemacht hat, prüft der Server erst beim Abgleich. Fehlt das Recht dann, lehnt er sie ab.
+- **Admins** dürfen auch ohne Einzelrechte alles. `is_admin` lässt sich nur ansehen, nicht ändern.
+- **Eine Sperre** meldet alle Geräte des Kontos ab und trennt sie sofort. Rechte und Daten bleiben erhalten. Nach dem Entsperren muss sich die Person neu anmelden. Der lokale Admin lässt sich nicht sperren. App-Passwörter für den Kalender gelten währenddessen auch nicht. Konten aus Keycloak sperrst du in Keycloak.
+- **Das Protokoll** zeigt die neuesten 100 Änderungen zuerst. Ältere kommen mit `?before=` und der kleinsten `number` der letzten Antwort. `changed_at` zählt Millisekunden seit 1970. Sperren stehen nicht darin.
 
 ## Passwort vergessen
 
@@ -99,7 +138,50 @@ Dein Team kann sich mit Konten aus Keycloak anmelden. Andere OIDC-Anbieter sollt
 3. Eine Realm-Rolle für Admins, zum Beispiel `planner-admin`. Gib sie allen, die Admin sein sollen.
 4. Damit der Server die Rolle sieht, muss sie im ID-Token stehen. Öffne im Client unter „Client scopes“ den Eintrag `event-planner-dedicated` und lege einen Mapper „User Realm Role“ an: „Token Claim Name“ ist `realm_access.roles`, „Multivalued“ und „Add to ID token“ sind an.
 
-**Beim Server** kommen diese Werte in die Datei `.env` neben `compose.yaml`. Danach startest du ihn mit `docker compose up --detach --wait` neu.
+Für die stündliche Nachfrage braucht der Server ein Token, das länger gilt als die Sitzung im Browser („Offline Access“). In Keycloak ist das voreingestellt. Hast du daran etwas geändert, achte darauf:
+
+- Der Client hat den Client Scope `offline_access` als „Optional“, und alle, die sich anmelden, haben die Realm-Rolle `offline_access`. Sonst scheitert die Anmeldung.
+- „Offline Session Idle“ steht in den Realm-Einstellungen auf mindestens 14 Tagen. Voreingestellt sind 30. Endet die Sitzung in Keycloak früher, muss sich die Person neu anmelden.
+- „Revoke Refresh Token“ ist aus. Sonst kann ein Verbindungsabbruch im falschen Moment jemanden abmelden.
+
+Das Token liegt nur in der Datenbank des Servers. Er schickt es ausschließlich an Keycloak und schreibt es nicht ins Protokoll. Behandle Kopien der Datenbank trotzdem wie Passwörter.
+
+**Beim Server** richtet der lokale Admin die Anmeldung im laufenden Betrieb ein. Eine Seite dafür kommt mit #116, bis dahin geht es über die Schnittstelle. Admins aus Keycloak dürfen das nicht: Wer Anbieter und Adminrolle festlegt, bestimmt auch, wer Admin wird.
+
+| Anfrage | Wirkung |
+| --- | --- |
+| `GET /api/oidc/settings` | zeigt unter `active`, was gilt, und unter `draft`, was gespeichert ist, aber noch nicht gilt |
+| `PUT /api/oidc/settings` | speichert einen neuen Entwurf |
+| `POST /api/oidc/settings/test` | prüft, ob Keycloak unter der Adresse im Entwurf antwortet |
+| `GET /api/oidc/settings/test-login` | Probeanmeldung mit dem Entwurf, im Browser öffnen |
+| `POST /api/oidc/settings/activate` | der Entwurf gilt ab jetzt |
+| `POST /api/oidc/settings/turn-off` | schaltet die Anmeldung über Keycloak ab |
+
+`PUT` nimmt diese Angaben an:
+
+```json
+{
+  "issuer": "https://login.example.com/realms/team",
+  "client_id": "event-planner",
+  "client_secret": "steht im Client unter „Credentials“",
+  "redirect_urls": ["https://plan.example.com/api/oidc/callback"],
+  "admin_role": "planner-admin",
+  "roles_claim": "realm_access.roles"
+}
+```
+
+- **Reihenfolge:** speichern, Probeanmeldung machen, aktivieren. Bis zum Aktivieren gilt das Bisherige weiter. Ohne gelungene Probeanmeldung lehnt der Server das Aktivieren ab.
+- **Probeanmeldung:** Sie zeigt den erkannten Namen und ob die Adminrolle gefunden wurde. Dabei entsteht weder ein Konto noch eine Sitzung.
+- **Client-Secret:** Der Server zeigt es nie wieder an, nur `client_secret_is_set`. Lässt du es beim Ändern leer, bleibt das alte. Bei einer neuen Adresse des Anbieters musst du es neu eingeben. Für einen Client ohne Secret schickst du `"remove_client_secret": true`.
+- **Optional** sind `admin_role` und `roles_claim`. Ohne Adminrolle wird niemand über Keycloak Admin.
+- **Sitzungen:** Ändern sich Anbieter, Client, Adminrolle oder das Feld mit den Rollen oder schaltest du ab, werden alle abgemeldet, die über Keycloak angemeldet sind.
+- **Abschalten:** Die Einstellungen bleiben als Entwurf erhalten, außer es gibt schon einen neueren. Vor dem Einschalten brauchen sie eine neue Probeanmeldung.
+- **Lokale Konten** lassen sich nicht abschalten. Mit ihnen kommst du auch bei falschen Einstellungen immer hinein.
+- **Protokoll:** Jede Änderung steht dort mit Person und Zeit, solange `EP_LOG` auf `info` oder `debug` steht.
+
+Das Secret liegt verschlüsselt in der Datenbank. Der Schlüssel dazu ist die Datei `oidc-secret.key` daneben im Datenverzeichnis. Sichere immer beides zusammen. Fehlt der Schlüssel, startet der Server trotzdem und du gibst das Secret neu ein.
+
+**Startwerte:** Solange noch nie etwas gespeichert wurde, gelten die Variablen `EP_OIDC_…` aus der Datei `.env` neben `compose.yaml`, ohne Probeanmeldung. Ab dem ersten Speichern oder Abschalten haben sie keine Wirkung mehr.
 
 ```sh
 EP_OIDC_ISSUER=https://login.example.com/realms/team
@@ -112,13 +194,14 @@ EP_OIDC_ADMIN_ROLE=planner-admin
 Zum Anmelden öffnest du `https://plan.example.com/api/oidc/login` im Browser.
 
 - **Wer darf sich anmelden?** Alle, die sich bei diesem Client anmelden dürfen. Beim ersten Mal entsteht ein Konto ohne Rechte.
-- **Wer ist Admin?** Nur, wer bei der letzten Anmeldung die Rolle hatte. Entziehst du sie, gilt das ab der nächsten Anmeldung der Person, dann auf allen ihren Geräten. Eine Anmeldung über Keycloak gilt höchstens 14 Tage, auch bei täglicher Nutzung.
+- **Wer ist Admin?** Nur, wer die Rolle hat. Eine Anmeldung über Keycloak gilt höchstens 14 Tage, auch bei täglicher Nutzung.
+- **Wie schnell wirken Änderungen?** Der Server fragt für jedes angemeldete Konto etwa stündlich bei Keycloak nach. Entziehst du die Rolle oder sperrst du das Konto, wirkt das spätestens nach gut einer Stunde: Die Person ist dann auf allen Geräten kein Admin mehr oder überall abgemeldet. Meldet sie sich vorher neu an, gilt der neue Stand sofort.
+- **Keycloak nicht erreichbar?** Dann bleibt alles, wie es ist, höchstens bis zum Ende der 14 Tage. Der Server versucht es alle 5 Minuten wieder.
 - **Lokale Konten** bleiben getrennt, auch bei gleichem Namen oder gleicher E-Mail. Sie funktionieren weiter, wenn Keycloak ausfällt.
-- **Mehrere Adressen:** Trag alle Rücksprungadressen mit Leerzeichen getrennt ein, auch in Keycloak. Der Server nimmt die, unter der er gerade aufgerufen wird. Dafür muss der Proxy die Angabe `Host` weitergeben, bei nginx mit `proxy_set_header Host $host;`.
-- **Zwei Hauptserver:** Beide bekommen dieselben Werte. Wer sich an beiden anmeldet, hat dort dieselbe Kennung.
-- **Abmelden** beendet nur die Sitzung im Event Planner, nicht die bei Keycloak.
-- **Entzogene Rolle:** Künftig fragt der Server etwa stündlich bei Keycloak nach (#112). Bis dahin gilt die Regel oben.
-- Ändert sich `EP_OIDC_ISSUER`, gelten alle als neue Personen und bekommen neue Konten.
+- **Mehrere Adressen:** Trag alle Rücksprungadressen ein, auch in Keycloak. Der Server nimmt die, unter der er gerade aufgerufen wird. Dafür muss der Proxy die Angabe `Host` weitergeben, bei nginx mit `proxy_set_header Host $host;`.
+- **Zwei Hauptserver:** Beide bekommen dieselben Werte und brauchen eine eigene Rücksprungadresse. Wer sich an beiden anmeldet, hat dort dieselbe Kennung.
+- **Abmelden** beendet nur die Sitzung im Event Planner, nicht die bei Keycloak. Das gespeicherte Token löscht der Server dabei.
+- Ändert sich die Adresse des Anbieters, gelten alle als neue Personen und bekommen neue Konten.
 
 ## Daten
 
@@ -136,7 +219,7 @@ Der Ordner muss auf einem lokalen Laufwerk liegen. Auf Netzlaufwerken kann die D
 
 ## Einstellungen
 
-Diese Werte liest `compose.yaml` aus der Umgebung oder aus einer Datei `.env` daneben:
+Diese Werte liest `compose.yaml` aus der Umgebung oder aus einer Datei `.env` daneben. Die Zeilen mit `EP_OIDC_…` sind nur [Startwerte](#anmeldung-über-keycloak):
 
 | Variable | Bedeutung | Ohne Angabe |
 | --- | --- | --- |
@@ -168,6 +251,12 @@ EP_DATA_DIR=target/data cargo run --package ep-server
 ## Von anderen Geräten erreichen
 
 Der Server verschlüsselt nicht selbst. Deshalb ist er ohne weitere Einstellung nur vom eigenen Rechner aus erreichbar. Für den Zugriff von außen gehört ein Proxy davor, der HTTPS übernimmt, zum Beispiel Caddy, nginx oder Traefik. Er läuft auf demselben Rechner und leitet an `127.0.0.1:8080` weiter. Der Proxy muss auch WebSockets durchlassen, sonst geht der Abgleich nicht. Bei nginx braucht das eine eigene Einstellung (`Upgrade` und `Connection`).
+
+Für den [Kalender](KALENDER.md) muss der Proxy außerdem `X-Forwarded-Proto` mitschicken. Daran erkennt der Server, dass die Verbindung verschlüsselt ist. Caddy und Traefik machen das von selbst, bei nginx gehört diese Zeile dazu:
+
+```nginx
+proxy_set_header X-Forwarded-Proto $scheme;
+```
 
 Mit `EP_PUBLISH=0.0.0.0:8080` nimmt der Server Anfragen aus dem ganzen Netz an, unverschlüsselt. Nutze das nur zum Testen in einem Netz, dem du vertraust.
 

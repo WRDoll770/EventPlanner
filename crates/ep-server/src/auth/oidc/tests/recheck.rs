@@ -1,0 +1,298 @@
+//! Prüft die stündliche Nachfrage beim Anbieter.
+
+use ep_core::WallTime;
+
+use super::*;
+use crate::auth::now;
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+fn after(duration: Duration) -> WallTime {
+    WallTime::from_unix_millis(now().as_unix_millis() + duration.as_millis() as u64)
+}
+
+/// So antwortet Keycloak, wenn das Konto gesperrt ist.
+fn blocked() -> Reply {
+    let body = json!({ "error": "invalid_grant", "error_description": "User disabled" });
+    (400, body)
+}
+
+impl Provider {
+    fn answer(&self, answer: impl FnMut(&str) -> Reply + Send + 'static) {
+        self.refresh.lock().unwrap().answer = Box::new(answer);
+    }
+
+    /// Bestätigt ab jetzt jede Nachfrage mit diesem Token.
+    fn confirm(&self, plan: &TokenPlan, extra: Value) {
+        // Keycloak lässt `nonce` hier weg, andere schicken die alte mit.
+        let Json(body) = token_response(&self.sign(plan, "alte nonce"), extra);
+        self.answer(move |_| (200, body.clone()));
+    }
+
+    /// Eine Runde zu dieser Zeit. Liefert die Token, mit denen nachgefragt wurde.
+    async fn check(&self, server: &Server, now: WallTime) -> Vec<String> {
+        self.refresh.lock().unwrap().asked.clear();
+        server.oidc.check_due_accounts(now).await.unwrap();
+        self.refresh.lock().unwrap().asked.clone()
+    }
+}
+
+async fn sign_in(provider: &Provider, server: &Server, plan: &TokenPlan) -> String {
+    session_cookie(&provider.sign_in(server, plan).await)
+}
+
+async fn status(server: &Server, cookie: &str) -> u16 {
+    server.session(cookie).await.status.as_u16()
+}
+
+#[tokio::test]
+async fn revoked_role_applies_to_all_devices_after_one_request() {
+    let (provider, server) = start().await;
+    let admin = TokenPlan::new(&[ADMIN_ROLE]);
+    let mut devices = Vec::new();
+    for _ in 0..5 {
+        devices.push(sign_in(&provider, &server, &admin).await);
+    }
+    // Noch keine Stunde her: keine Nachfrage.
+    assert!(provider.check(&server, after(59 * MINUTE)).await.is_empty());
+
+    provider.confirm(&TokenPlan::new(&["user"]), json!({}));
+    let asked = provider.check(&server, after(HOUR + MINUTE)).await;
+    assert_eq!(asked.len(), 1);
+    for device in &devices {
+        let session = server.session(device).await;
+        assert_eq!(session.status, 200);
+        assert_eq!(session.body["is_admin"], false);
+    }
+    // Die Bestätigung gilt wieder eine Stunde.
+    assert!(provider.check(&server, after(2 * HOUR)).await.is_empty());
+
+    // Umgekehrt kommt auch eine neue Rolle an.
+    provider.confirm(&admin, json!({}));
+    let asked = provider.check(&server, after(3 * HOUR)).await;
+    assert_eq!(asked.len(), 1);
+    assert_eq!(server.session(&devices[0]).await.body["is_admin"], true);
+}
+
+#[tokio::test]
+async fn blocked_account_is_signed_out_everywhere() {
+    let (provider, server) = start().await;
+    let robin = TokenPlan::new(&[ADMIN_ROLE]);
+    let sam = TokenPlan {
+        subject: "4712",
+        username: "sam",
+        ..TokenPlan::new(&[])
+    };
+    let devices = [
+        sign_in(&provider, &server, &robin).await,
+        sign_in(&provider, &server, &robin).await,
+    ];
+    let other = sign_in(&provider, &server, &sam).await;
+    let local = server.sign_in("Kim").await;
+
+    let Json(confirmed) = token_response(&provider.sign(&sam, ""), json!({}));
+    provider.answer(move |token| match token {
+        "geheim-dauer-3" => (200, confirmed.clone()),
+        _ => blocked(),
+    });
+    provider.check(&server, after(2 * HOUR)).await;
+    for device in &devices {
+        assert_eq!(status(&server, device).await, 401);
+    }
+    assert_eq!(status(&server, &other).await, 200);
+    assert_eq!(status(&server, &local).await, 200);
+}
+
+#[tokio::test]
+async fn one_ended_login_does_not_sign_out_other_devices() {
+    let (provider, server) = start().await;
+    let plan = TokenPlan::new(&[]);
+    let older = sign_in(&provider, &server, &plan).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let newer = sign_in(&provider, &server, &plan).await;
+
+    let Json(confirmed) = token_response(&provider.sign(&plan, ""), json!({}));
+    provider.answer(move |token| match token {
+        "geheim-dauer-1" => (200, confirmed.clone()),
+        _ => blocked(),
+    });
+    let asked = provider.check(&server, after(2 * HOUR)).await;
+    assert_eq!(asked, ["geheim-dauer-2", "geheim-dauer-1"]);
+    assert_eq!(status(&server, &newer).await, 401);
+    assert_eq!(status(&server, &older).await, 200);
+}
+
+#[tokio::test]
+async fn failures_are_never_taken_for_a_block() {
+    let (provider, server) = start().await;
+    let admin = TokenPlan::new(&[ADMIN_ROLE]);
+    let device = sign_in(&provider, &server, &admin).await;
+    let expect_unchanged = async |reason: &str| {
+        let session = server.session(&device).await;
+        assert_eq!(session.status, 200, "{reason}");
+        assert_eq!(session.body["is_admin"], true, "{reason}");
+    };
+    let signed = |plan: TokenPlan| {
+        let Json(body) = token_response(&provider.sign(&plan, ""), json!({}));
+        (200, body)
+    };
+    // Alle ohne Adminrolle: Sie dürfen nichts ändern.
+    let plan = || TokenPlan::new(&[]);
+    let mut replies = vec![
+        ("überlastet", (503, json!({ "error": "unavailable" }))),
+        ("Fehlerseite eines Proxys", (502, json!("Bad Gateway"))),
+        ("abgelehnt ohne Grund", (400, json!({}))),
+        (
+            "falsches Geheimnis",
+            (401, json!({ "error": "invalid_client" })),
+        ),
+        (
+            "Client gesperrt",
+            (400, json!({ "error": "unauthorized_client" })),
+        ),
+        ("leere Antwort", (200, json!({}))),
+        (
+            "kein ID-Token",
+            (200, json!({ "access_token": "x", "token_type": "Bearer" })),
+        ),
+    ];
+    for (reason, plan) in [
+        (
+            "fremde Person",
+            TokenPlan {
+                subject: "4712",
+                ..plan()
+            },
+        ),
+        (
+            "fremder Schlüssel",
+            TokenPlan {
+                key: Some(generate_key()),
+                ..plan()
+            },
+        ),
+        (
+            "falsche Zielgruppe",
+            TokenPlan {
+                audience: vec!["other"],
+                ..plan()
+            },
+        ),
+        (
+            "abgelaufen",
+            TokenPlan {
+                expires_at: SystemTime::now() - HOUR,
+                ..plan()
+            },
+        ),
+    ] {
+        replies.push((reason, signed(plan)));
+    }
+    for (reason, reply) in replies {
+        provider.answer(move |_| reply.clone());
+        // Jede Runde fragt wieder nach, weil keine Bestätigung kam.
+        let asked = provider.check(&server, after(2 * HOUR)).await;
+        assert_eq!(asked, ["geheim-dauer-1"], "{reason}");
+        expect_unchanged(reason).await;
+    }
+
+    provider.task.abort();
+    let asked = provider.check(&server, after(2 * HOUR)).await;
+    assert!(asked.is_empty());
+    expect_unchanged("nicht erreichbar").await;
+    // Auch ohne Anbieter endet die Sitzung nach 14 Tagen.
+    provider.check(&server, after(14 * 24 * HOUR)).await;
+    assert_eq!(status(&server, &device).await, 401);
+}
+
+#[tokio::test]
+async fn replaced_token_is_used_next_time() {
+    let (provider, server) = start().await;
+    let plan = TokenPlan::new(&[]);
+    sign_in(&provider, &server, &plan).await;
+    provider.confirm(&plan, json!({ "refresh_token": "geheim-ersatz" }));
+    let first = provider.check(&server, after(2 * HOUR)).await;
+    provider.confirm(&plan, json!({}));
+    let second = provider.check(&server, after(4 * HOUR)).await;
+    let third = provider.check(&server, after(6 * HOUR)).await;
+    assert_eq!(
+        [first, second, third].concat(),
+        ["geheim-dauer-1", "geheim-ersatz", "geheim-ersatz"]
+    );
+}
+
+#[tokio::test]
+async fn signed_out_device_is_not_asked_about() {
+    let (provider, server) = start().await;
+    let cookie = sign_in(&provider, &server, &TokenPlan::new(&[])).await;
+    let answer = server
+        .call(Method::DELETE, "/api/session", &cookie, Value::Null)
+        .await;
+    assert_eq!(answer.status, 204);
+    assert!(provider.check(&server, after(2 * HOUR)).await.is_empty());
+}
+
+/// Ein Token, das bald abläuft, sähe bei der Nachfrage aus wie ein gesperrtes Konto.
+#[tokio::test]
+async fn only_lasting_tokens_are_kept() {
+    let offered = Some(vec!["openid", "offline_access"]);
+    for (scopes, login_extra, is_asked) in [
+        (offered.clone(), json!({ "refresh_token": "a" }), true),
+        (
+            offered.clone(),
+            json!({ "refresh_token": "a", "scope": "openid offline_access" }),
+            true,
+        ),
+        (
+            offered.clone(),
+            json!({ "refresh_token": "a", "scope": "openid profile" }),
+            false,
+        ),
+        (offered, json!({}), false),
+        (Some(vec!["openid"]), json!({ "refresh_token": "a" }), false),
+        (None, json!({ "refresh_token": "a" }), false),
+    ] {
+        let (provider, server) = start().await;
+        let is_offered = scopes
+            .as_ref()
+            .is_some_and(|scopes| scopes.contains(&"offline_access"));
+        let case = format!("{scopes:?} {login_extra}");
+        {
+            let mut refresh = provider.refresh.lock().unwrap();
+            refresh.scopes = scopes;
+            refresh.login_extra = login_extra;
+        }
+        let requested = begin(&server).await.query["scope"].clone();
+        assert_eq!(requested.contains("offline_access"), is_offered, "{case}");
+
+        let plan = TokenPlan::new(&[]);
+        let device = sign_in(&provider, &server, &plan).await;
+        provider.confirm(&plan, json!({}));
+        let asked = provider.check(&server, after(2 * HOUR)).await;
+        assert_eq!(!asked.is_empty(), is_asked, "{case}");
+        assert_eq!(status(&server, &device).await, 200, "{case}");
+    }
+}
+
+/// Ändert der lokale Admin die Einstellungen, während eine Antwort unterwegs ist,
+/// zählt sie nicht mehr. Sonst gälte eine Rolle nach den alten Regeln weiter.
+#[tokio::test]
+async fn answer_to_outdated_settings_is_ignored() {
+    let (provider, server) = start().await;
+    let device = sign_in(&provider, &server, &TokenPlan::new(&[])).await;
+    provider.confirm(&TokenPlan::new(&[ADMIN_ROLE]), json!({}));
+    let gate = provider.pause();
+    tokio::join!(provider.check(&server, after(2 * HOUR)), async {
+        gate.wait().await;
+        // Wechselt die Einstellungen, ohne dass die Sitzung endet.
+        let secret = json!({ "client_secret": "neues-geheimnis" });
+        provider.resume();
+        settings::switch_to(&server, &provider, secret).await;
+        gate.wait().await;
+    });
+    assert_eq!(server.session(&device).await.body["is_admin"], false);
+
+    // Danach geht es mit den neuen weiter.
+    provider.check(&server, after(2 * HOUR)).await;
+    assert_eq!(server.session(&device).await.body["is_admin"], true);
+}

@@ -5,6 +5,7 @@
 
 mod auth;
 pub mod backup;
+mod caldav;
 mod config;
 mod data_dir;
 mod error;
@@ -14,7 +15,7 @@ mod server;
 mod sync;
 mod update;
 
-pub use auth::SetupCode;
+pub use auth::{OidcSettings, SetupCode, watch_oidc_logins};
 pub use config::{
     BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, ConfigError, OidcConfig, listen_address,
 };

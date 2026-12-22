@@ -60,7 +60,10 @@ impl Store {
             .synchronous(SqliteSynchronous::Full)
             // macOS leert den Zwischenspeicher der Festplatte sonst nicht.
             // Andere Systeme ignorieren das.
-            .pragma("fullfsync", "ON");
+            .pragma("fullfsync", "ON")
+            // Überschreibt Gelöschtes. Sonst bliebe zum Beispiel ein Token nach
+            // dem Abmelden in der Datei lesbar.
+            .pragma("secure_delete", "ON");
         let pool = SqlitePool::connect_with(options).await?;
         schema::migrate(&pool).await?;
         Ok(Self {
