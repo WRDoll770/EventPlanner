@@ -174,7 +174,7 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 
 ## Tempshare
 
-Ein [Tempshare](ARCHITEKTUR.md#tempshare) gibt Dateien kurz weiter, auch an Leute ohne Konto. Die Datei bleibt auf dem Gerät des Absenders. Der Server reicht sie nur durch und speichert weder Inhalt noch Name oder Link. Eine Oberfläche zum Senden kommt mit #189.
+Ein [Tempshare](ARCHITEKTUR.md#tempshare) gibt Dateien kurz weiter, auch an Leute ohne Konto. Die Datei bleibt auf dem Gerät des Absenders. Der Server reicht sie nur durch und speichert weder Inhalt noch Name oder Link. Auf der Website geht das unter „Kurz teilen“, solange die Seite offen bleibt. In der Desktop-App fehlt es noch (#191).
 
 1. Das Gerät verbindet sich mit `/api/temp-shares` und schickt Schlüssel, Dateinamen, Dauer und auf Wunsch ein Passwort. Aus dem zufälligen Schlüssel ergibt sich der Link, aber nicht umgekehrt.
 2. Wer den Link öffnet, sieht Name, Größe und Absender. Erst ein Klick lädt.

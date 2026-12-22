@@ -655,7 +655,9 @@ async fn placeholder_says_nothing_about_the_file() {
     let mut kim = Device::new(&server, KIM).await;
     kim.connect(&server.address()).await;
     let secret = case(0xabcdef);
-    let content = format!("{} 77", "ab".repeat(32));
+    // Kürzere Texte stehen manchmal zufällig in einer Prüfsumme oder Unterschrift.
+    let (id, hash) = (secret.object.to_string(), "ab".repeat(32));
+    let content = format!("{hash} 77");
     server.has_uploaded(KIM, content.parse().unwrap()).await;
     kim.write(secret, "file.name", "Geheim.pdf").await;
     kim.write(secret, "file.content", &content).await;
@@ -669,7 +671,7 @@ async fn placeholder_says_nothing_about_the_file() {
     while places < 2 {
         let message = raw.receive().await;
         let text = message.to_json();
-        for part in ["Geheim", "file.", "abab", " 77", "abcdef"] {
+        for part in ["Geheim", "file.", &hash, " 77", &id] {
             assert!(!text.contains(part), "{text}");
         }
         let ServerMessage::Withheld(withheld) = message else {
