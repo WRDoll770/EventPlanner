@@ -1,4 +1,4 @@
-// Nach dem Neustart ist Kim noch angemeldet.
+// Nach dem Neustart ist die Person noch angemeldet.
 await shows("Winterklang");
 await shows("Verbunden");
 await click("Abmelden");
