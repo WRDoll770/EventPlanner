@@ -24,7 +24,7 @@ pub fn ExportButton(#[prop(optional)] project: Option<Id>) -> impl IntoView {
     let export = move |_| {
         // Erst beim Klick lesen, damit auch Änderungen aus anderen Tabs drin sind.
         let export = state.data.with_untracked(|data| match data {
-            Data::Ready(snapshot) => Some(Export::new(&snapshot.history, project)),
+            Data::Ready(snapshot) => Some(Export::new(&snapshot.current, project)),
             _ => None,
         });
         let Some(export) = export else { return };

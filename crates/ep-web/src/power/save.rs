@@ -83,7 +83,7 @@ pub fn show_failure<R: Record>(
 /// Wie die Angabe in den Fenstern heißt.
 fn label(name: &str) -> &'static str {
     match name {
-        field::FEED_NAME | field::TYPE_NAME | field::FIXTURE_NAME => "Name",
+        field::FEED_NAME | field::TYPE_NAME | field::FIXTURE_NAME | field::NODE_NAME => "Name",
         field::FEED_MILLIAMPS => "Anschluss",
         field::FEED_THREE_PHASE | field::TYPE_THREE_PHASE => "Drehstrom",
         field::FEED_FUSE => "Vorsicherung",
@@ -91,6 +91,7 @@ fn label(name: &str) -> &'static str {
         field::FEED_CIRCUIT_MILLIAMPS => "Absicherung je Stromkreis",
         field::FEED_OUTLETS => "Drehstromanschlüsse",
         field::FEED_OUTLET_MILLIAMPS => "Absicherung je Drehstromanschluss",
+        field::FEED_CABLE => "Leitung",
         field::TYPE_TRADE => "Gewerk",
         field::TYPE_MILLIWATTS | field::TYPE_WATTS_SOURCE => "Leistung",
         field::TYPE_COS_PHI | field::COS_PHI => "Leistungsfaktor",
@@ -100,6 +101,17 @@ fn label(name: &str) -> &'static str {
         field::SIMULTANEITY => "Gleichzeitigkeit",
         field::IMBALANCE => "Schieflast",
         field::MAX_PER_CIRCUIT => "Geräte je Stromkreis",
+        field::TYPE_CHANNELS => "DMX-Kanäle",
+        field::FIXTURE_POSITION | field::NODE_POSITION => "Position",
+        field::FIXTURE_PATCH => "Adresse",
+        field::FIXTURE_SHARED_ADDRESS => "Multipatch",
+        field::NODE_OUTPUTS => "Ausgänge",
+        field::LINE_OUTPUT => "Ausgang",
+        field::LINE_FIXTURES => "Reihenfolge der Geräte",
+        field::MAX_PER_LINE => "Geräte je Linie",
+        field::MAX_LINE_LENGTH => "Länge je Linie",
+        field::CABLE_SLACK => "Zugabe je Kabel",
+        field::MAX_VOLTAGE_DROP => "Spannungsfall",
         _ => "weitere Angaben",
     }
 }

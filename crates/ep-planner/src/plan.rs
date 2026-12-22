@@ -1,19 +1,22 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ep_core::{Action, History, Id, ObjectRef, Project};
 use planner_core::{
     model::{self, Fixture},
-    power::{self, PowerOutcome},
+    power::{self, PowerOutcome, PowerReport},
+    voltage_drop::DropStatus,
 };
 
 use crate::{
+    cable::circuit_cables,
     find, object,
     record::{from_state, update},
 };
 
-/// Liest den Plan eines Projekts, alles nach Namen sortiert.
-///
-/// Nodes und DMX-Linien speichert dieses Paket noch nicht.
+const NEW_PER_ROW: u32 = 20;
+
+/// Liest den Plan eines Projekts, alles nach Namen sortiert, Linien nach
+/// Node und Ausgang.
 pub fn load(history: &History, project: Id) -> model::Project {
     let mut plan = model::Project {
         settings: find(history, Project::object(project)).unwrap_or_default(),
@@ -24,9 +27,14 @@ pub fn load(history: &History, project: Id) -> model::Project {
             continue;
         }
         let id = object.object;
-        plan.feeds.extend(from_state(id, state));
+        if let Some(feed) = from_state(id, state) {
+            plan.feeds.push(feed);
+            plan.circuit_cables.extend(circuit_cables(id, state));
+        }
         plan.types.extend(from_state(id, state));
         plan.fixtures.extend(from_state(id, state));
+        plan.nodes.extend(from_state(id, state));
+        plan.lines.extend(from_state(id, state));
     }
     // Bei gleichem Namen entscheidet die Kennung, damit die Reihenfolge feststeht.
     plan.feeds
@@ -39,6 +47,19 @@ pub fn load(history: &History, project: Id) -> model::Project {
             natural_key(&fixture.fid),
             fixture.id.clone(),
         )
+    });
+    plan.nodes
+        .sort_by_cached_key(|node| (natural_key(&node.name), node.id.clone()));
+    let order: BTreeMap<&str, usize> = plan
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (node.id.as_str(), index))
+        .collect();
+    // Linien ohne Node zuerst, denn um die muss sich jemand kümmern.
+    plan.lines.sort_by_cached_key(|line| {
+        let node = order.get(line.node.as_str()).copied();
+        (node, line.port, line.universe, line.id.clone())
     });
     plan
 }
@@ -76,7 +97,29 @@ pub fn circuit_label(plan: &model::Project, circuit: &str) -> Option<String> {
     })
 }
 
+/// Bei wie vielen Stromkreisen der Spannungsfall ein Ergebnis hat, und wie viele
+/// Stromkreise mit Geräten es gibt. Auch Geräte ohne bekannte Leistung zählen.
+pub fn checked_circuits(plan: &model::Project, report: &PowerReport) -> (usize, usize) {
+    let used: BTreeSet<&str> = plan
+        .fixtures
+        .iter()
+        .filter_map(|fixture| fixture.circuit.as_deref())
+        .collect();
+    let used = report
+        .circuits
+        .iter()
+        .filter(|one| used.contains(one.id.as_str()));
+    let is_checked = |one: &&_| {
+        let one: &power::CircuitLoad = one;
+        one.voltage_drop.status != DropStatus::NotChecked
+    };
+    (used.clone().filter(is_checked).count(), used.count())
+}
+
 /// Neue Geräte eines Typs mit fortlaufenden Namen, eines je Kennung.
+///
+/// Sie stehen in Reihen mit 1 m Abstand vor allen vorhandenen, damit man sie in
+/// der Draufsicht einzeln sieht.
 pub fn new_fixtures(
     plan: &model::Project,
     kind: &model::FixtureType,
@@ -89,13 +132,22 @@ pub fn new_fixtures(
         .filter_map(|fixture| fixture.name.strip_prefix(&prefix)?.parse::<u32>().ok())
         .max()
         .unwrap_or(0);
+    let lowest = |axis: fn(&Fixture) -> f64| {
+        let values = plan.fixtures.iter().map(axis);
+        values.reduce(f64::min)
+    };
+    let left = lowest(|fixture| fixture.x).unwrap_or(0.0);
+    let front = lowest(|fixture| fixture.y).map_or(0.0, |y| y - 1.0);
     ids.into_iter()
         .zip(1..)
         .map(|(id, number)| {
+            let index = number - 1;
             let fixture = Fixture {
                 id: id.to_string(),
                 name: format!("{prefix}{}", last.saturating_add(number)),
                 type_id: kind.id.clone(),
+                x: left + f64::from(index % NEW_PER_ROW),
+                y: front - f64::from(index / NEW_PER_ROW),
                 patch: vec![None; kind.channels.len()],
                 ..Default::default()
             };
@@ -110,19 +162,28 @@ pub fn new_fixtures(
 pub fn suggest(project: Id, plan: &model::Project) -> (Vec<(ObjectRef, Action)>, PowerOutcome) {
     let mut suggested = plan.clone();
     let outcome = power::suggest(&mut suggested);
-    let before: BTreeMap<&str, &Fixture> = plan
+    (fixture_changes(project, plan, &suggested), outcome)
+}
+
+/// Was sich an den Geräten von `before` zu `after` ändert.
+pub(crate) fn fixture_changes(
+    project: Id,
+    before: &model::Project,
+    after: &model::Project,
+) -> Vec<(ObjectRef, Action)> {
+    let known: BTreeMap<&str, &Fixture> = before
         .fixtures
         .iter()
         .map(|fixture| (fixture.id.as_str(), fixture))
         .collect();
     let mut changes = Vec::new();
-    for fixture in &suggested.fixtures {
-        let known = before.get(fixture.id.as_str()).copied();
+    for fixture in &after.fixtures {
+        let known = known.get(fixture.id.as_str()).copied();
         if let (Some(object), Some(known)) = (object(project, &fixture.id), known) {
             // Mit demselben Stand davor und jetzt gibt es keinen Widerspruch.
             let actions = update(known, Some(known), fixture).unwrap_or_default();
             changes.extend(actions.into_iter().map(|action| (object, action)));
         }
     }
-    (changes, outcome)
+    changes
 }

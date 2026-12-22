@@ -2,23 +2,35 @@
 
 use std::time::Duration;
 
-use ep_core::{Date, Day};
+use ep_core::{Date, Day, WallTime};
 use js_sys::Reflect;
 use leptos::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
 
-use crate::route::Route;
+use crate::{format, route::Route};
 
 /// Der heutige Tag dort, wo das Gerät gerade ist.
 pub fn today() -> Day {
-    let now = js_sys::Date::new_0();
-    let date = Date {
-        year: now.get_full_year() as i32,
-        month: now.get_month() as u8 + 1,
-        day: now.get_date() as u8,
-    };
     // Außerhalb der Jahre 1 bis 9999 ist die Uhr ohnehin unbrauchbar.
-    date.to_day().unwrap_or(Day::from_days_since_1970(0))
+    local_day(&js_sys::Date::new_0()).unwrap_or(Day::from_days_since_1970(0))
+}
+
+/// Zum Beispiel „22. Dez. 2026 um 9:05 Uhr“ in der Zeitzone dieses Geräts.
+/// `None`, wenn der Zeitpunkt außerhalb des Kalenders liegt.
+pub fn local_time(time: WallTime) -> Option<String> {
+    let date = js_sys::Date::new(&(time.as_unix_millis() as f64).into());
+    let day = format::day(local_day(&date)?);
+    let (hours, minutes) = (date.get_hours(), date.get_minutes());
+    Some(format!("{day} um {hours}:{minutes:02} Uhr"))
+}
+
+fn local_day(date: &js_sys::Date) -> Option<Day> {
+    let date = Date {
+        year: date.get_full_year() as i32,
+        month: date.get_month() as u8 + 1,
+        day: date.get_date() as u8,
+    };
+    date.to_day()
 }
 
 pub fn current_route() -> Route {
