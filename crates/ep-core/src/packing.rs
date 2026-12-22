@@ -118,7 +118,7 @@ impl PackingEntry {
         })
     }
 
-    fn booking(&self) -> Booking {
+    pub(crate) fn booking(&self) -> Booking {
         Booking {
             project: self.object.project,
             material: self.material,
@@ -180,6 +180,10 @@ impl Inventory {
                 .filter_map(|project| Some((project.id, project.period?)))
                 .collect(),
         }
+    }
+
+    pub(crate) const fn periods(&self) -> &BTreeMap<Id, Period> {
+        &self.periods
     }
 
     pub fn item(&self, id: Id) -> Option<&StockItem> {

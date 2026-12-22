@@ -281,6 +281,10 @@ impl<'a> ConflictView<'a> {
         }
     }
 
+    pub(crate) const fn history(&self) -> &'a History {
+        self.history
+    }
+
     /// Berechnet den Stand aller Objekte, auch der gelöschten.
     pub fn state(&self) -> BTreeMap<ObjectRef, ResolvedObject<'a>> {
         self.history

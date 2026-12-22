@@ -91,6 +91,8 @@ Ein Konflikt entsteht nur, wenn zwei Personen dasselbe Feld geändert haben, ohn
 
 Die offenen Punkte eines Projekts werden immer neu aus den Daten berechnet, siehe `crates/ep-core/src/checklist.rs`. Gespeichert werden nur eigene Aufgaben und Bestätigungen mit „Passt so“. Eine Bestätigung gilt für genau eine Ursache. Ändert sich diese, ist der Punkt wieder offen. Konflikte, eigene Aufgaben und eine fehlende Projektdauer lassen sich nicht bestätigen.
 
+Aufgaben und Bestätigungen sind Objekte des Projekts im Verlauf, siehe `crates/ep-core/src/checklist/stored.rs`. Die Kennung einer Bestätigung ist zugleich die Kennung ihres Objekts. Zurückgenommen wird sie mit einem Feld und nicht durch Löschen, weil gelöschte Objekte gelöscht bleiben.
+
 Strom- und DMX-Planer melden ihre Punkte als `PlannerPoint` und legen selbst fest, welche man bestätigen darf.
 
 ## Getroffene Entscheidungen

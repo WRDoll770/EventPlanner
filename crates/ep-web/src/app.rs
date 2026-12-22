@@ -15,6 +15,7 @@ use crate::{
     stock_dialog::StockDialog,
     stock_list::StockList,
     stock_page::StockPage,
+    task_dialog::TaskDialog,
     theme::ThemeChoice,
     unit_dialog::UnitDialog,
 };
@@ -94,6 +95,7 @@ pub fn App() -> impl IntoView {
             }
             Dialog::Plan(project) => view! { <PlanDialog project /> }.into_any(),
             Dialog::Quantity(entry) => view! { <QuantityDialog entry /> }.into_any(),
+            Dialog::EditTask(project, task) => view! { <TaskDialog project task /> }.into_any(),
             Dialog::Delete(deletion) => view! { <DeleteDialog deletion /> }.into_any(),
         })}
         <div class="notice" role="status">{move || state.notice.get()}</div>

@@ -24,7 +24,10 @@ mod timestamp;
 mod unit;
 
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
-pub use checklist::{Checklist, OpenPoint, PackingItem, Planner, PlannerPoint, ProjectFacts, Task};
+pub use checklist::{
+    Checklist, ListedPoint, OpenPoint, PackingItem, Planner, PlannerPoint, ProjectChecklist,
+    ProjectFacts, Task, TaskError, TaskTitle, set_confirmed,
+};
 pub use conflict::{
     Answer, Choice, Conflict, ConflictView, Contender, Decision, Decisions, NotInConflict,
     Rejected, ResolvedField, ResolvedObject, Scope,

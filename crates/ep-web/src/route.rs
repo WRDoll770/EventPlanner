@@ -6,7 +6,7 @@ use ep_core::Id;
 ///
 /// So braucht der Server keine Regeln für Unterseiten, und dieselben Adressen
 /// gelten in der Desktop-App, wo es keinen Server gibt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Route {
     Projects,
     Project(Id),

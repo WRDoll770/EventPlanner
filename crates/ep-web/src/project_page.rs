@@ -3,6 +3,7 @@ use leptos::prelude::*;
 
 use crate::{
     browser::today,
+    checklist::ProjectChecklistView,
     format,
     packing_list::PackingList,
     project_list::{display_name, location_text},
@@ -35,9 +36,11 @@ pub fn ProjectPage(id: Id, tab: Tab) -> impl IntoView {
                 <TabLink route=Route::PackingList(id) text="Packliste" on=tab == Tab::PackingList />
             </nav>
             {match tab {
-                Tab::Overview => {
-                    (move || project.get().map(|project| view! { <Overview project /> })).into_any()
+                Tab::Overview => view! {
+                    {move || project.get().map(|project| view! { <Overview project /> })}
+                    <ProjectChecklistView project=id />
                 }
+                .into_any(),
                 Tab::PackingList => view! { <PackingList project=id /> }.into_any(),
             }}
         </Show>

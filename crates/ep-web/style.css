@@ -30,10 +30,11 @@ body {
   color: var(--ink);
   font: 16px/1.5 Archivo, "Segoe UI", system-ui, sans-serif;
 }
-h1, h2, p, ul, dl, dd { margin: 0; }
+h1, h2, h3, p, ul, dl, dd { margin: 0; }
 ul { padding: 0; list-style: none; }
 h1 { font-size: clamp(28px, 4vw, 40px); line-height: 1.1; font-weight: 650; overflow-wrap: anywhere; }
 h2 { font-size: 20px; line-height: 1.25; font-weight: 650; }
+h3 { font-size: 16px; line-height: 1.25; font-weight: 650; }
 button, input, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 3px solid var(--hot); outline-offset: 2px; }
 main:focus { outline: none; }
@@ -143,6 +144,16 @@ summary { min-height: 44px; display: list-item; align-content: center; cursor: p
 .facts dd { font-size: 18px; overflow-wrap: anywhere; }
 .facts dd .soft { display: block; font-size: 15px; }
 .note-text { white-space: pre-line; }
+
+/* Checkliste */
+.checklist { max-width: 760px; }
+.checklist h2:focus { outline: none; }
+.checklist h3 { padding: 24px 0 10px; }
+.point { flex-wrap: wrap; }
+.point .row-text { flex: 1 1 260px; }
+.point-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.new-task { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; padding-top: 14px; }
+.new-task .field { flex: 1 1 220px; }
 
 /* Fenster */
 dialog {
