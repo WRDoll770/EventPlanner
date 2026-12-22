@@ -14,7 +14,9 @@ use tracing::{error, info, warn};
 use super::{
     BackupError, BackupStatus,
     archive::{self, ArchiveWriter, is_portable},
-    blocking, create_file, create_private_folder, list, remove_folder, schedule, sync_folder,
+    blocking, create_file, create_private_folder,
+    drive::{Drive, GoogleApi},
+    list, remove_folder, schedule, sync_folder,
 };
 use crate::{
     config::BackupConfig,
@@ -31,13 +33,14 @@ const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 const PARTIAL_END: &str = ".partial";
 
 /// Erstellt Backups des laufenden Servers.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Backups {
     config: BackupConfig,
     data: Arc<DataDir>,
     files: FileStore,
     cancel: CancellationToken,
     status: Arc<BackupStatus>,
+    drive: Arc<Drive>,
 }
 
 /// Ein fertiges und geprüftes Backup.
@@ -62,12 +65,25 @@ impl Backups {
         files: FileStore,
         cancel: CancellationToken,
     ) -> Self {
+        Self::with_google(config, data, files, cancel, GoogleApi::default())
+    }
+
+    /// Wie [`new`](Self::new), aber mit einem nachgebauten Google für Tests.
+    pub fn with_google(
+        config: BackupConfig,
+        data: Arc<DataDir>,
+        files: FileStore,
+        cancel: CancellationToken,
+        google: GoogleApi,
+    ) -> Self {
+        let drive = Arc::new(Drive::open(data.path(), config.clone(), google));
         Self {
             config,
             data,
             files,
             cancel,
-            status: Arc::new(BackupStatus::configured()),
+            status: Arc::new(BackupStatus::configured(Some(Arc::clone(&drive)))),
+            drive,
         }
     }
 
@@ -102,6 +118,38 @@ impl Backups {
         }
     }
 
+    /// Bringt Backups zu den eingestellten Zeiten nach Google Drive, bis `cancel`
+    /// ausgelöst wird. Ohne Verbindung zu Google geschieht nichts.
+    pub async fn upload_to_drive(&self) {
+        loop {
+            let now = SystemTime::now();
+            if self.drive.wants_upload(now) && self.newest_is_settled(now).await {
+                // Ist auf dem Server etwas beschädigt, bleiben auch in Drive alle.
+                let may_remove = !self.status.has_damaged_files();
+                tokio::select! {
+                    () = self.drive.upload(now, may_remove) => {}
+                    () = self.cancel.cancelled() => return,
+                }
+            }
+            tokio::select! {
+                () = sleep(CHECK_INTERVAL) => {}
+                () = self.drive.woken() => {}
+                () = self.cancel.cancelled() => return,
+            }
+        }
+    }
+
+    /// Entsteht gerade ein neues Backup, lohnt es sich zu warten. Sonst ginge das
+    /// von gestern hoch. Ist das neue gescheitert, ist das alte besser als keines.
+    pub(super) async fn newest_is_settled(&self, now: SystemTime) -> bool {
+        let folder = self.config.dir.clone();
+        let is_due = match blocking(move || list(&folder)).await {
+            Ok(backups) => schedule::is_due(&times(&backups), now, self.config.time),
+            Err(_) => true,
+        };
+        !is_due || self.status.has_failed()
+    }
+
     async fn is_due(&self) -> bool {
         let folder = self.config.dir.clone();
         let backups = blocking(move || list(&folder)).await;
@@ -125,6 +173,7 @@ impl Backups {
     pub async fn run(&self, now: SystemTime) -> Result<Finished, BackupError> {
         let result = self.run_with(now, |file| file).await;
         self.status.finished(now, &result);
+        self.drive.wake();
         result
     }
 

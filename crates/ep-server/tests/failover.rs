@@ -315,6 +315,9 @@ async fn second_server_stands_in_and_hands_everything_back() {
         ("PUT", "/api/accounts/blocked", unblock),
         ("POST", "/api/main-servers/swap", Value::Null),
         ("GET", "/api/oidc/settings/test-login", Value::Null),
+        ("GET", "/api/backups/drive/connect", Value::Null),
+        ("GET", "/api/backups/drive/callback", Value::Null),
+        ("POST", "/api/backups/drive/upload", Value::Null),
     ] {
         let (status, body) = pair.as_admin(&pair.second, method, path, body).await;
         assert_eq!(status, 503, "{path}: {body}");
