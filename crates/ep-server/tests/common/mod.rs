@@ -392,6 +392,9 @@ pub struct Proxy {
 
 struct Line {
     mode: watch::Sender<Mode>,
+    /// Ändert sich bei jedem Trennen. `mode` genügt dafür nicht, weil eine
+    /// Verbindung einen kurzen Wechsel auf `Down` verpassen kann.
+    cuts: watch::Sender<()>,
     target: Mutex<SocketAddr>,
     swallowed: AtomicU64,
     /// Nach so vielen Bytes trennt die Leitung, aber nur einmal.
@@ -404,6 +407,7 @@ impl Proxy {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let line = Arc::new(Line {
             mode: watch::Sender::new(Mode::Open),
+            cuts: watch::Sender::new(()),
             target: Mutex::new(server.socket_address()),
             swallowed: AtomicU64::new(0),
             budget: AtomicUsize::new(usize::MAX),
@@ -427,6 +431,9 @@ impl Proxy {
 
     pub fn set(&self, mode: Mode) {
         self.line.mode.send_replace(mode);
+        if mode == Mode::Down {
+            self.line.cuts.send_replace(());
+        }
     }
 
     pub fn forward_to(&self, server: &Server) {
@@ -458,8 +465,8 @@ impl Drop for Proxy {
 
 impl Line {
     async fn forward(self: Arc<Self>, client: TcpStream) {
-        let mut mode = self.mode.subscribe();
-        if *mode.borrow() == Mode::Down {
+        let mut cuts = self.cuts.subscribe();
+        if *self.mode.borrow() == Mode::Down {
             return;
         }
         let target = *self.target.lock().unwrap();
@@ -469,9 +476,11 @@ impl Line {
         let (client_read, client_write) = client.into_split();
         let (server_read, server_write) = server.into_split();
         tokio::select! {
+            // Zuerst, sonst käme noch durch, was genau beim Trennen eintrifft.
+            biased;
+            _ = cuts.changed() => {}
             () = self.pump(client_read, server_write, Mode::SwallowUp) => {}
             () = self.pump(server_read, client_write, Mode::SwallowDown) => {}
-            _ = mode.wait_for(|mode| *mode == Mode::Down) => {}
         }
     }
 
