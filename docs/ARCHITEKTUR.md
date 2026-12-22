@@ -75,6 +75,10 @@ Entschieden am 21.12.2026:
 - **E9:** Während Server 2 einspringt, können Admins sofort sperren und rauswerfen. Neue Rechte und Konten vergeben sie erst wieder mit Server 1.
 - **E10:** Beide Server liegen unter derselben Domain, jeder mit eigener Subdomain, etwa `s1.example.com` und `s2.example.com`. So bleibt man im Browser nach einem Wechsel angemeldet.
 
+## Temporärer Server
+
+Wie sich Gerät und PC ohne Hauptserver gegenseitig prüfen, wie ein Admin den PC festlegt und was davon gebaut ist, steht in [TEMPORAERER-SERVER.md](TEMPORAERER-SERVER.md).
+
 ## Konflikte
 
 Ein Konflikt entsteht nur, wenn zwei Personen dasselbe Feld geändert haben, ohne die Änderung der anderen zu kennen.

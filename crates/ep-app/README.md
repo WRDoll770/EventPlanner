@@ -44,6 +44,7 @@ cargo run -p ep-app --features window,custom-protocol --example click_test
 - `src/backend.rs` beantwortet alles, was die Oberfläche von der App braucht, und startet den Abgleich mit `ep-sync`.
 - `src/workspace.rs` liest und schreibt eine Datenbank mit `ep-store`. Jedes Konto hat eine eigene.
 - `src/server.rs` stellt Anfragen an den gewählten Server. Die Oberfläche selbst hat kein Netz.
+- `src/pass.rs` holt den [Ausweis](../../docs/TEMPORAERER-SERVER.md) für die Zeit ohne Hauptserver.
 - `src/saved.rs` merkt sich Server und Anmeldung.
 - `src/window.rs` öffnet das Fenster und verbindet es mit dem Speicher.
 - `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern und über die App mit dem gewählten Server arbeiten. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.

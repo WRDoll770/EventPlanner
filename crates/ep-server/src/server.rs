@@ -24,6 +24,7 @@ use crate::{
     files,
     main_servers::{self, Copier, Receiving, only_on_first},
     sync::{self, SyncState},
+    temp_server,
 };
 
 /// So lange darf die Datenbank für die Statusabfrage brauchen.
@@ -76,6 +77,7 @@ pub fn endpoints() -> Vec<Endpoint> {
     endpoints.extend(caldav::endpoints());
     endpoints.extend(main_servers::endpoints());
     endpoints.extend(files::endpoints());
+    endpoints.extend(temp_server::endpoints());
     endpoints.push(backup::endpoint());
     endpoints
 }

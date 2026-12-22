@@ -10,6 +10,7 @@ mod checklist;
 mod conflict;
 mod date;
 mod deleted;
+mod device_pass;
 mod edit;
 mod entry;
 mod handover;
@@ -43,6 +44,7 @@ pub use conflict::{
 };
 pub use date::Date;
 pub use deleted::{DeletedContent, DeletedObject};
+pub use device_pass::{DevicePass, PassRejected, TempServerPc};
 pub use edit::RestoreError;
 pub use entry::{
     Accepted, Confirmation, Entry, Known, NotAccepted, Place, Refusal, judge, readmit,

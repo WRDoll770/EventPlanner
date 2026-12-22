@@ -22,6 +22,7 @@ use tokio::{
 use crate::{
     AppError,
     identity::Identity,
+    pass,
     saved::{Login, Saved, SavedAccount},
     server::Http,
     workspace::{Person, Workspace, local_time, open_store},
@@ -456,18 +457,20 @@ impl Shared {
             session: login.session.clone(),
         };
         let sync = SyncClient::start(store.clone(), settings).await?;
+        let workspace = Workspace {
+            store,
+            device,
+            author,
+        };
         let watching = tokio::spawn(watch_sync(
             Arc::downgrade(self),
+            workspace.clone(),
             sync.status(),
             address.to_owned(),
             login.session.clone(),
         ));
         Ok(Online {
-            workspace: Workspace {
-                store,
-                device,
-                author,
-            },
+            workspace,
             sync,
             watching,
         })
@@ -496,9 +499,11 @@ impl Shared {
     }
 }
 
-/// Meldet der Oberfläche, was sich beim Abgleich tut.
+/// Meldet der Oberfläche, was sich beim Abgleich tut, und hält Rechte, Namen und
+/// Ausweis aktuell.
 async fn watch_sync(
     shared: Weak<Shared>,
+    workspace: Workspace,
     mut status: watch::Receiver<Status>,
     address: String,
     session: String,
@@ -528,6 +533,9 @@ async fn watch_sync(
         revision = new_revision;
         if is_check || (is_online && !was_online) {
             shared.refresh_account(&address, &session).await;
+            // Klappt es nicht, gilt der bisherige Ausweis bis zu seinem Ablauf.
+            let Workspace { store, author, .. } = &workspace;
+            let _ = pass::refresh(&shared.http, store, *author, &address, &session).await;
         }
         was_online = is_online;
     }

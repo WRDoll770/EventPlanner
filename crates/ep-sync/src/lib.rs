@@ -9,6 +9,7 @@
 
 #[cfg(feature = "client")]
 pub mod client;
+mod device_pass;
 mod encoding;
 mod hex;
 mod key;
@@ -19,6 +20,7 @@ mod receipt;
 mod retry;
 mod server_list;
 
+pub use device_pass::{PassError, PassRequest, SignedPass};
 pub use key::{BadSignature, PublicKey, SecretKey};
 pub use message::{
     ClientMessage, DataState, Fault, Hello, LastKnown, Proof, SUPPORTED_VERSIONS, ServerMessage,

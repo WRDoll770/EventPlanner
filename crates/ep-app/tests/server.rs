@@ -7,13 +7,15 @@ use std::{collections::BTreeSet, fs, time::Duration};
 use common::TestServer;
 use ep_app::Backend;
 use ep_core::{
-    Action, Answer as Reply, Field, Id, ObjectRef, PackingEntry, Project, StockItem, Value,
+    Action, Answer as Reply, DevicePass, Field, Id, ObjectRef, PackingEntry, Permission, Project,
+    StockItem, Value,
 };
 use ep_json::{
     Account, Answer, DecideRequest, Link, Overview, Place, ServerAnswer, ServerRequest, Snapshot,
     WriteRequest, decode, decode_decision,
 };
 use ep_store::Store;
+use ep_sync::{PublicKey, SignedPass};
 use serde_json::{Value as Json, json};
 use tempfile::TempDir;
 
@@ -137,6 +139,28 @@ impl App {
         self.until(&format!("{wanted:?}"), is_wanted).await;
     }
 
+    /// Wartet auf einen gültig unterschriebenen Ausweis, für den `check` stimmt.
+    async fn until_pass(&self, what: &str, check: impl Fn(&DevicePass) -> bool) -> DevicePass {
+        let file = format!("event-planner-{}.db", self.account.unwrap());
+        let store = Store::open(self.folder.path().join(file)).await.unwrap();
+        let waiting = async {
+            loop {
+                if let Some((content, signature)) = store.device_pass().await.unwrap() {
+                    let server = store.main_server().await.unwrap().unwrap().public_key;
+                    let server = PublicKey::from_bytes(&server).unwrap();
+                    let pass = SignedPass { content, signature }.open(server).unwrap();
+                    if check(&pass) {
+                        return pass;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let pass = tokio::time::timeout(PATIENCE, waiting).await;
+        store.close().await;
+        pass.unwrap_or_else(|_| panic!("Zu lange gewartet: {what}"))
+    }
+
     async fn until_names(&self, wanted: &[&str]) {
         let is_there = async |_: &Overview| {
             let state = self.state().await;
@@ -230,6 +254,48 @@ async fn two_apps_share_their_changes_and_work_offline() {
     let _server = TestServer::start(folder.path(), Some(&address)).await;
     alex.until_names(&["Gala im Park"]).await;
     kim.until_names(&["Gala im Park"]).await;
+}
+
+#[tokio::test]
+async fn app_keeps_its_pass_up_to_date_and_can_check_the_chosen_pc_offline() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    let alex = alex(&server).await;
+    kim.write(&[project(GALA, "Gala")]).await;
+    kim.until_names(&["Gala"]).await;
+    let of_kim = kim.until_pass("Ausweis von Kim", |_| true).await;
+    let of_alex = alex.until_pass("Ausweis von Alex", |_| true).await;
+    assert!(of_kim.is_admin && !of_alex.is_admin);
+    assert_eq!(Some(of_alex.account), alex.account);
+    assert!(!of_alex.permissions.contains(Permission::EditProjects));
+
+    // Kim legt den PC von Alex fest.
+    let answer = kim.send("GET", "api/temp-server", Json::Null).await;
+    let overview: Json = serde_json::from_str(&answer.body.unwrap()).unwrap();
+    let devices = overview["devices"].as_array().unwrap();
+    let pc = devices.iter().find(|device| device["name"] == "Alex");
+    let body = json!({ "device": pc.unwrap()["id"], "projects": [GALA.to_string()] });
+    let answer = kim.send("PUT", "api/temp-server", body).await;
+    assert_eq!(answer.status, 204, "{answer:?}");
+    allow(&kim, &alex, "edit_projects").await;
+
+    // Beim nächsten Verbinden kommt der neue sofort, sonst nach höchstens 30
+    // Sekunden.
+    let (kim, alex) = (kim.restart().await, alex.restart().await);
+    let is_new = |pass: &DevicePass| pass.temp_server.is_some();
+    let of_kim = kim.until_pass("Kim kennt den PC", is_new).await;
+    let of_alex = alex.until_pass("Alex kennt den PC", is_new).await;
+    assert!(of_alex.permissions.contains(Permission::EditProjects));
+
+    // Der Hauptserver ist weg. Beide prüfen sich nur noch mit den Ausweisen.
+    server.stop().await;
+    let now = of_kim.issued_at;
+    let pc = of_kim.check_temp_server(of_alex.device, now).unwrap();
+    assert_eq!(pc.projects, [GALA].into());
+    assert!(of_alex.check_temp_server(of_alex.device, now).is_ok());
+    assert!(of_kim.check_holder(of_kim.device, now).is_ok());
+    assert!(of_kim.check_temp_server(of_kim.device, now).is_err());
+    assert!(of_kim.check_holder(of_alex.device, now).is_err());
 }
 
 #[tokio::test]

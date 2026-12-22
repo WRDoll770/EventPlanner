@@ -15,6 +15,7 @@ mod main_servers;
 mod reset;
 mod server;
 mod sync;
+mod temp_server;
 mod update;
 mod website;
 
