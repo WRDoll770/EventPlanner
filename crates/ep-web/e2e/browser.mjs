@@ -71,6 +71,33 @@ export async function createProject(page, { name, location = "", first = "2027-0
   await heading(page, name).waitFor();
 }
 
+export const nav = (page, name) => page.getByRole("navigation", { name: "Hauptmenü" }).getByRole("link", { name }).click();
+
+export async function createStock(page, { title, quantity, place = "", specifics = "" }) {
+  await nav(page, "Material");
+  await button(page, "Neues Material").click();
+  await page.getByLabel("Titel", { exact: true }).fill(title);
+  await page.getByLabel("Stückzahl").fill(String(quantity));
+  await page.getByLabel("Standort", { exact: true }).fill(place);
+  await page.getByLabel("Besonderheiten").fill(specifics);
+  await button(page, "Anlegen").click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+}
+
+export async function openProject(page, name) {
+  await nav(page, "Projekte");
+  await page.getByRole("link", { name: new RegExp(name) }).click();
+  await heading(page, name).waitFor();
+}
+
+/** Drei Schritte ab der Projektseite: öffnen, Menge eingeben, bestätigen. */
+export async function plan(page, title, quantity) {
+  await button(page, "Material einplanen").click();
+  await page.getByRole("dialog").getByLabel(title).fill(String(quantity));
+  await button(page, "Einplanen").click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+}
+
 /** Prüft, dass nichts übersteht und alles groß genug zum Tippen ist. */
 export async function assertFitsPhone(page) {
   const problems = await page.evaluate(() => {

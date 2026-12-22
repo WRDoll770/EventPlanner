@@ -1,4 +1,4 @@
-use ep_core::{Action, History, ObjectRef, Project, StockItem, StockUnit};
+use ep_core::{Action, History, ObjectRef, Project, StockItem, StockUnit, Task};
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
@@ -17,6 +17,7 @@ impl Deletion {
             Self::Project(project) => Project::object(project.id),
             Self::Stock(item) => StockItem::object(item.id),
             Self::Unit(unit) => StockUnit::object(unit.id),
+            Self::Task(project, task) => Task::object(*project, task.id),
         }
     }
 
@@ -26,6 +27,9 @@ impl Deletion {
             Self::Project(project) => Project::find(history, project.id).map(Self::Project),
             Self::Stock(item) => StockItem::find(history, item.id).map(Self::Stock),
             Self::Unit(unit) => StockUnit::find(history, unit.id).map(Self::Unit),
+            Self::Task(project, task) => {
+                Task::find(history, *project, task.id).map(|now| Self::Task(*project, now))
+            }
         }
     }
 
@@ -34,6 +38,7 @@ impl Deletion {
             Self::Project(_) => "Projekt löschen?",
             Self::Stock(_) => "Material löschen?",
             Self::Unit(_) => "Gerät löschen?",
+            Self::Task(..) => "Aufgabe löschen?",
         }
     }
 
@@ -42,14 +47,14 @@ impl Deletion {
             Self::Project(project) => display_name(project),
             Self::Stock(item) => item.title.clone(),
             Self::Unit(unit) => unit_name(unit),
+            Self::Task(_, task) => task.title.clone(),
         }
     }
 
     fn consequence(&self, state: AppState) -> String {
         match self {
             Self::Project(_) => {
-                "Es verschwindet mit allen Angaben, seiner Packliste und seinem Stromplan."
-                    .to_owned()
+                "Es verschwindet mit allen Angaben, Aufgaben, seiner Packliste und seinem Stromplan.".to_owned()
             }
             Self::Stock(item) => match state.inventory.read().of_material(item.id).count() {
                 0 => "Es verschwindet mit allen Angaben.".to_owned(),
@@ -59,6 +64,7 @@ impl Deletion {
                 ),
             },
             Self::Unit(_) => "Die Stückzahl des Materials bleibt gleich.".to_owned(),
+            Self::Task(..) => "Sie verschwindet aus der Checkliste.".to_owned(),
         }
     }
 
@@ -68,6 +74,7 @@ impl Deletion {
             Self::Project(_) => Route::Projects,
             Self::Stock(_) => Route::Stock,
             Self::Unit(unit) => Route::StockItem(unit.material),
+            Self::Task(project, _) => Route::Project(*project),
         }
     }
 }

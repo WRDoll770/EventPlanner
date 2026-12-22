@@ -3,6 +3,7 @@
 mod app;
 mod browser;
 mod calendar;
+mod checklist;
 mod delete_dialog;
 mod dialog;
 mod form;
@@ -20,6 +21,7 @@ mod state;
 mod stock_dialog;
 mod stock_list;
 mod stock_page;
+mod task_dialog;
 mod theme;
 mod timeline;
 mod unit_dialog;

@@ -7,6 +7,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+mod stored;
+
+pub use stored::{ListedPoint, ProjectChecklist, TaskError, TaskTitle, set_confirmed};
+
 use crate::{Booking, Day, Id, Material, ObjectRef, Overbooking, Period, ResolvedObject};
 
 /// Alles, woraus die Checkliste eines Projekts entsteht.
