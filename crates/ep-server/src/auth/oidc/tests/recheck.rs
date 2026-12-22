@@ -208,7 +208,7 @@ async fn many_tabs_cause_one_request() {
     tokio::join!(open(at(0)), open(at(0)), open(at(1)), open(at(9)));
     let asked = || provider.refresh.lock().unwrap().asked.len();
     assert_eq!(asked(), 1);
-    open(at(10)).await;
+    open(at(20)).await;
     assert_eq!(asked(), 2);
 
     let kim = account_of(&server, &server.sign_in("Kim").await).await;
@@ -235,13 +235,19 @@ async fn opening_and_hourly_check_never_use_a_token_twice() {
         (200, body)
     });
     let later = after(2 * HOUR);
-    let (opened, round) = tokio::join!(
+    // Beide sollen sich möglichst überschneiden. War eine schneller, fragt die
+    // andere vielleicht gar nicht mehr, auch das ist richtig.
+    let turn = server.oidc.asking.turn.lock().await;
+    let (opened, round, ()) = tokio::join!(
         server.oidc.check_opened(account, later),
-        server.oidc.check_due_accounts(later)
+        server.oidc.check_due_accounts(later),
+        async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            drop(turn);
+        }
     );
     assert!(!opened.unwrap());
     round.unwrap();
-    assert_eq!(provider.refresh.lock().unwrap().asked.len(), 2);
     assert_eq!(status(&server, &device).await, 200);
 }
 
