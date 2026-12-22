@@ -1,6 +1,6 @@
 use ep_core::{Id, UpdateError};
 use ep_planner::{
-    CABLE_AREA, CABLE_LENGTH, CableDraft, Problem, circuit_cable, circuit_label, number_text,
+    CABLE_AREA, CABLE_LENGTH, CableDraft, Problem, circuit_cable, circuit_label,
     update_circuit_cable,
 };
 use leptos::{ev, prelude::*, task::spawn_local};
@@ -24,15 +24,9 @@ const AREA: &str = "cable-area";
 
 /// Zum Beispiel „Leitung 25 m, 2,5 mm²“. Leer, wenn nichts eingetragen ist.
 pub fn cable_text(cable: &Cable) -> String {
-    let length = cable.length_m.map(|m| format!("{} m", number_text(m)));
-    let area = cable
-        .area_mm2
-        .map(|mm2| format!("{} mm²", number_text(mm2)));
-    let parts: Vec<String> = length.into_iter().chain(area).collect();
-    if parts.is_empty() {
-        String::new()
-    } else {
-        format!("Leitung {}", parts.join(", "))
+    match ep_planner::cable_text(cable) {
+        text if text.is_empty() => text,
+        text => format!("Leitung {text}"),
     }
 }
 

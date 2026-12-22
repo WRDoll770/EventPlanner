@@ -14,6 +14,27 @@ const TITLE: &str = "task.title";
 const DONE: &str = "task.done";
 const CONFIRMED: &str = "checklist.confirmed";
 
+/// Eine Angabe an einer eigenen Aufgabe oder an einem bestätigten Punkt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ChecklistField {
+    TaskTitle,
+    TaskDone,
+    /// „Passt so“ an einem Punkt der Checkliste.
+    Confirmed,
+}
+
+impl ChecklistField {
+    pub const ALL: [Self; 3] = [Self::TaskTitle, Self::TaskDone, Self::Confirmed];
+
+    pub fn to_field(self) -> Field {
+        Field::new(match self {
+            Self::TaskTitle => TITLE,
+            Self::TaskDone => DONE,
+            Self::Confirmed => CONFIRMED,
+        })
+    }
+}
+
 impl Task {
     pub const fn object(project: Id, id: Id) -> ObjectRef {
         ObjectRef {

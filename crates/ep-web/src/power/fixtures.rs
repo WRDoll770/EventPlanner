@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use ep_core::Id;
-use ep_planner::{circuit_label, number_text};
+use ep_planner::{circuit_label, number_text, type_name};
 use leptos::prelude::*;
-use planner_core::model::{Fixture, FixtureType, Project, devices};
+use planner_core::model::{Fixture, Project, devices};
 
 use super::{PowerDialog, lacks_watts};
 use crate::state::{Dialog, app_state};
@@ -74,7 +74,7 @@ fn TypeRow(project: Id, id: String, plan: Memo<Project>) -> impl IntoView {
     let title = move || {
         kind.read()
             .as_ref()
-            .map_or_else(|| "Gelöschter Gerätetyp".to_owned(), full_name)
+            .map_or_else(|| "Gelöschter Gerätetyp".to_owned(), type_name)
     };
     let details = move || {
         let amount = devices(fixtures.read().len());
@@ -125,7 +125,7 @@ fn TypeRow(project: Id, id: String, plan: Memo<Project>) -> impl IntoView {
                     kind.get()
                         .map(|kind| {
                             let action = if lacks.get() { "Leistung eintragen" } else { "Bearbeiten" };
-                            let label = format!("{action}: {}", full_name(&kind));
+                            let label = format!("{action}: {}", type_name(&kind));
                             view! {
                                 <button class="button" aria-label=label on:click=move |_| {
                                     let dialog = PowerDialog::EditType(kind.clone());
@@ -177,13 +177,5 @@ fn TypeRow(project: Id, id: String, plan: Memo<Project>) -> impl IntoView {
                 </details>
             </Show>
         </li>
-    }
-}
-
-fn full_name(kind: &FixtureType) -> String {
-    if kind.mode.is_empty() {
-        kind.name.clone()
-    } else {
-        format!("{}, {}", kind.name, kind.mode)
     }
 }

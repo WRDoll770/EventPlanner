@@ -58,12 +58,3 @@ pub fn DmxDialogs(project: Id, dialog: DmxDialog) -> impl IntoView {
         DmxDialog::Limits => view! { <LimitsDialog project /> }.into_any(),
     }
 }
-
-/// Zum Beispiel „Spot 3 (103)“.
-fn full_name(fixture: &Fixture) -> String {
-    if fixture.fid.is_empty() {
-        fixture.name.clone()
-    } else {
-        format!("{} ({})", fixture.name, fixture.fid)
-    }
-}
