@@ -23,6 +23,8 @@ pub struct Greeted {
     pub sender: PeerSender,
     pub receiver: PeerReceiver,
     pub second: PublicKey,
+    /// Damit verschlüsselt Server 1 Geheimnisse für diese Verbindung.
+    pub sealing_key: String,
     pub lists: Vec<SignedServerList>,
     pub last: Option<LastKnown>,
     pub data_state: Option<Id>,
@@ -67,6 +69,7 @@ async fn greet_unlimited(
         version,
         server: second,
         nonce,
+        sealing_key,
         signature,
     } = receive(&mut receiver).await?
     else {
@@ -83,6 +86,7 @@ async fn greet_unlimited(
         first_nonce,
         second,
         second_nonce: nonce.0,
+        sealing_key,
     };
     handshake.verify(Side::Second, &signature)?;
     let code = match expected {
@@ -115,6 +119,7 @@ async fn greet_unlimited(
         sender,
         receiver,
         second,
+        sealing_key: handshake.sealing_key,
         lists,
         last,
         data_state,

@@ -28,6 +28,9 @@ const COPIED: &[&str] = &[
     "app_passwords",
     "devices",
     "file_shares",
+    // Das Client-Secret darin ist verschlüsselt. Den Schlüssel dazu überträgt der
+    // Server selbst, er steht nicht in der Datenbank.
+    "oidc_settings",
 ];
 
 /// Was Server 2 nicht als Tabelle übernimmt, mit dem Grund.
@@ -47,8 +50,6 @@ const NOT_COPIED: &[&str] = &[
     "refused_changes",
     "refused_decisions",
     "main_server",
-    // Das Client-Secret darin kann nur der eigene Server lesen (#161).
-    "oidc_settings",
     // Server 2 steht meist in einem anderen Netz.
     "local_address",
     // Jeder Server hat seinen eigenen Schlüssel.

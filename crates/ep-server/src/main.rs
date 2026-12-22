@@ -168,7 +168,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     });
     let oidc = OidcSettings::open(store.clone(), &config.data_dir, config.oidc).await?;
     let watch = tokio::spawn(watch_oidc_logins(oidc.clone()));
-    let copier = Copier::new(store.clone(), files);
+    let copier = Copier::new(store.clone(), files, Arc::clone(&oidc));
     let router = router(
         store.clone(),
         setup_code,

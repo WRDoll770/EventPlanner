@@ -83,7 +83,7 @@ impl Server {
                 store.clone(),
                 code,
                 oidc.clone(),
-                Copier::new(store.clone(), files),
+                Copier::new(store.clone(), files, oidc.clone()),
                 BackupStatus::not_configured().into(),
             ),
             oidc,

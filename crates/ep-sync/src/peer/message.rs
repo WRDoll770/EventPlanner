@@ -45,7 +45,13 @@ pub enum FirstMessage {
     /// Ein Teil der Konten, Rechte und Ähnlichem.
     Rows { table: String, rows: Vec<Row> },
     /// Alle Zeilen sind da. Erst jetzt gelten sie, und zwar alle zusammen.
-    RowsComplete { revision: i64 },
+    RowsComplete {
+        revision: i64,
+        /// Der Schlüssel zum Client-Secret in den Zeilen, verschlüsselt für den
+        /// `sealing_key` aus [`SecondMessage::Welcome`]. Fehlt, wenn Server 1
+        /// keinen hat.
+        oidc_key: Option<Hex<Vec<u8>>>,
+    },
     /// Bestätigte Einträge in ihrer Reihenfolge.
     Confirmed { receipts: Vec<Receipt> },
     /// Antwort auf [`SecondMessage::Returned`]. Was hier nicht steht, hat Server 1
@@ -68,6 +74,7 @@ pub enum SecondMessage {
         version: u32,
         server: PublicKey,
         nonce: Hex<[u8; 32]>,
+        sealing_key: String,
         #[serde(with = "signature")]
         signature: Signature,
     },
