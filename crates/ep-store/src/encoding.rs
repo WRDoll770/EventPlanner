@@ -19,7 +19,7 @@ const DELETE: i64 = 0;
 const SET_EMPTY: i64 = 1;
 const SET_BOOL: i64 = 2;
 const SET_INTEGER: i64 = 3;
-const SET_TEXT: i64 = 4;
+pub const SET_TEXT: i64 = 4;
 const SET_ID: i64 = 5;
 const RESTORE: i64 = 6;
 

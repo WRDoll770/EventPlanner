@@ -595,6 +595,9 @@ async fn second_server_reads_the_oidc_settings_and_nobody_else_sees_the_secret()
         .with_max_level(tracing::Level::TRACE)
         .with_writer(move || writer.clone())
         .finish();
+    // Gibt es nur einen Empfänger, schaltet `tracing` eine Meldung ganz ab, sobald
+    // ein anderer Test sie zuerst erreicht. Mit einem zweiten fragt es beide.
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
     // Alle Aufgaben dieses Tests laufen im selben Thread.
     let _guard = tracing::subscriber::set_default(subscriber);
     // Kennt `tracing` nur einen Empfänger, richtet es sich nach dem Thread, der

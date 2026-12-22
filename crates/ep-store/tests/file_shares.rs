@@ -216,3 +216,34 @@ async fn deleted_accounts_lose_their_shares_for_good() {
     assert_eq!(share_plan().await, Ok(()));
     assert!(sees_plan().await);
 }
+
+/// Daran erkennt Server 1, welche Dateien ihm nach einem Backup fehlen.
+#[tokio::test]
+async fn every_content_in_the_history_counts_as_used() {
+    let directory = TempDir::new().unwrap();
+    let store = with_files(&directory).await;
+    let first = FileContent {
+        hash: [1; 32],
+        size: 1,
+    };
+    let (contents, seen) = store.file_contents_after(0).await.unwrap();
+    assert_eq!(contents, [first]);
+
+    // Umbenennen und Löschen bringen keinen neuen Inhalt.
+    let node = store.project_files(PROJECT).await.unwrap().nodes[&PLAN].clone();
+    let renamed = node.rename(Some(&node), &name("Licht.pdf")).unwrap();
+    accept(&store, PLAN, renamed).await;
+    let second = FileContent {
+        hash: [2; 32],
+        size: 2,
+    };
+    let replaced = node.replace_content(Some(&node), second).unwrap();
+    accept(&store, PLAN, replaced).await;
+    accept(&store, PLAN, vec![Action::Delete]).await;
+    let (contents, newest) = store.file_contents_after(seen).await.unwrap();
+    assert_eq!(contents, [second]);
+    let nothing_new = store.file_contents_after(newest).await.unwrap();
+    assert_eq!(nothing_new, (Vec::new(), newest));
+    let (contents, _) = store.file_contents_after(0).await.unwrap();
+    assert_eq!(contents, [first, second]);
+}
