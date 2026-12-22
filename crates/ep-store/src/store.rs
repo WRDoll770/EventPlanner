@@ -147,9 +147,9 @@ async fn save_one(
 
     let insert = sqlx::query(
         "INSERT INTO changes
-             (id, timestamp, author, project, object, seen, action, field, value,
-              signature, confirmed)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             (id, timestamp, author, project, object, seen, seen_decisions, action, field,
+              value, signature, confirmed)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
     bind_content(insert, &change.content)
         .bind(change.signature.as_ref().map(|s| s.as_bytes()))
