@@ -14,7 +14,7 @@ use std::{
     fmt, iter,
 };
 
-use crate::{Id, Object, Permission, Person, WallTime};
+use crate::{Denied, Id, Object, Permission, Person, WallTime};
 
 mod merged;
 
@@ -128,6 +128,35 @@ impl FileTree {
             .path_up(id)
             .any(|(entry, _)| sees_all_files || self.person_shares.contains(&(entry, account)));
         allowed.then_some(()).ok_or(AccessDenied::NotShared)
+    }
+
+    /// Darf die Person den Eintrag freigeben und Freigaben zurücknehmen?
+    ///
+    /// Dafür braucht sie das Recht „Projekte bearbeiten“ und muss den Eintrag
+    /// selbst sehen. Das Sehen zählt zuerst, sonst verriete die Antwort, dass es
+    /// den Eintrag gibt.
+    pub fn check_sharing(&self, person: Person, project: Id, id: Id) -> Result<(), SharingDenied> {
+        self.check_person(person, id)
+            .map_err(SharingDenied::NotVisible)?;
+        person
+            .check(Permission::EditProjects, Object::Project(project))
+            .map_err(SharingDenied::Denied)
+    }
+
+    /// Alle Freigaben für Personen, durch die der Eintrag sichtbar ist: erst am
+    /// Eintrag selbst, dann an den Ordnern darüber.
+    ///
+    /// Admins und Personen mit dem Recht „Alle Dateien sehen“ sehen ihn auch
+    /// ohne Freigabe und stehen deshalb nicht unbedingt hier.
+    pub fn person_shares(&self, id: Id) -> Vec<PersonShare> {
+        self.path_up(id)
+            .flat_map(|(entry, _)| {
+                let all = (entry, Id::from_u128(0))..=(entry, Id::from_u128(u128::MAX));
+                self.person_shares
+                    .range(all)
+                    .map(|&(entry, account)| PersonShare { entry, account })
+            })
+            .collect()
     }
 
     /// Darf jemand den Eintrag über diesen Link sehen?
@@ -287,6 +316,32 @@ impl fmt::Display for AccessDenied {
 }
 
 impl Error for AccessDenied {}
+
+/// Eine Freigabe für ein Konto.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PersonShare {
+    /// Die Datei oder der Ordner, an dem die Freigabe hängt.
+    pub entry: Id,
+    pub account: Id,
+}
+
+/// Warum jemand an den Freigaben eines Eintrags nichts ändern darf.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharingDenied {
+    NotVisible(AccessDenied),
+    Denied(Denied),
+}
+
+impl fmt::Display for SharingDenied {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotVisible(error) => error.fmt(f),
+            Self::Denied(error) => error.fmt(f),
+        }
+    }
+}
+
+impl Error for SharingDenied {}
 
 /// Warum eine Änderung an Ordnern oder Freigaben nicht geht.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
