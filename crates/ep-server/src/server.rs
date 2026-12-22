@@ -24,6 +24,7 @@ use crate::{
     files::{self, Uploads},
     main_servers::{self, Copier, Receiving, only_on_first},
     sync::{self, SyncState},
+    temp_server,
     temp_share::{self, Relay},
 };
 
@@ -79,6 +80,7 @@ pub fn endpoints() -> Vec<Endpoint> {
     endpoints.extend(caldav::endpoints());
     endpoints.extend(main_servers::endpoints());
     endpoints.extend(files::endpoints());
+    endpoints.extend(temp_server::endpoints());
     endpoints.push(backup::endpoint());
     endpoints.extend(temp_share::endpoints());
     endpoints

@@ -652,9 +652,9 @@ impl Store {
     /// wenn die Person das ausdrücklich bestätigt.
     pub async fn forget_main_server(&self) -> Result<(), StoreError> {
         let mut write = self.write().await?;
-        sqlx::query("DELETE FROM main_server")
-            .execute(&mut *write)
-            .await?;
+        for sql in ["DELETE FROM main_server", "DELETE FROM device_pass"] {
+            sqlx::query(sql).execute(&mut *write).await?;
+        }
         write.commit().await?;
         Ok(())
     }
