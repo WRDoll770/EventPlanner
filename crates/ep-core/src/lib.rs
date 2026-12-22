@@ -70,7 +70,7 @@ pub use permission::{
 pub use project::{Project, ProjectDetails, ProjectDraft, ProjectError, ProjectField, UpdateError};
 pub use project_files::{
     FileContent, FileField, FileName, FileNameError, FileNode, FileVersion, NodeKind,
-    ParseFileContentError, ProjectFiles,
+    ParseFileContentError, ProjectFiles, is_file_change,
 };
 pub use share::{
     AccessDenied, Displaced, DisplacedReason, FileTree, LinkAccess, LinkProtection, MergedEntry,

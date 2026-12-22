@@ -134,7 +134,7 @@ Hochladen lassen sich Dateien noch nicht (#235). Freigaben für Personen kennt d
 - Admins und Personen mit dem Recht „Alle Dateien sehen“ sehen alles, auch ohne in der Liste zu stehen.
 - Wer eine Datei nicht sehen darf, bekommt dieselbe Antwort wie bei einer, die es nicht gibt.
 - Freigeben braucht eine Verbindung zum Server. Eine zurückgenommene Freigabe gilt sofort nicht mehr.
-- Der Abgleich schickt die Einträge zu Dateien noch an alle Geräte. Das ändert #234.
+- Der Abgleich schickt Einträge zu Dateien nur an Geräte von Leuten mit Zugriff, siehe [ABGLEICH.md](ABGLEICH.md#dateien-nur-für-leute-mit-zugriff).
 
 ## Tempshare
 
@@ -267,7 +267,8 @@ Auf der Anmeldeseite erscheint dann zusätzlich „Mit dem Konto deines Teams an
 
 - **Wer darf sich anmelden?** Nur, wer die Zugangsrolle oder die Adminrolle hat. Beim ersten Mal entsteht ein Konto ohne Rechte.
 - **Wer ist Admin?** Nur, wer die Rolle hat. Eine Anmeldung über Keycloak gilt höchstens 14 Tage, auch bei täglicher Nutzung.
-- **Wie schnell wirken Änderungen?** Der Server fragt für jedes angemeldete Konto etwa stündlich bei Keycloak nach. Entziehst du eine Rolle oder sperrst du das Konto, wirkt das spätestens nach gut einer Stunde: Ohne die Adminrolle ist die Person auf allen Geräten kein Admin mehr. Ohne Zugangs- und Adminrolle oder mit gesperrtem Konto ist sie überall abgemeldet. Dann zeigt ihr auch der [Kalender](KALENDER.md#konten-aus-keycloak) nichts mehr. Meldet sie sich vorher neu an, gilt der neue Stand sofort.
+- **Wie schnell wirken Änderungen?** Bei jeder Anmeldung sofort. Außerdem fragt der Server bei Keycloak nach, sobald jemand die App oder die Website öffnet oder neu lädt. Eine neue oder entzogene Rolle wirkt dann meistens nach wenigen Sekunden. Das Öffnen wartet nicht darauf, und innerhalb von 10 Sekunden fragt der Server für dasselbe Konto nur einmal. Für alle, die nichts öffnen, fragt er etwa stündlich nach. Entziehst du eine Rolle oder sperrst du das Konto, wirkt das spätestens nach gut einer Stunde: Ohne die Adminrolle ist die Person auf allen Geräten kein Admin mehr. Ohne Zugangs- und Adminrolle oder mit gesperrtem Konto ist sie überall abgemeldet. Dann zeigt ihr auch der [Kalender](KALENDER.md#konten-aus-keycloak) nichts mehr. Meldet sie sich vorher neu an, gilt der neue Stand sofort.
+- **Wer abgemeldet ist, weil die Rolle fehlte,** meldet sich mit der Rolle einfach neu an.
 - **Keycloak nicht erreichbar?** Dann bleibt alles, wie es ist, höchstens bis zum Ende der 14 Tage. Der Server versucht es alle 5 Minuten wieder.
 - **Lokale Konten** bleiben getrennt, auch bei gleichem Namen oder gleicher E-Mail. Sie funktionieren weiter, wenn Keycloak ausfällt.
 - **Mehrere Adressen:** Trag alle Rücksprungadressen ein, auch in Keycloak. Der Server nimmt die, unter der er gerade aufgerufen wird. Dafür muss der Proxy die Angabe `Host` weitergeben, bei nginx mit `proxy_set_header Host $host;`.

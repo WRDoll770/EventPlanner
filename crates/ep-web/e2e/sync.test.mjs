@@ -5,6 +5,21 @@ import { button, createAccount, createProject, createStock, grant, heading, nav,
 
 const allSent = (page) => page.getByText("Alles ist auf dem Server").waitFor();
 
+/** Alle gespeicherten Änderungen dieses Browsers, dazu kommen vorher `added`. */
+const storedChanges = (page, added = []) => page.evaluate(async (added) => {
+  const name = `event-planner-${localStorage.getItem("account-id")}`;
+  const request = (work) => new Promise((resolve, reject) => {
+    work.onsuccess = () => resolve(work.result);
+    work.onerror = reject;
+  });
+  const database = await request(indexedDB.open(name));
+  const store = database.transaction("changes", "readwrite").objectStore("changes");
+  for (const change of added) await request(store.add(JSON.stringify(change)));
+  const changes = await request(store.getAll());
+  database.close();
+  return changes.map((text) => JSON.parse(text));
+}, added);
+
 /** Der Browser erreicht den Server, der Abgleich kommt aber nie zustande. */
 const blockSync = (page) => page.routeWebSocket(/api\/sync/, () => {});
 
@@ -261,4 +276,69 @@ scenario("Antwortet ein anderer Server, ruht der Abgleich bis zur Zustimmung", a
   await button(page, "Neuem Server vertrauen").click();
   await allSent(page);
   assert.equal(await page.getByText("antwortet ein anderer Server").count(), 0);
+}, { serve: serveApp });
+
+// Seiten für Dateien gibt es noch nicht. Die Änderung kommt deshalb direkt in
+// die Datenbank des Browsers, so wie sie später eine Seite schreibt.
+scenario("Dateinamen bekommt nur, wer Zugriff auf die Datei hat", async ({ open, server, anotherBrowser }) => {
+  const page = await open();
+  await setUp(page, server);
+  await createProject(page, { name: "Stadtfest" });
+  await createAccount(page, "Alex");
+  await allSent(page);
+  const example = (await storedChanges(page)).find((change) => change.action.set?.value.text === "Stadtfest");
+  const { receipt, may_resolve, written_at, ...change } = example;
+  const file = "f".repeat(32);
+  await storedChanges(page, [{
+    ...change,
+    id: "e".repeat(32),
+    object: file,
+    action: { set: { field: "file.name", value: { text: "Geheim.pdf" } } },
+    seen: [],
+    signature: null,
+    confirmed: false,
+  }]);
+  await page.reload();
+  await allSent(page);
+  const names = async (browser) => (await storedChanges(browser))
+    .filter((change) => change.object === file)
+    .map((change) => change.action.set.value.text);
+  const waitForNames = async (browser, expected) => {
+    for (let tries = 0; JSON.stringify(await names(browser)) !== JSON.stringify(expected); tries += 1) {
+      assert.ok(tries < 100, `erwartet: ${expected}`);
+      await browser.waitForTimeout(100);
+    }
+  };
+  await waitForNames(page, ["Geheim.pdf"]);
+
+  const alex = await (await anotherBrowser()).open();
+  await signIn(alex, "Alex");
+  await alex.getByRole("link", { name: /Stadtfest/ }).waitFor();
+  await allSent(alex);
+  assert.deepEqual(await names(alex), []);
+
+  const account = await alex.evaluate(() => localStorage.getItem("account-id"));
+  const share = async (enabled) => {
+    const status = await page.evaluate(async (body) => {
+      const headers = { "content-type": "application/json" };
+      const answer = await fetch("/api/files/shares", { method: "PUT", headers, body: JSON.stringify(body) });
+      return answer.status;
+    }, { project: change.project, entry: file, account, enabled });
+    assert.equal(status, 204);
+  };
+  // Ohne Neuladen kommt die Datei mit der Freigabe und geht mit ihr.
+  await share(true);
+  await waitForNames(alex, ["Geheim.pdf"]);
+  await share(false);
+  await waitForNames(alex, []);
+  // Das gilt auch, wenn der Browser dabei nicht verbunden war.
+  await alex.goto("about:blank");
+  await share(true);
+  await alex.goBack();
+  await waitForNames(alex, ["Geheim.pdf"]);
+  // Neues zu anderen Dingen kommt weiter an.
+  await nav(page, "Projekte");
+  await createProject(page, { name: "Hafenkonzert" });
+  await nav(alex, "Projekte");
+  await alex.getByRole("link", { name: /Hafenkonzert/ }).waitFor();
 }, { serve: serveApp });

@@ -148,6 +148,7 @@ fn all_other_messages_survive_the_transfer() {
         client_round_trip(&ClientMessage::Proof(Proof {
             signature: signature.clone(),
             data_state: last.as_ref().map(|_| Id::from_u128(9)),
+            withheld: last.as_ref().map(|_| vec![2, 7]),
             last,
         }));
     }
@@ -176,6 +177,12 @@ fn all_other_messages_survive_the_transfer() {
         entry: EntryDigest([8; 32]),
         refusal: Refusal::MissingPermission(Permission::EditProjects),
         signature,
+    }]));
+    server_round_trip(&ServerMessage::Withheld(vec![Withheld {
+        place,
+        confirmation: Signature::from_bytes([1]),
+        entry: EntryDigest([8; 32]),
+        signature: Signature::from_bytes([2]),
     }]));
     for fault in [Fault::Version, Fault::WrongSender] {
         server_round_trip(&ServerMessage::Fault(fault));
@@ -258,6 +265,13 @@ fn unknown_details_are_ignored_but_wrong_ones_are_not() {
     assert_eq!(read, expected);
     // Ohne Kennung sieht die Nachricht aus wie früher.
     assert_eq!(expected.to_json(), r#"{"type":"ready","resumed":true}"#);
+    // Ein Gerät, das Platzhalter noch nicht kennt, nennt auch keine.
+    let proof = r#"{"type":"proof","signature":"ab","last":null}"#;
+    let ClientMessage::Proof(read) = ClientMessage::from_json(proof).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(read.withheld, None);
+    assert_eq!(ClientMessage::Proof(read).to_json(), proof);
     let fault = ServerMessage::from_json(r#"{"type":"fault","reason":"aus der Zukunft"}"#);
     assert_eq!(fault.unwrap(), ServerMessage::Fault(Fault::Unknown));
     for wrong in ["", "{}", r#"{"type":"ready"}"#, r#"{"type":"neu"}"#] {
