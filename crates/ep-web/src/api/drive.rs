@@ -42,13 +42,17 @@ pub struct Drive {
     pub client: Option<String>,
     /// Das verbundene Konto.
     pub account: Option<String>,
+    /// Bleiben Backups nur in Drive und nicht auf dem Server?
+    pub is_only_copy: bool,
     pub plan: Plan,
     pub is_paused: bool,
     pub last_upload: Option<StoredBackup>,
     pub next_upload_at: Option<WallTime>,
-    /// Wann der Server das nächste Backup erstellt.
-    pub next_backup_at: WallTime,
+    /// Wann auf dem Server das nächste Backup entsteht.
+    pub next_backup_at: Option<WallTime>,
     pub newest_backup: Option<StoredBackup>,
+    /// Entsteht gerade eines nur für Drive?
+    pub is_creating: bool,
     /// Gesendete und alle Bytes, solange der Server hochlädt.
     pub progress: Option<(f64, f64)>,
     pub failure: Option<BackupFailure>,
@@ -122,6 +126,7 @@ fn read_drive(drive: &JsValue) -> Option<Drive> {
     Some(Drive {
         client: object("client").and_then(|client| text(&client, "id")),
         account: text(drive, "account"),
+        is_only_copy: field(drive, "is_only_copy")?.as_bool()?,
         plan: Plan {
             time: text(&plan, "time")?,
             zone: text(&plan, "zone")?,
@@ -134,8 +139,9 @@ fn read_drive(drive: &JsValue) -> Option<Drive> {
         is_paused: field(drive, "is_paused")?.as_bool()?,
         last_upload: backup("last_upload"),
         next_upload_at: read_time(drive, "next_upload_at"),
-        next_backup_at: read_time(drive, "next_backup_at")?,
+        next_backup_at: read_time(drive, "next_backup_at"),
         newest_backup: backup("newest_backup"),
+        is_creating: field(drive, "is_creating")?.as_bool()?,
         progress: object("progress").and_then(|progress| {
             let number = |name| field(&progress, name)?.as_f64();
             Some((number("sent")?, number("total")?))

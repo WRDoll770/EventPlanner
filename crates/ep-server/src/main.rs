@@ -2,7 +2,7 @@ use std::{
     env,
     error::Error,
     ffi::OsStr,
-    io,
+    fs, io,
     net::SocketAddr,
     path::Path,
     process::ExitCode,
@@ -11,9 +11,12 @@ use std::{
 };
 
 use ep_server::{
-    BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, Copier, DataDir, OidcSettings, SetupCode,
-    Website, backup,
-    backup::{BackupKey, BackupStatus, Backups, GoogleApi},
+    BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, Copier, DATA_DIR, DataDir, OidcSettings,
+    SetupCode, Website, backup,
+    backup::{
+        BackupError, BackupKey, BackupStatus, Backups, DriveError, GoogleApi, RemoteBackup,
+        Restored,
+    },
     backup_is_needed, clean_files_regularly, listen_address, open_database, query_health,
     reset_admin_password, router, serve, watch_oidc_logins, with_causes,
 };
@@ -39,7 +42,8 @@ const USAGE: &str = "Aufruf:
   ep-server health          prüft, ob der Server auf diesem Rechner bereit ist
   ep-server backup-key      erzeugt einen neuen Schlüssel für Backups
   ep-server restore         zeigt alle vorhandenen Backups
-  ep-server restore DATEI   ersetzt alle Daten durch die aus dem Backup
+  ep-server restore DATEI   ersetzt alle Daten durch die aus dem Backup, auch aus
+                            Google Drive
   ep-server reset-admin-password
                             setzt das Passwort des lokalen Admins neu
 
@@ -56,7 +60,7 @@ async fn main() -> ExitCode {
             println!("{}", BackupKey::generate().expose());
             Ok(())
         }
-        [command] if command == "restore" => list_backups(),
+        [command] if command == "restore" => list_backups().await,
         [command, file] if command == "restore" => restore(file).await,
         _ => {
             eprintln!("{USAGE}");
@@ -86,6 +90,14 @@ async fn reset() -> Result<(), Box<dyn Error>> {
     reset_admin_password(&Config::read(variable)?).await
 }
 
+fn google_api() -> Result<GoogleApi, Box<dyn Error>> {
+    match variable(GOOGLE_TEST_ADDRESS) {
+        None => Ok(GoogleApi::default()),
+        Some(address) => GoogleApi::for_tests(&address)
+            .ok_or_else(|| format!("{GOOGLE_TEST_ADDRESS} geht nur mit http://127.0.0.1").into()),
+    }
+}
+
 async fn run() -> Result<(), Box<dyn Error>> {
     // Zuerst, damit auch ein Signal während des Starts sauber beendet.
     let shutdown = stop_signal()?;
@@ -106,12 +118,14 @@ async fn run() -> Result<(), Box<dyn Error>> {
     data.check_complete()?;
     let files = FileStore::open(data.files(), config.files)?;
     let cancel = CancellationToken::new();
-    let google = match variable(GOOGLE_TEST_ADDRESS) {
-        None => GoogleApi::default(),
-        Some(address) => GoogleApi::for_tests(&address).ok_or(format!(
-            "{GOOGLE_TEST_ADDRESS} geht nur mit http://127.0.0.1"
-        ))?,
-    };
+    let google = google_api()?;
+    if config
+        .backup
+        .as_ref()
+        .is_some_and(BackupConfig::is_drive_only)
+    {
+        info!("Backups bleiben nur in Google Drive, weil {BACKUP_DIR} fehlt");
+    }
     let backups = config.backup.map(|backup| {
         let data = Arc::clone(&data);
         Backups::with_google(backup, data, files.clone(), cancel.clone(), google)
@@ -205,14 +219,32 @@ async fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn list_backups() -> Result<(), Box<dyn Error>> {
-    let folder = variable(BACKUP_DIR).ok_or(format!("Die Umgebungsvariable {BACKUP_DIR} fehlt"))?;
-    let backups = backup::list(Path::new(&folder))?;
-    if backups.is_empty() {
-        println!("In {folder} liegt noch kein Backup.");
+async fn list_backups() -> Result<(), Box<dyn Error>> {
+    let folder = variable(BACKUP_DIR).filter(|folder| !folder.is_empty());
+    if let Some(folder) = &folder {
+        let backups = backup::list(Path::new(folder))?;
+        if backups.is_empty() {
+            println!("In {folder} liegt noch kein Backup.");
+        }
+        for (_, path) in backups {
+            println!("{}", path.display());
+        }
     }
-    for (_, path) in backups {
-        println!("{}", path.display());
+    let data_dir = variable(DATA_DIR).ok_or(format!("Die Umgebungsvariable {DATA_DIR} fehlt"))?;
+    match backup::list_remote(Path::new(&data_dir), google_api()?).await {
+        Ok(Some(backups)) => {
+            println!("In Google Drive ({}):", backups.len());
+            for RemoteBackup { name, size, .. } in backups {
+                println!("{name} ({:.1} MB)", size as f64 / 1e6);
+            }
+        }
+        // Ohne Google gibt es hier nichts zu melden, solange es einen Ordner gibt.
+        Ok(None) if folder.is_some() => {}
+        Ok(None) => return Err(DriveError::NotConnected.into()),
+        Err(error) if folder.is_some() => {
+            eprintln!("Google Drive: {}", with_causes(&error));
+        }
+        Err(error) => return Err(error.into()),
     }
     Ok(())
 }
@@ -223,8 +255,25 @@ async fn restore(file: &OsStr) -> Result<(), Box<dyn Error>> {
         return Err(format!("Die Umgebungsvariable {BACKUP_KEY} fehlt").into());
     };
     let data = DataDir::lock(config.data_dir)?;
-    println!("Das Backup wird geprüft und eingelesen. Das kann dauern.");
-    let restored = backup::restore(&data, Path::new(file), &key, SystemTime::now()).await?;
+    let path = Path::new(file);
+    let remote = file
+        .to_str()
+        .filter(|name| backup::is_backup_name(name) && !path.exists());
+    let restored = match remote {
+        None => restore_file(&data, path, &key).await?,
+        Some(name) => {
+            println!("Das Backup kommt aus Google Drive. Das kann dauern.");
+            let result = restore_remote(&data, name, &key).await;
+            // Auch der Rest eines gescheiterten Versuchs soll keinen Platz belegen.
+            if let Err(error) = fs::remove_file(data.restore_download())
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                let path = data.restore_download();
+                println!("Bitte lösche {} selbst: {error}", path.display());
+            }
+            result?
+        }
+    };
     println!("Fertig: {} Dateien sind wiederhergestellt.", restored.files);
     if let Some(replaced) = restored.replaced {
         println!("Die bisherigen Daten liegen in {}.", replaced.display());
@@ -236,6 +285,26 @@ async fn restore(file: &OsStr) -> Result<(), Box<dyn Error>> {
         );
     }
     Ok(())
+}
+
+async fn restore_file(
+    data: &DataDir,
+    file: &Path,
+    key: &BackupKey,
+) -> Result<Restored, BackupError> {
+    println!("Das Backup wird geprüft und eingelesen. Das kann dauern.");
+    backup::restore(data, file, key, SystemTime::now()).await
+}
+
+async fn restore_remote(
+    data: &DataDir,
+    name: &str,
+    key: &BackupKey,
+) -> Result<Restored, Box<dyn Error>> {
+    let download = backup::download(data, name, google_api()?).await?;
+    let restored = restore_file(data, &download.path, key).await?;
+    download.keep_connection(data.path())?;
+    Ok(restored)
 }
 
 async fn bind(address: SocketAddr) -> Result<TcpListener, Box<dyn Error>> {

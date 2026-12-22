@@ -11,7 +11,7 @@ use crate::{
 };
 
 const LISTEN: &str = "EP_LISTEN";
-const DATA_DIR: &str = "EP_DATA_DIR";
+pub const DATA_DIR: &str = "EP_DATA_DIR";
 const LOG: &str = "EP_LOG";
 const WEB_DIR: &str = "EP_WEB_DIR";
 const OIDC_ISSUER: &str = "EP_OIDC_ISSUER";
@@ -65,8 +65,8 @@ pub struct Config {
 /// Einstellungen für automatische Backups.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackupConfig {
-    /// Hier landen die fertigen Backups.
-    pub dir: PathBuf,
+    /// Hier landen die fertigen Backups. Ohne Ordner bleiben sie nur in Google Drive.
+    pub dir: Option<PathBuf>,
     pub key: BackupKey,
     /// Uhrzeit des täglichen Backups in UTC.
     pub time: TimeOfDay,
@@ -128,6 +128,11 @@ fn read_gigabytes(
 }
 
 impl BackupConfig {
+    /// Ohne eigenen Ordner bleiben Backups nur in Google Drive.
+    pub fn is_drive_only(&self) -> bool {
+        self.dir.is_none()
+    }
+
     /// Der Schlüssel schaltet Backups ein.
     fn read(variable: impl Fn(&str) -> Option<String>) -> Result<Option<Self>, ConfigError> {
         let Some(key) = value(&variable, BACKUP_KEY) else {
@@ -135,7 +140,7 @@ impl BackupConfig {
         };
         // Der Wert ist geheim und darf in keiner Meldung stehen.
         let key = key.parse().map_err(|_| ConfigError::InvalidBackupKey)?;
-        let dir = value(&variable, BACKUP_DIR).ok_or(ConfigError::Missing(BACKUP_DIR))?;
+        let dir = value(&variable, BACKUP_DIR).map(PathBuf::from);
 
         let time = value(&variable, BACKUP_TIME).unwrap_or_else(|| DEFAULT_BACKUP_TIME.into());
         let time = time.parse().map_err(|_| ConfigError::Invalid {
@@ -156,7 +161,7 @@ impl BackupConfig {
             }
         };
         Ok(Some(Self {
-            dir: dir.into(),
+            dir,
             key,
             time,
             keep_days,
@@ -392,7 +397,7 @@ mod tests {
         let mut variables = base.to_vec();
         variables.push((BACKUP_KEY, &text));
         let expected = BackupConfig {
-            dir: "/backups".into(),
+            dir: Some("/backups".into()),
             key,
             time: "02:00".parse().unwrap(),
             keep_days: 14,
@@ -407,10 +412,12 @@ mod tests {
         };
         assert_eq!(read(&variables).unwrap().backup, Some(expected));
 
-        assert_eq!(
-            read(&[(DATA_DIR, "/data"), (BACKUP_KEY, &text)]),
-            Err(ConfigError::Missing(BACKUP_DIR))
-        );
+        // So reicht Compose eine leere Angabe weiter.
+        for empty in [None, Some((BACKUP_DIR, ""))] {
+            let mut variables = vec![(DATA_DIR, "/data"), (BACKUP_KEY, text.as_str())];
+            variables.extend(empty);
+            assert_eq!(read(&variables).unwrap().backup.unwrap().dir, None);
+        }
         for (name, value) in [
             (BACKUP_TIME, "24:00"),
             (BACKUP_KEEP_DAYS, "0"),

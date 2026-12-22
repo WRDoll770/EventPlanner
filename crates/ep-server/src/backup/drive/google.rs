@@ -129,8 +129,12 @@ pub struct RemoteFile {
 }
 
 impl RemoteFile {
+    pub fn size(&self) -> Option<u64> {
+        self.size.as_deref()?.parse().ok()
+    }
+
     pub fn has_size(&self, size: u64) -> bool {
-        self.size.as_deref().and_then(|text| text.parse().ok()) == Some(size)
+        self.size() == Some(size)
     }
 
     /// Ist genau das angekommen? Fehlt die Prüfsumme, zählt nur die Größe.
@@ -280,21 +284,52 @@ impl Google {
         access: &Access,
         folder: &str,
     ) -> Result<Vec<RemoteFile>, DriveError> {
+        let query = format!("'{folder}' in parents and trashed = false");
+        self.search(access, &query).await
+    }
+
+    /// Alles, was der Event Planner irgendwo in dieses Drive gelegt hat, auch von
+    /// einem anderen Server mit demselben Zugang aus der Google Cloud.
+    pub async fn all_files(&self, access: &Access) -> Result<Vec<RemoteFile>, DriveError> {
+        self.search(access, "trashed = false").await
+    }
+
+    /// Liest `length` Bytes ab `start`.
+    pub async fn read_part(
+        &self,
+        access: &Access,
+        id: &str,
+        start: u64,
+        length: u64,
+    ) -> Result<Vec<u8>, DriveError> {
+        let request = self
+            .request(Method::GET, &format!("/drive/v3/files/{id}"), access)
+            .query(&[("alt", "media")])
+            .timeout(PART_TIMEOUT)
+            .header(RANGE, format!("bytes={start}-{}", start + length - 1));
+        let part = check(request.send().await?).await?.bytes().await?;
+        if part.len() as u64 != length {
+            let answer = "Der Teil hat die falsche Länge".to_owned();
+            return Err(DriveError::Unexpected(answer));
+        }
+        Ok(part.into())
+    }
+
+    async fn search(&self, access: &Access, query: &str) -> Result<Vec<RemoteFile>, DriveError> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Page {
             files: Vec<RemoteFile>,
             next_page_token: Option<String>,
         }
-        let query = format!("'{folder}' in parents and trashed = false");
         let mut files = Vec::new();
         let mut next = None;
         loop {
             let mut request = self
                 .request(Method::GET, "/drive/v3/files", access)
                 .query(&[
-                    ("q", query.as_str()),
-                    ("fields", "nextPageToken,files(id,name,size)"),
+                    ("q", query),
+                    ("fields", "nextPageToken,files(id,name,size,sha256Checksum)"),
                     ("pageSize", "1000"),
                 ]);
             if let Some(token) = &next {

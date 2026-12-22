@@ -70,6 +70,11 @@ pub fn BackupHint() -> impl IntoView {
                                 "Geht der Server kaputt, sind alle Daten weg. Wer den Server "
                                 "betreibt, kann Backups in wenigen Minuten einrichten."
                             </p>
+                            <p>
+                                <a class="button" href=Route::Backups.to_string()>
+                                    "Zu den Backups"
+                                </a>
+                            </p>
                         }
                     })}
                 {(report.damaged_files > 0)

@@ -150,10 +150,14 @@ async fn list_files(State(cloud): Shared, headers: HeaderMap, query: Query_) -> 
     if let Err(refusal) = cloud.check(&headers) {
         return refusal;
     }
-    let folder = query["q"].split('\'').nth(1).unwrap();
+    // Ohne Ordner sind alle gefragt.
+    let folder = query["q"].split('\'').nth(1);
     assert_eq!(
         query["q"],
-        format!("'{folder}' in parents and trashed = false")
+        match folder {
+            Some(folder) => format!("'{folder}' in parents and trashed = false"),
+            None => "trashed = false".to_owned(),
+        }
     );
     // Immer nur zwei auf einmal, damit auch das Blättern geprüft ist.
     let start: usize = query
@@ -162,7 +166,7 @@ async fn list_files(State(cloud): Shared, headers: HeaderMap, query: Query_) -> 
     let all: Vec<_> = cloud
         .files
         .iter()
-        .filter(|(_, file)| file.folder == folder)
+        .filter(|(_, file)| folder.is_none_or(|folder| file.folder == folder))
         .map(|(id, file)| describe(id, file))
         .collect();
     let mut answer = json!({ "files": all.iter().skip(start).take(2).collect::<Vec<_>>() });
@@ -184,14 +188,33 @@ async fn create_folder(State(cloud): Shared, headers: HeaderMap, body: Bytes) ->
     Json(json!({ "id": id })).into_response()
 }
 
-async fn show_folder(
+/// Zeigt einen Ordner oder mit `alt=media` einen Teil einer Datei.
+async fn show_file(
     State(cloud): Shared,
     headers: HeaderMap,
+    query: Query_,
     UrlPath(id): UrlPath<String>,
 ) -> Response {
-    let cloud = lock(&cloud);
+    let mut cloud = lock(&cloud);
     if let Err(refusal) = cloud.check(&headers) {
         return refusal;
+    }
+    if query.get("alt").is_some_and(|alt| alt == "media") {
+        let range = headers[RANGE].to_str().unwrap();
+        let (first, last) = range
+            .strip_prefix("bytes=")
+            .unwrap()
+            .split_once('-')
+            .unwrap();
+        let (first, last): (usize, usize) = (first.parse().unwrap(), last.parse().unwrap());
+        let mut part = cloud.files[&id].content[first..=last].to_vec();
+        match cloud.troubles.pop() {
+            Some(Trouble::Expired) => return refuse(401, "authError"),
+            Some(Trouble::LostAnswer) => return refuse(503, "backendError"),
+            Some(Trouble::Damage) => part[0] ^= 1,
+            Some(Trouble::HalfPart) | None => {}
+        }
+        return (StatusCode::PARTIAL_CONTENT, part).into_response();
     }
     if cloud.folders.contains(&id) {
         Json(json!({ "trashed": false })).into_response()
@@ -325,6 +348,11 @@ struct Answer {
 
 impl Setup {
     async fn new() -> Self {
+        Self::with(true).await
+    }
+
+    /// Ohne eigenen Ordner bleiben Backups nur in Google Drive.
+    async fn with(has_folder: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let cloud = Arc::new(Mutex::new(Cloud {
@@ -336,7 +364,7 @@ impl Setup {
             .route("/revoke", post(revoke))
             .route("/drive/v3/about", get(about))
             .route("/drive/v3/files", get(list_files).post(create_folder))
-            .route("/drive/v3/files/{id}", get(show_folder).delete(delete_file))
+            .route("/drive/v3/files/{id}", get(show_file).delete(delete_file))
             .route("/upload/drive/v3/files", post(begin_upload))
             .route("/session/{id}", put(receive_part))
             .with_state(Arc::clone(&cloud));
@@ -351,7 +379,7 @@ impl Setup {
         let files = FileStore::open(folder.files(), limits).unwrap();
         let store = Store::open(folder.database()).await.unwrap();
         let config = BackupConfig {
-            dir: target.path().to_owned(),
+            dir: has_folder.then(|| target.path().to_owned()),
             key: BackupKey::generate(),
             time: "02:00".parse().unwrap(),
             keep_days: 14,
@@ -387,7 +415,16 @@ impl Setup {
 
     /// Wie [`new`](Self::new), schon mit Google verbunden.
     async fn connected() -> Self {
-        let setup = Self::new().await;
+        Self::connected_with(true).await
+    }
+
+    /// Verbunden, aber ohne eigenen Ordner für Backups.
+    async fn drive_only() -> Self {
+        Self::connected_with(false).await
+    }
+
+    async fn connected_with(has_folder: bool) -> Self {
+        let setup = Self::with(has_folder).await;
         assert_eq!(setup.save_client(SECRET).await.status, 200);
         assert_eq!(setup.connect("ein-code").await.status, 303);
         setup
@@ -482,6 +519,22 @@ impl Setup {
 
     async fn upload(&self) {
         self.drive().upload(SystemTime::now(), true).await;
+    }
+
+    /// Backups, die noch auf dem Server liegen.
+    fn waiting(&self) -> Vec<String> {
+        let found = list(&self.data.path().join("backup-outbox")).unwrap_or_default();
+        let names = found.into_iter().map(|(time, _)| schedule::file_name(time));
+        names.collect()
+    }
+
+    /// Als wäre die Pause nach einem Fehler vorbei.
+    fn end_pause(&self) {
+        self.drive().state().wait_until = None;
+    }
+
+    fn google(&self) -> GoogleApi {
+        self.drive().google.api.clone()
     }
 
     fn cloud(&self) -> MutexGuard<'_, Cloud> {
@@ -761,8 +814,8 @@ async fn settings_survive_a_restart_but_a_restored_backup_pauses() {
         assert_eq!(mode & 0o777, 0o600);
     }
     let open = |folder: &Path| {
-        let backup = setup.drive().backup.clone();
-        Drive::open(folder, backup, GoogleApi::default())
+        let (backup, target) = (setup.drive().backup.clone(), setup.target.path().to_owned());
+        Drive::open(folder, backup, target, GoogleApi::default())
     };
     let restarted = open(setup.data.path());
     assert_eq!(restarted.state().saved.plan, plan);
@@ -947,4 +1000,201 @@ async fn only_admins_see_and_change_the_connection() {
     let view = setup.view().await;
     assert_eq!(view["account"], "team@example.com");
     assert_eq!(view["is_paused"], false);
+}
+
+#[tokio::test]
+async fn without_a_folder_backups_only_stay_in_drive() {
+    let setup = Setup::drive_only().await;
+    let now = SystemTime::now();
+    setup.backups.back_up_to_drive(now).await;
+    assert_eq!(setup.names(), [schedule::file_name(now)]);
+    assert!(setup.waiting().is_empty());
+    assert_eq!(fs::read_dir(setup.target.path()).unwrap().count(), 0);
+    let view = setup.view().await;
+    assert_eq!(view["is_only_copy"], true);
+    assert_eq!(view["is_creating"], false);
+    assert_eq!(view["next_backup_at"], Value::Null);
+    assert_eq!(view["failure"], Value::Null);
+
+    // Erst zur nächsten geplanten Zeit entsteht wieder eines.
+    setup.backups.back_up_to_drive(now).await;
+    assert_eq!(setup.names().len(), 1);
+    setup.backups.back_up_to_drive(now + DAY).await;
+    assert_eq!(setup.names().len(), 2);
+    assert!(setup.waiting().is_empty());
+}
+
+#[tokio::test]
+async fn a_backup_waits_on_the_server_until_drive_has_it() {
+    let setup = Setup::drive_only().await;
+    let now = SystemTime::now();
+    let name = schedule::file_name(now);
+    setup.cloud().refusal = Some((403, "storageQuotaExceeded"));
+    setup.backups.back_up_to_drive(now).await;
+    assert_eq!(setup.waiting(), [name.as_str()]);
+    let reason = setup.view().await["failure"]["reason"].to_string();
+    assert!(reason.contains("Speicherplatz"), "{reason}");
+
+    setup.cloud().refusal = None;
+    // Die Pause läuft noch.
+    setup.backups.back_up_to_drive(now).await;
+    assert!(setup.names().is_empty());
+    let path = setup.data.path().join("backup-outbox").join(&name);
+    let content = fs::read(&path).unwrap();
+    setup.end_pause();
+    setup.backups.back_up_to_drive(now).await;
+    // Genau das von vorhin, kein neues.
+    assert_eq!(setup.names(), [name.as_str()]);
+    assert_eq!(setup.content(&name), content);
+    assert!(setup.waiting().is_empty());
+
+    // Ist schon das nächste fällig, zählt das alte nicht mehr.
+    setup.cloud().refusal = Some((403, "storageQuotaExceeded"));
+    setup.backups.back_up_to_drive(now + DAY).await;
+    setup.cloud().refusal = None;
+    setup.end_pause();
+    setup.backups.back_up_to_drive(now + 2 * DAY).await;
+    let newest = schedule::file_name(now + 2 * DAY);
+    assert_eq!(setup.names(), [name, newest]);
+    assert!(setup.waiting().is_empty());
+}
+
+#[tokio::test]
+async fn backup_from_before_an_update_goes_up_without_waiting() {
+    let setup = Setup::drive_only().await;
+    let now = SystemTime::now();
+    setup.backups.back_up_to_drive(now).await;
+    // So entsteht es vor einem Update, bevor der Server läuft.
+    let later = now + Duration::from_secs(1);
+    setup.backups.run(later).await.unwrap();
+    assert_eq!(setup.waiting().len(), 1);
+    setup.backups.back_up_to_drive(later).await;
+    assert_eq!(setup.names().len(), 2);
+    assert!(setup.waiting().is_empty());
+}
+
+#[tokio::test]
+async fn without_a_connection_no_backup_is_made_and_admins_are_told() {
+    let setup = Setup::with(false).await;
+    setup.backups.back_up_to_drive(SystemTime::now()).await;
+    assert!(setup.waiting().is_empty());
+    let report = setup.call("GET", "/api/backups", Value::Null).await.body;
+    assert_eq!(report["is_configured"], false);
+
+    let setup = Setup::drive_only().await;
+    let paused = json!({ "paused": true });
+    setup.call("PUT", "/api/backups/drive/paused", paused).await;
+    setup.backups.back_up_to_drive(SystemTime::now()).await;
+    assert!(setup.names().is_empty() && setup.waiting().is_empty());
+}
+
+#[tokio::test]
+async fn failed_backups_are_shown_and_tried_again_later() {
+    let setup = Setup::drive_only().await;
+    let now = SystemTime::now();
+    // An dieser Stelle braucht das Backup einen Ordner.
+    let outbox = setup.data.path().join("backup-outbox");
+    fs::write(&outbox, "").unwrap();
+    setup.backups.back_up_to_drive(now).await;
+    let view = setup.view().await;
+    assert!(view["failure"].is_object());
+    assert_eq!(view["is_creating"], false);
+    assert_eq!(setup.drive().next_step(None, now), None);
+
+    fs::remove_file(&outbox).unwrap();
+    setup.end_pause();
+    setup.backups.back_up_to_drive(now).await;
+    assert_eq!(setup.names().len(), 1);
+    assert_eq!(setup.view().await["failure"], Value::Null);
+}
+
+#[tokio::test]
+async fn overdue_depends_on_the_plan_when_drive_has_the_only_copy() {
+    let setup = Setup::drive_only().await;
+    let drive = setup.drive();
+    // Der 21.12.2026 ist ein Montag. In Berlin ist es eine Stunde später als in UTC.
+    let at = |text| humantime::parse_rfc3339(text).unwrap();
+    let start = at("2026-12-01T00:00:00Z");
+    let is_overdue = |now| drive.only_copy(at(now), start).unwrap().is_overdue;
+    assert!(!is_overdue("2026-12-21T12:00:00Z"));
+
+    let monday = at("2026-12-21T03:00:00Z");
+    {
+        let mut state = drive.state();
+        state.saved.plan.weekdays = [1].into();
+        state.saved.last_upload = Some(LastUpload {
+            at: monday.duration_since(UNIX_EPOCH).unwrap().as_secs(),
+            name: String::new(),
+            size: 1,
+        });
+    }
+    assert!(!is_overdue("2026-12-21T03:00:00Z"));
+    assert!(!is_overdue("2026-12-27T12:00:00Z"));
+    assert!(!is_overdue("2026-12-30T02:59:59Z"));
+    assert!(is_overdue("2026-12-30T03:00:01Z"));
+
+    // Nach dem Einspielen angehalten und vergessen.
+    {
+        let mut state = drive.state();
+        state.saved.last_upload = None;
+        state.saved.is_paused = true;
+    }
+    assert!(is_overdue("2026-12-21T12:00:00Z"));
+}
+
+#[tokio::test]
+async fn an_empty_server_restores_directly_from_drive() {
+    let old = Setup::drive_only().await;
+    let now = SystemTime::now();
+    old.backups.back_up_to_drive(now).await;
+    let name = schedule::file_name(now);
+    let key = old.drive().backup.key.clone();
+
+    // Der neue Server kennt nur den Zugang, nicht den Ordner in Drive.
+    let new = TempDir::new().unwrap();
+    let data = DataDir::lock(new.path()).unwrap();
+    assert_eq!(list_remote(new.path(), old.google()).await.unwrap(), None);
+    let result = download(&data, &name, old.google()).await;
+    assert!(matches!(result, Err(DriveError::NotConnected)));
+    let mut saved = old.drive().state().saved.clone();
+    saved.folder = None;
+    saved.last_upload = None;
+    saved.connection.as_mut().unwrap().account = "neu@example.com".to_owned();
+    saved::save(&saved::path(new.path()), &saved).unwrap();
+    // Eine fremde Datei zählt nicht.
+    let foreign = StoredFile {
+        name: "urlaub.jpg".to_owned(),
+        ..StoredFile::default()
+    };
+    old.cloud().files.insert("fremd".to_owned(), foreign);
+
+    let found = list_remote(new.path(), old.google())
+        .await
+        .unwrap()
+        .unwrap();
+    let names: Vec<_> = found.iter().map(|backup| backup.name.as_str()).collect();
+    assert_eq!(names, [name.as_str()]);
+    let result = download(
+        &data,
+        "event-planner-2020-01-01T00-00-00Z.tar.age",
+        old.google(),
+    )
+    .await;
+    assert!(matches!(result, Err(DriveError::UnknownBackup)));
+
+    old.cloud().troubles = vec![Trouble::Damage];
+    let result = download(&data, &name, old.google()).await;
+    assert!(matches!(result, Err(DriveError::Damaged)));
+
+    old.cloud().troubles = vec![Trouble::LostAnswer, Trouble::Expired];
+    let download = download(&data, &name, old.google()).await.unwrap();
+    assert_eq!(fs::read(&download.path).unwrap(), old.content(&name));
+    crate::backup::restore(&data, &download.path, &key, now)
+        .await
+        .unwrap();
+    download.keep_connection(new.path()).unwrap();
+    let restored = saved::load(&saved::path(new.path())).unwrap().unwrap();
+    assert!(restored.is_paused);
+    assert_eq!(restored.connection.unwrap().account, "neu@example.com");
+    assert!(data.database().exists());
 }

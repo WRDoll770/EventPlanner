@@ -25,7 +25,8 @@ services:
       EP_OIDC_ROLES_CLAIM: ${EP_OIDC_ROLES_CLAIM:-}
       # Erst mit einem Schlüssel entstehen Backups. Siehe docs/backup.md.
       EP_BACKUP_KEY: ${EP_BACKUP_KEY:-}
-      EP_BACKUP_DIR: /backups
+      # Leer heißt: nur in Google Drive.
+      EP_BACKUP_DIR: ${EP_BACKUP_DIR-/backups}
       EP_BACKUP_TIME: ${EP_BACKUP_TIME:-}
       EP_BACKUP_KEEP_DAYS: ${EP_BACKUP_KEEP_DAYS:-}
     volumes:

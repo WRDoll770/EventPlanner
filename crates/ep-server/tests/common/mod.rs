@@ -286,7 +286,7 @@ impl Server {
     /// Sichert alles im laufenden Betrieb.
     pub async fn backup(&self) -> PathBuf {
         let config = BackupConfig {
-            dir: self.backups.path().to_owned(),
+            dir: Some(self.backups.path().to_owned()),
             key: self.backup_key.clone(),
             time: "02:00".parse().unwrap(),
             keep_days: 14,

@@ -74,7 +74,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | „Projekte bearbeiten“, Admins immer | lädt den nächsten Teil hoch |
 | `GET /api/files/content` | `?project=…&entry=…` | wer die Datei sieht | lädt die geltende Fassung herunter, auch in Teilen |
 | `GET /api/backups` | | Admin | zeigt, ob es gute [Backups](backup.md) gibt und woran das letzte gescheitert ist |
-| `GET /api/backups/drive` | | Admin | zeigt, wie es um [Google Drive](backup.md#zusätzlich-in-google-drive) steht. Das Client-Secret steht nie in der Antwort |
+| `GET /api/backups/drive` | | Admin | zeigt, wie es um [Google Drive](backup.md#in-google-drive) steht. Das Client-Secret steht nie in der Antwort |
 | `PUT /api/backups/drive/client`, `…/plan`, `…/paused` | siehe `backup/drive/api.rs` | Admin | speichert den Zugang aus der Google Cloud, Zeiten und Anzahl oder hält das Hochladen an |
 | `POST /api/backups/drive/upload`, `…/disconnect` | | Admin | lädt das neueste Backup gleich hoch oder trennt Google Drive |
 | `GET /api/backups/drive/connect` | | Admin, im Browser | leitet zu Google weiter |
@@ -374,7 +374,7 @@ Ohne Docker, zum Beispiel beim Entwickeln, liest das Programm diese Variablen:
 | `EP_LISTEN` | IP-Adresse und Port | `127.0.0.1:8080` |
 | `EP_WEB_DIR` | Ordner mit der [fertig gebauten Website](../crates/ep-web/README.md) | nur die Schnittstelle |
 | `EP_LOG`, `EP_FILE_SIZE_LIMIT_GB`, `EP_STORAGE_LIMIT_GB` und `EP_OIDC_…` | wie oben | wie oben |
-| `EP_BACKUP_DIR` | Ordner für Backups, nötig zusammen mit `EP_BACKUP_KEY` | keiner |
+| `EP_BACKUP_DIR` | Ordner für Backups | mit `EP_BACKUP_KEY` [nur in Google Drive](backup.md#nur-in-google-drive) |
 | `EP_BACKUP_KEY`, `EP_BACKUP_TIME`, `EP_BACKUP_KEEP_DAYS` | wie unter [Backups](backup.md#einstellungen) | aus |
 
 ```sh
