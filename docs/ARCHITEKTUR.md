@@ -22,9 +22,10 @@
 | `ep-sync-model` | Modell des Abgleichs zum Prüfen, kein Teil der App. Siehe [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md) |
 | `ep-server` | HTTP-Schnittstelle, Website, Anmeldung, Backups, Updates |
 | `ep-discovery` | Suche im lokalen Netz |
-| `ep-app` | Desktop-App |
+| `ep-app` | Desktop-App mit Tauri 2. [Vorhanden](../crates/ep-app/README.md), noch ohne Server |
 | `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material und Packlisten, noch ohne Server |
-| `ep-web-store` | Speichert Änderungen im Browser, Gegenstück zu `ep-store` |
+| `ep-web-store` | Speichert für die Oberfläche, im Browser oder über die Desktop-App |
+| `ep-json` | Änderungen als JSON, für den Browserspeicher und zwischen Oberfläche und Desktop-App |
 
 Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschieden am 21.12.2026, Gründe in [oberflaeche.md](entscheidungen/oberflaeche.md).
 
