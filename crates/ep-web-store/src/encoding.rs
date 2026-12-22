@@ -3,8 +3,6 @@
 //! Die Namen hier stehen in vorhandenen Datenbanken. Wer sie ändert, muss alte
 //! Einträge weiter lesen können.
 
-use std::collections::BTreeSet;
-
 use ep_core::{
     Action, Change, ChangeContent, Field, Id, ObjectRef, Signature, Timestamp, Value, WallTime,
 };
@@ -31,8 +29,8 @@ struct StoredEntry {
     object: String,
     action: StoredAction,
     seen: Vec<String>,
-    /// Fehlt in Einträgen aus der Zeit vor den Konfliktregeln.
-    #[serde(default)]
+    /// Fehlt in älteren Einträgen und wird leer nicht geschrieben.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     seen_decisions: Vec<String>,
     signature: Option<Vec<u8>>,
     confirmed: bool,
@@ -78,8 +76,8 @@ pub fn encode(entry: &Entry) -> String {
                 },
             },
         },
-        seen: id_texts(&content.seen),
-        seen_decisions: id_texts(&content.seen_decisions),
+        seen: content.seen.iter().map(Id::to_string).collect(),
+        seen_decisions: content.seen_decisions.iter().map(Id::to_string).collect(),
         signature: entry
             .change
             .signature
@@ -90,15 +88,10 @@ pub fn encode(entry: &Entry) -> String {
     serde_json::to_string(&stored).expect("nur Texte und Zahlen, das lässt sich immer schreiben")
 }
 
-fn id_texts(ids: &BTreeSet<Id>) -> Vec<String> {
-    ids.iter().map(Id::to_string).collect()
-}
-
 /// `None`, wenn der Text nicht von [`encode`] stammt.
 pub fn decode(text: &str) -> Option<Entry> {
     let stored: StoredEntry = serde_json::from_str(text).ok()?;
     let id = |text: &str| text.parse::<Id>().ok();
-    let ids = |texts: &[String]| texts.iter().map(|text| id(text)).collect::<Option<_>>();
     let action = match stored.action {
         StoredAction::Delete => Action::Delete,
         StoredAction::Set { field, value } => Action::Set {
@@ -127,8 +120,16 @@ pub fn decode(text: &str) -> Option<Entry> {
                     object: id(&stored.object)?,
                 },
                 action,
-                seen: ids(&stored.seen)?,
-                seen_decisions: ids(&stored.seen_decisions)?,
+                seen: stored
+                    .seen
+                    .iter()
+                    .map(|text| id(text))
+                    .collect::<Option<_>>()?,
+                seen_decisions: stored
+                    .seen_decisions
+                    .iter()
+                    .map(|text| id(text))
+                    .collect::<Option<_>>()?,
             },
             signature: stored.signature.map(Signature::from_bytes),
         },
@@ -212,8 +213,7 @@ mod tests {
         r#""project":"00000000000000000000000000000005","#,
         r#""object":"00000000000000000000000000000005","#,
         r#""action":{"set":{"field":"name","value":{"text":"Gala"}}},"#,
-        r#""seen":["00000000000000000000000000000006"],"seen_decisions":[],"#,
-        r#""signature":null,"confirmed":false}"#
+        r#""seen":["00000000000000000000000000000006"],"signature":null,"confirmed":false}"#
     );
 
     /// Schlägt dieser Test fehl, lassen sich vorhandene Datenbanken nicht mehr
@@ -224,13 +224,6 @@ mod tests {
         assert_eq!(entry.change.content.timestamp.counter(), 2);
         assert!(!entry.confirmed);
         assert_eq!(encode(&entry), EXAMPLE);
-    }
-
-    #[test]
-    fn entries_without_seen_decisions_can_still_be_read() {
-        let old = EXAMPLE.replace(r#""seen_decisions":[],"#, "");
-        assert_ne!(old, EXAMPLE);
-        assert_eq!(decode(&old), decode(EXAMPLE));
     }
 
     #[test]
