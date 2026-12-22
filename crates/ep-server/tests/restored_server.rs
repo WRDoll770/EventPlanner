@@ -408,16 +408,22 @@ async fn replaced_first_server_stays_rejected_with_any_backup() {
         let mut first = Server::start(EDIT).await;
         let second = Server::start_empty().await;
         let line = Proxy::start(&second).await;
-        let mut backup = first.backup().await;
+        let before_pairing = if is_paired {
+            None
+        } else {
+            Some(first.backup().await)
+        };
         pair(&first, &second, &line).await;
         let mut device = Device::new(&first, ALEX).await;
         device.connect(&first.address()).await;
         device.write(case(1), "title", "vorher").await;
         same_confirmations(&first, &second, 1).await;
         converge(&first, &[&device]).await;
-        if is_paired {
-            backup = first.backup().await;
-        }
+        // Nur ein Backup je Durchlauf, denn zwei in derselben Sekunde hießen gleich.
+        let backup = match before_pairing {
+            Some(backup) => backup,
+            None => first.backup().await,
+        };
         first.stop().await;
         let term = Term {
             promotions: 1,
