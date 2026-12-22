@@ -290,7 +290,7 @@ progress { width: 100%; height: 10px; accent-color: var(--main); }
 .gate .theme { padding: 0; color: var(--soft); }
 .gate .theme select { color: var(--ink); background: var(--field); border-color: var(--field-line); }
 .account { display: flex; align-items: center; gap: 8px; padding: 0 12px; font-size: 14px; }
-.account span { flex: 1; overflow-wrap: anywhere; }
+.account a { flex: 1; overflow-wrap: anywhere; min-height: 44px; display: flex; align-items: center; text-decoration: underline; text-underline-offset: 3px; }
 .account button { min-height: 44px; padding: 0 12px; border: 1px solid #ffffff80; border-radius: 8px; background: none; cursor: pointer; }
 .account button:hover { background: #ffffff1a; }
 @media (max-width: 900px) {
@@ -383,8 +383,11 @@ a.badge { min-height: 44px; padding: 10px 12px; }
 .option:has(input) { cursor: pointer; border-color: var(--field-line); }
 .option:has(:checked) { border-color: var(--main); }
 .option .note-text, .history .note-text { max-height: 12em; overflow: auto; }
+.history-field { display: grid; gap: 8px; }
+.row-actions { flex: none; display: flex; gap: 8px; }
 [hidden] { display: none; }
 @media (max-width: 600px) {
+  .row-actions { flex-direction: column; }
   .conflict { padding: 16px 14px; }
 }
 
@@ -408,3 +411,4 @@ a.badge { min-height: 44px; padding: 10px 12px; }
 @media (max-width: 600px) {
   .person { padding: 14px; }
 }
+.account-section { display: grid; gap: 14px; max-width: 480px; }

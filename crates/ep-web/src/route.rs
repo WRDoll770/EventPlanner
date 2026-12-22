@@ -24,6 +24,8 @@ pub enum Route {
     Deleted,
     /// Konten und Rechte, nur für Admins.
     People,
+    /// Das eigene Konto.
+    Account,
     Unknown,
 }
 
@@ -37,6 +39,7 @@ impl Route {
             None if path == "konflikte" => Self::Conflicts,
             None if path == "geloeschtes" => Self::Deleted,
             None if path == "personen" => Self::People,
+            None if path == "konto" => Self::Account,
             Some(("projekte", rest)) => match rest.split_once('/') {
                 None => rest.parse().map_or(Self::Unknown, Self::Project),
                 Some((id, "packliste")) => id.parse().map_or(Self::Unknown, Self::PackingList),
@@ -72,6 +75,7 @@ impl fmt::Display for Route {
             Self::Conflicts => f.write_str("#/konflikte"),
             Self::Deleted => f.write_str("#/geloeschtes"),
             Self::People => f.write_str("#/personen"),
+            Self::Account => f.write_str("#/konto"),
         }
     }
 }
@@ -97,6 +101,7 @@ mod tests {
             Route::Conflicts,
             Route::Deleted,
             Route::People,
+            Route::Account,
         ] {
             assert_eq!(Route::parse(&route.to_string()), route);
         }

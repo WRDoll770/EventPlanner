@@ -69,6 +69,8 @@ pub async fn server_info() -> Result<ServerInfo, ApiError> {
 pub struct SessionInfo {
     pub account: Account,
     pub is_admin: bool,
+    /// Hat das Konto hier ein eigenes Passwort?
+    pub is_local: bool,
     /// Darf die Person Konflikte entscheiden?
     pub may_resolve: bool,
 }
@@ -78,12 +80,14 @@ pub async fn session() -> Result<SessionInfo, ApiError> {
     let answer = send("GET", "api/session", &[]).await?;
     let text = |name| field(&answer, name).and_then(|value| value.as_string());
     let id = text("id").and_then(|id| id.parse().ok());
-    let is_admin = field(&answer, "is_admin").and_then(|value| value.as_bool());
+    let flag = |name| field(&answer, name).and_then(|value| value.as_bool());
+    let (is_admin, is_local) = (flag("is_admin"), flag("is_local"));
     let permissions = field(&answer, "permissions").map(|value| js_sys::Array::from(&value));
-    match (id, text("name"), is_admin, permissions) {
-        (Some(id), Some(name), Some(is_admin), Some(permissions)) => Ok(SessionInfo {
+    match (id, text("name"), is_admin.zip(is_local), permissions) {
+        (Some(id), Some(name), Some((is_admin, is_local)), Some(permissions)) => Ok(SessionInfo {
             account: Account { id, name },
             is_admin,
+            is_local,
             may_resolve: is_admin
                 || permissions.includes(&Permission::ResolveConflicts.code().into(), 0),
         }),
@@ -111,6 +115,15 @@ pub async fn sign_in(name: &str, password: &str) -> Result<(), ApiError> {
 
 pub async fn sign_out() -> Result<(), ApiError> {
     send("DELETE", "api/session", &[]).await.map(drop)
+}
+
+/// Meldet danach alle anderen Geräte dieses Kontos ab.
+pub async fn change_password(current: &str, new: &str) -> Result<(), ApiError> {
+    let body = [
+        ("current_password", current.into()),
+        ("new_password", new.into()),
+    ];
+    send("PUT", "api/password", &body).await.map(drop)
 }
 
 /// Legt den lokalen Admin an. Angemeldet ist er danach noch nicht.

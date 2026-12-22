@@ -279,6 +279,13 @@ pub struct Issue {
     pub text: String,
     /// Betroffene Geräte, Zuleitungen, Nodes oder Linien.
     pub refs: Vec<String>,
+    /// Die Werte hinter einer Warnung oder einem Hinweis, etwa `load_ma` = `14500`.
+    /// Fehler haben keine, denn sie lassen sich nicht bestätigen.
+    ///
+    /// Bestätigungen in der Checkliste hängen an `code`, `refs` und diesen Werten.
+    /// Ändert sich ihre Schreibweise, sind alle alten Bestätigungen ungültig.
+    #[serde(default)]
+    pub cause: BTreeMap<String, String>,
 }
 impl Issue {
     pub fn new(
@@ -294,8 +301,19 @@ impl Issue {
             code: code.into(),
             text,
             refs,
+            cause: BTreeMap::new(),
         }
     }
+    pub(crate) fn because(mut self, name: &str, value: impl ToString) -> Self {
+        self.cause.insert(name.into(), value.to_string());
+        self
+    }
+}
+
+/// Tausendstel für [`Issue::cause`]. Gerundet, damit die Reihenfolge beim
+/// Zusammenzählen nichts ausmacht.
+pub(crate) fn milli(v: f64) -> i64 {
+    (v * 1000.0).round() as i64
 }
 
 /// Deutsche Zahl mit höchstens einer Nachkommastelle.

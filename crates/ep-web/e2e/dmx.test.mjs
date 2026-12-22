@@ -285,3 +285,24 @@ scenario("DMX-Plan auf dem Handy und ohne Netz", async ({ open, server, context 
   await page.reload();
   await page.getByText("Universum 1, 6 Geräte").waitFor();
 }, { viewport: { width: 360, height: 640 }, hasTouch: true });
+
+scenario("viele Adresskonflikte verdrängen auf dem Handy nichts aus der Checkliste", async ({ open }) => {
+  const page = await open();
+  await createProject(page, { name: "Winterklang" });
+  await openDmx(page);
+  // Alle heißen gleich, und zwei haben dieselbe Adresse. So ergeben mehrere Paare denselben Text.
+  const addresses = [1, 1, 2, 3, 4];
+  const fixtures = spots(5).map((one, index) => ({ ...one, name: "Spot", id: "", address: `1.${addresses[index]}` }));
+  await loadMvr(page, mvr(fixtures, { channels: 16 }), "5 Geräte übernommen.");
+  await page.getByRole("link", { name: "Überblick", exact: true }).click();
+  const checklist = page.getByRole("region", { name: "Checkliste" });
+  await checklist.getByText("Location fehlt").waitFor();
+  const conflicts = checklist.getByRole("listitem").filter({ hasText: "Adresskonflikt" });
+  assert.equal(await conflicts.count(), 5);
+  await assertFitsPhone(page);
+  await checklist.getByText(/weitere Meldungen der Planer/).click();
+  assert.equal(await conflicts.count(), 9);
+  await assertFitsPhone(page);
+  await conflicts.first().getByRole("link", { name: /^Zum DMX-Planer: Adresskonflikt/ }).click();
+  await issue(page, "Adresskonflikt").first().waitFor();
+}, { viewport: { width: 360, height: 640 } });

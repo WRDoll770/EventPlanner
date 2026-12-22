@@ -214,6 +214,7 @@ impl Runner {
             account,
             is_admin,
             may_resolve,
+            ..
         } = api::session().await?;
         if Some(account.id) != self.session.account_id() {
             // In einem anderen Tab hat sich jemand anderes angemeldet.
