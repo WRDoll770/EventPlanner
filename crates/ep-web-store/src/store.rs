@@ -210,7 +210,9 @@ async fn read(transaction: &IdbTransaction) -> Result<Snapshot, StoreError> {
             .await?
             .unwrap_or_default(),
     };
-    Ok(Snapshot::new(account, changes, decisions))
+    let mut snapshot = Snapshot::new(account, changes, decisions);
+    snapshot.device = setting(transaction, DEVICE, |text| text.parse().ok()).await?;
+    Ok(snapshot)
 }
 
 async fn read_all<T>(

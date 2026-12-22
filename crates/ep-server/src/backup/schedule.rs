@@ -110,7 +110,7 @@ pub fn parse_file_name(name: &str) -> Option<SystemTime> {
 
 #[cfg(test)]
 mod tests {
-    use proptest::{collection::vec, prelude::*};
+    use proptest::{collection::btree_set, prelude::*};
 
     use super::*;
 
@@ -222,7 +222,8 @@ mod tests {
 
         #[test]
         fn expiry_keeps_everything_recent(
-            ages in vec(0..100_u32, 0..30),
+            // Ohne doppelte Zeiten, denn die Zeit steht im Dateinamen.
+            ages in btree_set(0..100_u32, 0..30),
             keep_days in 1..60_u32,
         ) {
             let now = at("2026-12-21T02:00:00Z");

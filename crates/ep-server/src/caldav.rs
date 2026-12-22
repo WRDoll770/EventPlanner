@@ -156,7 +156,7 @@ impl Calendar {
 fn events(snapshot: &Snapshot) -> Vec<CalendarEvent> {
     let may_resolve = |change: &ep_core::ChangeContent| snapshot.may_resolve.contains(&change.id);
     let view = ConflictView::new(&snapshot.history, &snapshot.decisions, &may_resolve);
-    Project::all_resolved(&view)
+    Project::all(&view.current())
         .iter()
         .filter_map(|project| {
             // Ohne Dauer gibt es keinen Termin.

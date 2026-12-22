@@ -50,9 +50,12 @@ impl StockItem {
 
     fn from_state(id: Id, state: &ObjectState<'_>) -> Option<Self> {
         // Einzelne Geräte stehen unter derselben Kennung, sind aber kein Material.
-        if state.is_deleted() || StockUnit::is_unit(state) {
-            return None;
-        }
+        let is_shown = !state.is_deleted() && !StockUnit::is_unit(state);
+        is_shown.then(|| Self::read(id, state))
+    }
+
+    /// Die Angaben, auch wenn es gelöscht ist.
+    pub(crate) fn read(id: Id, state: &ObjectState<'_>) -> Self {
         let value = |field: StockField| match &state.fields.get(&field.to_field())?.current.action {
             Action::Set { value, .. } => Some(value),
             Action::Delete | Action::Restore => None,
@@ -61,14 +64,14 @@ impl StockItem {
             Some(Value::Text(text)) => text.clone(),
             _ => String::new(),
         };
-        Some(Self {
+        Self {
             id,
             title: text(StockField::Title),
             quantity: value(StockField::Quantity).map_or(0, read_quantity),
             place: text(StockField::Place),
             description: text(StockField::Description),
             specifics: text(StockField::Specifics),
-        })
+        }
     }
 
     /// Für die Berechnung der Verfügbarkeit.
