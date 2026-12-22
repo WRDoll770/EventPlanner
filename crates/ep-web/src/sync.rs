@@ -4,7 +4,7 @@
 mod socket;
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     convert::Infallible,
     time::Duration,
 };
@@ -208,7 +208,7 @@ impl Runner {
     }
 
     /// Fragt nach der Anmeldung. Beim WebSocket verrät der Browser nicht, warum
-    /// der Server ablehnt.
+    /// der Server ablehnt. Dabei kommen auch Rechte und Namen auf den neuesten Stand.
     async fn check_session(&self) -> Result<(), Problem> {
         let SessionInfo {
             account,
@@ -219,7 +219,7 @@ impl Runner {
             return Err(Problem::NotSignedIn);
         }
         session::remember(&account);
-        let names = BTreeMap::from([(account.id, account.name)]);
+        let names = api::people().await?;
         if self.store.save_people(may_resolve, &names).await? {
             self.state.reload().await;
         }

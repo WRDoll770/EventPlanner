@@ -66,6 +66,26 @@ pub async fn list(
     Ok(Json(list.collect()))
 }
 
+#[derive(Serialize)]
+pub struct ListedName {
+    id: String,
+    name: String,
+}
+
+/// Die Namen aller Konten für alle Angemeldeten, auch gesperrter, weil deren
+/// Einträge bleiben. Rechte und Sperren sehen nur Admins.
+pub async fn list_names(
+    State(state): State<AppState>,
+    _: SignedIn,
+) -> Result<Json<Vec<ListedName>>, ApiError> {
+    let accounts = state.store.accounts().await?;
+    let names = accounts.into_iter().map(|overview| ListedName {
+        id: overview.account.id().to_string(),
+        name: overview.name.as_str().to_owned(),
+    });
+    Ok(Json(names.collect()))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PermissionRequest {

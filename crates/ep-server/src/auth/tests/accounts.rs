@@ -55,6 +55,28 @@ async fn only_admins_reach_the_user_management() {
 }
 
 #[tokio::test]
+async fn everyone_signed_in_sees_names_but_nothing_else() {
+    let server = Server::with_accounts().await;
+    let (kim, alex) = (server.sign_in("Kim").await, server.sign_in("Alex").await);
+    let (kim_id, alex_id) = (server.id("Kim").await, server.id("Alex").await);
+    let expected = json!([
+        { "id": alex_id, "name": "Alex" },
+        { "id": kim_id, "name": "Kim" },
+    ]);
+    for cookie in [&kim, &alex] {
+        assert_eq!(server.get("/api/people", cookie).await.body, expected);
+    }
+    let answer = server.get("/api/people", "").await;
+    assert_eq!(answer.status, 401);
+    assert_eq!(answer.body, json!({ "error": "Bitte melde dich an" }));
+
+    // Einträge gesperrter Personen bleiben, also auch ihr Name.
+    assert_eq!(server.block(&kim, &alex_id, true).await, 204);
+    assert_eq!(server.get("/api/people", &kim).await.body, expected);
+    assert_eq!(server.get("/api/people", &alex).await.status, 401);
+}
+
+#[tokio::test]
 async fn admins_see_all_accounts_and_switch_single_permissions() {
     let server = Server::with_accounts().await;
     let (kim, alex) = (server.sign_in("Kim").await, server.sign_in("Alex").await);
