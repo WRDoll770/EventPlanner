@@ -25,6 +25,8 @@ enum Step {
     Choose,
     SetUp(ServerInfo),
     SignIn(ServerInfo),
+    /// Die Desktop-App wartet, bis sich die Person im Browser angemeldet hat.
+    SignInWithBrowser(ServerInfo),
     /// Angemeldet mit einem temporären Passwort. Vorher geht nichts anderes.
     ReplacePassword(Account),
     Unreachable,
@@ -67,6 +69,7 @@ pub fn Access() -> impl IntoView {
         Step::Choose => view! { <Choose step /> }.into_any(),
         Step::SetUp(info) => view! { <SetUp info step /> }.into_any(),
         Step::SignIn(info) => view! { <SignIn info step password=typed /> }.into_any(),
+        Step::SignInWithBrowser(info) => view! { <SignInWithBrowser info step /> }.into_any(),
         Step::ReplacePassword(account) => {
             view! { <ReplacePassword account step typed /> }.into_any()
         }
@@ -292,9 +295,13 @@ fn SignIn(info: ServerInfo, step: RwSignal<Step>, password: RwSignal<String>) ->
             {(info.has_oidc && is_desktop_app())
                 .then(|| {
                     view! {
-                        <p class="hint">
-                            "Mit dem Konto deines Teams kannst du dich bisher nur im Browser anmelden."
-                        </p>
+                        <button
+                            type="button"
+                            class="button"
+                            on:click=move |_| step.set(Step::SignInWithBrowser(info))
+                        >
+                            "Mit dem Konto deines Teams anmelden"
+                        </button>
                     }
                 })}
             {(info.has_oidc && !is_desktop_app())
@@ -305,6 +312,47 @@ fn SignIn(info: ServerInfo, step: RwSignal<Step>, password: RwSignal<String>) ->
                 })}
             <p class="hint">"Passwort vergessen? Ein Admin kann ein neues setzen."</p>
             <ServerLine step />
+        </Gate>
+    }
+}
+
+/// Meldet in der Desktop-App über den Browser des Systems an. Das eigene Fenster
+/// zeigt nie eine fremde Seite.
+#[component]
+fn SignInWithBrowser(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
+    document().set_title("Im Browser anmelden, Event Planner");
+    let problem = RwSignal::new(None::<String>);
+    let open = move || {
+        problem.set(None);
+        spawn_local(async move {
+            match desktop_app::sign_in_with_browser().await {
+                Ok(true) => step.set(next_step().await),
+                // Abgebrochen, oder ein neuer Versuch läuft schon.
+                Ok(false) => {}
+                // Vielleicht ist die Person schon wieder auf der vorigen Seite.
+                Err(error) => drop(problem.try_set(Some(error.to_string()))),
+            }
+        });
+    };
+    let cancel = move |_| {
+        spawn_local(async {
+            // Ohne Abbruch endet das Warten in der App nach zehn Minuten von selbst.
+            let _ = desktop_app::cancel_browser_login().await;
+        });
+        step.set(Step::SignIn(info));
+    };
+    open();
+    view! {
+        <Gate title="Im Browser anmelden">
+            <p>
+                "Dein Browser öffnet sich. Melde dich dort mit dem Konto deines Teams an, danach "
+                "geht es hier von selbst weiter."
+            </p>
+            <p role="alert" class="problem">{problem}</p>
+            <button type="button" class="button" on:click=move |_| open()>
+                "Browser noch einmal öffnen"
+            </button>
+            <button type="button" class="button" on:click=cancel>"Abbrechen"</button>
         </Gate>
     }
 }

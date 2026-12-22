@@ -31,7 +31,7 @@ use crate::{
     error::ApiError,
     server::{AppState, Endpoint},
 };
-use oidc::settings;
+use oidc::{app_login, settings};
 use token::{SessionToken, hash_from_request, random_id, removal_cookie};
 
 pub use accounts::read_id;
@@ -75,6 +75,8 @@ pub fn endpoints() -> Vec<Endpoint> {
         Endpoint::new(Method::PUT, "/api/accounts/password", reset_password),
         Endpoint::new(Method::GET, "/api/oidc/login", oidc::start),
         Endpoint::new(Method::GET, OIDC_CALLBACK_PATH, oidc::finish),
+        Endpoint::new(Method::GET, "/api/oidc/app-login", app_login::start),
+        Endpoint::new(Method::POST, "/api/oidc/app-session", app_login::redeem),
         Endpoint::new(Method::GET, "/api/oidc/settings", settings::show),
         Endpoint::new(Method::PUT, "/api/oidc/settings", settings::save),
         Endpoint::new(
@@ -116,6 +118,7 @@ pub struct Auth {
     /// Antwort, welche Konten es gibt.
     decoy_hash: String,
     oidc: Arc<OidcSettings>,
+    app_logins: app_login::AppLogins,
 }
 
 impl Auth {
@@ -132,6 +135,7 @@ impl Auth {
                 .hash()
                 .expect("die Einstellungen von Argon2 sind gültig"),
             oidc,
+            app_logins: app_login::AppLogins::default(),
         }
     }
 

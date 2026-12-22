@@ -4,11 +4,12 @@
 //! Anbieters zu sehen. Der Server prüft es und merkt sich Kennung, Name und
 //! Adminrolle. Aufgehoben wird nur das Token zum Nachfragen, siehe [`recheck`].
 
+pub mod app_login;
 mod recheck;
 mod secret;
 pub mod settings;
 
-use std::{borrow::Cow, error::Error, time::Duration};
+use std::{borrow::Cow, error::Error, sync::Arc, time::Duration};
 
 use axum::{
     extract::{Query, State},
@@ -48,6 +49,7 @@ use crate::{
     server::AppState,
 };
 
+use app_login::return_to_app;
 pub use recheck::watch_oidc_logins;
 pub use settings::OidcSettings;
 
@@ -57,6 +59,14 @@ const PROVIDER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Damit gilt das Token zum Nachfragen, bis der Anbieter es widerruft. Ohne diese
 /// Angabe endet es bei Keycloak schon nach 30 Minuten Pause.
 const OFFLINE_SCOPE: &str = "offline_access";
+
+/// Eine geprüfte Anmeldung, zu der es noch keine Sitzung gibt.
+struct VerifiedLogin {
+    /// Nach diesen Einstellungen ist sie geprüft.
+    oidc: Arc<Oidc>,
+    login: OidcLogin,
+    refresh_token: Option<RefreshToken>,
+}
 
 /// Alle Angaben im Token, die der Standard nicht kennt. Darunter sind die Rollen.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -379,12 +389,18 @@ pub async fn start(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, PageError> {
+    Ok(begin(&state, &headers, LoginAttempt::generate()).await?)
+}
+
+async fn begin(
+    state: &AppState,
+    headers: &HeaderMap,
+    attempt: LoginAttempt,
+) -> Result<impl IntoResponse + use<>, ApiError> {
     let oidc = state.auth.oidc.active().await;
     let oidc = oidc.ok_or(ApiError::OidcNotConfigured)?;
-    let attempt = LoginAttempt::generate();
-    Ok(oidc
-        .redirect_to_provider(&headers, &attempt, oidc.login_state(&attempt))
-        .await?)
+    oidc.redirect_to_provider(headers, &attempt, oidc.login_state(&attempt))
+        .await
 }
 
 fn verifier(attempt: &LoginAttempt) -> PkceCodeVerifier {
@@ -422,23 +438,18 @@ pub async fn finish(
         .filter(|attempt| oidc.login_state(attempt) == callback.state)
         .ok_or(ApiError::OidcAttemptMissing)?;
     let (login, refresh_token) = oidc.verified_login(&headers, &attempt, callback).await?;
-
-    let still_active = settings.hold(&oidc).await;
-    if still_active.is_none() {
-        return Err(ApiError::OidcAttemptMissing.into());
+    let login = VerifiedLogin {
+        oidc,
+        login,
+        refresh_token,
+    };
+    if let Some(app) = attempt.app() {
+        // Eine Anmeldung auf der Website bleibt in diesem Browser, wie sie ist.
+        let removal = AppendHeaders([(SET_COOKIE, LoginAttempt::removal_cookie())]);
+        let redirect = return_to_app(&state.auth.app_logins, &app, login);
+        return Ok((removal, redirect).into_response());
     }
-    let token = SessionToken::generate();
-    let now = now();
-    state
-        .store
-        .start_oidc_session(
-            &login,
-            &token.hash(),
-            refresh_token.as_ref(),
-            now,
-            session_end(now),
-        )
-        .await?;
+    let token = start_session(&state, &login).await?;
     Ok((
         AppendHeaders([
             (SET_COOKIE, token.cookie()),
@@ -447,6 +458,31 @@ pub async fn finish(
         Redirect::to("/"),
     )
         .into_response())
+}
+
+/// Beginnt die Sitzung, falls die Einstellungen noch gelten, nach denen die
+/// Anmeldung geprüft ist.
+async fn start_session(
+    state: &AppState,
+    verified: &VerifiedLogin,
+) -> Result<SessionToken, ApiError> {
+    let still_active = state.auth.oidc.hold(&verified.oidc).await;
+    if still_active.is_none() {
+        return Err(ApiError::OidcAttemptMissing);
+    }
+    let token = SessionToken::generate();
+    let now = now();
+    state
+        .store
+        .start_oidc_session(
+            &verified.login,
+            &token.hash(),
+            verified.refresh_token.as_ref(),
+            now,
+            session_end(now),
+        )
+        .await?;
+    Ok(token)
 }
 
 #[cfg(test)]

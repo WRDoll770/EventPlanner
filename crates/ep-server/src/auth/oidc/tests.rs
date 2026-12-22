@@ -43,6 +43,7 @@ fn generate_key() -> CoreRsaPrivateSigningKey {
     CoreRsaPrivateSigningKey::from_pem(&pem, Some(JsonWebKeyId::new("test".to_owned()))).unwrap()
 }
 
+mod app_login;
 mod recheck;
 mod settings;
 

@@ -274,7 +274,8 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         "/api/password" => json!({ "current_password": PASSWORD, "new_password": PASSWORD }),
         "/api/accounts" => credentials(&format!("Neu {number}"), PASSWORD),
         "/api/accounts/password" => json!({ "name": "Alex", "new_password": PASSWORD }),
-        "/api/oidc/login" | OIDC_CALLBACK_PATH => Value::Null,
+        "/api/oidc/login" | "/api/oidc/app-login" | OIDC_CALLBACK_PATH => Value::Null,
+        "/api/oidc/app-session" => json!({ "code": "", "secret": "" }),
         "/api/oidc/settings" => json!({
             // Dort lauscht niemand.
             "issuer": "https://127.0.0.1:1/realms/team",
@@ -407,6 +408,8 @@ async fn no_endpoint_makes_an_admin() {
             "/api/peer",
             "/api/main-servers/second",
             "/api/oidc/login",
+            "/api/oidc/app-login",
+            "/api/oidc/app-session",
             OIDC_CALLBACK_PATH,
             "/api/oidc/settings/test",
             "/api/oidc/settings/test-login",
