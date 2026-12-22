@@ -53,6 +53,7 @@ export const SERVER = new URL("../../../target/debug/ep-server", import.meta.url
  * `listen` ist seine Adresse, ohne Angabe mit einem freien Port. `settings` sind weitere Umgebungsvariablen.
  * Nach `halt` startet `restart` ihn unter derselben Adresse wieder. `backup` sichert alles beim
  * Neustart, `restore` spielt das ein und startet ihn danach.
+ * `run` ruft einen Befehl des Programms auf, während der Server steht.
  */
 export async function serveApp({ listen = ANY_PORT, settings = {} } = {}) {
   const data = await mkdtemp(join(tmpdir(), "ep-web-e2e-"));
@@ -102,6 +103,8 @@ export async function serveApp({ listen = ANY_PORT, settings = {} } = {}) {
       await start(address, withBackup);
       saved = join(backups, (await readdir(backups)).sort().at(-1));
     },
+    // Ruft einen Befehl des Programms auf und liefert seine Ausgabe.
+    run: async (...args) => (await promisify(execFile)(program, args, { env: common })).stdout,
     restore: async () => {
       await halt();
       await promisify(execFile)(program, ["restore", saved], { env: withBackup });

@@ -10,6 +10,7 @@ use crate::{
     app_passwords::{read_app_password, read_owner},
     encoding::{read_change, read_decision},
     sync::read_key,
+    uploaded_contents::read_upload,
 };
 
 /// So viele Bestätigungen liest die Prüfung auf einmal.
@@ -125,6 +126,13 @@ impl Store {
             for column in ["project", "entry", "account"] {
                 read_id(row, column)?;
             }
+        }
+
+        let uploads = sqlx::query("SELECT * FROM uploaded_contents")
+            .fetch_all(&self.pool)
+            .await?;
+        for row in &uploads {
+            read_upload(row)?;
         }
         Ok(())
     }

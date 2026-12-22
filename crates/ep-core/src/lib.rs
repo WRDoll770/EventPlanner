@@ -49,7 +49,8 @@ pub use deleted::{DeletedContent, DeletedObject};
 pub use device_pass::{ChangeRejected, DevicePass, PassRejected, TempServerPc};
 pub use edit::RestoreError;
 pub use entry::{
-    Accepted, Confirmation, Entry, Known, NotAccepted, Place, Refusal, judge, readmit,
+    Accepted, Confirmation, ContentOrigin, Entry, Known, NotAccepted, Place, Refusal, judge,
+    readmit,
 };
 pub use handover::hand_over;
 pub use history::{FieldState, History, ObjectState};
@@ -82,8 +83,8 @@ pub use share::{
 };
 pub use stock::{StockDetails, StockDraft, StockError, StockField, StockItem};
 pub use temp_share::{
-    ByteRange, Chunk, Download, DownloadStopped, FileStamp, NextStep, NotExtended, TempShare,
-    TempShareDenied, TempShareState,
+    ByteRange, Chunk, Download, DownloadStopped, FileStamp, NextStep, NotExtended,
+    RangeNotSatisfiable, TempShare, TempShareDenied, TempShareState,
 };
 pub use timestamp::{ClockOffset, Timestamp, TimestampsExhausted, WallTime};
 pub use unit::{StockUnit, UnitDetails, UnitDraft, UnitError, UnitField};

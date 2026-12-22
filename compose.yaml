@@ -11,6 +11,9 @@ services:
       - "${EP_PUBLISH:-127.0.0.1:8080}:8080"
     environment:
       EP_LOG: ${EP_LOG:-info}
+      # Größte Datei und Platz für alle Dateien zusammen, in Gigabyte.
+      EP_FILE_SIZE_LIMIT_GB: ${EP_FILE_SIZE_LIMIT_GB:-}
+      EP_STORAGE_LIMIT_GB: ${EP_STORAGE_LIMIT_GB:-}
       # Startwerte für die Anmeldung über Keycloak, siehe docs/server.md. Sie
       # gelten nur, solange auf dem Server noch nichts gespeichert ist.
       EP_OIDC_ISSUER: ${EP_OIDC_ISSUER:-}
@@ -22,7 +25,8 @@ services:
       EP_OIDC_ROLES_CLAIM: ${EP_OIDC_ROLES_CLAIM:-}
       # Erst mit einem Schlüssel entstehen Backups. Siehe docs/backup.md.
       EP_BACKUP_KEY: ${EP_BACKUP_KEY:-}
-      EP_BACKUP_DIR: /backups
+      # Leer heißt: nur in Google Drive.
+      EP_BACKUP_DIR: ${EP_BACKUP_DIR-/backups}
       EP_BACKUP_TIME: ${EP_BACKUP_TIME:-}
       EP_BACKUP_KEEP_DAYS: ${EP_BACKUP_KEEP_DAYS:-}
     volumes:

@@ -19,7 +19,7 @@ use crate::{
 
 /// Nach dieser Zeit ohne gutes Backup sollen Admins davon erfahren. Ein
 /// einzelner verpasster Tag kann auch an einem ausgeschalteten Server liegen.
-const OVERDUE_AFTER: Duration = Duration::from_secs(2 * 24 * 60 * 60);
+pub(super) const OVERDUE_AFTER: Duration = Duration::from_secs(2 * 24 * 60 * 60);
 
 pub fn endpoint() -> Endpoint {
     Endpoint::new(Method::GET, "/api/backups", show)
@@ -102,22 +102,37 @@ impl BackupStatus {
     }
 
     fn report(&self, now: SystemTime) -> Report {
-        let outcome = self.outcome().clone();
+        let mut outcome = self.outcome().clone();
         // Vor dem ersten Backup zählt die Zeit seit dem Start.
         let since = outcome.last_good.unwrap_or(self.started_at);
         let age = now.duration_since(since).unwrap_or_default();
+        let mut is_configured = self.is_configured;
+        let mut is_overdue = is_configured && age > OVERDUE_AFTER;
+        let drive = self.drive.as_ref();
+        if let Some(only) = drive.and_then(|drive| drive.only_copy(now, self.started_at)) {
+            is_configured = only.is_connected;
+            is_overdue = is_configured && only.is_overdue;
+            outcome.last_good = only.last_good;
+        }
         Report {
-            is_configured: self.is_configured,
+            is_configured,
             last_good_at: outcome.last_good.map(unix_millis),
-            is_overdue: self.is_configured && age > OVERDUE_AFTER,
+            is_overdue,
             failure: outcome.failure.map(|(at, reason)| Failure {
                 at: unix_millis(at),
                 reason,
             }),
             damaged_files: outcome.damaged_files,
-            drive_failure: self.drive.as_ref().and_then(|drive| drive.failure()),
+            drive_failure: drive.and_then(|drive| drive.failure()),
         }
     }
+}
+
+/// Der Stand, wenn Backups nur in Google Drive bleiben.
+pub(super) struct OnlyCopy {
+    pub is_connected: bool,
+    pub last_good: Option<SystemTime>,
+    pub is_overdue: bool,
 }
 
 /// Zeiten in Millisekunden seit 1970.
