@@ -497,13 +497,16 @@ async fn file_changed_or_lost_while_loading_never_looks_complete() {
         sender.allow_only(5);
         let download = get(address, &first_file(link), &[]).await;
         assert_eq!(download.status, 200);
+        // Liest sofort mit. Sonst fordert der Server das fünfte Stück nur an, wenn
+        // das erste ganz in die Puffer des Betriebssystems passt.
+        let reading = tokio::spawn(download.read());
         eventually("das Gerät hat 5 Stücke gelesen", async || {
             (sender.allowed.available_permits() == 0).then_some(())
         })
         .await;
         sender.files.lock().unwrap()[0] = new;
         sender.allowed.add_permits(1000);
-        let (content, is_complete) = download.read().await;
+        let (content, is_complete) = reading.await.unwrap();
         assert!(!is_complete);
         // Was ankam, stammt ganz aus der alten Fassung.
         assert!(content == file.content.read(0, content.len() as u64));
