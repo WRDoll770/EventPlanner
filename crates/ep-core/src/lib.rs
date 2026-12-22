@@ -12,6 +12,7 @@ mod edit;
 mod entry;
 mod history;
 mod id;
+mod join;
 mod login_throttle;
 mod main_servers;
 mod material;
@@ -34,6 +35,7 @@ pub use date::Date;
 pub use entry::{Accepted, Confirmation, Entry, Known, NotAccepted, Place, Refusal, judge};
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
+pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};
 pub use login_throttle::{LoginThrottle, MustWait};
 pub use main_servers::{
     ConfirmationCheck, Connection, Contact, Handling, ListRejected, MainServer, PublicKey, Role,

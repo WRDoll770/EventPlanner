@@ -48,6 +48,8 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// So oft bekommt jedes Gerät ein Lebenszeichen und muss darauf antworten.
 const PING_EVERY: Duration = Duration::from_secs(20);
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(50);
+/// So lange wartet der Server am Ende darauf, dass auch das Gerät auflegt.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 const SEND_TIMEOUT: Duration = Duration::from_secs(60);
 /// So viele Bestätigungen lädt der Server höchstens auf einmal.
 const LOAD_AT_ONCE: u32 = 100;
@@ -105,6 +107,11 @@ async fn connect(
                 Err(End::Gone) => return,
                 Err(End::Fault(fault)) => {
                     let _ = send(&mut socket, &ServerMessage::Fault(fault)).await;
+                    let _ = timeout(CLOSE_TIMEOUT, async {
+                        let _ = socket.close().await;
+                        drain(&mut socket).await;
+                    })
+                    .await;
                     return;
                 }
             };
@@ -227,21 +234,29 @@ struct Session<'a> {
 
 impl Session<'_> {
     async fn run(self, socket: WebSocket) {
-        let (sink, stream) = socket.split();
+        let (sink, mut stream) = socket.split();
         // Senden und Empfangen laufen unabhängig, sonst könnten sich Gerät und
         // Server bei vollen Puffern gegenseitig sperren.
         let (answers, waiting) = mpsc::channel(1);
         let receiving = async {
-            let Err(end) = self.receive_all(stream, &answers).await;
-            if let End::Fault(fault) = end {
+            let Err(end) = self.receive_all(&mut stream, &answers).await;
+            match end {
                 // Die Seite, die sendet, beendet danach die Verbindung.
-                let _ = answers.send(ServerMessage::Fault(fault)).await;
-                std::future::pending::<()>().await;
+                End::Fault(fault) => {
+                    let _ = answers.send(ServerMessage::Fault(fault)).await;
+                }
+                End::Gone if answers.is_closed() => {}
+                End::Gone => return,
             }
+            drain(&mut stream).await;
+        };
+        let sending = async {
+            self.send_all(sink, waiting).await;
+            tokio::time::sleep(CLOSE_TIMEOUT).await;
         };
         tokio::select! {
             () = receiving => {}
-            () = self.send_all(sink, waiting) => {}
+            () = sending => {}
             () = self.state.store.closed() => {}
         }
         debug!("Ein Gerät ist getrennt");
@@ -249,11 +264,11 @@ impl Session<'_> {
 
     async fn receive_all(
         &self,
-        mut stream: SplitStream<WebSocket>,
+        stream: &mut SplitStream<WebSocket>,
         answers: &mpsc::Sender<ServerMessage>,
     ) -> Result<Infallible, End> {
         loop {
-            let ClientMessage::Push(entries) = receive(&mut stream).await? else {
+            let ClientMessage::Push(entries) = receive(stream).await? else {
                 return Err(Fault::BadMessage.into());
             };
             for answer in self.accept(entries).await? {
@@ -402,6 +417,14 @@ impl Session<'_> {
             }
         }
     }
+}
+
+/// Liest bis zum Ende, ohne etwas davon zu beachten.
+///
+/// Legt der Server auf, solange noch etwas vom Gerät ankommt, verwirft dessen
+/// System unter Umständen auch die letzte Nachricht mit dem Grund.
+async fn drain(stream: &mut (impl StreamExt<Item = Result<Message, axum::Error>> + Unpin)) {
+    while let Some(Ok(_)) = stream.next().await {}
 }
 
 async fn send(
