@@ -21,6 +21,7 @@ use std::{
 };
 
 use common::{TestServer, browse, start_provider};
+use ep_app::System;
 use ep_version::Version;
 use tauri::{Context, Manager, WebviewWindow};
 use tempfile::TempDir;
@@ -108,7 +109,11 @@ fn clear() -> ! {
 }
 
 fn run_app(scripts: &'static [&'static str]) -> ExitCode {
-    ep_app::app_with_browser(open_browser)
+    let system = System {
+        open_browser,
+        notify: |_, title, text| Ok(title == "angeklickt" && text == "<b>Text</b>"),
+    };
+    ep_app::app_with(system)
         .setup(move |app| {
             let window = app.get_webview_window("main").expect("Fenster");
             let app = app.handle().clone();

@@ -14,7 +14,7 @@ workspace = true
 [features]
 # Das Fenster. Ohne dieses Feature lassen sich Speichern und Laden überall
 # prüfen, auch wo die Systembibliotheken für Tauri fehlen.
-window = ["dep:open", "dep:tauri", "dep:tauri-build"]
+window = ["dep:notify-rust", "dep:open", "dep:tauri", "dep:tauri-build"]
 # Nimmt die gebaute Website in die App auf. `tauri build` schaltet es selbst ein.
 custom-protocol = ["tauri?/custom-protocol"]
 
@@ -35,6 +35,9 @@ ep-json = { path = "../ep-json" }
 ep-store = { path = "../ep-store" }
 ep-sync = { path = "../ep-sync", features = ["client"] }
 getrandom = "0.4.4"
+# Benachrichtigungen des Betriebssystems. `tauri-plugin-notification` nutzt dasselbe
+# Paket, meldet am Rechner aber keinen Klick.
+notify-rust = { version = "4.19.1", optional = true }
 # Öffnet den Browser des Systems. Unter Windows ohne Umweg über `cmd`, das
 # Sonderzeichen in Adressen anders liest.
 open = { version = "5.4.5", optional = true, features = ["shellexecute-on-windows"] }
