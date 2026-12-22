@@ -23,7 +23,7 @@ pub fn not_saved<R>(error: impl Display) -> Failure<R> {
 pub async fn write<R>(
     state: AppState,
     project: Id,
-    plan: impl FnOnce(&History) -> Result<Vec<(ObjectRef, Action)>, Failure<R>>,
+    mut plan: impl FnMut(&History) -> Result<Vec<(ObjectRef, Action)>, Failure<R>>,
 ) -> Result<(), Failure<R>> {
     state
         .write(|history| {

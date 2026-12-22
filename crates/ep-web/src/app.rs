@@ -1,3 +1,4 @@
+use ep_web_store::is_desktop_app;
 use leptos::{ev, html, prelude::*};
 
 use crate::{
@@ -227,6 +228,7 @@ fn StorageStatus() -> impl IntoView {
     let state = app_state();
     let session = use_session();
     let place = move || match session.connection.get() {
+        Connection::NoServer if is_desktop_app() => "Nur auf diesem Rechner",
         Connection::NoServer => "Nur in diesem Browser",
         Connection::Connecting => "Verbindet sich",
         Connection::Online => "Verbunden",

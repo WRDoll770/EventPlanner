@@ -163,22 +163,61 @@ struct StoredDecision {
     state: StoredState,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum StoredAction {
+pub enum StoredAction {
     Set { field: String, value: StoredValue },
     Delete,
     Restore,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum StoredValue {
+pub enum StoredValue {
     Empty,
     Bool(bool),
     Integer(i64),
     Text(String),
     Id(String),
+}
+
+impl From<&Action> for StoredAction {
+    fn from(action: &Action) -> Self {
+        match action {
+            Action::Delete => Self::Delete,
+            Action::Restore => Self::Restore,
+            Action::Set { field, value } => Self::Set {
+                field: field.as_str().to_owned(),
+                value: match value {
+                    Value::Empty => StoredValue::Empty,
+                    Value::Bool(value) => StoredValue::Bool(*value),
+                    Value::Integer(value) => StoredValue::Integer(*value),
+                    Value::Text(value) => StoredValue::Text(value.clone()),
+                    Value::Id(value) => StoredValue::Id(value.to_string()),
+                },
+            },
+        }
+    }
+}
+
+impl StoredAction {
+    /// `None`, wenn eine Kennung darin ungültig ist.
+    pub fn into_action(self) -> Option<Action> {
+        Some(match self {
+            Self::Delete => Action::Delete,
+            Self::Restore => Action::Restore,
+            Self::Set { field, value } => Action::Set {
+                field: Field::new(field),
+                value: match value {
+                    StoredValue::Empty => Value::Empty,
+                    StoredValue::Bool(value) => Value::Bool(value),
+                    StoredValue::Integer(value) => Value::Integer(value),
+                    StoredValue::Text(value) => Value::Text(value),
+                    StoredValue::Id(value) => Value::Id(value.parse().ok()?),
+                },
+            },
+        })
+    }
 }
 
 pub fn encode(entry: &Entry) -> String {
@@ -191,20 +230,7 @@ pub fn encode(entry: &Entry) -> String {
         author: content.author.to_string(),
         project: content.object.project.to_string(),
         object: content.object.object.to_string(),
-        action: match &content.action {
-            Action::Delete => StoredAction::Delete,
-            Action::Restore => StoredAction::Restore,
-            Action::Set { field, value } => StoredAction::Set {
-                field: field.as_str().to_owned(),
-                value: match value {
-                    Value::Empty => StoredValue::Empty,
-                    Value::Bool(value) => StoredValue::Bool(*value),
-                    Value::Integer(value) => StoredValue::Integer(*value),
-                    Value::Text(value) => StoredValue::Text(value.clone()),
-                    Value::Id(value) => StoredValue::Id(value.to_string()),
-                },
-            },
-        },
+        action: StoredAction::from(&content.action),
         seen: content.seen.iter().map(Id::to_string).collect(),
         seen_decisions: content.seen_decisions.iter().map(Id::to_string).collect(),
         signature: entry
@@ -223,20 +249,6 @@ pub fn encode(entry: &Entry) -> String {
 pub fn decode(text: &str) -> Option<Entry> {
     let stored: StoredEntry = serde_json::from_str(text).ok()?;
     let id = |text: &str| text.parse::<Id>().ok();
-    let action = match stored.action {
-        StoredAction::Delete => Action::Delete,
-        StoredAction::Restore => Action::Restore,
-        StoredAction::Set { field, value } => Action::Set {
-            field: Field::new(field),
-            value: match value {
-                StoredValue::Empty => Value::Empty,
-                StoredValue::Bool(value) => Value::Bool(value),
-                StoredValue::Integer(value) => Value::Integer(value),
-                StoredValue::Text(value) => Value::Text(value),
-                StoredValue::Id(value) => Value::Id(id(&value)?),
-            },
-        },
-    };
     Some(Entry {
         change: Change {
             content: ChangeContent {
@@ -251,7 +263,7 @@ pub fn decode(text: &str) -> Option<Entry> {
                     project: id(&stored.project)?,
                     object: id(&stored.object)?,
                 },
-                action,
+                action: stored.action.into_action()?,
                 seen: stored
                     .seen
                     .iter()
@@ -332,7 +344,7 @@ pub fn decode_decision(text: &str) -> Option<DecisionEntry> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use proptest::{collection, option, prelude::*};
 
     use super::*;
@@ -353,7 +365,7 @@ mod tests {
         })
     }
 
-    fn any_id() -> impl Strategy<Value = Id> {
+    pub fn any_id() -> impl Strategy<Value = Id> {
         any::<u128>().prop_map(Id::from_u128)
     }
 
@@ -367,7 +379,7 @@ mod tests {
         ]
     }
 
-    fn any_action() -> impl Strategy<Value = Action> {
+    pub fn any_action() -> impl Strategy<Value = Action> {
         prop_oneof![
             Just(Action::Delete),
             Just(Action::Restore),

@@ -106,7 +106,7 @@ async fn calculate(state: AppState, project: Id, plan: Project) -> Result<String
                 "Der Plan wurde inzwischen geändert. Bitte berechne den Vorschlag noch einmal.",
             ));
         }
-        Ok(changes)
+        Ok(changes.clone())
     })
     .await;
     if let Err(Failure::Text(text)) = result {

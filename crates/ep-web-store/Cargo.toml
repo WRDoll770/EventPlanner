@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 ep-core = { path = "../ep-core" }
+ep-json = { path = "../ep-json" }
 ep-sync = { path = "../ep-sync" }
 js-sys = "0.3.107"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -37,6 +38,3 @@ features = [
   "IdbTransaction",
   "Window",
 ]
-
-[dev-dependencies]
-proptest = { version = "1.12.0", default-features = false, features = ["std"] }

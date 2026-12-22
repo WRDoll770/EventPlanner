@@ -1,4 +1,5 @@
 use ep_core::{DeletedContent, DeletedObject, Id, Inventory, PackingEntry, Project};
+use ep_web_store::is_desktop_app;
 use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{
@@ -118,15 +119,15 @@ fn row(
     }
 }
 
-/// Namen gibt es erst mit der Anmeldung. Bis dahin steht hier nur, ob es dieser
-/// Browser war.
+/// Namen gibt es erst mit der Anmeldung. Bis dahin steht hier nur, ob es dieses
+/// Gerät war.
 fn when_and_where(deleted: &DeletedObject, device: Option<Id>) -> String {
     let when = local_time(deleted.deletion.timestamp.time())
         .map_or(String::new(), |time| format!(" am {time}"));
-    let place = if Some(deleted.deletion.device()) == device {
-        "in diesem Browser"
-    } else {
-        "auf einem anderen Gerät"
+    let place = match Some(deleted.deletion.device()) == device {
+        true if is_desktop_app() => "auf diesem Rechner",
+        true => "in diesem Browser",
+        false => "auf einem anderen Gerät",
     };
     format!("Gelöscht{when} {place}")
 }
