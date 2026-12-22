@@ -102,6 +102,9 @@ pub(crate) async fn discard_rejected(
         decision: decision.clone(),
         confirmed: false,
         state: SyncState::default(),
+        signature: None,
+        may_resolve: false,
+        receipt: None,
     });
     let arguments = json!({ "account": text(account), "decision": decision });
     let () = call("discard_rejected", arguments).await?;
