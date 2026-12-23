@@ -62,6 +62,7 @@ main:focus { outline: none; }
 .side nav a.on { background: #fff; color: #0c4249; }
 .storage { margin-top: auto; padding: 0 12px; font-size: 14px; line-height: 1.4; }
 .storage b, .storage span { display: block; }
+.side .version-link { display: flex; align-items: center; min-height: 44px; padding: 0 12px; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
 .theme { display: grid; gap: 4px; padding: 0 12px; font-size: 14px; }
 .theme select { font: inherit; color: #fff; background: #0c3a40; border: 1px solid #ffffff80; border-radius: 8px; min-height: 44px; padding: 0 34px 0 10px; }
 main {
@@ -194,7 +195,7 @@ form { display: grid; gap: 16px; }
   .brand { padding: 0; }
   .side nav { display: flex; flex-wrap: wrap; }
   .storage { margin: 0; padding: 0; flex: 1 1 180px; }
-  .theme { padding: 0; }
+  .theme, .side .version-link { padding: 0; }
   .theme span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .storage b, .storage span { display: inline; }
   .storage b::after { content: ". "; }

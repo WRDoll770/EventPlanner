@@ -1,6 +1,7 @@
 //! Was vor der eigentlichen App kommt: Ersteinrichtung und Anmeldung, in der
 //! Desktop-App auch die Wahl des Servers.
 
+use ep_version::Version;
 use ep_web_store::{
     app::{self as desktop_app, Place},
     is_desktop_app,
@@ -256,6 +257,10 @@ fn Gate(title: &'static str, children: Children) -> impl IntoView {
             <h1>{title}</h1>
             {children()}
             <ThemeChoice />
+            // Auf der Website nicht: Sie kommt vom Server, und dessen Stand sollen nur
+            // Angemeldete sehen.
+            {is_desktop_app()
+                .then(|| view! { <p class="hint">{format!("Version {}", Version::of_this_build())}</p> })}
         </main>
     }
 }

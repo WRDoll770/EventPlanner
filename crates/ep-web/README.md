@@ -18,6 +18,8 @@ trunk serve            # http://127.0.0.1:8081, lädt nach jeder Änderung neu
 trunk build --release  # fertige Dateien in dist/
 ```
 
+Unten in der Seitenleiste steht die Version. Den Commit dazu kennt die Website nur, wenn beim Bauen `EP_COMMIT` gesetzt ist, zum Beispiel mit `EP_COMMIT=$(git rev-parse HEAD) trunk build --release`.
+
 Mit Hauptserver und Anmeldung, aus dem Hauptordner:
 
 ```sh
@@ -50,6 +52,7 @@ npm test
 - `src/sync.rs` gleicht mit dem Hauptserver ab, `src/refused.rs` zeigt, was er abgelehnt hat.
 - `src/temp_share/` teilt Dateien kurz, siehe [Tempshare](../../docs/server.md#tempshare). `shares.rs` kennt den Stand ohne Netz und Uhr, `connection.rs` liest dem Server die Dateien vor. Der QR-Code entsteht im Browser. Welche Adresse in welchem der beiden Codes steht, entscheidet `place.rs`.
 - `src/backup_hint.rs` warnt Admins, wenn es keine guten Backups des Servers gibt.
+- `src/version_page.rs` zeigt die eigene Version und die des Servers. `ep-version` kennt den Commit.
 - `src/state.rs` hält den gemeinsamen Zustand, die übrigen Dateien sind Seiten und Fenster.
 - `src/chat.rs` weiß, was im Chat neu und was stumm ist, `src/chat_page.rs` zeigt ihn, `src/notification.rs` benachrichtigt über den Browser.
 - `src/markdown.rs` zeigt den Text des Wikis an. Er gilt als fremd, darum entsteht daraus nie HTML als Text. Bitte dort kein `inner_html` einbauen.

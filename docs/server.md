@@ -9,7 +9,7 @@ Du brauchst Git und [Docker](https://docs.docker.com/get-started/get-docker/) mi
 ```sh
 git clone https://github.com/WRDoll770/EventPlanner.git
 cd EventPlanner
-docker compose up --detach --wait
+EP_COMMIT=$(git rev-parse HEAD) docker compose up --detach --wait
 ```
 
 Der erste Start dauert einige Minuten, weil Docker den Server und die Website baut. Danach zeigt diese Adresse „bereit“:
@@ -22,9 +22,21 @@ curl http://localhost:8080/health
 | --- | --- |
 | Protokoll ansehen | `docker compose logs --follow` |
 | Beenden | `docker compose down` |
-| Neue Version holen | `git pull`, danach `docker compose up --build --detach` |
+| Neue Version holen | `git pull`, danach `EP_COMMIT=$(git rev-parse HEAD) docker compose up --build --detach` |
 
 Nach einem Neustart des Rechners startet der Server von selbst wieder, außer du hast ihn beendet.
+
+### Welcher Stand läuft?
+
+`EP_COMMIT` sagt Docker beim Bauen, aus welchem Git-Commit Server und Website entstehen. Ohne diese Angabe klappt der Bau auch, dann heißt es „Commit unbekannt“. Baust du ohne Compose, gib ihn so mit:
+
+```sh
+docker build --build-arg EP_COMMIT=$(git rev-parse HEAD) --tag event-planner-server .
+```
+
+Der Server nennt Version und Commit bei jedem Start im Protokoll. App und Website zeigen unten in der Seitenleiste ihre eigene Version. Ein Klick darauf zeigt daneben die Version des verbundenen Servers und kopiert beides für Fehlerberichte.
+
+Der Server nennt seine Version nur Angemeldeten. Die Dateien der Website kann aber jeder laden, der die Adresse erreicht, und in ihnen steht der Commit der Website.
 
 ## Einrichten
 
@@ -54,6 +66,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /api/session` | | Angemeldete | zeigt Kennung, Name, Einzelrechte, ob die Person Admin ist und ob ihr Konto hier ein Passwort hat (`is_local`) und ob sie noch ein eigenes setzen muss (`needs_new_password`) |
 | `DELETE /api/session` | | alle | meldet dieses Gerät ab |
 | `PUT /api/password` | `current_password`, `new_password` | Angemeldete | ändert das eigene Passwort und meldet alle anderen Geräte ab |
+| `GET /api/version` | | Angemeldete | zeigt Version und Commit des Servers (`version`, `commit`). `commit` ist `null`, wenn er beim Bauen nicht bekannt war |
 | `GET /api/people` | | Angemeldete | zeigt Kennung und Namen aller Konten, auch gesperrter und gelöschter, aber keine Rechte oder Sperren |
 | `POST /api/accounts` | `name`, `password`, auf Wunsch `is_temporary` | Admin | legt ein Konto ohne Rechte an |
 | `GET /api/accounts` | | Admin | zeigt alle Konten, siehe [Nutzer verwalten](#nutzer-verwalten) |
