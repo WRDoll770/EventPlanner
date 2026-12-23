@@ -52,8 +52,9 @@ const FILE: &str = "KLICKTEST_DATEI";
 /// Und diesen Ordner für das, was die App empfängt.
 const FOLDER: &str = "KLICKTEST_ORDNER";
 const CONTENT: &str = "Nur für den Klicktest erfunden.";
-/// Hier geht es nach dem Skript in Rust weiter.
+/// Hier und bei [`CRASH`] geht es nach dem Skript in Rust weiter.
 const SHARE: &str = "teilen";
+const CRASH: &str = "nach einem Absturz weiterarbeiten";
 const THUMBNAIL: &str = "Bild aus einem Video zeigen";
 /// Mehr darf die App für dieses Bild nicht laden, die Hälfte des Videos.
 const MOST_FOR_THUMBNAIL: u64 = 60 * 1024 * 1024;
@@ -65,6 +66,7 @@ const OLD_UPDATE: &str = "älteres Update nicht anbieten";
 const STEPS: &[(&str, &[&str])] = &[
     ("anlegen", &[include_str!("create.js")]),
     ("wiederfinden", &[include_str!("find.js")]),
+    (CRASH, &[include_str!("before_crash.js")]),
     ("verbinden", &[include_str!("connect.js")]),
     ("Dateien im Chat", &[include_str!("chat.js")]),
     ("3D-Modell vom Server", &[include_str!("model.js")]),
@@ -100,7 +102,7 @@ fn main() -> ExitCode {
     }
     let scripts = STEPS.iter().find(|(name, _)| *name == step);
     let (name, scripts) = scripts.expect("diesen Schritt gibt es nicht");
-    run_app(scripts, *name == SHARE)
+    run_app(name, scripts)
 }
 
 /// Jeder Schritt läuft in einem eigenen Prozess, wie nach echtem Beenden.
@@ -226,7 +228,7 @@ fn clear() -> ! {
     process::exit(0)
 }
 
-fn run_app(scripts: &'static [&'static str], shares: bool) -> ExitCode {
+fn run_app(step: &'static str, scripts: &'static [&'static str]) -> ExitCode {
     let system = System {
         open_browser,
         downloads: |_| Ok(env::var_os(DOWNLOADS).expect("Ordner für Downloads").into()),
@@ -250,11 +252,23 @@ fn run_app(scripts: &'static [&'static str], shares: bool) -> ExitCode {
             check_website(&app);
             let work = move |window: &WebviewWindow| {
                 drive(window, scripts)?;
-                if shares {
-                    run_next(window, include_str!("receive.js"))?;
-                    close_while_sharing(window)
-                } else {
-                    Ok(())
+                match step {
+                    SHARE => {
+                        run_next(window, include_str!("receive.js"))?;
+                        close_while_sharing(window)
+                    }
+                    // Nur dort weiß der Test, welcher Prozess das Fenster zeichnet.
+                    CRASH if cfg!(target_os = "linux") => {
+                        crash_display()?;
+                        run_script(
+                            window,
+                            &constants(),
+                            include_str!("after_crash.js"),
+                            false,
+                            LIMIT,
+                        )
+                    }
+                    _ => Ok(()),
                 }
             };
             thread::spawn(move || match work(&window) {
@@ -270,6 +284,25 @@ fn run_app(scripts: &'static [&'static str], shares: bool) -> ExitCode {
         .run(context())
         .expect("Start der App");
     ExitCode::SUCCESS
+}
+
+/// Beendet den Prozess wie bei einem Absturz, der das Fenster zeichnet. Er gehört direkt dieser App.
+fn crash_display() -> Result<(), String> {
+    let own = process::id().to_string();
+    let processes = fs::read_dir("/proc").map_err(|error| error.to_string())?;
+    let display = processes.flatten().find_map(|entry| {
+        // Zum Beispiel `42 (WebKitWebProces) S 7 …`, die 7 ist der Prozess darüber.
+        let stat = fs::read_to_string(entry.path().join("stat")).ok()?;
+        let (id, rest) = stat.split_once(" (WebKitWebProces) ")?;
+        (rest.split(' ').nth(1) == Some(&*own)).then(|| id.to_owned())
+    });
+    let display = display.ok_or("Kein Prozess von WebKit gefunden")?;
+    // `SEGV` finge WebKit ab, denn damit bemerkt es Fehler in WebAssembly.
+    let killed = Command::new("kill").args(["-KILL", &display]).status();
+    match killed {
+        Ok(status) if status.success() => Ok(()),
+        other => Err(format!("Prozess {display} läuft weiter: {other:?}")),
+    }
 }
 
 /// Als temporärer Server gibt die App ihre Oberfläche an Browser weiter.
