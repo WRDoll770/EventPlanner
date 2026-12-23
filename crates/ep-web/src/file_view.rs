@@ -131,7 +131,7 @@ impl Source {
 pub fn FileView(node: FileNode) -> impl IntoView {
     let state = app_state();
     let file = node.object;
-    let is_ready = is_at_server(file);
+    let is_ready = is_at_server(&node);
     let may_download = may_in(file.project, Permission::DownloadFiles);
     let name = shown_name(&node);
     let size = match node.kind {

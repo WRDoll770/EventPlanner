@@ -134,7 +134,8 @@ pub fn start(state: AppState, session: Session) {
     let (wake, wakes) = unbounded();
     outgoing.wake.set_value(Some(wake));
     Effect::new(move |_| {
-        if session.can_upload() {
+        // Bei jeder Änderung. Vielleicht geht jetzt auch eine größere Datei.
+        if session.can_send(0) {
             outgoing.wake();
         }
     });
@@ -156,12 +157,12 @@ async fn run(state: AppState, session: Session, account: Id, mut wakes: Unbounde
             let messages = outgoing.messages.read_untracked();
             messages
                 .iter()
-                .any(|message| !problems.contains_key(&message.id))
+                .any(|message| !problems.contains_key(&message.id) && can_go(session, message))
         };
         let mut pause = LOOK_EVERY;
-        if outgoing.reload().await.is_ok() && has_work() && untrack(|| session.can_upload()) {
+        if outgoing.reload().await.is_ok() && has_work() {
             let _lock = TabLock::acquire(&format!("event-planner-outgoing-{account}")).await;
-            if send_all(state).await {
+            if send_all(state, session).await {
                 next_pause = FIRST_PAUSE;
             } else {
                 pause = next_pause;
@@ -175,15 +176,26 @@ async fn run(state: AppState, session: Session, account: Id, mut wakes: Unbounde
     }
 }
 
+/// Kommen gerade alle Dateien dieser Nachricht zum Server?
+fn can_go(session: Session, message: &OutgoingMessage) -> bool {
+    untrack(|| session.can_send(largest_file(message)))
+}
+
+pub fn largest_file(message: &OutgoingMessage) -> u64 {
+    let sizes = message.files.iter().map(|file| file.data.size() as u64);
+    sizes.max().unwrap_or_default()
+}
+
 /// Sendet, was da ist. `false`, wenn es später weitergehen muss.
-async fn send_all(state: AppState) -> bool {
+async fn send_all(state: AppState, session: Session) -> bool {
     let outgoing = state.outgoing;
     // Ein anderer Tab kann inzwischen etwas erledigt haben.
     if outgoing.reload().await.is_err() {
         return false;
     }
     for message in outgoing.messages.get_untracked() {
-        if outgoing.problems.read_untracked().contains_key(&message.id) {
+        let has_problem = outgoing.problems.read_untracked().contains_key(&message.id);
+        if has_problem || !can_go(session, &message) {
             continue;
         }
         let result = send(state, &message).await;

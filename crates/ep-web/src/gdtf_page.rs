@@ -4,7 +4,10 @@ use ep_core::{Area, GdtfFile, GdtfFixture, GdtfMode, History, Id, Permission, Pr
 use leptos::prelude::*;
 
 use crate::{
-    files::{Download, DownloadHint, DownloadSource, Picker, UploadList, is_field_at_server},
+    files::{
+        Download, DownloadHint, DownloadSource, Picker, UploadList, is_content_at_server,
+        transfer_hint,
+    },
     format::{count, file_size},
     labels::{person_name, time_text},
     rights::{RightsHint, may},
@@ -100,16 +103,14 @@ pub fn GdtfPage() -> impl IntoView {
             <h1>"GDTF"</h1>
             <Show when=move || may_write.get()>
                 <Picker
-                    is_disabled=Signal::derive(move || !session.can_upload())
+                    is_disabled=Signal::derive(move || !session.can_send(0))
                     on_files=move |chosen| state.uploads.add_gdtf(state, session, chosen)
                 />
             </Show>
         </div>
         <RightsHint area=Area::Gdtf />
         <DownloadHint project=None read=Permission::ReadGdtf />
-        <p role="status" class="soft">
-            {move || obstacle(session.connection.get(), session.is_provisional.get())}
-        </p>
+        <p role="status" class="soft">{move || transfer_hint(session, obstacle)}</p>
         <UploadList project=None files=no_files />
         <Show
             when=move || !is_empty.get()
@@ -211,11 +212,11 @@ fn VersionRow(
     let object = GdtfFile::object(file.content);
     let name = version_name(&file);
     let full_name = format!("{}, {name}", file.details.title());
-    let size = file_size(file.content.size);
+    let bytes = file.content.size;
+    let size = file_size(bytes);
     let (author, added) = (file.author, time_text(file.added.time()));
     let added = move || format!("{added}, {}", person_name(&state.account.read(), author));
-    let is_ready = is_field_at_server(object, GdtfFile::field());
-    let is_online = Memo::new(move |_| session.connection.get() == Connection::Online);
+    let is_ready = is_content_at_server(object, GdtfFile::field(), bytes);
     let (may_delete, may_download) = (may(Permission::DeleteGdtf), may(Permission::DownloadFiles));
     let download_name = file.download_name().as_str().to_owned();
     let delete_label = format!("Löschen: {full_name}");
@@ -226,9 +227,10 @@ fn VersionRow(
                 <span>{size}</span>
                 <span>{added}</span>
                 {is_newest.then(|| view! { <span class="badge calm">"Neueste Fassung"</span> })}
-                <Show when=move || is_online.get() && may_download.get() && !is_ready.get()>
+                <Show when=move || session.can_load(bytes) && may_download.get() && !is_ready.get()>
                     <span>"Herunterladen geht, sobald der Server die Datei geprüft hat."</span>
                 </Show>
+                {move || session.too_large(bytes).map(|reason| view! { <span>{reason}</span> })}
             </div>
             <div class="row-actions">
                 <Download

@@ -9,19 +9,20 @@ use std::{net::IpAddr, sync::Arc, time::Duration};
 use axum::body::Bytes;
 use ep_core::TempShare;
 use ep_discovery::{Guest, GuestStream};
-use ep_share_relay::{Device, PasswordGate, Relay, is_valid_offer, safe_name};
+use ep_share_relay::{ConnectionId, Device, PasswordGate, Relay, is_valid_offer, safe_name};
 use ep_sync::temp_share::{
     DeviceMessage, Link, OfferedFile, Refusal, ServerMessage, ShareKey, lan_times, limits,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::{
     sync::{mpsc, watch},
-    time::{Instant, MissedTickBehavior, interval, sleep_until, timeout, timeout_at},
+    time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout, timeout_at},
 };
 use tokio_tungstenite::{
     accept_async_with_config,
     tungstenite::{Message, protocol::WebSocketConfig},
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     direct_share::{Sender, checksum},
@@ -31,6 +32,10 @@ use crate::{
 /// So lange darf ein Gerät fehlen, etwa beim Wechsel des WLANs. Laufende Downloads
 /// warten so lange.
 const DEVICE_GRACE: Duration = Duration::from_secs(60);
+/// Nach dem letzten Byte fragt eine App vielleicht noch nach einer Prüfsumme.
+const LAST_QUESTIONS: Duration = Duration::from_secs(5);
+/// So oft sieht der PC nach, ob die letzten Downloads fertig oder abgelaufen sind.
+const CHECK_LAST_DOWNLOADS: Duration = Duration::from_millis(250);
 const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -64,7 +69,10 @@ impl GuestShares {
 
     /// Bedient ein angenommenes Gerät, bis es zu lange weg ist oder gehen muss. Danach
     /// sind seine Tempshares beendet, auch wenn der Aufrufer vorher aufhört.
-    pub async fn serve(&self, guest: Guest) {
+    ///
+    /// Nach `closing` läuft nur noch zu Ende, was gerade jemand lädt, höchstens bis der
+    /// Tempshare abläuft.
+    pub async fn serve(&self, guest: Guest, closing: CancellationToken) {
         let Guest {
             pass,
             own_address,
@@ -85,6 +93,7 @@ impl GuestShares {
             may_share: pass.may_share_temporarily(),
             own_address: own_address.ip(),
             last_sign: Instant::now(),
+            closing,
         };
         let permit = stream.permit();
         tokio::select! {
@@ -103,6 +112,8 @@ struct Session<'a> {
     own_address: IpAddr,
     /// Das letzte Lebenszeichen des Geräts.
     last_sign: Instant,
+    /// Dieser PC ist nicht mehr der temporäre Server.
+    closing: CancellationToken,
 }
 
 impl Drop for Session<'_> {
@@ -117,7 +128,11 @@ impl Session<'_> {
         self.exchange(stream, messages).await;
         // Meldet es sich mit einer neuen Verbindung, gehen die Tempshares auf sie über.
         self.guests.relay.disconnect(self.device.connection);
-        sleep_until(self.last_sign + DEVICE_GRACE).await;
+        tokio::select! {
+            () = sleep_until(self.last_sign + DEVICE_GRACE) => {}
+            // Eine neue nimmt der PC dann nicht mehr an.
+            () = self.closing.cancelled() => {}
+        }
     }
 
     async fn exchange(
@@ -136,18 +151,25 @@ impl Session<'_> {
         let mut port = self.guests.port.clone();
         port.mark_changed();
         let own_address = self.own_address;
+        let closing = self.closing.clone();
+        let finishing = finish(self.guests, self.device.connection, &closing);
         // Senden und Empfangen laufen unabhängig, sonst könnten sich beide Seiten bei
         // vollen Puffern gegenseitig sperren.
         let sending = async {
             let mut ping = interval(lan_times::PING_EVERY);
             ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            let mut is_closing = false;
             loop {
                 let message = tokio::select! {
                     message = messages.recv() => match message {
                         Some(message) => Message::text(message.to_json()),
                         None => return,
                     },
-                    Ok(()) = port.changed() => {
+                    () = closing.cancelled(), if !is_closing => {
+                        is_closing = true;
+                        Message::text(ServerMessage::Closing.to_json())
+                    }
+                    Ok(()) = port.changed(), if !is_closing => {
                         let port = *port.borrow_and_update();
                         let address = port.map(|port| format!("http://{own_address}:{port}"));
                         Message::text(ServerMessage::LocalAddress { address }.to_json())
@@ -189,6 +211,7 @@ impl Session<'_> {
         tokio::select! {
             () = sending => {}
             () = receiving => {}
+            () = finishing => {}
         }
     }
 
@@ -201,9 +224,18 @@ impl Session<'_> {
                 files,
                 password,
                 duration_ms,
+                has_checksums,
             } => {
+                // Das Gerät hat es noch nicht erfahren. Beim Hauptserver meldet es ihn
+                // ohnehin an, und eine Absage hier könnte den Tempshare beenden.
+                if self.closing.is_cancelled() {
+                    return;
+                }
                 let duration = Duration::from_millis(duration_ms);
-                shared(key.link(), self.offer(&key, files, password, duration))
+                shared(
+                    key.link(),
+                    self.offer(&key, files, has_checksums, password, duration),
+                )
             }
             DeviceMessage::Extend { link, duration_ms } => {
                 let duration = Duration::from_millis(duration_ms);
@@ -231,6 +263,7 @@ impl Session<'_> {
         &self,
         key: &ShareKey,
         mut files: Vec<OfferedFile>,
+        has_checksums: bool,
         password: Option<String>,
         duration: Duration,
     ) -> Result<u64, Refusal> {
@@ -245,7 +278,7 @@ impl Session<'_> {
         }
         let relay = &self.guests.relay;
         let link = key.link();
-        if let Some(resumed) = relay.resume(&self.device, link, &files) {
+        if let Some(resumed) = relay.resume(&self.device, link, &files, has_checksums) {
             let remaining = Duration::from_millis(resumed?);
             // Vielleicht hat die Person inzwischen über den Hauptserver verlängert.
             let missing = duration.saturating_sub(remaining);
@@ -260,7 +293,25 @@ impl Session<'_> {
         rules
             .extend_approved(now, duration)
             .map_err(|_| Refusal::BadOffer)?;
-        relay.insert(&self.device, link, files, gate, rules)
+        relay.insert(&self.device, link, files, has_checksums, gate, rules)
+    }
+}
+
+/// Lässt nach `closing` zu Ende laufen, was gerade jemand lädt.
+async fn finish(guests: &GuestShares, connection: ConnectionId, closing: &CancellationToken) {
+    closing.cancelled().await;
+    let relay = &guests.relay;
+    relay.close(connection);
+    guests.changed.send_replace(());
+    let mut last_use = None;
+    loop {
+        relay.stop_expired(connection);
+        if relay.is_in_use(connection) {
+            last_use = Some(Instant::now());
+        } else if last_use.is_none_or(|last| last.elapsed() >= LAST_QUESTIONS) {
+            return;
+        }
+        sleep(CHECK_LAST_DOWNLOADS).await;
     }
 }
 

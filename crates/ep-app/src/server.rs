@@ -2,19 +2,19 @@
 
 use std::{collections::BTreeMap, ops::Range, sync::Arc, time::Duration};
 
-use ep_core::{ContentPurpose, GdtfFile, Id, ObjectRef};
+use ep_core::{ContentPurpose, GdtfFile, Id, LARGEST_BRIDGED_FILE, ObjectRef};
 use ep_json::{Absence, RightsByProject, ServerAnswer, ServerRequest};
 use ep_store::ContentHash;
 use reqwest::{
     Client, ClientBuilder, Method, RequestBuilder, Response, StatusCode, Url,
-    header::{CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, RANGE, SET_COOKIE},
+    header::{CONTENT_RANGE, CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, RANGE, SET_COOKIE},
     redirect::Policy,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::{
     AppError,
-    detour::{CurrentWay, Proxy},
+    detour::{CurrentWay, Proxy, Through},
     media::MediaFile,
     saved::SavedAccount,
 };
@@ -31,6 +31,8 @@ const SILENCE: Duration = Duration::from_secs(60);
 /// Mehr nimmt die App nicht an. Listen von Personen sind viel
 /// kleiner, und größere Bilder zeigt der Chat nicht von selbst.
 const LARGEST_ANSWER: usize = 16 * 1024 * 1024;
+/// Hier nimmt der Server Dateien an.
+const UPLOAD: &str = "/api/files/upload";
 /// So nennt der Server das Cookie der Sitzung.
 const SESSION_COOKIE: &str = "__Host-ep_session";
 
@@ -40,14 +42,42 @@ pub struct Http {
     /// Fehlt, wenn dieser Rechner den Proxy dafür nicht zulässt. Dann bleibt nur der
     /// direkte Weg.
     detour: Option<Detour>,
+    /// Der Weg über das Gerät einer anderen Person.
+    bridge: Option<Detour>,
 }
 
 #[derive(Clone)]
 struct Detour {
     client: Client,
     way: CurrentWay,
+    through: Through,
     /// Läuft, solange es jemanden gibt, der ihn braucht.
     _proxy: Arc<Proxy>,
+}
+
+impl Detour {
+    /// `None`, wenn dieser Rechner den Proxy dafür nicht zulässt.
+    async fn new(way: CurrentWay, through: Through) -> Result<Option<Self>, AppError> {
+        let Ok(proxy) = Proxy::start(way.clone(), through).await else {
+            return Ok(None);
+        };
+        let secret = HeaderValue::from_str(proxy.secret()).expect("nur einfache Zeichen");
+        let to_proxy = reqwest::Proxy::https(proxy.url())
+            .map_err(AppError::Http)?
+            .custom_http_auth(secret);
+        // Offene Verbindungen gelten nur für ihren Weg. Darum hat jeder einen eigenen.
+        let client = client().proxy(to_proxy).build().map_err(AppError::Http)?;
+        Ok(Some(Self {
+            client,
+            way,
+            through,
+            _proxy: Arc::new(proxy),
+        }))
+    }
+
+    fn is_open(&self) -> bool {
+        self.way.through(self.through).is_some()
+    }
 }
 
 pub struct Reply {
@@ -82,35 +112,32 @@ struct PersonInfo {
 }
 
 impl Http {
-    /// Fragt über den festgelegten PC, sobald `way` das zulässt.
+    /// Fragt über andere Geräte, sobald `way` das zulässt.
     pub async fn new(way: CurrentWay) -> Result<Self, AppError> {
         let direct = client().build().map_err(AppError::Http)?;
-        let detour = match Proxy::start(way.clone()).await {
-            Ok(proxy) => {
-                let secret = HeaderValue::from_str(proxy.secret()).expect("nur einfache Zeichen");
-                let through = reqwest::Proxy::https(proxy.url())
-                    .map_err(AppError::Http)?
-                    .custom_http_auth(secret);
-                // Offene Verbindungen gelten nur für ihren Weg. Darum gibt es zwei.
-                let client = client().proxy(through).build().map_err(AppError::Http)?;
-                Some(Detour {
-                    client,
-                    way,
-                    _proxy: Arc::new(proxy),
-                })
-            }
-            Err(_) => None,
-        };
-        Ok(Self { direct, detour })
+        let detour = Detour::new(way.clone(), Through::Pc).await?;
+        let bridge = Detour::new(way, Through::Bridge).await?;
+        Ok(Self {
+            direct,
+            detour,
+            bridge,
+        })
     }
 
     /// Unverschlüsselt geht nichts über ein anderes Gerät.
     fn client(&self, url: &Url) -> &Client {
         match &self.detour {
-            Some(detour) if url.scheme() == "https" && detour.way.detour().is_some() => {
-                &detour.client
-            }
+            Some(detour) if url.scheme() == "https" && detour.is_open() => &detour.client,
             _ => &self.direct,
+        }
+    }
+
+    /// Wie [`Self::client`], für alles rund um Dateien. Der zweite Wert sagt, ob es dabei
+    /// eine Grenze für die Größe gibt.
+    fn client_for_files(&self, url: &Url) -> (&Client, bool) {
+        match &self.bridge {
+            Some(bridge) if url.scheme() == "https" && bridge.is_open() => (&bridge.client, true),
+            _ => (self.client(url), false),
         }
     }
 
@@ -128,7 +155,16 @@ impl Http {
             "DELETE" => Method::DELETE,
             _ => return Err(AppError::InvalidRequest),
         };
-        let mut sending = with_session(self.client(&url).request(method, url), session)?;
+        let client = if url.path() == UPLOAD {
+            let (client, is_limited) = self.client_for_files(&url);
+            if is_limited {
+                check_size(request.body.as_deref().and_then(announced_size))?;
+            }
+            client
+        } else {
+            self.client(&url)
+        };
+        let mut sending = with_session(client.request(method, url), session)?;
         if let Some(body) = request.body {
             sending = sending.header(CONTENT_TYPE, "application/json").body(body);
         }
@@ -144,7 +180,12 @@ impl Http {
         bytes: Vec<u8>,
     ) -> Result<ServerAnswer, AppError> {
         let url = api_url(server, path).ok_or(AppError::InvalidRequest)?;
-        let sending = with_session(self.client(&url).put(url), Some(session))?
+        let (client, is_limited) = self.client_for_files(&url);
+        if is_limited {
+            let size = url.query_pairs().find(|(name, _)| name == "size");
+            check_size(size.and_then(|(_, size)| size.parse().ok()))?;
+        }
+        let sending = with_session(client.put(url), Some(session))?
             .header(CONTENT_TYPE, "application/octet-stream")
             .timeout(TRANSFER_TIMEOUT)
             .body(bytes);
@@ -228,14 +269,22 @@ impl Http {
             MediaFile::Attachment { message, number } => attachment_path(message, number, show),
         };
         let url = api_url(server, &path).ok_or(AppError::InvalidRequest)?;
-        let response = with_session(self.client(&url).get(url), Some(session))?
+        let (client, is_limited) = self.client_for_files(&url);
+        let response = with_session(client.get(url), Some(session))?
             .header(RANGE, format!("bytes={first}-{last}"))
             .timeout(TRANSFER_TIMEOUT)
             .send()
             .await
             .map_err(AppError::Http)?;
         match response.status() {
-            StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE => Ok(response),
+            StatusCode::PARTIAL_CONTENT => {
+                if is_limited {
+                    // Es zählt die ganze Datei, sonst käme sie Stück für Stück doch durch.
+                    check_size(whole_size(response.headers()))?;
+                }
+                Ok(response)
+            }
+            StatusCode::RANGE_NOT_SATISFIABLE => Ok(response),
             status => Err(refusal(status)),
         }
     }
@@ -271,13 +320,20 @@ impl Http {
 
     async fn content(&self, server: &str, session: &str, path: &str) -> Result<Response, AppError> {
         let url = api_url(server, path).ok_or(AppError::InvalidRequest)?;
-        let response = with_session(self.client(&url).get(url), Some(session))?
+        let (client, is_limited) = self.client_for_files(&url);
+        let response = with_session(client.get(url), Some(session))?
             .timeout(DOWNLOAD_TIMEOUT)
             .send()
             .await
             .map_err(AppError::Http)?;
         match response.status() {
-            StatusCode::OK => Ok(response),
+            StatusCode::OK => {
+                if is_limited {
+                    // Der Rest kommt dann nicht mehr, denn die Verbindung endet hier.
+                    check_size(response.content_length())?;
+                }
+                Ok(response)
+            }
             status => Err(refusal(status)),
         }
     }
@@ -320,6 +376,17 @@ impl Http {
         }
         self.get::<ServerInfo>(server, None, "api/server").await?;
         Ok(())
+    }
+
+    /// Die Adresse des Anmeldedienstes. `None`, wenn keiner eingerichtet ist oder der
+    /// Server sie noch nicht nennt.
+    pub async fn login_service(&self, server: &str) -> Result<Option<String>, AppError> {
+        #[derive(Deserialize)]
+        struct ServerInfo {
+            login_service: Option<String>,
+        }
+        let info: ServerInfo = self.get(server, None, "api/server").await?;
+        Ok(info.login_service)
     }
 
     /// Wer mit `session` angemeldet ist, mit den Namen aller Personen. `None`,
@@ -444,6 +511,31 @@ impl Http {
     ) -> Result<T, AppError> {
         parse(self.send(server, session, request).await?.answer)
     }
+}
+
+/// Geht eine Datei dieser Größe über das Gerät einer anderen Person? Sagt niemand, wie
+/// groß sie ist, dann nicht.
+fn check_size(size: Option<u64>) -> Result<(), AppError> {
+    match size {
+        Some(size) if size <= LARGEST_BRIDGED_FILE => Ok(()),
+        _ => Err(AppError::WaitsForInternet),
+    }
+}
+
+/// Wie groß die Datei ist, von der eine Antwort nur einen Teil enthält.
+fn whole_size(headers: &HeaderMap) -> Option<u64> {
+    let range = headers.get(CONTENT_RANGE)?.to_str().ok()?;
+    range.split_once('/')?.1.parse().ok()
+}
+
+/// Die Größe aus der Anfrage, mit der das Hochladen beginnt.
+fn announced_size(body: &str) -> Option<u64> {
+    #[derive(Deserialize)]
+    struct Upload {
+        size: u64,
+    }
+    let upload: Upload = serde_json::from_str(body).ok()?;
+    Some(upload.size)
 }
 
 fn attachment_path(message: Id, number: usize, purpose: ContentPurpose) -> String {
@@ -603,6 +695,28 @@ mod tests {
         ] {
             assert_eq!(url(foreign), None, "{foreign}");
         }
+    }
+
+    #[test]
+    fn only_small_files_with_a_known_size_go_over_other_devices() {
+        assert!(check_size(Some(0)).is_ok());
+        assert!(check_size(Some(LARGEST_BRIDGED_FILE)).is_ok());
+        for size in [Some(LARGEST_BRIDGED_FILE + 1), Some(u64::MAX), None] {
+            assert!(matches!(check_size(size), Err(AppError::WaitsForInternet)));
+        }
+        assert_eq!(announced_size(r#"{"hash":"ab","size":12}"#), Some(12));
+        for unclear in ["", "{}", r#"{"size":-1}"#, r#"{"size":"12"}"#] {
+            assert_eq!(announced_size(unclear), None);
+        }
+        let size = |range| {
+            let range = HeaderValue::from_static(range);
+            whole_size(&[(CONTENT_RANGE, range)].into_iter().collect())
+        };
+        assert_eq!(size("bytes 0-9/12"), Some(12));
+        for unclear in ["bytes 0-9/*", "bytes 0-9", ""] {
+            assert_eq!(size(unclear), None);
+        }
+        assert_eq!(whole_size(&HeaderMap::new()), None);
     }
 
     #[test]

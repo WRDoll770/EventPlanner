@@ -268,6 +268,7 @@ progress { width: 100%; height: 10px; accent-color: var(--main); }
 .assumptions p { flex: 1 1 280px; }
 .push { display: grid; gap: 12px; justify-items: start; padding: 12px 16px; border-radius: 10px; background: var(--panel); }
 .push p { max-width: 68ch; }
+.push ul { display: grid; gap: 8px; margin: 8px 0 0; padding-left: 20px; list-style: disc; }
 .push details[open] summary { margin-bottom: 8px; }
 .push details p { margin-bottom: 8px; }
 .issue { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 12px; padding: 10px; border-bottom: 1px solid var(--line); }
@@ -587,6 +588,8 @@ button.row:hover { background: var(--panel); }
 .firewall-hint ul { display: grid; gap: 8px; margin: 8px 0 0; padding-left: 20px; list-style: disc; }
 .share progress { margin: 6px 0; }
 .share h3 { padding-bottom: 8px; }
+.field > b { font-weight: 550; font-size: 15px; }
+.receive-folder { overflow-wrap: anywhere; }
 @media (max-width: 600px) {
   .share { padding: 16px 14px; }
   .share-actions .button { flex: 1 1 140px; }

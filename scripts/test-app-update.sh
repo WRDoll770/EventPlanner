@@ -61,7 +61,7 @@ cargo build --locked -p ep-app --features update-test,custom-protocol --example 
 
 case $kinds in
     appimage,deb)
-        run=(xvfb-run --auto-servernum "--server-args=-screen 0 1280x1024x24 -noreset" "${run[@]}")
+        run=(xvfb-run --auto-servernum "--server-args=-screen 0 1280x1024x24 -noreset" dbus-run-session -- "${run[@]}")
         app=$folder/app.AppImage
         cp "$folder"/old/*.AppImage "$app"
         chmod +x "$app"

@@ -19,6 +19,7 @@ use crate::{
     browser::{blob, sleep},
     file_view::{open_view, preview},
     files::is_at_server,
+    session::{Connection, use_session},
     state::app_state,
 };
 
@@ -26,8 +27,10 @@ use crate::{
 const SIZE: f64 = 144.0;
 
 /// So oft und in diesem Abstand sieht die Liste nach, ob ein Video schon ein Bild hat.
-const FRAME_TRIES: usize = 20;
-const FRAME_PAUSE: Duration = Duration::from_millis(250);
+/// Solange lädt der Browser weiter, `WebKitGTK` in der Desktop-App rund 40 MB in jeder
+/// Sekunde. Deshalb ist der Abstand kurz.
+const FRAME_TRIES: usize = 200;
+const FRAME_PAUSE: Duration = Duration::from_millis(25);
 
 /// Was schon verkleinert ist, solange die Dateiseite offen ist. Die Liste entsteht bei
 /// jeder Änderung neu und lüde sonst alles noch einmal.
@@ -61,10 +64,11 @@ impl Thumbnails {
 #[component]
 pub fn FileThumbnail(node: FileNode) -> impl IntoView {
     let state = app_state();
+    let session = use_session();
     let thumbnails = expect_context::<Thumbnails>();
     let frame = NodeRef::<html::Div>::new();
     let is_visible = seen(frame);
-    let is_ready = is_at_server(node.object);
+    let is_ready = is_at_server(&node);
     let found = preview(&node);
     let name = node.name.rsplit_once('.');
     let ending = name
@@ -83,7 +87,9 @@ pub fn FileThumbnail(node: FileNode) -> impl IntoView {
                 picture.set(known);
                 return;
             }
-            if !is_ready || is_loading.get_value() {
+            // Über das Gerät einer anderen Person kostet jedes Bild deren Datenvolumen.
+            let is_direct = session.connection.get() == Connection::Online;
+            if !is_ready || !is_direct || is_loading.get_value() {
                 return;
             }
             match found {

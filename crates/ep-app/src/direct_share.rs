@@ -3,13 +3,15 @@
 //!
 //! Erreichbar sind nur die Seiten der laufenden Tempshares und ihre Dateien. Sie
 //! kommen aus `ep-share-relay`, genau wie beim Hauptserver. Ob geteilt werden darf
-//! und bis wann, entscheidet weiterhin er, ohne ihn der temporäre Server. Siehe `docs/ARCHITEKTUR.md`, „Tempshare“.
+//! und bis wann, entscheidet weiterhin er, ohne ihn der temporäre Server. Andere Apps
+//! laden hier verschlüsselt, Browser nicht, siehe `entrance.rs`. Siehe
+//! `docs/ARCHITEKTUR.md`, „Tempshare“.
 
 use std::{
     collections::HashMap,
     future::pending,
     io,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr},
     sync::Arc,
     time::Duration,
 };
@@ -26,7 +28,8 @@ use axum::{
 };
 use ep_core::{Id, TempShare, WallTime};
 use ep_share_relay::{
-    Device, FILE, Host, Owner, PAGE, PasswordGate, Relay, download, enter_password, safe_name, show,
+    self as share_relay, CHECKSUM, Device, FILE, Host, Owner, PAGE, PasswordGate, Relay, download,
+    enter_password, safe_name, show,
 };
 use ep_sync::{
     client::DirectShares,
@@ -40,7 +43,12 @@ use tokio::{
     time::{MissedTickBehavior, interval, sleep},
 };
 
-use crate::{LocalNetwork, OwnNetwork, guest_shares::GuestShares, workspace::local_time};
+use crate::{
+    LocalNetwork, OwnNetwork,
+    entrance::{Entrance, Visitor},
+    guest_shares::GuestShares,
+    workspace::local_time,
+};
 
 /// Fest, damit ein Code nach dem Verlängern noch stimmt und eine Ausnahme in der
 /// Firewall beim nächsten Mal weiter passt. Ist er belegt, nimmt die App irgendeinen
@@ -159,11 +167,16 @@ impl Access {
             }
         }
         // Dazu gehört auch, was andere Geräte über diesen Rechner teilen. Das gibt es
-        // nur, solange er der temporäre Server ist.
-        let last = self.relay.open_until();
-        // Bekommt der Server eine Adresse im lokalen Netz, geht der Zugang zu.
-        // Laufende Downloads werden trotzdem fertig.
-        last.filter(|until| *until > local_time() && self.shares.are_needed())
+        // nur, solange er der temporäre Server ist, und danach, bis die letzten
+        // Downloads fertig sind.
+        let last = if self.shares.are_needed() {
+            self.relay.open_until()
+        } else {
+            // Bekommt der Server eine Adresse im lokalen Netz, geht der Zugang für
+            // Eigenes zu. Laufende Downloads werden trotzdem fertig.
+            self.relay.closing_until()
+        };
+        last.filter(|until| *until > local_time())
     }
 
     fn offer(&self, share: Approved) -> bool {
@@ -181,7 +194,10 @@ impl Access {
             access: checksum(&password.access),
         });
         let rules = TempShare::approved(local_time(), until, gate.is_some());
-        let result = self.relay.insert(&self.device, link, files, gate, rules);
+        // Hier antwortet diese App selbst.
+        let has_checksums = true;
+        let relay = &self.relay;
+        let result = relay.insert(&self.device, link, files, has_checksums, gate, rules);
         result.is_ok()
     }
 }
@@ -231,7 +247,8 @@ impl Running {
                 *open = port;
                 is_new
             });
-            let access = door.as_ref().map(Door::describe);
+            let is_needed = self.access.shares.are_needed();
+            let access = door.as_ref().filter(|_| is_needed).map(Door::describe);
             self.access.shares.show_access(access);
             tokio::select! {
                 changed = overview.changed() => if changed.is_err() { return },
@@ -249,22 +266,34 @@ impl Running {
     }
 
     fn answer(&self, message: &ServerMessage, reading: &mut JoinSet<()>) {
-        let ServerMessage::Read {
+        let (ServerMessage::Read {
             request,
             link,
             file,
             start,
             length,
-        } = *message
+        }
+        | ServerMessage::Checksum {
+            request,
+            link,
+            file,
+            start,
+            length,
+        }) = *message
         else {
             self.access.shares.show_download(message);
             return;
         };
+        let wants_content = matches!(message, ServerMessage::Read { .. });
         let shares = self.access.shares.clone();
         let relay = Arc::clone(&self.access.relay);
         let connection = self.access.device.connection;
         reading.spawn(async move {
-            let part = shares.read(link, file, start, length).await;
+            let part = if wants_content {
+                shares.read(link, file, start, length).await
+            } else {
+                shares.checksum(link, file, start, length).await
+            };
             let part = part.map(|(stamp, content)| (stamp, Bytes::from(content)));
             relay.answer(connection, request, part);
         });
@@ -280,12 +309,14 @@ impl Running {
         let (close, closed) = oneshot::channel();
         let (visitor, visitors) = watch::channel(None);
         let router = router(Arc::clone(&self.access.relay), Arc::new(visitor));
+        let relay = Arc::clone(&self.access.relay);
+        let entrance = Entrance::new(listener, move || relay.all_links());
         tokio::spawn(async move {
-            let service = router.into_make_service_with_connect_info::<SocketAddr>();
+            let service = router.into_make_service_with_connect_info::<Visitor>();
             // Danach nimmt der Rechner sofort nichts Neues mehr an. Laufende
             // Downloads dürfen nach dem Ablauf noch fertig werden.
             let stopping = async { drop(closed.await) };
-            let _ = serve(listener, service)
+            let _ = serve(entrance, service)
                 .with_graceful_shutdown(stopping)
                 .await;
         });
@@ -384,6 +415,7 @@ fn router(relay: Arc<Relay<Sender>>, visitor: Arc<watch::Sender<Option<IpAddr>>>
     Router::new()
         .route(PAGE, get(show::<Website>).post(enter_password::<Website>))
         .route(FILE, get(download::<Website>))
+        .route(CHECKSUM, get(share_relay::checksum::<Website>))
         .fallback(async || StatusCode::NOT_FOUND)
         .layer(from_fn_with_state(visitor, notice))
         .with_state(Website(relay))
@@ -391,7 +423,7 @@ fn router(relay: Arc<Relay<Sender>>, visitor: Arc<watch::Sender<Option<IpAddr>>>
 
 async fn notice(
     State(visitor): State<Arc<watch::Sender<Option<IpAddr>>>>,
-    ConnectInfo(from): ConnectInfo<SocketAddr>,
+    ConnectInfo(Visitor(from)): ConnectInfo<Visitor>,
     request: Request,
     next: Next,
 ) -> Response {

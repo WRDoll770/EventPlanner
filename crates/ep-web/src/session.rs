@@ -102,6 +102,9 @@ pub struct Session {
     pub problem: RwSignal<Option<String>>,
     /// Nur in der Desktop-App. Im Browser bleibt es beim Hauptserver.
     pub temp_server: RwSignal<TempServer>,
+    /// Bis zu dieser Größe gehen Dateien über das Gerät einer anderen Person, während
+    /// alles andere auf eigenes Internet wartet. `None`, wenn es darüber keine gibt.
+    pub file_limit: RwSignal<Option<u64>>,
     /// Nur bei Admins und erst, wenn der Server geantwortet hat.
     pub backups: RwSignal<Option<BackupReport>>,
 }
@@ -111,6 +114,40 @@ impl Session {
     /// nicht.
     pub fn can_upload(&self) -> bool {
         self.connection.get() == Connection::Online && !self.is_provisional.get()
+    }
+
+    /// Kommt eine Datei dieser Größe gerade vom Server hierher?
+    pub fn can_load(&self, size: u64) -> bool {
+        self.connection.get() == Connection::Online
+            || self.file_limit.get().is_some_and(|limit| size <= limit)
+    }
+
+    /// Wie [`Self::can_upload`], für eine Datei dieser Größe.
+    pub fn can_send(&self, size: u64) -> bool {
+        self.can_load(size) && !self.is_provisional.get()
+    }
+
+    /// Was für Dateien gilt, solange alles andere auf eigenes Internet wartet.
+    pub fn limit_hint(&self) -> Option<String> {
+        let limit = megabytes_limit(self.file_limit.get()?);
+        let uploads = if self.is_provisional.get() {
+            " Hochladen geht erst wieder, wenn Server 1 zurück ist."
+        } else {
+            ""
+        };
+        Some(format!(
+            "Du arbeitest über ein anderes Gerät. Dateien bis {limit} gehen darüber, größere \
+             warten, bis dieses Gerät selbst Internet hat.{uploads}"
+        ))
+    }
+
+    /// Warum eine Datei dieser Größe gerade wartet, obwohl kleinere gehen.
+    pub fn too_large(&self, size: u64) -> Option<String> {
+        let limit = self.file_limit.get().filter(|limit| size > *limit)?;
+        let limit = megabytes_limit(limit);
+        Some(format!(
+            "Größer als {limit}. Geht, sobald dieses Gerät selbst Internet hat."
+        ))
     }
 
     /// `None` heißt, dass es keinen Server gibt.
@@ -144,6 +181,7 @@ impl Session {
             account: StoredValue::new(account),
             problem: RwSignal::new(None),
             temp_server: RwSignal::new(TempServer::default()),
+            file_limit: RwSignal::new(None),
             backups: RwSignal::new(None),
         }
     }
@@ -269,6 +307,11 @@ impl Session {
             self.accesses.set(accesses);
         }
     }
+}
+
+/// Eine Grenze in ganzen Megabyte, zum Beispiel „10 MB“.
+pub fn megabytes_limit(bytes: u64) -> String {
+    format!("{} MB", bytes / 1_000_000)
 }
 
 pub fn use_session() -> Session {

@@ -9,7 +9,9 @@ const PEOPLE = {
 const idOf = (name) => Object.keys(PEOPLE).find((id) => PEOPLE[id] === name);
 
 /** Führt `work` in der Datenbank der Seite aus und wartet, bis alles gespeichert ist. */
-const inDatabase = (page, work, data) => page.evaluate(([work, data]) => new Promise((resolve, reject) => {
+const inDatabase = (page, work, data) => page.evaluate(`(${run})(${JSON.stringify(data ?? null)}, (stores, data, done) => { ${work} })`);
+// Als Text, weil die Seite selbst keinen Text als Code ausführen darf.
+const run = (data, work) => new Promise((resolve, reject) => {
   const opening = indexedDB.open("event-planner");
   opening.onerror = reject;
   opening.onsuccess = () => {
@@ -17,9 +19,9 @@ const inDatabase = (page, work, data) => page.evaluate(([work, data]) => new Pro
     let result;
     transaction.oncomplete = () => { opening.result.close(); resolve(result); };
     transaction.onabort = reject;
-    new Function("stores", "data", "done", work)((name) => transaction.objectStore(name), data, (value) => { result = value; });
+    work((name) => transaction.objectStore(name), data, (value) => { result = value; });
   };
-}), [work, data]);
+});
 
 /** Trägt ein, was sonst die Anmeldung einträgt, und lädt neu. */
 async function signIn(page, name, mayResolve) {

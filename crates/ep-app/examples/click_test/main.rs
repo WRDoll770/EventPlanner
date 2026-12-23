@@ -2,8 +2,9 @@
 //!
 //! Er legt ohne Server ein Projekt an, schließt die App, startet sie neu und
 //! sucht das Projekt. Danach verbindet er sie mit einem Server auf diesem
-//! Rechner, übergibt das Projekt, sieht ein PDF an, spielt eine große Tonaufnahme ab, zeigt in der
-//! Dateiliste ein Bild aus einem Video, teilt eine Datei auch mit geschlossenem Fenster,
+//! Rechner, übergibt das Projekt, sieht ein PDF an, spielt eine große Tonaufnahme ab,
+//! zeigt in der Dateiliste ein Bild aus einem Video, teilt eine Datei auch mit
+//! geschlossenem Fenster, empfängt sie selbst wieder,
 //! meldet sich ab und über einen nachgebauten Anmeldedienst wieder an. Den Browser
 //! ersetzt er dabei. Gefälschte und ältere Updates muss sie ablehnen. Außerdem prüft
 //! er, dass die Oberfläche sonst nichts darf. Aufruf siehe `README.md`. Die Daten
@@ -48,6 +49,8 @@ const PACKAGE: &str = "Paket";
 const DOWNLOADS: &str = "KLICKTEST_DOWNLOADS";
 /// Diese Datei wählt der Test an Stelle der Person aus.
 const FILE: &str = "KLICKTEST_DATEI";
+/// Und diesen Ordner für das, was die App empfängt.
+const FOLDER: &str = "KLICKTEST_ORDNER";
 const CONTENT: &str = "Nur für den Klicktest erfunden.";
 /// Hier geht es nach dem Skript in Rust weiter.
 const SHARE: &str = "teilen";
@@ -106,6 +109,7 @@ fn run_all() -> ExitCode {
     // Der Server läuft hier weiter, während die App neu startet.
     let folder = TempDir::new().expect("Ordner für den Server");
     let downloads = TempDir::new().expect("Ordner für Downloads");
+    let received = TempDir::new().expect("Ordner für Empfangenes");
     let runtime = Runtime::new().expect("Laufzeit");
     let issuer = runtime.block_on(start_provider());
     let mut server = runtime.block_on(TestServer::start_with_provider(
@@ -140,6 +144,7 @@ fn run_all() -> ExitCode {
             .env(RELEASE, current)
             .env(DOWNLOADS, downloads.path())
             .env(FILE, &file)
+            .env(FOLDER, received.path())
             .status()
             .expect("Start");
         if !status.success() {
@@ -148,11 +153,16 @@ fn run_all() -> ExitCode {
         }
         if name == THUMBNAIL {
             let loaded = server.file_bytes.load(Ordering::Relaxed) - before;
+            println!("Für das Bild geladen: {loaded} Bytes");
             assert!(loaded > 0, "Das Bild kommt nicht vom Server");
             assert!(loaded <= MOST_FOR_THUMBNAIL, "{loaded} Bytes geladen");
         }
         println!("„{name}“ hat geklappt.");
     }
+    let kept = fs::read_to_string(received.path().join("Lageplan.txt")).expect("empfangene Datei");
+    assert_eq!(kept, CONTENT);
+    let count = fs::read_dir(received.path()).expect("Ordner").count();
+    assert_eq!(count, 1, "etwas blieb liegen oder wurde nicht gelöscht");
     let plan: Vec<u8> = (0..1_500_000).map(|index| (index % 251) as u8).collect();
     for name in ["Plan_ Licht.pdf", "Plan_ Licht (2).pdf"] {
         let saved = fs::read(downloads.path().join(name)).expect("heruntergeladene Datei");
@@ -227,6 +237,7 @@ fn run_app(scripts: &'static [&'static str], shares: bool) -> ExitCode {
             Ok(title == "angeklickt" && text == "<b>Text</b>")
         },
         choose_files: |_| Some(vec![PathBuf::from(env::var_os(FILE)?)]),
+        choose_folder: |_| Some(PathBuf::from(env::var_os(FOLDER)?)),
         updates: Updates {
             key: Some(UPDATE_KEY.trim()),
             current: env::var(RELEASE).ok().and_then(|text| text.parse().ok()),
@@ -240,6 +251,7 @@ fn run_app(scripts: &'static [&'static str], shares: bool) -> ExitCode {
             let work = move |window: &WebviewWindow| {
                 drive(window, scripts)?;
                 if shares {
+                    run_next(window, include_str!("receive.js"))?;
                     close_while_sharing(window)
                 } else {
                     Ok(())

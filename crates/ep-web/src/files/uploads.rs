@@ -82,6 +82,12 @@ pub struct Upload {
     details: ArcStoredValue<Option<GdtfDetails>>,
 }
 
+impl Upload {
+    pub fn size(&self) -> u64 {
+        self.data.size() as u64
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Uploads {
     // Dateien des Browsers sind an diesen Thread gebunden.
@@ -131,11 +137,8 @@ impl Uploads {
     /// der Seite nach.
     pub fn start(self, state: AppState, session: Session) {
         Effect::new(move |_| {
-            if session.can_upload() {
-                self.go_on(state, session);
-            } else {
-                self.wait();
-            }
+            self.wait(session);
+            self.go_on(state, session);
         });
         let warning = window_event_listener(ev::beforeunload, move |event| {
             // Nach dem Abmelden lädt die Seite neu, dann ist nichts mehr zu retten.
@@ -248,10 +251,13 @@ impl Uploads {
 
     /// Hört ohne Verbindung sofort auf. Sonst hinge der angefangene Teil bis zum
     /// Ablauf seiner Frist, auch wenn der Server längst wieder da ist.
-    fn wait(self) {
+    fn wait(self, session: Session) {
+        // Auch ohne Dateien soll der Aufrufer von jeder Änderung erfahren.
+        session.can_send(0);
         let all = self.all.read_untracked();
         for upload in all.iter() {
-            if matches!(upload.status.get_untracked(), Status::Running(_)) {
+            let is_running = matches!(upload.status.get_untracked(), Status::Running(_));
+            if is_running && !session.can_send(upload.size()) {
                 upload.status.set(Status::Waiting);
                 self.interrupt(upload.id);
             }
@@ -275,11 +281,13 @@ impl Uploads {
         });
     }
 
-    fn next(self) -> Option<Upload> {
+    /// Die nächste Datei, die gerade gehen kann.
+    fn next(self, session: Session) -> Option<Upload> {
         let all = self.all.read_untracked();
-        let mut waiting = all
-            .iter()
-            .filter(|upload| upload.status.get_untracked() == Status::Waiting);
+        let mut waiting = all.iter().filter(|upload| {
+            upload.status.get_untracked() == Status::Waiting
+                && untrack(|| session.can_send(upload.size()))
+        });
         waiting.next().cloned()
     }
 
@@ -290,9 +298,7 @@ impl Uploads {
         self.is_running.set_value(true);
         spawn_local(async move {
             let mut pause = FIRST_PAUSE;
-            while untrack(|| session.can_upload())
-                && let Some(upload) = self.next()
-            {
+            while let Some(upload) = self.next(session) {
                 let (work, handle) = abortable(send(state, upload.clone()));
                 self.current.set_value(Some((upload.id, handle)));
                 let result = work.await;

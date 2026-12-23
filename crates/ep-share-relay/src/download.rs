@@ -34,7 +34,7 @@ use crate::{
 };
 
 /// So lange darf das Gerät vor dem Beginn brauchen, um die Datei zu öffnen.
-const START_TIMEOUT: Duration = Duration::from_secs(60);
+pub const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// So lange darf ein einzelnes Stück dauern, beim Gerät und beim Empfänger. Lang
 /// genug für viele gleichzeitige Downloads über eine langsame Leitung.
 const STALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -120,7 +120,7 @@ async fn begin<H: Host>(
 }
 
 /// Ändert sich mit jeder Änderung der Datei.
-fn etag(file: FileStamp) -> String {
+pub fn etag(file: FileStamp) -> String {
     let modified_at = file.modified_at.as_unix_millis();
     format!("\"{:x}-{modified_at:x}\"", file.size)
 }

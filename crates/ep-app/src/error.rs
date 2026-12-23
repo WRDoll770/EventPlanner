@@ -1,8 +1,10 @@
 use std::{error::Error, fmt, io};
 
-use ep_core::{Denied, JoinError, Permission, TimestampsExhausted};
+use ep_core::{Denied, JoinError, LARGEST_BRIDGED_FILE, Permission, TimestampsExhausted};
 use ep_store::StoreError;
 use ep_sync::client::{BadAddress, ShareError, StartError};
+
+use crate::receive::Problem;
 
 /// Warum die App nichts laden oder speichern konnte.
 ///
@@ -29,6 +31,9 @@ pub enum AppError {
     NotSignedIn,
     /// Den Anhang gibt es nicht mehr, oder die Person darf ihn nicht sehen.
     NoAttachment,
+    /// Gerade geht alles über das Gerät einer anderen Person, und dafür ist die Datei zu
+    /// groß.
+    WaitsForInternet,
     /// Der Ordner für Downloads fehlt oder ist nicht beschreibbar.
     Download(io::Error),
     MissingPermission(Permission),
@@ -47,6 +52,7 @@ pub enum AppError {
     RestartWhileSharing,
     /// Diese Entscheidung über ein Gerät am temporären Server geht gerade nicht.
     Join(JoinError),
+    Receive(Problem),
 }
 
 impl fmt::Display for AppError {
@@ -82,6 +88,11 @@ impl fmt::Display for AppError {
             Self::NoAttachment => {
                 f.write_str("Die Datei gibt es nicht mehr, oder du darfst sie nicht sehen.")
             }
+            Self::WaitsForInternet => write!(
+                f,
+                "Dateien über {} MB warten, bis dieses Gerät selbst Internet hat.",
+                LARGEST_BRIDGED_FILE / 1_000_000
+            ),
             Self::Download(error) => {
                 write!(f, "Die Datei lässt sich nicht speichern: {error}")
             }
@@ -90,6 +101,7 @@ impl fmt::Display for AppError {
             }
             Self::Share(error) => write!(f, "{error}."),
             Self::Join(error) => write!(f, "{error}."),
+            Self::Receive(problem) => problem.fmt(f),
             Self::Browser(error) => {
                 write!(f, "Die Anmeldung im Browser geht hier nicht: {error}")
             }
@@ -123,12 +135,14 @@ impl Error for AppError {
             Self::Http(error) => Some(error),
             Self::Share(error) => Some(error),
             Self::Join(error) => Some(error),
+            Self::Receive(problem) => Some(problem),
             Self::InvalidRequest
             | Self::OtherAccount
             | Self::ServerFailed
             | Self::NoPlanner
             | Self::NotSignedIn
             | Self::NoAttachment
+            | Self::WaitsForInternet
             | Self::BrowserTimeout
             | Self::IncompletePackage
             | Self::RestartWhileHosting

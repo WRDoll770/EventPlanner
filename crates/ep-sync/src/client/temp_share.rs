@@ -2,12 +2,12 @@
 //! verlangten Teile direkt von der Festplatte.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     error::Error,
     fmt,
     fs::{File, Metadata},
     io::{self, Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
+    path::PathBuf,
     pin::pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -23,17 +23,18 @@ use tokio::{
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use super::{
-    BadAddress, MIN_PAUSE, Problem,
+    BadAddress, DIRECT_EVERY, MIN_PAUSE, Problem,
     address::Address,
-    connection::{SETUP_TIMEOUT, SILENCE_TIMEOUT, Socket, connect_over, now},
+    connection::{SETUP_TIMEOUT, SILENCE_TIMEOUT, Socket, connect_over, is_answering, now},
     random_bytes,
-    way::{Direct, Way},
+    way::{Direct, OnlineWay, Way},
 };
 use crate::{
     Fault, Retry,
     temp_share::{
-        Approved, ChosenFiles, DeviceMessage, DirectAccess, Link, OfferedFile, PATH, PartHeader,
-        ReadProblem, ServerMessage, Share, ShareKey, ShareOverview, TempServerAccess, Ways, millis,
+        Approved, CHECKSUM_BLOCK, ChosenFiles, DeviceMessage, DirectAccess, Link, OfferedFile,
+        PATH, PartHeader, ReadProblem, ServerMessage, Share, ShareKey, ShareOverview,
+        TempServerAccess, Ways, millis,
     },
 };
 
@@ -71,6 +72,8 @@ struct Shared {
     /// Vorhanden, solange es einen temporären Server gibt. Dorthin geht, was die
     /// Person verlängert.
     temp_server: Mutex<Option<mpsc::UnboundedSender<Extension>>>,
+    /// Vorhanden, solange sich Dateien über ein anderes Gerät online anbieten lassen.
+    online: watch::Sender<Option<OnlineWay>>,
 }
 
 struct Extension {
@@ -109,7 +112,7 @@ impl ShareClient {
         Self::start_over(address, session, Arc::new(Direct))
     }
 
-    /// Wie [`Self::start`], auf dem Weg `way`.
+    /// Wie [`Self::start`], auf dem Weg `way`. Er geht immer vor.
     pub fn start_over(
         address: &str,
         session: String,
@@ -125,11 +128,13 @@ impl ShareClient {
             }),
             files: Mutex::default(),
             temp_server: Mutex::default(),
+            online: watch::Sender::new(None),
         });
         let (nudges, receiver) = mpsc::unbounded_channel();
         let runner = Runner {
             shared: Arc::clone(&shared),
             address: address.subscribe(),
+            online: shared.online.subscribe(),
             session,
             way,
             nudges: receiver,
@@ -221,6 +226,14 @@ impl ShareClient {
         self.nudge(Nudge::Send(DeviceMessage::Extend { link, duration_ms }));
     }
 
+    /// Bittet die Person an dem Gerät mit Internet, diesen Tempshare online anbieten zu
+    /// dürfen. Ihre Antwort steht danach in [`Share::online`].
+    pub fn ask_online(&self, link: Link) {
+        let id = Id::from_u128(u128::from_ne_bytes(random_bytes()));
+        self.shared
+            .update(|overview| overview.shares.ask_online(link, id));
+    }
+
     /// Beendet das Teilen, falls es noch läuft, und nimmt es aus der Liste.
     pub fn remove(&self, link: Link) {
         self.shared.files().shared.remove(&link);
@@ -301,11 +314,31 @@ impl Shared {
         start: u64,
         length: u64,
     ) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
+        self.look_into(link, file, move |source| source.read(start, length))
+            .await
+    }
+
+    async fn checksum(
+        &self,
+        link: Link,
+        file: usize,
+        start: u64,
+        length: u64,
+    ) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
+        self.look_into(link, file, move |source| source.checksum(start, length))
+            .await
+    }
+
+    async fn look_into(
+        &self,
+        link: Link,
+        file: usize,
+        look: impl FnOnce(&LocalFile) -> Result<(FileStamp, Vec<u8>), ReadProblem> + Send + 'static,
+    ) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
         let result = match self.file(link, file) {
             Some(source) => {
-                let read = move || source.read(start, length);
-                let reading = tokio::task::spawn_blocking(read).await;
-                reading.unwrap_or(Err(ReadProblem::Unreadable))
+                let looking = tokio::task::spawn_blocking(move || look(&source)).await;
+                looking.unwrap_or(Err(ReadProblem::Unreadable))
             }
             None => Err(ReadProblem::Unreadable),
         };
@@ -355,6 +388,17 @@ impl DirectShares {
         length: u64,
     ) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
         self.0.read(link, file, start, length).await
+    }
+
+    /// Berechnet eine Prüfsumme, siehe [`ServerMessage::Checksum`].
+    pub async fn checksum(
+        &self,
+        link: Link,
+        file: usize,
+        start: u64,
+        length: u64,
+    ) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
+        self.0.checksum(link, file, start, length).await
     }
 
     /// Zeigt der Person einen direkten Download.
@@ -448,7 +492,54 @@ impl LocalFile {
     }
 
     fn read(&self, start: u64, length: u64) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
-        read_part(&self.path, self.offered.stamp(), start, length)
+        if length > Download::MAX_CHUNK {
+            return Err(ReadProblem::Unreadable);
+        }
+        self.unchanged_part(start, length, |part| {
+            let mut content = Vec::with_capacity(length as usize);
+            let read = part.read_to_end(&mut content)?;
+            Ok((read as u64, content))
+        })
+    }
+
+    fn checksum(&self, start: u64, length: u64) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
+        if length > CHECKSUM_BLOCK {
+            return Err(ReadProblem::Unreadable);
+        }
+        self.unchanged_part(start, length, |part| {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update_reader(part)?;
+            Ok((hasher.count(), hasher.finalize().as_bytes().to_vec()))
+        })
+    }
+
+    /// Liest einen Teil der Datei, aber nur in dem Stand, den die Person ausgewählt
+    /// hat. So mischen sich nie alte und neue Teile. `take` liefert auch, wie viele
+    /// Bytes es gelesen hat.
+    ///
+    /// Die Datei wird jedes Mal neu geöffnet. Viele Programme ersetzen beim Speichern
+    /// die ganze Datei, und das fiele sonst nicht auf.
+    fn unchanged_part(
+        &self,
+        start: u64,
+        length: u64,
+        take: impl FnOnce(&mut io::Take<&mut File>) -> io::Result<(u64, Vec<u8>)>,
+    ) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
+        let expected = self.offered.stamp();
+        let read = || {
+            let mut file = File::open(&self.path)?;
+            let before = stamp(&file.metadata()?);
+            file.seek(SeekFrom::Start(start))?;
+            // Der `&mut` lässt die Datei offen, damit beide Zeiten von ihr stammen.
+            let (read, result) = take(&mut (&mut file).take(length))?;
+            let after = stamp(&file.metadata()?);
+            io::Result::Ok((before, after, read, result))
+        };
+        let (before, after, read, result) = read().map_err(|_| ReadProblem::Unreadable)?;
+        if before != expected || after != expected || read != length {
+            return Err(ReadProblem::FileChanged);
+        }
+        Ok((after, result))
     }
 }
 
@@ -465,37 +556,6 @@ fn wall_time(time: SystemTime) -> WallTime {
     WallTime::from_unix_millis(millis(since_epoch))
 }
 
-/// Liest einen Teil der Datei, aber nur in dem Stand, den die Person ausgewählt
-/// hat. So mischen sich nie alte und neue Teile.
-///
-/// Die Datei wird jedes Mal neu geöffnet. Viele Programme ersetzen beim Speichern
-/// die ganze Datei, und das fiele sonst nicht auf.
-fn read_part(
-    path: &Path,
-    expected: FileStamp,
-    start: u64,
-    length: u64,
-) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
-    if length > Download::MAX_CHUNK {
-        return Err(ReadProblem::Unreadable);
-    }
-    let read = || {
-        let mut file = File::open(path)?;
-        let before = stamp(&file.metadata()?);
-        file.seek(SeekFrom::Start(start))?;
-        let mut content = Vec::with_capacity(length as usize);
-        // Der `&mut` lässt die Datei offen, damit beide Zeiten von ihr stammen.
-        (&mut file).take(length).read_to_end(&mut content)?;
-        let after = stamp(&file.metadata()?);
-        io::Result::Ok((before, after, content))
-    };
-    let (before, after, content) = read().map_err(|_| ReadProblem::Unreadable)?;
-    if before != expected || after != expected || content.len() as u64 != length {
-        return Err(ReadProblem::FileChanged);
-    }
-    Ok((after, content))
-}
-
 enum End {
     /// Es wird nichts mehr geteilt.
     NothingToDo,
@@ -505,9 +565,17 @@ enum End {
 struct Runner {
     shared: Arc<Shared>,
     address: watch::Receiver<Address>,
+    online: watch::Receiver<Option<OnlineWay>>,
     session: String,
     way: Arc<dyn Way>,
     nudges: mpsc::UnboundedReceiver<Nudge>,
+}
+
+/// Der Weg einer Verbindung zum Hauptserver.
+enum Route {
+    Direct,
+    /// Über ein anderes Gerät. Dort hat die Person nur diese Tempshares erlaubt.
+    Detour(HashSet<Link>),
 }
 
 impl Runner {
@@ -542,6 +610,8 @@ impl Runner {
                 () = sleep(pause) => {}
                 _ = self.nudges.recv() => sleep(MIN_PAUSE).await,
                 Ok(()) = self.address.changed() => {}
+                // Vielleicht geht es jetzt über ein anderes Gerät.
+                Ok(()) = self.online.changed() => {}
             }
         }
     }
@@ -549,6 +619,7 @@ impl Runner {
     fn disconnected(&self, end: End) {
         self.shared.update(|overview| {
             overview.is_connected = false;
+            overview.is_detour = false;
             overview.is_broken = !matches!(end, End::NothingToDo);
             overview.problem = None;
             if let End::Problem(Problem::NotSignedIn | Problem::Fault(Fault::NotSignedIn)) = end {
@@ -566,18 +637,14 @@ impl Runner {
     /// Verbindet und bedient den Server, bis die Verbindung endet.
     async fn connect(&mut self, retry: &mut Retry) -> Result<End, Problem> {
         let address = self.address.borrow_and_update().clone();
-        let socket = timeout(
-            SETUP_TIMEOUT,
-            connect_over(&*self.way, &address, &self.session),
-        )
-        .await
-        .map_err(|_| Problem::Lost)??;
+        let (socket, mut route) = self.open(&address).await?;
+        let is_detour = matches!(route, Route::Detour(_));
         let (sink, mut stream) = socket.split();
         let (messages, waiting_messages) = mpsc::unbounded_channel();
         let (parts, waiting_parts) = mpsc::channel(READY_PARTS);
         let mut answers = Answers {
             shared: Arc::clone(&self.shared),
-            peer: Peer::MainServer,
+            peer: Peer::MainServer { is_detour },
             messages,
             parts,
             permits: Arc::new(Semaphore::new(READS_AT_ONCE)),
@@ -586,19 +653,33 @@ impl Runner {
         // Alles, was bis hierher wartet, steckt schon in der Begrüßung.
         while self.nudges.try_recv().is_ok() {}
         self.shared.update(|overview| {
-            for message in overview.shares.greeting(now()) {
+            let shares = &mut overview.shares;
+            let greeting = match &route {
+                Route::Direct => shares.greeting(now()),
+                Route::Detour(allowed) => {
+                    let mut messages = shares.take_ends();
+                    let offers = allowed.iter().filter_map(|link| shares.offer(*link, now()));
+                    messages.extend(offers);
+                    messages
+                }
+            };
+            for message in greeting {
                 answers.send(&message);
             }
             overview.is_connected = true;
+            overview.is_detour = is_detour;
             overview.is_broken = false;
             overview.problem = None;
         });
         // Senden und Empfangen laufen unabhängig, sonst könnten sich App und
         // Server bei vollen Puffern gegenseitig sperren.
         let mut sending = pin!(send_all(sink, waiting_messages, waiting_parts));
+        let way = Arc::clone(&self.way);
         let end = tokio::select! {
-            end = self.serve(&mut stream, &mut answers, retry) => end?,
+            end = self.serve(&mut stream, &mut answers, &mut route, retry) => end?,
             () = &mut sending => return Err(Problem::Lost),
+            // Ab jetzt ohne das andere Gerät. Der Server wartet mit laufenden Downloads.
+            () = until_answering(&*way, &address), if is_detour => return Err(Problem::Lost),
         };
         // Der Server soll noch erfahren, was die Person beendet hat. Legte die App
         // zuerst auf, während noch etwas zu ihr unterwegs ist, verwürfe Windows das
@@ -613,10 +694,40 @@ impl Runner {
         Ok(end)
     }
 
+    /// Verbindet möglichst direkt. Den Umweg über ein anderes Gerät gibt es nur
+    /// verschlüsselt, und nur für das, was die Person dort erlaubt hat.
+    async fn open(&mut self, address: &Address) -> Result<(Socket, Route), Problem> {
+        let open = async |way: &dyn Way| {
+            timeout(SETUP_TIMEOUT, connect_over(way, address, &self.session))
+                .await
+                .map_err(|_| Problem::Lost)?
+        };
+        let problem = match open(&*self.way).await {
+            Ok(socket) => return Ok((socket, Route::Direct)),
+            Err(problem) => problem,
+        };
+        let online = self.online.borrow_and_update().clone();
+        let detour = online.filter(|_| address.is_encrypted());
+        let allowed: HashSet<_> = {
+            let overview = self.shared.overview.borrow();
+            overview.shares.allowed_online().into_iter().collect()
+        };
+        match detour {
+            Some(OnlineWay { way, .. })
+                if !allowed.is_empty()
+                    && matches!(problem, Problem::Unreachable(_) | Problem::Lost) =>
+            {
+                Ok((open(&*way).await?, Route::Detour(allowed)))
+            }
+            _ => Err(problem),
+        }
+    }
+
     async fn serve(
         &mut self,
         stream: &mut SplitStream<Socket>,
         answers: &mut Answers,
+        route: &mut Route,
         retry: &mut Retry,
     ) -> Result<End, Problem> {
         let mut deadline = Instant::now() + SILENCE_TIMEOUT;
@@ -640,7 +751,13 @@ impl Runner {
                     deadline = Instant::now() + SILENCE_TIMEOUT;
                 }
                 nudge = self.nudges.recv() => match nudge.ok_or(Problem::Lost)? {
-                    Nudge::Send(message) => answers.send(&message),
+                    Nudge::Send(message) => {
+                        let may_send = matches!(route, Route::Direct)
+                            || self.shared.overview.borrow().shares.may_take_detour(&message);
+                        if may_send {
+                            answers.send(&message);
+                        }
+                    }
                     Nudge::Ended => self.shared.update(|overview| {
                         for message in overview.shares.take_ends() {
                             answers.send(&message);
@@ -654,15 +771,66 @@ impl Runner {
                     self.address.mark_changed();
                     return Err(Problem::Lost);
                 }
+                Ok(()) = self.online.changed() => {
+                    if let Route::Detour(offered) = route
+                        && !self.offer_allowed(offered, answers)
+                    {
+                        retry.reset();
+                        return Err(Problem::Lost);
+                    }
+                }
             }
         }
         Ok(End::NothingToDo)
     }
 }
 
+impl Runner {
+    /// Bietet an, was die Person am anderen Gerät inzwischen erlaubt hat. Liefert `false`,
+    /// wenn sie etwas nicht mehr erlaubt. Dann muss die Verbindung neu beginnen, denn der
+    /// Server darf danach nicht mehr fragen.
+    fn offer_allowed(&self, offered: &mut HashSet<Link>, answers: &Answers) -> bool {
+        let overview = self.shared.overview.borrow();
+        let allowed = overview.shares.allowed_online();
+        let is_running = |link: &&Link| {
+            let share = overview.shares.get(**link);
+            share.is_some_and(|share| !share.is_over())
+        };
+        if offered
+            .iter()
+            .filter(is_running)
+            .any(|link| !allowed.contains(link))
+        {
+            return false;
+        }
+        for link in allowed {
+            if offered.insert(link)
+                && let Some(offer) = overview.shares.offer(link, now())
+            {
+                answers.send(&offer);
+            }
+        }
+        true
+    }
+}
+
+/// Wartet, bis der Hauptserver auf diesem Weg antwortet.
+async fn until_answering(way: &dyn Way, address: &Address) {
+    loop {
+        sleep(DIRECT_EVERY).await;
+        if is_answering(way, address).await {
+            return;
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Peer {
-    MainServer,
+    /// Seine Adresse im lokalen Netz gilt nicht hier, wenn er nur über ein anderes Gerät zu
+    /// erreichen ist.
+    MainServer {
+        is_detour: bool,
+    },
     TempServer,
 }
 
@@ -687,27 +855,36 @@ impl Answers {
         if let ServerMessage::LocalAddress { address } = message {
             let address = address.clone();
             self.shared.update(|overview| match self.peer {
-                Peer::MainServer => overview.local_address = address,
+                Peer::MainServer { is_detour: true } => {}
+                Peer::MainServer { .. } => overview.local_address = address,
                 Peer::TempServer => {
                     overview.temp_server = Some(TempServerAccess::Connected { address });
                 }
             });
             return;
         }
-        let ServerMessage::Read {
+        let (ServerMessage::Read {
             request,
             link,
             file,
             start,
             length,
-        } = *message
+        }
+        | ServerMessage::Checksum {
+            request,
+            link,
+            file,
+            start,
+            length,
+        }) = *message
         else {
             self.shared.update(|overview| match self.peer {
-                Peer::MainServer => overview.shares.apply(message, now()),
+                Peer::MainServer { .. } => overview.shares.apply(message, now()),
                 Peer::TempServer => overview.shares.apply_temp_server(message, now()),
             });
             return;
         };
+        let wants_content = matches!(message, ServerMessage::Read { .. });
         while self.running.try_join_next().is_some() {}
         let shared = Arc::clone(&self.shared);
         let (messages, parts) = (self.messages.clone(), self.parts.clone());
@@ -719,16 +896,22 @@ impl Answers {
                 0 => None,
                 _ => permits.acquire_owned().await.ok(),
             };
-            match shared.read(link, file, start, length).await {
+            let result = if wants_content {
+                shared.read(link, file, start, length).await
+            } else {
+                shared.checksum(link, file, start, length).await
+            };
+            match result {
                 Ok((stamp, content)) => {
                     let header = PartHeader {
                         request,
                         file: stamp,
                     };
                     let part = Message::binary(header.frame(&content));
-                    let _ = match length {
-                        0 => messages.send(part).is_ok(),
-                        _ => parts.send(part).await.is_ok(),
+                    let _ = if length > 0 && wants_content {
+                        parts.send(part).await.is_ok()
+                    } else {
+                        messages.send(part).is_ok()
                     };
                 }
                 Err(problem) => {
@@ -763,7 +946,7 @@ async fn send_all(
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, path::Path};
 
     use tempfile::TempDir;
     use tokio::{io::AsyncReadExt, net::TcpListener};
@@ -828,6 +1011,7 @@ mod tests {
             for length in [0, 3] {
                 assert_eq!(file.read(0, length), Err(ReadProblem::FileChanged));
             }
+            assert_eq!(file.checksum(0, 3), Err(ReadProblem::FileChanged));
         }
         let file = LocalFile::new(path.clone()).unwrap();
         fs::remove_file(&path).unwrap();
@@ -843,6 +1027,18 @@ mod tests {
         assert_eq!(file.read(0, u64::MAX), Err(ReadProblem::Unreadable));
         assert_eq!(file.read(8, 3), Err(ReadProblem::FileChanged));
         assert!(file.read(u64::MAX, 1).is_err());
+    }
+
+    #[test]
+    fn checksums_belong_to_exactly_one_part() {
+        let folder = TempDir::new().unwrap();
+        let file = chosen(&folder, "0123456789");
+        let (stamp, checksum) = file.checksum(2, 3).unwrap();
+        assert_eq!(stamp, file.offered.stamp());
+        assert_eq!(checksum, blake3::hash(b"234").as_bytes());
+        assert_eq!(file.checksum(8, 3), Err(ReadProblem::FileChanged));
+        let too_much = CHECKSUM_BLOCK + 1;
+        assert_eq!(file.checksum(0, too_much), Err(ReadProblem::Unreadable));
     }
 
     #[tokio::test]

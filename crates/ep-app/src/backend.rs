@@ -11,8 +11,8 @@ use ep_core::{
     Area, ContentPurpose, Id, ObjectRef, PluginImage, Preview, StockItem, SwitchTimes, WallTime,
 };
 use ep_json::{
-    Answer, DecideRequest, DeviceDecision, Link, Overview, Place, ServerAnswer, ServerRequest,
-    WriteRequest, decode_decision,
+    Answer, DecideRequest, DeviceDecision, Link, Overview, Place, ReceiveAnswer, ReceiveRequest,
+    Received, ReceivedAction, ServerAnswer, ServerRequest, WriteRequest, decode_decision,
 };
 use ep_store::ContentHash;
 use ep_sync::{
@@ -38,6 +38,7 @@ use crate::{
     identity::Identity,
     media::MediaFile,
     pass,
+    receive::Receiver,
     saved::{Login, Saved, SavedAccount},
     server::{Http, read_content},
     temp_server::{Setup, TempServer, TempServerOverview},
@@ -83,6 +84,7 @@ pub(crate) struct Shared {
     sharing: Mutex<Weak<Sharing>>,
     website: WebFiles,
     network: Arc<dyn LocalNetwork>,
+    receiver: Receiver,
 }
 
 pub(crate) struct Current {
@@ -151,7 +153,7 @@ impl Backend {
         let store = open_store(folder, DATABASE).await?;
         let Identity { device, author } = Identity::load_or_create(folder)?;
         let saved = Saved::load(folder);
-        let way = CurrentWay::default();
+        let way = CurrentWay::new(network.way());
         let shared = Arc::new(Shared {
             folder: folder.to_owned(),
             local: Workspace {
@@ -175,6 +177,7 @@ impl Backend {
             sharing: Mutex::default(),
             website,
             network,
+            receiver: Receiver::start(folder),
         });
         let online = match &saved {
             Saved::Server {
@@ -652,6 +655,16 @@ impl Backend {
         .await
     }
 
+    /// Darf ein anderes Gerät diesen Tempshare über dieses online anbieten? Auch das kostet
+    /// Datenvolumen, darum entscheidet die Person über jeden einzelnen.
+    pub async fn allow_share(&self, device: Id, share: Id, allowed: bool) -> Result<(), AppError> {
+        self.at_temp_server(|temp_server| {
+            temp_server.allow_share(device, share, allowed);
+            Ok(())
+        })
+        .await
+    }
+
     /// Dürfen Browser im selben Netz den Hauptserver über diesen PC erreichen?
     pub async fn allow_browser_way(&self, allowed: bool) -> Result<(), AppError> {
         self.at_temp_server(|temp_server| temp_server.allow_browser_way(allowed))
@@ -763,6 +776,11 @@ impl Backend {
         self.sharing(|shares| shares.extend(link, duration)).await
     }
 
+    /// Bittet darum, einen Tempshare über ein anderes Gerät online anbieten zu dürfen.
+    pub async fn offer_online(&self, link: temp_share::Link) -> Result<(), AppError> {
+        self.sharing(|shares| shares.ask_online(link)).await
+    }
+
     /// Beendet das Teilen, falls es noch läuft, und nimmt es aus der Liste.
     pub async fn end_share(&self, link: temp_share::Link) -> Result<(), AppError> {
         self.sharing(|shares| shares.remove(link)).await
@@ -775,8 +793,11 @@ impl Backend {
             .is_some_and(|sharing| sharing.shares.is_busy())
     }
 
-    /// Lädt gerade jemand etwas von diesem Rechner oder über ihn?
+    /// Lädt gerade jemand etwas von diesem Rechner oder über ihn, oder kommt hier etwas an?
     pub async fn is_loading(&self) -> bool {
+        if self.0.receiver.is_loading() {
+            return true;
+        }
         let current = self.0.current.read().await;
         let online = current.online.as_ref();
         online.is_some_and(|online| {
@@ -789,6 +810,31 @@ impl Backend {
         self.0
             .sharing()
             .is_some_and(|sharing| sharing.shares.ask_to_close(asks))
+    }
+
+    /// Siehe [`Receiver::overview`]. Alles zum Empfangen geht ohne Konto und gehört
+    /// deshalb zum Rechner.
+    pub async fn received(&self, seen: u64, downloads: &Path) -> Received {
+        self.0.receiver.overview(seen, downloads).await
+    }
+
+    /// Siehe [`Receiver::use_folder`].
+    pub fn receive_into(&self, folder: PathBuf) -> Result<(), AppError> {
+        self.0.receiver.use_folder(folder)
+    }
+
+    /// Siehe [`Receiver::receive`].
+    pub async fn receive(
+        &self,
+        request: ReceiveRequest,
+        downloads: &Path,
+    ) -> Result<ReceiveAnswer, AppError> {
+        self.0.receiver.receive(request, downloads).await
+    }
+
+    /// Siehe [`Receiver::act`].
+    pub async fn act_on_received(&self, id: &str, action: ReceivedAction) -> Result<(), AppError> {
+        self.0.receiver.act(id, action).await
     }
 
     async fn sharing<T>(&self, use_it: impl FnOnce(&ShareClient) -> T) -> Result<T, AppError> {
@@ -954,6 +1000,8 @@ impl Shared {
         let sync = SyncClient::start_over(store.clone(), settings, ways).await?;
         // Erst jetzt, denn ohne neuen Abgleich gilt der bisherige Umweg weiter.
         self.way.follow(bridge);
+        let (small_files, bridge) = watch::channel(None);
+        self.way.follow_for_files(bridge, sync.status());
         let shared = Arc::downgrade(self);
         let temp_server = TempServer::start(Setup {
             store: store.clone(),
@@ -962,6 +1010,8 @@ impl Shared {
             main_server: sync.status(),
             network: Arc::clone(&self.network),
             detour,
+            small_files,
+            http: self.http.clone(),
             times: self.times,
             website: self.website.clone(),
             shares: sharing.shares.at_temp_server(),
@@ -1050,11 +1100,13 @@ async fn watch_sync(
             },
             _ = next_check.tick() => true,
         };
-        let (new_revision, is_online, address, servers) = {
+        let (is_connected, new_revision, is_online, address, servers) = {
             let status = status.borrow_and_update();
+            let is_connected = matches!(status.link, client::Link::Online);
             // Manchmal läuft über einen Umweg nur der Abgleich, keine andere Anfrage.
-            let is_online = matches!(status.link, client::Link::Online) && !status.is_sync_only;
+            let is_online = is_connected && !status.is_sync_only;
             (
+                is_connected,
                 status.revision,
                 is_online,
                 status.address.clone(),
@@ -1068,13 +1120,13 @@ async fn watch_sync(
             shared.announce(new_revision != revision);
         }
         revision = new_revision;
-        if is_online
+        if is_connected
             && let Some(shared) = shared.upgrade()
             && let Some(online) = &shared.current.read().await.online
         {
             // Geteilt wird immer über den Server, mit dem auch der Abgleich arbeitet.
             let _ = online.sharing.shares.use_server(&address);
-            if !was_online {
+            if is_online && !was_online {
                 online.sharing.shares.wake();
             }
         }
@@ -1117,8 +1169,8 @@ fn regular_checks() -> Interval {
 fn describe(status: &Status) -> (Link, Option<String>) {
     match &status.link {
         client::Link::Connecting => (Link::Connecting, None),
-        // Alles außer dem Abgleich wartet dann, zum Beispiel jede Datei. Was die
-        // Oberfläche dazu sagt, steht in `BridgeState`.
+        // Fast alles außer dem Abgleich wartet dann. Was die Oberfläche dazu sagt, steht in
+        // `BridgeState`, und welche Dateien trotzdem gehen, in `TempServer::file_limit`.
         client::Link::Online if status.is_sync_only => (Link::Offline, None),
         client::Link::Online => (Link::Online, None),
         client::Link::Offline(problem) | client::Link::Stopped(problem) => match &**problem {

@@ -217,6 +217,23 @@ fn password_is_needed_only_when_set() {
 }
 
 #[test]
+fn checksums_stay_available_until_the_end() {
+    // Ob die Zeit um ist, fragt diese Regel gar nicht.
+    let mut share = share_with(false);
+    assert_eq!(share.check_checksum(PasswordCheck::Missing), Ok(()));
+    share.end();
+    let ended = share.check_checksum(PasswordCheck::Missing);
+    assert_eq!(ended, Err(TempShareDenied::Ended));
+
+    let share = share_with(true);
+    assert_eq!(share.check_checksum(PasswordCheck::Correct), Ok(()));
+    let missing = share.check_checksum(PasswordCheck::Missing);
+    assert_eq!(missing, Err(TempShareDenied::PasswordRequired));
+    let wrong = share.check_checksum(PasswordCheck::Wrong);
+    assert_eq!(wrong, Err(TempShareDenied::WrongPassword));
+}
+
+#[test]
 fn password_attempts_are_slowed_down() {
     let mut share = share_with(true);
     for _ in 0..5 {

@@ -5,16 +5,20 @@
 //! zwischen diesem Gerät und dem Hauptserver. Wer dazwischen liegt, kann deshalb
 //! nichts lesen, und bei jeder Veränderung bricht die Verbindung ab.
 
-use std::{io, pin::Pin, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, io, pin::Pin, sync::Arc, time::Duration};
+
+use ep_core::Id;
 
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, copy, split},
-    net::TcpStream,
     sync::watch,
     time::timeout,
 };
 
-use super::address::Address;
+use super::{
+    address::Address,
+    dial::{dial, dial_with_buffer},
+};
 
 /// Eine Leitung, auf der Bytes in beide Richtungen laufen.
 pub trait Line: AsyncRead + AsyncWrite + Send + Unpin {}
@@ -27,6 +31,12 @@ pub type Opening<'a> = Pin<Box<dyn Future<Output = io::Result<Box<dyn Line>>> + 
 pub trait Way: Send + Sync {
     /// `server` ist zum Beispiel `https://planer.example.com`.
     fn open<'a>(&'a self, server: &'a str) -> Opening<'a>;
+
+    /// Ebenso, für große Mengen, die warten können. Von ihnen soll nie viel auf das
+    /// Netz warten, denn alles andere müsste sich dahinter anstellen.
+    fn open_for_files<'a>(&'a self, server: &'a str) -> Opening<'a> {
+        self.open(server)
+    }
 
     /// Darf außer dem Abgleich auch alles andere darüber, zum Beispiel Dateien?
     fn carries_everything(&self) -> bool {
@@ -42,15 +52,40 @@ impl Way for Direct {
     fn open<'a>(&'a self, server: &'a str) -> Opening<'a> {
         Box::pin(async move {
             let address = Address::parse(server).map_err(io::Error::other)?;
-            let stream = TcpStream::connect(address.host_and_port()).await?;
+            let stream = dial(address.host_and_port()).await?;
+            stream.set_nodelay(true)?;
+            Ok(Box::new(stream) as Box<dyn Line>)
+        })
+    }
+
+    fn open_for_files<'a>(&'a self, server: &'a str) -> Opening<'a> {
+        Box::pin(async move {
+            let address = Address::parse(server).map_err(io::Error::other)?;
+            let stream = dial_with_buffer(address.host_and_port(), WAITING_FILES).await?;
             stream.set_nodelay(true)?;
             Ok(Box::new(stream) as Box<dyn Line>)
         })
     }
 }
 
+/// So viel wartet bei [`Way::open_for_files`] höchstens im System auf das Netz. Bei 2
+/// Mbit/s ist das nach einer Sekunde weg.
+const WAITING_FILES: u32 = 256 * 1024;
+
 /// Der Umweg über ein anderes Gerät. `None`, solange es keinen gibt.
 pub type Detour = watch::Receiver<Option<Arc<dyn Way>>>;
+
+/// Der Umweg für Tempshares. Er kostet das andere Gerät Datenvolumen, darum entscheidet
+/// dort die Person über jeden einzelnen.
+#[derive(Clone)]
+pub struct OnlineWay {
+    /// Wem das andere Gerät gehört.
+    pub name: String,
+    pub way: Arc<dyn Way>,
+    /// Zu den Kennungen aus [`Wish::id`](crate::lan::Wish::id). Was fehlt, ist noch nicht
+    /// entschieden.
+    pub answers: BTreeMap<Id, bool>,
+}
 
 /// Die Wege, die einem Gerät offenstehen.
 #[derive(Clone)]

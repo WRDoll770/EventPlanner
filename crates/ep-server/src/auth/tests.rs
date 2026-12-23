@@ -289,6 +289,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         | "/api/main-servers/swap"
         | "/api/main-servers/promote"
         | "/api/peer"
+        | "/api/push/test"
         | "/api/app-passwords/{user}"
         | "/api/accounts/{account}"
         | "/.well-known/caldav"
@@ -300,6 +301,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         | temp_share::PATH
         | "/s/{link}"
         | "/s/{link}/{file}"
+        | "/s/{link}/{file}/checksum"
         | "/f/{link}"
         | "/f/{link}/{entry}"
         | "/api/files/links/{link}" => Value::Null,
@@ -544,6 +546,7 @@ async fn no_endpoint_makes_an_admin() {
             temp_share::PATH,
             "/s/{link}",
             "/s/{link}/{file}",
+            "/s/{link}/{file}/checksum",
             // Der Code dafür gilt nur einmal, siehe `tests/failover.rs`.
             "/api/session/handover/accept",
             // Diesen Link gibt es nicht, siehe `auth/calendar_link.rs`.
@@ -553,6 +556,8 @@ async fn no_endpoint_makes_an_admin() {
             "/f/{link}/{entry}",
             "/api/files/links/{link}",
             "/api/peer",
+            // Kein Gerät ist eingetragen, siehe `tests/push.rs`.
+            "/api/push/test",
             // Braucht Angaben in der Adresse, siehe `tests/file_transfer.rs`.
             "/api/files/content",
             "/api/chat/content",

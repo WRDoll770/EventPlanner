@@ -29,6 +29,7 @@
 | `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten, Strom, DMX, Wiki und Chat, mit Anmeldung und Abgleich |
 | `ep-web-store` | Speichert für die Oberfläche, im Browser oder über die Desktop-App |
 | `ep-share-relay` | Seiten und Downloads beim Tempshare, für Hauptserver und Desktop-App |
+| `ep-web-policy` | Welche Skripte und Verbindungen der Browser der Website erlaubt, für Hauptserver und temporären Server |
 | `ep-json` | Änderungen und Entscheidungen als JSON und der Stand daraus, für den Browserspeicher und zwischen Oberfläche und Desktop-App |
 
 Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschieden am 21.12.2026, Gründe in [oberflaeche.md](entscheidungen/oberflaeche.md).
@@ -154,7 +155,7 @@ Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Beide Codes fü
 
 **Desktop-App:** Sie liest jedes Stück direkt von der Festplatte und nur aus Dateien, die die Person im Fenster des Systems ausgewählt hat. Die Oberfläche kennt weder deren Ort noch den Schlüssel. Beim Schließen fragt die App, ob sie im Hintergrund weiter teilen soll, und beendet sich dort nach dem Ablauf von selbst. Nach dem Beenden der App gelten ihre Links nicht mehr.
 
-**Über den temporären Server:** Er reicht Dateien genauso durch wie der Hauptserver, auch ganz ohne Internet. Den Ablauf beschreibt [TEMPORAERER-SERVER.md](TEMPORAERER-SERVER.md#dateien-kurz-teilen).
+**Über den temporären Server:** Er reicht Dateien genauso durch wie der Hauptserver, auch ganz ohne Internet. Hat nur ein anderes Gerät am Ort Internet, kann der Tempshare darüber auch online gehen, wenn die Person dort zustimmt. Den Ablauf beschreibt [TEMPORAERER-SERVER.md](TEMPORAERER-SERVER.md#dateien-kurz-teilen).
 
 **Direkt aus der App:** Gibt es im lokalen Netz keinen Server, öffnet die Desktop-App selbst einen Zugang, meist auf Port 8481. Das gilt auch, wenn die Adresse des Servers nur auf diesem Rechner stimmt.
 
@@ -163,6 +164,18 @@ Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Beide Codes fü
 - Bei mehreren Netzwerkkarten steht die vorn, über die der Rechner ins Internet geht. VPN und virtuelle Netze stehen hinten. Die Person kann eine andere wählen.
 - Ob eine Firewall blockiert, kann die App nicht sicher feststellen. Der Hinweis dazu steht da, bis ein anderes Gerät durchgekommen ist.
 - Seite, Downloads und Bremse für Passwörter kommen aus `crates/ep-share-relay`, das auch der Hauptserver benutzt.
+
+**Empfangen mit der Desktop-App:** Sie lädt über denselben Link wie ein Browser und braucht dafür kein Konto. Was sie empfängt, gehört zum Rechner.
+
+- **Fortsetzen:** Nach einem Abbruch oder Neustart geht es dort weiter, wo es aufhörte. Kennt der Absender die Datei nur noch in einer anderen Fassung, lädt sie von vorn. Gilt der Link 10 Minuten lang nicht, hält die App an und wartet auf die Person. Wer denselben Link mit einer neuen Adresse einfügt, setzt damit fort.
+- **Prüfen:** Das Originalgerät berechnet auf Anfrage die Prüfsumme (`blake3`) jedes Blocks von 256 MiB. Die App vergleicht am Ende alles, was auf der Festplatte steht. Ab dem ersten falschen Block lädt sie einmal neu, danach meldet sie den Fehler.
+- **Name:** Bis dahin heißt die Datei `event-planner-<Kennung>.teil`. Erst danach bekommt sie ihren Namen, und nie überschreibt sie eine andere.
+- **Vorübergehend behalten:** Ist die Zeit um, löscht die App ihre Kopie, auch wenn sie zwischendurch aus war. Vorher vergleicht sie den Inhalt mit dem Empfangenen. Ist er verändert, entscheidet die Person. Die Regel steht in `crates/ep-core/src/received_copy.rs`. Kopien an anderen Orten kennt die App nicht.
+
+**Verschlüsselt zwischen zwei Apps:** Der direkte Zugang spricht auf demselben Anschluss für Browser unverschlüsselt und für Apps TLS 1.3. Beide Seiten leiten aus dem Link je einen Schlüssel ab und prüfen den der anderen. So beweist jede, dass sie den Link kennt, und er selbst geht nie unverschlüsselt durchs Netz.
+
+- Antwortet unter `http://` etwas, das nicht verschlüsseln kann, etwa ein Hauptserver ohne HTTPS, fragt die App erst nach. Bis dahin hat sie den Link nicht verraten. Nur bei einer Adresse auf demselben Rechner fragt sie nicht.
+- Grenze: Öffnet jemand denselben Link im Browser über `http://`, kann ein Mithörender ihn dabei lesen. Danach kann er selbst laden und sich auch gegenüber einer App ausgeben. Aufgezeichnete Übertragungen zwischen Apps bleiben trotzdem unlesbar.
 
 **Zugang:** Der Link enthält ein zufälliges Geheimnis mit mindestens 128 Bit, dazu auf Wunsch ein Passwort. Er öffnet nur diese Dateien und gibt am temporären Server sonst keinen Zugriff. Die Seite dahinter zeigt Name, Größe, Absender und eine [Vorschau](server.md#vorschau). Bilder und Videos holt erst der Browser dazu, damit Link-Vorschauen in Messengern nichts laden.
 

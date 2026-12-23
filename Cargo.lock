@@ -1860,6 +1860,7 @@ dependencies = [
  "ep-store",
  "ep-sync",
  "ep-version",
+ "ep-web-policy",
  "futures-util",
  "getrandom 0.4.4",
  "if-addrs",
@@ -1872,6 +1873,7 @@ dependencies = [
  "rcgen",
  "reqwest 0.12.28",
  "rsa",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -1885,6 +1887,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "tokio-util",
  "zip",
 ]
 
@@ -1976,6 +1979,7 @@ dependencies = [
  "ep-store",
  "ep-sync",
  "ep-version",
+ "ep-web-policy",
  "futures-util",
  "getrandom 0.4.4",
  "humantime",
@@ -2053,6 +2057,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "tokio-util",
  "tracing",
 ]
 
@@ -2093,6 +2098,14 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "ep-web-policy"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]

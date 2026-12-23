@@ -80,6 +80,10 @@ fn show(place: &Place, session: Session) -> bool {
     let on_second = on_second.iter().filter_map(|id| id.parse().ok());
     session.on_second.set(on_second.collect());
     session.problem.set(problem.clone());
+    // Sonst sähe die Liste der Uploads bei jeder Meldung neu nach.
+    if session.file_limit.get_untracked() != temp_server.file_limit {
+        session.file_limit.set(temp_server.file_limit);
+    }
     session.temp_server.set((**temp_server).clone());
     session.connection.set(match link {
         Link::Connecting => Connection::Connecting,

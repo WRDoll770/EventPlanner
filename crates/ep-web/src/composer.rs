@@ -17,24 +17,23 @@ use crate::{
     text_format::{Edited, Format, insert},
 };
 
+/// So oft sieht die Seite nach, wie lange eine Aufnahme schon läuft.
+const TICK: Duration = Duration::from_millis(200);
+
 /// Dateien, die mit der nächsten Nachricht weggehen.
 #[derive(Clone, Copy)]
 pub struct Picked {
-    files: RwSignal<Vec<OutgoingFile>, LocalStorage>,
+    state: AppState,
+    chat: ChatTarget,
     problem: RwSignal<Option<String>>,
 }
 
 impl Picked {
     /// Beginnt mit dem, was in diesem Chat noch nicht abgeschickt war.
     pub fn new(state: AppState, chat: ChatTarget) -> Self {
-        let files = RwSignal::new_local(state.chat.draft_files(chat));
-        on_cleanup(move || {
-            if let Some(files) = files.try_get_untracked() {
-                state.chat.keep_draft_files(chat, files);
-            }
-        });
         Self {
-            files,
+            state,
+            chat,
             problem: RwSignal::new(None),
         }
     }
@@ -58,9 +57,17 @@ impl Picked {
         }
     }
 
+    fn files(self) -> Vec<OutgoingFile> {
+        self.state.chat.draft_files(self.chat)
+    }
+
+    fn change(self, change: impl FnOnce(&mut Vec<OutgoingFile>)) {
+        self.state.chat.change_draft_files(self.chat, change);
+    }
+
     fn add_one(self, file: OutgoingFile) {
-        if self.files.read_untracked().len() < ChatMessage::MAX_ATTACHMENTS {
-            self.files.update(|files| files.push(file));
+        if untrack(|| self.files()).len() < ChatMessage::MAX_ATTACHMENTS {
+            self.change(|files| files.push(file));
         } else {
             self.problem
                 .set(Some(ChatError::TooManyAttachments.to_string()));
@@ -72,9 +79,9 @@ impl Picked {
 pub fn Composer(chat: ChatTarget, picked: Picked) -> impl IntoView {
     let state = app_state();
     let text = RwSignal::new(state.chat.draft(chat));
-    let Picked { files, problem } = picked;
+    let problem = picked.problem;
     let is_sending = RwSignal::new(false);
-    let recording = Recording::new(state, chat, picked);
+    let recording = Recording::new(picked);
     let editor = Editor {
         area: NodeRef::new(),
         text,
@@ -98,7 +105,7 @@ pub fn Composer(chat: ChatTarget, picked: Picked) -> impl IntoView {
             let Some(written) = text.try_get_untracked() else {
                 return;
             };
-            let attached = files.get_untracked();
+            let attached = untrack(|| picked.files());
             let result = submit(state, chat, &written, &attached).await;
             is_sending.try_set(false);
             match result {
@@ -109,7 +116,7 @@ pub fn Composer(chat: ChatTarget, picked: Picked) -> impl IntoView {
                             text.clear();
                         }
                     });
-                    files.try_update(|files| files.retain(|file| !attached.contains(file)));
+                    picked.change(|files| files.retain(|file| !attached.contains(file)));
                 }
                 Err(error) => {
                     problem.try_set(Some(error));
@@ -154,12 +161,12 @@ pub fn Composer(chat: ChatTarget, picked: Picked) -> impl IntoView {
         send();
     };
     let list = move || {
-        let files = files.get().into_iter().enumerate();
+        let files = picked.files().into_iter().enumerate();
         let rows: Vec<_> = files
             .map(|(index, file)| {
                 let label = format!("Entfernen: {}", file.name.as_str());
                 let remove = move |_| {
-                    picked.files.update(|files| {
+                    picked.change(|files| {
                         files.remove(index);
                     });
                 };
@@ -501,16 +508,14 @@ struct Recording {
 }
 
 impl Recording {
-    fn new(state: AppState, chat: ChatTarget, picked: Picked) -> Self {
+    fn new(picked: Picked) -> Self {
         let recorder = StoredValue::new_local(None::<Recorder>);
         // Wer den Chat verlässt, findet die Aufnahme beim nächsten Mal dort wieder.
         on_cleanup(move || {
             if let Some(running) = recorder.try_update_value(Option::take).flatten() {
                 spawn_local(async move {
                     if let Some(file) = running.finish().await {
-                        let mut files = state.chat.draft_files(chat);
-                        files.push(file);
-                        state.chat.keep_draft_files(chat, files);
+                        picked.change(|files| files.push(file));
                     }
                 });
             }
@@ -521,7 +526,7 @@ impl Recording {
             is_starting: RwSignal::new(false),
             picked,
         };
-        let timer = set_interval_with_handle(move || recording.tick(), Duration::from_secs(1));
+        let timer = set_interval_with_handle(move || recording.tick(), TICK);
         on_cleanup(move || {
             if let Ok(timer) = timer {
                 timer.clear();
@@ -531,11 +536,17 @@ impl Recording {
     }
 
     fn tick(self) {
-        let Some(Some(seconds)) = self.seconds.try_get_untracked() else {
+        let millis = self
+            .recorder
+            .try_with_value(|recorder| recorder.as_ref().map(Recorder::millis));
+        let Some(Some(millis)) = millis else {
             return;
         };
-        self.seconds.set(Some(seconds + 1));
-        if seconds + 1 >= LONGEST_SECONDS {
+        let seconds = millis / 1000;
+        if self.seconds.get_untracked() != Some(seconds) {
+            self.seconds.set(Some(seconds));
+        }
+        if seconds >= LONGEST_SECONDS {
             spawn_local(self.finish());
         }
     }
@@ -573,16 +584,15 @@ impl Recording {
             return;
         };
         self.seconds.set(None);
-        let file = recorder.finish().await;
-        if self.picked.files.is_disposed() {
-            return;
-        }
-        match file {
-            Some(file) => self.picked.add_one(file),
-            None => self
-                .picked
-                .problem
-                .set(Some("Die Aufnahme ist leer.".to_owned())),
+        match recorder.finish().await {
+            // Auch wenn es damit zu viele werden: Neu aufnehmen kann man sie nicht. Das
+            // Senden sagt dann, dass etwas wegmuss.
+            Some(file) => self.picked.change(|files| files.push(file)),
+            None => {
+                // Der Chat kann inzwischen zu sein.
+                let problem = "Die Aufnahme ist leer.".to_owned();
+                self.picked.problem.try_set(Some(problem));
+            }
         }
     }
 }

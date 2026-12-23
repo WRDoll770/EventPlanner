@@ -16,8 +16,8 @@ use ep_app::{Backend, LocalNetwork, OwnNetwork, WebFile, WebFiles};
 use ep_core::{Action, Field, Id, JoinState, Project, SwitchTimes, Value};
 use ep_discovery::SearchError;
 use ep_json::{
-    Account, DeviceDecision, Place, ServerAnswer, ServerRequest, Snapshot, TempServerState,
-    WriteRequest,
+    Account, DeviceDecision, Place, ReceiveAnswer, ReceiveRequest, ReceivedState, ServerAnswer,
+    ServerRequest, Snapshot, TempServerState, WriteRequest,
 };
 use ep_store::Store;
 use ep_sync::temp_share::{
@@ -448,6 +448,43 @@ async fn until_gone(server: &str, link: Link) {
     timeout(PATIENCE, waiting).await.expect("noch erreichbar");
 }
 
+/// Ein Empfänger, der nach dem ersten Stück nicht weiterliest.
+struct Loading {
+    response: Response,
+    loaded: Vec<u8>,
+}
+
+impl Loading {
+    async fn begin(server: &str, link: Link) -> Self {
+        let mut response = load(server, link).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let loaded = response.chunk().await.unwrap().unwrap().to_vec();
+        Self { response, loaded }
+    }
+
+    /// Liest den Rest. `None`, wenn der Download abbricht.
+    async fn finish(mut self) -> Option<Vec<u8>> {
+        let reading = async {
+            while let Some(chunk) = self.response.chunk().await.ok()? {
+                self.loaded.extend_from_slice(&chunk);
+            }
+            Some(self.loaded)
+        };
+        timeout(PATIENCE, reading).await.expect("hängt")
+    }
+}
+
+/// Wartet, bis dort niemand mehr Verbindungen annimmt.
+async fn until_closed(server: &str) {
+    let address = server.trim_start_matches("http://");
+    let waiting = async {
+        while TcpStream::connect(address).await.is_ok() {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(PATIENCE, waiting).await.expect("noch offen");
+}
+
 /// Ein Inhalt, bei dem vertauschte Teile auffallen.
 fn content(length: usize) -> Vec<u8> {
     let numbers = (0..length.div_ceil(8) as u64).flat_map(u64::to_be_bytes);
@@ -541,6 +578,41 @@ async fn a_phone_without_an_account_loads_through_the_pc_and_reaches_nothing_els
 }
 
 #[tokio::test]
+async fn another_app_receives_and_checks_what_a_guest_shares() {
+    let mut team = Team::new(true).await;
+    team.go_offline().await;
+    let film = content(5 * MIB + 7);
+    let link = team.alex.share("Film.mov", &film).await;
+    let address = team.alex.local_address().await;
+
+    let folder = TempDir::new().unwrap();
+    let data = folder.path().join("daten");
+    let downloads = folder.path().join("Downloads");
+    let app = Backend::open(&data, WebFiles::default()).await.unwrap();
+    let request = ReceiveRequest {
+        link: format!("{address}{}", link.path()),
+        password: None,
+        keep_ms: None,
+        may_be_unencrypted: false,
+    };
+    let answer = app.receive(request, &downloads).await.unwrap();
+    assert_eq!(answer, ReceiveAnswer::Started);
+    let finishing = async {
+        let mut seen = 0;
+        loop {
+            let now = app.received(seen, &downloads).await;
+            if now.files[0].state == ReceivedState::Done {
+                return;
+            }
+            seen = now.version;
+        }
+    };
+    timeout(PATIENCE, finishing).await.expect("nicht fertig");
+    let loaded = fs::read(downloads.join("Film.mov")).unwrap();
+    assert!(loaded == film, "falscher Inhalt");
+}
+
+#[tokio::test]
 async fn both_codes_work_and_each_survives_the_loss_of_the_other() {
     let mut team = Team::new(true).await;
     team.pc.wire.cut().await;
@@ -601,6 +673,103 @@ async fn after_the_outage_the_main_server_takes_over_every_share() {
         let loaded = load(&address, link).await;
         assert_eq!(loaded.bytes().await.unwrap(), content);
     }
+}
+
+#[tokio::test]
+async fn a_running_download_survives_the_return_of_the_main_server() {
+    let mut team = Team::new(true).await;
+    let main_server = team.go_offline().await;
+    // Groß genug, dass der Download bei der Rückkehr noch läuft.
+    let film = content(64 * MIB);
+    let link = team.alex.share("Film.mov", &film).await;
+    let address = team.alex.local_address().await;
+    let running = Loading::begin(&address, link).await;
+
+    team.server = Some(TestServer::start(team.data.path(), Some(&main_server)).await);
+    for app in [&team.pc, &team.alex] {
+        app.until_status(|state| *state == TempServerState::Unused)
+            .await;
+    }
+    team.alex
+        .until_overview("nur noch der Hauptserver", |now| {
+            let share = now.shares.get(link).unwrap();
+            now.temp_server.is_none() && matches!(share.status, Status::Shared { .. })
+        })
+        .await;
+    // Wer erst jetzt kommt, lädt über den Hauptserver.
+    until_gone(&address, link).await;
+    let page = get(&address, &link.path()).await;
+    assert_eq!(page.status(), StatusCode::NOT_FOUND);
+    let new = load(&main_server, link).await;
+    assert_eq!(new.status(), StatusCode::OK);
+    drop(new);
+    assert!(team.pc.backend.is_loading().await);
+    assert!(team.alex.backend.is_loading().await);
+
+    assert!(running.finish().await.unwrap() == film, "falscher Inhalt");
+    team.alex
+        .until(link, "fertig", |share| {
+            let mut downloads = share.downloads.iter();
+            downloads
+                .any(|download| download.state == TransferState::Done(DownloadResult::Finished))
+        })
+        .await;
+    until_closed(&address).await;
+    assert!(!team.pc.backend.is_loading().await);
+}
+
+#[tokio::test]
+async fn a_download_survives_when_only_the_pc_reaches_the_main_server_and_loses_it_again() {
+    let mut team = Team::new(true).await;
+    team.pc.wire.cut().await;
+    team.alex.wire.cut().await;
+    team.pc.until_hosting().await;
+    team.pc.accept(&team.alex).await;
+    let film = content(64 * MIB);
+    let link = team.alex.share("Film.mov", &film).await;
+    let address = team.alex.local_address().await;
+    let running = Loading::begin(&address, link).await;
+
+    team.pc.wire.restore().await;
+    team.pc
+        .until_status(|state| *state == TempServerState::Unused)
+        .await;
+    team.alex
+        .until_overview("ohne temporären Server", |now| now.temp_server.is_none())
+        .await;
+    until_gone(&address, link).await;
+
+    // Springt der PC wieder ein, geht auch der alte Code wieder.
+    team.pc.wire.cut().await;
+    team.pc.until_hosting().await;
+    assert_eq!(team.alex.local_address().await, address);
+    let again = async {
+        while load(&address, link).await.status() != StatusCode::OK {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(PATIENCE, again).await.expect("geht nicht wieder");
+    assert!(running.finish().await.unwrap() == film, "falscher Inhalt");
+}
+
+#[tokio::test]
+async fn kicking_everyone_also_ends_what_is_left_after_the_outage() {
+    let mut team = Team::new(true).await;
+    let main_server = team.go_offline().await;
+    let link = team.alex.share("Film.mov", &content(64 * MIB)).await;
+    let address = team.alex.local_address().await;
+    let running = Loading::begin(&address, link).await;
+    team.server = Some(TestServer::start(team.data.path(), Some(&main_server)).await);
+    team.pc
+        .until_status(|state| *state == TempServerState::Unused)
+        .await;
+    until_gone(&address, link).await;
+    assert!(team.pc.backend.is_loading().await);
+
+    team.pc.backend.kick_all_devices().await.unwrap();
+    until_closed(&address).await;
+    assert!(running.finish().await.is_none(), "nicht abgebrochen");
+    assert!(!team.pc.backend.is_loading().await);
 }
 
 #[tokio::test]

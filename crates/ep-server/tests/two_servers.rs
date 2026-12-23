@@ -23,8 +23,8 @@ use ep_sync::{
     PublicKey, SecretKey,
     client::device_key,
     peer::{
-        FirstMessage, Hex, PeerFault, PeerHandshake, SUPPORTED_VERSIONS, SecondMessage, Side,
-        connect,
+        FirstMessage, Hex, Lost, PeerFault, PeerHandshake, PeerReceiver, PeerSender,
+        SUPPORTED_VERSIONS, SecondMessage, Side, connect,
     },
 };
 use serde_json::{Value, json};
@@ -615,7 +615,7 @@ async fn say_hello(
     server: &Server,
     key: &SecretKey,
     claimed: PublicKey,
-) -> Result<SecondMessage, ep_sync::peer::Lost> {
+) -> (Result<SecondMessage, Lost>, PeerSender, PeerReceiver) {
     let (mut sender, mut receiver) = connect(&server.address()).await.unwrap();
     let hello = FirstMessage::Hello {
         versions: SUPPORTED_VERSIONS.to_vec(),
@@ -649,7 +649,7 @@ async fn say_hello(
         code: None,
     };
     sender.send(&proof).await.unwrap();
-    receiver.receive().await
+    (receiver.receive().await, sender, receiver)
 }
 
 #[tokio::test]
@@ -663,13 +663,48 @@ async fn stranger_gets_no_data_from_the_second_server() {
         // Den Schlüssel von Server 1 kennt jeder, unterschreiben kann nur er.
         (first, PeerFault::BadSignature),
     ] {
-        let answer = say_hello(&pair.second, &stranger, claimed).await;
+        let answer = say_hello(&pair.second, &stranger, claimed).await.0;
         assert_eq!(answer, Ok(SecondMessage::Fault { reason: expected }));
     }
     let fresh = Server::start_empty().await;
-    let answer = say_hello(&fresh, &stranger, stranger.public()).await;
+    let answer = say_hello(&fresh, &stranger, stranger.public()).await.0;
     let reason = PeerFault::UnknownServer;
     assert_eq!(answer, Ok(SecondMessage::Fault { reason }));
+}
+
+/// Beim Trennen fragt Server 2 manchmal selbst nach, während Server 1 es ihm sagt.
+#[tokio::test]
+async fn list_that_the_second_server_just_got_itself_counts_as_stored() {
+    let pair = Pair::connected().await;
+    pair.complete().await;
+    pair.line.set(Mode::Down);
+    let key = device_key(&pair.first.store).await.unwrap();
+    let known = pair.second.store.server_list().await.unwrap().unwrap();
+    let (ready, mut sender, mut receiver) = say_hello(&pair.second, &key, key.public()).await;
+    assert!(
+        matches!(ready, Ok(SecondMessage::Ready { .. })),
+        "{ready:?}"
+    );
+    let term = Term {
+        revision: known.term().revision + 1,
+        ..known.term()
+    };
+    let list = ServerList::from_parts(term, known.first().clone(), None).unwrap();
+    let list = key.sign_list(list);
+    let is_added = pair
+        .second
+        .store
+        .add_server_lists(Some(known.term()), std::slice::from_ref(&list))
+        .await;
+    assert!(is_added.unwrap());
+
+    let lists = vec![list.clone()];
+    sender.send(&FirstMessage::Lists { lists }).await.unwrap();
+    assert_eq!(receiver.receive().await, Ok(SecondMessage::ListsStored));
+    assert_eq!(
+        pair.second.store.server_list().await.unwrap(),
+        Some(list.list)
+    );
 }
 
 #[tokio::test]

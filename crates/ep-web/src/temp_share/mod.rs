@@ -80,6 +80,10 @@ pub struct Sharing {
     /// Reicht ein temporärer Server die Dateien weiter? Das gibt es nur in der
     /// Desktop-App.
     temp_server: RwSignal<Option<TempServerAccess>>,
+    /// Wem das Gerät gehört, über das sich ohne eigenes Internet online teilen lässt.
+    online_through: RwSignal<Option<String>>,
+    /// Läuft die Verbindung zum Hauptserver über dieses Gerät?
+    is_detour: RwSignal<bool>,
     /// Diese Adresse hat die Person dafür von Hand gewählt.
     direct_server: RwSignal<Option<String>>,
     nudges: StoredValue<UnboundedSender<Nudge>>,
@@ -103,6 +107,8 @@ impl Sharing {
             local_address: RwSignal::new(None),
             direct: RwSignal::new(None),
             temp_server: RwSignal::new(None),
+            online_through: RwSignal::new(None),
+            is_detour: RwSignal::new(false),
             direct_server: RwSignal::new(None),
             nudges: StoredValue::new(sender),
         };

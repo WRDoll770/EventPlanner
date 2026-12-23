@@ -8,9 +8,10 @@ use ep_json::{
     decode_decision, encode_decision,
 };
 pub use ep_json::{
-    AvailableUpdate, BridgeState, BrowserWay, DeviceDecision, LanWebsite, Link, LocalBrowser,
-    LocalDevice, LocalDeviceState, Overview, Place, ServerAnswer, ServerRequest, TempServer,
-    TempServerState,
+    AvailableUpdate, BridgeState, BrowserWay, CarriedShare, CarriedShares, DeviceDecision,
+    LanWebsite, Link, LocalBrowser, LocalDevice, LocalDeviceState, Overview, Place, ReceiveAnswer,
+    ReceiveRequest, Received, ReceivedAction, ReceivedFile, ReceivedState, ServerAnswer,
+    ServerRequest, TempServer, TempServerState,
 };
 use ep_sync::temp_share::{self, ChosenFiles, ShareOverview, millis};
 use js_sys::{ArrayBuffer, Function, JSON, Object, Promise, Reflect, Uint8Array};
@@ -237,6 +238,12 @@ pub async fn allow_bridge(allowed: bool) -> Result<(), StoreError> {
     call("allow_bridge", json!({ "allowed": allowed })).await
 }
 
+/// Darf ein anderes Gerät diesen Tempshare über das Internet dieses Rechners anbieten?
+pub async fn allow_share(share: &CarriedShare, allowed: bool) -> Result<(), StoreError> {
+    let arguments = json!({ "device": share.device, "share": share.id, "allowed": allowed });
+    call("allow_share", arguments).await
+}
+
 /// Dürfen Browser im selben Netz den Hauptserver über diesen PC erreichen?
 pub async fn allow_browser_way(allowed: bool) -> Result<(), StoreError> {
     call("allow_browser_way", json!({ "allowed": allowed })).await
@@ -275,9 +282,36 @@ pub async fn extend_share(link: temp_share::Link, duration: Duration) -> Result<
     call("extend_share", arguments).await
 }
 
+/// Bittet die Person an dem Gerät mit Internet, diesen Tempshare darüber anbieten zu dürfen.
+pub async fn offer_online(link: temp_share::Link) -> Result<(), StoreError> {
+    call("offer_online", json!({ "link": link })).await
+}
+
 /// Beendet das Teilen, falls es noch läuft, und nimmt es aus der Liste.
 pub async fn end_share(link: temp_share::Link) -> Result<(), StoreError> {
     call("end_share", json!({ "link": link })).await
+}
+
+/// Wartet, bis sich beim Empfangen seit der Nummer `seen` etwas geändert hat. Bei 0
+/// kommt die Antwort sofort.
+pub async fn received(seen: u64) -> Result<Received, StoreError> {
+    call("received", json!({ "seen": seen })).await
+}
+
+/// Öffnet das Fenster des Systems zum Auswählen eines Ordners. Den neuen Ordner meldet
+/// danach [`received`].
+pub async fn choose_receive_folder() -> Result<(), StoreError> {
+    call("choose_receive_folder", json!({})).await
+}
+
+/// Lädt alles, was hinter einem Link steckt.
+pub async fn receive(request: &ReceiveRequest) -> Result<ReceiveAnswer, StoreError> {
+    call("receive", json!({ "request": request })).await
+}
+
+/// `id` stammt aus [`ReceivedFile::id`].
+pub async fn act_on_received(id: &str, action: ReceivedAction) -> Result<(), StoreError> {
+    call("act_on_received", json!({ "id": id, "action": action })).await
 }
 
 /// Antwort auf die Frage, ob die App wirklich zugehen soll.

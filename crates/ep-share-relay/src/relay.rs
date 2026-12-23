@@ -58,7 +58,11 @@ struct Share<O> {
     files: Vec<SharedFile>,
     rules: Arc<Mutex<TempShare>>,
     password: Option<PasswordGate>,
+    /// Kann das Gerät Prüfsummen berechnen?
+    has_checksums: bool,
     connection: ConnectionId,
+    /// Läuft nur noch zu Ende, siehe [`Relay::close`].
+    is_closing: bool,
     /// `None`, solange das Gerät getrennt ist.
     device: Option<ToDevice>,
     downloads: usize,
@@ -88,7 +92,25 @@ struct Request {
     link: Link,
     file: usize,
     chunk: Chunk,
+    wanted: Wanted,
     answer: oneshot::Sender<Part>,
+}
+
+/// Was das Gerät zu einem Teil einer Datei schicken soll.
+#[derive(Clone, Copy, Debug)]
+pub enum Wanted {
+    Content,
+    /// Nur die Prüfsumme, siehe [`ServerMessage::Checksum`].
+    Checksum,
+}
+
+impl Request {
+    const fn message(&self, number: u64) -> ServerMessage {
+        match self.wanted {
+            Wanted::Content => ServerMessage::read(number, self.link, self.file, self.chunk),
+            Wanted::Checksum => ServerMessage::checksum(number, self.link, self.file, self.chunk),
+        }
+    }
 }
 
 /// Die Antwort des Geräts auf eine Anforderung.
@@ -113,6 +135,8 @@ pub enum NotAvailable {
     TooManyDownloads,
     DeviceSilent,
     Unreadable,
+    /// Das Gerät ist zu alt, um Prüfsummen zu berechnen.
+    NoChecksums,
     RangeNotSatisfiable {
         size: u64,
     },
@@ -215,6 +239,7 @@ impl<O: Owner> Relay<O> {
         device: &Device<O>,
         link: Link,
         files: &[OfferedFile],
+        has_checksums: bool,
     ) -> Option<Result<u64, Refusal>> {
         let mut state = self.state();
         let share = state.shares.get_mut(&link)?;
@@ -229,11 +254,15 @@ impl<O: Owner> Relay<O> {
         share.owner = Arc::clone(&device.owner);
         share.connection = device.connection;
         share.device = Some(device.sender.clone());
+        share.has_checksums = has_checksums;
+        if std::mem::take(&mut share.is_closing) && share.ended.is_cancelled() {
+            share.ended = CancellationToken::new();
+        }
         let remaining = share.remaining(now());
         for (number, request) in &state.requests {
-            if request.link == link {
-                let read = ServerMessage::read(*number, link, request.file, request.chunk);
-                let _ = device.sender.send(read);
+            let is_understood = has_checksums || !matches!(request.wanted, Wanted::Checksum);
+            if request.link == link && is_understood {
+                let _ = device.sender.send(request.message(*number));
             }
         }
         Some(Ok(remaining))
@@ -245,6 +274,7 @@ impl<O: Owner> Relay<O> {
         device: &Device<O>,
         link: Link,
         files: Vec<OfferedFile>,
+        has_checksums: bool,
         password: Option<PasswordGate>,
         rules: TempShare,
     ) -> Result<u64, Refusal> {
@@ -273,7 +303,9 @@ impl<O: Owner> Relay<O> {
                 .collect(),
             rules: Arc::new(Mutex::new(rules)),
             password,
+            has_checksums,
             connection: device.connection,
+            is_closing: false,
             device: Some(device.sender.clone()),
             downloads: 0,
             previews,
@@ -326,6 +358,45 @@ impl<O: Owner> Relay<O> {
         shares.map(|share| lock(&share.rules).expires_at()).max()
     }
 
+    /// Reicht über diese Verbindung nur noch zu Ende, was schon läuft. Für neue
+    /// Empfänger gibt es die Links nicht mehr. Meldet sich das Gerät mit einer neuen
+    /// Verbindung, geht alles wieder.
+    pub fn close(&self, connection: ConnectionId) {
+        for share in self.state().shares.values_mut() {
+            share.is_closing |= share.connection == connection;
+        }
+    }
+
+    /// Wie [`Self::open_until`], aber nur für das, was noch zu Ende läuft.
+    pub fn closing_until(&self) -> Option<WallTime> {
+        let state = self.state();
+        let closing = state.shares.values().filter(|share| share.is_closing);
+        closing.map(|share| lock(&share.rules).expires_at()).max()
+    }
+
+    /// Bricht nach [`Self::close`] die Downloads ab, deren Tempshare abgelaufen ist.
+    pub fn stop_expired(&self, connection: ConnectionId) {
+        let now = now();
+        for share in self.state().shares.values() {
+            let is_affected = share.is_closing && share.connection == connection;
+            if is_affected && share.remaining(now) == 0 {
+                share.ended.cancel();
+            }
+        }
+    }
+
+    /// Lädt gerade jemand über diese Verbindung, oder fehlt ihm noch eine Prüfsumme?
+    pub fn is_in_use(&self, connection: ConnectionId) -> bool {
+        let state = self.state();
+        let is_own = |share: &Share<O>| share.connection == connection;
+        let mut shares = state.shares.values();
+        shares.any(|share| is_own(share) && share.downloads > 0)
+            || state.requests.values().any(|request| {
+                matches!(request.wanted, Wanted::Checksum)
+                    && state.shares.get(&request.link).is_some_and(is_own)
+            })
+    }
+
     /// Lädt gerade jemand?
     pub fn is_loading(&self) -> bool {
         self.state()
@@ -350,6 +421,11 @@ impl<O: Owner> Relay<O> {
             .filter(|(_, share)| share.belongs_to(account))
             .map(|(link, _)| *link)
             .collect()
+    }
+
+    /// Alle Tempshares, auch abgelaufene.
+    pub fn all_links(&self) -> Vec<Link> {
+        self.state().shares.keys().copied().collect()
     }
 
     /// Beendet einen Tempshare auf Wunsch des Absenders. Fremde bleiben, wie sie
@@ -419,7 +495,7 @@ impl<O: Owner> Relay<O> {
     /// `None` für falsche und abgelaufene Links.
     pub fn overview(&self, link: Link) -> Option<Overview> {
         let state = self.state();
-        let share = state.shares.get(&link)?;
+        let share = state.shares.get(&link).filter(|share| !share.is_closing)?;
         let rules = lock(&share.rules);
         (rules.state(now()) == TempShareState::Active).then(|| Overview {
             sender: share.owner.name().to_owned(),
@@ -443,7 +519,8 @@ impl<O: Owner> Relay<O> {
     /// `Ok(None)`, wenn es gar keins gibt.
     pub fn begin_password_attempt(&self, link: Link) -> Result<Option<PasswordGate>, NotAvailable> {
         let state = self.state();
-        let share = state.shares.get(&link).ok_or(NotAvailable::NotFound)?;
+        let share = state.shares.get(&link).filter(|share| !share.is_closing);
+        let share = share.ok_or(NotAvailable::NotFound)?;
         let mut rules = lock(&share.rules);
         if share.password.is_none() {
             return Ok(None);
@@ -467,6 +544,62 @@ impl<O: Owner> Relay<O> {
             .map(|share| Arc::clone(&share.previews))
     }
 
+    /// Prüft, ob jemand die Prüfsumme dieses Teils erfahren darf.
+    ///
+    /// Ein Teil über das Ende hinaus käme beim Absender als kaputte Datei an.
+    pub fn check_checksum(
+        &self,
+        link: Link,
+        file: usize,
+        part: Chunk,
+        password: PasswordCheck,
+    ) -> Result<(), NotAvailable> {
+        let state = self.state();
+        let share = state.shares.get(&link).ok_or(NotAvailable::NotFound)?;
+        let end = part.start.checked_add(part.length);
+        let size = share.files.get(file).map(|file| file.stamp.size);
+        if !end.zip(size).is_some_and(|(end, size)| end <= size) {
+            return Err(NotAvailable::NotFound);
+        }
+        lock(&share.rules).check_checksum(password)?;
+        if share.has_checksums {
+            Ok(())
+        } else {
+            Err(NotAvailable::NoChecksums)
+        }
+    }
+
+    /// Fragt das Gerät. Ist es gerade weg, bekommt es die Frage, sobald es sich wieder
+    /// meldet.
+    pub fn request(
+        self: &Arc<Self>,
+        link: Link,
+        file: usize,
+        chunk: Chunk,
+        wanted: Wanted,
+    ) -> Pending<O> {
+        let (answer, waiting) = oneshot::channel();
+        let mut state = self.state();
+        let number = state.next_number();
+        // Fehlt der Tempshare, ist er beendet, und `waiting` meldet das sofort.
+        if let Some(share) = state.shares.get(&link) {
+            let request = Request {
+                link,
+                file,
+                chunk,
+                wanted,
+                answer,
+            };
+            share.tell(request.message(number));
+            state.requests.insert(number, request);
+        }
+        Pending {
+            relay: Arc::clone(self),
+            number,
+            answer: waiting,
+        }
+    }
+
     /// Prüft, ob gerade ein Download beginnen darf, und hält einen Platz frei. Eine
     /// Vorschau bringt ihren Platz aus [`Self::previews`] mit.
     pub fn reserve(
@@ -477,7 +610,8 @@ impl<O: Owner> Relay<O> {
         preview: Option<OwnedSemaphorePermit>,
     ) -> Result<Slot<O>, NotAvailable> {
         let mut state = self.state();
-        let share = state.shares.get(&link).ok_or(NotAvailable::NotFound)?;
+        let share = state.shares.get(&link).filter(|share| !share.is_closing);
+        let share = share.ok_or(NotAvailable::NotFound)?;
         let stamp = share.files.get(file).map(|file| file.stamp);
         lock(&share.rules).start_download(
             now(),
@@ -611,25 +745,8 @@ impl<O: Owner> Slot<O> {
     /// Fordert ein Stück an. Ist das Gerät gerade weg, bekommt es die Anforderung,
     /// sobald es sich wieder meldet.
     pub fn request(&self, chunk: Chunk) -> Pending<O> {
-        let (answer, waiting) = oneshot::channel();
-        let mut state = self.relay.state();
-        let number = state.next_number();
-        // Fehlt der Tempshare, ist er beendet, und `waiting` meldet das sofort.
-        if let Some(share) = state.shares.get(&self.link) {
-            share.tell(ServerMessage::read(number, self.link, self.file, chunk));
-            let request = Request {
-                link: self.link,
-                file: self.file,
-                chunk,
-                answer,
-            };
-            state.requests.insert(number, request);
-        }
-        Pending {
-            relay: Arc::clone(&self.relay),
-            number,
-            answer: waiting,
-        }
+        self.relay
+            .request(self.link, self.file, chunk, Wanted::Content)
     }
 
     fn tell(&self, message: ServerMessage) {
@@ -676,5 +793,112 @@ impl<O: Owner> Pending<O> {
 impl<O: Owner> Drop for Pending<O> {
     fn drop(&mut self) {
         self.relay.state().requests.remove(&self.number);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Alex;
+
+    impl Owner for Alex {
+        fn account(&self) -> Id {
+            Id::from_u128(1)
+        }
+
+        fn name(&self) -> &str {
+            "Alex"
+        }
+    }
+
+    const PART: Chunk = Chunk {
+        start: 0,
+        length: 200,
+    };
+
+    fn files() -> Vec<OfferedFile> {
+        vec![OfferedFile {
+            name: "Plan.pdf".to_owned(),
+            size: 200,
+            modified_at: 1,
+        }]
+    }
+
+    fn link() -> Link {
+        ep_sync::temp_share::ShareKey::from_bytes([1; 32]).link()
+    }
+
+    fn connect(relay: &Relay<Alex>) -> Device<Alex> {
+        Device {
+            connection: relay.new_connection(),
+            owner: Arc::new(Alex),
+            sender: mpsc::unbounded_channel().0,
+        }
+    }
+
+    /// Ein Tempshare, der noch `left` läuft.
+    fn shared(left: Duration) -> (Arc<Relay<Alex>>, ConnectionId) {
+        let relay = Arc::<Relay<Alex>>::default();
+        let device = connect(&relay);
+        let mut rules = TempShare::approved(now(), now(), false);
+        rules.extend_approved(now(), left).unwrap();
+        let result = relay.insert(&device, link(), files(), true, None, rules);
+        assert!(result.is_ok());
+        (relay, device.connection)
+    }
+
+    fn begin(relay: &Arc<Relay<Alex>>) -> Result<Slot<Alex>, NotAvailable> {
+        relay.reserve(link(), 0, PasswordCheck::Missing, None)
+    }
+
+    #[test]
+    fn a_closing_share_finishes_downloads_but_begins_none() {
+        let (relay, connection) = shared(Duration::from_secs(60));
+        let running = begin(&relay).unwrap();
+        assert_eq!(relay.closing_until(), None);
+        relay.close(connection);
+        assert_eq!(relay.closing_until(), relay.open_until());
+        assert_eq!(begin(&relay).err(), Some(NotAvailable::NotFound));
+        assert!(relay.overview(link()).is_none());
+        let attempt = relay.begin_password_attempt(link());
+        assert_eq!(attempt.err(), Some(NotAvailable::NotFound));
+        relay.stop_expired(connection);
+        assert!(!running.ended().is_cancelled());
+        assert!(relay.is_in_use(connection));
+
+        // Nach dem letzten Byte fehlt vielleicht noch die Prüfsumme.
+        let checked = relay.check_checksum(link(), 0, PART, PasswordCheck::Missing);
+        assert_eq!(checked, Ok(()));
+        let checksum = relay.request(link(), 0, PART, Wanted::Checksum);
+        drop(running);
+        assert!(relay.is_in_use(connection));
+        drop(checksum);
+        assert!(!relay.is_in_use(connection));
+    }
+
+    #[test]
+    fn downloads_of_a_closing_share_stop_when_it_expires() {
+        let (relay, connection) = shared(Duration::ZERO);
+        // Begonnen hat er vor dem Ablauf.
+        let ended = relay.state().shares[&link()].ended.clone();
+        relay.stop_expired(connection);
+        assert!(!ended.is_cancelled(), "sonst darf er fertig werden");
+        relay.close(connection);
+        relay.stop_expired(relay.new_connection());
+        assert!(!ended.is_cancelled());
+        relay.stop_expired(connection);
+        assert!(ended.is_cancelled());
+
+        // Verlängert und neu angemeldet geht er wieder.
+        let hour = Duration::from_secs(60 * 60);
+        relay
+            .extend_approved(Id::from_u128(1), link(), hour)
+            .unwrap();
+        let device = connect(&relay);
+        let resumed = relay.resume(&device, link(), &files(), true);
+        assert!(matches!(resumed, Some(Ok(_))));
+        assert_eq!(relay.closing_until(), None);
+        assert!(!begin(&relay).unwrap().ended().is_cancelled());
     }
 }

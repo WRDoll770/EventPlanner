@@ -11,8 +11,14 @@ pub struct TempServer {
     pub devices: Vec<LocalDevice>,
     pub website: LanWebsite,
     pub bridge: BridgeState,
+    #[serde(default)]
+    pub carried: CarriedShares,
     /// `None`, wenn dieser PC gerade niemanden weiterreichen kann.
     pub browser_way: Option<BrowserWay>,
+    /// Bis zu dieser Größe in Bytes gehen Dateien gerade über das Gerät aus
+    /// [`BridgeState::Through`]. `None`, wenn keine darüber gehen.
+    #[serde(default)]
+    pub file_limit: Option<u64>,
 }
 
 /// Wie Browser ohne Internet den Hauptserver über diesen PC erreichen.
@@ -25,6 +31,30 @@ pub struct BrowserWay {
     pub addresses: Vec<String>,
 }
 
+/// Tempshares anderer Geräte, die über das Internet dieses Geräts laufen sollen oder
+/// schon laufen.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CarriedShares {
+    pub shares: Vec<CarriedShare>,
+    /// So viele Bytes gingen dafür schon über dieses Gerät.
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CarriedShare {
+    pub device: String,
+    pub id: String,
+    /// Name der Person nach dem Ausweis des Geräts.
+    pub name: String,
+    pub files: u32,
+    /// Alle Dateien zusammen. So viel kostet jeder, der alles lädt.
+    pub size: u64,
+    /// `None`, solange die Person noch entscheiden muss.
+    pub allowed: Option<bool>,
+}
+
 /// Wie dieses Gerät mit einem anderen zusammenarbeitet, wenn nur eines von beiden den
 /// Hauptserver erreicht.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,7 +64,7 @@ pub enum BridgeState {
     Unused,
     /// Dieses Gerät erreicht den Hauptserver über das einer anderen Person.
     ///
-    /// Nur der Abgleich geht darüber.
+    /// Nur der Abgleich geht darüber und Dateien bis [`TempServer::file_limit`].
     Through(String),
     /// Dieses Gerät erreicht den Hauptserver über den festgelegten PC dieser Person.
     /// Alles geht darüber.

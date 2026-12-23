@@ -50,6 +50,8 @@ tauri-build = { version = "2.8.1", optional = true, features = [] }
 [dependencies]
 # Seiten für Browser im lokalen Netz. Dieselbe Version wie im Server.
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
+# Prüfsumme empfangener Dateien, wie überall im Projekt.
+blake3 = "1.8.9"
 ep-core = { path = "../ep-core" }
 ep-discovery = { path = "../ep-discovery" }
 ep-json = { path = "../ep-json" }
@@ -58,6 +60,7 @@ ep-share-relay = { path = "../ep-share-relay" }
 ep-store = { path = "../ep-store" }
 ep-sync = { path = "../ep-sync", features = ["client"] }
 ep-version = { path = "../ep-version", optional = true }
+ep-web-policy = { path = "../ep-web-policy" }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4.4"
 # Unter welchen Adressen dieser Rechner erreichbar ist. Steckt schon in `mdns-sd`.
@@ -75,6 +78,8 @@ open = { version = "5.4.5", optional = true, features = ["shellexecute-on-window
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-native-roots"] }
 # Dateinamen mit Umlauten in den Köpfen einer Anfrage, `reqwest` nutzt es ohnehin.
 percent-encoding = { version = "2.3.2", optional = true }
+# Steckt schon in `reqwest`. Hier nur, um dessen Fehler zu unterscheiden.
+rustls = { version = "0.23.49", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
@@ -89,6 +94,7 @@ tauri-plugin-updater = { version = "2.14.1", optional = true, default-features =
 tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 # Als temporärer Server die Gegenseite zu `ep-sync`. Dieselbe Version wie dort.
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
+tokio-util = { version = "0.7.20", default-features = false }
 
 # Das Symbol neben der Uhr. Linux bekommt keins, siehe `background.rs`.
 # `tauri build` achtet nicht darauf, für welches System ein Feature gilt, und
@@ -98,7 +104,6 @@ tokio-tungstenite = { version = "0.29.0", default-features = false, features = [
 tauri = { workspace = true, optional = true, features = ["tray-icon"] }
 
 [dev-dependencies]
-blake3 = "1.8.9"
 ep-gdtf = { path = "../ep-gdtf" }
 ep-server = { path = "../ep-server" }
 ep-version = { path = "../ep-version" }

@@ -13,6 +13,7 @@ mod browser_login;
 mod detour;
 mod direct_share;
 mod download;
+mod entrance;
 mod error;
 mod guest_shares;
 mod identity;
@@ -23,9 +24,11 @@ mod media;
 #[cfg(feature = "window")]
 mod notification;
 mod pass;
+mod receive;
 mod saved;
 mod server;
 mod temp_server;
+mod traffic;
 #[cfg(feature = "window")]
 mod window;
 mod workspace;

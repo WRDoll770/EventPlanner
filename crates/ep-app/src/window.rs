@@ -2,7 +2,8 @@ use std::{collections::BTreeSet, io, path::PathBuf, time::Duration};
 
 use ep_core::{Id, ObjectRef};
 use ep_json::{
-    Answer, DecideRequest, DeviceDecision, Overview, ServerAnswer, ServerRequest, WriteRequest,
+    Answer, DecideRequest, DeviceDecision, Overview, ReceiveAnswer, ReceiveRequest, Received,
+    ReceivedAction, ServerAnswer, ServerRequest, WriteRequest,
 };
 use ep_sync::temp_share::{ChosenFiles, Link, ShareOverview};
 use ep_version::Release;
@@ -77,6 +78,9 @@ pub struct System {
     /// Lässt die Person Dateien aussuchen und wartet darauf. `None` heißt
     /// abgebrochen.
     pub choose_files: fn(&WebviewWindow) -> Option<Vec<PathBuf>>,
+    /// Lässt die Person einen Ordner aussuchen und wartet darauf. `None` heißt
+    /// abgebrochen.
+    pub choose_folder: fn(&WebviewWindow) -> Option<PathBuf>,
     pub updates: Updates,
 }
 
@@ -428,6 +432,20 @@ async fn allow_bridge(app: AppHandle, data: State<'_, Data>, allowed: bool) -> R
     text(data.backend(&app).await?.allow_bridge(allowed).await)
 }
 
+/// Darf ein anderes Gerät diesen Tempshare über das Internet dieses Rechners anbieten?
+#[tauri::command]
+async fn allow_share(
+    app: AppHandle,
+    data: State<'_, Data>,
+    device: String,
+    share: String,
+    allowed: bool,
+) -> Reply<()> {
+    let backend = data.backend(&app).await?;
+    let (device, share) = (read_id(&device)?, read_id(&share)?);
+    text(backend.allow_share(device, share, allowed).await)
+}
+
 /// Dürfen Browser im selben Netz den Hauptserver über diesen PC erreichen?
 #[tauri::command]
 async fn allow_browser_way(app: AppHandle, data: State<'_, Data>, allowed: bool) -> Reply<()> {
@@ -489,9 +507,66 @@ async fn extend_share(
     text(backend.extend_share(link, duration).await)
 }
 
+/// Bittet darum, einen Tempshare über ein anderes Gerät online anbieten zu dürfen.
+#[tauri::command]
+async fn offer_online(app: AppHandle, data: State<'_, Data>, link: Link) -> Reply<()> {
+    text(data.backend(&app).await?.offer_online(link).await)
+}
+
 #[tauri::command]
 async fn end_share(app: AppHandle, data: State<'_, Data>, link: Link) -> Reply<()> {
     text(data.backend(&app).await?.end_share(link).await)
+}
+
+/// Wartet, bis sich beim Empfangen etwas geändert hat.
+#[tauri::command]
+async fn received(
+    app: AppHandle,
+    data: State<'_, Data>,
+    system: State<'_, System>,
+    seen: u64,
+) -> Reply<Received> {
+    let downloads = (system.downloads)(&app).map_err(|error| error.to_string())?;
+    Ok(data.backend(&app).await?.received(seen, &downloads).await)
+}
+
+/// Öffnet das Fenster des Systems zum Auswählen eines Ordners. Selbst einen nennen
+/// kann die Oberfläche nicht.
+#[tauri::command]
+async fn choose_receive_folder(
+    app: AppHandle,
+    window: WebviewWindow,
+    data: State<'_, Data>,
+    system: State<'_, System>,
+) -> Reply<()> {
+    let choose = system.choose_folder;
+    let choosing = tauri::async_runtime::spawn_blocking(move || choose(&window));
+    match choosing.await.map_err(|error| error.to_string())? {
+        Some(folder) => text(data.backend(&app).await?.receive_into(folder)),
+        None => Ok(()),
+    }
+}
+
+#[tauri::command]
+async fn receive(
+    app: AppHandle,
+    data: State<'_, Data>,
+    system: State<'_, System>,
+    request: ReceiveRequest,
+) -> Reply<ReceiveAnswer> {
+    let downloads = (system.downloads)(&app).map_err(|error| error.to_string())?;
+    let backend = data.backend(&app).await?;
+    text(backend.receive(request, &downloads).await)
+}
+
+#[tauri::command]
+async fn act_on_received(
+    app: AppHandle,
+    data: State<'_, Data>,
+    id: String,
+    action: ReceivedAction,
+) -> Reply<()> {
+    text(data.backend(&app).await?.act_on_received(&id, action).await)
 }
 
 /// Was die Person geantwortet hat, als die App vor dem Schließen gefragt hat.
@@ -541,6 +616,14 @@ pub fn app() -> Builder<Wry> {
             // Auf diesen Systemen sind es immer normale Pfade.
             let paths = chosen.into_iter().filter_map(|file| file.into_path().ok());
             Some(paths.collect())
+        },
+        choose_folder: |window| {
+            let dialog = window
+                .dialog()
+                .file()
+                .set_title("Ordner für empfangene Dateien");
+            let chosen = dialog.set_parent(window).blocking_pick_folder()?;
+            chosen.into_path().ok()
         },
         updates: Updates::of_this_build(),
     })
@@ -614,13 +697,19 @@ pub fn app_with(system: System) -> Builder<Wry> {
             decide_browser,
             kick_all_devices,
             allow_bridge,
+            allow_share,
             allow_browser_way,
             ask_temp_server,
             shares,
             choose_files,
             share,
             extend_share,
+            offer_online,
             end_share,
+            received,
+            choose_receive_folder,
+            receive,
+            act_on_received,
             answer_closing,
             show_notification,
             update::find_update,

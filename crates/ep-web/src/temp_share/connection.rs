@@ -6,7 +6,9 @@ use std::time::Duration;
 use ep_core::{FileStamp, WallTime};
 use ep_sync::{
     Fault, Retry,
-    temp_share::{DeviceMessage, OfferedFile, PATH, PartHeader, ReadProblem, ServerMessage},
+    temp_share::{
+        CHECKSUM_BLOCK, DeviceMessage, OfferedFile, PATH, PartHeader, ReadProblem, ServerMessage,
+    },
 };
 use ep_web_store::{local_time, random_bytes};
 use futures_channel::mpsc::UnboundedReceiver;
@@ -29,6 +31,9 @@ use crate::{
 const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// So lange wartet die Seite mindestens zwischen zwei Versuchen.
 const MIN_PAUSE: Duration = Duration::from_millis(500);
+
+/// So viel liest die Seite auf einmal, um eine Prüfsumme zu berechnen.
+const CHECKSUM_PART: u64 = 4 * 1024 * 1024;
 
 enum End {
     /// Es wird nichts mehr geteilt.
@@ -142,25 +147,38 @@ fn handle(message: ServerMessage, sharing: Sharing, socket: &Socket) {
         sharing.local_address.set(address);
         return;
     }
-    let ServerMessage::Read {
+    let (ServerMessage::Read {
         request,
         link,
         file,
         start,
         length,
-    } = message
+    }
+    | ServerMessage::Checksum {
+        request,
+        link,
+        file,
+        start,
+        length,
+    }) = message
     else {
         sharing
             .shares
             .update(|shares| shares.apply(&message, local_time()));
         return;
     };
+    let wants_content = matches!(message, ServerMessage::Read { .. });
     let source = sharing.file(link, file);
     let outgoing = socket.outgoing();
     // Jede Antwort läuft für sich. So wartet die Frage nach Größe und Zeit nicht
     // auf Stücke, die gerade gelesen werden.
     spawn_local(async move {
-        match read(source.as_ref(), start, length).await {
+        let result = if wants_content {
+            read(source.as_ref(), start, length).await
+        } else {
+            checksum(source.as_ref(), start, length).await
+        };
+        match result {
             Ok((stamp, content)) => send_part(&outgoing, request, stamp, &content),
             Err(problem) => {
                 // Wer erst laden will, taucht beim Absender sonst gar nicht auf.
@@ -201,6 +219,30 @@ async fn read(
         return Err(ReadProblem::FileChanged);
     }
     Ok((describe(file).stamp(), bytes))
+}
+
+/// Berechnet die Prüfsumme eines Teils, siehe [`ServerMessage::Checksum`]. Nach jedem
+/// Stück kommt die Seite wieder zum Zug.
+async fn checksum(
+    file: Option<&web_sys::File>,
+    start: u64,
+    length: u64,
+) -> Result<(FileStamp, Uint8Array), ReadProblem> {
+    if length > CHECKSUM_BLOCK {
+        return Err(ReadProblem::Unreadable);
+    }
+    let stamp = file.map(describe).ok_or(ReadProblem::Unreadable)?.stamp();
+    let mut hasher = blake3::Hasher::new();
+    let end = start.saturating_add(length);
+    let mut position = start;
+    while position < end {
+        let part = (end - position).min(CHECKSUM_PART);
+        let (_, bytes) = read(file, position, part).await?;
+        hasher.update(&bytes.to_vec());
+        position += part;
+    }
+    let checksum = Uint8Array::from(hasher.finalize().as_bytes().as_slice());
+    Ok((stamp, checksum))
 }
 
 async fn read_bytes(file: &web_sys::File, start: u64, length: u64) -> Result<Uint8Array, JsValue> {
