@@ -1866,6 +1866,7 @@ dependencies = [
  "notify-rust",
  "open",
  "openidconnect",
+ "percent-encoding",
  "planner-core",
  "reqwest 0.12.28",
  "rsa",

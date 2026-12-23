@@ -34,6 +34,7 @@ mod files;
 mod form;
 mod format;
 mod hand_over;
+mod join_page;
 mod labels;
 mod lan_page;
 mod login_service_page;

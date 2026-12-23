@@ -8,7 +8,7 @@ use crate::{
     access::Locked,
     api::{
         ApiError,
-        main_servers::{self, MainServers, Second},
+        main_servers::{self, MainServers, Request, Second},
     },
     dialog::DialogFrame,
     form::{Field, focus},
@@ -67,6 +67,8 @@ struct Page {
     failure: RwSignal<Option<ApiError>>,
     /// Warum der letzte Schritt nicht geklappt hat.
     problem: RwSignal<Option<String>>,
+    /// Zu welcher Anfrage dieser Schritt gehörte.
+    request: RwSignal<Option<String>>,
     sending: RwSignal<bool>,
     dialog: RwSignal<Option<Step>>,
     form: ConnectForm,
@@ -122,6 +124,7 @@ impl Page {
         }
         self.sending.set(true);
         self.problem.set(None);
+        self.request.set(None);
         spawn_local(async move {
             let result = step.await;
             if self.sending.try_set(false).is_some() {
@@ -266,6 +269,21 @@ fn Alone(page: Page) -> impl IntoView {
         });
     };
     let no_error = Signal::stored(None::<String>);
+    let requests = Memo::new(move |_| {
+        let servers = page.servers.read();
+        servers
+            .as_ref()
+            .map(|servers| servers.requests.clone())
+            .unwrap_or_default()
+    });
+    // Was zu einer Anfrage gehört, steht bei ihr.
+    let problem = move || page.problem.get().filter(|_| page.request.read().is_none());
+    // Gilt sie nicht mehr, verschwindet sie. Der Grund bleibt trotzdem stehen.
+    let request_gone = move || {
+        let id = page.request.get()?;
+        let is_open = requests.read().iter().any(|request| request.id == id);
+        page.problem.get().filter(|_| !is_open)
+    };
     view! {
         <section class="account-section login-service">
             <p>
@@ -276,51 +294,65 @@ fn Alone(page: Page) -> impl IntoView {
         </section>
         <section class="account-section login-service">
             <h2>"Zweiten Server verbinden"</h2>
-            <p>
-                "Du brauchst einen neuen, leeren Server mit einer eigenen Adresse und HTTPS. Richte "
-                "ihn nicht ein. Den Einmalcode findest du in seinem Protokoll."
-            </p>
-            <form novalidate on:submit=connect>
-                <Field id=ADDRESS label="Adresse des neuen Servers" error=no_error>
-                    <input
-                        id=ADDRESS
-                        type="url"
-                        placeholder="https://s2.example.com"
-                        autocomplete="off"
-                        autocapitalize="none"
-                        bind:value=form.address
-                    />
-                </Field>
-                <Field id=CODE label="Einmalcode aus seinem Protokoll" error=no_error>
-                    <input
-                        id=CODE
-                        autocomplete="off"
-                        autocapitalize="characters"
-                        spellcheck="false"
-                        bind:value=form.code
-                    />
-                </Field>
-                <Field
-                    id=OWN_ADDRESS
-                    label="Adresse dieses Servers, unter der ihn der neue erreicht"
-                    error=no_error
-                >
-                    <input
+            <For each=move || requests.get() key=|request| request.id.clone() let:request>
+                <RequestCard page request />
+            </For>
+            <p role="alert" class="problem">{request_gone}</p>
+            <ol>
+                <li>"Starte einen neuen, leeren Server mit einer eigenen Adresse und HTTPS."</li>
+                <li>
+                    "Öffne seine Adresse im Browser und wähl dort „Als zweiten Server verwenden“."
+                </li>
+                <li>"Danach erscheint hier seine Anfrage, und du bestätigst sie."</li>
+            </ol>
+            <details>
+                <summary>"Lieber alles hier eintragen?"</summary>
+                <p>
+                    "Das geht auch. Richte den neuen Server dafür nicht ein. Den Einmalcode findest "
+                    "du in seinem Protokoll."
+                </p>
+                <form novalidate on:submit=connect>
+                    <Field id=ADDRESS label="Adresse des neuen Servers" error=no_error>
+                        <input
+                            id=ADDRESS
+                            type="url"
+                            placeholder="https://s2.example.com"
+                            autocomplete="off"
+                            autocapitalize="none"
+                            bind:value=form.address
+                        />
+                    </Field>
+                    <Field id=CODE label="Einmalcode aus seinem Protokoll" error=no_error>
+                        <input
+                            id=CODE
+                            autocomplete="off"
+                            autocapitalize="characters"
+                            spellcheck="false"
+                            bind:value=form.code
+                        />
+                    </Field>
+                    <Field
                         id=OWN_ADDRESS
-                        type="url"
-                        autocomplete="off"
-                        autocapitalize="none"
-                        prop:value=own_address
-                        on:input=move |event| form.own_address.set(Some(event_target_value(&event)))
-                    />
-                </Field>
-                <p role="alert" class="problem">{page.problem}</p>
-                <div>
-                    <button type="submit" class="button primary" disabled=page.sending>
-                        {move || if page.sending.get() { "Wird verbunden …" } else { "Verbinden" }}
-                    </button>
-                </div>
-            </form>
+                        label="Adresse dieses Servers, unter der ihn der neue erreicht"
+                        error=no_error
+                    >
+                        <input
+                            id=OWN_ADDRESS
+                            type="url"
+                            autocomplete="off"
+                            autocapitalize="none"
+                            prop:value=own_address
+                            on:input=move |event| form.own_address.set(Some(event_target_value(&event)))
+                        />
+                    </Field>
+                    <p role="alert" class="problem">{problem}</p>
+                    <div>
+                        <button type="submit" class="button primary" disabled=page.sending>
+                            {move || if page.sending.get() { "Wird verbunden …" } else { "Verbinden" }}
+                        </button>
+                    </div>
+                </form>
+            </details>
             <details>
                 <summary>"Nach einem Backup fehlt Server 2 hier?"</summary>
                 <p>
@@ -346,6 +378,86 @@ fn Alone(page: Page) -> impl IntoView {
                 </form>
             </details>
         </section>
+    }
+}
+
+/// Ein neuer Server möchte Server 2 werden.
+#[component]
+fn RequestCard(page: Page, request: Request) -> impl IntoView {
+    let state = app_state();
+    let Request {
+        id,
+        address,
+        first_address,
+    } = request;
+    let field = format!("request-{id}");
+    let number = RwSignal::new(String::new());
+    let problem = {
+        let id = id.clone();
+        move || {
+            let is_own = page.request.read().as_ref() == Some(&id);
+            page.problem.get().filter(|_| is_own)
+        }
+    };
+    let accept = {
+        let (id, field) = (id.clone(), field.clone());
+        move |event: ev::SubmitEvent| {
+            event.prevent_default();
+            let typed = number.get_untracked();
+            if typed.trim().is_empty() {
+                let text = "Bitte tipp die Zahl ab, die der neue Server zeigt.";
+                page.problem.set(Some(text.to_owned()));
+                page.request.set(Some(id.clone()));
+                focus(&field);
+                return;
+            }
+            let request = id.clone();
+            let step = async move { main_servers::accept(&request, &typed).await };
+            page.run(step, move |()| {
+                state.notify("Server 2 ist verbunden. Er bekommt jetzt eine Kopie von allem.");
+            });
+            page.request.set(Some(id.clone()));
+        }
+    };
+    let decline = move |_| {
+        let request = id.clone();
+        let step = async move { main_servers::decline(&request).await };
+        page.run(step, move |()| state.notify("Die Anfrage ist abgelehnt."));
+        page.request.set(Some(id.clone()));
+    };
+    view! {
+        <form class="join-request" novalidate on:submit=accept>
+            <h3>"Ein neuer Server möchte Server 2 werden"</h3>
+            <dl class="settings-list">
+                <dt>"Neuer Server"</dt>
+                <dd>{address}</dd>
+                <dt>"Dieser Server"</dt>
+                <dd>{first_address}</dd>
+            </dl>
+            <p>
+                "Bestätige nur, wenn du das gerade selbst eingerichtet hast. Er bekommt eine Kopie "
+                "von allem, auch von den Konten."
+            </p>
+            <div class="field">
+                <label for=field.clone()>"Zahl, die der neue Server zeigt"</label>
+                <input
+                    id=field
+                    inputmode="numeric"
+                    autocomplete="off"
+                    placeholder="000 000"
+                    bind:value=number
+                />
+            </div>
+            <p role="alert" class="problem">{problem}</p>
+            <div class="actions">
+                <button type="button" class="button" disabled=page.sending on:click=decline>
+                    "Ablehnen"
+                </button>
+                <button type="submit" class="button primary" disabled=page.sending>
+                    {move || if page.sending.get() { "Einen Moment …" } else { "Bestätigen" }}
+                </button>
+            </div>
+        </form>
     }
 }
 

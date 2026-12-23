@@ -42,7 +42,7 @@ Der Server nennt seine Version nur Angemeldeten. Die Dateien der Website kann ab
 
 ## Einrichten
 
-Soll der Server nur die Kopie eines anderen werden, richte ihn nicht ein und lies [ZWEITER-SERVER.md](ZWEITER-SERVER.md).
+Soll der Server der zweite zu einem vorhandenen werden, wähl auf der Seite „Server einrichten“ stattdessen „Als zweiten Server verwenden“, siehe [ZWEITER-SERVER.md](ZWEITER-SERVER.md#verbinden).
 
 Beim ersten Start legst du den einen lokalen Admin an. Dafür brauchst du den Einmalcode aus dem Protokoll. So kann niemand Fremdes einen frisch gestarteten Server übernehmen.
 
@@ -126,6 +126,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `DELETE /api/local-address` | | Admin | entfernt sie |
 | `GET /api/main-servers` | | Admin | zeigt beide Hauptserver und den Stand der Kopie, siehe [ZWEITER-SERVER.md](ZWEITER-SERVER.md) |
 | `POST /api/main-servers/second` | `address`, `code`, `own_address` | Admin | verbindet einen neuen Server als Server 2 |
+| `POST /api/main-servers/requests`, auch `/accept` und `/decline`, `POST /api/setup/second` | | siehe dort | ein neuer Server [bittet darum, Server 2 zu werden](ZWEITER-SERVER.md#verbinden) |
 | `DELETE /api/main-servers/second` | | Admin, auf Server 1 | [trennt Server 2](ZWEITER-SERVER.md#trennen) |
 | `POST /api/main-servers/second/reconnect` | `address` | Admin | findet Server 2 [nach einem alten Backup](ZWEITER-SERVER.md#nach-einem-backup-aus-der-zeit-vor-dem-verbinden) wieder |
 | `POST /api/main-servers/swap` | | Admin, auf Server 1 | [tauscht die Rollen](ZWEITER-SERVER.md#rollen-ändern) |

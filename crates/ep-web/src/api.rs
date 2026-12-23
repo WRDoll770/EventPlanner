@@ -205,6 +205,40 @@ pub async fn set_up(code: &str, name: &str, password: &str) -> Result<(), ApiErr
     send("POST", "api/setup", &body).await.map(drop)
 }
 
+/// Was der erste Server zur Anfrage dieses neuen sagt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JoinAnswer {
+    /// Ein Admin muss dort noch diese Zahl eintippen.
+    Waiting(String),
+    Declined,
+}
+
+/// Bittet den Server unter `first_address`, diesen neuen als zweiten aufzunehmen,
+/// oder fragt nach, was daraus geworden ist.
+pub async fn join(
+    code: &str,
+    first_address: &str,
+    own_address: &str,
+) -> Result<JoinAnswer, ApiError> {
+    let body = [
+        ("code", code.into()),
+        ("first_address", first_address.into()),
+        ("own_address", own_address.into()),
+    ];
+    let answer = send("POST", "api/setup/second", &body).await?;
+    match (text(&answer, "state").as_deref(), text(&answer, "number")) {
+        (Some("waiting"), Some(number)) => Ok(JoinAnswer::Waiting(number)),
+        (Some("declined"), _) => Ok(JoinAnswer::Declined),
+        _ => Err(ApiError::Unreachable),
+    }
+}
+
+/// Danach kann der erste Server diesen nicht mehr aufnehmen.
+pub async fn cancel_join(code: &str) -> Result<(), ApiError> {
+    let path = "api/setup/second/cancel";
+    send("POST", path, &[("code", code.into())]).await.map(drop)
+}
+
 /// Liefert das JSON der Antwort, bei einer leeren Antwort `null`.
 async fn send(method: &str, path: &str, body: &[(&str, JsValue)]) -> Result<JsValue, ApiError> {
     send_to(servers::current().as_deref(), method, path, body).await

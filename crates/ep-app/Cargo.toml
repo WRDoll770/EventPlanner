@@ -23,6 +23,7 @@ window = [
     "dep:tauri-build",
     "dep:tauri-plugin-dialog",
     "dep:tauri-plugin-single-instance",
+    "dep:percent-encoding",
     "dep:tauri-plugin-updater",
 ]
 # Nimmt die gebaute Website in die App auf. `tauri build` schaltet es selbst ein.
@@ -74,6 +75,8 @@ open = { version = "5.4.5", optional = true, features = ["shellexecute-on-window
 # Dieselbe Version und Verschlüsselung wie im Server. Vertraut den Zertifikaten
 # des Betriebssystems, so wie der Abgleich.
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-native-roots"] }
+# Dateinamen mit Umlauten in den Köpfen einer Anfrage, `reqwest` nutzt es ohnehin.
+percent-encoding = { version = "2.3.2", optional = true }
 # Steckt schon in `reqwest`. Hier nur, um dessen Fehler zu unterscheiden.
 rustls = { version = "0.23.49", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }

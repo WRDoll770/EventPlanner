@@ -27,7 +27,21 @@ pub struct Saved {
     pub folder: Option<String>,
     pub plan: Plan,
     pub is_paused: bool,
+    /// Kommt der Zugang aus einem Backup oder von einem Server, der eines eingespielt
+    /// hat? Dann nutzt ihn vermutlich noch ein anderer.
+    pub is_restored: bool,
     pub last_upload: Option<LastUpload>,
+}
+
+impl Saved {
+    /// Vergisst die Verbindung und gibt sie zurück, wenn der Zugriff auch bei Google
+    /// enden soll. Nach dem Einspielen eines Backups bleibt er dort bestehen, sonst
+    /// lüde auch der Server nichts mehr hoch, von dem es stammt.
+    pub fn take_connection(&mut self) -> Option<Connection> {
+        let connection = self.connection.take();
+        let is_shared = std::mem::take(&mut self.is_restored);
+        connection.filter(|_| !is_shared)
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +108,7 @@ pub fn pause_restored(data_dir: &Path) -> io::Result<()> {
             &path,
             &Saved {
                 is_paused: true,
+                is_restored: true,
                 ..saved
             },
         ),

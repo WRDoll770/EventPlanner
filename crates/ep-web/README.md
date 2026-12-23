@@ -55,6 +55,7 @@ npm test
 - `src/dmx/view.rs` rechnet zwischen Bildpunkten und Metern um, `src/dmx/map.rs` zeichnet den Plan von oben als SVG. In 3D zeichnet ihn `model-viewer/src/plan.js`, verbunden über `src/dmx/space.rs`.
 - `ep-web-store` speichert die Änderungen im Browser. Es kennt Leptos nicht.
 - `src/access.rs` zeigt Einrichtung und Anmeldung, `src/session.rs` weiß, wer angemeldet und ob der Server erreichbar ist.
+- `src/join_page.rs` macht einen neuen Server zum zweiten, siehe [Verbinden](../../docs/ZWEITER-SERVER.md#verbinden).
 - `src/servers.rs` wählt zwischen den beiden Hauptservern und nimmt die Anmeldung mit, siehe [Wechsel auf den Geräten](../../docs/ZWEITER-SERVER.md#wechsel-auf-den-geräten).
 - `src/sync.rs` gleicht mit dem Hauptserver ab, `src/refused.rs` zeigt, was er abgelehnt hat.
 - `src/temp_share/` teilt Dateien kurz, siehe [Tempshare](../../docs/server.md#tempshare). Den Stand führt `ep-sync` ohne Netz und Uhr, `connection.rs` liest dem Server die Dateien vor. In der Desktop-App macht das die App, und `desktop.rs` zeigt nur ihren Stand. Der QR-Code entsteht im Browser. Welche Adresse in welchem der beiden Codes steht, entscheidet `Ways` in `ep-sync`.

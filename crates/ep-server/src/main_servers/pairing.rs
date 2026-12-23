@@ -14,12 +14,13 @@ use tokio::time::timeout;
 use tracing::{info, warn};
 
 use super::link::{Expected, Greeted, LinkError, greet, send_lists};
-use crate::{auth::normalize_code, error::ApiError, server::AppState, sync::server_key};
+use crate::{error::ApiError, server::AppState, sync::server_key};
 
 /// So lange wartet das Trennen darauf, dass Server 2 davon erfährt.
 const TELL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Verbindet den Server unter `address`, wenn `code` aus seinem Protokoll stammt.
+/// Verbindet den Server unter `address`, wenn er `code` kennt: den Einmalcode aus
+/// seinem Protokoll oder das Geheimnis aus seiner [Anfrage](super::request).
 ///
 /// Server 2 speichert zuerst, Server 1 danach. Bricht es dazwischen ab, weiß
 /// Server 1 noch von nichts, und derselbe Aufruf geht noch einmal: Server 2
@@ -29,7 +30,7 @@ pub async fn pair(
     actor: Person,
     own_address: String,
     address: String,
-    code: &str,
+    code: &[u8],
 ) -> Result<(), LinkError> {
     let store = &state.store;
     let key = server_key(state).await?;
@@ -40,7 +41,7 @@ pub async fn pair(
     }
     let own_key = ep_core::PublicKey::from(key.public());
 
-    let mut greeted = greet(&address, key, Expected::Code(&normalize_code(code))).await?;
+    let mut greeted = greet(&address, key, Expected::Code(code)).await?;
     let base = current.cloned().unwrap_or_else(|| {
         ServerList::new(MainServer {
             key: own_key,

@@ -28,6 +28,16 @@ pub struct Version {
     author: String,
 }
 
+impl Version {
+    /// Person und Zeitpunkt für einen Dateinamen, zum Beispiel
+    /// „Kim, 2026-12-22 15.03.09“.
+    pub fn addition(&self, written: impl Fn(WallTime) -> String) -> String {
+        // Die Person kann beliebig heißen.
+        let author = self.author.replace(['/', '\\'], "_");
+        format!("{author}, {}", written(self.time))
+    }
+}
+
 /// Eine offene Frage zum Inhalt einer Datei.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileConflict {
@@ -90,10 +100,7 @@ impl FileConflict {
     /// Unter diesem Namen landet eine Fassung bei den Downloads. `written` macht aus
     /// dem Zeitpunkt Text, der in Dateinamen erlaubt ist.
     pub fn download_name(&self, version: &Version, written: impl Fn(WallTime) -> String) -> String {
-        // Der Name kommt aus dem Verlauf und die Person kann beliebig heißen.
-        let author = version.author.replace(['/', '\\'], "_");
-        let addition = format!("{author}, {}", written(version.time));
-        FileName::with_addition(&self.name, &addition)
+        FileName::with_addition(&self.name, &version.addition(written))
     }
 
     /// Was „Beide behalten“ bewirkt. `None`, wenn das hier nicht geht.
