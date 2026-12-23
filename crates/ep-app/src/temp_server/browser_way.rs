@@ -9,7 +9,7 @@ use std::{
     convert::Infallible,
     fs, io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -50,8 +50,27 @@ pub fn load(file: &Path) -> bool {
         .unwrap_or(false)
 }
 
-pub fn save(file: &Path, is_allowed: bool) -> Result<(), AppError> {
-    write_private(file, &is_allowed.to_string())
+/// Merkt sich die Entscheidung der Person.
+pub struct Choice {
+    /// Nur einer schreibt, sonst stünde in der Datei vielleicht etwas anderes, als
+    /// gerade gilt.
+    file: Mutex<PathBuf>,
+}
+
+impl Choice {
+    pub fn new(file: PathBuf) -> Self {
+        Self {
+            file: Mutex::new(file),
+        }
+    }
+
+    /// Ruft `apply` auf, sobald die Entscheidung gespeichert ist.
+    pub fn save(&self, is_allowed: bool, apply: impl FnOnce()) -> Result<(), AppError> {
+        let file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        write_private(&file, &is_allowed.to_string())?;
+        apply();
+        Ok(())
+    }
 }
 
 impl Runner {
@@ -278,6 +297,8 @@ fn proxy_file(status: &Status, own: SocketAddr) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
 
     #[test]
@@ -305,11 +326,33 @@ mod tests {
         let folder = tempfile::TempDir::new().unwrap();
         let file = folder.path().join("browser.json");
         assert!(!load(&file));
-        save(&file, true).unwrap();
+        let choice = Choice::new(file.clone());
+        choice.save(true, || {}).unwrap();
         assert!(load(&file));
-        save(&file, false).unwrap();
+        choice.save(false, || {}).unwrap();
         assert!(!load(&file));
         fs::write(&file, "kaputt").unwrap();
         assert!(!load(&file));
+    }
+
+    #[test]
+    fn quick_decisions_do_not_get_in_each_others_way() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let file = folder.path().join("browser.json");
+        let choice = Choice::new(file.clone());
+        let current = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for number in 0..8 {
+                let (choice, current) = (&choice, &current);
+                scope.spawn(move || {
+                    for round in 0..10 {
+                        let is_allowed = (number + round) % 2 == 0;
+                        let apply = || current.store(is_allowed, Ordering::SeqCst);
+                        choice.save(is_allowed, apply).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(load(&file), current.into_inner());
     }
 }
