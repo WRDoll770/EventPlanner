@@ -4,9 +4,9 @@
 use std::collections::{BTreeSet, HashSet};
 
 use ep_core::{
-    Accepted, Change, ChatMessage, ChatTarget, Confirmation, ContentOrigin, Decision, Decisions,
-    Entry, History, Id, Known, NotAccepted, ObjectRef, Place, Refusal, Signature, Term, Timestamp,
-    is_file_change, plugin_contents, readmit,
+    Accepted, Area, Change, ChatMessage, ChatTarget, Confirmation, ContentOrigin, Decision,
+    Decisions, Entry, History, Id, Known, NotAccepted, ObjectRef, Place, Project, ProjectAccess,
+    Refusal, Signature, Term, Timestamp, is_file_change, plugin_contents, readmit,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -17,6 +17,7 @@ use crate::{
         read_decision, refusal_code, timestamp_blob,
     },
     file_access::{is_shared_with, share_with_author},
+    project_access::{access_to, add_owner},
     server_list::newest_term,
     store::{find_change, insert_change, load_history},
     uploaded_contents::{content_origin, contents_of},
@@ -73,6 +74,9 @@ impl Store {
     /// angegebenen Platz. Die Unterschriften der Geräte müssen vorher geprüft
     /// sein. Was schon gespeichert ist, wird nur erneut bestätigt.
     ///
+    /// Wer ein Projekt anlegt, wird sein Owner, wenn `owns` das für das Konto
+    /// erlaubt, siehe [`ep_core::Person::owns_new_projects`].
+    ///
     /// Erst nach `Ok` darf eine Bestätigung den Server verlassen. Bei einem
     /// Fehler ist nichts gespeichert. Gilt inzwischen eine andere Serverliste als
     /// `term`, kommt [`StoreError::RolesChanged`]. So bestätigt ein abgelöster
@@ -82,6 +86,7 @@ impl Store {
         entries: &[(Entry, Signature)],
         term: Term,
         judge: &(dyn Fn(Entry, Known<'_>) -> Result<Accepted, NotAccepted> + Sync),
+        owns: &(dyn Fn(Id) -> bool + Sync),
         sign: &(dyn Fn(&Accepted, &Signature, Place) -> Signature + Sync),
     ) -> Result<Vec<Result<Confirmation, NotAccepted>>, StoreError> {
         // Sperrt vor dem Lesen. Nummern und Entscheidungen haben dadurch eine
@@ -97,6 +102,7 @@ impl Store {
                 device_signature,
                 term,
                 &judge,
+                owns,
                 sign,
             )
             .await?;
@@ -115,6 +121,7 @@ impl Store {
         &self,
         former: &[Confirmation],
         term: Term,
+        owns: &(dyn Fn(Id) -> bool + Sync),
         sign: &(dyn Fn(&Accepted, &Signature, Place) -> Signature + Sync),
     ) -> Result<Vec<Result<Confirmation, NotAccepted>>, StoreError> {
         let mut transaction = self.write().await?;
@@ -124,8 +131,16 @@ impl Store {
             let accepted = &former.accepted;
             let judge = |known: Known<'_>| readmit(accepted.clone(), known);
             let (entry, signature) = (accepted.original(), &former.device_signature);
-            let outcome =
-                accept_one(&mut transaction, &entry, signature, term, &judge, sign).await?;
+            let outcome = accept_one(
+                &mut transaction,
+                &entry,
+                signature,
+                term,
+                &judge,
+                owns,
+                sign,
+            )
+            .await?;
             outcomes.push(outcome);
         }
         transaction.commit().await?;
@@ -845,6 +860,7 @@ async fn accept_one(
     device_signature: &Signature,
     term: Term,
     judge: &(dyn Fn(Known<'_>) -> Result<Accepted, NotAccepted> + Sync),
+    owns: &(dyn Fn(Id) -> bool + Sync),
     sign: &(dyn Fn(&Accepted, &Signature, Place) -> Signature + Sync),
 ) -> Result<Result<Confirmation, NotAccepted>, StoreError> {
     if let Some(row) = find(connection, entry).await? {
@@ -870,38 +886,29 @@ async fn accept_one(
         .history
         .object_changes(entry.object())
         .any(is_file_change);
-    let contents = match entry {
-        Entry::Change(change) => contents_of(change),
-        Entry::Decision(_) => Vec::new(),
-    };
     // Wer die Bilder anders ordnet, muss die der anderen nicht noch einmal hochladen.
     let known_to_plugin: HashSet<_> = object
         .history
         .object_changes(entry.object())
         .flat_map(plugin_contents)
         .collect();
-    let mut content = None;
-    for one in contents {
-        let origin = if known_to_plugin.contains(&one) {
-            ContentOrigin::Own
-        } else {
-            content_origin(connection, entry.author(), one).await?
-        };
-        match origin {
-            ContentOrigin::Own => {
-                content.get_or_insert(ContentOrigin::Own);
-            }
-            // Dafür ist zusätzlich ein Recht nötig.
-            model @ ContentOrigin::Model(_) => content = Some(model),
-            // Fehlt ein Anhang, fehlt die ganze Nachricht. Bei Plugins ist es ebenso.
-            missing => {
-                content = Some(missing);
-                break;
-            }
+    let mut contents = Vec::new();
+    if let Entry::Change(change) = entry {
+        for content in contents_of(change) {
+            contents.push(if known_to_plugin.contains(&content) {
+                ContentOrigin::Own
+            } else {
+                content_origin(connection, entry.author(), content).await?
+            });
         }
     }
+    let access = match entry.project(&object.history) {
+        Some(project) => access_to(connection, project, entry.author()).await?,
+        None => ProjectAccess::GENERAL,
+    };
     let known = Known {
-        content: content.unwrap_or_default(),
+        contents: &contents,
+        access,
         // Dafür müsste die Datenbank warten, bis die Datei gelesen ist. Der Aufrufer
         // prüft das vorher.
         is_genuine: false,
@@ -932,6 +939,12 @@ async fn accept_one(
         && is_file_change(change)
     {
         share_with_author(connection, change.object, change.author).await?;
+    }
+    let creates_project = object.history.iter().next().is_none()
+        && Area::of(entry.object()) == Area::Projects
+        && entry.object() == Project::object(entry.object().project);
+    if creates_project && owns(entry.author()) {
+        add_owner(connection, entry.object().project, entry.author()).await?;
     }
     Ok(Ok(confirmation))
 }

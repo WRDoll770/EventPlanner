@@ -1610,6 +1610,42 @@ async fn plugin_rights_apply_on_the_server() {
     assert_eq!(get_plugin(&alex, version, "").await.status, 200);
 }
 
+/// Alex ist Owner eines Projekts und darf dort alles.
+#[tokio::test]
+async fn owning_a_project_does_not_open_the_gdtf_library() {
+    const EDIT: [Permission; 2] = [Permission::ReadProjects, Permission::EditProjects];
+    let server = Server::start(&EDIT).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let (kims, alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
+    let bytes = gdtf("Spot 1");
+    let spot = kim.upload(&bytes).await;
+    add_gdtf(&kims, spot, &ep_gdtf::read(&bytes).unwrap()).await;
+
+    let project = Project::object(PROJECT);
+    alexs.write(project, "name", "Gala").await;
+    sent(&alexs).await;
+    assert_eq!(refusals(&alexs).await, []);
+    sees_gdtf(&alexs, 0).await;
+    assert_eq!(download_gdtf(&alex, spot).await.status, 403);
+
+    // Hochladen darf Alex für das Projekt, aber nicht in die Ablage.
+    let bytes = gdtf("Spot 2");
+    let other = alex.upload(&bytes).await;
+    add_gdtf(&alexs, other, &ep_gdtf::read(&bytes).unwrap()).await;
+    let missing = Refusal::MissingPermission(Permission::WriteGdtf);
+    assert_eq!(refusals(&alexs).await, [missing]);
+
+    // Auch „Dateien herunterladen“ aus dem Projekt hilft hier nicht.
+    server.allow(&[Permission::ReadGdtf]).await;
+    sees_gdtf(&alexs, 1).await;
+    assert_eq!(download_gdtf(&alex, spot).await.status, 403);
+    server
+        .allow(&[Permission::ReadGdtf, Permission::DownloadFiles])
+        .await;
+    assert!(download_gdtf(&alex, spot).await.body == gdtf("Spot 1"));
+}
+
 #[tokio::test]
 async fn seeing_a_file_is_enough_to_show_it() {
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nBildpunkte";
@@ -1678,4 +1714,40 @@ async fn seeing_a_file_is_enough_to_show_it() {
     assert_eq!(alex.show(COPY, "").await.status, 404);
     share_plan(&server, false).await;
     assert_eq!(alex.show(PLAN, "").await.status, 404);
+}
+
+/// Alex ist Owner eines Projekts und darf dort alles.
+#[tokio::test]
+async fn owning_a_project_does_not_open_the_plugins() {
+    let server = Server::start(&[Permission::ReadProjects, Permission::EditProjects]).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let (kims, alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
+    let lua = kim.upload(b"return 1").await;
+    let picture = kim.upload(PNG).await;
+    add_plugin(&kims, PLUGIN, &plugin_page(vec![png(picture)])).await;
+    add_version(&kims, PLUGIN, &plugin_version("1", &[("a.lua", lua)])).await;
+    let (_, versions) = server.store.plugin(PLUGIN).await.unwrap().unwrap();
+    let version = versions[0].change;
+
+    let project = Project::object(PROJECT);
+    alexs.write(project, "name", "Gala").await;
+    sent(&alexs).await;
+    assert_eq!(refusals(&alexs).await, []);
+    plugin_versions(&alexs, 0).await;
+    assert_eq!(get_plugin(&alex, version, "").await.status, 403);
+    assert_eq!(get_image(&alex, picture).await.status, 403);
+
+    let page = plugin_page(Vec::new()).check().unwrap();
+    let object = Plugin::object(Id::from_u128(78));
+    alexs.change(object, page.create().remove(0)).await;
+    sent(&alexs).await;
+    let missing = Refusal::MissingPermission(Permission::WritePlugins);
+    assert_eq!(refusals(&alexs).await, [missing]);
+
+    // Auch „Dateien herunterladen“ aus dem Projekt hilft hier nicht.
+    server.allow(&[Permission::ReadPlugins]).await;
+    plugin_versions(&alexs, 1).await;
+    assert_eq!(get_plugin(&alex, version, "").await.status, 403);
+    assert!(get_image(&alex, picture).await.body == PNG);
 }

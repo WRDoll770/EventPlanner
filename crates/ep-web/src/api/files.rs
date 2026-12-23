@@ -129,7 +129,7 @@ pub fn attachment_url(message: Id, number: usize) -> String {
 /// Hier spielt der Browser eine Datei aus dem Chat ab und lädt nur die Teile, die er
 /// braucht. Sonst wie [`file_url`].
 pub fn attachment_media_url(message: Id, number: usize) -> String {
-    format!("{}&show=true", attachment_url(message, number))
+    media_url(&attachment_path(message, number))
 }
 
 /// Der ganze Inhalt einer Datei aus dem Chat, um sie hier zu zeigen.
@@ -143,7 +143,17 @@ pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, ApiEr
 /// Hier spielt der Browser eine Datei aus einem Projekt ab und lädt nur die Teile, die
 /// er braucht. Sonst wie [`file_url`].
 pub fn file_media_url(file: ObjectRef, version: Option<Id>) -> String {
-    format!("{}&show=true", file_url(file, version))
+    media_url(&file_path(file, version))
+}
+
+/// In der Desktop-App hat die Oberfläche keine Anmeldung, dort holt die App die Teile.
+fn media_url(path: &str) -> String {
+    let path = format!("{path}&show=true");
+    if is_desktop_app() {
+        // Ohne Adresse meldet der Player einen Fehler.
+        return app::media_address().map_or_else(String::new, |start| start + &path);
+    }
+    servers::url(servers::current().as_deref(), &path)
 }
 
 /// Der ganze Inhalt einer Datei aus einem Projekt, um sie hier zu zeigen. `version`

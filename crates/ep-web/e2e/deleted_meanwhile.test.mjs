@@ -126,11 +126,12 @@ scenario("Ohne Netz bestätigt: mehrere auf einmal, und nach dem Neuladen bleibt
   }
   const [alex, robin] = people;
   for (const name of ["Gala", "Hafenkonzert"]) {
-    await nav(alex.page, "Projekte");
-    await createProject(alex.page, { name });
+    // Von Kim, denn als Owner dürfte Alex entscheiden, und es gäbe einen Konflikt.
+    await nav(kim, "Projekte");
+    await createProject(kim, { name });
   }
-  await allSent(alex.page);
-  await robin.page.getByRole("link", { name: /Hafenkonzert/ }).waitFor();
+  await allSent(kim);
+  for (const { page } of people) await page.getByRole("link", { name: /Hafenkonzert/ }).waitFor();
   await robin.page.evaluate(() => navigator.serviceWorker.ready);
   await robin.context.setOffline(true);
   await robin.page.getByText("Offline", { exact: true }).waitFor();

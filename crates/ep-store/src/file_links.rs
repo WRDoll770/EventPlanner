@@ -10,6 +10,7 @@ use crate::{
     accounts::read_id,
     encoding::id_blob,
     file_shares::load_files,
+    project_access::access_to,
     sync::{from_sql, to_sql},
 };
 
@@ -92,6 +93,9 @@ impl Store {
         // Prüfen und Speichern ändert.
         let mut transaction = self.write().await?;
         let files = load_files(&mut transaction, link.project).await?;
+        let account = person.account().id();
+        let access = access_to(&mut transaction, link.project, account).await?;
+        let person = person.within(access);
         if let Err(denied) = files.tree.check_link_sharing(person, link.entry) {
             return Ok(Err(denied));
         }
@@ -176,6 +180,8 @@ impl Store {
         };
         let FileLink { project, entry, .. } = read_link(&row)?;
         let files = load_files(&mut transaction, project).await?;
+        let access = access_to(&mut transaction, project, person.account().id()).await?;
+        let person = person.within(access);
         if let Err(denied) = files.tree.check_link_sharing(person, entry) {
             return Ok(Err(RevokeError::Denied(denied)));
         }

@@ -12,6 +12,7 @@ use crate::{
     Snapshot, Store, StoreError,
     accounts::read_id,
     encoding::{SET_TEXT, id_blob},
+    project_access::access_to,
     sync::read_confirmed,
     uploaded_contents::{attached_contents, contents_of_plugins, gdtf_contents, model_contents},
 };
@@ -122,6 +123,8 @@ impl Store {
         // Prüfen und Speichern ändert.
         let mut transaction = self.write().await?;
         let files = load_files(&mut transaction, project).await?;
+        let access = access_to(&mut transaction, project, person.account().id()).await?;
+        let person = person.within(access);
         if let Err(denied) = files.tree.check_sharing(person, entry) {
             return Ok(Err(ShareError::Denied(denied)));
         }

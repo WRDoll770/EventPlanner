@@ -4,7 +4,6 @@ use super::{
     version::{VERSION, is_empty},
     *,
 };
-use crate::ContentOrigin;
 
 /// Löscht die Änderung ein Plugin oder eine Version? Dafür gibt es ein eigenes Recht.
 pub(crate) fn is_plugin_deletion(change: &ChangeContent) -> bool {
@@ -21,12 +20,12 @@ fn is_version(field: &Field) -> bool {
 
 /// Prüft eine Änderung an einem Plugin. Das nötige Recht ist schon geprüft.
 ///
-/// `history` enthält alles, was zu diesem Plugin bestätigt ist. `is_genuine` sagt, ob
-/// die Bilder wirklich das Format haben, das dabei steht.
+/// `history` enthält alles, was zu diesem Plugin bestätigt ist. `is_own` sagt, ob
+/// die Person alle Dateien und Bilder darin selbst hat, `is_genuine`, ob die Bilder wirklich das Format haben, das dabei steht.
 pub(crate) fn check_plugin_change(
     history: &History,
     change: &ChangeContent,
-    content: ContentOrigin,
+    is_own: bool,
     is_genuine: bool,
 ) -> Result<(), Refusal> {
     // Unter dieser Kennung stünde sonst ein Projekt.
@@ -43,7 +42,7 @@ pub(crate) fn check_plugin_change(
     }
     // Zuerst, denn wer nur die Prüfsumme kennt, soll nicht erfahren, was für ein
     // Inhalt es ist.
-    if !plugin_contents(change).is_empty() && content != ContentOrigin::Own {
+    if !plugin_contents(change).is_empty() && !is_own {
         return Err(Refusal::ContentMissing);
     }
     if !PluginImage::of_change(change).is_empty() && !is_genuine {

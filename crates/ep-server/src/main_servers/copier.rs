@@ -41,7 +41,7 @@ use super::{
     seal::seal,
 };
 use crate::{
-    auth::{OidcSettings, random_bytes},
+    auth::{OidcSettings, owns_new_projects, people, random_bytes},
     sync::{is_known_state, own_data_state, verify_former},
 };
 
@@ -667,15 +667,17 @@ impl Transfer<'_> {
     /// Nimmt wieder auf, was Server 1 seit dem Einspielen eines Backups fehlt. Die
     /// neuen Bestätigungen gehen wie alle anderen an Server 2 und die Geräte.
     async fn readmit(&mut self, receipts: Vec<Receipt>) -> Result<(), LinkError> {
-        let store = &self.copier.store;
+        let Copier { store, oidc, .. } = self.copier;
         let former = verify_former(store, self.key, receipts).await?;
         // Wer nicht mehr Server 1 ist, darf nichts endgültig bestätigen.
         let term = final_term_for(store, self.key).await?;
         let term = term.ok_or(LinkError::Lost)?;
+        let people = people(store, oidc).await?;
+        let owns = |author| owns_new_projects(&people, author);
         let sign = |accepted: &Accepted, signature: &Signature, place: Place| {
             Receipt::sign(self.key, Standing::Final, accepted, signature, place)
         };
-        let outcomes = store.readmit(&former, term, &sign).await?;
+        let outcomes = store.readmit(&former, term, &owns, &sign).await?;
         self.copier.returned.send_replace(());
         let refusals = former
             .iter()

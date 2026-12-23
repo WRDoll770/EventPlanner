@@ -195,12 +195,13 @@ fn a_project_cannot_hide_among_the_plugins() {
 fn contents_must_be_uploaded_and_images_genuine() {
     let picture = || set(PluginField::Images.to_field(), &image(1).to_string());
     let (missing, invalid) = (Refusal::ContentMissing, Refusal::InvalidPlugin);
+    let hidden = in_projects(Some((false, true)), None);
     for (action, content, is_genuine, expected) in [
         (picture(), ContentOrigin::Own, true, None),
         (picture(), ContentOrigin::Own, false, Some(invalid)),
         // Auch hier erfährt niemand etwas über fremde Inhalte.
         (picture(), ContentOrigin::Unknown, false, Some(missing)),
-        (picture(), ContentOrigin::HiddenFile, true, Some(missing)),
+        (picture(), hidden, true, Some(missing)),
         // Was in den Dateien steht, prüft niemand.
         (version("1", 1), ContentOrigin::Own, false, None),
         (
@@ -209,12 +210,7 @@ fn contents_must_be_uploaded_and_images_genuine() {
             false,
             Some(missing),
         ),
-        (
-            version("1", 1),
-            ContentOrigin::HiddenFile,
-            false,
-            Some(missing),
-        ),
+        (version("1", 1), hidden, false, Some(missing)),
     ] {
         let mut server = with_page();
         server.content = content;
@@ -326,5 +322,27 @@ fn deleting_a_refused_version_spares_the_other_one() {
         (deletion("2"), &[3]),
     ] {
         assert_eq!(send(&mut server, delete, (5, 2), action, seen), invalid);
+    }
+}
+
+/// Der Plugin-Share gehört zu keinem Projekt. Eine Rolle dort öffnet ihn nicht und
+/// nimmt auch nichts weg.
+#[test]
+fn project_roles_do_not_count_for_plugins() {
+    let access = |is_owner, entry: Option<PermissionSet>| ProjectAccess { is_owner, entry };
+    let all_in_project = access(false, Some(Permission::ALL.into_iter().collect()));
+    let nothing = access(false, Some(PermissionSet::EMPTY));
+    let denied = |permission| Err(Refusal::MissingPermission(permission).into());
+    let (write, delete) = (Permission::WritePlugins, Permission::DeletePlugins);
+    for access in [all_in_project, access(true, None), nothing] {
+        let mut server = with_page();
+        server.access = access;
+        let mut send = |permissions: &[Permission], id, action| {
+            send(&mut server, permissions, (id, 1), action, &[])
+        };
+        assert_eq!(send(&[], 8, version("1", 1)), denied(write));
+        assert_eq!(send(&[], 8, Action::Delete), denied(delete));
+        assert_eq!(send(WRITE, 8, version("1", 1)), Ok(()));
+        assert_eq!(send(&[delete], 9, Action::Delete), Ok(()));
     }
 }

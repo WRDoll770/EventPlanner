@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
 use ep_core::{Id, Permission};
-use ep_json::Absence;
+use ep_json::{Absence, RightsByProject};
 use ep_sync::is_same_address;
 use serde::{Deserialize, Serialize};
 
@@ -24,7 +24,7 @@ pub enum Saved {
         /// Leer, solange es keinen zweiten gibt.
         #[serde(default)]
         servers: Vec<String>,
-        login: Option<Login>,
+        login: Option<Box<Login>>,
     },
 }
 
@@ -44,6 +44,9 @@ pub struct SavedAccount {
     pub is_admin: bool,
     /// Letzter bekannter Stand. Endgültig prüft immer der Server.
     pub permissions: Vec<String>,
+    /// Ältere Versionen haben das nicht gespeichert.
+    #[serde(default)]
+    pub projects: RightsByProject,
     pub names: BTreeMap<String, String>,
     /// Wer gesperrt oder gelöscht ist. Ältere Versionen haben das nicht gespeichert.
     #[serde(default)]
@@ -71,6 +74,7 @@ impl SavedAccount {
     pub fn person(&self) -> Person {
         Person {
             may_resolve: self.may(Permission::ResolveConflicts),
+            resolves_in: self.projects.resolving(self.is_admin),
             names: self.names.clone(),
             absent: self.absent.clone(),
         }
@@ -139,21 +143,24 @@ mod tests {
 
     use super::*;
 
+    const PROJECTS: &str = r#"{"9":{"is_owner":true,"permissions":[]}}"#;
+
     fn signed_in() -> Saved {
         Saved::Server {
             address: "https://planer.example.com".to_owned(),
             servers: vec!["https://s1.example.com".to_owned()],
-            login: Some(Login {
+            login: Some(Box::new(Login {
                 session: "cookie=geheim".to_owned(),
                 account: SavedAccount {
                     id: Id::from_u128(7).to_string(),
                     name: "Kim".to_owned(),
                     is_admin: false,
                     permissions: vec!["edit_projects".to_owned()],
+                    projects: RightsByProject::from_json(PROJECTS).unwrap(),
                     names: BTreeMap::new(),
                     absent: BTreeMap::from([("8".to_owned(), Absence::Blocked)]),
                 },
-            }),
+            })),
         }
     }
 
@@ -183,10 +190,16 @@ mod tests {
     }
 
     #[test]
-    fn older_files_do_not_know_who_is_absent() {
+    fn older_files_lack_what_came_later() {
         let text = serde_json::to_string(&signed_in()).unwrap();
-        let old = text.replace(r#","absent":{"8":"blocked"}"#, "");
-        assert_ne!(old, text);
+        let mut old = text;
+        for later in [
+            r#","absent":{"8":"blocked"}"#,
+            &format!(r#","projects":{PROJECTS}"#),
+        ] {
+            assert!(old.contains(later), "{old}");
+            old = old.replace(later, "");
+        }
         let Ok(Saved::Server {
             login: Some(login), ..
         }) = serde_json::from_str(&old)
@@ -194,6 +207,7 @@ mod tests {
             panic!("nicht lesbar");
         };
         assert!(login.account.absent.is_empty());
+        assert_eq!(login.account.projects, RightsByProject::default());
     }
 
     #[test]

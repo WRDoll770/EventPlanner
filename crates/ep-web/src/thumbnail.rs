@@ -99,7 +99,8 @@ pub fn FileThumbnail(node: FileNode) -> impl IntoView {
                         is_loading.try_set_value(false);
                     });
                 }
-                // Die Desktop-App müsste das ganze Video laden.
+                // In der Desktop-App kommt das Video von einer anderen Adresse. Davon gibt
+                // der Browser kein Bild heraus.
                 Some(Preview::Video(_)) if !is_desktop_app() => shows_video.set(true),
                 _ => {}
             }
