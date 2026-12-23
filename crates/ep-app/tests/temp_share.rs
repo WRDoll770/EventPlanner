@@ -210,7 +210,7 @@ async fn download_survives_a_short_loss_of_the_network() {
         share.downloads[0].state == TransferState::Interrupted
     })
     .await;
-    assert!(app.backend.is_sharing().await);
+    assert!(app.backend.is_sharing());
     // Ein Update startete die App neu, und das Laden bräche endgültig ab.
     let refused = app.backend.check_may_restart().await;
     assert!(matches!(refused, Err(AppError::RestartWhileSharing)));
@@ -284,13 +284,13 @@ async fn an_expired_share_can_be_extended_and_an_ended_one_is_gone() {
     let short = Duration::from_millis(1);
     let link = app.share(app.file("a.txt", b"Hallo"), None, short).await;
     sleep(Duration::from_millis(50)).await;
-    assert!(!app.backend.is_sharing().await);
+    assert!(!app.backend.is_sharing());
     app.backend.check_may_restart().await.unwrap();
     assert_eq!(load(&server.address, link).await.status(), 404);
 
     app.backend.extend_share(link, HOUR).await.unwrap();
     let extending = async {
-        while !app.backend.is_sharing().await {
+        while !app.backend.is_sharing() {
             sleep(Duration::from_millis(20)).await;
         }
     };
@@ -346,9 +346,9 @@ async fn sharing_belongs_to_the_account() {
     let status = load(&server.address, link).await.status();
     assert!(!status.is_success(), "{status}");
 
-    app.backend.ask_to_close(true).await;
+    app.backend.ask_to_close(true);
     assert!(app.backend.shares(0).await.unwrap().asks_to_close);
-    assert!(app.backend.ask_to_close(false).await);
+    assert!(app.backend.ask_to_close(false));
 
     let seen = app.backend.shares(0).await.unwrap().version;
     let backend = app.backend.clone();
@@ -357,7 +357,7 @@ async fn sharing_belongs_to_the_account() {
     // Die Oberfläche wartet danach nicht für immer.
     let result = timeout(PATIENCE, waiting).await.unwrap().unwrap();
     assert!(matches!(result, Ok(()) | Err(AppError::NotSignedIn)));
-    assert!(!app.backend.is_sharing().await);
+    assert!(!app.backend.is_sharing());
     let refused = app.backend.choose_files(vec![path]).await;
     assert!(matches!(refused, Err(AppError::NotSignedIn)));
 }
@@ -388,7 +388,7 @@ async fn an_ended_login_ends_the_sharing_with_a_reason() {
         share.status == Status::Over(Over::SignedOut)
     })
     .await;
-    assert!(!app.backend.is_sharing().await);
+    assert!(!app.backend.is_sharing());
 }
 
 impl App {
