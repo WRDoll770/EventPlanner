@@ -6,10 +6,11 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { createServer } from "node:tls";
 import { promisify } from "node:util";
 
-import { button, createProject, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { button, createAccount, createProject, grant, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
 
 /** Zwei Adressen derselben Domain, beide auf diesem Rechner. Cookies gelten je Adresse. */
 const HOSTS = ["s1.planer.localhost", "s2.planer.localhost"];
@@ -89,6 +90,8 @@ scenario("Server 1 fällt aus, die Seite arbeitet mit Server 2 weiter und kehrt 
   const page = await open();
   await setUp(page, server);
   await createProject(page, { name: "Stadtfest" });
+  await createAccount(page, "Alex");
+  await grant(page, "Alex", "edit_projects");
   await openArea(page, "Chat");
   await sendFile(page, "Plan.txt");
   await download(page, "Plan.txt", first);
@@ -149,10 +152,22 @@ scenario("Server 1 fällt aus, die Seite arbeitet mit Server 2 weiter und kehrt 
   await nav(page, "Projekte");
   await page.getByRole("link", { name: /Wintermarkt/ }).waitFor();
 
+  // Alex schreibt auch noch etwas und schließt dann die Seite.
+  const { context } = await anotherBrowser();
+  const alex = await context.newPage();
+  await alex.goto(second.address);
+  await signIn(alex, "Alex");
+  await createProject(alex, { name: "Zirkus" });
+  await page.getByRole("link", { name: /Zirkus/ }).waitFor();
+  await alex.close();
+  // Auf Server 1 fehlt Alex das Recht, Server 2 weiß davon noch nichts.
+  const database = new DatabaseSync(first.database);
+  assert.equal(database.prepare("DELETE FROM permissions").run().changes, 1);
+  database.close();
+
   await first.restart();
   for (const one of [page, other]) {
     await one.getByText("Verbunden mit Server 2").waitFor({ state: "detached", ...LATER });
-    await one.getByText("Alles ist auf dem Server").waitFor(LATER);
     await one.getByRole("link", { name: "Mein Konto" }).click();
     await one.getByText(`Server 1: ${first.address} (gerade verbunden)`).waitFor(LATER);
     await nav(one, "Projekte");
@@ -161,6 +176,15 @@ scenario("Server 1 fällt aus, die Seite arbeitet mit Server 2 weiter und kehrt 
       assert.equal(await one.getByRole("link", { name }).count(), 1);
     }
   }
+  // Server 1 lehnt das Projekt von Alex ab. Es verschwindet überall, nur Alex sieht den Grund.
+  const reopened = await context.newPage();
+  await reopened.goto(second.address);
+  await reopened.getByText("Der Server hat Änderungen abgelehnt").waitFor(LATER);
+  for (const one of [page, other]) {
+    await one.getByRole("link", { name: /Zirkus/ }).waitFor({ state: "detached" });
+    await one.getByText("Alles ist auf dem Server").waitFor(SOON);
+  }
+
   for (const one of [page, other]) {
     await openArea(one, "Chat");
     await download(one, "Nachtrag.txt", first);

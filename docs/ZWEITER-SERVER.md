@@ -188,7 +188,6 @@ Unverschlüsselt verbindet sich Server 1 nur mit dem eigenen Rechner.
 - Beide Server müssen sich gegenseitig unter den Adressen aus der Serverliste erreichen. Kommt nur Server 2 zu Server 1 durch, aber nicht umgekehrt, behält er seinen Zwischenstand und springt weiter ein.
 - Der Zwischenstand gehört nicht zum Backup von Server 2. Die Änderungen darin liegen auch noch auf den Geräten.
 - Ein alter Server 1, der von einer Beförderung noch nichts weiß, nimmt weiter Änderungen an Konten und Rechten an. Der neue Server 1 überschreibt sie.
-- Lehnt Server 1 einen vorläufigen Eintrag ab, sehen ihn andere Geräte, die ihn von Server 2 hatten, weiter als unbestätigt.
 - Anmelden kann man sich auf der Website nur, wenn der Server ihrer Adresse läuft. Ist er aus, öffne die Adresse des anderen. Die Desktop-App versucht von selbst beide.
 - Links aus „Kurz teilen“ führen zu dem Server, mit dem die Seite beim Teilen verbunden war. Fällt er aus, gehen sie erst wieder, wenn er zurück ist und die Seite ihn wieder nutzt.
 - Trennen lässt sich Server 2 noch nicht (#82).

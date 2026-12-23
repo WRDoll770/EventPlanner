@@ -73,7 +73,7 @@ PC und Geräte arbeiten dabei mit demselben Speicher wie beim Abgleich mit dem H
 4. Der PC prüft Unterschrift, Gerät, Konto, Recht und Projekt. Er speichert die Änderung dauerhaft und antwortet erst danach mit `saved`.
 5. Der PC gibt alles an die anderen Geräte weiter, auch seine eigenen Änderungen.
 
-**Nichts davon ist endgültig.** Eigene Änderungen bleiben auf jedem Gerät im Postausgang, auch nach `saved` und auch, wenn der PC sie ablehnt. Ist der Hauptserver zurück, schickt sie ihm jedes Gerät selbst, und er entscheidet. Fällt der PC aus, geht deshalb nichts verloren. Was von anderen kommt, gilt als unbestätigt, bis der Hauptserver es bestätigt.
+**Nichts davon ist endgültig.** Eigene Änderungen bleiben auf jedem Gerät im Postausgang, auch nach `saved` und auch, wenn der PC sie ablehnt. Ist der Hauptserver zurück, schickt sie ihm jedes Gerät selbst, und er entscheidet. Fällt der PC aus, geht deshalb nichts verloren. Was von anderen kommt, gilt als unbestätigt, bis der Hauptserver es bestätigt. Lehnt er es ab, [verschwindet es](ABGLEICH.md#ablehnungen) auf allen Geräten außer dem des Verfassers.
 
 Nur das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn festgelegt hat. Anderes bleibt auf dem Gerät, bis der Hauptserver zurück ist:
 
@@ -122,7 +122,6 @@ Die Oberfläche steht in `ep-web`, `temp_server`, der Ablauf in `ep-app`, `temp_
 - Die Suche braucht ein Netz, das sie durchlässt. Gäste-WLAN, Firewall und die Rückfragen von macOS und Windows beschreibt der [Bericht zur Suche](versuche/netzsuche.md#wenn-die-suche-gesperrt-ist). Von Hand eingeben lässt sich eine Adresse noch nicht.
 - Die App muss auf dem PC laufen und angemeldet sein.
 - Die Geräte vertrauen dem PC, dass er fremde Änderungen geprüft hat. Ein manipulierter PC könnte ihnen falsche zeigen, bis der Hauptserver zurück ist. Zum Hauptserver kommen sie nicht, denn dorthin schickt jedes Gerät nur Eigenes.
-- Lehnt der Hauptserver eine Änderung später ab, erfährt das nur ihr Gerät. Bei den anderen bleibt sie als unbestätigt stehen (#302).
 - Ein ausgestellter Ausweis lässt sich nicht zurückrufen. Sperrt ein Admin ein Konto oder nimmt ein Recht weg, erfährt ein Gerät ohne Verbindung davon nichts, höchstens 14 Tage lang. Der lokale Admin kann es am temporären Server trotzdem ablehnen, und endgültig prüft der Hauptserver jede Änderung selbst.
 - Ein Gerät kann auch einen älteren Ausweis zeigen, solange er noch gilt. Der PC merkt das nicht.
 - Gerät und PC müssen demselben Hauptserver vertrauen. Kommt ein ganz neuer Hauptserver dazu und hat nur eines von beiden dessen Serverliste, erkennt der PC einen Ausweis von ihm nicht an, bis auch das andere wieder verbunden war.

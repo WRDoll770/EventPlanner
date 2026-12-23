@@ -11,7 +11,10 @@ use std::{
 
 use common::TestServer;
 use ep_app::{Backend, LocalNetwork};
-use ep_core::{Action, Field, Id, JoinState, Project, SwitchTimes, Value};
+use ep_core::{
+    Action, Field, Id, JoinState, Permission, PermissionSet, Person, Project, SwitchTimes, Value,
+    WallTime,
+};
 use ep_discovery::{Identity, KeyServer, SearchError};
 use ep_json::{
     Account, DeviceDecision, Link, Overview, Place, ServerAnswer, ServerRequest, Snapshot,
@@ -430,6 +433,49 @@ async fn pc_takes_over_only_when_both_main_servers_are_gone() {
         app.until_names(&["Gala am PC"]).await;
         app.until_nothing_waits().await;
         app.until_status(TempServerState::Unused).await;
+    }
+}
+
+/// Der Hauptserver lehnt ab, was alle über den PC schon gesehen haben.
+#[tokio::test]
+async fn change_refused_later_disappears_on_every_other_device() {
+    let mut team = Team::new(TIMES).await;
+    team.pc.until_status(TempServerState::Unused).await;
+    let address = team.lose_server().await;
+    team.pc.until_status(TempServerState::Hosting).await;
+    team.pc.accept(&team.alex).await;
+    team.pc.accept(&team.zoe).await;
+    team.alex.name_project(GALA, "Gala von Alex").await;
+    for app in [&team.pc, &team.alex, &team.zoe] {
+        app.until_names(&["Gala von Alex"]).await;
+    }
+
+    // Beim Abgleich fehlt Alex das Recht inzwischen.
+    let store = Store::open(team.data.path().join("server.db"))
+        .await
+        .unwrap();
+    let setup = store.initial_setup().await.unwrap();
+    let kim = ep_core::Account::new(team.pc.account.unwrap(), PermissionSet::EMPTY);
+    let kim = Person::from_local_login(kim, &setup);
+    let alex = team.alex.account.unwrap();
+    let now = WallTime::from_unix_millis(1);
+    let changed = store.change_permission(kim, alex, Permission::EditProjects, false, now);
+    assert_eq!(changed.await.unwrap(), Ok(true));
+    store.close().await;
+    team.return_server(&address).await;
+
+    for app in [&team.pc, &team.alex, &team.zoe] {
+        app.until_names(&["Gala"]).await;
+        app.until_nothing_waits().await;
+    }
+    // Nur Alex erfährt den Grund und kann entscheiden, was damit geschieht.
+    for (app, expected) in [(&team.pc, 0), (&team.alex, 1), (&team.zoe, 0)] {
+        let entries = app.backend.load(app.account).await.unwrap().entries;
+        let refused = entries
+            .iter()
+            .filter(|entry| decode(entry).unwrap().state.refusal.is_some());
+        assert_eq!(refused.count(), expected);
+        assert_eq!(entries.len(), 1 + expected);
     }
 }
 

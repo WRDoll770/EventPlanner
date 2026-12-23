@@ -70,6 +70,7 @@ export const SERVER = new URL("../../../target/debug/ep-server", import.meta.url
  * Nach `halt` startet `restart` ihn unter derselben Adresse wieder. `backup` sichert alles beim
  * Neustart, `restore` spielt das ein und startet ihn danach.
  * `log` liefert das bisherige Protokoll aller Starts.
+ * `database` ist die Datei der Datenbank, zum Ändern, während der Server steht.
  * `run` ruft einen Befehl des Programms auf, während der Server steht.
  */
 export async function serveApp({ listen = ANY_PORT, settings = {} } = {}) {
@@ -114,6 +115,7 @@ export async function serveApp({ listen = ANY_PORT, settings = {} } = {}) {
     url: `http://${address}/`,
     code,
     halt,
+    database: join(data, "event-planner.db"),
     log: () => wholeLog,
     restart: () => start(address),
     backup: async () => {

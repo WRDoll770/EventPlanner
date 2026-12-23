@@ -242,6 +242,45 @@ impl WebStore {
         Ok(())
     }
 
+    /// Fremde Änderungen, die Server 1 noch nicht bestätigt hat. `device` ist dieses
+    /// Gerät.
+    pub async fn foreign_unconfirmed(&self, device: Id) -> Result<Vec<EntryDigest>, StoreError> {
+        let transaction = self.begin_read()?;
+        let is_restarted = setting(&transaction, RESTARTED, |text| text.parse().ok()).await?;
+        if is_restarted != Some(true) {
+            // Fremdes ist dann nur bestätigt da.
+            return Ok(Vec::new());
+        }
+        let rows = Rows::read(&transaction).await?.into_all();
+        let foreign = rows.filter(|row| row.is_foreign_unconfirmed(device));
+        Ok(foreign
+            .map(|row| EntryDigest::of(&row.original()))
+            .collect())
+    }
+
+    /// Löscht fremde Änderungen, die Server 1 abgelehnt hat. Bestätigtes bleibt.
+    ///
+    /// Eigene behält [`Self::refuse`] mit dem Grund, damit die Person davon erfährt.
+    pub async fn remove_refused_foreign(
+        &self,
+        device: Id,
+        refused: &HashSet<EntryDigest>,
+    ) -> Result<(), StoreError> {
+        self.update(async |transaction| {
+            for row in Rows::read(transaction).await?.into_all() {
+                if row.is_foreign_unconfirmed(device)
+                    && refused.contains(&EntryDigest::of(&row.original()))
+                {
+                    row.delete(transaction).await?;
+                }
+            }
+            Ok::<_, StoreError>(())
+        })
+        .await?;
+        self.tell_other_tabs();
+        Ok(())
+    }
+
     /// Nimmt Einträge endgültig aus dem Postausgang, ohne sie zu löschen.
     pub async fn refuse(&self, refused: &[(SyncEntry, Refusal)]) -> Result<(), StoreError> {
         self.update(async |transaction| {
@@ -626,6 +665,14 @@ impl Row {
             RowContent::Change(entry) => entry.confirmed,
             RowContent::Decision(entry) => entry.confirmed,
         }
+    }
+
+    /// Eine Änderung eines anderen Geräts, die noch niemand endgültig bestätigt hat.
+    fn is_foreign_unconfirmed(&self, device: Id) -> bool {
+        let (entry, _) = self.entry();
+        matches!(self.content, RowContent::Change(_))
+            && !self.is_confirmed()
+            && entry.timestamp().device() != device
     }
 
     fn state_mut(&mut self) -> &mut SyncState {

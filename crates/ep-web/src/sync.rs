@@ -40,6 +40,8 @@ const CHECK_EVERY: Duration = Duration::from_secs(30);
 const FIRST_CHECK: Duration = Duration::from_secs(3);
 /// Kommt so lange nichts Neues, ist das Nachholen fertig.
 const QUIET: Duration = Duration::from_secs(1);
+/// Nach so vielen Änderungen fragt die Seite höchstens in einer Nachricht.
+const ASK_AT_ONCE: usize = 10_000;
 /// So lange wartet die Seite mindestens zwischen zwei Versuchen.
 const MIN_PAUSE: Duration = Duration::from_millis(500);
 
@@ -385,6 +387,7 @@ impl Runner {
             resumed,
             data_state,
             lists,
+            remembers_refusals,
         } = within(SETUP_TIMEOUT, receive(&mut socket)).await?
         else {
             return Err(Problem::Protocol);
@@ -416,6 +419,8 @@ impl Runner {
             known_servers,
             known,
             to_return: data_state,
+            may_ask: remembers_refusals,
+            asked: HashSet::new(),
             in_flight: HashMap::new(),
             provisional: HashSet::new(),
             has_news: !resumed,
@@ -437,6 +442,11 @@ struct LiveConnection {
     /// Steht da, bis der Server alles zurückhat, was er seit dem Einspielen eines
     /// Backups nicht mehr kennt. Fehlt bei älteren Servern.
     to_return: Option<DataState>,
+    /// Beantwortet der Server Fragen nach fremden Änderungen, und steht die Frage
+    /// noch aus?
+    may_ask: bool,
+    /// Fremde unbestätigte Änderungen, nach denen die Seite gefragt hat.
+    asked: HashSet<EntryDigest>,
     /// Gesendet, aber noch ohne Antwort.
     in_flight: HashMap<EntryDigest, Entry>,
     /// Vorläufig bestätigt. Das gilt nur bis zum nächsten Verbinden, weil ein
@@ -575,7 +585,27 @@ impl LiveConnection {
         }
         if !batch.is_empty() {
             self.socket.send(&ClientMessage::Push(batch).to_json());
+        } else if self.may_ask {
+            self.ask_refused(runner).await?;
         }
+        Ok(())
+    }
+
+    /// Fragt einmal je Verbindung, welche fremden Änderungen Server 1 abgelehnt hat.
+    ///
+    /// Sie kamen von Server 2. Sonst erführe das nur ihr eigenes Gerät. Der Server
+    /// antwortet auch später noch, sobald er entschieden hat.
+    async fn ask_refused(&mut self, runner: &Runner) -> Result<(), Problem> {
+        self.may_ask = false;
+        let device = self.key.public().id();
+        let mut entries = runner.store.foreign_unconfirmed(device).await?;
+        // Nach dem Rest fragt die Seite beim nächsten Verbinden.
+        entries.truncate(limits::ASKED);
+        for entries in entries.chunks(ASK_AT_ONCE) {
+            let question = ClientMessage::AskRefused(entries.to_vec());
+            self.socket.send(&question.to_json());
+        }
+        self.asked = entries.into_iter().collect();
         Ok(())
     }
 
@@ -713,17 +743,34 @@ impl LiveConnection {
         runner: &Runner,
     ) -> Result<(), Problem> {
         let mut refused = Vec::new();
+        let mut foreign = HashSet::new();
         for refusal in refusals {
             refusal.verify(self.server)?;
             // Nur was wirklich unterwegs ist, darf den Postausgang verlassen.
-            let entry = self.in_flight.remove(&refusal.entry);
-            let entry = entry.ok_or(Problem::Protocol)?;
+            let Some(entry) = self.in_flight.remove(&refusal.entry) else {
+                if refusal.standing == Standing::Final && self.asked.remove(&refusal.entry) {
+                    foreign.insert(refusal.entry);
+                    continue;
+                }
+                return Err(Problem::Protocol);
+            };
             match refusal.standing {
                 Standing::Final => refused.push((entry, refusal.refusal)),
                 Standing::Provisional => {
                     self.provisional.insert(refusal.entry);
                 }
             }
+        }
+        if !foreign.is_empty() {
+            let device = self.key.public().id();
+            runner
+                .store
+                .remove_refused_foreign(device, &foreign)
+                .await?;
+            self.has_news = true;
+        }
+        if refused.is_empty() {
+            return Ok(());
         }
         self.refuse(&refused, runner).await
     }

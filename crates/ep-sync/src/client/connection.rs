@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use ep_core::{Change, ClockOffset, Confirmation, Entry, Id, Refusal, WallTime};
+use ep_core::{Change, ChangeContent, ClockOffset, Confirmation, Entry, Id, Refusal, WallTime};
 use ep_store::{Delivery, SignedPlace};
 use futures_util::{
     SinkExt, StreamExt,
@@ -50,6 +50,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(60);
 /// So viele frühere Bestätigungen lädt das Gerät höchstens auf einmal.
 const RETURN_AT_ONCE: u32 = 100;
+/// Nach so vielen Änderungen fragt das Gerät höchstens in einer Nachricht.
+const ASK_AT_ONCE: usize = 10_000;
 
 pub struct Connection<'a> {
     runner: &'a Runner,
@@ -62,6 +64,7 @@ pub struct Connection<'a> {
     known: u64,
     /// Fehlt bei älteren Servern.
     data_state: Option<DataState>,
+    remembers_refusals: bool,
 }
 
 /// Was auf dieser Verbindung unterwegs ist.
@@ -83,6 +86,8 @@ struct TransitEntries {
     /// Vorläufig bestätigt. Das merkt sich das Gerät nur bis zum nächsten
     /// Verbinden, weil ein einspringender Server seine Daten verlieren kann.
     provisional: HashSet<EntryDigest>,
+    /// Fremde unbestätigte Änderungen, nach denen das Gerät den Server gefragt hat.
+    asked: HashMap<EntryDigest, ChangeContent>,
 }
 
 impl<'a> Connection<'a> {
@@ -143,6 +148,7 @@ impl<'a> Connection<'a> {
             resumed,
             data_state,
             lists,
+            remembers_refusals,
         } = receive(&mut socket).await?
         else {
             return Err(Problem::Protocol("keine Freigabe"));
@@ -172,6 +178,7 @@ impl<'a> Connection<'a> {
             account: welcome.account,
             known,
             data_state,
+            remembers_refusals,
         })
     }
 
@@ -194,7 +201,12 @@ impl<'a> Connection<'a> {
             if let Some(state) = self.data_state {
                 return_former(self.runner, state, &self.servers, &transit, &mut sink).await?;
             }
-            push_outbox(self.runner, self.account, &transit, &mut sink).await
+            // Erst danach steht fest, was der Server wirklich nicht bestätigt hat.
+            let ask_after = self
+                .data_state
+                .filter(|_| self.remembers_refusals)
+                .map(|state| state.newest);
+            push_outbox(self.runner, self.account, ask_after, &transit, &mut sink).await
         };
         let receiving = Receiver {
             runner: self.runner,
@@ -286,11 +298,16 @@ impl Transit {
 async fn push_outbox(
     runner: &Runner,
     account: Id,
+    ask_after: Option<u64>,
     transit: &Transit,
     sink: &mut SplitSink<Socket, Message>,
 ) -> Result<Infallible, Problem> {
     let device = runner.key.public().id();
+    let mut saved = runner.store.saved();
+    let mut known = transit.known.subscribe();
     loop {
+        saved.borrow_and_update();
+        let known_number = *known.borrow_and_update();
         let mut batch = Vec::new();
         let mut size = 0;
         let mut transit_entries = transit.entries.lock().await;
@@ -320,12 +337,54 @@ async fn push_outbox(
         }
         drop(transit_entries);
         if batch.is_empty() {
-            runner.wake.notified().await;
+            if ask_after.is_some_and(|newest| known_number >= newest) {
+                ask_refused(runner, transit, sink).await?;
+            }
+            tokio::select! {
+                () = runner.wake.notified() => {}
+                // Über das lokale Netz kommen auch Änderungen anderer dazu.
+                changed = saved.changed() => changed.map_err(|_| Problem::Lost)?,
+                changed = known.changed() => changed.map_err(|_| Problem::Lost)?,
+            }
             continue;
         }
         send(sink, &ClientMessage::Push(batch)).await?;
         transit.all_answered().await;
     }
+}
+
+/// Fragt nach allen fremden unbestätigten Änderungen, nach denen das Gerät auf
+/// dieser Verbindung noch nicht gefragt hat.
+///
+/// Sie kamen über den temporären Server oder von Server 2. Lehnt Server 1 sie ab,
+/// erfährt das sonst nur ihr eigenes Gerät.
+async fn ask_refused(
+    runner: &Runner,
+    transit: &Transit,
+    sink: &mut SplitSink<Socket, Message>,
+) -> Result<(), Problem> {
+    let own_device = runner.key.public().id();
+    let mut new = Vec::new();
+    {
+        let mut transit = transit.entries.lock().await;
+        for Change { content, .. } in runner.store.outbox().await? {
+            // Nach dem Rest fragt das Gerät beim nächsten Verbinden.
+            if transit.asked.len() >= limits::ASKED {
+                break;
+            }
+            if content.timestamp.device() == own_device {
+                continue;
+            }
+            let digest = EntryDigest::of(&Entry::Change(content.clone()));
+            if transit.asked.insert(digest, content).is_none() {
+                new.push(digest);
+            }
+        }
+    }
+    for digests in new.chunks(ASK_AT_ONCE) {
+        send(sink, &ClientMessage::AskRefused(digests.to_vec())).await?;
+    }
+    Ok(())
 }
 
 struct Receiver<'a> {
@@ -463,6 +522,13 @@ impl Receiver<'_> {
             refusal.verify(self.server)?;
             // Nur was wirklich unterwegs ist, darf den Postausgang verlassen.
             let Some(entry) = transit.in_flight.remove(&refusal.entry) else {
+                if refusal.standing == Standing::Final
+                    && let Some(change) = transit.asked.remove(&refusal.entry)
+                {
+                    info!("Eine Änderung von einem anderen Gerät ist abgelehnt");
+                    self.runner.store.remove_refused_foreign(&change).await?;
+                    continue;
+                }
                 return Err(Problem::Protocol("Ablehnung ohne Anfrage"));
             };
             match refusal.standing {
