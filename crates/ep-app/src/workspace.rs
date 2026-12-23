@@ -29,6 +29,8 @@ pub struct Workspace {
 #[derive(Clone, Debug, Default)]
 pub struct Person {
     pub may_resolve: bool,
+    /// Projekte, in denen für dieses Recht etwas anderes gilt.
+    pub resolves_in: BTreeMap<String, bool>,
     pub names: BTreeMap<String, String>,
     pub absent: BTreeMap<String, Absence>,
 }
@@ -231,6 +233,7 @@ impl Workspace {
             device: self.device.to_string(),
             author: self.author.to_string(),
             may_resolve: person.may_resolve,
+            resolves_in: person.resolves_in.clone(),
             names: person.names.clone(),
             absent: person.absent.clone(),
         })
@@ -309,6 +312,11 @@ impl Contents {
         let account = Account {
             id: Some(author),
             may_resolve: person.may_resolve,
+            resolves_in: person
+                .resolves_in
+                .iter()
+                .filter_map(|(project, resolves)| Some((project.parse().ok()?, *resolves)))
+                .collect(),
             ..Account::default()
         };
         Snapshot::new(account, self.changes, self.decisions)

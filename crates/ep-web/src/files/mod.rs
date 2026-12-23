@@ -21,7 +21,7 @@ use crate::{
     file_view::{ViewButton, can_be_shown},
     format::{count, file_size},
     labels::{person_name, time_text},
-    rights::{RightsHint, may},
+    rights::{RightsHint, may_at, may_in},
     route::Route,
     session::{Connection, use_session},
     state::{AppState, Data, Dialog, app_state},
@@ -94,7 +94,10 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
     let files = Memo::new(move |_| read(state, project));
     Thumbnails::provide();
     let is_online = Memo::new(move |_| session.connection.get() == Connection::Online);
-    let (may_read, may_write) = (may(Permission::ReadFiles), may(Permission::WriteFiles));
+    let (may_read, may_write) = (
+        may_in(project, Permission::ReadFiles),
+        may_in(project, Permission::WriteFiles),
+    );
     let exists = Memo::new(move |_| {
         folder.is_none_or(|id| {
             let files = files.read();
@@ -153,8 +156,8 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                         </button>
                     </Show>
                 </div>
-                <RightsHint area=Area::Files />
-                <DownloadHint read=Permission::ReadFiles />
+                <RightsHint area=Area::Files project />
+                <DownloadHint project=Some(project) read=Permission::ReadFiles />
                 <p role="status" class="soft">{move || obstacle(session.connection.get(), session.is_provisional.get())}</p>
                 <UploadList project=Some(project) files />
                 {move || {
@@ -203,10 +206,13 @@ fn read(state: AppState, project: Id) -> ProjectFiles {
 /// Erklärt, warum der Knopf zum Herunterladen fehlt.
 #[component]
 pub fn DownloadHint(
+    /// `None` steht für die GDTF-Ablage.
+    project: Option<Id>,
     /// Das Recht, die Dateien hier zu sehen.
     read: Permission,
 ) -> impl IntoView {
-    let (may_read, may_download) = (may(read), may(Permission::DownloadFiles));
+    let may_read = may_at(project, read);
+    let may_download = may_at(project, Permission::DownloadFiles);
     view! {
         <Show when=move || may_read.get() && !may_download.get()>
             <p class="rights-hint">
@@ -336,7 +342,10 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
     };
     let is_ready = is_at_server(object);
     let can_be_shown = can_be_shown(&node);
-    let (may_write, may_download) = (may(Permission::WriteFiles), may(Permission::DownloadFiles));
+    let (may_write, may_download) = (
+        may_in(object.project, Permission::WriteFiles),
+        may_in(object.project, Permission::DownloadFiles),
+    );
     let name = shown_name(&node);
     let version_name = format!("Neue Fassung: {name}");
     let for_version = node.clone();
@@ -418,7 +427,7 @@ fn AccessButton(node: FileNode, name: String) -> impl IntoView {
 #[component]
 fn EditButton(node: FileNode, name: String) -> impl IntoView {
     let state = app_state();
-    let may_write = may(Permission::WriteFiles);
+    let may_write = may_in(node.object.project, Permission::WriteFiles);
     let label = format!("Bearbeiten: {name}");
     view! {
         <Show when=move || may_write.get()>
@@ -453,7 +462,7 @@ pub fn Download(
 ) -> impl IntoView {
     let state = app_state();
     let label = format!("Herunterladen: {label}");
-    let may_download = may(Permission::DownloadFiles);
+    let may_download = may_in(file.project, Permission::DownloadFiles);
     let is_saving = RwSignal::new(false);
     let save = {
         let name = name.clone();

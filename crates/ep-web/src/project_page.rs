@@ -1,5 +1,5 @@
 use ep_core::{Area, ChatTarget, Id, Permission, Project, ProjectField};
-use leptos::prelude::*;
+use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
     browser::today,
@@ -13,10 +13,12 @@ use crate::{
     model_page::ModelPage,
     packing_list::PackingList,
     power::PowerPage,
+    project_access_page::ProjectAccessPage,
     project_list::{display_name, location_text},
-    rights::{RightsHint, may},
+    rights::{RightsHint, may_in},
     route::Route,
-    state::{Deletion, Dialog, app_state},
+    session::use_session,
+    state::{Data, Deletion, Dialog, app_state},
 };
 
 /// Bereich innerhalb eines Projekts.
@@ -30,24 +32,39 @@ pub enum Tab {
     /// Dateien, ganz oben oder in diesem Ordner.
     Files(Option<Id>),
     Chat,
+    /// Wer hier was darf. Nur für Owner und Admins.
+    Access,
 }
 
 #[component]
 pub fn ProjectPage(id: Id, tab: Tab) -> impl IntoView {
     let state = app_state();
+    let session = use_session();
     let project = Memo::new(move |_| {
         state
             .projects
             .with(|projects| projects.iter().find(|project| project.id == id).cloned())
     });
     let exists = Memo::new(move |_| project.read().is_some());
+    // Wer ein Projekt anlegt, wird Owner, sobald der Server es kennt.
+    let is_waiting = Memo::new(move |_| {
+        let object = Project::object(id);
+        state.data.with(
+            |data| matches!(data, Data::Ready(snapshot) if snapshot.waiting.contains(&object)),
+        )
+    });
+    Effect::new(move |_| {
+        if session.account_id().is_some() && !is_waiting.get() {
+            spawn_local(session.recheck());
+        }
+    });
     view! {
         <a class="back" href=Route::Projects.to_string()>"Alle Projekte"</a>
-        <Show when=move || exists.get() fallback=|| view! { <Missing /> }>
+        <Show when=move || exists.get() fallback=move || view! { <Missing id /> }>
             {move || project.get().map(|project| view! { <Head project /> })}
             // Dateien und der Chat haben eigene Rechte und sagen sie selbst.
-            {(!matches!(tab, Tab::Files(_) | Tab::Chat))
-                .then(|| view! { <RightsHint area=Area::Projects /> })}
+            {(!matches!(tab, Tab::Files(_) | Tab::Chat | Tab::Access))
+                .then(|| view! { <RightsHint area=Area::Projects project=id /> })}
             <nav class="tabs" aria-label="Bereiche des Projekts">
                 <TabLink route=Route::Project(id) text="Überblick" on=tab == Tab::Overview />
                 <TabLink route=Route::PackingList(id) text="Packliste" on=tab == Tab::PackingList />
@@ -58,6 +75,9 @@ pub fn ProjectPage(id: Id, tab: Tab) -> impl IntoView {
                 {state.chat.me().map(|_| view! {
                     <TabLink route=Route::ProjectChat(id) text="Chat" on=tab == Tab::Chat />
                 })}
+                <Show when=move || session.manages(id)>
+                    <TabLink route=Route::Access(id) text="Zugriff" on=tab == Tab::Access />
+                </Show>
             </nav>
             {match tab {
                 Tab::Overview => view! {
@@ -70,6 +90,7 @@ pub fn ProjectPage(id: Id, tab: Tab) -> impl IntoView {
                 Tab::Dmx => view! { <DmxPage project=id /> }.into_any(),
                 Tab::Model => view! { <ModelPage project=id /> }.into_any(),
                 Tab::Files(folder) => view! { <FilesPage project=id folder /> }.into_any(),
+                Tab::Access => view! { <ProjectAccessPage project=id /> }.into_any(),
                 Tab::Chat => view! { <ChatView chat=ChatTarget::Project(id) /> }.into_any(),
             }}
         </Show>
@@ -90,7 +111,7 @@ fn Head(project: Project) -> impl IntoView {
     document().set_title(&format!("{name}, Event Planner"));
     let id = project.id;
     let (for_edit, for_delete) = (project.clone(), project);
-    let may_write = may(Permission::EditProjects);
+    let may_write = may_in(id, Permission::EditProjects);
     view! {
         <div class="head">
             <h1>{name}</h1>
@@ -172,11 +193,11 @@ fn Overview(project: Project) -> impl IntoView {
 }
 
 #[component]
-fn Missing() -> impl IntoView {
+fn Missing(id: Id) -> impl IntoView {
     document().set_title("Projekt nicht gefunden, Event Planner");
     view! {
         <h1>"Dieses Projekt gibt es hier nicht"</h1>
         <p>"Es wurde gelöscht oder in einem anderen Browser angelegt."</p>
-        <RightsHint area=Area::Projects />
+        <RightsHint area=Area::Projects project=id />
     }
 }

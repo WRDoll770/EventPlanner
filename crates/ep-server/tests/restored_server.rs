@@ -154,7 +154,9 @@ async fn same_last_confirmation_does_not_hide_a_gap() {
     let sign = |accepted: &Accepted, signature: &Signature, place| {
         Receipt::sign(&key, Standing::Final, accepted, signature, place)
     };
-    let again = server.store.readmit(&old[1..], old[1].place.term, &sign);
+    let again = server
+        .store
+        .readmit(&old[1..], old[1].place.term, &|_| false, &sign);
     assert_eq!(again.await.unwrap(), [Ok(old[1].clone())]);
 
     sign_in_and_connect(&server, &mut [&mut one, &mut new]).await;

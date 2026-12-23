@@ -128,7 +128,9 @@ fn Management() -> impl IntoView {
         </div>
         <p class="soft">
             "Ein Recht gilt sofort, auch auf Geräten, die gerade verbunden sind. Wer nur schreiben "
-            "darf, sieht dort nichts, auch nicht die eigenen Einträge. Admins dürfen alles. Wer Admin ist, legst du nicht hier fest, sondern über die Rolle in Keycloak. "
+            "darf, sieht dort nichts, auch nicht die eigenen Einträge. Für ein einzelnes Projekt lässt "
+            "sich unter „Zugriff“ etwas anderes einstellen, und Owner dürfen dort alles. Das bleibt, "
+            "auch wenn du hier etwas wegnimmst. Admins dürfen alles. Wer Admin ist, legst du nicht hier fest, sondern über die Rolle in Keycloak. "
             "Dazu kommt der lokale Admin aus der Einrichtung des Servers."
         </p>
         <div class="tools">

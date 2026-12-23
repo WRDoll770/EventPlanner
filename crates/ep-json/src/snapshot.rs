@@ -39,10 +39,22 @@ pub struct Account {
     /// Das ist der letzte bekannte Stand. Ob es wirklich gilt, prüft der
     /// Hauptserver, wenn eine Entscheidung dort ankommt.
     pub may_resolve: bool,
+    /// Projekte, in denen für dieses Recht etwas anderes gilt.
+    pub resolves_in: BTreeMap<Id, bool>,
     /// Bekannte Namen, auch der eigene.
     pub names: BTreeMap<Id, String>,
     /// Wer gesperrt oder gelöscht ist.
     pub absent: BTreeMap<Id, Absence>,
+}
+
+impl Account {
+    /// Hat die Person das Recht in diesem Projekt, soweit bekannt?
+    pub fn may_resolve_in(&self, project: Id) -> bool {
+        self.resolves_in
+            .get(&project)
+            .copied()
+            .unwrap_or(self.may_resolve)
+    }
 }
 
 /// Alles, was dieses Gerät gerade gespeichert hat.
@@ -110,7 +122,7 @@ impl Snapshot {
         }
         // Bei eigenen, noch nicht bestätigten Änderungen weiß es nur dieses Gerät.
         let is_own = !entry.confirmed && self.account.id == Some(content.author);
-        if entry.may_resolve || (is_own && self.account.may_resolve) {
+        if entry.may_resolve || (is_own && self.account.may_resolve_in(content.object.project)) {
             self.may_resolve.insert(content.id);
         }
         self.history.insert(entry.change);

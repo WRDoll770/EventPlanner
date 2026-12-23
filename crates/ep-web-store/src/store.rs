@@ -22,9 +22,11 @@ pub(crate) const DEVICE: &str = "device";
 /// Der geheime Schlüssel, zu dem die Kennung [`DEVICE`] gehört.
 pub(crate) const KEY: &str = "key";
 pub(crate) const AUTHOR: &str = "author";
-// Diese drei trägt der Abgleich ein. Ohne sie darf hier niemand
+// Diese vier trägt der Abgleich ein. Ohne sie darf hier niemand
 // entscheiden, und andere Personen haben keinen Namen.
 pub(crate) const MAY_RESOLVE: &str = "may_resolve";
+/// Projekte, in denen für dieses Recht etwas anderes gilt.
+pub(crate) const RESOLVES_IN: &str = "resolves_in";
 pub(crate) const NAMES: &str = "names";
 /// Wer gesperrt oder gelöscht ist.
 pub(crate) const ABSENT: &str = "absent";
@@ -268,10 +270,13 @@ async fn read(transaction: &IdbTransaction) -> Result<Snapshot, StoreError> {
         may_resolve: setting(transaction, MAY_RESOLVE, |text| text.parse().ok())
             .await?
             .unwrap_or(false),
-        names: setting(transaction, NAMES, parse_people)
+        resolves_in: setting(transaction, RESOLVES_IN, parse_by_id)
             .await?
             .unwrap_or_default(),
-        absent: setting(transaction, ABSENT, parse_people)
+        names: setting(transaction, NAMES, parse_by_id)
+            .await?
+            .unwrap_or_default(),
+        absent: setting(transaction, ABSENT, parse_by_id)
             .await?
             .unwrap_or_default(),
     };
@@ -375,7 +380,7 @@ pub(crate) async fn setting<T>(
 }
 
 /// Angaben zu Personen als JSON-Objekt, die Kennung der Person ist der Schlüssel.
-fn parse_people<T: DeserializeOwned>(text: &str) -> Option<BTreeMap<Id, T>> {
+fn parse_by_id<T: DeserializeOwned>(text: &str) -> Option<BTreeMap<Id, T>> {
     serde_json::from_str::<BTreeMap<String, T>>(text)
         .ok()?
         .into_iter()
@@ -407,14 +412,14 @@ mod tests {
     #[test]
     fn names_need_valid_ids() {
         let names: BTreeMap<_, String> =
-            parse_people(r#"{"00000000000000000000000000000007":"Kim"}"#).unwrap();
+            parse_by_id(r#"{"00000000000000000000000000000007":"Kim"}"#).unwrap();
         assert_eq!(names[&Id::from_u128(7)], "Kim");
-        assert_eq!(parse_people::<String>("{}"), Some(BTreeMap::new()));
+        assert_eq!(parse_by_id::<String>("{}"), Some(BTreeMap::new()));
         for damaged in ["", "[]", r#"{"7":"Kim"}"#] {
-            assert_eq!(parse_people::<String>(damaged), None, "{damaged}");
+            assert_eq!(parse_by_id::<String>(damaged), None, "{damaged}");
         }
         let absent: BTreeMap<_, Absence> =
-            parse_people(r#"{"00000000000000000000000000000007":"deleted"}"#).unwrap();
+            parse_by_id(r#"{"00000000000000000000000000000007":"deleted"}"#).unwrap();
         assert_eq!(absent[&Id::from_u128(7)], Absence::Deleted);
     }
 }

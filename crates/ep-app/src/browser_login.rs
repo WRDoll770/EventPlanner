@@ -155,7 +155,7 @@ async fn answer(mut browser: TcpStream, status: &str, text: &str) -> io::Result<
     browser.shutdown().await
 }
 
-fn random_text() -> Result<String, AppError> {
+pub fn random_text() -> Result<String, AppError> {
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes)?;
     Ok(hex(&bytes))

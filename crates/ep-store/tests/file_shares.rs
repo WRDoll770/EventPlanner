@@ -3,7 +3,7 @@
 use ep_core::{
     Accepted, Account, AccountName, Action, ContentOrigin, Entry, Field, FileContent, FileName,
     FileNode, GdtfDetails, GdtfFile, Id, InitialSetup, Known, ObjectRef, Permission, PermissionSet,
-    Person, Place, ProjectField, ProjectModel, Signature, Term, Value, WallTime,
+    Person, Place, ProjectField, ProjectModel, Reach, Signature, Term, Value, WallTime,
 };
 use ep_store::{ContentHash, FileAccess, LocalLogin, OidcLogin, ShareError, Store, snapshot};
 use tempfile::TempDir;
@@ -87,7 +87,9 @@ async fn accept_at(store: &Store, author: Id, object: ObjectRef, actions: Vec<Ac
         };
         let sign = |_: &Accepted, _: &Signature, _: Place| Signature::from_bytes([2]);
         let entries = [(Entry::Change(content), Signature::from_bytes([1]))];
-        let outcomes = store.accept(&entries, Term::default(), &judge, &sign).await;
+        let outcomes = store
+            .accept(&entries, Term::default(), &judge, &|_| false, &sign)
+            .await;
         assert!(outcomes.unwrap()[0].is_ok());
     }
 }
@@ -295,6 +297,12 @@ fn content(number: u8) -> FileContent {
     }
 }
 
+const UNDER_GENERAL_RIGHTS: Reach = Reach {
+    is_somewhere: true,
+    is_visible_there: false,
+    is_under_general_rights: true,
+};
+
 /// `add_file` verwendet Inhalt 1.
 #[tokio::test]
 async fn origin_of_content_follows_uploads_and_shares() {
@@ -302,14 +310,18 @@ async fn origin_of_content_follows_uploads_and_shares() {
     let store = with_files(&directory).await;
     let origin = async |account, content| store.content_origin(account, content).await.unwrap();
     assert_eq!(origin(KIM, content(1)).await, ContentOrigin::Own);
-    assert_eq!(origin(ALEX, content(1)).await, ContentOrigin::HiddenFile);
+    let hidden = ContentOrigin::InProjects {
+        files: UNDER_GENERAL_RIGHTS,
+        models: Reach::default(),
+    };
+    assert_eq!(origin(ALEX, content(1)).await, hidden);
     assert_eq!(origin(ALEX, content(2)).await, ContentOrigin::Unknown);
 
     // Auch über einen Ordner, und danach wieder nicht mehr.
     share(&store, LIGHT, true).await;
     assert_eq!(origin(ALEX, content(1)).await, ContentOrigin::Own);
     share(&store, LIGHT, false).await;
-    assert_eq!(origin(ALEX, content(1)).await, ContentOrigin::HiddenFile);
+    assert_eq!(origin(ALEX, content(1)).await, hidden);
 
     let now = WallTime::from_unix_millis(5);
     for content in [content(1), content(2)] {
@@ -464,7 +476,11 @@ async fn models_stay_and_belong_to_everyone() {
         let elsewhere = store.project_model(Id::from_u128(77), hash).await.unwrap();
         assert_eq!(elsewhere, None);
         let origin = store.content_origin(ALEX, model.content).await.unwrap();
-        assert_eq!(origin, ContentOrigin::Model(PROJECT));
+        let expected = ContentOrigin::InProjects {
+            files: Reach::default(),
+            models: UNDER_GENERAL_RIGHTS,
+        };
+        assert_eq!(origin, expected);
     }
     let other_size = FileContent {
         size: 60,

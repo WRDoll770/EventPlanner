@@ -1,0 +1,41 @@
+// Eine Tonaufnahme über 100 MB im Projekt abspielen. Die App holt nur die Teile, die der
+// Player braucht.
+const project = await until("Projekt", () => document.querySelector("a[href^='#/projekte/']"));
+location.hash = `${project.hash}/dateien`;
+const input = await until("Dateiauswahl", () => document.querySelector("input[type=file][multiple]"));
+const [seconds, perSecond] = [600, 48000 * 2 * 2];
+const sound = new DataView(new ArrayBuffer(44 + seconds * perSecond));
+const text = (at, name) => [...name].forEach((letter, index) => sound.setUint8(at + index, letter.charCodeAt(0)));
+text(0, "RIFF");
+sound.setUint32(4, sound.byteLength - 8, true);
+text(8, "WAVEfmt ");
+sound.setUint32(16, 16, true);
+sound.setUint16(20, 1, true);
+sound.setUint16(22, 2, true);
+sound.setUint32(24, 48000, true);
+sound.setUint32(28, perSecond, true);
+sound.setUint16(32, 4, true);
+sound.setUint16(34, 16, true);
+text(36, "data");
+sound.setUint32(40, seconds * perSecond, true);
+check("über 100 MB", sound.byteLength > 100 * 1024 * 1024);
+const chosen = new DataTransfer();
+chosen.items.add(new File([sound], "Probe.wav"));
+input.files = chosen.files;
+input.dispatchEvent(new Event("change", { bubbles: true }));
+const view = await until("Ansehen", () => document.querySelector("button[aria-label='Ansehen: Probe.wav']:enabled"), 60000);
+view.click();
+const player = await until("Player", () => document.querySelector("dialog audio"));
+const failed = () => player.error && `${player.error.code} ${player.error.message}`;
+player.preload = "metadata";
+await until("Länge", () => player.duration || failed());
+check(`Länge ${player.duration}, Fehler ${failed()}`, Math.abs(player.duration - seconds) < 1);
+player.currentTime = 500;
+await until("Sprung", () => (!player.seeking && player.readyState >= 2) || failed());
+check(`Stelle ${player.currentTime}, Fehler ${failed()}`, !failed() && Math.abs(player.currentTime - 500) < 1);
+// Ohne die App dazwischen kommt die Oberfläche auch hier nicht an die Datei.
+await fetch(player.src).then(() => check("Abruf an der App vorbei", false), () => {});
+await click("Schließen");
+await until("Fenster zu", () => !document.querySelector("dialog[open]"));
+location.hash = "#/";
+await shows("Alles ist auf dem Server");

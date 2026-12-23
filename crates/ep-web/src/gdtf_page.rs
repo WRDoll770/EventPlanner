@@ -109,7 +109,7 @@ pub fn GdtfPage() -> impl IntoView {
             </Show>
         </div>
         <RightsHint area=Area::Gdtf />
-        <DownloadHint read=Permission::ReadGdtf />
+        <DownloadHint project=None read=Permission::ReadGdtf />
         <p role="status" class="soft">
             {move || obstacle(session.connection.get(), session.is_provisional.get())}
         </p>
