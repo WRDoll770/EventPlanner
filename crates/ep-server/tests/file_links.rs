@@ -198,6 +198,59 @@ async fn open_link_shows_the_file_and_loads_it_after_a_click() {
 }
 
 #[tokio::test]
+async fn harmless_files_are_shown_on_the_page() {
+    let (server, kim) = start(EDIT).await;
+    // Der Browser darf aus dem eigenen Haus laden, sonst von nirgends.
+    let (_, path) = link(&server, PLAN, json!({})).await;
+    let page = get(&server, &path, "").await;
+    let policy = page.header("content-security-policy").unwrap();
+    assert!(policy.starts_with("default-src 'none'"), "{policy}");
+    assert!(policy.contains("img-src 'self'"), "{policy}");
+    let file = format!("{path}/{PLAN}");
+    let frame = format!("src=\"{file}?show=true\"");
+    assert!(page.text().contains(&frame), "{}", page.text());
+
+    let shown = get(&server, &format!("{file}?show=true"), "").await;
+    assert_eq!((shown.status, &shown.body[..]), (200, PLAN_BYTES));
+    assert_eq!(shown.header("content-type"), Some("application/pdf"));
+    let disposition = shown.header("content-disposition").unwrap();
+    assert!(disposition.starts_with("inline;"), "{disposition}");
+    // Videos holt der Browser in Teilen.
+    let range = "Range: bytes=10-\r\n";
+    let part = get(&server, &format!("{file}?show=true"), range).await;
+    assert_eq!((part.status, &part.body[..]), (206, &PLAN_BYTES[10..]));
+
+    // Aus einer HTML-Datei wird auch mit `show` nie eine Seite.
+    let name = FileName::new("Seite.html").unwrap();
+    let content = FileContent {
+        hash: *put_file(server.files(), PLAN_BYTES).as_bytes(),
+        size: PLAN_BYTES.len() as u64,
+    };
+    change(
+        &kim,
+        PLAN,
+        FileNode::create_file(&name, Some(PLANS), content),
+    )
+    .await;
+    let page = get(&server, &path, "").await.text();
+    assert!(!page.contains("show=true"), "{page}");
+    for query in ["?show=true", "?show=vielleicht", ""] {
+        let reply = get(&server, &format!("{file}{query}"), "").await;
+        let kind = reply.header("content-type");
+        assert_eq!(kind, Some("application/octet-stream"), "{query}");
+        let disposition = reply.header("content-disposition").unwrap();
+        assert!(disposition.starts_with("attachment;"), "{disposition}");
+    }
+
+    // Ohne Passwort gibt es auch keine Vorschau.
+    let (_, locked) = link(&server, PLAN, json!({ "password": PASSWORD })).await;
+    let page = get(&server, &locked, "").await;
+    assert!(!page.text().contains("show=true"));
+    let shown = get(&server, &format!("{locked}/{PLAN}?show=true"), "").await;
+    assert_eq!(shown.status, 403);
+}
+
+#[tokio::test]
 async fn folder_link_shows_nothing_outside_the_folder() {
     let (server, kim) = start(EDIT).await;
     let (_, path) = link(&server, LIGHT, json!({})).await;

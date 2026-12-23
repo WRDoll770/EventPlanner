@@ -1,6 +1,6 @@
 use std::{error::Error, fmt, str::FromStr};
 
-use crate::{FileContent, FileName};
+use crate::{FileContent, FileName, Preview};
 
 // Diese Wörter stehen in gespeicherten Nachrichten und dürfen sich nicht ändern.
 const FILE: &str = "file";
@@ -28,7 +28,12 @@ pub enum AttachmentPurpose {
 impl Attachment {
     /// Zeigt die App den Anhang selbst, ohne dass man ihn speichert?
     pub fn can_be_shown(&self) -> bool {
-        self.voice.is_some() || self.name.image_type().is_some()
+        let preview = Preview::of(&self.name);
+        self.voice.is_some()
+            || matches!(
+                preview,
+                Some(Preview::Image(_) | Preview::Video(_) | Preview::Audio(_))
+            )
     }
 }
 
