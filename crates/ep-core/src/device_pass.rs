@@ -118,6 +118,11 @@ impl DevicePass {
         }
     }
 
+    /// Darf die Person am temporären Server Dateien kurz teilen?
+    pub fn may_share_temporarily(&self) -> bool {
+        self.is_admin || self.permissions.contains(Permission::ShareTemporarily)
+    }
+
     /// Soll `new` diesen Ausweis ersetzen?
     ///
     /// Das Gerät fragt oft nach. Ohne diese Regel schriebe es jedes Mal.
@@ -276,6 +281,17 @@ mod tests {
         pass.is_admin = true;
         assert_eq!(pass.check_change(&change(7)), Ok(()));
         assert_eq!(pass.check_change(&change(8)), foreign);
+    }
+
+    #[test]
+    fn sharing_needs_its_own_permission() {
+        let mut pass = pass(START);
+        assert!(!pass.may_share_temporarily());
+        pass.permissions = [Permission::ShareTemporarily].into_iter().collect();
+        assert!(pass.may_share_temporarily());
+        pass.permissions = PermissionSet::EMPTY;
+        pass.is_admin = true;
+        assert!(pass.may_share_temporarily());
     }
 
     #[test]

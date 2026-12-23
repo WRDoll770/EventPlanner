@@ -10,7 +10,7 @@ use axum::{
     response::Response,
 };
 use ep_core::TempShare;
-use ep_share_relay::{Device, PasswordGate, safe_name};
+use ep_share_relay::{Device, PasswordGate, is_valid_offer, safe_name};
 use ep_sync::{
     Fault,
     temp_share::{DeviceMessage, Link, OfferedFile, Refusal, ServerMessage, ShareKey, limits},
@@ -201,7 +201,7 @@ impl Connection<'_> {
             super::recheck(self.state).await;
             return Ok(Err(Refusal::NotAllowed));
         }
-        if !is_valid(&files, password.as_deref()) {
+        if !is_valid_offer(&files, password.as_deref()) {
             return Ok(Err(Refusal::BadOffer));
         }
         for file in &mut files {
@@ -243,15 +243,6 @@ fn shared(link: Link, result: Result<u64, Refusal>) -> ServerMessage {
         Ok(remaining_ms) => ServerMessage::Shared { link, remaining_ms },
         Err(reason) => ServerMessage::Refused { link, reason },
     }
-}
-
-fn is_valid(files: &[OfferedFile], password: Option<&str>) -> bool {
-    let is_length = |text: &str, longest| (1..=longest).contains(&text.chars().count());
-    (1..=limits::FILES).contains(&files.len())
-        && files
-            .iter()
-            .all(|file| is_length(file.name.trim(), limits::NAME))
-        && password.is_none_or(|password| is_length(password, limits::PASSWORD))
 }
 
 impl From<ApiError> for End {
