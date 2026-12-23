@@ -1,6 +1,6 @@
 # Zweiter Hauptserver
 
-> **Stand:** Server 2 hält eine laufende Kopie (#80), leitet weiter, springt ein und kann die Rolle tauschen (#81). Desktop-Apps und Website wechseln von selbst zwischen beiden (#83). Die Seite zum Verwalten und das Trennen kommen mit #82. **Aktualisiere vor einem Tausch oder einer Beförderung alle Apps:** Ältere kennen nur einen Hauptserver und gleichen mit einem neuen Server 1 nicht ab.
+> **Stand:** Server 2 hält eine laufende Kopie (#80), leitet weiter, springt ein und kann die Rolle tauschen (#81). Desktop-Apps und Website wechseln von selbst zwischen beiden (#83). Admins verwalten beide unter „Personen“ → „Hauptserver“ (#82). **Aktualisiere vor einem Tausch oder einer Beförderung alle Apps:** Ältere kennen nur einen Hauptserver und gleichen mit einem neuen Server 1 nicht ab.
 
 Was die beiden Server dürfen und warum, steht in [ARCHITEKTUR.md](ARCHITEKTUR.md#zwei-hauptserver).
 
@@ -12,7 +12,7 @@ Du brauchst einen neuen, leeren Server unter einer eigenen Adresse mit HTTPS. Ri
 docker compose logs | grep Einmalcode
 ```
 
-Dann schickt ein Admin diese Anfrage an Server 1:
+Dann trägt ein Admin auf Server 1 unter „Personen“ → „Hauptserver“ die Adresse und den Code ein. Die Seite schickt diese Anfrage:
 
 `POST /api/main-servers/second`
 
@@ -30,7 +30,7 @@ Bricht das Verbinden ab, geht dieselbe Anfrage noch einmal. Server 2 nimmt den C
 
 ## Nach einem Backup aus der Zeit vor dem Verbinden
 
-Dann kennt Server 1 seinen zweiten nicht mehr. Die Geräte gleichen nicht mit ihm ab und melden, dass er nicht mehr der Hauptserver ist oder ein altes Backup eingespielt hat. Ein Admin schickt deshalb einmal diese Anfrage an Server 1:
+Dann kennt Server 1 seinen zweiten nicht mehr. Die Geräte gleichen nicht mit ihm ab und melden, dass er nicht mehr der Hauptserver ist oder ein altes Backup eingespielt hat. Ein Admin öffnet deshalb auf Server 1 die Seite „Hauptserver“ und trägt unter „Nach einem Backup fehlt Server 2 hier?“ die Adresse von Server 2 ein. Die Seite geht auch, während der Abgleich gestört ist. Sie schickt diese Anfrage:
 
 `POST /api/main-servers/second/reconnect`
 
@@ -105,7 +105,7 @@ Fehlt etwas davon, steht das unter „Mein Konto“.
 
 ## Rollen ändern
 
-Beides dürfen nur Admins, und beides antwortet mit `204`.
+Beides dürfen nur Admins, auf der Seite „Hauptserver“ oder direkt, und beides antwortet mit `204`. Befördern geht dort nur, während Server 2 einspringt und die Seite mit ihm arbeitet. Meist wechselt sie von selbst zu ihm, sonst öffne sie unter seiner Adresse.
 
 **Geplanter Tausch**, zum Beispiel vor einem Umzug, auf Server 1: `POST /api/main-servers/swap`
 
@@ -116,6 +116,14 @@ Server 1 hält neue Anfragen an, bis Server 2 alles hat, und gibt dann in einem 
 Von selbst passiert das nie (E8). Ist Server 1 erreichbar oder noch verbunden, kommt `409`. Fällt er ohne Vorwarnung aus, gilt die alte Verbindung noch bis zu 50 Sekunden. Nach der Beförderung bestätigt der neue Server 1 alles Vorläufige endgültig.
 
 Kommt der alte Server 1 später doch zurück, erfährt er beim ersten Kontakt von seiner neuen Rolle. Er bestätigt dann nichts mehr endgültig, bringt zurück, was dem neuen fehlt, und arbeitet als Server 2 weiter. Bis dahin lehnen ihn alle Geräte ab, die von der Beförderung wissen. Nach jedem Start fragt er deshalb bis zu 10 Sekunden lang zuerst Server 2, bevor er selbst antwortet.
+
+## Trennen
+
+`DELETE /api/main-servers/second` auf Server 1 nimmt Server 2 aus der Serverliste, auch wenn er gerade aus ist. Das dürfen nur Admins. `was_told` in der Antwort sagt, ob er es schon weiß. Sonst fragt er selbst nach, sobald er startet oder Server 1 wieder erreicht. Springt er bis dahin noch ein, ist wie immer alles nur vorläufig.
+
+Danach beantwortet er alles mit `410` und nennt die Adresse von Server 1. Er springt nicht mehr ein und lässt sich nicht befördern. Was er vorläufig angenommen und noch nicht zurückgebracht hat, senden die Geräte noch einmal an Server 1. Anmeldungen, Abmeldungen und Sperren aus dieser Zeit gelten nicht weiter.
+
+Seine Kopie bleibt auf ihm liegen, auch Konten und Passwort-Hashes. Wer sie nicht mehr braucht, löscht dort das Datenverzeichnis. Erst danach lässt er sich wieder als neuer Server 2 verbinden.
 
 ## Zustand
 
@@ -138,7 +146,7 @@ Kommt der alte Server 1 später doch zurück, erfährt er beim ersten Kontakt vo
 | Daten | Wie |
 | --- | --- |
 | Änderungen und Entscheidungen | einzeln, mit den Unterschriften von Gerät und Server 1. Server 2 prüft die von Server 1. |
-| Konten, Passwort-Hashes, App-Passwörter, Rechte und ihr Protokoll, Anmeldungen, Schlüssel der Geräte, stumme Chats | nach jeder Änderung ganz, Server 2 ersetzt seine in einem Schritt |
+| Konten, Passwort-Hashes, App-Passwörter, Rechte und ihr Protokoll, Anmeldungen, Schlüssel der Geräte, stumme Chats, Browser für Benachrichtigungen und der Schlüssel dafür | nach jeder Änderung ganz, Server 2 ersetzt seine in einem Schritt |
 | Einstellungen für die Anmeldung über Keycloak | zusammen mit den Konten. Der Schlüssel zum Client-Secret kommt zusätzlich verschlüsselt mit. |
 | Dateien | jeder Inhalt einmal, in Stücken von 256 KiB |
 | Serverlisten | alle, auch ältere. Geräte brauchen verpasste der Reihe nach. |
@@ -190,7 +198,6 @@ Unverschlüsselt verbindet sich Server 1 nur mit dem eigenen Rechner.
 - Ein alter Server 1, der von einer Beförderung noch nichts weiß, nimmt weiter Änderungen an Konten und Rechten an. Der neue Server 1 überschreibt sie.
 - Anmelden kann man sich auf der Website nur, wenn der Server ihrer Adresse läuft. Ist er aus, öffne die Adresse des anderen. Die Desktop-App versucht von selbst beide.
 - Links aus „Kurz teilen“ führen zu dem Server, mit dem die Seite beim Teilen verbunden war. Fällt er aus, gehen sie erst wieder, wenn er zurück ist und die Seite ihn wieder nutzt.
-- Trennen lässt sich Server 2 noch nicht (#82).
 - Startwerte aus `EP_OIDC_…` überträgt Server 1 nicht. Sie gelten nur, solange niemand Einstellungen für Keycloak gespeichert hat. Trag sie bis dahin auf beiden Servern ein.
 - Nicht mehr verwendete Dateien räumt jeder Server für sich auf. Auf Server 2 kann das einige Tage später sein.
 - Die [Grenzen für Dateien](server.md#einstellungen) müssen auf beiden Servern gleich sein. Ist Server 2 kleiner eingestellt, kommen große Dateien dort nicht an.

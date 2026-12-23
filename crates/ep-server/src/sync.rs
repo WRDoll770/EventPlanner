@@ -39,6 +39,7 @@ use crate::{
     auth::{SignedIn, now, random_bytes},
     error::ApiError,
     main_servers::final_term,
+    push::{Push, new_messages},
     server::{AppState, Endpoint},
 };
 
@@ -525,11 +526,13 @@ impl Session<'_> {
             .into_iter()
             .map(|signed| (signed.entry, signed.signature))
             .collect();
-        let outcomes = self
-            .state
-            .store
+        let store = &self.state.store;
+        let newest = store.last_number().await?;
+        let outcomes = store
             .accept(&signed, term(self.state).await?, &judge, &sign)
             .await?;
+        let news = new_messages(outcomes.iter().flatten(), newest);
+        Push::announce(self.state, news);
         if standing == Standing::Final {
             let refusals: Vec<_> = signed
                 .iter()
@@ -766,10 +769,9 @@ impl Session<'_> {
     ) -> Result<(), End> {
         let store = &self.state.store;
         let access = self.state.sync.file_access(store).await?;
-        let is_checked = progress
-            .checked
-            .as_ref()
-            .is_some_and(|(before, checked)| *checked == person && before.hides_the_same(&access));
+        let is_checked = progress.checked.as_ref().is_some_and(|(before, checked)| {
+            *checked == person && before.hides_the_same(&access, person)
+        });
         if !is_checked {
             let hidden = access.hidden_from(person);
             if !hidden.is_empty() && !self.device.understands_withheld {

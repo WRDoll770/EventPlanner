@@ -12,7 +12,7 @@ use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
     ContentHash, Store, StoreError, TokenHash,
-    accounts::{delete_expired_sessions, millis, read_id},
+    accounts::{delete_expired_sessions, millis, read_id, read_token},
     encoding::id_blob,
     store::create_private,
     sync::{check_term, from_sql, last_number, read_confirmation, to_sql},
@@ -337,13 +337,6 @@ fn remove(database: &Path) -> Result<(), StoreError> {
         }
     }
     Ok(())
-}
-
-fn read_token(row: &SqliteRow) -> Result<TokenHash, StoreError> {
-    let token: &[u8] = row.try_get("token_hash")?;
-    token.try_into().map_err(|_| StoreError::DamagedAccount {
-        column: "token_hash",
-    })
 }
 
 fn read_time(row: &SqliteRow) -> Result<WallTime, StoreError> {

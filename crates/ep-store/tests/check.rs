@@ -36,6 +36,8 @@ const NOT_CHECKED: &[&str] = &[
     "device_pass",
     "app_devices",
     "withheld_confirmations",
+    "push_settings",
+    "push_subscriptions",
 ];
 
 /// Tabelle, Schaden und ein Teil der erwarteten Meldung.

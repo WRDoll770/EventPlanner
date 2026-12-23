@@ -1,12 +1,13 @@
 use std::collections::BTreeSet;
 
-use ep_core::{Id, Inventory, Project, StockItem};
+use ep_core::{Area, Id, Inventory, Permission, Project, StockItem};
 use leptos::prelude::*;
 
 use crate::{
     field_history::OpenHint,
     format,
     project_list::display_name,
+    rights::{RightsHint, may},
     route::Route,
     state::{Dialog, app_state},
 };
@@ -17,6 +18,7 @@ pub fn StockList() -> impl IntoView {
     document().set_title("Material, Event Planner");
     let query = RwSignal::new(String::new());
     let place = RwSignal::new(String::new());
+    let (may_read, may_write) = (may(Permission::ReadMaterial), may(Permission::EditMaterial));
     let is_empty = Memo::new(move |_| state.inventory.read().items.is_empty());
     let places = Memo::new(move |_| places(&state.inventory.read().items));
     // Wird der gewählte Standort umbenannt, gilt der Filter nicht weiter.
@@ -28,19 +30,28 @@ pub fn StockList() -> impl IntoView {
     view! {
         <div class="head">
             <h1>"Material"</h1>
-            <button class="button primary" on:click=move |_| {
-                state.dialog.set(Some(Dialog::CreateStock));
-            }>"Neues Material"</button>
+            <Show when=move || may_write.get()>
+                <button class="button primary" on:click=move |_| {
+                    state.dialog.set(Some(Dialog::CreateStock));
+                }>"Neues Material"</button>
+            </Show>
         </div>
+        <RightsHint area=Area::Material />
         <Show
             when=move || !is_empty.get()
-            fallback=|| {
-                view! {
-                    <div class="empty">
-                        <h2>"Noch kein Material"</h2>
-                        <p>"Leg an, was im Lager liegt. Titel und Stückzahl genügen."</p>
-                    </div>
-                }
+            fallback=move || {
+                may_read
+                    .get()
+                    .then(|| {
+                        view! {
+                            <div class="empty">
+                                <h2>"Noch kein Material"</h2>
+                                <Show when=move || may_write.get()>
+                                    <p>"Leg an, was im Lager liegt. Titel und Stückzahl genügen."</p>
+                                </Show>
+                            </div>
+                        }
+                    })
             }
         >
             <div class="filters">

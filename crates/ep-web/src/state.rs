@@ -19,6 +19,7 @@ use crate::{
     outgoing::{self, Outgoing},
     power::PowerDialog,
     protection::Protection,
+    push,
     refused::{RefusedGroup, refused_groups},
     session::Session,
     sync::{self, SyncHandle},
@@ -127,6 +128,8 @@ pub struct AppState {
     /// Ein Fehler, der stehen bleibt, bis man ihn schließt.
     pub alert: RwSignal<Option<String>>,
     notice_timeout: StoredValue<Option<TimeoutHandle>>,
+    /// Kommt nach der laufenden Bestätigung.
+    next_notice: StoredValue<Option<String>>,
 }
 
 impl AppState {
@@ -235,6 +238,7 @@ impl AppState {
             notice: RwSignal::new(None),
             alert: RwSignal::new(None),
             notice_timeout: StoredValue::new(None),
+            next_notice: StoredValue::new(None),
         };
         if session.account().is_some() {
             state.uploads.start(state, session);
@@ -254,8 +258,10 @@ impl AppState {
                     if session.account().is_none() {
                         return;
                     }
+                    session.follow();
                     outgoing::start(state, session);
                     chat_sync::start(state.chat, session);
+                    push::start(session);
                     if let Some(store) = store.browser() {
                         let handle = sync::start(state, session, store.clone());
                         state.sync.set_value(Some(handle));
@@ -359,8 +365,24 @@ impl AppState {
             previous.clear();
         }
         self.notice.set(Some(text.into()));
-        let timeout = set_timeout_with_handle(move || self.notice.set(None), NOTICE_DURATION);
+        let end = move || {
+            self.notice.set(None);
+            if let Some(next) = self.next_notice.try_update_value(Option::take).flatten() {
+                self.notify(next);
+            }
+        };
+        let timeout = set_timeout_with_handle(end, NOTICE_DURATION);
         self.notice_timeout.set_value(timeout.ok());
+    }
+
+    /// Für etwas, das von selbst geschehen ist. Es verdrängt keine Bestätigung,
+    /// sondern kommt danach.
+    pub fn notify_afterwards(self, text: impl Into<String>) {
+        if self.notice.read_untracked().is_some() {
+            self.next_notice.set_value(Some(text.into()));
+        } else {
+            self.notify(text);
+        }
     }
 }
 

@@ -44,6 +44,9 @@ pub mod limits {
     pub const SHARES: usize = 20;
     /// Gleichzeitige Downloads aus allen Tempshares eines Kontos.
     pub const DOWNLOADS: usize = 10;
+    /// Gleichzeitige Vorschauen aus allen Tempshares eines Kontos. Weitere warten
+    /// kurz. Sie zählen nicht als Downloads und nehmen ihnen keinen Platz weg.
+    pub const PREVIEWS: usize = 8;
     /// Eine ganze Nachricht. Ein Stück einer Datei hat darin Platz.
     pub const MESSAGE: usize = 2 * 1024 * 1024;
 }

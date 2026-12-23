@@ -363,9 +363,12 @@ async fn news<T>(receiver: &mut watch::Receiver<T>) {
 /// Welche Aufgabe dieses Gerät ohne Hauptserver hat.
 enum Role {
     /// Es ist der festgelegte PC. So lange gilt sein Ausweis noch.
+    ///
+    /// Browser lesen nur mit, wenn die Person am PC die Projekte selbst lesen darf.
     Pc {
         lan: Lan,
         valid_for: Duration,
+        may_let_browsers_in: bool,
         may_share: bool,
     },
     /// Es arbeitet über den PC.
@@ -408,10 +411,12 @@ impl Runner {
                     Role::Pc {
                         lan,
                         valid_for,
+                        may_let_browsers_in,
                         may_share,
                     },
                 ))) => {
-                    let hosting = timeout(valid_for, self.host(lan, &servers, may_share));
+                    let hosting = self.host(lan, &servers, may_let_browsers_in, may_share);
+                    let hosting = timeout(valid_for, hosting);
                     let failure = tokio::select! {
                         ended = hosting => ended.ok(),
                         () = main.until_switch(true) => None,
@@ -492,6 +497,7 @@ impl Runner {
             Role::Pc {
                 lan,
                 valid_for: Duration::from_millis(left),
+                may_let_browsers_in: pass.reads_projects(),
                 may_share: pass.may_share_temporarily(),
             }
         } else {
@@ -502,7 +508,13 @@ impl Runner {
 
     /// Springt als temporärer Server ein. Endet nur mit einem Grund, warum es nicht
     /// geht.
-    async fn host(&self, lan: Lan, servers: &[PublicKey], may_share: bool) -> String {
+    async fn host(
+        &self,
+        lan: Lan,
+        servers: &[PublicKey],
+        may_let_browsers_in: bool,
+        may_share: bool,
+    ) -> String {
         let identity = match Identity::from_secret_key(&self.key) {
             Ok(identity) => identity,
             Err(error) => return error.to_string(),
@@ -568,7 +580,7 @@ impl Runner {
                 }
                 () = news(&mut changes) => (self.on_change)(true),
                 Some(_) = running.join_next() => {}
-                never = &mut website => match never {},
+                never = &mut website, if may_let_browsers_in => match never {},
                 never = &mut sharing => match never {},
             }
         }

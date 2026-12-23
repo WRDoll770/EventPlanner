@@ -4,7 +4,9 @@ mod access_dialog;
 mod entry_dialog;
 mod uploads;
 
-use ep_core::{FileContent, FileField, FileNode, History, Id, NodeKind, ProjectFiles};
+use ep_core::{
+    Area, FileContent, FileField, FileNode, History, Id, NodeKind, Permission, ProjectFiles,
+};
 use ep_web_store::{app, is_desktop_app};
 use leptos::{ev, html, prelude::*, task::spawn_local};
 
@@ -17,6 +19,7 @@ use crate::{
     api::files::file_url,
     format::{count, file_size},
     labels::{person_name, time_text},
+    rights::{RightsHint, may},
     route::Route,
     session::{Connection, use_session},
     state::{AppState, Data, Dialog, app_state},
@@ -83,6 +86,7 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
     let session = use_session();
     let files = Memo::new(move |_| read(state, project));
     let is_online = Memo::new(move |_| session.connection.get() == Connection::Online);
+    let (may_read, may_write) = (may(Permission::ReadFiles), may(Permission::WriteFiles));
     let exists = Memo::new(move |_| {
         folder.is_none_or(|id| {
             let files = files.read();
@@ -102,7 +106,7 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
         };
         if list.length() > 0 {
             event.prevent_default();
-            if untrack(|| session.can_upload()) {
+            if untrack(|| session.can_upload() && may_write.get()) {
                 add(to_vec(&list));
             }
         }
@@ -121,33 +125,43 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
             <Show when=move || exists.get() fallback=move || view! { <MissingFolder project /> }>
                 <div class="head">
                     {move || view! { <Path project files=files.get() folder /> }}
-                    <Picker
-                        label="Dateien hochladen"
-                        name="Dateien hochladen".to_owned()
-                        is_multiple=true
-                        is_disabled=Signal::derive(move || !session.can_upload())
-                        on_files=add
-                    />
-                    <button
-                        type="button"
-                        class="button"
-                        on:click=move |_| {
-                            let dialog = FileDialog::CreateFolder(folder);
-                            state.dialog.set(Some(Dialog::Files(project, dialog)));
-                        }
-                    >
-                        "Neuer Ordner"
-                    </button>
+                    <Show when=move || may_write.get()>
+                        <Picker
+                            label="Dateien hochladen"
+                            name="Dateien hochladen".to_owned()
+                            is_multiple=true
+                            is_disabled=Signal::derive(move || !session.can_upload())
+                            on_files=add
+                        />
+                        <button
+                            type="button"
+                            class="button"
+                            on:click=move |_| {
+                                let dialog = FileDialog::CreateFolder(folder);
+                                state.dialog.set(Some(Dialog::Files(project, dialog)));
+                            }
+                        >
+                            "Neuer Ordner"
+                        </button>
+                    </Show>
                 </div>
+                <RightsHint area=Area::Files />
+                <DownloadHint />
                 <p role="status" class="soft">{move || obstacle(session.connection.get(), session.is_provisional.get())}</p>
                 <UploadList project files />
                 {move || {
                     let entries = entries.get();
                     if entries.is_empty() {
+                        // Ohne das Recht zu lesen steht das schon oben.
+                        if !may_read.get() {
+                            return ().into_any();
+                        }
                         return view! {
                             <div class="empty">
                                 <h2>"Hier liegt noch nichts"</h2>
-                                <p>"Lade Dateien hoch oder leg einen Ordner an, zum Beispiel für Licht oder Ton."</p>
+                                <Show when=move || may_write.get()>
+                                    <p>"Lade Dateien hoch oder leg einen Ordner an, zum Beispiel für Licht oder Ton."</p>
+                                </Show>
                             </div>
                         }
                             .into_any();
@@ -176,6 +190,19 @@ fn read(state: AppState, project: Id) -> ProjectFiles {
         Data::Ready(snapshot) => ProjectFiles::from_history(&snapshot.current, project),
         _ => ProjectFiles::from_history(&History::default(), project),
     })
+}
+
+/// Erklärt, warum der Knopf zum Herunterladen fehlt.
+#[component]
+fn DownloadHint() -> impl IntoView {
+    let (may_read, may_download) = (may(Permission::ReadFiles), may(Permission::DownloadFiles));
+    view! {
+        <Show when=move || may_read.get() && !may_download.get()>
+            <p class="rights-hint">
+                "Zum Herunterladen fehlt dir das Recht „Dateien herunterladen“."
+            </p>
+        </Show>
+    }
 }
 
 #[component]
@@ -261,7 +288,19 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
             Some(format!("{time}, {person}"))
         })
     };
+    // Bis dahin lieferte der Server noch die alte Fassung oder gar keine.
+    let is_waiting = Memo::new(move |_| {
+        let field = FileField::Content.of_file();
+        session.on_second.with(|on_second| {
+            state.data.with(|data| {
+                matches!(data, Data::Ready(snapshot)
+                    if snapshot.is_field_waiting(object, &field, on_second))
+            })
+        })
+    });
+    let (may_write, may_download) = (may(Permission::WriteFiles), may(Permission::DownloadFiles));
     let name = shown_name(&node);
+    let version_name = format!("Neue Fassung: {name}");
     let for_version = node.clone();
     let on_version = move |mut chosen: Vec<web_sys::File>| {
         if let Some(data) = chosen.pop() {
@@ -275,16 +314,27 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
                 <b>{name.clone()}</b>
                 <span>{size}</span>
                 <span>{changed}</span>
+                <Show when=move || {
+                    is_online.get() && may_download.get() && is_waiting.get()
+                }>
+                    <span>"Herunterladen geht, sobald diese Fassung beim Server ist."</span>
+                </Show>
             </div>
             <div class="row-actions">
-                <Download node=node.clone() name=name.clone() is_online />
-                <Picker
-                    label="Neue Fassung"
-                    name=format!("Neue Fassung: {name}")
-                    is_multiple=false
-                    is_disabled=Signal::derive(move || !session.can_upload())
-                    on_files=on_version
+                <Download
+                    node=node.clone()
+                    name=name.clone()
+                    is_ready=Memo::new(move |_| is_online.get() && !is_waiting.get())
                 />
+                <Show when=move || may_write.get()>
+                    <Picker
+                        label="Neue Fassung"
+                        name=version_name.clone()
+                        is_multiple=false
+                        is_disabled=Signal::derive(move || !session.can_upload())
+                        on_files=on_version.clone()
+                    />
+                </Show>
                 <AccessButton node=node.clone() name=name.clone() />
                 <EditButton node name />
             </div>
@@ -321,26 +371,34 @@ fn AccessButton(node: FileNode, name: String) -> impl IntoView {
 #[component]
 fn EditButton(node: FileNode, name: String) -> impl IntoView {
     let state = app_state();
+    let may_write = may(Permission::WriteFiles);
+    let label = format!("Bearbeiten: {name}");
     view! {
-        <button
-            type="button"
-            class="button"
-            aria-label=format!("Bearbeiten: {name}")
-            on:click=move |_| {
-                let dialog = FileDialog::Edit(node.clone());
-                state.dialog.set(Some(Dialog::Files(node.object.project, dialog)));
-            }
-        >
-            "Bearbeiten"
-        </button>
+        <Show when=move || may_write.get()>
+            <button
+                type="button"
+                class="button"
+                aria-label=label.clone()
+                on:click={
+                    let node = node.clone();
+                    move |_| {
+                        let dialog = FileDialog::Edit(node.clone());
+                        state.dialog.set(Some(Dialog::Files(node.object.project, dialog)));
+                    }
+                }
+            >
+                "Bearbeiten"
+            </button>
+        </Show>
     }
 }
 
 #[component]
-fn Download(node: FileNode, name: String, is_online: Memo<bool>) -> impl IntoView {
+fn Download(node: FileNode, name: String, is_ready: Memo<bool>) -> impl IntoView {
     let state = app_state();
     let object = node.object;
     let label = format!("Herunterladen: {name}");
+    let may_download = may(Permission::DownloadFiles);
     let is_saving = RwSignal::new(false);
     let save = {
         let name = name.clone();
@@ -360,7 +418,9 @@ fn Download(node: FileNode, name: String, is_online: Memo<bool>) -> impl IntoVie
     };
     move || {
         let (label, name) = (label.clone(), name.clone());
-        if is_online.get() && !is_desktop_app() {
+        if !may_download.get() {
+            ().into_any()
+        } else if is_ready.get() && !is_desktop_app() {
             view! {
                 <a class="button" aria-label=label href=file_url(object) download=name>
                     "Herunterladen"
@@ -373,7 +433,7 @@ fn Download(node: FileNode, name: String, is_online: Memo<bool>) -> impl IntoVie
                     type="button"
                     class="button"
                     aria-label=label
-                    disabled=move || !is_online.get() || is_saving.get()
+                    disabled=move || !is_ready.get() || is_saving.get()
                     on:click=save.clone()
                 >
                     {move || if is_saving.get() { "Lädt …" } else { "Herunterladen" }}

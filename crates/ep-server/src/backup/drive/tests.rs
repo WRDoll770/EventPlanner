@@ -397,7 +397,14 @@ impl Setup {
         let code = SetupCode::generate();
         let readable = code.to_readable();
         let copier = Copier::new(store.clone(), files, Arc::clone(&oidc));
-        let router = crate::router(store, code, oidc, copier, backups.status());
+        let router = crate::router(
+            store,
+            code,
+            oidc,
+            copier,
+            backups.status(),
+            crate::PushServices::default(),
+        );
         let mut setup = Self {
             cloud,
             backups,

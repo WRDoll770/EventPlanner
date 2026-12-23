@@ -22,7 +22,11 @@ const PATCH: Id = Id::from_u128(104);
 const PLAN_BYTES: &[u8] = b"Der ganze Lichtplan";
 const PATCH_BYTES: &[u8] = b"Die Patchliste";
 const PASSWORD: &str = "Kabeltrommel";
-const EDIT: &[Permission] = &[Permission::EditProjects];
+const EDIT: &[Permission] = &[
+    Permission::ReadFiles,
+    Permission::WriteFiles,
+    Permission::DownloadFiles,
+];
 
 struct Reply {
     status: u16,
@@ -191,6 +195,59 @@ async fn open_link_shows_the_file_and_loads_it_after_a_click() {
     assert!(disposition.starts_with("attachment;"), "{disposition}");
     let part = get(&server, &file, "Range: bytes=10-\r\n").await;
     assert_eq!((part.status, &part.body[..]), (206, &PLAN_BYTES[10..]));
+}
+
+#[tokio::test]
+async fn harmless_files_are_shown_on_the_page() {
+    let (server, kim) = start(EDIT).await;
+    // Der Browser darf aus dem eigenen Haus laden, sonst von nirgends.
+    let (_, path) = link(&server, PLAN, json!({})).await;
+    let page = get(&server, &path, "").await;
+    let policy = page.header("content-security-policy").unwrap();
+    assert!(policy.starts_with("default-src 'none'"), "{policy}");
+    assert!(policy.contains("img-src 'self'"), "{policy}");
+    let file = format!("{path}/{PLAN}");
+    let frame = format!("src=\"{file}?show=true\"");
+    assert!(page.text().contains(&frame), "{}", page.text());
+
+    let shown = get(&server, &format!("{file}?show=true"), "").await;
+    assert_eq!((shown.status, &shown.body[..]), (200, PLAN_BYTES));
+    assert_eq!(shown.header("content-type"), Some("application/pdf"));
+    let disposition = shown.header("content-disposition").unwrap();
+    assert!(disposition.starts_with("inline;"), "{disposition}");
+    // Videos holt der Browser in Teilen.
+    let range = "Range: bytes=10-\r\n";
+    let part = get(&server, &format!("{file}?show=true"), range).await;
+    assert_eq!((part.status, &part.body[..]), (206, &PLAN_BYTES[10..]));
+
+    // Aus einer HTML-Datei wird auch mit `show` nie eine Seite.
+    let name = FileName::new("Seite.html").unwrap();
+    let content = FileContent {
+        hash: *put_file(server.files(), PLAN_BYTES).as_bytes(),
+        size: PLAN_BYTES.len() as u64,
+    };
+    change(
+        &kim,
+        PLAN,
+        FileNode::create_file(&name, Some(PLANS), content),
+    )
+    .await;
+    let page = get(&server, &path, "").await.text();
+    assert!(!page.contains("show=true"), "{page}");
+    for query in ["?show=true", "?show=vielleicht", ""] {
+        let reply = get(&server, &format!("{file}{query}"), "").await;
+        let kind = reply.header("content-type");
+        assert_eq!(kind, Some("application/octet-stream"), "{query}");
+        let disposition = reply.header("content-disposition").unwrap();
+        assert!(disposition.starts_with("attachment;"), "{disposition}");
+    }
+
+    // Ohne Passwort gibt es auch keine Vorschau.
+    let (_, locked) = link(&server, PLAN, json!({ "password": PASSWORD })).await;
+    let page = get(&server, &locked, "").await;
+    assert!(!page.text().contains("show=true"));
+    let shown = get(&server, &format!("{locked}/{PLAN}?show=true"), "").await;
+    assert_eq!(shown.status, 403);
 }
 
 #[tokio::test]
@@ -385,19 +442,39 @@ async fn wrong_expired_and_revoked_links_look_alike() {
 #[tokio::test]
 async fn only_editors_who_see_the_file_may_share_it() {
     let (server, _kim) = start(&[]).await;
-    let shares = async |person| create(&server, person, PLAN, json!({})).await.status;
+    let shares = async |server: &Server, person| {
+        let reply = create(server, person, PLAN, json!({})).await;
+        reply.status
+    };
     // Unsichtbar sieht aus wie nicht vorhanden.
     let missing = create(&server, ALEX, Id::from_u128(999), json!({})).await;
     let hidden = create(&server, ALEX, PLAN, json!({})).await;
     assert_eq!((hidden.status, missing.status), (404, 404));
     assert_eq!(hidden.body, missing.body);
     server.allow(EDIT).await;
-    assert_eq!(shares(ALEX).await, 404);
-    assert_eq!(shares(KIM).await, 201);
+    assert_eq!(shares(&server, ALEX).await, 404);
+    assert_eq!(shares(&server, KIM).await, 201);
 
     let (server, _kim) = start(&[]).await;
     share_with_alex(&server, PLANS).await;
-    assert_eq!(create(&server, ALEX, PLAN, json!({})).await.status, 403);
+    assert_eq!(shares(&server, ALEX).await, 404);
+    // Ohne „Dateien herunterladen“ käme Alex über den eigenen Link an den Inhalt.
+    for rights in [
+        &[Permission::ReadFiles][..],
+        &[Permission::ReadFiles, Permission::WriteFiles],
+        &[Permission::ReadFiles, Permission::DownloadFiles],
+    ] {
+        server.allow(rights).await;
+        assert_eq!(shares(&server, ALEX).await, 403, "{rights:?}");
+        let (id, _) = link(&server, PLAN, json!({})).await;
+        let listed = list(&server, ALEX, PLAN).await.json();
+        assert_eq!(listed["may_change"], false, "{rights:?}");
+        for hidden in ["id", "path"] {
+            assert!(listed["links"][0].get(hidden).is_none_or(Value::is_null));
+        }
+        assert_eq!(revoke(&server, ALEX, &id).await, 403, "{rights:?}");
+        assert_eq!(revoke(&server, KIM, &id).await, 204);
+    }
     server.allow(EDIT).await;
     let own = create(&server, ALEX, PLAN, json!({})).await;
     assert_eq!(own.status, 201);

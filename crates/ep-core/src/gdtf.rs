@@ -129,7 +129,8 @@ impl fmt::Display for GdtfDetails {
     }
 }
 
-fn clean(text: &str) -> String {
+/// Macht aus jedem Leerraum und aus Steuerzeichen einzelne Leerzeichen.
+pub(crate) fn clean(text: &str) -> String {
     let words = text.split(|c: char| c.is_whitespace() || c.is_control());
     let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
     words.join(" ")

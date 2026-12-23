@@ -123,6 +123,12 @@ impl DevicePass {
         self.is_admin || self.permissions.contains(Permission::ShareTemporarily)
     }
 
+    /// Darf die Person alle bereitgestellten Projekte lesen? Sonst bekommt sie
+    /// nichts, auch nicht das selbst Geschriebene.
+    pub fn reads_projects(&self) -> bool {
+        self.is_admin || self.permissions.contains(Permission::ReadProjects)
+    }
+
     /// Soll `new` diesen Ausweis ersetzen?
     ///
     /// Das Gerät fragt oft nach. Ohne diese Regel schriebe es jedes Mal.

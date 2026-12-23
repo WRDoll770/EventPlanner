@@ -14,7 +14,7 @@ use std::{
 
 use axum::{
     body::{Body, Bytes},
-    extract::{Path, State},
+    extract::{Path, Query, State, rejection::QueryRejection},
     http::{
         HeaderMap, HeaderValue, Method, StatusCode,
         header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE, RANGE},
@@ -28,6 +28,7 @@ use tokio::{sync::mpsc, time::timeout};
 
 use crate::{
     Host, Owner, attachment,
+    link_page::ShowQuery,
     page::{self, access_from},
     relay::{NotAvailable, Part, Pending, Slot},
 };
@@ -37,6 +38,9 @@ const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// So lange darf ein einzelnes Stück dauern, beim Gerät und beim Empfänger. Lang
 /// genug für viele gleichzeitige Downloads über eine langsame Leitung.
 const STALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Hält jemand ein Video an, nimmt der Browser nichts mehr ab. Dann wird der Platz
+/// bald frei, und der Browser fragt später nach dem Rest.
+const PREVIEW_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// In so großen Teilen bekommt der Empfänger ein Stück. Kleiner als der Puffer von
 /// HTTP, damit dort nie viel wartet.
 const PIECE: usize = 64 * 1024;
@@ -44,13 +48,15 @@ const PIECE: usize = 64 * 1024;
 pub async fn download<H: Host>(
     State(host): State<H>,
     Path((link, file)): Path<(String, String)>,
+    query: Result<Query<ShowQuery>, QueryRejection>,
     method: Method,
     headers: HeaderMap,
 ) -> Response {
     let Ok(link) = link.parse::<Link>() else {
         return page::not_available(&host, None, NotAvailable::NotFound);
     };
-    match begin(&host, link, &file, &headers).await {
+    let show = query.is_ok_and(|Query(query)| query.show);
+    match begin(&host, link, &file, show, &headers).await {
         Ok(started) => started.into_response(method == Method::HEAD),
         Err(reason) => page::not_available(&host, Some(link), reason),
     }
@@ -67,12 +73,21 @@ async fn begin<H: Host>(
     host: &H,
     link: Link,
     file: &str,
+    show: bool,
     headers: &HeaderMap,
 ) -> Result<Started<H::Owner>, NotAvailable> {
     let relay = host.relay();
     let file: usize = file.parse().map_err(|_| NotAvailable::NotFound)?;
     let password = relay.check_access(link, access_from(headers));
-    let slot = relay.reserve(link, file, password)?;
+    let place = if show {
+        let previews = relay.previews(link).ok_or(NotAvailable::NotFound)?;
+        let place = timeout(START_TIMEOUT, previews.acquire_owned()).await;
+        let place = place.map_err(|_| NotAvailable::TooManyDownloads)?;
+        Some(place.expect("die Plätze werden nie geschlossen"))
+    } else {
+        None
+    };
+    let slot = relay.reserve(link, file, password, place)?;
 
     // Erst nachsehen, ob es die Datei noch gibt und wie groß sie jetzt ist.
     let nothing = Chunk {
@@ -120,7 +135,11 @@ impl<O: Owner> Started<O> {
         } = self;
         let range = download.range();
         let length = range.end() - range.start();
-        let mut headers = attachment::headers(&name);
+        let mut headers = if slot.is_preview() {
+            attachment::headers_to_show(&name)
+        } else {
+            attachment::headers(&name)
+        };
         let mut set = |name, value: String| {
             let value = HeaderValue::try_from(value).expect("besteht nur aus ASCII-Zeichen");
             headers.insert(name, value);
@@ -228,13 +247,18 @@ impl<O: Owner> Transfer<O> {
             .received(&mut self.download, received, file)
             .map_err(stopped)?;
         let ended = self.slot.ended().clone();
+        let stall_timeout = if self.slot.is_preview() {
+            PREVIEW_STALL_TIMEOUT
+        } else {
+            STALL_TIMEOUT
+        };
         while !content.is_empty() {
             let piece = content.split_to(content.len().min(PIECE));
             tokio::select! {
                 // Zuerst, damit nach dem Beenden nichts mehr hinausgeht.
                 biased;
                 () = ended.cancelled() => return Err(DownloadResult::ShareEnded),
-                room = timeout(STALL_TIMEOUT, self.pieces.reserve()) => match room {
+                room = timeout(stall_timeout, self.pieces.reserve()) => match room {
                     Ok(Ok(room)) => room.send(piece),
                     _ => return Err(DownloadResult::RecipientGone),
                 },
@@ -244,7 +268,7 @@ impl<O: Owner> Transfer<O> {
         tokio::select! {
             biased;
             () = ended.cancelled() => return Err(DownloadResult::ShareEnded),
-            room = timeout(STALL_TIMEOUT, self.pieces.reserve()) => match room {
+            room = timeout(stall_timeout, self.pieces.reserve()) => match room {
                 Ok(Ok(_)) => {}
                 _ => return Err(DownloadResult::RecipientGone),
             },

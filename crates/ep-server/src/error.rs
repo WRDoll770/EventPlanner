@@ -105,6 +105,8 @@ pub enum ApiError {
     FirstServerGone,
     /// Die Rollen der Hauptserver ändern sich gerade.
     ServerChanging,
+    /// Ein Admin hat diesen Server getrennt. Mit der Adresse von Server 1.
+    NoMainServer(String),
     /// Die Rollen lassen sich so nicht ändern.
     Role(RoleChangeError),
     /// Eine Angabe zu Google Drive ist unbrauchbar.
@@ -123,6 +125,10 @@ pub enum ApiError {
     TempServerNotChosen(NotChosen),
     /// Der zweite Hauptserver lässt sich nicht verbinden.
     NotConnected(LinkError),
+    /// Die Adresse gehört zu keinem Push-Dienst, den der Server zulässt.
+    UnknownPushService,
+    /// Ein Admin hat Benachrichtigungen über den Push-Dienst abgeschaltet.
+    PushNotAllowed,
     /// Die Ursache steht nur im Protokoll.
     Internal,
 }
@@ -145,6 +151,7 @@ impl ApiError {
             | Self::InvalidOidcSetting(_)
             | Self::InvalidLocalAddress(_)
             | Self::InvalidDriveSetting(_)
+            | Self::UnknownPushService
             | Self::DriveNotConnected(_)
             | Self::OidcProviderUnusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::BadQuery
@@ -173,6 +180,7 @@ impl ApiError {
             | Self::NameTaken
             | Self::NoLocalPassword
             | Self::DriveNotReady(_)
+            | Self::PushNotAllowed
             | Self::OidcNoDraft
             | Self::OidcNotTested
             | Self::OidcTrialOutdated => StatusCode::CONFLICT,
@@ -202,6 +210,7 @@ impl ApiError {
             | Self::FirstServerGone
             | Self::ServerChanging
             | Self::ContentLost => StatusCode::SERVICE_UNAVAILABLE,
+            Self::NoMainServer(_) => StatusCode::GONE,
             Self::Role(RoleChangeError::NotAdmin) => StatusCode::FORBIDDEN,
             Self::Role(_) => StatusCode::CONFLICT,
             Self::BadAddress(_) | Self::TempServerNotChosen(NotChosen::NoProjects) => {
@@ -233,6 +242,12 @@ impl ApiError {
             Self::PasswordLength => "Das Passwort muss 12 bis 256 Zeichen lang sein",
             Self::AppPasswordLabel => {
                 "Bitte gib an, wofür das App-Passwort ist, mit höchstens 64 Zeichen"
+            }
+            Self::UnknownPushService => {
+                "Der Dienst dieses Browsers für Benachrichtigungen wird nicht unterstützt"
+            }
+            Self::PushNotAllowed => {
+                "Benachrichtigungen bei geschlossener Website sind auf diesem Server abgeschaltet"
             }
             Self::UnknownAppPassword => "Dieses App-Passwort gibt es nicht",
             Self::NameTaken => "Diesen Namen gibt es schon",
@@ -336,6 +351,11 @@ impl ApiError {
             }
             Self::ServerChanging => {
                 "Die Hauptserver wechseln sich gerade ab. Bitte versuch es gleich noch einmal"
+            }
+            Self::NoMainServer(first) => {
+                return format!(
+                    "Dieser Server ist kein Hauptserver mehr. Bitte öffne stattdessen {first}"
+                );
             }
             Self::Role(error) => return error.to_string(),
             Self::BadAddress(error) => return error.to_string(),

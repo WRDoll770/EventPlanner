@@ -59,6 +59,30 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(caches.open(CACHE).then(async (cache) => (await cache.match(request)) ?? fetch(request)));
 });
 
+// Der Dienst des Browsers hat das Gerät geweckt. Er weiß nicht, worum es geht, und
+// schickt deshalb auch keinen Text mit.
+const NEWS = "chat-news";
+
+async function showNews() {
+  const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  // Andere Adressen des Servers, etwa ein Link zu einer Datei, melden nichts.
+  const windows = all.filter((one) => one.url.split(/[?#]/)[0] === self.registration.scope);
+  const shown = await self.registration.getNotifications();
+  const detailed = shown.filter((one) => one.tag !== NEWS).at(-1);
+  // Ist die Seite irgendwo offen, hat sie sich selbst schon genauer gemeldet. Etwas
+  // zeigen muss man trotzdem jedes Mal, sonst entzieht Safari die Erlaubnis.
+  if (windows.length > 0 && detailed) {
+    const { title, body, tag, data } = detailed;
+    return self.registration.showNotification(title, { body, tag, data, silent: true });
+  }
+  await self.registration.showNotification("Neue Nachricht", { tag: NEWS, data: "#/chat", renotify: true });
+  if (!windows.some((one) => one.focused)) return;
+  // Wer die Seite gerade ansieht, liest es dort.
+  for (const one of await self.registration.getNotifications({ tag: NEWS })) one.close();
+}
+
+self.addEventListener("push", (event) => event.waitUntil(showNews()));
+
 // Ein Klick auf eine Benachrichtigung öffnet den Chat, möglichst in einem Tab,
 // der schon offen ist.
 self.addEventListener("notificationclick", (event) => {
