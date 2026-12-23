@@ -74,7 +74,7 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let known = sqlx::query("SELECT account, last_seen FROM app_devices WHERE id = ?")
             .bind(id_blob(id))
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *self.pool.acquire().await?)
             .await?;
         if let Some(row) = known {
             if read_id(&row, "account")? != account {
@@ -111,7 +111,7 @@ impl Store {
              WHERE deleted = 0
              ORDER BY last_seen DESC, device",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.pool.acquire().await?)
         .await?
         .iter()
         .map(|row| {
@@ -227,7 +227,7 @@ impl Store {
     /// vor jeder Benutzung zu prüfen.
     pub async fn device_pass(&self) -> Result<Option<(String, Signature)>, StoreError> {
         let row = sqlx::query("SELECT content, signature FROM device_pass")
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *self.pool.acquire().await?)
             .await?;
         row.map(|row| {
             let signature: Vec<u8> = row.try_get("signature")?;
