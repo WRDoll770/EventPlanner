@@ -35,6 +35,8 @@ pub enum Route {
     Deleted,
     /// Dateien kurz weitergeben.
     Share,
+    /// Laden, was andere kurz teilen, nur in der Desktop-App.
+    Receive,
     /// Konten und Rechte, nur für Admins.
     People,
     /// Anmeldung über Keycloak einrichten, nur für den lokalen Admin.
@@ -63,6 +65,7 @@ impl Route {
             None if path == "konflikte" => Self::Conflicts,
             None if path == "geloeschtes" => Self::Deleted,
             None if path == "teilen" => Self::Share,
+            None if path == "empfangen" => Self::Receive,
             None if path == "personen" => Self::People,
             None if path == "keycloak" => Self::LoginService,
             None if path == "backups" => Self::Backups,
@@ -131,6 +134,7 @@ impl fmt::Display for Route {
             Self::FileConflict(project, file) => write!(f, "#/konflikte/{project}/{file}"),
             Self::Deleted => f.write_str("#/geloeschtes"),
             Self::Share => f.write_str("#/teilen"),
+            Self::Receive => f.write_str("#/empfangen"),
             Self::People => f.write_str("#/personen"),
             Self::LoginService => f.write_str("#/keycloak"),
             Self::Backups => f.write_str("#/backups"),
@@ -170,6 +174,7 @@ mod tests {
             Route::FileConflict(id, Id::from_u128(8)),
             Route::Deleted,
             Route::Share,
+            Route::Receive,
             Route::People,
             Route::Backups,
             Route::MainServers,

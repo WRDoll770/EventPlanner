@@ -72,7 +72,8 @@ const status = async (link) => (await fetch(link)).status;
 scenario("Teilen, scannen, laden, beenden", async ({ open, server, anotherBrowser }) => {
   const page = await open();
   await setUp(page, server);
-  const plan = file("Buehnenplan 1.bin", 3 * 1024 * 1024 + 17);
+  // Größer als die Stücke, in denen der Browser die Prüfsumme rechnet.
+  const plan = { ...file("Buehnenplan 1.bin", 0), buffer: Buffer.from(Uint8Array.from({ length: 5 * 1024 * 1024 + 3 }, (_, index) => (index * 7) % 251)) };
   await share(page, plan);
   await page.getByText("Lass diese Seite offen").waitFor();
   await card(page, plan.name).getByText(/^Gilt bis .* Uhr$/).waitFor();
@@ -89,6 +90,9 @@ scenario("Teilen, scannen, laden, beenden", async ({ open, server, anotherBrowse
   const loaded = await load(guest);
   assert.equal(loaded.name, plan.name);
   assert.ok(loaded.content.equals(plan.buffer));
+  // Damit vergleicht die Desktop-App. Ausgerechnet mit einem anderen Programm.
+  const checksum = await fetch(`${link}/0/checksum?start=0&length=${plan.buffer.length}`);
+  assert.equal(await checksum.text(), "a14d25b829008f122d3dae4a8f642191861290c911a71d9a007492f6b0990be3");
 
   await nav(page, "Kurz teilen");
   await card(page, plan.name).getByText("Fertig geladen.").waitFor();

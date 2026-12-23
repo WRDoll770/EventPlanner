@@ -6,6 +6,7 @@
 mod connection;
 mod entry;
 mod lan_website;
+mod received;
 mod snapshot;
 mod temp_server;
 mod write;
@@ -18,6 +19,9 @@ pub use entry::{
 pub use lan_website::{
     LAN_API, LAN_MARKER, LanAnswer, LanFixture, LanPacking, LanProject, LanProjects, LanState,
     LanTask,
+};
+pub use received::{
+    ReceiveAnswer, ReceiveRequest, Received, ReceivedAction, ReceivedFile, ReceivedState,
 };
 pub use snapshot::{Absence, Account, Snapshot};
 pub use temp_server::{

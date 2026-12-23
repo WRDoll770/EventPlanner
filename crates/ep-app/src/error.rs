@@ -4,6 +4,8 @@ use ep_core::{Denied, JoinError, Permission, TimestampsExhausted};
 use ep_store::StoreError;
 use ep_sync::client::{BadAddress, ShareError, StartError};
 
+use crate::receive::Problem;
+
 /// Warum die App nichts laden oder speichern konnte.
 ///
 /// Der Text geht so an die Person vor dem Bildschirm.
@@ -47,6 +49,7 @@ pub enum AppError {
     RestartWhileSharing,
     /// Diese Entscheidung über ein Gerät am temporären Server geht gerade nicht.
     Join(JoinError),
+    Receive(Problem),
 }
 
 impl fmt::Display for AppError {
@@ -90,6 +93,7 @@ impl fmt::Display for AppError {
             }
             Self::Share(error) => write!(f, "{error}."),
             Self::Join(error) => write!(f, "{error}."),
+            Self::Receive(problem) => problem.fmt(f),
             Self::Browser(error) => {
                 write!(f, "Die Anmeldung im Browser geht hier nicht: {error}")
             }
@@ -123,6 +127,7 @@ impl Error for AppError {
             Self::Http(error) => Some(error),
             Self::Share(error) => Some(error),
             Self::Join(error) => Some(error),
+            Self::Receive(problem) => Some(problem),
             Self::InvalidRequest
             | Self::OtherAccount
             | Self::ServerFailed

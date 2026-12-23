@@ -7,7 +7,7 @@ use std::{
     fmt,
     fs::{File, Metadata},
     io::{self, Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
+    path::PathBuf,
     pin::pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -31,8 +31,9 @@ use super::{
 use crate::{
     Fault, Retry,
     temp_share::{
-        Approved, ChosenFiles, DeviceMessage, DirectAccess, Link, OfferedFile, PATH, PartHeader,
-        ReadProblem, ServerMessage, Share, ShareKey, ShareOverview, TempServerAccess, Ways, millis,
+        Approved, CHECKSUM_BLOCK, ChosenFiles, DeviceMessage, DirectAccess, Link, OfferedFile,
+        PATH, PartHeader, ReadProblem, ServerMessage, Share, ShareKey, ShareOverview,
+        TempServerAccess, Ways, millis,
     },
 };
 
@@ -290,11 +291,31 @@ impl Shared {
         start: u64,
         length: u64,
     ) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
+        self.look_into(link, file, move |source| source.read(start, length))
+            .await
+    }
+
+    async fn checksum(
+        &self,
+        link: Link,
+        file: usize,
+        start: u64,
+        length: u64,
+    ) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
+        self.look_into(link, file, move |source| source.checksum(start, length))
+            .await
+    }
+
+    async fn look_into(
+        &self,
+        link: Link,
+        file: usize,
+        look: impl FnOnce(&LocalFile) -> Result<(FileStamp, Vec<u8>), ReadProblem> + Send + 'static,
+    ) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
         let result = match self.file(link, file) {
             Some(source) => {
-                let read = move || source.read(start, length);
-                let reading = tokio::task::spawn_blocking(read).await;
-                reading.unwrap_or(Err(ReadProblem::Unreadable))
+                let looking = tokio::task::spawn_blocking(move || look(&source)).await;
+                looking.unwrap_or(Err(ReadProblem::Unreadable))
             }
             None => Err(ReadProblem::Unreadable),
         };
@@ -344,6 +365,17 @@ impl DirectShares {
         length: u64,
     ) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
         self.0.read(link, file, start, length).await
+    }
+
+    /// Berechnet eine Prüfsumme, siehe [`ServerMessage::Checksum`].
+    pub async fn checksum(
+        &self,
+        link: Link,
+        file: usize,
+        start: u64,
+        length: u64,
+    ) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
+        self.0.checksum(link, file, start, length).await
     }
 
     /// Zeigt der Person einen direkten Download.
@@ -437,7 +469,54 @@ impl LocalFile {
     }
 
     fn read(&self, start: u64, length: u64) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
-        read_part(&self.path, self.offered.stamp(), start, length)
+        if length > Download::MAX_CHUNK {
+            return Err(ReadProblem::Unreadable);
+        }
+        self.unchanged_part(start, length, |part| {
+            let mut content = Vec::with_capacity(length as usize);
+            let read = part.read_to_end(&mut content)?;
+            Ok((read as u64, content))
+        })
+    }
+
+    fn checksum(&self, start: u64, length: u64) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
+        if length > CHECKSUM_BLOCK {
+            return Err(ReadProblem::Unreadable);
+        }
+        self.unchanged_part(start, length, |part| {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update_reader(part)?;
+            Ok((hasher.count(), hasher.finalize().as_bytes().to_vec()))
+        })
+    }
+
+    /// Liest einen Teil der Datei, aber nur in dem Stand, den die Person ausgewählt
+    /// hat. So mischen sich nie alte und neue Teile. `take` liefert auch, wie viele
+    /// Bytes es gelesen hat.
+    ///
+    /// Die Datei wird jedes Mal neu geöffnet. Viele Programme ersetzen beim Speichern
+    /// die ganze Datei, und das fiele sonst nicht auf.
+    fn unchanged_part(
+        &self,
+        start: u64,
+        length: u64,
+        take: impl FnOnce(&mut io::Take<&mut File>) -> io::Result<(u64, Vec<u8>)>,
+    ) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
+        let expected = self.offered.stamp();
+        let read = || {
+            let mut file = File::open(&self.path)?;
+            let before = stamp(&file.metadata()?);
+            file.seek(SeekFrom::Start(start))?;
+            // Der `&mut` lässt die Datei offen, damit beide Zeiten von ihr stammen.
+            let (read, result) = take(&mut (&mut file).take(length))?;
+            let after = stamp(&file.metadata()?);
+            io::Result::Ok((before, after, read, result))
+        };
+        let (before, after, read, result) = read().map_err(|_| ReadProblem::Unreadable)?;
+        if before != expected || after != expected || read != length {
+            return Err(ReadProblem::FileChanged);
+        }
+        Ok((after, result))
     }
 }
 
@@ -452,37 +531,6 @@ fn stamp(metadata: &Metadata) -> FileStamp {
 fn wall_time(time: SystemTime) -> WallTime {
     let since_epoch = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     WallTime::from_unix_millis(millis(since_epoch))
-}
-
-/// Liest einen Teil der Datei, aber nur in dem Stand, den die Person ausgewählt
-/// hat. So mischen sich nie alte und neue Teile.
-///
-/// Die Datei wird jedes Mal neu geöffnet. Viele Programme ersetzen beim Speichern
-/// die ganze Datei, und das fiele sonst nicht auf.
-fn read_part(
-    path: &Path,
-    expected: FileStamp,
-    start: u64,
-    length: u64,
-) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
-    if length > Download::MAX_CHUNK {
-        return Err(ReadProblem::Unreadable);
-    }
-    let read = || {
-        let mut file = File::open(path)?;
-        let before = stamp(&file.metadata()?);
-        file.seek(SeekFrom::Start(start))?;
-        let mut content = Vec::with_capacity(length as usize);
-        // Der `&mut` lässt die Datei offen, damit beide Zeiten von ihr stammen.
-        (&mut file).take(length).read_to_end(&mut content)?;
-        let after = stamp(&file.metadata()?);
-        io::Result::Ok((before, after, content))
-    };
-    let (before, after, content) = read().map_err(|_| ReadProblem::Unreadable)?;
-    if before != expected || after != expected || content.len() as u64 != length {
-        return Err(ReadProblem::FileChanged);
-    }
-    Ok((after, content))
 }
 
 enum End {
@@ -679,13 +727,20 @@ impl Answers {
             });
             return;
         }
-        let ServerMessage::Read {
+        let (ServerMessage::Read {
             request,
             link,
             file,
             start,
             length,
-        } = *message
+        }
+        | ServerMessage::Checksum {
+            request,
+            link,
+            file,
+            start,
+            length,
+        }) = *message
         else {
             self.shared.update(|overview| match self.peer {
                 Peer::MainServer => overview.shares.apply(message, now()),
@@ -693,6 +748,7 @@ impl Answers {
             });
             return;
         };
+        let wants_content = matches!(message, ServerMessage::Read { .. });
         while self.running.try_join_next().is_some() {}
         let shared = Arc::clone(&self.shared);
         let (messages, parts) = (self.messages.clone(), self.parts.clone());
@@ -704,16 +760,22 @@ impl Answers {
                 0 => None,
                 _ => permits.acquire_owned().await.ok(),
             };
-            match shared.read(link, file, start, length).await {
+            let result = if wants_content {
+                shared.read(link, file, start, length).await
+            } else {
+                shared.checksum(link, file, start, length).await
+            };
+            match result {
                 Ok((stamp, content)) => {
                     let header = PartHeader {
                         request,
                         file: stamp,
                     };
                     let part = Message::binary(header.frame(&content));
-                    let _ = match length {
-                        0 => messages.send(part).is_ok(),
-                        _ => parts.send(part).await.is_ok(),
+                    let _ = if length > 0 && wants_content {
+                        parts.send(part).await.is_ok()
+                    } else {
+                        messages.send(part).is_ok()
                     };
                 }
                 Err(problem) => {
@@ -748,7 +810,7 @@ async fn send_all(
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, path::Path};
 
     use tempfile::TempDir;
     use tokio::{io::AsyncReadExt, net::TcpListener};
@@ -813,6 +875,7 @@ mod tests {
             for length in [0, 3] {
                 assert_eq!(file.read(0, length), Err(ReadProblem::FileChanged));
             }
+            assert_eq!(file.checksum(0, 3), Err(ReadProblem::FileChanged));
         }
         let file = LocalFile::new(path.clone()).unwrap();
         fs::remove_file(&path).unwrap();
@@ -828,6 +891,18 @@ mod tests {
         assert_eq!(file.read(0, u64::MAX), Err(ReadProblem::Unreadable));
         assert_eq!(file.read(8, 3), Err(ReadProblem::FileChanged));
         assert!(file.read(u64::MAX, 1).is_err());
+    }
+
+    #[test]
+    fn checksums_belong_to_exactly_one_part() {
+        let folder = TempDir::new().unwrap();
+        let file = chosen(&folder, "0123456789");
+        let (stamp, checksum) = file.checksum(2, 3).unwrap();
+        assert_eq!(stamp, file.offered.stamp());
+        assert_eq!(checksum, blake3::hash(b"234").as_bytes());
+        assert_eq!(file.checksum(8, 3), Err(ReadProblem::FileChanged));
+        let too_much = CHECKSUM_BLOCK + 1;
+        assert_eq!(file.checksum(0, too_much), Err(ReadProblem::Unreadable));
     }
 
     #[tokio::test]

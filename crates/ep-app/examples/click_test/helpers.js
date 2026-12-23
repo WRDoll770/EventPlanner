@@ -1,7 +1,7 @@
 const until = async (what, find) => {
   const end = Date.now() + 15000;
   for (;;) {
-    const found = find();
+    const found = await find();
     if (found) return found;
     if (Date.now() > end) throw new Error(`„${what}“ kam nicht. Seite: ${document.body.innerText}`);
     await new Promise((resolve) => setTimeout(resolve, 50));
