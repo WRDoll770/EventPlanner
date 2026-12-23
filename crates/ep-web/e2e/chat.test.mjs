@@ -356,6 +356,26 @@ scenario("Gelesen und stumm gilt auf allen eigenen Geräten, auch nach einer Zei
   await unread(zoe.page, 1);
 }, { serve: serveApp });
 
+scenario("War die Seite beim ersten Mal nur kurz offen, ist Neues trotzdem ungelesen", async (tools) => {
+  const kim = await tools.open();
+  await setUp(kim, tools.server);
+  await createProject(kim, { name: "Stadtfest" });
+  await createAccount(kim, "Alex");
+  await grant(kim, "Alex", "write_chat");
+  const other = await tools.anotherBrowser();
+  // Der Server ist zu langsam für den kurzen Besuch.
+  await other.context.route("**/api/chat/state", (route) => route.abort());
+  const first = await other.open();
+  await signIn(first, "Alex");
+  await first.getByRole("link", { name: /Stadtfest/ }).waitFor();
+  await first.close();
+  await openChat(kim, "Stadtfest");
+  await say(kim, "Aufbau um 8");
+  await allSent(kim);
+  await other.context.unroute("**/api/chat/state");
+  await menu(await other.open(), "Chat (1)").waitFor();
+}, { serve: serveApp });
+
 scenario("Was ein Browser sich früher selbst gemerkt hat, gilt weiter", async (tools) => {
   const { kim, alex } = await three(tools);
   await openChat(kim.page, "Stadtfest");

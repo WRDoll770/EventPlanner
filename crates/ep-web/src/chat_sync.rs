@@ -16,7 +16,7 @@ use crate::{
     api::{ApiError, chat_state},
     browser::sleep,
     chat::Chat,
-    session::{Connection, Session},
+    session::{self, Connection, Session},
 };
 
 /// So oft fragt die Seite nach, was auf anderen Geräten gelesen wurde.
@@ -45,9 +45,27 @@ pub fn start(chat: Chat, session: Session) {
     let device = Device {
         chat,
         known: None,
-        started: local_time(),
+        started: first_start(session),
     };
     spawn_local(device.run(is_online, nudges));
+}
+
+/// Wann dieser Browser den Chat des Kontos zum ersten Mal geöffnet hat.
+///
+/// Steht im Speicher des Browsers. War die Seite beim ersten Mal nur kurz offen und
+/// der Server hat noch nicht geantwortet, zählte sonst alles bis zum zweiten Mal als
+/// gelesen.
+fn first_start(session: Session) -> WallTime {
+    let now = local_time();
+    let Some(me) = session.account_id() else {
+        return now;
+    };
+    let key = format!("chat-since-{me}");
+    let stored = session::read(&key).and_then(|text| text.parse().ok());
+    if stored.is_none() {
+        session::write(&key, Some(&now.as_unix_millis().to_string()));
+    }
+    stored.map_or(now, WallTime::from_unix_millis)
 }
 
 /// Was der Server zuletzt geantwortet hat.
