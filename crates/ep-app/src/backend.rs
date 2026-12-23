@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{Area, AttachmentPurpose, Id, ObjectRef, Preview, StockItem, SwitchTimes, WallTime};
+use ep_core::{Area, ContentPurpose, Id, ObjectRef, Preview, StockItem, SwitchTimes, WallTime};
 use ep_json::{
     Answer, DecideRequest, DeviceDecision, Link, Overview, Place, ServerAnswer, ServerRequest,
     WriteRequest, decode_decision,
@@ -259,7 +259,7 @@ impl Backend {
     pub async fn attachment(&self, message: Id, number: usize) -> Result<Vec<u8>, AppError> {
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
-        let show = AttachmentPurpose::Show;
+        let show = ContentPurpose::Show;
         let response = http.attachment(&address, &session, message, number, show);
         read_content(response.await?, LARGEST_SHOWN).await
     }
@@ -275,9 +275,22 @@ impl Backend {
     ) -> Result<String, AppError> {
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
-        let save = AttachmentPurpose::Save;
+        let save = ContentPurpose::Save;
         let response = http.attachment(&address, &session, message, number, save);
         download::save(response.await?, folder, name).await
+    }
+
+    /// Der Inhalt einer Datei aus einem Projekt, um sie zu zeigen. Ohne `version`
+    /// ist es die geltende Fassung.
+    pub async fn file_content(
+        &self,
+        file: ObjectRef,
+        version: Option<Id>,
+    ) -> Result<Vec<u8>, AppError> {
+        let (address, session) = self.signed_in_server().await?;
+        let http = &self.0.http;
+        let response = http.file(&address, &session, file, version, ContentPurpose::Show);
+        read_content(response.await?, LARGEST_SHOWN).await
     }
 
     /// Speichert eine Datei aus einem Projekt, sonst wie [`Self::save_attachment`].
@@ -288,8 +301,9 @@ impl Backend {
         name: &str,
     ) -> Result<String, AppError> {
         let (address, session) = self.signed_in_server().await?;
-        let response = self.0.http.file(&address, &session, file).await?;
-        download::save(response, folder, name).await
+        let http = &self.0.http;
+        let response = http.file(&address, &session, file, None, ContentPurpose::Save);
+        download::save(response.await?, folder, name).await
     }
 
     /// Der Server, mit dem die App gerade arbeitet, und die Anmeldung dort.

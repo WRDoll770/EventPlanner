@@ -81,6 +81,9 @@ async fn copy_replaces_everything_that_was_there() {
     one.create_app_password(Id::from_u128(2), &password, &[7; 32])
         .await
         .unwrap();
+    one.set_calendar_link(Id::from_u128(2), &[7; 32], password.created_at)
+        .await
+        .unwrap();
     let robin = OidcLogin {
         id: Id::from_u128(4),
         name: AccountName::new("Robin").unwrap(),

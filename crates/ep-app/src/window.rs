@@ -214,6 +214,25 @@ async fn save_attachment(
     )
 }
 
+/// Der Inhalt einer Datei aus einem Projekt, um sie zu zeigen.
+#[tauri::command]
+async fn file_content(
+    app: AppHandle,
+    data: State<'_, Data>,
+    project: String,
+    entry: String,
+    version: Option<String>,
+) -> Reply<ipc::Response> {
+    let backend = data.backend(&app).await?;
+    let file = ObjectRef {
+        project: read_id(&project)?,
+        object: read_id(&entry)?,
+    };
+    let version = version.as_deref().map(read_id).transpose()?;
+    let content = text(backend.file_content(file, version).await)?;
+    Ok(ipc::Response::new(content))
+}
+
 /// Speichert eine Datei aus einem Projekt, sonst wie [`save_attachment`].
 #[tauri::command]
 async fn save_file(
@@ -463,6 +482,7 @@ pub fn app_with(system: System) -> Builder<Wry> {
             send_bytes,
             attachment,
             save_attachment,
+            file_content,
             save_file,
             sign_in_with_browser,
             cancel_browser_login,

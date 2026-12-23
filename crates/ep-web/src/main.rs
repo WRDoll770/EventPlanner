@@ -10,6 +10,7 @@ mod backups_page;
 mod browser;
 mod calendar;
 mod calendar_access;
+mod calendar_link;
 mod chat;
 mod chat_page;
 mod chat_sync;
@@ -26,6 +27,7 @@ mod dialog;
 mod dmx;
 mod emoji;
 mod field_history;
+mod file_view;
 mod files;
 mod form;
 mod format;
@@ -41,6 +43,7 @@ mod model_viewer;
 mod notification;
 mod outgoing;
 mod packing_list;
+mod pdf_viewer;
 mod people_page;
 mod plan_dialog;
 mod power;
@@ -85,6 +88,6 @@ fn main() {
         return;
     }
     browser::register_service_worker();
-    notification::follow_clicks();
+    notification::listen_to_service_worker();
     leptos::mount::mount_to_body(access::Access);
 }

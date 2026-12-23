@@ -242,6 +242,7 @@ impl Store {
         for delete in [
             "DELETE FROM sessions WHERE account = ?",
             "DELETE FROM app_passwords WHERE account = ?",
+            "DELETE FROM calendar_links WHERE account = ?",
             "DELETE FROM permissions WHERE account = ?",
             "DELETE FROM file_shares WHERE account = ?",
             "DELETE FROM uploaded_contents WHERE account = ?",

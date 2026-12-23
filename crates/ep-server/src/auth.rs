@@ -2,6 +2,7 @@
 
 mod accounts;
 mod app_password;
+mod calendar_link;
 mod handover;
 mod oidc;
 mod password;
@@ -115,6 +116,7 @@ pub fn endpoints() -> Vec<Endpoint> {
         ),
     ];
     endpoints.extend(app_password::endpoints());
+    endpoints.extend(calendar_link::endpoints());
     endpoints
 }
 

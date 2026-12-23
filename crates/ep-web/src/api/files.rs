@@ -96,9 +96,11 @@ fn read_progress(answer: &JsValue) -> Result<Progress, ApiError> {
 /// Hier lädt der Browser eine Datei aus einem Projekt herunter. Gilt nur, solange die
 /// Seite mit demselben Hauptserver arbeitet.
 pub fn file_url(file: ObjectRef) -> String {
-    let ObjectRef { project, object } = file;
-    let path = format!("api/files/content?project={project}&entry={object}");
-    servers::url(servers::current().as_deref(), &path)
+    servers::url(servers::current().as_deref(), &file_path(file))
+}
+
+fn file_path(ObjectRef { project, object }: ObjectRef) -> String {
+    format!("api/files/content?project={project}&entry={object}")
 }
 
 fn attachment_path(message: Id, number: usize) -> String {
@@ -119,15 +121,41 @@ pub fn attachment_media_url(message: Id, number: usize) -> String {
 
 /// Der ganze Inhalt einer Datei aus dem Chat, um sie hier zu zeigen.
 pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, ApiError> {
-    let unreachable = |_: JsValue| ApiError::Unreachable;
     if is_desktop_app() {
-        return match app::attachment(message, number).await {
-            Ok(content) => Ok(content),
-            Err(StoreError::App(reason)) => Err(ApiError::Refused(reason)),
-            Err(_) => Err(ApiError::Unreachable),
-        };
+        return from_app(app::attachment(message, number).await);
     }
-    let path = format!("{}&show=true", attachment_path(message, number));
+    to_show(&attachment_path(message, number)).await
+}
+
+/// Hier spielt der Browser eine Datei aus einem Projekt ab und lädt nur die Teile, die
+/// er braucht. Sonst wie [`file_url`].
+pub fn file_media_url(file: ObjectRef) -> String {
+    format!("{}&show=true", file_url(file))
+}
+
+/// Der ganze Inhalt einer Datei aus einem Projekt, um sie hier zu zeigen. `version`
+/// ist die Änderung, aus der die Fassung stammt, sonst gilt die jetzige.
+pub async fn file_content(file: ObjectRef, version: Option<Id>) -> Result<ArrayBuffer, ApiError> {
+    if is_desktop_app() {
+        return from_app(app::file_content(file, version).await);
+    }
+    let mut path = file_path(file);
+    if let Some(version) = version {
+        path += &format!("&version={version}");
+    }
+    to_show(&path).await
+}
+
+fn from_app(content: Result<ArrayBuffer, StoreError>) -> Result<ArrayBuffer, ApiError> {
+    content.map_err(|error| match error {
+        StoreError::App(reason) => ApiError::Refused(reason),
+        _ => ApiError::Unreachable,
+    })
+}
+
+async fn to_show(path: &str) -> Result<ArrayBuffer, ApiError> {
+    let unreachable = |_: JsValue| ApiError::Unreachable;
+    let path = format!("{path}&show=true");
     let server = servers::current();
     let response = fetch(
         server.as_deref(),

@@ -15,6 +15,7 @@
     "allow-send-bytes",
     "allow-attachment",
     "allow-save-attachment",
+    "allow-file-content",
     "allow-save-file",
     "allow-sign-in-with-browser",
     "allow-cancel-browser-login",
