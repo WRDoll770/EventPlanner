@@ -449,6 +449,7 @@ scenario("Sprachnachricht aufnehmen, senden und anhören", async (tools) => {
   await nav(alex.page, "Projekte");
   await eventually("das Mikrofon ist aus", areOff);
   await openChat(alex.page, "Stadtfest");
+  await picked(alex.page).first().waitFor();
   assert.equal(await picked(alex.page).count(), 1);
 }, { serve: serveApp });
 

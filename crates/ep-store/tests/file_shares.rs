@@ -93,6 +93,9 @@ fn person(id: Id) -> Person {
     setup.complete(KIM).unwrap();
     let permissions = PermissionSet::from_iter([
         Permission::ReadProjects,
+        Permission::ReadMaterial,
+        Permission::ReadWiki,
+        Permission::ReadChat,
         Permission::ReadFiles,
         Permission::WriteFiles,
     ]);
