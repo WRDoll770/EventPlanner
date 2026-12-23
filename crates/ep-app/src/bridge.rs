@@ -196,7 +196,9 @@ impl PcBridge {
         // Schon die erste Nachricht zeigt dem Gerät, dass es selbst melden darf.
         through.mark_changed();
         let mut online = self.online();
-        let (mut last_online, mut to_decide) = (None, Vec::new());
+        // Auch eine leere Liste geht hinaus. Vielleicht fragt das Gerät die Person noch nach
+        // etwas aus der letzten Verbindung.
+        let (mut last_online, mut to_decide) = (None, None);
         loop {
             if version >= SHARES_SINCE {
                 let now = online.borrow_and_update().clone();
@@ -208,9 +210,9 @@ impl PcBridge {
                     last_online = Some(new);
                 }
                 let wishes = now.to_decide_at(device);
-                if to_decide != wishes {
+                if to_decide.as_ref() != Some(&wishes) {
                     news.push(BridgeOrder::Wishes(wishes.clone()));
-                    to_decide = wishes;
+                    to_decide = Some(wishes);
                 }
                 for order in news {
                     if orders.send(order).await.is_err() {
@@ -622,6 +624,8 @@ mod tests {
             };
             if version >= SHARES_SINCE {
                 assert!(matches!(guest.order().await, BridgeOrder::Online { .. }));
+                // Damit verschwinden auch Fragen aus der letzten Verbindung.
+                assert_eq!(guest.order().await, BridgeOrder::Wishes(Vec::new()));
             }
             assert!(matches!(guest.order().await, BridgeOrder::Through(_)));
             guest

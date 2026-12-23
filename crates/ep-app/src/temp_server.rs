@@ -986,7 +986,8 @@ impl Runner {
     }
 
     /// Sucht den PC und arbeitet über ihn. Endet, wenn dieses Gerät den Hauptserver
-    /// erreicht und nicht gerade mit dem PC verbunden ist.
+    /// erreicht und nicht gerade mit dem PC verbunden ist. Endet auch, wenn der PC
+    /// nicht mehr zum Hauptserver weiterreicht.
     ///
     /// `joined` nennt nach jeder Annahme die Adresse des PCs.
     async fn visit(
@@ -1023,9 +1024,9 @@ impl Runner {
                     if entered.is_gateway {
                         self.set(TempServerState::Unused);
                         self.follow(lan, entered, &door, address).await;
-                        // Der PC hat dieses Gerät ohne Anfrage hereingelassen. Springt
-                        // er jetzt ein, muss es doch fragen.
-                        ask.store(true, Ordering::Relaxed);
+                        // Über den PC kam vielleicht ein neuer Ausweis. Springt der PC jetzt
+                        // ein, muss das Gerät den zeigen und doch noch anfragen.
+                        return;
                     } else {
                         self.set(TempServerState::Connected);
                         joined.send_replace(last);
