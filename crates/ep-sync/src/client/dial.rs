@@ -9,7 +9,7 @@ use std::{io, net::SocketAddr, time::Duration};
 
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use tokio::{
-    net::{TcpStream, lookup_host},
+    net::{TcpSocket, TcpStream, lookup_host},
     time::sleep,
 };
 
@@ -20,6 +20,21 @@ const HEAD_START: Duration = Duration::from_millis(250);
 pub(super) async fn dial(host_and_port: String) -> io::Result<TcpStream> {
     let addresses = lookup_host(host_and_port).await?.collect();
     first_connected(alternating(addresses), TcpStream::connect).await
+}
+
+/// Ebenso, aber höchstens `waiting` Bytes warten im System auf das Netz.
+pub(super) async fn dial_with_buffer(host_and_port: String, waiting: u32) -> io::Result<TcpStream> {
+    let addresses = lookup_host(host_and_port).await?.collect();
+    let connect = |address: SocketAddr| async move {
+        let socket = if address.is_ipv4() {
+            TcpSocket::new_v4()?
+        } else {
+            TcpSocket::new_v6()?
+        };
+        socket.set_send_buffer_size(waiting)?;
+        socket.connect(address).await
+    };
+    first_connected(alternating(addresses), connect).await
 }
 
 /// Wechselt zwischen IPv6 und IPv4 ab, damit eine tote Sorte die andere nur einmal
@@ -178,6 +193,9 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let connected = timeout(Duration::from_secs(8), dial(format!("localhost:{port}")));
+        connected.await.unwrap().unwrap();
+        let connecting = dial_with_buffer(format!("localhost:{port}"), 256 * 1024);
+        let connected = timeout(Duration::from_secs(8), connecting);
         connected.await.unwrap().unwrap();
     }
 }

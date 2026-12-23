@@ -150,7 +150,7 @@ impl Backend {
         let store = open_store(folder, DATABASE).await?;
         let Identity { device, author } = Identity::load_or_create(folder)?;
         let saved = Saved::load(folder);
-        let way = CurrentWay::default();
+        let way = CurrentWay::new(network.way());
         let shared = Arc::new(Shared {
             folder: folder.to_owned(),
             local: Workspace {
@@ -629,6 +629,16 @@ impl Backend {
         .await
     }
 
+    /// Darf ein anderes Gerät diesen Tempshare über dieses online anbieten? Auch das kostet
+    /// Datenvolumen, darum entscheidet die Person über jeden einzelnen.
+    pub async fn allow_share(&self, device: Id, share: Id, allowed: bool) -> Result<(), AppError> {
+        self.at_temp_server(|temp_server| {
+            temp_server.allow_share(device, share, allowed);
+            Ok(())
+        })
+        .await
+    }
+
     /// Dürfen Browser im selben Netz den Hauptserver über diesen PC erreichen?
     pub async fn allow_browser_way(&self, allowed: bool) -> Result<(), AppError> {
         self.at_temp_server(|temp_server| temp_server.allow_browser_way(allowed))
@@ -738,6 +748,11 @@ impl Backend {
         duration: Duration,
     ) -> Result<(), AppError> {
         self.sharing(|shares| shares.extend(link, duration)).await
+    }
+
+    /// Bittet darum, einen Tempshare über ein anderes Gerät online anbieten zu dürfen.
+    pub async fn offer_online(&self, link: temp_share::Link) -> Result<(), AppError> {
+        self.sharing(|shares| shares.ask_online(link)).await
     }
 
     /// Beendet das Teilen, falls es noch läuft, und nimmt es aus der Liste.
@@ -1056,11 +1071,13 @@ async fn watch_sync(
             },
             _ = next_check.tick() => true,
         };
-        let (new_revision, is_online, address, servers) = {
+        let (is_connected, new_revision, is_online, address, servers) = {
             let status = status.borrow_and_update();
+            let is_connected = matches!(status.link, client::Link::Online);
             // Manchmal läuft über einen Umweg nur der Abgleich, keine andere Anfrage.
-            let is_online = matches!(status.link, client::Link::Online) && !status.is_sync_only;
+            let is_online = is_connected && !status.is_sync_only;
             (
+                is_connected,
                 status.revision,
                 is_online,
                 status.address.clone(),
@@ -1074,13 +1091,13 @@ async fn watch_sync(
             shared.announce(new_revision != revision);
         }
         revision = new_revision;
-        if is_online
+        if is_connected
             && let Some(shared) = shared.upgrade()
             && let Some(online) = &shared.current.read().await.online
         {
             // Geteilt wird immer über den Server, mit dem auch der Abgleich arbeitet.
             let _ = online.sharing.shares.use_server(&address);
-            if !was_online {
+            if is_online && !was_online {
                 online.sharing.shares.wake();
             }
         }

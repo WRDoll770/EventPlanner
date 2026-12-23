@@ -7,9 +7,13 @@ use std::{
     collections::BTreeSet, fs, net::TcpListener as StdListener, path::Path, process::Command,
 };
 
-use ep_json::{BridgeState, BrowserWay};
-use ep_sync::client::splice;
+use ep_json::{BridgeState, BrowserWay, CarriedShare, CarriedShares};
+use ep_sync::{
+    client::splice,
+    temp_share::{Link as ShareLink, Online, Share, ShareOverview, Status},
+};
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+use reqwest::{Client, Response, StatusCode};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -613,4 +617,298 @@ async fn pc_loses_internet_and_gets_it_back() {
     for app in [pc, alex, zoe] {
         assert_eq!(app.entry_count().await, 2);
     }
+}
+
+const HOUR: Duration = Duration::from_secs(60 * 60);
+const MIB: usize = 1024 * 1024;
+
+impl App {
+    async fn share(&self, name: &str, content: &[u8]) -> ShareLink {
+        let path = self.folder.path().join(name);
+        fs::write(&path, content).unwrap();
+        let chosen = self.backend.choose_files(vec![path]).await.unwrap();
+        let sharing = self.backend.share(&chosen.id, None, HOUR);
+        sharing.await.unwrap()
+    }
+
+    async fn until_shares(&self, what: &str, check: impl Fn(&ShareOverview) -> bool) {
+        let waiting = async {
+            let mut seen = 0;
+            loop {
+                let overview = self.backend.shares(seen).await.unwrap();
+                if check(&overview) {
+                    return;
+                }
+                seen = overview.version;
+            }
+        };
+        let result = tokio::time::timeout(PATIENCE, waiting).await;
+        result.unwrap_or_else(|_| panic!("Zu lange gewartet: {what}"));
+    }
+
+    async fn until_share(&self, link: ShareLink, what: &str, check: impl Fn(&Share) -> bool) {
+        let check = |now: &ShareOverview| now.shares.get(link).is_some_and(&check);
+        self.until_shares(what, check).await;
+    }
+
+    /// Bittet darum, den Tempshare über die Brücke von Alex online anzubieten.
+    async fn ask_alex(&self, link: ShareLink) {
+        let through_alex = |now: &ShareOverview| now.online_through.as_deref() == Some("Alex");
+        self.until_shares("Brücke", through_alex).await;
+        self.backend.offer_online(link).await.unwrap();
+    }
+
+    async fn until_online_state(&self, link: ShareLink, wanted: Online) {
+        self.until_share(link, "Antwort", |share| share.online == Some(wanted))
+            .await;
+    }
+
+    /// Hat der Hauptserver zugestimmt?
+    async fn until_at_main_server(&self, link: ShareLink) {
+        self.until_share(link, "Zustimmung", |share| {
+            matches!(share.status, Status::Shared { .. })
+        })
+        .await;
+    }
+
+    async fn carried(&self) -> CarriedShares {
+        let Place::SignedIn { temp_server, .. } = self.backend.overview(0).await.place else {
+            panic!("nicht angemeldet");
+        };
+        temp_server.carried
+    }
+
+    /// Wartet auf eine Anfrage, über die hier noch niemand entschieden hat.
+    async fn asked_to_carry(&self) -> CarriedShare {
+        let is_open = |share: &CarriedShare| share.allowed.is_none();
+        self.until("Anfrage", async |_| {
+            self.carried().await.shares.iter().any(is_open)
+        })
+        .await;
+        let mut shares = self.carried().await.shares.into_iter();
+        shares.find(is_open).unwrap()
+    }
+
+    async fn decide(&self, share: &CarriedShare, allowed: bool) {
+        let (device, id) = (share.device.parse().unwrap(), share.id.parse().unwrap());
+        let deciding = self.backend.allow_share(device, id, allowed);
+        deciding.await.unwrap();
+    }
+}
+
+/// Lädt von außerhalb, also nur über den Hauptserver.
+async fn load_outside(server: &str, link: ShareLink) -> Response {
+    let address = format!("{server}{}/0", link.path());
+    let client = Client::builder().no_proxy().build().unwrap();
+    client.get(address).send().await.unwrap()
+}
+
+/// Ein Inhalt, bei dem vertauschte Teile auffallen und jedes Stück lesbar ist.
+fn readable(length: usize) -> Vec<u8> {
+    let lines = (0..).flat_map(|number: u64| format!("Geheime Zeile {number}\n").into_bytes());
+    lines.take(length).collect()
+}
+
+#[test]
+fn shares_reach_the_internet_over_the_only_device_that_has_it() {
+    run("zoe_shares_over_alex");
+}
+
+#[tokio::test]
+#[ignore = "läuft in einem eigenen Prozess"]
+async fn zoe_shares_over_alex() {
+    let team = Team::behind(TIMES, encrypted).await;
+    let Team {
+        server,
+        data: _data,
+        pc,
+        alex,
+        zoe,
+    } = team;
+    let body = json!({
+        "account": zoe.account.unwrap().to_string(),
+        "permission": "share_temporarily",
+        "enabled": true,
+    });
+    // Zoe bekommt das Recht erst, während alles schon über den PC läuft. Springt er danach
+    // ein, muss Zoe ihm den neuen Ausweis zeigen, denn mehr weiß er nicht.
+    zoe.uplink().connect(false);
+    zoe.until_bridge(BridgeState::ThroughPc("Kim".to_owned()))
+        .await;
+    pc.send("PUT", "api/accounts/permission", body).await;
+    zoe.until_pass(|pass| {
+        pass["permissions"]
+            .to_string()
+            .contains("share_temporarily")
+    })
+    .await;
+    let (pc, alex, zoe) = (&pc, &alex, &zoe);
+    let main_server = server.unwrap();
+    let server = main_server.address.clone();
+    for app in [pc, zoe] {
+        app.uplink().connect(false);
+    }
+    pc.until_status(TempServerState::Hosting).await;
+    pc.accept(zoe).await;
+    pc.accept_bridge(alex).await;
+    for app in [pc, zoe] {
+        app.until_nothing_waits().await;
+    }
+
+    let film = readable(3 * MIB + 7);
+    let link = zoe.share("Geheimer Film.mov", &film).await;
+    // Ungefragt erfährt Alex nichts davon, und der Hauptserver auch nicht.
+    zoe.until_shares("Brücke", |now| now.online_through.is_some())
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(alex.carried().await, CarriedShares::default());
+    assert_eq!(
+        load_outside(&server, link).await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    zoe.ask_alex(link).await;
+    let asked = alex.asked_to_carry().await;
+    assert_eq!((asked.name.as_str(), asked.files), ("Zoe", 1));
+    assert_eq!(asked.size, film.len() as u64);
+    // Bis zum Ja geht keine Verbindung dafür auf.
+    let opened = alex.uplink().opened();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(alex.uplink().opened(), opened);
+    alex.decide(&asked, false).await;
+    zoe.until_online_state(link, Online::Declined).await;
+    assert_eq!(
+        load_outside(&server, link).await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // Zoe fragt noch einmal, und Alex sagt ja.
+    zoe.ask_alex(link).await;
+    let asked = alex.asked_to_carry().await;
+    alex.decide(&asked, true).await;
+    zoe.until_at_main_server(link).await;
+    let loaded = load_outside(&server, link).await;
+    assert_eq!(loaded.status(), StatusCode::OK);
+    assert!(loaded.bytes().await.unwrap() == film);
+
+    // Alex sieht, wie viel es war, aber nicht, was.
+    alex.until("Datenmenge", async |_| {
+        alex.carried().await.bytes > film.len() as u64
+    })
+    .await;
+    let sent = alex.uplink().sent();
+    assert!(sent.len() > film.len());
+    let secret_path = link.path();
+    let secrets = [
+        "Geheime Zeile",
+        "Geheimer Film",
+        "ep_session",
+        "temp-shares",
+        &secret_path,
+    ];
+    for secret in secrets {
+        assert!(!contains(&sent, secret), "{secret}");
+    }
+
+    // Auch der PC selbst kann das, und Alex entscheidet wieder neu.
+    let own = pc.share("Plan.pdf", b"Plan vom PC").await;
+    pc.ask_alex(own).await;
+    let asked_by_pc = alex.asked_to_carry().await;
+    assert_eq!(asked_by_pc.name, "Kim");
+    alex.decide(&asked_by_pc, true).await;
+    pc.until_at_main_server(own).await;
+    let loaded = load_outside(&server, own).await;
+    assert_eq!(loaded.bytes().await.unwrap(), "Plan vom PC");
+
+    // Ein zweiter Tempshare von Zoe braucht ein eigenes Ja.
+    let second = zoe.share("Noch einer.txt", b"noch einer").await;
+    zoe.ask_alex(second).await;
+    let asked_again = alex.asked_to_carry().await;
+    assert_eq!(
+        load_outside(&server, second).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    alex.decide(&asked_again, true).await;
+    zoe.until_at_main_server(second).await;
+
+    // Alex nimmt nur das erste zurück. Das andere geht weiter.
+    alex.decide(&asked, false).await;
+    zoe.until_online_state(link, Online::Declined).await;
+    let is_back = async {
+        loop {
+            let loaded = load_outside(&server, second).await;
+            if loaded.status() == StatusCode::OK
+                && loaded.bytes().await.is_ok_and(|text| text == "noch einer")
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, is_back).await.unwrap();
+    let before = alex.carried().await.bytes;
+    let tries_first = async {
+        let answer = load_outside(&server, link).await;
+        !answer.status().is_success() || answer.bytes().await.is_err()
+    };
+    let result = tokio::time::timeout(Duration::from_secs(3), tries_first).await;
+    assert!(result.unwrap_or(true));
+    assert!(alex.carried().await.bytes < before + film.len() as u64 / 2);
+
+    // Mit eigenem Internet braucht Zoe die Brücke nicht mehr.
+    zoe.uplink().connect(true);
+    zoe.until_shares("direkt", |now| now.is_connected && !now.is_detour)
+        .await;
+    let loaded = load_outside(&server, link).await;
+    assert!(loaded.bytes().await.unwrap() == film);
+}
+
+#[test]
+fn changes_arrive_quickly_while_a_large_file_is_on_its_way() {
+    run("zoe_works_on_during_a_download");
+}
+
+#[tokio::test]
+#[ignore = "läuft in einem eigenen Prozess"]
+async fn zoe_works_on_during_a_download() {
+    /// So viel Verzug fällt beim Arbeiten nicht auf.
+    const QUICKLY: Duration = Duration::from_secs(5);
+    let team = Team::behind(TIMES, encrypted).await;
+    let Team { pc, alex, zoe, .. } = &team;
+    let server = team.server.as_ref().unwrap().address.clone();
+    for app in [pc, zoe] {
+        app.uplink().connect(false);
+    }
+    pc.until_status(TempServerState::Hosting).await;
+    pc.accept(zoe).await;
+    pc.accept_bridge(alex).await;
+    zoe.until_bridge(through("Alex")).await;
+    // Kim gehört der PC. Als Admin darf Kim teilen.
+    let film = readable(16 * MIB);
+    let link = pc.share("Film.mov", &film).await;
+    pc.ask_alex(link).await;
+    let asked = alex.asked_to_carry().await;
+    alex.decide(&asked, true).await;
+    pc.until_at_main_server(link).await;
+
+    alex.uplink().limit(1024 * 1024);
+    let loading = tokio::spawn(async move {
+        let loaded = load_outside(&server, link).await;
+        loaded.bytes().await.unwrap()
+    });
+    pc.until_share(link, "Download", |share| {
+        share.downloads.iter().any(|one| one.position > 0)
+    })
+    .await;
+    for round in 0..5 {
+        let name = format!("Messe {round}");
+        let start = std::time::Instant::now();
+        zoe.name_project(FAIR, &name).await;
+        zoe.until_nothing_waits().await;
+        assert!(start.elapsed() < QUICKLY, "{:?}", start.elapsed());
+        alex.until_names(&["Gala", &name]).await;
+        assert!(start.elapsed() < QUICKLY, "{:?}", start.elapsed());
+    }
+    assert!(!loading.is_finished());
+    assert!(loading.await.unwrap() == film);
 }

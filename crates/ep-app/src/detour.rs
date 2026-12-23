@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use ep_sync::client::{Detour, Direct, Opening, Way, splice};
+use ep_sync::client::{Detour, Opening, Way, splice};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -25,17 +25,27 @@ const LONGEST_REQUEST: usize = 4096;
 
 /// Der Weg, den alles außer dem Abgleich gerade nimmt: über den festgelegten PC, wenn
 /// das geht, sonst direkt.
-#[derive(Clone, Default)]
-pub struct CurrentWay(Arc<Mutex<Option<Detour>>>);
+#[derive(Clone)]
+pub struct CurrentWay {
+    direct: Arc<dyn Way>,
+    detour: Arc<Mutex<Option<Detour>>>,
+}
 
 impl CurrentWay {
+    pub fn new(direct: Arc<dyn Way>) -> Self {
+        Self {
+            direct,
+            detour: Arc::default(),
+        }
+    }
+
     /// Folgt ab jetzt diesem Umweg statt dem bisherigen.
     pub fn follow(&self, detour: Detour) {
         *self.lock() = Some(detour);
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<Detour>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.detour.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// `None`, solange es keinen Umweg gibt oder über ihn nur der Abgleich darf.
@@ -50,7 +60,7 @@ impl Way for CurrentWay {
         Box::pin(async move {
             match self.detour() {
                 Some(way) if server.starts_with("https://") => way.open(server).await,
-                _ => Direct.open(server).await,
+                _ => self.direct.open(server).await,
             }
         })
     }
@@ -163,6 +173,7 @@ fn target<'a>(request: &'a str, secret: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
+    use ep_sync::client::Direct;
     use tokio::sync::watch;
 
     use super::*;
@@ -204,7 +215,7 @@ mod tests {
 
     #[test]
     fn device_that_allows_only_the_sync_gets_nothing_else() {
-        let current = CurrentWay::default();
+        let current = CurrentWay::new(Arc::new(Direct));
         assert!(current.detour().is_none());
         let (sender, detour) = watch::channel::<Option<Arc<dyn Way>>>(None);
         current.follow(detour);

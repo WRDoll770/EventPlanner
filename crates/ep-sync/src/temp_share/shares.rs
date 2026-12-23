@@ -3,10 +3,16 @@
 //! Auf der Website führt die Seite selbst Buch, in der Desktop-App die App. Von
 //! dort kommt der Stand als JSON in die Oberfläche, ohne Schlüssel und Passwörter.
 
-use std::{collections::BTreeSet, fmt, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    time::Duration,
+};
 
-use ep_core::WallTime;
+use ep_core::{Id, WallTime};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::lan::Wish;
 
 use super::{DeviceMessage, DownloadResult, Link, OfferedFile, Refusal, ServerMessage, ShareKey};
 
@@ -26,6 +32,12 @@ pub struct Share {
     /// `None`, solange kein temporärer Server geantwortet hat.
     #[serde(default)]
     pub temp_server: Option<AtTempServer>,
+    /// `None`, solange die Person nicht über ein anderes Gerät online teilen möchte.
+    #[serde(default)]
+    pub online: Option<Online>,
+    /// Unter dieser Kennung kennt das andere Gerät den Wunsch.
+    #[serde(skip)]
+    wish: Option<Id>,
     /// Dateien, die sich nicht mehr lesen lassen, als Stellen in `files`.
     pub unreadable: BTreeSet<usize>,
     /// Der neueste steht vorn.
@@ -63,6 +75,15 @@ pub enum AtTempServer {
     },
     /// Über den Hauptserver kann es trotzdem weitergehen.
     Over(Over),
+}
+
+/// Was die Person an dem Gerät dazu sagt, über das ein Tempshare online gehen soll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Online {
+    Asked,
+    Allowed,
+    Declined,
 }
 
 /// Warum ein Tempshare ohne Zutun der Person vorbei ist.
@@ -152,6 +173,8 @@ impl Share {
             secret: Some(Secret { key, password }),
             status: Status::Offering { duration },
             temp_server: None,
+            online: None,
+            wish: None,
             unreadable: BTreeSet::new(),
             downloads: Vec::new(),
         }
@@ -175,6 +198,10 @@ impl Share {
 
     pub const fn is_over(&self) -> bool {
         matches!(self.status, Status::Over(_))
+    }
+
+    fn is_allowed_online(&self) -> bool {
+        self.online == Some(Online::Allowed) && !self.is_over()
     }
 
     pub fn is_loading(&self) -> bool {
@@ -342,6 +369,73 @@ impl Shares {
         let mut messages = self.take_ends();
         messages.extend(self.list.iter().filter_map(|share| share.offer(now)));
         messages
+    }
+
+    /// Alles, was über ein anderes Gerät zum Hauptserver darf.
+    pub fn allowed_online(&self) -> Vec<Link> {
+        let allowed = self.list.iter().filter(|share| share.is_allowed_online());
+        allowed.map(|share| share.link).collect()
+    }
+
+    /// Darf das über ein anderes Gerät zum Hauptserver? Das Ende darf er immer erfahren.
+    pub fn may_take_detour(&self, message: &DeviceMessage) -> bool {
+        let link = match message {
+            DeviceMessage::Offer { key, .. } => key.link(),
+            DeviceMessage::Extend { link, .. } => *link,
+            _ => return true,
+        };
+        self.get(link).is_some_and(Share::is_allowed_online)
+    }
+
+    /// Die Person möchte diesen Tempshare über ein anderes Gerät online anbieten. `id` ist
+    /// neu, sonst gälte dort noch die Antwort vom letzten Mal.
+    pub fn ask_online(&mut self, link: Link, id: Id) {
+        if let Some(share) = self.get_mut(link)
+            && !share.is_allowed_online()
+        {
+            share.wish = Some(id);
+            share.online = Some(Online::Asked);
+        }
+    }
+
+    /// Was die Person an der Brücke wissen muss, um zu entscheiden.
+    ///
+    /// Erreicht dieses Gerät den Hauptserver selbst, muss sie nichts Neues entscheiden.
+    pub fn wishes(&self, is_direct: bool) -> Vec<Wish> {
+        let shares = self.list.iter().filter(|share| !share.is_over());
+        let wanted = shares.filter(|share| match share.online {
+            Some(Online::Allowed) => true,
+            Some(Online::Asked | Online::Declined) => !is_direct,
+            None => false,
+        });
+        let wishes = wanted.filter_map(|share| {
+            let sizes = share.files.iter().map(|file| file.size);
+            Some(Wish {
+                id: share.wish?,
+                files: u32::try_from(share.files.len()).unwrap_or(u32::MAX),
+                size: sizes.fold(0, u64::saturating_add),
+            })
+        });
+        wishes.collect()
+    }
+
+    /// Alle Antworten von der Brücke. Was fehlt, ist noch oder wieder offen. Liefert, ob
+    /// sich etwas ändert.
+    pub fn answer_wishes(&mut self, answers: &BTreeMap<Id, bool>) -> bool {
+        let mut has_changed = false;
+        for share in &mut self.list {
+            let Some(online) = &mut share.online else {
+                continue;
+            };
+            let new = match share.wish.and_then(|wish| answers.get(&wish)) {
+                Some(true) => Online::Allowed,
+                Some(false) => Online::Declined,
+                None => Online::Asked,
+            };
+            has_changed |= *online != new;
+            *online = new;
+        }
+        has_changed
     }
 
     pub fn offer(&self, link: Link, now: WallTime) -> Option<DeviceMessage> {
@@ -925,6 +1019,50 @@ mod tests {
         assert!(shares.greeting(NOW) == [DeviceMessage::End { link }]);
         shares.end_all();
         assert!(shares.greeting(NOW).is_empty());
+    }
+
+    #[test]
+    fn only_what_the_other_person_allowed_takes_the_detour() {
+        let (mut shares, link) = shares();
+        let offer = shares.offer(link, NOW).unwrap();
+        let answers = |id, allowed| BTreeMap::from([(Id::from_u128(id), allowed)]);
+        // Ungefragt bekommt dort niemand etwas zu sehen.
+        assert!(shares.wishes(false).is_empty());
+        assert!(!shares.answer_wishes(&answers(1, true)));
+        assert!(!shares.may_take_detour(&offer));
+
+        shares.ask_online(link, Id::from_u128(1));
+        let wish = Wish {
+            id: Id::from_u128(1),
+            files: 1,
+            size: 200,
+        };
+        assert_eq!(shares.wishes(false), [wish]);
+        // Mit eigenem Internet muss dort niemand mehr entscheiden.
+        assert!(shares.wishes(true).is_empty());
+        assert!(!shares.may_take_detour(&offer));
+        assert!(shares.answer_wishes(&answers(1, false)));
+        assert!(shares.allowed_online().is_empty());
+
+        // Ein neuer Versuch ist eine neue Frage. Das alte Nein gilt dafür nicht.
+        shares.ask_online(link, Id::from_u128(2));
+        shares.answer_wishes(&answers(1, false));
+        assert_eq!(shares.get(link).unwrap().online, Some(Online::Asked));
+        assert!(shares.answer_wishes(&answers(2, true)));
+        assert!(!shares.answer_wishes(&answers(2, true)));
+        assert!(shares.allowed_online() == [link]);
+        assert!(shares.may_take_detour(&offer));
+        assert_eq!(shares.wishes(true).len(), 1);
+        // Nach einem Ja gibt es nichts mehr zu fragen.
+        shares.ask_online(link, Id::from_u128(3));
+        assert!(shares.allowed_online() == [link]);
+
+        // Entscheidet jetzt jemand anderes, ist es wieder offen.
+        assert!(shares.answer_wishes(&BTreeMap::new()));
+        assert!(!shares.may_take_detour(&offer));
+        assert!(shares.may_take_detour(&DeviceMessage::End { link }));
+        shares.end_all();
+        assert!(shares.wishes(false).is_empty());
     }
 
     #[test]

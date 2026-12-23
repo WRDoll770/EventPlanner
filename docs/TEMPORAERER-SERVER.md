@@ -1,6 +1,6 @@
 # Temporärer Server
 
-> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Desktop-Apps teilen über ihn auch Dateien kurz (#192). Hat nur ein Gerät Internet, erreichen die anderen darüber den Hauptserver (#31). Ist es der festgelegte PC, geht alles über ihn, auch Dateien. Browser erreichen den Hauptserver über ihn, wenn das Gerät einmal dafür eingestellt ist (#399).
+> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Desktop-Apps teilen über ihn auch Dateien kurz (#192). Hat nur ein Gerät Internet, erreichen die anderen darüber den Hauptserver (#31). Ist es der festgelegte PC, geht alles über ihn, auch Dateien. Ist es ein anderes, gehen kurz geteilte Dateien darüber, wenn die Person dort zustimmt (#195). Browser erreichen den Hauptserver über den festgelegten PC, wenn das Gerät einmal dafür eingestellt ist (#399).
 
 Ist kein Hauptserver erreichbar, auch nicht Server 2, übernimmt nach 30 Sekunden ein festgelegter PC im lokalen Netz (E2). Dann ist niemand da, der Konten und Rechte kennt. Deshalb verteilt der Hauptserver vorher Ausweise, mit denen sich Gerät und PC gegenseitig prüfen.
 
@@ -183,7 +183,7 @@ Jedes Gerät gleicht dabei selbst mit dem Hauptserver ab, mit der eigenen Anmeld
 - **Der PC bleibt temporärer Server**, solange er nur über die Brücke zum Hauptserver kommt. Sonst endete mit ihm auch der Umweg. Auch die Brücke arbeitet weiter über ihn.
 - **Zwei Hauptserver:** Es gelten dieselben Regeln wie [ohne Umweg](ZWEITER-SERVER.md#wechsel-auf-den-geräten), Server 1 geht also vor.
 - **Die Brücke spricht nur Hauptserver an.** Sie vergleicht jede Adresse mit denen, die sie selbst kennt, und nimmt nur verschlüsselte. Alles andere lehnt sie ab, auch wenn der PC es verlangt.
-- **Nur der Abgleich geht über die Brücke**, also Änderungen in allen Projekten, Chat, Wiki, Material und Entscheidungen. Alle Dateien warten auf eigenes Internet, ebenso Anmelden, Einstellungen und Tempshares. Die App zeigt den Hauptserver dafür weiter als nicht erreichbar.
+- **Von selbst geht nur der Abgleich über die Brücke**, also Änderungen in allen Projekten, Chat, Wiki, Material und Entscheidungen. Kurz geteilte Dateien brauchen [jedes Mal eine Zustimmung](#über-die-brücke-online-teilen). Alle anderen Dateien warten auf eigenes Internet, ebenso Anmelden und Einstellungen. Die App zeigt den Hauptserver dafür weiter als nicht erreichbar.
 - **Die Erlaubnis** gilt, bis die Person sie beendet, die App schließt oder das Gerät den PC länger als 10 Minuten nicht gesehen hat. Danach fragt die App neu, denn vielleicht hängt sie inzwischen am Mobilfunk.
 
 Ob ein Gerät über Mobilfunk verbunden ist, lässt sich nicht zuverlässig erkennen: Der Hotspot eines Handys sieht aus wie jedes WLAN. Darum fragt die App immer.
@@ -238,10 +238,30 @@ Was der Hauptserver schon erlaubt hat, geht dort auch nach dem Rauswerfen weiter
 
 Dafür öffnet das Gerät eine zweite Verbindung neben dem Abgleich, damit große Dateien ihn nicht aufhalten. Der Beitritt läuft wie oben, mit `purpose: "temp_share"` und ab Version 2. Danach folgt ein WebSocket mit denselben Nachrichten wie beim [Hauptserver](server.md#tempshare). Die Seite des PCs steht in `ep-app`, `guest_shares.rs`, die des Geräts in `ep-sync`, `client/temp_share/temp_server.rs`.
 
+### Über die Brücke online teilen
+
+Hat nur die [Brücke](#über-ein-anderes-gerät-zum-hauptserver) Internet, können trotzdem Leute von außerhalb laden. Die Dateien gehen dann vom Originalgerät über PC und Brücke zum Hauptserver:
+
+1. **Anbieten:** Neben dem Code für das lokale Netz steht „Online anbieten“ und wessen Gerät dabei hilft. Ohne diesen Klick erfährt dort niemand von dem Tempshare.
+2. **Zustimmen:** Die Person an der Brücke sieht, wer teilen möchte, wie viele Dateien es sind und wie groß sie zusammen sind. Dateinamen sieht sie nicht. Sie entscheidet über jeden Tempshare einzeln.
+3. **Teilen:** Nach dem Ja meldet das Originalgerät genau diesen Tempshare am Hauptserver an und zeigt den Code „Über das Internet“. Sein Recht zu teilen prüft der Hauptserver wie sonst auch.
+4. **Beenden:** Die Person an der Brücke sieht, wie viel dafür schon übertragen wurde, und kann jeden Tempshare wieder beenden. Ab dann fließt davon nichts mehr über ihr Gerät. Nach einem Nein kann das Originalgerät noch einmal fragen.
+
+- **Niemand unterwegs liest mit.** Die Verschlüsselung geht vom Originalgerät bis zum Hauptserver, wie beim Abgleich. PC und Brücke sehen nur, wie viel übertragen wird.
+- **Der Abgleich geht vor.** Solange Änderungen über die Brücke laufen, hält sie Dateien an, höchstens eine Sekunde am Stück. Außerdem lässt sie nur wenig davon auf das Netz warten, damit sich keine Änderung dahinter anstellt.
+- **Mit eigenem Internet** geht das Teilen ohne die Brücke weiter. Das Originalgerät versucht es alle 15 Sekunden.
+- **Eine neue Brücke fragt neu.** Fällt sie aus und ein anderes Gerät übernimmt, entscheidet dort wieder die Person.
+- **Hat der festgelegte PC selbst Internet**, geht das Teilen [ohne Nachfrage über ihn](#wenn-der-pc-selbst-internet-hat).
+
+Die Zustimmung merkt sich `OnlineConsent` in `ep-core`, und nur die Brücke selbst entscheidet danach. Der PC gibt Wünsche und Antworten weiter und öffnet dafür eigene Leitungen, siehe `ep-app`, `bridge.rs`. Den Vorrang regelt `traffic.rs`. Das alles gibt es ab Version 3 des Beitritts. Ältere Apps gleichen weiter ab, können aber so nicht teilen.
+
 ## Grenzen
 
 - Über die Brücke geht es nur mit HTTPS und unter einer Adresse, die auch die Brücke kennt. Mit einem einzelnen Hauptserver müssen sich deshalb alle unter derselben Adresse angemeldet haben.
 - Ohne den festgelegten PC im Netz geht es nicht über andere Geräte, auch wenn eines davon Internet hat (#397). Über mehrere Geräte hintereinander geht es auch nicht.
+- Wie groß ein Tempshare ist, sagt das Originalgerät. Jeder Download kostet die Brücke so viel, auch mehrere vom selben Empfänger. Verlässlich ist nur die Anzeige, wie viel schon übertragen wurde.
+- Nimmt die Person an der Brücke einen Tempshare zurück, verbindet sich das Originalgerät neu. Laufende Downloads seiner anderen Tempshares stocken dabei kurz oder brechen ab.
+- Den Vorrang des Abgleichs kennt nur die Brücke. Was der Hauptserver oder ein Router im Netz warten lässt, kann sie nicht beeinflussen.
 - Browser kommen nur über den festgelegten PC zum Hauptserver, wenn er selbst Internet hat und das Gerät dafür [eingestellt](#browser-ohne-internet) ist. Bekommt der PC im Netz eine neue Adresse, muss man sie dort neu eintragen. Eine feste Adresse im Router verhindert das.
 - Neu über Keycloak anmelden geht im Browser so nur, wenn Keycloak alles unter der Adresse ausliefert, die beim Hauptserver eingestellt ist, und nur über HTTPS. Leitet es zu einem weiteren Anbieter weiter, etwa zu einem Firmenkonto, muss das Gerät diesen selbst erreichen. Wer schon angemeldet ist, merkt davon nichts.
 - Wer am PC oder an der Brücke mitliest, sieht nicht den Inhalt, aber wann wie viel übertragen wird.

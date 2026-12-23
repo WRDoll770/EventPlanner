@@ -8,10 +8,10 @@ use ep_json::{
     decode_decision, encode_decision,
 };
 pub use ep_json::{
-    AvailableUpdate, BridgeState, BrowserWay, DeviceDecision, LanWebsite, Link, LocalBrowser,
-    LocalDevice, LocalDeviceState, Overview, Place, ReceiveAnswer, ReceiveRequest, Received,
-    ReceivedAction, ReceivedFile, ReceivedState, ServerAnswer, ServerRequest, TempServer,
-    TempServerState,
+    AvailableUpdate, BridgeState, BrowserWay, CarriedShare, CarriedShares, DeviceDecision,
+    LanWebsite, Link, LocalBrowser, LocalDevice, LocalDeviceState, Overview, Place, ReceiveAnswer,
+    ReceiveRequest, Received, ReceivedAction, ReceivedFile, ReceivedState, ServerAnswer,
+    ServerRequest, TempServer, TempServerState,
 };
 use ep_sync::temp_share::{self, ChosenFiles, ShareOverview, millis};
 use js_sys::{ArrayBuffer, Function, JSON, Object, Promise, Reflect, Uint8Array};
@@ -212,6 +212,12 @@ pub async fn allow_bridge(allowed: bool) -> Result<(), StoreError> {
     call("allow_bridge", json!({ "allowed": allowed })).await
 }
 
+/// Darf ein anderes Gerät diesen Tempshare über das Internet dieses Rechners anbieten?
+pub async fn allow_share(share: &CarriedShare, allowed: bool) -> Result<(), StoreError> {
+    let arguments = json!({ "device": share.device, "share": share.id, "allowed": allowed });
+    call("allow_share", arguments).await
+}
+
 /// Dürfen Browser im selben Netz den Hauptserver über diesen PC erreichen?
 pub async fn allow_browser_way(allowed: bool) -> Result<(), StoreError> {
     call("allow_browser_way", json!({ "allowed": allowed })).await
@@ -248,6 +254,11 @@ pub async fn share(
 pub async fn extend_share(link: temp_share::Link, duration: Duration) -> Result<(), StoreError> {
     let arguments = json!({ "link": link, "durationMs": millis(duration) });
     call("extend_share", arguments).await
+}
+
+/// Bittet die Person an dem Gerät mit Internet, diesen Tempshare darüber anbieten zu dürfen.
+pub async fn offer_online(link: temp_share::Link) -> Result<(), StoreError> {
+    call("offer_online", json!({ "link": link })).await
 }
 
 /// Beendet das Teilen, falls es noch läuft, und nimmt es aus der Liste.

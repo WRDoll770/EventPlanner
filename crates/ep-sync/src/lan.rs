@@ -32,7 +32,7 @@ pub enum GuestMessage {
 }
 
 /// Was ein Gerät dem PC über die Brücke meldet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BridgeReport {
     /// Erreicht das Gerät selbst einen Hauptserver, und erlaubt die Person dort das
@@ -41,6 +41,54 @@ pub enum BridgeReport {
     /// Unter der bestellten Adresse antwortet niemand, oder sie gehört keinem
     /// Hauptserver.
     Failed(TunnelId),
+    /// Alle Tempshares, die das Gerät über die Brücke online anbieten möchte. Ersetzt die
+    /// vorige Liste. Erst, wenn der PC [`BridgeOrder::Online`] geschickt hat.
+    Wishes(Vec<Wish>),
+    /// Alle Antworten der Person an der Brücke auf [`BridgeOrder::Wishes`].
+    Answers(Vec<WishAnswer>),
+}
+
+/// Ein Tempshare, der über die Brücke online gehen soll. Namen und Link der Dateien
+/// gehen die Brücke nichts an.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wish {
+    #[serde(with = "id_text")]
+    pub id: Id,
+    pub files: u32,
+    /// Alle Dateien zusammen, in Bytes.
+    pub size: u64,
+}
+
+/// Von welchem Gerät ein Wunsch kommt. Das weiß der PC aus dem geprüften Ausweis.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WishOf {
+    #[serde(with = "id_text")]
+    pub device: Id,
+    /// Name der Person.
+    pub name: String,
+    pub wish: Wish,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WishAnswer {
+    #[serde(with = "id_text")]
+    pub id: Id,
+    pub allowed: bool,
+}
+
+mod id_text {
+    use ep_core::Id;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::hex::IdText;
+
+    pub fn serialize<S: Serializer>(id: &Id, serializer: S) -> Result<S::Ok, S::Error> {
+        IdText(*id).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Id, D::Error> {
+        IdText::deserialize(deserializer).map(|text| text.0)
+    }
 }
 
 /// Was der PC einem Gerät über die Brücke sagt. Nur an Geräte ab Version 2, siehe
@@ -53,6 +101,23 @@ pub enum BridgeOrder {
     /// Verbinde dich mit diesem Hauptserver und melde dich dann mit
     /// [`Purpose::Carry`](crate::join::Purpose::Carry).
     Open { tunnel: TunnelId, server: String },
+    /// Ab Version 3, auch gleich nach dem Beitritt. Wem das Gerät gehört, über das
+    /// Tempshares online gehen können, und was die Person dort zu den eigenen Wünschen
+    /// gesagt hat. Was fehlt, ist noch nicht entschieden.
+    Online {
+        through: Option<String>,
+        answers: Vec<WishAnswer>,
+    },
+    /// Alle Wünsche, über die die Person an diesem Gerät entscheidet. Leer, sobald es
+    /// nicht mehr die Brücke dafür ist. Erst ab Version 3.
+    Wishes(Vec<WishOf>),
+    /// Wie [`Self::Open`], für die Tempshares von `device`. Erst ab Version 3.
+    OpenToShare {
+        tunnel: TunnelId,
+        server: String,
+        #[serde(with = "id_text")]
+        device: Id,
+    },
 }
 
 /// Was der temporäre Server schickt.
@@ -121,7 +186,9 @@ impl GuestMessage {
             Self::Confirmed(receipts) => GuestText::Confirmed {
                 receipts: receipts.iter().map(Into::into).collect(),
             },
-            Self::Bridge(report) => GuestText::Bridge { report: *report },
+            Self::Bridge(report) => GuestText::Bridge {
+                report: report.clone(),
+            },
             Self::Ping => GuestText::Ping,
         })
     }
@@ -187,6 +254,17 @@ mod tests {
     #[test]
     fn form_of_the_messages_does_not_change() {
         let id = "0000000000000000000000000000000a";
+        let wish = Wish {
+            id: Id::from_u128(10),
+            files: 2,
+            size: 5_000_000_000,
+        };
+        let wish_json = format!(r#"{{"id":"{id}","files":2,"size":5000000000}}"#);
+        let allowed = WishAnswer {
+            id: Id::from_u128(10),
+            allowed: true,
+        };
+        let allowed_json = format!(r#"{{"id":"{id}","allowed":true}}"#);
         for (message, json) in [
             (
                 GuestMessage::Known(7),
@@ -207,6 +285,14 @@ mod tests {
             (
                 GuestMessage::Bridge(BridgeReport::Failed(TunnelId::new(Id::from_u128(10)))),
                 format!(r#"{{"type":"bridge","report":{{"failed":"{id}"}}}}"#),
+            ),
+            (
+                GuestMessage::Bridge(BridgeReport::Wishes(vec![wish])),
+                format!(r#"{{"type":"bridge","report":{{"wishes":[{wish_json}]}}}}"#),
+            ),
+            (
+                GuestMessage::Bridge(BridgeReport::Answers(vec![allowed])),
+                format!(r#"{{"type":"bridge","report":{{"answers":[{allowed_json}]}}}}"#),
             ),
             (GuestMessage::Ping, r#"{"type":"ping"}"#.to_owned()),
         ] {
@@ -244,6 +330,35 @@ mod tests {
                 }),
                 format!(
                     r#"{{"type":"bridge","order":{{"open":{{"tunnel":"{id}","server":"https://planer.example.com"}}}}}}"#
+                ),
+            ),
+            (
+                PcMessage::Bridge(BridgeOrder::Online {
+                    through: Some("Alex".to_owned()),
+                    answers: vec![allowed],
+                }),
+                format!(
+                    r#"{{"type":"bridge","order":{{"online":{{"through":"Alex","answers":[{allowed_json}]}}}}}}"#
+                ),
+            ),
+            (
+                PcMessage::Bridge(BridgeOrder::Wishes(vec![WishOf {
+                    device: Id::from_u128(10),
+                    name: "Zoe".to_owned(),
+                    wish,
+                }])),
+                format!(
+                    r#"{{"type":"bridge","order":{{"wishes":[{{"device":"{id}","name":"Zoe","wish":{wish_json}}}]}}}}"#
+                ),
+            ),
+            (
+                PcMessage::Bridge(BridgeOrder::OpenToShare {
+                    tunnel: TunnelId::new(Id::from_u128(10)),
+                    server: "https://planer.example.com".to_owned(),
+                    device: Id::from_u128(10),
+                }),
+                format!(
+                    r#"{{"type":"bridge","order":{{"open_to_share":{{"tunnel":"{id}","server":"https://planer.example.com","device":"{id}"}}}}}}"#
                 ),
             ),
             (PcMessage::Ping, r#"{"type":"ping"}"#.to_owned()),

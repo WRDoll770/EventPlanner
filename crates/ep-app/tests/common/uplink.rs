@@ -3,12 +3,14 @@
 use std::{
     io,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use ep_sync::client::{Direct, Line, Opening, Way};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, duplex, split},
     sync::watch,
+    time::{Instant, sleep_until},
 };
 
 #[derive(Clone)]
@@ -26,6 +28,11 @@ struct Seen {
     /// Verändert auf neuen Verbindungen jedes Byte nach dem ersten Kilobyte.
     spoils: bool,
     opened: usize,
+    /// So viele Bytes schafft der Anschluss in einer Sekunde, für alle Verbindungen
+    /// zusammen.
+    speed: Option<u32>,
+    /// Bis dahin ist er damit beschäftigt.
+    busy_until: Option<Instant>,
 }
 
 impl Default for Uplink {
@@ -53,6 +60,26 @@ impl Uplink {
 
     pub fn spoil_new_lines(&self, spoils: bool) {
         self.seen.lock().unwrap().spoils = spoils;
+    }
+
+    pub fn limit(&self, bytes_per_second: u32) {
+        self.seen.lock().unwrap().speed = Some(bytes_per_second);
+    }
+
+    /// Wartet, bis der Anschluss `count` Bytes geschafft hat.
+    async fn transmit(&self, count: usize) {
+        let end = {
+            let mut seen = self.seen.lock().unwrap();
+            let Some(speed) = seen.speed else {
+                return;
+            };
+            let start = seen.busy_until.unwrap_or_else(Instant::now);
+            let time = Duration::from_secs(1) * u32::try_from(count).unwrap() / speed;
+            let end = start.max(Instant::now()) + time;
+            seen.busy_until = Some(end);
+            end
+        };
+        sleep_until(end).await;
     }
 
     pub fn sent(&self) -> Vec<u8> {
@@ -112,6 +139,7 @@ impl Uplink {
                 }
                 let bytes = &mut buffer[..count];
                 self.pass(bytes);
+                self.transmit(bytes.len()).await;
                 if spoils && passed > 1024 {
                     bytes.iter_mut().for_each(|byte| *byte ^= 1);
                 }

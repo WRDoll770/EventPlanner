@@ -27,7 +27,7 @@ pub use received::{
 pub use rights::{RightsByProject, read_codes};
 pub use snapshot::{Absence, Account, Snapshot};
 pub use temp_server::{
-    BridgeState, BrowserWay, DeviceDecision, LanWebsite, LocalBrowser, LocalDevice,
-    LocalDeviceState, TempServer, TempServerState,
+    BridgeState, BrowserWay, CarriedShare, CarriedShares, DeviceDecision, LanWebsite, LocalBrowser,
+    LocalDevice, LocalDeviceState, TempServer, TempServerState,
 };
 pub use write::{Answer, DecideRequest, WriteRequest};
