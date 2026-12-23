@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, ops::Range, sync::Arc, time::Duration};
 
 use ep_core::{ContentPurpose, Id, ObjectRef};
-use ep_json::{Absence, ServerAnswer, ServerRequest};
+use ep_json::{Absence, RightsByProject, ServerAnswer, ServerRequest};
 use reqwest::{
     Client, ClientBuilder, Method, RequestBuilder, Response, StatusCode, Url,
     header::{CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, RANGE, SET_COOKIE},
@@ -14,6 +14,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use crate::{
     AppError,
     detour::{CurrentWay, Proxy},
+    media::MediaFile,
     saved::SavedAccount,
 };
 
@@ -60,6 +61,9 @@ struct SessionInfo {
     name: String,
     is_admin: bool,
     permissions: Vec<String>,
+    /// Ältere Server kennen das noch nicht.
+    #[serde(default)]
+    projects: RightsByProject,
     /// Ältere Server kennen das noch nicht.
     #[serde(default)]
     needs_new_password: bool,
@@ -155,8 +159,7 @@ impl Http {
         number: usize,
         purpose: ContentPurpose,
     ) -> Result<Response, AppError> {
-        let show = purpose == ContentPurpose::Show;
-        let path = format!("api/chat/content?message={message}&attachment={number}&show={show}");
+        let path = attachment_path(message, number, purpose);
         self.content(server, session, &path).await
     }
 
@@ -170,12 +173,7 @@ impl Http {
         version: Option<Id>,
         purpose: ContentPurpose,
     ) -> Result<Response, AppError> {
-        let ObjectRef { project, object } = file;
-        let show = purpose == ContentPurpose::Show;
-        let mut path = format!("api/files/content?project={project}&entry={object}&show={show}");
-        if let Some(version) = version {
-            path += &format!("&version={version}");
-        }
+        let path = file_path(file, version, purpose);
         self.content(server, session, &path).await
     }
 
@@ -199,13 +197,45 @@ impl Http {
         let request = with_session(self.client(&url).get(url), Some(session))?
             .header(RANGE, format!("bytes={}-{}", range.start, range.end - 1))
             .timeout(TRANSFER_TIMEOUT);
+        let response = request.send().await.map_err(AppError::Http)?;
+        if !response.status().is_success() {
+            return Err(refusal(response.status()));
+        }
         // Mehr nimmt sie nicht an, auch wenn ein Dienst dazwischen die Angabe überging
         // und alles schickt.
-        let content = read_content(check(request.send().await)?, length).await?;
+        let content = read_content(response, length).await?;
         if content.len() == length {
             Ok(content)
         } else {
             Err(AppError::ServerFailed)
+        }
+    }
+
+    /// Holt von einer Datei nur die Bytes von `first` bis `last`, um sie abzuspielen.
+    /// Reicht die Datei nicht so weit, hat die Antwort den Status 416.
+    pub async fn media_part(
+        &self,
+        server: &str,
+        session: &str,
+        file: MediaFile,
+        first: u64,
+        last: u64,
+    ) -> Result<Response, AppError> {
+        let show = ContentPurpose::Show;
+        let path = match file {
+            MediaFile::Project { file, version } => file_path(file, version, show),
+            MediaFile::Attachment { message, number } => attachment_path(message, number, show),
+        };
+        let url = api_url(server, &path).ok_or(AppError::InvalidRequest)?;
+        let response = with_session(self.client(&url).get(url), Some(session))?
+            .header(RANGE, format!("bytes={first}-{last}"))
+            .timeout(TRANSFER_TIMEOUT)
+            .send()
+            .await
+            .map_err(AppError::Http)?;
+        match response.status() {
+            StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE => Ok(response),
+            status => Err(refusal(status)),
         }
     }
 
@@ -214,8 +244,12 @@ impl Http {
         let response = with_session(self.client(&url).get(url), Some(session))?
             .timeout(DOWNLOAD_TIMEOUT)
             .send()
-            .await;
-        check(response)
+            .await
+            .map_err(AppError::Http)?;
+        match response.status() {
+            StatusCode::OK => Ok(response),
+            status => Err(refusal(status)),
+        }
     }
 
     /// Wie [`Self::send`], versucht aber der Reihe nach alle Hauptserver. Liefert auch
@@ -275,6 +309,7 @@ impl Http {
             name: info.name,
             is_admin: info.is_admin,
             permissions: info.permissions,
+            projects: info.projects,
             absent: people
                 .iter()
                 .filter_map(|person| {
@@ -372,6 +407,30 @@ impl Http {
     }
 }
 
+fn attachment_path(message: Id, number: usize, purpose: ContentPurpose) -> String {
+    let show = purpose == ContentPurpose::Show;
+    format!("api/chat/content?message={message}&attachment={number}&show={show}")
+}
+
+fn file_path(file: ObjectRef, version: Option<Id>, purpose: ContentPurpose) -> String {
+    let ObjectRef { project, object } = file;
+    let show = purpose == ContentPurpose::Show;
+    let mut path = format!("api/files/content?project={project}&entry={object}&show={show}");
+    if let Some(version) = version {
+        path += &format!("&version={version}");
+    }
+    path
+}
+
+/// Warum der Server den Inhalt einer Datei nicht liefert.
+fn refusal(status: StatusCode) -> AppError {
+    match status {
+        StatusCode::UNAUTHORIZED => AppError::NotSignedIn,
+        status if status.is_server_error() => AppError::ServerFailed,
+        _ => AppError::NoAttachment,
+    }
+}
+
 fn client() -> ClientBuilder {
     Client::builder()
         .timeout(TIMEOUT)
@@ -406,17 +465,6 @@ fn was_not_handled(result: &Result<Reply, AppError>, is_question: bool) -> bool 
         },
         Err(AppError::Http(error)) => is_question || error.is_connect(),
         Err(_) => false,
-    }
-}
-
-/// Lässt nur Antworten mit Inhalt durch.
-fn check(response: reqwest::Result<Response>) -> Result<Response, AppError> {
-    let response = response.map_err(AppError::Http)?;
-    match response.status() {
-        StatusCode::OK | StatusCode::PARTIAL_CONTENT => Ok(response),
-        StatusCode::UNAUTHORIZED => Err(AppError::NotSignedIn),
-        status if status.is_server_error() => Err(AppError::ServerFailed),
-        _ => Err(AppError::NoAttachment),
     }
 }
 

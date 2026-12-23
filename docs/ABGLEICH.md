@@ -64,7 +64,7 @@ Ein älteres Gerät nennt in `proof` keine Platzhalter. Muss der Server ihm etwa
 
 ## Bereiche nur für Leute mit Leserecht
 
-Genauso ist es mit Projekten, Material, Wiki, Projekt-Chat und Direktnachrichten. Fehlt der Person das Recht, einen Bereich zu lesen, bekommt ihr Gerät für alles darin nur Platzhalter, auch für die eigenen Einträge. Das Gerät löscht den eigenen Eintrag, sobald der Server ihn bestätigt hat. Schaltet ein Admin das Recht ein, kommt alles nach. Schaltet er es aus, verschwindet alles von den Geräten.
+Genauso ist es mit Projekten, Material, Wiki, Projekt-Chat und Direktnachrichten. Für ein Projekt, seine Dateien und seinen Chat gelten die Rechte in diesem Projekt. Fehlt der Person das Recht, einen Bereich zu lesen, bekommt ihr Gerät für alles darin nur Platzhalter, auch für die eigenen Einträge. Das Gerät löscht den eigenen Eintrag, sobald der Server ihn bestätigt hat. Schaltet ein Admin oder ein Owner des Projekts das Recht ein, kommt alles nach. Wird es ausgeschaltet, verschwindet alles von den Geräten.
 
 ## Direktnachrichten
 
@@ -88,7 +88,7 @@ Vorläufige Bestätigungen und solche von einem anderen Server zählen nicht. Ha
 ## Was nur der Server festlegt
 
 - **Verfasser:** Der Eintrag muss von der angemeldeten Person stammen. Änderungen einer anderen Person bleiben im Postausgang, bis sie sich wieder anmeldet.
-- **Rechte:** Der Server liest sie für jede Gruppe neu. Wer abgemeldet wird, bekommt spätestens nach 20 Sekunden nichts mehr, bei einer Sperre des Kontos sofort. Jede Änderung braucht das Recht, in ihrem Bereich zu schreiben: „Projekte schreiben“, „Dateien schreiben“, „Material schreiben“, „Wiki schreiben“, „Projekt-Chat schreiben“ oder „Direktnachrichten schreiben“. Lesen muss die Person dort nicht dürfen. Entscheidungen brauchen „Konflikte entscheiden“ und das Recht, den Bereich zu lesen. Bei einer Datei, die es schon gibt, kommt der Zugriff auf sie dazu. Einen Eintrag, der jemanden zum Admin macht, gibt es nicht.
+- **Rechte:** Der Server liest sie für jede Gruppe neu. Wer abgemeldet wird, bekommt spätestens nach 20 Sekunden nichts mehr, bei einer Sperre des Kontos sofort. Jede Änderung braucht das Recht, in ihrem Bereich zu schreiben: „Projekte schreiben“, „Dateien schreiben“, „Material schreiben“, „Wiki schreiben“, „Projekt-Chat schreiben“ oder „Direktnachrichten schreiben“. In einem Projekt zählen die Rechte dort. Lesen muss die Person nicht dürfen. Entscheidungen brauchen „Konflikte entscheiden“ und das Recht, den Bereich zu lesen. Bei einer Datei, die es schon gibt, kommt der Zugriff auf sie dazu. Einen Eintrag, der jemanden zum Admin macht, gibt es nicht.
 - **Recht zu entscheiden:** Ob die Person bei ihrer Änderung Konflikte entscheiden durfte, steht in der Bestätigung. So kommen alle Geräte zum selben Ergebnis.
 - **Endgültige Zeit:** Liegt die Zeit eines Eintrags in der Zukunft, gilt stattdessen die Zeit der Ankunft. Er kommt dabei immer nach allem, worauf er sich bezieht. Sonst gewänne ein Gerät mit falscher Uhr jeden Vergleich. Die ursprüngliche Zeit bleibt gespeichert, weil die Unterschrift des Geräts sonst nicht mehr passte.
 
@@ -154,7 +154,7 @@ Nach einer Abmeldung oder wenn ein anderer Server antwortet, versucht es das Ger
 
 ## Grenzen
 
-- Leserechte gelten für einen ganzen Bereich, bei Projekten also für alle Projekte. Nur Dateien, Ordner und Direktnachrichten sind einzeln verborgen. Rechte zum Ansehen einzelner Projekte gibt es in den Anforderungen nicht.
+- Leserechte gelten für einen ganzen Bereich, in Projekten für jedes Projekt einzeln. Einzeln verborgen sind außerdem Dateien, Ordner und Direktnachrichten.
 - Ändert ein Admin ein Recht zu schreiben, erfährt ein verbundenes Gerät das erst aus einer Ablehnung oder über `GET /api/session`. Danach fragen App und Website alle 30 Sekunden.
 - Wer nur schreiben darf, arbeitet blind: Die App kann nicht zeigen, was sich dabei überschneidet. Mit dem Bestätigen verschwindet das Eigene vom Gerät. Was noch wartet oder abgelehnt wurde, bleibt dort zu sehen, damit nichts still verloren geht.
 - Aus den Platzhaltern lässt sich ablesen, wie viele verborgene Einträge es zusammen gibt und wann sie ankamen.

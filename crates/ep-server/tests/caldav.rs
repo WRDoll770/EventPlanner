@@ -439,7 +439,8 @@ async fn link_shows_the_same_projects_and_follows_changes() {
 async fn link_is_empty_without_the_right_to_read_projects() {
     let reading = [Permission::ReadProjects, Permission::EditProjects];
     let server = Server::start(&reading).await;
-    let mut writer = Device::new(&server, ALEX).await;
+    // Sonst wäre Alex Owner und dürfte es immer lesen.
+    let mut writer = Device::new(&server, KIM).await;
     writer.connect(&server.address()).await;
     create_project(&writer, FIRST, "Winterklang", "2027-01-14/2027-01-18").await;
     delivered(&writer).await;

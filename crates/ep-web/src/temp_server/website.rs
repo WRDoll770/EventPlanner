@@ -3,11 +3,16 @@
 use ep_core::Permission;
 use leptos::prelude::*;
 
-use crate::{copy_row::CopyRow, rights::may, session::use_session, temp_share::QrImage};
+use crate::{copy_row::CopyRow, session::use_session, temp_share::QrImage};
 
 #[component]
 pub fn Website() -> impl IntoView {
-    let reads = may(Permission::ReadProjects);
+    let session = use_session();
+    // Hat die App eine Adresse, darf man auch. Sie kennt die Projekte genauer.
+    let reads = Memo::new(move |_| {
+        !session.temp_server.read().website.addresses.is_empty()
+            || !session.lacks_somewhere(Permission::ReadProjects)
+    });
     view! {
         <section class="lan-website">
             <h2>"Im Browser mitlesen"</h2>
@@ -18,14 +23,15 @@ pub fn Website() -> impl IntoView {
     }
 }
 
-/// Sonst sähe die Person im eigenen Browser, was sie nicht sehen darf.
+/// Es zählt jedes Projekt, das der PC bereitstellt. Sonst sähe die Person im eigenen
+/// Browser, was sie nicht sehen darf.
 #[component]
 fn MissingRight() -> impl IntoView {
     let right = format!("„{}“", Permission::ReadProjects);
     view! {
         <p class="rights-hint">
-            "Hier kann gerade niemand im Browser mitlesen. Dafür fehlt dir das Recht " {right}
-            ". Ein Admin kann es dir geben."
+            "Hier kann gerade niemand im Browser mitlesen. Dafür brauchst du in allen Projekten dieses PCs das Recht " {right}
+            ". Ein Owner des Projekts oder ein Admin kann es dir geben."
         </p>
     }
 }

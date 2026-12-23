@@ -9,8 +9,12 @@ use std::{
     time::Duration,
 };
 
+use axum::http::{
+    HeaderMap,
+    header::{CACHE_CONTROL, CONTENT_RANGE, CONTENT_TYPE, HOST, IF_RANGE, RANGE},
+};
 use common::{TestServer, browse, start_provider};
-use ep_app::{AppError, Backend, Mdns, WebFiles};
+use ep_app::{AppError, Backend, Mdns, MediaServer, WebFiles, media_piece};
 use ep_core::{
     Action, Answer as Reply, Attachment, ChatMessage, ChatTarget, DevicePass, Field, FileContent,
     FileName, FileNode, Id, ObjectRef, PackingEntry, Permission, Project, ProjectModel, StockItem,
@@ -22,6 +26,7 @@ use ep_json::{
 };
 use ep_store::Store;
 use ep_sync::{PublicKey, SignedPass};
+use reqwest::Client;
 use serde_json::{Value as Json, json};
 use tempfile::TempDir;
 use tokio::sync::oneshot;
@@ -110,8 +115,7 @@ impl App {
         self.backend.request(request).await.unwrap()
     }
 
-    /// Lädt eine Datei hoch und schreibt dazu eine Nachricht im Projekt Gala.
-    async fn send_file(&self, message: Id, bytes: &[u8]) {
+    async fn upload(&self, bytes: &[u8]) -> FileContent {
         let hash = blake3::hash(bytes);
         let size = bytes.len();
         let body = json!({ "hash": hash.to_string(), "size": size });
@@ -120,12 +124,17 @@ impl App {
         let path = format!("api/files/upload?hash={hash}&size={size}&offset=0&checksum={hash}");
         let answer = self.backend.send_bytes(&path, bytes.to_vec()).await;
         assert_eq!(answer.unwrap().status, 200);
+        FileContent {
+            hash: *hash.as_bytes(),
+            size: size as u64,
+        }
+    }
+
+    /// Lädt eine Datei hoch und schreibt dazu eine Nachricht im Projekt Gala.
+    async fn send_file(&self, message: Id, bytes: &[u8]) {
         let attachment = Attachment {
             name: FileName::new("Plan.txt").unwrap(),
-            content: FileContent {
-                hash: *hash.as_bytes(),
-                size: size as u64,
-            },
+            content: self.upload(bytes).await,
             voice: None,
         };
         let action = ChatMessage::create(ChatTarget::Project(GALA), "", &[attachment]).unwrap();
@@ -397,6 +406,141 @@ async fn file_of_a_project_is_saved_and_checked() {
     save(&alex).await.unwrap_err();
     alex.backend.file_content(file, None).await.unwrap_err();
     assert_eq!(fs::read_dir(downloads.path()).unwrap().count(), 2);
+}
+
+/// Projekt Gala mit einem „Video“, das in kein einzelnes Stück passt.
+async fn video(kim: &App) -> (Vec<u8>, String) {
+    let mut content: Vec<u8> = (0..2_500_000_u32).map(|at| (at % 251) as u8).collect();
+    content[..4].copy_from_slice(b"\x1a\x45\xdf\xa3");
+    let file = FileNode::object(GALA, Id::from_u128(30));
+    let name = FileName::new("Probe.webm").unwrap();
+    let create = FileNode::create_file(&name, None, kim.upload(&content).await);
+    let mut actions = vec![project(GALA, "Gala")];
+    actions.extend(create.into_iter().map(|action| (file, action)));
+    kim.write(&actions).await;
+    kim.until("das Video ist auf dem Server", async |_| {
+        kim.state().await.waiting.is_empty()
+    })
+    .await;
+    let ObjectRef { project, object } = file;
+    let address = format!("api/files/content?project={project}&entry={object}&show=true");
+    (content, address)
+}
+
+fn range(range: &str) -> HeaderMap {
+    [(RANGE, range.parse().unwrap())].into_iter().collect()
+}
+
+#[tokio::test]
+async fn media_comes_in_small_pieces_and_only_with_access() {
+    const PIECE: usize = 1024 * 1024;
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    let (content, address) = video(&kim).await;
+    let size = content.len();
+    let get = async |app: &App, address: &str, headers: HeaderMap| {
+        media_piece(Some(&app.backend), address, &headers).await
+    };
+
+    for (wanted, start, end) in [
+        ("bytes=0-", 0, PIECE),
+        ("bytes=0-1", 0, 2),
+        ("bytes=2000000-", 2_000_000, size),
+        ("bytes=5-2400000", 5, 5 + PIECE),
+        ("bytes=-10", size - 10, size),
+        // Ohne brauchbare Angabe beginnt es vorn.
+        ("x", 0, PIECE),
+    ] {
+        let answer = get(&kim, &address, range(wanted)).await;
+        assert_eq!(answer.status(), 206, "{wanted}");
+        let part = format!("bytes {start}-{}/{size}", end - 1);
+        assert_eq!(answer.headers()[CONTENT_RANGE], part, "{wanted}");
+        assert_eq!(answer.headers()[CONTENT_TYPE], "video/webm");
+        assert_eq!(answer.headers()[CACHE_CONTROL], "no-store");
+        assert!(*answer.body() == content[start..end], "{wanted}");
+    }
+    let after_end = get(&kim, &address, range("bytes=2500000-")).await;
+    assert_eq!(after_end.status(), 416);
+    // Eine andere Fassung geht nicht mitten in der alten weiter.
+    let mut other = range("bytes=2000000-");
+    other.insert(IF_RANGE, "\"alt\"".parse().unwrap());
+    let answer = get(&kim, &address, other).await;
+    let part = format!("bytes 0-{}/{size}", PIECE - 1);
+    assert_eq!(answer.headers()[CONTENT_RANGE], part);
+
+    // Nur Ton und Video, und nicht der Rest der Schnittstelle.
+    let text = FileNode::object(GALA, Id::from_u128(31));
+    let name = FileName::new("Plan.txt").unwrap();
+    let create = FileNode::create_file(&name, None, kim.upload(b"abc").await);
+    let actions: Vec<_> = create.into_iter().map(|action| (text, action)).collect();
+    kim.write(&actions).await;
+    kim.until("der Text ist auf dem Server", async |_| {
+        kim.state().await.waiting.is_empty()
+    })
+    .await;
+    let text = address.replace(&Id::from_u128(30).to_string(), &text.object.to_string());
+    for foreign in [text.as_str(), "api/session", "api/people", ""] {
+        let answer = get(&kim, foreign, range("bytes=0-")).await;
+        assert_eq!(answer.status(), 404, "{foreign}");
+        assert!(answer.body().is_empty());
+    }
+
+    // Alex sieht das Projekt, aber nicht diese Datei.
+    let alex = alex(&server).await;
+    allow(&kim, &alex, &["read_projects", "read_files"]).await;
+    let answer = get(&alex, &address, range("bytes=0-")).await;
+    assert_eq!(answer.status(), 404);
+    let signed_out = App::new().await;
+    let answer = get(&signed_out, &address, range("bytes=0-")).await;
+    assert_eq!(answer.status(), 401);
+    server.stop().await;
+    let answer = get(&kim, &address, range("bytes=0-")).await;
+    assert_eq!(answer.status(), 502);
+}
+
+#[tokio::test]
+async fn media_server_answers_only_the_own_player() {
+    let folder = TempDir::new().unwrap();
+    let (_server, kim) = server(&folder).await;
+    let (content, address) = video(&kim).await;
+    let media = MediaServer::bind().unwrap();
+    let start = media.address();
+    assert!(start.starts_with("http://127.0.0.1:"), "{start}");
+    let backend = kim.backend.clone();
+    tokio::spawn(media.run(move || Some(backend.clone())));
+    let client = Client::builder().no_proxy().build().unwrap();
+    let get = async |address: String, headers: HeaderMap| {
+        let answer = client.get(address).headers(headers).send().await.unwrap();
+        (
+            answer.status().as_u16(),
+            answer.headers().clone(),
+            answer.bytes().await.unwrap(),
+        )
+    };
+
+    let own = format!("{start}{address}");
+    let (status, headers, body) = get(own.clone(), HeaderMap::new()).await;
+    assert_eq!((status, headers.get(CONTENT_RANGE)), (200, None));
+    assert!(body == content);
+    // Über mehrere Stücke hinweg.
+    let (status, headers, body) = get(own.clone(), range("bytes=100-2400000")).await;
+    assert_eq!(status, 206);
+    assert_eq!(headers[CONTENT_RANGE], "bytes 100-2400000/2500000");
+    assert!(body == content[100..=2_400_000]);
+    let (status, ..) = get(own.clone(), range("bytes=2500000-")).await;
+    assert_eq!(status, 416);
+
+    let root = start.split_inclusive('/').take(3).collect::<String>();
+    let wrong = format!("{root}{}/{address}", "0".repeat(64));
+    for foreign in [format!("{root}{address}"), wrong, root, start] {
+        let (status, _, body) = get(foreign.clone(), HeaderMap::new()).await;
+        assert_eq!((status, body.len()), (404, 0), "{foreign}");
+    }
+    // So käme die Anfrage einer Website an, deren Name hierher führt.
+    let foreign = [(HOST, "example.com".parse().unwrap())]
+        .into_iter()
+        .collect();
+    assert_eq!(get(own, foreign).await.0, 404);
 }
 
 #[tokio::test]

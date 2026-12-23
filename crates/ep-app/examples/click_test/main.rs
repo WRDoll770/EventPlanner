@@ -2,7 +2,7 @@
 //!
 //! Er legt ohne Server ein Projekt an, schließt die App, startet sie neu und
 //! sucht das Projekt. Danach verbindet er sie mit einem Server auf diesem
-//! Rechner, übergibt das Projekt, sieht ein PDF an, teilt eine Datei auch mit geschlossenem Fenster,
+//! Rechner, übergibt das Projekt, sieht ein PDF an, spielt eine große Tonaufnahme ab, teilt eine Datei auch mit geschlossenem Fenster,
 //! meldet sich ab und über einen nachgebauten Anmeldedienst wieder an. Den Browser
 //! ersetzt er dabei. Gefälschte und ältere Updates muss sie ablehnen. Außerdem prüft
 //! er, dass die Oberfläche sonst nichts darf. Aufruf siehe `README.md`. Die Daten
@@ -55,13 +55,14 @@ const FORGED_UPDATE: &str = "verändertes Update ablehnen";
 const RELABELED_UPDATE: &str = "altes Update mit neuer Nummer ablehnen";
 const OLD_UPDATE: &str = "älteres Update nicht anbieten";
 /// Lädt sich die Seite zwischendurch neu, geht es mit dem nächsten Skript weiter.
-const STEPS: [(&str, &[&str]); 12] = [
+const STEPS: [(&str, &[&str]); 13] = [
     ("anlegen", &[include_str!("create.js")]),
     ("wiederfinden", &[include_str!("find.js")]),
     ("verbinden", &[include_str!("connect.js")]),
     ("Dateien im Chat", &[include_str!("chat.js")]),
     ("3D-Modell vom Server", &[include_str!("model.js")]),
     ("Datei ansehen", &[include_str!("view_file.js")]),
+    ("Ton in Teilen abspielen", &[include_str!("media.js")]),
     (SHARE, &[include_str!("share.js")]),
     (FORGED_UPDATE, &[include_str!("bad_update.js")]),
     (RELABELED_UPDATE, &[include_str!("bad_update.js")]),

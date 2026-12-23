@@ -9,11 +9,16 @@
 //! - die Unterschrift des Hauptservers geprüft ist und
 //! - das Gegenüber den geheimen Schlüssel zu dem genannten öffentlichen hat.
 
-use std::{collections::BTreeSet, error::Error, fmt, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt,
+    time::Duration,
+};
 
 use crate::{
-    AccountName, ChangeContent, Id, Permission, PermissionSet, Person, PublicKey, WallTime,
-    chat::CHAT, stock::STOCK, wiki::WIKI,
+    AccountName, ChangeContent, Id, Permission, PermissionSet, Person, ProjectAccesses, PublicKey,
+    WallTime, chat::CHAT, stock::STOCK, wiki::WIKI,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,7 +28,11 @@ pub struct DevicePass {
     pub name: AccountName,
     /// Stand beim Ausstellen. Endgültig prüft der Hauptserver jede Änderung selbst.
     pub is_admin: bool,
+    /// Von den Rechten für Projekte nur, was in allen bereitgestellten gilt. Ein PC mit
+    /// einer älteren App kennt `in_projects` nicht und zeigt so nie zu viel.
     pub permissions: PermissionSet,
+    /// Die Rechte in jedem bereitgestellten Projekt. Fehlt eins, gilt `permissions`.
+    pub in_projects: BTreeMap<Id, PermissionSet>,
     pub issued_at: WallTime,
     /// Ab diesem Zeitpunkt gilt er nicht mehr.
     pub valid_until: WallTime,
@@ -59,17 +68,31 @@ impl DevicePass {
     pub fn issue(
         device: PublicKey,
         person: Person,
+        accesses: &ProjectAccesses,
         name: AccountName,
         temp_server: Option<TempServerPc>,
         now: WallTime,
     ) -> Self {
         let account = person.account();
+        let general = account.permissions();
+        let provided = temp_server.iter().flat_map(|pc| &pc.projects);
+        let in_projects: BTreeMap<_, _> = provided
+            .map(|project| (*project, accesses.get(*project).permissions(general)))
+            .collect();
+        let is_everywhere = |permission: &Permission| {
+            if in_projects.is_empty() || !permission.is_for_projects() {
+                general.contains(*permission)
+            } else {
+                in_projects.values().all(|set| set.contains(*permission))
+            }
+        };
         Self {
             device,
             account: account.id(),
             name,
             is_admin: person.is_admin(),
-            permissions: account.permissions(),
+            permissions: Permission::ALL.into_iter().filter(is_everywhere).collect(),
+            in_projects,
             issued_at: now,
             valid_until: later(now, Self::LIFETIME),
             temp_server,
@@ -111,7 +134,7 @@ impl DevicePass {
     pub fn check_change(&self, change: &ChangeContent) -> Result<(), ChangeRejected> {
         if change.author != self.account {
             Err(ChangeRejected::WrongAuthor)
-        } else if self.is_admin || self.permissions.contains(Permission::EditProjects) {
+        } else if self.may_in(change.object.project, Permission::EditProjects) {
             Ok(())
         } else {
             Err(ChangeRejected::MissingPermission)
@@ -123,8 +146,18 @@ impl DevicePass {
         self.is_admin || self.permissions.contains(Permission::ShareTemporarily)
     }
 
-    /// Darf die Person alle bereitgestellten Projekte lesen? Sonst bekommt sie
-    /// nichts, auch nicht das selbst Geschriebene.
+    fn may_in(&self, project: Id, permission: Permission) -> bool {
+        let permissions = self.in_projects.get(&project).unwrap_or(&self.permissions);
+        self.is_admin || permissions.contains(permission)
+    }
+
+    /// Darf die Person dieses Projekt lesen? Sonst bekommt sie daraus nichts, auch
+    /// nicht das selbst Geschriebene.
+    pub fn reads_project(&self, project: Id) -> bool {
+        self.may_in(project, Permission::ReadProjects)
+    }
+
+    /// Darf die Person alle bereitgestellten Projekte lesen?
     pub fn reads_projects(&self) -> bool {
         self.is_admin || self.permissions.contains(Permission::ReadProjects)
     }
@@ -216,7 +249,14 @@ mod tests {
             projects: [Id::from_u128(10)].into(),
         };
         let name = AccountName::new("Alex").unwrap();
-        DevicePass::issue(LAPTOP, person, name, Some(pc), at(now))
+        DevicePass::issue(
+            LAPTOP,
+            person,
+            &ProjectAccesses::default(),
+            name,
+            Some(pc),
+            at(now),
+        )
     }
 
     #[test]
@@ -279,6 +319,7 @@ mod tests {
         let foreign = Err(ChangeRejected::WrongAuthor);
         assert_eq!(pass.check_change(&change(8)), foreign);
 
+        pass.in_projects.clear();
         pass.permissions = [Permission::EditMaterial].into_iter().collect();
         let denied = Err(ChangeRejected::MissingPermission);
         assert_eq!(pass.check_change(&change(7)), denied);
@@ -287,6 +328,55 @@ mod tests {
         pass.is_admin = true;
         assert_eq!(pass.check_change(&change(7)), Ok(()));
         assert_eq!(pass.check_change(&change(8)), foreign);
+    }
+
+    #[test]
+    fn rights_follow_the_project() {
+        use crate::ProjectAccess;
+        let [own, hidden, plain, elsewhere] = [10, 11, 12, 13].map(Id::from_u128);
+        let account = crate::Account::new(
+            Id::from_u128(7),
+            [Permission::EditProjects, Permission::EditWiki]
+                .into_iter()
+                .collect(),
+        );
+        let person = Person::from_local_login(account, &crate::InitialSetup::open());
+        let owner = ProjectAccess {
+            is_owner: true,
+            entry: None,
+        };
+        let nothing = ProjectAccess {
+            is_owner: false,
+            entry: Some(PermissionSet::EMPTY),
+        };
+        let accesses = [(own, owner), (hidden, nothing), (elsewhere, owner)]
+            .into_iter()
+            .collect();
+        let issue = |projects: &[Id]| {
+            let pc = TempServerPc {
+                key: PC,
+                projects: projects.iter().copied().collect(),
+            };
+            let name = AccountName::new("Alex").unwrap();
+            DevicePass::issue(LAPTOP, person, &accesses, name, Some(pc), at(START))
+        };
+        let pass = issue(&[own, hidden, plain]);
+        let change = |project| pass.may_in(project, Permission::EditProjects);
+        assert_eq!(
+            [own, hidden, plain].map(|one| pass.reads_project(one)),
+            [true, false, false]
+        );
+        assert_eq!([own, hidden, plain].map(change), [true, false, true]);
+        // Was in keinem Projekt vergeben wird, bleibt. Der Rest gilt überall.
+        assert_eq!(
+            pass.permissions,
+            [Permission::EditWiki].into_iter().collect()
+        );
+        assert!(!pass.reads_projects());
+        assert!(issue(&[own]).reads_projects());
+        // Nicht bereitgestellt, also steht es auch nicht im Ausweis.
+        assert!(!pass.reads_project(elsewhere));
+        assert_eq!(issue(&[]).permissions, account.permissions());
     }
 
     #[test]

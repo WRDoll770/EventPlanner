@@ -64,8 +64,9 @@ async fn create(
     } = request;
     // Vor dem Rechnen, damit nicht jedes Konto den Server damit beschäftigen
     // kann. Verbindlich ist die zweite Prüfung beim Speichern.
+    let within = state.store.person_within(person, project).await?;
     let files = state.store.project_files(project).await?;
-    files.tree.check_link_sharing(person, entry)?;
+    files.tree.check_link_sharing(within, entry)?;
 
     let now = now();
     let expires_at = expires_at.map(WallTime::from_unix_millis);
@@ -133,6 +134,7 @@ async fn list(
     query: Result<Query<EntryQuery>, QueryRejection>,
 ) -> Result<Json<Links>, ApiError> {
     let Query(EntryQuery { project, entry }) = query.map_err(|_| ApiError::BadQuery)?;
+    let person = state.store.person_within(person, project).await?;
     let (files, mut links) = state.store.project_links(project).await?;
     let tree = files.tree;
     tree.check_person(person, entry)

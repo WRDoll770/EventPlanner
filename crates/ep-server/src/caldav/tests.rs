@@ -148,6 +148,7 @@ impl Server {
                         may_resolve: false,
                     })
                 },
+                &|_| false,
                 &|_, _, _: Place| Signature::from_bytes([2]),
             )
             .await

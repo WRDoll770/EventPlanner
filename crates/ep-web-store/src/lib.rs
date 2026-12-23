@@ -24,7 +24,7 @@ pub mod lan {
     };
 }
 
-pub use ep_json::{Absence, Account, Snapshot};
+pub use ep_json::{Absence, Account, RightsByProject, Snapshot, read_codes};
 pub use error::StoreError;
 pub use local::LocalStore;
 pub use model::{Model, ModelStore, Placement, Sending, Start};
