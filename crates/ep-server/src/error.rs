@@ -125,6 +125,10 @@ pub enum ApiError {
     TempServerNotChosen(NotChosen),
     /// Der zweite Hauptserver lässt sich nicht verbinden.
     NotConnected(LinkError),
+    /// Die Adresse gehört zu keinem Push-Dienst, den der Server zulässt.
+    UnknownPushService,
+    /// Ein Admin hat Benachrichtigungen über den Push-Dienst abgeschaltet.
+    PushNotAllowed,
     /// Die Ursache steht nur im Protokoll.
     Internal,
 }
@@ -147,6 +151,7 @@ impl ApiError {
             | Self::InvalidOidcSetting(_)
             | Self::InvalidLocalAddress(_)
             | Self::InvalidDriveSetting(_)
+            | Self::UnknownPushService
             | Self::DriveNotConnected(_)
             | Self::OidcProviderUnusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::BadQuery
@@ -175,6 +180,7 @@ impl ApiError {
             | Self::NameTaken
             | Self::NoLocalPassword
             | Self::DriveNotReady(_)
+            | Self::PushNotAllowed
             | Self::OidcNoDraft
             | Self::OidcNotTested
             | Self::OidcTrialOutdated => StatusCode::CONFLICT,
@@ -236,6 +242,12 @@ impl ApiError {
             Self::PasswordLength => "Das Passwort muss 12 bis 256 Zeichen lang sein",
             Self::AppPasswordLabel => {
                 "Bitte gib an, wofür das App-Passwort ist, mit höchstens 64 Zeichen"
+            }
+            Self::UnknownPushService => {
+                "Der Dienst dieses Browsers für Benachrichtigungen wird nicht unterstützt"
+            }
+            Self::PushNotAllowed => {
+                "Benachrichtigungen bei geschlossener Website sind auf diesem Server abgeschaltet"
             }
             Self::UnknownAppPassword => "Dieses App-Passwort gibt es nicht",
             Self::NameTaken => "Diesen Namen gibt es schon",

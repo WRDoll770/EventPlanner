@@ -19,6 +19,7 @@ use crate::{
     outgoing::{self, Outgoing},
     power::PowerDialog,
     protection::Protection,
+    push,
     refused::{RefusedGroup, refused_groups},
     session::Session,
     sync::{self, SyncHandle},
@@ -260,6 +261,7 @@ impl AppState {
                     session.follow();
                     outgoing::start(state, session);
                     chat_sync::start(state.chat, session);
+                    push::start(session);
                     if let Some(store) = store.browser() {
                         let handle = sync::start(state, session, store.clone());
                         state.sync.set_value(Some(handle));

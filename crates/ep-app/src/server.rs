@@ -24,7 +24,7 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 const SILENCE: Duration = Duration::from_secs(60);
 /// Mehr nimmt die App nicht an. Listen von Personen sind viel
 /// kleiner, und größere Bilder zeigt der Chat nicht von selbst.
-const LARGEST_ANSWER: usize = 16 * 1024 * 1024;
+pub const LARGEST_ANSWER: usize = 16 * 1024 * 1024;
 /// So nennt der Server das Cookie der Sitzung.
 const SESSION_COOKIE: &str = "__Host-ep_session";
 
@@ -291,7 +291,7 @@ async fn read(request: RequestBuilder) -> Result<Reply, AppError> {
         .headers()
         .get(CONTENT_TYPE)
         .is_some_and(|kind| kind.as_bytes().starts_with(b"application/json"));
-    let content = read_content(response).await?;
+    let content = read_content(response, LARGEST_ANSWER).await?;
     let body = if is_json {
         Some(String::from_utf8(content).map_err(|_| AppError::NoPlanner)?)
     } else {
@@ -303,11 +303,11 @@ async fn read(request: RequestBuilder) -> Result<Reply, AppError> {
     })
 }
 
-/// Der ganze Inhalt, höchstens [`LARGEST_ANSWER`].
-pub async fn read_content(mut response: Response) -> Result<Vec<u8>, AppError> {
+/// Der ganze Inhalt, höchstens `limit` Bytes.
+pub async fn read_content(mut response: Response, limit: usize) -> Result<Vec<u8>, AppError> {
     let mut content = Vec::new();
     while let Some(part) = response.chunk().await.map_err(AppError::Http)? {
-        if content.len() + part.len() > LARGEST_ANSWER {
+        if content.len() + part.len() > limit {
             return Err(AppError::NoPlanner);
         }
         content.extend_from_slice(&part);

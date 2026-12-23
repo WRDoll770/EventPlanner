@@ -85,8 +85,8 @@ struct ImageQuery {
     image: ContentHash,
 }
 
-/// Auch Bilder kommen mit Kopfzeilen, mit denen der Browser sie nur speichert. Die
-/// App zeigt sie an, nachdem sie sie geladen hat, genau wie Bilder im Chat.
+/// Nur hier darf der Browser etwas anzeigen. Dass es wirklich ein Bild ist, hat
+/// [`has_genuine_images`] vor dem Eintragen geprüft.
 async fn download_image(
     State(state): State<AppState>,
     SignedIn { person, .. }: SignedIn,
@@ -99,13 +99,8 @@ async fn download_image(
     let is_wanted = |known: &&PluginImage| &known.content.hash == image.as_bytes();
     let image = plugin.images.iter().find(is_wanted);
     let image = image.ok_or(ApiError::UnknownFile)?;
-    send_content(
-        &state,
-        image.content,
-        image.download_name().as_str(),
-        &headers,
-    )
-    .await
+    let answer = attachment::headers_to_show(image.download_name().as_str());
+    send_content(&state, image.content, answer, &headers).await
 }
 
 #[derive(Deserialize)]
@@ -139,7 +134,8 @@ async fn download(
         return send_archive(&state, files.to_vec(), name.as_str()).await;
     };
     let file = files.get(number).ok_or(ApiError::UnknownFile)?;
-    send_content(&state, file.content, file.name.as_str(), &headers).await
+    let answer = attachment::headers(file.name.as_str());
+    send_content(&state, file.content, answer, &headers).await
 }
 
 async fn find(

@@ -756,6 +756,10 @@ async fn attachments_in_the_chat_follow_the_message() {
     assert_eq!((reply.status, reply.body.as_slice()), (200, &b"zwei"[..]));
     let disposition = reply.header("content-disposition").unwrap();
     assert!(disposition.starts_with("attachment; filename=\"Foto.jpg\""));
+    let shown = kim.shown_attachment(open, 1).await;
+    assert_eq!(shown.header("content-type"), Some("image/jpeg"));
+    let disposition = shown.header("content-disposition").unwrap();
+    assert!(disposition.starts_with("inline; "), "{disposition}");
     assert_eq!(kim.attachment(open, 2).await.status, 404);
 
     // Direktnachrichten: nur die beiden, auch kein Admin.
@@ -1185,7 +1189,11 @@ async fn plugin_comes_out_complete_and_unchanged() {
     }
     let missing = get_plugin(&kim, version.change, "&file=3").await;
     assert_eq!(missing.status, 404);
-    assert!(get_image(&kim, picture).await.body == PNG);
+    let shown = get_image(&kim, picture).await;
+    assert!(shown.body == PNG);
+    assert_eq!(shown.header("content-type"), Some("image/png"));
+    let disposition = shown.header("content-disposition").unwrap();
+    assert!(disposition.starts_with("inline"), "{disposition}");
     // Eine Datei des Plugins ist kein Bild.
     assert_eq!(get_image(&kim, files[1].1).await.status, 404);
 

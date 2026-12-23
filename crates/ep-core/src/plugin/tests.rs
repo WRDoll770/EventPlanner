@@ -491,3 +491,28 @@ proptest! {
         let _ = lines.parse::<PluginImage>();
     }
 }
+
+#[test]
+fn every_image_format_can_be_shown() {
+    for format in ImageFormat::ALL {
+        let name = PluginImage { format, ..image(1) }.download_name();
+        let preview = crate::Preview::of(&name);
+        assert!(
+            matches!(preview, Some(crate::Preview::Image(_))),
+            "{name:?}"
+        );
+    }
+}
+
+#[test]
+fn archive_names_work_on_every_computer() {
+    let plugin = |title: &str| Plugin {
+        title: title.into(),
+        ..page().check().unwrap().0
+    };
+    let version = version("1.0", 1).check().unwrap();
+    let name = |title| plugin(title).archive_name(&version);
+    assert_eq!(name("Farbkreis").as_str(), "Farbkreis 1.0.zip");
+    assert_eq!(name("a/b: \"c\"?").as_str(), "a_b_ _c__ 1.0.zip");
+    assert!(name(&"ü".repeat(200)).as_str().ends_with(".zip"));
+}

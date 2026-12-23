@@ -40,6 +40,7 @@ use crate::{
     error::ApiError,
     files::{genuine_files, is_genuine},
     main_servers::final_term,
+    push::{Push, new_messages},
     server::{AppState, Endpoint},
 };
 
@@ -541,11 +542,13 @@ impl Session<'_> {
             .into_iter()
             .map(|signed| (signed.entry, signed.signature))
             .collect();
-        let outcomes = self
-            .state
-            .store
+        let store = &self.state.store;
+        let newest = store.last_number().await?;
+        let outcomes = store
             .accept(&signed, term(self.state).await?, &judge, &sign)
             .await?;
+        let news = new_messages(outcomes.iter().flatten(), newest);
+        Push::announce(self.state, news);
         if standing == Standing::Final {
             let refusals: Vec<_> = signed
                 .iter()

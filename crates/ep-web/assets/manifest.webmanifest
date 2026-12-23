@@ -1,0 +1,8 @@
+{
+  "name": "Event Planner",
+  "short_name": "Event Planner",
+  "lang": "de",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone"
+}

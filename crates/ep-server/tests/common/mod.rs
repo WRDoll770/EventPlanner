@@ -18,7 +18,7 @@ use ep_core::{
     Permission, SwitchTimes, Value, WallTime,
 };
 use ep_server::{
-    BackupConfig, Copier, DataDir, OidcSettings, SetupCode,
+    BackupConfig, Copier, DataDir, OidcSettings, PushServices, SetupCode,
     backup::{self, BackupKey, BackupStatus, Backups},
     router, serve,
 };
@@ -178,6 +178,7 @@ pub struct Server {
     backups: TempDir,
     backup_key: BackupKey,
     limits: FileLimits,
+    push: PushServices,
 }
 
 impl Server {
@@ -209,8 +210,9 @@ impl Server {
             max_total: u64::MAX,
         };
         Self {
-            running: Some(run(&store, directory.path(), limits).await),
+            running: Some(run(&store, directory.path(), limits, PushServices::default()).await),
             limits,
+            push: PushServices::default(),
             store,
             directory,
             backups: TempDir::new().unwrap(),
@@ -236,6 +238,13 @@ impl Server {
 
     pub fn address(&self) -> String {
         format!("http://{}", self.socket_address())
+    }
+
+    /// Startet neu und lässt nur noch diesen nachgebauten Push-Dienst zu.
+    pub async fn restart_with_push_service(&mut self, address: &str) {
+        self.push = PushServices::for_tests(address).unwrap();
+        self.stop().await;
+        self.restart().await;
     }
 
     /// Startet neu mit anderen Grenzen für Dateien.
@@ -300,7 +309,15 @@ impl Server {
 
     pub async fn restart(&mut self) {
         self.store = Store::open(self.database()).await.unwrap();
-        self.running = Some(run(&self.store, self.directory.path(), self.limits).await);
+        self.running = Some(
+            run(
+                &self.store,
+                self.directory.path(),
+                self.limits,
+                self.push.clone(),
+            )
+            .await,
+        );
     }
 
     /// Sichert alles im laufenden Betrieb.
@@ -331,7 +348,7 @@ impl Server {
     }
 }
 
-async fn run(store: &Store, directory: &Path, limits: FileLimits) -> Running {
+async fn run(store: &Store, directory: &Path, limits: FileLimits, push: PushServices) -> Running {
     device_key(store).await.unwrap();
     // Nach einem Neustart hält eine alte Verbindung die Ablage noch kurz offen.
     let files = eventually("die Dateiablage ist frei", async || {
@@ -356,6 +373,7 @@ async fn run(store: &Store, directory: &Path, limits: FileLimits) -> Running {
         oidc,
         Arc::clone(&copier),
         BackupStatus::not_configured().into(),
+        push,
     );
     let grace = Duration::from_secs(5);
     Running {
