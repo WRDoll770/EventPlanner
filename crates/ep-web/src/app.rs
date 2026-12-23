@@ -13,6 +13,7 @@ use crate::{
     deleted_list::DeletedList,
     dmx::DmxDialogs,
     field_history::HistoryDialog,
+    files::{AccessDialog, EntryDialog, FileDialog, FolderDialog},
     format::count,
     hand_over::HandOverDialog,
     login_service_page::LoginServicePage,
@@ -114,6 +115,9 @@ pub fn App() -> impl IntoView {
                         Route::ProjectChat(id) => {
                             view! { <ProjectPage id tab=Tab::Chat /> }.into_any()
                         }
+                        Route::Files(id, folder) => {
+                            view! { <ProjectPage id tab=Tab::Files(folder) /> }.into_any()
+                        }
                         Route::Chat => view! { <ChatList /> }.into_any(),
                         Route::DirectChat(id) => {
                             view! { <DirectChatPage person=id /> }.into_any()
@@ -159,6 +163,13 @@ pub fn App() -> impl IntoView {
             Dialog::CreateWikiPage => view! { <WikiDialog page=None /> }.into_any(),
             Dialog::EditWikiPage(page) => view! { <WikiDialog page=Some(page) /> }.into_any(),
             Dialog::Dmx(project, dialog) => view! { <DmxDialogs project dialog /> }.into_any(),
+            Dialog::Files(project, FileDialog::CreateFolder(folder)) => {
+                view! { <FolderDialog project folder /> }.into_any()
+            }
+            Dialog::Files(_, FileDialog::Access(node)) => {
+                view! { <AccessDialog node /> }.into_any()
+            }
+            Dialog::Files(_, FileDialog::Edit(node)) => view! { <EntryDialog node /> }.into_any(),
             Dialog::History(object, fields) => {
                 view! { <HistoryDialog object fields /> }.into_any()
             }
@@ -193,6 +204,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                 | Route::PackingList(_)
                 | Route::Power(_)
                 | Route::Dmx(_)
+                | Route::Files(..)
         )
     };
     let session = use_session();

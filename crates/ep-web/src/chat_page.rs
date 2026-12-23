@@ -12,7 +12,7 @@ use crate::{
     chat::{chat_name, chat_route, excerpt},
     composer::{Composer, Picked},
     format::count,
-    labels::{person_name, time_text},
+    labels::{person_name, present_people, time_text},
     markdown::Markdown,
     media::{outgoing_summary, summary},
     notification::{Permission, is_page_in_use},
@@ -166,13 +166,8 @@ fn ChatRow(chat: ChatTarget, last: Option<ChatMessage>) -> impl IntoView {
 fn NewDirectChat(me: Id) -> impl IntoView {
     let state = app_state();
     let people = Memo::new(move |_| {
-        let account = state.account.read();
-        let others = account
-            .names
-            .iter()
-            .filter(|(id, _)| **id != me && !account.absent.contains_key(id));
-        let mut people: Vec<(Id, String)> = others.map(|(id, name)| (*id, name.clone())).collect();
-        people.sort_by_cached_key(|(id, name)| (name.to_lowercase(), *id));
+        let mut people = present_people(&state.account.read());
+        people.retain(|(id, _)| *id != me);
         people
     });
     let on_change = move |event: ev::Event| {

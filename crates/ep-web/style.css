@@ -561,3 +561,31 @@ a.badge { min-height: 44px; padding: 10px 12px; }
 .message audio, .picked audio { max-width: 100%; }
 .message progress { min-width: 200px; }
 .message-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Dateien im Projekt */
+.place { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.path { display: flex; flex-wrap: wrap; margin: 0; padding: 0; list-style: none; }
+.path li { min-width: 0; }
+.path li::after { content: "/"; padding: 0 8px; color: var(--soft); }
+.path a { display: inline-flex; align-items: center; min-height: 44px; color: var(--soft); }
+.row.entry { flex-wrap: wrap; }
+.entry .row-text { flex: 1 1 260px; min-width: 0; color: inherit; text-decoration: none; }
+.entry a.row-text b { text-decoration: underline; text-underline-offset: 3px; }
+.entry .row-actions, .uploads .row-actions { flex: 0 1 auto; flex-flow: row wrap; }
+.uploads + .hint { margin-bottom: 20px; }
+.uploads { display: grid; gap: 12px; padding-top: 8px; }
+.uploads li { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+.uploads .row-text { flex: 1 1 260px; min-width: 0; }
+.uploads progress { margin-top: 6px; }
+
+/* Fenster „Zugriff“ */
+.access, .access-part, .access-form, .link { display: grid; gap: 12px; }
+.access { gap: 24px; }
+.access .hint { padding-top: 0; }
+.access-form { justify-items: start; padding-top: 12px; }
+.access-form .field { width: 100%; }
+.access .rows .row { padding-inline: 0; }
+.link { padding: 14px 0; border-top: 1px solid var(--line); }
+.link .copy-rows > div { padding: 0; border: 0; }
+.link-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.link-actions p { flex-basis: 100%; }

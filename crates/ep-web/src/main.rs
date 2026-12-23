@@ -24,6 +24,7 @@ mod dialog;
 mod dmx;
 mod emoji;
 mod field_history;
+mod files;
 mod form;
 mod format;
 mod hand_over;
