@@ -86,7 +86,8 @@ pub async fn content_of(data: &Blob) -> Result<FileContent, TransferError> {
     })
 }
 
-async fn read(data: &Blob, start: u64, end: u64) -> Result<Vec<u8>, TransferError> {
+/// Ein Stück der Datei als Bytes.
+pub async fn read(data: &Blob, start: u64, end: u64) -> Result<Vec<u8>, TransferError> {
     let unreadable = |_| TransferError::Unreadable;
     let part = data
         .slice_with_f64_and_f64(start as f64, end as f64)

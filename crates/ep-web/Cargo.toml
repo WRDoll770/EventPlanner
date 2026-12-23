@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 ep-calendar = { path = "../ep-calendar" }
 ep-core = { path = "../ep-core" }
+ep-gdtf = { path = "../ep-gdtf" }
 ep-planner = { path = "../ep-planner" }
 ep-sync = { path = "../ep-sync" }
 ep-version = { path = "../ep-version" }

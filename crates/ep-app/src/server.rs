@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use ep_core::{AttachmentPurpose, Id, ObjectRef};
+use ep_core::{AttachmentPurpose, GdtfFile, Id, ObjectRef};
 use ep_json::{Absence, ServerAnswer, ServerRequest};
 use reqwest::{
     Client, Method, RequestBuilder, Response, StatusCode, Url,
@@ -124,7 +124,7 @@ impl Http {
         self.content(server, session, &path).await
     }
 
-    /// Beginnt, eine Datei aus einem Projekt zu laden.
+    /// Beginnt, eine Datei aus einem Projekt oder der GDTF-Ablage zu laden.
     pub async fn file(
         &self,
         server: &str,
@@ -132,7 +132,11 @@ impl Http {
         file: ObjectRef,
     ) -> Result<Response, AppError> {
         let ObjectRef { project, object } = file;
-        let path = format!("api/files/content?project={project}&entry={object}");
+        let path = if GdtfFile::is_in_library(file) {
+            format!("api/gdtf/content?file={object}")
+        } else {
+            format!("api/files/content?project={project}&entry={object}")
+        };
         self.content(server, session, &path).await
     }
 

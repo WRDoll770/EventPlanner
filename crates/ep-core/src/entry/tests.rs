@@ -708,3 +708,23 @@ fn deleting_a_gdtf_file_needs_its_own_right() {
     let result = server.receive(kim, entry(3, Action::Restore), at(NOON + 1));
     assert!(result.is_ok());
 }
+
+/// Zwei Leute zugleich: Eine lädt hoch, was die andere gerade löscht.
+#[test]
+fn uploader_may_confirm_an_unseen_deletion_of_a_gdtf_file() {
+    let mut server = Server::default();
+    let confirm = |id, person| {
+        Entry::Change(ChangeContent {
+            object: crate::GdtfFile::object(SPOT),
+            action: crate::UnseenDeletion::acknowledge(person),
+            ..change(id, person, NOON, "")
+        })
+    };
+    let alex = person(ALEX, &[Permission::WriteGdtf]);
+    assert!(server.receive(alex, confirm(1, ALEX), at(NOON)).is_ok());
+    let reader = person(KIM, &[Permission::ReadGdtf]);
+    assert_eq!(
+        server.receive(reader, confirm(2, KIM), at(NOON)),
+        Err(Refusal::MissingPermission(Permission::WriteGdtf).into())
+    );
+}

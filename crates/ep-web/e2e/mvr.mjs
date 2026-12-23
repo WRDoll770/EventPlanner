@@ -10,7 +10,7 @@ function crc32(bytes) {
 }
 
 /** Ein ZIP-Archiv mit nicht gepackten Dateien. */
-function zip(files) {
+export function zip(files) {
   const [parts, directory] = [[], []];
   let offset = 0;
   for (const [name, content] of Object.entries(files)) {

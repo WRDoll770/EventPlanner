@@ -1852,6 +1852,7 @@ dependencies = [
  "blake3",
  "ep-core",
  "ep-discovery",
+ "ep-gdtf",
  "ep-json",
  "ep-planner",
  "ep-server",
@@ -1877,6 +1878,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tempfile",
  "tokio",
+ "zip",
 ]
 
 [[package]]
@@ -2051,6 +2053,7 @@ dependencies = [
  "console_error_panic_hook",
  "ep-calendar",
  "ep-core",
+ "ep-gdtf",
  "ep-planner",
  "ep-sync",
  "ep-version",

@@ -1,6 +1,6 @@
 use ep_core::{
-    ChangeContent, DeletedContent, DeletedObject, History, Id, Inventory, NodeKind, ObjectRef,
-    PackingEntry, Project,
+    ChangeContent, DeletedContent, DeletedObject, GdtfFile, History, Id, Inventory, NodeKind,
+    ObjectRef, PackingEntry, Permission, Project,
 };
 use ep_planner::{DeletedPart, Part};
 use ep_web_store::{Account, is_desktop_app};
@@ -10,6 +10,7 @@ use crate::{
     browser::local_time,
     format,
     project_list::{display_name, location_text},
+    rights::may,
     state::{AppState, app_state},
     stock_list::place_text,
     unit_list::unit_name,
@@ -137,6 +138,9 @@ fn row(
         }
     });
     let label = format!("Wiederherstellen: {name}");
+    // In der Ablage steht hier auch, was andere gelöscht haben.
+    let may_write = may(Permission::WriteGdtf);
+    let may_restore = Memo::new(move |_| !GdtfFile::is_in_library(object) || may_write.get());
     view! {
         <li class="row deleted">
             <span class="row-text">
@@ -146,14 +150,19 @@ fn row(
                 {changed}
                 {hint.map(|text| view! { <span class="problem">{text}</span> })}
             </span>
-            <button
-                class="button"
-                aria-label=label
-                disabled=restoring
-                on:click=move |_| restore.run((object, name.clone()))
-            >
-                "Wiederherstellen"
-            </button>
+            <Show when=move || may_restore.get()>
+                <button
+                    class="button"
+                    aria-label=label.clone()
+                    disabled=restoring
+                    on:click={
+                        let name = name.clone();
+                        move |_| restore.run((object, name.clone()))
+                    }
+                >
+                    "Wiederherstellen"
+                </button>
+            </Show>
         </li>
     }
 }
@@ -223,6 +232,14 @@ impl Texts {
                 (unit_name(unit), details, None)
             }
             DeletedContent::WikiPage(page) => (page.title.clone(), "Wiki-Seite".to_owned(), None),
+            DeletedContent::Gdtf(file) => {
+                let size = format::file_size(file.content.size);
+                let details = match file.details.revision.as_str() {
+                    "" => format!("GDTF-Datei, {size}"),
+                    revision => format!("GDTF-Datei „{revision}“, {size}"),
+                };
+                (file.details.title(), details, None)
+            }
             DeletedContent::Packing(entry) => {
                 let project = project_name(entry.object.project);
                 let pieces = format!("{} Stück", entry.quantity);
@@ -301,7 +318,9 @@ fn planned_again(entry: &PackingEntry, inventory: &Inventory) -> Option<String> 
 
 #[cfg(test)]
 mod tests {
-    use ep_core::{Action, FileContent, FileNode, StockItem, StockUnit, Task, WallTime, WikiPage};
+    use ep_core::{
+        Action, FileContent, FileNode, GdtfDetails, StockItem, StockUnit, Task, WallTime, WikiPage,
+    };
 
     use super::*;
 
@@ -459,6 +478,33 @@ mod tests {
                 (name, details)
             );
             assert_eq!(texts.hint, None);
+        }
+    }
+
+    #[test]
+    fn gdtf_files_name_their_version() {
+        let content = FileContent {
+            hash: [1; 32],
+            size: 1_300_000,
+        };
+        for (revision, details) in [
+            ("Neue Räder", "GDTF-Datei „Neue Räder“, 1,3 MB"),
+            ("", "GDTF-Datei, 1,3 MB"),
+        ] {
+            let known = GdtfDetails::new("", "Beispiel", "Spot 1", revision, []).unwrap();
+            let file = GdtfFile {
+                id: GdtfFile::object(content).object,
+                content,
+                details: known,
+                author: GALA,
+                added: deletion(GALA, GALA).timestamp,
+            };
+            let row = row(DeletedContent::Gdtf(file));
+            let texts = Texts::new(&row, &Inventory::default(), &[]);
+            assert_eq!(
+                (texts.name.as_str(), texts.details.as_str()),
+                ("Beispiel Spot 1", details)
+            );
         }
     }
 

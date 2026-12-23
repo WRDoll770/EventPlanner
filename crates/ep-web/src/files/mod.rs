@@ -5,7 +5,8 @@ mod entry_dialog;
 mod uploads;
 
 use ep_core::{
-    Area, FileContent, FileField, FileNode, History, Id, NodeKind, Permission, ProjectFiles,
+    Area, Field, FileContent, FileField, FileNode, History, Id, NodeKind, ObjectRef, Permission,
+    ProjectFiles,
 };
 use ep_web_store::{app, is_desktop_app};
 use leptos::{ev, html, prelude::*, task::spawn_local};
@@ -146,9 +147,9 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                     </Show>
                 </div>
                 <RightsHint area=Area::Files />
-                <DownloadHint />
+                <DownloadHint read=Permission::ReadFiles />
                 <p role="status" class="soft">{move || obstacle(session.connection.get(), session.is_provisional.get())}</p>
-                <UploadList project files />
+                <UploadList project=Some(project) files />
                 {move || {
                     let entries = entries.get();
                     if entries.is_empty() {
@@ -194,8 +195,11 @@ fn read(state: AppState, project: Id) -> ProjectFiles {
 
 /// Erklärt, warum der Knopf zum Herunterladen fehlt.
 #[component]
-fn DownloadHint() -> impl IntoView {
-    let (may_read, may_download) = (may(Permission::ReadFiles), may(Permission::DownloadFiles));
+pub fn DownloadHint(
+    /// Das Recht, die Dateien hier zu sehen.
+    read: Permission,
+) -> impl IntoView {
+    let (may_read, may_download) = (may(read), may(Permission::DownloadFiles));
     view! {
         <Show when=move || may_read.get() && !may_download.get()>
             <p class="rights-hint">
@@ -288,16 +292,7 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
             Some(format!("{time}, {person}"))
         })
     };
-    // Bis dahin lieferte der Server noch die alte Fassung oder gar keine.
-    let is_waiting = Memo::new(move |_| {
-        let field = FileField::Content.of_file();
-        session.on_second.with(|on_second| {
-            state.data.with(|data| {
-                matches!(data, Data::Ready(snapshot)
-                    if snapshot.is_field_waiting(object, &field, on_second))
-            })
-        })
-    });
+    let is_waiting = is_waiting(object, FileField::Content.of_file());
     let (may_write, may_download) = (may(Permission::WriteFiles), may(Permission::DownloadFiles));
     let name = shown_name(&node);
     let version_name = format!("Neue Fassung: {name}");
@@ -322,7 +317,8 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
             </div>
             <div class="row-actions">
                 <Download
-                    node=node.clone()
+                    object
+                    label=format!("Herunterladen: {name}")
                     name=name.clone()
                     is_ready=Memo::new(move |_| is_online.get() && !is_waiting.get())
                 />
@@ -340,6 +336,20 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
             </div>
         </li>
     }
+}
+
+/// Ist der Inhalt eines Feldes noch nicht beim Server? Bis dahin lieferte er noch die
+/// alte Fassung oder gar keine.
+pub fn is_waiting(object: ObjectRef, field: Field) -> Memo<bool> {
+    let (state, session) = (app_state(), use_session());
+    Memo::new(move |_| {
+        session.on_second.with(|on_second| {
+            state.data.with(|data| {
+                matches!(data, Data::Ready(snapshot)
+                    if snapshot.is_field_waiting(object, &field, on_second))
+            })
+        })
+    })
 }
 
 /// Ohne Server gibt es niemanden, für den man freigeben könnte.
@@ -394,10 +404,15 @@ fn EditButton(node: FileNode, name: String) -> impl IntoView {
 }
 
 #[component]
-fn Download(node: FileNode, name: String, is_ready: Memo<bool>) -> impl IntoView {
+pub fn Download(
+    object: ObjectRef,
+    /// Wie ihn ein Vorleseprogramm nennt.
+    label: String,
+    /// So heißt die Datei danach auf dem Gerät.
+    name: String,
+    is_ready: Memo<bool>,
+) -> impl IntoView {
     let state = app_state();
-    let object = node.object;
-    let label = format!("Herunterladen: {name}");
     let may_download = may(Permission::DownloadFiles);
     let is_saving = RwSignal::new(false);
     let save = {
@@ -446,7 +461,7 @@ fn Download(node: FileNode, name: String, is_ready: Memo<bool>) -> impl IntoView
 
 /// Ein Knopf, der die Dateiauswahl öffnet.
 #[component]
-fn Picker(
+pub fn Picker(
     label: &'static str,
     /// Wie ihn ein Vorleseprogramm nennt.
     name: String,
@@ -497,9 +512,14 @@ fn to_vec(list: &web_sys::FileList) -> Vec<web_sys::File> {
         .collect()
 }
 
-/// Was in diesem Projekt gerade hochlädt oder auf eine Antwort wartet.
+/// Was in diesem Projekt oder in der GDTF-Ablage gerade hochlädt oder auf eine Antwort
+/// wartet.
 #[component]
-fn UploadList(project: Id, files: Memo<ProjectFiles>) -> impl IntoView {
+pub fn UploadList(
+    /// `None` steht für die Ablage.
+    project: Option<Id>,
+    files: Memo<ProjectFiles>,
+) -> impl IntoView {
     let state = app_state();
     let own = move || -> Vec<Upload> {
         let all = state.uploads.all.read();
@@ -540,7 +560,7 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
         let goal = upload.goal.clone();
         let name = name.clone();
         move || match goal.get() {
-            Goal::New(None) => None,
+            Goal::New(None) | Goal::Gdtf => None,
             Goal::New(Some(folder)) => {
                 let files = files.read();
                 files
@@ -572,13 +592,18 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
                 "Inzwischen hat jemand anderes eine neue Fassung hochgeladen.".to_owned()
             }
             Status::Gone => "Die Datei wurde inzwischen gelöscht.".to_owned(),
-            Status::Failed(reason) => format!("Nicht hochgeladen. {reason}"),
+            Status::Failed(reason) | Status::Invalid(reason) => {
+                format!("Nicht hochgeladen. {reason}")
+            }
+            Status::AlreadyThere(title) => {
+                format!("Diese Datei gibt es schon in der Ablage, bei „{title}“.")
+            }
         }
     };
     let is_problem = move || {
         !matches!(
             *status.read(),
-            Status::Waiting | Status::Running(_) | Status::Paused
+            Status::Waiting | Status::Running(_) | Status::Paused | Status::AlreadyThere(_)
         )
     };
     let progress = move || match *status.read() {
@@ -596,6 +621,7 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
             let as_new = |node: Option<&FileNode>| {
                 let folder = match (goal.get_untracked(), node) {
                     (Goal::New(folder), _) => folder,
+                    (Goal::Gdtf, _) => None,
                     (Goal::Version(seen), node) => node.map_or(seen.folder, |node| node.folder),
                 };
                 Goal::New(folder)
@@ -616,7 +642,10 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
                 Status::Gone => vec![answer("Als neue Datei", as_new(None))],
                 Status::Failed(_) => vec![answer("Noch einmal", goal.get_untracked())],
                 Status::Paused => vec![answer("Fortsetzen", goal.get_untracked())],
-                Status::Waiting | Status::Running(_) => Vec::new(),
+                Status::Waiting
+                | Status::Running(_)
+                | Status::Invalid(_)
+                | Status::AlreadyThere(_) => Vec::new(),
             }
         }
     };
@@ -647,7 +676,21 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
                 .collect_view()
         }
     };
-    let (pause_label, remove_label) = (format!("Anhalten: {name}"), format!("Abbrechen: {name}"));
+    let pause_label = format!("Anhalten: {name}");
+    // Hier gibt es nichts mehr abzubrechen.
+    let is_over =
+        Memo::new(move |_| matches!(*status.read(), Status::Invalid(_) | Status::AlreadyThere(_)));
+    let remove = move || {
+        if is_over.get() {
+            "Schließen"
+        } else {
+            "Abbrechen"
+        }
+    };
+    let remove_label = {
+        let name = name.clone();
+        move || format!("{}: {name}", remove())
+    };
     view! {
         <li>
             <div class="row-text">
@@ -676,7 +719,7 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
                     aria-label=remove_label
                     on:click=move |_| state.uploads.remove(id)
                 >
-                    "Abbrechen"
+                    {remove}
                 </button>
             </div>
         </li>

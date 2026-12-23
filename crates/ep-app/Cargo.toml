@@ -79,6 +79,7 @@ tauri = { workspace = true, optional = true, features = ["tray-icon"] }
 
 [dev-dependencies]
 blake3 = "1.8.9"
+ep-gdtf = { path = "../ep-gdtf" }
 ep-server = { path = "../ep-server" }
 ep-version = { path = "../ep-version" }
 # Damit baut der Test einen Anmeldedienst nach, so wie in `ep-server`.
@@ -88,3 +89,4 @@ rsa = "0.9.10"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tempfile = "3.27.0"
 tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "test-util", "time"] }
+zip = { version = "9", default-features = false }

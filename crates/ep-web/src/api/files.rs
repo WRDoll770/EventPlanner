@@ -1,7 +1,7 @@
 //! Inhalte von Dateien hoch- und herunterladen. Den Ablauf beschreibt
 //! `docs/server.md`.
 
-use ep_core::{FileContent, Id, ObjectRef};
+use ep_core::{FileContent, GdtfFile, Id, ObjectRef};
 use ep_web_store::{StoreError, app, is_desktop_app};
 use js_sys::{ArrayBuffer, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
@@ -93,11 +93,15 @@ fn read_progress(answer: &JsValue) -> Result<Progress, ApiError> {
     progress.ok_or(ApiError::Unreachable)
 }
 
-/// Hier lädt der Browser eine Datei aus einem Projekt herunter. Gilt nur, solange die
+/// Hier lädt der Browser eine Datei aus einem Projekt oder der GDTF-Ablage herunter. Gilt nur, solange die
 /// Seite mit demselben Hauptserver arbeitet.
 pub fn file_url(file: ObjectRef) -> String {
     let ObjectRef { project, object } = file;
-    let path = format!("api/files/content?project={project}&entry={object}");
+    let path = if GdtfFile::is_in_library(file) {
+        format!("api/gdtf/content?file={object}")
+    } else {
+        format!("api/files/content?project={project}&entry={object}")
+    };
     servers::url(servers::current().as_deref(), &path)
 }
 

@@ -29,6 +29,7 @@ mod field_history;
 mod files;
 mod form;
 mod format;
+mod gdtf_page;
 mod hand_over;
 mod labels;
 mod lan_page;
