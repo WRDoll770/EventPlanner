@@ -69,24 +69,32 @@ impl<'a> Target<'a> {
             let _ = fs::remove_file(folder.join(&name)).await;
             return Err(error);
         }
-        if cfg!(windows) {
-            // So wie ein Browser: Windows warnt dann, bevor es ein Programm startet. Auf
-            // einem Laufwerk, das den Vermerk nicht kennt, fehlt er.
-            let mark = folder.join(format!("{name}:Zone.Identifier"));
-            let _ = fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n").await;
-        }
+        mark_as_foreign(folder, &name).await;
         Ok(name)
     }
 }
 
+/// So wie ein Browser: Windows warnt dann, bevor es ein Programm startet. Auf einem
+/// Laufwerk, das den Vermerk nicht kennt, fehlt er.
+pub async fn mark_as_foreign(folder: &Path, name: &str) {
+    if cfg!(windows) {
+        let mark = folder.join(format!("{name}:Zone.Identifier"));
+        let _ = fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n").await;
+    }
+}
+
+/// `name` und danach dieselben mit Nummer, für den Fall, dass es sie schon gibt.
+pub fn numbered(name: &str) -> impl Iterator<Item = String> {
+    let (stem, extension) = split(name);
+    (1..=MOST_COPIES).map(move |number| match number {
+        1 => name.to_owned(),
+        _ => format!("{stem} ({number}){extension}"),
+    })
+}
+
 /// Legt die erste freie Datei an, ohne je eine vorhandene zu öffnen.
 async fn create(folder: &Path, name: &str) -> io::Result<(File, String)> {
-    let (stem, extension) = split(name);
-    for number in 1..=MOST_COPIES {
-        let name = match number {
-            1 => name.to_owned(),
-            _ => format!("{stem} ({number}){extension}"),
-        };
+    for name in numbered(name) {
         let mut options = OpenOptions::new();
         match options
             .write(true)
@@ -111,7 +119,7 @@ fn split(name: &str) -> (&str, &str) {
 }
 
 /// Ein Name, den jedes Betriebssystem speichern kann und der nie ein Pfad ist.
-fn safe_name(name: &str) -> String {
+pub fn safe_name(name: &str) -> String {
     let name: String = name
         .chars()
         .map(|character| match character {

@@ -10,7 +10,7 @@ const UPDATE = { release: "0.1.0+1766448000", commit: "5d6e7f8" };
 async function openApp(open, context, update) {
   const id = "0".repeat(31) + "7";
   const known = { entries: [], decisions: [], device: id, author: id, may_resolve: false, resolves_in: {}, names: {}, done: true };
-  const answers = { overview: { version: 1, data: 0, place: "local" }, load: known, find_update: update };
+  const answers = { overview: { version: 1, data: 0, place: "local" }, load: known, find_update: update, received: { version: 1, folder: "/Musterordner", files: [] } };
   await context.addInitScript((answers) => {
     window.installs = [];
     window.__TAURI__ = { core: { invoke: (command) => {
@@ -83,6 +83,7 @@ scenario("Solange eine Datei hochlädt, ist „Update“ gesperrt", async ({ ope
       load: () => ({ ...known, entries }),
       load_local: () => ({ ...known, entries: [] }),
       find_update: () => update,
+      received: () => ({ version: 1, folder: "/Musterordner", files: [] }),
     };
     // Auf alles andere kommt nie eine Antwort, auch nicht beim Hochladen.
     window.__TAURI__ = { core: { invoke: (command, args) => {

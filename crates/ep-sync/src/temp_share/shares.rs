@@ -207,6 +207,7 @@ impl Share {
             files: self.files.clone(),
             password,
             duration_ms,
+            has_checksums: true,
         })
     }
 
@@ -539,6 +540,7 @@ impl Shares {
             | ServerMessage::Refused { .. }
             | ServerMessage::Ended { .. }
             | ServerMessage::Read { .. }
+            | ServerMessage::Checksum { .. }
             | ServerMessage::LocalAddress { .. }
             | ServerMessage::Fault { .. }
             | ServerMessage::Unknown => {}

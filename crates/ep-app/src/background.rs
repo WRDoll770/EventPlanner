@@ -207,7 +207,7 @@ pub fn watch(app: AppHandle) {
                 awake = stay_awake().ok();
             }
             let is_hidden = app.state::<Background>().0.load(Ordering::SeqCst);
-            if is_hidden && !backend.is_sharing() {
+            if is_hidden && !backend.is_sharing() && !block_on(backend.is_loading()) {
                 app.exit(0);
             }
         }
@@ -221,7 +221,7 @@ fn stay_awake() -> Result<KeepAwake, keepawake::Error> {
         .idle(true)
         // GNOME beachtet nur dies, wenn es den Rechner von selbst schlafen legt.
         .sleep(cfg!(target_os = "linux"))
-        .reason("Jemand lädt eine geteilte Datei")
+        .reason("Eine geteilte Datei wird übertragen")
         .app_name(TITLE)
         .app_reverse_domain("io.github.wrdoll770.eventplanner")
         .create()

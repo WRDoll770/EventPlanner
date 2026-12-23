@@ -32,6 +32,7 @@ mod preview;
 mod project;
 mod project_files;
 mod project_model;
+mod received_copy;
 mod share;
 mod stock;
 mod temp_share;
@@ -97,6 +98,7 @@ pub use project_files::{
     ParseFileContentError, ProjectFiles, is_file_change,
 };
 pub use project_model::{ModelField, ModelPlacement, ModelStart, ParseModelError, ProjectModel};
+pub use received_copy::{CopyStep, FoundCopy, is_due, step_when_due};
 pub use share::{
     AccessDenied, Displaced, DisplacedReason, FileTree, LinkAccess, LinkProtection, MergedEntry,
     PasswordCheck, PersonShare, ShareLink, SharingDenied, TreeError,

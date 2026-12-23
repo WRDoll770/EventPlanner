@@ -292,6 +292,17 @@ impl Http {
         Ok(())
     }
 
+    /// Die Adresse des Anmeldedienstes. `None`, wenn keiner eingerichtet ist oder der
+    /// Server sie noch nicht nennt.
+    pub async fn login_service(&self, server: &str) -> Result<Option<String>, AppError> {
+        #[derive(Deserialize)]
+        struct ServerInfo {
+            login_service: Option<String>,
+        }
+        let info: ServerInfo = self.get(server, None, "api/server").await?;
+        Ok(info.login_service)
+    }
+
     /// Wer mit `session` angemeldet ist, mit den Namen aller Personen. `None`,
     /// solange die Person ihr temporäres Passwort noch ersetzen muss.
     pub async fn account(

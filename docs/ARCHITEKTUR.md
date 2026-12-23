@@ -165,6 +165,18 @@ Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Beide Codes fü
 - Ob eine Firewall blockiert, kann die App nicht sicher feststellen. Der Hinweis dazu steht da, bis ein anderes Gerät durchgekommen ist.
 - Seite, Downloads und Bremse für Passwörter kommen aus `crates/ep-share-relay`, das auch der Hauptserver benutzt.
 
+**Empfangen mit der Desktop-App:** Sie lädt über denselben Link wie ein Browser und braucht dafür kein Konto. Was sie empfängt, gehört zum Rechner.
+
+- **Fortsetzen:** Nach einem Abbruch oder Neustart geht es dort weiter, wo es aufhörte. Kennt der Absender die Datei nur noch in einer anderen Fassung, lädt sie von vorn. Gilt der Link 10 Minuten lang nicht, hält die App an und wartet auf die Person. Wer denselben Link mit einer neuen Adresse einfügt, setzt damit fort.
+- **Prüfen:** Das Originalgerät berechnet auf Anfrage die Prüfsumme (`blake3`) jedes Blocks von 256 MiB. Die App vergleicht am Ende alles, was auf der Festplatte steht. Ab dem ersten falschen Block lädt sie einmal neu, danach meldet sie den Fehler.
+- **Name:** Bis dahin heißt die Datei `event-planner-<Kennung>.teil`. Erst danach bekommt sie ihren Namen, und nie überschreibt sie eine andere.
+- **Vorübergehend behalten:** Ist die Zeit um, löscht die App ihre Kopie, auch wenn sie zwischendurch aus war. Vorher vergleicht sie den Inhalt mit dem Empfangenen. Ist er verändert, entscheidet die Person. Die Regel steht in `crates/ep-core/src/received_copy.rs`. Kopien an anderen Orten kennt die App nicht.
+
+**Verschlüsselt zwischen zwei Apps:** Der direkte Zugang spricht auf demselben Anschluss für Browser unverschlüsselt und für Apps TLS 1.3. Beide Seiten leiten aus dem Link je einen Schlüssel ab und prüfen den der anderen. So beweist jede, dass sie den Link kennt, und er selbst geht nie unverschlüsselt durchs Netz.
+
+- Antwortet unter `http://` etwas, das nicht verschlüsseln kann, etwa ein Hauptserver ohne HTTPS, fragt die App erst nach. Bis dahin hat sie den Link nicht verraten. Nur bei einer Adresse auf demselben Rechner fragt sie nicht.
+- Grenze: Öffnet jemand denselben Link im Browser über `http://`, kann ein Mithörender ihn dabei lesen. Danach kann er selbst laden und sich auch gegenüber einer App ausgeben. Aufgezeichnete Übertragungen zwischen Apps bleiben trotzdem unlesbar.
+
 **Zugang:** Der Link enthält ein zufälliges Geheimnis mit mindestens 128 Bit, dazu auf Wunsch ein Passwort. Er öffnet nur diese Dateien und gibt am temporären Server sonst keinen Zugriff. Die Seite dahinter zeigt Name, Größe, Absender und eine [Vorschau](server.md#vorschau). Bilder und Videos holt erst der Browser dazu, damit Link-Vorschauen in Messengern nichts laden.
 
 **Ende:** Voreingestellt ist 1 Stunde. Danach beginnen keine neuen Downloads, laufende dürfen fertig werden. Bricht einer nach dem Ablauf ab, lässt er sich erst fortsetzen, wenn der Absender verlängert. „Beenden“ bricht alles sofort ab.

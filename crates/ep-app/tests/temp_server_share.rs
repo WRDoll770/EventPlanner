@@ -16,8 +16,8 @@ use ep_app::{Backend, LocalNetwork, OwnNetwork, WebFile, WebFiles};
 use ep_core::{Action, Field, Id, JoinState, Project, SwitchTimes, Value};
 use ep_discovery::SearchError;
 use ep_json::{
-    Account, DeviceDecision, Place, ServerAnswer, ServerRequest, Snapshot, TempServerState,
-    WriteRequest,
+    Account, DeviceDecision, Place, ReceiveAnswer, ReceiveRequest, ReceivedState, ServerAnswer,
+    ServerRequest, Snapshot, TempServerState, WriteRequest,
 };
 use ep_store::Store;
 use ep_sync::temp_share::{
@@ -550,6 +550,41 @@ async fn a_phone_without_an_account_loads_through_the_pc_and_reaches_nothing_els
         until_gone(&address, link).await;
     }
     assert_eq!(load(&address, secret).await.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn another_app_receives_and_checks_what_a_guest_shares() {
+    let mut team = Team::new(true).await;
+    team.go_offline().await;
+    let film = content(5 * MIB + 7);
+    let link = team.alex.share("Film.mov", &film).await;
+    let address = team.alex.local_address().await;
+
+    let folder = TempDir::new().unwrap();
+    let data = folder.path().join("daten");
+    let downloads = folder.path().join("Downloads");
+    let app = Backend::open(&data, WebFiles::default()).await.unwrap();
+    let request = ReceiveRequest {
+        link: format!("{address}{}", link.path()),
+        password: None,
+        keep_ms: None,
+        may_be_unencrypted: false,
+    };
+    let answer = app.receive(request, &downloads).await.unwrap();
+    assert_eq!(answer, ReceiveAnswer::Started);
+    let finishing = async {
+        let mut seen = 0;
+        loop {
+            let now = app.received(seen, &downloads).await;
+            if now.files[0].state == ReceivedState::Done {
+                return;
+            }
+            seen = now.version;
+        }
+    };
+    timeout(PATIENCE, finishing).await.expect("nicht fertig");
+    let loaded = fs::read(downloads.join("Film.mov")).unwrap();
+    assert!(loaded == film, "falscher Inhalt");
 }
 
 #[tokio::test]
