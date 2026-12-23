@@ -35,3 +35,20 @@ await shows("Diese App");
 await shows("Gerade nicht bekannt");
 location.hash = "#/";
 await shows("Winterklang");
+
+// Gleich nach dem Setzen schließt der Test die App, während der Speicher noch zwei
+// Sekunden beschäftigt ist. Trotzdem darf der Startpunkt nicht fehlen, siehe `find.js`.
+await openModels();
+await click("Modell öffnen");
+await until("Viewer", () => document.querySelector(".mv.ready"));
+await storedModels(false, async (models, finished) => {
+  const keys = await finished(models.getAllKeys());
+  await finished(models.delete(keys.find((key) => key.endsWith("/start"))));
+});
+check("Startpunkt ist noch da", !(await storedModels(false, (models, finished) => finished(models.getAllKeys()))).some((key) => key.endsWith("/start")));
+let isBusy = false;
+storedModels(false, async (models, finished) => {
+  for (const end = Date.now() + 2000; Date.now() < end;) isBusy = (await finished(models.count())) > 0;
+});
+await until("Speicher beschäftigt", () => isBusy);
+await click("Hier starten");
