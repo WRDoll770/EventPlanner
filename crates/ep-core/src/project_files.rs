@@ -69,6 +69,8 @@ pub enum FileField {
 }
 
 impl FileField {
+    pub const ALL: [Self; 3] = [Self::Name, Self::Folder, Self::Content];
+
     /// Das Feld einer Datei, zum Beispiel um einen Konflikt zuzuordnen.
     pub fn of_file(self) -> Field {
         Field::new(match self {
@@ -178,7 +180,10 @@ impl FileNode {
 
     /// Auch für Gelöschtes. Dazu kommt, wann der Eintrag zuletzt einsortiert
     /// wurde.
-    fn from_state(object: ObjectRef, state: &ObjectState<'_>) -> Option<(Self, Timestamp)> {
+    pub(crate) fn from_state(
+        object: ObjectRef,
+        state: &ObjectState<'_>,
+    ) -> Option<(Self, Timestamp)> {
         if object.object == object.project {
             return None;
         }

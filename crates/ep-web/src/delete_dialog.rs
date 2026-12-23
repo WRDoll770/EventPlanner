@@ -1,5 +1,6 @@
 use ep_core::{
-    Action, ChatMessage, History, ObjectRef, Project, StockItem, StockUnit, Task, WikiPage,
+    Action, ChatMessage, FileNode, History, NodeKind, ObjectRef, Project, ProjectFiles, StockItem,
+    StockUnit, Task, WikiPage,
 };
 use leptos::{prelude::*, task::spawn_local};
 
@@ -7,6 +8,7 @@ use crate::{
     browser::go_to,
     chat::{chat_route, excerpt},
     dialog::DialogFrame,
+    files::shown_name,
     format::count,
     media::summary,
     project_list::display_name,
@@ -25,6 +27,27 @@ impl Deletion {
             Self::Task(project, task) => Task::object(*project, task.id),
             Self::WikiPage(page) => WikiPage::object(page.id),
             Self::Message(message) => ChatMessage::object(message.id),
+            Self::File { node, .. } => node.object,
+        }
+    }
+
+    pub fn of_file(files: &ProjectFiles, node: FileNode) -> Self {
+        let id = node.object.object;
+        Self::File {
+            place: files.tree.parent_of(id),
+            inside: files.delete(id).len().saturating_sub(1),
+            node,
+        }
+    }
+
+    /// Was alles zu löschen ist.
+    fn actions(&self, history: &History) -> Vec<(ObjectRef, Action)> {
+        match self {
+            Self::File { node, .. } => {
+                let ObjectRef { project, object } = node.object;
+                ProjectFiles::from_history(history, project).delete(object)
+            }
+            _ => on(self.object(), vec![Action::Delete]),
         }
     }
 
@@ -40,6 +63,12 @@ impl Deletion {
             Self::WikiPage(page) => WikiPage::find(history, page.id).map(Self::WikiPage),
             // Nachrichten ändern sich nie, nur der Server berichtigt manchmal die Zeit.
             Self::Message(message) => ChatMessage::find(history, message.id).map(|_| self.clone()),
+            Self::File { node, .. } => {
+                let ObjectRef { project, object } = node.object;
+                let files = ProjectFiles::from_history(history, project);
+                let now = files.nodes.get(&object)?.clone();
+                Some(Self::of_file(&files, now))
+            }
         }
     }
 
@@ -51,6 +80,8 @@ impl Deletion {
             Self::Task(..) => "Aufgabe löschen?",
             Self::WikiPage(_) => "Wiki-Seite löschen?",
             Self::Message(_) => "Nachricht löschen?",
+            Self::File { node, .. } if node.kind == NodeKind::Folder => "Ordner löschen?",
+            Self::File { .. } => "Datei löschen?",
         }
     }
 
@@ -62,6 +93,7 @@ impl Deletion {
             Self::Task(_, task) => task.title.clone(),
             Self::WikiPage(page) => page.title.clone(),
             Self::Message(message) => excerpt(&summary(message)),
+            Self::File { node, .. } => shown_name(node),
         }
     }
 
@@ -73,6 +105,7 @@ impl Deletion {
             Self::Task(..) | Self::WikiPage(_) => {
                 " Unter „Gelöschtes“ kannst du sie wiederherstellen."
             }
+            Self::File { .. } => " Unter „Gelöschtes“ kannst du das rückgängig machen.",
             Self::Message(_) => {
                 " Wiederherstellen lässt sie sich nicht. Im gespeicherten Verlauf auf dem Server \
                  und den Geräten bleibt der Text erhalten, Dateien löscht der Server nach einigen Tagen."
@@ -99,6 +132,11 @@ impl Deletion {
                 1 => "Eine andere Seite verlinkt noch darauf.".to_owned(),
                 pages => format!("{pages} andere Seiten verlinken noch darauf."),
             },
+            Self::File { inside: 0, .. } => "Das gilt für alle im Projekt.".to_owned(),
+            Self::File { inside, .. } => format!(
+                "Mit dem Ordner verschwindet für alle auch, was darin liegt: {}.",
+                count(*inside as i64, "Eintrag", "Einträge")
+            ),
             Self::Message(_) => "Danach ist sie in keinem Chat mehr zu sehen.".to_owned(),
         }
     }
@@ -111,6 +149,7 @@ impl Deletion {
             Self::Unit(unit) => Route::StockItem(unit.material),
             Self::Task(project, _) => Route::Project(*project),
             Self::WikiPage(_) => Route::Wiki,
+            Self::File { node, place, .. } => Route::Files(node.object.project, *place),
             Self::Message(message) => match state.chat.me() {
                 Some(me) => chat_route(message.chat_for(me)),
                 None => Route::Chat,
@@ -140,7 +179,7 @@ pub fn DeleteDialog(deletion: Deletion) -> impl IntoView {
                 .write(|history| match shown.refreshed(history) {
                     // Schon in einem anderen Tab gelöscht.
                     None => Ok(Vec::new()),
-                    Some(now) if now == shown => Ok(on(shown.object(), vec![Action::Delete])),
+                    Some(now) if now == shown => Ok(shown.actions(history)),
                     Some(now) => Err(Box::new(now)),
                 })
                 .await;
