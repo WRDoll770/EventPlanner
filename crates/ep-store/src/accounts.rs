@@ -139,7 +139,7 @@ impl Store {
              WHERE name_key = ?",
         )
         .bind(name.key())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.pool.acquire().await?)
         .await?
         .map(|row| read_login(&row))
         .transpose()
@@ -186,7 +186,7 @@ impl Store {
              JOIN local_logins ON account = local_admin
              JOIN accounts ON id = account",
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.pool.acquire().await?)
         .await?
         .map(|row| read_login(&row))
         .transpose()
@@ -350,7 +350,7 @@ impl Store {
              ORDER BY expires_at DESC LIMIT 1",
         )
         .bind(id_blob(account))
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.pool.acquire().await?)
         .await?;
         row.map(|row| {
             let session: &[u8] = row.try_get("token_hash")?;
@@ -443,7 +443,7 @@ impl Store {
     /// dürfen erst nach einer neuen wieder etwas.
     pub async fn revoked_oidc_accounts(&self) -> Result<Vec<Id>, StoreError> {
         sqlx::query("SELECT account FROM oidc_logins WHERE checked_at = 0")
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *self.pool.acquire().await?)
             .await?
             .iter()
             .map(|row| read_id(row, "account"))
@@ -496,7 +496,7 @@ impl Store {
         )
         .bind(token.as_slice())
         .bind(millis(now))
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.pool.acquire().await?)
         .await?;
         let Some(row) = row else {
             return Ok(None);

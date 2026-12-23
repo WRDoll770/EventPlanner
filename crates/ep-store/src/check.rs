@@ -42,7 +42,7 @@ impl Store {
         self.data_state().await?;
         self.temp_server(WallTime::from_unix_millis(0)).await?;
         if let Some(row) = sqlx::query("SELECT secret FROM own_key")
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *self.pool.acquire().await?)
             .await?
         {
             read_key(&row, "secret")?;
@@ -53,7 +53,7 @@ impl Store {
     async fn check_file(&self) -> Result<(), StoreError> {
         // Liefert „ok“ oder je Zeile einen Fehler. Der erste reicht.
         let detail: String = sqlx::query_scalar("PRAGMA integrity_check(1)")
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *self.pool.acquire().await?)
             .await?;
         if detail != "ok" {
             return Err(StoreError::Corrupt { detail });
@@ -61,7 +61,7 @@ impl Store {
         // Verweise prüft `integrity_check` nicht. Fehlt zum Beispiel das Konto
         // des lokalen Admins, wäre die Einrichtung geschlossen, aber niemand Admin.
         if let Some(row) = sqlx::query("PRAGMA foreign_key_check")
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *self.pool.acquire().await?)
             .await?
         {
             let (table, parent): (&str, &str) = (row.try_get("table")?, row.try_get("parent")?);
@@ -73,14 +73,18 @@ impl Store {
     }
 
     async fn check_entries(&self) -> Result<(), StoreError> {
-        let mut rows = sqlx::query("SELECT * FROM changes").fetch(&self.pool);
+        let mut connection = self.pool.acquire().await?;
+        let mut rows = sqlx::query("SELECT * FROM changes").fetch(&mut *connection);
         while let Some(row) = rows.try_next().await? {
             read_change(&row)?;
         }
-        let mut rows = sqlx::query("SELECT * FROM decisions").fetch(&self.pool);
+        drop(rows);
+        let mut rows = sqlx::query("SELECT * FROM decisions").fetch(&mut *connection);
         while let Some(row) = rows.try_next().await? {
             read_decision(&row)?;
         }
+        drop(rows);
+        drop(connection);
         let mut last = 0;
         while let Some(confirmation) = self.confirmations_after(last, PAGE).await?.last() {
             last = confirmation.place.number;
@@ -102,7 +106,7 @@ impl Store {
             "SELECT id, name, name_key, password_hash, temporary
              FROM local_logins JOIN accounts ON id = account",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.pool.acquire().await?)
         .await?;
         for row in &logins {
             // Der Server sucht Konten über `name_key`.
@@ -117,7 +121,7 @@ impl Store {
              FROM app_passwords JOIN accounts ON id = app_passwords.account
              LEFT JOIN oidc_logins ON id = oidc_logins.account",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.pool.acquire().await?)
         .await?;
         for row in &app_passwords {
             read_app_password(row)?;
@@ -129,14 +133,14 @@ impl Store {
              FROM calendar_links JOIN accounts ON id = calendar_links.account
              LEFT JOIN oidc_logins ON id = oidc_logins.account",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.pool.acquire().await?)
         .await?;
         for row in &calendar_links {
             read_owner(row)?;
         }
 
         let shares = sqlx::query("SELECT project, entry, account FROM file_shares")
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *self.pool.acquire().await?)
             .await?;
         for row in &shares {
             for column in ["project", "entry", "account"] {
@@ -145,34 +149,34 @@ impl Store {
         }
 
         let links = sqlx::query("SELECT * FROM file_links")
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *self.pool.acquire().await?)
             .await?;
         for row in &links {
             read_link(row)?;
         }
 
         let uploads = sqlx::query("SELECT * FROM uploaded_contents")
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *self.pool.acquire().await?)
             .await?;
         for row in &uploads {
             read_upload(row)?;
         }
 
         let refusals = sqlx::query("SELECT * FROM refusals")
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *self.pool.acquire().await?)
             .await?;
         for row in &refusals {
             refusals::read_row(row)?;
         }
 
         for row in &sqlx::query("SELECT state FROM chat_mutes")
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *self.pool.acquire().await?)
             .await?
         {
             read_state::<Mutes>(row)?;
         }
         for row in &sqlx::query("SELECT state FROM chat_reads")
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *self.pool.acquire().await?)
             .await?
         {
             read_state::<ReadMarks>(row)?;

@@ -38,7 +38,7 @@ impl Store {
         let created_at: Option<i64> =
             sqlx::query_scalar("SELECT created_at FROM calendar_links WHERE account = ?")
                 .bind(id_blob(account))
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *self.pool.acquire().await?)
                 .await?;
         Ok(created_at.map(|millis| WallTime::from_unix_millis(millis.unsigned_abs())))
     }
@@ -64,7 +64,7 @@ impl Store {
         let row = sqlx::query(owner_query!("calendar_links", "token_hash", "token_hash"))
             .bind(token.as_slice())
             .bind(millis(confirmed_after))
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *self.pool.acquire().await?)
             .await?;
         row.as_ref().map(read_owner).transpose()
     }

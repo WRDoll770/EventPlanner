@@ -17,7 +17,7 @@ impl Store {
         let row = sqlx::query(
             "SELECT * FROM server_lists ORDER BY promotions DESC, revision DESC LIMIT 1",
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.pool.acquire().await?)
         .await?;
         row.map(|row| Ok(read_list(&row)?.list)).transpose()
     }
@@ -25,7 +25,7 @@ impl Store {
     /// Alle Serverlisten, die älteste zuerst.
     pub async fn server_lists(&self) -> Result<Vec<SignedServerList>, StoreError> {
         sqlx::query("SELECT * FROM server_lists ORDER BY promotions, revision")
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *self.pool.acquire().await?)
             .await?
             .iter()
             .map(read_list)
