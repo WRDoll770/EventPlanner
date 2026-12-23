@@ -31,6 +31,10 @@ fn main() {
             "share",
             "extend_share",
             "end_share",
+            "received",
+            "choose_receive_folder",
+            "receive",
+            "act_on_received",
             "answer_closing",
             "show_notification",
         ]);

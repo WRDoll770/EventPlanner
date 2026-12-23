@@ -8,8 +8,8 @@ use std::{
 
 use ep_core::{Area, ContentPurpose, Id, ObjectRef, Preview, StockItem, SwitchTimes, WallTime};
 use ep_json::{
-    Answer, DecideRequest, DeviceDecision, Link, Overview, Place, ServerAnswer, ServerRequest,
-    WriteRequest, decode_decision,
+    Answer, DecideRequest, DeviceDecision, Link, Overview, Place, ReceiveAnswer, ReceiveRequest,
+    Received, ReceivedAction, ServerAnswer, ServerRequest, WriteRequest, decode_decision,
 };
 use ep_sync::{
     Fault,
@@ -30,6 +30,7 @@ use crate::{
     download,
     identity::Identity,
     pass,
+    receive::Receiver,
     saved::{Login, Saved, SavedAccount},
     server::{Http, read_content},
     temp_server::{Setup, TempServer, TempServerOverview},
@@ -67,6 +68,7 @@ struct Shared {
     browser_login: Mutex<Option<oneshot::Sender<()>>>,
     website: WebFiles,
     network: Arc<dyn LocalNetwork>,
+    receiver: Receiver,
 }
 
 struct Current {
@@ -152,6 +154,7 @@ impl Backend {
             browser_login: Mutex::default(),
             website,
             network,
+            receiver: Receiver::start(folder),
         });
         let online = match &saved {
             Saved::Server {
@@ -657,9 +660,9 @@ impl Backend {
         self.sharing(ShareClient::is_busy).await.unwrap_or(false)
     }
 
-    /// Lädt gerade jemand etwas von diesem Rechner?
+    /// Lädt gerade jemand etwas von diesem Rechner, oder kommt hier etwas an?
     pub async fn is_loading(&self) -> bool {
-        self.sharing(ShareClient::is_loading).await.unwrap_or(false)
+        self.0.receiver.is_loading() || self.sharing(ShareClient::is_loading).await.unwrap_or(false)
     }
 
     /// Siehe [`ShareClient::ask_to_close`].
@@ -667,6 +670,31 @@ impl Backend {
         self.sharing(|shares| shares.ask_to_close(asks))
             .await
             .unwrap_or(false)
+    }
+
+    /// Siehe [`Receiver::overview`]. Alles zum Empfangen geht ohne Konto und gehört
+    /// deshalb zum Rechner.
+    pub async fn received(&self, seen: u64, downloads: &Path) -> Received {
+        self.0.receiver.overview(seen, downloads).await
+    }
+
+    /// Siehe [`Receiver::use_folder`].
+    pub fn receive_into(&self, folder: PathBuf) -> Result<(), AppError> {
+        self.0.receiver.use_folder(folder)
+    }
+
+    /// Siehe [`Receiver::receive`].
+    pub async fn receive(
+        &self,
+        request: ReceiveRequest,
+        downloads: &Path,
+    ) -> Result<ReceiveAnswer, AppError> {
+        self.0.receiver.receive(request, downloads).await
+    }
+
+    /// Siehe [`Receiver::act`].
+    pub async fn act_on_received(&self, id: &str, action: ReceivedAction) -> Result<(), AppError> {
+        self.0.receiver.act(id, action).await
     }
 
     async fn sharing<T>(&self, use_it: impl FnOnce(&ShareClient) -> T) -> Result<T, AppError> {

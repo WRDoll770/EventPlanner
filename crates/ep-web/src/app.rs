@@ -28,6 +28,7 @@ use crate::{
     project_page::{ProjectPage, Tab},
     protection::ProtectionHint,
     quantity_dialog::QuantityDialog,
+    receive::{DeleteChangedQuestion, ReceivePage, Receiving},
     refused::RefusedHint,
     route::Route,
     session::{Connection, Session, use_session},
@@ -53,6 +54,7 @@ pub fn App() -> impl IntoView {
     let state = AppState::start(use_session());
     provide_context(state);
     provide_context(Sharing::start(use_session()));
+    provide_context(Receiving::start(state));
     let route = RwSignal::new(current_route());
     let listener = window_event_listener(ev::hashchange, move |_| route.set(current_route()));
     on_cleanup(move || listener.remove());
@@ -134,6 +136,7 @@ pub fn App() -> impl IntoView {
                         Route::Conflicts => view! { <ConflictPage /> }.into_any(),
                         Route::Deleted => view! { <DeletedList /> }.into_any(),
                         Route::Share => view! { <SharePage /> }.into_any(),
+                        Route::Receive => view! { <ReceivePage /> }.into_any(),
                         Route::People => view! { <PeoplePage /> }.into_any(),
                         Route::LoginService => view! { <LoginServicePage /> }.into_any(),
                         Route::Backups => view! { <BackupsPage /> }.into_any(),
@@ -183,6 +186,7 @@ pub fn App() -> impl IntoView {
             Dialog::HandOver => view! { <HandOverDialog /> }.into_any(),
             Dialog::Delete(deletion) => view! { <DeleteDialog deletion /> }.into_any(),
         })}
+        <DeleteChangedQuestion />
         <CloseQuestion />
         <div class="notice" role="status">{move || state.notice.get()}</div>
     }
@@ -221,6 +225,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
     } = session;
     let sharing = use_sharing();
     let on_share = move || route.get() == Route::Share;
+    let on_receive = move || route.get() == Route::Receive;
     // Was gerade läuft, bleibt erreichbar, auch wenn das Recht inzwischen fehlt.
     let shows_share = Memo::new(move |_| session.may_share() || !sharing.shares.read().is_empty());
     // Am eigenen PC ist das der Weg zu den Geräten, auch ohne Admin-Rechte. Sonst
@@ -280,6 +285,18 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                         "Kurz teilen"
                     </a>
                 </Show>
+                {is_desktop_app()
+                    .then(|| {
+                        view! {
+                            <a
+                                href=Route::Receive.to_string()
+                                class:on=on_receive
+                                aria-current=move || on_receive().then_some("page")
+                            >
+                                "Empfangen"
+                            </a>
+                        }
+                    })}
                 {state
                     .chat
                     .me()

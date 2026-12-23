@@ -88,7 +88,25 @@ struct Request {
     link: Link,
     file: usize,
     chunk: Chunk,
+    wanted: Wanted,
     answer: oneshot::Sender<Part>,
+}
+
+/// Was das Gerät zu einem Teil einer Datei schicken soll.
+#[derive(Clone, Copy, Debug)]
+pub enum Wanted {
+    Content,
+    /// Nur die Prüfsumme, siehe [`ServerMessage::Checksum`].
+    Checksum,
+}
+
+impl Request {
+    const fn message(&self, number: u64) -> ServerMessage {
+        match self.wanted {
+            Wanted::Content => ServerMessage::read(number, self.link, self.file, self.chunk),
+            Wanted::Checksum => ServerMessage::checksum(number, self.link, self.file, self.chunk),
+        }
+    }
 }
 
 /// Die Antwort des Geräts auf eine Anforderung.
@@ -232,8 +250,7 @@ impl<O: Owner> Relay<O> {
         let remaining = share.remaining(now());
         for (number, request) in &state.requests {
             if request.link == link {
-                let read = ServerMessage::read(*number, link, request.file, request.chunk);
-                let _ = device.sender.send(read);
+                let _ = device.sender.send(request.message(*number));
             }
         }
         Some(Ok(remaining))
@@ -315,6 +332,11 @@ impl<O: Owner> Relay<O> {
             .filter(|(_, share)| share.belongs_to(account))
             .map(|(link, _)| *link)
             .collect()
+    }
+
+    /// Alle Tempshares, auch abgelaufene.
+    pub fn all_links(&self) -> Vec<Link> {
+        self.state().shares.keys().copied().collect()
     }
 
     /// Beendet einen Tempshare auf Wunsch des Absenders. Fremde bleiben, wie sie
@@ -430,6 +452,57 @@ impl<O: Owner> Relay<O> {
             .shares
             .get(&link)
             .map(|share| Arc::clone(&share.previews))
+    }
+
+    /// Prüft, ob jemand die Prüfsumme dieses Teils erfahren darf.
+    ///
+    /// Ein Teil über das Ende hinaus käme beim Absender als kaputte Datei an.
+    pub fn check_checksum(
+        &self,
+        link: Link,
+        file: usize,
+        part: Chunk,
+        password: PasswordCheck,
+    ) -> Result<(), NotAvailable> {
+        let state = self.state();
+        let share = state.shares.get(&link).ok_or(NotAvailable::NotFound)?;
+        let end = part.start.checked_add(part.length);
+        let size = share.files.get(file).map(|file| file.stamp.size);
+        if !end.zip(size).is_some_and(|(end, size)| end <= size) {
+            return Err(NotAvailable::NotFound);
+        }
+        Ok(lock(&share.rules).check_checksum(password)?)
+    }
+
+    /// Fragt das Gerät. Ist es gerade weg, bekommt es die Frage, sobald es sich wieder
+    /// meldet.
+    pub fn request(
+        self: &Arc<Self>,
+        link: Link,
+        file: usize,
+        chunk: Chunk,
+        wanted: Wanted,
+    ) -> Pending<O> {
+        let (answer, waiting) = oneshot::channel();
+        let mut state = self.state();
+        let number = state.next_number();
+        // Fehlt der Tempshare, ist er beendet, und `waiting` meldet das sofort.
+        if let Some(share) = state.shares.get(&link) {
+            let request = Request {
+                link,
+                file,
+                chunk,
+                wanted,
+                answer,
+            };
+            share.tell(request.message(number));
+            state.requests.insert(number, request);
+        }
+        Pending {
+            relay: Arc::clone(self),
+            number,
+            answer: waiting,
+        }
     }
 
     /// Prüft, ob gerade ein Download beginnen darf, und hält einen Platz frei. Eine
@@ -576,25 +649,8 @@ impl<O: Owner> Slot<O> {
     /// Fordert ein Stück an. Ist das Gerät gerade weg, bekommt es die Anforderung,
     /// sobald es sich wieder meldet.
     pub fn request(&self, chunk: Chunk) -> Pending<O> {
-        let (answer, waiting) = oneshot::channel();
-        let mut state = self.relay.state();
-        let number = state.next_number();
-        // Fehlt der Tempshare, ist er beendet, und `waiting` meldet das sofort.
-        if let Some(share) = state.shares.get(&self.link) {
-            share.tell(ServerMessage::read(number, self.link, self.file, chunk));
-            let request = Request {
-                link: self.link,
-                file: self.file,
-                chunk,
-                answer,
-            };
-            state.requests.insert(number, request);
-        }
-        Pending {
-            relay: Arc::clone(&self.relay),
-            number,
-            answer: waiting,
-        }
+        self.relay
+            .request(self.link, self.file, chunk, Wanted::Content)
     }
 
     fn tell(&self, message: ServerMessage) {

@@ -22,6 +22,14 @@ Unter „Kurz teilen“ gibst du Dateien per QR-Code weiter, solange du an einem
 - **Netz weg:** Die App verbindet sich von selbst neu, und die Links gelten weiter. Downloads gehen weiter, wenn sie nach höchstens 60 Sekunden zurück ist.
 - **Ruhezustand:** Solange jemand lädt, schläft der Rechner nicht von selbst ein. Klappst du ihn zu, kann er trotzdem einschlafen.
 
+## Geteilte Dateien empfangen
+
+Unter „Empfangen“ fügst du den Link ein, den du über „Kurz teilen“ bekommen hast, und wählst einen Ordner. Ein Konto oder ein Server ist dafür nicht nötig.
+
+- **Abbruch:** Die App lädt von selbst weiter, auch nach einem Neustart. Bis eine Datei ganz da und geprüft ist, endet ihr Name auf `.teil`.
+- **Nur vorübergehend behalten:** Nach der gewählten Zeit löscht die App ihre Kopie. War sie dann aus, holt sie das beim nächsten Start nach. Hast du die Datei verändert, fragt sie vorher. Was du woandershin kopiert hast, bleibt.
+- **Im selben Netz:** Zwischen zwei Apps ist die Übertragung verschlüsselt. Geht das unter einer Adresse nicht, fragt die App, bevor sie etwas überträgt.
+
 ## Fertige Pakete
 
 GitHub baut sie nach jeder Änderung an `main`, für Linux und Windows auch bei jedem Pull Request. Sie hängen 14 Tage lang unten auf der Seite des jeweiligen Laufs unter [Desktop-App](https://github.com/WRDoll770/EventPlanner/actions/workflows/desktop.yml). Zum Herunterladen musst du bei GitHub angemeldet sein.
@@ -58,6 +66,8 @@ cargo run -p ep-app --features window,custom-protocol --example click_test
 
 - `src/backend.rs` beantwortet alles, was die Oberfläche von der App braucht, und startet den Abgleich mit `ep-sync`.
 - Das Senden beim Teilen steht in `crates/ep-sync/src/client/temp_share.rs`. `src/direct_share.rs` bietet dieselben Dateien im lokalen Netz selbst an, mit den Seiten aus `ep-share-relay`.
+- `src/entrance.rs` nimmt dabei auf einem Anschluss Browser und, verschlüsselt, andere Apps an.
+- `src/receive.rs` empfängt: `receive/source.rs` spricht mit dem Absender, `receive/loading.rs` lädt und prüft, `receive/copies.rs` löscht fällige Kopien, `receive/record.rs` ist die Liste auf der Festplatte.
 - `src/workspace.rs` liest und schreibt eine Datenbank mit `ep-store`. Jedes Konto hat eine eigene.
 - `src/background.rs` teilt mit geschlossenem Fenster weiter und hält den Rechner wach.
 - `src/browser_login.rs` wartet auf die Anmeldung im Browser und nimmt den Einmalcode entgegen.
@@ -69,7 +79,7 @@ cargo run -p ep-app --features window,custom-protocol --example click_test
 - `src/saved.rs` merkt sich Server und Anmeldung.
 - `src/notification.rs` zeigt Benachrichtigungen des Betriebssystems und meldet, ob jemand sie anklickt. Unter Windows und macOS erscheinen sie nur in der installierten App unter ihrem Namen.
 - `src/window.rs` öffnet das Fenster und verbindet es mit dem Speicher.
-- `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern, über die App mit dem gewählten Server arbeiten, dessen Anmeldung im Browser öffnen, ausgewählte Dateien teilen, Dateien aus dem Chat bei den Downloads speichern und benachrichtigen. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.
+- `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern, über die App mit dem gewählten Server arbeiten, dessen Anmeldung im Browser öffnen, ausgewählte Dateien teilen, geteilte Dateien in einen ausgewählten Ordner laden, Dateien aus dem Chat bei den Downloads speichern und benachrichtigen. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.
 - Sprachnachrichten aufnehmen hängt vom System ab. `Info.plist` und `Entitlements.plist` erlauben es unter macOS, nachdem die Person gefragt wurde. Unter Linux fehlt es je nach WebKitGTK, dann sagt die App das.
 - `tauri.conf.json` verbietet der Oberfläche fremde Skripte und Zugriffe aufs Netz.
 
@@ -86,6 +96,7 @@ cargo run -p ep-app --features window,custom-protocol --example click_test
 | `event-planner.db` | Alles, was ohne Server entstanden ist |
 | `event-planner-<Konto>.db` | Die Daten eines Kontos und der geheime Schlüssel dieses Geräts |
 | `verbindung.json` | Gewählter Server, beide Hauptserver, falls es zwei gibt, Konto und Cookie der Anmeldung. Unter macOS und Linux darf nur dein Benutzerkonto sie lesen, unter Windows schützt sie der Ordner deines Benutzers. |
+| `empfangen.json` | Was die App empfängt und wann sie es löscht. Solange eine Datei lädt, stehen dort auch ihr Link und der Zugang nach einem Passwort. Geschützt wie `verbindung.json` |
 | `geraet.json` | Kennung des Rechners für das Arbeiten ohne Server |
 | `lokale-geraete-….json` | Nur am [temporären Server](../../docs/TEMPORAERER-SERVER.md): welche Geräte dieser PC angenommen, abgelehnt oder gesperrt hat |
 

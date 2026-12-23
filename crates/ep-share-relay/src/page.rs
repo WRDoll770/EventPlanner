@@ -7,12 +7,12 @@ use axum::{
     extract::{Path, State, rejection::FormRejection},
     http::{
         HeaderMap, HeaderValue, StatusCode,
-        header::{CONTENT_RANGE, RETRY_AFTER},
+        header::{ACCEPT, CONTENT_RANGE, CONTENT_TYPE, RETRY_AFTER},
     },
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use ep_core::PasswordCheck;
-use ep_sync::temp_share::{Link, limits};
+use ep_sync::temp_share::{Link, SharedPage, SharedPageFile, limits};
 use serde::Deserialize;
 
 use crate::{
@@ -43,9 +43,35 @@ pub async fn show<H: Host>(
         Some(overview) => {
             let password = relay.check_access(link, access_from(&headers));
             let is_open = !overview.needs_password || password == PasswordCheck::Correct;
+            if wants_json(&headers) {
+                return as_json(overview, is_open);
+            }
             page(StatusCode::OK, &overview_html(link, &overview, is_open, ""))
         }
     }
+}
+
+/// Browser nennen immer auch HTML.
+fn wants_json(headers: &HeaderMap) -> bool {
+    headers
+        .get(ACCEPT)
+        .is_some_and(|accept| accept.as_bytes() == SharedPage::MEDIA_TYPE.as_bytes())
+}
+
+fn as_json(overview: Overview, is_open: bool) -> Response {
+    let files = overview.files.into_iter();
+    let page = SharedPage {
+        sender: overview.sender,
+        files: files
+            .map(|file| SharedPageFile {
+                name: file.name,
+                size: file.stamp.size,
+            })
+            .collect(),
+        needs_password: !is_open,
+    };
+    let headers = [(CONTENT_TYPE, SharedPage::MEDIA_TYPE)];
+    (headers, page.to_json()).into_response()
 }
 
 #[derive(Deserialize)]

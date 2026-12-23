@@ -21,6 +21,7 @@ mod identity;
 mod join;
 mod link;
 mod mdns;
+mod share;
 
 pub use desk::{Changes, JoinDesk, JoiningDevice};
 pub use follow::{Change, Follower};
@@ -30,3 +31,4 @@ pub use host::Host;
 pub use identity::{Identity, IdentityError};
 pub use join::{JoinFailed, PcStream, join};
 pub use mdns::{Announcer, Browser, SearchError, Sighting};
+pub use share::{accept_recipient, recipient_config};

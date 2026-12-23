@@ -2,7 +2,8 @@ use std::{collections::BTreeSet, io, path::PathBuf, time::Duration};
 
 use ep_core::{Id, ObjectRef};
 use ep_json::{
-    Answer, DecideRequest, DeviceDecision, Overview, ServerAnswer, ServerRequest, WriteRequest,
+    Answer, DecideRequest, DeviceDecision, Overview, ReceiveAnswer, ReceiveRequest, Received,
+    ReceivedAction, ServerAnswer, ServerRequest, WriteRequest,
 };
 use ep_sync::temp_share::{ChosenFiles, Link, ShareOverview};
 use tauri::{
@@ -73,6 +74,9 @@ pub struct System {
     /// Lässt die Person Dateien aussuchen und wartet darauf. `None` heißt
     /// abgebrochen.
     pub choose_files: fn(&WebviewWindow) -> Option<Vec<PathBuf>>,
+    /// Lässt die Person einen Ordner aussuchen und wartet darauf. `None` heißt
+    /// abgebrochen.
+    pub choose_folder: fn(&WebviewWindow) -> Option<PathBuf>,
 }
 
 /// Der Text eines Fehlers geht so an die Person vor dem Bildschirm.
@@ -379,6 +383,57 @@ async fn end_share(app: AppHandle, data: State<'_, Data>, link: Link) -> Reply<(
     text(data.backend(&app).await?.end_share(link).await)
 }
 
+/// Wartet, bis sich beim Empfangen etwas geändert hat.
+#[tauri::command]
+async fn received(
+    app: AppHandle,
+    data: State<'_, Data>,
+    system: State<'_, System>,
+    seen: u64,
+) -> Reply<Received> {
+    let downloads = (system.downloads)(&app).map_err(|error| error.to_string())?;
+    Ok(data.backend(&app).await?.received(seen, &downloads).await)
+}
+
+/// Öffnet das Fenster des Systems zum Auswählen eines Ordners. Selbst einen nennen
+/// kann die Oberfläche nicht.
+#[tauri::command]
+async fn choose_receive_folder(
+    app: AppHandle,
+    window: WebviewWindow,
+    data: State<'_, Data>,
+    system: State<'_, System>,
+) -> Reply<()> {
+    let choose = system.choose_folder;
+    let choosing = tauri::async_runtime::spawn_blocking(move || choose(&window));
+    match choosing.await.map_err(|error| error.to_string())? {
+        Some(folder) => text(data.backend(&app).await?.receive_into(folder)),
+        None => Ok(()),
+    }
+}
+
+#[tauri::command]
+async fn receive(
+    app: AppHandle,
+    data: State<'_, Data>,
+    system: State<'_, System>,
+    request: ReceiveRequest,
+) -> Reply<ReceiveAnswer> {
+    let downloads = (system.downloads)(&app).map_err(|error| error.to_string())?;
+    let backend = data.backend(&app).await?;
+    text(backend.receive(request, &downloads).await)
+}
+
+#[tauri::command]
+async fn act_on_received(
+    app: AppHandle,
+    data: State<'_, Data>,
+    id: String,
+    action: ReceivedAction,
+) -> Reply<()> {
+    text(data.backend(&app).await?.act_on_received(&id, action).await)
+}
+
 /// Was die Person geantwortet hat, als die App vor dem Schließen gefragt hat.
 #[tauri::command]
 async fn answer_closing(app: AppHandle, answer: CloseAnswer) -> Reply<()> {
@@ -426,6 +481,14 @@ pub fn app() -> Builder<Wry> {
             // Auf diesen Systemen sind es immer normale Pfade.
             let paths = chosen.into_iter().filter_map(|file| file.into_path().ok());
             Some(paths.collect())
+        },
+        choose_folder: |window| {
+            let dialog = window
+                .dialog()
+                .file()
+                .set_title("Ordner für empfangene Dateien");
+            let chosen = dialog.set_parent(window).blocking_pick_folder()?;
+            chosen.into_path().ok()
         },
     })
 }
@@ -498,6 +561,10 @@ pub fn app_with(system: System) -> Builder<Wry> {
             share,
             extend_share,
             end_share,
+            received,
+            choose_receive_folder,
+            receive,
+            act_on_received,
             answer_closing,
             show_notification,
         ])

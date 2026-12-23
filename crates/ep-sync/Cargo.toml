@@ -15,6 +15,7 @@ workspace = true
 # Datenbank und lässt sich auch für die Website übersetzen.
 client = [
     "frames",
+    "dep:blake3",
     "dep:ep-store",
     "dep:futures-util",
     "dep:getrandom",
@@ -27,7 +28,7 @@ client = [
 # Einzelne Nachrichten auf einer Verbindung im lokalen Netz.
 frames = ["dep:tokio"]
 # Das Protokoll zwischen den beiden Hauptservern.
-peer = ["client", "dep:blake3"]
+peer = ["client"]
 
 [dependencies]
 ed25519-dalek = "3.0.0"

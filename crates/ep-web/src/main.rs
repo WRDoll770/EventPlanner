@@ -53,6 +53,7 @@ mod project_page;
 mod protection;
 mod push;
 mod quantity_dialog;
+mod receive;
 mod recorder;
 mod refused;
 mod rights;

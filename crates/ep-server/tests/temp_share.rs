@@ -18,11 +18,12 @@ use std::{
 use common::{ALEX, KIM, PATIENCE, Server, eventually, http, noise};
 use ep_core::{FileStamp, Permission, WallTime};
 use ep_sync::temp_share::{
-    DeviceMessage, DownloadResult, Link, OfferedFile, PATH, PartHeader, ReadProblem, Refusal,
-    ServerMessage, ShareKey, limits,
+    CHECKSUM_BLOCK, DeviceMessage, DownloadResult, Link, OfferedFile, PATH, PartHeader,
+    ReadProblem, Refusal, ServerMessage, ShareKey, SharedPage, limits,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpSocket, TcpStream},
@@ -141,7 +142,17 @@ impl Sender {
                         continue;
                     };
                     let message = ServerMessage::from_json(&text).unwrap();
-                    if let ServerMessage::Read {
+                    if let ServerMessage::Checksum {
+                        request,
+                        file,
+                        start,
+                        length,
+                        ..
+                    } = message
+                    {
+                        let file = files.lock().unwrap()[file].clone();
+                        let _ = parts.send(checksum(&file, request, start, length));
+                    } else if let ServerMessage::Read {
                         request,
                         file,
                         start,
@@ -278,6 +289,21 @@ fn answer(file: &File, request: u64, start: u64, length: u64) -> Message {
     let end = (start + length).min(file.size);
     let content = file.content.read(start, end.saturating_sub(start));
     Message::binary(header.frame(&content))
+}
+
+/// Hier genügt etwas, das nur zu genau diesen Bytes passt. Echt rechnen App und Website.
+fn checksum_of(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+fn checksum(file: &File, request: u64, start: u64, length: u64) -> Message {
+    let answer = answer(file, request, start, length);
+    let Message::Binary(frame) = &answer else {
+        return answer;
+    };
+    let header = PartHeader::decode(frame).unwrap();
+    let content = &frame[PartHeader::LENGTH..];
+    Message::binary(header.frame(&checksum_of(content)))
 }
 
 fn key(number: u8) -> ShareKey {
@@ -625,6 +651,71 @@ async fn running_download_may_finish_after_expiry() {
     sender.allowed.add_permits(1000);
     let (content, is_complete) = download.read().await;
     assert!(is_complete && content == file.all());
+}
+
+#[tokio::test]
+async fn apps_can_read_the_list_and_compare_checksums() {
+    let file = File::new("Film.mov", 3 * MIB + 5);
+    let (server, mut sender) = start(std::slice::from_ref(&file)).await;
+    let address = server.socket_address();
+    let link = key(1).link();
+    sender.offer(&key(1), HOUR, Some("Nebel"));
+    sender.answer().await.unwrap();
+
+    let json = [("Accept", SharedPage::MEDIA_TYPE)];
+    let list = async |headers: &[(&str, &str)]| {
+        let reply = get(address, &link.path(), headers).await;
+        assert_eq!(reply.status, 200);
+        SharedPage::from_json(&reply.text().await).unwrap()
+    };
+    let before = list(&json).await;
+    assert!(before.needs_password);
+    let shown: Vec<_> = before.files.iter().map(|f| (&*f.name, f.size)).collect();
+    assert_eq!(
+        (before.sender.as_str(), shown),
+        ("Alex", vec![("Film.mov", file.size)])
+    );
+    let path = |start, length| {
+        let file = first_file(link);
+        format!("{file}/checksum?start={start}&length={length}")
+    };
+    assert_eq!(get(address, &path(0, MIB), &[]).await.status, 403);
+
+    let form = [("Content-Type", "application/x-www-form-urlencoded")];
+    let entered = request(address, "POST", &link.path(), &form, "password=Nebel").await;
+    let cookie = entered.headers["set-cookie"].split(';').next().unwrap();
+    let open = [("Cookie", cookie)];
+    assert!(!list(&[json[0], open[0]]).await.needs_password);
+
+    let download = get(address, &first_file(link), &open).await;
+    let tag = download.headers["etag"].clone();
+    let (content, _) = download.read().await;
+    let half = 2 * MIB as usize;
+    for (start, length, part) in [
+        (0, 2 * MIB, &content[..half]),
+        (2 * MIB, MIB + 5, &content[half..]),
+    ] {
+        let reply = get(address, &path(start, length), &open).await;
+        assert_eq!((reply.status, &reply.headers["etag"]), (200, &tag));
+        assert_eq!(reply.text().await, hex(&checksum_of(part)));
+    }
+    let too_long = path(0, CHECKSUM_BLOCK + 1);
+    let other_file = path(0, MIB).replace("/0/", "/1/");
+    let without_range = format!("{}/checksum", first_file(link));
+    // Darüber hinaus gäbe es beim Absender eine falsche Warnung.
+    let past_the_end = path(3 * MIB, 6);
+    let overflowing = path(u64::MAX, 2);
+    for wrong in [
+        path(0, 0),
+        too_long,
+        past_the_end,
+        overflowing,
+        other_file,
+        without_range,
+    ] {
+        let status = get(address, &wrong, &open).await.status;
+        assert_eq!(status, 404, "{wrong}");
+    }
 }
 
 #[tokio::test]

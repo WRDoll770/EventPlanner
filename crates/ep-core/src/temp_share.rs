@@ -150,8 +150,23 @@ impl TempShare {
         Ok(Download::new(file, range))
     }
 
+    /// Darf jemand mit diesem Passwort die Prüfsumme der Datei erfahren?
+    ///
+    /// Das geht auch noch nach dem Ablauf, denn ein Download darf dann fertig werden
+    /// und braucht sie zum Vergleichen. Den Inhalt kann daraus niemand ablesen.
+    pub fn check_checksum(&self, password: PasswordCheck) -> Result<(), TempShareDenied> {
+        if self.ended {
+            return Err(TempShareDenied::Ended);
+        }
+        self.check_password(password)
+    }
+
     fn check_start(&self, now: WallTime, password: PasswordCheck) -> Result<(), TempShareDenied> {
         self.check_active(now)?;
+        self.check_password(password)
+    }
+
+    const fn check_password(&self, password: PasswordCheck) -> Result<(), TempShareDenied> {
         match password {
             _ if !self.needs_password => Ok(()),
             PasswordCheck::Correct => Ok(()),

@@ -10,6 +10,7 @@ mod background;
 mod browser_login;
 mod direct_share;
 mod download;
+mod entrance;
 mod error;
 mod identity;
 mod lan_projects;
@@ -18,6 +19,7 @@ mod local_network;
 #[cfg(feature = "window")]
 mod notification;
 mod pass;
+mod receive;
 mod saved;
 mod server;
 mod temp_server;

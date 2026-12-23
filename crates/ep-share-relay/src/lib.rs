@@ -8,6 +8,7 @@
 //! Dateinamen, Links und Schlüssel gehören nicht ins Protokoll.
 
 pub mod attachment;
+mod checksum;
 mod download;
 pub mod link_page;
 mod page;
@@ -24,14 +25,18 @@ use axum::{
 };
 use ep_core::{Id, WallTime};
 
+pub use checksum::checksum;
 pub use download::download;
 pub use page::{enter_password, show};
-pub use relay::{ConnectionId, Device, Part, PasswordGate, Relay, ToDevice};
+pub use relay::{ConnectionId, Device, Part, PasswordGate, Relay, ToDevice, Wanted};
 
 /// Die Seite hinter einem Link. Dazu gehören [`show`] und [`enter_password`].
 pub const PAGE: &str = "/s/{link}";
 /// Eine Datei daraus, siehe [`download`].
 pub const FILE: &str = "/s/{link}/{file}";
+
+/// Prüfsumme eines Teils davon, siehe [`checksum`](checksum()).
+pub const CHECKSUM: &str = "/s/{link}/{file}/checksum";
 
 /// Wer etwas teilt.
 pub trait Owner: Send + Sync + 'static {

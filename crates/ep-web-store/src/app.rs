@@ -9,6 +9,7 @@ use ep_json::{
 };
 pub use ep_json::{
     DeviceDecision, LanWebsite, Link, LocalBrowser, LocalDevice, LocalDeviceState, Overview, Place,
+    ReceiveAnswer, ReceiveRequest, Received, ReceivedAction, ReceivedFile, ReceivedState,
     ServerAnswer, ServerRequest, TempServer, TempServerState,
 };
 use ep_sync::temp_share::{self, ChosenFiles, ShareOverview, millis};
@@ -190,6 +191,28 @@ pub async fn extend_share(link: temp_share::Link, duration: Duration) -> Result<
 /// Beendet das Teilen, falls es noch läuft, und nimmt es aus der Liste.
 pub async fn end_share(link: temp_share::Link) -> Result<(), StoreError> {
     call("end_share", json!({ "link": link })).await
+}
+
+/// Wartet, bis sich beim Empfangen seit der Nummer `seen` etwas geändert hat. Bei 0
+/// kommt die Antwort sofort.
+pub async fn received(seen: u64) -> Result<Received, StoreError> {
+    call("received", json!({ "seen": seen })).await
+}
+
+/// Öffnet das Fenster des Systems zum Auswählen eines Ordners. Den neuen Ordner meldet
+/// danach [`received`].
+pub async fn choose_receive_folder() -> Result<(), StoreError> {
+    call("choose_receive_folder", json!({})).await
+}
+
+/// Lädt alles, was hinter einem Link steckt.
+pub async fn receive(request: &ReceiveRequest) -> Result<ReceiveAnswer, StoreError> {
+    call("receive", json!({ "request": request })).await
+}
+
+/// `id` stammt aus [`ReceivedFile::id`].
+pub async fn act_on_received(id: &str, action: ReceivedAction) -> Result<(), StoreError> {
+    call("act_on_received", json!({ "id": id, "action": action })).await
 }
 
 /// Antwort auf die Frage, ob die App wirklich zugehen soll.

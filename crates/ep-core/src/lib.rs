@@ -30,6 +30,7 @@ mod plugin;
 mod preview;
 mod project;
 mod project_files;
+mod received_copy;
 mod share;
 mod stock;
 mod temp_share;
@@ -91,6 +92,7 @@ pub use project_files::{
     FileContent, FileField, FileName, FileNameError, FileNode, FileVersion, NodeKind,
     ParseFileContentError, ProjectFiles, is_file_change,
 };
+pub use received_copy::{CopyStep, FoundCopy, is_due, step_when_due};
 pub use share::{
     AccessDenied, Displaced, DisplacedReason, FileTree, LinkAccess, LinkProtection, MergedEntry,
     PasswordCheck, PersonShare, ShareLink, SharingDenied, TreeError,

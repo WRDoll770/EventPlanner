@@ -394,6 +394,7 @@ impl Shares {
             | ServerMessage::Refused { .. }
             | ServerMessage::Ended { .. }
             | ServerMessage::Read { .. }
+            | ServerMessage::Checksum { .. }
             | ServerMessage::LocalAddress { .. }
             | ServerMessage::Fault { .. }
             | ServerMessage::Unknown => {}
