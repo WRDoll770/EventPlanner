@@ -6,6 +6,7 @@
 mod connection;
 mod entry;
 mod snapshot;
+mod temp_server;
 mod write;
 
 pub use connection::{Link, Overview, Place, ServerAnswer, ServerRequest};
@@ -14,4 +15,5 @@ pub use entry::{
     encode_decision,
 };
 pub use snapshot::{Account, Snapshot};
+pub use temp_server::{DeviceDecision, LocalDevice, LocalDeviceState, TempServer, TempServerState};
 pub use write::{Answer, DecideRequest, WriteRequest};

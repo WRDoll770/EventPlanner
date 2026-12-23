@@ -17,6 +17,9 @@ fn main() {
             "trust_new_server",
             "load_local",
             "hand_over",
+            "decide_device",
+            "kick_all_devices",
+            "ask_temp_server",
             "show_notification",
         ]);
         let attributes = tauri_build::Attributes::new().app_manifest(commands);

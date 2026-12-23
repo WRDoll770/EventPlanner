@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::TempServer;
+
 /// Womit die App gerade arbeitet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +34,7 @@ pub enum Place {
         link: Link,
         /// Woran der Abgleich scheitert, falls die Person davon wissen muss.
         problem: Option<String>,
+        temp_server: TempServer,
     },
 }
 

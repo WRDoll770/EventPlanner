@@ -56,6 +56,7 @@ fn show(place: &Place, session: Session) -> bool {
         is_admin,
         link,
         problem,
+        temp_server,
         ..
     } = place
     else {
@@ -67,6 +68,7 @@ fn show(place: &Place, session: Session) -> bool {
     session.server.set(server.clone());
     session.is_admin.set(*is_admin);
     session.problem.set(problem.clone());
+    session.temp_server.set(temp_server.clone());
     session.connection.set(match link {
         Link::Connecting => Connection::Connecting,
         Link::Online => Connection::Online,

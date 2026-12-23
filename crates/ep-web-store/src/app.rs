@@ -7,7 +7,10 @@ use ep_json::{
     Account, Answer, DecideRequest, DecisionEntry, Snapshot, SyncState, WriteRequest, decode,
     decode_decision, encode_decision,
 };
-pub use ep_json::{Link, Overview, Place, ServerAnswer, ServerRequest};
+pub use ep_json::{
+    DeviceDecision, Link, LocalDevice, LocalDeviceState, Overview, Place, ServerAnswer,
+    ServerRequest, TempServer, TempServerState,
+};
 use js_sys::{Function, JSON, Promise, Reflect};
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
@@ -78,6 +81,23 @@ pub async fn load_local() -> Result<Snapshot, StoreError> {
 /// Übergibt Projekte dieses Rechners an das angemeldete Konto.
 pub async fn hand_over(projects: &BTreeSet<Id>) -> Result<(), StoreError> {
     call("hand_over", json!({ "projects": texts(projects) })).await
+}
+
+/// Entscheidet, ob ein Gerät an diesem PC hereindarf. `device` stammt aus
+/// [`LocalDevice::id`].
+pub async fn decide_device(device: &str, decision: DeviceDecision) -> Result<(), StoreError> {
+    let arguments = json!({ "device": device, "decision": decision });
+    call("decide_device", arguments).await
+}
+
+/// Trennt alle Geräte von diesem PC. Wer wieder herein will, muss neu anfragen.
+pub async fn kick_all_devices() -> Result<(), StoreError> {
+    call("kick_all_devices", json!({})).await
+}
+
+/// Fragt den temporären Server noch einmal, etwa nach einer Ablehnung.
+pub async fn ask_temp_server() -> Result<(), StoreError> {
+    call("ask_temp_server", json!({})).await
 }
 
 pub(crate) async fn load(account: Option<Id>) -> Result<Snapshot, StoreError> {

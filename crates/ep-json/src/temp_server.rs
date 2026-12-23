@@ -1,0 +1,60 @@
+//! Was Oberfläche und Desktop-App über den temporären Server austauschen.
+
+use serde::{Deserialize, Serialize};
+
+/// Wie es ohne Hauptserver weitergeht.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TempServer {
+    pub state: TempServerState,
+    /// Über wen an diesem PC entschieden wird oder schon entschieden ist.
+    pub devices: Vec<LocalDevice>,
+}
+
+/// Was die App gerade am temporären Server tut.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TempServerState {
+    #[default]
+    Unused,
+    /// Dieser PC ist eingesprungen.
+    Hosting,
+    /// Es klappt gerade nicht, mit Grund.
+    Failed(String),
+    Searching,
+    /// Die Anfrage liegt am PC und ist noch offen.
+    Waiting,
+    Connected,
+    /// Der PC lässt dieses Gerät nicht herein, mit Grund.
+    Refused(String),
+}
+
+/// Ein Gerät, das an diesem PC angefragt hat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalDevice {
+    pub id: String,
+    /// Name der Person nach dem Ausweis des Geräts.
+    pub name: String,
+    pub state: LocalDeviceState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalDeviceState {
+    Requested,
+    Accepted,
+    Rejected,
+    Blocked,
+}
+
+/// Was die Person am PC mit einem Gerät tut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceDecision {
+    Accept,
+    /// Lehnt eine Anfrage ab oder wirft ein angenommenes Gerät raus.
+    Reject,
+    Block,
+    Unblock,
+}

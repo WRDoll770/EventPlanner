@@ -53,5 +53,23 @@ const address = document.querySelector(".fresh-login code").textContent;
 check(`Adresse ${address}`, address === SERVER);
 location.hash = "#/keycloak";
 await shows(`Das geht nur im Browser. Öffne dort ${SERVER}`);
+
+// Dieser PC meldet sich beim Server kurz nach der Anmeldung.
+location.hash = "#/temporaerer-server";
+await shows("Noch ist kein PC festgelegt.");
+await until("dieser PC", () => {
+  if (document.body.innerText.includes("(dieser PC)")) return true;
+  [...document.querySelectorAll("button")].find((e) => e.textContent === "Liste aktualisieren")?.click();
+});
+document.querySelector("main input[type=radio]").click();
+document.querySelector("main input[type=checkbox]").click();
+await click("Speichern");
+await shows("Der PC von Kim ist festgelegt. Damit");
+// Hier hat niemand angefragt. Die Aufrufe kommen trotzdem in der App an.
+const invoke = window.__TAURI__.core.invoke;
+const refusal = await invoke("decide_device", { device: "7".repeat(32), decision: "accept" }).then(() => "erlaubt", String);
+check(`Annahme ohne Anfrage: ${refusal}`, refusal.includes("Anfrage"));
+await invoke("kick_all_devices", {});
+await invoke("ask_temp_server", {});
 location.hash = "#/";
 await shows("Winterklang");
