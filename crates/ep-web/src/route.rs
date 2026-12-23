@@ -39,6 +39,8 @@ pub enum Route {
     Backups,
     /// Das eigene Konto.
     Account,
+    /// Welcher Stand der App und des Servers läuft.
+    Version,
     Unknown,
 }
 
@@ -57,6 +59,7 @@ impl Route {
             None if path == "keycloak" => Self::LoginService,
             None if path == "backups" => Self::Backups,
             None if path == "konto" => Self::Account,
+            None if path == "version" => Self::Version,
             Some(("projekte", rest)) => match rest.split_once('/') {
                 None => rest.parse().map_or(Self::Unknown, Self::Project),
                 Some((id, "packliste")) => id.parse().map_or(Self::Unknown, Self::PackingList),
@@ -103,6 +106,7 @@ impl fmt::Display for Route {
             Self::LoginService => f.write_str("#/keycloak"),
             Self::Backups => f.write_str("#/backups"),
             Self::Account => f.write_str("#/konto"),
+            Self::Version => f.write_str("#/version"),
         }
     }
 }
@@ -135,6 +139,7 @@ mod tests {
             Route::People,
             Route::Backups,
             Route::Account,
+            Route::Version,
         ] {
             assert_eq!(Route::parse(&route.to_string()), route);
         }

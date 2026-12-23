@@ -36,6 +36,7 @@ use crate::{
     temp_share::{CloseQuestion, SharePage, Sharing, use_sharing},
     theme::ThemeChoice,
     unit_dialog::UnitDialog,
+    version_page::{VersionLink, VersionPage},
     wiki_dialog::WikiDialog,
     wiki_history::WikiHistory,
     wiki_list::WikiList,
@@ -127,6 +128,7 @@ pub fn App() -> impl IntoView {
                         Route::LoginService => view! { <LoginServicePage /> }.into_any(),
                         Route::Backups => view! { <BackupsPage /> }.into_any(),
                         Route::Account => view! { <AccountPage /> }.into_any(),
+                        Route::Version => view! { <VersionPage /> }.into_any(),
                         Route::Unknown => view! { <UnknownPage /> }.into_any(),
                     },
                 }}
@@ -301,6 +303,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
             </nav>
             <StorageStatus />
             <ThemeChoice />
+            <VersionLink route />
         </header>
     }
 }

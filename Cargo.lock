@@ -1855,6 +1855,7 @@ dependencies = [
  "ep-server",
  "ep-store",
  "ep-sync",
+ "ep-version",
  "getrandom 0.4.4",
  "keepawake",
  "notify-rust",
@@ -1947,6 +1948,7 @@ dependencies = [
  "ep-discovery",
  "ep-store",
  "ep-sync",
+ "ep-version",
  "futures-util",
  "getrandom 0.4.4",
  "humantime",
@@ -2020,6 +2022,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ep-version"
+version = "0.1.0"
+
+[[package]]
 name = "ep-web"
 version = "0.1.0"
 dependencies = [
@@ -2028,6 +2034,7 @@ dependencies = [
  "ep-core",
  "ep-planner",
  "ep-sync",
+ "ep-version",
  "ep-web-store",
  "futures-channel",
  "futures-util",

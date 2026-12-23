@@ -20,6 +20,7 @@ mod sync;
 mod temp_server;
 mod temp_share;
 mod update;
+mod version;
 mod website;
 
 pub use auth::{OidcSettings, SetupCode, watch_oidc_logins};
