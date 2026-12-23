@@ -1,6 +1,6 @@
 use ep_core::{
-    ChangeContent, DeletedContent, DeletedObject, History, Id, Inventory, ObjectRef, PackingEntry,
-    Project,
+    ChangeContent, DeletedContent, DeletedObject, History, Id, Inventory, NodeKind, ObjectRef,
+    PackingEntry, Project,
 };
 use ep_planner::{DeletedPart, Part};
 use ep_web_store::{Account, is_desktop_app};
@@ -228,6 +228,30 @@ impl Texts {
                 let details = format!("Aufgabe in {}{done}", project_name(*project));
                 (task.title.clone(), details, None)
             }
+            DeletedContent::File {
+                node,
+                inside,
+                in_deleted_folder,
+            } => {
+                let project = project_name(node.object.project);
+                let details = match (node.kind, inside) {
+                    (NodeKind::File(Some(content)), _) => {
+                        format!("Datei in {project}, {}", format::file_size(content.size))
+                    }
+                    (NodeKind::File(None), _) => format!("Datei in {project}"),
+                    (NodeKind::Folder, 0) => format!("Ordner in {project}"),
+                    (NodeKind::Folder, inside) => format!(
+                        "Ordner in {project}, kommt mit {} darin zurück",
+                        format::count(*inside as i64, "Eintrag", "Einträgen")
+                    ),
+                };
+                let hint = in_deleted_folder.then(|| {
+                    "Der Ordner darüber ist auch gelöscht. Bis er zurück ist, liegt das hier auf \
+                     der obersten Ebene."
+                        .to_owned()
+                });
+                (node.name.clone(), details, hint)
+            }
             DeletedContent::Other => {
                 let project = project_name(deleted.object.object().project);
                 let (label, name) = deleted.part.as_ref().map_or(("Eintrag", None), |part| {
@@ -271,7 +295,7 @@ fn planned_again(entry: &PackingEntry, inventory: &Inventory) -> Option<String> 
 
 #[cfg(test)]
 mod tests {
-    use ep_core::{Action, StockItem, StockUnit, Task, WallTime, WikiPage};
+    use ep_core::{Action, FileContent, FileNode, StockItem, StockUnit, Task, WallTime, WikiPage};
 
     use super::*;
 
@@ -429,6 +453,48 @@ mod tests {
                 (name, details)
             );
             assert_eq!(texts.hint, None);
+        }
+    }
+
+    #[test]
+    fn files_say_what_comes_back_and_where() {
+        let content = FileContent {
+            hash: [1; 32],
+            size: 1_300_000,
+        };
+        for (kind, inside, details) in [
+            (NodeKind::File(Some(content)), 0, "Datei in Gala, 1,3 MB"),
+            (NodeKind::File(None), 0, "Datei in Gala"),
+            (NodeKind::Folder, 0, "Ordner in Gala"),
+            (
+                NodeKind::Folder,
+                1,
+                "Ordner in Gala, kommt mit 1 Eintrag darin zurück",
+            ),
+            (
+                NodeKind::Folder,
+                3,
+                "Ordner in Gala, kommt mit 3 Einträgen darin zurück",
+            ),
+        ] {
+            for in_deleted_folder in [false, true] {
+                let content = DeletedContent::File {
+                    node: FileNode {
+                        object: FileNode::object(GALA, Id::from_u128(4)),
+                        name: "Licht".to_owned(),
+                        folder: None,
+                        kind,
+                    },
+                    inside,
+                    in_deleted_folder,
+                };
+                let texts = Texts::new(&row(content), &Inventory::default(), &[project()]);
+                assert_eq!(
+                    (texts.name.as_str(), texts.details.as_str()),
+                    ("Licht", details)
+                );
+                assert_eq!(texts.hint.is_some(), in_deleted_folder);
+            }
         }
     }
 
