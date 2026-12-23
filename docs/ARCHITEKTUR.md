@@ -8,7 +8,7 @@
 - Hauptserver, temporärer Server und Apps nutzen denselben Kern. Der temporäre Server ist die normale App mit eingeschalteter Serverfunktion und bestätigt nur vorläufig.
 - Geräte erkennen sich am Schlüssel, nicht an der Adresse.
 - Gespeichert wird eine Liste von Änderungen, der sichtbare Stand wird daraus berechnet. Unterlegene Stände bleiben im Verlauf.
-- Jede Änderung nennt ein Objekt und das Projekt, zu dem es gehört. Das Projekt selbst trägt darin zweimal seine eigene Kennung. Material und seine einzelnen Geräte gehören zu keinem Projekt und stehen unter der Kennung 0. Seiten des Wikis stehen aus demselben Grund unter der Kennung 1, Nachrichten im Chat unter der Kennung 2, GDTF-Dateien der gemeinsamen Ablage unter der Kennung 3.
+- Jede Änderung nennt ein Objekt und das Projekt, zu dem es gehört. Das Projekt selbst trägt darin zweimal seine eigene Kennung. Material und seine einzelnen Geräte gehören zu keinem Projekt und stehen unter der Kennung 0. Seiten des Wikis stehen aus demselben Grund unter der Kennung 1, Nachrichten im Chat unter der Kennung 2, GDTF-Dateien der gemeinsamen Ablage unter der Kennung 3, Plugins für Lichtpulte unter der Kennung 4.
 
 ## Geplante Pakete
 
@@ -211,6 +211,18 @@ Gebaut sind bisher die Prüfung und die Regeln (#343). Server und Rechte (#344) 
 - Vor dem Hochladen prüft die Oberfläche die Datei. Verbindlich prüft sie der Server noch einmal. Dafür entpackt er sie einmal ganz, nur im Arbeitsspeicher und nie auf die Festplatte.
 - Abgelehnt werden beschädigte und verschlüsselte Archive, Verknüpfungen, doppelte Pfade und Pfade, die aus dem Archiv hinausführen. Startwerte der Grenzen: 100 MB je Datei, 16 MB für die `description.xml`, sonst wie bei [Archiven im Vergleich](#dateien).
 - Die Regeln stehen in `gdtf.rs` in `ep-core`, die Prüfung in `ep-gdtf`.
+
+## Plugin-Share
+
+Gebaut sind bisher nur die Regeln (#359). Server und Rechte (#360) und die Seiten (#361) fehlen noch. Der Event Planner verteilt nur Dateien und führt kein Plugin aus.
+
+- Jedes Plugin ist ein Objekt im Verlauf. Titel, Beschreibung, Pult, Autor und Bilder lassen sich ändern.
+- Jede Version ist ein eigenes Feld, benannt nach ihrer Nummer. Darin stehen Pult-Software, Beschreibung der Änderungen und je Datei Name, Prüfsumme und Größe. Es zählt nur, was zuerst da war. So bleiben die Dateien einer Version immer gleich.
+- Eine Nummer ist für immer vergeben, auch nach dem Löschen ihrer Version. Groß- und Kleinschreibung und ein „v“ davor zählen nicht. Oben steht die zuletzt hochgeladene Version, nicht die höchste Nummer.
+- Dateinamen, die als Pfad gelesen werden könnten oder die ein Betriebssystem nicht speichern kann, werden abgelehnt. So kommt jede Datei unter ihrem Namen wieder heraus.
+- Bilder sind PNG, JPEG oder WebP, erkannt am Inhalt. SVG ist nicht erlaubt, weil es Skripte enthalten kann.
+- Startwerte der Grenzen: 50 Dateien und 100 MB je Version, 10 Bilder je Plugin mit je 5 MB.
+- Die Regeln stehen in `plugin.rs` in `ep-core`.
 
 ## Checkliste
 
