@@ -42,7 +42,7 @@ pub fn is_file_change(change: &ChangeContent) -> bool {
 }
 
 /// Eine Datei oder ein Ordner, wie er sich aus dem Verlauf ergibt.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FileNode {
     pub object: ObjectRef,
     /// Leer nur, wenn der Verlauf unvollständig oder beschädigt ist.
@@ -53,7 +53,7 @@ pub struct FileNode {
     pub kind: NodeKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NodeKind {
     Folder,
     /// Der Inhalt fehlt nur, wenn der Verlauf unvollständig oder beschädigt ist.
