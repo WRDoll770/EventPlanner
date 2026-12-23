@@ -14,6 +14,7 @@ workspace = true
 # Die Seite des Geräts für Desktop-Apps. Ohne sie bleibt das Paket ohne Netz und
 # Datenbank und lässt sich auch für die Website übersetzen.
 client = [
+    "frames",
     "dep:ep-store",
     "dep:futures-util",
     "dep:getrandom",
@@ -23,6 +24,8 @@ client = [
     "dep:tokio-tungstenite",
     "dep:tracing",
 ]
+# Einzelne Nachrichten auf einer Verbindung im lokalen Netz.
+frames = ["dep:tokio"]
 # Das Protokoll zwischen den beiden Hauptservern.
 peer = ["client", "dep:blake3"]
 
@@ -39,7 +42,7 @@ futures-util = { version = "0.3.34", default-features = false, features = ["sink
 getrandom = { version = "0.4.4", optional = true }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"], optional = true }
 rustls-native-certs = { version = "0.8.2", optional = true }
-tokio = { version = "1.55.0", features = ["macros", "net", "rt", "sync", "time"], optional = true }
+tokio = { version = "1.55.0", features = ["io-util", "macros", "net", "rt", "sync", "time"], optional = true }
 # Dieselbe Version wie in `axum`.
 tokio-tungstenite = { version = "0.29.0", features = ["rustls-tls-native-roots"], optional = true }
 tracing = { version = "0.1.45", optional = true }

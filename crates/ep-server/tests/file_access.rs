@@ -31,6 +31,15 @@ fn content(number: u8) -> FileContent {
     }
 }
 
+/// Alle dürfen den Inhalt verwenden, den [`add_file`] nennt.
+async fn start() -> Server {
+    let server = Server::start(EDIT).await;
+    for person in [KIM, ALEX] {
+        server.has_uploaded(person, content(1)).await;
+    }
+    server
+}
+
 async fn add_folder(device: &Device, id: Id, title: &str) {
     for action in FileNode::create_folder(&name(title), None) {
         device.change(file(id), action).await;
@@ -48,20 +57,32 @@ async fn files(device: &Device) -> ProjectFiles {
 }
 
 async fn rename(device: &Device, id: Id, title: &str) {
-    let node = files(device).await.nodes.remove(&id).unwrap();
-    for action in node.rename(Some(&node), &name(title)).unwrap() {
+    rename_in(&files(device).await, device, id, title).await;
+}
+
+async fn rename_in(known: &ProjectFiles, device: &Device, id: Id, title: &str) {
+    let node = &known.nodes[&id];
+    for action in node.rename(Some(node), &name(title)).unwrap() {
         device.change(file(id), action).await;
     }
 }
 
 async fn move_to(device: &Device, id: Id, folder: Option<Id>) {
-    for action in files(device).await.move_to(id, folder).unwrap() {
+    move_in(&files(device).await, device, id, folder).await;
+}
+
+async fn move_in(known: &ProjectFiles, device: &Device, id: Id, folder: Option<Id>) {
+    for action in known.move_to(id, folder).unwrap() {
         device.change(file(id), action).await;
     }
 }
 
 async fn delete(device: &Device, id: Id) {
-    for (object, action) in files(device).await.delete(id) {
+    delete_in(&files(device).await, device, id).await;
+}
+
+async fn delete_in(known: &ProjectFiles, device: &Device, id: Id) {
+    for (object, action) in known.delete(id) {
         device.change(object, action).await;
     }
 }
@@ -137,7 +158,7 @@ async fn settle(server: &Server, devices: &[&Device]) {
 
 #[tokio::test]
 async fn files_arrive_with_a_share_and_leave_with_it() {
-    let server = Server::start(EDIT).await;
+    let server = start().await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
     kim.connect(&server.address()).await;
@@ -182,7 +203,7 @@ async fn files_arrive_with_a_share_and_leave_with_it() {
 
 #[tokio::test]
 async fn changes_of_shares_arrive_after_working_offline() {
-    let server = Server::start(EDIT).await;
+    let server = start().await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
     kim.connect(&server.address()).await;
@@ -207,7 +228,7 @@ async fn changes_of_shares_arrive_after_working_offline() {
 
 #[tokio::test]
 async fn deleted_files_disappear_everywhere_and_come_back() {
-    let server = Server::start(EDIT).await;
+    let server = start().await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
     kim.connect(&server.address()).await;
@@ -240,7 +261,7 @@ async fn deleted_files_disappear_everywhere_and_come_back() {
 
 #[tokio::test]
 async fn own_files_stay_visible_without_a_share() {
-    let server = Server::start(EDIT).await;
+    let server = start().await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
     let mut second = Device::new(&server, ALEX).await;
@@ -258,7 +279,7 @@ async fn own_files_stay_visible_without_a_share() {
 /// Alex benennt offline um, während Kim die Freigabe zurücknimmt.
 #[tokio::test]
 async fn change_without_access_is_refused_with_the_reason() {
-    let server = Server::start(EDIT).await;
+    let server = start().await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
     kim.connect(&server.address()).await;
@@ -293,7 +314,7 @@ async fn change_without_access_is_refused_with_the_reason() {
 /// Freigabe endet.
 #[tokio::test]
 async fn lost_answer_and_lost_access_do_not_block_the_outbox() {
-    let server = Server::start(EDIT).await;
+    let server = start().await;
     let line = Proxy::start(&server).await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
@@ -322,7 +343,7 @@ async fn lost_answer_and_lost_access_do_not_block_the_outbox() {
 
 #[tokio::test]
 async fn permission_to_see_all_files_takes_effect_at_once() {
-    let server = Server::start(EDIT).await;
+    let server = start().await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
     kim.connect(&server.address()).await;
@@ -349,7 +370,7 @@ async fn permission_to_see_all_files_takes_effect_at_once() {
 /// Nach dem Backup fehlen dem Server Dateien und Freigaben.
 #[tokio::test]
 async fn restored_server_gets_files_back_without_showing_them_to_everyone() {
-    let mut server = Server::start(EDIT).await;
+    let mut server = start().await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
     kim.connect(&server.address()).await;
@@ -399,7 +420,7 @@ async fn random_steps(seed: u64) {
         state ^= state << 17;
         state % limit
     };
-    let server = Server::start(EDIT).await;
+    let server = start().await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
     let folders = [200, 201].map(Id::from_u128);
@@ -411,7 +432,10 @@ async fn random_steps(seed: u64) {
     let mut created = 0;
     for step in 0..40_u32 {
         let device = if next(2) == 0 { &kim } else { &alex };
-        let known: Vec<Id> = files(device).await.nodes.into_keys().collect();
+        // Der Schritt geht von diesem Stand aus, wie bei einer Person vor dem
+        // Bildschirm. Währenddessen kann der Abgleich schon etwas entfernen.
+        let shown = files(device).await;
+        let known: Vec<Id> = shown.nodes.keys().copied().collect();
         let some = known
             .get(next(known.len().max(1) as u64) as usize)
             .copied()
@@ -423,12 +447,12 @@ async fn random_steps(seed: u64) {
                 let id = Id::from_u128(300 + created);
                 add_file(device, id, &format!("Datei {created}"), folder).await;
             }
-            (2, Some(id)) => rename(device, id, &format!("Name {step}")).await,
+            (2, Some(id)) => rename_in(&shown, device, id, &format!("Name {step}")).await,
             (3, Some(id)) => {
                 let folder = known.iter().copied().rfind(|id| folders.contains(id));
-                move_to(device, id, folder).await;
+                move_in(&shown, device, id, folder).await;
             }
-            (4, Some(id)) => delete(device, id).await,
+            (4, Some(id)) => delete_in(&shown, device, id).await,
             (5 | 6, _) => {
                 let entry = folders[next(2) as usize];
                 share(&server, entry, next(2) == 0).await;

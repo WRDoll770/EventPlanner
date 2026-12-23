@@ -99,7 +99,7 @@ impl Server {
 
     fn backups(&self, files: &FileStore) -> Backups {
         let config = BackupConfig {
-            dir: self.target.path().to_owned(),
+            dir: Some(self.target.path().to_owned()),
             key: self.key.clone(),
             time: "02:00".parse().unwrap(),
             keep_days: 14,
@@ -268,7 +268,9 @@ async fn backup_during_changes_is_consistent() {
                 put(&files, u128::MAX, b"Rest");
                 let cleanup = files.start_cleanup();
                 let used = used.lock().unwrap().clone();
-                cleanup.remove_unused(&used).unwrap();
+                // Auch das gerade erst Angekommene gilt hier als alt.
+                let cutoff = SystemTime::now() + Duration::from_secs(86_400);
+                cleanup.remove_unused(&used, cutoff).unwrap();
                 tokio::task::yield_now().await;
             }
         }
@@ -444,7 +446,7 @@ async fn unusable_folders_are_reported() {
     let data = Arc::new(DataDir::lock(server.data.path()).unwrap());
     let run = async |dir: PathBuf| {
         let config = BackupConfig {
-            dir,
+            dir: Some(dir),
             key: server.key.clone(),
             time: "02:00".parse().unwrap(),
             keep_days: 14,

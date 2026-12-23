@@ -11,7 +11,10 @@
 
 use std::{collections::BTreeSet, error::Error, fmt, time::Duration};
 
-use crate::{AccountName, Id, PermissionSet, Person, PublicKey, WallTime};
+use crate::{
+    AccountName, ChangeContent, Id, Permission, PermissionSet, Person, PublicKey, WallTime,
+    chat::CHAT, stock::STOCK, wiki::WIKI,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DevicePass {
@@ -34,6 +37,16 @@ pub struct TempServerPc {
     pub key: PublicKey,
     /// Nur diese Projekte stellt er bereit.
     pub projects: BTreeSet<Id>,
+}
+
+impl TempServerPc {
+    /// Gehört ein Objekt aus diesem Projekt in den Abgleich über den PC?
+    ///
+    /// Material, Wiki und Chat haben keine Projekte. Im Chat stehen auch
+    /// Direktnachrichten, die der PC nicht sehen darf.
+    pub fn shares(&self, project: Id) -> bool {
+        ![STOCK, WIKI, CHAT].contains(&project) && self.projects.contains(&project)
+    }
 }
 
 impl DevicePass {
@@ -89,6 +102,22 @@ impl DevicePass {
             .ok_or(PassRejected::NotTempServer)
     }
 
+    /// Darf der temporäre Server diese Änderung von dem Gerät mit diesem Ausweis
+    /// vorläufig annehmen?
+    ///
+    /// Vorher müssen Ausweis und Unterschrift geprüft sein. Ob die Änderung eine
+    /// Datei betrifft und zu einem bereitgestellten Projekt gehört, prüft der
+    /// Aufrufer. Endgültig entscheidet der Hauptserver mit [`crate::judge`].
+    pub fn check_change(&self, change: &ChangeContent) -> Result<(), ChangeRejected> {
+        if change.author != self.account {
+            Err(ChangeRejected::WrongAuthor)
+        } else if self.is_admin || self.permissions.contains(Permission::EditProjects) {
+            Ok(())
+        } else {
+            Err(ChangeRejected::MissingPermission)
+        }
+    }
+
     /// Soll `new` diesen Ausweis ersetzen?
     ///
     /// Das Gerät fragt oft nach. Ohne diese Regel schriebe es jedes Mal.
@@ -116,6 +145,14 @@ impl DevicePass {
 fn later(time: WallTime, by: Duration) -> WallTime {
     let millis = u64::try_from(by.as_millis()).unwrap_or(u64::MAX);
     WallTime::from_unix_millis(time.as_unix_millis().saturating_add(millis))
+}
+
+/// Warum der temporäre Server eine Änderung nicht annimmt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeRejected {
+    /// Sie nennt eine andere Person als der Ausweis.
+    WrongAuthor,
+    MissingPermission,
 }
 
 /// Warum sich Gerät und PC nicht vertrauen.
@@ -209,6 +246,48 @@ mod tests {
             assert_eq!(pass.check_holder(LAPTOP, end), Err(PassRejected::Expired));
             let result = pass.check_temp_server(PC, end);
             assert_eq!(result, Err(PassRejected::Expired));
+        }
+    }
+
+    #[test]
+    fn only_own_changes_with_the_permission_are_taken() {
+        let change = |author| ChangeContent {
+            timestamp: crate::Timestamp::from_parts(at(START), 0, Id::from_u128(1)),
+            id: Id::from_u128(1),
+            author: Id::from_u128(author),
+            object: crate::ObjectRef {
+                project: Id::from_u128(10),
+                object: Id::from_u128(11),
+            },
+            action: crate::Action::Delete,
+            seen: [].into(),
+            seen_decisions: [].into(),
+        };
+        let mut pass = pass(START);
+        assert_eq!(pass.check_change(&change(7)), Ok(()));
+        let foreign = Err(ChangeRejected::WrongAuthor);
+        assert_eq!(pass.check_change(&change(8)), foreign);
+
+        pass.permissions = [Permission::EditMaterial].into_iter().collect();
+        let denied = Err(ChangeRejected::MissingPermission);
+        assert_eq!(pass.check_change(&change(7)), denied);
+
+        // Admins dürfen alles, aber auch nur unter ihrem eigenen Namen.
+        pass.is_admin = true;
+        assert_eq!(pass.check_change(&change(7)), Ok(()));
+        assert_eq!(pass.check_change(&change(8)), foreign);
+    }
+
+    #[test]
+    fn pc_shares_only_chosen_projects() {
+        let project = Id::from_u128(10);
+        let pc = TempServerPc {
+            key: PC,
+            projects: [project, STOCK, WIKI, CHAT].into(),
+        };
+        assert!(pc.shares(project));
+        for other in [Id::from_u128(11), STOCK, WIKI, CHAT] {
+            assert!(!pc.shares(other), "{other}");
         }
     }
 

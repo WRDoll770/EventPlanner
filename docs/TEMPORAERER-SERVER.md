@@ -1,6 +1,6 @@
 # Temporärer Server
 
-> **Stand:** Der Hauptserver stellt Ausweise aus, und Admins können den PC festlegen (#274). Verbindung und Beitritt im lokalen Netz sind gebaut (#294), aber noch nicht in der App. Einspringen kann der PC deshalb noch nicht. Die weiteren Teile stehen in #30.
+> **Stand:** Der Hauptserver stellt Ausweise aus, und Admins können den PC festlegen (#274). Verbindung und Beitritt im lokalen Netz (#294) und der Abgleich darüber (#301) sind gebaut, aber noch nicht in der App. Einspringen kann der PC deshalb noch nicht. Die weiteren Teile stehen in #30.
 
 Ist kein Hauptserver erreichbar, übernimmt nach 30 Sekunden ein festgelegter PC im lokalen Netz (E2). Dann ist niemand da, der Konten und Rechte kennt. Deshalb verteilt der Hauptserver vorher Ausweise, mit denen sich Gerät und PC gegenseitig prüfen.
 
@@ -59,8 +59,32 @@ Die Annahme ersetzt keine Rechte. Was jemand sehen und ändern darf, steht im Au
 
 Die Nachrichten stehen in `ep-sync`, `join.rs`, die Verbindung in `ep-discovery`: `Host` für den PC, `join` für das Gerät und `JoinDesk` für den lokalen Admin.
 
+## Abgleich über den PC
+
+PC und Geräte arbeiten dabei mit demselben Speicher wie beim Abgleich mit dem Hauptserver. Der PC braucht keine eigene Datenbank.
+
+1. Beide nennen die Nummer der letzten Bestätigung des Hauptservers, die sie kennen.
+2. Wer mehr kennt, schickt der anderen Seite, was ihr fehlt. Der PC prüft dabei die Unterschrift des Hauptservers.
+3. Das Gerät schickt die eigenen Änderungen aus seinem Postausgang, danach jede neue sofort.
+4. Der PC prüft Unterschrift, Gerät, Konto, Recht und Projekt. Er speichert die Änderung dauerhaft und antwortet erst danach mit `saved`.
+5. Der PC gibt alles an die anderen Geräte weiter, auch seine eigenen Änderungen.
+
+**Nichts davon ist endgültig.** Eigene Änderungen bleiben auf jedem Gerät im Postausgang, auch nach `saved` und auch, wenn der PC sie ablehnt. Ist der Hauptserver zurück, schickt sie ihm jedes Gerät selbst, und er entscheidet. Fällt der PC aus, geht deshalb nichts verloren. Was von anderen kommt, gilt als unbestätigt, bis der Hauptserver es bestätigt.
+
+Nur das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn festgelegt hat. Anderes bleibt auf dem Gerät, bis der Hauptserver zurück ist:
+
+| Was | Warum |
+| --- | --- |
+| Dateien und Ordner | Der PC weiß nicht, wer sie sehen darf. |
+| Chat, Wiki und Material | Sie gehören zu keinem festgelegten Projekt. Im Chat stehen auch Direktnachrichten. |
+| Entscheidungen zu Konflikten | Welche die erste war, weiß nur der Hauptserver. |
+
+Die Nachrichten stehen in `ep-sync`, `lan.rs`, der Ablauf in `client/lan.rs`: `Lan::serve` für den PC, `Lan::follow` für das Gerät. Eine Nachricht ist höchstens 4 MiB groß. Beide Seiten melden sich alle 20 Sekunden, nach 50 Sekunden Stille gilt die Verbindung als tot.
+
 ## Grenzen
 
+- Die Geräte vertrauen dem PC, dass er fremde Änderungen geprüft hat. Ein manipulierter PC könnte ihnen falsche zeigen, bis der Hauptserver zurück ist. Zum Hauptserver kommen sie nicht, denn dorthin schickt jedes Gerät nur Eigenes.
+- Lehnt der Hauptserver eine Änderung später ab, erfährt das nur ihr Gerät. Bei den anderen bleibt sie als unbestätigt stehen (#302).
 - Ein ausgestellter Ausweis lässt sich nicht zurückrufen. Sperrt ein Admin ein Konto oder nimmt ein Recht weg, erfährt ein Gerät ohne Verbindung davon nichts, höchstens 14 Tage lang. Der lokale Admin kann es am temporären Server trotzdem ablehnen, und endgültig prüft der Hauptserver jede Änderung selbst.
 - Ein Gerät kann auch einen älteren Ausweis zeigen, solange er noch gilt. Der PC merkt das nicht.
 - Gerät und PC müssen demselben Hauptserver vertrauen. Hat nur eines von beiden schon einen Wechsel des Hauptservers mitbekommen, erkennt der PC den Ausweis nicht an, bis auch das andere wieder verbunden war.

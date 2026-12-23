@@ -70,8 +70,11 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `/api/oidc/settings` und darunter | siehe [Keycloak](#anmeldung-über-keycloak) | nur der lokale Admin | stellt die Anmeldung über Keycloak ein |
 | `GET /api/files/shares` | `?project=…&entry=…` | wer die Datei oder den Ordner sieht | zeigt, für wen er freigegeben ist, siehe [Dateien freigeben](#dateien-freigeben) |
 | `PUT /api/files/shares` | `project`, `entry`, `account`, `enabled` | wer sie sieht und „Projekte bearbeiten“ hat, Admins immer | gibt für ein Konto frei oder nimmt es zurück |
+| `POST /api/files/upload` | `hash`, `size` | „Projekte bearbeiten“, Admins immer | beginnt das [Hochladen](#dateien-hoch--und-herunterladen) oder sagt, wo es weitergeht |
+| `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | „Projekte bearbeiten“, Admins immer | lädt den nächsten Teil hoch |
+| `GET /api/files/content` | `?project=…&entry=…` | wer die Datei sieht | lädt die geltende Fassung herunter, auch in Teilen |
 | `GET /api/backups` | | Admin | zeigt, ob es gute [Backups](backup.md) gibt und woran das letzte gescheitert ist |
-| `GET /api/backups/drive` | | Admin | zeigt, wie es um [Google Drive](backup.md#zusätzlich-in-google-drive) steht. Das Client-Secret steht nie in der Antwort |
+| `GET /api/backups/drive` | | Admin | zeigt, wie es um [Google Drive](backup.md#in-google-drive) steht. Das Client-Secret steht nie in der Antwort |
 | `PUT /api/backups/drive/client`, `…/plan`, `…/paused` | siehe `backup/drive/api.rs` | Admin | speichert den Zugang aus der Google Cloud, Zeiten und Anzahl oder hält das Hochladen an |
 | `POST /api/backups/drive/upload`, `…/disconnect` | | Admin | lädt das neueste Backup gleich hoch oder trennt Google Drive |
 | `GET /api/backups/drive/connect` | | Admin, im Browser | leitet zu Google weiter |
@@ -83,6 +86,9 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /s/<Geheimnis>` | | alle mit dem Link | zeigt die geteilten Dateien |
 | `POST /s/<Geheimnis>` | Formular mit `password` | alle mit dem Link | prüft das Passwort und setzt dafür ein Cookie |
 | `GET /s/<Geheimnis>/<Nummer>` | auf Wunsch `Range` und `If-Range` | alle mit dem Link | lädt eine Datei, gezählt ab 0 |
+| `GET /api/local-address` | | Admin | zeigt die [Adresse im lokalen Netz](#adresse-im-lokalen-netz), ohne Eintrag `null` |
+| `PUT /api/local-address` | `address` | Admin | trägt sie ein oder ersetzt sie |
+| `DELETE /api/local-address` | | Admin | entfernt sie |
 | `GET /api/main-servers` | | Admin | zeigt beide Hauptserver und den Stand der Kopie, siehe [ZWEITER-SERVER.md](ZWEITER-SERVER.md) |
 | `POST /api/main-servers/second` | `address`, `code`, `own_address` | Admin | verbindet einen neuen Server als Server 2 |
 | `POST /api/main-servers/second/reconnect` | `address` | Admin | findet Server 2 [nach einem alten Backup](ZWEITER-SERVER.md#nach-einem-backup-aus-der-zeit-vor-dem-verbinden) wieder |
@@ -134,9 +140,41 @@ Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt sieben Rech
 - **Gelöschte Konten** werden überall abgemeldet und verlieren Anmeldung, Rechte, Dateifreigaben und App-Passwörter. Ihre Einträge bleiben, im Verlauf und im Protokoll auch der Name. Der Name ist danach wieder frei. Was ein Gerät noch nicht abgeglichen hat, nimmt der Server nicht mehr an. Rückgängig machen lässt sich das nicht. Wer sich über Keycloak anmeldet, muss auch dort gelöscht oder gesperrt werden, sonst entsteht bei der nächsten Anmeldung wieder ein Konto ohne Rechte.
 - **Das Protokoll** zeigt die neuesten 100 Änderungen zuerst. Ältere kommen mit `?before=` und der kleinsten `number` der letzten Antwort. `changed_at` zählt Millisekunden seit 1970. Sperren stehen nicht darin.
 
-## Dateien freigeben
+## Dateien hoch- und herunterladen
 
-Hochladen lassen sich Dateien noch nicht (#235). Freigaben für Personen kennt der Server schon:
+Seiten dafür kommen mit #237. Die Schnittstelle dahinter gibt es schon. Jede Datei geht in Teilen zum Server, jeder Teil höchstens 8 MiB groß. So passt jede Anfrage auch durch Dienste wie Cloudflare, die nur 100 MB auf einmal erlauben.
+
+**Hochladen:**
+
+1. Die App berechnet die BLAKE3-Prüfsumme der ganzen Datei und schickt sie mit der Größe in Bytes an `POST /api/files/upload`.
+2. Der Server antwortet mit einem von drei Zuständen:
+
+   | Antwort | Was die App tut |
+   | --- | --- |
+   | `{"state": "receiving", "received": 8388608, "max_part": 8388608}` | den nächsten Teil ab Byte `received` senden, höchstens `max_part` Bytes |
+   | `{"state": "checking"}` | alles ist da, der Server prüft noch die ganze Datei. Schritt 1 wiederholen. Die Antwort kommt, sobald er fertig ist, spätestens nach 20 Sekunden |
+   | `{"state": "complete"}` | weiter mit Schritt 4 |
+
+3. Jeder Teil geht mit `PUT` an dieselbe Adresse. `hash` und `size` bleiben gleich, `offset` ist die Stelle in der Datei und `checksum` die BLAKE3-Prüfsumme dieses Teils. Die Antwort sieht aus wie in Schritt 2.
+4. Erst jetzt trägt die App die Datei oder ihre neue Fassung in den Verlauf ein. Ohne den fertigen Inhalt lehnt der Server den Eintrag [endgültig ab](ABGLEICH.md#ablehnungen).
+
+Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder bei Schritt 1. Was schon angekommen ist, bleibt sieben Tage liegen, auch wenn die Person auf einem anderen Gerät weitermacht. Auf einer schlechten Leitung sind kleinere Teile besser, denn verloren geht höchstens der letzte.
+
+| Status | Bedeutung |
+| --- | --- |
+| `403` | Das Recht „Projekte bearbeiten“ fehlt. |
+| `409` | Der Teil passt nicht an diese Stelle, oder dieselbe Datei wird gerade schon übertragen. |
+| `413` | Die Datei oder der Teil ist zu groß. |
+| `422` | Der Teil oder die ganze Datei kam beschädigt an. Beim Teil genügt es, ihn noch einmal zu senden. |
+| `507` | Der Speicher ist voll. |
+
+**Wer darf einen Inhalt verwenden?** Wer ihn in den letzten sieben Tagen selbst hochgeladen hat oder schon in einer anderen Datei sehen darf. Die Prüfsumme allein genügt nicht. Liegt ein Inhalt schon auf dem Server, ohne dass die Person ihn sehen darf, erfährt sie das nicht und lädt ihn ganz normal hoch. Gespeichert wird er trotzdem nur einmal.
+
+**Herunterladen:** Der Server prüft den Zugriff bei jeder Anfrage. Mit `Range` und `If-Range` geht ein abgebrochener Download weiter. Gibt es inzwischen eine neue Fassung, beginnt er von vorn. Endet der Zugriff während einer laufenden Übertragung, läuft diese noch zu Ende. Der Browser speichert die Datei immer und zeigt sie nie an, auch keine HTML- oder SVG-Datei. Ein Skript darin hätte sonst die Rechte der angemeldeten Person.
+
+**Platz:** Eine einzelne Datei darf höchstens 10 GB groß sein, alle zusammen 100 GB. Beides lässt sich [einstellen](#einstellungen). Für eine angefangene Datei hält der Server sofort den ganzen Platz frei. Beim Start und alle sechs Stunden entfernt er, was sieben Tage lang niemand fortgesetzt oder verwendet hat. Frühere Fassungen bleiben erhalten.
+
+## Dateien freigeben
 
 - Eine Freigabe hängt an einer Datei oder einem Ordner. Beim Ordner gilt sie für alles, was gerade darin liegt.
 - `GET /api/files/shares` antwortet mit `may_change` und einer Liste `people` aus `account`, `name`, `is_direct` und `folder`. Bei einer Freigabe über einen Ordner darüber ist `is_direct` falsch, und `folder` nennt ihn, falls die fragende Person ihn sehen darf.
@@ -149,7 +187,9 @@ Hochladen lassen sich Dateien noch nicht (#235). Freigaben für Personen kennt d
 
 Ein [Tempshare](ARCHITEKTUR.md#tempshare) gibt Dateien kurz weiter, auch an Leute ohne Konto. Die Datei bleibt auf dem Gerät des Absenders. Der Server reicht sie nur durch und speichert weder Inhalt noch Name oder Link. Auf der Website geht das unter „Kurz teilen“, solange die Seite offen bleibt. In der Desktop-App fehlt es noch (#191).
 
-1. Das Gerät verbindet sich mit `/api/temp-shares` und schickt Schlüssel, Dateinamen, Dauer und auf Wunsch ein Passwort. Aus dem zufälligen Schlüssel ergibt sich der Link, aber nicht umgekehrt.
+Es gibt zwei Codes: „Über das Internet“ und „Hier im Netz“. Für den zweiten braucht der Server eine [Adresse im lokalen Netz](#adresse-im-lokalen-netz).
+
+1. Das Gerät verbindet sich mit `/api/temp-shares`, erfährt die lokale Adresse und schickt Schlüssel, Dateinamen, Dauer und auf Wunsch ein Passwort. Aus dem zufälligen Schlüssel ergibt sich der Link, aber nicht umgekehrt.
 2. Wer den Link öffnet, sieht Name, Größe und Absender. Erst ein Klick lädt.
 3. Der Server fordert die Datei in Stücken von höchstens 1 MiB beim Gerät an, höchstens 4 MiB auf einmal. Das nächste Stück holt er erst, wenn der Empfänger Platz hat.
 
@@ -318,6 +358,8 @@ Diese Werte liest `compose.yaml` aus der Umgebung oder aus einer Datei `.env` da
 | --- | --- | --- |
 | `EP_PUBLISH` | Adresse und Port auf dem Rechner | `127.0.0.1:8080` |
 | `EP_LOG` | Protokoll: `error`, `warn`, `info` oder `debug` | `info` |
+| `EP_FILE_SIZE_LIMIT_GB` | größte erlaubte Datei in Gigabyte, als ganze Zahl | `10` |
+| `EP_STORAGE_LIMIT_GB` | Platz für alle Dateien zusammen in Gigabyte. Lass auf dem Laufwerk noch Platz für die Datenbank | `100` |
 | `EP_OIDC_ISSUER` | Adresse des Realms, genau wie Keycloak sie nennt | nur lokale Konten |
 | `EP_OIDC_CLIENT_ID` | Name des Clients in Keycloak | Pflicht mit Keycloak |
 | `EP_OIDC_CLIENT_SECRET` | Geheimnis des Clients | öffentlicher Client |
@@ -334,8 +376,8 @@ Ohne Docker, zum Beispiel beim Entwickeln, liest das Programm diese Variablen:
 | `EP_DATA_DIR` | Datenverzeichnis, muss schon vorhanden sein | Pflicht |
 | `EP_LISTEN` | IP-Adresse und Port | `127.0.0.1:8080` |
 | `EP_WEB_DIR` | Ordner mit der [fertig gebauten Website](../crates/ep-web/README.md) | nur die Schnittstelle |
-| `EP_LOG` und `EP_OIDC_…` | wie oben | wie oben |
-| `EP_BACKUP_DIR` | Ordner für Backups, nötig zusammen mit `EP_BACKUP_KEY` | keiner |
+| `EP_LOG`, `EP_FILE_SIZE_LIMIT_GB`, `EP_STORAGE_LIMIT_GB` und `EP_OIDC_…` | wie oben | wie oben |
+| `EP_BACKUP_DIR` | Ordner für Backups | mit `EP_BACKUP_KEY` [nur in Google Drive](backup.md#nur-in-google-drive) |
 | `EP_BACKUP_KEY`, `EP_BACKUP_TIME`, `EP_BACKUP_KEEP_DAYS` | wie unter [Backups](backup.md#einstellungen) | aus |
 
 ```sh
@@ -352,6 +394,14 @@ Für den [Kalender](KALENDER.md) muss der Proxy außerdem `X-Forwarded-Proto` mi
 ```nginx
 proxy_set_header X-Forwarded-Proto $scheme;
 ```
+
+Zum [Hochladen von Dateien](#dateien-hoch--und-herunterladen) muss der Proxy Anfragen bis 8 MiB durchlassen. Bei nginx ist nur 1 MB voreingestellt, dort gehört diese Zeile in den `server`-Block:
+
+```nginx
+client_max_body_size 10m;
+```
+
+Caddy und Traefik haben von sich aus keine solche Grenze, bei Cloudflare liegt sie weit darüber. Mehr als eine Minute Wartezeit braucht das Hochladen nicht, auch nicht bei sehr großen Dateien.
 
 Für den [Tempshare](#tempshare) darf der Proxy Downloads nicht zwischenspeichern und nicht zu früh abbrechen:
 
@@ -370,6 +420,40 @@ location /s/ {
 ```
 
 Mit `EP_PUBLISH=0.0.0.0:8080` nimmt der Server Anfragen aus dem ganzen Netz an, unverschlüsselt. Zum Ausprobieren im Browser reicht das nicht: Die Seite lädt auf anderen Geräten zwar, sagt dort aber nur, dass die Anmeldung HTTPS braucht. Ohne Verbindung startet die Seite dort auch nicht. Nutze es höchstens, wenn der Proxy auf einem anderen Rechner läuft, und nur in einem Netz, dem du vertraust.
+
+## Adresse im lokalen Netz
+
+Steht der Server im selben Netz wie eure Geräte, müssen große Dateien nicht über das Internet laufen. Dafür bekommt er eine zweite Adresse, die nur im lokalen Netz gilt. Im [Tempshare](#tempshare) steht sie im Code „Hier im Netz“. Der Server kann sie nicht selbst herausfinden, weil er meist in Docker läuft.
+
+Im Beispiel ist der Server aus dem Internet unter `plan.example.com` erreichbar und hat im lokalen Netz die feste IP-Adresse `192.168.1.20`.
+
+1. **Name:** Lege bei deiner Domain einen DNS-Eintrag vom Typ `A` an, der `lan.example.com` auf `192.168.1.20` zeigen lässt. Die IP-Adresse steht dann öffentlich im DNS, erreichbar ist der Server darüber von außen nicht.
+2. **Zertifikat:** Fremde Handys müssen es ohne Warnung annehmen, ein selbst erstelltes reicht also nicht. Let's Encrypt erreicht `lan.example.com` nicht und kann den Namen nur über einen DNS-Eintrag prüfen (DNS-Challenge). Das können zum Beispiel certbot, Traefik und Caddy. Caddy braucht dafür ein Modul für deinen DNS-Anbieter.
+3. **Proxy:** Er nimmt `lan.example.com` auf Port 443 an, auch aus dem lokalen Netz, und leitet wie bei der anderen Adresse an `127.0.0.1:8080` weiter. Es gelten dieselben Hinweise wie unter [Von anderen Geräten erreichen](#von-anderen-geräten-erreichen).
+4. **Testen:** Öffne `https://lan.example.com/health` auf einem Handy im WLAN. Dort muss ohne Warnung „bereit“ stehen.
+5. **Eintragen:** Melde dich auf der Website als Admin an und trag unter „Kurz teilen“, „Adresse im lokalen Netz“ `https://lan.example.com` ein. Sie gilt sofort, auch für alles, was gerade geteilt wird.
+
+So sieht das mit Caddy aus. `<anbieter>` ist der Name des Moduls, der Schlüssel steht in einer Umgebungsvariable:
+
+```caddyfile
+plan.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+
+lan.example.com {
+    tls {
+        dns <anbieter> {env.DNS_API_TOKEN}
+    }
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+Wenn etwas nicht geht:
+
+- **Der Name wird im WLAN nicht gefunden:** Manche Router blockieren Namen, die auf eine lokale IP-Adresse zeigen. Bei der FRITZ!Box heißt das DNS-Rebind-Schutz. Trag `lan.example.com` dort als Ausnahme ein.
+- **Der Code geht nur bei manchen Handys nicht:** Sie sind vielleicht im Mobilfunk oder im Gäste-WLAN. Dort klappt der Code „Über das Internet“.
+
+Der Server prüft beim Speichern nur den Aufbau: `https://`, ein Name oder eine IP-Adresse und höchstens ein Port. Ob die Adresse erreichbar ist, prüft er nicht. Server 2 übernimmt sie nicht, weil er meist in einem anderen Netz steht.
 
 ## Zustand prüfen
 

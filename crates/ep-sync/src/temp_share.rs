@@ -198,6 +198,12 @@ pub enum ServerMessage {
         download: u64,
         result: DownloadResult,
     },
+    /// Kommt nach dem Verbinden zuerst und danach bei jeder Änderung.
+    LocalAddress {
+        /// Unter dieser Adresse erreichen Geräte im selben Netz den Server, etwa
+        /// `https://lan.example.com`. Fehlt, solange keine eingetragen ist.
+        address: Option<String>,
+    },
     /// Letzte Nachricht vor dem Trennen.
     Fault { fault: Fault },
     /// Von einem neueren Server.
@@ -389,6 +395,10 @@ mod tests {
             ServerMessage::Refused {
                 link,
                 reason: Refusal::TooMany,
+            },
+            ServerMessage::LocalAddress { address: None },
+            ServerMessage::LocalAddress {
+                address: Some("https://lan.example.com".to_owned()),
             },
         ] {
             assert!(ServerMessage::from_json(&message.to_json()).unwrap() == message);

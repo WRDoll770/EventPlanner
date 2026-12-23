@@ -7,9 +7,9 @@ use std::{
 };
 
 use ep_core::{
-    Accepted, Account, AccountName, Action, ChangeContent, Choice, Decision, Entry, Id, Known,
-    MainServer, ObjectRef, Permission, PermissionSet, Person, Place, PublicKey, Scope, ServerList,
-    Signature, SignedServerList, Term, Timestamp, WallTime,
+    Accepted, Account, AccountName, Action, ChangeContent, Choice, Decision, Entry, FileContent,
+    Id, Known, MainServer, ObjectRef, Permission, PermissionSet, Person, Place, PublicKey, Scope,
+    ServerList, Signature, SignedServerList, Term, Timestamp, WallTime,
 };
 use ep_store::{
     AppPassword, LocalLogin, OidcLogin, OidcSettings, SavedOidcSettings, Store, StoreError,
@@ -106,8 +106,18 @@ const DAMAGE: &[(&str, &str, &str)] = &[
         "Spalte entry",
     ),
     (
+        "uploaded_contents",
+        "UPDATE uploaded_contents SET hash = x'01'",
+        "Spalte hash",
+    ),
+    (
         "oidc_settings",
         "UPDATE oidc_settings SET issuer = CAST(x'ff' AS TEXT)",
+        "Datenbank meldet einen Fehler",
+    ),
+    (
+        "local_address",
+        "UPDATE local_address SET address = CAST(x'ff' AS TEXT)",
         "Datenbank meldet einen Fehler",
     ),
     (
@@ -261,6 +271,8 @@ async fn healthy(path: &Path) {
         draft: None,
     };
     store.save_oidc_settings(&saved, false).await.unwrap();
+    let address = Some("https://lan.example.com");
+    store.set_local_address(address).await.unwrap();
     let key = PublicKey([1; 32]);
     let first = MainServer {
         key,
@@ -273,6 +285,11 @@ async fn healthy(path: &Path) {
     };
     assert!(store.add_server_lists(None, &[list]).await.unwrap());
     store.own_secret([3; 32]).await.unwrap();
+    let content = FileContent {
+        hash: [1; 32],
+        size: 1,
+    };
+    store.remember_upload(ALEX, content, NOW).await.unwrap();
     store.close().await;
 
     execute(

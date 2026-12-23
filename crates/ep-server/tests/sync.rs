@@ -691,11 +691,12 @@ async fn placeholder_says_nothing_about_the_file() {
     let mut kim = Device::new(&server, KIM).await;
     kim.connect(&server.address()).await;
     let secret = case(0xabcdef);
-    kim.write(secret, "file.name", "Geheim.pdf").await;
     // Kürzere Texte stehen manchmal zufällig in einer Prüfsumme oder Unterschrift.
     let (id, hash) = (secret.object.to_string(), "ab".repeat(32));
-    kim.write(secret, "file.content", &format!("{hash} 77"))
-        .await;
+    let content = format!("{hash} 77");
+    server.has_uploaded(KIM, content.parse().unwrap()).await;
+    kim.write(secret, "file.name", "Geheim.pdf").await;
+    kim.write(secret, "file.content", &content).await;
     converge(&server, &[&kim]).await;
 
     let mut raw = Raw::open(&server, ALEX).await;

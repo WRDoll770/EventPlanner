@@ -55,7 +55,7 @@ Fehlt Server 1 **10 Sekunden** lang, springt Server 2 ein:
 
 - Er nimmt Änderungen an, verteilt sie und bestätigt sie **vorläufig**. Sie bleiben deshalb auf den Geräten im Postausgang.
 - Anmelden, Abmelden und Ausweise für den [temporären Server](TEMPORAERER-SERVER.md) gehen weiter, ebenso alles, was nur liest.
-- Sperren wirkt sofort. Neue Konten, Rechte, Passwörter und Einstellungen lehnt er mit `503` ab und sagt, dass Server 1 dafür zurück sein muss (E9).
+- Sperren wirkt sofort. Hochladen von Dateien, neue Konten, Rechte, Passwörter und Einstellungen lehnt er mit `503` ab und sagt, dass Server 1 dafür zurück sein muss (E9).
 
 Was in dieser Zeit entsteht, liegt getrennt in `interim.db`, dem Zwischenstand. In der normalen Datenbank von Server 2 steht weiter nur, was Server 1 bestätigt hat.
 
@@ -165,7 +165,8 @@ Unverschlüsselt verbindet sich Server 1 nur mit dem eigenen Rechner.
 - Lehnt Server 1 einen vorläufigen Eintrag ab, sehen ihn andere Geräte, die ihn von Server 2 hatten, weiter als unbestätigt.
 - Trennen lässt sich Server 2 noch nicht (#82).
 - Startwerte aus `EP_OIDC_…` überträgt Server 1 nicht. Sie gelten nur, solange niemand Einstellungen für Keycloak gespeichert hat. Trag sie bis dahin auf beiden Servern ein.
-- Dateien, die Server 1 aufräumt, bleiben auf Server 2 liegen.
+- Nicht mehr verwendete Dateien räumt jeder Server für sich auf. Auf Server 2 kann das einige Tage später sein.
+- Die [Grenzen für Dateien](server.md#einstellungen) müssen auf beiden Servern gleich sein. Ist Server 2 kleiner eingestellt, kommen große Dateien dort nicht an.
 - HTTPS endet wie bei den Geräten am Proxy vor Server 2. Zwischen Proxy und Server müssen die Daten auf demselben Rechner bleiben.
 
 ## Testen
