@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, io, path::PathBuf, time::Duration};
 
-use ep_core::Id;
+use ep_core::{Id, ObjectRef};
 use ep_json::{
     Answer, DecideRequest, DeviceDecision, Overview, ServerAnswer, ServerRequest, WriteRequest,
 };
@@ -200,6 +200,25 @@ async fn save_attachment(
             .save_attachment(message, number, &folder, &name)
             .await,
     )
+}
+
+/// Speichert eine Datei aus einem Projekt, sonst wie [`save_attachment`].
+#[tauri::command]
+async fn save_file(
+    app: AppHandle,
+    data: State<'_, Data>,
+    system: State<'_, System>,
+    project: String,
+    entry: String,
+    name: String,
+) -> Reply<String> {
+    let folder = (system.downloads)(&app).map_err(|error| error.to_string())?;
+    let backend = data.backend(&app).await?;
+    let file = ObjectRef {
+        project: read_id(&project)?,
+        object: read_id(&entry)?,
+    };
+    text(backend.save_file(file, &folder, &name).await)
 }
 
 /// Wartet, bis sich die Person im Browser angemeldet hat. `false` heißt abgebrochen.
@@ -421,6 +440,7 @@ pub fn app_with(system: System) -> Builder<Wry> {
             send_bytes,
             attachment,
             save_attachment,
+            save_file,
             sign_in_with_browser,
             cancel_browser_login,
             trust_new_server,

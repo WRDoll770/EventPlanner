@@ -8,6 +8,7 @@ use crate::{
     checklist::ProjectChecklistView,
     dmx::DmxPage,
     field_history::{FieldTools, has_history},
+    files::FilesPage,
     format,
     model_page::ModelPage,
     packing_list::PackingList,
@@ -25,6 +26,8 @@ pub enum Tab {
     Power,
     Dmx,
     Model,
+    /// Dateien, ganz oben oder in diesem Ordner.
+    Files(Option<Id>),
     Chat,
 }
 
@@ -47,6 +50,7 @@ pub fn ProjectPage(id: Id, tab: Tab) -> impl IntoView {
                 <TabLink route=Route::Power(id) text="Strom" on=tab == Tab::Power />
                 <TabLink route=Route::Dmx(id) text="DMX" on=tab == Tab::Dmx />
                 <TabLink route=Route::Model(id) text="3D" on=tab == Tab::Model />
+                <TabLink route=Route::Files(id, None) text="Dateien" on=matches!(tab, Tab::Files(_)) />
                 {state.chat.me().map(|_| view! {
                     <TabLink route=Route::ProjectChat(id) text="Chat" on=tab == Tab::Chat />
                 })}
@@ -61,6 +65,7 @@ pub fn ProjectPage(id: Id, tab: Tab) -> impl IntoView {
                 Tab::Power => view! { <PowerPage project=id /> }.into_any(),
                 Tab::Dmx => view! { <DmxPage project=id /> }.into_any(),
                 Tab::Model => view! { <ModelPage project=id /> }.into_any(),
+                Tab::Files(folder) => view! { <FilesPage project=id folder /> }.into_any(),
                 Tab::Chat => view! { <ChatView chat=ChatTarget::Project(id) /> }.into_any(),
             }}
         </Show>

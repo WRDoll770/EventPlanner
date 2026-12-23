@@ -14,7 +14,7 @@ use leptos::{prelude::*, task::spawn_local};
 use crate::{
     api::ApiError,
     browser::{TabLock, sleep},
-    session::{Connection, Session},
+    session::Session,
     state::{AppState, on},
     transfer::{self, TransferError},
 };
@@ -134,7 +134,7 @@ pub fn start(state: AppState, session: Session) {
     let (wake, wakes) = unbounded();
     outgoing.wake.set_value(Some(wake));
     Effect::new(move |_| {
-        if can_send(session) {
+        if session.can_upload() {
             outgoing.wake();
         }
     });
@@ -145,11 +145,6 @@ pub fn start(state: AppState, session: Session) {
             run(state, session, account, wakes).await;
         }
     });
-}
-
-/// Dateien nimmt nur Server 1 an. Solange Server 2 einspringt, warten sie.
-fn can_send(session: Session) -> bool {
-    session.connection.get() == Connection::Online && !session.is_provisional.get()
 }
 
 async fn run(state: AppState, session: Session, account: Id, mut wakes: UnboundedReceiver<()>) {
@@ -164,7 +159,7 @@ async fn run(state: AppState, session: Session, account: Id, mut wakes: Unbounde
                 .any(|message| !problems.contains_key(&message.id))
         };
         let mut pause = LOOK_EVERY;
-        if outgoing.reload().await.is_ok() && has_work() && untrack(|| can_send(session)) {
+        if outgoing.reload().await.is_ok() && has_work() && untrack(|| session.can_upload()) {
             let _lock = TabLock::acquire(&format!("event-planner-outgoing-{account}")).await;
             if send_all(state).await {
                 next_pause = FIRST_PAUSE;

@@ -95,6 +95,12 @@ pub struct Session {
 }
 
 impl Session {
+    /// Nimmt der Server gerade Dateien an? Solange Server 2 einspringt, tut er das
+    /// nicht.
+    pub fn can_upload(&self) -> bool {
+        self.connection.get() == Connection::Online && !self.is_provisional.get()
+    }
+
     /// `None` heißt, dass es keinen Server gibt.
     pub fn start(account: Option<Account>) -> Self {
         if account.is_some() {

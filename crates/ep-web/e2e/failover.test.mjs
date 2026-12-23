@@ -64,10 +64,10 @@ async function servePair() {
 const file = (name) => ({ name, mimeType: "application/octet-stream", buffer: Buffer.from(`Inhalt von ${name}`) });
 const message = (page, name) => page.getByRole("log", { name: "Nachrichten" }).locator("article").filter({ hasText: name });
 
-async function openChat(page) {
+async function openArea(page, name) {
   await nav(page, "Projekte");
   await openProject(page, "Stadtfest");
-  await page.getByRole("navigation", { name: "Bereiche des Projekts" }).getByRole("link", { name: "Chat" }).click();
+  await page.getByRole("navigation", { name: "Bereiche des Projekts" }).getByRole("link", { name }).click();
 }
 
 async function sendFile(page, name) {
@@ -89,9 +89,13 @@ scenario("Server 1 fällt aus, die Seite arbeitet mit Server 2 weiter und kehrt 
   const page = await open();
   await setUp(page, server);
   await createProject(page, { name: "Stadtfest" });
-  await openChat(page);
+  await openArea(page, "Chat");
   await sendFile(page, "Plan.txt");
   await download(page, "Plan.txt", first);
+  await openArea(page, "Dateien");
+  const upload = page.locator('input[type=file][aria-label="Dateien hochladen"]');
+  await upload.setInputFiles([file("Rider.txt")]);
+  await download(page, "Rider.txt", first);
   await page.getByText("Alles ist auf dem Server").waitFor();
   const status = await page.evaluate(async (body) => {
     const headers = { "content-type": "application/json" };
@@ -124,11 +128,16 @@ scenario("Server 1 fällt aus, die Seite arbeitet mit Server 2 weiter und kehrt 
   await page.getByText(`Server 2: ${second.address} (gerade verbunden)`).waitFor();
 
   // Dateien aus dem Chat kommen von Server 2. Neue nimmt er nicht an, sie warten.
-  await openChat(page);
+  await openArea(page, "Chat");
   await download(page, "Plan.txt", second);
   await sendFile(page, "Nachtrag.txt");
   await message(page, "Nachtrag.txt").getByText("Wird gesendet, sobald Server 1 wieder da ist.").waitFor();
   await page.getByText("1 Eintrag wartet auf den Server").waitFor();
+
+  await openArea(page, "Dateien");
+  await download(page, "Rider.txt", second);
+  await page.getByText("Hochladen geht erst wieder, wenn Server 1 zurück ist.").waitFor();
+  assert.ok(await button(page, "Dateien hochladen").isDisabled());
 
   // Wer Server 2 direkt öffnet, sieht denselben Stand und kann mitarbeiten.
   const other = await (await anotherBrowser()).context.newPage();
@@ -153,7 +162,7 @@ scenario("Server 1 fällt aus, die Seite arbeitet mit Server 2 weiter und kehrt 
     }
   }
   for (const one of [page, other]) {
-    await openChat(one);
+    await openArea(one, "Chat");
     await download(one, "Nachtrag.txt", first);
   }
   // Auch andere Anfragen gehen jetzt wieder an Server 1, hier von der Seite von Server 2.
