@@ -88,6 +88,6 @@ fn main() {
         return;
     }
     browser::register_service_worker();
-    notification::follow_clicks();
+    notification::listen_to_service_worker();
     leptos::mount::mount_to_body(access::Access);
 }
