@@ -10,7 +10,7 @@ use std::{
 };
 
 use common::{TestServer, browse, start_provider};
-use ep_app::{AppError, Backend, Mdns};
+use ep_app::{AppError, Backend, Mdns, WebFiles};
 use ep_core::{
     Action, Answer as Reply, Attachment, ChatMessage, ChatTarget, DevicePass, Field, FileContent,
     FileName, FileNode, Id, ObjectRef, PackingEntry, Permission, Project, StockItem, SwitchTimes,
@@ -73,7 +73,7 @@ struct App {
 }
 
 async fn open(folder: &TempDir, times: SwitchTimes) -> Backend {
-    Backend::open_with(folder.path(), Arc::new(Mdns), times)
+    Backend::open_with(folder.path(), WebFiles::default(), Arc::new(Mdns), times)
         .await
         .unwrap()
 }

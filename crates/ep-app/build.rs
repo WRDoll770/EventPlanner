@@ -23,6 +23,7 @@ fn main() {
             "load_local",
             "hand_over",
             "decide_device",
+            "decide_browser",
             "kick_all_devices",
             "ask_temp_server",
             "shares",
