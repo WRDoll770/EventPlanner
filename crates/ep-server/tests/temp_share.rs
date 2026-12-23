@@ -106,6 +106,8 @@ struct Sender {
     allowed: Arc<Semaphore>,
     /// So viele Bytes hat der Server insgesamt angefordert.
     requested: Arc<AtomicU64>,
+    /// So viele Prüfsummen wollte er.
+    asked_checksums: Arc<AtomicU64>,
     outgoing: mpsc::UnboundedSender<Message>,
     news: mpsc::UnboundedReceiver<ServerMessage>,
     task: JoinHandle<()>,
@@ -131,6 +133,8 @@ impl Sender {
         let files = Arc::new(Mutex::new(files.to_vec()));
         let allowed = Arc::new(Semaphore::new(Semaphore::MAX_PERMITS));
         let requested = Arc::new(AtomicU64::new(0));
+        let asked_checksums = Arc::new(AtomicU64::new(0));
+        let asked = asked_checksums.clone();
         let reading = (files.clone(), allowed.clone(), requested.clone());
         let parts = outgoing.clone();
         let task = tokio::spawn(async move {
@@ -150,6 +154,7 @@ impl Sender {
                         ..
                     } = message
                     {
+                        asked.fetch_add(1, Ordering::SeqCst);
                         let file = files.lock().unwrap()[file].clone();
                         let _ = parts.send(checksum(&file, request, start, length));
                     } else if let ServerMessage::Read {
@@ -198,6 +203,7 @@ impl Sender {
             files,
             allowed,
             requested,
+            asked_checksums,
             outgoing,
             news,
             task,
@@ -221,6 +227,7 @@ impl Sender {
             files: files.collect(),
             password: password.map(str::to_owned),
             duration_ms: duration.as_millis() as u64,
+            has_checksums: true,
         });
     }
 
@@ -716,6 +723,37 @@ async fn apps_can_read_the_list_and_compare_checksums() {
         let status = get(address, &wrong, &open).await.status;
         assert_eq!(status, 404, "{wrong}");
     }
+}
+
+/// Es würde nie antworten, und der Empfänger wartete für immer.
+#[tokio::test]
+async fn older_devices_are_never_asked_for_checksums() {
+    let file = File::new("Film.mov", 3 * MIB);
+    let (server, mut sender) = start(std::slice::from_ref(&file)).await;
+    let address = server.socket_address();
+    let link = key(1).link();
+    // So meldet es eine App von vor den Prüfsummen, auch nach einem Abbruch.
+    let offer = json!({
+        "type": "offer",
+        "key": key(1),
+        "files": [{ "name": file.name, "size": file.size, "modified_at": file.modified_at }],
+        "password": null,
+        "duration_ms": 3_600_000,
+    });
+    for _ in 0..2 {
+        sender
+            .outgoing
+            .send(Message::text(offer.to_string()))
+            .unwrap();
+        sender.answer().await.unwrap();
+        let path = format!("{}/checksum?start=0&length={MIB}", first_file(link));
+        assert_eq!(get(address, &path, &[]).await.status, 501);
+    }
+    assert_eq!(sender.asked_checksums.load(Ordering::SeqCst), 0);
+    // Die Verbindung steht noch, und Browser laden wie bisher.
+    let (content, is_complete) = get(address, &first_file(link), &[]).await.read().await;
+    assert!(is_complete && content == file.all());
+    assert_eq!(sender.result().await, DownloadResult::Finished);
 }
 
 #[tokio::test]

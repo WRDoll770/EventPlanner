@@ -643,3 +643,35 @@ async fn folders_the_list_cannot_store_are_refused() {
     assert!(error.to_string().contains("einen anderen"), "{error}");
     assert_eq!(app.now().await.folder, before);
 }
+
+/// Ohne Prüfsumme wäre nicht sicher, ob die Datei stimmt. Dann soll sie auch nicht so
+/// aussehen, und die App soll nicht endlos weiter versuchen.
+#[tokio::test]
+async fn an_outdated_sender_stops_the_loading_with_a_reason() {
+    use axum::{Router, http::StatusCode, routing::get};
+
+    let page = r#"{"sender":"Kim","files":[{"name":"Plan.pdf","size":4}],"needs_password":false}"#;
+    let sender = Router::new()
+        .route("/s/{link}", get(move || async move { page }))
+        .route("/s/{link}/{file}", get(|| async { ([("etag", "\"1\"")], "Plan") }))
+        .route(
+            "/s/{link}/{file}/checksum",
+            get(|| async { StatusCode::NOT_IMPLEMENTED }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let running = tokio::spawn(async move { axum::serve(listener, sender).await });
+
+    let app = ReceivingApp::start().await;
+    let link = format!("http://{address}/s/3deda66706db505be359a17cf3315c45");
+    assert_eq!(app.ask(&link, None).await, Ok(ReceiveAnswer::Started));
+    let reason = app
+        .until("angehalten", |files| match &files[0].state {
+            ReceivedState::Stopped(reason) => Some(reason.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(reason.contains("App aktualisieren"), "{reason}");
+    assert!(!app.downloads().join("Plan.pdf").exists());
+    running.abort();
+}

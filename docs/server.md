@@ -298,7 +298,7 @@ Es gibt zwei Codes: „Über das Internet“ und „Hier im Netz“. Für den zw
 2. Wer den Link öffnet, sieht Name, Größe, Absender und eine [Vorschau](#vorschau). Sie zählt nicht als Download, darum sieht der Absender davon nichts.
 3. Der Server fordert die Datei in Stücken von höchstens 1 MiB beim Gerät an, höchstens 4 MiB auf einmal. Das nächste Stück holt er erst, wenn der Empfänger Platz hat.
 
-Die Desktop-App kann einen Link auch [selbst laden](ARCHITEKTUR.md#tempshare). Dafür fragt sie das Gerät über den Server zusätzlich nach Prüfsummen, auch noch nach dem Ablauf, damit ein laufender Download fertig werden kann. Sie teilen sich die Plätze mit den Vorschauen.
+Die Desktop-App kann einen Link auch [selbst laden](ARCHITEKTUR.md#tempshare). Dafür fragt sie das Gerät über den Server zusätzlich nach Prüfsummen, auch noch nach dem Ablauf, damit ein laufender Download fertig werden kann. Sie teilen sich die Plätze mit den Vorschauen. Ein älteres Gerät kündigt beim Teilen keine Prüfsummen an. Dann fragt der Server es nicht danach und antwortet mit `501`, und die App hält das Laden an.
 
 Die Nachrichten stehen in `crates/ep-sync/src/temp_share.rs`.
 

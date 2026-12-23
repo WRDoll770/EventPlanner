@@ -65,6 +65,8 @@ pub enum Problem {
     FileChanged,
     /// Die Prüfsumme passt nicht zum Original.
     Damaged,
+    /// Das Originalgerät kann keine Prüfsummen berechnen.
+    OldSender,
     NoLink,
     /// Der Pfad des Ordners ist kein gültiger Text.
     UnreadableFolder,
@@ -93,6 +95,10 @@ impl fmt::Display for Problem {
             Self::Damaged => {
                 "Die Datei ist anders als das Original, auch beim zweiten Versuch. Vielleicht ist \
                  das Laufwerk defekt."
+            }
+            Self::OldSender => {
+                "Der Absender muss zuerst seine App aktualisieren oder seine Seite neu laden und \
+                 neu teilen. Vorher lässt sich nicht prüfen, ob die Datei dem Original entspricht."
             }
             Self::NoLink => {
                 "Das ist kein Link zu geteilten Dateien. Kopiere ihn beim Absender unter „Kurz \
@@ -354,6 +360,7 @@ async fn send(request: RequestBuilder) -> Result<Response, Problem> {
         // Die Datei ist jetzt kürzer.
         StatusCode::RANGE_NOT_SATISFIABLE => Err(Problem::FileChanged),
         StatusCode::TOO_MANY_REQUESTS => Err(Problem::Busy(wait.min(LONGEST_WAIT))),
+        StatusCode::NOT_IMPLEMENTED => Err(Problem::OldSender),
         status if status.is_server_error() => Err(Problem::Busy(wait.min(LONGEST_WAIT))),
         _ => Err(Problem::Unexpected),
     }

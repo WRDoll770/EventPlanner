@@ -168,6 +168,10 @@ pub fn not_available<H: Host>(host: &H, link: Option<Link>, reason: NotAvailable
             "Die Datei lässt sich auf dem Gerät nicht mehr lesen. Frag am besten die Person, die \
              dir den Link geschickt hat.",
         ),
+        NotAvailable::NoChecksums => (
+            StatusCode::NOT_IMPLEMENTED,
+            "Das Gerät mit der Datei kann noch keine Prüfsummen berechnen.",
+        ),
         NotAvailable::RangeNotSatisfiable { .. } => (
             StatusCode::RANGE_NOT_SATISFIABLE,
             "Diesen Teil der Datei gibt es nicht. Bitte lade sie noch einmal ganz.",

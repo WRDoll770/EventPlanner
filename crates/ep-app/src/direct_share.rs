@@ -189,7 +189,10 @@ impl Access {
             access: checksum(&password.access),
         });
         let rules = TempShare::approved(local_time(), until, gate.is_some());
-        let result = self.relay.insert(&self.device, link, files, gate, rules);
+        // Hier antwortet diese App selbst.
+        let has_checksums = true;
+        let relay = &self.relay;
+        let result = relay.insert(&self.device, link, files, has_checksums, gate, rules);
         result.is_ok()
     }
 }

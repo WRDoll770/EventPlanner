@@ -207,6 +207,7 @@ impl Share {
             files: self.files.clone(),
             password,
             duration_ms,
+            has_checksums: true,
         })
     }
 

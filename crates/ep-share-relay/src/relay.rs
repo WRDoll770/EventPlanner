@@ -58,6 +58,8 @@ struct Share<O> {
     files: Vec<SharedFile>,
     rules: Arc<Mutex<TempShare>>,
     password: Option<PasswordGate>,
+    /// Kann das Gerät Prüfsummen berechnen?
+    has_checksums: bool,
     connection: ConnectionId,
     /// `None`, solange das Gerät getrennt ist.
     device: Option<ToDevice>,
@@ -131,6 +133,8 @@ pub enum NotAvailable {
     TooManyDownloads,
     DeviceSilent,
     Unreadable,
+    /// Das Gerät ist zu alt, um Prüfsummen zu berechnen.
+    NoChecksums,
     RangeNotSatisfiable {
         size: u64,
     },
@@ -233,6 +237,7 @@ impl<O: Owner> Relay<O> {
         device: &Device<O>,
         link: Link,
         files: &[OfferedFile],
+        has_checksums: bool,
     ) -> Option<Result<u64, Refusal>> {
         let mut state = self.state();
         let share = state.shares.get_mut(&link)?;
@@ -247,9 +252,11 @@ impl<O: Owner> Relay<O> {
         share.owner = Arc::clone(&device.owner);
         share.connection = device.connection;
         share.device = Some(device.sender.clone());
+        share.has_checksums = has_checksums;
         let remaining = share.remaining(now());
         for (number, request) in &state.requests {
-            if request.link == link {
+            let is_understood = has_checksums || !matches!(request.wanted, Wanted::Checksum);
+            if request.link == link && is_understood {
                 let _ = device.sender.send(request.message(*number));
             }
         }
@@ -262,6 +269,7 @@ impl<O: Owner> Relay<O> {
         device: &Device<O>,
         link: Link,
         files: Vec<OfferedFile>,
+        has_checksums: bool,
         password: Option<PasswordGate>,
         rules: TempShare,
     ) -> Result<u64, Refusal> {
@@ -290,6 +298,7 @@ impl<O: Owner> Relay<O> {
                 .collect(),
             rules: Arc::new(Mutex::new(rules)),
             password,
+            has_checksums,
             connection: device.connection,
             device: Some(device.sender.clone()),
             downloads: 0,
@@ -506,7 +515,12 @@ impl<O: Owner> Relay<O> {
         if !end.zip(size).is_some_and(|(end, size)| end <= size) {
             return Err(NotAvailable::NotFound);
         }
-        Ok(lock(&share.rules).check_checksum(password)?)
+        lock(&share.rules).check_checksum(password)?;
+        if share.has_checksums {
+            Ok(())
+        } else {
+            Err(NotAvailable::NoChecksums)
+        }
     }
 
     /// Fragt das Gerät. Ist es gerade weg, bekommt es die Frage, sobald es sich wieder

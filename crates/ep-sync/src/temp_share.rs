@@ -268,6 +268,10 @@ pub enum DeviceMessage {
         files: Vec<OfferedFile>,
         password: Option<String>,
         duration_ms: u64,
+        /// Versteht das Gerät [`ServerMessage::Checksum`]? Ältere Apps und Seiten
+        /// kennen das nicht und nennen es deshalb auch nicht.
+        #[serde(default)]
+        has_checksums: bool,
     },
     /// Verlängert, auch nach dem Ablauf.
     Extend { link: Link, duration_ms: u64 },
@@ -316,6 +320,9 @@ pub enum ServerMessage {
     /// Das Gerät soll die Prüfsumme (`blake3`) dieses Teils berechnen und wie bei
     /// `Read` antworten, nur mit ihren 32 Bytes statt des Inhalts. Der Teil ist
     /// höchstens [`CHECKSUM_BLOCK`] lang.
+    ///
+    /// Kommt nur, wenn das Gerät es im `Offer` angekündigt hat. Ein älteres würde nie
+    /// antworten.
     Checksum {
         request: u64,
         link: Link,
@@ -528,6 +535,7 @@ mod tests {
             }],
             password: None,
             duration_ms: 1,
+            has_checksums: true,
         };
         let failed = DeviceMessage::Failed {
             request: 3,
@@ -561,6 +569,11 @@ mod tests {
     fn old_apps_survive_new_messages() {
         let message = ServerMessage::from_json(r#"{"type":"neu","link":1}"#).unwrap();
         assert!(message == ServerMessage::Unknown);
+        let old = r#"{"type":"offer","key":KEY,"files":[],"password":null,"duration_ms":1}"#;
+        let key = serde_json::to_string(&key()).unwrap();
+        let offer = DeviceMessage::from_json(&old.replace("KEY", &key)).unwrap();
+        let has_checksums = matches!(offer, DeviceMessage::Offer { has_checksums, .. } if has_checksums);
+        assert!(!has_checksums);
         assert!(DeviceMessage::from_json(r#"{"type":"neu"}"#).is_err());
         assert!(DeviceMessage::from_json(r#"{"type":"end","link":"kurz"}"#).is_err());
     }
