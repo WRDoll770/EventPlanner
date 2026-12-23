@@ -119,7 +119,7 @@ Jede Datei und jeder Ordner ist ein eigenes Objekt im Verlauf. Der Inhalt ist ei
 
 **Bilder und PDF** stehen nebeneinander. Größe, Ausschnitt und Seite stellt man für beide gemeinsam ein. SVG erscheint nur als Bild ohne eigene Adresse auf der Website, damit darin nie ein Skript läuft. Bilder mit mehr als 100 Millionen Bildpunkten und beschädigte Dateien zeigen nur die Angaben und das Herunterladen.
 
-**Audio und Video** spielt der Browser selbst ab, mit gemeinsamem Start und Sprung an dieselbe Stelle. Zu hören ist immer nur eine Seite, umgeschaltet wird mit einem Klick. Auf der Website holt er nur die Teile, die er gerade braucht. In der Desktop-App lädt die Oberfläche die ganze Datei, dort sind höchstens 100 MB möglich. Formate, die der Browser nicht kennt, zeigen nur die Angaben zur Datei und das Herunterladen. Umgewandelt wird nichts.
+**Audio und Video** spielt der Browser selbst ab, mit gemeinsamem Start und Sprung an dieselbe Stelle. Zu hören ist immer nur eine Seite, umgeschaltet wird mit einem Klick. Er holt nur die Teile, die er gerade braucht, darum ist die Größe egal. In der Desktop-App gehen die Teile [durch die App](../crates/ep-app/README.md#ton-und-video). Formate, die der Browser nicht kennt, zeigen nur die Angaben zur Datei und das Herunterladen. Umgewandelt wird nichts.
 
 **Fremder Inhalt:**
 
@@ -201,7 +201,7 @@ Entschieden am 22.12.2026:
 - Bilder, Sprachnachrichten und andere Dateien liegen in der Dateiablage des Servers, im Verlauf stehen nur Name, Größe und Prüfsumme. Ansehen und anhören darf sie, wer die Nachricht lesen darf. Speichern darf sie nur, wer auch „Dateien herunterladen“ hat. Wird sie gelöscht, räumt der Server die Dateien weg.
 - Eine Nachricht mit Dateien kommt erst in den Verlauf, wenn die Dateien beim Server sind. Bis dahin liegt sie auf dem Gerät und zeigt, wie weit sie ist. Das übersteht auch ein Neuladen. Nach einem Abbruch geht es an derselben Stelle weiter.
 - Dateien anderer lassen sich nur mit Verbindung zum Server ansehen und herunterladen, das Gerät behält sie nicht.
-- Von selbst zeigt die Oberfläche nur Bilder in Formaten, die nichts ausführen können, und höchstens 15 MB große. Videos und Tonaufnahmen spielt sie ab, die Website in Teilen, die Desktop-App nach einem Klick und bis 50 MB. Alles andere, auch SVG und HTML, lässt sich nur herunterladen.
+- Von selbst zeigt die Oberfläche nur Bilder in Formaten, die nichts ausführen können, und höchstens 15 MB große. Videos und Tonaufnahmen spielt sie in Teilen ab, egal wie groß sie sind. Alles andere, auch SVG und HTML, lässt sich nur herunterladen.
 - Sprachnachrichten sind höchstens 10 Minuten lang. Das Mikrofon erlauben Browser nur über HTTPS oder auf dem eigenen Rechner.
 - Formatierung steht als Markdown im Text der Nachricht. Angezeigt wird sie wie im Wiki, HTML bleibt dabei Text. Listen und Benachrichtigungen zeigen nur die Wörter.
 - Die Regeln stehen in `chat.rs` in `ep-core`.
@@ -214,7 +214,13 @@ Entschieden am 22.12.2026:
 - **Dateien herunterladen** ist ein eigenes Recht und gilt auch für Dateien im Chat. Ohne es gibt der Server nur heraus, was die Oberfläche selbst anzeigt: Bilder, Videos und Tonaufnahmen, im Projekt auch PDF und Texte. Bei Dateien im Projekt muss auch der Anfang des Inhalts zur Endung passen, sonst genügte Umbenennen. Ganz verhindern lässt sich das Speichern nicht. Was ein Gerät anzeigt, hat es auch bekommen, und einen Bildschirm kann jeder abfotografieren.
 - **Konflikte** entscheidet nur, wer den Bereich auch lesen darf.
 - Admins dürfen alles. Nur fremde Direktnachrichten sehen auch sie nicht.
-- Die Regeln stehen in `permission.rs` in `ep-core`. Dass kein Recht zu lesen eins zu schreiben ersetzt und umgekehrt, ist dort mit Kani bewiesen.
+- **Rechte je Projekt** ersetzen dort die allgemeinen. Vergeben lassen sich Lesen und Schreiben von Projekt, Dateien und Projekt-Chat, dazu „Alle Dateien lesen“, „Dateien herunterladen“ und „Konflikte entscheiden“. Material, Wiki, Direktnachrichten und „Kurz teilen“ gelten für den ganzen Server und bleiben Sache der Admins.
+  - Ein **Eintrag** für eine Person besteht aus einer Rolle mit Abweichungen oder nur aus einzelnen Rechten. Ohne Eintrag gelten die allgemeinen Rechte. Nimmt ein Admin später ein allgemeines Recht weg, bleibt der Eintrag, wie er ist.
+  - **Owner** dürfen in ihrem Projekt alles aus dieser Liste und verwalten Rollen und Einträge. Dazu gehört „Konflikte entscheiden“: Ändern ein Owner und jemand anderes gleichzeitig dasselbe, entsteht also ein Konflikt wie bei Admins. Owner wird, wer ein Projekt anlegt, sofern die Person „Projekte lesen“ hat. Sonst sähe sie es trotz fehlendem Leserecht. Weitere Owner ernennen und entfernen nur Admins. Ein Projekt kann mehrere haben oder keinen. Projekte aus der Zeit vor den Ownern haben keinen, bis ein Admin jemanden bestimmt.
+  - **Rollen** gehören zu einem Projekt. Eine Änderung gilt sofort für alle, die sie haben. Löschen lässt sich eine Rolle erst, wenn niemand sie mehr hat.
+  - Das alles steht nicht im Verlauf, sondern in eigenen Tabellen, und ändert sich nur mit Verbindung zu Server 1. Server 2 bekommt eine Kopie. Jede Anfrage ändert nur eine Angabe, damit niemand die Änderung von jemand anderem überschreibt.
+  - Was noch wartet, prüft der Server mit den Rechten, die beim Abgleich in diesem Projekt gelten.
+- Die Regeln stehen in `permission.rs` in `ep-core`. Dass kein Recht zu lesen eins zu schreiben ersetzt und umgekehrt, ist dort mit Kani bewiesen. Für die Rechte je Projekt steht dort auch der Beweis, dass sie nie über das Projekt hinaus gelten, niemanden zum Admin machen und dass Owner nichts anderes vergeben können.
 
 ## GDTF-Ablage
 

@@ -12,11 +12,18 @@
 //! [`Person`] und [`KeycloakAdminRole`] dürfen weder `Default` noch
 //! `Deserialize` bekommen. Das wäre ein weiterer Weg zum Adminstatus.
 
+mod project;
+
 use std::{error::Error, fmt};
+
+pub use project::{
+    Exceptions, InvalidRoleName, ProjectAccess, ProjectAccesses, ProjectEntry, RoleName,
+};
 
 use crate::{Id, ObjectRef, chat::CHAT, stock::STOCK, wiki::WIKI};
 
-/// Ein Einzelrecht. Es gilt auf dem ganzen Server, nicht nur für ein Projekt.
+/// Ein Einzelrecht. Es gilt auf dem ganzen Server. Hat die Person in einem Projekt
+/// einen eigenen Eintrag, zählt dort dieser, siehe [`Person::within`].
 ///
 /// Lesen und Schreiben sind in jedem [`Area`] getrennt, und keines schließt das
 /// andere ein.
@@ -567,6 +574,11 @@ pub enum Denied {
     OwnAccountDeleted,
     /// Die Anmeldung über Keycloak stellt nur der lokale Admin ein.
     NotLocalAdmin,
+    /// Rollen und Rechte in einem Projekt vergeben nur seine Owner und Admins.
+    NotOwner,
+    /// Das Recht gilt für den ganzen Server und lässt sich nicht in einem Projekt
+    /// vergeben.
+    NotInProject(Permission),
 }
 
 impl fmt::Display for Denied {
@@ -586,6 +598,13 @@ impl fmt::Display for Denied {
             Self::LocalAdminDeleted => f.write_str("Der lokale Admin lässt sich nicht löschen"),
             Self::OwnAccountDeleted => {
                 f.write_str("Dein eigenes Konto kann nur ein anderer Admin löschen")
+            }
+            Self::NotOwner => f.write_str("Das dürfen nur Owner dieses Projekts und Admins"),
+            Self::NotInProject(permission) => {
+                write!(
+                    f,
+                    "Das Recht „{permission}“ gilt für den ganzen Server und lässt sich nicht im Projekt vergeben"
+                )
             }
             Self::NotLocalAdmin => {
                 f.write_str("Das darf nur der lokale Admin, der bei der Einrichtung entstanden ist")

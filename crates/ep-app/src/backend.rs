@@ -32,6 +32,7 @@ use crate::{
     direct_share::DirectShare,
     download,
     identity::Identity,
+    media::MediaFile,
     pass,
     saved::{Login, Saved, SavedAccount},
     server::{Http, read_content},
@@ -307,6 +308,18 @@ impl Backend {
         read_content(response.await?, LARGEST_COMPARED).await
     }
 
+    /// Siehe [`Http::media_part`].
+    pub(crate) async fn media_part(
+        &self,
+        file: MediaFile,
+        first: u64,
+        last: u64,
+    ) -> Result<reqwest::Response, AppError> {
+        let (address, session) = self.signed_in_server().await?;
+        let http = &self.0.http;
+        http.media_part(&address, &session, file, first, last).await
+    }
+
     /// Speichert eine Datei aus einem Projekt, sonst wie [`Self::file_content`] und
     /// [`Self::save_attachment`].
     pub async fn save_file(
@@ -466,7 +479,7 @@ impl Backend {
         let online = self.0.go_online(addresses, &login, None).await?;
         let mut saved = current.signed_out();
         if let Saved::Server { login: new, .. } = &mut saved {
-            *new = Some(login);
+            *new = Some(Box::new(login));
         }
         self.0.replace(&mut current, saved, Some(online))
     }
@@ -748,7 +761,7 @@ impl Backend {
 impl Current {
     fn login(&self) -> Option<&Login> {
         match &self.saved {
-            Saved::Server { login, .. } => login.as_ref(),
+            Saved::Server { login, .. } => login.as_deref(),
             _ => None,
         }
     }
@@ -806,6 +819,7 @@ impl Current {
             name: login.account.name.clone(),
             is_admin: login.account.is_admin,
             permissions: login.account.permissions.clone(),
+            projects: login.account.projects.clone(),
             link,
             problem,
             temp_server: Box::new(online.temp_server.overview().into()),

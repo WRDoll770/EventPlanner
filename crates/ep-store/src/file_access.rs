@@ -3,10 +3,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 
-use ep_core::{Area, ChatMessage, Id, ObjectRef, Person, ProjectFiles};
+use ep_core::{Area, ChatMessage, Id, ObjectRef, Person, ProjectAccesses, ProjectFiles};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
@@ -14,16 +14,20 @@ use crate::{
     accounts::read_id,
     encoding::{id_blob, read_change},
     file_shares::{add_shares, current_files},
+    project_access::load_accesses,
     sync::{from_sql, last_number, load_object, read_confirmed, to_sql},
 };
 
-/// Ein Stand aller Dateien mit ihren Freigaben und aller übrigen Objekte.
+/// Ein Stand aller Dateien mit ihren Freigaben, aller übrigen Objekte und der Rechte
+/// in einzelnen Projekten.
 #[derive(Clone, Debug)]
 pub struct FileAccess {
     /// Bis zu dieser Bestätigung ist alles enthalten.
     newest: u64,
     files: Arc<Files>,
     objects: Arc<Objects>,
+    /// Was für welches Konto in einzelnen Projekten gilt.
+    accesses: Arc<BTreeMap<Id, ProjectAccesses>>,
 }
 
 /// Alle Objekte mit einer Bestätigung. Auch Dateien stehen hier, für sie gelten
@@ -31,8 +35,15 @@ pub struct FileAccess {
 #[derive(Clone, Debug, Default)]
 struct Objects {
     direct: Arc<BTreeMap<ObjectRef, DirectMessage>>,
-    /// Die Nummern aller Bestätigungen zu jedem übrigen Objekt.
-    others: BTreeMap<ObjectRef, Vec<u64>>,
+    others: BTreeMap<ObjectRef, Other>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Other {
+    /// Fehlt bei Material, Wiki und ungültigen Nachrichten.
+    project: Option<Id>,
+    /// Die Nummern aller Bestätigungen dazu.
+    numbers: Vec<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -53,15 +64,19 @@ impl DirectMessage {
 
 /// Liest die Person alles außer Dateien und Direktnachrichten? Dann muss dafür
 /// niemand einzelne Objekte ansehen.
-fn reads_every_area(person: Person) -> bool {
+fn reads_every_area(person: Person, accesses: &ProjectAccesses) -> bool {
     let areas = [
         Area::Projects,
         Area::Material,
         Area::Wiki,
         Area::ProjectChat,
     ];
-    let permissions = person.account().permissions();
-    person.is_admin() || areas.iter().all(|area| permissions.contains(area.read()))
+    let reads_all = |person: Person| {
+        let permissions = person.account().permissions();
+        areas.iter().all(|area| permissions.contains(area.read()))
+    };
+    let mut within = accesses.iter().map(|(_, access)| person.within(access));
+    person.is_admin() || (reads_all(person) && within.all(reads_all))
 }
 
 #[derive(Debug, Default)]
@@ -79,12 +94,21 @@ impl FileAccess {
     /// Verbirgt der andere Stand dasselbe vor dieser Person? Es können trotzdem
     /// andere Einträge dazugekommen sein.
     pub fn hides_the_same(&self, other: &Self, person: Person) -> bool {
-        let same_objects = if reads_every_area(person) {
+        let accesses = self.accesses_of(person);
+        if accesses != other.accesses_of(person) {
+            return false;
+        }
+        let same_objects = if reads_every_area(person, accesses) {
             Arc::ptr_eq(&self.objects.direct, &other.objects.direct)
         } else {
             Arc::ptr_eq(&self.objects, &other.objects)
         };
         Arc::ptr_eq(&self.files, &other.files) && same_objects
+    }
+
+    fn accesses_of(&self, person: Person) -> &ProjectAccesses {
+        static NONE: LazyLock<ProjectAccesses> = LazyLock::new(ProjectAccesses::default);
+        self.accesses.get(&person.account().id()).unwrap_or(&NONE)
     }
 
     /// Nummern aller Bestätigungen, deren Inhalt die Person nicht erfahren darf.
@@ -93,6 +117,7 @@ impl FileAccess {
     /// Fassungen. Ohne das Leserecht eines Bereichs bleibt dort alles verborgen,
     /// auch was die Person selbst geschrieben hat.
     pub fn hidden_from(&self, person: Person) -> BTreeSet<u64> {
+        let accesses = self.accesses_of(person);
         let account = person.account().id();
         let direct = self
             .objects
@@ -100,13 +125,16 @@ impl FileAccess {
             .iter()
             .filter(|(object, message)| !message.is_visible_to(person, **object))
             .flat_map(|(_, message)| &message.numbers);
-        let others = (!reads_every_area(person))
+        let others = (!reads_every_area(person, accesses))
             .then_some(&self.objects.others)
             .into_iter()
             .flatten()
             .filter(|(object, _)| !self.files.numbers.contains_key(object))
-            .filter(|(object, _)| person.check_reading(Area::of(**object), **object).is_err())
-            .flat_map(|(_, numbers)| numbers);
+            .filter(|(object, other)| {
+                let person = accesses.person(person, other.project);
+                person.check_reading(Area::of(**object), **object).is_err()
+            })
+            .flat_map(|(_, other)| &other.numbers);
         self.files
             .numbers
             .iter()
@@ -114,6 +142,7 @@ impl FileAccess {
                 let files = self.files.projects.get(&object.project);
                 let is_shared =
                     files.is_some_and(|files| files.is_shared_with(object.object, account));
+                let person = accesses.person(person, Some(object.project));
                 !person.reads_file(object.object, is_shared)
             })
             .flat_map(|(_, numbers)| numbers)
@@ -138,10 +167,17 @@ impl Store {
             }
             _ => Arc::new(load_all(&mut transaction).await?),
         };
+        // Wer ein Projekt anlegt, wird dabei Owner. Alles andere ändert niemand, ohne
+        // dass `known` verworfen wird.
+        let accesses = match known {
+            Some(known) if known.newest == newest => known.accesses.clone(),
+            _ => Arc::new(load_accesses(&mut transaction, None).await?),
+        };
         Ok(FileAccess {
             newest,
             files,
             objects,
+            accesses,
         })
     }
 }
@@ -193,16 +229,20 @@ async fn load_objects(
     }
     let Objects { direct, others } = Arc::make_mut(&mut objects);
     let mut new_direct = BTreeMap::new();
+    let mut chat_projects = BTreeMap::new();
     for row in messages {
         let change = read_change(&row)?.content;
-        if let Some(message) = ChatMessage::from_change(&change)
-            && let Some(only_for) = message.only_for()
-        {
+        let Some(message) = ChatMessage::from_change(&change) else {
+            continue;
+        };
+        if let Some(only_for) = message.only_for() {
             let message = DirectMessage {
                 only_for,
                 numbers: Vec::new(),
             };
             new_direct.entry(change.object).or_insert(message);
+        } else if let Some(project) = message.project() {
+            chat_projects.entry(change.object).or_insert(project);
         }
     }
     for row in rows {
@@ -221,7 +261,14 @@ async fn load_objects(
             }
             continue;
         }
-        others.entry(object).or_default().push(place);
+        let other = others.entry(object).or_insert_with(|| Other {
+            project: match Area::of(object) {
+                Area::Projects => Some(object.project),
+                _ => chat_projects.get(&object).copied(),
+            },
+            numbers: Vec::new(),
+        });
+        other.numbers.push(place);
     }
     Ok(objects)
 }

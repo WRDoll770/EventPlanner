@@ -14,7 +14,7 @@ use ep_sync::{
 use tracing::{info, warn};
 
 use crate::{
-    auth::{OidcSettings, now, people},
+    auth::{OidcSettings, now, owns_new_projects, people},
     server::AppState,
 };
 
@@ -183,6 +183,7 @@ pub async fn take_back(
     if !entries.is_empty() {
         let people = people(store, oidc).await?;
         let judge = |entry: Entry, known: Known<'_>| judge(&people, entry, known);
+        let owns = |author| owns_new_projects(&people, author);
         let sign = |accepted: &Accepted, signature: &_, place: Place| {
             Receipt::sign(key, Standing::Final, accepted, signature, place)
         };
@@ -190,7 +191,7 @@ pub async fn take_back(
             .iter()
             .map(|entry| (entry.signed.entry.clone(), entry.signed.signature.clone()))
             .collect();
-        let outcomes = store.accept(&signed, term, &judge, &sign).await?;
+        let outcomes = store.accept(&signed, term, &judge, &owns, &sign).await?;
         let refused = outcomes.iter().filter(|outcome| outcome.is_err()).count();
         info!(
             count = entries.len(),

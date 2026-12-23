@@ -2,8 +2,8 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use ep_core::{Id, Permission, PermissionSet};
-use ep_web_store::{app::TempServer, is_desktop_app};
+use ep_core::{Id, Permission, PermissionSet, ProjectAccesses};
+use ep_web_store::{RightsByProject, app::TempServer, is_desktop_app};
 use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
@@ -19,6 +19,8 @@ const ACCOUNT_NAME: &str = "account-name";
 const ACCOUNT_IS_ADMIN: &str = "account-is-admin";
 /// Die Namen der Rechte, getrennt durch Leerzeichen.
 const ACCOUNT_RIGHTS: &str = "account-rights";
+/// Siehe [`RightsByProject`].
+const ACCOUNT_PROJECTS: &str = "account-projects";
 /// Gesetzt, wenn es unter dieser Adresse nur die Website gibt.
 const NO_SERVER: &str = "no-server";
 /// Wann zuletzt jemand abgemeldet wurde. Andere Tabs erfahren es dadurch.
@@ -80,6 +82,8 @@ pub struct Session {
     pub is_admin: RwSignal<bool>,
     /// Nur für [`Self::may`].
     permissions: RwSignal<PermissionSet>,
+    /// Projekte, in denen etwas anderes gilt. Nur für [`Self::may_in`].
+    accesses: RwSignal<ProjectAccesses>,
     pub connection: RwSignal<Connection>,
     /// Mit dieser Adresse arbeitet die Seite gerade. Die Desktop-App nennt sie erst
     /// nach dem Start.
@@ -136,6 +140,7 @@ impl Session {
             on_second: RwSignal::default(),
             is_admin: RwSignal::new(account.is_some() && read(ACCOUNT_IS_ADMIN).is_some()),
             permissions: RwSignal::new(remembered_permissions()),
+            accesses: RwSignal::new(remembered_projects().accesses()),
             account: StoredValue::new(account),
             problem: RwSignal::new(None),
             temp_server: RwSignal::new(TempServer::default()),
@@ -159,6 +164,39 @@ impl Session {
             || self.permissions.read().contains(permission)
     }
 
+    /// Wie [`Self::may`], aber in diesem Projekt.
+    pub fn may_in(self, project: Id, permission: Permission) -> bool {
+        self.account.with_value(Option::is_none) || self.is_admin.get() || {
+            let access = self.accesses.read().get(project);
+            let general = self.permissions.get();
+            access.permissions(general).contains(permission)
+        }
+    }
+
+    /// Hat die Person dieses Recht wenigstens in einem Projekt ausdrücklich?
+    pub fn may_in_some_project(self, permission: Permission) -> bool {
+        let accesses = self.accesses.read();
+        let mut permissions = accesses
+            .iter()
+            .map(|(_, access)| access.permissions(PermissionSet::EMPTY));
+        permissions.any(|permissions| permissions.contains(permission))
+    }
+
+    /// Gibt es Projekte, in denen der Person dieses Recht fehlt?
+    pub fn lacks_somewhere(self, permission: Permission) -> bool {
+        !self.may(permission) || {
+            let accesses = self.accesses.read();
+            let mut projects = accesses.iter();
+            !self.is_admin.get() && projects.any(|(project, _)| !self.may_in(project, permission))
+        }
+    }
+
+    /// Darf die Person in diesem Projekt Rechte vergeben?
+    pub fn manages(self, project: Id) -> bool {
+        self.account.with_value(Option::is_some)
+            && (self.is_admin.get() || self.accesses.read().get(project).is_owner)
+    }
+
     /// Hält Rechte und Adminrolle aktuell, solange die Seite offen ist. Ein Admin
     /// kann sie jederzeit ändern.
     pub fn follow(self) {
@@ -168,12 +206,7 @@ impl Session {
         }
         let ask = move || {
             spawn_local(async move {
-                if let Ok(info) = api::session().await
-                    && Some(info.account.id) == self.account_id()
-                    && !info.needs_new_password
-                {
-                    self.update(&info);
-                }
+                self.recheck().await;
             });
         };
         // Beim Verbinden fragt schon der Abgleich.
@@ -187,6 +220,21 @@ impl Session {
         });
     }
 
+    /// Fragt den Server nach den eigenen Rechten. Nötig, wenn die Person gerade selbst
+    /// etwas daran geändert haben kann.
+    pub async fn recheck(self) {
+        // Die Desktop-App fragt selbst nach, siehe `desktop.rs`.
+        if is_desktop_app() {
+            return;
+        }
+        if let Ok(info) = api::session().await
+            && Some(info.account.id) == self.account_id()
+            && !info.needs_new_password
+        {
+            self.update(&info);
+        }
+    }
+
     /// Gibt es hier „Kurz teilen“?
     pub fn may_share(self) -> bool {
         self.account.with_value(Option::is_some) && self.may(Permission::ShareTemporarily)
@@ -194,17 +242,31 @@ impl Session {
 
     /// Übernimmt, was der Server über das Konto sagt.
     pub fn update(self, info: &SessionInfo) {
-        remember(&info.account, info.is_admin, info.permissions);
-        self.set_rights(info.is_admin, info.permissions);
+        remember(
+            &info.account,
+            info.is_admin,
+            info.permissions,
+            &info.projects,
+        );
+        self.set_rights(info.is_admin, info.permissions, &info.projects);
     }
 
-    pub fn set_rights(self, is_admin: bool, permissions: PermissionSet) {
+    pub fn set_rights(
+        self,
+        is_admin: bool,
+        permissions: PermissionSet,
+        projects: &RightsByProject,
+    ) {
         // Sonst baute jede Nachfrage die Seite neu auf.
         if self.is_admin.get_untracked() != is_admin {
             self.is_admin.set(is_admin);
         }
         if self.permissions.get_untracked() != permissions {
             self.permissions.set(permissions);
+        }
+        let accesses = projects.accesses();
+        if *self.accesses.read_untracked() != accesses {
+            self.accesses.set(accesses);
         }
     }
 }
@@ -214,19 +276,19 @@ pub fn use_session() -> Session {
 }
 
 /// Merkt sich das Konto, damit die Seite auch ohne Netz startet.
-pub fn remember(account: &Account, is_admin: bool, permissions: PermissionSet) {
+pub fn remember(
+    account: &Account,
+    is_admin: bool,
+    permissions: PermissionSet,
+    projects: &RightsByProject,
+) {
     let codes: Vec<_> = permissions.iter().map(Permission::code).collect();
     write(ACCOUNT_RIGHTS, Some(&codes.join(" ")));
+    write(ACCOUNT_PROJECTS, Some(&projects.to_json()));
     write(ACCOUNT_IS_ADMIN, is_admin.then_some("1"));
     write(ACCOUNT_ID, Some(&account.id.to_string()));
     write(ACCOUNT_NAME, Some(&account.name));
     write(NO_SERVER, None);
-}
-
-/// Rechte, die diese Version noch nicht kennt, zählen nicht.
-pub fn read_codes(codes: &[String]) -> PermissionSet {
-    let codes = codes.iter().map(String::as_str);
-    codes.filter_map(Permission::from_code).collect()
 }
 
 /// Weiß die Seite noch nichts, bietet sie alles an. Ablehnen kann dann der Server.
@@ -237,12 +299,19 @@ fn remembered_permissions() -> PermissionSet {
     }
 }
 
+fn remembered_projects() -> RightsByProject {
+    read(ACCOUNT_PROJECTS)
+        .and_then(|text| RightsByProject::from_json(&text))
+        .unwrap_or_default()
+}
+
 /// Beim nächsten Start ist wieder die Anmeldung nötig. Die Einträge bleiben.
 pub fn forget() {
     write(ACCOUNT_ID, None);
     write(ACCOUNT_NAME, None);
     write(ACCOUNT_IS_ADMIN, None);
     write(ACCOUNT_RIGHTS, None);
+    write(ACCOUNT_PROJECTS, None);
 }
 
 /// Wie [`forget`], beendet aber auch die Arbeit in den anderen Tabs.
