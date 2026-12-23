@@ -3,9 +3,11 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { assertFitsPhone, button, createAccount, createProject, grant, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { zip } from "./mvr.mjs";
 
 const allSent = (page) => page.getByText("Alles ist auf dem Server").waitFor();
 const entry = (page, name) => page.locator("main .rows > li").filter({ has: page.getByText(name, { exact: true }) });
+const MEGABYTE = 1024 * 1024;
 const file = (name, content) => ({ name, mimeType: "application/octet-stream", buffer: Buffer.from(content) });
 const pick = (page, files, name = "Dateien hochladen") =>
   page.locator(`input[type=file][aria-label="${name}"]`).setInputFiles(files);
@@ -68,9 +70,12 @@ async function start({ open, context, server, anotherBrowser }, files) {
   for (const sync of syncs) sync.pause();
   for (const [page, whose] of [[alex, "alex"], [kim, "kim"]]) {
     for (const one of files) {
-      const size = `${Buffer.byteLength(one[whose])} Bytes`;
+      const old = await entry(page, one.name).innerText();
       await pick(page, file(one.name, one[whose]), `Neue Fassung: ${one.name}`);
-      await entry(page, one.name).getByText(size).waitFor();
+      await page.waitForFunction(
+        ([name, old]) => [...document.querySelectorAll("main .rows > li")].some((row) => row.innerText.includes(name) && row.innerText !== old),
+        [one.name, old],
+      );
     }
   }
   for (const sync of syncs) sync.resume();
@@ -188,6 +193,89 @@ scenario("Andere Dateien und ohne Verbindung: Angaben ja, Vergleich nein", async
   await differences(alex).getByText(/^Der Inhalt ist hier nicht gespeichert\. Du bist offline\./).waitFor();
   await version(alex, "Kim").getByText(`${Buffer.byteLength(KIM)} Bytes`).waitFor();
   assert.equal(await version(alex, "Kim").getByRole("link", { name: /^Herunterladen/ }).count(), 0);
+}, { serve: serveApp });
+
+const scene = (address) => `<Scene>\n  <Address>${address}</Address>\n</Scene>\n`;
+const entries = (page) => page.getByRole("list", { name: "Einträge im Archiv" }).getByRole("listitem");
+const KIM_SHOW = {
+  "scene.xml": scene(12),
+  "plan.txt": "gleich",
+  "logo.png": "\x89PNG\r\n\x1a\n Kim",
+  "nur-kim.txt": "Nebel\n",
+  "profil.gdtf": zip({ "description.xml": scene(1), "leer.txt": "" }),
+};
+const ALEX_SHOW = {
+  ...KIM_SHOW,
+  "scene.xml": scene(24),
+  "logo.png": "\x89PNG\r\n\x1a\n Alex",
+  "profil.gdtf": zip({ "description.xml": scene(2), "leer.txt": "" }),
+};
+delete ALEX_SHOW["nur-kim.txt"];
+
+scenario("Archive: geänderte Einträge finden, vergleichen und einzeln herunterladen", async (tools) => {
+  const { kim } = await start(tools, [{ name: "Show.mvr", kim: zip(KIM_SHOW), alex: zip(ALEX_SHOW) }]);
+  await compare(kim, "Show.mvr");
+  await kim.getByText("4 Einträge sind verschieden.").waitFor();
+  assert.equal(await entries(kim).count(), 4);
+  await entries(kim).filter({ hasText: "nur-kim.txt" }).getByText("Nur rechts").waitFor();
+  await button(kim, "1 gleichen Eintrag zeigen").click();
+  await entries(kim).filter({ hasText: "plan.txt" }).getByText("Gleich").waitFor();
+
+  await kim.getByRole("button", { name: /^scene\.xml/ }).click();
+  await differences(kim).locator("del").getByText("24").waitFor();
+  await differences(kim).locator("ins").getByText("12").waitFor();
+  const saved = await download(kim, button(kim, "Links herunterladen"));
+  assert.match(saved.name, /^scene \(Alex, .*\)\.xml$/);
+  assert.equal(saved.content, scene(24));
+  await button(kim, "Zurück zur Liste").click();
+
+  await kim.getByRole("button", { name: /^logo\.png/ }).click();
+  await differences(kim).getByText(/^Diese Art von Datei lässt sich hier nicht nebeneinander zeigen\./).waitFor();
+  await button(kim, "Zurück zur Liste").click();
+  await kim.getByRole("button", { name: /^nur-kim\.txt/ }).click();
+  await differences(kim).getByText("Nebel").waitFor();
+  assert.equal(await button(kim, "Links herunterladen").count(), 0);
+  await button(kim, "Zurück zur Liste").click();
+
+  // Ein Geräteprofil im Archiv ist selbst wieder ein Archiv.
+  await kim.getByRole("button", { name: /^profil\.gdtf/ }).click();
+  await kim.getByRole("button", { name: /^description\.xml/ }).click();
+  await differences(kim).locator("del").getByText("2", { exact: true }).waitFor();
+  await kim.getByRole("link", { name: "Schließen" }).click();
+  await question(kim, "Show.mvr").waitFor();
+}, { serve: serveApp });
+
+scenario("Archive: Die Seite bleibt beim Entpacken bedienbar und nennt Grenzen", async (tools) => {
+  // Gleicher Inhalt, anders gepackt. So muss wirklich alles entpackt werden.
+  const long = Buffer.alloc(80 * MEGABYTE, "Licht ");
+  const parts = { "a.bin": long, "b.bin": long, "c.bin": long };
+  const huge = Buffer.alloc(101 * MEGABYTE);
+  const { kim } = await start(tools, [
+    { name: "Lang.zip", kim: zip(parts, 1), alex: zip(parts, 6) },
+    { name: "Riesig.zip", kim: zip({ "x.bin": huge }, 1), alex: zip({ "x.bin": huge }, 6) },
+  ]);
+  await kim.evaluate(() => {
+    window.longest = 0;
+    let last = performance.now();
+    setInterval(() => {
+      const now = performance.now();
+      window.longest = Math.max(window.longest, now - last);
+      last = now;
+    }, 10);
+  });
+  await compare(kim, "Lang.zip");
+  await differences(kim).getByText("Vergleicht die Archive …").waitFor();
+  await kim.getByRole("link", { name: "Schließen" }).click();
+  await question(kim, "Lang.zip").waitFor();
+  await compare(kim, "Lang.zip");
+  await differences(kim).getByText(/^In den Archiven steht dasselbe\./).waitFor({ timeout: 60_000 });
+  const longest = await kim.evaluate(() => window.longest);
+  assert.ok(longest < 1000, `Die Seite stand ${longest} ms still.`);
+
+  await kim.getByRole("link", { name: "Schließen" }).click();
+  await compare(kim, "Riesig.zip");
+  await differences(kim).getByText(/^„x\.bin“ im Archiv ist zu groß\. Möglich sind bis zu 100 MB\./).waitFor({ timeout: 60_000 });
+  await downloadVersion(kim, "Alex");
 }, { serve: serveApp });
 
 scenario("Am Handy stehen die Fassungen untereinander", async (tools) => {

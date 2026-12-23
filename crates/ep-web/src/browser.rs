@@ -120,6 +120,19 @@ pub async fn copy(text: &str) -> bool {
     JsFuture::from(done).await.is_ok()
 }
 
+/// Unterbricht lange Arbeit oft genug, damit die Seite dabei auf Klicks reagiert.
+/// Ohne Threads steht sie sonst still.
+pub fn breather() -> impl AsyncFnMut() {
+    const LONGEST_WORK: f64 = 30.0;
+    let mut start = js_sys::Date::now();
+    async move || {
+        if js_sys::Date::now() - start >= LONGEST_WORK {
+            sleep(Duration::ZERO).await;
+            start = js_sys::Date::now();
+        }
+    }
+}
+
 /// Eine Adresse, unter der die Seite einen Inhalt anzeigen kann. Sie gilt, bis
 /// dieser Wert verschwindet.
 #[derive(Debug)]
@@ -192,7 +205,12 @@ pub fn download(name: &str, media_type: &str, text: &str) -> Result<(), JsValue>
     options.set_type(media_type);
     let parts = Array::of1(&text.into());
     let file = web_sys::Blob::new_with_str_sequence_and_options(&parts, &options)?;
-    let address = web_sys::Url::create_object_url_with_blob(&file)?;
+    download_blob(name, &file)
+}
+
+/// Bietet einen Inhalt als Datei zum Herunterladen an.
+pub fn download_blob(name: &str, file: &web_sys::Blob) -> Result<(), JsValue> {
+    let address = web_sys::Url::create_object_url_with_blob(file)?;
     let link: web_sys::HtmlAnchorElement = document().create_element("a")?.unchecked_into();
     link.set_href(&address);
     link.set_download(name);

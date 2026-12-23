@@ -161,6 +161,14 @@ impl Text {
         Ok(text)
     }
 
+    /// Steht für eine Datei, die es auf einer Seite nicht gibt.
+    pub const fn empty(encoding: Encoding) -> Self {
+        Self {
+            content: String::new(),
+            encoding,
+        }
+    }
+
     /// Der Text ohne Kennzeichen der Kodierung, mit den Zeilenenden der Datei.
     pub fn as_str(&self) -> &str {
         &self.content

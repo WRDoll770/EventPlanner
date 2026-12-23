@@ -17,6 +17,7 @@ fn main() {
             "save_attachment",
             "file_content",
             "save_file",
+            "save_bytes",
             "sign_in_with_browser",
             "cancel_browser_login",
             "trust_new_server",

@@ -297,6 +297,17 @@ impl Backend {
         download::save(response, folder, name).await
     }
 
+    /// Speichert etwas, das die Oberfläche schon hat, sonst wie
+    /// [`Self::save_attachment`].
+    pub async fn save_bytes(
+        &self,
+        content: &[u8],
+        folder: &Path,
+        name: &str,
+    ) -> Result<String, AppError> {
+        download::save_bytes(content, folder, name).await
+    }
+
     async fn signed_in_server(&self) -> Result<(String, String), AppError> {
         match &self.0.current.read().await.saved {
             Saved::Server {

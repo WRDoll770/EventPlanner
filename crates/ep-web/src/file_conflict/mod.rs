@@ -1,16 +1,18 @@
 //! Die Fassungen einer Datei nebeneinander, über die jemand entscheiden muss.
 
+mod archive_view;
+mod contents;
 mod text_view;
 mod versions;
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use ep_compare::{Text, TextError};
+use contents::{Content, ContentsView, Sides};
+use ep_compare::Text;
 use ep_core::{Choice, Id, ObjectRef};
 use ep_web_store::new_id;
 use js_sys::Uint8Array;
 use leptos::{prelude::*, task::spawn_local};
-use text_view::{Difference, TextView};
 use versions::{FileConflict, KeepAll, Version};
 
 use crate::{
@@ -30,7 +32,7 @@ use crate::{
 #[derive(Clone)]
 enum Loaded {
     Waiting,
-    Ready(Arc<Vec<u8>>),
+    Ready(Arc<Content>),
     Failed(String),
 }
 
@@ -114,6 +116,7 @@ fn OpenConflict(file: ObjectRef, conflict: Signal<Option<FileConflict>>) -> impl
             _ => false,
         })
     });
+    let name = Memo::new(move |_| conflict.get().map_or(String::new(), |one| one.name));
     let versions = Memo::new(move |_| conflict.get().map_or(Vec::new(), |one| one.versions));
     let saving = RwSignal::new(false);
     let answer = Callback::new(move |answer: Answer| {
@@ -219,7 +222,7 @@ fn OpenConflict(file: ObjectRef, conflict: Signal<Option<FileConflict>>) -> impl
             </p>
         </Show>
         <Show when=move || { versions.read().len() > 1 }>
-            <Compared file versions />
+            <Compared file name versions />
         </Show>
     }
 }
@@ -311,11 +314,12 @@ impl Answer {
 
 /// Zwei Fassungen im Vergleich. Gibt es mehr, wählt die Person aus.
 #[component]
-fn Compared(file: ObjectRef, versions: Memo<Vec<Version>>) -> impl IntoView {
+fn Compared(file: ObjectRef, name: Memo<String>, versions: Memo<Vec<Version>>) -> impl IntoView {
     let session = use_session();
     let loaded = RwSignal::new(BTreeMap::<Id, Loaded>::new());
     let chosen = RwSignal::new((None::<Id>, None::<Id>));
     let attempts = RwSignal::new(0);
+    let accepts_large = RwSignal::new(false);
     let pair = Memo::new(move |_| {
         let versions = versions.read();
         let (left, right) = chosen.get();
@@ -326,18 +330,35 @@ fn Compared(file: ObjectRef, versions: Memo<Vec<Version>>) -> impl IntoView {
         let left = known(left).unwrap_or(other);
         Some((left.clone(), right.clone()))
     });
+    let shown = Memo::new(move |_| {
+        let (left, right) = pair.get()?;
+        let connection = session.connection.get();
+        let is_archive = has_archive_name(&name.read());
+        Some(compare(
+            &left,
+            &right,
+            &loaded.read(),
+            connection,
+            is_archive,
+            accepts_large.get(),
+        ))
+    });
     Effect::new(move |_| {
         attempts.track();
         let is_online = session.connection.get() == Connection::Online;
         let Some((left, right)) = pair.get().filter(|_| is_online) else {
             return;
         };
+        let is_archive = has_archive_name(&name.read());
+        if load_obstacle(&left, &right, is_archive, accepts_large.get()).is_some() {
+            return;
+        }
         for version in [left, right] {
             let is_started = matches!(
                 loaded.read_untracked().get(&version.change),
                 Some(Loaded::Waiting | Loaded::Ready(_))
             );
-            if is_started || too_large(&version) {
+            if is_started {
                 continue;
             }
             loaded.update(|all| {
@@ -345,7 +366,9 @@ fn Compared(file: ObjectRef, versions: Memo<Vec<Version>>) -> impl IntoView {
             });
             spawn_local(async move {
                 let result = match file_content(file, Some(version.change)).await {
-                    Ok(content) => Loaded::Ready(Arc::new(Uint8Array::new(&content).to_vec())),
+                    Ok(content) => {
+                        Loaded::Ready(Arc::new(Content::new(Uint8Array::new(&content).to_vec())))
+                    }
                     Err(error) => Loaded::Failed(error.text()),
                 };
                 loaded.try_update(|all| all.insert(version.change, result));
@@ -389,19 +412,27 @@ fn Compared(file: ObjectRef, versions: Memo<Vec<Version>>) -> impl IntoView {
                 <div class="version-pickers">{picker("Links", true)} {picker("Rechts", false)}</div>
             </Show>
             {move || {
-                let (left, right) = pair.get()?;
-                let sides = view! {
-                    <p class="diff-sides">
-                        <span>{format!("− Links: {}, {}", left.person, time_text(left.time))}</span>
-                        <span>{format!("+ Rechts: {}, {}", right.person, time_text(right.time))}</span>
-                    </p>
-                };
-                Some(match compare(&left, &right, &loaded.read(), session.connection.get()) {
-                    Ok(difference) => view! { {sides} <TextView difference /> }.into_any(),
-                    Err(Missing::Reason(text)) => {
+                Some(match shown.get()? {
+                    Shown::Contents { left, right, sides } => {
+                        view! { <ContentsView left=Some(left.0) right=Some(right.0) sides /> }.into_any()
+                    }
+                    Shown::Reason(text) => {
                         view! { <p role="status" class="soft">{text}</p> }.into_any()
                     }
-                    Err(Missing::Failure(text)) => {
+                    Shown::Large(bytes) => {
+                        view! {
+                            <p>{format!("Für den Vergleich werden {} geladen.", file_size(bytes))}</p>
+                            <button
+                                type="button"
+                                class="button"
+                                on:click=move |_| accepts_large.set(true)
+                            >
+                                "Laden und vergleichen"
+                            </button>
+                        }
+                            .into_any()
+                    }
+                    Shown::Failure(text) => {
                         view! {
                             <p role="alert" class="problem">{text}</p>
                             <button
@@ -420,59 +451,122 @@ fn Compared(file: ObjectRef, versions: Memo<Vec<Version>>) -> impl IntoView {
     }
 }
 
-fn too_large(version: &Version) -> bool {
-    version.content.size > Text::MAX_BYTES as u64
+/// Größere Archive passen nicht sicher in den Arbeitsspeicher eines Handys.
+const MAX_ARCHIVE_BYTES: u64 = 100 * 1024 * 1024;
+/// Ab so vielen Bytes fragt die Seite, bevor sie lädt.
+const LARGE_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Ob es wirklich ein Archiv ist, zeigt erst der Inhalt. Der Name entscheidet nur, ob
+/// es sich lohnt, mehr zu laden, als in einen Textvergleich passt.
+fn has_archive_name(name: &str) -> bool {
+    const ENDINGS: [&str; 9] = [
+        "zip", "mvr", "gdtf", "docx", "xlsx", "pptx", "odt", "ods", "odp",
+    ];
+    let ending = name.rsplit_once('.').map(|(_, ending)| ending);
+    ending.is_some_and(|ending| ENDINGS.iter().any(|one| ending.eq_ignore_ascii_case(one)))
 }
 
-/// Warum kein Vergleich zu sehen ist.
-enum Missing {
+/// Was unter „Unterschiede“ steht.
+#[derive(Clone, PartialEq)]
+enum Shown {
+    Contents {
+        left: Same,
+        right: Same,
+        sides: Arc<Sides>,
+    },
     Reason(String),
+    /// So viele Bytes kämen auf einmal, das soll die Person erst erlauben.
+    Large(u64),
     /// Das Laden ist gescheitert, vielleicht klappt es beim nächsten Mal.
     Failure(String),
 }
 
-/// Der Vergleich oder der Grund, warum es (noch) keinen gibt.
+/// Gleich ist nur derselbe geladene Inhalt. So bleibt die Ansicht stehen, wenn sich
+/// anderswo etwas ändert.
+#[derive(Clone)]
+struct Same(Arc<Content>);
+
+impl PartialEq for Same {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Was dagegen spricht, die beiden Fassungen zu laden.
+fn load_obstacle(
+    left: &Version,
+    right: &Version,
+    is_archive: bool,
+    accepts_large: bool,
+) -> Option<Shown> {
+    const DOWNLOAD: &str = "Lade die Fassungen herunter, um sie zu vergleichen.";
+    if left.content == right.content {
+        let text = "Beide Fassungen sind genau gleich.";
+        return Some(Shown::Reason(text.to_owned()));
+    }
+    let (limit, kind) = if is_archive {
+        (MAX_ARCHIVE_BYTES, "Archive")
+    } else {
+        (Text::MAX_BYTES as u64, "Texte")
+    };
+    let sizes = [left.content.size, right.content.size];
+    if sizes.iter().any(|size| *size > limit) {
+        let limit = limit / (1024 * 1024);
+        return Some(Shown::Reason(format!(
+            "Hier lassen sich nur {kind} bis {limit} MB vergleichen. {DOWNLOAD}"
+        )));
+    }
+    let total = sizes[0] + sizes[1];
+    (total > LARGE_BYTES && !accepts_large).then_some(Shown::Large(total))
+}
+
 fn compare(
     left: &Version,
     right: &Version,
     loaded: &BTreeMap<Id, Loaded>,
     connection: Connection,
-) -> Result<Arc<Difference>, Missing> {
-    const DOWNLOAD: &str = "Lade die Fassungen herunter, um sie zu vergleichen.";
-    let reason = |text: String| Err(Missing::Reason(text));
-    if left.content == right.content {
-        return reason("Beide Fassungen sind genau gleich.".to_owned());
-    }
-    if too_large(left) || too_large(right) {
-        let largest = Text::MAX_BYTES / (1024 * 1024);
-        return reason(format!(
-            "Hier lassen sich nur Texte bis {largest} MB vergleichen. {DOWNLOAD}"
-        ));
+    is_archive: bool,
+    accepts_large: bool,
+) -> Shown {
+    if let Some(obstacle) = load_obstacle(left, right, is_archive, accepts_large) {
+        return obstacle;
     }
     let mut contents = Vec::new();
     for version in [left, right] {
         match loaded.get(&version.change) {
-            Some(Loaded::Ready(content)) => contents.push(content),
+            Some(Loaded::Ready(content)) => contents.push(Same(content.clone())),
             _ if connection != Connection::Online => {
                 let why = obstacle(connection).unwrap_or_default();
-                return reason(format!("Der Inhalt ist hier nicht gespeichert. {why}"));
+                return Shown::Reason(format!("Der Inhalt ist hier nicht gespeichert. {why}"));
             }
-            Some(Loaded::Failed(why)) => {
-                return Err(Missing::Failure(format!("Nicht geladen. {why}")));
-            }
-            Some(Loaded::Waiting) | None => return reason("Lädt …".to_owned()),
+            Some(Loaded::Failed(why)) => return Shown::Failure(format!("Nicht geladen. {why}")),
+            Some(Loaded::Waiting) | None => return Shown::Reason("Lädt …".to_owned()),
         }
     }
-    let read = |content: &Arc<Vec<u8>>| {
-        Text::read(content).map_err(|error| {
-            Missing::Reason(match error {
-                TextError::NotText => format!(
-                    "Diese Art von Datei lässt sich hier nicht nebeneinander zeigen. {DOWNLOAD}"
-                ),
-                error => format!("{error} {DOWNLOAD}"),
-            })
-        })
-    };
-    let (left, right) = (read(contents[0])?, read(contents[1])?);
-    Ok(Arc::new(Difference::new(&left, &right)))
+    let both = [left, right];
+    Shown::Contents {
+        left: contents[0].clone(),
+        right: contents[1].clone(),
+        sides: Arc::new(Sides {
+            labels: both.map(|one| format!("{}, {}", one.person, time_text(one.time))),
+            additions: both.map(|one| one.addition(time_in_file_name)),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archives_are_recognized_by_their_ending() {
+        for (name, is_archive) in [
+            ("Show.mvr", true),
+            ("Alles.ZIP", true),
+            ("zip", false),
+            ("Plan.zip.pdf", false),
+        ] {
+            assert_eq!(has_archive_name(name), is_archive, "{name}");
+        }
+    }
 }

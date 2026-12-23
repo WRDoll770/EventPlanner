@@ -122,6 +122,18 @@ pub async fn save_file(
     call("save_file", arguments).await
 }
 
+/// Speichert etwas, das die Oberfläche schon hat, im Ordner für Downloads und liefert
+/// den Namen dort.
+pub async fn save_bytes(name: &str, bytes: &Uint8Array) -> Result<String, StoreError> {
+    let name = js_sys::encode_uri_component(name);
+    // Der Körper der Anfrage sind die Bytes, darum steht der Name daneben.
+    let headers = Object::new();
+    Reflect::set(&headers, &"name".into(), &name)?;
+    let options = Object::new();
+    Reflect::set(&options, &"headers".into(), &headers)?;
+    read(&invoke("save_bytes", bytes, &options).await?)
+}
+
 /// Hört auf, auf den Browser zu warten.
 pub async fn cancel_browser_login() -> Result<(), StoreError> {
     call("cancel_browser_login", json!({})).await

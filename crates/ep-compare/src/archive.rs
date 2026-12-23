@@ -10,6 +10,8 @@ use std::{
     error::Error,
     fmt,
     io::{self, Cursor, Read},
+    pin::pin,
+    task::{Context, Poll, Waker},
 };
 
 // `ZipIterable` gilt bei `zip` noch als unfertig und kann sich mit jeder Version
@@ -34,6 +36,8 @@ struct Limits {
 }
 
 const MEGABYTE: u64 = 1024 * 1024;
+/// So viele Bytes werden zwischen zwei Pausen entpackt.
+const STEP: usize = 64 * 1024;
 
 const LIMITS: Limits = Limits {
     entries: 10_000,
@@ -59,6 +63,8 @@ pub struct ArchiveEntry {
     pub kind: EntryKind,
     /// Größe in Bytes, wie das Archiv sie angibt. Sie kann falsch sein.
     pub claimed_size: u64,
+    /// Der wievielte Eintrag im Archiv, ab 0.
+    pub index: usize,
     source: OwnedZipFileEntry,
 }
 
@@ -110,6 +116,7 @@ impl<'a> Archive<'a> {
                     EntryKind::File
                 },
                 claimed_size: entry.size(),
+                index: entries.len(),
                 source: entry.into(),
             });
         }
@@ -134,26 +141,51 @@ impl<'a> Archive<'a> {
     /// Entpackt einen Eintrag in den Arbeitsspeicher, zum Beispiel für
     /// [`crate::FileKind::of`] oder [`crate::Text::read`].
     pub fn read(&self, entry: &ArchiveEntry) -> Result<Vec<u8>, ArchiveError> {
-        let mut reader = Cursor::new(&*self.content);
+        at_once(self.read_in_steps(entry, async || ()))
+    }
+
+    /// Wie [`Self::read`], ruft aber nach jedem Stück `pause` auf. So bleibt eine
+    /// Oberfläche bedienbar, die nur einen Thread hat. Abbrechen heißt, die
+    /// Future fallen zu lassen.
+    pub async fn read_in_steps(
+        &self,
+        entry: &ArchiveEntry,
+        mut pause: impl AsyncFnMut(),
+    ) -> Result<Vec<u8>, ArchiveError> {
+        let mut source = Cursor::new(&*self.content);
+        let mut file = entry.unpack(&mut source)?;
+        let mut buffer = vec![0; STEP];
         let mut content = Vec::new();
-        entry
-            .unpack(&mut reader)?
-            .take(self.limits.entry_bytes + 1)
-            .read_to_end(&mut content)
-            .map_err(|_| entry.damaged())?;
-        if content.len() as u64 > self.limits.entry_bytes {
-            return Err(entry.too_large(self.limits));
+        loop {
+            let part = fill(&mut file, &mut buffer).map_err(|_| entry.damaged())?;
+            if part.is_empty() {
+                return Ok(content);
+            }
+            if (content.len() + part.len()) as u64 > self.limits.entry_bytes {
+                return Err(entry.too_large(self.limits));
+            }
+            content.extend_from_slice(part);
+            pause().await;
         }
-        Ok(content)
     }
 
     /// Öffnet ein Archiv, das in diesem Archiv liegt.
     pub fn open_inner(&self, entry: &ArchiveEntry) -> Result<Archive<'static>, ArchiveError> {
+        self.check_depth()?;
+        self.open_unpacked(self.read(entry)?)
+    }
+
+    /// Öffnet ein Archiv aus diesem Archiv, das schon entpackt ist.
+    pub fn open_unpacked(&self, content: Vec<u8>) -> Result<Archive<'static>, ArchiveError> {
+        self.check_depth()?;
+        Archive::open_with(content.into(), self.limits, self.depth + 1)
+    }
+
+    fn check_depth(&self) -> Result<(), ArchiveError> {
         if self.depth >= self.limits.depth {
             return Err(ArchiveError::TooDeep);
         }
-        let content = self.read(entry)?;
-        Archive::open_with(content.into(), self.limits, self.depth + 1)
+        Ok(())
     }
 
     /// Vergleicht zwei Archive, sortiert nach Pfad.
@@ -164,6 +196,15 @@ impl<'a> Archive<'a> {
     pub fn compare<'e>(
         &'e self,
         new: &'e Archive<'_>,
+    ) -> Result<Vec<EntryChange<'e>>, ArchiveError> {
+        at_once(self.compare_in_steps(new, async || ()))
+    }
+
+    /// Wie [`Self::compare`], mit Pausen wie bei [`Self::read_in_steps`].
+    pub async fn compare_in_steps<'e>(
+        &'e self,
+        new: &'e Archive<'_>,
+        mut pause: impl AsyncFnMut(),
     ) -> Result<Vec<EntryChange<'e>>, ArchiveError> {
         let mut pairs: BTreeMap<_, Pair<'e>> = BTreeMap::new();
         for (key, entry) in numbered(&self.entries) {
@@ -177,7 +218,12 @@ impl<'a> Archive<'a> {
         for pair in pairs.into_values() {
             changes.push(match pair {
                 (Some(old), Some(entry)) => {
-                    if old.kind == entry.kind && self.same_content(old, new, entry, &mut left)? {
+                    pause().await;
+                    let is_same = old.kind == entry.kind
+                        && self
+                            .same_content(old, new, entry, &mut left, &mut pause)
+                            .await?;
+                    if is_same {
                         EntryChange::Same { old, new: entry }
                     } else {
                         EntryChange::Changed { old, new: entry }
@@ -192,12 +238,13 @@ impl<'a> Archive<'a> {
     }
 
     /// `left` sind die Bytes, die der ganze Vergleich noch entpacken darf.
-    fn same_content(
+    async fn same_content(
         &self,
         old: &ArchiveEntry,
         new_archive: &Archive<'_>,
         new: &ArchiveEntry,
         left: &mut u64,
+        pause: &mut impl AsyncFnMut(),
     ) -> Result<bool, ArchiveError> {
         let (mut old_source, mut new_source) = (
             Cursor::new(&*self.content),
@@ -215,7 +262,7 @@ impl<'a> Archive<'a> {
 
         // Prüfsummen und Größen im Archiv können gelogen sein, deshalb zählt
         // nur der Inhalt. Verglichen wird stückweise, das spart Speicher.
-        let mut buffers = [vec![0; 64 * 1024], vec![0; 64 * 1024]];
+        let mut buffers = [vec![0; STEP], vec![0; STEP]];
         let [old_buffer, new_buffer] = &mut buffers;
         let mut entry_left = self.limits.entry_bytes;
         loop {
@@ -234,6 +281,18 @@ impl<'a> Archive<'a> {
             *left = left.checked_sub(2 * size).ok_or(ArchiveError::TooLarge {
                 limit: self.limits.total_bytes,
             })?;
+            pause().await;
+        }
+    }
+}
+
+/// Führt etwas ohne Pausen am Stück aus.
+fn at_once<T>(work: impl Future<Output = T>) -> T {
+    let mut work = pin!(work);
+    let mut context = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(result) = work.as_mut().poll(&mut context) {
+            return result;
         }
     }
 }

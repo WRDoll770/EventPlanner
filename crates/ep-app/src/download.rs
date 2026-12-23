@@ -18,6 +18,22 @@ const LONGEST_NAME: usize = 240;
 /// Speichert den Inhalt unter `name` oder, wenn es ihn schon gibt, mit einer Nummer.
 /// Bricht das Laden ab, bleibt nichts Halbes liegen.
 pub async fn save(mut response: Response, folder: &Path, name: &str) -> Result<String, AppError> {
+    let next = async || response.chunk().await.map_err(AppError::Http);
+    save_parts(next, folder, name).await
+}
+
+/// Wie [`save`], für einen Inhalt, der schon da ist.
+pub async fn save_bytes(content: &[u8], folder: &Path, name: &str) -> Result<String, AppError> {
+    let mut content = Some(content);
+    save_parts(async || Ok(content.take()), folder, name).await
+}
+
+/// `next` liefert das nächste Stück und am Ende `None`.
+async fn save_parts<P: AsRef<[u8]>>(
+    mut next: impl AsyncFnMut() -> Result<Option<P>, AppError>,
+    folder: &Path,
+    name: &str,
+) -> Result<String, AppError> {
     fs::create_dir_all(folder)
         .await
         .map_err(AppError::Download)?;
@@ -25,8 +41,10 @@ pub async fn save(mut response: Response, folder: &Path, name: &str) -> Result<S
         .await
         .map_err(AppError::Download)?;
     let result = async {
-        while let Some(part) = response.chunk().await.map_err(AppError::Http)? {
-            file.write_all(&part).await.map_err(AppError::Download)?;
+        while let Some(part) = next().await? {
+            file.write_all(part.as_ref())
+                .await
+                .map_err(AppError::Download)?;
         }
         file.sync_all().await.map_err(AppError::Download)
     }
@@ -146,6 +164,19 @@ mod tests {
         assert!(long.len() <= LONGEST_NAME && long.ends_with("ä.pdf"));
         // Auch eine riesige Endung ergibt einen Namen.
         assert!(!safe_name(&format!("a.{}", "b".repeat(300))).is_empty());
+    }
+
+    #[tokio::test]
+    async fn bytes_are_saved_and_nothing_is_left_after_a_failure() {
+        let folder = tempfile::tempdir().unwrap();
+        let name = save_bytes(b"abc", folder.path(), "a/b.txt").await.unwrap();
+        assert_eq!(name, "a_b.txt");
+        assert_eq!(std::fs::read(folder.path().join(name)).unwrap(), b"abc");
+
+        let mut parts = vec![Err(AppError::InvalidRequest), Ok(Some("Anfang"))];
+        let next = async || parts.pop().unwrap();
+        save_parts(next, folder.path(), "c.txt").await.unwrap_err();
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
     }
 
     #[tokio::test]

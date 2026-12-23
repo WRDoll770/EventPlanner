@@ -288,6 +288,27 @@ fn archives_inside_archives_open_two_levels_deep() {
 // Beschädigt oder verschlüsselt
 
 #[test]
+fn long_work_pauses_after_every_step() {
+    let steps = 3;
+    let long = vec![7; steps * STEP];
+    let old = pack(&[("a", &long), ("gleich", b"x")]);
+    // Anders gepackt, damit wirklich entpackt wird.
+    let new = pack_with(STORED, &[("a", &long), ("gleich", b"x")]);
+    let (old, new) = (Archive::open(&old).unwrap(), Archive::open(&new).unwrap());
+
+    let mut pauses = 0;
+    let content = at_once(old.read_in_steps(&old.entries()[0], async || pauses += 1));
+    assert_eq!((content.unwrap(), pauses), (long, steps));
+
+    let mut pauses = 0;
+    let changes = at_once(old.compare_in_steps(&new, async || pauses += 1)).unwrap();
+    let is_same = |change: &EntryChange<'_>| matches!(change, EntryChange::Same { .. });
+    assert!(changes.iter().all(is_same));
+    // Dazu eine vor jedem Paar und eine für den kleinen Eintrag.
+    assert_eq!(pauses, steps + 3);
+}
+
+#[test]
 fn unreadable_archives_are_explained() {
     for content in [&b""[..], b"PK", b"PK\x03\x04", b"kein Archiv"] {
         assert_eq!(Archive::open(content).unwrap_err(), ArchiveError::Damaged);
