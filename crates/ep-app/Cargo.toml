@@ -24,6 +24,9 @@ window = [
 ]
 # Nimmt die gebaute Website in die App auf. `tauri build` schaltet es selbst ein.
 custom-protocol = ["tauri?/custom-protocol"]
+# Baut statt der App eine, die sich selbst aktualisiert und das Ergebnis meldet.
+# Nur für scripts/test-app-update.sh.
+update-test = ["window"]
 
 [[bin]]
 name = "event-planner"
@@ -32,6 +35,10 @@ path = "src/main.rs"
 [[example]]
 name = "click_test"
 required-features = ["window", "custom-protocol"]
+
+[[example]]
+name = "update_test"
+required-features = ["update-test"]
 
 [build-dependencies]
 tauri-build = { version = "2.8.1", optional = true, features = [] }

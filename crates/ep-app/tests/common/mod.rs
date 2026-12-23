@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use ep_server::{Copier, OidcSettings, SetupCode, backup::BackupStatus, router, serve};
+use ep_server::{AppUpdates, Copier, OidcSettings, SetupCode, backup::BackupStatus, router, serve};
 use ep_store::{FileLimits, FileStore, Store};
 use tokio::{net::TcpListener, runtime::Runtime};
 
@@ -34,20 +34,35 @@ impl TestServer {
     /// Startet mit den Daten aus `folder`. Neue Daten sind noch nicht
     /// eingerichtet. Ohne `address` sucht das System einen freien Anschluss.
     pub async fn start(folder: &Path, address: Option<&str>) -> Self {
-        Self::launch(folder, address, None).await
+        Self::launch(folder, address, None, None).await
     }
 
     /// Startet mit der Anmeldung über den Anbieter unter `issuer`.
     pub async fn start_with_provider(folder: &Path, issuer: String) -> Self {
-        Self::launch(folder, None, Some(issuer)).await
+        Self::launch(folder, None, Some(issuer), None).await
     }
 
-    async fn launch(folder: &Path, address: Option<&str>, issuer: Option<String>) -> Self {
+    /// Startet mit den Paketen der App aus `app_dir`.
+    pub async fn start_with_app_updates(
+        folder: &Path,
+        address: Option<&str>,
+        issuer: Option<String>,
+        app_dir: &Path,
+    ) -> Self {
+        Self::launch(folder, address, issuer, Some(app_dir.to_owned())).await
+    }
+
+    async fn launch(
+        folder: &Path,
+        address: Option<&str>,
+        issuer: Option<String>,
+        app_dir: Option<PathBuf>,
+    ) -> Self {
         let runtime = Runtime::new().unwrap();
         let address = address.map_or("127.0.0.1:0", |address| {
             address.trim_start_matches("http://")
         });
-        let running = runtime.spawn(run(folder.to_owned(), address.to_owned(), issuer));
+        let running = runtime.spawn(run(folder.to_owned(), address.to_owned(), issuer, app_dir));
         let (address, code) = running.await.unwrap();
         Self {
             address,
@@ -73,7 +88,12 @@ impl Drop for TestServer {
     }
 }
 
-async fn run(folder: PathBuf, address: String, issuer: Option<String>) -> (String, String) {
+async fn run(
+    folder: PathBuf,
+    address: String,
+    issuer: Option<String>,
+    app_dir: Option<PathBuf>,
+) -> (String, String) {
     let listener = TcpListener::bind(address).await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let store = Store::open(folder.join("server.db")).await.unwrap();
@@ -96,6 +116,13 @@ async fn run(folder: PathBuf, address: String, issuer: Option<String>) -> (Strin
         Arc::clone(&copier),
         BackupStatus::not_configured().into(),
     );
+    let router = match app_dir {
+        Some(folder) => {
+            let updates = AppUpdates::open(&folder).unwrap().unwrap();
+            updates.serve_with(router)
+        }
+        None => router,
+    };
     let forever = std::future::pending();
     tokio::spawn(serve(listener, router, forever, Duration::ZERO));
     (address, code)

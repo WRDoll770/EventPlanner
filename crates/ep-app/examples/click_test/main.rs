@@ -3,25 +3,28 @@
 //! Er legt ohne Server ein Projekt an, schließt die App, startet sie neu und
 //! sucht das Projekt. Danach verbindet er sie mit einem Server auf diesem
 //! Rechner, übergibt das Projekt, meldet sich ab und über einen nachgebauten
-//! Anmeldedienst wieder an. Den Browser ersetzt er dabei. Außerdem prüft er, dass die Oberfläche sonst nichts darf. Aufruf siehe `README.md`. Die Daten liegen in einem eigenen Ordner, die der echten
-//! App bleiben unberührt.
+//! Anmeldedienst wieder an. Den Browser ersetzt er dabei. Gefälschte und ältere
+//! Updates muss sie ablehnen. Außerdem prüft er, dass die Oberfläche sonst nichts
+//! darf. Aufruf siehe `README.md`. Die Daten liegen in einem eigenen Ordner, die der
+//! echten App bleiben unberührt.
 
 #[path = "../../tests/common/mod.rs"]
 mod common;
+mod drive;
 
 use std::{
     env, fs, io,
+    path::Path,
     process::{self, Command, ExitCode},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::atomic::{AtomicBool, Ordering},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use common::{TestServer, browse, start_provider};
-use ep_app::System;
+use drive::run_script;
+use ep_app::{System, Updates};
+use ep_sync::app_update::{AppPackage, AppUpdate};
 use ep_version::Version;
 use tauri::{Context, Manager, WebviewWindow};
 use tempfile::TempDir;
@@ -33,13 +36,25 @@ const CLEAR: &str = "leeren";
 /// Adresse und Einmalcode des Servers für die einzelnen Schritte.
 const SERVER: &str = "KLICKTEST_SERVER";
 const CODE: &str = "KLICKTEST_CODE";
+/// Der Stand, für den sich die App hält.
+const RELEASE: &str = "KLICKTEST_STAND";
+/// Den privaten Schlüssel dazu gibt es nicht mehr.
+const UPDATE_KEY: &str = include_str!("update.key.pub");
+/// `tauri signer sign --app-version 0.1.0+20` für eine Datei mit [`PACKAGE`].
+const SIGNATURE: &str = include_str!("update.sig");
+const PACKAGE: &str = "Paket";
 const LIMIT: Duration = Duration::from_secs(60);
-const HELPERS: &str = include_str!("helpers.js");
+const FORGED_UPDATE: &str = "verändertes Update ablehnen";
+const RELABELED_UPDATE: &str = "altes Update mit neuer Nummer ablehnen";
+const OLD_UPDATE: &str = "älteres Update nicht anbieten";
 /// Lädt sich die Seite zwischendurch neu, geht es mit dem nächsten Skript weiter.
-const STEPS: [(&str, &[&str]); 5] = [
+const STEPS: [(&str, &[&str]); 8] = [
     ("anlegen", &[include_str!("create.js")]),
     ("wiederfinden", &[include_str!("find.js")]),
     ("verbinden", &[include_str!("connect.js")]),
+    (FORGED_UPDATE, &[include_str!("bad_update.js")]),
+    (RELABELED_UPDATE, &[include_str!("bad_update.js")]),
+    (OLD_UPDATE, &[include_str!("no_update.js")]),
     (
         "im Browser anmelden",
         &[
@@ -70,15 +85,34 @@ fn run_all() -> ExitCode {
     // Der Server läuft hier weiter, während die App neu startet.
     let folder = TempDir::new().expect("Ordner für den Server");
     let runtime = Runtime::new().expect("Laufzeit");
-    let server = runtime.block_on(async {
-        TestServer::start_with_provider(folder.path(), start_provider().await).await
-    });
+    let issuer = runtime.block_on(start_provider());
+    let mut server = runtime.block_on(TestServer::start_with_provider(
+        folder.path(),
+        issuer.clone(),
+    ));
+    let code = server.code.clone();
     let names = STEPS.map(|(name, _)| name);
     for name in [CLEAR].into_iter().chain(names) {
+        let packages = TempDir::new().expect("Ordner für Pakete");
+        if let Some((release, content)) = offered_update(name) {
+            offer(packages.path(), release, content);
+            server = runtime.block_on(async {
+                let address = server.stop().await;
+                let (folder, issuer) = (folder.path(), Some(issuer.clone()));
+                let packages = packages.path();
+                TestServer::start_with_app_updates(folder, Some(&address), issuer, packages).await
+            });
+        }
+        let current = if name == OLD_UPDATE {
+            "0.1.0+21"
+        } else {
+            "0.1.0+10"
+        };
         let status = Command::new(&program)
             .arg(name)
             .env(SERVER, &server.address)
-            .env(CODE, &server.code)
+            .env(CODE, &code)
+            .env(RELEASE, current)
             .status()
             .expect("Start");
         if !status.success() {
@@ -88,6 +122,43 @@ fn run_all() -> ExitCode {
         println!("„{name}“ hat geklappt.");
     }
     ExitCode::SUCCESS
+}
+
+/// Der angebotene Stand und der Inhalt des Pakets. Unterschrieben ist [`PACKAGE`] für
+/// `0.1.0+20`.
+fn offered_update(step: &str) -> Option<(&'static str, &'static str)> {
+    match step {
+        FORGED_UPDATE => Some(("0.1.0+20", "Fälschung")),
+        RELABELED_UPDATE => Some(("0.1.0+30", PACKAGE)),
+        OLD_UPDATE => Some(("0.1.0+20", PACKAGE)),
+        _ => None,
+    }
+}
+
+/// Legt für jedes System dasselbe Paket in `folder`.
+fn offer(folder: &Path, release: &str, content: &str) {
+    let targets = [
+        "linux-x86_64",
+        "linux-aarch64",
+        "darwin-x86_64",
+        "darwin-aarch64",
+        "windows-x86_64",
+    ];
+    let package = AppPackage {
+        file: "paket".to_owned(),
+        size: 0,
+        signature: SIGNATURE.trim().to_owned(),
+    };
+    let update = AppUpdate {
+        release: release.to_owned(),
+        commit: Some("5d6e7f8".to_owned()),
+        packages: targets
+            .map(|target| (target.to_owned(), package.clone()))
+            .into(),
+    };
+    let description = serde_json::to_string(&update).expect("Beschreibung");
+    fs::write(folder.join("updates.json"), description).expect("Beschreibung schreiben");
+    fs::write(folder.join(&package.file), content).expect("Paket schreiben");
 }
 
 fn context() -> Context {
@@ -112,6 +183,10 @@ fn run_app(scripts: &'static [&'static str]) -> ExitCode {
     let system = System {
         open_browser,
         notify: |_, title, text| Ok(title == "angeklickt" && text == "<b>Text</b>"),
+        updates: Updates {
+            key: Some(UPDATE_KEY.trim()),
+            current: env::var(RELEASE).ok().and_then(|text| text.parse().ok()),
+        },
     };
     ep_app::app_with(system)
         .setup(move |app| {
@@ -145,14 +220,6 @@ fn open_browser(url: &str) -> io::Result<()> {
 
 fn drive(window: &WebviewWindow, scripts: &[&str]) -> Result<(), String> {
     let (last, others) = scripts.split_last().expect("jeder Schritt hat ein Skript");
-    for script in others {
-        run_script(window, script, true)?;
-    }
-    run_script(window, last, false)
-}
-
-/// Startet das Skript, sobald die Seite steht, und wartet auf sein Ergebnis.
-fn run_script(window: &WebviewWindow, script: &str, may_reload: bool) -> Result<(), String> {
     let value = |name| env::var(name).unwrap_or_default();
     let constants = format!(
         "const SERVER = {:?}, CODE = {:?}, VERSION = {:?};",
@@ -160,47 +227,8 @@ fn run_script(window: &WebviewWindow, script: &str, may_reload: bool) -> Result<
         value(CODE),
         Version::of_this_build().to_string()
     );
-    let started = Instant::now();
-    let mut has_started = false;
-    let mut last = String::new();
-    while started.elapsed() < LIMIT {
-        thread::sleep(Duration::from_millis(200));
-        if !has_started {
-            has_started = evaluate(
-                window,
-                "String(!!document.querySelector('h1') && window.result === undefined)",
-            )
-            .is_some_and(|answer| answer.contains("true"));
-            if has_started {
-                let start = format!(
-                    "window.result = 'läuft';
-                     (async () => {{ {constants}\n{HELPERS}\n{script} }})().then(
-                         () => {{ window.result = 'fertig'; }},
-                         (error) => {{ window.result = 'Fehler: ' + error; }});"
-                );
-                window.eval(start).map_err(|error| error.to_string())?;
-            }
-            continue;
-        }
-        last = evaluate(window, "String(window.result)").unwrap_or_default();
-        // Beim Neuladen verschwindet das Ergebnis des Skripts.
-        let has_reloaded = last.contains("undefined");
-        if last.contains("fertig") || has_reloaded && may_reload {
-            return Ok(());
-        }
-        if last.contains("Fehler") {
-            return Err(last);
-        }
+    for script in others {
+        run_script(window, &constants, script, true, LIMIT)?;
     }
-    let page = evaluate(window, "document.body.innerText").unwrap_or_default();
-    Err(format!("Zeit abgelaufen, Stand: „{last}“, Seite: {page}"))
-}
-
-fn evaluate(window: &WebviewWindow, script: &str) -> Option<String> {
-    let (sender, receiver) = mpsc::channel();
-    let send = move |answer| {
-        let _ = sender.send(answer);
-    };
-    window.eval_with_callback(script, send).ok()?;
-    receiver.recv_timeout(Duration::from_secs(5)).ok()
+    run_script(window, &constants, last, false, LIMIT)
 }

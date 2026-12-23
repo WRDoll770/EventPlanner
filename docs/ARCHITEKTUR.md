@@ -37,7 +37,7 @@ Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschie
 | --- | --- |
 | Server | `axum` auf `tokio`, Live-Meldungen über WebSocket |
 | Datenbank | SQLite über `sqlx` |
-| Desktop-App und Updates | Tauri 2 mit Updater |
+| Desktop-App und Updates | Tauri 2 mit [Updater](APP-UPDATES.md) |
 | Suche im Netz | `mdns-sd` |
 | Verschlüsselung | `rustls` |
 | Anmeldung | `openidconnect`, lokale Passwörter mit `argon2` |

@@ -36,6 +36,8 @@ docker build --build-arg EP_COMMIT=$(git rev-parse HEAD) --tag event-planner-ser
 
 Der Server nennt Version und Commit bei jedem Start im Protokoll. App und Website zeigen unten in der Seitenleiste ihre eigene Version. Ein Klick darauf zeigt daneben die Version des verbundenen Servers und kopiert beides für Fehlerberichte.
 
+Damit sich auch die Desktop-Apps von diesem Server aktualisieren, brauchst du ihre Pakete, siehe [APP-UPDATES.md](APP-UPDATES.md).
+
 Der Server nennt seine Version nur Angemeldeten. Die Dateien der Website kann aber jeder laden, der die Adresse erreicht, und in ihnen steht der Commit der Website.
 
 ## Einrichten
@@ -67,6 +69,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `DELETE /api/session` | | alle | meldet dieses Gerät ab |
 | `PUT /api/password` | `current_password`, `new_password` | Angemeldete | ändert das eigene Passwort und meldet alle anderen Geräte ab |
 | `GET /api/version` | | Angemeldete | zeigt Version und Commit des Servers (`version`, `commit`). `commit` ist `null`, wenn er beim Bauen nicht bekannt war |
+| `GET /api/app-update` | | Angemeldete | zeigt das [Update der Desktop-App](APP-UPDATES.md), das der Server anbietet |
 | `GET /api/people` | | Angemeldete | zeigt Kennung und Namen aller Konten, auch gesperrter und gelöschter, aber keine Rechte oder Sperren |
 | `POST /api/accounts` | `name`, `password`, auf Wunsch `is_temporary` | Admin | legt ein Konto ohne Rechte an |
 | `GET /api/accounts` | | Admin | zeigt alle Konten, siehe [Nutzer verwalten](#nutzer-verwalten) |

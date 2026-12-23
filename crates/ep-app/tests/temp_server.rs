@@ -10,7 +10,7 @@ use std::{
 };
 
 use common::TestServer;
-use ep_app::{Backend, LocalNetwork, TempServerStatus};
+use ep_app::{AppError, Backend, LocalNetwork, TempServerStatus};
 use ep_core::{Action, Field, Id, JoinState, Project, SwitchTimes, Value};
 use ep_discovery::{Identity, KeyServer, SearchError};
 use ep_json::{
@@ -330,8 +330,13 @@ async fn team_works_on_through_the_pc_and_returns_to_the_main_server() {
     let mut team = Team::new(TIMES).await;
     // Auf einem langsamen Rechner ist er beim Start manchmal kurz eingesprungen.
     team.pc.until_status(TempServerStatus::Unused).await;
+    team.pc.backend.check_may_restart().await.unwrap();
     let address = team.lose_server().await;
     team.pc.until_status(TempServerStatus::Hosting).await;
+    // Ein Update startete die App neu und trennte alle anderen.
+    let refused = team.pc.backend.check_may_restart().await;
+    assert!(matches!(refused, Err(AppError::RestartWhileHosting)));
+    team.alex.backend.check_may_restart().await.unwrap();
     team.pc.accept(&team.alex).await;
     team.pc.accept(&team.zoe).await;
 
