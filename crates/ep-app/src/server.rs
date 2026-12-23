@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use ep_core::{AttachmentPurpose, Id};
+use ep_core::{AttachmentPurpose, Id, ObjectRef};
 use ep_json::{Absence, ServerAnswer, ServerRequest};
 use reqwest::{
     Client, Method, RequestBuilder, Response, StatusCode, Url,
@@ -121,7 +121,23 @@ impl Http {
     ) -> Result<Response, AppError> {
         let show = purpose == AttachmentPurpose::Show;
         let path = format!("api/chat/content?message={message}&attachment={number}&show={show}");
-        let url = api_url(server, &path).ok_or(AppError::InvalidRequest)?;
+        self.content(server, session, &path).await
+    }
+
+    /// Beginnt, eine Datei aus einem Projekt zu laden.
+    pub async fn file(
+        &self,
+        server: &str,
+        session: &str,
+        file: ObjectRef,
+    ) -> Result<Response, AppError> {
+        let ObjectRef { project, object } = file;
+        let path = format!("api/files/content?project={project}&entry={object}");
+        self.content(server, session, &path).await
+    }
+
+    async fn content(&self, server: &str, session: &str, path: &str) -> Result<Response, AppError> {
+        let url = api_url(server, path).ok_or(AppError::InvalidRequest)?;
         let response = with_session(self.0.get(url), Some(session))?
             .timeout(DOWNLOAD_TIMEOUT)
             .send()

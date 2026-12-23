@@ -1,7 +1,7 @@
 //! Inhalte von Dateien hoch- und herunterladen. Den Ablauf beschreibt
 //! `docs/server.md`.
 
-use ep_core::{FileContent, Id};
+use ep_core::{FileContent, Id, ObjectRef};
 use ep_web_store::{StoreError, app, is_desktop_app};
 use js_sys::{ArrayBuffer, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
@@ -82,6 +82,12 @@ fn read_progress(answer: &JsValue) -> Result<Progress, ApiError> {
         _ => None,
     };
     progress.ok_or(ApiError::Unreachable)
+}
+
+/// Unter dieser Adresse lädt der Browser eine Datei aus einem Projekt herunter.
+pub fn file_path(file: ObjectRef) -> String {
+    let ObjectRef { project, object } = file;
+    format!("api/files/content?project={project}&entry={object}")
 }
 
 /// Unter dieser Adresse lädt der Browser eine Datei aus dem Chat herunter.
