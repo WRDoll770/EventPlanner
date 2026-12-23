@@ -60,6 +60,10 @@ impl Forwarder {
         Self(http)
     }
 
+    pub const fn http(&self) -> &reqwest::Client {
+        &self.0
+    }
+
     /// Antwortet der Server unter dieser Adresse und ist er bereit?
     pub async fn reaches(&self, address: &str) -> bool {
         let request = self.0.get(format!("{address}/health"));
@@ -88,6 +92,8 @@ impl Forwarder {
             forwarded = forwarded.body(reqwest::Body::wrap_stream(body.into_data_stream()));
         }
         let mut answer = forwarded.send().await.map_err(|error| {
+            // In der Adresse kann ein geheimer Link stehen.
+            let error = error.without_url();
             debug!(
                 error = &error as &dyn std::error::Error,
                 "Server 1 antwortet nicht auf eine weitergeleitete Anfrage"

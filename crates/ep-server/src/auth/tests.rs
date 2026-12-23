@@ -5,7 +5,7 @@ use axum::{
 };
 use ep_core::Id;
 use ep_store::{AppPassword, ContentHash, FileLimits, FileStore};
-use ep_sync::{PassRequest, SecretKey, client::device_key, temp_share};
+use ep_sync::{PassRequest, SecretKey, app_update, client::device_key, temp_share};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -14,6 +14,7 @@ use super::*;
 use crate::{
     Copier,
     backup::{BackupStatus, DRIVE_CALLBACK_PATH},
+    chat_state,
     config::OidcConfig,
     server::{endpoints, router},
     version,
@@ -86,6 +87,7 @@ impl Server {
                 oidc.clone(),
                 Copier::new(store.clone(), files, oidc.clone()),
                 BackupStatus::not_configured().into(),
+                crate::PushServices::default(),
             ),
             oidc,
             store,
@@ -282,6 +284,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         "/health"
         | "/api/server"
         | "/api/sync"
+        | "/api/session/handover"
         | "/api/main-servers"
         | "/api/main-servers/swap"
         | "/api/main-servers/promote"
@@ -292,6 +295,8 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         | "/caldav"
         | "/caldav/"
         | "/caldav/{*path}"
+        | "/api/calendar-link"
+        | "/calendar/{file}"
         | temp_share::PATH
         | "/s/{link}"
         | "/s/{link}/{file}"
@@ -302,9 +307,26 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
             "project": files::PROJECT.to_string(),
             "entry": files::PLAN.to_string(),
         }),
+        "/api/push" => json!({ "endpoint": "https://web.push.apple.com/beispiel" }),
+        "/api/push/allowed" => json!({ "allowed": true }),
+        chat_state::PATH => json!({ "state": { "read": "5", "muted": "" } }),
         "/api/app-passwords" => json!({ "label": "Handy" }),
         "/api/setup" => json!({ "code": "", "name": "Eve", "password": PASSWORD }),
+        "/api/setup/second" => json!({
+            "code": "",
+            "first_address": "https://s1.example.com",
+            "own_address": "https://s2.example.com",
+        }),
+        "/api/setup/second/cancel" => json!({ "code": "" }),
+        "/api/main-servers/requests" => json!({
+            "address": "https://s2.example.com",
+            "first_address": "https://s1.example.com",
+            "secret": "00".repeat(32),
+        }),
+        "/api/main-servers/requests/accept" => json!({ "request": "", "number": "" }),
+        "/api/main-servers/requests/decline" => json!({ "request": "" }),
         "/api/session" => credentials("Alex", PASSWORD),
+        "/api/session/handover/accept" => json!({ "code": "" }),
         "/api/password" => json!({ "current_password": PASSWORD, "new_password": PASSWORD }),
         "/api/accounts" => credentials(&format!("Neu {number}"), PASSWORD),
         "/api/accounts/password" => json!({ "name": "Alex", "new_password": PASSWORD }),
@@ -336,9 +358,12 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         // Eine leere Datei.
         "/api/files/upload" => json!({ "hash": ContentHash::of(b"").to_string(), "size": 0 }),
         "/api/files/content" | "/api/chat/content" | "/api/models/content" => Value::Null,
-        "/api/accounts/permission-log" | "/api/backups" | "/api/people" | version::PATH => {
-            Value::Null
-        }
+        "/api/accounts/permission-log"
+        | "/api/backups"
+        | "/api/people"
+        | version::PATH
+        | app_update::PATH
+        | "/api/app-update/{file}" => Value::Null,
         "/api/backups/drive"
         | "/api/backups/drive/connect"
         | "/api/backups/drive/upload"
@@ -486,6 +511,10 @@ async fn no_endpoint_makes_an_admin() {
             temp_share::PATH,
             "/s/{link}",
             "/s/{link}/{file}",
+            // Der Code dafür gilt nur einmal, siehe `tests/failover.rs`.
+            "/api/session/handover/accept",
+            // Diesen Link gibt es nicht, siehe `auth/calendar_link.rs`.
+            "/calendar/{file}",
             // Diesen Link gibt es nicht, siehe `tests/file_links.rs`.
             "/f/{link}",
             "/f/{link}/{entry}",
@@ -497,6 +526,10 @@ async fn no_endpoint_makes_an_admin() {
             "/api/models/content",
             "/api/main-servers/second",
             "/api/main-servers/second/reconnect",
+            "/api/main-servers/requests/accept",
+            "/api/main-servers/requests/decline",
+            "/api/setup/second",
+            "/api/setup/second/cancel",
             "/api/main-servers/swap",
             "/api/main-servers/promote",
             "/api/oidc/login",
@@ -506,6 +539,8 @@ async fn no_endpoint_makes_an_admin() {
             "/api/oidc/settings/test",
             "/api/oidc/settings/test-login",
             "/api/oidc/settings/activate",
+            // Dieser Server hat keine Pakete, siehe `tests/app_updates.rs`.
+            "/api/app-update/{file}",
             // Dieser Server hat keine Backups, siehe `backup/drive/tests.rs`.
             "/api/backups/drive/client",
             "/api/backups/drive/connect",

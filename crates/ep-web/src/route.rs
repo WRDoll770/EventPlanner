@@ -29,6 +29,8 @@ pub enum Route {
     DirectChat(Id),
     /// Widersprüche, über die jemand entscheiden muss.
     Conflicts,
+    /// Die Fassungen einer Datei, über die jemand entscheiden muss: Projekt und Datei.
+    FileConflict(Id, Id),
     /// Alles, was sich wiederherstellen lässt.
     Deleted,
     /// Dateien kurz weitergeben.
@@ -39,6 +41,8 @@ pub enum Route {
     LoginService,
     /// Backups und Google Drive, nur für Admins.
     Backups,
+    /// Zweiter Hauptserver und Rollen, nur für Admins.
+    MainServers,
     /// Der PC, der ohne Hauptserver einspringt.
     TempServer,
     /// Das eigene Konto.
@@ -62,6 +66,7 @@ impl Route {
             None if path == "personen" => Self::People,
             None if path == "keycloak" => Self::LoginService,
             None if path == "backups" => Self::Backups,
+            None if path == "hauptserver" => Self::MainServers,
             None if path == "temporaerer-server" => Self::TempServer,
             None if path == "konto" => Self::Account,
             None if path == "version" => Self::Version,
@@ -82,6 +87,13 @@ impl Route {
                     },
                     None => Self::Unknown,
                 },
+            },
+            Some(("konflikte", file)) => match file.split_once('/') {
+                Some((project, file)) => match (project.parse(), file.parse()) {
+                    (Ok(project), Ok(file)) => Self::FileConflict(project, file),
+                    _ => Self::Unknown,
+                },
+                None => Self::Unknown,
             },
             Some(("material", id)) => id.parse().map_or(Self::Unknown, Self::StockItem),
             Some(("chat", id)) => id.parse().map_or(Self::Unknown, Self::DirectChat),
@@ -116,11 +128,13 @@ impl fmt::Display for Route {
             Self::Files(id, Some(folder)) => write!(f, "#/projekte/{id}/dateien/{folder}"),
             Self::DirectChat(id) => write!(f, "#/chat/{id}"),
             Self::Conflicts => f.write_str("#/konflikte"),
+            Self::FileConflict(project, file) => write!(f, "#/konflikte/{project}/{file}"),
             Self::Deleted => f.write_str("#/geloeschtes"),
             Self::Share => f.write_str("#/teilen"),
             Self::People => f.write_str("#/personen"),
             Self::LoginService => f.write_str("#/keycloak"),
             Self::Backups => f.write_str("#/backups"),
+            Self::MainServers => f.write_str("#/hauptserver"),
             Self::TempServer => f.write_str("#/temporaerer-server"),
             Self::Account => f.write_str("#/konto"),
             Self::Version => f.write_str("#/version"),
@@ -153,10 +167,12 @@ mod tests {
             Route::Files(id, Some(Id::from_u128(8))),
             Route::DirectChat(id),
             Route::Conflicts,
+            Route::FileConflict(id, Id::from_u128(8)),
             Route::Deleted,
             Route::Share,
             Route::People,
             Route::Backups,
+            Route::MainServers,
             Route::TempServer,
             Route::Account,
             Route::Version,
@@ -176,6 +192,8 @@ mod tests {
             "#/projekte/7/8",
             "#/material/7",
             "#/wiki/7",
+            "#/konflikte/7",
+            "#/konflikte/00000000000000000000000000000007/8",
             "#/wiki/00000000000000000000000000000007/x",
         ] {
             assert_eq!(Route::parse(wrong), Route::Unknown, "{wrong}");

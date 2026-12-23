@@ -8,12 +8,14 @@ mod desktop;
 mod form;
 mod local_address;
 mod page;
-mod place;
 mod qr;
 
 use std::{collections::HashMap, time::Duration};
 
-use ep_sync::temp_share::{ChosenFiles, DeviceMessage, Link, Share, ShareKey, Shares, millis};
+use ep_sync::temp_share::{
+    ChosenFiles, DeviceMessage, DirectAccess, Link, Share, ShareKey, Shares, TempServerAccess,
+    millis,
+};
 use ep_web_store::{StoreError, app as desktop_app, is_desktop_app, local_time, random_bytes};
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 use leptos::{ev, prelude::*, task::spawn_local};
@@ -22,6 +24,7 @@ use crate::session::{self, Connection, Session};
 
 pub use desktop::CloseQuestion;
 pub use page::SharePage;
+pub use qr::QrImage;
 
 /// Was die Person zum Teilen ausgewählt hat.
 #[derive(Clone)]
@@ -72,6 +75,13 @@ pub struct Sharing {
     asks_to_close: RwSignal<bool>,
     /// Adresse des Servers im lokalen Netz, falls ein Admin eine eingetragen hat.
     local_address: RwSignal<Option<String>>,
+    /// Bietet die Desktop-App die Dateien im lokalen Netz gerade selbst an?
+    direct: RwSignal<Option<DirectAccess>>,
+    /// Reicht ein temporärer Server die Dateien weiter? Das gibt es nur in der
+    /// Desktop-App.
+    temp_server: RwSignal<Option<TempServerAccess>>,
+    /// Diese Adresse hat die Person dafür von Hand gewählt.
+    direct_server: RwSignal<Option<String>>,
     nudges: StoredValue<UnboundedSender<Nudge>>,
 }
 
@@ -91,6 +101,9 @@ impl Sharing {
             problem: RwSignal::new(None),
             asks_to_close: RwSignal::new(false),
             local_address: RwSignal::new(None),
+            direct: RwSignal::new(None),
+            temp_server: RwSignal::new(None),
+            direct_server: RwSignal::new(None),
             nudges: StoredValue::new(sender),
         };
         if session.account().is_none() {
@@ -101,6 +114,14 @@ impl Sharing {
             return sharing;
         }
         spawn_local(connection::run(sharing, session, nudges));
+        let server = Memo::new(move |_| session.server.get());
+        Effect::new(move |previous: Option<()>| {
+            server.track();
+            // Der neue Server kennt die Links noch nicht.
+            if previous.is_some() {
+                sharing.nudge(Nudge::Reconnect);
+            }
+        });
         Effect::new(move |was_online: Option<bool>| {
             let is_online = session.connection.get() == Connection::Online;
             if is_online && was_online == Some(false) {
@@ -150,6 +171,11 @@ impl Sharing {
             self.nudge(Nudge::Send(offer));
         }
         Ok(link)
+    }
+
+    /// Gibt es gerade einen Server, der zustimmen und Dateien weiterreichen kann?
+    fn has_server(self) -> bool {
+        self.is_connected.get() || self.temp_server.read().is_some()
     }
 
     fn extend(self, link: Link, duration: Duration) {

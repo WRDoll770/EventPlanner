@@ -5,15 +5,23 @@
 
 mod connection;
 mod entry;
+mod lan_website;
 mod snapshot;
 mod temp_server;
 mod write;
 
-pub use connection::{Link, Overview, Place, ServerAnswer, ServerRequest};
+pub use connection::{AvailableUpdate, Link, Overview, Place, ServerAnswer, ServerRequest};
 pub use entry::{
     DecisionEntry, Entry, ServerReceipt, SyncState, decode, decode_decision, encode,
     encode_decision,
 };
+pub use lan_website::{
+    LAN_API, LAN_MARKER, LanAnswer, LanFixture, LanPacking, LanProject, LanProjects, LanState,
+    LanTask,
+};
 pub use snapshot::{Absence, Account, Snapshot};
-pub use temp_server::{DeviceDecision, LocalDevice, LocalDeviceState, TempServer, TempServerState};
+pub use temp_server::{
+    BridgeState, BrowserWay, DeviceDecision, LanWebsite, LocalBrowser, LocalDevice,
+    LocalDeviceState, TempServer, TempServerState,
+};
 pub use write::{Answer, DecideRequest, WriteRequest};

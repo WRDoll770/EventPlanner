@@ -10,10 +10,12 @@ use crate::{
     browser::{here, local_time},
     format,
     project_list::{display_name, location_text},
-    state::app_state,
+    state::{AppState, app_state},
     stock_list::place_text,
     unit_list::unit_name,
 };
+
+pub const FOLDER_IS_DELETED: &str = "Der Ordner darüber ist auch gelöscht. Bis er zurück ist, liegt das hier auf der obersten Ebene.";
 
 /// Etwas Gelöschtes, von dem bekannt ist, was es war.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +41,25 @@ impl DeletedRow {
     }
 }
 
+/// Stellt wieder her und sagt, ob es geklappt hat.
+pub async fn restore_object(state: AppState, object: ObjectRef, name: &str) -> bool {
+    let result = state
+        .write(|history| Ok::<_, ()>(ep_planner::restore(history, object)))
+        .await;
+    match result {
+        Ok(_) => {
+            state.alert.set(None);
+            state.notify(format!("„{name}“ ist wiederhergestellt."));
+            true
+        }
+        Err(error) => {
+            let text = format!("Nicht wiederhergestellt. {error}");
+            state.alert.set(Some(text));
+            false
+        }
+    }
+}
+
 /// Alles Gelöschte. Von hier lässt es sich wiederherstellen.
 #[component]
 pub fn DeletedList() -> impl IntoView {
@@ -53,23 +74,12 @@ pub fn DeletedList() -> impl IntoView {
         }
         restoring.set(true);
         spawn_local(async move {
-            let result = state
-                .write(|history| Ok::<_, ()>(ep_planner::restore(history, object)))
-                .await;
+            let is_restored = restore_object(state, object, &name).await;
             restoring.set(false);
-            match result {
-                Ok(_) => {
-                    state.alert.set(None);
-                    state.notify(format!("„{name}“ ist wiederhergestellt."));
-                    // Die Zeile mit dem Knopf ist weg. Ohne das stünde der
-                    // Tastaturfokus wieder ganz am Anfang der Seite.
-                    if let Some(title) = title.get_untracked() {
-                        let _ = title.focus();
-                    }
-                }
-                Err(error) => state
-                    .alert
-                    .set(Some(format!("Nicht wiederhergestellt. {error}"))),
+            // Die Zeile mit dem Knopf ist weg. Ohne das stünde der
+            // Tastaturfokus wieder ganz am Anfang der Seite.
+            if is_restored && let Some(title) = title.get_untracked() {
+                let _ = title.focus();
             }
         });
     });
@@ -148,7 +158,7 @@ fn row(
     }
 }
 
-fn when_and_who(deletion: &ChangeContent, device: Option<Id>, account: &Account) -> String {
+pub fn when_and_who(deletion: &ChangeContent, device: Option<Id>, account: &Account) -> String {
     let when =
         local_time(deletion.timestamp.time()).map_or(String::new(), |time| format!(" am {time}"));
     format!(
@@ -240,11 +250,7 @@ impl Texts {
                         format::count(*inside as i64, "Eintrag", "Einträgen")
                     ),
                 };
-                let hint = in_deleted_folder.then(|| {
-                    "Der Ordner darüber ist auch gelöscht. Bis er zurück ist, liegt das hier auf \
-                     der obersten Ebene."
-                        .to_owned()
-                });
+                let hint = in_deleted_folder.then(|| FOLDER_IS_DELETED.to_owned());
                 (node.name.clone(), details, hint)
             }
             DeletedContent::Other => {

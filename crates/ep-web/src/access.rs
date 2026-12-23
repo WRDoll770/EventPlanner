@@ -13,6 +13,7 @@ use crate::{
     app::App,
     browser::{go_to, keeps_sign_in},
     form::{Field, NewPassword, NewPasswordFields, described, focus},
+    join_page::JoinAsSecond,
     route::Route,
     session::{self, Account, Connection, Session, use_session},
     state::app_state,
@@ -25,6 +26,8 @@ enum Step {
     /// Mit einem Server oder ohne? Das fragt nur die Desktop-App.
     Choose,
     SetUp(ServerInfo),
+    /// Dieser neue Server soll der zweite zu einem vorhandenen werden.
+    JoinAsSecond(ServerInfo),
     SignIn(ServerInfo),
     /// Die Desktop-App wartet, bis sich die Person im Browser angemeldet hat.
     SignInWithBrowser(ServerInfo),
@@ -72,6 +75,10 @@ pub fn Access() -> impl IntoView {
         .into_any(),
         Step::Choose => view! { <Choose step /> }.into_any(),
         Step::SetUp(info) => view! { <SetUp info step /> }.into_any(),
+        Step::JoinAsSecond(info) => {
+            let on_back = move |()| step.set(Step::SetUp(info));
+            view! { <JoinAsSecond on_back on_done=move |()| check() /> }.into_any()
+        }
         Step::NeedsHttps(title) => view! { <NeedsHttps title /> }.into_any(),
         Step::SignIn(info) => view! { <SignIn info step password=typed /> }.into_any(),
         Step::SignInWithBrowser(info) => view! { <SignInWithBrowser info step /> }.into_any(),
@@ -132,7 +139,7 @@ async fn next_step() -> Step {
     match api::session().await {
         Ok(info) if info.needs_new_password => Step::ReplacePassword(info.account),
         Ok(info) => {
-            session::remember(&info.account, info.is_admin, info.may_share);
+            session::remember(&info.account, info.is_admin, info.permissions);
             Step::Open(Some(info.account))
         }
         Err(ApiError::NoServer) => {
@@ -166,14 +173,14 @@ async fn desktop_step() -> Option<Step> {
             id,
             name,
             is_admin,
-            may_share,
+            permissions,
             ..
         }) => {
             let account = Account {
                 id: id.parse().ok()?,
                 name,
             };
-            session::remember(&account, is_admin, may_share);
+            session::remember(&account, is_admin, session::read_codes(&permissions));
             Step::Open(Some(account))
         }
         // Dann lassen sich auch die Daten nicht öffnen. Die Seite zeigt den Grund.
@@ -239,7 +246,10 @@ fn ServerLine(step: RwSignal<Step>) -> impl IntoView {
     is_desktop_app().then(|| {
         spawn_local(async move {
             let place = desktop_app::overview(0).await.map(|now| now.place);
-            if let Ok(Place::SignedOut { server: address }) = place {
+            if let Ok(Place::SignedOut {
+                server: address, ..
+            }) = place
+            {
                 server.set(address);
             }
         });
@@ -253,7 +263,7 @@ fn ServerLine(step: RwSignal<Step>) -> impl IntoView {
 }
 
 #[component]
-fn Gate(title: &'static str, children: Children) -> impl IntoView {
+pub fn Gate(title: &'static str, children: Children) -> impl IntoView {
     view! {
         <main class="gate">
             <p class="brand">"Event Planner"</p>
@@ -531,6 +541,24 @@ fn SetUp(info: ServerInfo, step: RwSignal<Step>) -> impl IntoView {
                 <p role="alert" class="problem">{problem}</p>
                 <button type="submit" class="button primary" disabled=sending>"Einrichten"</button>
             </form>
+            // In der Desktop-App ist nicht bekannt, unter welcher Adresse der neue Server läuft.
+            {(!is_desktop_app())
+                .then(|| {
+                    view! {
+                        <h2>"Hast du schon einen Server?"</h2>
+                        <p>
+                            "Dann kann dieser hier der zweite werden. Er bekommt eine Kopie von allem "
+                            "und springt ein, wenn der erste ausfällt."
+                        </p>
+                        <button
+                            type="button"
+                            class="button"
+                            on:click=move |_| step.set(Step::JoinAsSecond(info))
+                        >
+                            "Als zweiten Server verwenden"
+                        </button>
+                    }
+                })}
         </Gate>
     }
 }

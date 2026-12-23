@@ -8,7 +8,7 @@
 - Hauptserver, temporärer Server und Apps nutzen denselben Kern. Der temporäre Server ist die normale App mit eingeschalteter Serverfunktion und bestätigt nur vorläufig.
 - Geräte erkennen sich am Schlüssel, nicht an der Adresse.
 - Gespeichert wird eine Liste von Änderungen, der sichtbare Stand wird daraus berechnet. Unterlegene Stände bleiben im Verlauf.
-- Jede Änderung nennt ein Objekt und das Projekt, zu dem es gehört. Das Projekt selbst trägt darin zweimal seine eigene Kennung. Material und seine einzelnen Geräte gehören zu keinem Projekt und stehen unter der Kennung 0. Seiten des Wikis stehen aus demselben Grund unter der Kennung 1, Nachrichten im Chat unter der Kennung 2.
+- Jede Änderung nennt ein Objekt und das Projekt, zu dem es gehört. Das Projekt selbst trägt darin zweimal seine eigene Kennung. Material und seine einzelnen Geräte gehören zu keinem Projekt und stehen unter der Kennung 0. Seiten des Wikis stehen aus demselben Grund unter der Kennung 1, Nachrichten im Chat unter der Kennung 2, GDTF-Dateien der gemeinsamen Ablage unter der Kennung 3, Plugins für Lichtpulte unter der Kennung 4.
 
 ## Geplante Pakete
 
@@ -19,6 +19,7 @@
 | `ep-planner` | Speichert Pläne aus `planner-core` als Änderungen im Verlauf von `ep-core`, ohne Netz, Uhr oder Dateizugriff |
 | `ep-calendar` | Projekte als Kalendertermine im iCalendar-Format, ohne Netz, Uhr oder Dateizugriff |
 | `ep-compare` | Dateiart erkennen, Texte und ZIP-Archive vergleichen, ohne Netz, Uhr oder Dateizugriff |
+| `ep-gdtf` | GDTF-Dateien für die gemeinsame Ablage prüfen und auslesen, ohne Netz, Uhr oder Dateizugriff |
 | `ep-store` | Datenbank und Dateiablage |
 | `ep-sync` | Protokoll, Verbindungen, Weiterleitung über andere Geräte. Siehe [ABGLEICH.md](ABGLEICH.md) |
 | `ep-sync-model` | Modell des Abgleichs zum Prüfen, kein Teil der App. Siehe [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md) |
@@ -27,6 +28,7 @@
 | `ep-app` | Desktop-App mit Tauri 2. [Vorhanden](../crates/ep-app/README.md), mit und ohne Server |
 | `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten, Strom, DMX, Wiki und Chat, mit Anmeldung und Abgleich |
 | `ep-web-store` | Speichert für die Oberfläche, im Browser oder über die Desktop-App |
+| `ep-share-relay` | Seiten und Downloads beim Tempshare, für Hauptserver und Desktop-App |
 | `ep-json` | Änderungen und Entscheidungen als JSON und der Stand daraus, für den Browserspeicher und zwischen Oberfläche und Desktop-App |
 
 Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschieden am 21.12.2026, Gründe in [oberflaeche.md](entscheidungen/oberflaeche.md).
@@ -37,7 +39,7 @@ Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschie
 | --- | --- |
 | Server | `axum` auf `tokio`, Live-Meldungen über WebSocket |
 | Datenbank | SQLite über `sqlx` |
-| Desktop-App und Updates | Tauri 2 mit Updater |
+| Desktop-App und Updates | Tauri 2 mit [Updater](APP-UPDATES.md) |
 | Suche im Netz | `mdns-sd` |
 | Verschlüsselung | `rustls` |
 | Anmeldung | `openidconnect`, lokale Passwörter mit `argon2` |
@@ -111,7 +113,13 @@ Jede Datei und jeder Ordner ist ein eigenes Objekt im Verlauf. Der Inhalt ist ei
 
 **Vergleichen:** Das Erkennen der Dateiart, der Textvergleich und das Lesen von Archiven stehen in einem eigenen Paket ohne Netz und Dateizugriff. Ausgeführt wird es auf dem Gerät der Person, die entscheidet, nie auf dem Server. MVR- und GDTF-Dateien sind ZIP-Archive und lassen sich deshalb ebenso öffnen.
 
-**Audio und Video** spielt der Browser selbst ab, mit gemeinsamem Start und Sprung an dieselbe Stelle. Formate, die er nicht kennt, zeigen nur die Angaben zur Datei und das Herunterladen. Umgewandelt wird nichts.
+**Seite zum Entscheiden:** Unter „Konflikte“ öffnet „Fassungen vergleichen“ alle Fassungen nebeneinander, mit Person, Zeitpunkt, Größe und Herunterladen. Texte zeigt sie mit markierten Unterschieden. Schließen ändert nichts. Der Inhalt kommt immer vom Server. Ohne Verbindung zeigt die Seite die Angaben und sagt, warum der Vergleich fehlt. Entscheiden geht auch dann. Dateien, die die App selbst anzeigt, vergleicht jeder, der sie lesen darf. Bei allen anderen braucht es dafür wie zum Herunterladen das Recht „Dateien herunterladen“. „Beide behalten“ legt eine neue Datei an und braucht deshalb „Dateien schreiben“. Fehlt eines davon, nennt die Seite es.
+
+**Archive** vergleicht die Seite Eintrag für Eintrag. Gleiche Einträge sind ausgeblendet, jeder andere lässt sich öffnen, vergleichen und einzeln herunterladen. Gewählt wird immer das ganze Archiv. Entpackt wird in kleinen Stücken mit Pausen dazwischen, damit die Seite bedienbar bleibt. Schließt man sie, hört die Arbeit auf und alles Entpackte ist weg. Archive über 100 MB lassen sich nur herunterladen, ab zusammen 20 MB fragt die Seite vor dem Laden.
+
+**Bilder und PDF** stehen nebeneinander. Größe, Ausschnitt und Seite stellt man für beide gemeinsam ein. SVG erscheint nur als Bild ohne eigene Adresse auf der Website, damit darin nie ein Skript läuft. Bilder mit mehr als 100 Millionen Bildpunkten und beschädigte Dateien zeigen nur die Angaben und das Herunterladen.
+
+**Audio und Video** spielt der Browser selbst ab, mit gemeinsamem Start und Sprung an dieselbe Stelle. Zu hören ist immer nur eine Seite, umgeschaltet wird mit einem Klick. Auf der Website holt er nur die Teile, die er gerade braucht. In der Desktop-App lädt die Oberfläche die ganze Datei, dort sind höchstens 100 MB möglich. Formate, die der Browser nicht kennt, zeigen nur die Angaben zur Datei und das Herunterladen. Umgewandelt wird nichts.
 
 **Fremder Inhalt:**
 
@@ -124,8 +132,8 @@ Beide Fassungen bleiben gespeichert, mindestens solange die Frage offen ist.
 
 Entschieden am 22.12.2026:
 
-- **E11:** Neben den Fassungen gibt es „Beide behalten“. Die zweite Fassung wird eine eigene Datei.
-- **E12:** Löscht jemand eine Datei, die jemand anderes gleichzeitig ändert, und niemand mit dem Recht ist beteiligt, bleibt sie gelöscht. Sie liegt mit der späteren Änderung unter „Gelöschtes“ wie in einem Papierkorb und lässt sich wiederherstellen. Wer sie geändert hat, bekommt nach dem Abgleich eine Benachrichtigung.
+- **E11:** Neben den Fassungen gibt es „Beide behalten“. Die zweite Fassung wird eine eigene Datei. Der alte Name gehört weiter zur Fassung, die vorläufig gilt. Die andere liegt im selben Ordner und trägt Person und Zeitpunkt im Namen. Freigaben für einzelne Personen gelten für sie nicht mit.
+- **E12:** Löscht jemand eine Datei, die jemand anderes gleichzeitig ändert, und niemand mit dem Recht ist beteiligt, bleibt sie gelöscht. Sie liegt mit der späteren Änderung unter „Gelöschtes“ wie in einem Papierkorb und lässt sich wiederherstellen. Wer sie geändert hat, bekommt nach dem Abgleich eine Benachrichtigung. Der Hinweis steht oben in der App, bis die Person „Wiederherstellen“ oder „Verstanden“ wählt oder jemand anderes die Datei zurückholt. „Verstanden“ ist eine Änderung am gelöschten Objekt, die von der Löschung weiß. Dadurch gilt es ohne eigene Schnittstelle auf allen Geräten der Person, auch ohne Netz. Die Regel steht in `crates/ep-core/src/conflict/unseen_deletion.rs` und gilt für alle Objekte.
 - **Wer entscheidet:** Nur Admins und Personen mit dem Recht „Konflikte entscheiden“. Schreibrecht an der Datei reicht nicht.
 - **E13:** Personen mit diesem Recht entscheiden nur über Dateien, die sie sehen dürfen. Admins entscheiden über alle. Jede Datei wird einzeln entschieden, deshalb können mehrere Personen die Konflikte eines Abgleichs lösen. Ist an einem Konflikt niemand beteiligt, der über diese Datei entscheiden darf, gilt die neueste Fassung, bei einer Löschung E12.
 
@@ -142,11 +150,21 @@ Ein Tempshare gibt Dateien vom Originalgerät per QR-Code weiter. Der Server ist
 | Hier im Netz | Temporärer Server oder die eingetragene lokale Adresse des Hauptservers. Gibt es beides nicht, bietet die Desktop-App die Datei selbst an (E16). |
 | Über das Internet | Der Hauptserver, mit dem das Originalgerät verbunden ist |
 
-Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Der lokale Code enthält die aktuelle IP-Adresse und erneuert sich, wenn sie sich ändert. Beim Hauptserver ist es stattdessen die Adresse, die ein Admin einträgt, siehe [server.md](server.md#adresse-im-lokalen-netz).
+Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Beide Codes führen zu demselben Tempshare und gelten unabhängig voneinander. Der lokale Code enthält die aktuelle IP-Adresse und erneuert sich, wenn sie sich ändert. Beim Hauptserver ist es stattdessen die Adresse, die ein Admin einträgt, siehe [server.md](server.md#adresse-im-lokalen-netz).
 
 **Desktop-App:** Sie liest jedes Stück direkt von der Festplatte und nur aus Dateien, die die Person im Fenster des Systems ausgewählt hat. Die Oberfläche kennt weder deren Ort noch den Schlüssel. Beim Schließen fragt die App, ob sie im Hintergrund weiter teilen soll, und beendet sich dort nach dem Ablauf von selbst. Nach dem Beenden der App gelten ihre Links nicht mehr.
 
-**Zugang:** Der Link enthält ein zufälliges Geheimnis mit mindestens 128 Bit, dazu auf Wunsch ein Passwort. Er öffnet nur diese Dateien und gibt am temporären Server sonst keinen Zugriff. Die Seite dahinter zeigt Name, Größe und Absender. Erst ein Klick startet den Download, damit Link-Vorschauen in Messengern nichts laden.
+**Über den temporären Server:** Er reicht Dateien genauso durch wie der Hauptserver, auch ganz ohne Internet. Den Ablauf beschreibt [TEMPORAERER-SERVER.md](TEMPORAERER-SERVER.md#dateien-kurz-teilen).
+
+**Direkt aus der App:** Gibt es im lokalen Netz keinen Server, öffnet die Desktop-App selbst einen Zugang, meist auf Port 8481. Das gilt auch, wenn die Adresse des Servers nur auf diesem Rechner stimmt.
+
+- Er ist nur offen, solange ein Tempshare läuft. Erreichbar sind allein dessen Seite und Dateien. Nach dem Ablauf werden laufende Downloads noch fertig.
+- Ob geteilt werden darf und bis wann, entscheidet weiterhin der Hauptserver. Jeder Tempshare braucht deshalb zuerst seine Zustimmung. Fällt er danach aus, geht der direkte Code bis zum Ablauf weiter. Entzieht er das Recht in dieser Zeit, erfährt es die App erst, wenn er wieder da ist.
+- Bei mehreren Netzwerkkarten steht die vorn, über die der Rechner ins Internet geht. VPN und virtuelle Netze stehen hinten. Die Person kann eine andere wählen.
+- Ob eine Firewall blockiert, kann die App nicht sicher feststellen. Der Hinweis dazu steht da, bis ein anderes Gerät durchgekommen ist.
+- Seite, Downloads und Bremse für Passwörter kommen aus `crates/ep-share-relay`, das auch der Hauptserver benutzt.
+
+**Zugang:** Der Link enthält ein zufälliges Geheimnis mit mindestens 128 Bit, dazu auf Wunsch ein Passwort. Er öffnet nur diese Dateien und gibt am temporären Server sonst keinen Zugriff. Die Seite dahinter zeigt Name, Größe, Absender und eine [Vorschau](server.md#vorschau). Bilder und Videos holt erst der Browser dazu, damit Link-Vorschauen in Messengern nichts laden.
 
 **Ende:** Voreingestellt ist 1 Stunde. Danach beginnen keine neuen Downloads, laufende dürfen fertig werden. Bricht einer nach dem Ablauf ab, lässt er sich erst fortsetzen, wenn der Absender verlängert. „Beenden“ bricht alles sofort ab.
 
@@ -156,7 +174,7 @@ Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Der lokale Code
 | Originalgerät ist weg | 60 Sekunden warten, dann die Verbindung abbrechen. Der Download darf nie wie fertig aussehen. |
 | Datei ändert sich | Abbrechen und auf beiden Seiten melden, nie alte und neue Teile mischen |
 
-**Grenzen im Browser:** Am temporären Server gibt es kein HTTPS. Service Worker, Bildschirm wach halten, Speichern über die File System API und Web Crypto fehlen dort. Senden geht deshalb nur bei offener Seite, Empfangen als normaler Download. Die Übertragung ist dort nicht verschlüsselt, und die Oberfläche sagt das. Zwischen zwei Apps ist sie verschlüsselt.
+**Grenzen im Browser:** Am temporären Server und direkt aus der App gibt es kein HTTPS. Service Worker, Bildschirm wach halten, Speichern über die File System API und Web Crypto fehlen dort. Senden geht deshalb nur bei offener Seite, Empfangen als normaler Download. Die Übertragung ist dort nicht verschlüsselt, und die Oberfläche sagt das. Zwischen zwei Apps ist sie verschlüsselt.
 
 **Löschen beim Empfänger:** Einen Download aus dem Browser kann niemand zurückholen. Nur die Desktop-App löscht ihre eigene Kopie auf Wunsch nach einer einstellbaren Zeit.
 
@@ -173,19 +191,53 @@ Entschieden am 22.12.2026:
 
 - Eine Nachricht ist ein eigenes Objekt im Verlauf mit einem einzigen Feld. Darin stehen Ziel (Projekt oder Person), Angaben zu angehängten Dateien und Text zusammen, damit nie nur ein Teil ankommt. So nutzt der Chat denselben Abgleich wie alles andere, auch ohne Netz.
 - Eine Nachricht lässt sich nicht ändern, nur löschen: die eigene immer, im Chat eines Projekts auch durch Admins. Wiederherstellen geht nicht. Deshalb gibt es im Chat keine Konflikte. Der Text einer gelöschten Nachricht bleibt im Verlauf gespeichert.
-- Schreiben und löschen braucht das Recht „Chatten“. Den Chat eines Projekts lesen alle mit einem Konto, wie das Projekt selbst.
+- Lesen und Schreiben sind getrennte Rechte, für den Chat der Projekte und für Direktnachrichten je eigene, siehe [Rechte](#rechte). Löschen zählt als Schreiben.
 - Direktnachrichten schickt der Server nur an die beiden, siehe [ABGLEICH.md](ABGLEICH.md#direktnachrichten). Wer den Server betreibt, kommt trotzdem an die gespeicherten Daten. Sie sind nicht Ende zu Ende verschlüsselt.
 - Gelöschte und gesperrte Personen stehen nicht zur Auswahl. Eine Nachricht, die ohne Netz an ein inzwischen gelöschtes Konto entstand, lehnt der Server ab. Sie bleibt mit dem Grund beim Verfasser stehen. Wer gesperrt ist, liest nach dem Entsperren, was in der Zwischenzeit ankam.
-- Was gelesen und was stumm ist, merkt sich jeder Browser je Konto selbst.
-- Die Website benachrichtigt, solange sie irgendwo offen ist, und nur über HTTPS oder auf dem eigenen Rechner. Mehr erlauben Browser ohne die Push-Dienste ihrer Hersteller nicht.
+- Was gelesen und was stumm ist, merkt sich jeder Browser je Konto und gleicht es über den Server mit den anderen Geräten dieses Kontos ab. Gelesenes bleibt gelesen, bei „stumm“ gilt die letzte Umstellung. Das steht nicht im Verlauf, weil den auch andere bekommen. Andere Personen erfahren es nie, auch Admins nicht. Wer den Server betreibt, käme an die gespeicherten Daten.
+- Ein neues Gerät fragt erst den Server, was schon gelesen ist. Nur auf dem ersten Gerät einer Person zählt alles Bisherige als gelesen.
+- Die Website benachrichtigt, solange sie irgendwo offen ist, und nur über HTTPS oder auf dem eigenen Rechner. Bei geschlossener Website geht es nur über den Push-Dienst des Browsers. Das schaltet jede Person je Browser selbst ein, ein Admin kann es für den Server abschalten. Der Dienst bekommt eine Anfrage ohne Inhalt, siehe [server.md](server.md#benachrichtigungen-bei-geschlossener-website).
 - Die Desktop-App benachrichtigt über das Betriebssystem, solange sie geöffnet ist. Dafür braucht sie kein Internet.
-- Bilder, Sprachnachrichten und andere Dateien liegen in der Dateiablage des Servers, im Verlauf stehen nur Name, Größe und Prüfsumme. Laden darf sie, wer die Nachricht lesen darf. Wird sie gelöscht, räumt der Server die Dateien weg.
+- Bilder, Sprachnachrichten und andere Dateien liegen in der Dateiablage des Servers, im Verlauf stehen nur Name, Größe und Prüfsumme. Ansehen und anhören darf sie, wer die Nachricht lesen darf. Speichern darf sie nur, wer auch „Dateien herunterladen“ hat. Wird sie gelöscht, räumt der Server die Dateien weg.
 - Eine Nachricht mit Dateien kommt erst in den Verlauf, wenn die Dateien beim Server sind. Bis dahin liegt sie auf dem Gerät und zeigt, wie weit sie ist. Das übersteht auch ein Neuladen. Nach einem Abbruch geht es an derselben Stelle weiter.
 - Dateien anderer lassen sich nur mit Verbindung zum Server ansehen und herunterladen, das Gerät behält sie nicht.
-- Von selbst zeigt die Oberfläche nur Bilder in Formaten, die nichts ausführen können, und höchstens 15 MB große. Alles andere, auch SVG und HTML, lässt sich nur herunterladen.
+- Von selbst zeigt die Oberfläche nur Bilder in Formaten, die nichts ausführen können, und höchstens 15 MB große. Videos und Tonaufnahmen spielt sie ab, die Website in Teilen, die Desktop-App nach einem Klick und bis 50 MB. Alles andere, auch SVG und HTML, lässt sich nur herunterladen.
 - Sprachnachrichten sind höchstens 10 Minuten lang. Das Mikrofon erlauben Browser nur über HTTPS oder auf dem eigenen Rechner.
 - Formatierung steht als Markdown im Text der Nachricht. Angezeigt wird sie wie im Wiki, HTML bleibt dabei Text. Listen und Benachrichtigungen zeigen nur die Wörter.
 - Die Regeln stehen in `chat.rs` in `ep-core`.
+
+## Rechte
+
+- Jeder Bereich hat ein Recht zum Lesen und eins zum Schreiben: Projekte (mit Packliste, Strom, DMX und Checkliste), Dateien, Material, Wiki, Projekt-Chat und Direktnachrichten. Keins schließt das andere ein. Neue Konten haben keins davon.
+- **Nur schreiben** heißt: Der Server schickt aus dem Bereich nichts, auch nicht das Eigene. Sobald er einen eigenen Eintrag bestätigt, löscht ihn das Gerät. Was noch wartet oder abgelehnt wurde, bleibt auf dem Gerät sichtbar.
+- **Dateien** sieht, wer „Dateien lesen“ hat und für wen sie freigegeben sind. „Alle Dateien lesen“ erspart die Freigabe, gilt aber nur zusammen mit „Dateien lesen“. Wer Dateien nur schreiben darf, kann neue anlegen, aber keine vorhandene ändern, denn dafür müsste er sie sehen. Zum Anlegen gehört, was an der eigenen neuen Datei noch fehlt, also Name und Ordner.
+- **Dateien herunterladen** ist ein eigenes Recht und gilt auch für Dateien im Chat. Ohne es gibt der Server nur heraus, was die Oberfläche selbst anzeigt: Bilder, Videos und Tonaufnahmen, im Projekt auch PDF und Texte. Bei Dateien im Projekt muss auch der Anfang des Inhalts zur Endung passen, sonst genügte Umbenennen. Ganz verhindern lässt sich das Speichern nicht. Was ein Gerät anzeigt, hat es auch bekommen, und einen Bildschirm kann jeder abfotografieren.
+- **Konflikte** entscheidet nur, wer den Bereich auch lesen darf.
+- Admins dürfen alles. Nur fremde Direktnachrichten sehen auch sie nicht.
+- Die Regeln stehen in `permission.rs` in `ep-core`. Dass kein Recht zu lesen eins zu schreiben ersetzt und umgekehrt, ist dort mit Kani bewiesen.
+
+## GDTF-Ablage
+
+Gebaut sind bisher die Prüfung und die Regeln (#343). Server und Rechte (#344) und die Seite (#345) fehlen noch.
+
+- Jede Datei ist ein eigenes Objekt im Verlauf und ändert sich nie. Ihre Kennung ist der Anfang der Prüfsumme. Dieselbe Datei ergibt deshalb immer denselben Eintrag, auch wenn zwei Personen sie gleichzeitig hochladen.
+- Im Verlauf stehen Prüfsumme, Größe, Hersteller, Name, Kennung des Geräts, neueste Revision und DMX-Modi mit Kanalzahl. Alles davon kommt aus der Datei selbst, darum gibt es keine Konflikte. Der ursprüngliche Dateiname wird nicht gespeichert. Beim Herunterladen heißt die Datei `Hersteller@Gerät@Revision.gdtf`.
+- Eine neue Fassung ist eine weitere Datei. Sie gehört zum selben Gerät, wenn die `FixtureTypeID` gleich ist. Fehlt diese, zählen Hersteller und Name.
+- Vor dem Hochladen prüft die Oberfläche die Datei. Verbindlich prüft sie der Server noch einmal. Dafür entpackt er sie einmal ganz, nur im Arbeitsspeicher und nie auf die Festplatte.
+- Abgelehnt werden beschädigte und verschlüsselte Archive, Verknüpfungen, doppelte Pfade und Pfade, die aus dem Archiv hinausführen. Startwerte der Grenzen: 100 MB je Datei, 16 MB für die `description.xml`, sonst wie bei [Archiven im Vergleich](#dateien).
+- Die Regeln stehen in `gdtf.rs` in `ep-core`, die Prüfung in `ep-gdtf`.
+
+## Plugin-Share
+
+Gebaut sind bisher nur die Regeln (#359). Server und Rechte (#360) und die Seiten (#361) fehlen noch. Der Event Planner verteilt nur Dateien und führt kein Plugin aus.
+
+- Jedes Plugin ist ein Objekt im Verlauf. Titel, Beschreibung, Pult, Autor und Bilder lassen sich ändern.
+- Jede Version ist ein eigenes Feld, benannt nach ihrer Nummer. Darin stehen Pult-Software, Beschreibung der Änderungen und je Datei Name, Prüfsumme und Größe. Es zählt nur, was zuerst da war. So bleiben die Dateien einer Version immer gleich.
+- Eine Nummer ist für immer vergeben, auch nach dem Löschen ihrer Version. Groß- und Kleinschreibung und ein „v“ davor zählen nicht. Oben steht die zuletzt hochgeladene Version, nicht die höchste Nummer.
+- Dateinamen, die als Pfad gelesen werden könnten oder die ein Betriebssystem nicht speichern kann, werden abgelehnt. So kommt jede Datei unter ihrem Namen wieder heraus.
+- Bilder sind PNG, JPEG oder WebP, erkannt am Inhalt. SVG ist nicht erlaubt, weil es Skripte enthalten kann.
+- Startwerte der Grenzen: 50 Dateien und 100 MB je Version, 10 Bilder je Plugin mit je 5 MB.
+- Die Regeln stehen in `plugin.rs` in `ep-core`.
 
 ## Checkliste
 

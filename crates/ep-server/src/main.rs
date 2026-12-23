@@ -11,8 +11,8 @@ use std::{
 };
 
 use ep_server::{
-    BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, Copier, DATA_DIR, DataDir, OidcSettings,
-    SetupCode, Website, backup,
+    AppUpdates, BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, Copier, DATA_DIR, DataDir,
+    OidcSettings, PushServices, SetupCode, Website, backup,
     backup::{
         BackupError, BackupKey, BackupStatus, Backups, DriveError, GoogleApi, RemoteBackup,
         Restored,
@@ -25,7 +25,7 @@ use ep_sync::client::device_key;
 use ep_version::Version;
 use tokio::{net::TcpListener, time::timeout};
 use tokio_util::sync::CancellationToken;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 /// Docker bricht 10 Sekunden nach dem Stoppsignal hart ab. Beides zusammen muss
 /// darunter bleiben.
@@ -35,6 +35,8 @@ const BACKUP_GRACE: Duration = Duration::from_secs(1);
 
 /// Ein nachgebautes Google auf dem eigenen Rechner, nur für die Klicktests.
 const GOOGLE_TEST_ADDRESS: &str = "EP_GOOGLE_TEST_ADDRESS";
+/// Dasselbe für die Push-Dienste der Browser.
+const PUSH_TEST_ADDRESS: &str = "EP_PUSH_TEST_ADDRESS";
 
 /// Entscheidet auch, ob vor dem Start ein Backup nötig ist. Deshalb ohne Commit:
 /// Sonst entstünde bei jedem neuen Stand eines, auch wenn sich an den Daten nichts
@@ -94,6 +96,14 @@ async fn reset() -> Result<(), Box<dyn Error>> {
     reset_admin_password(&Config::read(variable)?).await
 }
 
+fn push_services() -> Result<PushServices, Box<dyn Error>> {
+    match variable(PUSH_TEST_ADDRESS) {
+        None => Ok(PushServices::default()),
+        Some(address) => PushServices::for_tests(&address)
+            .ok_or_else(|| format!("{PUSH_TEST_ADDRESS} geht nur mit http://127.0.0.1").into()),
+    }
+}
+
 fn google_api() -> Result<GoogleApi, Box<dyn Error>> {
     match variable(GOOGLE_TEST_ADDRESS) {
         None => Ok(GoogleApi::default()),
@@ -118,6 +128,18 @@ async fn run() -> Result<(), Box<dyn Error>> {
             format!("Im Ordner {path} liegt keine fertig gebaute Website")
         })?),
     };
+    let app_updates = match &config.app_dir {
+        None => None,
+        Some(folder) => AppUpdates::open(folder).unwrap_or_else(|error| {
+            // Ohne Updates läuft sonst alles, deshalb startet der Server trotzdem.
+            let error = with_causes(&error);
+            error!("Der Server bietet keine Updates für die App an: {error}");
+            None
+        }),
+    };
+    if let Some(updates) = &app_updates {
+        info!("Apps bekommen von hier den Stand {}", updates.release());
+    }
     let data = Arc::new(DataDir::lock(&config.data_dir)?);
     data.check_complete()?;
     let files = FileStore::open(data.files(), config.files)?;
@@ -199,12 +221,17 @@ async fn run() -> Result<(), Box<dyn Error>> {
         oidc,
         Arc::clone(&copier),
         backup_status,
+        push_services()?,
     );
     let copying = tokio::spawn(async move { copier.run().await });
     let shutdown = async move {
         shutdown.await;
         // Ein laufendes Backup soll das Beenden nicht aufhalten.
         cancel.cancel();
+    };
+    let router = match app_updates {
+        Some(updates) => updates.serve_with(router),
+        None => router,
     };
     let router = match website {
         Some(website) => website.serve_with(router),

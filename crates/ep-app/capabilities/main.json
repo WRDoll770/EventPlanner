@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Alles, was die Oberfläche darf: Änderungen laden und speichern, über die App mit dem gewählten Hauptserver arbeiten, dessen Anmeldung im Browser öffnen, am temporären Server Geräte hereinlassen, benachrichtigen, Dateien aus Chat und Projekten bei den Downloads speichern und Dateien teilen, die die Person im Fenster des Systems auswählt. Kein eigener Zugriff auf andere Dateien, Netz oder andere Programme.",
+  "description": "Alles, was die Oberfläche darf: Änderungen laden und speichern, über die App mit dem gewählten Hauptserver arbeiten, dessen Anmeldung im Browser öffnen, am temporären Server Geräte und Browser hereinlassen, benachrichtigen, Dateien aus Chat und Projekten bei den Downloads speichern, Dateien teilen, die die Person im Fenster des Systems auswählt, und unterschriebene Updates vom Server installieren. Kein eigener Zugriff auf andere Dateien, Netz oder andere Programme.",
   "windows": ["main"],
   "permissions": [
     "allow-load",
@@ -16,14 +16,19 @@
     "allow-attachment",
     "allow-model-part",
     "allow-save-attachment",
+    "allow-file-content",
     "allow-save-file",
+    "allow-save-bytes",
     "allow-sign-in-with-browser",
     "allow-cancel-browser-login",
     "allow-trust-new-server",
     "allow-load-local",
     "allow-hand-over",
     "allow-decide-device",
+    "allow-decide-browser",
     "allow-kick-all-devices",
+    "allow-allow-bridge",
+    "allow-allow-browser-way",
     "allow-ask-temp-server",
     "allow-shares",
     "allow-choose-files",
@@ -31,6 +36,8 @@
     "allow-extend-share",
     "allow-end-share",
     "allow-answer-closing",
-    "allow-show-notification"
+    "allow-show-notification",
+    "allow-find-update",
+    "allow-install-update"
   ]
 }

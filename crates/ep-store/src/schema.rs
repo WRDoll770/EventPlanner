@@ -29,6 +29,10 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0018_local_address.sql"),
     include_str!("../migrations/0022_file_links.sql"),
     include_str!("../migrations/0023_refusals.sql"),
+    include_str!("../migrations/0025_chat_state.sql"),
+    include_str!("../migrations/0024_read_and_write.sql"),
+    include_str!("../migrations/0026_push.sql"),
+    include_str!("../migrations/0027_calendar_links.sql"),
 ];
 
 /// Die Version, auf die [`migrate`] die Datenbank bringt.
@@ -141,6 +145,44 @@ mod tests {
         let content = crate::encoding::read_change(&row).unwrap().content;
         assert_eq!(content.seen.len(), 1);
         assert!(content.seen_decisions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn existing_accounts_may_do_the_same_as_before() {
+        let before = MIGRATIONS
+            .iter()
+            .position(|migration| migration.contains("Lesen und Schreiben sind jetzt"))
+            .unwrap();
+        let pool = memory().await;
+        migrate_with(&pool, &MIGRATIONS[..before]).await.unwrap();
+        // Ein Konto ohne Rechte, eins mit den alten Rechten 1 bis 7 und eins, das
+        // gelöscht ist.
+        sqlx::raw_sql(
+            "INSERT INTO accounts (id, name, deleted) VALUES
+                 (x'00000000000000000000000000000001', 'Alex', 0),
+                 (x'00000000000000000000000000000002', 'Zoe', 0),
+                 (x'00000000000000000000000000000003', 'Ben', 1);
+             INSERT INTO permissions (account, permission)
+             SELECT x'00000000000000000000000000000002', value FROM json_each('[1,2,3,4,5,6,7]')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        migrate(&pool).await.unwrap();
+        let rights = async |account: u8| -> Vec<i64> {
+            sqlx::query_scalar(
+                "SELECT permission FROM permissions WHERE account = ? ORDER BY permission",
+            )
+            .bind([[0; 15].as_slice(), &[account]].concat())
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        // Lesen und Herunterladen durfte jedes Konto, schreiben nur mit Recht.
+        assert_eq!(rights(1).await, [8, 10, 11, 12, 13, 15, 16]);
+        assert_eq!(rights(2).await, (1..=16).collect::<Vec<_>>());
+        assert_eq!(rights(3).await, []);
     }
 
     #[tokio::test]

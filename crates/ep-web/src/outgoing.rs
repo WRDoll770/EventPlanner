@@ -14,7 +14,7 @@ use leptos::{prelude::*, task::spawn_local};
 use crate::{
     api::ApiError,
     browser::{TabLock, sleep},
-    session::{Connection, Session},
+    session::Session,
     state::{AppState, on},
     transfer::{self, TransferError},
 };
@@ -134,7 +134,7 @@ pub fn start(state: AppState, session: Session) {
     let (wake, wakes) = unbounded();
     outgoing.wake.set_value(Some(wake));
     Effect::new(move |_| {
-        if session.connection.get() == Connection::Online {
+        if session.can_upload() {
             outgoing.wake();
         }
     });
@@ -159,10 +159,7 @@ async fn run(state: AppState, session: Session, account: Id, mut wakes: Unbounde
                 .any(|message| !problems.contains_key(&message.id))
         };
         let mut pause = LOOK_EVERY;
-        if outgoing.reload().await.is_ok()
-            && has_work()
-            && session.connection.get_untracked() == Connection::Online
-        {
+        if outgoing.reload().await.is_ok() && has_work() && untrack(|| session.can_upload()) {
             let _lock = TabLock::acquire(&format!("event-planner-outgoing-{account}")).await;
             if send_all(state).await {
                 next_pause = FIRST_PAUSE;

@@ -1,7 +1,8 @@
 use std::fmt::Write;
 
-use axum::http::{HeaderMap, HeaderValue, header::COOKIE};
+use axum::http::{HeaderMap, HeaderValue};
 use ep_core::Id;
+use ep_share_relay::cookie_value;
 use ep_store::TokenHash;
 use sha2::{Digest, Sha256};
 
@@ -80,6 +81,10 @@ pub struct SessionToken(String);
 impl SessionToken {
     pub fn generate() -> Self {
         Self(hex(&random_bytes::<32>()))
+    }
+
+    pub fn from_request(headers: &HeaderMap) -> Option<Self> {
+        cookie_value(headers, COOKIE_NAME).map(|value| Self(value.to_owned()))
     }
 
     /// Das ist der einzige Teil, den der Server speichert.
@@ -178,18 +183,6 @@ pub fn hash_from_request(headers: &HeaderMap) -> Option<TokenHash> {
     cookie_value(headers, COOKIE_NAME).map(hash)
 }
 
-pub fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    headers
-        .get_all(COOKIE)
-        .iter()
-        .filter_map(|header| header.to_str().ok())
-        .flat_map(|header| header.split(';'))
-        .find_map(|pair| {
-            let (found, value) = pair.trim().split_once('=')?;
-            (found == name).then_some(value)
-        })
-}
-
 pub fn random_id() -> Id {
     Id::from_u128(u128::from_ne_bytes(random_bytes()))
 }
@@ -227,6 +220,8 @@ pub fn random_bytes<const N: usize>() -> [u8; N] {
 
 #[cfg(test)]
 mod tests {
+    use axum::http::header::COOKIE;
+
     use super::*;
 
     #[test]

@@ -13,11 +13,11 @@ use std::{
 };
 
 use ep_core::{
-    Account, AccountName, Action, Change, ConflictView, Entry, Field, FileContent, Id, ObjectRef,
-    Permission, PermissionSet, Person, Value, WallTime,
+    AccountName, Action, Change, ConflictView, Entry, Field, FileContent, Id, ObjectRef,
+    Permission, SwitchTimes, Value, WallTime,
 };
 use ep_server::{
-    BackupConfig, Copier, DataDir, OidcSettings, SetupCode,
+    AppUpdates, BackupConfig, Copier, DataDir, OidcSettings, PushServices, SetupCode,
     backup::{self, BackupKey, BackupStatus, Backups},
     router, serve,
 };
@@ -160,6 +160,9 @@ pub struct Server {
     backups: TempDir,
     backup_key: BackupKey,
     limits: FileLimits,
+    /// Ordner mit Paketen der App.
+    app_dir: Option<PathBuf>,
+    push: PushServices,
 }
 
 impl Server {
@@ -191,8 +194,19 @@ impl Server {
             max_total: u64::MAX,
         };
         Self {
-            running: Some(run(&store, directory.path(), limits).await),
+            running: Some(
+                run(
+                    &store,
+                    directory.path(),
+                    limits,
+                    PushServices::default(),
+                    None,
+                )
+                .await,
+            ),
             limits,
+            app_dir: None,
+            push: PushServices::default(),
             store,
             directory,
             backups: TempDir::new().unwrap(),
@@ -220,10 +234,24 @@ impl Server {
         format!("http://{}", self.socket_address())
     }
 
+    /// Startet neu und lässt nur noch diesen nachgebauten Push-Dienst zu.
+    pub async fn restart_with_push_service(&mut self, address: &str) {
+        self.push = PushServices::for_tests(address).unwrap();
+        self.stop().await;
+        self.restart().await;
+    }
+
     /// Startet neu mit anderen Grenzen für Dateien.
     pub async fn restart_with(&mut self, limits: FileLimits) {
         self.stop().await;
         self.limits = limits;
+        self.restart().await;
+    }
+
+    /// Startet neu und bietet die Pakete in `folder` an.
+    pub async fn restart_with_app_updates(&mut self, folder: &Path) {
+        self.stop().await;
+        self.app_dir = Some(folder.to_owned());
         self.restart().await;
     }
 
@@ -233,16 +261,18 @@ impl Server {
         saved.await.unwrap();
     }
 
-    /// Setzt die Rechte von Alex.
+    /// Setzt die Rechte von Alex, so wie Kim auf der Website.
     pub async fn allow(&self, permissions: &[Permission]) {
-        let setup = self.store.initial_setup().await.unwrap();
-        let kim = Person::from_local_login(Account::new(KIM, PermissionSet::EMPTY), &setup);
+        let cookie = self.cookie(KIM).await;
         for permission in Permission::ALL {
-            let enabled = permissions.contains(&permission);
-            let changed = self
-                .store
-                .change_permission(kim, ALEX, permission, enabled, now());
-            assert_eq!(changed.await.unwrap(), Ok(true));
+            let body = serde_json::json!({
+                "account": ALEX.to_string(),
+                "permission": permission.code(),
+                "enabled": permissions.contains(&permission),
+            });
+            let path = "/api/accounts/permission";
+            let answer = http(self.socket_address(), "PUT", path, &cookie, &body).await;
+            assert_eq!(answer.status, 204, "{}", answer.body);
         }
     }
 
@@ -280,7 +310,9 @@ impl Server {
 
     pub async fn restart(&mut self) {
         self.store = Store::open(self.database()).await.unwrap();
-        self.running = Some(run(&self.store, self.directory.path(), self.limits).await);
+        let (folder, app_dir) = (self.directory.path(), self.app_dir.as_deref());
+        let push = self.push.clone();
+        self.running = Some(run(&self.store, folder, self.limits, push, app_dir).await);
     }
 
     /// Sichert alles im laufenden Betrieb.
@@ -311,7 +343,13 @@ impl Server {
     }
 }
 
-async fn run(store: &Store, directory: &Path, limits: FileLimits) -> Running {
+async fn run(
+    store: &Store,
+    directory: &Path,
+    limits: FileLimits,
+    push: PushServices,
+    app_dir: Option<&Path>,
+) -> Running {
     device_key(store).await.unwrap();
     // Nach einem Neustart hält eine alte Verbindung die Ablage noch kurz offen.
     let files = eventually("die Dateiablage ist frei", async || {
@@ -336,7 +374,15 @@ async fn run(store: &Store, directory: &Path, limits: FileLimits) -> Running {
         oidc,
         Arc::clone(&copier),
         BackupStatus::not_configured().into(),
+        push,
     );
+    let router = match app_dir {
+        Some(folder) => {
+            let updates = AppUpdates::open(folder).unwrap().unwrap();
+            updates.serve_with(router)
+        }
+        None => router,
+    };
     let grace = Duration::from_secs(5);
     Running {
         address,
@@ -375,6 +421,8 @@ pub struct Device {
     pub store: Store,
     pub person: Id,
     pub sync: Option<SyncClient>,
+    /// Wann es den Hauptserver wechselt.
+    pub times: SwitchTimes,
     /// So viele Millisekunden geht die Uhr vor.
     pub clock_error: u64,
     id: Id,
@@ -403,6 +451,7 @@ impl Device {
             store,
             person,
             sync: None,
+            times: SwitchTimes::default(),
             clock_error: 0,
             cookies,
             _directory: directory,
@@ -422,6 +471,7 @@ impl Device {
         let settings = Settings {
             addresses,
             session: session.clone(),
+            times: self.times,
         };
         self.disconnect();
         let sync = SyncClient::start(self.store.clone(), settings).await;

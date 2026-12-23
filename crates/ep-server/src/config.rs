@@ -14,6 +14,7 @@ const LISTEN: &str = "EP_LISTEN";
 pub const DATA_DIR: &str = "EP_DATA_DIR";
 const LOG: &str = "EP_LOG";
 const WEB_DIR: &str = "EP_WEB_DIR";
+const APP_DIR: &str = "EP_APP_DIR";
 const OIDC_ISSUER: &str = "EP_OIDC_ISSUER";
 const OIDC_CLIENT_ID: &str = "EP_OIDC_CLIENT_ID";
 const OIDC_CLIENT_SECRET: &str = "EP_OIDC_CLIENT_SECRET";
@@ -51,6 +52,9 @@ pub struct Config {
     /// Ordner mit der fertig gebauten Website. Fehlt, wenn der Server nur die
     /// Schnittstelle anbietet.
     pub web_dir: Option<PathBuf>,
+    /// Ordner mit den Paketen der Desktop-App. Fehlt oder ist er leer, bietet der
+    /// Server keine Updates an.
+    pub app_dir: Option<PathBuf>,
     /// Wie ausführlich das Protokoll ist.
     pub log: LevelFilter,
     /// Startwerte für die Anmeldung über Keycloak. Sie gelten nur, solange in der
@@ -97,6 +101,7 @@ impl Config {
         Ok(Self {
             oidc: OidcConfig::read(&variable)?,
             web_dir: value(&variable, WEB_DIR).map(PathBuf::from),
+            app_dir: value(&variable, APP_DIR).map(PathBuf::from),
             backup: BackupConfig::read(&variable)?,
             files: FileLimits {
                 max_file: read_gigabytes(&variable, FILE_SIZE_LIMIT, DEFAULT_FILE_SIZE_LIMIT)?,
@@ -350,6 +355,7 @@ mod tests {
             listen: "127.0.0.1:8080".parse().unwrap(),
             data_dir: "/data".into(),
             web_dir: None,
+            app_dir: None,
             log: LevelFilter::INFO,
             oidc: None,
             backup: None,
@@ -375,11 +381,13 @@ mod tests {
             (LISTEN, "[::]:80"),
             (LOG, "debug"),
             (WEB_DIR, "dist"),
+            (APP_DIR, "apps"),
             (FILE_SIZE_LIMIT, "2"),
             (STORAGE_LIMIT, "500"),
         ])
         .unwrap();
         assert_eq!(config.web_dir, Some("dist".into()));
+        assert_eq!(config.app_dir, Some("apps".into()));
         assert_eq!(config.listen, "[::]:80".parse().unwrap());
         assert_eq!(config.log, LevelFilter::DEBUG);
         assert_eq!(config.data_dir, PathBuf::from("daten"));

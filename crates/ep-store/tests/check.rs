@@ -7,9 +7,10 @@ use std::{
 };
 
 use ep_core::{
-    Accepted, Account, AccountName, Action, ChangeContent, Choice, Decision, Entry, FileContent,
-    Id, Known, MainServer, ObjectRef, Permission, PermissionSet, Person, Place, PublicKey, Scope,
-    ServerList, Signature, SignedServerList, Term, Timestamp, WallTime,
+    Accepted, Account, AccountName, Action, ChangeContent, ChatState, ChatTarget, Choice, Decision,
+    Entry, FileContent, Id, Known, MainServer, Mutes, ObjectRef, Permission, PermissionSet, Person,
+    Place, PublicKey, ReadMarks, Scope, ServerList, Signature, SignedServerList, Term, Timestamp,
+    WallTime,
 };
 use ep_store::{
     AppPassword, LocalLogin, OidcLogin, OidcSettings, SavedOidcSettings, Store, StoreError,
@@ -35,6 +36,8 @@ const NOT_CHECKED: &[&str] = &[
     "device_pass",
     "app_devices",
     "withheld_confirmations",
+    "push_settings",
+    "push_subscriptions",
 ];
 
 /// Tabelle, Schaden und ein Teil der erwarteten Meldung.
@@ -101,6 +104,11 @@ const DAMAGE: &[(&str, &str, &str)] = &[
         "Spalte password_hash",
     ),
     (
+        "calendar_links",
+        "UPDATE calendar_links SET token_hash = x'01'",
+        "Spalte password_hash",
+    ),
+    (
         "file_shares",
         "UPDATE file_shares SET entry = x'01'",
         "Spalte entry",
@@ -119,6 +127,16 @@ const DAMAGE: &[(&str, &str, &str)] = &[
         "refusals",
         "UPDATE refusals SET reason = 99",
         "Spalte reason",
+    ),
+    (
+        "chat_mutes",
+        "UPDATE chat_mutes SET state = 'laut'",
+        "Spalte state",
+    ),
+    (
+        "chat_reads",
+        "UPDATE chat_reads SET state = 'laut'",
+        "Spalte state",
     ),
     (
         "oidc_settings",
@@ -256,6 +274,7 @@ async fn add_accounts(store: &Store) {
         .create_app_password(ALEX, &password, &[7; 32])
         .await
         .unwrap();
+    store.set_calendar_link(ALEX, &[7; 32], NOW).await.unwrap();
 }
 
 /// Eine Datenbank mit mindestens einer Zeile in jeder geprüften Tabelle.
@@ -302,6 +321,13 @@ async fn healthy(path: &Path) {
     store.remember_upload(ALEX, content, NOW).await.unwrap();
     let refusal = ([1; 32], ep_core::Refusal::Outdated);
     store.remember_refusals(&[refusal]).await.unwrap();
+    let mut chats = ChatState {
+        read: ReadMarks::new(NOW),
+        muted: Mutes::default(),
+    };
+    chats.muted.set(ChatTarget::Person(KIM), true, NOW);
+    let merged = store.merge_chat_state(ALEX, &chats, NOW).await;
+    assert_eq!(merged.unwrap(), chats);
     store.close().await;
 
     execute(

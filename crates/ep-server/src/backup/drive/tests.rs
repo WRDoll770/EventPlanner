@@ -397,7 +397,14 @@ impl Setup {
         let code = SetupCode::generate();
         let readable = code.to_readable();
         let copier = Copier::new(store.clone(), files, Arc::clone(&oidc));
-        let router = crate::router(store, code, oidc, copier, backups.status());
+        let router = crate::router(
+            store,
+            code,
+            oidc,
+            copier,
+            backups.status(),
+            crate::PushServices::default(),
+        );
         let mut setup = Self {
             cloud,
             backups,
@@ -797,6 +804,43 @@ async fn paused_or_disconnected_servers_upload_nothing() {
 }
 
 #[tokio::test]
+async fn a_restored_server_leaves_the_access_of_the_others_alone() {
+    let other = json!({ "id": "anderer", "secret": "x", "redirect_url": REDIRECT });
+    for (method, path, body) in [
+        ("POST", "/api/backups/drive/disconnect", Value::Null),
+        ("PUT", "/api/backups/drive/client", other),
+    ] {
+        let setup = Setup::connected().await;
+        let restore = || {
+            let drive = setup.drive();
+            let mut state = drive.state();
+            state.saved.is_paused = true;
+            state.saved.is_restored = true;
+        };
+        restore();
+        assert_eq!(setup.view().await["is_restored"], true);
+        let answer = setup.call(method, path, body.clone()).await;
+        assert_eq!(answer.body["drive"]["account"], Value::Null);
+        assert_eq!(answer.body["drive"]["is_restored"], false);
+
+        // Neu verbunden oder fortgesetzt gehört der Zugang wieder diesem Server.
+        setup.save_client(SECRET).await;
+        setup.connect("ein-code").await;
+        assert_eq!(setup.view().await["is_restored"], false);
+        restore();
+        let resume = json!({ "paused": false });
+        setup.call("PUT", "/api/backups/drive/paused", resume).await;
+        assert_eq!(setup.view().await["is_restored"], false);
+        setup.call(method, path, body).await;
+        while setup.cloud().revoked.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        // Der erste Widerruf wäre längst vor dem zweiten angekommen.
+        assert_eq!(setup.cloud().revoked.len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn settings_survive_a_restart_but_a_restored_backup_pauses() {
     let setup = Setup::connected().await;
     let plan = Plan {
@@ -830,6 +874,8 @@ async fn settings_survive_a_restart_but_a_restored_backup_pauses() {
         .unwrap();
     assert!(is_paused(other.path()));
     let restored = open(other.path());
+    assert!(restored.state().saved.is_restored);
+    assert!(!setup.drive().state().saved.is_restored);
     assert!(restored.state().saved.connection.is_some());
     assert!(!restored.wants_upload(SystemTime::now()));
     assert!(!is_paused(setup.data.path()));
@@ -1194,7 +1240,7 @@ async fn an_empty_server_restores_directly_from_drive() {
         .unwrap();
     download.keep_connection(new.path()).unwrap();
     let restored = saved::load(&saved::path(new.path())).unwrap().unwrap();
-    assert!(restored.is_paused);
+    assert!(restored.is_paused && restored.is_restored);
     assert_eq!(restored.connection.unwrap().account, "neu@example.com");
     assert!(data.database().exists());
 }

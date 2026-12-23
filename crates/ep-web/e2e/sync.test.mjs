@@ -54,7 +54,8 @@ scenario("Zwei Browser sehen dieselben Einträge, Neues sofort und Verpasstes da
   await server.restart();
   for (const browser of [page, other]) {
     await browser.evaluate(() => dispatchEvent(new Event("online")));
-    await browser.getByText("Abgleich fertig.").waitFor();
+    // Vorher ist noch die Bestätigung für das Projekt zu sehen.
+    await browser.getByText("Abgleich fertig.").waitFor({ timeout: 20_000 });
     await allSent(browser);
     await nav(browser, "Projekte");
     for (const name of [/Sommerbühne/, /Wintermarkt/, /Hafenkonzert/, /Stadtfest/]) {
@@ -97,13 +98,15 @@ scenario("Abgelehntes bleibt mit Grund stehen, bis man es löscht", async ({ ope
   await createAccount(page, "Alex");
   await allSent(page);
 
-  // Alex darf noch nichts bearbeiten, sieht aber alles.
+  // Alex verliert das Recht zu schreiben, und die Seite weiß noch nichts davon.
+  await grant(page, "Alex", "edit_projects");
   const alex = await (await anotherBrowser()).open();
   await signIn(alex, "Alex");
   await alex.getByRole("link", { name: /Stadtfest/ }).waitFor();
+  await grant(page, "Alex", "edit_projects", false);
   await createProject(alex, { name: "Privatparty" });
   const refused = alex.getByRole("region", { name: "Abgelehnte Änderungen" });
-  await refused.getByText("Dafür fehlt das Recht „Projekte bearbeiten“.").waitFor();
+  await refused.getByText("Dafür fehlt das Recht „Projekte schreiben“.").waitFor();
   await refused.getByText("Name: Privatparty").waitFor();
   await alex.reload();
   await refused.getByText("Privatparty", { exact: true }).waitFor();
@@ -204,6 +207,27 @@ scenario("Gelöschtes nennt die Person, die es gelöscht hat", async ({ open, se
   await page.getByRole("listitem").getByText(/^Gelöscht am .* Uhr/).waitFor();
   await page.evaluate(() => dispatchEvent(new Event("online")));
   await page.getByText(/^Gelöscht am .* Uhr von Alex$/).waitFor();
+}, { serve: serveApp });
+
+scenario("Der fertige Abgleich verdrängt keine Bestätigung", async ({ open, server }) => {
+  const page = await open();
+  await setUp(page, server);
+  let release;
+  const released = new Promise((resolve) => (release = resolve));
+  await page.routeWebSocket(/api\/sync/, async (socket) => {
+    await released;
+    socket.connectToServer();
+  });
+  await page.reload();
+  await createProject(page, { name: "Stadtfest" });
+  const notice = page.locator(".notice");
+  await notice.getByText("Projekt angelegt.").waitFor();
+  release();
+  await allSent(page);
+  // So lange braucht der Abgleich höchstens, bis er sich meldet.
+  await page.waitForTimeout(1500);
+  assert.equal(await notice.innerText(), "Projekt angelegt.");
+  await notice.getByText("Abgleich fertig.").waitFor();
 }, { serve: serveApp });
 
 scenario("Abmelden warnt vor Ungesendetem, und die nächste Person sieht nichts davon", async ({ open, server }) => {

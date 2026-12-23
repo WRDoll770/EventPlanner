@@ -13,9 +13,9 @@ use std::{
 };
 
 use crate::{
-    AccessDenied, Action, ChangeContent, ConflictView, Displaced, Field, FileTree, History, Id,
-    MergedEntry, Object, ObjectRef, ObjectState, Permission, Person, Timestamp, TreeError,
-    UpdateError, Value,
+    AccessDenied, Action, ChangeContent, ConflictView, ContentPurpose, Displaced, Field, FileTree,
+    History, Id, MergedEntry, Object, ObjectRef, ObjectState, Permission, Person, SharingDenied,
+    Timestamp, TreeError, UpdateError, Value,
     edit::{Edit, changes},
 };
 
@@ -298,20 +298,31 @@ impl ProjectFiles {
         false
     }
 
-    /// Darf die Person jede Fassung der Datei sehen?
+    /// Darf die Person jede Fassung der Datei haben? Sonst wie
+    /// [`FileTree::check_content`].
     ///
     /// Eine Datei ist immer mit allen Fassungen sichtbar oder gar nicht. Auch
     /// eine gelöschte zählt, denn wer über eine Löschung entscheidet, muss die
     /// Fassungen vorher prüfen können.
-    pub fn check_versions(&self, person: Person, id: Id) -> Result<(), AccessDenied> {
+    pub fn check_versions(
+        &self,
+        person: Person,
+        id: Id,
+        purpose: ContentPurpose,
+        can_be_shown: bool,
+    ) -> Result<(), SharingDenied> {
         if !self.deleted.contains_key(&id) {
-            return self.tree.check_person(person, id);
+            return self.tree.check_content(person, id, purpose, can_be_shown);
         }
-        let sees_all_files = person
-            .check(Permission::ViewAllFiles, Object::File(id))
-            .is_ok();
-        let allowed = sees_all_files || self.is_shared_with(id, person.account().id());
-        allowed.then_some(()).ok_or(AccessDenied::NotShared)
+        if !person.reads_file(id, self.is_shared_with(id, person.account().id())) {
+            return Err(SharingDenied::NotVisible(AccessDenied::NotShared));
+        }
+        if purpose == ContentPurpose::Show && can_be_shown {
+            return Ok(());
+        }
+        person
+            .check(Permission::DownloadFiles, Object::File(id))
+            .map_err(SharingDenied::Denied)
     }
 
     /// Was direkt in einem Ordner liegt: erst Ordner, dann Dateien, jeweils
@@ -514,12 +525,48 @@ impl FileName {
         &self.0
     }
 
+    /// Setzt einen Zusatz in Klammern vor die Endung, zum Beispiel
+    /// `Plan (Kim).pdf`. Zu lange Namen werden vorn gekürzt, damit die Endung
+    /// bleibt.
+    pub fn with_addition(name: &str, addition: &str) -> String {
+        let addition = format!(" ({addition})");
+        // Ein Punkt am Anfang gehört zum Namen und trennt keine Endung ab.
+        let (stem, ending) = match name.rfind('.') {
+            Some(dot) if dot > 0 => name.split_at(dot),
+            _ => (name, ""),
+        };
+        let room = Self::MAX_BYTES.saturating_sub(addition.len());
+        let ending = &ending[..ending.floor_char_boundary(room)];
+        let stem = &stem[..stem.floor_char_boundary(room - ending.len())];
+        format!("{stem}{addition}{ending}")
+    }
+
+    /// Die Endung in Kleinbuchstaben, ohne Punkt. Leer, wenn es keine gibt.
+    pub fn extension(&self) -> String {
+        let extension = self.0.rsplit_once('.');
+        extension.map_or_else(String::new, |(_, extension)| extension.to_lowercase())
+    }
+
+    /// Die Art eines Bildes nach seiner Endung. Nur Formate, die nichts ausführen
+    /// können, also kein SVG.
+    pub fn image_type(&self) -> Option<&'static str> {
+        Some(match self.extension().as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" | "jfif" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "avif" => "image/avif",
+            "bmp" => "image/bmp",
+            _ => return None,
+        })
+    }
+
     fn value(&self) -> Value {
         Value::Text(self.0.clone())
     }
 }
 
-fn is_forbidden(c: char) -> bool {
+pub(crate) fn is_forbidden(c: char) -> bool {
     matches!(c, '/' | '\\') || c.is_control()
 }
 

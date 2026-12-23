@@ -230,8 +230,21 @@ async fn shake_hands<'a>(
     }
 
     // Auch Server 2 darf sich melden, denn vielleicht ist er inzwischen Server 1.
-    let list = state.store.server_list().await?;
-    if !list.is_some_and(|list| knows_both(&list, first, key.public())) {
+    let lists = state.store.server_lists().await?;
+    let knows = |signed: &SignedServerList| knows_both(&signed.list, first, key.public());
+    if !lists.last().is_some_and(knows) {
+        if lists.iter().any(knows) {
+            // Ein Admin hat einen von beiden getrennt. Mehr als die Listen, die das
+            // belegen, bekommt der andere nicht.
+            let ready = SecondMessage::Ready {
+                code: None,
+                lists,
+                last: None,
+                data_state: None,
+            };
+            send(socket, &ready).await?;
+            return Err(PeerFault::UnknownServer.into());
+        }
         warn!("Ein fremder Server wollte sich verbinden und wurde abgelehnt");
         return Err(PeerFault::UnknownServer.into());
     }
@@ -291,12 +304,17 @@ async fn become_second(
     if state.store.initial_setup().await?.local_admin().is_some() {
         return Err(PeerFault::AlreadySetUp.into());
     }
-    let code = state.auth.setup_code();
-    if !handshake.verify_code(Side::First, code.as_bytes(), proof) {
-        return Err(PeerFault::WrongCode.into());
-    }
+    let secret = state.joining.secret();
+    let codes = [
+        Some(state.auth.setup_code().as_bytes()),
+        // Damit weist sich nur der Server aus, den dieser hier selbst gefragt hat.
+        secret.as_ref().map(<[u8; 32]>::as_slice),
+    ];
+    let is_known = |code: &&[u8]| handshake.verify_code(Side::First, code, proof);
+    let code = codes.into_iter().flatten().find(is_known);
+    let code = code.ok_or(PeerFault::WrongCode)?;
     let ready = SecondMessage::Ready {
-        code: Some(handshake.prove_code(Side::Second, code.as_bytes())),
+        code: Some(handshake.prove_code(Side::Second, code)),
         lists: Vec::new(),
         last: None,
         data_state: None,
@@ -541,7 +559,8 @@ impl Session<'_> {
             PeerFault::BadSignature
         })?;
         let newest = newest.ok_or(PeerFault::BadMessage)?;
-        if !knows_both(&newest, self.first, self.own) {
+        // Dieser Server darf darin fehlen: Dann hat ihn ein Admin getrennt.
+        if newest.role_of(self.first.into()).is_none() {
             return Err(PeerFault::UnknownServer.into());
         }
         let term = current.map(|list| list.term());

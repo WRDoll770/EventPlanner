@@ -1,9 +1,11 @@
+use ep_core::FileNode;
 use ep_web_store::is_desktop_app;
 use leptos::{ev, html, prelude::*};
 
 use crate::{
     access::{ChooseServer, ConnectionHint},
     account_page::AccountPage,
+    app_update::{AppUpdateDialog, AppUpdateHint},
     backup_hint::BackupHint,
     backups_page::BackupsPage,
     browser::current_route,
@@ -11,12 +13,16 @@ use crate::{
     conflict_page::ConflictPage,
     delete_dialog::DeleteDialog,
     deleted_list::DeletedList,
+    deleted_meanwhile::DeletedMeanwhileHint,
     dmx::DmxDialogs,
     field_history::HistoryDialog,
+    file_conflict::FileConflictPage,
+    file_view::FileView,
     files::{AccessDialog, EntryDialog, FileDialog, FolderDialog},
     format::count,
     hand_over::HandOverDialog,
     login_service_page::LoginServicePage,
+    main_servers_page::MainServersPage,
     people_page::PeoplePage,
     plan_dialog::PlanDialog,
     power::PowerDialogs,
@@ -34,7 +40,9 @@ use crate::{
     stock_list::StockList,
     stock_page::StockPage,
     task_dialog::TaskDialog,
-    temp_server::{TempServerHint, TempServerPage, has_devices, open_requests, place_text},
+    temp_server::{
+        BridgeHint, TempServerHint, TempServerPage, is_in_menu, open_requests, place_text,
+    },
     temp_share::{CloseQuestion, SharePage, Sharing, use_sharing},
     theme::ThemeChoice,
     unit_dialog::UnitDialog,
@@ -89,7 +97,9 @@ pub fn App() -> impl IntoView {
                 })}
                 <ConnectionHint />
                 <TempServerHint route />
+                <BridgeHint />
                 <RefusedHint />
+                <DeletedMeanwhileHint />
                 <ProtectionHint />
                 <BackupHint />
                 {move || match shown.get() {
@@ -128,11 +138,15 @@ pub fn App() -> impl IntoView {
                         Route::WikiPage(id) => view! { <WikiPageView id /> }.into_any(),
                         Route::WikiHistory(id) => view! { <WikiHistory id /> }.into_any(),
                         Route::Conflicts => view! { <ConflictPage /> }.into_any(),
+                        Route::FileConflict(project, file) => {
+                            view! { <FileConflictPage file=FileNode::object(project, file) /> }.into_any()
+                        }
                         Route::Deleted => view! { <DeletedList /> }.into_any(),
                         Route::Share => view! { <SharePage /> }.into_any(),
                         Route::People => view! { <PeoplePage /> }.into_any(),
                         Route::LoginService => view! { <LoginServicePage /> }.into_any(),
                         Route::Backups => view! { <BackupsPage /> }.into_any(),
+                        Route::MainServers => view! { <MainServersPage /> }.into_any(),
                         Route::TempServer => view! { <TempServerPage /> }.into_any(),
                         Route::Account => view! { <AccountPage /> }.into_any(),
                         Route::Version => view! { <VersionPage /> }.into_any(),
@@ -170,11 +184,13 @@ pub fn App() -> impl IntoView {
                 view! { <AccessDialog node /> }.into_any()
             }
             Dialog::Files(_, FileDialog::Edit(node)) => view! { <EntryDialog node /> }.into_any(),
+            Dialog::Files(_, FileDialog::View(node)) => view! { <FileView node /> }.into_any(),
             Dialog::History(object, fields) => {
                 view! { <HistoryDialog object fields /> }.into_any()
             }
             Dialog::SignOut => view! { <SignOutDialog /> }.into_any(),
             Dialog::HandOver => view! { <HandOverDialog /> }.into_any(),
+            Dialog::AppUpdate => view! { <AppUpdateDialog /> }.into_any(),
             Dialog::Delete(deletion) => view! { <DeleteDialog deletion /> }.into_any(),
         })}
         <CloseQuestion />
@@ -192,7 +208,7 @@ enum Shown {
 #[component]
 fn SideBar(route: RwSignal<Route>) -> impl IntoView {
     let state = app_state();
-    let on_conflicts = move || route.get() == Route::Conflicts;
+    let on_conflicts = move || matches!(route.get(), Route::Conflicts | Route::FileConflict(..));
     let open = Memo::new(move |_| state.conflicts.read().len() + state.refusals.read().len());
     // Meistens gibt es nichts zu klären, dann fehlt auch der Menüpunkt.
     let shows_conflicts = Memo::new(move |_| open.get() > 0 || on_conflicts());
@@ -207,22 +223,22 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                 | Route::Files(..)
         )
     };
+    let session = use_session();
     let Session {
         is_admin,
-        may_share,
         temp_server,
         ..
-    } = use_session();
+    } = session;
     let sharing = use_sharing();
     let on_share = move || route.get() == Route::Share;
     // Was gerade läuft, bleibt erreichbar, auch wenn das Recht inzwischen fehlt.
-    let shows_share = Memo::new(move |_| may_share.get() || !sharing.shares.read().is_empty());
+    let shows_share = Memo::new(move |_| session.may_share() || !sharing.shares.read().is_empty());
     // Am eigenen PC ist das der Weg zu den Geräten, auch ohne Admin-Rechte. Sonst
     // gehört die Seite zu „Personen“.
-    let shows_temp_server = Memo::new(move |_| temp_server.with(has_devices));
+    let shows_temp_server = Memo::new(move |_| temp_server.with(is_in_menu));
     let on_temp_server = move || route.get() == Route::TempServer;
     let on_people = move || match route.get() {
-        Route::People | Route::LoginService | Route::Backups => true,
+        Route::People | Route::LoginService | Route::Backups | Route::MainServers => true,
         Route::TempServer => !shows_temp_server.get(),
         _ => false,
     };
@@ -334,6 +350,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
             </nav>
             <StorageStatus />
             <ThemeChoice />
+            <AppUpdateHint />
             <VersionLink route />
         </header>
     }
@@ -345,19 +362,24 @@ fn StorageStatus() -> impl IntoView {
     let state = app_state();
     let session = use_session();
     let choose_server = use_context::<ChooseServer>();
-    let temp_place =
-        move || place_text(session.connection.get(), &session.temp_server.read().state);
+    let temp_place = move || place_text(session.connection.get(), &session.temp_server.read());
     let place = move || match session.connection.get() {
         Connection::NoServer if is_desktop_app() => "Nur auf diesem Rechner",
         Connection::NoServer => "Nur in diesem Browser",
         Connection::Connecting => "Verbindet sich",
+        Connection::Online if session.is_provisional.get() => "Verbunden mit Server 2",
         Connection::Online => "Verbunden",
         Connection::Offline => "Offline",
         Connection::Expired => "Nicht angemeldet",
         Connection::OtherServer | Connection::Failing => "Abgleich gestört",
     };
     let entries = move || {
-        let waiting = state.waiting.get();
+        let (all, on_second) = (state.waiting.get(), state.on_second.get());
+        // Bis die Daten neu geladen sind, passen beide Zahlen nicht immer zusammen.
+        let waiting = all.saturating_sub(on_second);
+        if waiting == 0 && on_second > 0 {
+            return String::new();
+        }
         let text = count(
             i64::try_from(waiting).unwrap_or(i64::MAX),
             "Eintrag wartet",
@@ -370,10 +392,19 @@ fn StorageStatus() -> impl IntoView {
             _ => format!("{text} auf den Server"),
         }
     };
+    let on_second = move || {
+        let on_second = state.on_second.get();
+        (on_second > 0).then(|| {
+            let on_second = i64::try_from(on_second).unwrap_or(i64::MAX);
+            let entries = count(on_second, "Eintrag ist", "Einträge sind");
+            format!("{entries} auf Server 2 gesichert, aber noch nicht endgültig")
+        })
+    };
     view! {
         <p class="storage">
             <b>{move || temp_place().unwrap_or_else(place)}</b>
             <span>{entries}</span>
+            <span>{on_second}</span>
         </p>
         {choose_server
             .filter(|_| is_desktop_app() && session.account().is_none())

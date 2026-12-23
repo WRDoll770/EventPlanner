@@ -29,7 +29,13 @@ use ep_sync::{
 };
 use serde_json::{Value, json};
 
-const EDIT: &[Permission] = &[Permission::EditProjects];
+const EDIT: &[Permission] = &[
+    Permission::ReadProjects,
+    Permission::EditProjects,
+    Permission::ReadFiles,
+    Permission::WriteFiles,
+    Permission::DownloadFiles,
+];
 
 /// Zwei Server und die Leitung von Server 1 zu Server 2.
 struct Pair {
@@ -165,6 +171,231 @@ async fn send(
 ) -> (u16, Value) {
     let answer = http(server.socket_address(), method, path, cookie, body).await;
     (answer.status, answer.body)
+}
+
+/// Was der neue Server fragt, siehe `src/main_servers/request.rs`.
+impl Pair {
+    async fn join_with(&self, code: &str, first_address: &str) -> (u16, Value) {
+        let body = json!({
+            "code": code,
+            "first_address": first_address,
+            "own_address": self.line.address(),
+        });
+        send(&self.second, "POST", "/api/setup/second", "", &body).await
+    }
+
+    async fn join(&self) -> (u16, Value) {
+        let address = self.first.address();
+        self.join_with(self.second.code(), &address).await
+    }
+
+    /// Fragt an und liefert die Zahl, die der neue Server zeigt.
+    async fn number(&self) -> String {
+        let (status, body) = self.join().await;
+        assert_eq!((status, &body["state"]), (200, &json!("waiting")), "{body}");
+        body["number"].as_str().unwrap().to_owned()
+    }
+
+    async fn requests(&self) -> Vec<Value> {
+        let path = "/api/main-servers";
+        let (_, body) = send(&self.first, "GET", path, &self.admin, &Value::Null).await;
+        body["requests"].as_array().unwrap().clone()
+    }
+
+    async fn only_request(&self) -> Value {
+        let requests = self.requests().await;
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        requests[0]["id"].clone()
+    }
+
+    async fn accept(&self, cookie: &str, request: &Value, number: &str) -> (u16, Value) {
+        let path = "/api/main-servers/requests/accept";
+        let body = json!({ "request": request, "number": number });
+        send(&self.first, "POST", path, cookie, &body).await
+    }
+
+    async fn is_unpaired(&self) -> bool {
+        self.first.store.server_list().await.unwrap().is_none()
+            && self.second.store.server_list().await.unwrap().is_none()
+    }
+}
+
+#[tokio::test]
+async fn new_server_asks_and_an_admin_accepts() {
+    let pair = Pair::new().await;
+    put(&pair.first, b"Rider");
+    let number = pair.number().await;
+    // Solange niemand entschieden hat, bleibt alles gleich.
+    assert_eq!(pair.number().await, number);
+    let request = pair.only_request().await;
+    let shown = &pair.requests().await[0];
+    assert_eq!(shown["address"], json!(pair.line.address()));
+    assert_eq!(shown["first_address"], json!(pair.first.address()));
+    // Die Zahl verrät Server 1 niemandem, sonst bewiese das Abtippen nichts.
+    let all = shown.to_string();
+    assert!(!all.contains(&number) && !all.contains(&number.replace(' ', "")));
+
+    let alex = pair.first.cookie(ALEX).await;
+    assert_eq!(pair.accept("", &request, &number).await.0, 401);
+    assert_eq!(pair.accept(&alex, &request, &number).await.0, 403);
+    let path = "/api/main-servers/requests/decline";
+    let body = json!({ "request": request });
+    for (cookie, status) in [("", 401), (alex.as_str(), 403)] {
+        let answer = send(&pair.first, "POST", path, cookie, &body).await;
+        assert_eq!(answer.0, status);
+    }
+    let wrong = if number == "000 000" {
+        "000 001"
+    } else {
+        "000 000"
+    };
+    assert_eq!(pair.accept(&pair.admin, &request, wrong).await.0, 403);
+    assert!(pair.is_unpaired().await);
+
+    let (status, body) = pair.accept(&pair.admin, &request, &number).await;
+    assert_eq!(status, 201, "{body}");
+    assert!(pair.requests().await.is_empty());
+    pair.complete().await;
+    pair.assert_same().await;
+    let list = pair.first.store.server_list().await.unwrap().unwrap();
+    assert_eq!(list.first().address, pair.first.address());
+    assert_eq!(list.second().unwrap().address, pair.line.address());
+
+    // Daran erkennt die Website des neuen Servers, dass es geklappt hat.
+    let (_, info) = send(&pair.second, "GET", "/api/server", "", &Value::Null).await;
+    assert_eq!(info["is_set_up"], true);
+    assert_eq!(pair.join().await.0, 409);
+    assert_eq!(pair.accept(&pair.admin, &request, &number).await.0, 404);
+}
+
+#[tokio::test]
+async fn only_who_knows_the_code_can_let_a_new_server_ask() {
+    let pair = Pair::new().await;
+    let first = pair.first.address();
+    let (status, _) = pair.join_with("ABCDE-FGHJK-LMNPQ-RSTUV", &first).await;
+    assert_eq!(status, 403);
+    assert!(pair.requests().await.is_empty());
+
+    pair.number().await;
+    let path = "/api/setup/second/cancel";
+    let body = json!({ "code": "falsch" });
+    assert_eq!(send(&pair.second, "POST", path, "", &body).await.0, 403);
+    // Server 1 ist schon eingerichtet und wird kein zweiter mehr.
+    let body = json!({
+        "code": pair.first.code(),
+        "first_address": pair.second.address(),
+        "own_address": first,
+    });
+    let answer = send(&pair.first, "POST", "/api/setup/second", "", &body).await;
+    assert_eq!(answer.0, 409);
+}
+
+#[tokio::test]
+async fn declined_server_can_ask_again() {
+    let pair = Pair::new().await;
+    pair.number().await;
+    let old = pair.only_request().await;
+    let path = "/api/main-servers/requests/decline";
+    let body = json!({ "request": old });
+    let (status, _) = send(&pair.first, "POST", path, &pair.admin, &body).await;
+    assert_eq!(status, 204);
+    assert!(pair.requests().await.is_empty());
+    let (status, body) = pair.join().await;
+    assert_eq!((status, &body["state"]), (200, &json!("declined")));
+
+    let number = pair.number().await;
+    let new = pair.only_request().await;
+    assert_ne!(new, old);
+    assert_eq!(pair.accept(&pair.admin, &new, &number).await.0, 201);
+}
+
+#[tokio::test]
+async fn cancelled_request_connects_nobody() {
+    let pair = Pair::new().await;
+    let number = pair.number().await;
+    let path = "/api/setup/second/cancel";
+    let body = json!({ "code": pair.second.code() });
+    assert_eq!(send(&pair.second, "POST", path, "", &body).await.0, 204);
+
+    let request = pair.only_request().await;
+    let (status, body) = pair.accept(&pair.admin, &request, &number).await;
+    assert_eq!(status, 404, "{body}");
+    assert!(pair.requests().await.is_empty());
+    assert!(pair.is_unpaired().await);
+    // Der Weg mit dem Einmalcode geht weiterhin.
+    assert_eq!(pair.pair(pair.second.code()).await.0, 201);
+}
+
+/// Jeder kann behaupten, unter der Adresse eines fremden Servers zu laufen. Selbst
+/// wenn ein Admin darauf hereinfällt, wird dieser Server nicht verbunden.
+#[tokio::test]
+async fn foreign_request_does_not_connect_the_new_server() {
+    let pair = Pair::new().await;
+    pair.number().await;
+    let own = pair.only_request().await;
+    let body = json!({
+        "address": pair.line.address(),
+        "first_address": pair.first.address(),
+        "secret": "07".repeat(32),
+    });
+    let path = "/api/main-servers/requests";
+    let (status, answer) = send(&pair.first, "POST", path, "", &body).await;
+    assert_eq!(status, 200, "{answer}");
+    let requests = pair.requests().await;
+    let foreign = requests.iter().find(|one| one["id"] != own).unwrap();
+    let number = answer["number"].as_str().unwrap();
+    let (status, _) = pair.accept(&pair.admin, &foreign["id"], number).await;
+    assert_eq!(status, 404);
+    assert!(pair.is_unpaired().await);
+    assert_eq!(pair.only_request().await, own);
+}
+
+#[tokio::test]
+async fn request_survives_a_restart_of_the_first_server() {
+    let mut pair = Pair::new().await;
+    pair.number().await;
+    let address = pair.first.address();
+    pair.first.stop().await;
+    let (status, body) = pair.join_with(pair.second.code(), &address).await;
+    assert_eq!(status, 502, "{body}");
+    pair.first.restart().await;
+    let number = pair.number().await;
+    let request = pair.only_request().await;
+    assert_eq!(pair.accept(&pair.admin, &request, &number).await.0, 201);
+}
+
+#[tokio::test]
+async fn new_server_explains_why_it_cannot_ask() {
+    let pair = Pair::new().await;
+    let code = pair.second.code();
+    let line = pair.line.address();
+    let empty = Server::start_empty().await;
+    for (address, status, reason) in [
+        ("s1.example.com", 422, "https://"),
+        ("http://s1.example.com", 422, "https://"),
+        (line.as_str(), 422, "des neuen Servers selbst"),
+        ("http://127.0.0.1:1", 502, "antwortet niemand"),
+        (&empty.address(), 502, "noch nicht eingerichtet"),
+    ] {
+        let (found, body) = pair.join_with(code, address).await;
+        assert_eq!(found, status, "{address}: {body}");
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains(reason), "{address}: {error}");
+    }
+
+    let other = Server::start_empty().await;
+    let body = json!({
+        "address": other.address(),
+        "code": other.code(),
+        "own_address": pair.first.address(),
+    });
+    let path = "/api/main-servers/second";
+    let answer = send(&pair.first, "POST", path, &pair.admin, &body).await;
+    assert_eq!(answer.0, 201);
+    let (status, body) = pair.join().await;
+    assert_eq!(status, 502);
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("zweiten"), "{error}");
 }
 
 #[tokio::test]

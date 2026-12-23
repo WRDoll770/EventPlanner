@@ -7,6 +7,8 @@ use leptos::prelude::document;
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{MessageEvent, Url, WebSocket};
 
+use crate::servers;
+
 #[derive(Debug)]
 pub enum SocketEvent {
     Open,
@@ -45,12 +47,13 @@ struct Handlers {
 }
 
 impl Socket {
-    /// `path` ist eine Adresse des Servers, von dem die Seite stammt.
+    /// `path` ist eine Adresse des Servers, mit dem die Seite gerade arbeitet.
     ///
     /// `None`, wenn der Browser die Verbindung gar nicht erst versucht.
     pub fn open(path: &str) -> Option<Self> {
         let page = document().base_uri().ok()??;
-        let url = Url::new_with_base(path, &page).ok()?;
+        let path = servers::url(servers::current().as_deref(), path);
+        let url = Url::new_with_base(&path, &page).ok()?;
         url.set_protocol(if url.protocol() == "https:" {
             "wss:"
         } else {

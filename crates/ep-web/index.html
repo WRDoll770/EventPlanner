@@ -10,12 +10,18 @@
     </script>
     <title>Event Planner</title>
     <link rel="icon" href="data:,">
+    <link rel="apple-touch-icon" href="icon.png">
+    <link data-trunk rel="copy-file" href="assets/icon.png">
+    <link rel="manifest" href="manifest.webmanifest">
+    <link data-trunk rel="copy-file" href="assets/manifest.webmanifest">
     <link data-trunk rel="css" href="style.css">
     <link data-trunk rel="css" href="model-viewer/src/viewer.css">
     <!-- Lädt erst, wenn jemand ein Modell oder den Plan in 3D öffnet. Den Namen trägt model-viewer/build.mjs ein. -->
     <meta name="model-viewer" content="model-viewer-HJ7OWV5S.js">
     <link data-trunk rel="copy-file" href="assets/model-viewer-HJ7OWV5S.js">
     <link data-trunk rel="copy-file" href="assets/model-viewer-LICENSE.txt">
+    <!-- Lädt erst, wenn jemand ein PDF ansieht, siehe pdf-viewer/build.mjs. -->
+    <link data-trunk rel="copy-dir" href="assets/pdf-viewer">
     <link data-trunk rel="copy-file" href="sw.js">
     <link data-trunk rel="copy-file" href="assets/archivo.woff2">
     <link data-trunk rel="copy-file" href="assets/archivo-LICENSE.txt">

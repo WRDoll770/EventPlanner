@@ -59,6 +59,46 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(caches.open(CACHE).then(async (cache) => (await cache.match(request)) ?? fetch(request)));
 });
 
+// Der Dienst des Browsers hat das Gerät geweckt. Er weiß nicht, worum es geht, und
+// schickt deshalb auch keinen Text mit.
+const NEWS = "chat-news";
+// So lange hat eine offene Seite Zeit für ihre Antwort.
+const ANSWER_PATIENCE = 1000;
+
+// Fragt eine Seite, ob sie sich um das Neue schon gekümmert hat, siehe
+// `notification.rs`. Eine Seite im Hintergrund kann das Gerät angehalten haben, vor
+// allem ein iPhone. Sie steht dann noch in der Liste, antwortet aber nicht.
+function askPage(page) {
+  return new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data }) => resolve(data);
+    setTimeout(resolve, ANSWER_PATIENCE);
+    page.postMessage(null, [port2]);
+  });
+}
+
+async function showNews() {
+  const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  // Andere Adressen des Servers, etwa ein Link zu einer Datei, melden nichts.
+  const windows = all.filter((one) => one.url.split(/[?#]/)[0] === self.registration.scope);
+  const answers = await Promise.all(windows.map(askPage));
+  const isInUse = answers.includes("in-use");
+  const shown = await self.registration.getNotifications();
+  const detailed = shown.filter((one) => one.tag !== NEWS).at(-1);
+  // Eine offene Seite hat sich selbst schon genauer gemeldet. Etwas zeigen muss man
+  // trotzdem jedes Mal, sonst entzieht Safari die Erlaubnis.
+  if (!isInUse && answers.includes("reported") && detailed) {
+    const { title, body, tag, data } = detailed;
+    return self.registration.showNotification(title, { body, tag, data, silent: true });
+  }
+  await self.registration.showNotification("Neue Nachricht", { tag: NEWS, data: "#/chat", renotify: !isInUse, silent: isInUse });
+  if (!isInUse) return;
+  // Wer die Seite gerade ansieht, liest es dort.
+  for (const one of await self.registration.getNotifications({ tag: NEWS })) one.close();
+}
+
+self.addEventListener("push", (event) => event.waitUntil(showNews()));
+
 // Ein Klick auf eine Benachrichtigung öffnet den Chat, möglichst in einem Tab,
 // der schon offen ist.
 self.addEventListener("notificationclick", (event) => {

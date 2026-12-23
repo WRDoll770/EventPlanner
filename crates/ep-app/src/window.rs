@@ -5,6 +5,8 @@ use ep_json::{
     Answer, DecideRequest, DeviceDecision, Overview, ServerAnswer, ServerRequest, WriteRequest,
 };
 use ep_sync::temp_share::{ChosenFiles, Link, ShareOverview};
+use ep_version::Release;
+use percent_encoding::percent_decode;
 use tauri::{
     AppHandle, Builder, Context, Manager, State, Url, WebviewWindow, WindowEvent, Wry,
     ipc::{self, InvokeBody},
@@ -13,8 +15,10 @@ use tauri::{
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::OnceCell;
 
+mod update;
+
 use crate::{
-    AppError, Backend,
+    AppError, Backend, WebFile, WebFiles,
     background::{self, Background, CloseAnswer},
     notification::{self, Notify},
 };
@@ -42,12 +46,24 @@ impl Data {
                     .path()
                     .app_local_data_dir()
                     .map_err(|error| error.to_string())?;
-                Backend::open(&folder)
+                Backend::open(&folder, website(app))
                     .await
                     .map_err(|error| error.to_string())
             })
             .await
     }
+}
+
+/// Dieselbe Oberfläche wie im Fenster, für Browser im lokalen Netz.
+pub fn website(app: &AppHandle) -> WebFiles {
+    let files = app.asset_resolver();
+    WebFiles::new(move |path| {
+        let file = files.get(path.to_owned())?;
+        Some(WebFile {
+            content: file.bytes,
+            media_type: file.mime_type,
+        })
+    })
 }
 
 /// Was das Betriebssystem für die App tut. Der Klicktest ersetzt es.
@@ -61,6 +77,28 @@ pub struct System {
     /// Lässt die Person Dateien aussuchen und wartet darauf. `None` heißt
     /// abgebrochen.
     pub choose_files: fn(&WebviewWindow) -> Option<Vec<PathBuf>>,
+    pub updates: Updates,
+}
+
+/// Woran die App erkennt, ob ein Update echt und neuer ist.
+#[derive(Clone, Copy)]
+pub struct Updates {
+    /// Öffentlicher Schlüssel von `tauri signer generate`. Ohne ihn gibt es keine
+    /// Updates.
+    pub key: Option<&'static str>,
+    /// Der laufende Stand.
+    pub current: Option<Release>,
+}
+
+impl Updates {
+    /// Den Schlüssel nennt `EP_UPDATE_KEY` beim Übersetzen. So kann ihn später
+    /// niemand austauschen, auch der Server nicht.
+    fn of_this_build() -> Self {
+        Self {
+            key: option_env!("EP_UPDATE_KEY").filter(|key| !key.is_empty()),
+            current: Release::of_this_build(),
+        }
+    }
 }
 
 /// Der Text eines Fehlers geht so an die Person vor dem Bildschirm.
@@ -218,6 +256,25 @@ async fn save_attachment(
     )
 }
 
+/// Der Inhalt einer Datei aus einem Projekt, um sie zu zeigen.
+#[tauri::command]
+async fn file_content(
+    app: AppHandle,
+    data: State<'_, Data>,
+    project: String,
+    entry: String,
+    version: Option<String>,
+) -> Reply<ipc::Response> {
+    let backend = data.backend(&app).await?;
+    let file = ObjectRef {
+        project: read_id(&project)?,
+        object: read_id(&entry)?,
+    };
+    let version = version.as_deref().map(read_id).transpose()?;
+    let content = text(backend.file_content(file, version).await)?;
+    Ok(ipc::Response::new(content))
+}
+
 /// Speichert eine Datei aus einem Projekt, sonst wie [`save_attachment`].
 #[tauri::command]
 async fn save_file(
@@ -226,6 +283,7 @@ async fn save_file(
     system: State<'_, System>,
     project: String,
     entry: String,
+    version: Option<String>,
     name: String,
 ) -> Reply<String> {
     let folder = (system.downloads)(&app).map_err(|error| error.to_string())?;
@@ -234,7 +292,29 @@ async fn save_file(
         project: read_id(&project)?,
         object: read_id(&entry)?,
     };
-    text(backend.save_file(file, &folder, &name).await)
+    let version = version.as_deref().map(read_id).transpose()?;
+    text(backend.save_file(file, version, &folder, &name).await)
+}
+
+/// Speichert etwas, das die Oberfläche schon hat, zum Beispiel eine Datei aus einem
+/// Archiv. Sonst wie [`save_attachment`].
+#[tauri::command]
+async fn save_bytes(
+    app: AppHandle,
+    data: State<'_, Data>,
+    system: State<'_, System>,
+    request: ipc::Request<'_>,
+) -> Reply<String> {
+    let name = request.headers().get("name").and_then(|name| {
+        let name = percent_decode(name.as_bytes()).decode_utf8().ok()?;
+        Some(name.into_owned())
+    });
+    let (Some(name), Some(bytes)) = (name, read_bytes(request.body())) else {
+        return text(Err(AppError::InvalidRequest));
+    };
+    let folder = (system.downloads)(&app).map_err(|error| error.to_string())?;
+    let backend = data.backend(&app).await?;
+    text(backend.save_bytes(&bytes, &folder, &name).await)
 }
 
 /// Wartet, bis sich die Person im Browser angemeldet hat. `false` heißt abgebrochen.
@@ -289,8 +369,31 @@ async fn decide_device(
 }
 
 #[tauri::command]
+async fn decide_browser(
+    app: AppHandle,
+    data: State<'_, Data>,
+    browser: String,
+    let_in: bool,
+) -> Reply<()> {
+    let backend = data.backend(&app).await?;
+    text(backend.decide_browser(read_id(&browser)?, let_in).await)
+}
+
+#[tauri::command]
 async fn kick_all_devices(app: AppHandle, data: State<'_, Data>) -> Reply<()> {
     text(data.backend(&app).await?.kick_all_devices().await)
+}
+
+/// Dürfen andere Geräte den Hauptserver über diesen Rechner erreichen?
+#[tauri::command]
+async fn allow_bridge(app: AppHandle, data: State<'_, Data>, allowed: bool) -> Reply<()> {
+    text(data.backend(&app).await?.allow_bridge(allowed).await)
+}
+
+/// Dürfen Browser im selben Netz den Hauptserver über diesen PC erreichen?
+#[tauri::command]
+async fn allow_browser_way(app: AppHandle, data: State<'_, Data>, allowed: bool) -> Reply<()> {
+    text(data.backend(&app).await?.allow_browser_way(allowed).await)
 }
 
 /// Fragt den temporären Server noch einmal.
@@ -401,6 +504,7 @@ pub fn app() -> Builder<Wry> {
             let paths = chosen.into_iter().filter_map(|file| file.into_path().ok());
             Some(paths.collect())
         },
+        updates: Updates::of_this_build(),
     })
 }
 
@@ -433,6 +537,7 @@ pub fn app_with(system: System) -> Builder<Wry> {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(stay)
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Data::default())
         .manage(Background::default())
         .manage(system)
@@ -457,14 +562,19 @@ pub fn app_with(system: System) -> Builder<Wry> {
             attachment,
             model_part,
             save_attachment,
+            file_content,
             save_file,
+            save_bytes,
             sign_in_with_browser,
             cancel_browser_login,
             trust_new_server,
             load_local,
             hand_over,
             decide_device,
+            decide_browser,
             kick_all_devices,
+            allow_bridge,
+            allow_browser_way,
             ask_temp_server,
             shares,
             choose_files,
@@ -473,6 +583,8 @@ pub fn app_with(system: System) -> Builder<Wry> {
             end_share,
             answer_closing,
             show_notification,
+            update::find_update,
+            update::install_update,
         ])
 }
 

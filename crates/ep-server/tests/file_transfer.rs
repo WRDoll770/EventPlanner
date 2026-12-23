@@ -22,7 +22,13 @@ const PROJECT: Id = Id::from_u128(10);
 const FOLDER: Id = Id::from_u128(100);
 const PLAN: Id = Id::from_u128(101);
 const COPY: Id = Id::from_u128(102);
-const EDIT: &[Permission] = &[Permission::EditProjects];
+const EDIT: &[Permission] = &[
+    Permission::ReadProjects,
+    Permission::EditProjects,
+    Permission::ReadFiles,
+    Permission::WriteFiles,
+    Permission::DownloadFiles,
+];
 /// Der größte erlaubte Teil.
 const PART: usize = 8 * 1024 * 1024;
 const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -147,6 +153,17 @@ impl<'a> Client<'a> {
     async fn model(&self, project: Id, content: FileContent, headers: &str) -> Reply {
         self.send(&model_request(project, content), headers, b"")
             .await
+    }
+
+    /// Wie [`Self::attachment`], aber nur zum Anzeigen.
+    async fn shown_attachment(&self, message: Id, number: usize) -> Reply {
+        let path = format!("/api/chat/content?message={message}&attachment={number}&show=true");
+        self.send(&format!("GET {path}"), "", b"").await
+    }
+
+    async fn show(&self, entry: Id, headers: &str) -> Reply {
+        let request = format!("GET /api/files/content?project={PROJECT}&entry={entry}&show=true");
+        self.send(&request, headers, b"").await
     }
 
     async fn request_download(&self, method: &str, entry: Id, headers: &str) -> Reply {
@@ -559,7 +576,7 @@ async fn has_conflict(device: &Device, id: Id) -> bool {
 /// Wer über zwei Fassungen entscheidet, kann jede davon prüfen.
 #[tokio::test]
 async fn both_versions_of_a_conflict_can_be_downloaded() {
-    let server = Server::start(&[Permission::EditProjects, Permission::ResolveConflicts]).await;
+    let server = Server::start(&[EDIT, &[Permission::ResolveConflicts]].concat()).await;
     let (kim, alex) = (
         Client::new(&server, KIM).await,
         Client::new(&server, ALEX).await,
@@ -688,6 +705,22 @@ async fn hidden_versions_look_like_missing_ones() {
     share_plan(&server, true).await;
     let reply = alex.download_version(PLAN, version, "").await;
     assert_eq!(reply.body, b"geheim");
+    // Lesen allein genügt nicht zum Speichern.
+    server.allow(&[Permission::ReadFiles]).await;
+    let reply = alex.download_version(PLAN, version, "").await;
+    assert_eq!(reply.status, 403);
+    assert!(!reply.head.contains("Geheim"));
+    // „Geheim.pdf“ ist gar kein PDF, darum hilft auch Ansehen nicht.
+    let reply = alex.download_version(PLAN, version, "&show=true").await;
+    assert_eq!(reply.status, 403);
+    let pdf = kim.upload(b"%PDF-1.7 zweite").await;
+    add_file(&kims, PLAN, "Geheim.pdf", pdf).await;
+    let second = versions(&kims, PLAN).await[0].change;
+    let reply = alex.download_version(PLAN, second, "").await;
+    assert_eq!(reply.status, 403);
+    let reply = alex.download_version(PLAN, second, "&show=true").await;
+    assert_eq!(reply.body, b"%PDF-1.7 zweite");
+    server.allow(EDIT).await;
     share_plan(&server, false).await;
     check_hidden().await;
 
@@ -723,8 +756,15 @@ async fn say(device: &Device, id: Id, target: ChatTarget, contents: &[FileConten
 
 #[tokio::test]
 async fn attachments_in_the_chat_follow_the_message() {
-    // Zum Hochladen genügt „Chatten“.
-    let server = Server::start(&[Permission::WriteChat]).await;
+    // Zum Hochladen genügt es, Nachrichten schreiben zu dürfen.
+    let server = Server::start(&[
+        Permission::ReadChat,
+        Permission::WriteChat,
+        Permission::ReadDirect,
+        Permission::WriteDirect,
+        Permission::DownloadFiles,
+    ])
+    .await;
     let kim = Client::new(&server, KIM).await;
     let alex = Client::new(&server, ALEX).await;
     let (kims, alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
@@ -737,6 +777,10 @@ async fn attachments_in_the_chat_follow_the_message() {
     assert_eq!((reply.status, reply.body.as_slice()), (200, &b"zwei"[..]));
     let disposition = reply.header("content-disposition").unwrap();
     assert!(disposition.starts_with("attachment; filename=\"Foto.jpg\""));
+    let shown = kim.shown_attachment(open, 1).await;
+    assert_eq!(shown.header("content-type"), Some("image/jpeg"));
+    let disposition = shown.header("content-disposition").unwrap();
+    assert!(disposition.starts_with("inline; "), "{disposition}");
     assert_eq!(kim.attachment(open, 2).await.status, 404);
 
     // Direktnachrichten: nur die beiden, auch kein Admin.
@@ -801,7 +845,7 @@ async fn give_model(device: &Device, name: &str, content: FileContent) {
 }
 
 #[tokio::test]
-async fn models_are_only_for_people_with_an_account() {
+async fn models_are_only_for_people_who_may_read_projects() {
     let server = Server::start(EDIT).await;
     let kim = Client::new(&server, KIM).await;
     let alex = Client::new(&server, ALEX).await;
@@ -810,7 +854,8 @@ async fn models_are_only_for_people_with_an_account() {
     let first = kim.upload(&bytes).await;
     give_model(&kims, "Geheime Halle.glb", first).await;
 
-    // Alex braucht dafür weder ein Recht noch eine Freigabe.
+    // Alex braucht dafür nur dieses Recht und keine Freigabe.
+    server.allow(&[Permission::ReadProjects]).await;
     let reply = alex.model(PROJECT, first, "").await;
     assert_eq!((reply.status, &reply.body), (200, &bytes));
     assert!(
@@ -840,6 +885,24 @@ async fn models_are_only_for_people_with_an_account() {
         }
         assert_eq!(replies[0].body, replies[1].body);
     }
+
+    // Ohne das Recht auch nicht, egal welche anderen Alex hat.
+    let others = Permission::ALL.into_iter();
+    let others: Vec<_> = others
+        .filter(|right| *right != Permission::ReadProjects)
+        .collect();
+    server.allow(&others).await;
+    let replies = [
+        alex.model(PROJECT, first, "").await,
+        alex.model(PROJECT, first, "Range: bytes=0-9\r\n").await,
+        alex.model(PROJECT, unknown, "").await,
+    ];
+    for reply in &replies {
+        assert_eq!(reply.status, 403);
+        assert!(!reply.head.contains("Halle"));
+        assert_eq!(reply.body, replies[2].body);
+    }
+    server.allow(EDIT).await;
 
     // Nur was wirklich ein Modell dieses Projekts ist oder war.
     let file = kim.upload(b"Vertrag").await;
@@ -875,6 +938,72 @@ async fn hidden_file_cannot_become_a_model() {
     assert_eq!(alex.model(PROJECT, secret, "").await.status, 404);
 }
 
+/// Wer keine Projekte lesen darf, kommt auch mit der Prüfsumme nicht an das Modell.
+#[tokio::test]
+async fn hidden_model_cannot_become_a_file_or_an_attachment() {
+    let server = Server::start(EDIT).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let (kims, alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
+    let model = kim.upload(b"Halle").await;
+    give_model(&kims, "Halle.glb", model).await;
+
+    let others = [
+        Permission::ReadFiles,
+        Permission::WriteFiles,
+        Permission::DownloadFiles,
+        Permission::ReadChat,
+        Permission::WriteChat,
+    ];
+    server.allow(&others).await;
+    let own = alex.upload(b"eigenes").await;
+    // Dass es den Inhalt schon gibt, erfährt Alex nicht.
+    assert_eq!(alex.begin(model).await.json()["state"], "receiving");
+    let attachment = |content| Attachment {
+        name: FileName::new("Anhang.glb").unwrap(),
+        content,
+        voice: None,
+    };
+    let send = async |id: u128, contents: [FileContent; 2]| {
+        let attachments = contents.map(attachment);
+        let target = ChatTarget::Project(PROJECT);
+        let action = ChatMessage::create(target, "", &attachments).unwrap();
+        alexs
+            .change(ChatMessage::object(Id::from_u128(id)), action)
+            .await;
+        sent(&alexs).await;
+        alexs.store.refused().await.unwrap().len()
+    };
+    // Die Reihenfolge der Anhänge ist egal.
+    assert_eq!(send(201, [own, model]).await, 1);
+    assert_eq!(send(202, [model, own]).await, 2);
+    add_file(&alexs, COPY, "Trick.glb", model).await;
+    let refused = alexs.store.refused().await.unwrap();
+    let missing = refused
+        .iter()
+        .filter(|(_, reason)| *reason == Refusal::ContentMissing);
+    assert_eq!(missing.count(), 3);
+    assert_ne!(alex.download(COPY, "").await.status, 200);
+
+    // Mit dem Recht sieht Alex das Modell ohnehin und darf es verwenden.
+    server
+        .allow(&[&others[..], &[Permission::ReadProjects]].concat())
+        .await;
+    assert_eq!(send(203, [own, model]).await, refused.len());
+    assert_eq!(alex.begin(model).await.json()["state"], "complete");
+}
+
+#[tokio::test]
+async fn writing_projects_is_enough_to_upload_a_model() {
+    let server = Server::start(&[Permission::ReadProjects, Permission::EditProjects]).await;
+    let alex = Client::new(&server, ALEX).await;
+    let alexs = device(&server, ALEX).await;
+    let model = alex.upload(b"Halle").await;
+    give_model(&alexs, "Halle.glb", model).await;
+    assert_eq!(alexs.store.refused().await.unwrap().len(), 0);
+    assert_eq!(alex.model(PROJECT, model, "").await.body, b"Halle");
+}
+
 #[tokio::test]
 async fn cleanup_keeps_replaced_models() {
     let server = Server::start(EDIT).await;
@@ -890,4 +1019,136 @@ async fn cleanup_keeps_replaced_models() {
         .unwrap();
     assert_eq!(kim.model(PROJECT, first, "").await.body, b"erstes Modell");
     assert_eq!(kim.model(PROJECT, second, "").await.body, b"zweites Modell");
+}
+
+#[tokio::test]
+async fn seeing_an_attachment_is_not_saving_it() {
+    let server = Server::start(&[Permission::ReadChat]).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let kims = device(&server, KIM).await;
+    let message = Id::from_u128(201);
+    let mut attachments = Vec::new();
+    for (name, bytes) in [("Foto.jpg", &b"Bild"[..]), ("Plan.pdf", b"Plan")] {
+        attachments.push(Attachment {
+            name: FileName::new(name).unwrap(),
+            content: kim.upload(bytes).await,
+            voice: None,
+        });
+    }
+    let target = ChatTarget::Project(PROJECT);
+    let action = ChatMessage::create(target, "", &attachments).unwrap();
+    kims.change(ChatMessage::object(message), action).await;
+    sent(&kims).await;
+
+    let answers = async || {
+        [
+            alex.shown_attachment(message, 0).await.status,
+            alex.attachment(message, 0).await.status,
+            // Ein PDF zeigt die App nicht an, also ginge es nur ums Speichern.
+            alex.shown_attachment(message, 1).await.status,
+            alex.attachment(message, 1).await.status,
+        ]
+    };
+    assert_eq!(answers().await, [200, 403, 403, 403]);
+    server.allow(&[Permission::DownloadFiles]).await;
+    assert_eq!(answers().await, [404; 4]);
+    server
+        .allow(&[Permission::ReadChat, Permission::DownloadFiles])
+        .await;
+    assert_eq!(answers().await, [200; 4]);
+    server.allow(&[Permission::WriteChat]).await;
+    assert_eq!(answers().await, [404; 4]);
+}
+
+#[tokio::test]
+async fn reading_a_file_does_not_allow_downloading_it() {
+    let server = Server::start(&[Permission::ReadFiles]).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let kims = device(&server, KIM).await;
+    let plan = kim.upload(b"Plan").await;
+    add_file(&kims, PLAN, "Plan.pdf", plan).await;
+
+    // Ohne Freigabe erfährt Alex auch mit dem Recht nichts von der Datei.
+    let read_and_download = [Permission::ReadFiles, Permission::DownloadFiles];
+    server.allow(&read_and_download).await;
+    assert_eq!(alex.download(PLAN, "").await.status, 404);
+    share_plan(&server, true).await;
+    assert_eq!(alex.download(PLAN, "").await.body, b"Plan");
+
+    server.allow(&[Permission::ReadFiles]).await;
+    assert_eq!(alex.download(PLAN, "").await.status, 403);
+    server.allow(&[Permission::DownloadFiles]).await;
+    assert_eq!(alex.download(PLAN, "").await.status, 404);
+}
+
+#[tokio::test]
+async fn seeing_a_file_is_enough_to_show_it() {
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nBildpunkte";
+    const ZIP: &[u8] = b"PK\x03\x04\x14\0\0\0Showfile";
+    const HTML: &[u8] = b"<script>1</script>";
+    let server = Server::start(&[Permission::ReadFiles]).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let kims = device(&server, KIM).await;
+    server.allow(&[Permission::ReadFiles]).await;
+    let first = kim.upload(ZIP).await;
+    add_file(&kims, PLAN, "Alles.zip", first).await;
+    share_plan(&server, true).await;
+
+    let text = "text/plain; charset=utf-8";
+    for (name, bytes, kind) in [
+        ("Foto.png", PNG, Some("image/png")),
+        ("Probe.webm", b"\x1a\x45\xdf\xa3Film", Some("video/webm")),
+        ("Ansage.mp3", b"ID3\x04\0Ton", Some("audio/mpeg")),
+        ("Plan.pdf", b"%PDF-1.7 Plan", Some("application/pdf")),
+        ("Patch.csv", b"Kanal;1", Some(text)),
+        // Direkt geöffnet wird daraus trotzdem keine Seite.
+        ("Seite.txt", HTML, Some(text)),
+        ("Alles.zip", ZIP, None),
+        ("Seite.html", HTML, None),
+        // Umbenennen hilft nicht.
+        ("Alles.png", ZIP, None),
+        ("Alles.mp4", ZIP, None),
+        ("Alles.txt", ZIP, None),
+    ] {
+        let content = kim.upload(bytes).await;
+        add_file(&kims, PLAN, name, content).await;
+        let reply = alex.show(PLAN, "").await;
+        let status = if kind.is_some() { 200 } else { 403 };
+        assert_eq!(reply.status, status, "{name}");
+        assert_eq!(alex.download(PLAN, "").await.status, 403, "{name}");
+        // Auch ein Teil verrät nichts.
+        let part = alex.show(PLAN, "Range: bytes=5-\r\n").await;
+        if status == 200 {
+            assert_eq!(reply.body, bytes, "{name}");
+            assert_eq!(part.body, &bytes[5..], "{name}");
+            assert_eq!(reply.header("content-type"), kind, "{name}");
+            let nosniff = reply.header("x-content-type-options");
+            assert_eq!(nosniff, Some("nosniff"), "{name}");
+        } else {
+            assert_eq!(part.status, 403, "{name}");
+        }
+    }
+
+    // Wer herunterladen darf, bekommt auch zum Ansehen alles.
+    server
+        .allow(&[Permission::ReadFiles, Permission::DownloadFiles])
+        .await;
+    let reply = alex.show(PLAN, "").await;
+    assert_eq!(reply.body, ZIP);
+    // Was die App nicht zeigt, soll auch der Browser nur speichern.
+    let disposition = reply.header("content-disposition").unwrap();
+    assert!(disposition.starts_with("attachment; "), "{disposition}");
+
+    // Wer die Datei nicht sieht, erfährt nichts von ihr.
+    let picture = kim.upload(PNG).await;
+    add_file(&kims, PLAN, "Foto.png", picture).await;
+    server.allow(&[Permission::DownloadFiles]).await;
+    assert_eq!(alex.show(PLAN, "").await.status, 404);
+    server.allow(&[Permission::ReadFiles]).await;
+    assert_eq!(alex.show(COPY, "").await.status, 404);
+    share_plan(&server, false).await;
+    assert_eq!(alex.show(PLAN, "").await.status, 404);
 }

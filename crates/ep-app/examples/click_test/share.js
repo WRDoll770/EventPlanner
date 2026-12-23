@@ -17,5 +17,10 @@ const { invoke } = window.__TAURI__.core;
 const wanted = { chosen: "/etc/passwd", password: null, durationMs: 1000 };
 const answer = await invoke("share", wanted).then(() => "erlaubt", String);
 check(`Fremde Datei: ${answer}`, answer.includes("wähl die Dateien noch einmal aus"));
-const overview = JSON.stringify(await invoke("shares", { seen: 0 }));
+const { direct, ...others } = await invoke("shares", { seen: 0 });
+const overview = JSON.stringify(others);
 check(`Ort oder Schlüssel in ${overview}`, !/[\\/]|key/.test(overview));
+// Der Server gilt nur auf diesem Rechner. Darum bietet die App die Datei selbst an.
+check("Kein direkter Zugang", direct.addresses.length > 0);
+await shows(`${direct.addresses[0].server}/s/`);
+await shows("Dieser Rechner schickt die Dateien direkt");

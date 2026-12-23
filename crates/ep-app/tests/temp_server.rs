@@ -1,28 +1,36 @@
 //! Drei Apps arbeiten ohne Hauptserver über den festgelegten PC weiter und kehren
 //! danach zurück. Nur das Suchen im Netz ist nachgestellt.
 
+#[path = "common/bridge.rs"]
+mod bridge;
 mod common;
+#[path = "common/uplink.rs"]
+mod uplink;
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
+    thread,
     time::Duration,
 };
 
 use common::TestServer;
-use ep_app::{Backend, LocalNetwork};
+use ep_app::{AppError, Backend, LocalNetwork, OwnNetwork, WebFile, WebFiles};
 use ep_core::{
     Action, Field, Id, JoinState, Permission, PermissionSet, Person, Project, SwitchTimes, Value,
     WallTime,
 };
 use ep_discovery::{Identity, KeyServer, SearchError};
 use ep_json::{
-    Account, DeviceDecision, Overview, Place, ServerAnswer, ServerRequest, Snapshot,
-    TempServerState, WriteRequest, decode, decode_decision,
+    Account, DeviceDecision, LanAnswer, LanProjects, LanState, LanWebsite, Link, Overview, Place,
+    ServerAnswer, ServerRequest, Snapshot, TempServerState, WriteRequest, decode, decode_decision,
 };
 use ep_store::Store;
+use ep_sync::client::Way;
 use serde_json::{Value as Json, json};
 use tempfile::TempDir;
+use tokio::{runtime::Runtime, task::JoinSet};
+use uplink::Uplink;
 
 const PASSWORD: &str = "nur für Tests erfunden";
 const GALA: Id = Id::from_u128(10);
@@ -37,9 +45,10 @@ const TIMES: SwitchTimes = SwitchTimes {
 
 type Announced = Arc<Mutex<Vec<(Id, SocketAddr)>>>;
 
-/// Ein lokales Netz, in dem jede Meldung sofort ankommt.
+/// Ein lokales Netz, in dem jede Meldung sofort ankommt. Ins Internet kommt jede App
+/// für sich.
 #[derive(Clone, Default)]
-struct Cable(Announced);
+struct Cable(Announced, Uplink);
 
 struct Announcement(Announced, SocketAddr);
 
@@ -64,6 +73,17 @@ impl LocalNetwork for Cable {
         let matching = announced.iter().filter(|(id, _)| *id == device);
         Ok(matching.map(|(_, address)| *address).collect())
     }
+
+    fn own_networks(&self) -> Vec<OwnNetwork> {
+        vec![OwnNetwork {
+            name: "Test".to_owned(),
+            address: Ipv4Addr::LOCALHOST,
+        }]
+    }
+
+    fn way(&self) -> Arc<dyn Way> {
+        Arc::new(self.1.clone())
+    }
 }
 
 struct App {
@@ -75,7 +95,18 @@ struct App {
 }
 
 async fn open(folder: &TempDir, cable: &Cable, times: SwitchTimes) -> Backend {
-    Backend::open_with(folder.path(), Arc::new(cable.clone()), times)
+    // Fehlt eine Datei, kommt wie in der echten App die Startseite.
+    let website = WebFiles::new(|path| {
+        let (content, kind) = match path {
+            "style.css" => ("b {}", "text/css"),
+            _ => ("<html><head></head></html>", "text/html"),
+        };
+        Some(WebFile {
+            content: content.into(),
+            media_type: kind.to_owned(),
+        })
+    });
+    Backend::open_with(folder.path(), website, Arc::new(cable.clone()), times)
         .await
         .unwrap()
 }
@@ -83,13 +114,14 @@ async fn open(folder: &TempDir, cable: &Cable, times: SwitchTimes) -> Backend {
 impl App {
     async fn new(server: &str, cable: &Cable, times: SwitchTimes) -> Self {
         let folder = TempDir::new().unwrap();
-        let backend = open(&folder, cable, times).await;
+        let cable = Cable(Arc::clone(&cable.0), Uplink::default());
+        let backend = open(&folder, &cable, times).await;
         backend.connect(Some(server)).await.unwrap();
         Self {
             backend,
             account: None,
             folder,
-            cable: cable.clone(),
+            cable,
             times,
         }
     }
@@ -200,6 +232,15 @@ impl App {
         .await;
     }
 
+    /// Wartet auf die Verbindung mit dem Hauptserver.
+    async fn until_online(&self) {
+        let is_online = async |overview: &Overview| match &overview.place {
+            Place::SignedIn { link, .. } => *link == Link::Online,
+            _ => false,
+        };
+        self.until("verbunden", is_online).await;
+    }
+
     async fn until_refused(&self) {
         let is_refused =
             async |_: &Overview| matches!(self.status().await, TempServerState::Refused(_));
@@ -232,14 +273,18 @@ impl App {
         known.map(|known| (known.device, known.state))
     }
 
-    /// Wartet auf einen Ausweis, der einen PC nennt und diese Rechte enthält.
     async fn until_pass_names_a_pc(&self) {
+        self.until_pass(|pass| pass["temp_server"].is_object())
+            .await;
+    }
+
+    async fn until_pass(&self, fits: impl Fn(&Json) -> bool) {
         let file = format!("event-planner-{}.db", self.account.unwrap());
         let store = Store::open(self.folder.path().join(file)).await.unwrap();
         let waiting = async {
             loop {
                 if let Some((content, _)) = store.device_pass().await.unwrap()
-                    && serde_json::from_str::<Json>(&content).unwrap()["temp_server"].is_object()
+                    && fits(&serde_json::from_str(&content).unwrap())
                 {
                     return;
                 }
@@ -248,19 +293,19 @@ impl App {
         };
         let result = tokio::time::timeout(PATIENCE, waiting).await;
         store.close().await;
-        assert!(result.is_ok(), "Der Ausweis nennt keinen PC");
+        assert!(result.is_ok(), "Der passende Ausweis kommt nicht");
     }
 }
 
-/// Legt das Gerät von Kim als PC für die Gala fest.
-async fn choose_pc(kim: &App) {
+/// Legt das Gerät einer Person als PC für die Gala fest.
+async fn choose_pc(kim: &App, owner: &str) {
     // Der PC meldet sich beim Hauptserver kurz nach dem ersten Verbinden.
     let chosen = async {
         loop {
             let answer = kim.send("GET", "api/temp-server", Json::Null).await;
             let overview: Json = serde_json::from_str(&answer.body.unwrap()).unwrap();
             let devices = overview["devices"].as_array().unwrap();
-            if let Some(own) = devices.iter().find(|device| device["name"] == "Kim") {
+            if let Some(own) = devices.iter().find(|device| device["name"] == owner) {
                 return own["id"].clone();
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -282,10 +327,16 @@ struct Team {
 
 impl Team {
     async fn new(times: SwitchTimes) -> Self {
+        Self::behind(times, str::to_owned).await
+    }
+
+    /// `front` liefert zur Adresse des Hauptservers die, unter der ihn alle erreichen.
+    async fn behind(times: SwitchTimes, front: impl FnOnce(&str) -> String) -> Self {
         let data = TempDir::new().unwrap();
         let cable = Cable::default();
         let server = TestServer::start(data.path(), None).await;
-        let kim = App::new(&server.address, &cable, times).await;
+        let address = front(&server.address);
+        let kim = App::new(&address, &cable, times).await;
         let body = json!({ "code": server.code, "name": "Kim", "password": PASSWORD });
         kim.send("POST", "api/setup", body).await;
         let pc = kim.sign_in("Kim").await;
@@ -294,25 +345,31 @@ impl Team {
         for name in ["Alex", "Zoe"] {
             let body = json!({ "name": name, "password": PASSWORD });
             pc.send("POST", "api/accounts", body).await;
-            let guest = App::new(&server.address, &cable, times)
-                .await
-                .sign_in(name)
-                .await;
-            let body = json!({
-                "account": guest.account.unwrap().to_string(),
-                "permission": "edit_projects",
-                "enabled": true,
-            });
-            pc.send("PUT", "api/accounts/permission", body).await;
+            let guest = App::new(&address, &cable, times).await.sign_in(name).await;
+            for permission in ["read_projects", "edit_projects"] {
+                let body = json!({
+                    "account": guest.account.unwrap().to_string(),
+                    "permission": permission,
+                    "enabled": true,
+                });
+                pc.send("PUT", "api/accounts/permission", body).await;
+            }
             guest.until_names(&["Gala"]).await;
             guests.push(guest);
         }
 
-        choose_pc(&pc).await;
+        choose_pc(&pc, "Kim").await;
         // Beim nächsten Verbinden kommt der neue Ausweis sofort.
         let zoe = guests.pop().unwrap().restart().await;
         let alex = guests.pop().unwrap().restart().await;
+        // Ein langsamer PC springt beim Start kurz ein. Die anderen sollen dann schon
+        // verbunden sein, sonst fragen sie gleich bei ihm an. Unter Windows dauert das
+        // erste Verbinden zu `localhost` etwa zwei Sekunden.
+        for app in [&alex, &zoe] {
+            app.until_online().await;
+        }
         let pc = pc.restart().await;
+        pc.until_online().await;
         for app in [&pc, &alex, &zoe] {
             app.until_pass_names_a_pc().await;
         }
@@ -335,13 +392,49 @@ impl Team {
     }
 }
 
+/// Die Oberfläche fragt oft nach dem Zustand, während der Abgleich ihn gerade ändert.
+/// Keiner von beiden darf dabei auf den anderen warten.
+#[test]
+fn overview_never_blocks_the_sync() {
+    let (sender, finished) = mpsc::channel();
+    // Hängt etwas, hängt die ganze Laufzeit. Darum wartet ein anderer Faden.
+    thread::spawn(move || {
+        let runtime = Runtime::new().unwrap();
+        runtime.block_on(async {
+            let team = Arc::new(Team::new(TIMES).await);
+            let mut asking = JoinSet::new();
+            for _ in 0..4 {
+                let team = Arc::clone(&team);
+                asking.spawn(async move {
+                    loop {
+                        team.pc.backend.overview(0).await;
+                        tokio::task::yield_now().await;
+                    }
+                });
+            }
+            for number in 0..150 {
+                let name = format!("Gala {number}");
+                team.pc.name_project(GALA, &name).await;
+            }
+            team.pc.until_nothing_waits().await;
+        });
+        sender.send(()).unwrap();
+    });
+    finished.recv_timeout(2 * PATIENCE).unwrap();
+}
+
 #[tokio::test]
 async fn team_works_on_through_the_pc_and_returns_to_the_main_server() {
     let mut team = Team::new(TIMES).await;
     // Auf einem langsamen Rechner ist er beim Start manchmal kurz eingesprungen.
     team.pc.until_status(TempServerState::Unused).await;
+    team.pc.backend.check_may_restart().await.unwrap();
     let address = team.lose_server().await;
     team.pc.until_status(TempServerState::Hosting).await;
+    // Ein Update startete die App neu und trennte alle anderen.
+    let refused = team.pc.backend.check_may_restart().await;
+    assert!(matches!(refused, Err(AppError::RestartWhileHosting)));
+    team.alex.backend.check_may_restart().await.unwrap();
     team.pc.accept(&team.alex).await;
     team.pc.accept(&team.zoe).await;
 
@@ -375,6 +468,73 @@ async fn team_works_on_through_the_pc_and_returns_to_the_main_server() {
     assert_eq!(count(&team.pc).await, 6);
     assert_eq!(count(&team.alex).await, 6);
     assert_eq!(count(&team.zoe).await, 6);
+}
+
+/// Solange Server 2 einspringt, bleibt der PC still. Erst wenn beide fehlen, ist er dran.
+#[tokio::test]
+async fn pc_takes_over_only_when_both_main_servers_are_gone() {
+    // Server 2 braucht 10 Sekunden zum Einspringen. So lange muss der PC warten.
+    let times = SwitchTimes {
+        to_other: Duration::from_secs(1),
+        back: Duration::from_secs(3),
+        to_temporary: Duration::from_secs(30),
+    };
+    let mut team = Team::new(times).await;
+    let second_data = TempDir::new().unwrap();
+    let second = TestServer::start(second_data.path(), None).await;
+    let first = team.server.as_ref().unwrap().address.clone();
+    let body = json!({ "address": second.address, "code": second.code, "own_address": first });
+    team.pc.send("POST", "api/main-servers/second", body).await;
+    let is_at = |overview: &Overview, address: &str| {
+        matches!(
+            &overview.place,
+            Place::SignedIn { server, servers, link: Link::Online, .. }
+                if server == address && servers.len() == 2
+        )
+    };
+    for app in [&team.pc, &team.alex, &team.zoe] {
+        app.until("kennt beide", async |overview| is_at(overview, &first))
+            .await;
+    }
+    // Bis dahin muss Server 2 auch die Anmeldungen kennen.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let address = team.lose_server().await;
+    for app in [&team.pc, &team.alex, &team.zoe] {
+        app.until("arbeitet mit Server 2", async |overview| {
+            assert_eq!(app.status().await, TempServerState::Unused);
+            is_at(overview, &second.address)
+        })
+        .await;
+    }
+    team.alex.name_project(GALA, "Gala bei Server 2").await;
+    team.pc.until_names(&["Gala bei Server 2"]).await;
+    // Auch Browser im lokalen Netz bekommen so lange nichts.
+    assert_eq!(team.pc.website().await, LanWebsite::default());
+
+    let servers = [first.clone(), second.address.clone()];
+    second.stop().await;
+    team.pc.until_status(TempServerState::Hosting).await;
+    let mut visitor = Visitor::new(&team.pc.website_address().await);
+    let code = visitor.ask("Handy").await;
+    team.pc.decide_browser(&code, true).await;
+    let shown = visitor.until_shown("Gala bei Server 2").await;
+    assert_eq!(shown.main_servers, servers);
+    team.pc.accept(&team.alex).await;
+    team.alex.name_project(GALA, "Gala am PC").await;
+    team.pc.until_names(&["Gala am PC"]).await;
+
+    // Server 2 bleibt aus. Was nur er bestätigt hat, schickt jedes Gerät noch einmal.
+    team.return_server(&address).await;
+    for app in [&team.pc, &team.alex, &team.zoe] {
+        app.until("zurück bei Server 1", async |overview| {
+            is_at(overview, &first)
+        })
+        .await;
+        app.until_names(&["Gala am PC"]).await;
+        app.until_nothing_waits().await;
+        app.until_status(TempServerState::Unused).await;
+    }
 }
 
 /// Der Hauptserver lehnt ab, was alle über den PC schon gesehen haben.
@@ -521,7 +681,7 @@ async fn pc_chosen_during_a_short_contact_takes_over() {
 
     let server = TestServer::start(data.path(), Some(&address)).await;
     kim.until_nothing_waits().await;
-    choose_pc(&kim).await;
+    choose_pc(&kim, "Kim").await;
     kim.until_pass_names_a_pc().await;
     server.stop().await;
     kim.until_status(TempServerState::Hosting).await;
@@ -549,4 +709,198 @@ async fn closed_app_stops_hosting_even_while_a_request_hangs() {
     };
     let result = tokio::time::timeout(Duration::from_secs(5), gone).await;
     assert!(result.is_ok(), "Der PC meldet sich weiter im Netz");
+}
+
+/// Ein Browser im lokalen Netz.
+struct Visitor {
+    http: reqwest::Client,
+    address: String,
+    cookie: Option<String>,
+}
+
+impl Visitor {
+    fn new(address: &str) -> Self {
+        Self {
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            address: address.to_owned(),
+            cookie: None,
+        }
+    }
+
+    async fn send(&mut self, method: &str, path: &str, body: Option<Json>) -> (u16, String) {
+        let method = method.parse().unwrap();
+        let address = format!("{}{path}", self.address);
+        let mut request = self.http.request(method, address);
+        if let Some(cookie) = &self.cookie {
+            request = request.header("cookie", cookie);
+        }
+        if let Some(body) = body {
+            let request_body = body.to_string();
+            request = request.header("content-type", "application/json");
+            request = request.body(request_body);
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        if let Some(cookie) = response.headers().get("set-cookie") {
+            let cookie = cookie.to_str().unwrap();
+            assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+            self.cookie = Some(cookie.split(';').next().unwrap().to_owned());
+        }
+        (response.status().as_u16(), response.text().await.unwrap())
+    }
+
+    /// Fragt an und liefert den Code, den der Browser zeigt.
+    async fn ask(&mut self, name: &str) -> String {
+        let body = json!({ "name": name });
+        let (status, text) = self.send("POST", "api/local", Some(body)).await;
+        assert_eq!(status, 200, "{text}");
+        match LanAnswer::from_json(&text).unwrap().state {
+            LanState::Waiting { code } => code,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn look(&mut self, seen: u64) -> LanAnswer {
+        let path = format!("api/local?seen={seen}");
+        let (_, text) = self.send("GET", &path, None).await;
+        LanAnswer::from_json(&text).unwrap()
+    }
+
+    /// Wartet wie die Seite auf Neues, bis `check` stimmt.
+    async fn until(&mut self, check: impl Fn(&LanState) -> bool) -> LanState {
+        let waiting = async {
+            let mut seen = 0;
+            loop {
+                let LanAnswer { version, state } = self.look(seen).await;
+                if check(&state) {
+                    return state;
+                }
+                seen = version;
+            }
+        };
+        tokio::time::timeout(PATIENCE, waiting).await.unwrap()
+    }
+
+    async fn until_shown(&mut self, name: &str) -> LanProjects {
+        let shows = |state: &LanState| match state {
+            LanState::Accepted(shown) => shown.projects.iter().any(|one| one.name == name),
+            _ => false,
+        };
+        match self.until(shows).await {
+            LanState::Accepted(shown) => shown,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+impl App {
+    async fn website(&self) -> LanWebsite {
+        self.backend.temp_server().await.unwrap().website
+    }
+
+    async fn website_address(&self) -> String {
+        let has_address = async |_: &Overview| !self.website().await.addresses.is_empty();
+        self.until("Adresse der Website", has_address).await;
+        self.website().await.addresses[0].clone()
+    }
+
+    /// Entscheidet über den Browser, der diesen Code zeigt.
+    async fn decide_browser(&self, code: &str, let_in: bool) {
+        let browsers = self.website().await.browsers;
+        let browser = browsers.iter().find(|browser| browser.code == code);
+        let id = browser.unwrap().id.parse().unwrap();
+        self.backend.decide_browser(id, let_in).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn browsers_get_nothing_from_a_person_who_may_not_read() {
+    let mut team = Team::new(TIMES).await;
+    let alex = team.alex.account.unwrap().to_string();
+    let body = json!({ "account": alex, "permission": "read_projects", "enabled": false });
+    let answer = team.pc.send("PUT", "api/accounts/permission", body).await;
+    assert!(matches!(answer.status, 200..=204), "{answer:?}");
+    choose_pc(&team.pc, "Alex").await;
+    // Beim nächsten Verbinden kommt der neue Ausweis sofort.
+    let alex = team.alex.restart().await;
+    alex.until_pass(|pass| pass["temp_server"]["key"] == pass["device"])
+        .await;
+
+    team.server.take().unwrap().stop().await;
+    alex.until_status(TempServerState::Hosting).await;
+    // Mit dem Recht stünde die Adresse gleich da.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(alex.website().await, LanWebsite::default());
+}
+
+#[tokio::test]
+async fn browsers_read_only_after_a_decision_and_only_chosen_projects() {
+    let mut team = Team::new(TIMES).await;
+    team.pc.name_project(FAIR, "Messe").await;
+    team.pc.until_nothing_waits().await;
+    assert!(team.pc.website().await.addresses.is_empty());
+    let main_server = team.lose_server().await;
+    team.pc.until_status(TempServerState::Hosting).await;
+    let address = team.pc.website_address().await;
+
+    // Ohne Entscheidung gibt es nur die leere Oberfläche.
+    let mut visitor = Visitor::new(&address);
+    for path in ["", "index.html", "gibt-es-nicht"] {
+        let (status, page) = visitor.send("GET", path, None).await;
+        assert_eq!(status, 200);
+        assert!(page.contains("<meta name=\"temporary-server\""), "{page}");
+    }
+    let (_, style) = visitor.send("GET", "style.css", None).await;
+    assert_eq!(style, "b {}");
+    assert_eq!(visitor.look(0).await.state, LanState::New);
+    let code = visitor.ask("Handy von Alex").await;
+    assert_eq!(
+        visitor.look(0).await.state,
+        LanState::Waiting { code: code.clone() }
+    );
+    let has_asked = async |overview: &Overview| {
+        let Place::SignedIn { temp_server, .. } = &overview.place else {
+            return false;
+        };
+        let mut browsers = temp_server.website.browsers.iter();
+        browsers.any(|browser| browser.code == code && browser.name == "Handy von Alex")
+    };
+    team.pc.until("Anfrage im Browser", has_asked).await;
+
+    team.pc.decide_browser(&code, true).await;
+    let shown = visitor.until_shown("Gala").await;
+    assert_eq!(shown.projects.len(), 1);
+    assert_eq!(shown.main_servers, std::slice::from_ref(&main_server));
+    // Schreiben kann er nicht, und andere sehen nichts.
+    for method in ["PUT", "DELETE", "PATCH"] {
+        let (status, _) = visitor.send(method, "api/local", Some(json!({}))).await;
+        assert_eq!(status, 405, "{method}");
+    }
+    assert_eq!(visitor.send("POST", "api/changes", None).await.0, 405);
+    let mut stranger = Visitor::new(&address);
+    assert_eq!(stranger.look(0).await.state, LanState::New);
+    team.pc.name_project(GALA, "Gala am Abend").await;
+    visitor.until_shown("Gala am Abend").await;
+
+    // Rauswerfen gilt sofort, ablehnen auch.
+    team.pc.decide_browser(&code, false).await;
+    assert_eq!(visitor.look(0).await.state, LanState::Rejected);
+    let code = visitor.ask("Handy von Alex").await;
+    team.pc.decide_browser(&code, false).await;
+    assert_eq!(visitor.look(0).await.state, LanState::Rejected);
+    let code = visitor.ask("Handy von Alex").await;
+    team.pc.decide_browser(&code, true).await;
+    visitor.until_shown("Gala am Abend").await;
+    team.pc.backend.kick_all_devices().await.unwrap();
+    assert_eq!(visitor.look(0).await.state, LanState::New);
+    let code = visitor.ask("Handy von Alex").await;
+    team.pc.decide_browser(&code, true).await;
+    visitor.until_shown("Gala am Abend").await;
+
+    // Die Verbindung steht noch, wenn der Hauptserver übernimmt.
+    let is_closed = |state: &LanState| *state == LanState::Closed;
+    let (closed, ()) = tokio::join!(visitor.until(is_closed), team.return_server(&main_server));
+    assert_eq!(closed, LanState::Closed);
+    team.pc.until_status(TempServerState::Unused).await;
+    assert_eq!(team.pc.website().await, LanWebsite::default());
 }

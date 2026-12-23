@@ -197,6 +197,7 @@ impl Download {
             client: self.saved.client.clone(),
             connection: self.saved.connection.clone(),
             is_paused: true,
+            is_restored: true,
             ..restored
         };
         saved::save(&path, &saved).map_err(failed)

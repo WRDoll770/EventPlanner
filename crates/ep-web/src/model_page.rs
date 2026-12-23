@@ -387,6 +387,9 @@ fn sending_text(state: AppState, session: Session, project: Id, size: u64) -> St
                 "die Seite"
             }
         ),
+        _ if session.is_provisional.get() => {
+            "Wird für alle hochgeladen, sobald Server 1 wieder da ist.".to_owned()
+        }
         _ if session.connection.get() == Connection::Online => {
             "Wird gleich für alle hochgeladen.".to_owned()
         }

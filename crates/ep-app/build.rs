@@ -16,14 +16,19 @@ fn main() {
             "attachment",
             "model_part",
             "save_attachment",
+            "file_content",
             "save_file",
+            "save_bytes",
             "sign_in_with_browser",
             "cancel_browser_login",
             "trust_new_server",
             "load_local",
             "hand_over",
             "decide_device",
+            "decide_browser",
             "kick_all_devices",
+            "allow_bridge",
+            "allow_browser_way",
             "ask_temp_server",
             "shares",
             "choose_files",
@@ -32,6 +37,8 @@ fn main() {
             "end_share",
             "answer_closing",
             "show_notification",
+            "find_update",
+            "install_update",
         ]);
         let attributes = tauri_build::Attributes::new().app_manifest(commands);
         tauri_build::try_build(attributes).expect("Die Angaben für Tauri sind ungültig");

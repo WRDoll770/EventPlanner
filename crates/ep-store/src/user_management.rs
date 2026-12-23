@@ -86,6 +86,11 @@ impl Store {
         Ok(accounts)
     }
 
+    /// Ein Konto mit seinen Rechten.
+    pub async fn account(&self, id: Id) -> Result<Account, StoreError> {
+        read_account(&mut *self.pool.acquire().await?, id).await
+    }
+
     /// Alle Konten, nach Namen sortiert. Auch gelöschte sind dabei, weil ihre
     /// Einträge bleiben.
     pub async fn account_names(&self) -> Result<Vec<NamedAccount>, StoreError> {
@@ -219,8 +224,8 @@ impl Store {
         Ok(true)
     }
 
-    /// Löscht ein Konto mit Anmeldung, Sitzungen, Rechten, Dateifreigaben und
-    /// App-Passwörtern.
+    /// Löscht ein Konto mit Anmeldung, Sitzungen, Rechten, Dateifreigaben,
+    /// App-Passwörtern und den Angaben zu gelesenen und stummen Chats.
     /// Kennung und Name bleiben, denn beides steht im Verlauf und im Protokoll.
     ///
     /// Ob das erlaubt ist, prüft vorher [`Person::check_deletion`]. Liefert
@@ -237,10 +242,13 @@ impl Store {
         for delete in [
             "DELETE FROM sessions WHERE account = ?",
             "DELETE FROM app_passwords WHERE account = ?",
+            "DELETE FROM calendar_links WHERE account = ?",
             "DELETE FROM permissions WHERE account = ?",
             "DELETE FROM file_shares WHERE account = ?",
             "DELETE FROM uploaded_contents WHERE account = ?",
             "DELETE FROM oidc_logins WHERE account = ?",
+            "DELETE FROM chat_mutes WHERE account = ?",
+            "DELETE FROM chat_reads WHERE account = ?",
             // Beim lokalen Admin scheitert das, weil die Einrichtung darauf verweist.
             "DELETE FROM local_logins WHERE account = ?",
         ] {

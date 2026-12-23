@@ -10,7 +10,9 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{FileName, History, Id, ModelPlacement, ModelStart, ProjectModel, UpdateError};
+use ep_core::{
+    FileName, History, Id, ModelPlacement, ModelStart, Permission, ProjectModel, UpdateError,
+};
 use ep_web_store::{ModelStore, Start, StoreError, is_desktop_app};
 use futures_util::future::{AbortHandle, abortable};
 use js_sys::{ArrayBuffer, Uint8Array};
@@ -19,7 +21,7 @@ use leptos::{prelude::*, task::spawn_local};
 use crate::{
     api::{self, ApiError, files},
     browser::{TabLock, blob, sleep},
-    session::{Connection, Session},
+    session::Session,
     state::{AppState, Data},
     transfer::{self, TransferError},
 };
@@ -116,7 +118,7 @@ impl ModelUploads {
     /// Macht weiter, sobald die Verbindung steht.
     pub fn start(self, state: AppState, session: Session) {
         Effect::new(move |_| {
-            if session.connection.get() == Connection::Online {
+            if session.can_upload() {
                 self.go_on(state, session);
             } else {
                 // Sonst hinge der angefangene Teil bis zum Ablauf seiner Frist.
@@ -178,7 +180,7 @@ impl ModelUploads {
             // Ein anderer Tab kann etwas erledigt haben oder nach dem Schließen
             // etwas liegen gelassen haben.
             self.reload(state).await;
-            while session.connection.get_untracked() == Connection::Online
+            while untrack(|| session.can_upload())
                 && let Some(project) = self.next()
             {
                 let (work, handle) = abortable(send(state, session, project));
@@ -254,10 +256,10 @@ async fn send(state: AppState, session: Session, project: Id) -> Result<(), Prob
     let own = store.model(project).await?;
     let own = own.ok_or(Problem::Stop("Das Modell ist nicht mehr da.".to_owned()))?;
     // Lehnte der Server erst den Eintrag ab, läge das Modell nicht mehr hier.
-    if !api::session().await?.may_edit {
-        return Err(Problem::Stop(
-            "Dir fehlt das Recht „Projekte bearbeiten“.".to_owned(),
-        ));
+    let info = api::session().await?;
+    let right = Permission::EditProjects;
+    if !info.is_admin && !info.permissions.contains(right) {
+        return Err(Problem::Stop(format!("Dir fehlt das Recht „{right}“.")));
     }
     uploads.progress.set(Some((project, 0)));
     let data = blob(&own.data, "model/gltf-binary")

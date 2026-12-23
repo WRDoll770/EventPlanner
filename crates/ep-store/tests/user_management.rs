@@ -111,7 +111,7 @@ async fn simultaneous_changes_are_all_kept() {
         list[0].account.permissions(),
         Permission::ALL.into_iter().collect()
     );
-    let log = store.permission_changes(None, 10).await.unwrap();
+    let log = store.permission_changes(None, 100).await.unwrap();
     assert_eq!(log.len(), Permission::ALL.len());
 }
 
@@ -210,6 +210,8 @@ async fn deleting_removes_access_and_keeps_the_name() {
         };
         let created = store.create_app_password(login.id, &password, &[7; 32]);
         created.await.unwrap();
+        let linked = store.set_calendar_link(login.id, token, START);
+        linked.await.unwrap();
     }
 
     assert!(store.delete_account(alex.id).await.unwrap());
@@ -217,6 +219,8 @@ async fn deleting_removes_access_and_keeps_the_name() {
     assert!(!store.delete_account(Id::from_u128(9)).await.unwrap());
     assert!(store.session(&TOKEN, START, START).await.unwrap().is_none());
     assert!(store.local_login(&alex.name).await.unwrap().is_none());
+    assert_eq!(store.calendar_link(alex.id).await.unwrap(), None);
+    assert_eq!(store.calendar_link(zoe.id).await.unwrap(), Some(START));
     assert!(
         store
             .app_password_owner("alex-app", WallTime::from_unix_millis(0))

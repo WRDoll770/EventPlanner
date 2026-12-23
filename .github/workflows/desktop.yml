@@ -19,6 +19,9 @@ env:
   CARGO_TERM_COLOR: always
   # In Pull Requests wäre `github.sha` ein vorläufiger Merge-Commit.
   EP_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+  # Der öffentliche Schlüssel für Updates. Fehlt er, gibt es keine. Siehe
+  # docs/APP-UPDATES.md.
+  EP_UPDATE_KEY: ${{ vars.EP_UPDATE_KEY }}
 
 jobs:
   website:
@@ -30,6 +33,7 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/test-name-packages.sh
+      - run: scripts/test-sign-packages.sh
       - run: rustup toolchain install
       - run: rustup target add wasm32-unknown-unknown
       # Dieselbe Version steht in crates/ep-web/README.md und ci.yml.
@@ -76,6 +80,9 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
+      # Daran erkennt die App, welcher von zwei Ständen neuer ist.
+      - name: Zeitpunkt des Commits merken
+        run: echo "EP_COMMIT_TIME=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
       # Damit läuft die App auf Macs mit Apple- und mit Intel-Prozessor.
       - if: matrix.name == 'macOS'
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
@@ -99,6 +106,11 @@ jobs:
       - name: Paket bauen
         run: npx --yes @tauri-apps/cli@2.13.1 build --ci --target ${{ matrix.target }} -- --locked
         working-directory: crates/ep-app
+      - name: App für macOS als Update packen
+        if: matrix.name == 'macOS'
+        run: |
+          cd "target/${{ matrix.target }}/release/bundle/macos"
+          "$GITHUB_WORKSPACE/scripts/pack-mac-app.sh" "Event Planner.app" "Event Planner_${EP_COMMIT:0:7}.app.tar.gz"
       - name: Commit in die Dateinamen schreiben
         id: names
         run: |
@@ -111,6 +123,51 @@ jobs:
             target/${{ matrix.target }}/release/bundle/deb/*.deb
             target/${{ matrix.target }}/release/bundle/appimage/*.AppImage
             target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+            target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz
             target/${{ matrix.target }}/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14
+      # Baut die App zweimal neu, deshalb nicht in Pull Requests.
+      - name: Alte Version installieren, aktualisieren, Daten sind da
+        if: github.event_name != 'pull_request'
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: scripts/test-app-update.sh ${{ matrix.target }}
+
+  # Eigener Job, damit der private Schlüssel nie beim Bauen dabei ist.
+  sign:
+    name: Update unterschreiben
+    needs: app
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.EP_UPDATE_KEY != ''
+    # Nur hier liegt der private Schlüssel, und nur `main` darf sie benutzen.
+    environment: app-updates
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: event-planner-*
+          path: packages
+      # Vorher laden, damit dabei noch kein Schlüssel in der Nähe ist.
+      - run: npm install --global --ignore-scripts @tauri-apps/cli@2.13.1
+      - name: Unterschreiben
+        env:
+          TAURI_CLI: tauri
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          time=$(git show -s --format=%ct HEAD)
+          scripts/sign-packages.sh "$version+$time" "$EP_COMMIT" packages app-updates
+          echo "UPDATE=app-updates-${EP_COMMIT:0:7}" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ${{ env.UPDATE }}
+          path: |
+            app-updates/updates.json
+            app-updates/event-planner_*
           if-no-files-found: error
           retention-days: 14

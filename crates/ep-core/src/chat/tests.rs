@@ -3,15 +3,17 @@ use std::collections::BTreeSet;
 use proptest::prelude::*;
 
 use super::*;
-use crate::{Change, DeletedObject, FileContent, FileName};
+use crate::{
+    Account, Change, DeletedObject, Denied, FileContent, FileName, InitialSetup, WallTime,
+};
 
-const KIM: Id = Id::from_u128(0x10);
-const ALEX: Id = Id::from_u128(0x20);
-const ZOE: Id = Id::from_u128(0x30);
-const GALA: ChatTarget = ChatTarget::Project(Id::from_u128(0x99));
+pub const KIM: Id = Id::from_u128(0x10);
+pub const ALEX: Id = Id::from_u128(0x20);
+pub const ZOE: Id = Id::from_u128(0x30);
+pub const GALA: ChatTarget = ChatTarget::Project(Id::from_u128(0x99));
 const MESSAGE_ID: Id = Id::from_u128(7);
 
-fn at(millis: u64, device: Id) -> Timestamp {
+pub fn at(millis: u64, device: Id) -> Timestamp {
     Timestamp::from_parts(WallTime::from_unix_millis(millis), 0, device)
 }
 
@@ -46,7 +48,7 @@ fn history(changes: impl IntoIterator<Item = ChangeContent>) -> History {
     history
 }
 
-fn message(target: ChatTarget, author: Id, sent: Timestamp) -> ChatMessage {
+pub fn message(target: ChatTarget, author: Id, sent: Timestamp) -> ChatMessage {
     ChatMessage {
         id: MESSAGE_ID,
         target,
@@ -235,59 +237,58 @@ fn deleted_messages_are_gone_for_good() {
     assert_eq!(DeletedObject::all(&history), []);
 }
 
-#[test]
-fn late_messages_are_still_unread() {
-    let mut marks = ReadMarks::new(WallTime::from_unix_millis(10));
-    let old = message(GALA, KIM, at(10, KIM));
-    let new = message(GALA, KIM, at(50, KIM));
-    // Alex schrieb ohne Netz, die Nachricht kam erst nach der von Kim an.
-    let late = message(GALA, ALEX, at(40, ALEX));
-    assert!(!marks.is_unread(&old, ZOE));
-    assert!(marks.mark(&new, ZOE));
-    assert!(!marks.mark(&new, ZOE));
-    assert!(!marks.is_unread(&new, ZOE));
-    assert!(marks.is_unread(&late, ZOE));
-    // Eigene Nachrichten sind nie ungelesen.
-    assert!(!marks.is_unread(&late, ALEX));
-    // Andere Chats bleiben ungelesen.
-    let direct = message(ChatTarget::Person(ZOE), KIM, at(45, KIM));
-    assert!(marks.is_unread(&direct, ZOE));
+fn with(id: Id, permissions: &[Permission]) -> Person {
+    let account = Account::new(id, permissions.iter().copied().collect());
+    Person::from_local_login(account, &InitialSetup::open())
 }
 
-fn any_message() -> impl Strategy<Value = ChatMessage> {
-    let author = prop::sample::select(vec![KIM, ALEX]);
-    let target = prop::sample::select(vec![GALA, ChatTarget::Person(ZOE)]);
-    (author, target, 0..100u64)
-        .prop_map(|(author, target, time)| message(target, author, at(time, author)))
+#[test]
+fn seeing_an_attachment_is_not_saving_it() {
+    use ContentPurpose::{Save, Show};
+    let [plan, voice] = attachments().try_into().unwrap();
+    let mut picture = plan.clone();
+    picture.name = FileName::new("Foto.jpg").unwrap();
+    let mut video = plan.clone();
+    video.name = FileName::new("Probe.mp4").unwrap();
+    for (target, read, other) in [
+        (GALA, Permission::ReadChat, Permission::ReadDirect),
+        (
+            ChatTarget::Person(ALEX),
+            Permission::ReadDirect,
+            Permission::ReadChat,
+        ),
+    ] {
+        let message = message(target, KIM, at(1, KIM));
+        let check = |permissions: &[Permission], attachment, purpose| {
+            message.check_attachment(with(ALEX, permissions), attachment, purpose)
+        };
+        let denied = Err(SharingDenied::Denied(Denied::MissingPermission(
+            Permission::DownloadFiles,
+        )));
+        for shown in [&picture, &video, &voice] {
+            assert_eq!(check(&[read], shown, Show), Ok(()));
+            assert_eq!(check(&[read], shown, Save), denied);
+        }
+        assert_eq!(check(&[read], &plan, Show), denied);
+        assert_eq!(
+            check(&[read, Permission::DownloadFiles], &plan, Save),
+            Ok(())
+        );
+        // Ohne Leserecht in genau diesem Bereich gibt es die Nachricht nicht.
+        for permissions in [&[][..], &[other, Permission::DownloadFiles]] {
+            let hidden = Err(SharingDenied::NotVisible(AccessDenied::NotShared));
+            assert_eq!(check(permissions, &picture, Show), hidden);
+        }
+    }
+    // Fremde Direktnachrichten sieht auch ein Admin nicht.
+    let mut setup = InitialSetup::open();
+    setup.complete(ZOE).unwrap();
+    let admin = Person::from_local_login(Account::new(ZOE, [].into_iter().collect()), &setup);
+    assert!(message(GALA, KIM, at(1, KIM)).is_readable_by(admin));
+    assert!(!message(ChatTarget::Person(ALEX), KIM, at(1, KIM)).is_readable_by(admin));
 }
 
 proptest! {
-    /// Zwei Tabs merken sich zusammen genau das, was in einem von beiden
-    /// gelesen wurde, egal in welcher Reihenfolge.
-    #[test]
-    fn tabs_agree_on_what_was_read(
-        first in prop::collection::vec(any_message(), 0..12),
-        second in prop::collection::vec(any_message(), 0..12),
-        asked in any_message(),
-    ) {
-        let read = |messages: &[ChatMessage]| {
-            let mut marks = ReadMarks::new(WallTime::from_unix_millis(5));
-            for message in messages {
-                marks.mark(message, ZOE);
-            }
-            marks
-        };
-        let (a, b) = (read(&first), read(&second));
-        let (mut ab, mut ba) = (a.clone(), b.clone());
-        ab.merge(&b);
-        ba.merge(&a);
-        prop_assert_eq!(&ab, &ba);
-        prop_assert_eq!(
-            ab.is_unread(&asked, ZOE),
-            a.is_unread(&asked, ZOE) && b.is_unread(&asked, ZOE)
-        );
-    }
-
     /// Fremder Text wird nie zu einem anderen Ziel, egal was darin steht.
     #[test]
     fn text_never_changes_the_target(text in "[a-z0-9 \n]{1,80}") {

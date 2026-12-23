@@ -159,7 +159,7 @@ scenario("Einer wählt ein Modell, der andere öffnet es, auch ohne Netz und am 
 scenario("Ohne Netz gewählt geht das Modell später zum Server, und ohne Recht bleibt es hier", async (setting) => {
   const { kim, alex, alexContext } = await two(setting);
   await choose(alex, file("alex.glb"));
-  await alex.getByText("Dir fehlt das Recht „Projekte bearbeiten“.").waitFor();
+  await alex.getByText("Dir fehlt das Recht „Projekte schreiben“.").waitFor();
   await onlyHere(alex).waitFor();
   await openModel(alex);
   await closeModel(alex);

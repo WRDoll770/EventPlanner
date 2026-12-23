@@ -10,13 +10,13 @@ use ep_core::{
     AccountName, Action, ChatTarget, DevicePass, Entry, Field, Id, JoinState, ObjectRef,
     Permission, TempServerPc, Value,
 };
-use ep_discovery::{Host, Identity, JoinDesk, join};
+use ep_discovery::{Errand, Host, Identity, JoinDesk, join};
 use ep_store::Snapshot;
 use ep_sync::{
     SecretKey, SignedPass,
     client::{
         device_key,
-        lan::{Lan, LanStatus},
+        lan::{BridgeTalk, Lan, LanStatus},
     },
     lan::Taken,
 };
@@ -25,7 +25,7 @@ use tokio::{
     task::JoinSet,
 };
 
-const EDIT: &[Permission] = &[Permission::EditProjects];
+const EDIT: &[Permission] = &[Permission::ReadProjects, Permission::EditProjects];
 
 /// Ein PC, der einspringt. Fällt er weg, enden alle Verbindungen.
 struct Pc {
@@ -48,7 +48,7 @@ impl Pc {
         let host = Host::bind(
             "127.0.0.1:0".parse().unwrap(),
             &Identity::from_secret_key(&key).unwrap(),
-            main_server.public(),
+            &[main_server.public()],
             desk.clone(),
         )
         .await
@@ -68,7 +68,8 @@ impl Pc {
                 let lan = lan.clone();
                 sessions.spawn(async move {
                     let revision = watch::Sender::new(0);
-                    lan.serve(guest.stream, &guest.pass, &revision).await;
+                    lan.serve(guest.stream, &guest.pass, &revision, BridgeTalk::none())
+                        .await;
                 });
             }
         });
@@ -107,10 +108,20 @@ impl Pc {
         let mut task = JoinSet::new();
         let id = key.public().id();
         task.spawn(async move {
-            let stream = join(address, &key, &pass, main_server, now(), true, || ())
-                .await
-                .unwrap();
-            lan.follow(stream, account, &status).await;
+            let stream = join(
+                address,
+                &key,
+                &pass,
+                &[main_server],
+                now(),
+                Errand::Sync { ask: true },
+                || (),
+            )
+            .await
+            .unwrap()
+            .stream;
+            lan.follow(stream, account, &status, BridgeTalk::none())
+                .await;
         });
         eventually("die Anfrage ist da", async || {
             let is_open = self

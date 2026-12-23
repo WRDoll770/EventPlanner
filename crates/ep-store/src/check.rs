@@ -1,6 +1,6 @@
 //! Prüft eine ganze Datenbank, zum Beispiel aus einem Backup.
 
-use ep_core::WallTime;
+use ep_core::{Mutes, ReadMarks, WallTime};
 use futures_util::TryStreamExt;
 use sqlx::Row;
 
@@ -8,6 +8,7 @@ use crate::{
     Store, StoreError,
     accounts::{read_id, read_login},
     app_passwords::{read_app_password, read_owner},
+    chat_state::read_state,
     encoding::{read_change, read_decision},
     file_links::read_link,
     refusals,
@@ -26,7 +27,8 @@ impl Store {
     ///
     /// Nicht gelesen werden Tabellen, die der Server nach dem Einspielen nicht
     /// braucht: Sitzungen, weil man sich neu anmelden kann, Schlüssel der
-    /// Geräte, weil er sie nur sammelt, die Liste der Apps, weil sie sich wieder
+    /// Geräte, weil er sie nur sammelt, die Browser für den Push-Dienst,
+    /// weil man sie wieder einschalten kann, die Liste der Apps, weil sie sich wieder
     /// melden, und was es nur auf Geräten gibt.
     pub async fn check_everything(&self) -> Result<(), StoreError> {
         self.check_file().await?;
@@ -122,6 +124,17 @@ impl Store {
             read_owner(row)?;
         }
 
+        let calendar_links = sqlx::query(
+            "SELECT token_hash AS password_hash, id, name, issuer, access_role, admin_role
+             FROM calendar_links JOIN accounts ON id = calendar_links.account
+             LEFT JOIN oidc_logins ON id = oidc_logins.account",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for row in &calendar_links {
+            read_owner(row)?;
+        }
+
         let shares = sqlx::query("SELECT project, entry, account FROM file_shares")
             .fetch_all(&self.pool)
             .await?;
@@ -150,6 +163,19 @@ impl Store {
             .await?;
         for row in &refusals {
             refusals::read_row(row)?;
+        }
+
+        for row in &sqlx::query("SELECT state FROM chat_mutes")
+            .fetch_all(&self.pool)
+            .await?
+        {
+            read_state::<Mutes>(row)?;
+        }
+        for row in &sqlx::query("SELECT state FROM chat_reads")
+            .fetch_all(&self.pool)
+            .await?
+        {
+            read_state::<ReadMarks>(row)?;
         }
         Ok(())
     }

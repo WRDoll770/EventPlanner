@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 ep-calendar = { path = "../ep-calendar" }
+ep-compare = { path = "../ep-compare" }
 ep-core = { path = "../ep-core" }
 ep-planner = { path = "../ep-planner" }
 ep-sync = { path = "../ep-sync" }
@@ -38,6 +39,7 @@ features = [
   "Blob",
   "BlobEvent",
   "BlobPropertyBag",
+  "CanvasRenderingContext2d",
   "Clipboard",
   "ClipboardEvent",
   "DataTransfer",
@@ -50,14 +52,21 @@ features = [
   "FileList",
   "Headers",
   "HtmlAnchorElement",
+  "HtmlAudioElement",
+  "HtmlCanvasElement",
   "HtmlDetailsElement",
   "HtmlDialogElement",
   "HtmlElement",
   "HtmlHeadElement",
+  "HtmlImageElement",
   "HtmlInputElement",
+  "HtmlMediaElement",
   "HtmlMetaElement",
   "HtmlScriptElement",
   "HtmlTextAreaElement",
+  "HtmlVideoElement",
+  "ImageBitmap",
+  "ImageData",
   "Location",
   "IntersectionObserver",
   "IntersectionObserverEntry",
@@ -70,13 +79,20 @@ features = [
   "MediaStreamConstraints",
   "MediaStreamTrack",
   "MessageEvent",
+  "MessagePort",
   "MouseEvent",
   "Navigator",
   "Node",
+  "NodeList",
   "Notification",
   "NotificationOptions",
   "NotificationPermission",
+  "Performance",
   "PointerEvent",
+  "PushManager",
+  "PushSubscription",
+  "PushSubscriptionOptionsInit",
+  "RequestCredentials",
   "RequestInit",
   "Response",
   "ServiceWorker",
@@ -85,6 +101,7 @@ features = [
   "Storage",
   "StorageEvent",
   "StorageManager",
+  "TextDecoder",
   "Url",
   "ValidityState",
   "VisibilityState",
@@ -94,4 +111,5 @@ features = [
 ]
 
 [dev-dependencies]
+ep-json = { path = "../ep-json" }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
