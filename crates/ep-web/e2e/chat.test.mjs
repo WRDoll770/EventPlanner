@@ -608,6 +608,47 @@ scenario("Ohne Netz bleiben Dateien auch nach dem Neuladen liegen und gehen spä
   await alex.page.getByText("nur mit Verbindung zum Server zu sehen").waitFor();
 }, { serve: serveApp });
 
+scenario("Dateien gehen auch weg, wenn der Browser nur reine Bytes speichert", async (tools) => {
+  const { kim, alex } = await three(tools);
+  await openChat(alex.page, "Stadtfest");
+  await openChat(kim.page, "Stadtfest");
+  await alex.page.evaluate(() => navigator.serviceWorker.ready);
+  await alex.page.reload();
+  await log(alex.page).waitFor();
+  // So verhält sich WebKit in privaten Fenstern.
+  await alex.page.evaluate(() => {
+    window.refused = 0;
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, ...key) {
+      const request = put.call(this, value, ...key);
+      if (value.files?.some(({ data }) => data instanceof Blob)) {
+        window.refused += 1;
+        this.transaction.abort();
+      }
+      return request;
+    };
+  });
+  await alex.context.setOffline(true);
+  await alex.page.evaluate(() => dispatchEvent(new Event("offline")));
+  const plan = Buffer.alloc(2_500_000, "Stromplan ");
+  await attach(alex.page, [photo, file("Plan.pdf", plan), file("Leer.txt", "")]);
+  await input(alex.page).fill("Bühne steht");
+  await send(alex.page);
+  await message(alex.page, "Bühne steht").getByText("Wird gesendet, sobald").waitFor();
+  assert.equal(await alex.page.evaluate(() => window.refused), 1);
+
+  await alex.page.reload();
+  await message(alex.page, "Bühne steht").getByText("Wird gesendet, sobald").waitFor();
+  await isShown(message(alex.page, "Bühne steht").locator("img"));
+  await alex.context.setOffline(false);
+  await alex.page.evaluate(() => dispatchEvent(new Event("online")));
+  await isShown(message(kim.page, "Bühne steht").locator("img"));
+  assert.ok((await download(kim.page, "Plan.pdf")).equals(plan));
+  assert.equal((await download(kim.page, "Leer.txt")).length, 0);
+  await allSent(alex.page);
+  assert.equal(await message(alex.page, "Bühne steht").count(), 1);
+}, { serve: serveApp });
+
 scenario("Einfügen, Ziehen und nichts, das im Browser ausgeführt wird", async (tools) => {
   const { alex } = await three(tools);
   await openChat(alex.page, "Stadtfest");
