@@ -116,6 +116,11 @@ const DAMAGE: &[(&str, &str, &str)] = &[
         "Spalte hash",
     ),
     (
+        "refusals",
+        "UPDATE refusals SET reason = 99",
+        "Spalte reason",
+    ),
+    (
         "oidc_settings",
         "UPDATE oidc_settings SET issuer = CAST(x'ff' AS TEXT)",
         "Datenbank meldet einen Fehler",
@@ -295,6 +300,8 @@ async fn healthy(path: &Path) {
         size: 1,
     };
     store.remember_upload(ALEX, content, NOW).await.unwrap();
+    let refusal = ([1; 32], ep_core::Refusal::Outdated);
+    store.remember_refusals(&[refusal]).await.unwrap();
     store.close().await;
 
     execute(
