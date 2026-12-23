@@ -156,7 +156,7 @@ pub struct TempServer {
     main_server: watch::Receiver<Status>,
     helping: Arc<watch::Sender<Helping>>,
     traffic: Arc<Traffic>,
-    browser_way_file: PathBuf,
+    browser_choice: browser_way::Choice,
     task: JoinHandle<()>,
 }
 
@@ -203,7 +203,7 @@ impl TempServer {
             main_server,
             helping,
             traffic,
-            browser_way_file: setup.browser_way_file,
+            browser_choice: browser_way::Choice::new(setup.browser_way_file),
             task: tokio::spawn(async move {
                 tokio::join!(
                     runner.run(),
@@ -277,10 +277,10 @@ impl TempServer {
     /// Dürfen Browser in diesem Netz über diesen PC zum Hauptserver? Das gilt auch nach
     /// einem Neustart.
     pub fn allow_browser_way(&self, allowed: bool) -> Result<(), AppError> {
-        browser_way::save(&self.browser_way_file, allowed)?;
-        self.helping
-            .send_modify(|helping| helping.are_browsers_allowed = allowed);
-        Ok(())
+        self.browser_choice.save(allowed, || {
+            self.helping
+                .send_modify(|helping| helping.are_browsers_allowed = allowed);
+        })
     }
 
     /// Lädt gerade jemand Dateien, die ein anderes Gerät über diesen PC teilt?
@@ -1264,6 +1264,8 @@ impl Runner {
         let at_pc = AtPc { runner: self };
         self.set_nearness(Nearness::Connected);
         let (sender, outgoing) = mpsc::channel(TALK_AHEAD);
+        // Absagen gehen direkt dorthin, sonst könnte der PC beliebig viele anhäufen.
+        let failures = sender.clone();
         // Beides läuft in derselben Aufgabe. Wartete sie hier auf Platz, ginge auch nichts
         // mehr hinaus.
         let (reports, mut waiting) = mpsc::unbounded_channel();
@@ -1364,17 +1366,23 @@ impl Runner {
                         // Er hat vielleicht vergessen, was die Person schon gesagt hat.
                         answers.clear();
                     }
-                    order @ (BridgeOrder::Open { .. }
-                    | BridgeOrder::OpenToShare { .. }
-                    | BridgeOrder::OpenForFiles { .. }) => {
-                        let can_carry = is_ready && carrying.len() < MAX_CARRIED;
-                        let carried = self.carry(to_pc.clone(), order, can_carry);
-                        let reports = reports.clone();
-                        carrying.spawn(async move {
-                            if let Err(tunnel) = carried.await {
-                                let _ = reports.send(BridgeReport::Failed(tunnel));
-                            }
-                        });
+                    BridgeOrder::Open { tunnel, server } => {
+                        let carry = self.carry(to_pc.clone(), tunnel, server, Cargo::Sync, None);
+                        carry_or_refuse(&mut carrying, &failures, tunnel, is_ready, carry);
+                    }
+                    BridgeOrder::OpenForFiles { tunnel, server } => {
+                        let to_pc = to_pc.clone();
+                        let carry = self.carry(to_pc, tunnel, server, Cargo::SmallFiles, None);
+                        carry_or_refuse(&mut carrying, &failures, tunnel, is_ready, carry);
+                    }
+                    BridgeOrder::OpenToShare {
+                        tunnel,
+                        server,
+                        device,
+                    } => {
+                        let to_pc = to_pc.clone();
+                        let carry = self.carry(to_pc, tunnel, server, Cargo::Shares, Some(device));
+                        carry_or_refuse(&mut carrying, &failures, tunnel, is_ready, carry);
                     }
                 },
                 Some(_) = carrying.join_next() => {}
@@ -1390,39 +1398,28 @@ impl Runner {
     }
 
     /// Führt einen Auftrag der Brücke aus, bis die Leitung endet oder die Person ihn nicht
-    /// mehr erlaubt. `Err` heißt, dass es gar nicht erst ging.
+    /// mehr erlaubt. Bei Tempshares ist `device` das Gerät, das teilt. Liefert `false`,
+    /// wenn es nicht ging.
     fn carry(
         &self,
         to_pc: ToPc,
-        order: BridgeOrder,
-        can_carry: bool,
-    ) -> impl Future<Output = Result<(), TunnelId>> + Send + use<> {
+        tunnel: TunnelId,
+        server: String,
+        cargo: Cargo,
+        device: Option<Id>,
+    ) -> impl Future<Output = bool> + Send + use<> {
         let direct = self.network.way();
         let traffic = Arc::clone(&self.traffic);
         let mut helping = self.helping.subscribe();
         async move {
-            let (tunnel, server, cargo, device) = match order {
-                BridgeOrder::Open { tunnel, server } => (tunnel, server, Cargo::Sync, None),
-                BridgeOrder::OpenForFiles { tunnel, server } => {
-                    (tunnel, server, Cargo::SmallFiles, None)
-                }
-                BridgeOrder::OpenToShare {
-                    tunnel,
-                    server,
-                    device,
-                } => (tunnel, server, Cargo::Shares, Some(device)),
-                _ => return Ok(()),
-            };
             let is_allowed =
                 |helping: &Helping| device.is_none_or(|device| helping.online.allows(device));
-            if !can_carry || !is_allowed(&helping.borrow()) {
-                return Err(tunnel);
+            if !is_allowed(&helping.borrow()) {
+                return false;
             }
             tokio::select! {
-                is_done = to_pc.carry(&*direct, tunnel, &server, cargo, &traffic) => {
-                    if is_done { Ok(()) } else { Err(tunnel) }
-                }
-                _ = helping.wait_for(|now| !is_allowed(now)) => Err(tunnel),
+                is_done = to_pc.carry(&*direct, tunnel, &server, cargo, &traffic) => is_done,
+                _ = helping.wait_for(|now| !is_allowed(now)) => false,
             }
         }
     }
@@ -1441,6 +1438,30 @@ impl Runner {
             (self.on_change)(false);
         }
     }
+}
+
+/// Führt `carry` nebenher aus, wenn dieses Gerät bereit ist und noch Platz hat. `carry`
+/// liefert, ob es geklappt hat.
+fn carry_or_refuse(
+    carrying: &mut JoinSet<()>,
+    reports: &mpsc::Sender<BridgeReport>,
+    tunnel: TunnelId,
+    is_ready: bool,
+    carry: impl Future<Output = bool> + Send + 'static,
+) {
+    let failed = BridgeReport::Failed(tunnel);
+    if carrying.len() >= MAX_CARRIED {
+        // Holt der PC die Meldungen nicht ab, verfällt diese. Er wartet auf eine Leitung
+        // ohnehin nur kurz.
+        let _ = reports.try_send(failed);
+        return;
+    }
+    let reports = reports.clone();
+    carrying.spawn(async move {
+        if !is_ready || !carry.await {
+            let _ = reports.send(failed).await;
+        }
+    });
 }
 
 /// Womit sich dieses Gerät am PC ausweist.
@@ -1612,6 +1633,24 @@ mod tests {
             assert!(!switches_within(&mut main, false, 1_000 * SECOND).await);
             assert!(switches_within(&mut main, true, 61 * SECOND).await);
         }
+    }
+
+    #[tokio::test]
+    async fn refusing_lines_never_piles_up() {
+        let tunnel = TunnelId::new(Id::from_u128(1));
+        // Der PC holt keine Meldungen ab.
+        let (reports, mut outgoing) = mpsc::channel(1);
+        let mut carrying = JoinSet::new();
+        for number in 0..1000 {
+            let is_ready = number % 2 == 0;
+            carry_or_refuse(&mut carrying, &reports, tunnel, is_ready, async { false });
+        }
+        assert_eq!(carrying.len(), MAX_CARRIED);
+        // Sobald er sie wieder abholt, kommt jede wartende an, und es ist wieder Platz.
+        for _ in 0..=MAX_CARRIED {
+            assert_eq!(outgoing.recv().await, Some(BridgeReport::Failed(tunnel)));
+        }
+        while carrying.join_next().await.is_some() {}
     }
 
     #[test]

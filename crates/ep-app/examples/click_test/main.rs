@@ -82,6 +82,9 @@ const STEPS: [(&str, &[&str]); 12] = [
     ),
 ];
 
+/// Meldet sich die Person im Browser an? Das Skript sagt es über eine Benachrichtigung.
+static USES_BROWSER: AtomicBool = AtomicBool::new(false);
+
 fn main() -> ExitCode {
     let Some(step) = env::args().nth(1) else {
         return run_all();
@@ -214,7 +217,12 @@ fn run_app(scripts: &'static [&'static str], shares: bool) -> ExitCode {
     let system = System {
         open_browser,
         downloads: |_| Ok(env::var_os(DOWNLOADS).expect("Ordner für Downloads").into()),
-        notify: |_, title, text| Ok(title == "angeklickt" && text == "<b>Text</b>"),
+        notify: |_, title, text| {
+            if title == "Browser benutzen" {
+                USES_BROWSER.store(true, Ordering::SeqCst);
+            }
+            Ok(title == "angeklickt" && text == "<b>Text</b>")
+        },
         choose_files: |_| Some(vec![PathBuf::from(env::var_os(FILE)?)]),
         choose_folder: |_| Some(PathBuf::from(env::var_os(FOLDER)?)),
         updates: Updates {
@@ -319,11 +327,11 @@ fn run_next(window: &WebviewWindow, script: &str) -> Result<(), String> {
     run_script(window, &constants(), script, false, LIMIT)
 }
 
-/// Meldet sich anstelle der Person an. Beim ersten Mal tut sie nichts, damit das
-/// Skript abbrechen kann.
+/// Meldet sich anstelle der Person an, sobald [`USES_BROWSER`] gilt. Vorher tut sie
+/// nichts, damit das Skript abbrechen kann. Die Aufrufe zu zählen, ginge nicht: Bei
+/// einem schnellen Abbruch öffnet die App den Browser gar nicht erst.
 fn open_browser(url: &str) -> io::Result<()> {
-    static IS_SECOND: AtomicBool = AtomicBool::new(false);
-    if IS_SECOND.swap(true, Ordering::Relaxed) {
+    if USES_BROWSER.load(Ordering::SeqCst) {
         let url = url.to_owned();
         thread::spawn(move || Runtime::new().expect("Laufzeit").block_on(browse(&url)));
     }
