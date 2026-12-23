@@ -49,6 +49,7 @@ cargo run -p ep-app --features window,custom-protocol --example click_test
 - `src/server.rs` stellt Anfragen an den gewählten Server. Die Oberfläche selbst hat kein Netz.
 - `src/pass.rs` holt den [Ausweis](../../docs/TEMPORAERER-SERVER.md) für die Zeit ohne Hauptserver.
 - `src/download.rs` speichert Dateien aus dem Chat im Ordner für Downloads.
+- `src/temp_server.rs` springt ohne Hauptserver ein oder sucht den PC, der das tut. `src/local_network.rs` ist die Suche dafür.
 - `src/saved.rs` merkt sich Server und Anmeldung.
 - `src/notification.rs` zeigt Benachrichtigungen des Betriebssystems und meldet, ob jemand sie anklickt. Unter Windows und macOS erscheinen sie nur in der installierten App unter ihrem Namen.
 - `src/window.rs` öffnet das Fenster und verbindet es mit dem Speicher.
@@ -70,5 +71,6 @@ cargo run -p ep-app --features window,custom-protocol --example click_test
 | `event-planner-<Konto>.db` | Die Daten eines Kontos und der geheime Schlüssel dieses Geräts |
 | `verbindung.json` | Gewählter Server, Konto und Cookie der Anmeldung. Unter macOS und Linux darf nur dein Benutzerkonto sie lesen, unter Windows schützt sie der Ordner deines Benutzers. |
 | `geraet.json` | Kennung des Rechners für das Arbeiten ohne Server |
+| `lokale-geraete-….json` | Nur am [temporären Server](../../docs/TEMPORAERER-SERVER.md): welche Geräte dieser PC angenommen, abgelehnt oder gesperrt hat |
 
 Der Name des Ordners darf sich nicht mehr ändern, sonst findet die App vorhandene Daten nicht.
