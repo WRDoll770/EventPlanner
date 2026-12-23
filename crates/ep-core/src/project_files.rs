@@ -173,7 +173,10 @@ impl FileNode {
 
     /// Auch für Gelöschtes. Dazu kommt, wann der Eintrag zuletzt einsortiert
     /// wurde.
-    fn from_state(object: ObjectRef, state: &ObjectState<'_>) -> Option<(Self, Timestamp)> {
+    pub(crate) fn from_state(
+        object: ObjectRef,
+        state: &ObjectState<'_>,
+    ) -> Option<(Self, Timestamp)> {
         if object.object == object.project {
             return None;
         }

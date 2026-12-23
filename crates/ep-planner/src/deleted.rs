@@ -34,7 +34,7 @@ impl DeletedPart {
 }
 
 /// Aktionen, die etwas wiederherstellen. Mit einem Gerätetyp kommen die Geräte
-/// zurück, die beim selben Löschen verschwunden sind.
+/// zurück, die beim selben Löschen verschwunden sind, mit einem Ordner sein Inhalt.
 pub fn restore(history: &History, object: ObjectRef) -> Vec<(ObjectRef, Action)> {
     let deletion = history
         .object_state(object)
@@ -42,18 +42,14 @@ pub fn restore(history: &History, object: ObjectRef) -> Vec<(ObjectRef, Action)>
     let Some(deletion) = deletion else {
         return Vec::new();
     };
+    let mut actions = history.restore_with_contents(object);
     let states = history.state();
     let fixtures = states.iter().filter(|(one, state)| {
         fixture_type(**one, state) == Some(object)
             && state.deleted_by.map(together) == Some(deletion)
     });
-    std::iter::once(object)
-        .chain(fixtures.map(|(fixture, _)| *fixture))
-        .flat_map(|object| {
-            let actions = history.restore(object);
-            actions.into_iter().map(move |action| (object, action))
-        })
-        .collect()
+    actions.extend(fixtures.flat_map(|(fixture, _)| history.restore_with_contents(*fixture)));
+    actions
 }
 
 /// Was zusammen gespeichert wird, hat dasselbe Gerät und dieselbe Uhrzeit.
