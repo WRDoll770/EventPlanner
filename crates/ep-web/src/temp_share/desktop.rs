@@ -30,11 +30,19 @@ pub async fn watch(sharing: Sharing) {
             local_address,
             direct,
             temp_server,
+            online_through,
+            is_detour,
             asks_to_close,
         } = overview;
         seen = version;
         sharing.shares.set(shares);
         sharing.is_connected.set(is_connected);
+        if sharing.is_detour.get_untracked() != is_detour {
+            sharing.is_detour.set(is_detour);
+        }
+        if sharing.online_through.read_untracked() != online_through {
+            sharing.online_through.set(online_through);
+        }
         sharing.is_broken.set(is_broken);
         sharing.problem.set(problem);
         if sharing.local_address.read_untracked() != local_address {

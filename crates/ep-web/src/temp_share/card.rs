@@ -2,11 +2,11 @@ use std::collections::BTreeSet;
 
 use ep_core::{TempShare, WallTime};
 use ep_sync::temp_share::{
-    AtTempServer, DownloadResult, Link, Over, Place, Share, Status, TempServerAccess, Transfer,
-    TransferState, Ways,
+    AtTempServer, DownloadResult, Link, Online, Over, Place, Share, Status, TempServerAccess,
+    Transfer, TransferState, Ways,
 };
-use ep_web_store::is_desktop_app;
-use leptos::prelude::*;
+use ep_web_store::{app as desktop_app, is_desktop_app};
+use leptos::{prelude::*, task::spawn_local};
 
 use super::{desktop::DirectCode, qr::QrImage, use_sharing};
 use crate::{
@@ -249,8 +249,9 @@ fn Places(link: Link, now: RwSignal<WallTime>) -> impl IntoView {
         } else {
             ways.local.map_or(LocalWay::NoAddress, LocalWay::MainServer)
         };
-        let is_reachable =
-            sharing.is_connected.get() && matches!(of_main_server, LocalWay::MainServer(_));
+        // Über ein anderes Gerät ist er zu erreichen, steht aber nicht in diesem Netz.
+        let is_direct = sharing.is_connected.get() && !sharing.is_detour.get();
+        let is_reachable = is_direct && matches!(of_main_server, LocalWay::MainServer(_));
         match (sharing.temp_server.get(), at_temp_server.get()) {
             (Some(TempServerAccess::Here), _) => LocalWay::Direct,
             // Steht der Hauptserver selbst im Netz und ist zurück, gilt sein Code.
@@ -312,12 +313,26 @@ fn Places(link: Link, now: RwSignal<WallTime>) -> impl IntoView {
         .into_any(),
     }
     };
+    let online = Memo::new(move |_| {
+        let shares = sharing.shares.read();
+        shares.get(link).and_then(|share| share.online)
+    });
     // Kurze Aussetzer ohne temporären Server ändern nichts, dann meldet sie die Seite.
     let is_main_server_gone = Memo::new(move |_| {
         !is_at_main_server.get()
             || (sharing.temp_server.read().is_some() && !sharing.is_connected.get())
+            || (sharing.is_detour.get() && online.get() != Some(Online::Allowed))
     });
+    let helper = move || {
+        let name = sharing.online_through.get();
+        name.filter(|_| ways.read().internet.is_some())
+    };
     let internet = move || {
+        if is_main_server_gone.get()
+            && let Some(name) = helper()
+        {
+            return view! { <OnlineOffer link name online /> }.into_any();
+        }
         match ways.get().internet {
         Some(_) if is_main_server_gone.get() => view! {
             <p class="soft">
@@ -326,7 +341,18 @@ fn Places(link: Link, now: RwSignal<WallTime>) -> impl IntoView {
             </p>
         }
         .into_any(),
-        Some(server) => view! { <Code server link /> }.into_any(),
+        Some(server) => view! {
+            <Code server link />
+            {move || {
+                let name = sharing.online_through.get().filter(|_| sharing.is_detour.get());
+                name.map(|name| view! {
+                    <p class="soft">
+                        "Die Dateien laufen über das Gerät von " {name} ". Lesen kann es sie nicht."
+                    </p>
+                })
+            }}
+        }
+        .into_any(),
         None => only_local().into_any(),
     }
     };
@@ -349,6 +375,54 @@ fn Places(link: Link, now: RwSignal<WallTime>) -> impl IntoView {
                 {internet}
             </section>
         </div>
+    }
+}
+
+/// Dieses Gerät hat kein Internet, das von `name` schon. Dort entscheidet die Person, denn
+/// es kostet ihr Datenvolumen.
+#[component]
+fn OnlineOffer(link: Link, name: String, online: Memo<Option<Online>>) -> impl IntoView {
+    let state = app_state();
+    let ask = move |_| {
+        spawn_local(async move {
+            if let Err(error) = desktop_app::offer_online(link).await {
+                state.alert.set(Some(format!("Nicht gefragt. {error}")));
+            }
+        });
+    };
+    move || {
+        let name = name.clone();
+        match online.get() {
+        None => view! {
+            <p class="soft">
+                "Dieses Gerät erreicht den Hauptserver gerade nicht, das von " {name.clone()}
+                " schon. Darüber kannst du die Dateien online anbieten. " {name}
+                " muss vorher zustimmen."
+            </p>
+            <div>
+                <button class="button" on:click=ask>"Online anbieten"</button>
+            </div>
+        }
+        .into_any(),
+        Some(Online::Asked) => view! {
+            <p class="soft" role="status">
+                "Am Gerät von " {name} " muss noch jemand zustimmen. Danach steht der Code hier."
+            </p>
+        }
+        .into_any(),
+        Some(Online::Allowed) => {
+            view! { <p class="soft">"Der Code wird gerade vorbereitet …"</p> }.into_any()
+        }
+        Some(Online::Declined) => view! {
+            <p class="soft" role="status">
+                "Am Gerät von " {name} " hat jemand abgelehnt."
+            </p>
+            <div>
+                <button class="button" on:click=ask>"Noch einmal fragen"</button>
+            </div>
+        }
+        .into_any(),
+    }
     }
 }
 

@@ -167,11 +167,16 @@ impl Access {
             }
         }
         // Dazu gehört auch, was andere Geräte über diesen Rechner teilen. Das gibt es
-        // nur, solange er der temporäre Server ist.
-        let last = self.relay.open_until();
-        // Bekommt der Server eine Adresse im lokalen Netz, geht der Zugang zu.
-        // Laufende Downloads werden trotzdem fertig.
-        last.filter(|until| *until > local_time() && self.shares.are_needed())
+        // nur, solange er der temporäre Server ist, und danach, bis die letzten
+        // Downloads fertig sind.
+        let last = if self.shares.are_needed() {
+            self.relay.open_until()
+        } else {
+            // Bekommt der Server eine Adresse im lokalen Netz, geht der Zugang für
+            // Eigenes zu. Laufende Downloads werden trotzdem fertig.
+            self.relay.closing_until()
+        };
+        last.filter(|until| *until > local_time())
     }
 
     fn offer(&self, share: Approved) -> bool {
@@ -242,7 +247,8 @@ impl Running {
                 *open = port;
                 is_new
             });
-            let access = door.as_ref().map(Door::describe);
+            let is_needed = self.access.shares.are_needed();
+            let access = door.as_ref().filter(|_| is_needed).map(Door::describe);
             self.access.shares.show_access(access);
             tokio::select! {
                 changed = overview.changed() => if changed.is_err() { return },
