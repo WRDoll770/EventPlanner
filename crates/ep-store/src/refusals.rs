@@ -48,7 +48,7 @@ impl Store {
     pub async fn refusal_of(&self, entry: Digest) -> Result<Option<Refusal>, StoreError> {
         let row = sqlx::query("SELECT * FROM refusals WHERE entry = ?")
             .bind(entry.as_slice())
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *self.pool.acquire().await?)
             .await?;
         Ok(row
             .as_ref()

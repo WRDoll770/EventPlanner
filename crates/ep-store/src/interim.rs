@@ -77,7 +77,7 @@ impl Store {
         })?;
         sqlx::query("VACUUM INTO ?")
             .bind(target)
-            .execute(&self.pool)
+            .execute(&mut *self.pool.acquire().await?)
             .await?;
         let store = Store::open(&partial).await?;
         let mut transaction = store.write().await?;
@@ -113,13 +113,13 @@ impl Store {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'interim_start')",
         )
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *self.pool.acquire().await?)
         .await?;
         if !exists {
             return Ok(None);
         }
         let number = sqlx::query_scalar("SELECT number FROM interim_start")
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *self.pool.acquire().await?)
             .await?;
         Ok(Some(from_sql(number)))
     }

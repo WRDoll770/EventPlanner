@@ -98,7 +98,7 @@ impl Store {
             "SELECT id, name, deleted, coalesce(blocked, 0) AS is_blocked
              FROM accounts LEFT JOIN local_logins ON account = id",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.pool.acquire().await?)
         .await?
         .iter()
         .map(|row| {
@@ -182,7 +182,7 @@ impl Store {
         )
         .bind(before.unwrap_or(i64::MAX))
         .bind(limit)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.pool.acquire().await?)
         .await?
         .iter()
         .map(|row| {
@@ -269,7 +269,7 @@ impl Store {
         let blocked: Option<bool> =
             sqlx::query_scalar("SELECT blocked FROM local_logins WHERE account = ?")
                 .bind(id_blob(account))
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *self.pool.acquire().await?)
                 .await?;
         Ok(blocked.unwrap_or(false))
     }

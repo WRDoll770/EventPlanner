@@ -245,7 +245,7 @@ mod tests {
         let mut found: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
         )
-        .fetch_all(&store.pool)
+        .fetch_all(&mut *store.pool.acquire().await.unwrap())
         .await
         .unwrap();
         found.sort_unstable();

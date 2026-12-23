@@ -27,7 +27,7 @@ impl Store {
     pub(crate) async fn write(&self) -> Result<Write, sqlx::Error> {
         let turn = self.writer.clone().lock_owned().await;
         Ok(Write {
-            transaction: self.pool.begin_with("BEGIN IMMEDIATE").await?,
+            transaction: self.pool.begin_immediate().await?,
             _turn: turn,
             saved: self.saved.clone(),
         })
