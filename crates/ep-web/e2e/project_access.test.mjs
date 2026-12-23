@@ -123,6 +123,42 @@ scenario("Einzelne Rechte ersetzen in einem Projekt die allgemeinen", async (too
   await projectLink(alex, "Hafenkonzert").waitFor();
 }, { serve: serveApp });
 
+scenario("Für Dateien im Chat zählt das Recht im Projekt, in Direktnachrichten das allgemeine", async (tools) => {
+  const { kim, alex } = await start(tools, [["Alex", ["read_projects", "read_chat", "read_direct", "download_files"]]]);
+  await openAccess(kim, "Stadtfest");
+  await kim.getByText("Einzelne Rechte von Alex").click();
+  await turn(row(kim, "Alex"), "Dateien herunterladen", false);
+
+  const send = async (name) => {
+    await kim.locator("input[type=file]:not([accept])")
+      .setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from("Tor 3") });
+    await button(kim, "Senden").click();
+    await button(kim, `Ansehen: ${name}`).waitFor();
+  };
+  await kim.getByRole("navigation", { name: "Bereiche des Projekts" }).getByRole("link", { name: "Chat" }).click();
+  await send("Projekt.txt");
+  await nav(kim, /^Chat/);
+  await kim.getByLabel("Neue Direktnachricht an").selectOption({ label: "Alex" });
+  await send("Direkt.txt");
+
+  const dialog = alex.getByRole("dialog", { name: "Datei ansehen" });
+  const missing = dialog.getByText("Zum Herunterladen fehlt dir das Recht „Dateien herunterladen“.");
+  await projectLink(alex, "Stadtfest").click();
+  await alex.getByRole("navigation", { name: "Bereiche des Projekts" }).getByRole("link", { name: "Chat" }).click();
+  await button(alex, "Ansehen: Projekt.txt").click();
+  await dialog.getByText("Tor 3").waitFor();
+  await missing.waitFor();
+  assert.equal(await dialog.getByRole("link").count(), 0);
+  await button(dialog, "Schließen").click();
+
+  await nav(alex, /^Chat/);
+  await alex.getByRole("main").getByRole("link", { name: /^Kim/ }).click();
+  await button(alex, "Ansehen: Direkt.txt").click();
+  await dialog.getByText("Tor 3").waitFor();
+  await dialog.getByRole("link", { name: "Herunterladen: Direkt.txt" }).waitFor();
+  assert.equal(await missing.count(), 0);
+}, { serve: serveApp });
+
 scenario("Wer ein Projekt anlegt, ist dort Owner", async (tools) => {
   const { alex } = await start(tools, [["Alex", ["read_projects", "edit_projects"]]]);
   await projectLink(alex, "Stadtfest").click();
