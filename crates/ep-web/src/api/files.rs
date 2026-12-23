@@ -152,9 +152,15 @@ fn from_app(content: Result<ArrayBuffer, StoreError>) -> Result<ArrayBuffer, Api
 async fn load(path: &str) -> Result<ArrayBuffer, ApiError> {
     let unreachable = |_: JsValue| ApiError::Unreachable;
     let server = servers::current();
-    let response = fetch(server.as_deref(), "GET", path, None, TRANSFER_TIMEOUT_MILLIS)
-        .await
-        .map_err(unreachable)?;
+    let response = fetch(
+        server.as_deref(),
+        "GET",
+        path,
+        None,
+        TRANSFER_TIMEOUT_MILLIS,
+    )
+    .await
+    .map_err(unreachable)?;
     if !response.ok() {
         let answer = read_json(&response).await.map_err(unreachable)?;
         return Err(accept(answer).err().unwrap_or(ApiError::Unreachable));

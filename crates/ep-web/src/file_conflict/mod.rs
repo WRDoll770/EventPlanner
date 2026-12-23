@@ -6,7 +6,7 @@ mod versions;
 use std::{collections::BTreeMap, sync::Arc};
 
 use ep_compare::{Text, TextError};
-use ep_core::{Choice, Id, ObjectRef};
+use ep_core::{Choice, Id, ObjectRef, Permission};
 use ep_web_store::new_id;
 use js_sys::Uint8Array;
 use leptos::{prelude::*, task::spawn_local};
@@ -21,6 +21,7 @@ use crate::{
     files::{Download, obstacle},
     format::file_size,
     labels::time_text,
+    rights::may,
     route::Route,
     session::{Connection, use_session},
     state::{AppState, Data, app_state},
@@ -115,6 +116,7 @@ fn OpenConflict(file: ObjectRef, conflict: Signal<Option<FileConflict>>) -> impl
         })
     });
     let versions = Memo::new(move |_| conflict.get().map_or(Vec::new(), |one| one.versions));
+    let may_write = may(Permission::WriteFiles);
     let saving = RwSignal::new(false);
     let answer = Callback::new(move |answer: Answer| {
         if saving.get_untracked() {
@@ -153,7 +155,7 @@ fn OpenConflict(file: ObjectRef, conflict: Signal<Option<FileConflict>>) -> impl
                     <button
                         type="button"
                         class="button"
-                        disabled=saving
+                        disabled=move || saving.get() || !may_write.get()
                         on:click=move |_| answer.run(Answer::All(all.clone()))
                     >
                         {label}
@@ -162,6 +164,15 @@ fn OpenConflict(file: ObjectRef, conflict: Signal<Option<FileConflict>>) -> impl
                         {text}
                         " Wer nur für die alte Datei eine Freigabe hat, sieht die neue nicht."
                     </p>
+                    <Show when=move || !may_write.get()>
+                        <p class="hint">
+                            {format!(
+                                "Eine neue Datei anlegen darfst du nicht. Dafür fehlt dir das Recht \
+                                 „{}“. Ein Admin kann es dir geben.",
+                                Permission::WriteFiles,
+                            )}
+                        </p>
+                    </Show>
                 </div>
             }
         })
@@ -313,6 +324,8 @@ impl Answer {
 #[component]
 fn Compared(file: ObjectRef, versions: Memo<Vec<Version>>) -> impl IntoView {
     let session = use_session();
+    // So prüft es auch der Server, bevor er eine Fassung herausgibt.
+    let may_load = may(Permission::DownloadFiles);
     let loaded = RwSignal::new(BTreeMap::<Id, Loaded>::new());
     let chosen = RwSignal::new((None::<Id>, None::<Id>));
     let attempts = RwSignal::new(0);
@@ -328,8 +341,8 @@ fn Compared(file: ObjectRef, versions: Memo<Vec<Version>>) -> impl IntoView {
     });
     Effect::new(move |_| {
         attempts.track();
-        let is_online = session.connection.get() == Connection::Online;
-        let Some((left, right)) = pair.get().filter(|_| is_online) else {
+        let can_load = session.connection.get() == Connection::Online && may_load.get();
+        let Some((left, right)) = pair.get().filter(|_| can_load) else {
             return;
         };
         for version in [left, right] {
@@ -396,7 +409,9 @@ fn Compared(file: ObjectRef, versions: Memo<Vec<Version>>) -> impl IntoView {
                         <span>{format!("+ Rechts: {}, {}", right.person, time_text(right.time))}</span>
                     </p>
                 };
-                Some(match compare(&left, &right, &loaded.read(), session.connection.get()) {
+                Some(match
+                    compare(&left, &right, &loaded.read(), session.connection.get(), may_load.get())
+                 {
                     Ok(difference) => view! { {sides} <TextView difference /> }.into_any(),
                     Err(Missing::Reason(text)) => {
                         view! { <p role="status" class="soft">{text}</p> }.into_any()
@@ -437,11 +452,18 @@ fn compare(
     right: &Version,
     loaded: &BTreeMap<Id, Loaded>,
     connection: Connection,
+    may_load: bool,
 ) -> Result<Arc<Difference>, Missing> {
     const DOWNLOAD: &str = "Lade die Fassungen herunter, um sie zu vergleichen.";
     let reason = |text: String| Err(Missing::Reason(text));
     if left.content == right.content {
         return reason("Beide Fassungen sind genau gleich.".to_owned());
+    }
+    if !may_load {
+        return reason(format!(
+            "Zum Vergleichen fehlt dir das Recht „{}“. Ein Admin kann es dir geben.",
+            Permission::DownloadFiles
+        ));
     }
     if too_large(left) || too_large(right) {
         let largest = Text::MAX_BYTES / (1024 * 1024);
