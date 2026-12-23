@@ -11,6 +11,32 @@ pub struct TempServer {
     pub devices: Vec<LocalDevice>,
     pub website: LanWebsite,
     pub bridge: BridgeState,
+    #[serde(default)]
+    pub carried: CarriedShares,
+}
+
+/// Tempshares anderer Geräte, die über das Internet dieses Geräts laufen sollen oder
+/// schon laufen.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CarriedShares {
+    pub shares: Vec<CarriedShare>,
+    /// So viele Bytes gingen dafür schon über dieses Gerät.
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CarriedShare {
+    pub device: String,
+    pub id: String,
+    /// Name der Person nach dem Ausweis des Geräts.
+    pub name: String,
+    pub files: u32,
+    /// Alle Dateien zusammen. So viel kostet jeder, der alles lädt.
+    pub size: u64,
+    /// `None`, solange die Person noch entscheiden muss.
+    pub allowed: Option<bool>,
 }
 
 /// Wie dieses Gerät mit einem anderen zusammenarbeitet, wenn nur eines von beiden den

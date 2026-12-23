@@ -6,6 +6,7 @@
 //! `docs/TEMPORAERER-SERVER.md`.
 
 use std::{
+    collections::BTreeMap,
     convert::Infallible,
     fs,
     net::{Ipv4Addr, SocketAddr},
@@ -18,39 +19,42 @@ use std::{
 };
 
 use ep_core::{
-    AccountName, Contact, Id, JoinState, SwitchTimes, WallTime, temporary_server_should_run,
+    AccountName, Contact, Id, JoinState, OnlineConsent, OnlineRequest, SwitchTimes, WallTime,
+    temporary_server_should_run,
 };
 use ep_discovery::{
     Errand, Guest, Host, Identity, JoinDesk, JoinFailed, JoiningDevice, PcStream, join,
     join_to_share,
 };
 use ep_json::{
-    BridgeState, DeviceDecision, LanWebsite, LocalDevice, LocalDeviceState, TempServerState,
+    BridgeState, CarriedShare, CarriedShares, DeviceDecision, LanWebsite, LocalDevice,
+    LocalDeviceState, TempServerState,
 };
 use ep_store::Store;
 use ep_sync::{
     PublicKey, SecretKey, SignedPass,
     client::{
-        Link, Problem, Status, TempServerShares, Way,
+        Link, OnlineWay, Problem, Status, TempServerShares, Way,
         lan::{BridgeTalk, Lan, LanStatus},
         trusted_servers,
     },
-    join::{Answer, Purpose},
-    lan::{BridgeOrder, BridgeReport},
+    join::{Answer, Purpose, TunnelId},
+    lan::{BridgeOrder, BridgeReport, WishAnswer, WishOf},
 };
 use serde::{Deserialize, Serialize};
 use tokio::{
     sync::{Notify, mpsc, watch},
     task::{JoinHandle, JoinSet, spawn_blocking},
-    time::{Instant, sleep, timeout},
+    time::{Instant, MissedTickBehavior, interval, sleep, timeout},
 };
 
 use crate::{
     AppError, LocalNetwork, WebFiles,
-    bridge::{FromPc, PcBridge, ToPc},
+    bridge::{Cargo, FromPc, PcBridge, ToPc, ToShare},
     guest_shares::GuestShares,
     lan_website::{self, Room},
     saved::write_private,
+    traffic::Traffic,
     workspace::local_time,
 };
 
@@ -69,6 +73,8 @@ const FORGET_AFTER_MS: u64 = 10 * 60 * 1000;
 const TALK_AHEAD: usize = 16;
 /// So viele Leitungen reicht eine Brücke höchstens gleichzeitig weiter.
 const MAX_CARRIED: usize = 256;
+/// So oft erfährt die Person an der Brücke, wie viel schon übertragen ist.
+const SHOW_TRAFFIC_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TempServerOverview {
@@ -77,6 +83,7 @@ pub struct TempServerOverview {
     pub devices: Vec<JoiningDevice>,
     pub website: LanWebsite,
     pub bridge: BridgeState,
+    pub carried: CarriedShares,
 }
 
 impl From<TempServerOverview> for ep_json::TempServer {
@@ -98,6 +105,7 @@ impl From<TempServerOverview> for ep_json::TempServer {
                 .collect(),
             website: overview.website,
             bridge: overview.bridge,
+            carried: overview.carried,
         }
     }
 }
@@ -134,6 +142,7 @@ pub struct TempServer {
     ask: Arc<Notify>,
     main_server: watch::Receiver<Status>,
     helping: Arc<watch::Sender<Helping>>,
+    traffic: Arc<Traffic>,
     task: JoinHandle<()>,
 }
 
@@ -144,6 +153,7 @@ impl TempServer {
         let ask = Arc::new(Notify::new());
         let (sender, status) = watch::channel(TempServerState::default());
         let helping = Arc::new(watch::Sender::new(Helping::default()));
+        let traffic = Arc::new(Traffic::default());
         let main_server = setup.main_server.clone();
         let runner = Runner {
             store: setup.store,
@@ -153,6 +163,7 @@ impl TempServer {
             network: setup.network,
             detour: setup.detour,
             helping: Arc::clone(&helping),
+            traffic: Arc::clone(&traffic),
             pc_seen_at: AtomicU64::new(0),
             times: setup.times,
             website: setup.website,
@@ -173,6 +184,7 @@ impl TempServer {
             ask,
             main_server,
             helping,
+            traffic,
             task: tokio::spawn(async move {
                 tokio::join!(
                     runner.run(),
@@ -193,6 +205,7 @@ impl TempServer {
             devices: self.desk.list.devices(),
             website: self.room.overview(),
             bridge: helping.state(&main_server),
+            carried: helping.carried(),
         }
     }
 
@@ -223,8 +236,18 @@ impl TempServer {
 
     /// Dürfen andere Geräte über dieses zum Hauptserver?
     pub fn allow_bridge(&self, allowed: bool) {
+        self.helping.send_modify(|helping| {
+            if helping.allow(Some(allowed)) {
+                self.traffic.forget_file_bytes();
+            }
+        });
+    }
+
+    /// Darf das Gerät `device` seinen Tempshare `share` über dieses online anbieten? Gibt
+    /// es ihn nicht mehr, ändert das nichts.
+    pub fn allow_share(&self, device: Id, share: Id, allowed: bool) {
         self.helping
-            .send_modify(|helping| helping.allowed = Some(allowed));
+            .send_if_modified(|helping| helping.online.answer(device, share, allowed));
     }
 
     /// Lädt gerade jemand Dateien, die ein anderes Gerät über diesen PC teilt?
@@ -252,6 +275,12 @@ struct Helping {
     allowed: Option<bool>,
     /// Wem das Gerät gehört, das gerade weiterleitet.
     through: Option<String>,
+    /// Welche Tempshares anderer die Person hier erlaubt.
+    online: OnlineConsent,
+    /// Wem die Geräte darin gehören.
+    names: BTreeMap<Id, String>,
+    /// So viele Bytes gingen dafür schon über dieses Gerät.
+    file_bytes: u64,
 }
 
 /// Wie nah dieses Gerät dem temporären Server ist.
@@ -267,6 +296,56 @@ enum Nearness {
 }
 
 impl Helping {
+    /// Ein neues Ja gilt noch für keinen Tempshare. Liefert, ob sich etwas ändert.
+    fn allow(&mut self, allowed: Option<bool>) -> bool {
+        let is_new = self.allowed != allowed;
+        if is_new {
+            self.online.clear();
+            self.file_bytes = 0;
+        }
+        self.allowed = allowed;
+        is_new
+    }
+
+    fn set_wishes(&mut self, wishes: Vec<WishOf>) {
+        let requests = wishes
+            .iter()
+            .map(|WishOf { device, wish, .. }| OnlineRequest {
+                device: *device,
+                id: wish.id,
+                files: wish.files,
+                size: wish.size,
+            });
+        self.online.set_requests(requests.collect());
+        self.names = wishes.into_iter().map(|of| (of.device, of.name)).collect();
+    }
+
+    fn answers(&self) -> Vec<WishAnswer> {
+        let answers = self.online.requests().filter_map(|(request, answer)| {
+            Some(WishAnswer {
+                id: request.id,
+                allowed: answer?,
+            })
+        });
+        answers.collect()
+    }
+
+    fn carried(&self) -> CarriedShares {
+        let requests = self.online.requests();
+        let shares = requests.map(|(request, allowed)| CarriedShare {
+            device: request.device.to_string(),
+            id: request.id.to_string(),
+            name: self.names.get(&request.device).cloned().unwrap_or_default(),
+            files: request.files,
+            size: request.size,
+            allowed,
+        });
+        CarriedShares {
+            shares: shares.collect(),
+            bytes: self.file_bytes,
+        }
+    }
+
     fn state(&self, main_server: &Status) -> BridgeState {
         if !matches!(main_server.link, Link::Online) {
             return BridgeState::Unused;
@@ -452,6 +531,8 @@ enum Role {
         valid_for: Duration,
         may_let_browsers_in: bool,
         may_share: bool,
+        /// Name der Person an diesem PC.
+        name: AccountName,
     },
     /// Es arbeitet über den PC.
     Guest(Lan, SignedPass),
@@ -477,13 +558,31 @@ impl AtPc<'_> {
         helping.send_modify(|helping| helping.through = through);
         self.runner.detour.send_replace(way);
     }
+
+    /// Über welches Gerät Tempshares online gehen können, und was dort erlaubt ist.
+    fn set_online(
+        &self,
+        through: Option<String>,
+        answers: Vec<WishAnswer>,
+        way: impl FnOnce() -> Arc<dyn Way>,
+    ) {
+        let answers = answers.into_iter();
+        let online = through.map(|name| OnlineWay {
+            name,
+            way: way(),
+            answers: answers.map(|answer| (answer.id, answer.allowed)).collect(),
+        });
+        self.runner.shares.set_online(online);
+    }
 }
 
 impl Drop for AtPc<'_> {
     fn drop(&mut self) {
         self.runner.detour.send_replace(None);
+        self.runner.shares.set_online(None);
         self.runner.helping.send_modify(|helping| {
             helping.through = None;
+            helping.set_wishes(Vec::new());
             helping.pc = Nearness::Unknown;
         });
         self.runner.saw_pc();
@@ -498,6 +597,7 @@ struct Runner {
     network: Arc<dyn LocalNetwork>,
     detour: watch::Sender<Option<Arc<dyn Way>>>,
     helping: Arc<watch::Sender<Helping>>,
+    traffic: Arc<Traffic>,
     /// Wann dieses Gerät den PC zuletzt gesehen hat, nach der eigenen Uhr. Die läuft
     /// auch weiter, während der Rechner schläft.
     pc_seen_at: AtomicU64,
@@ -529,9 +629,10 @@ impl Runner {
                         valid_for,
                         may_let_browsers_in,
                         may_share,
+                        name,
                     },
                 ))) => {
-                    let hosting = self.host(lan, &servers, may_let_browsers_in, may_share);
+                    let hosting = self.host(lan, &servers, may_let_browsers_in, may_share, &name);
                     let hosting = timeout(valid_for, hosting);
                     let failure = tokio::select! {
                         ended = hosting => ended.ok(),
@@ -635,7 +736,7 @@ impl Runner {
                         )) => {
                             self.saw_pc();
                             if allowed == Some(true) {
-                                self.helping.send_modify(|now| now.allowed = Some(false));
+                                self.helping.send_if_modified(|now| now.allow(Some(false)));
                             }
                             Nearness::Seen
                         }
@@ -675,8 +776,13 @@ impl Runner {
         let now = local_time().as_unix_millis();
         let seen_at = self.pc_seen_at.load(Ordering::Relaxed);
         if now.abs_diff(seen_at) > FORGET_AFTER_MS {
-            self.helping
-                .send_if_modified(|helping| helping.allowed.take().is_some());
+            self.helping.send_if_modified(|helping| {
+                let is_new = helping.allow(None);
+                if is_new {
+                    self.traffic.forget_file_bytes();
+                }
+                is_new
+            });
         }
     }
 
@@ -710,6 +816,7 @@ impl Runner {
                 valid_for: Duration::from_millis(left),
                 may_let_browsers_in: pass.reads_projects(),
                 may_share: pass.may_share_temporarily(),
+                name: pass.name,
             }
         } else {
             Role::Guest(lan, signed)
@@ -725,6 +832,7 @@ impl Runner {
         servers: &[PublicKey],
         may_let_browsers_in: bool,
         may_share: bool,
+        name: &AccountName,
     ) -> String {
         let identity = match Identity::from_secret_key(&self.key) {
             Ok(identity) => identity,
@@ -748,6 +856,8 @@ impl Runner {
 
         let bridge = PcBridge::new();
         let mut through = bridge.through();
+        let mut online = bridge.online();
+        let mut wishes = Vec::new();
         let at_pc = AtPc { runner: self };
         let (sender, mut guests) = mpsc::channel(8);
         let revision = Arc::new(watch::Sender::new(0));
@@ -794,6 +904,17 @@ impl Runner {
                     let name = through.borrow_and_update().clone();
                     let bridge = bridge.clone();
                     at_pc.set_way(name, || Arc::new(FromPc { bridge, own }));
+                }
+                () = news(&mut online) => {
+                    let (through, answers) = online.borrow_and_update().of(own);
+                    let bridge = bridge.clone();
+                    at_pc.set_online(through, answers, || {
+                        Arc::new(ToShare(FromPc { bridge, own }))
+                    });
+                }
+                new = self.shares.wishes_changed(&wishes) => {
+                    bridge.set_wishes(own, name.as_str().to_owned(), new.clone());
+                    wishes = new;
                 }
                 () = news(&mut changes) => (self.on_change)(true),
                 Some(_) = running.join_next() => {}
@@ -1006,7 +1127,18 @@ impl Runner {
         self.forget_old_answer();
         let at_pc = AtPc { runner: self };
         self.set_nearness(Nearness::Connected);
-        let (reports, outgoing) = mpsc::channel(TALK_AHEAD);
+        let (sender, outgoing) = mpsc::channel(TALK_AHEAD);
+        // Beides läuft in derselben Aufgabe. Wartete sie hier auf Platz, ginge auch nichts
+        // mehr hinaus.
+        let (reports, mut waiting) = mpsc::unbounded_channel();
+        let mut reporting = std::pin::pin!(async move {
+            while let Some(report) = waiting.recv().await {
+                if sender.send(report).await.is_err() {
+                    break;
+                }
+            }
+            std::future::pending::<()>().await;
+        });
         let (incoming, mut orders) = mpsc::channel(TALK_AHEAD);
         let talk = BridgeTalk { outgoing, incoming };
         let mut main_server = self.main_server.clone();
@@ -1014,6 +1146,11 @@ impl Runner {
         let mut reaches_server = false;
         // Was der PC zuletzt gehört hat. `None`, solange er keine Brücke kennt.
         let mut told = None;
+        // Kennt der PC Tempshares über die Brücke? Dann was er zuletzt gehört hat.
+        let mut wishes = None;
+        let mut answers = Vec::new();
+        let mut look_at_traffic = interval(SHOW_TRAFFIC_EVERY);
+        look_at_traffic.set_missed_tick_behavior(MissedTickBehavior::Delay);
         // Endet diese Funktion, enden damit auch alle Leitungen.
         let mut carrying = JoinSet::new();
         let status = watch::Sender::new(LanStatus::default());
@@ -1028,18 +1165,39 @@ impl Runner {
                     reaches_server = is_direct(&status);
                 }
             }
-            let may_carry = helping.borrow_and_update().allowed == Some(true);
+            let (may_carry, new_answers) = {
+                let helping = helping.borrow_and_update();
+                (helping.allowed == Some(true), helping.answers())
+            };
+            if answers != new_answers {
+                let _ = reports.send(BridgeReport::Answers(new_answers.clone()));
+                answers = new_answers;
+            }
             let is_ready = reaches_server && may_carry;
             if told.is_some_and(|told| told != is_ready) {
-                if reports.try_send(BridgeReport::Ready(is_ready)).is_ok() {
-                    told = Some(is_ready);
-                }
+                let _ = reports.send(BridgeReport::Ready(is_ready));
+                told = Some(is_ready);
                 if !is_ready {
                     carrying.abort_all();
                 }
             }
             tokio::select! {
                 _ = &mut following => return,
+                () = &mut reporting => {}
+                _ = look_at_traffic.tick() => {
+                    let bytes = self.traffic.file_bytes();
+                    self.helping.send_if_modified(|helping| {
+                        let is_new = helping.file_bytes != bytes;
+                        helping.file_bytes = bytes;
+                        is_new
+                    });
+                }
+                new = self.shares.wishes_changed(wishes.as_deref().unwrap_or_default()),
+                    if wishes.is_some() =>
+                {
+                    let _ = reports.send(BridgeReport::Wishes(new.clone()));
+                    wishes = Some(new);
+                }
                 () = news(&mut main_server) => {}
                 () = news(&mut helping) => {}
                 Some(order) = orders.recv() => match order {
@@ -1048,13 +1206,22 @@ impl Runner {
                         told.get_or_insert(false);
                         at_pc.set_way(name, || Arc::new(to_pc.clone()));
                     }
-                    BridgeOrder::Open { tunnel, server } => {
-                        let (to_pc, reports) = (to_pc.clone(), reports.clone());
-                        let direct = self.network.way();
+                    BridgeOrder::Online { through, answers } => {
+                        wishes.get_or_insert_default();
+                        at_pc.set_online(through, answers, || Arc::new(ToShare(to_pc.clone())));
+                    }
+                    BridgeOrder::Wishes(new) => {
+                        self.helping.send_modify(|helping| helping.set_wishes(new));
+                        // Er hat vielleicht vergessen, was die Person schon gesagt hat.
+                        answers.clear();
+                    }
+                    order @ (BridgeOrder::Open { .. } | BridgeOrder::OpenToShare { .. }) => {
                         let can_carry = is_ready && carrying.len() < MAX_CARRIED;
+                        let carried = self.carry(to_pc.clone(), order, can_carry);
+                        let reports = reports.clone();
                         carrying.spawn(async move {
-                            if !can_carry || !to_pc.carry(&*direct, tunnel, &server).await {
-                                let _ = reports.send(BridgeReport::Failed(tunnel)).await;
+                            if let Err(tunnel) = carried.await {
+                                let _ = reports.send(BridgeReport::Failed(tunnel));
                             }
                         });
                     }
@@ -1067,6 +1234,42 @@ impl Runner {
                         (self.on_change)(true);
                     }
                 }
+            }
+        }
+    }
+
+    /// Führt einen Auftrag der Brücke aus, bis die Leitung endet oder die Person ihn nicht
+    /// mehr erlaubt. `Err` heißt, dass es gar nicht erst ging.
+    fn carry(
+        &self,
+        to_pc: ToPc,
+        order: BridgeOrder,
+        can_carry: bool,
+    ) -> impl Future<Output = Result<(), TunnelId>> + Send + use<> {
+        let direct = self.network.way();
+        let traffic = Arc::clone(&self.traffic);
+        let mut helping = self.helping.subscribe();
+        async move {
+            let (tunnel, server, device) = match order {
+                BridgeOrder::Open { tunnel, server } => (tunnel, server, None),
+                BridgeOrder::OpenToShare {
+                    tunnel,
+                    server,
+                    device,
+                } => (tunnel, server, Some(device)),
+                _ => return Ok(()),
+            };
+            let is_allowed =
+                |helping: &Helping| device.is_none_or(|device| helping.online.allows(device));
+            if !can_carry || !is_allowed(&helping.borrow()) {
+                return Err(tunnel);
+            }
+            let cargo = device.map_or(Cargo::Sync, |_| Cargo::Files);
+            tokio::select! {
+                is_done = to_pc.carry(&*direct, tunnel, &server, cargo, &traffic) => {
+                    if is_done { Ok(()) } else { Err(tunnel) }
+                }
+                _ = helping.wait_for(|now| !is_allowed(now)) => Err(tunnel),
             }
         }
     }
@@ -1130,10 +1333,11 @@ async fn serve(guest: Guest, lan: Lan, revision: Arc<watch::Sender<u64>>, bridge
             let name = pass.name.as_str().to_owned();
             tokio::select! {
                 _ = lan.serve(stream, &pass, &revision, talk) => {}
-                () = bridge.attend(device, name, orders, reports) => {}
+                () = bridge.attend(device, name, version, orders, reports) => {}
             }
         }
         Purpose::Reach(server) => bridge.reach(device, &server, stream).await,
+        Purpose::ReachToShare(server) => bridge.reach_to_share(device, &server, stream).await,
         Purpose::Carry(tunnel) => bridge.deliver(device, tunnel, stream),
         // Das Teilen läuft schon vorher eigene Wege, und Unbekanntes lehnt der Beitritt ab.
         Purpose::TempShare | Purpose::Unknown => {}

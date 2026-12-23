@@ -2,7 +2,7 @@
 //! verlangten Teile direkt von der Festplatte.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     error::Error,
     fmt,
     fs::{File, Metadata},
@@ -23,10 +23,11 @@ use tokio::{
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use super::{
-    BadAddress, MIN_PAUSE, Problem,
+    BadAddress, DIRECT_EVERY, MIN_PAUSE, Problem,
     address::Address,
-    connection::{SETUP_TIMEOUT, SILENCE_TIMEOUT, Socket, connect, now},
+    connection::{SETUP_TIMEOUT, SILENCE_TIMEOUT, Socket, connect_over, is_answering, now},
     random_bytes,
+    way::{OnlineWay, Way},
 };
 use crate::{
     Fault, Retry,
@@ -71,6 +72,8 @@ struct Shared {
     /// Vorhanden, solange es einen temporären Server gibt. Dorthin geht, was die
     /// Person verlängert.
     temp_server: Mutex<Option<mpsc::UnboundedSender<Extension>>>,
+    /// Vorhanden, solange sich Dateien über ein anderes Gerät online anbieten lassen.
+    online: watch::Sender<Option<OnlineWay>>,
 }
 
 struct Extension {
@@ -104,8 +107,9 @@ enum Nudge {
 
 impl ShareClient {
     /// Verbindet sich erst, wenn es etwas zu teilen gibt. `session` ist das
-    /// Cookie der Anmeldung in der Form `name=wert`.
-    pub fn start(address: &str, session: String) -> Result<Self, BadAddress> {
+    /// Cookie der Anmeldung in der Form `name=wert`, `direct` der eigene Weg zum
+    /// Hauptserver. Er geht immer vor.
+    pub fn start(address: &str, session: String, direct: Arc<dyn Way>) -> Result<Self, BadAddress> {
         let server = Mutex::new(address.to_owned());
         let address = watch::Sender::new(Address::with_path(address, PATH)?);
         let shared = Arc::new(Shared {
@@ -116,11 +120,14 @@ impl ShareClient {
             }),
             files: Mutex::default(),
             temp_server: Mutex::default(),
+            online: watch::Sender::new(None),
         });
         let (nudges, receiver) = mpsc::unbounded_channel();
         let runner = Runner {
             shared: Arc::clone(&shared),
             address: address.subscribe(),
+            online: shared.online.subscribe(),
+            direct,
             session,
             nudges: receiver,
         };
@@ -209,6 +216,14 @@ impl ShareClient {
         }
         let duration_ms = millis(duration);
         self.nudge(Nudge::Send(DeviceMessage::Extend { link, duration_ms }));
+    }
+
+    /// Bittet die Person an dem Gerät mit Internet, diesen Tempshare online anbieten zu
+    /// dürfen. Ihre Antwort steht danach in [`Share::online`].
+    pub fn ask_online(&self, link: Link) {
+        let id = Id::from_u128(u128::from_ne_bytes(random_bytes()));
+        self.shared
+            .update(|overview| overview.shares.ask_online(link, id));
     }
 
     /// Beendet das Teilen, falls es noch läuft, und nimmt es aus der Liste.
@@ -542,8 +557,17 @@ enum End {
 struct Runner {
     shared: Arc<Shared>,
     address: watch::Receiver<Address>,
+    online: watch::Receiver<Option<OnlineWay>>,
+    direct: Arc<dyn Way>,
     session: String,
     nudges: mpsc::UnboundedReceiver<Nudge>,
+}
+
+/// Der Weg einer Verbindung zum Hauptserver.
+enum Route {
+    Direct,
+    /// Über ein anderes Gerät. Dort hat die Person nur diese Tempshares erlaubt.
+    Detour(HashSet<Link>),
 }
 
 impl Runner {
@@ -578,6 +602,8 @@ impl Runner {
                 () = sleep(pause) => {}
                 _ = self.nudges.recv() => sleep(MIN_PAUSE).await,
                 Ok(()) = self.address.changed() => {}
+                // Vielleicht geht es jetzt über ein anderes Gerät.
+                Ok(()) = self.online.changed() => {}
             }
         }
     }
@@ -585,6 +611,7 @@ impl Runner {
     fn disconnected(&self, end: End) {
         self.shared.update(|overview| {
             overview.is_connected = false;
+            overview.is_detour = false;
             overview.is_broken = !matches!(end, End::NothingToDo);
             overview.problem = None;
             if let End::Problem(Problem::NotSignedIn | Problem::Fault(Fault::NotSignedIn)) = end {
@@ -602,15 +629,14 @@ impl Runner {
     /// Verbindet und bedient den Server, bis die Verbindung endet.
     async fn connect(&mut self, retry: &mut Retry) -> Result<End, Problem> {
         let address = self.address.borrow_and_update().clone();
-        let socket = timeout(SETUP_TIMEOUT, connect(&address, &self.session))
-            .await
-            .map_err(|_| Problem::Lost)??;
+        let (socket, mut route) = self.open(&address).await?;
+        let is_detour = matches!(route, Route::Detour(_));
         let (sink, mut stream) = socket.split();
         let (messages, waiting_messages) = mpsc::unbounded_channel();
         let (parts, waiting_parts) = mpsc::channel(READY_PARTS);
         let mut answers = Answers {
             shared: Arc::clone(&self.shared),
-            peer: Peer::MainServer,
+            peer: Peer::MainServer { is_detour },
             messages,
             parts,
             permits: Arc::new(Semaphore::new(READS_AT_ONCE)),
@@ -619,19 +645,33 @@ impl Runner {
         // Alles, was bis hierher wartet, steckt schon in der Begrüßung.
         while self.nudges.try_recv().is_ok() {}
         self.shared.update(|overview| {
-            for message in overview.shares.greeting(now()) {
+            let shares = &mut overview.shares;
+            let greeting = match &route {
+                Route::Direct => shares.greeting(now()),
+                Route::Detour(allowed) => {
+                    let mut messages = shares.take_ends();
+                    let offers = allowed.iter().filter_map(|link| shares.offer(*link, now()));
+                    messages.extend(offers);
+                    messages
+                }
+            };
+            for message in greeting {
                 answers.send(&message);
             }
             overview.is_connected = true;
+            overview.is_detour = is_detour;
             overview.is_broken = false;
             overview.problem = None;
         });
         // Senden und Empfangen laufen unabhängig, sonst könnten sich App und
         // Server bei vollen Puffern gegenseitig sperren.
         let mut sending = pin!(send_all(sink, waiting_messages, waiting_parts));
+        let direct = Arc::clone(&self.direct);
         let end = tokio::select! {
-            end = self.serve(&mut stream, &mut answers, retry) => end?,
+            end = self.serve(&mut stream, &mut answers, &mut route, retry) => end?,
             () = &mut sending => return Err(Problem::Lost),
+            // Ab jetzt ohne das andere Gerät. Der Server wartet mit laufenden Downloads.
+            () = until_answering(&*direct, &address), if is_detour => return Err(Problem::Lost),
         };
         // Der Server soll noch erfahren, was die Person beendet hat. Legte die App
         // zuerst auf, während noch etwas zu ihr unterwegs ist, verwürfe Windows das
@@ -646,10 +686,40 @@ impl Runner {
         Ok(end)
     }
 
+    /// Verbindet möglichst direkt. Den Umweg über ein anderes Gerät gibt es nur
+    /// verschlüsselt, und nur für das, was die Person dort erlaubt hat.
+    async fn open(&mut self, address: &Address) -> Result<(Socket, Route), Problem> {
+        let open = async |way: &dyn Way| {
+            timeout(SETUP_TIMEOUT, connect_over(way, address, &self.session))
+                .await
+                .map_err(|_| Problem::Lost)?
+        };
+        let problem = match open(&*self.direct).await {
+            Ok(socket) => return Ok((socket, Route::Direct)),
+            Err(problem) => problem,
+        };
+        let online = self.online.borrow_and_update().clone();
+        let detour = online.filter(|_| address.is_encrypted());
+        let allowed: HashSet<_> = {
+            let overview = self.shared.overview.borrow();
+            overview.shares.allowed_online().into_iter().collect()
+        };
+        match detour {
+            Some(OnlineWay { way, .. })
+                if !allowed.is_empty()
+                    && matches!(problem, Problem::Unreachable(_) | Problem::Lost) =>
+            {
+                Ok((open(&*way).await?, Route::Detour(allowed)))
+            }
+            _ => Err(problem),
+        }
+    }
+
     async fn serve(
         &mut self,
         stream: &mut SplitStream<Socket>,
         answers: &mut Answers,
+        route: &mut Route,
         retry: &mut Retry,
     ) -> Result<End, Problem> {
         let mut deadline = Instant::now() + SILENCE_TIMEOUT;
@@ -673,7 +743,13 @@ impl Runner {
                     deadline = Instant::now() + SILENCE_TIMEOUT;
                 }
                 nudge = self.nudges.recv() => match nudge.ok_or(Problem::Lost)? {
-                    Nudge::Send(message) => answers.send(&message),
+                    Nudge::Send(message) => {
+                        let may_send = matches!(route, Route::Direct)
+                            || self.shared.overview.borrow().shares.may_take_detour(&message);
+                        if may_send {
+                            answers.send(&message);
+                        }
+                    }
                     Nudge::Ended => self.shared.update(|overview| {
                         for message in overview.shares.take_ends() {
                             answers.send(&message);
@@ -687,15 +763,66 @@ impl Runner {
                     self.address.mark_changed();
                     return Err(Problem::Lost);
                 }
+                Ok(()) = self.online.changed() => {
+                    if let Route::Detour(offered) = route
+                        && !self.offer_allowed(offered, answers)
+                    {
+                        retry.reset();
+                        return Err(Problem::Lost);
+                    }
+                }
             }
         }
         Ok(End::NothingToDo)
     }
 }
 
+impl Runner {
+    /// Bietet an, was die Person am anderen Gerät inzwischen erlaubt hat. Liefert `false`,
+    /// wenn sie etwas nicht mehr erlaubt. Dann muss die Verbindung neu beginnen, denn der
+    /// Server darf danach nicht mehr fragen.
+    fn offer_allowed(&self, offered: &mut HashSet<Link>, answers: &Answers) -> bool {
+        let overview = self.shared.overview.borrow();
+        let allowed = overview.shares.allowed_online();
+        let is_running = |link: &&Link| {
+            let share = overview.shares.get(**link);
+            share.is_some_and(|share| !share.is_over())
+        };
+        if offered
+            .iter()
+            .filter(is_running)
+            .any(|link| !allowed.contains(link))
+        {
+            return false;
+        }
+        for link in allowed {
+            if offered.insert(link)
+                && let Some(offer) = overview.shares.offer(link, now())
+            {
+                answers.send(&offer);
+            }
+        }
+        true
+    }
+}
+
+/// Wartet, bis der Hauptserver auf diesem Weg antwortet.
+async fn until_answering(way: &dyn Way, address: &Address) {
+    loop {
+        sleep(DIRECT_EVERY).await;
+        if is_answering(way, address).await {
+            return;
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Peer {
-    MainServer,
+    /// Seine Adresse im lokalen Netz gilt nicht hier, wenn er nur über ein anderes Gerät zu
+    /// erreichen ist.
+    MainServer {
+        is_detour: bool,
+    },
     TempServer,
 }
 
@@ -720,7 +847,8 @@ impl Answers {
         if let ServerMessage::LocalAddress { address } = message {
             let address = address.clone();
             self.shared.update(|overview| match self.peer {
-                Peer::MainServer => overview.local_address = address,
+                Peer::MainServer { is_detour: true } => {}
+                Peer::MainServer { .. } => overview.local_address = address,
                 Peer::TempServer => {
                     overview.temp_server = Some(TempServerAccess::Connected { address });
                 }
@@ -743,7 +871,7 @@ impl Answers {
         }) = *message
         else {
             self.shared.update(|overview| match self.peer {
-                Peer::MainServer => overview.shares.apply(message, now()),
+                Peer::MainServer { .. } => overview.shares.apply(message, now()),
                 Peer::TempServer => overview.shares.apply_temp_server(message, now()),
             });
             return;
@@ -816,7 +944,7 @@ mod tests {
     use tokio::{io::AsyncReadExt, net::TcpListener};
     use tokio_tungstenite::accept_async;
 
-    use super::*;
+    use super::{super::way::Direct, *};
 
     fn chosen(folder: &TempDir, content: &str) -> LocalFile {
         let path = folder.path().join("Plan ä.pdf");
@@ -911,7 +1039,7 @@ mod tests {
         let address = format!("http://{}", listener.local_addr().unwrap());
         let folder = TempDir::new().unwrap();
         let path = chosen(&folder, "x").path;
-        let client = ShareClient::start(&address, "a=b".to_owned()).unwrap();
+        let client = ShareClient::start(&address, "a=b".to_owned(), Arc::new(Direct)).unwrap();
         let chosen = client.choose(vec![path]).await.unwrap();
         let hour = Duration::from_secs(3600);
         let link = client.share(&chosen.id, None, hour).unwrap();
@@ -947,7 +1075,8 @@ mod tests {
         let address = |server: &TcpListener| format!("http://{}", server.local_addr().unwrap());
         let folder = TempDir::new().unwrap();
         let path = chosen(&folder, "x").path;
-        let client = ShareClient::start(&address(&servers[0]), "a=b".to_owned()).unwrap();
+        let client =
+            ShareClient::start(&address(&servers[0]), "a=b".to_owned(), Arc::new(Direct)).unwrap();
         let chosen = client.choose(vec![path]).await.unwrap();
         let hour = Duration::from_secs(3600);
         client.share(&chosen.id, None, hour).unwrap();
@@ -977,7 +1106,8 @@ mod tests {
 
     #[tokio::test]
     async fn direct_access_follows_the_current_server() {
-        let client = ShareClient::start("https://192.168.0.5", "a=b".to_owned()).unwrap();
+        let client =
+            ShareClient::start("https://192.168.0.5", "a=b".to_owned(), Arc::new(Direct)).unwrap();
         let direct = client.direct();
         let mut overview = direct.overview();
         assert!(!direct.are_needed());
@@ -1001,7 +1131,8 @@ mod tests {
     async fn only_the_latest_choice_can_be_shared() {
         let folder = TempDir::new().unwrap();
         let path = chosen(&folder, "x").path;
-        let client = ShareClient::start("http://127.0.0.1:9", "a=b".to_owned()).unwrap();
+        let client =
+            ShareClient::start("http://127.0.0.1:9", "a=b".to_owned(), Arc::new(Direct)).unwrap();
         let hour = Duration::from_secs(3600);
         let share = |id: &str| client.share(id, None, hour);
         assert!(matches!(share(""), Err(ShareError::ChooseAgain)));

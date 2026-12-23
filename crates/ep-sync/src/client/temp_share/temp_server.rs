@@ -21,8 +21,13 @@ use super::{
     Answers, Extension, Nudge, Peer, READS_AT_ONCE, READY_PARTS, SETUP_TIMEOUT, Shared, now,
     send_all,
 };
-use crate::temp_share::{
-    DeviceMessage, Link, ServerMessage, TempServerAccess, lan_times, limits, millis,
+use crate::{
+    client::way::OnlineWay,
+    lan::Wish,
+    temp_share::{
+        DeviceMessage, Link, ServerMessage, ShareOverview, TempServerAccess, lan_times, limits,
+        millis,
+    },
 };
 
 /// Nur der Form halber, denn die Verbindung steht schon.
@@ -130,6 +135,41 @@ impl TempServerShares {
                         .update(|overview| overview.shares.extend_here(link, now(), duration));
                 }
                 else => pending().await,
+            }
+        }
+    }
+
+    /// Über welches Gerät sich Dateien online anbieten lassen, und was die Person dort
+    /// dazu gesagt hat. `None`, sobald es keins mehr gibt.
+    pub fn set_online(&self, online: Option<OnlineWay>) {
+        let through = online.as_ref().map(|online| online.name.clone());
+        self.shared.overview.send_if_modified(|overview| {
+            // Ohne das andere Gerät bleibt stehen, was die Person dort gesagt hat.
+            let answers = online.as_ref().map(|online| &online.answers);
+            let has_news = answers.is_some_and(|all| overview.shares.answer_wishes(all));
+            let is_new = has_news || overview.online_through != through;
+            overview.online_through = through;
+            overview.version += u64::from(is_new);
+            is_new
+        });
+        self.shared.online.send_replace(online);
+    }
+
+    /// Wartet, bis sich ändert, was die Person online anbieten möchte.
+    pub async fn wishes_changed(&self, known: &[Wish]) -> Vec<Wish> {
+        let mut overview = self.shared.overview.subscribe();
+        let wishes = |overview: &ShareOverview| {
+            let is_direct = overview.is_connected && !overview.is_detour;
+            overview.shares.wishes(is_direct)
+        };
+        loop {
+            let new = wishes(&overview.borrow_and_update());
+            if new != known {
+                return new;
+            }
+            // Der Sender lebt so lange wie `self`.
+            if overview.changed().await.is_err() {
+                pending::<()>().await;
             }
         }
     }

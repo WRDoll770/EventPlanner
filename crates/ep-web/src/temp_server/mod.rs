@@ -100,7 +100,7 @@ pub fn TempServerPage() -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
-    use ep_web_store::app::{LanWebsite, LocalBrowser, LocalDevice};
+    use ep_web_store::app::{CarriedShares, LanWebsite, LocalBrowser, LocalDevice};
 
     use super::*;
 
@@ -115,6 +115,7 @@ mod tests {
             devices: devices.collect(),
             website: LanWebsite::default(),
             bridge: BridgeState::Unused,
+            carried: CarriedShares::default(),
         }
     }
 

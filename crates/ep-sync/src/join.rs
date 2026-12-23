@@ -12,10 +12,11 @@ use crate::{SignedPass, Unreadable, hex::IdText, message::to_json};
 /// Diese Versionen versteht das Programm, die neueste zuletzt.
 ///
 /// - 2: [`Purpose`] und die Nachrichten zur Brücke in [`crate::lan`]
-pub const VERSIONS: &[u32] = &[1, 2];
+/// - 3: Tempshares über die Brücke
+pub const VERSIONS: &[u32] = &[1, 2, 3];
 /// Ein älterer PC hielte eine Verbindung zum Teilen für einen Abgleich. Deshalb nennt
 /// das Gerät dafür nur diese Versionen.
-pub const SHARE_VERSIONS: &[u32] = &[2];
+pub const SHARE_VERSIONS: &[u32] = &[2, 3];
 
 /// So groß darf eine Nachricht höchstens sein. Der Ausweis nennt alle Projekte des
 /// temporären Servers, davon passen einige Tausend hinein.
@@ -38,7 +39,7 @@ pub struct Hello {
 /// Wofür die Verbindung nach der Annahme da ist.
 ///
 /// Dateien laufen getrennt vom Abgleich, sonst hielten sie ihn auf. Bei
-/// [`Purpose::Reach`] und [`Purpose::Carry`] laufen nur noch Bytes durch. Der PC gibt
+/// [`Purpose::Reach`], [`Purpose::ReachToShare`] und [`Purpose::Carry`] laufen nur noch Bytes durch. Der PC gibt
 /// sie unverändert weiter.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,6 +51,9 @@ pub enum Purpose {
     TempShare,
     /// Das Gerät möchte über eine Brücke zu dem Hauptserver mit dieser Adresse.
     Reach(String),
+    /// Ebenso, aber für Tempshares. Die Person an der Brücke hat zugestimmt, und der
+    /// Abgleich geht dort vor. Erst ab Version 3.
+    ReachToShare(String),
     /// Das Gerät ist die Brücke und hat die bestellte Verbindung geöffnet.
     Carry(TunnelId),
     /// Von einer neueren Version.
@@ -155,8 +159,12 @@ mod tests {
         let server = "https://planer.example.com".to_owned();
         for (purpose, json) in [
             (
-                Purpose::Reach(server),
+                Purpose::Reach(server.clone()),
                 r#"{"reach":"https://planer.example.com"}"#,
+            ),
+            (
+                Purpose::ReachToShare(server),
+                r#"{"reach_to_share":"https://planer.example.com"}"#,
             ),
             (
                 Purpose::Carry(tunnel),
