@@ -107,11 +107,11 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 ## 10. Temporärer Server im lokalen Netz
 
 - Ist kein Hauptserver erreichbar, kann ein festgelegter PC zum temporären Server werden. Er liefert dann auch die Website aus.
-- Beim Einrichten entsteht auf diesem PC ein eigener lokaler Admin.
+- Wer die App auf diesem PC bedient, ist dort der lokale Admin. Er braucht dafür kein eigenes Passwort und bekommt keine zusätzlichen Rechte in Projekten.
 - Andere Geräte finden den temporären Server automatisch, ohne eine Adresse einzutippen.
 - Zusätzlich zur Adresse wird eine feste Kennung gespeichert. Ändert sich die Adresse per DHCP, übernehmen die Geräte die neue anhand dieser Kennung.
 - Beide Seiten prüfen sich gegenseitig per Token.
-- Der lokale Admin nimmt Anfragen an oder lehnt sie ab und kann alle auf einmal rauswerfen.
+- Der lokale Admin nimmt Anfragen an oder lehnt sie ab und kann alle auf einmal rauswerfen. Das geht nur an diesem PC.
 - Erreicht nur ein anderes Gerät einen Hauptserver, arbeiten trotzdem alle über den temporären Server. Er schickt die Daten über das verbundene Gerät.
 
 ## 11. Qualität

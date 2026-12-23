@@ -1,6 +1,10 @@
 //! Ein echter Hauptserver auf diesem Rechner.
 
-#![allow(dead_code, reason = "Tests und Klicktest brauchen Verschiedenes")]
+#![allow(
+    dead_code,
+    unused_imports,
+    reason = "Tests und Klicktest brauchen Verschiedenes"
+)]
 
 mod provider;
 
