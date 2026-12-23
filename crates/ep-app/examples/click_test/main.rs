@@ -62,7 +62,7 @@ const FORGED_UPDATE: &str = "verändertes Update ablehnen";
 const RELABELED_UPDATE: &str = "altes Update mit neuer Nummer ablehnen";
 const OLD_UPDATE: &str = "älteres Update nicht anbieten";
 /// Lädt sich die Seite zwischendurch neu, geht es mit dem nächsten Skript weiter.
-const STEPS: [(&str, &[&str]); 14] = [
+const STEPS: &[(&str, &[&str])] = &[
     ("anlegen", &[include_str!("create.js")]),
     ("wiederfinden", &[include_str!("find.js")]),
     ("verbinden", &[include_str!("connect.js")]),
@@ -119,7 +119,7 @@ fn run_all() -> ExitCode {
     let code = server.code.clone();
     let file = folder.path().join("Lageplan.txt");
     fs::write(&file, CONTENT).expect("Datei zum Teilen");
-    let names = STEPS.map(|(name, _)| name);
+    let names = STEPS.iter().map(|(name, _)| *name);
     for name in [CLEAR].into_iter().chain(names) {
         let packages = TempDir::new().expect("Ordner für Pakete");
         if let Some((release, content)) = offered_update(name) {
