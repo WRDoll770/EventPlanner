@@ -585,9 +585,13 @@ async fn search_can_check_the_pc_on_the_same_port() {
 
 #[tokio::test]
 async fn unreachable_pc_is_reported() {
+    // Der Port ist belegt, aber niemand nimmt dort an. Ein freigegebener Port
+    // könnte schon einem anderen Test gehören.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
+    let taken = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let address = taken.local_addr().unwrap();
     let device = key(3);
     let server: PublicKey = main_server().public();
     let result = join(address, &device, &signed(&device), server, NOW, true, || ()).await;
