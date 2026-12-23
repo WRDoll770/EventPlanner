@@ -191,7 +191,7 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 
 ## Links nach außen
 
-Ein Link öffnet genau eine Datei oder einen Ordner, auch für Leute ohne Konto. Seiten zum Verwalten kommen mit #238, die Schnittstelle dahinter gibt es schon.
+Ein Link öffnet genau eine Datei oder einen Ordner, auch für Leute ohne Konto. Auf der Website und in der App verwaltest du Links und Freigaben im Projekt unter „Dateien“ mit dem Knopf „Zugriff“.
 
 | Art | Angabe beim Anlegen | Wer kommt hinein? |
 | --- | --- | --- |

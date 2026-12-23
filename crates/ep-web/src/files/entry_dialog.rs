@@ -6,7 +6,7 @@ use ep_core::{
 use ep_web_store::new_id;
 use leptos::{ev, prelude::*, task::spawn_local};
 
-use super::{path_to, read, shown_name};
+use super::{access_dialog::MoveHint, path_to, read, shown_name};
 use crate::{
     dialog::DialogFrame,
     form::{Field, described, focus},
@@ -161,6 +161,7 @@ pub fn EntryDialog(node: FileNode) -> impl IntoView {
                         folder.set(event_target_value(&event).parse().ok());
                     }>{options}</select>
                 </Field>
+                <MoveHint entry=node.object place wanted=folder />
                 <p role="alert" class="problem">{problem}</p>
                 <div class="actions">
                     <button type="button" class="button danger" on:click=move |_| {
