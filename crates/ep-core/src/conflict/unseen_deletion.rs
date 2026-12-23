@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use super::{ConflictView, Resolver, is_delete};
 use crate::{
     Action, ChangeContent, Field, Id, ObjectRef, Project, StockItem, Value, chat::CHAT, gdtf::GDTF,
-    unit::MATERIAL, wiki::WIKI,
+    plugin::PLUGINS, unit::MATERIAL, wiki::WIKI,
 };
 
 /// Eine Löschung, von der eine Person beim Ändern desselben Objekts nichts
@@ -75,7 +75,9 @@ impl<'a> ConflictView<'a> {
     /// Gibt es noch, wozu das Objekt gehört?
     fn has_place(&self, object: ObjectRef) -> bool {
         let exists = |parent| self.object(parent).is_some_and(|state| !state.is_deleted());
-        if object == Project::object(object.project) || [WIKI, GDTF].contains(&object.project) {
+        if object == Project::object(object.project)
+            || [WIKI, GDTF, PLUGINS].contains(&object.project)
+        {
             true
         } else if object == StockItem::object(object.object) {
             self.material_of(object).is_none_or(exists)

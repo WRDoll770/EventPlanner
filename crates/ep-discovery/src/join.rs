@@ -2,9 +2,9 @@
 
 use std::{error::Error, fmt, io, net::SocketAddr, time::Duration};
 
-use ep_core::{PassRejected, WallTime};
+use ep_core::{DevicePass, PassRejected, WallTime};
 use ep_sync::{
-    PassError, PublicKey, SecretKey, SignedPass, frame,
+    DeviceCard, PassError, PublicKey, SecretKey, SignedPass, frame,
     join::{Answer, Hello, MAX_MESSAGE, Purpose, SHARE_VERSIONS, VERSIONS},
 };
 use tokio::{net::TcpStream, time::timeout};
@@ -92,6 +92,63 @@ pub async fn join_to_share(
     entered.map(|joined| joined.stream)
 }
 
+/// Verbindet sich mit einem Gerät, das andere zum Hauptserver weiterreicht, aber nicht
+/// der festgelegte PC ist, siehe [`crate::Host::as_neighbour`].
+///
+/// Den eigenen Ausweis sieht es erst, wenn es mit seiner Karte bewiesen hat, dass es zum
+/// selben Hauptserver gehört.
+pub async fn join_neighbour(
+    address: SocketAddr,
+    device: &SecretKey,
+    pass: &SignedPass,
+    main_servers: &[PublicKey],
+    now: WallTime,
+    purpose: Purpose,
+) -> Result<PcStream, JoinFailed> {
+    check_own(device, pass, main_servers, now)?;
+    let card = pass.card().ok_or(JoinFailed::NoCard)?;
+    let identity = Identity::from_secret_key(device).map_err(JoinFailed::Identity)?;
+    let hello = Hello {
+        versions: SHARE_VERSIONS.to_vec(),
+        pass: pass.clone(),
+        ask: false,
+        purpose,
+    };
+    let connecting = async {
+        let (mut stream, key) = link::connect_to_any(address, &identity)
+            .await
+            .map_err(JoinFailed::Connect)?;
+        frame::write(&mut stream, &card.to_json(), MAX_MESSAGE)
+            .await
+            .map_err(JoinFailed::Lost)?;
+        let shown = frame::read(&mut stream, MAX_MESSAGE)
+            .await
+            .map_err(JoinFailed::Lost)?;
+        let is_genuine = DeviceCard::from_json(&shown)
+            .is_ok_and(|shown| shown.is_genuine(key, main_servers, now));
+        if is_genuine {
+            Ok(stream)
+        } else {
+            Err(JoinFailed::Connect(CheckError::WrongKey))
+        }
+    };
+    let joined = greet(connecting, hello, || {}).await?;
+    Ok(joined.stream)
+}
+
+/// Prüft den eigenen Ausweis, bevor ihn jemand anderes sieht.
+fn check_own(
+    device: &SecretKey,
+    pass: &SignedPass,
+    main_servers: &[PublicKey],
+    now: WallTime,
+) -> Result<DevicePass, JoinFailed> {
+    let own = pass.open_from(main_servers).map_err(JoinFailed::BadPass)?;
+    own.check_holder(device.public().into(), now)
+        .map_err(JoinFailed::Pass)?;
+    Ok(own)
+}
+
 async fn enter(
     address: SocketAddr,
     device: &SecretKey,
@@ -101,20 +158,28 @@ async fn enter(
     hello: impl FnOnce(SignedPass) -> Hello,
     waiting: impl FnOnce(),
 ) -> Result<Joined, JoinFailed> {
-    let own = pass.open_from(main_servers).map_err(JoinFailed::BadPass)?;
-    own.check_holder(device.public().into(), now)
-        .map_err(JoinFailed::Pass)?;
+    let own = check_own(device, pass, main_servers, now)?;
     let pc = own.temp_server.as_ref().map(|pc| pc.key);
     let pc = pc
         .and_then(|key| PublicKey::from_bytes(&key.0))
         .ok_or(JoinFailed::Pass(PassRejected::NotTempServer))?;
     let identity = Identity::from_secret_key(device).map_err(JoinFailed::Identity)?;
 
-    let hello = hello(pass.clone());
+    let connecting = async {
+        let connected = link::connect(address, &identity, pc).await;
+        connected.map_err(JoinFailed::Connect)
+    };
+    greet(connecting, hello(pass.clone()), waiting).await
+}
+
+/// Zeigt dem geprüften Gegenüber den Ausweis und wartet auf dessen Entscheidung.
+async fn greet(
+    connecting: impl Future<Output = Result<PcStream, JoinFailed>>,
+    hello: Hello,
+    waiting: impl FnOnce(),
+) -> Result<Joined, JoinFailed> {
     let greeting = async {
-        let mut stream = link::connect(address, &identity, pc)
-            .await
-            .map_err(JoinFailed::Connect)?;
+        let mut stream = connecting.await?;
         frame::write(&mut stream, &hello.to_json(), MAX_MESSAGE)
             .await
             .map_err(JoinFailed::Lost)?;
@@ -157,6 +222,8 @@ pub enum JoinFailed {
     BadPass(PassError),
     /// Der eigene Ausweis gilt nicht mehr oder nennt keinen PC.
     Pass(PassRejected),
+    /// Der eigene Ausweis ist älter als die Karten. Der nächste hat eine.
+    NoCard,
     Identity(IdentityError),
     /// Unter der Adresse antwortet nicht der festgelegte PC.
     Connect(CheckError),
@@ -171,6 +238,9 @@ impl fmt::Display for JoinFailed {
         match self {
             Self::BadPass(error) => error.fmt(f),
             Self::Pass(error) => error.fmt(f),
+            Self::NoCard => f.write_str(
+                "Der Ausweis dieses Geräts ist zu alt. Verbinde es einmal mit dem Hauptserver",
+            ),
             Self::Identity(error) => error.fmt(f),
             Self::Connect(error) => write!(f, "Temporärer Server: {error}"),
             Self::Refused(answer) => f.write_str(match answer {

@@ -105,31 +105,43 @@ struct Cable(Arc<Mutex<Plan>>);
 
 #[derive(Default)]
 struct Plan {
-    pc: Option<(Id, u16)>,
+    /// Der PC, und Geräte, die eine App mit Internet suchen.
+    announced: Vec<(Id, u16)>,
     way: Option<SocketAddr>,
     is_strict: bool,
 }
 
-struct Announcement(Cable);
+struct Announcement(Cable, (Id, u16));
 
 impl Drop for Announcement {
     fn drop(&mut self) {
-        self.0.0.lock().unwrap().pc = None;
+        let mut plan = self.0.0.lock().unwrap();
+        let own = plan.announced.iter().position(|known| *known == self.1);
+        plan.announced.remove(own.unwrap());
+    }
+}
+
+impl Cable {
+    fn port_of_pc(&self) -> u16 {
+        let plan = self.0.lock().unwrap();
+        // Wer nur sucht, nimmt keine Verbindungen an und nennt dafür Port 9.
+        let mut ports = plan.announced.iter().map(|(_, port)| *port);
+        ports.find(|port| *port != 9).unwrap()
     }
 }
 
 impl LocalNetwork for Cable {
     fn announce(&self, device: Id, port: u16) -> Result<Box<dyn Send>, SearchError> {
-        self.0.lock().unwrap().pc = Some((device, port));
-        Ok(Box::new(Announcement(self.clone())))
+        self.0.lock().unwrap().announced.push((device, port));
+        Ok(Box::new(Announcement(self.clone(), (device, port))))
     }
 
     fn find(&self, device: Id) -> Result<Vec<SocketAddr>, SearchError> {
         let plan = self.0.lock().unwrap();
-        let pc = plan.pc.filter(|(id, _)| *id == device);
-        let direct = pc.filter(|_| !plan.is_strict);
-        let direct = direct.map(|(_, port)| (Ipv4Addr::LOCALHOST, port).into());
-        Ok(plan.way.or(direct).into_iter().collect())
+        let found = plan.announced.iter().find(|(id, _)| *id == device);
+        let direct = |port| (!plan.is_strict).then(|| (Ipv4Addr::LOCALHOST, port).into());
+        let address = found.and_then(|(_, port)| plan.way.or_else(|| direct(*port)));
+        Ok(address.into_iter().collect())
     }
 
     fn own_networks(&self) -> Vec<OwnNetwork> {
@@ -854,7 +866,7 @@ async fn after_a_change_of_address_the_new_code_leads_to_the_file() {
     team.cable.0.lock().unwrap().is_strict = true;
     let _server = team.server.take().unwrap().stop().await;
     team.pc.until_hosting().await;
-    let (_, port) = team.cable.0.lock().unwrap().pc.unwrap();
+    let port = team.cable.port_of_pc();
     let mut old = Wire::to((Ipv4Addr::LOCALHOST, port).into()).await;
     team.cable.0.lock().unwrap().way = Some(old.address);
     team.pc.accept(&team.alex).await;

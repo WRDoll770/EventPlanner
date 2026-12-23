@@ -11,6 +11,7 @@ use std::{
     io,
     net::{Ipv4Addr, TcpListener},
     sync::Arc,
+    time::Duration,
 };
 
 use axum::{
@@ -32,11 +33,17 @@ use ep_core::{ByteRange, Id, ObjectRef};
 use futures_util::stream;
 use reqwest::Url;
 use sha2::{Digest, Sha256};
+use tokio::time::sleep;
 
 use crate::{AppError, Backend, browser_login::random_text};
 
 /// So viel holt die App auf einmal. Mehr liegt nie im Speicher.
 const PIECE: u64 = 1024 * 1024;
+
+/// So viel bekommt der Player für ein Vorschaubild sofort. Danach kommt ein Stück nach
+/// jeder Pause. `WebKitGTK` lädt sonst, so schnell es geht, bis die Liste das Bild hat.
+const THUMBNAIL_START: u64 = 8 * PIECE;
+const THUMBNAIL_PAUSE: Duration = Duration::from_millis(100);
 
 /// So nennt sich die Oberfläche der App in ihren Anfragen.
 const OWN_PAGE: &str = if cfg!(windows) {
@@ -336,7 +343,7 @@ async fn stream_media<F: Fn() -> Option<Backend> + Send + Sync + 'static>(
         return refuse(StatusCode::NOT_FOUND);
     };
     match begin(&backend, &address, request.headers()).await {
-        Ok(beginning) => stream_all(backend, beginning),
+        Ok(beginning) => stream_all(backend, beginning, is_for_thumbnail(&address)),
         Err(failure) => refuse(failure.status()),
     }
 }
@@ -349,9 +356,16 @@ fn own_address(uri: &Uri, secret: &[u8; 32]) -> Option<String> {
     (given == *secret).then(|| address.to_owned())
 }
 
+/// Die Dateiliste will nur ein Bild und kein ganzes Video.
+fn is_for_thumbnail(address: &str) -> bool {
+    address
+        .split(['?', '&'])
+        .any(|part| part == "thumbnail=true")
+}
+
 /// Holt das nächste Stück erst, wenn der Player das vorige abgenommen hat. Bei einer
 /// Pause bleibt so keine Verbindung zum Hauptserver offen.
-fn stream_all(backend: Backend, beginning: Beginning) -> Response<Body> {
+fn stream_all(backend: Backend, beginning: Beginning, is_for_thumbnail: bool) -> Response<Body> {
     let range = beginning.range;
     let headers = headers(&beginning, range.end(), range.is_partial());
     let Beginning { file, piece, .. } = beginning;
@@ -362,6 +376,7 @@ fn stream_all(backend: Backend, beginning: Beginning) -> Response<Body> {
     };
     let (etag, end) = (piece.etag, range.end());
     let start = (range.start(), Some(piece.content));
+    let slow_from = range.start().saturating_add(THUMBNAIL_START);
     let pieces = stream::try_unfold(start, move |(start, loaded)| {
         let (backend, etag) = (backend.clone(), etag.clone());
         async move {
@@ -371,6 +386,9 @@ fn stream_all(backend: Backend, beginning: Beginning) -> Response<Body> {
             let content = match loaded {
                 Some(content) => content,
                 None => {
+                    if is_for_thumbnail && start >= slow_from {
+                        sleep(THUMBNAIL_PAUSE).await;
+                    }
                     let next = load(&backend, file, start, end - start).await;
                     // Sonst mischten sich zwei Fassungen.
                     let next = next.ok().filter(|next| next.etag == etag);

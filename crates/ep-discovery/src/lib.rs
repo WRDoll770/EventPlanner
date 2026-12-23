@@ -29,6 +29,6 @@ pub use guest::{Guest, GuestStream, Permit};
 pub use handshake::{CheckError, KeyServer, check_device};
 pub use host::Host;
 pub use identity::{Identity, IdentityError};
-pub use join::{Errand, JoinFailed, Joined, PcStream, join, join_to_share};
+pub use join::{Errand, JoinFailed, Joined, PcStream, join, join_neighbour, join_to_share};
 pub use mdns::{Announcer, Browser, SearchError, Sighting};
 pub use share::{accept_recipient, recipient_config};

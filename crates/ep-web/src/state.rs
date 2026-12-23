@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use ep_core::{
     Action, ChatMessage, Choice, Decision, Field, FileNode, GdtfFile, History, Id, Inventory,
-    ObjectRef, PackingEntry, Project, Rejected, StockItem, StockUnit, Task, WikiPage,
+    ObjectRef, PackingEntry, Plugin, PluginVersion, Project, Rejected, StockItem, StockUnit, Task,
+    WikiPage,
 };
 use ep_web_store::{Account, LocalStore, ModelStore, Snapshot, StoreError};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
@@ -17,6 +18,7 @@ use crate::{
     dmx::DmxDialog,
     files::{FileDialog, Uploads},
     outgoing::{self, Outgoing},
+    plugin_list::PluginEntry,
     power::PowerDialog,
     protection::Protection,
     push,
@@ -48,6 +50,10 @@ pub enum Dialog {
     Power(Id, PowerDialog),
     CreateWikiPage,
     EditWikiPage(WikiPage),
+    CreatePlugin,
+    EditPlugin(Plugin),
+    /// Eine neue Version dieses Plugins hochladen.
+    AddPluginVersion(Plugin),
     /// Ein Fenster des DMX-Planers für dieses Projekt.
     Dmx(Id, DmxDialog),
     Files(Id, FileDialog),
@@ -72,6 +78,9 @@ pub enum Deletion {
     WikiPage(WikiPage),
     /// Eine Fassung in der GDTF-Ablage.
     Gdtf(GdtfFile),
+    /// Ein Plugin und wie viele Versionen es hat.
+    Plugin(Plugin, usize),
+    PluginVersion(Plugin, PluginVersion),
     Message(ChatMessage),
     /// Eine Datei oder ein Ordner, mit dem Ordner darüber und wie viel darin liegt.
     File {
@@ -99,6 +108,7 @@ pub struct AppState {
     pub projects: Memo<Vec<Project>>,
     pub inventory: Memo<Inventory>,
     pub wiki: Memo<Vec<WikiEntry>>,
+    pub plugins: Memo<Vec<PluginEntry>>,
     pub chat: Chat,
     /// Nachrichten, deren Dateien noch zum Server müssen.
     pub outgoing: Outgoing,
@@ -170,6 +180,12 @@ impl AppState {
                         let known = previous.map_or(&[][..], Vec::as_slice);
                         WikiEntry::all(&snapshot.current, known)
                     }
+                    _ => Vec::new(),
+                })
+            }),
+            plugins: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => PluginEntry::all(snapshot),
                     _ => Vec::new(),
                 })
             }),

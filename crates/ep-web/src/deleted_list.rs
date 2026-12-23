@@ -1,6 +1,6 @@
 use ep_core::{
     ChangeContent, DeletedContent, DeletedObject, GdtfFile, History, Id, Inventory, NodeKind,
-    ObjectRef, PackingEntry, Permission, Project,
+    ObjectRef, PackingEntry, Permission, Plugin, Project,
 };
 use ep_planner::{DeletedPart, Part};
 use ep_web_store::Account;
@@ -138,9 +138,16 @@ fn row(
         }
     });
     let label = format!("Wiederherstellen: {name}");
-    // In der Ablage steht hier auch, was andere gelöscht haben.
-    let may_write = may(Permission::WriteGdtf);
-    let may_restore = Memo::new(move |_| !GdtfFile::is_in_library(object) || may_write.get());
+    // In den Ablagen steht hier auch, was andere gelöscht haben.
+    let right = if GdtfFile::is_in_library(object) {
+        Some(Permission::WriteGdtf)
+    } else if object == Plugin::object(object.object) {
+        Some(Permission::WritePlugins)
+    } else {
+        None
+    };
+    let may_write = right.map(may);
+    let may_restore = Memo::new(move |_| may_write.is_none_or(|may_write| may_write.get()));
     view! {
         <li class="row deleted">
             <span class="row-text">
@@ -235,6 +242,11 @@ impl Texts {
                 };
                 (file.details.title(), details, None)
             }
+            DeletedContent::Plugin(plugin) => (
+                plugin.title.clone(),
+                format!("Plugin für {}", plugin.desk),
+                None,
+            ),
             DeletedContent::Packing(entry) => {
                 let project = project_name(entry.object.project);
                 let pieces = format!("{} Stück", entry.quantity);
@@ -501,6 +513,22 @@ mod tests {
                 ("Beispiel Spot 1", details)
             );
         }
+    }
+
+    #[test]
+    fn plugins_name_their_desk() {
+        let plugin = Plugin {
+            id: LAMP,
+            title: "Farbkreis".to_owned(),
+            description: String::new(),
+            desk: "grandMA3".to_owned(),
+            author: String::new(),
+            images: Vec::new(),
+        };
+        let row = row(DeletedContent::Plugin(plugin));
+        let texts = Texts::new(&row, &Inventory::default(), &[]);
+        assert_eq!(texts.name, "Farbkreis");
+        assert_eq!(texts.details, "Plugin für grandMA3");
     }
 
     #[test]

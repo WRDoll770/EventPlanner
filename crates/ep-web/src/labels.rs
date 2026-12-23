@@ -2,9 +2,9 @@
 
 use ep_core::{
     Action, ChatMessage, ChecklistField, Date, Field, FileContent, FileField, FileNode, GdtfFile,
-    History, Id, ModelField, ModelPlacement, ModelStart, ObjectRef, PackingField, Project,
-    ProjectField, ProjectModel, StockField, StockItem, UnitField, UnseenDeletion, Value, WallTime,
-    WikiField, WikiPage,
+    History, Id, ModelField, ModelPlacement, ModelStart, ObjectRef, PackingField, Plugin,
+    PluginField, PluginNumber, PluginVersionDetails, Project, ProjectField, ProjectModel,
+    StockField, StockItem, UnitField, UnseenDeletion, Value, WallTime, WikiField, WikiPage,
 };
 use ep_planner::Part;
 use ep_web_store::Account;
@@ -33,6 +33,7 @@ pub fn object_name(current: &History, object: ObjectRef) -> String {
         Kind::WikiPage => named(object, WikiField::Title.to_field()),
         Kind::Gdtf => value_of(current, object, GdtfFile::field())
             .and_then(|value| Some(GdtfFile::read_value(&value)?.1.title())),
+        Kind::Plugin => named(object, PluginField::Title.to_field()),
         Kind::Message => value_of(current, object, ChatMessage::field())
             .map(|value| excerpt(message_text(&value))),
         Kind::Task => named(object, ChecklistField::TaskTitle.to_field()),
@@ -57,6 +58,7 @@ pub fn object_kind(current: &History, object: ObjectRef) -> String {
         Kind::PackingEntry => format!("Packliste von {}", project()),
         Kind::WikiPage => "Wiki-Seite".to_owned(),
         Kind::Gdtf => "GDTF-Datei".to_owned(),
+        Kind::Plugin => "Plugin".to_owned(),
         Kind::Message => "Nachricht im Chat".to_owned(),
         Kind::Task => format!("Aufgabe in {}", project()),
         Kind::Confirmation => format!("Checkliste von {}", project()),
@@ -74,6 +76,7 @@ pub fn object_title(current: &History, object: ObjectRef) -> String {
     match Kind::of(current, object) {
         Kind::WikiPage => format!("Wiki-Seite {name}"),
         Kind::Gdtf => format!("GDTF-Datei {name}"),
+        Kind::Plugin => format!("Plugin {name}"),
         Kind::Message => format!("Nachricht {name}"),
         Kind::Task => format!("Aufgabe {name}"),
         Kind::File => format!("Datei {name}"),
@@ -96,6 +99,7 @@ enum Kind {
     PackingEntry,
     WikiPage,
     Gdtf,
+    Plugin,
     Message,
     Task,
     Confirmation,
@@ -115,6 +119,9 @@ impl Kind {
         }
         if GdtfFile::is_in_library(object) {
             return Self::Gdtf;
+        }
+        if object == Plugin::object(object.object) {
+            return Self::Plugin;
         }
         if object == ChatMessage::object(object.object) {
             return Self::Message;
@@ -218,6 +225,16 @@ pub fn field_label(field: &Field) -> String {
         };
         (known.to_field(), label)
     });
+    let plugin = PluginField::ALL.map(|known| {
+        let label = match known {
+            PluginField::Title => "Titel",
+            PluginField::Description => "Beschreibung",
+            PluginField::Desk => "Pult",
+            PluginField::Author => "Autor",
+            PluginField::Images => "Bilder",
+        };
+        (known.to_field(), label)
+    });
     let checklist = ChecklistField::ALL.map(|known| {
         let label = match known {
             ChecklistField::TaskTitle => "Aufgabe",
@@ -248,12 +265,19 @@ pub fn field_label(field: &Field) -> String {
         .chain(wiki)
         .chain([(ChatMessage::field(), "Nachricht")])
         .chain([(GdtfFile::field(), "Fassung")])
+        .chain(plugin)
         .chain(checklist)
         .chain(files)
         .chain(folders);
     labels
         .find(|(known, _)| known == field)
         .map(|(_, label)| label.to_owned())
+        .or_else(|| {
+            Some(format!(
+                "Version {}",
+                PluginNumber::of_field(field)?.as_str()
+            ))
+        })
         .or_else(|| ep_planner::field_label(field.as_str()))
         .or_else(|| {
             UnseenDeletion::is_acknowledgement(field)
@@ -273,6 +297,7 @@ pub fn value_text(current: &History, object: ObjectRef, field: &Field, value: &V
     match value {
         Value::Empty if is_folder => "Oberste Ebene".to_owned(),
         Value::Id(id) if is_folder => object_name(current, FileNode::object(object.project, *id)),
+        Value::Empty if PluginNumber::of_field(field).is_some() => "Gelöscht".to_owned(),
         Value::Empty => "Leer".to_owned(),
         Value::Bool(true) => "Ja".to_owned(),
         Value::Bool(false) => "Nein".to_owned(),
@@ -302,6 +327,14 @@ pub fn value_text(current: &History, object: ObjectRef, field: &Field, value: &V
                 ModelPlacement::read(value).map(|at| {
                     let turn = format::decimal(at.turn);
                     format!("{}, {turn}° gedreht", place_text(at.x, at.y, at.z))
+                })
+            } else if *field == PluginField::Images.to_field() {
+                let images = text.lines().count();
+                Some(format::count(images as i64, "Bild", "Bilder"))
+            } else if PluginNumber::of_field(field).is_some() {
+                PluginVersionDetails::read_value(value).map(|details| {
+                    let files = format::count(details.files().len() as i64, "Datei", "Dateien");
+                    format!("{files} mit {}", format::file_size(details.size()))
                 })
             } else if *field == ProjectField::Period.to_field() {
                 Project::read_period(value).map(format::period)
@@ -357,7 +390,9 @@ pub fn present_people(account: &Account) -> Vec<(Id, String)> {
 
 #[cfg(test)]
 mod tests {
-    use ep_core::{Change, ChatTarget, FileName, GdtfDetails, PackingEntry};
+    use ep_core::{
+        Change, ChatTarget, FileName, GdtfDetails, PackingEntry, PluginFile, PluginVersionDraft,
+    };
     use ep_planner::field::{CIRCUIT_CABLE_PREFIX, FEED_FUSE, FEED_MILLIAMPS, FEED_NAME};
     use ep_web_store::Absence;
 
@@ -497,6 +532,44 @@ mod tests {
     }
 
     #[test]
+    fn plugins_and_their_versions_are_readable() {
+        let plugin = Plugin::object(Id::from_u128(40));
+        let image = format!("{} 5 png", "01".repeat(32));
+        let page = [
+            (plugin, text(PluginField::Title.to_field(), "Farbkreis")),
+            (plugin, text(PluginField::Desk.to_field(), "grandMA3")),
+            (plugin, text(PluginField::Images.to_field(), &image)),
+        ];
+        let current = history(page);
+        assert_eq!(object_name(&current, plugin), "Farbkreis");
+        assert_eq!(object_kind(&current, plugin), "Plugin");
+        assert_eq!(object_title(&current, plugin), "Plugin Farbkreis");
+        let shown = |field: &Field, value| value_text(&current, plugin, field, &value);
+        let images = PluginField::Images.to_field();
+        assert_eq!(shown(&images, Value::Text(image)), "1 Bild");
+
+        let version = PluginVersionDraft {
+            number: "1.2-Beta".to_owned(),
+            software: "2.1".to_owned(),
+            notes: String::new(),
+            files: vec![PluginFile {
+                name: FileName::new("Farbkreis.lua").unwrap(),
+                content: FileContent {
+                    hash: [1; 32],
+                    size: 1_300_000,
+                },
+            }],
+        };
+        let details = version.check().unwrap();
+        let Ok(Action::Set { field, value }) = details.add(&current, plugin.object) else {
+            panic!("keine Version");
+        };
+        assert_eq!(field_label(&field), "Version 1.2-beta");
+        assert_eq!(shown(&field, value), "1 Datei mit 1,3 MB");
+        assert_eq!(shown(&field, Value::Empty), "Gelöscht");
+    }
+
+    #[test]
     fn every_known_field_has_a_label() {
         let own = (ProjectField::ALL.map(ProjectField::to_field).into_iter())
             .chain(ModelField::ALL.map(ModelField::to_field))
@@ -507,6 +580,7 @@ mod tests {
             .chain(ChecklistField::ALL.map(ChecklistField::to_field))
             .chain(FileField::ALL.map(FileField::of_file))
             .chain(FileField::ALL.into_iter().filter_map(FileField::of_folder))
+            .chain(PluginField::ALL.map(PluginField::to_field))
             .chain([Field::new(UNIT_MATERIAL)]);
         let planned = ep_planner::field::ALL.iter().copied().map(Field::new);
         let cable = Field::new(format!("{CIRCUIT_CABLE_PREFIX}L1/2"));

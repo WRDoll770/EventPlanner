@@ -13,7 +13,7 @@ use ep_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BadSignature, PublicKey, SecretKey,
+    BadSignature, PublicKey, SecretKey, Unreadable,
     encoding::{Encoder, Purpose},
     hex::{Hex, IdText},
     message::to_json,
@@ -41,6 +41,56 @@ pub struct PassRequest {
     device: Hex<[u8; 32]>,
     #[serde(with = "signature_text")]
     signature: Signature,
+}
+
+/// Zeigt einem unbekannten Gerät, dass dieses zum selben Hauptserver gehört, und sonst
+/// nichts: keinen Namen, kein Konto und keine Rechte.
+///
+/// Damit beginnen zwei Geräte, von denen keins der festgelegte PC ist. Erst wenn beide
+/// Karten stimmen, zeigt eins dem anderen seinen Ausweis. Sie steht im Ausweis selbst.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceCard {
+    device: Hex<[u8; 32]>,
+    valid_until: u64,
+    #[serde(with = "signature_text")]
+    signature: Signature,
+}
+
+impl DeviceCard {
+    fn sign(pass: &DevicePass, server: &SecretKey) -> Self {
+        let valid_until = pass.valid_until.as_unix_millis();
+        Self {
+            device: Hex(pass.device.0),
+            valid_until,
+            signature: server.sign(&card_bytes(&pass.device.0, valid_until)),
+        }
+    }
+
+    /// Gehört die Karte zu dem Gerät, das den Schlüssel `device` bewiesen hat, und gilt
+    /// sie noch? Einer der `servers` muss sie unterschrieben haben.
+    pub fn is_genuine(&self, device: PublicKey, servers: &[PublicKey], now: WallTime) -> bool {
+        let bytes = card_bytes(&self.device.0, self.valid_until);
+        self.device.0 == device.to_bytes()
+            && now.as_unix_millis() < self.valid_until
+            && servers
+                .iter()
+                .any(|server| server.verify(&bytes, &self.signature).is_ok())
+    }
+
+    pub fn to_json(&self) -> String {
+        to_json(self)
+    }
+
+    pub fn from_json(text: &[u8]) -> Result<Self, Unreadable> {
+        serde_json::from_slice(text).map_err(Unreadable)
+    }
+}
+
+fn card_bytes(device: &[u8; 32], valid_until: u64) -> Vec<u8> {
+    Encoder::new(Purpose::DeviceCard)
+        .bytes(device)
+        .number(valid_until)
+        .finish()
 }
 
 mod signature_text {
@@ -71,6 +121,9 @@ struct PassText {
     valid_until: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     temp_server: Option<PcText>,
+    /// Ausweise von älteren Servern haben keine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    card: Option<DeviceCard>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -106,11 +159,19 @@ fn request_bytes(server: PublicKey, account: Id) -> Vec<u8> {
 
 impl SignedPass {
     pub fn sign(pass: &DevicePass, server: &SecretKey) -> Self {
-        let content = to_json(&PassText::from(pass));
+        let content = to_json(&PassText {
+            card: Some(DeviceCard::sign(pass, server)),
+            ..PassText::from(pass)
+        });
         Self {
             signature: server.sign(&pass_bytes(&content)),
             content,
         }
+    }
+
+    /// Die Karte zu diesem Ausweis. Ungeprüft, das tut das Gegenüber.
+    pub fn card(&self) -> Option<DeviceCard> {
+        serde_json::from_str::<PassText>(&self.content).ok()?.card
     }
 
     /// Prüft die Unterschrift des Hauptservers und liest erst danach den Inhalt.
@@ -189,6 +250,7 @@ impl From<&DevicePass> for PassText {
                 key: Hex(pc.key.0),
                 projects: pc.projects.iter().copied().map(IdText).collect(),
             }),
+            card: None,
         }
     }
 }
@@ -377,8 +439,9 @@ mod tests {
         pass.device = ep_core::PublicKey([1; 32]);
         pass.permissions = [Permission::EditWiki].into_iter().collect();
         pass.in_projects.clear();
+        let without_card = |pass: &DevicePass| to_json(&PassText::from(pass));
         assert_eq!(
-            SignedPass::sign(&pass, &key(1)).content,
+            without_card(&pass),
             format!(
                 "{{\"device\":\"{}\",\"account\":\"{ALEX}\",\"name\":\"Alex „Lichtpult“\",\
                  \"is_admin\":false,\"permissions\":[\"edit_wiki\"],\"issued_at\":5,\
@@ -395,7 +458,40 @@ mod tests {
             ",\"in_projects\":{{\"{}\":[\"read_projects\"]}},",
             Id::from_u128(10)
         );
-        let content = SignedPass::sign(&pass, &key(1)).content;
+        let content = without_card(&pass);
         assert!(content.contains(&in_projects), "{content}");
+        // Ein Ausweis von einem Server, der noch keine Karten kennt, gilt weiter.
+        let old = SignedPass {
+            signature: key(1).sign(&pass_bytes(&content)),
+            content,
+        };
+        assert_eq!(old.open(key(1).public()), Ok(pass));
+        assert_eq!(old.card(), None);
+    }
+
+    #[test]
+    fn card_proves_the_server_and_tells_nothing_else() {
+        let pass = pass(Some(pc()));
+        let card = SignedPass::sign(&pass, &key(1)).card().unwrap();
+        let text = card.to_json();
+        assert_eq!(DeviceCard::from_json(text.as_bytes()).unwrap(), card);
+        for secret in ["Alex", &ALEX.to_string(), "project", "admin"] {
+            assert!(!text.contains(secret), "{text}");
+        }
+
+        let (device, servers) = (key(2).public(), [key(4).public(), key(1).public()]);
+        let last = WallTime::from_unix_millis(pass.valid_until.as_unix_millis() - 1);
+        assert!(card.is_genuine(device, &servers, last));
+        assert!(!card.is_genuine(device, &servers, pass.valid_until));
+        assert!(!card.is_genuine(key(3).public(), &servers, last));
+        assert!(!card.is_genuine(device, &servers[..1], last));
+        let longer = DeviceCard {
+            valid_until: card.valid_until + 1,
+            ..card.clone()
+        };
+        assert!(!longer.is_genuine(device, &servers, last));
+        // Auch mit einem eigenen Hauptserver wird daraus keine fremde Karte.
+        let own = SignedPass::sign(&pass, &key(9)).card().unwrap();
+        assert!(!own.is_genuine(device, &servers, last));
     }
 }

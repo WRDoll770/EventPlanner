@@ -251,7 +251,9 @@ Auf der Seite „GDTF“ stehen alle Geräte mit ihren DMX-Modi und Fassungen. S
 
 ## Plugin-Share
 
-Gebaut sind bisher die Regeln, der Server und die Rechte (#359, #360). Die Seiten (#361) fehlen noch. Der Event Planner verteilt nur Dateien und führt kein Plugin aus.
+Auf der Seite „Plugins“ stehen alle Plugins für Lichtpulte mit Bild, Titel und Pult. Jedes hat eine eigene Seite mit allen Versionen, die neueste oben. Der Event Planner verteilt nur Dateien und führt kein Plugin aus. Vor dem Herunterladen steht dort, dass niemand das Plugin geprüft hat.
+
+Suchen, Angaben ändern, Löschen und Wiederherstellen gehen auch ohne Verbindung. Hochladen, Herunterladen und Bilder brauchen den Server, das steht dann auf der Seite.
 
 - Jedes Plugin ist ein Objekt im Verlauf. Titel, Beschreibung, Pult, Autor und Bilder lassen sich ändern.
 - Jede Version ist ein eigenes Feld, benannt nach ihrer Nummer. Darin stehen Pult-Software, Beschreibung der Änderungen und je Datei Name, Prüfsumme und Größe. Es zählt nur, was zuerst da war. So bleiben die Dateien einer Version immer gleich.
@@ -262,7 +264,9 @@ Gebaut sind bisher die Regeln, der Server und die Rechte (#359, #360). Die Seite
 - Den Inhalt der Plugin-Dateien prüft niemand. Der Server gibt sie immer so heraus, dass der Browser sie speichert und nicht öffnet, einzeln oder alle zusammen als ZIP-Archiv.
 - Auch der Inhalt gelöschter Versionen und ersetzter Bilder bleibt gespeichert. Der zweite Hauptserver bekommt alles, der temporäre Server nichts.
 - Startwerte der Grenzen: 50 Dateien und 100 MB je Version, 10 Bilder je Plugin mit je 5 MB.
-- Die Regeln stehen in `plugin.rs` in `ep-core`.
+- Was an einer neuen Version nicht erlaubt ist, nennt die Oberfläche, bevor sie etwas sendet. Bricht die Verbindung beim Hochladen ab, geht es von selbst weiter, solange das Fenster offen ist. Eingetragen wird die Version erst, wenn alle Dateien beim Server sind.
+- Gelöschte Plugins stehen unter „Gelöschtes“, einzeln gelöschte Versionen auf der Seite ihres Plugins.
+- Die Regeln stehen in `plugin.rs` in `ep-core`, die Seiten in den Dateien `plugin_*.rs` in `ep-web`.
 
 ## Checkliste
 
