@@ -26,6 +26,7 @@ pub type Key = [u8; 32];
 /// verschlüsseln gibt.
 ///
 /// Eine Kopie nur der Datenbank verrät das Client-Secret damit nicht.
+#[derive(Clone)]
 pub struct SecretKey {
     path: PathBuf,
 }

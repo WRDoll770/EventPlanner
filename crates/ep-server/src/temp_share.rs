@@ -25,7 +25,7 @@ pub fn endpoints() -> [Endpoint; 7] {
     [
         Endpoint::new(Method::GET, PATH, connection::connect),
         Endpoint::new(Method::GET, "/s/{link}", page::show),
-        Endpoint::new(Method::POST, "/s/{link}", page::enter_password),
+        Endpoint::new(Method::POST, "/s/{link}", page::enter_password).also_while_standing_in(),
         Endpoint::new(Method::GET, "/s/{link}/{file}", download::download),
         Endpoint::new(Method::GET, local_address::PATH, local_address::show),
         Endpoint::new(Method::PUT, local_address::PATH, local_address::save),

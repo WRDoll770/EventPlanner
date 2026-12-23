@@ -25,6 +25,7 @@ impl Store {
         content: FileContent,
         now: WallTime,
     ) -> Result<(), StoreError> {
+        let mut transaction = self.write().await?;
         sqlx::query(
             "INSERT INTO uploaded_contents (account, hash, size, uploaded_at)
              VALUES (?, ?, ?, ?)
@@ -34,8 +35,9 @@ impl Store {
         .bind(content.hash.as_slice())
         .bind(to_sql(content.size))
         .bind(to_sql(now.as_unix_millis()))
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await?;
+        transaction.commit().await?;
         Ok(())
     }
 

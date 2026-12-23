@@ -9,7 +9,7 @@ use std::{
 };
 
 use ep_core::{Change, ClockOffset, Confirmation, Entry, Id, Refusal, WallTime};
-use ep_store::{Delivery, MainServer, SignedPlace};
+use ep_store::{Delivery, SignedPlace};
 use futures_util::{
     SinkExt, StreamExt,
     stream::{SplitSink, SplitStream},
@@ -31,11 +31,11 @@ use tokio_tungstenite::{
 };
 use tracing::info;
 
-use super::{Problem, Runner, address::Address, random_bytes};
+use super::{Problem, Runner, address::Address, random_bytes, servers::Servers};
 use crate::{
     ClientMessage, DataState, EntryDigest, Fault, Handshake, Hello, LastKnown, Proof, PublicKey,
-    Receipt, RefusalReceipt, SUPPORTED_VERSIONS, ServerMessage, SignedEntry, Standing, Welcome,
-    Withheld, limits,
+    Receipt, RefusalReceipt, SUPPORTED_VERSIONS, ServerMessage, SignedEntry, Standing, Withheld,
+    limits,
 };
 
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -53,6 +53,7 @@ pub struct Connection<'a> {
     runner: &'a Runner,
     socket: Socket,
     server: PublicKey,
+    servers: Servers,
     account: Id,
     /// Nummer des letzten bekannten Platzes in der Reihenfolge des Servers.
     known: u64,
@@ -120,7 +121,7 @@ impl<'a> Connection<'a> {
             account: welcome.account,
         };
         handshake.verify_server(&welcome.signature)?;
-        trust(runner, &welcome).await?;
+        Servers::check(&runner.store, &welcome).await?;
 
         let last = runner.store.last_place().await?;
         let mut known = last.as_ref().map_or(0, |last| last.place.number);
@@ -132,15 +133,18 @@ impl<'a> Connection<'a> {
             }),
             data_state: runner.store.data_state().await?,
             withheld: Some(runner.store.withheld().await?),
+            understands_lists: true,
         });
         send(&mut socket, &proof).await?;
         let ServerMessage::Ready {
             resumed,
             data_state,
+            lists,
         } = receive(&mut socket).await?
         else {
             return Err(Problem::Protocol("keine Freigabe"));
         };
+        let servers = Servers::accept(&runner.store, &welcome, lists).await?;
         let id = data_state.map(|state| state.id);
         if !resumed {
             info!("Der Server kennt den Stand dieses Geräts nicht. Der Abgleich beginnt von vorn");
@@ -160,6 +164,7 @@ impl<'a> Connection<'a> {
             runner,
             socket,
             server: welcome.server,
+            servers,
             account: welcome.account,
             known,
             data_state,
@@ -179,7 +184,7 @@ impl<'a> Connection<'a> {
         let sending = async {
             let mut sink = sink;
             if let Some(state) = self.data_state {
-                return_former(self.runner, state, self.server, &transit, &mut sink).await?;
+                return_former(self.runner, state, &self.servers, &transit, &mut sink).await?;
             }
             push_outbox(self.runner, self.account, &transit, &mut sink).await
         };
@@ -187,6 +192,7 @@ impl<'a> Connection<'a> {
             runner: self.runner,
             transit: &transit,
             server: self.server,
+            servers: &self.servers,
             former: None,
         }
         .run(stream);
@@ -199,21 +205,6 @@ impl<'a> Connection<'a> {
     }
 }
 
-/// Vertraut beim ersten Verbinden dem Schlüssel des Servers und danach nur noch
-/// diesem. Beim ersten Mal bürgt die Verschlüsselung für die Adresse.
-async fn trust(runner: &Runner, welcome: &Welcome) -> Result<(), Problem> {
-    let current = MainServer {
-        public_key: welcome.server.to_bytes(),
-        term: welcome.term,
-    };
-    match runner.store.main_server().await? {
-        Some(known) if known.public_key != current.public_key => Err(Problem::OtherServer),
-        Some(known) if known.term > current.term => Err(Problem::OutdatedServer),
-        Some(known) if known == current => Ok(()),
-        _ => Ok(runner.store.save_main_server(&current).await?),
-    }
-}
-
 /// Bringt dem Server zurück, was er seit dem Einspielen eines Backups nicht mehr
 /// kennt.
 ///
@@ -221,7 +212,7 @@ async fn trust(runner: &Runner, welcome: &Welcome) -> Result<(), Problem> {
 async fn return_former(
     runner: &Runner,
     data_state: DataState,
-    server: PublicKey,
+    servers: &Servers,
     transit: &Transit,
     sink: &mut SplitSink<Socket, Message>,
 ) -> Result<(), Problem> {
@@ -246,7 +237,8 @@ async fn return_former(
                 standing: Standing::Final,
                 confirmation,
             };
-            if receipt.verify(server).is_err() {
+            let signer = servers.signer(receipt.confirmation.place.term);
+            if receipt.verify(signer).is_err() {
                 // Die Person hat inzwischen einem anderen Server zugestimmt.
                 foreign.push(receipt.confirmation);
                 continue;
@@ -332,6 +324,7 @@ struct Receiver<'a> {
     runner: &'a Runner,
     transit: &'a Transit,
     server: PublicKey,
+    servers: &'a Servers,
     /// Einträge aus der Zeit vor dem letzten Neubeginn. Das Gerät liest sie erst,
     /// wenn der Server etwas davon vorenthält.
     former: Option<HashMap<EntryDigest, Entry>>,
@@ -357,7 +350,12 @@ impl Receiver<'_> {
         let mut confirmations: Vec<Confirmation> = Vec::with_capacity(receipts.len());
         let mut known = *self.transit.known.borrow();
         for receipt in receipts {
-            receipt.verify(self.server)?;
+            receipt.verify(match receipt.standing {
+                // Springt Server 2 nur ein, gibt er weiter, was Server 1 früher
+                // unterschrieben hat.
+                Standing::Final => self.servers.signer(receipt.confirmation.place.term),
+                Standing::Provisional => self.server,
+            })?;
             let digest = EntryDigest::of(&receipt.confirmation.accepted.original());
             match receipt.standing {
                 Standing::Final => {

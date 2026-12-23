@@ -243,7 +243,7 @@ pub async fn insert_change(
 /// Legt die Datei so an, dass nur dieses Benutzerkonto sie lesen kann. Sie
 /// enthält den geheimen Schlüssel des Geräts. SQLite übernimmt die Rechte für
 /// seine Begleitdateien.
-fn create_private(path: &Path) -> io::Result<()> {
+pub fn create_private(path: &Path) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
