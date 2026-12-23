@@ -79,6 +79,7 @@ tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "net", "rt"
 tauri = { workspace = true, optional = true, features = ["tray-icon"] }
 
 [dev-dependencies]
+blake3 = "1.8.9"
 ep-server = { path = "../ep-server" }
 ep-version = { path = "../ep-version" }
 # Damit baut der Test einen Anmeldedienst nach, so wie in `ep-server`.

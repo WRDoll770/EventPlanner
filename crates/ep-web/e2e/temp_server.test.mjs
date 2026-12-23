@@ -53,7 +53,7 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
         if (seen === now.version) await new Promise((go) => waiting.push(go));
         const { version, link, is_admin, state, devices, addresses, browsers } = now;
         const temp_server = { state, devices, website: { addresses, browsers } };
-        const signed_in = { server: "https://planer.example.com", id: KIM, name: "Kim", is_admin, may_share: false, link, problem: null, temp_server };
+        const signed_in = { server: "https://planer.example.com", servers: [], is_provisional: false, on_second: [], id: KIM, name: "Kim", is_admin, may_share: false, link, problem: null, temp_server };
         return { version, data: 0, place: { signed_in } };
       },
       load: async () => ({ entries, decisions: [], device: PC, author: KIM, may_resolve: false, names: {}, absent: {}, done: true }),
@@ -287,7 +287,7 @@ const GALA = {
   packing: [{ title: "Lampe", quantity: 4, packed: true, returned: false }],
   fixtures: [{ name: "Spot (101)", circuit: "Bühne L1.2", address: "2.101" }],
 };
-const accepted = (...projects) => ({ accepted: { main_server: "https://planer.example.com", projects } });
+const accepted = (...projects) => ({ accepted: { main_servers: ["https://planer.example.com"], projects } });
 
 /**
  * Ein nachgestellter temporärer Server, wie `lan_website.rs` in ep-app. `set` ändert,
@@ -408,6 +408,12 @@ scenario("Der Browser sagt, wenn der PC weg oder der Hauptserver zurück ist", a
   const link = page.getByRole("link", { name: "Zum Hauptserver" });
   assert.equal(await link.getAttribute("href"), "https://planer.example.com");
   assert.equal(await page.getByText("Sommergala").count(), 0);
+  // Mit zwei Hauptservern ist vielleicht nur Server 2 wieder da.
+  server.set({ accepted: { main_servers: ["https://s1.example.com", "https://s2.example.com"], projects: [GALA] } });
+  await page.getByRole("heading", { name: "Sommergala" }).waitFor();
+  server.set("closed");
+  assert.equal(await page.getByRole("link", { name: "Zu Server 1" }).getAttribute("href"), "https://s1.example.com");
+  assert.equal(await page.getByRole("link", { name: "Zu Server 2" }).getAttribute("href"), "https://s2.example.com");
   await assertFitsPhone(page);
   // Danach antwortet der PC gar nicht mehr. Der Grund bleibt trotzdem stehen.
   await server.halt();

@@ -56,13 +56,14 @@ const READY_PARTS: usize = 2;
 /// diesen Wert nie.
 pub struct ShareClient {
     shared: Arc<Shared>,
+    address: watch::Sender<Address>,
     nudges: mpsc::UnboundedSender<Nudge>,
     task: JoinHandle<()>,
 }
 
 struct Shared {
     /// Über diese Adresse erreicht die App den Server.
-    server: String,
+    server: Mutex<String>,
     overview: watch::Sender<ShareOverview>,
     files: Mutex<Files>,
 }
@@ -95,8 +96,8 @@ impl ShareClient {
     /// Verbindet sich erst, wenn es etwas zu teilen gibt. `session` ist das
     /// Cookie der Anmeldung in der Form `name=wert`.
     pub fn start(address: &str, session: String) -> Result<Self, BadAddress> {
-        let server = address.to_owned();
-        let address = Address::with_path(address, PATH)?;
+        let server = Mutex::new(address.to_owned());
+        let address = watch::Sender::new(Address::with_path(address, PATH)?);
         let shared = Arc::new(Shared {
             server,
             overview: watch::Sender::new(ShareOverview {
@@ -108,15 +109,30 @@ impl ShareClient {
         let (nudges, receiver) = mpsc::unbounded_channel();
         let runner = Runner {
             shared: Arc::clone(&shared),
-            address,
+            address: address.subscribe(),
             session,
             nudges: receiver,
         };
         Ok(Self {
             shared,
+            address,
             nudges,
             task: tokio::spawn(runner.run()),
         })
+    }
+
+    /// Teilt ab jetzt über diesen Hauptserver. Ist es ein anderer als bisher, brechen
+    /// laufende Downloads ab. Die Links gelten dort weiter, nur unter seiner Adresse.
+    pub fn use_server(&self, address: &str) -> Result<(), BadAddress> {
+        let new = Address::with_path(address, PATH)?;
+        let is_new = *self.address.borrow() != new;
+        if is_new {
+            address.clone_into(&mut self.shared.server());
+            // Die lokale Adresse des anderen Servers kommt mit der neuen Verbindung.
+            self.shared.update(|overview| overview.local_address = None);
+            self.address.send_replace(new);
+        }
+        Ok(())
     }
 
     pub fn overview(&self) -> watch::Receiver<ShareOverview> {
@@ -222,6 +238,10 @@ impl Shared {
         self.files.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn server(&self) -> MutexGuard<'_, String> {
+        self.server.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn update(&self, change: impl FnOnce(&mut ShareOverview)) {
         self.overview.send_modify(|overview| {
             change(overview);
@@ -276,7 +296,7 @@ impl DirectShares {
     /// Gibt es im lokalen Netz keinen Server, der die Dateien weiterreicht?
     pub fn are_needed(&self) -> bool {
         let entered = self.0.overview.borrow().local_address.clone();
-        Ways::new(&self.0.server, entered).need_direct()
+        Ways::new(&self.0.server(), entered).need_direct()
     }
 
     /// Liest einen Teil einer geteilten Datei, siehe [`ServerMessage::Read`].
@@ -437,7 +457,7 @@ enum End {
 
 struct Runner {
     shared: Arc<Shared>,
-    address: Address,
+    address: watch::Receiver<Address>,
     session: String,
     nudges: mpsc::UnboundedReceiver<Nudge>,
 }
@@ -473,6 +493,7 @@ impl Runner {
             tokio::select! {
                 () = sleep(pause) => {}
                 _ = self.nudges.recv() => sleep(MIN_PAUSE).await,
+                Ok(()) = self.address.changed() => {}
             }
         }
     }
@@ -496,7 +517,8 @@ impl Runner {
 
     /// Verbindet und bedient den Server, bis die Verbindung endet.
     async fn connect(&mut self, retry: &mut Retry) -> Result<End, Problem> {
-        let socket = timeout(SETUP_TIMEOUT, connect(&self.address, &self.session))
+        let address = self.address.borrow_and_update().clone();
+        let socket = timeout(SETUP_TIMEOUT, connect(&address, &self.session))
             .await
             .map_err(|_| Problem::Lost)??;
         let (sink, mut stream) = socket.split();
@@ -574,6 +596,12 @@ impl Runner {
                     }),
                     Nudge::Wake => {}
                 },
+                Ok(()) = self.address.changed() => {
+                    retry.reset();
+                    // Damit der nächste Versuch nicht wartet.
+                    self.address.mark_changed();
+                    return Err(Problem::Lost);
+                }
             }
         }
         Ok(End::NothingToDo)
@@ -782,6 +810,65 @@ mod tests {
             while server.get_mut().read(&mut bytes).await.unwrap() > 0 {}
         });
         assert!(hung_up.await.is_err());
+    }
+
+    #[tokio::test]
+    async fn shares_move_to_the_other_server() {
+        let servers = [
+            TcpListener::bind("127.0.0.1:0").await.unwrap(),
+            TcpListener::bind("127.0.0.1:0").await.unwrap(),
+        ];
+        let address = |server: &TcpListener| format!("http://{}", server.local_addr().unwrap());
+        let folder = TempDir::new().unwrap();
+        let path = chosen(&folder, "x").path;
+        let client = ShareClient::start(&address(&servers[0]), "a=b".to_owned()).unwrap();
+        let chosen = client.choose(vec![path]).await.unwrap();
+        let hour = Duration::from_secs(3600);
+        client.share(&chosen.id, None, hour).unwrap();
+        let offer = async |server: &TcpListener| {
+            let (stream, _) = server.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            let Some(Ok(Message::Text(text))) = socket.next().await else {
+                panic!("kein Angebot");
+            };
+            let offer: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert!(offer["key"].is_string(), "{text}");
+            (socket, offer["key"].clone())
+        };
+        let (mut first, key) = offer(&servers[0]).await;
+        // Derselbe noch einmal ändert nichts.
+        client.use_server(&address(&servers[0])).unwrap();
+        client.use_server(&address(&servers[1])).unwrap();
+        let (_second, same_key) = timeout(Duration::from_secs(5), offer(&servers[1]))
+            .await
+            .unwrap();
+        // Am Schlüssel hängt der Link.
+        assert_eq!(same_key, key);
+        while let Some(Ok(_)) = first.next().await {}
+        assert!(client.use_server("nichts").is_err());
+        assert!(client.is_busy());
+    }
+
+    #[tokio::test]
+    async fn direct_access_follows_the_current_server() {
+        let client = ShareClient::start("http://192.168.0.5", "a=b".to_owned()).unwrap();
+        let direct = client.direct();
+        let mut overview = direct.overview();
+        assert!(!direct.are_needed());
+        overview.borrow_and_update();
+        client.use_server("https://zwei.example.com").unwrap();
+        // Wer den Zugang öffnet, erfährt davon.
+        assert!(overview.has_changed().unwrap());
+        assert!(direct.are_needed());
+
+        let entered = Some("https://lan.example.com".to_owned());
+        client.shared.update(|now| now.local_address = entered);
+        assert!(!direct.are_needed());
+        client.use_server("https://zwei.example.com").unwrap();
+        assert!(!direct.are_needed());
+        // Diese Adresse gehört nur zum bisherigen Server.
+        client.use_server("https://eins.example.com").unwrap();
+        assert!(direct.are_needed());
     }
 
     #[tokio::test]

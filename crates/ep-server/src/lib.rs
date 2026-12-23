@@ -6,6 +6,7 @@
 mod auth;
 pub mod backup;
 mod caldav;
+mod chat_state;
 mod config;
 mod data_dir;
 mod error;

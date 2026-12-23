@@ -83,6 +83,10 @@ impl SessionToken {
         Self(hex(&random_bytes::<32>()))
     }
 
+    pub fn from_request(headers: &HeaderMap) -> Option<Self> {
+        cookie_value(headers, COOKIE_NAME).map(|value| Self(value.to_owned()))
+    }
+
     /// Das ist der einzige Teil, den der Server speichert.
     pub fn hash(&self) -> TokenHash {
         hash(&self.0)

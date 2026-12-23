@@ -37,14 +37,17 @@ mod wiki;
 
 pub use account_name::{AccountName, InvalidAccountName};
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
-pub use chat::{Attachment, ChatError, ChatMessage, ChatTarget, ParseAttachmentError, ReadMarks};
+pub use chat::{
+    Attachment, ChatError, ChatMessage, ChatState, ChatTarget, Mutes, ParseAttachmentError,
+    ParseChatStateError, ParseChatTargetError, ReadMarks,
+};
 pub use checklist::{
     Checklist, ChecklistField, ListedPoint, OpenPoint, PackingItem, Planner, PlannerPoint,
     ProjectChecklist, ProjectFacts, Task, TaskError, TaskTitle, set_confirmed,
 };
 pub use conflict::{
     Answer, Choice, Conflict, ConflictView, Contender, Decision, Decisions, NotInConflict,
-    Rejected, ResolvedField, ResolvedObject, Scope,
+    Rejected, ResolvedField, ResolvedObject, Scope, UnseenDeletion,
 };
 pub use date::Date;
 pub use deleted::{DeletedContent, DeletedObject};
@@ -62,7 +65,7 @@ pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};
 pub use login_throttle::{LoginThrottle, MustWait, Throttle};
 pub use main_servers::{
     ConfirmationCheck, Connection, Contact, Handling, ListComparison, ListRejected, MainServer,
-    PublicKey, Role, RoleChangeError, ServerList, SignedServerList, SwitchTimes, Term,
+    PublicKey, Role, RoleChangeError, ServerList, ServerWatch, SignedServerList, SwitchTimes, Term,
     choose_connection, compare_lists, temporary_server_should_run,
 };
 pub use material::{

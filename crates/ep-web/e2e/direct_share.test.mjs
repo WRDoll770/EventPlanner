@@ -27,7 +27,7 @@ async function openApp(anotherBrowser, server) {
       waiting = [];
     };
     const temp_server = { state: "unused", devices: [], website: { addresses: [], browsers: [] } };
-    const signed_in = { server, id: KIM, name: "Kim", is_admin: false, may_share: true, link: "online", problem: null, temp_server };
+    const signed_in = { server, servers: [], is_provisional: false, on_second: [], id: KIM, name: "Kim", is_admin: false, may_share: true, link: "online", problem: null, temp_server };
     const nothing = { entries: [], decisions: [], device: KIM, author: KIM, may_resolve: false, names: {}, absent: {}, done: true };
     const commands = {
       overview: ({ seen }) => (seen === 1 ? new Promise(() => {}) : { version: 1, data: 0, place: { signed_in } }),

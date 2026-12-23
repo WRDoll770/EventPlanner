@@ -8,7 +8,7 @@ use axum::{
         HeaderValue, Method, StatusCode,
         header::{CACHE_CONTROL, UPGRADE},
     },
-    middleware::{Next, from_fn, from_fn_with_state},
+    middleware::{Next, from_fn_with_state},
     response::{IntoResponse, Response},
     routing::{MethodFilter, MethodRouter, any, on},
 };
@@ -19,10 +19,13 @@ use tracing::{error, info, warn};
 use crate::{
     auth::{self, Auth, OidcSettings, SetupCode},
     backup::{self, BackupStatus},
-    caldav,
+    caldav, chat_state,
     error::ApiError,
     files::{self, Uploads},
-    main_servers::{self, Copier, Deputy, Gate, Receiving, distribute, through_gate},
+    main_servers::{
+        self, Copier, Deputy, Gate, ListedWebsite, Receiving, answer_preflight, distribute,
+        is_preflight, through_gate,
+    },
     sync::{self, SyncState},
     temp_server,
     temp_share::{self, TempShares},
@@ -119,6 +122,7 @@ pub fn endpoints() -> Vec<Endpoint> {
     endpoints.push(backup::endpoint());
     endpoints.extend(backup::drive_endpoints());
     endpoints.push(version::endpoint());
+    endpoints.push(chat_state::endpoint());
     endpoints.extend(temp_share::endpoints());
     endpoints
 }
@@ -152,7 +156,7 @@ pub fn router(
     main_servers::spawn(state.clone(), orders);
     routes(|endpoint| endpoint.handler)
         .layer(from_fn_with_state(state.clone(), distribute))
-        .layer(from_fn(protect))
+        .layer(from_fn_with_state(state.clone(), protect))
         .with_state(state)
 }
 
@@ -177,7 +181,9 @@ async fn needs_first_server() -> ApiError {
 
 /// Lehnt Änderungen ab, die eine fremde Website im Browser der angemeldeten
 /// Person auslöst, und hält Antworten aus Zwischenspeichern heraus.
-async fn protect(request: Request, next: Next) -> Response {
+///
+/// Die Website des anderen Hauptservers ist nicht fremd, siehe [`ListedWebsite`].
+async fn protect(State(state): State<AppState>, request: Request, next: Next) -> Response {
     // Diese Angabe setzt der Browser selbst, eine Website kann sie nicht
     // fälschen. Programme ohne Browser schicken sie nicht mit.
     let is_foreign = request
@@ -186,11 +192,21 @@ async fn protect(request: Request, next: Next) -> Response {
         .is_some_and(|site| site != "same-origin" && site != "none");
     // Ein WebSocket beginnt mit GET, kann danach aber alles ändern.
     let can_change = !request.method().is_safe() || request.headers().contains_key(UPGRADE);
-    let mut response = if is_foreign && can_change {
+    let origin = ListedWebsite::origin(&request);
+    let website = match ListedWebsite::find(&state.store, origin).await {
+        Ok(website) => website,
+        Err(error) => return ApiError::from(error).into_response(),
+    };
+    let mut response = if website.is_some() && is_preflight(&request) {
+        answer_preflight()
+    } else if is_foreign && can_change && website.is_none() {
         ApiError::ForeignSite.into_response()
     } else {
         next.run(request).await
     };
+    if let Some(website) = website {
+        website.allow(response.headers_mut());
+    }
     response
         .headers_mut()
         .entry(CACHE_CONTROL)

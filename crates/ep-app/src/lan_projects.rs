@@ -8,13 +8,13 @@ use ep_store::Snapshot;
 /// Nur die Projekte, die ein Admin für `pc` ausgewählt hat.
 ///
 /// Bei Konflikten steht hier dasselbe wie auf den anderen Geräten am PC.
-pub fn lan_projects(state: &Snapshot, pc: &TempServerPc, main_server: &str) -> LanProjects {
+pub fn lan_projects(state: &Snapshot, pc: &TempServerPc, main_servers: &[String]) -> LanProjects {
     let may_resolve = |change: &ChangeContent| state.may_resolve.contains(&change.id);
     let history = ConflictView::new(&state.history, &state.decisions, &may_resolve).current();
     let inventory = Inventory::from_history(&history);
     let projects = Project::all(&history).into_iter();
     LanProjects {
-        main_server: main_server.to_owned(),
+        main_servers: main_servers.to_vec(),
         projects: projects
             .filter(|project| pc.shares(project.id))
             .map(|project| describe(&history, &inventory, project))
@@ -111,7 +111,11 @@ mod tests {
             history: history.clone(),
             ..Snapshot::default()
         };
-        lan_projects(&state, &pc(projects), "https://plan.example.com")
+        lan_projects(
+            &state,
+            &pc(projects),
+            &["https://plan.example.com".to_owned()],
+        )
     }
 
     fn pc(projects: &[Id]) -> TempServerPc {
@@ -194,7 +198,7 @@ mod tests {
             }],
         };
         assert_eq!(page.projects, [expected]);
-        assert_eq!(page.main_server, "https://plan.example.com");
+        assert_eq!(page.main_servers, ["https://plan.example.com"]);
         assert_eq!(shown(&history, &[]).projects, []);
 
         let object = Project::object(GALA);
@@ -237,7 +241,7 @@ mod tests {
             may_resolve: [by_admin].into(),
             ..Snapshot::default()
         };
-        let page = lan_projects(&state, &pc(&[GALA]), "");
+        let page = lan_projects(&state, &pc(&[GALA]), &[]);
         assert_eq!(page.projects[0].name, "Vom Admin");
     }
 }

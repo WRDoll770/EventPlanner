@@ -17,7 +17,7 @@ use ep_core::{
 };
 use ep_discovery::{Identity, KeyServer, SearchError};
 use ep_json::{
-    Account, DeviceDecision, LanAnswer, LanProjects, LanState, LanWebsite, Overview, Place,
+    Account, DeviceDecision, LanAnswer, LanProjects, LanState, LanWebsite, Link, Overview, Place,
     ServerAnswer, ServerRequest, Snapshot, TempServerState, WriteRequest, decode, decode_decision,
 };
 use ep_store::Store;
@@ -395,6 +395,73 @@ async fn team_works_on_through_the_pc_and_returns_to_the_main_server() {
     assert_eq!(count(&team.zoe).await, 6);
 }
 
+/// Solange Server 2 einspringt, bleibt der PC still. Erst wenn beide fehlen, ist er dran.
+#[tokio::test]
+async fn pc_takes_over_only_when_both_main_servers_are_gone() {
+    // Server 2 braucht 10 Sekunden zum Einspringen. So lange muss der PC warten.
+    let times = SwitchTimes {
+        to_other: Duration::from_secs(1),
+        back: Duration::from_secs(3),
+        to_temporary: Duration::from_secs(30),
+    };
+    let mut team = Team::new(times).await;
+    let second_data = TempDir::new().unwrap();
+    let second = TestServer::start(second_data.path(), None).await;
+    let first = team.server.as_ref().unwrap().address.clone();
+    let body = json!({ "address": second.address, "code": second.code, "own_address": first });
+    team.pc.send("POST", "api/main-servers/second", body).await;
+    let is_at = |overview: &Overview, address: &str| {
+        matches!(
+            &overview.place,
+            Place::SignedIn { server, servers, link: Link::Online, .. }
+                if server == address && servers.len() == 2
+        )
+    };
+    for app in [&team.pc, &team.alex, &team.zoe] {
+        app.until("kennt beide", async |overview| is_at(overview, &first))
+            .await;
+    }
+    // Bis dahin muss Server 2 auch die Anmeldungen kennen.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let address = team.lose_server().await;
+    for app in [&team.pc, &team.alex, &team.zoe] {
+        app.until("arbeitet mit Server 2", async |overview| {
+            assert_eq!(app.status().await, TempServerState::Unused);
+            is_at(overview, &second.address)
+        })
+        .await;
+    }
+    team.alex.name_project(GALA, "Gala bei Server 2").await;
+    team.pc.until_names(&["Gala bei Server 2"]).await;
+    // Auch Browser im lokalen Netz bekommen so lange nichts.
+    assert_eq!(team.pc.website().await, LanWebsite::default());
+
+    let servers = [first.clone(), second.address.clone()];
+    second.stop().await;
+    team.pc.until_status(TempServerState::Hosting).await;
+    let mut visitor = Visitor::new(&team.pc.website_address().await);
+    let code = visitor.ask("Handy").await;
+    team.pc.decide_browser(&code, true).await;
+    let shown = visitor.until_shown("Gala bei Server 2").await;
+    assert_eq!(shown.main_servers, servers);
+    team.pc.accept(&team.alex).await;
+    team.alex.name_project(GALA, "Gala am PC").await;
+    team.pc.until_names(&["Gala am PC"]).await;
+
+    // Server 2 bleibt aus. Was nur er bestätigt hat, schickt jedes Gerät noch einmal.
+    team.return_server(&address).await;
+    for app in [&team.pc, &team.alex, &team.zoe] {
+        app.until("zurück bei Server 1", async |overview| {
+            is_at(overview, &first)
+        })
+        .await;
+        app.until_names(&["Gala am PC"]).await;
+        app.until_nothing_waits().await;
+        app.until_status(TempServerState::Unused).await;
+    }
+}
+
 /// Der Hauptserver lehnt ab, was alle über den PC schon gesehen haben.
 #[tokio::test]
 async fn change_refused_later_disappears_on_every_other_device() {
@@ -708,7 +775,7 @@ async fn browsers_read_only_after_a_decision_and_only_chosen_projects() {
     team.pc.decide_browser(&code, true).await;
     let shown = visitor.until_shown("Gala").await;
     assert_eq!(shown.projects.len(), 1);
-    assert_eq!(shown.main_server, main_server);
+    assert_eq!(shown.main_servers, std::slice::from_ref(&main_server));
     // Schreiben kann er nicht, und andere sehen nichts.
     for method in ["PUT", "DELETE", "PATCH"] {
         let (status, _) = visitor.send(method, "api/local", Some(json!({}))).await;

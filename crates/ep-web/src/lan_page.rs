@@ -52,7 +52,7 @@ struct Page {
     step: RwSignal<Step>,
     projects: RwSignal<Vec<LanProject>>,
     /// Bleibt stehen, damit die Seite am Ende dorthin zeigen kann.
-    main_server: RwSignal<Option<String>>,
+    main_servers: RwSignal<Vec<String>>,
     /// War dieser Browser schon drin? Dann hat ihn jemand rausgeworfen.
     was_in: RwSignal<bool>,
     /// Zählt die eigenen Anfragen. Was davor losging, weiß nichts vom neuen Cookie.
@@ -67,10 +67,10 @@ impl Page {
             LanState::Rejected => (Step::Rejected, Vec::new()),
             LanState::Closed => (Step::Closed, Vec::new()),
             LanState::Accepted(LanProjects {
-                main_server,
+                main_servers,
                 projects,
             }) => {
-                self.main_server.set(Some(main_server));
+                self.main_servers.set(main_servers);
                 self.was_in.set(true);
                 (Step::Reading, projects)
             }
@@ -120,7 +120,7 @@ pub fn LanPage() -> impl IntoView {
     let page = Page {
         step: RwSignal::new(Step::Checking),
         projects: RwSignal::new(Vec::new()),
-        main_server: RwSignal::new(None),
+        main_servers: RwSignal::new(Vec::new()),
         was_in: RwSignal::new(false),
         asked: StoredValue::new(0),
     };
@@ -138,10 +138,10 @@ pub fn LanPage() -> impl IntoView {
         Step::Closed => view! {
             <Gate title="Der temporäre Server ist beendet">
                 <p>
-                    "Dieser PC ist nicht mehr der temporäre Server. Meistens ist dann der "
+                    "Dieser PC ist nicht mehr der temporäre Server. Meistens ist dann ein "
                     "Hauptserver wieder da."
                 </p>
-                <MainServer page />
+                <MainServers page />
                 <p class="hint">"Springt der PC wieder ein, geht es hier von selbst weiter."</p>
             </Gate>
         }
@@ -156,7 +156,7 @@ pub fn LanPage() -> impl IntoView {
                     "Bist du noch im selben WLAN? Vielleicht ist auch der Hauptserver wieder da. "
                     "Die Seite versucht es weiter."
                 </p>
-                <MainServer page />
+                <MainServers page />
             </Gate>
         }
         .into_any(),
@@ -164,12 +164,19 @@ pub fn LanPage() -> impl IntoView {
 }
 
 #[component]
-fn MainServer(page: Page) -> impl IntoView {
+fn MainServers(page: Page) -> impl IntoView {
     move || {
-        let address = page.main_server.get();
-        address.map(|address| {
-            view! { <a class="button primary" href=address>"Zum Hauptserver"</a> }
-        })
+        let addresses = page.main_servers.get();
+        let is_single = addresses.len() == 1;
+        let links = addresses.into_iter().enumerate().map(|(index, address)| {
+            let label = if is_single {
+                "Zum Hauptserver".to_owned()
+            } else {
+                format!("Zu Server {}", index + 1)
+            };
+            view! { <a class="button" class:primary=index == 0 href=address>{label}</a> }
+        });
+        links.collect_view()
     }
 }
 

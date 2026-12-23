@@ -58,13 +58,13 @@ struct Shared {
     /// Projekte ohne Server.
     local: Workspace,
     http: Http,
+    times: SwitchTimes,
     current: RwLock<Current>,
     changes: watch::Sender<Counters>,
     /// Bricht das Warten auf den Browser ab, sobald der Sender verschwindet.
     browser_login: Mutex<Option<oneshot::Sender<()>>>,
     website: WebFiles,
     network: Arc<dyn LocalNetwork>,
-    times: SwitchTimes,
 }
 
 struct Current {
@@ -137,6 +137,7 @@ impl Backend {
                 author,
             },
             http: Http::new()?,
+            times,
             current: RwLock::new(Current {
                 saved: Saved::Undecided,
                 online: None,
@@ -149,13 +150,13 @@ impl Backend {
             browser_login: Mutex::default(),
             website,
             network,
-            times,
         });
         let online = match &saved {
             Saved::Server {
                 address,
                 login: Some(login),
-            } => Some(shared.go_online(address, login).await?),
+                ..
+            } => Some(shared.go_online(vec![address.clone()], login).await?),
             _ => None,
         };
         *shared.current.write().await = Current {
@@ -191,6 +192,7 @@ impl Backend {
                 self.0.http.check(&address).await?;
                 Saved::Server {
                     address,
+                    servers: Vec::new(),
                     login: None,
                 }
             }
@@ -206,31 +208,21 @@ impl Backend {
     /// Stellt eine Anfrage an den Server. Beim An- und Abmelden wechselt die App
     /// dabei zum passenden Speicher.
     pub async fn request(&self, request: ServerRequest) -> Result<ServerAnswer, AppError> {
-        let (address, session, unfinished) = {
+        let (addresses, session, unfinished) = {
             let current = self.0.current.read().await;
-            let Saved::Server { address, login } = &current.saved else {
+            let Saved::Server { login, .. } = &current.saved else {
                 return Err(AppError::InvalidRequest);
             };
             let session = login.as_ref().map(|login| login.session.clone());
-            (address.clone(), session, current.unfinished.clone())
+            (current.addresses(), session, current.unfinished.clone())
         };
         let is_question = request.method == "GET";
         let is_sign_out = request.method == "DELETE" && request.path == "api/session";
-        let reply = self
-            .0
-            .http
-            .send(
-                &address,
-                session.as_deref().or(unfinished.as_deref()),
-                request,
-            )
-            .await?;
+        let cookie = session.as_deref().or(unfinished.as_deref());
+        let (address, reply) = self.0.http.send_to_any(&addresses, cookie, request).await?;
         if is_sign_out && reply.answer.status == 204 {
             let mut current = self.0.current.write().await;
-            let saved = Saved::Server {
-                address,
-                login: None,
-            };
+            let saved = current.signed_out();
             self.0.replace(&mut current, saved, None)?;
         } else if let Some(session) = reply.session {
             self.sign_in(address, session, None).await?;
@@ -291,12 +283,17 @@ impl Backend {
         download::save(response, folder, name).await
     }
 
+    /// Der Server, mit dem die App gerade arbeitet, und die Anmeldung dort.
     async fn signed_in_server(&self) -> Result<(String, String), AppError> {
-        match &self.0.current.read().await.saved {
-            Saved::Server {
-                address,
-                login: Some(login),
-            } => Ok((address.clone(), login.session.clone())),
+        let current = self.0.current.read().await;
+        let address = current.addresses().into_iter().next();
+        match (&current.saved, address) {
+            (
+                Saved::Server {
+                    login: Some(login), ..
+                },
+                Some(address),
+            ) => Ok((address, login.session.clone())),
             _ => Err(AppError::NotSignedIn),
         }
     }
@@ -310,10 +307,12 @@ impl Backend {
         &self,
         open: impl FnOnce(&str) -> io::Result<()> + Send,
     ) -> Result<bool, AppError> {
-        let address = self.signed_out_server().await;
-        let address = address.ok_or(AppError::InvalidRequest)?;
+        let addresses = self.signed_out_servers().await;
+        let addresses = addresses.ok_or(AppError::InvalidRequest)?;
         let (keep_waiting, cancelled) = oneshot::channel();
         self.replace_browser_login(Some(keep_waiting));
+        // Den Einmalcode kennt nur der Server, der ihn ausgestellt hat.
+        let address = self.0.http.first_answering(&addresses).await;
         let login = BrowserLogin::start(&address).await?;
         open(login.url()).map_err(AppError::Browser)?;
         let returned = tokio::select! {
@@ -321,7 +320,9 @@ impl Backend {
             _ = cancelled => return Ok(false),
             () = tokio::time::sleep(BROWSER_LOGIN_LIMIT) => return Err(AppError::BrowserTimeout),
         };
-        let result = self.redeem(address, &returned.code, login.secret()).await;
+        let result = self
+            .redeem(&addresses, address, &returned.code, login.secret())
+            .await;
         returned.show(matches!(result, Ok(true))).await;
         result
     }
@@ -337,21 +338,25 @@ impl Backend {
         *waiting.lock().unwrap_or_else(PoisonError::into_inner) = new;
     }
 
-    /// Der gewählte Server, solange dort niemand angemeldet ist.
-    async fn signed_out_server(&self) -> Option<String> {
-        match &self.0.current.read().await.saved {
-            Saved::Server {
-                address,
-                login: None,
-            } => Some(address.clone()),
+    /// Die Adressen des gewählten Servers, solange dort niemand angemeldet ist.
+    async fn signed_out_servers(&self) -> Option<Vec<String>> {
+        let current = self.0.current.read().await;
+        match &current.saved {
+            Saved::Server { login: None, .. } => Some(current.saved.addresses()),
             _ => None,
         }
     }
 
     /// Tauscht den Einmalcode gegen eine Sitzung und wechselt zu ihrem Konto.
-    async fn redeem(&self, address: String, code: &str, secret: &str) -> Result<bool, AppError> {
+    async fn redeem(
+        &self,
+        expected: &[String],
+        address: String,
+        code: &str,
+        secret: &str,
+    ) -> Result<bool, AppError> {
         // Während die Person im Browser war, kann sich hier etwas geändert haben.
-        if self.signed_out_server().await.as_ref() != Some(&address) {
+        if self.signed_out_servers().await.as_deref() != Some(expected) {
             return Ok(false);
         }
         let body = serde_json::json!({ "code": code, "secret": secret });
@@ -367,7 +372,8 @@ impl Backend {
     }
 
     /// Wechselt zum Konto von `session`, sobald es kein temporäres Passwort mehr
-    /// hat. Mit `unfinished` nur, wenn diese Anmeldung noch offen ist.
+    /// hat. `address` ist die Adresse, bei der sich die Person angemeldet hat. Mit
+    /// `unfinished` nur, wenn diese Anmeldung noch offen ist.
     async fn sign_in(
         &self,
         address: String,
@@ -381,10 +387,7 @@ impl Backend {
         }
         let Some(account) = account else {
             if unfinished.is_none() {
-                let saved = Saved::Server {
-                    address,
-                    login: None,
-                };
+                let saved = current.signed_out();
                 self.0.replace(&mut current, saved, None)?;
                 current.unfinished = Some(session);
             }
@@ -393,11 +396,14 @@ impl Backend {
         let login = Login { session, account };
         // Der alte Abgleich endet, bevor der neue dieselbe Datei öffnet.
         current.online = None;
-        let online = self.0.go_online(&address, &login).await?;
-        let saved = Saved::Server {
-            address,
-            login: Some(login),
-        };
+        let mut addresses = current.saved.addresses();
+        addresses.retain(|known| *known != address);
+        addresses.insert(0, address);
+        let online = self.0.go_online(addresses, &login).await?;
+        let mut saved = current.signed_out();
+        if let Saved::Server { login: new, .. } = &mut saved {
+            *new = Some(login);
+        }
         self.0.replace(&mut current, saved, Some(online))
     }
 
@@ -470,6 +476,7 @@ impl Backend {
                 Saved::Server {
                     address,
                     login: Some(login),
+                    ..
                 },
             online: Some(online),
             ..
@@ -478,7 +485,7 @@ impl Backend {
             return Err(AppError::InvalidRequest);
         };
         online.workspace.store.forget_main_server().await?;
-        let mut new = self.0.go_online(address, login).await?;
+        let mut new = self.0.go_online(vec![address.clone()], login).await?;
         // Was gerade geteilt wird, hat mit dem Abgleich nichts zu tun.
         std::mem::swap(&mut new.shares, &mut online.shares);
         std::mem::swap(&mut new.direct_share, &mut online.direct_share);
@@ -655,6 +662,24 @@ impl Current {
         }
     }
 
+    /// Dieselbe Wahl ohne Anmeldung.
+    fn signed_out(&self) -> Saved {
+        let mut saved = self.saved.clone();
+        if let Saved::Server { login, .. } = &mut saved {
+            *login = None;
+        }
+        saved
+    }
+
+    /// Wohin Anfragen gehen. Mit laufendem Abgleich genau zu dem Server, mit dem er
+    /// arbeitet, sonst zum ersten, der antwortet.
+    fn addresses(&self) -> Vec<String> {
+        match &self.online {
+            Some(online) => vec![online.sync.status().borrow().address.clone()],
+            None => self.saved.addresses(),
+        }
+    }
+
     fn wake(&self) {
         if let Some(online) = &self.online {
             online.sync.wake();
@@ -662,24 +687,36 @@ impl Current {
     }
 
     fn place(&self) -> Place {
-        let (address, login) = match &self.saved {
+        let (address, servers, login) = match &self.saved {
             Saved::Undecided => return Place::Undecided,
             Saved::Local => return Place::Local,
-            Saved::Server { address, login } => (address.clone(), login),
+            Saved::Server {
+                address,
+                servers,
+                login,
+            } => (address, servers, login),
         };
         let (Some(login), Some(online)) = (login, &self.online) else {
-            return Place::SignedOut { server: address };
+            return Place::SignedOut {
+                server: address.clone(),
+                servers: servers.clone(),
+            };
         };
-        let (link, problem) = describe(&online.sync.status().borrow());
+        let status = online.sync.status();
+        let status = status.borrow();
+        let (link, problem) = describe(&status);
         Place::SignedIn {
-            server: address,
+            server: status.address.clone(),
+            servers: status.servers.clone(),
+            is_provisional: status.is_provisional,
+            on_second: status.on_second.iter().map(Id::to_string).collect(),
             id: login.account.id.clone(),
             name: login.account.name.clone(),
             is_admin: login.account.is_admin,
             may_share: login.account.may(Permission::ShareTemporarily),
             link,
             problem,
-            temp_server: online.temp_server.overview().into(),
+            temp_server: Box::new(online.temp_server.overview().into()),
         }
     }
 }
@@ -723,16 +760,24 @@ impl Shared {
     }
 
     /// Öffnet den Speicher des Kontos und beginnt den Abgleich.
-    async fn go_online(self: &Arc<Self>, address: &str, login: &Login) -> Result<Online, AppError> {
+    ///
+    /// `addresses` sind alle bekannten. Mit der ersten beginnt er.
+    async fn go_online(
+        self: &Arc<Self>,
+        addresses: Vec<String>,
+        login: &Login,
+    ) -> Result<Online, AppError> {
         let author = login.account.id().ok_or(AppError::NoPlanner)?;
         let store = open_store(&self.folder, &format!("event-planner-{author}.db")).await?;
         let key = device_key(&store).await?;
         let device = key.public().id();
+        let first = addresses.first().ok_or(AppError::InvalidRequest)?;
+        let shares = ShareClient::start(first, login.session.clone())?;
         let settings = Settings {
-            addresses: vec![address.to_owned()],
+            addresses,
             session: login.session.clone(),
+            times: self.times,
         };
-        let shares = ShareClient::start(address, login.session.clone())?;
         let direct_share = DirectShare::start(
             shares.direct(),
             Arc::clone(&self.network),
@@ -746,7 +791,6 @@ impl Shared {
             key,
             account: author,
             main_server: sync.status(),
-            main_address: address.to_owned(),
             network: Arc::clone(&self.network),
             times: self.times,
             website: self.website.clone(),
@@ -767,7 +811,6 @@ impl Shared {
             workspace.clone(),
             sync.status(),
             self.http.clone(),
-            address.to_owned(),
             login.session.clone(),
         ));
         Ok(Online {
@@ -778,6 +821,21 @@ impl Shared {
             temp_server,
             watching,
         })
+    }
+
+    /// Merkt sich beide Hauptserver für die Zeit, in der niemand angemeldet ist.
+    async fn save_servers(&self, session: &str, new: &[String]) {
+        let mut current = self.current.write().await;
+        if current.login().is_none_or(|login| login.session != session) {
+            return;
+        }
+        if let Saved::Server { servers, .. } = &mut current.saved
+            && servers != new
+        {
+            *servers = new.to_vec();
+            // Klappt es nicht, stehen sie weiter in der Serverliste des Kontos.
+            let _ = current.saved.save(&self.folder);
+        }
     }
 
     /// Übernimmt neue Rechte und Namen des Kontos, das mit `session` angemeldet ist.
@@ -807,7 +865,6 @@ async fn watch_sync(
     workspace: Workspace,
     mut status: watch::Receiver<Status>,
     http: Http,
-    address: String,
     session: String,
 ) {
     let mut revision = 0;
@@ -821,10 +878,15 @@ async fn watch_sync(
             },
             _ = next_check.tick() => true,
         };
-        let (new_revision, is_online) = {
+        let (new_revision, is_online, address, servers) = {
             let status = status.borrow_and_update();
             let is_online = matches!(status.link, client::Link::Online);
-            (status.revision, is_online)
+            (
+                status.revision,
+                is_online,
+                status.address.clone(),
+                status.servers.clone(),
+            )
         };
         if !is_check {
             let Some(shared) = shared.upgrade() else {
@@ -834,11 +896,14 @@ async fn watch_sync(
         }
         revision = new_revision;
         if is_online
-            && !was_online
             && let Some(shared) = shared.upgrade()
             && let Some(online) = &shared.current.read().await.online
         {
-            online.shares.wake();
+            // Geteilt wird immer über den Server, mit dem auch der Abgleich arbeitet.
+            let _ = online.shares.use_server(&address);
+            if !was_online {
+                online.shares.wake();
+            }
         }
         if is_check || (is_online && !was_online) {
             // Eine Anfrage kann lange dauern. Hielte sie `shared` fest, liefen Abgleich
@@ -857,6 +922,10 @@ async fn watch_sync(
             let _ = pass::refresh(&http, store, *author, &address, &session).await;
         }
         if is_online && !was_online {
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
+            shared.save_servers(&session, &servers).await;
             next_check.reset_after(FIRST_CHECK);
         }
         was_online = is_online;
@@ -871,6 +940,10 @@ fn describe(status: &Status) -> (Link, Option<String>) {
         client::Link::Offline(problem) | client::Link::Stopped(problem) => match &**problem {
             Problem::Unreachable(_) | Problem::Lost => (Link::Offline, None),
             Problem::NotSignedIn | Problem::Fault(Fault::NotSignedIn) => (Link::Expired, None),
+            // Das kann nur Server 2 sein. Mit Server 1 geht es weiter wie bisher.
+            Problem::OtherServer if matches!(status.link, client::Link::Offline(_)) => {
+                (Link::Offline, None)
+            }
             Problem::OtherServer => (Link::OtherServer, None),
             problem => (Link::Failing, Some(format!("{problem}."))),
         },
