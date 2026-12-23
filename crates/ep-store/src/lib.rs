@@ -21,6 +21,7 @@ mod files;
 mod interim;
 mod local_address;
 mod oidc_settings;
+mod pool;
 mod push;
 mod refusals;
 mod schema;
