@@ -2,8 +2,8 @@
 
 use ep_core::{
     Accepted, Account, AccountName, Action, ContentOrigin, Entry, Field, FileContent, FileName,
-    FileNode, Id, InitialSetup, Known, Permission, PermissionSet, Person, Place, Signature, Term,
-    Value, WallTime,
+    FileNode, GdtfDetails, GdtfFile, Id, InitialSetup, Known, ObjectRef, Permission, PermissionSet,
+    Person, Place, Signature, Term, Value, WallTime,
 };
 use ep_store::{FileAccess, LocalLogin, OidcLogin, ShareError, Store, snapshot};
 use tempfile::TempDir;
@@ -61,6 +61,10 @@ async fn accept(store: &Store, id: Id, actions: Vec<Action>) {
 }
 
 async fn accept_from(store: &Store, author: Id, id: Id, actions: Vec<Action>) {
+    accept_at(store, author, FileNode::object(PROJECT, id), actions).await;
+}
+
+async fn accept_at(store: &Store, author: Id, object: ObjectRef, actions: Vec<Action>) {
     for action in actions {
         let history = store.load().await.unwrap();
         let number = history.iter().count() as u64 + 1;
@@ -70,7 +74,7 @@ async fn accept_from(store: &Store, author: Id, id: Id, actions: Vec<Action>) {
                 WallTime::from_unix_millis(number * 1000),
                 Id::from_u128(1),
                 author,
-                FileNode::object(PROJECT, id),
+                object,
                 action,
             )
             .unwrap();
@@ -96,6 +100,7 @@ fn person(id: Id) -> Person {
         Permission::ReadMaterial,
         Permission::ReadWiki,
         Permission::ReadChat,
+        Permission::ReadGdtf,
         Permission::ReadFiles,
         Permission::WriteFiles,
     ]);
@@ -387,4 +392,31 @@ async fn every_content_in_the_history_counts_as_used() {
     assert_eq!(nothing_new, (Vec::new(), newest));
     let (contents, _) = store.file_contents_after(0).await.unwrap();
     assert_eq!(contents, [first, second]);
+}
+
+/// Eine Datei in der GDTF-Ablage, einmal hochgeladen und danach gelöscht.
+#[tokio::test]
+async fn gdtf_files_stay_needed_even_when_deleted() {
+    let directory = TempDir::new().unwrap();
+    let store = with_files(&directory).await;
+    let (_, seen) = store.file_contents_after(0).await.unwrap();
+    let details = GdtfDetails::new("", "Beispiel", "Spot 1", "", []).unwrap();
+    let spot = content(6);
+    let object = GdtfFile::object(spot);
+    let add = GdtfFile::add(&store.load().await.unwrap(), spot, &details);
+    assert_eq!(store.gdtf_file(object.object).await.unwrap(), None);
+    accept_at(&store, KIM, object, add).await;
+    let found = store.gdtf_file(object.object).await.unwrap().unwrap();
+    assert_eq!((found.content, found.details), (spot, details));
+    // Wer die Datei nur in der Ablage sieht, muss sie selbst hochladen.
+    let origin = store.content_origin(ALEX, spot).await.unwrap();
+    assert_ne!(origin, ContentOrigin::Own);
+
+    accept_at(&store, KIM, object, vec![Action::Delete]).await;
+    assert_eq!(store.gdtf_file(object.object).await.unwrap(), None);
+    let needed = store.needed_contents(WallTime::from_unix_millis(u64::MAX / 4));
+    let needed = needed.await.unwrap();
+    assert!(needed.iter().any(|hash| hash.as_bytes() == &spot.hash));
+    let (contents, _) = store.file_contents_after(seen).await.unwrap();
+    assert_eq!(contents, [spot]);
 }

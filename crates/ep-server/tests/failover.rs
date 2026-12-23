@@ -3,8 +3,12 @@
 
 mod common;
 
-use common::{ALEX, Device, KIM, Mode, Proxy, Server, case, eventually, http, put_file, title};
-use ep_core::{AccountName, ConflictView, FileContent, FileName, FileNode, Id, Permission, Role};
+use common::{
+    ALEX, Device, KIM, Mode, Proxy, Server, case, eventually, gdtf, http, put_file, title,
+};
+use ep_core::{
+    AccountName, ConflictView, FileContent, FileName, FileNode, GdtfFile, Id, Permission, Role,
+};
 use ep_store::{ContentHash, Snapshot};
 use ep_sync::client::device_key;
 use serde_json::{Value, json};
@@ -725,4 +729,42 @@ impl Pair {
         device.connect(&self.first.address()).await;
         device
     }
+}
+
+/// Server 2 hat die Datei schon, denn sie wurde vor dem Ausfall hochgeladen.
+#[tokio::test]
+async fn gdtf_file_entered_during_the_failure_reaches_the_first_server() {
+    let mut pair = Pair::new().await;
+    let permissions = [Permission::ReadGdtf, Permission::WriteGdtf];
+    pair.first.allow(&permissions).await;
+    let device = pair.device().await;
+    let bytes = gdtf("Spot 1");
+    let content = FileContent {
+        hash: *put_file(pair.first.files(), &bytes).as_bytes(),
+        size: bytes.len() as u64,
+    };
+    pair.first.has_uploaded(ALEX, content).await;
+    pair.same().await;
+    eventually("Server 2 hat auch die Datei", async || {
+        let hash = ContentHash::from_bytes(content.hash);
+        pair.second.files().find(hash).unwrap().map(drop)
+    })
+    .await;
+
+    pair.first.stop().await;
+    pair.stands_in().await;
+    let history = device.store.load().await.unwrap();
+    let details = ep_gdtf::read(&bytes).unwrap();
+    let object = GdtfFile::object(content);
+    for action in GdtfFile::add(&history, content, &details) {
+        device.change(object, action).await;
+    }
+    pair.restart_first().await;
+    pair.is_handed_back().await;
+    eventually("Server 1 hat den Eintrag", async || {
+        pair.first.store.gdtf_file(object.object).await.unwrap()
+    })
+    .await;
+    pair.same().await;
+    assert!(device.store.refused().await.unwrap().is_empty());
 }

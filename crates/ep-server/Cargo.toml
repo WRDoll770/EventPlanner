@@ -62,3 +62,4 @@ libdav = "0.12.0"
 tempfile = "3.27.0"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }
 tokio-tungstenite = "0.29.0"
+zip = { version = "9", default-features = false }

@@ -341,7 +341,7 @@ export const grant = (page, name, permission, enabled = true) =>
   );
 
 /** Damit sieht ein Konto alles, was für es bestimmt ist, und ändert nichts. */
-export const READING = ["read_projects", "read_files", "download_files", "read_material", "read_wiki", "read_chat", "read_direct"];
+export const READING = ["read_projects", "read_files", "download_files", "read_material", "read_wiki", "read_chat", "read_direct", "read_gdtf"];
 
 /** Legt über die Schnittstelle ein weiteres Konto mit diesen Rechten an. */
 export async function createAccount(page, name, permissions = READING) {
