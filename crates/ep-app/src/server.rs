@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use ep_core::{Id, ObjectRef};
+use ep_core::{AttachmentPurpose, Id, ObjectRef};
 use ep_json::{Absence, ServerAnswer, ServerRequest};
 use reqwest::{
     Client, Method, RequestBuilder, Response, StatusCode, Url,
@@ -117,8 +117,10 @@ impl Http {
         session: &str,
         message: Id,
         number: usize,
+        purpose: AttachmentPurpose,
     ) -> Result<Response, AppError> {
-        let path = format!("api/chat/content?message={message}&attachment={number}");
+        let show = purpose == AttachmentPurpose::Show;
+        let path = format!("api/chat/content?message={message}&attachment={number}&show={show}");
         self.content(server, session, &path).await
     }
 

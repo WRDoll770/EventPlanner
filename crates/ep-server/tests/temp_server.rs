@@ -53,7 +53,7 @@ fn choice(device: &SecretKey, projects: &[Id]) -> Value {
 
 #[tokio::test]
 async fn pass_names_the_person_with_the_current_permissions() {
-    let server = Server::start(&[Permission::EditProjects]).await;
+    let server = Server::start(&[Permission::ReadProjects, Permission::EditProjects]).await;
     let (kim, alex) = (server.cookie(KIM).await, server.cookie(ALEX).await);
     let first = pass(&server, &alex, &device(2), ALEX).await;
     assert_eq!((first.account, first.name.as_str()), (ALEX, "Alex"));
@@ -61,7 +61,10 @@ async fn pass_names_the_person_with_the_current_permissions() {
     assert!(!first.is_admin);
     assert_eq!(first.temp_server, None);
     let permissions = first.permissions.iter().collect::<Vec<_>>();
-    assert_eq!(permissions, [Permission::EditProjects]);
+    assert_eq!(
+        permissions,
+        [Permission::ReadProjects, Permission::EditProjects]
+    );
     let lifetime = first.valid_until.as_unix_millis() - first.issued_at.as_unix_millis();
     assert_eq!(lifetime, 14 * 24 * 60 * 60 * 1000);
     assert!(first.issued_at <= now());

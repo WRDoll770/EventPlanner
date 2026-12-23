@@ -161,9 +161,9 @@ scenario("Server 1 fällt aus, die Seite arbeitet mit Server 2 weiter und kehrt 
   await createProject(alex, { name: "Zirkus" });
   await page.getByRole("link", { name: /Zirkus/ }).waitFor();
   await alex.close();
-  // Auf Server 1 fehlt Alex das Recht, Server 2 weiß davon noch nichts.
+  // Auf Server 1 fehlt Alex „Projekte bearbeiten“, Server 2 weiß davon noch nichts.
   const database = new DatabaseSync(first.database);
-  assert.equal(database.prepare("DELETE FROM permissions").run().changes, 1);
+  assert.equal(database.prepare("DELETE FROM permissions WHERE permission = 1").run().changes, 1);
   database.close();
 
   await first.restart();

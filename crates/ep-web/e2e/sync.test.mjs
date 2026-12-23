@@ -97,13 +97,15 @@ scenario("Abgelehntes bleibt mit Grund stehen, bis man es löscht", async ({ ope
   await createAccount(page, "Alex");
   await allSent(page);
 
-  // Alex darf noch nichts bearbeiten, sieht aber alles.
+  // Alex verliert das Recht zu schreiben, und die Seite weiß noch nichts davon.
+  await grant(page, "Alex", "edit_projects");
   const alex = await (await anotherBrowser()).open();
   await signIn(alex, "Alex");
   await alex.getByRole("link", { name: /Stadtfest/ }).waitFor();
+  await grant(page, "Alex", "edit_projects", false);
   await createProject(alex, { name: "Privatparty" });
   const refused = alex.getByRole("region", { name: "Abgelehnte Änderungen" });
-  await refused.getByText("Dafür fehlt das Recht „Projekte bearbeiten“.").waitFor();
+  await refused.getByText("Dafür fehlt das Recht „Projekte schreiben“.").waitFor();
   await refused.getByText("Name: Privatparty").waitFor();
   await alex.reload();
   await refused.getByText("Privatparty", { exact: true }).waitFor();

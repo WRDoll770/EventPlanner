@@ -14,28 +14,37 @@ fn local(id: Id, permissions: PermissionSet) -> Person {
     Person::from_local_login(Account::new(id, permissions), &completed_setup())
 }
 
-/// Jede mögliche Kombination von Rechten.
+/// Keines, alle, jede Auswahl von einem oder zwei Rechten und jeweils das
+/// Gegenteil davon. Jede Kombination prüfen die Beweise.
 fn all_sets() -> impl Iterator<Item = PermissionSet> {
-    (0..1u32 << Permission::ALL.len()).map(|chosen| {
-        Permission::ALL
+    let pairs = Permission::ALL
+        .into_iter()
+        .flat_map(|first| Permission::ALL.map(|second| [first, second]));
+    let chosen = pairs.flat_map(|pair| {
+        let others = Permission::ALL
             .into_iter()
-            .enumerate()
-            .filter(|(index, _)| chosen & (1 << index) != 0)
-            .map(|(_, permission)| permission)
-            .collect()
-    })
+            .filter(move |p| !pair.contains(p));
+        [pair.into_iter().collect(), others.collect()]
+    });
+    [PermissionSet::EMPTY, Permission::ALL.into_iter().collect()]
+        .into_iter()
+        .chain(chosen)
 }
 
 fn matching_object(permission: Permission) -> Object {
     let id = Id::from_u128(7);
     match permission {
-        Permission::EditProjects => Object::Project(id),
-        Permission::ViewAllFiles => Object::File(id),
-        Permission::EditMaterial => Object::Material(id),
+        Permission::ReadProjects | Permission::EditProjects => Object::Project(id),
+        Permission::ReadFiles
+        | Permission::ViewAllFiles
+        | Permission::WriteFiles
+        | Permission::DownloadFiles => Object::File(id),
+        Permission::ReadMaterial | Permission::EditMaterial => Object::Material(id),
+        Permission::ReadWiki | Permission::EditWiki => Object::WikiPage(id),
+        Permission::ReadChat | Permission::WriteChat => Object::ChatMessage(id),
+        Permission::ReadDirect | Permission::WriteDirect => Object::DirectMessage(id),
         Permission::ResolveConflicts => Object::Conflict(id),
         Permission::ShareTemporarily => Object::TempShare,
-        Permission::EditWiki => Object::WikiPage(id),
-        Permission::WriteChat => Object::ChatMessage(id),
     }
 }
 
@@ -58,6 +67,45 @@ fn user_may_do_exactly_what_is_switched_on() {
 }
 
 #[test]
+fn writing_does_not_include_reading_nor_the_other_way_round() {
+    for area in Area::ALL {
+        let object = ObjectRef {
+            project: OTHER,
+            object: Id::from_u128(7),
+        };
+        let may = |person: Person| {
+            let write = person.check(area.write(), area.object(object));
+            (person.check_reading(area, object).is_ok(), write.is_ok())
+        };
+        let with = |permission| local(USER, [permission].into_iter().collect());
+        assert_eq!(may(with(area.read())), (true, false), "{area}");
+        assert_eq!(may(with(area.write())), (false, true), "{area}");
+        assert_eq!(may(local(USER, PermissionSet::EMPTY)), (false, false));
+        assert_eq!(may(local(ADMIN, PermissionSet::EMPTY)), (true, true));
+        assert!(area.read().to_string().ends_with(" lesen"));
+        assert!(area.write().to_string().ends_with(" schreiben"));
+    }
+}
+
+#[test]
+fn files_are_visible_only_with_the_right_to_read() {
+    let (read, all) = (Permission::ReadFiles, Permission::ViewAllFiles);
+    let others = [Permission::WriteFiles, Permission::DownloadFiles];
+    for (permissions, unshared, shared) in [
+        (&[][..], false, false),
+        (&others, false, false),
+        (&[all], false, false),
+        (&[read], false, true),
+        (&[read, all], true, true),
+    ] {
+        let person = local(USER, permissions.iter().copied().collect());
+        assert_eq!(person.reads_file(OTHER, false), unshared, "{permissions:?}");
+        assert_eq!(person.reads_file(OTHER, true), shared, "{permissions:?}");
+    }
+    assert!(local(ADMIN, PermissionSet::EMPTY).reads_file(OTHER, false));
+}
+
+#[test]
 fn admin_needs_no_single_permissions() {
     for permission in Permission::ALL {
         let admin = local(ADMIN, PermissionSet::EMPTY);
@@ -70,7 +118,17 @@ fn permission_does_not_carry_over_to_other_objects() {
     let everything = Permission::ALL.into_iter().collect();
     for person in [local(USER, everything), local(ADMIN, everything)] {
         for permission in Permission::ALL {
-            for other in Permission::ALL.into_iter().filter(|p| *p != permission) {
+            let object = matching_object(permission);
+            // Nachrichten haben auch Dateien zum Herunterladen.
+            let is_file_of_message = |other: Object| {
+                permission == Permission::DownloadFiles
+                    && matches!(other, Object::ChatMessage(_) | Object::DirectMessage(_))
+            };
+            let has_other_object = |other: &Permission| {
+                let other = matching_object(*other);
+                other != object && !is_file_of_message(other)
+            };
+            for other in Permission::ALL.into_iter().filter(has_other_object) {
                 assert_eq!(
                     person.check(permission, matching_object(other)),
                     Err(Denied::WrongObject(permission))
@@ -210,11 +268,11 @@ fn reasons_are_readable() {
 
     assert_eq!(
         text(user.check(Permission::EditProjects, project)),
-        "Dafür fehlt das Recht „Projekte bearbeiten“"
+        "Dafür fehlt das Recht „Projekte schreiben“"
     );
     assert_eq!(
         text(user.check(Permission::EditMaterial, project)),
-        "Das Recht „Material bearbeiten“ gilt hierfür nicht"
+        "Das Recht „Material schreiben“ gilt hierfür nicht"
     );
     assert_eq!(Denied::NotAdmin.to_string(), "Das dürfen nur Admins");
 }
@@ -330,13 +388,22 @@ fn codes_name_exactly_one_permission() {
     assert_eq!(
         codes,
         [
+            "read_projects",
             "edit_projects",
+            "read_files",
             "view_all_files",
+            "write_files",
+            "download_files",
+            "read_material",
             "edit_material",
-            "resolve_conflicts",
-            "share_temporarily",
+            "read_wiki",
             "edit_wiki",
-            "write_chat"
+            "read_chat",
+            "write_chat",
+            "read_direct",
+            "write_direct",
+            "resolve_conflicts",
+            "share_temporarily"
         ]
     );
     assert_eq!(codes.map(Permission::from_code), Permission::ALL.map(Some));

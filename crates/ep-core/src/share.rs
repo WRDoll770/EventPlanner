@@ -120,11 +120,8 @@ impl FileTree {
 
     /// Darf die angemeldete Person den Eintrag sehen?
     pub fn check_person(&self, person: Person, id: Id) -> Result<(), AccessDenied> {
-        let sees_all_files = person
-            .check(Permission::ViewAllFiles, Object::File(id))
-            .is_ok();
-        let allowed = (sees_all_files && self.entries.contains_key(&id))
-            || self.is_shared_with(id, person.account().id());
+        let is_shared = self.is_shared_with(id, person.account().id());
+        let allowed = self.entries.contains_key(&id) && person.reads_file(id, is_shared);
         allowed.then_some(()).ok_or(AccessDenied::NotShared)
     }
 
@@ -136,32 +133,41 @@ impl FileTree {
 
     /// Darf die Person den Eintrag freigeben und Freigaben zurücknehmen?
     ///
-    /// Dafür braucht sie das Recht „Projekte bearbeiten“ und muss den Eintrag
+    /// Dafür braucht sie das Recht „Dateien schreiben“ und muss den Eintrag
     /// selbst sehen. Das Sehen zählt zuerst, sonst verriete die Antwort, dass es
     /// den Eintrag gibt.
-    pub fn check_sharing(&self, person: Person, project: Id, id: Id) -> Result<(), SharingDenied> {
+    pub fn check_sharing(&self, person: Person, id: Id) -> Result<(), SharingDenied> {
         self.check_person(person, id)
             .map_err(SharingDenied::NotVisible)?;
         person
-            .check(Permission::EditProjects, Object::Project(project))
+            .check(Permission::WriteFiles, Object::File(id))
+            .map_err(SharingDenied::Denied)
+    }
+
+    /// Darf die Person den Inhalt als Datei herunterladen? Dafür muss sie ihn auch
+    /// sehen, und das zählt wieder zuerst.
+    pub fn check_download(&self, person: Person, id: Id) -> Result<(), SharingDenied> {
+        self.check_person(person, id)
+            .map_err(SharingDenied::NotVisible)?;
+        person
+            .check(Permission::DownloadFiles, Object::File(id))
             .map_err(SharingDenied::Denied)
     }
 
     /// Darf die Person Links nach außen zu dem Eintrag anlegen, ihre Adresse sehen
     /// und sie zurücknehmen?
-    pub fn check_link_sharing(
-        &self,
-        person: Person,
-        project: Id,
-        id: Id,
-    ) -> Result<(), SharingDenied> {
-        self.check_sharing(person, project, id)
+    ///
+    /// Sie muss ihn auch selbst herunterladen dürfen. Sonst käme sie über den
+    /// eigenen Link doch an den Inhalt.
+    pub fn check_link_sharing(&self, person: Person, id: Id) -> Result<(), SharingDenied> {
+        self.check_sharing(person, id)?;
+        self.check_download(person, id)
     }
 
     /// Alle Freigaben für Personen, durch die der Eintrag sichtbar ist: erst am
     /// Eintrag selbst, dann an den Ordnern darüber.
     ///
-    /// Admins und Personen mit dem Recht „Alle Dateien sehen“ sehen ihn auch
+    /// Admins und Personen mit dem Recht „Alle Dateien lesen“ sehen ihn auch
     /// ohne Freigabe und stehen deshalb nicht unbedingt hier.
     pub fn person_shares(&self, id: Id) -> Vec<PersonShare> {
         self.path_up(id)

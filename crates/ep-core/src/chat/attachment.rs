@@ -16,6 +16,22 @@ pub struct Attachment {
     pub voice: Option<u32>,
 }
 
+/// Wofür eine Person einen Anhang haben will.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachmentPurpose {
+    /// In der App ansehen oder anhören.
+    Show,
+    /// Als Datei speichern.
+    Save,
+}
+
+impl Attachment {
+    /// Zeigt die App den Anhang selbst, ohne dass man ihn speichert?
+    pub fn can_be_shown(&self) -> bool {
+        self.voice.is_some() || self.name.image_type().is_some()
+    }
+}
+
 /// `file <Inhalt> <Name>` oder `voice <Inhalt> <Dauer> <Name>`. Ein Name enthält
 /// nie einen Zeilenumbruch, darum steht jeder Anhang in einer eigenen Zeile.
 impl fmt::Display for Attachment {
