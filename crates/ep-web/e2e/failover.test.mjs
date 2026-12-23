@@ -98,8 +98,9 @@ scenario("Server 1 fällt aus, die Seite arbeitet mit Server 2 weiter und kehrt 
   await openArea(page, "Dateien");
   const upload = page.locator('input[type=file][aria-label="Dateien hochladen"]');
   await upload.setInputFiles([file("Rider.txt")]);
-  await download(page, "Rider.txt", first);
+  // Vorher kennt der Server die neue Datei noch nicht.
   await page.getByText("Alles ist auf dem Server").waitFor();
+  await download(page, "Rider.txt", first);
   const status = await page.evaluate(async (body) => {
     const headers = { "content-type": "application/json" };
     const answer = await fetch("api/main-servers/second", { method: "POST", headers, body: JSON.stringify(body) });
