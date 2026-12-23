@@ -13,8 +13,9 @@ use std::{
 };
 
 use crate::{
-    Action, ChangeContent, ConflictView, Displaced, Field, FileTree, History, Id, MergedEntry,
-    ObjectRef, ObjectState, Timestamp, TreeError, UpdateError, Value,
+    AccessDenied, Action, ChangeContent, ConflictView, Displaced, Field, FileTree, History, Id,
+    MergedEntry, Object, ObjectRef, ObjectState, Permission, Person, SharingDenied, Timestamp,
+    TreeError, UpdateError, Value,
     edit::{Edit, changes},
 };
 
@@ -106,6 +107,12 @@ impl FileNode {
         if state.is_deleted() {
             return None;
         }
+        Self::from_state(object, &state).map(|(node, _)| node)
+    }
+
+    /// Wie [`Self::find`], findet aber auch gelöschte Einträge.
+    pub fn find_with_deleted(history: &History, object: ObjectRef) -> Option<Self> {
+        let state = history.object_state(object)?;
         Self::from_state(object, &state).map(|(node, _)| node)
     }
 
@@ -289,6 +296,23 @@ impl ProjectFiles {
             next = self.deleted.get(&id).copied().flatten();
         }
         false
+    }
+
+    /// Darf die Person jede Fassung der Datei herunterladen?
+    ///
+    /// Eine Datei ist immer mit allen Fassungen sichtbar oder gar nicht. Auch
+    /// eine gelöschte zählt, denn wer über eine Löschung entscheidet, muss die
+    /// Fassungen vorher prüfen können.
+    pub fn check_versions(&self, person: Person, id: Id) -> Result<(), SharingDenied> {
+        if !self.deleted.contains_key(&id) {
+            return self.tree.check_download(person, id);
+        }
+        if !person.reads_file(id, self.is_shared_with(id, person.account().id())) {
+            return Err(SharingDenied::NotVisible(AccessDenied::NotShared));
+        }
+        person
+            .check(Permission::DownloadFiles, Object::File(id))
+            .map_err(SharingDenied::Denied)
     }
 
     /// Was direkt in einem Ordner liegt: erst Ordner, dann Dateien, jeweils

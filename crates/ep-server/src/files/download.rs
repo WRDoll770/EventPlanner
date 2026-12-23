@@ -1,5 +1,5 @@
-//! Herunterladen der geltenden Fassung einer Datei und der Anhänge im Chat, auch
-//! in Teilen.
+//! Herunterladen einer Datei und der Anhänge im Chat, auch in Teilen. Ohne weitere
+//! Angabe ist es die geltende Fassung.
 
 use axum::{
     body::Body,
@@ -10,9 +10,13 @@ use axum::{
     },
     response::{IntoResponse, Response},
 };
-use ep_core::{AttachmentPurpose, ByteRange, FileContent, FileNode, Id, NodeKind, SharingDenied};
+use ep_core::{
+    AttachmentPurpose, ByteRange, FileContent, FileNode, Id, NodeKind, ObjectRef, Person,
+    SharingDenied,
+};
 use ep_store::{ContentHash, FileStoreError, StoredFile};
 use futures_util::StreamExt;
+use jiff::tz::TimeZone;
 use serde::Deserialize;
 use tokio::{
     fs::File,
@@ -21,7 +25,7 @@ use tokio::{
 use tokio_util::io::ReaderStream;
 use tracing::warn;
 
-use super::{EntryQuery, blocking};
+use super::{blocking, version_name};
 use crate::{
     attachment,
     auth::{SignedIn, read_id},
@@ -39,18 +43,81 @@ pub fn endpoints() -> [Endpoint; 2] {
     ]
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DownloadQuery {
+    #[serde(deserialize_with = "read_id")]
+    project: Id,
+    #[serde(deserialize_with = "read_id")]
+    entry: Id,
+    /// Kennung der Änderung, aus der die gewünschte Fassung stammt.
+    version: Option<String>,
+    /// Zeitzone für den Zeitpunkt im Dateinamen, zum Beispiel `Europe/Berlin`.
+    zone: Option<String>,
+}
+
 /// Prüft den Zugriff bei jeder Anfrage neu, also auch vor dem Fortsetzen.
 async fn download(
     State(state): State<AppState>,
     SignedIn { person, .. }: SignedIn,
-    query: Result<Query<EntryQuery>, QueryRejection>,
+    query: Result<Query<DownloadQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let Query(EntryQuery { project, entry }) = query.map_err(|_| ApiError::BadQuery)?;
+    let Query(DownloadQuery {
+        project,
+        entry,
+        version,
+        zone,
+    }) = query.map_err(|_| ApiError::BadQuery)?;
+    if let Some(version) = version {
+        let version = version.parse().map_err(|_| ApiError::BadQuery)?;
+        let zone = match zone {
+            Some(name) => version_name::time_zone(&name).ok_or(ApiError::BadQuery)?,
+            None => TimeZone::UTC,
+        };
+        let file = ObjectRef {
+            project,
+            object: entry,
+        };
+        let (content, name) = find_version(&state, person, file, version, &zone).await?;
+        return send_content(&state, content, &name, &headers).await;
+    }
     let mut files = state.store.project_files(project).await?;
     files.tree.check_download(person, entry).map_err(explain)?;
     let node = files.nodes.remove(&entry).ok_or(ApiError::UnknownFile)?;
     send(&state, node, &headers).await
+}
+
+/// Sucht eine einzelne Fassung, auch von einer gelöschten Datei. Dazu kommt der
+/// Name, unter dem der Browser sie speichert.
+async fn find_version(
+    state: &AppState,
+    person: Person,
+    file: ObjectRef,
+    version: Id,
+    zone: &TimeZone,
+) -> Result<(FileContent, String), ApiError> {
+    let found = state
+        .store
+        .file_versions(file.project, file.object)
+        .await?
+        .ok_or(ApiError::UnknownFile)?;
+    found
+        .files
+        .check_versions(person, file.object)
+        .map_err(explain)?;
+    let version = found
+        .versions
+        .into_iter()
+        .find(|known| known.change == version)
+        .ok_or(ApiError::UnknownFile)?;
+    let accounts = state.store.account_names().await?;
+    let author = accounts
+        .iter()
+        .find(|account| account.id == version.author)
+        .map(|account| account.name.as_str());
+    let name = version_name::version_name(&found.name, author, version.timestamp.time(), zone);
+    Ok((version.content, name))
 }
 
 /// Schickt den Inhalt einer Datei. Den Zugriff prüft der Aufrufer.
