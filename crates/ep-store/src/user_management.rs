@@ -10,6 +10,7 @@ use crate::{
     LoginSource, Store, StoreError,
     accounts::{millis, read_account, read_id, read_name, read_source},
     encoding::{id_blob, parse_permission, permission_code},
+    project_access::remove_everywhere,
 };
 
 /// Ein Konto, wie es die Nutzerverwaltung zeigt.
@@ -225,13 +226,17 @@ impl Store {
     }
 
     /// Löscht ein Konto mit Anmeldung, Sitzungen, Rechten, Dateifreigaben,
-    /// Einträgen in Projekten,
-    /// App-Passwörtern und den Angaben zu gelesenen und stummen Chats.
-    /// Kennung und Name bleiben, denn beides steht im Verlauf und im Protokoll.
+    /// App-Passwörtern, dem Zugriff auf Projekte und den Angaben zu gelesenen und stummen Chats.
+    /// Kennung und Name bleiben, denn beides steht im Verlauf und in den Protokollen.
     ///
     /// Ob das erlaubt ist, prüft vorher [`Person::check_deletion`]. Liefert
     /// `false`, wenn es kein Konto mit dieser Kennung gibt.
-    pub async fn delete_account(&self, account: Id) -> Result<bool, StoreError> {
+    pub async fn delete_account(
+        &self,
+        author: Id,
+        account: Id,
+        now: WallTime,
+    ) -> Result<bool, StoreError> {
         let mut transaction = self.write().await?;
         let updated = sqlx::query("UPDATE accounts SET deleted = 1 WHERE id = ? AND deleted = 0")
             .bind(id_blob(account))
@@ -240,14 +245,12 @@ impl Store {
         if updated.rows_affected() == 0 {
             return Ok(false);
         }
+        remove_everywhere(&mut transaction, author, account, now).await?;
         for delete in [
             "DELETE FROM sessions WHERE account = ?",
             "DELETE FROM app_passwords WHERE account = ?",
             "DELETE FROM calendar_links WHERE account = ?",
             "DELETE FROM permissions WHERE account = ?",
-            "DELETE FROM project_owners WHERE account = ?",
-            // Die einzelnen Rechte dazu löscht die Datenbank mit.
-            "DELETE FROM project_members WHERE account = ?",
             "DELETE FROM file_shares WHERE account = ?",
             "DELETE FROM uploaded_contents WHERE account = ?",
             "DELETE FROM oidc_logins WHERE account = ?",

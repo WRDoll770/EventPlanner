@@ -2,13 +2,17 @@
 
 mod common;
 
-use std::time::{Duration, SystemTime};
+use std::{
+    io::{Cursor, Read},
+    time::{Duration, SystemTime},
+};
 
-use common::{ALEX, Device, KIM, PATIENCE, Server, eventually, noise};
+use common::{ALEX, Device, KIM, PATIENCE, Server, eventually, gdtf, noise};
 use ep_core::{
-    Action, Attachment, ChangeContent, ChatMessage, ChatTarget, ConflictView, Entry, FileContent,
-    FileName, FileNode, FileVersion, Id, Permission, Project, ProjectField, ProjectFiles,
-    ProjectModel, Refusal,
+    Action, Attachment, ChangeContent, ChatMessage, ChatTarget, ConflictView, Decisions, Entry,
+    FileContent, FileName, FileNode, FileVersion, GdtfDetails, GdtfFile, GdtfFixture, Id,
+    ImageFormat, Permission, Plugin, PluginDraft, PluginFile, PluginImage, PluginVersion,
+    PluginVersionDraft, Project, ProjectField, ProjectFiles, ProjectModel, Refusal,
 };
 use ep_server::{Removed, clean_files};
 use ep_store::{ContentHash, FileLimits};
@@ -190,6 +194,9 @@ fn content(bytes: &[u8]) -> FileContent {
         size: bytes.len() as u64,
     }
 }
+
+/// Beginnt wie ein echtes JPEG, mehr prüft der Server nicht.
+const PHOTO: &[u8] = b"\xff\xd8\xff\xe0Bild";
 
 fn receiving(received: usize) -> Value {
     json!({ "state": "receiving", "received": received, "max_part": PART })
@@ -771,10 +778,10 @@ async fn attachments_in_the_chat_follow_the_message() {
     let [open, direct, foreign, stolen] = [201, 202, 203, 204].map(Id::from_u128);
     let zoe = ChatTarget::Person(Id::from_u128(0x30));
 
-    let (one, two) = (alex.upload(b"eins").await, alex.upload(b"zwei").await);
+    let (one, two) = (alex.upload(b"eins").await, alex.upload(PHOTO).await);
     say(&alexs, open, ChatTarget::Project(PROJECT), &[one, two]).await;
     let reply = kim.attachment(open, 1).await;
-    assert_eq!((reply.status, reply.body.as_slice()), (200, &b"zwei"[..]));
+    assert_eq!((reply.status, reply.body.as_slice()), (200, PHOTO));
     let disposition = reply.header("content-disposition").unwrap();
     assert!(disposition.starts_with("attachment; filename=\"Foto.jpg\""));
     let shown = kim.shown_attachment(open, 1).await;
@@ -1029,7 +1036,17 @@ async fn seeing_an_attachment_is_not_saving_it() {
     let kims = device(&server, KIM).await;
     let message = Id::from_u128(201);
     let mut attachments = Vec::new();
-    for (name, bytes) in [("Foto.jpg", &b"Bild"[..]), ("Plan.pdf", b"Plan")] {
+    let zip = b"PK\x03\x04\x14\0\0\0";
+    for (name, bytes) in [
+        ("Foto.jpg", PHOTO),
+        ("Plan.pdf", b"%PDF-1.7\n"),
+        ("Notiz.txt", b"Tor 3"),
+        // Umbenannt, um es ohne das Recht zum Herunterladen zu bekommen.
+        ("Archiv.pdf", zip),
+        ("Archiv.txt", zip),
+        ("Archiv.jpg", zip),
+        ("Archiv.zip", zip),
+    ] {
         attachments.push(Attachment {
             name: FileName::new(name).unwrap(),
             content: kim.upload(bytes).await,
@@ -1042,23 +1059,30 @@ async fn seeing_an_attachment_is_not_saving_it() {
     sent(&kims).await;
 
     let answers = async || {
-        [
-            alex.shown_attachment(message, 0).await.status,
-            alex.attachment(message, 0).await.status,
-            // Ein PDF zeigt die App nicht an, also ginge es nur ums Speichern.
-            alex.shown_attachment(message, 1).await.status,
-            alex.attachment(message, 1).await.status,
-        ]
+        let (mut shown, mut saved) = (Vec::new(), Vec::new());
+        for number in 0..attachments.len() {
+            shown.push(alex.shown_attachment(message, number).await.status);
+            saved.push(alex.attachment(message, number).await.status);
+        }
+        (shown, saved)
     };
-    assert_eq!(answers().await, [200, 403, 403, 403]);
+    let all = |status| (vec![status; 7], vec![status; 7]);
+    let some = vec![200, 200, 200, 403, 403, 403, 403];
+    assert_eq!(answers().await, (some, vec![403; 7]));
+    let shown = alex.shown_attachment(message, 1).await;
+    assert_eq!(shown.header("content-type"), Some("application/pdf"));
     server.allow(&[Permission::DownloadFiles]).await;
-    assert_eq!(answers().await, [404; 4]);
+    assert_eq!(answers().await, all(404));
     server
         .allow(&[Permission::ReadChat, Permission::DownloadFiles])
         .await;
-    assert_eq!(answers().await, [200; 4]);
+    assert_eq!(answers().await, all(200));
+    // Auch dann soll der Browser nichts Umbenanntes selbst öffnen.
+    let renamed = alex.shown_attachment(message, 3).await;
+    let disposition = renamed.header("content-disposition").unwrap();
+    assert!(disposition.starts_with("attachment;"), "{disposition}");
     server.allow(&[Permission::WriteChat]).await;
-    assert_eq!(answers().await, [404; 4]);
+    assert_eq!(answers().await, all(404));
 }
 
 #[tokio::test]
@@ -1081,6 +1105,565 @@ async fn reading_a_file_does_not_allow_downloading_it() {
     assert_eq!(alex.download(PLAN, "").await.status, 403);
     server.allow(&[Permission::DownloadFiles]).await;
     assert_eq!(alex.download(PLAN, "").await.status, 404);
+}
+
+const GDTF: &[Permission] = &[
+    Permission::ReadGdtf,
+    Permission::WriteGdtf,
+    Permission::DeleteGdtf,
+    Permission::DownloadFiles,
+];
+
+/// Trägt eine Datei so in die GDTF-Ablage ein wie die Oberfläche.
+async fn add_gdtf(device: &Device, content: FileContent, details: &GdtfDetails) {
+    let history = device.store.load().await.unwrap();
+    for action in GdtfFile::add(&history, content, details) {
+        device.change(GdtfFile::object(content), action).await;
+    }
+    sent(device).await;
+}
+
+async fn download_gdtf(client: &Client<'_>, content: FileContent) -> Reply {
+    let id = GdtfFile::object(content).object;
+    let request = format!("GET /api/gdtf/content?file={id}");
+    client.send(&request, "", b"").await
+}
+
+async fn sees_gdtf(device: &Device, count: usize) {
+    eventually("die Ablage ist auf dem Gerät", async || {
+        let history = device.store.load().await.unwrap();
+        (GdtfFixture::all(&history).len() == count).then_some(())
+    })
+    .await;
+}
+
+async fn refusals(device: &Device) -> Vec<Refusal> {
+    let refused = device.store.refused().await.unwrap();
+    refused.into_iter().map(|(_, refusal)| refusal).collect()
+}
+
+#[tokio::test]
+async fn gdtf_files_are_shared_with_everyone_who_may_read_them() {
+    let server = Server::start(GDTF).await;
+    let (kim, alex) = (
+        Client::new(&server, KIM).await,
+        Client::new(&server, ALEX).await,
+    );
+    let (kims, alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
+    let bytes = gdtf("Spot 1");
+    let details = ep_gdtf::read(&bytes).unwrap();
+    let spot = alex.upload(&bytes).await;
+    assert_eq!(download_gdtf(&kim, spot).await.status, 404);
+    add_gdtf(&alexs, spot, &details).await;
+    sees_gdtf(&kims, 1).await;
+
+    let file = download_gdtf(&kim, spot).await;
+    assert_eq!(file.status, 200);
+    assert!(file.body == bytes);
+    let disposition = file.header("content-disposition").unwrap();
+    assert!(disposition.starts_with("attachment"), "{disposition}");
+    assert!(disposition.contains("Spot"), "{disposition}");
+
+    // Gelöscht ist sie nicht mehr abrufbar, ihr Inhalt bleibt aber erhalten.
+    kims.change(GdtfFile::object(spot), Action::Delete).await;
+    sees_gdtf(&alexs, 0).await;
+    assert_eq!(download_gdtf(&alex, spot).await.status, 404);
+    let later = SystemTime::now() + 2 * WEEK;
+    let removed = clean_files(&server.store, server.files(), later).await;
+    assert_eq!(removed.unwrap().contents, 0);
+    alexs.change(GdtfFile::object(spot), Action::Restore).await;
+    sees_gdtf(&kims, 1).await;
+    assert!(download_gdtf(&alex, spot).await.body == bytes);
+    assert_eq!(refusals(&alexs).await, []);
+}
+
+#[tokio::test]
+async fn same_gdtf_file_from_two_people_is_one_entry() {
+    let server = Server::start(GDTF).await;
+    let bytes = gdtf("Spot 1");
+    let details = ep_gdtf::read(&bytes).unwrap();
+    let mut devices = Vec::new();
+    for person in [KIM, ALEX] {
+        let spot = Client::new(&server, person).await.upload(&bytes).await;
+        // Noch ohne Verbindung, damit keiner vom anderen weiß.
+        let device = Device::new(&server, person).await;
+        let history = device.store.load().await.unwrap();
+        for action in GdtfFile::add(&history, spot, &details) {
+            device.change(GdtfFile::object(spot), action).await;
+        }
+        devices.push(device);
+    }
+    for device in &mut devices {
+        device.connect(&server.address()).await;
+        sent(device).await;
+    }
+    for device in &devices {
+        assert_eq!(refusals(device).await, []);
+        eventually("beide Einträge sind da", async || {
+            let history = device.store.load().await.unwrap();
+            (history.iter().count() == 2).then_some(())
+        })
+        .await;
+        let history = device.store.load().await.unwrap();
+        let fixtures = GdtfFixture::all(&history);
+        assert_eq!(fixtures.len(), 1);
+        assert_eq!(fixtures[0].versions().len(), 1);
+        let object = GdtfFile::object(content(&bytes));
+        let snapshot = device.store.snapshot().await.unwrap();
+        let may_resolve = |_: &ChangeContent| true;
+        let view = ConflictView::new(&snapshot.history, &snapshot.decisions, &may_resolve);
+        assert!(view.object(object).unwrap().conflicts().next().is_none());
+    }
+    assert_eq!(server.files().list().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn server_refuses_wrong_gdtf_files() {
+    let server = Server::start(GDTF).await;
+    let alex = Client::new(&server, ALEX).await;
+    let alexs = device(&server, ALEX).await;
+    let details = ep_gdtf::read(&gdtf("Spot 1")).unwrap();
+
+    // Kein Archiv, ein anderes Gerät als angegeben und nie hochgeladen.
+    let broken = alex.upload(b"kein GDTF").await;
+    add_gdtf(&alexs, broken, &details).await;
+    let other = alex.upload(&gdtf("Spot 2")).await;
+    add_gdtf(&alexs, other, &details).await;
+    add_gdtf(&alexs, content(&gdtf("Spot 1")), &details).await;
+    let mut found = refusals(&alexs).await;
+    found.sort_by_key(|refusal| refusal.to_string());
+    let mut expected = [
+        Refusal::InvalidGdtf,
+        Refusal::InvalidGdtf,
+        Refusal::ContentMissing,
+    ];
+    expected.sort_by_key(|refusal| refusal.to_string());
+    assert_eq!(found, expected);
+    for content in [broken, other] {
+        assert_eq!(download_gdtf(&alex, content).await.status, 404);
+    }
+}
+
+#[tokio::test]
+async fn gdtf_rights_apply_on_the_server() {
+    let server = Server::start(&[Permission::WriteGdtf]).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let kims = device(&server, KIM).await;
+    let bytes = gdtf("Spot 1");
+    let spot = kim.upload(&bytes).await;
+    add_gdtf(&kims, spot, &ep_gdtf::read(&bytes).unwrap()).await;
+
+    // Schreiben allein genügt zum Hochladen, aber nicht zum Lesen.
+    assert_eq!(alex.begin(content(b"x")).await.status, 200);
+    let alexs = device(&server, ALEX).await;
+    alexs.online().await;
+    sees_gdtf(&alexs, 0).await;
+    let unknown = content(b"gibt es nicht");
+    for permissions in [
+        &[Permission::WriteGdtf][..],
+        &[Permission::ReadGdtf],
+        &[Permission::DownloadFiles],
+    ] {
+        server.allow(permissions).await;
+        // Ob es die Datei gibt, verrät die Antwort nicht.
+        for content in [spot, unknown] {
+            let status = download_gdtf(&alex, content).await.status;
+            assert_eq!(status, 403, "{permissions:?}");
+        }
+    }
+    assert_eq!(alex.begin(content(b"x")).await.status, 403);
+    server
+        .allow(&[Permission::ReadGdtf, Permission::DownloadFiles])
+        .await;
+    assert!(download_gdtf(&alex, spot).await.body == bytes);
+    let bad = alex.send("GET /api/gdtf/content?file=x", "", b"").await;
+    assert_eq!(bad.status, 400);
+
+    sees_gdtf(&alexs, 1).await;
+    alexs.change(GdtfFile::object(spot), Action::Delete).await;
+    sent(&alexs).await;
+    let missing = Refusal::MissingPermission(Permission::DeleteGdtf);
+    assert_eq!(refusals(&alexs).await, [missing]);
+    assert_eq!(download_gdtf(&kim, spot).await.status, 200);
+}
+
+const PLUGIN: Id = Id::from_u128(77);
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nBeispiel";
+
+fn plugin_page(images: Vec<PluginImage>) -> PluginDraft {
+    PluginDraft {
+        title: "Farbkreis: 1/2".into(),
+        desk: "grandMA3".into(),
+        images,
+        ..PluginDraft::default()
+    }
+}
+
+fn png(content: FileContent) -> PluginImage {
+    PluginImage {
+        content,
+        format: ImageFormat::Png,
+    }
+}
+
+async fn add_plugin(device: &Device, id: Id, page: &PluginDraft) {
+    for action in page.check().unwrap().create() {
+        device.change(Plugin::object(id), action).await;
+    }
+    sent(device).await;
+}
+
+fn plugin_version(number: &str, files: &[(&str, FileContent)]) -> PluginVersionDraft {
+    let file = |(name, content): &(&str, FileContent)| PluginFile {
+        name: FileName::new(name).unwrap(),
+        content: *content,
+    };
+    PluginVersionDraft {
+        number: number.into(),
+        software: "2.1 oder neuer".into(),
+        notes: "Neu".into(),
+        files: files.iter().map(file).collect(),
+    }
+}
+
+async fn add_version(device: &Device, id: Id, version: &PluginVersionDraft) {
+    let history = device.store.load().await.unwrap();
+    let action = version.check().unwrap().add(&history, id).unwrap();
+    device.change(Plugin::object(id), action).await;
+    sent(device).await;
+}
+
+async fn plugin_versions(device: &Device, count: usize) -> Vec<PluginVersion> {
+    eventually("die Versionen sind auf dem Gerät", async || {
+        let history = device.store.load().await.unwrap();
+        let decisions = Decisions::default();
+        let versions =
+            PluginVersion::all(&ConflictView::new(&history, &decisions, &|_| false), PLUGIN);
+        let present = versions
+            .iter()
+            .filter(|version| !version.is_deleted)
+            .count();
+        (present == count).then_some(versions)
+    })
+    .await
+}
+
+async fn get_plugin(client: &Client<'_>, version: Id, file: &str) -> Reply {
+    let request = format!("GET /api/plugins/content?plugin={PLUGIN}&version={version}{file}");
+    client.send(&request, "", b"").await
+}
+
+async fn get_image(client: &Client<'_>, image: FileContent) -> Reply {
+    let hash = ContentHash::from_bytes(image.hash);
+    let request = format!("GET /api/plugins/image?plugin={PLUGIN}&image={hash}");
+    client.send(&request, "", b"").await
+}
+
+/// Setzt eine Antwort wieder zusammen, deren Länge vorher nicht feststand.
+fn unchunk(mut body: &[u8]) -> Vec<u8> {
+    let mut whole = Vec::new();
+    loop {
+        let end = body.windows(2).position(|part| part == b"\r\n").unwrap();
+        let length = std::str::from_utf8(&body[..end]).unwrap();
+        let length = usize::from_str_radix(length, 16).unwrap();
+        if length == 0 {
+            return whole;
+        }
+        let start = end + 2;
+        whole.extend_from_slice(&body[start..start + length]);
+        body = &body[start + length + 2..];
+    }
+}
+
+#[tokio::test]
+async fn plugin_comes_out_complete_and_unchanged() {
+    let server = Server::start(&[
+        Permission::ReadPlugins,
+        Permission::WritePlugins,
+        Permission::DeletePlugins,
+        Permission::DownloadFiles,
+    ])
+    .await;
+    let alex = Client::new(&server, ALEX).await;
+    let kim = Client::new(&server, KIM).await;
+    let (alexs, kims) = (device(&server, ALEX).await, device(&server, KIM).await);
+    // Größer als ein Teil beim Senden, ein leeres und eins mit Umlaut im Namen.
+    let contents = [
+        ("Farbkreis.xml", noise(1_000_000, 7)),
+        ("Farbkreis.lua", b"<script>alert(1)</script>".to_vec()),
+        ("Lies mich für grandMA3.txt", Vec::new()),
+    ];
+    let mut files = Vec::new();
+    for (name, bytes) in &contents {
+        files.push((*name, alex.upload(bytes).await));
+    }
+    let picture = alex.upload(PNG).await;
+    add_plugin(&alexs, PLUGIN, &plugin_page(vec![png(picture)])).await;
+    add_version(&alexs, PLUGIN, &plugin_version("1.0", &files)).await;
+    assert_eq!(refusals(&alexs).await, []);
+    let version = plugin_versions(&kims, 1).await.remove(0);
+
+    let reply = get_plugin(&kim, version.change, "").await;
+    assert_eq!(reply.status, 200);
+    let disposition = reply.header("content-disposition").unwrap();
+    assert!(
+        disposition.starts_with("attachment; filename=\"Farbkreis_ 1_2 1.0.zip\""),
+        "{disposition}"
+    );
+    let mut archive = zip::ZipArchive::new(Cursor::new(unchunk(&reply.body))).unwrap();
+    assert_eq!(archive.len(), contents.len());
+    for (index, (name, bytes)) in contents.iter().enumerate() {
+        let mut file = archive.by_index(index).unwrap();
+        assert_eq!(file.name().unwrap(), *name);
+        let mut unpacked = Vec::new();
+        file.read_to_end(&mut unpacked).unwrap();
+        assert!(unpacked == *bytes, "{name}");
+
+        let single = get_plugin(&kim, version.change, &format!("&file={index}")).await;
+        assert_eq!(single.status, 200);
+        assert!(single.body == *bytes, "{name}");
+        let disposition = single.header("content-disposition").unwrap();
+        assert!(disposition.starts_with("attachment"), "{disposition}");
+        assert_eq!(
+            single.header("content-type"),
+            Some("application/octet-stream")
+        );
+    }
+    let missing = get_plugin(&kim, version.change, "&file=3").await;
+    assert_eq!(missing.status, 404);
+    let shown = get_image(&kim, picture).await;
+    assert!(shown.body == PNG);
+    assert_eq!(shown.header("content-type"), Some("image/png"));
+    let disposition = shown.header("content-disposition").unwrap();
+    assert!(disposition.starts_with("inline"), "{disposition}");
+    // Eine Datei des Plugins ist kein Bild.
+    assert_eq!(get_image(&kim, files[1].1).await.status, 404);
+
+    // Gelöscht ist sie nicht mehr abrufbar, ihr Inhalt bleibt aber erhalten.
+    kims.change(Plugin::object(PLUGIN), version.delete()).await;
+    plugin_versions(&alexs, 0).await;
+    assert_eq!(get_plugin(&alex, version.change, "").await.status, 404);
+    let later = SystemTime::now() + 2 * WEEK;
+    let removed = clean_files(&server.store, server.files(), later).await;
+    assert_eq!(removed.unwrap().contents, 0);
+    alexs
+        .change(Plugin::object(PLUGIN), version.restore())
+        .await;
+    sent(&alexs).await;
+    plugin_versions(&kims, 1).await;
+    assert_eq!(get_plugin(&kim, version.change, "").await.status, 200);
+
+    kims.change(Plugin::object(PLUGIN), Action::Delete).await;
+    sent(&kims).await;
+    assert_eq!(get_plugin(&kim, version.change, "").await.status, 404);
+    assert_eq!(get_image(&kim, picture).await.status, 404);
+}
+
+/// Beide Geräte wissen noch nichts voneinander.
+#[tokio::test]
+async fn second_plugin_with_the_same_number_is_refused_even_when_written_first() {
+    let server = Server::start(&[Permission::ReadPlugins, Permission::WritePlugins]).await;
+    let (alex, kim) = (
+        Client::new(&server, ALEX).await,
+        Client::new(&server, KIM).await,
+    );
+    let alexs = device(&server, ALEX).await;
+    add_plugin(&alexs, PLUGIN, &plugin_page(Vec::new())).await;
+    let mut kims = device(&server, KIM).await;
+    eventually("Kim kennt das Plugin", async || {
+        let history = kims.store.load().await.unwrap();
+        Plugin::find(&history, PLUGIN).filter(|plugin| !plugin.desk.is_empty())
+    })
+    .await;
+    kims.disconnect();
+
+    let early = kim.upload(b"von Kim").await;
+    let late = alex.upload(b"von Alex").await;
+    let history = kims.store.load().await.unwrap();
+    let version = plugin_version("1.0", &[("a.lua", early)]).check().unwrap();
+    let action = version.add(&history, PLUGIN).unwrap();
+    kims.change(Plugin::object(PLUGIN), action).await;
+    add_version(&alexs, PLUGIN, &plugin_version("v1.0", &[("a.lua", late)])).await;
+
+    kims.connect(&server.address()).await;
+    sent(&kims).await;
+    assert_eq!(refusals(&kims).await, [Refusal::PluginNumberTaken]);
+    let (_, versions) = server.store.plugin(PLUGIN).await.unwrap().unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].details.files()[0].content, late);
+}
+
+fn same_refusals(mut found: Vec<Refusal>, mut expected: Vec<Refusal>) -> bool {
+    found.sort_by_key(ToString::to_string);
+    expected.sort_by_key(ToString::to_string);
+    found == expected
+}
+
+#[tokio::test]
+async fn server_refuses_wrong_images_and_foreign_contents() {
+    let server = Server::start(&[Permission::ReadPlugins, Permission::WritePlugins]).await;
+    let (alex, kim) = (
+        Client::new(&server, ALEX).await,
+        Client::new(&server, KIM).await,
+    );
+    let alexs = device(&server, ALEX).await;
+    let svg = alex.upload(b"<svg onload='alert(1)'/>").await;
+    let empty = alex.upload(b"").await;
+    let picture = alex.upload(PNG).await;
+    let jpeg = PluginImage {
+        format: ImageFormat::Jpeg,
+        ..png(picture)
+    };
+    let wrong_size = FileContent {
+        size: picture.size + 1,
+        ..picture
+    };
+    let foreign = kim.upload(b"\x89PNG\r\n\x1a\nvon Kim").await;
+    for (number, image, expected) in [
+        (101, png(svg), Refusal::InvalidPlugin),
+        (102, png(empty), Refusal::InvalidPlugin),
+        (103, jpeg, Refusal::InvalidPlugin),
+        (104, png(wrong_size), Refusal::ContentMissing),
+        (105, png(foreign), Refusal::ContentMissing),
+    ] {
+        let mut before = refusals(&alexs).await;
+        let page = plugin_page(vec![png(picture), image]);
+        let page = page.check();
+        // Dasselbe Bild zweimal lehnt schon die Prüfung ab.
+        let page = page.unwrap_or_else(|_| plugin_page(vec![image]).check().unwrap());
+        for action in page.create() {
+            let object = Plugin::object(Id::from_u128(number));
+            alexs.change(object, action).await;
+        }
+        sent(&alexs).await;
+        let refused = refusals(&alexs).await;
+        before.push(expected);
+        assert!(same_refusals(refused, before), "{number}");
+    }
+    add_plugin(&alexs, PLUGIN, &plugin_page(vec![png(picture)])).await;
+    let mut before = refusals(&alexs).await;
+    add_version(&alexs, PLUGIN, &plugin_version("1", &[("a.lua", foreign)])).await;
+    let refused = refusals(&alexs).await;
+    before.push(Refusal::ContentMissing);
+    assert!(same_refusals(refused, before));
+
+    // Das Bild von Alex ist schon auf der Seite. Kim darf es dort behalten.
+    let kims = device(&server, KIM).await;
+    let plugin = eventually("Kim kennt das Plugin", async || {
+        let history = kims.store.load().await.unwrap();
+        Plugin::find(&history, PLUGIN).filter(|plugin| !plugin.images.is_empty())
+    })
+    .await;
+    let page = plugin_page(vec![png(foreign), png(picture)])
+        .check()
+        .unwrap();
+    for action in page.update(&plugin, Some(&plugin)).unwrap() {
+        kims.change(Plugin::object(PLUGIN), action).await;
+    }
+    sent(&kims).await;
+    assert_eq!(refusals(&kims).await, []);
+}
+
+#[tokio::test]
+async fn plugin_rights_apply_on_the_server() {
+    let server = Server::start(&[Permission::WritePlugins]).await;
+    let alex = Client::new(&server, ALEX).await;
+    let kim = Client::new(&server, KIM).await;
+    let kims = device(&server, KIM).await;
+    let lua = kim.upload(b"return 1").await;
+    let picture = kim.upload(PNG).await;
+    // Kim darf nicht lesen. Deshalb entsteht alles auf einmal, bevor der Server es
+    // vom Gerät nimmt.
+    let mut kims = kims;
+    kims.disconnect();
+    let page = plugin_page(vec![png(picture)]).check().unwrap();
+    for action in page.create() {
+        kims.change(Plugin::object(PLUGIN), action).await;
+    }
+    let history = kims.store.load().await.unwrap();
+    let version = plugin_version("1", &[("a.lua", lua)]).check().unwrap();
+    let action = version.add(&history, PLUGIN).unwrap();
+    kims.change(Plugin::object(PLUGIN), action).await;
+    kims.connect(&server.address()).await;
+    sent(&kims).await;
+    assert_eq!(refusals(&kims).await, []);
+    let (_, versions) = server.store.plugin(PLUGIN).await.unwrap().unwrap();
+    let version = versions[0].change;
+
+    let unknown = Id::from_u128(999);
+    for (permission, sees_image) in [
+        (Permission::WritePlugins, false),
+        (Permission::DeletePlugins, false),
+        (Permission::DownloadFiles, false),
+        (Permission::ReadPlugins, true),
+    ] {
+        server.allow(&[permission]).await;
+        // Ob es die Version gibt, verrät die Antwort nicht.
+        for version in [version, unknown] {
+            for file in ["", "&file=0"] {
+                let status = get_plugin(&alex, version, file).await.status;
+                assert_eq!(status, 403, "{permission:?}");
+            }
+        }
+        let status = get_image(&alex, picture).await.status;
+        assert_eq!(status, if sees_image { 200 } else { 403 }, "{permission:?}");
+    }
+    assert_eq!(alex.begin(content(b"x")).await.status, 403);
+    server
+        .allow(&[Permission::ReadPlugins, Permission::DownloadFiles])
+        .await;
+    assert!(get_plugin(&alex, version, "&file=0").await.body == b"return 1");
+    assert_eq!(get_plugin(&alex, unknown, "").await.status, 404);
+    for bad in ["plugin=x&version=1", "plugin=1", ""] {
+        let request = format!("GET /api/plugins/content?{bad}");
+        assert_eq!(alex.send(&request, "", b"").await.status, 400, "{bad}");
+    }
+
+    let alexs = device(&server, ALEX).await;
+    let known = plugin_versions(&alexs, 1).await.remove(0);
+    alexs.change(Plugin::object(PLUGIN), known.delete()).await;
+    alexs.change(Plugin::object(PLUGIN), Action::Delete).await;
+    sent(&alexs).await;
+    let missing = Refusal::MissingPermission(Permission::DeletePlugins);
+    assert_eq!(refusals(&alexs).await, [missing, missing]);
+    assert_eq!(get_plugin(&alex, version, "").await.status, 200);
+}
+
+/// Alex ist Owner eines Projekts und darf dort alles.
+#[tokio::test]
+async fn owning_a_project_does_not_open_the_gdtf_library() {
+    const EDIT: [Permission; 2] = [Permission::ReadProjects, Permission::EditProjects];
+    let server = Server::start(&EDIT).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let (kims, alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
+    let bytes = gdtf("Spot 1");
+    let spot = kim.upload(&bytes).await;
+    add_gdtf(&kims, spot, &ep_gdtf::read(&bytes).unwrap()).await;
+
+    let project = Project::object(PROJECT);
+    alexs.write(project, "name", "Gala").await;
+    sent(&alexs).await;
+    assert_eq!(refusals(&alexs).await, []);
+    sees_gdtf(&alexs, 0).await;
+    assert_eq!(download_gdtf(&alex, spot).await.status, 403);
+
+    // Hochladen darf Alex für das Projekt, aber nicht in die Ablage.
+    let bytes = gdtf("Spot 2");
+    let other = alex.upload(&bytes).await;
+    add_gdtf(&alexs, other, &ep_gdtf::read(&bytes).unwrap()).await;
+    let missing = Refusal::MissingPermission(Permission::WriteGdtf);
+    assert_eq!(refusals(&alexs).await, [missing]);
+
+    // Auch „Dateien herunterladen“ aus dem Projekt hilft hier nicht.
+    server.allow(&[Permission::ReadGdtf]).await;
+    sees_gdtf(&alexs, 1).await;
+    assert_eq!(download_gdtf(&alex, spot).await.status, 403);
+    server
+        .allow(&[Permission::ReadGdtf, Permission::DownloadFiles])
+        .await;
+    assert!(download_gdtf(&alex, spot).await.body == gdtf("Spot 1"));
 }
 
 #[tokio::test]
@@ -1151,4 +1734,40 @@ async fn seeing_a_file_is_enough_to_show_it() {
     assert_eq!(alex.show(COPY, "").await.status, 404);
     share_plan(&server, false).await;
     assert_eq!(alex.show(PLAN, "").await.status, 404);
+}
+
+/// Alex ist Owner eines Projekts und darf dort alles.
+#[tokio::test]
+async fn owning_a_project_does_not_open_the_plugins() {
+    let server = Server::start(&[Permission::ReadProjects, Permission::EditProjects]).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let (kims, alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
+    let lua = kim.upload(b"return 1").await;
+    let picture = kim.upload(PNG).await;
+    add_plugin(&kims, PLUGIN, &plugin_page(vec![png(picture)])).await;
+    add_version(&kims, PLUGIN, &plugin_version("1", &[("a.lua", lua)])).await;
+    let (_, versions) = server.store.plugin(PLUGIN).await.unwrap().unwrap();
+    let version = versions[0].change;
+
+    let project = Project::object(PROJECT);
+    alexs.write(project, "name", "Gala").await;
+    sent(&alexs).await;
+    assert_eq!(refusals(&alexs).await, []);
+    plugin_versions(&alexs, 0).await;
+    assert_eq!(get_plugin(&alex, version, "").await.status, 403);
+    assert_eq!(get_image(&alex, picture).await.status, 403);
+
+    let page = plugin_page(Vec::new()).check().unwrap();
+    let object = Plugin::object(Id::from_u128(78));
+    alexs.change(object, page.create().remove(0)).await;
+    sent(&alexs).await;
+    let missing = Refusal::MissingPermission(Permission::WritePlugins);
+    assert_eq!(refusals(&alexs).await, [missing]);
+
+    // Auch „Dateien herunterladen“ aus dem Projekt hilft hier nicht.
+    server.allow(&[Permission::ReadPlugins]).await;
+    plugin_versions(&alexs, 1).await;
+    assert_eq!(get_plugin(&alex, version, "").await.status, 403);
+    assert!(get_image(&alex, picture).await.body == PNG);
 }

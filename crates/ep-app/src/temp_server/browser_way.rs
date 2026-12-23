@@ -9,13 +9,16 @@ use std::{
     convert::Infallible,
     fs, io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
 use axum::http::Uri;
-use ep_sync::client::{Status, Way, splice};
+use ep_sync::{
+    client::{Status, Way, splice},
+    is_same_address,
+};
 use tokio::{
     io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
@@ -38,6 +41,8 @@ const PORT: u16 = 8482;
 const FILE: &str = "/proxy.pac";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const CHECK_ADDRESSES: Duration = Duration::from_secs(10);
+/// So oft fragt der PC den Hauptserver, wo der Anmeldedienst steht.
+const CHECK_LOGIN_SERVICE: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(5);
 /// Eigene Grenzen, damit Browser den Apps keine Leitungen wegnehmen.
 const MAX_LINES: usize = 128;
@@ -50,8 +55,27 @@ pub fn load(file: &Path) -> bool {
         .unwrap_or(false)
 }
 
-pub fn save(file: &Path, is_allowed: bool) -> Result<(), AppError> {
-    write_private(file, &is_allowed.to_string())
+/// Merkt sich die Entscheidung der Person.
+pub struct Choice {
+    /// Nur einer schreibt, sonst stünde in der Datei vielleicht etwas anderes, als
+    /// gerade gilt.
+    file: Mutex<PathBuf>,
+}
+
+impl Choice {
+    pub fn new(file: PathBuf) -> Self {
+        Self {
+            file: Mutex::new(file),
+        }
+    }
+
+    /// Ruft `apply` auf, sobald die Entscheidung gespeichert ist.
+    pub fn save(&self, is_allowed: bool, apply: impl FnOnce()) -> Result<(), AppError> {
+        let file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        write_private(&file, &is_allowed.to_string())?;
+        apply();
+        Ok(())
+    }
 }
 
 impl Runner {
@@ -77,6 +101,10 @@ impl Runner {
     }
 
     async fn listen_for_browsers(&self, devices: &Arc<watch::Sender<u32>>) -> Infallible {
+        // Zuerst fragen, sonst fehlte der Anmeldedienst in der ersten Proxy-Datei. Geräte
+        // merken sie sich eine Weile.
+        let login_service = watch::Sender::new(None);
+        let _ = timeout(REQUEST_TIMEOUT, self.ask_login_service(&login_service)).await;
         let (listener, port) = loop {
             if let Ok(open) = bind().await {
                 break open;
@@ -85,12 +113,32 @@ impl Runner {
         };
         let door = Arc::new(Door {
             status: self.main_server.clone(),
+            login_service: login_service.subscribe(),
             way: self.network.way(),
             present: Mutex::default(),
             devices: Arc::clone(devices),
         });
-        let (never, ()) = tokio::join!(run(listener, door), self.show_addresses(port));
+        let (never, (), ()) = tokio::join!(
+            run(listener, door),
+            self.show_addresses(port),
+            self.follow_login_service(&login_service)
+        );
         never
+    }
+
+    async fn follow_login_service(&self, known: &watch::Sender<Option<String>>) {
+        loop {
+            sleep(CHECK_LOGIN_SERVICE).await;
+            self.ask_login_service(known).await;
+        }
+    }
+
+    async fn ask_login_service(&self, known: &watch::Sender<Option<String>>) {
+        let server = self.main_server.borrow().address.clone();
+        // Ohne Antwort gilt die bisherige Adresse weiter.
+        if let Ok(new) = self.http.login_service(&server).await {
+            known.send_replace(new);
+        }
     }
 
     async fn show_addresses(&self, port: u16) {
@@ -134,10 +182,27 @@ async fn bind() -> io::Result<(TcpListener, u16)> {
 
 struct Door {
     status: watch::Receiver<Status>,
+    /// Zum Beispiel `https://login.example.com`.
+    login_service: watch::Receiver<Option<String>>,
     way: Arc<dyn Way>,
     /// So viele Leitungen hat jedes Gerät offen.
     present: Mutex<HashMap<IpAddr, (usize, Present)>>,
     devices: Arc<watch::Sender<u32>>,
+}
+
+impl Door {
+    /// Die eigene Adresse des Ziels, das ein Browser erreichen möchte. Nur Hauptserver
+    /// und ihr Anmeldedienst sind erlaubt, und nur verschlüsselt.
+    fn allowed(&self, asked: &str) -> Option<String> {
+        allowed_server(&self.status.borrow(), asked)
+            .or_else(|| allowed_login(self.login_service.borrow().as_deref(), asked))
+    }
+}
+
+fn allowed_login(known: Option<&str>, asked: &str) -> Option<String> {
+    known
+        .filter(|known| known.starts_with("https://") && is_same_address(known, asked))
+        .map(str::to_owned)
 }
 
 /// Eine Leitung eines Browsers. Alle Leitungen eines Geräts zählen am PC als eines.
@@ -206,12 +271,11 @@ async fn serve(mut stream: TcpStream, from: IpAddr, door: &Arc<Door>) -> io::Res
     let server = match asked(&request) {
         Some(Asked::File) => {
             let own = stream.local_addr()?;
-            let file = proxy_file(&door.status.borrow(), own);
+            let login_service = door.login_service.borrow().clone();
+            let file = proxy_file(&door.status.borrow(), login_service.as_ref(), own);
             return stream.write_all(file.as_bytes()).await;
         }
-        Some(Asked::Server(target)) => {
-            allowed_server(&door.status.borrow(), &format!("https://{target}"))
-        }
+        Some(Asked::Server(target)) => door.allowed(&format!("https://{target}")),
         None => None,
     };
     let Some(server) = server else {
@@ -251,9 +315,11 @@ fn asked(request: &str) -> Option<Asked<'_>> {
     }
 }
 
-/// Schickt nur den Hauptserver über diesen PC. Ist der PC weg, geht es direkt weiter.
-fn proxy_file(status: &Status, own: SocketAddr) -> String {
-    let known = status.servers.iter().chain([&status.address]);
+/// Schickt nur Hauptserver und Anmeldedienst über diesen PC. Ist der PC weg, geht es
+/// direkt weiter.
+fn proxy_file(status: &Status, login_service: Option<&String>, own: SocketAddr) -> String {
+    let servers = status.servers.iter().chain([&status.address]);
+    let known = servers.chain(login_service);
     let encrypted = known.filter(|known| known.starts_with("https://"));
     let hosts = encrypted.filter_map(|known| Some(known.parse::<Uri>().ok()?.host()?.to_owned()));
     let hosts: Vec<_> = hosts.map(|host| host.to_ascii_lowercase()).collect();
@@ -278,6 +344,8 @@ fn proxy_file(status: &Status, own: SocketAddr) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
 
     #[test]
@@ -301,15 +369,59 @@ mod tests {
     }
 
     #[test]
+    fn login_service_counts_only_encrypted_and_only_as_it_is_set_up() {
+        let service = "https://login.example.com";
+        for asked in [service, "https://Login.example.com:443"] {
+            let allowed = allowed_login(Some(service), asked);
+            assert_eq!(allowed.as_deref(), Some(service), "{asked}");
+        }
+        for other in [
+            "https://login.example.com:8443",
+            "https://example.com:443",
+            "https://login.example.com.boese.example.com:443",
+        ] {
+            assert_eq!(allowed_login(Some(service), other), None, "{other}");
+        }
+        assert_eq!(allowed_login(None, service), None);
+        // Der PC fragt immer nach `https`, auch wenn der Dienst nur `http` kann.
+        for plain in ["http://login.example.com", "http://login.example.com:443"] {
+            let asked = "https://login.example.com:443";
+            assert_eq!(allowed_login(Some(plain), asked), None, "{plain}");
+        }
+    }
+
+    #[test]
     fn way_stays_closed_until_someone_opens_it() {
         let folder = tempfile::TempDir::new().unwrap();
         let file = folder.path().join("browser.json");
         assert!(!load(&file));
-        save(&file, true).unwrap();
+        let choice = Choice::new(file.clone());
+        choice.save(true, || {}).unwrap();
         assert!(load(&file));
-        save(&file, false).unwrap();
+        choice.save(false, || {}).unwrap();
         assert!(!load(&file));
         fs::write(&file, "kaputt").unwrap();
         assert!(!load(&file));
+    }
+
+    #[test]
+    fn quick_decisions_do_not_get_in_each_others_way() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let file = folder.path().join("browser.json");
+        let choice = Choice::new(file.clone());
+        let current = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for number in 0..8 {
+                let (choice, current) = (&choice, &current);
+                scope.spawn(move || {
+                    for round in 0..10 {
+                        let is_allowed = (number + round) % 2 == 0;
+                        let apply = || current.store(is_allowed, Ordering::SeqCst);
+                        choice.save(is_allowed, apply).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(load(&file), current.into_inner());
     }
 }

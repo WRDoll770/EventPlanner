@@ -14,14 +14,18 @@ use std::{
 };
 
 use crate::{
-    Action, ChangeContent, Field, FileContent, FileName, History, Id, ObjectRef, ObjectState,
-    Timestamp, UpdateError, Value,
+    Action, ChangeContent, ConflictView, Denied, Field, FileContent, FileName, History, Id, Object,
+    ObjectRef, ObjectState, Permission, Person, Refusal, Timestamp, UnseenDeletion, UpdateError,
+    Value,
     edit::{Edit, changes, text_value},
     gdtf::clean,
 };
 
+mod check;
 mod version;
 
+pub use check::plugin_contents;
+pub(crate) use check::{check_plugin_change, is_plugin_deletion};
 pub use version::{
     AddVersionError, PluginFile, PluginNumber, PluginVersion, PluginVersionDetails,
     PluginVersionDraft, PluginVersionError,
@@ -29,7 +33,7 @@ pub use version::{
 
 /// Plugins gehören zu keinem Projekt und stehen im Verlauf unter dieser Kennung,
 /// so wie das Wiki unter seiner.
-const PLUGINS: Id = Id::from_u128(4);
+pub(crate) const PLUGINS: Id = Id::from_u128(4);
 
 /// Die Seite eines Plugins. Seine Versionen liefert [`PluginVersion::all`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +55,24 @@ impl Plugin {
             project: PLUGINS,
             object: id,
         }
+    }
+
+    /// Darf die Person Dateien dieses Plugins herunterladen?
+    pub fn check_download(person: Person, id: Id) -> Result<(), Denied> {
+        Self::check_images(person, id)?;
+        person.check(Permission::DownloadFiles, Object::Plugin(id))
+    }
+
+    /// Darf die Person die Bilder sehen? Wie im Chat genügt dafür das Leserecht,
+    /// denn die App zeigt sie selbst an.
+    pub fn check_images(person: Person, id: Id) -> Result<(), Denied> {
+        person.check(Permission::ReadPlugins, Object::Plugin(id))
+    }
+
+    /// Name zum Herunterladen aller Dateien einer Version auf einmal.
+    pub fn archive_name(&self, version: &PluginVersionDetails) -> FileName {
+        let name = format!("{} {}", self.title, version.number().as_str());
+        FileName::for_download(&name, ".zip")
     }
 
     /// `None`, wenn es unbekannt oder gelöscht ist.
@@ -151,6 +173,24 @@ impl PluginImage {
     pub const MAX_BYTES: u64 = 5 * 1024 * 1024;
     /// So viele Bilder darf eine Seite haben.
     pub const MAX_COUNT: usize = 10;
+
+    /// Alle Bilder, die diese Änderung nennt.
+    pub fn of_change(change: &ChangeContent) -> Vec<Self> {
+        match &change.action {
+            Action::Set {
+                field,
+                value: Value::Text(text),
+            } if change.object.project == PLUGINS && *field == PluginField::Images.to_field() => {
+                text.lines().filter_map(|line| line.parse().ok()).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Name zum Herunterladen.
+    pub fn download_name(&self) -> FileName {
+        FileName::for_download("Bild", &format!(".{}", self.format.code()))
+    }
 }
 
 /// `<Inhalt> <Format>`
@@ -196,6 +236,8 @@ pub enum ImageFormat {
 
 impl ImageFormat {
     pub const ALL: [Self; 3] = [Self::Png, Self::Jpeg, Self::WebP];
+    /// So viele Bytes vom Anfang braucht [`Self::of`] höchstens.
+    pub const START: usize = 12;
 
     /// Erkennt das Format am Inhalt. Dateiname und Angaben des Browsers können
     /// falsch sein. `None`, wenn es kein erlaubtes ist.

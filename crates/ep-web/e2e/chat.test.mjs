@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { assertFitsPhone, button, createAccount, createProject, grant, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
-import { clip, photo } from "./media.mjs";
+import { clip, pdf, photo } from "./media.mjs";
 
 const allSent = (page) => page.getByText("Alles ist auf dem Server").waitFor();
 const log = (page) => page.getByRole("log", { name: "Nachrichten" });
@@ -498,6 +498,56 @@ scenario("Bilder und Dateien: anhängen, ansehen, herunterladen, löschen", asyn
 
 const width = (page, name) => page.getByLabel(name, { exact: true }).evaluate((video) => video.videoWidth);
 
+scenario("PDF und Text ansehen, auch ohne herunterladen zu dürfen", async (tools) => {
+  const { kim, alex } = await three(tools);
+  await grant(kim.page, "Alex", "download_files", false);
+  await openChat(kim.page, "Stadtfest");
+  await attach(kim.page, [
+    file("Plan.pdf", pdf("1 0 0", "0 0 1")),
+    file("Kabel.txt", "Zeile 1\n<b>kein Fett</b>"),
+    file("Getarnt.pdf", "PK\x03\x04"),
+    file("Alles.zip", "PK\x03\x04"),
+  ]);
+  await send(kim.page);
+  await openChat(alex.page, "Stadtfest");
+  const dialog = alex.page.getByRole("dialog", { name: "Datei ansehen" });
+  const view = (page, name) => button(page, `Ansehen: ${name}`).click();
+  const close = async () => {
+    await button(dialog, "Schließen").click();
+    await dialog.waitFor({ state: "detached" });
+  };
+  for (const size of [null, { width: 390, height: 844 }]) {
+    if (size) await alex.page.setViewportSize(size);
+    await view(alex.page, "Plan.pdf");
+    await dialog.getByRole("img", { name: "Seite 1 von 2" }).locator("canvas").waitFor();
+    await dialog.getByText("Zum Herunterladen fehlt dir das Recht „Dateien herunterladen“.").waitFor();
+    assert.equal(await dialog.getByRole("link").count(), 0);
+    await assertFitsPhone(alex.page);
+    await close();
+    await view(alex.page, "Kabel.txt");
+    const text = dialog.getByRole("region", { name: "Kabel.txt" });
+    await text.waitFor();
+    assert.equal(await text.textContent(), "Zeile 1\n<b>kein Fett</b>");
+    await assertFitsPhone(alex.page);
+    await close();
+  }
+  // Ein umbenanntes Archiv gibt der Server nicht heraus.
+  await view(alex.page, "Getarnt.pdf");
+  await dialog.getByRole("alert").getByText("Dateien herunterladen").waitFor();
+  await close();
+  await log(alex.page).getByText("Alles.zip").waitFor();
+  assert.equal(await button(alex.page, "Ansehen: Alles.zip").count(), 0);
+
+  // Wer herunterladen darf, kann es auch aus der Ansicht.
+  await view(kim.page, "Kabel.txt");
+  await kim.page.getByRole("dialog").getByRole("link", { name: "Herunterladen: Kabel.txt" }).waitFor();
+
+  await alex.context.setOffline(true);
+  await alex.page.evaluate(() => dispatchEvent(new Event("offline")));
+  await log(alex.page).getByText("Ansehen geht nur mit Verbindung zum Server.").first().waitFor();
+  assert.equal(await button(alex.page, "Ansehen: Plan.pdf").count(), 0);
+}, { serve: serveApp });
+
 scenario("Videos zeigen gleich ein Bild und spielen im Chat", async (tools) => {
   const { alex, zoe } = await three(tools);
   await openDirect(alex.page, "Zoe");
@@ -556,6 +606,47 @@ scenario("Ohne Netz bleiben Dateien auch nach dem Neuladen liegen und gehen spä
   await nav(alex.page, "Projekte");
   await openChat(alex.page, "Stadtfest");
   await alex.page.getByText("nur mit Verbindung zum Server zu sehen").waitFor();
+}, { serve: serveApp });
+
+scenario("Dateien gehen auch weg, wenn der Browser nur reine Bytes speichert", async (tools) => {
+  const { kim, alex } = await three(tools);
+  await openChat(alex.page, "Stadtfest");
+  await openChat(kim.page, "Stadtfest");
+  await alex.page.evaluate(() => navigator.serviceWorker.ready);
+  await alex.page.reload();
+  await log(alex.page).waitFor();
+  // So verhält sich WebKit in privaten Fenstern.
+  await alex.page.evaluate(() => {
+    window.refused = 0;
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, ...key) {
+      const request = put.call(this, value, ...key);
+      if (value.files?.some(({ data }) => data instanceof Blob)) {
+        window.refused += 1;
+        this.transaction.abort();
+      }
+      return request;
+    };
+  });
+  await alex.context.setOffline(true);
+  await alex.page.evaluate(() => dispatchEvent(new Event("offline")));
+  const plan = Buffer.alloc(2_500_000, "Stromplan ");
+  await attach(alex.page, [photo, file("Plan.pdf", plan), file("Leer.txt", "")]);
+  await input(alex.page).fill("Bühne steht");
+  await send(alex.page);
+  await message(alex.page, "Bühne steht").getByText("Wird gesendet, sobald").waitFor();
+  assert.equal(await alex.page.evaluate(() => window.refused), 1);
+
+  await alex.page.reload();
+  await message(alex.page, "Bühne steht").getByText("Wird gesendet, sobald").waitFor();
+  await isShown(message(alex.page, "Bühne steht").locator("img"));
+  await alex.context.setOffline(false);
+  await alex.page.evaluate(() => dispatchEvent(new Event("online")));
+  await isShown(message(kim.page, "Bühne steht").locator("img"));
+  assert.ok((await download(kim.page, "Plan.pdf")).equals(plan));
+  assert.equal((await download(kim.page, "Leer.txt")).length, 0);
+  await allSent(alex.page);
+  assert.equal(await message(alex.page, "Bühne steht").count(), 1);
 }, { serve: serveApp });
 
 scenario("Einfügen, Ziehen und nichts, das im Browser ausgeführt wird", async (tools) => {
@@ -645,6 +736,71 @@ scenario("Sprachnachricht aufnehmen, senden und anhören", async (tools) => {
   await openChat(alex.page, "Stadtfest");
   await picked(alex.page).first().waitFor();
   assert.equal(await picked(alex.page).count(), 1);
+}, { serve: serveApp });
+
+scenario("Die Dauer zählt ab dem Beginn der Aufnahme", async (tools) => {
+  const { alex } = await three(tools);
+  await openChat(alex.page, "Stadtfest");
+  await alex.page.evaluate(() => {
+    const { start } = MediaRecorder.prototype;
+    MediaRecorder.prototype.start = function (...wanted) {
+      window.started = performance.now();
+      return start.apply(this, wanted);
+    };
+    new MutationObserver(() => {
+      if (document.body.textContent.includes("Aufnahme läuft 0:01")) window.reached ??= performance.now();
+    }).observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  // Egal, wie lange der Chat schon offen ist.
+  for (const wait of [0, 250, 500, 750]) {
+    await alex.page.waitForTimeout(wait);
+    await alex.page.evaluate(() => { window.reached = undefined; });
+    await button(alex.page, "Sprachnachricht aufnehmen").click();
+    const taken = await alex.page.waitForFunction(() => window.reached && window.reached - window.started);
+    const millis = await taken.jsonValue();
+    assert.ok(millis >= 990 && millis < 2000, `„0:01“ stand nach ${millis} ms da`);
+    await button(alex.page, "Abbrechen").click();
+  }
+}, { serve: serveApp });
+
+scenario("Eine Aufnahme, die erst nach der Rückkehr fertig wird, geht nicht verloren", async (tools) => {
+  const { alex } = await three(tools);
+  const { page } = alex;
+  await page.evaluate(() => {
+    const { stop } = MediaRecorder.prototype;
+    MediaRecorder.prototype.stop = function () { window.finish = () => stop.call(this); };
+  });
+  const recordings = picked(page).getByLabel("Sprachnachricht", { exact: true });
+  const leaveAndReturn = async () => {
+    await nav(page, "Projekte");
+    await heading(page, "Projekte").waitFor();
+    await openChat(page, "Stadtfest");
+  };
+  await openChat(page, "Stadtfest");
+  await attach(page, [file("Alt.txt", "x")]);
+  await button(page, "Sprachnachricht aufnehmen").click();
+  await page.getByText("Aufnahme läuft 0:01").waitFor();
+  await leaveAndReturn();
+  // Inzwischen geht es mit den Dateien weiter.
+  await button(page, "Entfernen: Alt.txt").click();
+  await attach(page, [file("Neu.txt", "x")]);
+  await picked(page).filter({ hasText: "Neu.txt" }).waitFor();
+  assert.equal(await recordings.count(), 0);
+  await page.evaluate(() => window.finish());
+  await recordings.waitFor();
+  await leaveAndReturn();
+  await recordings.waitFor();
+  assert.equal(await picked(page).count(), 2);
+  assert.equal(await picked(page).filter({ hasText: "Neu.txt" }).count(), 1);
+
+  // Beendet jemand die Aufnahme und geht sofort, gilt dasselbe.
+  await button(page, "Sprachnachricht aufnehmen").click();
+  await page.getByText("Aufnahme läuft 0:01").waitFor();
+  await button(page, "Aufnahme beenden").click();
+  await leaveAndReturn();
+  await page.evaluate(() => window.finish());
+  await recordings.nth(1).waitFor();
+  assert.equal(await picked(page).count(), 3);
 }, { serve: serveApp });
 
 scenario("Die Büroklammer öffnet am Rechner gleich die Dateiauswahl", async (tools) => {

@@ -42,7 +42,7 @@ pub fn is_file_change(change: &ChangeContent) -> bool {
 }
 
 /// Eine Datei oder ein Ordner, wie er sich aus dem Verlauf ergibt.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FileNode {
     pub object: ObjectRef,
     /// Leer nur, wenn der Verlauf unvollständig oder beschädigt ist.
@@ -53,7 +53,7 @@ pub struct FileNode {
     pub kind: NodeKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NodeKind {
     Folder,
     /// Der Inhalt fehlt nur, wenn der Verlauf unvollständig oder beschädigt ist.
@@ -519,6 +519,22 @@ impl FileName {
         } else {
             Ok(Self(name.to_owned()))
         }
+    }
+
+    /// Macht aus einem beliebigen Text einen Namen, den jedes Betriebssystem
+    /// speichern kann. Zu lange Texte werden gekürzt. `ending` darf nur erlaubte
+    /// Zeichen enthalten und beginnt mit einem Punkt.
+    pub(crate) fn for_download(text: &str, ending: &str) -> Self {
+        // Die übrigen Zeichen verbietet Windows.
+        let is_bad = |c| is_forbidden(c) || "<>:\"|?*".contains(c);
+        let mut name = text.replace(is_bad, "_");
+        let mut end = name.len().min(Self::MAX_BYTES - ending.len());
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        name.truncate(end);
+        let name = name.trim_end_matches(['@', ' ', '.']);
+        Self::new(&format!("{name}{ending}")).expect("enthält nur erlaubte Zeichen")
     }
 
     pub fn as_str(&self) -> &str {

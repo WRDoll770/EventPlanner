@@ -565,11 +565,15 @@ impl Session<'_> {
         }
         let term = current.map(|list| list.term());
         let turn = self.turn().await?;
-        let is_added = self.state.store.add_server_lists(term, &new).await?;
-        drop(turn);
-        if !is_added {
+        let store = &self.state.store;
+        // Dieser Server fragt auch selbst bei Server 1 nach und war vielleicht schneller.
+        // Dann hat er schon, was er hier bekommt.
+        if !store.add_server_lists(term, &new).await?
+            && store.server_list().await?.as_ref() != Some(&newest)
+        {
             return Err(End::Gone);
         }
+        drop(turn);
         self.lists.extend(new);
         self.state.copier.roles_changed();
         Ok(())

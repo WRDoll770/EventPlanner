@@ -80,7 +80,7 @@ async fn package_arrives_complete_or_not_at_all() {
             "{wrong:?}: {answer:?}"
         );
     }
-    for wrong in [with("../session", real), with("app.AppImage", u64::MAX)] {
+    for wrong in [with("../session", real), with("app.AppImage", 300_000_001)] {
         let answer = backend.download_package(&wrong).await;
         assert!(matches!(answer, Err(AppError::NoPlanner)), "{wrong:?}");
     }

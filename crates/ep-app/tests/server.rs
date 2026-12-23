@@ -5,20 +5,24 @@ mod common;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::{Cursor, Write},
     sync::Arc,
     time::Duration,
 };
 
 use axum::http::{
     HeaderMap,
-    header::{CACHE_CONTROL, CONTENT_RANGE, CONTENT_TYPE, HOST, IF_RANGE, RANGE},
+    header::{
+        ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_RANGE, CONTENT_TYPE, HOST, IF_RANGE,
+        ORIGIN, RANGE,
+    },
 };
 use common::{TestServer, browse, start_provider};
 use ep_app::{AppError, Backend, Mdns, MediaServer, WebFiles, media_piece};
 use ep_core::{
     Action, Answer as Reply, Attachment, ChatMessage, ChatTarget, DevicePass, Field, FileContent,
-    FileName, FileNode, Id, ObjectRef, PackingEntry, Permission, Project, StockItem, SwitchTimes,
-    Value,
+    FileName, FileNode, GdtfFile, History, Id, ObjectRef, PackingEntry, Permission, Project,
+    ProjectModel, StockItem, SwitchTimes, Value,
 };
 use ep_json::{
     Absence, Account, Answer, DecideRequest, Link, Overview, Place, ServerAnswer, ServerRequest,
@@ -30,6 +34,7 @@ use reqwest::Client;
 use serde_json::{Value as Json, json};
 use tempfile::TempDir;
 use tokio::sync::oneshot;
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 const PASSWORD: &str = "nur für Tests erfunden";
 const GALA: Id = Id::from_u128(10);
@@ -315,6 +320,62 @@ async fn two_apps_share_their_changes_and_work_offline() {
     kim.until_names(&["Gala im Park"]).await;
 }
 
+/// Die BLAKE3-Prüfsumme von „abc“.
+const HASH: &str = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85";
+
+/// Lädt den Inhalt „abc“ hoch.
+async fn upload(kim: &App) -> FileContent {
+    let begin = json!({ "hash": HASH, "size": 3 });
+    let answer = kim.send("POST", "api/files/upload", begin).await;
+    assert_eq!(answer.status, 200, "{answer:?}");
+    let path = format!("api/files/upload?hash={HASH}&size=3&offset=0&checksum={HASH}");
+    let answer = kim.backend.send_bytes(&path, b"abc".to_vec()).await;
+    assert_eq!(answer.unwrap().status, 200);
+    FileContent {
+        hash: std::array::from_fn(|at| u8::from_str_radix(&HASH[2 * at..][..2], 16).unwrap()),
+        size: 3,
+    }
+}
+
+#[tokio::test]
+async fn model_arrives_in_parts() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    let alex = alex(&server).await;
+    allow(&kim, &alex, &["read_projects"]).await;
+    let model = ProjectModel {
+        name: FileName::new("Halle.glb").unwrap(),
+        content: upload(&kim).await,
+    };
+    kim.write(&[project(GALA, "Gala")]).await;
+    let current = kim.state().await.current;
+    let choose = ProjectModel::replace(&current, GALA, None, Some(&model)).unwrap();
+    kim.write(&choose).await;
+    alex.until("das Modell", async |_| {
+        ProjectModel::find(&alex.state().await.current, GALA).is_some()
+    })
+    .await;
+
+    let part = async |hash, range| alex.backend.model_part(GALA, hash, range).await;
+    assert_eq!(part(HASH, 0..2).await.unwrap(), b"ab");
+    assert_eq!(part(HASH, 2..3).await.unwrap(), b"c");
+    // Ein zu kurzer Teil gilt nicht als ganzer.
+    assert!(part(HASH, 2..9).await.is_err());
+    let unknown = "0".repeat(64);
+    let missing = part(unknown.as_str(), 0..2).await;
+    assert!(
+        matches!(missing, Err(AppError::NoAttachment)),
+        "{missing:?}"
+    );
+    for (hash, range) in [("x&project=1", 0..2), (HASH, 2..2)] {
+        let refused = part(hash, range).await;
+        assert!(
+            matches!(refused, Err(AppError::InvalidRequest)),
+            "{refused:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn file_of_a_project_is_saved_and_checked() {
     let folder = TempDir::new().unwrap();
@@ -322,20 +383,8 @@ async fn file_of_a_project_is_saved_and_checked() {
     let alex = alex(&server).await;
     let rights = ["read_projects", "read_files", "download_files"];
     allow(&kim, &alex, &rights).await;
-    // Die BLAKE3-Prüfsumme von „abc“.
-    const HASH: &str = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85";
-    let begin = json!({ "hash": HASH, "size": 3 });
-    let answer = kim.send("POST", "api/files/upload", begin).await;
-    assert_eq!(answer.status, 200, "{answer:?}");
-    let path = format!("api/files/upload?hash={HASH}&size=3&offset=0&checksum={HASH}");
-    let answer = kim.backend.send_bytes(&path, b"abc".to_vec()).await;
-    assert_eq!(answer.unwrap().status, 200);
-
+    let content = upload(&kim).await;
     let file = FileNode::object(GALA, Id::from_u128(20));
-    let content = FileContent {
-        hash: std::array::from_fn(|at| u8::from_str_radix(&HASH[2 * at..][..2], 16).unwrap()),
-        size: 3,
-    };
     let create = FileNode::create_file(&FileName::new("Plan.txt").unwrap(), None, content);
     let mut actions = vec![project(GALA, "Gala")];
     actions.extend(create.into_iter().map(|action| (file, action)));
@@ -387,6 +436,26 @@ fn range(range: &str) -> HeaderMap {
     [(RANGE, range.parse().unwrap())].into_iter().collect()
 }
 
+/// Die Oberfläche der App und einige, die es nicht sind.
+const OWN_PAGE: &str = if cfg!(windows) {
+    "http://tauri.localhost"
+} else {
+    "tauri://localhost"
+};
+const FOREIGN_PAGES: [&str; 5] = [
+    "null",
+    "https://example.com",
+    "tauri://localhost.example.com",
+    "http://tauri.localhost:8080",
+    "http://127.0.0.1:8081",
+];
+
+fn asked_by(page: &str) -> HeaderMap {
+    let mut headers = range("bytes=0-9");
+    headers.insert(ORIGIN, page.parse().unwrap());
+    headers
+}
+
 #[tokio::test]
 async fn media_comes_in_small_pieces_and_only_with_access() {
     const PIECE: usize = 1024 * 1024;
@@ -414,6 +483,18 @@ async fn media_comes_in_small_pieces_and_only_with_access() {
         assert_eq!(answer.headers()[CONTENT_TYPE], "video/webm");
         assert_eq!(answer.headers()[CACHE_CONTROL], "no-store");
         assert!(*answer.body() == content[start..end], "{wanted}");
+    }
+    // Nur die Oberfläche der App darf Bilder aus dem Video behalten.
+    let answer = get(&kim, &address, asked_by(OWN_PAGE)).await;
+    assert_eq!(answer.headers()[ACCESS_CONTROL_ALLOW_ORIGIN], OWN_PAGE);
+    for foreign in FOREIGN_PAGES {
+        let answer = get(&kim, &address, asked_by(foreign)).await;
+        let allowed = answer.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN);
+        assert_eq!(
+            (answer.status().as_u16(), allowed),
+            (206, None),
+            "{foreign}"
+        );
     }
     let after_end = get(&kim, &address, range("bytes=2500000-")).await;
     assert_eq!(after_end.status(), 416);
@@ -477,6 +558,7 @@ async fn media_server_answers_only_the_own_player() {
     let own = format!("{start}{address}");
     let (status, headers, body) = get(own.clone(), HeaderMap::new()).await;
     assert_eq!((status, headers.get(CONTENT_RANGE)), (200, None));
+    assert_eq!(headers.get(ACCESS_CONTROL_ALLOW_ORIGIN), None);
     assert!(body == content);
     // Über mehrere Stücke hinweg.
     let (status, headers, body) = get(own.clone(), range("bytes=100-2400000")).await;
@@ -485,6 +567,14 @@ async fn media_server_answers_only_the_own_player() {
     assert!(body == content[100..=2_400_000]);
     let (status, ..) = get(own.clone(), range("bytes=2500000-")).await;
     assert_eq!(status, 416);
+
+    let (_, headers, _) = get(own.clone(), asked_by(OWN_PAGE)).await;
+    assert_eq!(headers[ACCESS_CONTROL_ALLOW_ORIGIN], OWN_PAGE);
+    for foreign in FOREIGN_PAGES {
+        let (_, headers, _) = get(own.clone(), asked_by(foreign)).await;
+        let allowed = headers.get(ACCESS_CONTROL_ALLOW_ORIGIN);
+        assert_eq!(allowed, None, "{foreign}");
+    }
 
     let root = start.split_inclusive('/').take(3).collect::<String>();
     let wrong = format!("{root}{}/{address}", "0".repeat(64));
@@ -497,6 +587,50 @@ async fn media_server_answers_only_the_own_player() {
         .into_iter()
         .collect();
     assert_eq!(get(own, foreign).await.0, 404);
+}
+
+#[tokio::test]
+async fn gdtf_file_is_saved_from_the_library() {
+    let folder = TempDir::new().unwrap();
+    let (_server, kim) = server(&folder).await;
+    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    archive.start_file("description.xml", options).unwrap();
+    let xml = r#"<GDTF><FixtureType Name="Spot 1" Manufacturer="Beispiel"/></GDTF>"#;
+    archive.write_all(xml.as_bytes()).unwrap();
+    let bytes = archive.finish().unwrap().into_inner();
+
+    let hash = blake3::hash(&bytes);
+    let size = bytes.len();
+    let begin = json!({ "hash": hash.to_hex().as_str(), "size": size });
+    let answer = kim.send("POST", "api/files/upload", begin).await;
+    assert_eq!(answer.status, 200, "{answer:?}");
+    let path = format!("api/files/upload?hash={hash}&size={size}&offset=0&checksum={hash}");
+    let answer = kim.backend.send_bytes(&path, bytes.clone()).await;
+    assert_eq!(answer.unwrap().status, 200);
+
+    let content = FileContent {
+        hash: *hash.as_bytes(),
+        size: size as u64,
+    };
+    let details = ep_gdtf::read(&bytes).unwrap();
+    let file = GdtfFile::object(content);
+    let actions = GdtfFile::add(&History::default(), content, &details);
+    let actions: Vec<_> = actions.into_iter().map(|action| (file, action)).collect();
+    kim.write(&actions).await;
+    kim.until("die Datei ist beim Server", async |_| {
+        kim.state().await.waiting.is_empty()
+    })
+    .await;
+
+    let downloads = TempDir::new().unwrap();
+    let name = "Beispiel@Spot 1.gdtf";
+    let saved = kim
+        .backend
+        .save_file(file, None, downloads.path(), name)
+        .await;
+    assert_eq!(saved.unwrap(), name);
+    assert_eq!(fs::read(downloads.path().join(name)).unwrap(), bytes);
 }
 
 #[tokio::test]
@@ -998,6 +1132,86 @@ async fn cancelled_browser_login_leaves_the_app_usable() {
     browse(&url).await;
     assert!(new.await.unwrap().unwrap());
     assert!(matches!(app.place().await, Place::SignedIn { .. }));
+}
+
+#[tokio::test]
+async fn browser_stays_closed_if_the_login_is_cancelled_before_the_server_answers() {
+    // Nimmt Verbindungen an, antwortet aber nie.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", silent.local_addr().unwrap());
+    let folder = TempDir::new().unwrap();
+    let saved = json!({ "Server": { "address": address, "login": null } });
+    fs::write(folder.path().join("verbindung.json"), saved.to_string()).unwrap();
+    let backend = open(&folder, SwitchTimes::default()).await;
+
+    let never = |_: &str| panic!("Der Browser hat sich geöffnet");
+    let cancelling = async {
+        let connection = silent.accept().await.unwrap();
+        backend.cancel_browser_login();
+        // Jetzt scheitert die Anfrage, und die Anmeldung könnte weitergehen.
+        drop(connection);
+    };
+    let (result, ()) = tokio::join!(backend.sign_in_with_browser(never), cancelling);
+    assert!(!result.unwrap());
+}
+
+/// Die Datenbank des neuen Kontos lässt sich nicht öffnen, zum Beispiel weil die
+/// Platte defekt ist.
+#[tokio::test]
+async fn failed_change_of_the_account_leaves_the_app_signed_out() {
+    let folder = TempDir::new().unwrap();
+    let (server, mut kim) = server(&folder).await;
+    let alex = alex(&server).await.account.unwrap();
+    let blocked = format!("event-planner-{alex}.db");
+    let blocked = kim.folder.path().join(blocked);
+    fs::create_dir(&blocked).unwrap();
+
+    let before = kim.backend.overview(0).await.version;
+    let request = ServerRequest {
+        method: "POST".to_owned(),
+        path: "api/session".to_owned(),
+        body: Some(json!({ "name": "Alex", "password": PASSWORD }).to_string()),
+    };
+    assert!(kim.backend.request(request).await.is_err());
+    let signed_out = Place::SignedOut {
+        server: server.address.clone(),
+        servers: Vec::new(),
+    };
+    // Die Oberfläche erfährt es sofort.
+    let news = tokio::time::timeout(PATIENCE, kim.backend.overview(before)).await;
+    assert_eq!(news.unwrap().place, signed_out);
+    // Eine Anmeldung über den Browser geht wieder. Dieser hier fehlt nur.
+    let missing = |_: &str| Err(std::io::Error::other("kein Browser"));
+    let result = kim.backend.sign_in_with_browser(missing).await;
+    assert!(matches!(result, Err(AppError::Browser(_))), "{result:?}");
+    // Auch nach einem Neustart ist es dabei geblieben.
+    kim = kim.restart().await;
+    assert_eq!(kim.place().await, signed_out);
+
+    fs::remove_dir(&blocked).unwrap();
+    kim.sign_in("Alex").await;
+    assert_eq!(kim.account, Some(alex));
+}
+
+/// Dasselbe mit einem temporären Passwort: Das neue gilt, und die nächste Frage
+/// versucht das Anmelden noch einmal.
+#[tokio::test]
+async fn sign_in_after_a_new_password_can_be_repeated() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    let zoe = zoe(&server, &kim).await;
+    let answer = zoe.send("GET", "api/session", Json::Null).await;
+    let info: Json = serde_json::from_str(&answer.body.unwrap()).unwrap();
+    let file = format!("event-planner-{}.db", info["id"].as_str().unwrap());
+    let blocked = zoe.folder.path().join(file);
+    fs::create_dir(&blocked).unwrap();
+
+    let body = json!({ "current_password": PASSWORD, "new_password": "ein ganz anderes Passwort" });
+    assert_eq!(zoe.send("PUT", "api/password", body).await.status, 204);
+    assert!(matches!(zoe.place().await, Place::SignedOut { .. }));
+    fs::remove_dir(&blocked).unwrap();
+    assert!(!needs_new_password(&zoe).await);
+    assert!(matches!(zoe.place().await, Place::SignedIn { .. }));
 }
 
 #[tokio::test]

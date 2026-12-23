@@ -5,9 +5,10 @@
 //! Desktop-App, deren Fenster denselben Speicher hat wie ein Browser.
 
 use ep_core::{ChatTarget, FileName, Id};
-use js_sys::{Array, Date, Object, Reflect};
+use js_sys::{Array, ArrayBuffer, Date, Object, Reflect};
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{Blob, IdbDatabase};
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{Blob, BlobPropertyBag, IdbDatabase};
 
 use crate::{StoreError, database};
 
@@ -23,6 +24,8 @@ const FILES: &str = "files";
 const NAME: &str = "name";
 const VOICE: &str = "voice";
 const DATA: &str = "data";
+/// Fehlt bei Nachrichten, die eine ältere Fassung gespeichert hat.
+const TYPE: &str = "type";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutgoingMessage {
@@ -82,8 +85,27 @@ impl OutgoingStore {
     }
 
     /// Kommt erst zurück, wenn auch die Dateien sicher gespeichert sind.
+    ///
+    /// WebKit speichert ohne dauerhaften Speicher, etwa in privaten Fenstern, keine
+    /// Dateien, wohl aber reine Bytes. Die liegen beim Lesen ganz im
+    /// Arbeitsspeicher, darum kommen sie erst an zweiter Stelle.
     pub async fn add(&self, message: &OutgoingMessage) -> Result<(), StoreError> {
-        let entry = write(message)?;
+        let files = message.files.iter();
+        let as_files = files.map(|file| file.data.clone().into()).collect();
+        let result = self.put(message, as_files).await;
+        if message.files.is_empty() || !matches!(result, Err(StoreError::Browser(_))) {
+            return result;
+        }
+        let mut as_bytes = Vec::new();
+        for file in &message.files {
+            as_bytes.push(JsFuture::from(file.data.array_buffer()).await?);
+        }
+        self.put(message, as_bytes).await
+    }
+
+    /// `data` sind die Inhalte der Dateien in derselben Reihenfolge.
+    async fn put(&self, message: &OutgoingMessage, data: Vec<JsValue>) -> Result<(), StoreError> {
+        let entry = write(message, data)?;
         let transaction = database::begin_write_in(&self.0, &Array::of1(&MESSAGES.into()))?;
         let committed = database::committed(&transaction);
         transaction
@@ -104,13 +126,14 @@ impl OutgoingStore {
     }
 }
 
-fn write(message: &OutgoingMessage) -> Result<Object, JsValue> {
+fn write(message: &OutgoingMessage, data: Vec<JsValue>) -> Result<Object, JsValue> {
     let files = Array::new();
-    for file in &message.files {
+    for (file, data) in message.files.iter().zip(data) {
         let file = object(&[
             (NAME, file.name.as_str().into()),
             (VOICE, file.voice.map_or(JsValue::NULL, JsValue::from)),
-            (DATA, file.data.clone().into()),
+            (TYPE, file.data.type_().into()),
+            (DATA, data),
         ])?;
         files.push(&file);
     }
@@ -149,7 +172,7 @@ fn read(entry: &JsValue) -> Option<(f64, OutgoingMessage)> {
         Some(OutgoingFile {
             name: FileName::new(&text(&file, NAME)?).ok()?,
             voice: get(&file, VOICE)?.as_f64().map(|millis| millis as u32),
-            data: get(&file, DATA)?.dyn_into().ok()?,
+            data: read_data(get(&file, DATA)?, text(&file, TYPE))?,
         })
     });
     let message = OutgoingMessage {
@@ -159,4 +182,15 @@ fn read(entry: &JsValue) -> Option<(f64, OutgoingMessage)> {
         files: files.collect::<Option<_>>()?,
     };
     Some((get(entry, CREATED)?.as_f64()?, message))
+}
+
+/// Der Inhalt einer Datei, ob als Datei oder als reine Bytes gespeichert.
+fn read_data(data: JsValue, kind: Option<String>) -> Option<Blob> {
+    let bytes = match data.dyn_into::<Blob>() {
+        Ok(file) => return Some(file),
+        Err(other) => other.dyn_into::<ArrayBuffer>().ok()?,
+    };
+    let options = BlobPropertyBag::new();
+    options.set_type(&kind.unwrap_or_default());
+    Blob::new_with_buffer_source_sequence_and_options(&Array::of1(&bytes), &options).ok()
 }

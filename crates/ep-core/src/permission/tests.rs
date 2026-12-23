@@ -43,6 +43,10 @@ fn matching_object(permission: Permission) -> Object {
         Permission::ReadWiki | Permission::EditWiki => Object::WikiPage(id),
         Permission::ReadChat | Permission::WriteChat => Object::ChatMessage(id),
         Permission::ReadDirect | Permission::WriteDirect => Object::DirectMessage(id),
+        Permission::ReadGdtf | Permission::WriteGdtf | Permission::DeleteGdtf => Object::Gdtf(id),
+        Permission::ReadPlugins | Permission::WritePlugins | Permission::DeletePlugins => {
+            Object::Plugin(id)
+        }
         Permission::ResolveConflicts => Object::Conflict(id),
         Permission::ShareTemporarily => Object::TempShare,
     }
@@ -119,14 +123,20 @@ fn permission_does_not_carry_over_to_other_objects() {
     for person in [local(USER, everything), local(ADMIN, everything)] {
         for permission in Permission::ALL {
             let object = matching_object(permission);
-            // Nachrichten haben auch Dateien zum Herunterladen.
-            let is_file_of_message = |other: Object| {
+            // Auch hier gibt es Dateien zum Herunterladen.
+            let has_files = |other: Object| {
                 permission == Permission::DownloadFiles
-                    && matches!(other, Object::ChatMessage(_) | Object::DirectMessage(_))
+                    && matches!(
+                        other,
+                        Object::ChatMessage(_)
+                            | Object::DirectMessage(_)
+                            | Object::Gdtf(_)
+                            | Object::Plugin(_)
+                    )
             };
             let has_other_object = |other: &Permission| {
                 let other = matching_object(*other);
-                other != object && !is_file_of_message(other)
+                other != object && !has_files(other)
             };
             for other in Permission::ALL.into_iter().filter(has_other_object) {
                 assert_eq!(
@@ -402,6 +412,12 @@ fn codes_name_exactly_one_permission() {
             "write_chat",
             "read_direct",
             "write_direct",
+            "read_gdtf",
+            "write_gdtf",
+            "delete_gdtf",
+            "read_plugins",
+            "write_plugins",
+            "delete_plugins",
             "resolve_conflicts",
             "share_temporarily"
         ]

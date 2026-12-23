@@ -56,4 +56,4 @@ tracing = { version = "0.1.45", optional = true }
 ep-sync = { path = ".", features = ["peer"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 tempfile = "3.27.0"
-tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "test-util"] }

@@ -55,7 +55,7 @@ async fn a_subscription_ends_with_the_session() {
     store.end_session(&PHONE).await.unwrap();
     assert_eq!(endpoints(&store, NOW).await, [TWO]);
     assert!(
-        store.delete_account(KIM).await.is_err(),
+        store.delete_account(KIM, KIM, NOW).await.is_err(),
         "der lokale Admin bleibt"
     );
 }

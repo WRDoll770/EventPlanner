@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use axum::{
     Json,
     extract::State,
@@ -6,6 +8,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use tracing::{error, info};
 
+use super::{Answer, Cause};
 use crate::{
     auth::{Admin, Body, SignedIn},
     error::ApiError,
@@ -14,13 +17,16 @@ use crate::{
 
 const PATH: &str = "/api/push";
 const ALLOWED_PATH: &str = "/api/push/allowed";
+const TEST_PATH: &str = "/api/push/test";
 
-pub fn endpoints() -> [Endpoint; 4] {
+pub fn endpoints() -> [Endpoint; 5] {
     [
         Endpoint::new(Method::GET, PATH, show),
         Endpoint::new(Method::PUT, PATH, subscribe),
         Endpoint::new(Method::DELETE, PATH, unsubscribe),
         Endpoint::new(Method::PUT, ALLOWED_PATH, allow),
+        // Speichert nichts, was Server 1 nicht selbst wieder herausfände.
+        Endpoint::new(Method::POST, TEST_PATH, test).also_while_standing_in(),
     ]
 }
 
@@ -82,6 +88,38 @@ async fn unsubscribe(
     let session = signed_in.session();
     state.store.unsubscribe_from_push(session).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Was der Push-Dienst zu einem Test gesagt hat.
+#[derive(Serialize)]
+#[serde(tag = "answer", rename_all = "snake_case")]
+enum Tested {
+    Accepted,
+    Refused { status: u16, reason: Option<String> },
+    Unreachable,
+}
+
+/// Weckt nur das Gerät, das für diese Anmeldung eingetragen ist. Die Anfrage nennt
+/// deshalb keine Adresse.
+async fn test(
+    State(state): State<AppState>,
+    signed_in: SignedIn,
+) -> Result<Json<Tested>, ApiError> {
+    let session = signed_in.session();
+    let saved = state.store.push_state(session).await?;
+    let endpoint = saved.endpoint.ok_or(ApiError::PushNotTurnedOn)?;
+    if !state.push.begin_test(session, Instant::now()) {
+        return Err(ApiError::PushTestTooSoon);
+    }
+    let answer = super::wake(&state, &endpoint, Cause::Test).await;
+    Ok(Json(match answer.ok_or(ApiError::Internal)? {
+        Answer::Accepted => Tested::Accepted,
+        Answer::Refused { status, reason } => Tested::Refused {
+            status: status.as_u16(),
+            reason,
+        },
+        Answer::Unreachable => Tested::Unreachable,
+    }))
 }
 
 #[derive(Deserialize)]

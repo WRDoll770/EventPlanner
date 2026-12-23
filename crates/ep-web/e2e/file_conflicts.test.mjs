@@ -2,7 +2,7 @@
 // prüfen die Tests in `ep-core`.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { assertFitsPhone, button, createAccount, createProject, grant, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { assertFitsPhone, button, createAccount, createProject, grant, heading, nav, openProject, openVersionChoice, scenario, serveApp, setUp, signIn } from "./browser.mjs";
 import { clip, longClip, pdf, png } from "./media.mjs";
 import { zip } from "./mvr.mjs";
 
@@ -10,8 +10,8 @@ const allSent = (page) => page.getByText("Alles ist auf dem Server").waitFor();
 const entry = (page, name) => page.locator("main .rows > li").filter({ has: page.getByText(name, { exact: true }) });
 const MEGABYTE = 1024 * 1024;
 const file = (name, content) => ({ name, mimeType: "application/octet-stream", buffer: Buffer.from(content) });
-const pick = (page, files, name = "Dateien hochladen") =>
-  page.locator(`input[type=file][aria-label="${name}"]`).setInputFiles(files);
+const pick = (page, files) =>
+  page.locator('input[type=file][aria-label="Dateien hochladen"]').setInputFiles(files);
 const version = (page, person) => page.getByRole("region", { name: `Fassung von ${person},` });
 const differences = (page) => page.getByRole("region", { name: "Unterschiede" });
 const question = (page, name) => page.getByRole("region", { name, exact: true });
@@ -72,7 +72,7 @@ async function start({ open, context, server, anotherBrowser }, files) {
   for (const [page, whose] of [[alex, "alex"], [kim, "kim"]]) {
     for (const one of files) {
       const old = await entry(page, one.name).innerText();
-      await pick(page, file(one.name, one[whose]), `Neue Fassung: ${one.name}`);
+      await (await openVersionChoice(page, one.name)).setFiles(file(one.name, one[whose]));
       await page.waitForFunction(
         ([name, old]) => [...document.querySelectorAll("main .rows > li")].some((row) => row.innerText.includes(name) && row.innerText !== old),
         [one.name, old],

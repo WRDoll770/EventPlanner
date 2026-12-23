@@ -43,7 +43,13 @@ impl Server {
         for (role, name) in [(ROLE, "Licht"), (DELETED_ROLE, "Ton")] {
             let name = RoleName::new(name).unwrap();
             let store = &self.store;
-            let created = store.create_project_role(admin, PROJECT, role, &name);
+            let created = store.create_project_role(
+                admin,
+                PROJECT,
+                role,
+                &name,
+                WallTime::from_unix_millis(1),
+            );
             assert_eq!(created.await.unwrap(), Ok(()));
         }
     }

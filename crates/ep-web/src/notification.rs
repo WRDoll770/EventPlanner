@@ -20,9 +20,18 @@ use crate::route::Route;
 /// Nachricht. Der Dienst des Browsers weckt das Gerät etwas später.
 const RECENT_MILLIS: f64 = 30_000.0;
 
+/// Die Testnachricht, siehe `push_test.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Test {
+    None,
+    Expected,
+    Arrived,
+}
+
 thread_local! {
     /// Wann diese Seite zuletzt selbst etwas gezeigt hat.
     static LAST_SHOWN: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) };
+    static TEST: Cell<Test> = const { Cell::new(Test::None) };
 }
 
 pub struct Notification {
@@ -77,6 +86,20 @@ impl Permission {
 
 pub fn has(object: &JsValue, name: &str) -> bool {
     Reflect::get(object, &name.into()).is_ok_and(|value| !value.is_undefined())
+}
+
+/// Das Nächste, womit der Dienst dieses Gerät weckt, gilt als Testnachricht.
+pub fn expect_test() {
+    TEST.set(Test::Expected);
+}
+
+/// Ab jetzt ist es wieder eine echte Nachricht.
+pub fn stop_expecting_test() {
+    TEST.set(Test::None);
+}
+
+pub fn has_test_arrived() -> bool {
+    TEST.get() == Test::Arrived
 }
 
 /// Sieht die Person diese Seite gerade?
@@ -148,10 +171,17 @@ pub fn listen_to_service_worker() {
     }
     let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
         if let Ok(port) = event.ports().get(0).dyn_into::<MessagePort>() {
+            let is_test = TEST.get() == Test::Expected;
+            if is_test {
+                TEST.set(Test::Arrived);
+            }
+            let has_reported = Date::now() - LAST_SHOWN.get() < RECENT_MILLIS;
             let answer = if is_page_in_use() {
-                "in-use"
-            } else if Date::now() - LAST_SHOWN.get() < RECENT_MILLIS {
+                if is_test { "test" } else { "in-use" }
+            } else if has_reported {
                 "reported"
+            } else if is_test {
+                "test"
             } else {
                 "nothing"
             };

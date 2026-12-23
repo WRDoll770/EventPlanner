@@ -39,7 +39,9 @@ use crate::{
 use oidc::{app_login, settings};
 use token::{SessionToken, hash_from_request, removal_cookie};
 
-pub use accounts::{Admin, owns_new_projects, people, read_id, read_permission};
+pub use accounts::{
+    Admin, LOG_PAGE, LogQuery, owns_new_projects, people, read_id, read_permission,
+};
 pub use app_password::CalendarLogin;
 pub use ep_share_relay::cookie_value;
 pub use oidc::{CopyError, OidcSettings, watch_oidc_logins};
@@ -502,12 +504,18 @@ struct ProjectRights {
 struct ServerInfo {
     is_set_up: bool,
     has_oidc: bool,
+    /// Zum Beispiel `https://login.example.com`. Dorthin schickt der Server den Browser
+    /// zum Anmelden, geheim ist das also nicht. Der festgelegte PC lässt die Adresse zu.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    login_service: Option<String>,
 }
 
 async fn describe_server(State(state): State<AppState>) -> Result<Json<ServerInfo>, ApiError> {
+    let oidc = state.auth.oidc.active().await;
     Ok(Json(ServerInfo {
         is_set_up: state.store.initial_setup().await?.local_admin().is_some(),
-        has_oidc: state.auth.oidc.active().await.is_some(),
+        has_oidc: oidc.is_some(),
+        login_service: oidc.map(|oidc| oidc.address()),
     }))
 }
 

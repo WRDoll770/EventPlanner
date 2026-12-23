@@ -214,9 +214,24 @@ async fn deleting_removes_access_and_keeps_the_name() {
         linked.await.unwrap();
     }
 
-    assert!(store.delete_account(alex.id).await.unwrap());
-    assert!(!store.delete_account(alex.id).await.unwrap());
-    assert!(!store.delete_account(Id::from_u128(9)).await.unwrap());
+    assert!(
+        store
+            .delete_account(kim.account().id(), alex.id, START)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .delete_account(kim.account().id(), alex.id, START)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .delete_account(kim.account().id(), Id::from_u128(9), START)
+            .await
+            .unwrap()
+    );
     assert!(store.session(&TOKEN, START, START).await.unwrap().is_none());
     assert!(store.local_login(&alex.name).await.unwrap().is_none());
     assert_eq!(store.calendar_link(alex.id).await.unwrap(), None);
@@ -272,7 +287,12 @@ async fn deleting_removes_access_and_keeps_the_name() {
 async fn deleting_the_local_admin_changes_nothing() {
     let directory = TempDir::new().unwrap();
     let (store, kim, _) = with_accounts(&directory).await;
-    assert!(store.delete_account(kim.account().id()).await.is_err());
+    assert!(
+        store
+            .delete_account(kim.account().id(), kim.account().id(), START)
+            .await
+            .is_err()
+    );
     assert!(store.local_admin().await.unwrap().is_some());
     assert_eq!(store.accounts().await.unwrap().len(), 3);
 }

@@ -82,6 +82,10 @@ async function showNews() {
   // Andere Adressen des Servers, etwa ein Link zu einer Datei, melden nichts.
   const windows = all.filter((one) => one.url.split(/[?#]/)[0] === self.registration.scope);
   const answers = await Promise.all(windows.map(askPage));
+  if (answers.includes("test")) {
+    // Auch wenn die Person die Seite gerade ansieht. Genau das will sie sehen.
+    return self.registration.showNotification("Testnachricht", { body: "Benachrichtigungen kommen auf diesem Gerät an.", tag: "test", data: "#/chat", renotify: true });
+  }
   const isInUse = answers.includes("in-use");
   const shown = await self.registration.getNotifications();
   const detailed = shown.filter((one) => one.tag !== NEWS).at(-1);
