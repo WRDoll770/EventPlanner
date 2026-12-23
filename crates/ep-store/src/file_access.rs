@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use ep_core::{Area, ChatMessage, Id, ObjectRef, Person, ProjectFiles};
+use ep_core::{Area, ChatMessage, GdtfFile, Id, ObjectRef, Person, ProjectFiles};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
@@ -59,6 +59,7 @@ fn reads_every_area(person: Person) -> bool {
         Area::Material,
         Area::Wiki,
         Area::ProjectChat,
+        Area::Gdtf,
     ];
     let permissions = person.account().permissions();
     person.is_admin() || areas.iter().all(|area| permissions.contains(area.read()))
@@ -153,6 +154,14 @@ impl Store {
         let mut transaction = self.pool.begin().await?;
         let found = load_object(&mut transaction, ChatMessage::object(id)).await?;
         Ok(ChatMessage::find(&found.history, id))
+    }
+
+    /// Eine bestätigte Datei der GDTF-Ablage. `None`, wenn es sie nicht gibt oder
+    /// sie gelöscht ist.
+    pub async fn gdtf_file(&self, id: Id) -> Result<Option<GdtfFile>, StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        let found = load_object(&mut transaction, GdtfFile::object_with_id(id)).await?;
+        Ok(GdtfFile::find(&found.history, id))
     }
 }
 

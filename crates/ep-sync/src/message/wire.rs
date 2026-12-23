@@ -220,7 +220,7 @@ pub struct RefusalReceipt {
 #[serde(try_from = "String", into = "&'static str")]
 struct Reason(Refusal);
 
-const REFUSALS: [Refusal; 25] = [
+const REFUSALS: [Refusal; 29] = [
     Refusal::MissingPermission(Permission::EditProjects),
     Refusal::MissingPermission(Permission::ViewAllFiles),
     Refusal::MissingPermission(Permission::EditMaterial),
@@ -237,6 +237,9 @@ const REFUSALS: [Refusal; 25] = [
     Refusal::MissingPermission(Permission::WriteDirect),
     Refusal::MissingPermission(Permission::ReadFiles),
     Refusal::MissingPermission(Permission::DownloadFiles),
+    Refusal::MissingPermission(Permission::ReadGdtf),
+    Refusal::MissingPermission(Permission::WriteGdtf),
+    Refusal::MissingPermission(Permission::DeleteGdtf),
     Refusal::DuplicateId,
     Refusal::AlreadyDecided,
     Refusal::Outdated,
@@ -246,6 +249,7 @@ const REFUSALS: [Refusal; 25] = [
     Refusal::RecipientDeleted,
     Refusal::ForeignMessage,
     Refusal::ContentMissing,
+    Refusal::InvalidGdtf,
 ];
 
 pub fn refusal_name(refusal: Refusal) -> &'static str {
@@ -267,6 +271,9 @@ pub fn refusal_name(refusal: Refusal) -> &'static str {
             Permission::WriteDirect => "needs_write_direct",
             Permission::ReadFiles => "needs_read_files",
             Permission::DownloadFiles => "needs_download_files",
+            Permission::ReadGdtf => "needs_read_gdtf",
+            Permission::WriteGdtf => "needs_write_gdtf",
+            Permission::DeleteGdtf => "needs_delete_gdtf",
         },
         Refusal::DuplicateId => "duplicate_id",
         Refusal::AlreadyDecided => "already_decided",
@@ -277,6 +284,7 @@ pub fn refusal_name(refusal: Refusal) -> &'static str {
         Refusal::RecipientDeleted => "recipient_deleted",
         Refusal::ForeignMessage => "foreign_message",
         Refusal::ContentMissing => "content_missing",
+        Refusal::InvalidGdtf => "invalid_gdtf",
     }
 }
 

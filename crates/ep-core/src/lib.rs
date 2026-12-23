@@ -15,6 +15,7 @@ mod deleted_files;
 mod device_pass;
 mod edit;
 mod entry;
+mod gdtf;
 mod handover;
 mod history;
 mod id;
@@ -56,6 +57,7 @@ pub use entry::{
     Accepted, Confirmation, ContentOrigin, Entry, Known, NotAccepted, Place, Refusal, judge,
     readmit,
 };
+pub use gdtf::{GdtfDetails, GdtfDetailsTooLong, GdtfFile, GdtfFixture, GdtfMode};
 pub use handover::hand_over;
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};

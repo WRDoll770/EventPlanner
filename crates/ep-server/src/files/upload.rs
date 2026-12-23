@@ -168,13 +168,14 @@ async fn receive(
     transfer.go_on(upload).await
 }
 
-/// Hochladen darf, wer Dateien oder Nachrichten schreiben darf. Ohne diese Prüfung
+/// Hochladen darf, wer Dateien, Nachrichten oder in die GDTF-Ablage schreiben darf. Ohne diese Prüfung
 /// könnte jedes Konto den Speicher füllen.
 fn check_permission(person: Person) -> Result<(), ApiError> {
     let may = |permission| person.check(permission, Object::Upload);
     may(Permission::WriteChat)
         .or_else(|_| may(Permission::WriteDirect))
-        .or_else(|_| may(Permission::WriteFiles))?;
+        .or_else(|_| may(Permission::WriteFiles))
+        .or_else(|_| may(Permission::WriteGdtf))?;
     Ok(())
 }
 

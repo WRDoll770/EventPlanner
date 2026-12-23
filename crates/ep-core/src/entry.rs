@@ -12,6 +12,7 @@ use crate::{
     Id, Object, ObjectRef, Permission, Person, Rejected, Signature, Term, Timestamp,
     TimestampsExhausted, WallTime,
     chat::{CHAT, check_chat_change, is_direct_message},
+    gdtf::{GDTF, check_gdtf_change},
     is_file_change,
 };
 
@@ -117,6 +118,9 @@ pub struct Known<'a> {
     /// Bei einer Nachricht im Chat [`ContentOrigin::Own`] nur, wenn das für alle
     /// Anhänge gilt. Zählt nur bei solchen Änderungen.
     pub content: ContentOrigin,
+    /// Ist die Datei gültig, und stehen die Angaben aus [`crate::GdtfFile`] wirklich
+    /// darin? Zählt nur, wenn die Änderung eine Datei in die GDTF-Ablage bringt.
+    pub is_genuine_gdtf: bool,
     /// Der größte Zeitstempel überhaupt.
     pub latest: Option<Timestamp>,
 }
@@ -166,7 +170,15 @@ pub fn judge(
     let changes = || known.history.object_changes(entry.object());
     let area = area_of(&entry, known.history);
     let (object, permission) = match &entry {
-        Entry::Change(change) => (area.object(change.object), area.write()),
+        Entry::Change(change) => {
+            let is_gdtf_deletion = area == Area::Gdtf && change.action == Action::Delete;
+            let permission = if is_gdtf_deletion {
+                Permission::DeleteGdtf
+            } else {
+                area.write()
+            };
+            (area.object(change.object), permission)
+        }
         Entry::Decision(decision) => (
             Object::Conflict(decision.choice.conflict),
             Permission::ResolveConflicts,
@@ -201,6 +213,12 @@ pub fn judge(
         if has_attachments && known.content != ContentOrigin::Own {
             return Err(Refusal::ContentMissing.into());
         }
+    }
+
+    if let Entry::Change(change) = &entry
+        && change.object.project == GDTF
+    {
+        check_gdtf_change(change, known.content, known.is_genuine_gdtf)?;
     }
 
     if changes().any(is_file_change) {
@@ -339,6 +357,8 @@ pub enum Refusal {
     /// Die Person hat den Inhalt der Datei nicht hochgeladen und sieht ihn auch
     /// nicht in einer anderen Datei.
     ContentMissing,
+    /// Die Datei ist keine gültige GDTF-Datei, oder die Angaben passen nicht dazu.
+    InvalidGdtf,
 }
 
 impl fmt::Display for Refusal {
@@ -359,6 +379,9 @@ impl fmt::Display for Refusal {
                 f.write_str("Die Person hat kein Konto mehr und bekommt die Nachricht nicht")
             }
             Self::ForeignMessage => f.write_str("Diese Nachricht im Chat darfst du nicht löschen"),
+            Self::InvalidGdtf => {
+                f.write_str("Das ist keine gültige GDTF-Datei, oder die Angaben passen nicht dazu")
+            }
             Self::ContentMissing => f.write_str(
                 "Der Inhalt der Datei ist nicht hochgeladen. Bitte lade sie noch einmal hoch",
             ),

@@ -29,6 +29,7 @@ struct Server {
     is_shared: bool,
     is_recipient_deleted: bool,
     content: ContentOrigin,
+    is_genuine_gdtf: bool,
     history: History,
     decisions: Decisions,
     may_resolve: BTreeSet<Id>,
@@ -46,6 +47,7 @@ impl Server {
             is_shared: self.is_shared,
             is_recipient_deleted: self.is_recipient_deleted,
             content: self.content,
+            is_genuine_gdtf: self.is_genuine_gdtf,
             history: &self.history,
             decisions: &self.decisions,
             may_resolve: &self.may_resolve,
@@ -347,6 +349,7 @@ fn returned_decision_counts_unless_someone_answered_again() {
         let known = Known {
             is_shared: server.is_shared,
             is_recipient_deleted: server.is_recipient_deleted,
+            is_genuine_gdtf: false,
             content: server.content,
             history: &server.history,
             decisions: &server.decisions,
