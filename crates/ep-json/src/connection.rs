@@ -88,3 +88,11 @@ pub struct ServerAnswer {
     /// JSON als Text. Fehlt, wenn die Antwort kein JSON ist.
     pub body: Option<String>,
 }
+
+/// Ein neuerer Stand der App, den der Server anbietet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvailableUpdate {
+    /// Zum Beispiel `0.1.0+1766448000`.
+    pub release: String,
+    pub commit: Option<String>,
+}

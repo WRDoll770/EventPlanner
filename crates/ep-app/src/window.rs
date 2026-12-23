@@ -5,6 +5,7 @@ use ep_json::{
     Answer, DecideRequest, DeviceDecision, Overview, ServerAnswer, ServerRequest, WriteRequest,
 };
 use ep_sync::temp_share::{ChosenFiles, Link, ShareOverview};
+use ep_version::Release;
 use percent_encoding::percent_decode;
 use tauri::{
     AppHandle, Builder, Context, Manager, State, Url, WebviewWindow, WindowEvent, Wry,
@@ -13,6 +14,8 @@ use tauri::{
 };
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::OnceCell;
+
+mod update;
 
 use crate::{
     AppError, Backend, WebFile, WebFiles,
@@ -74,6 +77,28 @@ pub struct System {
     /// Lässt die Person Dateien aussuchen und wartet darauf. `None` heißt
     /// abgebrochen.
     pub choose_files: fn(&WebviewWindow) -> Option<Vec<PathBuf>>,
+    pub updates: Updates,
+}
+
+/// Woran die App erkennt, ob ein Update echt und neuer ist.
+#[derive(Clone, Copy)]
+pub struct Updates {
+    /// Öffentlicher Schlüssel von `tauri signer generate`. Ohne ihn gibt es keine
+    /// Updates.
+    pub key: Option<&'static str>,
+    /// Der laufende Stand.
+    pub current: Option<Release>,
+}
+
+impl Updates {
+    /// Den Schlüssel nennt `EP_UPDATE_KEY` beim Übersetzen. So kann ihn später
+    /// niemand austauschen, auch der Server nicht.
+    fn of_this_build() -> Self {
+        Self {
+            key: option_env!("EP_UPDATE_KEY").filter(|key| !key.is_empty()),
+            current: Release::of_this_build(),
+        }
+    }
 }
 
 /// Der Text eines Fehlers geht so an die Person vor dem Bildschirm.
@@ -451,6 +476,7 @@ pub fn app() -> Builder<Wry> {
             let paths = chosen.into_iter().filter_map(|file| file.into_path().ok());
             Some(paths.collect())
         },
+        updates: Updates::of_this_build(),
     })
 }
 
@@ -483,6 +509,7 @@ pub fn app_with(system: System) -> Builder<Wry> {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(stay)
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Data::default())
         .manage(Background::default())
         .manage(system)
@@ -525,6 +552,8 @@ pub fn app_with(system: System) -> Builder<Wry> {
             end_share,
             answer_closing,
             show_notification,
+            update::find_update,
+            update::install_update,
         ])
 }
 
