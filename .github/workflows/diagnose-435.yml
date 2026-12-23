@@ -1,0 +1,28 @@
+# Nur für die Suche nach der Ursache von #435, kommt nicht in einen Pull Request.
+name: Diagnose 435
+on:
+  push:
+    branches: [issue-435-diagnose]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo test --locked -p ep-server --test failover --no-run
+      - name: Alle Tests der Datei, sechsmal
+        run: for i in 1 2 3 4 5 6; do cargo test --locked -p ep-server --test failover -- --nocapture 2>&1 | grep "DIAG fertig\|DIAG begr\|FAILED\|panicked\|test result" || true; done
+      - name: Nur der eine, 20 Mal je 6 gleichzeitig
+        run: |
+          for i in $(seq 20); do
+            for k in 1 2 3 4 5 6; do cargo test --locked -p ep-server --test failover removed_second -- --nocapture > log$k.txt 2>&1 & done; wait
+            for k in 1 2 3 4 5 6; do grep "DIAG fertig" log$k.txt; grep -q "FAILED" log$k.txt && cat log$k.txt || true; done
+          done

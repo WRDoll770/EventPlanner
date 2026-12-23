@@ -115,6 +115,7 @@ pub async fn connect(
                 Ok(Ok(Some(session))) => {
                     let (mut sink, mut stream) = socket.split();
                     let end = session.run(&mut sink, &mut stream).await;
+                    eprintln!("DIAG Sitzung endet: {end:?}");
                     say_goodbye(&mut sink, &mut stream, &end).await;
                     // War es nur, um die neue Serverliste zu bringen, ist das hier jetzt
                     // Server 1 und überträgt ab sofort selbst.
@@ -126,6 +127,7 @@ pub async fn connect(
                 Err(_) => End::Gone,
             };
             let (mut sink, mut stream) = socket.split();
+            eprintln!("DIAG Empfang endet: {end:?}");
             say_goodbye(&mut sink, &mut stream, &end).await;
         }))
 }

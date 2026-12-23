@@ -17,6 +17,7 @@ use super::link::{Expected, Greeted, LinkError, greet, send_lists};
 use crate::{error::ApiError, server::AppState, sync::server_key};
 
 /// So lange wartet das Trennen darauf, dass Server 2 davon erfährt.
+#[allow(dead_code)]
 const TELL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Verbindet den Server unter `address`, wenn er `code` kennt: den Einmalcode aus
@@ -113,12 +114,16 @@ pub async fn remove(state: &AppState, actor: Person) -> Result<MainServer, ApiEr
 ///
 /// [`Copier::announce_again`]: super::Copier::announce_again
 pub async fn tell_removed(state: &AppState, second: &MainServer) -> bool {
+    let started = std::time::Instant::now();
     let tell = async {
         let key = server_key(state).await?;
         let mut greeted = greet(&second.address, key, Expected::Key(second.key)).await?;
+        eprintln!("DIAG begruesst nach {:?}", started.elapsed());
         exchange_lists(&state.store, key, &mut greeted).await
     };
-    match timeout(TELL_TIMEOUT, tell).await {
+    let told = timeout(Duration::from_secs(60), tell).await;
+    eprintln!("DIAG fertig nach {:?}: {told:?}", started.elapsed());
+    match told {
         Ok(Ok(())) => true,
         Ok(Err(problem)) => {
             warn!("Server 2 weiß noch nicht, dass er getrennt ist: {problem}");
