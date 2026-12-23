@@ -46,14 +46,14 @@ const BROWSER_LOGIN_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// Nur die App spricht mit dem Server. Die Oberfläche hat keinen Zugriff aufs
 /// Netz und bekommt das Cookie der Anmeldung nie zu sehen.
 #[derive(Clone)]
-pub struct Backend(Arc<Shared>);
+pub struct Backend(pub(crate) Arc<Shared>);
 
-struct Shared {
+pub(crate) struct Shared {
     folder: PathBuf,
     /// Projekte ohne Server.
     local: Workspace,
-    http: Http,
-    current: RwLock<Current>,
+    pub(crate) http: Http,
+    pub(crate) current: RwLock<Current>,
     changes: watch::Sender<Counters>,
     /// Bricht das Warten auf den Browser ab, sobald der Sender verschwindet.
     browser_login: Mutex<Option<oneshot::Sender<()>>>,
@@ -61,8 +61,8 @@ struct Shared {
     times: SwitchTimes,
 }
 
-struct Current {
-    saved: Saved,
+pub(crate) struct Current {
+    pub(crate) saved: Saved,
     /// Vorhanden, solange in [`Current::saved`] jemand angemeldet ist.
     online: Option<Online>,
     /// Cookie einer Anmeldung mit temporärem Passwort. Bis die Person ein eigenes

@@ -31,6 +31,9 @@
       }
     }
   },
+  "plugins": {
+    "updater": { "pubkey": "" }
+  },
   "bundle": {
     "active": true,
     "targets": ["deb", "appimage", "dmg", "nsis"],

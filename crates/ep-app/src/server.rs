@@ -9,6 +9,7 @@ use reqwest::{
     redirect::Policy,
 };
 use serde::{Deserialize, de::DeserializeOwned};
+use tokio::time::timeout;
 
 use crate::{AppError, saved::SavedAccount};
 
@@ -16,6 +17,10 @@ use crate::{AppError, saved::SavedAccount};
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// Mehr nimmt die App nicht an. Listen von Personen sind viel kleiner.
 const LARGEST_ANSWER: usize = 16 * 1024 * 1024;
+/// So lange darf der Download eines Pakets dauern, auch bei langsamem Netz.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
+/// Kommt so lange gar nichts mehr an, bricht der Download ab.
+const DOWNLOAD_STALL: Duration = Duration::from_secs(60);
 /// So nennt der Server das Cookie der Sitzung.
 const SESSION_COOKIE: &str = "__Host-ep_session";
 
@@ -74,10 +79,7 @@ impl Http {
         };
         let mut sending = self.0.request(method, url);
         if let Some(session) = session {
-            let mut cookie =
-                HeaderValue::try_from(session).map_err(|_| AppError::InvalidRequest)?;
-            cookie.set_sensitive(true);
-            sending = sending.header(COOKIE, cookie);
+            sending = sending.header(COOKIE, cookie(session)?);
         }
         if let Some(body) = request.body {
             sending = sending.header(CONTENT_TYPE, "application/json").body(body);
@@ -142,6 +144,65 @@ impl Http {
         }))
     }
 
+    /// Fragt nach etwas, das es auf dem Server nicht geben muss. Ältere Server
+    /// kennen auch die Frage nicht.
+    pub async fn find<T: DeserializeOwned>(
+        &self,
+        server: &str,
+        session: &str,
+        path: &str,
+    ) -> Result<Option<T>, AppError> {
+        let request = ServerRequest {
+            method: "GET".to_owned(),
+            path: path.to_owned(),
+            body: None,
+        };
+        let answer = self.send(server, Some(session), request).await?.answer;
+        match answer.status {
+            204 | 404 => Ok(None),
+            _ => read(answer).map(Some),
+        }
+    }
+
+    /// Lädt genau `size` Bytes in den Speicher.
+    pub async fn download(
+        &self,
+        server: &str,
+        session: &str,
+        path: &str,
+        size: u64,
+    ) -> Result<Vec<u8>, AppError> {
+        let url = api_url(server, path).ok_or(AppError::InvalidRequest)?;
+        let sending = self.0.get(url).timeout(DOWNLOAD_TIMEOUT);
+        let sending = sending.header(COOKIE, cookie(session)?).send();
+        let mut response = timeout(DOWNLOAD_STALL, sending)
+            .await
+            .map_err(|_| AppError::IncompletePackage)?
+            .map_err(AppError::Http)?;
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::UNAUTHORIZED => return Err(AppError::NotSignedIn),
+            // Der Server bietet inzwischen vielleicht einen neueren Stand an.
+            _ => return Err(AppError::IncompletePackage),
+        }
+        let size = usize::try_from(size).map_err(|_| AppError::IncompletePackage)?;
+        let mut content = Vec::new();
+        while let Some(part) = timeout(DOWNLOAD_STALL, response.chunk())
+            .await
+            .map_err(|_| AppError::IncompletePackage)?
+            .map_err(|_| AppError::IncompletePackage)?
+        {
+            content.extend_from_slice(&part);
+            if content.len() > size {
+                return Err(AppError::IncompletePackage);
+            }
+        }
+        if content.len() < size {
+            return Err(AppError::IncompletePackage);
+        }
+        Ok(content)
+    }
+
     async fn get<T: DeserializeOwned>(
         &self,
         server: &str,
@@ -163,16 +224,25 @@ impl Http {
         session: Option<&str>,
         request: ServerRequest,
     ) -> Result<T, AppError> {
-        let answer = self.send(server, session, request).await?.answer;
-        match (StatusCode::from_u16(answer.status), answer.body) {
-            (Ok(StatusCode::OK), Some(body)) => {
-                serde_json::from_str(&body).map_err(|_| AppError::NoPlanner)
-            }
-            (Ok(StatusCode::UNAUTHORIZED), _) => Err(AppError::NotSignedIn),
-            (Ok(status), _) if status.is_server_error() => Err(AppError::ServerFailed),
-            _ => Err(AppError::NoPlanner),
-        }
+        read(self.send(server, session, request).await?.answer)
     }
+}
+
+fn read<T: DeserializeOwned>(answer: ServerAnswer) -> Result<T, AppError> {
+    match (StatusCode::from_u16(answer.status), answer.body) {
+        (Ok(StatusCode::OK), Some(body)) => {
+            serde_json::from_str(&body).map_err(|_| AppError::NoPlanner)
+        }
+        (Ok(StatusCode::UNAUTHORIZED), _) => Err(AppError::NotSignedIn),
+        (Ok(status), _) if status.is_server_error() => Err(AppError::ServerFailed),
+        _ => Err(AppError::NoPlanner),
+    }
+}
+
+fn cookie(session: &str) -> Result<HeaderValue, AppError> {
+    let mut cookie = HeaderValue::try_from(session).map_err(|_| AppError::InvalidRequest)?;
+    cookie.set_sensitive(true);
+    Ok(cookie)
 }
 
 /// `None`, wenn der Pfad nicht zur Schnittstelle dieses Servers gehört.

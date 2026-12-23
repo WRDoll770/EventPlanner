@@ -4,6 +4,7 @@ use leptos::{ev, html, prelude::*};
 use crate::{
     access::{ChooseServer, ConnectionHint},
     account_page::AccountPage,
+    app_update::{AppUpdateDialog, AppUpdateHint},
     backup_hint::BackupHint,
     backups_page::BackupsPage,
     browser::current_route,
@@ -161,6 +162,7 @@ pub fn App() -> impl IntoView {
             }
             Dialog::SignOut => view! { <SignOutDialog /> }.into_any(),
             Dialog::HandOver => view! { <HandOverDialog /> }.into_any(),
+            Dialog::AppUpdate => view! { <AppUpdateDialog /> }.into_any(),
             Dialog::Delete(deletion) => view! { <DeleteDialog deletion /> }.into_any(),
         })}
         <div class="notice" role="status">{move || state.notice.get()}</div>
@@ -302,6 +304,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
             </nav>
             <StorageStatus />
             <ThemeChoice />
+            <AppUpdateHint />
             <VersionLink route />
         </header>
     }

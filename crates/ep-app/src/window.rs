@@ -2,8 +2,11 @@ use std::{collections::BTreeSet, io};
 
 use ep_core::Id;
 use ep_json::{Answer, DecideRequest, Overview, ServerAnswer, ServerRequest, WriteRequest};
+use ep_version::Release;
 use tauri::{AppHandle, Builder, Context, Manager, State, Url, Wry, plugin};
 use tokio::sync::OnceCell;
+
+mod update;
 
 use crate::{
     AppError, Backend,
@@ -39,6 +42,28 @@ pub struct System {
     /// Öffnet eine Adresse im normalen Browser.
     pub open_browser: fn(&str) -> io::Result<()>,
     pub notify: Notify,
+    pub updates: Updates,
+}
+
+/// Woran die App erkennt, ob ein Update echt und neuer ist.
+#[derive(Clone, Copy)]
+pub struct Updates {
+    /// Öffentlicher Schlüssel von `tauri signer generate`. Ohne ihn gibt es keine
+    /// Updates.
+    pub key: Option<&'static str>,
+    /// Der laufende Stand.
+    pub current: Option<Release>,
+}
+
+impl Updates {
+    /// Den Schlüssel nennt `EP_UPDATE_KEY` beim Übersetzen. So kann ihn später
+    /// niemand austauschen, auch der Server nicht.
+    fn of_this_build() -> Self {
+        Self {
+            key: option_env!("EP_UPDATE_KEY").filter(|key| !key.is_empty()),
+            current: Release::of_this_build(),
+        }
+    }
 }
 
 /// Der Text eines Fehlers geht so an die Person vor dem Bildschirm.
@@ -189,6 +214,7 @@ pub fn app() -> Builder<Wry> {
     app_with(System {
         open_browser: |url| open::that_detached(url),
         notify: notification::show_with_system,
+        updates: Updates::of_this_build(),
     })
 }
 
@@ -200,6 +226,7 @@ pub fn app_with(system: System) -> Builder<Wry> {
         .build();
     Builder::default()
         .plugin(stay)
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Data::default())
         .manage(system)
         .invoke_handler(tauri::generate_handler![
@@ -217,6 +244,8 @@ pub fn app_with(system: System) -> Builder<Wry> {
             load_local,
             hand_over,
             show_notification,
+            update::find_update,
+            update::install_update,
         ])
 }
 

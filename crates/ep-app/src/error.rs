@@ -34,6 +34,10 @@ pub enum AppError {
     BrowserTimeout,
     /// Der Server nimmt den Einmalcode aus dem Browser nicht an.
     BrowserLoginFailed,
+    /// Der Server liefert ein Paket der App nicht vollständig.
+    IncompletePackage,
+    /// Dieser PC ist gerade der temporäre Server.
+    RestartWhileHosting,
     /// Diese Entscheidung über ein Gerät am temporären Server geht gerade nicht.
     Join(JoinError),
 }
@@ -75,6 +79,12 @@ impl fmt::Display for AppError {
             Self::Browser(error) => {
                 write!(f, "Die Anmeldung im Browser geht hier nicht: {error}")
             }
+            Self::IncompletePackage => f.write_str(
+                "Das Update ist nicht vollständig angekommen. Versuch es später noch einmal.",
+            ),
+            Self::RestartWhileHosting => f.write_str(
+                "Dieser PC ist gerade der temporäre Server. Das Update geht erst danach.",
+            ),
             Self::BrowserTimeout => {
                 f.write_str("Im Browser hat sich niemand angemeldet. Bitte versuch es noch einmal.")
             }
@@ -101,6 +111,8 @@ impl Error for AppError {
             | Self::NoPlanner
             | Self::NotSignedIn
             | Self::BrowserTimeout
+            | Self::IncompletePackage
+            | Self::RestartWhileHosting
             | Self::BrowserLoginFailed
             | Self::MissingPermission(_) => None,
         }

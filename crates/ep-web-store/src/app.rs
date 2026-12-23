@@ -7,7 +7,7 @@ use ep_json::{
     Account, Answer, DecideRequest, DecisionEntry, Snapshot, SyncState, WriteRequest, decode,
     decode_decision, encode_decision,
 };
-pub use ep_json::{Link, Overview, Place, ServerAnswer, ServerRequest};
+pub use ep_json::{AvailableUpdate, Link, Overview, Place, ServerAnswer, ServerRequest};
 use js_sys::{Function, JSON, Promise, Reflect};
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
@@ -58,6 +58,16 @@ pub async fn sign_in_with_browser() -> Result<bool, StoreError> {
 /// `true` heißt, die Person hat sie angeklickt.
 pub async fn show_notification(title: &str, text: &str) -> Result<bool, StoreError> {
     call("show_notification", json!({ "title": title, "text": text })).await
+}
+
+/// Ein neuerer Stand der App auf dem Server.
+pub async fn find_update() -> Result<Option<AvailableUpdate>, StoreError> {
+    call("find_update", json!({})).await
+}
+
+/// Lädt und installiert das neueste Update. Klappt es, startet die App neu.
+pub async fn install_update() -> Result<(), StoreError> {
+    call("install_update", json!({})).await
 }
 
 /// Hört auf, auf den Browser zu warten.

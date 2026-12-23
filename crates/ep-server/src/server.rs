@@ -17,6 +17,7 @@ use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 use tracing::{error, info, warn};
 
 use crate::{
+    app_updates,
     auth::{self, Auth, OidcSettings, SetupCode},
     backup::{self, BackupStatus},
     caldav,
@@ -85,6 +86,7 @@ pub fn endpoints() -> Vec<Endpoint> {
     endpoints.push(backup::endpoint());
     endpoints.extend(backup::drive_endpoints());
     endpoints.push(version::endpoint());
+    endpoints.extend(app_updates::endpoints());
     endpoints.extend(temp_share::endpoints());
     endpoints
 }

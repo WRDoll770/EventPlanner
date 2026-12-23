@@ -14,7 +14,14 @@ workspace = true
 [features]
 # Das Fenster. Ohne dieses Feature lassen sich Speichern und Laden überall
 # prüfen, auch wo die Systembibliotheken für Tauri fehlen.
-window = ["dep:notify-rust", "dep:open", "dep:tauri", "dep:tauri-build"]
+window = [
+    "dep:ep-version",
+    "dep:notify-rust",
+    "dep:open",
+    "dep:tauri",
+    "dep:tauri-build",
+    "dep:tauri-plugin-updater",
+]
 # Nimmt die gebaute Website in die App auf. `tauri build` schaltet es selbst ein.
 custom-protocol = ["tauri?/custom-protocol"]
 
@@ -35,6 +42,7 @@ ep-discovery = { path = "../ep-discovery" }
 ep-json = { path = "../ep-json" }
 ep-store = { path = "../ep-store" }
 ep-sync = { path = "../ep-sync", features = ["client"] }
+ep-version = { path = "../ep-version", optional = true }
 getrandom = "0.4.4"
 # Benachrichtigungen des Betriebssystems. `tauri-plugin-notification` nutzt dasselbe
 # Paket, meldet am Rechner aber keinen Klick.
@@ -49,6 +57,9 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 tauri = { version = "2.13.1", optional = true, features = [] }
+# Prüft die Unterschrift und tauscht die App auf jedem System aus. Laden tut die App
+# selbst. Ohne TLS lässt sich das Plugin nicht bauen. Pakete sind nie zusätzlich gepackt.
+tauri-plugin-updater = { version = "2.14.1", optional = true, default-features = false, features = ["rustls-tls"] }
 tokio = { version = "1.55.0", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 
 [dev-dependencies]
