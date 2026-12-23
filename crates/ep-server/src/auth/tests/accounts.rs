@@ -67,12 +67,17 @@ async fn everyone_signed_in_sees_names_but_nothing_else() {
     let server = Server::with_accounts().await;
     let (kim, alex) = (server.sign_in("Kim").await, server.sign_in("Alex").await);
     let (kim_id, alex_id) = (server.id("Kim").await, server.id("Alex").await);
-    let expected = json!([
-        { "id": alex_id, "name": "Alex" },
-        { "id": kim_id, "name": "Kim" },
-    ]);
+    let expected = |is_alex_blocked| {
+        json!([
+            { "id": alex_id, "name": "Alex", "is_blocked": is_alex_blocked, "is_deleted": false },
+            { "id": kim_id, "name": "Kim", "is_blocked": false, "is_deleted": false },
+        ])
+    };
     for cookie in [&kim, &alex] {
-        assert_eq!(server.get("/api/people", cookie).await.body, expected);
+        assert_eq!(
+            server.get("/api/people", cookie).await.body,
+            expected(false)
+        );
     }
     let answer = server.get("/api/people", "").await;
     assert_eq!(answer.status, 401);
@@ -80,7 +85,7 @@ async fn everyone_signed_in_sees_names_but_nothing_else() {
 
     // Einträge gesperrter Personen bleiben, also auch ihr Name.
     assert_eq!(server.block(&kim, &alex_id, true).await, 204);
-    assert_eq!(server.get("/api/people", &kim).await.body, expected);
+    assert_eq!(server.get("/api/people", &kim).await.body, expected(true));
     assert_eq!(server.get("/api/people", &alex).await.status, 401);
 }
 
@@ -221,7 +226,10 @@ async fn deleted_accounts_are_gone_but_keep_their_name_in_the_history() {
     let names = server.get("/api/people", &kim).await.body;
     assert_eq!(
         names,
-        json!([{ "id": id, "name": "Alex" }, { "id": kim_id, "name": "Kim" }])
+        json!([
+            { "id": id, "name": "Alex", "is_blocked": false, "is_deleted": true },
+            { "id": kim_id, "name": "Kim", "is_blocked": false, "is_deleted": false },
+        ])
     );
     let log = server.get("/api/accounts/permission-log", &kim).await.body;
     assert_eq!(log[0]["account"]["name"], "Alex");

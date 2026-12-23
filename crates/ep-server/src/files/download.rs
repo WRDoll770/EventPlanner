@@ -9,7 +9,7 @@ use axum::{
     },
     response::{IntoResponse, Response},
 };
-use ep_core::{ByteRange, FileContent, NodeKind};
+use ep_core::{ByteRange, FileContent, FileNode, NodeKind};
 use ep_store::{ContentHash, FileStoreError, StoredFile};
 use futures_util::StreamExt;
 use tokio::{
@@ -48,6 +48,15 @@ async fn download(
         .check_person(person, entry)
         .map_err(|_| ApiError::UnknownFile)?;
     let node = files.nodes.remove(&entry).ok_or(ApiError::UnknownFile)?;
+    send(&state, node, &headers).await
+}
+
+/// Schickt den Inhalt einer Datei. Den Zugriff prüft der Aufrufer.
+pub async fn send(
+    state: &AppState,
+    node: FileNode,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
     let content = match node.kind {
         NodeKind::File(content) => content.ok_or(ApiError::ContentLost)?,
         NodeKind::Folder => return Err(ApiError::IsFolder),
@@ -58,7 +67,7 @@ async fn download(
         warn!(%hash, "Der Inhalt einer Datei fehlt in der Ablage");
         return Err(ApiError::ContentLost);
     };
-    respond(stored, content, &node.name, &headers).await
+    respond(stored, content, &node.name, headers).await
 }
 
 async fn respond(

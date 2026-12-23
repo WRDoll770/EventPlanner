@@ -34,7 +34,7 @@ use crate::{
     stock_page::StockPage,
     task_dialog::TaskDialog,
     temp_server::{TempServerHint, TempServerPage, has_devices, open_requests, place_text},
-    temp_share::{SharePage, Sharing, use_sharing},
+    temp_share::{CloseQuestion, SharePage, Sharing, use_sharing},
     theme::ThemeChoice,
     unit_dialog::UnitDialog,
     wiki_dialog::WikiDialog,
@@ -164,6 +164,7 @@ pub fn App() -> impl IntoView {
             Dialog::HandOver => view! { <HandOverDialog /> }.into_any(),
             Dialog::Delete(deletion) => view! { <DeleteDialog deletion /> }.into_any(),
         })}
+        <CloseQuestion />
         <div class="notice" role="status">{move || state.notice.get()}</div>
     }
 }

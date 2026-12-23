@@ -50,11 +50,13 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
         if (seen === now.version) await new Promise((go) => waiting.push(go));
         const { version, link, is_admin, state, devices } = now;
         const temp_server = { state, devices };
-        const signed_in = { server: "https://planer.example.com", id: KIM, name: "Kim", is_admin, link, problem: null, temp_server };
+        const signed_in = { server: "https://planer.example.com", id: KIM, name: "Kim", is_admin, may_share: false, link, problem: null, temp_server };
         return { version, data: 0, place: { signed_in } };
       },
-      load: async () => ({ entries, decisions: [], device: PC, author: KIM, may_resolve: false, names: {}, done: true }),
-      load_local: async () => ({ entries: [], decisions: [], device: PC, author: KIM, may_resolve: false, names: {}, done: true }),
+      load: async () => ({ entries, decisions: [], device: PC, author: KIM, may_resolve: false, names: {}, absent: {}, done: true }),
+      load_local: async () => ({ entries: [], decisions: [], device: PC, author: KIM, may_resolve: false, names: {}, absent: {}, done: true }),
+      // Beim Teilen tut sich hier nie etwas.
+      shares: () => new Promise(() => {}),
       request: async ({ request: { method, path, body } }) => {
         if (path !== "api/temp-server") return { status: 500, body: null };
         if (method === "GET") return { status: 200, body: JSON.stringify(server) };
