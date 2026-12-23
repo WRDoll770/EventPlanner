@@ -55,6 +55,7 @@ use crate::{
     guest_shares::GuestShares,
     lan_website::{self, Room},
     saved::write_private,
+    server::Http,
     workspace::local_time,
 };
 
@@ -118,6 +119,7 @@ pub struct Setup {
     pub network: Arc<dyn LocalNetwork>,
     /// Hierüber erfährt der Abgleich, dass es über ein anderes Gerät geht.
     pub detour: watch::Sender<Option<Arc<dyn Way>>>,
+    pub http: Http,
     pub times: SwitchTimes,
     /// Bekommen Browser, solange dieser PC der temporäre Server ist.
     pub website: WebFiles,
@@ -165,6 +167,7 @@ impl TempServer {
             main_server: setup.main_server,
             network: setup.network,
             detour: setup.detour,
+            http: setup.http,
             helping: Arc::clone(&helping),
             pc_seen_at: AtomicU64::new(0),
             times: setup.times,
@@ -552,6 +555,7 @@ struct Runner {
     main_server: watch::Receiver<Status>,
     network: Arc<dyn LocalNetwork>,
     detour: watch::Sender<Option<Arc<dyn Way>>>,
+    http: Http,
     helping: Arc<watch::Sender<Helping>>,
     /// Wann dieses Gerät den PC zuletzt gesehen hat, nach der eigenen Uhr. Die läuft
     /// auch weiter, während der Rechner schläft.

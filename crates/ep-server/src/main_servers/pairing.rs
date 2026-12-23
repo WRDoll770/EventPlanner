@@ -124,7 +124,10 @@ pub async fn tell_removed(state: &AppState, second: &MainServer) -> bool {
             warn!("Server 2 weiß noch nicht, dass er getrennt ist: {problem}");
             false
         }
-        Err(_) => false,
+        Err(_) => {
+            warn!("Server 2 weiß noch nicht, dass er getrennt ist: Er antwortet zu langsam");
+            false
+        }
     }
 }
 

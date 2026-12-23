@@ -62,7 +62,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 
 | Anfrage | Angaben | Wer | Wirkung |
 | --- | --- | --- | --- |
-| `GET /api/server` | | alle | zeigt, ob der Server eingerichtet ist und ob es die Anmeldung über Keycloak gibt |
+| `GET /api/server` | | alle | zeigt, ob der Server eingerichtet ist, ob es die Anmeldung über Keycloak gibt und unter welcher Adresse |
 | `POST /api/setup` | `code`, `name`, `password` | wer den Code hat | legt den lokalen Admin an, nur einmal |
 | `POST /api/session` | `name`, `password` | alle | meldet an und setzt das Cookie |
 | `GET /api/session` | | Angemeldete | zeigt Kennung, Name, Einzelrechte, ob die Person Admin ist und ob ihr Konto hier ein Passwort hat (`is_local`) und ob sie noch ein eigenes setzen muss (`needs_new_password`). `projects` nennt je Projekt mit eigenen Rechten, ob sie dort Owner ist (`is_owner`) und was sie dort darf (`permissions`) |
@@ -123,9 +123,10 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `DELETE /api/calendar-link` | | Angemeldete | schaltet ihn ab |
 | `GET /calendar/<Geheimnis>.ics` | | alle mit dem Link | liefert den Kalender |
 | `GET /api/temp-shares` | WebSocket, siehe [Tempshare](#tempshare) | Angemeldete mit „Kurz teilen“ | meldet ein Gerät an, das Dateien kurz weitergibt |
-| `GET /s/<Geheimnis>` | | alle mit dem Link | zeigt die geteilten Dateien |
+| `GET /s/<Geheimnis>` | mit `Accept: application/json` als JSON | alle mit dem Link | zeigt die geteilten Dateien |
 | `POST /s/<Geheimnis>` | Formular mit `password` | alle mit dem Link | prüft das Passwort und setzt dafür ein Cookie |
 | `GET /s/<Geheimnis>/<Nummer>` | auf Wunsch `?show=true`, `Range` und `If-Range` | alle mit dem Link | lädt eine Datei, gezählt ab 0. Mit `show` [zeigt](#vorschau) der Browser sie |
+| `GET /s/<Geheimnis>/<Nummer>/checksum` | `start`, `length` bis 256 MiB | alle mit dem Link | nennt die Prüfsumme (`blake3`) dieses Teils. Das Originalgerät berechnet sie |
 | `GET /api/local-address` | | Admin | zeigt die [Adresse im lokalen Netz](#adresse-im-lokalen-netz), ohne Eintrag `null` |
 | `PUT /api/local-address` | `address` | Admin | trägt sie ein oder ersetzt sie |
 | `DELETE /api/local-address` | | Admin | entfernt sie |
@@ -335,6 +336,8 @@ Es gibt zwei Codes: „Über das Internet“ und „Hier im Netz“. Für den zw
 1. Das Gerät verbindet sich mit `/api/temp-shares`, erfährt die lokale Adresse und schickt Schlüssel, Dateinamen, Dauer und auf Wunsch ein Passwort. Aus dem zufälligen Schlüssel ergibt sich der Link, aber nicht umgekehrt.
 2. Wer den Link öffnet, sieht Name, Größe, Absender und eine [Vorschau](#vorschau). Sie zählt nicht als Download, darum sieht der Absender davon nichts.
 3. Der Server fordert die Datei in Stücken von höchstens 1 MiB beim Gerät an, höchstens 4 MiB auf einmal. Das nächste Stück holt er erst, wenn der Empfänger Platz hat.
+
+Die Desktop-App kann einen Link auch [selbst laden](ARCHITEKTUR.md#tempshare). Dafür fragt sie das Gerät über den Server zusätzlich nach Prüfsummen, auch noch nach dem Ablauf, damit ein laufender Download fertig werden kann. Sie teilen sich die Plätze mit den Vorschauen. Ein älteres Gerät kündigt beim Teilen keine Prüfsummen an. Dann fragt der Server es nicht danach und antwortet mit `501`, und die App hält das Laden an.
 
 Die Nachrichten stehen in `crates/ep-sync/src/temp_share.rs`.
 

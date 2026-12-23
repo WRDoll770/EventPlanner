@@ -61,6 +61,7 @@ mod protection;
 mod push;
 mod push_test;
 mod quantity_dialog;
+mod receive;
 mod recorder;
 mod refused;
 mod rights;

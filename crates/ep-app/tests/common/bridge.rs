@@ -505,6 +505,80 @@ async fn browser_goes_through_the_pc() {
     assert!(TcpStream::connect(&address).await.is_err());
 }
 
+/// Wartet, bis die Proxy-Datei den Anmeldedienst nennt. Startet der Hauptserver neu, ist
+/// der Weg vielleicht kurz zu.
+async fn until_file_names(pc: &App, service: &str) -> String {
+    let (host, _) = service.rsplit_once(':').unwrap();
+    let servers = format!(r#"var servers = ["127.0.0.1","{host}"];"#);
+    let waiting = async {
+        loop {
+            let address = pc.browser_address().await;
+            let connected = TcpStream::connect(&address).await;
+            if connected.is_ok()
+                && ask_pc(&address, "GET /proxy.pac")
+                    .await
+                    .1
+                    .contains(&servers)
+            {
+                let (_, answer) = ask_pc(&address, &format!("CONNECT {service}")).await;
+                if answer.starts_with("HTTP/1.1 200") {
+                    return address;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    let result = tokio::time::timeout(PATIENCE, waiting).await;
+    result.expect("Der PC lässt den Anmeldedienst nicht zu")
+}
+
+#[test]
+fn browser_signs_in_at_the_login_service_through_the_pc() {
+    run("browser_signs_in_through_the_pc");
+}
+
+#[tokio::test]
+#[ignore = "läuft in einem eigenen Prozess"]
+async fn browser_signs_in_through_the_pc() {
+    let mut team = Team::behind(TIMES, encrypted).await;
+    team.pc.until_online().await;
+    team.pc.backend.allow_browser_way(true).await.unwrap();
+    let address = team.pc.browser_address().await;
+    let server = team.pc.server_address().await;
+    let one = start_provider_behind(encrypted).await;
+    let two = start_provider_behind(encrypted).await;
+    let connect = |service: &str| format!("CONNECT {}", service.trim_start_matches("https://"));
+    for service in [&one, &two] {
+        let (_, answer) = ask_pc(&address, &connect(service)).await;
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+    }
+
+    // Der Anmeldedienst wechselt, und die App läuft dabei weiter.
+    for (number, current, other) in [(1, &one, &two), (2, &two, &one)] {
+        let own = team.lose_server().await;
+        let (folder, issuer) = (team.data.path(), current.clone());
+        let restarted =
+            TestServer::start_with_provider_behind(folder, &own, issuer, server.clone()).await;
+        team.server = Some(restarted);
+        let pc = &team.pc;
+        let address = until_file_names(pc, current.trim_start_matches("https://")).await;
+        for refused in [other.as_str(), "https://example.com:443"] {
+            let (_, answer) = ask_pc(&address, &connect(refused)).await;
+            assert!(answer.starts_with("HTTP/1.1 403"), "{refused}: {answer}");
+        }
+
+        let before = pc.uplink().opened();
+        let start = format!("{server}/api/oidc/login");
+        let (visited, _) = browse_through(&format!("http://{address}"), &start).await;
+        assert!(visited[1].starts_with(&format!("{current}/auth?")));
+        assert_eq!(visited.last(), Some(&format!("{server}/")));
+        assert!(pc.uplink().opened() >= before + 2);
+        // Mit der ersten Anmeldung bei einem Dienst entsteht dort ein neues Konto.
+        let people = pc.send("GET", "api/people", Json::Null).await.body.unwrap();
+        assert_eq!(people.matches("robin").count(), number, "{people}");
+    }
+}
+
 #[test]
 fn pc_changes_between_passing_on_and_standing_in() {
     run("pc_loses_internet_and_gets_it_back");

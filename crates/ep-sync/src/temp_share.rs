@@ -18,9 +18,11 @@ use crate::{
     message::to_json,
 };
 
+mod encryption;
 mod place;
 mod shares;
 
+pub use encryption::ShareKeys;
 pub use place::{Place, Ways};
 pub use shares::{
     Approved, AtTempServer, DirectPassword, Over, Share, Shares, Status, Transfer, TransferState,
@@ -31,6 +33,11 @@ pub use shares::{
 pub const PATH: &str = "/api/temp-shares";
 /// Davor steht die Adresse des Servers, dahinter der [`Link`].
 pub const PAGE_PATH: &str = "/s/";
+
+/// So viele Bytes gehören höchstens zu einer Prüfsumme (`blake3`), siehe
+/// [`ServerMessage::Checksum`]. Teilt der Empfänger eine große Datei in solche Blöcke,
+/// lässt sich jede Prüfsumme schnell berechnen und ein Abbruch kostet wenig.
+pub const CHECKSUM_BLOCK: u64 = 256 * 1024 * 1024;
 
 /// Grenzen, die der Server durchsetzt.
 pub mod limits {
@@ -133,6 +140,36 @@ impl fmt::Display for InvalidLink {
 
 impl Error for InvalidLink {}
 
+/// Was die Seite hinter einem Link einer App statt HTML nennt.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedPage {
+    /// Wer teilt.
+    pub sender: String,
+    /// Die Nummer einer Datei ist ihre Stelle in dieser Liste, von 0 an.
+    pub files: Vec<SharedPageFile>,
+    /// Fehlt noch das richtige Passwort?
+    pub needs_password: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedPageFile {
+    pub name: String,
+    pub size: u64,
+}
+
+impl SharedPage {
+    /// Mit diesem Wert in der Kopfzeile `Accept` kommt sie statt der HTML-Seite.
+    pub const MEDIA_TYPE: &str = "application/json";
+
+    pub fn to_json(&self) -> String {
+        to_json(self)
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, Unreadable> {
+        serde_json::from_str(text).map_err(Unreadable)
+    }
+}
+
 /// Eine Datei, die das Originalgerät anbietet.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfferedFile {
@@ -231,6 +268,10 @@ pub enum DeviceMessage {
         files: Vec<OfferedFile>,
         password: Option<String>,
         duration_ms: u64,
+        /// Versteht das Gerät [`ServerMessage::Checksum`]? Ältere Apps und Seiten
+        /// kennen das nicht und nennen es deshalb auch nicht.
+        #[serde(default)]
+        has_checksums: bool,
     },
     /// Verlängert, auch nach dem Ablauf.
     Extend { link: Link, duration_ms: u64 },
@@ -272,6 +313,19 @@ pub enum ServerMessage {
         request: u64,
         link: Link,
         /// Stelle in der Liste aus `Offer`, von 0 an.
+        file: usize,
+        start: u64,
+        length: u64,
+    },
+    /// Das Gerät soll die Prüfsumme (`blake3`) dieses Teils berechnen und wie bei
+    /// `Read` antworten, nur mit ihren 32 Bytes statt des Inhalts. Der Teil ist
+    /// höchstens [`CHECKSUM_BLOCK`] lang.
+    ///
+    /// Kommt nur, wenn das Gerät es im `Offer` angekündigt hat. Ein älteres würde nie
+    /// antworten.
+    Checksum {
+        request: u64,
+        link: Link,
         file: usize,
         start: u64,
         length: u64,
@@ -432,6 +486,16 @@ impl ServerMessage {
             length: chunk.length,
         }
     }
+
+    pub const fn checksum(request: u64, link: Link, file: usize, chunk: Chunk) -> Self {
+        Self::Checksum {
+            request,
+            link,
+            file,
+            start: chunk.start,
+            length: chunk.length,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -471,6 +535,7 @@ mod tests {
             }],
             password: None,
             duration_ms: 1,
+            has_checksums: true,
         };
         let failed = DeviceMessage::Failed {
             request: 3,
@@ -485,6 +550,7 @@ mod tests {
         };
         for message in [
             ServerMessage::read(9, link, 0, chunk),
+            ServerMessage::checksum(9, link, 0, chunk),
             ServerMessage::Ended { link },
             ServerMessage::Refused {
                 link,
@@ -503,6 +569,12 @@ mod tests {
     fn old_apps_survive_new_messages() {
         let message = ServerMessage::from_json(r#"{"type":"neu","link":1}"#).unwrap();
         assert!(message == ServerMessage::Unknown);
+        let old = r#"{"type":"offer","key":KEY,"files":[],"password":null,"duration_ms":1}"#;
+        let key = serde_json::to_string(&key()).unwrap();
+        let offer = DeviceMessage::from_json(&old.replace("KEY", &key)).unwrap();
+        let has_checksums =
+            matches!(offer, DeviceMessage::Offer { has_checksums, .. } if has_checksums);
+        assert!(!has_checksums);
         assert!(DeviceMessage::from_json(r#"{"type":"neu"}"#).is_err());
         assert!(DeviceMessage::from_json(r#"{"type":"end","link":"kurz"}"#).is_err());
     }

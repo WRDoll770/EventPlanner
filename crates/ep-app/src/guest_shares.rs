@@ -201,9 +201,13 @@ impl Session<'_> {
                 files,
                 password,
                 duration_ms,
+                has_checksums,
             } => {
                 let duration = Duration::from_millis(duration_ms);
-                shared(key.link(), self.offer(&key, files, password, duration))
+                shared(
+                    key.link(),
+                    self.offer(&key, files, has_checksums, password, duration),
+                )
             }
             DeviceMessage::Extend { link, duration_ms } => {
                 let duration = Duration::from_millis(duration_ms);
@@ -231,6 +235,7 @@ impl Session<'_> {
         &self,
         key: &ShareKey,
         mut files: Vec<OfferedFile>,
+        has_checksums: bool,
         password: Option<String>,
         duration: Duration,
     ) -> Result<u64, Refusal> {
@@ -245,7 +250,7 @@ impl Session<'_> {
         }
         let relay = &self.guests.relay;
         let link = key.link();
-        if let Some(resumed) = relay.resume(&self.device, link, &files) {
+        if let Some(resumed) = relay.resume(&self.device, link, &files, has_checksums) {
             let remaining = Duration::from_millis(resumed?);
             // Vielleicht hat die Person inzwischen über den Hauptserver verlängert.
             let missing = duration.saturating_sub(remaining);
@@ -260,7 +265,7 @@ impl Session<'_> {
         rules
             .extend_approved(now, duration)
             .map_err(|_| Refusal::BadOffer)?;
-        relay.insert(&self.device, link, files, gate, rules)
+        relay.insert(&self.device, link, files, has_checksums, gate, rules)
     }
 }
 
