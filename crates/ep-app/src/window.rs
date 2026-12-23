@@ -372,6 +372,12 @@ async fn kick_all_devices(app: AppHandle, data: State<'_, Data>) -> Reply<()> {
     text(data.backend(&app).await?.kick_all_devices().await)
 }
 
+/// Dürfen andere Geräte den Hauptserver über diesen Rechner erreichen?
+#[tauri::command]
+async fn allow_bridge(app: AppHandle, data: State<'_, Data>, allowed: bool) -> Reply<()> {
+    text(data.backend(&app).await?.allow_bridge(allowed).await)
+}
+
 /// Fragt den temporären Server noch einmal.
 #[tauri::command]
 async fn ask_temp_server(app: AppHandle, data: State<'_, Data>) -> Reply<()> {
@@ -607,6 +613,7 @@ pub fn app_with(system: System) -> Builder<Wry> {
             decide_device,
             decide_browser,
             kick_all_devices,
+            allow_bridge,
             ask_temp_server,
             shares,
             choose_files,

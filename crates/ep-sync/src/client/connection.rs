@@ -16,12 +16,11 @@ use futures_util::{
 };
 use rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs};
 use tokio::{
-    net::TcpStream,
     sync::{Mutex, Notify, watch},
     time::timeout,
 };
 use tokio_tungstenite::{
-    Connector, MaybeTlsStream, WebSocketStream, connect_async_tls_with_config,
+    Connector, MaybeTlsStream, WebSocketStream, client_async_tls_with_config,
     tungstenite::{
         self, Message,
         client::IntoClientRequest,
@@ -31,14 +30,22 @@ use tokio_tungstenite::{
 };
 use tracing::info;
 
-use super::{Problem, Runner, address::Address, random_bytes, servers::Servers};
+#[cfg(feature = "peer")]
+use super::way::Direct;
+use super::{
+    Problem, Runner,
+    address::Address,
+    random_bytes,
+    servers::Servers,
+    way::{Line, Way},
+};
 use crate::{
     ClientMessage, DataState, EntryDigest, Fault, Handshake, Hello, LastKnown, Proof, PublicKey,
     Receipt, RefusalReceipt, SUPPORTED_VERSIONS, ServerMessage, SignedEntry, Standing, Withheld,
     limits,
 };
 
-pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub type Socket = WebSocketStream<MaybeTlsStream<Box<dyn Line>>>;
 
 /// So lange darf jeder Schritt beim Verbinden dauern.
 pub const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -92,8 +99,12 @@ struct TransitEntries {
 
 impl<'a> Connection<'a> {
     /// Baut die Verbindung auf, prüft den Server und weist das Gerät aus.
-    pub async fn open(runner: &'a Runner, address: &Address) -> Result<Self, Problem> {
-        let socket = timeout(SETUP_TIMEOUT, connect(address, &runner.session))
+    pub async fn open(
+        runner: &'a Runner,
+        address: &Address,
+        way: &dyn Way,
+    ) -> Result<Self, Problem> {
+        let socket = timeout(SETUP_TIMEOUT, connect_over(way, address, &runner.session))
             .await
             .map_err(|error| Problem::Unreachable(error.into()))??;
         timeout(SETUP_TIMEOUT, Self::shake_hands(runner, socket))
@@ -553,10 +564,14 @@ impl Receiver<'_> {
 }
 
 /// Verbindet als angemeldete Person.
-pub async fn connect(address: &Address, session: &str) -> Result<Socket, Problem> {
+pub async fn connect_over(
+    way: &dyn Way,
+    address: &Address,
+    session: &str,
+) -> Result<Socket, Problem> {
     let mut cookie = HeaderValue::try_from(session).map_err(|_| Problem::NotSignedIn)?;
     cookie.set_sensitive(true);
-    match open_socket(address, Some(cookie)).await {
+    match open_socket_over(way, address, Some(cookie)).await {
         Ok(socket) => Ok(socket),
         Err(error) => match error.downcast_ref() {
             Some(tungstenite::Error::Http(response))
@@ -573,8 +588,8 @@ pub async fn connect(address: &Address, session: &str) -> Result<Socket, Problem
 ///
 /// Ohne Anmeldung lehnt er ab, aber erst, wenn er bereit ist. Leitet er weiter,
 /// kommt die Ablehnung vom anderen. Das Cookie bekommt er dabei nicht.
-pub async fn is_answering(address: &Address) -> bool {
-    match timeout(PROBE_TIMEOUT, open_socket(address, None)).await {
+pub async fn is_answering(way: &dyn Way, address: &Address) -> bool {
+    match timeout(PROBE_TIMEOUT, open_socket_over(way, address, None)).await {
         Ok(Err(error)) => matches!(
             error.downcast_ref(),
             Some(tungstenite::Error::Http(response))
@@ -585,7 +600,16 @@ pub async fn is_answering(address: &Address) -> bool {
 }
 
 /// Öffnet einen WebSocket, verschlüsselt oder zum eigenen Rechner.
+#[cfg(feature = "peer")]
 pub async fn open_socket(
+    address: &Address,
+    cookie: Option<HeaderValue>,
+) -> Result<Socket, Box<dyn Error + Send + Sync>> {
+    open_socket_over(&Direct, address, cookie).await
+}
+
+async fn open_socket_over(
+    way: &dyn Way,
     address: &Address,
     cookie: Option<HeaderValue>,
 ) -> Result<Socket, Box<dyn Error + Send + Sync>> {
@@ -593,7 +617,7 @@ pub async fn open_socket(
     if let Some(cookie) = cookie {
         request.headers_mut().insert(COOKIE, cookie);
     }
-    let connector = if address.uri().scheme_str() == Some("wss") {
+    let connector = if address.is_encrypted() {
         Connector::Rustls(tls_config()?)
     } else {
         Connector::Plain
@@ -601,8 +625,9 @@ pub async fn open_socket(
     let config = WebSocketConfig::default()
         .max_message_size(Some(limits::MESSAGE))
         .max_frame_size(Some(limits::MESSAGE));
+    let line = way.open(&address.server()).await?;
     let (socket, _) =
-        connect_async_tls_with_config(request, Some(config), true, Some(connector)).await?;
+        client_async_tls_with_config(request, line, Some(config), Some(connector)).await?;
     Ok(socket)
 }
 

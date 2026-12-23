@@ -25,8 +25,9 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use super::{
     BadAddress, MIN_PAUSE, Problem,
     address::Address,
-    connection::{SETUP_TIMEOUT, SILENCE_TIMEOUT, Socket, connect, now},
+    connection::{SETUP_TIMEOUT, SILENCE_TIMEOUT, Socket, connect_over, now},
     random_bytes,
+    way::{Direct, Way},
 };
 use crate::{
     Fault, Retry,
@@ -106,6 +107,15 @@ impl ShareClient {
     /// Verbindet sich erst, wenn es etwas zu teilen gibt. `session` ist das
     /// Cookie der Anmeldung in der Form `name=wert`.
     pub fn start(address: &str, session: String) -> Result<Self, BadAddress> {
+        Self::start_over(address, session, Arc::new(Direct))
+    }
+
+    /// Wie [`Self::start`], auf dem Weg `way`.
+    pub fn start_over(
+        address: &str,
+        session: String,
+        way: Arc<dyn Way>,
+    ) -> Result<Self, BadAddress> {
         let server = Mutex::new(address.to_owned());
         let address = watch::Sender::new(Address::with_path(address, PATH)?);
         let shared = Arc::new(Shared {
@@ -122,6 +132,7 @@ impl ShareClient {
             shared: Arc::clone(&shared),
             address: address.subscribe(),
             session,
+            way,
             nudges: receiver,
         };
         Ok(Self {
@@ -543,6 +554,7 @@ struct Runner {
     shared: Arc<Shared>,
     address: watch::Receiver<Address>,
     session: String,
+    way: Arc<dyn Way>,
     nudges: mpsc::UnboundedReceiver<Nudge>,
 }
 
@@ -602,9 +614,12 @@ impl Runner {
     /// Verbindet und bedient den Server, bis die Verbindung endet.
     async fn connect(&mut self, retry: &mut Retry) -> Result<End, Problem> {
         let address = self.address.borrow_and_update().clone();
-        let socket = timeout(SETUP_TIMEOUT, connect(&address, &self.session))
-            .await
-            .map_err(|_| Problem::Lost)??;
+        let socket = timeout(
+            SETUP_TIMEOUT,
+            connect_over(&*self.way, &address, &self.session),
+        )
+        .await
+        .map_err(|_| Problem::Lost)??;
         let (sink, mut stream) = socket.split();
         let (messages, waiting_messages) = mpsc::unbounded_channel();
         let (parts, waiting_parts) = mpsc::channel(READY_PARTS);

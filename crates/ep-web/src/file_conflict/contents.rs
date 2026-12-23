@@ -3,10 +3,12 @@
 use std::sync::Arc;
 
 use ep_compare::{Archive, ArchiveError, FileKind, Text, TextError};
+use ep_core::{FileName, Preview};
 use leptos::prelude::*;
 
 use super::{
     archive_view::ArchiveView,
+    media_view::{Media, MediaView},
     text_view::{Difference, TextView},
 };
 
@@ -17,26 +19,37 @@ const DOWNLOAD: &str = "Lade die Fassungen herunter, um sie zu vergleichen.";
 pub enum Content {
     Text(Text),
     Archive(Arc<Archive<'static>>),
+    /// Ton oder Video. Nur der Browser kann das lesen.
+    Media(Arc<Media>),
     /// Lässt sich hier nicht zeigen, mit dem Grund.
     Unreadable(String),
 }
 
 impl Content {
     /// Der Inhalt einer Datei aus dem Projekt.
-    pub fn new(bytes: Vec<u8>) -> Self {
-        Self::read(bytes, Archive::open)
+    pub fn new(name: &str, bytes: Vec<u8>) -> Self {
+        Self::read(name, bytes, Archive::open)
     }
 
     /// Ein Eintrag aus `archive`. Nur so zählt mit, wie tief Archive ineinander
     /// stecken.
-    pub fn inside(archive: &Archive<'_>, bytes: Vec<u8>) -> Self {
-        Self::read(bytes, |bytes| archive.open_unpacked(bytes))
+    pub fn inside(archive: &Archive<'_>, name: &str, bytes: Vec<u8>) -> Self {
+        Self::read(name, bytes, |bytes| archive.open_unpacked(bytes))
     }
 
     fn read(
+        name: &str,
         bytes: Vec<u8>,
         open: impl FnOnce(Vec<u8>) -> Result<Archive<'static>, ArchiveError>,
     ) -> Self {
+        if let Some(media_type) = media_type(name) {
+            return match Media::in_memory(&bytes, media_type) {
+                Ok(media) => Self::Media(Arc::new(media)),
+                Err(_) => {
+                    Self::Unreadable("Dein Browser konnte die Datei nicht öffnen.".to_owned())
+                }
+            };
+        }
         if FileKind::of(&bytes) == FileKind::Zip {
             return match open(bytes) {
                 Ok(archive) => Self::Archive(Arc::new(archive)),
@@ -50,6 +63,14 @@ impl Content {
             ),
             Err(error) => Self::Unreadable(error.to_string()),
         }
+    }
+}
+
+/// Die Art, wenn die App eine Datei mit diesem Namen abspielt.
+pub fn media_type(name: &str) -> Option<&'static str> {
+    match Preview::of(&FileName::new(name).ok()?)? {
+        Preview::Video(media_type) | Preview::Audio(media_type) => Some(media_type),
+        _ => None,
     }
 }
 
@@ -90,6 +111,13 @@ pub fn ContentsView(
             <ArchiveView old=old.clone() new=new.clone() sides />
         }
         .into_any(),
+        (Some(Content::Media(_)) | None, Some(Content::Media(_)) | None) => {
+            let media = [left, right].map(|content| match content.as_deref() {
+                Some(Content::Media(media)) => Some(media.clone()),
+                _ => None,
+            });
+            view! { <MediaView media sides /> }.into_any()
+        }
         (Some(Content::Text(old)), Some(Content::Text(new))) => {
             view! { <SideLabels sides=sides.clone() /> <TextView difference=difference(old, new) /> }.into_any()
         }

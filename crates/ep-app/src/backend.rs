@@ -14,7 +14,8 @@ use ep_json::{
 use ep_sync::{
     Fault,
     client::{
-        self, Problem, Settings, ShareClient, Status, SyncClient, device_key, normalize_address,
+        self, Problem, Settings, ShareClient, Status, SyncClient, Ways, device_key,
+        normalize_address,
     },
     temp_share::{self, ChosenFiles, ShareOverview},
 };
@@ -26,6 +27,7 @@ use tokio::{
 use crate::{
     AppError, LocalNetwork, Mdns, WebFiles,
     browser_login::BrowserLogin,
+    detour::CurrentWay,
     direct_share::DirectShare,
     download,
     identity::Identity,
@@ -64,6 +66,8 @@ pub(crate) struct Shared {
     /// Projekte ohne Server.
     local: Workspace,
     pub(crate) http: Http,
+    /// Wie alles außer dem Abgleich zum Hauptserver kommt.
+    way: CurrentWay,
     times: SwitchTimes,
     pub(crate) current: RwLock<Current>,
     changes: watch::Sender<Counters>,
@@ -140,6 +144,7 @@ impl Backend {
         let store = open_store(folder, DATABASE).await?;
         let Identity { device, author } = Identity::load_or_create(folder)?;
         let saved = Saved::load(folder);
+        let way = CurrentWay::default();
         let shared = Arc::new(Shared {
             folder: folder.to_owned(),
             local: Workspace {
@@ -147,7 +152,8 @@ impl Backend {
                 device,
                 author,
             },
-            http: Http::new()?,
+            http: Http::new(way.clone()).await?,
+            way,
             times,
             current: RwLock::new(Current {
                 saved: Saved::Undecided,
@@ -566,6 +572,17 @@ impl Backend {
         self.at_temp_server(TempServer::kick_all).await
     }
 
+    /// Dürfen andere Geräte den Hauptserver über dieses erreichen? Das fragt die
+    /// Oberfläche immer zuerst die Person, denn es kostet ihr Datenvolumen. Nur der
+    /// festgelegte PC tut es ungefragt, bis die Person es hier beendet.
+    pub async fn allow_bridge(&self, allowed: bool) -> Result<(), AppError> {
+        self.at_temp_server(|temp_server| {
+            temp_server.allow_bridge(allowed);
+            Ok(())
+        })
+        .await
+    }
+
     /// Fragt den temporären Server noch einmal, etwa nach einer Ablehnung. Nur
     /// aufrufen, wenn die Person das möchte.
     pub async fn ask_temp_server(&self) -> Result<(), AppError> {
@@ -780,12 +797,13 @@ impl Current {
                 servers: servers.clone(),
             };
         };
-        let status = online.sync.status();
-        let status = status.borrow();
+        // Eine Kopie, denn `borrow` hält den Abgleich an. Holt dieser Faden den Zustand
+        // dabei ein zweites Mal, wartet er vielleicht für immer.
+        let status = online.sync.status().borrow().clone();
         let (link, problem) = describe(&status);
         Place::SignedIn {
-            server: status.address.clone(),
-            servers: status.servers.clone(),
+            server: status.address,
+            servers: status.servers,
             is_provisional: status.is_provisional,
             on_second: status.on_second.iter().map(Id::to_string).collect(),
             id: login.account.id.clone(),
@@ -855,7 +873,8 @@ impl Shared {
         let sharing = match sharing {
             Some(sharing) => sharing,
             None => {
-                let shares = ShareClient::start(first, login.session.clone())?;
+                let way = Arc::new(self.way.clone());
+                let shares = ShareClient::start_over(first, login.session.clone(), way)?;
                 let network = Arc::clone(&self.network);
                 let name = login.account.name.clone();
                 let direct = DirectShare::start(shares.direct(), network, author, name);
@@ -867,7 +886,13 @@ impl Shared {
             session: login.session.clone(),
             times: self.times,
         };
-        let sync = SyncClient::start(store.clone(), settings).await?;
+        let (detour, bridge) = watch::channel(None);
+        self.way.follow(bridge.clone());
+        let ways = Ways {
+            direct: self.network.way(),
+            detour: bridge,
+        };
+        let sync = SyncClient::start_over(store.clone(), settings, ways).await?;
         let shared = Arc::downgrade(self);
         let temp_server = TempServer::start(Setup {
             store: store.clone(),
@@ -875,6 +900,7 @@ impl Shared {
             account: author,
             main_server: sync.status(),
             network: Arc::clone(&self.network),
+            detour,
             times: self.times,
             website: self.website.clone(),
             shares: sharing.shares.at_temp_server(),
@@ -964,7 +990,8 @@ async fn watch_sync(
         };
         let (new_revision, is_online, address, servers) = {
             let status = status.borrow_and_update();
-            let is_online = matches!(status.link, client::Link::Online);
+            // Manchmal läuft über einen Umweg nur der Abgleich, keine andere Anfrage.
+            let is_online = matches!(status.link, client::Link::Online) && !status.is_sync_only;
             (
                 status.revision,
                 is_online,
@@ -1020,6 +1047,9 @@ async fn watch_sync(
 fn describe(status: &Status) -> (Link, Option<String>) {
     match &status.link {
         client::Link::Connecting => (Link::Connecting, None),
+        // Alles außer dem Abgleich wartet dann, zum Beispiel jede Datei. Was die
+        // Oberfläche dazu sagt, steht in `BridgeState`.
+        client::Link::Online if status.is_sync_only => (Link::Offline, None),
         client::Link::Online => (Link::Online, None),
         client::Link::Offline(problem) | client::Link::Stopped(problem) => match &**problem {
             Problem::Unreachable(_) | Problem::Lost => (Link::Offline, None),
