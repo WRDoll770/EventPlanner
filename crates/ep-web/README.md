@@ -1,6 +1,6 @@
 # Website
 
-Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit gibt es Projekte mit Checkliste, Material mit einzelnen Geräten, Packlisten, den Stromplaner, den DMX-Planer, 3D-Modelle, ein Wiki und die Auswahl bei Konflikten. Gelöschtes lässt sich wiederherstellen. Projekte lassen sich als Kalenderdatei (`.ics`) herunterladen, auch ohne Netz. Liefert der Hauptserver die Website aus, meldet man sich dort an, gibt mit „Kurz teilen“ Dateien per QR-Code weiter, legt unter „Mein Konto“ App-Passwörter für [Kalender-Apps](../../docs/KALENDER.md) an, und Admins verwalten Personen und Rechte. Der lokale Admin richtet dort auch die Anmeldung über Keycloak ein. Die Einträge gleichen sich dann mit ihm ab, siehe [ABGLEICH.md](../../docs/ABGLEICH.md). Ohne Hauptserver bleibt alles in diesem Browser.
+Oberfläche des Event Planners, gebaut mit [Leptos](https://leptos.dev). Zurzeit gibt es Projekte mit Checkliste, Material mit einzelnen Geräten, Packlisten, den Stromplaner, den DMX-Planer, 3D-Modelle, ein Wiki und die Auswahl bei Konflikten. Gelöschtes lässt sich wiederherstellen. Projekte lassen sich als Kalenderdatei (`.ics`) herunterladen, auch ohne Netz. Liefert der Hauptserver die Website aus, meldet man sich dort an, gibt mit „Kurz teilen“ Dateien per QR-Code weiter, legt unter „Mein Konto“ App-Passwörter für [Kalender-Apps](../../docs/KALENDER.md) an, und Admins verwalten Personen und Rechte und legen den [temporären Server](../../docs/TEMPORAERER-SERVER.md) fest. Der lokale Admin richtet dort auch die Anmeldung über Keycloak ein. Die Einträge gleichen sich dann mit ihm ab, siehe [ABGLEICH.md](../../docs/ABGLEICH.md). Ohne Hauptserver bleibt alles in diesem Browser.
 
 ## Starten
 
@@ -17,6 +17,8 @@ Danach in diesem Ordner:
 trunk serve            # http://127.0.0.1:8081, lädt nach jeder Änderung neu
 trunk build --release  # fertige Dateien in dist/
 ```
+
+Unten in der Seitenleiste steht die Version. Den Commit dazu kennt die Website nur, wenn beim Bauen `EP_COMMIT` gesetzt ist, zum Beispiel mit `EP_COMMIT=$(git rev-parse HEAD) trunk build --release`.
 
 Mit Hauptserver und Anmeldung, aus dem Hauptordner:
 
@@ -55,8 +57,10 @@ npm test
 - `src/access.rs` zeigt Einrichtung und Anmeldung, `src/session.rs` weiß, wer angemeldet und ob der Server erreichbar ist.
 - `src/servers.rs` wählt zwischen den beiden Hauptservern und nimmt die Anmeldung mit, siehe [Wechsel auf den Geräten](../../docs/ZWEITER-SERVER.md#wechsel-auf-den-geräten).
 - `src/sync.rs` gleicht mit dem Hauptserver ab, `src/refused.rs` zeigt, was er abgelehnt hat.
-- `src/temp_share/` teilt Dateien kurz, siehe [Tempshare](../../docs/server.md#tempshare). `shares.rs` kennt den Stand ohne Netz und Uhr, `connection.rs` liest dem Server die Dateien vor. Der QR-Code entsteht im Browser. Welche Adresse in welchem der beiden Codes steht, entscheidet `place.rs`.
+- `src/temp_share/` teilt Dateien kurz, siehe [Tempshare](../../docs/server.md#tempshare). Den Stand führt `ep-sync` ohne Netz und Uhr, `connection.rs` liest dem Server die Dateien vor. In der Desktop-App macht das die App, und `desktop.rs` zeigt nur ihren Stand. Der QR-Code entsteht im Browser. Welche Adresse in welchem der beiden Codes steht, entscheidet `place.rs`.
+- `src/temp_server/` legt den PC fest, der ohne Hauptserver einspringt. In der Desktop-App lässt man dort Geräte herein. Was die App gerade tut, kommt über `src/desktop.rs`.
 - `src/backup_hint.rs` warnt Admins, wenn es keine guten Backups des Servers gibt.
+- `src/version_page.rs` zeigt die eigene Version und die des Servers. `ep-version` kennt den Commit.
 - `src/state.rs` hält den gemeinsamen Zustand, die übrigen Dateien sind Seiten und Fenster.
 - `src/chat.rs` weiß, was im Chat neu und was stumm ist, `src/chat_page.rs` zeigt ihn, `src/notification.rs` benachrichtigt über den Browser.
 - `src/markdown.rs` zeigt den Text des Wikis an. Er gilt als fremd, darum entsteht daraus nie HTML als Text. Bitte dort kein `inner_html` einbauen.
@@ -77,6 +81,7 @@ Konflikte entstehen erst, wenn Änderungen anderer Personen in den Browser komme
 | `settings`, `author` | Kennung des angemeldeten Kontos, trägt schon die Anmeldung ein |
 | `settings`, `may_resolve` | `true`, wenn die Person Konflikte entscheiden darf. Das steuert nur die Anzeige, endgültig prüft der Server. |
 | `settings`, `names` | Namen als JSON-Objekt, Kennung als Schlüssel |
+| `settings`, `absent` | wer gesperrt (`blocked`) oder gelöscht (`deleted`) ist, genauso aufgebaut |
 | `changes` | je bestätigter Änderung `confirmed` und ob der Verfasser entscheiden durfte (`may_resolve`). In `receipt` steht die Bestätigung des Servers, damit er den Eintrag nach dem Einspielen eines Backups wieder aufnimmt. |
 | `decisions` | alle Entscheidungen, die der Server angenommen hat, mit `confirmed: true` und `receipt` |
 

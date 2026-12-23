@@ -12,6 +12,7 @@ mod data_dir;
 mod error;
 mod files;
 mod health;
+mod link_page;
 mod main_servers;
 mod reset;
 mod server;
@@ -19,6 +20,7 @@ mod sync;
 mod temp_server;
 mod temp_share;
 mod update;
+mod version;
 mod website;
 
 pub use auth::{OidcSettings, SetupCode, watch_oidc_logins};

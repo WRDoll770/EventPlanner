@@ -29,6 +29,7 @@ use crate::{
     sync::{self, SyncState},
     temp_server,
     temp_share::{self, Relay},
+    version,
 };
 
 /// So lange darf die Datenbank für die Statusabfrage brauchen.
@@ -120,6 +121,7 @@ pub fn endpoints() -> Vec<Endpoint> {
     endpoints.extend(temp_server::endpoints());
     endpoints.push(backup::endpoint());
     endpoints.extend(backup::drive_endpoints());
+    endpoints.push(version::endpoint());
     endpoints.extend(temp_share::endpoints());
     endpoints
 }

@@ -2,7 +2,11 @@ name: event-planner
 
 services:
   server:
-    build: .
+    build:
+      context: .
+      args:
+        # Zeigt die App als Version an. Siehe docs/server.md.
+        EP_COMMIT: ${EP_COMMIT:-}
     image: event-planner-server
     restart: unless-stopped
     ports:

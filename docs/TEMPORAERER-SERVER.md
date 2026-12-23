@@ -1,6 +1,6 @@
 # Temporärer Server
 
-> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Es fehlt noch die Oberfläche: Ein Admin kann den PC nur über die Schnittstelle festlegen, und am PC lassen sich Anfragen noch nicht annehmen. Bis dahin hilft das im Betrieb nicht. Die weiteren Teile stehen in #30.
+> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Es fehlt noch die Website im lokalen Netz, also das Arbeiten im Browser ohne Hauptserver. Die Teile stehen in #30.
 
 Ist kein Hauptserver erreichbar, auch nicht Server 2, übernimmt nach 30 Sekunden ein festgelegter PC im lokalen Netz (E2). Dann ist niemand da, der Konten und Rechte kennt. Deshalb verteilt der Hauptserver vorher Ausweise, mit denen sich Gerät und PC gegenseitig prüfen.
 
@@ -25,7 +25,11 @@ Unterschrieben ist der Text des Ausweises, so wie er übertragen wird. Neue Anga
 
 ## PC festlegen
 
-Eine Oberfläche dafür gibt es noch nicht. Alle drei Anfragen sind nur für Admins:
+1. Auf dem PC die Desktop-App öffnen und mit dem Hauptserver anmelden.
+2. Als Admin unter „Personen“ die Seite „Temporärer Server“ öffnen, auf der Website oder in der App.
+3. Den PC und die Projekte auswählen und speichern. Neue Projekte kommen nicht von selbst dazu.
+
+Dahinter stehen diese Anfragen, alle nur für Admins:
 
 | Anfrage | Angaben | Wirkung |
 | --- | --- | --- |
@@ -99,9 +103,18 @@ Jede angemeldete Desktop-App achtet darauf, ob sie einen Hauptserver erreicht. F
 - **Entscheidungen des lokalen Admins** stehen auf dem PC in `lokale-geraete-….json`. Sie gelten auch nach einem Neustart und beim nächsten Ausfall.
 - **Zurück geht es**, wenn der PC den Hauptserver 60 Sekunden am Stück erreicht. Er beendet dann alle Verbindungen. Der Abgleich mit dem Hauptserver läuft auf jedem Gerät die ganze Zeit daneben und holt alles nach, sobald er ihn erreicht.
 
+### Was die App zeigt
+
+| Wo | Was |
+| --- | --- |
+| Auf dem PC | „Dieser PC ist der temporäre Server“. Möchte ein Gerät herein, steht das oben auf jeder Seite und im Menü. Unter „Temporärer Server“ fallen die Entscheidungen. |
+| Auf den anderen Geräten | ob die App den PC sucht, auf Einlass wartet, über ihn verbunden ist oder abgelehnt wurde. Nach einer Ablehnung gibt es „Noch einmal anfragen“. |
+
+Solange ein Gerät über den PC arbeitet, erklärt ein Hinweis, dass erst der Hauptserver alles endgültig bestätigt. Ist der Hauptserver erreichbar, zeigt die App nur ihn.
+
 Wer die App auf dem PC bedient, ist dort der lokale Admin und braucht dafür kein eigenes Passwort (entschieden am 22.12.2026, #306). Über Geräte entscheiden lässt sich nur an diesem PC. Zusätzliche Rechte in Projekten bekommt dadurch niemand.
 
-Der Ablauf steht in `ep-app`, `temp_server.rs`, die Regel zum Einspringen in `ep-core`, `temporary_server_should_run`.
+Die Oberfläche steht in `ep-web`, `temp_server`, der Ablauf in `ep-app`, `temp_server.rs`, die Regel zum Einspringen in `ep-core`, `temporary_server_should_run`.
 
 ## Grenzen
 

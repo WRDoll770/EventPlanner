@@ -56,7 +56,7 @@ pub use handover::hand_over;
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
 pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};
-pub use login_throttle::{LoginThrottle, MustWait};
+pub use login_throttle::{LoginThrottle, MustWait, Throttle};
 pub use main_servers::{
     ConfirmationCheck, Connection, Contact, Handling, ListComparison, ListRejected, MainServer,
     PublicKey, Role, RoleChangeError, ServerList, ServerWatch, SignedServerList, SwitchTimes, Term,

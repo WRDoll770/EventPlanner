@@ -9,7 +9,7 @@ Du brauchst Git und [Docker](https://docs.docker.com/get-started/get-docker/) mi
 ```sh
 git clone https://github.com/WRDoll770/EventPlanner.git
 cd EventPlanner
-docker compose up --detach --wait
+EP_COMMIT=$(git rev-parse HEAD) docker compose up --detach --wait
 ```
 
 Der erste Start dauert einige Minuten, weil Docker den Server und die Website baut. Danach zeigt diese Adresse „bereit“:
@@ -22,9 +22,21 @@ curl http://localhost:8080/health
 | --- | --- |
 | Protokoll ansehen | `docker compose logs --follow` |
 | Beenden | `docker compose down` |
-| Neue Version holen | `git pull`, danach `docker compose up --build --detach` |
+| Neue Version holen | `git pull`, danach `EP_COMMIT=$(git rev-parse HEAD) docker compose up --build --detach` |
 
 Nach einem Neustart des Rechners startet der Server von selbst wieder, außer du hast ihn beendet.
+
+### Welcher Stand läuft?
+
+`EP_COMMIT` sagt Docker beim Bauen, aus welchem Git-Commit Server und Website entstehen. Ohne diese Angabe klappt der Bau auch, dann heißt es „Commit unbekannt“. Baust du ohne Compose, gib ihn so mit:
+
+```sh
+docker build --build-arg EP_COMMIT=$(git rev-parse HEAD) --tag event-planner-server .
+```
+
+Der Server nennt Version und Commit bei jedem Start im Protokoll. App und Website zeigen unten in der Seitenleiste ihre eigene Version. Ein Klick darauf zeigt daneben die Version des verbundenen Servers und kopiert beides für Fehlerberichte.
+
+Der Server nennt seine Version nur Angemeldeten. Die Dateien der Website kann aber jeder laden, der die Adresse erreicht, und in ihnen steht der Commit der Website.
 
 ## Einrichten
 
@@ -56,7 +68,8 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `POST /api/session/handover` | | Angemeldete | liefert einen Einmalcode (`code`), mit dem die Website ihre Anmeldung zum anderen Hauptserver mitnimmt |
 | `POST /api/session/handover/accept` | `code` | alle | löst ihn einmal und höchstens 60 Sekunden lang ein und setzt das Cookie derselben Sitzung |
 | `PUT /api/password` | `current_password`, `new_password` | Angemeldete | ändert das eigene Passwort und meldet alle anderen Geräte ab |
-| `GET /api/people` | | Angemeldete | zeigt Kennung und Namen aller Konten, auch gesperrter und gelöschter, aber keine Rechte oder Sperren |
+| `GET /api/version` | | Angemeldete | zeigt Version und Commit des Servers (`version`, `commit`). `commit` ist `null`, wenn er beim Bauen nicht bekannt war |
+| `GET /api/people` | | Angemeldete | zeigt Kennung und Namen aller Konten und ob sie gesperrt (`is_blocked`) oder gelöscht (`is_deleted`) sind, aber keine Rechte |
 | `POST /api/accounts` | `name`, `password`, auf Wunsch `is_temporary` | Admin | legt ein Konto ohne Rechte an |
 | `GET /api/accounts` | | Admin | zeigt alle Konten, siehe [Nutzer verwalten](#nutzer-verwalten) |
 | `PUT /api/accounts/permission` | `account`, `permission`, `enabled` | Admin | schaltet ein einzelnes Recht |
@@ -72,6 +85,12 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `/api/oidc/settings` und darunter | siehe [Keycloak](#anmeldung-über-keycloak) | nur der lokale Admin | stellt die Anmeldung über Keycloak ein |
 | `GET /api/files/shares` | `?project=…&entry=…` | wer die Datei oder den Ordner sieht | zeigt, für wen er freigegeben ist, siehe [Dateien freigeben](#dateien-freigeben) |
 | `PUT /api/files/shares` | `project`, `entry`, `account`, `enabled` | wer sie sieht und „Projekte bearbeiten“ hat, Admins immer | gibt für ein Konto frei oder nimmt es zurück |
+| `GET /api/files/links` | `?project=…&entry=…` | wer die Datei oder den Ordner sieht | zeigt die [Links nach außen](#links-nach-außen) dorthin |
+| `POST /api/files/links` | `project`, `entry`, auf Wunsch `password` oder `needs_sign_in`, `expires_at` | wer sie freigeben darf | legt einen Link an |
+| `DELETE /api/files/links/<Kennung>` | | wer sie freigeben darf | nimmt einen Link zurück |
+| `GET /f/<Geheimnis>` | | alle mit dem Link | zeigt die Datei oder den Ordner |
+| `POST /f/<Geheimnis>` | Formular mit `password` | alle mit dem Link | prüft das Passwort und setzt dafür ein Cookie |
+| `GET /f/<Geheimnis>/<Kennung>` | auf Wunsch `Range` und `If-Range` | alle mit dem Link | lädt eine Datei oder öffnet einen Ordner darin |
 | `POST /api/files/upload` | `hash`, `size` | „Projekte bearbeiten“, Admins immer | beginnt das [Hochladen](#dateien-hoch--und-herunterladen) oder sagt, wo es weitergeht |
 | `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | „Projekte bearbeiten“, Admins immer | lädt den nächsten Teil hoch |
 | `GET /api/files/content` | `?project=…&entry=…` | wer die Datei sieht | lädt die geltende Fassung herunter, auch in Teilen |
@@ -185,9 +204,31 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 - Freigeben braucht eine Verbindung zum Server. Eine zurückgenommene Freigabe gilt sofort nicht mehr.
 - Der Abgleich schickt Einträge zu Dateien nur an Geräte von Leuten mit Zugriff, siehe [ABGLEICH.md](ABGLEICH.md#dateien-nur-für-leute-mit-zugriff).
 
+## Links nach außen
+
+Ein Link öffnet genau eine Datei oder einen Ordner, auch für Leute ohne Konto. Seiten zum Verwalten kommen mit #238, die Schnittstelle dahinter gibt es schon.
+
+| Art | Angabe beim Anlegen | Wer kommt hinein? |
+| --- | --- | --- |
+| offen | keine | alle mit dem Link |
+| mit Passwort | `password`, 8 bis 256 Zeichen | wer auch das Passwort kennt |
+| nur mit Anmeldung | `"needs_sign_in": true` | jedes Konto auf diesem Server, auch ohne eigenen Zugriff auf die Datei |
+
+- `expires_at` ist der Ablauf in Millisekunden seit 1970. Ohne Angabe gilt der Link, bis ihn jemand zurücknimmt.
+- Die Antwort auf das Anlegen enthält `path`. Zusammen mit der Adresse des Servers ist das der Link. Er besteht aus 128 Bit Zufall und lässt sich nicht erraten.
+- `GET /api/files/links` nennt auch Links zu Ordnern darüber und abgelaufene. `path` und `id` stehen nur bei Links, die die fragende Person selbst zurücknehmen darf.
+- Ein Ordner zeigt immer, was gerade darin liegt, und nie etwas darüber oder daneben.
+- Name und Größe erscheinen erst nach Passwort oder Anmeldung. Geladen wird erst nach einem Klick, damit Vorschauen in Messengern nichts übertragen.
+- Falsche, abgelaufene und zurückgenommene Links antworten alle gleich mit `404`, ebenso Links zu gelöschten Dateien. Kommt die Datei wieder, gilt der Link weiter.
+- Zurücknehmen wirkt sofort. Eine laufende Übertragung geht noch zu Ende.
+- Falsche Passwörter bremst der Server wie bei der Anmeldung, aber für alle Empfänger eines Links zusammen. Wer das Passwort schon eingegeben hat, merkt davon nichts.
+- Verliert die Person, die den Link angelegt hat, später Rechte oder ihr Konto, bleibt er trotzdem gültig. Alle, die die Datei freigeben dürfen, können ihn zurücknehmen.
+
+Die Links stehen lesbar in der Datenbank und damit in jedem Backup, Passwörter nur als Hash. In das Protokoll schreibt der Server keine Links. Ein Proxy davor tut das oft, siehe [Von anderen Geräten erreichen](#von-anderen-geräten-erreichen).
+
 ## Tempshare
 
-Ein [Tempshare](ARCHITEKTUR.md#tempshare) gibt Dateien kurz weiter, auch an Leute ohne Konto. Die Datei bleibt auf dem Gerät des Absenders. Der Server reicht sie nur durch und speichert weder Inhalt noch Name oder Link. Auf der Website geht das unter „Kurz teilen“, solange die Seite offen bleibt. In der Desktop-App fehlt es noch (#191).
+Ein [Tempshare](ARCHITEKTUR.md#tempshare) gibt Dateien kurz weiter, auch an Leute ohne Konto. Die Datei bleibt auf dem Gerät des Absenders. Der Server reicht sie nur durch und speichert weder Inhalt noch Name oder Link. Auf der Website geht das unter „Kurz teilen“, solange die Seite offen bleibt. Die Desktop-App teilt auch mit geschlossenem Fenster weiter.
 
 Es gibt zwei Codes: „Über das Internet“ und „Hier im Netz“. Für den zweiten braucht der Server eine [Adresse im lokalen Netz](#adresse-im-lokalen-netz).
 
@@ -417,6 +458,15 @@ Bei nginx sieht das so aus. Übernimm die Zeilen mit `proxy_set_header` aus dein
 location /s/ {
     proxy_pass http://127.0.0.1:8080;
     proxy_read_timeout 120s;
+    access_log off;
+}
+```
+
+Auch die [Links nach außen](#links-nach-außen) unter `/f/` gehören nicht in das Protokoll des Proxys. Sie gelten oft lange. Bei nginx übernimmst du auch hier die Zeilen mit `proxy_set_header`:
+
+```nginx
+location /f/ {
+    proxy_pass http://127.0.0.1:8080;
     access_log off;
 }
 ```

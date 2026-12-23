@@ -147,6 +147,17 @@ impl FileTree {
             .map_err(SharingDenied::Denied)
     }
 
+    /// Darf die Person Links nach außen zu dem Eintrag anlegen, ihre Adresse sehen
+    /// und sie zurücknehmen?
+    pub fn check_link_sharing(
+        &self,
+        person: Person,
+        project: Id,
+        id: Id,
+    ) -> Result<(), SharingDenied> {
+        self.check_sharing(person, project, id)
+    }
+
     /// Alle Freigaben für Personen, durch die der Eintrag sichtbar ist: erst am
     /// Eintrag selbst, dann an den Ordnern darüber.
     ///

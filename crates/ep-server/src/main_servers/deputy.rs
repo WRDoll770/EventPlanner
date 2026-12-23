@@ -17,6 +17,7 @@ use axum::{
 use ep_core::{Person, Role, RoleChangeError, ServerList, SignedServerList, SwitchTimes, Term};
 use ep_store::{Store, StoreError};
 use ep_sync::peer;
+use hyper::upgrade::OnUpgrade;
 use tokio::{
     sync::{mpsc, oneshot, watch},
     time::{MissedTickBehavior, interval, sleep, timeout},
@@ -137,7 +138,10 @@ pub async fn distribute(State(state): State<AppState>, request: Request, next: N
     let answer = match state.deputy.mode().await {
         Mode::Changing => Err(ApiError::ServerChanging),
         Mode::Local => return through_gate(State(state), request, next).await,
-        Mode::StandingIn(router) => Ok(router.oneshot(request).await.into_response()),
+        Mode::StandingIn(router) => {
+            let answer = router.oneshot(without_route(request)).await;
+            Ok(answer.into_response())
+        }
         // Ob Server 1 wirklich weg ist, prüft dieser Server selbst.
         Mode::Forward(_) if path == PROMOTE => return next.run(request).await,
         // Danach sähe Server 1 nur noch den verschlüsselten Weg von hier zu ihm.
@@ -153,6 +157,19 @@ pub async fn distribute(State(state): State<AppState>, request: Request, next: N
         }
     };
     answer.unwrap_or_else(IntoResponse::into_response)
+}
+
+/// Vergisst, unter welcher Adresse die Anfrage schon zugeordnet ist. Sonst kämen
+/// Angaben wie `{link}` beim zweiten Router doppelt an, und er antwortete mit 500.
+fn without_route(mut request: Request) -> Request {
+    let extensions = request.extensions_mut();
+    // Ohne das gäbe es keinen WebSocket.
+    let upgrade = extensions.remove::<OnUpgrade>();
+    extensions.clear();
+    if let Some(upgrade) = upgrade {
+        extensions.insert(upgrade);
+    }
+    request
 }
 
 /// Meldet jede Anfrage am Tor an, bis sie beantwortet ist.

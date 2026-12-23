@@ -5,6 +5,29 @@ use ep_core::{
     ChangeContent, Choice, ConflictView, Decision, Decisions, Denied, History, Id, ObjectRef,
     Permission, Refusal, Rejected, TimestampsExhausted, WallTime,
 };
+use serde::{Deserialize, Serialize};
+
+/// Warum eine Person gerade nichts lesen kann, soweit das Gerät weiß.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Absence {
+    Blocked,
+    /// Das Konto gibt es nicht mehr.
+    Deleted,
+}
+
+impl Absence {
+    /// Aus den Angaben des Hauptservers. `None`, wenn die Person da ist.
+    pub const fn new(is_blocked: bool, is_deleted: bool) -> Option<Self> {
+        if is_deleted {
+            Some(Self::Deleted)
+        } else if is_blocked {
+            Some(Self::Blocked)
+        } else {
+            None
+        }
+    }
+}
 
 /// Wer dieses Gerät benutzt und was er über andere weiß.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -18,6 +41,8 @@ pub struct Account {
     pub may_resolve: bool,
     /// Bekannte Namen, auch der eigene.
     pub names: BTreeMap<Id, String>,
+    /// Wer gesperrt oder gelöscht ist.
+    pub absent: BTreeMap<Id, Absence>,
 }
 
 /// Alles, was dieses Gerät gerade gespeichert hat.
@@ -249,7 +274,7 @@ mod tests {
         Account {
             id: Some(ME),
             may_resolve,
-            names: BTreeMap::new(),
+            ..Account::default()
         }
     }
 

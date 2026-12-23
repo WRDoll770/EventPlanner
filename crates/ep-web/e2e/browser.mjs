@@ -66,6 +66,7 @@ export const SERVER = new URL("../../../target/debug/ep-server", import.meta.url
  * `listen` ist seine Adresse, ohne Angabe mit einem freien Port. `settings` sind weitere Umgebungsvariablen.
  * Nach `halt` startet `restart` ihn unter derselben Adresse wieder. `backup` sichert alles beim
  * Neustart, `restore` spielt das ein und startet ihn danach.
+ * `log` liefert das bisherige Protokoll aller Starts.
  * `run` ruft einen Befehl des Programms auf, während der Server steht.
  */
 export async function serveApp({ listen = ANY_PORT, settings = {} } = {}) {
@@ -77,12 +78,14 @@ export async function serveApp({ listen = ANY_PORT, settings = {} } = {}) {
   const withBackup = { ...common, EP_BACKUP_DIR: backups, EP_BACKUP_KEY: key };
   let process;
   let isSetUp = false;
+  let wholeLog = "";
   const start = async (listen, env = common) => {
     process = spawn(program, { env: { ...env, EP_LISTEN: listen } });
     let log = "";
     return new Promise((resolve, reject) => {
       const read = (part) => {
         log += part;
+        wholeLog += part;
         const address = log.match(/127\.0\.0\.1:\d+/)?.[0];
         const code = log.match(/Einmalcode[^:]*: (\S+)/)?.[1];
         if (address && (code || isSetUp)) resolve({ address, code });
@@ -108,6 +111,7 @@ export async function serveApp({ listen = ANY_PORT, settings = {} } = {}) {
     url: `http://${address}/`,
     code,
     halt,
+    log: () => wholeLog,
     restart: () => start(address),
     backup: async () => {
       await halt();

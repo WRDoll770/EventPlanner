@@ -89,6 +89,9 @@ pub fn LimitsDialog(project: Id) -> impl IntoView {
                         <input id=SLACK inputmode="decimal" autocomplete="off" bind:value=form.slack_m {..described(SLACK, slack_error)} />
                     </Field>
                 </div>
+                <p class="soft">
+                    "Mehr Geräte je Linie sind möglich, dann erscheint eine Warnung. Der Vorschlag nutzt das nur, wenn sonst Ausgänge fehlen."
+                </p>
                 <p role="alert" class="problem">{problem}</p>
                 <div class="actions">
                     <button type="button" class="button" on:click=move |_| {

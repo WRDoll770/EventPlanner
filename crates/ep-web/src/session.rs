@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use ep_core::Id;
-use ep_web_store::is_desktop_app;
+use ep_web_store::{app::TempServer, is_desktop_app};
 use leptos::{ev, prelude::*};
 
 use crate::{api::backups::BackupReport, servers};
@@ -88,6 +88,8 @@ pub struct Session {
     pub on_second: RwSignal<BTreeSet<Id>>,
     /// Woran der Abgleich scheitert, falls die Person davon wissen muss.
     pub problem: RwSignal<Option<String>>,
+    /// Nur in der Desktop-App. Im Browser bleibt es beim Hauptserver.
+    pub temp_server: RwSignal<TempServer>,
     /// Nur bei Admins und erst, wenn der Server geantwortet hat.
     pub backups: RwSignal<Option<BackupReport>>,
 }
@@ -119,12 +121,10 @@ impl Session {
             is_provisional: RwSignal::new(false),
             on_second: RwSignal::default(),
             is_admin: RwSignal::new(account.is_some() && read(ACCOUNT_IS_ADMIN).is_some()),
-            // Die Desktop-App kann das noch nicht.
-            may_share: RwSignal::new(
-                account.is_some() && !is_desktop_app() && read(ACCOUNT_MAY_SHARE).is_some(),
-            ),
+            may_share: RwSignal::new(account.is_some() && read(ACCOUNT_MAY_SHARE).is_some()),
             account: StoredValue::new(account),
             problem: RwSignal::new(None),
+            temp_server: RwSignal::new(TempServer::default()),
             backups: RwSignal::new(None),
         }
     }

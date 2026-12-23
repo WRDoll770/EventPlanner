@@ -16,12 +16,14 @@ use std::{
 use axum::{
     Json,
     extract::{FromRequest, FromRequestParts, Request, State, rejection::JsonRejection},
-    http::{HeaderName, HeaderValue, Method, StatusCode, header::SET_COOKIE, request::Parts},
+    http::{
+        HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header::SET_COOKIE, request::Parts,
+    },
     response::IntoResponse,
 };
 use ep_core::{
     Account, AccountName, Denied, Id, LoginThrottle, Permission, PermissionSet, Person,
-    SetupAlreadyCompleted, WallTime,
+    SetupAlreadyCompleted, Throttle, WallTime,
 };
 use ep_store::{LocalLogin, LoginSource, Store, StoreError, TokenHash};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -33,13 +35,15 @@ use crate::{
     server::{AppState, Endpoint},
 };
 use oidc::{app_login, settings};
-use token::{SessionToken, hash_from_request, random_id, removal_cookie};
+use token::{SessionToken, hash_from_request, removal_cookie};
 
 pub use accounts::{Admin, people, read_id};
 pub use app_password::CalendarLogin;
 pub use oidc::{CopyError, OidcSettings, watch_oidc_logins};
 pub use password::Password;
-pub use token::{LoginAttempt, SetupCode, cookie_value, hex, normalize_code, random_bytes};
+pub use token::{
+    LoginAttempt, SetupCode, cookie_value, hex, normalize_code, random_bytes, random_id,
+};
 
 /// So lange bleibt ein Gerät angemeldet, das sich nicht meldet (Entscheidung E3).
 /// Mit lokalem Konto verlängert jede Nutzung die Sitzung wieder auf diese Dauer.
@@ -122,6 +126,8 @@ pub struct Auth {
     /// Getrennt gezählt, damit eine falsch eingestellte Kalender-App niemanden
     /// von der normalen Anmeldung aussperrt.
     calendar_throttle: Mutex<LoginThrottle>,
+    /// Je Link zu einer Datei, für alle Empfänger zusammen.
+    link_throttle: Mutex<Throttle<Id>>,
     /// Eine Passwortprüfung braucht 19 MiB und einen ganzen Kern. Ohne Grenze
     /// könnten viele Anmeldungen den Server lahmlegen.
     hash_slots: Arc<Semaphore>,
@@ -140,6 +146,7 @@ impl Auth {
             setup_code,
             throttle: Mutex::default(),
             calendar_throttle: Mutex::default(),
+            link_throttle: Mutex::default(),
             hash_slots: Arc::new(Semaphore::new(
                 available_parallelism().map_or(1, usize::from),
             )),
@@ -194,6 +201,25 @@ impl Auth {
         self.compute(move || password.matches(&hash)).await
     }
 
+    /// Prüft das Passwort eines Links zu Dateien und bremst Fehlversuche.
+    pub async fn matches_link(
+        &self,
+        link: Id,
+        password: Password,
+        hash: String,
+    ) -> Result<bool, ApiError> {
+        let throttle = || {
+            let throttle = self.link_throttle.lock();
+            throttle.unwrap_or_else(PoisonError::into_inner)
+        };
+        throttle().begin(link, now())?;
+        let is_correct = self.matches(password, hash).await?;
+        if is_correct {
+            throttle().succeeded(&link);
+        }
+        Ok(is_correct)
+    }
+
     fn throttle<T>(&self, action: impl FnOnce(&mut LoginThrottle) -> T) -> T {
         action(&mut self.throttle.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -241,6 +267,18 @@ impl SignedIn {
     /// Prüft Sitzung und Rechte noch einmal, für lange offene Verbindungen.
     pub async fn reload(&self, state: &AppState) -> Result<Self, ApiError> {
         Self::load(state, self.session).await
+    }
+}
+
+/// Gehört die Anfrage zu einem Konto, das den Server benutzen darf?
+pub async fn is_signed_in(state: &AppState, headers: &HeaderMap) -> Result<bool, ApiError> {
+    let Some(session) = hash_from_request(headers) else {
+        return Ok(false);
+    };
+    match SignedIn::load(state, session).await {
+        Ok(_) => Ok(true),
+        Err(ApiError::NotSignedIn | ApiError::NewPasswordNeeded) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 

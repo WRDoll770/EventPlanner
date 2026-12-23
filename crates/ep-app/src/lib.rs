@@ -5,6 +5,8 @@
 //! Wunsch mit einem Hauptserver ab.
 
 mod backend;
+#[cfg(feature = "window")]
+mod background;
 mod browser_login;
 mod error;
 mod identity;
@@ -22,6 +24,6 @@ mod workspace;
 pub use backend::Backend;
 pub use error::AppError;
 pub use local_network::{LocalNetwork, Mdns};
-pub use temp_server::{TempServerOverview, TempServerStatus};
+pub use temp_server::TempServerOverview;
 #[cfg(feature = "window")]
 pub use window::{System, app, app_with, context};

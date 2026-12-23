@@ -14,7 +14,7 @@ use ep_core::{
     Accepted, Change, Confirmation, Entry as SyncEntry, Id, Place, Refusal, Signature, Term,
 };
 use ep_json::{
-    DecisionEntry, Entry, ServerReceipt, SyncState, decode, decode_decision, encode,
+    Absence, DecisionEntry, Entry, ServerReceipt, SyncState, decode, decode_decision, encode,
     encode_decision,
 };
 use ep_sync::{
@@ -28,7 +28,7 @@ use web_sys::IdbTransaction;
 use crate::{
     StoreError, WebStore,
     database::{self, CHANGES, DECISIONS, SETTINGS},
-    store::{AUTHOR, KEY, MAY_RESOLVE, NAMES, device_id, put_setting, read_rows, setting},
+    store::{ABSENT, AUTHOR, KEY, MAY_RESOLVE, NAMES, device_id, put_setting, read_rows, setting},
 };
 
 /// Der Hauptserver, dem dieser Browser vertraut.
@@ -87,6 +87,15 @@ impl From<JsValue> for SyncError {
     fn from(error: JsValue) -> Self {
         Self::Store(error.into())
     }
+}
+
+/// Die Kennung der Person ist der Schlüssel.
+fn people_text<T: Serialize>(people: &BTreeMap<Id, T>) -> String {
+    let people: BTreeMap<String, &T> = people
+        .iter()
+        .map(|(id, value)| (id.to_string(), value))
+        .collect();
+    to_json(&people)
 }
 
 impl WebStore {
@@ -151,14 +160,12 @@ impl WebStore {
         &self,
         may_resolve: bool,
         names: &BTreeMap<Id, String>,
+        absent: &BTreeMap<Id, Absence>,
     ) -> Result<bool, StoreError> {
-        let names: BTreeMap<String, &String> = names
-            .iter()
-            .map(|(id, name)| (id.to_string(), name))
-            .collect();
         let settings = [
             (MAY_RESOLVE, may_resolve.to_string()),
-            (NAMES, to_json(&names)),
+            (NAMES, people_text(names)),
+            (ABSENT, people_text(absent)),
         ];
         let has_changed = self
             .update(async |transaction| {

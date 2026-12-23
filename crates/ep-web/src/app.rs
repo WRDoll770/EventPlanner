@@ -33,9 +33,11 @@ use crate::{
     stock_list::StockList,
     stock_page::StockPage,
     task_dialog::TaskDialog,
-    temp_share::{SharePage, Sharing, use_sharing},
+    temp_server::{TempServerHint, TempServerPage, has_devices, open_requests, place_text},
+    temp_share::{CloseQuestion, SharePage, Sharing, use_sharing},
     theme::ThemeChoice,
     unit_dialog::UnitDialog,
+    version_page::{VersionLink, VersionPage},
     wiki_dialog::WikiDialog,
     wiki_history::WikiHistory,
     wiki_list::WikiList,
@@ -85,6 +87,7 @@ pub fn App() -> impl IntoView {
                     </div>
                 })}
                 <ConnectionHint />
+                <TempServerHint route />
                 <RefusedHint />
                 <ProtectionHint />
                 <BackupHint />
@@ -126,7 +129,9 @@ pub fn App() -> impl IntoView {
                         Route::People => view! { <PeoplePage /> }.into_any(),
                         Route::LoginService => view! { <LoginServicePage /> }.into_any(),
                         Route::Backups => view! { <BackupsPage /> }.into_any(),
+                        Route::TempServer => view! { <TempServerPage /> }.into_any(),
                         Route::Account => view! { <AccountPage /> }.into_any(),
+                        Route::Version => view! { <VersionPage /> }.into_any(),
                         Route::Unknown => view! { <UnknownPage /> }.into_any(),
                     },
                 }}
@@ -161,6 +166,7 @@ pub fn App() -> impl IntoView {
             Dialog::HandOver => view! { <HandOverDialog /> }.into_any(),
             Dialog::Delete(deletion) => view! { <DeleteDialog deletion /> }.into_any(),
         })}
+        <CloseQuestion />
         <div class="notice" role="status">{move || state.notice.get()}</div>
     }
 }
@@ -192,17 +198,21 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
     let Session {
         is_admin,
         may_share,
+        temp_server,
         ..
     } = use_session();
     let sharing = use_sharing();
     let on_share = move || route.get() == Route::Share;
     // Was gerade läuft, bleibt erreichbar, auch wenn das Recht inzwischen fehlt.
     let shows_share = Memo::new(move |_| may_share.get() || !sharing.shares.read().is_empty());
-    let on_people = move || {
-        matches!(
-            route.get(),
-            Route::People | Route::LoginService | Route::Backups
-        )
+    // Am eigenen PC ist das der Weg zu den Geräten, auch ohne Admin-Rechte. Sonst
+    // gehört die Seite zu „Personen“.
+    let shows_temp_server = Memo::new(move |_| temp_server.with(has_devices));
+    let on_temp_server = move || route.get() == Route::TempServer;
+    let on_people = move || match route.get() {
+        Route::People | Route::LoginService | Route::Backups => true,
+        Route::TempServer => !shows_temp_server.get(),
+        _ => false,
     };
     let on_deleted = move || route.get() == Route::Deleted;
     let on_stock = move || matches!(route.get(), Route::Stock | Route::StockItem(_));
@@ -269,6 +279,18 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                             </a>
                         }
                     })}
+                <Show when=move || shows_temp_server.get()>
+                    <a
+                        href=Route::TempServer.to_string()
+                        class:on=on_temp_server
+                        aria-current=move || on_temp_server().then_some("page")
+                    >
+                        {move || match temp_server.with(open_requests) {
+                            0 => "Temporärer Server".to_owned(),
+                            open => format!("Temporärer Server ({open})"),
+                        }}
+                    </a>
+                </Show>
                 <Show when=move || shows_conflicts.get()>
                     <a
                         href=Route::Conflicts.to_string()
@@ -300,6 +322,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
             </nav>
             <StorageStatus />
             <ThemeChoice />
+            <VersionLink route />
         </header>
     }
 }
@@ -310,6 +333,8 @@ fn StorageStatus() -> impl IntoView {
     let state = app_state();
     let session = use_session();
     let choose_server = use_context::<ChooseServer>();
+    let temp_place =
+        move || place_text(session.connection.get(), &session.temp_server.read().state);
     let place = move || match session.connection.get() {
         Connection::NoServer if is_desktop_app() => "Nur auf diesem Rechner",
         Connection::NoServer => "Nur in diesem Browser",
@@ -349,7 +374,7 @@ fn StorageStatus() -> impl IntoView {
     };
     view! {
         <p class="storage">
-            <b>{place}</b>
+            <b>{move || temp_place().unwrap_or_else(place)}</b>
             <span>{entries}</span>
             <span>{on_second}</span>
         </p>

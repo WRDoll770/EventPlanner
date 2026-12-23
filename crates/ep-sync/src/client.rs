@@ -4,6 +4,7 @@ mod address;
 mod connection;
 pub mod lan;
 mod servers;
+mod temp_share;
 
 use std::{
     collections::BTreeSet,
@@ -31,6 +32,7 @@ pub use address::{BadAddress, normalize_address};
 #[cfg(feature = "peer")]
 pub(crate) use connection::{SEND_TIMEOUT, SETUP_TIMEOUT, SILENCE_TIMEOUT, Socket, open_socket};
 pub use servers::trusted_servers;
+pub use temp_share::{ShareClient, ShareError};
 
 /// Woher das Gerät seine Daten bekommt.
 #[derive(Clone)]

@@ -57,8 +57,10 @@ fn show(place: &Place, session: Session) -> bool {
         on_second,
         id,
         is_admin,
+        may_share,
         link,
         problem,
+        temp_server,
         ..
     } = place
     else {
@@ -73,7 +75,9 @@ fn show(place: &Place, session: Session) -> bool {
     let on_second = on_second.iter().filter_map(|id| id.parse().ok());
     session.on_second.set(on_second.collect());
     session.is_admin.set(*is_admin);
+    session.may_share.set(*may_share);
     session.problem.set(problem.clone());
+    session.temp_server.set(temp_server.clone());
     session.connection.set(match link {
         Link::Connecting => Connection::Connecting,
         Link::Online => Connection::Online,

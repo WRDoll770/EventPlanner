@@ -16,6 +16,7 @@ use crate::{
     backup::{BackupStatus, DRIVE_CALLBACK_PATH},
     config::OidcConfig,
     server::{endpoints, router},
+    version,
 };
 
 mod accounts;
@@ -175,6 +176,24 @@ async fn website_learns_what_to_show_before_signing_in() {
 }
 
 #[tokio::test]
+async fn only_signed_in_people_see_the_version() {
+    let server = Server::with_accounts().await;
+    let ask = async |path, cookie: &str| server.call(Method::GET, path, cookie, Value::Null).await;
+    let answer = ask(version::PATH, "").await;
+    assert_eq!(answer.status, 401);
+    assert_eq!(answer.body.get("version"), None);
+    // Auch was der Server allen über sich sagt, verrät sie nicht.
+    let public = ask("/api/server", "").await.body;
+    assert_eq!(public, json!({ "is_set_up": true, "has_oidc": false }));
+
+    let answer = ask(version::PATH, &server.sign_in("Alex").await).await;
+    assert_eq!(answer.status, 200);
+    let build = ep_version::Version::of_this_build();
+    let expected = json!({ "version": build.number, "commit": build.commit });
+    assert_eq!(answer.body, expected);
+}
+
+#[tokio::test]
 async fn only_admins_see_how_the_backups_are_doing() {
     let server = Server::with_accounts().await;
     let ask = async |cookie: &str| {
@@ -276,7 +295,14 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         | "/caldav/{*path}"
         | temp_share::PATH
         | "/s/{link}"
-        | "/s/{link}/{file}" => Value::Null,
+        | "/s/{link}/{file}"
+        | "/f/{link}"
+        | "/f/{link}/{entry}"
+        | "/api/files/links/{link}" => Value::Null,
+        "/api/files/links" => json!({
+            "project": files::PROJECT.to_string(),
+            "entry": files::PLAN.to_string(),
+        }),
         "/api/app-passwords" => json!({ "label": "Handy" }),
         "/api/setup" => json!({ "code": "", "name": "Eve", "password": PASSWORD }),
         "/api/session" => credentials("Alex", PASSWORD),
@@ -312,7 +338,9 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         // Eine leere Datei.
         "/api/files/upload" => json!({ "hash": ContentHash::of(b"").to_string(), "size": 0 }),
         "/api/files/content" => Value::Null,
-        "/api/accounts/permission-log" | "/api/backups" | "/api/people" => Value::Null,
+        "/api/accounts/permission-log" | "/api/backups" | "/api/people" | version::PATH => {
+            Value::Null
+        }
         "/api/backups/drive"
         | "/api/backups/drive/connect"
         | "/api/backups/drive/upload"
@@ -462,6 +490,10 @@ async fn no_endpoint_makes_an_admin() {
             "/s/{link}/{file}",
             // Der Code dafür gilt nur einmal, siehe `tests/failover.rs`.
             "/api/session/handover/accept",
+            // Diesen Link gibt es nicht, siehe `tests/file_links.rs`.
+            "/f/{link}",
+            "/f/{link}/{entry}",
+            "/api/files/links/{link}",
             "/api/peer",
             // Braucht Angaben in der Adresse, siehe `tests/file_transfer.rs`.
             "/api/files/content",
@@ -637,6 +669,7 @@ async fn temporary_password_must_be_replaced_before_anything_else() {
         (Method::GET, "/api/sync"),
         (Method::GET, "/api/main-servers"),
         (Method::GET, "/api/backups"),
+        (Method::GET, version::PATH),
     ] {
         let answer = server.call(method, path, zoe, Value::Null).await;
         assert_eq!(answer.status, 403, "{path}");

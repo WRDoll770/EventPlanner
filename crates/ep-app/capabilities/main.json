@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Alles, was die Oberfläche darf: Änderungen laden und speichern, über die App mit dem gewählten Hauptserver arbeiten, dessen Anmeldung im Browser öffnen und benachrichtigen. Kein eigener Zugriff auf Dateien, Netz oder andere Programme.",
+  "description": "Alles, was die Oberfläche darf: Änderungen laden und speichern, über die App mit dem gewählten Hauptserver arbeiten, dessen Anmeldung im Browser öffnen, am temporären Server Geräte hereinlassen, benachrichtigen und Dateien teilen, die die Person im Fenster des Systems auswählt. Kein eigener Zugriff auf Dateien, Netz oder andere Programme.",
   "windows": ["main"],
   "permissions": [
     "allow-load",
@@ -17,6 +17,15 @@
     "allow-trust-new-server",
     "allow-load-local",
     "allow-hand-over",
+    "allow-decide-device",
+    "allow-kick-all-devices",
+    "allow-ask-temp-server",
+    "allow-shares",
+    "allow-choose-files",
+    "allow-share",
+    "allow-extend-share",
+    "allow-end-share",
+    "allow-answer-closing",
     "allow-show-notification"
   ]
 }

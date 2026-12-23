@@ -5,7 +5,7 @@ use axum::{
 };
 use ep_core::{
     AccessDenied, AccountName, Denied, InvalidAccountName, MustWait, RangeNotSatisfiable,
-    RoleChangeError, SetupAlreadyCompleted,
+    RoleChangeError, SetupAlreadyCompleted, SharingDenied,
 };
 use ep_store::{FileStoreError, NotChosen, StoreError};
 use ep_sync::{client::BadAddress, peer::PeerFault};
@@ -34,6 +34,11 @@ pub enum ApiError {
     UnknownAccount,
     /// Nicht vorhanden oder nicht freigegeben. Beides antwortet gleich.
     UnknownFile,
+    /// Diesen Link zu einer Datei gibt es nicht oder nicht mehr.
+    UnknownLink,
+    LinkPasswordLength,
+    /// Der Link wäre schon beim Anlegen abgelaufen.
+    LinkExpiry,
     /// Einen Ordner kann man nicht herunterladen.
     IsFolder,
     /// Die Datei gibt es, aber ihr Inhalt fehlt auf dem Server, zum Beispiel
@@ -128,13 +133,15 @@ impl ApiError {
         Self::Internal
     }
 
-    fn status(&self) -> StatusCode {
+    pub fn status(&self) -> StatusCode {
         match self {
             Self::BadBody(status) => *status,
             Self::InvalidName(_)
             | Self::PasswordLength
             | Self::SamePassword
             | Self::AppPasswordLabel
+            | Self::LinkPasswordLength
+            | Self::LinkExpiry
             | Self::InvalidOidcSetting(_)
             | Self::InvalidLocalAddress(_)
             | Self::InvalidDriveSetting(_)
@@ -159,6 +166,7 @@ impl ApiError {
             | Self::Denied(_) => StatusCode::FORBIDDEN,
             Self::UnknownAccount
             | Self::UnknownFile
+            | Self::UnknownLink
             | Self::NotLocalAccount
             | Self::UnknownAppPassword => StatusCode::NOT_FOUND,
             Self::SetupCompleted(_)
@@ -211,7 +219,8 @@ impl ApiError {
         }
     }
 
-    fn message(&self) -> String {
+    /// Ohne Punkt am Ende.
+    pub fn message(&self) -> String {
         let text = match self {
             Self::BadBody(_) => "Die Anfrage ist kein JSON mit genau den erwarteten Angaben",
             Self::BadQuery => "Die Angaben in der Adresse stimmen nicht",
@@ -229,6 +238,11 @@ impl ApiError {
             Self::NameTaken => "Diesen Namen gibt es schon",
             Self::UnknownAccount => "Dieses Konto gibt es nicht",
             Self::UnknownFile => return AccessDenied::NotShared.to_string(),
+            Self::UnknownLink => "Diesen Link gibt es nicht mehr",
+            Self::LinkPasswordLength => {
+                "Das Passwort für den Link muss 8 bis 256 Zeichen lang sein"
+            }
+            Self::LinkExpiry => "Der Link muss in der Zukunft ablaufen",
             Self::IsFolder => "Ein Ordner lässt sich nicht herunterladen, nur die Dateien darin",
             Self::ContentLost => {
                 "Der Inhalt dieser Datei fehlt gerade auf dem Server. Bitte gib einem Admin Bescheid"
@@ -448,6 +462,15 @@ impl From<InvalidAccountName> for ApiError {
 impl From<MustWait> for ApiError {
     fn from(error: MustWait) -> Self {
         Self::MustWait(error)
+    }
+}
+
+impl From<SharingDenied> for ApiError {
+    fn from(error: SharingDenied) -> Self {
+        match error {
+            SharingDenied::NotVisible(_) => Self::UnknownFile,
+            SharingDenied::Denied(denied) => Self::Denied(denied),
+        }
     }
 }
 

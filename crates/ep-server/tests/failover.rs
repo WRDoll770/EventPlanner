@@ -5,9 +5,9 @@ mod common;
 
 use std::{collections::BTreeSet, time::Duration};
 
-use common::{ALEX, Device, KIM, Mode, Proxy, Server, case, eventually, http, title};
-use ep_core::{AccountName, ConflictView, Permission, Role};
-use ep_store::Snapshot;
+use common::{ALEX, Device, KIM, Mode, Proxy, Server, case, eventually, http, put_file, title};
+use ep_core::{AccountName, ConflictView, FileContent, FileName, FileNode, Id, Permission, Role};
+use ep_store::{ContentHash, Snapshot};
 use ep_sync::client::{Link, Problem, Status, device_key};
 use serde_json::{Value, json};
 use tokio::{
@@ -159,6 +159,19 @@ async fn send(
     (answer.status, answer.body)
 }
 
+/// Die beiden Anfragen, mit denen eine App eine kleine Datei hochlädt.
+fn upload_requests(file: &Value) -> [(&'static str, String, Value); 2] {
+    let bytes = file.to_string();
+    let (hash, size) = (ContentHash::of(bytes.as_bytes()), bytes.len());
+    let path = "/api/files/upload";
+    let part = format!("{path}?hash={hash}&size={size}&offset=0&checksum={hash}");
+    let begin = json!({ "hash": hash.to_string(), "size": size });
+    [
+        ("POST", path.to_owned(), begin),
+        ("PUT", part, file.clone()),
+    ]
+}
+
 fn has_interim(server: &Server) -> bool {
     server.store.interim_path().exists()
 }
@@ -212,6 +225,22 @@ async fn sign_in(server: &Server, name: &str) -> (u16, String) {
     (answer.status, cookie.unwrap_or_default().to_owned())
 }
 
+/// Gibt das Passwort auf der Seite eines Links ein.
+async fn open_link(server: &Server, link: &str, password: &str) -> u16 {
+    let body = format!("password={password}");
+    let request = format!(
+        "POST {link} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(server.socket_address()).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    answer.split(' ').nth(1).unwrap().parse().unwrap()
+}
+
 async fn is_signed_in(server: &Server, cookie: &str) -> bool {
     let answer = send(server, "GET", "/api/session", cookie, Value::Null);
     answer.await.0 == 200
@@ -240,6 +269,16 @@ async fn second_server_forwards_everything_to_the_first() {
     assert_eq!(status, 204);
     assert!(is_signed_in(&pair.first, &cookie).await);
     assert!(is_signed_in(&pair.second, &cookie).await);
+    let file = json!("über Server 2 hochgeladen");
+    let mut states = Vec::new();
+    for (method, path, body) in upload_requests(&file) {
+        let (status, answer) = pair.as_admin(&pair.second, method, &path, body).await;
+        assert_eq!(status, 200, "{answer}");
+        states.push(answer["state"].clone());
+    }
+    assert_eq!(states, ["receiving", "complete"]);
+    let hash = ContentHash::of(file.to_string().as_bytes());
+    assert!(pair.first.files().find(hash).unwrap().is_some());
     let path = "/gibt/es/nicht";
     let (status, _) = pair.as_admin(&pair.second, "GET", path, Value::Null).await;
     assert_eq!(status, 404);
@@ -279,6 +318,36 @@ async fn second_server_stands_in_and_hands_everything_back() {
     converge(&pair.first, &[&one, &two]).await;
     pair.same().await;
 
+    let (project, plan) = (Id::from_u128(10), Id::from_u128(101));
+    let file = json!("Bühnenplan");
+    let bytes = file.to_string();
+    let content = FileContent {
+        hash: *put_file(pair.first.files(), bytes.as_bytes()).as_bytes(),
+        size: bytes.len() as u64,
+    };
+    pair.first.has_uploaded(ALEX, content).await;
+    let name = FileName::new("Plan.pdf").unwrap();
+    for action in FileNode::create_file(&name, None, content) {
+        one.change(FileNode::object(project, plan), action).await;
+    }
+    converge(&pair.first, &[&one, &two]).await;
+    let link = json!({
+        "project": project.to_string(),
+        "entry": plan.to_string(),
+        "password": PASSWORD,
+    });
+    let path = "/api/files/links";
+    let (status, link) = pair.as_admin(&pair.first, "POST", path, link).await;
+    assert_eq!(status, 201, "{link}");
+    let link = link["path"].as_str().unwrap();
+    pair.same().await;
+    eventually("Server 2 hat auch die Datei", async || {
+        let info = pair.info(&pair.first).await;
+        (info["second"]["is_complete"] == true).then_some(())
+    })
+    .await;
+    let confirmed = pair.second.store.last_number().await.unwrap();
+
     pair.first.stop().await;
     pair.stands_in().await;
     one.write(case(1), "title", "beim Einspringen").await;
@@ -288,7 +357,7 @@ async fn second_server_stands_in_and_hands_everything_back() {
     // Vorläufig Bestätigtes bleibt im Postausgang, und die Kopie von Server 1 bleibt
     // unverändert.
     assert_eq!(one.waiting().await.len(), 1);
-    assert_eq!(pair.second.store.last_number().await.unwrap(), 1);
+    assert_eq!(pair.second.store.last_number().await.unwrap(), confirmed);
 
     // Anmelden und der Ausweis fürs Gerät gehen weiter.
     let (status, new_cookie) = sign_in(&pair.second, "Robin").await;
@@ -311,7 +380,12 @@ async fn second_server_stands_in_and_hands_everything_back() {
     let right = json!({ "account": robin, "permission": "edit_projects", "enabled": true });
     let unblock = json!({ "account": robin, "blocked": false });
     let account = json!({ "name": "Neu", "password": PASSWORD });
+    let [(_, _, begin), (_, part, bytes)] = upload_requests(&json!("neue Datei"));
     for (method, path, body) in [
+        ("POST", "/api/files/upload", begin),
+        ("PUT", part.as_str(), bytes),
+        ("POST", "/api/files/links", Value::Null),
+        ("DELETE", "/api/files/links/1", Value::Null),
         ("PUT", "/api/accounts/permission", right),
         ("POST", "/api/accounts", account),
         ("PUT", "/api/accounts/blocked", unblock),
@@ -334,6 +408,12 @@ async fn second_server_stands_in_and_hands_everything_back() {
         .as_admin(&pair.second, "GET", "/api/accounts", Value::Null)
         .await;
     assert_eq!(status, 200);
+    let path = format!("/api/files/content?project={project}&entry={plan}");
+    let found = pair.as_admin(&pair.second, "GET", &path, Value::Null).await;
+    assert_eq!(found, (200, file));
+    // Auch hinter einem Link mit Passwort. Seine Adresse enthält einen Platzhalter.
+    assert_eq!(open_link(&pair.second, link, "falsch-falsch").await, 403);
+    assert_eq!(open_link(&pair.second, link, PASSWORD).await, 303);
 
     // Sperren gilt sofort.
     let block = json!({ "account": ALEX.to_string(), "blocked": true });

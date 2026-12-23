@@ -1,6 +1,7 @@
 //! Was vor der eigentlichen App kommt: Ersteinrichtung und Anmeldung, in der
 //! Desktop-App auch die Wahl des Servers.
 
+use ep_version::Version;
 use ep_web_store::{
     app::{self as desktop_app, Place},
     is_desktop_app,
@@ -162,14 +163,17 @@ async fn desktop_step() -> Option<Step> {
         Ok(Place::Local) => Step::Open(None),
         Ok(Place::SignedOut { .. }) => return None,
         Ok(Place::SignedIn {
-            id, name, is_admin, ..
+            id,
+            name,
+            is_admin,
+            may_share,
+            ..
         }) => {
             let account = Account {
                 id: id.parse().ok()?,
                 name,
             };
-            // Teilen kann die App noch nicht.
-            session::remember(&account, is_admin, false);
+            session::remember(&account, is_admin, may_share);
             Step::Open(Some(account))
         }
         // Dann lassen sich auch die Daten nicht öffnen. Die Seite zeigt den Grund.
@@ -259,6 +263,10 @@ fn Gate(title: &'static str, children: Children) -> impl IntoView {
             <h1>{title}</h1>
             {children()}
             <ThemeChoice />
+            // Auf der Website nicht: Sie kommt vom Server, und dessen Stand sollen nur
+            // Angemeldete sehen.
+            {is_desktop_app()
+                .then(|| view! { <p class="hint">{format!("Version {}", Version::of_this_build())}</p> })}
         </main>
     }
 }

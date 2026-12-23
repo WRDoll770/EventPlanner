@@ -8,12 +8,15 @@ use std::{
 
 use ep_core::{Id, Permission, StockItem, SwitchTimes, WallTime};
 use ep_json::{
-    Answer, DecideRequest, Link, Overview, Place, ServerAnswer, ServerRequest, WriteRequest,
-    decode_decision,
+    Answer, DecideRequest, DeviceDecision, Link, Overview, Place, ServerAnswer, ServerRequest,
+    WriteRequest, decode_decision,
 };
 use ep_sync::{
     Fault,
-    client::{self, Problem, Settings, Status, SyncClient, device_key, normalize_address},
+    client::{
+        self, Problem, Settings, ShareClient, Status, SyncClient, device_key, normalize_address,
+    },
+    temp_share::{self, ChosenFiles, ShareOverview},
 };
 use tokio::{
     sync::{RwLock, oneshot, watch},
@@ -82,6 +85,8 @@ struct Counters {
 struct Online {
     workspace: Workspace,
     sync: SyncClient,
+    /// Endet beim Abmelden, so wie die Tempshares auf dem Server.
+    shares: ShareClient,
     temp_server: TempServer,
     watching: JoinHandle<()>,
 }
@@ -413,7 +418,10 @@ impl Backend {
             return Err(AppError::InvalidRequest);
         };
         online.workspace.store.forget_main_server().await?;
-        *online = self.0.go_online(vec![address.clone()], login).await?;
+        let mut new = self.0.go_online(vec![address.clone()], login).await?;
+        // Was gerade geteilt wird, hat mit dem Abgleich nichts zu tun.
+        std::mem::swap(&mut new.shares, &mut online.shares);
+        *online = new;
         self.0.announce(false);
         Ok(())
     }
@@ -425,51 +433,39 @@ impl Backend {
         current.online.as_ref().map(|o| o.temp_server.overview())
     }
 
-    /// Lässt ein Gerät an diesem PC herein. Das und alle anderen Entscheidungen über
-    /// Geräte trifft, wer hier am PC sitzt.
-    pub async fn accept_device(&self, device: Id) -> Result<(), AppError> {
-        self.decide_join(|temp_server| temp_server.accept(device))
-            .await
-    }
-
-    /// Lehnt eine Anfrage ab oder nimmt eine Annahme zurück.
-    pub async fn reject_device(&self, device: Id) -> Result<(), AppError> {
-        self.decide_join(|temp_server| temp_server.reject(device))
-            .await
-    }
-
-    pub async fn block_device(&self, device: Id) -> Result<(), AppError> {
-        self.decide_join(|temp_server| temp_server.block(device))
-            .await
-    }
-
-    pub async fn unblock_device(&self, device: Id) -> Result<(), AppError> {
-        self.decide_join(|temp_server| temp_server.unblock(device))
+    /// Entscheidet, ob ein Gerät an diesem PC hereindarf. Das und
+    /// [`Self::kick_all_devices`] darf, wer hier am PC sitzt.
+    pub async fn decide_device(
+        &self,
+        device: Id,
+        decision: DeviceDecision,
+    ) -> Result<(), AppError> {
+        self.at_temp_server(|temp_server| temp_server.decide(device, decision))
             .await
     }
 
     /// Trennt alle. Wer wieder herein will, muss neu anfragen.
     pub async fn kick_all_devices(&self) -> Result<(), AppError> {
-        self.decide_join(TempServer::kick_all).await
+        self.at_temp_server(TempServer::kick_all).await
     }
 
     /// Fragt den temporären Server noch einmal, etwa nach einer Ablehnung. Nur
     /// aufrufen, wenn die Person das möchte.
     pub async fn ask_temp_server(&self) -> Result<(), AppError> {
-        self.decide_join(|temp_server| {
+        self.at_temp_server(|temp_server| {
             temp_server.ask();
             Ok(())
         })
         .await
     }
 
-    async fn decide_join(
+    async fn at_temp_server(
         &self,
-        decide: impl FnOnce(&TempServer) -> Result<(), AppError>,
+        act: impl FnOnce(&TempServer) -> Result<(), AppError>,
     ) -> Result<(), AppError> {
         let current = self.0.current.read().await;
         let online = current.online.as_ref().ok_or(AppError::NotSignedIn)?;
-        decide(&online.temp_server)
+        act(&online.temp_server)
     }
 
     /// Was ohne Server auf diesem Rechner liegt.
@@ -515,6 +511,72 @@ impl Backend {
         }
         self.0.announce(true);
         Ok(())
+    }
+
+    /// Wartet, bis sich beim Teilen seit `seen` etwas geändert hat. Bei 0 kommt
+    /// die Antwort sofort.
+    pub async fn shares(&self, seen: u64) -> Result<ShareOverview, AppError> {
+        let mut overview = self.sharing(ShareClient::overview).await?;
+        // Scheitert, sobald sich die Person abmeldet.
+        let now = overview.wait_for(|now| now.version != seen).await;
+        now.map(|now| now.clone())
+            .map_err(|_| AppError::NotSignedIn)
+    }
+
+    /// Merkt sich, was die Person im Fenster des Systems ausgewählt hat. Die
+    /// Oberfläche erfährt nur Namen und Größen und kann nur das teilen.
+    pub async fn choose_files(&self, paths: Vec<PathBuf>) -> Result<ChosenFiles, AppError> {
+        let current = self.0.current.read().await;
+        let online = current.online.as_ref().ok_or(AppError::NotSignedIn)?;
+        Ok(online.shares.choose(paths).await?)
+    }
+
+    /// Teilt die Auswahl `chosen`, siehe [`ChosenFiles::id`].
+    pub async fn share(
+        &self,
+        chosen: &str,
+        password: Option<String>,
+        duration: Duration,
+    ) -> Result<temp_share::Link, AppError> {
+        Ok(self
+            .sharing(|shares| shares.share(chosen, password, duration))
+            .await??)
+    }
+
+    pub async fn extend_share(
+        &self,
+        link: temp_share::Link,
+        duration: Duration,
+    ) -> Result<(), AppError> {
+        self.sharing(|shares| shares.extend(link, duration)).await
+    }
+
+    /// Beendet das Teilen, falls es noch läuft, und nimmt es aus der Liste.
+    pub async fn end_share(&self, link: temp_share::Link) -> Result<(), AppError> {
+        self.sharing(|shares| shares.remove(link)).await
+    }
+
+    /// Bräche beim Beenden der App etwas ab?
+    pub async fn is_sharing(&self) -> bool {
+        self.sharing(ShareClient::is_busy).await.unwrap_or(false)
+    }
+
+    /// Lädt gerade jemand etwas von diesem Rechner?
+    pub async fn is_loading(&self) -> bool {
+        self.sharing(ShareClient::is_loading).await.unwrap_or(false)
+    }
+
+    /// Siehe [`ShareClient::ask_to_close`].
+    pub async fn ask_to_close(&self, asks: bool) -> bool {
+        self.sharing(|shares| shares.ask_to_close(asks))
+            .await
+            .unwrap_or(false)
+    }
+
+    async fn sharing<T>(&self, use_it: impl FnOnce(&ShareClient) -> T) -> Result<T, AppError> {
+        let current = self.0.current.read().await;
+        let online = current.online.as_ref().ok_or(AppError::NotSignedIn)?;
+        Ok(use_it(&online.shares))
     }
 }
 
@@ -577,8 +639,10 @@ impl Current {
             id: login.account.id.clone(),
             name: login.account.name.clone(),
             is_admin: login.account.is_admin,
+            may_share: login.account.may(Permission::ShareTemporarily),
             link,
             problem,
+            temp_server: online.temp_server.overview().into(),
         }
     }
 }
@@ -633,6 +697,8 @@ impl Shared {
         let store = open_store(&self.folder, &format!("event-planner-{author}.db")).await?;
         let key = device_key(&store).await?;
         let device = key.public().id();
+        let first = addresses.first().ok_or(AppError::InvalidRequest)?;
+        let shares = ShareClient::start(first, login.session.clone())?;
         let settings = Settings {
             addresses,
             session: login.session.clone(),
@@ -669,6 +735,7 @@ impl Shared {
         Ok(Online {
             workspace,
             sync,
+            shares,
             temp_server,
             watching,
         })
@@ -746,6 +813,16 @@ async fn watch_sync(
             shared.announce(new_revision != revision);
         }
         revision = new_revision;
+        if is_online
+            && let Some(shared) = shared.upgrade()
+            && let Some(online) = &shared.current.read().await.online
+        {
+            // Geteilt wird immer über den Server, mit dem auch der Abgleich arbeitet.
+            let _ = online.shares.use_server(&address);
+            if !was_online {
+                online.shares.wake();
+            }
+        }
         if is_check || (is_online && !was_online) {
             // Eine Anfrage kann lange dauern. Hielte sie `shared` fest, liefen Abgleich
             // und temporärer Server nach dem Schließen weiter.
