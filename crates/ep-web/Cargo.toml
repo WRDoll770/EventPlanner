@@ -1,0 +1,99 @@
+[package]
+name = "ep-web"
+description = "Oberfläche des Event Planners im Browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ep-calendar = { path = "../ep-calendar" }
+ep-core = { path = "../ep-core" }
+ep-planner = { path = "../ep-planner" }
+ep-sync = { path = "../ep-sync" }
+ep-version = { path = "../ep-version" }
+ep-web-store = { path = "../ep-web-store" }
+# Prüfsummen beim Hochladen. Dieselbe Bibliothek und Einstellung wie in `ep-core`.
+blake3 = { version = "1.8.9", default-features = false, features = ["pure"] }
+console_error_panic_hook = "0.1.7"
+futures-channel = "0.3.34"
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
+js-sys = "0.3.107"
+leptos = { version = "0.8.23", features = ["csr"] }
+planner-core = { path = "../planner-core" }
+qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
+pulldown-cmark = { version = "0.13.6", default-features = false }
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4.80"
+
+[dependencies.web-sys]
+version = "0.3.107"
+features = [
+  "AbortSignal",
+  "BeforeUnloadEvent",
+  "Blob",
+  "BlobEvent",
+  "BlobPropertyBag",
+  "Clipboard",
+  "ClipboardEvent",
+  "DataTransfer",
+  "Document",
+  "DomRect",
+  "DragEvent",
+  "DomException",
+  "Element",
+  "File",
+  "FileList",
+  "Headers",
+  "HtmlAnchorElement",
+  "HtmlDetailsElement",
+  "HtmlDialogElement",
+  "HtmlElement",
+  "HtmlHeadElement",
+  "HtmlInputElement",
+  "HtmlMetaElement",
+  "HtmlScriptElement",
+  "HtmlTextAreaElement",
+  "Location",
+  "IntersectionObserver",
+  "IntersectionObserverEntry",
+  "IntersectionObserverInit",
+  "MediaQueryList",
+  "MediaDevices",
+  "MediaRecorder",
+  "MediaRecorderOptions",
+  "MediaStream",
+  "MediaStreamConstraints",
+  "MediaStreamTrack",
+  "MessageEvent",
+  "MouseEvent",
+  "Navigator",
+  "Node",
+  "Notification",
+  "NotificationOptions",
+  "NotificationPermission",
+  "Performance",
+  "PointerEvent",
+  "RequestCredentials",
+  "RequestInit",
+  "Response",
+  "ServiceWorker",
+  "ServiceWorkerContainer",
+  "ServiceWorkerRegistration",
+  "Storage",
+  "StorageEvent",
+  "StorageManager",
+  "Url",
+  "ValidityState",
+  "VisibilityState",
+  "WebSocket",
+  "WheelEvent",
+  "Window",
+]
+
+[dev-dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }

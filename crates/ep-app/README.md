@@ -1,0 +1,90 @@
+# Desktop-App
+
+Der Event Planner als App für macOS, Windows und Linux, gebaut mit [Tauri 2](https://v2.tauri.app). Sie zeigt dieselbe Oberfläche wie die [Website](../ep-web/README.md) und braucht weder Internet noch Server.
+
+## Mit oder ohne Server
+
+Beim ersten Start fragt die App, ob du dich mit einem Server verbinden oder ohne arbeiten willst. Das lässt sich später ändern, links unten oder auf der Seite zum Anmelden.
+
+- **Mit Server:** Adresse eingeben und anmelden, mit dem lokalen Konto oder über Keycloak. Danach gleicht die App von selbst ab und startet auch offline mit deinen Daten. Die Adresse muss mit `https://` beginnen, nur auf dem eigenen Rechner genügt `http://`.
+- **Ohne Server:** Alles bleibt auf diesem Rechner. Meldest du dich später an einem Server an, bietet die Seite „Projekte“ an, einzelne davon zu übernehmen. Ihr Verlauf und das Material auf ihren Packlisten kommen mit. Ohne Server stehen sie danach unter „Gelöschtes“ und lassen sich dort wiederherstellen.
+
+Für die Anmeldung über Keycloak oder Ähnliches öffnet die App deinen normalen Browser. Danach geht es in der App von selbst weiter. Wie das abgesichert ist, steht in [docs/server.md](../../docs/server.md#desktop-app-und-keycloak).
+
+Wiki-Seiten und Material, das auf keiner übernommenen Packliste steht, bleiben auf dem Rechner.
+
+## Dateien kurz teilen
+
+Unter „Kurz teilen“ gibst du Dateien per QR-Code weiter, solange du an einem Server angemeldet bist und das Recht dazu hast. Die App liest sie direkt von der Festplatte. Änderst du eine Datei danach, lässt sie sich nicht mehr laden, bis du sie neu auswählst.
+
+- **Fenster schließen:** Die App fragt nach und teilt auf Wunsch im Hintergrund weiter. Unter macOS und Windows zeigt das ein Symbol neben der Uhr, unter Linux bleibt das Fenster klein in der Leiste. Ist die Zeit um, beendet sich die App von selbst.
+- **Netz weg:** Die App verbindet sich von selbst neu, und die Links gelten weiter. Downloads gehen weiter, wenn sie nach höchstens 60 Sekunden zurück ist.
+- **Ruhezustand:** Solange jemand lädt, schläft der Rechner nicht von selbst ein. Klappst du ihn zu, kann er trotzdem einschlafen.
+
+## Fertige Pakete
+
+GitHub baut sie nach jeder Änderung an `main`, für Linux und Windows auch bei jedem Pull Request. Sie hängen 14 Tage lang unten auf der Seite des jeweiligen Laufs unter [Desktop-App](https://github.com/WRDoll770/EventPlanner/actions/workflows/desktop.yml). Zum Herunterladen musst du bei GitHub angemeldet sein.
+
+Am Ende jedes Dateinamens steht der kurze Git-Commit, zum Beispiel `Event Planner_0.1.0_amd64_1a2b3c4.deb`. Dieselben Zeichen zeigt die App unten in der Seitenleiste neben der Version. So erkennst du, welcher Stand läuft.
+
+Die Pakete sind nicht mit einem gekauften Zertifikat unterschrieben. macOS und Windows warnen darum beim ersten Start.
+
+## Selbst bauen
+
+Unter Linux brauchst du die [Systembibliotheken für Tauri](https://v2.tauri.app/start/prerequisites/#linux), unter Debian und Ubuntu `libwebkit2gtk-4.1-dev` und `librsvg2-dev`. Dazu kommen Node.js und Trunk, siehe [Website](../ep-web/README.md).
+
+```sh
+cd crates/ep-web && trunk build --release
+cd ../ep-app && npx @tauri-apps/cli@2.13.1 build
+```
+
+Damit die App ihren Commit kennt, setz vorher `export EP_COMMIT=$(git rev-parse HEAD)`. Sonst zeigt sie „Commit unbekannt“. In die Dateinamen schreibt ihn danach `scripts/name-packages.sh "$EP_COMMIT" target/release/bundle` im Hauptordner.
+
+Die Pakete liegen danach in `target/release/bundle`. Zum Entwickeln läuft `trunk serve` in `crates/ep-web` und daneben `npx @tauri-apps/cli@2.13.1 dev` in diesem Ordner.
+
+## Prüfen
+
+`cargo test --workspace` prüft die App ohne Fenster, auch mit einem echten Server auf dem eigenen Rechner, und braucht keine Systembibliotheken. Alles mit Fenster steckt hinter dem Feature `window`:
+
+```sh
+cargo clippy -p ep-app --features window --all-targets -- -D warnings
+cargo test -p ep-app --features window
+# Klickt sich durch die echte App. Vorher die Website bauen.
+cargo run -p ep-app --features window,custom-protocol --example click_test
+```
+
+## Aufbau
+
+- `src/backend.rs` beantwortet alles, was die Oberfläche von der App braucht, und startet den Abgleich mit `ep-sync`.
+- Das Senden beim Teilen steht in `crates/ep-sync/src/client/temp_share.rs`.
+- `src/workspace.rs` liest und schreibt eine Datenbank mit `ep-store`. Jedes Konto hat eine eigene.
+- `src/background.rs` teilt mit geschlossenem Fenster weiter und hält den Rechner wach.
+- `src/browser_login.rs` wartet auf die Anmeldung im Browser und nimmt den Einmalcode entgegen.
+- `src/server.rs` stellt Anfragen an den gewählten Server. Die Oberfläche selbst hat kein Netz.
+- `src/pass.rs` holt den [Ausweis](../../docs/TEMPORAERER-SERVER.md) für die Zeit ohne Hauptserver.
+- `src/download.rs` speichert Dateien aus dem Chat im Ordner für Downloads.
+- `src/temp_server.rs` springt ohne Hauptserver ein oder sucht den PC, der das tut. `src/local_network.rs` ist die Suche dafür.
+- `src/saved.rs` merkt sich Server und Anmeldung.
+- `src/notification.rs` zeigt Benachrichtigungen des Betriebssystems und meldet, ob jemand sie anklickt. Unter Windows und macOS erscheinen sie nur in der installierten App unter ihrem Namen.
+- `src/window.rs` öffnet das Fenster und verbindet es mit dem Speicher.
+- `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern, über die App mit dem gewählten Server arbeiten, dessen Anmeldung im Browser öffnen, ausgewählte Dateien teilen, Dateien aus dem Chat bei den Downloads speichern und benachrichtigen. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.
+- Sprachnachrichten aufnehmen hängt vom System ab. `Info.plist` und `Entitlements.plist` erlauben es unter macOS, nachdem die Person gefragt wurde. Unter Linux fehlt es je nach WebKitGTK, dann sagt die App das.
+- `tauri.conf.json` verbietet der Oberfläche fremde Skripte und Zugriffe aufs Netz.
+
+## Wo die Daten liegen
+
+| System | Ordner |
+| --- | --- |
+| macOS | `~/Library/Application Support/io.github.wrdoll770.eventplanner` |
+| Windows | `%LOCALAPPDATA%\io.github.wrdoll770.eventplanner` |
+| Linux | `~/.local/share/io.github.wrdoll770.eventplanner` |
+
+| Datei | Inhalt |
+| --- | --- |
+| `event-planner.db` | Alles, was ohne Server entstanden ist |
+| `event-planner-<Konto>.db` | Die Daten eines Kontos und der geheime Schlüssel dieses Geräts |
+| `verbindung.json` | Gewählter Server, beide Hauptserver, falls es zwei gibt, Konto und Cookie der Anmeldung. Unter macOS und Linux darf nur dein Benutzerkonto sie lesen, unter Windows schützt sie der Ordner deines Benutzers. |
+| `geraet.json` | Kennung des Rechners für das Arbeiten ohne Server |
+| `lokale-geraete-….json` | Nur am [temporären Server](../../docs/TEMPORAERER-SERVER.md): welche Geräte dieser PC angenommen, abgelehnt oder gesperrt hat |
+
+Der Name des Ordners darf sich nicht mehr ändern, sonst findet die App vorhandene Daten nicht.

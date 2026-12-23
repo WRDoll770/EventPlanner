@@ -417,3 +417,38 @@ fn content_from_above(tree: &FileTree, top: Id) -> BTreeSet<Id> {
         content.extend(children);
     }
 }
+
+#[test]
+fn sharing_needs_both_the_permission_and_access() {
+    let editor = |id| person(id, PermissionSet::from_iter([Permission::EditProjects]));
+    let mut tree = tree();
+    tree.share_with(PLANS, USER).unwrap();
+    let check = |who, id| tree.check_sharing(who, SOUND, id);
+    let hidden = Err(SharingDenied::NotVisible(AccessDenied::NotShared));
+
+    assert_eq!(check(editor(USER), PLAN), Ok(()));
+    assert_eq!(check(editor(USER), LIGHT), hidden);
+    assert_eq!(check(editor(OTHER), PLAN), hidden);
+    let missing = Denied::MissingPermission(Permission::EditProjects);
+    assert_eq!(check(user(), PLAN), Err(SharingDenied::Denied(missing)));
+    // Ohne beides darf die Antwort die Datei nicht verraten.
+    assert_eq!(check(person(OTHER, PermissionSet::EMPTY), PLAN), hidden);
+    let admin = person(ADMIN, PermissionSet::EMPTY);
+    assert_eq!(check(admin, PLAN), Ok(()));
+    assert_eq!(check(admin, UNKNOWN), hidden);
+}
+
+#[test]
+fn shares_are_listed_from_the_entry_upwards() {
+    let mut tree = tree();
+    for (entry, account) in [(LIGHT, USER), (PLAN, OTHER), (PLAN, USER), (SOUND, OTHER)] {
+        tree.share_with(entry, account).unwrap();
+    }
+    let shares = |id| -> Vec<_> {
+        let shares = tree.person_shares(id).into_iter();
+        shares.map(|share| (share.entry, share.account)).collect()
+    };
+    assert_eq!(shares(PLAN), [(PLAN, USER), (PLAN, OTHER), (LIGHT, USER)]);
+    assert_eq!(shares(NEIGHBOR), [(LIGHT, USER)]);
+    assert_eq!(shares(UNKNOWN), []);
+}

@@ -4,6 +4,8 @@ Eine App, mit der Teams Veranstaltungen technisch planen: Projekte, Dateien, Str
 
 **Stand:** Das Projekt beginnt gerade. Es gibt noch keine benutzbare Version.
 
+Der Server startet schon als Docker-Container, kann aber noch nicht viel: [docs/server.md](docs/server.md). Wie du Backups einrichtest und wiederherstellst, steht in [docs/backup.md](docs/backup.md).
+
 ## Was die App können soll
 
 - **Projekte** mit Location, Dauer und optional einem 3D-Modell
@@ -12,11 +14,11 @@ Eine App, mit der Teams Veranstaltungen technisch planen: Projekte, Dateien, Str
 - **DMX-Planer:** Adressen, Nodes und Kabelwege in 2D und 3D, mit Import aus MVR und GDTF
 - **Material und Packliste:** Was ist wo, und ist es schon für ein anderes Projekt eingeplant?
 - **Checkliste** mit allem, was im Projekt noch offen ist
-- **GDTF-Share, Plugin-Share und Wiki**
+- **GDTF-Share, Plugin-Share** für Lichtpult-Plugins **und Wiki**
 - **Nutzerverwaltung,** in der nur Admins Rechte vergeben
 - **Eigener Server** mit Docker, dazu ein temporärer Server im lokalen Netz, falls der Hauptserver ausfällt
 
-Die vollständigen Vorgaben stehen in [docs/ANFORDERUNGEN.md](docs/ANFORDERUNGEN.md), der technische Entwurf in [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md).
+Die vollständigen Vorgaben stehen in [docs/ANFORDERUNGEN.md](docs/ANFORDERUNGEN.md), das technische Konzept in [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md).
 
 ## Mitarbeiten
 
@@ -64,3 +66,7 @@ Welche Prüfungen vor einem Pull Request durchlaufen müssen, steht in [CLAUDE.m
 ## Fragen und Ideen
 
 Bitte als [Issue](https://github.com/WRDoll770/EventPlanner/issues/new) schreiben. Das Repository ist öffentlich. Echte Kundendaten, Showfiles, Adressen und Passwörter gehören nicht hinein.
+
+## Lizenz
+
+Event Planner ist Open Source unter der [GNU Affero General Public License 3.0](LICENSE) (`AGPL-3.0-only`). Du darfst die App nutzen, ändern und weitergeben. Wer eine geänderte Version weitergibt oder anderen über ein Netzwerk anbietet, muss ihnen auch deren Quelltext unter derselben Lizenz anbieten.

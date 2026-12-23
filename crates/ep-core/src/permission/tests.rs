@@ -33,6 +33,9 @@ fn matching_object(permission: Permission) -> Object {
         Permission::ViewAllFiles => Object::File(id),
         Permission::EditMaterial => Object::Material(id),
         Permission::ResolveConflicts => Object::Conflict(id),
+        Permission::ShareTemporarily => Object::TempShare,
+        Permission::EditWiki => Object::WikiPage(id),
+        Permission::WriteChat => Object::ChatMessage(id),
     }
 }
 
@@ -164,6 +167,36 @@ fn keycloak_admin_needs_exactly_the_configured_role() {
 }
 
 #[test]
+fn keycloak_login_needs_the_access_or_the_admin_role() {
+    let (access, admin) = (Some("planner"), Some("planner-admin"));
+    for (roles, access_role, admin_role, expected) in [
+        (&["crew", "planner"][..], access, admin, true),
+        (&["planner-admin"], access, admin, true),
+        (&["planner"], access, None, true),
+        (&["planner-admin"], None, admin, true),
+        (&[], access, admin, false),
+        (&["crew"], access, admin, false),
+        (
+            &["Planner", "planner ", "planner-test"],
+            access,
+            admin,
+            false,
+        ),
+        // Was nicht eingestellt ist, öffnet auch nichts.
+        (&["planner-admin"], access, None, false),
+        (&["planner"], None, admin, false),
+        (&["planner", "planner-admin"], None, None, false),
+        (&["", " "], Some(""), Some(" "), false),
+    ] {
+        assert_eq!(
+            keycloak_allows_login(roles, access_role, admin_role),
+            expected,
+            "{roles:?} {access_role:?} {admin_role:?}"
+        );
+    }
+}
+
+#[test]
 fn keycloak_login_ignores_the_local_admin() {
     let account = Account::new(ADMIN, PermissionSet::EMPTY);
     assert!(!Person::from_keycloak_login(account, None).is_admin());
@@ -183,8 +216,131 @@ fn reasons_are_readable() {
         text(user.check(Permission::EditMaterial, project)),
         "Das Recht „Material bearbeiten“ gilt hierfür nicht"
     );
+    assert_eq!(Denied::NotAdmin.to_string(), "Das dürfen nur Admins");
+}
+
+#[test]
+fn only_admins_create_accounts_and_new_ones_have_no_rights() {
+    let admin = local(ADMIN, PermissionSet::EMPTY);
+    let account = admin.create_account(OTHER).unwrap();
+    assert_eq!(account, Account::new(OTHER, PermissionSet::EMPTY));
+    assert!(!Person::from_local_login(account, &completed_setup()).is_admin());
+
+    for set in all_sets() {
+        assert_eq!(
+            local(USER, set).create_account(OTHER),
+            Err(Denied::NotAdmin)
+        );
+    }
+}
+
+#[test]
+fn admins_reset_every_password_except_the_local_admins() {
+    let setup = completed_setup();
+    let role = KeycloakAdminRole::from_verified_token(&["admin"], "admin");
+    let from_keycloak =
+        Person::from_keycloak_login(Account::new(OTHER, PermissionSet::EMPTY), role);
+    for admin in [local(ADMIN, PermissionSet::EMPTY), from_keycloak] {
+        assert_eq!(admin.check_password_reset(USER, &setup), Ok(()));
+        assert_eq!(
+            admin.check_password_reset(ADMIN, &setup),
+            Err(Denied::LocalAdminPassword)
+        );
+    }
+    let user = local(USER, Permission::ALL.into_iter().collect());
+    for target in [ADMIN, USER, OTHER] {
+        assert_eq!(
+            user.check_password_reset(target, &setup),
+            Err(Denied::NotAdmin)
+        );
+    }
+}
+
+#[test]
+fn only_the_local_admin_changes_login_settings() {
+    let setup = completed_setup();
+    let admin = local(ADMIN, PermissionSet::EMPTY);
+    assert_eq!(admin.check_login_settings(&setup), Ok(()));
+    let role = KeycloakAdminRole::from_verified_token(&["admin"], "admin");
+    let from_keycloak =
+        Person::from_keycloak_login(Account::new(OTHER, PermissionSet::EMPTY), role);
+    assert!(from_keycloak.is_admin());
+    let user = local(USER, Permission::ALL.into_iter().collect());
+    for person in [from_keycloak, user] {
+        assert_eq!(
+            person.check_login_settings(&setup),
+            Err(Denied::NotLocalAdmin)
+        );
+    }
     assert_eq!(
-        Denied::NotAdmin.to_string(),
-        "Nur Admins dürfen Rechte ändern"
+        admin.check_login_settings(&InitialSetup::open()),
+        Err(Denied::NotLocalAdmin)
     );
+}
+
+#[test]
+fn admins_block_every_account_except_the_local_admin() {
+    let setup = completed_setup();
+    let role = KeycloakAdminRole::from_verified_token(&["admin"], "admin");
+    let from_keycloak =
+        Person::from_keycloak_login(Account::new(OTHER, PermissionSet::EMPTY), role);
+    for admin in [local(ADMIN, PermissionSet::EMPTY), from_keycloak] {
+        assert_eq!(admin.check_account_overview(), Ok(()));
+        assert_eq!(admin.check_blocking(USER, &setup), Ok(()));
+        assert_eq!(
+            admin.check_blocking(ADMIN, &setup),
+            Err(Denied::LocalAdminBlocked)
+        );
+    }
+    let user = local(USER, Permission::ALL.into_iter().collect());
+    assert_eq!(user.check_account_overview(), Err(Denied::NotAdmin));
+    for target in [ADMIN, USER, OTHER] {
+        assert_eq!(user.check_blocking(target, &setup), Err(Denied::NotAdmin));
+    }
+}
+
+#[test]
+fn admins_delete_every_account_except_their_own_and_the_local_admin() {
+    let setup = completed_setup();
+    let role = KeycloakAdminRole::from_verified_token(&["admin"], "admin");
+    let from_keycloak =
+        Person::from_keycloak_login(Account::new(OTHER, PermissionSet::EMPTY), role);
+    let local_admin = local(ADMIN, PermissionSet::EMPTY);
+    for admin in [local_admin, from_keycloak] {
+        assert_eq!(admin.check_deletion(USER, &setup), Ok(()));
+        assert_eq!(
+            admin.check_deletion(ADMIN, &setup),
+            Err(Denied::LocalAdminDeleted)
+        );
+    }
+    assert_eq!(local_admin.check_deletion(OTHER, &setup), Ok(()));
+    assert_eq!(
+        from_keycloak.check_deletion(OTHER, &setup),
+        Err(Denied::OwnAccountDeleted)
+    );
+    let user = local(USER, Permission::ALL.into_iter().collect());
+    for target in [ADMIN, USER, OTHER] {
+        assert_eq!(user.check_deletion(target, &setup), Err(Denied::NotAdmin));
+    }
+}
+
+#[test]
+fn codes_name_exactly_one_permission() {
+    let codes = Permission::ALL.map(Permission::code);
+    assert_eq!(
+        codes,
+        [
+            "edit_projects",
+            "view_all_files",
+            "edit_material",
+            "resolve_conflicts",
+            "share_temporarily",
+            "edit_wiki",
+            "write_chat"
+        ]
+    );
+    assert_eq!(codes.map(Permission::from_code), Permission::ALL.map(Some));
+    for unknown in ["", "admin", "Edit_Projects"] {
+        assert_eq!(Permission::from_code(unknown), None);
+    }
 }

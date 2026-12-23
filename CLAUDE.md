@@ -6,7 +6,7 @@ Du hilfst einer Person, an diesem öffentlichen Repository mitzuarbeiten. Sprich
 
 - `README.md`: worum es geht
 - `docs/ANFORDERUNGEN.md`: was die App können muss. Das ist verbindlich.
-- `docs/ARCHITEKTUR.md`: technischer Entwurf. Er ist noch nicht freigegeben, offene Punkte sind dort markiert.
+- `docs/ARCHITEKTUR.md`: technisches Konzept. Es ist freigegeben, offene Punkte sind dort markiert.
 
 Widersprechen sich Issue und Anforderungen, frag im Issue nach, statt selbst zu entscheiden.
 
@@ -63,6 +63,8 @@ cargo kani --workspace
 ```
 
 Kani prüft die Beweise und läuft auf Linux und macOS. Einmalig einrichten mit `cargo install --locked kani-verifier --version 0.68.0` und danach `cargo kani setup`. Geht das auf deinem Rechner nicht, sag das im Pull Request. Dort laufen die Beweise automatisch mit.
+
+Pull Requests prüft GitHub auf Linux und Windows. macOS kommt erst nach dem Merge auf `main` dran, weil Macs dort knapp sind. Betrifft deine Änderung besonders macOS, starte „Prüfungen“ und „Desktop-App“ unter Actions von Hand für deinen Branch.
 
 - Jede neue Regel braucht Tests, auch für Grenzfälle und Fehler. Jeder behobene Fehler braucht einen Test, der ihn vorher gezeigt hätte.
 - Für Regeln mit vielen Kombinationen eignen sich `proptest` und für Beweise `kani`.

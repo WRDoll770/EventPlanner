@@ -1,0 +1,624 @@
+//! Dateien und Ordner eines Projekts.
+
+mod access_dialog;
+mod entry_dialog;
+mod uploads;
+
+use ep_core::{FileContent, FileField, FileNode, History, Id, NodeKind, ProjectFiles};
+use ep_web_store::{app, is_desktop_app};
+use leptos::{ev, html, prelude::*, task::spawn_local};
+
+pub use access_dialog::AccessDialog;
+pub use entry_dialog::{EntryDialog, FolderDialog};
+pub use uploads::Uploads;
+use uploads::{Goal, Status, Upload};
+
+use crate::{
+    api::files::file_url,
+    format::{count, file_size},
+    labels::{person_name, time_text},
+    route::Route,
+    session::{Connection, use_session},
+    state::{AppState, Data, Dialog, app_state},
+};
+
+/// Fenster dieser Seite.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileDialog {
+    CreateFolder(Option<Id>),
+    /// Umbenennen, verschieben oder löschen.
+    Edit(FileNode),
+    /// Freigaben für Personen und Links nach außen.
+    Access(FileNode),
+}
+
+/// Der Name zum Anzeigen. Er fehlt nur, solange erst ein Teil angekommen ist.
+pub fn shown_name(node: &FileNode) -> String {
+    if node.name.is_empty() {
+        "Ohne Namen".to_owned()
+    } else {
+        node.name.clone()
+    }
+}
+
+/// Alle Ordner vom obersten bis zu `folder`.
+fn path_to(files: &ProjectFiles, folder: Id) -> Vec<&FileNode> {
+    let up = std::iter::successors(Some(folder), |id| files.tree.parent_of(*id));
+    let mut path: Vec<&FileNode> = up.filter_map(|id| files.nodes.get(&id)).collect();
+    path.reverse();
+    path
+}
+
+/// Warum das Hoch- und Herunterladen gerade nicht geht.
+fn obstacle(connection: Connection, is_provisional: bool) -> Option<&'static str> {
+    match connection {
+        Connection::Online if is_provisional => Some(
+            "Hochladen geht erst wieder, wenn Server 1 zurück ist. Herunterladen, ordnen und \
+             umbenennen kannst du weiter.",
+        ),
+        Connection::Online => None,
+        Connection::NoServer => Some(
+            "Dateien liegen auf dem Server, und hier gibt es keinen. Ordner kannst du trotzdem \
+             schon anlegen.",
+        ),
+        Connection::Connecting => Some(
+            "Die Verbindung zum Server wird gerade aufgebaut. Danach gehen Hoch- und \
+             Herunterladen.",
+        ),
+        Connection::Offline => Some(
+            "Du bist offline. Hoch- und Herunterladen gehen erst wieder mit Verbindung zum \
+             Server. Ordnen und umbenennen kannst du weiter.",
+        ),
+        Connection::Expired => Some("Zum Hoch- und Herunterladen musst du dich neu anmelden."),
+        Connection::OtherServer | Connection::Failing => Some(
+            "Hoch- und Herunterladen gehen gerade nicht, weil der Abgleich mit dem Server \
+             gestört ist. Oben steht, woran es liegt.",
+        ),
+    }
+}
+
+#[component]
+pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
+    let state = app_state();
+    let session = use_session();
+    let files = Memo::new(move |_| read(state, project));
+    let is_online = Memo::new(move |_| session.connection.get() == Connection::Online);
+    let exists = Memo::new(move |_| {
+        folder.is_none_or(|id| {
+            let files = files.read();
+            let node = files.nodes.get(&id);
+            node.is_some_and(|node| node.kind == NodeKind::Folder)
+        })
+    });
+    let add = move |chosen: Vec<web_sys::File>| {
+        let files = files.read_untracked();
+        state
+            .uploads
+            .add(state, session, &files, project, folder, chosen);
+    };
+    let on_drop = move |event: ev::DragEvent| {
+        let Some(list) = event.data_transfer().and_then(|data| data.files()) else {
+            return;
+        };
+        if list.length() > 0 {
+            event.prevent_default();
+            if untrack(|| session.can_upload()) {
+                add(to_vec(&list));
+            }
+        }
+    };
+    let entries = Memo::new(move |_| -> Vec<FileNode> {
+        let files = files.read();
+        files.in_folder(folder).into_iter().cloned().collect()
+    });
+    view! {
+        <section
+            aria-label="Dateien"
+            // Ohne das öffnete der Browser die Datei anstelle der Seite.
+            on:dragover=|event| event.prevent_default()
+            on:drop=on_drop
+        >
+            <Show when=move || exists.get() fallback=move || view! { <MissingFolder project /> }>
+                <div class="head">
+                    {move || view! { <Path project files=files.get() folder /> }}
+                    <Picker
+                        label="Dateien hochladen"
+                        name="Dateien hochladen".to_owned()
+                        is_multiple=true
+                        is_disabled=Signal::derive(move || !session.can_upload())
+                        on_files=add
+                    />
+                    <button
+                        type="button"
+                        class="button"
+                        on:click=move |_| {
+                            let dialog = FileDialog::CreateFolder(folder);
+                            state.dialog.set(Some(Dialog::Files(project, dialog)));
+                        }
+                    >
+                        "Neuer Ordner"
+                    </button>
+                </div>
+                <p role="status" class="soft">{move || obstacle(session.connection.get(), session.is_provisional.get())}</p>
+                <UploadList project files />
+                {move || {
+                    let entries = entries.get();
+                    if entries.is_empty() {
+                        return view! {
+                            <div class="empty">
+                                <h2>"Hier liegt noch nichts"</h2>
+                                <p>"Lade Dateien hoch oder leg einen Ordner an, zum Beispiel für Licht oder Ton."</p>
+                            </div>
+                        }
+                            .into_any();
+                    }
+                    let rows = entries
+                        .into_iter()
+                        .map(|node| match node.kind {
+                            NodeKind::Folder => {
+                                let inside = files.read().in_folder(Some(node.object.object)).len();
+                                view! { <FolderRow node inside /> }.into_any()
+                            }
+                            NodeKind::File(content) => {
+                                view! { <FileRow node content is_online /> }.into_any()
+                            }
+                        })
+                        .collect_view();
+                    view! { <ul class="rows">{rows}</ul> }.into_any()
+                }}
+            </Show>
+        </section>
+    }
+}
+
+fn read(state: AppState, project: Id) -> ProjectFiles {
+    state.data.with(|data| match data {
+        Data::Ready(snapshot) => ProjectFiles::from_history(&snapshot.current, project),
+        _ => ProjectFiles::from_history(&History::default(), project),
+    })
+}
+
+#[component]
+fn MissingFolder(project: Id) -> impl IntoView {
+    view! {
+        <div class="empty">
+            <h2>"Diesen Ordner gibt es nicht mehr"</h2>
+            <p><a href=Route::Files(project, None).to_string()>"Zu allen Dateien"</a></p>
+        </div>
+    }
+}
+
+/// Wo man gerade ist. Jeder Ordner darüber ist ein Link.
+#[component]
+fn Path(project: Id, files: ProjectFiles, folder: Option<Id>) -> impl IntoView {
+    let Some(folder) = folder else {
+        return view! { <h2>"Dateien"</h2> }.into_any();
+    };
+    let mut path = path_to(&files, folder);
+    let name = path.pop().map(shown_name).unwrap_or_default();
+    let above = path
+        .into_iter()
+        .map(|node| {
+            let route = Route::Files(project, Some(node.object.object));
+            view! { <li><a href=route.to_string()>{shown_name(node)}</a></li> }
+        })
+        .collect_view();
+    view! {
+        <div class="place">
+            <nav aria-label="Ordner darüber">
+                <ol class="path">
+                    <li><a href=Route::Files(project, None).to_string()>"Dateien"</a></li>
+                    {above}
+                </ol>
+            </nav>
+            <h2>{name}</h2>
+        </div>
+    }
+    .into_any()
+}
+
+#[component]
+fn FolderRow(node: FileNode, inside: usize) -> impl IntoView {
+    let route = Route::Files(node.object.project, Some(node.object.object));
+    let details = match inside {
+        0 => "Ordner, leer".to_owned(),
+        inside => format!("Ordner, {}", count(inside as i64, "Eintrag", "Einträge")),
+    };
+    let name = shown_name(&node);
+    view! {
+        <li class="row entry">
+            <a class="row-text" href=route.to_string()>
+                <b>{name.clone()}</b>
+                <span>{details}</span>
+            </a>
+            <div class="row-actions">
+                <AccessButton node=node.clone() name=name.clone() />
+                <EditButton node name />
+            </div>
+        </li>
+    }
+}
+
+#[component]
+fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) -> impl IntoView {
+    let state = app_state();
+    let session = use_session();
+    let object = node.object;
+    let size = content.map_or("Größe unbekannt".to_owned(), |content| {
+        file_size(content.size)
+    });
+    let changed = move || {
+        let account = state.account.read();
+        state.data.with(|data| {
+            let Data::Ready(snapshot) = data else {
+                return None;
+            };
+            let object = snapshot.current.object_state(object)?;
+            let change = object.fields.get(&FileField::Content.of_file())?.current;
+            let time = time_text(change.timestamp.time());
+            // Ohne Server gibt es keine Namen.
+            let person = person_name(&account, change.author);
+            Some(format!("{time}, {person}"))
+        })
+    };
+    let name = shown_name(&node);
+    let for_version = node.clone();
+    let on_version = move |mut chosen: Vec<web_sys::File>| {
+        if let Some(data) = chosen.pop() {
+            let node = for_version.clone();
+            state.uploads.add_version(state, session, node, data);
+        }
+    };
+    view! {
+        <li class="row entry">
+            <div class="row-text">
+                <b>{name.clone()}</b>
+                <span>{size}</span>
+                <span>{changed}</span>
+            </div>
+            <div class="row-actions">
+                <Download node=node.clone() name=name.clone() is_online />
+                <Picker
+                    label="Neue Fassung"
+                    name=format!("Neue Fassung: {name}")
+                    is_multiple=false
+                    is_disabled=Signal::derive(move || !session.can_upload())
+                    on_files=on_version
+                />
+                <AccessButton node=node.clone() name=name.clone() />
+                <EditButton node name />
+            </div>
+        </li>
+    }
+}
+
+/// Ohne Server gibt es niemanden, für den man freigeben könnte.
+#[component]
+fn AccessButton(node: FileNode, name: String) -> impl IntoView {
+    let state = app_state();
+    let session = use_session();
+    let label = format!("Zugriff: {name}");
+    view! {
+        <Show when=move || session.connection.get() != Connection::NoServer>
+            <button
+                type="button"
+                class="button"
+                aria-label=label.clone()
+                on:click={
+                    let node = node.clone();
+                    move |_| {
+                        let dialog = FileDialog::Access(node.clone());
+                        state.dialog.set(Some(Dialog::Files(node.object.project, dialog)));
+                    }
+                }
+            >
+                "Zugriff"
+            </button>
+        </Show>
+    }
+}
+
+#[component]
+fn EditButton(node: FileNode, name: String) -> impl IntoView {
+    let state = app_state();
+    view! {
+        <button
+            type="button"
+            class="button"
+            aria-label=format!("Bearbeiten: {name}")
+            on:click=move |_| {
+                let dialog = FileDialog::Edit(node.clone());
+                state.dialog.set(Some(Dialog::Files(node.object.project, dialog)));
+            }
+        >
+            "Bearbeiten"
+        </button>
+    }
+}
+
+#[component]
+fn Download(node: FileNode, name: String, is_online: Memo<bool>) -> impl IntoView {
+    let state = app_state();
+    let object = node.object;
+    let label = format!("Herunterladen: {name}");
+    let is_saving = RwSignal::new(false);
+    let save = {
+        let name = name.clone();
+        move |_| {
+            let name = name.clone();
+            is_saving.set(true);
+            spawn_local(async move {
+                match app::save_file(object, &name).await {
+                    Ok(saved) => {
+                        state.notify(format!("„{saved}“ liegt jetzt bei deinen Downloads."));
+                    }
+                    Err(error) => state.alert.set(Some(error.to_string())),
+                }
+                is_saving.try_set(false);
+            });
+        }
+    };
+    move || {
+        let (label, name) = (label.clone(), name.clone());
+        if is_online.get() && !is_desktop_app() {
+            view! {
+                <a class="button" aria-label=label href=file_url(object) download=name>
+                    "Herunterladen"
+                </a>
+            }
+            .into_any()
+        } else {
+            view! {
+                <button
+                    type="button"
+                    class="button"
+                    aria-label=label
+                    disabled=move || !is_online.get() || is_saving.get()
+                    on:click=save.clone()
+                >
+                    {move || if is_saving.get() { "Lädt …" } else { "Herunterladen" }}
+                </button>
+            }
+            .into_any()
+        }
+    }
+}
+
+/// Ein Knopf, der die Dateiauswahl öffnet.
+#[component]
+fn Picker(
+    label: &'static str,
+    /// Wie ihn ein Vorleseprogramm nennt.
+    name: String,
+    is_multiple: bool,
+    #[prop(into)] is_disabled: Signal<bool>,
+    #[prop(into)] on_files: Callback<Vec<web_sys::File>>,
+) -> impl IntoView {
+    let input = NodeRef::<html::Input>::new();
+    let open = move |_| {
+        if let Some(input) = input.get_untracked() {
+            input.click();
+        }
+    };
+    let on_change = move |_| {
+        let Some(input) = input.get_untracked() else {
+            return;
+        };
+        let chosen = input.files().map(|list| to_vec(&list)).unwrap_or_default();
+        // Sonst meldet der Browser dieselbe Datei beim nächsten Mal nicht.
+        input.set_value("");
+        if !chosen.is_empty() {
+            on_files.run(chosen);
+        }
+    };
+    let class = if is_multiple {
+        "button primary"
+    } else {
+        "button"
+    };
+    view! {
+        <button type="button" class=class aria-label=name.clone() disabled=is_disabled on:click=open>
+            {label}
+        </button>
+        <input
+            node_ref=input
+            type="file"
+            hidden
+            aria-label=name
+            multiple=is_multiple
+            on:change=on_change
+        />
+    }
+}
+
+fn to_vec(list: &web_sys::FileList) -> Vec<web_sys::File> {
+    (0..list.length())
+        .filter_map(|index| list.item(index))
+        .collect()
+}
+
+/// Was in diesem Projekt gerade hochlädt oder auf eine Antwort wartet.
+#[component]
+fn UploadList(project: Id, files: Memo<ProjectFiles>) -> impl IntoView {
+    let state = app_state();
+    let own = move || -> Vec<Upload> {
+        let all = state.uploads.all.read();
+        let own = all.iter().filter(|upload| upload.project == project);
+        own.cloned().collect()
+    };
+    view! {
+        <Show when=move || !own().is_empty()>
+            <h3 id="uploads">"Hochladen"</h3>
+            <ul class="uploads" aria-labelledby="uploads">
+                <For each=own key=|upload| upload.id let:upload>
+                    <UploadRow upload files />
+                </For>
+            </ul>
+            <p class="hint">
+                "Lass die Seite offen, bis alles hochgeladen ist. Bricht es ab, wähl dieselbe Datei einfach noch einmal aus. Dann geht es dort weiter, wo es aufgehört hat."
+            </p>
+        </Show>
+    }
+}
+
+/// Eine Antwort, die zu einem Zustand passt.
+#[derive(Clone)]
+struct Answer {
+    label: &'static str,
+    goal: Goal,
+}
+
+#[component]
+fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
+    let state = app_state();
+    let session = use_session();
+    let name = upload.name.as_str().to_owned();
+    let size = upload.data.size() as u64;
+    let id = upload.id;
+    let status = RwSignal::from(upload.status.clone());
+    let target = {
+        let goal = upload.goal.clone();
+        let name = name.clone();
+        move || match goal.get() {
+            Goal::New(None) => None,
+            Goal::New(Some(folder)) => {
+                let files = files.read();
+                files
+                    .nodes
+                    .get(&folder)
+                    .map(|node| format!("In den Ordner „{}“", shown_name(node)))
+            }
+            Goal::Version(node) if node.name == name => Some("Neue Fassung".to_owned()),
+            Goal::Version(node) => Some(format!("Neue Fassung von „{}“", shown_name(&node))),
+        }
+    };
+    let text = {
+        let name = name.clone();
+        move || match status.get() {
+            Status::NameTaken(_) => format!("Hier gibt es schon eine Datei „{name}“."),
+            Status::Waiting if session.is_provisional.get() => {
+                "Geht weiter, sobald Server 1 zurück ist.".to_owned()
+            }
+            Status::Waiting if session.connection.get() != Connection::Online => {
+                "Geht weiter, sobald die Verbindung zum Server steht.".to_owned()
+            }
+            Status::Waiting => "Wartet".to_owned(),
+            Status::Running(None) => "Wird vorbereitet …".to_owned(),
+            Status::Running(Some(sent)) => {
+                format!("{} von {}", file_size(sent), file_size(size))
+            }
+            Status::Paused => "Angehalten".to_owned(),
+            Status::Changed(_) => {
+                "Inzwischen hat jemand anderes eine neue Fassung hochgeladen.".to_owned()
+            }
+            Status::Gone => "Die Datei wurde inzwischen gelöscht.".to_owned(),
+            Status::Failed(reason) => format!("Nicht hochgeladen. {reason}"),
+        }
+    };
+    let is_problem = move || {
+        !matches!(
+            *status.read(),
+            Status::Waiting | Status::Running(_) | Status::Paused
+        )
+    };
+    let progress = move || match *status.read() {
+        Status::Running(Some(sent)) => Some(sent as f64 / (size as f64).max(1.0)),
+        _ => None,
+    };
+    // Nur die Art, sonst entstünden die Knöpfe bei jedem Fortschritt neu.
+    let answers = {
+        let goal = upload.goal.clone();
+        let choice = Memo::new(move |_| match status.get() {
+            Status::Running(_) => Status::Running(None),
+            other => other,
+        });
+        move || {
+            let as_new = |node: Option<&FileNode>| {
+                let folder = match (goal.get_untracked(), node) {
+                    (Goal::New(folder), _) => folder,
+                    (Goal::Version(seen), node) => node.map_or(seen.folder, |node| node.folder),
+                };
+                Goal::New(folder)
+            };
+            let answer = |label, goal| Answer { label, goal };
+            match choice.get() {
+                Status::NameTaken(node) => vec![
+                    answer("Als neue Fassung", Goal::Version(*node)),
+                    answer("Beide behalten", as_new(None)),
+                ],
+                Status::Changed(node) => vec![
+                    answer(
+                        "Trotzdem als neueste Fassung",
+                        Goal::Version((*node).clone()),
+                    ),
+                    answer("Als eigene Datei", as_new(Some(&node))),
+                ],
+                Status::Gone => vec![answer("Als neue Datei", as_new(None))],
+                Status::Failed(_) => vec![answer("Noch einmal", goal.get_untracked())],
+                Status::Paused => vec![answer("Fortsetzen", goal.get_untracked())],
+                Status::Waiting | Status::Running(_) => Vec::new(),
+            }
+        }
+    };
+    let can_pause =
+        Memo::new(move |_| matches!(*status.read(), Status::Waiting | Status::Running(_)));
+    let upload = StoredValue::new_local(upload);
+    let answer_buttons = {
+        let name = name.clone();
+        move || {
+            answers()
+                .into_iter()
+                .map(|Answer { label, goal }| {
+                    let resume = move |_| {
+                        let upload = upload.get_value();
+                        state.uploads.resume(state, session, &upload, goal.clone());
+                    };
+                    view! {
+                        <button
+                            type="button"
+                            class="button"
+                            aria-label=format!("{label}: {name}")
+                            on:click=resume
+                        >
+                            {label}
+                        </button>
+                    }
+                })
+                .collect_view()
+        }
+    };
+    let (pause_label, remove_label) = (format!("Anhalten: {name}"), format!("Abbrechen: {name}"));
+    view! {
+        <li>
+            <div class="row-text">
+                <b>{name.clone()}</b>
+                <span>{target}</span>
+                <span class:problem=is_problem role="status">{text}</span>
+                {move || progress().map(|share| view! {
+                    <progress max="1" prop:value=share aria-label=format!("Hochladen: {name}")></progress>
+                })}
+            </div>
+            <div class="row-actions">
+                {answer_buttons}
+                {move || can_pause.get().then(|| view! {
+                    <button
+                        type="button"
+                        class="button"
+                        aria-label=pause_label.clone()
+                        on:click=move |_| state.uploads.pause(&upload.get_value())
+                    >
+                        "Anhalten"
+                    </button>
+                })}
+                <button
+                    type="button"
+                    class="button"
+                    aria-label=remove_label
+                    on:click=move |_| state.uploads.remove(id)
+                >
+                    "Abbrechen"
+                </button>
+            </div>
+        </li>
+    }
+}

@@ -1,0 +1,485 @@
+//! Übersicht der Chats und der einzelne Chat.
+
+use std::collections::BTreeSet;
+
+use ep_core::{ChatMessage, ChatTarget, Id};
+use ep_web_store::Absence;
+use leptos::{ev, html, prelude::*, task::spawn_local};
+
+use crate::{
+    attachment_view::{AttachmentView, LocalFile},
+    browser::go_to,
+    chat::{chat_name, chat_route, excerpt},
+    composer::{Composer, Picked},
+    format::count,
+    labels::{person_name, present_people, time_text},
+    markdown::Markdown,
+    media::{outgoing_summary, summary},
+    notification::{Permission, is_page_in_use},
+    route::Route,
+    session::{Connection, use_session},
+    state::{Data, Deletion, Dialog, app_state},
+};
+
+const NO_SERVER: &str = "Ein Chat braucht einen Server mit Konten. Hier gibt es keinen.";
+/// So viele Nachrichten kommen auf einmal dazu.
+const PAGE: usize = 100;
+/// So nah am Ende gilt die Liste als ganz unten, in Bildpunkten.
+const NEAR_END: i32 = 80;
+
+#[component]
+pub fn ChatList() -> impl IntoView {
+    document().set_title("Chat, Event Planner");
+    let state = app_state();
+    let Some(me) = state.chat.me() else {
+        return view! {
+            <h1>"Chat"</h1>
+            <p class="empty">{NO_SERVER}</p>
+        }
+        .into_any();
+    };
+    // Die neueste Nachricht je Chat, der Chat mit der neuesten zuerst.
+    let recent = Memo::new(move |_| {
+        let mut chats: Vec<(ChatTarget, ChatMessage)> = Vec::new();
+        let mut known = BTreeSet::new();
+        for message in state.chat.messages.read().iter().rev() {
+            let chat = message.chat_for(me);
+            if known.insert(chat) {
+                chats.push((chat, message.clone()));
+            }
+        }
+        chats
+    });
+    let direct = Memo::new(move |_| {
+        let recent = recent.read();
+        let chats = recent
+            .iter()
+            .filter(|(chat, _)| matches!(chat, ChatTarget::Person(_)));
+        chats
+            .map(|(chat, last)| (*chat, Some(last.clone())))
+            .collect::<Vec<_>>()
+    });
+    let projects = Memo::new(move |_| {
+        let (recent, projects) = (recent.read(), state.projects.read());
+        let last = |chat| recent.iter().position(|(other, _)| *other == chat);
+        let mut chats: Vec<_> = projects
+            .iter()
+            .map(|project| {
+                let chat = ChatTarget::Project(project.id);
+                let place = last(chat);
+                (place, chat, place.map(|place| recent[place].1.clone()))
+            })
+            .collect();
+        // Ohne Nachricht hinten, in der Reihenfolge der Projektliste.
+        chats.sort_by_key(|(place, ..)| place.unwrap_or(usize::MAX));
+        chats
+            .into_iter()
+            .map(|(_, chat, last)| (chat, last))
+            .collect::<Vec<_>>()
+    });
+    let rows = |chats: Vec<(ChatTarget, Option<ChatMessage>)>| {
+        let rows: Vec<_> = chats
+            .into_iter()
+            .map(|(chat, last)| view! { <li><ChatRow chat last /></li> })
+            .collect();
+        view! { <ul class="rows">{rows}</ul> }
+    };
+    view! {
+        <h1>"Chat"</h1>
+        <NotificationHint />
+        <section>
+            <div class="head"><h2>"Direktnachrichten"</h2><NewDirectChat me /></div>
+            {move || match direct.get() {
+                chats if chats.is_empty() => {
+                    view! { <p class="soft">"Noch keine. Wähl oben eine Person aus."</p> }
+                        .into_any()
+                }
+                chats => rows(chats).into_any(),
+            }}
+        </section>
+        <section>
+            <div class="head"><h2>"Projekte"</h2></div>
+            {move || match projects.get() {
+                chats if chats.is_empty() => {
+                    view! { <p class="soft">"Jedes Projekt hat einen Chat. Noch gibt es keins."</p> }
+                        .into_any()
+                }
+                chats => rows(chats).into_any(),
+            }}
+        </section>
+    }
+    .into_any()
+}
+
+#[component]
+fn ChatRow(chat: ChatTarget, last: Option<ChatMessage>) -> impl IntoView {
+    let state = app_state();
+    let unread = Memo::new(move |_| state.chat.unread.read().get(&chat).copied());
+    let is_muted = Memo::new(move |_| state.chat.is_muted(chat));
+    let preview = move || {
+        last.as_ref().map(|last| {
+            let author = person_name(&state.account.read(), last.author);
+            format!("{author}: {}", excerpt(&summary(last)))
+        })
+    };
+    view! {
+        <a class="row" href=chat_route(chat).to_string()>
+            <span class="row-text">
+                <b>{move || chat_name(state, chat)}</b>
+                <span class="chat-preview">{preview}</span>
+                {move || is_muted.get().then(|| view! { <span>"Stummgeschaltet"</span> })}
+            </span>
+            {move || {
+                unread
+                    .get()
+                    .map(|number| {
+                        view! {
+                            <span class="badge" class:calm=is_muted>
+                                {format!("{number} neu")}
+                            </span>
+                        }
+                    })
+            }}
+        </a>
+    }
+}
+
+/// Auswahl einer Person für eine Direktnachricht.
+#[component]
+fn NewDirectChat(me: Id) -> impl IntoView {
+    let state = app_state();
+    let people = Memo::new(move |_| {
+        let mut people = present_people(&state.account.read());
+        people.retain(|(id, _)| *id != me);
+        people
+    });
+    let on_change = move |event: ev::Event| {
+        if let Ok(person) = event_target_value(&event).parse() {
+            go_to(Route::DirectChat(person));
+        }
+    };
+    let options = move || {
+        let people = people.get().into_iter();
+        let options =
+            people.map(|(id, name)| view! { <option value=id.to_string()>{name}</option> });
+        options.collect::<Vec<_>>()
+    };
+    view! {
+        <select class="chat-person" aria-label="Neue Direktnachricht an" on:change=on_change>
+            <option value="">"Neue Nachricht an …"</option>
+            {options}
+        </select>
+    }
+}
+
+/// Sagt, ob dieses Gerät benachrichtigt, und bietet es an.
+#[component]
+fn NotificationHint() -> impl IntoView {
+    let permission = RwSignal::new(Permission::current());
+    let ask = move |_| {
+        spawn_local(async move {
+            let answer = Permission::request().await;
+            permission.try_set(answer);
+        });
+    };
+    move || {
+        let text = match permission.get() {
+            Permission::NotAsked => {
+                return view! {
+                    <div class="assumptions">
+                        <p>
+                            "Lass dich über neue Nachrichten benachrichtigen, auch wenn du gerade "
+                            "etwas anderes machst. Der Event Planner muss dafür geöffnet sein."
+                        </p>
+                        <button class="button" on:click=ask>"Benachrichtigungen einschalten"</button>
+                    </div>
+                }
+                .into_any();
+            }
+            Permission::Granted => {
+                "Benachrichtigungen sind auf diesem Gerät an, solange der Event Planner geöffnet ist."
+            }
+            Permission::Denied => {
+                "Dieser Browser blockiert Benachrichtigungen für den Event Planner. Ändern kannst \
+                 du das in den Einstellungen des Browsers für diese Seite."
+            }
+            Permission::NeedsHttps => {
+                "Benachrichtigungen erlaubt der Browser nur über HTTPS. Neues zeigt das Menü."
+            }
+            Permission::Unsupported => {
+                "Dieser Browser bietet hier keine Benachrichtigungen an. Neues zeigt das Menü."
+            }
+            Permission::DesktopApp => {
+                "Solange die App geöffnet ist, meldet sie neue Nachrichten auch, wenn du gerade etwas \
+                 anderes machst. Kommt nichts an, erlaube es in den Einstellungen des Systems."
+            }
+        };
+        view! { <p class="soft">{text}</p> }.into_any()
+    }
+}
+
+/// Der Chat mit einer Person als eigene Seite.
+#[component]
+pub fn DirectChatPage(person: Id) -> impl IntoView {
+    let state = app_state();
+    let chat = ChatTarget::Person(person);
+    let name = Memo::new(move |_| chat_name(state, chat));
+    Effect::new(move |_| document().set_title(&format!("{}, Chat, Event Planner", name.get())));
+    view! {
+        <a class="back" href=Route::Chat.to_string()>"Alle Chats"</a>
+        <h1>{name}</h1>
+        <ChatView chat />
+    }
+}
+
+#[component]
+pub fn ChatView(chat: ChatTarget) -> impl IntoView {
+    let state = app_state();
+    let Some(me) = use_session().account_id() else {
+        return view! { <p class="empty">{NO_SERVER}</p> }.into_any();
+    };
+    if chat == ChatTarget::Person(me) {
+        return view! { <p class="empty">"Dir selbst kannst du hier nicht schreiben."</p> }
+            .into_any();
+    }
+    let limit = RwSignal::new(PAGE);
+    let messages = Memo::new(move |_| {
+        let messages = state.chat.messages.read();
+        let mut here: Vec<ChatMessage> = messages
+            .iter()
+            .filter(|message| message.chat_for(me) == chat)
+            .cloned()
+            .collect();
+        let hidden = here.len().saturating_sub(limit.get());
+        (hidden, here.split_off(hidden))
+    });
+    let list = NodeRef::<html::Div>::new();
+
+    // Gelesen ist nur, was die Person auch sehen kann.
+    let read_now = move || {
+        if is_page_in_use() {
+            state.chat.mark_read(chat);
+        }
+    };
+    Effect::new(move |_| {
+        messages.track();
+        read_now();
+    });
+    let on_focus = window_event_listener(ev::focus, move |_| read_now());
+    on_cleanup(move || on_focus.remove());
+
+    // Wer unten steht, bleibt unten. Wer Älteres liest, soll nicht springen.
+    let is_at_end = StoredValue::new(true);
+    let on_scroll = move |_| {
+        if let Some(list) = list.get_untracked() {
+            let rest = list.scroll_height() - list.scroll_top() - list.client_height();
+            is_at_end.set_value(rest < NEAR_END);
+        }
+    };
+    // Nachrichten mit Dateien, die noch hochladen.
+    let outgoing = Memo::new(move |_| {
+        let all = state.outgoing.messages.read();
+        let here = all.iter().filter(|message| message.target == chat);
+        here.map(|message| message.id).collect::<Vec<_>>()
+    });
+    Effect::new(move |_| {
+        messages.track();
+        outgoing.track();
+        if let Some(list) = list.get()
+            && is_at_end.get_value()
+        {
+            request_animation_frame(move || list.set_scroll_top(list.scroll_height()));
+        }
+    });
+
+    let picked = Picked::new(state, chat);
+    let on_drop = move |event: ev::DragEvent| {
+        if let Some(files) = event.data_transfer().and_then(|data| data.files()) {
+            event.prevent_default();
+            picked.add(&files);
+        }
+    };
+    let is_muted = Memo::new(move |_| state.chat.is_muted(chat));
+    let absence = Memo::new(move |_| match chat {
+        ChatTarget::Project(_) => None,
+        ChatTarget::Person(person) => state.account.read().absent.get(&person).copied(),
+    });
+    let who = match chat {
+        ChatTarget::Project(_) => "Alle mit einem Konto können hier mitlesen.",
+        ChatTarget::Person(_) => {
+            "Nur ihr beide seht diesen Chat im Event Planner. Wer den Server betreibt, käme an \
+             die gespeicherten Daten."
+        }
+    };
+    view! {
+        <section class="chat" aria-label="Chat" on:dragover=|event| event.prevent_default() on:drop=on_drop>
+            <div class="head">
+                <p class="soft">{who}</p>
+                <button
+                    class="button"
+                    aria-pressed=move || if is_muted.get() { "true" } else { "false" }
+                    on:click=move |_| state.chat.set_muted(chat, !is_muted.get_untracked())
+                >
+                    {move || if is_muted.get() { "Stumm, wieder einschalten" } else { "Stummschalten" }}
+                </button>
+            </div>
+            <div class="messages" node_ref=list on:scroll=on_scroll tabindex="0" role="log" aria-label="Nachrichten">
+                {move || {
+                    let hidden = messages.read().0;
+                    (hidden > 0)
+                        .then(|| {
+                            view! {
+                                <button class="button" on:click=move |_| limit.update(|limit| *limit += PAGE)>
+                                    {format!("Ältere anzeigen ({})", count(hidden as i64, "Nachricht", "Nachrichten"))}
+                                </button>
+                            }
+                        })
+                }}
+                <Show when=move || messages.read().1.is_empty() && outgoing.read().is_empty()>
+                    <p class="empty">"Noch keine Nachrichten."</p>
+                </Show>
+                <For each=move || messages.get().1 key=|message| (message.id, message.sent) let:message>
+                    <Message message me />
+                </For>
+                <For each=move || outgoing.get() key=|id| *id let:id>
+                    <Unsent id />
+                </For>
+            </div>
+            {move || match absence.get() {
+                None => view! { <Composer chat picked /> }.into_any(),
+                Some(absence) => {
+                    let text = absence_text(&chat_name(state, chat), absence);
+                    view! { <p class="soft">{text}</p> }.into_any()
+                }
+            }}
+        </section>
+    }
+    .into_any()
+}
+
+/// Steht anstelle des Eingabefelds.
+fn absence_text(name: &str, absence: Absence) -> String {
+    match absence {
+        Absence::Blocked => {
+            format!(
+                "{name} ist gesperrt und kann hier nichts lesen. Schreiben geht erst nach dem \
+                 Entsperren wieder."
+            )
+        }
+        Absence::Deleted => {
+            format!("{name} hat kein Konto mehr und bekommt keine Nachrichten.")
+        }
+    }
+}
+
+#[component]
+fn Message(message: ChatMessage, me: Id) -> impl IntoView {
+    let state = app_state();
+    let is_admin = use_session().is_admin;
+    let is_own = message.author == me;
+    let (author, object) = (message.author, ChatMessage::object(message.id));
+    let is_waiting = Memo::new(move |_| {
+        state.data.with(
+            |data| matches!(data, Data::Ready(snapshot) if snapshot.waiting.contains(&object)),
+        )
+    });
+    let for_delete = message.clone();
+    let may_delete = {
+        let message = message.clone();
+        move || message.may_delete(me, is_admin.get())
+    };
+    let files: Vec<_> = (0..)
+        .zip(message.attachments.clone())
+        .map(|(number, attachment)| {
+            view! { <AttachmentView message=message.id number attachment is_waiting /> }
+        })
+        .collect();
+    let label = format!("Löschen: {}", excerpt(&summary(&message)));
+    let delete = move |_| {
+        let deletion = Deletion::Message(for_delete.clone());
+        state.dialog.set(Some(Dialog::Delete(deletion)));
+    };
+    view! {
+        <article class="message" class:own=is_own>
+            <div class="message-head">
+                <p>
+                    <b>{move || person_name(&state.account.read(), author)}</b>
+                    " "
+                    <span class="soft">{time_text(message.sent.time())}</span>
+                </p>
+                <Show when=may_delete>
+                    <button class="button small" aria-label=label.clone() on:click=delete.clone()>
+                        "Löschen"
+                    </button>
+                </Show>
+            </div>
+            {files}
+            {(!message.text.is_empty()).then(|| view! { <Markdown text=message.text /> })}
+            <Show when=move || is_waiting.get()>
+                <p class="soft">"Wird gesendet, sobald der Server erreichbar ist."</p>
+            </Show>
+        </article>
+    }
+}
+
+/// Eine eigene Nachricht, deren Dateien noch nicht beim Server sind.
+#[component]
+fn Unsent(id: Id) -> impl IntoView {
+    let state = app_state();
+    let outgoing = state.outgoing;
+    let session = use_session();
+    let message = outgoing.messages.with_untracked(|messages| {
+        let mut messages = messages.iter();
+        messages.find(|message| message.id == id).cloned()
+    })?;
+    let label = format!("Verwerfen: {}", excerpt(&outgoing_summary(&message)));
+    let files: Vec<_> = message
+        .files
+        .into_iter()
+        .map(|file| view! { <LocalFile file /> })
+        .collect();
+    let problem = Memo::new(move |_| outgoing.problems.read().get(&id).cloned());
+    let share = Memo::new(move |_| {
+        let progress = outgoing
+            .progress
+            .get()
+            .filter(|(sending, _)| *sending == id);
+        progress.map(|(_, share)| share)
+    });
+    let status = move || {
+        if let Some(problem) = problem.get() {
+            format!("Nicht gesendet. {problem}")
+        } else if let Some(share) = share.get() {
+            format!("Wird gesendet, {:.0} %", (share * 100.0).floor())
+        } else if session.is_provisional.get() {
+            "Wird gesendet, sobald Server 1 wieder da ist.".to_owned()
+        } else if session.connection.get() == Connection::Online {
+            "Wird gleich gesendet.".to_owned()
+        } else {
+            "Wird gesendet, sobald der Server erreichbar ist.".to_owned()
+        }
+    };
+    let discard = move |_| {
+        spawn_local(async move {
+            if let Err(error) = outgoing.discard(id).await {
+                state.alert.set(Some(format!("Nicht verworfen. {error}")));
+            }
+        });
+    };
+    Some(view! {
+        <article class="message own">
+            {files}
+            {(!message.text.is_empty()).then(|| view! { <Markdown text=message.text /> })}
+            <p class:problem=move || problem.read().is_some() class="soft">{status}</p>
+            <Show when=move || share.read().is_some()>
+                <progress aria-label="Hochladen" max="1" value=move || share.get().unwrap_or_default().to_string()></progress>
+            </Show>
+            <div class="message-actions">
+                <Show when=move || problem.read().is_some()>
+                    <button class="button small" on:click=move |_| outgoing.retry(id)>"Noch einmal versuchen"</button>
+                </Show>
+                <button class="button small" aria-label=label on:click=discard>"Verwerfen"</button>
+            </div>
+        </article>
+    })
+}

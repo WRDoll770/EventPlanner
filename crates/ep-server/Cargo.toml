@@ -1,0 +1,63 @@
+[package]
+name = "ep-server"
+description = "Hauptserver des Event Planners"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+age = { version = "0.13.0", default-features = false }
+argon2 = "0.6.0"
+axum = { version = "0.8.9", default-features = false, features = ["form", "http1", "json", "query", "tokio", "ws"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
+base64 = "0.22.1"
+ep-calendar = { path = "../ep-calendar" }
+ep-core = { path = "../ep-core" }
+ep-store = { path = "../ep-store" }
+ep-sync = { path = "../ep-sync", features = ["peer"] }
+ep-version = { path = "../ep-version" }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+getrandom = "0.4.4"
+rpassword = "7.5.5"
+# Rechnet mit Zeitzonen. Ihre Daten stecken im Programm, weil sie im Container und
+# unter Windows sonst fehlen könnten.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+openidconnect = { version = "4.1.0", default-features = false, features = ["reqwest"] }
+# Dieselbe Version wie in `openidconnect`. Steht hier nur, damit der Server den
+# Zertifikaten des Betriebssystems vertraut.
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-native-roots", "stream"] }
+humantime = "2.4.0"
+# Wie in `axum` und `reqwest`. Damit reicht Server 2 WebSockets an Server 1 weiter.
+hyper = { version = "1.13.1", default-features = false, features = ["http1"] }
+hyper-util = { version = "0.1.20", default-features = false, features = ["tokio"] }
+# Dieselbe Version wie in `reqwest`. Steht hier nur, um abgelehnte Zertifikate zu
+# erkennen.
+rustls = { version = "0.23.49", default-features = false, features = ["std"] }
+roxmltree = "0.21.3"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tar = { version = "0.4.47", default-features = false }
+tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tower-http = { version = "0.6.11", default-features = false, features = ["fs"] }
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
+tokio-util = { version = "0.7.20", default-features = false, features = ["io"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
+
+[dev-dependencies]
+ep-discovery = { path = "../ep-discovery" }
+ep-sync = { path = "../ep-sync", features = ["client"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "crypto"] }
+rsa = "0.9.10"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+hyper-util = { version = "0.1.20", features = ["client-legacy", "http1"] }
+libdav = "0.12.0"
+tempfile = "3.27.0"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }
+tokio-tungstenite = "0.29.0"

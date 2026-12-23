@@ -15,6 +15,8 @@ pub struct Settings {
     pub simultaneity: f64,
     /// Ab dieser Abweichung (größte minus kleinste Phase, bezogen auf die Belastbarkeit) wird gewarnt.
     pub max_imbalance: f64,
+    /// Ab diesem Spannungsfall bis zum Gerät wird gewarnt, Anteil der Nennspannung.
+    pub max_voltage_drop: f64,
     /// Höchstzahl Geräte je Stromkreis (Einschaltstrom), 0 = keine Grenze.
     pub max_per_circuit: u32,
     /// Höchstzahl DMX-Geräte je Linie.
@@ -32,10 +34,34 @@ impl Default for Settings {
             reserve: 0.2,
             simultaneity: 1.0,
             max_imbalance: 0.25,
+            max_voltage_drop: 0.04,
             max_per_circuit: 0,
             max_per_line: 24,
             max_line_m: 300.0,
             slack_m: 1.0,
+        }
+    }
+}
+
+/// Gewerk. Ton soll getrennten Strom bekommen, alle anderen dürfen sich Stromkreise teilen.
+#[derive(
+    Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Trade {
+    #[default]
+    Light,
+    Sound,
+    Video,
+    Other,
+}
+impl Trade {
+    pub fn label(self) -> &'static str {
+        match self {
+            Trade::Light => "Licht",
+            Trade::Sound => "Ton",
+            Trade::Video => "Video",
+            Trade::Other => "Sonstiges",
         }
     }
 }
@@ -46,11 +72,16 @@ pub struct FixtureType {
     pub id: String,
     pub name: String,
     pub mode: String,
+    pub trade: Trade,
     pub watts: Option<f64>,
     pub cos_phi: Option<f64>,
+    /// Drehstromanschluss mit gleicher Last auf allen drei Phasen, etwa Kettenzüge oder große Dimmer.
+    /// `watts` ist dann die Leistung des ganzen Geräts.
+    pub three_phase: bool,
     /// Kanalzahl je DMX-Break, in Reihenfolge der Breaks.
     pub channels: Vec<u32>,
     /// Woher die Wattzahl stammt: "manuell", "gdtf", "gdtf-lampe" oder leer.
+    /// "gdtf-vorgabe": In der Datei stand nur der Vorgabewert der Norm, `watts` ist deshalb leer.
     pub watts_source: String,
 }
 
@@ -79,6 +110,16 @@ pub struct Fixture {
     pub shared_address: bool,
 }
 
+/// Kupferleitung. Fehlt eine Angabe, wird der Spannungsfall nicht geprüft.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Cable {
+    /// Einfache Länge, 0 = keine Leitung dazwischen.
+    pub length_m: Option<f64>,
+    /// Querschnitt je Leiter in mm².
+    pub area_mm2: Option<f64>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Feed {
@@ -94,6 +135,12 @@ pub struct Feed {
     pub circuits_per_phase: u32,
     /// Absicherung eines Endstromkreises.
     pub circuit_amps: f64,
+    /// Drehstromanschlüsse am Verteiler für dreiphasige Geräte, nur bei `phases` = 3.
+    pub three_phase_outlets: u32,
+    /// Absicherung je Phase eines Drehstromanschlusses.
+    pub three_phase_amps: f64,
+    /// Leitung vom Anschluss bis zum Verteiler.
+    pub cable: Cable,
     pub x: f64,
     pub y: f64,
     pub z: f64,
@@ -108,6 +155,9 @@ impl Default for Feed {
             fuse: None,
             circuits_per_phase: 1,
             circuit_amps: 16.0,
+            three_phase_outlets: 0,
+            three_phase_amps: 16.0,
+            cable: Cable::default(),
             x: 0.0,
             y: 0.0,
             z: 0.0,
@@ -119,8 +169,10 @@ impl Default for Feed {
 pub struct Circuit {
     pub id: String,
     pub feed: usize,
-    pub phase: usize,
+    /// Phase ab 0, `None` = Drehstromanschluss auf allen dreien.
+    pub phase: Option<usize>,
     pub number: u32,
+    /// Absicherung je Phase.
     pub amps: f64,
 }
 
@@ -136,7 +188,8 @@ impl Feed {
     pub fn phase_count(&self) -> usize {
         if self.phases == 3 { 3 } else { 1 }
     }
-    /// Kennung eines Stromkreises: `<Zuleitung>/L<Phase>/<Nummer>`.
+    /// Kennung eines Stromkreises: `<Zuleitung>/L<Phase>/<Nummer>`,
+    /// eines Drehstromanschlusses: `<Zuleitung>/3P/<Nummer>`.
     pub fn circuits(&self, index: usize) -> Vec<Circuit> {
         let amps = self.circuit_amps.max(0.0).min(self.rating());
         let mut v = vec![];
@@ -145,11 +198,21 @@ impl Feed {
                 v.push(Circuit {
                     id: format!("{}/L{}/{}", self.id, p + 1, n),
                     feed: index,
-                    phase: p,
+                    phase: Some(p),
                     number: n,
                     amps,
                 });
             }
+        }
+        if self.phase_count() == 3 {
+            let amps = self.three_phase_amps.max(0.0).min(self.rating());
+            v.extend((1..=self.three_phase_outlets.min(200)).map(|n| Circuit {
+                id: format!("{}/3P/{}", self.id, n),
+                feed: index,
+                phase: None,
+                number: n,
+                amps,
+            }));
         }
         v
     }
@@ -188,6 +251,8 @@ pub struct Project {
     pub types: Vec<FixtureType>,
     pub fixtures: Vec<Fixture>,
     pub feeds: Vec<Feed>,
+    /// Leitung vom Verteiler bis zum letzten Gerät, Schlüssel ist die Stromkreis-Kennung.
+    pub circuit_cables: BTreeMap<String, Cable>,
     pub nodes: Vec<Node>,
     pub lines: Vec<Line>,
 }
@@ -214,6 +279,13 @@ pub struct Issue {
     pub text: String,
     /// Betroffene Geräte, Zuleitungen, Nodes oder Linien.
     pub refs: Vec<String>,
+    /// Die Werte hinter einer Warnung oder einem Hinweis, etwa `load_ma` = `14500`.
+    /// Fehler haben keine, denn sie lassen sich nicht bestätigen.
+    ///
+    /// Bestätigungen in der Checkliste hängen an `code`, `refs` und diesen Werten.
+    /// Ändert sich ihre Schreibweise, sind alle alten Bestätigungen ungültig.
+    #[serde(default)]
+    pub cause: BTreeMap<String, String>,
 }
 impl Issue {
     pub fn new(
@@ -229,8 +301,19 @@ impl Issue {
             code: code.into(),
             text,
             refs,
+            cause: BTreeMap::new(),
         }
     }
+    pub(crate) fn because(mut self, name: &str, value: impl ToString) -> Self {
+        self.cause.insert(name.into(), value.to_string());
+        self
+    }
+}
+
+/// Tausendstel für [`Issue::cause`]. Gerundet, damit die Reihenfolge beim
+/// Zusammenzählen nichts ausmacht.
+pub(crate) fn milli(v: f64) -> i64 {
+    (v * 1000.0).round() as i64
 }
 
 /// Deutsche Zahl mit höchstens einer Nachkommastelle.

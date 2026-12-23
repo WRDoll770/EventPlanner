@@ -1,0 +1,173 @@
+use std::{error::Error, fmt, io};
+
+use ep_core::{Denied, JoinError, Permission, TimestampsExhausted};
+use ep_store::StoreError;
+use ep_sync::client::{BadAddress, ShareError, StartError};
+
+/// Warum die App nichts laden oder speichern konnte.
+///
+/// Der Text geht so an die Person vor dem Bildschirm.
+#[derive(Debug)]
+pub enum AppError {
+    /// Der Ordner für die Daten ist nicht benutzbar.
+    Folder(io::Error),
+    Store(StoreError),
+    /// Das System liefert keinen Zufall für neue Kennungen.
+    Random(getrandom::Error),
+    Clock(TimestampsExhausted),
+    /// Die Oberfläche hat etwas geschickt, das es nicht geben dürfte.
+    InvalidRequest,
+    /// Die Oberfläche rechnet mit einem anderen Konto als die App.
+    OtherAccount,
+    Address(BadAddress),
+    /// Der Server ist nicht erreichbar.
+    Http(reqwest::Error),
+    /// Der Server meldet einen eigenen Fehler.
+    ServerFailed,
+    /// Unter der Adresse antwortet etwas anderes.
+    NoPlanner,
+    NotSignedIn,
+    /// Den Anhang gibt es nicht mehr, oder die Person darf ihn nicht sehen.
+    NoAttachment,
+    /// Der Ordner für Downloads fehlt oder ist nicht beschreibbar.
+    Download(io::Error),
+    MissingPermission(Permission),
+    Share(ShareError),
+    /// Der Browser lässt sich nicht öffnen oder kann nicht hierher zurück.
+    Browser(io::Error),
+    /// Im Browser hat sich zu lange niemand angemeldet.
+    BrowserTimeout,
+    /// Der Server nimmt den Einmalcode aus dem Browser nicht an.
+    BrowserLoginFailed,
+    /// Diese Entscheidung über ein Gerät am temporären Server geht gerade nicht.
+    Join(JoinError),
+}
+
+impl fmt::Display for AppError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Folder(error) => write!(
+                f,
+                "Der Ordner für deine Daten lässt sich nicht benutzen: {error}"
+            ),
+            Self::Store(StoreError::Database(error)) => {
+                write!(f, "Die Datenbank meldet einen Fehler: {error}")
+            }
+            Self::Store(error) => write!(f, "{error}."),
+            Self::Random(error) => write!(f, "Das System liefert keinen Zufall: {error}"),
+            Self::Clock(error) => write!(f, "{error}."),
+            Self::InvalidRequest => {
+                f.write_str("Die Oberfläche hat etwas Ungültiges geschickt. Starte die App neu.")
+            }
+            Self::OtherAccount => {
+                f.write_str("Hier ist inzwischen jemand anderes angemeldet. Starte die App neu.")
+            }
+            Self::Address(error) => write!(f, "{error}."),
+            Self::Http(_) => {
+                f.write_str("Der Server ist nicht erreichbar. Prüf die Adresse und dein Netz.")
+            }
+            Self::ServerFailed => {
+                f.write_str("Der Server hat gerade ein Problem. Versuch es später noch einmal.")
+            }
+            Self::NoPlanner => {
+                f.write_str("Unter dieser Adresse antwortet kein Server des Event Planners.")
+            }
+            Self::NotSignedIn => f.write_str("Bitte melde dich an."),
+            Self::NoAttachment => {
+                f.write_str("Die Datei gibt es nicht mehr, oder du darfst sie nicht sehen.")
+            }
+            Self::Download(error) => {
+                write!(f, "Die Datei lässt sich nicht speichern: {error}")
+            }
+            Self::MissingPermission(permission) => {
+                write!(f, "{}.", Denied::MissingPermission(*permission))
+            }
+            Self::Share(error) => write!(f, "{error}."),
+            Self::Join(error) => write!(f, "{error}."),
+            Self::Browser(error) => {
+                write!(f, "Die Anmeldung im Browser geht hier nicht: {error}")
+            }
+            Self::BrowserTimeout => {
+                f.write_str("Im Browser hat sich niemand angemeldet. Bitte versuch es noch einmal.")
+            }
+            Self::BrowserLoginFailed => {
+                f.write_str("Die Anmeldung hat nicht geklappt. Bitte versuch es noch einmal.")
+            }
+        }
+    }
+}
+
+impl Error for AppError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Folder(error) | Self::Browser(error) | Self::Download(error) => Some(error),
+            Self::Store(error) => Some(error),
+            Self::Random(error) => Some(error),
+            Self::Clock(error) => Some(error),
+            Self::Address(error) => Some(error),
+            Self::Http(error) => Some(error),
+            Self::Share(error) => Some(error),
+            Self::Join(error) => Some(error),
+            Self::InvalidRequest
+            | Self::OtherAccount
+            | Self::ServerFailed
+            | Self::NoPlanner
+            | Self::NotSignedIn
+            | Self::NoAttachment
+            | Self::BrowserTimeout
+            | Self::BrowserLoginFailed
+            | Self::MissingPermission(_) => None,
+        }
+    }
+}
+
+impl From<io::Error> for AppError {
+    fn from(error: io::Error) -> Self {
+        Self::Folder(error)
+    }
+}
+
+impl From<StoreError> for AppError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl From<BadAddress> for AppError {
+    fn from(error: BadAddress) -> Self {
+        Self::Address(error)
+    }
+}
+
+impl From<ShareError> for AppError {
+    fn from(error: ShareError) -> Self {
+        Self::Share(error)
+    }
+}
+
+impl From<StartError> for AppError {
+    fn from(error: StartError) -> Self {
+        match error {
+            StartError::Address(error) => Self::Address(error),
+            StartError::Store(error) => Self::Store(error),
+        }
+    }
+}
+
+impl From<getrandom::Error> for AppError {
+    fn from(error: getrandom::Error) -> Self {
+        Self::Random(error)
+    }
+}
+
+impl From<TimestampsExhausted> for AppError {
+    fn from(error: TimestampsExhausted) -> Self {
+        Self::Clock(error)
+    }
+}
+
+impl From<JoinError> for AppError {
+    fn from(error: JoinError) -> Self {
+        Self::Join(error)
+    }
+}

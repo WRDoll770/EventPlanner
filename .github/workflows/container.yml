@@ -1,0 +1,32 @@
+name: Container
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Ein neuer Stand im selben Pull Request bricht die Prüfung des alten ab.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  # In Pull Requests wäre `github.sha` ein vorläufiger Merge-Commit.
+  EP_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  container:
+    name: Container bauen und prüfen
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker compose build
+      - run: scripts/test-container.sh
+      - run: rustup toolchain install
+      - run: scripts/test-two-servers.sh

@@ -24,23 +24,52 @@ pub enum Permission {
     ViewAllFiles,
     EditMaterial,
     ResolveConflicts,
+    ShareTemporarily,
+    EditWiki,
+    WriteChat,
 }
 
 impl Permission {
     /// Alle Rechte, zum Beispiel für die Liste in der Nutzerverwaltung.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 7] = [
         Self::EditProjects,
         Self::ViewAllFiles,
         Self::EditMaterial,
         Self::ResolveConflicts,
+        Self::ShareTemporarily,
+        Self::EditWiki,
+        Self::WriteChat,
     ];
+
+    /// Fester Name für Schnittstellen. Er darf sich nicht mehr ändern.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::EditProjects => "edit_projects",
+            Self::ViewAllFiles => "view_all_files",
+            Self::EditMaterial => "edit_material",
+            Self::ResolveConflicts => "resolve_conflicts",
+            Self::ShareTemporarily => "share_temporarily",
+            Self::EditWiki => "edit_wiki",
+            Self::WriteChat => "write_chat",
+        }
+    }
+
+    /// Das Recht zu einem Namen aus [`Self::code`].
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|permission| permission.code() == code)
+    }
 
     const fn applies_to(self, object: Object) -> bool {
         match self {
-            Self::EditProjects => matches!(object, Object::Project(_)),
+            Self::EditProjects => matches!(object, Object::Project(_) | Object::Upload),
             Self::ViewAllFiles => matches!(object, Object::File(_)),
             Self::EditMaterial => matches!(object, Object::Material(_)),
             Self::ResolveConflicts => matches!(object, Object::Conflict(_)),
+            Self::ShareTemporarily => matches!(object, Object::TempShare),
+            Self::EditWiki => matches!(object, Object::WikiPage(_)),
+            Self::WriteChat => matches!(object, Object::ChatMessage(_) | Object::Upload),
         }
     }
 
@@ -56,6 +85,9 @@ impl fmt::Display for Permission {
             Self::ViewAllFiles => "Alle Dateien sehen",
             Self::EditMaterial => "Material bearbeiten",
             Self::ResolveConflicts => "Konflikte entscheiden",
+            Self::ShareTemporarily => "Kurz teilen",
+            Self::EditWiki => "Wiki bearbeiten",
+            Self::WriteChat => "Chatten",
         })
     }
 }
@@ -68,6 +100,12 @@ pub enum Object {
     File(Id),
     Material(Id),
     Conflict(Id),
+    /// Ein neuer Tempshare. Er wird nie gespeichert und hat darum keine Kennung.
+    TempShare,
+    WikiPage(Id),
+    ChatMessage(Id),
+    /// Ein Inhalt, den jemand hochlädt. Er gehört noch zu keiner Datei.
+    Upload,
 }
 
 /// Die eingeschalteten Rechte eines Kontos.
@@ -179,11 +217,34 @@ impl KeycloakAdminRole {
     /// Sucht die eingestellte Adminrolle in den Rollen des Tokens.
     ///
     /// Der Aufrufer muss Unterschrift, Aussteller, Zielgruppe und Ablauf des
-    /// Tokens vorher geprüft haben. Groß- und Kleinschreibung zählt. Ist keine
+    /// Tokens vorher geprüft haben. Rollen, die er sich bei der letzten Anmeldung
+    /// aus einem so geprüften Token gemerkt hat, gelten ebenfalls. Groß- und Kleinschreibung zählt. Ist keine
     /// Adminrolle eingestellt, macht Keycloak niemanden zum Admin.
     pub fn from_verified_token(token_roles: &[&str], admin_role: &str) -> Option<Self> {
-        (!admin_role.trim().is_empty() && token_roles.contains(&admin_role)).then_some(Self(()))
+        has_role(token_roles, admin_role).then_some(Self(()))
     }
+}
+
+/// Ohne eingestellte Rolle hat sie niemand, auch nicht mit einem leeren Eintrag im
+/// Token. Groß- und Kleinschreibung zählt.
+fn has_role(token_roles: &[&str], role: &str) -> bool {
+    !role.trim().is_empty() && token_roles.contains(&role)
+}
+
+/// Darf sich jemand mit diesen Rollen über Keycloak anmelden?
+///
+/// Das geht nur mit der Zugangsrolle oder der Adminrolle. Ist beides nicht
+/// eingestellt, kommt niemand hinein. Für die Rollen gilt dasselbe wie bei
+/// [`KeycloakAdminRole::from_verified_token`].
+pub fn keycloak_allows_login(
+    token_roles: &[&str],
+    access_role: Option<&str>,
+    admin_role: Option<&str>,
+) -> bool {
+    [access_role, admin_role]
+        .into_iter()
+        .flatten()
+        .any(|role| has_role(token_roles, role))
 }
 
 /// Eine angemeldete Person mit ihrem Konto und ihrem Adminstatus.
@@ -251,6 +312,84 @@ impl Person {
             permissions: target.permissions.with(permission, enabled),
         })
     }
+
+    /// Legt ein neues Konto an. Es hat zunächst keine Rechte.
+    ///
+    /// `self` ist die Person, die das Konto anlegt. Das geht nur als Admin.
+    pub const fn create_account(self, id: Id) -> Result<Account, Denied> {
+        if !self.is_admin {
+            return Err(Denied::NotAdmin);
+        }
+        Ok(Account::new(id, PermissionSet::EMPTY))
+    }
+
+    /// Darf die Person für dieses lokale Konto ein neues Passwort setzen, ohne
+    /// das alte zu kennen?
+    ///
+    /// Das geht nur als Admin und nie beim lokalen Admin, auch nicht für ihn
+    /// selbst. Sonst käme ein Admin aus Keycloak an dessen Konto und bliebe
+    /// darüber Admin, wenn er seine Rolle verliert.
+    pub fn check_password_reset(self, target: Id, setup: &InitialSetup) -> Result<(), Denied> {
+        if !self.is_admin {
+            return Err(Denied::NotAdmin);
+        }
+        if setup.local_admin == Some(target) {
+            return Err(Denied::LocalAdminPassword);
+        }
+        Ok(())
+    }
+
+    /// Darf die Person alle Konten, ihre Rechte und das Protokoll sehen?
+    pub const fn check_account_overview(self) -> Result<(), Denied> {
+        if self.is_admin {
+            Ok(())
+        } else {
+            Err(Denied::NotAdmin)
+        }
+    }
+
+    /// Darf die Person dieses lokale Konto sperren oder entsperren?
+    ///
+    /// Das geht nur als Admin und nie beim lokalen Admin. Seine Anmeldung muss
+    /// immer möglich bleiben, auch wenn Keycloak ausfällt.
+    pub fn check_blocking(self, target: Id, setup: &InitialSetup) -> Result<(), Denied> {
+        if !self.is_admin {
+            return Err(Denied::NotAdmin);
+        }
+        if setup.local_admin == Some(target) {
+            return Err(Denied::LocalAdminBlocked);
+        }
+        Ok(())
+    }
+
+    /// Darf die Person dieses Konto löschen?
+    ///
+    /// Das geht nur als Admin, nie beim lokalen Admin und nie beim eigenen Konto.
+    /// So bleibt immer jemand übrig, der den Server verwalten kann.
+    pub fn check_deletion(self, target: Id, setup: &InitialSetup) -> Result<(), Denied> {
+        if !self.is_admin {
+            return Err(Denied::NotAdmin);
+        }
+        if setup.local_admin == Some(target) {
+            return Err(Denied::LocalAdminDeleted);
+        }
+        if self.account.id == target {
+            return Err(Denied::OwnAccountDeleted);
+        }
+        Ok(())
+    }
+
+    /// Darf die Person die Anmeldung über Keycloak einstellen?
+    ///
+    /// Das darf nur der lokale Admin. Wer Anbieter und Adminrolle festlegt,
+    /// bestimmt auch, wer Admin wird. Ein Admin darf aber niemanden dazu machen.
+    pub fn check_login_settings(self, setup: &InitialSetup) -> Result<(), Denied> {
+        if setup.local_admin == Some(self.account.id) {
+            Ok(())
+        } else {
+            Err(Denied::NotLocalAdmin)
+        }
+    }
 }
 
 /// Warum etwas verboten ist.
@@ -260,8 +399,18 @@ pub enum Denied {
     MissingPermission(Permission),
     /// Das Recht gilt nicht für diese Art von Objekt. Das ist ein Fehler im Aufruf.
     WrongObject(Permission),
-    /// Rechte ändern dürfen nur Admins.
+    /// Konten, Passwörter und Rechte verwalten dürfen nur Admins.
     NotAdmin,
+    /// Das Passwort des lokalen Admins setzt nur ein Befehl auf dem Server neu.
+    LocalAdminPassword,
+    /// Der lokale Admin lässt sich nicht sperren.
+    LocalAdminBlocked,
+    /// Der lokale Admin lässt sich nicht löschen.
+    LocalAdminDeleted,
+    /// Das eigene Konto löscht nur ein anderer Admin.
+    OwnAccountDeleted,
+    /// Die Anmeldung über Keycloak stellt nur der lokale Admin ein.
+    NotLocalAdmin,
 }
 
 impl fmt::Display for Denied {
@@ -273,7 +422,18 @@ impl fmt::Display for Denied {
             Self::WrongObject(permission) => {
                 write!(f, "Das Recht „{permission}“ gilt hierfür nicht")
             }
-            Self::NotAdmin => f.write_str("Nur Admins dürfen Rechte ändern"),
+            Self::NotAdmin => f.write_str("Das dürfen nur Admins"),
+            Self::LocalAdminPassword => f.write_str(
+                "Das Passwort des lokalen Admins lässt sich nur direkt auf dem Server neu setzen",
+            ),
+            Self::LocalAdminBlocked => f.write_str("Der lokale Admin lässt sich nicht sperren"),
+            Self::LocalAdminDeleted => f.write_str("Der lokale Admin lässt sich nicht löschen"),
+            Self::OwnAccountDeleted => {
+                f.write_str("Dein eigenes Konto kann nur ein anderer Admin löschen")
+            }
+            Self::NotLocalAdmin => {
+                f.write_str("Das darf nur der lokale Admin, der bei der Einrichtung entstanden ist")
+            }
         }
     }
 }

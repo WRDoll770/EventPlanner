@@ -1,0 +1,172 @@
+use ep_core::{ChatTarget, Id, Project, ProjectField};
+use leptos::prelude::*;
+
+use crate::{
+    browser::today,
+    calendar::ExportButton,
+    chat_page::ChatView,
+    checklist::ProjectChecklistView,
+    dmx::DmxPage,
+    field_history::{FieldTools, has_history},
+    files::FilesPage,
+    format,
+    model_page::ModelPage,
+    packing_list::PackingList,
+    power::PowerPage,
+    project_list::{display_name, location_text},
+    route::Route,
+    state::{Deletion, Dialog, app_state},
+};
+
+/// Bereich innerhalb eines Projekts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Overview,
+    PackingList,
+    Power,
+    Dmx,
+    Model,
+    /// Dateien, ganz oben oder in diesem Ordner.
+    Files(Option<Id>),
+    Chat,
+}
+
+#[component]
+pub fn ProjectPage(id: Id, tab: Tab) -> impl IntoView {
+    let state = app_state();
+    let project = Memo::new(move |_| {
+        state
+            .projects
+            .with(|projects| projects.iter().find(|project| project.id == id).cloned())
+    });
+    let exists = Memo::new(move |_| project.read().is_some());
+    view! {
+        <a class="back" href=Route::Projects.to_string()>"Alle Projekte"</a>
+        <Show when=move || exists.get() fallback=|| view! { <Missing /> }>
+            {move || project.get().map(|project| view! { <Head project /> })}
+            <nav class="tabs" aria-label="Bereiche des Projekts">
+                <TabLink route=Route::Project(id) text="Überblick" on=tab == Tab::Overview />
+                <TabLink route=Route::PackingList(id) text="Packliste" on=tab == Tab::PackingList />
+                <TabLink route=Route::Power(id) text="Strom" on=tab == Tab::Power />
+                <TabLink route=Route::Dmx(id) text="DMX" on=tab == Tab::Dmx />
+                <TabLink route=Route::Model(id) text="3D" on=tab == Tab::Model />
+                <TabLink route=Route::Files(id, None) text="Dateien" on=matches!(tab, Tab::Files(_)) />
+                {state.chat.me().map(|_| view! {
+                    <TabLink route=Route::ProjectChat(id) text="Chat" on=tab == Tab::Chat />
+                })}
+            </nav>
+            {match tab {
+                Tab::Overview => view! {
+                    {move || project.get().map(|project| view! { <Overview project /> })}
+                    <ProjectChecklistView project=id />
+                }
+                .into_any(),
+                Tab::PackingList => view! { <PackingList project=id /> }.into_any(),
+                Tab::Power => view! { <PowerPage project=id /> }.into_any(),
+                Tab::Dmx => view! { <DmxPage project=id /> }.into_any(),
+                Tab::Model => view! { <ModelPage project=id /> }.into_any(),
+                Tab::Files(folder) => view! { <FilesPage project=id folder /> }.into_any(),
+                Tab::Chat => view! { <ChatView chat=ChatTarget::Project(id) /> }.into_any(),
+            }}
+        </Show>
+    }
+}
+
+#[component]
+fn TabLink(route: Route, text: &'static str, on: bool) -> impl IntoView {
+    view! {
+        <a href=route.to_string() class:on=on aria-current=on.then_some("page")>{text}</a>
+    }
+}
+
+#[component]
+fn Head(project: Project) -> impl IntoView {
+    let state = app_state();
+    let name = display_name(&project);
+    document().set_title(&format!("{name}, Event Planner"));
+    let id = project.id;
+    let (for_edit, for_delete) = (project.clone(), project);
+    view! {
+        <div class="head">
+            <h1>{name}</h1>
+            <button class="button primary" on:click=move |_| {
+                state.dialog.set(Some(Dialog::Plan(id)));
+            }>"Material einplanen"</button>
+            <button class="button" on:click=move |_| {
+                state.dialog.set(Some(Dialog::EditProject(for_edit.clone())));
+            }>"Bearbeiten"</button>
+            <button class="button danger" on:click=move |_| {
+                state.dialog.set(Some(Dialog::Delete(Deletion::Project(for_delete.clone()))));
+            }>"Löschen"</button>
+        </div>
+    }
+}
+
+#[component]
+fn Overview(project: Project) -> impl IntoView {
+    let state = app_state();
+    let object = Project::object(project.id);
+    let tools = move |field: ProjectField| {
+        view! { <dd class="field-tools"><FieldTools object field=field.to_field() /></dd> }
+    };
+    // Auch eine geleerte Notiz bleibt stehen, sonst käme niemand an ihren Verlauf.
+    let shows_note =
+        !project.note.is_empty() || has_history(state, object, &ProjectField::Note.to_field());
+    let note = if project.note.is_empty() {
+        "Leer".to_owned()
+    } else {
+        project.note.clone()
+    };
+    let duration = project.period.map_or(
+        view! { <dd>"Fehlt, bitte eintragen"</dd> }.into_any(),
+        |period| {
+            view! {
+                <dd>
+                    {format::period(period)} " (" {format::length(period)} ")"
+                    <span class="soft">{format::progress(period, today())}</span>
+                </dd>
+            }
+            .into_any()
+        },
+    );
+    view! {
+        <dl class="facts">
+            {has_history(state, object, &ProjectField::Name.to_field())
+                .then(|| {
+                    view! {
+                        <div>
+                            <dt>"Name"</dt>
+                            <dd>{display_name(&project)}</dd>
+                            {tools(ProjectField::Name)}
+                        </div>
+                    }
+                })}
+            <div>
+                <dt>"Location"</dt>
+                <dd>{location_text(&project)}</dd>
+                {tools(ProjectField::Location)}
+            </div>
+            <div><dt>"Dauer mit Auf- und Abbau"</dt>{duration}{tools(ProjectField::Period)}</div>
+            {shows_note
+                .then(|| {
+                    view! {
+                        <div>
+                            <dt>"Notiz"</dt>
+                            <dd class="note-text">{note}</dd>
+                            {tools(ProjectField::Note)}
+                        </div>
+                    }
+                })}
+        </dl>
+        <div><ExportButton project=project.id /></div>
+    }
+}
+
+#[component]
+fn Missing() -> impl IntoView {
+    document().set_title("Projekt nicht gefunden, Event Planner");
+    view! {
+        <h1>"Dieses Projekt gibt es hier nicht"</h1>
+        <p>"Es wurde gelöscht oder in einem anderen Browser angelegt."</p>
+    }
+}

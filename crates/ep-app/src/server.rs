@@ -1,0 +1,379 @@
+//! Anfragen an den Hauptserver.
+
+use std::{collections::BTreeMap, time::Duration};
+
+use ep_core::{Id, ObjectRef};
+use ep_json::{Absence, ServerAnswer, ServerRequest};
+use reqwest::{
+    Client, Method, RequestBuilder, Response, StatusCode, Url,
+    header::{CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, SET_COOKIE},
+    redirect::Policy,
+};
+use serde::{Deserialize, de::DeserializeOwned};
+
+use crate::{AppError, saved::SavedAccount};
+
+/// So lange darf eine Antwort dauern. Die Anmeldung rechnet absichtlich langsam.
+const TIMEOUT: Duration = Duration::from_secs(15);
+/// So lange darf ein einzelner Teil einer Datei brauchen, auch bei schlechtem Netz.
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
+/// Große Dateien brauchen lange. Eine tote Verbindung fällt schon vorher auf, siehe
+/// [`SILENCE`].
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+/// So lange darf mitten in einer Antwort nichts kommen.
+const SILENCE: Duration = Duration::from_secs(60);
+/// Mehr nimmt die App nicht an. Listen von Personen sind viel
+/// kleiner, und größere Bilder zeigt der Chat nicht von selbst.
+const LARGEST_ANSWER: usize = 16 * 1024 * 1024;
+/// So nennt der Server das Cookie der Sitzung.
+const SESSION_COOKIE: &str = "__Host-ep_session";
+
+#[derive(Clone, Debug)]
+pub struct Http(Client);
+
+pub struct Reply {
+    pub answer: ServerAnswer,
+    /// Neues Cookie der Sitzung, falls der Server eines gesetzt hat.
+    pub session: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SessionInfo {
+    id: String,
+    name: String,
+    is_admin: bool,
+    permissions: Vec<String>,
+    /// Ältere Server kennen das noch nicht.
+    #[serde(default)]
+    needs_new_password: bool,
+}
+
+#[derive(Deserialize)]
+struct PersonInfo {
+    id: String,
+    name: String,
+    // Ältere Server kennen diese beiden noch nicht.
+    #[serde(default)]
+    is_blocked: bool,
+    #[serde(default)]
+    is_deleted: bool,
+}
+
+impl Http {
+    pub fn new() -> Result<Self, AppError> {
+        let client = Client::builder()
+            .timeout(TIMEOUT)
+            .read_timeout(SILENCE)
+            // Sonst ginge das Cookie womöglich an einen fremden Server.
+            .redirect(Policy::none())
+            // Auch der Abgleich verbindet sich immer direkt.
+            .no_proxy()
+            .build()
+            .map_err(AppError::Http)?;
+        Ok(Self(client))
+    }
+
+    pub async fn send(
+        &self,
+        server: &str,
+        session: Option<&str>,
+        request: ServerRequest,
+    ) -> Result<Reply, AppError> {
+        let url = api_url(server, &request.path).ok_or(AppError::InvalidRequest)?;
+        let method = match request.method.as_str() {
+            "GET" => Method::GET,
+            "POST" => Method::POST,
+            "PUT" => Method::PUT,
+            "DELETE" => Method::DELETE,
+            _ => return Err(AppError::InvalidRequest),
+        };
+        let mut sending = with_session(self.0.request(method, url), session)?;
+        if let Some(body) = request.body {
+            sending = sending.header(CONTENT_TYPE, "application/json").body(body);
+        }
+        read(sending).await
+    }
+
+    /// Schickt einen Teil einer Datei.
+    pub async fn send_bytes(
+        &self,
+        server: &str,
+        session: &str,
+        path: &str,
+        bytes: Vec<u8>,
+    ) -> Result<ServerAnswer, AppError> {
+        let url = api_url(server, path).ok_or(AppError::InvalidRequest)?;
+        let sending = with_session(self.0.put(url), Some(session))?
+            .header(CONTENT_TYPE, "application/octet-stream")
+            .timeout(TRANSFER_TIMEOUT)
+            .body(bytes);
+        Ok(read(sending).await?.answer)
+    }
+
+    /// Beginnt, eine Datei an einer Chat-Nachricht zu laden.
+    pub async fn attachment(
+        &self,
+        server: &str,
+        session: &str,
+        message: Id,
+        number: usize,
+    ) -> Result<Response, AppError> {
+        let path = format!("api/chat/content?message={message}&attachment={number}");
+        self.content(server, session, &path).await
+    }
+
+    /// Beginnt, eine Datei aus einem Projekt zu laden.
+    pub async fn file(
+        &self,
+        server: &str,
+        session: &str,
+        file: ObjectRef,
+    ) -> Result<Response, AppError> {
+        let ObjectRef { project, object } = file;
+        let path = format!("api/files/content?project={project}&entry={object}");
+        self.content(server, session, &path).await
+    }
+
+    async fn content(&self, server: &str, session: &str, path: &str) -> Result<Response, AppError> {
+        let url = api_url(server, path).ok_or(AppError::InvalidRequest)?;
+        let response = with_session(self.0.get(url), Some(session))?
+            .timeout(DOWNLOAD_TIMEOUT)
+            .send()
+            .await
+            .map_err(AppError::Http)?;
+        match response.status() {
+            StatusCode::OK => Ok(response),
+            StatusCode::UNAUTHORIZED => Err(AppError::NotSignedIn),
+            status if status.is_server_error() => Err(AppError::ServerFailed),
+            _ => Err(AppError::NoAttachment),
+        }
+    }
+
+    /// Wie [`Self::send`], versucht aber der Reihe nach alle Hauptserver. Liefert auch
+    /// die Adresse, von der die Antwort kommt.
+    pub async fn send_to_any(
+        &self,
+        servers: &[String],
+        session: Option<&str>,
+        request: ServerRequest,
+    ) -> Result<(String, Reply), AppError> {
+        let mut servers = servers.iter().peekable();
+        while let Some(server) = servers.next() {
+            let result = self.send(server, session, request.clone()).await;
+            if servers.peek().is_some() && was_not_handled(&result, request.method == "GET") {
+                continue;
+            }
+            return Ok((server.clone(), result?));
+        }
+        Err(AppError::InvalidRequest)
+    }
+
+    /// Der erste Hauptserver, der antwortet. Antwortet keiner, ist es der erste.
+    pub async fn first_answering(&self, servers: &[String]) -> String {
+        for server in servers {
+            if self.check(server).await.is_ok() {
+                return server.clone();
+            }
+        }
+        servers.first().cloned().unwrap_or_default()
+    }
+
+    /// Antwortet unter dieser Adresse ein Event Planner?
+    pub async fn check(&self, server: &str) -> Result<(), AppError> {
+        #[derive(Deserialize)]
+        #[expect(dead_code, reason = "es zählt nur, ob die Angabe da ist")]
+        struct ServerInfo {
+            is_set_up: bool,
+        }
+        self.get::<ServerInfo>(server, None, "api/server").await?;
+        Ok(())
+    }
+
+    /// Wer mit `session` angemeldet ist, mit den Namen aller Personen. `None`,
+    /// solange die Person ihr temporäres Passwort noch ersetzen muss.
+    pub async fn account(
+        &self,
+        server: &str,
+        session: &str,
+    ) -> Result<Option<SavedAccount>, AppError> {
+        let info: SessionInfo = self.get(server, Some(session), "api/session").await?;
+        if info.needs_new_password {
+            return Ok(None);
+        }
+        let people: Vec<PersonInfo> = self.get(server, Some(session), "api/people").await?;
+        Ok(Some(SavedAccount {
+            id: info.id,
+            name: info.name,
+            is_admin: info.is_admin,
+            permissions: info.permissions,
+            absent: people
+                .iter()
+                .filter_map(|person| {
+                    let absence = Absence::new(person.is_blocked, person.is_deleted)?;
+                    Some((person.id.clone(), absence))
+                })
+                .collect(),
+            names: people
+                .into_iter()
+                .map(|person| (person.id, person.name))
+                .collect::<BTreeMap<_, _>>(),
+        }))
+    }
+
+    async fn get<T: DeserializeOwned>(
+        &self,
+        server: &str,
+        session: Option<&str>,
+        path: &str,
+    ) -> Result<T, AppError> {
+        let request = ServerRequest {
+            method: "GET".to_owned(),
+            path: path.to_owned(),
+            body: None,
+        };
+        self.ask(server, session, request).await
+    }
+
+    /// Stellt eine Anfrage, auf die der Server mit `T` antwortet.
+    pub async fn ask<T: DeserializeOwned>(
+        &self,
+        server: &str,
+        session: Option<&str>,
+        request: ServerRequest,
+    ) -> Result<T, AppError> {
+        let answer = self.send(server, session, request).await?.answer;
+        match (StatusCode::from_u16(answer.status), answer.body) {
+            (Ok(StatusCode::OK), Some(body)) => {
+                serde_json::from_str(&body).map_err(|_| AppError::NoPlanner)
+            }
+            (Ok(StatusCode::UNAUTHORIZED), _) => Err(AppError::NotSignedIn),
+            (Ok(status), _) if status.is_server_error() => Err(AppError::ServerFailed),
+            _ => Err(AppError::NoPlanner),
+        }
+    }
+}
+
+/// Darf dieselbe Anfrage noch an den anderen Hauptserver gehen?
+///
+/// Bei einer Änderung nur, wenn sie sicher nicht ausgeführt wurde.
+fn was_not_handled(result: &Result<Reply, AppError>, is_question: bool) -> bool {
+    match result {
+        Ok(reply) => match reply.answer.status {
+            503 => true,
+            502 | 504 => is_question,
+            _ => false,
+        },
+        Err(AppError::Http(error)) => is_question || error.is_connect(),
+        Err(_) => false,
+    }
+}
+
+fn with_session(
+    request: RequestBuilder,
+    session: Option<&str>,
+) -> Result<RequestBuilder, AppError> {
+    let Some(session) = session else {
+        return Ok(request);
+    };
+    let mut cookie = HeaderValue::try_from(session).map_err(|_| AppError::InvalidRequest)?;
+    cookie.set_sensitive(true);
+    Ok(request.header(COOKIE, cookie))
+}
+
+/// Sendet und liest die ganze Antwort.
+async fn read(request: RequestBuilder) -> Result<Reply, AppError> {
+    let response = request.send().await.map_err(AppError::Http)?;
+    let status = response.status().as_u16();
+    let session = session_cookie(response.headers());
+    let is_json = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .is_some_and(|kind| kind.as_bytes().starts_with(b"application/json"));
+    let content = read_content(response).await?;
+    let body = if is_json {
+        Some(String::from_utf8(content).map_err(|_| AppError::NoPlanner)?)
+    } else {
+        None
+    };
+    Ok(Reply {
+        answer: ServerAnswer { status, body },
+        session,
+    })
+}
+
+/// Der ganze Inhalt, höchstens [`LARGEST_ANSWER`].
+pub async fn read_content(mut response: Response) -> Result<Vec<u8>, AppError> {
+    let mut content = Vec::new();
+    while let Some(part) = response.chunk().await.map_err(AppError::Http)? {
+        if content.len() + part.len() > LARGEST_ANSWER {
+            return Err(AppError::NoPlanner);
+        }
+        content.extend_from_slice(&part);
+    }
+    Ok(content)
+}
+
+/// `None`, wenn der Pfad nicht zur Schnittstelle dieses Servers gehört.
+fn api_url(server: &str, path: &str) -> Option<Url> {
+    let server = Url::parse(server).ok()?;
+    let url = server.join(path).ok()?;
+    let is_api = url.origin() == server.origin()
+        && url.path().starts_with("/api/")
+        && url.username().is_empty()
+        && url.password().is_none();
+    is_api.then_some(url)
+}
+
+fn session_cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|header| {
+            let pair = header.to_str().ok()?.split(';').next()?.trim();
+            let (name, value) = pair.split_once('=')?;
+            (name == SESSION_COOKIE && !value.is_empty()).then(|| pair.to_owned())
+        })
+        .next_back()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_stay_at_the_interface_of_the_server() {
+        let server = "https://planer.example.com";
+        let url = |path| api_url(server, path).map(String::from);
+        assert_eq!(
+            url("api/accounts?a=b").as_deref(),
+            Some("https://planer.example.com/api/accounts?a=b")
+        );
+        for foreign in [
+            "health",
+            "api/../health",
+            "api/%2e%2e/health",
+            "//example.com/api/x",
+            "https://example.com/api/x",
+            "https://kim@planer.example.com/api/x",
+            "http://planer.example.com/api/x",
+            "\\\\example.com/api/x",
+        ] {
+            assert_eq!(url(foreign), None, "{foreign}");
+        }
+    }
+
+    #[test]
+    fn only_a_new_session_counts() {
+        let headers = |values: &[&'static str]| {
+            let values = values.iter().map(|value| HeaderValue::from_static(value));
+            values.map(|value| (SET_COOKIE, value)).collect()
+        };
+        let new = headers(&["other=1; Path=/", "__Host-ep_session=abc; Path=/; Secure"]);
+        assert_eq!(
+            session_cookie(&new).as_deref(),
+            Some("__Host-ep_session=abc")
+        );
+        let ended = headers(&["__Host-ep_session=; Max-Age=0"]);
+        assert_eq!(session_cookie(&ended), None);
+    }
+}

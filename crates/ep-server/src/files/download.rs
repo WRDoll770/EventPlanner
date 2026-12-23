@@ -1,0 +1,240 @@
+//! Herunterladen einer Datei und der Anhänge im Chat, auch in Teilen. Ohne weitere
+//! Angabe ist es die geltende Fassung.
+
+use axum::{
+    body::Body,
+    extract::{Query, State, rejection::QueryRejection},
+    http::{
+        HeaderMap, HeaderValue, Method, StatusCode,
+        header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE, RANGE},
+    },
+    response::{IntoResponse, Response},
+};
+use ep_core::{ByteRange, FileContent, FileNode, Id, NodeKind, ObjectRef, Person};
+use ep_store::{ContentHash, FileStoreError, StoredFile};
+use futures_util::StreamExt;
+use jiff::tz::TimeZone;
+use serde::Deserialize;
+use tokio::{
+    fs::File,
+    io::{AsyncReadExt, AsyncSeekExt, SeekFrom},
+};
+use tokio_util::io::ReaderStream;
+use tracing::warn;
+
+use super::{blocking, version_name};
+use crate::{
+    attachment,
+    auth::{SignedIn, read_id},
+    error::ApiError,
+    server::{AppState, Endpoint},
+};
+
+/// So viel liest der Server auf einmal in den Arbeitsspeicher.
+const PIECE: usize = 64 * 1024;
+
+pub fn endpoints() -> [Endpoint; 2] {
+    [
+        Endpoint::new(Method::GET, "/api/files/content", download),
+        Endpoint::new(Method::GET, "/api/chat/content", download_attachment),
+    ]
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DownloadQuery {
+    #[serde(deserialize_with = "read_id")]
+    project: Id,
+    #[serde(deserialize_with = "read_id")]
+    entry: Id,
+    /// Kennung der Änderung, aus der die gewünschte Fassung stammt.
+    version: Option<String>,
+    /// Zeitzone für den Zeitpunkt im Dateinamen, zum Beispiel `Europe/Berlin`.
+    zone: Option<String>,
+}
+
+/// Prüft den Zugriff bei jeder Anfrage neu, also auch vor dem Fortsetzen.
+async fn download(
+    State(state): State<AppState>,
+    SignedIn { person, .. }: SignedIn,
+    query: Result<Query<DownloadQuery>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Query(DownloadQuery {
+        project,
+        entry,
+        version,
+        zone,
+    }) = query.map_err(|_| ApiError::BadQuery)?;
+    if let Some(version) = version {
+        let version = version.parse().map_err(|_| ApiError::BadQuery)?;
+        let zone = match zone {
+            Some(name) => version_name::time_zone(&name).ok_or(ApiError::BadQuery)?,
+            None => TimeZone::UTC,
+        };
+        let file = ObjectRef {
+            project,
+            object: entry,
+        };
+        let (content, name) = find_version(&state, person, file, version, &zone).await?;
+        return send_content(&state, content, &name, &headers).await;
+    }
+    let mut files = state.store.project_files(project).await?;
+    files
+        .tree
+        .check_person(person, entry)
+        .map_err(|_| ApiError::UnknownFile)?;
+    let node = files.nodes.remove(&entry).ok_or(ApiError::UnknownFile)?;
+    send(&state, node, &headers).await
+}
+
+/// Sucht eine einzelne Fassung, auch von einer gelöschten Datei. Dazu kommt der
+/// Name, unter dem der Browser sie speichert.
+async fn find_version(
+    state: &AppState,
+    person: Person,
+    file: ObjectRef,
+    version: Id,
+    zone: &TimeZone,
+) -> Result<(FileContent, String), ApiError> {
+    let found = state
+        .store
+        .file_versions(file.project, file.object)
+        .await?
+        .ok_or(ApiError::UnknownFile)?;
+    found
+        .files
+        .check_versions(person, file.object)
+        .map_err(|_| ApiError::UnknownFile)?;
+    let version = found
+        .versions
+        .into_iter()
+        .find(|known| known.change == version)
+        .ok_or(ApiError::UnknownFile)?;
+    let accounts = state.store.account_names().await?;
+    let author = accounts
+        .iter()
+        .find(|account| account.id == version.author)
+        .map(|account| account.name.as_str());
+    let name = version_name::version_name(&found.name, author, version.timestamp.time(), zone);
+    Ok((version.content, name))
+}
+
+/// Schickt den Inhalt einer Datei. Den Zugriff prüft der Aufrufer.
+pub async fn send(
+    state: &AppState,
+    node: FileNode,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
+    let content = match node.kind {
+        NodeKind::File(content) => content.ok_or(ApiError::ContentLost)?,
+        NodeKind::Folder => return Err(ApiError::IsFolder),
+    };
+    send_content(state, content, &node.name, headers).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachmentQuery {
+    #[serde(deserialize_with = "read_id")]
+    message: Id,
+    /// Der wievielte Anhang der Nachricht, ab 0.
+    attachment: usize,
+}
+
+/// Einen Anhang bekommt, wer die Nachricht lesen darf, solange sie nicht gelöscht
+/// ist. Bei einer Direktnachricht sind das nur die beiden, auch kein Admin.
+async fn download_attachment(
+    State(state): State<AppState>,
+    SignedIn { person, .. }: SignedIn,
+    query: Result<Query<AttachmentQuery>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Query(query) = query.map_err(|_| ApiError::BadQuery)?;
+    let message = state.store.chat_message(query.message).await?;
+    let attachment = message
+        .filter(|message| message.is_for(person.account().id()))
+        .and_then(|message| message.attachments.into_iter().nth(query.attachment))
+        .ok_or(ApiError::UnknownFile)?;
+    send_content(
+        &state,
+        attachment.content,
+        attachment.name.as_str(),
+        &headers,
+    )
+    .await
+}
+
+async fn send_content(
+    state: &AppState,
+    content: FileContent,
+    name: &str,
+    request: &HeaderMap,
+) -> Result<Response, ApiError> {
+    let hash = ContentHash::from_bytes(content.hash);
+    let store = state.copier.files.clone();
+    let Some(stored) = blocking(move || store.find(hash)).await? else {
+        warn!(%hash, "Der Inhalt einer Datei fehlt in der Ablage");
+        return Err(ApiError::ContentLost);
+    };
+    respond(stored, content, name, request).await
+}
+
+async fn respond(
+    stored: StoredFile,
+    content: FileContent,
+    name: &str,
+    request: &HeaderMap,
+) -> Result<Response, ApiError> {
+    let size = stored.size();
+    let etag = format!("\"{}\"", ContentHash::from_bytes(content.hash));
+    // Gibt es inzwischen eine neue Fassung, beginnt der Download von vorn. Sonst
+    // mischten sich zwei Fassungen.
+    let is_same = request
+        .get(IF_RANGE)
+        .is_none_or(|tag| tag.as_bytes() == etag.as_bytes());
+    let range = request
+        .get(RANGE)
+        .filter(|_| is_same)
+        .and_then(|value| value.to_str().ok());
+    let Ok(range) = ByteRange::from_header(range, size) else {
+        let mut response = ApiError::RangeNotSatisfiable.into_response();
+        let whole = ascii(&format!("bytes */{size}"));
+        response.headers_mut().insert(CONTENT_RANGE, whole);
+        return Ok(response);
+    };
+
+    let length = range.end() - range.start();
+    let mut headers = attachment::headers(name);
+    headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    headers.insert(ETAG, ascii(&etag));
+    // Fehlt am Ende etwas, erkennt der Browser daran den Abbruch.
+    headers.insert(CONTENT_LENGTH, length.into());
+    let status = if range.is_partial() {
+        let text = format!("bytes {}-{}/{size}", range.start(), range.end() - 1);
+        headers.insert(CONTENT_RANGE, ascii(&text));
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    };
+
+    let (stored, file) = blocking(move || {
+        let file = stored.open()?;
+        Ok((stored, file))
+    })
+    .await?;
+    let mut file = File::from_std(file);
+    file.seek(SeekFrom::Start(range.start()))
+        .await
+        .map_err(FileStoreError::from)?;
+    let pieces = ReaderStream::with_capacity(file.take(length), PIECE).map(move |piece| {
+        // Bis zum letzten Stück darf das Aufräumen den Inhalt nicht entfernen.
+        let _ = &stored;
+        piece
+    });
+    Ok((status, headers, Body::from_stream(pieces)).into_response())
+}
+
+fn ascii(text: &str) -> HeaderValue {
+    HeaderValue::try_from(text).expect("besteht nur aus ASCII-Zeichen")
+}

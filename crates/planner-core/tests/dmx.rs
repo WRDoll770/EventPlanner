@@ -178,6 +178,46 @@ fn linie_wird_geteilt() {
     );
     assert!(codes(&p).is_empty());
 }
+/// Verteilt so viele Geräte je Universum auf einen Node mit so vielen Ausgängen.
+fn full(devices: &[u32], outputs: usize) -> (Project, usize) {
+    let each = devices.iter().zip(1..);
+    let items: Vec<_> = each
+        .flat_map(|(n, u)| (0..*n).map(move |i| (10, u, 1 + i * 10)))
+        .collect();
+    let mut p = proj(&items);
+    p.nodes.push(node("N", vec![None; outputs], 0.0));
+    let open = suggest(&mut p).no_port.iter().map(|x| x.1).sum();
+    (p, open)
+}
+fn sizes(p: &Project) -> Vec<usize> {
+    let mut v: Vec<_> = p.lines.iter().map(|l| l.fixtures.len()).collect();
+    v.sort();
+    v
+}
+#[test]
+fn fehlen_ausgaenge_gehen_mehr_geraete_mit_warnung() {
+    let (p, open) = full(&[30], 1);
+    assert_eq!((sizes(&p), open), (vec![30], 0));
+    assert_eq!(codes(&p), ["line_planned"]);
+    // Auch wenn ein Universum sonst dem anderen den Ausgang wegnimmt
+    let (p, open) = full(&[30, 5], 2);
+    assert_eq!((sizes(&p), open), (vec![5, 30], 0));
+}
+#[test]
+fn nur_so_viel_mehr_wie_noetig() {
+    // Zwei Ausgänge reichen für 24 und 24, also ohne Warnung.
+    let (p, open) = full(&[48], 2);
+    assert_eq!((sizes(&p), open), (vec![24, 24], 0));
+    assert!(codes(&p).is_empty());
+    let (p, open) = full(&[50], 2);
+    assert_eq!((sizes(&p), open), (vec![25, 25], 0));
+}
+#[test]
+fn mehr_als_32_je_linie_schlaegt_niemand_vor() {
+    let (p, open) = full(&[40], 1);
+    assert_eq!((sizes(&p), open), (vec![32], 8));
+    assert!(has(&p, "unwired") && has(&p, "line_planned") && !has(&p, "line_count"));
+}
 #[test]
 fn zu_wenig_ausgaenge() {
     let mut p = proj(&[(10, 1, 1), (10, 2, 1)]);
@@ -314,6 +354,25 @@ proptest! {
     #[test] fn kabel_reichen(l in 0.01..400.0f64) { let c = pick_cables(l); let s: f64 = c.iter().sum(); prop_assert!(s + 1e-6 >= l); prop_assert!(c.iter().all(|x| CABLES.contains(x))); }
     #[test] fn absolute_hin_und_zurueck(n in 1u32..200000) { let p = from_absolute(n).unwrap(); prop_assert!((1..=512).contains(&p.address)); prop_assert_eq!((p.universe - 1) * 512 + p.address, n); }
 }
+/// Gelöschte Geräte stehen noch in der Linie, belasten sie aber nicht.
+#[test]
+fn geloeschte_geraete_zaehlen_nicht() {
+    let mut p = proj(&[(1, 1, 1), (1, 1, 2)]);
+    p.settings.max_per_line = 2;
+    p.nodes.push(node("N", vec![None], 0.0));
+    let line = |fixtures: &[&str]| Line {
+        id: "L".into(),
+        node: "N".into(),
+        universe: 1,
+        fixtures: fixtures.iter().map(|f| f.to_string()).collect(),
+        ..Default::default()
+    };
+    p.lines = vec![line(&["f0", "weg", "f1"])];
+    assert_eq!(codes(&p), [""; 0]);
+    p.settings.max_per_line = 1;
+    assert_eq!(codes(&p), ["line_planned"]);
+}
+
 /// Reihenfolge gegen alle Permutationen.
 #[test]
 fn weg_gegen_optimum() {

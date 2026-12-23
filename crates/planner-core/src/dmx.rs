@@ -182,6 +182,8 @@ pub fn evaluate(p: &Project) -> DmxReport {
                     ),
                     refs,
                 )
+                .because("universe", s.universe)
+                .because("address", s.from)
             } else {
                 Issue::new(
                     Error,
@@ -393,42 +395,51 @@ pub fn evaluate(p: &Project) -> DmxReport {
             }
         }
         let len: f64 = seg.iter().sum();
-        if l.fixtures.len() > 32 {
+        // Gelöschte Geräte stehen noch in der Linie, zählen aber nicht mehr.
+        let count = seg.len();
+        if count > MAX_RECEIVERS {
             r.issues.push(Issue::new(
                 Error,
                 "dmx",
                 "line_count",
                 format!(
                     "{name}: {} Geräte, mehr als 32 Empfänger erlaubt RS-485 ohne Splitter nicht",
-                    l.fixtures.len()
+                    count
                 ),
                 vec![l.id.clone()],
             ));
-        } else if l.fixtures.len() > s.max_per_line as usize {
-            r.issues.push(Issue::new(
-                Warning,
-                "dmx",
-                "line_planned",
-                format!(
-                    "{name}: {} Geräte, geplant sind höchstens {}",
-                    l.fixtures.len(),
-                    s.max_per_line
-                ),
-                vec![l.id.clone()],
-            ));
+        } else if count > s.max_per_line as usize {
+            r.issues.push(
+                Issue::new(
+                    Warning,
+                    "dmx",
+                    "line_planned",
+                    format!(
+                        "{name}: {} Geräte, geplant sind höchstens {}",
+                        count, s.max_per_line
+                    ),
+                    vec![l.id.clone()],
+                )
+                .because("count", count)
+                .because("limit", s.max_per_line),
+            );
         }
         if len > s.max_line_m + 1e-9 {
-            r.issues.push(Issue::new(
-                Warning,
-                "dmx",
-                "line_length",
-                format!(
-                    "{name}: {} m Kabel, eingestellt sind höchstens {} m",
-                    de(len),
-                    de(s.max_line_m)
-                ),
-                vec![l.id.clone()],
-            ));
+            r.issues.push(
+                Issue::new(
+                    Warning,
+                    "dmx",
+                    "line_length",
+                    format!(
+                        "{name}: {} m Kabel, eingestellt sind höchstens {} m",
+                        de(len),
+                        de(s.max_line_m)
+                    ),
+                    vec![l.id.clone()],
+                )
+                .because("length_mm", milli(len))
+                .because("limit_mm", milli(s.max_line_m)),
+            );
         }
         r.lines.push(LineReport {
             id: l.id.clone(),
@@ -592,11 +603,36 @@ pub struct DmxOutcome {
     pub no_port: Vec<(u32, usize)>,
 }
 
+/// So viele Empfänger erlaubt RS-485 an einer Linie ohne Splitter.
+const MAX_RECEIVERS: usize = 32;
+
 /// Schlägt Linien je Universum vor. Gesperrte Linien und fest eingestellte Ausgänge bleiben.
+///
+/// Mehr Geräte je Linie als eingestellt gibt es nur, wenn sonst welche ohne Ausgang blieben.
+/// [`evaluate`] warnt dann davor.
 pub fn suggest(p: &mut Project) -> DmxOutcome {
+    let open = |out: &DmxOutcome| out.no_port.iter().map(|x| x.1).sum::<usize>();
+    let max = p.settings.max_per_line.clamp(1, MAX_RECEIVERS as u32) as usize;
+    let mut best = suggest_with(p, max, true);
+    // Erst die Linien ganz füllen, dann Schritt für Schritt über die eingestellte Zahl hinaus.
+    for (max, even) in (max..=MAX_RECEIVERS).flat_map(|max| [(max, true), (max, false)]) {
+        if open(&best.0) == 0 {
+            break;
+        }
+        let next = suggest_with(p, max, even);
+        if open(&next.0) < open(&best.0) {
+            best = next;
+        }
+    }
+    p.lines = best.1;
+    best.0
+}
+
+/// Ein Vorschlag mit höchstens `max` Geräten je Linie. `even` verteilt sie gleichmäßig auf die
+/// Linien, sonst wird jede so voll wie möglich.
+fn suggest_with(p: &Project, max: usize, even: bool) -> (DmxOutcome, Vec<Line>) {
     let mut out = DmxOutcome::default();
     let mut lines: Vec<Line> = p.lines.iter().filter(|l| l.locked).cloned().collect();
-    let max = p.settings.max_per_line.clamp(1, 32) as usize;
     let (slack, max_m) = (p.settings.slack_m, p.settings.max_line_m);
     {
         let types = p.type_map();
@@ -652,7 +688,7 @@ pub fn suggest(p: &mut Project) -> DmxOutcome {
                         let start = [n.x, n.y, n.z];
                         let o = order_path(start, &pts);
                         let mut take = max.min(o.len());
-                        if need > 1 {
+                        if even && need > 1 {
                             take = rest.len().div_ceil(need).min(max);
                         }
                         while take > 1 && path_len(start, &pts, &o[..take], slack) > max_m {
@@ -688,6 +724,5 @@ pub fn suggest(p: &mut Project) -> DmxOutcome {
         }
     }
     out.lines = lines.len();
-    p.lines = lines;
-    out
+    (out, lines)
 }

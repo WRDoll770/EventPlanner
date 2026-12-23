@@ -1,0 +1,453 @@
+use super::*;
+use crate::{
+    Account, Action, Answer, Change, Choice, ConflictView, Field, FileName, FileNode, InitialSetup,
+    PermissionSet, Scope, Value,
+};
+
+mod file_conflicts;
+
+const KIM: Id = Id::from_u128(0x10);
+const ALEX: Id = Id::from_u128(0x20);
+const DEVICE: Id = Id::from_u128(0xa);
+const CASE: ObjectRef = ObjectRef {
+    project: Id::from_u128(10),
+    object: Id::from_u128(2),
+};
+const NOON: u64 = 1_800_000_000_000;
+const HOUR: u64 = 3_600_000;
+
+fn at(millis: u64) -> WallTime {
+    WallTime::from_unix_millis(millis)
+}
+
+fn person(id: Id, permissions: &[Permission]) -> Person {
+    let permissions: PermissionSet = permissions.iter().copied().collect();
+    Person::from_local_login(Account::new(id, permissions), &InitialSetup::open())
+}
+
+/// Der gespeicherte Stand des Hauptservers.
+#[derive(Default)]
+struct Server {
+    is_shared: bool,
+    is_recipient_deleted: bool,
+    content: ContentOrigin,
+    history: History,
+    decisions: Decisions,
+    may_resolve: BTreeSet<Id>,
+    latest: Option<Timestamp>,
+}
+
+impl Server {
+    fn receive(
+        &mut self,
+        person: Person,
+        entry: Entry,
+        now: WallTime,
+    ) -> Result<Accepted, NotAccepted> {
+        let known = Known {
+            is_shared: self.is_shared,
+            is_recipient_deleted: self.is_recipient_deleted,
+            content: self.content,
+            history: &self.history,
+            decisions: &self.decisions,
+            may_resolve: &self.may_resolve,
+            latest: self.latest,
+        };
+        let accepted = judge(person, entry, now, known)?;
+        self.latest = self.latest.max(Some(accepted.entry.timestamp()));
+        match accepted.entry.clone() {
+            Entry::Change(content) => {
+                if accepted.may_resolve {
+                    self.may_resolve.insert(content.id);
+                }
+                self.history.insert(Change {
+                    content,
+                    signature: None,
+                });
+            }
+            Entry::Decision(decision) => self.decisions.insert_confirmed(decision),
+        }
+        Ok(accepted)
+    }
+}
+
+fn change(id: u128, author: Id, millis: u64, value: &str) -> ChangeContent {
+    ChangeContent {
+        timestamp: Timestamp::from_parts(at(millis), 0, DEVICE),
+        id: Id::from_u128(id),
+        author,
+        object: CASE,
+        action: Action::Set {
+            field: Field::new("title"),
+            value: Value::Text(value.into()),
+        },
+        seen: BTreeSet::new(),
+        seen_decisions: BTreeSet::new(),
+    }
+}
+
+#[test]
+fn change_needs_the_permission_to_edit_projects() {
+    let entry = Entry::Change(change(1, ALEX, NOON, "Kiste"));
+    let others = [
+        Permission::ViewAllFiles,
+        Permission::EditMaterial,
+        Permission::ResolveConflicts,
+    ];
+    let refusal = Refusal::MissingPermission(Permission::EditProjects);
+    assert_eq!(
+        Server::default().receive(person(ALEX, &others), entry.clone(), at(NOON)),
+        Err(refusal.into())
+    );
+    assert_eq!(
+        refusal.to_string(),
+        "Dafür fehlt das Recht „Projekte bearbeiten“"
+    );
+
+    let alex = person(ALEX, &[Permission::EditProjects]);
+    let accepted = Server::default().receive(alex, entry.clone(), at(NOON));
+    let expected = Accepted {
+        written_at: entry.timestamp(),
+        entry,
+        may_resolve: false,
+    };
+    assert_eq!(accepted, Ok(expected));
+}
+
+#[test]
+fn material_wiki_and_chat_have_their_own_permissions() {
+    let material = Entry::Change(ChangeContent {
+        object: crate::StockItem::object(Id::from_u128(2)),
+        ..change(1, ALEX, NOON, "Kabel")
+    });
+    let page = Entry::Change(ChangeContent {
+        object: crate::WikiPage::object(Id::from_u128(2)),
+        ..change(1, ALEX, NOON, "Hazer")
+    });
+    let greeting = crate::ChatTarget::Project(Id::from_u128(10));
+    let message = Entry::Change(ChangeContent {
+        object: crate::ChatMessage::object(Id::from_u128(3)),
+        action: crate::ChatMessage::create(greeting, "Hallo", &[]).unwrap(),
+        ..change(1, ALEX, NOON, "")
+    });
+    let project = Entry::Change(change(1, ALEX, NOON, "Kiste"));
+    for (entry, needed) in [
+        (message, Permission::WriteChat),
+        (material, Permission::EditMaterial),
+        (page, Permission::EditWiki),
+        (project, Permission::EditProjects),
+    ] {
+        for permission in Permission::ALL {
+            let alex = person(ALEX, &[permission]);
+            let result = Server::default().receive(alex, entry.clone(), at(NOON));
+            if permission == needed {
+                assert!(result.is_ok(), "{permission:?}");
+            } else {
+                assert_eq!(result, Err(Refusal::MissingPermission(needed).into()));
+            }
+        }
+    }
+}
+
+#[test]
+fn messages_to_deleted_accounts_are_refused() {
+    let alex = person(ALEX, &[Permission::WriteChat]);
+    let write = |target| {
+        Entry::Change(ChangeContent {
+            object: crate::ChatMessage::object(Id::from_u128(3)),
+            action: crate::ChatMessage::create(target, "Hallo", &[]).unwrap(),
+            ..change(1, ALEX, NOON, "")
+        })
+    };
+    let to_kim = write(crate::ChatTarget::Person(KIM));
+    let to_all = write(crate::ChatTarget::Project(Id::from_u128(10)));
+    let send = |entry: &Entry, is_recipient_deleted| {
+        let mut server = Server {
+            is_recipient_deleted,
+            ..Server::default()
+        };
+        server.receive(alex, entry.clone(), at(NOON)).map(drop)
+    };
+    assert_eq!(send(&to_kim, false), Ok(()));
+    assert_eq!(send(&to_kim, true), Err(Refusal::RecipientDeleted.into()));
+    assert_eq!(send(&to_all, true), Ok(()));
+}
+
+#[test]
+fn author_must_be_the_signed_in_person() {
+    // Auch dann, wenn die angemeldete Person alles darf.
+    let kim = person(KIM, &Permission::ALL);
+    let entry = Entry::Change(change(1, ALEX, NOON, "Kiste"));
+    assert_eq!(
+        Server::default().receive(kim, entry, at(NOON)),
+        Err(NotAccepted::WrongAuthor)
+    );
+}
+
+#[test]
+fn server_decides_who_may_resolve_conflicts() {
+    let kim = person(KIM, &Permission::ALL);
+    let entry = Entry::Change(change(1, KIM, NOON, "Kiste"));
+    let accepted = Server::default().receive(kim, entry, at(NOON)).unwrap();
+    assert!(accepted.may_resolve);
+}
+
+#[test]
+fn time_from_the_future_is_corrected_and_the_original_stays_known() {
+    let alex = person(ALEX, &[Permission::EditProjects]);
+    let mut server = Server::default();
+    let first = Entry::Change(change(1, ALEX, NOON + HOUR, "falsche Uhr"));
+    let accepted = server.receive(alex, first.clone(), at(NOON)).unwrap();
+    assert_eq!(accepted.entry.timestamp().time(), at(NOON));
+    assert_eq!(accepted.original(), first);
+
+    // Die zweite kennt die erste noch mit der falschen Zeit und bleibt neuer.
+    let mut second = change(2, ALEX, NOON + HOUR + 1, "auch falsch");
+    second.seen.insert(Id::from_u128(1));
+    let second = server.receive(alex, Entry::Change(second), at(NOON));
+    assert!(second.unwrap().entry.timestamp() > accepted.entry.timestamp());
+    let state = server.history.object_state(CASE).unwrap();
+    let title = &state.fields[&Field::new("title")];
+    assert_eq!(title.current.id, Id::from_u128(2));
+    assert!(title.concurrent.is_empty());
+
+    // Wer danach mit richtiger Uhr schreibt, gewinnt sofort.
+    let third = Entry::Change(change(3, ALEX, NOON + 1, "richtig"));
+    server.receive(alex, third, at(NOON + 1)).unwrap();
+    let state = server.history.object_state(CASE).unwrap();
+    let title = &state.fields[&Field::new("title")];
+    assert_eq!(title.current.id, Id::from_u128(3));
+}
+
+#[test]
+fn only_the_first_decision_counts() {
+    let everything = [Permission::EditProjects, Permission::ResolveConflicts];
+    let kim = person(KIM, &everything);
+    let alex = person(ALEX, &everything);
+    let mut server = Server::default();
+    for (id, person, author) in [(1, kim, KIM), (2, alex, ALEX)] {
+        let entry = Entry::Change(change(
+            id,
+            author,
+            NOON + id as u64,
+            "x".repeat(id as usize).as_str(),
+        ));
+        server.receive(person, entry, at(NOON + HOUR)).unwrap();
+    }
+
+    let decide = |server: &Server, author: Id| {
+        let may_resolve = |change: &ChangeContent| server.may_resolve.contains(&change.id);
+        let view = ConflictView::new(&server.history, &server.decisions, &may_resolve);
+        let state = view.object(CASE).unwrap();
+        let choice = state.answer(&Answer::KeepMine, author).unwrap().remove(0);
+        let decision = view.decide(choice, at(NOON + 3 * HOUR), DEVICE, author);
+        Entry::Decision(decision.unwrap())
+    };
+    let (by_kim, by_alex) = (decide(&server, KIM), decide(&server, ALEX));
+
+    let without = person(KIM, &[Permission::EditProjects]);
+    assert_eq!(
+        server.receive(without, by_kim.clone(), at(NOON + HOUR)),
+        Err(Refusal::MissingPermission(Permission::ResolveConflicts).into())
+    );
+    // Auch bei Entscheidungen gilt keine Zeit aus der Zukunft.
+    let accepted = server.receive(kim, by_kim, at(NOON + HOUR)).unwrap();
+    assert_eq!(accepted.entry.timestamp().time(), at(NOON + HOUR));
+    assert_eq!(
+        server.receive(alex, by_alex, at(NOON + HOUR)),
+        Err(Refusal::AlreadyDecided.into())
+    );
+}
+
+/// Der Hauptserver vergisst durch ein Backup alles und bekommt es zurück.
+#[test]
+fn returned_decision_counts_unless_someone_answered_again() {
+    let everything = [Permission::EditProjects, Permission::ResolveConflicts];
+    let (kim, alex) = (person(KIM, &everything), person(ALEX, &everything));
+    let changes = |server: &mut Server, changes: &[(u128, Person)]| {
+        for (id, person) in changes {
+            let author = person.account().id();
+            let entry = change(*id, author, NOON + *id as u64, &id.to_string());
+            let entry = Entry::Change(entry);
+            server.receive(*person, entry, at(NOON + HOUR)).unwrap();
+        }
+    };
+    let decide = |server: &Server, author: Id| {
+        let may_resolve = |change: &ChangeContent| server.may_resolve.contains(&change.id);
+        let view = ConflictView::new(&server.history, &server.decisions, &may_resolve);
+        let state = view.object(CASE).unwrap();
+        let choice = state.answer(&Answer::KeepMine, author).unwrap().remove(0);
+        let decision = view.decide(choice, at(NOON + HOUR), DEVICE, author);
+        Entry::Decision(decision.unwrap())
+    };
+    let readmit_to = |server: &Server, accepted: &Accepted| {
+        let known = Known {
+            is_shared: server.is_shared,
+            is_recipient_deleted: server.is_recipient_deleted,
+            content: server.content,
+            history: &server.history,
+            decisions: &server.decisions,
+            may_resolve: &server.may_resolve,
+            latest: server.latest,
+        };
+        readmit(accepted.clone(), known)
+    };
+    let mut before = Server::default();
+    changes(&mut before, &[(1, kim), (2, alex)]);
+    let decision = decide(&before, KIM);
+    let decided = before.receive(kim, decision, at(NOON + 2 * HOUR)).unwrap();
+
+    // Inzwischen steht noch etwas zur Wahl. Eine neue Entscheidung wäre veraltet,
+    // die schon getroffene gilt trotzdem.
+    let mut after = Server::default();
+    changes(&mut after, &[(1, kim), (2, alex), (3, alex)]);
+    assert_eq!(
+        after.receive(kim, decided.original(), at(NOON + 2 * HOUR)),
+        Err(Refusal::Outdated.into())
+    );
+    assert_eq!(readmit_to(&after, &decided), Ok(decided.clone()));
+
+    let again = decide(&after, ALEX);
+    after.receive(alex, again, at(NOON + 2 * HOUR)).unwrap();
+    assert_eq!(
+        readmit_to(&after, &decided),
+        Err(Refusal::AlreadyDecided.into())
+    );
+}
+
+#[test]
+fn decision_about_something_unknown_is_outdated() {
+    let decision = Decision {
+        timestamp: Timestamp::from_parts(at(NOON), 0, DEVICE),
+        author: KIM,
+        choice: crate::Choice {
+            conflict: Id::from_u128(9),
+            object: CASE,
+            scope: crate::Scope::Deletion,
+            contenders: [Id::from_u128(1), Id::from_u128(2)].into(),
+            keep: Id::from_u128(1),
+        },
+    };
+    let kim = person(KIM, &Permission::ALL);
+    assert_eq!(
+        Server::default().receive(kim, Entry::Decision(decision), at(NOON)),
+        Err(Refusal::Outdated.into())
+    );
+}
+
+/// Die Regel gilt für jeden Eintrag zu einer Datei, die es schon gibt.
+#[test]
+fn existing_files_need_access() {
+    let editor = person(
+        KIM,
+        &[Permission::EditProjects, Permission::ResolveConflicts],
+    );
+    let sees_all = person(KIM, &[Permission::EditProjects, Permission::ViewAllFiles]);
+    let set = |id, field: &str| {
+        let mut content = change(id, KIM, NOON, "Plan.pdf");
+        content.action = Action::Set {
+            field: Field::new(field),
+            value: Value::Text("Plan.pdf".into()),
+        };
+        content
+    };
+    let mut delete = change(3, KIM, NOON, "");
+    delete.action = Action::Delete;
+    let decision = Decision {
+        timestamp: Timestamp::from_parts(at(NOON), 0, DEVICE),
+        author: KIM,
+        choice: Choice {
+            conflict: Id::from_u128(1),
+            object: CASE,
+            scope: Scope::Deletion,
+            contenders: BTreeSet::new(),
+            keep: Id::from_u128(1),
+        },
+    };
+    for field in ["file.name", "folder.name"] {
+        let mut server = Server::default();
+        // Anlegen darf jeder, der Projekte bearbeiten darf.
+        server
+            .receive(editor, Entry::Change(set(1, field)), at(NOON))
+            .unwrap();
+        // Auch ein Feld, das nicht zu Dateien gehört, ändert die Datei.
+        for entry in [
+            Entry::Change(set(2, field)),
+            Entry::Change(set(2, "title")),
+            Entry::Change(delete.clone()),
+            Entry::Decision(decision.clone()),
+        ] {
+            let refused = server.receive(editor, entry, at(NOON));
+            assert_eq!(refused, Err(Refusal::FileNotShared.into()));
+        }
+        let accepted = server.receive(sees_all, Entry::Change(set(4, field)), at(NOON));
+        assert!(accepted.is_ok());
+        server.is_shared = true;
+        for entry in [Entry::Change(set(5, field)), Entry::Change(delete.clone())] {
+            assert!(server.receive(editor, entry, at(NOON)).is_ok());
+        }
+    }
+}
+
+/// Sonst verschwände eine Aufgabe bei allen, die sie bisher sehen.
+#[test]
+fn nothing_else_turns_into_a_file() {
+    let kim = person(KIM, &[Permission::EditProjects, Permission::ViewAllFiles]);
+    let mut server = Server {
+        is_shared: true,
+        ..Server::default()
+    };
+    let task = change(1, KIM, NOON, "Aufgabe");
+    server.receive(kim, Entry::Change(task), at(NOON)).unwrap();
+    let mut hide = change(2, KIM, NOON, "");
+    hide.action = Action::Set {
+        field: Field::new("file.name"),
+        value: Value::Empty,
+    };
+    let refused = server.receive(kim, Entry::Change(hide), at(NOON));
+    assert_eq!(refused, Err(Refusal::DuplicateId.into()));
+}
+
+#[test]
+fn file_content_must_be_uploaded_or_already_visible() {
+    let editor = person(KIM, &[Permission::EditProjects]);
+    let sees_all = person(KIM, &[Permission::EditProjects, Permission::ViewAllFiles]);
+    let name = FileName::new("Plan.pdf").unwrap();
+    let content = FileContent {
+        hash: [7; 32],
+        size: 3,
+    };
+    let mut set_content = change(1, KIM, NOON, "");
+    set_content.action = FileNode::create_file(&name, None, content).remove(0);
+    assert_eq!(FileContent::of_change(&set_content), Some(content));
+
+    let missing = Err(Refusal::ContentMissing.into());
+    for (origin, person, allowed) in [
+        (ContentOrigin::Unknown, editor, false),
+        (ContentOrigin::Unknown, sees_all, false),
+        (ContentOrigin::HiddenFile, editor, false),
+        (ContentOrigin::HiddenFile, sees_all, true),
+        (ContentOrigin::Own, editor, true),
+    ] {
+        // Für eine neue Datei und für eine neue Fassung gilt dasselbe.
+        for is_new in [true, false] {
+            let mut server = Server {
+                is_shared: true,
+                ..Server::default()
+            };
+            if !is_new {
+                let mut rename = change(2, KIM, NOON, "");
+                rename.action = FileNode::create_file(&name, None, content).remove(1);
+                let renamed = server.receive(person, Entry::Change(rename), at(NOON));
+                assert!(renamed.is_ok(), "ein Name braucht keinen Inhalt");
+            }
+            server.content = origin;
+            let result = server.receive(person, Entry::Change(set_content.clone()), at(NOON));
+            if allowed {
+                assert!(result.is_ok(), "{origin:?}");
+            } else {
+                assert_eq!(result, missing, "{origin:?}");
+            }
+        }
+    }
+}

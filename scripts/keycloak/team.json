@@ -1,0 +1,69 @@
+{
+  "realm": "team",
+  "enabled": true,
+  "sslRequired": "external",
+  "roles": {
+    "realm": [{ "name": "planner" }, { "name": "planner-admin" }]
+  },
+  "clients": [
+    {
+      "clientId": "event-planner",
+      "secret": "nur-fuer-diesen-test",
+      "protocol": "openid-connect",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": [
+        "http://localhost:18081/api/oidc/callback",
+        "http://127.0.0.1:18081/api/oidc/callback"
+      ],
+      "attributes": { "pkce.code.challenge.method": "S256" },
+      "protocolMappers": [
+        {
+          "name": "Rollen im ID-Token",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "realm_access.roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "robin",
+      "enabled": true,
+      "firstName": "Robin",
+      "lastName": "Beispiel",
+      "email": "robin@example.com",
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "robins-test-passwort" }],
+      "realmRoles": ["planner", "planner-admin", "offline_access"]
+    },
+    {
+      "username": "sam",
+      "enabled": true,
+      "firstName": "Sam",
+      "lastName": "Beispiel",
+      "email": "sam@example.com",
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "sams-test-passwort" }],
+      "realmRoles": ["planner", "offline_access"]
+    },
+    {
+      "username": "alex",
+      "enabled": true,
+      "firstName": "Alex",
+      "lastName": "Beispiel",
+      "email": "alex@example.com",
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "alex-test-passwort" }],
+      "realmRoles": ["offline_access"]
+    }
+  ]
+}

@@ -1,0 +1,769 @@
+//! Prüft Hoch- und Herunterladen über echte Verbindungen.
+
+mod common;
+
+use std::time::{Duration, SystemTime};
+
+use common::{ALEX, Device, KIM, PATIENCE, Server, eventually, noise};
+use ep_core::{
+    Action, Attachment, ChangeContent, ChatMessage, ChatTarget, ConflictView, Entry, FileContent,
+    FileName, FileNode, FileVersion, Id, Permission, ProjectFiles, Refusal,
+};
+use ep_server::{Removed, clean_files};
+use ep_store::{ContentHash, FileLimits};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+};
+
+const PROJECT: Id = Id::from_u128(10);
+const FOLDER: Id = Id::from_u128(100);
+const PLAN: Id = Id::from_u128(101);
+const COPY: Id = Id::from_u128(102);
+const EDIT: &[Permission] = &[Permission::EditProjects];
+/// Der größte erlaubte Teil.
+const PART: usize = 8 * 1024 * 1024;
+const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+struct Reply {
+    status: u16,
+    head: String,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+
+    fn error(&self) -> String {
+        self.json()["error"].as_str().unwrap().to_owned()
+    }
+
+    fn header(&self, name: &str) -> Option<&str> {
+        self.head.lines().find_map(|line| {
+            let (found, value) = line.split_once(": ")?;
+            found.eq_ignore_ascii_case(name).then_some(value)
+        })
+    }
+}
+
+/// Eine angemeldete Person mit Dateien und ohne Oberfläche.
+struct Client<'a> {
+    server: &'a Server,
+    cookie: String,
+}
+
+impl<'a> Client<'a> {
+    async fn new(server: &'a Server, person: Id) -> Self {
+        let cookie = server.cookie(person).await;
+        Self { server, cookie }
+    }
+
+    fn head(&self, request: &str, headers: &str, length: usize) -> String {
+        format!(
+            "{request} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nCookie: {}\r\n\
+             {headers}Content-Length: {length}\r\n\r\n",
+            self.cookie
+        )
+    }
+
+    async fn send(&self, request: &str, headers: &str, body: &[u8]) -> Reply {
+        let stream = TcpStream::connect(self.server.socket_address()).await;
+        let (mut incoming, mut outgoing) = stream.unwrap().into_split();
+        let head = self.head(request, headers, body.len());
+        let sending = async {
+            // Lehnt der Server früh ab, nimmt er den Rest nicht mehr an.
+            let _ = outgoing.write_all(head.as_bytes()).await;
+            let _ = outgoing.write_all(body).await;
+        };
+        let mut answer = Vec::new();
+        let receiving = async {
+            let _ = incoming.read_to_end(&mut answer).await;
+        };
+        let both = async { tokio::join!(sending, receiving) };
+        tokio::time::timeout(PATIENCE, both).await.unwrap();
+        let end = answer.windows(4).position(|part| part == b"\r\n\r\n");
+        let end = end.expect("die Antwort hat Kopfzeilen");
+        let head = String::from_utf8(answer[..end].to_vec()).unwrap();
+        Reply {
+            status: head.split(' ').nth(1).unwrap().parse().unwrap(),
+            head,
+            body: answer.split_off(end + 4),
+        }
+    }
+
+    async fn begin(&self, content: FileContent) -> Reply {
+        let hash = ContentHash::from_bytes(content.hash).to_string();
+        let body = json!({ "hash": hash, "size": content.size }).to_string();
+        let headers = "Content-Type: application/json\r\n";
+        self.send("POST /api/files/upload", headers, body.as_bytes())
+            .await
+    }
+
+    async fn part(&self, content: FileContent, offset: usize, part: &[u8]) -> Reply {
+        let request = part_request(content, offset, part);
+        self.send(&request, "", part).await
+    }
+
+    /// Lädt so hoch, wie es `docs/server.md` beschreibt.
+    async fn upload(&self, bytes: &[u8]) -> FileContent {
+        let content = content(bytes);
+        let mut reply = self.begin(content).await;
+        loop {
+            assert_eq!(reply.status, 200, "{}", reply.error());
+            let progress = reply.json();
+            match progress["state"].as_str().unwrap() {
+                "complete" => return content,
+                "checking" => reply = self.begin(content).await,
+                "receiving" => {
+                    let received = progress["received"].as_u64().unwrap() as usize;
+                    let end = bytes.len().min(received + PART);
+                    reply = self.part(content, received, &bytes[received..end]).await;
+                }
+                other => panic!("{other}"),
+            }
+        }
+    }
+
+    async fn download(&self, entry: Id, headers: &str) -> Reply {
+        self.request_download("GET", entry, headers).await
+    }
+
+    async fn download_version(&self, entry: Id, version: Id, zone: &str) -> Reply {
+        let request = format!(
+            "GET /api/files/content?project={PROJECT}&entry={entry}&version={version}{zone}"
+        );
+        self.send(&request, "", b"").await
+    }
+
+    async fn attachment(&self, message: Id, number: usize) -> Reply {
+        let path = format!("/api/chat/content?message={message}&attachment={number}");
+        self.send(&format!("GET {path}"), "", b"").await
+    }
+
+    async fn request_download(&self, method: &str, entry: Id, headers: &str) -> Reply {
+        let request = format!("{method} /api/files/content?project={PROJECT}&entry={entry}");
+        self.send(&request, headers, b"").await
+    }
+}
+
+fn part_request(content: FileContent, offset: usize, part: &[u8]) -> String {
+    let hash = ContentHash::from_bytes(content.hash);
+    let checksum = ContentHash::of(part);
+    let size = content.size;
+    format!("PUT /api/files/upload?hash={hash}&size={size}&offset={offset}&checksum={checksum}")
+}
+
+fn content(bytes: &[u8]) -> FileContent {
+    FileContent {
+        hash: *ContentHash::of(bytes).as_bytes(),
+        size: bytes.len() as u64,
+    }
+}
+
+fn receiving(received: usize) -> Value {
+    json!({ "state": "receiving", "received": received, "max_part": PART })
+}
+
+fn complete() -> Value {
+    json!({ "state": "complete" })
+}
+
+/// Ein verbundenes Gerät, das Dateien in den Verlauf einträgt.
+async fn device(server: &Server, person: Id) -> Device {
+    let mut device = Device::new(server, person).await;
+    device.connect(&server.address()).await;
+    device
+}
+
+async fn add_file(device: &Device, id: Id, name: &str, content: FileContent) {
+    let name = FileName::new(name).unwrap();
+    for action in FileNode::create_file(&name, None, content) {
+        device.change(FileNode::object(PROJECT, id), action).await;
+    }
+    sent(device).await;
+}
+
+/// Wartet, bis der Server alles angenommen oder abgelehnt hat.
+async fn sent(device: &Device) {
+    eventually("der Postausgang ist leer", async || {
+        device.waiting().await.is_empty().then_some(())
+    })
+    .await;
+}
+
+async fn share_plan(server: &Server, enabled: bool) {
+    let body = json!({
+        "project": PROJECT.to_string(),
+        "entry": PLAN.to_string(),
+        "account": ALEX.to_string(),
+        "enabled": enabled,
+    });
+    let cookie = server.cookie(KIM).await;
+    let address = server.socket_address();
+    let answer = common::http(address, "PUT", "/api/files/shares", &cookie, &body).await;
+    assert_eq!(answer.status, 204, "{}", answer.body);
+}
+
+#[tokio::test]
+async fn interrupted_upload_goes_on_where_it_stopped() {
+    let mut server = Server::start(EDIT).await;
+    let bytes = noise(2 * PART + 1000, 1);
+    let content = content(&bytes);
+    {
+        let kim = Client::new(&server, KIM).await;
+        assert_eq!(kim.begin(content).await.json(), receiving(0));
+        let reply = kim.part(content, 0, &bytes[..PART]).await;
+        assert_eq!(reply.json(), receiving(PART));
+
+        // Mitten im zweiten Teil bricht die Leitung ab.
+        let part = &bytes[PART..2 * PART];
+        let mut line = TcpStream::connect(server.socket_address()).await.unwrap();
+        let head = kim.head(&part_request(content, PART, part), "", part.len());
+        line.write_all(head.as_bytes()).await.unwrap();
+        line.write_all(&part[..PART / 2]).await.unwrap();
+        drop(line);
+        assert_eq!(kim.begin(content).await.json(), receiving(PART));
+    }
+
+    server.stop().await;
+    server.restart().await;
+    let kim = Client::new(&server, KIM).await;
+    assert_eq!(kim.begin(content).await.json(), receiving(PART));
+    // Ein Teil, dessen Antwort verloren ging, oder einer von zu weit hinten.
+    for offset in [0, 2 * PART] {
+        let reply = kim.part(content, offset, &bytes[offset..offset + 10]).await;
+        assert_eq!(reply.status, 409);
+        assert!(reply.error().contains(&PART.to_string()));
+    }
+    // Auch kleinere Teile gehen.
+    let reply = kim.part(content, PART, &bytes[PART..PART + 5]).await;
+    assert_eq!(reply.json(), receiving(PART + 5));
+    kim.upload(&bytes).await;
+    assert_eq!(server.files().used(), content.size);
+
+    add_file(&device(&server, KIM).await, PLAN, "Plan.pdf", content).await;
+    let file = kim.download(PLAN, "").await;
+    assert_eq!(file.status, 200);
+    assert!(file.body == bytes);
+}
+
+#[tokio::test]
+async fn lost_answer_after_the_last_part_costs_nothing() {
+    let server = Server::start(EDIT).await;
+    let kim = Client::new(&server, KIM).await;
+    let bytes = noise(1000, 1);
+    let content = content(&bytes);
+    assert_eq!(kim.part(content, 0, &bytes[..500]).await.status, 200);
+    assert_eq!(
+        kim.part(content, 500, &bytes[500..]).await.json(),
+        complete()
+    );
+    // Noch einmal derselbe Teil. Der Server hält dafür keinen Platz frei.
+    assert_eq!(kim.part(content, 500, &bytes[500..]).await.status, 409);
+    assert_eq!(server.files().used(), 1000);
+    assert_eq!(kim.begin(content).await.json(), complete());
+    assert_eq!(server.files().used(), 1000);
+}
+
+#[tokio::test]
+async fn damaged_parts_and_files_are_not_kept() {
+    let server = Server::start(EDIT).await;
+    let kim = Client::new(&server, KIM).await;
+    let bytes = noise(1000, 1);
+    let right = content(&bytes);
+    let request = part_request(right, 0, &bytes);
+    let mut damaged = bytes.clone();
+    damaged[7] ^= 1;
+    let reply = kim.send(&request, "", &damaged).await;
+    assert_eq!(reply.status, 422);
+    assert!(reply.error().contains("noch einmal senden"));
+    assert_eq!(kim.begin(right).await.json(), receiving(0));
+
+    // Jeder Teil stimmt, aber das Ganze gehört nicht zur Prüfsumme.
+    let reply = kim.part(right, 0, &damaged).await;
+    assert_eq!(reply.status, 422);
+    assert!(reply.error().contains("von vorn"));
+    assert!(server.files().list().unwrap().is_empty());
+    assert_eq!(kim.begin(right).await.json(), receiving(0));
+    kim.upload(&bytes).await;
+
+    // Mehr als angekündigt.
+    let short = FileContent { size: 10, ..right };
+    assert_eq!(kim.part(short, 0, &bytes).await.status, 422);
+}
+
+/// Auch wer die Prüfsumme kennt, kommt an den Inhalt nicht heran.
+#[tokio::test]
+async fn checksum_alone_gives_no_access() {
+    let server = Server::start(EDIT).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let bytes = noise(1000, 1);
+    let secret = kim.upload(&bytes).await;
+    let (kims, alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
+    add_file(&kims, PLAN, "Geheim.pdf", secret).await;
+
+    let hidden = alex.download(PLAN, "").await;
+    let missing = alex.download(Id::from_u128(999), "").await;
+    assert_eq!((hidden.status, &hidden.body), (404, &missing.body));
+    assert!(!hidden.head.contains("Geheim"));
+
+    // Beim Hochladen sieht ein vorhandener Inhalt aus wie ein unbekannter.
+    let unknown = FileContent {
+        hash: [9; 32],
+        ..secret
+    };
+    let answers = [alex.begin(secret).await, alex.begin(unknown).await];
+    assert_eq!(answers[0].json(), receiving(0));
+    assert_eq!(answers[0].body, answers[1].body);
+
+    // Eine eigene neue Datei mit fremder Prüfsumme und eine neue Fassung einer
+    // eigenen Datei.
+    add_file(&alexs, COPY, "Kopie.pdf", secret).await;
+    let refused = alexs.store.refused().await.unwrap();
+    assert!(matches!(
+        refused[..],
+        [(Entry::Change(_), Refusal::ContentMissing)]
+    ));
+    let reply = alex.download(COPY, "").await;
+    assert_ne!(reply.status, 200);
+    let own = alex.upload(b"eigener Inhalt").await;
+    add_file(&alexs, COPY, "Kopie.pdf", own).await;
+    assert_eq!(alex.download(COPY, "").await.body, b"eigener Inhalt");
+    add_file(&alexs, COPY, "Kopie.pdf", secret).await;
+    assert_eq!(alexs.store.refused().await.unwrap().len(), 2);
+    assert_eq!(alex.download(COPY, "").await.body, b"eigener Inhalt");
+
+    // Mit Freigabe geht beides, danach nicht mehr.
+    share_plan(&server, true).await;
+    let shared = alex.download(PLAN, "").await;
+    assert!(shared.body == bytes && shared.head.contains("Geheim"));
+    share_plan(&server, false).await;
+    assert_eq!(alex.download(PLAN, "").await.status, 404);
+
+    // Wer den Inhalt wirklich hat, darf ihn verwenden.
+    alex.upload(&bytes).await;
+    add_file(&alexs, COPY, "Kopie.pdf", secret).await;
+    assert!(alex.download(COPY, "").await.body == bytes);
+    // Er liegt trotzdem nur einmal da, daneben die eigene frühere Fassung.
+    assert_eq!(server.files().list().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn uploading_needs_a_login_and_the_permission() {
+    let server = Server::start(&[]).await;
+    let alex = Client::new(&server, ALEX).await;
+    let nobody = Client {
+        server: &server,
+        cookie: String::new(),
+    };
+    let content = content(b"x");
+    for (client, status) in [(&alex, 403), (&nobody, 401)] {
+        assert_eq!(client.begin(content).await.status, status);
+        assert_eq!(client.part(content, 0, b"x").await.status, status);
+    }
+    assert_eq!(nobody.download(PLAN, "").await.status, 401);
+    assert_eq!(server.files().used(), 0);
+}
+
+#[tokio::test]
+async fn full_storage_and_large_files_are_explained() {
+    let mut server = Server::start(EDIT).await;
+    server
+        .restart_with(FileLimits {
+            max_file: 2_000_000,
+            max_total: 3_000_000,
+        })
+        .await;
+    let kim = Client::new(&server, KIM).await;
+    let sized = |size| FileContent {
+        hash: [1; 32],
+        size,
+    };
+    let reply = kim.begin(sized(2_000_001)).await;
+    assert_eq!(reply.status, 413);
+    assert_eq!(
+        reply.error(),
+        "Die Datei ist zu groß. Erlaubt sind höchstens 2 MB"
+    );
+    assert_eq!(kim.begin(sized(2_000_000)).await.status, 200);
+    let reply = kim.begin(sized(1_000_001)).await;
+    assert_eq!(reply.status, 507);
+    assert!(reply.error().contains("kein Platz"));
+
+    let reply = kim.part(sized(1_000_000), 0, &vec![0; PART + 1]).await;
+    assert_eq!(reply.status, 413);
+    assert!(reply.error().contains("Ein Teil"));
+    for request in [
+        "PUT /api/files/upload",
+        "PUT /api/files/upload?hash=../../x&size=1&offset=0&checksum=x",
+    ] {
+        assert_eq!(kim.send(request, "", b"x").await.status, 400);
+    }
+}
+
+/// Liefe ein Skript aus der Datei, hätte es die Rechte der Person.
+#[tokio::test]
+async fn active_files_are_only_saved_never_shown() {
+    let server = Server::start(EDIT).await;
+    let kim = Client::new(&server, KIM).await;
+    let kims = device(&server, KIM).await;
+    for name in ["Seite.html", "Logo.svg", "Ohne Endung"] {
+        let script =
+            format!("<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>{name}");
+        let content = kim.upload(script.as_bytes()).await;
+        add_file(&kims, PLAN, name, content).await;
+        let reply = kim.download(PLAN, "").await;
+        assert_eq!(reply.body, script.as_bytes());
+        let disposition = reply.header("content-disposition").unwrap();
+        assert!(disposition.starts_with("attachment; "), "{disposition}");
+        for (header, value) in [
+            ("content-type", "application/octet-stream"),
+            ("x-content-type-options", "nosniff"),
+            (
+                "content-security-policy",
+                "sandbox; default-src 'none'; frame-ancestors 'none'",
+            ),
+            ("cache-control", "no-store, no-transform"),
+        ] {
+            assert_eq!(reply.header(header), Some(value));
+        }
+    }
+}
+
+#[tokio::test]
+async fn downloads_go_on_in_parts() {
+    let server = Server::start(EDIT).await;
+    let kim = Client::new(&server, KIM).await;
+    let kims = device(&server, KIM).await;
+    let bytes = noise(200_000, 1);
+    let first = kim.upload(&bytes).await;
+    add_file(&kims, PLAN, "Plan.pdf", first).await;
+
+    let whole = kim.download(PLAN, "").await;
+    assert_eq!(whole.header("content-length"), Some("200000"));
+    assert_eq!(whole.header("accept-ranges"), Some("bytes"));
+    let etag = whole.header("etag").unwrap().to_owned();
+    let rest = format!("Range: bytes=150000-\r\nIf-Range: {etag}\r\n");
+    let part = kim.download(PLAN, &rest).await;
+    assert_eq!(part.status, 206);
+    assert_eq!(
+        part.header("content-range"),
+        Some("bytes 150000-199999/200000")
+    );
+    assert!(part.body == bytes[150_000..]);
+    let part = kim.download(PLAN, "Range: bytes=5-9\r\n").await;
+    assert_eq!(part.body, bytes[5..10]);
+    let outside = kim.download(PLAN, "Range: bytes=200000-\r\n").await;
+    assert_eq!(outside.status, 416);
+    assert_eq!(outside.header("content-range"), Some("bytes */200000"));
+
+    let head = kim.request_download("HEAD", PLAN, "").await;
+    assert_eq!((head.status, head.body.len()), (200, 0));
+    assert_eq!(head.header("content-length"), Some("200000"));
+
+    // Mit einer neuen Fassung beginnt der Download von vorn.
+    let new = noise(180_000, 2);
+    let second = kim.upload(&new).await;
+    add_file(&kims, PLAN, "Plan.pdf", second).await;
+    let again = kim.download(PLAN, &rest).await;
+    assert_eq!(again.status, 200);
+    assert!(again.body == new);
+
+    let empty = kim.upload(b"").await;
+    add_file(&kims, COPY, "Leer.txt", empty).await;
+    let reply = kim.download(COPY, "").await;
+    assert_eq!((reply.status, reply.body.len()), (200, 0));
+
+    for action in FileNode::create_folder(&FileName::new("Ordner").unwrap(), None) {
+        kims.change(FileNode::object(PROJECT, FOLDER), action).await;
+    }
+    sent(&kims).await;
+    assert_eq!(kim.download(FOLDER, "").await.status, 422);
+}
+
+#[tokio::test]
+async fn cleanup_keeps_uploads_until_they_are_used() {
+    let server = Server::start(EDIT).await;
+    let kim = Client::new(&server, KIM).await;
+    let kims = device(&server, KIM).await;
+    let clean = async |later: Duration| {
+        let now = SystemTime::now() + later;
+        clean_files(&server.store, server.files(), now)
+            .await
+            .unwrap()
+    };
+    let removed = |uploads, contents| Removed { uploads, contents };
+    let old = kim.upload(b"alte Fassung").await;
+    add_file(&kims, PLAN, "Plan.pdf", old).await;
+    let new = kim.upload(b"neue Fassung").await;
+    let unused = kim.upload(b"nie verwendet").await;
+    let started = content(b"nur angefangen");
+    assert_eq!(kim.part(started, 0, b"nur").await.status, 200);
+
+    // Zwischen dem Hochladen und dem Eintrag im Verlauf verschwindet nichts.
+    let hour = Duration::from_secs(3600);
+    assert_eq!(clean(WEEK - hour).await, removed(0, 0));
+    add_file(&kims, PLAN, "Plan.pdf", new).await;
+    assert_eq!(clean(WEEK + hour).await, removed(1, 1));
+
+    // Auch die alte Fassung gehört noch zum Verlauf.
+    let mut left = server.files().list().unwrap();
+    left.sort_unstable();
+    let mut expected = [old, new].map(|c| (ContentHash::from_bytes(c.hash), c.size));
+    expected.sort_unstable();
+    assert_eq!(left, expected);
+    assert_eq!(kim.download(PLAN, "").await.body, b"neue Fassung");
+
+    // Zu spät: Die Ablehnung nennt den Grund, danach geht es noch einmal.
+    add_file(&kims, COPY, "Spät.pdf", unused).await;
+    let refused = kims.store.refused().await.unwrap();
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].1, Refusal::ContentMissing);
+    let files = ProjectFiles::from_history(&kims.store.load().await.unwrap(), PROJECT);
+    assert!(files.nodes.contains_key(&COPY));
+    assert_eq!(kim.download(COPY, "").await.status, 503);
+    assert_eq!(kim.begin(unused).await.json(), receiving(0));
+}
+
+/// Alle Fassungen einer Datei, wie ein Gerät sie kennt, die neueste zuerst.
+async fn versions(device: &Device, id: Id) -> Vec<FileVersion> {
+    let snapshot = device.store.snapshot().await.unwrap();
+    let may_resolve = |change: &ChangeContent| snapshot.may_resolve.contains(&change.id);
+    let view = ConflictView::new(&snapshot.history, &snapshot.decisions, &may_resolve);
+    FileVersion::all(&view, FileNode::object(PROJECT, id))
+}
+
+async fn has_conflict(device: &Device, id: Id) -> bool {
+    let snapshot = device.store.snapshot().await.unwrap();
+    let may_resolve = |change: &ChangeContent| snapshot.may_resolve.contains(&change.id);
+    let view = ConflictView::new(&snapshot.history, &snapshot.decisions, &may_resolve);
+    let state = view.object(FileNode::object(PROJECT, id));
+    state.is_some_and(|state| state.conflicts().next().is_some())
+}
+
+/// Wer über zwei Fassungen entscheidet, kann jede davon prüfen.
+#[tokio::test]
+async fn both_versions_of_a_conflict_can_be_downloaded() {
+    let server = Server::start(&[Permission::EditProjects, Permission::ResolveConflicts]).await;
+    let (kim, alex) = (
+        Client::new(&server, KIM).await,
+        Client::new(&server, ALEX).await,
+    );
+    let (mut kims, mut alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
+    let first = kim.upload(b"erste Fassung").await;
+    add_file(&kims, PLAN, "Plan.html", first).await;
+    share_plan(&server, true).await;
+    eventually("Alex sieht den Plan", async || {
+        (versions(&alexs, PLAN).await.len() == 1).then_some(())
+    })
+    .await;
+
+    // Beide ändern ihn, ohne voneinander zu wissen.
+    kims.disconnect();
+    alexs.disconnect();
+    let by_kim = kim.upload(b"von Kim").await;
+    let by_alex = alex.upload(b"von Alex").await;
+    for (device, content) in [(&kims, by_kim), (&alexs, by_alex)] {
+        let name = FileName::new("Plan.html").unwrap();
+        let action = FileNode::create_file(&name, None, content).remove(0);
+        device.change(FileNode::object(PROJECT, PLAN), action).await;
+    }
+    kims.connect(&server.address()).await;
+    sent(&kims).await;
+    alexs.connect(&server.address()).await;
+    sent(&alexs).await;
+    eventually("beide sehen die Frage", async || {
+        let (one, two) = (
+            has_conflict(&kims, PLAN).await,
+            has_conflict(&alexs, PLAN).await,
+        );
+        (one && two).then_some(())
+    })
+    .await;
+
+    let later = SystemTime::now() + 2 * WEEK;
+    let removed = clean_files(&server.store, server.files(), later).await;
+    let nothing = Removed {
+        uploads: 0,
+        contents: 0,
+    };
+    assert_eq!(removed.unwrap(), nothing);
+    let known = versions(&kims, PLAN).await;
+    assert_eq!(known.len(), 3);
+    let expected = |version: &FileVersion| match version.content {
+        content if content == first => ("Kim", &b"erste Fassung"[..]),
+        content if content == by_kim => ("Kim", &b"von Kim"[..]),
+        content if content == by_alex => ("Alex", &b"von Alex"[..]),
+        _ => panic!("unbekannte Fassung"),
+    };
+    for version in &known {
+        let (author, body) = expected(version);
+        for client in [&kim, &alex] {
+            let reply = client.download_version(PLAN, version.change, "").await;
+            assert_eq!((reply.status, &reply.body[..]), (200, body));
+            // Auch eine einzelne Fassung wird nur gespeichert und nie angezeigt.
+            let name = reply.header("content-disposition").unwrap();
+            let start = format!("attachment; filename=\"Plan ({author}, 20");
+            assert!(name.starts_with(&start), "{name}");
+            assert!(name.contains(" UTC).html\""), "{name}");
+            assert_eq!(
+                reply.header("content-type"),
+                Some("application/octet-stream")
+            );
+            assert_eq!(reply.header("x-content-type-options"), Some("nosniff"));
+            let policy = reply.header("content-security-policy").unwrap();
+            assert!(policy.starts_with("sandbox; "));
+        }
+    }
+    let version = known[0].change;
+    let reply = kim
+        .download_version(PLAN, version, "&zone=Europe/Berlin")
+        .await;
+    assert_eq!(reply.status, 200);
+    assert!(!reply.header("content-disposition").unwrap().contains("UTC"));
+    let reply = kim.download_version(PLAN, version, "&zone=Nirgendwo").await;
+    assert_eq!(reply.status, 400);
+    let request = format!("GET /api/files/content?project={PROJECT}&entry={PLAN}&version=x");
+    assert_eq!(kim.send(&request, "", b"").await.status, 400);
+
+    // Auch nach dem Löschen lassen sich die Fassungen noch prüfen.
+    kims.change(FileNode::object(PROJECT, PLAN), Action::Delete)
+        .await;
+    sent(&kims).await;
+    assert_eq!(kim.download(PLAN, "").await.status, 404);
+    for client in [&kim, &alex] {
+        let reply = client.download_version(PLAN, version, "").await;
+        assert_eq!(reply.status, 200);
+    }
+}
+
+/// Die Antwort verrät nicht einmal, dass es die Fassung gibt.
+#[tokio::test]
+async fn hidden_versions_look_like_missing_ones() {
+    let server = Server::start(EDIT).await;
+    let (kim, alex) = (
+        Client::new(&server, KIM).await,
+        Client::new(&server, ALEX).await,
+    );
+    let (kims, alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
+    let secret = kim.upload(b"geheim").await;
+    add_file(&kims, PLAN, "Geheim.pdf", secret).await;
+    let own = alex.upload(b"eigener Inhalt").await;
+    add_file(&alexs, COPY, "Eigene.pdf", own).await;
+    let version = versions(&kims, PLAN).await[0].change;
+    let nothing = Id::from_u128(999);
+
+    let missing = alex.download_version(nothing, nothing, "").await;
+    assert_eq!(missing.status, 404);
+    let check_hidden = async || {
+        for (entry, version) in [
+            (PLAN, version),
+            (PLAN, nothing),
+            // Über eine eigene Datei führt auch kein Weg zur fremden Fassung.
+            (COPY, version),
+            (PROJECT, version),
+        ] {
+            let reply = alex.download_version(entry, version, "").await;
+            assert_eq!((reply.status, &reply.body), (404, &missing.body));
+            assert!(!reply.head.contains("Geheim"));
+        }
+    };
+    check_hidden().await;
+
+    share_plan(&server, true).await;
+    let reply = alex.download_version(PLAN, version, "").await;
+    assert_eq!(reply.body, b"geheim");
+    share_plan(&server, false).await;
+    check_hidden().await;
+
+    kims.change(FileNode::object(PROJECT, PLAN), Action::Delete)
+        .await;
+    sent(&kims).await;
+    check_hidden().await;
+    let reply = kim.download_version(PLAN, version, "").await;
+    assert_eq!(reply.body, b"geheim");
+
+    for action in FileNode::create_folder(&FileName::new("Ordner").unwrap(), None) {
+        kims.change(FileNode::object(PROJECT, FOLDER), action).await;
+    }
+    sent(&kims).await;
+    let reply = kim.download_version(FOLDER, version, "").await;
+    assert_eq!(reply.status, 404);
+}
+
+/// Schreibt eine Nachricht mit je einem Anhang je Inhalt.
+async fn say(device: &Device, id: Id, target: ChatTarget, contents: &[FileContent]) {
+    let attachments: Vec<_> = contents
+        .iter()
+        .map(|content| Attachment {
+            name: FileName::new("Foto.jpg").unwrap(),
+            content: *content,
+            voice: None,
+        })
+        .collect();
+    let action = ChatMessage::create(target, "", &attachments).unwrap();
+    device.change(ChatMessage::object(id), action).await;
+    sent(device).await;
+}
+
+#[tokio::test]
+async fn attachments_in_the_chat_follow_the_message() {
+    // Zum Hochladen genügt „Chatten“.
+    let server = Server::start(&[Permission::WriteChat]).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let (kims, alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
+    let [open, direct, foreign, stolen] = [201, 202, 203, 204].map(Id::from_u128);
+    let zoe = ChatTarget::Person(Id::from_u128(0x30));
+
+    let (one, two) = (alex.upload(b"eins").await, alex.upload(b"zwei").await);
+    say(&alexs, open, ChatTarget::Project(PROJECT), &[one, two]).await;
+    let reply = kim.attachment(open, 1).await;
+    assert_eq!((reply.status, reply.body.as_slice()), (200, &b"zwei"[..]));
+    let disposition = reply.header("content-disposition").unwrap();
+    assert!(disposition.starts_with("attachment; filename=\"Foto.jpg\""));
+    assert_eq!(kim.attachment(open, 2).await.status, 404);
+
+    // Direktnachrichten: nur die beiden, auch kein Admin.
+    let secret = alex.upload(b"nur wir beide").await;
+    say(&alexs, direct, ChatTarget::Person(KIM), &[secret]).await;
+    assert_eq!(kim.attachment(direct, 0).await.body, b"nur wir beide");
+    let hidden = alex.upload(b"nicht der Admin").await;
+    say(&alexs, foreign, zoe, &[hidden]).await;
+    assert_eq!(alex.attachment(foreign, 0).await.status, 200);
+    let refused = kim.attachment(foreign, 0).await;
+    let missing = kim.attachment(Id::from_u128(999), 0).await;
+    assert_eq!((refused.status, &refused.body), (404, &missing.body));
+
+    // Die Prüfsumme allein genügt nicht, auch nicht neben einem eigenen Inhalt.
+    let own = kim.upload(b"von Kim").await;
+    let mine = ChatTarget::Project(PROJECT);
+    say(&kims, stolen, mine, &[own, hidden]).await;
+    let refusals = kims.store.refused().await.unwrap();
+    assert_eq!(refusals.len(), 1);
+    assert_eq!(refusals[0].1, Refusal::ContentMissing);
+    assert_eq!(kim.attachment(stolen, 1).await.status, 404);
+
+    // Solange es die Nachricht gibt, bleibt der Inhalt liegen. Danach geht er mit
+    // der nächsten Reinigung.
+    let clean = async || {
+        let later = SystemTime::now() + 2 * WEEK;
+        clean_files(&server.store, server.files(), later)
+            .await
+            .unwrap()
+            .contents
+    };
+    assert_eq!(clean().await, 1, "nur „von Kim“ verwendet niemand");
+    assert_eq!(kim.attachment(open, 0).await.body, b"eins");
+    alexs
+        .change(ChatMessage::object(open), Action::Delete)
+        .await;
+    sent(&alexs).await;
+    assert_eq!(alex.attachment(open, 0).await.status, 404);
+    assert_eq!(clean().await, 2);
+    assert_eq!(kim.attachment(direct, 0).await.body, b"nur wir beide");
+}

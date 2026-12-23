@@ -1,0 +1,211 @@
+//! Die öffentliche Seite hinter dem Link. Sie kommt ohne JavaScript aus.
+
+use std::fmt::Write;
+
+use axum::{
+    Form,
+    extract::{Path, State, rejection::FormRejection},
+    http::{
+        HeaderMap, HeaderValue, StatusCode,
+        header::{CONTENT_RANGE, RETRY_AFTER},
+    },
+    response::{IntoResponse, Response},
+};
+use ep_core::PasswordCheck;
+use ep_sync::temp_share::{Link, limits};
+use serde::Deserialize;
+
+use super::relay::{NotAvailable, Overview};
+use crate::{
+    auth::{Password, cookie_value},
+    caldav::escape,
+    error::ApiError,
+    link_page::{page, password_form, problem_note, readable_size, reopen},
+    server::AppState,
+};
+
+const COOKIE_NAME: &str = "ep_temp_share";
+
+const NOT_FOUND: &str = "Dieser Link gilt nicht. Vielleicht ist er abgelaufen, oder das Gerät mit \
+                         der Datei ist gerade nicht verbunden. Frag am besten die Person, die ihn \
+                         dir geschickt hat.";
+
+/// Zeigt, was hinter dem Link steckt. Geladen wird erst nach einem Klick, damit
+/// Vorschauen in Messengern nichts übertragen.
+pub async fn show(
+    State(state): State<AppState>,
+    Path(link): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Ok(link) = link.parse::<Link>() else {
+        return not_available(&state, None, NotAvailable::NotFound);
+    };
+    let relay = &state.temp_shares;
+    match relay.overview(link) {
+        None => not_available(&state, None, NotAvailable::NotFound),
+        Some(overview) => {
+            let password = relay.check_access(link, access_from(&headers));
+            let is_open = !overview.needs_password || password == PasswordCheck::Correct;
+            page(StatusCode::OK, &overview_html(link, &overview, is_open, ""))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PasswordForm {
+    password: String,
+}
+
+/// Prüft das Passwort und merkt sich das Ergebnis im Browser. So lässt sich ein
+/// abgebrochener Download ohne neue Eingabe fortsetzen.
+pub async fn enter_password(
+    State(state): State<AppState>,
+    Path(link): Path<String>,
+    headers: HeaderMap,
+    form: Result<Form<PasswordForm>, FormRejection>,
+) -> Response {
+    let Ok(link) = link.parse::<Link>() else {
+        return not_available(&state, None, NotAvailable::NotFound);
+    };
+    // Was sich nicht lesen lässt, ist ein falsches Passwort.
+    let password = form.map_or(String::new(), |Form(form)| form.password);
+    match check_password(&state, link, password).await {
+        Ok(access) => {
+            let cookie = access.as_deref().map(|access| (COOKIE_NAME, access));
+            reopen(&link.path(), cookie, &headers)
+        }
+        Err(PasswordProblem::NotAvailable(reason)) => not_available(&state, Some(link), reason),
+        Err(PasswordProblem::Other(error)) => error.into_response(),
+    }
+}
+
+enum PasswordProblem {
+    NotAvailable(NotAvailable),
+    Other(ApiError),
+}
+
+impl From<NotAvailable> for PasswordProblem {
+    fn from(reason: NotAvailable) -> Self {
+        Self::NotAvailable(reason)
+    }
+}
+
+/// Liefert den Wert für das Cookie, wenn es ein Passwort gibt.
+async fn check_password(
+    state: &AppState,
+    link: Link,
+    password: String,
+) -> Result<Option<String>, PasswordProblem> {
+    let relay = &state.temp_shares;
+    let Some(gate) = relay.begin_password_attempt(link)? else {
+        return Ok(None);
+    };
+    if password.chars().count() > limits::PASSWORD {
+        return Err(NotAvailable::WrongPassword.into());
+    }
+    let is_correct = state
+        .auth
+        .matches(Password::from(password), gate.hash)
+        .await
+        .map_err(PasswordProblem::Other)?;
+    if !is_correct {
+        return Err(NotAvailable::WrongPassword.into());
+    }
+    relay.password_correct(link);
+    Ok(Some(gate.access))
+}
+
+pub fn access_from(headers: &HeaderMap) -> Option<&str> {
+    cookie_value(headers, COOKIE_NAME)
+}
+
+/// Sagt dem Empfänger, warum es nicht weitergeht.
+pub fn not_available(state: &AppState, link: Option<Link>, reason: NotAvailable) -> Response {
+    let wait_text;
+    let (status, text) = match &reason {
+        NotAvailable::NotFound => (StatusCode::NOT_FOUND, NOT_FOUND),
+        NotAvailable::PasswordRequired => (
+            StatusCode::FORBIDDEN,
+            "Für diesen Link brauchst du ein Passwort.",
+        ),
+        NotAvailable::WrongPassword => (StatusCode::FORBIDDEN, "Das Passwort ist falsch."),
+        NotAvailable::MustWait(wait) => {
+            wait_text = format!("{wait}.");
+            (StatusCode::TOO_MANY_REQUESTS, wait_text.as_str())
+        }
+        NotAvailable::TooManyDownloads => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Gerade laden schon zu viele. Bitte versuch es in ein paar Minuten noch einmal.",
+        ),
+        NotAvailable::DeviceSilent => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Das Gerät mit der Datei antwortet nicht. Bitte versuch es gleich noch einmal.",
+        ),
+        NotAvailable::Unreadable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Die Datei lässt sich auf dem Gerät nicht mehr lesen. Frag am besten die Person, die \
+             dir den Link geschickt hat.",
+        ),
+        NotAvailable::RangeNotSatisfiable { .. } => (
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            "Diesen Teil der Datei gibt es nicht. Bitte lade sie noch einmal ganz.",
+        ),
+    };
+    let asks_for_password = matches!(
+        reason,
+        NotAvailable::PasswordRequired | NotAvailable::WrongPassword
+    );
+    let overview = link
+        .filter(|_| asks_for_password)
+        .and_then(|link| Some((link, state.temp_shares.overview(link)?)));
+    let mut response = match overview {
+        Some((link, overview)) => page(status, &overview_html(link, &overview, false, text)),
+        None => page(status, &format!("<h1>Datei laden</h1>\n<p>{text}</p>\n")),
+    };
+    let headers = response.headers_mut();
+    match reason {
+        NotAvailable::MustWait(wait) => {
+            headers.insert(RETRY_AFTER, HeaderValue::from(wait.as_whole_seconds()));
+        }
+        NotAvailable::RangeNotSatisfiable { size } => {
+            let range = HeaderValue::try_from(format!("bytes */{size}"));
+            headers.insert(CONTENT_RANGE, range.expect("ist ASCII"));
+        }
+        _ => {}
+    }
+    response
+}
+
+fn overview_html(link: Link, overview: &Overview, is_open: bool, problem: &str) -> String {
+    let path = link.path();
+    let mut html = format!(
+        "<h1>{} teilt mit dir</h1>\n<ul>\n",
+        escape(&overview.sender)
+    );
+    for (number, file) in overview.files.iter().enumerate() {
+        let name = escape(&file.name);
+        let size = readable_size(file.stamp.size);
+        let button = if is_open {
+            format!("<a class=\"button\" href=\"{path}/{number}\" rel=\"nofollow\">Laden</a>")
+        } else {
+            String::new()
+        };
+        let changed = if file.has_changed {
+            "<p class=\"note\">Diese Datei wurde geändert, seit sie geteilt wird. Ein \
+             abgebrochener Download beginnt von vorn.</p>"
+        } else {
+            ""
+        };
+        writeln!(
+            html,
+            "<li><div><b>{name}</b><span>{size}</span></div>{button}{changed}</li>"
+        )
+        .expect("Schreiben in einen String gelingt immer");
+    }
+    html.push_str("</ul>\n");
+    html.push_str(&problem_note(problem));
+    if !is_open {
+        html.push_str(&password_form(&path));
+    }
+    html
+}

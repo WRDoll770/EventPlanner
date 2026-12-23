@@ -1,6 +1,7 @@
 //! Einlesen von .gdtf (DIN SPEC 15800) und .mvr (DIN SPEC 15801).
 use crate::dmx::{SLOTS, parse_address};
 use crate::model::*;
+use crate::wiring::{self, Device, Link};
 use roxmltree::Node as Xml;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,6 +9,19 @@ use std::io::{Cursor, Read};
 
 /// Obergrenze je entpackter Datei, schützt vor Zip-Bomben.
 const MAX_FILE: u64 = 64 << 20;
+/// Vorgabewert der Norm für `Beam/PowerConsumption`. Manche Programme schreiben ihn aus, obwohl niemand etwas
+/// angegeben hat. Auch `LampType` hilft nicht beim Unterscheiden, er ist dann oft ebenso falsch.
+const DEFAULT_LAMP_WATTS: f64 = 1000.0;
+/// Grenzen für Anschlüsse je Gerät, damit eine verfälschte Datei nicht den Speicher füllt.
+const MAX_WIRINGS: usize = 10_000;
+const MAX_DEPTH: usize = 40;
+/// Längster erlaubter Name einer Geometrie, in Bytes. Sonst füllen wenige lange Namen den Speicher.
+const MAX_NAME: usize = 255;
+/// So viele Schritte darf das Zählen der Kanäle je Datei dauern. Übliche Dateien brauchen einige Tausend. Verweise
+/// lassen sich aber so schachteln, dass eine kleine Datei Milliarden davon verlangt.
+const MAX_STEPS: u64 = 5_000_000;
+/// So viele Angaben darf ein Element haben. `roxmltree` vergleicht jede mit jeder und bräuchte sonst Minuten.
+const MAX_ATTRIBUTES: usize = 1000;
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct Mode {
@@ -24,26 +38,70 @@ pub struct Mode {
 pub struct Gdtf {
     pub name: String,
     pub manufacturer: String,
+    /// `FixtureTypeID`, wie sie in der Datei steht. Alle Fassungen eines Geräts sollen dieselbe haben.
+    pub fixture_type_id: String,
+    /// Beschreibung der neuesten `Revision`. Leer, wenn es keine gibt.
+    pub revision: String,
     pub modes: Vec<Mode>,
+    /// Anschlüsse, auf die Kabelverbindungen im MVR verweisen.
+    pub wiring: Vec<Wiring>,
+}
+/// Ein `WiringObject` mit den Angaben, die für Kabel zählen.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct Wiring {
+    /// Pfad ab der Geometrieliste, Namen mit Punkt getrennt.
+    pub path: String,
+    /// `SignalType`, etwa "DMX512" oder "Power".
+    pub signal: String,
+    /// `ComponentType`, etwa "Input" oder "Output".
+    pub component: String,
+}
+impl Wiring {
+    pub fn name(&self) -> &str {
+        self.path.rsplit('.').next().unwrap_or(&self.path)
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Import {
     pub types: Vec<FixtureType>,
     pub fixtures: Vec<Fixture>,
+    /// Nodes, Splitter und Pulte, an denen übernommene Linien beginnen.
+    pub nodes: Vec<Node>,
+    /// Aus Kabelverbindungen. Beginnt eine Kette ohne Node, ist `Line::node` leer.
+    pub lines: Vec<Line>,
+    pub skipped_connections: Vec<Skipped>,
     pub notes: Vec<String>,
+}
+/// Eine Kabelverbindung, die nicht übernommen wurde.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct Skipped {
+    pub from: String,
+    /// Name des Ziels. Fehlt es in der Datei, steht hier seine Kennung.
+    pub to: String,
+    pub reason: String,
 }
 
 fn open(bytes: &[u8]) -> Result<zip::ZipArchive<Cursor<&[u8]>>, String> {
     zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|_| "Die Datei ist kein lesbares ZIP-Archiv".to_string())
 }
+/// Name zum Vergleichen: Groß- und Kleinschreibung und Leerzeichen am Rand oder vor der Endung zählen nicht.
+fn file_key(name: &str) -> String {
+    let name = name.trim().to_lowercase();
+    match name.strip_suffix(".gdtf") {
+        Some(stem) => format!("{}.gdtf", stem.trim_end()),
+        None => name,
+    }
+}
 fn read(z: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<Vec<u8>, String> {
     let real = z
         .file_names()
         .filter_map(Result::ok)
-        .find(|n| n.eq_ignore_ascii_case(name))
         .map(|n| n.into_owned())
+        .filter(|n| file_key(n) == file_key(name))
+        // Bei mehreren ähnlichen Namen gewinnt der genau gleiche.
+        .max_by_key(|n| n.eq_ignore_ascii_case(name))
         .ok_or(format!("{name} fehlt im Archiv"))?;
     let f = z.by_name(&real).map_err(|e| format!("{name}: {e}"))?;
     let mut v = vec![];
@@ -95,14 +153,29 @@ struct Walk {
     cos: Option<f64>,
     lamp: f64,
     lamp_n: u32,
+    /// Mindestens eine Lichtquelle hat nur den Vorgabewert der Norm.
+    lamp_default: bool,
     visits: u32,
+    /// Verbleibende Schritte für die ganze Datei, siehe [`MAX_STEPS`].
+    steps: u64,
     /// Zu groß oder zu tief verschachtelt, die Summen sind unvollständig.
     cut: bool,
 }
 
+impl Walk {
+    /// Verbraucht Schritte. `false`, wenn keine mehr übrig sind.
+    fn spend(&mut self, steps: usize) -> bool {
+        let left = self.steps.checked_sub(steps as u64);
+        self.steps = left.unwrap_or(0);
+        self.cut |= left.is_none();
+        left.is_some()
+    }
+}
+
 fn walk(top: &BTreeMap<&str, Xml>, g: Xml, ctx: &Ctx, depth: u32, w: &mut Walk) {
     w.visits += 1;
-    if depth > 40 || w.visits > 50_000 {
+    let steps = 1 + g.attributes().len() + ctx.offsets.len();
+    if depth > 40 || w.visits > 50_000 || !w.spend(steps) {
         w.cut = true;
         return;
     }
@@ -115,6 +188,7 @@ fn walk(top: &BTreeMap<&str, Xml>, g: Xml, ctx: &Ctx, depth: u32, w: &mut Walk) 
             if let Some(p) = num(g, "PowerConsumption") {
                 w.lamp += p.max(0.0);
                 w.lamp_n += 1;
+                w.lamp_default |= p == DEFAULT_LAMP_WATTS;
             }
         }
         "WiringObject" if g.attribute("ComponentType") == Some("Consumer") => {
@@ -135,7 +209,13 @@ fn walk(top: &BTreeMap<&str, Xml>, g: Xml, ctx: &Ctx, depth: u32, w: &mut Walk) 
                 referenced: true,
                 ..Default::default()
             };
-            for b in g.children().filter(|c| c.has_tag_name("Break")) {
+            for b in g.children() {
+                if !w.spend(1) {
+                    return;
+                }
+                if !b.has_tag_name("Break") {
+                    continue;
+                }
                 let brk = b
                     .attribute("DMXBreak")
                     .and_then(|v| v.parse().ok())
@@ -153,22 +233,66 @@ fn walk(top: &BTreeMap<&str, Xml>, g: Xml, ctx: &Ctx, depth: u32, w: &mut Walk) 
         }
         _ => {}
     }
-    for c in g
-        .children()
-        .filter(|c| c.is_element() && c.attribute("Name").is_some())
-    {
-        walk(top, c, ctx, depth + 1, w);
+    for c in g.children() {
+        if !w.spend(1) {
+            return;
+        }
+        if c.is_element() && c.attribute("Name").is_some() {
+            walk(top, c, ctx, depth + 1, w);
+        }
     }
+}
+
+fn wirings(geometries: Xml) -> Vec<Wiring> {
+    let mut v = vec![];
+    for w in geometries
+        .descendants()
+        .filter(|n| n.has_tag_name("WiringObject"))
+    {
+        let mut path: Vec<&str> = w
+            .ancestors()
+            .take_while(|n| *n != geometries)
+            .take(MAX_DEPTH + 1)
+            .filter_map(|n| n.attribute("Name"))
+            .collect();
+        if v.len() >= MAX_WIRINGS {
+            break;
+        }
+        if path.len() > MAX_DEPTH {
+            continue;
+        }
+        path.reverse();
+        v.push(Wiring {
+            path: path.join("."),
+            signal: w.attribute("SignalType").unwrap_or("").into(),
+            component: w.attribute("ComponentType").unwrap_or("").into(),
+        });
+    }
+    v
 }
 
 /// Liest description.xml. Fehlende Angaben bleiben leer; der Vorgabewert 1000 W der Norm wird nicht übernommen.
 pub fn gdtf_xml(xml: &str) -> Result<Gdtf, String> {
+    // `<` steht in XML nie in einem Wert, und jede Angabe braucht ein Gleichheitszeichen.
+    let attributes = |element: &str| element.bytes().filter(|b| *b == b'=').count();
+    if xml.split('<').any(|e| attributes(e) > MAX_ATTRIBUTES) {
+        return Err("description.xml: ein Element hat zu viele Angaben".into());
+    }
     let doc = roxmltree::Document::parse(xml).map_err(|e| format!("description.xml: {e}"))?;
     let ft = doc
         .root_element()
         .children()
         .find(|n| n.has_tag_name("FixtureType"))
         .ok_or("description.xml: FixtureType fehlt")?;
+    let too_long = |n: Xml| {
+        let names = [n.attribute("Name"), n.attribute("Geometry")];
+        names.into_iter().flatten().any(|n| n.len() > MAX_NAME)
+    };
+    if ft.descendants().any(too_long) {
+        return Err(format!(
+            "description.xml: ein Name ist länger als {MAX_NAME} Bytes"
+        ));
+    }
     let mut g = Gdtf {
         name: [ft.attribute("LongName"), ft.attribute("Name")]
             .into_iter()
@@ -178,7 +302,19 @@ pub fn gdtf_xml(xml: &str) -> Result<Gdtf, String> {
             .trim()
             .into(),
         manufacturer: ft.attribute("Manufacturer").unwrap_or("").trim().into(),
+        fixture_type_id: ft.attribute("FixtureTypeID").unwrap_or("").trim().into(),
+        revision: child(ft, "Revisions")
+            .iter()
+            .flat_map(|n| n.children())
+            .filter(|n| n.has_tag_name("Revision"))
+            // Das Datum beginnt mit dem Jahr und sortiert deshalb als Text richtig.
+            .max_by_key(|n| n.attribute("Date").unwrap_or("").trim())
+            .and_then(|n| n.attribute("Text"))
+            .unwrap_or("")
+            .trim()
+            .into(),
         modes: vec![],
+        wiring: child(ft, "Geometries").map(wirings).unwrap_or_default(),
     };
     if let Some(n) = ft.attribute("Name").filter(|n| !n.trim().is_empty()) {
         g.name = n.trim().into();
@@ -191,12 +327,16 @@ pub fn gdtf_xml(xml: &str) -> Result<Gdtf, String> {
                 .collect()
         })
         .unwrap_or_default();
+    let mut steps = MAX_STEPS;
     for m in child(ft, "DMXModes")
         .iter()
         .flat_map(|n| n.children())
         .filter(|n| n.has_tag_name("DMXMode"))
     {
-        let mut w = Walk::default();
+        let mut w = Walk {
+            steps,
+            ..Default::default()
+        };
         if let Some(root) = m.attribute("Geometry").and_then(|n| top.get(n)) {
             walk(&top, *root, &Ctx::default(), 0, &mut w);
         }
@@ -227,9 +367,14 @@ pub fn gdtf_xml(xml: &str) -> Result<Gdtf, String> {
             };
             let b = c.attribute("DMXBreak").unwrap_or("1");
             let direct = [Ctx::default()];
+            let geometry = c.attribute("Geometry").unwrap_or("");
+            let count = w.seen.get(geometry).map_or(1, Vec::len);
+            if !w.spend(count) {
+                break;
+            }
             let ctxs = w
                 .seen
-                .get(c.attribute("Geometry").unwrap_or(""))
+                .get(geometry)
                 .map(|v| v.as_slice())
                 .unwrap_or(&direct);
             for x in ctxs {
@@ -249,6 +394,7 @@ pub fn gdtf_xml(xml: &str) -> Result<Gdtf, String> {
                 *e = (*e).max(end);
             }
         }
+        steps = w.steps;
         mode.incomplete = w.cut;
         if w.cut {
             // Eine Teilsumme wäre zu klein und sähe trotzdem gültig aus.
@@ -256,6 +402,9 @@ pub fn gdtf_xml(xml: &str) -> Result<Gdtf, String> {
             mode.watts = Some(w.consumer);
             mode.watts_source = "gdtf".into();
             mode.cos_phi = w.cos;
+        } else if w.lamp_default {
+            // Auch gemischt mit echten Angaben wäre die Summe falsch.
+            mode.watts_source = "gdtf-vorgabe".into();
         } else if w.lamp_n > 0 && w.lamp > 0.0 {
             mode.watts = Some(w.lamp);
             mode.watts_source = "gdtf-lampe".into();
@@ -266,7 +415,11 @@ pub fn gdtf_xml(xml: &str) -> Result<Gdtf, String> {
 }
 pub fn gdtf(bytes: &[u8]) -> Result<Gdtf, String> {
     let mut z = open(bytes)?;
-    gdtf_xml(&text(read(&mut z, "description.xml")?))
+    gdtf_description(read(&mut z, "description.xml")?)
+}
+/// Wie [`gdtf_xml`], nimmt aber den Inhalt der Datei, wie er im Archiv steht.
+pub fn gdtf_description(content: Vec<u8>) -> Result<Gdtf, String> {
+    gdtf_xml(&text(content))
 }
 
 fn to_type(id: String, g: &Gdtf, m: &Mode) -> FixtureType {
@@ -287,6 +440,7 @@ fn to_type(id: String, g: &Gdtf, m: &Mode) -> FixtureType {
         cos_phi: m.cos_phi,
         channels: m.breaks.values().copied().collect(),
         watts_source: m.watts_source.clone(),
+        ..Default::default()
     }
 }
 /// Eine .gdtf-Datei ergibt einen Gerätetyp je DMX-Modus.
@@ -344,6 +498,11 @@ fn mul(a: &M, p: &M) -> M {
     })
 }
 
+/// Position in Metern, auf Millimeter gerundet.
+fn metres(m: &M) -> [f64; 3] {
+    m[3].map(|v| v.round() / 1000.0)
+}
+
 struct Mvr<'z> {
     z: zip::ZipArchive<Cursor<&'z [u8]>>,
     gdtf: BTreeMap<String, Option<Gdtf>>,
@@ -352,7 +511,9 @@ struct Mvr<'z> {
     missing: BTreeSet<String>,
     bad_mode: BTreeSet<String>,
     unpatched: usize,
-    connections: usize,
+    unplaced: usize,
+    devices: Vec<Device>,
+    specs: Vec<String>,
     ids: BTreeSet<String>,
 }
 const DEVICES: [&str; 6] = [
@@ -376,12 +537,83 @@ impl Mvr<'_> {
             let m = mul(&m, parent);
             let tag = o.tag_name().name();
             if DEVICES.contains(&tag) {
+                let before = self.out.fixtures.len();
                 self.device(o, tag, &m);
+                self.remember(o, &m, before);
             }
             if let Some(c) = child(o, "ChildList") {
                 self.list(c, &m, depth + 1);
             }
         }
+    }
+    /// Merkt sich das Objekt für die Kabelverbindungen. `before` ist die Zahl der Geräte davor.
+    fn remember(&mut self, o: Xml, m: &M, before: usize) {
+        self.specs.push(txt(o, "GDTFSpec"));
+        self.devices.push(Device {
+            uuid: o.attribute("uuid").unwrap_or("").trim().to_lowercase(),
+            name: o.attribute("name").unwrap_or("").trim().into(),
+            gdtf: None,
+            position: metres(m),
+            fixture: (self.out.fixtures.len() > before).then_some(before),
+            links: child(o, "Connections")
+                .iter()
+                .flat_map(|c| c.children())
+                .filter(|n| n.has_tag_name("Connection"))
+                .map(|c| {
+                    let get = |a| c.attribute(a).unwrap_or("").trim().to_string();
+                    Link {
+                        own: get("own"),
+                        other: get("other"),
+                        to: get("toObject").to_lowercase(),
+                    }
+                })
+                .collect(),
+        });
+    }
+    fn connect(&mut self) {
+        let linked: BTreeSet<String> = self
+            .devices
+            .iter()
+            .flat_map(|d| d.links.iter().map(|l| l.to.clone()))
+            .collect();
+        if linked.is_empty() {
+            return;
+        }
+        let (mut gdtfs, mut known) = (vec![], BTreeMap::new());
+        for i in 0..self.devices.len() {
+            let d = &self.devices[i];
+            if d.links.is_empty() && !linked.contains(&d.uuid) {
+                continue;
+            }
+            let spec = self.specs[i].clone();
+            self.load(&spec);
+            let key = spec.to_lowercase();
+            if let Some(Some(g)) = self.gdtf.get(&key) {
+                self.devices[i].gdtf = Some(*known.entry(key).or_insert_with(|| {
+                    gdtfs.push(g.clone());
+                    gdtfs.len() - 1
+                }));
+            }
+        }
+        wiring::connect(&self.devices, &gdtfs, &mut self.out);
+    }
+    /// Liest eine GDTF-Datei aus dem Archiv, jede nur einmal.
+    fn load(&mut self, spec: &str) {
+        let key = spec.to_lowercase();
+        if self.gdtf.contains_key(&key) {
+            return;
+        }
+        let file = if key.ends_with(".gdtf") {
+            spec.to_string()
+        } else {
+            format!("{spec}.gdtf")
+        };
+        let g = if spec.is_empty() {
+            None
+        } else {
+            read(&mut self.z, &file).and_then(|b| gdtf(&b)).ok()
+        };
+        self.gdtf.insert(key, g);
     }
     fn type_for(&mut self, spec: &str, mode: &str, name: &str) -> usize {
         let key = (spec.to_lowercase(), mode.to_string());
@@ -389,24 +621,14 @@ impl Mvr<'_> {
             return i;
         }
         if !self.gdtf.contains_key(&key.0) {
-            let file = if key.0.ends_with(".gdtf") {
-                spec.to_string()
-            } else {
-                format!("{spec}.gdtf")
-            };
-            let g = if spec.is_empty() {
-                None
-            } else {
-                read(&mut self.z, &file).and_then(|b| gdtf(&b)).ok()
-            };
-            if g.is_none() {
+            self.load(spec);
+            if self.gdtf[&key.0].is_none() {
                 self.missing.insert(if spec.is_empty() {
                     name.to_string()
                 } else {
                     spec.to_string()
                 });
             }
-            self.gdtf.insert(key.0.clone(), g);
         }
         let id = format!("{spec}|{mode}");
         let t = match &self.gdtf[&key.0] {
@@ -475,13 +697,11 @@ impl Mvr<'_> {
         if tag != "Fixture" && (spec.is_empty() || !addr.values().any(|a| a.is_some())) {
             return;
         }
-        self.connections += child(o, "Connections").map_or(0, |c| {
-            c.children()
-                .filter(|n| n.has_tag_name("Connection"))
-                .count()
-        });
         let name = o.attribute("name").unwrap_or("").trim().to_string();
         let ti = self.type_for(&spec, &txt(o, "GDTFMode"), &name);
+        if child(o, "Matrix").is_none() && m[3] == [0.0; 3] {
+            self.unplaced += 1;
+        }
         let zero = addr.contains_key(&0);
         // MVR zählt Breaks ab 0, GDTF ab 1. Manche Programme schreiben auch im MVR ab 1.
         let breaks: Vec<u32> = self
@@ -518,7 +738,7 @@ impl Mvr<'_> {
             .find(|s| !s.is_empty() && s != "0")
             .unwrap_or_default();
         let t = &self.out.types[ti];
-        let r = |v: f64| (v / 1000.0 * 1000.0).round() / 1000.0;
+        let [x, y, z] = metres(m);
         self.out.fixtures.push(Fixture {
             id,
             name: if name.is_empty() {
@@ -528,9 +748,9 @@ impl Mvr<'_> {
             },
             fid,
             type_id: t.id.clone(),
-            x: r(m[3][0]),
-            y: r(m[3][1]),
-            z: r(m[3][2]),
+            x,
+            y,
+            z,
             patch,
             shared_address: o
                 .attribute("multipatch")
@@ -556,7 +776,9 @@ pub fn import_mvr(bytes: &[u8]) -> Result<Import, String> {
         missing: BTreeSet::new(),
         bad_mode: BTreeSet::new(),
         unpatched: 0,
-        connections: 0,
+        unplaced: 0,
+        devices: vec![],
+        specs: vec![],
         ids: BTreeSet::new(),
     };
     for l in layers.children().filter(|n| n.has_tag_name("Layer")) {
@@ -577,6 +799,7 @@ pub fn import_mvr(bytes: &[u8]) -> Result<Import, String> {
             f.shared_address = true;
         }
     }
+    m.connect();
     let join = |s: &BTreeSet<String>| {
         s.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
             + if s.len() > 5 { " …" } else { "" }
@@ -600,11 +823,26 @@ pub fn import_mvr(bytes: &[u8]) -> Result<Import, String> {
             devices(m.unpatched)
         ));
     }
-    if m.connections > 0 {
+    if m.unplaced > 0 {
         r.notes.push(format!(
-            "{} Kabelverbindungen aus dem MVR wurden nicht übernommen",
-            m.connections
+            "{} ohne Position im MVR, Abstände und Wege stimmen dafür nicht",
+            devices(m.unplaced)
         ));
+    }
+    let loose = r.lines.iter().filter(|l| l.node.is_empty()).count();
+    if loose > 0 {
+        r.notes.push(format!(
+            "DMX-Linien ohne eingezeichneten Node, bitte zuordnen: {loose} von {}",
+            r.lines.len()
+        ));
+    }
+    let mut reasons: BTreeMap<&str, usize> = BTreeMap::new();
+    for s in &r.skipped_connections {
+        *reasons.entry(&s.reason).or_default() += 1;
+    }
+    for (reason, n) in reasons {
+        r.notes
+            .push(format!("Kabelverbindungen nicht übernommen: {n}, {reason}"));
     }
     if r.fixtures.is_empty() {
         r.notes.push("Im MVR stehen keine Geräte".into());
@@ -631,13 +869,15 @@ fn power_note(r: &mut Import) {
             r.types.len()
         ));
     }
-    if r.types
+    let default = r
+        .types
         .iter()
-        .any(|t| t.watts_source == "gdtf-lampe" && t.watts == Some(1000.0))
-    {
-        r.notes.push(
-            "1000 W ist der Vorgabewert der GDTF-Norm, diese Angabe bitte am Typenschild prüfen"
-                .into(),
-        );
+        .filter(|t| t.watts_source == "gdtf-vorgabe")
+        .count();
+    if default > 0 {
+        r.notes.push(format!(
+            "Gerätetypen nur mit dem Vorgabewert der GDTF-Norm (1000 W je Lichtquelle), er wurde nicht übernommen: {default} von {}",
+            r.types.len()
+        ));
     }
 }

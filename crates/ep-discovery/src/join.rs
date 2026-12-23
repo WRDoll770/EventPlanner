@@ -1,0 +1,134 @@
+//! Die Seite des Geräts: prüft den PC und tritt bei.
+
+use std::{error::Error, fmt, io, net::SocketAddr, time::Duration};
+
+use ep_core::{PassRejected, WallTime};
+use ep_sync::{
+    PassError, PublicKey, SecretKey, SignedPass, frame,
+    join::{Answer, Hello, MAX_MESSAGE, VERSIONS},
+};
+use tokio::{net::TcpStream, time::timeout};
+use tokio_rustls::client::TlsStream;
+
+use crate::{CheckError, Identity, IdentityError, host::WAITING_EVERY, link};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Hört das Gerät so lange nichts, ist die Verbindung abgerissen.
+const SILENCE: Duration = Duration::from_secs(3 * WAITING_EVERY.as_secs());
+
+/// Die Verbindung zum temporären Server nach dem Beitritt.
+pub type PcStream = TlsStream<TcpStream>;
+
+/// Tritt dem temporären Server unter `address` bei. Endet erst, wenn dort der lokale
+/// Admin entschieden hat. Abbrechen ist jederzeit möglich, die Anfrage bleibt dann
+/// beim PC stehen.
+///
+/// - `pass` ist der eigene Ausweis, unterschrieben von einem der `main_servers`. Er
+///   nennt den PC, und nur diesem zeigt ihn das Gerät.
+/// - `ask` sagt, ob die Person beitreten möchte. Beim Wiederverbinden ohne ihr Zutun
+///   gehört hier `false` hin, sonst fragt ein abgelehntes Gerät endlos weiter.
+/// - `waiting` wird aufgerufen, sobald die Anfrage beim lokalen Admin liegt.
+pub async fn join(
+    address: SocketAddr,
+    device: &SecretKey,
+    pass: &SignedPass,
+    main_servers: &[PublicKey],
+    now: WallTime,
+    ask: bool,
+    waiting: impl FnOnce(),
+) -> Result<PcStream, JoinFailed> {
+    let own = pass.open_from(main_servers).map_err(JoinFailed::BadPass)?;
+    own.check_holder(device.public().into(), now)
+        .map_err(JoinFailed::Pass)?;
+    let pc = own.temp_server.as_ref().map(|pc| pc.key);
+    let pc = pc
+        .and_then(|key| PublicKey::from_bytes(&key.0))
+        .ok_or(JoinFailed::Pass(PassRejected::NotTempServer))?;
+    let identity = Identity::from_secret_key(device).map_err(JoinFailed::Identity)?;
+
+    let hello = Hello {
+        versions: VERSIONS.to_vec(),
+        pass: pass.clone(),
+        ask,
+    };
+    let greeting = async {
+        let mut stream = link::connect(address, &identity, pc)
+            .await
+            .map_err(JoinFailed::Connect)?;
+        frame::write(&mut stream, &hello.to_json(), MAX_MESSAGE)
+            .await
+            .map_err(JoinFailed::Lost)?;
+        Ok(stream)
+    };
+    let mut stream = timeout(CONNECT_TIMEOUT, greeting)
+        .await
+        .map_err(|late| JoinFailed::Connect(CheckError::Unreachable(late.into())))??;
+
+    let mut waiting = Some(waiting);
+    loop {
+        let answer = timeout(SILENCE, frame::read(&mut stream, MAX_MESSAGE))
+            .await
+            .map_err(|late| JoinFailed::Lost(late.into()))?
+            .map_err(JoinFailed::Lost)?;
+        let answer = Answer::from_json(&answer)
+            .map_err(|error| JoinFailed::Lost(io::Error::other(error)))?;
+        match answer {
+            Answer::Waiting => {
+                if let Some(waiting) = waiting.take() {
+                    waiting();
+                }
+            }
+            Answer::Accepted { version } if VERSIONS.contains(&version) => return Ok(stream),
+            Answer::Accepted { .. } => return Err(JoinFailed::Refused(Answer::Version)),
+            refused => return Err(JoinFailed::Refused(refused)),
+        }
+    }
+}
+
+/// Warum das Gerät nicht beitreten konnte.
+#[derive(Debug)]
+pub enum JoinFailed {
+    /// Der eigene Ausweis ist unbrauchbar. Neue gibt nur der Hauptserver aus.
+    BadPass(PassError),
+    /// Der eigene Ausweis gilt nicht mehr oder nennt keinen PC.
+    Pass(PassRejected),
+    Identity(IdentityError),
+    /// Unter der Adresse antwortet nicht der festgelegte PC.
+    Connect(CheckError),
+    /// Der PC hat abgelehnt.
+    Refused(Answer),
+    /// Die Verbindung riss ab, bevor eine Entscheidung kam.
+    Lost(io::Error),
+}
+
+impl fmt::Display for JoinFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadPass(error) => error.fmt(f),
+            Self::Pass(error) => error.fmt(f),
+            Self::Identity(error) => error.fmt(f),
+            Self::Connect(error) => write!(f, "Temporärer Server: {error}"),
+            Self::Refused(answer) => f.write_str(match answer {
+                Answer::Rejected => "Deine Anfrage wurde abgelehnt",
+                Answer::Blocked => "Dieses Gerät ist am temporären Server gesperrt",
+                Answer::NotAsked => "Bitte frag beim temporären Server neu an",
+                Answer::Version => {
+                    "App und temporärer Server passen nicht zusammen. Bitte beide aktualisieren"
+                }
+                Answer::BadPass => {
+                    "Der temporäre Server erkennt den Ausweis dieses Geräts nicht an"
+                }
+                Answer::PassExpired => {
+                    "Dieses Gerät war zu lange nicht mit dem Hauptserver verbunden. \
+                     Sein Ausweis ist abgelaufen"
+                }
+                Answer::Waiting | Answer::Accepted { .. } | Answer::Unknown => {
+                    "Der temporäre Server hat die Verbindung abgelehnt"
+                }
+            }),
+            Self::Lost(_) => f.write_str("Die Verbindung zum temporären Server ist abgerissen"),
+        }
+    }
+}
+
+impl Error for JoinFailed {}

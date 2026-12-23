@@ -1,0 +1,330 @@
+//! Spricht mit der Desktop-App (`ep-app`), in deren Fenster die Seite läuft.
+
+use std::{collections::BTreeSet, time::Duration};
+
+use ep_core::{Action, Choice, Decision, Id, ObjectRef, Rejected};
+use ep_json::{
+    Account, Answer, DecideRequest, DecisionEntry, Snapshot, SyncState, WriteRequest, decode,
+    decode_decision, encode_decision,
+};
+pub use ep_json::{
+    DeviceDecision, Link, LocalDevice, LocalDeviceState, Overview, Place, ServerAnswer,
+    ServerRequest, TempServer, TempServerState,
+};
+use ep_sync::temp_share::{self, ChosenFiles, ShareOverview, millis};
+use js_sys::{ArrayBuffer, Function, JSON, Object, Promise, Reflect, Uint8Array};
+use serde::de::DeserializeOwned;
+use serde_json::{Value as Json, json};
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
+
+use crate::{
+    StoreError,
+    store::{decode_all, local_time},
+};
+
+/// Läuft die Seite in der Desktop-App statt im Browser?
+pub fn is_desktop_app() -> bool {
+    api().is_some()
+}
+
+/// Was Tauri der Seite zum Aufrufen der App bereitstellt.
+fn api() -> Option<JsValue> {
+    let window = web_sys::window()?;
+    let tauri = Reflect::get(&window, &"__TAURI__".into()).ok()?;
+    let core = Reflect::get(&tauri, &"core".into()).ok()?;
+    (!core.is_undefined()).then_some(core)
+}
+
+/// Wartet, bis sich seit der Übersicht mit der Nummer `seen` etwas geändert hat.
+/// Bei 0 kommt die Antwort sofort.
+pub async fn overview(seen: u64) -> Result<Overview, StoreError> {
+    call("overview", json!({ "seen": seen })).await
+}
+
+/// Merkt sich die Adresse eines Servers. `None` heißt: ohne Server arbeiten.
+pub async fn connect(address: Option<&str>) -> Result<(), StoreError> {
+    call("connect", json!({ "address": address })).await
+}
+
+/// Stellt eine Anfrage an den Server.
+pub async fn request(request: &ServerRequest) -> Result<ServerAnswer, StoreError> {
+    call("request", json!({ "request": request })).await
+}
+
+/// Öffnet den Browser des Systems zum Anmelden und wartet, bis die Person fertig
+/// ist. `false` heißt, dass der Versuch abgebrochen oder ersetzt wurde.
+pub async fn sign_in_with_browser() -> Result<bool, StoreError> {
+    call("sign_in_with_browser", json!({})).await
+}
+
+/// Zeigt eine Benachrichtigung des Betriebssystems und wartet, bis sie weg ist.
+/// `true` heißt, die Person hat sie angeklickt.
+pub async fn show_notification(title: &str, text: &str) -> Result<bool, StoreError> {
+    call("show_notification", json!({ "title": title, "text": text })).await
+}
+
+/// Schickt rohe Bytes an den Server.
+pub async fn send_bytes(path: &str, bytes: &Uint8Array) -> Result<ServerAnswer, StoreError> {
+    // Der Körper der Anfrage sind die Bytes, darum steht der Pfad daneben.
+    let headers = Object::new();
+    Reflect::set(&headers, &"path".into(), &path.into())?;
+    let options = Object::new();
+    Reflect::set(&options, &"headers".into(), &headers)?;
+    read(&invoke("send_bytes", bytes, &options).await?)
+}
+
+/// Der Inhalt einer Datei an einer Chat-Nachricht.
+pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, StoreError> {
+    let arguments = json!({ "message": message.to_string(), "number": number });
+    let arguments = JSON::parse(&arguments.to_string())?;
+    let content = invoke("attachment", &arguments, &JsValue::UNDEFINED).await?;
+    let unreadable = |_| StoreError::App("Die Datei ist nicht lesbar.".to_owned());
+    content.dyn_into().map_err(unreadable)
+}
+
+/// Speichert eine Datei an einer Chat-Nachricht im Ordner für Downloads und liefert
+/// ihren Namen dort.
+pub async fn save_attachment(message: Id, number: usize, name: &str) -> Result<String, StoreError> {
+    let arguments = json!({ "message": message.to_string(), "number": number, "name": name });
+    call("save_attachment", arguments).await
+}
+
+/// Speichert eine Datei aus einem Projekt im Ordner für Downloads und liefert ihren
+/// Namen dort.
+pub async fn save_file(file: ObjectRef, name: &str) -> Result<String, StoreError> {
+    let arguments = json!({
+        "project": file.project.to_string(),
+        "entry": file.object.to_string(),
+        "name": name,
+    });
+    call("save_file", arguments).await
+}
+
+/// Hört auf, auf den Browser zu warten.
+pub async fn cancel_browser_login() -> Result<(), StoreError> {
+    call("cancel_browser_login", json!({})).await
+}
+
+/// Gleicht ab jetzt mit dem Server ab, der gerade antwortet.
+pub async fn trust_new_server() -> Result<(), StoreError> {
+    call("trust_new_server", json!({})).await
+}
+
+/// Was ohne Server auf diesem Rechner liegt, egal wer angemeldet ist.
+pub async fn load_local() -> Result<Snapshot, StoreError> {
+    snapshot(call("load_local", json!({})).await?)
+}
+
+/// Übergibt Projekte dieses Rechners an das angemeldete Konto.
+pub async fn hand_over(projects: &BTreeSet<Id>) -> Result<(), StoreError> {
+    call("hand_over", json!({ "projects": texts(projects) })).await
+}
+
+/// Entscheidet, ob ein Gerät an diesem PC hereindarf. `device` stammt aus
+/// [`LocalDevice::id`].
+pub async fn decide_device(device: &str, decision: DeviceDecision) -> Result<(), StoreError> {
+    let arguments = json!({ "device": device, "decision": decision });
+    call("decide_device", arguments).await
+}
+
+/// Trennt alle Geräte von diesem PC. Wer wieder herein will, muss neu anfragen.
+pub async fn kick_all_devices() -> Result<(), StoreError> {
+    call("kick_all_devices", json!({})).await
+}
+
+/// Fragt den temporären Server noch einmal, etwa nach einer Ablehnung.
+pub async fn ask_temp_server() -> Result<(), StoreError> {
+    call("ask_temp_server", json!({})).await
+}
+
+/// Wartet, bis sich beim Teilen seit der Nummer `seen` etwas geändert hat. Bei 0
+/// kommt die Antwort sofort.
+pub async fn shares(seen: u64) -> Result<ShareOverview, StoreError> {
+    call("shares", json!({ "seen": seen })).await
+}
+
+/// Öffnet das Fenster des Systems zum Auswählen von Dateien. `None` heißt
+/// abgebrochen.
+pub async fn choose_files() -> Result<Option<ChosenFiles>, StoreError> {
+    call("choose_files", json!({})).await
+}
+
+/// Teilt die Auswahl mit der Kennung aus [`ChosenFiles::id`].
+pub async fn share(
+    chosen: &str,
+    password: Option<&str>,
+    duration: Duration,
+) -> Result<temp_share::Link, StoreError> {
+    let duration_ms = millis(duration);
+    let arguments = json!({ "chosen": chosen, "password": password, "durationMs": duration_ms });
+    call("share", arguments).await
+}
+
+pub async fn extend_share(link: temp_share::Link, duration: Duration) -> Result<(), StoreError> {
+    let arguments = json!({ "link": link, "durationMs": millis(duration) });
+    call("extend_share", arguments).await
+}
+
+/// Beendet das Teilen, falls es noch läuft, und nimmt es aus der Liste.
+pub async fn end_share(link: temp_share::Link) -> Result<(), StoreError> {
+    call("end_share", json!({ "link": link })).await
+}
+
+/// Antwort auf die Frage, ob die App wirklich zugehen soll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseAnswer {
+    KeepOpen,
+    ShareInBackground,
+    Quit,
+}
+
+pub async fn answer_closing(answer: CloseAnswer) -> Result<(), StoreError> {
+    let answer = match answer {
+        CloseAnswer::KeepOpen => "keep_open",
+        CloseAnswer::ShareInBackground => "share_in_background",
+        CloseAnswer::Quit => "quit",
+    };
+    call("answer_closing", json!({ "answer": answer })).await
+}
+
+pub(crate) async fn load(account: Option<Id>) -> Result<Snapshot, StoreError> {
+    snapshot(call("load", json!({ "account": text(account) })).await?)
+}
+
+pub(crate) async fn write<E>(
+    account: Option<Id>,
+    mut plan: impl FnMut(&ep_core::History) -> Result<Vec<(ObjectRef, Action)>, E>,
+) -> Result<Result<Snapshot, E>, StoreError> {
+    save(account, "write", |known| {
+        plan(&known.current).map(|actions| to_json(&WriteRequest::new(known, &actions)))
+    })
+    .await
+}
+
+pub(crate) async fn decide(
+    account: Option<Id>,
+    choices: &[Choice],
+) -> Result<Result<Snapshot, Rejected>, StoreError> {
+    save(account, "decide", |known| {
+        // Zeit und Gerät legt die App fest. Hier geht es nur darum, ob die Fragen
+        // noch offen sind.
+        let me = known.account.id.unwrap_or(Id::from_u128(0));
+        match known.decide(choices, local_time(), me, me) {
+            Ok(made) => made.map(|made| to_json(&DecideRequest::new(known, made))),
+            // Die App meldet denselben Fehler, denn sie rechnet genauso.
+            Err(_) => Ok(to_json(&DecideRequest::new(known, Vec::new()))),
+        }
+    })
+    .await
+}
+
+pub(crate) async fn discard_rejected(
+    account: Option<Id>,
+    decision: &Decision,
+) -> Result<Snapshot, StoreError> {
+    let decision = encode_decision(&DecisionEntry {
+        decision: decision.clone(),
+        confirmed: false,
+        state: SyncState::default(),
+        signature: None,
+        may_resolve: false,
+        receipt: None,
+    });
+    let arguments = json!({ "account": text(account), "decision": decision });
+    let () = call("discard_rejected", arguments).await?;
+    load(account).await
+}
+
+pub(crate) async fn discard_refused(account: Option<Id>, changes: &[Id]) -> Result<(), StoreError> {
+    let arguments = json!({ "account": text(account), "changes": texts(changes) });
+    call("discard_refused", arguments).await
+}
+
+/// Schickt, was `plan` aus dem neuesten Stand macht. Kennt die App schon einen
+/// neueren, läuft `plan` damit noch einmal.
+async fn save<E>(
+    account: Option<Id>,
+    command: &str,
+    mut plan: impl FnMut(&Snapshot) -> Result<Json, E>,
+) -> Result<Result<Snapshot, E>, StoreError> {
+    let mut known = load(account).await?;
+    loop {
+        let request = match plan(&known) {
+            Ok(request) => request,
+            Err(error) => return Ok(Err(error)),
+        };
+        let arguments = json!({ "account": text(account), "request": request });
+        let answer: Answer = call(command, arguments).await?;
+        let is_done = answer.done;
+        known = snapshot(answer)?;
+        if is_done {
+            return Ok(Ok(known));
+        }
+    }
+}
+
+fn snapshot(answer: Answer) -> Result<Snapshot, StoreError> {
+    let changes = decode_all(answer.entries.into_iter().map(Some), decode)?;
+    let decisions = decode_all(answer.decisions.into_iter().map(Some), decode_decision)?;
+    let id = |text: &str| {
+        let damaged = || StoreError::App(format!("Die Kennung „{text}“ ist beschädigt."));
+        text.parse().map_err(|_| damaged())
+    };
+    let names = answer
+        .names
+        .into_iter()
+        .map(|(person, name)| Ok((id(&person)?, name)))
+        .collect::<Result<_, StoreError>>()?;
+    let absent = answer
+        .absent
+        .into_iter()
+        .map(|(person, absence)| Ok((id(&person)?, absence)))
+        .collect::<Result<_, StoreError>>()?;
+    let account = Account {
+        id: Some(id(&answer.author)?),
+        may_resolve: answer.may_resolve,
+        names,
+        absent,
+    };
+    let mut snapshot = Snapshot::new(account, changes, decisions);
+    snapshot.device = Some(id(&answer.device)?);
+    Ok(snapshot)
+}
+
+fn to_json(request: &impl serde::Serialize) -> Json {
+    serde_json::to_value(request).expect("nur Texte und Zahlen, das lässt sich immer schreiben")
+}
+
+fn text(account: Option<Id>) -> Option<String> {
+    account.map(|id| id.to_string())
+}
+
+fn texts<'a>(ids: impl IntoIterator<Item = &'a Id>) -> Vec<String> {
+    ids.into_iter().map(Id::to_string).collect()
+}
+
+async fn call<T: DeserializeOwned>(command: &str, arguments: Json) -> Result<T, StoreError> {
+    let arguments = JSON::parse(&arguments.to_string())?;
+    read(&invoke(command, &arguments, &JsValue::UNDEFINED).await?)
+}
+
+async fn invoke(
+    command: &str,
+    arguments: &JsValue,
+    options: &JsValue,
+) -> Result<JsValue, StoreError> {
+    let api = api().ok_or(StoreError::Unavailable)?;
+    let invoke: Function = Reflect::get(&api, &"invoke".into())?.unchecked_into();
+    let answer: Promise = invoke
+        .call3(&api, &command.into(), arguments, options)?
+        .unchecked_into();
+    JsFuture::from(answer)
+        .await
+        .map_err(|error| StoreError::App(error.as_string().unwrap_or_else(|| format!("{error:?}"))))
+}
+
+fn read<T: DeserializeOwned>(answer: &JsValue) -> Result<T, StoreError> {
+    let answer = String::from(JSON::stringify(answer)?);
+    serde_json::from_str(&answer).map_err(|error| StoreError::App(error.to_string()))
+}

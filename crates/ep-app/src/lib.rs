@@ -1,0 +1,30 @@
+//! Desktop-App des Event Planners.
+//!
+//! Die Oberfläche ist dieselbe wie auf der Website. Diese App zeigt sie in einem
+//! Fenster, speichert mit `ep-store`, was dort eingegeben wird, und gleicht es auf
+//! Wunsch mit einem Hauptserver ab.
+
+mod backend;
+#[cfg(feature = "window")]
+mod background;
+mod browser_login;
+mod download;
+mod error;
+mod identity;
+mod local_network;
+#[cfg(feature = "window")]
+mod notification;
+mod pass;
+mod saved;
+mod server;
+mod temp_server;
+#[cfg(feature = "window")]
+mod window;
+mod workspace;
+
+pub use backend::Backend;
+pub use error::AppError;
+pub use local_network::{LocalNetwork, Mdns};
+pub use temp_server::TempServerOverview;
+#[cfg(feature = "window")]
+pub use window::{System, app, app_with, context};

@@ -1,6 +1,6 @@
-# Architektur (Entwurf)
+# Architektur
 
-> Dieser Entwurf ist noch nicht freigegeben. Bitte nichts, das auf einer offenen Entscheidung beruht, ohne Rückfrage im Issue fest einbauen.
+> Das Konzept für Server, Abgleich, Offline-Betrieb und temporären Server ist seit dem 22.12.2026 vom Projektinhaber freigegeben. Neue offene Punkte werden hier markiert. Bitte nichts, das darauf beruht, ohne Rückfrage im Issue fest einbauen.
 
 ## Grundideen
 
@@ -8,24 +8,33 @@
 - Hauptserver, temporärer Server und Apps nutzen denselben Kern. Der temporäre Server ist die normale App mit eingeschalteter Serverfunktion und bestätigt nur vorläufig.
 - Geräte erkennen sich am Schlüssel, nicht an der Adresse.
 - Gespeichert wird eine Liste von Änderungen, der sichtbare Stand wird daraus berechnet. Unterlegene Stände bleiben im Verlauf.
+- Jede Änderung nennt ein Objekt und das Projekt, zu dem es gehört. Das Projekt selbst trägt darin zweimal seine eigene Kennung. Material und seine einzelnen Geräte gehören zu keinem Projekt und stehen unter der Kennung 0. Seiten des Wikis stehen aus demselben Grund unter der Kennung 1, Nachrichten im Chat unter der Kennung 2, GDTF-Dateien der gemeinsamen Ablage unter der Kennung 3.
 
 ## Geplante Pakete
 
 | Paket | Aufgabe |
 | --- | --- |
 | `ep-core` | Zusammenführen, Konflikte, Rechte und Zustände, ohne Netz, Uhr oder Dateizugriff |
-| `planner-core` | Strom- und DMX-Planung, Import aus MVR und GDTF. [Vorhanden](../crates/planner-core/README.md), ohne Oberfläche |
+| `planner-core` | Strom- und DMX-Planung, Import aus MVR und GDTF. [Vorhanden](../crates/planner-core/README.md). Die Oberfläche dazu steht in `ep-web` |
+| `ep-planner` | Speichert Pläne aus `planner-core` als Änderungen im Verlauf von `ep-core`, ohne Netz, Uhr oder Dateizugriff |
+| `ep-calendar` | Projekte als Kalendertermine im iCalendar-Format, ohne Netz, Uhr oder Dateizugriff |
+| `ep-compare` | Dateiart erkennen, Texte und ZIP-Archive vergleichen, ohne Netz, Uhr oder Dateizugriff |
+| `ep-gdtf` | GDTF-Dateien für die gemeinsame Ablage prüfen und auslesen, ohne Netz, Uhr oder Dateizugriff |
 | `ep-store` | Datenbank und Dateiablage |
-| `ep-sync` | Protokoll, Verbindungen, Weiterleitung über andere Geräte |
+| `ep-sync` | Protokoll, Verbindungen, Weiterleitung über andere Geräte. Siehe [ABGLEICH.md](ABGLEICH.md) |
 | `ep-sync-model` | Modell des Abgleichs zum Prüfen, kein Teil der App. Siehe [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md) |
-| `ep-server` | HTTP-Schnittstelle, Website, Anmeldung, Backups, Updates |
-| `ep-discovery` | Suche im lokalen Netz |
-| `ep-app` | Desktop-App |
-| `ep-web` | Website |
+| `ep-server` | HTTP-Schnittstelle, Website, Anmeldung, [Kalender](KALENDER.md), Backups, Updates |
+| `ep-discovery` | Suche im lokalen Netz, Verbindung und Beitritt zum temporären Server |
+| `ep-app` | Desktop-App mit Tauri 2. [Vorhanden](../crates/ep-app/README.md), mit und ohne Server |
+| `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten, Strom, DMX, Wiki und Chat, mit Anmeldung und Abgleich |
+| `ep-web-store` | Speichert für die Oberfläche, im Browser oder über die Desktop-App |
+| `ep-json` | Änderungen und Entscheidungen als JSON und der Stand daraus, für den Browserspeicher und zwischen Oberfläche und Desktop-App |
 
-## Vorgeschlagene Bausteine
+Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschieden am 21.12.2026, Gründe in [oberflaeche.md](entscheidungen/oberflaeche.md).
 
-| Zweck | Vorschlag |
+## Bausteine
+
+| Zweck | Baustein |
 | --- | --- |
 | Server | `axum` auf `tokio`, Live-Meldungen über WebSocket |
 | Datenbank | SQLite über `sqlx` |
@@ -34,9 +43,42 @@
 | Verschlüsselung | `rustls` |
 | Anmeldung | `openidconnect`, lokale Passwörter mit `argon2` |
 | Dateiablage nach Prüfsumme | `blake3` |
+| Backups | `tar`, verschlüsselt mit `age`, auf Wunsch auch oder nur in Google Drive. Zeitzonen mit `jiff` |
 | Tests und Beweise | `proptest`, `kani`, `stateright` |
 
 Versionen bitte beim Einbauen prüfen.
+
+## Zwei Hauptserver
+
+Der zweite Hauptserver ist optional. „Hauptserver“ meint in den übrigen Abschnitten Server 1. Was davon gebaut ist und wie man ihn verbindet, steht in [ZWEITER-SERVER.md](ZWEITER-SERVER.md).
+
+- **Reihenfolge der Geräte:** Server 1, dann Server 2, dann der temporäre Server im lokalen Netz. Der temporäre Server startet erst, wenn 30 Sekunden lang keiner der beiden erreichbar ist.
+- **Nur Server 1 bestätigt endgültig.** Server 2 hält eine vollständige Kopie. Erreicht er Server 1, leitet er alles weiter. Erreicht er ihn nicht, nimmt er Änderungen an und bestätigt sie vorläufig, wie der temporäre Server.
+- **Warum:** Zwei Server allein können einen Ausfall nicht von einer gestörten Leitung unterscheiden. Bestätigten beide endgültig, gäbe es zwei Wahrheiten.
+- **Geräte** leeren den Postausgang erst nach der Bestätigung von Server 1. Kommt sie über Server 2, muss das Gerät ihre Unterschrift prüfen können. Bestätigte Änderungen behalten sie mindestens 30 Tage und so lange, bis Server 1 meldet, dass auch Server 2 sie hat. Sonst könnten sie mit Server 1 verloren gehen.
+- **Serverliste:** Adressen, Schlüssel und Rollen beider Server stehen in einer unterschriebenen Liste mit fortlaufender Nummer (`term`). Die höchste Nummer gilt. Eine Beförderung zählt dabei mehr als jede andere Änderung, sonst könnte ein abgeschnittener Server 1 sie mit eigenen Änderungen überstimmen. Erfährt ein früherer Server 1 von einer höheren Nummer, bestätigt er nichts mehr endgültig und liefert Fehlendes nach.
+- **Neue Liste am Gerät:** Übernommen wird nur eine neuere Liste, die ein bekannter Server unterschrieben hat. Danach bietet das Gerät alle noch behaltenen Änderungen erneut an. Endgültige Bestätigungen mit einer älteren Liste zählen nicht mehr.
+- **Wechselzeiten:** Nach 10 Sekunden ohne Server 1 nimmt ein Gerät Server 2, nach 60 Sekunden stabiler Verbindung geht es zurück. Beides sind einstellbare Startwerte. Die Regeln stehen in `ep-core`, Modul `main_servers`.
+- **Rückkehr:** Ist Server 1 wieder da, gleicht Server 2 von selbst zu ihm ab. Danach übernimmt Server 1 den Verkehr wieder. Das ist der Normalfall, niemand muss etwas tun.
+- **Rollen ändern:** Geplanter Tausch nur, wenn beide verbunden und abgeglichen sind. Nur wenn Server 1 dauerhaft verloren ist, macht ein Admin Server 2 auf dessen Website per Klick zu Server 1, nie von selbst (E8, entschieden am 21.12.2026).
+- **Konten:** Es bleibt bei einem lokalen Admin, sein Konto gilt auf beiden Servern.
+
+| Lage | Verhalten |
+| --- | --- |
+| Server 1 ist aus | Server 2 bestätigt vorläufig. |
+| Gerät erreicht nur Server 2, die Server sehen sich | Server 2 leitet weiter, Server 1 bestätigt endgültig. |
+| Beide laufen, sehen sich nicht, Geräte erreichen beide | Alle bleiben bei Server 1. |
+| Beide laufen, sehen sich nicht, manche Geräte erreichen nur Server 2 | Diese arbeiten vorläufig weiter. Nach dem Abgleich gelten die normalen Konfliktregeln. |
+| Beide sind weg | Der temporäre Server übernimmt. |
+
+Entschieden am 21.12.2026:
+
+- **E9:** Während Server 2 einspringt, können Admins sofort sperren und rauswerfen. Neue Rechte und Konten vergeben sie erst wieder mit Server 1.
+- **E10:** Beide Server liegen unter derselben Domain, jeder mit eigener Subdomain, etwa `s1.example.com` und `s2.example.com`. So bleibt man im Browser nach einem Wechsel angemeldet.
+
+## Temporärer Server
+
+Wie sich Gerät und PC ohne Hauptserver gegenseitig prüfen, wie ein Admin den PC festlegt und was davon gebaut ist, steht in [TEMPORAERER-SERVER.md](TEMPORAERER-SERVER.md).
 
 ## Konflikte
 
@@ -47,6 +89,126 @@ Ein Konflikt entsteht nur, wenn zwei Personen dasselbe Feld geändert haben, ohn
 | Nutzer und Nutzer | Der neueste Stand gilt, der andere liegt im Verlauf. |
 | Nutzer und Admin | Der Admin wird gefragt. Bis dahin gilt sein Wert vorläufig. |
 | Admin und Admin | Alle Berechtigten werden gefragt. Die erste Entscheidung, die den Hauptserver erreicht, gilt (E4). |
+
+„Admin“ steht hier für alle mit dem Recht „Konflikte entscheiden“. Umgesetzt ist das in `crates/ep-core/src/conflict.rs`. Dabei gilt außerdem:
+
+- Löscht jemand ein Objekt, das jemand anderes gleichzeitig ändert, ist das ebenfalls ein Konflikt.
+- Schreibt jemand ohne das Recht weiter, obwohl ein Konflikt offen ist, bleibt die Frage offen.
+- Wer eine schon getroffene Entscheidung noch nicht kannte, ersetzt sie nicht. Es entsteht eine neue Frage.
+- Gelöschtes kommt nur zurück, wenn es jemand bewusst wiederherstellt. Eine Löschung, die dabei nicht bekannt war, gilt weiter. Ist jemand mit dem Recht beteiligt, wird gefragt.
+
+### Dateien
+
+Jede Datei und jeder Ordner ist ein eigenes Objekt im Verlauf. Der Inhalt ist ein Feld mit Prüfsumme und Größe. Die Konfliktregeln oben gelten dadurch je Datei, und Arbeit an verschiedenen Dateien stört sich nie.
+
+| Lage | Ergebnis |
+| --- | --- |
+| Verschiedene Dateien geändert, hinzugefügt oder gelöscht | Alles wird übernommen. |
+| Zwei neue Dateien mit demselben Namen im selben Ordner | Beide bleiben. Die Oberfläche unterscheidet sie durch einen Zusatz. |
+| Ordner gelöscht, gleichzeitig eine neue Datei darin angelegt | Die neue Datei bleibt und wandert an die Stelle, die `FileTree::from_merged` bestimmt. |
+| Dieselbe Datei umbenannt und inhaltlich geändert | Beides wird übernommen, es sind verschiedene Felder. |
+| Dieselbe Datei mit gleichem Inhalt | Kein Konflikt. |
+| Dieselbe Datei mit verschiedenem Inhalt | Neueste Fassung oder Frage, siehe Tabelle oben. |
+
+**Vergleichen:** Das Erkennen der Dateiart, der Textvergleich und das Lesen von Archiven stehen in einem eigenen Paket ohne Netz und Dateizugriff. Ausgeführt wird es auf dem Gerät der Person, die entscheidet, nie auf dem Server. MVR- und GDTF-Dateien sind ZIP-Archive und lassen sich deshalb ebenso öffnen.
+
+**Audio und Video** spielt der Browser selbst ab, mit gemeinsamem Start und Sprung an dieselbe Stelle. Formate, die er nicht kennt, zeigen nur die Angaben zur Datei und das Herunterladen. Umgewandelt wird nichts.
+
+**Fremder Inhalt:**
+
+- Archive werden nur im Arbeitsspeicher gelesen. Pfade daraus dienen nur der Anzeige und werden nie zum Schreiben benutzt.
+- Startwerte der Grenzen: 10.000 Einträge, 500 MB entpackt insgesamt, 100 MB je Eintrag, Archive in Archiven nur auf Klick und höchstens zwei Ebenen tief. Gezählt wird beim Entpacken, nicht nach den Angaben im Archiv.
+- Text wird immer als Text gezeigt. HTML und SVG werden nie ausgeführt, XML lädt nichts nach und löst keine Entitäten auf.
+- Wird eine Grenze überschritten oder ist die Datei beschädigt oder verschlüsselt, zeigt die App nur die Angaben zur Datei und das Herunterladen.
+
+Beide Fassungen bleiben gespeichert, mindestens solange die Frage offen ist.
+
+Entschieden am 22.12.2026:
+
+- **E11:** Neben den Fassungen gibt es „Beide behalten“. Die zweite Fassung wird eine eigene Datei.
+- **E12:** Löscht jemand eine Datei, die jemand anderes gleichzeitig ändert, und niemand mit dem Recht ist beteiligt, bleibt sie gelöscht. Sie liegt mit der späteren Änderung unter „Gelöschtes“ wie in einem Papierkorb und lässt sich wiederherstellen. Wer sie geändert hat, bekommt nach dem Abgleich eine Benachrichtigung. Der Hinweis steht oben in der App, bis die Person „Wiederherstellen“ oder „Verstanden“ wählt oder jemand anderes die Datei zurückholt. „Verstanden“ ist eine Änderung am gelöschten Objekt, die von der Löschung weiß. Dadurch gilt es ohne eigene Schnittstelle auf allen Geräten der Person, auch ohne Netz. Die Regel steht in `crates/ep-core/src/conflict/unseen_deletion.rs` und gilt für alle Objekte.
+- **Wer entscheidet:** Nur Admins und Personen mit dem Recht „Konflikte entscheiden“. Schreibrecht an der Datei reicht nicht.
+- **E13:** Personen mit diesem Recht entscheiden nur über Dateien, die sie sehen dürfen. Admins entscheiden über alle. Jede Datei wird einzeln entschieden, deshalb können mehrere Personen die Konflikte eines Abgleichs lösen. Ist an einem Konflikt niemand beteiligt, der über diese Datei entscheiden darf, gilt die neueste Fassung, bei einer Löschung E12.
+
+## Tempshare
+
+Ein Tempshare gibt Dateien vom Originalgerät per QR-Code weiter. Der Server ist nur Vermittler. Die Regeln für Ablauf, Passwortversuche und Stücke stehen in `crates/ep-core/src/temp_share.rs`.
+
+**Übertragung:** Das Originalgerät hält eine WebSocket-Verbindung zum Server. Lädt jemand herunter, fordert der Server die Datei stückweise an und reicht jedes Stück sofort weiter. Das nächste holt er erst, wenn der Empfänger Platz hat. Startwerte: 1 MiB je Stück, höchstens 4 MiB je Download im Arbeitsspeicher.
+
+**Nichts bleibt liegen:** Tempshares sind keine Objekte im Verlauf. Dateien, Dateinamen und Geheimnisse stehen weder in Datenbank, Abgleich und Backups noch im Protokoll. Nach einem Neustart des Servers meldet das Originalgerät seine laufenden Tempshares neu an. Antworten tragen `X-Accel-Buffering: no`, sonst speichert ein nginx davor große Dateien selbst zwischen.
+
+| QR-Code | Ziel |
+| --- | --- |
+| Hier im Netz | Temporärer Server oder die eingetragene lokale Adresse des Hauptservers. Gibt es beides nicht, bietet die Desktop-App die Datei selbst an (E16). |
+| Über das Internet | Der Hauptserver, mit dem das Originalgerät verbunden ist |
+
+Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Der lokale Code enthält die aktuelle IP-Adresse und erneuert sich, wenn sie sich ändert. Beim Hauptserver ist es stattdessen die Adresse, die ein Admin einträgt, siehe [server.md](server.md#adresse-im-lokalen-netz).
+
+**Desktop-App:** Sie liest jedes Stück direkt von der Festplatte und nur aus Dateien, die die Person im Fenster des Systems ausgewählt hat. Die Oberfläche kennt weder deren Ort noch den Schlüssel. Beim Schließen fragt die App, ob sie im Hintergrund weiter teilen soll, und beendet sich dort nach dem Ablauf von selbst. Nach dem Beenden der App gelten ihre Links nicht mehr.
+
+**Zugang:** Der Link enthält ein zufälliges Geheimnis mit mindestens 128 Bit, dazu auf Wunsch ein Passwort. Er öffnet nur diese Dateien und gibt am temporären Server sonst keinen Zugriff. Die Seite dahinter zeigt Name, Größe und Absender. Erst ein Klick startet den Download, damit Link-Vorschauen in Messengern nichts laden.
+
+**Ende:** Voreingestellt ist 1 Stunde. Danach beginnen keine neuen Downloads, laufende dürfen fertig werden. Bricht einer nach dem Ablauf ab, lässt er sich erst fortsetzen, wenn der Absender verlängert. „Beenden“ bricht alles sofort ab.
+
+| Fall | Verhalten |
+| --- | --- |
+| Empfänger bricht ab | Fortsetzen mit `Range` und `ETag` |
+| Originalgerät ist weg | 60 Sekunden warten, dann die Verbindung abbrechen. Der Download darf nie wie fertig aussehen. |
+| Datei ändert sich | Abbrechen und auf beiden Seiten melden, nie alte und neue Teile mischen |
+
+**Grenzen im Browser:** Am temporären Server gibt es kein HTTPS. Service Worker, Bildschirm wach halten, Speichern über die File System API und Web Crypto fehlen dort. Senden geht deshalb nur bei offener Seite, Empfangen als normaler Download. Die Übertragung ist dort nicht verschlüsselt, und die Oberfläche sagt das. Zwischen zwei Apps ist sie verschlüsselt.
+
+**Löschen beim Empfänger:** Einen Download aus dem Browser kann niemand zurückholen. Nur die Desktop-App löscht ihre eigene Kopie auf Wunsch nach einer einstellbaren Zeit.
+
+Entschieden am 22.12.2026:
+
+- **E14:** Einen Tempshare erstellt nur, wer das eigene Recht „Kurz teilen“ hat. Admins vergeben es wie jedes andere und dürfen es selbst immer.
+- **E15:** Wer den QR-Code hat, lädt ohne Konto und ohne Annahme am temporären Server, aber nur genau diese Dateien. Ein Passwort ist freiwillig.
+- **E16:** Läuft im lokalen Netz kein Server, bietet die Desktop-App die Datei dort selbst an.
+- **E17:** Verliert der Absender das Recht „Kurz teilen“, enden seine Tempshares sofort. Laufende Downloads brechen ab.
+- **E18:** Nach dem Ablauf lässt sich ein abgebrochener Download nicht fortsetzen.
+- **E19:** Der Absender kann einen Tempshare verlängern, auch nach dem Ablauf, solange sein Gerät die Datei noch anbietet. Link und Passwort bleiben gleich. Ein beendeter Tempshare bleibt beendet.
+
+## Chat
+
+- Eine Nachricht ist ein eigenes Objekt im Verlauf mit einem einzigen Feld. Darin stehen Ziel (Projekt oder Person), Angaben zu angehängten Dateien und Text zusammen, damit nie nur ein Teil ankommt. So nutzt der Chat denselben Abgleich wie alles andere, auch ohne Netz.
+- Eine Nachricht lässt sich nicht ändern, nur löschen: die eigene immer, im Chat eines Projekts auch durch Admins. Wiederherstellen geht nicht. Deshalb gibt es im Chat keine Konflikte. Der Text einer gelöschten Nachricht bleibt im Verlauf gespeichert.
+- Schreiben und löschen braucht das Recht „Chatten“. Den Chat eines Projekts lesen alle mit einem Konto, wie das Projekt selbst.
+- Direktnachrichten schickt der Server nur an die beiden, siehe [ABGLEICH.md](ABGLEICH.md#direktnachrichten). Wer den Server betreibt, kommt trotzdem an die gespeicherten Daten. Sie sind nicht Ende zu Ende verschlüsselt.
+- Gelöschte und gesperrte Personen stehen nicht zur Auswahl. Eine Nachricht, die ohne Netz an ein inzwischen gelöschtes Konto entstand, lehnt der Server ab. Sie bleibt mit dem Grund beim Verfasser stehen. Wer gesperrt ist, liest nach dem Entsperren, was in der Zwischenzeit ankam.
+- Was gelesen und was stumm ist, merkt sich jeder Browser je Konto und gleicht es über den Server mit den anderen Geräten dieses Kontos ab. Gelesenes bleibt gelesen, bei „stumm“ gilt die letzte Umstellung. Das steht nicht im Verlauf, weil den auch andere bekommen. Andere Personen erfahren es nie, auch Admins nicht. Wer den Server betreibt, käme an die gespeicherten Daten.
+- Ein neues Gerät fragt erst den Server, was schon gelesen ist. Nur auf dem ersten Gerät einer Person zählt alles Bisherige als gelesen.
+- Die Website benachrichtigt, solange sie irgendwo offen ist, und nur über HTTPS oder auf dem eigenen Rechner. Mehr erlauben Browser ohne die Push-Dienste ihrer Hersteller nicht.
+- Die Desktop-App benachrichtigt über das Betriebssystem, solange sie geöffnet ist. Dafür braucht sie kein Internet.
+- Bilder, Sprachnachrichten und andere Dateien liegen in der Dateiablage des Servers, im Verlauf stehen nur Name, Größe und Prüfsumme. Laden darf sie, wer die Nachricht lesen darf. Wird sie gelöscht, räumt der Server die Dateien weg.
+- Eine Nachricht mit Dateien kommt erst in den Verlauf, wenn die Dateien beim Server sind. Bis dahin liegt sie auf dem Gerät und zeigt, wie weit sie ist. Das übersteht auch ein Neuladen. Nach einem Abbruch geht es an derselben Stelle weiter.
+- Dateien anderer lassen sich nur mit Verbindung zum Server ansehen und herunterladen, das Gerät behält sie nicht.
+- Von selbst zeigt die Oberfläche nur Bilder in Formaten, die nichts ausführen können, und höchstens 15 MB große. Alles andere, auch SVG und HTML, lässt sich nur herunterladen.
+- Sprachnachrichten sind höchstens 10 Minuten lang. Das Mikrofon erlauben Browser nur über HTTPS oder auf dem eigenen Rechner.
+- Formatierung steht als Markdown im Text der Nachricht. Angezeigt wird sie wie im Wiki, HTML bleibt dabei Text. Listen und Benachrichtigungen zeigen nur die Wörter.
+- Die Regeln stehen in `chat.rs` in `ep-core`.
+
+## GDTF-Ablage
+
+Gebaut sind bisher die Prüfung und die Regeln (#343). Server und Rechte (#344) und die Seite (#345) fehlen noch.
+
+- Jede Datei ist ein eigenes Objekt im Verlauf und ändert sich nie. Ihre Kennung ist der Anfang der Prüfsumme. Dieselbe Datei ergibt deshalb immer denselben Eintrag, auch wenn zwei Personen sie gleichzeitig hochladen.
+- Im Verlauf stehen Prüfsumme, Größe, Hersteller, Name, Kennung des Geräts, neueste Revision und DMX-Modi mit Kanalzahl. Alles davon kommt aus der Datei selbst, darum gibt es keine Konflikte. Der ursprüngliche Dateiname wird nicht gespeichert. Beim Herunterladen heißt die Datei `Hersteller@Gerät@Revision.gdtf`.
+- Eine neue Fassung ist eine weitere Datei. Sie gehört zum selben Gerät, wenn die `FixtureTypeID` gleich ist. Fehlt diese, zählen Hersteller und Name.
+- Vor dem Hochladen prüft die Oberfläche die Datei. Verbindlich prüft sie der Server noch einmal. Dafür entpackt er sie einmal ganz, nur im Arbeitsspeicher und nie auf die Festplatte.
+- Abgelehnt werden beschädigte und verschlüsselte Archive, Verknüpfungen, doppelte Pfade und Pfade, die aus dem Archiv hinausführen. Startwerte der Grenzen: 100 MB je Datei, 16 MB für die `description.xml`, sonst wie bei [Archiven im Vergleich](#dateien).
+- Die Regeln stehen in `gdtf.rs` in `ep-core`, die Prüfung in `ep-gdtf`.
+
+## Checkliste
+
+Die offenen Punkte eines Projekts werden immer neu aus den Daten berechnet, siehe `crates/ep-core/src/checklist.rs`. Gespeichert werden nur eigene Aufgaben und Bestätigungen mit „Passt so“. Eine Bestätigung gilt für genau eine Ursache. Ändert sich diese, ist der Punkt wieder offen. Konflikte, eigene Aufgaben und eine fehlende Projektdauer lassen sich nicht bestätigen.
+
+Aufgaben und Bestätigungen sind Objekte des Projekts im Verlauf, siehe `crates/ep-core/src/checklist/stored.rs`. Die Kennung einer Bestätigung ist zugleich die Kennung ihres Objekts. Zurückgenommen wird sie mit einem Feld und nicht durch Löschen, weil gelöschte Objekte gelöscht bleiben.
+
+Strom- und DMX-Planer melden ihre Punkte als `PlannerPoint`, siehe `crates/ep-planner/src/checklist.rs`. Hinweise und Warnungen lassen sich bestätigen, Fehler wie eine Überlastung oder eine fehlende Leistung nur beheben. Eine Bestätigung hängt an der Regel, den betroffenen Dingen und den Werten in `Issue::cause`, nicht am Text oder an Namen.
+
+Nicht jedes Projekt nutzt beide Planer. Fehlende Leistung und fehlende Stromkreise stehen deshalb erst in der Checkliste, wenn es eine Zuleitung gibt, fehlende Adressen und Linien erst, wenn es einen Node gibt (entschieden in #224). Die Seiten der Planer zeigen immer alles.
 
 ## Getroffene Entscheidungen
 
@@ -65,3 +227,4 @@ Ein Konflikt entsteht nur, wenn zwei Personen dasselbe Feld geändert haben, ohn
 3. Keycloak, Auswahl bei Konflikten, Dateien und Backups
 4. Temporärer Server mit Annehmen, Rauswerfen und Rückgabe
 5. Weiterleitung über andere Geräte, danach Updates vom Server
+6. Zweiter Hauptserver, möglich ab Schritt 3. Das Modell dafür wird vor dem Bau des Abgleichs geprüft.
