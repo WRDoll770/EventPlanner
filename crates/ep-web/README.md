@@ -57,6 +57,7 @@ npm test
 - `src/access.rs` zeigt Einrichtung und Anmeldung, `src/session.rs` weiß, wer angemeldet und ob der Server erreichbar ist.
 - `src/servers.rs` wählt zwischen den beiden Hauptservern und nimmt die Anmeldung mit, siehe [Wechsel auf den Geräten](../../docs/ZWEITER-SERVER.md#wechsel-auf-den-geräten).
 - `src/sync.rs` gleicht mit dem Hauptserver ab, `src/refused.rs` zeigt, was er abgelehnt hat.
+- `src/gdtf_page.rs` zeigt die GDTF-Ablage. Hochladen geht über dieselbe Liste wie bei den Dateien im Projekt, siehe `src/files/uploads.rs`. Geprüft wird vorher mit `ep-gdtf`.
 - `src/temp_share/` teilt Dateien kurz, siehe [Tempshare](../../docs/server.md#tempshare). Den Stand führt `ep-sync` ohne Netz und Uhr, `connection.rs` liest dem Server die Dateien vor. In der Desktop-App macht das die App, und `desktop.rs` zeigt nur ihren Stand. Der QR-Code entsteht im Browser. Welche Adresse in welchem der beiden Codes steht, entscheidet `place.rs`.
 - `src/temp_server/` legt den PC fest, der ohne Hauptserver einspringt. In der Desktop-App lässt man dort Geräte und Browser herein und findet die Adresse für Browser. Was die App gerade tut, kommt über `src/desktop.rs`.
 - `src/lan_page.rs` ersetzt alles andere, wenn die Seite von einem temporären Server stammt. Browser lesen dort nur mit, und die Seite speichert nichts.

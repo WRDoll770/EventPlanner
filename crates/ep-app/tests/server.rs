@@ -379,8 +379,8 @@ async fn gdtf_file_is_saved_from_the_library() {
     let actions = GdtfFile::add(&History::default(), content, &details);
     let actions: Vec<_> = actions.into_iter().map(|action| (file, action)).collect();
     kim.write(&actions).await;
-    kim.until("die Datei ist beim Server", async |overview| {
-        overview.waiting == 0
+    kim.until("die Datei ist beim Server", async |_| {
+        kim.state().await.waiting.is_empty()
     })
     .await;
 
