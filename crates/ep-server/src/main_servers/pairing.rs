@@ -2,16 +2,22 @@
 //! findet Server 2 nach dem Einspielen eines Backups wieder. Danach gleichen beide
 //! bei jedem Verbinden ihre Serverlisten ab.
 
+use std::time::Duration;
+
 use ep_core::{
     ListComparison, MainServer, Person, RoleChangeError, ServerList, SignedServerList,
     compare_lists,
 };
 use ep_store::Store;
 use ep_sync::{PublicKey, SecretKey, accept_lists, forgotten_lists};
+use tokio::time::timeout;
 use tracing::{info, warn};
 
 use super::link::{Expected, Greeted, LinkError, greet, send_lists};
-use crate::{auth::normalize_code, server::AppState, sync::server_key};
+use crate::{auth::normalize_code, error::ApiError, server::AppState, sync::server_key};
+
+/// So lange wartet das Trennen darauf, dass Server 2 davon erfährt.
+const TELL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Verbindet den Server unter `address`, wenn `code` aus seinem Protokoll stammt.
 ///
@@ -79,6 +85,48 @@ pub async fn reconnect(state: &AppState, address: &str) -> Result<(), LinkError>
     adopt_lists(&state.store, key, known, greeted.other, &greeted.lists).await
 }
 
+/// Nimmt Server 2 aus der Serverliste und liefert, wer er war.
+///
+/// Was er beim Einspringen angenommen und noch nicht zurückgebracht hat, liegt
+/// noch auf den Geräten. Sie senden es neu, denn es war nie endgültig bestätigt.
+pub async fn remove(state: &AppState, actor: Person) -> Result<MainServer, ApiError> {
+    let key = server_key(state).await?;
+    let list = state.store.server_list().await?;
+    let list = list.ok_or(RoleChangeError::NoSecondServer)?;
+    let new = list.remove_second(actor, key.public().into())?;
+    let second = list.second().cloned();
+    let second = second.ok_or(RoleChangeError::NoSecondServer)?;
+    let known = Some(list.term());
+    if !state
+        .store
+        .add_server_lists(known, &[key.sign_list(new)])
+        .await?
+    {
+        return Err(ApiError::ServerChanging);
+    }
+    Ok(second)
+}
+
+/// Sagt dem früheren Server 2, dass er keiner mehr ist. `false`, wenn er gerade
+/// nicht antwortet. Er fragt dann selbst nach, siehe [`Copier::announce_again`].
+///
+/// [`Copier::announce_again`]: super::Copier::announce_again
+pub async fn tell_removed(state: &AppState, second: &MainServer) -> bool {
+    let tell = async {
+        let key = server_key(state).await?;
+        let mut greeted = greet(&second.address, key, Expected::Key(second.key)).await?;
+        exchange_lists(&state.store, key, &mut greeted).await
+    };
+    match timeout(TELL_TIMEOUT, tell).await {
+        Ok(Ok(())) => true,
+        Ok(Err(problem)) => {
+            warn!("Server 2 weiß noch nicht, dass er getrennt ist: {problem}");
+            false
+        }
+        Err(_) => false,
+    }
+}
+
 /// Gleicht die Serverlisten ab. Danach haben beide Server dieselben.
 ///
 /// Ist dieser Server nach der neuesten nicht mehr Server 1, kommt
@@ -128,7 +176,7 @@ async fn adopt_lists(
     let newest = accept_lists(Some(known), &missing).map_err(|_| LinkError::BadSignature)?;
     let newest = newest.ok_or(LinkError::Protocol)?;
     let own_role = newest.role_of(key.public().into());
-    if own_role.is_none() || newest.role_of(other.into()).is_none() {
+    if newest.role_of(other.into()).is_none() {
         return Err(LinkError::NewerList);
     }
     if !store.add_server_lists(Some(known.term()), &missing).await? {
@@ -139,7 +187,11 @@ async fn adopt_lists(
         info!("Die Serverliste ist wieder auf dem neuesten Stand");
         return Ok(());
     }
-    warn!("Inzwischen haben die Hauptserver andere Rollen. Dieser Server übernimmt seine neue");
+    if own_role.is_none() {
+        warn!("Ein Admin hat diesen Server getrennt. Er ist kein Hauptserver mehr");
+    } else {
+        warn!("Inzwischen haben die Hauptserver andere Rollen. Dieser Server übernimmt seine neue");
+    }
     Err(LinkError::Replaced)
 }
 

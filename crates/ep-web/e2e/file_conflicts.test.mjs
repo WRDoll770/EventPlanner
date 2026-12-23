@@ -107,8 +107,10 @@ scenario("Fassungen vergleichen, herunterladen und offen lassen, dann eine behal
   // Gleiches weit weg von einer Änderung ist eingeklappt.
   assert.equal(await differences(kim).getByText("Kanal 10", { exact: true }).count(), 0);
 
+  // Den Stand des Chats schickt die Seite von selbst, das gehört nicht hierher.
+  const isOwn = (request) => request.method() !== "GET" && !request.url().endsWith("/api/chat/state");
   const sent = [];
-  kim.on("request", (request) => request.method() !== "GET" && sent.push(request.url()));
+  kim.on("request", (request) => isOwn(request) && sent.push(request.url()));
   const [mine, other] = [await downloadVersion(kim, "dir"), await downloadVersion(kim, "Alex")];
   assert.equal(mine.content, KIM);
   assert.equal(other.content, ALEX);
