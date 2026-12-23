@@ -10,7 +10,7 @@ use axum::{
     },
     response::{IntoResponse, Response},
 };
-use ep_core::{AttachmentPurpose, ByteRange, FileContent, Id, NodeKind, SharingDenied};
+use ep_core::{AttachmentPurpose, ByteRange, FileContent, FileNode, Id, NodeKind, SharingDenied};
 use ep_store::{ContentHash, FileStoreError, StoredFile};
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -50,11 +50,20 @@ async fn download(
     let mut files = state.store.project_files(project).await?;
     files.tree.check_download(person, entry).map_err(explain)?;
     let node = files.nodes.remove(&entry).ok_or(ApiError::UnknownFile)?;
+    send(&state, node, &headers).await
+}
+
+/// Schickt den Inhalt einer Datei. Den Zugriff prüft der Aufrufer.
+pub async fn send(
+    state: &AppState,
+    node: FileNode,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
     let content = match node.kind {
         NodeKind::File(content) => content.ok_or(ApiError::ContentLost)?,
         NodeKind::Folder => return Err(ApiError::IsFolder),
     };
-    send(&state, content, &node.name, &headers).await
+    send_content(state, content, &node.name, headers).await
 }
 
 /// Was jemand nicht sehen darf, gibt es für diese Person nicht.
@@ -98,7 +107,7 @@ async fn download_attachment(
     message
         .check_attachment(person, attachment, purpose)
         .map_err(explain)?;
-    send(
+    send_content(
         &state,
         attachment.content,
         attachment.name.as_str(),
@@ -107,11 +116,11 @@ async fn download_attachment(
     .await
 }
 
-async fn send(
+async fn send_content(
     state: &AppState,
     content: FileContent,
     name: &str,
-    request: &HeaderMap,
+    headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
     let hash = ContentHash::from_bytes(content.hash);
     let store = state.copier.files.clone();
@@ -119,7 +128,7 @@ async fn send(
         warn!(%hash, "Der Inhalt einer Datei fehlt in der Ablage");
         return Err(ApiError::ContentLost);
     };
-    respond(stored, content, name, request).await
+    respond(stored, content, name, headers).await
 }
 
 async fn respond(

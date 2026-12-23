@@ -100,8 +100,8 @@ impl FileAccess {
             .iter()
             .filter(|(object, message)| !message.is_visible_to(person, **object))
             .flat_map(|(_, message)| &message.numbers);
-        let others = Some(&self.objects.others)
-            .filter(|_| !reads_every_area(person))
+        let others = (!reads_every_area(person))
+            .then_some(&self.objects.others)
             .into_iter()
             .flatten()
             .filter(|(object, _)| !self.files.numbers.contains_key(object))

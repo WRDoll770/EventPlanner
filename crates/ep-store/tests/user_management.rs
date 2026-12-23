@@ -111,7 +111,7 @@ async fn simultaneous_changes_are_all_kept() {
         list[0].account.permissions(),
         Permission::ALL.into_iter().collect()
     );
-    let log = store.permission_changes(None, 10).await.unwrap();
+    let log = store.permission_changes(None, 100).await.unwrap();
     assert_eq!(log.len(), Permission::ALL.len());
 }
 

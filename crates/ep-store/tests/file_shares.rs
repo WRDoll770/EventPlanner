@@ -91,7 +91,11 @@ async fn accept_from(store: &Store, author: Id, id: Id, actions: Vec<Action>) {
 fn person(id: Id) -> Person {
     let mut setup = InitialSetup::open();
     setup.complete(KIM).unwrap();
-    let permissions = PermissionSet::from_iter([Permission::ReadFiles, Permission::WriteFiles]);
+    let permissions = PermissionSet::from_iter([
+        Permission::ReadProjects,
+        Permission::ReadFiles,
+        Permission::WriteFiles,
+    ]);
     Person::from_local_login(Account::new(id, permissions), &setup)
 }
 

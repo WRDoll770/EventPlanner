@@ -154,7 +154,8 @@ impl FileTree {
             .map_err(SharingDenied::Denied)
     }
 
-    /// Darf die Person den Eintrag über einen Link nach außen geben?
+    /// Darf die Person Links nach außen zu dem Eintrag anlegen, ihre Adresse sehen
+    /// und sie zurücknehmen?
     ///
     /// Sie muss ihn auch selbst herunterladen dürfen. Sonst käme sie über den
     /// eigenen Link doch an den Inhalt.

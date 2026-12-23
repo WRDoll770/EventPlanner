@@ -288,12 +288,14 @@ impl Team {
                 .await
                 .sign_in(name)
                 .await;
-            let body = json!({
-                "account": guest.account.unwrap().to_string(),
-                "permission": "edit_projects",
-                "enabled": true,
-            });
-            pc.send("PUT", "api/accounts/permission", body).await;
+            for permission in ["read_projects", "edit_projects"] {
+                let body = json!({
+                    "account": guest.account.unwrap().to_string(),
+                    "permission": permission,
+                    "enabled": true,
+                });
+                pc.send("PUT", "api/accounts/permission", body).await;
+            }
             guest.until_names(&["Gala"]).await;
             guests.push(guest);
         }
