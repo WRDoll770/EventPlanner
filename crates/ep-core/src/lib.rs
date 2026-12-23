@@ -31,6 +31,7 @@ mod plugin;
 mod preview;
 mod project;
 mod project_files;
+mod project_model;
 mod share;
 mod stock;
 mod temp_share;
@@ -94,6 +95,7 @@ pub use project_files::{
     FileContent, FileField, FileName, FileNameError, FileNode, FileVersion, NodeKind,
     ParseFileContentError, ProjectFiles, is_file_change,
 };
+pub use project_model::{ModelField, ModelPlacement, ModelStart, ParseModelError, ProjectModel};
 pub use share::{
     AccessDenied, Displaced, DisplacedReason, FileTree, LinkAccess, LinkProtection, MergedEntry,
     PasswordCheck, PersonShare, ShareLink, SharingDenied, TreeError,
