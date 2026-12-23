@@ -51,6 +51,7 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Geräte und DMX-Kanäle kommen aus MVR- oder GDTF-Dateien, aus GrandMA3-Showfiles (sofern möglich) oder von Hand.
 - Aus der MVR-Datei entsteht automatisch eine 2D- und 3D-Ansicht, in der man Kabel zieht.
 - Die App schlägt vor, welche Geräte hintereinander hängen sollten. Alles bleibt von Hand änderbar.
+- 24 Geräte je DMX-Linie sind ein Richtwert. Mehr ist möglich, dann erscheint eine Warnung.
 
 ## 6. Material und Packliste
 
