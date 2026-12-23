@@ -52,11 +52,11 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
         if (seen === now.version) await new Promise((go) => waiting.push(go));
         const { version, link, is_admin, state, devices, addresses, browsers, bridge, browser_way, carried, permissions } = now;
         const temp_server = { state, devices, website: { addresses, browsers }, bridge, browser_way, carried };
-        const signed_in = { server: "https://planer.example.com", servers: [], is_provisional: false, on_second: [], id: KIM, name: "Kim", is_admin, permissions, link, problem: null, temp_server };
+        const signed_in = { server: "https://planer.example.com", servers: [], is_provisional: false, on_second: [], id: KIM, name: "Kim", is_admin, permissions, projects: {}, link, problem: null, temp_server };
         return { version, data: 0, place: { signed_in } };
       },
-      load: async () => ({ entries, decisions: [], device: PC, author: KIM, may_resolve: false, names: {}, absent: {}, done: true }),
-      load_local: async () => ({ entries: [], decisions: [], device: PC, author: KIM, may_resolve: false, names: {}, absent: {}, done: true }),
+      load: async () => ({ entries, decisions: [], device: PC, author: KIM, may_resolve: false, resolves_in: {}, names: {}, absent: {}, done: true }),
+      load_local: async () => ({ entries: [], decisions: [], device: PC, author: KIM, may_resolve: false, resolves_in: {}, names: {}, absent: {}, done: true }),
       // Beim Teilen tut sich hier nie etwas.
       shares: () => new Promise(() => {}),
       request: async ({ request: { method, path, body } }) => {
@@ -422,7 +422,7 @@ scenario("Am PC stehen Adresse und QR-Code, und Browser zeigen ihren Code", asyn
 
   // Wer die Projekte selbst nicht lesen darf, gibt sie auch niemandem frei.
   await change(page, { permissions: ["edit_projects"], addresses: [], browsers: [] });
-  await page.getByText("fehlt dir das Recht „Projekte lesen“").waitFor();
+  await page.getByText("brauchst du in allen Projekten dieses PCs das Recht „Projekte lesen“").waitFor();
   assert.equal(await page.getByText("Gerade gibt es keine Adresse.").count(), 0);
 
   await change(page, { link: "online", state: "unused", addresses: [] });

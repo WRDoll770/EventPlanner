@@ -593,7 +593,7 @@ pub fn app_with(system: System) -> Builder<Wry> {
             }
         })
         .build();
-    let builder = Builder::default();
+    let builder = with_media(Builder::default());
     #[cfg(target_os = "macos")]
     let builder = builder.menu(background::menu);
     builder
@@ -658,6 +658,48 @@ pub fn app_with(system: System) -> Builder<Wry> {
             update::find_update,
             update::install_update,
         ])
+}
+
+/// Nennt der Oberfläche die Adresse für Ton und Video, siehe [`crate::media_piece`].
+fn media_plugin(address: &str) -> plugin::Builder<Wry> {
+    plugin::Builder::new("media").js_init_script(format!("window.EP_MEDIA = {address:?};"))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn with_media(builder: Builder<Wry>) -> Builder<Wry> {
+    let address = if cfg!(windows) {
+        "http://media.localhost/"
+    } else {
+        "media://localhost/"
+    };
+    builder
+        .plugin(media_plugin(address).build())
+        .register_asynchronous_uri_scheme_protocol("media", |context, request, responder| {
+            let app = context.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let address = request.uri().path_and_query();
+                let address = address.map_or("", |address| address.as_str());
+                let data = app.state::<Data>();
+                let answer = crate::media_piece(data.opened(), address, request.headers()).await;
+                responder.respond(answer);
+            });
+        })
+}
+
+/// `WebKitGTK` spielt nur ab, was über HTTP kommt.
+#[cfg(target_os = "linux")]
+fn with_media(builder: Builder<Wry>) -> Builder<Wry> {
+    // Ohne freien Anschluss geht alles außer Ton und Video, und der Player sagt das.
+    let Ok(server) = crate::MediaServer::bind() else {
+        return builder;
+    };
+    let plugin = media_plugin(&server.address()).setup(|app, _| {
+        let app = app.clone();
+        let backend = move || app.state::<Data>().opened().cloned();
+        tauri::async_runtime::spawn(server.run(backend));
+        Ok(())
+    });
+    builder.plugin(plugin.build())
 }
 
 /// Angaben aus `tauri.conf.json`, die Rechte der Oberfläche und die Website.

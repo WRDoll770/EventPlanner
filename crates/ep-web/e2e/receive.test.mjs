@@ -19,7 +19,7 @@ async function openApp(anotherBrowser, files = [], answers = []) {
       waiting.forEach((go) => go());
       waiting = [];
     };
-    const nothing = { entries: [], decisions: [], device: KIM, author: KIM, may_resolve: true, names: {}, absent: {}, done: true };
+    const nothing = { entries: [], decisions: [], device: KIM, author: KIM, may_resolve: true, resolves_in: {}, names: {}, absent: {}, done: true };
     const commands = {
       overview: ({ seen }) => (seen === 1 ? new Promise(() => {}) : { version: 1, data: 0, place: "local" }),
       load: () => nothing,

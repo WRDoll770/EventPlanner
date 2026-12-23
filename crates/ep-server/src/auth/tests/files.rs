@@ -1,5 +1,6 @@
 use ep_core::{
-    Accepted, Action, Entry, FileContent, FileName, FileNode, Known, Place, Signature, Term,
+    Accepted, Action, Entry, Field, FileContent, FileName, FileNode, Known, ObjectRef, Place,
+    Project, RoleName, Signature, Term,
 };
 
 use super::*;
@@ -7,6 +8,8 @@ use super::*;
 pub const PROJECT: Id = Id::from_u128(0xa0);
 const LIGHT: Id = Id::from_u128(0xa1);
 pub const PLAN: Id = Id::from_u128(0xa2);
+pub const ROLE: Id = Id::from_u128(0xa3);
+pub const DELETED_ROLE: Id = Id::from_u128(0xa4);
 const UNKNOWN: Id = Id::from_u128(0xff);
 
 impl Server {
@@ -25,6 +28,27 @@ impl Server {
 
     /// Bestätigt Änderungen an einem Eintrag, so wie der Abgleich.
     async fn accept(&self, id: Id, actions: Vec<Action>) {
+        self.accept_at(FileNode::object(PROJECT, id), actions).await;
+    }
+
+    /// Legt das Projekt selbst an und darin zwei Rollen.
+    pub async fn add_roles(&self, admin: Id) {
+        let name = Action::Set {
+            field: Field::new("name"),
+            value: ep_core::Value::Text("Gala".to_owned()),
+        };
+        self.accept_at(Project::object(PROJECT), vec![name]).await;
+        let setup = self.store.initial_setup().await.unwrap();
+        let admin = Person::from_local_login(Account::new(admin, PermissionSet::EMPTY), &setup);
+        for (role, name) in [(ROLE, "Licht"), (DELETED_ROLE, "Ton")] {
+            let name = RoleName::new(name).unwrap();
+            let store = &self.store;
+            let created = store.create_project_role(admin, PROJECT, role, &name);
+            assert_eq!(created.await.unwrap(), Ok(()));
+        }
+    }
+
+    async fn accept_at(&self, object: ObjectRef, actions: Vec<Action>) {
         for action in actions {
             let history = self.store.load().await.unwrap();
             let number = history.iter().count() as u64 + 1;
@@ -34,7 +58,7 @@ impl Server {
                     WallTime::from_unix_millis(number * 1000),
                     Id::from_u128(1),
                     Id::from_u128(2),
-                    FileNode::object(PROJECT, id),
+                    object,
                     action,
                 )
                 .unwrap();
@@ -49,7 +73,7 @@ impl Server {
             let entries = [(Entry::Change(content), Signature::from_bytes([1]))];
             let outcomes = self
                 .store
-                .accept(&entries, Term::default(), &judge, &sign)
+                .accept(&entries, Term::default(), &judge, &|_| false, &sign)
                 .await;
             assert!(outcomes.unwrap()[0].is_ok());
         }

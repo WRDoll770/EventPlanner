@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use contents::{Content, ContentsView, Sides, is_picture_name, media_type};
 use ep_compare::Text;
 use ep_core::{Choice, FileName, Id, ObjectRef, Permission, Preview};
-use ep_web_store::{is_desktop_app, new_id};
+use ep_web_store::new_id;
 use js_sys::Uint8Array;
 use leptos::{prelude::*, task::spawn_local};
 use media_view::Media;
@@ -26,7 +26,7 @@ use crate::{
     files::{Download, obstacle},
     format::file_size,
     labels::time_text,
-    rights::may,
+    rights::may_in,
     route::Route,
     session::{Connection, use_session},
     state::{AppState, Data, app_state},
@@ -116,13 +116,13 @@ fn OpenConflict(file: ObjectRef, conflict: Signal<Option<FileConflict>>) -> impl
     let state = app_state();
     let may_resolve = Memo::new(move |_| {
         state.data.with(|data| match data {
-            Data::Ready(snapshot) => snapshot.account.may_resolve,
+            Data::Ready(snapshot) => snapshot.account.may_resolve_in(file.project),
             _ => false,
         })
     });
     let name = Memo::new(move |_| conflict.get().map_or(String::new(), |one| one.name));
     let versions = Memo::new(move |_| conflict.get().map_or(Vec::new(), |one| one.versions));
-    let may_write = may(Permission::WriteFiles);
+    let may_write = may_in(file.project, Permission::WriteFiles);
     let saving = RwSignal::new(false);
     let answer = Callback::new(move |answer: Answer| {
         if saving.get_untracked() {
@@ -174,7 +174,7 @@ fn OpenConflict(file: ObjectRef, conflict: Signal<Option<FileConflict>>) -> impl
                         <p class="hint">
                             {format!(
                                 "Eine neue Datei anlegen darfst du nicht. Dafür fehlt dir das Recht \
-                                 „{}“. Ein Admin kann es dir geben.",
+                                 „{}“. Ein Owner des Projekts oder ein Admin kann es dir geben.",
                                 Permission::WriteFiles,
                             )}
                         </p>
@@ -331,7 +331,7 @@ impl Answer {
 fn Compared(file: ObjectRef, name: Memo<String>, versions: Memo<Vec<Version>>) -> impl IntoView {
     let session = use_session();
     // Was die App auch sonst selbst zeigt, gibt der Server jedem, der die Datei sieht.
-    let may_download = may(Permission::DownloadFiles);
+    let may_download = may_in(file.project, Permission::DownloadFiles);
     let may_load = Memo::new(move |_| {
         let is_shown =
             || FileName::new(&name.read()).is_ok_and(|name| Preview::of(&name).is_some());
@@ -496,18 +496,14 @@ enum Kind {
     Archive,
     /// Bild oder PDF.
     Picture,
-    /// Ton oder Video in der Desktop-App. Dort braucht der Browser die ganze Datei,
-    /// weil er sich nicht selbst beim Server anmelden kann.
-    Media,
-    /// Ton oder Video auf der Website, mit seiner Art. Beim Abspielen holt der
-    /// Browser nur die Teile, die er braucht.
+    /// Ton oder Video, mit seiner Art. Beim Abspielen holt der Browser nur die Teile,
+    /// die er braucht.
     Streamed(&'static str),
 }
 
 impl Kind {
     fn of(name: &str) -> Self {
         match media_type(name) {
-            Some(_) if is_desktop_app() => Self::Media,
             Some(media_type) => Self::Streamed(media_type),
             None if has_archive_name(name) => Self::Archive,
             None if is_picture_name(name) => Self::Picture,
@@ -567,7 +563,8 @@ fn load_obstacle(
     }
     if !may_load {
         return Some(Shown::Reason(format!(
-            "Zum Vergleichen dieser Art von Datei fehlt dir das Recht „{}“. Ein Admin kann es dir geben.",
+            "Zum Vergleichen dieser Art von Datei fehlt dir das Recht „{}“. Ein Owner des Projekts oder ein \
+             Admin kann es dir geben.",
             Permission::DownloadFiles
         )));
     }
@@ -575,7 +572,6 @@ fn load_obstacle(
         Kind::Text => (Text::MAX_BYTES as u64, "Texte"),
         Kind::Archive => (MAX_WHOLE_BYTES, "Archive"),
         Kind::Picture => (MAX_WHOLE_BYTES, "Bilder und PDF"),
-        Kind::Media => (MAX_WHOLE_BYTES, "Ton und Video"),
         Kind::Streamed(_) => return None,
     };
     let sizes = [left.content.size, right.content.size];

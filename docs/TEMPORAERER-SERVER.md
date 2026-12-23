@@ -8,7 +8,7 @@ Ist kein Hauptserver erreichbar, auch nicht Server 2, übernimmt nach 30 Sekunde
 
 Jede angemeldete Desktop-App holt sich einen. Der Hauptserver unterschreibt ihn. Springt gerade Server 2 ein, tut er es. Geräte und PC nehmen Ausweise von jedem Hauptserver aus der geltenden Serverliste an. Darin stehen:
 
-- der öffentliche Schlüssel des Geräts, Konto, Name und Rechte
+- der öffentliche Schlüssel des Geräts, Konto, Name und Rechte, auch die in jedem bereitgestellten Projekt
 - wann er ausgestellt wurde und bis wann er gilt, nämlich 14 Tage (E3)
 - der PC, der einspringen darf, mit seinem Schlüssel und seinen Projekten
 
@@ -71,7 +71,7 @@ PC und Geräte arbeiten dabei mit demselben Speicher wie beim Abgleich mit dem H
 2. Wer mehr kennt, schickt der anderen Seite, was ihr fehlt. Der PC prüft dabei die Unterschrift des Hauptservers.
 3. Das Gerät schickt die eigenen Änderungen aus seinem Postausgang, danach jede neue sofort.
 4. Der PC prüft Unterschrift, Gerät, Konto, Recht und Projekt. Er speichert die Änderung dauerhaft und antwortet erst danach mit `saved`.
-5. Der PC gibt alles an die anderen Geräte weiter, auch seine eigenen Änderungen. Ein Gerät, in dessen Ausweis „Projekte lesen“ fehlt, bekommt nichts, darf aber mit „Projekte schreiben“ eigene Änderungen abgeben.
+5. Der PC gibt alles an die anderen Geräte weiter, auch seine eigenen Änderungen. Aus einem Projekt, für das im Ausweis „Projekte lesen“ fehlt, bekommt ein Gerät nichts, darf aber mit „Projekte schreiben“ eigene Änderungen abgeben.
 
 **Nichts davon ist endgültig.** Eigene Änderungen bleiben auf jedem Gerät im Postausgang, auch nach `saved` und auch, wenn der PC sie ablehnt. Ist der Hauptserver zurück, schickt sie ihm jedes Gerät selbst, und er entscheidet. Fällt der PC aus, geht deshalb nichts verloren. Was von anderen kommt, gilt als unbestätigt, bis der Hauptserver es bestätigt. Lehnt er es ab, [verschwindet es](ABGLEICH.md#ablehnungen) auf allen Geräten außer dem des Verfassers.
 
@@ -195,7 +195,7 @@ Wer keine Desktop-App hat, öffnet auf einem Handy oder Rechner im selben Netz d
 
 - **Nur lesen.** Der PC nimmt von Browsern keine Änderungen an. Er hat dafür auch keine Adresse.
 - **Erst nach einer Entscheidung am PC.** Der Browser nennt einen Namen und zeigt einen vierstelligen Code. Am PC steht beides. Der Name ist selbst eingetippt, darum zählt der Vergleich des Codes.
-- **Nur, wenn die Person am PC „Projekte lesen“ darf.** Sonst liefert der PC keine Website aus. Sie sähe sonst im eigenen Browser, was sie nicht sehen darf.
+- **Nur, wenn die Person am PC in allen bereitgestellten Projekten „Projekte lesen“ darf.** Sonst liefert der PC keine Website aus. Sie sähe sonst im eigenen Browser, was sie nicht sehen darf.
 - **Nur die ausgewählten Projekte**, und davon nur, was die Seite zeigt: Name, Location, Dauer, Notiz, Aufgaben, Packliste und die geplanten Geräte mit Stromkreis und DMX-Adresse. Den Verlauf und alles andere behält der PC.
 - **Kein Passwort.** Die Seite fragt nie danach und sagt, dass die Verbindung nicht verschlüsselt ist.
 - **Nichts wird gespeichert.** Bricht die Verbindung ab, verschwinden die Projekte, und die Seite sagt, warum. Kommt der PC zurück, geht es von selbst weiter.
@@ -272,6 +272,7 @@ Die Zustimmung merkt sich `OnlineConsent` in `ep-core`, und nur die Brücke selb
 - Wer im lokalen Netz mitliest, sieht auch, was ein Browser sieht, und könnte mit dessen Cookie selbst lesen. Ändern kann er nichts. In einem fremden Netz lässt man besser niemanden im Browser herein.
 - Die Firewall des PCs muss Verbindungen auf den Ports 8480, 8481 und 8482 zulassen. Windows und macOS fragen beim ersten Mal danach.
 - Der PC selbst hat die festgelegten Projekte gespeichert, auch für Änderungen von Leuten, die sie nicht lesen dürfen. Leg nur einen PC fest, dessen Nutzer sie sehen darf.
+- Ein PC mit einer App von vor den Rechten je Projekt kennt diese im Ausweis nicht. Für ihn stehen darin nur die Rechte, die in allen bereitgestellten Projekten gelten. Er zeigt also nie zu viel, aber vielleicht zu wenig.
 - Ein Ausweis von vor der Trennung von Lesen und Schreiben enthält kein Recht zu lesen. Das Gerät muss sich nach dem Update einmal mit dem Hauptserver verbinden, dann bekommt es von selbst einen neuen.
 - Die Geräte vertrauen dem PC, dass er fremde Änderungen geprüft hat. Ein manipulierter PC könnte ihnen falsche zeigen, bis der Hauptserver zurück ist. Zum Hauptserver kommen sie nicht, denn dorthin schickt jedes Gerät nur Eigenes.
 - Ein ausgestellter Ausweis lässt sich nicht zurückrufen. Sperrt ein Admin ein Konto oder nimmt ein Recht weg, erfährt ein Gerät ohne Verbindung davon nichts, höchstens 14 Tage lang. Der lokale Admin kann es am temporären Server trotzdem ablehnen, und endgültig prüft der Hauptserver jede Änderung selbst.

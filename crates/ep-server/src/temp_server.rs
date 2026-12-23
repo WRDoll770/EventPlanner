@@ -54,7 +54,8 @@ async fn issue_pass(
     let temp_server = chosen
         .filter(|chosen| chosen.is_signed_in)
         .map(|chosen| chosen.pc);
-    let pass = DevicePass::issue(device.into(), person, name, temp_server, now);
+    let accesses = store.project_accesses(account).await?;
+    let pass = DevicePass::issue(device.into(), person, &accesses, name, temp_server, now);
     Ok(Json(SignedPass::sign(&pass, key)))
 }
 

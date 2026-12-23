@@ -95,6 +95,15 @@ pub async fn people(store: &Store, oidc: &OidcSettings) -> Result<HashMap<Id, Pe
         .collect())
 }
 
+/// Wird das Konto Owner eines Projekts, das es angelegt hat? Siehe
+/// [`Person::owns_new_projects`].
+pub fn owns_new_projects(people: &HashMap<Id, Person>, account: Id) -> bool {
+    people
+        .get(&account)
+        .copied()
+        .is_some_and(Person::owns_new_projects)
+}
+
 #[derive(Serialize)]
 pub struct ListedName {
     id: String,
@@ -272,7 +281,7 @@ pub fn read_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Id, D::Erro
         .map_err(D::Error::custom)
 }
 
-fn read_permission<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Permission, D::Error> {
+pub fn read_permission<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Permission, D::Error> {
     let code = String::deserialize(deserializer)?;
     Permission::from_code(&code).ok_or_else(|| D::Error::custom("unbekanntes Recht"))
 }
