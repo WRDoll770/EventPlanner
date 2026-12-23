@@ -540,7 +540,7 @@ impl LiveConnection {
             return;
         }
         if let Some(text) = self.catch_up.take().and_then(CatchUp::text) {
-            runner.state.notify(text);
+            runner.state.notify_afterwards(text);
         }
     }
 
