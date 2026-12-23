@@ -289,7 +289,17 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
             Some(format!("{time}, {person}"))
         })
     };
-    let may_write = may(Permission::WriteFiles);
+    // Bis dahin lieferte der Server noch die alte Fassung oder gar keine.
+    let is_waiting = Memo::new(move |_| {
+        let field = FileField::Content.of_file();
+        session.on_second.with(|on_second| {
+            state.data.with(|data| {
+                matches!(data, Data::Ready(snapshot)
+                    if snapshot.is_field_waiting(object, &field, on_second))
+            })
+        })
+    });
+    let (may_write, may_download) = (may(Permission::WriteFiles), may(Permission::DownloadFiles));
     let name = shown_name(&node);
     let version_name = format!("Neue Fassung: {name}");
     let for_version = node.clone();
@@ -305,9 +315,20 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
                 <b>{name.clone()}</b>
                 <span>{size}</span>
                 <span>{changed}</span>
+                <Show when=move || {
+                    is_online.get() && may_download.get() && is_waiting.get()
+                }>
+                    <span>"Herunterladen geht, sobald diese Fassung beim Server ist."</span>
+                </Show>
             </div>
             <div class="row-actions">
-                <Download file=object version=None name=name.clone() label=name.clone() is_online />
+                <Download
+                    file=object
+                    version=None
+                    name=name.clone()
+                    label=name.clone()
+                    is_ready=Memo::new(move |_| is_online.get() && !is_waiting.get())
+                />
                 <Show when=move || may_write.get()>
                     <Picker
                         label="Neue Fassung"
@@ -384,7 +405,7 @@ pub fn Download(
     name: String,
     /// Was ein Vorleseprogramm dazu sagt.
     label: String,
-    #[prop(into)] is_online: Signal<bool>,
+    #[prop(into)] is_ready: Signal<bool>,
 ) -> impl IntoView {
     let state = app_state();
     let label = format!("Herunterladen: {label}");
@@ -410,7 +431,7 @@ pub fn Download(
         let (label, name) = (label.clone(), name.clone());
         if !may_download.get() {
             ().into_any()
-        } else if is_online.get() && !is_desktop_app() {
+        } else if is_ready.get() && !is_desktop_app() {
             view! {
                 <a class="button" aria-label=label href=file_url(file, version) download=name>
                     "Herunterladen"
@@ -423,7 +444,7 @@ pub fn Download(
                     type="button"
                     class="button"
                     aria-label=label
-                    disabled=move || !is_online.get() || is_saving.get()
+                    disabled=move || !is_ready.get() || is_saving.get()
                     on:click=save.clone()
                 >
                     {move || if is_saving.get() { "Lädt …" } else { "Herunterladen" }}

@@ -283,7 +283,7 @@ fn VersionCard(
             {version.chosen_by.map(|person| view! { <p class="soft">{format!("Schon einmal gewählt von: {person}")}</p> })}
             {version.is_provisional.then(|| view! { <p><span class="badge">"Gilt vorläufig"</span></p> })}
             <div class="version-actions">
-                <Download file version=Some(version.change) name label=label.clone() is_online />
+                <Download file version=Some(version.change) name label=label.clone() is_ready=is_online />
                 {keep}
             </div>
         </section>
