@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use contents::{Content, ContentsView, Sides};
 use ep_compare::Text;
-use ep_core::{Choice, Id, ObjectRef, Permission};
+use ep_core::{Choice, FileName, Id, ObjectRef, Permission, Preview};
 use ep_web_store::new_id;
 use js_sys::Uint8Array;
 use leptos::{prelude::*, task::spawn_local};
@@ -327,8 +327,13 @@ impl Answer {
 #[component]
 fn Compared(file: ObjectRef, name: Memo<String>, versions: Memo<Vec<Version>>) -> impl IntoView {
     let session = use_session();
-    // So prüft es auch der Server, bevor er eine Fassung herausgibt.
-    let may_load = may(Permission::DownloadFiles);
+    // Was die App auch sonst selbst zeigt, gibt der Server jedem, der die Datei sieht.
+    let may_download = may(Permission::DownloadFiles);
+    let may_load = Memo::new(move |_| {
+        let is_shown =
+            || FileName::new(&name.read()).is_ok_and(|name| Preview::of(&name).is_some());
+        may_download.get() || is_shown()
+    });
     let loaded = RwSignal::new(BTreeMap::<Id, Loaded>::new());
     let chosen = RwSignal::new((None::<Id>, None::<Id>));
     let attempts = RwSignal::new(0);
@@ -529,7 +534,7 @@ fn load_obstacle(
     }
     if !may_load {
         return Some(Shown::Reason(format!(
-            "Zum Vergleichen fehlt dir das Recht „{}“. Ein Admin kann es dir geben.",
+            "Zum Vergleichen dieser Art von Datei fehlt dir das Recht „{}“. Ein Admin kann es dir geben.",
             Permission::DownloadFiles
         )));
     }

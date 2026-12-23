@@ -215,7 +215,7 @@ async fn save_attachment(
     )
 }
 
-/// Der Inhalt einer Datei aus einem Projekt.
+/// Der Inhalt einer Datei aus einem Projekt, um sie zu zeigen.
 #[tauri::command]
 async fn file_content(
     app: AppHandle,

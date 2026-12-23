@@ -178,14 +178,21 @@ scenario("Hat inzwischen jemand anderes entschieden, bleibt es dabei", async (to
 }, { serve: serveApp });
 
 scenario("Fehlt ein Recht, steht dabei welches", async (tools) => {
-  const { kim, alex } = await start(tools, [{ name: "Patch.txt", kim: KIM, alex: ALEX }]);
+  const { kim, alex } = await start(tools, [
+    { name: "Patch.txt", kim: KIM, alex: ALEX },
+    { name: "Patch.abc", kim: KIM, alex: ALEX },
+  ]);
   await grant(kim, "Alex", "resolve_conflicts");
   for (const right of ["write_files", "download_files"]) await grant(kim, "Alex", right, false);
   await alex.reload();
+  await compare(alex, "Patch.abc");
+  await differences(alex).getByText(/^Zum Vergleichen dieser Art von Datei fehlt dir das Recht „Dateien herunterladen“\./).waitFor();
+  await alex.getByRole("link", { name: "Schließen" }).click();
+  // Texte zeigt die App selbst, dafür genügt es, sie zu lesen.
   await compare(alex, "Patch.txt");
+  await differences(alex).getByText("Farbe blau").first().waitFor();
   await alex.getByText(/Dafür fehlt dir das Recht „Dateien schreiben“\./).waitFor();
   assert.ok(await button(alex, "Beide behalten").isDisabled());
-  await differences(alex).getByText(/^Zum Vergleichen fehlt dir das Recht „Dateien herunterladen“\./).waitFor();
   assert.equal(await alex.getByRole("link", { name: /^Herunterladen/ }).count(), 0);
 
   // Zwischen den Fassungen wählen legt nichts Neues an und geht deshalb weiter.

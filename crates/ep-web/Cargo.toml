@@ -91,6 +91,7 @@ features = [
   "Storage",
   "StorageEvent",
   "StorageManager",
+  "TextDecoder",
   "Url",
   "ValidityState",
   "VisibilityState",

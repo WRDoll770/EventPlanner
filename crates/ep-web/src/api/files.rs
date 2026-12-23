@@ -116,14 +116,6 @@ pub fn file_url(file: ObjectRef, version: Option<Id>) -> String {
     servers::url(servers::current().as_deref(), &path)
 }
 
-/// Der ganze Inhalt einer Datei aus einem Projekt.
-pub async fn file_content(file: ObjectRef, version: Option<Id>) -> Result<ArrayBuffer, ApiError> {
-    if is_desktop_app() {
-        return from_app(app::file_content(file, version).await);
-    }
-    load(&file_path(file, version)).await
-}
-
 fn attachment_path(message: Id, number: usize) -> String {
     format!("api/chat/content?message={message}&attachment={number}")
 }
@@ -145,7 +137,22 @@ pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, ApiEr
     if is_desktop_app() {
         return from_app(app::attachment(message, number).await);
     }
-    load(&format!("{}&show=true", attachment_path(message, number))).await
+    to_show(&attachment_path(message, number)).await
+}
+
+/// Hier spielt der Browser eine Datei aus einem Projekt ab und lädt nur die Teile, die
+/// er braucht. Sonst wie [`file_url`].
+pub fn file_media_url(file: ObjectRef) -> String {
+    format!("{}&show=true", file_url(file, None))
+}
+
+/// Der ganze Inhalt einer Datei aus einem Projekt, um sie hier zu zeigen. `version`
+/// ist die Änderung, aus der die Fassung stammt, sonst gilt die jetzige.
+pub async fn file_content(file: ObjectRef, version: Option<Id>) -> Result<ArrayBuffer, ApiError> {
+    if is_desktop_app() {
+        return from_app(app::file_content(file, version).await);
+    }
+    to_show(&file_path(file, version)).await
 }
 
 fn from_app(content: Result<ArrayBuffer, StoreError>) -> Result<ArrayBuffer, ApiError> {
@@ -155,13 +162,14 @@ fn from_app(content: Result<ArrayBuffer, StoreError>) -> Result<ArrayBuffer, Api
     })
 }
 
-async fn load(path: &str) -> Result<ArrayBuffer, ApiError> {
+async fn to_show(path: &str) -> Result<ArrayBuffer, ApiError> {
     let unreachable = |_: JsValue| ApiError::Unreachable;
+    let path = format!("{path}&show=true");
     let server = servers::current();
     let response = fetch(
         server.as_deref(),
         "GET",
-        path,
+        &path,
         None,
         TRANSFER_TIMEOUT_MILLIS,
     )
