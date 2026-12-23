@@ -210,7 +210,7 @@ pub struct RefusalReceipt {
 #[serde(try_from = "String", into = "&'static str")]
 struct Reason(Refusal);
 
-const REFUSALS: [Refusal; 15] = [
+const REFUSALS: [Refusal; 24] = [
     Refusal::MissingPermission(Permission::EditProjects),
     Refusal::MissingPermission(Permission::ViewAllFiles),
     Refusal::MissingPermission(Permission::EditMaterial),
@@ -218,6 +218,15 @@ const REFUSALS: [Refusal; 15] = [
     Refusal::MissingPermission(Permission::ShareTemporarily),
     Refusal::MissingPermission(Permission::EditWiki),
     Refusal::MissingPermission(Permission::WriteChat),
+    Refusal::MissingPermission(Permission::ReadProjects),
+    Refusal::MissingPermission(Permission::WriteFiles),
+    Refusal::MissingPermission(Permission::ReadMaterial),
+    Refusal::MissingPermission(Permission::ReadWiki),
+    Refusal::MissingPermission(Permission::ReadChat),
+    Refusal::MissingPermission(Permission::ReadDirect),
+    Refusal::MissingPermission(Permission::WriteDirect),
+    Refusal::MissingPermission(Permission::ReadFiles),
+    Refusal::MissingPermission(Permission::DownloadFiles),
     Refusal::DuplicateId,
     Refusal::AlreadyDecided,
     Refusal::Outdated,
@@ -238,6 +247,15 @@ pub fn refusal_name(refusal: Refusal) -> &'static str {
             Permission::ShareTemporarily => "needs_share_temporarily",
             Permission::EditWiki => "needs_edit_wiki",
             Permission::WriteChat => "needs_write_chat",
+            Permission::ReadProjects => "needs_read_projects",
+            Permission::WriteFiles => "needs_write_files",
+            Permission::ReadMaterial => "needs_read_material",
+            Permission::ReadWiki => "needs_read_wiki",
+            Permission::ReadChat => "needs_read_chat",
+            Permission::ReadDirect => "needs_read_direct",
+            Permission::WriteDirect => "needs_write_direct",
+            Permission::ReadFiles => "needs_read_files",
+            Permission::DownloadFiles => "needs_download_files",
         },
         Refusal::DuplicateId => "duplicate_id",
         Refusal::AlreadyDecided => "already_decided",

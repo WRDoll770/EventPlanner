@@ -77,6 +77,11 @@ impl Store {
         Ok(accounts)
     }
 
+    /// Ein Konto mit seinen Rechten.
+    pub async fn account(&self, id: Id) -> Result<Account, StoreError> {
+        read_account(&mut *self.pool.acquire().await?, id).await
+    }
+
     /// Die Namen aller Konten, nach Namen sortiert. Auch gelöschte sind dabei, weil
     /// ihre Einträge bleiben.
     pub async fn account_names(&self) -> Result<Vec<(Id, AccountName)>, StoreError> {

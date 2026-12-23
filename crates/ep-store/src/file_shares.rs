@@ -86,7 +86,7 @@ impl Store {
         // Prüfen und Speichern ändert.
         let mut transaction = self.write().await?;
         let files = load_files(&mut transaction, project).await?;
-        if let Err(denied) = files.tree.check_sharing(person, project, entry) {
+        if let Err(denied) = files.tree.check_sharing(person, entry) {
             return Ok(Err(ShareError::Denied(denied)));
         }
         let exists: bool = sqlx::query_scalar(

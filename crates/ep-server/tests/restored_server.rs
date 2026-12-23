@@ -18,7 +18,13 @@ use ep_sync::{
 use futures_util::future::join_all;
 use serde_json::{Value, json};
 
-const EDIT: &[Permission] = &[Permission::EditProjects];
+const EDIT: &[Permission] = &[
+    Permission::ReadProjects,
+    Permission::EditProjects,
+    Permission::ReadFiles,
+    Permission::WriteFiles,
+    Permission::DownloadFiles,
+];
 
 /// Wartet, bis alle denselben Stand haben und nichts mehr unterwegs ist.
 async fn converge(server: &Server, devices: &[&Device]) -> Snapshot {

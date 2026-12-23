@@ -69,8 +69,8 @@ pub use material::{
 pub use packing::{Inventory, PackingEntry, PackingField, Shortage};
 pub use period::{Day, Period, ReversedPeriodError};
 pub use permission::{
-    Account, Denied, InitialSetup, KeycloakAdminRole, Object, Permission, PermissionSet, Person,
-    SetupAlreadyCompleted, keycloak_allows_login,
+    Account, Area, Denied, InitialSetup, KeycloakAdminRole, Object, Permission, PermissionSet,
+    Person, SetupAlreadyCompleted, keycloak_allows_login,
 };
 pub use project::{Project, ProjectDetails, ProjectDraft, ProjectError, ProjectField, UpdateError};
 pub use project_files::{

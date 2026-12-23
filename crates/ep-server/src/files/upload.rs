@@ -171,7 +171,7 @@ async fn receive(
 /// Neue Dateien anlegen darf nur, wer Projekte bearbeiten darf. Ohne diese
 /// Prüfung könnte jedes Konto den Speicher füllen.
 fn check_permission(person: Person) -> Result<(), ApiError> {
-    Ok(person.check(Permission::EditProjects, Object::Upload)?)
+    Ok(person.check(Permission::WriteFiles, Object::Upload)?)
 }
 
 /// Ein Inhalt, den ein Konto hochlädt.

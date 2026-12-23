@@ -18,7 +18,13 @@ const PROJECT: Id = Id::from_u128(10);
 const FOLDER: Id = Id::from_u128(100);
 const PLAN: Id = Id::from_u128(101);
 const COPY: Id = Id::from_u128(102);
-const EDIT: &[Permission] = &[Permission::EditProjects];
+const EDIT: &[Permission] = &[
+    Permission::ReadProjects,
+    Permission::EditProjects,
+    Permission::ReadFiles,
+    Permission::WriteFiles,
+    Permission::DownloadFiles,
+];
 /// Der größte erlaubte Teil.
 const PART: usize = 8 * 1024 * 1024;
 const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);

@@ -9,7 +9,14 @@ use ep_core::{Action, ChatMessage, ChatTarget, Entry, Id, Permission, Refusal};
 const GALA: ChatTarget = ChatTarget::Project(Id::from_u128(10));
 /// Eine dritte Person, die hier kein Gerät hat.
 const ZOE: Id = Id::from_u128(0x30);
-const RIGHTS: &[Permission] = &[Permission::WriteChat, Permission::EditProjects];
+const RIGHTS: &[Permission] = &[
+    Permission::ReadChat,
+    Permission::WriteChat,
+    Permission::ReadDirect,
+    Permission::WriteDirect,
+    Permission::ReadProjects,
+    Permission::EditProjects,
+];
 
 /// Die Kennung 2 selbst steht für den Chat.
 fn message_id(number: u128) -> Id {
@@ -115,7 +122,7 @@ async fn messages_written_offline_arrive_later() {
 
 #[tokio::test]
 async fn server_refuses_what_the_rules_forbid() {
-    let server = Server::start(&[Permission::EditProjects]).await;
+    let server = Server::start(&[Permission::ReadProjects, Permission::EditProjects]).await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
     kim.connect(&server.address()).await;

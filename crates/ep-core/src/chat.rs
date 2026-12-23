@@ -20,9 +20,10 @@ const PERSON: &str = "person";
 /// Wohin eine Nachricht geht.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ChatTarget {
-    /// Alle mit Konto sehen sie, so wie das Projekt selbst.
+    /// Alle mit dem Recht „Projekt-Chat lesen“ sehen sie.
     Project(Id),
-    /// Nur diese Person und der Verfasser sehen sie.
+    /// Nur diese Person und der Verfasser sehen sie, die Person nur mit dem Recht
+    /// „Direktnachrichten lesen“.
     Person(Id),
 }
 
@@ -161,8 +162,20 @@ fn check_text(text: &str) -> Result<(), ChatError> {
     }
 }
 
+/// Geht es um eine Direktnachricht? `new` ist die Änderung, um die es geht, falls
+/// die Nachricht noch nicht bestätigt ist.
+pub(crate) fn is_direct_message(
+    history: &History,
+    object: ObjectRef,
+    new: Option<&ChangeContent>,
+) -> bool {
+    ChatMessage::created(history, object)
+        .or_else(|| ChatMessage::from_change(new?))
+        .is_some_and(|message| message.only_for().is_some())
+}
+
 /// Prüft eine Änderung im Chat. `history` enthält alles Bestätigte zu diesem
-/// Objekt. Das Recht „Chatten“ ist schon geprüft.
+/// Objekt. Das Recht zum Schreiben ist schon geprüft.
 pub(crate) fn check_chat_change(
     history: &History,
     change: &ChangeContent,

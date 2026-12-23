@@ -14,7 +14,15 @@ use serde_json::json;
 const PROJECT: Id = Id::from_u128(10);
 const FOLDER: Id = Id::from_u128(100);
 const PLAN: Id = Id::from_u128(101);
-const EDIT: &[Permission] = &[Permission::EditProjects, Permission::EditMaterial];
+const EDIT: &[Permission] = &[
+    Permission::ReadProjects,
+    Permission::EditProjects,
+    Permission::ReadFiles,
+    Permission::WriteFiles,
+    Permission::DownloadFiles,
+    Permission::ReadMaterial,
+    Permission::EditMaterial,
+];
 
 fn file(id: Id) -> ObjectRef {
     FileNode::object(PROJECT, id)

@@ -9,7 +9,7 @@ use axum::{
     },
     response::{IntoResponse, Response},
 };
-use ep_core::{ByteRange, FileContent, NodeKind};
+use ep_core::{ByteRange, FileContent, NodeKind, SharingDenied};
 use ep_store::{ContentHash, FileStoreError, StoredFile};
 use futures_util::StreamExt;
 use tokio::{
@@ -45,8 +45,11 @@ async fn download(
     let mut files = state.store.project_files(project).await?;
     files
         .tree
-        .check_person(person, entry)
-        .map_err(|_| ApiError::UnknownFile)?;
+        .check_download(person, entry)
+        .map_err(|denied| match denied {
+            SharingDenied::NotVisible(_) => ApiError::UnknownFile,
+            SharingDenied::Denied(denied) => denied.into(),
+        })?;
     let node = files.nodes.remove(&entry).ok_or(ApiError::UnknownFile)?;
     let content = match node.kind {
         NodeKind::File(content) => content.ok_or(ApiError::ContentLost)?,

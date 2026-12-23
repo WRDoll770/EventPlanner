@@ -110,7 +110,7 @@ async fn list_shares(
         })
         .collect();
     Ok(Json(Shares {
-        may_change: tree.check_sharing(person, project, entry).is_ok(),
+        may_change: tree.check_sharing(person, entry).is_ok(),
         people,
     }))
 }

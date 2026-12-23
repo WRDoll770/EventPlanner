@@ -8,9 +8,10 @@
 use std::{collections::BTreeSet, error::Error, fmt};
 
 use crate::{
-    ChangeContent, Decision, Decisions, Denied, FileContent, History, Id, Object, ObjectRef,
+    Area, ChangeContent, Decision, Decisions, Denied, FileContent, History, Id, Object, ObjectRef,
     Permission, Person, Rejected, Signature, Term, Timestamp, TimestampsExhausted, WallTime,
-    chat::CHAT, chat::check_chat_change, is_file_change, stock::STOCK, wiki::WIKI,
+    chat::{CHAT, check_chat_change, is_direct_message},
+    is_file_change,
 };
 
 /// Was Geräte und Server austauschen.
@@ -137,9 +138,7 @@ impl ContentOrigin {
     pub fn allows(self, person: Person, file: Id) -> bool {
         match self {
             Self::Unknown => false,
-            Self::HiddenFile => person
-                .check(Permission::ViewAllFiles, Object::File(file))
-                .is_ok(),
+            Self::HiddenFile => person.reads_file(file, false),
             Self::Own => true,
         }
     }
@@ -160,22 +159,9 @@ pub fn judge(
         return Err(NotAccepted::WrongAuthor);
     }
     let changes = || known.history.object_changes(entry.object());
+    let area = area_of(&entry, known.history);
     let (object, permission) = match &entry {
-        Entry::Change(change) if change.object.project == STOCK => (
-            Object::Material(change.object.object),
-            Permission::EditMaterial,
-        ),
-        Entry::Change(change) if change.object.project == WIKI => {
-            (Object::WikiPage(change.object.object), Permission::EditWiki)
-        }
-        Entry::Change(change) if change.object.project == CHAT => (
-            Object::ChatMessage(change.object.object),
-            Permission::WriteChat,
-        ),
-        Entry::Change(change) => (
-            Object::Project(change.object.project),
-            Permission::EditProjects,
-        ),
+        Entry::Change(change) => (area.object(change.object), area.write()),
         Entry::Decision(decision) => (
             Object::Conflict(decision.choice.conflict),
             Permission::ResolveConflicts,
@@ -184,6 +170,15 @@ pub fn judge(
     person
         .check(permission, object)
         .map_err(|_| Refusal::MissingPermission(permission))?;
+    // Zwischen Fassungen wählen kann nur, wer sie sehen darf. Bei Dateien zählen
+    // auch Freigaben, das kommt weiter unten.
+    if let Entry::Decision(_) = &entry
+        && area != Area::Files
+    {
+        person
+            .check_reading(area, entry.object())
+            .map_err(|_| Refusal::MissingPermission(area.read()))?;
+    }
 
     if let Entry::Change(change) = &entry
         && change.object.project == CHAT
@@ -192,13 +187,7 @@ pub fn judge(
     }
 
     if changes().any(is_file_change) {
-        let sees_all_files = person
-            .check(
-                Permission::ViewAllFiles,
-                Object::File(entry.object().object),
-            )
-            .is_ok();
-        if !known.is_shared && !sees_all_files {
+        if !person.reads_file(entry.object().object, known.is_shared) {
             return Err(Refusal::FileNotShared.into());
         }
     } else if let Entry::Change(change) = &entry
@@ -246,6 +235,25 @@ pub fn judge(
         written_at,
         may_resolve: person.check(Permission::ResolveConflicts, conflict).is_ok(),
     })
+}
+
+/// In welchem Bereich der Eintrag etwas ändert.
+fn area_of(entry: &Entry, history: &History) -> Area {
+    let object = entry.object();
+    let area = Area::of(object);
+    let new = match entry {
+        Entry::Change(change) => Some(change),
+        Entry::Decision(_) => None,
+    };
+    let is_file = || {
+        let mut changes = history.object_changes(object).chain(new);
+        changes.any(is_file_change)
+    };
+    match area {
+        Area::ProjectChat if is_direct_message(history, object, new) => Area::DirectMessages,
+        Area::Projects if is_file() => Area::Files,
+        area => area,
+    }
 }
 
 /// Prüft einen Eintrag, den der Hauptserver schon einmal bestätigt hatte und nach

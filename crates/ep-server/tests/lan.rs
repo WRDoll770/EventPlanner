@@ -25,7 +25,7 @@ use tokio::{
     task::JoinSet,
 };
 
-const EDIT: &[Permission] = &[Permission::EditProjects];
+const EDIT: &[Permission] = &[Permission::ReadProjects, Permission::EditProjects];
 
 /// Ein PC, der einspringt. Fällt er weg, enden alle Verbindungen.
 struct Pc {

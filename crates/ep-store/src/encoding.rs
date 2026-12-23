@@ -140,6 +140,15 @@ pub const fn permission_code(permission: Permission) -> i64 {
         Permission::ShareTemporarily => 5,
         Permission::EditWiki => 6,
         Permission::WriteChat => 7,
+        Permission::ReadProjects => 8,
+        Permission::WriteFiles => 9,
+        Permission::ReadMaterial => 10,
+        Permission::ReadWiki => 11,
+        Permission::ReadChat => 12,
+        Permission::ReadDirect => 13,
+        Permission::WriteDirect => 14,
+        Permission::ReadFiles => 15,
+        Permission::DownloadFiles => 16,
     }
 }
 

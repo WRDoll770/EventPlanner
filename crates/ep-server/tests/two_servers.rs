@@ -29,7 +29,13 @@ use ep_sync::{
 };
 use serde_json::{Value, json};
 
-const EDIT: &[Permission] = &[Permission::EditProjects];
+const EDIT: &[Permission] = &[
+    Permission::ReadProjects,
+    Permission::EditProjects,
+    Permission::ReadFiles,
+    Permission::WriteFiles,
+    Permission::DownloadFiles,
+];
 
 /// Zwei Server und die Leitung von Server 1 zu Server 2.
 struct Pair {

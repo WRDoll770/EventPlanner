@@ -97,7 +97,7 @@ fn change_needs_the_permission_to_edit_projects() {
     );
     assert_eq!(
         refusal.to_string(),
-        "Dafür fehlt das Recht „Projekte bearbeiten“"
+        "Dafür fehlt das Recht „Projekte schreiben“"
     );
 
     let alex = person(ALEX, &[Permission::EditProjects]);
@@ -111,7 +111,7 @@ fn change_needs_the_permission_to_edit_projects() {
 }
 
 #[test]
-fn material_wiki_and_chat_have_their_own_permissions() {
+fn every_area_has_its_own_permission_to_write() {
     let material = Entry::Change(ChangeContent {
         object: crate::StockItem::object(Id::from_u128(2)),
         ..change(1, ALEX, NOON, "Kabel")
@@ -126,9 +126,21 @@ fn material_wiki_and_chat_have_their_own_permissions() {
         action: crate::ChatMessage::create(greeting, "Hallo").unwrap(),
         ..change(1, ALEX, NOON, "")
     });
+    let to_kim = crate::ChatTarget::Person(KIM);
+    let direct = Entry::Change(ChangeContent {
+        object: crate::ChatMessage::object(Id::from_u128(3)),
+        action: crate::ChatMessage::create(to_kim, "Hallo").unwrap(),
+        ..change(1, ALEX, NOON, "")
+    });
+    let folder = Entry::Change(ChangeContent {
+        action: FileNode::create_folder(&FileName::new("Licht").unwrap(), None).remove(0),
+        ..change(1, ALEX, NOON, "")
+    });
     let project = Entry::Change(change(1, ALEX, NOON, "Kiste"));
     for (entry, needed) in [
         (message, Permission::WriteChat),
+        (direct, Permission::WriteDirect),
+        (folder, Permission::WriteFiles),
         (material, Permission::EditMaterial),
         (page, Permission::EditWiki),
         (project, Permission::EditProjects),
@@ -142,6 +154,42 @@ fn material_wiki_and_chat_have_their_own_permissions() {
                 assert_eq!(result, Err(Refusal::MissingPermission(needed).into()));
             }
         }
+    }
+}
+
+/// Für eine Löschung zählt, was für eine Nachricht es war.
+#[test]
+fn deleting_a_message_needs_the_right_for_its_chat() {
+    for (target, needed) in [
+        (crate::ChatTarget::Project(KIM), Permission::WriteChat),
+        (crate::ChatTarget::Person(KIM), Permission::WriteDirect),
+    ] {
+        let mut server = Server::default();
+        let object = crate::ChatMessage::object(Id::from_u128(3));
+        let write = ChangeContent {
+            object,
+            action: crate::ChatMessage::create(target, "Hallo").unwrap(),
+            ..change(1, ALEX, NOON, "")
+        };
+        let everything = person(ALEX, &Permission::ALL);
+        server
+            .receive(everything, Entry::Change(write), at(NOON))
+            .unwrap();
+        let delete = Entry::Change(ChangeContent {
+            object,
+            action: Action::Delete,
+            ..change(2, ALEX, NOON + 1, "")
+        });
+        let others: Vec<_> = Permission::ALL
+            .into_iter()
+            .filter(|other| *other != needed)
+            .collect();
+        assert_eq!(
+            server.receive(person(ALEX, &others), delete.clone(), at(NOON + 1)),
+            Err(Refusal::MissingPermission(needed).into())
+        );
+        let accepted = server.receive(person(ALEX, &[needed]), delete, at(NOON + 1));
+        assert!(accepted.is_ok());
     }
 }
 
@@ -193,7 +241,11 @@ fn time_from_the_future_is_corrected_and_the_original_stays_known() {
 
 #[test]
 fn only_the_first_decision_counts() {
-    let everything = [Permission::EditProjects, Permission::ResolveConflicts];
+    let everything = [
+        Permission::ReadProjects,
+        Permission::EditProjects,
+        Permission::ResolveConflicts,
+    ];
     let kim = person(KIM, &everything);
     let alex = person(ALEX, &everything);
     let mut server = Server::default();
@@ -222,6 +274,15 @@ fn only_the_first_decision_counts() {
         server.receive(without, by_kim.clone(), at(NOON + HOUR)),
         Err(Refusal::MissingPermission(Permission::ResolveConflicts).into())
     );
+    // Wer nicht lesen darf, was zur Wahl steht, entscheidet auch nicht.
+    let blind = person(
+        KIM,
+        &[Permission::EditProjects, Permission::ResolveConflicts],
+    );
+    assert_eq!(
+        server.receive(blind, by_kim.clone(), at(NOON + HOUR)),
+        Err(Refusal::MissingPermission(Permission::ReadProjects).into())
+    );
     // Auch bei Entscheidungen gilt keine Zeit aus der Zukunft.
     let accepted = server.receive(kim, by_kim, at(NOON + HOUR)).unwrap();
     assert_eq!(accepted.entry.timestamp().time(), at(NOON + HOUR));
@@ -234,7 +295,11 @@ fn only_the_first_decision_counts() {
 /// Der Hauptserver vergisst durch ein Backup alles und bekommt es zurück.
 #[test]
 fn returned_decision_counts_unless_someone_answered_again() {
-    let everything = [Permission::EditProjects, Permission::ResolveConflicts];
+    let everything = [
+        Permission::ReadProjects,
+        Permission::EditProjects,
+        Permission::ResolveConflicts,
+    ];
     let (kim, alex) = (person(KIM, &everything), person(ALEX, &everything));
     let changes = |server: &mut Server, changes: &[(u128, Person)]| {
         for (id, person) in changes {
@@ -311,9 +376,22 @@ fn decision_about_something_unknown_is_outdated() {
 fn existing_files_need_access() {
     let editor = person(
         KIM,
-        &[Permission::EditProjects, Permission::ResolveConflicts],
+        &[
+            Permission::ReadFiles,
+            Permission::WriteFiles,
+            Permission::ResolveConflicts,
+        ],
     );
-    let sees_all = person(KIM, &[Permission::EditProjects, Permission::ViewAllFiles]);
+    // Ohne „Dateien lesen“ hilft auch eine Freigabe nicht.
+    let blind = person(KIM, &[Permission::WriteFiles, Permission::ViewAllFiles]);
+    let sees_all = person(
+        KIM,
+        &[
+            Permission::ReadFiles,
+            Permission::WriteFiles,
+            Permission::ViewAllFiles,
+        ],
+    );
     let set = |id, field: &str| {
         let mut content = change(id, KIM, NOON, "Plan.pdf");
         content.action = Action::Set {
@@ -337,7 +415,7 @@ fn existing_files_need_access() {
     };
     for field in ["file.name", "folder.name"] {
         let mut server = Server::default();
-        // Anlegen darf jeder, der Projekte bearbeiten darf.
+        // Anlegen darf jeder, der Dateien schreiben darf.
         server
             .receive(editor, Entry::Change(set(1, field)), at(NOON))
             .unwrap();
@@ -354,6 +432,8 @@ fn existing_files_need_access() {
         let accepted = server.receive(sees_all, Entry::Change(set(4, field)), at(NOON));
         assert!(accepted.is_ok());
         server.is_shared = true;
+        let refused = server.receive(blind, Entry::Change(set(5, field)), at(NOON));
+        assert_eq!(refused, Err(Refusal::FileNotShared.into()));
         for entry in [Entry::Change(set(5, field)), Entry::Change(delete.clone())] {
             assert!(server.receive(editor, entry, at(NOON)).is_ok());
         }
@@ -363,7 +443,7 @@ fn existing_files_need_access() {
 /// Sonst verschwände eine Aufgabe bei allen, die sie bisher sehen.
 #[test]
 fn nothing_else_turns_into_a_file() {
-    let kim = person(KIM, &[Permission::EditProjects, Permission::ViewAllFiles]);
+    let kim = person(KIM, &Permission::ALL);
     let mut server = Server {
         is_shared: true,
         ..Server::default()
@@ -381,8 +461,15 @@ fn nothing_else_turns_into_a_file() {
 
 #[test]
 fn file_content_must_be_uploaded_or_already_visible() {
-    let editor = person(KIM, &[Permission::EditProjects]);
-    let sees_all = person(KIM, &[Permission::EditProjects, Permission::ViewAllFiles]);
+    let editor = person(KIM, &[Permission::ReadFiles, Permission::WriteFiles]);
+    let sees_all = person(
+        KIM,
+        &[
+            Permission::ReadFiles,
+            Permission::WriteFiles,
+            Permission::ViewAllFiles,
+        ],
+    );
     let name = FileName::new("Plan.pdf").unwrap();
     let content = FileContent {
         hash: [7; 32],

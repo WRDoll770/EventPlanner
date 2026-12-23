@@ -25,7 +25,7 @@ use tokio::{
 };
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
-const EDIT: &[Permission] = &[Permission::EditProjects];
+const EDIT: &[Permission] = &[Permission::ReadProjects, Permission::EditProjects];
 
 /// Wartet, bis alle denselben Stand haben und nichts mehr unterwegs ist.
 async fn converge(server: &Server, devices: &[&Device]) -> Snapshot {
