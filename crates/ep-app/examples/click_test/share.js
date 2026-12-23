@@ -1,5 +1,7 @@
 await click("Kurz teilen");
 await shows("Andere scannen den Code");
+// Direkt nach dem Start verbindet sich die App noch. So lange ist der Knopf aus.
+await until("Verbindung zum Teilen", () => document.querySelector(".share-actions button[type=submit]:enabled"));
 await click("Teilen");
 await shows("Bitte wähl mindestens eine Datei aus.");
 await click("Dateien auswählen");

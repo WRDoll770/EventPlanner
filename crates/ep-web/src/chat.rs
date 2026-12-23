@@ -7,13 +7,15 @@ use std::{
 };
 
 use ep_core::{ChatMessage, ChatTarget, Id, ReadMarks, Timestamp, WallTime};
-use ep_web_store::local_time;
+use ep_web_store::{OutgoingFile, local_time};
 use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
     browser::sleep,
     format::count,
     labels::person_name,
+    markdown::{parse, plain_text},
+    media::summary,
     notification::{self, Notification},
     project_list::display_name,
     route::Route,
@@ -39,6 +41,7 @@ pub struct Chat {
     pub muted: RwSignal<BTreeSet<ChatTarget>>,
     /// Angefangene Nachrichten, solange die Seite offen ist.
     drafts: StoredValue<BTreeMap<ChatTarget, String>>,
+    draft_files: StoredValue<BTreeMap<ChatTarget, Vec<OutgoingFile>>, LocalStorage>,
 }
 
 impl Chat {
@@ -84,6 +87,7 @@ impl Chat {
             marks,
             muted,
             drafts: StoredValue::default(),
+            draft_files: StoredValue::new_local(BTreeMap::new()),
         }
     }
 
@@ -148,6 +152,18 @@ impl Chat {
         });
     }
 
+    /// Dateien, die in diesem Chat angehängt, aber noch nicht abgeschickt sind.
+    pub fn draft_files(self, chat: ChatTarget) -> Vec<OutgoingFile> {
+        self.draft_files
+            .with_value(|drafts| drafts.get(&chat).cloned().unwrap_or_default())
+    }
+
+    pub fn keep_draft_files(self, chat: ChatTarget, files: Vec<OutgoingFile>) {
+        self.draft_files.update_value(|drafts| {
+            drafts.insert(chat, files);
+        });
+    }
+
     /// Alles, worüber noch niemand Bescheid weiß, sofern es noch da ist.
     fn still_news(self, ids: &HashSet<Id>) -> Vec<ChatMessage> {
         let Some(me) = self.me else { return Vec::new() };
@@ -203,7 +219,7 @@ fn announce(state: AppState, news: &[ChatMessage]) {
         1 => from,
         many => count(many as i64, "neue Nachricht", "neue Nachrichten"),
     };
-    let text = excerpt(&newest.text);
+    let text = excerpt(&summary(newest));
     if notification::is_page_in_use() {
         state.notify(format!("{title}: {text}"));
     } else {
@@ -237,9 +253,9 @@ pub const fn chat_route(chat: ChatTarget) -> Route {
     }
 }
 
-/// Der Anfang einer Nachricht in einer Zeile.
+/// Der Anfang einer Nachricht in einer Zeile, ohne Formatierung.
 pub fn excerpt(text: &str) -> String {
-    let mut line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut line = plain_text(&parse(text));
     if let Some((end, _)) = line.char_indices().nth(EXCERPT) {
         line.truncate(end);
         line.push('…');
@@ -352,6 +368,7 @@ mod tests {
     #[test]
     fn excerpts_fit_in_one_line() {
         assert_eq!(excerpt("Hallo\n\n  du"), "Hallo du");
+        assert_eq!(excerpt("**Um 8** am `Tor`\n- Kabel"), "Um 8 am Tor Kabel");
         let long = excerpt(&"ä".repeat(500));
         assert_eq!(long.chars().count(), EXCERPT + 1);
         assert!(long.ends_with('…'));

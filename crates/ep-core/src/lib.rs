@@ -11,6 +11,7 @@ mod checklist;
 mod conflict;
 mod date;
 mod deleted;
+mod deleted_files;
 mod device_pass;
 mod edit;
 mod entry;
@@ -35,7 +36,7 @@ mod wiki;
 
 pub use account_name::{AccountName, InvalidAccountName};
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
-pub use chat::{ChatError, ChatMessage, ChatTarget, ReadMarks};
+pub use chat::{Attachment, ChatError, ChatMessage, ChatTarget, ParseAttachmentError, ReadMarks};
 pub use checklist::{
     Checklist, ChecklistField, ListedPoint, OpenPoint, PackingItem, Planner, PlannerPoint,
     ProjectChecklist, ProjectFacts, Task, TaskError, TaskTitle, set_confirmed,

@@ -43,6 +43,8 @@ const UPDATE_KEY: &str = include_str!("update.key.pub");
 /// `tauri signer sign --app-version 0.1.0+20` für eine Datei mit [`PACKAGE`].
 const SIGNATURE: &str = include_str!("update.sig");
 const PACKAGE: &str = "Paket";
+/// Ordner, der die Downloads der Person ersetzt.
+const DOWNLOADS: &str = "KLICKTEST_DOWNLOADS";
 /// Diese Datei wählt der Test an Stelle der Person aus.
 const FILE: &str = "KLICKTEST_DATEI";
 const CONTENT: &str = "Nur für den Klicktest erfunden.";
@@ -53,10 +55,11 @@ const FORGED_UPDATE: &str = "verändertes Update ablehnen";
 const RELABELED_UPDATE: &str = "altes Update mit neuer Nummer ablehnen";
 const OLD_UPDATE: &str = "älteres Update nicht anbieten";
 /// Lädt sich die Seite zwischendurch neu, geht es mit dem nächsten Skript weiter.
-const STEPS: [(&str, &[&str]); 9] = [
+const STEPS: [(&str, &[&str]); 10] = [
     ("anlegen", &[include_str!("create.js")]),
     ("wiederfinden", &[include_str!("find.js")]),
     ("verbinden", &[include_str!("connect.js")]),
+    ("Dateien im Chat", &[include_str!("chat.js")]),
     (SHARE, &[include_str!("share.js")]),
     (FORGED_UPDATE, &[include_str!("bad_update.js")]),
     (RELABELED_UPDATE, &[include_str!("bad_update.js")]),
@@ -91,6 +94,7 @@ fn run_all() -> ExitCode {
     let program = env::current_exe().expect("eigener Pfad");
     // Der Server läuft hier weiter, während die App neu startet.
     let folder = TempDir::new().expect("Ordner für den Server");
+    let downloads = TempDir::new().expect("Ordner für Downloads");
     let runtime = Runtime::new().expect("Laufzeit");
     let issuer = runtime.block_on(start_provider());
     let mut server = runtime.block_on(TestServer::start_with_provider(
@@ -122,6 +126,7 @@ fn run_all() -> ExitCode {
             .env(SERVER, &server.address)
             .env(CODE, &code)
             .env(RELEASE, current)
+            .env(DOWNLOADS, downloads.path())
             .env(FILE, &file)
             .status()
             .expect("Start");
@@ -130,6 +135,11 @@ fn run_all() -> ExitCode {
             return ExitCode::FAILURE;
         }
         println!("„{name}“ hat geklappt.");
+    }
+    let plan: Vec<u8> = (0..1_500_000).map(|index| (index % 251) as u8).collect();
+    for name in ["Plan_ Licht.pdf", "Plan_ Licht (2).pdf"] {
+        let saved = fs::read(downloads.path().join(name)).expect("heruntergeladene Datei");
+        assert!(saved == plan, "{name} ist beschädigt");
     }
     ExitCode::SUCCESS
 }
@@ -192,6 +202,7 @@ fn clear() -> ! {
 fn run_app(scripts: &'static [&'static str], shares: bool) -> ExitCode {
     let system = System {
         open_browser,
+        downloads: |_| Ok(env::var_os(DOWNLOADS).expect("Ordner für Downloads").into()),
         notify: |_, title, text| Ok(title == "angeklickt" && text == "<b>Text</b>"),
         choose_files: |_| Some(vec![PathBuf::from(env::var_os(FILE)?)]),
         updates: Updates {

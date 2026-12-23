@@ -76,7 +76,7 @@ tauri-plugin-single-instance = { version = "2.5.5", optional = true }
 # Prüft die Unterschrift und tauscht die App auf jedem System aus. Laden tut die App
 # selbst. Ohne TLS lässt sich das Plugin nicht bauen. Pakete sind nie zusätzlich gepackt.
 tauri-plugin-updater = { version = "2.14.1", optional = true, default-features = false, features = ["rustls-tls"] }
-tokio = { version = "1.55.0", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 
 # Das Symbol neben der Uhr. Linux bekommt keins, siehe `background.rs`.
 # `tauri build` achtet nicht darauf, für welches System ein Feature gilt, und

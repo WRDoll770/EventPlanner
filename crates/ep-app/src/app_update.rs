@@ -4,7 +4,7 @@
 use ep_json::TempServerState;
 use ep_sync::app_update::{AppPackage, AppUpdate, PATH, is_plain_file_name};
 
-use crate::{AppError, Backend, saved::Saved};
+use crate::{AppError, Backend};
 
 /// Mehr lädt die App nicht in den Speicher. Pakete haben um die 100 MB.
 const LARGEST_PACKAGE: u64 = 1_000_000_000;
@@ -15,8 +15,9 @@ impl Backend {
     ///
     /// Ob sie neuer sind und echt, ist damit noch nicht gesagt.
     pub async fn offered_update(&self) -> Result<Option<AppUpdate>, AppError> {
-        let Some((server, session)) = self.signed_in_server().await else {
-            return Ok(None);
+        let (server, session) = match self.signed_in_server().await {
+            Err(AppError::NotSignedIn) => return Ok(None),
+            found => found?,
         };
         self.0.http.find(&server, &session, PATH).await
     }
@@ -26,7 +27,7 @@ impl Backend {
         if !is_plain_file_name(&package.file) || package.size > LARGEST_PACKAGE {
             return Err(AppError::NoPlanner);
         }
-        let (server, session) = self.signed_in_server().await.ok_or(AppError::NotSignedIn)?;
+        let (server, session) = self.signed_in_server().await?;
         let path = format!("{PATH}/{}", package.file);
         let http = &self.0.http;
         http.download(&server, &session, &path, package.size).await
@@ -43,16 +44,6 @@ impl Backend {
                 Err(AppError::RestartWhileHosting)
             }
             _ => Ok(()),
-        }
-    }
-
-    async fn signed_in_server(&self) -> Option<(String, String)> {
-        match &self.0.current.read().await.saved {
-            Saved::Server {
-                address,
-                login: Some(login),
-            } => Some((address.clone(), login.session.clone())),
-            _ => None,
         }
     }
 }

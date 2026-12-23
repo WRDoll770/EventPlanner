@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use ep_core::{
-    Action, ChatMessage, Choice, Decision, Field, History, Id, Inventory, ObjectRef, PackingEntry,
-    Project, Rejected, StockItem, StockUnit, Task, WikiPage,
+    Action, ChatMessage, Choice, Decision, Field, FileNode, History, Id, Inventory, ObjectRef,
+    PackingEntry, Project, Rejected, StockItem, StockUnit, Task, WikiPage,
 };
 use ep_web_store::{Account, LocalStore, Snapshot, StoreError, WebStore};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
@@ -13,6 +13,8 @@ use crate::{
     deleted_list::DeletedRow,
     desktop,
     dmx::DmxDialog,
+    files::{FileDialog, Uploads},
+    outgoing::{self, Outgoing},
     power::PowerDialog,
     protection::Protection,
     refused::{RefusedGroup, refused_groups},
@@ -44,6 +46,7 @@ pub enum Dialog {
     EditWikiPage(WikiPage),
     /// Ein Fenster des DMX-Planers für dieses Projekt.
     Dmx(Id, DmxDialog),
+    Files(Id, FileDialog),
     /// Verlauf einer oder mehrerer Angaben eines Objekts.
     History(ObjectRef, Vec<Field>),
     Delete(Deletion),
@@ -64,6 +67,12 @@ pub enum Deletion {
     Task(Id, Task),
     WikiPage(WikiPage),
     Message(ChatMessage),
+    /// Eine Datei oder ein Ordner, mit dem Ordner darüber und wie viel darin liegt.
+    File {
+        node: FileNode,
+        place: Option<Id>,
+        inside: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,6 +93,10 @@ pub struct AppState {
     pub inventory: Memo<Inventory>,
     pub wiki: Memo<Vec<WikiEntry>>,
     pub chat: Chat,
+    /// Nachrichten, deren Dateien noch zum Server müssen.
+    pub outgoing: Outgoing,
+    /// Dateien, die gerade in Projekte hochladen.
+    pub uploads: Uploads,
     /// Karten mit allem, worüber noch jemand entscheiden muss.
     pub conflicts: Memo<Vec<Card>>,
     /// Dasselbe zum Nachsehen bei einzelnen Angaben.
@@ -97,7 +110,8 @@ pub struct AppState {
     pub device: Memo<Option<Id>>,
     /// Wer diesen Browser benutzt, und die Namen der anderen.
     pub account: Memo<Account>,
-    /// Objekte, die noch auf keinem Hauptserver liegen.
+    /// Objekte, die noch auf keinem Hauptserver liegen, und Nachrichten mit Dateien,
+    /// die noch hochladen.
     pub waiting: Memo<usize>,
     /// Projekte dieses Rechners, die nicht auf dem Server liegen. Gefüllt nur in
     /// der Desktop-App, solange jemand angemeldet ist.
@@ -116,6 +130,7 @@ impl AppState {
     /// Abgleich.
     pub fn start(session: Session) -> Self {
         let data = RwSignal::new(Data::Loading);
+        let outgoing = Outgoing::new();
         let state = Self {
             store: StoredValue::new_local(None),
             sync: StoredValue::new(None),
@@ -142,6 +157,8 @@ impl AppState {
                 })
             }),
             chat: Chat::start(session, data),
+            outgoing,
+            uploads: Uploads::new(),
             conflicts: Memo::new(move |_| {
                 data.with(|data| match data {
                     Data::Ready(snapshot) => cards(snapshot),
@@ -185,10 +202,11 @@ impl AppState {
                 })
             }),
             waiting: Memo::new(move |_| {
-                data.with(|data| match data {
+                let entries = data.with(|data| match data {
                     Data::Ready(snapshot) => snapshot.waiting.len(),
                     _ => 0,
-                })
+                });
+                entries + outgoing.messages.read().len()
             }),
             local_projects: RwSignal::new(Vec::new()),
             protection: RwSignal::new(Protection::Unknown),
@@ -198,6 +216,9 @@ impl AppState {
             alert: RwSignal::new(None),
             notice_timeout: StoredValue::new(None),
         };
+        if session.account().is_some() {
+            state.uploads.start(state, session);
+        }
         chat::notify_of_news(state);
         spawn_local(async move { state.protection.set(Protection::current().await) });
         spawn_local(async move {
@@ -213,6 +234,7 @@ impl AppState {
                     if session.account().is_none() {
                         return;
                     }
+                    outgoing::start(state, session);
                     if let Some(store) = store.browser() {
                         let handle = sync::start(state, session, store.clone());
                         state.sync.set_value(Some(handle));
@@ -302,7 +324,7 @@ impl AppState {
 
     /// Bittet beim ersten Speichern um Schutz, vorher gibt es nichts zu
     /// schützen. Je Besuch nur einmal, denn manche Browser fragen die Person.
-    fn request_protection(self) {
+    pub fn request_protection(self) {
         let is_open = self.protection.get_untracked() != Protection::Protected;
         if is_open && !self.has_requested_protection.get_value() {
             self.has_requested_protection.set_value(true);

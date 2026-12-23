@@ -92,9 +92,10 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /f/<Geheimnis>` | | alle mit dem Link | zeigt die Datei oder den Ordner |
 | `POST /f/<Geheimnis>` | Formular mit `password` | alle mit dem Link | prüft das Passwort und setzt dafür ein Cookie |
 | `GET /f/<Geheimnis>/<Kennung>` | auf Wunsch `Range` und `If-Range` | alle mit dem Link | lädt eine Datei oder öffnet einen Ordner darin |
-| `POST /api/files/upload` | `hash`, `size` | „Projekte bearbeiten“, Admins immer | beginnt das [Hochladen](#dateien-hoch--und-herunterladen) oder sagt, wo es weitergeht |
-| `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | „Projekte bearbeiten“, Admins immer | lädt den nächsten Teil hoch |
+| `POST /api/files/upload` | `hash`, `size` | „Projekte bearbeiten“ oder „Chatten“, Admins immer | beginnt das [Hochladen](#dateien-hoch--und-herunterladen) oder sagt, wo es weitergeht |
+| `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | „Projekte bearbeiten“ oder „Chatten“, Admins immer | lädt den nächsten Teil hoch |
 | `GET /api/files/content` | `?project=…&entry=…` | wer die Datei sieht | lädt die geltende Fassung herunter, auch in Teilen |
+| `GET /api/chat/content` | `?message=…&attachment=…` | wer die Nachricht lesen darf | lädt eine Datei aus dem Chat, gezählt ab 0 |
 | `GET /api/backups` | | Admin | zeigt, ob es gute [Backups](backup.md) gibt und woran das letzte gescheitert ist |
 | `GET /api/backups/drive` | | Admin | zeigt, wie es um [Google Drive](backup.md#in-google-drive) steht. Das Client-Secret steht nie in der Antwort |
 | `PUT /api/backups/drive/client`, `…/plan`, `…/paused` | siehe `backup/drive/api.rs` | Admin | speichert den Zugang aus der Google Cloud, Zeiten und Anzahl oder hält das Hochladen an |
@@ -164,7 +165,7 @@ Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt sieben Rech
 
 ## Dateien hoch- und herunterladen
 
-Seiten dafür kommen mit #237. Die Schnittstelle dahinter gibt es schon. Jede Datei geht in Teilen zum Server, jeder Teil höchstens 8 MiB groß. So passt jede Anfrage auch durch Dienste wie Cloudflare, die nur 100 MB auf einmal erlauben.
+Der Chat und die Seite „Dateien“ in jedem Projekt nutzen das. Jede Datei geht in Teilen zum Server, jeder Teil höchstens 8 MiB groß. So passt jede Anfrage auch durch Dienste wie Cloudflare, die nur 100 MB auf einmal erlauben.
 
 **Hochladen:**
 
@@ -184,7 +185,7 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 
 | Status | Bedeutung |
 | --- | --- |
-| `403` | Das Recht „Projekte bearbeiten“ fehlt. |
+| `403` | Es fehlt „Projekte bearbeiten“ und auch „Chatten“. Eins davon genügt zum Hochladen. |
 | `409` | Der Teil passt nicht an diese Stelle, oder dieselbe Datei wird gerade schon übertragen. |
 | `413` | Die Datei oder der Teil ist zu groß. |
 | `422` | Der Teil oder die ganze Datei kam beschädigt an. Beim Teil genügt es, ihn noch einmal zu senden. |
@@ -193,6 +194,8 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 **Wer darf einen Inhalt verwenden?** Wer ihn in den letzten sieben Tagen selbst hochgeladen hat oder schon in einer anderen Datei sehen darf. Die Prüfsumme allein genügt nicht. Liegt ein Inhalt schon auf dem Server, ohne dass die Person ihn sehen darf, erfährt sie das nicht und lädt ihn ganz normal hoch. Gespeichert wird er trotzdem nur einmal.
 
 **Herunterladen:** Der Server prüft den Zugriff bei jeder Anfrage. Mit `Range` und `If-Range` geht ein abgebrochener Download weiter. Gibt es inzwischen eine neue Fassung, beginnt er von vorn. Endet der Zugriff während einer laufenden Übertragung, läuft diese noch zu Ende. Der Browser speichert die Datei immer und zeigt sie nie an, auch keine HTML- oder SVG-Datei. Ein Skript darin hätte sonst die Rechte der angemeldeten Person.
+
+**Anhänge im Chat:** Sie gehen genauso zum Server. Danach steht der Inhalt in der Nachricht statt in einer Datei. `GET /api/chat/content?message=…&attachment=0` liefert den ersten Anhang einer Nachricht an alle, die sie lesen dürfen. Bei einer Direktnachricht sind das nur die beiden, auch kein Admin. Ist die Nachricht gelöscht, antwortet der Server mit `404` und entfernt den Inhalt bei einer der nächsten Reinigungen.
 
 **Platz:** Eine einzelne Datei darf höchstens 10 GB groß sein, alle zusammen 100 GB. Beides lässt sich [einstellen](#einstellungen). Für eine angefangene Datei hält der Server sofort den ganzen Platz frei. Beim Start und alle sechs Stunden entfernt er, was sieben Tage lang niemand fortgesetzt oder verwendet hat. Frühere Fassungen bleiben erhalten.
 
@@ -207,7 +210,7 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 
 ## Links nach außen
 
-Ein Link öffnet genau eine Datei oder einen Ordner, auch für Leute ohne Konto. Seiten zum Verwalten kommen mit #238, die Schnittstelle dahinter gibt es schon.
+Ein Link öffnet genau eine Datei oder einen Ordner, auch für Leute ohne Konto. Auf der Website und in der App verwaltest du Links und Freigaben im Projekt unter „Dateien“ mit dem Knopf „Zugriff“.
 
 | Art | Angabe beim Anlegen | Wer kommt hinein? |
 | --- | --- | --- |

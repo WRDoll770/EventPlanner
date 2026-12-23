@@ -16,7 +16,8 @@
         "height": 800,
         "minWidth": 360,
         "minHeight": 480,
-        "backgroundThrottling": "disabled"
+        "backgroundThrottling": "disabled",
+        "dragDropEnabled": false
       }
     ],
     "security": {
@@ -26,7 +27,8 @@
         "script-src": "'self' 'wasm-unsafe-eval'",
         "style-src": "'self'",
         "font-src": "'self'",
-        "img-src": "'self' data:",
+        "img-src": "'self' data: blob:",
+        "media-src": "blob:",
         "connect-src": "'self' ipc: http://ipc.localhost"
       }
     }
@@ -42,7 +44,7 @@
     "license": "AGPL-3.0-only",
     "licenseFile": "../../LICENSE",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
-    "macOS": { "signingIdentity": "-" },
+    "macOS": { "signingIdentity": "-", "entitlements": "Entitlements.plist" },
     "windows": { "nsis": { "languages": ["German"] } }
   }
 }
