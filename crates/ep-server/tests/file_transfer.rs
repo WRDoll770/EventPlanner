@@ -195,6 +195,9 @@ fn content(bytes: &[u8]) -> FileContent {
     }
 }
 
+/// Beginnt wie ein echtes JPEG, mehr prüft der Server nicht.
+const PHOTO: &[u8] = b"\xff\xd8\xff\xe0Bild";
+
 fn receiving(received: usize) -> Value {
     json!({ "state": "receiving", "received": received, "max_part": PART })
 }
@@ -775,10 +778,10 @@ async fn attachments_in_the_chat_follow_the_message() {
     let [open, direct, foreign, stolen] = [201, 202, 203, 204].map(Id::from_u128);
     let zoe = ChatTarget::Person(Id::from_u128(0x30));
 
-    let (one, two) = (alex.upload(b"eins").await, alex.upload(b"zwei").await);
+    let (one, two) = (alex.upload(b"eins").await, alex.upload(PHOTO).await);
     say(&alexs, open, ChatTarget::Project(PROJECT), &[one, two]).await;
     let reply = kim.attachment(open, 1).await;
-    assert_eq!((reply.status, reply.body.as_slice()), (200, &b"zwei"[..]));
+    assert_eq!((reply.status, reply.body.as_slice()), (200, PHOTO));
     let disposition = reply.header("content-disposition").unwrap();
     assert!(disposition.starts_with("attachment; filename=\"Foto.jpg\""));
     let shown = kim.shown_attachment(open, 1).await;
@@ -1033,7 +1036,17 @@ async fn seeing_an_attachment_is_not_saving_it() {
     let kims = device(&server, KIM).await;
     let message = Id::from_u128(201);
     let mut attachments = Vec::new();
-    for (name, bytes) in [("Foto.jpg", &b"Bild"[..]), ("Plan.pdf", b"Plan")] {
+    let zip = b"PK\x03\x04\x14\0\0\0";
+    for (name, bytes) in [
+        ("Foto.jpg", PHOTO),
+        ("Plan.pdf", b"%PDF-1.7\n"),
+        ("Notiz.txt", b"Tor 3"),
+        // Umbenannt, um es ohne das Recht zum Herunterladen zu bekommen.
+        ("Archiv.pdf", zip),
+        ("Archiv.txt", zip),
+        ("Archiv.jpg", zip),
+        ("Archiv.zip", zip),
+    ] {
         attachments.push(Attachment {
             name: FileName::new(name).unwrap(),
             content: kim.upload(bytes).await,
@@ -1046,23 +1059,30 @@ async fn seeing_an_attachment_is_not_saving_it() {
     sent(&kims).await;
 
     let answers = async || {
-        [
-            alex.shown_attachment(message, 0).await.status,
-            alex.attachment(message, 0).await.status,
-            // Ein PDF zeigt die App nicht an, also ginge es nur ums Speichern.
-            alex.shown_attachment(message, 1).await.status,
-            alex.attachment(message, 1).await.status,
-        ]
+        let (mut shown, mut saved) = (Vec::new(), Vec::new());
+        for number in 0..attachments.len() {
+            shown.push(alex.shown_attachment(message, number).await.status);
+            saved.push(alex.attachment(message, number).await.status);
+        }
+        (shown, saved)
     };
-    assert_eq!(answers().await, [200, 403, 403, 403]);
+    let all = |status| (vec![status; 7], vec![status; 7]);
+    let some = vec![200, 200, 200, 403, 403, 403, 403];
+    assert_eq!(answers().await, (some, vec![403; 7]));
+    let shown = alex.shown_attachment(message, 1).await;
+    assert_eq!(shown.header("content-type"), Some("application/pdf"));
     server.allow(&[Permission::DownloadFiles]).await;
-    assert_eq!(answers().await, [404; 4]);
+    assert_eq!(answers().await, all(404));
     server
         .allow(&[Permission::ReadChat, Permission::DownloadFiles])
         .await;
-    assert_eq!(answers().await, [200; 4]);
+    assert_eq!(answers().await, all(200));
+    // Auch dann soll der Browser nichts Umbenanntes selbst öffnen.
+    let renamed = alex.shown_attachment(message, 3).await;
+    let disposition = renamed.header("content-disposition").unwrap();
+    assert!(disposition.starts_with("attachment;"), "{disposition}");
     server.allow(&[Permission::WriteChat]).await;
-    assert_eq!(answers().await, [404; 4]);
+    assert_eq!(answers().await, all(404));
 }
 
 #[tokio::test]
