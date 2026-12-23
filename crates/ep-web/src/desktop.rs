@@ -52,6 +52,9 @@ pub fn watch(state: AppState, session: Session) {
 fn show(place: &Place, session: Session) -> bool {
     let Place::SignedIn {
         server,
+        servers,
+        is_provisional,
+        on_second,
         id,
         is_admin,
         may_share,
@@ -67,6 +70,10 @@ fn show(place: &Place, session: Session) -> bool {
         return false;
     }
     session.server.set(server.clone());
+    session.servers.set(servers.clone());
+    session.is_provisional.set(*is_provisional);
+    let on_second = on_second.iter().filter_map(|id| id.parse().ok());
+    session.on_second.set(on_second.collect());
     session.is_admin.set(*is_admin);
     session.may_share.set(*may_share);
     session.problem.set(problem.clone());

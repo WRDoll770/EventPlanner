@@ -27,6 +27,7 @@ use ep_sync::{
     client::{
         Link, Problem, Status,
         lan::{Lan, LanStatus},
+        trusted_servers,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -224,7 +225,10 @@ impl Desk {
     }
 }
 
-/// Wie lange der Hauptserver schon da oder weg ist.
+/// Wie lange schon ein Hauptserver da ist oder beide weg sind.
+///
+/// Zwischen Server 1 und 2 wählt nur der Abgleich. Er ist erst getrennt, wenn er
+/// keinen von beiden erreicht, deshalb zählt hier allein sein Zustand.
 struct MainServer {
     status: watch::Receiver<Status>,
     times: SwitchTimes,
@@ -344,8 +348,8 @@ impl Runner {
             main.until_switch(false).await;
             // Den Ausweis erst jetzt lesen, dann ist es der neueste.
             match self.role().await {
-                Ok(Some((server, Role::Pc(lan, valid_for)))) => {
-                    let hosting = timeout(valid_for, self.host(lan, server));
+                Ok(Some((servers, Role::Pc(lan, valid_for)))) => {
+                    let hosting = timeout(valid_for, self.host(lan, &servers));
                     let failure = tokio::select! {
                         ended = hosting => ended.ok(),
                         () = main.until_switch(true) => None,
@@ -355,8 +359,8 @@ impl Runner {
                         pause(&mut main).await;
                     }
                 }
-                Ok(Some((server, Role::Guest(lan, pass)))) => {
-                    self.visit(&lan, &pass, server, &mut main).await;
+                Ok(Some((servers, Role::Guest(lan, pass)))) => {
+                    self.visit(&lan, &pass, &servers, &mut main).await;
                 }
                 // Ohne gültigen Ausweis bleibt nur das Arbeiten allein.
                 Ok(None) => pause(&mut main).await,
@@ -380,16 +384,14 @@ impl Runner {
         }
     }
 
-    async fn role(&self) -> Result<Option<(PublicKey, Role)>, AppError> {
-        let server = self.store.main_server().await?;
-        let server = server.and_then(|main| PublicKey::from_bytes(&main.public_key));
-        let signed = self.store.device_pass().await?;
-        let (Some(server), Some((content, signature))) = (server, signed) else {
+    async fn role(&self) -> Result<Option<(Vec<PublicKey>, Role)>, AppError> {
+        let servers = trusted_servers(&self.store).await?;
+        let Some((content, signature)) = self.store.device_pass().await? else {
             return Ok(None);
         };
         let signed = SignedPass { content, signature };
         let (now, own) = (self.now(), self.key.public().into());
-        let pass = signed.open(server).ok().filter(|pass| {
+        let pass = signed.open_from(&servers).ok().filter(|pass| {
             // Nach einem Wechsel des Kontos kann noch der alte da sein.
             pass.account == self.account && pass.check_holder(own, now).is_ok()
         });
@@ -411,18 +413,18 @@ impl Runner {
         } else {
             Role::Guest(lan, signed)
         };
-        Ok(Some((server, role)))
+        Ok(Some((servers, role)))
     }
 
     /// Springt als temporärer Server ein. Endet nur mit einem Grund, warum es nicht
     /// geht.
-    async fn host(&self, lan: Lan, server: PublicKey) -> String {
+    async fn host(&self, lan: Lan, servers: &[PublicKey]) -> String {
         let identity = match Identity::from_secret_key(&self.key) {
             Ok(identity) => identity,
             Err(error) => return error.to_string(),
         };
         let everywhere = (Ipv4Addr::UNSPECIFIED, 0).into();
-        let host = Host::bind(everywhere, &identity, server, self.desk.list.clone()).await;
+        let host = Host::bind(everywhere, &identity, servers, self.desk.list.clone()).await;
         let bound = host.and_then(|host| Ok((host.local_addr()?.port(), host)));
         let (port, host) = match bound {
             Ok(bound) => bound,
@@ -464,7 +466,13 @@ impl Runner {
 
     /// Sucht den PC und arbeitet über ihn. Endet, wenn dieses Gerät den Hauptserver
     /// erreicht und nicht gerade mit dem PC verbunden ist.
-    async fn visit(&self, lan: &Lan, pass: &SignedPass, server: PublicKey, main: &mut MainServer) {
+    async fn visit(
+        &self,
+        lan: &Lan,
+        pass: &SignedPass,
+        servers: &[PublicKey],
+        main: &mut MainServer,
+    ) {
         // Einmal fragt die App von selbst. Danach nur noch, wenn die Person es will.
         let ask = AtomicBool::new(true);
         let mut last = None;
@@ -472,7 +480,7 @@ impl Runner {
         loop {
             self.set(TempServerState::Searching);
             let reached = tokio::select! {
-                reached = self.reach(lan, pass, server, &ask, &mut last) => reached,
+                reached = self.reach(lan, pass, servers, &ask, &mut last) => reached,
                 () = main.until_contact() => return,
             };
             match reached {
@@ -507,12 +515,12 @@ impl Runner {
         &self,
         lan: &Lan,
         pass: &SignedPass,
-        server: PublicKey,
+        servers: &[PublicKey],
         ask: &AtomicBool,
         last: &mut Option<SocketAddr>,
     ) -> Reached {
         if let Some(address) = *last {
-            match self.join(address, pass, server, ask).await {
+            match self.join(address, pass, servers, ask).await {
                 Reached::Nobody => *last = None,
                 reached => return reached,
             }
@@ -525,7 +533,7 @@ impl Runner {
         // Ohne Netz geht auch die Suche nicht. Dann hilft nur ein neuer Versuch.
         let found = found.ok().and_then(Result::ok).unwrap_or_default();
         for address in found {
-            match self.join(address, pass, server, ask).await {
+            match self.join(address, pass, servers, ask).await {
                 // Dort antwortet niemand oder jemand mit falschem Schlüssel.
                 Reached::Nobody => {}
                 reached => {
@@ -541,7 +549,7 @@ impl Runner {
         &self,
         address: SocketAddr,
         pass: &SignedPass,
-        server: PublicKey,
+        servers: &[PublicKey],
         ask: &AtomicBool,
     ) -> Reached {
         let waiting = || {
@@ -555,7 +563,7 @@ impl Runner {
             address,
             &self.key,
             pass,
-            server,
+            servers,
             self.now(),
             wants_in,
             waiting,
@@ -637,6 +645,8 @@ impl Drop for Quietly {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use ep_sync::Fault;
     use tempfile::TempDir;
 
@@ -647,6 +657,10 @@ mod tests {
     fn status(link: Link) -> Status {
         Status {
             link,
+            address: "https://planer.example.com".to_owned(),
+            servers: Vec::new(),
+            is_provisional: false,
+            on_second: BTreeSet::new(),
             clock: None,
             revision: 0,
         }

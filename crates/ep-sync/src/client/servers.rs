@@ -1,95 +1,96 @@
-//! Welchen Hauptservern dieses Gerät vertraut.
+//! Welchen Hauptservern dieses Gerät vertraut, mit dem Speicher verbunden.
 
-use ep_core::{ListComparison, Role, SignedServerList, Term, compare_lists};
-use ep_store::{MainServer, Store};
+use ep_core::{SignedServerList, Term};
+use ep_store::{MainServer, Store, StoreError};
 
 use super::Problem;
-use crate::{PublicKey, Standing, Welcome, accept_lists};
+use crate::{Distrust, KnownServers, PublicKey, Welcome};
 
 /// Der Server am anderen Ende und alle Serverlisten, die dazu passen.
 pub struct Servers {
     connected: PublicKey,
-    lists: Vec<SignedServerList>,
+    known: KnownServers,
 }
 
 impl Servers {
-    /// Prüft, ob das Gerät sich diesem Server zu erkennen geben darf.
-    ///
-    /// Beim ersten Verbinden bürgt die Verschlüsselung für die Adresse. Danach
-    /// vertraut das Gerät nur noch demselben Schlüssel und allen aus der neuesten
-    /// Serverliste.
+    /// Siehe [`KnownServers::check`].
     pub async fn check(store: &Store, welcome: &Welcome) -> Result<(), Problem> {
-        let Some(known) = store.main_server().await? else {
-            return Ok(());
-        };
-        let list = store.server_list().await?;
-        let is_listed = list
-            .as_ref()
-            .is_some_and(|list| list.role_of(welcome.server.into()).is_some());
-        if known.public_key != welcome.server.to_bytes() && !is_listed {
-            return Err(Problem::OtherServer);
-        }
-        let newest = list.map_or(known.term, |list| known.term.max(list.term()));
-        if welcome.term < newest {
-            return Err(Problem::OutdatedServer);
-        }
-        Ok(())
+        Ok(load(store).await?.check(welcome)?)
     }
 
-    /// Übernimmt neuere Listen und prüft danach, ob der Server die Rolle hat, die
-    /// er behauptet. `received` sind alle Listen, die er kennt.
+    /// Siehe [`KnownServers::accept`]. Speichert das Ergebnis.
     pub async fn accept(
         store: &Store,
         welcome: &Welcome,
         received: Vec<SignedServerList>,
     ) -> Result<Self, Problem> {
-        let known = store.server_lists().await?;
-        if let ListComparison::Conflict(_) = compare_lists(&known, &received) {
-            return Err(Problem::OtherServer);
-        }
-        let current = known.last().map(|signed| &signed.list);
-        let is_new = |term: Term| current.is_none_or(|current| term > current.term());
-        let missing: Vec<_> = received
-            .into_iter()
-            .filter(|signed| is_new(signed.list.term()))
-            .collect();
-        // Jede neue muss ein Server aus der Liste davor unterschrieben haben.
-        let newest = accept_lists(current, &missing).map_err(|_| Problem::BadSignature)?;
-        let term = newest.as_ref().map_or(welcome.term, |list| list.term());
-        if let Some(list) = &newest {
-            let role = list.role_of(welcome.server.into());
-            let expected = match role.ok_or(Problem::OtherServer)? {
-                Role::First => Standing::Final,
-                Role::Second => Standing::Provisional,
-            };
-            if welcome.standing != expected || welcome.term != term {
-                return Err(Problem::Protocol("falsche Rolle"));
-            }
-        }
-        let before = current.map(|list| list.term());
-        if !missing.is_empty() && !store.add_server_lists(before, &missing).await? {
+        let before = load(store).await?;
+        let known = before.accept(welcome, received)?;
+        let missing = &known.lists[before.lists.len()..];
+        let term = before.list().map(|list| list.term());
+        if !missing.is_empty() && !store.add_server_lists(term, missing).await? {
             return Err(Problem::Lost);
         }
-        let server = MainServer {
-            public_key: welcome.server.to_bytes(),
-            term,
-        };
-        if store.main_server().await?.as_ref() != Some(&server) {
+        if before.last != known.last
+            && let Some((key, term)) = known.last
+        {
+            let server = MainServer {
+                public_key: key.to_bytes(),
+                term,
+            };
             store.save_main_server(&server).await?;
         }
         Ok(Self {
             connected: welcome.server,
-            lists: [known, missing].concat(),
+            known,
         })
     }
 
-    /// Wer eine endgültige Bestätigung mit dieser Nummer unterschrieben haben muss:
-    /// der Server, der damals Server 1 war.
+    /// Siehe [`KnownServers::signer`].
     pub fn signer(&self, term: Term) -> PublicKey {
-        self.lists
-            .iter()
-            .find(|signed| signed.list.term() == term)
-            .and_then(|signed| PublicKey::from_bytes(&signed.list.first().key.0))
-            .unwrap_or(self.connected)
+        self.known.signer(term, self.connected)
+    }
+}
+
+/// Die Schlüssel aller Hauptserver, deren Ausweise gelten. Leer vor dem ersten
+/// Abgleich.
+///
+/// Geräte können ihren Ausweis von verschiedenen haben, je nachdem, mit welchem sie
+/// zuletzt verbunden waren.
+pub async fn trusted_servers(store: &Store) -> Result<Vec<PublicKey>, StoreError> {
+    let keys = match store.server_list().await? {
+        Some(list) => [Some(list.first()), list.second()]
+            .into_iter()
+            .flatten()
+            .map(|server| server.key.0)
+            .collect(),
+        None => Vec::from_iter(store.main_server().await?.map(|server| server.public_key)),
+    };
+    Ok(keys.iter().filter_map(PublicKey::from_bytes).collect())
+}
+
+async fn load(store: &Store) -> Result<KnownServers, Problem> {
+    let last = match store.main_server().await? {
+        Some(server) => {
+            // So einen Schlüssel hätte das Gerät nie gespeichert.
+            let key = PublicKey::from_bytes(&server.public_key);
+            Some((key.ok_or(Problem::OtherServer)?, server.term))
+        }
+        None => None,
+    };
+    Ok(KnownServers {
+        last,
+        lists: store.server_lists().await?,
+    })
+}
+
+impl From<Distrust> for Problem {
+    fn from(distrust: Distrust) -> Self {
+        match distrust {
+            Distrust::OtherServer => Self::OtherServer,
+            Distrust::Outdated => Self::OutdatedServer,
+            Distrust::BadSignature => Self::BadSignature,
+            Distrust::WrongRole => Self::Protocol("falsche Rolle"),
+        }
     }
 }

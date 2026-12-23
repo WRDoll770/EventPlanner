@@ -535,7 +535,7 @@ impl FileName {
     }
 }
 
-fn is_forbidden(c: char) -> bool {
+pub(crate) fn is_forbidden(c: char) -> bool {
     matches!(c, '/' | '\\') || c.is_control()
 }
 

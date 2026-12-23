@@ -1,10 +1,12 @@
 //! Wer angemeldet ist und ob der Hauptserver erreichbar ist.
 
+use std::collections::BTreeSet;
+
 use ep_core::Id;
 use ep_web_store::{app::TempServer, is_desktop_app};
 use leptos::{ev, prelude::*};
 
-use crate::api::backups::BackupReport;
+use crate::{api::backups::BackupReport, servers};
 
 // Diese Namen stehen im Speicher des Browsers. Dort steht nie ein Geheimnis: Die
 // Sitzung liegt in einem Cookie, das die Seite nicht lesen kann.
@@ -71,8 +73,19 @@ pub struct Session {
     /// Gibt es hier „Kurz teilen“? Auch das entscheidet am Ende der Server.
     pub may_share: RwSignal<bool>,
     pub connection: RwSignal<Connection>,
-    /// Adresse des Hauptservers. Die Desktop-App nennt sie erst nach dem Start.
+    /// Mit dieser Adresse arbeitet die Seite gerade. Die Desktop-App nennt sie erst
+    /// nach dem Start.
     pub server: RwSignal<String>,
+    /// Adressen beider Hauptserver, zuerst die von Server 1. Leer, solange nur einer
+    /// bekannt ist.
+    pub servers: RwSignal<Vec<String>>,
+    /// Kann diese Seite ohne neue Anmeldung zum anderen Hauptserver wechseln?
+    pub can_switch: RwSignal<bool>,
+    /// Springt gerade Server 2 ein? Dann ist nichts endgültig.
+    pub is_provisional: RwSignal<bool>,
+    /// Einträge, die bisher nur Server 2 hat, siehe
+    /// [`Snapshot::saved_on_second`](ep_web_store::Snapshot::saved_on_second).
+    pub on_second: RwSignal<BTreeSet<Id>>,
     /// Woran der Abgleich scheitert, falls die Person davon wissen muss.
     pub problem: RwSignal<Option<String>>,
     /// Nur in der Desktop-App. Im Browser bleibt es beim Hauptserver.
@@ -82,6 +95,12 @@ pub struct Session {
 }
 
 impl Session {
+    /// Nimmt der Server gerade Dateien an? Solange Server 2 einspringt, tut er das
+    /// nicht.
+    pub fn can_upload(&self) -> bool {
+        self.connection.get() == Connection::Online && !self.is_provisional.get()
+    }
+
     /// `None` heißt, dass es keinen Server gibt.
     pub fn start(account: Option<Account>) -> Self {
         if account.is_some() {
@@ -100,8 +119,13 @@ impl Session {
             server: RwSignal::new(if is_desktop_app() {
                 String::new()
             } else {
-                window().location().origin().unwrap_or_default()
+                servers::own()
             }),
+            servers: RwSignal::default(),
+            // In der Desktop-App gilt die Anmeldung immer für beide.
+            can_switch: RwSignal::new(is_desktop_app()),
+            is_provisional: RwSignal::new(false),
+            on_second: RwSignal::default(),
             is_admin: RwSignal::new(account.is_some() && read(ACCOUNT_IS_ADMIN).is_some()),
             may_share: RwSignal::new(account.is_some() && read(ACCOUNT_MAY_SHARE).is_some()),
             account: StoredValue::new(account),

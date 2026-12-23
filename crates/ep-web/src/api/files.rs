@@ -10,6 +10,7 @@ use wasm_bindgen_futures::JsFuture;
 use crate::browser::time_zone;
 
 use super::{ApiError, accept, fetch, field, read_answer, read_json, send};
+use crate::servers;
 
 const UPLOAD: &str = "api/files/upload";
 /// So lange darf ein einzelner Teil oder ein Anhang brauchen, auch bei schlechtem
@@ -53,8 +54,16 @@ pub async fn send_part(
     let answer = if is_desktop_app() {
         read_answer(app::send_bytes(&path, &part).await)?
     } else {
+        let server = servers::current();
         let body = Some(("application/octet-stream", part.into()));
-        let response = fetch("PUT", &path, body, TRANSFER_TIMEOUT_MILLIS).await;
+        let response = fetch(
+            server.as_deref(),
+            "PUT",
+            &path,
+            body,
+            TRANSFER_TIMEOUT_MILLIS,
+        )
+        .await;
         read_json(&response.map_err(unreachable)?)
             .await
             .map_err(unreachable)?
@@ -86,9 +95,7 @@ fn read_progress(answer: &JsValue) -> Result<Progress, ApiError> {
     progress.ok_or(ApiError::Unreachable)
 }
 
-/// Unter dieser Adresse lädt der Browser eine Datei aus einem Projekt herunter. Ohne
-/// `version` ist es die Fassung, die gerade gilt.
-pub fn file_path(file: ObjectRef, version: Option<Id>) -> String {
+fn file_path(file: ObjectRef, version: Option<Id>) -> String {
     let ObjectRef { project, object } = file;
     let path = format!("api/files/content?project={project}&entry={object}");
     match version {
@@ -101,6 +108,14 @@ pub fn file_path(file: ObjectRef, version: Option<Id>) -> String {
     }
 }
 
+/// Hier lädt der Browser eine Datei aus einem Projekt herunter. Ohne `version` ist es
+/// die Fassung, die gerade gilt. Die Adresse stimmt nur, solange die Seite mit
+/// demselben Hauptserver arbeitet.
+pub fn file_url(file: ObjectRef, version: Option<Id>) -> String {
+    let path = file_path(file, version);
+    servers::url(servers::current().as_deref(), &path)
+}
+
 /// Der ganze Inhalt einer Datei aus einem Projekt.
 pub async fn file_content(file: ObjectRef, version: Option<Id>) -> Result<ArrayBuffer, ApiError> {
     if is_desktop_app() {
@@ -109,9 +124,14 @@ pub async fn file_content(file: ObjectRef, version: Option<Id>) -> Result<ArrayB
     load(&file_path(file, version)).await
 }
 
-/// Unter dieser Adresse lädt der Browser eine Datei aus dem Chat herunter.
-pub fn attachment_path(message: Id, number: usize) -> String {
+fn attachment_path(message: Id, number: usize) -> String {
     format!("api/chat/content?message={message}&attachment={number}")
+}
+
+/// Hier lädt er eine Datei aus dem Chat herunter, sonst wie [`file_url`].
+pub fn attachment_url(message: Id, number: usize) -> String {
+    let path = attachment_path(message, number);
+    servers::url(servers::current().as_deref(), &path)
 }
 
 /// Der ganze Inhalt einer Datei aus dem Chat.
@@ -131,7 +151,8 @@ fn from_app(content: Result<ArrayBuffer, StoreError>) -> Result<ArrayBuffer, Api
 
 async fn load(path: &str) -> Result<ArrayBuffer, ApiError> {
     let unreachable = |_: JsValue| ApiError::Unreachable;
-    let response = fetch("GET", path, None, TRANSFER_TIMEOUT_MILLIS)
+    let server = servers::current();
+    let response = fetch(server.as_deref(), "GET", path, None, TRANSFER_TIMEOUT_MILLIS)
         .await
         .map_err(unreachable)?;
     if !response.ok() {

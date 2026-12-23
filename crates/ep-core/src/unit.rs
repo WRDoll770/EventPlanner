@@ -11,7 +11,7 @@ use crate::{
 // Die Namen hier und in `UnitField::to_field` stehen in gespeicherten
 // Änderungen und dürfen sich nicht ändern. Am Material erkennt man, dass ein
 // Objekt ein einzelnes Gerät ist.
-const MATERIAL: &str = "unit.material";
+pub(crate) const MATERIAL: &str = "unit.material";
 
 /// Ein einzelnes Gerät, wie es sich aus dem Verlauf ergibt.
 #[derive(Clone, Debug, PartialEq, Eq)]

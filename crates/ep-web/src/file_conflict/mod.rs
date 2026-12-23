@@ -454,7 +454,7 @@ fn compare(
         match loaded.get(&version.change) {
             Some(Loaded::Ready(content)) => contents.push(content),
             _ if connection != Connection::Online => {
-                let why = obstacle(connection).unwrap_or_default();
+                let why = obstacle(connection, false).unwrap_or_default();
                 return reason(format!("Der Inhalt ist hier nicht gespeichert. {why}"));
             }
             Some(Loaded::Failed(why)) => {
