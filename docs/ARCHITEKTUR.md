@@ -177,7 +177,8 @@ Entschieden am 22.12.2026:
 - Schreiben und löschen braucht das Recht „Chatten“. Den Chat eines Projekts lesen alle mit einem Konto, wie das Projekt selbst.
 - Direktnachrichten schickt der Server nur an die beiden, siehe [ABGLEICH.md](ABGLEICH.md#direktnachrichten). Wer den Server betreibt, kommt trotzdem an die gespeicherten Daten. Sie sind nicht Ende zu Ende verschlüsselt.
 - Gelöschte und gesperrte Personen stehen nicht zur Auswahl. Eine Nachricht, die ohne Netz an ein inzwischen gelöschtes Konto entstand, lehnt der Server ab. Sie bleibt mit dem Grund beim Verfasser stehen. Wer gesperrt ist, liest nach dem Entsperren, was in der Zwischenzeit ankam.
-- Was gelesen und was stumm ist, merkt sich jeder Browser je Konto selbst.
+- Was gelesen und was stumm ist, merkt sich jeder Browser je Konto und gleicht es über den Server mit den anderen Geräten dieses Kontos ab. Gelesenes bleibt gelesen, bei „stumm“ gilt die letzte Umstellung. Das steht nicht im Verlauf, weil den auch andere bekommen. Andere Personen erfahren es nie, auch Admins nicht. Wer den Server betreibt, käme an die gespeicherten Daten.
+- Ein neues Gerät fragt erst den Server, was schon gelesen ist. Nur auf dem ersten Gerät einer Person zählt alles Bisherige als gelesen.
 - Die Website benachrichtigt, solange sie irgendwo offen ist, und nur über HTTPS oder auf dem eigenen Rechner. Mehr erlauben Browser ohne die Push-Dienste ihrer Hersteller nicht.
 - Die Desktop-App benachrichtigt über das Betriebssystem, solange sie geöffnet ist. Dafür braucht sie kein Internet.
 - Bilder, Sprachnachrichten und andere Dateien liegen in der Dateiablage des Servers, im Verlauf stehen nur Name, Größe und Prüfsumme. Laden darf sie, wer die Nachricht lesen darf. Wird sie gelöscht, räumt der Server die Dateien weg.

@@ -95,6 +95,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | „Projekte bearbeiten“ oder „Chatten“, Admins immer | lädt den nächsten Teil hoch |
 | `GET /api/files/content` | `?project=…&entry=…` | wer die Datei sieht | lädt die geltende Fassung herunter, auch in Teilen. Mit `version` ist es [eine bestimmte](#dateien-hoch--und-herunterladen) |
 | `GET /api/chat/content` | `?message=…&attachment=…` | wer die Nachricht lesen darf | lädt eine Datei aus dem Chat, gezählt ab 0 |
+| `PUT /api/chat/state` | auf Wunsch `known` und `state` mit `read` und `muted` | Angemeldete, nur für sich selbst | gleicht zwischen den eigenen Geräten ab, was gelesen und was stumm ist. Mit `state` ergänzt das Gerät eigene Angaben, `known` ist die Version, die es schon hat |
 | `GET /api/backups` | | Admin | zeigt, ob es gute [Backups](backup.md) gibt und woran das letzte gescheitert ist |
 | `GET /api/backups/drive` | | Admin | zeigt, wie es um [Google Drive](backup.md#in-google-drive) steht. Das Client-Secret steht nie in der Antwort |
 | `PUT /api/backups/drive/client`, `…/plan`, `…/paused` | siehe `backup/drive/api.rs` | Admin | speichert den Zugang aus der Google Cloud, Zeiten und Anzahl oder hält das Hochladen an |

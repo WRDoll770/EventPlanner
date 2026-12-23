@@ -19,7 +19,7 @@ use tracing::{error, info, warn};
 use crate::{
     auth::{self, Auth, OidcSettings, SetupCode},
     backup::{self, BackupStatus},
-    caldav,
+    caldav, chat_state,
     error::ApiError,
     files::{self, Uploads},
     main_servers::{
@@ -122,6 +122,7 @@ pub fn endpoints() -> Vec<Endpoint> {
     endpoints.push(backup::endpoint());
     endpoints.extend(backup::drive_endpoints());
     endpoints.push(version::endpoint());
+    endpoints.push(chat_state::endpoint());
     endpoints.extend(temp_share::endpoints());
     endpoints
 }

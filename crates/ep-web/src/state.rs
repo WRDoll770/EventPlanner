@@ -9,6 +9,7 @@ use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
 use crate::{
     chat::{self, Chat},
+    chat_sync,
     conflict_cards::{Card, Open, Refusal, cards, open_scopes, refusals},
     deleted_list::DeletedRow,
     deleted_meanwhile::DeletedMeanwhile,
@@ -254,6 +255,7 @@ impl AppState {
                         return;
                     }
                     outgoing::start(state, session);
+                    chat_sync::start(state.chat, session);
                     if let Some(store) = store.browser() {
                         let handle = sync::start(state, session, store.clone());
                         state.sync.set_value(Some(handle));

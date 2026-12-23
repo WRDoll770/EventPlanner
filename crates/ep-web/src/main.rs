@@ -12,6 +12,7 @@ mod calendar;
 mod calendar_access;
 mod chat;
 mod chat_page;
+mod chat_sync;
 mod checklist;
 mod composer;
 mod conflict_cards;

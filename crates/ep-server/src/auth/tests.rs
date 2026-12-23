@@ -14,6 +14,7 @@ use super::*;
 use crate::{
     Copier,
     backup::{BackupStatus, DRIVE_CALLBACK_PATH},
+    chat_state,
     config::OidcConfig,
     server::{endpoints, router},
     version,
@@ -303,6 +304,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
             "project": files::PROJECT.to_string(),
             "entry": files::PLAN.to_string(),
         }),
+        chat_state::PATH => json!({ "state": { "read": "5", "muted": "" } }),
         "/api/app-passwords" => json!({ "label": "Handy" }),
         "/api/setup" => json!({ "code": "", "name": "Eve", "password": PASSWORD }),
         "/api/session" => credentials("Alex", PASSWORD),
