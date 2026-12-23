@@ -134,9 +134,14 @@ impl Recorder {
         })
     }
 
+    /// Wie lange sie schon läuft.
+    pub fn millis(&self) -> u32 {
+        (Date::now() - self.started).max(0.0) as u32
+    }
+
     /// Beendet die Aufnahme. `None`, wenn nichts zu hören wäre.
     pub async fn finish(self) -> Option<OutgoingFile> {
-        let millis = (Date::now() - self.started).max(1.0) as u32;
+        let millis = self.millis().max(1);
         let stopped = Promise::new(&mut |resolve, _| self.recorder.set_onstop(Some(&resolve)));
         // Hat jemand das Mikrofon abgezogen, ist die Aufnahme schon zu Ende.
         if self.recorder.stop().is_ok() {

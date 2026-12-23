@@ -43,7 +43,9 @@ pub struct Chat {
     pub personal: RwSignal<ChatState>,
     /// Angefangene Nachrichten, solange die Seite offen ist.
     drafts: StoredValue<BTreeMap<ChatTarget, String>>,
-    draft_files: StoredValue<BTreeMap<ChatTarget, Vec<OutgoingFile>>, LocalStorage>,
+    /// Gilt auch für den gerade offenen Chat. So kann noch etwas dazukommen, das erst
+    /// nach dem Verlassen fertig wird, etwa eine Aufnahme.
+    draft_files: RwSignal<BTreeMap<ChatTarget, Vec<OutgoingFile>>, LocalStorage>,
 }
 
 impl Chat {
@@ -85,7 +87,7 @@ impl Chat {
             unread,
             personal,
             drafts: StoredValue::default(),
-            draft_files: StoredValue::new_local(BTreeMap::new()),
+            draft_files: RwSignal::new_local(BTreeMap::new()),
         }
     }
 
@@ -173,13 +175,13 @@ impl Chat {
     /// Dateien, die in diesem Chat angehängt, aber noch nicht abgeschickt sind.
     pub fn draft_files(self, chat: ChatTarget) -> Vec<OutgoingFile> {
         self.draft_files
-            .with_value(|drafts| drafts.get(&chat).cloned().unwrap_or_default())
+            .with(|drafts| drafts.get(&chat).cloned().unwrap_or_default())
     }
 
-    pub fn keep_draft_files(self, chat: ChatTarget, files: Vec<OutgoingFile>) {
-        self.draft_files.update_value(|drafts| {
-            drafts.insert(chat, files);
-        });
+    /// Bewirkt nichts mehr, wenn sich die Person inzwischen abgemeldet hat.
+    pub fn change_draft_files(self, chat: ChatTarget, change: impl FnOnce(&mut Vec<OutgoingFile>)) {
+        self.draft_files
+            .try_update(|drafts| change(drafts.entry(chat).or_default()));
     }
 
     /// Alles, worüber noch niemand Bescheid weiß, sofern es noch da ist.

@@ -697,6 +697,71 @@ scenario("Sprachnachricht aufnehmen, senden und anhören", async (tools) => {
   assert.equal(await picked(alex.page).count(), 1);
 }, { serve: serveApp });
 
+scenario("Die Dauer zählt ab dem Beginn der Aufnahme", async (tools) => {
+  const { alex } = await three(tools);
+  await openChat(alex.page, "Stadtfest");
+  await alex.page.evaluate(() => {
+    const { start } = MediaRecorder.prototype;
+    MediaRecorder.prototype.start = function (...wanted) {
+      window.started = performance.now();
+      return start.apply(this, wanted);
+    };
+    new MutationObserver(() => {
+      if (document.body.textContent.includes("Aufnahme läuft 0:01")) window.reached ??= performance.now();
+    }).observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  // Egal, wie lange der Chat schon offen ist.
+  for (const wait of [0, 250, 500, 750]) {
+    await alex.page.waitForTimeout(wait);
+    await alex.page.evaluate(() => { window.reached = undefined; });
+    await button(alex.page, "Sprachnachricht aufnehmen").click();
+    const taken = await alex.page.waitForFunction(() => window.reached && window.reached - window.started);
+    const millis = await taken.jsonValue();
+    assert.ok(millis >= 990 && millis < 2000, `„0:01“ stand nach ${millis} ms da`);
+    await button(alex.page, "Abbrechen").click();
+  }
+}, { serve: serveApp });
+
+scenario("Eine Aufnahme, die erst nach der Rückkehr fertig wird, geht nicht verloren", async (tools) => {
+  const { alex } = await three(tools);
+  const { page } = alex;
+  await page.evaluate(() => {
+    const { stop } = MediaRecorder.prototype;
+    MediaRecorder.prototype.stop = function () { window.finish = () => stop.call(this); };
+  });
+  const recordings = picked(page).getByLabel("Sprachnachricht", { exact: true });
+  const leaveAndReturn = async () => {
+    await nav(page, "Projekte");
+    await heading(page, "Projekte").waitFor();
+    await openChat(page, "Stadtfest");
+  };
+  await openChat(page, "Stadtfest");
+  await attach(page, [file("Alt.txt", "x")]);
+  await button(page, "Sprachnachricht aufnehmen").click();
+  await page.getByText("Aufnahme läuft 0:01").waitFor();
+  await leaveAndReturn();
+  // Inzwischen geht es mit den Dateien weiter.
+  await button(page, "Entfernen: Alt.txt").click();
+  await attach(page, [file("Neu.txt", "x")]);
+  await picked(page).filter({ hasText: "Neu.txt" }).waitFor();
+  assert.equal(await recordings.count(), 0);
+  await page.evaluate(() => window.finish());
+  await recordings.waitFor();
+  await leaveAndReturn();
+  await recordings.waitFor();
+  assert.equal(await picked(page).count(), 2);
+  assert.equal(await picked(page).filter({ hasText: "Neu.txt" }).count(), 1);
+
+  // Beendet jemand die Aufnahme und geht sofort, gilt dasselbe.
+  await button(page, "Sprachnachricht aufnehmen").click();
+  await page.getByText("Aufnahme läuft 0:01").waitFor();
+  await button(page, "Aufnahme beenden").click();
+  await leaveAndReturn();
+  await page.evaluate(() => window.finish());
+  await recordings.nth(1).waitFor();
+  assert.equal(await picked(page).count(), 3);
+}, { serve: serveApp });
+
 scenario("Die Büroklammer öffnet am Rechner gleich die Dateiauswahl", async (tools) => {
   const { alex } = await three(tools);
   await openChat(alex.page, "Stadtfest");
