@@ -471,7 +471,8 @@ impl Receiver<'_> {
     }
 }
 
-async fn connect(address: &Address, session: &str) -> Result<Socket, Problem> {
+/// Verbindet als angemeldete Person.
+pub async fn connect(address: &Address, session: &str) -> Result<Socket, Problem> {
     let mut cookie = HeaderValue::try_from(session).map_err(|_| Problem::NotSignedIn)?;
     cookie.set_sensitive(true);
     match open_socket(address, Some(cookie)).await {
@@ -554,7 +555,7 @@ async fn receive(
     }
 }
 
-fn now() -> WallTime {
+pub fn now() -> WallTime {
     // Eine Uhr vor 1970 ist verstellt. Dann gilt 1970.
     let since_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)

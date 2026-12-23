@@ -8,8 +8,8 @@ use ep_core::{
     Action, Change, ChangeContent, Decision, Entry, Id, ObjectRef, Project, WallTime, hand_over,
 };
 use ep_json::{
-    Account, Answer, DecideRequest, DecisionEntry, Entry as StoredEntry, Snapshot, SyncState,
-    WriteRequest, encode, encode_decision,
+    Absence, Account, Answer, DecideRequest, DecisionEntry, Entry as StoredEntry, Snapshot,
+    SyncState, WriteRequest, encode, encode_decision,
 };
 use ep_store::Store;
 
@@ -30,6 +30,7 @@ pub struct Workspace {
 pub struct Person {
     pub may_resolve: bool,
     pub names: BTreeMap<String, String>,
+    pub absent: BTreeMap<String, Absence>,
 }
 
 /// Warum [`Store::save_planned`] nichts gespeichert hat.
@@ -231,6 +232,7 @@ impl Workspace {
             author: self.author.to_string(),
             may_resolve: person.may_resolve,
             names: person.names.clone(),
+            absent: person.absent.clone(),
         })
     }
 
@@ -307,7 +309,7 @@ impl Contents {
         let account = Account {
             id: Some(author),
             may_resolve: person.may_resolve,
-            names: BTreeMap::new(),
+            ..Account::default()
         };
         Snapshot::new(account, self.changes, self.decisions)
     }

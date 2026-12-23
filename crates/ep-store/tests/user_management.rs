@@ -253,8 +253,12 @@ async fn deleting_removes_access_and_keeps_the_name() {
     );
 
     let names = store.account_names().await.unwrap();
-    let names: Vec<_> = names.iter().map(|(_, name)| name.as_str()).collect();
-    assert_eq!(names, ["Alex", "kim", "Zoe"]);
+    let names: Vec<_> = names
+        .iter()
+        .map(|one| (one.name.as_str(), one.is_blocked, one.is_deleted))
+        .collect();
+    let there = |name| (name, false, false);
+    assert_eq!(names, [("Alex", false, true), there("kim"), there("Zoe")]);
     assert_eq!(store.accounts().await.unwrap().len(), 2);
     assert_eq!(store.permission_changes(None, 10).await.unwrap().len(), 2);
 }
