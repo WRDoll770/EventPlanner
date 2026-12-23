@@ -158,7 +158,7 @@ fn server_accepts_only_whole_messages() {
     let nothing = History::default();
     let to_alex = ChatMessage::create(ChatTarget::Person(ALEX), "Hallo", &[]).unwrap();
     let good = change(1, KIM, to_alex.clone());
-    assert_eq!(check_chat_change(&nothing, &good, false), Ok(()));
+    assert_eq!(check_chat_change(&nothing, &good, false, false), Ok(()));
 
     let other_field = Action::Set {
         field: Field::new("title"),
@@ -183,16 +183,22 @@ fn server_accepts_only_whole_messages() {
         },
     ];
     for change in bad {
-        let refused = check_chat_change(&nothing, &change, true);
+        let refused = check_chat_change(&nothing, &change, true, false);
         assert_eq!(refused, Err(Refusal::InvalidMessage), "{change:?}");
     }
 }
 
 #[test]
 fn messages_never_change_and_only_some_delete_them() {
-    let check = |target, author, action, is_admin| {
+    let check = |target, author, action: Action, is_admin| {
         let sent = change(1, KIM, ChatMessage::create(target, "Hallo", &[]).unwrap());
-        check_chat_change(&history([sent]), &change(2, author, action), is_admin)
+        // Löschen geht auch, wenn es die andere Person nicht mehr gibt.
+        let [gone, there] = [true, false].map(|is_deleted| {
+            let next = change(2, author, action.clone());
+            check_chat_change(&history([sent.clone()]), &next, is_admin, is_deleted)
+        });
+        assert_eq!(gone, there);
+        there
     };
     let direct = ChatTarget::Person(ALEX);
     for (target, author, is_admin, expected) in [
@@ -223,7 +229,7 @@ fn deleted_messages_are_gone_for_good() {
     });
     // Zweimal löschen, etwa auf zwei Geräten, stört nicht.
     let again = change(3, KIM, Action::Delete);
-    assert_eq!(check_chat_change(&history, &again, false), Ok(()));
+    assert_eq!(check_chat_change(&history, &again, false, false), Ok(()));
     assert_eq!(ChatMessage::all(&history), []);
     assert_eq!(ChatMessage::find(&history, MESSAGE_ID), None);
     assert_eq!(DeletedObject::all(&history), []);

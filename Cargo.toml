@@ -8,6 +8,10 @@ rust-version = "1.100"
 license = "AGPL-3.0-only"
 publish = false
 
+[workspace.dependencies]
+# Nur `ep-app` braucht es. Warum es trotzdem hier steht, erklärt deren `Cargo.toml`.
+tauri = "2.13.1"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 # `kani` setzt der gleichnamige Beweisprüfer beim Übersetzen.

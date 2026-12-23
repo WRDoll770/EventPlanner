@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use ep_core::{ChatMessage, ChatTarget, Id};
+use ep_web_store::Absence;
 use leptos::{ev, html, prelude::*, task::spawn_local};
 
 use crate::{
@@ -149,7 +150,10 @@ fn NewDirectChat(me: Id) -> impl IntoView {
     let state = app_state();
     let people = Memo::new(move |_| {
         let account = state.account.read();
-        let others = account.names.iter().filter(|(id, _)| **id != me);
+        let others = account
+            .names
+            .iter()
+            .filter(|(id, _)| **id != me && !account.absent.contains_key(id));
         let mut people: Vec<(Id, String)> = others.map(|(id, name)| (*id, name.clone())).collect();
         people.sort_by_cached_key(|(id, name)| (name.to_lowercase(), *id));
         people
@@ -301,6 +305,10 @@ pub fn ChatView(chat: ChatTarget) -> impl IntoView {
         }
     };
     let is_muted = Memo::new(move |_| state.chat.is_muted(chat));
+    let absence = Memo::new(move |_| match chat {
+        ChatTarget::Project(_) => None,
+        ChatTarget::Person(person) => state.account.read().absent.get(&person).copied(),
+    });
     let who = match chat {
         ChatTarget::Project(_) => "Alle mit einem Konto können hier mitlesen.",
         ChatTarget::Person(_) => {
@@ -342,10 +350,31 @@ pub fn ChatView(chat: ChatTarget) -> impl IntoView {
                     <Unsent id />
                 </For>
             </div>
-            <Composer chat picked />
+            {move || match absence.get() {
+                None => view! { <Composer chat picked /> }.into_any(),
+                Some(absence) => {
+                    let text = absence_text(&chat_name(state, chat), absence);
+                    view! { <p class="soft">{text}</p> }.into_any()
+                }
+            }}
         </section>
     }
     .into_any()
+}
+
+/// Steht anstelle des Eingabefelds.
+fn absence_text(name: &str, absence: Absence) -> String {
+    match absence {
+        Absence::Blocked => {
+            format!(
+                "{name} ist gesperrt und kann hier nichts lesen. Schreiben geht erst nach dem \
+                 Entsperren wieder."
+            )
+        }
+        Absence::Deleted => {
+            format!("{name} hat kein Konto mehr und bekommt keine Nachrichten.")
+        }
+    }
 }
 
 #[component]

@@ -14,7 +14,15 @@ workspace = true
 [features]
 # Das Fenster. Ohne dieses Feature lassen sich Speichern und Laden überall
 # prüfen, auch wo die Systembibliotheken für Tauri fehlen.
-window = ["dep:notify-rust", "dep:open", "dep:tauri", "dep:tauri-build"]
+window = [
+    "dep:keepawake",
+    "dep:notify-rust",
+    "dep:open",
+    "dep:tauri",
+    "dep:tauri-build",
+    "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-single-instance",
+]
 # Nimmt die gebaute Website in die App auf. `tauri build` schaltet es selbst ein.
 custom-protocol = ["tauri?/custom-protocol"]
 
@@ -36,6 +44,8 @@ ep-json = { path = "../ep-json" }
 ep-store = { path = "../ep-store" }
 ep-sync = { path = "../ep-sync", features = ["client"] }
 getrandom = "0.4.4"
+# Verhindert auf allen drei Systemen, dass der Rechner einschläft.
+keepawake = { version = "0.6.1", optional = true }
 # Benachrichtigungen des Betriebssystems. `tauri-plugin-notification` nutzt dasselbe
 # Paket, meldet am Rechner aber keinen Klick.
 notify-rust = { version = "4.19.1", optional = true }
@@ -48,8 +58,19 @@ reqwest = { version = "0.12.28", default-features = false, features = ["rustls-t
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
-tauri = { version = "2.13.1", optional = true, features = [] }
+tauri = { workspace = true, optional = true }
+# Das Fenster des Systems zum Auswählen von Dateien.
+tauri-plugin-dialog = { version = "2.9.0", optional = true }
+# Ein zweiter Start holt das Fenster zurück, statt dieselben Daten zu öffnen.
+tauri-plugin-single-instance = { version = "2.5.5", optional = true }
 tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
+
+# Das Symbol neben der Uhr. Linux bekommt keins, siehe `background.rs`.
+# `tauri build` achtet nicht darauf, für welches System ein Feature gilt, und
+# verlangte sonst unter Linux eine Bibliothek, die die App nicht benutzt. Bei
+# Angaben aus dem Workspace sieht es nicht nach.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tauri = { workspace = true, optional = true, features = ["tray-icon"] }
 
 [dev-dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }

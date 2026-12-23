@@ -1,4 +1,4 @@
-use std::{collections::HashMap, error::Error, fmt, time::Duration};
+use std::{collections::HashMap, error::Error, fmt, hash::Hash, time::Duration};
 
 use crate::{AccountName, WallTime};
 
@@ -12,15 +12,22 @@ const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// Wartezeit, damit sich Abwarten für Angreifer nicht lohnt.
 const FORGET_AFTER: Duration = Duration::from_secs(15 * 60);
 /// Begrenzt den Speicher, wenn jemand massenhaft Namen durchprobiert.
-const MAX_NAMES: usize = 10_000;
+const MAX_KEYS: usize = 10_000;
 
-/// Bremst das Durchprobieren von Passwörtern.
+/// Bremst das Durchprobieren von Passwörtern, getrennt für jeden Schlüssel, zum
+/// Beispiel für jeden Link.
+#[derive(Debug)]
+pub struct Throttle<K> {
+    attempts: HashMap<K, Attempts>,
+}
+
+/// Bremst das Durchprobieren von Passwörtern bei der Anmeldung.
 ///
 /// Gezählt wird je Name, auch wenn es das Konto nicht gibt. Sonst verriete die
 /// Wartezeit, welche Konten es gibt.
 #[derive(Debug, Default)]
 pub struct LoginThrottle {
-    names: HashMap<String, Attempts>,
+    names: Throttle<String>,
 }
 
 /// Fehlversuche bei einem einzelnen Passwort.
@@ -38,7 +45,7 @@ impl Attempts {
         }
     }
 
-    /// Zählt einen Versuch oder nennt die Wartezeit, siehe [`LoginThrottle::begin`].
+    /// Zählt einen Versuch oder nennt die Wartezeit, siehe [`Throttle::begin`].
     pub(crate) fn begin(&mut self, now: WallTime) -> Result<(), MustWait> {
         // Wurde die Uhr zurückgestellt, beginnt die Wartezeit neu. Sonst dauerte
         // sie, bis die Uhr den alten Stand wieder erreicht.
@@ -58,38 +65,60 @@ impl Attempts {
     }
 }
 
-impl LoginThrottle {
+impl<K> Default for Throttle<K> {
+    fn default() -> Self {
+        Self {
+            attempts: HashMap::new(),
+        }
+    }
+}
+
+impl<K: Clone + Eq + Hash> Throttle<K> {
     /// Vor jeder Passwortprüfung aufrufen.
     ///
     /// Der Versuch zählt sofort als gescheitert, bis [`Self::succeeded`] folgt.
     /// So hilft es nicht, viele Versuche gleichzeitig zu schicken. Versuche
     /// während der Wartezeit verlängern sie nicht.
-    pub fn begin(&mut self, name: &AccountName, now: WallTime) -> Result<(), MustWait> {
-        let key = name.key();
-        if !self.names.contains_key(&key) && self.names.len() >= MAX_NAMES {
+    pub fn begin(&mut self, key: K, now: WallTime) -> Result<(), MustWait> {
+        if !self.attempts.contains_key(&key) && self.attempts.len() >= MAX_KEYS {
             self.make_room(now);
         }
-        self.names
+        self.attempts
             .entry(key)
             .or_insert(Attempts::none(now))
             .begin(now)
     }
 
     /// Das Passwort war richtig, frühere Fehlversuche zählen nicht mehr.
-    pub fn succeeded(&mut self, name: &AccountName) {
-        self.names.remove(&name.key());
+    pub fn succeeded(&mut self, key: &K) {
+        self.attempts.remove(key);
     }
 
     fn make_room(&mut self, now: WallTime) {
-        self.names
+        self.attempts
             .retain(|_, attempts| since(attempts.last, now) < FORGET_AFTER);
-        if self.names.len() < MAX_NAMES {
+        if self.attempts.len() < MAX_KEYS {
             return;
         }
-        let oldest = self.names.iter().min_by_key(|(_, attempts)| attempts.last);
-        if let Some(name) = oldest.map(|(name, _)| name.clone()) {
-            self.names.remove(&name);
+        let oldest = self
+            .attempts
+            .iter()
+            .min_by_key(|(_, attempts)| attempts.last);
+        if let Some(key) = oldest.map(|(key, _)| key.clone()) {
+            self.attempts.remove(&key);
         }
+    }
+}
+
+impl LoginThrottle {
+    /// Vor jeder Passwortprüfung aufrufen, siehe [`Throttle::begin`].
+    pub fn begin(&mut self, name: &AccountName, now: WallTime) -> Result<(), MustWait> {
+        self.names.begin(name.key(), now)
+    }
+
+    /// Das Passwort war richtig, frühere Fehlversuche zählen nicht mehr.
+    pub fn succeeded(&mut self, name: &AccountName) {
+        self.names.succeeded(&name.key());
     }
 }
 
@@ -213,7 +242,7 @@ mod tests {
     fn many_names_do_not_fill_the_memory() {
         let kim = name("Kim");
         let mut throttle = LoginThrottle::default();
-        for number in 0..MAX_NAMES {
+        for number in 0..MAX_KEYS {
             throttle.begin(&name(&number.to_string()), at(0)).unwrap();
         }
         for _ in 0..FREE_ATTEMPTS {
@@ -223,13 +252,13 @@ mod tests {
         for number in 0..100 {
             throttle.begin(&name(&format!("x{number}")), at(2)).unwrap();
         }
-        assert_eq!(throttle.names.len(), MAX_NAMES);
+        assert_eq!(throttle.names.attempts.len(), MAX_KEYS);
         assert_eq!(throttle.begin(&kim, at(2)), wait(4));
 
         throttle
             .begin(&name("neu"), at(2 + FORGET_AFTER.as_secs()))
             .unwrap();
-        assert_eq!(throttle.names.len(), 1);
+        assert_eq!(throttle.names.attempts.len(), 1);
     }
 
     #[test]

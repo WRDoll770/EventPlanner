@@ -544,3 +544,22 @@ scenario("ein kaputtes Modell stört den 3D-Plan nicht", async ({ open }) => {
   await find(page, "Node Links");
   await assertFitsPhone(page);
 }, { viewport: { width: 360, height: 640 } });
+
+scenario("mehr als 24 Geräte je Linie gehen mit Warnung", async ({ open }) => {
+  const page = await open();
+  await createProject(page, { name: "Tour" });
+  await openDmx(page);
+  await loadMvr(page, mvr(spots(27), { channels: 16 }), "27 Geräte übernommen.");
+  await createNode(page, "Links", { outputs: "1" });
+  await suggest(page);
+  await issue(page, "27 Geräte, geplant sind höchstens 24").waitFor();
+  assert.equal((await order(page, 1)).length, 27);
+  // Von Hand umhängen geht auch über der eingestellten Zahl.
+  await button(page, "Grenzen ändern").click();
+  await page.getByLabel("Höchstens Geräte je Linie").fill("26");
+  await save(page);
+  await page.getByLabel("Kabel ziehen").check();
+  await drag(page, "Spot 27 (127)", "Spot 1 (101)");
+  await page.getByText("Kabel gespeichert.").waitFor();
+  await issue(page, "27 Geräte, geplant sind höchstens 26").waitFor();
+});

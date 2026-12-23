@@ -1,25 +1,36 @@
-use std::{collections::BTreeSet, io, path::PathBuf};
+use std::{collections::BTreeSet, io, path::PathBuf, time::Duration};
 
 use ep_core::Id;
 use ep_json::{Answer, DecideRequest, Overview, ServerAnswer, ServerRequest, WriteRequest};
+use ep_sync::temp_share::{ChosenFiles, Link, ShareOverview};
 use tauri::{
-    AppHandle, Builder, Context, Manager, State, Url, Wry,
+    AppHandle, Builder, Context, Manager, State, Url, WebviewWindow, WindowEvent, Wry,
     ipc::{self, InvokeBody},
     plugin,
 };
+use tauri_plugin_dialog::DialogExt;
 use tokio::sync::OnceCell;
 
 use crate::{
     AppError, Backend,
+    background::{self, Background, CloseAnswer},
     notification::{self, Notify},
 };
+
+/// Name des einzigen Fensters.
+pub const MAIN: &str = "main";
 
 /// Öffnet die Daten beim ersten Zugriff. Klappt das nicht, zeigt die Oberfläche
 /// den Grund, und der nächste Zugriff versucht es noch einmal.
 #[derive(Default)]
-struct Data(OnceCell<Backend>);
+pub struct Data(OnceCell<Backend>);
 
 impl Data {
+    /// `None`, solange die Oberfläche noch nichts gefragt hat.
+    pub fn opened(&self) -> Option<&Backend> {
+        self.0.get()
+    }
+
     async fn backend(&self, app: &AppHandle) -> Result<&Backend, String> {
         self.0
             .get_or_try_init(|| async {
@@ -45,6 +56,9 @@ pub struct System {
     pub notify: Notify,
     /// Der Ordner für Downloads.
     pub downloads: fn(&AppHandle) -> tauri::Result<PathBuf>,
+    /// Lässt die Person Dateien aussuchen und wartet darauf. `None` heißt
+    /// abgebrochen.
+    pub choose_files: fn(&WebviewWindow) -> Option<Vec<PathBuf>>,
 }
 
 /// Der Text eines Fehlers geht so an die Person vor dem Bildschirm.
@@ -225,6 +239,67 @@ async fn hand_over(app: AppHandle, data: State<'_, Data>, projects: Vec<String>)
     text(backend.hand_over(&read_ids(&projects)?).await)
 }
 
+/// Wartet, bis sich beim Teilen etwas geändert hat.
+#[tauri::command]
+async fn shares(app: AppHandle, data: State<'_, Data>, seen: u64) -> Reply<ShareOverview> {
+    text(data.backend(&app).await?.shares(seen).await)
+}
+
+/// Öffnet das Fenster des Systems zum Auswählen von Dateien. `None` heißt
+/// abgebrochen. Wo die Dateien liegen, erfährt die Oberfläche nicht, und sie kann
+/// der App auch keinen Ort nennen.
+#[tauri::command]
+async fn choose_files(
+    app: AppHandle,
+    window: WebviewWindow,
+    data: State<'_, Data>,
+    system: State<'_, System>,
+) -> Reply<Option<ChosenFiles>> {
+    let choose = system.choose_files;
+    let choosing = tauri::async_runtime::spawn_blocking(move || choose(&window));
+    match choosing.await.map_err(|error| error.to_string())? {
+        Some(paths) => text(data.backend(&app).await?.choose_files(paths).await).map(Some),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+async fn share(
+    app: AppHandle,
+    data: State<'_, Data>,
+    chosen: String,
+    password: Option<String>,
+    duration_ms: u64,
+) -> Reply<Link> {
+    let backend = data.backend(&app).await?;
+    let duration = Duration::from_millis(duration_ms);
+    text(backend.share(&chosen, password, duration).await)
+}
+
+#[tauri::command]
+async fn extend_share(
+    app: AppHandle,
+    data: State<'_, Data>,
+    link: Link,
+    duration_ms: u64,
+) -> Reply<()> {
+    let backend = data.backend(&app).await?;
+    let duration = Duration::from_millis(duration_ms);
+    text(backend.extend_share(link, duration).await)
+}
+
+#[tauri::command]
+async fn end_share(app: AppHandle, data: State<'_, Data>, link: Link) -> Reply<()> {
+    text(data.backend(&app).await?.end_share(link).await)
+}
+
+/// Was die Person geantwortet hat, als die App vor dem Schließen gefragt hat.
+#[tauri::command]
+async fn answer_closing(app: AppHandle, answer: CloseAnswer) -> Reply<()> {
+    background::answer(&app, answer).await;
+    Ok(())
+}
+
 /// Zeigt eine Benachrichtigung des Betriebssystems. `true` heißt angeklickt.
 #[tauri::command]
 async fn show_notification(
@@ -259,19 +334,56 @@ pub fn app() -> Builder<Wry> {
         open_browser: |url| open::that_detached(url),
         notify: notification::show_with_system,
         downloads: |app| app.path().download_dir(),
+        choose_files: |window| {
+            let dialog = window.dialog().file().set_title("Dateien zum Teilen");
+            let chosen = dialog.set_parent(window).blocking_pick_files()?;
+            // Auf diesen Systemen sind es immer normale Pfade.
+            let paths = chosen.into_iter().filter_map(|file| file.into_path().ok());
+            Some(paths.collect())
+        },
     })
 }
 
 /// Wie [`app`], aber mit einem anderen Betriebssystem. So kommt der Klicktest ohne
-/// echten Browser und ohne echte Benachrichtigungen aus.
+/// echten Browser, ohne echte Benachrichtigungen und ohne das Fenster des Systems
+/// zum Auswählen aus.
 pub fn app_with(system: System) -> Builder<Wry> {
     let stay = plugin::Builder::<Wry>::new("stay")
         .on_navigation(|_, url| is_own_page(url))
+        .setup(|app, _| {
+            background::watch(app.clone());
+            Ok(())
+        })
+        .on_event(|_app, _event| {
+            // Ein Klick auf das Symbol im Dock.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                background::show(_app);
+            }
+        })
         .build();
-    Builder::default()
+    let builder = Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(background::menu);
+    builder
+        // Zuerst, damit ein zweiter Start nichts anderes öffnet. Er holt nur das
+        // Fenster zurück.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            background::show(app);
+        }))
+        .plugin(tauri_plugin_dialog::init())
         .plugin(stay)
         .manage(Data::default())
+        .manage(Background::default())
         .manage(system)
+        .on_menu_event(|app, event| background::menu_clicked(app, &event))
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
+                background::close_requested(window.app_handle(), api);
+            }
+            WindowEvent::Focused(true) => background::is_back(window.app_handle()),
+            _ => {}
+        })
         .invoke_handler(tauri::generate_handler![
             load,
             write,
@@ -289,6 +401,12 @@ pub fn app_with(system: System) -> Builder<Wry> {
             trust_new_server,
             load_local,
             hand_over,
+            shares,
+            choose_files,
+            share,
+            extend_share,
+            end_share,
+            answer_closing,
             show_notification,
         ])
 }

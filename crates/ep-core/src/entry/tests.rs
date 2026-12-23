@@ -27,6 +27,7 @@ fn person(id: Id, permissions: &[Permission]) -> Person {
 #[derive(Default)]
 struct Server {
     is_shared: bool,
+    is_recipient_deleted: bool,
     content: ContentOrigin,
     history: History,
     decisions: Decisions,
@@ -43,6 +44,7 @@ impl Server {
     ) -> Result<Accepted, NotAccepted> {
         let known = Known {
             is_shared: self.is_shared,
+            is_recipient_deleted: self.is_recipient_deleted,
             content: self.content,
             history: &self.history,
             decisions: &self.decisions,
@@ -143,6 +145,30 @@ fn material_wiki_and_chat_have_their_own_permissions() {
             }
         }
     }
+}
+
+#[test]
+fn messages_to_deleted_accounts_are_refused() {
+    let alex = person(ALEX, &[Permission::WriteChat]);
+    let write = |target| {
+        Entry::Change(ChangeContent {
+            object: crate::ChatMessage::object(Id::from_u128(3)),
+            action: crate::ChatMessage::create(target, "Hallo", &[]).unwrap(),
+            ..change(1, ALEX, NOON, "")
+        })
+    };
+    let to_kim = write(crate::ChatTarget::Person(KIM));
+    let to_all = write(crate::ChatTarget::Project(Id::from_u128(10)));
+    let send = |entry: &Entry, is_recipient_deleted| {
+        let mut server = Server {
+            is_recipient_deleted,
+            ..Server::default()
+        };
+        server.receive(alex, entry.clone(), at(NOON)).map(drop)
+    };
+    assert_eq!(send(&to_kim, false), Ok(()));
+    assert_eq!(send(&to_kim, true), Err(Refusal::RecipientDeleted.into()));
+    assert_eq!(send(&to_all, true), Ok(()));
 }
 
 #[test]
@@ -255,6 +281,7 @@ fn returned_decision_counts_unless_someone_answered_again() {
     let readmit_to = |server: &Server, accepted: &Accepted| {
         let known = Known {
             is_shared: server.is_shared,
+            is_recipient_deleted: server.is_recipient_deleted,
             content: server.content,
             history: &server.history,
             decisions: &server.decisions,

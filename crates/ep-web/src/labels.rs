@@ -29,9 +29,8 @@ pub fn object_name(current: &History, object: ObjectRef) -> String {
             _ => None,
         },
         Kind::WikiPage => named(object, WikiField::Title.to_field()),
-        Kind::Message => {
-            value_of(current, object, ChatMessage::field()).map(|value| message_text(&value))
-        }
+        Kind::Message => value_of(current, object, ChatMessage::field())
+            .map(|value| excerpt(message_text(&value))),
         Kind::Task => named(object, ChecklistField::TaskTitle.to_field()),
         Kind::Confirmation => Some("Bestätigter Punkt".to_owned()),
         Kind::Plan(part) => part.name(current, object),
@@ -221,7 +220,8 @@ pub fn value_text(current: &History, object: ObjectRef, field: &Field, value: &V
         Value::Integer(number) => number.to_string(),
         Value::Text(text) => {
             let known = if *field == ChatMessage::field() {
-                Some(message_text(value))
+                // Ungekürzt, sonst käme niemand mehr an eine abgelehnte Nachricht.
+                Some(message_text(value).to_owned())
             } else if *field == ProjectField::Period.to_field() {
                 Project::read_period(value).map(format::period)
             } else if *field == UnitField::InspectionDate.to_field() {
@@ -236,14 +236,10 @@ pub fn value_text(current: &History, object: ObjectRef, field: &Field, value: &V
 }
 
 /// Vor dem Text steht in einer eigenen Zeile, wohin die Nachricht geht.
-fn message_text(value: &Value) -> String {
+fn message_text(value: &Value) -> &str {
     match value {
-        Value::Text(content) => excerpt(
-            content
-                .split_once('\n')
-                .map_or(content.as_str(), |(_, text)| text),
-        ),
-        _ => String::new(),
+        Value::Text(content) => content.split_once('\n').map_or(content, |(_, text)| text),
+        _ => "",
     }
 }
 
@@ -265,7 +261,7 @@ pub fn time_text(time: WallTime) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ep_core::{Change, PackingEntry};
+    use ep_core::{Change, ChatTarget, PackingEntry};
     use ep_planner::field::{CIRCUIT_CABLE_PREFIX, FEED_FUSE, FEED_MILLIAMPS, FEED_NAME};
 
     use super::*;
@@ -393,6 +389,20 @@ mod tests {
         assert_eq!(field_label(&period), "Dauer");
         assert_eq!(field_label(&WikiField::Text.to_field()), "Text");
         assert_eq!(field_label(&Field::new("neu.feld")), "neu.feld");
+    }
+
+    #[test]
+    fn messages_are_short_as_a_name_and_complete_as_a_value() {
+        let text = "Aufbau um 8 Uhr\n".repeat(20);
+        let text = text.trim();
+        let object = ChatMessage::object(Id::from_u128(3));
+        let action = ChatMessage::create(ChatTarget::Project(GALA), text, &[]).unwrap();
+        let Action::Set { field, value } = action.clone() else {
+            panic!("keine neue Nachricht");
+        };
+        let current = history([(object, action)]);
+        assert_eq!(value_text(&current, object, &field, &value), text);
+        assert_eq!(object_name(&current, object), excerpt(text));
     }
 
     #[test]

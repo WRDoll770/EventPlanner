@@ -82,18 +82,23 @@ pub async fn list(
 pub struct ListedName {
     id: String,
     name: String,
+    is_blocked: bool,
+    is_deleted: bool,
 }
 
 /// Die Namen aller Konten für alle Angemeldeten, auch gesperrter und gelöschter,
-/// weil deren Einträge bleiben. Rechte und Sperren sehen nur Admins.
+/// weil deren Einträge bleiben. Ob jemand gesperrt oder gelöscht ist, steht dabei,
+/// damit niemand vergeblich eine Nachricht schreibt. Rechte sehen nur Admins.
 pub async fn list_names(
     State(state): State<AppState>,
     _: SignedIn,
 ) -> Result<Json<Vec<ListedName>>, ApiError> {
     let accounts = state.store.account_names().await?;
-    let names = accounts.into_iter().map(|(id, name)| ListedName {
-        id: id.to_string(),
-        name: name.as_str().to_owned(),
+    let names = accounts.into_iter().map(|account| ListedName {
+        id: account.id.to_string(),
+        name: account.name.as_str().to_owned(),
+        is_blocked: account.is_blocked,
+        is_deleted: account.is_deleted,
     });
     Ok(Json(names.collect()))
 }
