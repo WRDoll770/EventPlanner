@@ -141,6 +141,10 @@ pub enum ApiError {
     UnknownPushService,
     /// Ein Admin hat Benachrichtigungen über den Push-Dienst abgeschaltet.
     PushNotAllowed,
+    /// Für diese Anmeldung ist kein Gerät beim Push-Dienst eingetragen.
+    PushNotTurnedOn,
+    /// Der letzte Test ist erst ein paar Sekunden her.
+    PushTestTooSoon,
     /// Die Ursache steht nur im Protokoll.
     Internal,
 }
@@ -205,6 +209,7 @@ impl ApiError {
             | Self::NoLocalPassword
             | Self::DriveNotReady(_)
             | Self::PushNotAllowed
+            | Self::PushNotTurnedOn
             | Self::OidcNoDraft
             | Self::OidcNotTested
             | Self::OidcTrialOutdated => StatusCode::CONFLICT,
@@ -226,7 +231,7 @@ impl ApiError {
                     StatusCode::INTERNAL_SERVER_ERROR
                 }
             },
-            Self::MustWait(_) => StatusCode::TOO_MANY_REQUESTS,
+            Self::MustWait(_) | Self::PushTestTooSoon => StatusCode::TOO_MANY_REQUESTS,
             Self::NeedsWebSocket => StatusCode::UPGRADE_REQUIRED,
             Self::Busy
             | Self::OidcUnavailable
@@ -280,6 +285,12 @@ impl ApiError {
             }
             Self::PushNotAllowed => {
                 "Benachrichtigungen bei geschlossener Website sind auf diesem Server abgeschaltet"
+            }
+            Self::PushNotTurnedOn => {
+                "Benachrichtigungen bei geschlossener Website sind auf diesem Gerät nicht eingeschaltet"
+            }
+            Self::PushTestTooSoon => {
+                "Der letzte Test ist gerade erst gelaufen. Bitte warte ein paar Sekunden"
             }
             Self::UnknownAppPassword => "Dieses App-Passwort gibt es nicht",
             Self::NameTaken => "Diesen Namen gibt es schon",

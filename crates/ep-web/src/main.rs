@@ -58,6 +58,7 @@ mod project_list;
 mod project_page;
 mod protection;
 mod push;
+mod push_test;
 mod quantity_dialog;
 mod recorder;
 mod refused;

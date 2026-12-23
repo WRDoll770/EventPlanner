@@ -23,7 +23,7 @@ const SECRET_TEXT: &str = "Der Bühnenplan ist geheim";
 const LONG_ENOUGH: Duration = Duration::from_secs(5);
 
 /// Merkt sich jede Anfrage genau so, wie sie ankommt. Adressen mit `weg` gibt es nicht
-/// mehr.
+/// mehr, die mit `falsch` lehnt er ab, und bei `stumm` legt er ohne Antwort auf.
 struct PushService {
     address: String,
     requests: Arc<Mutex<Vec<String>>>,
@@ -49,14 +49,19 @@ impl PushService {
                         request.extend_from_slice(&part[..length]);
                     }
                     let request = String::from_utf8(request).unwrap();
-                    let status = if request.starts_with("POST /weg") {
-                        "410 Gone"
-                    } else {
-                        "201 Created"
+                    let (status, body) = match request.split(' ').nth(1).unwrap() {
+                        "/weg" => ("410 Gone", ""),
+                        "/falsch" => ("403 Forbidden", r#"{"reason":"BadJwtToken"}"#),
+                        _ => ("201 Created", ""),
                     };
+                    let is_silent = request.starts_with("POST /stumm");
                     seen.lock().unwrap().push(request);
+                    if is_silent {
+                        return;
+                    }
+                    let length = body.len();
                     let answer = format!(
-                        "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
                     );
                     stream.write_all(answer.as_bytes()).await.unwrap();
                 });
@@ -341,4 +346,60 @@ async fn addresses_in_the_own_network_are_refused() {
     let endpoint = "https://web.push.apple.com/beispiel";
     assert_eq!(subscribe(&server, "", endpoint).await, 401);
     assert_eq!(subscribe(&server, &alex, endpoint).await, 204);
+}
+
+#[tokio::test]
+async fn a_test_tells_what_the_service_answers() {
+    let (server, service, _kim, [alex, _]) = start().await;
+    let test =
+        async |cookie: &str| ask(&server, "POST", "/api/push/test", cookie, Value::Null).await;
+    assert_eq!(test("").await.0, 401);
+    assert_eq!(test(&alex).await.0, 409);
+
+    let answers = [
+        ("alex", json!({ "answer": "accepted" })),
+        (
+            "falsch",
+            json!({ "answer": "refused", "status": 403, "reason": "BadJwtToken" }),
+        ),
+        ("stumm", json!({ "answer": "unreachable" })),
+        (
+            "weg",
+            json!({ "answer": "refused", "status": 410, "reason": null }),
+        ),
+    ];
+    for (name, expected) in answers {
+        // Jede Anmeldung muss zwischen zwei Tests warten.
+        let cookie = server.cookie(ALEX).await;
+        subscribe(&server, &cookie, &service.endpoint(name)).await;
+        assert_eq!(test(&cookie).await, (200, expected), "{name}");
+        let request = service.requests.lock().unwrap()[0].clone();
+        assert_eq!(request.split_once("\r\n\r\n").unwrap().1, "", "{name}");
+        assert_eq!(service.woken(), [name]);
+        let (_, shown) = ask(&server, "GET", "/api/push", &cookie, Value::Null).await;
+        assert_eq!(shown["endpoint"].is_null(), name == "weg", "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_test_wakes_only_the_own_device() {
+    let (server, service, _kim, [alex, kim]) = start().await;
+    let phone = server.cookie(ALEX).await;
+    subscribe(&server, &alex, &service.endpoint("alex")).await;
+    subscribe(&server, &phone, &service.endpoint("handy")).await;
+    let test = async |cookie: &str, body: Value| {
+        ask(&server, "POST", "/api/push/test", cookie, body).await.0
+    };
+    // Kim ist Admin, hat hier aber nichts eingeschaltet.
+    let foreign = json!({ "endpoint": service.endpoint("alex") });
+    assert_eq!(test(&kim, foreign.clone()).await, 409);
+    assert_eq!(service.woken(), <[&str; 0]>::default());
+
+    // Eine genannte Adresse zählt nicht.
+    assert_eq!(test(&phone, foreign).await, 200);
+    assert_eq!(service.woken(), ["handy"]);
+    assert_eq!(test(&phone, Value::Null).await, 429);
+    assert_eq!(service.woken(), <[&str; 0]>::default());
+    assert_eq!(test(&alex, Value::Null).await, 200);
+    assert_eq!(service.woken(), ["alex"]);
 }

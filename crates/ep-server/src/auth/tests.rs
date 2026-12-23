@@ -289,6 +289,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         | "/api/main-servers/swap"
         | "/api/main-servers/promote"
         | "/api/peer"
+        | "/api/push/test"
         | "/api/app-passwords/{user}"
         | "/api/accounts/{account}"
         | "/.well-known/caldav"
@@ -553,6 +554,8 @@ async fn no_endpoint_makes_an_admin() {
             "/f/{link}/{entry}",
             "/api/files/links/{link}",
             "/api/peer",
+            // Kein Gerät ist eingetragen, siehe `tests/push.rs`.
+            "/api/push/test",
             // Braucht Angaben in der Adresse, siehe `tests/file_transfer.rs`.
             "/api/files/content",
             "/api/chat/content",
