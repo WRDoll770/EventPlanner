@@ -214,3 +214,77 @@ fn local_admin_and_own_account_are_never_deleted() {
 
     assert!(result.is_ok() == (actor.is_admin() && !is_local_admin && !is_own));
 }
+
+/// Was in einem Projekt gilt, macht niemanden zum Admin und ändert kein Recht, das
+/// für den ganzen Server gilt.
+#[kani::proof]
+fn project_access_stays_in_the_project() {
+    let person = any_person();
+    let access: ProjectAccess = kani::any();
+    let inside = person.within(access);
+    let permission: Permission = kani::any();
+    let has = |person: Person| person.account().permissions().contains(permission);
+    kani::cover!(has(inside) && !has(person), "ein Recht kommt dazu");
+    kani::cover!(!has(inside) && has(person), "ein Recht fällt weg");
+
+    assert!(inside.is_admin() == person.is_admin());
+    assert!(inside.account().id() == person.account().id());
+    if !permission.is_for_projects() || access == ProjectAccess::GENERAL {
+        assert!(has(inside) == has(person));
+    }
+}
+
+/// Im Projekt zählt genau der Eintrag, bei Ownern alles. Die allgemeinen Rechte
+/// spielen dann keine Rolle mehr.
+#[kani::proof]
+fn entry_replaces_the_general_rights() {
+    let person = any_person();
+    let (role, exceptions): (PermissionSet, Exceptions) = (kani::any(), kani::any());
+    let is_owner = kani::any();
+    let access = ProjectAccess {
+        is_owner,
+        entry: Some(exceptions.apply(role)),
+    };
+    let permission: Permission = kani::any();
+    kani::assume(permission.is_for_projects());
+    let expected = is_owner
+        || (role.contains(permission) || exceptions.granted().contains(permission))
+            && !exceptions.revoked().contains(permission);
+    kani::cover!(expected && !is_owner, "erlaubt");
+    kani::cover!(!expected, "verboten");
+
+    let inside = person.within(access).account().permissions();
+    assert!(inside.contains(permission) == expected);
+}
+
+/// Rechte im Projekt vergeben genau seine Owner und Admins, und nie eins, das für
+/// den ganzen Server gilt. Owner bestimmen nur Admins.
+#[kani::proof]
+fn owners_grant_only_project_rights() {
+    let actor = any_person();
+    let access: ProjectAccess = kani::any();
+    let permission: Permission = kani::any();
+    let result = actor.check_granting(access, permission);
+    kani::cover!(result.is_ok() && !actor.is_admin(), "ein Owner darf");
+
+    let manages = actor.is_admin() || access.is_owner;
+    assert!(result.is_ok() == (manages && permission.is_for_projects()));
+    assert!(actor.check_managing_project(access).is_ok() == manages);
+    assert!(actor.check_changing_owners().is_ok() == actor.is_admin());
+}
+
+/// Eine Abweichung trifft genau das gewählte Recht.
+#[kani::proof]
+fn exception_affects_only_the_chosen_permission() {
+    let before: Exceptions = kani::any();
+    let (changed, other): (Permission, Permission) = (kani::any(), kani::any());
+    let enabled: Option<bool> = kani::any();
+    let after = before.with(changed, enabled);
+
+    assert!(after.granted().contains(changed) == (enabled == Some(true)));
+    assert!(after.revoked().contains(changed) == (enabled == Some(false)));
+    if other != changed {
+        assert!(after.granted().contains(other) == before.granted().contains(other));
+        assert!(after.revoked().contains(other) == before.revoked().contains(other));
+    }
+}

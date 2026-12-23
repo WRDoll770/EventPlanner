@@ -124,6 +124,8 @@ pub struct Answer {
     pub author: String,
     /// Darf diese Person Konflikte entscheiden, soweit die App weiß?
     pub may_resolve: bool,
+    /// Projekte, in denen für dieses Recht etwas anderes gilt.
+    pub resolves_in: BTreeMap<String, bool>,
     /// Bekannte Namen, die Kennung der Person ist der Schlüssel.
     pub names: BTreeMap<String, String>,
     /// Wer gesperrt oder gelöscht ist, mit demselben Schlüssel.

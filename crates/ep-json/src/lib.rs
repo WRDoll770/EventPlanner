@@ -7,6 +7,7 @@ mod connection;
 mod entry;
 mod lan_website;
 mod received;
+mod rights;
 mod snapshot;
 mod temp_server;
 mod write;
@@ -23,6 +24,7 @@ pub use lan_website::{
 pub use received::{
     ReceiveAnswer, ReceiveRequest, Received, ReceivedAction, ReceivedFile, ReceivedState,
 };
+pub use rights::{RightsByProject, read_codes};
 pub use snapshot::{Absence, Account, Snapshot};
 pub use temp_server::{
     BridgeState, BrowserWay, CarriedShare, CarriedShares, DeviceDecision, LanWebsite, LocalBrowser,

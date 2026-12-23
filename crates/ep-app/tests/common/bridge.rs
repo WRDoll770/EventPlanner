@@ -240,17 +240,19 @@ async fn alex_fails_and_zoe_takes_over() {
     let Team { pc, alex, zoe, .. } = &team;
     pc.uplink().connect(false);
     pc.until_status(TempServerState::Hosting).await;
+    // Der PC nimmt das Gerät, das sich zuerst bei ihm meldet. Zoe kommt deshalb erst
+    // dazu, wenn er Alex schon gewählt hat.
+    pc.accept_bridge(alex).await;
+    pc.until_bridge(through("Alex")).await;
+    pc.accept_bridge(zoe).await;
+    assert_eq!(pc.bridge().await, through("Alex"));
+
     // Zusammen mehr, als in eine einzelne Nachricht passt.
     let long = "Bühne ".repeat(8_000);
     let id = |number| Id::from_u128(100 + number as u128);
-    for number in 0..NEW {
-        pc.name_project(id(number), &format!("{number} {long}"))
-            .await;
-    }
     alex.uplink().fail_after(700_000);
-    pc.accept_bridge(alex).await;
-    pc.accept_bridge(zoe).await;
-
+    pc.name_projects((0..NEW).map(|number| (id(number), format!("{number} {long}"))))
+        .await;
     pc.until_bridge(through("Zoe")).await;
     assert!(!alex.uplink().is_connected());
     pc.until_nothing_waits().await;
@@ -652,9 +654,12 @@ async fn zoe_shares_over_alex() {
         "permission": "share_temporarily",
         "enabled": true,
     });
+    // Zoe bekommt das Recht erst, während alles schon über den PC läuft. Springt er danach
+    // ein, muss Zoe ihm den neuen Ausweis zeigen, denn mehr weiß er nicht.
+    zoe.uplink().connect(false);
+    zoe.until_bridge(BridgeState::ThroughPc("Kim".to_owned()))
+        .await;
     pc.send("PUT", "api/accounts/permission", body).await;
-    // Beim nächsten Verbinden steht das Recht im Ausweis. Nur den kennt der PC.
-    let zoe = zoe.restart().await;
     zoe.until_pass(|pass| {
         pass["permissions"]
             .to_string()
