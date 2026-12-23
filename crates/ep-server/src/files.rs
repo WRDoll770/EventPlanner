@@ -8,6 +8,7 @@ mod download;
 mod link_visit;
 mod links;
 mod upload;
+mod version_name;
 
 use std::collections::HashMap;
 

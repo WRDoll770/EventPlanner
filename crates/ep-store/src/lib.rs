@@ -38,7 +38,7 @@ pub use error::StoreError;
 pub use file_access::FileAccess;
 pub use file_error::FileStoreError;
 pub use file_links::{FileLink, LinkLock, RevokeError};
-pub use file_shares::ShareError;
+pub use file_shares::{FileVersions, ShareError};
 pub use files::{Cleanup, FileLimits, FileStore, KeepAll, StoredFile, Upload};
 pub use oidc_settings::{OidcSettings, OidcTrial, SavedOidcSettings};
 pub use server_copy::{Cell, ServerCopy, TableCopy};
