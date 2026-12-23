@@ -10,7 +10,7 @@ use axum::{
     },
     response::{IntoResponse, Response},
 };
-use ep_core::{ByteRange, FileContent, Id, NodeKind};
+use ep_core::{ByteRange, FileContent, FileNode, Id, NodeKind};
 use ep_store::{ContentHash, FileStoreError, StoredFile};
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -53,11 +53,20 @@ async fn download(
         .check_person(person, entry)
         .map_err(|_| ApiError::UnknownFile)?;
     let node = files.nodes.remove(&entry).ok_or(ApiError::UnknownFile)?;
+    send(&state, node, &headers).await
+}
+
+/// Schickt den Inhalt einer Datei. Den Zugriff prüft der Aufrufer.
+pub async fn send(
+    state: &AppState,
+    node: FileNode,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
     let content = match node.kind {
         NodeKind::File(content) => content.ok_or(ApiError::ContentLost)?,
         NodeKind::Folder => return Err(ApiError::IsFolder),
     };
-    send(&state, content, &node.name, &headers).await
+    send_content(state, content, &node.name, headers).await
 }
 
 #[derive(Deserialize)]
@@ -83,7 +92,7 @@ async fn download_attachment(
         .filter(|message| message.is_for(person.account().id()))
         .and_then(|message| message.attachments.into_iter().nth(query.attachment))
         .ok_or(ApiError::UnknownFile)?;
-    send(
+    send_content(
         &state,
         attachment.content,
         attachment.name.as_str(),
@@ -92,7 +101,7 @@ async fn download_attachment(
     .await
 }
 
-async fn send(
+async fn send_content(
     state: &AppState,
     content: FileContent,
     name: &str,
