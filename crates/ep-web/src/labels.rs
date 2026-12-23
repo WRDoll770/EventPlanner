@@ -304,7 +304,7 @@ pub fn time_text(time: WallTime) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ep_core::{Change, PackingEntry};
+    use ep_core::{Change, FileName, PackingEntry};
     use ep_planner::field::{CIRCUIT_CABLE_PREFIX, FEED_FUSE, FEED_MILLIAMPS, FEED_NAME};
 
     use super::*;
@@ -368,7 +368,32 @@ mod tests {
             project: GALA,
             object: Id::from_u128(5),
         };
-        let current = history(base.into_iter().chain(plan));
+        let [folder, file] = [30, 31].map(|id| FileNode::object(GALA, Id::from_u128(id)));
+        let named = |name| FileName::new(name).unwrap();
+        let content = FileContent {
+            hash: [1; 32],
+            size: 1_300_000,
+        };
+        let files = [
+            (folder, FileNode::create_folder(&named("Licht"), None)),
+            (
+                file,
+                FileNode::create_file(&named("Plan.pdf"), None, content),
+            ),
+        ];
+        let files = files
+            .into_iter()
+            .flat_map(|(object, actions)| actions.into_iter().map(move |action| (object, action)));
+        let current = history(base.into_iter().chain(plan).chain(files));
+        let of_file = FileField::Content.of_file();
+        let shown = match &current.object_state(file).unwrap().fields[&of_file]
+            .current
+            .action
+        {
+            Action::Set { value, .. } => value_text(&current, file, &of_file, value),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(shown, "Fassung mit 1,3 MB");
         let point = "Bestätigter Punkt";
         for (object, name, kind, title) in [
             (project, "Gala", "Projekt", "Gala"),
@@ -384,6 +409,8 @@ mod tests {
             ),
             (confirmed, point, "Checkliste von Gala", point),
             (feed, "Bühne", "Zuleitung in Gala", "Zuleitung Bühne"),
+            (folder, "Licht", "Ordner in Gala", "Ordner Licht"),
+            (file, "Plan.pdf", "Datei in Gala", "Datei Plan.pdf"),
             (other, "Ohne Namen", "Eintrag in Gala", "Ohne Namen"),
         ] {
             assert_eq!(object_name(&current, object), name);
@@ -400,6 +427,8 @@ mod tests {
             .chain(PackingField::ALL.map(PackingField::to_field))
             .chain(WikiField::ALL.map(WikiField::to_field))
             .chain(ChecklistField::ALL.map(ChecklistField::to_field))
+            .chain(FileField::ALL.map(FileField::of_file))
+            .chain(FileField::ALL.into_iter().filter_map(FileField::of_folder))
             .chain([Field::new(UNIT_MATERIAL)]);
         let planned = ep_planner::field::ALL.iter().copied().map(Field::new);
         let cable = Field::new(format!("{CIRCUIT_CABLE_PREFIX}L1/2"));
@@ -429,6 +458,17 @@ mod tests {
         let fuse = Field::new(FEED_FUSE);
         let amps = Value::Integer(32_000);
         assert_eq!(value_text(&none, object, &fuse, &amps), "32 A");
+        let folder = FileNode::object(GALA, Id::from_u128(20));
+        let create = FileNode::create_folder(&FileName::new("Licht").unwrap(), None);
+        let files = history(create.into_iter().map(|action| (folder, action)));
+        for field in [
+            FileField::Folder.of_file(),
+            FileField::Folder.of_folder().unwrap(),
+        ] {
+            let shown = |value| value_text(&files, folder, &field, &value);
+            assert_eq!(shown(Value::Empty), "Oberste Ebene");
+            assert_eq!(shown(Value::Id(folder.object)), "Licht");
+        }
         assert_eq!(field_label(&period), "Dauer");
         assert_eq!(field_label(&WikiField::Text.to_field()), "Text");
         assert_eq!(field_label(&Field::new("neu.feld")), "neu.feld");
