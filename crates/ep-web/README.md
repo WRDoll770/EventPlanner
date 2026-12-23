@@ -63,6 +63,8 @@ npm test
 - `src/version_page.rs` zeigt die eigene Version und die des Servers. `ep-version` kennt den Commit.
 - `src/state.rs` hält den gemeinsamen Zustand, die übrigen Dateien sind Seiten und Fenster.
 - `src/chat.rs` weiß, was im Chat neu und was stumm ist, `src/chat_page.rs` zeigt ihn, `src/notification.rs` benachrichtigt über den Browser.
+- `src/composer.rs` ist das Eingabefeld im Chat, `src/text_format.rs` formatiert darin markierten Text, `src/recorder.rs` nimmt Sprachnachrichten auf, `src/attachment_view.rs` zeigt Dateien an Nachrichten.
+- `src/transfer.rs` lädt eine Datei in Teilen hoch und kennt den Chat nicht. `src/outgoing.rs` schickt damit Nachrichten mit Dateien ab. Bis dahin liegen sie in einer eigenen Datenbank des Browsers, auch in der Desktop-App.
 - `src/markdown.rs` zeigt den Text des Wikis an. Er gilt als fremd, darum entsteht daraus nie HTML als Text. Bitte dort kein `inner_html` einbauen.
 - `model-viewer/` zeigt 3D-Modelle und den DMX-Plan in 3D und ist JavaScript, weil es auf [three.js](https://threejs.org) aufbaut. Gebaut liegt es in `assets/`, darum braucht `trunk build` kein Node. Nach einer Änderung in `model-viewer/src` dort `npm ci && npm run build` ausführen und alles zusammen einchecken.
 - Modelle (`.glb`) liegen zurzeit nur in diesem Browser. In der Desktop-App gibt es sie noch nicht. `ep-web-store` hält sie getrennt vom Verlauf.

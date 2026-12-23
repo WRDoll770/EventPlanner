@@ -3,11 +3,15 @@
 //! Eine Nachricht ist ein Objekt mit einem einzigen Feld, das sich nie ändert.
 //! Darum gibt es im Chat keine Konflikte. Löschen lässt sie sich.
 
+mod attachment;
+
 use std::{collections::BTreeMap, error::Error, fmt};
 
 use crate::{
     Action, ChangeContent, Field, History, Id, ObjectRef, Refusal, Timestamp, Value, WallTime,
 };
+
+pub use attachment::{Attachment, ParseAttachmentError};
 
 /// Der Chat steht im Verlauf unter dieser Kennung, so wie das Wiki unter seiner.
 pub(crate) const CHAT: Id = Id::from_u128(2);
@@ -33,11 +37,13 @@ pub struct ChatMessage {
     pub author: Id,
     pub sent: Timestamp,
     pub text: String,
+    pub attachments: Vec<Attachment>,
 }
 
 impl ChatMessage {
     /// Höchstlänge in Zeichen.
     pub const MAX_LENGTH: usize = 4000;
+    pub const MAX_ATTACHMENTS: usize = 10;
 
     pub const fn object(id: Id) -> ObjectRef {
         ObjectRef {
@@ -51,20 +57,32 @@ impl ChatMessage {
         Field::new(MESSAGE)
     }
 
-    /// Prüft den Text und liefert die Aktion, die eine neue Nachricht anlegt.
+    /// Prüft die Eingabe und liefert die Aktion, die eine neue Nachricht anlegt.
+    /// Mit Anhang darf der Text leer sein.
     ///
-    /// Ziel und Text stehen zusammen in einem Feld. So kommt nie eine halbe
-    /// Nachricht an, und der Server weiß sofort, für wen sie ist.
-    pub fn create(target: ChatTarget, text: &str) -> Result<Action, ChatError> {
+    /// Ziel, Anhänge und Text stehen zusammen in einem Feld. So kommt nie eine
+    /// halbe Nachricht an, und der Server weiß sofort, für wen sie ist.
+    pub fn create(
+        target: ChatTarget,
+        text: &str,
+        attachments: &[Attachment],
+    ) -> Result<Action, ChatError> {
         let text = text.trim();
-        check_text(text)?;
+        check(text, attachments)?;
         let (kind, id) = match target {
             ChatTarget::Project(id) => (PROJECT, id),
             ChatTarget::Person(id) => (PERSON, id),
         };
+        let mut content = format!("{kind} {id}");
+        if !attachments.is_empty() {
+            content.push_str(&format!(" {}", attachments.len()));
+        }
+        for attachment in attachments {
+            content.push_str(&format!("\n{attachment}"));
+        }
         Ok(Action::Set {
             field: Self::field(),
-            value: Value::Text(format!("{kind} {id}\n{text}")),
+            value: Value::Text(format!("{content}\n{text}")),
         })
     }
 
@@ -82,22 +100,37 @@ impl ChatMessage {
         {
             return None;
         }
-        let (head, text) = content.split_once('\n')?;
-        let (kind, id) = head.split_once(' ')?;
-        let id = id.parse().ok()?;
+        let (head, mut text) = content.split_once('\n')?;
+        let mut head = head.split(' ');
+        let (kind, id) = (head.next()?, head.next()?.parse().ok()?);
+        let number = match head.next() {
+            None => 0,
+            // Nur eine Schreibweise, damit jede Nachricht eindeutig ist.
+            Some(number) => (1..=Self::MAX_ATTACHMENTS).find(|one| one.to_string() == number)?,
+        };
+        if head.next().is_some() {
+            return None;
+        }
         let target = match kind {
             PROJECT => ChatTarget::Project(id),
             // Sonst zeigte jeder Browser ein Gespräch mit sich selbst.
             PERSON if id != change.author => ChatTarget::Person(id),
             _ => return None,
         };
-        check_text(text).ok()?;
+        let mut attachments = Vec::new();
+        for _ in 0..number {
+            let (line, rest) = text.split_once('\n')?;
+            attachments.push(line.parse().ok()?);
+            text = rest;
+        }
+        check(text, &attachments).ok()?;
         Some(Self {
             id: change.object.object,
             target,
             author: change.author,
             sent: change.timestamp,
             text: text.to_owned(),
+            attachments,
         })
     }
 
@@ -135,6 +168,12 @@ impl ChatMessage {
         }
     }
 
+    /// Darf die Person mit Konto sie lesen, also auch ihre Anhänge laden?
+    pub fn is_for(&self, person: Id) -> bool {
+        self.only_for()
+            .is_none_or(|people| people.contains(&person))
+    }
+
     /// In welchem Chat `me` die Nachricht sieht. Eine Direktnachricht steht bei
     /// beiden im Chat mit der jeweils anderen Person.
     pub fn chat_for(&self, me: Id) -> ChatTarget {
@@ -151,8 +190,10 @@ impl ChatMessage {
     }
 }
 
-fn check_text(text: &str) -> Result<(), ChatError> {
-    if text.trim().is_empty() {
+fn check(text: &str, attachments: &[Attachment]) -> Result<(), ChatError> {
+    if attachments.len() > ChatMessage::MAX_ATTACHMENTS {
+        Err(ChatError::TooManyAttachments)
+    } else if text.trim().is_empty() && attachments.is_empty() {
         Err(ChatError::Empty)
     } else if text.chars().count() > ChatMessage::MAX_LENGTH {
         Err(ChatError::TooLong)
@@ -194,6 +235,7 @@ pub(crate) fn check_chat_change(
 pub enum ChatError {
     Empty,
     TooLong,
+    TooManyAttachments,
 }
 
 impl fmt::Display for ChatError {
@@ -204,6 +246,11 @@ impl fmt::Display for ChatError {
                 f,
                 "Das ist zu lang. Erlaubt sind {} Zeichen.",
                 ChatMessage::MAX_LENGTH
+            ),
+            Self::TooManyAttachments => write!(
+                f,
+                "Das sind zu viele Dateien. Erlaubt sind {} je Nachricht.",
+                ChatMessage::MAX_ATTACHMENTS
             ),
         }
     }

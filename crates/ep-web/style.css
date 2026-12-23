@@ -511,7 +511,45 @@ a.badge { min-height: 44px; padding: 10px 12px; }
 .message { flex: none; align-self: flex-start; display: grid; gap: 4px; justify-items: start; max-width: min(85%, 620px); padding: 10px 14px; border-radius: 12px; background: var(--panel); overflow-wrap: anywhere; }
 .message.own { align-self: flex-end; border: 1px solid var(--main); }
 .message .soft { font-size: 14px; }
+.message .markdown { gap: 8px; max-width: 100%; min-width: 0; }
+.message .markdown :is(code, pre) { background: var(--bg); }
+.message .markdown :is(h2, h3) { font-size: 19px; margin-top: 0; }
+.message .markdown blockquote { border-color: var(--field-line); }
 .message-head { width: 100%; display: flex; flex-wrap: wrap; column-gap: 14px; align-items: center; justify-content: space-between; }
 .message-head .button { min-height: 44px; padding: 0; border: 0; background: none; color: var(--soft); font-weight: 400; text-decoration: underline; }
-.composer { grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: end; }
-.composer > .problem { grid-column: 1 / -1; }
+.composer { gap: 12px; }
+.recording { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.composer-box { display: grid; border: 1px solid var(--field-line); border-radius: 10px; background: var(--field); }
+.composer-box:focus-within { border-color: var(--main); }
+.composer-box textarea { min-height: 52px; max-height: 40dvh; padding: 13px 14px 6px; border: 0; background: none; outline: none; resize: none; field-sizing: content; }
+.composer-bar { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; padding: 4px; }
+.icon-button { flex: none; width: 44px; height: 44px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--soft); cursor: pointer; }
+.icon-button:hover { color: var(--main); background: var(--panel); }
+.icon-button:disabled { opacity: 0.5; cursor: not-allowed; }
+.icon-button.send { width: 56px; background: var(--main); color: var(--on-main); }
+.icon { display: block; width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.formats { flex: 0 1 auto; margin-right: auto; display: flex; flex-wrap: wrap; }
+.icon-button > :is(b, i, s) { font-size: 18px; }
+.icon-button > i { font-family: Georgia, serif; }
+.emojis { order: 1; flex: 1 1 100%; max-height: 260px; overflow-y: auto; overscroll-behavior: contain; padding: 6px; border-top: 1px solid var(--line); }
+.emojis > div { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); }
+.emojis p { grid-column: 1 / -1; padding: 8px 4px 2px; }
+.emojis button { height: 44px; padding: 0; border: 0; border-radius: 8px; background: none; font-size: 24px; line-height: 1; cursor: pointer; }
+.emojis button:hover { background: var(--panel); }
+.pick-menu { order: 1; flex: 1 1 100%; display: grid; gap: 8px; padding: 6px; }
+.recording b { color: var(--hot); }
+.picked { display: grid; gap: 8px; }
+.picked li { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; }
+.file { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; min-width: 0; }
+.file p { min-width: 0; overflow-wrap: anywhere; }
+.message .file { width: 100%; justify-content: space-between; }
+/* Feste Größe, damit die Liste beim Laden nicht springt. */
+.picture { width: min(280px, 100%); height: 200px; display: grid; place-items: center; border-radius: 10px; background: var(--bg); overflow: hidden; text-align: center; }
+.picture > button { width: 100%; height: 200px; padding: 0; border: 0; background: none; cursor: zoom-in; }
+.picture > button:focus-visible { outline-offset: -3px; }
+.picture button > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.small-picture { width: 72px; height: 72px; object-fit: cover; border-radius: 8px; }
+.large-picture { display: block; max-width: 100%; max-height: 65dvh; margin-inline: auto; border-radius: 8px; }
+.message audio, .picked audio { max-width: 100%; }
+.message progress { min-width: 200px; }
+.message-actions { display: flex; flex-wrap: wrap; gap: 8px; }

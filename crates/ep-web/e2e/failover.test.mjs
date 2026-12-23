@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { createServer } from "node:tls";
 import { promisify } from "node:util";
 
-import { createProject, heading, nav, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { button, createProject, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
 
 /** Zwei Adressen derselben Domain, beide auf diesem Rechner. Cookies gelten je Adresse. */
 const HOSTS = ["s1.planer.localhost", "s2.planer.localhost"];
@@ -61,11 +61,37 @@ async function servePair() {
   return { url: `${first.address}/`, code: first.code, first, second, stop };
 }
 
+const file = (name) => ({ name, mimeType: "application/octet-stream", buffer: Buffer.from(`Inhalt von ${name}`) });
+const message = (page, name) => page.getByRole("log", { name: "Nachrichten" }).locator("article").filter({ hasText: name });
+
+async function openChat(page) {
+  await nav(page, "Projekte");
+  await openProject(page, "Stadtfest");
+  await page.getByRole("navigation", { name: "Bereiche des Projekts" }).getByRole("link", { name: "Chat" }).click();
+}
+
+async function sendFile(page, name) {
+  await page.locator("input[type=file]:not([accept])").setInputFiles([file(name)]);
+  await button(page, "Senden").click();
+  await message(page, name).waitFor();
+}
+
+/** Lädt die Datei herunter und prüft, von welchem Server sie kommt. */
+async function download(page, name, server) {
+  const link = page.getByRole("link", { name: `Herunterladen: ${name}` });
+  const [started] = await Promise.all([page.waitForEvent("download"), link.click()]);
+  assert.equal(new URL(started.url()).origin, server.address);
+  assert.equal(await readFile(await started.path(), "utf8"), `Inhalt von ${name}`);
+}
+
 scenario("Server 1 fällt aus, die Seite arbeitet mit Server 2 weiter und kehrt zurück", async ({ open, server, anotherBrowser }) => {
   const { first, second } = server;
   const page = await open();
   await setUp(page, server);
   await createProject(page, { name: "Stadtfest" });
+  await openChat(page);
+  await sendFile(page, "Plan.txt");
+  await download(page, "Plan.txt", first);
   await page.getByText("Alles ist auf dem Server").waitFor();
   const status = await page.evaluate(async (body) => {
     const headers = { "content-type": "application/json" };
@@ -97,6 +123,13 @@ scenario("Server 1 fällt aus, die Seite arbeitet mit Server 2 weiter und kehrt 
   await page.getByRole("link", { name: "Mein Konto" }).click();
   await page.getByText(`Server 2: ${second.address} (gerade verbunden)`).waitFor();
 
+  // Dateien aus dem Chat kommen von Server 2. Neue nimmt er nicht an, sie warten.
+  await openChat(page);
+  await download(page, "Plan.txt", second);
+  await sendFile(page, "Nachtrag.txt");
+  await message(page, "Nachtrag.txt").getByText("Wird gesendet, sobald Server 1 wieder da ist.").waitFor();
+  await page.getByText("1 Eintrag wartet auf den Server").waitFor();
+
   // Wer Server 2 direkt öffnet, sieht denselben Stand und kann mitarbeiten.
   const other = await (await anotherBrowser()).context.newPage();
   await other.goto(second.address);
@@ -118,6 +151,10 @@ scenario("Server 1 fällt aus, die Seite arbeitet mit Server 2 weiter und kehrt 
       await one.getByRole("link", { name }).waitFor();
       assert.equal(await one.getByRole("link", { name }).count(), 1);
     }
+  }
+  for (const one of [page, other]) {
+    await openChat(one);
+    await download(one, "Nachtrag.txt", first);
   }
   // Auch andere Anfragen gehen jetzt wieder an Server 1, hier von der Seite von Server 2.
   await nav(other, "Personen");

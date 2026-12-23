@@ -12,8 +12,8 @@ use std::{
 use common::{TestServer, browse, start_provider};
 use ep_app::{AppError, Backend, Mdns};
 use ep_core::{
-    Action, Answer as Reply, DevicePass, Field, Id, ObjectRef, PackingEntry, Permission, Project,
-    StockItem, SwitchTimes, Value,
+    Action, Answer as Reply, Attachment, ChatMessage, ChatTarget, DevicePass, Field, FileContent,
+    FileName, Id, ObjectRef, PackingEntry, Permission, Project, StockItem, SwitchTimes, Value,
 };
 use ep_json::{
     Absence, Account, Answer, DecideRequest, Link, Overview, Place, ServerAnswer, ServerRequest,
@@ -29,6 +29,7 @@ const PASSWORD: &str = "nur für Tests erfunden";
 const GALA: Id = Id::from_u128(10);
 const FAIR: Id = Id::from_u128(12);
 const LAMP: Id = Id::from_u128(3);
+const MESSAGE: Id = Id::from_u128(13);
 /// Großzügig, weil Rechner in der Prüfung langsam sein können.
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -106,6 +107,32 @@ impl App {
             body: Some(body.to_string()),
         };
         self.backend.request(request).await.unwrap()
+    }
+
+    /// Lädt eine Datei hoch und schreibt dazu eine Nachricht im Projekt Gala.
+    async fn send_file(&self, message: Id, bytes: &[u8]) {
+        let hash = blake3::hash(bytes);
+        let size = bytes.len();
+        let body = json!({ "hash": hash.to_string(), "size": size });
+        let answer = self.send("POST", "api/files/upload", body).await;
+        assert_eq!(answer.status, 200, "{answer:?}");
+        let path = format!("api/files/upload?hash={hash}&size={size}&offset=0&checksum={hash}");
+        let answer = self.backend.send_bytes(&path, bytes.to_vec()).await;
+        assert_eq!(answer.unwrap().status, 200);
+        let attachment = Attachment {
+            name: FileName::new("Plan.txt").unwrap(),
+            content: FileContent {
+                hash: *hash.as_bytes(),
+                size: size as u64,
+            },
+            voice: None,
+        };
+        let action = ChatMessage::create(ChatTarget::Project(GALA), "", &[attachment]).unwrap();
+        self.write(&[(ChatMessage::object(message), action)]).await;
+        self.until("die Nachricht ist endgültig", async |_| {
+            self.state().await.waiting.is_empty()
+        })
+        .await;
     }
 
     async fn sign_in(&mut self, name: &str) {
@@ -807,6 +834,10 @@ async fn app_switches_to_the_second_server_and_back() {
     })
     .await;
 
+    allow(&kim, &alex, "write_chat").await;
+    let plan = b"Plan";
+    alex.send_file(MESSAGE, plan).await;
+
     let body = json!({ "address": both[1], "code": second.code, "own_address": both[0] });
     let answer = kim.send("POST", "api/main-servers/second", body).await;
     assert_eq!(answer.status, 201, "{answer:?}");
@@ -842,6 +873,12 @@ async fn app_switches_to_the_second_server_and_back() {
     // Auch andere Anfragen gehen jetzt an Server 2.
     let answer = alex.send("GET", "api/people", Json::Null).await;
     assert_eq!(answer.status, 200);
+
+    // Dateien aus dem Chat kommen von dort, neue nimmt es nicht an.
+    assert_eq!(alex.backend.attachment(MESSAGE, 0).await.unwrap(), plan);
+    let path = "api/files/upload?hash=0&size=1&offset=0&checksum=0";
+    let refused = alex.backend.send_bytes(path, vec![0]).await.unwrap();
+    assert_eq!(refused.status, 503);
 
     // Wer sich erst jetzt anmeldet, landet auch dort.
     let mut late = App::with_times(quick()).await;

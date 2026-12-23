@@ -26,10 +26,11 @@ use tokio::{
 use crate::{
     AppError, LocalNetwork, Mdns,
     browser_login::BrowserLogin,
+    download,
     identity::Identity,
     pass,
     saved::{Login, Saved, SavedAccount},
-    server::Http,
+    server::{Http, read_content},
     temp_server::{Setup, TempServer, TempServerOverview},
     workspace::{Person, Workspace, local_time, open_store},
 };
@@ -229,6 +230,52 @@ impl Backend {
             }
         }
         Ok(reply.answer)
+    }
+
+    /// Schickt einen Teil einer Datei an den Server.
+    pub async fn send_bytes(&self, path: &str, bytes: Vec<u8>) -> Result<ServerAnswer, AppError> {
+        let (address, session) = self.signed_in_server().await?;
+        self.0
+            .http
+            .send_bytes(&address, &session, path, bytes)
+            .await
+    }
+
+    /// Lädt eine Datei an einer Chat-Nachricht, damit die Oberfläche sie zeigen kann.
+    pub async fn attachment(&self, message: Id, number: usize) -> Result<Vec<u8>, AppError> {
+        let (address, session) = self.signed_in_server().await?;
+        let http = &self.0.http;
+        read_content(http.attachment(&address, &session, message, number).await?).await
+    }
+
+    /// Speichert eine Datei an einer Chat-Nachricht in `folder` und liefert ihren
+    /// Namen dort. Vorhandene Dateien bleiben, wie sie sind.
+    pub async fn save_attachment(
+        &self,
+        message: Id,
+        number: usize,
+        folder: &Path,
+        name: &str,
+    ) -> Result<String, AppError> {
+        let (address, session) = self.signed_in_server().await?;
+        let http = &self.0.http;
+        let response = http.attachment(&address, &session, message, number).await?;
+        download::save(response, folder, name).await
+    }
+
+    /// Der Server, mit dem die App gerade arbeitet, und die Anmeldung dort.
+    async fn signed_in_server(&self) -> Result<(String, String), AppError> {
+        let current = self.0.current.read().await;
+        let address = current.addresses().into_iter().next();
+        match (&current.saved, address) {
+            (
+                Saved::Server {
+                    login: Some(login), ..
+                },
+                Some(address),
+            ) => Ok((address, login.session.clone())),
+            _ => Err(AppError::NotSignedIn),
+        }
     }
 
     /// Meldet über Keycloak oder Ähnliches an. `open` öffnet die Adresse im normalen
