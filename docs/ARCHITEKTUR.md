@@ -8,7 +8,7 @@
 - Hauptserver, temporärer Server und Apps nutzen denselben Kern. Der temporäre Server ist die normale App mit eingeschalteter Serverfunktion und bestätigt nur vorläufig.
 - Geräte erkennen sich am Schlüssel, nicht an der Adresse.
 - Gespeichert wird eine Liste von Änderungen, der sichtbare Stand wird daraus berechnet. Unterlegene Stände bleiben im Verlauf.
-- Jede Änderung nennt ein Objekt und das Projekt, zu dem es gehört. Das Projekt selbst trägt darin zweimal seine eigene Kennung. Material und seine einzelnen Geräte gehören zu keinem Projekt und stehen unter der Kennung 0. Seiten des Wikis stehen aus demselben Grund unter der Kennung 1, Nachrichten im Chat unter der Kennung 2.
+- Jede Änderung nennt ein Objekt und das Projekt, zu dem es gehört. Das Projekt selbst trägt darin zweimal seine eigene Kennung. Material und seine einzelnen Geräte gehören zu keinem Projekt und stehen unter der Kennung 0. Seiten des Wikis stehen aus demselben Grund unter der Kennung 1, Nachrichten im Chat unter der Kennung 2, GDTF-Dateien der gemeinsamen Ablage unter der Kennung 3.
 
 ## Geplante Pakete
 
@@ -19,6 +19,7 @@
 | `ep-planner` | Speichert Pläne aus `planner-core` als Änderungen im Verlauf von `ep-core`, ohne Netz, Uhr oder Dateizugriff |
 | `ep-calendar` | Projekte als Kalendertermine im iCalendar-Format, ohne Netz, Uhr oder Dateizugriff |
 | `ep-compare` | Dateiart erkennen, Texte und ZIP-Archive vergleichen, ohne Netz, Uhr oder Dateizugriff |
+| `ep-gdtf` | GDTF-Dateien für die gemeinsame Ablage prüfen und auslesen, ohne Netz, Uhr oder Dateizugriff |
 | `ep-store` | Datenbank und Dateiablage |
 | `ep-sync` | Protokoll, Verbindungen, Weiterleitung über andere Geräte. Siehe [ABGLEICH.md](ABGLEICH.md) |
 | `ep-sync-model` | Modell des Abgleichs zum Prüfen, kein Teil der App. Siehe [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md) |
@@ -195,6 +196,17 @@ Entschieden am 22.12.2026:
 - Sprachnachrichten sind höchstens 10 Minuten lang. Das Mikrofon erlauben Browser nur über HTTPS oder auf dem eigenen Rechner.
 - Formatierung steht als Markdown im Text der Nachricht. Angezeigt wird sie wie im Wiki, HTML bleibt dabei Text. Listen und Benachrichtigungen zeigen nur die Wörter.
 - Die Regeln stehen in `chat.rs` in `ep-core`.
+
+## GDTF-Ablage
+
+Gebaut sind bisher die Prüfung und die Regeln (#343). Server und Rechte (#344) und die Seite (#345) fehlen noch.
+
+- Jede Datei ist ein eigenes Objekt im Verlauf und ändert sich nie. Ihre Kennung ist der Anfang der Prüfsumme. Dieselbe Datei ergibt deshalb immer denselben Eintrag, auch wenn zwei Personen sie gleichzeitig hochladen.
+- Im Verlauf stehen Prüfsumme, Größe, Hersteller, Name, Kennung des Geräts, neueste Revision und DMX-Modi mit Kanalzahl. Alles davon kommt aus der Datei selbst, darum gibt es keine Konflikte. Der ursprüngliche Dateiname wird nicht gespeichert. Beim Herunterladen heißt die Datei `Hersteller@Gerät@Revision.gdtf`.
+- Eine neue Fassung ist eine weitere Datei. Sie gehört zum selben Gerät, wenn die `FixtureTypeID` gleich ist. Fehlt diese, zählen Hersteller und Name.
+- Vor dem Hochladen prüft die Oberfläche die Datei. Verbindlich prüft sie der Server noch einmal. Dafür entpackt er sie einmal ganz, nur im Arbeitsspeicher und nie auf die Festplatte.
+- Abgelehnt werden beschädigte und verschlüsselte Archive, Verknüpfungen, doppelte Pfade und Pfade, die aus dem Archiv hinausführen. Startwerte der Grenzen: 100 MB je Datei, 16 MB für die `description.xml`, sonst wie bei [Archiven im Vergleich](#dateien).
+- Die Regeln stehen in `gdtf.rs` in `ep-core`, die Prüfung in `ep-gdtf`.
 
 ## Checkliste
 

@@ -1920,6 +1920,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ep-gdtf"
+version = "0.1.0"
+dependencies = [
+ "ep-compare",
+ "ep-core",
+ "planner-core",
+ "proptest",
+ "zip",
+]
+
+[[package]]
 name = "ep-json"
 version = "0.1.0"
 dependencies = [
