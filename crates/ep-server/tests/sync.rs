@@ -9,8 +9,8 @@ use std::{
 
 use common::{ALEX, Device, KIM, Mode, PATIENCE, Proxy, Server, case, eventually, now, title};
 use ep_core::{
-    Accepted, Action, Answer, ChangeContent, Confirmation, Entry, Field, Id, Permission, Place,
-    Refusal, Signature, Term, Timestamp, Value, WallTime,
+    Accepted, Action, Answer, ChangeContent, Confirmation, Entry, Field, Id, MainServer,
+    Permission, Place, Refusal, ServerList, Signature, Term, Timestamp, Value, WallTime,
 };
 use ep_store::Snapshot;
 use ep_sync::{
@@ -541,6 +541,7 @@ impl Raw {
             last: None,
             data_state: None,
             withheld: self.understands_withheld.then(Vec::new),
+            understands_lists: false,
         }))
         .await;
         self.receive().await
@@ -646,6 +647,41 @@ async fn older_app_never_gets_files_it_may_not_show() {
     old.closes_cleanly().await;
     let mut admin = Raw::signed_in(&server, KIM).await;
     assert!(matches!(admin.receive().await, ServerMessage::Confirmed(_)));
+}
+
+/// Eine App von vor dem Rollentausch hielte den neuen Server 1 für einen fremden. Sie
+/// bekommt stattdessen die Aufforderung, sie zu aktualisieren.
+#[tokio::test]
+async fn older_app_is_told_to_update_after_the_roles_changed() {
+    let mut server = Server::start(EDIT).await;
+    let former = SecretKey::from_bytes(&[44; 32]);
+    let own = device_key(&server.store).await.unwrap();
+    let main_server = |key: &SecretKey, port: u16| MainServer {
+        key: key.public().into(),
+        address: format!("http://127.0.0.1:{port}"),
+    };
+    // Dort lauscht niemand.
+    let (one, two) = (main_server(&former, 9), main_server(&own, 10));
+    let before = ServerList::new(one.clone());
+    let term = Term {
+        promotions: 0,
+        revision: 1,
+    };
+    let swapped = ServerList::from_parts(term, two, Some(one)).unwrap();
+    let lists = [former.sign_list(before), former.sign_list(swapped)];
+    assert!(server.store.add_server_lists(None, &lists).await.unwrap());
+    server.stop().await;
+    server.restart().await;
+
+    let mut old = Raw::open(&server, ALEX).await;
+    let key = old.key.clone();
+    let answer = old.sign_in(vec![1], &key).await;
+    assert_eq!(answer, ServerMessage::Fault(Fault::Version));
+    old.closes_cleanly().await;
+    let mut current = Device::new(&server, ALEX).await;
+    current.connect(&server.address()).await;
+    current.write(case(1), "title", "geht").await;
+    converge(&server, &[&current]).await;
 }
 
 /// Was über die Leitung geht, verrät weder Namen noch Kennung oder Prüfsumme.

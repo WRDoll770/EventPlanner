@@ -348,7 +348,10 @@ impl Backups {
                 name.strip_prefix(DATABASE)
                     .is_some_and(|rest| ["", "-wal", "-shm", "-journal"].contains(&rest))
             });
-            if name != FILES && !is_database {
+            // Der Zwischenstand von Server 2 ändert sich ständig, und nach dem
+            // Einspielen wäre er veraltet. Alles daraus steht auch noch auf den Geräten.
+            let is_interim = name.to_str().is_some_and(Store::is_interim);
+            if name != FILES && !is_database && !is_interim {
                 let path = self.data.path().join(&name);
                 let name = name
                     .into_string()
@@ -650,6 +653,31 @@ mod tests {
             keep_days: 1,
         };
         Backups::new(config, data, files, CancellationToken::new())
+    }
+
+    #[tokio::test]
+    async fn interim_state_is_not_part_of_a_backup() {
+        let (data, target) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let backups = setup(&data, &target).await;
+        let store = Store::open(backups.data.database()).await.unwrap();
+        let interim = store.begin_interim().await.unwrap();
+        fs::write(data.path().join("weiteres"), "bleibt").unwrap();
+        let backup = backups.run(SystemTime::now()).await.unwrap();
+        interim.close().await;
+        store.close().await;
+        let (key, now) = (backups.config.key.clone(), SystemTime::now());
+        let locked = Arc::clone(&backups.data);
+        drop(backups);
+        super::super::restore(&locked, &backup.path, &key, now)
+            .await
+            .unwrap();
+        let names = locked.entries().unwrap();
+        assert!(names.contains(&"weiteres".into()));
+        assert!(
+            !names
+                .iter()
+                .any(|name| Store::is_interim(name.to_str().unwrap()))
+        );
     }
 
     #[tokio::test]

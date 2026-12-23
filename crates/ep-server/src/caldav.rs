@@ -337,6 +337,13 @@ pub fn is_protected(headers: &HeaderMap) -> bool {
     is_local && !has_proxy
 }
 
+/// Geht diese Anfrage an den Kalender, aber ungeschützt? Dann wird sie abgelehnt.
+pub fn needs_https(request: &axum::extract::Request) -> bool {
+    let path = request.uri().path();
+    (path.starts_with("/caldav") || path == "/.well-known/caldav")
+        && !is_protected(request.headers())
+}
+
 /// Warum der Kalender eine Anfrage ablehnt.
 enum Refused {
     NeedsHttps,

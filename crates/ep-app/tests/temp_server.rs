@@ -10,12 +10,12 @@ use std::{
 };
 
 use common::TestServer;
-use ep_app::{AppError, Backend, LocalNetwork, TempServerStatus};
+use ep_app::{AppError, Backend, LocalNetwork};
 use ep_core::{Action, Field, Id, JoinState, Project, SwitchTimes, Value};
 use ep_discovery::{Identity, KeyServer, SearchError};
 use ep_json::{
-    Account, Overview, Place, ServerAnswer, ServerRequest, Snapshot, WriteRequest, decode,
-    decode_decision,
+    Account, DeviceDecision, Overview, Place, ServerAnswer, ServerRequest, Snapshot,
+    TempServerState, WriteRequest, decode, decode_decision,
 };
 use ep_store::Store;
 use serde_json::{Value as Json, json};
@@ -182,11 +182,15 @@ impl App {
         self.until("alles übertragen", is_empty).await;
     }
 
-    async fn status(&self) -> TempServerStatus {
-        self.backend.temp_server().await.unwrap().status
+    async fn status(&self) -> TempServerState {
+        // Diesen Weg nimmt auch die Oberfläche.
+        let Place::SignedIn { temp_server, .. } = self.backend.overview(0).await.place else {
+            panic!("nicht angemeldet");
+        };
+        temp_server.state
     }
 
-    async fn until_status(&self, wanted: TempServerStatus) {
+    async fn until_status(&self, wanted: TempServerState) {
         self.until(&format!("{wanted:?}"), async |_| {
             self.status().await == wanted
         })
@@ -195,7 +199,7 @@ impl App {
 
     async fn until_refused(&self) {
         let is_refused =
-            async |_: &Overview| matches!(self.status().await, TempServerStatus::Refused(_));
+            async |_: &Overview| matches!(self.status().await, TempServerState::Refused(_));
         self.until("abgelehnt", is_refused).await;
     }
 
@@ -203,8 +207,11 @@ impl App {
     async fn accept(&self, guest: &Self) {
         self.until_requested(guest).await;
         let device = self.device_of(guest).await.unwrap().0;
-        self.backend.accept_device(device).await.unwrap();
-        guest.until_status(TempServerStatus::Connected).await;
+        self.backend
+            .decide_device(device, DeviceDecision::Accept)
+            .await
+            .unwrap();
+        guest.until_status(TempServerState::Connected).await;
     }
 
     async fn until_requested(&self, guest: &Self) {
@@ -329,10 +336,10 @@ impl Team {
 async fn team_works_on_through_the_pc_and_returns_to_the_main_server() {
     let mut team = Team::new(TIMES).await;
     // Auf einem langsamen Rechner ist er beim Start manchmal kurz eingesprungen.
-    team.pc.until_status(TempServerStatus::Unused).await;
+    team.pc.until_status(TempServerState::Unused).await;
     team.pc.backend.check_may_restart().await.unwrap();
     let address = team.lose_server().await;
-    team.pc.until_status(TempServerStatus::Hosting).await;
+    team.pc.until_status(TempServerState::Hosting).await;
     // Ein Update startete die App neu und trennte alle anderen.
     let refused = team.pc.backend.check_may_restart().await;
     assert!(matches!(refused, Err(AppError::RestartWhileHosting)));
@@ -361,7 +368,7 @@ async fn team_works_on_through_the_pc_and_returns_to_the_main_server() {
     for app in [&team.pc, &team.alex, &team.zoe] {
         app.until_names(&["Gala nach dem Ausfall", "Messe"]).await;
         app.until_nothing_waits().await;
-        app.until_status(TempServerStatus::Unused).await;
+        app.until_status(TempServerState::Unused).await;
     }
     let count = async |app: &App| {
         let answer = app.backend.load(app.account).await.unwrap();
@@ -376,7 +383,7 @@ async fn team_works_on_through_the_pc_and_returns_to_the_main_server() {
 async fn pc_is_found_again_at_a_new_address_and_strangers_are_ignored() {
     let mut team = Team::new(TIMES).await;
     team.lose_server().await;
-    team.pc.until_status(TempServerStatus::Hosting).await;
+    team.pc.until_status(TempServerState::Hosting).await;
     team.pc.accept(&team.alex).await;
     let device = team.pc.device_of(&team.alex).await.unwrap().0;
 
@@ -390,11 +397,11 @@ async fn pc_is_found_again_at_a_new_address_and_strangers_are_ignored() {
     cable.0.lock().unwrap().insert(0, (id, fake));
 
     team.pc = team.pc.restart().await;
-    team.pc.until_status(TempServerStatus::Hosting).await;
+    team.pc.until_status(TempServerState::Hosting).await;
     let addresses = cable.find(id).unwrap();
     assert!(!addresses.contains(&before), "{addresses:?}, {before}");
     // Ohne neue Anfrage, denn die Annahme gilt noch.
-    team.alex.until_status(TempServerStatus::Connected).await;
+    team.alex.until_status(TempServerState::Connected).await;
     let known = team.pc.device_of(&team.alex).await;
     assert_eq!(known, Some((device, JoinState::Accepted)));
     team.pc.name_project(GALA, "Gala woanders").await;
@@ -405,7 +412,7 @@ async fn pc_is_found_again_at_a_new_address_and_strangers_are_ignored() {
 async fn turned_away_devices_ask_again_only_on_request() {
     let mut team = Team::new(TIMES).await;
     team.lose_server().await;
-    team.pc.until_status(TempServerStatus::Hosting).await;
+    team.pc.until_status(TempServerState::Hosting).await;
     team.pc.accept(&team.alex).await;
 
     team.pc.backend.kick_all_devices().await.unwrap();
@@ -418,20 +425,32 @@ async fn turned_away_devices_ask_again_only_on_request() {
     team.alex.backend.ask_temp_server().await.unwrap();
     team.pc.until_requested(&team.alex).await;
     let device = team.pc.device_of(&team.alex).await.unwrap().0;
-    team.pc.backend.reject_device(device).await.unwrap();
+    team.pc
+        .backend
+        .decide_device(device, DeviceDecision::Reject)
+        .await
+        .unwrap();
     team.alex.until_refused().await;
 
-    team.pc.backend.block_device(device).await.unwrap();
+    team.pc
+        .backend
+        .decide_device(device, DeviceDecision::Block)
+        .await
+        .unwrap();
     // Auch nach einem Neustart des PCs bleibt die Sperre.
     team.pc = team.pc.restart().await;
-    team.pc.until_status(TempServerStatus::Hosting).await;
+    team.pc.until_status(TempServerState::Hosting).await;
     team.alex.backend.ask_temp_server().await.unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
     team.alex.until_refused().await;
     let known = team.pc.device_of(&team.alex).await;
     assert_eq!(known, Some((device, JoinState::Blocked)));
 
-    team.pc.backend.unblock_device(device).await.unwrap();
+    team.pc
+        .backend
+        .decide_device(device, DeviceDecision::Unblock)
+        .await
+        .unwrap();
     team.alex.backend.ask_temp_server().await.unwrap();
     team.pc.accept(&team.alex).await;
     team.alex.until_names(&["Gala ohne Alex"]).await;
@@ -457,14 +476,14 @@ async fn pc_chosen_during_a_short_contact_takes_over() {
     let address = server.stop().await;
     kim.name_project(GALA, "Gala allein").await;
     tokio::time::sleep(4 * times.to_temporary).await;
-    assert_eq!(kim.status().await, TempServerStatus::Unused);
+    assert_eq!(kim.status().await, TempServerState::Unused);
 
     let server = TestServer::start(data.path(), Some(&address)).await;
     kim.until_nothing_waits().await;
     choose_pc(&kim).await;
     kim.until_pass_names_a_pc().await;
     server.stop().await;
-    kim.until_status(TempServerStatus::Hosting).await;
+    kim.until_status(TempServerState::Hosting).await;
 }
 
 /// Der Hauptserver nimmt Verbindungen an, antwortet aber nicht. Die laufende Anfrage
@@ -478,7 +497,7 @@ async fn closed_app_stops_hosting_even_while_a_request_hangs() {
     let cable = team.pc.cable.clone();
     // Beim Start fragt die App den Hauptserver sofort.
     let pc = team.pc.restart().await;
-    pc.until_status(TempServerStatus::Hosting).await;
+    pc.until_status(TempServerState::Hosting).await;
     assert_eq!(cable.0.lock().unwrap().len(), 1);
 
     drop(pc.backend);

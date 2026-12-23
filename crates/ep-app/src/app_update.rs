@@ -1,9 +1,10 @@
 //! Holt neue Pakete der App vom Hauptserver. Prüfen und installieren ist Sache von
 //! `window::update`. Den Ablauf beschreibt `docs/APP-UPDATES.md`.
 
+use ep_json::TempServerState;
 use ep_sync::app_update::{AppPackage, AppUpdate, PATH, is_plain_file_name};
 
-use crate::{AppError, Backend, saved::Saved, temp_server::TempServerStatus};
+use crate::{AppError, Backend, saved::Saved};
 
 /// Mehr lädt die App nicht in den Speicher. Pakete haben um die 100 MB.
 const LARGEST_PACKAGE: u64 = 1_000_000_000;
@@ -38,7 +39,7 @@ impl Backend {
             return Err(AppError::RestartWhileSharing);
         }
         match self.temp_server().await {
-            Some(overview) if overview.status == TempServerStatus::Hosting => {
+            Some(overview) if overview.state == TempServerState::Hosting => {
                 Err(AppError::RestartWhileHosting)
             }
             _ => Ok(()),

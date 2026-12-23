@@ -26,6 +26,9 @@ await click("Einrichten");
 await shows("Verbunden");
 await create("Winterklang");
 
+// Klappt die Suche nicht, zeigt die Seite nichts. Hier kommt der Grund heraus.
+const found = await window.__TAURI__.core.invoke("find_update");
+check("Kein Update gefunden", found !== null);
 await shows("Neue Version");
 await click("Update");
 // Ab hier endet die App von selbst, oder sie nennt ein Problem.

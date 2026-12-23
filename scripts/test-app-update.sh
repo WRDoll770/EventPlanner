@@ -11,7 +11,9 @@ cd "$(dirname "$0")/.."
 target=${1:-}
 cli=(npx --yes @tauri-apps/cli@2.13.1)
 bundles=target/${target:+$target/}release/bundle
-folder=$(mktemp -d)
+# Unter macOS führt der Pfad von mktemp über einen Link. Eine App, die über einen
+# Link gestartet ist, aktualisiert Tauri aus Sicherheitsgründen nicht.
+folder=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$folder"' EXIT
 commit=$(git rev-parse HEAD)
 

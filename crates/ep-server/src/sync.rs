@@ -38,10 +38,6 @@ use crate::{
     server::{AppState, Endpoint},
 };
 
-/// Geräte gleichen bisher nur mit Server 1 ab, und der bestätigt endgültig. Server
-/// 2 lehnt sie schon vorher ab, siehe [`only_on_first`](crate::main_servers::only_on_first).
-const STANDING: Standing = Standing::Final;
-
 /// So lange darf jeder Schritt beim Verbinden dauern.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// So oft bekommt jedes Gerät ein Lebenszeichen und muss darauf antworten.
@@ -64,6 +60,8 @@ pub struct SyncState {
     news: watch::Sender<()>,
     /// Ändert sich, sobald Sitzungen vorzeitig enden.
     sign_ins: watch::Sender<()>,
+    /// Ändert sich, sobald alle Geräte neu verbinden müssen.
+    disconnect: watch::Sender<()>,
     /// Wer was sehen darf, damit nicht jede Verbindung sie selbst liest.
     file_access: Mutex<Option<FileAccess>>,
 }
@@ -74,6 +72,7 @@ impl SyncState {
             key: OnceCell::new(),
             news: watch::Sender::new(()),
             sign_ins: watch::Sender::new(()),
+            disconnect: watch::Sender::new(()),
             file_access: Mutex::default(),
         }
     }
@@ -93,6 +92,16 @@ impl SyncState {
         let access = store.file_access(known.as_ref()).await?;
         *known = Some(access.clone());
         Ok(access)
+    }
+
+    /// Trennt alle Geräte. Nötig, wenn ab jetzt ein anderer Server antwortet oder
+    /// dieser in einer anderen Rolle.
+    pub fn disconnect(&self) {
+        self.disconnect.send_replace(());
+    }
+
+    pub fn disconnected(&self) -> watch::Receiver<()> {
+        self.disconnect.subscribe()
     }
 
     /// Trennt alle Geräte, deren Sitzung nicht mehr gilt, ohne auf das nächste
@@ -201,6 +210,8 @@ async fn connect(
     // App und Website verbinden sich beim Öffnen. Darauf wartet hier niemand, denn
     // der Anmeldedienst kann langsam oder ausgefallen sein.
     tokio::spawn(check_login(state.clone(), signed_in.person.account().id()));
+    // Schon hier, damit kein Wechsel während des Verbindens unbemerkt bleibt.
+    let disconnected = state.sync.disconnected();
     Ok(upgrade
         .max_message_size(limits::MESSAGE)
         .max_frame_size(limits::MESSAGE)
@@ -213,6 +224,7 @@ async fn connect(
                     state: &state,
                     signed_in,
                     device,
+                    disconnected,
                 },
                 Err(End::Gone) => return,
                 Err(End::Fault(fault)) => {
@@ -246,6 +258,10 @@ impl From<Fault> for End {
 
 impl From<StoreError> for End {
     fn from(error: StoreError) -> Self {
+        // Ein anderer Server ist inzwischen zuständig. Das Gerät verbindet sich neu.
+        if matches!(error, StoreError::RolesChanged) {
+            return Self::Gone;
+        }
         // Die Ursache steht nur im Protokoll.
         error!(error = &error as &dyn std::error::Error, "Abgleich");
         Self::Fault(Fault::Internal)
@@ -262,9 +278,23 @@ impl From<ApiError> for End {
 }
 
 /// Die Nummer der geltenden Serverliste. Ohne Rolle als Server 1 darf keine
-/// Bestätigung entstehen, auch nicht auf einer schon offenen Verbindung.
+/// endgültige Bestätigung entstehen, auch nicht auf einer schon offenen Verbindung.
 async fn term(state: &AppState) -> Result<Term, End> {
-    Ok(final_term(state).await?.ok_or(Fault::Internal)?)
+    match standing(state) {
+        Standing::Final => final_term(state).await?.ok_or(End::Gone),
+        Standing::Provisional => {
+            let list = state.store.server_list().await?;
+            Ok(list.ok_or(Fault::Internal)?.term())
+        }
+    }
+}
+
+/// So bestätigt dieser Server Neues.
+fn standing(state: &AppState) -> Standing {
+    match state.provisional_after {
+        None => Standing::Final,
+        Some(_) => Standing::Provisional,
+    }
 }
 
 /// Einigt sich mit dem Gerät und prüft, dass es seinen Schlüssel hat.
@@ -292,7 +322,7 @@ async fn shake_hands(
         device_nonce: nonce,
         server: key.public(),
         server_nonce: random_bytes(),
-        standing: STANDING,
+        standing: standing(state),
         term: term(state).await?,
         time: now(),
         account: signed_in.person.account().id(),
@@ -319,22 +349,44 @@ async fn shake_hands(
     store
         .remember_device(device.id(), &device.to_bytes())
         .await?;
-    let resumed = is_known_state(store, proof.last.as_ref(), proof.data_state).await?;
+    let lists = store.server_lists().await?;
+    let own = ep_core::PublicKey::from(key.public());
+    // Ein älteres Gerät kann nur prüfen, was dieser Server unterschrieben hat.
+    if !proof.understands_lists && lists.iter().any(|signed| signed.list.first().key != own) {
+        return Err(Fault::Version.into());
+    }
+    let is_known = is_known_state(store, proof.last.as_ref(), proof.data_state).await?;
     let ready = ServerMessage::Ready {
-        resumed,
-        data_state: Some(DataState {
-            id: own_data_state(store).await?,
-            newest: store.last_number().await?,
-        }),
+        // Wer nur einspringt, dem kann etwas fehlen, das Server 1 schon bestätigt
+        // hat. Deshalb beginnt mit ihm niemand von vorn.
+        resumed: is_known || state.provisional_after.is_some(),
+        data_state: match state.provisional_after {
+            None => Some(DataState {
+                id: own_data_state(store).await?,
+                newest: store.last_number().await?,
+            }),
+            Some(_) => None,
+        },
+        lists: if proof.understands_lists {
+            lists
+        } else {
+            Vec::new()
+        },
     };
     send(socket, &ready).await?;
-    let sent = match proof.last {
-        Some(last) if resumed => last.place.number,
-        _ => 0,
+    let last = proof.last.map(|last| last.place.number);
+    let sent = match state.provisional_after {
+        None if is_known => last.unwrap_or(0),
+        None => 0,
+        // Endgültiges bekommt nur, wer dieselbe Reihenfolge kennt. Vorläufiges
+        // bekommt jeder ganz, denn das merkt sich kein Gerät.
+        Some(start) if is_known => last.unwrap_or(0).min(start),
+        Some(start) => start,
     };
     Ok(Device {
         key: device,
         sent,
+        is_known,
         understands_withheld: proof.withheld.is_some(),
         withheld: proof
             .withheld
@@ -350,6 +402,8 @@ struct Device {
     key: PublicKey,
     /// Bis zu dieser Nummer hat es zu jedem Platz einen Eintrag oder [`Withheld`].
     sent: u64,
+    /// Hat es dieselbe Reihenfolge? Nur dann bedeutet eine Nummer für beide dasselbe.
+    is_known: bool,
     /// Ältere Geräte verstehen [`Withheld`] und die Ablehnungen von Dateien
     /// nicht.
     understands_withheld: bool,
@@ -372,10 +426,12 @@ struct Session<'a> {
     state: &'a AppState,
     signed_in: SignedIn,
     device: Device,
+    disconnected: watch::Receiver<()>,
 }
 
 impl Session<'_> {
     async fn run(self, socket: WebSocket) {
+        let mut disconnected = self.disconnected.clone();
         let (sink, mut stream) = socket.split();
         // Senden und Empfangen laufen unabhängig, sonst könnten sich Gerät und
         // Server bei vollen Puffern gegenseitig sperren.
@@ -400,6 +456,7 @@ impl Session<'_> {
             () = receiving => {}
             () = sending => {}
             () = self.state.store.closed() => {}
+            _ = disconnected.changed() => {}
         }
         debug!("Ein Gerät ist getrennt");
     }
@@ -439,12 +496,16 @@ impl Session<'_> {
                 return Err(Fault::BadMessage.into());
             }
         }
+        // Gibt dieser Server gerade ab, muss vorher feststehen, was er noch angenommen
+        // hat.
+        let _inside = self.state.gate.enter().await.ok_or(End::Gone)?;
         // Rechte und Anmeldung können sich seit dem Verbinden geändert haben.
         let person = self.signed_in.reload(self.state).await?.person;
         let key = server_key(self.state).await?;
         let judge = |entry: Entry, known: Known<'_>| judge(person, entry, now(), known);
+        let standing = standing(self.state);
         let sign = |accepted: &Accepted, device_signature: &Signature, place: Place| {
-            Receipt::sign(key, STANDING, accepted, device_signature, place)
+            Receipt::sign(key, standing, accepted, device_signature, place)
         };
         let signed: Vec<_> = entries
             .into_iter()
@@ -466,6 +527,10 @@ impl Session<'_> {
     /// Person stammen. Dass sie es schreiben durfte, hat der Server damals
     /// geprüft und unterschrieben.
     async fn readmit(&self, receipts: Vec<Receipt>) -> Result<Vec<Answer>, End> {
+        if self.state.provisional_after.is_some() {
+            return Err(Fault::BadMessage.into());
+        }
+        let _inside = self.state.gate.enter().await.ok_or(End::Gone)?;
         self.signed_in.reload(self.state).await?;
         let key = server_key(self.state).await?;
         let store = &self.state.store;
@@ -476,7 +541,7 @@ impl Session<'_> {
                 FormerError::Store(error) => End::from(error),
             })?;
         let sign = |accepted: &Accepted, device_signature: &Signature, place: Place| {
-            Receipt::sign(key, STANDING, accepted, device_signature, place)
+            Receipt::sign(key, Standing::Final, accepted, device_signature, place)
         };
         let outcomes = store.readmit(&former, term(self.state).await?, &sign);
         let outcomes = outcomes.await?;
@@ -505,7 +570,12 @@ impl Session<'_> {
                     return Err(Fault::Version.into());
                 }
                 Err(NotAccepted::Refused(refusal)) => {
-                    refusals.push(RefusalReceipt::new(key, STANDING, &entry, refusal));
+                    refusals.push(RefusalReceipt::new(
+                        key,
+                        standing(self.state),
+                        &entry,
+                        refusal,
+                    ));
                 }
                 Err(NotAccepted::WrongAuthor) => return Err(Fault::WrongSender.into()),
                 Err(error @ NotAccepted::TimestampsExhausted) => {
@@ -558,7 +628,11 @@ impl Session<'_> {
             self.catch_up(sink, person, &mut progress).await?;
             tokio::select! {
                 changed = news.changed() => changed.map_err(|_| End::Gone)?,
-                changed = returned.changed() => changed.map_err(|_| End::Gone)?,
+                changed = returned.changed() => {
+                    changed.map_err(|_| End::Gone)?;
+                    // Server 2 kann dabei auch eine Sperre gebracht haben.
+                    person = self.signed_in.reload(self.state).await?.person;
+                }
                 changed = sign_ins.changed() => {
                     changed.map_err(|_| End::Gone)?;
                     person = self.signed_in.reload(self.state).await?.person;
@@ -606,8 +680,13 @@ impl Session<'_> {
             if !hidden.is_empty() && !self.device.understands_withheld {
                 return Err(Fault::Version.into());
             }
-            // Was das Gerät noch nicht hat, kommt unten der Reihe nach.
-            let known_hidden: BTreeSet<u64> = hidden.range(..=progress.sent).copied().collect();
+            // Was das Gerät noch nicht hat, kommt unten der Reihe nach. Hat es eine
+            // andere Reihenfolge, klärt das erst Server 1.
+            let known_hidden: BTreeSet<u64> = hidden
+                .range(..=progress.sent)
+                .copied()
+                .filter(|_| self.device.is_known || self.state.provisional_after.is_none())
+                .collect();
             let changed: Vec<u64> = known_hidden
                 .symmetric_difference(&progress.withheld)
                 .copied()
@@ -661,7 +740,18 @@ impl Session<'_> {
         let mut size = 0;
         let mut places = Vec::new();
         for confirmation in confirmations {
-            if withheld.contains(&confirmation.place.number) {
+            let number = confirmation.place.number;
+            let is_provisional = self
+                .state
+                .provisional_after
+                .is_some_and(|start| number > start);
+            let author = confirmation.accepted.entry.timestamp().device();
+            if is_provisional && author == self.device.key.id() {
+                // Auf seine eigenen Einträge wartet das Gerät.
+            } else if is_provisional && withheld.contains(&number) {
+                // Der Platz ist auch nur vorläufig. Davon erfährt es nichts.
+                continue;
+            } else if withheld.contains(&number) {
                 send_receipts(sink, &mut receipts).await?;
                 size = 0;
                 places.push(Withheld::new(key, &confirmation));
@@ -669,7 +759,11 @@ impl Session<'_> {
             }
             send_withheld(sink, &mut places).await?;
             let receipt = Receipt {
-                standing: STANDING,
+                standing: if is_provisional {
+                    Standing::Provisional
+                } else {
+                    Standing::Final
+                },
                 confirmation,
             };
             size += receipt.json_size();

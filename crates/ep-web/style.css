@@ -431,6 +431,14 @@ a.badge { min-height: 44px; padding: 10px 12px; }
   .row.deleted .row-text { flex-basis: 100%; }
 }
 
+/* Temporärer Server */
+.temp-server { display: grid; gap: 14px; max-width: 640px; padding-top: 12px; }
+.choices { border: 0; margin: 0; padding: 0; min-width: 0; }
+.choices .check { padding-block: 8px; }
+.devices { display: grid; gap: 14px; }
+.choices legend { padding: 0; margin-bottom: 8px; font-weight: 550; }
+.person:focus { outline: none; }
+
 /* Personen */
 .people { display: grid; gap: 14px; }
 .person { display: grid; gap: 12px; padding: 16px 20px; border: 1px solid var(--line); border-radius: 14px; }

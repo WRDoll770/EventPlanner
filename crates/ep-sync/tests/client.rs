@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ep_core::{
     Accepted, Action, Change, ChangeContent, Confirmation, Entry, Field, Id, ObjectRef, Place,
-    Refusal, Term, Timestamp, Value, WallTime,
+    Refusal, ServerList, SignedServerList, Term, Timestamp, Value, WallTime,
 };
 use ep_store::{Delivery, Store};
 use ep_sync::{
@@ -36,6 +36,7 @@ const LATER_TERM: Term = Term {
 const READY: ServerMessage = ServerMessage::Ready {
     resumed: true,
     data_state: None,
+    lists: Vec::new(),
 };
 
 struct Device {
@@ -110,6 +111,7 @@ struct FakeServer {
     key: SecretKey,
     standing: Standing,
     term: Term,
+    lists: Vec<SignedServerList>,
 }
 
 impl FakeServer {
@@ -119,6 +121,7 @@ impl FakeServer {
             key: SecretKey::from_bytes(&[2; 32]),
             standing: Standing::Final,
             term: FIRST_TERM,
+            lists: Vec::new(),
         }
     }
 
@@ -168,7 +171,12 @@ impl FakeServer {
         let Some(ClientMessage::Proof(_)) = peer.receive().await else {
             panic!("kein Nachweis");
         };
-        peer.send(&READY).await;
+        peer.send(&ServerMessage::Ready {
+            resumed: true,
+            data_state: None,
+            lists: self.lists.clone(),
+        })
+        .await;
         peer
     }
 
@@ -182,6 +190,7 @@ impl FakeServer {
         peer.send(&ServerMessage::Ready {
             resumed: false,
             data_state,
+            lists: Vec::new(),
         })
         .await;
         peer
@@ -517,5 +526,136 @@ async fn forgotten_confirmation_goes_back_to_a_server_that_can_use_it() {
         } else {
             assert_eq!(peer.pushed().await[0].entry, entry);
         }
+    }
+}
+
+fn key(number: u8) -> SecretKey {
+    SecretKey::from_bytes(&[number; 32])
+}
+
+/// Eine Liste mit diesen beiden Servern, unterschrieben von `signer`.
+fn list(term: Term, [first, second]: [u8; 2], signer: u8) -> SignedServerList {
+    let server = |number: u8| ep_core::MainServer {
+        key: key(number).public().into(),
+        address: format!("https://s{number}.example.com"),
+    };
+    let list = ServerList::from_parts(term, server(first), Some(server(second)));
+    key(signer).sign_list(list.unwrap())
+}
+
+/// Server 2 springt ein und wird danach befördert. Eigenes verlässt den
+/// Postausgang erst, wenn Server 1 es bestätigt.
+#[tokio::test]
+async fn device_follows_the_signed_server_lists() {
+    let mut server = FakeServer::new().await;
+    server.lists = vec![list(FIRST_TERM, [2, 3], 2)];
+    let device = Device::new().await;
+    device.write(1).await;
+    let client = device.connect(&server).await;
+    let mut peer = server.accept().await;
+    let from_first = server.confirm(&peer.pushed().await[0], 1);
+    // Diese Bestätigung kommt nicht mehr an.
+    drop((client, peer));
+
+    server.key = key(3);
+    server.standing = Standing::Provisional;
+    let second = device.write(2).await;
+    let client = device.connect(&server).await;
+    let mut peer = server.accept().await;
+    let pushed = peer.pushed().await;
+    assert_eq!(pushed.len(), 2);
+    let provisional = server.confirm(&pushed[1], 2);
+    // Was Server 1 früher bestätigt hat, darf Server 2 weitergeben.
+    let receipts = vec![from_first, provisional];
+    peer.send(&ServerMessage::Confirmed(receipts)).await;
+    wait_for(&client, |status| status.revision > 0).await;
+    assert_eq!(device.waiting().await, std::slice::from_ref(&second));
+    drop((client, peer));
+
+    server.standing = Standing::Final;
+    server.term = LATER_TERM;
+    server.lists.push(list(LATER_TERM, [3, 2], 3));
+    let client = device.connect(&server).await;
+    let mut peer = server.accept().await;
+    let pushed = peer.pushed().await;
+    assert_eq!(pushed[0].entry, second);
+    let confirmed = vec![server.confirm(&pushed[0], 2)];
+    peer.send(&ServerMessage::Confirmed(confirmed)).await;
+    wait_for(&client, |status| status.revision > 0).await;
+    assert!(device.waiting().await.is_empty());
+    assert_eq!(
+        device
+            .store
+            .last_place()
+            .await
+            .unwrap()
+            .unwrap()
+            .place
+            .number,
+        2
+    );
+    drop((client, peer));
+
+    // Der abgelöste Server 1 weiß davon noch nichts.
+    server.key = key(2);
+    server.term = FIRST_TERM;
+    let client = device.connect(&server).await;
+    assert_eq!(server.greet().await.receive().await, None);
+    let is_outdated = |status: &Status| {
+        matches!(&status.link, Link::Offline(problem)
+                 if matches!(**problem, Problem::OutdatedServer))
+    };
+    wait_for(&client, is_outdated).await;
+}
+
+/// Kein Server kann sich selbst eine Rolle geben.
+#[tokio::test]
+async fn device_rejects_roles_that_nobody_signed() {
+    let known = list(FIRST_TERM, [2, 3], 2);
+    for (index, (number, standing, term, extra)) in [
+        // Server 2 behauptet, er wäre Server 1.
+        (3, Standing::Final, FIRST_TERM, None),
+        (3, Standing::Final, LATER_TERM, None),
+        // Server 1 bestätigt nie nur vorläufig.
+        (2, Standing::Provisional, FIRST_TERM, None),
+        // Die neue Liste stammt von einem Fremden.
+        (
+            3,
+            Standing::Final,
+            LATER_TERM,
+            Some(list(LATER_TERM, [3, 2], 9)),
+        ),
+        // Zwei Listen mit derselben Nummer.
+        (
+            3,
+            Standing::Final,
+            FIRST_TERM,
+            Some(list(FIRST_TERM, [3, 2], 3)),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut server = FakeServer::new().await;
+        server.lists = vec![known.clone()];
+        let device = Device::new().await;
+        let client = device.connect(&server).await;
+        let peer = server.accept().await;
+        wait_for(&client, |status| matches!(status.link, Link::Online)).await;
+        drop((client, peer));
+
+        server.key = key(number);
+        server.standing = standing;
+        server.term = term;
+        server.lists.extend(extra);
+        let entry = device.write(1).await;
+        let client = device.connect(&server).await;
+        let mut peer = server.accept().await;
+        assert_eq!(peer.receive().await, None, "Fall {index}");
+        let is_down = |status: &Status| matches!(status.link, Link::Offline(_) | Link::Stopped(_));
+        wait_for(&client, is_down).await;
+        assert_eq!(device.waiting().await, [entry], "Fall {index}");
+        let lists = device.store.server_lists().await.unwrap();
+        assert_eq!(lists, std::slice::from_ref(&known), "Fall {index}");
     }
 }

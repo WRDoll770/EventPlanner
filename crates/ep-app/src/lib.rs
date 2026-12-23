@@ -25,6 +25,6 @@ mod workspace;
 pub use backend::Backend;
 pub use error::AppError;
 pub use local_network::{LocalNetwork, Mdns};
-pub use temp_server::{TempServerOverview, TempServerStatus};
+pub use temp_server::TempServerOverview;
 #[cfg(feature = "window")]
 pub use window::{System, Updates, app, app_with, context};

@@ -15,7 +15,7 @@ use axum::{
     },
     response::Response,
 };
-use ep_core::{Entry, Role, SignedServerList};
+use ep_core::{Entry, Role, ServerList, SignedServerList};
 use ep_store::{ContentHash, FileStore, FileStoreError, Store, StoreError, TableCopy, Upload};
 use ep_sync::{
     DataState, EntryDigest, LastKnown, PublicKey, Receipt, RefusalReceipt, SecretKey, Standing,
@@ -32,11 +32,11 @@ use futures_util::{
 use tokio::{
     sync::{Mutex, MutexGuard, mpsc, watch},
     task::JoinHandle,
-    time::{MissedTickBehavior, interval, timeout},
+    time::{MissedTickBehavior, interval, sleep, timeout},
 };
 use tracing::{debug, error, info, warn};
 
-use super::{UPLOADS, seal::Opener};
+use super::{UPLOADS, interim::Interim, seal::Opener};
 use crate::{
     auth::{CopyError, random_bytes},
     error::ApiError,
@@ -49,6 +49,7 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(50);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 const SEND_TIMEOUT: Duration = Duration::from_secs(60);
+const LOOK_FOR_SIGN_INS_EVERY: Duration = Duration::from_secs(1);
 /// So viele frühere Bestätigungen lädt der Server höchstens auf einmal.
 const RETURN_AT_ONCE: u32 = 100;
 
@@ -61,6 +62,12 @@ pub struct Receiving {
     /// Hat, wer gerade Dateien speichert. Eine neue Verbindung wartet darauf,
     /// bis von der vorigen alles auf dem Laufwerk liegt.
     storing_files: Mutex<()>,
+    /// Der Zwischenstand, solange dieser Server für Server 1 einspringt.
+    pub(super) interim: watch::Sender<Option<Arc<Interim>>>,
+    /// Überträgt Server 1 gerade?
+    pub(super) is_connected: watch::Sender<bool>,
+    /// Diesen Stand der Konten hat Server 1 auf der laufenden Verbindung geschickt.
+    pub(super) rows: watch::Sender<i64>,
 }
 
 impl Receiving {
@@ -69,6 +76,9 @@ impl Receiving {
             newest: watch::Sender::new(0),
             writing: Mutex::default(),
             storing_files: Mutex::default(),
+            interim: watch::Sender::default(),
+            is_connected: watch::Sender::default(),
+            rows: watch::Sender::default(),
         }
     }
 
@@ -79,7 +89,16 @@ impl Receiving {
             *newest += 1;
             number = *newest;
         });
+        self.is_connected.send_replace(false);
+        self.rows.send_replace(0);
         number
+    }
+
+    /// Beendet alle Verbindungen. Solange der Wert lebt, speichert auch keine neue
+    /// etwas.
+    pub(super) async fn stop(&self) -> MutexGuard<'_, ()> {
+        self.begin();
+        self.writing.lock().await
     }
 }
 
@@ -97,6 +116,9 @@ pub async fn connect(
                     let (mut sink, mut stream) = socket.split();
                     let end = session.run(&mut sink, &mut stream).await;
                     say_goodbye(&mut sink, &mut stream, &end).await;
+                    // War es nur, um die neue Serverliste zu bringen, ist das hier jetzt
+                    // Server 1 und überträgt ab sofort selbst.
+                    state.copier.wake();
                     return;
                 }
                 Ok(Ok(None)) => End::Gone,
@@ -207,15 +229,13 @@ async fn shake_hands<'a>(
         return Ok(None);
     }
 
+    // Auch Server 2 darf sich melden, denn vielleicht ist er inzwischen Server 1.
     let list = state.store.server_list().await?;
-    let is_known = list.is_some_and(|list| {
-        list.role_of(first.into()) == Some(Role::First)
-            && list.role_of(key.public().into()) == Some(Role::Second)
-    });
-    if !is_known {
+    if !list.is_some_and(|list| knows_both(&list, first, key.public())) {
         warn!("Ein fremder Server wollte sich verbinden und wurde abgelehnt");
         return Err(PeerFault::UnknownServer.into());
     }
+    let (interim_stored, interim_answers) = mpsc::channel(1);
     let mut session = Session {
         state,
         number: state.receiving.begin(),
@@ -226,6 +246,9 @@ async fn shake_hands<'a>(
         last: None,
         newest: 0,
         returned: None,
+        is_caught_up: watch::Sender::new(false),
+        interim_stored,
+        interim_answers: Some(interim_answers),
     };
     let turn = session.turn().await?;
     let lists = state.store.server_lists().await?;
@@ -248,8 +271,11 @@ async fn shake_hands<'a>(
     send(socket, &ready).await?;
     session.lists = lists;
     session.last = last;
-    info!("Server 1 ist verbunden");
     Ok(Some(session))
+}
+
+fn knows_both(list: &ServerList, one: PublicKey, other: PublicKey) -> bool {
+    list.role_of(one.into()).is_some() && list.role_of(other.into()).is_some()
 }
 
 /// Ordnet diesen neuen Server dem anderen unter.
@@ -289,6 +315,7 @@ async fn become_second(
     if !state.store.become_second(&lists).await? {
         return Err(PeerFault::AlreadySetUp.into());
     }
+    state.copier.roles_changed();
     info!("Dieser Server ist jetzt Server 2. Eine eigene Einrichtung gibt es nicht mehr");
     send(socket, &SecondMessage::ListsStored).await
 }
@@ -310,6 +337,12 @@ struct Session<'a> {
     newest: u64,
     /// An Server 1 zurückgeschickt, aber noch ohne Antwort.
     returned: Option<HashMap<EntryDigest, Entry>>,
+    /// Ist hier alles von Server 1 und bei ihm alles Frühere angekommen? Erst danach
+    /// bekommt er den Zwischenstand, denn der baut darauf auf.
+    is_caught_up: watch::Sender<bool>,
+    /// Reicht seine Antworten auf den Zwischenstand weiter.
+    interim_stored: mpsc::Sender<(u64, i64)>,
+    interim_answers: Option<mpsc::Receiver<(u64, i64)>>,
 }
 
 /// Was an Server 1 geht.
@@ -364,14 +397,30 @@ impl Session<'_> {
             },
         );
         let mut newest = receiving.newest.subscribe();
+        let returning = return_interim(
+            Arc::clone(&receiving),
+            self.is_caught_up.subscribe(),
+            self.interim_answers
+                .take()
+                .expect("eine Sitzung läuft nur einmal"),
+            answers.clone(),
+        );
         let result = tokio::select! {
             result = self.receive_all(stream, &answers, jobs) => result,
             // Ein Fehler hier heißt, dass die Aufgabe abgestürzt ist.
             result = &mut storing => result.unwrap_or(Err(PeerFault::Internal.into())),
             result = send_all(sink, waiting) => result,
+            result = returning => result,
             _ = newest.wait_for(|newest| *newest != number) => Err(End::Gone),
             () = store.closed() => Err(End::Gone),
         };
+        receiving.newest.send_if_modified(|newest| {
+            if *newest == number {
+                receiving.is_connected.send_replace(false);
+                receiving.rows.send_replace(0);
+            }
+            false
+        });
         debug!("Server 1 ist getrennt");
         let Err(end) = result;
         end
@@ -432,6 +481,7 @@ impl Session<'_> {
                     let oidc = &self.state.copier.oidc;
                     oidc.replace_with_copy(&tables, oidc_key.as_ref()).await?;
                     self.state.sync.shares_changed().await;
+                    self.state.receiving.rows.send_replace(revision);
                     drop(turn);
                     answer(SecondMessage::RowsStored { revision }).await?;
                 }
@@ -443,6 +493,11 @@ impl Session<'_> {
                 (FirstMessage::ReturnsChecked { refusals, newest }, Some(known)) => {
                     self.returns_checked(refusals, newest).await?;
                     self.return_former(*known, answers).await?;
+                }
+                (FirstMessage::InterimStored { newest, revision }, Some(_)) => {
+                    // Mehr als eine offene Gruppe gibt es nie.
+                    let stored = self.interim_stored.try_send((newest, revision));
+                    stored.map_err(|_| PeerFault::BadMessage)?;
                 }
                 (FirstMessage::Files { files }, Some(_)) => {
                     let files = self.missing(files).await?;
@@ -486,10 +541,7 @@ impl Session<'_> {
             PeerFault::BadSignature
         })?;
         let newest = newest.ok_or(PeerFault::BadMessage)?;
-        // Einen Wechsel der Rollen gibt es erst mit #81.
-        if newest.first().key != self.first.into()
-            || newest.role_of(self.own.into()) != Some(Role::Second)
-        {
+        if !knows_both(&newest, self.first, self.own) {
             return Err(PeerFault::UnknownServer.into());
         }
         let term = current.map(|list| list.term());
@@ -500,14 +552,26 @@ impl Session<'_> {
             return Err(End::Gone);
         }
         self.lists.extend(new);
+        self.state.copier.roles_changed();
         Ok(())
     }
 
     /// Liefert die Nummer, nach der es weitergeht.
     async fn begin(&mut self, resumed: bool, data_state: DataState) -> Result<u64, End> {
+        // Nur Server 1 darf übertragen, und nur an Server 2.
+        let list = self.lists.last().map(|signed| &signed.list);
+        let may_transfer = list.is_some_and(|list| {
+            list.role_of(self.first.into()) == Some(Role::First)
+                && list.role_of(self.own.into()) == Some(Role::Second)
+        });
+        if !may_transfer {
+            return Err(PeerFault::UnknownServer.into());
+        }
         self.newest = data_state.newest;
         let store = &self.state.store;
         let _turn = self.turn().await?;
+        self.state.receiving.is_connected.send_replace(true);
+        info!("Server 1 ist verbunden");
         if resumed {
             if store.data_state().await? != Some(data_state.id) {
                 store.follow_data_state(data_state.id).await?;
@@ -549,6 +613,7 @@ impl Session<'_> {
             }
         }
         if receipts.is_empty() {
+            self.is_caught_up.send_replace(true);
             return Ok(());
         }
         self.returned = Some(returned);
@@ -660,6 +725,57 @@ fn read_part(
     let mut bytes = Vec::new();
     file.take(PART as u64).read_to_end(&mut bytes)?;
     Ok((!bytes.is_empty()).then(|| Part::new(bytes)))
+}
+
+/// Bringt Server 1, was dieser Server beim Einspringen angenommen hat, und danach
+/// laufend alles Neue.
+async fn return_interim(
+    receiving: Arc<Receiving>,
+    mut is_caught_up: watch::Receiver<bool>,
+    mut stored: mpsc::Receiver<(u64, i64)>,
+    answers: mpsc::Sender<Answer>,
+) -> Result<Infallible, End> {
+    let mut current = receiving.interim.subscribe();
+    let caught_up = is_caught_up.wait_for(|is_caught_up| *is_caught_up);
+    caught_up.await.map_err(|_| End::Gone)?;
+    loop {
+        let interim = current.borrow_and_update().clone();
+        let Some(interim) = interim else {
+            current.changed().await.map_err(|_| End::Gone)?;
+            continue;
+        };
+        interim.restart();
+        let mut saved = interim.state.store.saved();
+        while !current.has_changed().map_err(|_| End::Gone)? {
+            saved.mark_unchanged();
+            let batch = match interim.next().await {
+                Ok(Some(batch)) => batch,
+                Ok(None) => {
+                    tokio::select! {
+                        // Endet mit dem Zwischenstand.
+                        Ok(()) = saved.changed() => {}
+                        _ = current.changed() => break,
+                        // Neue Sitzungen und Sperren meldet niemand.
+                        () = sleep(LOOK_FOR_SIGN_INS_EVERY) => {}
+                    }
+                    continue;
+                }
+                // Er ist gerade geschlossen worden.
+                Err(_) if current.has_changed().unwrap_or(true) => break,
+                Err(error) => return Err(error.into()),
+            };
+            let end = batch.end();
+            let accounts = batch.accounts.clone();
+            let message = SecondMessage::Interim {
+                entries: batch.entries,
+                accounts: batch.accounts,
+            };
+            let sent = answers.send(message.into()).await;
+            sent.map_err(|_| End::Gone)?;
+            let position = stored.recv().await.ok_or(End::Gone)?;
+            interim.stored(end, accounts, position);
+        }
+    }
 }
 
 /// Speichert Dateien in einer Aufgabe, die die Verbindung überlebt. Sonst ginge

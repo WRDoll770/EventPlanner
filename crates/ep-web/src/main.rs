@@ -51,6 +51,7 @@ mod stock_list;
 mod stock_page;
 mod sync;
 mod task_dialog;
+mod temp_server;
 mod temp_share;
 mod theme;
 mod timeline;
