@@ -13,7 +13,7 @@ use std::{collections::BTreeSet, error::Error, fmt, time::Duration};
 
 use crate::{
     AccountName, ChangeContent, Id, Permission, PermissionSet, Person, PublicKey, WallTime,
-    chat::CHAT, stock::STOCK, wiki::WIKI,
+    chat::CHAT, gdtf::GDTF, stock::STOCK, wiki::WIKI,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,10 +42,10 @@ pub struct TempServerPc {
 impl TempServerPc {
     /// Gehört ein Objekt aus diesem Projekt in den Abgleich über den PC?
     ///
-    /// Material, Wiki und Chat haben keine Projekte. Im Chat stehen auch
+    /// Material, Wiki, Chat und GDTF-Ablage haben keine Projekte. Im Chat stehen auch
     /// Direktnachrichten, die der PC nicht sehen darf.
     pub fn shares(&self, project: Id) -> bool {
-        ![STOCK, WIKI, CHAT].contains(&project) && self.projects.contains(&project)
+        ![STOCK, WIKI, CHAT, GDTF].contains(&project) && self.projects.contains(&project)
     }
 }
 
@@ -289,10 +289,10 @@ mod tests {
         let project = Id::from_u128(10);
         let pc = TempServerPc {
             key: PC,
-            projects: [project, STOCK, WIKI, CHAT].into(),
+            projects: [project, STOCK, WIKI, CHAT, GDTF].into(),
         };
         assert!(pc.shares(project));
-        for other in [Id::from_u128(11), STOCK, WIKI, CHAT] {
+        for other in [Id::from_u128(11), STOCK, WIKI, CHAT, GDTF] {
             assert!(!pc.shares(other), "{other}");
         }
     }

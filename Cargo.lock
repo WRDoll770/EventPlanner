@@ -1961,6 +1961,7 @@ dependencies = [
  "ep-calendar",
  "ep-core",
  "ep-discovery",
+ "ep-gdtf",
  "ep-store",
  "ep-sync",
  "ep-version",
@@ -1992,6 +1993,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "zip",
 ]
 
 [[package]]

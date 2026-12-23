@@ -183,7 +183,7 @@ async fn download_attachment(
     .await
 }
 
-async fn send_content(
+pub async fn send_content(
     state: &AppState,
     content: FileContent,
     name: &str,

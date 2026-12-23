@@ -38,6 +38,7 @@ use tracing::{debug, error};
 use crate::{
     auth::{SignedIn, now, random_bytes},
     error::ApiError,
+    files::{genuine_files, is_genuine},
     main_servers::final_term,
     server::{AppState, Endpoint},
 };
@@ -510,13 +511,28 @@ impl Session<'_> {
                 return Err(Fault::BadMessage.into());
             }
         }
+        // Vorher, denn das kann Sekunden dauern.
+        let all: Vec<_> = entries.iter().map(|signed| &signed.entry).collect();
+        let files = &self.state.copier.files;
+        let genuine = genuine_files(&self.state.store, files, &all).await?;
         // Gibt dieser Server gerade ab, muss vorher feststehen, was er noch angenommen
         // hat.
         let _inside = self.state.gate.enter().await.ok_or(End::Gone)?;
         // Rechte und Anmeldung können sich seit dem Verbinden geändert haben.
         let person = self.signed_in.reload(self.state).await?.person;
         let key = server_key(self.state).await?;
-        let judge = |entry: Entry, known: Known<'_>| judge(person, entry, now(), known);
+        let judge = |entry: Entry, known: Known<'_>| {
+            let is_genuine_gdtf = is_genuine(&genuine, &entry);
+            judge(
+                person,
+                entry,
+                now(),
+                Known {
+                    is_genuine_gdtf,
+                    ..known
+                },
+            )
+        };
         let standing = standing(self.state);
         let sign = |accepted: &Accepted, device_signature: &Signature, place: Place| {
             Receipt::sign(key, standing, accepted, device_signature, place)

@@ -31,6 +31,7 @@ struct Server {
     is_shared: bool,
     is_recipient_deleted: bool,
     content: ContentOrigin,
+    is_genuine_gdtf: bool,
     history: History,
     decisions: Decisions,
     may_resolve: BTreeSet<Id>,
@@ -48,6 +49,7 @@ impl Server {
             is_shared: self.is_shared,
             is_recipient_deleted: self.is_recipient_deleted,
             content: self.content,
+            is_genuine_gdtf: self.is_genuine_gdtf,
             history: &self.history,
             decisions: &self.decisions,
             may_resolve: &self.may_resolve,
@@ -142,6 +144,7 @@ fn every_area_has_its_own_permission_to_write() {
     });
     let project = Entry::Change(change(1, ALEX, NOON, "Kiste"));
     for (entry, needed) in [
+        (gdtf_file(1, ALEX), Permission::WriteGdtf),
         (message, Permission::WriteChat),
         (direct, Permission::WriteDirect),
         (folder, Permission::WriteFiles),
@@ -151,7 +154,12 @@ fn every_area_has_its_own_permission_to_write() {
     ] {
         for permission in Permission::ALL {
             let alex = person(ALEX, &[permission]);
-            let result = Server::default().receive(alex, entry.clone(), at(NOON));
+            let mut server = Server {
+                content: ContentOrigin::Own,
+                is_genuine_gdtf: true,
+                ..Server::default()
+            };
+            let result = server.receive(alex, entry.clone(), at(NOON));
             if permission == needed {
                 assert!(result.is_ok(), "{permission:?}");
             } else {
@@ -349,6 +357,7 @@ fn returned_decision_counts_unless_someone_answered_again() {
         let known = Known {
             is_shared: server.is_shared,
             is_recipient_deleted: server.is_recipient_deleted,
+            is_genuine_gdtf: false,
             content: server.content,
             history: &server.history,
             decisions: &server.decisions,
@@ -580,4 +589,122 @@ fn file_content_must_be_uploaded_or_already_visible() {
             }
         }
     }
+}
+
+const SPOT: FileContent = FileContent {
+    hash: [7; 32],
+    size: 3,
+};
+
+/// Bringt eine Datei in die GDTF-Ablage.
+fn gdtf_file(id: u128, author: Id) -> Entry {
+    let details = crate::GdtfDetails::new("", "Beispiel", "Spot 1", "", []).unwrap();
+    Entry::Change(ChangeContent {
+        object: crate::GdtfFile::object(SPOT),
+        action: crate::GdtfFile::add(&History::default(), SPOT, &details).remove(0),
+        ..change(id, author, NOON, "")
+    })
+}
+
+#[test]
+fn gdtf_file_must_be_uploaded_and_genuine() {
+    let kim = person(KIM, &[Permission::WriteGdtf]);
+    // Wer nur die Prüfsumme kennt, erfährt nicht, ob die Angaben stimmen.
+    for (content, is_genuine_gdtf, expected) in [
+        (ContentOrigin::Own, true, None),
+        (ContentOrigin::Own, false, Some(Refusal::InvalidGdtf)),
+        (
+            ContentOrigin::HiddenFile,
+            true,
+            Some(Refusal::ContentMissing),
+        ),
+        (
+            ContentOrigin::HiddenFile,
+            false,
+            Some(Refusal::ContentMissing),
+        ),
+        (ContentOrigin::Unknown, true, Some(Refusal::ContentMissing)),
+        (ContentOrigin::Unknown, false, Some(Refusal::ContentMissing)),
+    ] {
+        let mut server = Server {
+            content,
+            is_genuine_gdtf,
+            ..Server::default()
+        };
+        let result = server.receive(kim, gdtf_file(1, KIM), at(NOON));
+        assert_eq!(result.err(), expected.map(Into::into), "{content:?}");
+    }
+}
+
+#[test]
+fn gdtf_library_takes_nothing_but_files() {
+    let kim = person(KIM, &Permission::ALL);
+    let Entry::Change(file) = gdtf_file(1, KIM) else {
+        unreachable!()
+    };
+    let text = |text: &str| Action::Set {
+        field: crate::GdtfFile::field(),
+        value: Value::Text(text.into()),
+    };
+    let other_field = Action::Set {
+        field: Field::new("title"),
+        value: Value::Text("Spot".into()),
+    };
+    let empty = Action::Set {
+        field: crate::GdtfFile::field(),
+        value: Value::Empty,
+    };
+    let wrong_id = crate::GdtfFile::object_with_id(Id::from_u128(9));
+    for (object, action) in [
+        (wrong_id, file.action.clone()),
+        (file.object, text("Spot")),
+        (file.object, other_field),
+        (file.object, empty),
+    ] {
+        let mut server = Server {
+            content: ContentOrigin::Own,
+            is_genuine_gdtf: true,
+            ..Server::default()
+        };
+        let entry = Entry::Change(ChangeContent {
+            object,
+            action,
+            ..file.clone()
+        });
+        let result = server.receive(kim, entry.clone(), at(NOON));
+        assert_eq!(result, Err(Refusal::InvalidGdtf.into()), "{entry:?}");
+    }
+}
+
+#[test]
+fn deleting_a_gdtf_file_needs_its_own_right() {
+    let mut server = Server {
+        content: ContentOrigin::Own,
+        is_genuine_gdtf: true,
+        ..Server::default()
+    };
+    let kim = person(KIM, &[Permission::WriteGdtf]);
+    assert!(server.receive(kim, gdtf_file(1, KIM), at(NOON)).is_ok());
+    server.is_genuine_gdtf = false;
+    server.content = ContentOrigin::Unknown;
+    let entry = |id, action| {
+        Entry::Change(ChangeContent {
+            object: crate::GdtfFile::object(SPOT),
+            action,
+            ..change(id, KIM, NOON + 1, "")
+        })
+    };
+    // Auch wer sie selbst hochgeladen hat, darf sie nicht deshalb löschen.
+    let refusal = Refusal::MissingPermission(Permission::DeleteGdtf);
+    let result = server.receive(kim, entry(2, Action::Delete), at(NOON + 1));
+    assert_eq!(result, Err(refusal.into()));
+    let deleter = person(KIM, &[Permission::DeleteGdtf]);
+    let result = server.receive(deleter, entry(2, Action::Delete), at(NOON + 1));
+    assert!(result.is_ok());
+
+    let refusal = Refusal::MissingPermission(Permission::WriteGdtf);
+    let result = server.receive(deleter, entry(3, Action::Restore), at(NOON + 1));
+    assert_eq!(result, Err(refusal.into()));
+    let result = server.receive(kim, entry(3, Action::Restore), at(NOON + 1));
+    assert!(result.is_ok());
 }

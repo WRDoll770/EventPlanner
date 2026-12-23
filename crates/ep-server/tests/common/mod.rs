@@ -3,6 +3,7 @@
 #![allow(dead_code, reason = "nicht jeder Test braucht alles")]
 
 use std::{
+    io::{Cursor, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
@@ -35,6 +36,7 @@ use tokio::{
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 const DATABASE: &str = "event-planner.db";
 /// Admin aus der Einrichtung.
@@ -104,6 +106,22 @@ pub fn put_file(files: &FileStore, bytes: &[u8]) -> ContentHash {
     upload.write_part(0, bytes, hash).unwrap();
     upload.finish().unwrap();
     hash
+}
+
+/// Eine kleine GDTF-Datei für ein erfundenes Gerät.
+pub fn gdtf(name: &str) -> Vec<u8> {
+    let xml = format!(
+        r#"<GDTF DataVersion="1.2"><FixtureType Name="{name}" Manufacturer="Beispiel">
+<Geometries><Geometry Name="Body"/></Geometries>
+<DMXModes><DMXMode Name="Basic" Geometry="Body"/></DMXModes>
+<Revisions><Revision Text="Erste" Date="2026-01-01T00:00:00"/></Revisions>
+</FixtureType></GDTF>"#
+    );
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    writer.start_file("description.xml", options).unwrap();
+    writer.write_all(xml.as_bytes()).unwrap();
+    writer.finish().unwrap().into_inner()
 }
 
 pub struct Answer {

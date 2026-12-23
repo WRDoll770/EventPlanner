@@ -451,7 +451,8 @@ impl Worker {
     async fn keep_interim(&self, interim: &Interim) -> Result<(), StoreError> {
         // Nach einem Absturz ist das Tor wieder offen.
         while !interim.state.gate.close(CHANGE_TIMEOUT).await {}
-        let (store, oidc) = (&self.state.store, &self.state.copier.oidc);
+        let store = &self.state.store;
+        let (files, oidc) = (&self.state.copier.files, &self.state.copier.oidc);
         let key = server_key(&self.state).await?;
         let list = store.server_list().await?;
         let term = list.ok_or(StoreError::RolesChanged)?.term();
@@ -459,7 +460,15 @@ impl Worker {
         while let Some(batch) = interim.next().await? {
             let end = batch.end();
             let accounts = batch.accounts;
-            let taken = take_back(store, oidc, key, term, &batch.entries, accounts.as_ref());
+            let taken = take_back(
+                store,
+                files,
+                oidc,
+                key,
+                term,
+                &batch.entries,
+                accounts.as_ref(),
+            );
             let position = taken.await.map_err(|error| match error {
                 TakeError::Store(error) => error,
                 // Beim Annehmen war sie gültig.
