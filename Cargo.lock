@@ -1852,6 +1852,7 @@ dependencies = [
  "blake3",
  "ep-core",
  "ep-discovery",
+ "ep-gdtf",
  "ep-json",
  "ep-planner",
  "ep-server",
@@ -1885,6 +1886,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "zip",
 ]
 
 [[package]]
@@ -2076,6 +2078,7 @@ dependencies = [
  "ep-calendar",
  "ep-compare",
  "ep-core",
+ "ep-gdtf",
  "ep-json",
  "ep-planner",
  "ep-sync",

@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use ep_core::{
-    Action, ChatMessage, Choice, Decision, Field, FileNode, History, Id, Inventory, ObjectRef,
-    PackingEntry, Project, Rejected, StockItem, StockUnit, Task, WikiPage,
+    Action, ChatMessage, Choice, Decision, Field, FileNode, GdtfFile, History, Id, Inventory,
+    ObjectRef, PackingEntry, Project, Rejected, StockItem, StockUnit, Task, WikiPage,
 };
 use ep_web_store::{Account, LocalStore, ModelStore, Snapshot, StoreError};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
@@ -70,6 +70,8 @@ pub enum Deletion {
     /// Eine Aufgabe dieses Projekts.
     Task(Id, Task),
     WikiPage(WikiPage),
+    /// Eine Fassung in der GDTF-Ablage.
+    Gdtf(GdtfFile),
     Message(ChatMessage),
     /// Eine Datei oder ein Ordner, mit dem Ordner darüber und wie viel darin liegt.
     File {
@@ -100,7 +102,7 @@ pub struct AppState {
     pub chat: Chat,
     /// Nachrichten, deren Dateien noch zum Server müssen.
     pub outgoing: Outgoing,
-    /// Dateien, die gerade in Projekte hochladen.
+    /// Dateien, die gerade in Projekte oder die GDTF-Ablage hochladen.
     pub uploads: Uploads,
     /// 3D-Modelle, die noch für alle zum Server müssen.
     pub model_uploads: ModelUploads,

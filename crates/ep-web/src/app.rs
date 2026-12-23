@@ -20,6 +20,7 @@ use crate::{
     file_view::FileView,
     files::{AccessDialog, EntryDialog, FileDialog, FolderDialog},
     format::count,
+    gdtf_page::GdtfPage,
     hand_over::HandOverDialog,
     login_service_page::LoginServicePage,
     main_servers_page::MainServersPage,
@@ -140,6 +141,7 @@ pub fn App() -> impl IntoView {
                         Route::Wiki => view! { <WikiList /> }.into_any(),
                         Route::WikiPage(id) => view! { <WikiPageView id /> }.into_any(),
                         Route::WikiHistory(id) => view! { <WikiHistory id /> }.into_any(),
+                        Route::Gdtf => view! { <GdtfPage /> }.into_any(),
                         Route::Conflicts => view! { <ConflictPage /> }.into_any(),
                         Route::FileConflict(project, file) => {
                             view! { <FileConflictPage file=FileNode::object(project, file) /> }.into_any()
@@ -253,6 +255,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
             Route::Chat | Route::ProjectChat(_) | Route::DirectChat(_)
         )
     };
+    let on_gdtf = move || route.get() == Route::Gdtf;
     let on_wiki = move || {
         matches!(
             route.get(),
@@ -283,6 +286,13 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                     aria-current=move || on_wiki().then_some("page")
                 >
                     "Wiki"
+                </a>
+                <a
+                    href=Route::Gdtf.to_string()
+                    class:on=on_gdtf
+                    aria-current=move || on_gdtf().then_some("page")
+                >
+                    "GDTF"
                 </a>
                 <Show when=move || shows_share.get()>
                     <a

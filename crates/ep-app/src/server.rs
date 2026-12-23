@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, ops::Range, sync::Arc, time::Duration};
 
-use ep_core::{ContentPurpose, Id, ObjectRef};
+use ep_core::{ContentPurpose, GdtfFile, Id, ObjectRef};
 use ep_json::{Absence, RightsByProject, ServerAnswer, ServerRequest};
 use reqwest::{
     Client, ClientBuilder, Method, RequestBuilder, Response, StatusCode, Url,
@@ -163,8 +163,8 @@ impl Http {
         self.content(server, session, &path).await
     }
 
-    /// Beginnt, eine Datei aus einem Projekt zu laden. Ohne `version` ist es die
-    /// Fassung, die gerade gilt.
+    /// Beginnt, eine Datei aus einem Projekt oder der GDTF-Ablage zu laden. Ohne
+    /// `version` ist es die Fassung, die gerade gilt. In der Ablage gibt es nur eine.
     pub async fn file(
         &self,
         server: &str,
@@ -423,6 +423,10 @@ fn attachment_path(message: Id, number: usize, purpose: ContentPurpose) -> Strin
 
 fn file_path(file: ObjectRef, version: Option<Id>, purpose: ContentPurpose) -> String {
     let ObjectRef { project, object } = file;
+    if GdtfFile::is_in_library(file) {
+        // Dort ist jede Datei genau eine Fassung.
+        return format!("api/gdtf/content?file={object}");
+    }
     let show = purpose == ContentPurpose::Show;
     let mut path = format!("api/files/content?project={project}&entry={object}&show={show}");
     if let Some(version) = version {

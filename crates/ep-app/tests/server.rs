@@ -5,6 +5,7 @@ mod common;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::{Cursor, Write},
     sync::Arc,
     time::Duration,
 };
@@ -20,8 +21,8 @@ use common::{TestServer, browse, start_provider};
 use ep_app::{AppError, Backend, Mdns, MediaServer, WebFiles, media_piece};
 use ep_core::{
     Action, Answer as Reply, Attachment, ChatMessage, ChatTarget, DevicePass, Field, FileContent,
-    FileName, FileNode, Id, ObjectRef, PackingEntry, Permission, Project, ProjectModel, StockItem,
-    SwitchTimes, Value,
+    FileName, FileNode, GdtfFile, History, Id, ObjectRef, PackingEntry, Permission, Project,
+    ProjectModel, StockItem, SwitchTimes, Value,
 };
 use ep_json::{
     Absence, Account, Answer, DecideRequest, Link, Overview, Place, ServerAnswer, ServerRequest,
@@ -33,6 +34,7 @@ use reqwest::Client;
 use serde_json::{Value as Json, json};
 use tempfile::TempDir;
 use tokio::sync::oneshot;
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 const PASSWORD: &str = "nur für Tests erfunden";
 const GALA: Id = Id::from_u128(10);
@@ -585,6 +587,50 @@ async fn media_server_answers_only_the_own_player() {
         .into_iter()
         .collect();
     assert_eq!(get(own, foreign).await.0, 404);
+}
+
+#[tokio::test]
+async fn gdtf_file_is_saved_from_the_library() {
+    let folder = TempDir::new().unwrap();
+    let (_server, kim) = server(&folder).await;
+    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    archive.start_file("description.xml", options).unwrap();
+    let xml = r#"<GDTF><FixtureType Name="Spot 1" Manufacturer="Beispiel"/></GDTF>"#;
+    archive.write_all(xml.as_bytes()).unwrap();
+    let bytes = archive.finish().unwrap().into_inner();
+
+    let hash = blake3::hash(&bytes);
+    let size = bytes.len();
+    let begin = json!({ "hash": hash.to_hex().as_str(), "size": size });
+    let answer = kim.send("POST", "api/files/upload", begin).await;
+    assert_eq!(answer.status, 200, "{answer:?}");
+    let path = format!("api/files/upload?hash={hash}&size={size}&offset=0&checksum={hash}");
+    let answer = kim.backend.send_bytes(&path, bytes.clone()).await;
+    assert_eq!(answer.unwrap().status, 200);
+
+    let content = FileContent {
+        hash: *hash.as_bytes(),
+        size: size as u64,
+    };
+    let details = ep_gdtf::read(&bytes).unwrap();
+    let file = GdtfFile::object(content);
+    let actions = GdtfFile::add(&History::default(), content, &details);
+    let actions: Vec<_> = actions.into_iter().map(|action| (file, action)).collect();
+    kim.write(&actions).await;
+    kim.until("die Datei ist beim Server", async |_| {
+        kim.state().await.waiting.is_empty()
+    })
+    .await;
+
+    let downloads = TempDir::new().unwrap();
+    let name = "Beispiel@Spot 1.gdtf";
+    let saved = kim
+        .backend
+        .save_file(file, None, downloads.path(), name)
+        .await;
+    assert_eq!(saved.unwrap(), name);
+    assert_eq!(fs::read(downloads.path().join(name)).unwrap(), bytes);
 }
 
 #[tokio::test]

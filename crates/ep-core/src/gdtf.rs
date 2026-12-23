@@ -11,7 +11,7 @@ use std::{cmp::Reverse, collections::BTreeMap, error::Error, fmt};
 
 use crate::{
     Action, ChangeContent, Denied, Field, FileContent, FileName, History, Id, Object, ObjectRef,
-    Permission, Person, Refusal, Timestamp, Value,
+    Permission, Person, Refusal, Timestamp, UnseenDeletion, Value,
 };
 
 /// Die Ablage steht im Verlauf unter dieser Kennung, so wie das Wiki unter seiner.
@@ -74,6 +74,16 @@ impl GdtfDetails {
             return Err(GdtfDetailsTooLong);
         }
         Ok(details)
+    }
+
+    /// Hersteller und Name, so wie man das Gerät nennt.
+    pub fn title(&self) -> String {
+        let parts = [self.manufacturer.as_str(), &self.name];
+        let title = parts.join(" ");
+        match title.trim() {
+            "" => "Ohne Namen".to_owned(),
+            title => title.to_owned(),
+        }
     }
 
     fn from_lines(text: &str) -> Option<Self> {
@@ -177,6 +187,11 @@ impl GdtfFile {
         }
     }
 
+    /// Gehört das Objekt zur Ablage?
+    pub fn is_in_library(object: ObjectRef) -> bool {
+        object.project == GDTF
+    }
+
     /// Das einzige Feld. Darin stehen der Inhalt und alle Angaben.
     pub fn field() -> Field {
         Field::new(FILE)
@@ -205,29 +220,34 @@ impl GdtfFile {
     ///
     /// Ob die Angaben wirklich in der Datei stehen, zeigt erst deren Inhalt.
     pub fn from_change(change: &ChangeContent) -> Option<Self> {
-        let Action::Set {
-            field,
-            value: Value::Text(text),
-        } = &change.action
-        else {
+        let Action::Set { field, value } = &change.action else {
             return None;
         };
         if *field != Self::field() {
             return None;
         }
+        let (content, details) = Self::read_value(value)?;
+        (change.object == Self::object(content)).then_some(())?;
+        Some(Self {
+            id: change.object.object,
+            content,
+            details,
+            author: change.author,
+            added: change.timestamp,
+        })
+    }
+
+    /// Der Wert von [`Self::field`]. `None`, wenn er ungültig ist.
+    pub fn read_value(value: &Value) -> Option<(FileContent, GdtfDetails)> {
+        let Value::Text(text) = value else {
+            return None;
+        };
         let (content, details) = text.split_once('\n')?;
         let content: FileContent = content
             .parse()
             .ok()
             .filter(|parsed: &FileContent| parsed.to_string() == content)?;
-        (change.object == Self::object(content)).then_some(())?;
-        Some(Self {
-            id: change.object.object,
-            content,
-            details: GdtfDetails::from_lines(details)?,
-            author: change.author,
-            added: change.timestamp,
-        })
+        Some((content, GdtfDetails::from_lines(details)?))
     }
 
     /// `None`, wenn sie unbekannt oder gelöscht ist.
@@ -239,7 +259,8 @@ impl GdtfFile {
         Self::created(history, object)
     }
 
-    fn created(history: &History, object: ObjectRef) -> Option<Self> {
+    /// Die Datei zu einer Kennung, auch wenn sie gelöscht ist.
+    pub(crate) fn created(history: &History, object: ObjectRef) -> Option<Self> {
         let files = history.object_changes(object).filter_map(Self::from_change);
         files.min_by_key(|file| file.added)
     }
@@ -270,7 +291,11 @@ pub(crate) fn check_gdtf_change(
     is_own: bool,
     is_genuine: bool,
 ) -> Result<(), Refusal> {
-    if !matches!(change.action, Action::Set { .. }) {
+    let Action::Set { field, .. } = &change.action else {
+        return Ok(());
+    };
+    // Wer von einer Löschung nichts wusste, bestätigt sie so.
+    if UnseenDeletion::is_acknowledgement(field) {
         return Ok(());
     }
     GdtfFile::from_change(change).ok_or(Refusal::InvalidGdtf)?;

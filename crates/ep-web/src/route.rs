@@ -20,6 +20,8 @@ pub enum Route {
     Wiki,
     WikiPage(Id),
     WikiHistory(Id),
+    /// Die gemeinsame Ablage für GDTF-Dateien.
+    Gdtf,
     /// Alle Chats.
     Chat,
     ProjectChat(Id),
@@ -61,6 +63,7 @@ impl Route {
             None if path.is_empty() || path == "projekte" => Self::Projects,
             None if path == "material" => Self::Stock,
             None if path == "wiki" => Self::Wiki,
+            None if path == "gdtf" => Self::Gdtf,
             None if path == "chat" => Self::Chat,
             None if path == "konflikte" => Self::Conflicts,
             None if path == "geloeschtes" => Self::Deleted,
@@ -125,6 +128,7 @@ impl fmt::Display for Route {
             Self::Wiki => f.write_str("#/wiki"),
             Self::WikiPage(id) => write!(f, "#/wiki/{id}"),
             Self::WikiHistory(id) => write!(f, "#/wiki/{id}/verlauf"),
+            Self::Gdtf => f.write_str("#/gdtf"),
             Self::Chat => f.write_str("#/chat"),
             Self::ProjectChat(id) => write!(f, "#/projekte/{id}/chat"),
             Self::Access(id) => write!(f, "#/projekte/{id}/zugriff"),
@@ -165,6 +169,7 @@ mod tests {
             Route::Wiki,
             Route::WikiPage(id),
             Route::WikiHistory(id),
+            Route::Gdtf,
             Route::Chat,
             Route::ProjectChat(id),
             Route::Access(id),
