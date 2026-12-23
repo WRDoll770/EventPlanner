@@ -514,6 +514,22 @@ impl FileName {
         &self.0
     }
 
+    /// Setzt einen Zusatz in Klammern vor die Endung, zum Beispiel
+    /// `Plan (Kim).pdf`. Zu lange Namen werden vorn gekürzt, damit die Endung
+    /// bleibt.
+    pub fn with_addition(name: &str, addition: &str) -> String {
+        let addition = format!(" ({addition})");
+        // Ein Punkt am Anfang gehört zum Namen und trennt keine Endung ab.
+        let (stem, ending) = match name.rfind('.') {
+            Some(dot) if dot > 0 => name.split_at(dot),
+            _ => (name, ""),
+        };
+        let room = Self::MAX_BYTES.saturating_sub(addition.len());
+        let ending = &ending[..ending.floor_char_boundary(room)];
+        let stem = &stem[..stem.floor_char_boundary(room - ending.len())];
+        format!("{stem}{addition}{ending}")
+    }
+
     fn value(&self) -> Value {
         Value::Text(self.0.clone())
     }

@@ -33,6 +33,31 @@ pub fn local_clock(time: WallTime) -> String {
     format!("{}:{:02}", date.get_hours(), date.get_minutes())
 }
 
+/// Zum Beispiel „2026-12-22 15.03.09“, ohne Doppelpunkte, weil Windows sie in Namen
+/// nicht erlaubt. So schreibt auch der Server die Zeit in Dateinamen.
+pub fn time_in_file_name(time: WallTime) -> String {
+    let date = js_sys::Date::new(&(time.as_unix_millis() as f64).into());
+    format!(
+        "{:04}-{:02}-{:02} {:02}.{:02}.{:02}",
+        date.get_full_year(),
+        date.get_month() + 1,
+        date.get_date(),
+        date.get_hours(),
+        date.get_minutes(),
+        date.get_seconds()
+    )
+}
+
+/// Zum Beispiel „Europe/Berlin“. Kennt der Browser keinen solchen Namen, ist es „UTC“.
+pub fn time_zone() -> String {
+    let format = js_sys::Intl::DateTimeFormat::new(&Array::new(), &js_sys::Object::new());
+    let zone = Reflect::get(&format.resolved_options(), &"timeZone".into());
+    let zone = zone.ok().and_then(|zone| zone.as_string());
+    // „Etc/Unknown“ und reine Abstände wie „+02:00“ kennt der Server nicht.
+    zone.filter(|zone| zone != "Etc/Unknown" && !zone.starts_with(['+', '-']))
+        .unwrap_or_else(|| "UTC".to_owned())
+}
+
 /// Der Zeitpunkt, zu dem dieser Tag auf diesem Gerät beginnt.
 pub fn start_of_day(day: Date) -> WallTime {
     let date = js_sys::Date::new_0();

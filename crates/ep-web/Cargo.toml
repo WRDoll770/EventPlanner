@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 ep-calendar = { path = "../ep-calendar" }
+ep-compare = { path = "../ep-compare" }
 ep-core = { path = "../ep-core" }
 ep-planner = { path = "../ep-planner" }
 ep-sync = { path = "../ep-sync" }
@@ -94,4 +95,5 @@ features = [
 ]
 
 [dev-dependencies]
+ep-json = { path = "../ep-json" }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }

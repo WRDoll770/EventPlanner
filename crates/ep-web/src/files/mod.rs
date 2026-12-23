@@ -4,7 +4,7 @@ mod access_dialog;
 mod entry_dialog;
 mod uploads;
 
-use ep_core::{FileContent, FileField, FileNode, History, Id, NodeKind, ProjectFiles};
+use ep_core::{FileContent, FileField, FileNode, History, Id, NodeKind, ObjectRef, ProjectFiles};
 use ep_web_store::{app, is_desktop_app};
 use leptos::{ev, html, prelude::*, task::spawn_local};
 
@@ -50,7 +50,7 @@ fn path_to(files: &ProjectFiles, folder: Id) -> Vec<&FileNode> {
 }
 
 /// Warum das Hoch- und Herunterladen gerade nicht geht.
-fn obstacle(connection: Connection) -> Option<&'static str> {
+pub fn obstacle(connection: Connection) -> Option<&'static str> {
     match connection {
         Connection::Online => None,
         Connection::NoServer => Some(
@@ -273,7 +273,7 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
                 <span>{changed}</span>
             </div>
             <div class="row-actions">
-                <Download node=node.clone() name=name.clone() is_online />
+                <Download file=object version=None name=name.clone() label=name.clone() is_online />
                 <Picker
                     label="Neue Fassung"
                     name=format!("Neue Fassung: {name}")
@@ -333,10 +333,18 @@ fn EditButton(node: FileNode, name: String) -> impl IntoView {
 }
 
 #[component]
-fn Download(node: FileNode, name: String, is_online: Memo<bool>) -> impl IntoView {
+pub fn Download(
+    file: ObjectRef,
+    /// Ohne Angabe die Fassung, die gerade gilt.
+    version: Option<Id>,
+    /// Unter diesem Namen landet sie bei den Downloads.
+    name: String,
+    /// Was ein Vorleseprogramm dazu sagt.
+    label: String,
+    #[prop(into)] is_online: Signal<bool>,
+) -> impl IntoView {
     let state = app_state();
-    let object = node.object;
-    let label = format!("Herunterladen: {name}");
+    let label = format!("Herunterladen: {label}");
     let is_saving = RwSignal::new(false);
     let save = {
         let name = name.clone();
@@ -344,7 +352,7 @@ fn Download(node: FileNode, name: String, is_online: Memo<bool>) -> impl IntoVie
             let name = name.clone();
             is_saving.set(true);
             spawn_local(async move {
-                match app::save_file(object, &name).await {
+                match app::save_file(file, version, &name).await {
                     Ok(saved) => {
                         state.notify(format!("„{saved}“ liegt jetzt bei deinen Downloads."));
                     }
@@ -358,7 +366,7 @@ fn Download(node: FileNode, name: String, is_online: Memo<bool>) -> impl IntoVie
         let (label, name) = (label.clone(), name.clone());
         if is_online.get() && !is_desktop_app() {
             view! {
-                <a class="button" aria-label=label href=file_path(object) download=name>
+                <a class="button" aria-label=label href=file_path(file, version) download=name>
                     "Herunterladen"
                 </a>
             }

@@ -741,3 +741,28 @@ fn versions_are_visible_like_the_file_even_after_deletion() {
         assert!(files.check_versions(sees_all, NEW).is_err());
     }
 }
+
+#[test]
+fn addition_stands_before_the_ending() {
+    for (name, expected) in [
+        ("Plan.pdf", "Plan (Kim).pdf"),
+        ("a.tar.gz", "a.tar (Kim).gz"),
+        ("Notiz", "Notiz (Kim)"),
+        (".profil", ".profil (Kim)"),
+    ] {
+        assert_eq!(FileName::with_addition(name, "Kim"), expected);
+    }
+}
+
+proptest! {
+    #[test]
+    fn name_with_addition_is_never_too_long(
+        name in "[a-zäß🎭.]{1,300}",
+        addition in "[a-zäß🎭]{0,60}",
+    ) {
+        let long = FileName::with_addition(&name, &addition);
+        prop_assert!(long.len() <= FileName::MAX_BYTES);
+        let written = format!(" ({addition})");
+        prop_assert!(long.contains(&written));
+    }
+}

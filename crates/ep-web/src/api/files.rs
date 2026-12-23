@@ -7,6 +7,8 @@ use js_sys::{ArrayBuffer, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
+use crate::browser::time_zone;
+
 use super::{ApiError, accept, fetch, field, read_answer, read_json, send};
 
 const UPLOAD: &str = "api/files/upload";
@@ -84,10 +86,27 @@ fn read_progress(answer: &JsValue) -> Result<Progress, ApiError> {
     progress.ok_or(ApiError::Unreachable)
 }
 
-/// Unter dieser Adresse lädt der Browser eine Datei aus einem Projekt herunter.
-pub fn file_path(file: ObjectRef) -> String {
+/// Unter dieser Adresse lädt der Browser eine Datei aus einem Projekt herunter. Ohne
+/// `version` ist es die Fassung, die gerade gilt.
+pub fn file_path(file: ObjectRef, version: Option<Id>) -> String {
     let ObjectRef { project, object } = file;
-    format!("api/files/content?project={project}&entry={object}")
+    let path = format!("api/files/content?project={project}&entry={object}");
+    match version {
+        // Mit der Zeitzone steht im Dateinamen dieselbe Uhrzeit wie auf der Seite.
+        Some(version) => {
+            let zone = js_sys::encode_uri_component(&time_zone());
+            format!("{path}&version={version}&zone={zone}")
+        }
+        None => path,
+    }
+}
+
+/// Der ganze Inhalt einer Datei aus einem Projekt.
+pub async fn file_content(file: ObjectRef, version: Option<Id>) -> Result<ArrayBuffer, ApiError> {
+    if is_desktop_app() {
+        return from_app(app::file_content(file, version).await);
+    }
+    load(&file_path(file, version)).await
 }
 
 /// Unter dieser Adresse lädt der Browser eine Datei aus dem Chat herunter.
@@ -97,16 +116,22 @@ pub fn attachment_path(message: Id, number: usize) -> String {
 
 /// Der ganze Inhalt einer Datei aus dem Chat.
 pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, ApiError> {
-    let unreachable = |_: JsValue| ApiError::Unreachable;
     if is_desktop_app() {
-        return match app::attachment(message, number).await {
-            Ok(content) => Ok(content),
-            Err(StoreError::App(reason)) => Err(ApiError::Refused(reason)),
-            Err(_) => Err(ApiError::Unreachable),
-        };
+        return from_app(app::attachment(message, number).await);
     }
-    let path = attachment_path(message, number);
-    let response = fetch("GET", &path, None, TRANSFER_TIMEOUT_MILLIS)
+    load(&attachment_path(message, number)).await
+}
+
+fn from_app(content: Result<ArrayBuffer, StoreError>) -> Result<ArrayBuffer, ApiError> {
+    content.map_err(|error| match error {
+        StoreError::App(reason) => ApiError::Refused(reason),
+        _ => ApiError::Unreachable,
+    })
+}
+
+async fn load(path: &str) -> Result<ArrayBuffer, ApiError> {
+    let unreachable = |_: JsValue| ApiError::Unreachable;
+    let response = fetch("GET", path, None, TRANSFER_TIMEOUT_MILLIS)
         .await
         .map_err(unreachable)?;
     if !response.ok() {

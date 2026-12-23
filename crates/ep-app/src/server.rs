@@ -122,15 +122,20 @@ impl Http {
         self.content(server, session, &path).await
     }
 
-    /// Beginnt, eine Datei aus einem Projekt zu laden.
+    /// Beginnt, eine Datei aus einem Projekt zu laden. Ohne `version` ist es die
+    /// Fassung, die gerade gilt.
     pub async fn file(
         &self,
         server: &str,
         session: &str,
         file: ObjectRef,
+        version: Option<Id>,
     ) -> Result<Response, AppError> {
         let ObjectRef { project, object } = file;
-        let path = format!("api/files/content?project={project}&entry={object}");
+        let mut path = format!("api/files/content?project={project}&entry={object}");
+        if let Some(version) = version {
+            path += &format!("&version={version}");
+        }
         self.content(server, session, &path).await
     }
 

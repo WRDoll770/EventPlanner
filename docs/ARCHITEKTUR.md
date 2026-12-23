@@ -111,6 +111,8 @@ Jede Datei und jeder Ordner ist ein eigenes Objekt im Verlauf. Der Inhalt ist ei
 
 **Vergleichen:** Das Erkennen der Dateiart, der Textvergleich und das Lesen von Archiven stehen in einem eigenen Paket ohne Netz und Dateizugriff. Ausgeführt wird es auf dem Gerät der Person, die entscheidet, nie auf dem Server. MVR- und GDTF-Dateien sind ZIP-Archive und lassen sich deshalb ebenso öffnen.
 
+**Seite zum Entscheiden:** Unter „Konflikte“ öffnet „Fassungen vergleichen“ alle Fassungen nebeneinander, mit Person, Zeitpunkt, Größe und Herunterladen. Texte zeigt sie mit markierten Unterschieden. Schließen ändert nichts. Der Inhalt kommt immer vom Server. Ohne Verbindung zeigt die Seite die Angaben und sagt, warum der Vergleich fehlt. Entscheiden geht auch dann.
+
 **Audio und Video** spielt der Browser selbst ab, mit gemeinsamem Start und Sprung an dieselbe Stelle. Formate, die er nicht kennt, zeigen nur die Angaben zur Datei und das Herunterladen. Umgewandelt wird nichts.
 
 **Fremder Inhalt:**
@@ -124,7 +126,7 @@ Beide Fassungen bleiben gespeichert, mindestens solange die Frage offen ist.
 
 Entschieden am 22.12.2026:
 
-- **E11:** Neben den Fassungen gibt es „Beide behalten“. Die zweite Fassung wird eine eigene Datei.
+- **E11:** Neben den Fassungen gibt es „Beide behalten“. Die zweite Fassung wird eine eigene Datei. Der alte Name gehört weiter zur Fassung, die vorläufig gilt. Die andere liegt im selben Ordner und trägt Person und Zeitpunkt im Namen. Freigaben für einzelne Personen gelten für sie nicht mit.
 - **E12:** Löscht jemand eine Datei, die jemand anderes gleichzeitig ändert, und niemand mit dem Recht ist beteiligt, bleibt sie gelöscht. Sie liegt mit der späteren Änderung unter „Gelöschtes“ wie in einem Papierkorb und lässt sich wiederherstellen. Wer sie geändert hat, bekommt nach dem Abgleich eine Benachrichtigung.
 - **Wer entscheidet:** Nur Admins und Personen mit dem Recht „Konflikte entscheiden“. Schreibrecht an der Datei reicht nicht.
 - **E13:** Personen mit diesem Recht entscheiden nur über Dateien, die sie sehen dürfen. Admins entscheiden über alle. Jede Datei wird einzeln entschieden, deshalb können mehrere Personen die Konflikte eines Abgleichs lösen. Ist an einem Konflikt niemand beteiligt, der über diese Datei entscheiden darf, gilt die neueste Fassung, bei einer Löschung E12.

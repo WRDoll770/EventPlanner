@@ -271,15 +271,29 @@ impl Backend {
         download::save(response, folder, name).await
     }
 
-    /// Speichert eine Datei aus einem Projekt, sonst wie [`Self::save_attachment`].
+    /// Lädt eine Datei aus einem Projekt, damit die Oberfläche sie zeigen kann. Ohne
+    /// `version` ist es die Fassung, die gerade gilt.
+    pub async fn file_content(
+        &self,
+        file: ObjectRef,
+        version: Option<Id>,
+    ) -> Result<Vec<u8>, AppError> {
+        let (address, session) = self.signed_in_server().await?;
+        let http = &self.0.http;
+        read_content(http.file(&address, &session, file, version).await?).await
+    }
+
+    /// Speichert eine Datei aus einem Projekt, sonst wie [`Self::file_content`] und
+    /// [`Self::save_attachment`].
     pub async fn save_file(
         &self,
         file: ObjectRef,
+        version: Option<Id>,
         folder: &Path,
         name: &str,
     ) -> Result<String, AppError> {
         let (address, session) = self.signed_in_server().await?;
-        let response = self.0.http.file(&address, &session, file).await?;
+        let response = self.0.http.file(&address, &session, file, version).await?;
         download::save(response, folder, name).await
     }
 
