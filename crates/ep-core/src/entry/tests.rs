@@ -197,7 +197,7 @@ fn deleting_a_message_needs_the_right_for_its_chat() {
 
 #[test]
 fn messages_to_deleted_accounts_are_refused() {
-    let alex = person(ALEX, &[Permission::WriteChat]);
+    let alex = person(ALEX, &[Permission::WriteChat, Permission::WriteDirect]);
     let write = |target| {
         Entry::Change(ChangeContent {
             object: crate::ChatMessage::object(Id::from_u128(3)),

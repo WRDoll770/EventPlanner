@@ -534,17 +534,23 @@ async fn only_chosen_local_projects_reach_the_server() {
     app.until_link(Link::Online).await;
     assert!(names(&app.state().await).is_empty());
 
-    // Ohne das nötige Recht bleibt alles hier.
+    // Ohne die nötigen Rechte bleibt alles hier. Nur mit denen zum Schreiben sähe
+    // Alex die eigenen Projekte danach nicht mehr.
     let chosen = BTreeSet::from([GALA]);
-    let error = app.backend.hand_over(&chosen).await.unwrap_err();
-    assert!(error.to_string().contains("Recht"), "{error}");
-    let local = read(&app.backend.load_local().await.unwrap());
-    assert_eq!(names(&local), ["Gala", "Messe"]);
-    assert!(names(&app.state().await).is_empty());
+    let writing = ["edit_projects", "edit_material"];
+    let reading = ["read_projects", "read_material"];
+    for rights in [&[][..], &writing] {
+        allow(&kim, &app, rights).await;
+        // Mit der neuen Anmeldung kennt die App die Rechte sofort.
+        app.sign_in("Alex").await;
+        let error = app.backend.hand_over(&chosen).await.unwrap_err();
+        assert!(error.to_string().contains("Recht"), "{error}");
+        let local = read(&app.backend.load_local().await.unwrap());
+        assert_eq!(names(&local), ["Gala", "Messe"]);
+        assert!(names(&app.state().await).is_empty());
+    }
 
-    let rights = ["read_projects", "edit_projects", "edit_material"];
-    allow(&kim, &app, &rights).await;
-    // Mit der neuen Anmeldung kennt die App die Rechte sofort.
+    allow(&kim, &app, &reading).await;
     app.sign_in("Alex").await;
     app.backend.hand_over(&chosen).await.unwrap();
     kim.until_names(&["Gala"]).await;
