@@ -112,7 +112,7 @@ scenario("Ein Ordner gibt seinen Inhalt frei, und beim Verschieben steht dort, f
   await button(kim, "Bearbeiten: Plan.txt").click();
   const edit = kim.getByRole("dialog", { name: "Datei bearbeiten" });
   await edit.getByLabel("Liegt in").selectOption("Licht");
-  await edit.getByText("Durch den neuen Ordner freigegeben für: Alex. Ein Link nach außen öffnet es danach zusätzlich.").waitFor();
+  await edit.getByText("Durch den neuen Ordner freigegeben für: Alex. Ein Link nach außen führt danach auch dorthin.").waitFor();
   await edit.getByRole("button", { name: "Speichern" }).click();
   await edit.waitFor({ state: "detached" });
   await entry(alex, "Licht").getByRole("link").click();
@@ -132,7 +132,7 @@ scenario("Ein Ordner gibt seinen Inhalt frei, und beim Verschieben steht dort, f
 
   await button(kim, "Bearbeiten: Plan.txt").click();
   await edit.getByLabel("Liegt in").selectOption("Oberste Ebene");
-  await edit.getByText("Nicht mehr freigegeben für: Alex. Ein Link nach außen öffnet es danach nicht mehr.").waitFor();
+  await edit.getByText("Nicht mehr freigegeben für: Alex. Ein Link nach außen führt danach nicht mehr dorthin.").waitFor();
   await edit.getByRole("button", { name: "Speichern" }).click();
   await entry(alex, "Plan.txt").waitFor({ state: "detached" });
 }, { serve: serveApp });

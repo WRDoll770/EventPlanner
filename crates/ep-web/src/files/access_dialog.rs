@@ -254,7 +254,7 @@ fn PeopleSection(access: Access) -> impl IntoView {
         <section class="access-part">
             <h3>"Personen"</h3>
             <p class="hint">
-                "Admins und alle mit dem Recht „Alle Dateien sehen“ haben immer Zugriff und stehen hier nicht extra."
+                "Admins und alle mit dem Recht „Alle Dateien sehen“ haben immer Zugriff, auch wenn sie hier nicht stehen."
             </p>
             {move || {
                 let list = list.get();
@@ -664,8 +664,8 @@ fn move_effect(entry: (&Shares, &Links), target: Option<(&Shares, &Links)>) -> M
 impl MoveEffect {
     fn sentences(&self) -> Vec<String> {
         let links = |count: usize| match count {
-            1 => "Ein Link nach außen öffnet".to_owned(),
-            count => format!("{count} Links nach außen öffnen"),
+            1 => "Ein Link nach außen führt".to_owned(),
+            count => format!("{count} Links nach außen führen"),
         };
         let mut sentences = Vec::new();
         if !self.gains.is_empty() {
@@ -677,11 +677,11 @@ impl MoveEffect {
             sentences.push(format!("Nicht mehr freigegeben für: {names}."));
         }
         if self.links_added > 0 {
-            sentences.push(format!("{} es danach zusätzlich.", links(self.links_added)));
+            sentences.push(format!("{} danach auch dorthin.", links(self.links_added)));
         }
         if self.links_removed > 0 {
             sentences.push(format!(
-                "{} es danach nicht mehr.",
+                "{} danach nicht mehr dorthin.",
                 links(self.links_removed)
             ));
         }
