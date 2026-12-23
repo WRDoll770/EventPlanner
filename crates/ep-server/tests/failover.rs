@@ -15,7 +15,13 @@ use tokio::{
     net::TcpStream,
 };
 
-const EDIT: &[Permission] = &[Permission::EditProjects];
+const EDIT: &[Permission] = &[
+    Permission::ReadProjects,
+    Permission::EditProjects,
+    Permission::ReadFiles,
+    Permission::WriteFiles,
+    Permission::DownloadFiles,
+];
 const PASSWORD: &str = "Kabeltrommel-81";
 
 /// Zwei verbundene Server und die Leitungen zwischen ihnen.
@@ -706,7 +712,7 @@ async fn refused_provisional_changes_disappear_on_other_devices() {
     author.write(case(1), "title", "vorläufig").await;
     sees(&other, 1, "vorläufig").await;
     // Davon weiß Server 2 noch nichts.
-    pair.first.allow(&[]).await;
+    pair.first.allow(&[Permission::ReadProjects]).await;
     pair.reconnect();
 
     let state = converge(&pair.first, &[&author, &other]).await;

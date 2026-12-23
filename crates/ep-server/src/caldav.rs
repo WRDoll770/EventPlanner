@@ -21,7 +21,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use ep_calendar::{Event, write_calendar};
-use ep_core::{ConflictView, Id, Project, WallTime};
+use ep_core::{Area, ConflictView, Id, Project, WallTime};
 pub use ep_share_relay::link_page::escape;
 use ep_store::{Snapshot, Store};
 use sha2::{Digest, Sha256};
@@ -77,14 +77,20 @@ impl Calendar {
     /// Hier ist die einzige Stelle, an der sich entscheidet, welche Projekte im
     /// Kalender stehen.
     ///
-    /// Rechte gelten für den ganzen Server, und keines davon schränkt das
-    /// Ansehen von Projekten ein. Wer ein Konto hat, bekommt deshalb wie beim
-    /// Abgleich alle.
+    /// Es sind dieselben wie beim Abgleich: mit dem Recht „Projekte lesen“ alle,
+    /// sonst keine.
     async fn load(store: &Store, login: CalendarLogin) -> Result<Self, ApiError> {
+        let CalendarLogin { person, name } = login;
+        let account = person.account().id();
+        let mut events = events(&store.projects().await?);
+        events.retain(|event| {
+            let project = Project::object(event.project);
+            person.check_reading(Area::Projects, project).is_ok()
+        });
         Ok(Self {
-            account: login.account,
-            owner: login.name.as_str().to_owned(),
-            events: events(&store.projects().await?),
+            account,
+            owner: name.as_str().to_owned(),
+            events,
         })
     }
 

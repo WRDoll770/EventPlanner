@@ -38,8 +38,8 @@ mod wiki;
 pub use account_name::{AccountName, InvalidAccountName};
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
 pub use chat::{
-    Attachment, ChatError, ChatMessage, ChatState, ChatTarget, Mutes, ParseAttachmentError,
-    ParseChatStateError, ParseChatTargetError, ReadMarks,
+    Attachment, AttachmentPurpose, ChatError, ChatMessage, ChatState, ChatTarget, Mutes,
+    ParseAttachmentError, ParseChatStateError, ParseChatTargetError, ReadMarks,
 };
 pub use checklist::{
     Checklist, ChecklistField, ListedPoint, OpenPoint, PackingItem, Planner, PlannerPoint,
@@ -75,8 +75,8 @@ pub use material::{
 pub use packing::{Inventory, PackingEntry, PackingField, Shortage};
 pub use period::{Day, Period, ReversedPeriodError};
 pub use permission::{
-    Account, Denied, InitialSetup, KeycloakAdminRole, Object, Permission, PermissionSet, Person,
-    SetupAlreadyCompleted, keycloak_allows_login,
+    Account, Area, Denied, InitialSetup, KeycloakAdminRole, Object, Permission, PermissionSet,
+    Person, SetupAlreadyCompleted, keycloak_allows_login,
 };
 pub use project::{Project, ProjectDetails, ProjectDraft, ProjectError, ProjectField, UpdateError};
 pub use project_files::{

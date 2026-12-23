@@ -94,7 +94,7 @@ impl Lan {
                 }
             }
         };
-        let sending = self.relay(&mut writer, guest.id(), guest_known, waiting);
+        let sending = self.relay(&mut writer, guest.id(), pass, guest_known, waiting);
         end_of(receiving, sending).await
     }
 
@@ -233,6 +233,7 @@ impl Lan {
         &self,
         writer: &mut (impl AsyncWrite + Unpin),
         guest: Id,
+        pass: &DevicePass,
         guest_known: oneshot::Receiver<u64>,
         mut answers: mpsc::Receiver<Vec<(Id, Taken)>>,
     ) -> Result<Infallible, LanEnded> {
@@ -244,16 +245,17 @@ impl Lan {
         let mut ping = ping();
         loop {
             saved.borrow_and_update();
-            // Vom Gerät selbst stammt nur, was es schon hat.
-            let is_foreign = |device| device != guest;
-            while let Some(receipts) = news.confirmed(self, is_foreign).await? {
+            // Vom Gerät selbst stammt nur, was es schon hat. Ohne das Leserecht
+            // bekommt es gar nichts.
+            let is_wanted = |device| device != guest && pass.reads_projects();
+            while let Some(receipts) = news.confirmed(self, is_wanted).await? {
                 let entries: Vec<_> = receipts.into_iter().map(as_signed_entry).collect();
                 for batch in batches(entries, SignedEntry::json_size) {
                     send(writer, &PcMessage::Changes(batch).to_json()).await?;
                 }
             }
             let unconfirmed = news
-                .unconfirmed(self, |change| is_foreign(change.timestamp.device()))
+                .unconfirmed(self, |change| is_wanted(change.timestamp.device()))
                 .await?;
             for batch in batches(unconfirmed, SignedEntry::json_size) {
                 send(writer, &PcMessage::Changes(batch).to_json()).await?;

@@ -1,10 +1,11 @@
-use ep_core::{Day, Id, Inventory, StockUnit, UnitField};
+use ep_core::{Day, Id, Inventory, Permission, StockUnit, UnitField};
 use leptos::prelude::*;
 
 use crate::{
     browser::today,
     field_history::OpenHint,
     format::{self, count},
+    rights::may,
     state::{Dialog, app_state},
 };
 
@@ -12,13 +13,16 @@ use crate::{
 #[component]
 pub fn UnitList(material: Id) -> impl IntoView {
     let state = app_state();
+    let may_write = may(Permission::EditMaterial);
     view! {
         <section>
             <div class="head">
                 <h2>"Einzelne Geräte"</h2>
-                <button class="button" on:click=move |_| {
-                    state.dialog.set(Some(Dialog::CreateUnit(material)));
-                }>"Gerät erfassen"</button>
+                <Show when=move || may_write.get()>
+                    <button class="button" on:click=move |_| {
+                        state.dialog.set(Some(Dialog::CreateUnit(material)));
+                    }>"Gerät erfassen"</button>
+                </Show>
             </div>
             {move || {
                 let inventory = state.inventory.read();
@@ -43,7 +47,7 @@ pub fn UnitList(material: Id) -> impl IntoView {
                         .map(|text| view! { <p class="warning">{text}</p> })
                         .collect_view()}
                     <ul class="rows">
-                        {units.into_iter().map(|unit| row(unit, today)).collect_view()}
+                        {units.into_iter().map(|unit| row(unit, today, may_write)).collect_view()}
                     </ul>
                 }
                     .into_any()
@@ -52,7 +56,7 @@ pub fn UnitList(material: Id) -> impl IntoView {
     }
 }
 
-fn row(unit: &StockUnit, today: Day) -> impl IntoView + use<> {
+fn row(unit: &StockUnit, today: Day, may_write: Memo<bool>) -> impl IntoView + use<> {
     let state = app_state();
     let name = unit_name(unit);
     let is_urgent = unit.needs_inspection(today);
@@ -87,9 +91,12 @@ fn row(unit: &StockUnit, today: Day) -> impl IntoView + use<> {
                     let fields = UnitField::ALL.map(UnitField::to_field).into();
                     state.dialog.set(Some(Dialog::History(object, fields)));
                 }>"Verlauf"</button>
-                <button class="button" aria-label=label on:click=move |_| {
-                    state.dialog.set(Some(Dialog::EditUnit(unit.clone())));
-                }>"Bearbeiten"</button>
+                <Show when=move || may_write.get()>
+                    <button class="button" aria-label=label.clone() on:click={
+                        let unit = unit.clone();
+                        move |_| state.dialog.set(Some(Dialog::EditUnit(unit.clone())))
+                    }>"Bearbeiten"</button>
+                </Show>
             </span>
         </li>
     }

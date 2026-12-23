@@ -341,7 +341,13 @@ async fn news<T>(receiver: &mut watch::Receiver<T>) {
 /// Welche Aufgabe dieses Gerät ohne Hauptserver hat.
 enum Role {
     /// Es ist der festgelegte PC. So lange gilt sein Ausweis noch.
-    Pc(Lan, Duration),
+    ///
+    /// Browser lesen nur mit, wenn die Person am PC die Projekte selbst lesen darf.
+    Pc {
+        lan: Lan,
+        valid_for: Duration,
+        may_let_browsers_in: bool,
+    },
     /// Es arbeitet über den PC.
     Guest(Lan, SignedPass),
 }
@@ -375,8 +381,16 @@ impl Runner {
             main.until_switch(false).await;
             // Den Ausweis erst jetzt lesen, dann ist es der neueste.
             match self.role().await {
-                Ok(Some((servers, Role::Pc(lan, valid_for)))) => {
-                    let hosting = timeout(valid_for, self.host(lan, &servers));
+                Ok(Some((
+                    servers,
+                    Role::Pc {
+                        lan,
+                        valid_for,
+                        may_let_browsers_in,
+                    },
+                ))) => {
+                    let hosting = self.host(lan, &servers, may_let_browsers_in);
+                    let hosting = timeout(valid_for, hosting);
                     let failure = tokio::select! {
                         ended = hosting => ended.ok(),
                         () = main.until_switch(true) => None,
@@ -450,7 +464,11 @@ impl Runner {
         let role = if pass.check_temp_server(own, now).is_ok() {
             let end = pass.valid_until.as_unix_millis();
             let left = end.saturating_sub(now.as_unix_millis());
-            Role::Pc(lan, Duration::from_millis(left))
+            Role::Pc {
+                lan,
+                valid_for: Duration::from_millis(left),
+                may_let_browsers_in: pass.reads_projects(),
+            }
         } else {
             Role::Guest(lan, signed)
         };
@@ -459,7 +477,7 @@ impl Runner {
 
     /// Springt als temporärer Server ein. Endet nur mit einem Grund, warum es nicht
     /// geht.
-    async fn host(&self, lan: Lan, servers: &[PublicKey]) -> String {
+    async fn host(&self, lan: Lan, servers: &[PublicKey], may_let_browsers_in: bool) -> String {
         let identity = match Identity::from_secret_key(&self.key) {
             Ok(identity) => identity,
             Err(error) => return error.to_string(),
@@ -519,7 +537,7 @@ impl Runner {
                 }
                 () = news(&mut changes) => (self.on_change)(true),
                 Some(_) = running.join_next() => {}
-                never = &mut website => match never {},
+                never = &mut website, if may_let_browsers_in => match never {},
             }
         }
     }

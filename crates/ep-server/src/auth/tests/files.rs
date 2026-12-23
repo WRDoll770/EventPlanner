@@ -71,10 +71,12 @@ impl Server {
             .await
     }
 
-    async fn may_edit_projects(&self, admin: &str, account: &str) {
-        let body = json!({ "account": account, "permission": "edit_projects", "enabled": true });
-        let path = "/api/accounts/permission";
-        assert_eq!(self.call(Method::PUT, path, admin, body).await.status, 204);
+    async fn allow(&self, admin: &str, account: &str, permissions: &[&str]) {
+        for permission in permissions {
+            let body = json!({ "account": account, "permission": permission, "enabled": true });
+            let path = "/api/accounts/permission";
+            assert_eq!(self.call(Method::PUT, path, admin, body).await.status, 204);
+        }
     }
 
     async fn account(&self, name: &str) -> String {
@@ -113,7 +115,9 @@ async fn hidden_files_answer_like_missing_ones() {
             assert!(hidden.status.is_client_error());
             assert_eq!((hidden.status, hidden.text), (missing.status, missing.text));
         }
-        server.may_edit_projects(&kim, &id).await;
+        server
+            .allow(&kim, &id, &["read_files", "write_files"])
+            .await;
     }
     assert_eq!(server.shares(&alex, PLAN).await.status, 404);
 }
@@ -126,6 +130,9 @@ async fn shares_need_the_permission_and_work_at_once() {
     let (kim_id, alex_id) = (server.account("Kim").await, server.account("Alex").await);
 
     assert_eq!(server.share(&kim, LIGHT, &alex_id, true).await.status, 204);
+    // Eine Freigabe gibt niemandem das Recht, Dateien zu lesen.
+    assert_eq!(server.shares(&alex, PLAN).await.status, 404);
+    server.allow(&kim, &alex_id, &["read_files"]).await;
     let answer = server.shares(&alex, PLAN).await;
     assert_eq!(answer.status, 200);
     let through_folder = json!({
@@ -137,7 +144,7 @@ async fn shares_need_the_permission_and_work_at_once() {
     );
     // Sehen allein reicht nicht zum Freigeben.
     assert_eq!(server.share(&alex, PLAN, &kim_id, true).await.status, 403);
-    server.may_edit_projects(&kim, &alex_id).await;
+    server.allow(&kim, &alex_id, &["write_files"]).await;
     assert_eq!(server.share(&alex, PLAN, &kim_id, true).await.status, 204);
     let unknown = server.share(&alex, PLAN, &UNKNOWN.to_string(), true).await;
     assert_eq!(unknown.status, 404);
@@ -157,6 +164,7 @@ async fn folders_above_stay_hidden() {
     let (kim_id, alex_id) = (server.account("Kim").await, server.account("Alex").await);
     server.share(&kim, LIGHT, &kim_id, true).await;
     server.share(&kim, PLAN, &alex_id, true).await;
+    server.allow(&kim, &alex_id, &["read_files"]).await;
     let expected = json!([
         { "account": alex_id, "name": "Alex", "is_direct": true, "folder": null },
         { "account": kim_id, "name": "Kim", "is_direct": false, "folder": null },

@@ -25,7 +25,7 @@ use tokio::{
 };
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
-const EDIT: &[Permission] = &[Permission::EditProjects];
+const EDIT: &[Permission] = &[Permission::ReadProjects, Permission::EditProjects];
 
 /// Wartet, bis alle denselben Stand haben und nichts mehr unterwegs ist.
 async fn converge(server: &Server, devices: &[&Device]) -> Snapshot {
@@ -279,7 +279,7 @@ async fn change_without_permission_is_refused_and_the_device_learns_why() {
     server.allow(EDIT).await;
     user.write(case(1), "title", "erlaubt").await;
     assert_eq!(count(&converge(&server, &[&user, &admin]).await), 1);
-    server.allow(&[]).await;
+    server.allow(&[Permission::ReadProjects]).await;
     user.write(case(1), "title", "wieder verboten").await;
     eventually("die zweite Ablehnung kommt an", async || {
         (user.store.refused().await.unwrap().len() == 2).then_some(())

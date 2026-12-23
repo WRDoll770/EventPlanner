@@ -1,8 +1,9 @@
-use ep_core::{History, Id, WikiPage};
+use ep_core::{Area, History, Id, Permission, WikiPage};
 use leptos::prelude::*;
 
 use crate::{
     markdown,
+    rights::{RightsHint, may},
     route::Route,
     state::{Dialog, app_state},
 };
@@ -80,24 +81,34 @@ pub fn WikiList() -> impl IntoView {
     let state = app_state();
     document().set_title("Wiki, Event Planner");
     let query = RwSignal::new(String::new());
+    let (may_read, may_write) = (may(Permission::ReadWiki), may(Permission::EditWiki));
     let is_empty = Memo::new(move |_| state.wiki.read().is_empty());
 
     view! {
         <div class="head">
             <h1>"Wiki"</h1>
-            <button class="button primary" on:click=move |_| {
-                state.dialog.set(Some(Dialog::CreateWikiPage));
-            }>"Neue Seite"</button>
+            <Show when=move || may_write.get()>
+                <button class="button primary" on:click=move |_| {
+                    state.dialog.set(Some(Dialog::CreateWikiPage));
+                }>"Neue Seite"</button>
+            </Show>
         </div>
+        <RightsHint area=Area::Wiki />
         <Show
             when=move || !is_empty.get()
-            fallback=|| {
-                view! {
-                    <div class="empty">
-                        <h2>"Noch keine Seite"</h2>
-                        <p>"Schreib auf, was alle wissen sollen, zum Beispiel Anleitungen und Hinweise zu Geräten."</p>
-                    </div>
-                }
+            fallback=move || {
+                may_read
+                    .get()
+                    .then(|| {
+                        view! {
+                            <div class="empty">
+                                <h2>"Noch keine Seite"</h2>
+                                <Show when=move || may_write.get()>
+                                    <p>"Schreib auf, was alle wissen sollen, zum Beispiel Anleitungen und Hinweise zu Geräten."</p>
+                                </Show>
+                            </div>
+                        }
+                    })
             }
         >
             <input

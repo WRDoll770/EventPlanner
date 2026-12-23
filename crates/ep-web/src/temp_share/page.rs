@@ -37,7 +37,7 @@ pub fn SharePage() -> impl IntoView {
             shows_form.set(true);
         }
     });
-    let obstacle = Memo::new(move |_| obstacle(session.connection.get(), session.may_share.get()));
+    let obstacle = Memo::new(move |_| obstacle(session.connection.get(), session.may_share()));
     let waits_for = Memo::new(move |_| {
         waits_for(session.connection.get()).filter(|_| obstacle.get().is_none())
     });

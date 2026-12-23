@@ -10,7 +10,10 @@ use axum::{
     },
     response::{IntoResponse, Response},
 };
-use ep_core::{ByteRange, FileContent, FileNode, Id, NodeKind, ObjectRef, Person};
+use ep_core::{
+    AttachmentPurpose, ByteRange, FileContent, FileNode, Id, NodeKind, ObjectRef, Person,
+    SharingDenied,
+};
 use ep_share_relay::attachment;
 use ep_store::{ContentHash, FileStoreError, StoredFile};
 use futures_util::StreamExt;
@@ -80,10 +83,7 @@ async fn download(
         return send_content(&state, content, &name, &headers).await;
     }
     let mut files = state.store.project_files(project).await?;
-    files
-        .tree
-        .check_person(person, entry)
-        .map_err(|_| ApiError::UnknownFile)?;
+    files.tree.check_download(person, entry).map_err(explain)?;
     let node = files.nodes.remove(&entry).ok_or(ApiError::UnknownFile)?;
     send(&state, node, &headers).await
 }
@@ -105,7 +105,7 @@ async fn find_version(
     found
         .files
         .check_versions(person, file.object)
-        .map_err(|_| ApiError::UnknownFile)?;
+        .map_err(explain)?;
     let version = found
         .versions
         .into_iter()
@@ -133,6 +133,14 @@ pub async fn send(
     send_content(state, content, &node.name, headers).await
 }
 
+/// Was jemand nicht sehen darf, gibt es für diese Person nicht.
+fn explain(denied: SharingDenied) -> ApiError {
+    match denied {
+        SharingDenied::NotVisible(_) => ApiError::UnknownFile,
+        SharingDenied::Denied(denied) => denied.into(),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AttachmentQuery {
@@ -140,10 +148,13 @@ struct AttachmentQuery {
     message: Id,
     /// Der wievielte Anhang der Nachricht, ab 0.
     attachment: usize,
+    /// Will die App den Anhang nur anzeigen?
+    #[serde(default)]
+    show: bool,
 }
 
 /// Einen Anhang bekommt, wer die Nachricht lesen darf, solange sie nicht gelöscht
-/// ist. Bei einer Direktnachricht sind das nur die beiden, auch kein Admin.
+/// ist, siehe [`ep_core::ChatMessage::check_attachment`].
 async fn download_attachment(
     State(state): State<AppState>,
     SignedIn { person, .. }: SignedIn,
@@ -152,10 +163,17 @@ async fn download_attachment(
 ) -> Result<Response, ApiError> {
     let Query(query) = query.map_err(|_| ApiError::BadQuery)?;
     let message = state.store.chat_message(query.message).await?;
-    let attachment = message
-        .filter(|message| message.is_for(person.account().id()))
-        .and_then(|message| message.attachments.into_iter().nth(query.attachment))
-        .ok_or(ApiError::UnknownFile)?;
+    let message = message.ok_or(ApiError::UnknownFile)?;
+    let attachment = message.attachments.get(query.attachment);
+    let attachment = attachment.ok_or(ApiError::UnknownFile)?;
+    let purpose = if query.show {
+        AttachmentPurpose::Show
+    } else {
+        AttachmentPurpose::Save
+    };
+    message
+        .check_attachment(person, attachment, purpose)
+        .map_err(explain)?;
     send_content(
         &state,
         attachment.content,
@@ -169,7 +187,7 @@ async fn send_content(
     state: &AppState,
     content: FileContent,
     name: &str,
-    request: &HeaderMap,
+    headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
     let hash = ContentHash::from_bytes(content.hash);
     let store = state.copier.files.clone();
@@ -177,7 +195,7 @@ async fn send_content(
         warn!(%hash, "Der Inhalt einer Datei fehlt in der Ablage");
         return Err(ApiError::ContentLost);
     };
-    respond(stored, content, name, request).await
+    respond(stored, content, name, headers).await
 }
 
 async fn respond(

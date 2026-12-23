@@ -37,7 +37,7 @@ scenario("Wer offline etwas inzwischen Gelöschtes geändert hat, erfährt es au
   await createProject(kim, { name: "Stadtfest" });
   for (const name of ["Alex", "Robin"]) {
     await createAccount(kim, name);
-    for (const permission of ["edit_projects", "view_all_files"]) await grant(kim, name, permission);
+    for (const permission of ["edit_projects", "write_files", "view_all_files"]) await grant(kim, name, permission);
   }
   await allSent(kim);
 
