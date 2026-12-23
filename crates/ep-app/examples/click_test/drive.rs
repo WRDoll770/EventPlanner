@@ -1,6 +1,9 @@
 //! Führt Skripte im Fenster der App aus. Auch der Test für Updates nutzt das.
 
 use std::{
+    env, fs, io,
+    path::Path,
+    process::Command,
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -9,6 +12,8 @@ use std::{
 use tauri::WebviewWindow;
 
 const HELPERS: &str = include_str!("helpers.js");
+/// Nach einem Ablauf kommt hierhin ein Bild vom Bildschirm, nur unter Linux.
+const PICTURE: &str = "KLICKTEST_BILD";
 
 /// Startet das Skript, sobald die Seite steht, und wartet auf sein Ergebnis.
 /// `constants` kennt das Skript schon.
@@ -52,7 +57,77 @@ pub fn run_script(
         }
     }
     let page = evaluate(window, "document.body.innerText").unwrap_or_default();
-    Err(format!("Zeit abgelaufen, Stand: „{last}“, Seite: {page}"))
+    Err(format!(
+        "Zeit abgelaufen, Stand: „{last}“, Seite: {page}\n{}",
+        diagnosis(window, has_started)
+    ))
+}
+
+/// Sagt nach einem Ablauf, ob die Seite, der Prozess dahinter oder der Test hängt.
+fn diagnosis(window: &WebviewWindow, has_started: bool) -> String {
+    let script = if has_started { "ja" } else { "nein" };
+    let page = evaluate(window, "`${document.readyState}, ${location.href}`");
+    let page = page.unwrap_or_else(|| "antwortet nicht auf Skripte".to_owned());
+    let address = window
+        .url()
+        .map_or_else(|e| e.to_string(), |url| url.into());
+    let mut lines = vec![
+        format!("Skript gestartet: {script}"),
+        format!("Seite: {page}"),
+        format!("Adresse laut Fenster: {address}"),
+    ];
+    if cfg!(target_os = "linux") {
+        let found = webkit_processes().unwrap_or_else(|error| vec![error.to_string()]);
+        if found.is_empty() {
+            lines.push("Kein Prozess von WebKit läuft".to_owned());
+        }
+        lines.extend(found);
+        lines.extend(env::var_os(PICTURE).map(|path| take_picture(Path::new(&path))));
+    }
+    lines.join("\n")
+}
+
+/// Alle Prozesse von WebKit mit ihrem Zustand, auch die einer anderen App.
+fn webkit_processes() -> io::Result<Vec<String>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir("/proc")? {
+        // Ein Prozess kann inzwischen weg sein.
+        let Ok(stat) = fs::read_to_string(entry?.path().join("stat")) else {
+            continue;
+        };
+        found.extend(webkit_process(&stat));
+    }
+    Ok(found)
+}
+
+/// `stat` ist zum Beispiel `42 (WebKitWebProces) S 1 …`. Der Name ist dort gekürzt.
+fn webkit_process(stat: &str) -> Option<String> {
+    let (id, rest) = stat.split_once(" (")?;
+    let (name, rest) = rest.rsplit_once(") ")?;
+    if !name.starts_with("WebKit") {
+        return None;
+    }
+    let state = match rest.chars().next()? {
+        'R' => "rechnet",
+        'S' | 'I' => "wartet",
+        'D' => "wartet auf ein Gerät",
+        'T' | 't' => "angehalten",
+        'Z' | 'X' => "beendet",
+        _ => "unbekannt",
+    };
+    Some(format!("{name} (Prozess {id}): {state}"))
+}
+
+fn take_picture(path: &Path) -> String {
+    let status = Command::new("import")
+        .args(["-window", "root"])
+        .arg(path)
+        .status();
+    match status {
+        Ok(status) if status.success() => format!("Bild vom Bildschirm: {}", path.display()),
+        Ok(status) => format!("Kein Bild vom Bildschirm: {status}"),
+        Err(error) => format!("Kein Bild vom Bildschirm: {error}"),
+    }
 }
 
 /// Das Skript muss einen Text liefern.
