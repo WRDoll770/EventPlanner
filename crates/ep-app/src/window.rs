@@ -15,7 +15,7 @@ use tauri_plugin_dialog::DialogExt;
 use tokio::sync::OnceCell;
 
 use crate::{
-    AppError, Backend,
+    AppError, Backend, WebFile, WebFiles,
     background::{self, Background, CloseAnswer},
     notification::{self, Notify},
 };
@@ -43,12 +43,24 @@ impl Data {
                     .path()
                     .app_local_data_dir()
                     .map_err(|error| error.to_string())?;
-                Backend::open(&folder)
+                Backend::open(&folder, website(app))
                     .await
                     .map_err(|error| error.to_string())
             })
             .await
     }
+}
+
+/// Dieselbe Oberfläche wie im Fenster, für Browser im lokalen Netz.
+pub fn website(app: &AppHandle) -> WebFiles {
+    let files = app.asset_resolver();
+    WebFiles::new(move |path| {
+        let file = files.get(path.to_owned())?;
+        Some(WebFile {
+            content: file.bytes,
+            media_type: file.mime_type,
+        })
+    })
 }
 
 /// Was das Betriebssystem für die App tut. Der Klicktest ersetzt es.
@@ -316,6 +328,17 @@ async fn decide_device(
 }
 
 #[tauri::command]
+async fn decide_browser(
+    app: AppHandle,
+    data: State<'_, Data>,
+    browser: String,
+    let_in: bool,
+) -> Reply<()> {
+    let backend = data.backend(&app).await?;
+    text(backend.decide_browser(read_id(&browser)?, let_in).await)
+}
+
+#[tauri::command]
 async fn kick_all_devices(app: AppHandle, data: State<'_, Data>) -> Reply<()> {
     text(data.backend(&app).await?.kick_all_devices().await)
 }
@@ -492,6 +515,7 @@ pub fn app_with(system: System) -> Builder<Wry> {
             load_local,
             hand_over,
             decide_device,
+            decide_browser,
             kick_all_devices,
             ask_temp_server,
             shares,

@@ -77,6 +77,7 @@ async fn health_reports_ready_only_with_a_working_database() {
         oidc,
         copier,
         BackupStatus::not_configured().into(),
+        ep_server::PushServices::default(),
     );
     let server = start(router, PATIENCE).await;
 

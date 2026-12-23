@@ -20,7 +20,7 @@ use crate::{
     auth::{Password, cookie_value},
     caldav::escape,
     error::ApiError,
-    link_page::{page, password_form, problem_note, readable_size, reopen},
+    link_page::{Previews, page, password_form, problem_note, readable_size, reopen},
     server::AppState,
 };
 
@@ -30,8 +30,8 @@ const NOT_FOUND: &str = "Dieser Link gilt nicht. Vielleicht ist er abgelaufen, o
                          der Datei ist gerade nicht verbunden. Frag am besten die Person, die ihn \
                          dir geschickt hat.";
 
-/// Zeigt, was hinter dem Link steckt. Geladen wird erst nach einem Klick, damit
-/// Vorschauen in Messengern nichts übertragen.
+/// Zeigt, was hinter dem Link steckt. Bilder und Videos holt erst der Browser dazu.
+/// Vorschauen in Messengern lesen nur die Seite und übertragen deshalb nichts.
 pub async fn show(
     State(state): State<AppState>,
     Path(link): Path<String>,
@@ -182,11 +182,12 @@ fn overview_html(link: Link, overview: &Overview, is_open: bool, problem: &str) 
         "<h1>{} teilt mit dir</h1>\n<ul>\n",
         escape(&overview.sender)
     );
+    let mut previews = Previews::new(overview.files.len());
     for (number, file) in overview.files.iter().enumerate() {
         let name = escape(&file.name);
         let size = readable_size(file.stamp.size);
-        let button = if is_open {
-            format!("<a class=\"button\" href=\"{path}/{number}\" rel=\"nofollow\">Laden</a>")
+        let actions = if is_open {
+            previews.file(&format!("{path}/{number}"), &file.name, file.stamp.size)
         } else {
             String::new()
         };
@@ -198,7 +199,7 @@ fn overview_html(link: Link, overview: &Overview, is_open: bool, problem: &str) 
         };
         writeln!(
             html,
-            "<li><div><b>{name}</b><span>{size}</span></div>{button}{changed}</li>"
+            "<li><div><b>{name}</b><span>{size}</span></div>{actions}{changed}</li>"
         )
         .expect("Schreiben in einen String gelingt immer");
     }

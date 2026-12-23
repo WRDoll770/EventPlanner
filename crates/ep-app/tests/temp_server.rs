@@ -10,15 +10,15 @@ use std::{
 };
 
 use common::TestServer;
-use ep_app::{Backend, LocalNetwork};
+use ep_app::{Backend, LocalNetwork, WebFile, WebFiles};
 use ep_core::{
     Action, Field, Id, JoinState, Permission, PermissionSet, Person, Project, SwitchTimes, Value,
     WallTime,
 };
 use ep_discovery::{Identity, KeyServer, SearchError};
 use ep_json::{
-    Account, DeviceDecision, Link, Overview, Place, ServerAnswer, ServerRequest, Snapshot,
-    TempServerState, WriteRequest, decode, decode_decision,
+    Account, DeviceDecision, LanAnswer, LanProjects, LanState, LanWebsite, Link, Overview, Place,
+    ServerAnswer, ServerRequest, Snapshot, TempServerState, WriteRequest, decode, decode_decision,
 };
 use ep_store::Store;
 use serde_json::{Value as Json, json};
@@ -64,6 +64,10 @@ impl LocalNetwork for Cable {
         let matching = announced.iter().filter(|(id, _)| *id == device);
         Ok(matching.map(|(_, address)| *address).collect())
     }
+
+    fn own_addresses(&self) -> Vec<Ipv4Addr> {
+        vec![Ipv4Addr::LOCALHOST]
+    }
 }
 
 struct App {
@@ -75,7 +79,18 @@ struct App {
 }
 
 async fn open(folder: &TempDir, cable: &Cable, times: SwitchTimes) -> Backend {
-    Backend::open_with(folder.path(), Arc::new(cable.clone()), times)
+    // Fehlt eine Datei, kommt wie in der echten App die Startseite.
+    let website = WebFiles::new(|path| {
+        let (content, kind) = match path {
+            "style.css" => ("b {}", "text/css"),
+            _ => ("<html><head></head></html>", "text/html"),
+        };
+        Some(WebFile {
+            content: content.into(),
+            media_type: kind.to_owned(),
+        })
+    });
+    Backend::open_with(folder.path(), website, Arc::new(cable.clone()), times)
         .await
         .unwrap()
 }
@@ -232,14 +247,18 @@ impl App {
         known.map(|known| (known.device, known.state))
     }
 
-    /// Wartet auf einen Ausweis, der einen PC nennt und diese Rechte enthält.
     async fn until_pass_names_a_pc(&self) {
+        self.until_pass(|pass| pass["temp_server"].is_object())
+            .await;
+    }
+
+    async fn until_pass(&self, fits: impl Fn(&Json) -> bool) {
         let file = format!("event-planner-{}.db", self.account.unwrap());
         let store = Store::open(self.folder.path().join(file)).await.unwrap();
         let waiting = async {
             loop {
                 if let Some((content, _)) = store.device_pass().await.unwrap()
-                    && serde_json::from_str::<Json>(&content).unwrap()["temp_server"].is_object()
+                    && fits(&serde_json::from_str(&content).unwrap())
                 {
                     return;
                 }
@@ -248,19 +267,19 @@ impl App {
         };
         let result = tokio::time::timeout(PATIENCE, waiting).await;
         store.close().await;
-        assert!(result.is_ok(), "Der Ausweis nennt keinen PC");
+        assert!(result.is_ok(), "Der passende Ausweis kommt nicht");
     }
 }
 
-/// Legt das Gerät von Kim als PC für die Gala fest.
-async fn choose_pc(kim: &App) {
+/// Legt das Gerät einer Person als PC für die Gala fest.
+async fn choose_pc(kim: &App, owner: &str) {
     // Der PC meldet sich beim Hauptserver kurz nach dem ersten Verbinden.
     let chosen = async {
         loop {
             let answer = kim.send("GET", "api/temp-server", Json::Null).await;
             let overview: Json = serde_json::from_str(&answer.body.unwrap()).unwrap();
             let devices = overview["devices"].as_array().unwrap();
-            if let Some(own) = devices.iter().find(|device| device["name"] == "Kim") {
+            if let Some(own) = devices.iter().find(|device| device["name"] == owner) {
                 return own["id"].clone();
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -310,7 +329,7 @@ impl Team {
             guests.push(guest);
         }
 
-        choose_pc(&pc).await;
+        choose_pc(&pc, "Kim").await;
         // Beim nächsten Verbinden kommt der neue Ausweis sofort.
         let zoe = guests.pop().unwrap().restart().await;
         let alex = guests.pop().unwrap().restart().await;
@@ -418,9 +437,17 @@ async fn pc_takes_over_only_when_both_main_servers_are_gone() {
     }
     team.alex.name_project(GALA, "Gala bei Server 2").await;
     team.pc.until_names(&["Gala bei Server 2"]).await;
+    // Auch Browser im lokalen Netz bekommen so lange nichts.
+    assert_eq!(team.pc.website().await, LanWebsite::default());
 
+    let servers = [first.clone(), second.address.clone()];
     second.stop().await;
     team.pc.until_status(TempServerState::Hosting).await;
+    let mut visitor = Visitor::new(&team.pc.website_address().await);
+    let code = visitor.ask("Handy").await;
+    team.pc.decide_browser(&code, true).await;
+    let shown = visitor.until_shown("Gala bei Server 2").await;
+    assert_eq!(shown.main_servers, servers);
     team.pc.accept(&team.alex).await;
     team.alex.name_project(GALA, "Gala am PC").await;
     team.pc.until_names(&["Gala am PC"]).await;
@@ -582,7 +609,7 @@ async fn pc_chosen_during_a_short_contact_takes_over() {
 
     let server = TestServer::start(data.path(), Some(&address)).await;
     kim.until_nothing_waits().await;
-    choose_pc(&kim).await;
+    choose_pc(&kim, "Kim").await;
     kim.until_pass_names_a_pc().await;
     server.stop().await;
     kim.until_status(TempServerState::Hosting).await;
@@ -610,4 +637,198 @@ async fn closed_app_stops_hosting_even_while_a_request_hangs() {
     };
     let result = tokio::time::timeout(Duration::from_secs(5), gone).await;
     assert!(result.is_ok(), "Der PC meldet sich weiter im Netz");
+}
+
+/// Ein Browser im lokalen Netz.
+struct Visitor {
+    http: reqwest::Client,
+    address: String,
+    cookie: Option<String>,
+}
+
+impl Visitor {
+    fn new(address: &str) -> Self {
+        Self {
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            address: address.to_owned(),
+            cookie: None,
+        }
+    }
+
+    async fn send(&mut self, method: &str, path: &str, body: Option<Json>) -> (u16, String) {
+        let method = method.parse().unwrap();
+        let address = format!("{}{path}", self.address);
+        let mut request = self.http.request(method, address);
+        if let Some(cookie) = &self.cookie {
+            request = request.header("cookie", cookie);
+        }
+        if let Some(body) = body {
+            let request_body = body.to_string();
+            request = request.header("content-type", "application/json");
+            request = request.body(request_body);
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        if let Some(cookie) = response.headers().get("set-cookie") {
+            let cookie = cookie.to_str().unwrap();
+            assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+            self.cookie = Some(cookie.split(';').next().unwrap().to_owned());
+        }
+        (response.status().as_u16(), response.text().await.unwrap())
+    }
+
+    /// Fragt an und liefert den Code, den der Browser zeigt.
+    async fn ask(&mut self, name: &str) -> String {
+        let body = json!({ "name": name });
+        let (status, text) = self.send("POST", "api/local", Some(body)).await;
+        assert_eq!(status, 200, "{text}");
+        match LanAnswer::from_json(&text).unwrap().state {
+            LanState::Waiting { code } => code,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn look(&mut self, seen: u64) -> LanAnswer {
+        let path = format!("api/local?seen={seen}");
+        let (_, text) = self.send("GET", &path, None).await;
+        LanAnswer::from_json(&text).unwrap()
+    }
+
+    /// Wartet wie die Seite auf Neues, bis `check` stimmt.
+    async fn until(&mut self, check: impl Fn(&LanState) -> bool) -> LanState {
+        let waiting = async {
+            let mut seen = 0;
+            loop {
+                let LanAnswer { version, state } = self.look(seen).await;
+                if check(&state) {
+                    return state;
+                }
+                seen = version;
+            }
+        };
+        tokio::time::timeout(PATIENCE, waiting).await.unwrap()
+    }
+
+    async fn until_shown(&mut self, name: &str) -> LanProjects {
+        let shows = |state: &LanState| match state {
+            LanState::Accepted(shown) => shown.projects.iter().any(|one| one.name == name),
+            _ => false,
+        };
+        match self.until(shows).await {
+            LanState::Accepted(shown) => shown,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+impl App {
+    async fn website(&self) -> LanWebsite {
+        self.backend.temp_server().await.unwrap().website
+    }
+
+    async fn website_address(&self) -> String {
+        let has_address = async |_: &Overview| !self.website().await.addresses.is_empty();
+        self.until("Adresse der Website", has_address).await;
+        self.website().await.addresses[0].clone()
+    }
+
+    /// Entscheidet über den Browser, der diesen Code zeigt.
+    async fn decide_browser(&self, code: &str, let_in: bool) {
+        let browsers = self.website().await.browsers;
+        let browser = browsers.iter().find(|browser| browser.code == code);
+        let id = browser.unwrap().id.parse().unwrap();
+        self.backend.decide_browser(id, let_in).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn browsers_get_nothing_from_a_person_who_may_not_read() {
+    let mut team = Team::new(TIMES).await;
+    let alex = team.alex.account.unwrap().to_string();
+    let body = json!({ "account": alex, "permission": "read_projects", "enabled": false });
+    let answer = team.pc.send("PUT", "api/accounts/permission", body).await;
+    assert!(matches!(answer.status, 200..=204), "{answer:?}");
+    choose_pc(&team.pc, "Alex").await;
+    // Beim nächsten Verbinden kommt der neue Ausweis sofort.
+    let alex = team.alex.restart().await;
+    alex.until_pass(|pass| pass["temp_server"]["key"] == pass["device"])
+        .await;
+
+    team.server.take().unwrap().stop().await;
+    alex.until_status(TempServerState::Hosting).await;
+    // Mit dem Recht stünde die Adresse gleich da.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(alex.website().await, LanWebsite::default());
+}
+
+#[tokio::test]
+async fn browsers_read_only_after_a_decision_and_only_chosen_projects() {
+    let mut team = Team::new(TIMES).await;
+    team.pc.name_project(FAIR, "Messe").await;
+    team.pc.until_nothing_waits().await;
+    assert!(team.pc.website().await.addresses.is_empty());
+    let main_server = team.lose_server().await;
+    team.pc.until_status(TempServerState::Hosting).await;
+    let address = team.pc.website_address().await;
+
+    // Ohne Entscheidung gibt es nur die leere Oberfläche.
+    let mut visitor = Visitor::new(&address);
+    for path in ["", "index.html", "gibt-es-nicht"] {
+        let (status, page) = visitor.send("GET", path, None).await;
+        assert_eq!(status, 200);
+        assert!(page.contains("<meta name=\"temporary-server\""), "{page}");
+    }
+    let (_, style) = visitor.send("GET", "style.css", None).await;
+    assert_eq!(style, "b {}");
+    assert_eq!(visitor.look(0).await.state, LanState::New);
+    let code = visitor.ask("Handy von Alex").await;
+    assert_eq!(
+        visitor.look(0).await.state,
+        LanState::Waiting { code: code.clone() }
+    );
+    let has_asked = async |overview: &Overview| {
+        let Place::SignedIn { temp_server, .. } = &overview.place else {
+            return false;
+        };
+        let mut browsers = temp_server.website.browsers.iter();
+        browsers.any(|browser| browser.code == code && browser.name == "Handy von Alex")
+    };
+    team.pc.until("Anfrage im Browser", has_asked).await;
+
+    team.pc.decide_browser(&code, true).await;
+    let shown = visitor.until_shown("Gala").await;
+    assert_eq!(shown.projects.len(), 1);
+    assert_eq!(shown.main_servers, std::slice::from_ref(&main_server));
+    // Schreiben kann er nicht, und andere sehen nichts.
+    for method in ["PUT", "DELETE", "PATCH"] {
+        let (status, _) = visitor.send(method, "api/local", Some(json!({}))).await;
+        assert_eq!(status, 405, "{method}");
+    }
+    assert_eq!(visitor.send("POST", "api/changes", None).await.0, 405);
+    let mut stranger = Visitor::new(&address);
+    assert_eq!(stranger.look(0).await.state, LanState::New);
+    team.pc.name_project(GALA, "Gala am Abend").await;
+    visitor.until_shown("Gala am Abend").await;
+
+    // Rauswerfen gilt sofort, ablehnen auch.
+    team.pc.decide_browser(&code, false).await;
+    assert_eq!(visitor.look(0).await.state, LanState::Rejected);
+    let code = visitor.ask("Handy von Alex").await;
+    team.pc.decide_browser(&code, false).await;
+    assert_eq!(visitor.look(0).await.state, LanState::Rejected);
+    let code = visitor.ask("Handy von Alex").await;
+    team.pc.decide_browser(&code, true).await;
+    visitor.until_shown("Gala am Abend").await;
+    team.pc.backend.kick_all_devices().await.unwrap();
+    assert_eq!(visitor.look(0).await.state, LanState::New);
+    let code = visitor.ask("Handy von Alex").await;
+    team.pc.decide_browser(&code, true).await;
+    visitor.until_shown("Gala am Abend").await;
+
+    // Die Verbindung steht noch, wenn der Hauptserver übernimmt.
+    let is_closed = |state: &LanState| *state == LanState::Closed;
+    let (closed, ()) = tokio::join!(visitor.until(is_closed), team.return_server(&main_server));
+    assert_eq!(closed, LanState::Closed);
+    team.pc.until_status(TempServerState::Unused).await;
+    assert_eq!(team.pc.website().await, LanWebsite::default());
 }

@@ -39,12 +39,17 @@ required-features = ["window", "custom-protocol"]
 tauri-build = { version = "2.8.1", optional = true, features = [] }
 
 [dependencies]
+# Die Website für Browser im lokalen Netz. Dieselbe Version wie im Server.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 ep-core = { path = "../ep-core" }
 ep-discovery = { path = "../ep-discovery" }
 ep-json = { path = "../ep-json" }
+ep-planner = { path = "../ep-planner" }
 ep-store = { path = "../ep-store" }
 ep-sync = { path = "../ep-sync", features = ["client"] }
 getrandom = "0.4.4"
+# Unter welchen Adressen dieser Rechner erreichbar ist. Steckt schon in `mdns-sd`.
+if-addrs = "0.15.0"
 # Verhindert auf allen drei Systemen, dass der Rechner einschläft.
 keepawake = { version = "0.6.1", optional = true }
 # Benachrichtigungen des Betriebssystems. `tauri-plugin-notification` nutzt dasselbe
@@ -76,12 +81,12 @@ tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "net", "rt"
 tauri = { workspace = true, optional = true, features = ["tray-icon"] }
 
 [dev-dependencies]
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 blake3 = "1.8.9"
 ep-server = { path = "../ep-server" }
 ep-version = { path = "../ep-version" }
 # Damit baut der Test einen Anmeldedienst nach, so wie in `ep-server`.
 openidconnect = { version = "4.1.0", default-features = false }
+planner-core = { path = "../planner-core" }
 rsa = "0.9.10"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tempfile = "3.27.0"

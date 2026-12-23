@@ -1,9 +1,9 @@
-//! Zeigt Dateien an Nachrichten: Bilder als Vorschau, Aufnahmen zum Anhören, alles
-//! andere zum Herunterladen.
+//! Zeigt Dateien an Nachrichten: Bilder als Vorschau, Videos und Aufnahmen zum
+//! Abspielen, alles andere zum Herunterladen.
 
 use std::sync::Arc;
 
-use ep_core::{Attachment, FileName, Id, Permission};
+use ep_core::{Attachment, FileName, Id, Permission, Preview};
 use ep_web_store::{OutgoingFile, app, is_desktop_app};
 use js_sys::Array;
 use leptos::{html, prelude::*, task::spawn_local};
@@ -13,7 +13,7 @@ use web_sys::{IntersectionObserver, IntersectionObserverEntry};
 use crate::{
     api::{
         ApiError,
-        files::{attachment, attachment_url},
+        files::{attachment, attachment_media_url, attachment_url},
     },
     browser::{ObjectUrl, blob},
     dialog::DialogFrame,
@@ -50,6 +50,12 @@ pub fn AttachmentView(
         view! { <Voice message number name millis is_waiting /> }.into_any()
     } else if let Some(media_type) = name.image_type().filter(|_| is_small) {
         view! { <Picture message number name media_type is_waiting /> }.into_any()
+    } else if let Some(preview @ (Preview::Video(media_type) | Preview::Audio(media_type))) =
+        Preview::of(&name).filter(|_| content.size > 0)
+    {
+        let is_video = matches!(preview, Preview::Video(_));
+        let size = content.size;
+        view! { <Media message number name size media_type is_video is_waiting /> }.into_any()
     } else {
         let size = megabytes(content.size as f64);
         view! {
@@ -161,6 +167,137 @@ fn OpenPicture(
                 </div>
             </DialogFrame>
         </Show>
+    }
+}
+
+/// Ein Video oder eine Tonaufnahme. Der Browser holt sich davon nur die Teile, die er
+/// braucht. Die Desktop-App muss alles auf einmal laden, darum wartet sie auf einen
+/// Klick.
+#[component]
+fn Media(
+    message: Id,
+    number: usize,
+    name: FileName,
+    size: u64,
+    media_type: &'static str,
+    is_video: bool,
+    is_waiting: Signal<bool>,
+) -> impl IntoView {
+    let session = use_session();
+    let frame = NodeRef::<html::Div>::new();
+    let is_visible = seen(frame);
+    let address = RwSignal::new(None::<String>);
+    let loaded = RwSignal::new(None as Url);
+    let problem = RwSignal::new(None::<String>);
+    let is_loading = RwSignal::new(false);
+    let is_online = move || session.connection.get() == Connection::Online;
+    let in_app = is_desktop_app();
+    // Fällt die Verbindung kurz aus, läuft weiter, was schon da ist.
+    Effect::new(move |_| {
+        let can_load = is_visible.get() && is_online() && !is_waiting.get();
+        if !in_app && can_load && address.with_untracked(Option::is_none) {
+            problem.set(None);
+            address.set(Some(attachment_media_url(message, number)));
+        }
+    });
+    let load_all = move |_| {
+        is_loading.set(true);
+        problem.set(None);
+        spawn_local(async move {
+            match load(message, number, media_type).await {
+                Ok(content) => {
+                    address.try_set(Some(content.as_str().to_owned()));
+                    // Die Adresse gilt nur, solange es den Wert gibt.
+                    loaded.try_set(Some(content));
+                }
+                Err(error) => {
+                    problem.try_set(Some(error.text()));
+                }
+            }
+            is_loading.try_set(false);
+        });
+    };
+    let on_broken = move |()| {
+        // Ohne Verbindung sagt das nichts über die Datei.
+        let text = if session.connection.get_untracked() == Connection::Online {
+            UNREADABLE
+        } else {
+            "Zum Abspielen fehlt die Verbindung zum Server."
+        };
+        problem.set(Some(text.to_owned()));
+        address.set(None);
+    };
+    let label = name.as_str().to_owned();
+    let shown_name = label.clone();
+    let player = move || {
+        let label = label.clone();
+        if let Some(address) = address.get() {
+            return Some(
+                view! { <MediaPlayer address label is_video plays=in_app on_broken /> }.into_any(),
+            );
+        }
+        let can_load = in_app && size <= Preview::Video(media_type).largest();
+        can_load.then(|| {
+            view! {
+                <button
+                    type="button"
+                    class="button"
+                    aria-label=format!("Abspielen: {label}")
+                    disabled=move || is_loading.get() || is_waiting.get() || !is_online()
+                    on:click=load_all
+                >
+                    {move || if is_loading.get() { "Lädt …" } else { "Abspielen" }}
+                </button>
+            }
+            .into_any()
+        })
+    };
+    view! {
+        <div class="file" node_ref=frame>
+            {player}
+            <p><b>{shown_name}</b><br /><span class="soft">{megabytes(size as f64)}</span></p>
+            <Download message number name is_waiting />
+            {move || problem.get().map(|text| view! { <p role="alert" class="problem">{text}</p> })}
+        </div>
+    }
+}
+
+#[component]
+fn MediaPlayer(
+    address: String,
+    label: String,
+    is_video: bool,
+    /// Fängt es gleich an?
+    plays: bool,
+    #[prop(into)] on_broken: Callback<()>,
+) -> impl IntoView {
+    if is_video {
+        // Ohne den Zeitpunkt bleibt das Bild auf dem iPhone bis zum Abspielen leer.
+        view! {
+            <video
+                class="video"
+                controls
+                playsinline
+                preload="metadata"
+                autoplay=plays
+                src=format!("{address}#t=0.1")
+                aria-label=label
+                on:error=move |_| on_broken.run(())
+            ></video>
+        }
+        .into_any()
+    } else {
+        view! {
+            <audio
+                controls
+                preload="none"
+                autoplay=plays
+                src=address
+                aria-label=label
+                on:error=move |_| on_broken.run(())
+            ></audio>
+        }
+        .into_any()
     }
 }
 
@@ -336,7 +473,26 @@ pub fn LocalFile(file: OutgoingFile) -> impl IntoView {
             }
             .into_any()
         }
-        _ => ().into_any(),
+        Some(url) => match Preview::of(&file.name) {
+            Some(preview @ (Preview::Video(_) | Preview::Audio(_))) => {
+                let (address, _url) = (url.as_str().to_owned(), StoredValue::new(url));
+                let (label, is_video) = (name.clone(), matches!(preview, Preview::Video(_)));
+                view! {
+                    <Show when=move || !is_broken.get()>
+                        <MediaPlayer
+                            address=address.clone()
+                            label=label.clone()
+                            is_video
+                            plays=false
+                            on_broken
+                        />
+                    </Show>
+                }
+                .into_any()
+            }
+            _ => ().into_any(),
+        },
+        None => ().into_any(),
     };
     view! {
         <div class="file">
