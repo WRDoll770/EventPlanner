@@ -8,16 +8,20 @@ mod backend;
 mod browser_login;
 mod error;
 mod identity;
+mod local_network;
 #[cfg(feature = "window")]
 mod notification;
 mod pass;
 mod saved;
 mod server;
+mod temp_server;
 #[cfg(feature = "window")]
 mod window;
 mod workspace;
 
 pub use backend::Backend;
 pub use error::AppError;
+pub use local_network::{LocalNetwork, Mdns};
+pub use temp_server::{TempServerOverview, TempServerStatus};
 #[cfg(feature = "window")]
 pub use window::{System, app, app_with, context};
