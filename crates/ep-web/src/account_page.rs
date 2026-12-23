@@ -7,6 +7,7 @@ use crate::{
     access::Locked,
     api,
     calendar_access::{CalendarSection, FreshLogin, FreshLoginCard},
+    calendar_link::{CalendarLinkSection, FreshLink, FreshLinkCard},
     form::{Field, NewPassword, NewPasswordFields, focus},
     session::{Connection, use_session},
     state::app_state,
@@ -18,17 +19,20 @@ pub fn AccountPage() -> impl IntoView {
     let session = use_session();
     let obstacle = Memo::new(move |_| session.connection.get().obstacle());
     let fresh = FreshLogin::new(None);
+    let fresh_link = FreshLink::new(None);
     let name = session.account().map(|account| account.name);
     view! {
         <h1>"Mein Konto"</h1>
         {name.map(|name| view! { <p>"Angemeldet als "<b>{name}</b></p> })}
         <FreshLoginCard fresh />
+        <FreshLinkCard fresh=fresh_link />
         {move || match obstacle.get() {
             Some(text) => view! { <Locked text /> }.into_any(),
             None => {
                 view! {
                     <PasswordSection />
                     <CalendarSection fresh />
+                    <CalendarLinkSection fresh=fresh_link />
                 }
                     .into_any()
             }

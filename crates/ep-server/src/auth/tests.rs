@@ -295,6 +295,8 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         | "/caldav"
         | "/caldav/"
         | "/caldav/{*path}"
+        | "/api/calendar-link"
+        | "/calendar/{file}"
         | temp_share::PATH
         | "/s/{link}"
         | "/s/{link}/{file}"
@@ -495,6 +497,8 @@ async fn no_endpoint_makes_an_admin() {
             "/s/{link}/{file}",
             // Der Code dafür gilt nur einmal, siehe `tests/failover.rs`.
             "/api/session/handover/accept",
+            // Diesen Link gibt es nicht, siehe `auth/calendar_link.rs`.
+            "/calendar/{file}",
             // Diesen Link gibt es nicht, siehe `tests/file_links.rs`.
             "/f/{link}",
             "/f/{link}/{entry}",
