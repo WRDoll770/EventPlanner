@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 
 use ep_core::{TempShare, WallTime};
 use ep_sync::temp_share::{
-    DownloadResult, Link, Place, Share, Status, Transfer, TransferState, Ways,
+    AtTempServer, DownloadResult, Link, Over, Place, Share, Status, TempServerAccess, Transfer,
+    TransferState, Ways,
 };
 use ep_web_store::is_desktop_app;
 use leptos::prelude::*;
@@ -24,7 +25,7 @@ pub fn ShareCard(link: Link, now: RwSignal<WallTime>) -> impl IntoView {
     let sharing = use_sharing();
     let asks_to_end = RwSignal::new(false);
     let share = sharing.shares.read_untracked().get(link).cloned()?;
-    let status = Memo::new(move |_| sharing.shares.read().get(link).map(|share| share.status));
+    let status = Memo::new(move |_| sharing.shares.read().get(link).map(Share::state));
     let downloads = Memo::new(move |_| {
         let shares = sharing.shares.read();
         shares
@@ -137,7 +138,7 @@ pub fn ShareCard(link: Link, now: RwSignal<WallTime>) -> impl IntoView {
             {list}
             {problems}
             <Show when=move || is_open.get()>
-                <Places link />
+                <Places link now />
             </Show>
             {move || {
                 let list = downloads.get();
@@ -172,7 +173,7 @@ pub fn ShareCard(link: Link, now: RwSignal<WallTime>) -> impl IntoView {
                             class="button"
                             class:primary=is_expired
                             aria-label=extend_label.clone()
-                            disabled=move || !sharing.is_connected.get()
+                            disabled=move || !sharing.has_server()
                             on:click=move |_| sharing.extend(link, TempShare::DEFAULT_DURATION)
                         >
                             "Um 1 Stunde verlängern"
@@ -203,21 +204,100 @@ pub fn heading_id(link: Link) -> String {
     format!("share-{}", link.path().replace('/', ""))
 }
 
+/// Was unter „Hier im Netz“ steht.
+#[derive(Clone, PartialEq)]
+enum LocalWay {
+    /// Dieser Rechner reicht die Dateien selbst weiter.
+    Direct,
+    MainServer(String),
+    /// Ohne Adresse, solange er seinen Zugang noch öffnet.
+    TempServer(Option<String>),
+    /// Am temporären Server geht es nicht.
+    Refused(Over),
+    NoAddress,
+    NoServer,
+}
+
 /// Beide Wege zum Empfänger. Geht einer nicht, steht dort der Grund.
 #[component]
-fn Places(link: Link) -> impl IntoView {
+fn Places(link: Link, now: RwSignal<WallTime>) -> impl IntoView {
     let session = use_session();
-    let local_address = use_sharing().local_address;
+    let sharing = use_sharing();
+    let local_address = sharing.local_address;
     // Die Desktop-App nennt die Adresse des Servers erst nach dem Start.
     let ways = Memo::new(move |_| Ways::new(&session.server.read(), local_address.get()));
-    let is_direct = Memo::new(move |_| is_desktop_app() && ways.read().need_direct());
-    let local = move || {
-        if is_direct.get() {
-            return view! { <DirectCode link /> }.into_any();
+    // Hat der Hauptserver zugestimmt? Am temporären Server kann die Person inzwischen
+    // verlängert haben, ohne dass er davon weiß.
+    let is_at_main_server = Memo::new(move |_| {
+        let status = sharing.shares.read().get(link).map(|share| share.status);
+        matches!(status, Some(Status::Shared { until }) if now.get() < until)
+    });
+    let at_temp_server = Memo::new(move |_| {
+        sharing
+            .shares
+            .read()
+            .get(link)
+            .and_then(|share| share.temp_server)
+    });
+    let local_way = Memo::new(move |_| {
+        let ways = ways.get();
+        let is_direct = is_desktop_app() && ways.need_direct();
+        let of_main_server = if !is_at_main_server.get() {
+            LocalWay::NoServer
+        } else if is_direct {
+            LocalWay::Direct
+        } else {
+            ways.local.map_or(LocalWay::NoAddress, LocalWay::MainServer)
+        };
+        let is_reachable =
+            sharing.is_connected.get() && matches!(of_main_server, LocalWay::MainServer(_));
+        match (sharing.temp_server.get(), at_temp_server.get()) {
+            (Some(TempServerAccess::Here), _) => LocalWay::Direct,
+            // Steht der Hauptserver selbst im Netz und ist zurück, gilt sein Code.
+            (Some(TempServerAccess::Connected { .. }), _) if is_reachable => of_main_server,
+            (Some(TempServerAccess::Connected { .. }), Some(AtTempServer::Over(reason))) => {
+                // Den eigenen Zugang betrifft das nicht.
+                match of_main_server {
+                    LocalWay::Direct => LocalWay::Direct,
+                    _ => LocalWay::Refused(reason),
+                }
+            }
+            (Some(TempServerAccess::Connected { address }), at) => {
+                LocalWay::TempServer(address.filter(|_| at.is_some()))
+            }
+            (None, _) => of_main_server,
         }
-        match ways.get().local {
-        Some(server) => view! { <Code server link /> }.into_any(),
-        None => view! {
+    });
+    let local = move || {
+        match local_way.get() {
+        LocalWay::Direct => view! { <DirectCode link /> }.into_any(),
+        LocalWay::MainServer(server) => view! {
+            <Code server link />
+            <Show when=move || local_address.read().is_some()>
+                <p class="soft">"Dieser Code geht nur im selben Netz wie der Server."</p>
+            </Show>
+        }
+        .into_any(),
+        LocalWay::TempServer(Some(server)) => view! {
+            <Code server link />
+            <p class="soft">
+                "Die Dateien laufen über den temporären Server. Das andere Gerät muss im selben Netz "
+                "sein."
+            </p>
+        }
+        .into_any(),
+        LocalWay::TempServer(None) => {
+            view! { <p class="soft">"Der Code wird gerade vorbereitet …"</p> }.into_any()
+        }
+        LocalWay::Refused(reason) => view! { <p class="soft">{reason.to_string()}</p> }.into_any(),
+        LocalWay::NoServer => view! {
+            <p class="soft">
+                "Das geht gerade nicht, weil weder der Hauptserver noch ein temporärer Server "
+                "erreichbar ist. Sobald einer wieder da ist, steht der Code hier."
+            </p>
+        }
+        .into_any(),
+        LocalWay::NoAddress => view! {
             <p class="soft">
                 "Das geht noch nicht, weil für den Server keine Adresse im lokalen Netz eingetragen "
                 "ist. "
@@ -232,20 +312,39 @@ fn Places(link: Link) -> impl IntoView {
         .into_any(),
     }
     };
-    let internet = move || match ways.get().internet {
+    // Kurze Aussetzer ohne temporären Server ändern nichts, dann meldet sie die Seite.
+    let is_main_server_gone = Memo::new(move |_| {
+        !is_at_main_server.get()
+            || (sharing.temp_server.read().is_some() && !sharing.is_connected.get())
+    });
+    let internet = move || {
+        match ways.get().internet {
+        Some(_) if is_main_server_gone.get() => view! {
+            <p class="soft">
+                "Das geht gerade nicht, weil der Hauptserver nicht erreichbar ist. Sobald er wieder da "
+                "ist, steht der Code hier."
+            </p>
+        }
+        .into_any(),
         Some(server) => view! { <Code server link /> }.into_any(),
         None => only_local().into_any(),
+    }
+    };
+    let has_local = move || {
+        matches!(
+            *local_way.read(),
+            LocalWay::Direct | LocalWay::MainServer(_) | LocalWay::TempServer(_)
+        )
     };
     view! {
         <div class="share-places">
-            <section class:unavailable=move || !is_direct.get() && ways.read().local.is_none()>
+            <section class:unavailable=move || !has_local()>
                 <h3>"Hier im Netz"</h3>
                 {local}
-                <Show when=move || local_address.read().is_some()>
-                    <p class="soft">"Dieser Code geht nur im selben Netz wie der Server."</p>
-                </Show>
             </section>
-            <section class:unavailable=move || ways.read().internet.is_none()>
+            <section class:unavailable=move || {
+                ways.read().internet.is_none() || is_main_server_gone.get()
+            }>
                 <h3>"Über das Internet"</h3>
                 {internet}
             </section>

@@ -12,6 +12,7 @@ mod browser_login;
 mod direct_share;
 mod download;
 mod error;
+mod guest_shares;
 mod identity;
 mod lan_projects;
 mod lan_website;

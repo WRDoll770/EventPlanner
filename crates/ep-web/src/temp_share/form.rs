@@ -48,7 +48,7 @@ pub fn ShareForm(
     let asking = RwSignal::new(false);
     let answer = Memo::new(move |_| {
         let link = pending.get()?;
-        let status = sharing.shares.read().get(link)?.status;
+        let status = sharing.shares.read().get(link)?.state();
         Some((link, status))
     });
     Effect::new(move || match answer.get() {

@@ -1859,6 +1859,7 @@ dependencies = [
  "ep-store",
  "ep-sync",
  "ep-version",
+ "futures-util",
  "getrandom 0.4.4",
  "if-addrs",
  "keepawake",
@@ -1879,6 +1880,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]
