@@ -7,7 +7,7 @@ use std::{
     fs,
     io::{Cursor, Write},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::http::{
@@ -121,14 +121,21 @@ impl App {
     }
 
     async fn upload(&self, bytes: &[u8]) -> FileContent {
+        /// So groß darf ein Teil höchstens sein.
+        const PART: usize = 8 * 1024 * 1024;
         let hash = blake3::hash(bytes);
         let size = bytes.len();
         let body = json!({ "hash": hash.to_string(), "size": size });
         let answer = self.send("POST", "api/files/upload", body).await;
         assert_eq!(answer.status, 200, "{answer:?}");
-        let path = format!("api/files/upload?hash={hash}&size={size}&offset=0&checksum={hash}");
-        let answer = self.backend.send_bytes(&path, bytes.to_vec()).await;
-        assert_eq!(answer.unwrap().status, 200);
+        for (at, part) in bytes.chunks(PART).enumerate() {
+            let (offset, checksum) = (at * PART, blake3::hash(part));
+            let path = format!(
+                "api/files/upload?hash={hash}&size={size}&offset={offset}&checksum={checksum}"
+            );
+            let answer = self.backend.send_bytes(&path, part.to_vec()).await;
+            assert_eq!(answer.unwrap().status, 200);
+        }
         FileContent {
             hash: *hash.as_bytes(),
             size: size as u64,
@@ -414,8 +421,8 @@ async fn file_of_a_project_is_saved_and_checked() {
 }
 
 /// Projekt Gala mit einem „Video“, das in kein einzelnes Stück passt.
-async fn video(kim: &App) -> (Vec<u8>, String) {
-    let mut content: Vec<u8> = (0..2_500_000_u32).map(|at| (at % 251) as u8).collect();
+async fn video(kim: &App, size: u32) -> (Vec<u8>, String) {
+    let mut content: Vec<u8> = (0..size).map(|at| (at % 251) as u8).collect();
     content[..4].copy_from_slice(b"\x1a\x45\xdf\xa3");
     let file = FileNode::object(GALA, Id::from_u128(30));
     let name = FileName::new("Probe.webm").unwrap();
@@ -461,7 +468,7 @@ async fn media_comes_in_small_pieces_and_only_with_access() {
     const PIECE: usize = 1024 * 1024;
     let folder = TempDir::new().unwrap();
     let (server, kim) = server(&folder).await;
-    let (content, address) = video(&kim).await;
+    let (content, address) = video(&kim, 2_500_000).await;
     let size = content.len();
     let get = async |app: &App, address: &str, headers: HeaderMap| {
         media_piece(Some(&app.backend), address, &headers).await
@@ -539,7 +546,7 @@ async fn media_comes_in_small_pieces_and_only_with_access() {
 async fn media_server_answers_only_the_own_player() {
     let folder = TempDir::new().unwrap();
     let (_server, kim) = server(&folder).await;
-    let (content, address) = video(&kim).await;
+    let (content, address) = video(&kim, 2_500_000).await;
     let media = MediaServer::bind().unwrap();
     let start = media.address();
     assert!(start.starts_with("http://127.0.0.1:"), "{start}");
@@ -587,6 +594,26 @@ async fn media_server_answers_only_the_own_player() {
         .into_iter()
         .collect();
     assert_eq!(get(own, foreign).await.0, 404);
+}
+
+#[tokio::test]
+async fn thumbnail_gets_only_the_beginning_of_a_video_at_once() {
+    const PIECE: u32 = 1024 * 1024;
+    let folder = TempDir::new().unwrap();
+    let (_server, kim) = server(&folder).await;
+    let (content, address) = video(&kim, 14 * PIECE).await;
+    let media = MediaServer::bind().unwrap();
+    let url = format!("{}{address}&thumbnail=true", media.address());
+    let backend = kim.backend.clone();
+    tokio::spawn(media.run(move || Some(backend.clone())));
+
+    let started = Instant::now();
+    let client = Client::builder().no_proxy().build().unwrap();
+    let answer = client.get(url).send().await.unwrap();
+    assert!(answer.bytes().await.unwrap() == content);
+    // Acht Stücke kommen sofort, vor jedem der übrigen sechs ist eine Pause.
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(600), "{took:?}");
 }
 
 #[tokio::test]
