@@ -40,7 +40,8 @@ type Ended = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub struct GuestStream {
     stream: TlsStream<TcpStream>,
     seat: Seat,
-    token: SessionToken,
+    /// Fehlt, wenn das Gerät ohne Annahme hier ist, siehe [`crate::Host::as_gateway`].
+    token: Option<SessionToken>,
     expires: Instant,
     // Lesen und Schreiben warten oft in verschiedenen Aufgaben. Ein gemeinsames
     // Warten würde nur die letzte davon wecken.
@@ -52,7 +53,7 @@ impl GuestStream {
     pub(crate) fn new(
         stream: TlsStream<TcpStream>,
         seat: Seat,
-        token: SessionToken,
+        token: Option<SessionToken>,
         expires: Instant,
     ) -> Self {
         Self {
@@ -73,7 +74,7 @@ impl GuestStream {
 
     fn check(&mut self, cx: &mut Context<'_>, is_reading: bool) -> io::Result<()> {
         // Die direkte Prüfung entscheidet. Das Warten sorgt nur fürs Wecken.
-        if !self.seat.allows(&self.token) || Instant::now() >= self.expires {
+        if !self.seat.allows(self.token.as_ref()) || Instant::now() >= self.expires {
             return Err(no_longer_allowed());
         }
         let ended = if is_reading {
@@ -103,7 +104,7 @@ impl Permit {
     }
 }
 
-fn ended(seat: Seat, token: SessionToken, expires: Instant) -> Ended {
+fn ended(seat: Seat, token: Option<SessionToken>, expires: Instant) -> Ended {
     Box::pin(async move {
         tokio::select! {
             () = seat.revoked(token) => {}

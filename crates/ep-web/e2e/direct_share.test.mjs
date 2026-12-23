@@ -27,7 +27,7 @@ async function openApp(anotherBrowser, server, link = "online") {
       waiting.forEach((go) => go());
       waiting = [];
     };
-    const temp_server = { state: "unused", devices: [], website: { addresses: [], browsers: [] } };
+    const temp_server = { state: "unused", devices: [], website: { addresses: [], browsers: [] }, bridge: "unused" };
     const signed_in = { server, servers: [], is_provisional: false, on_second: [], id: KIM, name: "Kim", is_admin: false, permissions: ["share_temporarily"], link, problem: null, temp_server };
     const nothing = { entries: [], decisions: [], device: KIM, author: KIM, may_resolve: false, names: {}, absent: {}, done: true };
     const commands = {
