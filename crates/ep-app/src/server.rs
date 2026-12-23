@@ -130,11 +130,15 @@ impl Http {
         server: &str,
         session: &str,
         file: ObjectRef,
+        version: Option<Id>,
         purpose: ContentPurpose,
     ) -> Result<Response, AppError> {
         let ObjectRef { project, object } = file;
         let show = purpose == ContentPurpose::Show;
-        let path = format!("api/files/content?project={project}&entry={object}&show={show}");
+        let mut path = format!("api/files/content?project={project}&entry={object}&show={show}");
+        if let Some(version) = version {
+            path += &format!("&version={version}");
+        }
         self.content(server, session, &path).await
     }
 

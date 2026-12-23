@@ -103,12 +103,17 @@ pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, ApiEr
     to_show(&attachment_path(message, number)).await
 }
 
-/// Der ganze Inhalt einer Datei aus einem Projekt, um sie hier zu zeigen.
-pub async fn file(file: ObjectRef) -> Result<ArrayBuffer, ApiError> {
+/// Der ganze Inhalt einer Datei aus einem Projekt, um sie hier zu zeigen. `version`
+/// ist die Änderung, aus der die Fassung stammt, sonst gilt die jetzige.
+pub async fn file_content(file: ObjectRef, version: Option<Id>) -> Result<ArrayBuffer, ApiError> {
     if is_desktop_app() {
-        return from_app(app::file(file).await);
+        return from_app(app::file_content(file, version).await);
     }
-    to_show(&file_path(file)).await
+    let mut path = file_path(file);
+    if let Some(version) = version {
+        path += &format!("&version={version}");
+    }
+    to_show(&path).await
 }
 
 fn from_app(content: Result<ArrayBuffer, StoreError>) -> Result<ArrayBuffer, ApiError> {

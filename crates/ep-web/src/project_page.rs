@@ -45,8 +45,9 @@ pub fn ProjectPage(id: Id, tab: Tab) -> impl IntoView {
         <a class="back" href=Route::Projects.to_string()>"Alle Projekte"</a>
         <Show when=move || exists.get() fallback=|| view! { <Missing /> }>
             {move || project.get().map(|project| view! { <Head project /> })}
-            // Der Chat hat eigene Rechte und sagt sie selbst.
-            {(tab != Tab::Chat).then(|| view! { <RightsHint area=Area::Projects /> })}
+            // Dateien und der Chat haben eigene Rechte und sagen sie selbst.
+            {(!matches!(tab, Tab::Files(_) | Tab::Chat))
+                .then(|| view! { <RightsHint area=Area::Projects /> })}
             <nav class="tabs" aria-label="Bereiche des Projekts">
                 <TabLink route=Route::Project(id) text="Überblick" on=tab == Tab::Overview />
                 <TabLink route=Route::PackingList(id) text="Packliste" on=tab == Tab::PackingList />

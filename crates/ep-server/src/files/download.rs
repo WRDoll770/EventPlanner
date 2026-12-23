@@ -1,5 +1,5 @@
-//! Herunterladen der geltenden Fassung einer Datei und der Anhänge im Chat, auch
-//! in Teilen.
+//! Herunterladen einer Datei und der Anhänge im Chat, auch in Teilen. Ohne weitere
+//! Angabe ist es die geltende Fassung.
 
 use std::io::Read;
 
@@ -13,11 +13,12 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use ep_core::{
-    ByteRange, ContentPurpose, FileContent, FileName, FileNode, Id, NodeKind, Preview,
-    SharingDenied,
+    ByteRange, ContentPurpose, FileContent, FileName, FileNode, Id, NodeKind, ObjectRef, Person,
+    Preview, SharingDenied,
 };
 use ep_store::{ContentHash, FileStoreError, StoredFile};
 use futures_util::StreamExt;
+use jiff::tz::TimeZone;
 use serde::Deserialize;
 use tokio::{
     fs::File,
@@ -26,7 +27,7 @@ use tokio::{
 use tokio_util::io::ReaderStream;
 use tracing::warn;
 
-use super::blocking;
+use super::{blocking, version_name};
 use crate::{
     attachment,
     auth::{SignedIn, read_id},
@@ -44,25 +45,59 @@ pub fn endpoints() -> [Endpoint; 2] {
     ]
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DownloadQuery {
+    #[serde(deserialize_with = "read_id")]
+    project: Id,
+    #[serde(deserialize_with = "read_id")]
+    entry: Id,
+    /// Kennung der Änderung, aus der die gewünschte Fassung stammt.
+    version: Option<String>,
+    /// Zeitzone für den Zeitpunkt im Dateinamen, zum Beispiel `Europe/Berlin`.
+    zone: Option<String>,
+    /// Will die App die Datei nur anzeigen?
+    #[serde(default)]
+    show: bool,
+}
+
 /// Prüft den Zugriff bei jeder Anfrage neu, also auch vor dem Fortsetzen.
 async fn download(
     State(state): State<AppState>,
     SignedIn { person, .. }: SignedIn,
-    query: Result<Query<ContentQuery>, QueryRejection>,
+    query: Result<Query<DownloadQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let Query(query) = query.map_err(|_| ApiError::BadQuery)?;
-    let ContentQuery {
+    let Query(DownloadQuery {
         project,
         entry,
+        version,
+        zone,
         show,
-    } = query;
+    }) = query.map_err(|_| ApiError::BadQuery)?;
+    if let Some(version) = version {
+        let version = version.parse().map_err(|_| ApiError::BadQuery)?;
+        let zone = match zone {
+            Some(name) => version_name::time_zone(&name).ok_or(ApiError::BadQuery)?,
+            None => TimeZone::UTC,
+        };
+        let file = ObjectRef {
+            project,
+            object: entry,
+        };
+        let (content, name) =
+            find_version(&state, person, file, version, &zone, purpose(show)).await?;
+        return send_content(&state, content, &name, &headers).await;
+    }
     let mut files = state.store.project_files(project).await?;
     // Vor dem Blick in den Inhalt.
     let is_visible = files.tree.check_person(person, entry);
     is_visible.map_err(|_| ApiError::UnknownFile)?;
     let node = files.nodes.remove(&entry).ok_or(ApiError::UnknownFile)?;
-    let can_be_shown = show && can_be_shown(&state, &node).await?;
+    let can_be_shown = match node.kind {
+        NodeKind::File(Some(content)) if show => can_be_shown(&state, &node.name, content).await?,
+        _ => false,
+    };
     files
         .tree
         .check_content(person, entry, purpose(show), can_be_shown)
@@ -79,11 +114,12 @@ const fn purpose(show: bool) -> ContentPurpose {
 }
 
 /// Zeigt die App diese Datei selbst? Dafür zählen Endung und Inhalt.
-async fn can_be_shown(state: &AppState, node: &FileNode) -> Result<bool, ApiError> {
-    let NodeKind::File(Some(content)) = node.kind else {
-        return Ok(false);
-    };
-    let name = FileName::new(&node.name).ok();
+async fn can_be_shown(
+    state: &AppState,
+    name: &str,
+    content: FileContent,
+) -> Result<bool, ApiError> {
+    let name = FileName::new(name).ok();
     let Some(preview) = name.and_then(|name| Preview::of(&name)) else {
         return Ok(false);
     };
@@ -96,6 +132,44 @@ async fn can_be_shown(state: &AppState, node: &FileNode) -> Result<bool, ApiErro
     })
     .await?;
     Ok(preview.fits(&start))
+}
+
+/// Sucht eine einzelne Fassung, auch von einer gelöschten Datei. Dazu kommt der
+/// Name, unter dem der Browser sie speichert.
+async fn find_version(
+    state: &AppState,
+    person: Person,
+    file: ObjectRef,
+    version: Id,
+    zone: &TimeZone,
+    purpose: ContentPurpose,
+) -> Result<(FileContent, String), ApiError> {
+    let found = state
+        .store
+        .file_versions(file.project, file.object)
+        .await?
+        .ok_or(ApiError::UnknownFile)?;
+    let check = |purpose, can_be_shown| {
+        let checked = (found.files).check_versions(person, file.object, purpose, can_be_shown);
+        checked.map_err(explain)
+    };
+    // Vor dem Blick in den Inhalt.
+    check(ContentPurpose::Show, true)?;
+    let version = found
+        .versions
+        .into_iter()
+        .find(|known| known.change == version)
+        .ok_or(ApiError::UnknownFile)?;
+    let can_be_shown = purpose == ContentPurpose::Show
+        && can_be_shown(state, &found.name, version.content).await?;
+    check(purpose, can_be_shown)?;
+    let accounts = state.store.account_names().await?;
+    let author = accounts
+        .iter()
+        .find(|account| account.id == version.author)
+        .map(|account| account.name.as_str());
+    let name = version_name::version_name(&found.name, author, version.timestamp.time(), zone);
+    Ok((version.content, name))
 }
 
 /// Schickt den Inhalt einer Datei. Den Zugriff prüft der Aufrufer.
@@ -117,18 +191,6 @@ fn explain(denied: SharingDenied) -> ApiError {
         SharingDenied::NotVisible(_) => ApiError::UnknownFile,
         SharingDenied::Denied(denied) => denied.into(),
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ContentQuery {
-    #[serde(deserialize_with = "read_id")]
-    project: Id,
-    #[serde(deserialize_with = "read_id")]
-    entry: Id,
-    /// Will die App die Datei nur anzeigen?
-    #[serde(default)]
-    show: bool,
 }
 
 #[derive(Deserialize)]

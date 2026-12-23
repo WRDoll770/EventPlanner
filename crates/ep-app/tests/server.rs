@@ -301,9 +301,9 @@ async fn file_of_a_project_is_saved_and_checked() {
     assert_eq!(fs::read(downloads.path().join(&name)).unwrap(), b"abc");
     // Was schon da ist, bleibt.
     assert_ne!(save(&kim).await.unwrap(), name);
-    assert_eq!(kim.backend.file(file).await.unwrap(), b"abc");
+    assert_eq!(kim.backend.file_content(file, None).await.unwrap(), b"abc");
     // Ohne Zugriff kommt nichts an.
-    alex.backend.file(file).await.unwrap_err();
+    alex.backend.file_content(file, None).await.unwrap_err();
     save(&alex).await.unwrap_err();
     assert_eq!(fs::read_dir(downloads.path()).unwrap().count(), 2);
 }

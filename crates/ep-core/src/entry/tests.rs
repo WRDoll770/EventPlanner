@@ -486,6 +486,49 @@ fn nothing_else_turns_into_a_file() {
     assert_eq!(refused, Err(Refusal::DuplicateId.into()));
 }
 
+/// Ohne Leserecht verschwindet die Datei schon nach der ersten Änderung. Sie muss
+/// trotzdem ihren Namen und ihren Ordner bekommen.
+#[test]
+fn who_only_writes_can_finish_a_new_file() {
+    let writer = |id| person(id, &[Permission::WriteFiles]);
+    let name = |text| FileName::new(text).unwrap();
+    let content = FileContent {
+        hash: [7; 32],
+        size: 3,
+    };
+    let actions = FileNode::create_file(&name("Plan.pdf"), Some(ALEX), content);
+    let entry = |id, author, action: &Action| {
+        Entry::Change(ChangeContent {
+            action: action.clone(),
+            ..change(id, author, NOON, "")
+        })
+    };
+    let mut server = Server {
+        content: ContentOrigin::Own,
+        ..Server::default()
+    };
+    let hidden = Err(Refusal::FileNotShared.into());
+    let [first, rest @ ..] = &actions[..] else {
+        panic!("{actions:?}");
+    };
+    server
+        .receive(writer(KIM), entry(1, KIM, first), at(NOON))
+        .unwrap();
+    for (id, action) in (2..).zip(rest) {
+        // Jemand anderes darf die Datei nicht fertig machen.
+        let foreign = server.receive(writer(ALEX), entry(20 + id, ALEX, action), at(NOON));
+        assert_eq!(foreign, hidden);
+        server
+            .receive(writer(KIM), entry(id, KIM, action), at(NOON))
+            .unwrap();
+    }
+    // Fertig: Danach lässt sich nichts mehr ändern.
+    for (id, action) in (10..).zip(actions.iter().chain([&Action::Delete])) {
+        let again = server.receive(writer(KIM), entry(id, KIM, action), at(NOON));
+        assert_eq!(again, hidden);
+    }
+}
+
 #[test]
 fn file_content_must_be_uploaded_or_already_visible() {
     let editor = person(KIM, &[Permission::ReadFiles, Permission::WriteFiles]);

@@ -14,7 +14,7 @@ use crate::{
     dmx::DmxDialogs,
     field_history::HistoryDialog,
     file_view::FileView,
-    files::{EntryDialog, FileDialog, FolderDialog},
+    files::{AccessDialog, EntryDialog, FileDialog, FolderDialog},
     format::count,
     hand_over::HandOverDialog,
     login_service_page::LoginServicePage,
@@ -166,6 +166,9 @@ pub fn App() -> impl IntoView {
             Dialog::Dmx(project, dialog) => view! { <DmxDialogs project dialog /> }.into_any(),
             Dialog::Files(project, FileDialog::CreateFolder(folder)) => {
                 view! { <FolderDialog project folder /> }.into_any()
+            }
+            Dialog::Files(_, FileDialog::Access(node)) => {
+                view! { <AccessDialog node /> }.into_any()
             }
             Dialog::Files(_, FileDialog::Edit(node)) => view! { <EntryDialog node /> }.into_any(),
             Dialog::Files(_, FileDialog::View(node)) => view! { <FileView node /> }.into_any(),

@@ -80,13 +80,15 @@ pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, Store
     content("attachment", &arguments).await
 }
 
-/// Der Inhalt einer Datei aus einem Projekt.
-pub async fn file(file: ObjectRef) -> Result<ArrayBuffer, StoreError> {
+/// Der Inhalt einer Datei aus einem Projekt, auf Wunsch in einer Fassung aus dem
+/// Verlauf.
+pub async fn file_content(file: ObjectRef, version: Option<Id>) -> Result<ArrayBuffer, StoreError> {
     let arguments = json!({
         "project": file.project.to_string(),
         "entry": file.object.to_string(),
+        "version": version.map(|version| version.to_string()),
     });
-    content("file", &arguments).await
+    content("file_content", &arguments).await
 }
 
 async fn content(command: &str, arguments: &Json) -> Result<ArrayBuffer, StoreError> {

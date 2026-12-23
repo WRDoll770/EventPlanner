@@ -8,8 +8,8 @@
 use std::{collections::BTreeSet, error::Error, fmt};
 
 use crate::{
-    Area, ChangeContent, ChatMessage, Decision, Decisions, Denied, FileContent, History, Id,
-    Object, ObjectRef, Permission, Person, Rejected, Signature, Term, Timestamp,
+    Action, Area, ChangeContent, ChatMessage, Decision, Decisions, Denied, FileContent, History,
+    Id, Object, ObjectRef, Permission, Person, Rejected, Signature, Term, Timestamp,
     TimestampsExhausted, WallTime,
     chat::{CHAT, check_chat_change, is_direct_message},
     is_file_change,
@@ -204,7 +204,8 @@ pub fn judge(
     }
 
     if changes().any(is_file_change) {
-        if !person.reads_file(entry.object().object, known.is_shared) {
+        let is_visible = person.reads_file(entry.object().object, known.is_shared);
+        if !is_visible && !completes_new_file(&entry, known.history) {
             return Err(Refusal::FileNotShared.into());
         }
     } else if let Entry::Change(change) = &entry
@@ -252,6 +253,28 @@ pub fn judge(
         written_at,
         may_resolve: person.check(Permission::ResolveConflicts, conflict).is_ok(),
     })
+}
+
+/// Gehört der Eintrag noch zum Anlegen einer Datei oder eines Ordners?
+///
+/// Inhalt, Name und Ordner kommen als einzelne Änderungen an. Wer nur schreiben
+/// darf, sieht die Datei schon nach der ersten nicht mehr. Die übrigen Angaben darf
+/// er trotzdem noch machen, solange dort nichts steht.
+fn completes_new_file(entry: &Entry, history: &History) -> bool {
+    let Entry::Change(change) = entry else {
+        return false;
+    };
+    let Action::Set { field, .. } = &change.action else {
+        return false;
+    };
+    let changes = || history.object_changes(change.object);
+    let is_set = changes()
+        .any(|known| matches!(&known.action, Action::Set { field: known, .. } if known == field));
+    let is_deleted = changes().any(|known| known.action == Action::Delete);
+    let creator = changes()
+        .min_by_key(|known| known.timestamp)
+        .map(|known| known.author);
+    is_file_change(change) && !is_set && !is_deleted && creator == Some(change.author)
 }
 
 /// In welchem Bereich der Eintrag etwas ändert.

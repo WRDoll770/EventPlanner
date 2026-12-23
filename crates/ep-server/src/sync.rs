@@ -1,7 +1,11 @@
 //! Abgleich mit den Geräten über einen WebSocket. Den Ablauf beschreibt
 //! `docs/ABGLEICH.md`.
 
-use std::{collections::BTreeSet, convert::Infallible, time::Duration};
+use std::{
+    collections::{BTreeSet, HashSet},
+    convert::Infallible,
+    time::Duration,
+};
 
 use axum::{
     extract::{
@@ -17,7 +21,7 @@ use ep_core::{
 };
 use ep_store::{FileAccess, Store, StoreError};
 use ep_sync::{
-    ClientMessage, DataState, Fault, Handshake, Hello, LastKnown, PublicKey, Receipt,
+    ClientMessage, DataState, EntryDigest, Fault, Handshake, Hello, LastKnown, PublicKey, Receipt,
     RefusalReceipt, SUPPORTED_VERSIONS, SecretKey, ServerMessage, SignedEntry, Standing, Welcome,
     Withheld, choose_version, limits,
 };
@@ -372,6 +376,7 @@ async fn shake_hands(
         } else {
             Vec::new()
         },
+        remembers_refusals: state.provisional_after.is_none(),
     };
     send(socket, &ready).await?;
     let last = proof.last.map(|last| last.place.number);
@@ -419,6 +424,8 @@ enum Answer {
     /// Das Gerät fragt mit einem Eintrag nach, den der Server schon bestätigt
     /// hat. Was es davon erfährt, entscheidet sich erst beim Senden.
     Confirmed(Vec<u64>),
+    /// Das Gerät will wissen, ob diese fremden Änderungen abgelehnt sind.
+    Asked(Vec<EntryDigest>),
 }
 
 /// Eine Verbindung, auf der sich beide Seiten ausgewiesen haben.
@@ -470,6 +477,13 @@ impl Session<'_> {
             let given = match receive(stream).await? {
                 ClientMessage::Push(entries) => self.accept(entries).await?,
                 ClientMessage::Return(receipts) => self.readmit(receipts).await?,
+                ClientMessage::AskRefused(entries) => {
+                    // Wer nur einspringt, lehnt nichts endgültig ab.
+                    if self.state.provisional_after.is_some() {
+                        return Err(Fault::BadMessage.into());
+                    }
+                    vec![Answer::Asked(entries)]
+                }
                 _ => return Err(Fault::BadMessage.into()),
             };
             for answer in given {
@@ -516,6 +530,23 @@ impl Session<'_> {
             .store
             .accept(&signed, term(self.state).await?, &judge, &sign)
             .await?;
+        if standing == Standing::Final {
+            let refusals: Vec<_> = signed
+                .iter()
+                .zip(&outcomes)
+                .filter_map(|((entry, _), outcome)| match (entry, outcome) {
+                    // Entscheidungen bekommen andere erst, wenn sie bestätigt sind.
+                    (Entry::Change(_), Err(NotAccepted::Refused(refusal))) => {
+                        Some((EntryDigest::of(entry).to_bytes(), *refusal))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if !refusals.is_empty() {
+                // Bricht es davor ab, schickt das Gerät den Eintrag noch einmal.
+                self.state.store.remember_refusals(&refusals).await?;
+            }
+        }
         let entries = signed.into_iter().map(|(entry, _)| entry);
         self.answers(key, entries, outcomes)
     }
@@ -623,9 +654,12 @@ impl Session<'_> {
             sent: self.device.sent,
             withheld: self.device.withheld.clone(),
             checked: None,
+            asked: HashSet::new(),
+            last_refusal: self.state.store.last_refusal().await?,
         };
         loop {
             self.catch_up(sink, person, &mut progress).await?;
+            self.send_new_refusals(sink, &mut progress).await?;
             tokio::select! {
                 changed = news.changed() => changed.map_err(|_| End::Gone)?,
                 changed = returned.changed() => {
@@ -652,6 +686,9 @@ impl Session<'_> {
                         let numbers = numbers.into_iter().filter(is_again).collect();
                         self.send_places(sink, numbers, &progress.withheld).await?;
                     }
+                    Answer::Asked(entries) => {
+                        self.answer_asked(sink, entries, &mut progress).await?;
+                    }
                 },
                 _ = ping.tick() => {
                     // Wer abgemeldet wurde, bekommt auch nichts Neues mehr.
@@ -660,6 +697,64 @@ impl Session<'_> {
                 }
             }
         }
+    }
+
+    /// Nennt die Ablehnungen, die es schon gibt, und merkt sich den Rest für
+    /// [`Session::send_new_refusals`].
+    async fn answer_asked(
+        &self,
+        sink: &mut SplitSink<WebSocket, Message>,
+        entries: Vec<EntryDigest>,
+        progress: &mut Progress,
+    ) -> Result<(), End> {
+        let mut refused = Vec::new();
+        for entry in entries {
+            match self.state.store.refusal_of(entry.to_bytes()).await? {
+                Some(refusal) => refused.push((entry, refusal)),
+                None => {
+                    progress.asked.insert(entry);
+                }
+            }
+        }
+        if progress.asked.len() > limits::ASKED {
+            return Err(Fault::BadMessage.into());
+        }
+        self.send_refusals(sink, refused).await
+    }
+
+    /// Sagt dem Gerät, wenn der Server inzwischen etwas abgelehnt hat, wonach es
+    /// gefragt hatte.
+    async fn send_new_refusals(
+        &self,
+        sink: &mut SplitSink<WebSocket, Message>,
+        progress: &mut Progress,
+    ) -> Result<(), End> {
+        let store = &self.state.store;
+        let (new, last) = store.refusals_after(progress.last_refusal).await?;
+        progress.last_refusal = last;
+        let mut refused = Vec::new();
+        for (entry, refusal) in new {
+            let entry = EntryDigest::from_bytes(entry);
+            if progress.asked.remove(&entry) {
+                refused.push((entry, refusal));
+            }
+        }
+        self.send_refusals(sink, refused).await
+    }
+
+    async fn send_refusals(
+        &self,
+        sink: &mut SplitSink<WebSocket, Message>,
+        refused: Vec<(EntryDigest, Refusal)>,
+    ) -> Result<(), End> {
+        let key = server_key(self.state).await?;
+        for refused in refused.chunks(LOAD_AT_ONCE as usize) {
+            let receipts = refused.iter().map(|(entry, refusal)| {
+                RefusalReceipt::of_digest(key, Standing::Final, *entry, *refusal)
+            });
+            send(sink, &ServerMessage::Refused(receipts.collect())).await?;
+        }
+        Ok(())
     }
 
     /// Bringt das Gerät auf den Stand, den die Person jetzt sehen darf.
@@ -785,6 +880,11 @@ struct Progress {
     withheld: BTreeSet<u64>,
     /// Wofür `withheld` berechnet ist.
     checked: Option<(FileAccess, Person)>,
+    /// Fremde Änderungen, nach denen es gefragt hat und über die der Server noch
+    /// nichts weiß.
+    asked: HashSet<EntryDigest>,
+    /// Alle Ablehnungen bis zu dieser Nummer sind mit `asked` verglichen.
+    last_refusal: i64,
 }
 
 async fn send_receipts(

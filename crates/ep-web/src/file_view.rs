@@ -7,7 +7,7 @@ use js_sys::{ArrayBuffer, Uint8Array};
 use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{
-    api::files::file,
+    api::files::file_content,
     browser::{ObjectUrl, blob},
     dialog::DialogFrame,
     files::{Download, FileDialog, shown_name},
@@ -103,7 +103,7 @@ pub fn FileView(node: FileNode) -> impl IntoView {
     };
     match preview(&node) {
         Some(preview) if size <= preview.largest() => spawn_local(async move {
-            let result = match file(object).await {
+            let result = match file_content(object, None).await {
                 Ok(content) => Shown::new(preview, content),
                 Err(error) => Shown::Problem(error.text()),
             };

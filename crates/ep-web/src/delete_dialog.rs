@@ -105,9 +105,7 @@ impl Deletion {
             Self::Task(..) | Self::WikiPage(_) => {
                 " Unter „Gelöschtes“ kannst du sie wiederherstellen."
             }
-            Self::File { .. } => {
-                " Wiederherstellen geht hier noch nicht. Der Server behält den Inhalt."
-            }
+            Self::File { .. } => " Unter „Gelöschtes“ kannst du das rückgängig machen.",
             Self::Message(_) => {
                 " Wiederherstellen lässt sie sich nicht. Im gespeicherten Verlauf auf dem Server \
                  und den Geräten bleibt der Text erhalten, Dateien löscht der Server nach einigen Tagen."

@@ -33,6 +33,18 @@ pub fn local_clock(time: WallTime) -> String {
     format!("{}:{:02}", date.get_hours(), date.get_minutes())
 }
 
+/// Der Zeitpunkt, zu dem dieser Tag auf diesem Gerät beginnt.
+pub fn start_of_day(day: Date) -> WallTime {
+    let date = js_sys::Date::new_0();
+    // Anders als der Konstruktor versteht das auch die Jahre vor 100 richtig.
+    date.set_full_year_with_month_date(day.year as u32, i32::from(day.month) - 1, day.day.into());
+    date.set_hours(0);
+    date.set_minutes(0);
+    date.set_seconds(0);
+    date.set_milliseconds(0);
+    WallTime::from_unix_millis(date.get_time().max(0.0) as u64)
+}
+
 fn local_day(date: &js_sys::Date) -> Option<Day> {
     let date = Date {
         year: date.get_full_year() as i32,

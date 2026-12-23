@@ -13,8 +13,9 @@ use std::{
 };
 
 use crate::{
-    Action, ChangeContent, ConflictView, Displaced, Field, FileTree, History, Id, MergedEntry,
-    ObjectRef, ObjectState, Timestamp, TreeError, UpdateError, Value,
+    AccessDenied, Action, ChangeContent, ConflictView, ContentPurpose, Displaced, Field, FileTree,
+    History, Id, MergedEntry, Object, ObjectRef, ObjectState, Permission, Person, SharingDenied,
+    Timestamp, TreeError, UpdateError, Value,
     edit::{Edit, changes},
 };
 
@@ -109,6 +110,12 @@ impl FileNode {
         Self::from_state(object, &state).map(|(node, _)| node)
     }
 
+    /// Wie [`Self::find`], findet aber auch gelöschte Einträge.
+    pub fn find_with_deleted(history: &History, object: ObjectRef) -> Option<Self> {
+        let state = history.object_state(object)?;
+        Self::from_state(object, &state).map(|(node, _)| node)
+    }
+
     /// Aktionen, die einen neuen Ordner anlegen.
     pub fn create_folder(name: &FileName, folder: Option<Id>) -> Vec<Action> {
         let mut actions = vec![set(FOLDER_NAME, name.value())];
@@ -173,7 +180,10 @@ impl FileNode {
 
     /// Auch für Gelöschtes. Dazu kommt, wann der Eintrag zuletzt einsortiert
     /// wurde.
-    fn from_state(object: ObjectRef, state: &ObjectState<'_>) -> Option<(Self, Timestamp)> {
+    pub(crate) fn from_state(
+        object: ObjectRef,
+        state: &ObjectState<'_>,
+    ) -> Option<(Self, Timestamp)> {
         if object.object == object.project {
             return None;
         }
@@ -286,6 +296,33 @@ impl ProjectFiles {
             next = self.deleted.get(&id).copied().flatten();
         }
         false
+    }
+
+    /// Darf die Person jede Fassung der Datei haben? Sonst wie
+    /// [`FileTree::check_content`].
+    ///
+    /// Eine Datei ist immer mit allen Fassungen sichtbar oder gar nicht. Auch
+    /// eine gelöschte zählt, denn wer über eine Löschung entscheidet, muss die
+    /// Fassungen vorher prüfen können.
+    pub fn check_versions(
+        &self,
+        person: Person,
+        id: Id,
+        purpose: ContentPurpose,
+        can_be_shown: bool,
+    ) -> Result<(), SharingDenied> {
+        if !self.deleted.contains_key(&id) {
+            return self.tree.check_content(person, id, purpose, can_be_shown);
+        }
+        if !person.reads_file(id, self.is_shared_with(id, person.account().id())) {
+            return Err(SharingDenied::NotVisible(AccessDenied::NotShared));
+        }
+        if purpose == ContentPurpose::Show && can_be_shown {
+            return Ok(());
+        }
+        person
+            .check(Permission::DownloadFiles, Object::File(id))
+            .map_err(SharingDenied::Denied)
     }
 
     /// Was direkt in einem Ordner liegt: erst Ordner, dann Dateien, jeweils
