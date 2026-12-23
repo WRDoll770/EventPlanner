@@ -279,7 +279,7 @@ fn KickDialog(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
         <DialogFrame title="Alle Geräte rauswerfen?" on_close>
             <p>
                 "Alle Verbindungen zu diesem PC enden sofort, auch die von Browsern. Wer wieder herein will, muss neu "
-                "anfragen. Niemand verliert dabei Änderungen, und Sperren bleiben."
+                "anfragen. Was hier gerade mit „Kurz teilen“ läuft, wird beendet, auch deins. Niemand verliert dabei Änderungen, und Sperren bleiben."
             </p>
             <p role="alert" class="problem">{problem}</p>
             <div class="actions">

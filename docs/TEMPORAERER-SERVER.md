@@ -1,6 +1,6 @@
 # Temporärer Server
 
-> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331).
+> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Desktop-Apps teilen über ihn auch Dateien kurz (#192).
 
 Ist kein Hauptserver erreichbar, auch nicht Server 2, übernimmt nach 30 Sekunden ein festgelegter PC im lokalen Netz (E2). Dann ist niemand da, der Konten und Rechte kennt. Deshalb verteilt der Hauptserver vorher Ausweise, mit denen sich Gerät und PC gegenseitig prüfen.
 
@@ -55,7 +55,7 @@ Der PC meldet sich mit seiner Kennung im Netz, siehe [Bericht zur Suche](versuch
 | nimmt an | Das Gerät kommt herein, nach einem Abbruch auch ohne neue Anfrage. |
 | lehnt ab | Eine laufende Verbindung endet sofort. Die Person darf noch einmal anfragen. |
 | sperrt | Eine laufende Verbindung endet sofort. Anfragen geht erst wieder nach dem Entsperren. |
-| wirft alle raus | Alle laufenden Verbindungen enden sofort. Jedes Gerät muss neu anfragen. |
+| wirft alle raus | Alle laufenden Verbindungen und alle Tempshares enden sofort. Jedes Gerät muss neu anfragen. |
 
 Läuft der Ausweis während der Verbindung ab, endet sie ebenfalls. Ein Gerät fragt nur neu an, wenn die Person das möchte (`ask`). Sonst käme nach jedem Ablehnen gleich die nächste Anfrage.
 
@@ -142,13 +142,36 @@ Sperren lässt sich ein Browser nicht, denn ein neues Fenster wäre schon ein ne
 
 Der PC benutzt dafür Port 8480. Ist er belegt, nimmt er einen freien, und die Adresse ändert sich. Alle anderen Adressen liefern nur die Dateien der Website. Der Zugang steht in `ep-app`, `lan_website.rs`, was ein Browser zu sehen bekommt, in `lan_projects.rs`, die Seite in `ep-web`, `lan_page.rs`.
 
+## Dateien kurz teilen
+
+Mit „Kurz teilen“ gibt eine Desktop-App auch ohne Internet Dateien weiter. Der PC reicht sie durch wie sonst der Hauptserver und speichert nichts davon, siehe [Tempshare](ARCHITEKTUR.md#tempshare).
+
+- **Wer teilen darf**, steht im Ausweis: Admins und alle mit dem Recht „Kurz teilen“. Das gilt auch für die Person am PC. Browser können hier nicht teilen, denn sie haben keinen Ausweis.
+- **Wer laden darf:** jeder mit dem Link, ohne Konto und ohne Annahme (E15). Ein Passwort ist freiwillig.
+- **Eigener Zugang:** Seite und Dateien liefert der PC auf Port 8481 aus, getrennt von der Website für Browser. Ist er belegt, nimmt er einen freien. Unter diesem Port gibt es nur die geteilten Dateien, keine Projekte. Er ist nur offen, solange jemand teilt.
+- **Der Code** enthält die Adresse, unter der das Gerät den PC erreicht. Ändert sie sich, sucht das Gerät ihn neu, und nach höchstens etwa einer halben Minute steht der neue Code da. Link und Passwort bleiben gleich.
+- **Mit Internet** meldet die App denselben Tempshare auch am Hauptserver an und zeigt beide Codes. Fällt ein Weg aus, geht der andere weiter.
+
+| Fall | Was mit den Tempshares am PC geschieht |
+| --- | --- |
+| Der lokale Admin wirft alle raus | Alle enden sofort, auch die des PCs selbst. Wer danach wieder hereinkommt, muss neu teilen. |
+| Er lehnt ein Gerät ab oder sperrt es | Dessen Tempshares enden sofort. |
+| Ein Gerät ist weg | 60 Sekunden warten, dann enden seine Tempshares. |
+| Der Ausweis läuft ab | Die Tempshares des Geräts enden. |
+| Der PC hört auf, weil ein Hauptserver zurück ist | Laufende Downloads brechen ab. Die App hat den Tempshare dann schon am Hauptserver angemeldet. |
+
+Was der Hauptserver schon erlaubt hat, geht dort auch nach dem Rauswerfen weiter. Hat ihm der Hauptserver nie zugestimmt, ist der Tempshare damit ganz vorbei.
+
+Dafür öffnet das Gerät eine zweite Verbindung neben dem Abgleich, damit große Dateien ihn nicht aufhalten. Der Beitritt läuft wie oben, mit `purpose: "temp_share"` und ab Version 2. Danach folgt ein WebSocket mit denselben Nachrichten wie beim [Hauptserver](server.md#tempshare). Die Seite des PCs steht in `ep-app`, `guest_shares.rs`, die des Geräts in `ep-sync`, `client/temp_share/temp_server.rs`.
+
 ## Grenzen
 
 - Stürzt der Hauptserver ab oder reißt das Kabel, merkt es ein Gerät manchmal erst nach 50 Sekunden Stille. Die 30 Sekunden beginnen danach.
 - Die Suche braucht ein Netz, das sie durchlässt. Gäste-WLAN, Firewall und die Rückfragen von macOS und Windows beschreibt der [Bericht zur Suche](versuche/netzsuche.md#wenn-die-suche-gesperrt-ist). Von Hand eingeben lässt sich eine Adresse noch nicht.
 - Die App muss auf dem PC laufen und angemeldet sein.
+- Wer im lokalen Netz mitliest, sieht auch, was jemand über einen Link lädt. Zwischen Gerät und PC ist die Übertragung verschlüsselt, vom PC zum Empfänger nicht.
 - Wer im lokalen Netz mitliest, sieht auch, was ein Browser sieht, und könnte mit dessen Cookie selbst lesen. Ändern kann er nichts. In einem fremden Netz lässt man besser niemanden im Browser herein.
-- Die Firewall des PCs muss Verbindungen auf Port 8480 zulassen. Windows und macOS fragen beim ersten Mal danach.
+- Die Firewall des PCs muss Verbindungen auf den Ports 8480 und 8481 zulassen. Windows und macOS fragen beim ersten Mal danach.
 - Der PC selbst hat die festgelegten Projekte gespeichert, auch für Änderungen von Leuten, die sie nicht lesen dürfen. Leg nur einen PC fest, dessen Nutzer sie sehen darf.
 - Ein Ausweis von vor der Trennung von Lesen und Schreiben enthält kein Recht zu lesen. Das Gerät muss sich nach dem Update einmal mit dem Hauptserver verbinden, dann bekommt es von selbst einen neuen.
 - Die Geräte vertrauen dem PC, dass er fremde Änderungen geprüft hat. Ein manipulierter PC könnte ihnen falsche zeigen, bis der Hauptserver zurück ist. Zum Hauptserver kommen sie nicht, denn dorthin schickt jedes Gerät nur Eigenes.

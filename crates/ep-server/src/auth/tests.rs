@@ -300,6 +300,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         | temp_share::PATH
         | "/s/{link}"
         | "/s/{link}/{file}"
+        | "/s/{link}/{file}/checksum"
         | "/f/{link}"
         | "/f/{link}/{entry}"
         | "/api/files/links/{link}" => Value::Null,
@@ -495,6 +496,7 @@ async fn no_endpoint_makes_an_admin() {
             temp_share::PATH,
             "/s/{link}",
             "/s/{link}/{file}",
+            "/s/{link}/{file}/checksum",
             // Der Code dafür gilt nur einmal, siehe `tests/failover.rs`.
             "/api/session/handover/accept",
             // Diesen Link gibt es nicht, siehe `auth/calendar_link.rs`.

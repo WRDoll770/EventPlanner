@@ -2,8 +2,8 @@
 //! speichern.
 //!
 //! Das tut der Hauptserver für alle Geräte und die Desktop-App für ihre eigenen
-//! Dateien, wenn im lokalen Netz kein Server steht. Beide bringen nur mit, was sie
-//! unterscheidet, siehe [`Host`].
+//! Dateien, wenn im lokalen Netz kein Server steht. Als temporärer Server tut sie es
+//! auch für andere. Beide bringen nur mit, was sie unterscheidet, siehe [`Host`].
 //!
 //! Dateinamen, Links und Schlüssel gehören nicht ins Protokoll.
 
@@ -24,6 +24,7 @@ use axum::{
     response::Response,
 };
 use ep_core::{Id, WallTime};
+use ep_sync::temp_share::{OfferedFile, limits};
 
 pub use checksum::checksum;
 pub use download::download;
@@ -91,6 +92,16 @@ pub fn safe_name(name: &str) -> String {
             )
     };
     name.trim().replace(is_unsafe, "_")
+}
+
+/// Hält das Angebot die Grenzen aus [`limits`] ein?
+pub fn is_valid_offer(files: &[OfferedFile], password: Option<&str>) -> bool {
+    let is_length = |text: &str, longest| (1..=longest).contains(&text.chars().count());
+    (1..=limits::FILES).contains(&files.len())
+        && files
+            .iter()
+            .all(|file| is_length(file.name.trim(), limits::NAME))
+        && password.is_none_or(|password| is_length(password, limits::PASSWORD))
 }
 
 fn now() -> WallTime {

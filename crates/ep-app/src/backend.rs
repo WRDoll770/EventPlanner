@@ -92,12 +92,16 @@ struct Counters {
 struct Online {
     workspace: Workspace,
     sync: SyncClient,
-    /// Endet beim Abmelden, so wie die Tempshares auf dem Server.
-    shares: ShareClient,
-    /// Bietet dieselben Dateien im lokalen Netz selbst an, wenn dort kein Server steht.
-    direct_share: DirectShare,
+    sharing: Arc<Sharing>,
     temp_server: TempServer,
     watching: JoinHandle<()>,
+}
+
+/// Endet beim Abmelden, so wie die Tempshares auf dem Server.
+struct Sharing {
+    shares: ShareClient,
+    /// Bietet dieselben Dateien im lokalen Netz selbst an, wenn dort kein Server steht.
+    direct: DirectShare,
 }
 
 impl Drop for Online {
@@ -161,7 +165,7 @@ impl Backend {
                 address,
                 login: Some(login),
                 ..
-            } => Some(shared.go_online(vec![address.clone()], login).await?),
+            } => Some(shared.go_online(vec![address.clone()], login, None).await?),
             _ => None,
         };
         *shared.current.write().await = Current {
@@ -421,7 +425,7 @@ impl Backend {
         let mut addresses = current.saved.addresses();
         addresses.retain(|known| *known != address);
         addresses.insert(0, address);
-        let online = self.0.go_online(addresses, &login).await?;
+        let online = self.0.go_online(addresses, &login, None).await?;
         let mut saved = current.signed_out();
         if let Saved::Server { login: new, .. } = &mut saved {
             *new = Some(login);
@@ -507,11 +511,12 @@ impl Backend {
             return Err(AppError::InvalidRequest);
         };
         online.workspace.store.forget_main_server().await?;
-        let mut new = self.0.go_online(vec![address.clone()], login).await?;
         // Was gerade geteilt wird, hat mit dem Abgleich nichts zu tun.
-        std::mem::swap(&mut new.shares, &mut online.shares);
-        std::mem::swap(&mut new.direct_share, &mut online.direct_share);
-        *online = new;
+        let sharing = Some(Arc::clone(&online.sharing));
+        *online = self
+            .0
+            .go_online(vec![address.clone()], login, sharing)
+            .await?;
         self.0.announce(false);
         Ok(())
     }
@@ -627,7 +632,7 @@ impl Backend {
     pub async fn choose_files(&self, paths: Vec<PathBuf>) -> Result<ChosenFiles, AppError> {
         let current = self.0.current.read().await;
         let online = current.online.as_ref().ok_or(AppError::NotSignedIn)?;
-        Ok(online.shares.choose(paths).await?)
+        Ok(online.sharing.shares.choose(paths).await?)
     }
 
     /// Teilt die Auswahl `chosen`, siehe [`ChosenFiles::id`].
@@ -660,9 +665,16 @@ impl Backend {
         self.sharing(ShareClient::is_busy).await.unwrap_or(false)
     }
 
-    /// Lädt gerade jemand etwas von diesem Rechner, oder kommt hier etwas an?
+    /// Lädt gerade jemand etwas von diesem Rechner oder über ihn, oder kommt hier etwas an?
     pub async fn is_loading(&self) -> bool {
-        self.0.receiver.is_loading() || self.sharing(ShareClient::is_loading).await.unwrap_or(false)
+        if self.0.receiver.is_loading() {
+            return true;
+        }
+        let current = self.0.current.read().await;
+        let online = current.online.as_ref();
+        online.is_some_and(|online| {
+            online.sharing.shares.is_loading() || online.temp_server.is_loading()
+        })
     }
 
     /// Siehe [`ShareClient::ask_to_close`].
@@ -700,7 +712,7 @@ impl Backend {
     async fn sharing<T>(&self, use_it: impl FnOnce(&ShareClient) -> T) -> Result<T, AppError> {
         let current = self.0.current.read().await;
         let online = current.online.as_ref().ok_or(AppError::NotSignedIn)?;
-        Ok(use_it(&online.shares))
+        Ok(use_it(&online.sharing.shares))
     }
 }
 
@@ -811,29 +823,34 @@ impl Shared {
 
     /// Öffnet den Speicher des Kontos und beginnt den Abgleich.
     ///
-    /// `addresses` sind alle bekannten. Mit der ersten beginnt er.
+    /// `addresses` sind alle bekannten. Mit der ersten beginnt er. `sharing` läuft
+    /// weiter, falls es das schon gibt.
     async fn go_online(
         self: &Arc<Self>,
         addresses: Vec<String>,
         login: &Login,
+        sharing: Option<Arc<Sharing>>,
     ) -> Result<Online, AppError> {
         let author = login.account.id().ok_or(AppError::NoPlanner)?;
         let store = open_store(&self.folder, &format!("event-planner-{author}.db")).await?;
         let key = device_key(&store).await?;
         let device = key.public().id();
         let first = addresses.first().ok_or(AppError::InvalidRequest)?;
-        let shares = ShareClient::start(first, login.session.clone())?;
+        let sharing = match sharing {
+            Some(sharing) => sharing,
+            None => {
+                let shares = ShareClient::start(first, login.session.clone())?;
+                let network = Arc::clone(&self.network);
+                let name = login.account.name.clone();
+                let direct = DirectShare::start(shares.direct(), network, author, name);
+                Arc::new(Sharing { shares, direct })
+            }
+        };
         let settings = Settings {
             addresses,
             session: login.session.clone(),
             times: self.times,
         };
-        let direct_share = DirectShare::start(
-            shares.direct(),
-            Arc::clone(&self.network),
-            author,
-            login.account.name.clone(),
-        );
         let sync = SyncClient::start(store.clone(), settings).await?;
         let shared = Arc::downgrade(self);
         let temp_server = TempServer::start(Setup {
@@ -844,6 +861,8 @@ impl Shared {
             network: Arc::clone(&self.network),
             times: self.times,
             website: self.website.clone(),
+            shares: sharing.shares.at_temp_server(),
+            guest_shares: sharing.direct.guests(),
             file: self.folder.join(format!("lokale-geraete-{author}.json")),
             on_change: Box::new(move |has_new_data| {
                 if let Some(shared) = shared.upgrade() {
@@ -866,8 +885,7 @@ impl Shared {
         Ok(Online {
             workspace,
             sync,
-            shares,
-            direct_share,
+            sharing,
             temp_server,
             watching,
         })
@@ -950,9 +968,9 @@ async fn watch_sync(
             && let Some(online) = &shared.current.read().await.online
         {
             // Geteilt wird immer über den Server, mit dem auch der Abgleich arbeitet.
-            let _ = online.shares.use_server(&address);
+            let _ = online.sharing.shares.use_server(&address);
             if !was_online {
-                online.shares.wake();
+                online.sharing.shares.wake();
             }
         }
         if is_check || (is_online && !was_online) {

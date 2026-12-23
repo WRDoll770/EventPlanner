@@ -21,7 +21,11 @@ pub struct Share {
     pub link: Link,
     pub files: Vec<OfferedFile>,
     pub has_password: bool,
+    /// Was der Hauptserver dazu sagt. Alles zusammen steht in [`Self::state`].
     pub status: Status,
+    /// `None`, solange kein temporärer Server geantwortet hat.
+    #[serde(default)]
+    pub temp_server: Option<AtTempServer>,
     /// Dateien, die sich nicht mehr lesen lassen, als Stellen in `files`.
     pub unreadable: BTreeSet<usize>,
     /// Der neueste steht vorn.
@@ -49,12 +53,25 @@ pub enum Status {
     Over(Over),
 }
 
+/// Was der temporäre Server zu einem Tempshare gesagt hat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AtTempServer {
+    Shared {
+        #[serde(serialize_with = "write_time", deserialize_with = "read_time")]
+        until: WallTime,
+    },
+    /// Über den Hauptserver kann es trotzdem weitergehen.
+    Over(Over),
+}
+
 /// Warum ein Tempshare ohne Zutun der Person vorbei ist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Over {
     Refused(Refusal),
     EndedByServer,
+    EndedByTempServer,
     SignedOut,
 }
 
@@ -66,6 +83,9 @@ impl fmt::Display for Over {
                 "Der Server hat das Teilen beendet. Vielleicht fehlt dir inzwischen das Recht \
                  „Kurz teilen“.",
             ),
+            Self::EndedByTempServer => {
+                f.write_str("Am temporären Server wurde das Teilen beendet.")
+            }
             Self::SignedOut => {
                 f.write_str("Du bist nicht mehr angemeldet, darum hat der Server es beendet.")
             }
@@ -77,7 +97,7 @@ impl fmt::Display for Over {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Transfer {
     number: u64,
-    /// Zählt der Server oder dieser Rechner? Beide vergeben eigene Nummern.
+    /// Wer zählt die Downloads? Jeder vergibt eigene Nummern.
     way: Way,
     /// Stelle in [`Share::files`].
     pub file: usize,
@@ -93,6 +113,7 @@ pub struct Transfer {
 #[serde(rename_all = "snake_case")]
 enum Way {
     Server,
+    TempServer,
     /// Ohne Umweg von der Desktop-App zum Empfänger.
     Direct,
 }
@@ -130,8 +151,25 @@ impl Share {
             has_password: password.is_some(),
             secret: Some(Secret { key, password }),
             status: Status::Offering { duration },
+            temp_server: None,
             unreadable: BTreeSet::new(),
             downloads: Vec::new(),
+        }
+    }
+
+    /// Der Stand aus Sicht der Person. Es genügt, wenn einer der beiden Server
+    /// zugestimmt hat, und es zählt das spätere Ende.
+    pub fn state(&self) -> Status {
+        match (self.status, self.temp_server) {
+            (Status::Shared { until }, Some(AtTempServer::Shared { until: other })) => {
+                Status::Shared {
+                    until: until.max(other),
+                }
+            }
+            (Status::Offering { .. }, Some(AtTempServer::Shared { until })) => {
+                Status::Shared { until }
+            }
+            (status, _) => status,
         }
     }
 
@@ -147,7 +185,7 @@ impl Share {
 
     /// Ginge beim Schließen etwas verloren?
     fn is_busy(&self, now: WallTime) -> bool {
-        match self.status {
+        match self.state() {
             Status::Offering { .. } => true,
             Status::Shared { until } => now < until || self.is_loading(),
             Status::Over(_) => false,
@@ -159,7 +197,7 @@ impl Share {
     /// von vorn.
     fn offer(&self, now: WallTime) -> Option<DeviceMessage> {
         let Secret { key, password } = self.secret.clone()?;
-        let duration_ms = match self.status {
+        let duration_ms = match self.state() {
             Status::Offering { duration } => millis(duration),
             Status::Shared { until } => until.as_unix_millis().saturating_sub(now.as_unix_millis()),
             Status::Over(_) => return None,
@@ -175,6 +213,18 @@ impl Share {
     fn over(&mut self, reason: Over) {
         self.status = Status::Over(reason);
         self.interrupt(|_| true);
+    }
+
+    /// Am temporären Server geht es nicht oder nicht mehr. Hat der Hauptserver nicht
+    /// zugestimmt, ist es damit ganz vorbei. Sonst tauchte bei dessen Rückkehr wieder
+    /// auf, was schon beendet war.
+    fn over_at_temp_server(&mut self, reason: Over) {
+        if let Status::Shared { .. } = self.status {
+            self.temp_server = Some(AtTempServer::Over(reason));
+            self.interrupt(|way| way == Way::TempServer);
+        } else if !self.is_over() {
+            self.over(reason);
+        }
     }
 
     fn interrupt(&mut self, is_affected: impl Fn(Way) -> bool) {
@@ -197,6 +247,10 @@ impl Share {
             self.downloads.remove(oldest);
         }
     }
+}
+
+fn after(time: WallTime, millis: u64) -> WallTime {
+    WallTime::from_unix_millis(time.as_unix_millis().saturating_add(millis))
 }
 
 pub fn millis(duration: Duration) -> u64 {
@@ -247,7 +301,7 @@ impl Shares {
     pub fn answered(&self) -> Vec<Link> {
         self.list
             .iter()
-            .filter(|share| !matches!(share.status, Status::Offering { .. }))
+            .filter(|share| !matches!(share.state(), Status::Offering { .. }))
             .map(|share| share.link)
             .collect()
     }
@@ -312,6 +366,76 @@ impl Shares {
         }
     }
 
+    /// Die Verbindung zum temporären Server ist weg, oder dieser Rechner ist es nicht
+    /// mehr selbst. Zustimmung und Ende bleiben für das nächste Mal stehen.
+    pub fn temp_server_disconnected(&mut self) {
+        for share in &mut self.list {
+            share.interrupt(|way| way == Way::TempServer);
+        }
+    }
+
+    /// Der temporäre Server lässt dieses Gerät nicht mehr herein. Damit ist dort alles
+    /// beendet, auch wenn er es später wieder annimmt.
+    pub fn refused_by_temp_server(&mut self) {
+        for share in &mut self.list {
+            if let Some(AtTempServer::Shared { .. }) = share.temp_server {
+                share.over_at_temp_server(Over::EndedByTempServer);
+            }
+        }
+    }
+
+    /// Beendet alles, auch beim Hauptserver.
+    pub fn end_all(&mut self) {
+        for share in self.list.iter_mut().filter(|share| !share.is_over()) {
+            self.to_end.push(share.link);
+            share.over(Over::EndedByTempServer);
+        }
+    }
+
+    /// Angebote für den temporären Server, ohne das, was dort schon vorbei ist.
+    pub fn for_temp_server(&self, now: WallTime) -> Vec<(Link, DeviceMessage)> {
+        let shares = self.list.iter();
+        shares
+            .filter(|share| !matches!(share.temp_server, Some(AtTempServer::Over(_))))
+            .filter_map(|share| Some((share.link, share.offer(now)?)))
+            .collect()
+    }
+
+    /// Wartet etwas auf [`Self::approve_here`]?
+    pub fn wait_for_temp_server(&self) -> bool {
+        let mut shares = self.list.iter();
+        shares.any(|share| !share.is_over() && share.temp_server.is_none())
+    }
+
+    /// Dieser Rechner ist selbst der temporäre Server und stimmt den eigenen
+    /// Tempshares zu, wenn die Person es nach ihrem Ausweis darf.
+    pub fn approve_here(&mut self, now: WallTime, may_share: bool) {
+        for share in &mut self.list {
+            if share.is_over() || share.temp_server.is_some() {
+                continue;
+            }
+            if !may_share {
+                share.over_at_temp_server(Over::Refused(Refusal::NotAllowed));
+                continue;
+            }
+            let until = match share.status {
+                Status::Shared { until } => until,
+                Status::Offering { duration } => after(now, millis(duration)),
+                Status::Over(_) => continue,
+            };
+            share.temp_server = Some(AtTempServer::Shared { until });
+        }
+    }
+
+    /// Verlängert, während dieser Rechner der temporäre Server ist.
+    pub fn extend_here(&mut self, link: Link, now: WallTime, duration: Duration) {
+        if let Some(share) = self.get_mut(link)
+            && let Some(AtTempServer::Shared { until }) = &mut share.temp_server
+        {
+            *until = after(now.max(*until), millis(duration));
+        }
+    }
+
     /// Der Server hat alles beendet, weil die Anmeldung nicht mehr gilt.
     pub fn signed_out(&mut self) {
         self.to_end.clear();
@@ -331,10 +455,8 @@ impl Shares {
         match *message {
             ServerMessage::Shared { link, remaining_ms } => {
                 if let Some(share) = self.get_mut(link) {
-                    let until = now.as_unix_millis().saturating_add(remaining_ms);
-                    share.status = Status::Shared {
-                        until: WallTime::from_unix_millis(until),
-                    };
+                    let until = after(now, remaining_ms);
+                    share.status = Status::Shared { until };
                 }
             }
             ServerMessage::Refused { link, reason } => {
@@ -348,6 +470,29 @@ impl Shares {
                 }
             }
             _ => self.apply_download(Way::Server, message),
+        }
+    }
+
+    /// Eine Nachricht vom temporären Server.
+    pub fn apply_temp_server(&mut self, message: &ServerMessage, now: WallTime) {
+        match *message {
+            ServerMessage::Shared { link, remaining_ms } => {
+                if let Some(share) = self.get_mut(link) {
+                    let until = after(now, remaining_ms);
+                    share.temp_server = Some(AtTempServer::Shared { until });
+                }
+            }
+            ServerMessage::Refused { link, reason } => {
+                if let Some(share) = self.get_mut(link) {
+                    share.over_at_temp_server(Over::Refused(reason));
+                }
+            }
+            ServerMessage::Ended { link } => {
+                if let Some(share) = self.get_mut(link) {
+                    share.over_at_temp_server(Over::EndedByTempServer);
+                }
+            }
+            _ => self.apply_download(Way::TempServer, message),
         }
     }
 
@@ -401,20 +546,26 @@ impl Shares {
         }
     }
 
-    /// Alles, was der Server erlaubt hat und das noch nicht beendet ist, auch
-    /// Abgelaufenes. Es lässt sich ja verlängern.
-    pub fn approved(&self) -> Vec<Approved> {
+    /// Alles, was dieser Rechner selbst anbieten darf und das noch nicht beendet ist,
+    /// auch Abgelaufenes. Es lässt sich ja verlängern.
+    ///
+    /// Das hat der Hauptserver erlaubt oder, mit `is_temp_server`, dieser Rechner.
+    pub fn approved(&self, is_temp_server: bool) -> Vec<Approved> {
         let approved = self.list.iter().filter_map(|share| {
-            let Status::Shared { until } = share.status else {
+            let is_approved = matches!(share.status, Status::Shared { .. });
+            let Status::Shared { until } = share.state() else {
                 return None;
             };
+            if !is_approved && !is_temp_server {
+                return None;
+            }
             let Secret { key, password } = share.secret.clone()?;
             Some(Approved {
                 link: share.link,
                 files: share.files.clone(),
                 until,
                 password: password.map(|password| DirectPassword {
-                    access: key.derive(&format!("direct access {password}")),
+                    access: key.local_access(&password),
                     password,
                 }),
             })
@@ -611,10 +762,10 @@ mod tests {
     #[test]
     fn direct_downloads_do_not_depend_on_the_server() {
         let (mut shares, link) = shares();
-        assert!(shares.approved().is_empty());
+        assert!(shares.approved(false).is_empty());
         let remaining_ms = 1_000;
         shares.apply(&ServerMessage::Shared { link, remaining_ms }, at(5));
-        let [approved] = shares.approved().try_into().ok().unwrap();
+        let [approved] = shares.approved(false).try_into().ok().unwrap();
         assert!(approved.link == link && approved.until == at(1_005));
         assert!(
             approved
@@ -650,11 +801,129 @@ mod tests {
         ] {
             shares.apply_direct(&message);
         }
-        assert_eq!(shares.approved().len(), 1);
+        assert_eq!(shares.approved(false).len(), 1);
         shares.direct_closed();
         assert!(!shares.is_loading());
         shares.apply(&ServerMessage::Ended { link }, at(0));
-        assert!(shares.approved().is_empty());
+        assert!(shares.approved(false).is_empty());
+    }
+
+    const NOW: WallTime = WallTime::from_unix_millis(1_000);
+
+    fn shared(link: Link, remaining_ms: u64) -> ServerMessage {
+        ServerMessage::Shared { link, remaining_ms }
+    }
+
+    #[test]
+    fn either_server_is_enough_and_the_later_end_counts() {
+        let (mut shares, link) = shares();
+        let state = |shares: &Shares| shares.get(link).unwrap().state();
+        assert_eq!(shares.for_temp_server(NOW).len(), 1);
+        shares.apply_temp_server(&shared(link, 600), NOW);
+        assert_eq!(state(&shares), Status::Shared { until: at(1_600) });
+        assert!(shares.answered() == [link]);
+        // Der Hauptserver bekommt nur die restliche Zeit.
+        assert_eq!(offered_time(&mut shares, 1_100), Some(500));
+        shares.apply(&shared(link, 100), at(1_100));
+        assert_eq!(state(&shares), Status::Shared { until: at(1_600) });
+        shares.apply(&shared(link, 900), at(1_100));
+        assert_eq!(state(&shares), Status::Shared { until: at(2_000) });
+        // Der temporäre Server verschwindet, der andere Weg bleibt.
+        shares.temp_server_disconnected();
+        assert_eq!(state(&shares), Status::Shared { until: at(2_000) });
+    }
+
+    #[test]
+    fn an_end_at_the_temp_server_leaves_only_what_the_main_server_approved() {
+        let ends: [fn(&mut Shares, Link); 3] = [
+            |shares, link| shares.apply_temp_server(&ServerMessage::Ended { link }, NOW),
+            |shares, link| {
+                let reason = Refusal::TooMany;
+                shares.apply_temp_server(&ServerMessage::Refused { link, reason }, NOW);
+            },
+            |shares, _| shares.refused_by_temp_server(),
+        ];
+        for end in ends {
+            let (mut only_here, link) = shares();
+            only_here.apply_temp_server(&shared(link, 600), NOW);
+            let mut both = only_here.clone();
+            end(&mut only_here, link);
+            assert!(only_here.get(link).unwrap().is_over());
+            // Auch der Hauptserver bekommt es später nicht mehr.
+            assert!(only_here.greeting(NOW).is_empty());
+
+            both.apply(&shared(link, 500), NOW);
+            end(&mut both, link);
+            let share = both.get(link).unwrap();
+            assert_eq!(share.state(), Status::Shared { until: at(1_500) });
+            assert!(matches!(share.temp_server, Some(AtTempServer::Over(_))));
+            assert!(both.for_temp_server(NOW).is_empty());
+            assert_eq!(both.greeting(NOW).len(), 1);
+        }
+    }
+
+    #[test]
+    fn what_the_temp_server_never_took_survives_its_refusal() {
+        let (mut shares, link) = shares();
+        shares.refused_by_temp_server();
+        assert!(!shares.get(link).unwrap().is_over());
+    }
+
+    #[test]
+    fn an_end_at_the_main_server_ends_it_everywhere() {
+        let (mut shares, link) = shares();
+        shares.apply_temp_server(&shared(link, 600), NOW);
+        let reason = Refusal::NotAllowed;
+        shares.apply(&ServerMessage::Refused { link, reason }, NOW);
+        assert!(shares.for_temp_server(NOW).is_empty());
+        assert!(shares.approved(true).is_empty());
+        // Eine späte Zustimmung ändert daran nichts mehr.
+        shares.apply_temp_server(&shared(link, 600), NOW);
+        assert!(shares.get(link).unwrap().is_over());
+    }
+
+    #[test]
+    fn the_temp_server_approves_its_own_shares_only_with_the_permission() {
+        let (mut allowed, link) = shares();
+        assert!(allowed.wait_for_temp_server());
+        allowed.approve_here(NOW, true);
+        assert!(!allowed.wait_for_temp_server());
+        assert_eq!(allowed.approved(true)[0].until, at(3_601_000));
+        // Ist er es nicht mehr, zählt nur der Hauptserver.
+        assert!(allowed.approved(false).is_empty());
+        allowed.extend_here(link, NOW, HOUR);
+        assert_eq!(allowed.approved(true)[0].until, at(7_201_000));
+        // Nach dem Ablauf zählt die Zeit ab jetzt.
+        allowed.extend_here(link, at(9_000_000), HOUR);
+        assert_eq!(allowed.approved(true)[0].until, at(12_600_000));
+
+        let (mut denied, link) = shares();
+        denied.approve_here(NOW, false);
+        let refused = Status::Over(Over::Refused(Refusal::NotAllowed));
+        assert_eq!(denied.get(link).unwrap().state(), refused);
+        assert!(denied.approved(true).is_empty());
+
+        // Was der Hauptserver schon erlaubt hat, läuft weiter.
+        let (mut before, link) = shares();
+        before.apply(&shared(link, 500), NOW);
+        before.approve_here(NOW, false);
+        assert_eq!(before.approved(true).len(), 1);
+        assert!(!before.wait_for_temp_server());
+    }
+
+    #[test]
+    fn ending_everything_also_reaches_the_main_server() {
+        let (mut shares, link) = shares();
+        shares.apply(&shared(link, 500), NOW);
+        shares.apply_temp_server(&shared(link, 500), NOW);
+        shares.apply_temp_server(&started(link, 1), NOW);
+        shares.end_all();
+        let share = shares.get(link).unwrap();
+        assert_eq!(share.state(), Status::Over(Over::EndedByTempServer));
+        assert!(!share.is_loading());
+        assert!(shares.greeting(NOW) == [DeviceMessage::End { link }]);
+        shares.end_all();
+        assert!(shares.greeting(NOW).is_empty());
     }
 
     #[test]

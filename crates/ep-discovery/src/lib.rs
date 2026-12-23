@@ -25,10 +25,10 @@ mod share;
 
 pub use desk::{Changes, JoinDesk, JoiningDevice};
 pub use follow::{Change, Follower};
-pub use guest::{Guest, GuestStream};
+pub use guest::{Guest, GuestStream, Permit};
 pub use handshake::{CheckError, KeyServer, check_device};
 pub use host::Host;
 pub use identity::{Identity, IdentityError};
-pub use join::{JoinFailed, PcStream, join};
+pub use join::{JoinFailed, PcStream, join, join_to_share};
 pub use mdns::{Announcer, Browser, SearchError, Sighting};
 pub use share::{accept_recipient, recipient_config};
