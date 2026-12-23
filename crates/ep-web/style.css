@@ -569,3 +569,15 @@ a.badge { min-height: 44px; padding: 10px 12px; }
 .uploads li { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
 .uploads .row-text { flex: 1 1 260px; min-width: 0; }
 .uploads progress { margin-top: 6px; }
+
+/* Fenster „Zugriff“ */
+.access, .access-part, .access-form, .link { display: grid; gap: 12px; }
+.access { gap: 24px; }
+.access .hint { padding-top: 0; }
+.access-form { justify-items: start; padding-top: 12px; }
+.access-form .field { width: 100%; }
+.access .rows .row { padding-inline: 0; }
+.link { padding: 14px 0; border-top: 1px solid var(--line); }
+.link .copy-rows > div { padding: 0; border: 0; }
+.link-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.link-actions p { flex-basis: 100%; }

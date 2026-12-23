@@ -1,5 +1,6 @@
 //! Dateien und Ordner eines Projekts.
 
+mod access_dialog;
 mod entry_dialog;
 mod uploads;
 
@@ -7,6 +8,7 @@ use ep_core::{FileContent, FileField, FileNode, History, Id, NodeKind, ProjectFi
 use ep_web_store::{app, is_desktop_app};
 use leptos::{ev, html, prelude::*, task::spawn_local};
 
+pub use access_dialog::AccessDialog;
 pub use entry_dialog::{EntryDialog, FolderDialog};
 pub use uploads::Uploads;
 use uploads::{Goal, Status, Upload};
@@ -26,6 +28,8 @@ pub enum FileDialog {
     CreateFolder(Option<Id>),
     /// Umbenennen, verschieben oder löschen.
     Edit(FileNode),
+    /// Freigaben für Personen und Links nach außen.
+    Access(FileNode),
 }
 
 /// Der Name zum Anzeigen. Er fehlt nur, solange erst ein Teil angekommen ist.
@@ -223,7 +227,10 @@ fn FolderRow(node: FileNode, inside: usize) -> impl IntoView {
                 <b>{name.clone()}</b>
                 <span>{details}</span>
             </a>
-            <div class="row-actions"><EditButton node name /></div>
+            <div class="row-actions">
+                <AccessButton node=node.clone() name=name.clone() />
+                <EditButton node name />
+            </div>
         </li>
     }
 }
@@ -274,9 +281,36 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
                     is_disabled=Signal::derive(move || !is_online.get())
                     on_files=on_version
                 />
+                <AccessButton node=node.clone() name=name.clone() />
                 <EditButton node name />
             </div>
         </li>
+    }
+}
+
+/// Ohne Server gibt es niemanden, für den man freigeben könnte.
+#[component]
+fn AccessButton(node: FileNode, name: String) -> impl IntoView {
+    let state = app_state();
+    let session = use_session();
+    let label = format!("Zugriff: {name}");
+    view! {
+        <Show when=move || session.connection.get() != Connection::NoServer>
+            <button
+                type="button"
+                class="button"
+                aria-label=label.clone()
+                on:click={
+                    let node = node.clone();
+                    move |_| {
+                        let dialog = FileDialog::Access(node.clone());
+                        state.dialog.set(Some(Dialog::Files(node.object.project, dialog)));
+                    }
+                }
+            >
+                "Zugriff"
+            </button>
+        </Show>
     }
 }
 
