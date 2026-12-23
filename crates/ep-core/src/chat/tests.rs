@@ -244,7 +244,7 @@ fn with(id: Id, permissions: &[Permission]) -> Person {
 
 #[test]
 fn seeing_an_attachment_is_not_saving_it() {
-    use AttachmentPurpose::{Save, Show};
+    use ContentPurpose::{Save, Show};
     let [plan, voice] = attachments().try_into().unwrap();
     let mut picture = plan.clone();
     picture.name = FileName::new("Foto.jpg").unwrap();

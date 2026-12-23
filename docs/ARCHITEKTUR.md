@@ -28,6 +28,7 @@
 | `ep-app` | Desktop-App mit Tauri 2. [Vorhanden](../crates/ep-app/README.md), mit und ohne Server |
 | `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten, Strom, DMX, Wiki und Chat, mit Anmeldung und Abgleich |
 | `ep-web-store` | Speichert für die Oberfläche, im Browser oder über die Desktop-App |
+| `ep-share-relay` | Seiten und Downloads beim Tempshare, für Hauptserver und Desktop-App |
 | `ep-json` | Änderungen und Entscheidungen als JSON und der Stand daraus, für den Browserspeicher und zwischen Oberfläche und Desktop-App |
 
 Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschieden am 21.12.2026, Gründe in [oberflaeche.md](entscheidungen/oberflaeche.md).
@@ -38,7 +39,7 @@ Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschie
 | --- | --- |
 | Server | `axum` auf `tokio`, Live-Meldungen über WebSocket |
 | Datenbank | SQLite über `sqlx` |
-| Desktop-App und Updates | Tauri 2 mit Updater |
+| Desktop-App und Updates | Tauri 2 mit [Updater](APP-UPDATES.md) |
 | Suche im Netz | `mdns-sd` |
 | Verschlüsselung | `rustls` |
 | Anmeldung | `openidconnect`, lokale Passwörter mit `argon2` |
@@ -112,6 +113,8 @@ Jede Datei und jeder Ordner ist ein eigenes Objekt im Verlauf. Der Inhalt ist ei
 
 **Vergleichen:** Das Erkennen der Dateiart, der Textvergleich und das Lesen von Archiven stehen in einem eigenen Paket ohne Netz und Dateizugriff. Ausgeführt wird es auf dem Gerät der Person, die entscheidet, nie auf dem Server. MVR- und GDTF-Dateien sind ZIP-Archive und lassen sich deshalb ebenso öffnen.
 
+**Seite zum Entscheiden:** Unter „Konflikte“ öffnet „Fassungen vergleichen“ alle Fassungen nebeneinander, mit Person, Zeitpunkt, Größe und Herunterladen. Texte zeigt sie mit markierten Unterschieden. Schließen ändert nichts. Der Inhalt kommt immer vom Server. Ohne Verbindung zeigt die Seite die Angaben und sagt, warum der Vergleich fehlt. Entscheiden geht auch dann. Dateien, die die App selbst anzeigt, vergleicht jeder, der sie lesen darf. Bei allen anderen braucht es dafür wie zum Herunterladen das Recht „Dateien herunterladen“. „Beide behalten“ legt eine neue Datei an und braucht deshalb „Dateien schreiben“. Fehlt eines davon, nennt die Seite es.
+
 **Audio und Video** spielt der Browser selbst ab, mit gemeinsamem Start und Sprung an dieselbe Stelle. Formate, die er nicht kennt, zeigen nur die Angaben zur Datei und das Herunterladen. Umgewandelt wird nichts.
 
 **Fremder Inhalt:**
@@ -125,7 +128,7 @@ Beide Fassungen bleiben gespeichert, mindestens solange die Frage offen ist.
 
 Entschieden am 22.12.2026:
 
-- **E11:** Neben den Fassungen gibt es „Beide behalten“. Die zweite Fassung wird eine eigene Datei.
+- **E11:** Neben den Fassungen gibt es „Beide behalten“. Die zweite Fassung wird eine eigene Datei. Der alte Name gehört weiter zur Fassung, die vorläufig gilt. Die andere liegt im selben Ordner und trägt Person und Zeitpunkt im Namen. Freigaben für einzelne Personen gelten für sie nicht mit.
 - **E12:** Löscht jemand eine Datei, die jemand anderes gleichzeitig ändert, und niemand mit dem Recht ist beteiligt, bleibt sie gelöscht. Sie liegt mit der späteren Änderung unter „Gelöschtes“ wie in einem Papierkorb und lässt sich wiederherstellen. Wer sie geändert hat, bekommt nach dem Abgleich eine Benachrichtigung. Der Hinweis steht oben in der App, bis die Person „Wiederherstellen“ oder „Verstanden“ wählt oder jemand anderes die Datei zurückholt. „Verstanden“ ist eine Änderung am gelöschten Objekt, die von der Löschung weiß. Dadurch gilt es ohne eigene Schnittstelle auf allen Geräten der Person, auch ohne Netz. Die Regel steht in `crates/ep-core/src/conflict/unseen_deletion.rs` und gilt für alle Objekte.
 - **Wer entscheidet:** Nur Admins und Personen mit dem Recht „Konflikte entscheiden“. Schreibrecht an der Datei reicht nicht.
 - **E13:** Personen mit diesem Recht entscheiden nur über Dateien, die sie sehen dürfen. Admins entscheiden über alle. Jede Datei wird einzeln entschieden, deshalb können mehrere Personen die Konflikte eines Abgleichs lösen. Ist an einem Konflikt niemand beteiligt, der über diese Datei entscheiden darf, gilt die neueste Fassung, bei einer Löschung E12.
@@ -143,9 +146,19 @@ Ein Tempshare gibt Dateien vom Originalgerät per QR-Code weiter. Der Server ist
 | Hier im Netz | Temporärer Server oder die eingetragene lokale Adresse des Hauptservers. Gibt es beides nicht, bietet die Desktop-App die Datei selbst an (E16). |
 | Über das Internet | Der Hauptserver, mit dem das Originalgerät verbunden ist |
 
-Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Der lokale Code enthält die aktuelle IP-Adresse und erneuert sich, wenn sie sich ändert. Beim Hauptserver ist es stattdessen die Adresse, die ein Admin einträgt, siehe [server.md](server.md#adresse-im-lokalen-netz).
+Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Beide Codes führen zu demselben Tempshare und gelten unabhängig voneinander. Der lokale Code enthält die aktuelle IP-Adresse und erneuert sich, wenn sie sich ändert. Beim Hauptserver ist es stattdessen die Adresse, die ein Admin einträgt, siehe [server.md](server.md#adresse-im-lokalen-netz).
 
 **Desktop-App:** Sie liest jedes Stück direkt von der Festplatte und nur aus Dateien, die die Person im Fenster des Systems ausgewählt hat. Die Oberfläche kennt weder deren Ort noch den Schlüssel. Beim Schließen fragt die App, ob sie im Hintergrund weiter teilen soll, und beendet sich dort nach dem Ablauf von selbst. Nach dem Beenden der App gelten ihre Links nicht mehr.
+
+**Über den temporären Server:** Er reicht Dateien genauso durch wie der Hauptserver, auch ganz ohne Internet. Den Ablauf beschreibt [TEMPORAERER-SERVER.md](TEMPORAERER-SERVER.md#dateien-kurz-teilen).
+
+**Direkt aus der App:** Gibt es im lokalen Netz keinen Server, öffnet die Desktop-App selbst einen Zugang, meist auf Port 8481. Das gilt auch, wenn die Adresse des Servers nur auf diesem Rechner stimmt.
+
+- Er ist nur offen, solange ein Tempshare läuft. Erreichbar sind allein dessen Seite und Dateien. Nach dem Ablauf werden laufende Downloads noch fertig.
+- Ob geteilt werden darf und bis wann, entscheidet weiterhin der Hauptserver. Jeder Tempshare braucht deshalb zuerst seine Zustimmung. Fällt er danach aus, geht der direkte Code bis zum Ablauf weiter. Entzieht er das Recht in dieser Zeit, erfährt es die App erst, wenn er wieder da ist.
+- Bei mehreren Netzwerkkarten steht die vorn, über die der Rechner ins Internet geht. VPN und virtuelle Netze stehen hinten. Die Person kann eine andere wählen.
+- Ob eine Firewall blockiert, kann die App nicht sicher feststellen. Der Hinweis dazu steht da, bis ein anderes Gerät durchgekommen ist.
+- Seite, Downloads und Bremse für Passwörter kommen aus `crates/ep-share-relay`, das auch der Hauptserver benutzt.
 
 **Zugang:** Der Link enthält ein zufälliges Geheimnis mit mindestens 128 Bit, dazu auf Wunsch ein Passwort. Er öffnet nur diese Dateien und gibt am temporären Server sonst keinen Zugriff. Die Seite dahinter zeigt Name, Größe, Absender und eine [Vorschau](server.md#vorschau). Bilder und Videos holt erst der Browser dazu, damit Link-Vorschauen in Messengern nichts laden.
 
@@ -157,7 +170,7 @@ Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Der lokale Code
 | Originalgerät ist weg | 60 Sekunden warten, dann die Verbindung abbrechen. Der Download darf nie wie fertig aussehen. |
 | Datei ändert sich | Abbrechen und auf beiden Seiten melden, nie alte und neue Teile mischen |
 
-**Grenzen im Browser:** Am temporären Server gibt es kein HTTPS. Service Worker, Bildschirm wach halten, Speichern über die File System API und Web Crypto fehlen dort. Senden geht deshalb nur bei offener Seite, Empfangen als normaler Download. Die Übertragung ist dort nicht verschlüsselt, und die Oberfläche sagt das. Zwischen zwei Apps ist sie verschlüsselt.
+**Grenzen im Browser:** Am temporären Server und direkt aus der App gibt es kein HTTPS. Service Worker, Bildschirm wach halten, Speichern über die File System API und Web Crypto fehlen dort. Senden geht deshalb nur bei offener Seite, Empfangen als normaler Download. Die Übertragung ist dort nicht verschlüsselt, und die Oberfläche sagt das. Zwischen zwei Apps ist sie verschlüsselt.
 
 **Löschen beim Empfänger:** Einen Download aus dem Browser kann niemand zurückholen. Nur die Desktop-App löscht ihre eigene Kopie auf Wunsch nach einer einstellbaren Zeit.
 
@@ -194,7 +207,7 @@ Entschieden am 22.12.2026:
 - Jeder Bereich hat ein Recht zum Lesen und eins zum Schreiben: Projekte (mit Packliste, Strom, DMX und Checkliste), Dateien, Material, Wiki, Projekt-Chat und Direktnachrichten. Keins schließt das andere ein. Neue Konten haben keins davon.
 - **Nur schreiben** heißt: Der Server schickt aus dem Bereich nichts, auch nicht das Eigene. Sobald er einen eigenen Eintrag bestätigt, löscht ihn das Gerät. Was noch wartet oder abgelehnt wurde, bleibt auf dem Gerät sichtbar.
 - **Dateien** sieht, wer „Dateien lesen“ hat und für wen sie freigegeben sind. „Alle Dateien lesen“ erspart die Freigabe, gilt aber nur zusammen mit „Dateien lesen“. Wer Dateien nur schreiben darf, kann neue anlegen, aber keine vorhandene ändern, denn dafür müsste er sie sehen. Zum Anlegen gehört, was an der eigenen neuen Datei noch fehlt, also Name und Ordner.
-- **Dateien herunterladen** ist ein eigenes Recht und gilt auch für Dateien im Chat. Ohne es gibt der Server nur heraus, was die Oberfläche selbst anzeigt: Bilder und Sprachnachrichten. Ganz verhindern lässt sich das Speichern nicht. Was ein Gerät anzeigt, hat es auch bekommen, und einen Bildschirm kann jeder abfotografieren.
+- **Dateien herunterladen** ist ein eigenes Recht und gilt auch für Dateien im Chat. Ohne es gibt der Server nur heraus, was die Oberfläche selbst anzeigt: Bilder, Videos und Tonaufnahmen, im Projekt auch PDF und Texte. Bei Dateien im Projekt muss auch der Anfang des Inhalts zur Endung passen, sonst genügte Umbenennen. Ganz verhindern lässt sich das Speichern nicht. Was ein Gerät anzeigt, hat es auch bekommen, und einen Bildschirm kann jeder abfotografieren.
 - **Konflikte** entscheidet nur, wer den Bereich auch lesen darf.
 - Admins dürfen alles. Nur fremde Direktnachrichten sehen auch sie nicht.
 - Die Regeln stehen in `permission.rs` in `ep-core`. Dass kein Recht zu lesen eins zu schreiben ersetzt und umgekehrt, ist dort mit Kani bewiesen.

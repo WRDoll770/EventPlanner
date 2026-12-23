@@ -2,14 +2,19 @@
 //!
 //! Sie laufen über eine Verbindung, bei der beide Seiten ihren Schlüssel schon
 //! bewiesen haben, siehe `ep-discovery`. Nach [`Answer::Accepted`] gehört die
-//! Verbindung dem Abgleich.
+//! Verbindung dem Abgleich oder dem Teilen, siehe [`Purpose`].
 
 use serde::{Deserialize, Serialize};
 
 use crate::{SignedPass, Unreadable, message::to_json};
 
 /// Diese Versionen versteht das Programm, die neueste zuletzt.
-pub const VERSIONS: &[u32] = &[1];
+///
+/// - 2: [`Purpose`]
+pub const VERSIONS: &[u32] = &[1, 2];
+/// Ein älterer PC hielte eine Verbindung zum Teilen für einen Abgleich. Deshalb nennt
+/// das Gerät dafür nur diese Versionen.
+pub const SHARE_VERSIONS: &[u32] = &[2];
 
 /// So groß darf eine Nachricht höchstens sein. Der Ausweis nennt alle Projekte des
 /// temporären Servers, davon passen einige Tausend hinein.
@@ -23,6 +28,31 @@ pub struct Hello {
     /// Möchte die Person beitreten? Sonst kommt das Gerät nur herein, wenn es schon
     /// angenommen ist oder seine Anfrage noch offen ist.
     pub ask: bool,
+    /// Ältere Programme kennen nur den Abgleich und lassen das weg.
+    #[serde(default, skip_serializing_if = "Purpose::is_sync")]
+    pub purpose: Purpose,
+}
+
+/// Wofür die Verbindung nach der Annahme da ist.
+///
+/// Dateien laufen getrennt vom Abgleich, sonst hielten sie ihn auf.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    #[default]
+    Sync,
+    /// Danach folgt ein WebSocket mit den Nachrichten aus [`crate::temp_share`].
+    TempShare,
+    /// Von einer neueren Version.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Purpose {
+    #[expect(clippy::trivially_copy_pass_by_ref, reason = "So ruft es serde auf")]
+    const fn is_sync(&self) -> bool {
+        matches!(self, Self::Sync)
+    }
 }
 
 /// Was der temporäre Server antwortet. Auf [`Answer::Waiting`] folgen weitere, nach
@@ -86,10 +116,21 @@ mod tests {
                 signature: Signature::from_bytes([0xab, 0xcd]),
             },
             ask: true,
+            purpose: Purpose::Sync,
         };
         let json = r#"{"versions":[1],"pass":{"content":"{}","signature":"abcd"},"ask":true}"#;
         assert_eq!(hello.to_json(), json);
         assert_eq!(Hello::from_json(json.as_bytes()).unwrap(), hello);
+        let hello = Hello {
+            purpose: Purpose::TempShare,
+            ..hello
+        };
+        let json = json.replace("true}", r#"true,"purpose":"temp_share"}"#);
+        assert_eq!(hello.to_json(), json);
+        assert_eq!(Hello::from_json(json.as_bytes()).unwrap(), hello);
+        let newer = json.replace("temp_share", "video");
+        let newer = Hello::from_json(newer.as_bytes()).unwrap();
+        assert_eq!(newer.purpose, Purpose::Unknown);
 
         for (answer, json) in [
             (Answer::Waiting, r#"{"answer":"waiting"}"#),

@@ -5,7 +5,7 @@ use axum::{
 };
 use ep_core::Id;
 use ep_store::{AppPassword, ContentHash, FileLimits, FileStore};
-use ep_sync::{PassRequest, SecretKey, client::device_key, temp_share};
+use ep_sync::{PassRequest, SecretKey, app_update, client::device_key, temp_share};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -295,6 +295,8 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         | "/caldav"
         | "/caldav/"
         | "/caldav/{*path}"
+        | "/api/calendar-link"
+        | "/calendar/{file}"
         | temp_share::PATH
         | "/s/{link}"
         | "/s/{link}/{file}"
@@ -343,9 +345,12 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         // Eine leere Datei.
         "/api/files/upload" => json!({ "hash": ContentHash::of(b"").to_string(), "size": 0 }),
         "/api/files/content" | "/api/chat/content" | "/api/models/content" => Value::Null,
-        "/api/accounts/permission-log" | "/api/backups" | "/api/people" | version::PATH => {
-            Value::Null
-        }
+        "/api/accounts/permission-log"
+        | "/api/backups"
+        | "/api/people"
+        | version::PATH
+        | app_update::PATH
+        | "/api/app-update/{file}" => Value::Null,
         "/api/backups/drive"
         | "/api/backups/drive/connect"
         | "/api/backups/drive/upload"
@@ -495,6 +500,8 @@ async fn no_endpoint_makes_an_admin() {
             "/s/{link}/{file}",
             // Der Code dafür gilt nur einmal, siehe `tests/failover.rs`.
             "/api/session/handover/accept",
+            // Diesen Link gibt es nicht, siehe `auth/calendar_link.rs`.
+            "/calendar/{file}",
             // Diesen Link gibt es nicht, siehe `tests/file_links.rs`.
             "/f/{link}",
             "/f/{link}/{entry}",
@@ -515,6 +522,8 @@ async fn no_endpoint_makes_an_admin() {
             "/api/oidc/settings/test",
             "/api/oidc/settings/test-login",
             "/api/oidc/settings/activate",
+            // Dieser Server hat keine Pakete, siehe `tests/app_updates.rs`.
+            "/api/app-update/{file}",
             // Dieser Server hat keine Backups, siehe `backup/drive/tests.rs`.
             "/api/backups/drive/client",
             "/api/backups/drive/connect",

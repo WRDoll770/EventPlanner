@@ -57,6 +57,8 @@ pub enum Dialog {
     SignOut,
     /// Lokale Projekte für den Server auswählen, nur in der Desktop-App.
     HandOver,
+    /// Installiert ein Update, nur in der Desktop-App.
+    AppUpdate,
 }
 
 /// Was gelöscht werden soll, so wie die Person es gesehen hat.

@@ -57,7 +57,7 @@ npm test
 - `src/access.rs` zeigt Einrichtung und Anmeldung, `src/session.rs` weiß, wer angemeldet und ob der Server erreichbar ist.
 - `src/servers.rs` wählt zwischen den beiden Hauptservern und nimmt die Anmeldung mit, siehe [Wechsel auf den Geräten](../../docs/ZWEITER-SERVER.md#wechsel-auf-den-geräten).
 - `src/sync.rs` gleicht mit dem Hauptserver ab, `src/refused.rs` zeigt, was er abgelehnt hat.
-- `src/temp_share/` teilt Dateien kurz, siehe [Tempshare](../../docs/server.md#tempshare). Den Stand führt `ep-sync` ohne Netz und Uhr, `connection.rs` liest dem Server die Dateien vor. In der Desktop-App macht das die App, und `desktop.rs` zeigt nur ihren Stand. Der QR-Code entsteht im Browser. Welche Adresse in welchem der beiden Codes steht, entscheidet `place.rs`.
+- `src/temp_share/` teilt Dateien kurz, siehe [Tempshare](../../docs/server.md#tempshare). Den Stand führt `ep-sync` ohne Netz und Uhr, `connection.rs` liest dem Server die Dateien vor. In der Desktop-App macht das die App, und `desktop.rs` zeigt nur ihren Stand. Der QR-Code entsteht im Browser. Welche Adresse in welchem der beiden Codes steht, entscheidet `Ways` in `ep-sync`.
 - `src/temp_server/` legt den PC fest, der ohne Hauptserver einspringt. In der Desktop-App lässt man dort Geräte und Browser herein und findet die Adresse für Browser. Was die App gerade tut, kommt über `src/desktop.rs`.
 - `src/lan_page.rs` ersetzt alles andere, wenn die Seite von einem temporären Server stammt. Browser lesen dort nur mit, und die Seite speichert nichts.
 - `src/backup_hint.rs` warnt Admins, wenn es keine guten Backups des Servers gibt.
@@ -68,6 +68,8 @@ npm test
 - `src/transfer.rs` lädt eine Datei in Teilen hoch und kennt den Chat nicht. `src/outgoing.rs` schickt damit Nachrichten mit Dateien ab. Bis dahin liegen sie in einer eigenen Datenbank des Browsers, auch in der Desktop-App.
 - `src/markdown.rs` zeigt den Text des Wikis an. Er gilt als fremd, darum entsteht daraus nie HTML als Text. Bitte dort kein `inner_html` einbauen.
 - `model-viewer/` zeigt 3D-Modelle und den DMX-Plan in 3D und ist JavaScript, weil es auf [three.js](https://threejs.org) aufbaut. Gebaut liegt es in `assets/`, darum braucht `trunk build` kein Node. Nach einer Änderung in `model-viewer/src` dort `npm ci && npm run build` ausführen und alles zusammen einchecken.
+- `src/file_view.rs` zeigt Bilder, PDF und Texte aus einem Projekt. Welche Dateien das sind, entscheidet `ep-core`.
+- `pdf-viewer/` zeichnet PDF mit [PDF.js](https://mozilla.github.io/pdf.js/), weil Handys und die Desktop-App unter Linux PDF nicht selbst in einer Seite zeigen. Gebaut wird es wie `model-viewer/`. Ohne Netz ist es nicht dabei, denn die Dateien fehlen dann auch.
 - `src/shared_model.rs` lädt gewählte Modelle (`.glb`) für alle zum Server und holt das gemeinsame. Name, Prüfsumme, Startpunkt und Ausrichtung stehen am Projekt im Verlauf, die Regeln dazu in `ep-core`. Den Inhalt hält `ep-web-store` getrennt davon: das eigene Modell, bis es beim Server ist, und das zuletzt geladene gemeinsame für das Öffnen ohne Netz. Ohne Hauptserver bleibt ein Modell in diesem Browser. In der Desktop-App gibt es Modelle noch nicht.
 - `sw.js` lässt die Seite ohne Netz starten. Browser verlangen dafür HTTPS oder `localhost`.
 - Die Schrift Archivo liegt in `assets/` und steht unter der [SIL Open Font License](assets/archivo-LICENSE.txt).

@@ -7,7 +7,7 @@ use ep_core::{Date, FileNode, Id, NodeKind, ObjectRef, Permission, WallTime};
 use ep_web_store::Absence;
 use leptos::{ev, prelude::*, task::spawn_local};
 
-use super::{read, shown_name};
+use super::{is_known_to_server, read, shown_name};
 use crate::{
     api::{
         ApiError,
@@ -112,8 +112,10 @@ pub fn AccessDialog(node: FileNode) -> impl IntoView {
         is_busy: RwSignal::new(false),
     };
     let is_online = Memo::new(move |_| session.connection.get() == Connection::Online);
+    let is_known = is_known_to_server(&node);
     Effect::new(move || {
-        if is_online.get() {
+        // Vorher hieße es, die Datei gäbe es nicht.
+        if is_known.get() {
             access.problem.set(None);
             spawn_local(access.load());
         }
@@ -133,20 +135,29 @@ pub fn AccessDialog(node: FileNode) -> impl IntoView {
             <div class="access">
                 <p>{what}</p>
                 <p role="alert" class="problem">{access.problem}</p>
-                {move || match (is_online.get(), is_loaded.get()) {
-                    (false, _) => view! {
+                {move || match (is_online.get(), is_known.get(), is_loaded.get()) {
+                    (false, _, _) => view! {
                         <p role="status">
                             "Wer Zugriff hat, weiß nur der Server. Zum Ansehen und Freigeben brauchst du eine Verbindung zu ihm."
                         </p>
                     }
                         .into_any(),
-                    (true, false) => view! {
+                    (true, false, _) => view! {
+                        <p role="status">
+                            {match node.kind {
+                                NodeKind::Folder => "Das geht, sobald der Ordner beim Server ist.",
+                                NodeKind::File(_) => "Das geht, sobald die Datei beim Server ist.",
+                            }}
+                        </p>
+                    }
+                        .into_any(),
+                    (true, true, false) => view! {
                         <p role="status" class="soft">
                             {move || access.problem.read().is_none().then_some("Wird geladen …")}
                         </p>
                     }
                         .into_any(),
-                    (true, true) => view! {
+                    (true, true, true) => view! {
                         <WriteHint />
                         <PeopleSection access />
                         <LinkSection access form />

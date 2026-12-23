@@ -1,11 +1,12 @@
 //! Verbindung zum Viewer in `model-viewer/`. Den Plan in 3D zeigt `dmx/space.rs`.
 
 use ep_web_store::Start;
-use js_sys::{ArrayBuffer, Function, Object, Promise, Reflect};
+use js_sys::{ArrayBuffer, Function, Object, Reflect};
 use leptos::prelude::*;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use wasm_bindgen_futures::JsFuture;
-use web_sys::{HtmlElement, HtmlMetaElement, HtmlScriptElement};
+use web_sys::{HtmlElement, HtmlMetaElement};
+
+use crate::browser::run_script;
 
 /// So heißt der Viewer im Fenster, siehe `model-viewer/build.mjs`.
 const GLOBAL: &str = "modelViewer";
@@ -65,19 +66,7 @@ pub async fn library() -> Result<JsValue, JsValue> {
         .ok_or("Der Name des Viewers fehlt in index.html")?
         .unchecked_into::<HtmlMetaElement>()
         .content();
-    let script: HtmlScriptElement = document().create_element("script")?.unchecked_into();
-    script.set_src(&address);
-    let done = Promise::new(&mut |resolve, reject| {
-        script.set_onload(Some(&resolve));
-        script.set_onerror(Some(&reject));
-    });
-    document()
-        .head()
-        .ok_or("Die Seite hat keinen Kopf")?
-        .append_child(&script)?;
-    let result = JsFuture::from(done).await;
-    script.remove();
-    result?;
+    run_script(&address, "").await?;
     Reflect::get(&window, &GLOBAL.into())
 }
 

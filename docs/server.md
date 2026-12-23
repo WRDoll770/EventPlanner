@@ -36,6 +36,8 @@ docker build --build-arg EP_COMMIT=$(git rev-parse HEAD) --tag event-planner-ser
 
 Der Server nennt Version und Commit bei jedem Start im Protokoll. App und Website zeigen unten in der Seitenleiste ihre eigene Version. Ein Klick darauf zeigt daneben die Version des verbundenen Servers und kopiert beides für Fehlerberichte.
 
+Damit sich auch die Desktop-Apps von diesem Server aktualisieren, brauchst du ihre Pakete, siehe [APP-UPDATES.md](APP-UPDATES.md).
+
 Der Server nennt seine Version nur Angemeldeten. Die Dateien der Website kann aber jeder laden, der die Adresse erreicht, und in ihnen steht der Commit der Website.
 
 ## Einrichten
@@ -69,6 +71,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `POST /api/session/handover/accept` | `code` | alle | löst ihn einmal und höchstens 60 Sekunden lang ein und setzt das Cookie derselben Sitzung |
 | `PUT /api/password` | `current_password`, `new_password` | Angemeldete | ändert das eigene Passwort und meldet alle anderen Geräte ab |
 | `GET /api/version` | | Angemeldete | zeigt Version und Commit des Servers (`version`, `commit`). `commit` ist `null`, wenn er beim Bauen nicht bekannt war |
+| `GET /api/app-update` | | Angemeldete | zeigt das [Update der Desktop-App](APP-UPDATES.md), das der Server anbietet |
 | `GET /api/people` | | Angemeldete | zeigt Kennung und Namen aller Konten und ob sie gesperrt (`is_blocked`) oder gelöscht (`is_deleted`) sind, aber keine Rechte |
 | `POST /api/accounts` | `name`, `password`, auf Wunsch `is_temporary` | Admin | legt ein Konto ohne Rechte an |
 | `GET /api/accounts` | | Admin | zeigt alle Konten, siehe [Nutzer verwalten](#nutzer-verwalten) |
@@ -93,7 +96,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /f/<Geheimnis>/<Kennung>` | auf Wunsch `?show=true`, `Range` und `If-Range` | alle mit dem Link | lädt eine Datei oder öffnet einen Ordner darin. Mit `show` [zeigt](#vorschau) der Browser die Datei |
 | `POST /api/files/upload` | `hash`, `size` | „Projekte schreiben“ oder ein Recht, Dateien oder Nachrichten zu schreiben, Admins immer | beginnt das [Hochladen](#dateien-hoch--und-herunterladen) oder sagt, wo es weitergeht |
 | `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | „Projekte schreiben“ oder ein Recht, Dateien oder Nachrichten zu schreiben, Admins immer | lädt den nächsten Teil hoch |
-| `GET /api/files/content` | `?project=…&entry=…` | wer die Datei sieht und „Dateien herunterladen“ hat | lädt die geltende Fassung herunter, auch in Teilen. Mit `version` ist es [eine bestimmte](#dateien-hoch--und-herunterladen) |
+| `GET /api/files/content` | `?project=…&entry=…`, auf Wunsch `&show=true` | wer die Datei sieht und „Dateien herunterladen“ hat | lädt die geltende Fassung herunter, auch in Teilen. Mit `version` ist es [eine bestimmte](#dateien-hoch--und-herunterladen). Mit `show` genügt es bei Bildern, Videos, Tonaufnahmen, PDF und Texten, die Datei zu sehen |
 | `GET /api/chat/content` | `?message=…&attachment=…`, auf Wunsch `&show=true` | wer die Nachricht lesen darf und „Dateien herunterladen“ hat | lädt eine Datei aus dem Chat, gezählt ab 0. Mit `show` genügt es bei Bildern, Videos und Tonaufnahmen, die Nachricht lesen zu dürfen |
 | `GET /api/models/content` | `?project=…&hash=…` | „Projekte lesen“ | lädt das [3D-Modell](#dateien-hoch--und-herunterladen) eines Projekts, auch in Teilen |
 | `PUT /api/chat/state` | auf Wunsch `known` und `state` mit `read` und `muted` | Angemeldete, nur für sich selbst | gleicht zwischen den eigenen Geräten ab, was gelesen und was stumm ist. Mit `state` ergänzt das Gerät eigene Angaben, `known` ist die Version, die es schon hat |
@@ -110,6 +113,10 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `POST /api/app-passwords` | `label` | Angemeldete | legt ein App-Passwort für den [Kalender](KALENDER.md) an |
 | `GET /api/app-passwords` | | Angemeldete | zeigt die eigenen App-Passwörter, aber nicht das Passwort selbst |
 | `DELETE /api/app-passwords/<Benutzername>` | | Angemeldete | widerruft ein eigenes App-Passwort |
+| `GET /api/calendar-link` | | Angemeldete | zeigt, seit wann es den eigenen [Link zum Abonnieren](KALENDER.md#über-einen-link-abonnieren) gibt, aber nicht den Link selbst |
+| `POST /api/calendar-link` | | Angemeldete | legt ihn an oder erneuert ihn und nennt ihn dieses eine Mal |
+| `DELETE /api/calendar-link` | | Angemeldete | schaltet ihn ab |
+| `GET /calendar/<Geheimnis>.ics` | | alle mit dem Link | liefert den Kalender |
 | `GET /api/temp-shares` | WebSocket, siehe [Tempshare](#tempshare) | Angemeldete mit „Kurz teilen“ | meldet ein Gerät an, das Dateien kurz weitergibt |
 | `GET /s/<Geheimnis>` | | alle mit dem Link | zeigt die geteilten Dateien |
 | `POST /s/<Geheimnis>` | Formular mit `password` | alle mit dem Link | prüft das Passwort und setzt dafür ein Cookie |
@@ -188,8 +195,8 @@ Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt 16 Rechte. 
 - **Ein temporäres Passwort** (`is_temporary: true`) muss die Person nach der Anmeldung durch ein anderes ersetzen. Vorher lehnt der Server mit `403` alles ab, außer `GET /api/session`, `PUT /api/password` und dem Abmelden. Das gilt beim Anlegen und beim Zurücksetzen.
 - **Rechte gelten sofort**, auch auf Geräten, die gerade verbunden sind. Änderungen, die ein Gerät ohne Verbindung gemacht hat, prüft der Server erst beim Abgleich. Fehlt das Recht dann, lehnt er sie ab.
 - **Admins** dürfen auch ohne Einzelrechte alles. `is_admin` lässt sich nur ansehen, nicht ändern.
-- **Eine Sperre** meldet alle Geräte des Kontos ab und trennt sie sofort. Rechte und Daten bleiben erhalten. Nach dem Entsperren muss sich die Person neu anmelden. Der lokale Admin lässt sich nicht sperren. App-Passwörter für den Kalender gelten währenddessen auch nicht. Konten aus Keycloak sperrst du in Keycloak.
-- **Gelöschte Konten** werden überall abgemeldet und verlieren Anmeldung, Rechte, Dateifreigaben und App-Passwörter. Ihre Einträge bleiben, im Verlauf und im Protokoll auch der Name. Der Name ist danach wieder frei. Was ein Gerät noch nicht abgeglichen hat, nimmt der Server nicht mehr an. Rückgängig machen lässt sich das nicht. Wer sich über Keycloak anmeldet, muss auch dort gelöscht oder gesperrt werden, sonst entsteht bei der nächsten Anmeldung wieder ein Konto ohne Rechte.
+- **Eine Sperre** meldet alle Geräte des Kontos ab und trennt sie sofort. Rechte und Daten bleiben erhalten. Nach dem Entsperren muss sich die Person neu anmelden. Der lokale Admin lässt sich nicht sperren. App-Passwörter und Link für den Kalender gelten währenddessen auch nicht. Konten aus Keycloak sperrst du in Keycloak.
+- **Gelöschte Konten** werden überall abgemeldet und verlieren Anmeldung, Rechte, Dateifreigaben, App-Passwörter und den Kalender-Link. Ihre Einträge bleiben, im Verlauf und im Protokoll auch der Name. Der Name ist danach wieder frei. Was ein Gerät noch nicht abgeglichen hat, nimmt der Server nicht mehr an. Rückgängig machen lässt sich das nicht. Wer sich über Keycloak anmeldet, muss auch dort gelöscht oder gesperrt werden, sonst entsteht bei der nächsten Anmeldung wieder ein Konto ohne Rechte.
 - **Das Protokoll** zeigt die neuesten 100 Änderungen zuerst. Ältere kommen mit `?before=` und der kleinsten `number` der letzten Antwort. `changed_at` zählt Millisekunden seit 1970. Sperren stehen nicht darin.
 
 ## Dateien hoch- und herunterladen
@@ -223,6 +230,8 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 **Wer darf einen Inhalt verwenden?** Wer ihn in den letzten sieben Tagen selbst hochgeladen hat oder schon in einer anderen Datei sehen darf. Dasselbe gilt für 3D-Modelle, die jemand einem Projekt gegeben hat. Die Prüfsumme allein genügt nicht. Liegt ein Inhalt schon auf dem Server, ohne dass die Person ihn sehen darf, erfährt sie das nicht und lädt ihn ganz normal hoch. Gespeichert wird er trotzdem nur einmal.
 
 **Herunterladen:** Der Server prüft den Zugriff bei jeder Anfrage. Mit `Range` und `If-Range` geht ein abgebrochener Download weiter. Gibt es inzwischen eine neue Fassung, beginnt er von vorn. Endet der Zugriff während einer laufenden Übertragung, läuft diese noch zu Ende. Der Browser speichert die Datei immer und zeigt sie nie an, auch keine HTML- oder SVG-Datei. Ein Skript darin hätte sonst die Rechte der angemeldeten Person.
+
+**Ansehen:** Zum Anzeigen hängt die App `&show=true` an. Dann genügt es, die Datei zu sehen, „Dateien herunterladen“ ist nicht nötig. Das gilt nur für Bilder, Videos, Tonaufnahmen, PDF und Texte, die der Event Planner selbst zeigt. Der Server prüft dafür Endung und Anfang des Inhalts, ein umbenanntes Archiv gibt er nicht heraus. Für alles andere gelten dieselben Regeln wie beim Herunterladen. Welche Endungen das sind, steht in `preview.rs` in `ep-core`. Das geht auch zusammen mit `version`.
 
 **Eine bestimmte Fassung:** Mit `&version=…` kommt die Fassung aus dieser Änderung, zum Beispiel vor einer Entscheidung über zwei Fassungen. Die Kennung der Änderung kennt die App aus dem Verlauf, siehe `FileVersion::all`. Der Dateiname nennt Person und Zeitpunkt: `Plan (Kim, 2026-12-22 15.03.09).pdf`. Mit `&zone=Europe/Berlin` steht dort die Uhrzeit dieser Zeitzone, sonst UTC mit dem Zusatz „UTC“. Das geht auch bei einer gelöschten Datei, für alle, die sie zuletzt sehen durften. „Dateien herunterladen“ ist auch hier nötig. Wer die Datei nicht sehen darf, dem antwortet der Server genauso wie bei einer Fassung, die es nicht gibt.
 
@@ -420,7 +429,7 @@ Auf der Anmeldeseite erscheint dann zusätzlich „Mit dem Konto deines Teams an
 - **Lokale Konten** bleiben getrennt, auch bei gleichem Namen oder gleicher E-Mail. Sie funktionieren weiter, wenn Keycloak ausfällt.
 - **Mehrere Adressen:** Trag alle Rücksprungadressen ein, auch in Keycloak. Der Server nimmt die, unter der er gerade aufgerufen wird. Dafür muss der Proxy die Angabe `Host` weitergeben, bei nginx mit `proxy_set_header Host $host;`.
 - **Zwei Hauptserver:** Beide bekommen dieselben Werte und brauchen eine eigene Rücksprungadresse. Wer sich an beiden anmeldet, hat dort dieselbe Kennung.
-- **Abmelden** beendet nur die Sitzung im Event Planner, nicht die bei Keycloak. Das gespeicherte Token löscht der Server dabei. Nur wenn die Person App-Passwörter für den Kalender hat, behält er das letzte, um [weiter nachzufragen](KALENDER.md#konten-aus-keycloak).
+- **Abmelden** beendet nur die Sitzung im Event Planner, nicht die bei Keycloak. Das gespeicherte Token löscht der Server dabei. Nur wenn die Person App-Passwörter oder einen Link für den Kalender hat, behält er das letzte, um [weiter nachzufragen](KALENDER.md#konten-aus-keycloak).
 - Ändert sich die Adresse des Anbieters, gelten alle als neue Personen und bekommen neue Konten.
 
 ### Desktop-App und Keycloak
@@ -521,6 +530,15 @@ Auch die [Links nach außen](#links-nach-außen) unter `/f/` gehören nicht in d
 
 ```nginx
 location /f/ {
+    proxy_pass http://127.0.0.1:8080;
+    access_log off;
+}
+```
+
+Dasselbe gilt für den [Link zum Abonnieren des Kalenders](KALENDER.md#über-einen-link-abonnieren) unter `/calendar/`. Er gilt, bis die Person ihn erneuert oder abschaltet:
+
+```nginx
+location /calendar/ {
     proxy_pass http://127.0.0.1:8080;
     access_log off;
 }

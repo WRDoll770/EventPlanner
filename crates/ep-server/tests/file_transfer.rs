@@ -161,6 +161,11 @@ impl<'a> Client<'a> {
         self.send(&format!("GET {path}"), "", b"").await
     }
 
+    async fn show(&self, entry: Id, headers: &str) -> Reply {
+        let request = format!("GET /api/files/content?project={PROJECT}&entry={entry}&show=true");
+        self.send(&request, headers, b"").await
+    }
+
     async fn request_download(&self, method: &str, entry: Id, headers: &str) -> Reply {
         let request = format!("{method} /api/files/content?project={PROJECT}&entry={entry}");
         self.send(&request, headers, b"").await
@@ -705,6 +710,16 @@ async fn hidden_versions_look_like_missing_ones() {
     let reply = alex.download_version(PLAN, version, "").await;
     assert_eq!(reply.status, 403);
     assert!(!reply.head.contains("Geheim"));
+    // „Geheim.pdf“ ist gar kein PDF, darum hilft auch Ansehen nicht.
+    let reply = alex.download_version(PLAN, version, "&show=true").await;
+    assert_eq!(reply.status, 403);
+    let pdf = kim.upload(b"%PDF-1.7 zweite").await;
+    add_file(&kims, PLAN, "Geheim.pdf", pdf).await;
+    let second = versions(&kims, PLAN).await[0].change;
+    let reply = alex.download_version(PLAN, second, "").await;
+    assert_eq!(reply.status, 403);
+    let reply = alex.download_version(PLAN, second, "&show=true").await;
+    assert_eq!(reply.body, b"%PDF-1.7 zweite");
     server.allow(EDIT).await;
     share_plan(&server, false).await;
     check_hidden().await;
@@ -1066,4 +1081,74 @@ async fn reading_a_file_does_not_allow_downloading_it() {
     assert_eq!(alex.download(PLAN, "").await.status, 403);
     server.allow(&[Permission::DownloadFiles]).await;
     assert_eq!(alex.download(PLAN, "").await.status, 404);
+}
+
+#[tokio::test]
+async fn seeing_a_file_is_enough_to_show_it() {
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nBildpunkte";
+    const ZIP: &[u8] = b"PK\x03\x04\x14\0\0\0Showfile";
+    const HTML: &[u8] = b"<script>1</script>";
+    let server = Server::start(&[Permission::ReadFiles]).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let kims = device(&server, KIM).await;
+    server.allow(&[Permission::ReadFiles]).await;
+    let first = kim.upload(ZIP).await;
+    add_file(&kims, PLAN, "Alles.zip", first).await;
+    share_plan(&server, true).await;
+
+    let text = "text/plain; charset=utf-8";
+    for (name, bytes, kind) in [
+        ("Foto.png", PNG, Some("image/png")),
+        ("Probe.webm", b"\x1a\x45\xdf\xa3Film", Some("video/webm")),
+        ("Ansage.mp3", b"ID3\x04\0Ton", Some("audio/mpeg")),
+        ("Plan.pdf", b"%PDF-1.7 Plan", Some("application/pdf")),
+        ("Patch.csv", b"Kanal;1", Some(text)),
+        // Direkt geöffnet wird daraus trotzdem keine Seite.
+        ("Seite.txt", HTML, Some(text)),
+        ("Alles.zip", ZIP, None),
+        ("Seite.html", HTML, None),
+        // Umbenennen hilft nicht.
+        ("Alles.png", ZIP, None),
+        ("Alles.mp4", ZIP, None),
+        ("Alles.txt", ZIP, None),
+    ] {
+        let content = kim.upload(bytes).await;
+        add_file(&kims, PLAN, name, content).await;
+        let reply = alex.show(PLAN, "").await;
+        let status = if kind.is_some() { 200 } else { 403 };
+        assert_eq!(reply.status, status, "{name}");
+        assert_eq!(alex.download(PLAN, "").await.status, 403, "{name}");
+        // Auch ein Teil verrät nichts.
+        let part = alex.show(PLAN, "Range: bytes=5-\r\n").await;
+        if status == 200 {
+            assert_eq!(reply.body, bytes, "{name}");
+            assert_eq!(part.body, &bytes[5..], "{name}");
+            assert_eq!(reply.header("content-type"), kind, "{name}");
+            let nosniff = reply.header("x-content-type-options");
+            assert_eq!(nosniff, Some("nosniff"), "{name}");
+        } else {
+            assert_eq!(part.status, 403, "{name}");
+        }
+    }
+
+    // Wer herunterladen darf, bekommt auch zum Ansehen alles.
+    server
+        .allow(&[Permission::ReadFiles, Permission::DownloadFiles])
+        .await;
+    let reply = alex.show(PLAN, "").await;
+    assert_eq!(reply.body, ZIP);
+    // Was die App nicht zeigt, soll auch der Browser nur speichern.
+    let disposition = reply.header("content-disposition").unwrap();
+    assert!(disposition.starts_with("attachment; "), "{disposition}");
+
+    // Wer die Datei nicht sieht, erfährt nichts von ihr.
+    let picture = kim.upload(PNG).await;
+    add_file(&kims, PLAN, "Foto.png", picture).await;
+    server.allow(&[Permission::DownloadFiles]).await;
+    assert_eq!(alex.show(PLAN, "").await.status, 404);
+    server.allow(&[Permission::ReadFiles]).await;
+    assert_eq!(alex.show(COPY, "").await.status, 404);
+    share_plan(&server, false).await;
+    assert_eq!(alex.show(PLAN, "").await.status, 404);
 }

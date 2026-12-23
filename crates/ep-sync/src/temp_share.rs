@@ -18,9 +18,14 @@ use crate::{
     message::to_json,
 };
 
+mod place;
 mod shares;
 
-pub use shares::{Over, Share, Shares, Status, Transfer, TransferState, millis};
+pub use place::{Place, Ways};
+pub use shares::{
+    Approved, AtTempServer, DirectPassword, Over, Share, Shares, Status, Transfer, TransferState,
+    millis,
+};
 
 /// Hier meldet sich das Originalgerät an.
 pub const PATH: &str = "/api/temp-shares";
@@ -46,6 +51,16 @@ pub mod limits {
     pub const MESSAGE: usize = 2 * 1024 * 1024;
 }
 
+/// Zeiten für die Verbindung zum temporären Server. Sie sind kürzer als beim
+/// Hauptserver, damit ein Wechsel seiner Adresse schnell auffällt.
+pub mod lan_times {
+    use std::time::Duration;
+
+    pub const PING_EVERY: Duration = Duration::from_secs(5);
+    /// Auch bei langsamem WLAN kommt in dieser Zeit ein ganzes Stück an.
+    pub const SILENCE: Duration = Duration::from_secs(20);
+}
+
 /// Damit weist sich das Originalgerät als Absender aus.
 ///
 /// Er muss zufällig sein und bleibt auf dem Gerät. Der [`Link`] ist daraus
@@ -65,6 +80,12 @@ impl ShareKey {
         let (secret, _) = digest.split_at(16);
         let secret = secret.try_into().expect("das sind 16 Bytes");
         Link(IdText(Id::from_u128(u128::from_be_bytes(secret))))
+    }
+
+    /// Steht nach dem richtigen Passwort im Cookie, wenn die Seite aus dem lokalen Netz
+    /// kommt. Beim Hauptserver gilt ein anderer Wert, denn hier kann jemand mitlesen.
+    pub fn local_access(&self, password: &str) -> [u8; 32] {
+        self.derive(&format!("direct access {password}"))
     }
 
     /// Ein eigener Wert für jeden `purpose`. Aus einem lassen sich weder die
@@ -153,8 +174,47 @@ pub struct ShareOverview {
     pub problem: Option<String>,
     /// Zuletzt aus [`ServerMessage::LocalAddress`].
     pub local_address: Option<String>,
+    /// Vorhanden, solange dieser Rechner die Dateien im lokalen Netz selbst anbietet.
+    pub direct: Option<DirectAccess>,
+    /// Vorhanden, solange ein temporärer Server die Dateien weiterreicht.
+    #[serde(default)]
+    pub temp_server: Option<TempServerAccess>,
     /// Die Person will die App schließen, obwohl sie noch teilt.
     pub asks_to_close: bool,
+}
+
+/// Wie die Dateien über den temporären Server zu den Empfängern kommen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TempServerAccess {
+    /// Dieser Rechner ist es selbst. Seine Adressen stehen in
+    /// [`ShareOverview::direct`].
+    Here,
+    /// Dieses Gerät ist mit ihm verbunden.
+    Connected {
+        /// Dort erreichen ihn die Empfänger, etwa `http://192.168.1.7:8481`. Fehlt,
+        /// solange er noch keinen Zugang geöffnet hat.
+        address: Option<String>,
+    },
+}
+
+/// Der Zugang, den die Desktop-App im lokalen Netz selbst öffnet, wenn dort kein
+/// Server steht.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectAccess {
+    /// Die vermutlich passende steht vorn. Leer, solange der Rechner in keinem Netz
+    /// ist.
+    pub addresses: Vec<DirectAddress>,
+    /// Hat ihn schon ein anderes Gerät erreicht? Dann blockiert keine Firewall.
+    pub was_reached: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectAddress {
+    /// Zum Beispiel `http://192.168.1.7:8481`.
+    pub server: String,
+    /// So nennt das System den Netzwerkanschluss, etwa „WLAN“ oder `en0`.
+    pub network: String,
 }
 
 /// Vom Originalgerät an den Server.
@@ -231,7 +291,8 @@ pub enum ServerMessage {
         download: u64,
         result: DownloadResult,
     },
-    /// Kommt nach dem Verbinden zuerst und danach bei jeder Änderung.
+    /// Kommt vom Hauptserver nach dem Verbinden zuerst und danach bei jeder Änderung.
+    /// Der temporäre Server nennt sie, sobald er seinen Zugang geöffnet hat.
     LocalAddress {
         /// Unter dieser Adresse erreichen Geräte im selben Netz den Server, etwa
         /// `https://lan.example.com`. Fehlt, solange keine eingetragen ist.

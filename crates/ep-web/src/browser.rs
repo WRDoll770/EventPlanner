@@ -33,6 +33,31 @@ pub fn local_clock(time: WallTime) -> String {
     format!("{}:{:02}", date.get_hours(), date.get_minutes())
 }
 
+/// Zum Beispiel „2026-12-22 15.03.09“, ohne Doppelpunkte, weil Windows sie in Namen
+/// nicht erlaubt. So schreibt auch der Server die Zeit in Dateinamen.
+pub fn time_in_file_name(time: WallTime) -> String {
+    let date = js_sys::Date::new(&(time.as_unix_millis() as f64).into());
+    format!(
+        "{:04}-{:02}-{:02} {:02}.{:02}.{:02}",
+        date.get_full_year(),
+        date.get_month() + 1,
+        date.get_date(),
+        date.get_hours(),
+        date.get_minutes(),
+        date.get_seconds()
+    )
+}
+
+/// Zum Beispiel „Europe/Berlin“. Kennt der Browser keinen solchen Namen, ist es „UTC“.
+pub fn time_zone() -> String {
+    let format = js_sys::Intl::DateTimeFormat::new(&Array::new(), &js_sys::Object::new());
+    let zone = Reflect::get(&format.resolved_options(), &"timeZone".into());
+    let zone = zone.ok().and_then(|zone| zone.as_string());
+    // „Etc/Unknown“ und reine Abstände wie „+02:00“ kennt der Server nicht.
+    zone.filter(|zone| zone != "Etc/Unknown" && !zone.starts_with(['+', '-']))
+        .unwrap_or_else(|| "UTC".to_owned())
+}
+
 /// Der Zeitpunkt, zu dem dieser Tag auf diesem Gerät beginnt.
 pub fn start_of_day(day: Date) -> WallTime {
     let date = js_sys::Date::new_0();
@@ -93,6 +118,23 @@ pub async fn copy(text: &str) -> bool {
     }
     let done = window().navigator().clipboard().write_text(text);
     JsFuture::from(done).await.is_ok()
+}
+
+/// Lädt ein Skript dieser Website und wartet, bis es gelaufen ist. `kind` ist
+/// `module` oder leer.
+pub async fn run_script(address: &str, kind: &str) -> Result<(), JsValue> {
+    let script: web_sys::HtmlScriptElement = document().create_element("script")?.unchecked_into();
+    script.set_type(kind);
+    script.set_src(address);
+    let done = Promise::new(&mut |resolve, reject| {
+        script.set_onload(Some(&resolve));
+        script.set_onerror(Some(&reject));
+    });
+    let head = document().head().ok_or("Die Seite hat keinen Kopf")?;
+    head.append_child(&script)?;
+    let result = JsFuture::from(done).await;
+    script.remove();
+    result.map(|_| ())
 }
 
 /// Eine Adresse, unter der die Seite einen Inhalt anzeigen kann. Sie gilt, bis

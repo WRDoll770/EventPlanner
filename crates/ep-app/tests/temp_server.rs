@@ -10,7 +10,7 @@ use std::{
 };
 
 use common::TestServer;
-use ep_app::{Backend, LocalNetwork, WebFile, WebFiles};
+use ep_app::{AppError, Backend, LocalNetwork, OwnNetwork, WebFile, WebFiles};
 use ep_core::{
     Action, Field, Id, JoinState, Permission, PermissionSet, Person, Project, SwitchTimes, Value,
     WallTime,
@@ -65,8 +65,11 @@ impl LocalNetwork for Cable {
         Ok(matching.map(|(_, address)| *address).collect())
     }
 
-    fn own_addresses(&self) -> Vec<Ipv4Addr> {
-        vec![Ipv4Addr::LOCALHOST]
+    fn own_networks(&self) -> Vec<OwnNetwork> {
+        vec![OwnNetwork {
+            name: "Test".to_owned(),
+            address: Ipv4Addr::LOCALHOST,
+        }]
     }
 }
 
@@ -361,8 +364,13 @@ async fn team_works_on_through_the_pc_and_returns_to_the_main_server() {
     let mut team = Team::new(TIMES).await;
     // Auf einem langsamen Rechner ist er beim Start manchmal kurz eingesprungen.
     team.pc.until_status(TempServerState::Unused).await;
+    team.pc.backend.check_may_restart().await.unwrap();
     let address = team.lose_server().await;
     team.pc.until_status(TempServerState::Hosting).await;
+    // Ein Update startete die App neu und trennte alle anderen.
+    let refused = team.pc.backend.check_may_restart().await;
+    assert!(matches!(refused, Err(AppError::RestartWhileHosting)));
+    team.alex.backend.check_may_restart().await.unwrap();
     team.pc.accept(&team.alex).await;
     team.pc.accept(&team.zoe).await;
 

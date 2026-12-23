@@ -17,6 +17,8 @@ Wiki-Seiten und Material, das auf keiner übernommenen Packliste steht, bleiben 
 
 Unter „Kurz teilen“ gibst du Dateien per QR-Code weiter, solange du an einem Server angemeldet bist und das Recht dazu hast. Die App liest sie direkt von der Festplatte. Änderst du eine Datei danach, lässt sie sich nicht mehr laden, bis du sie neu auswählst.
 
+- **Im selben Netz:** Steht dort kein Server, schickt die App die Dateien direkt. Fragt die Firewall danach, erlaube ihr eingehende Verbindungen.
+- **Ohne Internet:** Springt der [temporäre Server](../../docs/TEMPORAERER-SERVER.md#dateien-kurz-teilen) ein, läuft das Teilen über ihn. Mit Internet stehen beide Codes da.
 - **Fenster schließen:** Die App fragt nach und teilt auf Wunsch im Hintergrund weiter. Unter macOS und Windows zeigt das ein Symbol neben der Uhr, unter Linux bleibt das Fenster klein in der Leiste. Ist die Zeit um, beendet sich die App von selbst.
 - **Netz weg:** Die App verbindet sich von selbst neu, und die Links gelten weiter. Downloads gehen weiter, wenn sie nach höchstens 60 Sekunden zurück ist.
 - **Ruhezustand:** Solange jemand lädt, schläft der Rechner nicht von selbst ein. Klappst du ihn zu, kann er trotzdem einschlafen.
@@ -26,6 +28,8 @@ Unter „Kurz teilen“ gibst du Dateien per QR-Code weiter, solange du an einem
 GitHub baut sie nach jeder Änderung an `main`, für Linux und Windows auch bei jedem Pull Request. Sie hängen 14 Tage lang unten auf der Seite des jeweiligen Laufs unter [Desktop-App](https://github.com/WRDoll770/EventPlanner/actions/workflows/desktop.yml). Zum Herunterladen musst du bei GitHub angemeldet sein.
 
 Am Ende jedes Dateinamens steht der kurze Git-Commit, zum Beispiel `Event Planner_0.1.0_amd64_1a2b3c4.deb`. Dieselben Zeichen zeigt die App unten in der Seitenleiste neben der Version. So erkennst du, welcher Stand läuft.
+
+Wie sich installierte Apps danach selbst aktualisieren, steht in [docs/APP-UPDATES.md](../../docs/APP-UPDATES.md).
 
 Die Pakete sind nicht mit einem gekauften Zertifikat unterschrieben. macOS und Windows warnen darum beim ersten Start.
 
@@ -51,24 +55,28 @@ cargo clippy -p ep-app --features window --all-targets -- -D warnings
 cargo test -p ep-app --features window
 # Klickt sich durch die echte App. Vorher die Website bauen.
 cargo run -p ep-app --features window,custom-protocol --example click_test
+# Baut zwei Stände, installiert den alten und aktualisiert ihn. Dauert länger.
+scripts/test-app-update.sh
 ```
 
 ## Aufbau
 
 - `src/backend.rs` beantwortet alles, was die Oberfläche von der App braucht, und startet den Abgleich mit `ep-sync`.
-- Das Senden beim Teilen steht in `crates/ep-sync/src/client/temp_share.rs`.
+- Das Senden beim Teilen steht in `crates/ep-sync/src/client/temp_share.rs`. `src/direct_share.rs` bietet dieselben Dateien im lokalen Netz selbst an, mit den Seiten aus `ep-share-relay`.
 - `src/workspace.rs` liest und schreibt eine Datenbank mit `ep-store`. Jedes Konto hat eine eigene.
 - `src/background.rs` teilt mit geschlossenem Fenster weiter und hält den Rechner wach.
 - `src/browser_login.rs` wartet auf die Anmeldung im Browser und nimmt den Einmalcode entgegen.
 - `src/server.rs` stellt Anfragen an den gewählten Server. Die Oberfläche selbst hat kein Netz.
 - `src/pass.rs` holt den [Ausweis](../../docs/TEMPORAERER-SERVER.md) für die Zeit ohne Hauptserver.
 - `src/download.rs` speichert Dateien aus dem Chat im Ordner für Downloads.
+- `src/guest_shares.rs` nimmt am temporären Server an, was andere Geräte teilen, und gibt es über denselben Zugang weiter, siehe [Dateien kurz teilen](../../docs/TEMPORAERER-SERVER.md#dateien-kurz-teilen).
 - `src/temp_server.rs` springt ohne Hauptserver ein oder sucht den PC, der das tut. `src/local_network.rs` ist die Suche dafür.
 - `src/lan_website.rs` gibt als temporärer Server die Website an Browser im lokalen Netz und lässt sie erst nach einer Entscheidung am PC mitlesen. `src/lan_projects.rs` bestimmt, was sie sehen.
 - `src/saved.rs` merkt sich Server und Anmeldung.
 - `src/notification.rs` zeigt Benachrichtigungen des Betriebssystems und meldet, ob jemand sie anklickt. Unter Windows und macOS erscheinen sie nur in der installierten App unter ihrem Namen.
+- `src/app_update.rs` holt Updates vom Server, `src/window/update.rs` prüft und installiert sie.
 - `src/window.rs` öffnet das Fenster und verbindet es mit dem Speicher.
-- `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern, über die App mit dem gewählten Server arbeiten, dessen Anmeldung im Browser öffnen, ausgewählte Dateien teilen, Dateien aus dem Chat bei den Downloads speichern und benachrichtigen. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.
+- `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern, über die App mit dem gewählten Server arbeiten, dessen Anmeldung im Browser öffnen, ausgewählte Dateien teilen, Dateien aus dem Chat bei den Downloads speichern, benachrichtigen und unterschriebene Updates vom Server installieren. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.
 - Sprachnachrichten aufnehmen hängt vom System ab. `Info.plist` und `Entitlements.plist` erlauben es unter macOS, nachdem die Person gefragt wurde. Unter Linux fehlt es je nach WebKitGTK, dann sagt die App das.
 - `tauri.conf.json` verbietet der Oberfläche fremde Skripte und Zugriffe aufs Netz.
 

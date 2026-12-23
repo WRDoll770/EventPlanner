@@ -86,6 +86,8 @@ scenario("Hochladen, abbrechen, nach dem Neuladen fortsetzen, herunterladen", as
   await pick(page, [file("Plan.pdf", plan)]);
   await entry(page, "Plan.pdf").waitFor();
   assert.deepEqual(resumed, [2 * PART, 3 * PART]);
+  // Vorher kennt der Server die neue Datei noch nicht.
+  await allSent(page);
   assert.ok((await download(page, "Plan.pdf")).equals(plan));
 }, { serve: serveApp });
 
@@ -163,12 +165,16 @@ scenario("Herunterladen wartet, bis der Server die neue Fassung kennt", async (t
   await row.getByText("6 Bytes").waitFor();
   await row.getByText("Herunterladen geht, sobald diese Fassung beim Server ist.").waitFor();
   assert.ok(await button(page, "Herunterladen: Plan.txt").isDisabled());
+  assert.ok(await button(page, "Ansehen: Plan.txt").isDisabled());
 
   const messages = held;
   held = undefined;
   assert.notEqual(messages.length, 0);
   for (const [server, message] of messages) server.send(message);
   assert.equal((await download(page, "Plan.txt")).toString(), "zweite");
+  await button(page, "Ansehen: Plan.txt").click();
+  await page.getByRole("dialog").getByText("zweite", { exact: true }).waitFor();
+  await button(page, "Schließen").click();
   await row.getByText("sobald diese Fassung").waitFor({ state: "detached" });
 }, { serve: serveApp });
 
@@ -332,12 +338,12 @@ scenario("Die Dateiseite bietet nur an, was die Person darf", async (tools) => {
   await alex.getByText("Zum Ändern fehlt dir das Recht „Dateien schreiben“.").waitFor();
   await alex.getByText("Zum Herunterladen fehlt dir das Recht „Dateien herunterladen“.").waitFor();
   // Der Ordner und die Datei. Wer Zugriff hat, darf Alex sehen.
-  assert.deepEqual(await buttons(), ["Zugriff", "Zugriff"]);
+  assert.deepEqual(await buttons(), ["Zugriff", "Ansehen", "Zugriff"]);
 
   await grant(page, "Alex", "download_files");
   await alex.reload();
   assert.equal((await download(alex, "Plan.txt")).toString(), "Plan");
-  assert.deepEqual(await buttons(), ["Zugriff", "Herunterladen", "Zugriff"]);
+  assert.deepEqual(await buttons(), ["Zugriff", "Ansehen", "Herunterladen", "Zugriff"]);
 
   // Wer nur schreiben darf, lädt hoch und sieht danach nichts davon.
   for (const right of ["read_files", "view_all_files", "download_files"]) await grant(page, "Alex", right, false);

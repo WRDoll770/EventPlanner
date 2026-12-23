@@ -17,6 +17,7 @@ use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 use tracing::{error, info, warn};
 
 use crate::{
+    app_updates,
     auth::{self, Auth, OidcSettings, SetupCode},
     backup::{self, BackupStatus},
     caldav, chat_state,
@@ -29,7 +30,7 @@ use crate::{
     push::{self, Push, PushServices},
     sync::{self, SyncState},
     temp_server,
-    temp_share::{self, Relay},
+    temp_share::{self, TempShares},
     version,
 };
 
@@ -45,7 +46,7 @@ pub struct AppState {
     pub receiving: Arc<Receiving>,
     pub backups: Arc<BackupStatus>,
     pub uploads: Arc<Uploads>,
-    pub temp_shares: Arc<Relay>,
+    pub temp_shares: Arc<TempShares>,
     pub push: Arc<Push>,
     pub deputy: Arc<Deputy>,
     /// Wer etwas speichern will, muss hier hindurch.
@@ -124,6 +125,7 @@ pub fn endpoints() -> Vec<Endpoint> {
     endpoints.push(backup::endpoint());
     endpoints.extend(backup::drive_endpoints());
     endpoints.push(version::endpoint());
+    endpoints.extend(app_updates::endpoints());
     endpoints.push(chat_state::endpoint());
     endpoints.extend(push::endpoints());
     endpoints.extend(temp_share::endpoints());
