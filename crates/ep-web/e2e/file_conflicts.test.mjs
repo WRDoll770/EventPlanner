@@ -57,7 +57,7 @@ async function start({ open, context, server, anotherBrowser }, files) {
   await setUp(kim, server);
   await createProject(kim, { name: "Stadtfest" });
   await createAccount(kim, "Alex");
-  for (const permission of ["edit_projects", "view_all_files"]) await grant(kim, "Alex", permission);
+  for (const permission of ["write_files", "view_all_files"]) await grant(kim, "Alex", permission);
   await openFiles(kim);
   await pick(kim, files.map(({ name }) => file(name, "Farbe rot\n")));
   const alex = await other.open();
@@ -173,6 +173,24 @@ scenario("Hat inzwischen jemand anderes entschieden, bleibt es dabei", async (to
   await openFiles(alex);
   await entry(alex, "Patch.txt").waitFor();
   assert.equal(await alex.locator("main .rows > li").count(), 1);
+}, { serve: serveApp });
+
+scenario("Fehlt ein Recht, steht dabei welches", async (tools) => {
+  const { kim, alex } = await start(tools, [{ name: "Patch.txt", kim: KIM, alex: ALEX }]);
+  await grant(kim, "Alex", "resolve_conflicts");
+  for (const right of ["write_files", "download_files"]) await grant(kim, "Alex", right, false);
+  await alex.reload();
+  await compare(alex, "Patch.txt");
+  await alex.getByText(/Dafür fehlt dir das Recht „Dateien schreiben“\./).waitFor();
+  assert.ok(await button(alex, "Beide behalten").isDisabled());
+  await differences(alex).getByText(/^Zum Vergleichen fehlt dir das Recht „Dateien herunterladen“\./).waitFor();
+  assert.equal(await alex.getByRole("link", { name: /^Herunterladen/ }).count(), 0);
+
+  // Zwischen den Fassungen wählen legt nichts Neues an und geht deshalb weiter.
+  await version(alex, "dir").getByRole("button", { name: /^Diese behalten/ }).click();
+  await heading(alex, "Konflikte").waitFor();
+  await question(alex, "Patch.txt").waitFor({ state: "detached" });
+  await question(kim, "Patch.txt").waitFor({ state: "detached" });
 }, { serve: serveApp });
 
 scenario("Andere Dateien und ohne Verbindung: Angaben ja, Vergleich nein", async (tools) => {

@@ -46,7 +46,7 @@ pub enum PcMessage {
 pub enum Taken {
     /// Dauerhaft gespeichert. Die anderen bekommen sie.
     Saved,
-    /// Die Person darf laut Ausweis keine Projekte bearbeiten.
+    /// Die Person darf laut Ausweis keine Projekte schreiben.
     MissingPermission,
     /// Das Projekt gibt es hier nicht, oder es geht um eine Datei.
     NotShared,

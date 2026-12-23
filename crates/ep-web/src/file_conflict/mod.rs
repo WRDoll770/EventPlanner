@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use contents::{Content, ContentsView, Sides};
 use ep_compare::Text;
-use ep_core::{Choice, Id, ObjectRef};
+use ep_core::{Choice, Id, ObjectRef, Permission};
 use ep_web_store::new_id;
 use js_sys::Uint8Array;
 use leptos::{prelude::*, task::spawn_local};
@@ -23,6 +23,7 @@ use crate::{
     files::{Download, obstacle},
     format::file_size,
     labels::time_text,
+    rights::may,
     route::Route,
     session::{Connection, use_session},
     state::{AppState, Data, app_state},
@@ -118,6 +119,7 @@ fn OpenConflict(file: ObjectRef, conflict: Signal<Option<FileConflict>>) -> impl
     });
     let name = Memo::new(move |_| conflict.get().map_or(String::new(), |one| one.name));
     let versions = Memo::new(move |_| conflict.get().map_or(Vec::new(), |one| one.versions));
+    let may_write = may(Permission::WriteFiles);
     let saving = RwSignal::new(false);
     let answer = Callback::new(move |answer: Answer| {
         if saving.get_untracked() {
@@ -156,7 +158,7 @@ fn OpenConflict(file: ObjectRef, conflict: Signal<Option<FileConflict>>) -> impl
                     <button
                         type="button"
                         class="button"
-                        disabled=saving
+                        disabled=move || saving.get() || !may_write.get()
                         on:click=move |_| answer.run(Answer::All(all.clone()))
                     >
                         {label}
@@ -165,6 +167,15 @@ fn OpenConflict(file: ObjectRef, conflict: Signal<Option<FileConflict>>) -> impl
                         {text}
                         " Wer nur für die alte Datei eine Freigabe hat, sieht die neue nicht."
                     </p>
+                    <Show when=move || !may_write.get()>
+                        <p class="hint">
+                            {format!(
+                                "Eine neue Datei anlegen darfst du nicht. Dafür fehlt dir das Recht \
+                                 „{}“. Ein Admin kann es dir geben.",
+                                Permission::WriteFiles,
+                            )}
+                        </p>
+                    </Show>
                 </div>
             }
         })
@@ -316,6 +327,8 @@ impl Answer {
 #[component]
 fn Compared(file: ObjectRef, name: Memo<String>, versions: Memo<Vec<Version>>) -> impl IntoView {
     let session = use_session();
+    // So prüft es auch der Server, bevor er eine Fassung herausgibt.
+    let may_load = may(Permission::DownloadFiles);
     let loaded = RwSignal::new(BTreeMap::<Id, Loaded>::new());
     let chosen = RwSignal::new((None::<Id>, None::<Id>));
     let attempts = RwSignal::new(0);
@@ -341,6 +354,7 @@ fn Compared(file: ObjectRef, name: Memo<String>, versions: Memo<Vec<Version>>) -
             connection,
             is_archive,
             accepts_large.get(),
+            may_load.get(),
         ))
     });
     Effect::new(move |_| {
@@ -350,7 +364,15 @@ fn Compared(file: ObjectRef, name: Memo<String>, versions: Memo<Vec<Version>>) -
             return;
         };
         let is_archive = has_archive_name(&name.read());
-        if load_obstacle(&left, &right, is_archive, accepts_large.get()).is_some() {
+        if load_obstacle(
+            &left,
+            &right,
+            is_archive,
+            accepts_large.get(),
+            may_load.get(),
+        )
+        .is_some()
+        {
             return;
         }
         for version in [left, right] {
@@ -498,11 +520,18 @@ fn load_obstacle(
     right: &Version,
     is_archive: bool,
     accepts_large: bool,
+    may_load: bool,
 ) -> Option<Shown> {
     const DOWNLOAD: &str = "Lade die Fassungen herunter, um sie zu vergleichen.";
     if left.content == right.content {
         let text = "Beide Fassungen sind genau gleich.";
         return Some(Shown::Reason(text.to_owned()));
+    }
+    if !may_load {
+        return Some(Shown::Reason(format!(
+            "Zum Vergleichen fehlt dir das Recht „{}“. Ein Admin kann es dir geben.",
+            Permission::DownloadFiles
+        )));
     }
     let (limit, kind) = if is_archive {
         (MAX_ARCHIVE_BYTES, "Archive")
@@ -527,8 +556,9 @@ fn compare(
     connection: Connection,
     is_archive: bool,
     accepts_large: bool,
+    may_load: bool,
 ) -> Shown {
-    if let Some(obstacle) = load_obstacle(left, right, is_archive, accepts_large) {
+    if let Some(obstacle) = load_obstacle(left, right, is_archive, accepts_large, may_load) {
         return obstacle;
     }
     let mut contents = Vec::new();
@@ -536,7 +566,7 @@ fn compare(
         match loaded.get(&version.change) {
             Some(Loaded::Ready(content)) => contents.push(Same(content.clone())),
             _ if connection != Connection::Online => {
-                let why = obstacle(connection).unwrap_or_default();
+                let why = obstacle(connection, false).unwrap_or_default();
                 return Shown::Reason(format!("Der Inhalt ist hier nicht gespeichert. {why}"));
             }
             Some(Loaded::Failed(why)) => return Shown::Failure(format!("Nicht geladen. {why}")),

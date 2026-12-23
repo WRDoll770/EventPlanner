@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use ep_core::{ChatMessage, ChatTarget, Id};
+use ep_core::{Area, ChatMessage, ChatTarget, Id, Permission as Right};
 use ep_web_store::Absence;
 use leptos::{ev, html, prelude::*, task::spawn_local};
 
@@ -16,6 +16,7 @@ use crate::{
     markdown::Markdown,
     media::{outgoing_summary, summary},
     notification::{Permission, is_page_in_use},
+    rights::{RightsHint, may},
     route::Route,
     session::{Connection, use_session},
     state::{Data, Deletion, Dialog, app_state},
@@ -84,25 +85,41 @@ pub fn ChatList() -> impl IntoView {
             .collect();
         view! { <ul class="rows">{rows}</ul> }
     };
+    let (reads_direct, writes_direct) = (may(Right::ReadDirect), may(Right::WriteDirect));
+    let reads_projects = may(Right::ReadProjects);
     view! {
         <h1>"Chat"</h1>
         <NotificationHint />
         <section>
-            <div class="head"><h2>"Direktnachrichten"</h2><NewDirectChat me /></div>
+            <div class="head"><h2>"Direktnachrichten"</h2>
+                <Show when=move || writes_direct.get()><NewDirectChat me /></Show>
+            </div>
+            <RightsHint area=Area::DirectMessages />
             {move || match direct.get() {
                 chats if chats.is_empty() => {
-                    view! { <p class="soft">"Noch keine. Wähl oben eine Person aus."</p> }
-                        .into_any()
+                    let text = match (reads_direct.get(), writes_direct.get()) {
+                        (true, true) => "Noch keine. Wähl oben eine Person aus.",
+                        (true, false) => "Noch keine.",
+                        (false, true) => "Wähl oben aus, wem du schreiben willst.",
+                        (false, false) => "",
+                    };
+                    view! { <p class="soft">{text}</p> }.into_any()
                 }
                 chats => rows(chats).into_any(),
             }}
         </section>
         <section>
             <div class="head"><h2>"Projekte"</h2></div>
+            <RightsHint area=Area::ProjectChat />
             {move || match projects.get() {
                 chats if chats.is_empty() => {
-                    view! { <p class="soft">"Jedes Projekt hat einen Chat. Noch gibt es keins."</p> }
-                        .into_any()
+                    let text = if reads_projects.get() {
+                        "Jedes Projekt hat einen Chat. Noch gibt es keins."
+                    } else {
+                        "Jedes Projekt hat einen Chat. Um sie hier zu sehen, brauchst du auch das \
+                         Recht „Projekte lesen“."
+                    };
+                    view! { <p class="soft">{text}</p> }.into_any()
                 }
                 chats => rows(chats).into_any(),
             }}
@@ -242,6 +259,11 @@ pub fn ChatView(chat: ChatTarget) -> impl IntoView {
         return view! { <p class="empty">"Dir selbst kannst du hier nicht schreiben."</p> }
             .into_any();
     }
+    let area = match chat {
+        ChatTarget::Project(_) => Area::ProjectChat,
+        ChatTarget::Person(_) => Area::DirectMessages,
+    };
+    let (may_read, may_write) = (may(area.read()), may(area.write()));
     let limit = RwSignal::new(PAGE);
     let messages = Memo::new(move |_| {
         let messages = state.chat.messages.read();
@@ -296,7 +318,9 @@ pub fn ChatView(chat: ChatTarget) -> impl IntoView {
     let on_drop = move |event: ev::DragEvent| {
         if let Some(files) = event.data_transfer().and_then(|data| data.files()) {
             event.prevent_default();
-            picked.add(&files);
+            if may_write.get_untracked() {
+                picked.add(&files);
+            }
         }
     };
     let is_muted = Memo::new(move |_| state.chat.is_muted(chat));
@@ -305,7 +329,7 @@ pub fn ChatView(chat: ChatTarget) -> impl IntoView {
         ChatTarget::Person(person) => state.account.read().absent.get(&person).copied(),
     });
     let who = match chat {
-        ChatTarget::Project(_) => "Alle mit einem Konto können hier mitlesen.",
+        ChatTarget::Project(_) => "Hier liest mit, wer das Recht „Projekt-Chat lesen“ hat.",
         ChatTarget::Person(_) => {
             "Nur ihr beide seht diesen Chat im Event Planner. Wer den Server betreibt, käme an \
              die gespeicherten Daten."
@@ -323,6 +347,7 @@ pub fn ChatView(chat: ChatTarget) -> impl IntoView {
                     {move || if is_muted.get() { "Stumm, wieder einschalten" } else { "Stummschalten" }}
                 </button>
             </div>
+            <RightsHint area />
             <div class="messages" node_ref=list on:scroll=on_scroll tabindex="0" role="log" aria-label="Nachrichten">
                 {move || {
                     let hidden = messages.read().0;
@@ -336,7 +361,13 @@ pub fn ChatView(chat: ChatTarget) -> impl IntoView {
                         })
                 }}
                 <Show when=move || messages.read().1.is_empty() && outgoing.read().is_empty()>
-                    <p class="empty">"Noch keine Nachrichten."</p>
+                    <p class="empty">
+                        {move || if may_read.get() {
+                            "Noch keine Nachrichten."
+                        } else {
+                            "Was hier geschrieben wird, siehst du nicht."
+                        }}
+                    </p>
                 </Show>
                 <For each=move || messages.get().1 key=|message| (message.id, message.sent) let:message>
                     <Message message me />
@@ -346,7 +377,12 @@ pub fn ChatView(chat: ChatTarget) -> impl IntoView {
                 </For>
             </div>
             {move || match absence.get() {
-                None => view! { <Composer chat picked /> }.into_any(),
+                None => view! {
+                    <Show when=move || may_write.get()>
+                        <Composer chat picked />
+                    </Show>
+                }
+                .into_any(),
                 Some(absence) => {
                     let text = absence_text(&chat_name(state, chat), absence);
                     view! { <p class="soft">{text}</p> }.into_any()
@@ -386,7 +422,11 @@ fn Message(message: ChatMessage, me: Id) -> impl IntoView {
     let for_delete = message.clone();
     let may_delete = {
         let message = message.clone();
-        move || message.may_delete(me, is_admin.get())
+        let may_write = may(match message.target {
+            ChatTarget::Project(_) => Right::WriteChat,
+            ChatTarget::Person(_) => Right::WriteDirect,
+        });
+        move || may_write.get() && message.may_delete(me, is_admin.get())
     };
     let files: Vec<_> = (0..)
         .zip(message.attachments.clone())
@@ -427,7 +467,7 @@ fn Message(message: ChatMessage, me: Id) -> impl IntoView {
 fn Unsent(id: Id) -> impl IntoView {
     let state = app_state();
     let outgoing = state.outgoing;
-    let connection = use_session().connection;
+    let session = use_session();
     let message = outgoing.messages.with_untracked(|messages| {
         let mut messages = messages.iter();
         messages.find(|message| message.id == id).cloned()
@@ -451,7 +491,9 @@ fn Unsent(id: Id) -> impl IntoView {
             format!("Nicht gesendet. {problem}")
         } else if let Some(share) = share.get() {
             format!("Wird gesendet, {:.0} %", (share * 100.0).floor())
-        } else if connection.get() == Connection::Online {
+        } else if session.is_provisional.get() {
+            "Wird gesendet, sobald Server 1 wieder da ist.".to_owned()
+        } else if session.connection.get() == Connection::Online {
             "Wird gleich gesendet.".to_owned()
         } else {
             "Wird gesendet, sobald der Server erreichbar ist.".to_owned()

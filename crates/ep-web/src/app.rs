@@ -12,6 +12,7 @@ use crate::{
     conflict_page::ConflictPage,
     delete_dialog::DeleteDialog,
     deleted_list::DeletedList,
+    deleted_meanwhile::DeletedMeanwhileHint,
     dmx::DmxDialogs,
     field_history::HistoryDialog,
     file_conflict::FileConflictPage,
@@ -92,6 +93,7 @@ pub fn App() -> impl IntoView {
                 <ConnectionHint />
                 <TempServerHint route />
                 <RefusedHint />
+                <DeletedMeanwhileHint />
                 <ProtectionHint />
                 <BackupHint />
                 {move || match shown.get() {
@@ -212,16 +214,16 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                 | Route::Files(..)
         )
     };
+    let session = use_session();
     let Session {
         is_admin,
-        may_share,
         temp_server,
         ..
-    } = use_session();
+    } = session;
     let sharing = use_sharing();
     let on_share = move || route.get() == Route::Share;
     // Was gerade läuft, bleibt erreichbar, auch wenn das Recht inzwischen fehlt.
-    let shows_share = Memo::new(move |_| may_share.get() || !sharing.shares.read().is_empty());
+    let shows_share = Memo::new(move |_| session.may_share() || !sharing.shares.read().is_empty());
     // Am eigenen PC ist das der Weg zu den Geräten, auch ohne Admin-Rechte. Sonst
     // gehört die Seite zu „Personen“.
     let shows_temp_server = Memo::new(move |_| temp_server.with(has_devices));
@@ -356,13 +358,19 @@ fn StorageStatus() -> impl IntoView {
         Connection::NoServer if is_desktop_app() => "Nur auf diesem Rechner",
         Connection::NoServer => "Nur in diesem Browser",
         Connection::Connecting => "Verbindet sich",
+        Connection::Online if session.is_provisional.get() => "Verbunden mit Server 2",
         Connection::Online => "Verbunden",
         Connection::Offline => "Offline",
         Connection::Expired => "Nicht angemeldet",
         Connection::OtherServer | Connection::Failing => "Abgleich gestört",
     };
     let entries = move || {
-        let waiting = state.waiting.get();
+        let (all, on_second) = (state.waiting.get(), state.on_second.get());
+        // Bis die Daten neu geladen sind, passen beide Zahlen nicht immer zusammen.
+        let waiting = all.saturating_sub(on_second);
+        if waiting == 0 && on_second > 0 {
+            return String::new();
+        }
         let text = count(
             i64::try_from(waiting).unwrap_or(i64::MAX),
             "Eintrag wartet",
@@ -375,10 +383,19 @@ fn StorageStatus() -> impl IntoView {
             _ => format!("{text} auf den Server"),
         }
     };
+    let on_second = move || {
+        let on_second = state.on_second.get();
+        (on_second > 0).then(|| {
+            let on_second = i64::try_from(on_second).unwrap_or(i64::MAX);
+            let entries = count(on_second, "Eintrag ist", "Einträge sind");
+            format!("{entries} auf Server 2 gesichert, aber noch nicht endgültig")
+        })
+    };
     view! {
         <p class="storage">
             <b>{move || temp_place().unwrap_or_else(place)}</b>
             <span>{entries}</span>
+            <span>{on_second}</span>
         </p>
         {choose_server
             .filter(|_| is_desktop_app() && session.account().is_none())

@@ -256,6 +256,37 @@ fn total_size_is_limited_for_the_whole_comparison() {
     assert_eq!(same.unwrap(), ["=a", "=b", "=c"]);
 }
 
+/// Das Prüfen zählt mit denselben Grenzen, aber nur ein Archiv.
+#[test]
+fn checking_unpacks_everything() {
+    let part = vec![7; 175_000];
+    let files: &[(&str, &[u8])] = &[
+        ("a", &part),
+        ("b", &part),
+        ("ordner/", b""),
+        ("c", &part),
+        ("d", &part),
+    ];
+    assert_eq!(small(&pack(files)).unwrap().check(), Ok(()));
+
+    let more = vec![7; 175_001];
+    let content = pack(&[("a", &part), ("b", &part), ("c", &part), ("d", &more)]);
+    let limit = SMALL.total_bytes;
+    let error = ArchiveError::TooLarge { limit };
+    assert_eq!(small(&content).unwrap().check(), Err(error));
+
+    let content = pack(&[("gross", &vec![0; SMALL.entry_bytes as usize + 1])]);
+    let archive = small(&content).unwrap();
+    let error = archive.entries()[0].too_large(SMALL);
+    assert_eq!(archive.check(), Err(error));
+
+    let mut content = pack_with(STORED, &[("ok", b"heil"), ("kaputt", b"Inhalt")]);
+    replace(&mut content, b"Inhalt", b"Anders");
+    let archive = small(&content).unwrap();
+    let error = archive.entries()[1].damaged();
+    assert_eq!(archive.check(), Err(error));
+}
+
 #[test]
 fn entries_sharing_their_data_are_rejected() {
     let block = vec![1; 1_000];

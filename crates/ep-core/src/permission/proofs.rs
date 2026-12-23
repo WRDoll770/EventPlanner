@@ -92,6 +92,42 @@ fn change_affects_only_the_chosen_permission() {
     }
 }
 
+/// Lesen und Schreiben hängen in keinem Bereich zusammen: Wer kein Admin ist,
+/// liest genau mit dem Leserecht und schreibt genau mit dem Schreibrecht. Welche
+/// Rechte er sonst hat, ändert daran nichts.
+#[kani::proof]
+fn reading_and_writing_are_independent() {
+    let person = any_person();
+    kani::assume(!person.is_admin());
+    let area: Area = kani::any();
+    let object = ObjectRef {
+        project: kani::any(),
+        object: kani::any(),
+    };
+    let permissions = person.account().permissions();
+    let may_read = person.check_reading(area, object).is_ok();
+    let may_write = person.check(area.write(), area.object(object)).is_ok();
+    kani::cover!(may_write && !may_read, "nur schreiben");
+    kani::cover!(may_read && !may_write, "nur lesen");
+
+    assert!(may_read == permissions.contains(area.read()));
+    assert!(may_write == permissions.contains(area.write()));
+}
+
+/// Ohne „Dateien lesen“ sieht niemand außer Admins eine Datei, auch keine
+/// freigegebene. Mit ihm fehlen nur die nicht freigegebenen.
+#[kani::proof]
+fn files_need_the_right_to_read() {
+    let person = any_person();
+    let is_shared: bool = kani::any();
+    let has = |permission| person.is_admin() || person.account().permissions().contains(permission);
+    let reads = person.reads_file(kani::any(), is_shared);
+    kani::cover!(reads && !person.is_admin(), "ohne Admin zu sein");
+
+    let sees_all_files = has(Permission::ViewAllFiles);
+    assert!(reads == (has(Permission::ReadFiles) && (is_shared || sees_all_files)));
+}
+
 /// Nach der Einrichtung bleibt es bei dem einen lokalen Admin.
 #[kani::proof]
 fn setup_completes_only_once() {
@@ -107,7 +143,7 @@ fn setup_completes_only_once() {
 
 /// Fehlt ein neues Recht in `Permission::ALL`, ginge es beim Speichern verloren.
 #[kani::proof]
-#[kani::unwind(8)]
+#[kani::unwind(17)]
 fn every_permission_is_listed() {
     let permission: Permission = kani::any();
     assert!(Permission::ALL.contains(&permission));

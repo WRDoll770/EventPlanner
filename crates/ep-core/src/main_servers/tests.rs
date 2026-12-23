@@ -527,3 +527,54 @@ fn different_lists_with_the_same_number_are_a_conflict() {
     let c = [&c[..], &[sign(&later, C)]].concat();
     assert_eq!(compare_lists(&b, &c), conflict);
 }
+
+// Beobachten und danach wählen
+
+const fn at(seconds: u64) -> Duration {
+    Duration::from_secs(seconds)
+}
+
+fn watch(current: Connection) -> ServerWatch {
+    ServerWatch::new(current, true, at(0), SwitchTimes::default())
+}
+
+#[test]
+fn watch_switches_after_an_outage_and_later_returns() {
+    use Connection::{First, Second};
+    let mut watch = watch(First);
+    watch.observe(First, true, at(0));
+    watch.observe(First, false, at(100));
+    // Dass er weg ist, wusste das Gerät schon. Die Zeit zählt weiter.
+    watch.observe(First, false, at(105));
+    watch.observe(Second, true, at(105));
+    assert_eq!(watch.until_switch(at(106)), Some(at(4)));
+    assert!(!watch.choose(at(109)));
+    assert!(watch.choose(at(110)));
+    assert_eq!(
+        (watch.current(), watch.until_switch(at(110))),
+        (Second, None)
+    );
+
+    watch.observe(First, true, at(200));
+    watch.observe(First, false, at(259));
+    watch.observe(First, true, at(261));
+    assert!(!watch.choose(at(320)));
+    assert!(watch.choose(at(321)));
+    assert_eq!(watch.current(), First);
+}
+
+#[test]
+fn watch_stays_while_nothing_else_is_reachable() {
+    let mut watch = watch(Connection::First);
+    assert_eq!(watch.until_switch(at(3)), Some(at(7)));
+    assert!(!watch.choose(at(500)));
+    assert_eq!(watch.until_switch(at(500)), None);
+    assert_eq!(watch.first(at(500)), down(500));
+    assert_eq!(watch.second(at(500)), Some(down(500)));
+
+    let mut alone = ServerWatch::new(Connection::First, false, at(0), SwitchTimes::default());
+    alone.observe(Connection::Second, true, at(1));
+    assert_eq!(alone.second(at(2)), None);
+    assert!(!alone.choose(at(500)));
+    assert_eq!(alone.until_switch(at(5)), None);
+}

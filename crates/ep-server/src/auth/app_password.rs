@@ -9,7 +9,7 @@ use axum::{
     response::IntoResponse,
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
-use ep_core::{AccountName, Id, WallTime};
+use ep_core::{AccountName, Id, Person, WallTime};
 use ep_store::{AppPassword, LoginSource};
 use serde::{Deserialize, Serialize};
 
@@ -117,7 +117,7 @@ async fn revoke(
 ///
 /// Das ist bewusst nicht [`SignedIn`]: Damit kommt man nur an den Kalender.
 pub struct CalendarLogin {
-    pub account: Id,
+    pub person: Person,
     pub name: AccountName,
 }
 
@@ -144,21 +144,49 @@ impl CalendarLogin {
 
         // Zählen und Vergleichen in einem Zug. Kalender-Apps schicken viele
         // Anfragen gleichzeitig, die sonst als Fehlversuche gälten.
-        let mut throttle = state
-            .auth
-            .calendar_throttle
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        throttle.begin(&user, now())?;
-        let owner = owner
-            .filter(|owner| owner.password_hash == hash)
-            .ok_or(ApiError::WrongLogin)?;
-        throttle.succeeded(&user);
+        let owner = {
+            let mut throttle = state
+                .auth
+                .calendar_throttle
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            throttle.begin(&user, now())?;
+            let owner = owner
+                .filter(|owner| owner.password_hash == hash)
+                .ok_or(ApiError::WrongLogin)?;
+            throttle.succeeded(&user);
+            owner
+        };
         Ok(Self {
-            account: owner.account,
+            person: person(state, owner.account, &owner.source).await?,
             name: owner.name,
         })
     }
+}
+
+/// Die Person mit ihren jetzigen Rechten. Ist der Anmeldedienst abgeschaltet oder
+/// ein anderer, zählt die gemerkte Adminrolle nicht.
+async fn person(state: &AppState, id: Id, source: &LoginSource) -> Result<Person, ApiError> {
+    let account = state.store.account(id).await?;
+    let LoginSource::Oidc {
+        issuer,
+        access_role,
+        admin_role,
+    } = source
+    else {
+        let setup = state.store.initial_setup().await?;
+        return Ok(Person::from_local_login(account, &setup));
+    };
+    let oidc = state.auth.oidc.active().await;
+    let person = oidc.and_then(|oidc| {
+        oidc.person(
+            account,
+            issuer,
+            access_role.as_deref(),
+            admin_role.as_deref(),
+        )
+    });
+    Ok(person.unwrap_or_else(|| Person::from_keycloak_login(account, None)))
 }
 
 /// Fehlt dem Konto die Rolle, die der Anmeldedienst jetzt verlangt? Ist er

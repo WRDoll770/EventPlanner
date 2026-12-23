@@ -1,5 +1,7 @@
 //! Was Oberfläche und Desktop-App über den Hauptserver austauschen.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::TempServer;
@@ -25,14 +27,27 @@ pub enum Place {
     /// Nur auf diesem Rechner.
     Local,
     /// Eine Adresse steht fest, aber niemand ist angemeldet.
-    SignedOut { server: String },
-    SignedIn {
+    SignedOut {
         server: String,
+        /// Siehe [`Place::SignedIn`].
+        servers: Vec<String>,
+    },
+    SignedIn {
+        /// Mit dieser Adresse arbeitet die App gerade oder versucht es.
+        server: String,
+        /// Adressen beider Hauptserver, zuerst die von Server 1. Leer, solange es
+        /// keinen zweiten gibt.
+        servers: Vec<String>,
+        /// Springt gerade Server 2 ein? Dann ist nichts endgültig.
+        is_provisional: bool,
+        /// Einträge, die bisher nur Server 2 hat, siehe
+        /// [`Snapshot::saved_on_second`](crate::Snapshot::saved_on_second).
+        on_second: BTreeSet<String>,
         id: String,
         name: String,
         is_admin: bool,
-        /// Hat die Person das Recht „Kurz teilen“?
-        may_share: bool,
+        /// Die Namen der Rechte, siehe `Permission::code` in `ep-core`.
+        permissions: Vec<String>,
         link: Link,
         /// Woran der Abgleich scheitert, falls die Person davon wissen muss.
         problem: Option<String>,

@@ -1849,6 +1849,7 @@ name = "ep-app"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "blake3",
  "ep-core",
  "ep-discovery",
  "ep-json",
@@ -1914,6 +1915,17 @@ dependencies = [
  "rustls",
  "tokio",
  "tokio-rustls",
+]
+
+[[package]]
+name = "ep-gdtf"
+version = "0.1.0"
+dependencies = [
+ "ep-compare",
+ "ep-core",
+ "planner-core",
+ "proptest",
+ "zip",
 ]
 
 [[package]]

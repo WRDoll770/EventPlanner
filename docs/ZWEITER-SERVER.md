@@ -1,6 +1,6 @@
 # Zweiter Hauptserver
 
-> **Stand:** Server 2 hält eine laufende Kopie (#80), leitet weiter, springt ein und kann die Rolle tauschen (#81). Die Seite zum Verwalten und das Trennen kommen mit #82, der Wechsel in den Apps und auf der Website mit #83. **Tausche oder befördere vorher nicht im echten Betrieb:** Die Website und ältere Apps kennen nur einen Hauptserver und gleichen mit einem neuen Server 1 nicht ab.
+> **Stand:** Server 2 hält eine laufende Kopie (#80), leitet weiter, springt ein und kann die Rolle tauschen (#81). Desktop-Apps und Website wechseln von selbst zwischen beiden (#83). Die Seite zum Verwalten und das Trennen kommen mit #82. **Aktualisiere vor einem Tausch oder einer Beförderung alle Apps:** Ältere kennen nur einen Hauptserver und gleichen mit einem neuen Server 1 nicht ab.
 
 Was die beiden Server dürfen und warum, steht in [ARCHITEKTUR.md](ARCHITEKTUR.md#zwei-hauptserver).
 
@@ -55,7 +55,7 @@ Fehlt Server 1 **10 Sekunden** lang, springt Server 2 ein:
 
 - Er nimmt Änderungen an, verteilt sie und bestätigt sie **vorläufig**. Sie bleiben deshalb auf den Geräten im Postausgang.
 - Anmelden, Abmelden und Ausweise für den [temporären Server](TEMPORAERER-SERVER.md) gehen weiter, ebenso alles, was nur liest, auch hinter [Links nach außen](server.md#links-nach-außen).
-- Sperren wirkt sofort. Hochladen von Dateien, neue Links, neue Konten, Rechte, Passwörter und Einstellungen lehnt er mit `503` ab und sagt, dass Server 1 dafür zurück sein muss (E9).
+- Sperren wirkt sofort. Hochladen von Dateien, neue Links, neue Konten, Rechte, Passwörter und Einstellungen lehnt er mit `503` ab und sagt, dass Server 1 dafür zurück sein muss (E9). Nachrichten mit Dateien im Chat und angefangene Dateien im Projekt warten so lange auf dem Gerät. Herunterladen geht weiter.
 
 Was in dieser Zeit entsteht, liegt getrennt in `interim.db`, dem Zwischenstand. In der normalen Datenbank von Server 2 steht weiter nur, was Server 1 bestätigt hat.
 
@@ -73,9 +73,35 @@ Das übersteht auch einen Neustart beider Server an jeder Stelle. Mehrmals Über
 | Gerät erreicht nur Server 2, die Server sehen sich | Server 2 leitet weiter. |
 | Beide laufen, sehen sich nicht, Geräte erreichen beide | Server 2 springt ein, aber niemand nutzt ihn. |
 | Beide laufen, sehen sich nicht, manche Geräte erreichen nur Server 2 | Diese arbeiten dort vorläufig weiter. Danach gelten die normalen Konfliktregeln. |
-| Beide sind weg | Alles bleibt auf den Geräten, bis einer zurück ist. Der temporäre Server kommt mit #30. |
+| Beide sind weg | Nach 30 Sekunden springt im lokalen Netz der [temporäre Server](TEMPORAERER-SERVER.md) ein, falls ein PC dafür festgelegt ist. Sonst bleibt alles auf den Geräten, bis einer zurück ist. |
 
 Bis die erste Kopie vollständig angekommen ist, springt Server 2 nicht ein.
+
+## Wechsel auf den Geräten
+
+Eine Adresse genügt. Beim ersten Abgleich bekommt das Gerät die Serverliste und kennt danach beide. „Mein Konto“ zeigt sie und die, mit der das Gerät gerade arbeitet.
+
+- Fehlt Server 1 **10 Sekunden** lang, nimmt das Gerät Server 2. Antwortet Server 1 wieder **60 Sekunden** lang ohne Unterbrechung, geht es zurück. Kürzere Aussetzer ändern nichts.
+- Solange es zwei Server gibt, fragt das Gerät alle 5 Sekunden nach, ob seiner noch antwortet. So fällt auch ein Rechner auf, der ohne Abschied verschwindet.
+- Weist Server 2 ein Gerät ab, versucht es das Gerät weiter und kehrt zu Server 1 zurück. Nur dessen Ablehnung ist endgültig.
+
+In der Seitenleiste steht, wie sicher die eigenen Einträge sind:
+
+| Anzeige | Bedeutung |
+| --- | --- |
+| „Alles ist auf dem Server“ | Endgültig, von Server 1 bestätigt |
+| „… auf Server 2 gesichert, aber noch nicht endgültig“ | Liegt auf Server 2 und weiter im Postausgang des Geräts |
+| „… wartet auf den Server“ | Liegt nur auf diesem Gerät |
+
+**Die Website** bleibt auf der Adresse, unter der sie geöffnet wurde, denn nur dort gibt der Browser ihre Daten heraus. Sie spricht dann mit dem anderen Server, und ihr Postausgang geht mit. Ist ihr eigener Server aus, startet sie aus dem Speicher des Browsers. Dafür muss sie dort schon einmal geöffnet gewesen sein.
+
+Damit das ohne neue Anmeldung geht:
+
+- **Beide Adressen gehören zur selben Domain**, zum Beispiel `s1.example.com` und `s2.example.com`. Sonst schickt der Browser das Cookie nicht mit, und die Website arbeitet bei einem Ausfall nur offline weiter.
+- **Die Adressen in der Serverliste sind die, unter denen die Leute die Website öffnen.** Einer Website unter einer anderen Adresse antworten die Server nicht.
+- **Beide Server waren einmal gleichzeitig erreichbar**, seit sich die Person angemeldet hat. Dabei nimmt die Website ihre Anmeldung mit: Sie holt bei einem Server einen Einmalcode und löst ihn beim anderen ein. Der Code gilt höchstens 60 Sekunden. Ein Cookie für die ganze Domain gibt es absichtlich nicht, denn das bekäme jeder andere Dienst darunter.
+
+Fehlt etwas davon, steht das unter „Mein Konto“.
 
 ## Rollen ändern
 
@@ -112,7 +138,7 @@ Kommt der alte Server 1 später doch zurück, erfährt er beim ersten Kontakt vo
 | Daten | Wie |
 | --- | --- |
 | Änderungen und Entscheidungen | einzeln, mit den Unterschriften von Gerät und Server 1. Server 2 prüft die von Server 1. |
-| Konten, Passwort-Hashes, App-Passwörter, Rechte und ihr Protokoll, Anmeldungen, Schlüssel der Geräte | nach jeder Änderung ganz, Server 2 ersetzt seine in einem Schritt |
+| Konten, Passwort-Hashes, App-Passwörter, Rechte und ihr Protokoll, Anmeldungen, Schlüssel der Geräte, stumme Chats | nach jeder Änderung ganz, Server 2 ersetzt seine in einem Schritt |
 | Einstellungen für die Anmeldung über Keycloak | zusammen mit den Konten. Der Schlüssel zum Client-Secret kommt zusätzlich verschlüsselt mit. |
 | Dateien | jeder Inhalt einmal, in Stücken von 256 KiB |
 | Serverlisten | alle, auch ältere. Geräte brauchen verpasste der Reihe nach. |
@@ -162,6 +188,8 @@ Unverschlüsselt verbindet sich Server 1 nur mit dem eigenen Rechner.
 - Beide Server müssen sich gegenseitig unter den Adressen aus der Serverliste erreichen. Kommt nur Server 2 zu Server 1 durch, aber nicht umgekehrt, behält er seinen Zwischenstand und springt weiter ein.
 - Der Zwischenstand gehört nicht zum Backup von Server 2. Die Änderungen darin liegen auch noch auf den Geräten.
 - Ein alter Server 1, der von einer Beförderung noch nichts weiß, nimmt weiter Änderungen an Konten und Rechten an. Der neue Server 1 überschreibt sie.
+- Anmelden kann man sich auf der Website nur, wenn der Server ihrer Adresse läuft. Ist er aus, öffne die Adresse des anderen. Die Desktop-App versucht von selbst beide.
+- Links aus „Kurz teilen“ führen zu dem Server, mit dem die Seite beim Teilen verbunden war. Fällt er aus, gehen sie erst wieder, wenn er zurück ist und die Seite ihn wieder nutzt.
 - Trennen lässt sich Server 2 noch nicht (#82).
 - Startwerte aus `EP_OIDC_…` überträgt Server 1 nicht. Sie gelten nur, solange niemand Einstellungen für Keycloak gespeichert hat. Trag sie bis dahin auf beiden Servern ein.
 - Nicht mehr verwendete Dateien räumt jeder Server für sich auf. Auf Server 2 kann das einige Tage später sein.
@@ -172,8 +200,9 @@ Unverschlüsselt verbindet sich Server 1 nur mit dem eigenen Rechner.
 
 ```sh
 cargo test -p ep-server --test two_servers --test restored_server --test failover
+cargo test -p ep-app --test server app_switches
 docker compose build
 scripts/test-two-servers.sh
 ```
 
-Der erste Befehl trennt die Leitung zwischen zwei Servern an vielen Stellen, spielt Backups ein und prüft Einspringen, Tausch und Beförderung. Das Skript startet zwei Container, lässt beide mitten in einer Datei abstürzen, spielt jede Lage aus der Tabelle oben durch und vergleicht danach alle Daten.
+Der erste Befehl trennt die Leitung zwischen zwei Servern an vielen Stellen, spielt Backups ein und prüft Einspringen, Tausch, Beförderung und den Wechsel der Geräte. Der zweite prüft ihn in der Desktop-App. Für die Website gibt es einen [Klicktest](../crates/ep-web/README.md#klicktest) mit zwei Servern. Das Skript startet zwei Container, lässt beide mitten in einer Datei abstürzen, spielt jede Lage aus der Tabelle oben durch und vergleicht danach alle Daten.
