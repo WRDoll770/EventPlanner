@@ -14,7 +14,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlVideoElement, ImageBitmap};
 
 use crate::{
-    api::files::{file_content, file_media_url},
+    api::files::{file_content, thumbnail_media_url},
     attachment_view::{LARGEST_PREVIEW, seen},
     browser::{blob, sleep},
     file_view::{open_view, preview},
@@ -181,7 +181,7 @@ fn VideoFrame(
             playsinline
             preload="metadata"
             tabindex="-1"
-            src=format!("{}#t=0.1", file_media_url(object, None))
+            src=format!("{}#t=0.1", thumbnail_media_url(object))
             on:loadeddata=keep_frame
             on:error=move |_| on_broken.run(())
         ></video>

@@ -150,6 +150,16 @@ pub fn file_media_url(file: ObjectRef, version: Option<Id>) -> String {
     media_url(&file_path(file, version))
 }
 
+/// Für ein kleines Bild aus einem Video. Die Desktop-App liefert dann langsamer, damit der
+/// Player nicht unnötig viel lädt.
+pub fn thumbnail_media_url(file: ObjectRef) -> String {
+    let url = file_media_url(file, None);
+    if is_desktop_app() && !url.is_empty() {
+        return url + "&thumbnail=true";
+    }
+    url
+}
+
 /// In der Desktop-App hat die Oberfläche keine Anmeldung, dort holt die App die Teile.
 fn media_url(path: &str) -> String {
     let path = format!("{path}&show=true");
