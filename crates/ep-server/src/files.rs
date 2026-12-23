@@ -5,6 +5,8 @@
 
 mod cleanup;
 mod download;
+mod link_visit;
+mod links;
 mod upload;
 
 use std::collections::HashMap;
@@ -14,7 +16,7 @@ use axum::{
     extract::{Query, State, rejection::QueryRejection},
     http::{Method, StatusCode},
 };
-use ep_core::{Id, SharingDenied};
+use ep_core::Id;
 use ep_store::{FileStoreError, ShareError};
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +38,8 @@ pub fn endpoints() -> Vec<Endpoint> {
         download::endpoint(),
     ];
     endpoints.extend(upload::endpoints());
+    endpoints.extend(links::endpoints());
+    endpoints.extend(link_visit::endpoints());
     endpoints
 }
 
@@ -144,8 +148,7 @@ async fn change_share(
         .change_share(person, project, entry, account, enabled)
         .await?
         .map_err(|error| match error {
-            ShareError::Denied(SharingDenied::NotVisible(_)) => ApiError::UnknownFile,
-            ShareError::Denied(SharingDenied::Denied(denied)) => denied.into(),
+            ShareError::Denied(denied) => denied.into(),
             ShareError::UnknownAccount => ApiError::UnknownAccount,
         })?;
     state.sync.shares_changed().await;

@@ -292,7 +292,14 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         | "/caldav/{*path}"
         | temp_share::PATH
         | "/s/{link}"
-        | "/s/{link}/{file}" => Value::Null,
+        | "/s/{link}/{file}"
+        | "/f/{link}"
+        | "/f/{link}/{entry}"
+        | "/api/files/links/{link}" => Value::Null,
+        "/api/files/links" => json!({
+            "project": files::PROJECT.to_string(),
+            "entry": files::PLAN.to_string(),
+        }),
         "/api/app-passwords" => json!({ "label": "Handy" }),
         "/api/setup" => json!({ "code": "", "name": "Eve", "password": PASSWORD }),
         "/api/session" => credentials("Alex", PASSWORD),
@@ -478,6 +485,10 @@ async fn no_endpoint_makes_an_admin() {
             temp_share::PATH,
             "/s/{link}",
             "/s/{link}/{file}",
+            // Diesen Link gibt es nicht, siehe `tests/file_links.rs`.
+            "/f/{link}",
+            "/f/{link}/{entry}",
+            "/api/files/links/{link}",
             "/api/peer",
             // Braucht Angaben in der Adresse, siehe `tests/file_transfer.rs`.
             "/api/files/content",

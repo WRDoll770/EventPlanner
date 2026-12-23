@@ -58,7 +58,7 @@ Alle Werte stehen in `model::Settings` und sind änderbar:
 
 - 230 V, cos φ 0,9, 20 % Reserve, 100 % Gleichzeitigkeit (wirkt nur auf die Zuleitung)
 - Warnung ab 25 % Schieflast und ab 4 % Spannungsfall (Quelle siehe oben)
-- höchstens 24 Geräte und 300 m je DMX-Linie, 1 m Zugabe je Kabel, Kabelweg entlang der Achsen
+- höchstens 24 Geräte und 300 m je DMX-Linie (fehlen Ausgänge, schlägt der Planer bis zu 32 Geräte vor und warnt), 1 m Zugabe je Kabel, Kabelweg entlang der Achsen
 
 Bis auf die Grenze für den Spannungsfall sind sie gewählt und nicht aus einer Norm abgeleitet. Die beiden DMX-Grenzen folgen Hinweisen von Enttec zu [Geräten](https://support.enttec.com/dmx/dmx-basics/how-many-fixtures-on-one-dmx-line) und [Länge](https://support.enttec.com/dmx/dmx-basics/how-far-can-you-run-dmx-cable) je Linie.
 

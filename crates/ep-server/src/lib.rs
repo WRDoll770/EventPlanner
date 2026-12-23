@@ -13,6 +13,7 @@ mod data_dir;
 mod error;
 mod files;
 mod health;
+mod link_page;
 mod main_servers;
 mod reset;
 mod server;

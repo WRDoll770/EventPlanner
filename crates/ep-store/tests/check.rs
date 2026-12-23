@@ -106,6 +106,11 @@ const DAMAGE: &[(&str, &str, &str)] = &[
         "Spalte entry",
     ),
     (
+        "file_links",
+        "UPDATE file_links SET secret = x'01'",
+        "Spalte secret",
+    ),
+    (
         "uploaded_contents",
         "UPDATE uploaded_contents SET hash = x'01'",
         "Spalte hash",
@@ -295,6 +300,9 @@ async fn healthy(path: &Path) {
     execute(
         path,
         "INSERT INTO file_shares SELECT zeroblob(16), zeroblob(16), id
+         FROM accounts WHERE name = 'Alex';
+         INSERT INTO file_links
+         SELECT zeroblob(16), zeroblob(16), zeroblob(16), zeroblob(16), NULL, 0, NULL, id, 0
          FROM accounts WHERE name = 'Alex';
          INSERT INTO temp_server SELECT 1, zeroblob(16), zeroblob(32), id
          FROM accounts WHERE name = 'Alex';
