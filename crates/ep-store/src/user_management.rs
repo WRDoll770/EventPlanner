@@ -21,6 +21,15 @@ pub struct AccountOverview {
     pub is_blocked: bool,
 }
 
+/// Was alle über ein Konto wissen dürfen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedAccount {
+    pub id: Id,
+    pub name: AccountName,
+    pub is_blocked: bool,
+    pub is_deleted: bool,
+}
+
 /// Eine Zeile im Protokoll der Rechteänderungen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PermissionChange {
@@ -77,17 +86,27 @@ impl Store {
         Ok(accounts)
     }
 
-    /// Die Namen aller Konten, nach Namen sortiert. Auch gelöschte sind dabei, weil
-    /// ihre Einträge bleiben.
-    pub async fn account_names(&self) -> Result<Vec<(Id, AccountName)>, StoreError> {
-        let mut names = sqlx::query("SELECT id, name FROM accounts")
-            .fetch_all(&self.pool)
-            .await?
-            .iter()
-            .map(|row| Ok((read_id(row, "id")?, read_name(row, "name")?)))
-            .collect::<Result<Vec<_>, StoreError>>()?;
-        names.sort_by_cached_key(|(id, name)| (name.key(), *id));
-        Ok(names)
+    /// Alle Konten, nach Namen sortiert. Auch gelöschte sind dabei, weil ihre
+    /// Einträge bleiben.
+    pub async fn account_names(&self) -> Result<Vec<NamedAccount>, StoreError> {
+        let mut accounts = sqlx::query(
+            "SELECT id, name, deleted, coalesce(blocked, 0) AS is_blocked
+             FROM accounts LEFT JOIN local_logins ON account = id",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(NamedAccount {
+                id: read_id(row, "id")?,
+                name: read_name(row, "name")?,
+                is_blocked: row.try_get("is_blocked")?,
+                is_deleted: row.try_get("deleted")?,
+            })
+        })
+        .collect::<Result<Vec<_>, StoreError>>()?;
+        accounts.sort_by_cached_key(|account| (account.name.key(), account.id));
+        Ok(accounts)
     }
 
     /// Schaltet ein einzelnes Recht und schreibt das ins Protokoll.
@@ -266,4 +285,17 @@ fn read_permission(row: &SqliteRow) -> Result<Permission, StoreError> {
     parse_permission(row.try_get("permission")?).ok_or(StoreError::DamagedAccount {
         column: "permission",
     })
+}
+
+/// Gab es das Konto, und ist es jetzt gelöscht?
+pub(crate) async fn is_deleted(
+    connection: &mut SqliteConnection,
+    account: Id,
+) -> Result<bool, StoreError> {
+    let is_deleted =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ? AND deleted = 1)")
+            .bind(id_blob(account))
+            .fetch_one(connection)
+            .await?;
+    Ok(is_deleted)
 }

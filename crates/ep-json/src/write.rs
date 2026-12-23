@@ -6,7 +6,8 @@ use ep_core::{Action, Choice, Decision, Id, ObjectRef};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DecisionEntry, Snapshot, SyncState, decode_decision, encode_decision, entry::StoredAction,
+    Absence, DecisionEntry, Snapshot, SyncState, decode_decision, encode_decision,
+    entry::StoredAction,
 };
 
 /// Bitte der Oberfläche, etwas zu speichern.
@@ -125,6 +126,8 @@ pub struct Answer {
     pub may_resolve: bool,
     /// Bekannte Namen, die Kennung der Person ist der Schlüssel.
     pub names: BTreeMap<String, String>,
+    /// Wer gesperrt oder gelöscht ist, mit demselben Schlüssel.
+    pub absent: BTreeMap<String, Absence>,
 }
 
 /// Unterscheidet Stände, in denen Verschiedenes gelten kann.

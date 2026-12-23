@@ -1,6 +1,6 @@
 //! Spricht mit der Desktop-App (`ep-app`), in deren Fenster die Seite läuft.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
 use ep_core::{Action, Choice, Decision, Id, ObjectRef, Rejected};
 use ep_json::{
@@ -8,6 +8,7 @@ use ep_json::{
     decode_decision, encode_decision,
 };
 pub use ep_json::{Link, Overview, Place, ServerAnswer, ServerRequest};
+use ep_sync::temp_share::{self, ChosenFiles, ShareOverview, millis};
 use js_sys::{Function, JSON, Promise, Reflect};
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
@@ -78,6 +79,56 @@ pub async fn load_local() -> Result<Snapshot, StoreError> {
 /// Übergibt Projekte dieses Rechners an das angemeldete Konto.
 pub async fn hand_over(projects: &BTreeSet<Id>) -> Result<(), StoreError> {
     call("hand_over", json!({ "projects": texts(projects) })).await
+}
+
+/// Wartet, bis sich beim Teilen seit der Nummer `seen` etwas geändert hat. Bei 0
+/// kommt die Antwort sofort.
+pub async fn shares(seen: u64) -> Result<ShareOverview, StoreError> {
+    call("shares", json!({ "seen": seen })).await
+}
+
+/// Öffnet das Fenster des Systems zum Auswählen von Dateien. `None` heißt
+/// abgebrochen.
+pub async fn choose_files() -> Result<Option<ChosenFiles>, StoreError> {
+    call("choose_files", json!({})).await
+}
+
+/// Teilt die Auswahl mit der Kennung aus [`ChosenFiles::id`].
+pub async fn share(
+    chosen: &str,
+    password: Option<&str>,
+    duration: Duration,
+) -> Result<temp_share::Link, StoreError> {
+    let duration_ms = millis(duration);
+    let arguments = json!({ "chosen": chosen, "password": password, "durationMs": duration_ms });
+    call("share", arguments).await
+}
+
+pub async fn extend_share(link: temp_share::Link, duration: Duration) -> Result<(), StoreError> {
+    let arguments = json!({ "link": link, "durationMs": millis(duration) });
+    call("extend_share", arguments).await
+}
+
+/// Beendet das Teilen, falls es noch läuft, und nimmt es aus der Liste.
+pub async fn end_share(link: temp_share::Link) -> Result<(), StoreError> {
+    call("end_share", json!({ "link": link })).await
+}
+
+/// Antwort auf die Frage, ob die App wirklich zugehen soll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseAnswer {
+    KeepOpen,
+    ShareInBackground,
+    Quit,
+}
+
+pub async fn answer_closing(answer: CloseAnswer) -> Result<(), StoreError> {
+    let answer = match answer {
+        CloseAnswer::KeepOpen => "keep_open",
+        CloseAnswer::ShareInBackground => "share_in_background",
+        CloseAnswer::Quit => "quit",
+    };
+    call("answer_closing", json!({ "answer": answer })).await
 }
 
 pub(crate) async fn load(account: Option<Id>) -> Result<Snapshot, StoreError> {
@@ -168,10 +219,16 @@ fn snapshot(answer: Answer) -> Result<Snapshot, StoreError> {
         .into_iter()
         .map(|(person, name)| Ok((id(&person)?, name)))
         .collect::<Result<_, StoreError>>()?;
+    let absent = answer
+        .absent
+        .into_iter()
+        .map(|(person, absence)| Ok((id(&person)?, absence)))
+        .collect::<Result<_, StoreError>>()?;
     let account = Account {
         id: Some(id(&answer.author)?),
         may_resolve: answer.may_resolve,
         names,
+        absent,
     };
     let mut snapshot = Snapshot::new(account, changes, decisions);
     snapshot.device = Some(id(&answer.device)?);
