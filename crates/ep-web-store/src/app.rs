@@ -38,6 +38,13 @@ fn api() -> Option<JsValue> {
     (!core.is_undefined()).then_some(core)
 }
 
+/// Unter dieser Adresse holt sich der Player Ton und Video in Teilen. `None` im
+/// Browser und wenn die App sie nicht anbieten kann.
+pub fn media_address() -> Option<String> {
+    let window = web_sys::window()?;
+    Reflect::get(&window, &"EP_MEDIA".into()).ok()?.as_string()
+}
+
 /// Wartet, bis sich seit der Übersicht mit der Nummer `seen` etwas geändert hat.
 /// Bei 0 kommt die Antwort sofort.
 pub async fn overview(seen: u64) -> Result<Overview, StoreError> {
@@ -366,6 +373,11 @@ fn snapshot(answer: Answer) -> Result<Snapshot, StoreError> {
     let account = Account {
         id: Some(id(&answer.author)?),
         may_resolve: answer.may_resolve,
+        resolves_in: answer
+            .resolves_in
+            .iter()
+            .map(|(project, resolves)| Ok((id(project)?, *resolves)))
+            .collect::<Result<_, StoreError>>()?,
         names,
         absent,
     };

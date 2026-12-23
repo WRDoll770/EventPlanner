@@ -15,6 +15,7 @@ mod files;
 mod health;
 mod link_page;
 mod main_servers;
+mod project_access;
 mod push;
 mod reset;
 mod server;

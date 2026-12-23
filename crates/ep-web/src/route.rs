@@ -23,6 +23,8 @@ pub enum Route {
     /// Alle Chats.
     Chat,
     ProjectChat(Id),
+    /// Wer in einem Projekt was darf.
+    Access(Id),
     /// Dateien eines Projekts, ganz oben oder in einem Ordner.
     Files(Id, Option<Id>),
     /// Direktnachrichten mit dieser Person.
@@ -82,6 +84,7 @@ impl Route {
                     id.parse().map_or(Self::Unknown, |id| Self::Files(id, None))
                 }
                 Some((id, "chat")) => id.parse().map_or(Self::Unknown, Self::ProjectChat),
+                Some((id, "zugriff")) => id.parse().map_or(Self::Unknown, Self::Access),
                 Some((id, "modell")) => id.parse().map_or(Self::Unknown, Self::Model),
                 Some((id, place)) => match place.strip_prefix("dateien/") {
                     Some(folder) => match (id.parse(), folder.parse()) {
@@ -127,6 +130,7 @@ impl fmt::Display for Route {
             Self::WikiHistory(id) => write!(f, "#/wiki/{id}/verlauf"),
             Self::Chat => f.write_str("#/chat"),
             Self::ProjectChat(id) => write!(f, "#/projekte/{id}/chat"),
+            Self::Access(id) => write!(f, "#/projekte/{id}/zugriff"),
             Self::Files(id, None) => write!(f, "#/projekte/{id}/dateien"),
             Self::Files(id, Some(folder)) => write!(f, "#/projekte/{id}/dateien/{folder}"),
             Self::DirectChat(id) => write!(f, "#/chat/{id}"),
@@ -167,6 +171,7 @@ mod tests {
             Route::WikiHistory(id),
             Route::Chat,
             Route::ProjectChat(id),
+            Route::Access(id),
             Route::Files(id, None),
             Route::Files(id, Some(Id::from_u128(8))),
             Route::DirectChat(id),

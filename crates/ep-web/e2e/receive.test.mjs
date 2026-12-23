@@ -19,7 +19,7 @@ async function openApp(anotherBrowser, files = [], answers = []) {
       waiting.forEach((go) => go());
       waiting = [];
     };
-    const nothing = { entries: [], decisions: [], device: KIM, author: KIM, may_resolve: true, names: {}, absent: {}, done: true };
+    const nothing = { entries: [], decisions: [], device: KIM, author: KIM, may_resolve: true, resolves_in: {}, names: {}, absent: {}, done: true };
     const commands = {
       overview: ({ seen }) => (seen === 1 ? new Promise(() => {}) : { version: 1, data: 0, place: "local" }),
       load: () => nothing,
@@ -114,6 +114,9 @@ scenario("Die Zustimmung gilt nur für den einen Link", async ({ anotherBrowser 
   await link.fill(LINK);
   await button(page, "Laden").click();
   await button(page, "Trotzdem laden").click();
+  // Die Seite springt selbst in dieses Feld. Käme das erst beim Ausfüllen des Links, landete
+  // er im Passwort.
+  await page.locator("#receive-password:focus").waitFor();
   await page.getByLabel("Passwort vom Absender").fill("Nebel");
   await link.fill(`${LINK}/0`);
   await button(page, "Laden").click();

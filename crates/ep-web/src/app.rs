@@ -127,6 +127,9 @@ pub fn App() -> impl IntoView {
                         Route::ProjectChat(id) => {
                             view! { <ProjectPage id tab=Tab::Chat /> }.into_any()
                         }
+                        Route::Access(id) => {
+                            view! { <ProjectPage id tab=Tab::Access /> }.into_any()
+                        }
                         Route::Files(id, folder) => {
                             view! { <ProjectPage id tab=Tab::Files(folder) /> }.into_any()
                         }

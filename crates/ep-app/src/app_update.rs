@@ -7,7 +7,7 @@ use ep_sync::app_update::{AppPackage, AppUpdate, PATH, is_plain_file_name};
 use crate::{AppError, Backend};
 
 /// Mehr lädt die App nicht in den Speicher. Pakete haben um die 100 MB.
-const LARGEST_PACKAGE: u64 = 1_000_000_000;
+const LARGEST_PACKAGE: u64 = 300_000_000;
 
 impl Backend {
     /// Die Pakete, die der Server gerade anbietet. `None`, wenn es keine gibt oder
@@ -36,7 +36,7 @@ impl Backend {
     /// Ein Neustart risse andere heraus, die über diesen PC arbeiten oder von ihm
     /// laden.
     pub async fn check_may_restart(&self) -> Result<(), AppError> {
-        if self.is_sharing().await {
+        if self.is_sharing() {
             return Err(AppError::RestartWhileSharing);
         }
         match self.temp_server().await {

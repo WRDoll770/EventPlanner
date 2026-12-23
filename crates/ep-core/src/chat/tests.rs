@@ -245,11 +245,6 @@ fn with(id: Id, permissions: &[Permission]) -> Person {
 #[test]
 fn seeing_an_attachment_is_not_saving_it() {
     use ContentPurpose::{Save, Show};
-    let [plan, voice] = attachments().try_into().unwrap();
-    let mut picture = plan.clone();
-    picture.name = FileName::new("Foto.jpg").unwrap();
-    let mut video = plan.clone();
-    video.name = FileName::new("Probe.mp4").unwrap();
     for (target, read, other) in [
         (GALA, Permission::ReadChat, Permission::ReadDirect),
         (
@@ -259,25 +254,25 @@ fn seeing_an_attachment_is_not_saving_it() {
         ),
     ] {
         let message = message(target, KIM, at(1, KIM));
-        let check = |permissions: &[Permission], attachment, purpose| {
-            message.check_attachment(with(ALEX, permissions), attachment, purpose)
+        let check = |permissions: &[Permission], purpose, can_be_shown| {
+            message.check_attachment(with(ALEX, permissions), purpose, can_be_shown)
         };
         let denied = Err(SharingDenied::Denied(Denied::MissingPermission(
             Permission::DownloadFiles,
         )));
-        for shown in [&picture, &video, &voice] {
-            assert_eq!(check(&[read], shown, Show), Ok(()));
-            assert_eq!(check(&[read], shown, Save), denied);
+        assert_eq!(check(&[read], Show, true), Ok(()));
+        assert_eq!(check(&[read], Show, false), denied);
+        for can_be_shown in [true, false] {
+            assert_eq!(check(&[read], Save, can_be_shown), denied);
+            for purpose in [Show, Save] {
+                let both = [read, Permission::DownloadFiles];
+                assert_eq!(check(&both, purpose, can_be_shown), Ok(()));
+            }
         }
-        assert_eq!(check(&[read], &plan, Show), denied);
-        assert_eq!(
-            check(&[read, Permission::DownloadFiles], &plan, Save),
-            Ok(())
-        );
         // Ohne Leserecht in genau diesem Bereich gibt es die Nachricht nicht.
         for permissions in [&[][..], &[other, Permission::DownloadFiles]] {
             let hidden = Err(SharingDenied::NotVisible(AccessDenied::NotShared));
-            assert_eq!(check(permissions, &picture, Show), hidden);
+            assert_eq!(check(permissions, Show, true), hidden);
         }
     }
     // Fremde Direktnachrichten sieht auch ein Admin nicht.

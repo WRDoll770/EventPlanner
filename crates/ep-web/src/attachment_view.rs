@@ -1,5 +1,5 @@
 //! Zeigt Dateien an Nachrichten: Bilder als Vorschau, Videos und Aufnahmen zum
-//! Abspielen, alles andere zum Herunterladen.
+//! Abspielen, PDF und Texte zum Ansehen, alles andere zum Herunterladen.
 
 use std::sync::Arc;
 
@@ -17,9 +17,10 @@ use crate::{
     },
     browser::{ObjectUrl, blob},
     dialog::DialogFrame,
+    file_view::{ContentView, Source},
     format::megabytes,
     media::{audio_type, duration},
-    rights::may,
+    rights::may_at,
     session::{Connection, use_session},
     state::app_state,
 };
@@ -30,16 +31,23 @@ const UNREADABLE: &str = "Das lässt sich hier nicht anzeigen. Lade es herunter.
 
 type Url = Option<Arc<ObjectUrl>>;
 
+/// Für den Knopf zum Herunterladen, der an vielen Stellen steckt.
+#[derive(Clone, Copy)]
+struct MayDownload(Memo<bool>);
+
 /// Eine Datei, die schon beim Server ist.
 #[component]
 pub fn AttachmentView(
     message: Id,
+    /// Dort gelten eigene Rechte. Fehlt bei Direktnachrichten.
+    project: Option<Id>,
     number: usize,
     attachment: Attachment,
     /// Kennt der Server die Nachricht noch nicht, liefert er auch die Datei nicht.
     #[prop(into)]
     is_waiting: Signal<bool>,
 ) -> impl IntoView {
+    provide_context(MayDownload(may_at(project, Permission::DownloadFiles)));
     let Attachment {
         name,
         content,
@@ -50,21 +58,85 @@ pub fn AttachmentView(
         view! { <Voice message number name millis is_waiting /> }.into_any()
     } else if let Some(media_type) = name.image_type().filter(|_| is_small) {
         view! { <Picture message number name media_type is_waiting /> }.into_any()
-    } else if let Some(preview @ (Preview::Video(media_type) | Preview::Audio(media_type))) =
+    } else if let Some(preview @ (Preview::Video(_) | Preview::Audio(_))) =
         Preview::of(&name).filter(|_| content.size > 0)
     {
         let is_video = matches!(preview, Preview::Video(_));
         let size = content.size;
-        view! { <Media message number name size media_type is_video is_waiting /> }.into_any()
+        view! { <Media message number name size is_video is_waiting /> }.into_any()
     } else {
         let size = megabytes(content.size as f64);
+        let preview = Preview::of(&name);
+        let view_button = preview
+            .filter(|preview| matches!(preview, Preview::Pdf | Preview::Text))
+            .map(|preview| {
+                let (name, size) = (name.clone(), content.size);
+                view! { <View message number name preview size is_waiting /> }
+            });
         view! {
             <div class="file">
                 <p><b>{name.as_str().to_owned()}</b><br /><span class="soft">{size}</span></p>
+                {view_button}
                 <Download message number name is_waiting />
             </div>
         }
         .into_any()
+    }
+}
+
+/// Öffnet ein PDF oder einen Text im selben Fenster wie Dateien aus einem Projekt.
+#[component]
+fn View(
+    message: Id,
+    number: usize,
+    name: FileName,
+    preview: Preview,
+    size: u64,
+    is_waiting: Signal<bool>,
+) -> impl IntoView {
+    let session = use_session();
+    let MayDownload(may_download) = expect_context();
+    let is_open = RwSignal::new(false);
+    let is_online = Memo::new(move |_| session.connection.get() == Connection::Online);
+    let name = StoredValue::new(name);
+    let shown_name = move || name.with_value(|name| name.as_str().to_owned());
+    let button = move || {
+        if is_waiting.get() {
+            None
+        } else if is_online.get() {
+            Some(
+                view! {
+                    <button
+                        type="button"
+                        class="button"
+                        aria-label=format!("Ansehen: {}", shown_name())
+                        on:click=move |_| is_open.set(true)
+                    >
+                        "Ansehen"
+                    </button>
+                }
+                .into_any(),
+            )
+        } else {
+            let text = "Ansehen geht nur mit Verbindung zum Server.";
+            Some(view! { <p class="soft">{text}</p> }.into_any())
+        }
+    };
+    view! {
+        {button}
+        <Show when=move || is_open.get()>
+            <ContentView
+                source=Source::Attachment { message, number }
+                name=shown_name()
+                preview=Some(preview)
+                size
+                is_ready=is_online
+                may_download
+                on_close=move |()| is_open.set(false)
+            >
+                <Download message number name=name.get_value() is_waiting />
+            </ContentView>
+        </Show>
     }
 }
 
@@ -171,15 +243,13 @@ fn OpenPicture(
 }
 
 /// Ein Video oder eine Tonaufnahme. Der Browser holt sich davon nur die Teile, die er
-/// braucht. Die Desktop-App muss alles auf einmal laden, darum wartet sie auf einen
-/// Klick.
+/// braucht.
 #[component]
 fn Media(
     message: Id,
     number: usize,
     name: FileName,
     size: u64,
-    media_type: &'static str,
     is_video: bool,
     is_waiting: Signal<bool>,
 ) -> impl IntoView {
@@ -187,36 +257,16 @@ fn Media(
     let frame = NodeRef::<html::Div>::new();
     let is_visible = seen(frame);
     let address = RwSignal::new(None::<String>);
-    let loaded = RwSignal::new(None as Url);
     let problem = RwSignal::new(None::<String>);
-    let is_loading = RwSignal::new(false);
-    let is_online = move || session.connection.get() == Connection::Online;
-    let in_app = is_desktop_app();
     // Fällt die Verbindung kurz aus, läuft weiter, was schon da ist.
     Effect::new(move |_| {
-        let can_load = is_visible.get() && is_online() && !is_waiting.get();
-        if !in_app && can_load && address.with_untracked(Option::is_none) {
+        let can_load =
+            is_visible.get() && session.connection.get() == Connection::Online && !is_waiting.get();
+        if can_load && address.with_untracked(Option::is_none) {
             problem.set(None);
             address.set(Some(attachment_media_url(message, number)));
         }
     });
-    let load_all = move |_| {
-        is_loading.set(true);
-        problem.set(None);
-        spawn_local(async move {
-            match load(message, number, media_type).await {
-                Ok(content) => {
-                    address.try_set(Some(content.as_str().to_owned()));
-                    // Die Adresse gilt nur, solange es den Wert gibt.
-                    loaded.try_set(Some(content));
-                }
-                Err(error) => {
-                    problem.try_set(Some(error.text()));
-                }
-            }
-            is_loading.try_set(false);
-        });
-    };
     let on_broken = move |()| {
         // Ohne Verbindung sagt das nichts über die Datei.
         let text = if session.connection.get_untracked() == Connection::Online {
@@ -231,26 +281,8 @@ fn Media(
     let shown_name = label.clone();
     let player = move || {
         let label = label.clone();
-        if let Some(address) = address.get() {
-            return Some(
-                view! { <MediaPlayer address label is_video plays=in_app on_broken /> }.into_any(),
-            );
-        }
-        let can_load = in_app && size <= Preview::Video(media_type).largest();
-        can_load.then(|| {
-            view! {
-                <button
-                    type="button"
-                    class="button"
-                    aria-label=format!("Abspielen: {label}")
-                    disabled=move || is_loading.get() || is_waiting.get() || !is_online()
-                    on:click=load_all
-                >
-                    {move || if is_loading.get() { "Lädt …" } else { "Abspielen" }}
-                </button>
-            }
-            .into_any()
-        })
+        let address = address.get()?;
+        Some(view! { <MediaPlayer address label is_video on_broken /> })
     };
     view! {
         <div class="file" node_ref=frame>
@@ -267,8 +299,6 @@ pub fn MediaPlayer(
     address: String,
     label: String,
     is_video: bool,
-    /// Fängt es gleich an?
-    plays: bool,
     #[prop(into)] on_broken: Callback<()>,
 ) -> impl IntoView {
     if is_video {
@@ -279,7 +309,6 @@ pub fn MediaPlayer(
                 controls
                 playsinline
                 preload="metadata"
-                autoplay=plays
                 src=format!("{address}#t=0.1")
                 aria-label=label
                 on:error=move |_| on_broken.run(())
@@ -291,7 +320,6 @@ pub fn MediaPlayer(
             <audio
                 controls
                 preload="none"
-                autoplay=plays
                 src=address
                 aria-label=label
                 on:error=move |_| on_broken.run(())
@@ -394,7 +422,7 @@ async fn load(message: Id, number: usize, media_type: &str) -> Result<Arc<Object
 fn Download(message: Id, number: usize, name: FileName, is_waiting: Signal<bool>) -> impl IntoView {
     let state = app_state();
     let session = use_session();
-    let may_download = may(Permission::DownloadFiles);
+    let MayDownload(may_download) = expect_context();
     let label = format!("Herunterladen: {}", name.as_str());
     let is_saving = RwSignal::new(false);
     let save = {
@@ -483,7 +511,6 @@ pub fn LocalFile(file: OutgoingFile) -> impl IntoView {
                             address=address.clone()
                             label=label.clone()
                             is_video
-                            plays=false
                             on_broken
                         />
                     </Show>

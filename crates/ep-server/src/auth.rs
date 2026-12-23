@@ -9,6 +9,7 @@ mod password;
 mod token;
 
 use std::{
+    collections::BTreeMap,
     sync::{Arc, Mutex, PoisonError},
     thread::available_parallelism,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -38,7 +39,7 @@ use crate::{
 use oidc::{app_login, settings};
 use token::{SessionToken, hash_from_request, removal_cookie};
 
-pub use accounts::{Admin, people, read_id};
+pub use accounts::{Admin, owns_new_projects, people, read_id, read_permission};
 pub use app_password::CalendarLogin;
 pub use ep_share_relay::cookie_value;
 pub use oidc::{CopyError, OidcSettings, watch_oidc_logins};
@@ -135,7 +136,7 @@ pub struct Auth {
     /// Wird geprüft, wenn es den Namen nicht gibt. Sonst verriete die schnellere
     /// Antwort, welche Konten es gibt.
     decoy_hash: String,
-    oidc: Arc<OidcSettings>,
+    pub oidc: Arc<OidcSettings>,
     app_logins: app_login::AppLogins,
     handovers: handover::Handovers,
 }
@@ -485,6 +486,15 @@ struct SessionInfo {
     is_local: bool,
     /// Geht noch nichts außer Abmelden und dem Setzen eines eigenen Passworts?
     needs_new_password: bool,
+    /// Projekte, in denen für das Konto etwas anderes gilt als seine allgemeinen Rechte.
+    projects: BTreeMap<String, ProjectRights>,
+}
+
+#[derive(Serialize)]
+struct ProjectRights {
+    is_owner: bool,
+    /// Alles, was das Konto dort in einem Projekt darf.
+    permissions: Vec<&'static str>,
 }
 
 /// Was die Website vor der Anmeldung wissen muss.
@@ -635,16 +645,28 @@ async fn sign_in(
 }
 
 async fn show_session(
+    State(state): State<AppState>,
     AnySession {
         signed_in,
         needs_new_password,
     }: AnySession,
-) -> Json<SessionInfo> {
-    Json(SessionInfo {
+) -> Result<Json<SessionInfo>, ApiError> {
+    let account = signed_in.person.account();
+    let accesses = state.store.project_accesses(account.id()).await?;
+    let projects = accesses.iter().map(|(project, access)| {
+        let permissions = access.permissions(account.permissions());
+        let rights = ProjectRights {
+            is_owner: access.is_owner,
+            permissions: permissions.iter().map(Permission::code).collect(),
+        };
+        (project.to_string(), rights)
+    });
+    Ok(Json(SessionInfo {
+        projects: projects.collect(),
         account: AccountInfo::new(signed_in.person, &signed_in.name),
         is_local: signed_in.has_local_password,
         needs_new_password,
-    })
+    }))
 }
 
 /// Gelingt auch, wenn die Sitzung schon abgelaufen ist.

@@ -203,6 +203,14 @@ impl ChatMessage {
         }
     }
 
+    /// Das Projekt, in dessen Chat sie steht. `None` bei Direktnachrichten.
+    pub const fn project(&self) -> Option<Id> {
+        match self.target {
+            ChatTarget::Project(project) => Some(project),
+            ChatTarget::Person(_) => None,
+        }
+    }
+
     /// In welchem Bereich sie steht.
     const fn area(&self) -> Area {
         match self.target {
@@ -211,7 +219,8 @@ impl ChatMessage {
         }
     }
 
-    /// Darf die Person sie lesen? Direktnachrichten sehen nur die beiden, auch kein
+    /// Darf die Person sie lesen? `person` hat die Rechte aus dem Projekt der
+    /// Nachricht, siehe [`Person::within`]. Direktnachrichten sehen nur die beiden, auch kein
     /// Admin.
     pub fn is_readable_by(&self, person: Person) -> bool {
         let is_for_them = self
@@ -223,19 +232,22 @@ impl ChatMessage {
                 .is_ok()
     }
 
-    /// Darf die Person diesen Anhang der Nachricht haben? Zum Anzeigen genügt, dass
+    /// Darf die Person einen Anhang der Nachricht haben? Zum Anzeigen genügt, dass
     /// sie die Nachricht lesen darf. Zum Speichern und für alles, was sich nicht
     /// anzeigen lässt, muss sie auch Dateien herunterladen dürfen.
+    ///
+    /// `can_be_shown` sagt, ob Endung und Inhalt zu etwas gehören, das die App selbst
+    /// zeigt, siehe [`crate::Preview::fits`].
     pub fn check_attachment(
         &self,
         person: Person,
-        attachment: &Attachment,
         purpose: ContentPurpose,
+        can_be_shown: bool,
     ) -> Result<(), SharingDenied> {
         if !self.is_readable_by(person) {
             return Err(SharingDenied::NotVisible(AccessDenied::NotShared));
         }
-        if purpose == ContentPurpose::Show && attachment.can_be_shown() {
+        if purpose == ContentPurpose::Show && can_be_shown {
             return Ok(());
         }
         person
@@ -272,6 +284,18 @@ fn check(text: &str, attachments: &[Attachment]) -> Result<(), ChatError> {
     } else {
         Ok(())
     }
+}
+
+/// Das Projekt, in dessen Chat die Nachricht steht. `None` bei Direktnachrichten.
+/// `new` wie bei [`is_direct_message`].
+pub(crate) fn project_of_message(
+    history: &History,
+    object: ObjectRef,
+    new: Option<&ChangeContent>,
+) -> Option<Id> {
+    ChatMessage::created(history, object)
+        .or_else(|| ChatMessage::from_change(new?))?
+        .project()
 }
 
 /// Geht es um eine Direktnachricht? `new` ist die Änderung, um die es geht, falls

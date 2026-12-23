@@ -525,6 +525,13 @@ button.row:hover { background: var(--panel); }
 .rights-table td { padding: 0; border-bottom: 1px solid var(--line); }
 .rights-table label { display: grid; place-items: center; min-height: 44px; cursor: pointer; }
 .more-rights { display: grid; gap: 4px; }
+.rights-table label:has(.differs) { padding-block: 8px; }
+.differs { font-size: 13px; color: var(--main); font-weight: 550; }
+.project-access { display: grid; gap: 14px; }
+.project-access > .head { padding-bottom: 0; }
+.access-choice { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+.access-choice select { flex: 1 1 220px; max-width: 360px; }
+.person details > p { margin-bottom: 12px; }
 .rights-hint { padding: 12px 16px; border-radius: 10px; background: var(--panel); }
 .rights-hint + .rights-hint { margin-top: 10px; }
 .log > .button { margin-top: 12px; }

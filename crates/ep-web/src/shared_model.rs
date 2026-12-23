@@ -238,7 +238,8 @@ async fn send(state: AppState, session: Session, project: Id) -> Result<(), Prob
     // Lehnte der Server erst den Eintrag ab, läge das Modell nicht mehr hier.
     let info = api::session().await?;
     let right = Permission::EditProjects;
-    if !info.is_admin && !info.permissions.contains(right) {
+    let access = info.projects.accesses().get(project);
+    if !info.is_admin && !access.permissions(info.permissions).contains(right) {
         return Err(Problem::Stop(format!("Dir fehlt das Recht „{right}“.")));
     }
     uploads.progress.set(Some((project, 0)));

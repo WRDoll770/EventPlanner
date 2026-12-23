@@ -91,6 +91,7 @@ impl Pc {
             name: AccountName::new("Alex").unwrap(),
             is_admin: device.person == KIM,
             permissions: permissions.iter().copied().collect(),
+            in_projects: [].into(),
             issued_at: now(),
             valid_until: ep_core::WallTime::from_unix_millis(u64::MAX),
             temp_server: Some(self.pc.clone()),

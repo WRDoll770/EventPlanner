@@ -76,6 +76,7 @@ async fn download(
         zone,
         show,
     }) = query.map_err(|_| ApiError::BadQuery)?;
+    let person = state.store.person_within(person, project).await?;
     if let Some(version) = version {
         let version = version.parse().map_err(|_| ApiError::BadQuery)?;
         let zone = match zone {
@@ -229,13 +230,22 @@ async fn download_attachment(
     let Query(query) = query.map_err(|_| ApiError::BadQuery)?;
     let message = state.store.chat_message(query.message).await?;
     let message = message.ok_or(ApiError::UnknownFile)?;
+    let person = match message.project() {
+        Some(project) => state.store.person_within(person, project).await?,
+        None => person,
+    };
     let found = message.attachments.get(query.attachment);
     let found = found.ok_or(ApiError::UnknownFile)?;
-    message
-        .check_attachment(person, found, purpose(query.show))
-        .map_err(explain)?;
+    let check = |purpose, can_be_shown| {
+        let checked = message.check_attachment(person, purpose, can_be_shown);
+        checked.map_err(explain)
+    };
+    // Vor dem Blick in den Inhalt.
+    check(ContentPurpose::Show, true)?;
     let name = found.name.as_str();
-    let answer = answer(name, query.show);
+    let can_be_shown = query.show && can_be_shown(&state, name, found.content).await?;
+    check(purpose(query.show), can_be_shown)?;
+    let answer = answer(name, can_be_shown);
     send_content(&state, found.content, answer, &headers).await
 }
 
@@ -249,7 +259,7 @@ struct ModelQuery {
     hash: String,
 }
 
-/// Das 3D-Modell bekommt, wer Projekte lesen darf. Allen anderen verrät die Antwort
+/// Das 3D-Modell bekommt, wer das Projekt lesen darf. Allen anderen verrät die Antwort
 /// auch nicht, ob es das Modell gibt.
 async fn download_model(
     State(state): State<AppState>,
@@ -259,6 +269,7 @@ async fn download_model(
 ) -> Result<Response, ApiError> {
     let Query(ModelQuery { project, hash }) = query.map_err(|_| ApiError::BadQuery)?;
     let hash = hash.parse().map_err(|_| ApiError::BadQuery)?;
+    let person = state.store.person_within(person, project).await?;
     person.check(Permission::ReadProjects, Object::Project(project))?;
     let model = state.store.project_model(project, hash).await?;
     let model = model.ok_or(ApiError::UnknownFile)?;

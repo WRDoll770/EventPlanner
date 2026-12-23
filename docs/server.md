@@ -65,7 +65,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /api/server` | | alle | zeigt, ob der Server eingerichtet ist und ob es die Anmeldung über Keycloak gibt |
 | `POST /api/setup` | `code`, `name`, `password` | wer den Code hat | legt den lokalen Admin an, nur einmal |
 | `POST /api/session` | `name`, `password` | alle | meldet an und setzt das Cookie |
-| `GET /api/session` | | Angemeldete | zeigt Kennung, Name, Einzelrechte, ob die Person Admin ist und ob ihr Konto hier ein Passwort hat (`is_local`) und ob sie noch ein eigenes setzen muss (`needs_new_password`) |
+| `GET /api/session` | | Angemeldete | zeigt Kennung, Name, Einzelrechte, ob die Person Admin ist und ob ihr Konto hier ein Passwort hat (`is_local`) und ob sie noch ein eigenes setzen muss (`needs_new_password`). `projects` nennt je Projekt mit eigenen Rechten, ob sie dort Owner ist (`is_owner`) und was sie dort darf (`permissions`) |
 | `DELETE /api/session` | | alle | meldet dieses Gerät ab |
 | `POST /api/session/handover` | | Angemeldete | liefert einen Einmalcode (`code`), mit dem die Website ihre Anmeldung zum anderen Hauptserver mitnimmt |
 | `POST /api/session/handover/accept` | `code` | alle | löst ihn einmal und höchstens 60 Sekunden lang ein und setzt das Cookie derselben Sitzung |
@@ -80,6 +80,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `DELETE /api/accounts/<Kennung>` | | Admin | löscht ein Konto, aber nie das eigene oder das des lokalen Admins |
 | `GET /api/accounts/permission-log` | `?before=…` | Admin | zeigt, wer wann welches Recht geändert hat |
 | `PUT /api/accounts/password` | `name`, `new_password`, auf Wunsch `is_temporary` | Admin | setzt das Passwort eines anderen lokalen Kontos neu und meldet alle seine Geräte ab |
+| `/api/projects/<Kennung>/access` und darunter | siehe [Rechte in einem Projekt](#rechte-in-einem-projekt) | Owner des Projekts und Admins | verwaltet Owner, Rollen und Rechte in einem Projekt |
 | `GET /api/oidc/login` | | alle, im Browser | leitet zur Anmeldung bei Keycloak weiter |
 | `GET /api/oidc/callback` | kommen von Keycloak | alle, im Browser | meldet an, setzt das Cookie und leitet zur Startseite |
 | `GET /api/oidc/app-login` | `?port=…&state=…&challenge=…` | alle, im Browser | wie `login`, aber für die [Desktop-App](#desktop-app-und-keycloak): Danach geht der Browser mit einem Einmalcode zu `127.0.0.1` |
@@ -98,7 +99,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | „Projekte schreiben“ oder ein Recht, Dateien oder Nachrichten zu schreiben, Admins immer | lädt den nächsten Teil hoch |
 | `GET /api/files/content` | `?project=…&entry=…`, auf Wunsch `&show=true` | wer die Datei sieht und „Dateien herunterladen“ hat | lädt die geltende Fassung herunter, auch in Teilen. Mit `version` ist es [eine bestimmte](#dateien-hoch--und-herunterladen). Mit `show` genügt es bei Bildern, Videos, Tonaufnahmen, PDF und Texten, die Datei zu sehen |
 | `GET /api/chat/content` | `?message=…&attachment=…`, auf Wunsch `&show=true` | wer die Nachricht lesen darf und „Dateien herunterladen“ hat | lädt eine Datei aus dem Chat, gezählt ab 0. Mit `show` genügt es bei Bildern, Videos und Tonaufnahmen, die Nachricht lesen zu dürfen |
-| `GET /api/models/content` | `?project=…&hash=…` | „Projekte lesen“ | lädt das [3D-Modell](#dateien-hoch--und-herunterladen) eines Projekts, auch in Teilen |
+| `GET /api/models/content` | `?project=…&hash=…` | „Projekte lesen“ in diesem Projekt | lädt das [3D-Modell](#dateien-hoch--und-herunterladen) eines Projekts, auch in Teilen |
 | `PUT /api/chat/state` | auf Wunsch `known` und `state` mit `read` und `muted` | Angemeldete, nur für sich selbst | gleicht zwischen den eigenen Geräten ab, was gelesen und was stumm ist. Mit `state` ergänzt das Gerät eigene Angaben, `known` ist die Version, die es schon hat |
 | `GET /api/push` | | Angemeldete | zeigt für den eigenen Browser, ob [Benachrichtigungen bei geschlossener Website](#benachrichtigungen-bei-geschlossener-website) erlaubt (`allowed`) und eingetragen (`endpoint`) sind, dazu den öffentlichen Schlüssel (`key`) |
 | `PUT /api/push` | `endpoint` | Angemeldete | trägt den eigenen Browser mit seiner Adresse beim Push-Dienst ein |
@@ -201,6 +202,28 @@ Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt 16 Rechte. 
 - **Gelöschte Konten** werden überall abgemeldet und verlieren Anmeldung, Rechte, Dateifreigaben, App-Passwörter und den Kalender-Link. Ihre Einträge bleiben, im Verlauf und im Protokoll auch der Name. Der Name ist danach wieder frei. Was ein Gerät noch nicht abgeglichen hat, nimmt der Server nicht mehr an. Rückgängig machen lässt sich das nicht. Wer sich über Keycloak anmeldet, muss auch dort gelöscht oder gesperrt werden, sonst entsteht bei der nächsten Anmeldung wieder ein Konto ohne Rechte.
 - **Das Protokoll** zeigt die neuesten 100 Änderungen zuerst. Ältere kommen mit `?before=` und der kleinsten `number` der letzten Antwort. `changed_at` zählt Millisekunden seit 1970. Sperren stehen nicht darin.
 
+## Rechte in einem Projekt
+
+Die Seite „Zugriff“ in jedem Projekt nutzt diese Anfragen. Erlaubt sind sie Admins und den Ownern dieses Projekts, sonst antwortet der Server mit `403`. Alle Adressen beginnen mit `/api/projects/<Kennung>/access`:
+
+| Anfrage | Angaben | Wirkung |
+| --- | --- | --- |
+| `GET` | | zeigt Rollen und alle Konten mit Eintrag und geltenden Rechten |
+| `POST /roles` | `name` | legt eine Rolle ohne Rechte an und liefert ihre Kennung (`id`) |
+| `PUT /roles/<Rolle>` | `name` | benennt sie um |
+| `DELETE /roles/<Rolle>` | | löscht sie, wenn niemand sie hat |
+| `PUT /roles/<Rolle>/permission` | `permission`, `enabled` | schaltet ein Recht der Rolle |
+| `PUT /people/<Konto>/role` | `role`, auch `null` | gibt der Person eine Rolle. Mit `null` hat sie keine mehr, darf aber weiter dasselbe |
+| `PUT /people/<Konto>/permission` | `permission`, `enabled`, auch `null` | erlaubt oder verbietet ein einzelnes Recht. Mit `null` gilt wieder die Rolle |
+| `DELETE /people/<Konto>` | | löscht den Eintrag. Danach gelten die allgemeinen Rechte |
+| `PUT /people/<Konto>/owner` | `enabled` | ernennt oder entfernt einen Owner, **nur Admins** |
+
+- **Diese Rechte gibt es je Projekt:** `read_projects`, `edit_projects`, `read_files`, `view_all_files`, `write_files`, `download_files`, `read_chat`, `write_chat` und `resolve_conflicts`. Alle anderen gelten für den ganzen Server, und nur Admins vergeben sie.
+- **Ein Eintrag ersetzt die allgemeinen Rechte** in diesem Projekt. Die erste Änderung an einer Person ohne Eintrag übernimmt, was sie bis dahin durfte. Nimmt ein Admin ihr später ein allgemeines Recht, bleibt der Eintrag.
+- **Owner** wird, wer ein Projekt anlegt und „Projekte lesen“ hat. Projekte von vor diesem Update haben keinen, bis ein Admin jemanden ernennt. Am Zugriff der Konten ändert das Update nichts.
+- **Alles gilt sofort**, auch auf verbundenen Geräten. Wer ein Projekt nicht mehr lesen darf, verliert es beim nächsten Abgleich vom Gerät.
+- Änderungen stehen im Log des Servers, noch nicht im Protokoll auf der Website.
+
 ## Dateien hoch- und herunterladen
 
 Der Chat und die Seite „Dateien“ in jedem Projekt nutzen das. Jede Datei geht in Teilen zum Server, jeder Teil höchstens 8 MiB groß. So passt jede Anfrage auch durch Dienste wie Cloudflare, die nur 100 MB auf einmal erlauben.
@@ -223,7 +246,7 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 
 | Status | Bedeutung |
 | --- | --- |
-| `403` | Es fehlt jedes Recht, Projekte, Dateien oder Nachrichten zu schreiben. Eins davon genügt zum Hochladen. |
+| `403` | Es fehlt jedes Recht, Projekte, Dateien oder Nachrichten zu schreiben. Eins davon genügt zum Hochladen, auch nur in einem Projekt. |
 | `409` | Der Teil passt nicht an diese Stelle, oder dieselbe Datei wird gerade schon übertragen. |
 | `413` | Die Datei oder der Teil ist zu groß. |
 | `422` | Der Teil oder die ganze Datei kam beschädigt an. Beim Teil genügt es, ihn noch einmal zu senden. |
@@ -239,7 +262,7 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 
 **Anhänge im Chat:** Sie gehen genauso zum Server. Danach steht der Inhalt in der Nachricht statt in einer Datei. `GET /api/chat/content?message=…&attachment=0` liefert den ersten Anhang einer Nachricht an alle, die sie lesen und Dateien herunterladen dürfen. Zum Anzeigen hängt die App `&show=true` an. Dann genügt es bei Bildern, Videos und Tonaufnahmen, die Nachricht lesen zu dürfen. Bei einer Direktnachricht sind das nur die beiden, auch kein Admin. Ist die Nachricht gelöscht, antwortet der Server mit `404` und entfernt den Inhalt bei einer der nächsten Reinigungen.
 
-**3D-Modelle:** Auch sie gehen genauso zum Server. Danach stehen Name, Prüfsumme und Größe am Projekt im Verlauf. `GET /api/models/content?project=…&hash=…` liefert den Inhalt an alle mit dem Recht „Projekte lesen“. Ohne dieses Recht kommt immer `403`, auch wenn es das Modell nicht gibt. Die Prüfsumme muss zu einem Modell gehören, das dieses Projekt hat oder hatte. Sonst und bei einem gelöschten Projekt antwortet der Server mit `404`. Ersetzte und entfernte Modelle bleiben erhalten, damit der Verlauf sie zurückholen kann.
+**3D-Modelle:** Auch sie gehen genauso zum Server. Danach stehen Name, Prüfsumme und Größe am Projekt im Verlauf. `GET /api/models/content?project=…&hash=…` liefert den Inhalt an alle, die in diesem Projekt „Projekte lesen“ dürfen. Ohne dieses Recht kommt immer `403`, auch wenn es das Modell nicht gibt. Die Prüfsumme muss zu einem Modell gehören, das dieses Projekt hat oder hatte. Sonst und bei einem gelöschten Projekt antwortet der Server mit `404`. Ersetzte und entfernte Modelle bleiben erhalten, damit der Verlauf sie zurückholen kann.
 
 **Platz:** Eine einzelne Datei darf höchstens 10 GB groß sein, alle zusammen 100 GB. Beides lässt sich [einstellen](#einstellungen). Für eine angefangene Datei hält der Server sofort den ganzen Platz frei. Beim Start und alle sechs Stunden entfernt er, was sieben Tage lang niemand fortgesetzt oder verwendet hat. Frühere Fassungen bleiben erhalten.
 

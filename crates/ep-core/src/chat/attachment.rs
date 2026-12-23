@@ -1,6 +1,6 @@
 use std::{error::Error, fmt, str::FromStr};
 
-use crate::{FileContent, FileName, Preview};
+use crate::{FileContent, FileName};
 
 // Diese Wörter stehen in gespeicherten Nachrichten und dürfen sich nicht ändern.
 const FILE: &str = "file";
@@ -14,18 +14,6 @@ pub struct Attachment {
     pub content: FileContent,
     /// Dauer in Millisekunden, wenn es eine Sprachnachricht ist.
     pub voice: Option<u32>,
-}
-
-impl Attachment {
-    /// Zeigt die App den Anhang selbst, ohne dass man ihn speichert?
-    pub fn can_be_shown(&self) -> bool {
-        let preview = Preview::of(&self.name);
-        self.voice.is_some()
-            || matches!(
-                preview,
-                Some(Preview::Image(_) | Preview::Video(_) | Preview::Audio(_))
-            )
-    }
 }
 
 /// `file <Inhalt> <Name>` oder `voice <Inhalt> <Dauer> <Name>`. Ein Name enthält
