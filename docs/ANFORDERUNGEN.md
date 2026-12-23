@@ -116,7 +116,7 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Beide Seiten prüfen sich gegenseitig per Token.
 - Der lokale Admin nimmt Anfragen an oder lehnt sie ab und kann alle auf einmal rauswerfen. Das geht nur an diesem PC.
 - Erreicht nur ein anderes Gerät einen Hauptserver, arbeiten trotzdem alle über den temporären Server. Er schickt die Daten über das verbundene Gerät.
-- Hat der festgelegte PC selbst Internet, erreichen Geräte ohne Internet im selben Netz den Hauptserver über ihn, auch mit Dateien.
+- Hat der festgelegte PC selbst Internet, erreichen Geräte ohne Internet im selben Netz den Hauptserver über ihn, auch mit Dateien. Für Browser trägt man am Gerät einmal eine Adresse des PCs im WLAN ein.
 
 ## 11. Qualität
 
