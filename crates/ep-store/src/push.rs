@@ -22,7 +22,7 @@ impl Store {
                     (SELECT endpoint FROM push_subscriptions WHERE token_hash = ?) AS endpoint",
         )
         .bind(session.as_slice())
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *self.pool.acquire().await?)
         .await?;
         Ok(PushState {
             allowed: row.try_get("allowed")?,
@@ -33,7 +33,7 @@ impl Store {
     /// Der geheime Schlüssel, mit dem sich der Server beim Push-Dienst ausweist.
     pub async fn push_secret(&self) -> Result<Option<Vec<u8>>, StoreError> {
         Ok(sqlx::query_scalar("SELECT secret FROM push_settings")
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *self.pool.acquire().await?)
             .await?
             .flatten())
     }
@@ -136,7 +136,7 @@ impl Store {
              WHERE expires_at > ? AND COALESCE((SELECT allowed FROM push_settings), 1)",
         )
         .bind(millis(now))
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.pool.acquire().await?)
         .await?
         .iter()
         .map(|row| Ok((read_token(row)?, row.try_get("endpoint")?)))
