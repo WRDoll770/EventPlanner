@@ -10,6 +10,7 @@
 
 mod connection;
 mod list;
+mod requests;
 mod watch;
 
 pub use connection::{
@@ -18,6 +19,9 @@ pub use connection::{
 pub use list::{
     ConfirmationCheck, Handling, ListComparison, ListRejected, MainServer, PublicKey, Role,
     RoleChangeError, ServerList, SignedServerList, Term, compare_lists,
+};
+pub use requests::{
+    CheckNumber, RequestRejected, RequestState, SecondServerRequest, SecondServerRequests,
 };
 pub use watch::ServerWatch;
 

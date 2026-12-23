@@ -23,8 +23,8 @@ use crate::{
     error::ApiError,
     files::{self, Uploads},
     main_servers::{
-        self, Copier, Deputy, Gate, ListedWebsite, Receiving, answer_preflight, distribute,
-        is_preflight, through_gate,
+        self, Copier, Deputy, Gate, Joining, ListedWebsite, Receiving, Requests, answer_preflight,
+        distribute, is_preflight, through_gate,
     },
     push::{self, Push, PushServices},
     sync::{self, SyncState},
@@ -48,6 +48,10 @@ pub struct AppState {
     pub temp_shares: Arc<TempShares>,
     pub push: Arc<Push>,
     pub deputy: Arc<Deputy>,
+    /// Neue Server, die hier Server 2 werden möchten.
+    pub requests: Arc<Requests>,
+    /// Bei welchem Server dieser hier selbst angefragt hat.
+    pub joining: Arc<Joining>,
     /// Wer etwas speichern will, muss hier hindurch.
     pub gate: Arc<Gate>,
     /// Springt dieser Server gerade ein? Dann gehört dieser Zustand zum
@@ -155,6 +159,8 @@ pub fn router(
         temp_shares: Arc::default(),
         push: Arc::new(Push::new(push_services)),
         deputy,
+        requests: Arc::default(),
+        joining: Arc::default(),
         gate: Arc::new(Gate::open()),
         provisional_after: None,
     };
