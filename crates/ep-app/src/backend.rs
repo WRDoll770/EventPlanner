@@ -38,6 +38,8 @@ use crate::{
 const DATABASE: &str = "event-planner.db";
 /// So große Dateien zeigt die Oberfläche höchstens.
 const LARGEST_SHOWN: usize = Preview::Pdf.largest() as usize;
+/// So große Fassungen vergleicht die Oberfläche höchstens, größere fragt sie nicht an.
+const LARGEST_COMPARED: usize = 10 * 1024 * 1024;
 /// So oft fragt die App nach Rechten und Namen.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 /// Beim Verbinden fragt der Server bei Keycloak nach, ob sich Rollen geändert haben.
@@ -282,7 +284,8 @@ impl Backend {
     ) -> Result<Vec<u8>, AppError> {
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
-        read_content(http.file(&address, &session, file, version).await?).await
+        let response = http.file(&address, &session, file, version).await?;
+        read_content(response, LARGEST_COMPARED).await
     }
 
     /// Speichert eine Datei aus einem Projekt, sonst wie [`Self::file_content`] und
