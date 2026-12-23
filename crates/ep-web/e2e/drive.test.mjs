@@ -26,7 +26,7 @@ const picture = async (page, name) => {
 
 /** Nur so viel von Google, wie der Server braucht. Einzelheiten prüft `backup/drive/tests.rs`. */
 async function startGoogle() {
-  const google = { files: new Map(), uploads: new Map(), isFull: false, number: 0 };
+  const google = { files: new Map(), uploads: new Map(), isFull: false, number: 0, revoked: 0 };
   const server = createServer(async (request, response) => {
     const parts = [];
     for await (const part of request) parts.push(part);
@@ -41,6 +41,7 @@ async function startGoogle() {
     } else if (url.pathname === "/token") {
       json({ access_token: "zugriff", refresh_token: "dauerhaft", expires_in: 3599, scope: "https://www.googleapis.com/auth/drive.file" });
     } else if (url.pathname === "/revoke") {
+      google.revoked++;
       json({});
     } else if (google.isFull) {
       json({ error: { errors: [{ reason: "storageQuotaExceeded" }] } }, 403);
@@ -167,8 +168,17 @@ scenario("Google Drive einrichten, einstellen, anhalten und trennen", async ({ o
   await page.getByText("Das Hochladen läuft von selbst.").waitFor();
 
   await button(page, "Trennen").click();
+  await page.getByText("Das trifft auch andere Server.").waitFor();
+  await assertFitsPhone(page);
+  await picture(page, "trennen-handy");
+  assert.equal(google.revoked, 0);
+  await button(page.getByRole("dialog"), "Abbrechen").click();
+  await page.getByText("Das Hochladen läuft von selbst.").waitFor();
+  await button(page, "Trennen").click();
   await button(page.getByRole("dialog"), "Trennen").click();
   await page.getByText("Nicht verbunden").waitFor();
+  for (let attempt = 0; attempt < 100 && !google.revoked; attempt++) await page.waitForTimeout(100);
+  assert.equal(google.revoked, 1);
   assert.equal(google.files.size, 1);
 }, { serve, viewport: PHONE, ...(SCREENSHOTS && { deviceScaleFactor: 2 }) });
 
@@ -238,6 +248,15 @@ scenario("Backups nur in Google Drive lassen nichts auf dem Server liegen", asyn
   await page.getByRole("link", { name: "Backups", exact: true }).click();
   await page.getByText("Der Server lädt nichts hoch.").waitFor();
 
+  // Der Zugang aus dem Backup gehört vermutlich noch einem anderen Server.
+  const revoked = google.revoked;
   await button(page, "Trennen").click();
   await page.getByText("Neue Backups gibt es erst wieder").waitFor();
+  await page.getByText("Andere Server laden weiter hoch.").waitFor();
+  assert.equal(await page.getByText("Das trifft auch andere Server.").count(), 0);
+  await picture(page, "trennen-nach-wiederherstellen-handy");
+  await button(page.getByRole("dialog"), "Trennen").click();
+  await page.getByText("Nicht verbunden").waitFor();
+  await page.waitForTimeout(500);
+  assert.equal(google.revoked, revoked);
 }, { serve: () => serveApp({ settings: { EP_BACKUP_KEY: key, EP_GOOGLE_TEST_ADDRESS: google.url } }), viewport: PHONE, ...(SCREENSHOTS && { deviceScaleFactor: 2 }) });

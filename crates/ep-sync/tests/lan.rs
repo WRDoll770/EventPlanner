@@ -13,7 +13,7 @@ use ep_sync::{
     PublicKey, Receipt, SecretKey, SignedEntry, Standing,
     client::{
         device_key,
-        lan::{Lan, LanEnded, LanStatus},
+        lan::{BridgeTalk, Lan, LanEnded, LanStatus},
     },
     frame,
     lan::{GuestMessage, PcMessage, Taken},
@@ -138,7 +138,12 @@ impl Side {
             valid_until: WallTime::from_unix_millis(u64::MAX),
             temp_server: Some(lan.pc.clone()),
         };
-        let task = tokio::spawn(async move { lan.serve(own, &pass, &watch::Sender::new(0)).await });
+        let task = tokio::spawn(async move {
+            {
+                lan.serve(own, &pass, &watch::Sender::new(0), BridgeTalk::none())
+                    .await
+            }
+        });
         Peer {
             stream: other,
             task,
@@ -150,7 +155,8 @@ impl Side {
         let lan = self.lan.clone();
         let status = watch::Sender::new(LanStatus::default());
         let receiver = status.subscribe();
-        let task = tokio::spawn(async move { lan.follow(own, KIM, &status).await });
+        let task =
+            tokio::spawn(async move { lan.follow(own, KIM, &status, BridgeTalk::none()).await });
         let peer = Peer {
             stream: other,
             task,
@@ -461,8 +467,8 @@ async fn full_buffers_do_not_block_both_sides() {
         }
     };
     tokio::select! {
-        ended = pc.lan.serve(left, &pass, &revision) => panic!("{ended}"),
-        ended = device.lan.follow(right, ALEX, &status) => panic!("{ended}"),
+        ended = pc.lan.serve(left, &pass, &revision, BridgeTalk::none()) => panic!("{ended}"),
+        ended = device.lan.follow(right, ALEX, &status, BridgeTalk::none()) => panic!("{ended}"),
         done = timeout(PATIENCE, done) => done.unwrap(),
     }
 }

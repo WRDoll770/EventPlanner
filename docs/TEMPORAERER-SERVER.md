@@ -1,6 +1,6 @@
 # Temporärer Server
 
-> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Desktop-Apps teilen über ihn auch Dateien kurz (#192).
+> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Desktop-Apps teilen über ihn auch Dateien kurz (#192). Hat nur ein Gerät Internet, erreichen die anderen darüber den Hauptserver (#31). Ist es der festgelegte PC, geht alles über ihn, auch Dateien.
 
 Ist kein Hauptserver erreichbar, auch nicht Server 2, übernimmt nach 30 Sekunden ein festgelegter PC im lokalen Netz (E2). Dann ist niemand da, der Konten und Rechte kennt. Deshalb verteilt der Hauptserver vorher Ausweise, mit denen sich Gerät und PC gegenseitig prüfen.
 
@@ -92,16 +92,16 @@ Jede angemeldete Desktop-App achtet darauf, ob sie einen Hauptserver erreicht. F
 | Im Ausweis steht | Was die App tut |
 | --- | --- |
 | sie selbst als PC | Sie springt ein und meldet sich im lokalen Netz. |
-| ein anderer PC | Sie sucht ihn, fragt an und gleicht nach der Annahme über ihn ab. |
+| ein anderer PC | Sie sucht ihn. Ist er eingesprungen, fragt sie an und gleicht nach der Annahme über ihn ab. Hat er Internet, erreicht sie [den Hauptserver über ihn](#wenn-der-pc-selbst-internet-hat). |
 | kein PC, oder er ist abgelaufen | Die Person arbeitet allein weiter. |
 
 - **Kurze Aussetzer** lösen nichts aus. Jeder gelungene Kontakt beginnt die 30 Sekunden von vorn.
 - **Lehnt der Hauptserver die App ab**, etwa nach einer Sperre, ist er nicht ausgefallen. Dann springt niemand ein, und die App sucht auch keinen PC.
-- **Eine Anfrage** schickt die App je Ausfall von selbst, also erst nach dem nächsten Kontakt zum Hauptserver wieder. Wer abgelehnt oder rausgeworfen wurde, fragt nur auf Wunsch der Person noch einmal.
+- **Eine Anfrage** schickt die App je Ausfall von selbst, also erst nach dem nächsten Kontakt zum Hauptserver wieder. Wer abgelehnt oder rausgeworfen wurde, fragt nur auf Wunsch der Person noch einmal. Die App sieht trotzdem alle 30 Sekunden nach, ob der PC inzwischen Internet hat.
 - **Reißt die Verbindung ab**, versucht die App zuerst die letzte Adresse und sucht dann neu. Die Pausen wachsen von 2 auf 30 Sekunden. Eine Annahme gilt dabei weiter.
 - **Ein fremder PC** mit derselben Kennung hält nichts auf. Ohne den richtigen Schlüssel bekommt er den Ausweis nicht zu sehen, und die App probiert die nächste Adresse.
 - **Entscheidungen des lokalen Admins** stehen auf dem PC in `lokale-geraete-….json`. Sie gelten auch nach einem Neustart und beim nächsten Ausfall.
-- **Zurück geht es**, wenn der PC den Hauptserver 60 Sekunden am Stück erreicht. Er beendet dann alle Verbindungen. Der Abgleich mit dem Hauptserver läuft auf jedem Gerät die ganze Zeit daneben und holt alles nach, sobald er ihn erreicht.
+- **Zurück geht es**, wenn der PC den Hauptserver 60 Sekunden am Stück erreicht. Er beendet dann alle Verbindungen. Wer selbst noch kein Internet hat, verbindet sich gleich wieder und kommt über ihn zum Hauptserver. Der Abgleich mit dem Hauptserver läuft auf jedem Gerät die ganze Zeit daneben und holt alles nach, sobald er ihn erreicht.
 
 ### Was die App zeigt
 
@@ -115,6 +115,64 @@ Solange ein Gerät über den PC arbeitet, erklärt ein Hinweis, dass erst der Ha
 Wer die App auf dem PC bedient, ist dort der lokale Admin und braucht dafür kein eigenes Passwort (entschieden am 22.12.2026, #306). Über Geräte entscheiden lässt sich nur an diesem PC. Zusätzliche Rechte in Projekten bekommt dadurch niemand.
 
 Die Oberfläche steht in `ep-web`, `temp_server`, der Ablauf in `ep-app`, `temp_server.rs`, die Regel zum Einspringen in `ep-core`, `temporary_server_should_run`.
+
+## Wenn der PC selbst Internet hat
+
+Erreicht der festgelegte PC einen Hauptserver, aber andere Geräte im Netz nicht, reicht er sie dorthin weiter:
+
+```
+Gerät ── PC ── Hauptserver
+  └─ eine TLS-Verbindung ─┘
+```
+
+Er ist dabei kein temporärer Server. Geräte bekommen von ihm keine Projekte, nur eine Leitung zum Hauptserver, und dieser prüft Anmeldung und Rechte wie immer.
+
+1. **Melden:** Der PC meldet sich im lokalen Netz, solange er angemeldet ist und einen Hauptserver über HTTPS erreicht.
+2. **Suchen:** Ein Gerät sucht ihn wie bei einem Ausfall nach 30 Sekunden ohne Hauptserver.
+3. **Prüfen:** Der PC verlangt einen gültigen Ausweis. Der lokale Admin muss nichts entscheiden, denn Daten gibt der PC hier nicht heraus. Wen er gesperrt hat, der bleibt draußen.
+4. **Weiterreichen:** Das Gerät nennt für jede Verbindung die Adresse. Der PC öffnet sie nur, wenn sie zu einem Hauptserver gehört, den er selbst kennt.
+
+- **Alles geht darüber**, was die Desktop-App vom Hauptserver braucht: Abgleich, Dateien, Einstellungen, Updates und kurz geteilte Dateien. Nur sich neu anmelden kann ein Gerät so nicht, denn seinen Ausweis bekommt es erst mit der Anmeldung.
+- **Direkt geht vor.** Alle 15 Sekunden versucht es das Gerät wieder selbst. Klappt das 60 Sekunden am Stück, verlässt es den PC.
+- **Die Person am PC** sieht, wie viele Geräte an ihm hängen, und kann es beenden. Das gilt, bis sie es unter „Temporärer Server“ wieder erlaubt oder die App neu startet. Gefragt wird sie vorher nicht, denn einen PC legt nur ein Admin fest.
+- **Verliert der PC sein Internet**, springt er nach 30 Sekunden wie sonst ein. Dann braucht jedes Gerät eine Annahme. In der Zwischenzeit arbeiten alle allein weiter.
+- **Wer selbst Internet hat**, bekommt vom PC die Antwort, dass er nicht gebraucht wird. Die Frage zum Weiterleiten erscheint dann nicht.
+
+Der PC steht in `ep-app`, `temp_server/gateway.rs`, der Beitritt ohne Annahme in `ep-discovery`, `Host::as_gateway`. Den Abgleich legt `ep-sync` auf den Umweg, alles andere `ep-app` in `detour.rs`.
+
+## Über ein anderes Gerät zum Hauptserver
+
+Hat am Veranstaltungsort nur ein Laptop Internet und der festgelegte PC nicht, kommen trotzdem alle Änderungen beim Hauptserver an. Dieser Laptop ist dann die Brücke:
+
+```
+Gerät ── PC ── Brücke ── Hauptserver
+  └────── eine TLS-Verbindung ──┘
+```
+
+Jedes Gerät gleicht dabei selbst mit dem Hauptserver ab, mit der eigenen Anmeldung und demselben Ablauf wie [sonst](ABGLEICH.md). PC und Brücke reichen nur Bytes durch. Die Verschlüsselung beginnt auf dem Gerät und endet beim Hauptserver. Deshalb kann keiner von beiden etwas lesen, und ändert jemand unterwegs ein Byte, bricht die Verbindung ab.
+
+1. **Finden:** Jede Desktop-App mit einem Ausweis, der einen anderen PC nennt, sucht ihn alle 30 Sekunden, auch wenn sie den Hauptserver selbst erreicht. Braucht er keine Brücke, weil er selbst Internet hat, sagt er das, und die App fragt nicht.
+2. **Fragen:** Findet ihn eine App mit Internet, fragt sie die Person, ob andere darüber zum Hauptserver dürfen, und warnt vor dem Datenvolumen. Erst nach dem Ja fragt sie am PC an. Dort lässt der lokale Admin sie herein wie jedes andere Gerät.
+3. **Melden:** Das Gerät meldet dem PC, ob es selbst einen Hauptserver erreicht und die Person zugestimmt hat, und danach jede Änderung.
+4. **Wählen:** Der PC nimmt das erste, das sich gemeldet hat, und bleibt dabei, denn jeder Wechsel bricht Übertragungen ab. Er sagt allen, wessen Gerät es ist.
+5. **Verbinden:** Will ein Gerät zum Hauptserver, öffnet es eine zweite Verbindung zum PC und nennt die Adresse. Der PC gibt der Brücke den Auftrag. Sie verbindet sich mit dem Hauptserver und meldet sich mit der Kennung des Auftrags beim PC, der beide Leitungen zusammensteckt.
+
+| Fällt aus | Was geschieht |
+| --- | --- |
+| die Brücke oder ihr Internet | Der PC nimmt das nächste Gerät. Der Abgleich beginnt dort, wo der Hauptserver zuletzt bestätigt hat. Was er schon kennt, speichert er nicht doppelt. |
+| die Brücke antwortet nur nicht | Nach 4 Sekunden versucht es der PC beim nächsten Gerät. Das bisherige kommt erst wieder dran, wenn kein anderes da ist. |
+| der PC | Wie ohne Brücke: Alle arbeiten allein weiter, bis er zurück ist. |
+
+- **Direkt geht vor.** Den Umweg nimmt ein Gerät nur, wenn es keinen Hauptserver selbst erreicht. Alle 15 Sekunden versucht es das wieder.
+- **Der PC bleibt temporärer Server**, solange er nur über die Brücke zum Hauptserver kommt. Sonst endete mit ihm auch der Umweg. Auch die Brücke arbeitet weiter über ihn.
+- **Zwei Hauptserver:** Es gelten dieselben Regeln wie [ohne Umweg](ZWEITER-SERVER.md#wechsel-auf-den-geräten), Server 1 geht also vor.
+- **Die Brücke spricht nur Hauptserver an.** Sie vergleicht jede Adresse mit denen, die sie selbst kennt, und nimmt nur verschlüsselte. Alles andere lehnt sie ab, auch wenn der PC es verlangt.
+- **Nur der Abgleich geht über die Brücke**, also Änderungen in allen Projekten, Chat, Wiki, Material und Entscheidungen. Alle Dateien warten auf eigenes Internet, ebenso Anmelden, Einstellungen und Tempshares. Die App zeigt den Hauptserver dafür weiter als nicht erreichbar.
+- **Die Erlaubnis** gilt, bis die Person sie beendet, die App schließt oder das Gerät den PC länger als 10 Minuten nicht gesehen hat. Danach fragt die App neu, denn vielleicht hängt sie inzwischen am Mobilfunk.
+
+Ob ein Gerät über Mobilfunk verbunden ist, lässt sich nicht zuverlässig erkennen: Der Hotspot eines Handys sieht aus wie jedes WLAN. Darum fragt die App immer.
+
+Welches Gerät die Brücke ist, entscheidet `Bridges` in `ep-core`. Die Leitungen stehen in `ep-app`, `bridge.rs`, der Umweg im Abgleich in `ep-sync`, `client/way.rs`. Ältere Apps kennen keine Brücke und bekommen dazu auch keine Nachrichten.
 
 ## Mitlesen im Browser
 
@@ -166,6 +224,11 @@ Dafür öffnet das Gerät eine zweite Verbindung neben dem Abgleich, damit groß
 
 ## Grenzen
 
+- Über die Brücke geht es nur mit HTTPS und unter einer Adresse, die auch die Brücke kennt. Mit einem einzelnen Hauptserver müssen sich deshalb alle unter derselben Adresse angemeldet haben.
+- Ohne den festgelegten PC im Netz geht es nicht über andere Geräte, auch wenn eines davon Internet hat (#397). Über mehrere Geräte hintereinander geht es auch nicht.
+- Browser kommen nicht über den PC zum Hauptserver. Eine Website kann keinen anderen Weg ins Netz wählen, das kann nur das Gerät selbst.
+- Wer am PC oder an der Brücke mitliest, sieht nicht den Inhalt, aber wann wie viel übertragen wird.
+- macOS fragt nach dem Zugriff auf das lokale Netz, sobald die App den PC zum ersten Mal sucht. Das ist jetzt schon vor dem ersten Ausfall.
 - Stürzt der Hauptserver ab oder reißt das Kabel, merkt es ein Gerät manchmal erst nach 50 Sekunden Stille. Die 30 Sekunden beginnen danach.
 - Die Suche braucht ein Netz, das sie durchlässt. Gäste-WLAN, Firewall und die Rückfragen von macOS und Windows beschreibt der [Bericht zur Suche](versuche/netzsuche.md#wenn-die-suche-gesperrt-ist). Von Hand eingeben lässt sich eine Adresse noch nicht.
 - Die App muss auf dem PC laufen und angemeldet sein.

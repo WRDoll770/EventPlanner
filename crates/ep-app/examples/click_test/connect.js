@@ -71,6 +71,7 @@ const refusal = await invoke("decide_device", { device: "7".repeat(32), decision
 check(`Annahme ohne Anfrage: ${refusal}`, refusal.includes("Anfrage"));
 await invoke("kick_all_devices", {});
 await invoke("ask_temp_server", {});
+await invoke("allow_bridge", { allowed: false });
 location.hash = "#/";
 await shows("Winterklang");
 

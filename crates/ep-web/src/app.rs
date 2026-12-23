@@ -40,7 +40,9 @@ use crate::{
     stock_list::StockList,
     stock_page::StockPage,
     task_dialog::TaskDialog,
-    temp_server::{TempServerHint, TempServerPage, has_devices, open_requests, place_text},
+    temp_server::{
+        BridgeHint, TempServerHint, TempServerPage, is_in_menu, open_requests, place_text,
+    },
     temp_share::{CloseQuestion, SharePage, Sharing, use_sharing},
     theme::ThemeChoice,
     unit_dialog::UnitDialog,
@@ -95,6 +97,7 @@ pub fn App() -> impl IntoView {
                 })}
                 <ConnectionHint />
                 <TempServerHint route />
+                <BridgeHint />
                 <RefusedHint />
                 <DeletedMeanwhileHint />
                 <ProtectionHint />
@@ -235,7 +238,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
     let shows_share = Memo::new(move |_| session.may_share() || !sharing.shares.read().is_empty());
     // Am eigenen PC ist das der Weg zu den Geräten, auch ohne Admin-Rechte. Sonst
     // gehört die Seite zu „Personen“.
-    let shows_temp_server = Memo::new(move |_| temp_server.with(has_devices));
+    let shows_temp_server = Memo::new(move |_| temp_server.with(is_in_menu));
     let on_temp_server = move || route.get() == Route::TempServer;
     let on_people = move || match route.get() {
         Route::People | Route::LoginService | Route::Backups | Route::MainServers => true,
@@ -362,8 +365,7 @@ fn StorageStatus() -> impl IntoView {
     let state = app_state();
     let session = use_session();
     let choose_server = use_context::<ChooseServer>();
-    let temp_place =
-        move || place_text(session.connection.get(), &session.temp_server.read().state);
+    let temp_place = move || place_text(session.connection.get(), &session.temp_server.read());
     let place = move || match session.connection.get() {
         Connection::NoServer if is_desktop_app() => "Nur auf diesem Rechner",
         Connection::NoServer => "Nur in diesem Browser",

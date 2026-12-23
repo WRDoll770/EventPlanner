@@ -2,17 +2,19 @@
 
 mod archive_view;
 mod contents;
+mod media_view;
 mod text_view;
 mod versions;
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use contents::{Content, ContentsView, Sides};
+use contents::{Content, ContentsView, Sides, media_type};
 use ep_compare::Text;
 use ep_core::{Choice, FileName, Id, ObjectRef, Permission, Preview};
-use ep_web_store::new_id;
+use ep_web_store::{is_desktop_app, new_id};
 use js_sys::Uint8Array;
 use leptos::{prelude::*, task::spawn_local};
+use media_view::Media;
 use versions::{FileConflict, KeepAll, Version};
 
 use crate::{
@@ -351,13 +353,13 @@ fn Compared(file: ObjectRef, name: Memo<String>, versions: Memo<Vec<Version>>) -
     let shown = Memo::new(move |_| {
         let (left, right) = pair.get()?;
         let connection = session.connection.get();
-        let is_archive = has_archive_name(&name.read());
+        let kind = Kind::of(&name.read());
         Some(compare(
             &left,
             &right,
             &loaded.read(),
             connection,
-            is_archive,
+            kind,
             accepts_large.get(),
             may_load.get(),
         ))
@@ -368,16 +370,8 @@ fn Compared(file: ObjectRef, name: Memo<String>, versions: Memo<Vec<Version>>) -
         let Some((left, right)) = pair.get().filter(|_| is_online) else {
             return;
         };
-        let is_archive = has_archive_name(&name.read());
-        if load_obstacle(
-            &left,
-            &right,
-            is_archive,
-            accepts_large.get(),
-            may_load.get(),
-        )
-        .is_some()
-        {
+        let kind = Kind::of(&name.read());
+        if load_obstacle(&left, &right, kind, accepts_large.get(), may_load.get()).is_some() {
             return;
         }
         for version in [left, right] {
@@ -388,13 +382,23 @@ fn Compared(file: ObjectRef, name: Memo<String>, versions: Memo<Vec<Version>>) -
             if is_started {
                 continue;
             }
+            if let Kind::Streamed(media_type) = kind {
+                let media = Media::on_server(file, version.change, media_type);
+                let content = Loaded::Ready(Arc::new(Content::Media(Arc::new(media))));
+                loaded.update(|all| {
+                    all.insert(version.change, content);
+                });
+                continue;
+            }
             loaded.update(|all| {
                 all.insert(version.change, Loaded::Waiting);
             });
+            let name = name.get();
             spawn_local(async move {
                 let result = match file_content(file, Some(version.change)).await {
                     Ok(content) => {
-                        Loaded::Ready(Arc::new(Content::new(Uint8Array::new(&content).to_vec())))
+                        let content = Uint8Array::new(&content).to_vec();
+                        Loaded::Ready(Arc::new(Content::new(&name, content)))
                     }
                     Err(error) => Loaded::Failed(error.text()),
                 };
@@ -478,10 +482,35 @@ fn Compared(file: ObjectRef, name: Memo<String>, versions: Memo<Vec<Version>>) -
     }
 }
 
-/// Größere Archive passen nicht sicher in den Arbeitsspeicher eines Handys.
-const MAX_ARCHIVE_BYTES: u64 = 100 * 1024 * 1024;
+/// Mehr passt nicht sicher in den Arbeitsspeicher eines Handys.
+const MAX_WHOLE_BYTES: u64 = 100 * 1024 * 1024;
 /// Ab so vielen Bytes fragt die Seite, bevor sie lädt.
 const LARGE_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Was der Name über eine Datei sagt. Danach richtet sich, wie viel geladen wird.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// Auch alles Unbekannte.
+    Text,
+    Archive,
+    /// Ton oder Video in der Desktop-App. Dort braucht der Browser die ganze Datei,
+    /// weil er sich nicht selbst beim Server anmelden kann.
+    Media,
+    /// Ton oder Video auf der Website, mit seiner Art. Beim Abspielen holt der
+    /// Browser nur die Teile, die er braucht.
+    Streamed(&'static str),
+}
+
+impl Kind {
+    fn of(name: &str) -> Self {
+        match media_type(name) {
+            Some(_) if is_desktop_app() => Self::Media,
+            Some(media_type) => Self::Streamed(media_type),
+            None if has_archive_name(name) => Self::Archive,
+            None => Self::Text,
+        }
+    }
+}
 
 /// Ob es wirklich ein Archiv ist, zeigt erst der Inhalt. Der Name entscheidet nur, ob
 /// es sich lohnt, mehr zu laden, als in einen Textvergleich passt.
@@ -523,7 +552,7 @@ impl PartialEq for Same {
 fn load_obstacle(
     left: &Version,
     right: &Version,
-    is_archive: bool,
+    kind: Kind,
     accepts_large: bool,
     may_load: bool,
 ) -> Option<Shown> {
@@ -539,10 +568,11 @@ fn load_obstacle(
             Permission::DownloadFiles
         )));
     }
-    let (limit, kind) = if is_archive {
-        (MAX_ARCHIVE_BYTES, "Archive")
-    } else {
-        (Text::MAX_BYTES as u64, "Texte")
+    let (limit, kind) = match kind {
+        Kind::Text => (Text::MAX_BYTES as u64, "Texte"),
+        Kind::Archive => (MAX_WHOLE_BYTES, "Archive"),
+        Kind::Media => (MAX_WHOLE_BYTES, "Ton und Video"),
+        Kind::Streamed(_) => return None,
     };
     let sizes = [left.content.size, right.content.size];
     if sizes.iter().any(|size| *size > limit) {
@@ -560,11 +590,11 @@ fn compare(
     right: &Version,
     loaded: &BTreeMap<Id, Loaded>,
     connection: Connection,
-    is_archive: bool,
+    kind: Kind,
     accepts_large: bool,
     may_load: bool,
 ) -> Shown {
-    if let Some(obstacle) = load_obstacle(left, right, is_archive, accepts_large, may_load) {
+    if let Some(obstacle) = load_obstacle(left, right, kind, accepts_large, may_load) {
         return obstacle;
     }
     let mut contents = Vec::new();

@@ -172,7 +172,7 @@ fn VideoFrame(
             playsinline
             preload="metadata"
             tabindex="-1"
-            src=format!("{}#t=0.1", file_media_url(object))
+            src=format!("{}#t=0.1", file_media_url(object, None))
             on:loadeddata=keep_frame
             on:error=move |_| on_broken.run(())
         ></video>
