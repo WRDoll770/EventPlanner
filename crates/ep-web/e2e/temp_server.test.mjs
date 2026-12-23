@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 
-import { DIST, OTHER_HOST, assertFitsPhone, button, createAccount, createProject, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { DIST, OTHER_HOST, assertFitsPhone, button, createAccount, createProject, heading, nav, openProject, policyFor, scenario, serveApp, setUp, signIn } from "./browser.mjs";
 
 const KIM = `${"0".repeat(31)}7`;
 const PC = "1".repeat(32);
@@ -419,7 +419,7 @@ async function servePc() {
         let content = await readFile(new URL(name, DIST));
         if (name === "index.html") content = String(content).replace("<head>", '<head><meta name="temporary-server" content="">');
         const type = { html: "text/html", js: "text/javascript", wasm: "application/wasm", css: "text/css" }[name.split(".").pop()];
-        response.writeHead(200, { "content-type": type ?? "application/octet-stream" }).end(content);
+        response.writeHead(200, { "content-type": type ?? "application/octet-stream", ...(await policyFor(name, { onlyOwn: true })) }).end(content);
       } catch {
         response.writeHead(404).end();
       }

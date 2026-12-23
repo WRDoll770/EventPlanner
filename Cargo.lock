@@ -1859,6 +1859,7 @@ dependencies = [
  "ep-store",
  "ep-sync",
  "ep-version",
+ "ep-web-policy",
  "futures-util",
  "getrandom 0.4.4",
  "if-addrs",
@@ -1974,6 +1975,7 @@ dependencies = [
  "ep-store",
  "ep-sync",
  "ep-version",
+ "ep-web-policy",
  "futures-util",
  "getrandom 0.4.4",
  "humantime",
@@ -2090,6 +2092,14 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "ep-web-policy"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]
