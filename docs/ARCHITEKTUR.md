@@ -175,6 +175,7 @@ Entschieden am 22.12.2026:
 - Eine Nachricht lässt sich nicht ändern, nur löschen: die eigene immer, im Chat eines Projekts auch durch Admins. Wiederherstellen geht nicht. Deshalb gibt es im Chat keine Konflikte. Der Text einer gelöschten Nachricht bleibt im Verlauf gespeichert.
 - Schreiben und löschen braucht das Recht „Chatten“. Den Chat eines Projekts lesen alle mit einem Konto, wie das Projekt selbst.
 - Direktnachrichten schickt der Server nur an die beiden, siehe [ABGLEICH.md](ABGLEICH.md#direktnachrichten). Wer den Server betreibt, kommt trotzdem an die gespeicherten Daten. Sie sind nicht Ende zu Ende verschlüsselt.
+- Gelöschte und gesperrte Personen stehen nicht zur Auswahl. Eine Nachricht, die ohne Netz an ein inzwischen gelöschtes Konto entstand, lehnt der Server ab. Sie bleibt mit dem Grund beim Verfasser stehen. Wer gesperrt ist, liest nach dem Entsperren, was in der Zwischenzeit ankam.
 - Was gelesen und was stumm ist, merkt sich jeder Browser je Konto selbst.
 - Die Website benachrichtigt, solange sie irgendwo offen ist, und nur über HTTPS oder auf dem eigenen Rechner. Mehr erlauben Browser ohne die Push-Dienste ihrer Hersteller nicht.
 - Die Desktop-App benachrichtigt über das Betriebssystem, solange sie geöffnet ist. Dafür braucht sie kein Internet.

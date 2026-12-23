@@ -219,10 +219,16 @@ fn snapshot(answer: Answer) -> Result<Snapshot, StoreError> {
         .into_iter()
         .map(|(person, name)| Ok((id(&person)?, name)))
         .collect::<Result<_, StoreError>>()?;
+    let absent = answer
+        .absent
+        .into_iter()
+        .map(|(person, absence)| Ok((id(&person)?, absence)))
+        .collect::<Result<_, StoreError>>()?;
     let account = Account {
         id: Some(id(&answer.author)?),
         may_resolve: answer.may_resolve,
         names,
+        absent,
     };
     let mut snapshot = Snapshot::new(account, changes, decisions);
     snapshot.device = Some(id(&answer.device)?);

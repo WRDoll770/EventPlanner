@@ -54,7 +54,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /api/session` | | Angemeldete | zeigt Kennung, Name, Einzelrechte, ob die Person Admin ist und ob ihr Konto hier ein Passwort hat (`is_local`) und ob sie noch ein eigenes setzen muss (`needs_new_password`) |
 | `DELETE /api/session` | | alle | meldet dieses Gerät ab |
 | `PUT /api/password` | `current_password`, `new_password` | Angemeldete | ändert das eigene Passwort und meldet alle anderen Geräte ab |
-| `GET /api/people` | | Angemeldete | zeigt Kennung und Namen aller Konten, auch gesperrter und gelöschter, aber keine Rechte oder Sperren |
+| `GET /api/people` | | Angemeldete | zeigt Kennung und Namen aller Konten und ob sie gesperrt (`is_blocked`) oder gelöscht (`is_deleted`) sind, aber keine Rechte |
 | `POST /api/accounts` | `name`, `password`, auf Wunsch `is_temporary` | Admin | legt ein Konto ohne Rechte an |
 | `GET /api/accounts` | | Admin | zeigt alle Konten, siehe [Nutzer verwalten](#nutzer-verwalten) |
 | `PUT /api/accounts/permission` | `account`, `permission`, `enabled` | Admin | schaltet ein einzelnes Recht |
