@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use contents::{Content, ContentsView, Sides, media_type};
 use ep_compare::Text;
 use ep_core::{Choice, FileName, Id, ObjectRef, Permission, Preview};
-use ep_web_store::{is_desktop_app, new_id};
+use ep_web_store::new_id;
 use js_sys::Uint8Array;
 use leptos::{prelude::*, task::spawn_local};
 use media_view::Media;
@@ -493,18 +493,14 @@ enum Kind {
     /// Auch alles Unbekannte.
     Text,
     Archive,
-    /// Ton oder Video in der Desktop-App. Dort braucht der Browser die ganze Datei,
-    /// weil er sich nicht selbst beim Server anmelden kann.
-    Media,
-    /// Ton oder Video auf der Website, mit seiner Art. Beim Abspielen holt der
-    /// Browser nur die Teile, die er braucht.
+    /// Ton oder Video, mit seiner Art. Beim Abspielen holt der Browser nur die Teile,
+    /// die er braucht.
     Streamed(&'static str),
 }
 
 impl Kind {
     fn of(name: &str) -> Self {
         match media_type(name) {
-            Some(_) if is_desktop_app() => Self::Media,
             Some(media_type) => Self::Streamed(media_type),
             None if has_archive_name(name) => Self::Archive,
             None => Self::Text,
@@ -570,7 +566,6 @@ fn load_obstacle(
     let (limit, kind) = match kind {
         Kind::Text => (Text::MAX_BYTES as u64, "Texte"),
         Kind::Archive => (MAX_WHOLE_BYTES, "Archive"),
-        Kind::Media => (MAX_WHOLE_BYTES, "Ton und Video"),
         Kind::Streamed(_) => return None,
     };
     let sizes = [left.content.size, right.content.size];

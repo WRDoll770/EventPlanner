@@ -29,6 +29,7 @@ use crate::{
     direct_share::DirectShare,
     download,
     identity::Identity,
+    media::MediaFile,
     pass,
     saved::{Login, Saved, SavedAccount},
     server::{Http, read_content},
@@ -294,6 +295,18 @@ impl Backend {
         let http = &self.0.http;
         let response = http.file(&address, &session, file, version, ContentPurpose::Show);
         read_content(response.await?, LARGEST_COMPARED).await
+    }
+
+    /// Siehe [`Http::media_part`].
+    pub(crate) async fn media_part(
+        &self,
+        file: MediaFile,
+        first: u64,
+        last: u64,
+    ) -> Result<reqwest::Response, AppError> {
+        let (address, session) = self.signed_in_server().await?;
+        let http = &self.0.http;
+        http.media_part(&address, &session, file, first, last).await
     }
 
     /// Speichert eine Datei aus einem Projekt, sonst wie [`Self::file_content`] und

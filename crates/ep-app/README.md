@@ -23,6 +23,15 @@ Unter „Kurz teilen“ gibst du Dateien per QR-Code weiter, solange du an einem
 - **Netz weg:** Die App verbindet sich von selbst neu, und die Links gelten weiter. Downloads gehen weiter, wenn sie nach höchstens 60 Sekunden zurück ist.
 - **Ruhezustand:** Solange jemand lädt, schläft der Rechner nicht von selbst ein. Klappst du ihn zu, kann er trotzdem einschlafen.
 
+## Ton und Video
+
+Der Player in der Oberfläche holt sich nur die Teile einer Datei, die er gerade braucht, so wie auf der Website. Er fragt dafür die App. Sie holt jeden Teil mit deiner Anmeldung vom Hauptserver, höchstens 1 MB auf einmal, und der prüft jedes Mal deine Rechte. Gespeichert wird nichts, ohne Verbindung geht es darum nicht.
+
+- **Windows und macOS:** Die Adresse gehört zu einem eigenen Schema (`media`), das es nur im Fenster der App gibt.
+- **Linux:** WebKitGTK spielt nur ab, was über HTTP kommt. Die App lauscht dort auf `127.0.0.1`. In der Adresse steht ein zufälliges Geheimnis, das bei jedem Start neu ist. Andere Programme und Websites kennen es nicht und bekommen keine Antwort.
+
+Welche Formate laufen, hängt vom System ab. Unter Linux brauchen MP4-Videos meist das Paket `gstreamer1.0-libav`.
+
 ## Fertige Pakete
 
 GitHub baut sie nach jeder Änderung an `main`, für Linux und Windows auch bei jedem Pull Request. Sie hängen 14 Tage lang unten auf der Seite des jeweiligen Laufs unter [Desktop-App](https://github.com/WRDoll770/EventPlanner/actions/workflows/desktop.yml). Zum Herunterladen musst du bei GitHub angemeldet sein.
@@ -68,6 +77,7 @@ scripts/test-app-update.sh
 - `src/browser_login.rs` wartet auf die Anmeldung im Browser und nimmt den Einmalcode entgegen.
 - `src/server.rs` stellt Anfragen an den gewählten Server. Die Oberfläche selbst hat kein Netz.
 - `src/pass.rs` holt den [Ausweis](../../docs/TEMPORAERER-SERVER.md) für die Zeit ohne Hauptserver.
+- `src/media.rs` gibt Ton und Video in Teilen an den Player. `tauri.linux.conf.json` erlaubt der Oberfläche die Adresse dafür unter Linux.
 - `src/download.rs` speichert Dateien aus dem Chat im Ordner für Downloads.
 - `src/guest_shares.rs` nimmt am temporären Server an, was andere Geräte teilen, und gibt es über denselben Zugang weiter, siehe [Dateien kurz teilen](../../docs/TEMPORAERER-SERVER.md#dateien-kurz-teilen).
 - `src/temp_server.rs` springt ohne Hauptserver ein oder sucht den PC, der das tut. `src/local_network.rs` ist die Suche dafür.
