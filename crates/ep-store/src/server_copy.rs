@@ -30,6 +30,7 @@ const COPIED: &[&str] = &[
     "project_role_permissions",
     "project_members",
     "project_member_permissions",
+    "project_access_log",
     "app_passwords",
     "calendar_links",
     "devices",

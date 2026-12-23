@@ -18,7 +18,7 @@ use super::{AccountInfo, Body, OidcSettings, SignedIn, now, oidc::Oidc};
 use crate::{error::ApiError, server::AppState, temp_share};
 
 /// So viele Einträge des Protokolls kommen höchstens auf einmal.
-const LOG_PAGE: u32 = 100;
+pub const LOG_PAGE: u32 = 100;
 
 /// Eine angemeldete Person, die Konten verwalten darf. Alle anderen lehnt der
 /// Server ab, bevor er die Anfrage liest.
@@ -206,12 +206,13 @@ pub async fn delete(
     let account = account.parse().map_err(|_| ApiError::UnknownAccount)?;
     let setup = state.store.initial_setup().await?;
     admin.check_deletion(account, &setup)?;
-    if !state.store.delete_account(account).await? {
+    let author = admin.account().id();
+    if !state.store.delete_account(author, account, now()).await? {
         return Err(ApiError::UnknownAccount);
     }
     state.sync.recheck_sign_ins();
     temp_share::recheck(&state).await;
-    info!("Konto {account} ist gelöscht, von {}", admin.account().id());
+    info!("Konto {account} ist gelöscht, von {author}");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -219,7 +220,7 @@ pub async fn delete(
 #[serde(deny_unknown_fields)]
 pub struct LogQuery {
     /// Nur Einträge vor dieser Nummer, zum Weiterblättern.
-    before: Option<i64>,
+    pub before: Option<i64>,
 }
 
 #[derive(Serialize)]
