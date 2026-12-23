@@ -106,6 +106,7 @@ scripts/test-app-update.sh
 | `event-planner.db` | Alles, was ohne Server entstanden ist |
 | `event-planner-<Konto>.db` | Die Daten eines Kontos und der geheime Schlüssel dieses Geräts |
 | `verbindung.json` | Gewählter Server, beide Hauptserver, falls es zwei gibt, Konto und Cookie der Anmeldung. Unter macOS und Linux darf nur dein Benutzerkonto sie lesen, unter Windows schützt sie der Ordner deines Benutzers. |
+| Speicher des Fensters | 3D-Modelle und Dateien aus dem Chat, die noch nicht beim Server sind. Wo er liegt, bestimmt das System, unter macOS zum Beispiel in `~/Library/WebKit`. |
 | `geraet.json` | Kennung des Rechners für das Arbeiten ohne Server |
 | `lokale-geraete-….json` | Nur am [temporären Server](../../docs/TEMPORAERER-SERVER.md): welche Geräte dieser PC angenommen, abgelehnt oder gesperrt hat |
 

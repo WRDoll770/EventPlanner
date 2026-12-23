@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeSet,
     io,
+    ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError, Weak},
     time::Duration,
@@ -277,6 +278,19 @@ impl Backend {
         let show = ContentPurpose::Show;
         let response = http.attachment(&address, &session, message, number, show);
         read_content(response.await?, LARGEST_SHOWN).await
+    }
+
+    /// Lädt einen Teil des 3D-Modells mit der Prüfsumme `hash`.
+    pub async fn model_part(
+        &self,
+        project: Id,
+        hash: &str,
+        range: Range<u64>,
+    ) -> Result<Vec<u8>, AppError> {
+        let (address, session) = self.signed_in_server().await?;
+        let http = &self.0.http;
+        http.model_part(&address, &session, project, hash, range)
+            .await
     }
 
     /// Speichert eine Datei an einer Chat-Nachricht in `folder` und liefert ihren

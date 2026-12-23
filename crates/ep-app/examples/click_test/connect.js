@@ -30,6 +30,14 @@ await shows("Winterklang");
 await shows("Alles ist auf dem Server");
 check("Hinweis bleibt", !document.body.innerText.includes("nur auf diesem Rechner"));
 
+// Das Modell kommt mit und ist danach für alle da.
+await openModels();
+await shows("Alle im Projekt sehen dieses Modell.");
+check("Modell bleibt zurück", (await storedModels(false, (models, finished) => finished(models.getAllKeys()))).length === 0);
+await shows("Alles ist auf dem Server");
+location.hash = "#/";
+await shows("Winterklang");
+
 // Über die App erreicht die Seite nur die Schnittstelle dieses Servers.
 for (const path of ["health", "http://127.0.0.1:9/api/x"]) {
   const request = { method: "GET", path, body: null };

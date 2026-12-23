@@ -219,6 +219,22 @@ async fn attachment(
     Ok(ipc::Response::new(content))
 }
 
+/// Ein Teil eines 3D-Modells, von `start` bis vor `end`.
+#[tauri::command]
+async fn model_part(
+    app: AppHandle,
+    data: State<'_, Data>,
+    project: String,
+    hash: String,
+    start: u64,
+    end: u64,
+) -> Reply<ipc::Response> {
+    let backend = data.backend(&app).await?;
+    let project = read_id(&project)?;
+    let content = text(backend.model_part(project, &hash, start..end).await)?;
+    Ok(ipc::Response::new(content))
+}
+
 /// Speichert eine Datei an einer Chat-Nachricht. In welchem Ordner, bestimmt die App
 /// und nicht die Oberfläche.
 #[tauri::command]
@@ -544,6 +560,7 @@ pub fn app_with(system: System) -> Builder<Wry> {
             request,
             send_bytes,
             attachment,
+            model_part,
             save_attachment,
             file_content,
             save_file,
