@@ -27,6 +27,7 @@ mod packing;
 mod period;
 mod permission;
 mod plugin;
+mod preview;
 mod project;
 mod project_files;
 mod share;
@@ -84,6 +85,7 @@ pub use plugin::{
     PluginError, PluginField, PluginFile, PluginImage, PluginNumber, PluginVersion,
     PluginVersionDetails, PluginVersionDraft, PluginVersionError,
 };
+pub use preview::Preview;
 pub use project::{Project, ProjectDetails, ProjectDraft, ProjectError, ProjectField, UpdateError};
 pub use project_files::{
     FileContent, FileField, FileName, FileNameError, FileNode, FileVersion, NodeKind,

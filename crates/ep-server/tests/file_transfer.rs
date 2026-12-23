@@ -752,6 +752,10 @@ async fn attachments_in_the_chat_follow_the_message() {
     assert_eq!((reply.status, reply.body.as_slice()), (200, &b"zwei"[..]));
     let disposition = reply.header("content-disposition").unwrap();
     assert!(disposition.starts_with("attachment; filename=\"Foto.jpg\""));
+    let shown = kim.shown_attachment(open, 1).await;
+    assert_eq!(shown.header("content-type"), Some("image/jpeg"));
+    let disposition = shown.header("content-disposition").unwrap();
+    assert!(disposition.starts_with("inline; "), "{disposition}");
     assert_eq!(kim.attachment(open, 2).await.status, 404);
 
     // Direktnachrichten: nur die beiden, auch kein Admin.

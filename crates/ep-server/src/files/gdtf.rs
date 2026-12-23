@@ -15,6 +15,7 @@ use tracing::info;
 
 use super::{blocking, download::send_content};
 use crate::{
+    attachment,
     auth::{SignedIn, read_id},
     error::ApiError,
     server::{AppState, Endpoint},
@@ -109,5 +110,11 @@ async fn download(
     let file = state.store.gdtf_file(file).await?;
     let file = file.ok_or(ApiError::UnknownFile)?;
     let name = file.download_name();
-    send_content(&state, file.content, name.as_str(), &headers).await
+    send_content(
+        &state,
+        file.content,
+        attachment::headers(name.as_str()),
+        &headers,
+    )
+    .await
 }
