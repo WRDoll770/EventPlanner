@@ -4,7 +4,8 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::{
-    Change, ChangeContent, Decisions, DisplacedReason, Inventory, Project, Scope, Task, WallTime,
+    Account, Change, ChangeContent, Decisions, DisplacedReason, InitialSetup, Inventory,
+    PermissionSet, Project, Scope, Task, WallTime,
 };
 
 const PROJECT: Id = Id::from_u128(1);
@@ -701,5 +702,42 @@ fn only_objects_with_file_fields_are_files() {
     }
     for action in [set("title", Value::Empty), Action::Delete] {
         assert!(!is_file_change(&change(object(PLAN), action)));
+    }
+}
+
+#[test]
+fn versions_are_visible_like_the_file_even_after_deletion() {
+    let account = |id, permission: Option<Permission>| {
+        let account = Account::new(id, PermissionSet::from_iter(permission));
+        Person::from_local_login(account, &InitialSetup::open())
+    };
+    let ben = account(BEN, None);
+    let sees_all = account(NEW, Some(Permission::ViewAllFiles));
+    let editor = account(NEW, Some(Permission::EditProjects));
+    let mut device = Device::new(ANNA);
+    device.add_folder(LIGHT, "Licht", None);
+    device.add_file(PLAN, "Plan.pdf", Some(LIGHT), 1);
+    device.add_file(SHOW, "Show.zip", None, 1);
+    for is_deleted in [false, true] {
+        if is_deleted {
+            device.delete(PLAN);
+            device.delete(SHOW);
+        }
+        let mut files = device.files();
+        files.add_share(LIGHT, BEN);
+        // Eine Freigabe für etwas, das es nicht gibt, erlaubt nichts.
+        files.add_share(NEW, BEN);
+        assert_eq!(files.check_versions(ben, PLAN), Ok(()));
+        for id in [SHOW, NEW] {
+            assert_eq!(files.check_versions(ben, id), Err(AccessDenied::NotShared));
+        }
+        for id in [PLAN, SHOW] {
+            assert_eq!(files.check_versions(sees_all, id), Ok(()));
+            assert!(files.check_versions(editor, id).is_err());
+            let node = FileNode::find_with_deleted(&device.view().current(), object(id));
+            assert!(!node.unwrap().name.is_empty());
+            assert_eq!(device.node(id).is_none(), is_deleted);
+        }
+        assert!(files.check_versions(sees_all, NEW).is_err());
     }
 }

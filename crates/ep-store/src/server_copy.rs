@@ -36,6 +36,8 @@ const COPIED: &[&str] = &[
     "oidc_settings",
     "temp_server",
     "temp_server_projects",
+    // Wird er Server 1, fragen die Geräte ihn danach.
+    "refusals",
 ];
 
 /// Was Server 2 nicht als Tabelle übernimmt, mit dem Grund.

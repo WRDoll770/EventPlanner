@@ -16,6 +16,14 @@ impl EntryDigest {
     pub fn of(entry: &Entry) -> Self {
         Self(Sha256::digest(entry_bytes(entry)).into())
     }
+
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn to_bytes(self) -> [u8; 32] {
+        self.0
+    }
 }
 
 fn entry_bytes(entry: &Entry) -> Vec<u8> {
@@ -127,7 +135,15 @@ pub struct RefusalReceipt {
 
 impl RefusalReceipt {
     pub fn new(server: &SecretKey, standing: Standing, entry: &Entry, refusal: Refusal) -> Self {
-        let entry = EntryDigest::of(entry);
+        Self::of_digest(server, standing, EntryDigest::of(entry), refusal)
+    }
+
+    pub fn of_digest(
+        server: &SecretKey,
+        standing: Standing,
+        entry: EntryDigest,
+        refusal: Refusal,
+    ) -> Self {
         Self {
             standing,
             entry,
