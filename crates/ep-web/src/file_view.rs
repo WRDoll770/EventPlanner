@@ -208,25 +208,7 @@ pub fn FileView(node: FileNode) -> impl IntoView {
             <div class="view-head">
                 <p><b>{name.clone()}</b></p>
                 <Show when=can_zoom>
-                    <div class="zoom" role="group" aria-label="Größe">
-                        <button
-                            type="button"
-                            class="button"
-                            disabled=move || zoom.get() == 0
-                            on:click=move |_| zoom.update(|zoom| *zoom = zoom.saturating_sub(1))
-                        >
-                            "Kleiner"
-                        </button>
-                        <span role="status">{move || format!("{} %", ZOOMS[zoom.get()])}</span>
-                        <button
-                            type="button"
-                            class="button"
-                            disabled=move || zoom.get() + 1 == ZOOMS.len()
-                            on:click=move |_| zoom.update(|zoom| *zoom = (*zoom + 1).min(ZOOMS.len() - 1))
-                        >
-                            "Größer"
-                        </button>
-                    </div>
+                    <ZoomButtons zoom on_change=move |step| zoom.set(step) />
                 </Show>
             </div>
             {content}
@@ -260,18 +242,59 @@ pub fn FileView(node: FileNode) -> impl IntoView {
     }
 }
 
+/// Schaltet die Größe um. `zoom` zählt die Stufen, die erste zeigt alles.
+#[component]
+pub fn ZoomButtons(
+    #[prop(into)] zoom: Signal<usize>,
+    #[prop(into)] on_change: Callback<usize>,
+) -> impl IntoView {
+    view! {
+        <div class="zoom" role="group" aria-label="Größe">
+            <button
+                type="button"
+                class="button"
+                disabled=move || zoom.get() == 0
+                on:click=move |_| on_change.run(zoom.get_untracked().saturating_sub(1))
+            >
+                "Kleiner"
+            </button>
+            <span role="status">{move || format!("{} %", ZOOMS[zoom.get()])}</span>
+            <button
+                type="button"
+                class="button"
+                disabled=move || zoom.get() + 1 == ZOOMS.len()
+                on:click=move |_| on_change.run((zoom.get_untracked() + 1).min(ZOOMS.len() - 1))
+            >
+                "Größer"
+            </button>
+        </div>
+    }
+}
+
+/// Wie breit der Inhalt in einer Stufe ist, zum Beispiel „150%“.
+pub fn zoom_width(zoom: usize) -> String {
+    format!("{}%", ZOOMS[zoom])
+}
+
 /// Ein Ausschnitt, in dem sich ein vergrößerter Inhalt verschieben lässt.
 #[component]
 fn Zoomed(zoom: RwSignal<usize>, label: String, children: Children) -> impl IntoView {
     view! {
         <div class="shown-file" tabindex="0" role="region" aria-label=label>
-            <div style:width=move || format!("{}%", ZOOMS[zoom.get()])>{children()}</div>
+            <div style:width=move || zoom_width(zoom.get())>{children()}</div>
         </div>
     }
 }
 
+/// Zeichnet die Seiten eines PDF untereinander.
 #[component]
-fn Pdf(data: ArrayBuffer, #[prop(into)] on_problem: Callback<&'static str>) -> impl IntoView {
+pub fn Pdf(
+    data: ArrayBuffer,
+    /// Alle Seiten stehen da, aber noch leer.
+    #[prop(optional, into)]
+    on_ready: Option<Callback<()>>,
+    #[prop(into)] on_problem: Callback<&'static str>,
+) -> impl IntoView {
     let host = NodeRef::<html::Div>::new();
     let viewer = StoredValue::new_local(None::<PdfViewer>);
     let is_ready = RwSignal::new(false);
@@ -283,7 +306,11 @@ fn Pdf(data: ArrayBuffer, #[prop(into)] on_problem: Callback<&'static str>) -> i
                 // Ist das Fenster schon zu, schließt sich das PDF hier gleich wieder.
                 Ok(opened) => {
                     viewer.try_set_value(Some(opened));
-                    is_ready.try_set(true);
+                    if is_ready.try_set(true).is_none()
+                        && let Some(on_ready) = on_ready
+                    {
+                        on_ready.run(());
+                    }
                 }
                 Err(error) => {
                     leptos::logging::warn!("{error:?}");

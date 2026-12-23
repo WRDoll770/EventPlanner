@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { deflateSync } from "node:zlib";
 import { assertFitsPhone, button, createAccount, createProject, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
-import { clip } from "./media.mjs";
+import { clip, pdf } from "./media.mjs";
 
 const PHONE = { width: 390, height: 844 };
 const dialog = (page) => page.getByRole("dialog");
@@ -12,28 +12,6 @@ const close = async (page) => {
   await button(page, "Schließen").click();
   await dialog(page).waitFor({ state: "detached" });
 };
-
-/** Ein PDF, dessen Seiten ganz in einer Farbe sind. */
-function pdf(...colors) {
-  const pages = colors.map((_, index) => `${3 + 2 * index} 0 R`);
-  const objects = ["<< /Type /Catalog /Pages 2 0 R >>", `<< /Type /Pages /Count ${pages.length} /Kids [${pages.join(" ")}] >>`];
-  for (const [index, color] of colors.entries()) {
-    const drawing = `${color} rg 0 0 400 200 re f`;
-    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Contents ${4 + 2 * index} 0 R >>`);
-    objects.push(`<< /Length ${drawing.length} >>\nstream\n${drawing}\nendstream`);
-  }
-  let text = "%PDF-1.4\n";
-  const offsets = objects.map((object, index) => {
-    const offset = text.length;
-    text += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    return offset;
-  });
-  const start = text.length;
-  const table = offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("");
-  text += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${table}`;
-  text += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`;
-  return Buffer.from(text, "latin1");
-}
 
 /** Ein rotes Bild. */
 function png(width, height) {

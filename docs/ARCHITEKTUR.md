@@ -116,6 +116,8 @@ Jede Datei und jeder Ordner ist ein eigenes Objekt im Verlauf. Der Inhalt ist ei
 
 **Archive** vergleicht die Seite Eintrag für Eintrag. Gleiche Einträge sind ausgeblendet, jeder andere lässt sich öffnen, vergleichen und einzeln herunterladen. Gewählt wird immer das ganze Archiv. Entpackt wird in kleinen Stücken mit Pausen dazwischen, damit die Seite bedienbar bleibt. Schließt man sie, hört die Arbeit auf und alles Entpackte ist weg. Archive über 100 MB lassen sich nur herunterladen, ab zusammen 20 MB fragt die Seite vor dem Laden.
 
+**Bilder und PDF** stehen nebeneinander. Größe, Ausschnitt und Seite stellt man für beide gemeinsam ein. SVG erscheint nur als Bild ohne eigene Adresse auf der Website, damit darin nie ein Skript läuft. Bilder mit mehr als 100 Millionen Bildpunkten und beschädigte Dateien zeigen nur die Angaben und das Herunterladen.
+
 **Audio und Video** spielt der Browser selbst ab, mit gemeinsamem Start und Sprung an dieselbe Stelle. Zu hören ist immer nur eine Seite, umgeschaltet wird mit einem Klick. Auf der Website holt er nur die Teile, die er gerade braucht. In der Desktop-App lädt die Oberfläche die ganze Datei, dort sind höchstens 100 MB möglich. Formate, die der Browser nicht kennt, zeigen nur die Angaben zur Datei und das Herunterladen. Umgewandelt wird nichts.
 
 **Fremder Inhalt:**
