@@ -168,7 +168,9 @@ impl Connection<'_> {
                 has_checksums,
             } => {
                 let duration = Duration::from_millis(duration_ms);
-                let result = self.offer(&key, files, has_checksums, password, duration).await?;
+                let result = self
+                    .offer(&key, files, has_checksums, password, duration)
+                    .await?;
                 shared(key.link(), result)
             }
             DeviceMessage::Extend { link, duration_ms } => {
@@ -225,7 +227,9 @@ impl Connection<'_> {
                 };
                 let rules = TempShare::new(owner.person, now(), duration, gate.is_some());
                 match rules {
-                    Ok(rules) => relay.insert(&self.device, link, files, has_checksums, gate, rules),
+                    Ok(rules) => {
+                        relay.insert(&self.device, link, files, has_checksums, gate, rules)
+                    }
                     Err(_) => Err(Refusal::NotAllowed),
                 }
             }

@@ -572,7 +572,8 @@ mod tests {
         let old = r#"{"type":"offer","key":KEY,"files":[],"password":null,"duration_ms":1}"#;
         let key = serde_json::to_string(&key()).unwrap();
         let offer = DeviceMessage::from_json(&old.replace("KEY", &key)).unwrap();
-        let has_checksums = matches!(offer, DeviceMessage::Offer { has_checksums, .. } if has_checksums);
+        let has_checksums =
+            matches!(offer, DeviceMessage::Offer { has_checksums, .. } if has_checksums);
         assert!(!has_checksums);
         assert!(DeviceMessage::from_json(r#"{"type":"neu"}"#).is_err());
         assert!(DeviceMessage::from_json(r#"{"type":"end","link":"kurz"}"#).is_err());

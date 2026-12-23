@@ -204,7 +204,10 @@ impl Session<'_> {
                 has_checksums,
             } => {
                 let duration = Duration::from_millis(duration_ms);
-                shared(key.link(), self.offer(&key, files, has_checksums, password, duration))
+                shared(
+                    key.link(),
+                    self.offer(&key, files, has_checksums, password, duration),
+                )
             }
             DeviceMessage::Extend { link, duration_ms } => {
                 let duration = Duration::from_millis(duration_ms);

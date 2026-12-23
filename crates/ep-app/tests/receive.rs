@@ -653,7 +653,10 @@ async fn an_outdated_sender_stops_the_loading_with_a_reason() {
     let page = r#"{"sender":"Kim","files":[{"name":"Plan.pdf","size":4}],"needs_password":false}"#;
     let sender = Router::new()
         .route("/s/{link}", get(move || async move { page }))
-        .route("/s/{link}/{file}", get(|| async { ([("etag", "\"1\"")], "Plan") }))
+        .route(
+            "/s/{link}/{file}",
+            get(|| async { ([("etag", "\"1\"")], "Plan") }),
+        )
         .route(
             "/s/{link}/{file}/checksum",
             get(|| async { StatusCode::NOT_IMPLEMENTED }),
