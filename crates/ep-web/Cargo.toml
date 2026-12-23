@@ -70,6 +70,7 @@ features = [
   "MediaStreamConstraints",
   "MediaStreamTrack",
   "MessageEvent",
+  "MessagePort",
   "MouseEvent",
   "Navigator",
   "Node",
