@@ -1001,6 +1001,86 @@ async fn cancelled_browser_login_leaves_the_app_usable() {
 }
 
 #[tokio::test]
+async fn browser_stays_closed_if_the_login_is_cancelled_before_the_server_answers() {
+    // Nimmt Verbindungen an, antwortet aber nie.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", silent.local_addr().unwrap());
+    let folder = TempDir::new().unwrap();
+    let saved = json!({ "Server": { "address": address, "login": null } });
+    fs::write(folder.path().join("verbindung.json"), saved.to_string()).unwrap();
+    let backend = open(&folder, SwitchTimes::default()).await;
+
+    let never = |_: &str| panic!("Der Browser hat sich geöffnet");
+    let cancelling = async {
+        let connection = silent.accept().await.unwrap();
+        backend.cancel_browser_login();
+        // Jetzt scheitert die Anfrage, und die Anmeldung könnte weitergehen.
+        drop(connection);
+    };
+    let (result, ()) = tokio::join!(backend.sign_in_with_browser(never), cancelling);
+    assert!(!result.unwrap());
+}
+
+/// Die Datenbank des neuen Kontos lässt sich nicht öffnen, zum Beispiel weil die
+/// Platte defekt ist.
+#[tokio::test]
+async fn failed_change_of_the_account_leaves_the_app_signed_out() {
+    let folder = TempDir::new().unwrap();
+    let (server, mut kim) = server(&folder).await;
+    let alex = alex(&server).await.account.unwrap();
+    let blocked = format!("event-planner-{alex}.db");
+    let blocked = kim.folder.path().join(blocked);
+    fs::create_dir(&blocked).unwrap();
+
+    let before = kim.backend.overview(0).await.version;
+    let request = ServerRequest {
+        method: "POST".to_owned(),
+        path: "api/session".to_owned(),
+        body: Some(json!({ "name": "Alex", "password": PASSWORD }).to_string()),
+    };
+    assert!(kim.backend.request(request).await.is_err());
+    let signed_out = Place::SignedOut {
+        server: server.address.clone(),
+        servers: Vec::new(),
+    };
+    // Die Oberfläche erfährt es sofort.
+    let news = tokio::time::timeout(PATIENCE, kim.backend.overview(before)).await;
+    assert_eq!(news.unwrap().place, signed_out);
+    // Eine Anmeldung über den Browser geht wieder. Dieser hier fehlt nur.
+    let missing = |_: &str| Err(std::io::Error::other("kein Browser"));
+    let result = kim.backend.sign_in_with_browser(missing).await;
+    assert!(matches!(result, Err(AppError::Browser(_))), "{result:?}");
+    // Auch nach einem Neustart ist es dabei geblieben.
+    kim = kim.restart().await;
+    assert_eq!(kim.place().await, signed_out);
+
+    fs::remove_dir(&blocked).unwrap();
+    kim.sign_in("Alex").await;
+    assert_eq!(kim.account, Some(alex));
+}
+
+/// Dasselbe mit einem temporären Passwort: Das neue gilt, und die nächste Frage
+/// versucht das Anmelden noch einmal.
+#[tokio::test]
+async fn sign_in_after_a_new_password_can_be_repeated() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    let zoe = zoe(&server, &kim).await;
+    let answer = zoe.send("GET", "api/session", Json::Null).await;
+    let info: Json = serde_json::from_str(&answer.body.unwrap()).unwrap();
+    let file = format!("event-planner-{}.db", info["id"].as_str().unwrap());
+    let blocked = zoe.folder.path().join(file);
+    fs::create_dir(&blocked).unwrap();
+
+    let body = json!({ "current_password": PASSWORD, "new_password": "ein ganz anderes Passwort" });
+    assert_eq!(zoe.send("PUT", "api/password", body).await.status, 204);
+    assert!(matches!(zoe.place().await, Place::SignedOut { .. }));
+    fs::remove_dir(&blocked).unwrap();
+    assert!(!needs_new_password(&zoe).await);
+    assert!(matches!(zoe.place().await, Place::SignedIn { .. }));
+}
+
+#[tokio::test]
 async fn login_for_a_server_no_longer_chosen_is_dropped() {
     let folder = TempDir::new().unwrap();
     let (_server, app) = server_with_provider(&folder).await;
