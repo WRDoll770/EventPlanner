@@ -6,6 +6,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
 use crate::{
+    browser::here,
     dialog::DialogFrame,
     field_history::FieldTools,
     format::file_size,
@@ -17,7 +18,7 @@ use crate::{
 
 const FILE: &str = "model-file";
 
-/// Was in diesem Browser liegt.
+/// Was auf diesem Gerät liegt.
 #[derive(Clone)]
 struct Stored {
     /// Das eigene Modell, das andere noch nicht sehen.
@@ -49,25 +50,9 @@ enum Removal {
     Shared,
 }
 
-/// Das 3D-Modell der Location.
+/// Das 3D-Modell der Location: wählen, öffnen und entfernen.
 #[component]
 pub fn ModelPage(project: Id) -> impl IntoView {
-    if is_desktop_app() {
-        view! {
-            <div class="empty">
-                <h2>"3D-Modelle gibt es in der Desktop-App noch nicht"</h2>
-                <p>"Im Browser auf der Website kannst du schon eines wählen und hindurchlaufen."</p>
-            </div>
-        }
-        .into_any()
-    } else {
-        view! { <Models project /> }.into_any()
-    }
-}
-
-/// Wählen, öffnen und entfernen.
-#[component]
-fn Models(project: Id) -> impl IntoView {
     let state = app_state();
     let session = use_session();
     let uploads = state.model_uploads;
@@ -235,7 +220,9 @@ fn Models(project: Id) -> impl IntoView {
                     }
                 })}
             <p class="hint">
-                "Das Modell liegt nur in diesem Browser. Andere im Projekt sehen es noch nicht."
+                "Das Modell liegt nur "
+                {here()}
+                ". Andere im Projekt sehen es noch nicht."
             </p>
         }
         .into_any()
@@ -300,8 +287,9 @@ fn Models(project: Id) -> impl IntoView {
                 .own
                 .map(|own| {
                     let text = format!(
-                        "„{}“ liegt nur in diesem Browser. Andere im Projekt sehen es nicht.",
+                        "„{}“ liegt nur {}. Andere im Projekt sehen es nicht.",
                         own.file_name,
+                        here(),
                     );
                     let data = own.data;
                     let open = move |_| {
@@ -360,7 +348,7 @@ fn Models(project: Id) -> impl IntoView {
                 .map(|which| {
                     let text = match which {
                         Removal::Own => {
-                            "Es verschwindet aus diesem Browser. Die Datei auf deinem Gerät bleibt."
+                            "Es verschwindet aus dem Event Planner. Die Datei auf deinem Gerät bleibt."
                         }
                         Removal::Shared => {
                             "Es verschwindet für alle im Projekt. Über den Verlauf lässt es sich zurückholen."
@@ -390,9 +378,14 @@ fn sending_text(state: AppState, session: Session, project: Id, size: u64) -> St
     }
     match uploads.progress.get() {
         Some((running, bytes)) if running == project => format!(
-            "Wird für alle hochgeladen, {} von {}. Lass die Seite so lange offen.",
+            "Wird für alle hochgeladen, {} von {}. Lass {} so lange offen.",
             file_size(bytes),
-            file_size(size)
+            file_size(size),
+            if is_desktop_app() {
+                "die App"
+            } else {
+                "die Seite"
+            }
         ),
         _ if session.connection.get() == Connection::Online => {
             "Wird gleich für alle hochgeladen.".to_owned()
@@ -551,7 +544,7 @@ async fn send_own(
     store.set_model_sending(project, Some(&sending)).await
 }
 
-/// Legt das Modell in diesen Browser. Gibt es einen Server, soll es danach für alle
+/// Legt das Modell auf diesem Gerät ab. Gibt es einen Server, soll es danach für alle
 /// dorthin.
 async fn save(
     state: AppState,

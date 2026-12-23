@@ -46,11 +46,12 @@ const SHARE: &str = "teilen";
 const LIMIT: Duration = Duration::from_secs(60);
 const HELPERS: &str = include_str!("helpers.js");
 /// Lädt sich die Seite zwischendurch neu, geht es mit dem nächsten Skript weiter.
-const STEPS: [(&str, &[&str]); 7] = [
+const STEPS: [(&str, &[&str]); 8] = [
     ("anlegen", &[include_str!("create.js")]),
     ("wiederfinden", &[include_str!("find.js")]),
     ("verbinden", &[include_str!("connect.js")]),
     ("Dateien im Chat", &[include_str!("chat.js")]),
+    ("3D-Modell vom Server", &[include_str!("model.js")]),
     (SHARE, &[include_str!("share.js")]),
     (
         "im Browser anmelden",

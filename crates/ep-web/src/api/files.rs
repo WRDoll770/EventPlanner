@@ -99,19 +99,14 @@ pub fn attachment_path(message: Id, number: usize) -> String {
 pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, ApiError> {
     let unreachable = |_: JsValue| ApiError::Unreachable;
     if is_desktop_app() {
-        return match app::attachment(message, number).await {
-            Ok(content) => Ok(content),
-            Err(StoreError::App(reason)) => Err(ApiError::Refused(reason)),
-            Err(_) => Err(ApiError::Unreachable),
-        };
+        return app::attachment(message, number).await.map_err(from_app);
     }
     let path = attachment_path(message, number);
     let response = fetch("GET", &path, None, TRANSFER_TIMEOUT_MILLIS).await;
     read_content(response.map_err(unreachable)?).await
 }
 
-/// Ein Teil eines 3D-Modells, von `start` bis vor `end`. Die Desktop-App zeigt noch
-/// keine Modelle.
+/// Ein Teil eines 3D-Modells, von `start` bis vor `end`.
 pub async fn model_part(
     project: Id,
     model: FileContent,
@@ -119,6 +114,10 @@ pub async fn model_part(
     end: u64,
 ) -> Result<Uint8Array, ApiError> {
     let (hash, _) = parts(model);
+    if is_desktop_app() {
+        let part = app::model_part(project, &hash, start, end).await;
+        return part.map(|part| Uint8Array::new(&part)).map_err(from_app);
+    }
     let path = format!("api/models/content?project={project}&hash={hash}");
     let response = fetch_range(&path, start, end, TRANSFER_TIMEOUT_MILLIS).await;
     let content = read_content(response.map_err(|_| ApiError::Unreachable)?).await?;
@@ -127,6 +126,13 @@ pub async fn model_part(
         Ok(Uint8Array::new(&content))
     } else {
         Err(ApiError::Unreachable)
+    }
+}
+
+fn from_app(error: StoreError) -> ApiError {
+    match error {
+        StoreError::App(reason) => ApiError::Refused(reason),
+        _ => ApiError::Unreachable,
     }
 }
 

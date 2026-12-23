@@ -14,6 +14,7 @@ fn main() {
             "request",
             "send_bytes",
             "attachment",
+            "model_part",
             "save_attachment",
             "save_file",
             "sign_in_with_browser",

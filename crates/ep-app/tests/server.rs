@@ -12,7 +12,7 @@ use common::{TestServer, browse, start_provider};
 use ep_app::{AppError, Backend};
 use ep_core::{
     Action, Answer as Reply, DevicePass, Field, FileContent, FileName, FileNode, Id, ObjectRef,
-    PackingEntry, Permission, Project, StockItem, Value,
+    PackingEntry, Permission, Project, ProjectModel, StockItem, Value,
 };
 use ep_json::{
     Absence, Account, Answer, DecideRequest, Link, Overview, Place, ServerAnswer, ServerRequest,
@@ -261,25 +261,68 @@ async fn two_apps_share_their_changes_and_work_offline() {
     kim.until_names(&["Gala im Park"]).await;
 }
 
-#[tokio::test]
-async fn file_of_a_project_is_saved_and_checked() {
-    let folder = TempDir::new().unwrap();
-    let (server, kim) = server(&folder).await;
-    let alex = alex(&server).await;
-    // Die BLAKE3-Prüfsumme von „abc“.
-    const HASH: &str = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85";
+/// Die BLAKE3-Prüfsumme von „abc“.
+const HASH: &str = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85";
+
+/// Lädt den Inhalt „abc“ hoch.
+async fn upload(kim: &App) -> FileContent {
     let begin = json!({ "hash": HASH, "size": 3 });
     let answer = kim.send("POST", "api/files/upload", begin).await;
     assert_eq!(answer.status, 200, "{answer:?}");
     let path = format!("api/files/upload?hash={HASH}&size=3&offset=0&checksum={HASH}");
     let answer = kim.backend.send_bytes(&path, b"abc".to_vec()).await;
     assert_eq!(answer.unwrap().status, 200);
-
-    let file = FileNode::object(GALA, Id::from_u128(20));
-    let content = FileContent {
+    FileContent {
         hash: std::array::from_fn(|at| u8::from_str_radix(&HASH[2 * at..][..2], 16).unwrap()),
         size: 3,
+    }
+}
+
+#[tokio::test]
+async fn model_arrives_in_parts() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    let alex = alex(&server).await;
+    let model = ProjectModel {
+        name: FileName::new("Halle.glb").unwrap(),
+        content: upload(&kim).await,
     };
+    kim.write(&[project(GALA, "Gala")]).await;
+    let current = kim.state().await.current;
+    let choose = ProjectModel::replace(&current, GALA, None, Some(&model)).unwrap();
+    kim.write(&choose).await;
+    alex.until("das Modell", async |_| {
+        ProjectModel::find(&alex.state().await.current, GALA).is_some()
+    })
+    .await;
+
+    let part = async |hash, range| alex.backend.model_part(GALA, hash, range).await;
+    assert_eq!(part(HASH, 0..2).await.unwrap(), b"ab");
+    assert_eq!(part(HASH, 2..3).await.unwrap(), b"c");
+    // Ein zu kurzer Teil gilt nicht als ganzer.
+    assert!(part(HASH, 2..9).await.is_err());
+    let unknown = "0".repeat(64);
+    let missing = part(unknown.as_str(), 0..2).await;
+    assert!(
+        matches!(missing, Err(AppError::NoAttachment)),
+        "{missing:?}"
+    );
+    for (hash, range) in [("x&project=1", 0..2), (HASH, 2..2)] {
+        let refused = part(hash, range).await;
+        assert!(
+            matches!(refused, Err(AppError::InvalidRequest)),
+            "{refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn file_of_a_project_is_saved_and_checked() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    let alex = alex(&server).await;
+    let content = upload(&kim).await;
+    let file = FileNode::object(GALA, Id::from_u128(20));
     let create = FileNode::create_file(&FileName::new("Plan.txt").unwrap(), None, content);
     let mut actions = vec![project(GALA, "Gala")];
     actions.extend(create.into_iter().map(|action| (file, action)));

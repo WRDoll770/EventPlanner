@@ -3,11 +3,11 @@ use ep_core::{
     PackingEntry, Project,
 };
 use ep_planner::{DeletedPart, Part};
-use ep_web_store::{Account, is_desktop_app};
+use ep_web_store::Account;
 use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{
-    browser::local_time,
+    browser::{here, local_time},
     format,
     project_list::{display_name, location_text},
     state::app_state,
@@ -151,14 +151,9 @@ fn row(
 fn when_and_who(deletion: &ChangeContent, device: Option<Id>, account: &Account) -> String {
     let when =
         local_time(deletion.timestamp.time()).map_or(String::new(), |time| format!(" am {time}"));
-    let here = if is_desktop_app() {
-        "auf diesem Rechner"
-    } else {
-        "in diesem Browser"
-    };
     format!(
         "Gelöscht{when} {}",
-        by_whom(deletion, device, account, here)
+        by_whom(deletion, device, account, here())
     )
 }
 

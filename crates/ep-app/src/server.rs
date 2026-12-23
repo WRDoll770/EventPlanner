@@ -1,12 +1,12 @@
 //! Anfragen an den Hauptserver.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, ops::Range, time::Duration};
 
 use ep_core::{Id, ObjectRef};
 use ep_json::{Absence, ServerAnswer, ServerRequest};
 use reqwest::{
     Client, Method, RequestBuilder, Response, StatusCode, Url,
-    header::{CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, SET_COOKIE},
+    header::{CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, RANGE, SET_COOKIE},
     redirect::Policy,
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -134,19 +134,40 @@ impl Http {
         self.content(server, session, &path).await
     }
 
+    /// Lädt einen Teil eines 3D-Modells.
+    pub async fn model_part(
+        &self,
+        server: &str,
+        session: &str,
+        project: Id,
+        hash: &str,
+        range: Range<u64>,
+    ) -> Result<Vec<u8>, AppError> {
+        // Die Prüfsumme kommt von der Oberfläche und steht gleich in einer Adresse.
+        if range.is_empty() || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(AppError::InvalidRequest);
+        }
+        let path = format!("api/models/content?project={project}&hash={hash}");
+        let url = api_url(server, &path).ok_or(AppError::InvalidRequest)?;
+        let request = with_session(self.0.get(url), Some(session))?
+            .header(RANGE, format!("bytes={}-{}", range.start, range.end - 1))
+            .timeout(TRANSFER_TIMEOUT);
+        let content = read_content(check(request.send().await)?).await?;
+        // Auch wenn ein Dienst dazwischen die Angabe überging und alles schickt.
+        if content.len() as u64 == range.end - range.start {
+            Ok(content)
+        } else {
+            Err(AppError::ServerFailed)
+        }
+    }
+
     async fn content(&self, server: &str, session: &str, path: &str) -> Result<Response, AppError> {
         let url = api_url(server, path).ok_or(AppError::InvalidRequest)?;
         let response = with_session(self.0.get(url), Some(session))?
             .timeout(DOWNLOAD_TIMEOUT)
             .send()
-            .await
-            .map_err(AppError::Http)?;
-        match response.status() {
-            StatusCode::OK => Ok(response),
-            StatusCode::UNAUTHORIZED => Err(AppError::NotSignedIn),
-            status if status.is_server_error() => Err(AppError::ServerFailed),
-            _ => Err(AppError::NoAttachment),
-        }
+            .await;
+        check(response)
     }
 
     /// Antwortet unter dieser Adresse ein Event Planner?
@@ -221,6 +242,17 @@ impl Http {
             (Ok(status), _) if status.is_server_error() => Err(AppError::ServerFailed),
             _ => Err(AppError::NoPlanner),
         }
+    }
+}
+
+/// Lässt nur Antworten mit Inhalt durch.
+fn check(response: reqwest::Result<Response>) -> Result<Response, AppError> {
+    let response = response.map_err(AppError::Http)?;
+    match response.status() {
+        StatusCode::OK | StatusCode::PARTIAL_CONTENT => Ok(response),
+        StatusCode::UNAUTHORIZED => Err(AppError::NotSignedIn),
+        status if status.is_server_error() => Err(AppError::ServerFailed),
+        _ => Err(AppError::NoAttachment),
     }
 }
 

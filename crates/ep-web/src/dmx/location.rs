@@ -4,7 +4,7 @@
 use std::convert::Infallible;
 
 use ep_core::{Id, ModelPlacement, ProjectModel};
-use ep_web_store::{Placement, StoreError, is_desktop_app};
+use ep_web_store::{Placement, StoreError};
 use leptos::{ev, prelude::*, task::spawn_local};
 use wasm_bindgen::JsCast;
 use web_sys::HtmlInputElement;
@@ -80,54 +80,52 @@ pub fn Location(
         });
     };
 
-    if !is_desktop_app() {
-        // Auch wenn jemand anderes das Modell wechselt oder neu ausrichtet.
-        Effect::new(move |_| {
-            state.model_uploads.changed.track();
-            let (shared, aligned) = (shared.get(), aligned.get());
-            spawn_local(async move {
-                let found = match stored(state, project, shared, aligned).await {
-                    Ok(found) => found,
-                    Err(error) => {
-                        problem.try_set(Some(error.to_string()));
-                        return;
-                    }
-                };
-                let source = found.as_ref().map(|found| found.source.clone());
-                let is_other = model.try_get_untracked().is_some_and(|old| old != source);
-                if model.try_set(source).is_some() {
-                    return; // schon weitergeblättert
-                }
-                if is_other {
-                    drawn.set_value(None);
-                    problem.set(None);
-                }
-                let Some(found) = found else {
-                    placement.set(None);
-                    hide(space);
+    // Auch wenn jemand anderes das Modell wechselt oder neu ausrichtet.
+    Effect::new(move |_| {
+        state.model_uploads.changed.track();
+        let (shared, aligned) = (shared.get(), aligned.get());
+        spawn_local(async move {
+            let found = match stored(state, project, shared, aligned).await {
+                Ok(found) => found,
+                Err(error) => {
+                    problem.try_set(Some(error.to_string()));
                     return;
-                };
-                let start = Placement {
-                    is_shown: found.is_shown,
-                    ..found
-                        .placement
-                        .unwrap_or_else(|| below(&marks.read_untracked()))
-                };
-                placement.set(Some(start));
-                draw(&start);
-                if start.is_shown {
-                    load();
                 }
-            });
-        });
-        // Kam während des Ladens ein anderes Modell, ist es jetzt an der Reihe.
-        Effect::new(move |_| {
-            let is_shown = placement.get_untracked().is_some_and(|one| one.is_shown);
-            if !is_loading.get() && is_shown && problem.read_untracked().is_none() {
+            };
+            let source = found.as_ref().map(|found| found.source.clone());
+            let is_other = model.try_get_untracked().is_some_and(|old| old != source);
+            if model.try_set(source).is_some() {
+                return; // schon weitergeblättert
+            }
+            if is_other {
+                drawn.set_value(None);
+                problem.set(None);
+            }
+            let Some(found) = found else {
+                placement.set(None);
+                hide(space);
+                return;
+            };
+            let start = Placement {
+                is_shown: found.is_shown,
+                ..found
+                    .placement
+                    .unwrap_or_else(|| below(&marks.read_untracked()))
+            };
+            placement.set(Some(start));
+            draw(&start);
+            if start.is_shown {
                 load();
             }
         });
-    }
+    });
+    // Kam während des Ladens ein anderes Modell, ist es jetzt an der Reihe.
+    Effect::new(move |_| {
+        let is_shown = placement.get_untracked().is_some_and(|one| one.is_shown);
+        if !is_loading.get() && is_shown && problem.read_untracked().is_none() {
+            load();
+        }
+    });
 
     let on_toggle = move |event: ev::Event| {
         let is_shown = event_target_checked(&event);
@@ -187,7 +185,7 @@ pub fn Location(
                             } else if matches!(*model.read(), Some(Source::Shared(_))) {
                                 "Die Stelle ist die Mitte des Modells am Boden. Sie gilt für alle im Projekt."
                             } else {
-                                "Die Stelle ist die Mitte des Modells am Boden. Sie gilt nur in diesem Browser."
+                                "Die Stelle ist die Mitte des Modells am Boden. Sie gilt nur für dich."
                             }
                         }}
                     </p>
