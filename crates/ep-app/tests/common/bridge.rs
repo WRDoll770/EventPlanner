@@ -4,7 +4,12 @@
 //! es aus seiner Umgebung. Darum läuft jeder Ablauf hier in einem eigenen Prozess.
 
 use std::{
-    collections::BTreeSet, fs, net::TcpListener as StdListener, path::Path, process::Command,
+    collections::BTreeSet,
+    fs,
+    io::ErrorKind,
+    net::{Ipv6Addr, TcpListener as StdListener},
+    path::Path,
+    process::Command,
 };
 
 use ep_json::{BridgeState, BrowserWay};
@@ -71,25 +76,45 @@ fn encrypted(server: &str) -> String {
         .with_single_cert(vec![certificate.into()], PrivateKeyDer::Pkcs8(key))
         .unwrap();
     let acceptor = TlsAcceptor::from(Arc::new(config));
-    let listener = StdListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let listener = TcpListener::from_std(listener).unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let (port, listeners) = listen_on_localhost();
     let server = server.trim_start_matches("http://").to_owned();
-    tokio::spawn(async move {
-        loop {
-            let (stream, _) = listener.accept().await.unwrap();
-            let (acceptor, server) = (acceptor.clone(), server.clone());
-            tokio::spawn(async move {
-                if let Ok(stream) = acceptor.accept(stream).await
-                    && let Ok(other) = TcpStream::connect(server).await
-                {
-                    splice(stream, other).await;
-                }
-            });
-        }
-    });
+    for listener in listeners {
+        listener.set_nonblocking(true).unwrap();
+        let listener = TcpListener::from_std(listener).unwrap();
+        let (acceptor, server) = (acceptor.clone(), server.clone());
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (acceptor, server) = (acceptor.clone(), server.clone());
+                tokio::spawn(async move {
+                    if let Ok(stream) = acceptor.accept(stream).await
+                        && let Ok(other) = TcpStream::connect(server).await
+                    {
+                        splice(stream, other).await;
+                    }
+                });
+            }
+        });
+    }
     format!("https://localhost:{port}")
+}
+
+/// Lauscht am selben Port auf allen Adressen, die `localhost` haben kann.
+///
+/// Windows versucht zuerst `::1`. Lauscht dort niemand, dauert die Absage bei jeder
+/// Verbindung etwa zwei Sekunden.
+fn listen_on_localhost() -> (u16, Vec<StdListener>) {
+    loop {
+        let usual = StdListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = usual.local_addr().unwrap().port();
+        match StdListener::bind((Ipv6Addr::LOCALHOST, port)) {
+            Ok(other) => return (port, vec![usual, other]),
+            // Dort könnte ein fremdes Programm antworten.
+            Err(error) if error.kind() == ErrorKind::AddrInUse => {}
+            // Dieser Rechner kann kein IPv6. Dann versucht es auch niemand.
+            Err(_) => return (port, vec![usual]),
+        }
+    }
 }
 
 fn through(name: &str) -> BridgeState {
