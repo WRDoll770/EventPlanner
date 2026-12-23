@@ -21,14 +21,15 @@ use common::{TestServer, browse, start_provider};
 use ep_app::{AppError, Backend, Mdns, MediaServer, WebFiles, media_piece};
 use ep_core::{
     Action, Answer as Reply, Attachment, ChatMessage, ChatTarget, DevicePass, Field, FileContent,
-    FileName, FileNode, GdtfFile, History, Id, ObjectRef, PackingEntry, Permission, Project,
+    FileName, FileNode, GdtfFile, History, Id, ImageFormat, ObjectRef, PackingEntry, Permission,
+    Plugin, PluginDraft, PluginFile, PluginImage, PluginVersion, PluginVersionDraft, Project,
     ProjectModel, StockItem, SwitchTimes, Value,
 };
 use ep_json::{
     Absence, Account, Answer, DecideRequest, Link, Overview, Place, ServerAnswer, ServerRequest,
     Snapshot, WriteRequest, decode, decode_decision,
 };
-use ep_store::Store;
+use ep_store::{ContentHash, Store};
 use ep_sync::{PublicKey, SignedPass};
 use reqwest::Client;
 use serde_json::{Value as Json, json};
@@ -631,6 +632,69 @@ async fn gdtf_file_is_saved_from_the_library() {
         .await;
     assert_eq!(saved.unwrap(), name);
     assert_eq!(fs::read(downloads.path().join(name)).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn plugin_version_is_saved_and_its_image_shown() {
+    let folder = TempDir::new().unwrap();
+    let (_server, kim) = server(&folder).await;
+    let id = Id::from_u128(60);
+    let picture = b"\x89PNG\r\n\x1a\nBeispiel";
+    let image = PluginImage {
+        content: kim.upload(picture).await,
+        format: ImageFormat::Png,
+    };
+    let page = PluginDraft {
+        title: "Farbkreis".to_owned(),
+        desk: "grandMA3".to_owned(),
+        images: vec![image],
+        ..PluginDraft::default()
+    };
+    let mut files = Vec::new();
+    for name in ["Farbkreis.xml", "Farbkreis.lua"] {
+        files.push(PluginFile {
+            name: FileName::new(name).unwrap(),
+            content: kim.upload(name.as_bytes()).await,
+        });
+    }
+    let version = PluginVersionDraft {
+        number: "1.0".to_owned(),
+        software: "2.1".to_owned(),
+        notes: String::new(),
+        files,
+    };
+    let on = |action| (Plugin::object(id), action);
+    let actions = page.check().unwrap().create();
+    kim.write(&actions.into_iter().map(on).collect::<Vec<_>>())
+        .await;
+    let current = kim.state().await.current;
+    let version = version.check().unwrap().add(&current, id).unwrap();
+    kim.write(&[on(version)]).await;
+    kim.until("die Version ist beim Server", async |_| {
+        kim.state().await.waiting.is_empty()
+    })
+    .await;
+    let versions = kim.state().await.view(|view| PluginVersion::all(&view, id));
+    let version = versions[0].change;
+
+    let downloads = TempDir::new().unwrap();
+    let save = |file, name| {
+        let backend = &kim.backend;
+        backend.save_plugin_version(id, version, file, downloads.path(), name)
+    };
+    let name = save(Some(1), "Farbkreis.lua").await.unwrap();
+    let saved = fs::read(downloads.path().join(name)).unwrap();
+    assert_eq!(saved, b"Farbkreis.lua");
+    let name = save(None, "Farbkreis 1.0.zip").await.unwrap();
+    let archive = fs::File::open(downloads.path().join(name)).unwrap();
+    assert_eq!(zip::ZipArchive::new(archive).unwrap().len(), 2);
+    save(Some(2), "Fehlt.lua").await.unwrap_err();
+
+    let hash = ContentHash::from_bytes(image.content.hash);
+    let shown = kim.backend.plugin_image(id, hash).await.unwrap();
+    assert_eq!(shown, picture);
+    let unknown = ContentHash::of(b"anderes Bild");
+    kim.backend.plugin_image(id, unknown).await.unwrap_err();
 }
 
 #[tokio::test]

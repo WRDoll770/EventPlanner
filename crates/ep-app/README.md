@@ -80,7 +80,7 @@ scripts/test-app-update.sh
 - `src/server.rs` stellt Anfragen an den gewählten Server. Die Oberfläche selbst hat kein Netz.
 - `src/pass.rs` holt den [Ausweis](../../docs/TEMPORAERER-SERVER.md) für die Zeit ohne Hauptserver.
 - `src/media.rs` gibt Ton und Video in Teilen an den Player. `tauri.linux.conf.json` erlaubt der Oberfläche die Adresse dafür unter Linux.
-- `src/download.rs` speichert Dateien aus dem Chat im Ordner für Downloads.
+- `src/download.rs` speichert Dateien vom Server im Ordner für Downloads.
 - `src/guest_shares.rs` nimmt am temporären Server an, was andere Geräte teilen, und gibt es über denselben Zugang weiter, siehe [Dateien kurz teilen](../../docs/TEMPORAERER-SERVER.md#dateien-kurz-teilen).
 - `src/temp_server.rs` springt ohne Hauptserver ein oder sucht den PC, der das tut. `src/local_network.rs` ist die Suche dafür.
 - `src/temp_server/gateway.rs` reicht am festgelegten PC andere Geräte zum Hauptserver weiter, solange er selbst Internet hat. `src/detour.rs` legt auf dem Gerät auch alles außer dem Abgleich auf diesen Weg, siehe [Wenn der PC selbst Internet hat](../../docs/TEMPORAERER-SERVER.md#wenn-der-pc-selbst-internet-hat).
@@ -91,7 +91,7 @@ scripts/test-app-update.sh
 - `src/notification.rs` zeigt Benachrichtigungen des Betriebssystems und meldet, ob jemand sie anklickt. Unter Windows und macOS erscheinen sie nur in der installierten App unter ihrem Namen.
 - `src/app_update.rs` holt Updates vom Server, `src/window/update.rs` prüft und installiert sie.
 - `src/window.rs` öffnet das Fenster und verbindet es mit dem Speicher.
-- `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern, über die App mit dem gewählten Server arbeiten, dessen Anmeldung im Browser öffnen, ausgewählte Dateien teilen, Dateien aus dem Chat bei den Downloads speichern, benachrichtigen und unterschriebene Updates vom Server installieren. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.
+- `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern, über die App mit dem gewählten Server arbeiten, dessen Anmeldung im Browser öffnen, ausgewählte Dateien teilen, Dateien vom Server bei den Downloads speichern, benachrichtigen und unterschriebene Updates vom Server installieren. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.
 - Sprachnachrichten aufnehmen hängt vom System ab. `Info.plist` und `Entitlements.plist` erlauben es unter macOS, nachdem die Person gefragt wurde. Unter Linux fehlt es je nach WebKitGTK, dann sagt die App das.
 - `tauri.conf.json` verbietet der Oberfläche fremde Skripte und Zugriffe aufs Netz.
 
