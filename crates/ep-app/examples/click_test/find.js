@@ -39,3 +39,12 @@ check("Ein fremdes Skript lief", window.foreign === undefined);
 location.href = "http://127.0.0.1:9/";
 await new Promise((resolve) => setTimeout(resolve, 1000));
 check("Fremde Seite geöffnet", document.body.innerText.includes("Winterklang"));
+
+// Modell und Startpunkt haben den Neustart überstanden.
+await openModels();
+await shows("halle.glb");
+const keys = await storedModels(false, (models, finished) => finished(models.getAllKeys()));
+check(`Startpunkt fehlt: ${keys}`, keys.some((key) => key.endsWith("/start")));
+await visitModel();
+location.hash = "#/";
+await shows("Winterklang");

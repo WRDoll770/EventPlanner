@@ -211,6 +211,7 @@ Die Seite „Zugriff“ in jedem Projekt nutzt diese Anfragen. Erlaubt sind sie 
 | Anfrage | Angaben | Wirkung |
 | --- | --- | --- |
 | `GET` | | zeigt Rollen und alle Konten mit Eintrag und geltenden Rechten |
+| `GET /log` | `?before=…` | zeigt, wer wann was daran geändert hat |
 | `POST /roles` | `name` | legt eine Rolle ohne Rechte an und liefert ihre Kennung (`id`) |
 | `PUT /roles/<Rolle>` | `name` | benennt sie um |
 | `DELETE /roles/<Rolle>` | | löscht sie, wenn niemand sie hat |
@@ -224,7 +225,8 @@ Die Seite „Zugriff“ in jedem Projekt nutzt diese Anfragen. Erlaubt sind sie 
 - **Ein Eintrag ersetzt die allgemeinen Rechte** in diesem Projekt. Die erste Änderung an einer Person ohne Eintrag übernimmt, was sie bis dahin durfte. Nimmt ein Admin ihr später ein allgemeines Recht, bleibt der Eintrag.
 - **Owner** wird, wer ein Projekt anlegt und „Projekte lesen“ hat. Projekte von vor diesem Update haben keinen, bis ein Admin jemanden ernennt. Am Zugriff der Konten ändert das Update nichts.
 - **Alles gilt sofort**, auch auf verbundenen Geräten. Wer ein Projekt nicht mehr lesen darf, verliert es beim nächsten Abgleich vom Gerät.
-- Änderungen stehen im Log des Servers, noch nicht im Protokoll auf der Website.
+- **Das Protokoll** nennt zu jeder Änderung an Ownern, Rollen und Einträgen, wer sie wann gemacht hat und was davor und danach galt. Auch das Anlegen eines Projekts und das Löschen eines Kontos stehen darin, wenn sich dadurch etwas am Zugriff ändert. Was der Server ablehnt oder was nichts bewirkt, steht nicht darin. Rollen und Personen behalten dort ihren Namen, auch wenn es sie nicht mehr gibt. Es beginnt mit dem Update, das es eingeführt hat.
+- `GET /log` liefert die neuesten 100 Einträge in `entries`. Ist `has_more` wahr, kommen ältere mit `?before=` und der kleinsten `number` der letzten Antwort. `account` ist `null`, wenn es um eine Rolle geht. `before` und `after` haben dann `name` und `permissions` und sind `null`, wenn es die Rolle da nicht gab. Bei einer Person haben sie `is_owner` und `entry`, bei `null` galten die allgemeinen Rechte. `changed_at` zählt Millisekunden seit 1970.
 
 ## Dateien hoch- und herunterladen
 

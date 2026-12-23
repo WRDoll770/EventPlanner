@@ -20,8 +20,9 @@ use axum::{
     http::{
         HeaderMap, HeaderValue, Response, StatusCode, Uri,
         header::{
-            ACCEPT_RANGES, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, HOST,
-            IF_RANGE, RANGE, X_CONTENT_TYPE_OPTIONS,
+            ACCEPT_RANGES, ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_LENGTH,
+            CONTENT_RANGE, CONTENT_TYPE, ETAG, HOST, IF_RANGE, ORIGIN, RANGE,
+            X_CONTENT_TYPE_OPTIONS,
         },
     },
     routing::get,
@@ -36,6 +37,13 @@ use crate::{AppError, Backend, browser_login::random_text};
 
 /// So viel holt die App auf einmal. Mehr liegt nie im Speicher.
 const PIECE: u64 = 1024 * 1024;
+
+/// So nennt sich die Oberfläche der App in ihren Anfragen.
+const OWN_PAGE: &str = if cfg!(windows) {
+    "http://tauri.localhost"
+} else {
+    "tauri://localhost"
+};
 
 /// Eine Datei, die der Player abspielen will.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,6 +165,8 @@ struct Beginning {
     file: MediaFile,
     range: ByteRange,
     piece: Piece,
+    /// Fragt die Oberfläche der App selbst?
+    is_own_page: bool,
 }
 
 async fn begin(
@@ -178,7 +188,13 @@ async fn begin(
     }
     let length = usize::try_from(range.end() - range.start()).unwrap_or(usize::MAX);
     piece.content.truncate(length);
-    Ok(Beginning { file, range, piece })
+    let origin = request.get(ORIGIN);
+    Ok(Beginning {
+        file,
+        range,
+        piece,
+        is_own_page: origin.is_some_and(|origin| origin == OWN_PAGE),
+    })
 }
 
 /// Anfang und Länge aus `bytes=5-9` oder `bytes=5-`.
@@ -192,8 +208,14 @@ fn first_part(range: &str) -> Option<(u64, u64)> {
     Some((first, length))
 }
 
-fn headers(piece: &Piece, start: u64, end: u64, is_partial: bool) -> HeaderMap {
+fn headers(beginning: &Beginning, end: u64, is_partial: bool) -> HeaderMap {
+    let (piece, start) = (&beginning.piece, beginning.range.start());
     let mut headers = HeaderMap::new();
+    // Nur damit darf die Oberfläche ein Bild aus dem Video als Vorschau behalten.
+    if beginning.is_own_page {
+        let page = HeaderValue::from_static(OWN_PAGE);
+        headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, page);
+    }
     headers.insert(CONTENT_TYPE, piece.media_type.clone());
     headers.insert(CONTENT_LENGTH, (end - start).into());
     headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
@@ -235,11 +257,14 @@ pub async fn media_piece(
         return refuse(StatusCode::NOT_FOUND);
     };
     match begin(backend, address, request).await {
-        Ok(Beginning { range, piece, .. }) => {
-            let start = range.start();
-            let end = start + piece.content.len() as u64;
-            let headers = headers(&piece, start, end, true);
-            answer(StatusCode::PARTIAL_CONTENT, headers, piece.content)
+        Ok(beginning) => {
+            let end = beginning.range.start() + beginning.piece.content.len() as u64;
+            let headers = headers(&beginning, end, true);
+            answer(
+                StatusCode::PARTIAL_CONTENT,
+                headers,
+                beginning.piece.content,
+            )
         }
         Err(failure) => refuse(failure.status()),
     }
@@ -327,8 +352,9 @@ fn own_address(uri: &Uri, secret: &[u8; 32]) -> Option<String> {
 /// Holt das nächste Stück erst, wenn der Player das vorige abgenommen hat. Bei einer
 /// Pause bleibt so keine Verbindung zum Hauptserver offen.
 fn stream_all(backend: Backend, beginning: Beginning) -> Response<Body> {
-    let Beginning { file, range, piece } = beginning;
-    let headers = headers(&piece, range.start(), range.end(), range.is_partial());
+    let range = beginning.range;
+    let headers = headers(&beginning, range.end(), range.is_partial());
+    let Beginning { file, piece, .. } = beginning;
     let status = if range.is_partial() {
         StatusCode::PARTIAL_CONTENT
     } else {

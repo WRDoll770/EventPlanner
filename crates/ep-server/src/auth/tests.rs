@@ -396,9 +396,9 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
             "code": "",
             "own_address": "http://127.0.0.1:8080",
         }),
-        "/api/projects/{project}/access" | "/api/projects/{project}/access/people/{account}" => {
-            Value::Null
-        }
+        "/api/projects/{project}/access"
+        | "/api/projects/{project}/access/log"
+        | "/api/projects/{project}/access/people/{account}" => Value::Null,
         "/api/projects/{project}/access/roles" | "/api/projects/{project}/access/roles/{role}" => {
             json!({ "name": format!("Neu {number}") })
         }

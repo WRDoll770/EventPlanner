@@ -191,8 +191,7 @@ async fn to_show(path: &str) -> Result<ArrayBuffer, ApiError> {
     read_content(response.map_err(unreachable)?).await
 }
 
-/// Ein Teil eines 3D-Modells, von `start` bis vor `end`. Die Desktop-App zeigt noch
-/// keine Modelle.
+/// Ein Teil eines 3D-Modells, von `start` bis vor `end`.
 pub async fn model_part(
     project: Id,
     model: FileContent,
@@ -200,6 +199,10 @@ pub async fn model_part(
     end: u64,
 ) -> Result<Uint8Array, ApiError> {
     let (hash, _) = parts(model);
+    if is_desktop_app() {
+        let part = app::model_part(project, &hash, start, end).await;
+        return from_app(part).map(|part| Uint8Array::new(&part));
+    }
     let path = format!("api/models/content?project={project}&hash={hash}");
     let server = servers::current();
     let response = fetch_range(

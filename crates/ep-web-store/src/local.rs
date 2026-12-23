@@ -1,7 +1,7 @@
 use ep_core::{Action, Choice, Decision, History, Id, ObjectRef, Rejected};
 use ep_json::Snapshot;
 
-use crate::{StoreError, WebStore, app, is_desktop_app};
+use crate::{ModelStore, StoreError, WebStore, app, is_desktop_app};
 
 /// Der Speicher dieses Geräts, im Browser oder in der Desktop-App.
 ///
@@ -29,6 +29,14 @@ impl LocalStore {
         match self {
             Self::Browser(store) => Some(store),
             Self::App(_) => None,
+        }
+    }
+
+    /// Der Speicher für 3D-Modelle dieses Kontos.
+    pub async fn models(&self) -> Result<ModelStore, StoreError> {
+        match self {
+            Self::Browser(store) => Ok(ModelStore(store.database.clone())),
+            Self::App(account) => ModelStore::open_in_app(*account).await,
         }
     }
 

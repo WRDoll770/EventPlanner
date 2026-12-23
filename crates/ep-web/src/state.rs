@@ -4,7 +4,7 @@ use ep_core::{
     Action, ChatMessage, Choice, Decision, Field, FileNode, GdtfFile, History, Id, Inventory,
     ObjectRef, PackingEntry, Project, Rejected, StockItem, StockUnit, Task, WikiPage,
 };
-use ep_web_store::{Account, LocalStore, Snapshot, StoreError, WebStore};
+use ep_web_store::{Account, LocalStore, ModelStore, Snapshot, StoreError};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
 use crate::{
@@ -93,6 +93,7 @@ pub enum Data {
 pub struct AppState {
     // Der Speicher des Browsers ist an diesen Thread gebunden.
     store: StoredValue<Option<LocalStore>, LocalStorage>,
+    models: StoredValue<Option<ModelStore>, LocalStorage>,
     sync: StoredValue<Option<SyncHandle>>,
     pub data: RwSignal<Data>,
     pub projects: Memo<Vec<Project>>,
@@ -148,6 +149,7 @@ impl AppState {
         let model_uploads = ModelUploads::new();
         let state = Self {
             store: StoredValue::new_local(None),
+            models: StoredValue::new_local(None),
             sync: StoredValue::new(None),
             data,
             projects: Memo::new(move |_| {
@@ -262,6 +264,8 @@ impl AppState {
                         // Schließt sich der andere Tab, bliebe es sonst liegen.
                         state.wake_sync();
                     });
+                    // Klappt es nicht, sagt das die Seite „3D“. Alles andere geht.
+                    state.models.set_value(store.models().await.ok());
                     state.store.set_value(Some(store.clone()));
                     state.reload().await;
                     if session.account().is_none() {
@@ -269,10 +273,10 @@ impl AppState {
                     }
                     session.follow();
                     outgoing::start(state, session);
+                    state.model_uploads.start(state, session);
                     chat_sync::start(state.chat, session);
                     push::start(session);
                     if let Some(store) = store.browser() {
-                        state.model_uploads.start(state, session);
                         let handle = sync::start(state, session, store.clone());
                         state.sync.set_value(Some(handle));
                     } else {
@@ -320,11 +324,9 @@ impl AppState {
     }
 
     /// Der Speicher für 3D-Modelle. Im Verlauf stehen nur ihr Name und ihre
-    /// Prüfsumme. In der Desktop-App gibt es sie noch nicht.
-    pub fn models(self) -> Result<WebStore, StoreError> {
-        self.store
-            .with_value(|store| store.as_ref()?.browser().cloned())
-            .ok_or(StoreError::Unavailable)
+    /// Prüfsumme.
+    pub fn models(self) -> Result<ModelStore, StoreError> {
+        self.models.get_value().ok_or(StoreError::Unavailable)
     }
 
     /// Entfernt eine eigene Entscheidung, die nicht gilt.
