@@ -400,7 +400,7 @@ scenario("Über ein anderes Gerät lädt ein Bild im Chat erst nach einem Klick"
     confirmed: true,
     action: { set: { field: "message", value: { text: `project ${first.project} 1\nfile ${"ab".repeat(32)} ${size} ${name}\n` } } },
   });
-  const entries = [...stored, message(1, "Bühne.png", 2_100_000), message(2, "Poster.png", 12_000_000), message(3, "Lied.mp3", 3_000_000), message(4, "Konzert.mp3", 30_000_000)];
+  const entries = [...stored, message(1, "Bühne.png", 2_100_000), message(2, "Poster.png", 12_000_000), message(3, "Lied.mp3", 3_000_000), message(4, "Konzert.mp3", 30_000_000), message(5, "Ablauf.txt", 3_000)];
   const permissions = ["read_projects", "read_chat", "download_files"];
   const page = await openApp(anotherBrowser, { entries, permissions, link: "offline", state: "connected", bridge: { through: "Alex" }, file_limit: 10_000_000 });
   await page.evaluate((picture) => { window.picture = picture; }, [...photo.buffer]);
@@ -415,6 +415,7 @@ scenario("Über ein anderes Gerät lädt ein Bild im Chat erst nach einem Klick"
   assert.equal(await button(page, "Bild laden: Poster.png").count(), 0);
   // Ton und Video holt sich der Player sonst schon beim Anzeigen.
   await button(page, "Abspielen: Lied.mp3").waitFor();
+  await button(page, "Ansehen: Ablauf.txt").waitFor();
   assert.equal(await button(page, "Abspielen: Konzert.mp3").count(), 0);
   assert.equal(await page.locator("audio").count(), 0);
   assert.equal(await page.evaluate(() => window.calls.includes("attachment")), false);
