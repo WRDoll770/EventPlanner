@@ -255,6 +255,7 @@ impl AppState {
                     if session.account().is_none() {
                         return;
                     }
+                    session.follow();
                     outgoing::start(state, session);
                     chat_sync::start(state.chat, session);
                     push::start(session);

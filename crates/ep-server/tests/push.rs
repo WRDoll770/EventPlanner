@@ -17,7 +17,7 @@ use tokio::{
 };
 
 const GALA: ChatTarget = ChatTarget::Project(Id::from_u128(10));
-const RIGHTS: &[Permission] = &[Permission::WriteChat, Permission::EditProjects];
+const RIGHTS: &[Permission] = &[Permission::ReadChat, Permission::ReadDirect];
 const SECRET_TEXT: &str = "Der Bühnenplan ist geheim";
 /// Länger, als der Server sammelt.
 const LONG_ENOUGH: Duration = Duration::from_secs(5);
@@ -281,6 +281,32 @@ async fn an_admin_can_turn_it_off_for_everyone() {
     assert_eq!(service.woken(), <[&str; 0]>::default());
     let (_, shown) = ask(&server, "GET", "/api/push", &alex, Value::Null).await;
     assert_eq!(shown["endpoint"], Value::Null);
+}
+
+/// Schreiben schließt Lesen nicht ein, und jeder der beiden Bereiche zählt für sich.
+#[tokio::test]
+async fn only_who_may_read_is_woken() {
+    let (server, service, kim, [alex, _]) = start().await;
+    subscribe(&server, &alex, &service.endpoint("alex")).await;
+    let read_chat = &[Permission::ReadChat][..];
+    let read_direct = &[Permission::ReadDirect][..];
+    let write = &[Permission::WriteChat, Permission::WriteDirect][..];
+    let direct = ChatTarget::Person(ALEX);
+    // Beim Einschalten durfte Alex noch alles lesen.
+    for (rights, target, is_woken) in [
+        (write, GALA, false),
+        (write, direct, false),
+        (read_chat, direct, false),
+        (read_chat, GALA, true),
+        (read_direct, GALA, false),
+        (read_direct, direct, true),
+    ] {
+        server.allow(rights).await;
+        say(&kim, target).await;
+        tokio::time::sleep(LONG_ENOUGH).await;
+        let expected: &[&str] = if is_woken { &["alex"] } else { &[] };
+        assert_eq!(service.woken(), expected, "{rights:?} {target:?}");
+    }
 }
 
 /// Das Gerät ist geschlossen, bevor es zum ersten Mal abgleichen konnte.

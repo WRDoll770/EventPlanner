@@ -66,7 +66,7 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Ein Plugin-Share zum Hoch- und Herunterladen von Plugins für Lichtpulte, zum Beispiel Lua-Plugins für die grandMA3. Der Event Planner führt sie nicht aus. Jedes Plugin hat eine eigene Seite mit Beschreibung, Bildern und allen Versionen zum Herunterladen.
 - Ein Wiki in der App
 
-**Chat:** Leute mit einem Konto schreiben sich direkt im Event Planner.
+**Chat:** Leute mit einem Konto und den Rechten dafür schreiben sich direkt im Event Planner.
 
 - Jedes Projekt hat einen Chat. Dazu gibt es Direktnachrichten zwischen zwei Personen, die für alle Projekte gelten.
 - Direktnachrichten bekommen nur die beiden, auch Admins nicht.
@@ -79,6 +79,8 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 ## 8. Nutzer und Rechte
 
 - **Nur Admins** vergeben und entziehen Rechte. Jedes Recht lässt sich einzeln an- und ausschalten.
+- **Lesen und Schreiben sind in jedem Bereich getrennt:** Projekte, Dateien, Material, Wiki, Projekt-Chat und Direktnachrichten. Keins schließt das andere ein. Wer nur schreiben darf, sieht dort nichts, auch nicht die eigenen Einträge.
+- Dateien herunterzuladen ist ein eigenes Recht. Lesen heißt nur, sie in der App anzusehen.
 - In der Liste der Personen stehen gesperrte ganz unten.
 - Admins können Personen löschen, nur nicht sich selbst und nicht den lokalen Admin. Die Person verliert sofort jeden Zugang. Ihre Einträge und ihr Name im Verlauf bleiben.
 - Beim Anlegen einer Person und beim Zurücksetzen kann ein Passwort temporär sein. Dann muss die Person bei der nächsten Anmeldung ein eigenes setzen.

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { after } from "node:test";
-import { assertFitsPhone, button, createAccount, createProject, grant, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { READING, assertFitsPhone, button, createAccount, createProject, grant, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
 
 /** Merkt sich, welche Geräte der Server wecken will. */
 async function startService() {
@@ -52,7 +52,7 @@ async function two({ open, context, server, anotherBrowser }) {
   await setUp(kim, server);
   await createProject(kim, { name: "Stadtfest" });
   await createAccount(kim, "Alex");
-  await grant(kim, "Alex", "write_chat");
+  for (const permission of [...READING, "write_chat"]) await grant(kim, "Alex", permission);
   await kim.getByText("Alles ist auf dem Server").waitFor();
   const other = await anotherBrowser();
   await useService(other.context, "alex");

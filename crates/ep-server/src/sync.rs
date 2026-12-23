@@ -769,10 +769,9 @@ impl Session<'_> {
     ) -> Result<(), End> {
         let store = &self.state.store;
         let access = self.state.sync.file_access(store).await?;
-        let is_checked = progress
-            .checked
-            .as_ref()
-            .is_some_and(|(before, checked)| *checked == person && before.hides_the_same(&access));
+        let is_checked = progress.checked.as_ref().is_some_and(|(before, checked)| {
+            *checked == person && before.hides_the_same(&access, person)
+        });
         if !is_checked {
             let hidden = access.hidden_from(person);
             if !hidden.is_empty() && !self.device.understands_withheld {

@@ -1,12 +1,12 @@
-//! Wer welche Datei und welche Direktnachricht sieht. Damit weiß der Hauptserver
-//! beim Abgleich, was er welchem Gerät vorenthalten muss.
+//! Wer was lesen darf. Damit weiß der Hauptserver beim Abgleich, was er welchem
+//! Gerät vorenthalten muss.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
-use ep_core::{ChatMessage, Id, Object, ObjectRef, Permission, Person, ProjectFiles};
+use ep_core::{Area, ChatMessage, Id, ObjectRef, Person, ProjectFiles};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
@@ -17,13 +17,22 @@ use crate::{
     sync::{from_sql, last_number, load_object, read_confirmed, to_sql},
 };
 
-/// Ein Stand aller Dateien mit ihren Freigaben und aller Direktnachrichten.
+/// Ein Stand aller Dateien mit ihren Freigaben und aller übrigen Objekte.
 #[derive(Clone, Debug)]
 pub struct FileAccess {
     /// Bis zu dieser Bestätigung ist alles enthalten.
     newest: u64,
     files: Arc<Files>,
-    direct: Arc<BTreeMap<Id, DirectMessage>>,
+    objects: Arc<Objects>,
+}
+
+/// Alle Objekte mit einer Bestätigung. Auch Dateien stehen hier, für sie gelten
+/// aber die Regeln aus [`Files`].
+#[derive(Clone, Debug, Default)]
+struct Objects {
+    direct: Arc<BTreeMap<ObjectRef, DirectMessage>>,
+    /// Die Nummern aller Bestätigungen zu jedem übrigen Objekt.
+    others: BTreeMap<ObjectRef, Vec<u64>>,
 }
 
 #[derive(Clone, Debug)]
@@ -31,6 +40,28 @@ struct DirectMessage {
     only_for: [Id; 2],
     /// Die Nummern aller Bestätigungen dazu, auch die einer Löschung.
     numbers: Vec<u64>,
+}
+
+impl DirectMessage {
+    /// Direktnachrichten gehen nur die beiden etwas an, auch kein Admin liest
+    /// fremde.
+    fn is_visible_to(&self, person: Person, object: ObjectRef) -> bool {
+        self.only_for.contains(&person.account().id())
+            && person.check_reading(Area::DirectMessages, object).is_ok()
+    }
+}
+
+/// Liest die Person alles außer Dateien und Direktnachrichten? Dann muss dafür
+/// niemand einzelne Objekte ansehen.
+fn reads_every_area(person: Person) -> bool {
+    let areas = [
+        Area::Projects,
+        Area::Material,
+        Area::Wiki,
+        Area::ProjectChat,
+    ];
+    let permissions = person.account().permissions();
+    person.is_admin() || areas.iter().all(|area| permissions.contains(area.read()))
 }
 
 #[derive(Debug, Default)]
@@ -45,36 +76,49 @@ impl FileAccess {
         self.newest
     }
 
-    /// Verbirgt der andere Stand dasselbe? Es können trotzdem andere Einträge
-    /// dazugekommen sein.
-    pub fn hides_the_same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.files, &other.files) && Arc::ptr_eq(&self.direct, &other.direct)
+    /// Verbirgt der andere Stand dasselbe vor dieser Person? Es können trotzdem
+    /// andere Einträge dazugekommen sein.
+    pub fn hides_the_same(&self, other: &Self, person: Person) -> bool {
+        let same_objects = if reads_every_area(person) {
+            Arc::ptr_eq(&self.objects.direct, &other.objects.direct)
+        } else {
+            Arc::ptr_eq(&self.objects, &other.objects)
+        };
+        Arc::ptr_eq(&self.files, &other.files) && same_objects
     }
 
     /// Nummern aller Bestätigungen, deren Inhalt die Person nicht erfahren darf.
     ///
-    /// Eine Datei ist immer ganz sichtbar oder gar nicht, auch mit allen
-    /// früheren Fassungen. Direktnachrichten sehen nur die beiden, zwischen denen
-    /// sie gewechselt wurden, auch kein Admin.
+    /// Ein Objekt ist immer ganz sichtbar oder gar nicht, auch mit allen früheren
+    /// Fassungen. Ohne das Leserecht eines Bereichs bleibt dort alles verborgen,
+    /// auch was die Person selbst geschrieben hat.
     pub fn hidden_from(&self, person: Person) -> BTreeSet<u64> {
         let account = person.account().id();
         let direct = self
+            .objects
             .direct
-            .values()
-            .filter(|message| !message.only_for.contains(&account))
-            .flat_map(|message| &message.numbers);
+            .iter()
+            .filter(|(object, message)| !message.is_visible_to(person, **object))
+            .flat_map(|(_, message)| &message.numbers);
+        let others = (!reads_every_area(person))
+            .then_some(&self.objects.others)
+            .into_iter()
+            .flatten()
+            .filter(|(object, _)| !self.files.numbers.contains_key(object))
+            .filter(|(object, _)| person.check_reading(Area::of(**object), **object).is_err())
+            .flat_map(|(_, numbers)| numbers);
         self.files
             .numbers
             .iter()
             .filter(|(object, _)| {
-                let file = Object::File(object.object);
-                let sees_all_files = person.check(Permission::ViewAllFiles, file).is_ok();
                 let files = self.files.projects.get(&object.project);
-                !sees_all_files
-                    && files.is_none_or(|files| !files.is_shared_with(object.object, account))
+                let is_shared =
+                    files.is_some_and(|files| files.is_shared_with(object.object, account));
+                !person.reads_file(object.object, is_shared)
             })
             .flat_map(|(_, numbers)| numbers)
             .chain(direct)
+            .chain(others)
             .copied()
             .collect()
     }
@@ -87,7 +131,7 @@ impl Store {
     pub async fn file_access(&self, known: Option<&FileAccess>) -> Result<FileAccess, StoreError> {
         let mut transaction = self.pool.begin().await?;
         let newest = last_number(&mut transaction).await?;
-        let direct = load_direct(&mut transaction, known).await?;
+        let objects = load_objects(&mut transaction, known).await?;
         let files = match known {
             Some(known) if !has_new_files(&mut transaction, known.newest).await? => {
                 known.files.clone()
@@ -97,7 +141,7 @@ impl Store {
         Ok(FileAccess {
             newest,
             files,
-            direct,
+            objects,
         })
     }
 }
@@ -112,40 +156,74 @@ impl Store {
     }
 }
 
-/// Ergänzt, was seit `known` an Direktnachrichten dazukam. Bestätigungen kommen
-/// immer nur hinten dazu.
-async fn load_direct(
+/// Ergänzt, was seit `known` dazukam. Bestätigungen kommen immer nur hinten dazu.
+async fn load_objects(
     connection: &mut SqliteConnection,
     known: Option<&FileAccess>,
-) -> Result<Arc<BTreeMap<Id, DirectMessage>>, StoreError> {
-    let mut direct = known.map_or_else(Arc::default, |known| known.direct.clone());
-    let rows = sqlx::query(
+) -> Result<Arc<Objects>, StoreError> {
+    let after = to_sql(known.map_or(0, |known| known.newest));
+    // Den Inhalt braucht nur der Chat, um Direktnachrichten zu erkennen.
+    let messages = sqlx::query(
         "SELECT changes.*, confirmations.number AS place
          FROM confirmations JOIN changes ON change = changes.number
          WHERE confirmations.number > ? AND project = ?
          ORDER BY confirmations.number",
     )
-    .bind(to_sql(known.map_or(0, |known| known.newest)))
+    .bind(after)
     .bind(id_blob(ChatMessage::object(Id::from_u128(0)).project))
+    .fetch_all(&mut *connection)
+    .await?;
+    let rows = sqlx::query(
+        "SELECT confirmations.number AS place,
+                coalesce(changes.project, decisions.project) AS project,
+                coalesce(changes.object, decisions.object) AS object
+         FROM confirmations
+             LEFT JOIN changes ON change = changes.number
+             LEFT JOIN decisions ON decision = decisions.number
+         WHERE confirmations.number > ?
+         ORDER BY confirmations.number",
+    )
+    .bind(after)
     .fetch_all(connection)
     .await?;
-    for row in rows {
+
+    let mut objects = known.map_or_else(Arc::default, |known| known.objects.clone());
+    if rows.is_empty() {
+        return Ok(objects);
+    }
+    let Objects { direct, others } = Arc::make_mut(&mut objects);
+    let mut new_direct = BTreeMap::new();
+    for row in messages {
         let change = read_change(&row)?.content;
-        let id = change.object.object;
-        let place = from_sql(row.try_get("place")?);
-        if let Some(only_for) = ChatMessage::from_change(&change).and_then(|new| new.only_for()) {
+        if let Some(message) = ChatMessage::from_change(&change)
+            && let Some(only_for) = message.only_for()
+        {
             let message = DirectMessage {
                 only_for,
-                numbers: vec![place],
+                numbers: Vec::new(),
             };
-            Arc::make_mut(&mut direct).entry(id).or_insert(message);
-        } else if direct.contains_key(&id)
-            && let Some(message) = Arc::make_mut(&mut direct).get_mut(&id)
-        {
-            message.numbers.push(place);
+            new_direct.entry(change.object).or_insert(message);
         }
     }
-    Ok(direct)
+    for row in rows {
+        let place = from_sql(row.try_get("place")?);
+        let object = ObjectRef {
+            project: read_id(&row, "project")?,
+            object: read_id(&row, "object")?,
+        };
+        if direct.contains_key(&object) || new_direct.contains_key(&object) {
+            let direct = Arc::make_mut(direct);
+            if let Some(message) = new_direct.remove(&object) {
+                direct.entry(object).or_insert(message);
+            }
+            if let Some(message) = direct.get_mut(&object) {
+                message.numbers.push(place);
+            }
+            continue;
+        }
+        others.entry(object).or_default().push(place);
+    }
+    Ok(objects)
 }
 
 /// Gibt es Bestätigungen nach `number`, die eine Datei oder einen Ordner

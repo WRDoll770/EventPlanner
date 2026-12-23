@@ -115,7 +115,7 @@ async fn wake_recipients(state: &AppState, news: &[ChatMessage]) -> Result<(), S
         // Ein ganz neues Gerät hat noch nicht gemeldet, ab wann es zählt.
         mine.read.since = mine.read.since.or(Some(WallTime::from_unix_millis(0)));
         let is_news = |message: &ChatMessage| {
-            message.is_for(account)
+            message.is_readable_by(person)
                 && mine.read.is_unread(message, account)
                 && !mine.muted.contains(message.chat_for(account))
         };

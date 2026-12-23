@@ -84,17 +84,17 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /api/sync` | WebSocket, siehe [ABGLEICH.md](ABGLEICH.md) | Angemeldete | gleicht Änderungen mit einem Gerät ab |
 | `/api/oidc/settings` und darunter | siehe [Keycloak](#anmeldung-über-keycloak) | nur der lokale Admin | stellt die Anmeldung über Keycloak ein |
 | `GET /api/files/shares` | `?project=…&entry=…` | wer die Datei oder den Ordner sieht | zeigt, für wen er freigegeben ist, siehe [Dateien freigeben](#dateien-freigeben) |
-| `PUT /api/files/shares` | `project`, `entry`, `account`, `enabled` | wer sie sieht und „Projekte bearbeiten“ hat, Admins immer | gibt für ein Konto frei oder nimmt es zurück |
+| `PUT /api/files/shares` | `project`, `entry`, `account`, `enabled` | wer sie sieht und „Dateien schreiben“ hat, Admins immer | gibt für ein Konto frei oder nimmt es zurück |
 | `GET /api/files/links` | `?project=…&entry=…` | wer die Datei oder den Ordner sieht | zeigt die [Links nach außen](#links-nach-außen) dorthin |
-| `POST /api/files/links` | `project`, `entry`, auf Wunsch `password` oder `needs_sign_in`, `expires_at` | wer sie freigeben darf | legt einen Link an |
-| `DELETE /api/files/links/<Kennung>` | | wer sie freigeben darf | nimmt einen Link zurück |
+| `POST /api/files/links` | `project`, `entry`, auf Wunsch `password` oder `needs_sign_in`, `expires_at` | wer sie freigeben und herunterladen darf | legt einen Link an |
+| `DELETE /api/files/links/<Kennung>` | | wer sie freigeben und herunterladen darf | nimmt einen Link zurück |
 | `GET /f/<Geheimnis>` | | alle mit dem Link | zeigt die Datei oder den Ordner |
 | `POST /f/<Geheimnis>` | Formular mit `password` | alle mit dem Link | prüft das Passwort und setzt dafür ein Cookie |
 | `GET /f/<Geheimnis>/<Kennung>` | auf Wunsch `Range` und `If-Range` | alle mit dem Link | lädt eine Datei oder öffnet einen Ordner darin |
-| `POST /api/files/upload` | `hash`, `size` | „Projekte bearbeiten“ oder „Chatten“, Admins immer | beginnt das [Hochladen](#dateien-hoch--und-herunterladen) oder sagt, wo es weitergeht |
-| `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | „Projekte bearbeiten“ oder „Chatten“, Admins immer | lädt den nächsten Teil hoch |
-| `GET /api/files/content` | `?project=…&entry=…` | wer die Datei sieht | lädt die geltende Fassung herunter, auch in Teilen. Mit `version` ist es [eine bestimmte](#dateien-hoch--und-herunterladen) |
-| `GET /api/chat/content` | `?message=…&attachment=…` | wer die Nachricht lesen darf | lädt eine Datei aus dem Chat, gezählt ab 0 |
+| `POST /api/files/upload` | `hash`, `size` | ein Recht, Dateien oder Nachrichten zu schreiben, Admins immer | beginnt das [Hochladen](#dateien-hoch--und-herunterladen) oder sagt, wo es weitergeht |
+| `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | ein Recht, Dateien oder Nachrichten zu schreiben, Admins immer | lädt den nächsten Teil hoch |
+| `GET /api/files/content` | `?project=…&entry=…` | wer die Datei sieht und „Dateien herunterladen“ hat | lädt die geltende Fassung herunter, auch in Teilen. Mit `version` ist es [eine bestimmte](#dateien-hoch--und-herunterladen) |
+| `GET /api/chat/content` | `?message=…&attachment=…`, auf Wunsch `&show=true` | wer die Nachricht lesen darf und „Dateien herunterladen“ hat | lädt eine Datei aus dem Chat, gezählt ab 0. Mit `show` genügt es bei Bildern und Sprachnachrichten, die Nachricht lesen zu dürfen |
 | `PUT /api/chat/state` | auf Wunsch `known` und `state` mit `read` und `muted` | Angemeldete, nur für sich selbst | gleicht zwischen den eigenen Geräten ab, was gelesen und was stumm ist. Mit `state` ergänzt das Gerät eigene Angaben, `known` ist die Version, die es schon hat |
 | `GET /api/push` | | Angemeldete | zeigt für den eigenen Browser, ob [Benachrichtigungen bei geschlossener Website](#benachrichtigungen-bei-geschlossener-website) erlaubt (`allowed`) und eingetragen (`endpoint`) sind, dazu den öffentlichen Schlüssel (`key`) |
 | `PUT /api/push` | `endpoint` | Angemeldete | trägt den eigenen Browser mit seiner Adresse beim Push-Dienst ein |
@@ -143,7 +143,7 @@ Wer es auf der Seite „Chat“ einschaltet, erfährt auch bei geschlossener Web
 
 - An andere Adressen schickt der Server nichts und nimmt sie auch nicht an. Weiterleitungen folgt er nicht.
 - Die Anfrage hat keinen Inhalt. Der Dienst erfährt, wann er welches Gerät wecken soll und von welchem Server das kommt, aber weder Text noch Namen noch Projekt. Auf dem Gerät steht „Neue Nachricht“.
-- Der Server wartet drei Sekunden. Was die Person bis dahin auf einem anderen Gerät gelesen hat, löst nichts aus, genauso wenig ein stummer Chat.
+- Der Server wartet drei Sekunden. Was die Person bis dahin auf einem anderen Gerät gelesen hat, löst nichts aus, genauso wenig ein stummer Chat oder einer, den die Person nicht lesen darf.
 - Es endet mit der Anmeldung: nach dem Abmelden, Sperren oder Löschen des Kontos und wenn die Person den Event Planner 14 Tage lang nicht geöffnet hat. Kennt der Dienst ein Gerät nicht mehr, löscht der Server es.
 - Ein Admin schaltet es auf der Seite „Chat“ für den ganzen Server ab. Danach muss es jede Person selbst wieder einschalten.
 - Der Server weist sich mit einem eigenen Schlüssel aus. Er entsteht beim ersten Gebrauch, ist geheim und liegt in der Datenbank, also auch in Backups und auf Server 2. Springt Server 2 ein, schickt er weiter.
@@ -166,19 +166,23 @@ Wer es auf der Seite „Chat“ einschaltet, erfährt auch bei geschlossener Web
 ]
 ```
 
-Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt sieben Rechte:
+Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt 16 Rechte. Lesen und Schreiben sind überall getrennt, siehe [Rechte](ARCHITEKTUR.md#rechte):
 
 | `permission` | Recht |
 | --- | --- |
-| `edit_projects` | Projekte bearbeiten |
-| `view_all_files` | Alle Dateien sehen |
-| `edit_material` | Material bearbeiten |
+| `read_projects`, `edit_projects` | Projekte lesen, Projekte schreiben |
+| `read_files`, `write_files` | Dateien lesen, Dateien schreiben |
+| `view_all_files` | Alle Dateien lesen, auch nicht freigegebene. Gilt nur zusammen mit `read_files` |
+| `download_files` | Dateien herunterladen, auch aus dem Chat |
+| `read_material`, `edit_material` | Material lesen, Material schreiben |
+| `read_wiki`, `edit_wiki` | Wiki lesen, Wiki schreiben |
+| `read_chat`, `write_chat` | Projekt-Chat lesen, Projekt-Chat schreiben |
+| `read_direct`, `write_direct` | Direktnachrichten lesen, Direktnachrichten schreiben |
 | `resolve_conflicts` | Konflikte entscheiden |
 | `share_temporarily` | Kurz teilen: Dateien als [Tempshare](ARCHITEKTUR.md#tempshare) weitergeben |
-| `edit_wiki` | Wiki bearbeiten |
-| `write_chat` | Chatten: im Chat von Projekten und Direktnachrichten schreiben |
 
-- **Am Anfang** sind bei einem neuen Konto alle Rechte aus.
+- **Am Anfang** sind bei einem neuen Konto alle Rechte aus. Die Person sieht dann noch nichts.
+- **Update von einer Version mit sieben Rechten:** Vorhandene Konten dürfen danach genau dasselbe wie vorher. Sie bekommen alle Rechte zum Lesen und Herunterladen. Wer „Projekte bearbeiten“ hatte, darf auch Dateien schreiben, wer „Chatten“ hatte, auch Direktnachrichten.
 - **Ein temporäres Passwort** (`is_temporary: true`) muss die Person nach der Anmeldung durch ein anderes ersetzen. Vorher lehnt der Server mit `403` alles ab, außer `GET /api/session`, `PUT /api/password` und dem Abmelden. Das gilt beim Anlegen und beim Zurücksetzen.
 - **Rechte gelten sofort**, auch auf Geräten, die gerade verbunden sind. Änderungen, die ein Gerät ohne Verbindung gemacht hat, prüft der Server erst beim Abgleich. Fehlt das Recht dann, lehnt er sie ab.
 - **Admins** dürfen auch ohne Einzelrechte alles. `is_admin` lässt sich nur ansehen, nicht ändern.
@@ -208,7 +212,7 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 
 | Status | Bedeutung |
 | --- | --- |
-| `403` | Es fehlt „Projekte bearbeiten“ und auch „Chatten“. Eins davon genügt zum Hochladen. |
+| `403` | Es fehlt jedes Recht, Dateien oder Nachrichten zu schreiben. Eins davon genügt zum Hochladen. |
 | `409` | Der Teil passt nicht an diese Stelle, oder dieselbe Datei wird gerade schon übertragen. |
 | `413` | Die Datei oder der Teil ist zu groß. |
 | `422` | Der Teil oder die ganze Datei kam beschädigt an. Beim Teil genügt es, ihn noch einmal zu senden. |
@@ -218,9 +222,9 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 
 **Herunterladen:** Der Server prüft den Zugriff bei jeder Anfrage. Mit `Range` und `If-Range` geht ein abgebrochener Download weiter. Gibt es inzwischen eine neue Fassung, beginnt er von vorn. Endet der Zugriff während einer laufenden Übertragung, läuft diese noch zu Ende. Der Browser speichert die Datei immer und zeigt sie nie an, auch keine HTML- oder SVG-Datei. Ein Skript darin hätte sonst die Rechte der angemeldeten Person.
 
-**Eine bestimmte Fassung:** Mit `&version=…` kommt die Fassung aus dieser Änderung, zum Beispiel vor einer Entscheidung über zwei Fassungen. Die Kennung der Änderung kennt die App aus dem Verlauf, siehe `FileVersion::all`. Der Dateiname nennt Person und Zeitpunkt: `Plan (Kim, 2026-12-22 15.03.09).pdf`. Mit `&zone=Europe/Berlin` steht dort die Uhrzeit dieser Zeitzone, sonst UTC mit dem Zusatz „UTC“. Das geht auch bei einer gelöschten Datei, für alle, die sie zuletzt sehen durften. Allen anderen antwortet der Server genauso wie bei einer Fassung, die es nicht gibt.
+**Eine bestimmte Fassung:** Mit `&version=…` kommt die Fassung aus dieser Änderung, zum Beispiel vor einer Entscheidung über zwei Fassungen. Die Kennung der Änderung kennt die App aus dem Verlauf, siehe `FileVersion::all`. Der Dateiname nennt Person und Zeitpunkt: `Plan (Kim, 2026-12-22 15.03.09).pdf`. Mit `&zone=Europe/Berlin` steht dort die Uhrzeit dieser Zeitzone, sonst UTC mit dem Zusatz „UTC“. Das geht auch bei einer gelöschten Datei, für alle, die sie zuletzt sehen durften. „Dateien herunterladen“ ist auch hier nötig. Wer die Datei nicht sehen darf, dem antwortet der Server genauso wie bei einer Fassung, die es nicht gibt.
 
-**Anhänge im Chat:** Sie gehen genauso zum Server. Danach steht der Inhalt in der Nachricht statt in einer Datei. `GET /api/chat/content?message=…&attachment=0` liefert den ersten Anhang einer Nachricht an alle, die sie lesen dürfen. Bei einer Direktnachricht sind das nur die beiden, auch kein Admin. Ist die Nachricht gelöscht, antwortet der Server mit `404` und entfernt den Inhalt bei einer der nächsten Reinigungen.
+**Anhänge im Chat:** Sie gehen genauso zum Server. Danach steht der Inhalt in der Nachricht statt in einer Datei. `GET /api/chat/content?message=…&attachment=0` liefert den ersten Anhang einer Nachricht an alle, die sie lesen und Dateien herunterladen dürfen. Zum Anzeigen hängt die App `&show=true` an. Dann genügt es bei Bildern und Sprachnachrichten, die Nachricht lesen zu dürfen. Bei einer Direktnachricht sind das nur die beiden, auch kein Admin. Ist die Nachricht gelöscht, antwortet der Server mit `404` und entfernt den Inhalt bei einer der nächsten Reinigungen.
 
 **Platz:** Eine einzelne Datei darf höchstens 10 GB groß sein, alle zusammen 100 GB. Beides lässt sich [einstellen](#einstellungen). Für eine angefangene Datei hält der Server sofort den ganzen Platz frei. Beim Start und alle sechs Stunden entfernt er, was sieben Tage lang niemand fortgesetzt oder verwendet hat. Frühere Fassungen bleiben erhalten.
 
@@ -228,7 +232,7 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 
 - Eine Freigabe hängt an einer Datei oder einem Ordner. Beim Ordner gilt sie für alles, was gerade darin liegt.
 - `GET /api/files/shares` antwortet mit `may_change` und einer Liste `people` aus `account`, `name`, `is_direct` und `folder`. Bei einer Freigabe über einen Ordner darüber ist `is_direct` falsch, und `folder` nennt ihn, falls die fragende Person ihn sehen darf.
-- Admins und Personen mit dem Recht „Alle Dateien sehen“ sehen alles, auch ohne in der Liste zu stehen.
+- Admins und Personen mit den Rechten „Dateien lesen“ und „Alle Dateien lesen“ sehen alles, auch ohne in der Liste zu stehen.
 - Wer eine Datei nicht sehen darf, bekommt dieselbe Antwort wie bei einer, die es nicht gibt.
 - Freigeben braucht eine Verbindung zum Server. Eine zurückgenommene Freigabe gilt sofort nicht mehr.
 - Der Abgleich schickt Einträge zu Dateien nur an Geräte von Leuten mit Zugriff, siehe [ABGLEICH.md](ABGLEICH.md#dateien-nur-für-leute-mit-zugriff).
@@ -243,6 +247,7 @@ Ein Link öffnet genau eine Datei oder einen Ordner, auch für Leute ohne Konto.
 | mit Passwort | `password`, 8 bis 256 Zeichen | wer auch das Passwort kennt |
 | nur mit Anmeldung | `"needs_sign_in": true` | jedes Konto auf diesem Server, auch ohne eigenen Zugriff auf die Datei |
 
+- Anlegen und zurücknehmen darf Links, wer die Datei sieht, „Dateien schreiben“ und „Dateien herunterladen“ hat. Ohne das Recht zum Herunterladen käme man sonst über den eigenen Link an den Inhalt.
 - `expires_at` ist der Ablauf in Millisekunden seit 1970. Ohne Angabe gilt der Link, bis ihn jemand zurücknimmt.
 - Die Antwort auf das Anlegen enthält `path`. Zusammen mit der Adresse des Servers ist das der Link. Er besteht aus 128 Bit Zufall und lässt sich nicht erraten.
 - `GET /api/files/links` nennt auch Links zu Ordnern darüber und abgelaufene. `path` und `id` stehen nur bei Links, die die fragende Person selbst zurücknehmen darf.
@@ -251,7 +256,7 @@ Ein Link öffnet genau eine Datei oder einen Ordner, auch für Leute ohne Konto.
 - Falsche, abgelaufene und zurückgenommene Links antworten alle gleich mit `404`, ebenso Links zu gelöschten Dateien. Kommt die Datei wieder, gilt der Link weiter.
 - Zurücknehmen wirkt sofort. Eine laufende Übertragung geht noch zu Ende.
 - Falsche Passwörter bremst der Server wie bei der Anmeldung, aber für alle Empfänger eines Links zusammen. Wer das Passwort schon eingegeben hat, merkt davon nichts.
-- Verliert die Person, die den Link angelegt hat, später Rechte oder ihr Konto, bleibt er trotzdem gültig. Alle, die die Datei freigeben dürfen, können ihn zurücknehmen.
+- Verliert die Person, die den Link angelegt hat, später Rechte oder ihr Konto, bleibt er trotzdem gültig. Alle, die Links zu der Datei anlegen dürfen, können ihn zurücknehmen.
 
 Die Links stehen lesbar in der Datenbank und damit in jedem Backup, Passwörter nur als Hash. In das Protokoll schreibt der Server keine Links. Ein Proxy davor tut das oft, siehe [Von anderen Geräten erreichen](#von-anderen-geräten-erreichen).
 
@@ -386,7 +391,7 @@ EP_OIDC_ADMIN_ROLE=planner-admin
 
 Auf der Anmeldeseite erscheint dann zusätzlich „Mit dem Konto deines Teams anmelden“.
 
-- **Wer darf sich anmelden?** Nur, wer die Zugangsrolle oder die Adminrolle hat. Beim ersten Mal entsteht ein Konto ohne Rechte.
+- **Wer darf sich anmelden?** Nur, wer die Zugangsrolle oder die Adminrolle hat. Beim ersten Mal entsteht ein Konto ohne Rechte. Die Person sieht erst etwas, wenn ein Admin ihr Rechte gibt.
 - **Wer ist Admin?** Nur, wer die Rolle hat. Eine Anmeldung über Keycloak gilt höchstens 14 Tage, auch bei täglicher Nutzung.
 - **Wie schnell wirken Änderungen?** Bei jeder Anmeldung sofort. Außerdem fragt der Server bei Keycloak nach, sobald jemand die App oder die Website öffnet oder neu lädt. Eine neue oder entzogene Rolle wirkt dann meistens nach wenigen Sekunden. Das Öffnen wartet nicht darauf, und innerhalb von 10 Sekunden fragt der Server für dasselbe Konto nur einmal. Für alle, die nichts öffnen, fragt er etwa stündlich nach. Entziehst du eine Rolle oder sperrst du das Konto, wirkt das spätestens nach gut einer Stunde: Ohne die Adminrolle ist die Person auf allen Geräten kein Admin mehr. Ohne Zugangs- und Adminrolle oder mit gesperrtem Konto ist sie überall abgemeldet. Dann zeigt ihr auch der [Kalender](KALENDER.md#konten-aus-keycloak) nichts mehr. Meldet sie sich vorher neu an, gilt der neue Stand sofort.
 - **Wer abgemeldet ist, weil die Rolle fehlte,** meldet sich mit der Rolle einfach neu an.

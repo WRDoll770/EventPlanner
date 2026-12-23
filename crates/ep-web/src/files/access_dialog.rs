@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use ep_core::{Date, FileNode, Id, NodeKind, ObjectRef, WallTime};
+use ep_core::{Date, FileNode, Id, NodeKind, ObjectRef, Permission, WallTime};
 use ep_web_store::Absence;
 use leptos::{ev, prelude::*, task::spawn_local};
 
@@ -18,6 +18,7 @@ use crate::{
     dialog::DialogFrame,
     form::{Field, described, focus, is_unreadable},
     labels::{present_people, time_text},
+    rights::may,
     session::{Connection, use_session},
     state::app_state,
 };
@@ -146,6 +147,7 @@ pub fn AccessDialog(node: FileNode) -> impl IntoView {
                     }
                         .into_any(),
                     (true, true) => view! {
+                        <WriteHint />
                         <PeopleSection access />
                         <LinkSection access form />
                     }
@@ -158,6 +160,19 @@ pub fn AccessDialog(node: FileNode) -> impl IntoView {
                 </div>
             </div>
         </DialogFrame>
+    }
+}
+
+/// Sagt, warum sich hier nichts ändern lässt.
+#[component]
+fn WriteHint() -> impl IntoView {
+    let may_write = may(Permission::WriteFiles);
+    view! {
+        <Show when=move || !may_write.get()>
+            <p class="rights-hint">
+                "Du darfst hier nur ansehen, wer Zugriff hat. Zum Ändern fehlt dir das Recht „Dateien schreiben“."
+            </p>
+        </Show>
     }
 }
 
@@ -250,7 +265,7 @@ fn PeopleSection(access: Access) -> impl IntoView {
         <section class="access-part">
             <h3>"Personen"</h3>
             <p class="hint">
-                "Admins und alle mit dem Recht „Alle Dateien sehen“ haben immer Zugriff, auch wenn sie hier nicht stehen."
+                "Admins und alle mit dem Recht „Alle Dateien lesen“ haben immer Zugriff, auch wenn sie hier nicht stehen."
             </p>
             {move || {
                 let list = list.get();
@@ -422,6 +437,7 @@ fn LinkSection(access: Access, form: LinkForm) -> impl IntoView {
     });
     let may_change =
         Memo::new(move |_| (access.links.read().as_ref()).is_some_and(|links| links.may_change));
+    let (may_write, may_download) = (may(Permission::WriteFiles), may(Permission::DownloadFiles));
     let on_submit = move |event: ev::SubmitEvent| {
         event.prevent_default();
         let Some(end) = form.check() else {
@@ -481,6 +497,12 @@ fn LinkSection(access: Access, form: LinkForm) -> impl IntoView {
                     .collect_view();
                 view! { <ul class="rows" aria-label="Links nach außen">{rows}</ul> }.into_any()
             }}
+            // Fehlt auch das Recht zu schreiben, steht das schon oben.
+            <Show when=move || may_write.get() && !may_download.get()>
+                <p class="rights-hint">
+                    "Über einen Link lässt sich die Datei herunterladen. Um Links zu erstellen oder zurückzunehmen, brauchst du darum selbst das Recht „Dateien herunterladen“."
+                </p>
+            </Show>
             <Show when=move || may_change.get()>
                 <form novalidate class="access-form" on:submit=on_submit>
                     <Field id=KIND label="Wer darf den neuen Link öffnen?" error=no_error>
