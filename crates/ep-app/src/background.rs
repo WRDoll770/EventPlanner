@@ -58,7 +58,7 @@ pub fn close_requested(app: &AppHandle, api: &CloseRequestApi) {
     };
     api.prevent_close();
     if did_ask && let Some(backend) = app.state::<Data>().opened() {
-        block_on(backend.ask_to_close(false));
+        backend.ask_to_close(false);
         hide(app);
     }
 }
@@ -75,17 +75,13 @@ fn quit_requested(app: &AppHandle) {
 fn ask_if_sharing(app: &AppHandle) -> Option<bool> {
     let data = app.state::<Data>();
     let backend = data.opened()?;
-    block_on(async {
-        match backend.is_sharing().await {
-            true => Some(backend.ask_to_close(true).await),
-            false => None,
-        }
-    })
+    // Hier läuft der Thread des Fensters. Würde er warten, stünde es still.
+    backend.is_sharing().then(|| backend.ask_to_close(true))
 }
 
 pub async fn answer(app: &AppHandle, answer: CloseAnswer) {
     if let Some(backend) = app.state::<Data>().opened() {
-        backend.ask_to_close(false).await;
+        backend.ask_to_close(false);
     }
     match answer {
         CloseAnswer::KeepOpen => {}
@@ -211,7 +207,7 @@ pub fn watch(app: AppHandle) {
                 awake = stay_awake().ok();
             }
             let is_hidden = app.state::<Background>().0.load(Ordering::SeqCst);
-            if is_hidden && !block_on(backend.is_sharing()) {
+            if is_hidden && !backend.is_sharing() {
                 app.exit(0);
             }
         }

@@ -39,7 +39,7 @@ use ep_sync::{
         lan::{BridgeTalk, Lan, LanStatus},
         trusted_servers,
     },
-    join::{Answer, Purpose},
+    join::{Answer, Purpose, TunnelId},
     lan::{BridgeOrder, BridgeReport},
 };
 use serde::{Deserialize, Serialize};
@@ -143,7 +143,7 @@ pub struct TempServer {
     ask: Arc<Notify>,
     main_server: watch::Receiver<Status>,
     helping: Arc<watch::Sender<Helping>>,
-    browser_way_file: PathBuf,
+    browser_choice: browser_way::Choice,
     task: JoinHandle<()>,
 }
 
@@ -186,7 +186,7 @@ impl TempServer {
             ask,
             main_server,
             helping,
-            browser_way_file: setup.browser_way_file,
+            browser_choice: browser_way::Choice::new(setup.browser_way_file),
             task: tokio::spawn(async move {
                 tokio::join!(
                     runner.run(),
@@ -247,10 +247,10 @@ impl TempServer {
     /// Dürfen Browser in diesem Netz über diesen PC zum Hauptserver? Das gilt auch nach
     /// einem Neustart.
     pub fn allow_browser_way(&self, allowed: bool) -> Result<(), AppError> {
-        browser_way::save(&self.browser_way_file, allowed)?;
-        self.helping
-            .send_modify(|helping| helping.are_browsers_allowed = allowed);
-        Ok(())
+        self.browser_choice.save(allowed, || {
+            self.helping
+                .send_modify(|helping| helping.are_browsers_allowed = allowed);
+        })
     }
 
     /// Lädt gerade jemand Dateien, die ein anderes Gerät über diesen PC teilt?
@@ -1164,14 +1164,10 @@ impl Runner {
                         at_pc.set_way(name, || Arc::new(to_pc.clone()));
                     }
                     BridgeOrder::Open { tunnel, server } => {
-                        let (to_pc, reports) = (to_pc.clone(), reports.clone());
+                        let to_pc = to_pc.clone();
                         let direct = self.network.way();
-                        let can_carry = is_ready && carrying.len() < MAX_CARRIED;
-                        carrying.spawn(async move {
-                            if !can_carry || !to_pc.carry(&*direct, tunnel, &server).await {
-                                let _ = reports.send(BridgeReport::Failed(tunnel)).await;
-                            }
-                        });
+                        let carry = async move { to_pc.carry(&*direct, tunnel, &server).await };
+                        carry_or_refuse(&mut carrying, &reports, tunnel, is_ready, carry);
                     }
                 },
                 Some(_) = carrying.join_next() => {}
@@ -1200,6 +1196,30 @@ impl Runner {
             (self.on_change)(false);
         }
     }
+}
+
+/// Führt `carry` nebenher aus, wenn dieses Gerät bereit ist und noch Platz hat. `carry`
+/// liefert, ob es geklappt hat.
+fn carry_or_refuse(
+    carrying: &mut JoinSet<()>,
+    reports: &mpsc::Sender<BridgeReport>,
+    tunnel: TunnelId,
+    is_ready: bool,
+    carry: impl Future<Output = bool> + Send + 'static,
+) {
+    let failed = BridgeReport::Failed(tunnel);
+    if carrying.len() >= MAX_CARRIED {
+        // Holt der PC die Meldungen nicht ab, verfällt diese. Er wartet auf eine Leitung
+        // ohnehin nur kurz.
+        let _ = reports.try_send(failed);
+        return;
+    }
+    let reports = reports.clone();
+    carrying.spawn(async move {
+        if !is_ready || !carry.await {
+            let _ = reports.send(failed).await;
+        }
+    });
 }
 
 /// Womit sich dieses Gerät am PC ausweist.
@@ -1369,6 +1389,24 @@ mod tests {
             assert!(!switches_within(&mut main, false, 1_000 * SECOND).await);
             assert!(switches_within(&mut main, true, 61 * SECOND).await);
         }
+    }
+
+    #[tokio::test]
+    async fn refusing_lines_never_piles_up() {
+        let tunnel = TunnelId::new(Id::from_u128(1));
+        // Der PC holt keine Meldungen ab.
+        let (reports, mut outgoing) = mpsc::channel(1);
+        let mut carrying = JoinSet::new();
+        for number in 0..1000 {
+            let is_ready = number % 2 == 0;
+            carry_or_refuse(&mut carrying, &reports, tunnel, is_ready, async { false });
+        }
+        assert_eq!(carrying.len(), MAX_CARRIED);
+        // Sobald er sie wieder abholt, kommt jede wartende an, und es ist wieder Platz.
+        for _ in 0..=MAX_CARRIED {
+            assert_eq!(outgoing.recv().await, Some(BridgeReport::Failed(tunnel)));
+        }
+        while carrying.join_next().await.is_some() {}
     }
 
     #[test]
