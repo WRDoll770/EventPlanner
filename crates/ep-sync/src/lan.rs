@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Receipt, SignedEntry, Unreadable,
     hex::IdText,
+    join::TunnelId,
     message::{to_json, wire},
 };
 
@@ -24,8 +25,34 @@ pub enum GuestMessage {
     /// Endgültige Bestätigungen, die dem PC fehlen, auch zu Einträgen anderer. Er
     /// prüft daran die Unterschrift des Hauptservers.
     Confirmed(Vec<Receipt>),
+    /// Erst, wenn der PC selbst eine [`PcMessage::Bridge`] geschickt hat.
+    Bridge(BridgeReport),
     /// Lebenszeichen.
     Ping,
+}
+
+/// Was ein Gerät dem PC über die Brücke meldet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BridgeReport {
+    /// Erreicht das Gerät selbst einen Hauptserver, und erlaubt die Person dort das
+    /// Weiterleiten?
+    Ready(bool),
+    /// Unter der bestellten Adresse antwortet niemand, oder sie gehört keinem
+    /// Hauptserver.
+    Failed(TunnelId),
+}
+
+/// Was der PC einem Gerät über die Brücke sagt. Nur an Geräte ab Version 2, siehe
+/// [`crate::join::VERSIONS`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BridgeOrder {
+    /// Wem das Gerät gehört, das gerade weiterleitet. `None`, wenn es keins gibt.
+    Through(Option<String>),
+    /// Verbinde dich mit diesem Hauptserver und melde dich dann mit
+    /// [`Purpose::Carry`](crate::join::Purpose::Carry).
+    Open { tunnel: TunnelId, server: String },
 }
 
 /// Was der temporäre Server schickt.
@@ -37,6 +64,7 @@ pub enum PcMessage {
     Changes(Vec<SignedEntry>),
     /// Antwort auf [`GuestMessage::Own`], mit den Kennungen der Änderungen.
     Answers(Vec<(Id, Taken)>),
+    Bridge(BridgeOrder),
     Ping,
 }
 
@@ -63,6 +91,7 @@ enum GuestText {
     Known { number: u64 },
     Own { entries: Vec<wire::SignedEntry> },
     Confirmed { receipts: Vec<wire::Receipt> },
+    Bridge { report: BridgeReport },
     Ping,
 }
 
@@ -72,6 +101,7 @@ enum PcText {
     Known { number: u64 },
     Changes { entries: Vec<wire::SignedEntry> },
     Answers { answers: Vec<AnswerText> },
+    Bridge { order: BridgeOrder },
     Ping,
 }
 
@@ -91,6 +121,7 @@ impl GuestMessage {
             Self::Confirmed(receipts) => GuestText::Confirmed {
                 receipts: receipts.iter().map(Into::into).collect(),
             },
+            Self::Bridge(report) => GuestText::Bridge { report: *report },
             Self::Ping => GuestText::Ping,
         })
     }
@@ -102,6 +133,7 @@ impl GuestMessage {
             GuestText::Confirmed { receipts } => {
                 Self::Confirmed(receipts.into_iter().map(Into::into).collect())
             }
+            GuestText::Bridge { report } => Self::Bridge(report),
             GuestText::Ping => Self::Ping,
         })
     }
@@ -123,6 +155,9 @@ impl PcMessage {
                     })
                     .collect(),
             },
+            Self::Bridge(order) => PcText::Bridge {
+                order: order.clone(),
+            },
             Self::Ping => PcText::Ping,
         })
     }
@@ -139,6 +174,7 @@ impl PcMessage {
                     .map(|answer| (answer.change.0, answer.result))
                     .collect(),
             ),
+            PcText::Bridge { order } => Self::Bridge(order),
             PcText::Ping => Self::Ping,
         })
     }
@@ -163,6 +199,14 @@ mod tests {
             (
                 GuestMessage::Confirmed(vec![]),
                 r#"{"type":"confirmed","receipts":[]}"#.to_owned(),
+            ),
+            (
+                GuestMessage::Bridge(BridgeReport::Ready(true)),
+                r#"{"type":"bridge","report":{"ready":true}}"#.to_owned(),
+            ),
+            (
+                GuestMessage::Bridge(BridgeReport::Failed(TunnelId::new(Id::from_u128(10)))),
+                format!(r#"{{"type":"bridge","report":{{"failed":"{id}"}}}}"#),
             ),
             (GuestMessage::Ping, r#"{"type":"ping"}"#.to_owned()),
         ] {
@@ -189,6 +233,19 @@ mod tests {
             ),
             (answer(Taken::NotShared), answer_json("not_shared")),
             (answer(Taken::DuplicateId), answer_json("duplicate_id")),
+            (
+                PcMessage::Bridge(BridgeOrder::Through(Some("Alex".to_owned()))),
+                r#"{"type":"bridge","order":{"through":"Alex"}}"#.to_owned(),
+            ),
+            (
+                PcMessage::Bridge(BridgeOrder::Open {
+                    tunnel: TunnelId::new(Id::from_u128(10)),
+                    server: "https://planer.example.com".to_owned(),
+                }),
+                format!(
+                    r#"{{"type":"bridge","order":{{"open":{{"tunnel":"{id}","server":"https://planer.example.com"}}}}}}"#
+                ),
+            ),
             (PcMessage::Ping, r#"{"type":"ping"}"#.to_owned()),
         ] {
             assert_eq!(message.to_json(), json);

@@ -1,11 +1,16 @@
 //! Drei Apps arbeiten ohne Hauptserver über den festgelegten PC weiter und kehren
 //! danach zurück. Nur das Suchen im Netz ist nachgestellt.
 
+#[path = "common/bridge.rs"]
+mod bridge;
 mod common;
+#[path = "common/uplink.rs"]
+mod uplink;
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
+    thread,
     time::Duration,
 };
 
@@ -21,8 +26,11 @@ use ep_json::{
     ServerAnswer, ServerRequest, Snapshot, TempServerState, WriteRequest, decode, decode_decision,
 };
 use ep_store::Store;
+use ep_sync::client::Way;
 use serde_json::{Value as Json, json};
 use tempfile::TempDir;
+use tokio::{runtime::Runtime, task::JoinSet};
+use uplink::Uplink;
 
 const PASSWORD: &str = "nur für Tests erfunden";
 const GALA: Id = Id::from_u128(10);
@@ -37,9 +45,10 @@ const TIMES: SwitchTimes = SwitchTimes {
 
 type Announced = Arc<Mutex<Vec<(Id, SocketAddr)>>>;
 
-/// Ein lokales Netz, in dem jede Meldung sofort ankommt.
+/// Ein lokales Netz, in dem jede Meldung sofort ankommt. Ins Internet kommt jede App
+/// für sich.
 #[derive(Clone, Default)]
-struct Cable(Announced);
+struct Cable(Announced, Uplink);
 
 struct Announcement(Announced, SocketAddr);
 
@@ -71,6 +80,10 @@ impl LocalNetwork for Cable {
             address: Ipv4Addr::LOCALHOST,
         }]
     }
+
+    fn way(&self) -> Arc<dyn Way> {
+        Arc::new(self.1.clone())
+    }
 }
 
 struct App {
@@ -101,13 +114,14 @@ async fn open(folder: &TempDir, cable: &Cable, times: SwitchTimes) -> Backend {
 impl App {
     async fn new(server: &str, cable: &Cable, times: SwitchTimes) -> Self {
         let folder = TempDir::new().unwrap();
-        let backend = open(&folder, cable, times).await;
+        let cable = Cable(Arc::clone(&cable.0), Uplink::default());
+        let backend = open(&folder, &cable, times).await;
         backend.connect(Some(server)).await.unwrap();
         Self {
             backend,
             account: None,
             folder,
-            cable: cable.clone(),
+            cable,
             times,
         }
     }
@@ -218,6 +232,15 @@ impl App {
         .await;
     }
 
+    /// Wartet auf die Verbindung mit dem Hauptserver.
+    async fn until_online(&self) {
+        let is_online = async |overview: &Overview| match &overview.place {
+            Place::SignedIn { link, .. } => *link == Link::Online,
+            _ => false,
+        };
+        self.until("verbunden", is_online).await;
+    }
+
     async fn until_refused(&self) {
         let is_refused =
             async |_: &Overview| matches!(self.status().await, TempServerState::Refused(_));
@@ -304,10 +327,16 @@ struct Team {
 
 impl Team {
     async fn new(times: SwitchTimes) -> Self {
+        Self::behind(times, str::to_owned).await
+    }
+
+    /// `front` liefert zur Adresse des Hauptservers die, unter der ihn alle erreichen.
+    async fn behind(times: SwitchTimes, front: impl FnOnce(&str) -> String) -> Self {
         let data = TempDir::new().unwrap();
         let cable = Cable::default();
         let server = TestServer::start(data.path(), None).await;
-        let kim = App::new(&server.address, &cable, times).await;
+        let address = front(&server.address);
+        let kim = App::new(&address, &cable, times).await;
         let body = json!({ "code": server.code, "name": "Kim", "password": PASSWORD });
         kim.send("POST", "api/setup", body).await;
         let pc = kim.sign_in("Kim").await;
@@ -316,10 +345,7 @@ impl Team {
         for name in ["Alex", "Zoe"] {
             let body = json!({ "name": name, "password": PASSWORD });
             pc.send("POST", "api/accounts", body).await;
-            let guest = App::new(&server.address, &cable, times)
-                .await
-                .sign_in(name)
-                .await;
+            let guest = App::new(&address, &cable, times).await.sign_in(name).await;
             for permission in ["read_projects", "edit_projects"] {
                 let body = json!({
                     "account": guest.account.unwrap().to_string(),
@@ -336,7 +362,14 @@ impl Team {
         // Beim nächsten Verbinden kommt der neue Ausweis sofort.
         let zoe = guests.pop().unwrap().restart().await;
         let alex = guests.pop().unwrap().restart().await;
+        // Ein langsamer PC springt beim Start kurz ein. Die anderen sollen dann schon
+        // verbunden sein, sonst fragen sie gleich bei ihm an. Unter Windows dauert das
+        // erste Verbinden zu `localhost` etwa zwei Sekunden.
+        for app in [&alex, &zoe] {
+            app.until_online().await;
+        }
         let pc = pc.restart().await;
+        pc.until_online().await;
         for app in [&pc, &alex, &zoe] {
             app.until_pass_names_a_pc().await;
         }
@@ -357,6 +390,37 @@ impl Team {
     async fn return_server(&mut self, address: &str) {
         self.server = Some(TestServer::start(self.data.path(), Some(address)).await);
     }
+}
+
+/// Die Oberfläche fragt oft nach dem Zustand, während der Abgleich ihn gerade ändert.
+/// Keiner von beiden darf dabei auf den anderen warten.
+#[test]
+fn overview_never_blocks_the_sync() {
+    let (sender, finished) = mpsc::channel();
+    // Hängt etwas, hängt die ganze Laufzeit. Darum wartet ein anderer Faden.
+    thread::spawn(move || {
+        let runtime = Runtime::new().unwrap();
+        runtime.block_on(async {
+            let team = Arc::new(Team::new(TIMES).await);
+            let mut asking = JoinSet::new();
+            for _ in 0..4 {
+                let team = Arc::clone(&team);
+                asking.spawn(async move {
+                    loop {
+                        team.pc.backend.overview(0).await;
+                        tokio::task::yield_now().await;
+                    }
+                });
+            }
+            for number in 0..150 {
+                let name = format!("Gala {number}");
+                team.pc.name_project(GALA, &name).await;
+            }
+            team.pc.until_nothing_waits().await;
+        });
+        sender.send(()).unwrap();
+    });
+    finished.recv_timeout(2 * PATIENCE).unwrap();
 }
 
 #[tokio::test]
