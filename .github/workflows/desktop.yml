@@ -139,6 +139,8 @@ jobs:
     name: Update unterschreiben
     needs: app
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.EP_UPDATE_KEY != ''
+    # Nur hier liegt der private Schlüssel, und nur `main` darf sie benutzen.
+    environment: app-updates
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

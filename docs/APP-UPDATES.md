@@ -8,7 +8,7 @@ Ohne die [Einrichtung](#einmal-einrichten) unten gibt es keine Updates. Alles an
 
 - Jedes Paket ist mit einem privaten Schlüssel unterschrieben. Den öffentlichen Teil trägt die App fest in sich. Weder der Server noch jemand im Netz kann ihr ein anderes Paket unterschieben.
 - Mitunterschrieben ist der Stand, zum Beispiel `0.1.0+1766448000`: die Version und der Zeitpunkt des Commits. Ein altes Paket lässt sich deshalb nicht als neu ausgeben, und ältere bietet die App gar nicht erst an.
-- Der private Schlüssel liegt nur als Geheimnis bei GitHub und beim Projektinhaber, nie im Repository und nie auf dem Server.
+- Der private Schlüssel liegt nur als Geheimnis bei GitHub und beim Projektinhaber, nie im Repository und nie auf dem Server. Bei GitHub bekommt ihn nur ein eigener Job auf `main`. Andere Branches kommen nicht an ihn heran, auch nicht mit einem geänderten Ablauf.
 - Das Cookie der Anmeldung geht nur an den eigenen Server. Weiterleitungen folgt die App nicht.
 
 Wer den Schlüssel hat, kann allen Apps etwas unterschieben. Geht er verloren, nehmen die installierten Apps keine Updates mehr an. Dann muss jede Person die App einmal von Hand neu installieren.
@@ -24,15 +24,16 @@ Das macht der Projektinhaber, denn dafür braucht es Admin-Rechte im Repository.
    ```
 
 2. Datei und Passwort im Passwortmanager sichern.
-3. Auf GitHub unter Settings > Secrets and variables > Actions eintragen:
+3. Auf GitHub unter Settings > Environments die Umgebung `app-updates` anlegen, falls es sie noch nicht gibt. Unter „Deployment branches and tags“ „Selected branches and tags“ wählen und nur `main` hinzufügen.
+4. In dieser Umgebung unter „Environment secrets“ eintragen, nicht bei den Geheimnissen des Repositorys:
 
-   | Art | Name | Inhalt |
-   | --- | --- | --- |
-   | Secret | `TAURI_SIGNING_PRIVATE_KEY` | Inhalt von `event-planner-updates.key` |
-   | Secret | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | das Passwort |
-   | Variable | `EP_UPDATE_KEY` | Inhalt von `event-planner-updates.key.pub` |
+   | Name | Inhalt |
+   | --- | --- |
+   | `TAURI_SIGNING_PRIVATE_KEY` | Inhalt von `event-planner-updates.key` |
+   | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | das Passwort |
 
-4. Die beiden Dateien vom Rechner löschen.
+5. Unter Settings > Secrets and variables > Actions > Variables die Variable `EP_UPDATE_KEY` mit dem Inhalt von `event-planner-updates.key.pub` anlegen. Dieser Teil ist öffentlich.
+6. Die beiden Dateien vom Rechner löschen.
 
 Erst Apps, die danach gebaut sind, kennen den Schlüssel. Sie muss jede Person einmal von Hand installieren.
 

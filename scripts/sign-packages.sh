@@ -32,7 +32,7 @@ add() {
     shift 2
     found=$(find "$source" -type f -name "$pattern")
     [ -n "$found" ] || return 0
-    [ "$(wc -l <<<"$found")" = 1 ] || fail "Mehrere Pakete passen auf $pattern: $found"
+    [ "$(wc -l <<<"$found")" -eq 1 ] || fail "Mehrere Pakete passen auf $pattern: $found"
     cp "$found" "$target/$name"
     "${cli[@]}" signer sign --app-version "$release" "$target/$name" >/dev/null
     signature=$(cat "$target/$name.sig")
