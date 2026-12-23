@@ -675,9 +675,11 @@ async fn the_pass_decides_who_may_share() {
     assert_eq!(load(&address, own).await.status(), StatusCode::OK);
 }
 
-/// Unter macOS gibt es auf dem eigenen Rechner nur die Adresse 127.0.0.1.
-#[cfg(not(target_os = "macos"))]
 #[tokio::test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "Dort gibt es auf dem eigenen Rechner nur die Adresse 127.0.0.1"
+)]
 async fn after_a_change_of_address_the_new_code_leads_to_the_file() {
     let mut team = Team::new(true).await;
     team.cable.0.lock().unwrap().is_strict = true;
