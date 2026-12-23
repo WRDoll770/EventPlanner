@@ -148,6 +148,7 @@ fn run_all() -> ExitCode {
         }
         if name == THUMBNAIL {
             let loaded = server.file_bytes.load(Ordering::Relaxed) - before;
+            println!("Für das Bild geladen: {loaded} Bytes");
             assert!(loaded > 0, "Das Bild kommt nicht vom Server");
             assert!(loaded <= MOST_FOR_THUMBNAIL, "{loaded} Bytes geladen");
         }
