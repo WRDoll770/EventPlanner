@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use ep_core::{Date, FileNode, Id, NodeKind, ObjectRef, WallTime};
+use ep_web_store::Absence;
 use leptos::{ev, prelude::*, task::spawn_local};
 
 use super::{read, shown_name};
@@ -16,7 +17,7 @@ use crate::{
     copy_row::CopyRow,
     dialog::DialogFrame,
     form::{Field, described, focus, is_unreadable},
-    labels::time_text,
+    labels::{present_people, time_text},
     session::{Connection, use_session},
     state::app_state,
 };
@@ -225,13 +226,8 @@ fn PeopleSection(access: Access) -> impl IntoView {
             .filter(|reader| reader.is_direct)
             .map(|reader| reader.account)
             .collect();
-        let names = &state.account.read().names;
-        let mut people: Vec<(Id, String)> = names
-            .iter()
-            .filter(|(id, _)| !direct.contains(id))
-            .map(|(id, name)| (*id, name.clone()))
-            .collect();
-        people.sort_by_cached_key(|(id, name)| (name.to_lowercase(), *id));
+        let mut people = present_people(&state.account.read());
+        people.retain(|(id, _)| !direct.contains(id));
         people
     });
     let chosen = RwSignal::new(String::new());
@@ -310,6 +306,14 @@ fn ReaderRow(reader: Reader, access: Access, may_change: Memo<bool>) -> impl Int
         .chain(folders.iter().map(|folder| folder_text(access, *folder)))
         .map(|reason| view! { <span>{reason}</span> })
         .collect_view();
+    let absence = move || {
+        let absence = state.account.read().absent.get(&account).copied()?;
+        let text = match absence {
+            Absence::Blocked => "Gerade gesperrt",
+            Absence::Deleted => "Hat kein Konto mehr",
+        };
+        Some(view! { <span>{text}</span> })
+    };
     let label = format!("Zurücknehmen: {name}");
     let keeps_access = !folders.is_empty();
     let shown = name.clone();
@@ -329,6 +333,7 @@ fn ReaderRow(reader: Reader, access: Access, may_change: Memo<bool>) -> impl Int
             <div class="row-text">
                 <b>{shown}</b>
                 {reasons}
+                {absence}
             </div>
             <Show when=move || is_direct && may_change.get()>
                 <button

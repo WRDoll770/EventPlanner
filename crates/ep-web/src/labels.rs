@@ -298,10 +298,20 @@ pub fn time_text(time: WallTime) -> String {
     local_time(time).unwrap_or_else(|| "Zeit unbekannt".to_owned())
 }
 
+/// Alle, denen man etwas schicken oder freigeben kann, nach Namen geordnet. Wer
+/// gesperrt oder gelöscht ist, fehlt.
+pub fn present_people(account: &Account) -> Vec<(Id, String)> {
+    let present = (account.names.iter()).filter(|(id, _)| !account.absent.contains_key(id));
+    let mut people: Vec<_> = present.map(|(id, name)| (*id, name.clone())).collect();
+    people.sort_by_cached_key(|(id, name)| (name.to_lowercase(), *id));
+    people
+}
+
 #[cfg(test)]
 mod tests {
     use ep_core::{Change, ChatTarget, FileName, PackingEntry};
     use ep_planner::field::{CIRCUIT_CABLE_PREFIX, FEED_FUSE, FEED_MILLIAMPS, FEED_NAME};
+    use ep_web_store::Absence;
 
     use super::*;
 
@@ -495,5 +505,22 @@ mod tests {
         assert_eq!(name(1), "Du");
         assert_eq!(name(2), "Kim");
         assert_eq!(name(0xabcd), "Unbekannte Person abcd");
+    }
+
+    #[test]
+    fn blocked_and_deleted_people_are_not_offered() {
+        let [zoe, alex, kim, jo] = [1, 2, 3, 4].map(Id::from_u128);
+        let account = Account {
+            names: [(zoe, "Zoe"), (alex, "alex"), (kim, "Kim"), (jo, "Jo")]
+                .map(|(id, name)| (id, name.to_owned()))
+                .into(),
+            absent: [(kim, Absence::Blocked), (jo, Absence::Deleted)].into(),
+            ..Account::default()
+        };
+        let offered = present_people(&account);
+        assert_eq!(
+            offered,
+            [(alex, "alex".to_owned()), (zoe, "Zoe".to_owned())]
+        );
     }
 }

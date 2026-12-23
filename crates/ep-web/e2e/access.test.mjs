@@ -250,3 +250,37 @@ scenario("Zugriff passt aufs Handy und sagt ohne Verbindung, was fehlt", async (
   await tools.server.restart();
   await people(kim).filter({ hasText: "Alex" }).waitFor({ timeout: 60_000 });
 }, { serve: serveApp, viewport: PHONE });
+
+scenario("Gelöschte Personen stehen nicht zur Auswahl, ihre Freigabe lässt sich zurücknehmen", async (tools) => {
+  const page = await tools.open();
+  await setUp(page, tools.server);
+  await createProject(page, { name: "Stadtfest" });
+  for (const name of ["Alex", "Zoe"]) await createAccount(page, name);
+  await page.reload();
+  await openFiles(page);
+  await upload(page, "Plan.txt", "Plan");
+  await upload(page, "Notiz.txt", "Notiz");
+  await allSent(page);
+  await openAccess(page, "Plan.txt");
+  await shareWith(page, "Zoe");
+  await close(page);
+
+  await page.getByRole("navigation", { name: "Hauptmenü" }).getByRole("link", { name: "Personen" }).click();
+  await button(page, "Löschen: Zoe").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Löschen" }).click();
+  await page.getByText("Zoe ist gelöscht.").waitFor();
+  await page.reload();
+  await openFiles(page);
+  await allSent(page);
+  const offered = () => dialog(page).getByLabel("Freigeben für").getByRole("option").allTextContents();
+
+  await openAccess(page, "Notiz.txt");
+  await dialog(page).getByRole("option", { name: "Zoe" }).waitFor({ state: "detached" });
+  assert.deepEqual(await offered(), ["Person auswählen", "Alex", "Kim"]);
+  await close(page);
+  await openAccess(page, "Plan.txt");
+  await people(page).filter({ hasText: "Zoe" }).getByText("Hat kein Konto mehr").waitFor();
+  await button(page, "Zurücknehmen: Zoe").click();
+  await dialog(page).getByText("Noch für niemanden freigegeben.").waitFor();
+  assert.deepEqual(await offered(), ["Person auswählen", "Alex", "Kim"]);
+}, { serve: serveApp });
