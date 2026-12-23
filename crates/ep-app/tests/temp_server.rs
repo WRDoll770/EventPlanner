@@ -9,7 +9,8 @@ mod uplink;
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
+    thread,
     time::Duration,
 };
 
@@ -28,6 +29,7 @@ use ep_store::Store;
 use ep_sync::client::Way;
 use serde_json::{Value as Json, json};
 use tempfile::TempDir;
+use tokio::{runtime::Runtime, task::JoinSet};
 use uplink::Uplink;
 
 const PASSWORD: &str = "nur für Tests erfunden";
@@ -385,6 +387,37 @@ impl Team {
     async fn return_server(&mut self, address: &str) {
         self.server = Some(TestServer::start(self.data.path(), Some(address)).await);
     }
+}
+
+/// Die Oberfläche fragt oft nach dem Zustand, während der Abgleich ihn gerade ändert.
+/// Keiner von beiden darf dabei auf den anderen warten.
+#[test]
+fn overview_never_blocks_the_sync() {
+    let (sender, finished) = mpsc::channel();
+    // Hängt etwas, hängt die ganze Laufzeit. Darum wartet ein anderer Faden.
+    thread::spawn(move || {
+        let runtime = Runtime::new().unwrap();
+        runtime.block_on(async {
+            let team = Arc::new(Team::new(TIMES).await);
+            let mut asking = JoinSet::new();
+            for _ in 0..4 {
+                let team = Arc::clone(&team);
+                asking.spawn(async move {
+                    loop {
+                        team.pc.backend.overview(0).await;
+                        tokio::task::yield_now().await;
+                    }
+                });
+            }
+            for number in 0..150 {
+                let name = format!("Gala {number}");
+                team.pc.name_project(GALA, &name).await;
+            }
+            team.pc.until_nothing_waits().await;
+        });
+        sender.send(()).unwrap();
+    });
+    finished.recv_timeout(2 * PATIENCE).unwrap();
 }
 
 #[tokio::test]

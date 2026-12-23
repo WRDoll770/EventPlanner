@@ -173,11 +173,14 @@ impl TempServer {
     }
 
     pub fn overview(&self) -> TempServerOverview {
+        // Nie zwei Zustände gleichzeitig festhalten.
+        let main_server = self.main_server.borrow().clone();
+        let helping = self.helping.borrow().clone();
         TempServerOverview {
             state: self.status.borrow().clone(),
             devices: self.desk.list.devices(),
             website: self.room.overview(),
-            bridge: self.helping.borrow().state(&self.main_server.borrow()),
+            bridge: helping.state(&main_server),
         }
     }
 

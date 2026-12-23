@@ -717,12 +717,13 @@ impl Current {
                 servers: servers.clone(),
             };
         };
-        let status = online.sync.status();
-        let status = status.borrow();
+        // Eine Kopie, denn `borrow` hält den Abgleich an. Holt dieser Faden den Zustand
+        // dabei ein zweites Mal, wartet er vielleicht für immer.
+        let status = online.sync.status().borrow().clone();
         let (link, problem) = describe(&status);
         Place::SignedIn {
-            server: status.address.clone(),
-            servers: status.servers.clone(),
+            server: status.address,
+            servers: status.servers,
             is_provisional: status.is_provisional,
             on_second: status.on_second.iter().map(Id::to_string).collect(),
             id: login.account.id.clone(),
