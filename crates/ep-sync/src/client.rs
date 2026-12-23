@@ -30,6 +30,7 @@ pub(crate) use address::Address as SocketAddress;
 pub use address::{BadAddress, normalize_address};
 #[cfg(feature = "peer")]
 pub(crate) use connection::{SEND_TIMEOUT, SETUP_TIMEOUT, SILENCE_TIMEOUT, Socket, open_socket};
+pub use servers::trusted_servers;
 
 /// Woher das Gerät seine Daten bekommt.
 #[derive(Clone)]

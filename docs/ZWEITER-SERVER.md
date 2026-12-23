@@ -73,7 +73,7 @@ Das übersteht auch einen Neustart beider Server an jeder Stelle. Mehrmals Über
 | Gerät erreicht nur Server 2, die Server sehen sich | Server 2 leitet weiter. |
 | Beide laufen, sehen sich nicht, Geräte erreichen beide | Server 2 springt ein, aber niemand nutzt ihn. |
 | Beide laufen, sehen sich nicht, manche Geräte erreichen nur Server 2 | Diese arbeiten dort vorläufig weiter. Danach gelten die normalen Konfliktregeln. |
-| Beide sind weg | Alles bleibt auf den Geräten, bis einer zurück ist. Der temporäre Server kommt mit #30. |
+| Beide sind weg | Nach 30 Sekunden springt im lokalen Netz der [temporäre Server](TEMPORAERER-SERVER.md) ein, falls ein PC dafür festgelegt ist. Sonst bleibt alles auf den Geräten, bis einer zurück ist. |
 
 Bis die erste Kopie vollständig angekommen ist, springt Server 2 nicht ein.
 

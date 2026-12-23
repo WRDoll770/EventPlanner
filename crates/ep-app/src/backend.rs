@@ -21,12 +21,13 @@ use tokio::{
 };
 
 use crate::{
-    AppError,
+    AppError, LocalNetwork, Mdns,
     browser_login::BrowserLogin,
     identity::Identity,
     pass,
     saved::{Login, Saved, SavedAccount},
     server::Http,
+    temp_server::{Setup, TempServer, TempServerOverview},
     workspace::{Person, Workspace, local_time, open_store},
 };
 
@@ -57,6 +58,7 @@ struct Shared {
     changes: watch::Sender<Counters>,
     /// Bricht das Warten auf den Browser ab, sobald der Sender verschwindet.
     browser_login: Mutex<Option<oneshot::Sender<()>>>,
+    network: Arc<dyn LocalNetwork>,
 }
 
 struct Current {
@@ -80,6 +82,7 @@ struct Counters {
 struct Online {
     workspace: Workspace,
     sync: SyncClient,
+    temp_server: TempServer,
     watching: JoinHandle<()>,
 }
 
@@ -100,11 +103,16 @@ impl Backend {
     /// Öffnet die Daten in `folder` und legt ihn an, falls es ihn nicht gibt.
     /// Ist jemand angemeldet, beginnt auch der Abgleich.
     pub async fn open(folder: &Path) -> Result<Self, AppError> {
-        Self::open_with(folder, SwitchTimes::default()).await
+        Self::open_with(folder, Arc::new(Mdns), SwitchTimes::default()).await
     }
 
-    /// Wie [`Self::open`], wechselt aber nach anderen Zeiten den Hauptserver.
-    pub async fn open_with(folder: &Path, times: SwitchTimes) -> Result<Self, AppError> {
+    /// Wie [`Self::open`], mit einem anderen lokalen Netz und anderen Wartezeiten.
+    /// So kommen Tests ohne echtes Netz und ohne langes Warten aus.
+    pub async fn open_with(
+        folder: &Path,
+        network: Arc<dyn LocalNetwork>,
+        times: SwitchTimes,
+    ) -> Result<Self, AppError> {
         let store = open_store(folder, DATABASE).await?;
         let Identity { device, author } = Identity::load_or_create(folder)?;
         let saved = Saved::load(folder);
@@ -127,6 +135,7 @@ impl Backend {
                 data: 0,
             }),
             browser_login: Mutex::default(),
+            network,
         });
         let online = match &saved {
             Saved::Server {
@@ -409,6 +418,60 @@ impl Backend {
         Ok(())
     }
 
+    /// Wie es um den temporären Server steht. `None`, solange niemand angemeldet
+    /// ist. Ändert sich etwas, meldet das auch [`Self::overview`].
+    pub async fn temp_server(&self) -> Option<TempServerOverview> {
+        let current = self.0.current.read().await;
+        current.online.as_ref().map(|o| o.temp_server.overview())
+    }
+
+    /// Lässt ein Gerät an diesem PC herein. Das und alle anderen Entscheidungen über
+    /// Geräte trifft, wer hier am PC sitzt.
+    pub async fn accept_device(&self, device: Id) -> Result<(), AppError> {
+        self.decide_join(|temp_server| temp_server.accept(device))
+            .await
+    }
+
+    /// Lehnt eine Anfrage ab oder nimmt eine Annahme zurück.
+    pub async fn reject_device(&self, device: Id) -> Result<(), AppError> {
+        self.decide_join(|temp_server| temp_server.reject(device))
+            .await
+    }
+
+    pub async fn block_device(&self, device: Id) -> Result<(), AppError> {
+        self.decide_join(|temp_server| temp_server.block(device))
+            .await
+    }
+
+    pub async fn unblock_device(&self, device: Id) -> Result<(), AppError> {
+        self.decide_join(|temp_server| temp_server.unblock(device))
+            .await
+    }
+
+    /// Trennt alle. Wer wieder herein will, muss neu anfragen.
+    pub async fn kick_all_devices(&self) -> Result<(), AppError> {
+        self.decide_join(TempServer::kick_all).await
+    }
+
+    /// Fragt den temporären Server noch einmal, etwa nach einer Ablehnung. Nur
+    /// aufrufen, wenn die Person das möchte.
+    pub async fn ask_temp_server(&self) -> Result<(), AppError> {
+        self.decide_join(|temp_server| {
+            temp_server.ask();
+            Ok(())
+        })
+        .await
+    }
+
+    async fn decide_join(
+        &self,
+        decide: impl FnOnce(&TempServer) -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
+        let current = self.0.current.read().await;
+        let online = current.online.as_ref().ok_or(AppError::NotSignedIn)?;
+        decide(&online.temp_server)
+    }
+
     /// Was ohne Server auf diesem Rechner liegt.
     pub async fn load_local(&self) -> Result<Answer, AppError> {
         self.0.local.load(&Person::default()).await
@@ -568,17 +631,29 @@ impl Shared {
     ) -> Result<Online, AppError> {
         let author = login.account.id().ok_or(AppError::NoPlanner)?;
         let store = open_store(&self.folder, &format!("event-planner-{author}.db")).await?;
-        let device = device_key(&store)
-            .await
-            .map_err(AppError::from)?
-            .public()
-            .id();
+        let key = device_key(&store).await?;
+        let device = key.public().id();
         let settings = Settings {
             addresses,
             session: login.session.clone(),
             times: self.times,
         };
         let sync = SyncClient::start(store.clone(), settings).await?;
+        let shared = Arc::downgrade(self);
+        let temp_server = TempServer::start(Setup {
+            store: store.clone(),
+            key,
+            account: author,
+            main_server: sync.status(),
+            network: Arc::clone(&self.network),
+            times: self.times,
+            file: self.folder.join(format!("lokale-geraete-{author}.json")),
+            on_change: Box::new(move |has_new_data| {
+                if let Some(shared) = shared.upgrade() {
+                    shared.announce(has_new_data);
+                }
+            }),
+        });
         let workspace = Workspace {
             store,
             device,
@@ -588,11 +663,13 @@ impl Shared {
             Arc::downgrade(self),
             workspace.clone(),
             sync.status(),
+            self.http.clone(),
             login.session.clone(),
         ));
         Ok(Online {
             workspace,
             sync,
+            temp_server,
             watching,
         })
     }
@@ -612,11 +689,8 @@ impl Shared {
         }
     }
 
-    /// Holt Rechte und Namen. Ohne Netz bleibt der letzte bekannte Stand.
-    async fn refresh_account(&self, address: &str, session: &str) {
-        let Ok(Some(new)) = self.http.account(address, session).await else {
-            return;
-        };
+    /// Übernimmt neue Rechte und Namen des Kontos, das mit `session` angemeldet ist.
+    async fn update_account(&self, session: &str, new: SavedAccount) {
         let mut current = self.current.write().await;
         let Saved::Server {
             login: Some(login), ..
@@ -641,6 +715,7 @@ async fn watch_sync(
     shared: Weak<Shared>,
     workspace: Workspace,
     mut status: watch::Receiver<Status>,
+    http: Http,
     session: String,
 ) {
     let mut revision = 0;
@@ -654,9 +729,6 @@ async fn watch_sync(
             },
             _ = next_check.tick() => true,
         };
-        let Some(shared) = shared.upgrade() else {
-            return;
-        };
         let (new_revision, is_online, address, servers) = {
             let status = status.borrow_and_update();
             let is_online = matches!(status.link, client::Link::Online);
@@ -668,16 +740,32 @@ async fn watch_sync(
             )
         };
         if !is_check {
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
             shared.announce(new_revision != revision);
         }
         revision = new_revision;
         if is_check || (is_online && !was_online) {
-            shared.refresh_account(&address, &session).await;
+            // Eine Anfrage kann lange dauern. Hielte sie `shared` fest, liefen Abgleich
+            // und temporärer Server nach dem Schließen weiter.
+            let account = http.account(&address, &session).await;
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
+            // Ohne Netz bleibt der letzte bekannte Stand.
+            if let Ok(Some(account)) = account {
+                shared.update_account(&session, account).await;
+            }
+            drop(shared);
             // Klappt es nicht, gilt der bisherige Ausweis bis zu seinem Ablauf.
             let Workspace { store, author, .. } = &workspace;
-            let _ = pass::refresh(&shared.http, store, *author, &address, &session).await;
+            let _ = pass::refresh(&http, store, *author, &address, &session).await;
         }
         if is_online && !was_online {
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
             shared.save_servers(&session, &servers).await;
             next_check.reset_after(FIRST_CHECK);
         }

@@ -48,7 +48,7 @@ impl Pc {
         let host = Host::bind(
             "127.0.0.1:0".parse().unwrap(),
             &Identity::from_secret_key(&key).unwrap(),
-            main_server.public(),
+            &[main_server.public()],
             desk.clone(),
         )
         .await
@@ -107,7 +107,7 @@ impl Pc {
         let mut task = JoinSet::new();
         let id = key.public().id();
         task.spawn(async move {
-            let stream = join(address, &key, &pass, main_server, now(), true, || ())
+            let stream = join(address, &key, &pass, &[main_server], now(), true, || ())
                 .await
                 .unwrap();
             lan.follow(stream, account, &status).await;

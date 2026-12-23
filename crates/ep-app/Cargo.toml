@@ -31,6 +31,7 @@ tauri-build = { version = "2.8.1", optional = true, features = [] }
 
 [dependencies]
 ep-core = { path = "../ep-core" }
+ep-discovery = { path = "../ep-discovery" }
 ep-json = { path = "../ep-json" }
 ep-store = { path = "../ep-store" }
 ep-sync = { path = "../ep-sync", features = ["client"] }
@@ -58,4 +59,4 @@ openidconnect = { version = "4.1.0", default-features = false }
 rsa = "0.9.10"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tempfile = "3.27.0"
-tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "time"] }
+tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "test-util", "time"] }

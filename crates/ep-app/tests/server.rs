@@ -2,10 +2,10 @@
 
 mod common;
 
-use std::{collections::BTreeSet, fs, time::Duration};
+use std::{collections::BTreeSet, fs, sync::Arc, time::Duration};
 
 use common::{TestServer, browse, start_provider};
-use ep_app::{AppError, Backend};
+use ep_app::{AppError, Backend, Mdns};
 use ep_core::{
     Action, Answer as Reply, DevicePass, Field, Id, ObjectRef, PackingEntry, Permission, Project,
     StockItem, SwitchTimes, Value,
@@ -65,6 +65,12 @@ struct App {
     folder: TempDir,
 }
 
+async fn open(folder: &TempDir, times: SwitchTimes) -> Backend {
+    Backend::open_with(folder.path(), Arc::new(Mdns), times)
+        .await
+        .unwrap()
+}
+
 impl App {
     async fn new() -> Self {
         Self::with_times(SwitchTimes::default()).await
@@ -73,7 +79,7 @@ impl App {
     async fn with_times(times: SwitchTimes) -> Self {
         let folder = TempDir::new().unwrap();
         Self {
-            backend: Backend::open_with(folder.path(), times).await.unwrap(),
+            backend: open(&folder, times).await,
             times,
             account: None,
             folder,
@@ -82,9 +88,8 @@ impl App {
 
     async fn restart(self) -> Self {
         drop(self.backend);
-        let backend = Backend::open_with(self.folder.path(), self.times).await;
         Self {
-            backend: backend.unwrap(),
+            backend: open(&self.folder, self.times).await,
             ..self
         }
     }

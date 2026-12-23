@@ -1,7 +1,7 @@
 //! Welchen Hauptservern dieses Gerät vertraut, mit dem Speicher verbunden.
 
 use ep_core::{SignedServerList, Term};
-use ep_store::{MainServer, Store};
+use ep_store::{MainServer, Store, StoreError};
 
 use super::Problem;
 use crate::{Distrust, KnownServers, PublicKey, Welcome};
@@ -50,6 +50,23 @@ impl Servers {
     pub fn signer(&self, term: Term) -> PublicKey {
         self.known.signer(term, self.connected)
     }
+}
+
+/// Die Schlüssel aller Hauptserver, deren Ausweise gelten. Leer vor dem ersten
+/// Abgleich.
+///
+/// Geräte können ihren Ausweis von verschiedenen haben, je nachdem, mit welchem sie
+/// zuletzt verbunden waren.
+pub async fn trusted_servers(store: &Store) -> Result<Vec<PublicKey>, StoreError> {
+    let keys = match store.server_list().await? {
+        Some(list) => [Some(list.first()), list.second()]
+            .into_iter()
+            .flatten()
+            .map(|server| server.key.0)
+            .collect(),
+        None => Vec::from_iter(store.main_server().await?.map(|server| server.public_key)),
+    };
+    Ok(keys.iter().filter_map(PublicKey::from_bytes).collect())
 }
 
 async fn load(store: &Store) -> Result<KnownServers, Problem> {
