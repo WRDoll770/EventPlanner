@@ -103,5 +103,7 @@ jobs:
         working-directory: crates/ep-web
       # Die Klicktests melden sich am echten Server an.
       - run: cargo build --locked --package ep-server
+      # Der Test mit zwei Hauptservern braucht zwei Namen für diesen Rechner.
+      - run: echo "127.0.0.1 s1.planer.localhost s2.planer.localhost" | sudo tee --append /etc/hosts
       - run: npm ci && npx playwright install --with-deps chromium && npm test
         working-directory: crates/ep-web/e2e

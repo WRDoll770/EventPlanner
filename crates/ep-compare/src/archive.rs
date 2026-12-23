@@ -147,6 +147,32 @@ impl<'a> Archive<'a> {
         Ok(content)
     }
 
+    /// Entpackt alles einmal, ohne es zu behalten, und findet so jede
+    /// beschädigte oder zu große Datei darin.
+    pub fn check(&self) -> Result<(), ArchiveError> {
+        let mut reader = Cursor::new(&*self.content);
+        let mut buffer = vec![0; 64 * 1024];
+        let mut left = self.limits.total_bytes;
+        for entry in &self.entries {
+            let mut file = entry.unpack(&mut reader)?;
+            let mut entry_left = self.limits.entry_bytes;
+            loop {
+                let part = fill(&mut file, &mut buffer).map_err(|_| entry.damaged())?;
+                if part.is_empty() {
+                    break;
+                }
+                let size = part.len() as u64;
+                entry_left = entry_left
+                    .checked_sub(size)
+                    .ok_or_else(|| entry.too_large(self.limits))?;
+                left = left.checked_sub(size).ok_or(ArchiveError::TooLarge {
+                    limit: self.limits.total_bytes,
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     /// Öffnet ein Archiv, das in diesem Archiv liegt.
     pub fn open_inner(&self, entry: &ArchiveEntry) -> Result<Archive<'static>, ArchiveError> {
         if self.depth >= self.limits.depth {
@@ -366,7 +392,7 @@ impl fmt::Display for ArchiveError {
             ),
             Self::TooLarge { limit } => write!(
                 f,
-                "Die Archive sind entpackt zu groß für den Vergleich. Möglich sind bis zu {} MB.",
+                "Entpackt ist das zusammen zu groß. Möglich sind bis zu {} MB.",
                 limit / MEGABYTE
             ),
             Self::TooDeep => {

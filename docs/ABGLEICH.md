@@ -1,6 +1,6 @@
 # Abgleich zwischen Gerät und Hauptserver
 
-> **Stand:** Gebaut für einen Hauptserver, die Desktop-Apps (#19) und die Website (#21). Den zweiten Hauptserver beschreibt [ZWEITER-SERVER.md](ZWEITER-SERVER.md), der Wechsel dorthin kommt mit #81 und #83. Über den temporären Server läuft ein eigener, einfacherer Ablauf, siehe [TEMPORAERER-SERVER.md](TEMPORAERER-SERVER.md#abgleich-über-den-pc).
+> **Stand:** Gebaut für Desktop-Apps (#19) und Website (#21), mit einem oder zwei Hauptservern. Den zweiten und den Wechsel zwischen beiden beschreibt [ZWEITER-SERVER.md](ZWEITER-SERVER.md). Über den temporären Server läuft ein eigener, einfacherer Ablauf, siehe [TEMPORAERER-SERVER.md](TEMPORAERER-SERVER.md#abgleich-über-den-pc).
 
 Der Ablauf folgt den Regeln aus [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md).
 
@@ -16,9 +16,9 @@ Der Ablauf folgt den Regeln aus [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md).
 ## So nutzt ihn eine App
 
 1. `device_key(&store)` liefert den Schlüssel des Geräts. Dessen Kennung gehört als Gerät in jeden Zeitstempel.
-2. `SyncClient::start` mit den Adressen der Hauptserver und dem Cookie der Anmeldung aufrufen. Verbinden, Senden, Empfangen und Wiederverbinden laufen dann von selbst.
+2. `SyncClient::start` mit einer bekannten Adresse und dem Cookie der Anmeldung aufrufen. Verbinden, Senden, Empfangen, Wiederverbinden und der [Wechsel zu Server 2](ZWEITER-SERVER.md#wechsel-auf-den-geräten) laufen dann von selbst.
 3. Eigene Änderungen mit `Store::save` speichern, Entscheidungen mit `Store::save_decision`, danach `SyncClient::wake` aufrufen.
-4. `SyncClient::status` zeigt, ob das Gerät verbunden ist und warum nicht. Steigt dort `revision`, gibt es Neues: `Store::snapshot` und `Store::refused` neu laden.
+4. `SyncClient::status` zeigt, ob das Gerät verbunden ist, mit welchem Server und warum nicht. In `on_second` steht, was Server 2 schon vorläufig hat. Steigt dort `revision`, gibt es Neues: `Store::snapshot` und `Store::refused` neu laden.
 5. Abgelehntes aus `Store::refused` mit dem Grund anzeigen. Erst `Store::discard_refused` löscht es, auf Wunsch der Person.
 
 ## Unterschiede bei der Website
@@ -26,7 +26,7 @@ Der Ablauf folgt den Regeln aus [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md).
 - Der Abgleich beginnt nach dem Anmelden von selbst. Jeder offene Tab hat eine eigene Verbindung, alle teilen sich Datenbank und Schlüssel. Beim Speichern prüft jeder Tab in derselben Transaktion, was schon da ist. Deshalb kommt nichts doppelt an, und es entsteht keine Lücke.
 - Beim WebSocket verrät der Browser nicht, warum ein Server ablehnt, und zeigt die Lebenszeichen nicht. Die Seite fragt deshalb vor dem Verbinden und danach alle 30 Sekunden `GET /api/session`.
 - Der geheime Schlüssel liegt in der Datenbank des Browsers. Lesen kann ihn nur diese Website, aber auch jedes Skript, das in ihr läuft.
-- Von einem Hauptserver, der nur einspringt, zeigt die Website fremde Änderungen erst, wenn sie endgültig bestätigt sind. Eigene bleiben im Postausgang.
+- Die Website spricht auch mit dem Hauptserver, von dem sie nicht stammt. Die Server erlauben das nur Adressen aus der Serverliste. Wie sie ihre Anmeldung mitnimmt, steht in [ZWEITER-SERVER.md](ZWEITER-SERVER.md#wechsel-auf-den-geräten).
 - Bei derselben Gelegenheit holt sie mit `GET /api/people` die Namen aller Personen und wer gesperrt oder gelöscht ist und merkt sich das für die Zeit ohne Verbindung.
 
 ## Ablauf
@@ -103,7 +103,7 @@ Ein abgelehnter Eintrag verlässt den Postausgang und zählt nicht mehr zum sich
 **Änderungen anderer:** Über den [temporären Server](TEMPORAERER-SERVER.md#abgleich-über-den-pc) oder von Server 2 hat ein Gerät manchmal fremde Änderungen, über die Server 1 noch nicht entschieden hat. Damit abgelehnte nicht für immer stehen bleiben:
 
 1. Der Server merkt sich von jeder abgelehnten Änderung Prüfsumme und Grund, bevor er sie dem Verfasser meldet.
-2. Kennt das Gerät alle Bestätigungen des Servers, schickt es `ask_refused` mit den Prüfsummen der fremden Änderungen, die dann noch unbestätigt sind. Kommen später welche dazu, fragt es danach ebenso.
+2. Kennt das Gerät alle Bestätigungen des Servers, schickt es `ask_refused` mit den Prüfsummen der fremden Änderungen, die dann noch unbestätigt sind. Kommen später welche dazu, fragt es danach ebenso, die Website erst beim nächsten Verbinden.
 3. Der Server antwortet mit `refused` für alles, was er abgelehnt hat, sofort oder sobald es so weit ist. Zu allem anderen sagt er nichts, denn vielleicht war das Gerät des Verfassers nur noch nicht verbunden.
 4. Das Gerät löscht die abgelehnten fremden Änderungen, aber nie etwas Bestätigtes. Beim Verfasser bleiben sie mit dem Grund stehen.
 

@@ -16,7 +16,7 @@ pub use uploads::Uploads;
 use uploads::{Goal, Status, Upload};
 
 use crate::{
-    api::files::file_path,
+    api::files::file_url,
     file_view::ViewButton,
     format::{count, file_size},
     labels::{person_name, time_text},
@@ -56,8 +56,12 @@ fn path_to(files: &ProjectFiles, folder: Id) -> Vec<&FileNode> {
 }
 
 /// Warum das Hoch- und Herunterladen gerade nicht geht.
-fn obstacle(connection: Connection) -> Option<&'static str> {
+fn obstacle(connection: Connection, is_provisional: bool) -> Option<&'static str> {
     match connection {
+        Connection::Online if is_provisional => Some(
+            "Hochladen geht erst wieder, wenn Server 1 zurück ist. Herunterladen, ordnen und \
+             umbenennen kannst du weiter.",
+        ),
         Connection::Online => None,
         Connection::NoServer => Some(
             "Dateien liegen auf dem Server, und hier gibt es keinen. Ordner kannst du trotzdem \
@@ -107,7 +111,7 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
         };
         if list.length() > 0 {
             event.prevent_default();
-            if is_online.get_untracked() && may_write.get_untracked() {
+            if untrack(|| session.can_upload() && may_write.get()) {
                 add(to_vec(&list));
             }
         }
@@ -131,7 +135,7 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                             label="Dateien hochladen"
                             name="Dateien hochladen".to_owned()
                             is_multiple=true
-                            is_disabled=Signal::derive(move || !is_online.get())
+                            is_disabled=Signal::derive(move || !session.can_upload())
                             on_files=add
                         />
                         <button
@@ -148,7 +152,7 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                 </div>
                 <RightsHint area=Area::Files />
                 <DownloadHint />
-                <p role="status" class="soft">{move || obstacle(session.connection.get())}</p>
+                <p role="status" class="soft">{move || obstacle(session.connection.get(), session.is_provisional.get())}</p>
                 <UploadList project files />
                 {move || {
                     let entries = entries.get();
@@ -314,7 +318,7 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
                         label="Neue Fassung"
                         name=version_name.clone()
                         is_multiple=false
-                        is_disabled=Signal::derive(move || !is_online.get())
+                        is_disabled=Signal::derive(move || !session.can_upload())
                         on_files=on_version.clone()
                     />
                 </Show>
@@ -405,7 +409,7 @@ pub fn Download(node: FileNode, name: String, is_online: Memo<bool>) -> impl Int
             ().into_any()
         } else if is_online.get() && !is_desktop_app() {
             view! {
-                <a class="button" aria-label=label href=file_path(object) download=name>
+                <a class="button" aria-label=label href=file_url(object) download=name>
                     "Herunterladen"
                 </a>
             }
@@ -539,6 +543,9 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
         let name = name.clone();
         move || match status.get() {
             Status::NameTaken(_) => format!("Hier gibt es schon eine Datei „{name}“."),
+            Status::Waiting if session.is_provisional.get() => {
+                "Geht weiter, sobald Server 1 zurück ist.".to_owned()
+            }
             Status::Waiting if session.connection.get() != Connection::Online => {
                 "Geht weiter, sobald die Verbindung zum Server steht.".to_owned()
             }

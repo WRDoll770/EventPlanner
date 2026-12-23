@@ -4,6 +4,8 @@ use crate::{
     PermissionSet, Scope, Value,
 };
 
+mod file_conflicts;
+
 const KIM: Id = Id::from_u128(0x10);
 const ALEX: Id = Id::from_u128(0x20);
 const DEVICE: Id = Id::from_u128(0xa);
