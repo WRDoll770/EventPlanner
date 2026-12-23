@@ -15,7 +15,7 @@ pub struct RightsByProject(BTreeMap<String, ProjectRights>);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct ProjectRights {
     is_owner: bool,
-    /// Alles, was das Konto dort in einem Projekt darf, siehe [`Permission::code`].
+    /// Alles, was das Konto dort darf, auch mit allgemeinen Rechten, siehe [`Permission::code`].
     permissions: Vec<String>,
 }
 
@@ -35,7 +35,7 @@ impl RightsByProject {
             .filter_map(|(project, rights)| {
                 let access = ProjectAccess {
                     is_owner: rights.is_owner,
-                    entry: Some(read_codes(&rights.permissions)),
+                    ..ProjectAccess::exactly(read_codes(&rights.permissions))
                 };
                 Some((project.parse().ok()?, access))
             })
@@ -85,7 +85,7 @@ mod tests {
         let accesses = rights.accesses();
         assert!(accesses.get(own).is_owner);
         let expected = [Permission::ReadProjects].into_iter().collect();
-        assert_eq!(accesses.get(other).entry, Some(expected));
+        assert_eq!(accesses.get(other), ProjectAccess::exactly(expected));
         assert_eq!(accesses.get(plain), ProjectAccess::GENERAL);
         assert_eq!(accesses.iter().count(), 2);
 

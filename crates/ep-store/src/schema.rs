@@ -35,6 +35,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0027_calendar_links.sql"),
     include_str!("../migrations/0028_project_access.sql"),
     include_str!("../migrations/0029_project_access_log.sql"),
+    include_str!("../migrations/0030_project_rights_add_up.sql"),
 ];
 
 /// Die Version, auf die [`migrate`] die Datenbank bringt.
@@ -85,6 +86,7 @@ async fn migrate_with(pool: &SqlitePool, migrations: &[&'static str]) -> Result<
 
 #[cfg(test)]
 mod tests {
+    use ep_core::{Id, Permission, ProjectAccess};
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
     use super::*;
@@ -185,6 +187,150 @@ mod tests {
         assert_eq!(rights(1).await, [8, 10, 11, 12, 13, 15, 16]);
         assert_eq!(rights(2).await, (1..=16).collect::<Vec<_>>());
         assert_eq!(rights(3).await, []);
+    }
+
+    /// Jede Mischung aus allgemeinem Recht, Rolle und eigener Angabe zu einem Recht.
+    #[tokio::test]
+    async fn entries_in_projects_allow_the_same_as_before() {
+        let before = MIGRATIONS
+            .iter()
+            .position(|migration| migration.contains("gelten jetzt auch in jedem Projekt"))
+            .unwrap();
+        let pool = memory().await;
+        migrate_with(&pool, &MIGRATIONS[..before]).await.unwrap();
+        let id = |number: u8| [[0; 15].as_slice(), &[number]].concat();
+        let (project, empty, full) = (id(100), id(101), id(102));
+        // Projekte lesen gibt es je Projekt, Wiki lesen nur für den ganzen Server.
+        let (read, wiki) = (8, 11);
+        sqlx::query(
+            "INSERT INTO project_roles (id, project, name, name_key)
+             VALUES (?2, ?1, 'Ton', 'ton'), (?3, ?1, 'Licht', 'licht')",
+        )
+        .bind(&project)
+        .bind(&empty)
+        .bind(&full)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO project_role_permissions (role, permission) VALUES (?, ?)")
+            .bind(&full)
+            .bind(read)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let mut cases = Vec::new();
+        for is_general in [false, true] {
+            for role in [None, Some(&empty), Some(&full)] {
+                for own in [None, Some(true), Some(false)] {
+                    let number = cases.len() as u8 + 1;
+                    let account = id(number);
+                    sqlx::query("INSERT INTO accounts (id, name) VALUES (?, ?)")
+                        .bind(&account)
+                        .bind(format!("Konto {number}"))
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                    let general = if is_general {
+                        &[read, wiki][..]
+                    } else {
+                        &[wiki]
+                    };
+                    for permission in general {
+                        sqlx::query("INSERT INTO permissions (account, permission) VALUES (?, ?)")
+                            .bind(&account)
+                            .bind(permission)
+                            .execute(&pool)
+                            .await
+                            .unwrap();
+                    }
+                    sqlx::query(
+                        "INSERT INTO project_members (project, account, role) VALUES (?, ?, ?)",
+                    )
+                    .bind(&project)
+                    .bind(&account)
+                    .bind(role)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                    if let Some(enabled) = own {
+                        sqlx::query("INSERT INTO project_member_permissions VALUES (?, ?, ?, ?)")
+                            .bind(&project)
+                            .bind(&account)
+                            .bind(read)
+                            .bind(enabled)
+                            .execute(&pool)
+                            .await
+                            .unwrap();
+                    }
+                    // So galt es bisher: Das allgemeine Recht zählte nicht.
+                    let was_allowed = own.unwrap_or(role == Some(&full));
+                    cases.push((number, is_general, role.is_some(), own, was_allowed));
+                }
+            }
+        }
+
+        // Eine Änderung am Eintrag einer Person und eine an einer Rolle.
+        for account in [Some(id(1)), None] {
+            sqlx::query(
+                "INSERT INTO project_access_log
+                     (project, changed_at, author, account, before_owner, after_owner)
+                 VALUES (?, 0, ?, ?, 0, 0)",
+            )
+            .bind(&project)
+            .bind(id(1))
+            .bind(account)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        migrate(&pool).await.unwrap();
+        let mut connection = pool.acquire().await.unwrap();
+        let accesses = crate::project_access::load_accesses(&mut connection, None);
+        let accesses = accesses.await.unwrap();
+        let project = Id::from_u128(100);
+        let read = Permission::ReadProjects;
+        for case in cases {
+            let (number, is_general, has_role, _, was_allowed) = case;
+            let access = accesses.get(&Id::from_u128(number.into()));
+            let access = access.map(|all| all.get(project)).unwrap_or_default();
+            let general = is_general.then_some(read).into_iter().collect();
+            let is_allowed = access.permissions(general).contains(read);
+            assert_eq!(is_allowed, was_allowed, "{case:?}");
+            // Was ohne Rolle nur das allgemeine Recht wiederholte, hängt jetzt daran.
+            let is_inherited = is_general && !has_role && was_allowed;
+            if is_inherited {
+                assert_eq!(access, ProjectAccess::GENERAL, "{case:?}");
+            }
+        }
+        // Ein Verbot gibt es nur für Rechte, die ein Projekt überhaupt kennt.
+        let wrong: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM project_member_permissions WHERE permission <> 8",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(wrong, 0);
+        // Alte Zeilen im Protokoll bleiben als solche erkennbar.
+        let replaced: Vec<bool> =
+            sqlx::query_scalar("SELECT replaced_general FROM project_access_log ORDER BY number")
+                .fetch_all(&mut *connection)
+                .await
+                .unwrap();
+        assert_eq!(replaced, [true, false]);
+    }
+
+    /// Die Zahlen im SQL sind genau die Rechte, die es je Projekt gibt.
+    #[test]
+    fn update_covers_every_right_for_projects() {
+        let mut codes = Permission::IN_PROJECT.map(crate::encoding::permission_code);
+        codes.sort_unstable();
+        let codes = codes.map(|code| code.to_string()).join(", ");
+        let update = MIGRATIONS
+            .iter()
+            .find(|migration| migration.contains("gelten jetzt auch in jedem Projekt"));
+        assert!(update.unwrap().contains(&format!("IN ({codes})")));
     }
 
     #[tokio::test]

@@ -4,7 +4,7 @@ use ep_core::{
     Accepted, Account, AccountName, Action, ContentOrigin, Entry, Field, FileContent, FileName,
     FileNode, GdtfDetails, GdtfFile, Id, ImageFormat, InitialSetup, Known, ObjectRef, Permission,
     PermissionSet, Person, Place, Plugin, PluginDraft, PluginFile, PluginImage, PluginVersionDraft,
-    ProjectField, ProjectModel, Reach, Signature, Term, Value, WallTime,
+    ProjectAccess, ProjectField, ProjectModel, Signature, Term, Value, WallTime,
 };
 use ep_store::{ContentHash, FileAccess, LocalLogin, OidcLogin, ShareError, Store, snapshot};
 use tempfile::TempDir;
@@ -304,12 +304,6 @@ fn content(number: u8) -> FileContent {
     }
 }
 
-const UNDER_GENERAL_RIGHTS: Reach = Reach {
-    is_somewhere: true,
-    is_visible_there: false,
-    is_under_general_rights: true,
-};
-
 /// `add_file` verwendet Inhalt 1.
 #[tokio::test]
 async fn origin_of_content_follows_uploads_and_shares() {
@@ -318,8 +312,8 @@ async fn origin_of_content_follows_uploads_and_shares() {
     let origin = async |account, content| store.content_origin(account, content).await.unwrap();
     assert_eq!(origin(KIM, content(1)).await, ContentOrigin::Own);
     let hidden = ContentOrigin::InProjects {
-        files: UNDER_GENERAL_RIGHTS,
-        models: Reach::default(),
+        files: vec![ProjectAccess::GENERAL],
+        models: Vec::new(),
     };
     assert_eq!(origin(ALEX, content(1)).await, hidden);
     assert_eq!(origin(ALEX, content(2)).await, ContentOrigin::Unknown);
@@ -547,8 +541,8 @@ async fn models_stay_and_belong_to_everyone() {
         assert_eq!(elsewhere, None);
         let origin = store.content_origin(ALEX, model.content).await.unwrap();
         let expected = ContentOrigin::InProjects {
-            files: Reach::default(),
-            models: UNDER_GENERAL_RIGHTS,
+            files: Vec::new(),
+            models: vec![ProjectAccess::GENERAL],
         };
         assert_eq!(origin, expected);
     }

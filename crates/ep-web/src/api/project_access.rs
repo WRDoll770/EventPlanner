@@ -29,20 +29,22 @@ pub struct Member {
     pub is_admin: bool,
     pub is_blocked: bool,
     pub is_owner: bool,
+    /// Was sie allgemein darf.
+    pub general: PermissionSet,
     pub entry: Entry,
     /// Was die Person in diesem Projekt darf.
     pub permissions: PermissionSet,
 }
 
-/// Woher kommen die Rechte einer Person?
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Entry {
-    /// Kein Eintrag, es gelten ihre allgemeinen Rechte.
-    General,
-    /// Einzeln für dieses Projekt eingestellt.
-    Single,
-    /// Aus dieser Rolle, dazu einzelne Abweichungen.
-    Role(Id),
+/// Was für eine Person in diesem Projekt eingestellt ist. Leer heißt: Es gelten nur
+/// ihre allgemeinen Rechte.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Entry {
+    pub role: Option<Id>,
+    /// Einzeln erlaubt.
+    pub granted: PermissionSet,
+    /// Ausdrücklich verboten.
+    pub revoked: PermissionSet,
 }
 
 /// Eine Zeile im Protokoll.
@@ -73,6 +75,8 @@ pub enum ChangedAccess {
         person: LoggedPerson,
         before: LoggedMember,
         after: LoggedMember,
+        /// Damals ersetzte ein Eintrag noch die allgemeinen Rechte.
+        replaced_general: bool,
     },
 }
 
@@ -85,7 +89,7 @@ pub struct LoggedRole {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoggedMember {
     pub is_owner: bool,
-    /// Fehlt, solange die allgemeinen Rechte gelten.
+    /// Fehlt, solange nur die allgemeinen Rechte gelten.
     pub entry: Option<LoggedEntry>,
 }
 
@@ -142,19 +146,20 @@ pub async fn change_role_permission(
     send("PUT", &path, &body).await.map(drop)
 }
 
-/// Woher die Rechte der Person ab jetzt kommen.
-pub async fn change_entry(project: Id, person: Id, entry: Entry) -> Result<(), ApiError> {
-    let member = path(project, &format!("/people/{person}"));
-    let role = match entry {
-        Entry::General => return send("DELETE", &member, &[]).await.map(drop),
-        Entry::Single => JsValue::NULL,
-        Entry::Role(role) => role.to_string().into(),
-    };
-    let path = format!("{member}/role");
+/// `None` nimmt der Person ihre Rolle.
+pub async fn change_member_role(project: Id, person: Id, role: Option<Id>) -> Result<(), ApiError> {
+    let path = path(project, &format!("/people/{person}/role"));
+    let role = role.map_or(JsValue::NULL, |role| role.to_string().into());
     send("PUT", &path, &[("role", role)]).await.map(drop)
 }
 
-/// `None` heißt: wie in der Rolle.
+/// Danach gelten für die Person hier nur ihre allgemeinen Rechte.
+pub async fn reset_member(project: Id, person: Id) -> Result<(), ApiError> {
+    let path = path(project, &format!("/people/{person}"));
+    send("DELETE", &path, &[]).await.map(drop)
+}
+
+/// `None` heißt: wie allgemein und in der Rolle.
 pub async fn change_permission(
     project: Id,
     person: Id,
@@ -213,12 +218,17 @@ fn read_member(member: &JsValue) -> Option<Member> {
         is_admin: flag("is_admin")?,
         is_blocked: flag("is_blocked")?,
         is_owner: flag("is_owner")?,
+        general: read_permissions(member, "general")?,
         entry: if entry.is_null() {
-            Entry::General
+            Entry::default()
         } else {
-            match text(&entry, "role") {
-                Some(role) => Entry::Role(role.parse().ok()?),
-                None => Entry::Single,
+            Entry {
+                role: match text(&entry, "role") {
+                    Some(role) => Some(role.parse().ok()?),
+                    None => None,
+                },
+                granted: read_permissions(&entry, "granted")?,
+                revoked: read_permissions(&entry, "revoked")?,
             }
         },
         permissions: read_permissions(member, "permissions")?,
@@ -243,6 +253,7 @@ fn read_change(change: &JsValue) -> Option<AccessChange> {
                 person: read_logged_person(&account)?,
                 before: read_logged_member(&state("before")?)?,
                 after: read_logged_member(&state("after")?)?,
+                replaced_general: field(change, "replaced_general")?.as_bool()?,
             }
         },
     })

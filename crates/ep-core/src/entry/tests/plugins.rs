@@ -195,13 +195,13 @@ fn a_project_cannot_hide_among_the_plugins() {
 fn contents_must_be_uploaded_and_images_genuine() {
     let picture = || set(PluginField::Images.to_field(), &image(1).to_string());
     let (missing, invalid) = (Refusal::ContentMissing, Refusal::InvalidPlugin);
-    let hidden = in_projects(Some((false, true)), None);
+    let hidden = in_projects(&[ProjectAccess::GENERAL], &[]);
     for (action, content, is_genuine, expected) in [
         (picture(), ContentOrigin::Own, true, None),
         (picture(), ContentOrigin::Own, false, Some(invalid)),
         // Auch hier erfährt niemand etwas über fremde Inhalte.
         (picture(), ContentOrigin::Unknown, false, Some(missing)),
-        (picture(), hidden, true, Some(missing)),
+        (picture(), hidden.clone(), true, Some(missing)),
         // Was in den Dateien steht, prüft niemand.
         (version("1", 1), ContentOrigin::Own, false, None),
         (
@@ -213,7 +213,7 @@ fn contents_must_be_uploaded_and_images_genuine() {
         (version("1", 1), hidden, false, Some(missing)),
     ] {
         let mut server = with_page();
-        server.content = content;
+        server.content = content.clone();
         server.is_genuine = is_genuine;
         let result = send(&mut server, WRITE, (9, 1), action, &[]);
         assert_eq!(result.err(), expected.map(Into::into), "{content:?}");
@@ -329,12 +329,11 @@ fn deleting_a_refused_version_spares_the_other_one() {
 /// nimmt auch nichts weg.
 #[test]
 fn project_roles_do_not_count_for_plugins() {
-    let access = |is_owner, entry: Option<PermissionSet>| ProjectAccess { is_owner, entry };
-    let all_in_project = access(false, Some(Permission::ALL.into_iter().collect()));
-    let nothing = access(false, Some(PermissionSet::EMPTY));
+    let all_in_project = ProjectAccess::exactly(Permission::ALL.into_iter().collect());
+    let nothing = ProjectAccess::exactly(PermissionSet::EMPTY);
     let denied = |permission| Err(Refusal::MissingPermission(permission).into());
     let (write, delete) = (Permission::WritePlugins, Permission::DeletePlugins);
-    for access in [all_in_project, access(true, None), nothing] {
+    for access in [all_in_project, ProjectAccess::OWNER, nothing] {
         let mut server = with_page();
         server.access = access;
         let mut send = |permissions: &[Permission], id, action| {

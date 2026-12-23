@@ -137,18 +137,20 @@ struct ListedMember {
     is_admin: bool,
     is_blocked: bool,
     is_owner: bool,
-    /// Fehlt, solange die allgemeinen Rechte gelten.
+    /// Fehlt, solange nur die allgemeinen Rechte gelten.
     entry: Option<ListedEntry>,
-    /// Was daraus folgt. Bei Admins steht hier alles.
+    /// Was die Person allgemein darf. Es gilt auch hier, wenn es nicht verboten ist.
+    general: Codes,
+    /// Was aus beidem folgt. Bei Admins steht hier alles.
     permissions: Codes,
 }
 
 #[derive(Serialize)]
 struct ListedEntry {
     role: Option<String>,
-    /// Zusätzlich zur Rolle erlaubt. Ohne Rolle ist es alles, was die Person darf.
+    /// Einzeln erlaubt.
     granted: Codes,
-    /// Trotz der Rolle verboten.
+    /// Ausdrücklich verboten. Das geht vor.
     revoked: Codes,
 }
 
@@ -180,6 +182,7 @@ async fn show(
                 granted: codes(entry.exceptions.granted()),
                 revoked: codes(entry.exceptions.revoked()),
             }),
+            general: codes(overview.account.permissions().in_project()),
             permissions: codes(permissions),
         }
     });
@@ -216,6 +219,9 @@ struct LogEntry {
     account: Option<NamedPerson>,
     before: LoggedState,
     after: LoggedState,
+    /// Bis zum Umstellen ersetzte ein Eintrag die allgemeinen Rechte. Bei Rollen immer
+    /// `false`.
+    replaced_general: bool,
 }
 
 #[derive(Serialize)]
@@ -281,13 +287,19 @@ impl From<LoggedMember> for LoggedState {
 
 impl From<AccessChange> for LogEntry {
     fn from(change: AccessChange) -> Self {
-        let (account, before, after) = match change.what {
-            ChangedAccess::Role { before, after } => (None, before.into(), after.into()),
+        let (account, before, after, replaced_general) = match change.what {
+            ChangedAccess::Role { before, after } => (None, before.into(), after.into(), false),
             ChangedAccess::Member {
                 person,
                 before,
                 after,
-            } => (Some(person.into()), before.into(), after.into()),
+                replaced_general,
+            } => (
+                Some(person.into()),
+                before.into(),
+                after.into(),
+                replaced_general,
+            ),
         };
         Self {
             number: change.number,
@@ -296,6 +308,7 @@ impl From<AccessChange> for LogEntry {
             account,
             before,
             after,
+            replaced_general,
         }
     }
 }
@@ -428,7 +441,7 @@ async fn remove_member(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MemberRoleRequest {
-    /// `null` heißt: keine Rolle, nur einzelne Rechte.
+    /// `null` heißt: keine Rolle.
     #[serde(deserialize_with = "read_role")]
     role: Option<Id>,
 }
@@ -461,7 +474,7 @@ async fn change_member_role(
 struct MemberPermissionRequest {
     #[serde(deserialize_with = "read_permission")]
     permission: Permission,
-    /// `null` heißt: wie in der Rolle. Fehlen darf es nicht.
+    /// `null` heißt: wie allgemein und in der Rolle. Fehlen darf es nicht.
     #[serde(deserialize_with = "Option::deserialize")]
     enabled: Option<bool>,
 }
@@ -481,7 +494,9 @@ async fn change_member_permission(
         state
             .store
             .change_member_permission(person, project, account, permission, enabled, now());
-    let enabled = enabled.map_or("wie in der Rolle".to_owned(), |enabled| enabled.to_string());
+    let enabled = enabled.map_or("nicht eigens eingestellt".to_owned(), |enabled| {
+        enabled.to_string()
+    });
     let what = format!("{account}, {}: {enabled}", permission.code());
     finish(&state, person, project, changed.await, &what).await
 }

@@ -43,6 +43,9 @@ pub enum ChangedAccess {
         person: LoggedPerson,
         before: LoggedMember,
         after: LoggedMember,
+        /// Damals ersetzte ein Eintrag noch die allgemeinen Rechte. Jetzt kommt er zu
+        /// ihnen dazu.
+        replaced_general: bool,
     },
 }
 
@@ -55,7 +58,7 @@ pub struct LoggedRole {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LoggedMember {
     pub is_owner: bool,
-    /// Fehlt, solange die allgemeinen Rechte gelten.
+    /// Fehlt, solange nur die allgemeinen Rechte gelten.
     pub entry: Option<LoggedEntry>,
 }
 
@@ -288,6 +291,7 @@ fn read_change(row: &SqliteRow) -> Result<AccessChange, StoreError> {
             },
             before: before.into_member(),
             after: after.into_member(),
+            replaced_general: row.try_get("replaced_general")?,
         },
     };
     let changed_at: i64 = row.try_get("changed_at")?;

@@ -10,7 +10,7 @@ const projectLink = (page, name) => page.getByRole("link", { name: new RegExp(na
 /** Die Zeile einer Person oder Rolle auf der Seite „Zugriff“. */
 const row = (page, name) =>
   page.getByRole("listitem").filter({ has: page.getByRole("heading", { level: 3, name, exact: true }) });
-const choice = (page, name) => page.getByLabel(`Rechte von ${name}`, { exact: true });
+const choice = (page, name) => page.getByLabel(`Rolle von ${name}`, { exact: true });
 
 async function openAccess(page, project) {
   await nav(page, "Projekte");
@@ -73,7 +73,7 @@ scenario("Ein Owner vergibt ohne Adminrechte eine Rolle mit und ohne einzelne Re
   await row(alex, "Licht").getByText("Darf hier: Projekte lesen, Projekt-Chat lesen").waitFor();
 
   // Die Rolle gilt sofort, und nur hier.
-  await choice(alex, "Robin").selectOption("Rolle: Licht");
+  await choice(alex, "Robin").selectOption("Licht");
   await projectLink(robin, "Stadtfest").waitFor();
   assert.equal(await projectLink(robin, "Hafenkonzert").count(), 0);
 
@@ -82,14 +82,15 @@ scenario("Ein Owner vergibt ohne Adminrechte eine Rolle mit und ohne einzelne Re
   await turn(row(alex, "Robin"), "Projekte schreiben", true);
   await turn(row(alex, "Robin"), "Projekt-Chat lesen", false);
   await row(alex, "Robin").getByText("Darf hier: Projekte lesen, Projekte schreiben").waitFor();
-  assert.equal(await row(alex, "Robin").getByText("abweichend").count(), 2);
+  assert.equal(await row(alex, "Robin").getByText("hier erlaubt").count(), 1);
+  assert.equal(await row(alex, "Robin").locator(".differs", { hasText: "hier verboten" }).count(), 1);
 
   await robin.reload();
   await projectLink(robin, "Stadtfest").click();
   await button(robin, "Bearbeiten").waitFor();
   assert.equal(await robin.getByRole("link", { name: "Zugriff", exact: true }).count(), 0);
 
-  // Ändert sich die Rolle, bleiben die Abweichungen.
+  // Ändert sich die Rolle, bleibt, was einzeln eingestellt ist.
   await turn(row(alex, "Licht"), "Projekte lesen", false);
   await row(alex, "Robin").getByText("Darf hier: Projekte schreiben").waitFor();
   await nav(robin, "Projekte");
@@ -109,18 +110,33 @@ scenario("Ein Owner ohne allgemeine Rechte gibt dem Projekt ein 3D-Modell für a
   await kim.getByRole("heading", { level: 2, name: "halle.glb", exact: true }).waitFor();
 }, { serve: serveApp });
 
-scenario("Einzelne Rechte ersetzen in einem Projekt die allgemeinen", async (tools) => {
+scenario("Allgemeine Rechte gelten auch im Projekt, bis sie dort verboten sind", async (tools) => {
   const { kim, alex } = await start(tools, [["Alex", ["read_projects", "edit_projects"]]]);
   await projectLink(alex, "Hafenkonzert").waitFor();
   await openAccess(kim, "Hafenkonzert");
+  // Eine Rolle gibt etwas dazu und nimmt nichts weg.
+  await createRole(kim, "Presse", ["Projekt-Chat lesen"]);
+  await choice(kim, "Alex").selectOption("Presse");
+  await row(kim, "Alex").getByText("Darf hier: Projekte lesen, Projekte schreiben, Projekt-Chat lesen").waitFor();
+
   await kim.getByText("Einzelne Rechte von Alex").click();
   await turn(row(kim, "Alex"), "Projekte lesen", false);
-  await row(kim, "Alex").getByText("Darf hier: Projekte schreiben").waitFor();
+  await row(kim, "Alex").getByRole("checkbox", { name: "Projekte lesen, hier verboten" }).waitFor();
+  await row(kim, "Alex").getByText("Darf hier: Projekte schreiben, Projekt-Chat lesen").waitFor();
   await projectLink(alex, "Hafenkonzert").waitFor({ state: "detached" });
   await projectLink(alex, "Stadtfest").waitFor();
 
-  await choice(kim, "Alex").selectOption("Allgemeine Rechte");
+  // Wieder erlaubt ist es wie vorher, nichts bleibt eigens eingestellt.
+  await turn(row(kim, "Alex"), "Projekte lesen", true);
   await projectLink(alex, "Hafenkonzert").waitFor();
+  assert.equal(await row(kim, "Alex").locator(".differs").count(), 0);
+
+  await turn(row(kim, "Alex"), "Projekte lesen", false);
+  await projectLink(alex, "Hafenkonzert").waitFor({ state: "detached" });
+  await button(kim, "Zurücksetzen: Alex").click();
+  await projectLink(alex, "Hafenkonzert").waitFor();
+  await button(kim, "Zurücksetzen: Alex").waitFor({ state: "detached" });
+  await row(kim, "Presse").getByText("Hat noch niemand").waitFor();
 }, { serve: serveApp });
 
 scenario("Für Dateien im Chat zählt das Recht im Projekt, in Direktnachrichten das allgemeine", async (tools) => {
@@ -179,18 +195,17 @@ scenario("Eine Rolle lässt sich umbenennen, aber erst löschen, wenn niemand si
   await kim.getByRole("dialog").getByLabel("Name", { exact: true }).fill("Aufbau");
   await kim.getByRole("dialog").getByRole("button", { name: "Umbenennen" }).click();
   await kim.getByRole("dialog").waitFor({ state: "detached" });
-  await choice(kim, "Alex").selectOption("Rolle: Aufbau");
+  await choice(kim, "Alex").selectOption("Aufbau");
   await row(kim, "Aufbau").getByText("Hat eine Person").waitFor();
 
   await button(kim, "Löschen: Aufbau").click();
   await kim.getByRole("dialog").getByRole("button", { name: "Löschen" }).click();
-  await kim.getByText("Gib den Personen zuerst eine andere Rolle oder einzelne Rechte.").waitFor();
+  await kim.getByText("Gib den Personen zuerst eine andere Rolle oder keine.").waitFor();
   await button(kim, "Abbrechen").click();
 
-  // Ohne Rolle darf die Person weiter genau dasselbe.
-  await choice(kim, "Alex").selectOption("Einzelne Rechte");
+  await choice(kim, "Alex").selectOption("Keine Rolle");
   await row(kim, "Aufbau").getByText("Hat noch niemand").waitFor();
-  await row(kim, "Alex").getByText("Darf hier: Projekte lesen").waitFor();
+  await row(kim, "Alex").getByText("Darf hier nichts").waitFor();
   await button(kim, "Löschen: Aufbau").click();
   await kim.getByRole("dialog").getByRole("button", { name: "Löschen" }).click();
   await kim.getByText("Noch keine Rolle.").waitFor();
@@ -200,7 +215,7 @@ scenario("Die Seite „Zugriff“ passt aufs Handy", async (tools) => {
   const { kim } = await start(tools, [["Alex", []]]);
   await openAccess(kim, "Stadtfest");
   await createRole(kim, "Licht und Bühnentechnik", ["Projekte lesen"]);
-  await choice(kim, "Alex").selectOption("Rolle: Licht und Bühnentechnik");
+  await choice(kim, "Alex").selectOption("Licht und Bühnentechnik");
   await kim.getByText("Einzelne Rechte von Alex").click();
   await turn(row(kim, "Alex"), "Dateien herunterladen", true);
   await kim.getByText("Protokoll: wer wann").click();
@@ -226,21 +241,21 @@ scenario("Das Protokoll zeigt Ownern, wer was geändert hat", async (tools) => {
 
   // Offen bleibt es aktuell.
   await createRole(alex, "Licht", ["Projekte lesen"]);
-  await choice(alex, "Robin").selectOption("Rolle: Licht");
+  await choice(alex, "Robin").selectOption("Licht");
   const given = logLines(alex).filter({ hasText: "Alex hat den Zugriff von Robin geändert" });
   await given.getByText("Vorher: allgemeine Rechte").waitFor();
-  await given.getByText("Jetzt: Rolle „Licht“", { exact: true }).waitFor();
+  await given.getByText("Jetzt: allgemeine Rechte und Rolle „Licht“", { exact: true }).waitFor();
   assert.equal(await logLines(alex).count(), 5);
 
   // Auch ohne die Rolle steht noch da, wie sie hieß.
-  await choice(alex, "Robin").selectOption("Allgemeine Rechte");
+  await choice(alex, "Robin").selectOption("Keine Rolle");
   await row(alex, "Licht").getByText("Hat noch niemand").waitFor();
   await button(alex, "Löschen: Licht").click();
   await alex.getByRole("dialog").getByRole("button", { name: "Löschen" }).click();
   const deleted = logLines(alex).first();
   await deleted.getByText("Alex hat die Rolle „Licht“ gelöscht").waitFor();
   await deleted.getByText("Vorher: Projekte lesen").waitFor();
-  await logLines(alex).getByText("Vorher: Rolle „Licht“", { exact: true }).waitFor();
+  await logLines(alex).getByText("Vorher: allgemeine Rechte und Rolle „Licht“", { exact: true }).waitFor();
 
   // Wer kein Owner ist, bekommt es auch am Server vorbei an der Seite nicht.
   const project = new URL(alex.url()).hash.match(/[0-9a-f]{32}/)[0];

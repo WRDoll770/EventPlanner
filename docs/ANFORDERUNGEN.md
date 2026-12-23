@@ -81,6 +81,7 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 
 - **Nur Admins** vergeben und entziehen Rechte für den ganzen Server. Jedes Recht lässt sich einzeln an- und ausschalten.
 - **Projekt-Owner** vergeben und entziehen Rechte zum Lesen und Schreiben in ihrem Projekt, auch ohne Admin zu sein. Admins können das in jedem Projekt.
+- **Allgemeine Rechte gelten auch in jedem Projekt.** Dort kommen Rechte dazu. Weg fällt nur, was dort ausdrücklich verboten ist.
 - In einem Projekt lassen sich **Rollen** anlegen, die Rechte bündeln. Eine Person bekommt eine Rolle, auf Wunsch mit zusätzlichen oder ohne einzelne Rechte daraus, oder nur einzelne Rechte.
 - **Lesen und Schreiben sind in jedem Bereich getrennt:** Projekte, Dateien, Material, Wiki, Projekt-Chat und Direktnachrichten. Keins schließt das andere ein. Wer nur schreiben darf, sieht dort nichts, auch nicht die eigenen Einträge.
 - Dateien herunterzuladen ist ein eigenes Recht. Lesen heißt nur, sie in der App anzusehen.

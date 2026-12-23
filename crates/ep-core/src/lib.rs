@@ -60,7 +60,7 @@ pub use deleted::{DeletedContent, DeletedObject};
 pub use device_pass::{ChangeRejected, DevicePass, PassRejected, TempServerPc};
 pub use edit::RestoreError;
 pub use entry::{
-    Accepted, Confirmation, ContentOrigin, Entry, Known, NotAccepted, Place, Reach, Refusal, judge,
+    Accepted, Confirmation, ContentOrigin, Entry, Known, NotAccepted, Place, Refusal, judge,
     readmit,
 };
 pub use gdtf::{GdtfDetails, GdtfDetailsTooLong, GdtfFile, GdtfFixture, GdtfMode};

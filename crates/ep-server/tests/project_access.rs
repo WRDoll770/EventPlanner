@@ -161,6 +161,36 @@ async fn a_right_given_in_one_project_opens_only_that_one() {
     assert_eq!(fair.name, "Messe 2");
 }
 
+/// Was ein Admin allgemein ändert, wirkt sofort in jedem Projekt, auch neben einem
+/// Eintrag. Nur ein ausdrückliches Verbot bleibt.
+#[tokio::test]
+async fn general_rights_reach_every_project_unless_banned_there() {
+    let server = Server::start(&[]).await;
+    let _kim = with_projects(&server).await;
+    let alex = connected(&server, ALEX).await;
+    set(&server, GALA, Permission::ReadChat, true).await;
+    settle(&alex, &["Nachricht 1"]).await;
+    set(&server, FAIR, Permission::ReadChat, false).await;
+
+    let general = async |permission: Permission, enabled: bool| {
+        let body = json!({
+            "account": ALEX.to_string(),
+            "permission": permission.code(),
+            "enabled": enabled,
+        });
+        let answer = call(&server, KIM, "PUT", "/api/accounts/permission", body).await;
+        assert_eq!(answer.status, 204, "{}", answer.body);
+    };
+    general(Permission::ReadProjects, true).await;
+    settle(&alex, &["Gala", "Messe", "Nachricht 1"]).await;
+    general(Permission::ReadChat, true).await;
+    general(Permission::EditProjects, true).await;
+    write(&alex, GALA, "Gala 2").await;
+    settle(&alex, &["Gala 2", "Messe", "Nachricht 1"]).await;
+    general(Permission::ReadProjects, false).await;
+    settle(&alex, &["Nachricht 1"]).await;
+}
+
 #[tokio::test]
 async fn owners_manage_their_project_without_being_admin() {
     let server = Server::start(EDIT).await;
@@ -228,7 +258,7 @@ async fn owners_manage_their_project_without_being_admin() {
             json!({ "permission": "share_temporarily", "enabled": true }),
             403,
         ),
-        // Fehlt die Angabe, ist das kein „wie in der Rolle“.
+        // Fehlt die Angabe, ist das kein „nicht eigens eingestellt“.
         (
             format!("{GALA}/access/people/{ROBIN}/permission"),
             json!({ "permission": "read_chat" }),
@@ -276,10 +306,12 @@ async fn owners_manage_their_project_without_being_admin() {
             "is_blocked": false,
             "is_owner": false,
             "entry": { "role": role, "granted": ["read_chat"], "revoked": [] },
+            "general": [],
             "permissions": ["read_projects", "read_chat"],
         })
     );
     assert_eq!(find(ALEX)["is_owner"], true);
+    assert_eq!(count(&find(ALEX)["general"]), EDIT.len());
     assert_eq!(find(KIM)["is_admin"], true);
     assert_eq!(count(&find(KIM)["permissions"]), 9);
 
@@ -520,14 +552,21 @@ async fn log_shows_owners_who_changed_what() {
     assert_eq!(entries[0]["after"], Value::Null);
     assert!(entries[0]["changed_at"].as_u64().unwrap() > 1_700_000_000_000);
     assert_eq!(entries[1]["account"]["name"], "Alex");
-    // Rolle und Name von damals, obwohl es sie nicht mehr gibt.
+    // Rolle und Name von damals, obwohl es sie nicht mehr gibt. Was vorher einzeln
+    // erlaubt war, blieb mit der Rolle.
+    let others = Permission::IN_PROJECT.map(Permission::code);
+    let others: Vec<_> = others
+        .into_iter()
+        .filter(|code| *code != "read_projects")
+        .collect();
     let before = json!({
         "is_owner": true,
-        "entry": { "role": "Ton", "granted": [], "revoked": ["read_projects"] },
+        "entry": { "role": "Ton", "granted": others, "revoked": ["read_projects"] },
     });
     assert_eq!(entries[1]["before"], before);
     let after = json!({ "is_owner": true, "entry": null });
     assert_eq!(entries[1]["after"], after);
+    assert_eq!(entries[1]["replaced_general"], false);
 }
 
 #[tokio::test]

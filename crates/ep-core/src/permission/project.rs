@@ -1,8 +1,9 @@
 //! Rechte in einem einzelnen Projekt: Owner, Rollen und Einträge für Personen.
 //!
-//! Ein Eintrag ersetzt in seinem Projekt die allgemeinen Rechte der Person. Nur so
-//! kann ein Owner dort auch etwas entziehen, das sie sonst überall darf. Mit
-//! [`Person::within`] gelten danach dieselben Regeln wie überall.
+//! Die allgemeinen Rechte einer Person gelten in jedem Projekt. Rolle und Eintrag geben
+//! dort weitere dazu. Was der Eintrag ausdrücklich verbietet, darf sie in diesem Projekt
+//! nicht, egal woher sie es sonst hätte. Mit [`Person::within`] gelten danach dieselben
+//! Regeln wie überall.
 
 use std::{collections::BTreeMap, error::Error, fmt};
 
@@ -50,8 +51,7 @@ impl PermissionSet {
     }
 }
 
-/// Womit der Eintrag einer Person von ihrer Rolle abweicht. Ohne Rolle ist es alles,
-/// was sie darf.
+/// Was für eine Person in einem Projekt ausdrücklich eingestellt ist.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct Exceptions {
@@ -60,17 +60,18 @@ pub struct Exceptions {
 }
 
 impl Exceptions {
-    /// Zusätzlich zur Rolle erlaubt.
+    /// Ausdrücklich erlaubt.
     pub const fn granted(self) -> PermissionSet {
         self.granted
     }
 
-    /// Trotz der Rolle verboten.
+    /// Ausdrücklich verboten, auch wenn die Person es allgemein oder mit ihrer Rolle
+    /// dürfte.
     pub const fn revoked(self) -> PermissionSet {
         self.revoked
     }
 
-    /// `None` heißt: wie in der Rolle.
+    /// `None` heißt: nichts eingestellt.
     #[must_use]
     pub const fn with(self, permission: Permission, enabled: Option<bool>) -> Self {
         Self {
@@ -80,57 +81,27 @@ impl Exceptions {
                 .with(permission, matches!(enabled, Some(false))),
         }
     }
-
-    /// Was die Person mit einer Rolle, die `role` erlaubt, im Projekt darf.
-    pub const fn apply(self, role: PermissionSet) -> PermissionSet {
-        PermissionSet((role.0 | self.granted.0) & !self.revoked.0).in_project()
-    }
 }
 
 /// Der Eintrag einer Person in einem Projekt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProjectEntry {
     pub role: Option<Id>,
     pub exceptions: Exceptions,
 }
 
 impl ProjectEntry {
-    /// Ein Eintrag ohne Rolle, mit dem die Person genau `permissions` hat.
-    pub const fn without_role(permissions: PermissionSet) -> Self {
-        Self {
-            role: None,
-            exceptions: Exceptions {
-                granted: permissions.in_project(),
-                revoked: PermissionSet::EMPTY,
-            },
-        }
+    /// Steht nichts darin, braucht es ihn nicht.
+    pub fn is_empty(self) -> bool {
+        self == Self::default()
     }
 
-    /// Gibt der Person eine andere Rolle oder keine mehr. `current` ist, was sie vor
-    /// dem Wechsel darf.
-    ///
-    /// Ohne Rolle darf sie danach genau dasselbe wie vorher. Bekommt sie die erste,
-    /// zählt nur diese. Zwischen zwei Rollen bleiben die Abweichungen.
-    #[must_use]
-    pub fn with_role(self, role: Option<Id>, current: PermissionSet) -> Self {
-        match (self.role, role) {
-            (_, None) => Self::without_role(current),
-            (None, Some(_)) => Self {
-                role,
-                exceptions: Exceptions::default(),
-            },
-            (Some(_), Some(_)) => Self { role, ..self },
-        }
-    }
-
-    /// Schaltet ein einzelnes Recht. `None` heißt: wie in der Rolle.
-    #[must_use]
-    pub fn with_permission(self, permission: Permission, enabled: Option<bool>) -> Self {
-        // Ohne Rolle gibt es nichts, wovon ein Verbot abweichen könnte.
-        let enabled = enabled.filter(|enabled| *enabled || self.role.is_some());
-        Self {
-            exceptions: self.exceptions.with(permission, enabled),
-            ..self
+    /// Was daraus folgt, wenn die Rolle `role` erlaubt. Ohne Rolle ist das leer.
+    pub const fn access(self, is_owner: bool, role: PermissionSet) -> ProjectAccess {
+        ProjectAccess {
+            is_owner,
+            granted: PermissionSet(role.0 | self.exceptions.granted.0).in_project(),
+            revoked: self.exceptions.revoked.in_project(),
         }
     }
 }
@@ -140,27 +111,41 @@ impl ProjectEntry {
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct ProjectAccess {
     pub is_owner: bool,
-    /// Was ihr Eintrag erlaubt, siehe [`Exceptions::apply`]. Fehlt er, gelten die
-    /// allgemeinen Rechte.
-    pub entry: Option<PermissionSet>,
+    /// Kommt zu den allgemeinen Rechten dazu.
+    pub granted: PermissionSet,
+    /// Gilt hier nicht, egal woher es sonst käme.
+    pub revoked: PermissionSet,
 }
 
 impl ProjectAccess {
-    /// Kein Eintrag, es gelten die allgemeinen Rechte.
+    /// Es gelten nur die allgemeinen Rechte.
     pub const GENERAL: Self = Self {
         is_owner: false,
-        entry: None,
+        granted: PermissionSet::EMPTY,
+        revoked: PermissionSet::EMPTY,
     };
+
+    pub const OWNER: Self = Self {
+        is_owner: true,
+        ..Self::GENERAL
+    };
+
+    /// Genau diese Rechte, egal welche allgemeinen die Person hat. So merkt sich ein
+    /// Gerät, was der Server schon ausgerechnet hat.
+    pub const fn exactly(permissions: PermissionSet) -> Self {
+        Self {
+            is_owner: false,
+            granted: permissions.in_project(),
+            revoked: PermissionSet(Permission::IN_PROJECT_BITS & !permissions.0),
+        }
+    }
 
     /// Was jemand mit den allgemeinen Rechten `general` in dem Projekt darf.
     pub const fn permissions(self, general: PermissionSet) -> PermissionSet {
-        match self {
-            Self { is_owner: true, .. } => PermissionSet::ALL_IN_PROJECT,
-            Self {
-                entry: Some(entry), ..
-            } => entry.in_project(),
-            Self { entry: None, .. } => general.in_project(),
+        if self.is_owner {
+            return PermissionSet::ALL_IN_PROJECT;
         }
+        PermissionSet((general.0 | self.granted.0) & !self.revoked.0).in_project()
     }
 }
 
@@ -322,17 +307,15 @@ mod tests {
         Person::from_local_login(person(&[]).account(), &setup)
     }
 
-    fn entry(permissions: &[Permission]) -> ProjectAccess {
+    fn access(granted: &[Permission], revoked: &[Permission]) -> ProjectAccess {
         ProjectAccess {
             is_owner: false,
-            entry: Some(set(permissions)),
+            granted: set(granted),
+            revoked: set(revoked),
         }
     }
 
-    const OWNER: ProjectAccess = ProjectAccess {
-        is_owner: true,
-        entry: None,
-    };
+    const OWNER: ProjectAccess = ProjectAccess::OWNER;
 
     #[test]
     fn list_and_bits_name_the_same_permissions() {
@@ -344,10 +327,13 @@ mod tests {
 
     #[test]
     fn entry_gives_and_takes_only_in_its_project() {
-        let accesses: ProjectAccesses = [(HERE, entry(&[Permission::ReadChat]))]
-            .into_iter()
-            .collect();
-        let person = person(&[Permission::ReadProjects, Permission::ReadWiki]);
+        let here = access(&[Permission::ReadChat], &[Permission::ReadProjects]);
+        let accesses: ProjectAccesses = [(HERE, here)].into_iter().collect();
+        let person = person(&[
+            Permission::ReadProjects,
+            Permission::ReadFiles,
+            Permission::ReadWiki,
+        ]);
         let reads = |project: Id, area: Area| {
             let object = ObjectRef {
                 project,
@@ -358,6 +344,8 @@ mod tests {
         };
         assert!(reads(HERE, Area::ProjectChat));
         assert!(!reads(HERE, Area::Projects));
+        // Dazu steht nichts im Eintrag, also zählt das allgemeine Recht.
+        assert!(reads(HERE, Area::Files));
         assert!(reads(ELSEWHERE, Area::Projects));
         assert!(!reads(ELSEWHERE, Area::ProjectChat));
         // Was für den ganzen Server gilt, bleibt.
@@ -371,56 +359,48 @@ mod tests {
     }
 
     #[test]
-    fn exceptions_change_single_permissions_of_a_role() {
-        let role = set(&[Permission::ReadProjects, Permission::ReadFiles]);
-        let exceptions = Exceptions::default()
-            .with(Permission::ReadFiles, Some(false))
-            .with(Permission::ReadChat, Some(true));
-        let expected = set(&[Permission::ReadProjects, Permission::ReadChat]);
-        assert_eq!(exceptions.apply(role), expected);
+    fn a_ban_wins_over_general_rights_and_role() {
+        let (read, files) = (Permission::ReadProjects, Permission::ReadFiles);
+        let (chat, edit) = (Permission::ReadChat, Permission::EditProjects);
+        let role = set(&[read, files]);
+        let entry = ProjectEntry {
+            role: Some(Id::from_u128(3)),
+            exceptions: Exceptions::default()
+                .with(files, Some(false))
+                .with(edit, Some(false))
+                .with(chat, Some(true)),
+        };
+        let allowed = |general: &[Permission]| entry.access(false, role).permissions(set(general));
+        assert_eq!(allowed(&[]), set(&[read, chat]));
+        assert_eq!(allowed(&[edit, files]), set(&[read, chat]));
+        // Später allgemein erlaubt, gilt es auch hier.
+        let write = Permission::WriteChat;
+        assert_eq!(allowed(&[write]), set(&[read, chat, write]));
+        let owner = entry.access(true, role).permissions(set(&[]));
+        assert_eq!(owner, PermissionSet::ALL_IN_PROJECT);
 
-        let undone = exceptions
-            .with(Permission::ReadFiles, None)
-            .with(Permission::ReadChat, None);
+        let undone = [files, edit, chat]
+            .into_iter()
+            .fold(entry.exceptions, |rest, one| rest.with(one, None));
         assert_eq!(undone, Exceptions::default());
-        assert_eq!(undone.apply(role), role);
-    }
-
-    #[test]
-    fn changing_the_role_has_no_surprises() {
-        let (light, sound) = (Some(Id::from_u128(3)), Some(Id::from_u128(4)));
-        let general = set(&[Permission::ReadProjects, Permission::ReadWiki]);
-        let own = ProjectEntry::without_role(general);
-        let current = own.exceptions.apply(PermissionSet::EMPTY);
-        assert_eq!(current, set(&[Permission::ReadProjects]));
-
-        // Mit der ersten Rolle zählt nur sie.
-        let member = own.with_role(light, current);
-        assert_eq!(member.exceptions, Exceptions::default());
-
-        // Zwischen zwei Rollen bleibt, was jemand bewusst geschaltet hat.
-        let member = member
-            .with_permission(Permission::ReadChat, Some(false))
-            .with_role(sound, PermissionSet::EMPTY);
-        assert_eq!(member.role, sound);
-        let expected = set(&[Permission::ReadChat]);
-        assert_eq!(member.exceptions.revoked(), expected);
-
-        // Ohne Rolle bleibt, was die Person zuletzt durfte.
-        let role = set(&[Permission::ReadChat, Permission::ReadFiles]);
-        let last = member.with_role(None, member.exceptions.apply(role));
-        let expected = ProjectEntry::without_role(set(&[Permission::ReadFiles]));
-        assert_eq!(last, expected);
-        for enabled in [None, Some(false)] {
-            let nothing = last.with_permission(Permission::ReadFiles, enabled);
-            assert_eq!(nothing.exceptions, Exceptions::default());
-        }
+        assert!(!entry.is_empty() && ProjectEntry::default().is_empty());
     }
 
     #[test]
     fn server_wide_rights_never_come_from_a_project() {
-        let all: PermissionSet = Permission::ALL.into_iter().collect();
-        for access in [OWNER, entry(&Permission::ALL)] {
+        let everything = ProjectEntry {
+            role: None,
+            exceptions: Permission::ALL
+                .into_iter()
+                .fold(Exceptions::default(), |all, one| all.with(one, Some(true))),
+        };
+        let all = set(&Permission::ALL);
+        for access in [
+            OWNER,
+            everything.access(false, all),
+            ProjectAccess::exactly(all),
+            access(&Permission::ALL, &[]),
+        ] {
             let inside = person(&[]).within(access);
             assert_eq!(
                 inside.account().permissions(),
@@ -430,8 +410,9 @@ mod tests {
             let wiki = Object::WikiPage(HERE);
             assert!(inside.check(Permission::ReadWiki, wiki).is_err());
         }
-        let applied = Exceptions::default().apply(all);
-        assert_eq!(applied, PermissionSet::ALL_IN_PROJECT);
+        // Und dort lassen sie sich auch nicht nehmen.
+        let inside = person(&[Permission::ReadWiki]).within(access(&[], &Permission::ALL));
+        assert_eq!(inside, person(&[Permission::ReadWiki]));
     }
 
     #[test]
@@ -440,7 +421,11 @@ mod tests {
         let everything = person(&Permission::ALL);
         for (person, access, expected) in [
             (everything, general, Err(Denied::NotOwner)),
-            (everything, entry(&Permission::ALL), Err(Denied::NotOwner)),
+            (
+                everything,
+                access(&Permission::ALL, &[]),
+                Err(Denied::NotOwner),
+            ),
             (person(&[]), OWNER, Ok(())),
             (admin(), general, Ok(())),
         ] {

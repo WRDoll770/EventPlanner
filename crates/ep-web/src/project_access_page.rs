@@ -242,7 +242,7 @@ fn RoleRow(page: Page, id: Id) -> impl IntoView {
         let access = page.access.read();
         let people = access.iter().flat_map(|access| &access.people);
         people
-            .filter(|member| member.entry == Entry::Role(id))
+            .filter(|member| member.entry.role == Some(id))
             .count()
     });
     let open = move |dialog: fn(Role) -> RoleDialog| {
@@ -280,7 +280,7 @@ fn RoleRow(page: Page, id: Id) -> impl IntoView {
             </div>
             <details>
                 <summary>{move || format!("Rechte der Rolle „{}“", name.get())}</summary>
-                <Rights permissions differs=|_| false is_busy=page.is_busy on_change />
+                <Rights permissions mark=|_| None is_busy=page.is_busy on_change />
             </details>
         </li>
     }
@@ -330,9 +330,9 @@ fn People(page: Page) -> impl IntoView {
         <section class="project-access">
             <div class="head"><h2>"Personen"</h2></div>
             <p class="soft">
-                "Gib einer Person eine Rolle oder einzelne Rechte. Zu einer Rolle kannst du "
-                "Rechte dazugeben oder wegnehmen, nur für diese Person. Solange du nichts "
-                "einstellst, gelten ihre allgemeinen Rechte. Die vergibt ein Admin."
+                "Was eine Person allgemein darf, darf sie auch hier. Das vergibt ein Admin. Mit "
+                "einer Rolle oder einzelnen Rechten darf sie in diesem Projekt mehr. Nimmst du "
+                "ihr ein Recht weg, ist es nur hier verboten."
             </p>
             <Show when=move || !has_owner.get()>
                 <p class="rights-hint">
@@ -417,7 +417,7 @@ fn MemberRow(page: Page, id: Id) -> impl IntoView {
                 <OwnerSwitch page id is_owner name />
             </Show>
             <Show when=move || !is_admin.get() && !is_owner.get()>
-                <EntryChoice page id member name />
+                <RoleChoice page id member name />
                 <MemberRights page id member name permissions />
             </Show>
         </li>
@@ -448,39 +448,15 @@ fn OwnerSwitch(page: Page, id: Id, is_owner: Memo<bool>, name: Memo<String>) -> 
     }
 }
 
-const GENERAL: &str = "allgemein";
-const SINGLE: &str = "einzeln";
-
-fn entry_value(entry: Entry) -> String {
-    match entry {
-        Entry::General => GENERAL.to_owned(),
-        Entry::Single => SINGLE.to_owned(),
-        Entry::Role(role) => role.to_string(),
-    }
-}
-
-fn read_entry(value: &str) -> Option<Entry> {
-    match value {
-        GENERAL => Some(Entry::General),
-        SINGLE => Some(Entry::Single),
-        role => role.parse().ok().map(Entry::Role),
-    }
-}
-
-/// Wählt, woher die Rechte einer Person kommen.
+/// Gibt einer Person eine Rolle oder keine.
 #[component]
-fn EntryChoice(
+fn RoleChoice(
     page: Page,
     id: Id,
     member: Memo<Option<Member>>,
     name: Memo<String>,
 ) -> impl IntoView {
-    let entry = Memo::new(move |_| {
-        let member = member.read();
-        member
-            .as_ref()
-            .map_or(Entry::General, |member| member.entry)
-    });
+    let held = Memo::new(move |_| member.read().as_ref().and_then(|member| member.entry.role));
     let roles = Memo::new(move |_| {
         let access = page.access.read();
         let roles = access.iter().flat_map(|access| &access.roles);
@@ -488,37 +464,36 @@ fn EntryChoice(
             .map(|role| (role.id, role.name.clone()))
             .collect::<Vec<_>>()
     });
+    // Ein leerer Wert steht für keine Rolle.
+    let value = |role: Option<Id>| role.map(|role| role.to_string()).unwrap_or_default();
     let on_change = move |event: ev::Event| {
         let select: web_sys::HtmlSelectElement = event_target(&event);
-        let Some(chosen) = read_entry(&select.value()) else {
-            return;
-        };
-        let before = entry_value(entry.get_untracked());
-        let change = project_access::change_entry(page.project, id, chosen);
+        let before = value(held.get_untracked());
+        let chosen = select.value().parse().ok();
+        let change = project_access::change_member_role(page.project, id, chosen);
         page.change(change, move || select.set_value(&before));
     };
     let options = move || {
-        let chosen = entry.get();
-        let option = |entry: Entry, text: String| {
+        let held = held.get();
+        let option = |role: Option<Id>, text: String| {
             view! {
-                <option value=entry_value(entry) selected=entry == chosen>
+                <option value=value(role) selected=role == held>
                     {text}
                 </option>
             }
         };
-        let fixed = [
-            option(Entry::General, "Allgemeine Rechte".to_owned()),
-            option(Entry::Single, "Einzelne Rechte".to_owned()),
-        ];
         let roles = roles.get().into_iter();
-        let roles = roles.map(|(role, name)| option(Entry::Role(role), format!("Rolle: {name}")));
-        (fixed, roles.collect::<Vec<_>>())
+        let roles = roles.map(|(role, name)| option(Some(role), name));
+        (
+            option(None, "Keine Rolle".to_owned()),
+            roles.collect::<Vec<_>>(),
+        )
     };
     view! {
         <label class="access-choice">
-            <span>"Rechte kommen von"</span>
+            <span>"Rolle"</span>
             <select
-                aria-label=move || format!("Rechte von {}", name.get())
+                aria-label=move || format!("Rolle von {}", name.get())
                 on:change=on_change
             >
                 {options}
@@ -527,7 +502,7 @@ fn EntryChoice(
     }
 }
 
-/// Einzelne Rechte, mit einer Rolle als Abweichungen davon.
+/// Was eine Person hier darf. Was davon eigens eingestellt ist, steht dabei.
 #[component]
 fn MemberRights(
     page: Page,
@@ -536,53 +511,67 @@ fn MemberRights(
     name: Memo<String>,
     permissions: Memo<PermissionSet>,
 ) -> impl IntoView {
-    // Die Rechte der Rolle, falls die Person eine hat.
-    let role = Memo::new(move |_| {
+    let entry = Memo::new(move |_| {
         let member = member.read();
-        let Entry::Role(role) = member.as_ref()?.entry else {
-            return None;
-        };
-        let access = page.access.read();
-        let mut roles = access.iter().flat_map(|access| &access.roles);
-        roles.find(|other| other.id == role).cloned()
+        member
+            .as_ref()
+            .map(|member| member.entry)
+            .unwrap_or_default()
     });
-    let differs = move |permission| {
-        role.read().as_ref().is_some_and(|role| {
-            role.permissions.contains(permission) != permissions.read().contains(permission)
+    // Dürfte sie es, wenn dafür nichts eigens eingestellt wäre?
+    let is_inherited = move |permission| {
+        let member = member.read_untracked();
+        let access = page.access.read_untracked();
+        let mut roles = access.iter().flat_map(|access| &access.roles);
+        member.as_ref().is_some_and(|member| {
+            let role = roles.find(|role| Some(role.id) == member.entry.role);
+            member.general.contains(permission)
+                || role.is_some_and(|role| role.permissions.contains(permission))
         })
     };
     let on_change = Callback::new(move |(permission, input): Switched| {
         let enabled = input.checked();
-        let is_as_in_role = role.with_untracked(|role| {
-            let role = role.as_ref();
-            role.is_some_and(|role| role.permissions.contains(permission) == enabled)
-        });
-        let wanted = (!is_as_in_role).then_some(enabled);
+        let wanted = (is_inherited(permission) != enabled).then_some(enabled);
         let change = project_access::change_permission(page.project, id, permission, wanted);
         page.change(change, move || input.set_checked(!enabled));
     });
-    let hint = move || match (
-        role.get(),
-        member.read().as_ref().map(|member| member.entry),
-    ) {
-        (Some(role), _) => format!(
-            "Ohne Abweichung gilt, was in der Rolle „{}“ steht. Abweichungen gelten nur für diese \
-             Person und bleiben, wenn sich die Rolle ändert.",
-            role.name
-        ),
-        (None, Some(Entry::General)) => {
-            "Sobald du hier etwas änderst, gelten in diesem Projekt nur noch diese Rechte und \
-             nicht mehr die allgemeinen."
-                .to_owned()
-        }
-        _ => "Diese Rechte gelten nur in diesem Projekt.".to_owned(),
-    };
+    let mark = move |permission| own_setting(entry.get(), permission);
+    let reset = move |_| page.change(project_access::reset_member(page.project, id), || ());
     view! {
         <details>
             <summary>{move || format!("Einzelne Rechte von {}", name.get())}</summary>
-            <p class="soft">{hint}</p>
-            <Rights permissions differs is_busy=page.is_busy on_change />
+            <p class="soft">
+                "Ein Haken heißt: Das darf die Person hier. Änderungen gelten nur in diesem "
+                "Projekt. „Hier verboten“ bleibt auch dann, wenn die Person es allgemein oder "
+                "mit ihrer Rolle darf."
+            </p>
+            <Rights permissions mark is_busy=page.is_busy on_change />
+            <Show when=move || entry.get() != Entry::default()>
+                <button
+                    class="button"
+                    aria-label=move || format!("Zurücksetzen: {}", name.get())
+                    aria-describedby=format!("reset-{id}")
+                    on:click=reset
+                >
+                    "Zurücksetzen"
+                </button>
+                <p class="soft" id=format!("reset-{id}")>
+                    "Danach hat die Person hier keine Rolle mehr, und es gelten nur ihre "
+                    "allgemeinen Rechte."
+                </p>
+            </Show>
         </details>
+    }
+}
+
+/// Was für die Person eigens eingestellt ist, in zwei Wörtern.
+fn own_setting(entry: Entry, permission: Permission) -> Option<&'static str> {
+    if entry.revoked.contains(permission) {
+        Some("hier verboten")
+    } else if entry.granted.contains(permission) {
+        Some("hier erlaubt")
+    } else {
+        None
     }
 }
 
@@ -593,8 +582,8 @@ type Switched = (Permission, web_sys::HtmlInputElement);
 #[component]
 fn Rights(
     permissions: Memo<PermissionSet>,
-    /// Weicht das Recht von der Rolle ab?
-    differs: impl Fn(Permission) -> bool + Copy + Send + Sync + 'static,
+    /// Hinweis neben dem Haken.
+    mark: impl Fn(Permission) -> Option<&'static str> + Copy + Send + Sync + 'static,
     is_busy: RwSignal<bool>,
     on_change: Callback<Switched>,
 ) -> impl IntoView {
@@ -603,8 +592,10 @@ fn Rights(
             <input
                 type="checkbox"
                 aria-label=move || {
-                    let suffix = if differs(permission) { ", weicht von der Rolle ab" } else { "" };
-                    format!("{permission}{suffix}")
+                    match mark(permission) {
+                        Some(mark) => format!("{permission}, {mark}"),
+                        None => permission.to_string(),
+                    }
                 }
                 prop:checked=move || permissions.read().contains(permission)
                 aria-busy=move || is_busy.get().to_string()
@@ -613,17 +604,17 @@ fn Rights(
         }
     };
     // Für Screenreader steht es schon am Haken.
-    let mark = move |permission: Permission| {
-        view! {
-            <Show when=move || differs(permission)>
-                <span class="differs" aria-hidden="true">"abweichend"</span>
-            </Show>
+    let note = move |permission: Permission| {
+        move || {
+            mark(permission).map(|mark| {
+                view! { <span class="differs" aria-hidden="true">{mark}</span> }
+            })
         }
     };
     let cell = move |permission: Permission| {
         view! {
             <td>
-                <label>{switch(permission)}{mark(permission)}</label>
+                <label>{switch(permission)}{note(permission)}</label>
             </td>
         }
     };
@@ -643,7 +634,7 @@ fn Rights(
                 <span class="row-text">
                     <b>{permission.to_string()}</b>
                     <span>{hint}</span>
-                    {mark(permission)}
+                    {note(permission)}
                 </span>
             </label>
         }
@@ -756,7 +747,7 @@ fn DeleteDialog(page: Page, role: Role) -> impl IntoView {
                 Err(error) => {
                     sending.try_set(false);
                     let text = format!(
-                        "{} Gib den Personen zuerst eine andere Rolle oder einzelne Rechte.",
+                        "{} Gib den Personen zuerst eine andere Rolle oder keine.",
                         error.text()
                     );
                     problem.try_set(Some(text));
@@ -797,11 +788,16 @@ mod tests {
     }
 
     #[test]
-    fn choice_survives_the_form() {
-        for entry in [Entry::General, Entry::Single, Entry::Role(Id::from_u128(7))] {
-            assert_eq!(read_entry(&entry_value(entry)), Some(entry));
-        }
-        assert_eq!(read_entry(""), None);
+    fn only_own_settings_are_marked() {
+        let entry = Entry {
+            role: Some(Id::from_u128(7)),
+            granted: [Permission::ReadChat].into_iter().collect(),
+            revoked: [Permission::ReadFiles].into_iter().collect(),
+        };
+        let mark = |permission| own_setting(entry, permission);
+        assert_eq!(mark(Permission::ReadChat), Some("hier erlaubt"));
+        assert_eq!(mark(Permission::ReadFiles), Some("hier verboten"));
+        assert_eq!(mark(Permission::ReadProjects), None);
     }
 
     #[test]
