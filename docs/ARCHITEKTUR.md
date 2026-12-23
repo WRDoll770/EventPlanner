@@ -126,7 +126,7 @@ Beide Fassungen bleiben gespeichert, mindestens solange die Frage offen ist.
 Entschieden am 22.12.2026:
 
 - **E11:** Neben den Fassungen gibt es „Beide behalten“. Die zweite Fassung wird eine eigene Datei.
-- **E12:** Löscht jemand eine Datei, die jemand anderes gleichzeitig ändert, und niemand mit dem Recht ist beteiligt, bleibt sie gelöscht. Sie liegt mit der späteren Änderung unter „Gelöschtes“ wie in einem Papierkorb und lässt sich wiederherstellen. Wer sie geändert hat, bekommt nach dem Abgleich eine Benachrichtigung.
+- **E12:** Löscht jemand eine Datei, die jemand anderes gleichzeitig ändert, und niemand mit dem Recht ist beteiligt, bleibt sie gelöscht. Sie liegt mit der späteren Änderung unter „Gelöschtes“ wie in einem Papierkorb und lässt sich wiederherstellen. Wer sie geändert hat, bekommt nach dem Abgleich eine Benachrichtigung. Der Hinweis steht oben in der App, bis die Person „Wiederherstellen“ oder „Verstanden“ wählt oder jemand anderes die Datei zurückholt. „Verstanden“ ist eine Änderung am gelöschten Objekt, die von der Löschung weiß. Dadurch gilt es ohne eigene Schnittstelle auf allen Geräten der Person, auch ohne Netz. Die Regel steht in `crates/ep-core/src/conflict/unseen_deletion.rs` und gilt für alle Objekte.
 - **Wer entscheidet:** Nur Admins und Personen mit dem Recht „Konflikte entscheiden“. Schreibrecht an der Datei reicht nicht.
 - **E13:** Personen mit diesem Recht entscheiden nur über Dateien, die sie sehen dürfen. Admins entscheiden über alle. Jede Datei wird einzeln entschieden, deshalb können mehrere Personen die Konflikte eines Abgleichs lösen. Ist an einem Konflikt niemand beteiligt, der über diese Datei entscheiden darf, gilt die neueste Fassung, bei einer Löschung E12.
 

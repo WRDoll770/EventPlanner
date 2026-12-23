@@ -11,6 +11,7 @@ use crate::{
     conflict_page::ConflictPage,
     delete_dialog::DeleteDialog,
     deleted_list::DeletedList,
+    deleted_meanwhile::DeletedMeanwhileHint,
     dmx::DmxDialogs,
     field_history::HistoryDialog,
     files::{AccessDialog, EntryDialog, FileDialog, FolderDialog},
@@ -90,6 +91,7 @@ pub fn App() -> impl IntoView {
                 <ConnectionHint />
                 <TempServerHint route />
                 <RefusedHint />
+                <DeletedMeanwhileHint />
                 <ProtectionHint />
                 <BackupHint />
                 {move || match shown.get() {

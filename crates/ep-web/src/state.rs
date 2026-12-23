@@ -11,6 +11,7 @@ use crate::{
     chat::{self, Chat},
     conflict_cards::{Card, Open, Refusal, cards, open_scopes, refusals},
     deleted_list::DeletedRow,
+    deleted_meanwhile::DeletedMeanwhile,
     desktop,
     dmx::DmxDialog,
     files::{FileDialog, Uploads},
@@ -104,6 +105,8 @@ pub struct AppState {
     /// Eigene Änderungen, die der Hauptserver abgelehnt hat.
     pub refused: Memo<Vec<RefusedGroup>>,
     pub deleted: Memo<Vec<DeletedRow>>,
+    /// Was jemand gelöscht hat, während die Person es ohne davon zu wissen änderte.
+    pub deleted_meanwhile: Memo<Vec<DeletedMeanwhile>>,
     /// Kennung dieses Browsers, um eigene Löschungen zu erkennen.
     pub device: Memo<Option<Id>>,
     /// Wer diesen Browser benutzt, und die Namen der anderen.
@@ -184,6 +187,12 @@ impl AppState {
             deleted: Memo::new(move |_| {
                 data.with(|data| match data {
                     Data::Ready(snapshot) => DeletedRow::all(&snapshot.current),
+                    _ => Vec::new(),
+                })
+            }),
+            deleted_meanwhile: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => DeletedMeanwhile::all(snapshot),
                     _ => Vec::new(),
                 })
             }),
