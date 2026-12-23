@@ -15,6 +15,7 @@ mod file_access;
 mod file_error;
 mod file_shares;
 mod files;
+mod local_address;
 mod oidc_settings;
 mod schema;
 mod server_copy;

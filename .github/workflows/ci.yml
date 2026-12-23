@@ -4,9 +4,16 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Von Hand für jeden Branch, zum Beispiel um ihn vorher auf macOS zu prüfen.
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+# Ein neuer Stand im selben Pull Request bricht die Prüfung des alten ab.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -31,7 +38,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Macs sind bei GitHub knapp. Darum prüft macOS erst nach dem Merge.
+        os: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '["ubuntu-latest", "windows-latest"]'
+          || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
