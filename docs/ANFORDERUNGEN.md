@@ -6,6 +6,7 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 
 - Ein Server auf Docker-Basis, dazu eine Website und Apps für Mac, Windows und Linux. Alles in Rust.
 - Es gibt bis zu zwei Hauptserver. Alle nutzen Server 1. Fällt er aus, übernimmt Server 2 von selbst. Ist Server 1 zurück, gleichen sich beide ab, und alle nutzen wieder Server 1.
+- Ein neuer Server lässt sich beim Einrichten als zweiter verwenden: Einmalcode und Adresse von Server 1 eingeben, dort bestätigt ein Admin. Danach tauschen beide ihre Schlüssel aus und sprechen nur über HTTPS.
 - Die Website läuft auf beiden Hauptservern. Solange Server 1 erreichbar ist, leitet Server 2 alles an ihn weiter.
 - Welcher Server der erste und welcher der zweite ist, stellen nur Admins ein, und zwar auf der Website. Die Apps kennen beide Adressen.
 - Jede App funktioniert auch allein ohne Server.

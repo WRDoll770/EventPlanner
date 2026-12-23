@@ -240,8 +240,20 @@ pub fn FileView(node: FileNode) -> impl IntoView {
             </Show>
             <div class="actions">
                 {move || {
-                    let (node, name) = (node.clone(), name.clone());
-                    may_download.get().then(|| view! { <Download node name is_ready /> })
+                    let name = name.clone();
+                    may_download
+                        .get()
+                        .then(|| {
+                            view! {
+                                <Download
+                                    file=object
+                                    version=None
+                                    label=name.clone()
+                                    name
+                                    is_ready
+                                />
+                            }
+                        })
                 }}
                 <button type="button" class="button primary" on:click=move |_| close()>
                     "Schließen"

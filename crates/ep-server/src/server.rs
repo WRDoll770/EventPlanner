@@ -17,14 +17,15 @@ use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 use tracing::{error, info, warn};
 
 use crate::{
+    app_updates,
     auth::{self, Auth, OidcSettings, SetupCode},
     backup::{self, BackupStatus},
     caldav, chat_state,
     error::ApiError,
     files::{self, Uploads},
     main_servers::{
-        self, Copier, Deputy, Gate, ListedWebsite, Receiving, answer_preflight, distribute,
-        is_preflight, through_gate,
+        self, Copier, Deputy, Gate, Joining, ListedWebsite, Receiving, Requests, answer_preflight,
+        distribute, is_preflight, through_gate,
     },
     project_access,
     push::{self, Push, PushServices},
@@ -49,6 +50,10 @@ pub struct AppState {
     pub temp_shares: Arc<TempShares>,
     pub push: Arc<Push>,
     pub deputy: Arc<Deputy>,
+    /// Neue Server, die hier Server 2 werden möchten.
+    pub requests: Arc<Requests>,
+    /// Bei welchem Server dieser hier selbst angefragt hat.
+    pub joining: Arc<Joining>,
     /// Wer etwas speichern will, muss hier hindurch.
     pub gate: Arc<Gate>,
     /// Springt dieser Server gerade ein? Dann gehört dieser Zustand zum
@@ -126,6 +131,7 @@ pub fn endpoints() -> Vec<Endpoint> {
     endpoints.push(backup::endpoint());
     endpoints.extend(backup::drive_endpoints());
     endpoints.push(version::endpoint());
+    endpoints.extend(app_updates::endpoints());
     endpoints.push(chat_state::endpoint());
     endpoints.extend(push::endpoints());
     endpoints.extend(temp_share::endpoints());
@@ -157,6 +163,8 @@ pub fn router(
         temp_shares: Arc::default(),
         push: Arc::new(Push::new(push_services)),
         deputy,
+        requests: Arc::default(),
+        joining: Arc::default(),
         gate: Arc::new(Gate::open()),
         provisional_after: None,
     };

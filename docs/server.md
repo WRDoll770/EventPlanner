@@ -36,11 +36,13 @@ docker build --build-arg EP_COMMIT=$(git rev-parse HEAD) --tag event-planner-ser
 
 Der Server nennt Version und Commit bei jedem Start im Protokoll. App und Website zeigen unten in der Seitenleiste ihre eigene Version. Ein Klick darauf zeigt daneben die Version des verbundenen Servers und kopiert beides für Fehlerberichte.
 
+Damit sich auch die Desktop-Apps von diesem Server aktualisieren, brauchst du ihre Pakete, siehe [APP-UPDATES.md](APP-UPDATES.md).
+
 Der Server nennt seine Version nur Angemeldeten. Die Dateien der Website kann aber jeder laden, der die Adresse erreicht, und in ihnen steht der Commit der Website.
 
 ## Einrichten
 
-Soll der Server nur die Kopie eines anderen werden, richte ihn nicht ein und lies [ZWEITER-SERVER.md](ZWEITER-SERVER.md).
+Soll der Server der zweite zu einem vorhandenen werden, wähl auf der Seite „Server einrichten“ stattdessen „Als zweiten Server verwenden“, siehe [ZWEITER-SERVER.md](ZWEITER-SERVER.md#verbinden).
 
 Beim ersten Start legst du den einen lokalen Admin an. Dafür brauchst du den Einmalcode aus dem Protokoll. So kann niemand Fremdes einen frisch gestarteten Server übernehmen.
 
@@ -69,6 +71,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `POST /api/session/handover/accept` | `code` | alle | löst ihn einmal und höchstens 60 Sekunden lang ein und setzt das Cookie derselben Sitzung |
 | `PUT /api/password` | `current_password`, `new_password` | Angemeldete | ändert das eigene Passwort und meldet alle anderen Geräte ab |
 | `GET /api/version` | | Angemeldete | zeigt Version und Commit des Servers (`version`, `commit`). `commit` ist `null`, wenn er beim Bauen nicht bekannt war |
+| `GET /api/app-update` | | Angemeldete | zeigt das [Update der Desktop-App](APP-UPDATES.md), das der Server anbietet |
 | `GET /api/people` | | Angemeldete | zeigt Kennung und Namen aller Konten und ob sie gesperrt (`is_blocked`) oder gelöscht (`is_deleted`) sind, aber keine Rechte |
 | `POST /api/accounts` | `name`, `password`, auf Wunsch `is_temporary` | Admin | legt ein Konto ohne Rechte an |
 | `GET /api/accounts` | | Admin | zeigt alle Konten, siehe [Nutzer verwalten](#nutzer-verwalten) |
@@ -123,6 +126,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `DELETE /api/local-address` | | Admin | entfernt sie |
 | `GET /api/main-servers` | | Admin | zeigt beide Hauptserver und den Stand der Kopie, siehe [ZWEITER-SERVER.md](ZWEITER-SERVER.md) |
 | `POST /api/main-servers/second` | `address`, `code`, `own_address` | Admin | verbindet einen neuen Server als Server 2 |
+| `POST /api/main-servers/requests`, auch `/accept` und `/decline`, `POST /api/setup/second` | | siehe dort | ein neuer Server [bittet darum, Server 2 zu werden](ZWEITER-SERVER.md#verbinden) |
 | `DELETE /api/main-servers/second` | | Admin, auf Server 1 | [trennt Server 2](ZWEITER-SERVER.md#trennen) |
 | `POST /api/main-servers/second/reconnect` | `address` | Admin | findet Server 2 [nach einem alten Backup](ZWEITER-SERVER.md#nach-einem-backup-aus-der-zeit-vor-dem-verbinden) wieder |
 | `POST /api/main-servers/swap` | | Admin, auf Server 1 | [tauscht die Rollen](ZWEITER-SERVER.md#rollen-ändern) |

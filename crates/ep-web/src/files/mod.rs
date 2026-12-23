@@ -58,7 +58,7 @@ fn path_to(files: &ProjectFiles, folder: Id) -> Vec<&FileNode> {
 }
 
 /// Warum das Hoch- und Herunterladen gerade nicht geht.
-fn obstacle(connection: Connection, is_provisional: bool) -> Option<&'static str> {
+pub fn obstacle(connection: Connection, is_provisional: bool) -> Option<&'static str> {
     match connection {
         Connection::Online if is_provisional => Some(
             "Hochladen geht erst wieder, wenn Server 1 zurück ist. Herunterladen, ordnen und \
@@ -371,7 +371,13 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
             </div>
             <div class="row-actions">
                 <ViewButton node=node.clone() name=name.clone() is_ready />
-                <Download node=node.clone() name=name.clone() is_ready />
+                <Download
+                    file=object
+                    version=None
+                    name=name.clone()
+                    label=name.clone()
+                    is_ready
+                />
                 <Show when=move || may_write.get()>
                     <Picker
                         label="Neue Fassung"
@@ -440,11 +446,19 @@ fn EditButton(node: FileNode, name: String) -> impl IntoView {
 }
 
 #[component]
-pub fn Download(node: FileNode, name: String, is_ready: Memo<bool>) -> impl IntoView {
+pub fn Download(
+    file: ObjectRef,
+    /// Ohne Angabe die Fassung, die gerade gilt.
+    version: Option<Id>,
+    /// Unter diesem Namen landet sie bei den Downloads.
+    name: String,
+    /// Was ein Vorleseprogramm dazu sagt.
+    label: String,
+    #[prop(into)] is_ready: Signal<bool>,
+) -> impl IntoView {
     let state = app_state();
-    let object = node.object;
-    let label = format!("Herunterladen: {name}");
-    let may_download = may_in(object.project, Permission::DownloadFiles);
+    let label = format!("Herunterladen: {label}");
+    let may_download = may_in(file.project, Permission::DownloadFiles);
     let is_saving = RwSignal::new(false);
     let save = {
         let name = name.clone();
@@ -452,7 +466,7 @@ pub fn Download(node: FileNode, name: String, is_ready: Memo<bool>) -> impl Into
             let name = name.clone();
             is_saving.set(true);
             spawn_local(async move {
-                match app::save_file(object, &name).await {
+                match app::save_file(file, version, &name).await {
                     Ok(saved) => {
                         state.notify(format!("„{saved}“ liegt jetzt bei deinen Downloads."));
                     }
@@ -468,7 +482,7 @@ pub fn Download(node: FileNode, name: String, is_ready: Memo<bool>) -> impl Into
             ().into_any()
         } else if is_ready.get() && !is_desktop_app() {
             view! {
-                <a class="button" aria-label=label href=file_url(object) download=name>
+                <a class="button" aria-label=label href=file_url(file, version) download=name>
                     "Herunterladen"
                 </a>
             }

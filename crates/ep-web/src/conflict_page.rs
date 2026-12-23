@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
 
-use ep_core::{Choice, Id, ObjectRef, Scope};
+use ep_core::{Choice, FileField, Id, ObjectRef, Scope};
 use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{
     conflict_cards::{Candidate, Card, Question, Refusal, Verdict, rejected_text, verdicts},
     field_history::HistoryButton,
+    file_conflict::has_versions,
     format::count,
     labels::time_text,
+    route::Route,
     state::{AppState, Data, app_state},
 };
 
@@ -282,7 +284,21 @@ fn QuestionView(
     selection: RwSignal<BTreeMap<Id, Id>>,
     #[prop(into)] can_select: Signal<bool>,
 ) -> impl IntoView {
+    let state = app_state();
     let conflict = question.conflict;
+    let is_deletion = question.scope == Scope::Deletion;
+    let is_content = question.scope == Scope::Field(FileField::Content.of_file());
+    let versions = move || {
+        let route = Route::FileConflict(object.project, object.object);
+        let label = if is_content {
+            "Fassungen vergleichen"
+        } else {
+            "Fassung ansehen"
+        };
+        // Geht es nur um den Namen, gibt es keine Fassungen.
+        let is_shown = is_content || (is_deletion && has_versions(state, object));
+        is_shown.then(|| view! { <a class="button" href=route.to_string()>{label}</a> })
+    };
     let history = match question.scope {
         Scope::Field(field) => Some(view! { <HistoryButton object field /> }),
         Scope::Deletion => None,
@@ -313,6 +329,7 @@ fn QuestionView(
         <fieldset class="question">
             <legend>{question.label}</legend>
             <div class="options">{options}</div>
+            {versions}
             {history}
         </fieldset>
     }
@@ -334,7 +351,7 @@ fn OptionText(option: Candidate) -> impl IntoView {
     }
 }
 
-async fn decide(state: AppState, choices: &[Choice], object: ObjectRef) -> Result<(), String> {
+pub async fn decide(state: AppState, choices: &[Choice], object: ObjectRef) -> Result<(), String> {
     match state.decide(choices).await {
         Ok(Ok(())) => {
             let cards = state.conflicts.get_untracked();

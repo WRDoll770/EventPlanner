@@ -1,9 +1,11 @@
+use ep_core::FileNode;
 use ep_web_store::is_desktop_app;
 use leptos::{ev, html, prelude::*};
 
 use crate::{
     access::{ChooseServer, ConnectionHint},
     account_page::AccountPage,
+    app_update::{AppUpdateDialog, AppUpdateHint},
     backup_hint::BackupHint,
     backups_page::BackupsPage,
     browser::current_route,
@@ -14,6 +16,7 @@ use crate::{
     deleted_meanwhile::DeletedMeanwhileHint,
     dmx::DmxDialogs,
     field_history::HistoryDialog,
+    file_conflict::FileConflictPage,
     file_view::FileView,
     files::{AccessDialog, EntryDialog, FileDialog, FolderDialog},
     format::count,
@@ -135,6 +138,9 @@ pub fn App() -> impl IntoView {
                         Route::WikiPage(id) => view! { <WikiPageView id /> }.into_any(),
                         Route::WikiHistory(id) => view! { <WikiHistory id /> }.into_any(),
                         Route::Conflicts => view! { <ConflictPage /> }.into_any(),
+                        Route::FileConflict(project, file) => {
+                            view! { <FileConflictPage file=FileNode::object(project, file) /> }.into_any()
+                        }
                         Route::Deleted => view! { <DeletedList /> }.into_any(),
                         Route::Share => view! { <SharePage /> }.into_any(),
                         Route::People => view! { <PeoplePage /> }.into_any(),
@@ -184,6 +190,7 @@ pub fn App() -> impl IntoView {
             }
             Dialog::SignOut => view! { <SignOutDialog /> }.into_any(),
             Dialog::HandOver => view! { <HandOverDialog /> }.into_any(),
+            Dialog::AppUpdate => view! { <AppUpdateDialog /> }.into_any(),
             Dialog::Delete(deletion) => view! { <DeleteDialog deletion /> }.into_any(),
         })}
         <CloseQuestion />
@@ -201,7 +208,7 @@ enum Shown {
 #[component]
 fn SideBar(route: RwSignal<Route>) -> impl IntoView {
     let state = app_state();
-    let on_conflicts = move || route.get() == Route::Conflicts;
+    let on_conflicts = move || matches!(route.get(), Route::Conflicts | Route::FileConflict(..));
     let open = Memo::new(move |_| state.conflicts.read().len() + state.refusals.read().len());
     // Meistens gibt es nichts zu klären, dann fehlt auch der Menüpunkt.
     let shows_conflicts = Memo::new(move |_| open.get() > 0 || on_conflicts());
@@ -343,6 +350,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
             </nav>
             <StorageStatus />
             <ThemeChoice />
+            <AppUpdateHint />
             <VersionLink route />
         </header>
     }
