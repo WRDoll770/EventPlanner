@@ -1,12 +1,12 @@
 //! Was der Abgleich dauerhaft speichert: Bestätigungen, Entscheidungen,
 //! Ablehnungen und Schlüssel.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use ep_core::{
-    Accepted, Area, Change, ChatMessage, ChatTarget, Confirmation, Decision, Decisions, Entry,
-    History, Id, Known, NotAccepted, ObjectRef, Place, Project, ProjectAccess, Refusal, Signature,
-    Term, Timestamp, is_file_change, readmit,
+    Accepted, Area, Change, ChatMessage, ChatTarget, Confirmation, ContentOrigin, Decision,
+    Decisions, Entry, History, Id, Known, NotAccepted, ObjectRef, Place, Project, ProjectAccess,
+    Refusal, Signature, Term, Timestamp, is_file_change, plugin_contents, readmit,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -886,10 +886,20 @@ async fn accept_one(
         .history
         .object_changes(entry.object())
         .any(is_file_change);
+    // Wer die Bilder anders ordnet, muss die der anderen nicht noch einmal hochladen.
+    let known_to_plugin: HashSet<_> = object
+        .history
+        .object_changes(entry.object())
+        .flat_map(plugin_contents)
+        .collect();
     let mut contents = Vec::new();
     if let Entry::Change(change) = entry {
         for content in contents_of(change) {
-            contents.push(content_origin(connection, entry.author(), content).await?);
+            contents.push(if known_to_plugin.contains(&content) {
+                ContentOrigin::Own
+            } else {
+                content_origin(connection, entry.author(), content).await?
+            });
         }
     }
     let access = match entry.project(&object.history) {
@@ -899,6 +909,9 @@ async fn accept_one(
     let known = Known {
         contents: &contents,
         access,
+        // Dafür müsste die Datenbank warten, bis die Datei gelesen ist. Der Aufrufer
+        // prüft das vorher.
+        is_genuine: false,
         is_shared: is_file && is_shared_with(connection, entry.object(), entry.author()).await?,
         is_recipient_deleted: is_recipient_deleted(connection, entry).await?,
         history: &object.history,

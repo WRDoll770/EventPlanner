@@ -219,6 +219,11 @@ async fn owners_manage_their_project_without_being_admin() {
             403,
         ),
         (
+            format!("{GALA}/access/people/{ROBIN}/permission"),
+            json!({ "permission": "read_gdtf", "enabled": true }),
+            403,
+        ),
+        (
             format!("{GALA}/access/roles/{role}/permission"),
             json!({ "permission": "share_temporarily", "enabled": true }),
             403,

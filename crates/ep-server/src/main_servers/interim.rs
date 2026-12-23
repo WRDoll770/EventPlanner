@@ -1,13 +1,13 @@
 //! Was Server 2 annimmt, solange er einspringt, und wie es zu Server 1 kommt.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Mutex, PoisonError},
 };
 
 use axum::Router;
 use ep_core::{Accepted, Entry, Id, Known, NotAccepted, Permission, Person, Place, Refusal, Term};
-use ep_store::{InterimAccounts, Store, StoreError};
+use ep_store::{FileStore, InterimAccounts, Store, StoreError};
 use ep_sync::{
     BadSignature, PublicKey, Receipt, SecretKey, SignedEntry, Standing, limits, peer::InterimEntry,
 };
@@ -15,6 +15,7 @@ use tracing::{info, warn};
 
 use crate::{
     auth::{OidcSettings, now, owns_new_projects, people},
+    files::{genuine_files, is_genuine},
     server::AppState,
 };
 
@@ -165,6 +166,7 @@ impl From<BadSignature> for TakeError {
 /// steht es noch im Postausgang, und dort erfährt die Person den Grund.
 pub async fn take_back(
     store: &Store,
+    files: &FileStore,
     oidc: &OidcSettings,
     key: &SecretKey,
     term: Term,
@@ -182,7 +184,26 @@ pub async fn take_back(
     }
     if !entries.is_empty() {
         let people = people(store, oidc).await?;
-        let judge = |entry: Entry, known: Known<'_>| judge(&people, entry, known);
+        let all: Vec<_> = entries.iter().map(|entry| &entry.signed.entry).collect();
+        // Ein Fehler darf das Übernehmen nicht aufhalten. Abgelehntes schickt das Gerät
+        // selbst noch einmal.
+        let genuine = genuine_files(store, files, &all)
+            .await
+            .unwrap_or_else(|error| {
+                warn!(?error, "Hochgeladene Dateien lassen sich nicht prüfen");
+                HashSet::new()
+            });
+        let judge = |entry: Entry, known: Known<'_>| {
+            let is_genuine = is_genuine(&genuine, &entry);
+            judge(
+                &people,
+                entry,
+                Known {
+                    is_genuine,
+                    ..known
+                },
+            )
+        };
         let owns = |author| owns_new_projects(&people, author);
         let sign = |accepted: &Accepted, signature: &_, place: Place| {
             Receipt::sign(key, Standing::Final, accepted, signature, place)

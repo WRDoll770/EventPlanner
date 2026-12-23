@@ -275,7 +275,7 @@ fn PersonRow(id: Id, people: People) -> impl IntoView {
 }
 
 /// Rechte, die es nicht in jedem Bereich zum Lesen und Schreiben gibt.
-const FURTHER: [(Permission, &str); 4] = [
+const FURTHER: [(Permission, &str); 6] = [
     (
         Permission::DownloadFiles,
         "Dateien speichern, auch aus dem Chat. Ohne dieses Recht lässt sich nur ansehen, was die \
@@ -286,6 +286,14 @@ const FURTHER: [(Permission, &str); 4] = [
         Permission::ViewAllFiles,
         "Auch Dateien, die nicht für die Person freigegeben sind. Wirkt nur zusammen mit \
          „Dateien lesen“.",
+    ),
+    (
+        Permission::DeleteGdtf,
+        "Dateien aus der gemeinsamen GDTF-Ablage nehmen. Sie lassen sich wiederherstellen.",
+    ),
+    (
+        Permission::DeletePlugins,
+        "Plugins oder einzelne Versionen löschen. Sie lassen sich wiederherstellen.",
     ),
     (
         Permission::ResolveConflicts,

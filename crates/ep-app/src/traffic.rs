@@ -88,7 +88,7 @@ impl Traffic {
         self.splice_files(device, server, false).await;
     }
 
-    /// Ebenso für Dateien aus Projekten und Chat. Hier machen auch die Platz, die vom
+    /// Ebenso für Dateien aus Projekten, Chat und GDTF-Ablage. Hier machen auch die Platz, die vom
     /// Hauptserver kommen.
     pub async fn splice_small_files(&self, device: impl Line, server: impl Line) {
         self.splice_files(device, server, true).await;

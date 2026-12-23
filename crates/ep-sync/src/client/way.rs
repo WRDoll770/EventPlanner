@@ -5,18 +5,20 @@
 //! zwischen diesem Gerät und dem Hauptserver. Wer dazwischen liegt, kann deshalb
 //! nichts lesen, und bei jeder Veränderung bricht die Verbindung ab.
 
-use std::{collections::BTreeMap, io, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, io, pin::Pin, sync::Arc, time::Duration};
 
 use ep_core::Id;
 
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, copy, split},
-    net::{TcpSocket, TcpStream, lookup_host},
     sync::watch,
     time::timeout,
 };
 
-use super::address::Address;
+use super::{
+    address::Address,
+    dial::{dial, dial_with_buffer},
+};
 
 /// Eine Leitung, auf der Bytes in beide Richtungen laufen.
 pub trait Line: AsyncRead + AsyncWrite + Send + Unpin {}
@@ -50,7 +52,7 @@ impl Way for Direct {
     fn open<'a>(&'a self, server: &'a str) -> Opening<'a> {
         Box::pin(async move {
             let address = Address::parse(server).map_err(io::Error::other)?;
-            let stream = TcpStream::connect(address.host_and_port()).await?;
+            let stream = dial(address.host_and_port()).await?;
             stream.set_nodelay(true)?;
             Ok(Box::new(stream) as Box<dyn Line>)
         })
@@ -59,14 +61,9 @@ impl Way for Direct {
     fn open_for_files<'a>(&'a self, server: &'a str) -> Opening<'a> {
         Box::pin(async move {
             let address = Address::parse(server).map_err(io::Error::other)?;
-            let mut last_error = io::ErrorKind::HostUnreachable.into();
-            for address in lookup_host(address.host_and_port()).await? {
-                match connect_for_files(address).await {
-                    Ok(stream) => return Ok(Box::new(stream) as Box<dyn Line>),
-                    Err(error) => last_error = error,
-                }
-            }
-            Err(last_error)
+            let stream = dial_with_buffer(address.host_and_port(), WAITING_FILES).await?;
+            stream.set_nodelay(true)?;
+            Ok(Box::new(stream) as Box<dyn Line>)
         })
     }
 }
@@ -74,20 +71,6 @@ impl Way for Direct {
 /// So viel wartet bei [`Way::open_for_files`] höchstens im System auf das Netz. Bei 2
 /// Mbit/s ist das nach einer Sekunde weg.
 const WAITING_FILES: u32 = 256 * 1024;
-
-async fn connect_for_files(address: SocketAddr) -> io::Result<TcpStream> {
-    let socket = if address.is_ipv4() {
-        TcpSocket::new_v4()?
-    } else {
-        TcpSocket::new_v6()?
-    };
-    socket.set_send_buffer_size(WAITING_FILES)?;
-    // Ebenso beim Herunterladen: Mehr schickt der Server nicht voraus.
-    socket.set_recv_buffer_size(WAITING_FILES)?;
-    let stream = socket.connect(address).await?;
-    stream.set_nodelay(true)?;
-    Ok(stream)
-}
 
 /// Der Umweg über ein anderes Gerät. `None`, solange es keinen gibt.
 pub type Detour = watch::Receiver<Option<Arc<dyn Way>>>;

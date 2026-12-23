@@ -1,5 +1,8 @@
 use super::*;
-use crate::{FileContent, FileName, FileNode, Project, StockItem, StockUnit, UnitDraft};
+use crate::{
+    FileContent, FileName, FileNode, GdtfDetails, GdtfFile, Project, StockItem, StockUnit,
+    UnitDraft,
+};
 
 /// Wer die Löschung gerade gemeldet bekommt und welche.
 fn told(device: &Device) -> Vec<(Id, Id)> {
@@ -212,6 +215,8 @@ fn only_what_has_a_place_is_told() {
         write(&mut first, file, action);
     }
     write(&mut first, lamp, title("Lampe"));
+    let details = GdtfDetails::new("", "Beispiel", "Spot 1", "", []).unwrap();
+    let spot = GdtfFile::object(content);
     for action in draft.check().unwrap().create(id(52)) {
         write(&mut first, unit, action);
     }
@@ -237,6 +242,16 @@ fn only_what_has_a_place_is_told() {
     assert_eq!(objects(&first), []);
     write(&mut first, project, Action::Restore);
     assert_eq!(objects(&first), [file]);
+
+    // Beide laden dieselbe Datei in die GDTF-Ablage, die zu keinem Projekt gehört.
+    for device in [&mut first, &mut second] {
+        for action in GdtfFile::add(&device.history, content, &details) {
+            write(device, spot, action);
+        }
+    }
+    write(&mut first, spot, Action::Delete);
+    second.send(&mut first);
+    assert_eq!(objects(&first), [spot, file]);
 }
 
 #[test]

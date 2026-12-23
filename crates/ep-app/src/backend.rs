@@ -985,6 +985,7 @@ impl Shared {
             network: Arc::clone(&self.network),
             detour,
             small_files,
+            http: self.http.clone(),
             times: self.times,
             website: self.website.clone(),
             shares: sharing.shares.at_temp_server(),

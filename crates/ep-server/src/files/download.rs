@@ -277,7 +277,7 @@ async fn download_model(
     send_content(&state, model.content, answer, &headers).await
 }
 
-async fn send_content(
+pub async fn send_content(
     state: &AppState,
     content: FileContent,
     answer: HeaderMap,

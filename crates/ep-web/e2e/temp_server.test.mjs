@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 
-import { DIST, OTHER_HOST, assertFitsPhone, button, createAccount, createProject, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { DIST, OTHER_HOST, assertFitsPhone, button, createAccount, createProject, heading, nav, openProject, policyFor, scenario, serveApp, setUp, signIn } from "./browser.mjs";
 import { photo } from "./media.mjs";
 
 const KIM = `${"0".repeat(31)}7`;
@@ -282,7 +282,7 @@ scenario("Wer Internet hat, wird gefragt und kann das Weiterleiten beenden", asy
   const page = await openApp(anotherBrowser, { bridge: "offered" });
   const menu = page.getByRole("link", { name: "Temporärer Server", exact: true });
   await page.getByText("Das verbraucht Datenvolumen.").waitFor();
-  await page.getByText("Auch Dateien aus Projekten und Chat bis 10 MB gehen darüber.").waitFor();
+  await page.getByText("Auch Dateien aus Projekten, Chat und GDTF-Ablage bis 10 MB gehen darüber.").waitFor();
   await assertFitsPhone(page);
   await page.evaluate(() => { window.fails = "Du bist nicht angemeldet."; });
   await button(page, "Erlauben").click();
@@ -347,9 +347,9 @@ scenario("Die Anzeige sagt, über wen man den Hauptserver erreicht", async ({ an
   await page.locator(".storage b", { hasText: "Über ein anderes Gerät verbunden" }).waitFor();
   await page.getByText("Du erreichst den Hauptserver über das Gerät von Alex.").click();
   await page.getByText("wartet auf eigenes Internet").waitFor();
-  await page.getByText("Dateien aus Projekten und Chat warten.").waitFor();
+  await page.getByText("Dateien aus Projekten, Chat und GDTF-Ablage warten.").waitFor();
   await change(page, { file_limit: 10_000_000 });
-  await page.getByText("Dateien aus Projekten und Chat gehen bis 10 MB darüber, größere warten.").waitFor();
+  await page.getByText("Dateien aus Projekten, Chat und GDTF-Ablage gehen bis 10 MB darüber, größere warten.").waitFor();
   // Dass erst der Hauptserver bestätigt, stimmt hier nicht mehr.
   assert.equal(await page.getByText("Du arbeitest über den temporären Server").count(), 0);
   await assertFitsPhone(page);
@@ -547,7 +547,7 @@ async function servePc() {
         let content = await readFile(new URL(name, DIST));
         if (name === "index.html") content = String(content).replace("<head>", '<head><meta name="temporary-server" content="">');
         const type = { html: "text/html", js: "text/javascript", wasm: "application/wasm", css: "text/css" }[name.split(".").pop()];
-        response.writeHead(200, { "content-type": type ?? "application/octet-stream" }).end(content);
+        response.writeHead(200, { "content-type": type ?? "application/octet-stream", ...(await policyFor(name, { onlyOwn: true })) }).end(content);
       } catch {
         response.writeHead(404).end();
       }

@@ -1852,6 +1852,7 @@ dependencies = [
  "blake3",
  "ep-core",
  "ep-discovery",
+ "ep-gdtf",
  "ep-json",
  "ep-planner",
  "ep-server",
@@ -1859,6 +1860,7 @@ dependencies = [
  "ep-store",
  "ep-sync",
  "ep-version",
+ "ep-web-policy",
  "futures-util",
  "getrandom 0.4.4",
  "if-addrs",
@@ -1885,6 +1887,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "zip",
 ]
 
 [[package]]
@@ -1970,10 +1973,12 @@ dependencies = [
  "ep-calendar",
  "ep-core",
  "ep-discovery",
+ "ep-gdtf",
  "ep-share-relay",
  "ep-store",
  "ep-sync",
  "ep-version",
+ "ep-web-policy",
  "futures-util",
  "getrandom 0.4.4",
  "humantime",
@@ -2002,6 +2007,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "zip",
 ]
 
 [[package]]
@@ -2073,6 +2079,7 @@ dependencies = [
  "ep-calendar",
  "ep-compare",
  "ep-core",
+ "ep-gdtf",
  "ep-json",
  "ep-planner",
  "ep-sync",
@@ -2089,6 +2096,14 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "ep-web-policy"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]

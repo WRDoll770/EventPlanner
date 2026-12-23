@@ -13,6 +13,7 @@ use crate::{
         push::{self, Saved},
     },
     notification::{Permission, has, service_worker},
+    push_test::PushTest,
     session::{Connection, Session, use_session},
     state::app_state,
 };
@@ -298,6 +299,8 @@ pub fn PushSwitch(
             "Bei geschlossener Website",
         )
     };
+    let is_on = Memo::new(move |_| status.get() == Some(Status::On));
+    let forget = move |()| status.set(Some(Status::Off));
     view! {
         <Show when=move || is_only_switch && !is_visible() && !is_online.get()>
             <p class="soft">"Benachrichtigungen einschalten geht nur mit Verbindung zum Server."</p>
@@ -306,6 +309,7 @@ pub fn PushSwitch(
             <section class="push" aria-label=label>
                 <h2>{title}</h2>
                 {content}
+                <PushTest is_on is_off=Signal::derive(is_off) on_forgotten=forget />
                 {move || problem.get().map(|text| view! { <p role="alert">{text}</p> })}
                 {for_admins}
             </section>

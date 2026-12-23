@@ -268,7 +268,7 @@ fn Cost() -> impl IntoView {
     view! {
         <p>
             "Das verbraucht Datenvolumen. Achte darauf, wenn du über ein Handy oder einen mobilen "
-            "Router verbunden bist. Auch Dateien aus Projekten und Chat bis "
+            "Router verbunden bist. Auch Dateien aus Projekten, Chat und GDTF-Ablage bis "
             {megabytes_limit(LARGEST_BRIDGED_FILE)}
             " gehen darüber. Kurz geteilte Dateien nur, wenn du jedes Mal zustimmst."
         </p>
@@ -280,10 +280,10 @@ fn Through(name: String) -> impl IntoView {
     let session = use_session();
     let files = move || match session.file_limit.get() {
         Some(limit) => format!(
-            "Dateien aus Projekten und Chat gehen bis {} darüber, größere warten.",
+            "Dateien aus Projekten, Chat und GDTF-Ablage gehen bis {} darüber, größere warten.",
             megabytes_limit(limit)
         ),
-        None => "Dateien aus Projekten und Chat warten.".to_owned(),
+        None => "Dateien aus Projekten, Chat und GDTF-Ablage warten.".to_owned(),
     };
     view! {
         <details class="warning">

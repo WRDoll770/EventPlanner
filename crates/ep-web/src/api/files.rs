@@ -1,7 +1,7 @@
 //! Inhalte von Dateien hoch- und herunterladen. Den Ablauf beschreibt
 //! `docs/server.md`.
 
-use ep_core::{FileContent, Id, ObjectRef};
+use ep_core::{FileContent, GdtfFile, Id, ObjectRef};
 use ep_web_store::{StoreError, app, is_desktop_app};
 use js_sys::{ArrayBuffer, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
@@ -97,6 +97,10 @@ fn read_progress(answer: &JsValue) -> Result<Progress, ApiError> {
 
 fn file_path(file: ObjectRef, version: Option<Id>) -> String {
     let ObjectRef { project, object } = file;
+    if GdtfFile::is_in_library(file) {
+        // Dort ist jede Datei genau eine Fassung.
+        return format!("api/gdtf/content?file={object}");
+    }
     let path = format!("api/files/content?project={project}&entry={object}");
     match version {
         // Mit der Zeitzone steht im Dateinamen dieselbe Uhrzeit wie auf der Seite.
@@ -108,9 +112,9 @@ fn file_path(file: ObjectRef, version: Option<Id>) -> String {
     }
 }
 
-/// Hier lädt der Browser eine Datei aus einem Projekt herunter. Ohne `version` ist es
-/// die Fassung, die gerade gilt. Die Adresse stimmt nur, solange die Seite mit
-/// demselben Hauptserver arbeitet.
+/// Hier lädt der Browser eine Datei aus einem Projekt oder der GDTF-Ablage herunter.
+/// Ohne `version` ist es die Fassung, die gerade gilt. Die Adresse stimmt nur, solange
+/// die Seite mit demselben Hauptserver arbeitet.
 pub fn file_url(file: ObjectRef, version: Option<Id>) -> String {
     let path = file_path(file, version);
     servers::url(servers::current().as_deref(), &path)

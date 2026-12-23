@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use common::TestServer;
+use common::{TestServer, browse_through, start_provider_behind};
 use ep_app::{AppError, Backend, LocalNetwork, OwnNetwork, WebFile, WebFiles};
 use ep_core::{
     Action, Field, Id, JoinState, Permission, PermissionSet, Person, Project, SwitchTimes, Value,
@@ -27,6 +27,7 @@ use ep_json::{
 };
 use ep_store::Store;
 use ep_sync::client::Way;
+use ep_web_policy::{Servers, content_security_policy};
 use serde_json::{Value as Json, json};
 use tempfile::TempDir;
 use tokio::{runtime::Runtime, task::JoinSet};
@@ -99,7 +100,10 @@ async fn open(folder: &TempDir, cable: &Cable, times: SwitchTimes) -> Backend {
     let website = WebFiles::new(|path| {
         let (content, kind) = match path {
             "style.css" => ("b {}", "text/css"),
-            _ => ("<html><head></head></html>", "text/html"),
+            _ => (
+                "<html><head><script>start()</script></head></html>",
+                "text/html",
+            ),
         };
         Some(WebFile {
             content: content.into(),
@@ -754,7 +758,16 @@ impl Visitor {
             assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
             self.cookie = Some(cookie.split(';').next().unwrap().to_owned());
         }
-        (response.status().as_u16(), response.text().await.unwrap())
+        let policy = response.headers()["content-security-policy"].clone();
+        let (status, text) = (response.status().as_u16(), response.text().await.unwrap());
+        // Nur das Skript aus der Startseite darf laufen, auch mit der Markierung darin.
+        let page = if text.contains("<head>") { &text } else { "" };
+        assert_eq!(policy, content_security_policy(page, Servers::Own));
+        assert_eq!(
+            policy.to_str().unwrap().contains("'sha256-"),
+            !page.is_empty()
+        );
+        (status, text)
     }
 
     /// Fragt an und liefert den Code, den der Browser zeigt.

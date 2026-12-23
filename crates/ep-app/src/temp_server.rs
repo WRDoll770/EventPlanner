@@ -42,7 +42,7 @@ use ep_sync::{
         trusted_servers,
     },
     join::{Answer, Purpose, TunnelId},
-    lan::{BridgeOrder, BridgeReport, WishAnswer, WishOf},
+    lan::{BridgeOrder, BridgeReport, Wish, WishAnswer, WishOf},
 };
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -57,6 +57,7 @@ use crate::{
     guest_shares::GuestShares,
     lan_website::{self, Room},
     saved::write_private,
+    server::Http,
     traffic::Traffic,
     workspace::local_time,
 };
@@ -130,6 +131,7 @@ pub struct Setup {
     pub detour: watch::Sender<Option<Arc<dyn Way>>>,
     /// Ebenso der Umweg für kleine Dateien, solange es ihn gibt.
     pub small_files: watch::Sender<Option<Arc<dyn Way>>>,
+    pub http: Http,
     pub times: SwitchTimes,
     /// Bekommen Browser, solange dieser PC der temporäre Server ist.
     pub website: WebFiles,
@@ -180,6 +182,7 @@ impl TempServer {
             network: setup.network,
             detour: setup.detour,
             small_files: setup.small_files,
+            http: setup.http,
             helping: Arc::clone(&helping),
             traffic: Arc::clone(&traffic),
             pc_seen_at: AtomicU64::new(0),
@@ -676,6 +679,7 @@ struct Runner {
     network: Arc<dyn LocalNetwork>,
     detour: watch::Sender<Option<Arc<dyn Way>>>,
     small_files: watch::Sender<Option<Arc<dyn Way>>>,
+    http: Http,
     helping: Arc<watch::Sender<Helping>>,
     traffic: Arc<Traffic>,
     /// Wann dieses Gerät den PC zuletzt gesehen hat, nach der eigenen Uhr. Die läuft
@@ -1263,20 +1267,10 @@ impl Runner {
         self.forget_old_answer();
         let at_pc = AtPc { runner: self };
         self.set_nearness(Nearness::Connected);
-        let (sender, outgoing) = mpsc::channel(TALK_AHEAD);
-        // Absagen gehen direkt dorthin, sonst könnte der PC beliebig viele anhäufen.
-        let failures = sender.clone();
+        let (reports, outgoing) = mpsc::channel(TALK_AHEAD);
         // Beides läuft in derselben Aufgabe. Wartete sie hier auf Platz, ginge auch nichts
         // mehr hinaus.
-        let (reports, mut waiting) = mpsc::unbounded_channel();
-        let mut reporting = std::pin::pin!(async move {
-            while let Some(report) = waiting.recv().await {
-                if sender.send(report).await.is_err() {
-                    break;
-                }
-            }
-            std::future::pending::<()>().await;
-        });
+        let mut unsent = Unsent::default();
         let (incoming, mut orders) = mpsc::channel(TALK_AHEAD);
         let talk = BridgeTalk { outgoing, incoming };
         let mut main_server = self.main_server.clone();
@@ -1317,12 +1311,12 @@ impl Runner {
                 (helping.allowed == Some(true), helping.answers())
             };
             if answers != new_answers {
-                let _ = reports.send(BridgeReport::Answers(new_answers.clone()));
+                unsent.answers = Some(new_answers.clone());
                 answers = new_answers;
             }
             let is_ready = reaches_server && may_carry;
             if told.is_some_and(|told| told != is_ready) {
-                let _ = reports.send(BridgeReport::Ready(is_ready));
+                unsent.is_ready = Some(is_ready);
                 told = Some(is_ready);
                 if !is_ready {
                     carrying.abort_all();
@@ -1330,7 +1324,11 @@ impl Runner {
             }
             tokio::select! {
                 _ = &mut following => return,
-                () = &mut reporting => {}
+                Ok(place) = reports.reserve(), if !unsent.is_empty() => {
+                    if let Some(report) = unsent.next() {
+                        place.send(report);
+                    }
+                }
                 _ = look_at_traffic.tick() => {
                     let bytes = self.traffic.file_bytes();
                     self.helping.send_if_modified(|helping| {
@@ -1342,7 +1340,7 @@ impl Runner {
                 new = self.shares.wishes_changed(wishes.as_deref().unwrap_or_default()),
                     if wishes.is_some() =>
                 {
-                    let _ = reports.send(BridgeReport::Wishes(new.clone()));
+                    unsent.wishes = Some(new.clone());
                     wishes = Some(new);
                 }
                 () = sleep_until(leave_at.unwrap_or_else(Instant::now)), if leave_at.is_some() => return,
@@ -1366,23 +1364,11 @@ impl Runner {
                         // Er hat vielleicht vergessen, was die Person schon gesagt hat.
                         answers.clear();
                     }
-                    BridgeOrder::Open { tunnel, server } => {
-                        let carry = self.carry(to_pc.clone(), tunnel, server, Cargo::Sync, None);
-                        carry_or_refuse(&mut carrying, &failures, tunnel, is_ready, carry);
-                    }
-                    BridgeOrder::OpenForFiles { tunnel, server } => {
-                        let to_pc = to_pc.clone();
-                        let carry = self.carry(to_pc, tunnel, server, Cargo::SmallFiles, None);
-                        carry_or_refuse(&mut carrying, &failures, tunnel, is_ready, carry);
-                    }
-                    BridgeOrder::OpenToShare {
-                        tunnel,
-                        server,
-                        device,
-                    } => {
-                        let to_pc = to_pc.clone();
-                        let carry = self.carry(to_pc, tunnel, server, Cargo::Shares, Some(device));
-                        carry_or_refuse(&mut carrying, &failures, tunnel, is_ready, carry);
+                    order @ (BridgeOrder::Open { tunnel, .. }
+                    | BridgeOrder::OpenToShare { tunnel, .. }
+                    | BridgeOrder::OpenForFiles { tunnel, .. }) => {
+                        let carry = self.carry(to_pc.clone(), order);
+                        carry_or_refuse(&mut carrying, &reports, tunnel, is_ready, carry);
                     }
                 },
                 Some(_) = carrying.join_next() => {}
@@ -1398,20 +1384,24 @@ impl Runner {
     }
 
     /// Führt einen Auftrag der Brücke aus, bis die Leitung endet oder die Person ihn nicht
-    /// mehr erlaubt. Bei Tempshares ist `device` das Gerät, das teilt. Liefert `false`,
-    /// wenn es nicht ging.
-    fn carry(
-        &self,
-        to_pc: ToPc,
-        tunnel: TunnelId,
-        server: String,
-        cargo: Cargo,
-        device: Option<Id>,
-    ) -> impl Future<Output = bool> + Send + use<> {
+    /// mehr erlaubt. Liefert, ob es überhaupt ging.
+    fn carry(&self, to_pc: ToPc, order: BridgeOrder) -> impl Future<Output = bool> + Send + use<> {
         let direct = self.network.way();
         let traffic = Arc::clone(&self.traffic);
         let mut helping = self.helping.subscribe();
         async move {
+            let (tunnel, server, cargo, device) = match order {
+                BridgeOrder::Open { tunnel, server } => (tunnel, server, Cargo::Sync, None),
+                BridgeOrder::OpenForFiles { tunnel, server } => {
+                    (tunnel, server, Cargo::SmallFiles, None)
+                }
+                BridgeOrder::OpenToShare {
+                    tunnel,
+                    server,
+                    device,
+                } => (tunnel, server, Cargo::Shares, Some(device)),
+                _ => return false,
+            };
             let is_allowed =
                 |helping: &Helping| device.is_none_or(|device| helping.online.allows(device));
             if !is_allowed(&helping.borrow()) {
@@ -1437,6 +1427,29 @@ impl Runner {
         if is_new {
             (self.on_change)(false);
         }
+    }
+}
+
+/// Meldungen an den PC, für die noch kein Platz war. Von jeder Art zählt nur die neueste,
+/// damit sich nichts anstaut, wenn er sie nicht abholt.
+#[derive(Default)]
+struct Unsent {
+    is_ready: Option<bool>,
+    wishes: Option<Vec<Wish>>,
+    answers: Option<Vec<WishAnswer>>,
+}
+
+impl Unsent {
+    fn is_empty(&self) -> bool {
+        self.is_ready.is_none() && self.wishes.is_none() && self.answers.is_none()
+    }
+
+    /// Antworten zuletzt, denn der PC nimmt sie nur von einer Brücke an, die bereit ist.
+    fn next(&mut self) -> Option<BridgeReport> {
+        let is_ready = self.is_ready.take().map(BridgeReport::Ready);
+        is_ready
+            .or_else(|| self.wishes.take().map(BridgeReport::Wishes))
+            .or_else(|| self.answers.take().map(BridgeReport::Answers))
     }
 }
 
@@ -1633,6 +1646,29 @@ mod tests {
             assert!(!switches_within(&mut main, false, 1_000 * SECOND).await);
             assert!(switches_within(&mut main, true, 61 * SECOND).await);
         }
+    }
+
+    #[test]
+    fn only_the_newest_report_of_each_kind_waits() {
+        let answer = |allowed| WishAnswer {
+            id: Id::from_u128(1),
+            allowed,
+        };
+        let mut unsent = Unsent::default();
+        assert!(unsent.is_empty() && unsent.next().is_none());
+        for allowed in [true, false] {
+            unsent.answers = Some(vec![answer(allowed)]);
+            unsent.wishes = Some(Vec::new());
+            unsent.is_ready = Some(allowed);
+        }
+        let sent: Vec<_> = std::iter::from_fn(|| unsent.next()).collect();
+        let expected = [
+            BridgeReport::Ready(false),
+            BridgeReport::Wishes(Vec::new()),
+            BridgeReport::Answers(vec![answer(false)]),
+        ];
+        assert_eq!(sent, expected);
+        assert!(unsent.is_empty());
     }
 
     #[tokio::test]

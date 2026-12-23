@@ -1,4 +1,4 @@
-//! Lädt Dateien ins Projekt hoch, eine nach der anderen. Die Liste gilt für alle
+//! Lädt Dateien ins Projekt oder in die GDTF-Ablage hoch, eine nach der anderen. Die Liste gilt für alle
 //! Seiten, damit es beim Wechseln weitergeht.
 //!
 //! In den Verlauf kommt eine Datei erst, wenn ihr Inhalt beim Server ist. Wird die
@@ -8,9 +8,10 @@
 use std::time::Duration;
 
 use ep_core::{
-    Action, FileContent, FileName, FileNode, History, Id, NodeKind, ObjectRef, Project,
-    ProjectFiles, UpdateError,
+    Action, FileContent, FileName, FileNode, GdtfDetails, GdtfFile, History, Id, NodeKind,
+    ObjectRef, Project, ProjectFiles, UpdateError,
 };
+use ep_gdtf::GdtfError;
 use ep_web_store::{StoreError, new_id};
 use futures_util::future::{AbortHandle, abortable};
 use leptos::{
@@ -24,7 +25,7 @@ use crate::{
     api::ApiError,
     browser::sleep,
     session::{self, Session},
-    state::{AppState, on},
+    state::{AppState, Data, on},
     transfer::{self, TransferError},
 };
 
@@ -39,6 +40,8 @@ pub enum Goal {
     New(Option<Id>),
     /// Eine neue Fassung dieser Datei, so wie die Person sie gesehen hat.
     Version(FileNode),
+    /// Eine Datei der GDTF-Ablage. Wozu sie gehört, steht in ihr selbst.
+    Gdtf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +57,10 @@ pub enum Status {
     /// Die Datei, die eine neue Fassung bekommen sollte, ist gelöscht.
     Gone,
     Failed(String),
+    /// Keine gültige GDTF-Datei. Noch einmal versuchen hilft nicht.
+    Invalid(String),
+    /// Diese GDTF-Datei liegt schon in der Ablage, bei diesem Gerät.
+    AlreadyThere(String),
 }
 
 /// Eine ausgewählte Datei. Die Angaben ändern sich einzeln, damit die Zeile und mit
@@ -63,13 +70,16 @@ pub enum Status {
 pub struct Upload {
     /// Kennung, die eine neue Datei bekommt.
     pub id: Id,
-    pub project: Id,
+    /// `None` bei der GDTF-Ablage.
+    pub project: Option<Id>,
     pub name: FileName,
     pub data: web_sys::File,
     pub goal: ArcRwSignal<Goal>,
     pub status: ArcRwSignal<Status>,
     /// Berechnet, sobald sie zum ersten Mal an der Reihe war.
     content: ArcStoredValue<Option<FileContent>>,
+    /// Was in einer geprüften GDTF-Datei steht.
+    details: ArcStoredValue<Option<GdtfDetails>>,
 }
 
 impl Upload {
@@ -160,7 +170,7 @@ impl Uploads {
             let status = same_name.map_or(Status::Waiting, |node| {
                 Status::NameTaken(Box::new(node.clone()))
             });
-            self.push(state, project, data, Goal::New(folder), status);
+            self.push(state, Some(project), data, Goal::New(folder), status);
         }
         self.go_on(state, session);
     }
@@ -173,11 +183,32 @@ impl Uploads {
         data: web_sys::File,
     ) {
         let project = node.object.project;
-        self.push(state, project, data, Goal::Version(node), Status::Waiting);
+        self.push(
+            state,
+            Some(project),
+            data,
+            Goal::Version(node),
+            Status::Waiting,
+        );
         self.go_on(state, session);
     }
 
-    fn push(self, state: AppState, project: Id, data: web_sys::File, goal: Goal, status: Status) {
+    /// Nimmt Dateien für die GDTF-Ablage an.
+    pub fn add_gdtf(self, state: AppState, session: Session, chosen: Vec<web_sys::File>) {
+        for data in chosen {
+            self.push(state, None, data, Goal::Gdtf, Status::Waiting);
+        }
+        self.go_on(state, session);
+    }
+
+    fn push(
+        self,
+        state: AppState,
+        project: Option<Id>,
+        data: web_sys::File,
+        goal: Goal,
+        status: Status,
+    ) {
         // Der Name kommt vom Betriebssystem. Unter Linux darf darin ein Rückstrich
         // stehen, im Projekt nicht.
         let name = match FileName::new(&data.name().replace('\\', "_")) {
@@ -199,6 +230,7 @@ impl Uploads {
                     goal: ArcRwSignal::new(goal),
                     status: ArcRwSignal::new(status),
                     content: ArcStoredValue::new(None),
+                    details: ArcStoredValue::new(None),
                 });
             }),
             Err(error) => state.alert.set(Some(format!("Nicht hochgeladen. {error}"))),
@@ -296,6 +328,9 @@ impl Uploads {
 }
 
 async fn send(state: AppState, upload: Upload) -> Result<(), Problem> {
+    let Some(project) = upload.project else {
+        return send_gdtf(state, upload).await;
+    };
     let Upload {
         status, content, ..
     } = upload;
@@ -312,16 +347,51 @@ async fn send(state: AppState, upload: Upload) -> Result<(), Problem> {
     transfer::send(&upload.data, content, report).await?;
     let goal = upload.goal.get_untracked();
     let result = state
-        .write(|history| {
-            enter(
-                history,
-                upload.project,
-                upload.id,
-                &upload.name,
-                &goal,
-                content,
-            )
-        })
+        .write(|history| enter(history, project, upload.id, &upload.name, &goal, content))
+        .await?;
+    result.map_err(Problem::Stop)
+}
+
+/// Prüft die Datei hier, bevor etwas zum Server geht. Verbindlich prüft er sie danach
+/// noch einmal.
+async fn send_gdtf(state: AppState, upload: Upload) -> Result<(), Problem> {
+    let status = upload.status;
+    status.set(Status::Running(None));
+    let known = (upload.content.get_value()).zip(upload.details.get_value());
+    let (content, details) = match known {
+        Some(known) => known,
+        None => {
+            let size = upload.data.size() as u64;
+            if size > ep_gdtf::MAX_FILE as u64 {
+                let reason = GdtfError::TooLarge.to_string();
+                return Err(Problem::Stop(Status::Invalid(reason)));
+            }
+            let bytes = transfer::read(&upload.data, 0, size).await?;
+            // Das Prüfen hält die Seite kurz an. Vorher soll sie noch zeigen, was sie tut.
+            sleep(Duration::from_millis(50)).await;
+            let details = ep_gdtf::read(&bytes)
+                .map_err(|error| Problem::Stop(Status::Invalid(error.to_string())))?;
+            let content = FileContent {
+                hash: *blake3::hash(&bytes).as_bytes(),
+                size,
+            };
+            upload.content.set_value(Some(content));
+            upload.details.set_value(Some(details.clone()));
+            (content, details)
+        }
+    };
+    let is_there = state.data.with_untracked(|data| {
+        matches!(data, Data::Ready(snapshot)
+            if GdtfFile::add(&snapshot.current, content, &details).is_empty())
+    });
+    if is_there {
+        return Err(Problem::Stop(Status::AlreadyThere(details.title())));
+    }
+    let report = |bytes| status.set(Status::Running(Some(bytes)));
+    transfer::send(&upload.data, content, report).await?;
+    let object = GdtfFile::object(content);
+    let result = state
+        .write(|history| Ok(on(object, GdtfFile::add(history, content, &details))))
         .await?;
     result.map_err(Problem::Stop)
 }
@@ -344,6 +414,7 @@ fn enter(
             FileNode::object(project, id),
             FileNode::create_file(name, *folder, content),
         )),
+        Goal::Gdtf => unreachable!("die Ablage gehört zu keinem Projekt"),
         Goal::Version(seen) => {
             let now = FileNode::find(history, seen.object);
             match (seen.replace_content(now.as_ref(), content), now) {

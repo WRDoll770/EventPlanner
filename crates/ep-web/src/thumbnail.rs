@@ -27,8 +27,10 @@ use crate::{
 const SIZE: f64 = 144.0;
 
 /// So oft und in diesem Abstand sieht die Liste nach, ob ein Video schon ein Bild hat.
-const FRAME_TRIES: usize = 20;
-const FRAME_PAUSE: Duration = Duration::from_millis(250);
+/// Solange lädt der Browser weiter, `WebKitGTK` in der Desktop-App rund 40 MB in jeder
+/// Sekunde. Deshalb ist der Abstand kurz.
+const FRAME_TRIES: usize = 200;
+const FRAME_PAUSE: Duration = Duration::from_millis(25);
 
 /// Was schon verkleinert ist, solange die Dateiseite offen ist. Die Liste entsteht bei
 /// jeder Änderung neu und lüde sonst alles noch einmal.

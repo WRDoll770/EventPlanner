@@ -5,12 +5,13 @@ import { createServer } from "node:http";
 import { after } from "node:test";
 import { READING, assertFitsPhone, button, createAccount, createProject, grant, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
 
-/** Merkt sich, welche Geräte der Server wecken will. */
+/** Merkt sich, welche Geräte der Server wecken will. `answer` ist die Antwort darauf. */
 async function startService() {
-  const service = { woken: [] };
+  const service = { woken: [], answer: [201, ""] };
   const server = createServer((request, response) => {
     service.woken.push(request.url);
-    response.writeHead(201).end();
+    const [status, text] = service.answer;
+    response.writeHead(status).end(text);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   service.url = `http://127.0.0.1:${server.address().port}`;
@@ -158,6 +159,78 @@ scenario("Ist die Seite offen, bleibt es bei ihrer genaueren Meldung", async (to
   await deliver(alex);
   const [one, ...more] = await shown(alex);
   assert.deepEqual([one.title, one.body, more], ["Kim in Stadtfest", "Aufbau um 8", []]);
+}, { serve, full: true });
+
+const test = (page) => button(page, "Testnachricht schicken");
+const outcome = (page) => section(page).getByRole("status");
+
+scenario("Die Testnachricht zeigt, ob etwas ankommt", async (tools) => {
+  const { alex } = await two(tools);
+  await turnOn(alex).waitFor();
+  assert.equal(await test(alex).count(), 0);
+  await turnOn(alex).click();
+  await test(alex).click();
+  await outcome(alex).getByText("Jetzt muss sie hier noch ankommen").waitFor();
+  assert.ok(await test(alex).isDisabled());
+  assert.deepEqual(await woken(), ["/alex"]);
+  // Auch wenn Alex die Seite gerade ansieht.
+  await deliver(alex);
+  await outcome(alex).getByText("Die Testnachricht ist angekommen.").waitFor();
+  assert.deepEqual(await shown(alex), [{ title: "Testnachricht", body: "Benachrichtigungen kommen auf diesem Gerät an.", data: "#/chat" }]);
+
+  // Danach zählt wieder alles als echte Nachricht.
+  await alex.evaluate(async () => {
+    const worker = await navigator.serviceWorker.ready;
+    for (const one of await worker.getNotifications()) one.close();
+    document.hasFocus = () => false;
+  });
+  await deliver(alex);
+  assert.deepEqual((await shown(alex)).map((one) => one.title), ["Neue Nachricht"]);
+
+  // Kommt nichts, steht da, was zu prüfen ist.
+  await alex.waitForTimeout(3000);
+  await test(alex).click();
+  assert.deepEqual(await woken(), ["/alex"]);
+  await outcome(alex).getByText("hier ist sie nicht angekommen").waitFor({ timeout: 20_000 });
+  await outcome(alex).getByText("Hat das Gerät Internet?").waitFor();
+  await assertFitsPhone(alex);
+  // Kommt sie doch noch, stimmt die Anzeige wieder.
+  await deliver(alex);
+  await outcome(alex).getByText("Die Testnachricht ist angekommen.").waitFor();
+  await button(alex, "Ausschalten").click();
+  await turnOn(alex).waitFor();
+  assert.equal(await outcome(alex).innerText(), "");
+}, { serve, full: true });
+
+scenario("Lehnt der Dienst die Testnachricht ab, steht der Grund da", async (tools) => {
+  const { alex } = await two(tools);
+  try {
+    await turnOn(alex).click();
+    service.answer = [403, JSON.stringify({ reason: "BadJwtToken" })];
+    await test(alex).click();
+    await outcome(alex).getByText("(Status 403, „BadJwtToken“)").waitFor();
+    // Was danach kommt, ist keine Testnachricht.
+    await alex.evaluate(() => { document.hasFocus = () => false; });
+    await deliver(alex);
+    assert.deepEqual((await shown(alex)).map((one) => one.title), ["Neue Nachricht"]);
+
+    await test(alex).click();
+    await outcome(alex).getByText("Der letzte Test ist gerade erst gelaufen.").waitFor();
+
+    // Der Server löscht ein Gerät, das der Dienst nicht mehr kennt.
+    await alex.waitForTimeout(5000);
+    service.answer = [410, ""];
+    await test(alex).click();
+    await outcome(alex).getByText("Der Dienst kennt dieses Gerät nicht mehr.").waitFor();
+    assert.equal(await test(alex).count(), 0);
+    service.answer = [201, ""];
+    await turnOn(alex).click();
+    await test(alex).waitFor();
+    assert.equal(await outcome(alex).innerText(), "");
+  } finally {
+    service.answer = [201, ""];
+    service.woken.splice(0);
+  }
 }, { serve, full: true });
 
 /** Ein iPhone hält die Seite im Hintergrund an. Sie bekommt dann nichts mehr mit. */

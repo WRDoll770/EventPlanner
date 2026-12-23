@@ -32,6 +32,36 @@ pub async fn unsubscribe() -> Result<(), ApiError> {
     send("DELETE", PATH, &[]).await.map(drop)
 }
 
+/// Was der Push-Dienst zu einer Testnachricht gesagt hat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tested {
+    Accepted,
+    Refused {
+        status: u16,
+        /// In den Worten des Dienstes.
+        reason: Option<String>,
+    },
+    /// Der Server erreicht den Dienst nicht.
+    Unreachable,
+}
+
+/// Weckt das Gerät, das für diese Anmeldung eingetragen ist.
+pub async fn test() -> Result<Tested, ApiError> {
+    let answer = send("POST", "api/push/test", &[]).await?;
+    match text(&answer, "answer").as_deref() {
+        Some("accepted") => Ok(Tested::Accepted),
+        Some("unreachable") => Ok(Tested::Unreachable),
+        Some("refused") => {
+            let status = field(&answer, "status").and_then(|status| status.as_f64());
+            Ok(Tested::Refused {
+                status: status.ok_or(ApiError::Unreachable)? as u16,
+                reason: text(&answer, "reason"),
+            })
+        }
+        _ => Err(ApiError::Unreachable),
+    }
+}
+
 /// Nur für Admins. Beim Abschalten endet es für alle.
 pub async fn allow(allowed: bool) -> Result<(), ApiError> {
     let body = [("allowed", allowed.into())];

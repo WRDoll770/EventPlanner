@@ -47,7 +47,8 @@ const way = (page, name, title) =>
 /** Liest den Code vom Bildschirm ab wie eine Kamera. */
 async function scan(page, name, place = card(page, name)) {
   const picture = await place.getByRole("img", { name: "QR-Code mit dem Link" }).screenshot();
-  await page.addScriptTag({ path: JSQR });
+  // Nicht als Skript in der Seite, das ließe sie nicht zu.
+  await page.evaluate(await readFile(JSQR, "utf8"));
   return page.evaluate(async (data) => {
     const image = new Image();
     image.src = `data:image/png;base64,${data}`;

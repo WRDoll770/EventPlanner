@@ -634,7 +634,7 @@ pub enum Cargo {
     Sync,
     /// Tempshares. Sie warten, solange der Abgleich etwas zu sagen hat.
     Shares,
-    /// Kleine Dateien aus Projekten und Chat. Sie warten ebenso, in beide Richtungen.
+    /// Kleine Dateien aus Projekten, Chat und GDTF-Ablage. Sie warten ebenso, in beide Richtungen.
     SmallFiles,
 }
 
