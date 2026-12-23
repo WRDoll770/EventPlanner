@@ -1,7 +1,9 @@
 use std::{collections::BTreeSet, io, path::PathBuf, time::Duration};
 
 use ep_core::Id;
-use ep_json::{Answer, DecideRequest, Overview, ServerAnswer, ServerRequest, WriteRequest};
+use ep_json::{
+    Answer, DecideRequest, DeviceDecision, Overview, ServerAnswer, ServerRequest, WriteRequest,
+};
 use ep_sync::temp_share::{ChosenFiles, Link, ShareOverview};
 use tauri::{
     AppHandle, Builder, Context, Manager, State, Url, WebviewWindow, WindowEvent, Wry, plugin,
@@ -172,6 +174,29 @@ async fn hand_over(app: AppHandle, data: State<'_, Data>, projects: Vec<String>)
     text(backend.hand_over(&read_ids(&projects)?).await)
 }
 
+/// Entscheidet, ob ein Gerät an diesem PC hereindarf.
+#[tauri::command]
+async fn decide_device(
+    app: AppHandle,
+    data: State<'_, Data>,
+    device: String,
+    decision: DeviceDecision,
+) -> Reply<()> {
+    let backend = data.backend(&app).await?;
+    text(backend.decide_device(read_id(&device)?, decision).await)
+}
+
+#[tauri::command]
+async fn kick_all_devices(app: AppHandle, data: State<'_, Data>) -> Reply<()> {
+    text(data.backend(&app).await?.kick_all_devices().await)
+}
+
+/// Fragt den temporären Server noch einmal.
+#[tauri::command]
+async fn ask_temp_server(app: AppHandle, data: State<'_, Data>) -> Reply<()> {
+    text(data.backend(&app).await?.ask_temp_server().await)
+}
+
 /// Wartet, bis sich beim Teilen etwas geändert hat.
 #[tauri::command]
 async fn shares(app: AppHandle, data: State<'_, Data>, seen: u64) -> Reply<ShareOverview> {
@@ -330,6 +355,9 @@ pub fn app_with(system: System) -> Builder<Wry> {
             trust_new_server,
             load_local,
             hand_over,
+            decide_device,
+            kick_all_devices,
+            ask_temp_server,
             shares,
             choose_files,
             share,

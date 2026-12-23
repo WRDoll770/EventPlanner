@@ -1,0 +1,127 @@
+use ep_web_store::app::{self, TempServerState};
+use leptos::{prelude::*, task::spawn_local};
+
+use super::{open_requests, place_text};
+use crate::{format::count, route::Route, session::use_session, state::app_state};
+
+/// Steht über der Seite, solange der temporäre Server im Spiel ist.
+#[component]
+pub fn TempServerHint(#[prop(into)] route: Signal<Route>) -> impl IntoView {
+    let session = use_session();
+    let state = Memo::new(move |_| {
+        let state = session.temp_server.with(|now| now.state.clone());
+        // Mit dem Hauptserver ist nichts davon wichtig.
+        let is_failed = matches!(state, TempServerState::Failed(_));
+        let connection = session.connection.get();
+        let is_used = is_failed || place_text(connection, &state).is_some();
+        if is_used {
+            state
+        } else {
+            TempServerState::Unused
+        }
+    });
+    move || match state.get() {
+        TempServerState::Unused | TempServerState::Searching => None,
+        TempServerState::Hosting => Some(view! { <Requests route /> }.into_any()),
+        TempServerState::Waiting => Some(
+            view! {
+                <div class="alert" role="status">
+                    <p>
+                        "Der temporäre Server ist gefunden. Jemand muss dich dort noch "
+                        "hereinlassen. Bis dahin arbeitest du allein weiter."
+                    </p>
+                </div>
+            }
+            .into_any(),
+        ),
+        TempServerState::Connected => Some(view! { <Meaning /> }.into_any()),
+        TempServerState::Refused(reason) => Some(view! { <Refused reason /> }.into_any()),
+        TempServerState::Failed(reason) => Some(
+            view! {
+                <div class="alert" role="alert">
+                    <p>
+                        "Der temporäre Server klappt gerade nicht. " {sentence(&reason)}
+                        " Die App versucht es weiter."
+                    </p>
+                </div>
+            }
+            .into_any(),
+        ),
+    }
+}
+
+fn sentence(reason: &str) -> String {
+    format!("{}.", reason.trim_end_matches('.'))
+}
+
+/// Am PC: Wer möchte herein?
+#[component]
+fn Requests(route: Signal<Route>) -> impl IntoView {
+    let session = use_session();
+    // Auf der Seite selbst stehen sie schon oben.
+    let requests = Memo::new(move |_| match route.get() {
+        Route::TempServer => 0,
+        _ => session.temp_server.with(open_requests),
+    });
+    move || {
+        let requests = i64::try_from(requests.get()).unwrap_or(i64::MAX);
+        (requests > 0).then(|| {
+            view! {
+                <div class="alert" role="alert">
+                    <p>
+                        {count(requests, "Gerät möchte", "Geräte möchten")}
+                        " über diesen PC weiterarbeiten."
+                    </p>
+                    <a class="button" href=Route::TempServer.to_string()>"Ansehen"</a>
+                </div>
+            }
+        })
+    }
+}
+
+/// Sagt, was gerade geht und was auf den Hauptserver wartet.
+#[component]
+fn Meaning() -> impl IntoView {
+    view! {
+        <details class="warning">
+            <summary>"Du arbeitest über den temporären Server. Was heißt das?"</summary>
+            <p>
+                "Der Hauptserver ist gerade nicht erreichbar. Was du in den Projekten änderst, die "
+                "ein Admin dafür ausgewählt hat, sehen die anderen Geräte in diesem Netz sofort. "
+                "Endgültig bestätigt es erst der Hauptserver, sobald er zurück ist."
+            </p>
+            <p>
+                "Andere Projekte, Dateien, Chat, Wiki, Material und Entscheidungen zu Konflikten "
+                "bleiben bis dahin auf diesem Rechner."
+            </p>
+        </details>
+    }
+}
+
+#[component]
+fn Refused(reason: String) -> impl IntoView {
+    let state = app_state();
+    let sending = RwSignal::new(false);
+    let ask = move |_| {
+        if sending.get_untracked() {
+            return;
+        }
+        sending.set(true);
+        spawn_local(async move {
+            let result = app::ask_temp_server().await;
+            sending.try_set(false);
+            if let Err(error) = result {
+                state.alert.set(Some(format!("Nicht angefragt. {error}")));
+            }
+        });
+    };
+    view! {
+        <div class="alert" role="alert">
+            <p>
+                "Du kommst gerade nicht auf den temporären Server. " {sentence(&reason)}
+                " Du kannst allein weiterarbeiten, es geht nichts verloren."
+            </p>
+            <button class="button" disabled=sending on:click=ask>"Noch einmal anfragen"</button>
+        </div>
+    }
+}

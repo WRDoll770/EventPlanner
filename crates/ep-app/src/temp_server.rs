@@ -20,6 +20,7 @@ use ep_core::{
     AccountName, Contact, Id, JoinState, SwitchTimes, WallTime, temporary_server_should_run,
 };
 use ep_discovery::{Host, Identity, JoinDesk, JoinFailed, JoiningDevice, PcStream, join};
+use ep_json::{DeviceDecision, LocalDevice, LocalDeviceState, TempServerState};
 use ep_store::Store;
 use ep_sync::{
     PublicKey, SecretKey, SignedPass,
@@ -44,32 +45,32 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 /// So lange wartet die App, wenn sie nicht einspringen oder suchen kann.
 const NEXT_TRY: Duration = Duration::from_secs(30);
 
-/// Was eine App gerade am temporären Server tut.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum TempServerStatus {
-    /// Der Hauptserver ist da oder noch nicht lange genug weg, oder dieses Gerät
-    /// kennt keinen festgelegten PC.
-    #[default]
-    Unused,
-    /// Dieser PC ist eingesprungen.
-    Hosting,
-    /// Es geht gerade nicht, etwa weil dieser PC nicht einspringen kann. Die App
-    /// versucht es wieder.
-    Failed(String),
-    Searching,
-    /// Die Anfrage liegt beim lokalen Admin.
-    Waiting,
-    Connected,
-    /// Der PC lässt dieses Gerät nicht herein. Von selbst fragt es nicht noch
-    /// einmal.
-    Refused(String),
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TempServerOverview {
-    pub status: TempServerStatus,
+    pub state: TempServerState,
     /// Über wen der lokale Admin an diesem PC entscheidet oder entschieden hat.
     pub devices: Vec<JoiningDevice>,
+}
+
+impl From<TempServerOverview> for ep_json::TempServer {
+    fn from(overview: TempServerOverview) -> Self {
+        let devices = overview.devices.into_iter();
+        Self {
+            state: overview.state,
+            devices: devices
+                .map(|known| LocalDevice {
+                    id: known.device.to_string(),
+                    name: known.name.as_str().to_owned(),
+                    state: match known.state {
+                        JoinState::Requested => LocalDeviceState::Requested,
+                        JoinState::Accepted => LocalDeviceState::Accepted,
+                        JoinState::Rejected => LocalDeviceState::Rejected,
+                        JoinState::Blocked => LocalDeviceState::Blocked,
+                    },
+                })
+                .collect(),
+        }
+    }
 }
 
 pub struct Setup {
@@ -89,7 +90,7 @@ pub struct Setup {
 /// Läuft im Hintergrund, bis dieser Wert verschwindet.
 pub struct TempServer {
     desk: Arc<Desk>,
-    status: watch::Receiver<TempServerStatus>,
+    status: watch::Receiver<TempServerState>,
     ask: Arc<Notify>,
     task: JoinHandle<()>,
 }
@@ -98,7 +99,7 @@ impl TempServer {
     pub fn start(setup: Setup) -> Self {
         let desk = Arc::new(Desk::load(setup.file));
         let ask = Arc::new(Notify::new());
-        let (sender, status) = watch::channel(TempServerStatus::default());
+        let (sender, status) = watch::channel(TempServerState::default());
         let runner = Runner {
             store: setup.store,
             key: setup.key,
@@ -123,28 +124,19 @@ impl TempServer {
 
     pub fn overview(&self) -> TempServerOverview {
         TempServerOverview {
-            status: self.status.borrow().clone(),
+            state: self.status.borrow().clone(),
             devices: self.desk.list.devices(),
         }
     }
 
-    pub fn accept(&self, device: Id) -> Result<(), AppError> {
-        self.desk.list.accept(device)?;
-        self.desk.save()
-    }
-
-    pub fn reject(&self, device: Id) -> Result<(), AppError> {
-        self.desk.list.reject(device)?;
-        self.desk.save()
-    }
-
-    pub fn block(&self, device: Id) -> Result<(), AppError> {
-        self.desk.list.block(device);
-        self.desk.save()
-    }
-
-    pub fn unblock(&self, device: Id) -> Result<(), AppError> {
-        self.desk.list.unblock(device)?;
+    pub fn decide(&self, device: Id, decision: DeviceDecision) -> Result<(), AppError> {
+        let list = &self.desk.list;
+        match decision {
+            DeviceDecision::Accept => list.accept(device)?,
+            DeviceDecision::Reject => list.reject(device)?,
+            DeviceDecision::Block => list.block(device),
+            DeviceDecision::Unblock => list.unblock(device)?,
+        }
         self.desk.save()
     }
 
@@ -340,7 +332,7 @@ struct Runner {
     network: Arc<dyn LocalNetwork>,
     times: SwitchTimes,
     desk: Arc<Desk>,
-    status: watch::Sender<TempServerStatus>,
+    status: watch::Sender<TempServerState>,
     ask: Arc<Notify>,
     on_change: Box<dyn Fn(bool) + Send + Sync>,
 }
@@ -359,7 +351,7 @@ impl Runner {
                         () = main.until_switch(true) => None,
                     };
                     if let Some(reason) = failure {
-                        self.set(TempServerStatus::Failed(reason));
+                        self.set(TempServerState::Failed(reason));
                         pause(&mut main).await;
                     }
                 }
@@ -369,11 +361,11 @@ impl Runner {
                 // Ohne gültigen Ausweis bleibt nur das Arbeiten allein.
                 Ok(None) => pause(&mut main).await,
                 Err(error) => {
-                    self.set(TempServerStatus::Failed(error.to_string()));
+                    self.set(TempServerState::Failed(error.to_string()));
                     pause(&mut main).await;
                 }
             }
-            self.set(TempServerStatus::Unused);
+            self.set(TempServerState::Unused);
         }
     }
 
@@ -451,7 +443,7 @@ impl Runner {
         let mut running = JoinSet::new();
         let main_server = self.main_server.clone();
         running.spawn(host.run(move || corrected_time(&main_server), sender));
-        self.set(TempServerStatus::Hosting);
+        self.set(TempServerState::Hosting);
         loop {
             tokio::select! {
                 guest = guests.recv() => {
@@ -478,21 +470,21 @@ impl Runner {
         let mut last = None;
         let mut pause = FIRST_PAUSE;
         loop {
-            self.set(TempServerStatus::Searching);
+            self.set(TempServerState::Searching);
             let reached = tokio::select! {
                 reached = self.reach(lan, pass, server, &ask, &mut last) => reached,
                 () = main.until_contact() => return,
             };
             match reached {
                 Reached::Connected(stream) => {
-                    self.set(TempServerStatus::Connected);
+                    self.set(TempServerState::Connected);
                     // Bleibt auch, wenn dieses Gerät den Hauptserver wieder erreicht.
                     // Der PC beendet die Verbindung, sobald er ihn selbst erreicht.
                     self.follow(lan, stream).await;
                     pause = FIRST_PAUSE;
                 }
                 Reached::Refused(reason) => {
-                    self.set(TempServerStatus::Refused(reason));
+                    self.set(TempServerState::Refused(reason));
                     tokio::select! {
                         () = self.ask.notified() => ask.store(true, Ordering::Relaxed),
                         () = main.until_contact() => return,
@@ -556,7 +548,7 @@ impl Runner {
             // Der PC merkt sich die Anfrage. Noch eine nach einer Ablehnung wäre
             // lästig.
             ask.store(false, Ordering::Relaxed);
-            self.set(TempServerStatus::Waiting);
+            self.set(TempServerState::Waiting);
         };
         let wants_in = ask.load(Ordering::Relaxed);
         let joined = join(
@@ -575,7 +567,7 @@ impl Runner {
             }
             Err(JoinFailed::Connect(_)) => Reached::Nobody,
             Err(JoinFailed::Lost(_)) => {
-                self.set(TempServerStatus::Searching);
+                self.set(TempServerState::Searching);
                 Reached::Nobody
             }
             Err(error) => {
@@ -608,7 +600,7 @@ impl Runner {
         corrected_time(&self.main_server)
     }
 
-    fn set(&self, status: TempServerStatus) {
+    fn set(&self, status: TempServerState) {
         let is_new = self.status.send_if_modified(|current| {
             let is_new = *current != status;
             *current = status;
