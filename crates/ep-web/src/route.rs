@@ -23,6 +23,8 @@ pub enum Route {
     /// Alle Chats.
     Chat,
     ProjectChat(Id),
+    /// Dateien eines Projekts, ganz oben oder in einem Ordner.
+    Files(Id, Option<Id>),
     /// Direktnachrichten mit dieser Person.
     DirectChat(Id),
     /// Widersprüche, über die jemand entscheiden muss.
@@ -68,9 +70,18 @@ impl Route {
                 Some((id, "packliste")) => id.parse().map_or(Self::Unknown, Self::PackingList),
                 Some((id, "strom")) => id.parse().map_or(Self::Unknown, Self::Power),
                 Some((id, "dmx")) => id.parse().map_or(Self::Unknown, Self::Dmx),
+                Some((id, "dateien")) => {
+                    id.parse().map_or(Self::Unknown, |id| Self::Files(id, None))
+                }
                 Some((id, "chat")) => id.parse().map_or(Self::Unknown, Self::ProjectChat),
                 Some((id, "modell")) => id.parse().map_or(Self::Unknown, Self::Model),
-                Some(_) => Self::Unknown,
+                Some((id, place)) => match place.strip_prefix("dateien/") {
+                    Some(folder) => match (id.parse(), folder.parse()) {
+                        (Ok(id), Ok(folder)) => Self::Files(id, Some(folder)),
+                        _ => Self::Unknown,
+                    },
+                    None => Self::Unknown,
+                },
             },
             Some(("material", id)) => id.parse().map_or(Self::Unknown, Self::StockItem),
             Some(("chat", id)) => id.parse().map_or(Self::Unknown, Self::DirectChat),
@@ -101,6 +112,8 @@ impl fmt::Display for Route {
             Self::WikiHistory(id) => write!(f, "#/wiki/{id}/verlauf"),
             Self::Chat => f.write_str("#/chat"),
             Self::ProjectChat(id) => write!(f, "#/projekte/{id}/chat"),
+            Self::Files(id, None) => write!(f, "#/projekte/{id}/dateien"),
+            Self::Files(id, Some(folder)) => write!(f, "#/projekte/{id}/dateien/{folder}"),
             Self::DirectChat(id) => write!(f, "#/chat/{id}"),
             Self::Conflicts => f.write_str("#/konflikte"),
             Self::Deleted => f.write_str("#/geloeschtes"),
@@ -136,6 +149,8 @@ mod tests {
             Route::WikiHistory(id),
             Route::Chat,
             Route::ProjectChat(id),
+            Route::Files(id, None),
+            Route::Files(id, Some(Id::from_u128(8))),
             Route::DirectChat(id),
             Route::Conflicts,
             Route::Deleted,

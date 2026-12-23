@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use ep_core::{
-    Action, ChatMessage, Choice, Decision, Field, History, Id, Inventory, ObjectRef, PackingEntry,
-    Project, Rejected, StockItem, StockUnit, Task, WikiPage,
+    Action, ChatMessage, Choice, Decision, Field, FileNode, History, Id, Inventory, ObjectRef,
+    PackingEntry, Project, Rejected, StockItem, StockUnit, Task, WikiPage,
 };
 use ep_web_store::{Account, LocalStore, Snapshot, StoreError, WebStore};
 use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
@@ -13,6 +13,7 @@ use crate::{
     deleted_list::DeletedRow,
     desktop,
     dmx::DmxDialog,
+    files::{FileDialog, Uploads},
     outgoing::{self, Outgoing},
     power::PowerDialog,
     protection::Protection,
@@ -45,6 +46,7 @@ pub enum Dialog {
     EditWikiPage(WikiPage),
     /// Ein Fenster des DMX-Planers für dieses Projekt.
     Dmx(Id, DmxDialog),
+    Files(Id, FileDialog),
     /// Verlauf einer oder mehrerer Angaben eines Objekts.
     History(ObjectRef, Vec<Field>),
     Delete(Deletion),
@@ -63,6 +65,12 @@ pub enum Deletion {
     Task(Id, Task),
     WikiPage(WikiPage),
     Message(ChatMessage),
+    /// Eine Datei oder ein Ordner, mit dem Ordner darüber und wie viel darin liegt.
+    File {
+        node: FileNode,
+        place: Option<Id>,
+        inside: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,6 +93,8 @@ pub struct AppState {
     pub chat: Chat,
     /// Nachrichten, deren Dateien noch zum Server müssen.
     pub outgoing: Outgoing,
+    /// Dateien, die gerade in Projekte hochladen.
+    pub uploads: Uploads,
     /// Karten mit allem, worüber noch jemand entscheiden muss.
     pub conflicts: Memo<Vec<Card>>,
     /// Dasselbe zum Nachsehen bei einzelnen Angaben.
@@ -146,6 +156,7 @@ impl AppState {
             }),
             chat: Chat::start(session, data),
             outgoing,
+            uploads: Uploads::new(),
             conflicts: Memo::new(move |_| {
                 data.with(|data| match data {
                     Data::Ready(snapshot) => cards(snapshot),
@@ -203,6 +214,9 @@ impl AppState {
             alert: RwSignal::new(None),
             notice_timeout: StoredValue::new(None),
         };
+        if session.account().is_some() {
+            state.uploads.start(state, session);
+        }
         chat::notify_of_news(state);
         spawn_local(async move { state.protection.set(Protection::current().await) });
         spawn_local(async move {

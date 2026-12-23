@@ -11,8 +11,8 @@ use std::{
 use common::{TestServer, browse, start_provider};
 use ep_app::{AppError, Backend};
 use ep_core::{
-    Action, Answer as Reply, DevicePass, Field, Id, ObjectRef, PackingEntry, Permission, Project,
-    StockItem, Value,
+    Action, Answer as Reply, DevicePass, Field, FileContent, FileName, FileNode, Id, ObjectRef,
+    PackingEntry, Permission, Project, StockItem, Value,
 };
 use ep_json::{
     Absence, Account, Answer, DecideRequest, Link, Overview, Place, ServerAnswer, ServerRequest,
@@ -259,6 +259,46 @@ async fn two_apps_share_their_changes_and_work_offline() {
     let _server = TestServer::start(folder.path(), Some(&address)).await;
     alex.until_names(&["Gala im Park"]).await;
     kim.until_names(&["Gala im Park"]).await;
+}
+
+#[tokio::test]
+async fn file_of_a_project_is_saved_and_checked() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    let alex = alex(&server).await;
+    // Die BLAKE3-Prüfsumme von „abc“.
+    const HASH: &str = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85";
+    let begin = json!({ "hash": HASH, "size": 3 });
+    let answer = kim.send("POST", "api/files/upload", begin).await;
+    assert_eq!(answer.status, 200, "{answer:?}");
+    let path = format!("api/files/upload?hash={HASH}&size=3&offset=0&checksum={HASH}");
+    let answer = kim.backend.send_bytes(&path, b"abc".to_vec()).await;
+    assert_eq!(answer.unwrap().status, 200);
+
+    let file = FileNode::object(GALA, Id::from_u128(20));
+    let content = FileContent {
+        hash: std::array::from_fn(|at| u8::from_str_radix(&HASH[2 * at..][..2], 16).unwrap()),
+        size: 3,
+    };
+    let create = FileNode::create_file(&FileName::new("Plan.txt").unwrap(), None, content);
+    let mut actions = vec![project(GALA, "Gala")];
+    actions.extend(create.into_iter().map(|action| (file, action)));
+    kim.write(&actions).await;
+    alex.until_names(&["Gala"]).await;
+
+    let downloads = TempDir::new().unwrap();
+    let save = |app: &App| {
+        let (backend, folder) = (app.backend.clone(), downloads.path().to_owned());
+        async move { backend.save_file(file, &folder, "Plan.txt").await }
+    };
+    let name = save(&kim).await.unwrap();
+    assert_eq!(name, "Plan.txt");
+    assert_eq!(fs::read(downloads.path().join(&name)).unwrap(), b"abc");
+    // Was schon da ist, bleibt.
+    assert_ne!(save(&kim).await.unwrap(), name);
+    // Ohne Zugriff kommt nichts an.
+    save(&alex).await.unwrap_err();
+    assert_eq!(fs::read_dir(downloads.path()).unwrap().count(), 2);
 }
 
 #[tokio::test]

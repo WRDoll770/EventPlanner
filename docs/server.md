@@ -162,7 +162,7 @@ Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt sieben Rech
 
 ## Dateien hoch- und herunterladen
 
-Der Chat nutzt das schon, Seiten für die Dateien eines Projekts kommen mit #237. Jede Datei geht in Teilen zum Server, jeder Teil höchstens 8 MiB groß. So passt jede Anfrage auch durch Dienste wie Cloudflare, die nur 100 MB auf einmal erlauben.
+Der Chat und die Seite „Dateien“ in jedem Projekt nutzen das. Jede Datei geht in Teilen zum Server, jeder Teil höchstens 8 MiB groß. So passt jede Anfrage auch durch Dienste wie Cloudflare, die nur 100 MB auf einmal erlauben.
 
 **Hochladen:**
 
