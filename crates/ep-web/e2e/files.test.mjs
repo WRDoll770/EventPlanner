@@ -141,6 +141,37 @@ scenario("Gleicher Name: neue Fassung oder beide behalten", async (tools) => {
   assert.equal((await download(page, "Ton.txt")).toString(), "neuer Ton");
 }, { serve: serveApp });
 
+scenario("Herunterladen wartet, bis der Server die neue Fassung kennt", async (tools) => {
+  const page = await start(tools);
+  // Hält auf Wunsch auf, was der Browser beim Abgleich sendet.
+  let held;
+  await page.routeWebSocket(/api\/sync/, (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((message) => (held ? held.push([server, message]) : server.send(message)));
+  });
+  // Erst neue Verbindungen laufen darüber.
+  await page.reload();
+  await place(page, "Dateien");
+  await pick(page, [file("Plan.txt", "eins")]);
+  await entry(page, "Plan.txt").waitFor();
+  await allSent(page);
+  assert.equal((await download(page, "Plan.txt")).toString(), "eins");
+
+  held = [];
+  await pick(page, file("Plan.txt", "zweite"), "Neue Fassung: Plan.txt");
+  const row = entry(page, "Plan.txt");
+  await row.getByText("6 Bytes").waitFor();
+  await row.getByText("Herunterladen geht, sobald diese Fassung beim Server ist.").waitFor();
+  assert.ok(await button(page, "Herunterladen: Plan.txt").isDisabled());
+
+  const messages = held;
+  held = undefined;
+  assert.notEqual(messages.length, 0);
+  for (const [server, message] of messages) server.send(message);
+  assert.equal((await download(page, "Plan.txt")).toString(), "zweite");
+  await row.getByText("sobald diese Fassung").waitFor({ state: "detached" });
+}, { serve: serveApp });
+
 scenario("Hat jemand anderes eine neue Fassung hochgeladen, geht keine verloren", async (tools) => {
   const page = await start(tools);
   await pick(page, [file("Plan.txt", "eins")]);
