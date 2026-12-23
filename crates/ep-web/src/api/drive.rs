@@ -46,6 +46,9 @@ pub struct Drive {
     pub is_only_copy: bool,
     pub plan: Plan,
     pub is_paused: bool,
+    /// Ist hier ein Backup eingespielt? Dann endet beim Trennen nur die Verbindung
+    /// dieses Servers.
+    pub is_restored: bool,
     pub last_upload: Option<StoredBackup>,
     pub next_upload_at: Option<WallTime>,
     /// Wann auf dem Server das nächste Backup entsteht.
@@ -137,6 +140,10 @@ fn read_drive(drive: &JsValue) -> Option<Drive> {
             keep: field(&plan, "keep")?.as_f64()? as u32,
         },
         is_paused: field(drive, "is_paused")?.as_bool()?,
+        // Ältere Server kennen das noch nicht und beenden den Zugriff immer.
+        is_restored: field(drive, "is_restored")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
         last_upload: backup("last_upload"),
         next_upload_at: read_time(drive, "next_upload_at"),
         next_backup_at: read_time(drive, "next_backup_at"),
