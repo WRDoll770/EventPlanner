@@ -27,6 +27,7 @@
 | `ep-app` | Desktop-App mit Tauri 2. [Vorhanden](../crates/ep-app/README.md), mit und ohne Server |
 | `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten, Strom, DMX, Wiki und Chat, mit Anmeldung und Abgleich |
 | `ep-web-store` | Speichert für die Oberfläche, im Browser oder über die Desktop-App |
+| `ep-share-relay` | Seiten und Downloads beim Tempshare, für Hauptserver und Desktop-App |
 | `ep-json` | Änderungen und Entscheidungen als JSON und der Stand daraus, für den Browserspeicher und zwischen Oberfläche und Desktop-App |
 
 Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschieden am 21.12.2026, Gründe in [oberflaeche.md](entscheidungen/oberflaeche.md).
@@ -146,6 +147,14 @@ Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Der lokale Code
 
 **Desktop-App:** Sie liest jedes Stück direkt von der Festplatte und nur aus Dateien, die die Person im Fenster des Systems ausgewählt hat. Die Oberfläche kennt weder deren Ort noch den Schlüssel. Beim Schließen fragt die App, ob sie im Hintergrund weiter teilen soll, und beendet sich dort nach dem Ablauf von selbst. Nach dem Beenden der App gelten ihre Links nicht mehr.
 
+**Direkt aus der App:** Gibt es im lokalen Netz keinen Server, öffnet die Desktop-App selbst einen Zugang, meist auf Port 8481. Das gilt auch, wenn die Adresse des Servers nur auf diesem Rechner stimmt.
+
+- Er ist nur offen, solange ein Tempshare läuft. Erreichbar sind allein dessen Seite und Dateien. Nach dem Ablauf werden laufende Downloads noch fertig.
+- Ob geteilt werden darf und bis wann, entscheidet weiterhin der Hauptserver. Jeder Tempshare braucht deshalb zuerst seine Zustimmung. Fällt er danach aus, geht der direkte Code bis zum Ablauf weiter. Entzieht er das Recht in dieser Zeit, erfährt es die App erst, wenn er wieder da ist.
+- Bei mehreren Netzwerkkarten steht die vorn, über die der Rechner ins Internet geht. VPN und virtuelle Netze stehen hinten. Die Person kann eine andere wählen.
+- Ob eine Firewall blockiert, kann die App nicht sicher feststellen. Der Hinweis dazu steht da, bis ein anderes Gerät durchgekommen ist.
+- Seite, Downloads und Bremse für Passwörter kommen aus `crates/ep-share-relay`, das auch der Hauptserver benutzt.
+
 **Zugang:** Der Link enthält ein zufälliges Geheimnis mit mindestens 128 Bit, dazu auf Wunsch ein Passwort. Er öffnet nur diese Dateien und gibt am temporären Server sonst keinen Zugriff. Die Seite dahinter zeigt Name, Größe und Absender. Erst ein Klick startet den Download, damit Link-Vorschauen in Messengern nichts laden.
 
 **Ende:** Voreingestellt ist 1 Stunde. Danach beginnen keine neuen Downloads, laufende dürfen fertig werden. Bricht einer nach dem Ablauf ab, lässt er sich erst fortsetzen, wenn der Absender verlängert. „Beenden“ bricht alles sofort ab.
@@ -156,7 +165,7 @@ Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Der lokale Code
 | Originalgerät ist weg | 60 Sekunden warten, dann die Verbindung abbrechen. Der Download darf nie wie fertig aussehen. |
 | Datei ändert sich | Abbrechen und auf beiden Seiten melden, nie alte und neue Teile mischen |
 
-**Grenzen im Browser:** Am temporären Server gibt es kein HTTPS. Service Worker, Bildschirm wach halten, Speichern über die File System API und Web Crypto fehlen dort. Senden geht deshalb nur bei offener Seite, Empfangen als normaler Download. Die Übertragung ist dort nicht verschlüsselt, und die Oberfläche sagt das. Zwischen zwei Apps ist sie verschlüsselt.
+**Grenzen im Browser:** Am temporären Server und direkt aus der App gibt es kein HTTPS. Service Worker, Bildschirm wach halten, Speichern über die File System API und Web Crypto fehlen dort. Senden geht deshalb nur bei offener Seite, Empfangen als normaler Download. Die Übertragung ist dort nicht verschlüsselt, und die Oberfläche sagt das. Zwischen zwei Apps ist sie verschlüsselt.
 
 **Löschen beim Empfänger:** Einen Download aus dem Browser kann niemand zurückholen. Nur die Desktop-App löscht ihre eigene Kopie auf Wunsch nach einer einstellbaren Zeit.
 

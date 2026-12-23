@@ -492,6 +492,7 @@ a.badge { min-height: 44px; padding: 10px 12px; }
 .qr { display: block; width: min(100%, 340px); height: auto; border: 1px solid var(--line); border-radius: 10px; }
 .local-address { display: grid; gap: 14px; max-width: 640px; }
 .local-address code { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.firewall-hint ul { display: grid; gap: 8px; margin: 8px 0 0; padding-left: 20px; list-style: disc; }
 .share progress { margin: 6px 0; }
 .share h3 { padding-bottom: 8px; }
 @media (max-width: 600px) {
