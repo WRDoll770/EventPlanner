@@ -41,7 +41,7 @@ impl Store {
     pub async fn oidc_settings(&self) -> Result<SavedOidcSettings, StoreError> {
         let mut saved = SavedOidcSettings::default();
         let rows = sqlx::query("SELECT * FROM oidc_settings")
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *self.pool.acquire().await?)
             .await?;
         for row in rows {
             let settings = read_settings(&row)?;
