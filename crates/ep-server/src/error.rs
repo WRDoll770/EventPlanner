@@ -5,7 +5,7 @@ use axum::{
 };
 use ep_core::{
     AccessDenied, AccountName, Denied, InvalidAccountName, MustWait, RangeNotSatisfiable,
-    RoleChangeError, SetupAlreadyCompleted, SharingDenied,
+    RequestRejected, RoleChangeError, SetupAlreadyCompleted, SharingDenied,
 };
 use ep_store::{FileStoreError, NotChosen, StoreError};
 use ep_sync::{client::BadAddress, peer::PeerFault};
@@ -125,6 +125,14 @@ pub enum ApiError {
     TempServerNotChosen(NotChosen),
     /// Der zweite Hauptserver lässt sich nicht verbinden.
     NotConnected(LinkError),
+    /// Mit der Anfrage eines neuen Servers geht es nicht weiter.
+    SecondRequest(RequestRejected),
+    /// Bei einem Server ohne Admin kann niemand eine Anfrage bestätigen.
+    NoAdminYet,
+    /// Der neue Server soll sich mit sich selbst verbinden.
+    OwnAddress,
+    /// Der erste Server nimmt die Anfrage dieses neuen nicht an, mit dem Grund.
+    FirstServerRefused(String),
     /// Die Adresse gehört zu keinem Push-Dienst, den der Server zulässt.
     UnknownPushService,
     /// Ein Admin hat Benachrichtigungen über den Push-Dienst abgeschaltet.
@@ -153,6 +161,7 @@ impl ApiError {
             | Self::InvalidDriveSetting(_)
             | Self::UnknownPushService
             | Self::DriveNotConnected(_)
+            | Self::OwnAddress
             | Self::OidcProviderUnusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::BadQuery
             | Self::OidcAttemptMissing
@@ -178,6 +187,7 @@ impl ApiError {
             | Self::UnknownAppPassword => StatusCode::NOT_FOUND,
             Self::SetupCompleted(_)
             | Self::NameTaken
+            | Self::NoAdminYet
             | Self::NoLocalPassword
             | Self::DriveNotReady(_)
             | Self::PushNotAllowed
@@ -224,6 +234,12 @@ impl ApiError {
                 LinkError::Fault(PeerFault::WrongCode) => StatusCode::FORBIDDEN,
                 _ => StatusCode::BAD_GATEWAY,
             },
+            Self::SecondRequest(reason) => match reason {
+                RequestRejected::TooMany => StatusCode::TOO_MANY_REQUESTS,
+                RequestRejected::Gone => StatusCode::NOT_FOUND,
+                RequestRejected::WrongNumber => StatusCode::FORBIDDEN,
+            },
+            Self::FirstServerRefused(_) => StatusCode::BAD_GATEWAY,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -362,6 +378,14 @@ impl ApiError {
             Self::WrongDeviceKey => "Dieses Gerät konnte sich nicht ausweisen",
             Self::TempServerNotChosen(error) => return error.to_string(),
             Self::NotConnected(error) => return error.to_string(),
+            Self::SecondRequest(reason) => return reason.to_string(),
+            Self::NoAdminYet => {
+                "Der erste Server ist selbst noch nicht eingerichtet. Mach das zuerst"
+            }
+            Self::OwnAddress => {
+                "Das ist die Adresse des neuen Servers selbst. Gebraucht wird die des ersten"
+            }
+            Self::FirstServerRefused(reason) => return reason.clone(),
             Self::Internal => "Auf dem Server ist ein Fehler aufgetreten",
         };
         text.to_owned()
@@ -458,6 +482,12 @@ impl From<LinkError> for ApiError {
 impl From<RoleChangeError> for ApiError {
     fn from(error: RoleChangeError) -> Self {
         Self::Role(error)
+    }
+}
+
+impl From<RequestRejected> for ApiError {
+    fn from(reason: RequestRejected) -> Self {
+        Self::SecondRequest(reason)
     }
 }
 

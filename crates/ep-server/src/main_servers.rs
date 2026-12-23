@@ -10,6 +10,7 @@ mod interim;
 mod link;
 mod pairing;
 mod receiver;
+mod request;
 mod seal;
 mod website;
 
@@ -19,14 +20,14 @@ use axum::{
     http::{Method, StatusCode},
     response::IntoResponse,
 };
-use ep_core::{Denied, Id, Role, ServerList, Term};
+use ep_core::{Denied, Id, Person, Role, ServerList, Term};
 use ep_store::{Store, StoreError};
 use ep_sync::{SecretKey, client::device_key, peer};
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
 use crate::{
-    auth::{Body, SignedIn},
+    auth::{Body, SignedIn, normalize_code},
     error::ApiError,
     server::{AppState, Endpoint},
     sync::server_key,
@@ -39,6 +40,7 @@ pub use forward::FORWARDED_HOST;
 pub use gate::Gate;
 pub use link::LinkError;
 pub use receiver::Receiving;
+pub use request::{Joining, Requests};
 pub use website::{ListedWebsite, answer_preflight, is_preflight};
 
 const SWAP: &str = "/api/main-servers/swap";
@@ -48,7 +50,8 @@ const PROMOTE: &str = "/api/main-servers/promote";
 /// bleibt gleich, damit eine Übertragung nach einem Neustart weitergehen kann.
 const UPLOADS: Id = Id::from_u128(0x4576_656e_7450_6c61_6e6e_6572_5365_7232);
 
-pub fn endpoints() -> [Endpoint; 7] {
+pub fn endpoints() -> [Endpoint; 12] {
+    let [ask, accept, decline, join, leave] = request::endpoints();
     [
         Endpoint::new(Method::GET, "/api/main-servers", show),
         Endpoint::new(Method::POST, "/api/main-servers/second", connect_second),
@@ -61,6 +64,11 @@ pub fn endpoints() -> [Endpoint; 7] {
         Endpoint::new(Method::POST, SWAP, swap),
         Endpoint::new(Method::POST, PROMOTE, promote).also_while_standing_in(),
         Endpoint::new(Method::GET, peer::PATH, receiver::connect),
+        ask,
+        accept,
+        decline,
+        join,
+        leave,
     ]
 }
 
@@ -102,6 +110,8 @@ struct MainServersInfo {
     second: Option<SecondInfo>,
     /// Springt Server 2 gerade ein? Dann ist über seine Kopie nichts bekannt.
     is_standing_in: bool,
+    /// Neue Server, die Server 2 werden möchten.
+    requests: Vec<request::OpenRequest>,
 }
 
 #[derive(Serialize)]
@@ -135,6 +145,7 @@ async fn show(
         first: list.map(|list| list.first().address.clone()),
         second,
         is_standing_in: state.provisional_after.is_some(),
+        requests: state.requests.open(),
     }))
 }
 
@@ -198,17 +209,23 @@ async fn connect_second(
     check_admin(&signed_in)?;
     let address = peer::normalize_address(&request.address)?;
     let own_address = peer::normalize_address(&request.own_address)?;
-    pairing::pair(
-        &state,
-        signed_in.person,
-        own_address,
-        address.clone(),
-        &request.code,
-    )
-    .await?;
+    let code = normalize_code(&request.code);
+    pair(&state, signed_in.person, own_address, address, &code).await
+}
+
+/// Verbindet Server 2 und beginnt mit der Kopie.
+async fn pair(
+    state: &AppState,
+    actor: Person,
+    own_address: String,
+    address: String,
+    code: &[u8],
+) -> Result<(StatusCode, Json<SecondInfo>), ApiError> {
+    pairing::pair(state, actor, own_address, address.clone(), code).await?;
     info!("Server 2 ist verbunden. Die Übertragung beginnt");
+    state.requests.clear();
     state.copier.roles_changed();
-    let info = second_info(&state, address).await?;
+    let info = second_info(state, address).await?;
     Ok((StatusCode::CREATED, Json(info)))
 }
 
