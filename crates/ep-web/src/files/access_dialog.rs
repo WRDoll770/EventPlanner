@@ -306,13 +306,10 @@ fn ReaderRow(reader: Reader, access: Access, may_change: Memo<bool>) -> impl Int
         .chain(folders.iter().map(|folder| folder_text(access, *folder)))
         .map(|reason| view! { <span>{reason}</span> })
         .collect_view();
-    let absence = move || {
-        let absence = state.account.read().absent.get(&account).copied()?;
-        let text = match absence {
-            Absence::Blocked => "Gerade gesperrt",
-            Absence::Deleted => "Hat kein Konto mehr",
-        };
-        Some(view! { <span>{text}</span> })
+    let blocked = move || {
+        // Mit einem gelöschten Konto verschwinden auch dessen Freigaben.
+        let is_blocked = state.account.read().absent.get(&account) == Some(&Absence::Blocked);
+        is_blocked.then(|| view! { <span>"Gerade gesperrt"</span> })
     };
     let label = format!("Zurücknehmen: {name}");
     let keeps_access = !folders.is_empty();
@@ -333,7 +330,7 @@ fn ReaderRow(reader: Reader, access: Access, may_change: Memo<bool>) -> impl Int
             <div class="row-text">
                 <b>{shown}</b>
                 {reasons}
-                {absence}
+                {blocked}
             </div>
             <Show when=move || is_direct && may_change.get()>
                 <button
