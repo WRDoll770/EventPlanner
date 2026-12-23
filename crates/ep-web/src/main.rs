@@ -33,6 +33,7 @@ mod format;
 mod hand_over;
 mod labels;
 mod login_service_page;
+mod main_servers_page;
 mod markdown;
 mod media;
 mod model_page;
