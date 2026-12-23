@@ -4,6 +4,7 @@
 //! Fenster, speichert mit `ep-store`, was dort eingegeben wird, und gleicht es auf
 //! Wunsch mit einem Hauptserver ab.
 
+mod app_update;
 mod backend;
 #[cfg(feature = "window")]
 mod background;
@@ -32,4 +33,4 @@ pub use lan_website::{WebFile, WebFiles};
 pub use local_network::{LocalNetwork, Mdns, OwnNetwork};
 pub use temp_server::TempServerOverview;
 #[cfg(feature = "window")]
-pub use window::{System, app, app_with, context, website};
+pub use window::{System, Updates, app, app_with, context, website};

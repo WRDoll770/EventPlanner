@@ -9,6 +9,9 @@ use leptos::{ev, html, prelude::*};
 pub fn DialogFrame(
     title: &'static str,
     #[prop(into, default = Callback::new(|()| false))] is_dirty: Callback<(), bool>,
+    /// `false`, solange etwas läuft, das sich nicht abbrechen lässt.
+    #[prop(into, default = Callback::new(|()| true))]
+    may_close: Callback<(), bool>,
     #[prop(into)] on_close: Callback<()>,
     children: Children,
 ) -> impl IntoView {
@@ -26,7 +29,9 @@ pub fn DialogFrame(
         }
     });
     let on_cancel = move |event: ev::Event| {
-        if is_dirty.run(()) {
+        if !may_close.run(()) {
+            event.prevent_default();
+        } else if is_dirty.run(()) {
             event.prevent_default();
             asks_to_discard.set(true);
         }
