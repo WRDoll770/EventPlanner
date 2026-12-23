@@ -290,3 +290,117 @@ async fn alex_changes_what_passes() {
     zoe.until_names(&[&long]).await;
     assert_eq!(zoe.entry_count().await, 2);
 }
+
+#[test]
+fn pc_with_internet_carries_everything_for_the_others() {
+    run("only_the_pc_has_internet");
+}
+
+#[tokio::test]
+#[ignore = "läuft in einem eigenen Prozess"]
+async fn only_the_pc_has_internet() {
+    let team = Team::behind(TIMES, encrypted).await;
+    let Team { pc, alex, zoe, .. } = &team;
+    pc.until_status(TempServerState::Unused).await;
+    let through_pc = BridgeState::ThroughPc("Kim".to_owned());
+    for app in [alex, zoe] {
+        app.uplink().connect(false);
+    }
+    for app in [alex, zoe] {
+        app.until_bridge(through_pc.clone()).await;
+        // Auch die Oberfläche arbeitet wie mit eigenem Internet.
+        app.until_online().await;
+    }
+    pc.until_bridge(BridgeState::Serving(2)).await;
+    // Am PC muss niemand etwas entscheiden, und er ist kein temporärer Server.
+    assert_eq!(pc.backend.temp_server().await.unwrap().devices, []);
+    assert_eq!(pc.status().await, TempServerState::Unused);
+
+    alex.name_project(FAIR, "Messe von Alex").await;
+    zoe.name_project(GALA, "Gala von Zoe").await;
+    for app in [pc, alex, zoe] {
+        app.until_names(&["Gala von Zoe", "Messe von Alex"]).await;
+        app.until_nothing_waits().await;
+    }
+
+    // Andere Anfragen und kurz geteilte Dateien nehmen denselben Weg.
+    let before = pc.uplink().sent().len();
+    zoe.send("GET", "api/people", Json::Null).await;
+    assert!(pc.uplink().sent().len() > before + 100);
+    let before = pc.uplink().opened();
+    let folder = TempDir::new().unwrap();
+    let file = folder.path().join("plan.txt");
+    fs::write(&file, "nur ein Beispiel").unwrap();
+    let chosen = zoe.backend.choose_files(vec![file]).await.unwrap();
+    let hour = Duration::from_secs(60 * 60);
+    zoe.backend.share(&chosen.id, None, hour).await.unwrap();
+    let is_shared = async {
+        let mut seen = 0;
+        loop {
+            let now = zoe.backend.shares(seen).await.unwrap();
+            if now.is_connected {
+                return;
+            }
+            seen = now.version;
+        }
+    };
+    tokio::time::timeout(PATIENCE, is_shared).await.unwrap();
+    assert!(pc.uplink().opened() > before);
+    let sent = pc.uplink().sent();
+    for secret in ["Messe von Alex", "Gala von Zoe", "ep_session", "api/people"] {
+        assert!(!contains(&sent, secret), "{secret}");
+    }
+
+    // Wer selbst wieder Internet hat, braucht den PC nicht mehr.
+    alex.uplink().connect(true);
+    pc.until_bridge(BridgeState::Serving(1)).await;
+    alex.until_bridge(BridgeState::Unused).await;
+
+    // Die Person am PC kann es beenden und wieder erlauben.
+    pc.backend.allow_bridge(false).await.unwrap();
+    pc.until_bridge(BridgeState::Closed).await;
+    zoe.until_bridge(BridgeState::Unused).await;
+    zoe.name_project(FAIR, "Messe später").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(zoe.state().await.waiting.len(), 1);
+    pc.backend.allow_bridge(true).await.unwrap();
+    zoe.until_bridge(through_pc).await;
+    zoe.until_nothing_waits().await;
+    alex.until_names(&["Gala von Zoe", "Messe später"]).await;
+}
+
+#[test]
+fn pc_changes_between_passing_on_and_standing_in() {
+    run("pc_loses_internet_and_gets_it_back");
+}
+
+#[tokio::test]
+#[ignore = "läuft in einem eigenen Prozess"]
+async fn pc_loses_internet_and_gets_it_back() {
+    let team = Team::behind(TIMES, encrypted).await;
+    let Team { pc, alex, zoe, .. } = &team;
+    pc.until_status(TempServerState::Unused).await;
+    let through_pc = BridgeState::ThroughPc("Kim".to_owned());
+    zoe.uplink().connect(false);
+    zoe.until_bridge(through_pc.clone()).await;
+
+    // Jetzt springt er ein. Dafür braucht es die Annahme.
+    pc.uplink().connect(false);
+    pc.until_status(TempServerState::Hosting).await;
+    pc.accept(zoe).await;
+    zoe.name_project(GALA, "Gala ohne Internet").await;
+    pc.until_names(&["Gala ohne Internet"]).await;
+    assert_eq!(alex.names().await, ["Gala"]);
+    // Alex hat Internet, und jetzt wird das Gerät wirklich gebraucht.
+    alex.until_bridge(BridgeState::Offered).await;
+
+    pc.uplink().connect(true);
+    pc.until_status(TempServerState::Unused).await;
+    zoe.until_bridge(through_pc).await;
+    zoe.until_nothing_waits().await;
+    alex.until_names(&["Gala ohne Internet"]).await;
+    alex.until_bridge(BridgeState::Unused).await;
+    for app in [pc, alex, zoe] {
+        assert_eq!(app.entry_count().await, 2);
+    }
+}

@@ -46,6 +46,9 @@ pub enum Purpose {
     /// Abgleich mit dem PC.
     #[default]
     Sync,
+    /// Wie [`Purpose::Sync`], von einem Gerät, das selbst einen Hauptserver erreicht und
+    /// andere darüber weiterleiten möchte.
+    Help,
     /// Danach folgt ein WebSocket mit den Nachrichten aus [`crate::temp_share`].
     TempShare,
     /// Das Gerät möchte über eine Brücke zu dem Hauptserver mit dieser Adresse.
@@ -84,12 +87,18 @@ pub enum Answer {
     Waiting,
     Accepted {
         version: u32,
+        /// Der PC erreicht selbst einen Hauptserver und reicht nur dorthin weiter. Er
+        /// ist also gerade kein temporärer Server.
+        #[serde(default, skip_serializing_if = "is_false")]
+        is_gateway: bool,
     },
     /// Das Gerät darf noch einmal anfragen.
     Rejected,
     Blocked,
     /// Das Gerät ist nicht angenommen und hat auch nicht angefragt.
     NotAsked,
+    /// Der PC erreicht selbst einen Hauptserver. Dafür braucht er das Gerät nicht.
+    NotNeeded,
     /// Keine gemeinsame Version.
     Version,
     /// Der Ausweis ist ungültig oder stammt von einem anderen Hauptserver.
@@ -98,6 +107,10 @@ pub enum Answer {
     /// Von einer neueren Version.
     #[serde(other)]
     Unknown,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl Hello {
@@ -154,6 +167,7 @@ mod tests {
         let tunnel = TunnelId::new(Id::from_u128(10));
         let server = "https://planer.example.com".to_owned();
         for (purpose, json) in [
+            (Purpose::Help, r#""help""#),
             (
                 Purpose::Reach(server),
                 r#"{"reach":"https://planer.example.com"}"#,
@@ -175,9 +189,20 @@ mod tests {
         for (answer, json) in [
             (Answer::Waiting, r#"{"answer":"waiting"}"#),
             (
-                Answer::Accepted { version: 1 },
+                Answer::Accepted {
+                    version: 1,
+                    is_gateway: false,
+                },
                 r#"{"answer":"accepted","version":1}"#,
             ),
+            (
+                Answer::Accepted {
+                    version: 2,
+                    is_gateway: true,
+                },
+                r#"{"answer":"accepted","version":2,"is_gateway":true}"#,
+            ),
+            (Answer::NotNeeded, r#"{"answer":"not_needed"}"#),
             (Answer::Rejected, r#"{"answer":"rejected"}"#),
             (Answer::Blocked, r#"{"answer":"blocked"}"#),
             (Answer::NotAsked, r#"{"answer":"not_asked"}"#),

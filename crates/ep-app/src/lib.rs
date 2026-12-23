@@ -10,6 +10,7 @@ mod backend;
 mod background;
 mod bridge;
 mod browser_login;
+mod detour;
 mod direct_share;
 mod download;
 mod error;

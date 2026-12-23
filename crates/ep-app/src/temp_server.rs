@@ -5,6 +5,8 @@
 //! immer wieder und schickt nach der Rückkehr alles Eigene selbst. Siehe
 //! `docs/TEMPORAERER-SERVER.md`.
 
+mod gateway;
+
 use std::{
     convert::Infallible,
     fs,
@@ -21,7 +23,7 @@ use ep_core::{
     AccountName, Contact, Id, JoinState, SwitchTimes, WallTime, temporary_server_should_run,
 };
 use ep_discovery::{
-    Errand, Guest, Host, Identity, JoinDesk, JoinFailed, JoiningDevice, PcStream, join,
+    Errand, Guest, Host, Identity, JoinDesk, JoinFailed, Joined, JoiningDevice, PcStream, join,
     join_to_share,
 };
 use ep_json::{
@@ -42,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{
     sync::{Notify, mpsc, watch},
     task::{JoinHandle, JoinSet, spawn_blocking},
-    time::{Instant, sleep, timeout},
+    time::{Instant, sleep, sleep_until, timeout},
 };
 
 use crate::{
@@ -223,8 +225,10 @@ impl TempServer {
 
     /// Dürfen andere Geräte über dieses zum Hauptserver?
     pub fn allow_bridge(&self, allowed: bool) {
-        self.helping
-            .send_modify(|helping| helping.allowed = Some(allowed));
+        self.helping.send_modify(|helping| match helping.gateway {
+            Some(_) => helping.is_closed = !allowed,
+            None => helping.allowed = Some(allowed),
+        });
     }
 
     /// Lädt gerade jemand Dateien, die ein anderes Gerät über diesen PC teilt?
@@ -252,6 +256,12 @@ struct Helping {
     allowed: Option<bool>,
     /// Wem das Gerät gehört, das gerade weiterleitet.
     through: Option<String>,
+    /// So viele Geräte erreichen den Hauptserver gerade über diesen PC. `None`, wenn es
+    /// nicht der festgelegte ist oder er ihn selbst nicht erreicht.
+    gateway: Option<u32>,
+    /// Die Person am festgelegten PC möchte niemanden weiterreichen. Ohne ihr Zutun tut
+    /// er es, denn dafür hat ihn ein Admin ausgewählt.
+    is_closed: bool,
 }
 
 /// Wie nah dieses Gerät dem temporären Server ist.
@@ -272,7 +282,18 @@ impl Helping {
             return BridgeState::Unused;
         }
         if main_server.is_detour {
-            return BridgeState::Through(self.through.clone().unwrap_or_default());
+            let name = self.through.clone().unwrap_or_default();
+            return if main_server.is_sync_only {
+                BridgeState::Through(name)
+            } else {
+                BridgeState::ThroughPc(name)
+            };
+        }
+        match self.gateway {
+            Some(_) if self.is_closed => return BridgeState::Closed,
+            Some(0) => return BridgeState::Unused,
+            Some(devices) => return BridgeState::Serving(devices),
+            None => {}
         }
         match (self.pc, self.allowed) {
             (Nearness::Unknown, _) => BridgeState::Unused,
@@ -449,6 +470,8 @@ enum Role {
     /// Browser lesen nur mit, wenn die Person am PC die Projekte selbst lesen darf.
     Pc {
         lan: Lan,
+        /// Wem er gehört.
+        name: String,
         valid_for: Duration,
         may_let_browsers_in: bool,
         may_share: bool,
@@ -460,7 +483,7 @@ enum Role {
 /// Wie ein Versuch ausging, den PC zu erreichen.
 enum Reached {
     /// Mit der Adresse des PCs.
-    Connected(Box<PcStream>, SocketAddr),
+    Connected(Box<Joined>, SocketAddr),
     Refused(JoinFailed),
     Nobody,
 }
@@ -529,6 +552,7 @@ impl Runner {
                         valid_for,
                         may_let_browsers_in,
                         may_share,
+                        ..
                     },
                 ))) => {
                     let hosting = self.host(lan, &servers, may_let_browsers_in, may_share);
@@ -610,6 +634,10 @@ impl Runner {
             has_asked &= allowed == Some(true);
             let ask = AtomicBool::new(allowed == Some(true) && !has_asked);
             let nearness = match self.role().await {
+                Ok(Some((servers, Role::Pc { lan, name, .. }))) => {
+                    self.pass_on(lan, name, &servers).await;
+                    Nearness::Unknown
+                }
                 Ok(Some((servers, Role::Guest(lan, pass)))) => {
                     let show = |state| {
                         if state == TempServerState::Waiting {
@@ -621,12 +649,13 @@ impl Runner {
                         pass: &pass,
                         servers: &servers,
                         ask: &ask,
+                        helps: true,
                     };
                     match self.reach(&lan, &door, &mut last, show).await {
-                        Reached::Connected(stream, address) => {
+                        Reached::Connected(joined, address) => {
                             has_asked = true;
                             self.set(TempServerState::Connected);
-                            self.follow(&lan, stream, door.to_pc(self, address)).await;
+                            self.follow(&lan, joined, &door, address).await;
                             self.set(TempServerState::Unused);
                             Nearness::Unknown
                         }
@@ -707,6 +736,7 @@ impl Runner {
             let left = end.saturating_sub(now.as_unix_millis());
             Role::Pc {
                 lan,
+                name: pass.name.as_str().to_owned(),
                 valid_for: Duration::from_millis(left),
                 may_let_browsers_in: pass.reads_projects(),
                 may_share: pass.may_share_temporarily(),
@@ -715,6 +745,22 @@ impl Runner {
             Role::Guest(lan, signed)
         };
         Ok(Some((servers, role)))
+    }
+
+    /// Nimmt ab jetzt Verbindungen an und meldet sich im lokalen Netz, solange der zweite
+    /// Wert besteht. Klappt es nicht, steht im Fehler der Grund.
+    async fn open_door(&self, servers: &[PublicKey]) -> Result<(Host, Quietly), String> {
+        let identity = Identity::from_secret_key(&self.key).map_err(|error| error.to_string())?;
+        let everywhere = (Ipv4Addr::UNSPECIFIED, 0).into();
+        let host = Host::bind(everywhere, &identity, servers, self.desk.list.clone()).await;
+        let bound = host.and_then(|host| Ok((host.local_addr()?.port(), host)));
+        let (port, host) =
+            bound.map_err(|error| format!("Der temporäre Server startet nicht: {error}"))?;
+        let own = identity.id();
+        let network = Arc::clone(&self.network);
+        let announced = spawn_blocking(move || network.announce(own, port).map(Quietly));
+        let announced = announced.await.map_err(|error| error.to_string())?;
+        Ok((host, announced.map_err(|error| error.to_string())?))
     }
 
     /// Springt als temporärer Server ein. Endet nur mit einem Grund, warum es nicht
@@ -726,25 +772,11 @@ impl Runner {
         may_let_browsers_in: bool,
         may_share: bool,
     ) -> String {
-        let identity = match Identity::from_secret_key(&self.key) {
-            Ok(identity) => identity,
-            Err(error) => return error.to_string(),
+        let (host, _announced) = match self.open_door(servers).await {
+            Ok(open) => open,
+            Err(reason) => return reason,
         };
-        let everywhere = (Ipv4Addr::UNSPECIFIED, 0).into();
-        let host = Host::bind(everywhere, &identity, servers, self.desk.list.clone()).await;
-        let bound = host.and_then(|host| Ok((host.local_addr()?.port(), host)));
-        let (port, host) = match bound {
-            Ok(bound) => bound,
-            Err(error) => return format!("Der temporäre Server startet nicht: {error}"),
-        };
-        let own = identity.id();
-        let network = Arc::clone(&self.network);
-        let announced = spawn_blocking(move || network.announce(own, port).map(Quietly));
-        let _announced = match announced.await {
-            Ok(Ok(announced)) => announced,
-            Ok(Err(error)) => return error.to_string(),
-            Err(error) => return error.to_string(),
-        };
+        let own = self.key.public().id();
 
         let bridge = PcBridge::new();
         let mut through = bridge.through();
@@ -819,31 +851,52 @@ impl Runner {
         let ask = AtomicBool::new(true);
         let mut last = None;
         let mut pause = FIRST_PAUSE;
+        let mut was_refused = false;
         loop {
-            self.set(TempServerState::Searching);
+            // Nach einer Ablehnung bleibt der Grund stehen, bis sich etwas ändert.
+            if !was_refused {
+                self.set(TempServerState::Searching);
+            }
+            was_refused = false;
             let door = Door {
                 pass,
                 servers,
                 ask: &ask,
+                helps: false,
             };
             let reached = tokio::select! {
                 reached = self.reach(lan, &door, &mut last, |state| self.set(state)) => reached,
                 () = main.until_contact() => return,
             };
             match reached {
-                Reached::Connected(stream, address) => {
-                    self.set(TempServerState::Connected);
-                    joined.send_replace(last);
-                    // Bleibt auch, wenn dieses Gerät den Hauptserver wieder erreicht.
-                    // Der PC beendet die Verbindung, sobald er ihn selbst erreicht.
-                    self.follow(lan, stream, door.to_pc(self, address)).await;
+                Reached::Connected(entered, address) => {
+                    if entered.is_gateway {
+                        self.set(TempServerState::Unused);
+                        self.follow(lan, entered, &door, address).await;
+                        // Der PC hat dieses Gerät ohne Anfrage hereingelassen. Springt
+                        // er jetzt ein, muss es doch fragen.
+                        ask.store(true, Ordering::Relaxed);
+                    } else {
+                        self.set(TempServerState::Connected);
+                        joined.send_replace(last);
+                        // Bleibt auch, wenn dieses Gerät den Hauptserver wieder erreicht.
+                        // Der PC beendet die Verbindung, sobald er ihn selbst erreicht.
+                        self.follow(lan, entered, &door, address).await;
+                    }
                     pause = FIRST_PAUSE;
                 }
                 Reached::Refused(reason) => {
                     self.shares.refused();
                     self.set(TempServerState::Refused(format!("{reason}.")));
+                    was_refused = true;
                     tokio::select! {
-                        () = self.ask.notified() => ask.store(true, Ordering::Relaxed),
+                        // Vielleicht hat er inzwischen Internet und reicht weiter. Dann
+                        // braucht es keine Annahme.
+                        () = sleep(LONGEST_PAUSE) => {}
+                        () = self.ask.notified() => {
+                            ask.store(true, Ordering::Relaxed);
+                            was_refused = false;
+                        }
                         () = main.until_contact() => return,
                     }
                 }
@@ -966,7 +1019,12 @@ impl Runner {
         door: &Door<'_>,
         show: &mut impl FnMut(TempServerState),
     ) -> Reached {
-        let Door { pass, servers, ask } = *door;
+        let Door {
+            pass,
+            servers,
+            ask,
+            helps,
+        } = *door;
         let waiting = || {
             // Der PC merkt sich die Anfrage. Noch eine nach einer Ablehnung wäre
             // lästig.
@@ -974,19 +1032,24 @@ impl Runner {
             show(TempServerState::Waiting);
         };
         let wants_in = ask.load(Ordering::Relaxed);
+        let errand = if helps {
+            Errand::Help { ask: wants_in }
+        } else {
+            Errand::Sync { ask: wants_in }
+        };
         let joined = join(
             address,
             &self.key,
             pass,
             servers,
             self.now(),
-            Errand::Sync { ask: wants_in },
+            errand,
             waiting,
         );
         match joined.await {
-            Ok(stream) => {
+            Ok(joined) => {
                 ask.store(false, Ordering::Relaxed);
-                Reached::Connected(Box::new(stream), address)
+                Reached::Connected(Box::new(joined), address)
             }
             Err(JoinFailed::Connect(_)) => Reached::Nobody,
             Err(JoinFailed::Lost(_)) => {
@@ -1002,7 +1065,17 @@ impl Runner {
 
     /// Arbeitet über den PC, bis die Verbindung endet, und leitet dabei weiter, wenn die
     /// Person es erlaubt.
-    async fn follow(&self, lan: &Lan, stream: Box<PcStream>, to_pc: ToPc) {
+    ///
+    /// Reicht der PC nur zum Hauptserver weiter, endet das auch, sobald dieses Gerät ihn
+    /// wieder verlässlich selbst erreicht.
+    async fn follow(&self, lan: &Lan, joined: Box<Joined>, door: &Door<'_>, address: SocketAddr) {
+        let Joined { stream, is_gateway } = *joined;
+        let to_pc = door.to_pc(self, address, is_gateway);
+        let lan = if is_gateway {
+            lan.clone().without_projects()
+        } else {
+            lan.clone()
+        };
         self.forget_old_answer();
         let at_pc = AtPc { runner: self };
         self.set_nearness(Nearness::Connected);
@@ -1012,6 +1085,7 @@ impl Runner {
         let mut main_server = self.main_server.clone();
         let mut helping = self.helping.subscribe();
         let mut reaches_server = false;
+        let mut direct_since = None;
         // Was der PC zuletzt gehört hat. `None`, solange er keine Brücke kennt.
         let mut told = None;
         // Endet diese Funktion, enden damit auch alle Leitungen.
@@ -1028,6 +1102,14 @@ impl Runner {
                     reaches_server = is_direct(&status);
                 }
             }
+            if reaches_server {
+                direct_since.get_or_insert_with(Instant::now);
+            } else {
+                direct_since = None;
+            }
+            let leave_at = direct_since
+                .filter(|_| is_gateway)
+                .map(|since| since + self.times.back);
             let may_carry = helping.borrow_and_update().allowed == Some(true);
             let is_ready = reaches_server && may_carry;
             if told.is_some_and(|told| told != is_ready) {
@@ -1040,6 +1122,7 @@ impl Runner {
             }
             tokio::select! {
                 _ = &mut following => return,
+                () = sleep_until(leave_at.unwrap_or_else(Instant::now)), if leave_at.is_some() => return,
                 () = news(&mut main_server) => {}
                 () = news(&mut helping) => {}
                 Some(order) = orders.recv() => match order {
@@ -1092,16 +1175,19 @@ struct Door<'a> {
     pass: &'a SignedPass,
     servers: &'a [PublicKey],
     ask: &'a AtomicBool,
+    /// Dieses Gerät erreicht selbst einen Hauptserver.
+    helps: bool,
 }
 
 impl Door<'_> {
-    fn to_pc(&self, runner: &Runner, address: SocketAddr) -> ToPc {
+    fn to_pc(&self, runner: &Runner, address: SocketAddr, is_gateway: bool) -> ToPc {
         ToPc {
             address,
             key: runner.key.clone(),
             pass: self.pass.clone(),
             servers: self.servers.to_vec(),
             main_server: runner.main_server.clone(),
+            is_gateway,
         }
     }
 }
@@ -1123,7 +1209,7 @@ async fn serve(guest: Guest, lan: Lan, revision: Arc<watch::Sender<u64>>, bridge
             lan.serve(stream, &pass, &revision, BridgeTalk::none())
                 .await;
         }
-        Purpose::Sync => {
+        Purpose::Sync | Purpose::Help => {
             let (orders, outgoing) = mpsc::channel(TALK_AHEAD);
             let (incoming, reports) = mpsc::channel(TALK_AHEAD);
             let talk = BridgeTalk { outgoing, incoming };
@@ -1186,6 +1272,7 @@ mod tests {
             servers: Vec::new(),
             is_provisional: false,
             is_detour: false,
+            is_sync_only: false,
             on_second: BTreeSet::new(),
             clock: None,
             revision: 0,

@@ -27,6 +27,7 @@ use tokio::{
 use crate::{
     AppError, LocalNetwork, Mdns, WebFiles,
     browser_login::BrowserLogin,
+    detour::CurrentWay,
     direct_share::DirectShare,
     download,
     identity::Identity,
@@ -61,6 +62,8 @@ pub(crate) struct Shared {
     /// Projekte ohne Server.
     local: Workspace,
     pub(crate) http: Http,
+    /// Wie alles außer dem Abgleich zum Hauptserver kommt.
+    way: CurrentWay,
     times: SwitchTimes,
     pub(crate) current: RwLock<Current>,
     changes: watch::Sender<Counters>,
@@ -136,6 +139,7 @@ impl Backend {
         let store = open_store(folder, DATABASE).await?;
         let Identity { device, author } = Identity::load_or_create(folder)?;
         let saved = Saved::load(folder);
+        let way = CurrentWay::default();
         let shared = Arc::new(Shared {
             folder: folder.to_owned(),
             local: Workspace {
@@ -143,7 +147,8 @@ impl Backend {
                 device,
                 author,
             },
-            http: Http::new()?,
+            http: Http::new(way.clone()).await?,
+            way,
             times,
             current: RwLock::new(Current {
                 saved: Saved::Undecided,
@@ -551,7 +556,8 @@ impl Backend {
     }
 
     /// Dürfen andere Geräte den Hauptserver über dieses erreichen? Das fragt die
-    /// Oberfläche immer zuerst die Person, denn es kostet ihr Datenvolumen.
+    /// Oberfläche immer zuerst die Person, denn es kostet ihr Datenvolumen. Nur der
+    /// festgelegte PC tut es ungefragt, bis die Person es hier beendet.
     pub async fn allow_bridge(&self, allowed: bool) -> Result<(), AppError> {
         self.at_temp_server(|temp_server| {
             temp_server.allow_bridge(allowed);
@@ -822,7 +828,8 @@ impl Shared {
         let sharing = match sharing {
             Some(sharing) => sharing,
             None => {
-                let shares = ShareClient::start(first, login.session.clone())?;
+                let way = Arc::new(self.way.clone());
+                let shares = ShareClient::start_over(first, login.session.clone(), way)?;
                 let network = Arc::clone(&self.network);
                 let name = login.account.name.clone();
                 let direct = DirectShare::start(shares.direct(), network, author, name);
@@ -835,6 +842,7 @@ impl Shared {
             times: self.times,
         };
         let (detour, bridge) = watch::channel(None);
+        self.way.follow(bridge.clone());
         let ways = Ways {
             direct: self.network.way(),
             detour: bridge,
@@ -937,8 +945,8 @@ async fn watch_sync(
         };
         let (new_revision, is_online, address, servers) = {
             let status = status.borrow_and_update();
-            // Über einen Umweg läuft nur der Abgleich, keine andere Anfrage.
-            let is_online = matches!(status.link, client::Link::Online) && !status.is_detour;
+            // Manchmal läuft über einen Umweg nur der Abgleich, keine andere Anfrage.
+            let is_online = matches!(status.link, client::Link::Online) && !status.is_sync_only;
             (
                 status.revision,
                 is_online,
@@ -996,7 +1004,7 @@ fn describe(status: &Status) -> (Link, Option<String>) {
         client::Link::Connecting => (Link::Connecting, None),
         // Alles außer dem Abgleich wartet dann, zum Beispiel jede Datei. Was die
         // Oberfläche dazu sagt, steht in `BridgeState`.
-        client::Link::Online if status.is_detour => (Link::Offline, None),
+        client::Link::Online if status.is_sync_only => (Link::Offline, None),
         client::Link::Online => (Link::Online, None),
         client::Link::Offline(problem) | client::Link::Stopped(problem) => match &**problem {
             Problem::Unreachable(_) | Problem::Lost => (Link::Offline, None),

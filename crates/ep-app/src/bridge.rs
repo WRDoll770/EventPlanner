@@ -30,7 +30,7 @@ use crate::temp_server::corrected_time;
 
 /// So lange darf eine Brücke brauchen, um eine Leitung zu öffnen. Danach soll beim
 /// Gerät noch Zeit für eine andere bleiben.
-const OPEN_TIMEOUT: Duration = Duration::from_secs(4);
+pub const OPEN_TIMEOUT: Duration = Duration::from_secs(4);
 /// So viele Leitungen reicht ein Gerät höchstens gleichzeitig weiter.
 const MAX_LINES: usize = 256;
 
@@ -274,6 +274,10 @@ impl Way for FromPc {
     fn open<'a>(&'a self, server: &'a str) -> Opening<'a> {
         Box::pin(self.bridge.open(self.own, server))
     }
+
+    fn carries_everything(&self) -> bool {
+        false
+    }
 }
 
 /// Der Weg eines angenommenen Geräts zum PC, für weitere Verbindungen.
@@ -286,6 +290,8 @@ pub struct ToPc {
     pub pass: SignedPass,
     pub servers: Vec<PublicKey>,
     pub main_server: watch::Receiver<Status>,
+    /// Der PC erreicht selbst einen Hauptserver.
+    pub is_gateway: bool,
 }
 
 impl ToPc {
@@ -295,7 +301,7 @@ impl ToPc {
         let (key, pass) = (&self.key, &self.pass);
         let joined = join(self.address, key, pass, &self.servers, now, errand, || ());
         match joined.await {
-            Ok(stream) => Ok(Box::new(stream)),
+            Ok(joined) => Ok(Box::new(joined.stream)),
             Err(error) => Err(io::Error::other(error)),
         }
     }
@@ -321,12 +327,18 @@ impl Way for ToPc {
     fn open<'a>(&'a self, server: &'a str) -> Opening<'a> {
         Box::pin(self.connect(Purpose::Reach(server.to_owned())))
     }
+
+    /// Eine Brücke hat nur dem Abgleich zugestimmt, denn alles kostet ihr
+    /// Datenvolumen.
+    fn carries_everything(&self) -> bool {
+        self.is_gateway
+    }
 }
 
 /// Die eigene Adresse des Hauptservers, zu dem ein anderes Gerät möchte.
 ///
 /// Nur diese Adressen spricht die Brücke für andere an, und nur verschlüsselt.
-fn allowed_server(status: &Status, asked: &str) -> Option<String> {
+pub fn allowed_server(status: &Status, asked: &str) -> Option<String> {
     // Ohne zweiten Hauptserver ist die Liste leer.
     let known = status.servers.iter().chain([&status.address]);
     let mut encrypted = known.filter(|known| known.starts_with("https://"));
@@ -497,6 +509,7 @@ mod tests {
             servers: Vec::new(),
             is_provisional: false,
             is_detour: false,
+            is_sync_only: false,
             on_second: BTreeSet::new(),
             clock: None,
             revision: 0,

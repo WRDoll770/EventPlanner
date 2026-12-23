@@ -91,6 +91,13 @@ async fn next<T>(outgoing: &mut mpsc::Receiver<T>) -> T {
 }
 
 impl Lan {
+    /// Für die Verbindung zu einem PC, der nur zum Hauptserver weiterreicht. Änderungen
+    /// laufen dann nicht über ihn, nur noch die Nachrichten zur Brücke.
+    pub fn without_projects(mut self) -> Self {
+        self.pc.projects.clear();
+        self
+    }
+
     /// Gleicht am PC mit einem angenommenen Gerät ab, bis die Verbindung endet.
     ///
     /// `pass` ist sein geprüfter Ausweis. `revision` steigt mit jeder neuen

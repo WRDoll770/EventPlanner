@@ -118,7 +118,8 @@ impl Pc {
                 || (),
             )
             .await
-            .unwrap();
+            .unwrap()
+            .stream;
             lan.follow(stream, account, &status, BridgeTalk::none())
                 .await;
         });

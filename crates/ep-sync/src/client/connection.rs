@@ -30,12 +30,14 @@ use tokio_tungstenite::{
 };
 use tracing::info;
 
+#[cfg(feature = "peer")]
+use super::way::Direct;
 use super::{
     Problem, Runner,
     address::Address,
     random_bytes,
     servers::Servers,
-    way::{Direct, Line, Way},
+    way::{Line, Way},
 };
 use crate::{
     ClientMessage, DataState, EntryDigest, Fault, Handshake, Hello, LastKnown, Proof, PublicKey,
@@ -561,12 +563,12 @@ impl Receiver<'_> {
     }
 }
 
-/// Verbindet als angemeldete Person, ohne Umweg.
-pub async fn connect(address: &Address, session: &str) -> Result<Socket, Problem> {
-    connect_over(&Direct, address, session).await
-}
-
-async fn connect_over(way: &dyn Way, address: &Address, session: &str) -> Result<Socket, Problem> {
+/// Verbindet als angemeldete Person.
+pub async fn connect_over(
+    way: &dyn Way,
+    address: &Address,
+    session: &str,
+) -> Result<Socket, Problem> {
     let mut cookie = HeaderValue::try_from(session).map_err(|_| Problem::NotSignedIn)?;
     cookie.set_sensitive(true);
     match open_socket_over(way, address, Some(cookie)).await {

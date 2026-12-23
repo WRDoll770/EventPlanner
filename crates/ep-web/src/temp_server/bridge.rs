@@ -3,7 +3,7 @@
 use ep_web_store::app::{self, BridgeState};
 use leptos::{prelude::*, task::spawn_local};
 
-use crate::{session::use_session, state::app_state};
+use crate::{format::count, session::use_session, state::app_state};
 
 /// Steht über der Seite, solange dieses Gerät weiterleiten könnte, es tut oder selbst
 /// über ein anderes arbeitet.
@@ -13,7 +13,9 @@ pub fn BridgeHint() -> impl IntoView {
     let bridge = Memo::new(move |_| session.temp_server.with(|now| now.bridge.clone()));
     move || {
         match bridge.get() {
-        BridgeState::Unused | BridgeState::Declined => None,
+        BridgeState::Unused | BridgeState::Declined | BridgeState::Closed => None,
+        BridgeState::ThroughPc(name) => Some(view! { <ThroughPc name /> }.into_any()),
+        BridgeState::Serving(devices) => Some(view! { <Serving devices /> }.into_any()),
         BridgeState::Through(name) => Some(view! { <Through name /> }.into_any()),
         BridgeState::Offered => Some(view! { <Question /> }.into_any()),
         BridgeState::Waiting => Some(
@@ -65,6 +67,72 @@ pub fn DeclinedBridge() -> impl IntoView {
                 </div>
             </section>
         </Show>
+    }
+}
+
+/// Auf der Seite „Temporärer Server“ am festgelegten PC, wenn die Person dort niemanden
+/// weiterreichen möchte.
+#[component]
+pub fn ClosedGateway() -> impl IntoView {
+    let session = use_session();
+    let is_closed = Memo::new(move |_| session.temp_server.read().bridge == BridgeState::Closed);
+    view! {
+        <Show when=move || is_closed.get()>
+            <section>
+                <h2>"Geräte ohne Internet verbinden"</h2>
+                <p>
+                    "Geräte in diesem Netz, die selbst kein Internet haben, könnten den "
+                    "Hauptserver über diesen PC erreichen. Das hast du beendet."
+                </p>
+                <p>
+                    "Es verbraucht Datenvolumen, auch für Dateien. Achte darauf, wenn dieser PC "
+                    "über ein Handy oder einen mobilen Router verbunden ist."
+                </p>
+                <div class="tools">
+                    <Decide allowed=true label="Wieder erlauben" />
+                </div>
+            </section>
+        </Show>
+    }
+}
+
+#[component]
+fn Serving(devices: u32) -> impl IntoView {
+    view! {
+        <details class="warning">
+            <summary>
+                {count(
+                    devices.into(),
+                    "Gerät erreicht den Hauptserver",
+                    "Geräte erreichen den Hauptserver",
+                )} " über diesen PC."
+            </summary>
+            <p>
+                "Sie haben selbst kein Internet. Lass die App offen, bis es wieder ohne geht. "
+                "Mitlesen kann dieser PC dabei nicht."
+            </p>
+            <p>
+                "Das verbraucht Datenvolumen, auch für Dateien. Achte darauf, wenn dieser PC über "
+                "ein Handy oder einen mobilen Router verbunden ist."
+            </p>
+            <Decide allowed=false label="Beenden" />
+        </details>
+    }
+}
+
+#[component]
+fn ThroughPc(name: String) -> impl IntoView {
+    view! {
+        <details class="warning">
+            <summary>
+                "Du erreichst den Hauptserver über den PC von " {name} ". Was heißt das?"
+            </summary>
+            <p>
+                "Dieses Gerät hat selbst kein Internet. Alles, was du tust, läuft über den PC, auch "
+                "Dateien. Mitlesen kann er dabei nicht. Hat dieses Gerät wieder Internet, geht es "
+                "von selbst ohne ihn weiter."
+            </p>
+        </details>
     }
 }
 

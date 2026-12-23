@@ -80,7 +80,10 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
       },
       allow_bridge: async ({ allowed }) => {
         if (window.fails) throw window.fails;
-        change({ bridge: allowed ? "waiting" : "declined" });
+        // Der festgelegte PC fragt niemanden, bevor er weiterreicht.
+        const isPc = now.bridge === "closed" || now.bridge.serving;
+        const [yes, no] = isPc ? ["unused", "closed"] : ["waiting", "declined"];
+        change({ bridge: allowed ? yes : no });
         return null;
       },
       ask_temp_server: async () => {
@@ -293,6 +296,29 @@ scenario("Die Anzeige sagt, über wen man den Hauptserver erreicht", async ({ an
   await page.getByText("Du erreichst den Hauptserver über das Gerät von Alex.").waitFor();
   await change(page, { state: "connected", bridge: "unused" });
   await page.getByText("Du arbeitest über den temporären Server").waitFor();
+}, { viewport: { width: 360, height: 740 } });
+
+scenario("Hat nur der festgelegte PC Internet, geht alles über ihn", async ({ anotherBrowser }) => {
+  const page = await openApp(anotherBrowser, { bridge: { through_pc: "Kim" } });
+  assert.equal(await status(page).textContent(), "Verbunden");
+  await page.getByText("Du erreichst den Hauptserver über den PC von Kim.").click();
+  await page.getByText("Dieses Gerät hat selbst kein Internet.").waitFor();
+  await assertFitsPhone(page);
+
+  // Dieselbe App am PC.
+  await change(page, { bridge: { serving: 1 } });
+  await page.getByText("1 Gerät erreicht den Hauptserver über diesen PC.").waitFor();
+  await change(page, { bridge: { serving: 2 } });
+  await page.getByText("2 Geräte erreichen den Hauptserver über diesen PC.").click();
+  await page.getByText("Das verbraucht Datenvolumen, auch für Dateien.").waitFor();
+  await assertFitsPhone(page);
+  await button(page, "Beenden").click();
+  await page.getByText("über diesen PC.").waitFor({ state: "detached" });
+  await page.getByRole("link", { name: "Temporärer Server", exact: true }).click();
+  await page.getByRole("heading", { name: "Geräte ohne Internet verbinden" }).waitFor();
+  await assertFitsPhone(page);
+  await button(page, "Wieder erlauben").click();
+  await page.getByRole("heading", { name: "Geräte ohne Internet verbinden" }).waitFor({ state: "detached" });
 }, { viewport: { width: 360, height: 740 } });
 
 scenario("Am PC stehen Adresse und QR-Code, und Browser zeigen ihren Code", async ({ anotherBrowser }) => {

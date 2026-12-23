@@ -27,6 +27,11 @@ pub type Opening<'a> = Pin<Box<dyn Future<Output = io::Result<Box<dyn Line>>> + 
 pub trait Way: Send + Sync {
     /// `server` ist zum Beispiel `https://planer.example.com`.
     fn open<'a>(&'a self, server: &'a str) -> Opening<'a>;
+
+    /// Darf außer dem Abgleich auch alles andere darüber, zum Beispiel Dateien?
+    fn carries_everything(&self) -> bool {
+        true
+    }
 }
 
 /// Ohne Umweg, so wie jede andere Verbindung dieses Rechners.
