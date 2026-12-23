@@ -918,10 +918,14 @@ async fn refused_changes_of_others_disappear_everywhere() {
         (unconfirmed(&early).await == ids(&undecided)).then_some(())
     })
     .await;
-    // Beim Verfasser bleiben sie mit dem Grund.
+    // Beim Verfasser bleiben sie mit dem Grund. Er kann es später erfahren als die
+    // anderen.
     let reason = Refusal::MissingPermission(Permission::EditProjects);
-    let kept = author.store.refused().await.unwrap();
-    assert_eq!(kept.len(), 2);
+    let kept = eventually("der Verfasser kennt beide Ablehnungen", async || {
+        let kept = author.store.refused().await.unwrap();
+        (kept.len() == 2).then_some(kept)
+    })
+    .await;
     assert!(
         kept.iter()
             .all(|(entry, why)| { refused.contains(entry) && *why == reason })
