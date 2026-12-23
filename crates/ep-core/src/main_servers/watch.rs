@@ -83,6 +83,10 @@ impl ServerWatch {
     }
 
     /// Wählt neu, siehe [`choose_connection`]. Liefert, ob sich etwas geändert hat.
+    ///
+    /// Der temporäre Server steht hier nicht zur Wahl. Über ihn gleicht die App
+    /// zusätzlich ab, während sie weiter beide Hauptserver versucht, siehe
+    /// [`temporary_server_should_run`](super::temporary_server_should_run).
     pub fn choose(&mut self, now: Duration) -> bool {
         let (first, second) = (self.first(now), self.second(now));
         let chosen = choose_connection(self.current, first, second, false, self.times);

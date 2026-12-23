@@ -233,7 +233,10 @@ impl Desk {
     }
 }
 
-/// Wie lange der Hauptserver schon da oder weg ist.
+/// Wie lange schon ein Hauptserver da ist oder beide weg sind.
+///
+/// Zwischen Server 1 und 2 wählt nur der Abgleich. Er ist erst getrennt, wenn er
+/// keinen von beiden erreicht, deshalb zählt hier allein sein Zustand.
 struct MainServer {
     status: watch::Receiver<Status>,
     times: SwitchTimes,
