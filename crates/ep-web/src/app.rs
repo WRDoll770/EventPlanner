@@ -16,6 +16,7 @@ use crate::{
     format::count,
     hand_over::HandOverDialog,
     login_service_page::LoginServicePage,
+    main_servers_page::MainServersPage,
     people_page::PeoplePage,
     plan_dialog::PlanDialog,
     power::PowerDialogs,
@@ -129,6 +130,7 @@ pub fn App() -> impl IntoView {
                         Route::People => view! { <PeoplePage /> }.into_any(),
                         Route::LoginService => view! { <LoginServicePage /> }.into_any(),
                         Route::Backups => view! { <BackupsPage /> }.into_any(),
+                        Route::MainServers => view! { <MainServersPage /> }.into_any(),
                         Route::TempServer => view! { <TempServerPage /> }.into_any(),
                         Route::Account => view! { <AccountPage /> }.into_any(),
                         Route::Version => view! { <VersionPage /> }.into_any(),
@@ -210,7 +212,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
     let shows_temp_server = Memo::new(move |_| temp_server.with(has_devices));
     let on_temp_server = move || route.get() == Route::TempServer;
     let on_people = move || match route.get() {
-        Route::People | Route::LoginService | Route::Backups => true,
+        Route::People | Route::LoginService | Route::Backups | Route::MainServers => true,
         Route::TempServer => !shows_temp_server.get(),
         _ => false,
     };

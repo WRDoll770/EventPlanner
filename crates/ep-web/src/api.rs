@@ -8,6 +8,7 @@ pub mod drive;
 pub mod files;
 pub mod local_address;
 pub mod login_service;
+pub mod main_servers;
 pub mod temp_server;
 
 use std::collections::BTreeMap;
@@ -277,6 +278,8 @@ fn judge(status: u16, is_json: bool, reason: Option<String>) -> Result<(), ApiEr
         (200..=299, _) if is_json => Ok(()),
         // Der Speicher des Servers ist voll. Warten hilft dagegen nicht.
         (507, Some(reason)) => Err(ApiError::Refused(reason)),
+        // Der Server ist da, erreicht aber den anderen Hauptserver nicht.
+        (502, Some(reason)) => Err(ApiError::Refused(reason)),
         (500.., _) => Err(ApiError::Unreachable),
         // Anmelden mit falschem Passwort ergibt auch 401, nennt aber den Grund.
         (_, Some(reason)) if status != 401 || reason != NOT_SIGNED_IN => {
@@ -338,6 +341,10 @@ mod tests {
         assert_eq!(
             judge(507, true, reason("Kein Platz")),
             Err(ApiError::Refused("Kein Platz".to_owned()))
+        );
+        assert_eq!(
+            judge(502, true, reason("Server 2 fehlt")),
+            Err(ApiError::Refused("Server 2 fehlt".to_owned()))
         );
         for status in [500, 502, 503, 403, 302] {
             assert_eq!(judge(status, false, None), Err(ApiError::Unreachable));
