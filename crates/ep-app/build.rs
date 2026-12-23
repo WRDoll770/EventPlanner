@@ -26,6 +26,7 @@ fn main() {
             "decide_device",
             "decide_browser",
             "kick_all_devices",
+            "allow_bridge",
             "ask_temp_server",
             "shares",
             "choose_files",

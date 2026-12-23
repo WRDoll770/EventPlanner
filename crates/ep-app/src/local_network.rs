@@ -3,11 +3,13 @@
 use std::{
     collections::BTreeMap,
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use ep_core::Id;
 use ep_discovery::{Announcer, Browser, SearchError};
+use ep_sync::client::{Direct, Way};
 
 /// So lange sammelt die Suche Meldungen. Danach steht fest, wer sich meldet, auch
 /// wenn jemand eine Kennung kopiert.
@@ -28,6 +30,11 @@ pub trait LocalNetwork: Send + Sync {
     /// Worüber andere im Netz diesen Rechner erreichen. Der vermutlich passende
     /// Anschluss steht vorn.
     fn own_networks(&self) -> Vec<OwnNetwork>;
+
+    /// Wie dieser Rechner selbst zum Hauptserver kommt.
+    fn way(&self) -> Arc<dyn Way> {
+        Arc::new(Direct)
+    }
 }
 
 /// Ein Netzwerkanschluss dieses Rechners.

@@ -23,6 +23,15 @@ struct List {
     owners: BTreeMap<Id, Owner>,
 }
 
+impl List {
+    fn allows(&self, device: Id, token: Option<&SessionToken>) -> bool {
+        match token {
+            Some(token) => self.registry.allows_data(device, token),
+            None => self.registry.state(device) != Some(JoinState::Blocked),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Owner {
     account: Id,
@@ -208,18 +217,19 @@ impl Seat {
         let _ = self.list.wait_for(|list| !still_open(list)).await;
     }
 
-    pub fn allows(&self, token: &SessionToken) -> bool {
+    /// Darf das Gerät bleiben? Ohne Token kam es herein, ohne angenommen zu sein. Dann
+    /// darf es bleiben, bis es jemand sperrt.
+    pub fn allows(&self, token: Option<&SessionToken>) -> bool {
         // Ohne Liste kann niemand mehr rauswerfen. Dann darf auch niemand bleiben.
-        self.list.has_changed().is_ok()
-            && self.list.borrow().registry.allows_data(self.device, token)
+        self.list.has_changed().is_ok() && self.list.borrow().allows(self.device, token)
     }
 
-    /// Wartet, bis das Gerät mit diesem Token keine Daten mehr bekommen darf.
-    pub async fn revoked(mut self, token: SessionToken) {
+    /// Wartet, bis das Gerät nach denselben Regeln nicht mehr bleiben darf.
+    pub async fn revoked(mut self, token: Option<SessionToken>) {
         let device = self.device;
         let _ = self
             .list
-            .wait_for(|list| !list.registry.allows_data(device, &token))
+            .wait_for(|list| !list.allows(device, token.as_ref()))
             .await;
     }
 }

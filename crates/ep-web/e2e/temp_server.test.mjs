@@ -32,12 +32,12 @@ async function storedProjects(open, names) {
 
 /**
  * Öffnet die Seite so wie im Fenster der App. `change` ändert, was die App meldet:
- * `link`, `is_admin`, `permissions`, `state`, `devices`, `addresses` und `browsers`. `calls` sind die Aufrufe der Seite.
+ * `link`, `is_admin`, `permissions`, `state`, `devices`, `addresses`, `browsers` und `bridge`. `calls` sind die Aufrufe der Seite.
  */
 async function openApp(anotherBrowser, { entries = [], ...start }) {
   const app = await anotherBrowser();
   await app.context.addInitScript(({ entries, start, KIM, PC }) => {
-    const now = { version: 1, link: "online", is_admin: false, permissions: ["read_projects"], state: "unused", devices: [], addresses: [], browsers: [], ...start };
+    const now = { version: 1, link: "online", is_admin: false, permissions: ["read_projects"], state: "unused", devices: [], addresses: [], browsers: [], bridge: "unused", ...start };
     const calls = [];
     const server = { devices: [], chosen: null };
     let waiting = [];
@@ -50,8 +50,8 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
     const commands = {
       overview: async ({ seen }) => {
         if (seen === now.version) await new Promise((go) => waiting.push(go));
-        const { version, link, is_admin, state, devices, addresses, browsers, permissions } = now;
-        const temp_server = { state, devices, website: { addresses, browsers } };
+        const { version, link, is_admin, state, devices, addresses, browsers, bridge, permissions } = now;
+        const temp_server = { state, devices, website: { addresses, browsers }, bridge };
         const signed_in = { server: "https://planer.example.com", servers: [], is_provisional: false, on_second: [], id: KIM, name: "Kim", is_admin, permissions, link, problem: null, temp_server };
         return { version, data: 0, place: { signed_in } };
       },
@@ -76,6 +76,14 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
       },
       kick_all_devices: async () => {
         change({ browsers: [], devices: now.devices.filter((one) => one.state === "blocked") });
+        return null;
+      },
+      allow_bridge: async ({ allowed }) => {
+        if (window.fails) throw window.fails;
+        // Der festgelegte PC fragt niemanden, bevor er weiterreicht.
+        const isPc = now.bridge === "closed" || now.bridge.serving;
+        const [yes, no] = isPc ? ["unused", "closed"] : ["waiting", "declined"];
+        change({ bridge: allowed ? yes : no });
         return null;
       },
       ask_temp_server: async () => {
@@ -245,6 +253,72 @@ scenario("Die Anzeige sagt, womit man verbunden ist, und fragt auf Wunsch noch e
   await page.getByText("Was heißt das?").waitFor({ state: "detached" });
   await change(page, { link: "offline", state: { failed: "Der Ausweis ist abgelaufen" } });
   await page.getByText("Der temporäre Server klappt gerade nicht. Der Ausweis ist abgelaufen. Die App versucht es weiter.").waitFor();
+}, { viewport: { width: 360, height: 740 } });
+
+scenario("Wer Internet hat, wird gefragt und kann das Weiterleiten beenden", async ({ anotherBrowser }) => {
+  const page = await openApp(anotherBrowser, { bridge: "offered" });
+  const menu = page.getByRole("link", { name: "Temporärer Server", exact: true });
+  await page.getByText("Das verbraucht Datenvolumen.").waitFor();
+  await assertFitsPhone(page);
+  await page.evaluate(() => { window.fails = "Du bist nicht angemeldet."; });
+  await button(page, "Erlauben").click();
+  await page.getByText("Nicht geändert. Du bist nicht angemeldet.").waitFor();
+  await page.evaluate(() => { window.fails = null; });
+  await button(page, "Erlauben").click();
+  await page.getByText("muss noch jemand dieses Gerät hereinlassen").waitFor();
+  assert.equal(await page.getByText("Nicht geändert.").count(), 0);
+  await change(page, { bridge: "active" });
+  await page.getByText("Andere Geräte dürfen dein Internet mitbenutzen.").click();
+  await assertFitsPhone(page);
+  assert.equal(await status(page).textContent(), "Verbunden");
+  assert.equal(await menu.count(), 0);
+  await button(page, "Weiterleiten beenden").click();
+
+  // Ein Nein lässt sich zurücknehmen, fragt aber nicht von selbst wieder.
+  await page.getByText("Andere Geräte dürfen").waitFor({ state: "detached" });
+  await menu.click();
+  await page.getByRole("heading", { name: "Dein Internet mitbenutzen lassen" }).waitFor();
+  await assertFitsPhone(page);
+  await button(page, "Weiterleiten erlauben").click();
+  await page.getByText("muss noch jemand dieses Gerät hereinlassen").waitFor();
+}, { viewport: { width: 360, height: 740 } });
+
+scenario("Die Anzeige sagt, über wen man den Hauptserver erreicht", async ({ anotherBrowser }) => {
+  const page = await openApp(anotherBrowser, { link: "offline", state: "connected", bridge: { through: "Alex" } });
+  await page.locator(".storage b", { hasText: "Über ein anderes Gerät verbunden" }).waitFor();
+  await page.getByText("Du erreichst den Hauptserver über das Gerät von Alex.").click();
+  await page.getByText("warten auf eigenes Internet").waitFor();
+  // Dass erst der Hauptserver bestätigt, stimmt hier nicht mehr.
+  assert.equal(await page.getByText("Du arbeitest über den temporären Server").count(), 0);
+  await assertFitsPhone(page);
+  await change(page, { state: "hosting" });
+  await page.getByText("Dieser PC ist der temporäre Server").waitFor();
+  await page.getByText("Du erreichst den Hauptserver über das Gerät von Alex.").waitFor();
+  await change(page, { state: "connected", bridge: "unused" });
+  await page.getByText("Du arbeitest über den temporären Server").waitFor();
+}, { viewport: { width: 360, height: 740 } });
+
+scenario("Hat nur der festgelegte PC Internet, geht alles über ihn", async ({ anotherBrowser }) => {
+  const page = await openApp(anotherBrowser, { bridge: { through_pc: "Kim" } });
+  assert.equal(await status(page).textContent(), "Verbunden");
+  await page.getByText("Du erreichst den Hauptserver über den PC von Kim.").click();
+  await page.getByText("Dieses Gerät hat selbst kein Internet.").waitFor();
+  await assertFitsPhone(page);
+
+  // Dieselbe App am PC.
+  await change(page, { bridge: { serving: 1 } });
+  await page.getByText("1 Gerät erreicht den Hauptserver über diesen PC.").waitFor();
+  await change(page, { bridge: { serving: 2 } });
+  await page.getByText("2 Geräte erreichen den Hauptserver über diesen PC.").click();
+  await page.getByText("Das verbraucht Datenvolumen, auch für Dateien.").waitFor();
+  await assertFitsPhone(page);
+  await button(page, "Beenden").click();
+  await page.getByText("über diesen PC.").waitFor({ state: "detached" });
+  await page.getByRole("link", { name: "Temporärer Server", exact: true }).click();
+  await page.getByRole("heading", { name: "Geräte ohne Internet verbinden" }).waitFor();
+  await assertFitsPhone(page);
+  await button(page, "Wieder erlauben").click();
+  await page.getByRole("heading", { name: "Geräte ohne Internet verbinden" }).waitFor({ state: "detached" });
 }, { viewport: { width: 360, height: 740 } });
 
 scenario("Am PC stehen Adresse und QR-Code, und Browser zeigen ihren Code", async ({ anotherBrowser }) => {

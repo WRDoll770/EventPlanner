@@ -49,7 +49,7 @@ Eine verlorene Nachricht bleibt im großen Modell als „nie angekommen“ im Zu
 Nicht im Modell enthalten:
 
 - Mehr als drei Geräte. Mehrere Änderungen auf einem Gerät sind nur mit einem Gerät und zwei Änderungen geprüft (15.138 Zustände).
-- Mehr als ein temporärer Server und die Weiterleitung über andere Geräte (#31).
+- Mehr als ein temporärer Server. Die [Weiterleitung über andere Geräte](TEMPORAERER-SERVER.md#über-ein-anderes-gerät-zum-hauptserver) ändert am Ablauf nichts, denn jedes Gerät spricht darüber selbst mit dem Hauptserver. Geprüft ist sie nur mit Tests.
 - Verlust oder Defekt eines Geräts oder des Hauptservers. Beide behalten in diesem Modell, was sie dauerhaft gespeichert haben. Dagegen helfen Backups (#20) und der zweite Hauptserver. Wie nach dem Einspielen eines Backups alles zurückkommt, steht in [ABGLEICH.md](ABGLEICH.md#nach-dem-einspielen-eines-backups) und ist nur getestet, nicht im Modell geprüft.
 - Ein Hauptserver, der zwischen Speichern und Bestätigen abstürzt. Speichern und Bestätigen sind im Modell ein Schritt. Eine Bestätigung, die danach verloren geht, ist enthalten.
 - Verteilen von Änderungen an andere Geräte, Konflikte, Rechte und abgelehnte Änderungen. Gebaut ist es so: Eine unterschriebene, endgültige Ablehnung des Hauptservers nimmt die Änderung aus dem Postausgang. Sie bleibt mit dem Grund auf dem Gerät sichtbar.

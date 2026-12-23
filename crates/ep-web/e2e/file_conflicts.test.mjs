@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { assertFitsPhone, button, createAccount, createProject, grant, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { clip, longClip } from "./media.mjs";
 import { zip } from "./mvr.mjs";
 
 const allSent = (page) => page.getByText("Alles ist auf dem Server").waitFor();
@@ -304,6 +305,128 @@ scenario("Archive: Die Seite bleibt beim Entpacken bedienbar und nennt Grenzen",
   await differences(kim).getByText(/^„x\.bin“ im Archiv ist zu groß\. Möglich sind bis zu 100 MB\./).waitFor({ timeout: 60_000 });
   await downloadVersion(kim, "Alex");
 }, { serve: serveApp });
+
+/** Ein Ton als WAV-Datei. */
+function wav(seconds, frequency) {
+  const rate = 8000;
+  const samples = Buffer.from(Array.from({ length: seconds * rate }, (_, at) =>
+    128 + Math.round(60 * Math.sin((2 * Math.PI * frequency * at) / rate))));
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + samples.length, 4);
+  header.write("WAVEfmt ", 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); // ohne Komprimierung
+  header.writeUInt16LE(1, 22); // ein Kanal
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate, 28);
+  header.writeUInt16LE(1, 32);
+  header.writeUInt16LE(8, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(samples.length, 40);
+  return Buffer.concat([header, samples]);
+}
+
+/** Was die beiden Seiten gerade tun, links zuerst. */
+const playing = (page) =>
+  differences(page).locator("audio, video").evaluateAll((all) =>
+    all.map(({ currentTime, duration, muted, paused }) => ({ currentTime, duration, muted, paused })));
+
+async function until(page, isReached) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const sides = await playing(page);
+    if (isReached(sides)) return sides;
+    await page.waitForTimeout(50);
+  }
+  assert.fail(`Stattdessen: ${JSON.stringify(await playing(page))}`);
+}
+
+scenario("Ton: gemeinsam abspielen, umschalten und springen", async (tools) => {
+  const { kim } = await start(tools, [
+    { name: "Einlass.wav", kim: wav(3, 440), alex: wav(6, 660) },
+    { name: "Pause.mp3", kim: "kein Ton", alex: "auch keiner" },
+  ]);
+  const answers = [];
+  kim.on("response", (one) => one.url().includes("api/files/content") && answers.push(one));
+  await compare(kim, "Einlass.wav");
+  const area = differences(kim);
+  await area.getByText("Dauer 0:06").waitFor();
+  await area.getByText("Dauer 0:03").waitFor();
+  await area.getByText("0:00 von 0:06").waitFor();
+  // Der Browser holt Teile, und nichts beginnt von selbst.
+  assert.ok(answers.length > 0 && answers.every((one) => one.status() === 206));
+  assert.ok((await playing(kim)).every((side) => side.paused && side.currentTime === 0));
+
+  // Alles geht mit der Tastatur.
+  await button(area, "Abspielen").focus();
+  await kim.keyboard.press("Space");
+  let sides = await until(kim, (all) => all.every((side) => side.currentTime > 0.5));
+  assert.deepEqual(sides.map((side) => side.muted), [false, true]);
+  assert.ok(Math.abs(sides[0].currentTime - sides[1].currentTime) < 0.4, JSON.stringify(sides));
+  await area.getByRole("radio", { name: "Links" }).focus();
+  await kim.keyboard.press("ArrowRight");
+  await until(kim, (all) => all[0].muted && !all[1].muted);
+  await button(area, "Anhalten").click();
+  await until(kim, (all) => all.every((side) => side.paused));
+
+  // Hinter dem Ende der kürzeren läuft nur die längere weiter.
+  const slider = area.getByRole("slider", { name: "Stelle" });
+  await slider.fill("4.5");
+  sides = await until(kim, (all) => all[0].currentTime === 4.5);
+  assert.equal(sides[1].currentTime, sides[1].duration);
+  await button(area, "Abspielen").click();
+  await until(kim, ([long, short]) => long.currentTime > 4.7 && short.currentTime === short.duration);
+  await button(area, "Abspielen").waitFor();
+  // Am Ende beginnt es wieder vorn, auf beiden Seiten.
+  await button(area, "Abspielen").click();
+  await until(kim, (all) => all.every((side) => !side.paused && side.currentTime > 0 && side.currentTime < 2));
+
+  // Beim Schließen ist Schluss.
+  await area.locator("audio").evaluateAll((all) => (window.players = all));
+  await kim.getByRole("link", { name: "Schließen" }).click();
+  await question(kim, "Einlass.wav").waitFor();
+  assert.ok(await kim.evaluate(() => window.players.every((one) => one.paused && !one.hasAttribute("src"))));
+
+  await compare(kim, "Pause.mp3");
+  await area.getByText(/^Das lässt sich hier nicht abspielen\./).nth(1).waitFor();
+  assert.equal(await button(area, "Abspielen").count(), 0);
+  await version(kim, "Alex").getByText("11 Bytes").waitFor();
+  assert.equal((await downloadVersion(kim, "Alex")).content, "auch keiner");
+}, { serve: serveApp });
+
+scenario("Video: am Handy, mit einer beschädigten Fassung und im Archiv", async (tools) => {
+  const [short, long] = [clip.buffer, longClip.buffer];
+  const { kim } = await start(tools, [
+    { name: "Intro.webm", kim: long, alex: short },
+    { name: "Outro.webm", kim: long, alex: "kaputt" },
+    { name: "Show.zip", kim: zip({ "clips/intro.webm": long }), alex: zip({ "clips/intro.webm": short }) },
+  ]);
+  await compare(kim, "Intro.webm");
+  const area = differences(kim);
+  await area.getByText("Dauer 0:02").waitFor();
+  await area.getByText("Dauer 0:04").waitFor();
+  await assertFitsPhone(kim);
+  await button(area, "Abspielen").click();
+  // Die linke ist früher zu Ende, die rechte läuft allein weiter.
+  await until(kim, ([left, right]) => left.currentTime === left.duration && !right.paused);
+  await button(area, "Abspielen").waitFor();
+  await area.getByText("0:04 von 0:04").waitFor();
+
+  await kim.getByRole("link", { name: "Schließen" }).click();
+  await compare(kim, "Outro.webm");
+  await area.getByText(/^Das lässt sich hier nicht abspielen\./).waitFor();
+  await button(area, "Noch einmal versuchen").waitFor();
+  await button(area, "Abspielen").click();
+  // Zu hören ist die Seite, die geht.
+  await until(kim, ([, right]) => right.currentTime > 0.3 && !right.muted);
+
+  await kim.getByRole("link", { name: "Schließen" }).click();
+  await compare(kim, "Show.zip");
+  await kim.getByRole("button", { name: /^clips\/intro\.webm/ }).click();
+  await area.getByText("Dauer 0:02").waitFor();
+  await button(area, "Abspielen").click();
+  await until(kim, (all) => all.length === 2 && all.every((side) => side.currentTime > 0.3));
+}, { serve: serveApp, viewport: { width: 390, height: 844 } });
 
 scenario("Am Handy stehen die Fassungen untereinander", async (tools) => {
   const long = `Farbe ${"sehr".repeat(60)} blau\n`;

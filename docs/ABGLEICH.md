@@ -18,7 +18,7 @@ Der Ablauf folgt den Regeln aus [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md).
 1. `device_key(&store)` liefert den Schlüssel des Geräts. Dessen Kennung gehört als Gerät in jeden Zeitstempel.
 2. `SyncClient::start` mit einer bekannten Adresse und dem Cookie der Anmeldung aufrufen. Verbinden, Senden, Empfangen, Wiederverbinden und der [Wechsel zu Server 2](ZWEITER-SERVER.md#wechsel-auf-den-geräten) laufen dann von selbst.
 3. Eigene Änderungen mit `Store::save` speichern, Entscheidungen mit `Store::save_decision`, danach `SyncClient::wake` aufrufen.
-4. `SyncClient::status` zeigt, ob das Gerät verbunden ist, mit welchem Server und warum nicht. In `on_second` steht, was Server 2 schon vorläufig hat. Steigt dort `revision`, gibt es Neues: `Store::snapshot` und `Store::refused` neu laden.
+4. `SyncClient::status` zeigt, ob das Gerät verbunden ist, mit welchem Server und warum nicht. In `on_second` steht, was Server 2 schon vorläufig hat. `is_detour` heißt, dass es [über ein anderes Gerät](TEMPORAERER-SERVER.md#über-ein-anderes-gerät-zum-hauptserver) geht. Steigt dort `revision`, gibt es Neues: `Store::snapshot` und `Store::refused` neu laden.
 5. Abgelehntes aus `Store::refused` mit dem Grund anzeigen. Erst `Store::discard_refused` löscht es, auf Wunsch der Person.
 
 ## Unterschiede bei der Website
@@ -129,7 +129,7 @@ Der Server prüft die Unterschrift des Geräts und merkt sich dessen Schlüssel.
 
 Mit `ready` schickt der Server alle unterschriebenen Serverlisten. Das Gerät übernimmt neuere, wenn ein bekannter Hauptserver sie unterschrieben hat, und prüft, ob der Server nach der neuesten so antworten darf: Server 1 endgültig, Server 2 nur vorläufig. Geräte, die Serverlisten nicht verstehen, sagen das in `proof`. Sie bekommen von Server 2 und nach einem Wechsel die Aufforderung, sich zu aktualisieren.
 
-Ältere Nummern in einzelnen Bestätigungen sind in Ordnung, solange sie direkt vom heutigen Server 1 kommen, denn dann hat er den Eintrag. Unterschrieben haben muss sie, wer damals Server 1 war. Springt Server 2 ein, gibt er auch Bestätigungen von Server 1 aus seiner Kopie weiter. Leitet jemand anderes welche weiter (#30, #31), muss das Gerät sie zusätzlich mit `ServerList::check_confirmation` prüfen.
+Ältere Nummern in einzelnen Bestätigungen sind in Ordnung, solange sie direkt vom heutigen Server 1 kommen, denn dann hat er den Eintrag. Unterschrieben haben muss sie, wer damals Server 1 war. Springt Server 2 ein, gibt er auch Bestätigungen von Server 1 aus seiner Kopie weiter. Leitet jemand anderes welche weiter (#30), muss das Gerät sie zusätzlich mit `ServerList::check_confirmation` prüfen.
 
 Wer einspringt, nennt keinen Datenstand. Kennt er die letzte Bestätigung des Geräts nicht, beginnt das Gerät deshalb nicht von vorn, denn ihm fehlt vielleicht nur das Neueste von Server 1.
 

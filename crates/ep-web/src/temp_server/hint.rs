@@ -1,4 +1,4 @@
-use ep_web_store::app::{self, TempServerState};
+use ep_web_store::app::{self, BridgeState, TempServerState};
 use leptos::{prelude::*, task::spawn_local};
 
 use super::{open_requests, place_text};
@@ -9,12 +9,16 @@ use crate::{format::count, route::Route, session::use_session, state::app_state}
 pub fn TempServerHint(#[prop(into)] route: Signal<Route>) -> impl IntoView {
     let session = use_session();
     let state = Memo::new(move |_| {
-        let state = session.temp_server.with(|now| now.state.clone());
+        let temp_server = session.temp_server.get();
+        let state = temp_server.state.clone();
         // Mit dem Hauptserver ist nichts davon wichtig.
         let is_failed = matches!(state, TempServerState::Failed(_));
         let connection = session.connection.get();
-        let is_used = is_failed || place_text(connection, &state).is_some();
-        if is_used {
+        let is_used = is_failed || place_text(connection, &temp_server).is_some();
+        // Was über ein anderes Gerät geht, erklärt schon der Hinweis dazu.
+        let is_explained = state == TempServerState::Connected
+            && matches!(temp_server.bridge, BridgeState::Through(_));
+        if is_used && !is_explained {
             state
         } else {
             TempServerState::Unused

@@ -91,8 +91,13 @@ fn entry_note(entry: &ArchiveEntry) -> String {
 /// Der Name, unter dem ein Eintrag bei den Downloads landet. Der Pfad kommt aus dem
 /// Archiv und kann alles enthalten.
 fn entry_name(path: &str, addition: &str) -> String {
+    FileName::with_addition(last_part(path), addition)
+}
+
+/// Der Name am Ende eines Pfads.
+fn last_part(path: &str) -> &str {
     let name = path.rsplit(['/', '\\']).find(|part| !part.is_empty());
-    FileName::with_addition(name.unwrap_or("Datei"), addition)
+    name.unwrap_or("Datei")
 }
 
 type Archives = [Arc<Archive<'static>>; 2];
@@ -255,7 +260,7 @@ fn OpenedEntry(
     opened: RwSignal<Option<Row>>,
 ) -> impl IntoView {
     let contents = {
-        let archives = archives.clone();
+        let (archives, path) = (archives.clone(), row.path.clone());
         work(async move {
             let mut contents = [None, None];
             for ((archive, index), content) in archives.iter().zip(row.indexes).zip(&mut contents) {
@@ -263,7 +268,7 @@ fn OpenedEntry(
                     let bytes = archive
                         .read_in_steps(&archive.entries()[index], breather())
                         .await?;
-                    *content = Some(Arc::new(Content::inside(archive, bytes)));
+                    *content = Some(Arc::new(Content::inside(archive, last_part(&path), bytes)));
                 }
             }
             Ok(contents)
