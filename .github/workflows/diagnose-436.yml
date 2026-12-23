@@ -1,0 +1,32 @@
+# Nur für die Suche nach der Ursache von #436, kommt nicht in einen Pull Request.
+name: Diagnose 436
+on:
+  push:
+    branches: [issue-436-diagnose]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && rustup target add wasm32-unknown-unknown
+      - run: |
+          curl -sSfL -o trunk.tar.gz https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-x86_64-unknown-linux-gnu.tar.gz
+          echo "755255661b7742c87dcf7f966d71c5b0b36cc45ab937305f3a5d297c46f5e797  trunk.tar.gz" | sha256sum --check
+          tar -xzf trunk.tar.gz -C "$HOME" trunk
+          cd crates/ep-web && "$HOME/trunk" build --release --locked
+      - run: |
+          sudo apt-get update
+          sudo apt-get install --yes libwebkit2gtk-4.1-dev librsvg2-dev xdg-utils xvfb imagemagick
+          dpkg -l | grep -E "gstreamer|libwebkit2gtk" | awk '{print $2,$3}'
+      - run: cargo build --locked -p ep-app --features window,custom-protocol --example click_test
+      - name: Gebremst und ungebremst
+        run: |
+          run() { timeout 240 xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24 -noreset" dbus-run-session -- target/debug/examples/click_test 2>&1 | grep -a "DIAG\|GST\|Für das Bild\|geklappt\|gescheitert\|geladen" | sed -n '/Ton in Teilen/,/Bild aus einem/p' | cut -c1-300 | head -250; }
+          echo "== gebremst"; run || true
+          echo "== schnell"; DIAG_SCHNELL=1 run || true
+          echo "== schnell mit GST"; DIAG_SCHNELL=1 GST_DEBUG=2,matroskademux:4,queue2:4,multiqueue:3,webkitwebsrc:4 GST_DEBUG_NO_COLOR=1 run || true

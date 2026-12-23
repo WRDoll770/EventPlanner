@@ -342,6 +342,7 @@ async fn stream_media<F: Fn() -> Option<Backend> + Send + Sync + 'static>(
     let (Some(address), Some(backend)) = (address, (shared.backend)()) else {
         return refuse(StatusCode::NOT_FOUND);
     };
+    eprintln!("DIAG {} Anfrage {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 100000, request.headers().get(RANGE));
     match begin(&backend, &address, request.headers()).await {
         Ok(beginning) => stream_all(backend, beginning, is_for_thumbnail(&address)),
         Err(failure) => refuse(failure.status()),
@@ -386,7 +387,8 @@ fn stream_all(backend: Backend, beginning: Beginning, is_for_thumbnail: bool) ->
             let content = match loaded {
                 Some(content) => content,
                 None => {
-                    if is_for_thumbnail && start >= slow_from {
+                    eprintln!("DIAG {} Stueck {}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 100000, start >> 20);
+                    if is_for_thumbnail && start >= slow_from && std::env::var_os("DIAG_SCHNELL").is_none() {
                         sleep(THUMBNAIL_PAUSE).await;
                     }
                     let next = load(&backend, file, start, end - start).await;
