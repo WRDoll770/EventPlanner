@@ -5,7 +5,8 @@ mod entry_dialog;
 mod uploads;
 
 use ep_core::{
-    Area, FileContent, FileField, FileNode, History, Id, NodeKind, Permission, ProjectFiles,
+    Area, FileContent, FileField, FileNode, History, Id, NodeKind, ObjectRef, Permission,
+    ProjectFiles,
 };
 use ep_web_store::{app, is_desktop_app};
 use leptos::{ev, html, prelude::*, task::spawn_local};
@@ -17,6 +18,7 @@ use uploads::{Goal, Status, Upload};
 
 use crate::{
     api::files::file_url,
+    file_view::{ViewButton, can_be_shown},
     format::{count, file_size},
     labels::{person_name, time_text},
     rights::{RightsHint, may},
@@ -31,6 +33,8 @@ pub enum FileDialog {
     CreateFolder(Option<Id>),
     /// Umbenennen, verschieben oder löschen.
     Edit(FileNode),
+    /// Den Inhalt zeigen.
+    View(FileNode),
     /// Freigaben für Personen und Links nach außen.
     Access(FileNode),
 }
@@ -65,16 +69,18 @@ fn obstacle(connection: Connection, is_provisional: bool) -> Option<&'static str
              schon anlegen.",
         ),
         Connection::Connecting => Some(
-            "Die Verbindung zum Server wird gerade aufgebaut. Danach gehen Hoch- und \
-             Herunterladen.",
+            "Die Verbindung zum Server wird gerade aufgebaut. Danach gehen Ansehen, \
+             Hoch- und Herunterladen.",
         ),
         Connection::Offline => Some(
-            "Du bist offline. Hoch- und Herunterladen gehen erst wieder mit Verbindung zum \
+            "Du bist offline. Ansehen, Hoch- und Herunterladen gehen erst wieder mit Verbindung zum \
              Server. Ordnen und umbenennen kannst du weiter.",
         ),
-        Connection::Expired => Some("Zum Hoch- und Herunterladen musst du dich neu anmelden."),
+        Connection::Expired => {
+            Some("Zum Ansehen, Hoch- und Herunterladen musst du dich neu anmelden.")
+        }
         Connection::OtherServer | Connection::Failing => Some(
-            "Hoch- und Herunterladen gehen gerade nicht, weil der Abgleich mit dem Server \
+            "Ansehen, Hoch- und Herunterladen gehen gerade nicht, weil der Abgleich mit dem Server \
              gestört ist. Oben steht, woran es liegt.",
         ),
     }
@@ -266,6 +272,23 @@ fn FolderRow(node: FileNode, inside: usize) -> impl IntoView {
     }
 }
 
+/// Ist der Server erreichbar und kennt er die geltende Fassung? Bis dahin lieferte er
+/// noch die alte oder gar keine.
+pub fn is_at_server(file: ObjectRef) -> Memo<bool> {
+    let state = app_state();
+    let session = use_session();
+    Memo::new(move |_| {
+        let field = FileField::Content.of_file();
+        let is_waiting = session.on_second.with(|on_second| {
+            state.data.with(|data| {
+                matches!(data, Data::Ready(snapshot)
+                    if snapshot.is_field_waiting(file, &field, on_second))
+            })
+        });
+        session.connection.get() == Connection::Online && !is_waiting
+    })
+}
+
 #[component]
 fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) -> impl IntoView {
     let state = app_state();
@@ -288,16 +311,8 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
             Some(format!("{time}, {person}"))
         })
     };
-    // Bis dahin lieferte der Server noch die alte Fassung oder gar keine.
-    let is_waiting = Memo::new(move |_| {
-        let field = FileField::Content.of_file();
-        session.on_second.with(|on_second| {
-            state.data.with(|data| {
-                matches!(data, Data::Ready(snapshot)
-                    if snapshot.is_field_waiting(object, &field, on_second))
-            })
-        })
-    });
+    let is_ready = is_at_server(object);
+    let can_be_shown = can_be_shown(&node);
     let (may_write, may_download) = (may(Permission::WriteFiles), may(Permission::DownloadFiles));
     let name = shown_name(&node);
     let version_name = format!("Neue Fassung: {name}");
@@ -314,18 +329,20 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
                 <b>{name.clone()}</b>
                 <span>{size}</span>
                 <span>{changed}</span>
-                <Show when=move || {
-                    is_online.get() && may_download.get() && is_waiting.get()
-                }>
-                    <span>"Herunterladen geht, sobald diese Fassung beim Server ist."</span>
-                </Show>
+                {move || {
+                    let what = match (can_be_shown, may_download.get()) {
+                        _ if !is_online.get() || is_ready.get() => return None,
+                        (true, true) => "Ansehen und Herunterladen geht",
+                        (true, false) => "Ansehen geht",
+                        (false, true) => "Herunterladen geht",
+                        (false, false) => return None,
+                    };
+                    Some(view! { <span>{what} ", sobald diese Fassung beim Server ist."</span> })
+                }}
             </div>
             <div class="row-actions">
-                <Download
-                    node=node.clone()
-                    name=name.clone()
-                    is_ready=Memo::new(move |_| is_online.get() && !is_waiting.get())
-                />
+                <ViewButton node=node.clone() name=name.clone() is_ready />
+                <Download node=node.clone() name=name.clone() is_ready />
                 <Show when=move || may_write.get()>
                     <Picker
                         label="Neue Fassung"
@@ -394,7 +411,7 @@ fn EditButton(node: FileNode, name: String) -> impl IntoView {
 }
 
 #[component]
-fn Download(node: FileNode, name: String, is_ready: Memo<bool>) -> impl IntoView {
+pub fn Download(node: FileNode, name: String, is_ready: Memo<bool>) -> impl IntoView {
     let state = app_state();
     let object = node.object;
     let label = format!("Herunterladen: {name}");

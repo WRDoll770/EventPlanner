@@ -68,6 +68,8 @@ npm test
 - `src/transfer.rs` lädt eine Datei in Teilen hoch und kennt den Chat nicht. `src/outgoing.rs` schickt damit Nachrichten mit Dateien ab. Bis dahin liegen sie in einer eigenen Datenbank des Browsers, auch in der Desktop-App.
 - `src/markdown.rs` zeigt den Text des Wikis an. Er gilt als fremd, darum entsteht daraus nie HTML als Text. Bitte dort kein `inner_html` einbauen.
 - `model-viewer/` zeigt 3D-Modelle und den DMX-Plan in 3D und ist JavaScript, weil es auf [three.js](https://threejs.org) aufbaut. Gebaut liegt es in `assets/`, darum braucht `trunk build` kein Node. Nach einer Änderung in `model-viewer/src` dort `npm ci && npm run build` ausführen und alles zusammen einchecken.
+- `src/file_view.rs` zeigt Bilder, PDF und Texte aus einem Projekt. Welche Dateien das sind, entscheidet `ep-core`.
+- `pdf-viewer/` zeichnet PDF mit [PDF.js](https://mozilla.github.io/pdf.js/), weil Handys und die Desktop-App unter Linux PDF nicht selbst in einer Seite zeigen. Gebaut wird es wie `model-viewer/`. Ohne Netz ist es nicht dabei, denn die Dateien fehlen dann auch.
 - Modelle (`.glb`) liegen zurzeit nur in diesem Browser. In der Desktop-App gibt es sie noch nicht. `ep-web-store` hält sie getrennt vom Verlauf.
 - `sw.js` lässt die Seite ohne Netz starten. Browser verlangen dafür HTTPS oder `localhost`.
 - Die Schrift Archivo liegt in `assets/` und steht unter der [SIL Open Font License](assets/archivo-LICENSE.txt).
