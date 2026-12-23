@@ -227,6 +227,15 @@ impl App {
         .await;
     }
 
+    /// Wartet auf die Verbindung mit dem Hauptserver.
+    async fn until_online(&self) {
+        let is_online = async |overview: &Overview| match &overview.place {
+            Place::SignedIn { link, .. } => *link == Link::Online,
+            _ => false,
+        };
+        self.until("verbunden", is_online).await;
+    }
+
     async fn until_refused(&self) {
         let is_refused =
             async |_: &Overview| matches!(self.status().await, TempServerState::Refused(_));
@@ -348,7 +357,14 @@ impl Team {
         // Beim nächsten Verbinden kommt der neue Ausweis sofort.
         let zoe = guests.pop().unwrap().restart().await;
         let alex = guests.pop().unwrap().restart().await;
+        // Ein langsamer PC springt beim Start kurz ein. Die anderen sollen dann schon
+        // verbunden sein, sonst fragen sie gleich bei ihm an. Unter Windows dauert das
+        // erste Verbinden zu `localhost` etwa zwei Sekunden.
+        for app in [&alex, &zoe] {
+            app.until_online().await;
+        }
         let pc = pc.restart().await;
+        pc.until_online().await;
         for app in [&pc, &alex, &zoe] {
             app.until_pass_names_a_pc().await;
         }
