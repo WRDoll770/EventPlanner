@@ -33,9 +33,12 @@
       }
     }
   },
+  "plugins": {
+    "updater": { "pubkey": "" }
+  },
   "bundle": {
     "active": true,
-    "targets": ["deb", "appimage", "dmg", "nsis"],
+    "targets": ["deb", "appimage", "app", "dmg", "nsis"],
     "category": "Productivity",
     "shortDescription": "Veranstaltungen technisch planen",
     "license": "AGPL-3.0-only",
