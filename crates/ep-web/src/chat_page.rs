@@ -18,7 +18,7 @@ use crate::{
     notification::{Permission, is_page_in_use},
     outgoing::largest_file,
     push::{PushSwitch, is_installed, is_iphone_or_ipad},
-    rights::{RightsHint, may},
+    rights::{RightsHint, may, may_at, may_in},
     route::Route,
     session::use_session,
     state::{Data, Deletion, Dialog, app_state},
@@ -88,7 +88,10 @@ pub fn ChatList() -> impl IntoView {
         view! { <ul class="rows">{rows}</ul> }
     };
     let (reads_direct, writes_direct) = (may(Right::ReadDirect), may(Right::WriteDirect));
-    let reads_projects = may(Right::ReadProjects);
+    let session = use_session();
+    let reads_projects = Memo::new(move |_| {
+        session.may(Right::ReadProjects) || session.may_in_some_project(Right::ReadProjects)
+    });
     view! {
         <h1>"Chat"</h1>
         <NotificationHint />
@@ -292,7 +295,11 @@ pub fn ChatView(chat: ChatTarget) -> impl IntoView {
         ChatTarget::Project(_) => Area::ProjectChat,
         ChatTarget::Person(_) => Area::DirectMessages,
     };
-    let (may_read, may_write) = (may(area.read()), may(area.write()));
+    let project = match chat {
+        ChatTarget::Project(project) => Some(project),
+        ChatTarget::Person(_) => None,
+    };
+    let (may_read, may_write) = (may_at(project, area.read()), may_at(project, area.write()));
     let limit = RwSignal::new(PAGE);
     let messages = Memo::new(move |_| {
         let messages = state.chat.messages.read();
@@ -358,7 +365,9 @@ pub fn ChatView(chat: ChatTarget) -> impl IntoView {
         ChatTarget::Person(person) => state.account.read().absent.get(&person).copied(),
     });
     let who = match chat {
-        ChatTarget::Project(_) => "Hier liest mit, wer das Recht „Projekt-Chat lesen“ hat.",
+        ChatTarget::Project(_) => {
+            "Hier liest mit, wer in diesem Projekt das Recht „Projekt-Chat lesen“ hat."
+        }
         ChatTarget::Person(_) => {
             "Nur ihr beide seht diesen Chat im Event Planner. Wer den Server betreibt, käme an \
              die gespeicherten Daten."
@@ -376,7 +385,10 @@ pub fn ChatView(chat: ChatTarget) -> impl IntoView {
                     {move || if is_muted.get() { "Stumm, wieder einschalten" } else { "Stummschalten" }}
                 </button>
             </div>
-            <RightsHint area />
+            {match project {
+                Some(project) => view! { <RightsHint area project /> }.into_any(),
+                None => view! { <RightsHint area /> }.into_any(),
+            }}
             <div class="messages" node_ref=list on:scroll=on_scroll tabindex="0" role="log" aria-label="Nachrichten">
                 {move || {
                     let hidden = messages.read().0;
@@ -451,16 +463,20 @@ fn Message(message: ChatMessage, me: Id) -> impl IntoView {
     let for_delete = message.clone();
     let may_delete = {
         let message = message.clone();
-        let may_write = may(match message.target {
-            ChatTarget::Project(_) => Right::WriteChat,
-            ChatTarget::Person(_) => Right::WriteDirect,
-        });
+        let may_write = match message.target {
+            ChatTarget::Project(project) => may_in(project, Right::WriteChat),
+            ChatTarget::Person(_) => may(Right::WriteDirect),
+        };
         move || may_write.get() && message.may_delete(me, is_admin.get())
+    };
+    let project = match message.target {
+        ChatTarget::Project(project) => Some(project),
+        ChatTarget::Person(_) => None,
     };
     let files: Vec<_> = (0..)
         .zip(message.attachments.clone())
         .map(|(number, attachment)| {
-            view! { <AttachmentView message=message.id number attachment is_waiting /> }
+            view! { <AttachmentView message=message.id project number attachment is_waiting /> }
         })
         .collect();
     let label = format!("Löschen: {}", excerpt(&summary(&message)));

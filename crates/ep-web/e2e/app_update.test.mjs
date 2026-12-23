@@ -9,7 +9,7 @@ const UPDATE = { release: "0.1.0+1766448000", commit: "5d6e7f8" };
 /** Öffnet die Seite wie in der App. `update` ist ihre Antwort auf die Frage danach. */
 async function openApp(open, context, update) {
   const id = "0".repeat(31) + "7";
-  const known = { entries: [], decisions: [], device: id, author: id, may_resolve: false, names: {}, done: true };
+  const known = { entries: [], decisions: [], device: id, author: id, may_resolve: false, resolves_in: {}, names: {}, done: true };
   const answers = { overview: { version: 1, data: 0, place: "local" }, load: known, find_update: update, received: { version: 1, folder: "/Musterordner", files: [] } };
   await context.addInitScript((answers) => {
     window.installs = [];
@@ -73,10 +73,10 @@ scenario("Solange eine Datei hochlädt, ist „Update“ gesperrt", async ({ ope
   const app = await anotherBrowser();
   await app.context.addInitScript(({ entries, update }) => {
     const id = "0".repeat(31) + "7";
-    const known = { decisions: [], device: id, author: id, may_resolve: false, names: {}, absent: {}, done: true };
+    const known = { decisions: [], device: id, author: id, may_resolve: false, resolves_in: {}, names: {}, absent: {}, done: true };
     const signed_in = {
       server: "https://planer.example.com", servers: [], is_provisional: false, on_second: [], id, name: "Kim",
-      is_admin: true, may_share: false, link: "online", problem: null, temp_server: { state: "unused", devices: [] },
+      is_admin: true, permissions: [], projects: {}, link: "online", problem: null, temp_server: { state: "unused", devices: [] },
     };
     const answers = {
       overview: ({ seen }) => seen !== 1 && { version: 1, data: 0, place: { signed_in } },

@@ -3,10 +3,10 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use ep_core::{ContentPurpose, Id, LARGEST_BRIDGED_FILE, ObjectRef};
-use ep_json::{Absence, ServerAnswer, ServerRequest};
+use ep_json::{Absence, RightsByProject, ServerAnswer, ServerRequest};
 use reqwest::{
     Client, ClientBuilder, Method, RequestBuilder, Response, StatusCode, Url,
-    header::{CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, SET_COOKIE},
+    header::{CONTENT_RANGE, CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, RANGE, SET_COOKIE},
     redirect::Policy,
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -14,6 +14,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use crate::{
     AppError,
     detour::{CurrentWay, Proxy, Through},
+    media::MediaFile,
     saved::SavedAccount,
 };
 
@@ -90,6 +91,9 @@ struct SessionInfo {
     name: String,
     is_admin: bool,
     permissions: Vec<String>,
+    /// Ältere Server kennen das noch nicht.
+    #[serde(default)]
+    projects: RightsByProject,
     /// Ältere Server kennen das noch nicht.
     #[serde(default)]
     needs_new_password: bool,
@@ -196,8 +200,7 @@ impl Http {
         number: usize,
         purpose: ContentPurpose,
     ) -> Result<Response, AppError> {
-        let show = purpose == ContentPurpose::Show;
-        let path = format!("api/chat/content?message={message}&attachment={number}&show={show}");
+        let path = attachment_path(message, number, purpose);
         self.content(server, session, &path).await
     }
 
@@ -211,13 +214,44 @@ impl Http {
         version: Option<Id>,
         purpose: ContentPurpose,
     ) -> Result<Response, AppError> {
-        let ObjectRef { project, object } = file;
-        let show = purpose == ContentPurpose::Show;
-        let mut path = format!("api/files/content?project={project}&entry={object}&show={show}");
-        if let Some(version) = version {
-            path += &format!("&version={version}");
-        }
+        let path = file_path(file, version, purpose);
         self.content(server, session, &path).await
+    }
+
+    /// Holt von einer Datei nur die Bytes von `first` bis `last`, um sie abzuspielen.
+    /// Reicht die Datei nicht so weit, hat die Antwort den Status 416.
+    pub async fn media_part(
+        &self,
+        server: &str,
+        session: &str,
+        file: MediaFile,
+        first: u64,
+        last: u64,
+    ) -> Result<Response, AppError> {
+        let show = ContentPurpose::Show;
+        let path = match file {
+            MediaFile::Project { file, version } => file_path(file, version, show),
+            MediaFile::Attachment { message, number } => attachment_path(message, number, show),
+        };
+        let url = api_url(server, &path).ok_or(AppError::InvalidRequest)?;
+        let (client, is_limited) = self.client_for_files(&url);
+        let response = with_session(client.get(url), Some(session))?
+            .header(RANGE, format!("bytes={first}-{last}"))
+            .timeout(TRANSFER_TIMEOUT)
+            .send()
+            .await
+            .map_err(AppError::Http)?;
+        match response.status() {
+            StatusCode::PARTIAL_CONTENT => {
+                if is_limited {
+                    // Es zählt die ganze Datei, sonst käme sie Stück für Stück doch durch.
+                    check_size(whole_size(response.headers()))?;
+                }
+                Ok(response)
+            }
+            StatusCode::RANGE_NOT_SATISFIABLE => Ok(response),
+            status => Err(refusal(status)),
+        }
     }
 
     async fn content(&self, server: &str, session: &str, path: &str) -> Result<Response, AppError> {
@@ -236,9 +270,7 @@ impl Http {
                 }
                 Ok(response)
             }
-            StatusCode::UNAUTHORIZED => Err(AppError::NotSignedIn),
-            status if status.is_server_error() => Err(AppError::ServerFailed),
-            _ => Err(AppError::NoAttachment),
+            status => Err(refusal(status)),
         }
     }
 
@@ -299,6 +331,7 @@ impl Http {
             name: info.name,
             is_admin: info.is_admin,
             permissions: info.permissions,
+            projects: info.projects,
             absent: people
                 .iter()
                 .filter_map(|person| {
@@ -405,6 +438,12 @@ fn check_size(size: Option<u64>) -> Result<(), AppError> {
     }
 }
 
+/// Wie groß die Datei ist, von der eine Antwort nur einen Teil enthält.
+fn whole_size(headers: &HeaderMap) -> Option<u64> {
+    let range = headers.get(CONTENT_RANGE)?.to_str().ok()?;
+    range.split_once('/')?.1.parse().ok()
+}
+
 /// Die Größe aus der Anfrage, mit der das Hochladen beginnt.
 fn announced_size(body: &str) -> Option<u64> {
     #[derive(Deserialize)]
@@ -413,6 +452,30 @@ fn announced_size(body: &str) -> Option<u64> {
     }
     let upload: Upload = serde_json::from_str(body).ok()?;
     Some(upload.size)
+}
+
+fn attachment_path(message: Id, number: usize, purpose: ContentPurpose) -> String {
+    let show = purpose == ContentPurpose::Show;
+    format!("api/chat/content?message={message}&attachment={number}&show={show}")
+}
+
+fn file_path(file: ObjectRef, version: Option<Id>, purpose: ContentPurpose) -> String {
+    let ObjectRef { project, object } = file;
+    let show = purpose == ContentPurpose::Show;
+    let mut path = format!("api/files/content?project={project}&entry={object}&show={show}");
+    if let Some(version) = version {
+        path += &format!("&version={version}");
+    }
+    path
+}
+
+/// Warum der Server den Inhalt einer Datei nicht liefert.
+fn refusal(status: StatusCode) -> AppError {
+    match status {
+        StatusCode::UNAUTHORIZED => AppError::NotSignedIn,
+        status if status.is_server_error() => AppError::ServerFailed,
+        _ => AppError::NoAttachment,
+    }
 }
 
 fn client() -> ClientBuilder {
@@ -557,6 +620,15 @@ mod tests {
         for unclear in ["", "{}", r#"{"size":-1}"#, r#"{"size":"12"}"#] {
             assert_eq!(announced_size(unclear), None);
         }
+        let size = |range| {
+            let range = HeaderValue::from_static(range);
+            whole_size(&[(CONTENT_RANGE, range)].into_iter().collect())
+        };
+        assert_eq!(size("bytes 0-9/12"), Some(12));
+        for unclear in ["bytes 0-9/*", "bytes 0-9", ""] {
+            assert_eq!(size(unclear), None);
+        }
+        assert_eq!(whole_size(&HeaderMap::new()), None);
     }
 
     #[test]

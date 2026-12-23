@@ -1,5 +1,5 @@
-const until = async (what, find) => {
-  const end = Date.now() + 15000;
+const until = async (what, find, millis = 15000) => {
+  const end = Date.now() + millis;
   for (;;) {
     const found = await find();
     if (found) return found;

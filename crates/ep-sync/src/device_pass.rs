@@ -1,9 +1,15 @@
 //! Unterschriebene Ausweise für die Zeit ohne Hauptserver. Die Regeln dazu stehen
 //! in `ep-core`, der Ablauf in `docs/TEMPORAERER-SERVER.md`.
 
-use std::{collections::BTreeSet, error::Error, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt,
+};
 
-use ep_core::{AccountName, DevicePass, Id, Permission, Signature, TempServerPc, WallTime};
+use ep_core::{
+    AccountName, DevicePass, Id, Permission, PermissionSet, Signature, TempServerPc, WallTime,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -59,6 +65,8 @@ struct PassText {
     name: String,
     is_admin: bool,
     permissions: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    in_projects: BTreeMap<IdText, Vec<String>>,
     issued_at: u64,
     valid_until: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,6 +147,18 @@ fn pass_bytes(content: &str) -> Vec<u8> {
         .finish()
 }
 
+fn codes(permissions: PermissionSet) -> Vec<String> {
+    permissions.iter().map(|p| p.code().to_owned()).collect()
+}
+
+/// Rechte eines neueren Servers kennt dieses Programm noch nicht.
+fn read_codes(codes: &[String]) -> PermissionSet {
+    codes
+        .iter()
+        .filter_map(|code| Permission::from_code(code))
+        .collect()
+}
+
 impl From<&DevicePass> for PassText {
     fn from(pass: &DevicePass) -> Self {
         // Zerlegt vollständig. Ein neues Feld fällt so beim Übersetzen auf.
@@ -148,6 +168,7 @@ impl From<&DevicePass> for PassText {
             name,
             is_admin,
             permissions,
+            in_projects,
             issued_at,
             valid_until,
             temp_server,
@@ -157,7 +178,11 @@ impl From<&DevicePass> for PassText {
             account: IdText(*account),
             name: name.as_str().to_owned(),
             is_admin: *is_admin,
-            permissions: permissions.iter().map(|p| p.code().to_owned()).collect(),
+            permissions: codes(*permissions),
+            in_projects: in_projects
+                .iter()
+                .map(|(project, permissions)| (IdText(*project), codes(*permissions)))
+                .collect(),
             issued_at: issued_at.as_unix_millis(),
             valid_until: valid_until.as_unix_millis(),
             temp_server: temp_server.as_ref().map(|pc| PcText {
@@ -175,11 +200,11 @@ impl PassText {
             account: self.account.0,
             name: AccountName::new(&self.name).ok()?,
             is_admin: self.is_admin,
-            // Rechte eines neueren Servers kennt dieses Programm noch nicht.
-            permissions: self
-                .permissions
+            permissions: read_codes(&self.permissions),
+            in_projects: self
+                .in_projects
                 .iter()
-                .filter_map(|code| Permission::from_code(code))
+                .map(|(project, codes)| (project.0, read_codes(codes)))
                 .collect(),
             issued_at: WallTime::from_unix_millis(self.issued_at),
             valid_until: WallTime::from_unix_millis(self.valid_until),
@@ -218,7 +243,7 @@ impl Error for PassError {
 
 #[cfg(test)]
 mod tests {
-    use ep_core::{Account, InitialSetup, Person};
+    use ep_core::{Account, InitialSetup, Person, ProjectAccesses};
 
     use super::*;
 
@@ -233,7 +258,14 @@ mod tests {
         let person = Person::from_local_login(account, &InitialSetup::open());
         let name = AccountName::new("Alex „Lichtpult“").unwrap();
         let now = WallTime::from_unix_millis(5);
-        DevicePass::issue(key(2).public().into(), person, name, temp_server, now)
+        DevicePass::issue(
+            key(2).public().into(),
+            person,
+            &ProjectAccesses::default(),
+            name,
+            temp_server,
+            now,
+        )
     }
 
     fn pc() -> TempServerPc {
@@ -344,6 +376,7 @@ mod tests {
         }));
         pass.device = ep_core::PublicKey([1; 32]);
         pass.permissions = [Permission::EditWiki].into_iter().collect();
+        pass.in_projects.clear();
         assert_eq!(
             SignedPass::sign(&pass, &key(1)).content,
             format!(
@@ -356,5 +389,13 @@ mod tests {
                 Id::from_u128(10),
             )
         );
+        let read = [Permission::ReadProjects].into_iter().collect();
+        pass.in_projects = [(Id::from_u128(10), read)].into();
+        let in_projects = format!(
+            ",\"in_projects\":{{\"{}\":[\"read_projects\"]}},",
+            Id::from_u128(10)
+        );
+        let content = SignedPass::sign(&pass, &key(1)).content;
+        assert!(content.contains(&in_projects), "{content}");
     }
 }

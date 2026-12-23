@@ -4,7 +4,7 @@
 use ep_version::Version;
 use ep_web_store::{
     app::{self as desktop_app, Place},
-    is_desktop_app,
+    is_desktop_app, read_codes,
 };
 use leptos::{ev, prelude::*, task::spawn_local};
 
@@ -139,7 +139,12 @@ async fn next_step() -> Step {
     match api::session().await {
         Ok(info) if info.needs_new_password => Step::ReplacePassword(info.account),
         Ok(info) => {
-            session::remember(&info.account, info.is_admin, info.permissions);
+            session::remember(
+                &info.account,
+                info.is_admin,
+                info.permissions,
+                &info.projects,
+            );
             Step::Open(Some(info.account))
         }
         Err(ApiError::NoServer) => {
@@ -174,13 +179,14 @@ async fn desktop_step() -> Option<Step> {
             name,
             is_admin,
             permissions,
+            projects,
             ..
         }) => {
             let account = Account {
                 id: id.parse().ok()?,
                 name,
             };
-            session::remember(&account, is_admin, session::read_codes(&permissions));
+            session::remember(&account, is_admin, read_codes(&permissions), &projects);
             Step::Open(Some(account))
         }
         // Dann lassen sich auch die Daten nicht öffnen. Die Seite zeigt den Grund.

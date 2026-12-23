@@ -84,7 +84,9 @@ async fn accept(store: &Store, number: u128, term: Term) -> Result<u64, StoreErr
         Signature::from_bytes(place.number.to_be_bytes())
     };
     let signed = [(entry(number), Signature::from_bytes([1]))];
-    let outcome = store.accept(&signed, term, &judge, &sign).await?;
+    let outcome = store
+        .accept(&signed, term, &judge, &|_| false, &sign)
+        .await?;
     Ok(outcome[0].as_ref().unwrap().place.number)
 }
 
@@ -247,7 +249,7 @@ async fn roles_change_only_while_the_copy_is_complete() {
     let late = accept(&one, 2, known).await;
     assert!(matches!(late, Err(StoreError::RolesChanged)));
     let sign = |_: &Accepted, _: &Signature, _: Place| Signature::from_bytes([1]);
-    let late = one.readmit(&[], known, &sign).await;
+    let late = one.readmit(&[], known, &|_| false, &sign).await;
     assert!(matches!(late, Err(StoreError::RolesChanged)));
     assert_eq!(one.last_number().await.unwrap(), 1);
 }

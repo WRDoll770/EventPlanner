@@ -6,12 +6,15 @@
 use std::time::Duration;
 
 use ep_core::Project;
-use ep_web_store::app::{self, Link, Overview, Place};
+use ep_web_store::{
+    app::{self, Link, Overview, Place},
+    read_codes,
+};
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
     browser::sleep,
-    session::{self, Connection, Session},
+    session::{Connection, Session},
     state::AppState,
 };
 
@@ -58,6 +61,7 @@ fn show(place: &Place, session: Session) -> bool {
         id,
         is_admin,
         permissions,
+        projects,
         link,
         problem,
         temp_server,
@@ -70,7 +74,7 @@ fn show(place: &Place, session: Session) -> bool {
         return false;
     }
     session.server.set(server.clone());
-    session.set_rights(*is_admin, session::read_codes(permissions));
+    session.set_rights(*is_admin, read_codes(permissions), projects);
     session.servers.set(servers.clone());
     session.is_provisional.set(*is_provisional);
     let on_second = on_second.iter().filter_map(|id| id.parse().ok());

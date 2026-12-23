@@ -111,11 +111,12 @@ async fn wake_recipients(state: &AppState, news: &[ChatMessage]) -> Result<(), S
             continue;
         };
         let account = person.account().id();
+        let accesses = state.store.project_accesses(account).await?;
         let mut mine = state.store.chat_state(account).await?;
         // Ein ganz neues Gerät hat noch nicht gemeldet, ab wann es zählt.
         mine.read.since = mine.read.since.or(Some(WallTime::from_unix_millis(0)));
         let is_news = |message: &ChatMessage| {
-            message.is_readable_by(person)
+            message.is_readable_by(accesses.person(person, message.project()))
                 && mine.read.is_unread(message, account)
                 && !mine.muted.contains(message.chat_for(account))
         };

@@ -56,11 +56,11 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
         if (seen === now.version) await new Promise((go) => waiting.push(go));
         const { version, link, is_admin, state, devices, addresses, browsers, bridge, browser_way, carried, permissions, file_limit } = now;
         const temp_server = { state, devices, website: { addresses, browsers }, bridge, browser_way, carried, file_limit };
-        const signed_in = { server: "https://planer.example.com", servers: [], is_provisional: false, on_second: [], id: KIM, name: "Kim", is_admin, permissions, link, problem: null, temp_server };
+        const signed_in = { server: "https://planer.example.com", servers: [], is_provisional: false, on_second: [], id: KIM, name: "Kim", is_admin, permissions, projects: {}, link, problem: null, temp_server };
         return { version, data: 0, place: { signed_in } };
       },
-      load: async () => ({ entries, decisions: [], device: PC, author: KIM, may_resolve: false, names: {}, absent: {}, done: true }),
-      load_local: async () => ({ entries: [], decisions: [], device: PC, author: KIM, may_resolve: false, names: {}, absent: {}, done: true }),
+      load: async () => ({ entries, decisions: [], device: PC, author: KIM, may_resolve: false, resolves_in: {}, names: {}, absent: {}, done: true }),
+      load_local: async () => ({ entries: [], decisions: [], device: PC, author: KIM, may_resolve: false, resolves_in: {}, names: {}, absent: {}, done: true }),
       // Beim Teilen tut sich hier nie etwas.
       shares: () => new Promise(() => {}),
       request: async ({ request: { method, path, body } }) => {
@@ -400,7 +400,7 @@ scenario("Über ein anderes Gerät lädt ein Bild im Chat erst nach einem Klick"
     confirmed: true,
     action: { set: { field: "message", value: { text: `project ${first.project} 1\nfile ${"ab".repeat(32)} ${size} ${name}\n` } } },
   });
-  const entries = [...stored, message(1, "Bühne.png", 2_100_000), message(2, "Poster.png", 12_000_000)];
+  const entries = [...stored, message(1, "Bühne.png", 2_100_000), message(2, "Poster.png", 12_000_000), message(3, "Lied.mp3", 3_000_000), message(4, "Konzert.mp3", 30_000_000)];
   const permissions = ["read_projects", "read_chat", "download_files"];
   const page = await openApp(anotherBrowser, { entries, permissions, link: "offline", state: "connected", bridge: { through: "Alex" }, file_limit: 10_000_000 });
   await page.evaluate((picture) => { window.picture = picture; }, [...photo.buffer]);
@@ -411,10 +411,17 @@ scenario("Über ein anderes Gerät lädt ein Bild im Chat erst nach einem Klick"
   assert.equal(await load.textContent(), "Bild laden, 2,1 MB");
   await page.getByText("Dieses Bild ist nur mit Verbindung zum Server zu sehen.").waitFor();
   assert.equal(await button(page, "Bild laden: Poster.png").count(), 0);
+  // Ton und Video holt sich der Player sonst schon beim Anzeigen.
+  await button(page, "Abspielen: Lied.mp3").waitFor();
+  assert.equal(await button(page, "Abspielen: Konzert.mp3").count(), 0);
+  assert.equal(await page.locator("audio").count(), 0);
   assert.equal(await page.evaluate(() => window.calls.includes("attachment")), false);
   await assertFitsPhone(page);
   await load.click();
   await button(page, "Bild Bühne.png groß zeigen").waitFor();
+  await button(page, "Abspielen: Lied.mp3").click();
+  await page.getByLabel("Lied.mp3", { exact: true }).waitFor();
+  assert.equal(await page.locator("audio").count(), 1);
 
   // Mit eigenem Internet laden Bilder wieder von selbst.
   await change(page, { link: "online", state: "unused", bridge: "unused", file_limit: null });
@@ -499,7 +506,7 @@ scenario("Am PC stehen Adresse und QR-Code, und Browser zeigen ihren Code", asyn
 
   // Wer die Projekte selbst nicht lesen darf, gibt sie auch niemandem frei.
   await change(page, { permissions: ["edit_projects"], addresses: [], browsers: [] });
-  await page.getByText("fehlt dir das Recht „Projekte lesen“").waitFor();
+  await page.getByText("brauchst du in allen Projekten dieses PCs das Recht „Projekte lesen“").waitFor();
   assert.equal(await page.getByText("Gerade gibt es keine Adresse.").count(), 0);
 
   await change(page, { link: "online", state: "unused", addresses: [] });

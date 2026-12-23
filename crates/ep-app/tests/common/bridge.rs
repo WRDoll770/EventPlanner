@@ -7,6 +7,7 @@ use std::{
     collections::BTreeSet, fs, net::TcpListener as StdListener, path::Path, process::Command,
 };
 
+use ep_app::media_piece;
 use ep_core::{FileContent, FileName, FileNode, LARGEST_BRIDGED_FILE, ObjectRef};
 use ep_json::{BridgeState, BrowserWay, CarriedShare, CarriedShares};
 use ep_sync::{
@@ -14,7 +15,10 @@ use ep_sync::{
     temp_share::{Link as ShareLink, Online, Share, ShareOverview, Status},
 };
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
-use reqwest::{Client, Response, StatusCode};
+use reqwest::{
+    Client, Response, StatusCode,
+    header::{HeaderValue, RANGE},
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -241,17 +245,19 @@ async fn alex_fails_and_zoe_takes_over() {
     let Team { pc, alex, zoe, .. } = &team;
     pc.uplink().connect(false);
     pc.until_status(TempServerState::Hosting).await;
+    // Der PC nimmt das Gerät, das sich zuerst bei ihm meldet. Zoe kommt deshalb erst
+    // dazu, wenn er Alex schon gewählt hat.
+    pc.accept_bridge(alex).await;
+    pc.until_bridge(through("Alex")).await;
+    pc.accept_bridge(zoe).await;
+    assert_eq!(pc.bridge().await, through("Alex"));
+
     // Zusammen mehr, als in eine einzelne Nachricht passt.
     let long = "Bühne ".repeat(8_000);
     let id = |number| Id::from_u128(100 + number as u128);
-    for number in 0..NEW {
-        pc.name_project(id(number), &format!("{number} {long}"))
-            .await;
-    }
     alex.uplink().fail_after(700_000);
-    pc.accept_bridge(alex).await;
-    pc.accept_bridge(zoe).await;
-
+    pc.name_projects((0..NEW).map(|number| (id(number), format!("{number} {long}"))))
+        .await;
     pc.until_bridge(through("Zoe")).await;
     assert!(!alex.uplink().is_connected());
     pc.until_nothing_waits().await;
@@ -973,6 +979,16 @@ async fn zoe_sends_files_over_alex() {
     assert!(alex.uplink().sent().len() < before + MIB);
 }
 
+/// Fragt wie der Player nach dem Anfang einer Datei.
+async fn play(app: &App, file: ObjectRef) -> (StatusCode, Vec<u8>) {
+    let ObjectRef { project, object } = file;
+    let address = format!("api/files/content?project={project}&entry={object}&show=true");
+    let range = [(RANGE, HeaderValue::from_static("bytes=0-99"))];
+    let headers = range.into_iter().collect();
+    let answer = media_piece(Some(&app.backend), &address, &headers).await;
+    (answer.status(), answer.into_body())
+}
+
 #[test]
 fn large_file_is_not_downloaded_over_the_bridge() {
     run("zoe_wants_a_film");
@@ -990,13 +1006,23 @@ async fn zoe_wants_a_film() {
     let film = readable(usize::try_from(LARGEST_BRIDGED_FILE).unwrap() + 1);
     let content = zoe.upload(&film).await.unwrap();
     let file = zoe.enter_file(20, "Film.mov", content).await;
+    let song = readable(MIB);
+    let content = zoe.upload(&song).await.unwrap();
+    let small_song = zoe.enter_file(21, "Lied.mp3", content).await;
+    let beginning = (StatusCode::PARTIAL_CONTENT, film[..100].to_vec());
+    assert_eq!(play(zoe, file).await, beginning);
     zoe.uplink().connect(false);
     zoe.until_file_limit(Some(LARGEST_BRIDGED_FILE)).await;
 
     for app in [pc, zoe] {
         let refused = app.backend.file_content(file, None).await;
         assert!(matches!(refused, Err(AppError::WaitsForInternet)));
+        // Auch nicht Stück für Stück beim Abspielen.
+        let refused = (StatusCode::BAD_GATEWAY, Vec::new());
+        assert_eq!(play(app, file).await, refused);
     }
+    let beginning = (StatusCode::PARTIAL_CONTENT, song[..100].to_vec());
+    assert_eq!(play(zoe, small_song).await, beginning);
     // Ohne die Erlaubnis geht auch keine kleine mehr.
     let small = b"klein".as_slice();
     zoe.upload(small).await.unwrap();
