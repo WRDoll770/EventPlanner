@@ -124,7 +124,8 @@ impl Http {
         self.content(server, session, &path).await
     }
 
-    /// Beginnt, eine Datei aus einem Projekt zu laden.
+    /// Beginnt, eine Datei aus einem Projekt zu laden. Ohne `version` ist es die
+    /// Fassung, die gerade gilt.
     pub async fn file(
         &self,
         server: &str,
@@ -228,6 +229,64 @@ impl Http {
         }))
     }
 
+    /// Fragt nach etwas, das es auf dem Server nicht geben muss. Ältere Server
+    /// kennen auch die Frage nicht.
+    pub async fn find<T: DeserializeOwned>(
+        &self,
+        server: &str,
+        session: &str,
+        path: &str,
+    ) -> Result<Option<T>, AppError> {
+        let request = ServerRequest {
+            method: "GET".to_owned(),
+            path: path.to_owned(),
+            body: None,
+        };
+        let answer = self.send(server, Some(session), request).await?.answer;
+        match answer.status {
+            204 | 404 => Ok(None),
+            _ => parse(answer).map(Some),
+        }
+    }
+
+    /// Lädt genau `size` Bytes in den Speicher.
+    pub async fn download(
+        &self,
+        server: &str,
+        session: &str,
+        path: &str,
+        size: u64,
+    ) -> Result<Vec<u8>, AppError> {
+        let url = api_url(server, path).ok_or(AppError::InvalidRequest)?;
+        let mut response = with_session(self.0.get(url), Some(session))?
+            .timeout(DOWNLOAD_TIMEOUT)
+            .send()
+            .await
+            .map_err(AppError::Http)?;
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::UNAUTHORIZED => return Err(AppError::NotSignedIn),
+            // Der Server bietet inzwischen vielleicht einen neueren Stand an.
+            _ => return Err(AppError::IncompletePackage),
+        }
+        let size = usize::try_from(size).map_err(|_| AppError::IncompletePackage)?;
+        let mut content = Vec::new();
+        while let Some(part) = response
+            .chunk()
+            .await
+            .map_err(|_| AppError::IncompletePackage)?
+        {
+            content.extend_from_slice(&part);
+            if content.len() > size {
+                return Err(AppError::IncompletePackage);
+            }
+        }
+        if content.len() < size {
+            return Err(AppError::IncompletePackage);
+        }
+        Ok(content)
+    }
+
     async fn get<T: DeserializeOwned>(
         &self,
         server: &str,
@@ -249,15 +308,19 @@ impl Http {
         session: Option<&str>,
         request: ServerRequest,
     ) -> Result<T, AppError> {
-        let answer = self.send(server, session, request).await?.answer;
-        match (StatusCode::from_u16(answer.status), answer.body) {
-            (Ok(StatusCode::OK), Some(body)) => {
-                serde_json::from_str(&body).map_err(|_| AppError::NoPlanner)
-            }
-            (Ok(StatusCode::UNAUTHORIZED), _) => Err(AppError::NotSignedIn),
-            (Ok(status), _) if status.is_server_error() => Err(AppError::ServerFailed),
-            _ => Err(AppError::NoPlanner),
+        parse(self.send(server, session, request).await?.answer)
+    }
+}
+
+/// Liest, was der Server geantwortet hat.
+fn parse<T: DeserializeOwned>(answer: ServerAnswer) -> Result<T, AppError> {
+    match (StatusCode::from_u16(answer.status), answer.body) {
+        (Ok(StatusCode::OK), Some(body)) => {
+            serde_json::from_str(&body).map_err(|_| AppError::NoPlanner)
         }
+        (Ok(StatusCode::UNAUTHORIZED), _) => Err(AppError::NotSignedIn),
+        (Ok(status), _) if status.is_server_error() => Err(AppError::ServerFailed),
+        _ => Err(AppError::NoPlanner),
     }
 }
 

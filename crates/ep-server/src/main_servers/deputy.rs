@@ -105,6 +105,11 @@ impl Deputy {
         self.order(Command::Promote, actor).await
     }
 
+    /// Für Anfragen an den anderen Hauptserver. Folgt keiner Weiterleitung.
+    pub fn http(&self) -> &reqwest::Client {
+        self.forwarder.http()
+    }
+
     async fn order(&self, command: Command, actor: Person) -> Result<(), ApiError> {
         let (answer, answered) = oneshot::channel();
         let order = Order {

@@ -40,6 +40,9 @@ use crate::{
 const DATABASE: &str = "event-planner.db";
 /// So große Dateien zeigt die Oberfläche höchstens.
 const LARGEST_SHOWN: usize = Preview::Pdf.largest() as usize;
+/// So große Fassungen vergleicht die Oberfläche höchstens, das gilt für Archive. Größere
+/// fragt sie nicht an.
+const LARGEST_COMPARED: usize = 100 * 1024 * 1024;
 /// So oft fragt die App nach Rechten und Namen.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 /// Beim Verbinden fragt der Server bei Keycloak nach, ob sich Rollen geändert haben.
@@ -54,15 +57,15 @@ const BROWSER_LOGIN_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// Nur die App spricht mit dem Server. Die Oberfläche hat keinen Zugriff aufs
 /// Netz und bekommt das Cookie der Anmeldung nie zu sehen.
 #[derive(Clone)]
-pub struct Backend(Arc<Shared>);
+pub struct Backend(pub(crate) Arc<Shared>);
 
-struct Shared {
+pub(crate) struct Shared {
     folder: PathBuf,
     /// Projekte ohne Server.
     local: Workspace,
-    http: Http,
+    pub(crate) http: Http,
     times: SwitchTimes,
-    current: RwLock<Current>,
+    pub(crate) current: RwLock<Current>,
     changes: watch::Sender<Counters>,
     /// Bricht das Warten auf den Browser ab, sobald der Sender verschwindet.
     browser_login: Mutex<Option<oneshot::Sender<()>>>,
@@ -70,8 +73,8 @@ struct Shared {
     network: Arc<dyn LocalNetwork>,
 }
 
-struct Current {
-    saved: Saved,
+pub(crate) struct Current {
+    pub(crate) saved: Saved,
     /// Vorhanden, solange in [`Current::saved`] jemand angemeldet ist.
     online: Option<Online>,
     /// Cookie einer Anmeldung mit temporärem Passwort. Bis die Person ein eigenes
@@ -291,24 +294,37 @@ impl Backend {
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
         let response = http.file(&address, &session, file, version, ContentPurpose::Show);
-        read_content(response.await?, LARGEST_SHOWN).await
+        read_content(response.await?, LARGEST_COMPARED).await
     }
 
-    /// Speichert eine Datei aus einem Projekt, sonst wie [`Self::save_attachment`].
+    /// Speichert eine Datei aus einem Projekt, sonst wie [`Self::file_content`] und
+    /// [`Self::save_attachment`].
     pub async fn save_file(
         &self,
         file: ObjectRef,
+        version: Option<Id>,
         folder: &Path,
         name: &str,
     ) -> Result<String, AppError> {
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
-        let response = http.file(&address, &session, file, None, ContentPurpose::Save);
+        let response = http.file(&address, &session, file, version, ContentPurpose::Save);
         download::save(response.await?, folder, name).await
     }
 
+    /// Speichert etwas, das die Oberfläche schon hat, sonst wie
+    /// [`Self::save_attachment`].
+    pub async fn save_bytes(
+        &self,
+        content: &[u8],
+        folder: &Path,
+        name: &str,
+    ) -> Result<String, AppError> {
+        download::save_bytes(content, folder, name).await
+    }
+
     /// Der Server, mit dem die App gerade arbeitet, und die Anmeldung dort.
-    async fn signed_in_server(&self) -> Result<(String, String), AppError> {
+    pub(crate) async fn signed_in_server(&self) -> Result<(String, String), AppError> {
         let current = self.0.current.read().await;
         let address = current.addresses().into_iter().next();
         match (&current.saved, address) {
