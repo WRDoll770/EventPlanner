@@ -270,7 +270,18 @@ async fn alex_changes_what_passes() {
     let Team { pc, alex, zoe, .. } = &team;
     pc.uplink().connect(false);
     pc.until_status(TempServerState::Hosting).await;
-    // Die eigene Verbindung von Alex steht schon und bleibt heil.
+    // Die eigene Verbindung von Alex steht vorher und bleibt heil. Unter Windows dauert
+    // sie länger, weil es `localhost` dort zuerst über IPv6 versucht.
+    let is_online = async |overview: &Overview| {
+        matches!(
+            overview.place,
+            Place::SignedIn {
+                link: Link::Online,
+                ..
+            }
+        )
+    };
+    alex.until("verbunden", is_online).await;
     alex.uplink().spoil_new_lines(true);
     let before = alex.uplink().opened();
     let long = "Gala mit langem Namen ".repeat(1_000);
