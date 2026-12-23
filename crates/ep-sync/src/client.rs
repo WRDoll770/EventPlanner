@@ -2,6 +2,7 @@
 
 mod address;
 mod connection;
+mod dial;
 pub mod lan;
 mod servers;
 mod temp_share;
