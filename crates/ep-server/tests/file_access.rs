@@ -333,7 +333,7 @@ async fn decision_without_access_is_refused_and_the_question_stays_open() {
     const LIST: Id = Id::from_u128(102);
     let server = start().await;
     server
-        .allow(&[Permission::EditProjects, Permission::ResolveConflicts])
+        .allow(&[EDIT, &[Permission::ResolveConflicts]].concat())
         .await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
