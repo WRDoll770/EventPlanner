@@ -4,7 +4,7 @@
 //! es aus seiner Umgebung. Darum läuft jeder Ablauf hier in einem eigenen Prozess.
 
 use std::{
-    collections::BTreeSet, fs, net::TcpListener as StdListener, path::Path, process::Command,
+    collections::BTreeSet, fs, io, net::TcpListener as StdListener, path::Path, process::Command,
 };
 
 use ep_app::media_piece;
@@ -235,6 +235,126 @@ async fn only_alex_has_internet() {
 }
 
 #[test]
+fn any_device_with_internet_helps_when_the_pc_is_missing() {
+    run("pc_is_missing_and_only_alex_has_internet");
+}
+
+#[tokio::test]
+#[ignore = "läuft in einem eigenen Prozess"]
+async fn pc_is_missing_and_only_alex_has_internet() {
+    let team = Team::behind(TIMES, encrypted).await;
+    let Team {
+        pc,
+        alex,
+        zoe,
+        server: _server,
+        data: _data,
+    } = team;
+    // Der PC ist ausgeschaltet.
+    drop(pc);
+    assert_eq!(alex.bridge().await, BridgeState::Unused);
+    zoe.uplink().connect(false);
+    zoe.name_project(FAIR, "Messe von Zoe").await;
+
+    // Ohne Zustimmung geht nichts über Alex.
+    alex.until_bridge(BridgeState::Offered).await;
+    alex.backend.allow_bridge(false).await.unwrap();
+    alex.until_bridge(BridgeState::Declined).await;
+    tokio::time::sleep(4 * TIMES.to_temporary).await;
+    assert_eq!(zoe.bridge().await, BridgeState::Unused);
+    assert_eq!(zoe.state().await.waiting.len(), 1);
+
+    alex.backend.allow_bridge(true).await.unwrap();
+    alex.until_bridge(BridgeState::Active).await;
+    zoe.until_bridge(through("Alex")).await;
+    zoe.until_nothing_waits().await;
+    for app in [&alex, &zoe] {
+        app.until_names(&["Gala", "Messe von Zoe"]).await;
+    }
+    // Was bei Alex vorbeikam, verrät nichts.
+    let sent = alex.uplink().sent();
+    assert!(sent.len() > 1024);
+    for secret in ["Messe von Zoe", "ep_session", "api/sync"] {
+        assert!(!contains(&sent, secret), "{secret}");
+    }
+
+    // Alex verliert das Internet. Was Zoe danach schreibt, bleibt auf dem Gerät.
+    alex.uplink().connect(false);
+    zoe.until_bridge(BridgeState::Unused).await;
+    zoe.name_project(FAIR, "Messe später").await;
+    tokio::time::sleep(2 * TIMES.to_temporary).await;
+    assert_eq!(zoe.state().await.waiting.len(), 1);
+    alex.uplink().connect(true);
+    zoe.until_bridge(through("Alex")).await;
+    zoe.until_nothing_waits().await;
+    alex.until_names(&["Gala", "Messe später"]).await;
+
+    // Mit eigenem Internet braucht Zoe niemanden mehr.
+    zoe.uplink().connect(true);
+    zoe.until_bridge(BridgeState::Unused).await;
+    zoe.name_project(FAIR, "Messe von allein").await;
+    zoe.until_nothing_waits().await;
+    alex.until_names(&["Gala", "Messe von allein"]).await;
+    assert_eq!(alex.entry_count().await, 4);
+}
+
+#[test]
+fn neighbours_help_even_if_no_pc_was_ever_chosen() {
+    run("nobody_is_the_pc_and_alex_has_internet");
+}
+
+#[tokio::test]
+#[ignore = "läuft in einem eigenen Prozess"]
+async fn nobody_is_the_pc_and_alex_has_internet() {
+    let team = Team::behind(TIMES, encrypted).await;
+    team.pc.send("DELETE", "api/temp-server", Json::Null).await;
+    // Beim nächsten Verbinden kommt der neue Ausweis.
+    let (alex, zoe) = (team.alex.restart().await, team.zoe.restart().await);
+    for app in [&alex, &zoe] {
+        app.until_online().await;
+        app.until_pass(|pass| pass.get("temp_server").is_none())
+            .await;
+    }
+    zoe.uplink().connect(false);
+    zoe.name_project(FAIR, "Messe von Zoe").await;
+    alex.until_bridge(BridgeState::Offered).await;
+    alex.backend.allow_bridge(true).await.unwrap();
+    zoe.until_bridge(through("Alex")).await;
+    zoe.until_nothing_waits().await;
+    alex.until_names(&["Gala", "Messe von Zoe"]).await;
+}
+
+#[test]
+fn pc_that_comes_back_takes_over_from_a_neighbour() {
+    run("pc_returns_while_alex_helps");
+}
+
+#[tokio::test]
+#[ignore = "läuft in einem eigenen Prozess"]
+async fn pc_returns_while_alex_helps() {
+    let team = Team::behind(TIMES, encrypted).await;
+    let Team { pc, alex, zoe, .. } = &team;
+    // Im Netz ist vom PC erst nichts zu sehen, weil er selbst alles erreicht und
+    // niemanden weiterreichen möchte.
+    pc.until("bereit", async |_| pc.browser_way().await.is_some())
+        .await;
+    pc.backend.allow_bridge(false).await.unwrap();
+    pc.until_bridge(BridgeState::Closed).await;
+    zoe.uplink().connect(false);
+    alex.until_bridge(BridgeState::Offered).await;
+    alex.backend.allow_bridge(true).await.unwrap();
+    zoe.until_bridge(through("Alex")).await;
+
+    pc.backend.allow_bridge(true).await.unwrap();
+    zoe.until_bridge(BridgeState::ThroughPc("Kim".to_owned()))
+        .await;
+    zoe.name_project(FAIR, "Messe von Zoe").await;
+    zoe.until_nothing_waits().await;
+    pc.until_names(&["Gala", "Messe von Zoe"]).await;
+    assert_eq!(zoe.bridge().await, BridgeState::ThroughPc("Kim".to_owned()));
+}
+
+#[test]
 fn next_bridge_finishes_what_the_first_one_started() {
     run("alex_fails_and_zoe_takes_over");
 }
@@ -394,13 +514,17 @@ async fn only_the_pc_has_internet() {
 
 /// Was ein Browser am PC über `address` bekommt, von `start` bis zur ersten Antwort.
 async fn ask_pc(address: &str, start: &str) -> (TcpStream, String) {
-    let mut stream = TcpStream::connect(address).await.unwrap();
+    try_ask_pc(address, start).await.unwrap()
+}
+
+async fn try_ask_pc(address: &str, start: &str) -> io::Result<(TcpStream, String)> {
+    let mut stream = TcpStream::connect(address).await?;
     let request = format!("{start} HTTP/1.1\r\nHost: {address}\r\n\r\n");
-    stream.write_all(request.as_bytes()).await.unwrap();
+    stream.write_all(request.as_bytes()).await?;
     let mut answer = vec![0; 4096];
-    let count = stream.read(&mut answer).await.unwrap();
+    let count = stream.read(&mut answer).await?;
     answer.truncate(count);
-    (stream, String::from_utf8(answer).unwrap())
+    Ok((stream, String::from_utf8(answer).unwrap()))
 }
 
 async fn until_cut(line: &mut TcpStream) {
@@ -511,26 +635,29 @@ async fn browser_goes_through_the_pc() {
     until_cut(&mut line).await;
     let is_shut = async |_: &Overview| pc.browser_way().await == Some(BrowserWay::default());
     pc.until("ausgeschaltet", is_shut).await;
-    assert!(TcpStream::connect(&address).await.is_err());
+    // Den festen Anschluss nimmt sich vielleicht gleich ein anderer Test. Der kennt
+    // diesen Hauptserver nicht.
+    let answer = try_ask_pc(&address, &connect).await;
+    assert!(
+        !answer.is_ok_and(|(_, answer)| answer.starts_with("HTTP/1.1 200")),
+        "Der Weg für Browser ist noch offen"
+    );
 }
 
-/// Wartet, bis die Proxy-Datei den Anmeldedienst nennt. Startet der Hauptserver neu, ist
-/// der Weg vielleicht kurz zu.
+/// Wartet, bis die Proxy-Datei den Anmeldedienst nennt und der Weg offen bleibt. Startet
+/// der Hauptserver neu, kennt der PC den Dienst vielleicht schon, bevor er wieder
+/// verbunden ist. Dauert das zu lange, springt er kurz ein und macht den Weg zu.
 async fn until_file_names(pc: &App, service: &str) -> String {
     let (host, _) = service.rsplit_once(':').unwrap();
     let servers = format!(r#"var servers = ["127.0.0.1","{host}"];"#);
     let waiting = async {
         loop {
             let address = pc.browser_address().await;
-            let connected = TcpStream::connect(&address).await;
-            if connected.is_ok()
-                && ask_pc(&address, "GET /proxy.pac")
-                    .await
-                    .1
-                    .contains(&servers)
-            {
-                let (_, answer) = ask_pc(&address, &format!("CONNECT {service}")).await;
-                if answer.starts_with("HTTP/1.1 200") {
+            let file = try_ask_pc(&address, "GET /proxy.pac").await;
+            if file.is_ok_and(|(_, file)| file.contains(&servers)) {
+                pc.until_online().await;
+                let line = try_ask_pc(&address, &format!("CONNECT {service}")).await;
+                if line.is_ok_and(|(_, answer)| answer.starts_with("HTTP/1.1 200")) {
                     return address;
                 }
             }

@@ -48,7 +48,7 @@ pub async fn accept_recipient(
 pub fn recipient_config(keys: &ShareKeys) -> io::Result<ClientConfig> {
     let sender: PublicKey = keys.sender.public();
     let own = identity(&keys.recipient)?;
-    let mut config = client_config(sender.id(), &own).map_err(io::Error::other)?;
+    let mut config = client_config(Some(sender.id()), &own).map_err(io::Error::other)?;
     config.enable_sni = true;
     Ok(config)
 }

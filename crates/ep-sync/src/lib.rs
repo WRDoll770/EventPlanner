@@ -29,7 +29,7 @@ mod server_list;
 mod servers;
 pub mod temp_share;
 
-pub use device_pass::{PassError, PassRequest, SignedPass};
+pub use device_pass::{DeviceCard, PassError, PassRequest, SignedPass};
 pub use key::{BadSignature, PublicKey, SecretKey};
 pub use message::{
     ClientMessage, DataState, Fault, Hello, LastKnown, Proof, SUPPORTED_VERSIONS, ServerMessage,

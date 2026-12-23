@@ -51,14 +51,24 @@ type Announced = Arc<Mutex<Vec<(Id, SocketAddr)>>>;
 #[derive(Clone, Default)]
 struct Cable(Announced, Uplink);
 
-struct Announcement(Announced, SocketAddr);
+impl Cable {
+    /// Die Meldungen der PCs. Suchende stehen auch im Netz, aber mit dem Port 9, hinter
+    /// dem nichts ist. Wann sie kommen und gehen, hängt vom Tempo des Rechners ab.
+    fn pcs(&self) -> Vec<(Id, SocketAddr)> {
+        let announced = self.0.lock().unwrap();
+        let pcs = announced.iter().filter(|(_, address)| address.port() != 9);
+        pcs.copied().collect()
+    }
+}
+
+struct Announcement(Announced, (Id, SocketAddr));
 
 impl Drop for Announcement {
     fn drop(&mut self) {
-        self.0
-            .lock()
-            .unwrap()
-            .retain(|(_, address)| *address != self.1);
+        let mut announced = self.0.lock().unwrap();
+        // Mehrere Suchende melden sich mit demselben Port. Nur eine Meldung endet hier.
+        let own = announced.iter().position(|known| *known == self.1);
+        announced.remove(own.unwrap());
     }
 }
 
@@ -66,7 +76,10 @@ impl LocalNetwork for Cable {
     fn announce(&self, device: Id, port: u16) -> Result<Box<dyn Send>, SearchError> {
         let address = (Ipv4Addr::LOCALHOST, port).into();
         self.0.lock().unwrap().push((device, address));
-        Ok(Box::new(Announcement(Arc::clone(&self.0), address)))
+        Ok(Box::new(Announcement(
+            Arc::clone(&self.0),
+            (device, address),
+        )))
     }
 
     fn find(&self, device: Id) -> Result<Vec<SocketAddr>, SearchError> {
@@ -606,7 +619,7 @@ async fn pc_is_found_again_at_a_new_address_and_strangers_are_ignored() {
     let stranger = KeyServer::bind((Ipv4Addr::LOCALHOST, 0).into(), &stranger).unwrap();
     let fake = stranger.local_addr().unwrap();
     std::thread::spawn(move || stranger.run());
-    let (id, before) = cable.0.lock().unwrap()[0];
+    let (id, before) = cable.pcs()[0];
     cable.0.lock().unwrap().insert(0, (id, fake));
 
     team.pc = team.pc.restart().await;
@@ -711,11 +724,11 @@ async fn closed_app_stops_hosting_even_while_a_request_hangs() {
     // Beim Start fragt die App den Hauptserver sofort.
     let pc = team.pc.restart().await;
     pc.until_status(TempServerState::Hosting).await;
-    assert_eq!(cable.0.lock().unwrap().len(), 1);
+    assert_eq!(cable.pcs().len(), 1);
 
     drop(pc.backend);
     let gone = async {
-        while !cable.0.lock().unwrap().is_empty() {
+        while !cable.pcs().is_empty() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };

@@ -5,7 +5,7 @@ use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
 use ep_core::{PassRejected, WallTime};
 use ep_sync::{
-    PublicKey, choose_version, frame,
+    DeviceCard, PublicKey, choose_version, frame,
     join::{Answer, Hello, MAX_MESSAGE, Purpose, VERSIONS},
 };
 use tokio::{
@@ -46,6 +46,8 @@ struct Door {
     desk: JoinDesk,
     waiting: Arc<Semaphore>,
     is_gateway: bool,
+    /// Nur wenn dieses Gerät nicht der festgelegte PC ist, siehe [`Host::as_neighbour`].
+    card: Option<DeviceCard>,
 }
 
 impl Host {
@@ -64,6 +66,7 @@ impl Host {
                 desk,
                 waiting: Arc::new(Semaphore::new(MAX_WAITING)),
                 is_gateway: false,
+                card: None,
             },
         })
     }
@@ -75,6 +78,16 @@ impl Host {
     pub fn as_gateway(mut self) -> Self {
         self.door.is_gateway = true;
         self
+    }
+
+    /// Wie [`Self::as_gateway`], für ein Gerät, das nicht der festgelegte PC ist.
+    ///
+    /// Im Ausweis der anderen steht sein Schlüssel nicht. Darum zeigen sich beide zuerst
+    /// ihre Karten. Wer keine passende hat, bekommt gar keine Antwort. `card` ist die
+    /// eigene.
+    pub fn as_neighbour(mut self, card: DeviceCard) -> Self {
+        self.door.card = Some(card);
+        self.as_gateway()
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -125,8 +138,17 @@ impl Door {
         place: OwnedSemaphorePermit,
         now: impl Fn() -> WallTime,
     ) -> io::Result<Option<Guest>> {
+        let arrived = now();
         let greeting = async {
             let (mut stream, key) = link::accept(&self.acceptor, stream).await?;
+            if let Some(own) = &self.card {
+                let shown = frame::read(&mut stream, MAX_MESSAGE).await?;
+                let shown = DeviceCard::from_json(&shown).map_err(io::Error::other)?;
+                if !shown.is_genuine(key, &self.main_servers, arrived) {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                frame::write(&mut stream, &own.to_json(), MAX_MESSAGE).await?;
+            }
             let hello = frame::read(&mut stream, MAX_MESSAGE).await?;
             io::Result::Ok((stream, key, hello))
         };

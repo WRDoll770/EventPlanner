@@ -16,7 +16,7 @@ use ep_core::{
 };
 use ep_discovery::{
     CheckError, Errand, Guest, Host, Identity, JoinDesk, JoinFailed, Joined, PcStream,
-    check_device, join, join_to_share,
+    check_device, join, join_neighbour, join_to_share,
 };
 use ep_sync::{
     PublicKey, SecretKey, SignedPass,
@@ -764,4 +764,71 @@ async fn sharing_needs_an_accepted_device_and_never_asks() {
     timeout(LIMIT, permit.ended()).await.unwrap();
     drop(guest);
     assert_closed(&mut sharing).await;
+}
+
+fn neighbour() -> SecretKey {
+    key(4)
+}
+
+/// Ein Gerät, das nicht der festgelegte PC ist und trotzdem weiterreicht. Es zeigt die
+/// Karte aus `shown`.
+async fn start_neighbour(shown: &SignedPass) -> Pc {
+    let card = shown.card().unwrap();
+    Pc::run(&neighbour(), |host| host.as_neighbour(card)).await
+}
+
+async fn meet(pc: &Pc, device: &SecretKey, pass: &SignedPass) -> Result<PcStream, JoinFailed> {
+    let servers = [main_server().public()];
+    let purpose = Purpose::Sync;
+    let joining = join_neighbour(pc.address, device, pass, &servers, NOW, purpose);
+    timeout(LIMIT, joining).await.unwrap()
+}
+
+fn signed_by(server: &SecretKey, device: &SecretKey) -> SignedPass {
+    SignedPass::sign(&pass(device, later(DevicePass::LIFETIME)), server)
+}
+
+#[tokio::test]
+async fn neighbours_accept_each_other_without_a_designated_pc() {
+    let mut neighbour = start_neighbour(&signed(&neighbour())).await;
+    let device = key(3);
+    let mut stream = meet(&neighbour, &device, &signed(&device)).await.unwrap();
+    let mut guest = neighbour.guest().await;
+    assert_eq!(guest.pass, pass(&device, later(DevicePass::LIFETIME)));
+    stream.write_all(b"hallo").await.unwrap();
+    let mut buffer = [0; 5];
+    guest.stream.read_exact(&mut buffer).await.unwrap();
+    assert_eq!(&buffer, b"hallo");
+}
+
+#[tokio::test]
+async fn neighbour_without_a_genuine_card_never_sees_a_pass() {
+    let device = key(3);
+    // Eine Karte von einem fremden Hauptserver, und die abgeschriebene eines anderen Geräts.
+    for shown in [signed_by(&key(8), &neighbour()), signed(&key(5))] {
+        let mut stranger = start_neighbour(&shown).await;
+        let result = meet(&stranger, &device, &signed(&device)).await;
+        assert!(
+            matches!(result, Err(JoinFailed::Connect(CheckError::WrongKey))),
+            "{result:?}"
+        );
+        let guest = timeout(Duration::from_millis(200), stranger.guests.recv()).await;
+        assert!(guest.is_err(), "{guest:?}");
+    }
+}
+
+#[tokio::test]
+async fn stranger_gets_no_answer_from_a_neighbour() {
+    let neighbour = start_neighbour(&signed(&neighbour())).await;
+    let device = key(3);
+    let expired = SignedPass::sign(&pass(&device, NOW), &main_server());
+    for shown in [signed_by(&key(8), &device), signed(&key(5)), expired] {
+        let mut stream = raw::connect(neighbour.address, &device).await;
+        raw::send(&mut stream, &shown.card().unwrap().to_json()).await;
+        assert_closed(&mut stream).await;
+    }
+    // Wer gleich seinen Ausweis zeigt, erfährt auch nichts.
+    let mut stream = raw::connect(neighbour.address, &device).await;
+    raw::send(&mut stream, "{}").await;
+    assert_closed(&mut stream).await;
 }
