@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use ep_app::Backend;
+use ep_app::{Backend, WebFiles};
 use ep_core::{Action, Field, Id, ObjectRef, Value};
 use ep_json::{Account, Answer, Snapshot, WriteRequest, decode};
 use tempfile::TempDir;
@@ -39,7 +39,7 @@ fn shown_name(answer: &Answer) -> Value {
 async fn entries_are_there_after_a_restart() {
     let folder = TempDir::new().unwrap();
     let folder = folder.path().join("noch nicht da");
-    let app = Backend::open(&folder).await.unwrap();
+    let app = Backend::open(&folder, WebFiles::default()).await.unwrap();
     let empty = app.load(None).await.unwrap();
     assert!(empty.entries.is_empty());
     let request = WriteRequest::new(&state(&empty), &[name("Gala"), name("Messe")]);
@@ -47,7 +47,7 @@ async fn entries_are_there_after_a_restart() {
     assert!(written.done);
     drop(app);
 
-    let app = Backend::open(&folder).await.unwrap();
+    let app = Backend::open(&folder, WebFiles::default()).await.unwrap();
     let loaded = app.load(None).await.unwrap();
     assert_eq!(loaded, written);
     // Beide Aktionen gelten, die zweite folgt auf die erste.
@@ -76,8 +76,12 @@ async fn entries_are_there_after_a_restart() {
 #[tokio::test]
 async fn outdated_view_must_decide_again() {
     let folder = TempDir::new().unwrap();
-    let one = Backend::open(folder.path()).await.unwrap();
-    let two = Backend::open(folder.path()).await.unwrap();
+    let one = Backend::open(folder.path(), WebFiles::default())
+        .await
+        .unwrap();
+    let two = Backend::open(folder.path(), WebFiles::default())
+        .await
+        .unwrap();
     let seen = state(&one.load(None).await.unwrap());
     let first = one
         .write(None, WriteRequest::new(&seen, &[name("Gala")]))
@@ -100,7 +104,9 @@ async fn outdated_view_must_decide_again() {
 #[tokio::test]
 async fn invalid_request_changes_nothing() {
     let folder = TempDir::new().unwrap();
-    let app = Backend::open(folder.path()).await.unwrap();
+    let app = Backend::open(folder.path(), WebFiles::default())
+        .await
+        .unwrap();
     let request = WriteRequest::new(&Snapshot::default(), &[name("Gala")]);
     let text = serde_json::to_string(&request).unwrap();
     let broken = text.replace(&OBJECT.object.to_string(), "1");
@@ -121,11 +127,17 @@ async fn damaged_files_are_reported() {
         "kaputt ".repeat(200),
     )
     .unwrap();
-    let error = Backend::open(folder.path()).await.err().unwrap();
+    let error = Backend::open(folder.path(), WebFiles::default())
+        .await
+        .err()
+        .unwrap();
     assert!(error.to_string().contains("Datenbank"), "{error}");
 
     let blocked = folder.path().join("datei");
     fs::write(&blocked, "").unwrap();
-    let error = Backend::open(&blocked).await.err().unwrap();
+    let error = Backend::open(&blocked, WebFiles::default())
+        .await
+        .err()
+        .unwrap();
     assert!(error.to_string().contains("Ordner"), "{error}");
 }

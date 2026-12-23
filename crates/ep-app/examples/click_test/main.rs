@@ -26,7 +26,7 @@ use std::{
 use common::{TestServer, browse, start_provider};
 use ep_app::System;
 use ep_version::Version;
-use tauri::{Context, Manager, WebviewWindow};
+use tauri::{AppHandle, Context, Manager, WebviewWindow};
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
@@ -143,6 +143,7 @@ fn run_app(scripts: &'static [&'static str], shares: bool) -> ExitCode {
         .setup(move |app| {
             let window = app.get_webview_window("main").expect("Fenster");
             let app = app.handle().clone();
+            check_website(&app);
             let work = move |window: &WebviewWindow| {
                 drive(window, scripts)?;
                 if shares {
@@ -164,6 +165,32 @@ fn run_app(scripts: &'static [&'static str], shares: bool) -> ExitCode {
         .run(context())
         .expect("Start der App");
     ExitCode::SUCCESS
+}
+
+/// Als temporärer Server gibt die App ihre Oberfläche an Browser weiter.
+fn check_website(app: &AppHandle) {
+    let website = ep_app::website(app);
+    let text = |path: &str| {
+        let file = website.find(path).expect("Datei der Website");
+        (
+            String::from_utf8_lossy(&file.content).into_owned(),
+            file.media_type,
+        )
+    };
+    let (page, kind) = text("index.html");
+    // Dort trägt der temporäre Server ein, dass die Seite von ihm kommt.
+    assert!(
+        page.contains("<head>") && kind.starts_with("text/html"),
+        "{kind}: {page}"
+    );
+    // Ohne den richtigen Typ startet der Browser das Programm nicht.
+    for (end, kind) in [(".js", "javascript"), ("_bg.wasm", "application/wasm")] {
+        let mut parts = page.split(['"', '\'']);
+        let path = parts.find(|part| part.contains("ep-web") && part.ends_with(end));
+        let path = path.expect("Programm in der Startseite");
+        let found = text(path.trim_start_matches(['.', '/'])).1;
+        assert!(found.contains(kind), "{path}: {found}");
+    }
 }
 
 /// Schließt das Fenster wie die Person, lässt im Hintergrund weiter teilen und

@@ -5,7 +5,8 @@ mod entry_dialog;
 mod uploads;
 
 use ep_core::{
-    Area, FileContent, FileField, FileNode, History, Id, NodeKind, Permission, ProjectFiles,
+    Area, FileContent, FileField, FileNode, History, Id, NodeKind, ObjectRef, Permission,
+    ProjectFiles,
 };
 use ep_web_store::{app, is_desktop_app};
 use leptos::{ev, html, prelude::*, task::spawn_local};
@@ -17,7 +18,7 @@ use uploads::{Goal, Status, Upload};
 
 use crate::{
     api::files::file_url,
-    file_view::ViewButton,
+    file_view::{ViewButton, can_be_shown},
     format::{count, file_size},
     labels::{person_name, time_text},
     rights::{RightsHint, may},
@@ -271,6 +272,23 @@ fn FolderRow(node: FileNode, inside: usize) -> impl IntoView {
     }
 }
 
+/// Ist der Server erreichbar und kennt er die geltende Fassung? Bis dahin lieferte er
+/// noch die alte oder gar keine.
+pub fn is_at_server(file: ObjectRef) -> Memo<bool> {
+    let state = app_state();
+    let session = use_session();
+    Memo::new(move |_| {
+        let field = FileField::Content.of_file();
+        let is_waiting = session.on_second.with(|on_second| {
+            state.data.with(|data| {
+                matches!(data, Data::Ready(snapshot)
+                    if snapshot.is_field_waiting(file, &field, on_second))
+            })
+        });
+        session.connection.get() == Connection::Online && !is_waiting
+    })
+}
+
 #[component]
 fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) -> impl IntoView {
     let state = app_state();
@@ -293,7 +311,9 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
             Some(format!("{time}, {person}"))
         })
     };
-    let may_write = may(Permission::WriteFiles);
+    let is_ready = is_at_server(object);
+    let can_be_shown = can_be_shown(&node);
+    let (may_write, may_download) = (may(Permission::WriteFiles), may(Permission::DownloadFiles));
     let name = shown_name(&node);
     let version_name = format!("Neue Fassung: {name}");
     let for_version = node.clone();
@@ -309,10 +329,20 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
                 <b>{name.clone()}</b>
                 <span>{size}</span>
                 <span>{changed}</span>
+                {move || {
+                    let what = match (can_be_shown, may_download.get()) {
+                        _ if !is_online.get() || is_ready.get() => return None,
+                        (true, true) => "Ansehen und Herunterladen geht",
+                        (true, false) => "Ansehen geht",
+                        (false, true) => "Herunterladen geht",
+                        (false, false) => return None,
+                    };
+                    Some(view! { <span>{what} ", sobald diese Fassung beim Server ist."</span> })
+                }}
             </div>
             <div class="row-actions">
-                <ViewButton node=node.clone() name=name.clone() is_online />
-                <Download node=node.clone() name=name.clone() is_online />
+                <ViewButton node=node.clone() name=name.clone() is_ready />
+                <Download node=node.clone() name=name.clone() is_ready />
                 <Show when=move || may_write.get()>
                     <Picker
                         label="Neue Fassung"
@@ -381,7 +411,7 @@ fn EditButton(node: FileNode, name: String) -> impl IntoView {
 }
 
 #[component]
-pub fn Download(node: FileNode, name: String, is_online: Memo<bool>) -> impl IntoView {
+pub fn Download(node: FileNode, name: String, is_ready: Memo<bool>) -> impl IntoView {
     let state = app_state();
     let object = node.object;
     let label = format!("Herunterladen: {name}");
@@ -407,7 +437,7 @@ pub fn Download(node: FileNode, name: String, is_online: Memo<bool>) -> impl Int
         let (label, name) = (label.clone(), name.clone());
         if !may_download.get() {
             ().into_any()
-        } else if is_online.get() && !is_desktop_app() {
+        } else if is_ready.get() && !is_desktop_app() {
             view! {
                 <a class="button" aria-label=label href=file_url(object) download=name>
                     "Herunterladen"
@@ -420,7 +450,7 @@ pub fn Download(node: FileNode, name: String, is_online: Memo<bool>) -> impl Int
                     type="button"
                     class="button"
                     aria-label=label
-                    disabled=move || !is_online.get() || is_saving.get()
+                    disabled=move || !is_ready.get() || is_saving.get()
                     on:click=save.clone()
                 >
                     {move || if is_saving.get() { "Lädt …" } else { "Herunterladen" }}

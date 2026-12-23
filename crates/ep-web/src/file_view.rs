@@ -10,10 +10,9 @@ use crate::{
     api::files::file_content,
     browser::{ObjectUrl, blob},
     dialog::DialogFrame,
-    files::{Download, FileDialog, shown_name},
+    files::{Download, FileDialog, is_at_server, shown_name},
     pdf_viewer::{PdfViewer, needs_password},
     rights::may,
-    session::{Connection, use_session},
     state::{Dialog, app_state},
 };
 
@@ -23,16 +22,15 @@ const ZOOMS: [u32; 6] = [100, 150, 200, 300, 400, 600];
 
 /// Öffnet die Ansicht. Fehlt bei allem, was der Event Planner nicht selbst zeigt.
 #[component]
-pub fn ViewButton(node: FileNode, name: String, is_online: Memo<bool>) -> impl IntoView {
+pub fn ViewButton(node: FileNode, name: String, is_ready: Memo<bool>) -> impl IntoView {
     let state = app_state();
-    let can_be_shown = matches!(node.kind, NodeKind::File(Some(_))) && preview(&node).is_some();
-    can_be_shown.then(|| {
+    can_be_shown(&node).then(|| {
         view! {
             <button
                 type="button"
                 class="button"
                 aria-label=format!("Ansehen: {name}")
-                disabled=move || !is_online.get()
+                disabled=move || !is_ready.get()
                 on:click=move |_| {
                     let dialog = FileDialog::View(node.clone());
                     state.dialog.set(Some(Dialog::Files(node.object.project, dialog)));
@@ -42,6 +40,11 @@ pub fn ViewButton(node: FileNode, name: String, is_online: Memo<bool>) -> impl I
             </button>
         }
     })
+}
+
+/// Zeigt der Event Planner Dateien dieser Art selbst?
+pub fn can_be_shown(node: &FileNode) -> bool {
+    matches!(node.kind, NodeKind::File(Some(_))) && preview(node).is_some()
 }
 
 fn preview(node: &FileNode) -> Option<Preview> {
@@ -90,9 +93,8 @@ fn decode(bytes: &[u8]) -> String {
 #[component]
 pub fn FileView(node: FileNode) -> impl IntoView {
     let state = app_state();
-    let session = use_session();
     let may_download = may(Permission::DownloadFiles);
-    let is_online = Memo::new(move |_| session.connection.get() == Connection::Online);
+    let is_ready = is_at_server(node.object);
     let name = shown_name(&node);
     let zoom = RwSignal::new(0_usize);
     let shown = RwSignal::new_local(Shown::Loading);
@@ -190,7 +192,7 @@ pub fn FileView(node: FileNode) -> impl IntoView {
             <div class="actions">
                 {move || {
                     let (node, name) = (node.clone(), name.clone());
-                    may_download.get().then(|| view! { <Download node name is_online /> })
+                    may_download.get().then(|| view! { <Download node name is_ready /> })
                 }}
                 <button type="button" class="button primary" on:click=move |_| close()>
                     "Schließen"

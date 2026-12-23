@@ -568,6 +568,19 @@ a.badge { min-height: 44px; padding: 10px 12px; }
 .message progress { min-width: 200px; }
 .message-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
+/* Browser am temporären Server */
+.join-code { font-size: 56px; font-weight: 650; letter-spacing: .12em; text-align: center; font-variant-numeric: tabular-nums; }
+.lan-projects { max-width: 860px; margin-inline: auto; }
+.lan-projects .brand { padding: 0; color: var(--main); }
+.lan-project { padding: 8px 20px; border: 1px solid var(--line); border-radius: 14px; }
+.lan-project summary { min-height: 48px; padding: 8px 0; cursor: pointer; }
+.lan-project summary h2 { display: inline; overflow-wrap: anywhere; }
+.lan-project summary span { display: block; color: var(--soft); font-size: 15px; }
+.lan-project section { display: grid; gap: 10px; padding: 14px 0; }
+.lan-project .note { white-space: pre-wrap; overflow-wrap: anywhere; }
+.lan-website { display: grid; gap: 14px; }
+.lan-addresses { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 340px)); gap: 24px; }
+
 /* Dateien im Projekt */
 .place { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
 .path { display: flex; flex-wrap: wrap; margin: 0; padding: 0; list-style: none; }
