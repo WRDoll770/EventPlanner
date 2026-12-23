@@ -10,6 +10,7 @@ use crate::{
         project_access::{self, Entry, Member, ProjectAccess, Role},
     },
     dialog::DialogFrame,
+    project_access_log::AccessLog,
     session::{Session, use_session},
     state::{AppState, app_state},
 };
@@ -175,6 +176,7 @@ fn Management(project: Id) -> impl IntoView {
         >
             <Roles page />
             <People page />
+            <AccessLog project track_changes=move || page.access.track() />
         </Show>
         {move || {
             page.dialog

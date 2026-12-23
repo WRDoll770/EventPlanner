@@ -6,9 +6,9 @@ use leptos::{ev, html, prelude::*, task::spawn_local};
 use crate::{
     access::Locked,
     api::accounts::{self, PermissionChange, Person},
+    change_log::{ChangeLog, LogLine, LogPage},
     dialog::DialogFrame,
     form::{Field, NewPassword, NewPasswordFields},
-    labels::time_text,
     route::Route,
     session::{Connection, use_session},
     state::app_state,
@@ -739,86 +739,30 @@ fn change_text(change: &PermissionChange) -> String {
     format!("{author} hat {person} „{permission}“ {verb}")
 }
 
-/// Zugeklappt, denn meistens geht es um die Rechte selbst.
 #[component]
 fn PermissionLog(changes: RwSignal<u32>) -> impl IntoView {
-    let is_open = RwSignal::new(false);
-    let entries = RwSignal::new(None::<Vec<PermissionChange>>);
-    let has_more = RwSignal::new(false);
-    let loading = RwSignal::new(false);
-    let problem = RwSignal::new(None::<String>);
-    // Antworten auf eine ältere Anfrage zählen nicht mehr.
-    let request = StoredValue::new(0_u32);
-
-    let load = move |before: Option<u32>| {
-        request.update_value(|request| *request += 1);
-        let mine = request.get_value();
-        loading.set(true);
-        spawn_local(async move {
-            let result = accounts::permission_log(before).await;
-            if request.try_get_value() != Some(mine) {
-                return;
-            }
-            loading.set(false);
-            problem.set(None);
-            match result {
-                Ok(page) => {
-                    has_more.set(page.last().is_some_and(|change| change.number > 1));
-                    entries.update(|entries| match entries {
-                        Some(entries) if before.is_some() => entries.extend(page),
-                        _ => *entries = Some(page),
-                    });
-                }
-                Err(error) => problem.set(Some(error.text())),
-            }
-        });
-    };
-    Effect::new(move || {
-        changes.track();
-        if is_open.get() {
-            load(None);
-        }
-    });
-    let load_older = move |_| {
-        let oldest = entries.with_untracked(|entries| Some(entries.as_ref()?.last()?.number));
-        load(oldest);
-    };
-    let on_toggle = move |event: ev::Event| {
-        let details: web_sys::HtmlDetailsElement = event_target(&event);
-        is_open.set(details.open());
+    let load = |before| async move {
+        let changes = accounts::permission_log(before).await?;
+        Ok(LogPage {
+            has_more: changes.last().is_some_and(|change| change.number > 1),
+            lines: changes
+                .iter()
+                .map(|change| LogLine {
+                    number: change.number,
+                    at: change.at,
+                    title: change_text(change),
+                    details: Vec::new(),
+                })
+                .collect(),
+        })
     };
     view! {
-        <details class="log" on:toggle=on_toggle>
-            <summary>"Protokoll: wer wann welches Recht geändert hat"</summary>
-            <p role="alert" class="problem">{problem}</p>
-            {move || match entries.get() {
-                None => None,
-                Some(entries) if entries.is_empty() => {
-                    Some(view! { <p class="empty">"Noch hat niemand ein Recht geändert."</p> }.into_any())
-                }
-                Some(entries) => {
-                    let rows = entries
-                        .iter()
-                        .map(|change| {
-                            view! {
-                                <li class="row">
-                                    <span class="row-text">
-                                        <b>{change_text(change)}</b>
-                                        <span>{time_text(change.at)}</span>
-                                    </span>
-                                </li>
-                            }
-                        })
-                        .collect_view();
-                    Some(view! { <ul class="rows">{rows}</ul> }.into_any())
-                }
-            }}
-            <Show when=move || has_more.get()>
-                <button class="button" disabled=loading on:click=load_older>
-                    "Ältere anzeigen"
-                </button>
-            </Show>
-        </details>
+        <ChangeLog
+            summary="Protokoll: wer wann welches Recht geändert hat"
+            empty="Noch hat niemand ein Recht geändert."
+            load
+            track_changes=move || changes.track()
+        />
     }
 }
 

@@ -136,7 +136,13 @@ async fn messages_to_an_account_deleted_meanwhile_come_back() {
 
     let late = say(&kim, 2, to_alex, "zu spät").await;
     say(&kim, 3, GALA, "an alle").await;
-    assert!(server.store.delete_account(ALEX).await.unwrap());
+    assert!(
+        server
+            .store
+            .delete_account(KIM, ALEX, WallTime::from_unix_millis(1))
+            .await
+            .unwrap()
+    );
     kim.connect(&server.address()).await;
     eventually("nur die eine Nachricht ist abgelehnt", async || {
         let refused = kim.store.refused().await.unwrap();

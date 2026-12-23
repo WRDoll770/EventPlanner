@@ -23,6 +23,7 @@ mod local_address;
 mod oidc_settings;
 mod pool;
 mod project_access;
+mod project_access_log;
 mod push;
 mod refusals;
 mod schema;
@@ -50,6 +51,9 @@ pub use files::{Cleanup, FileLimits, FileStore, KeepAll, StoredFile, Upload};
 pub use interim::{InterimAccounts, StartedSession};
 pub use oidc_settings::{OidcSettings, OidcTrial, SavedOidcSettings};
 pub use project_access::{ProjectAccessError, ProjectAccessOverview, ProjectMember, ProjectRole};
+pub use project_access_log::{
+    AccessChange, ChangedAccess, LoggedEntry, LoggedMember, LoggedPerson, LoggedRole,
+};
 pub use push::PushState;
 pub use server_copy::{Cell, ServerCopy, TableCopy};
 pub use snapshot::{needs_migration, snapshot};

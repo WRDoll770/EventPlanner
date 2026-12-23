@@ -1,6 +1,6 @@
 //! Anfragen zum Zugriff auf ein Projekt. Ob sie erlaubt sind, entscheidet der Server.
 
-use ep_core::{Id, Permission, PermissionSet};
+use ep_core::{Id, Permission, PermissionSet, WallTime};
 use js_sys::Array;
 use wasm_bindgen::{JsCast, JsValue};
 
@@ -43,6 +43,58 @@ pub enum Entry {
     Single,
     /// Aus dieser Rolle, dazu einzelne Abweichungen.
     Role(Id),
+}
+
+/// Eine Zeile im Protokoll.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessChange {
+    /// Steigt mit jedem Eintrag, aber mit Lücken.
+    pub number: u32,
+    pub at: WallTime,
+    pub author: LoggedPerson,
+    pub what: ChangedAccess,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoggedPerson {
+    pub id: Id,
+    pub name: String,
+    pub is_deleted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChangedAccess {
+    /// `None`, solange es die Rolle noch nicht oder nicht mehr gibt.
+    Role {
+        before: Option<LoggedRole>,
+        after: Option<LoggedRole>,
+    },
+    Member {
+        person: LoggedPerson,
+        before: LoggedMember,
+        after: LoggedMember,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoggedRole {
+    pub name: String,
+    pub permissions: PermissionSet,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoggedMember {
+    pub is_owner: bool,
+    /// Fehlt, solange die allgemeinen Rechte gelten.
+    pub entry: Option<LoggedEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoggedEntry {
+    /// Der Name von damals.
+    pub role: Option<String>,
+    pub granted: PermissionSet,
+    pub revoked: PermissionSet,
 }
 
 fn path(project: Id, rest: &str) -> String {
@@ -123,9 +175,19 @@ pub async fn change_owner(project: Id, person: Id, enabled: bool) -> Result<(), 
     send("PUT", &path, &body).await.map(drop)
 }
 
+/// Die neuesten Einträge zuerst, auf Wunsch nur die vor einer Nummer. Dazu, ob es
+/// ältere gibt.
+pub async fn log(project: Id, before: Option<u32>) -> Result<(Vec<AccessChange>, bool), ApiError> {
+    let query = before.map_or_else(String::new, |before| format!("?before={before}"));
+    let answer = send("GET", &path(project, &format!("/log{query}")), &[]).await?;
+    let read = |name| field(&answer, name).ok_or(ApiError::Unreachable);
+    let has_more = read("has_more")?.as_bool().ok_or(ApiError::Unreachable)?;
+    Ok((read_list(&read("entries")?, read_change)?, has_more))
+}
+
 /// Rechte eines neueren Servers kennt diese Seite noch nicht.
-fn read_permissions(object: &JsValue) -> Option<PermissionSet> {
-    let codes: Array = field(object, "permissions")?.dyn_into().ok()?;
+fn read_permissions(object: &JsValue, name: &str) -> Option<PermissionSet> {
+    let codes: Array = field(object, name)?.dyn_into().ok()?;
     let codes = codes.iter().filter_map(|code| code.as_string());
     Some(
         codes
@@ -138,7 +200,7 @@ fn read_role(role: &JsValue) -> Option<Role> {
     Some(Role {
         id: text(role, "id")?.parse().ok()?,
         name: text(role, "name")?,
-        permissions: read_permissions(role)?,
+        permissions: read_permissions(role, "permissions")?,
     })
 }
 
@@ -159,6 +221,66 @@ fn read_member(member: &JsValue) -> Option<Member> {
                 None => Entry::Single,
             }
         },
-        permissions: read_permissions(member)?,
+        permissions: read_permissions(member, "permissions")?,
+    })
+}
+
+fn read_change(change: &JsValue) -> Option<AccessChange> {
+    let number = |name| field(change, name)?.as_f64();
+    let state = |name| field(change, name);
+    let account = field(change, "account")?;
+    Some(AccessChange {
+        number: number("number")? as u32,
+        at: WallTime::from_unix_millis(number("changed_at")? as u64),
+        author: read_logged_person(&field(change, "author")?)?,
+        what: if account.is_null() {
+            ChangedAccess::Role {
+                before: unless_null(&state("before")?, read_logged_role)?,
+                after: unless_null(&state("after")?, read_logged_role)?,
+            }
+        } else {
+            ChangedAccess::Member {
+                person: read_logged_person(&account)?,
+                before: read_logged_member(&state("before")?)?,
+                after: read_logged_member(&state("after")?)?,
+            }
+        },
+    })
+}
+
+/// Außen `None` heißt unverständlich, innen `null`.
+fn unless_null<T>(value: &JsValue, read: impl Fn(&JsValue) -> Option<T>) -> Option<Option<T>> {
+    if value.is_null() {
+        Some(None)
+    } else {
+        read(value).map(Some)
+    }
+}
+
+fn read_logged_person(person: &JsValue) -> Option<LoggedPerson> {
+    Some(LoggedPerson {
+        id: text(person, "id")?.parse().ok()?,
+        name: text(person, "name")?,
+        is_deleted: field(person, "is_deleted")?.as_bool()?,
+    })
+}
+
+fn read_logged_role(role: &JsValue) -> Option<LoggedRole> {
+    Some(LoggedRole {
+        name: text(role, "name")?,
+        permissions: read_permissions(role, "permissions")?,
+    })
+}
+
+fn read_logged_member(member: &JsValue) -> Option<LoggedMember> {
+    Some(LoggedMember {
+        is_owner: field(member, "is_owner")?.as_bool()?,
+        entry: unless_null(&field(member, "entry")?, |entry| {
+            Some(LoggedEntry {
+                role: text(entry, "role"),
+                granted: read_permissions(entry, "granted")?,
+                revoked: read_permissions(entry, "revoked")?,
+            })
+        })?,
     })
 }

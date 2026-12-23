@@ -199,6 +199,11 @@ const DAMAGE: &[(&str, &str, &str)] = &[
         "Spalte permission",
     ),
     (
+        "project_access_log",
+        "UPDATE project_access_log SET after_granted = 1",
+        "Spalte after_granted",
+    ),
+    (
         "copy_revision",
         "DELETE FROM copy_revision",
         "Datenbank meldet einen Fehler",
@@ -261,17 +266,21 @@ async fn add_project_access(store: &Store) {
     let (read, edit) = (Permission::ReadProjects, Permission::EditProjects);
     let name = RoleName::new("Licht").unwrap();
     for changed in [
-        store.create_project_role(kim, project, role, &name).await,
         store
-            .change_role_permission(kim, project, role, read, true)
+            .create_project_role(kim, project, role, &name, NOW)
             .await,
         store
-            .change_member_role(kim, project, ALEX, Some(role))
+            .change_role_permission(kim, project, role, read, true, NOW)
             .await,
         store
-            .change_member_permission(kim, project, ALEX, edit, Some(true))
+            .change_member_role(kim, project, ALEX, Some(role), NOW)
             .await,
-        store.change_project_owner(kim, project, ALEX, true).await,
+        store
+            .change_member_permission(kim, project, ALEX, edit, Some(true), NOW)
+            .await,
+        store
+            .change_project_owner(kim, project, ALEX, true, NOW)
+            .await,
     ] {
         assert_eq!(changed.unwrap(), Ok(()));
     }
@@ -307,7 +316,12 @@ async fn add_accounts(store: &Store) {
     for (id, name) in [(ALEX, "Alex"), (Id::from_u128(3), "Gelöscht")] {
         assert!(store.create_local_login(&login(id, name)).await.unwrap());
     }
-    assert!(store.delete_account(Id::from_u128(3)).await.unwrap());
+    assert!(
+        store
+            .delete_account(KIM, Id::from_u128(3), NOW)
+            .await
+            .unwrap()
+    );
     let robin = OidcLogin {
         id: Id::from_u128(4),
         name: AccountName::new("Robin").unwrap(),

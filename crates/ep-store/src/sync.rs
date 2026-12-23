@@ -17,7 +17,7 @@ use crate::{
         read_decision, refusal_code, timestamp_blob,
     },
     file_access::{is_shared_with, share_with_author},
-    project_access::{access_to, add_owner},
+    project_access::{access_to, add_creator},
     server_list::newest_term,
     store::{find_change, insert_change, load_history},
     uploaded_contents::{content_origin, contents_of},
@@ -914,6 +914,7 @@ async fn accept_one(
         term,
         number: last_number(connection).await? + 1,
     };
+    let written_at = accepted.written_at.time();
     let confirmation = Confirmation {
         server_signature: sign(&accepted, device_signature, place),
         accepted,
@@ -931,7 +932,8 @@ async fn accept_one(
         && Area::of(entry.object()) == Area::Projects
         && entry.object() == Project::object(entry.object().project);
     if creates_project && owns(entry.author()) {
-        add_owner(connection, entry.object().project, entry.author()).await?;
+        let project = entry.object().project;
+        add_creator(connection, project, entry.author(), written_at).await?;
     }
     Ok(Ok(confirmation))
 }

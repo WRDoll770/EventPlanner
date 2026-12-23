@@ -5,7 +5,10 @@ use ep_core::{
     FileNode, Id, InitialSetup, Known, ObjectRef, Permission, PermissionSet, Person, Place,
     Project, ProjectAccess, RoleName, Signature, Term, Timestamp, Value, WallTime,
 };
-use ep_store::{LocalLogin, ProjectAccessError, Store, StoreError};
+use ep_store::{
+    AccessChange, ChangedAccess, LocalLogin, LoggedEntry, LoggedMember, LoggedRole,
+    ProjectAccessError, Store, StoreError,
+};
 use tempfile::TempDir;
 
 const GALA: Id = Id::from_u128(0xa0);
@@ -17,6 +20,7 @@ const KIM: Id = Id::from_u128(1);
 /// Darf allgemein Projekte lesen und schreiben.
 const ALEX: Id = Id::from_u128(2);
 const ROBIN: Id = Id::from_u128(3);
+const NOW: WallTime = WallTime::from_unix_millis(1);
 
 fn set(permissions: &[Permission]) -> PermissionSet {
     permissions.iter().copied().collect()
@@ -124,7 +128,7 @@ async fn rights(store: &Store, account: Id, project: Id, general: PermissionSet)
 }
 
 async fn make_owner(store: &Store, account: Id, project: Id) {
-    let changed = store.change_project_owner(kim(), project, account, true);
+    let changed = store.change_project_owner(kim(), project, account, true, NOW);
     assert_eq!(changed.await.unwrap(), Ok(()));
 }
 
@@ -137,24 +141,24 @@ async fn create_role(
 ) -> Result<Result<(), ProjectAccessError>, StoreError> {
     let name = name(text);
     store
-        .create_project_role(person, project, role, &name)
+        .create_project_role(person, project, role, &name, NOW)
         .await
 }
 
 async fn allow_in_role(store: &Store, role: Id, permissions: &[Permission]) {
     for permission in permissions {
-        let changed = store.change_role_permission(alex(), GALA, role, *permission, true);
+        let changed = store.change_role_permission(alex(), GALA, role, *permission, true, NOW);
         assert_eq!(changed.await.unwrap(), Ok(()));
     }
 }
 
 async fn change(store: &Store, permission: Permission, enabled: Option<bool>) {
-    let changed = store.change_member_permission(alex(), GALA, ROBIN, permission, enabled);
+    let changed = store.change_member_permission(alex(), GALA, ROBIN, permission, enabled, NOW);
     assert_eq!(changed.await.unwrap(), Ok(()));
 }
 
 async fn give(store: &Store, role: Option<Id>) {
-    let changed = store.change_member_role(alex(), GALA, ROBIN, role);
+    let changed = store.change_member_role(alex(), GALA, ROBIN, role, NOW);
     assert_eq!(changed.await.unwrap(), Ok(()));
 }
 
@@ -218,22 +222,24 @@ async fn only_owners_and_admins_manage_a_project() {
         let role = Id::from_u128(0xe0);
         let changes = [
             store
-                .create_project_role(person, project, role, &name("Ton"))
+                .create_project_role(person, project, role, &name("Ton"), NOW)
                 .await,
             store
-                .rename_project_role(person, project, role, &name("Licht"))
+                .rename_project_role(person, project, role, &name("Licht"), NOW)
                 .await,
             store
-                .change_role_permission(person, project, role, read, true)
+                .change_role_permission(person, project, role, read, true, NOW)
                 .await,
             store
-                .change_member_role(person, project, ROBIN, Some(role))
+                .change_member_role(person, project, ROBIN, Some(role), NOW)
                 .await,
             store
-                .change_member_permission(person, project, ROBIN, read, Some(false))
+                .change_member_permission(person, project, ROBIN, read, Some(false), NOW)
                 .await,
-            store.remove_project_member(person, project, ROBIN).await,
-            store.delete_project_role(person, project, role).await,
+            store
+                .remove_project_member(person, project, ROBIN, NOW)
+                .await,
+            store.delete_project_role(person, project, role, NOW).await,
         ];
         for changed in changes {
             assert_eq!(changed.unwrap(), expected);
@@ -243,12 +249,12 @@ async fn only_owners_and_admins_manage_a_project() {
             expected => expected,
         };
         for enabled in [true, false] {
-            let changed = store.change_project_owner(person, project, ROBIN, enabled);
+            let changed = store.change_project_owner(person, project, ROBIN, enabled, NOW);
             assert_eq!(changed.await.unwrap(), expected);
         }
     }
     // Gesperrt wird nach dem Entziehen sofort.
-    let ended = store.change_project_owner(kim(), GALA, ALEX, false);
+    let ended = store.change_project_owner(kim(), GALA, ALEX, false, NOW);
     assert_eq!(ended.await.unwrap(), Ok(()));
     let shown = store.project_access(alex(), GALA).await.unwrap();
     assert_eq!(shown, Err(Denied::NotOwner.into()));
@@ -268,10 +274,10 @@ async fn server_wide_rights_cannot_be_given_in_a_project() {
             Err(Denied::NotInProject(permission).into())
         };
         for person in [alex(), kim()] {
-            let changed = store.change_role_permission(person, GALA, ROLE, permission, true);
+            let changed = store.change_role_permission(person, GALA, ROLE, permission, true, NOW);
             assert_eq!(changed.await.unwrap(), expected);
             let changed =
-                store.change_member_permission(person, GALA, ROBIN, permission, Some(true));
+                store.change_member_permission(person, GALA, ROBIN, permission, Some(true), NOW);
             assert_eq!(changed.await.unwrap(), expected);
         }
     }
@@ -314,14 +320,14 @@ async fn role_and_exceptions_decide_together() {
     // Ohne Rolle bleibt genau das übrig, was die Person gerade darf.
     give(&store, None).await;
     assert_eq!(robin().await, set(&[read, edit]));
-    let changed = store.change_role_permission(alex(), GALA, OTHER_ROLE, read, false);
+    let changed = store.change_role_permission(alex(), GALA, OTHER_ROLE, read, false, NOW);
     assert_eq!(changed.await.unwrap(), Ok(()));
     assert_eq!(robin().await, set(&[read, edit]));
     // Im anderen Projekt hat sich nie etwas geändert.
     let elsewhere = rights(&store, ROBIN, FAIR, PermissionSet::EMPTY).await;
     assert_eq!(elsewhere, PermissionSet::EMPTY);
 
-    let removed = store.remove_project_member(alex(), GALA, ROBIN);
+    let removed = store.remove_project_member(alex(), GALA, ROBIN, NOW);
     assert_eq!(removed.await.unwrap(), Ok(()));
     assert_eq!(robin().await, PermissionSet::EMPTY);
 }
@@ -332,7 +338,7 @@ async fn first_change_starts_from_the_general_rights() {
     let directory = TempDir::new().unwrap();
     let store = with_projects(&directory).await;
     let (read, edit) = (Permission::ReadProjects, Permission::EditProjects);
-    let changed = store.change_member_permission(kim(), GALA, ALEX, edit, Some(false));
+    let changed = store.change_member_permission(kim(), GALA, ALEX, edit, Some(false), NOW);
     assert_eq!(changed.await.unwrap(), Ok(()));
     assert_eq!(rights(&store, ALEX, GALA, general()).await, set(&[read]));
     let unchanged = rights(&store, ALEX, FAIR, general()).await;
@@ -346,7 +352,7 @@ async fn first_change_starts_from_the_general_rights() {
     make_owner(&store, ALEX, GALA).await;
     let all = PermissionSet::ALL_IN_PROJECT;
     assert_eq!(rights(&store, ALEX, GALA, general()).await, all);
-    let ended = store.change_project_owner(kim(), GALA, ALEX, false);
+    let ended = store.change_project_owner(kim(), GALA, ALEX, false, NOW);
     assert_eq!(ended.await.unwrap(), Ok(()));
     assert_eq!(rights(&store, ALEX, GALA, general()).await, set(&[read]));
 }
@@ -364,36 +370,38 @@ async fn roles_belong_to_one_project_and_stay_while_in_use() {
     assert_eq!(elsewhere.await.unwrap(), Ok(()));
     // Die eigene Schreibweise darf man ändern.
     let new_name = name("licht");
-    let renamed = store.rename_project_role(alex(), GALA, ROLE, &new_name);
+    let renamed = store.rename_project_role(alex(), GALA, ROLE, &new_name, NOW);
     assert_eq!(renamed.await.unwrap(), Ok(()));
 
     let unknown = Err(ProjectAccessError::UnknownRole);
     let read = Permission::ReadProjects;
     let attempts = [
         store
-            .rename_project_role(alex(), GALA, OTHER_ROLE, &name("Ton"))
+            .rename_project_role(alex(), GALA, OTHER_ROLE, &name("Ton"), NOW)
             .await,
         store
-            .change_role_permission(alex(), GALA, OTHER_ROLE, read, true)
+            .change_role_permission(alex(), GALA, OTHER_ROLE, read, true, NOW)
             .await,
         store
-            .change_member_role(alex(), GALA, ROBIN, Some(OTHER_ROLE))
+            .change_member_role(alex(), GALA, ROBIN, Some(OTHER_ROLE), NOW)
             .await,
-        store.delete_project_role(alex(), GALA, OTHER_ROLE).await,
+        store
+            .delete_project_role(alex(), GALA, OTHER_ROLE, NOW)
+            .await,
     ];
     for attempt in attempts {
         assert_eq!(attempt.unwrap(), unknown);
     }
-    let nobody = store.change_member_role(alex(), GALA, ROLE, Some(ROLE));
+    let nobody = store.change_member_role(alex(), GALA, ROLE, Some(ROLE), NOW);
     let expected = Err(ProjectAccessError::UnknownAccount);
     assert_eq!(nobody.await.unwrap(), expected);
 
     give(&store, Some(ROLE)).await;
-    let deleted = store.delete_project_role(alex(), GALA, ROLE);
+    let deleted = store.delete_project_role(alex(), GALA, ROLE, NOW);
     let expected = Err(ProjectAccessError::RoleInUse(1));
     assert_eq!(deleted.await.unwrap(), expected);
     give(&store, None).await;
-    let deleted = store.delete_project_role(alex(), GALA, ROLE);
+    let deleted = store.delete_project_role(alex(), GALA, ROLE, NOW);
     assert_eq!(deleted.await.unwrap(), Ok(()));
     let overview = store.project_access(kim(), GALA).await.unwrap().unwrap();
     assert!(overview.roles.is_empty());
@@ -406,7 +414,7 @@ async fn deleted_accounts_leave_nothing_behind() {
     make_owner(&store, ALEX, GALA).await;
     make_owner(&store, ROBIN, GALA).await;
     change(&store, Permission::ReadChat, Some(true)).await;
-    assert!(store.delete_account(ROBIN).await.unwrap());
+    assert!(store.delete_account(KIM, ROBIN, NOW).await.unwrap());
     let overview = store.project_access(kim(), GALA).await.unwrap().unwrap();
     assert_eq!(overview.members.keys().collect::<Vec<_>>(), [&ALEX]);
     // Eine späte Änderung macht das gelöschte Konto nicht wieder zum Owner.
@@ -414,7 +422,7 @@ async fn deleted_accounts_leave_nothing_behind() {
     write_project(&store, ROBIN, new, true).await;
     let overview = store.project_access(kim(), new).await.unwrap().unwrap();
     assert!(overview.members.is_empty());
-    let changed = store.change_project_owner(kim(), GALA, ROBIN, true);
+    let changed = store.change_project_owner(kim(), GALA, ROBIN, true, NOW);
     let expected = Err(ProjectAccessError::UnknownAccount);
     assert_eq!(changed.await.unwrap(), expected);
 }
@@ -442,6 +450,8 @@ async fn second_server_gets_every_change() {
     grew("Ausnahme").await;
 
     let second = Store::open(directory.path().join("two.db")).await.unwrap();
+    // Änderungen kommen dort einzeln an und nicht mit dieser Kopie.
+    write_project(&second, KIM, GALA, false).await;
     let copy = store.server_copy().await.unwrap();
     for _ in 0..2 {
         second.replace_with_copy(&copy.tables).await.unwrap();
@@ -450,6 +460,9 @@ async fn second_server_gets_every_change() {
         let expected = store.project_accesses(account).await.unwrap();
         assert_eq!(second.project_accesses(account).await.unwrap(), expected);
     }
+    let changes = log(&store, GALA).await;
+    assert_eq!(changes.len(), 5);
+    assert_eq!(log(&second, GALA).await, changes);
     let robin = second.project_accesses(ROBIN).await.unwrap().get(GALA);
     let expected = ProjectAccess {
         is_owner: false,
@@ -475,4 +488,251 @@ async fn file_shares_follow_the_rights_in_the_project() {
     let in_fair = Id::from_u128(FILE.as_u128() + FAIR.as_u128());
     let denied = store.change_share(alex(), FAIR, in_fair, ROBIN, true);
     assert!(denied.await.unwrap().is_err());
+}
+
+/// Das ganze Protokoll des Projekts, das Neueste zuerst.
+async fn log(store: &Store, project: Id) -> Vec<AccessChange> {
+    let changes = store.project_access_changes(kim(), project, None, u32::MAX);
+    changes.await.unwrap().unwrap()
+}
+
+/// Führt eine Änderung aus und liefert, was dadurch ins Protokoll gekommen ist.
+async fn logged(
+    store: &Store,
+    changed: impl Future<Output = Result<Result<(), ProjectAccessError>, StoreError>>,
+) -> Vec<AccessChange> {
+    let before = log(store, GALA).await.len();
+    let _ = changed.await.unwrap();
+    let mut changes = log(store, GALA).await;
+    changes.truncate(changes.len() - before);
+    changes
+}
+
+fn role(text: &str, permissions: &[Permission]) -> Option<LoggedRole> {
+    Some(LoggedRole {
+        name: name(text),
+        permissions: set(permissions),
+    })
+}
+
+fn member(role: Option<&str>, granted: &[Permission], revoked: &[Permission]) -> LoggedMember {
+    LoggedMember {
+        is_owner: false,
+        entry: Some(LoggedEntry {
+            role: role.map(name),
+            granted: set(granted),
+            revoked: set(revoked),
+        }),
+    }
+}
+
+#[tokio::test]
+async fn every_change_is_logged_once_with_before_and_after() {
+    let directory = TempDir::new().unwrap();
+    let store = &with_projects(&directory).await;
+    make_owner(store, ALEX, GALA).await;
+    let (read, chat) = (Permission::ReadProjects, Permission::ReadChat);
+    let at = WallTime::from_unix_millis;
+    let (light, sound) = (name("Licht"), name("Ton"));
+    let one = |changes: Vec<AccessChange>, time: u64| {
+        let [change] = <[_; 1]>::try_from(changes).unwrap();
+        assert_eq!((change.at, change.author.id), (at(time), ALEX));
+        change.what
+    };
+    let of_role = |before, after| ChangedAccess::Role { before, after };
+
+    let created = store.create_project_role(alex(), GALA, ROLE, &light, at(10));
+    let expected = of_role(None, role("Licht", &[]));
+    assert_eq!(one(logged(store, created).await, 10), expected);
+    let allowed = store.change_role_permission(alex(), GALA, ROLE, read, true, at(11));
+    let expected = of_role(role("Licht", &[]), role("Licht", &[read]));
+    assert_eq!(one(logged(store, allowed).await, 11), expected);
+
+    let robins = |what: ChangedAccess| {
+        let ChangedAccess::Member {
+            person,
+            before,
+            after,
+        } = what
+        else {
+            panic!("{what:?}");
+        };
+        assert_eq!((person.id, person.name.as_str()), (ROBIN, "Robin"));
+        (before, after)
+    };
+    let nothing = LoggedMember::default();
+    let given = store.change_member_role(alex(), GALA, ROBIN, Some(ROLE), at(12));
+    let with_role = member(Some("Licht"), &[], &[]);
+    let what = robins(one(logged(store, given).await, 12));
+    assert_eq!(what, (nothing.clone(), with_role.clone()));
+    // Ein festes Recht ist etwas anderes als eins aus der Rolle, auch wenn die Person
+    // damit gerade nicht mehr darf.
+    let fixed = store.change_member_permission(alex(), GALA, ROBIN, read, Some(true), at(13));
+    let with_fixed = member(Some("Licht"), &[read], &[]);
+    let what = robins(one(logged(store, fixed).await, 13));
+    assert_eq!(what, (with_role, with_fixed.clone()));
+    let revoked = store.change_member_permission(alex(), GALA, ROBIN, read, Some(false), at(14));
+    let without = member(Some("Licht"), &[], &[read]);
+    let what = robins(one(logged(store, revoked).await, 14));
+    assert_eq!(what, (with_fixed, without.clone()));
+
+    let renamed = store.rename_project_role(alex(), GALA, ROLE, &sound, at(15));
+    let expected = of_role(role("Licht", &[read]), role("Ton", &[read]));
+    assert_eq!(one(logged(store, renamed).await, 15), expected);
+    let removed = store.remove_project_member(alex(), GALA, ROBIN, at(16));
+    let what = robins(one(logged(store, removed).await, 16));
+    assert_eq!(what, (member(Some("Ton"), &[], &[read]), nothing));
+    let deleted = store.delete_project_role(alex(), GALA, ROLE, at(17));
+    let expected = of_role(role("Ton", &[read]), None);
+    assert_eq!(one(logged(store, deleted).await, 17), expected);
+
+    // Die alten Einträge nennen weiter den Namen von damals.
+    let ChangedAccess::Member { after, .. } = &log(store, GALA).await[3].what else {
+        panic!("Eintrag 14 betrifft Robin");
+    };
+    assert_eq!(*after, without);
+    assert_eq!(log(store, FAIR).await, []);
+
+    let single = store.change_member_permission(alex(), GALA, ALEX, chat, Some(true), at(18));
+    let ChangedAccess::Member { before, after, .. } = one(logged(store, single).await, 18) else {
+        panic!("es geht um Alex");
+    };
+    assert!(before.is_owner && after.is_owner && before.entry.is_none());
+}
+
+#[tokio::test]
+async fn refused_and_useless_changes_are_not_logged() {
+    let directory = TempDir::new().unwrap();
+    let store = &with_projects(&directory).await;
+    make_owner(store, ALEX, GALA).await;
+    let created = create_role(store, alex(), GALA, ROLE, "Licht").await;
+    assert_eq!(created.unwrap(), Ok(()));
+    let (read, wiki) = (Permission::ReadProjects, Permission::EditWiki);
+    allow_in_role(store, ROLE, &[read]).await;
+    give(store, Some(ROLE)).await;
+    let before = log(store, GALA).await;
+    let light = name("Licht");
+    let robin = person_with(ROBIN, general());
+
+    for changed in [
+        // Bewirkt nichts.
+        store
+            .change_project_owner(kim(), GALA, ALEX, true, NOW)
+            .await,
+        store
+            .change_project_owner(kim(), GALA, ROBIN, false, NOW)
+            .await,
+        store
+            .rename_project_role(alex(), GALA, ROLE, &light, NOW)
+            .await,
+        store
+            .change_role_permission(alex(), GALA, ROLE, read, true, NOW)
+            .await,
+        store
+            .change_member_role(alex(), GALA, ROBIN, Some(ROLE), NOW)
+            .await,
+        store
+            .change_member_permission(alex(), GALA, ROBIN, read, None, NOW)
+            .await,
+        store.remove_project_member(alex(), GALA, KIM, NOW).await,
+    ] {
+        assert_eq!(changed.unwrap(), Ok(()));
+    }
+    for changed in [
+        // Lehnt der Server ab.
+        store
+            .change_project_owner(alex(), GALA, ROBIN, true, NOW)
+            .await,
+        store
+            .create_project_role(alex(), GALA, OTHER_ROLE, &light, NOW)
+            .await,
+        store.delete_project_role(alex(), GALA, ROLE, NOW).await,
+        store
+            .change_role_permission(alex(), GALA, ROLE, wiki, true, NOW)
+            .await,
+        store
+            .change_member_permission(alex(), GALA, ROBIN, wiki, Some(true), NOW)
+            .await,
+        store
+            .change_member_role(alex(), GALA, ROBIN, Some(OTHER_ROLE), NOW)
+            .await,
+        store.remove_project_member(robin, GALA, ROBIN, NOW).await,
+    ] {
+        assert!(changed.unwrap().is_err());
+    }
+    assert_eq!(log(store, GALA).await, before);
+}
+
+#[tokio::test]
+async fn log_is_only_for_owners_and_admins_and_comes_in_pages() {
+    let directory = TempDir::new().unwrap();
+    let store = &with_projects(&directory).await;
+    make_owner(store, ALEX, GALA).await;
+    make_owner(store, ROBIN, FAIR).await;
+    let created = create_role(store, alex(), GALA, ROLE, "Licht").await;
+    assert_eq!(created.unwrap(), Ok(()));
+    allow_in_role(store, ROLE, &[Permission::ReadProjects]).await;
+
+    let everything = person_with(ROBIN, Permission::ALL.into_iter().collect());
+    for (person, project, expected) in [
+        (alex(), FAIR, Denied::NotOwner.into()),
+        (everything, GALA, Denied::NotOwner.into()),
+        (kim(), ROLE, ProjectAccessError::UnknownProject),
+    ] {
+        let changes = store.project_access_changes(person, project, None, 10);
+        assert_eq!(changes.await.unwrap(), Err(expected));
+    }
+
+    let all = log(store, GALA).await;
+    assert_eq!(all.len(), 3);
+    assert!(all.is_sorted_by(|newer, older| newer.number > older.number));
+    let page = async |before, limit| {
+        let changes = store.project_access_changes(alex(), GALA, before, limit);
+        changes.await.unwrap().unwrap()
+    };
+    assert_eq!(page(None, 2).await, all[..2]);
+    assert_eq!(page(Some(all[1].number), 2).await, all[2..]);
+    assert_eq!(page(Some(all[2].number), 2).await, []);
+}
+
+/// Auch hier erfährt ein Owner, warum jemand Zugriff hat oder nicht mehr hat.
+#[tokio::test]
+async fn new_projects_and_deleted_accounts_are_logged_too() {
+    let directory = TempDir::new().unwrap();
+    let store = &with_projects(&directory).await;
+    let new = Id::from_u128(0xd1);
+    write_project(store, ALEX, new, true).await;
+    let changes = log(store, new).await;
+    let [created] = &changes[..] else {
+        panic!("{changes:?}");
+    };
+    assert_eq!(created.author.id, ALEX);
+    assert!(matches!(
+        &created.what,
+        ChangedAccess::Member { person, before, after }
+            if person.id == ALEX && !before.is_owner && after.is_owner
+    ));
+
+    make_owner(store, ALEX, GALA).await;
+    change(store, Permission::ReadChat, Some(true)).await;
+    make_owner(store, ROBIN, GALA).await;
+    let before = log(store, GALA).await.len();
+    let later = WallTime::from_unix_millis(20);
+    assert!(store.delete_account(KIM, ROBIN, later).await.unwrap());
+    let changes = log(store, GALA).await;
+    // Owner und Eintrag enden zusammen.
+    assert_eq!(changes.len(), before + 1);
+    assert_eq!((changes[0].at, changes[0].author.id), (later, KIM));
+    let ChangedAccess::Member {
+        person,
+        before,
+        after,
+    } = &changes[0].what
+    else {
+        panic!("{changes:?}");
+    };
+    assert_eq!(person.name.as_str(), "Robin");
+    assert!(person.is_deleted && before.is_owner && before.entry.is_some());
+    assert_eq!(*after, LoggedMember::default());
+    assert_eq!(log(store, FAIR).await, []);
 }

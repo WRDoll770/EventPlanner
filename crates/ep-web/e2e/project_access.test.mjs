@@ -167,5 +167,74 @@ scenario("Die Seite „Zugriff“ passt aufs Handy", async (tools) => {
   await choice(kim, "Alex").selectOption("Rolle: Licht und Bühnentechnik");
   await kim.getByText("Einzelne Rechte von Alex").click();
   await turn(row(kim, "Alex"), "Dateien herunterladen", true);
+  await kim.getByText("Protokoll: wer wann").click();
+  await logLines(kim).getByText("zusätzlich: Dateien herunterladen").waitFor();
   await assertFitsPhone(kim);
 }, { serve: serveApp, viewport: { width: 360, height: 740 } });
+
+/** Die Einträge im Protokoll, das Neueste zuerst. */
+const logLines = (page) => page.locator(".log li");
+
+scenario("Das Protokoll zeigt Ownern, wer was geändert hat", async (tools) => {
+  const { kim, alex, robin } = await start(tools, [["Alex", []], ["Robin", ["read_projects"]]]);
+  await openAccess(kim, "Stadtfest");
+  await kim.getByLabel("Owner: Alex", { exact: true }).check();
+  await row(kim, "Alex").getByText("Darf hier alles und vergibt die Rechte").waitFor();
+
+  await projectLink(alex, "Stadtfest").waitFor();
+  await alex.reload();
+  await openAccess(alex, "Stadtfest");
+  await alex.getByText("Protokoll: wer wann").click();
+  await logLines(alex).filter({ hasText: "Kim hat Alex zum Owner gemacht" }).waitFor();
+  await logLines(alex).filter({ hasText: "Kim ist jetzt Owner" }).waitFor();
+
+  // Offen bleibt es aktuell.
+  await createRole(alex, "Licht", ["Projekte lesen"]);
+  await choice(alex, "Robin").selectOption("Rolle: Licht");
+  const given = logLines(alex).filter({ hasText: "Alex hat den Zugriff von Robin geändert" });
+  await given.getByText("Vorher: allgemeine Rechte").waitFor();
+  await given.getByText("Jetzt: Rolle „Licht“", { exact: true }).waitFor();
+  assert.equal(await logLines(alex).count(), 5);
+
+  // Auch ohne die Rolle steht noch da, wie sie hieß.
+  await choice(alex, "Robin").selectOption("Allgemeine Rechte");
+  await row(alex, "Licht").getByText("Hat noch niemand").waitFor();
+  await button(alex, "Löschen: Licht").click();
+  await alex.getByRole("dialog").getByRole("button", { name: "Löschen" }).click();
+  const deleted = logLines(alex).first();
+  await deleted.getByText("Alex hat die Rolle „Licht“ gelöscht").waitFor();
+  await deleted.getByText("Vorher: Projekte lesen").waitFor();
+  await logLines(alex).getByText("Vorher: Rolle „Licht“", { exact: true }).waitFor();
+
+  // Wer kein Owner ist, bekommt es auch am Server vorbei an der Seite nicht.
+  const project = new URL(alex.url()).hash.match(/[0-9a-f]{32}/)[0];
+  const status = (page) =>
+    page.evaluate(async (project) => (await fetch(`api/projects/${project}/access/log`)).status, project);
+  assert.equal(await status(alex), 200);
+  assert.equal(await status(robin), 403);
+}, { serve: serveApp });
+
+scenario("Älteres im Protokoll lädt auf Wunsch nach", async (tools) => {
+  const { kim } = await start(tools, [["Alex", []]]);
+  await openAccess(kim, "Stadtfest");
+  const project = new URL(kim.url()).hash.match(/[0-9a-f]{32}/)[0];
+  await kim.evaluate(async (project) => {
+    const accounts = await (await fetch("api/accounts")).json();
+    const alex = accounts.find((account) => account.name === "Alex").id;
+    for (let number = 0; number < 100; number += 1) {
+      const answer = await fetch(`api/projects/${project}/access/people/${alex}/permission`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ permission: "read_chat", enabled: number % 2 === 0 }),
+      });
+      if (!answer.ok) throw new Error(`${answer.status}`);
+    }
+  }, project);
+  await kim.getByText("Protokoll: wer wann").click();
+  await logLines(kim).nth(99).waitFor();
+  assert.equal(await logLines(kim).count(), 100);
+  await button(kim, "Ältere anzeigen").click();
+  await logLines(kim).filter({ hasText: "Kim ist jetzt Owner" }).waitFor();
+  assert.equal(await logLines(kim).count(), 101);
+  assert.equal(await button(kim, "Ältere anzeigen").count(), 0);
+}, { serve: serveApp });
