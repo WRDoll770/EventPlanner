@@ -4,7 +4,7 @@
 //! es aus seiner Umgebung. Darum läuft jeder Ablauf hier in einem eigenen Prozess.
 
 use std::{
-    collections::BTreeSet, fs, net::TcpListener as StdListener, path::Path, process::Command,
+    collections::BTreeSet, fs, io, net::TcpListener as StdListener, path::Path, process::Command,
 };
 
 use ep_json::{BridgeState, BrowserWay};
@@ -505,13 +505,17 @@ async fn only_the_pc_has_internet() {
 
 /// Was ein Browser am PC über `address` bekommt, von `start` bis zur ersten Antwort.
 async fn ask_pc(address: &str, start: &str) -> (TcpStream, String) {
-    let mut stream = TcpStream::connect(address).await.unwrap();
+    try_ask_pc(address, start).await.unwrap()
+}
+
+async fn try_ask_pc(address: &str, start: &str) -> io::Result<(TcpStream, String)> {
+    let mut stream = TcpStream::connect(address).await?;
     let request = format!("{start} HTTP/1.1\r\nHost: {address}\r\n\r\n");
-    stream.write_all(request.as_bytes()).await.unwrap();
+    stream.write_all(request.as_bytes()).await?;
     let mut answer = vec![0; 4096];
-    let count = stream.read(&mut answer).await.unwrap();
+    let count = stream.read(&mut answer).await?;
     answer.truncate(count);
-    (stream, String::from_utf8(answer).unwrap())
+    Ok((stream, String::from_utf8(answer).unwrap()))
 }
 
 async fn until_cut(line: &mut TcpStream) {
@@ -625,23 +629,20 @@ async fn browser_goes_through_the_pc() {
     assert!(TcpStream::connect(&address).await.is_err());
 }
 
-/// Wartet, bis die Proxy-Datei den Anmeldedienst nennt. Startet der Hauptserver neu, ist
-/// der Weg vielleicht kurz zu.
+/// Wartet, bis die Proxy-Datei den Anmeldedienst nennt und der Weg offen bleibt. Startet
+/// der Hauptserver neu, kennt der PC den Dienst vielleicht schon, bevor er wieder
+/// verbunden ist. Dauert das zu lange, springt er kurz ein und macht den Weg zu.
 async fn until_file_names(pc: &App, service: &str) -> String {
     let (host, _) = service.rsplit_once(':').unwrap();
     let servers = format!(r#"var servers = ["127.0.0.1","{host}"];"#);
     let waiting = async {
         loop {
             let address = pc.browser_address().await;
-            let connected = TcpStream::connect(&address).await;
-            if connected.is_ok()
-                && ask_pc(&address, "GET /proxy.pac")
-                    .await
-                    .1
-                    .contains(&servers)
-            {
-                let (_, answer) = ask_pc(&address, &format!("CONNECT {service}")).await;
-                if answer.starts_with("HTTP/1.1 200") {
+            let file = try_ask_pc(&address, "GET /proxy.pac").await;
+            if file.is_ok_and(|(_, file)| file.contains(&servers)) {
+                pc.until_online().await;
+                let line = try_ask_pc(&address, &format!("CONNECT {service}")).await;
+                if line.is_ok_and(|(_, answer)| answer.starts_with("HTTP/1.1 200")) {
                     return address;
                 }
             }
