@@ -119,7 +119,7 @@ Jede Datei und jeder Ordner ist ein eigenes Objekt im Verlauf. Der Inhalt ist ei
 
 **Bilder und PDF** stehen nebeneinander. Größe, Ausschnitt und Seite stellt man für beide gemeinsam ein. SVG erscheint nur als Bild ohne eigene Adresse auf der Website, damit darin nie ein Skript läuft. Bilder mit mehr als 100 Millionen Bildpunkten und beschädigte Dateien zeigen nur die Angaben und das Herunterladen.
 
-**Audio und Video** spielt der Browser selbst ab, mit gemeinsamem Start und Sprung an dieselbe Stelle. Zu hören ist immer nur eine Seite, umgeschaltet wird mit einem Klick. Auf der Website holt er nur die Teile, die er gerade braucht. In der Desktop-App lädt die Oberfläche die ganze Datei, dort sind höchstens 100 MB möglich. Formate, die der Browser nicht kennt, zeigen nur die Angaben zur Datei und das Herunterladen. Umgewandelt wird nichts.
+**Audio und Video** spielt der Browser selbst ab, mit gemeinsamem Start und Sprung an dieselbe Stelle. Zu hören ist immer nur eine Seite, umgeschaltet wird mit einem Klick. Er holt nur die Teile, die er gerade braucht, darum ist die Größe egal. In der Desktop-App gehen die Teile [durch die App](../crates/ep-app/README.md#ton-und-video). Formate, die der Browser nicht kennt, zeigen nur die Angaben zur Datei und das Herunterladen. Umgewandelt wird nichts.
 
 **Fremder Inhalt:**
 
@@ -201,7 +201,7 @@ Entschieden am 22.12.2026:
 - Bilder, Sprachnachrichten und andere Dateien liegen in der Dateiablage des Servers, im Verlauf stehen nur Name, Größe und Prüfsumme. Ansehen und anhören darf sie, wer die Nachricht lesen darf. Speichern darf sie nur, wer auch „Dateien herunterladen“ hat. Wird sie gelöscht, räumt der Server die Dateien weg.
 - Eine Nachricht mit Dateien kommt erst in den Verlauf, wenn die Dateien beim Server sind. Bis dahin liegt sie auf dem Gerät und zeigt, wie weit sie ist. Das übersteht auch ein Neuladen. Nach einem Abbruch geht es an derselben Stelle weiter.
 - Dateien anderer lassen sich nur mit Verbindung zum Server ansehen und herunterladen, das Gerät behält sie nicht.
-- Von selbst zeigt die Oberfläche nur Bilder in Formaten, die nichts ausführen können, und höchstens 15 MB große. Videos und Tonaufnahmen spielt sie ab, die Website in Teilen, die Desktop-App nach einem Klick und bis 50 MB. PDF und Texte öffnet der Knopf „Ansehen“ im selben Fenster wie bei Dateien im Projekt. Alles andere, auch SVG und HTML, lässt sich nur herunterladen.
+- Von selbst zeigt die Oberfläche nur Bilder in Formaten, die nichts ausführen können, und höchstens 15 MB große. Videos und Tonaufnahmen spielt sie in Teilen ab, egal wie groß sie sind. PDF und Texte öffnet der Knopf „Ansehen“ im selben Fenster wie bei Dateien im Projekt. Alles andere, auch SVG und HTML, lässt sich nur herunterladen.
 - Sprachnachrichten sind höchstens 10 Minuten lang. Das Mikrofon erlauben Browser nur über HTTPS oder auf dem eigenen Rechner.
 - Formatierung steht als Markdown im Text der Nachricht. Angezeigt wird sie wie im Wiki, HTML bleibt dabei Text. Listen und Benachrichtigungen zeigen nur die Wörter.
 - Die Regeln stehen in `chat.rs` in `ep-core`.
