@@ -25,6 +25,7 @@ use crate::{
     route::Route,
     session::{Connection, use_session},
     state::{AppState, Data, Dialog, app_state},
+    thumbnail::{FileThumbnail, Thumbnails},
 };
 
 /// Fenster dieser Seite.
@@ -91,6 +92,7 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
     let state = app_state();
     let session = use_session();
     let files = Memo::new(move |_| read(state, project));
+    Thumbnails::provide();
     let is_online = Memo::new(move |_| session.connection.get() == Connection::Online);
     let (may_read, may_write) = (may(Permission::ReadFiles), may(Permission::WriteFiles));
     let exists = Memo::new(move |_| {
@@ -260,6 +262,11 @@ fn FolderRow(node: FileNode, inside: usize) -> impl IntoView {
     let name = shown_name(&node);
     view! {
         <li class="row entry">
+            <div class="thumbnail" aria-hidden="true">
+                <svg viewBox="0 0 24 24">
+                    <path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2.2h8.4A1.5 1.5 0 0 1 21 8.7v8.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z" />
+                </svg>
+            </div>
             <a class="row-text" href=route.to_string()>
                 <b>{name.clone()}</b>
                 <span>{details}</span>
@@ -325,6 +332,7 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
     };
     view! {
         <li class="row entry">
+            <FileThumbnail node=node.clone() />
             <div class="row-text">
                 <b>{name.clone()}</b>
                 <span>{size}</span>
