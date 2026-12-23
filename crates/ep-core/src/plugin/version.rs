@@ -32,6 +32,13 @@ impl PluginNumber {
         &self.0
     }
 
+    /// Die Nummer der Version, die in diesem Feld steht, in Kleinbuchstaben. `None`,
+    /// wenn dort keine Version steht.
+    pub fn of_field(field: &Field) -> Option<Self> {
+        let number = field.as_str().strip_prefix(VERSION)?;
+        Self::new(number).filter(|read| read.field() == *field)
+    }
+
     fn field(&self) -> Field {
         Field::new(format!("{VERSION}{}", self.0.to_ascii_lowercase()))
     }
@@ -179,6 +186,20 @@ impl PluginVersionDetails {
         }
     }
 
+    /// Alle Dateien zusammen, in Bytes.
+    pub fn size(&self) -> u64 {
+        self.files.iter().map(|file| file.content.size).sum()
+    }
+
+    /// Liest den Wert eines Feldes, in dem eine Version steht. `None`, wenn er
+    /// ungültig oder die Version gelöscht ist.
+    pub fn read_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::Text(text) => Self::read(text),
+            _ => None,
+        }
+    }
+
     pub(super) fn read(text: &str) -> Option<Self> {
         let mut parts = text.splitn(4, '\n');
         let (number, software) = (parts.next()?, parts.next()?);
@@ -287,6 +308,20 @@ impl PluginVersion {
             uploaded_by: change.author,
             added: change.timestamp,
             is_deleted: false,
+        })
+    }
+
+    /// Das Feld des Plugins, in dem sie steht.
+    pub fn field(&self) -> Field {
+        self.details.number.field()
+    }
+
+    /// Gibt es sie in diesem Stand noch? Er muss nur das Neueste je Feld enthalten.
+    pub fn exists(&self, current: &History, plugin: Id) -> bool {
+        let state = current.object_state(Plugin::object(plugin));
+        state.is_some_and(|state| {
+            let field = state.fields.get(&self.field());
+            !state.is_deleted() && field.is_some_and(|field| !is_empty(field.current))
         })
     }
 

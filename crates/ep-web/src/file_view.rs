@@ -15,7 +15,7 @@ use crate::{
     attachment_view::MediaPlayer,
     browser::{ObjectUrl, blob},
     dialog::DialogFrame,
-    files::{Download, FileDialog, is_at_server, shown_name},
+    files::{Download, DownloadSource, FileDialog, is_at_server, shown_name},
     pdf_viewer::{PdfViewer, needs_password},
     rights::may_in,
     state::{AppState, Dialog, app_state},
@@ -142,7 +142,7 @@ pub fn FileView(node: FileNode) -> impl IntoView {
     let close = move |()| state.dialog.set(None);
     view! {
         <ContentView source=Source::File(file) name=name.clone() preview size is_ready may_download on_close=close>
-            <Download file version=None label=name.clone() name=name.clone() is_ready />
+            <Download source=DownloadSource::File(file, None) label=name.clone() name=name.clone() is_ready />
         </ContentView>
     }
 }

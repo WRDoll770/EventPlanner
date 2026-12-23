@@ -201,7 +201,7 @@ Dateien aus Projekten, Chat und GDTF-Ablage bis 10 MB lassen sich über die Brü
 - **Der Abgleich geht vor**, in beide Richtungen und nach denselben Regeln wie beim [Teilen über die Brücke](#über-die-brücke-online-teilen).
 - **Niemand unterwegs liest mit.** Auch hier geht die Verschlüsselung vom Gerät bis zum Hauptserver. Die Person an der Brücke sieht, wie viel schon übertragen wurde.
 - **Bilder, Ton und Video laden erst nach einem Klick**, auch die kleinen in der Dateiliste fehlen so lange. Sonst verbrauchte schon ein Blick in den Chat fremdes Datenvolumen.
-- **Nicht dabei** sind 3D-Modelle und der Vergleich zweier Fassungen.
+- **Nicht dabei** sind 3D-Modelle, Plugins und der Vergleich zweier Fassungen.
 
 Die Grenze steht als `LARGEST_BRIDGED_FILE` in `ep-core`. Die App prüft sie auf dem Gerät, das die Datei schickt oder lädt, siehe `ep-app`, `server.rs`. Die Brücke sieht nur verschlüsselte Bytes und kann sie nicht prüfen. Der PC meldet jedem Gerät, ob gerade eine Brücke dafür da ist, und bestellt dort eigene Leitungen. Das gibt es ab Version 4 des Beitritts. Über eine ältere Brücke gehen nur Abgleich und Tempshares.
 

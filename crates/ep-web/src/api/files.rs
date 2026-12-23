@@ -120,6 +120,28 @@ pub fn file_url(file: ObjectRef, version: Option<Id>) -> String {
     servers::url(servers::current().as_deref(), &path)
 }
 
+/// Hier lädt er eine Version eines Plugins herunter, sonst wie [`file_url`]. `file` ist
+/// die Nummer der Datei ab 0, ohne sie kommen alle als Archiv.
+pub fn plugin_version_url(plugin: Id, version: Id, file: Option<usize>) -> String {
+    let mut path = format!("api/plugins/content?plugin={plugin}&version={version}");
+    if let Some(file) = file {
+        path += &format!("&file={file}");
+    }
+    servers::url(servers::current().as_deref(), &path)
+}
+
+/// Hier zeigt er ein Bild von der Seite eines Plugins, sonst wie [`file_url`].
+pub fn plugin_image_url(plugin: Id, image: FileContent) -> String {
+    let (hash, _) = parts(image);
+    let path = format!("api/plugins/image?plugin={plugin}&image={hash}");
+    servers::url(servers::current().as_deref(), &path)
+}
+
+/// Dasselbe Bild in der Desktop-App, denn dort hat die Seite selbst keine Anmeldung.
+pub async fn plugin_image(plugin: Id, image: FileContent) -> Result<ArrayBuffer, StoreError> {
+    app::plugin_image(plugin, &parts(image).0).await
+}
+
 fn attachment_path(message: Id, number: usize) -> String {
     format!("api/chat/content?message={message}&attachment={number}")
 }
