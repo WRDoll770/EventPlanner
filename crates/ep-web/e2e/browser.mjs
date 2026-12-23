@@ -153,11 +153,14 @@ export async function serveBehindProxy() {
     onward.on("error", () => response.destroy());
     request.pipe(onward);
   });
-  proxy.on("upgrade", (request, socket) => {
+  proxy.on("upgrade", (request, socket, early) => {
     const onward = forward(request);
-    onward.on("upgrade", (answer, server) => {
+    onward.on("upgrade", (answer, server, first) => {
       const lines = Object.entries(answer.headers).map(([name, value]) => `${name}: ${value}\r\n`);
       socket.write(`HTTP/1.1 101 Switching Protocols\r\n${lines.join("")}\r\n`);
+      // Was die andere Seite gleich mitschickt, liefert Node getrennt. Es darf nicht verloren gehen.
+      socket.write(first);
+      server.write(early);
       for (const [from, to] of [[server, socket], [socket, server]]) {
         from.on("error", () => to.destroy());
         from.pipe(to);
