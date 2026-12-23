@@ -32,13 +32,12 @@ async function storedProjects(open, names) {
 
 /**
  * Öffnet die Seite so wie im Fenster der App. `change` ändert, was die App meldet:
- * `link`, `is_admin`, `state`, `devices`,
- * `addresses` und `browsers`. `calls` sind die Aufrufe der Seite.
+ * `link`, `is_admin`, `permissions`, `state`, `devices`, `addresses` und `browsers`. `calls` sind die Aufrufe der Seite.
  */
 async function openApp(anotherBrowser, { entries = [], ...start }) {
   const app = await anotherBrowser();
   await app.context.addInitScript(({ entries, start, KIM, PC }) => {
-    const now = { version: 1, link: "online", is_admin: false, state: "unused", devices: [], addresses: [], browsers: [], ...start };
+    const now = { version: 1, link: "online", is_admin: false, permissions: ["read_projects"], state: "unused", devices: [], addresses: [], browsers: [], ...start };
     const calls = [];
     const server = { devices: [], chosen: null };
     let waiting = [];
@@ -276,6 +275,11 @@ scenario("Am PC stehen Adresse und QR-Code, und Browser zeigen ihren Code", asyn
   await page.getByText("auch die von Browsern").waitFor();
   await page.getByRole("dialog").getByRole("button", { name: "Alle rauswerfen" }).click();
   await page.getByText("Noch hat kein Gerät angefragt.").waitFor();
+
+  // Wer die Projekte selbst nicht lesen darf, gibt sie auch niemandem frei.
+  await change(page, { permissions: ["edit_projects"], addresses: [], browsers: [] });
+  await page.getByText("fehlt dir das Recht „Projekte lesen“").waitFor();
+  assert.equal(await page.getByText("Gerade gibt es keine Adresse.").count(), 0);
 
   await change(page, { link: "online", state: "unused", addresses: [] });
   await page.getByRole("heading", { name: "Im Browser mitlesen" }).waitFor({ state: "detached" });

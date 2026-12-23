@@ -247,14 +247,18 @@ impl App {
         known.map(|known| (known.device, known.state))
     }
 
-    /// Wartet auf einen Ausweis, der einen PC nennt und diese Rechte enthält.
     async fn until_pass_names_a_pc(&self) {
+        self.until_pass(|pass| pass["temp_server"].is_object())
+            .await;
+    }
+
+    async fn until_pass(&self, fits: impl Fn(&Json) -> bool) {
         let file = format!("event-planner-{}.db", self.account.unwrap());
         let store = Store::open(self.folder.path().join(file)).await.unwrap();
         let waiting = async {
             loop {
                 if let Some((content, _)) = store.device_pass().await.unwrap()
-                    && serde_json::from_str::<Json>(&content).unwrap()["temp_server"].is_object()
+                    && fits(&serde_json::from_str(&content).unwrap())
                 {
                     return;
                 }
@@ -263,19 +267,19 @@ impl App {
         };
         let result = tokio::time::timeout(PATIENCE, waiting).await;
         store.close().await;
-        assert!(result.is_ok(), "Der Ausweis nennt keinen PC");
+        assert!(result.is_ok(), "Der passende Ausweis kommt nicht");
     }
 }
 
-/// Legt das Gerät von Kim als PC für die Gala fest.
-async fn choose_pc(kim: &App) {
+/// Legt das Gerät einer Person als PC für die Gala fest.
+async fn choose_pc(kim: &App, owner: &str) {
     // Der PC meldet sich beim Hauptserver kurz nach dem ersten Verbinden.
     let chosen = async {
         loop {
             let answer = kim.send("GET", "api/temp-server", Json::Null).await;
             let overview: Json = serde_json::from_str(&answer.body.unwrap()).unwrap();
             let devices = overview["devices"].as_array().unwrap();
-            if let Some(own) = devices.iter().find(|device| device["name"] == "Kim") {
+            if let Some(own) = devices.iter().find(|device| device["name"] == owner) {
                 return own["id"].clone();
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -325,7 +329,7 @@ impl Team {
             guests.push(guest);
         }
 
-        choose_pc(&pc).await;
+        choose_pc(&pc, "Kim").await;
         // Beim nächsten Verbinden kommt der neue Ausweis sofort.
         let zoe = guests.pop().unwrap().restart().await;
         let alex = guests.pop().unwrap().restart().await;
@@ -605,7 +609,7 @@ async fn pc_chosen_during_a_short_contact_takes_over() {
 
     let server = TestServer::start(data.path(), Some(&address)).await;
     kim.until_nothing_waits().await;
-    choose_pc(&kim).await;
+    choose_pc(&kim, "Kim").await;
     kim.until_pass_names_a_pc().await;
     server.stop().await;
     kim.until_status(TempServerState::Hosting).await;
@@ -735,6 +739,26 @@ impl App {
         let id = browser.unwrap().id.parse().unwrap();
         self.backend.decide_browser(id, let_in).await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn browsers_get_nothing_from_a_person_who_may_not_read() {
+    let mut team = Team::new(TIMES).await;
+    let alex = team.alex.account.unwrap().to_string();
+    let body = json!({ "account": alex, "permission": "read_projects", "enabled": false });
+    let answer = team.pc.send("PUT", "api/accounts/permission", body).await;
+    assert!(matches!(answer.status, 200..=204), "{answer:?}");
+    choose_pc(&team.pc, "Alex").await;
+    // Beim nächsten Verbinden kommt der neue Ausweis sofort.
+    let alex = team.alex.restart().await;
+    alex.until_pass(|pass| pass["temp_server"]["key"] == pass["device"])
+        .await;
+
+    team.server.take().unwrap().stop().await;
+    alex.until_status(TempServerState::Hosting).await;
+    // Mit dem Recht stünde die Adresse gleich da.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(alex.website().await, LanWebsite::default());
 }
 
 #[tokio::test]

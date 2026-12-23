@@ -122,6 +122,7 @@ Wer keine Desktop-App hat, öffnet auf einem Handy oder Rechner im selben Netz d
 
 - **Nur lesen.** Der PC nimmt von Browsern keine Änderungen an. Er hat dafür auch keine Adresse.
 - **Erst nach einer Entscheidung am PC.** Der Browser nennt einen Namen und zeigt einen vierstelligen Code. Am PC steht beides. Der Name ist selbst eingetippt, darum zählt der Vergleich des Codes.
+- **Nur, wenn die Person am PC „Projekte lesen“ darf.** Sonst liefert der PC keine Website aus. Sie sähe sonst im eigenen Browser, was sie nicht sehen darf.
 - **Nur die ausgewählten Projekte**, und davon nur, was die Seite zeigt: Name, Location, Dauer, Notiz, Aufgaben, Packliste und die geplanten Geräte mit Stromkreis und DMX-Adresse. Den Verlauf und alles andere behält der PC.
 - **Kein Passwort.** Die Seite fragt nie danach und sagt, dass die Verbindung nicht verschlüsselt ist.
 - **Nichts wird gespeichert.** Bricht die Verbindung ab, verschwinden die Projekte, und die Seite sagt, warum. Kommt der PC zurück, geht es von selbst weiter.
