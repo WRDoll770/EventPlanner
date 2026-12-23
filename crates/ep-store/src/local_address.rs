@@ -4,7 +4,7 @@ impl Store {
     /// Die Adresse dieses Servers im lokalen Netz, falls eine eingetragen ist.
     pub async fn local_address(&self) -> Result<Option<String>, StoreError> {
         Ok(sqlx::query_scalar("SELECT address FROM local_address")
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *self.pool.acquire().await?)
             .await?)
     }
 
