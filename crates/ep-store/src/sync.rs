@@ -1256,7 +1256,7 @@ pub fn read_written_at(
         .transpose()
 }
 
-fn read_refusal(row: &SqliteRow, table: &'static str) -> Result<Refusal, StoreError> {
+pub(crate) fn read_refusal(row: &SqliteRow, table: &'static str) -> Result<Refusal, StoreError> {
     let row = StoredRow::new(row, table)?;
     parse_refusal(row.get("reason")?).ok_or_else(|| row.damaged("reason"))
 }

@@ -94,7 +94,14 @@ Endgültig abgelehnt wird ein Eintrag, wenn das Recht oder der Zugriff auf die D
 
 Den Inhalt einer Datei muss die App deshalb [hochladen](server.md#dateien-hoch--und-herunterladen), bevor sie die Datei oder ihre neue Fassung einträgt. Er darf auch aus einer anderen Datei stammen, die die Person sehen darf. Sonst käme jeder, der eine Prüfsumme kennt, mit einer eigenen neuen Datei an fremden Inhalt.
 
-Ein abgelehnter Eintrag verlässt den Postausgang und zählt nicht mehr zum sichtbaren Stand, bleibt aber mit dem Grund auf dem Gerät. Die Ablehnung ist unterschrieben und nennt die Prüfsumme des Eintrags. Das Gerät nimmt sie nur an, wenn es genau diesen Eintrag gerade gesendet hat.
+Ein abgelehnter Eintrag verlässt den Postausgang und zählt nicht mehr zum sichtbaren Stand, bleibt aber mit dem Grund auf dem Gerät. Die Ablehnung ist unterschrieben und nennt die Prüfsumme des Eintrags. Das Gerät nimmt sie nur an, wenn es genau diesen Eintrag gerade gesendet oder nach ihm gefragt hat.
+
+**Änderungen anderer:** Über den [temporären Server](TEMPORAERER-SERVER.md#abgleich-über-den-pc) oder von Server 2 hat ein Gerät manchmal fremde Änderungen, über die Server 1 noch nicht entschieden hat. Damit abgelehnte nicht für immer stehen bleiben:
+
+1. Der Server merkt sich von jeder abgelehnten Änderung Prüfsumme und Grund, bevor er sie dem Verfasser meldet.
+2. Kennt das Gerät alle Bestätigungen des Servers, schickt es `ask_refused` mit den Prüfsummen der fremden Änderungen, die dann noch unbestätigt sind. Kommen später welche dazu, fragt es danach ebenso.
+3. Der Server antwortet mit `refused` für alles, was er abgelehnt hat, sofort oder sobald es so weit ist. Zu allem anderen sagt er nichts, denn vielleicht war das Gerät des Verfassers nur noch nicht verbunden.
+4. Das Gerät löscht die abgelehnten fremden Änderungen, aber nie etwas Bestätigtes. Beim Verfasser bleiben sie mit dem Grund stehen.
 
 Jeder andere Fehler, zum Beispiel eine volle Festplatte am Server, beendet nur die Verbindung. Der Postausgang bleibt, wie er ist.
 
@@ -128,7 +135,7 @@ Bestätigte Änderungen löscht ein Gerät nur, wenn die Person eine Datei nicht
 
 Beide Seiten nennen alle Versionen, die sie sprechen, und nehmen die neueste gemeinsame. Jede neue Version muss auch die vorherige weiter unterstützen, damit Apps und Server nicht gleichzeitig aktualisiert werden müssen. Bisher gibt es nur Version 1.
 
-Unbekannte zusätzliche Angaben in einer Nachricht werden übergangen. Eine neue Art von Nachricht geht deshalb auch ohne neue Version, solange nur die sie bekommen, die sie mit so einer Angabe ankündigen: `return` geht nur an Server, die in `ready` einen Datenstand nennen, `withheld` und die Ablehnungen wegen fehlenden Zugriffs oder Inhalts nur an Geräte, die in `proof` ihre Platzhalter nennen. Jede andere Änderung an den Nachrichten oder den unterschriebenen Bytes braucht eine neue Version. Ein Test hält die Form von Version 1 fest.
+Unbekannte zusätzliche Angaben in einer Nachricht werden übergangen. Eine neue Art von Nachricht geht deshalb auch ohne neue Version, solange nur die sie bekommen, die sie mit so einer Angabe ankündigen: `return` geht nur an Server, die in `ready` einen Datenstand nennen, `ask_refused` nur an solche, die dort `remembers_refusals` nennen, `withheld` und die Ablehnungen wegen fehlenden Zugriffs oder Inhalts nur an Geräte, die in `proof` ihre Platzhalter nennen. Jede andere Änderung an den Nachrichten oder den unterschriebenen Bytes braucht eine neue Version. Ein Test hält die Form von Version 1 fest.
 
 ## Verbindung
 
@@ -152,4 +159,5 @@ Nach einer Abmeldung oder wenn ein anderer Server antwortet, versucht es das Ger
 - Ist ein Backup älter als die Serverliste, etwa von vor dem Verbinden mit Server 2, gleichen die Geräte erst wieder mit dem Server ab, wenn er die neuere Liste zurückhat. Wie das geht, steht in [ZWEITER-SERVER.md](ZWEITER-SERVER.md#nach-einem-backup-aus-der-zeit-vor-dem-verbinden).
 - Was ein Browser bestätigt bekam, bevor die Website frühere Bestätigungen aufhob, kann er nach dem Einspielen eines Backups nur zurückbringen, wenn es sein eigener Eintrag ist.
 - Baut eine angenommene Änderung auf einer abgelehnten auf, bleibt diese bei allen anderen als fehlend vermerkt (`ObjectState::missing`).
+- Der Server merkt sich die letzten 10.000 abgelehnten Änderungen. Fragt ein Gerät erst nach älteren, bleiben sie dort als unbestätigt stehen. Dasselbe gilt für alles, was er vor diesem Programmstand abgelehnt hat, und für Ablehnungen, die nach dem Einspielen eines Backups fehlen.
 - Wird die Datenbank eines Geräts kopiert, haben zwei Geräte denselben Schlüssel. Das ist nicht vorgesehen.
