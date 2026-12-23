@@ -168,10 +168,10 @@ async fn receive(
     transfer.go_on(upload).await
 }
 
-/// Hochladen darf, wer irgendwo Dateien, Nachrichten, Projekte oder in die GDTF-Ablage
-/// schreiben darf. Ohne diese Prüfung könnte jedes Konto den Speicher füllen. In
-/// welches Projekt der Inhalt gehört, steht erst im Eintrag, und den prüft der
-/// Abgleich.
+/// Hochladen darf, wer irgendwo Dateien, Nachrichten, Projekte, Plugins oder in
+/// die GDTF-Ablage schreiben darf. Ohne diese Prüfung könnte jedes Konto den Speicher
+/// füllen. In welches Projekt der Inhalt gehört, steht erst im Eintrag, und den prüft
+/// der Abgleich.
 async fn check_permission(state: &AppState, person: Person) -> Result<(), ApiError> {
     let accesses = state.store.project_accesses(person.account().id()).await?;
     let writing = [
@@ -180,8 +180,9 @@ async fn check_permission(state: &AppState, person: Person) -> Result<(), ApiErr
         Permission::EditProjects,
         Permission::WriteFiles,
         Permission::WriteGdtf,
+        Permission::WritePlugins,
     ];
-    if writing.map(|one| accesses.has_anywhere(person, one)) == [false; 5] {
+    if writing.map(|one| accesses.has_anywhere(person, one)) == [false; 6] {
         person.check(Permission::WriteFiles, Object::Upload)?;
     }
     Ok(())
@@ -293,7 +294,7 @@ async fn wait(mut checking: Checking) -> Result<Json<Progress>, ApiError> {
     }
 }
 
-fn read_hash<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ContentHash, D::Error> {
+pub fn read_hash<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ContentHash, D::Error> {
     String::deserialize(deserializer)?
         .parse()
         .map_err(D::Error::custom)

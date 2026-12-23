@@ -523,13 +523,13 @@ impl Session<'_> {
         let person = self.signed_in.reload(self.state).await?.person;
         let key = server_key(self.state).await?;
         let judge = |entry: Entry, known: Known<'_>| {
-            let is_genuine_gdtf = is_genuine(&genuine, &entry);
+            let is_genuine = is_genuine(&genuine, &entry);
             judge(
                 person,
                 entry,
                 now(),
                 Known {
-                    is_genuine_gdtf,
+                    is_genuine,
                     ..known
                 },
             )

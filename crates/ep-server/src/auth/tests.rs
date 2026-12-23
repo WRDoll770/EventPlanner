@@ -360,6 +360,8 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         "/api/files/content"
         | "/api/chat/content"
         | "/api/gdtf/content"
+        | "/api/plugins/content"
+        | "/api/plugins/image"
         | "/api/models/content" => Value::Null,
         "/api/accounts/permission-log"
         | "/api/backups"
@@ -555,6 +557,8 @@ async fn no_endpoint_makes_an_admin() {
             "/api/files/content",
             "/api/chat/content",
             "/api/gdtf/content",
+            "/api/plugins/content",
+            "/api/plugins/image",
             "/api/models/content",
             "/api/main-servers/second",
             "/api/main-servers/second/reconnect",

@@ -20,7 +20,7 @@ pub use project::{
     Exceptions, InvalidRoleName, ProjectAccess, ProjectAccesses, ProjectEntry, RoleName,
 };
 
-use crate::{Id, ObjectRef, chat::CHAT, gdtf::GDTF, stock::STOCK, wiki::WIKI};
+use crate::{Id, ObjectRef, chat::CHAT, gdtf::GDTF, plugin::PLUGINS, stock::STOCK, wiki::WIKI};
 
 /// Ein Einzelrecht. Es gilt auf dem ganzen Server. Hat die Person in einem Projekt
 /// einen eigenen Eintrag, zählt dort dieser, siehe [`Person::within`].
@@ -51,13 +51,17 @@ pub enum Permission {
     /// Dateien in die GDTF-Ablage hochladen.
     WriteGdtf,
     DeleteGdtf,
+    ReadPlugins,
+    /// Plugins anlegen, ändern und neue Versionen hochladen.
+    WritePlugins,
+    DeletePlugins,
     ResolveConflicts,
     ShareTemporarily,
 }
 
 impl Permission {
     /// Alle Rechte, zum Beispiel für die Liste in der Nutzerverwaltung.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 22] = [
         Self::ReadProjects,
         Self::EditProjects,
         Self::ReadFiles,
@@ -75,6 +79,9 @@ impl Permission {
         Self::ReadGdtf,
         Self::WriteGdtf,
         Self::DeleteGdtf,
+        Self::ReadPlugins,
+        Self::WritePlugins,
+        Self::DeletePlugins,
         Self::ResolveConflicts,
         Self::ShareTemporarily,
     ];
@@ -99,6 +106,9 @@ impl Permission {
             Self::ReadGdtf => "read_gdtf",
             Self::WriteGdtf => "write_gdtf",
             Self::DeleteGdtf => "delete_gdtf",
+            Self::ReadPlugins => "read_plugins",
+            Self::WritePlugins => "write_plugins",
+            Self::DeletePlugins => "delete_plugins",
             Self::ResolveConflicts => "resolve_conflicts",
             Self::ShareTemporarily => "share_temporarily",
         }
@@ -117,13 +127,14 @@ impl Permission {
             // Hochladen für das 3D-Modell.
             Self::EditProjects => matches!(object, Object::Project(_) | Object::Upload),
             Self::ReadFiles | Self::ViewAllFiles => matches!(object, Object::File(_)),
-            // Auch die Dateien an Nachrichten und in der GDTF-Ablage.
+            // Auch die Dateien an Nachrichten, in der GDTF-Ablage und in Plugins.
             Self::DownloadFiles => matches!(
                 object,
                 Object::File(_)
                     | Object::ChatMessage(_)
                     | Object::DirectMessage(_)
                     | Object::Gdtf(_)
+                    | Object::Plugin(_)
             ),
             Self::WriteFiles => matches!(object, Object::File(_) | Object::Upload),
             Self::ReadMaterial | Self::EditMaterial => matches!(object, Object::Material(_)),
@@ -134,6 +145,8 @@ impl Permission {
             Self::WriteDirect => matches!(object, Object::DirectMessage(_) | Object::Upload),
             Self::ReadGdtf | Self::DeleteGdtf => matches!(object, Object::Gdtf(_)),
             Self::WriteGdtf => matches!(object, Object::Gdtf(_) | Object::Upload),
+            Self::ReadPlugins | Self::DeletePlugins => matches!(object, Object::Plugin(_)),
+            Self::WritePlugins => matches!(object, Object::Plugin(_) | Object::Upload),
             Self::ResolveConflicts => matches!(object, Object::Conflict(_)),
             Self::ShareTemporarily => matches!(object, Object::TempShare),
         }
@@ -164,6 +177,9 @@ impl fmt::Display for Permission {
             Self::ReadGdtf => "GDTF-Ablage lesen",
             Self::WriteGdtf => "GDTF-Ablage schreiben",
             Self::DeleteGdtf => "GDTF-Dateien löschen",
+            Self::ReadPlugins => "Plugins lesen",
+            Self::WritePlugins => "Plugins schreiben",
+            Self::DeletePlugins => "Plugins löschen",
             Self::ResolveConflicts => "Konflikte entscheiden",
             Self::ShareTemporarily => "Kurz teilen",
         })
@@ -183,10 +199,11 @@ pub enum Area {
     ProjectChat,
     DirectMessages,
     Gdtf,
+    Plugins,
 }
 
 impl Area {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Projects,
         Self::Files,
         Self::Material,
@@ -194,6 +211,7 @@ impl Area {
         Self::ProjectChat,
         Self::DirectMessages,
         Self::Gdtf,
+        Self::Plugins,
     ];
 
     pub const fn read(self) -> Permission {
@@ -205,11 +223,12 @@ impl Area {
             Self::ProjectChat => Permission::ReadChat,
             Self::DirectMessages => Permission::ReadDirect,
             Self::Gdtf => Permission::ReadGdtf,
+            Self::Plugins => Permission::ReadPlugins,
         }
     }
 
-    /// In der GDTF-Ablage gehört das Löschen nicht dazu, siehe
-    /// [`Permission::DeleteGdtf`].
+    /// In der GDTF-Ablage und bei Plugins gehört das Löschen nicht dazu, siehe
+    /// [`Permission::DeleteGdtf`] und [`Permission::DeletePlugins`].
     pub const fn write(self) -> Permission {
         match self {
             Self::Projects => Permission::EditProjects,
@@ -219,6 +238,7 @@ impl Area {
             Self::ProjectChat => Permission::WriteChat,
             Self::DirectMessages => Permission::WriteDirect,
             Self::Gdtf => Permission::WriteGdtf,
+            Self::Plugins => Permission::WritePlugins,
         }
     }
 
@@ -230,6 +250,7 @@ impl Area {
             WIKI => Self::Wiki,
             CHAT => Self::ProjectChat,
             GDTF => Self::Gdtf,
+            PLUGINS => Self::Plugins,
             _ => Self::Projects,
         }
     }
@@ -244,6 +265,7 @@ impl Area {
             Self::ProjectChat => Object::ChatMessage(object.object),
             Self::DirectMessages => Object::DirectMessage(object.object),
             Self::Gdtf => Object::Gdtf(object.object),
+            Self::Plugins => Object::Plugin(object.object),
         }
     }
 }
@@ -258,6 +280,7 @@ impl fmt::Display for Area {
             Self::ProjectChat => "Projekt-Chat",
             Self::DirectMessages => "Direktnachrichten",
             Self::Gdtf => "GDTF-Ablage",
+            Self::Plugins => "Plugins",
         })
     }
 }
@@ -278,8 +301,10 @@ pub enum Object {
     DirectMessage(Id),
     /// Eine Datei in der GDTF-Ablage.
     Gdtf(Id),
+    /// Ein Plugin mit allen Versionen.
+    Plugin(Id),
     /// Ein Inhalt, den jemand hochlädt. Er gehört noch zu keiner Datei, keiner
-    /// Nachricht und keinem Projekt.
+    /// Nachricht, keinem Plugin und keinem Projekt.
     Upload,
 }
 

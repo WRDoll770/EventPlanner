@@ -14,7 +14,7 @@ use crate::{
     encoding::{SET_TEXT, id_blob},
     project_access::access_to,
     sync::read_confirmed,
-    uploaded_contents::{attached_contents, gdtf_contents, model_contents},
+    uploaded_contents::{attached_contents, contents_of_plugins, gdtf_contents, model_contents},
 };
 
 /// Warum sich eine Freigabe nicht ändern lässt.
@@ -75,9 +75,9 @@ impl Store {
     }
 
     /// Alle Inhalte, auf die Änderungen nach der Stelle `after` verweisen, auch
-    /// frühere Fassungen, gelöschte Dateien, Anhänge im Chat, 3D-Modelle und die
-    /// GDTF-Ablage. Dazu die Stelle, ab der es beim nächsten Mal weitergeht. Am Anfang
-    /// ist sie 0.
+    /// frühere Fassungen, gelöschte Dateien, Anhänge im Chat, 3D-Modelle, die
+    /// GDTF-Ablage und Plugins. Dazu die Stelle, ab der es beim nächsten Mal
+    /// weitergeht. Am Anfang ist sie 0.
     pub async fn file_contents_after(
         &self,
         after: i64,
@@ -102,6 +102,7 @@ impl Store {
         let mut contents: Vec<_> = texts.iter().filter_map(|text| text.parse().ok()).collect();
         contents.extend(attached_contents(&mut transaction, after).await?);
         contents.extend(gdtf_contents(&mut transaction, after).await?);
+        contents.extend(contents_of_plugins(&mut transaction, after).await?);
         contents.extend(model_contents(&mut transaction, after).await?);
         Ok((contents, last))
     }
