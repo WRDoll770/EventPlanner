@@ -6,7 +6,7 @@ use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use ep_core::{PassRejected, WallTime};
 use ep_sync::{
     PublicKey, choose_version, frame,
-    join::{Answer, Hello, MAX_MESSAGE, VERSIONS},
+    join::{Answer, Hello, MAX_MESSAGE, Purpose, VERSIONS},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -121,8 +121,10 @@ impl Door {
         };
         let (mut stream, key, hello) = timeout(GREETING_TIMEOUT, greeting).await??;
         let hello = Hello::from_json(&hello).map_err(io::Error::other)?;
+        let own_address = stream.get_ref().0.local_addr()?;
 
-        let Some(version) = choose_version(VERSIONS, &hello.versions) else {
+        let version = choose_version(VERSIONS, &hello.versions);
+        let Some(version) = version.filter(|_| hello.purpose != Purpose::Unknown) else {
             return refuse(stream, Answer::Version).await;
         };
         let Ok(pass) = hello.pass.open_from(&self.main_servers) else {
@@ -155,6 +157,7 @@ impl Door {
                         pass,
                         version,
                         purpose: hello.purpose,
+                        own_address,
                         stream: GuestStream::new(stream, seat, token, expires),
                     }));
                 }

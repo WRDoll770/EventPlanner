@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{Area, AttachmentPurpose, Id, ObjectRef, Preview, StockItem, SwitchTimes, WallTime};
+use ep_core::{Area, ContentPurpose, Id, ObjectRef, Preview, StockItem, SwitchTimes, WallTime};
 use ep_json::{
     Answer, DecideRequest, DeviceDecision, Link, Overview, Place, ServerAnswer, ServerRequest,
     WriteRequest, decode_decision,
@@ -27,6 +27,7 @@ use tokio::{
 use crate::{
     AppError, LocalNetwork, Mdns, WebFiles,
     browser_login::BrowserLogin,
+    direct_share::DirectShare,
     download,
     identity::Identity,
     pass,
@@ -90,10 +91,16 @@ struct Counters {
 struct Online {
     workspace: Workspace,
     sync: SyncClient,
-    /// Endet beim Abmelden, so wie die Tempshares auf dem Server.
-    shares: ShareClient,
+    sharing: Arc<Sharing>,
     temp_server: TempServer,
     watching: JoinHandle<()>,
+}
+
+/// Endet beim Abmelden, so wie die Tempshares auf dem Server.
+struct Sharing {
+    shares: ShareClient,
+    /// Bietet dieselben Dateien im lokalen Netz selbst an, wenn dort kein Server steht.
+    direct: DirectShare,
 }
 
 impl Drop for Online {
@@ -156,7 +163,7 @@ impl Backend {
                 address,
                 login: Some(login),
                 ..
-            } => Some(shared.go_online(vec![address.clone()], login).await?),
+            } => Some(shared.go_online(vec![address.clone()], login, None).await?),
             _ => None,
         };
         *shared.current.write().await = Current {
@@ -253,7 +260,7 @@ impl Backend {
     pub async fn attachment(&self, message: Id, number: usize) -> Result<Vec<u8>, AppError> {
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
-        let show = AttachmentPurpose::Show;
+        let show = ContentPurpose::Show;
         let response = http.attachment(&address, &session, message, number, show);
         read_content(response.await?, LARGEST_SHOWN).await
     }
@@ -269,9 +276,22 @@ impl Backend {
     ) -> Result<String, AppError> {
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
-        let save = AttachmentPurpose::Save;
+        let save = ContentPurpose::Save;
         let response = http.attachment(&address, &session, message, number, save);
         download::save(response.await?, folder, name).await
+    }
+
+    /// Der Inhalt einer Datei aus einem Projekt, um sie zu zeigen. Ohne `version`
+    /// ist es die geltende Fassung.
+    pub async fn file_content(
+        &self,
+        file: ObjectRef,
+        version: Option<Id>,
+    ) -> Result<Vec<u8>, AppError> {
+        let (address, session) = self.signed_in_server().await?;
+        let http = &self.0.http;
+        let response = http.file(&address, &session, file, version, ContentPurpose::Show);
+        read_content(response.await?, LARGEST_SHOWN).await
     }
 
     /// Speichert eine Datei aus einem Projekt, sonst wie [`Self::save_attachment`].
@@ -282,8 +302,9 @@ impl Backend {
         name: &str,
     ) -> Result<String, AppError> {
         let (address, session) = self.signed_in_server().await?;
-        let response = self.0.http.file(&address, &session, file).await?;
-        download::save(response, folder, name).await
+        let http = &self.0.http;
+        let response = http.file(&address, &session, file, None, ContentPurpose::Save);
+        download::save(response.await?, folder, name).await
     }
 
     /// Der Server, mit dem die App gerade arbeitet, und die Anmeldung dort.
@@ -402,7 +423,7 @@ impl Backend {
         let mut addresses = current.saved.addresses();
         addresses.retain(|known| *known != address);
         addresses.insert(0, address);
-        let online = self.0.go_online(addresses, &login).await?;
+        let online = self.0.go_online(addresses, &login, None).await?;
         let mut saved = current.signed_out();
         if let Saved::Server { login: new, .. } = &mut saved {
             *new = Some(login);
@@ -488,10 +509,12 @@ impl Backend {
             return Err(AppError::InvalidRequest);
         };
         online.workspace.store.forget_main_server().await?;
-        let mut new = self.0.go_online(vec![address.clone()], login).await?;
         // Was gerade geteilt wird, hat mit dem Abgleich nichts zu tun.
-        std::mem::swap(&mut new.shares, &mut online.shares);
-        *online = new;
+        let sharing = Some(Arc::clone(&online.sharing));
+        *online = self
+            .0
+            .go_online(vec![address.clone()], login, sharing)
+            .await?;
         self.0.announce(false);
         Ok(())
     }
@@ -617,7 +640,7 @@ impl Backend {
     pub async fn choose_files(&self, paths: Vec<PathBuf>) -> Result<ChosenFiles, AppError> {
         let current = self.0.current.read().await;
         let online = current.online.as_ref().ok_or(AppError::NotSignedIn)?;
-        Ok(online.shares.choose(paths).await?)
+        Ok(online.sharing.shares.choose(paths).await?)
     }
 
     /// Teilt die Auswahl `chosen`, siehe [`ChosenFiles::id`].
@@ -650,9 +673,13 @@ impl Backend {
         self.sharing(ShareClient::is_busy).await.unwrap_or(false)
     }
 
-    /// Lädt gerade jemand etwas von diesem Rechner?
+    /// Lädt gerade jemand etwas von diesem Rechner oder über ihn?
     pub async fn is_loading(&self) -> bool {
-        self.sharing(ShareClient::is_loading).await.unwrap_or(false)
+        let current = self.0.current.read().await;
+        let online = current.online.as_ref();
+        online.is_some_and(|online| {
+            online.sharing.shares.is_loading() || online.temp_server.is_loading()
+        })
     }
 
     /// Siehe [`ShareClient::ask_to_close`].
@@ -665,7 +692,7 @@ impl Backend {
     async fn sharing<T>(&self, use_it: impl FnOnce(&ShareClient) -> T) -> Result<T, AppError> {
         let current = self.0.current.read().await;
         let online = current.online.as_ref().ok_or(AppError::NotSignedIn)?;
-        Ok(use_it(&online.shares))
+        Ok(use_it(&online.sharing.shares))
     }
 }
 
@@ -777,18 +804,29 @@ impl Shared {
 
     /// Öffnet den Speicher des Kontos und beginnt den Abgleich.
     ///
-    /// `addresses` sind alle bekannten. Mit der ersten beginnt er.
+    /// `addresses` sind alle bekannten. Mit der ersten beginnt er. `sharing` läuft
+    /// weiter, falls es das schon gibt.
     async fn go_online(
         self: &Arc<Self>,
         addresses: Vec<String>,
         login: &Login,
+        sharing: Option<Arc<Sharing>>,
     ) -> Result<Online, AppError> {
         let author = login.account.id().ok_or(AppError::NoPlanner)?;
         let store = open_store(&self.folder, &format!("event-planner-{author}.db")).await?;
         let key = device_key(&store).await?;
         let device = key.public().id();
         let first = addresses.first().ok_or(AppError::InvalidRequest)?;
-        let shares = ShareClient::start(first, login.session.clone())?;
+        let sharing = match sharing {
+            Some(sharing) => sharing,
+            None => {
+                let shares = ShareClient::start(first, login.session.clone())?;
+                let network = Arc::clone(&self.network);
+                let name = login.account.name.clone();
+                let direct = DirectShare::start(shares.direct(), network, author, name);
+                Arc::new(Sharing { shares, direct })
+            }
+        };
         let settings = Settings {
             addresses,
             session: login.session.clone(),
@@ -810,6 +848,8 @@ impl Shared {
             detour,
             times: self.times,
             website: self.website.clone(),
+            shares: sharing.shares.at_temp_server(),
+            guest_shares: sharing.direct.guests(),
             file: self.folder.join(format!("lokale-geraete-{author}.json")),
             on_change: Box::new(move |has_new_data| {
                 if let Some(shared) = shared.upgrade() {
@@ -832,7 +872,7 @@ impl Shared {
         Ok(Online {
             workspace,
             sync,
-            shares,
+            sharing,
             temp_server,
             watching,
         })
@@ -916,9 +956,9 @@ async fn watch_sync(
             && let Some(online) = &shared.current.read().await.online
         {
             // Geteilt wird immer über den Server, mit dem auch der Abgleich arbeitet.
-            let _ = online.shares.use_server(&address);
+            let _ = online.sharing.shares.use_server(&address);
             if !was_online {
-                online.shares.wake();
+                online.sharing.shares.wake();
             }
         }
         if is_check || (is_online && !was_online) {

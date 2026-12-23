@@ -48,6 +48,29 @@ impl TempShare {
         })
     }
 
+    /// Ein Tempshare, dem ein anderer Server schon zugestimmt hat. Er hat dabei auch
+    /// das Recht geprüft und sein Ende genannt.
+    ///
+    /// Damit liefert die Desktop-App im lokalen Netz selbst aus. Was der Server
+    /// danach verlängert oder beendet, muss sie übernehmen.
+    pub const fn approved(now: WallTime, expires_at: WallTime, needs_password: bool) -> Self {
+        Self {
+            expires_at,
+            ended: false,
+            needs_password,
+            attempts: Attempts::none(now),
+        }
+    }
+
+    /// Übernimmt ein neues Ende vom Server, der [`Self::approved`] zugestimmt hat.
+    pub const fn set_expiry(&mut self, expires_at: WallTime) -> Result<(), NotExtended> {
+        if self.ended {
+            return Err(NotExtended::Ended);
+        }
+        self.expires_at = expires_at;
+        Ok(())
+    }
+
     pub const fn expires_at(&self) -> WallTime {
         self.expires_at
     }
@@ -81,6 +104,16 @@ impl TempShare {
         person
             .check(Permission::ShareTemporarily, Object::TempShare)
             .map_err(NotExtended::Denied)?;
+        self.extend_approved(now, duration)
+    }
+
+    /// Wie [`Self::extend`], wenn der Aufrufer das Recht schon geprüft hat, etwa am
+    /// temporären Server mit dem Ausweis des Geräts.
+    pub fn extend_approved(
+        &mut self,
+        now: WallTime,
+        duration: Duration,
+    ) -> Result<(), NotExtended> {
         if self.ended {
             return Err(NotExtended::Ended);
         }

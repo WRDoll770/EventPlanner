@@ -28,6 +28,7 @@
 | `ep-app` | Desktop-App mit Tauri 2. [Vorhanden](../crates/ep-app/README.md), mit und ohne Server |
 | `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten, Strom, DMX, Wiki und Chat, mit Anmeldung und Abgleich |
 | `ep-web-store` | Speichert für die Oberfläche, im Browser oder über die Desktop-App |
+| `ep-share-relay` | Seiten und Downloads beim Tempshare, für Hauptserver und Desktop-App |
 | `ep-json` | Änderungen und Entscheidungen als JSON und der Stand daraus, für den Browserspeicher und zwischen Oberfläche und Desktop-App |
 
 Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschieden am 21.12.2026, Gründe in [oberflaeche.md](entscheidungen/oberflaeche.md).
@@ -143,9 +144,19 @@ Ein Tempshare gibt Dateien vom Originalgerät per QR-Code weiter. Der Server ist
 | Hier im Netz | Temporärer Server oder die eingetragene lokale Adresse des Hauptservers. Gibt es beides nicht, bietet die Desktop-App die Datei selbst an (E16). |
 | Über das Internet | Der Hauptserver, mit dem das Originalgerät verbunden ist |
 
-Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Der lokale Code enthält die aktuelle IP-Adresse und erneuert sich, wenn sie sich ändert. Beim Hauptserver ist es stattdessen die Adresse, die ein Admin einträgt, siehe [server.md](server.md#adresse-im-lokalen-netz).
+Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Beide Codes führen zu demselben Tempshare und gelten unabhängig voneinander. Der lokale Code enthält die aktuelle IP-Adresse und erneuert sich, wenn sie sich ändert. Beim Hauptserver ist es stattdessen die Adresse, die ein Admin einträgt, siehe [server.md](server.md#adresse-im-lokalen-netz).
 
 **Desktop-App:** Sie liest jedes Stück direkt von der Festplatte und nur aus Dateien, die die Person im Fenster des Systems ausgewählt hat. Die Oberfläche kennt weder deren Ort noch den Schlüssel. Beim Schließen fragt die App, ob sie im Hintergrund weiter teilen soll, und beendet sich dort nach dem Ablauf von selbst. Nach dem Beenden der App gelten ihre Links nicht mehr.
+
+**Über den temporären Server:** Er reicht Dateien genauso durch wie der Hauptserver, auch ganz ohne Internet. Den Ablauf beschreibt [TEMPORAERER-SERVER.md](TEMPORAERER-SERVER.md#dateien-kurz-teilen).
+
+**Direkt aus der App:** Gibt es im lokalen Netz keinen Server, öffnet die Desktop-App selbst einen Zugang, meist auf Port 8481. Das gilt auch, wenn die Adresse des Servers nur auf diesem Rechner stimmt.
+
+- Er ist nur offen, solange ein Tempshare läuft. Erreichbar sind allein dessen Seite und Dateien. Nach dem Ablauf werden laufende Downloads noch fertig.
+- Ob geteilt werden darf und bis wann, entscheidet weiterhin der Hauptserver. Jeder Tempshare braucht deshalb zuerst seine Zustimmung. Fällt er danach aus, geht der direkte Code bis zum Ablauf weiter. Entzieht er das Recht in dieser Zeit, erfährt es die App erst, wenn er wieder da ist.
+- Bei mehreren Netzwerkkarten steht die vorn, über die der Rechner ins Internet geht. VPN und virtuelle Netze stehen hinten. Die Person kann eine andere wählen.
+- Ob eine Firewall blockiert, kann die App nicht sicher feststellen. Der Hinweis dazu steht da, bis ein anderes Gerät durchgekommen ist.
+- Seite, Downloads und Bremse für Passwörter kommen aus `crates/ep-share-relay`, das auch der Hauptserver benutzt.
 
 **Zugang:** Der Link enthält ein zufälliges Geheimnis mit mindestens 128 Bit, dazu auf Wunsch ein Passwort. Er öffnet nur diese Dateien und gibt am temporären Server sonst keinen Zugriff. Die Seite dahinter zeigt Name, Größe, Absender und eine [Vorschau](server.md#vorschau). Bilder und Videos holt erst der Browser dazu, damit Link-Vorschauen in Messengern nichts laden.
 
@@ -157,7 +168,7 @@ Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Der lokale Code
 | Originalgerät ist weg | 60 Sekunden warten, dann die Verbindung abbrechen. Der Download darf nie wie fertig aussehen. |
 | Datei ändert sich | Abbrechen und auf beiden Seiten melden, nie alte und neue Teile mischen |
 
-**Grenzen im Browser:** Am temporären Server gibt es kein HTTPS. Service Worker, Bildschirm wach halten, Speichern über die File System API und Web Crypto fehlen dort. Senden geht deshalb nur bei offener Seite, Empfangen als normaler Download. Die Übertragung ist dort nicht verschlüsselt, und die Oberfläche sagt das. Zwischen zwei Apps ist sie verschlüsselt.
+**Grenzen im Browser:** Am temporären Server und direkt aus der App gibt es kein HTTPS. Service Worker, Bildschirm wach halten, Speichern über die File System API und Web Crypto fehlen dort. Senden geht deshalb nur bei offener Seite, Empfangen als normaler Download. Die Übertragung ist dort nicht verschlüsselt, und die Oberfläche sagt das. Zwischen zwei Apps ist sie verschlüsselt.
 
 **Löschen beim Empfänger:** Einen Download aus dem Browser kann niemand zurückholen. Nur die Desktop-App löscht ihre eigene Kopie auf Wunsch nach einer einstellbaren Zeit.
 
@@ -194,7 +205,7 @@ Entschieden am 22.12.2026:
 - Jeder Bereich hat ein Recht zum Lesen und eins zum Schreiben: Projekte (mit Packliste, Strom, DMX und Checkliste), Dateien, Material, Wiki, Projekt-Chat und Direktnachrichten. Keins schließt das andere ein. Neue Konten haben keins davon.
 - **Nur schreiben** heißt: Der Server schickt aus dem Bereich nichts, auch nicht das Eigene. Sobald er einen eigenen Eintrag bestätigt, löscht ihn das Gerät. Was noch wartet oder abgelehnt wurde, bleibt auf dem Gerät sichtbar.
 - **Dateien** sieht, wer „Dateien lesen“ hat und für wen sie freigegeben sind. „Alle Dateien lesen“ erspart die Freigabe, gilt aber nur zusammen mit „Dateien lesen“. Wer Dateien nur schreiben darf, kann neue anlegen, aber keine vorhandene ändern, denn dafür müsste er sie sehen. Zum Anlegen gehört, was an der eigenen neuen Datei noch fehlt, also Name und Ordner.
-- **Dateien herunterladen** ist ein eigenes Recht und gilt auch für Dateien im Chat. Ohne es gibt der Server nur heraus, was die Oberfläche selbst anzeigt: Bilder und Sprachnachrichten. Ganz verhindern lässt sich das Speichern nicht. Was ein Gerät anzeigt, hat es auch bekommen, und einen Bildschirm kann jeder abfotografieren.
+- **Dateien herunterladen** ist ein eigenes Recht und gilt auch für Dateien im Chat. Ohne es gibt der Server nur heraus, was die Oberfläche selbst anzeigt: Bilder, Videos und Tonaufnahmen, im Projekt auch PDF und Texte. Bei Dateien im Projekt muss auch der Anfang des Inhalts zur Endung passen, sonst genügte Umbenennen. Ganz verhindern lässt sich das Speichern nicht. Was ein Gerät anzeigt, hat es auch bekommen, und einen Bildschirm kann jeder abfotografieren.
 - **Konflikte** entscheidet nur, wer den Bereich auch lesen darf.
 - Admins dürfen alles. Nur fremde Direktnachrichten sehen auch sie nicht.
 - Die Regeln stehen in `permission.rs` in `ep-core`. Dass kein Recht zu lesen eins zu schreiben ersetzt und umgekehrt, ist dort mit Kani bewiesen.

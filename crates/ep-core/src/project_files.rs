@@ -13,9 +13,9 @@ use std::{
 };
 
 use crate::{
-    AccessDenied, Action, ChangeContent, ConflictView, Displaced, Field, FileTree, History, Id,
-    MergedEntry, Object, ObjectRef, ObjectState, Permission, Person, SharingDenied, Timestamp,
-    TreeError, UpdateError, Value,
+    AccessDenied, Action, ChangeContent, ConflictView, ContentPurpose, Displaced, Field, FileTree,
+    History, Id, MergedEntry, Object, ObjectRef, ObjectState, Permission, Person, SharingDenied,
+    Timestamp, TreeError, UpdateError, Value,
     edit::{Edit, changes},
 };
 
@@ -298,17 +298,27 @@ impl ProjectFiles {
         false
     }
 
-    /// Darf die Person jede Fassung der Datei herunterladen?
+    /// Darf die Person jede Fassung der Datei haben? Sonst wie
+    /// [`FileTree::check_content`].
     ///
     /// Eine Datei ist immer mit allen Fassungen sichtbar oder gar nicht. Auch
     /// eine gelöschte zählt, denn wer über eine Löschung entscheidet, muss die
     /// Fassungen vorher prüfen können.
-    pub fn check_versions(&self, person: Person, id: Id) -> Result<(), SharingDenied> {
+    pub fn check_versions(
+        &self,
+        person: Person,
+        id: Id,
+        purpose: ContentPurpose,
+        can_be_shown: bool,
+    ) -> Result<(), SharingDenied> {
         if !self.deleted.contains_key(&id) {
-            return self.tree.check_download(person, id);
+            return self.tree.check_content(person, id, purpose, can_be_shown);
         }
         if !person.reads_file(id, self.is_shared_with(id, person.account().id())) {
             return Err(SharingDenied::NotVisible(AccessDenied::NotShared));
+        }
+        if purpose == ContentPurpose::Show && can_be_shown {
+            return Ok(());
         }
         person
             .check(Permission::DownloadFiles, Object::File(id))

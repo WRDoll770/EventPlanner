@@ -15,7 +15,7 @@ use std::{
 };
 
 use common::TestServer;
-use ep_app::{Backend, LocalNetwork, WebFile, WebFiles};
+use ep_app::{Backend, LocalNetwork, OwnNetwork, WebFile, WebFiles};
 use ep_core::{
     Action, Field, Id, JoinState, Permission, PermissionSet, Person, Project, SwitchTimes, Value,
     WallTime,
@@ -74,8 +74,11 @@ impl LocalNetwork for Cable {
         Ok(matching.map(|(_, address)| *address).collect())
     }
 
-    fn own_addresses(&self) -> Vec<Ipv4Addr> {
-        vec![Ipv4Addr::LOCALHOST]
+    fn own_networks(&self) -> Vec<OwnNetwork> {
+        vec![OwnNetwork {
+            name: "Test".to_owned(),
+            address: Ipv4Addr::LOCALHOST,
+        }]
     }
 
     fn way(&self) -> Arc<dyn Way> {

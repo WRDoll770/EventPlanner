@@ -160,6 +160,23 @@ scenario("Ist die Seite offen, bleibt es bei ihrer genaueren Meldung", async (to
   assert.deepEqual([one.title, one.body, more], ["Kim in Stadtfest", "Aufbau um 8", []]);
 }, { serve, full: true });
 
+/** Ein iPhone hält die Seite im Hintergrund an. Sie bekommt dann nichts mehr mit. */
+scenario("Eine angehaltene Seite verdeckt Neues nicht", async (tools) => {
+  const { alex, phone } = await two(tools);
+  // Von früher steht noch eine genauere Meldung da.
+  await alex.evaluate(async () => {
+    const worker = await navigator.serviceWorker.ready;
+    await worker.showNotification("Kim in Stadtfest", { body: "Von gestern", tag: "alt", data: "#/chat" });
+    navigator.serviceWorker.onmessage = null;
+  });
+  const elsewhere = await phone.context.newPage();
+  await elsewhere.goto(`${tools.server.url}api/server`);
+  await deliver(elsewhere);
+  // Die Antwort der Seite wartet der Service Worker ab.
+  await elsewhere.waitForTimeout(1500);
+  assert.deepEqual((await shown(alex)).map((one) => one.title).sort(), ["Kim in Stadtfest", "Neue Nachricht"]);
+}, { serve, full: true });
+
 scenario("Ein Admin schaltet es für alle ab und erlaubt es wieder", async (tools) => {
   const { kim, alex } = await two(tools);
   await turnOn(alex).click();
@@ -205,4 +222,10 @@ scenario("Auf dem iPhone steht, wie es geht", async (tools) => {
   await setUp(page, tools.server);
   await nav(page, /^Chat/);
   await page.getByText("wenn der Event Planner auf dem Home-Bildschirm liegt").waitFor();
+  const icon = await page.evaluate(async () => {
+    const manifest = await (await fetch(document.querySelector("link[rel=manifest]").href)).json();
+    const image = await fetch(document.querySelector("link[rel=apple-touch-icon]").href);
+    return [manifest.display, manifest.icons[0].src, image.headers.get("content-type")];
+  });
+  assert.deepEqual(icon, ["standalone", "icon.png", "image/png"]);
 }, { serve, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1" });

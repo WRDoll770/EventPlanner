@@ -5,7 +5,7 @@ use std::{error::Error, fmt, io, net::SocketAddr, time::Duration};
 use ep_core::{PassRejected, WallTime};
 use ep_sync::{
     PassError, PublicKey, SecretKey, SignedPass, frame,
-    join::{Answer, Hello, MAX_MESSAGE, Purpose, VERSIONS},
+    join::{Answer, Hello, MAX_MESSAGE, Purpose, SHARE_VERSIONS, VERSIONS},
 };
 use tokio::{net::TcpStream, time::timeout};
 use tokio_rustls::client::TlsStream;
@@ -46,6 +46,48 @@ pub async fn join(
     errand: Errand,
     waiting: impl FnOnce(),
 ) -> Result<PcStream, JoinFailed> {
+    let (ask, purpose) = match errand {
+        Errand::Sync { ask } => (ask, Purpose::Sync),
+        Errand::Bridge(purpose) => (false, purpose),
+    };
+    let greeting = |pass| Hello {
+        versions: VERSIONS.to_vec(),
+        pass,
+        ask,
+        purpose,
+    };
+    enter(address, device, pass, main_servers, now, greeting, waiting).await
+}
+
+/// Öffnet eine weitere Verbindung, über die das Gerät Dateien kurz teilt.
+///
+/// Das geht nur, solange das Gerät am PC angenommen ist. Eine neue Anfrage entsteht
+/// dabei nie.
+pub async fn join_to_share(
+    address: SocketAddr,
+    device: &SecretKey,
+    pass: &SignedPass,
+    main_servers: &[PublicKey],
+    now: WallTime,
+) -> Result<PcStream, JoinFailed> {
+    let greeting = |pass| Hello {
+        versions: SHARE_VERSIONS.to_vec(),
+        pass,
+        ask: false,
+        purpose: Purpose::TempShare,
+    };
+    enter(address, device, pass, main_servers, now, greeting, || {}).await
+}
+
+async fn enter(
+    address: SocketAddr,
+    device: &SecretKey,
+    pass: &SignedPass,
+    main_servers: &[PublicKey],
+    now: WallTime,
+    hello: impl FnOnce(SignedPass) -> Hello,
+    waiting: impl FnOnce(),
+) -> Result<PcStream, JoinFailed> {
     let own = pass.open_from(main_servers).map_err(JoinFailed::BadPass)?;
     own.check_holder(device.public().into(), now)
         .map_err(JoinFailed::Pass)?;
@@ -55,16 +97,7 @@ pub async fn join(
         .ok_or(JoinFailed::Pass(PassRejected::NotTempServer))?;
     let identity = Identity::from_secret_key(device).map_err(JoinFailed::Identity)?;
 
-    let (ask, purpose) = match errand {
-        Errand::Sync { ask } => (ask, Purpose::Sync),
-        Errand::Bridge(purpose) => (false, purpose),
-    };
-    let hello = Hello {
-        versions: VERSIONS.to_vec(),
-        pass: pass.clone(),
-        ask,
-        purpose,
-    };
+    let hello = hello(pass.clone());
     let greeting = async {
         let mut stream = link::connect(address, &identity, pc)
             .await
@@ -92,7 +125,9 @@ pub async fn join(
                     waiting();
                 }
             }
-            Answer::Accepted { version } if VERSIONS.contains(&version) => return Ok(stream),
+            Answer::Accepted { version } if hello.versions.contains(&version) => {
+                return Ok(stream);
+            }
             Answer::Accepted { .. } => return Err(JoinFailed::Refused(Answer::Version)),
             refused => return Err(JoinFailed::Refused(refused)),
         }

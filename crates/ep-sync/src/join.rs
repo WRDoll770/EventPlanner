@@ -2,7 +2,7 @@
 //!
 //! Sie laufen über eine Verbindung, bei der beide Seiten ihren Schlüssel schon
 //! bewiesen haben, siehe `ep-discovery`. Nach [`Answer::Accepted`] gehört die
-//! Verbindung dem Abgleich.
+//! Verbindung dem Abgleich oder dem Teilen, siehe [`Purpose`].
 
 use ep_core::Id;
 use serde::{Deserialize, Serialize};
@@ -11,9 +11,11 @@ use crate::{SignedPass, Unreadable, hex::IdText, message::to_json};
 
 /// Diese Versionen versteht das Programm, die neueste zuletzt.
 ///
-/// Ab Version 2 versteht es auch [`Purpose`] und die Nachrichten zur Brücke in
-/// [`crate::lan`].
+/// - 2: [`Purpose`] und die Nachrichten zur Brücke in [`crate::lan`]
 pub const VERSIONS: &[u32] = &[1, 2];
+/// Ein älterer PC hielte eine Verbindung zum Teilen für einen Abgleich. Deshalb nennt
+/// das Gerät dafür nur diese Versionen.
+pub const SHARE_VERSIONS: &[u32] = &[2];
 
 /// So groß darf eine Nachricht höchstens sein. Der Ausweis nennt alle Projekte des
 /// temporären Servers, davon passen einige Tausend hinein.
@@ -27,26 +29,32 @@ pub struct Hello {
     /// Möchte die Person beitreten? Sonst kommt das Gerät nur herein, wenn es schon
     /// angenommen ist oder seine Anfrage noch offen ist.
     pub ask: bool,
-    /// Ein älterer PC übergeht das. Etwas anderes als [`Purpose::Sync`] bekommt nur,
-    /// wer selbst schon Nachrichten zur Brücke geschickt hat.
+    /// Ältere Programme kennen nur den Abgleich und lassen das weg. Für die Brücke
+    /// ist eine Verbindung nur, wenn der PC schon Nachrichten dazu geschickt hat.
     #[serde(default, skip_serializing_if = "Purpose::is_sync")]
     pub purpose: Purpose,
 }
 
-/// Wofür eine Verbindung zum temporären Server da ist.
+/// Wofür die Verbindung nach der Annahme da ist.
 ///
-/// Nach der Annahme laufen bei [`Purpose::Reach`] und [`Purpose::Carry`] nur noch
-/// Bytes durch. Der PC gibt sie unverändert weiter.
+/// Dateien laufen getrennt vom Abgleich, sonst hielten sie ihn auf. Bei
+/// [`Purpose::Reach`] und [`Purpose::Carry`] laufen nur noch Bytes durch. Der PC gibt
+/// sie unverändert weiter.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Purpose {
     /// Abgleich mit dem PC.
     #[default]
     Sync,
+    /// Danach folgt ein WebSocket mit den Nachrichten aus [`crate::temp_share`].
+    TempShare,
     /// Das Gerät möchte über eine Brücke zu dem Hauptserver mit dieser Adresse.
     Reach(String),
     /// Das Gerät ist die Brücke und hat die bestellte Verbindung geöffnet.
     Carry(TunnelId),
+    /// Von einer neueren Version.
+    #[serde(other)]
+    Unknown,
 }
 
 impl Purpose {
@@ -132,6 +140,16 @@ mod tests {
         let json = r#"{"versions":[1],"pass":{"content":"{}","signature":"abcd"},"ask":true}"#;
         assert_eq!(hello.to_json(), json);
         assert_eq!(Hello::from_json(json.as_bytes()).unwrap(), hello);
+        let hello = Hello {
+            purpose: Purpose::TempShare,
+            ..hello
+        };
+        let json = json.replace("true}", r#"true,"purpose":"temp_share"}"#);
+        assert_eq!(hello.to_json(), json);
+        assert_eq!(Hello::from_json(json.as_bytes()).unwrap(), hello);
+        let newer = json.replace("temp_share", "video");
+        let newer = Hello::from_json(newer.as_bytes()).unwrap();
+        assert_eq!(newer.purpose, Purpose::Unknown);
 
         let tunnel = TunnelId::new(Id::from_u128(10));
         let server = "https://planer.example.com".to_owned();

@@ -22,6 +22,7 @@ use ep_core::{
 };
 use ep_discovery::{
     Errand, Guest, Host, Identity, JoinDesk, JoinFailed, JoiningDevice, PcStream, join,
+    join_to_share,
 };
 use ep_json::{
     BridgeState, DeviceDecision, LanWebsite, LocalDevice, LocalDeviceState, TempServerState,
@@ -30,7 +31,7 @@ use ep_store::Store;
 use ep_sync::{
     PublicKey, SecretKey, SignedPass,
     client::{
-        Link, Problem, Status, Way,
+        Link, Problem, Status, TempServerShares, Way,
         lan::{BridgeTalk, Lan, LanStatus},
         trusted_servers,
     },
@@ -47,6 +48,7 @@ use tokio::{
 use crate::{
     AppError, LocalNetwork, WebFiles,
     bridge::{FromPc, PcBridge, ToPc},
+    guest_shares::GuestShares,
     lan_website::{self, Room},
     saved::write_private,
     workspace::local_time,
@@ -112,6 +114,10 @@ pub struct Setup {
     pub times: SwitchTimes,
     /// Bekommen Browser, solange dieser PC der temporäre Server ist.
     pub website: WebFiles,
+    /// Was diese App selbst teilt.
+    pub shares: TempServerShares,
+    /// Was andere Geräte über diesen PC teilen.
+    pub guest_shares: GuestShares,
     /// Hier merkt sich der PC die Entscheidungen des lokalen Admins.
     pub file: PathBuf,
     /// Meldet jede Änderung, mit `true` auch neue Daten im Speicher.
@@ -122,6 +128,8 @@ pub struct Setup {
 pub struct TempServer {
     desk: Arc<Desk>,
     room: Arc<Room>,
+    shares: TempServerShares,
+    guest_shares: GuestShares,
     status: watch::Receiver<TempServerState>,
     ask: Arc<Notify>,
     main_server: watch::Receiver<Status>,
@@ -148,6 +156,8 @@ impl TempServer {
             pc_seen_at: AtomicU64::new(0),
             times: setup.times,
             website: setup.website,
+            shares: setup.shares.clone(),
+            guest_shares: setup.guest_shares.clone(),
             desk: Arc::clone(&desk),
             room: Arc::clone(&room),
             status: sender,
@@ -157,6 +167,8 @@ impl TempServer {
         Self {
             desk,
             room,
+            shares: setup.shares,
+            guest_shares: setup.guest_shares,
             status,
             ask,
             main_server,
@@ -200,7 +212,10 @@ impl TempServer {
         Ok(self.room.decide(browser, let_in)?)
     }
 
+    /// Trennt alle und beendet alle Tempshares. Die der Geräte enden mit ihrer
+    /// Annahme.
     pub fn kick_all(&self) -> Result<(), AppError> {
+        self.shares.end_all();
         self.room.kick_all();
         self.desk.list.kick_all();
         self.desk.save()
@@ -210,6 +225,11 @@ impl TempServer {
     pub fn allow_bridge(&self, allowed: bool) {
         self.helping
             .send_modify(|helping| helping.allowed = Some(allowed));
+    }
+
+    /// Lädt gerade jemand Dateien, die ein anderes Gerät über diesen PC teilt?
+    pub fn is_loading(&self) -> bool {
+        self.guest_shares.is_loading()
     }
 
     /// Fragt den PC noch einmal.
@@ -431,6 +451,7 @@ enum Role {
         lan: Lan,
         valid_for: Duration,
         may_let_browsers_in: bool,
+        may_share: bool,
     },
     /// Es arbeitet über den PC.
     Guest(Lan, SignedPass),
@@ -482,6 +503,8 @@ struct Runner {
     pc_seen_at: AtomicU64,
     times: SwitchTimes,
     website: WebFiles,
+    shares: TempServerShares,
+    guest_shares: GuestShares,
     desk: Arc<Desk>,
     room: Arc<Room>,
     status: watch::Sender<TempServerState>,
@@ -505,9 +528,10 @@ impl Runner {
                         lan,
                         valid_for,
                         may_let_browsers_in,
+                        may_share,
                     },
                 ))) => {
-                    let hosting = self.host(lan, &servers, may_let_browsers_in);
+                    let hosting = self.host(lan, &servers, may_let_browsers_in, may_share);
                     let hosting = timeout(valid_for, hosting);
                     let failure = tokio::select! {
                         ended = hosting => ended.ok(),
@@ -519,7 +543,11 @@ impl Runner {
                     }
                 }
                 Ok(Some((servers, Role::Guest(lan, pass)))) => {
-                    self.visit(&lan, &pass, &servers, &mut main).await;
+                    let joined = watch::Sender::new(None);
+                    tokio::select! {
+                        () = self.visit(&lan, &pass, &servers, &mut main, &joined) => {}
+                        () = self.share(&lan, &pass, &servers, joined.subscribe()) => {}
+                    }
                 }
                 // Ohne gültigen Ausweis bleibt nur das Arbeiten allein.
                 Ok(None) => pause(&mut main).await,
@@ -681,6 +709,7 @@ impl Runner {
                 lan,
                 valid_for: Duration::from_millis(left),
                 may_let_browsers_in: pass.reads_projects(),
+                may_share: pass.may_share_temporarily(),
             }
         } else {
             Role::Guest(lan, signed)
@@ -690,7 +719,13 @@ impl Runner {
 
     /// Springt als temporärer Server ein. Endet nur mit einem Grund, warum es nicht
     /// geht.
-    async fn host(&self, lan: Lan, servers: &[PublicKey], may_let_browsers_in: bool) -> String {
+    async fn host(
+        &self,
+        lan: Lan,
+        servers: &[PublicKey],
+        may_let_browsers_in: bool,
+        may_share: bool,
+    ) -> String {
         let identity = match Identity::from_secret_key(&self.key) {
             Ok(identity) => identity,
             Err(error) => return error.to_string(),
@@ -739,6 +774,7 @@ impl Runner {
             &main_servers,
         );
         let mut website = std::pin::pin!(website);
+        let mut sharing = std::pin::pin!(self.shares.host(may_share));
         self.set(TempServerState::Hosting);
         loop {
             tokio::select! {
@@ -746,6 +782,11 @@ impl Runner {
                     let Some(guest) = guest else {
                         return "Der temporäre Server hat sich unerwartet beendet".to_owned();
                     };
+                    if guest.purpose == Purpose::TempShare {
+                        let shares = self.guest_shares.clone();
+                        running.spawn(async move { shares.serve(guest).await });
+                        continue;
+                    }
                     let (lan, revision) = (lan.clone(), Arc::clone(&revision));
                     running.spawn(serve(guest, lan, revision, bridge.clone()));
                 }
@@ -757,18 +798,22 @@ impl Runner {
                 () = news(&mut changes) => (self.on_change)(true),
                 Some(_) = running.join_next() => {}
                 never = &mut website, if may_let_browsers_in => match never {},
+                never = &mut sharing => match never {},
             }
         }
     }
 
     /// Sucht den PC und arbeitet über ihn. Endet, wenn dieses Gerät den Hauptserver
     /// erreicht und nicht gerade mit dem PC verbunden ist.
+    ///
+    /// `joined` nennt nach jeder Annahme die Adresse des PCs.
     async fn visit(
         &self,
         lan: &Lan,
         pass: &SignedPass,
         servers: &[PublicKey],
         main: &mut MainServer,
+        joined: &watch::Sender<Option<SocketAddr>>,
     ) {
         // Einmal fragt die App von selbst. Danach nur noch, wenn die Person es will.
         let ask = AtomicBool::new(true);
@@ -788,12 +833,14 @@ impl Runner {
             match reached {
                 Reached::Connected(stream, address) => {
                     self.set(TempServerState::Connected);
+                    joined.send_replace(last);
                     // Bleibt auch, wenn dieses Gerät den Hauptserver wieder erreicht.
                     // Der PC beendet die Verbindung, sobald er ihn selbst erreicht.
                     self.follow(lan, stream, door.to_pc(self, address)).await;
                     pause = FIRST_PAUSE;
                 }
                 Reached::Refused(reason) => {
+                    self.shares.refused();
                     self.set(TempServerState::Refused(format!("{reason}.")));
                     tokio::select! {
                         () = self.ask.notified() => ask.store(true, Ordering::Relaxed),
@@ -812,6 +859,79 @@ impl Runner {
         }
     }
 
+    /// Teilt Dateien über den PC, auf einer eigenen Verbindung neben dem Abgleich.
+    /// `joined` meldet, wann dieses Gerät angenommen ist.
+    ///
+    /// Wechselt die Adresse des PCs, sucht das Gerät ihn hier selbst wieder. Dann
+    /// steht der neue Code schnell da.
+    async fn share(
+        &self,
+        lan: &Lan,
+        pass: &SignedPass,
+        servers: &[PublicKey],
+        mut joined: watch::Receiver<Option<SocketAddr>>,
+    ) {
+        loop {
+            news(&mut joined).await;
+            let mut last = *joined.borrow_and_update();
+            let mut pause = FIRST_PAUSE;
+            // Lehnt der PC ab, fragt nur der Abgleich neu an. Bis dahin gibt es hier
+            // nichts zu tun.
+            while let Ok(stream) = self.reach_to_share(lan, pass, servers, &mut last).await {
+                if let Some(stream) = stream {
+                    self.shares.visit(stream).await;
+                    pause = FIRST_PAUSE;
+                }
+                tokio::select! {
+                    () = sleep(pause) => {}
+                    () = news(&mut joined) => last = *joined.borrow_and_update(),
+                }
+                pause = (pause * 2).min(LONGEST_PAUSE);
+            }
+        }
+    }
+
+    /// `None`, wenn der PC gerade nicht zu erreichen ist, und `Err`, wenn er ablehnt.
+    async fn reach_to_share(
+        &self,
+        lan: &Lan,
+        pass: &SignedPass,
+        servers: &[PublicKey],
+        last: &mut Option<SocketAddr>,
+    ) -> Result<Option<PcStream>, JoinFailed> {
+        let join = async |address| {
+            let joining = join_to_share(address, &self.key, pass, servers, self.now());
+            match joining.await {
+                Ok(stream) => Ok(Some(stream)),
+                Err(JoinFailed::Connect(_) | JoinFailed::Lost(_)) => Ok(None),
+                Err(refused) => Err(refused),
+            }
+        };
+        if let Some(address) = *last
+            && let Some(stream) = join(address).await?
+        {
+            return Ok(Some(stream));
+        }
+        for address in self.find(lan).await {
+            if let Some(stream) = join(address).await? {
+                *last = Some(address);
+                return Ok(Some(stream));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Unter welchen Adressen sich der PC meldet.
+    async fn find(&self, lan: &Lan) -> Vec<SocketAddr> {
+        let network = Arc::clone(&self.network);
+        let Some(pc) = PublicKey::from_bytes(&lan.pc.key.0) else {
+            return Vec::new();
+        };
+        let found = spawn_blocking(move || network.find(pc.id())).await;
+        // Ohne Netz geht auch die Suche nicht. Dann hilft nur ein neuer Versuch.
+        found.ok().and_then(Result::ok).unwrap_or_default()
+    }
+
     /// `last` ist die Adresse, unter der der PC zuletzt seinen Schlüssel bewiesen hat.
     /// `show` erfährt, wie es unterwegs steht.
     async fn reach(
@@ -827,14 +947,7 @@ impl Runner {
                 reached => return reached,
             }
         }
-        let network = Arc::clone(&self.network);
-        let Some(pc) = PublicKey::from_bytes(&lan.pc.key.0) else {
-            return Reached::Nobody;
-        };
-        let found = spawn_blocking(move || network.find(pc.id())).await;
-        // Ohne Netz geht auch die Suche nicht. Dann hilft nur ein neuer Versuch.
-        let found = found.ok().and_then(Result::ok).unwrap_or_default();
-        for address in found {
+        for address in self.find(lan).await {
             match self.join(address, door, &mut show).await {
                 // Dort antwortet niemand oder jemand mit falschem Schlüssel.
                 Reached::Nobody => {}
@@ -1002,6 +1115,7 @@ async fn serve(guest: Guest, lan: Lan, revision: Arc<watch::Sender<u64>>, bridge
         version,
         purpose,
         stream,
+        ..
     } = guest;
     match purpose {
         // Ältere Geräte brechen bei Nachrichten ab, die sie nicht kennen.
@@ -1021,6 +1135,8 @@ async fn serve(guest: Guest, lan: Lan, revision: Arc<watch::Sender<u64>>, bridge
         }
         Purpose::Reach(server) => bridge.reach(device, &server, stream).await,
         Purpose::Carry(tunnel) => bridge.deliver(device, tunnel, stream),
+        // Das Teilen läuft schon vorher eigene Wege, und Unbekanntes lehnt der Beitritt ab.
+        Purpose::TempShare | Purpose::Unknown => {}
     }
 }
 

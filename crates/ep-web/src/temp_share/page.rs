@@ -39,7 +39,9 @@ pub fn SharePage() -> impl IntoView {
     });
     let obstacle = Memo::new(move |_| obstacle(session.connection.get(), session.may_share()));
     let waits_for = Memo::new(move |_| {
-        waits_for(session.connection.get()).filter(|_| obstacle.get().is_none())
+        // Ohne Hauptserver reicht auch ein temporärer.
+        let is_needed = obstacle.get().is_none() && sharing.temp_server.read().is_none();
+        waits_for(session.connection.get()).filter(|_| is_needed)
     });
     // Bricht die Verbindung kurz ab, bleiben angefangene Eingaben stehen.
     let shows_settings = Memo::new(move |was_shown: Option<&bool>| {
@@ -69,8 +71,17 @@ pub fn SharePage() -> impl IntoView {
         <Show when=move || is_interrupted.get()>
             <div class="alert" role="alert">
                 <p>
-                    "Die Verbindung zum Server fehlt gerade. Sie wird von selbst wieder aufgebaut, "
-                    "danach gelten dieselben Links weiter. "
+                    {move || if sharing.temp_server.read().is_some() {
+                        "Der Hauptserver ist gerade nicht erreichbar. Teilen geht solange über den \
+                         temporären Server, aber nur hier im Netz. "
+                    } else {
+                        "Die Verbindung zum Server fehlt gerade. Sie wird von selbst wieder aufgebaut, \
+                         danach gelten dieselben Links weiter. "
+                    }}
+                    {move || {
+                        (sharing.direct.read().is_some() && sharing.temp_server.read().is_none())
+                            .then_some("Der Code „Hier im Netz“ geht solange weiter. ")
+                    }}
                     {sharing.problem}
                 </p>
             </div>

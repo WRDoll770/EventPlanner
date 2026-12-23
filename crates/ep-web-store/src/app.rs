@@ -77,8 +77,23 @@ pub async fn send_bytes(path: &str, bytes: &Uint8Array) -> Result<ServerAnswer, 
 /// Der Inhalt einer Datei an einer Chat-Nachricht.
 pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, StoreError> {
     let arguments = json!({ "message": message.to_string(), "number": number });
+    content("attachment", &arguments).await
+}
+
+/// Der Inhalt einer Datei aus einem Projekt, auf Wunsch in einer Fassung aus dem
+/// Verlauf.
+pub async fn file_content(file: ObjectRef, version: Option<Id>) -> Result<ArrayBuffer, StoreError> {
+    let arguments = json!({
+        "project": file.project.to_string(),
+        "entry": file.object.to_string(),
+        "version": version.map(|version| version.to_string()),
+    });
+    content("file_content", &arguments).await
+}
+
+async fn content(command: &str, arguments: &Json) -> Result<ArrayBuffer, StoreError> {
     let arguments = JSON::parse(&arguments.to_string())?;
-    let content = invoke("attachment", &arguments, &JsValue::UNDEFINED).await?;
+    let content = invoke(command, &arguments, &JsValue::UNDEFINED).await?;
     let unreadable = |_| StoreError::App("Die Datei ist nicht lesbar.".to_owned());
     content.dyn_into().map_err(unreadable)
 }
