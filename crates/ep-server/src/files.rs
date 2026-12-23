@@ -8,6 +8,7 @@ mod download;
 mod gdtf;
 mod link_visit;
 mod links;
+mod plugins;
 mod upload;
 mod version_name;
 
@@ -41,6 +42,7 @@ pub fn endpoints() -> Vec<Endpoint> {
     ];
     endpoints.extend(download::endpoints());
     endpoints.extend(gdtf::endpoints());
+    endpoints.extend(plugins::endpoints());
     endpoints.extend(upload::endpoints());
     endpoints.extend(links::endpoints());
     endpoints.extend(link_visit::endpoints());

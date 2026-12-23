@@ -1,7 +1,7 @@
 use proptest::prelude::*;
 
 use super::*;
-use crate::{Change, WallTime};
+use crate::{Change, Decisions, WallTime};
 
 const PERSON: Id = Id::from_u128(100);
 const OTHER: Id = Id::from_u128(200);
@@ -44,9 +44,14 @@ impl Log {
         Ok(())
     }
 
+    fn all(&self) -> Vec<PluginVersion> {
+        let decisions = Decisions::default();
+        PluginVersion::all(&ConflictView::new(&self.0, &decisions, &|_| false), PLUGIN)
+    }
+
     /// Nummer, erste Zahl der ersten Prüfsumme und ob gelöscht.
     fn versions(&self) -> Vec<(String, u8, bool)> {
-        let versions = PluginVersion::all(&self.0, PLUGIN);
+        let versions = self.all();
         let show = |version: &PluginVersion| {
             let details = &version.details;
             let hash = details.files()[0].content.hash[0];
@@ -283,7 +288,7 @@ fn versions_stay_unchanged_and_the_newest_is_first() {
     let other = version("1.0", 9).check().unwrap();
     log.write(OTHER, Plugin::object(PLUGIN), other.set());
     assert_eq!(log.versions(), expected);
-    let versions = PluginVersion::all(&log.0, PLUGIN);
+    let versions = log.all();
     assert_eq!(versions[2].uploaded_by, PERSON);
 }
 
@@ -298,7 +303,7 @@ fn a_number_is_used_only_once() {
     log.add(&version("1.0", 2)).unwrap();
 
     // Auch eine gelöschte Nummer bleibt vergeben.
-    let beta = PluginVersion::all(&log.0, PLUGIN).pop().unwrap();
+    let beta = log.all().pop().unwrap();
     log.act(beta.delete());
     let show = |number: &str, hash, deleted| (number.to_owned(), hash, deleted);
     assert_eq!(
@@ -314,7 +319,7 @@ fn a_number_is_used_only_once() {
         [show("1.0", 2, false), show("1.0-beta", 1, false)]
     );
     // Datum und Person bleiben die der ersten Veröffentlichung.
-    assert_eq!(PluginVersion::all(&log.0, PLUGIN).pop(), Some(beta));
+    assert_eq!(log.all().pop(), Some(beta));
 }
 
 #[test]
@@ -459,7 +464,7 @@ proptest! {
         if let Ok(details) = draft.check() {
             let mut log = Log::with_plugin();
             log.add(&draft).unwrap();
-            let versions = PluginVersion::all(&log.0, PLUGIN);
+            let versions = log.all();
             prop_assert_eq!(&versions[0].details, &details);
         }
     }

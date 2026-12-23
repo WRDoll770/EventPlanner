@@ -14,6 +14,7 @@ use crate::{
     chat::{CHAT, check_chat_change, is_direct_message},
     gdtf::{GDTF, check_gdtf_change},
     is_file_change,
+    plugin::{AddVersionError, PLUGINS, check_plugin_change, is_plugin_deletion},
 };
 
 /// Was Geräte und Server austauschen.
@@ -125,11 +126,16 @@ pub struct Known<'a> {
     pub is_recipient_deleted: bool,
     /// Woher die Person den Inhalt hat, den [`FileContent::of_change`] nennt.
     /// Bei einer Nachricht im Chat [`ContentOrigin::Own`] nur, wenn das für alle
-    /// Anhänge gilt. Zählt nur bei solchen Änderungen.
+    /// Anhänge gilt. Bei einem Plugin ebenso, was darin schon einmal vorkam, zählt
+    /// dabei als eigenes. Siehe [`crate::plugin_contents`]. Zählt nur bei solchen
+    /// Änderungen.
     pub content: ContentOrigin,
-    /// Ist die Datei gültig, und stehen die Angaben aus [`crate::GdtfFile`] wirklich
-    /// darin? Zählt nur, wenn die Änderung eine Datei in die GDTF-Ablage bringt.
-    pub is_genuine_gdtf: bool,
+    /// Passt der Inhalt zu den Angaben in der Änderung? Zählt nur bei zwei Arten:
+    ///
+    /// - Bringt sie eine Datei in die GDTF-Ablage, muss diese gültig sein, und die
+    ///   Angaben aus [`crate::GdtfFile`] müssen wirklich darin stehen.
+    /// - Nennt sie Bilder eines Plugins, muss jedes das Format haben, das dabei steht.
+    pub is_genuine: bool,
     /// Der größte Zeitstempel überhaupt.
     pub latest: Option<Timestamp>,
 }
@@ -180,11 +186,10 @@ pub fn judge(
     let area = area_of(&entry, known.history);
     let (object, permission) = match &entry {
         Entry::Change(change) => {
-            let is_gdtf_deletion = area == Area::Gdtf && change.action == Action::Delete;
-            let permission = if is_gdtf_deletion {
-                Permission::DeleteGdtf
-            } else {
-                area.write()
+            let permission = match area {
+                Area::Gdtf if change.action == Action::Delete => Permission::DeleteGdtf,
+                Area::Plugins if is_plugin_deletion(change) => Permission::DeletePlugins,
+                area => area.write(),
             };
             (area.object(change.object), permission)
         }
@@ -227,7 +232,12 @@ pub fn judge(
     if let Entry::Change(change) = &entry
         && change.object.project == GDTF
     {
-        check_gdtf_change(change, known.content, known.is_genuine_gdtf)?;
+        check_gdtf_change(change, known.content, known.is_genuine)?;
+    }
+    if let Entry::Change(change) = &entry
+        && change.object.project == PLUGINS
+    {
+        check_plugin_change(known.history, change, known.content, known.is_genuine)?;
     }
 
     if changes().any(is_file_change) {
@@ -368,6 +378,10 @@ pub enum Refusal {
     ContentMissing,
     /// Die Datei ist keine gültige GDTF-Datei, oder die Angaben passen nicht dazu.
     InvalidGdtf,
+    /// Eine Angabe zum Plugin ist nicht erlaubt, oder ein Bild ist keins.
+    InvalidPlugin,
+    /// Die Versionsnummer gab es bei diesem Plugin schon.
+    PluginNumberTaken,
 }
 
 impl fmt::Display for Refusal {
@@ -391,6 +405,10 @@ impl fmt::Display for Refusal {
             Self::InvalidGdtf => {
                 f.write_str("Das ist keine gültige GDTF-Datei, oder die Angaben passen nicht dazu")
             }
+            Self::InvalidPlugin => {
+                f.write_str("Eine Angabe oder ein Bild ist bei Plugins nicht erlaubt")
+            }
+            Self::PluginNumberTaken => AddVersionError::NumberTaken.fmt(f),
             Self::ContentMissing => f.write_str(
                 "Der Inhalt der Datei ist nicht hochgeladen. Bitte lade sie noch einmal hoch",
             ),

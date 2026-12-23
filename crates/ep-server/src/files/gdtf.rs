@@ -13,7 +13,7 @@ use serde::Deserialize;
 use tokio::sync::Semaphore;
 use tracing::info;
 
-use super::{blocking, download::send_content};
+use super::{blocking, download::send_content, plugins};
 use crate::{
     auth::{SignedIn, read_id},
     error::ApiError,
@@ -28,8 +28,8 @@ pub fn endpoints() -> [Endpoint; 1] {
     [Endpoint::new(Method::GET, "/api/gdtf/content", download)]
 }
 
-/// Die Kennungen der Änderungen, die eine gültige Datei mit richtigen Angaben in
-/// die Ablage bringen. Sie kommen in [`ep_core::Known::is_genuine_gdtf`].
+/// Die Kennungen der Änderungen, deren Inhalt zu den Angaben passt: gültige Dateien
+/// für die GDTF-Ablage und echte Bilder für Plugins. Sie kommen in [`ep_core::Known::is_genuine`].
 ///
 /// Das kann bei großen Dateien Sekunden dauern. Rechte prüft danach
 /// [`ep_core::judge`].
@@ -43,9 +43,11 @@ pub async fn genuine_files(
         let Entry::Change(change) = entry else {
             continue;
         };
-        if let Some(file) = GdtfFile::from_change(change)
-            && check(store, files, file).await?
-        {
+        let is_genuine = match GdtfFile::from_change(change) {
+            Some(file) => check(store, files, file).await?,
+            None => plugins::has_genuine_images(store, files, change).await?,
+        };
+        if is_genuine {
             genuine.insert(change.id);
         }
     }

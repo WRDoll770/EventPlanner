@@ -6,7 +6,10 @@ use std::{
     sync::Arc,
 };
 
-use ep_core::{Area, ChatMessage, GdtfFile, Id, ObjectRef, Person, ProjectFiles};
+use ep_core::{
+    Area, ChangeContent, ChatMessage, ConflictView, GdtfFile, Id, ObjectRef, Person, Plugin,
+    PluginImage, PluginVersion, ProjectFiles,
+};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
@@ -60,6 +63,7 @@ fn reads_every_area(person: Person) -> bool {
         Area::Wiki,
         Area::ProjectChat,
         Area::Gdtf,
+        Area::Plugins,
     ];
     let permissions = person.account().permissions();
     person.is_admin() || areas.iter().all(|area| permissions.contains(area.read()))
@@ -162,6 +166,26 @@ impl Store {
         let mut transaction = self.pool.begin().await?;
         let found = load_object(&mut transaction, GdtfFile::object_with_id(id)).await?;
         Ok(GdtfFile::find(&found.history, id))
+    }
+
+    /// Ein bestätigtes Plugin mit allen Versionen, auch gelöschten. `None`, wenn es
+    /// das Plugin nicht gibt oder es gelöscht ist.
+    pub async fn plugin(&self, id: Id) -> Result<Option<(Plugin, Vec<PluginVersion>)>, StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        let found = load_object(&mut transaction, Plugin::object(id)).await?;
+        let may_resolve = |change: &ChangeContent| found.may_resolve.contains(&change.id);
+        let view = ConflictView::new(&found.history, &found.decisions, &may_resolve);
+        let plugin = Plugin::find(&view.current(), id);
+        Ok(plugin.map(|plugin| (plugin, PluginVersion::all(&view, id))))
+    }
+
+    /// Alle Bilder, die je auf der Seite dieses Plugins standen.
+    pub async fn plugin_images(&self, id: Id) -> Result<BTreeSet<PluginImage>, StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        let object = Plugin::object(id);
+        let found = load_object(&mut transaction, object).await?;
+        let changes = found.history.object_changes(object);
+        Ok(changes.flat_map(PluginImage::of_change).collect())
     }
 }
 

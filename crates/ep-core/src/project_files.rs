@@ -511,6 +511,22 @@ impl FileName {
         }
     }
 
+    /// Macht aus einem beliebigen Text einen Namen, den jedes Betriebssystem
+    /// speichern kann. Zu lange Texte werden gekürzt. `ending` darf nur erlaubte
+    /// Zeichen enthalten und beginnt mit einem Punkt.
+    pub(crate) fn for_download(text: &str, ending: &str) -> Self {
+        // Die übrigen Zeichen verbietet Windows.
+        let is_bad = |c| is_forbidden(c) || "<>:\"|?*".contains(c);
+        let mut name = text.replace(is_bad, "_");
+        let mut end = name.len().min(Self::MAX_BYTES - ending.len());
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        name.truncate(end);
+        let name = name.trim_end_matches(['@', ' ', '.']);
+        Self::new(&format!("{name}{ending}")).expect("enthält nur erlaubte Zeichen")
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

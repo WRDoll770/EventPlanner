@@ -190,16 +190,16 @@ pub async fn take_back(
         let genuine = genuine_files(store, files, &all)
             .await
             .unwrap_or_else(|error| {
-                warn!(?error, "GDTF-Dateien lassen sich nicht prüfen");
+                warn!(?error, "Hochgeladene Dateien lassen sich nicht prüfen");
                 HashSet::new()
             });
         let judge = |entry: Entry, known: Known<'_>| {
-            let is_genuine_gdtf = is_genuine(&genuine, &entry);
+            let is_genuine = is_genuine(&genuine, &entry);
             judge(
                 &people,
                 entry,
                 Known {
-                    is_genuine_gdtf,
+                    is_genuine,
                     ..known
                 },
             )

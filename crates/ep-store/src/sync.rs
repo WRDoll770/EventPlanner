@@ -1,12 +1,12 @@
 //! Was der Abgleich dauerhaft speichert: Bestätigungen, Entscheidungen,
 //! Ablehnungen und Schlüssel.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use ep_core::{
     Accepted, Change, ChatMessage, ChatTarget, Confirmation, ContentOrigin, Decision, Decisions,
     Entry, History, Id, Known, NotAccepted, ObjectRef, Place, Refusal, Signature, Term, Timestamp,
-    is_file_change, readmit,
+    is_file_change, plugin_contents, readmit,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -874,10 +874,20 @@ async fn accept_one(
         Entry::Change(change) => contents_of(change),
         Entry::Decision(_) => Vec::new(),
     };
+    // Wer die Bilder anders ordnet, muss die der anderen nicht noch einmal hochladen.
+    let known_to_plugin: HashSet<_> = object
+        .history
+        .object_changes(entry.object())
+        .flat_map(plugin_contents)
+        .collect();
     let mut content = ContentOrigin::Unknown;
     for one in contents {
-        content = content_origin(connection, entry.author(), one).await?;
-        // Fehlt ein Anhang, fehlt die ganze Nachricht.
+        content = if known_to_plugin.contains(&one) {
+            ContentOrigin::Own
+        } else {
+            content_origin(connection, entry.author(), one).await?
+        };
+        // Fehlt ein Anhang, fehlt die ganze Nachricht. Bei Plugins ist es ebenso.
         if content != ContentOrigin::Own {
             break;
         }
@@ -886,7 +896,7 @@ async fn accept_one(
         content,
         // Dafür müsste die Datenbank warten, bis die Datei gelesen ist. Der Aufrufer
         // prüft das vorher.
-        is_genuine_gdtf: false,
+        is_genuine: false,
         is_shared: is_file && is_shared_with(connection, entry.object(), entry.author()).await?,
         is_recipient_deleted: is_recipient_deleted(connection, entry).await?,
         history: &object.history,

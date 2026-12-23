@@ -168,14 +168,15 @@ async fn receive(
     transfer.go_on(upload).await
 }
 
-/// Hochladen darf, wer Dateien, Nachrichten oder in die GDTF-Ablage schreiben darf. Ohne diese Prüfung
-/// könnte jedes Konto den Speicher füllen.
+/// Hochladen darf, wer Dateien, Nachrichten, Plugins oder in die GDTF-Ablage
+/// schreiben darf. Ohne diese Prüfung könnte jedes Konto den Speicher füllen.
 fn check_permission(person: Person) -> Result<(), ApiError> {
     let may = |permission| person.check(permission, Object::Upload);
     may(Permission::WriteChat)
         .or_else(|_| may(Permission::WriteDirect))
         .or_else(|_| may(Permission::WriteFiles))
-        .or_else(|_| may(Permission::WriteGdtf))?;
+        .or_else(|_| may(Permission::WriteGdtf))
+        .or_else(|_| may(Permission::WritePlugins))?;
     Ok(())
 }
 
@@ -281,7 +282,7 @@ async fn wait(mut checking: Checking) -> Result<Json<Progress>, ApiError> {
     }
 }
 
-fn read_hash<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ContentHash, D::Error> {
+pub fn read_hash<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ContentHash, D::Error> {
     String::deserialize(deserializer)?
         .parse()
         .map_err(D::Error::custom)

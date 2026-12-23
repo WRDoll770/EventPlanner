@@ -144,7 +144,7 @@ struct StoredTimestamp {
     device: String,
 }
 
-const REFUSALS: [(Refusal, &str); 29] = [
+const REFUSALS: [(Refusal, &str); 34] = [
     (
         Refusal::MissingPermission(Permission::EditProjects),
         "needs_edit_projects",
@@ -221,6 +221,18 @@ const REFUSALS: [(Refusal, &str); 29] = [
         Refusal::MissingPermission(Permission::DeleteGdtf),
         "needs_delete_gdtf",
     ),
+    (
+        Refusal::MissingPermission(Permission::ReadPlugins),
+        "needs_read_plugins",
+    ),
+    (
+        Refusal::MissingPermission(Permission::WritePlugins),
+        "needs_write_plugins",
+    ),
+    (
+        Refusal::MissingPermission(Permission::DeletePlugins),
+        "needs_delete_plugins",
+    ),
     (Refusal::DuplicateId, "duplicate_id"),
     (Refusal::AlreadyDecided, "already_decided"),
     (Refusal::Outdated, "outdated"),
@@ -231,6 +243,8 @@ const REFUSALS: [(Refusal, &str); 29] = [
     (Refusal::ForeignMessage, "foreign_message"),
     (Refusal::ContentMissing, "content_missing"),
     (Refusal::InvalidGdtf, "invalid_gdtf"),
+    (Refusal::InvalidPlugin, "invalid_plugin"),
+    (Refusal::PluginNumberTaken, "plugin_number_taken"),
 ];
 
 impl From<SyncState> for StoredState {

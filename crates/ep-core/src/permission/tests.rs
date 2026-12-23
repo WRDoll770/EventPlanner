@@ -44,6 +44,9 @@ fn matching_object(permission: Permission) -> Object {
         Permission::ReadChat | Permission::WriteChat => Object::ChatMessage(id),
         Permission::ReadDirect | Permission::WriteDirect => Object::DirectMessage(id),
         Permission::ReadGdtf | Permission::WriteGdtf | Permission::DeleteGdtf => Object::Gdtf(id),
+        Permission::ReadPlugins | Permission::WritePlugins | Permission::DeletePlugins => {
+            Object::Plugin(id)
+        }
         Permission::ResolveConflicts => Object::Conflict(id),
         Permission::ShareTemporarily => Object::TempShare,
     }
@@ -125,7 +128,10 @@ fn permission_does_not_carry_over_to_other_objects() {
                 permission == Permission::DownloadFiles
                     && matches!(
                         other,
-                        Object::ChatMessage(_) | Object::DirectMessage(_) | Object::Gdtf(_)
+                        Object::ChatMessage(_)
+                            | Object::DirectMessage(_)
+                            | Object::Gdtf(_)
+                            | Object::Plugin(_)
                     )
             };
             let has_other_object = |other: &Permission| {
@@ -409,6 +415,9 @@ fn codes_name_exactly_one_permission() {
             "read_gdtf",
             "write_gdtf",
             "delete_gdtf",
+            "read_plugins",
+            "write_plugins",
+            "delete_plugins",
             "resolve_conflicts",
             "share_temporarily"
         ]

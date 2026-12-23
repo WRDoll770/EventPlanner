@@ -191,11 +191,12 @@ Entschieden am 22.12.2026:
 
 ## Rechte
 
-- Jeder Bereich hat ein Recht zum Lesen und eins zum Schreiben: Projekte (mit Packliste, Strom, DMX und Checkliste), Dateien, Material, Wiki, Projekt-Chat, Direktnachrichten und GDTF-Ablage. Keins schließt das andere ein. Neue Konten haben keins davon.
+- Jeder Bereich hat ein Recht zum Lesen und eins zum Schreiben: Projekte (mit Packliste, Strom, DMX und Checkliste), Dateien, Material, Wiki, Projekt-Chat, Direktnachrichten, GDTF-Ablage und Plugins. Keins schließt das andere ein. Neue Konten haben keins davon.
 - **Nur schreiben** heißt: Der Server schickt aus dem Bereich nichts, auch nicht das Eigene. Sobald er einen eigenen Eintrag bestätigt, löscht ihn das Gerät. Was noch wartet oder abgelehnt wurde, bleibt auf dem Gerät sichtbar.
 - **Dateien** sieht, wer „Dateien lesen“ hat und für wen sie freigegeben sind. „Alle Dateien lesen“ erspart die Freigabe, gilt aber nur zusammen mit „Dateien lesen“. Wer Dateien nur schreiben darf, kann neue anlegen, aber keine vorhandene ändern, denn dafür müsste er sie sehen. Zum Anlegen gehört, was an der eigenen neuen Datei noch fehlt, also Name und Ordner.
 - **Dateien herunterladen** ist ein eigenes Recht und gilt auch für Dateien im Chat. Ohne es gibt der Server nur heraus, was die Oberfläche selbst anzeigt: Bilder und Sprachnachrichten. Ganz verhindern lässt sich das Speichern nicht. Was ein Gerät anzeigt, hat es auch bekommen, und einen Bildschirm kann jeder abfotografieren.
 - **GDTF-Dateien löschen** ist ein eigenes Recht und gilt auch für selbst hochgeladene. Hochladen und Wiederherstellen erlaubt „GDTF-Ablage schreiben“. Zum Herunterladen braucht es „GDTF-Ablage lesen“ und „Dateien herunterladen“.
+- **Plugins löschen** ist genauso ein eigenes Recht, für ganze Plugins und einzelne Versionen. Anlegen, ändern, Versionen hochladen und Gelöschtes zurückholen erlaubt „Plugins schreiben“, auch bei Plugins von anderen. Zum Herunterladen braucht es „Plugins lesen“ und „Dateien herunterladen“, für die Bilder genügt „Plugins lesen“.
 - **Konflikte** entscheidet nur, wer den Bereich auch lesen darf.
 - Admins dürfen alles. Nur fremde Direktnachrichten sehen auch sie nicht.
 - Die Regeln stehen in `permission.rs` in `ep-core`. Dass kein Recht zu lesen eins zu schreiben ersetzt und umgekehrt, ist dort mit Kani bewiesen.
@@ -214,13 +215,16 @@ Gebaut sind bisher die Prüfung, die Regeln, der Server und die Rechte (#343, #3
 
 ## Plugin-Share
 
-Gebaut sind bisher nur die Regeln (#359). Server und Rechte (#360) und die Seiten (#361) fehlen noch. Der Event Planner verteilt nur Dateien und führt kein Plugin aus.
+Gebaut sind bisher die Regeln, der Server und die Rechte (#359, #360). Die Seiten (#361) fehlen noch. Der Event Planner verteilt nur Dateien und führt kein Plugin aus.
 
 - Jedes Plugin ist ein Objekt im Verlauf. Titel, Beschreibung, Pult, Autor und Bilder lassen sich ändern.
 - Jede Version ist ein eigenes Feld, benannt nach ihrer Nummer. Darin stehen Pult-Software, Beschreibung der Änderungen und je Datei Name, Prüfsumme und Größe. Es zählt nur, was zuerst da war. So bleiben die Dateien einer Version immer gleich.
 - Eine Nummer ist für immer vergeben, auch nach dem Löschen ihrer Version. Groß- und Kleinschreibung und ein „v“ davor zählen nicht. Oben steht die zuletzt hochgeladene Version, nicht die höchste Nummer.
 - Dateinamen, die als Pfad gelesen werden könnten oder die ein Betriebssystem nicht speichern kann, werden abgelehnt. So kommt jede Datei unter ihrem Namen wieder heraus.
 - Bilder sind PNG, JPEG oder WebP, erkannt am Inhalt. SVG ist nicht erlaubt, weil es Skripte enthalten kann.
+- Der Server prüft jede Angabe mit denselben Regeln noch einmal und bei Bildern, ob das Format zum Inhalt passt. Eine Version nimmt er erst an, wenn das Plugin Titel und Pult hat. Gibt es die Nummer schon, lehnt er ab, egal welche Uhrzeit das Gerät nennt. Zurückholen lässt sich eine gelöschte Version nur unverändert.
+- Den Inhalt der Plugin-Dateien prüft niemand. Der Server gibt sie immer so heraus, dass der Browser sie speichert und nicht öffnet, einzeln oder alle zusammen als ZIP-Archiv.
+- Auch der Inhalt gelöschter Versionen und ersetzter Bilder bleibt gespeichert. Der zweite Hauptserver bekommt alles, der temporäre Server nichts.
 - Startwerte der Grenzen: 50 Dateien und 100 MB je Version, 10 Bilder je Plugin mit je 5 MB.
 - Die Regeln stehen in `plugin.rs` in `ep-core`.
 
