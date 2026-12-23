@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { after } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { SERVER, assertFitsPhone, createAccount, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { SERVER, assertFitsPhone, button, createAccount, scenario, serveApp, setUp, signIn } from "./browser.mjs";
 
 const folder = await mkdtemp(join(tmpdir(), "ep-web-backups-"));
 after(() => rm(folder, { recursive: true }));
@@ -34,6 +34,37 @@ scenario("Ohne eingerichtete Backups sehen nur Admins einen Hinweis", async ({ o
   assert.equal(await alex.getByText("Es gibt keine Backups.").count(), 0);
   assert.equal((await report(alex)).status, 403);
 }, { serve: serveApp, viewport: { width: 360, height: 740 } });
+
+for (const [device, viewport] of [["Handy", { width: 360, height: 740 }], ["Computer", { width: 1280, height: 800 }]]) {
+  scenario(`Ein später Hinweis zu den Backups verschiebt die Seite nicht: ${device}`, async ({ open, context, server }) => {
+    await setUp(await open(), server);
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    await context.route("**/api/backups", async (route) => {
+      await held;
+      await route.continue();
+    });
+    const page = await open();
+    const create = button(page, "Neues Projekt");
+    await create.waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const hint = page.getByText("Es gibt keine Backups.");
+    assert.equal(await hint.count(), 0);
+    const before = await create.boundingBox();
+
+    release();
+    await hint.waitFor();
+    // Danach gleicht die Seite erst ab. Auch das darf nichts verschieben.
+    await page.getByText("Alles ist auf dem Server").waitFor();
+    assert.deepEqual(await create.boundingBox(), before);
+    // So liest auch ein Screenreader ihn vor.
+    await page.getByRole("status").filter({ has: hint }).waitFor();
+    const { y, height } = await hint.boundingBox();
+    assert.ok(y >= 0 && y + height <= viewport.height, "Der Hinweis ist ohne Scrollen zu sehen");
+    await create.click();
+    await page.getByRole("dialog").waitFor();
+  }, { serve: serveApp, viewport });
+}
 
 scenario("Ein gescheitertes Backup zeigt den Grund, nach dem nächsten guten ist der Hinweis weg", async ({ open, server }) => {
   const page = await open();

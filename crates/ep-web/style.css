@@ -232,6 +232,14 @@ a.row:hover { background: var(--panel); }
 .number { width: 92px; flex: none; text-align: right; }
 .warning, .alert { border: 1px solid var(--hot); border-radius: 10px; padding: 12px 16px; color: var(--hot); }
 details.warning { padding-block: 4px; }
+/* Bleibt unten im Bild, ohne die Seite zu verschieben. Ganz unten steht es unter dem Inhalt und verdeckt nichts. */
+.late-hints { position: sticky; bottom: 16px; display: grid; gap: 8px; max-height: 70dvh; overflow-y: auto; border-radius: 10px; }
+.late-hints:not(:has(details)) { display: none; }
+.late-hints > .warning { background: var(--bg); }
+/* Mit der Tastatur Angesteuertes landet sonst dahinter. */
+:root:has(.late-hints > details) { scroll-padding-bottom: 140px; }
+/* Die Meldung steht über dem Hinweis. Am Ende der Seite verdeckt sie höchstens ihn, nie den Inhalt. */
+:root:has(.late-hints > details) .notice { bottom: 84px; }
 .warning > :not(summary) { color: var(--ink); margin-bottom: 12px; }
 .warning > p:empty { margin: 0; }
 .warning > ul { padding-left: 20px; list-style: disc; }
