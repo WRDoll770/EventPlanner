@@ -26,8 +26,10 @@ const LOCAL = "lan.example.com";
 
 let browser;
 let fullBrowser;
+// Ein Mikrofon, das piept, und niemand fragt danach.
+const microphone = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"];
 const hosts = [OTHER_HOST, INTERNET, LOCAL];
-const args = ["--enable-unsafe-swiftshader", `--host-resolver-rules=${hosts.map((host) => `MAP ${host} 127.0.0.1`).join()}`];
+const args = [...microphone, "--enable-unsafe-swiftshader", `--host-resolver-rules=${hosts.map((host) => `MAP ${host} 127.0.0.1`).join()}`];
 // Ein Proxy aus der Umgebung würde die Namen selbst im Internet suchen.
 const direct = [process.env.no_proxy ?? process.env.NO_PROXY, ...hosts].filter(Boolean).join();
 const env = { ...process.env, no_proxy: direct, NO_PROXY: direct };

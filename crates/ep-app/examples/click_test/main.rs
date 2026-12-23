@@ -36,6 +36,8 @@ const CLEAR: &str = "leeren";
 /// Adresse und Einmalcode des Servers für die einzelnen Schritte.
 const SERVER: &str = "KLICKTEST_SERVER";
 const CODE: &str = "KLICKTEST_CODE";
+/// Ordner, der die Downloads der Person ersetzt.
+const DOWNLOADS: &str = "KLICKTEST_DOWNLOADS";
 /// Diese Datei wählt der Test an Stelle der Person aus.
 const FILE: &str = "KLICKTEST_DATEI";
 const CONTENT: &str = "Nur für den Klicktest erfunden.";
@@ -44,10 +46,11 @@ const SHARE: &str = "teilen";
 const LIMIT: Duration = Duration::from_secs(60);
 const HELPERS: &str = include_str!("helpers.js");
 /// Lädt sich die Seite zwischendurch neu, geht es mit dem nächsten Skript weiter.
-const STEPS: [(&str, &[&str]); 6] = [
+const STEPS: [(&str, &[&str]); 7] = [
     ("anlegen", &[include_str!("create.js")]),
     ("wiederfinden", &[include_str!("find.js")]),
     ("verbinden", &[include_str!("connect.js")]),
+    ("Dateien im Chat", &[include_str!("chat.js")]),
     (SHARE, &[include_str!("share.js")]),
     (
         "im Browser anmelden",
@@ -79,6 +82,7 @@ fn run_all() -> ExitCode {
     let program = env::current_exe().expect("eigener Pfad");
     // Der Server läuft hier weiter, während die App neu startet.
     let folder = TempDir::new().expect("Ordner für den Server");
+    let downloads = TempDir::new().expect("Ordner für Downloads");
     let runtime = Runtime::new().expect("Laufzeit");
     let server = runtime.block_on(async {
         TestServer::start_with_provider(folder.path(), start_provider().await).await
@@ -91,6 +95,7 @@ fn run_all() -> ExitCode {
             .arg(name)
             .env(SERVER, &server.address)
             .env(CODE, &server.code)
+            .env(DOWNLOADS, downloads.path())
             .env(FILE, &file)
             .status()
             .expect("Start");
@@ -99,6 +104,11 @@ fn run_all() -> ExitCode {
             return ExitCode::FAILURE;
         }
         println!("„{name}“ hat geklappt.");
+    }
+    let plan: Vec<u8> = (0..1_500_000).map(|index| (index % 251) as u8).collect();
+    for name in ["Plan_ Licht.pdf", "Plan_ Licht (2).pdf"] {
+        let saved = fs::read(downloads.path().join(name)).expect("heruntergeladene Datei");
+        assert!(saved == plan, "{name} ist beschädigt");
     }
     ExitCode::SUCCESS
 }
@@ -124,6 +134,7 @@ fn clear() -> ! {
 fn run_app(scripts: &'static [&'static str], shares: bool) -> ExitCode {
     let system = System {
         open_browser,
+        downloads: |_| Ok(env::var_os(DOWNLOADS).expect("Ordner für Downloads").into()),
         notify: |_, title, text| Ok(title == "angeklickt" && text == "<b>Text</b>"),
         choose_files: |_| Some(vec![PathBuf::from(env::var_os(FILE)?)]),
     };

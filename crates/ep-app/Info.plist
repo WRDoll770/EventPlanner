@@ -9,5 +9,7 @@
   <array>
     <string>_eventplanner._tcp</string>
   </array>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Für Sprachnachrichten im Chat, nur solange du eine aufnimmst.</string>
 </dict>
 </plist>

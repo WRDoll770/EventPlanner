@@ -9,7 +9,7 @@ const until = async (what, find) => {
 };
 const shows = (text) => until(text, () => document.body.innerText.includes(text));
 const click = async (name) =>
-  (await until(name, () => [...document.querySelectorAll("button, a")].find((e) => e.textContent.trim() === name))).click();
+  (await until(name, () => [...document.querySelectorAll("button, a")].find((e) => [e.textContent.trim(), e.title].includes(name)))).click();
 const fill = (label, value) => {
   const input = [...document.querySelectorAll("label")].find((e) => e.textContent.trim().startsWith(label)).control;
   input.value = value;

@@ -1,5 +1,7 @@
 // Klicktests für den Chat mit dem echten Server.
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { deflateSync, crc32 } from "node:zlib";
 import { assertFitsPhone, button, createAccount, createProject, grant, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
 
 const allSent = (page) => page.getByText("Alles ist auf dem Server").waitFor();
@@ -12,7 +14,8 @@ const row = (page, name) => page.getByRole("main").getByRole("link", { name });
 async function say(page, text) {
   await input(page).fill(text);
   await button(page, "Senden").click();
-  await message(page, text).waitFor();
+  // Ein Zeilenumbruch ist ein eigenes Element, darum genügt die erste Zeile.
+  await message(page, text.split("\n")[0]).waitFor();
 }
 
 async function openChat(page, project) {
@@ -325,3 +328,282 @@ scenario("Ohne Server gibt es keinen Chat", async ({ open }) => {
   await page.getByText("Ein Chat braucht einen Server mit Konten.").waitFor();
   assert.equal(await menu(page, "Chat").count(), 0);
 });
+
+/** Ein Bild in einer Farbe. */
+function png(width, height, color) {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    size.writeUInt32BE(data.length);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([size, body, sum]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 2, 0, 0, 0], 8);
+  const line = Buffer.concat([Buffer.from([0]), ...Array(width).fill(Buffer.from(color))]);
+  const pixels = deflateSync(Buffer.concat(Array(height).fill(line)));
+  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  return Buffer.concat([signature, chunk("IHDR", head), chunk("IDAT", pixels), chunk("IEND", Buffer.alloc(0))]);
+}
+
+const photo = { name: "Bühne.png", mimeType: "image/png", buffer: png(320, 200, [40, 120, 160]) };
+const file = (name, content) => ({ name, mimeType: "application/octet-stream", buffer: Buffer.from(content) });
+const attach = (page, files) => page.locator("input[type=file]:not([accept])").setInputFiles(files);
+const picked = (page) => page.getByRole("list", { name: "Angehängt" }).getByRole("listitem");
+const send = (page) => button(page, "Senden").click();
+const isShown = (image) => eventually("das Bild ist da", () => image.evaluate((image) => image.complete && image.naturalWidth > 0));
+
+async function download(page, name) {
+  const [started] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("link", { name: `Herunterladen: ${name}` }).click(),
+  ]);
+  assert.equal(started.suggestedFilename(), name);
+  return readFile(await started.path());
+}
+
+scenario("Bilder und Dateien: anhängen, ansehen, herunterladen, löschen", async (tools) => {
+  const { kim, alex, zoe } = await three(tools);
+  await openDirect(alex.page, "Zoe");
+  const plan = Buffer.alloc(2_500_000, "Stromplan ");
+  await attach(alex.page, [photo, file("Falsch.txt", "x")]);
+  await attach(alex.page, [file("Plan.pdf", plan)]);
+  assert.equal(await picked(alex.page).count(), 3);
+  await button(alex.page, "Entfernen: Falsch.txt").click();
+
+  // Der Entwurf übersteht den Wechsel auf eine andere Seite.
+  await nav(alex.page, "Projekte");
+  await openDirect(alex.page, "Zoe");
+  assert.equal(await picked(alex.page).count(), 2);
+  await send(alex.page);
+  await picked(alex.page).first().waitFor({ state: "detached" });
+
+  await menu(zoe.page, "Chat (1)").click();
+  await row(zoe.page, /^Alex.*2 Dateien.*1 neu/).click();
+  const preview = button(zoe.page, "Bild Bühne.png groß zeigen");
+  await isShown(preview.locator("img"));
+  assert.ok((await download(zoe.page, "Plan.pdf")).equals(plan));
+  await preview.click();
+  const dialog = zoe.page.getByRole("dialog", { name: "Bild" });
+  await isShown(dialog.getByRole("img", { name: "Bühne.png" }));
+  await dialog.getByRole("button", { name: "Schließen" }).click();
+  await dialog.waitFor({ state: "detached" });
+
+  // Auch wer die Adresse kennt, bekommt als Admin nichts.
+  const address = await zoe.page.getByRole("link", { name: "Herunterladen: Plan.pdf" }).getAttribute("href");
+  const status = (page) => page.evaluate(async (address) => (await fetch(address)).status, address);
+  assert.equal(await status(zoe.page), 200);
+  assert.equal(await status(kim.page), 404);
+
+  await log(alex.page).getByRole("button", { name: "Löschen: 2 Dateien" }).click();
+  await alex.page.getByRole("dialog").getByRole("button", { name: "Löschen" }).click();
+  await log(zoe.page).locator("article").waitFor({ state: "detached" });
+  assert.equal(await status(zoe.page), 404);
+}, { serve: serveApp });
+
+scenario("Ohne Netz bleiben Dateien auch nach dem Neuladen liegen und gehen später weg", async (tools) => {
+  const { kim, alex } = await three(tools);
+  await openChat(alex.page, "Stadtfest");
+  await openChat(kim.page, "Stadtfest");
+  await alex.page.evaluate(() => navigator.serviceWorker.ready);
+  await alex.page.reload();
+  await log(alex.page).waitFor();
+  await alex.context.setOffline(true);
+  await alex.page.evaluate(() => dispatchEvent(new Event("offline")));
+  await attach(alex.page, [photo]);
+  await input(alex.page).fill("Bühne steht");
+  await send(alex.page);
+  await message(alex.page, "Bühne steht").getByText("Wird gesendet, sobald").waitFor();
+  assert.equal(await input(alex.page).inputValue(), "");
+  await attach(alex.page, [file("Irrtum.txt", "x")]);
+  await send(alex.page);
+  await message(alex.page, "Irrtum.txt").getByRole("button", { name: /^Verwerfen/ }).click();
+  await message(alex.page, "Irrtum.txt").waitFor({ state: "detached" });
+
+  await alex.page.reload();
+  await message(alex.page, "Bühne steht").getByText("Wird gesendet, sobald").waitFor();
+  await alex.page.getByText("1 Eintrag wartet auf den Server").waitFor();
+  await button(alex.page, "Abmelden").click();
+  await alex.page.getByRole("dialog").getByText("1 Eintrag ist noch nicht auf dem Server.").waitFor();
+  await button(alex.page, "Abbrechen").click();
+
+  await alex.context.setOffline(false);
+  await alex.page.evaluate(() => dispatchEvent(new Event("online")));
+  await isShown(message(kim.page, "Bühne steht").locator("img"));
+  await message(alex.page, "Bühne steht").getByText("Wird gesendet").waitFor({ state: "detached" });
+  assert.equal(await message(alex.page, "Bühne steht").count(), 1);
+  await allSent(alex.page);
+
+  // Ein Bild, das noch nicht geladen ist, sagt ohne Netz warum.
+  await alex.context.setOffline(true);
+  await alex.page.evaluate(() => dispatchEvent(new Event("offline")));
+  await nav(alex.page, "Projekte");
+  await openChat(alex.page, "Stadtfest");
+  await alex.page.getByText("nur mit Verbindung zum Server zu sehen").waitFor();
+}, { serve: serveApp });
+
+scenario("Einfügen, Ziehen und nichts, das im Browser ausgeführt wird", async (tools) => {
+  const { alex } = await three(tools);
+  await openChat(alex.page, "Stadtfest");
+  const give = (target, type, name, content) =>
+    target.evaluate((element, { type, name, content }) => {
+      const data = new DataTransfer();
+      data.items.add(new File([content], name));
+      const options = { bubbles: true, cancelable: true };
+      const event = type === "paste"
+        ? new ClipboardEvent(type, { ...options, clipboardData: data })
+        : new DragEvent(type, { ...options, dataTransfer: data });
+      element.dispatchEvent(event);
+    }, { type, name, content });
+  const script = '<svg xmlns="http://www.w3.org/2000/svg" onload="window.hacked = 1"><script>window.hacked = 1</script></svg>';
+  await give(input(alex.page), "paste", "Logo.svg", script);
+  await give(log(alex.page), "drop", "Kaputt.png", script);
+  assert.equal(await picked(alex.page).count(), 2);
+  await send(alex.page);
+  await alex.page.getByText("Das lässt sich hier nicht anzeigen.").waitFor();
+  await alex.page.getByRole("link", { name: "Herunterladen: Kaputt.png" }).waitFor();
+  assert.equal((await download(alex.page, "Logo.svg")).toString(), script);
+  assert.equal(await log(alex.page).locator("img").count(), 0);
+  assert.equal(await alex.page.evaluate(() => window.hacked), undefined);
+
+  await attach(alex.page, Array.from({ length: 11 }, (_, number) => file(`${number}.txt`, "x")));
+  await alex.page.getByText("Das sind zu viele Dateien. Erlaubt sind 10 je Nachricht.").waitFor();
+  assert.equal(await picked(alex.page).count(), 10);
+}, { serve: serveApp });
+
+scenario("Ohne das Recht bleibt eine Datei mit Grund stehen, bis man sie verwirft", async (tools) => {
+  const { kim, alex } = await three(tools);
+  await openChat(alex.page, "Stadtfest");
+  await grant(kim.page, "Alex", "write_chat", false);
+  await attach(alex.page, [photo]);
+  await send(alex.page);
+  const unsent = log(alex.page).locator("article");
+  await unsent.getByText("Nicht gesendet. Dafür fehlt das Recht").waitFor();
+  await grant(kim.page, "Alex", "write_chat");
+  await button(alex.page, "Noch einmal versuchen").click();
+  await isShown(button(alex.page, "Bild Bühne.png groß zeigen").locator("img"));
+}, { serve: serveApp });
+
+scenario("Sprachnachricht aufnehmen, senden und anhören", async (tools) => {
+  const { kim, alex } = await three(tools);
+  await alex.page.evaluate(() => {
+    window.microphones = [];
+    const { mediaDevices } = navigator;
+    const ask = mediaDevices.getUserMedia.bind(mediaDevices);
+    mediaDevices.getUserMedia = async (wanted) => {
+      const stream = await ask(wanted);
+      window.microphones.push(...stream.getTracks());
+      return stream;
+    };
+  });
+  const areOff = () => alex.page.evaluate(() => window.microphones.every(({ readyState }) => readyState === "ended"));
+  await openChat(alex.page, "Stadtfest");
+  await openChat(kim.page, "Stadtfest");
+  const record = button(alex.page, "Sprachnachricht aufnehmen");
+
+  await record.click();
+  await alex.page.getByText("Aufnahme läuft 0:01").waitFor();
+  await button(alex.page, "Abbrechen").click();
+  await record.waitFor();
+  assert.equal(await picked(alex.page).count(), 0);
+  assert.ok(await areOff());
+
+  await record.click();
+  await alex.page.getByText("Aufnahme läuft 0:02").waitFor();
+  assert.ok(!(await areOff()));
+  await button(alex.page, "Aufnahme beenden").click();
+  await picked(alex.page).getByLabel("Sprachnachricht", { exact: true }).waitFor();
+  assert.ok(await areOff());
+  await send(alex.page);
+
+  await log(kim.page).getByRole("button", { name: /^Sprachnachricht anhören, 0:0\d$/ }).click();
+  const player = log(kim.page).getByLabel("Sprachnachricht", { exact: true });
+  await eventually("sie spielt", () => player.evaluate((audio) => audio.currentTime > 0.3 && !audio.error));
+
+  // Wer den Chat verlässt, findet die Aufnahme dort wieder, und das Mikrofon ist aus.
+  await record.click();
+  await alex.page.getByText("Aufnahme läuft 0:01").waitFor();
+  await nav(alex.page, "Projekte");
+  await eventually("das Mikrofon ist aus", areOff);
+  await openChat(alex.page, "Stadtfest");
+  assert.equal(await picked(alex.page).count(), 1);
+}, { serve: serveApp });
+
+scenario("Die Büroklammer öffnet am Rechner gleich die Dateiauswahl", async (tools) => {
+  const { alex } = await three(tools);
+  await openChat(alex.page, "Stadtfest");
+  const [chooser] = await Promise.all([alex.page.waitForEvent("filechooser"), button(alex.page, "Datei anhängen").click()]);
+  await chooser.setFiles([photo]);
+  await picked(alex.page).waitFor();
+}, { serve: serveApp });
+
+scenario("Dateien auf dem Handy", async (tools) => {
+  const { alex } = await three(tools);
+  await openChat(alex.page, "Stadtfest");
+  const clip = button(alex.page, "Datei anhängen");
+  await clip.click();
+  for (const [name, wanted] of [["Foto aufnehmen", "environment"], ["Foto auswählen", ""], ["Datei auswählen", ""]]) {
+    const [chooser] = await Promise.all([alex.page.waitForEvent("filechooser"), button(alex.page, name).click()]);
+    assert.equal(await chooser.element().evaluate((input) => input.getAttribute("capture") ?? ""), wanted);
+    await button(alex.page, name).waitFor({ state: "detached" });
+    await clip.click();
+  }
+  await assertFitsPhone(alex.page);
+  await clip.click();
+  assert.equal(await button(alex.page, "Fett").count(), 0);
+  await button(alex.page, "Formatierung").click();
+  await button(alex.page, "Emojis").click();
+  await button(alex.page, "Fett").waitFor();
+  await assertFitsPhone(alex.page);
+  await button(alex.page, "Emojis").click();
+  await attach(alex.page, [photo, file(`${"Sehrlang".repeat(20)}.pdf`, "x")]);
+  await assertFitsPhone(alex.page);
+  await send(alex.page);
+  await isShown(button(alex.page, "Bild Bühne.png groß zeigen").locator("img"));
+  await assertFitsPhone(alex.page);
+  await button(alex.page, "Bild Bühne.png groß zeigen").click();
+  await alex.page.getByRole("dialog", { name: "Bild" }).waitFor();
+  await assertFitsPhone(alex.page);
+}, { serve: serveApp, viewport: { width: 390, height: 844 }, hasTouch: true });
+
+scenario("Text formatieren und Emojis einfügen", async (tools) => {
+  const { kim, alex } = await three(tools);
+  await openChat(alex.page, "Stadtfest");
+  await openChat(kim.page, "Stadtfest");
+  const text = input(alex.page);
+  const select = (start, end) => text.evaluate((area, [start, end]) => area.setSelectionRange(start, end), [start, end]);
+  await text.fill("Aufbau um 8");
+  await select(0, 6);
+  await button(alex.page, "Fett").click();
+  assert.equal(await text.inputValue(), "**Aufbau** um 8");
+  // Die Markierung bleibt, darum nimmt der nächste Klick die Formatierung zurück.
+  await button(alex.page, "Fett").click();
+  assert.equal(await text.inputValue(), "Aufbau um 8");
+  await alex.page.keyboard.press("Control+b");
+  await text.press("End");
+  await button(alex.page, "Emojis").click();
+  await button(alex.page, "Stecker").click();
+  await alex.page.keyboard.type(" los");
+  assert.equal(await text.inputValue(), "**Aufbau** um 8🔌 los");
+  await alex.page.keyboard.press("Enter");
+  const seen = message(kim.page, "um 8🔌 los");
+  await seen.locator("strong", { hasText: /^Aufbau$/ }).waitFor();
+  await alex.page.reload();
+  await log(alex.page).waitFor();
+
+  await text.fill("local a = 1\nprint(a)");
+  await text.press("Control+a");
+  await button(alex.page, "Code").click();
+  await send(alex.page);
+  assert.equal((await message(kim.page, "print(a)").locator("pre").innerText()).trim(), "local a = 1\nprint(a)");
+  await text.fill("Kabel\nDimmer");
+  await text.press("Control+a");
+  await button(alex.page, "Liste").click();
+  await send(alex.page);
+  await message(kim.page, "Dimmer").getByRole("listitem").nth(1).waitFor();
+  // In der Übersicht steht nur der Text.
+  await nav(kim.page, /^Chat/);
+  await row(kim.page, /Stadtfest.*Kabel Dimmer/).waitFor();
+}, { serve: serveApp });
