@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { assertFitsPhone, button, createAccount, createProject, grant, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
-import { clip, photo } from "./media.mjs";
+import { clip, pdf, photo } from "./media.mjs";
 
 const allSent = (page) => page.getByText("Alles ist auf dem Server").waitFor();
 const log = (page) => page.getByRole("log", { name: "Nachrichten" });
@@ -497,6 +497,56 @@ scenario("Bilder und Dateien: anhängen, ansehen, herunterladen, löschen", asyn
 }, { serve: serveApp });
 
 const width = (page, name) => page.getByLabel(name, { exact: true }).evaluate((video) => video.videoWidth);
+
+scenario("PDF und Text ansehen, auch ohne herunterladen zu dürfen", async (tools) => {
+  const { kim, alex } = await three(tools);
+  await grant(kim.page, "Alex", "download_files", false);
+  await openChat(kim.page, "Stadtfest");
+  await attach(kim.page, [
+    file("Plan.pdf", pdf("1 0 0", "0 0 1")),
+    file("Kabel.txt", "Zeile 1\n<b>kein Fett</b>"),
+    file("Getarnt.pdf", "PK\x03\x04"),
+    file("Alles.zip", "PK\x03\x04"),
+  ]);
+  await send(kim.page);
+  await openChat(alex.page, "Stadtfest");
+  const dialog = alex.page.getByRole("dialog", { name: "Datei ansehen" });
+  const view = (page, name) => button(page, `Ansehen: ${name}`).click();
+  const close = async () => {
+    await button(dialog, "Schließen").click();
+    await dialog.waitFor({ state: "detached" });
+  };
+  for (const size of [null, { width: 390, height: 844 }]) {
+    if (size) await alex.page.setViewportSize(size);
+    await view(alex.page, "Plan.pdf");
+    await dialog.getByRole("img", { name: "Seite 1 von 2" }).locator("canvas").waitFor();
+    await dialog.getByText("Zum Herunterladen fehlt dir das Recht „Dateien herunterladen“.").waitFor();
+    assert.equal(await dialog.getByRole("link").count(), 0);
+    await assertFitsPhone(alex.page);
+    await close();
+    await view(alex.page, "Kabel.txt");
+    const text = dialog.getByRole("region", { name: "Kabel.txt" });
+    await text.waitFor();
+    assert.equal(await text.textContent(), "Zeile 1\n<b>kein Fett</b>");
+    await assertFitsPhone(alex.page);
+    await close();
+  }
+  // Ein umbenanntes Archiv gibt der Server nicht heraus.
+  await view(alex.page, "Getarnt.pdf");
+  await dialog.getByRole("alert").getByText("Dateien herunterladen").waitFor();
+  await close();
+  await log(alex.page).getByText("Alles.zip").waitFor();
+  assert.equal(await button(alex.page, "Ansehen: Alles.zip").count(), 0);
+
+  // Wer herunterladen darf, kann es auch aus der Ansicht.
+  await view(kim.page, "Kabel.txt");
+  await kim.page.getByRole("dialog").getByRole("link", { name: "Herunterladen: Kabel.txt" }).waitFor();
+
+  await alex.context.setOffline(true);
+  await alex.page.evaluate(() => dispatchEvent(new Event("offline")));
+  await log(alex.page).getByText("Ansehen geht nur mit Verbindung zum Server.").first().waitFor();
+  assert.equal(await button(alex.page, "Ansehen: Plan.pdf").count(), 0);
+}, { serve: serveApp });
 
 scenario("Videos zeigen gleich ein Bild und spielen im Chat", async (tools) => {
   const { alex, zoe } = await three(tools);

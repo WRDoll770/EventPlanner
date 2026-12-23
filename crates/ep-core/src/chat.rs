@@ -223,19 +223,22 @@ impl ChatMessage {
                 .is_ok()
     }
 
-    /// Darf die Person diesen Anhang der Nachricht haben? Zum Anzeigen genügt, dass
+    /// Darf die Person einen Anhang der Nachricht haben? Zum Anzeigen genügt, dass
     /// sie die Nachricht lesen darf. Zum Speichern und für alles, was sich nicht
     /// anzeigen lässt, muss sie auch Dateien herunterladen dürfen.
+    ///
+    /// `can_be_shown` sagt, ob Endung und Inhalt zu etwas gehören, das die App selbst
+    /// zeigt, siehe [`crate::Preview::fits`].
     pub fn check_attachment(
         &self,
         person: Person,
-        attachment: &Attachment,
         purpose: ContentPurpose,
+        can_be_shown: bool,
     ) -> Result<(), SharingDenied> {
         if !self.is_readable_by(person) {
             return Err(SharingDenied::NotVisible(AccessDenied::NotShared));
         }
-        if purpose == ContentPurpose::Show && attachment.can_be_shown() {
+        if purpose == ContentPurpose::Show && can_be_shown {
             return Ok(());
         }
         person

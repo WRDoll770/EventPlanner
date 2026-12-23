@@ -1,5 +1,5 @@
 //! Zeigt Dateien an Nachrichten: Bilder als Vorschau, Videos und Aufnahmen zum
-//! Abspielen, alles andere zum Herunterladen.
+//! Abspielen, PDF und Texte zum Ansehen, alles andere zum Herunterladen.
 
 use std::sync::Arc;
 
@@ -17,6 +17,7 @@ use crate::{
     },
     browser::{ObjectUrl, blob},
     dialog::DialogFrame,
+    file_view::{ContentView, Source},
     format::megabytes,
     media::{audio_type, duration},
     rights::may,
@@ -58,13 +59,75 @@ pub fn AttachmentView(
         view! { <Media message number name size media_type is_video is_waiting /> }.into_any()
     } else {
         let size = megabytes(content.size as f64);
+        let preview = Preview::of(&name);
+        let view_button = preview
+            .filter(|preview| matches!(preview, Preview::Pdf | Preview::Text))
+            .map(|preview| {
+                let (name, size) = (name.clone(), content.size);
+                view! { <View message number name preview size is_waiting /> }
+            });
         view! {
             <div class="file">
                 <p><b>{name.as_str().to_owned()}</b><br /><span class="soft">{size}</span></p>
+                {view_button}
                 <Download message number name is_waiting />
             </div>
         }
         .into_any()
+    }
+}
+
+/// Öffnet ein PDF oder einen Text im selben Fenster wie Dateien aus einem Projekt.
+#[component]
+fn View(
+    message: Id,
+    number: usize,
+    name: FileName,
+    preview: Preview,
+    size: u64,
+    is_waiting: Signal<bool>,
+) -> impl IntoView {
+    let session = use_session();
+    let is_open = RwSignal::new(false);
+    let is_online = Memo::new(move |_| session.connection.get() == Connection::Online);
+    let name = StoredValue::new(name);
+    let shown_name = move || name.with_value(|name| name.as_str().to_owned());
+    let button = move || {
+        if is_waiting.get() {
+            None
+        } else if is_online.get() {
+            Some(
+                view! {
+                    <button
+                        type="button"
+                        class="button"
+                        aria-label=format!("Ansehen: {}", shown_name())
+                        on:click=move |_| is_open.set(true)
+                    >
+                        "Ansehen"
+                    </button>
+                }
+                .into_any(),
+            )
+        } else {
+            let text = "Ansehen geht nur mit Verbindung zum Server.";
+            Some(view! { <p class="soft">{text}</p> }.into_any())
+        }
+    };
+    view! {
+        {button}
+        <Show when=move || is_open.get()>
+            <ContentView
+                source=Source::Attachment { message, number }
+                name=shown_name()
+                preview=Some(preview)
+                size
+                is_ready=is_online
+                on_close=move |()| is_open.set(false)
+            >
+                <Download message number name=name.get_value() is_waiting />
+            </ContentView>
+        </Show>
     }
 }
 
