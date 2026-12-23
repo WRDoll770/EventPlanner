@@ -936,6 +936,7 @@ impl Shared {
             main_server: sync.status(),
             network: Arc::clone(&self.network),
             detour,
+            http: self.http.clone(),
             times: self.times,
             website: self.website.clone(),
             shares: sharing.shares.at_temp_server(),
