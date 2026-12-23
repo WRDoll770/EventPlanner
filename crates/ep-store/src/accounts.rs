@@ -646,6 +646,13 @@ pub fn read_name(row: &SqliteRow, column: &'static str) -> Result<AccountName, S
     AccountName::new(row.try_get(column)?).map_err(|_| StoreError::DamagedAccount { column })
 }
 
+pub fn read_token(row: &SqliteRow) -> Result<TokenHash, StoreError> {
+    let token: &[u8] = row.try_get("token_hash")?;
+    token.try_into().map_err(|_| StoreError::DamagedAccount {
+        column: "token_hash",
+    })
+}
+
 /// SQLite kennt nur Zahlen mit Vorzeichen. Der Rest liegt weit in der Zukunft.
 pub fn millis(time: WallTime) -> i64 {
     i64::try_from(time.as_unix_millis()).unwrap_or(i64::MAX)

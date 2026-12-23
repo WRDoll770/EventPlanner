@@ -257,6 +257,10 @@ pub struct SignedIn {
 }
 
 impl SignedIn {
+    pub const fn session(&self) -> &TokenHash {
+        &self.session
+    }
+
     /// Wer noch ein temporäres Passwort hat, kommt damit nicht weiter.
     async fn load(state: &AppState, session: TokenHash) -> Result<Self, ApiError> {
         let session = AnySession::load(state, session).await?;
@@ -270,6 +274,17 @@ impl SignedIn {
     pub async fn reload(&self, state: &AppState) -> Result<Self, ApiError> {
         Self::load(state, self.session).await
     }
+}
+
+/// Die Person zu einer gespeicherten Sitzung, sofern sie den Server jetzt benutzen
+/// darf. Anders als eine Anfrage verlängert das die Sitzung nicht.
+pub async fn person_of_session(state: &AppState, session: &TokenHash) -> Result<Person, ApiError> {
+    let now = now();
+    let session = AnySession::load_until(state, *session, now, now).await?;
+    if session.needs_new_password {
+        return Err(ApiError::NewPasswordNeeded);
+    }
+    Ok(session.signed_in.person)
 }
 
 /// Gehört die Anfrage zu einem Konto, das den Server benutzen darf?
@@ -295,9 +310,19 @@ struct AnySession {
 impl AnySession {
     async fn load(state: &AppState, session: TokenHash) -> Result<Self, ApiError> {
         let now = now();
+        Self::load_until(state, session, now, session_end(now)).await
+    }
+
+    /// Die Sitzung gilt danach mindestens bis `extend_to`.
+    async fn load_until(
+        state: &AppState,
+        session: TokenHash,
+        now: WallTime,
+        extend_to: WallTime,
+    ) -> Result<Self, ApiError> {
         let owner = state
             .store
-            .session(&session, now, session_end(now))
+            .session(&session, now, extend_to)
             .await?
             .ok_or(ApiError::NotSignedIn)?;
         let person = match &owner.source {
