@@ -128,6 +128,7 @@ fn Management() -> impl IntoView {
         <div class="tools">
             <a class="button" href=Route::LoginService.to_string()>"Anmeldung über Keycloak"</a>
             <a class="button" href=Route::Backups.to_string()>"Backups"</a>
+            <a class="button" href=Route::TempServer.to_string()>"Temporärer Server"</a>
         </div>
         {move || {
             people

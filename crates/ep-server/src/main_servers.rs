@@ -1,9 +1,12 @@
-//! Der zweite Hauptserver: verbinden, Zustand zeigen und auf Server 2 alles
-//! sperren, was nur Server 1 darf. Den Ablauf beschreibt
-//! `docs/ZWEITER-SERVER.md`.
+//! Der zweite Hauptserver: verbinden, Zustand zeigen, weiterleiten, einspringen und
+//! die Rollen ändern. Den Ablauf beschreibt `docs/ZWEITER-SERVER.md`.
 
 mod copier;
+mod deputy;
 mod fetcher;
+mod forward;
+mod gate;
+mod interim;
 mod link;
 mod pairing;
 mod receiver;
@@ -11,10 +14,9 @@ mod seal;
 
 use axum::{
     Json,
-    extract::{Request, State},
+    extract::State,
     http::{Method, StatusCode},
-    middleware::Next,
-    response::{IntoResponse, Response},
+    response::IntoResponse,
 };
 use ep_core::{Denied, Id, Role, ServerList, Term};
 use ep_store::{Store, StoreError};
@@ -31,14 +33,20 @@ use crate::{
 
 pub use copier::Copier;
 use copier::{CopyStatus, Link};
+pub use deputy::{Deputy, distribute, spawn, through_gate};
+pub use forward::FORWARDED_HOST;
+pub use gate::Gate;
 pub use link::LinkError;
 pub use receiver::Receiving;
+
+const SWAP: &str = "/api/main-servers/swap";
+const PROMOTE: &str = "/api/main-servers/promote";
 
 /// Unter dieser Kennung liegen angefangene Dateien vom anderen Hauptserver. Sie
 /// bleibt gleich, damit eine Übertragung nach einem Neustart weitergehen kann.
 const UPLOADS: Id = Id::from_u128(0x4576_656e_7450_6c61_6e6e_6572_5365_7232);
 
-pub fn endpoints() -> [Endpoint; 4] {
+pub fn endpoints() -> [Endpoint; 6] {
     [
         Endpoint::new(Method::GET, "/api/main-servers", show),
         Endpoint::new(Method::POST, "/api/main-servers/second", connect_second),
@@ -47,6 +55,8 @@ pub fn endpoints() -> [Endpoint; 4] {
             "/api/main-servers/second/reconnect",
             reconnect_second,
         ),
+        Endpoint::new(Method::POST, SWAP, swap),
+        Endpoint::new(Method::POST, PROMOTE, promote).also_while_standing_in(),
         Endpoint::new(Method::GET, peer::PATH, receiver::connect),
     ]
 }
@@ -65,11 +75,6 @@ async fn final_term_for(store: &Store, key: &SecretKey) -> Result<Option<Term>, 
     })
 }
 
-async fn is_first(state: &AppState, list: &ServerList) -> Result<bool, StoreError> {
-    let own_key = server_key(state).await?.public();
-    Ok(list.role_of(own_key.into()) == Some(Role::First))
-}
-
 /// Hat dieser Server gerade die Rolle von Server 2?
 pub async fn is_second(store: &Store) -> Result<bool, StoreError> {
     let Some(list) = store.server_list().await? else {
@@ -77,33 +82,6 @@ pub async fn is_second(store: &Store) -> Result<bool, StoreError> {
     };
     let own_key = device_key(store).await?.public();
     Ok(list.role_of(own_key.into()) != Some(Role::First))
-}
-
-/// Server 2 hält bisher nur eine Kopie. Was hier jemand änderte, würde die
-/// nächste Übertragung überschreiben. Deshalb lehnt er alles andere ab.
-/// Weiterleiten und Einspringen kommen mit #81.
-pub async fn only_on_first(
-    State(state): State<AppState>,
-    request: Request,
-    next: Next,
-) -> Response {
-    if ["/health", peer::PATH].contains(&request.uri().path()) {
-        return next.run(request).await;
-    }
-    match first_elsewhere(&state).await {
-        Ok(None) => next.run(request).await,
-        Ok(Some(address)) => ApiError::SecondServer(address).into_response(),
-        Err(error) => ApiError::from(error).into_response(),
-    }
-}
-
-/// Die Adresse von Server 1, wenn dieser hier es nicht ist.
-async fn first_elsewhere(state: &AppState) -> Result<Option<String>, StoreError> {
-    let Some(list) = state.store.server_list().await? else {
-        return Ok(None);
-    };
-    let is_first = is_first(state, &list).await?;
-    Ok((!is_first).then(|| list.first().address.clone()))
 }
 
 fn check_admin(signed_in: &SignedIn) -> Result<(), ApiError> {
@@ -119,6 +97,8 @@ struct MainServersInfo {
     /// Fehlt, solange es keinen zweiten Hauptserver gibt.
     first: Option<String>,
     second: Option<SecondInfo>,
+    /// Springt Server 2 gerade ein? Dann ist über seine Kopie nichts bekannt.
+    is_standing_in: bool,
 }
 
 #[derive(Serialize)]
@@ -151,6 +131,7 @@ async fn show(
     Ok(Json(MainServersInfo {
         first: list.map(|list| list.first().address.clone()),
         second,
+        is_standing_in: state.provisional_after.is_some(),
     }))
 }
 
@@ -223,7 +204,7 @@ async fn connect_second(
     )
     .await?;
     info!("Server 2 ist verbunden. Die Übertragung beginnt");
-    state.copier.wake();
+    state.copier.roles_changed();
     let info = second_info(&state, address).await?;
     Ok((StatusCode::CREATED, Json(info)))
 }
@@ -244,6 +225,24 @@ async fn reconnect_second(
     check_admin(&signed_in)?;
     let address = peer::normalize_address(&request.address)?;
     pairing::reconnect(&state, &address).await?;
-    state.copier.wake();
+    state.copier.roles_changed();
     Ok(Json(second_info(&state, address).await?))
+}
+
+/// Tauscht die Rollen. Geht nur auf Server 1 und nur, wenn Server 2 alles hat.
+async fn swap(State(state): State<AppState>, signed_in: SignedIn) -> Result<StatusCode, ApiError> {
+    check_admin(&signed_in)?;
+    state.deputy.swap(signed_in.person).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Macht Server 2 zu Server 1. Geht nur auf Server 2 und nur, wenn Server 1 nicht
+/// erreichbar ist.
+async fn promote(
+    State(state): State<AppState>,
+    signed_in: SignedIn,
+) -> Result<StatusCode, ApiError> {
+    check_admin(&signed_in)?;
+    state.deputy.promote(signed_in.person).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

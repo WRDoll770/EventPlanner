@@ -12,17 +12,15 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{
-    Accepted, ListComparison, MainServer, NotAccepted, Place, Role, Signature, compare_lists,
-};
-use ep_store::{ContentHash, FileStore, FileStoreError, Store, TableCopy};
+use ep_core::{Accepted, MainServer, NotAccepted, Place, Role, Signature, Term};
+use ep_store::{ContentHash, FileStore, FileStoreError, InterimAccounts, Store, TableCopy};
 use ep_sync::{
     DataState, Receipt, RefusalReceipt, Retry, SecretKey, Standing,
     client::device_key,
     limits,
     peer::{
-        FileHash, FileInfo, FirstMessage, Hex, PART, Part, PeerSender, Row, SecondFrame,
-        SecondMessage,
+        FileHash, FileInfo, FirstMessage, Hex, InterimEntry, PART, Part, PeerSender, Row,
+        SecondFrame, SecondMessage,
     },
 };
 use tokio::{
@@ -34,8 +32,9 @@ use tracing::{debug, error, info, warn};
 use super::{
     fetcher::Fetcher,
     final_term_for,
-    link::{Expected, Greeted, LinkError, greet, receive_frame, send_lists},
-    pairing::recover_lists,
+    interim::take_back,
+    link::{Expected, Greeted, LinkError, greet, receive_frame},
+    pairing::exchange_lists,
     seal::seal,
 };
 use crate::{
@@ -92,6 +91,11 @@ pub struct Copier {
     status: watch::Sender<CopyStatus>,
     /// Ändert sich, sobald Server 2 etwas zurückgebracht hat.
     returned: watch::Sender<()>,
+    /// Ändert sich mit der eigenen Rolle oder der Serverliste.
+    roles: watch::Sender<()>,
+    /// Hat der andere Hauptserver seit dem Start schon einmal geantwortet und seine
+    /// Serverliste genannt?
+    contacted: watch::Sender<bool>,
 }
 
 impl Copier {
@@ -103,12 +107,54 @@ impl Copier {
             wake: Notify::new(),
             status: watch::Sender::default(),
             returned: watch::Sender::default(),
+            roles: watch::Sender::default(),
+            contacted: watch::Sender::default(),
         })
     }
 
     /// Meldet sich, wenn es durch Server 2 neue Bestätigungen gibt.
     pub fn returned(&self) -> watch::Receiver<()> {
         self.returned.subscribe()
+    }
+
+    pub(super) fn roles(&self) -> watch::Receiver<()> {
+        self.roles.subscribe()
+    }
+
+    /// Muss nach jeder neuen Serverliste kommen.
+    pub(super) fn roles_changed(&self) {
+        self.roles.send_replace(());
+        self.wake();
+    }
+
+    /// Wartet, bis die Serverlisten beider Hauptserver einmal verglichen sind.
+    pub(super) async fn first_contact(&self) {
+        // Scheitert nur, wenn es diesen Wert nicht mehr gibt.
+        let _ = self
+            .contacted
+            .subscribe()
+            .wait_for(|is_done| *is_done)
+            .await;
+    }
+
+    /// Hat Server 2 auch alle Dateien, und holt Server 1 keine mehr von ihm?
+    pub(super) fn is_complete(&self) -> bool {
+        let CopyStatus { link, files, .. } = self.status();
+        matches!(link, Link::Online)
+            && files.are_compared
+            && files.missing == 0
+            && files.returning == 0
+    }
+
+    /// Wartet, bis Server 2 alles bis zu dieser Nummer und diesen Stand der Konten
+    /// gespeichert hat.
+    pub(super) async fn stored(&self, number: u64, rows: i64) {
+        let has_all = |status: &CopyStatus| {
+            matches!(status.link, Link::Online)
+                && status.stored >= Some(number)
+                && status.rows == Some(rows)
+        };
+        let _ = self.status.subscribe().wait_for(has_all).await;
     }
 
     pub(super) fn status(&self) -> CopyStatus {
@@ -129,12 +175,44 @@ impl Copier {
     }
 
     async fn run_forever(&self) {
+        let mut roles = self.roles();
         let mut retry = Retry::default();
         let mut last_problem = None;
+        // Diese Liste kennt Server 1 sicher.
+        let mut announced = None;
         loop {
-            let problem = match self.second_uninterrupted().await {
-                Ok(Some((key, second))) => self.copy(&key, &second, &mut retry).await,
-                Ok(None) => {
+            roles.mark_unchanged();
+            let is_done = |target: &Target| target.is_announcement && announced == target.term;
+            let problem = match self.target_uninterrupted().await {
+                Ok(Some(target)) if !is_done(&target) => {
+                    let result = tokio::select! {
+                        result = self.connect(&target, &mut retry) => result,
+                        _ = roles.changed() => {
+                            self.status.send_replace(CopyStatus::default());
+                            retry.reset();
+                            continue;
+                        }
+                    };
+                    match result {
+                        Ok(()) => {
+                            if target.is_announcement {
+                                announced = target.term;
+                            }
+                            self.status.send_replace(CopyStatus::default());
+                            retry.reset();
+                            continue;
+                        }
+                        Err(problem) if target.is_announcement => {
+                            debug!(
+                                "Server 1 kennt die Serverliste vielleicht noch nicht: {problem}"
+                            );
+                            self.pause(&mut retry).await;
+                            continue;
+                        }
+                        Err(problem) => problem,
+                    }
+                }
+                Ok(_) => {
                     self.wake.notified().await;
                     continue;
                 }
@@ -152,62 +230,62 @@ impl Copier {
             }
             last_problem = Some(text.clone());
             self.set_link(Link::Offline(text));
-            tokio::select! {
-                () = sleep(retry.next_pause(u32::from_ne_bytes(random_bytes()))) => {}
-                () = self.wake.notified() => {}
-            }
+            self.pause(&mut retry).await;
+        }
+    }
+
+    async fn pause(&self, retry: &mut Retry) {
+        tokio::select! {
+            () = sleep(retry.next_pause(u32::from_ne_bytes(random_bytes()))) => {}
+            () = self.wake.notified() => {}
         }
     }
 
     /// Fragt die Datenbank auch dann zu Ende, wenn der Server währenddessen
     /// endet. Sonst bliebe eine halb geöffnete Verbindung übrig, und SQLite
     /// räumte sein Journal nicht weg.
-    async fn second_uninterrupted(&self) -> Result<Option<(SecretKey, MainServer)>, LinkError> {
+    async fn target_uninterrupted(&self) -> Result<Option<Target>, LinkError> {
         let store = self.store.clone();
-        let question = tokio::spawn(async move { second(&store).await });
+        let question = tokio::spawn(async move { target(&store).await });
         // Scheitert nur, wenn der Server gerade endet.
         question.await.unwrap_or(Err(LinkError::Lost))
     }
 
-    /// Überträgt, bis die Verbindung endet, und liefert den Grund.
-    async fn copy(&self, key: &SecretKey, second: &MainServer, retry: &mut Retry) -> LinkError {
-        let greeted = match greet(&second.address, key, Expected::Key(second.key)).await {
-            Ok(greeted) => greeted,
-            Err(problem) => return problem,
-        };
+    /// Als Server 1 überträgt er, bis die Verbindung endet, und liefert den Grund.
+    /// Als Server 2 gleicht er nur die Serverlisten ab.
+    async fn connect(&self, target: &Target, retry: &mut Retry) -> Result<(), LinkError> {
+        let Target { key, other, .. } = target;
+        let mut greeted = greet(&other.address, key, Expected::Key(other.key)).await?;
+        let exchanged = exchange_lists(&self.store, key, &mut greeted).await;
+        if matches!(exchanged, Ok(()) | Err(LinkError::Replaced)) {
+            self.contacted.send_replace(true);
+        }
+        if matches!(exchanged, Err(LinkError::Replaced)) {
+            self.roles_changed();
+            return Ok(());
+        }
+        exchanged?;
+        if target.is_announcement {
+            return Ok(());
+        }
         let problem = self.transfer(key, greeted).await;
         // Meldet Server 2 jedes Mal denselben Fehler, werden die Pausen länger.
         if matches!(problem, LinkError::Lost) {
             retry.reset();
         }
-        problem
+        Err(problem)
     }
 
     async fn transfer(&self, key: &SecretKey, greeted: Greeted) -> LinkError {
         let Greeted {
             mut sender,
             mut receiver,
-            lists,
             last,
             data_state,
             sealing_key,
-            second,
+            ..
         } = greeted;
         let prepare = async {
-            let ours = self.store.server_lists().await?;
-            match compare_lists(&ours, &lists) {
-                ListComparison::Same => {}
-                ListComparison::TheirsIsOlder(known) => {
-                    let is_new = |term| known.is_none_or(|known| term > known);
-                    let missing = ours.into_iter().filter(|s| is_new(s.list.term()));
-                    send_lists(&mut sender, &mut receiver, missing.collect()).await?;
-                }
-                // Dieser Server hat ein Backup eingespielt.
-                ListComparison::TheirsIsNewer => {
-                    recover_lists(&self.store, key, second, &lists).await?;
-                }
-                ListComparison::Conflict(term) => return Err(LinkError::ListConflict(term)),
-            }
             let resumed = is_known_state(&self.store, last.as_ref(), data_state).await?;
             let data_state = DataState {
                 id: own_data_state(&self.store).await?,
@@ -268,16 +346,33 @@ impl Copier {
     }
 }
 
-/// Server 2, falls es ihn gibt und dieser Server Server 1 ist.
-async fn second(store: &Store) -> Result<Option<(SecretKey, MainServer)>, LinkError> {
+/// Mit wem sich dieser Server verbindet.
+struct Target {
+    key: SecretKey,
+    other: MainServer,
+    term: Option<Term>,
+    /// Dieser Server ist Server 2 und teilt Server 1 nur seine Serverliste mit. Nach
+    /// einem Tausch weiß der sonst nichts von seiner neuen Rolle.
+    is_announcement: bool,
+}
+
+async fn target(store: &Store) -> Result<Option<Target>, LinkError> {
     let Some(list) = store.server_list().await? else {
         return Ok(None);
     };
     let key = device_key(store).await?;
-    if list.role_of(key.public().into()) != Some(Role::First) {
-        return Ok(None);
-    }
-    Ok(list.second().map(|second| (key, second.clone())))
+    let is_announcement = list.role_of(key.public().into()) != Some(Role::First);
+    let other = if is_announcement {
+        Some(list.first())
+    } else {
+        list.second()
+    };
+    Ok(other.map(|other| Target {
+        key,
+        other: other.clone(),
+        term: Some(list.term()),
+        is_announcement,
+    }))
 }
 
 /// Eine Verbindung, über die gerade Daten laufen.
@@ -509,6 +604,9 @@ impl Transfer<'_> {
                 status.send_modify(|status| status.stored = Some(number));
             }
             SecondMessage::Returned { receipts } => self.readmit(receipts).await?,
+            SecondMessage::Interim { entries, accounts } => {
+                self.take_interim(&entries, accounts.as_ref()).await?;
+            }
             SecondMessage::RowsStored { revision } => {
                 status.send_modify(|status| status.rows = Some(revision));
             }
@@ -554,7 +652,7 @@ impl Transfer<'_> {
         let former = verify_former(store, self.key, receipts).await?;
         // Wer nicht mehr Server 1 ist, darf nichts endgültig bestätigen.
         let term = final_term_for(store, self.key).await?;
-        let term = term.ok_or(LinkError::NewerList)?;
+        let term = term.ok_or(LinkError::Lost)?;
         let sign = |accepted: &Accepted, signature: &Signature, place: Place| {
             Receipt::sign(self.key, Standing::Final, accepted, signature, place)
         };
@@ -577,6 +675,23 @@ impl Transfer<'_> {
         self.sender
             .send(&FirstMessage::ReturnsChecked { refusals, newest })
             .await?;
+        Ok(())
+    }
+
+    /// Übernimmt, was Server 2 angenommen hat, solange dieser Server weg war.
+    async fn take_interim(
+        &mut self,
+        entries: &[InterimEntry],
+        accounts: Option<&InterimAccounts>,
+    ) -> Result<(), LinkError> {
+        let Copier { store, oidc, .. } = self.copier;
+        // Wer nicht mehr Server 1 ist, darf nichts endgültig bestätigen.
+        let term = final_term_for(store, self.key).await?;
+        let term = term.ok_or(LinkError::Lost)?;
+        let (newest, revision) = take_back(store, oidc, self.key, term, entries, accounts).await?;
+        self.copier.returned.send_replace(());
+        let answer = FirstMessage::InterimStored { newest, revision };
+        self.sender.send(&answer).await?;
         Ok(())
     }
 

@@ -57,6 +57,7 @@ fn show(place: &Place, session: Session) -> bool {
         permissions,
         link,
         problem,
+        temp_server,
         ..
     } = place
     else {
@@ -68,6 +69,7 @@ fn show(place: &Place, session: Session) -> bool {
     session.server.set(server.clone());
     session.set_rights(*is_admin, session::read_codes(permissions));
     session.problem.set(problem.clone());
+    session.temp_server.set(temp_server.clone());
     session.connection.set(match link {
         Link::Connecting => Connection::Connecting,
         Link::Online => Connection::Online,

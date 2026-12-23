@@ -407,9 +407,9 @@ async fn first_server_fetches_a_newer_list_by_itself() {
 }
 
 /// Server 2 wurde befördert. Der alte Server 1 darf auch mit einem Backup nicht
-/// wieder zum Hauptserver werden, egal wie alt es ist.
+/// wieder zu Server 1 werden, egal wie alt es ist.
 #[tokio::test]
-async fn replaced_first_server_stays_rejected_with_any_backup() {
+async fn replaced_first_server_never_leads_again_with_any_backup() {
     for is_paired in [false, true] {
         let mut first = Server::start(EDIT).await;
         let second = Server::start_empty().await;
@@ -438,10 +438,19 @@ async fn replaced_first_server_stays_rejected_with_any_backup() {
         add_list(&second, &[&second], term, true).await;
 
         first.restore(&backup).await;
-        let list = first.store.server_list().await.unwrap();
+        if is_paired {
+            // Er kennt Server 2 noch und erfährt von ihm, dass er abgelöst ist.
+            eventually("der alte Server 1 übernimmt die neue Liste", async || {
+                let list = first.store.server_list().await.unwrap()?;
+                (list.term() == term).then_some(())
+            })
+            .await;
+            assert_eq!(first.store.last_number().await.unwrap(), 1);
+            continue;
+        }
         let (status, body) = reconnect(&first, &line).await;
-        assert_eq!(status, if is_paired { 409 } else { 502 }, "{body}");
-        assert_eq!(first.store.server_list().await.unwrap(), list);
+        assert_eq!(status, 502, "{body}");
+        assert_eq!(first.store.server_list().await.unwrap(), None);
         // Das Gerät kennt die Beförderung von Server 2.
         let key = device_key(&first.store).await.unwrap().public();
         let known = MainServer {

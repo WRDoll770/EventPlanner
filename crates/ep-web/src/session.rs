@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use ep_core::{Id, Permission, PermissionSet};
-use ep_web_store::is_desktop_app;
+use ep_web_store::{app::TempServer, is_desktop_app};
 use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
@@ -84,6 +84,8 @@ pub struct Session {
     pub server: RwSignal<String>,
     /// Woran der Abgleich scheitert, falls die Person davon wissen muss.
     pub problem: RwSignal<Option<String>>,
+    /// Nur in der Desktop-App. Im Browser bleibt es beim Hauptserver.
+    pub temp_server: RwSignal<TempServer>,
     /// Nur bei Admins und erst, wenn der Server geantwortet hat.
     pub backups: RwSignal<Option<BackupReport>>,
 }
@@ -113,6 +115,7 @@ impl Session {
             permissions: RwSignal::new(remembered_permissions()),
             account: StoredValue::new(account),
             problem: RwSignal::new(None),
+            temp_server: RwSignal::new(TempServer::default()),
             backups: RwSignal::new(None),
         }
     }

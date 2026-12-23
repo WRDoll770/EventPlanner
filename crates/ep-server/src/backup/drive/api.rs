@@ -38,8 +38,8 @@ pub fn endpoints() -> Vec<Endpoint> {
     vec![
         Endpoint::new(Method::GET, "/api/backups/drive", show),
         Endpoint::new(Method::PUT, "/api/backups/drive/client", save_client),
-        Endpoint::new(Method::GET, "/api/backups/drive/connect", connect),
-        Endpoint::new(Method::GET, CALLBACK_PATH, finish_connecting),
+        Endpoint::new(Method::GET, "/api/backups/drive/connect", connect).only_on_first(),
+        Endpoint::new(Method::GET, CALLBACK_PATH, finish_connecting).only_on_first(),
         Endpoint::new(Method::PUT, "/api/backups/drive/plan", save_plan),
         Endpoint::new(Method::PUT, "/api/backups/drive/paused", set_paused),
         Endpoint::new(Method::POST, "/api/backups/drive/upload", upload_now),
