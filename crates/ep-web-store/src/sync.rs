@@ -28,7 +28,10 @@ use web_sys::IdbTransaction;
 use crate::{
     StoreError, WebStore,
     database::{self, CHANGES, DECISIONS, SETTINGS},
-    store::{ABSENT, AUTHOR, KEY, MAY_RESOLVE, NAMES, device_id, put_setting, read_rows, setting},
+    store::{
+        ABSENT, AUTHOR, KEY, MAY_RESOLVE, NAMES, RESOLVES_IN, device_id, put_setting, read_rows,
+        setting,
+    },
 };
 
 /// Der Hauptserver, dem dieser Browser vertraut.
@@ -159,11 +162,13 @@ impl WebStore {
     pub async fn save_people(
         &self,
         may_resolve: bool,
+        resolves_in: &BTreeMap<String, bool>,
         names: &BTreeMap<Id, String>,
         absent: &BTreeMap<Id, Absence>,
     ) -> Result<bool, StoreError> {
         let settings = [
             (MAY_RESOLVE, may_resolve.to_string()),
+            (RESOLVES_IN, to_json(resolves_in)),
             (NAMES, people_text(names)),
             (ABSENT, people_text(absent)),
         ];

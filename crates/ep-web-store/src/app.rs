@@ -343,6 +343,11 @@ fn snapshot(answer: Answer) -> Result<Snapshot, StoreError> {
     let account = Account {
         id: Some(id(&answer.author)?),
         may_resolve: answer.may_resolve,
+        resolves_in: answer
+            .resolves_in
+            .iter()
+            .map(|(project, resolves)| Ok((id(project)?, *resolves)))
+            .collect::<Result<_, StoreError>>()?,
         names,
         absent,
     };

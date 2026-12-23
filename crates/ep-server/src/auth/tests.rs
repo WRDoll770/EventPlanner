@@ -393,6 +393,20 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
             "code": "",
             "own_address": "http://127.0.0.1:8080",
         }),
+        "/api/projects/{project}/access" | "/api/projects/{project}/access/people/{account}" => {
+            Value::Null
+        }
+        "/api/projects/{project}/access/roles" | "/api/projects/{project}/access/roles/{role}" => {
+            json!({ "name": format!("Neu {number}") })
+        }
+        "/api/projects/{project}/access/roles/{role}/permission"
+        | "/api/projects/{project}/access/people/{account}/permission" => {
+            json!({ "permission": "edit_projects", "enabled": true })
+        }
+        "/api/projects/{project}/access/people/{account}/role" => {
+            json!({ "role": files::ROLE.to_string() })
+        }
+        "/api/projects/{project}/access/people/{account}/owner" => json!({ "enabled": true }),
         "/api/main-servers/second/reconnect" => json!({ "address": "http://127.0.0.1:9" }),
         _ => panic!("Bitte hier eine gültige Anfrage für {path} ergänzen"),
     }
@@ -440,6 +454,7 @@ async fn no_endpoint_makes_an_admin() {
     };
     assert!(store.create_local_login(&robin).await.unwrap());
     server.add_files().await;
+    server.add_roles(kim.id).await;
     let server_key = device_key(&server.store).await.unwrap().public();
 
     let mut number = 0;
@@ -485,9 +500,22 @@ async fn no_endpoint_makes_an_admin() {
                         object.insert((*key).to_owned(), value.clone());
                     }
                     let method = Method::from_bytes(method.as_bytes()).unwrap();
+                    let account = if path.contains("/access/") {
+                        alex.id
+                    } else {
+                        robin.id
+                    };
+                    // Eine der beiden Rollen wird dabei gelöscht.
+                    let role = if path.ends_with("{role}") {
+                        files::DELETED_ROLE
+                    } else {
+                        files::ROLE
+                    };
                     let address = path
+                        .replace("{project}", &files::PROJECT.to_string())
+                        .replace("{role}", &role.to_string())
                         .replace("{user}", "kalender-test")
-                        .replace("{account}", &robin.id.to_string())
+                        .replace("{account}", &account.to_string())
                         .replace("{*path}", &format!("{}/", kim.id));
                     let answer = server.call(method, &address, &cookie, body).await;
                     has_succeeded |= answer.status.is_success();

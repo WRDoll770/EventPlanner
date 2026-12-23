@@ -18,7 +18,7 @@ use crate::{
     dialog::DialogFrame,
     form::{Field, described, focus, is_unreadable},
     labels::{present_people, time_text},
-    rights::may,
+    rights::may_in,
     session::{Connection, use_session},
     state::app_state,
 };
@@ -158,7 +158,7 @@ pub fn AccessDialog(node: FileNode) -> impl IntoView {
                     }
                         .into_any(),
                     (true, true, true) => view! {
-                        <WriteHint />
+                        <WriteHint project=access.entry.project />
                         <PeopleSection access />
                         <LinkSection access form />
                     }
@@ -176,8 +176,8 @@ pub fn AccessDialog(node: FileNode) -> impl IntoView {
 
 /// Sagt, warum sich hier nichts ändern lässt.
 #[component]
-fn WriteHint() -> impl IntoView {
-    let may_write = may(Permission::WriteFiles);
+fn WriteHint(project: Id) -> impl IntoView {
+    let may_write = may_in(project, Permission::WriteFiles);
     view! {
         <Show when=move || !may_write.get()>
             <p class="rights-hint">
@@ -448,7 +448,10 @@ fn LinkSection(access: Access, form: LinkForm) -> impl IntoView {
     });
     let may_change =
         Memo::new(move |_| (access.links.read().as_ref()).is_some_and(|links| links.may_change));
-    let (may_write, may_download) = (may(Permission::WriteFiles), may(Permission::DownloadFiles));
+    let (may_write, may_download) = (
+        may_in(access.entry.project, Permission::WriteFiles),
+        may_in(access.entry.project, Permission::DownloadFiles),
+    );
     let on_submit = move |event: ev::SubmitEvent| {
         event.prevent_default();
         let Some(end) = form.check() else {

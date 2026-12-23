@@ -92,7 +92,10 @@ async fn accept(server: &Store, entries: &[Entry]) -> Vec<Result<Confirmation, N
         promotions: 1,
         revision: 2,
     };
-    server.accept(&signed, term, &judge, &sign).await.unwrap()
+    server
+        .accept(&signed, term, &judge, &|_| false, &sign)
+        .await
+        .unwrap()
 }
 
 async fn confirmed(server: &Store, entries: &[Entry]) -> Vec<Confirmation> {
@@ -377,7 +380,10 @@ async fn former_confirmations_bring_entries_back_unchanged() {
     for _ in 0..2 {
         // Auch doppelt darf etwas zurückkommen.
         let term = Term::default();
-        let outcomes = restored.readmit(&missing, term, &sign).await.unwrap();
+        let outcomes = restored
+            .readmit(&missing, term, &|_| false, &sign)
+            .await
+            .unwrap();
         let again: Vec<_> = outcomes.into_iter().map(Result::unwrap).collect();
         device.confirm(&again).await.unwrap();
         assert_eq!(restored.last_number().await.unwrap(), 4);
@@ -486,7 +492,9 @@ async fn writers_get_their_turn_in_order() {
             let sign = |_: &Accepted, _: &Signature, _: Place| Signature::from_bytes([1]);
             let entry = Entry::Change(change(id, id as u64));
             let signed = [(entry, Signature::from_bytes([1]))];
-            let accepted = store.accept(&signed, Term::default(), &slow, &sign).await;
+            let accepted = store
+                .accept(&signed, Term::default(), &slow, &|_| false, &sign)
+                .await;
             accepted.unwrap().remove(0).unwrap().place.number
         }));
         // Damit feststeht, wer zuerst da war.
