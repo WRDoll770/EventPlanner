@@ -1,15 +1,15 @@
 // Klicktests für die Dateien im Projekt mit dem echten Server.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { assertFitsPhone, button, createAccount, createProject, grant, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { assertFitsPhone, button, createAccount, createProject, grant, nav, openProject, openVersionChoice, scenario, serveApp, setUp, signIn } from "./browser.mjs";
 
 const PART = 1024 * 1024;
 const LONG = "Ein ziemlich langer Name für einen Ordner mit Plänen";
 const PHONE = { width: 390, height: 844 };
 const allSent = (page) => page.getByText("Alles ist auf dem Server").waitFor();
 const file = (name, content) => ({ name, mimeType: "application/octet-stream", buffer: Buffer.from(content) });
-const pick = (page, files, name = "Dateien hochladen") =>
-  page.locator(`input[type=file][aria-label="${name}"]`).setInputFiles(files);
+const pick = (page, files) =>
+  page.locator('input[type=file][aria-label="Dateien hochladen"]').setInputFiles(files);
 const entry = (page, name) => page.locator(".rows > li").filter({ has: page.getByText(name, { exact: true }) });
 const uploads = (page) => page.getByRole("list", { name: "Hochladen" }).getByRole("listitem");
 const place = (page, name) => page.getByRole("heading", { level: 2, name, exact: true }).waitFor();
@@ -137,7 +137,7 @@ scenario("Gleicher Name: neue Fassung oder beide behalten", async (tools) => {
   // Eine Fassung darf anders heißen, die Datei behält ihren Namen.
   await pick(page, [file("Ton.txt", "a")]);
   await entry(page, "Ton.txt").waitFor();
-  await pick(page, file("Ton neu.txt", "neuer Ton"), "Neue Fassung: Ton.txt");
+  await (await openVersionChoice(page, "Ton.txt")).setFiles(file("Ton neu.txt", "neuer Ton"));
   await entry(page, "Ton.txt").getByText("9 Bytes").waitFor();
   await allSent(page);
   assert.equal((await download(page, "Ton.txt")).toString(), "neuer Ton");
@@ -160,7 +160,7 @@ scenario("Herunterladen wartet, bis der Server die neue Fassung kennt", async (t
   assert.equal((await download(page, "Plan.txt")).toString(), "eins");
 
   held = [];
-  await pick(page, file("Plan.txt", "zweite"), "Neue Fassung: Plan.txt");
+  await (await openVersionChoice(page, "Plan.txt")).setFiles(file("Plan.txt", "zweite"));
   const row = entry(page, "Plan.txt");
   await row.getByText("6 Bytes").waitFor();
   await row.getByText("Herunterladen geht, sobald diese Fassung beim Server ist.").waitFor();
@@ -194,9 +194,9 @@ scenario("Hat jemand anderes eine neue Fassung hochgeladen, geht keine verloren"
     await held;
     await route.continue();
   });
-  await pick(page, file("Plan.txt", "von hier"), "Neue Fassung: Plan.txt");
+  await (await openVersionChoice(page, "Plan.txt")).setFiles(file("Plan.txt", "von hier"));
   await uploads(page).getByText("0 Bytes von 8 Bytes").waitFor();
-  await pick(other, file("Plan.txt", "von dort drüben"), "Neue Fassung: Plan.txt");
+  await (await openVersionChoice(other, "Plan.txt")).setFiles(file("Plan.txt", "von dort drüben"));
   await entry(page, "Plan.txt").getByText("16 Bytes").waitFor();
   release();
   await uploads(page).getByText("Inzwischen hat jemand anderes eine neue Fassung hochgeladen.").waitFor();
@@ -204,6 +204,34 @@ scenario("Hat jemand anderes eine neue Fassung hochgeladen, geht keine verloren"
   await entry(page, "Plan.txt").nth(1).waitFor();
   await entry(page, "Plan.txt").filter({ hasText: "16 Bytes" }).waitFor();
   await entry(page, "Plan.txt").filter({ hasText: "8 Bytes" }).waitFor();
+}, { serve: serveApp });
+
+scenario("Ändert sich die Liste bei offener Dateiauswahl, geht die gewählte Fassung nicht verloren", async (tools) => {
+  const page = await start(tools);
+  await pick(page, [file("Plan.txt", "eins"), file("Ton.txt", "a")]);
+  await entry(page, "Ton.txt").waitFor();
+  await allSent(page);
+  const other = await (await tools.anotherBrowser()).open();
+  await signIn(other, "Kim");
+  await openFiles(other);
+
+  // Jemand ändert eine andere Datei. Der Knopf behält dabei den Tastaturfokus.
+  let choice = await openVersionChoice(page, "Plan.txt");
+  await (await openVersionChoice(other, "Ton.txt")).setFiles(file("Ton.txt", "neuer Ton"));
+  await entry(page, "Ton.txt").getByText("9 Bytes").waitFor();
+  const focused = await page.evaluate(() => document.activeElement.getAttribute("aria-label"));
+  assert.equal(focused, "Neue Fassung: Plan.txt");
+  await choice.setFiles(file("Plan.txt", "zweite"));
+  await entry(page, "Plan.txt").getByText("6 Bytes").waitFor();
+  await allSent(page);
+  await entry(other, "Plan.txt").getByText("6 Bytes").waitFor();
+
+  // Jemand ändert dieselbe Datei. Dann entscheidet die Person, was gelten soll.
+  choice = await openVersionChoice(page, "Plan.txt");
+  await (await openVersionChoice(other, "Plan.txt")).setFiles(file("Plan.txt", "von dort drüben"));
+  await entry(page, "Plan.txt").getByText("16 Bytes").waitFor();
+  await choice.setFiles(file("Plan.txt", "von hier"));
+  await uploads(page).getByText("Inzwischen hat jemand anderes eine neue Fassung hochgeladen.").waitFor();
 }, { serve: serveApp });
 
 scenario("Ordner anlegen, umbenennen, verschieben und löschen, nur mit der Tastatur", async (tools) => {
