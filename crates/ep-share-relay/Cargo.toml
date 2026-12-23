@@ -11,7 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-axum = { version = "0.8.9", default-features = false, features = ["form", "http1", "tokio"] }
+axum = { version = "0.8.9", default-features = false, features = ["form", "http1", "query", "tokio"] }
 ep-core = { path = "../ep-core" }
 ep-sync = { path = "../ep-sync" }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }

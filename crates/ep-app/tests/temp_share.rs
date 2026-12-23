@@ -497,6 +497,27 @@ async fn directly_only_the_page_and_the_file_are_reachable() {
 }
 
 #[tokio::test]
+async fn directly_a_preview_is_shown_and_is_no_download() {
+    let folder = TempDir::new().unwrap();
+    let server = TestServer::start(folder.path(), None).await;
+    let app = App::start(&server.address, &server.code).await;
+    let link = app.share(app.file("Patch.csv", b"Front;1"), None, HOUR);
+    let link = link.await;
+    let page = format!("{}{}", app.direct().await, link.path());
+
+    let text = reqwest::get(&page).await.unwrap().text().await.unwrap();
+    let source = format!("{}/0?show=true", link.path());
+    assert!(text.contains(&source), "{text}");
+    let shown = reqwest::get(format!("{page}/0?show=true")).await.unwrap();
+    assert_eq!(shown.status(), StatusCode::OK);
+    let disposition = shown.headers()[CONTENT_DISPOSITION].to_str().unwrap();
+    assert!(disposition.starts_with("inline;"), "{disposition}");
+    assert_eq!(shown.text().await.unwrap(), "Front;1");
+    let now = app.backend.shares(0).await.unwrap();
+    assert!(now.shares.get(link).unwrap().downloads.is_empty());
+}
+
+#[tokio::test]
 async fn ending_a_share_closes_the_direct_port() {
     let folder = TempDir::new().unwrap();
     let server = TestServer::start(folder.path(), None).await;

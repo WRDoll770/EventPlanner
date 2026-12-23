@@ -26,6 +26,7 @@ use crate::{
         self, Copier, Deputy, Gate, ListedWebsite, Receiving, answer_preflight, distribute,
         is_preflight, through_gate,
     },
+    push::{self, Push, PushServices},
     sync::{self, SyncState},
     temp_server,
     temp_share::{self, TempShares},
@@ -45,6 +46,7 @@ pub struct AppState {
     pub backups: Arc<BackupStatus>,
     pub uploads: Arc<Uploads>,
     pub temp_shares: Arc<TempShares>,
+    pub push: Arc<Push>,
     pub deputy: Arc<Deputy>,
     /// Wer etwas speichern will, muss hier hindurch.
     pub gate: Arc<Gate>,
@@ -123,6 +125,7 @@ pub fn endpoints() -> Vec<Endpoint> {
     endpoints.extend(backup::drive_endpoints());
     endpoints.push(version::endpoint());
     endpoints.push(chat_state::endpoint());
+    endpoints.extend(push::endpoints());
     endpoints.extend(temp_share::endpoints());
     endpoints
 }
@@ -138,6 +141,7 @@ pub fn router(
     oidc: Arc<OidcSettings>,
     copier: Arc<Copier>,
     backups: Arc<BackupStatus>,
+    push_services: PushServices,
 ) -> Router {
     let (deputy, orders) = Deputy::new();
     let state = AppState {
@@ -149,6 +153,7 @@ pub fn router(
         backups,
         uploads: Arc::default(),
         temp_shares: Arc::default(),
+        push: Arc::new(Push::new(push_services)),
         deputy,
         gate: Arc::new(Gate::open()),
         provisional_after: None,

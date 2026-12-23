@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{Area, AttachmentPurpose, Id, ObjectRef, StockItem, SwitchTimes, WallTime};
+use ep_core::{Area, AttachmentPurpose, Id, ObjectRef, Preview, StockItem, SwitchTimes, WallTime};
 use ep_json::{
     Answer, DecideRequest, DeviceDecision, Link, Overview, Place, ServerAnswer, ServerRequest,
     WriteRequest, decode_decision,
@@ -37,6 +37,8 @@ use crate::{
 };
 
 const DATABASE: &str = "event-planner.db";
+/// So große Dateien zeigt die Oberfläche höchstens.
+const LARGEST_SHOWN: usize = Preview::Pdf.largest() as usize;
 /// So oft fragt die App nach Rechten und Namen.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 /// Beim Verbinden fragt der Server bei Keycloak nach, ob sich Rollen geändert haben.
@@ -255,7 +257,7 @@ impl Backend {
         let http = &self.0.http;
         let show = AttachmentPurpose::Show;
         let response = http.attachment(&address, &session, message, number, show);
-        read_content(response.await?).await
+        read_content(response.await?, LARGEST_SHOWN).await
     }
 
     /// Speichert eine Datei an einer Chat-Nachricht in `folder` und liefert ihren

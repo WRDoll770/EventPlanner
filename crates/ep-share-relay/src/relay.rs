@@ -18,7 +18,7 @@ use ep_core::{
 use ep_sync::temp_share::{
     DownloadResult, Link, OfferedFile, PartHeader, ReadProblem, Refusal, ServerMessage, limits,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::{Owner, now};
@@ -62,6 +62,8 @@ struct Share<O> {
     /// `None`, solange das Gerät getrennt ist.
     device: Option<ToDevice>,
     downloads: usize,
+    /// Alle Tempshares eines Kontos teilen sich diese Plätze.
+    previews: Arc<Semaphore>,
     ended: CancellationToken,
 }
 
@@ -250,6 +252,11 @@ impl<O: Owner> Relay<O> {
         if state.of_account(&device.owner).count() >= limits::SHARES {
             return Err(Refusal::TooMany);
         }
+        let previews = state.of_account(&device.owner).next();
+        let previews = previews.map_or_else(
+            || Arc::new(Semaphore::new(limits::PREVIEWS)),
+            |share| Arc::clone(&share.previews),
+        );
         let Entry::Vacant(place) = state.shares.entry(link) else {
             // Dasselbe Gerät hat ihn gleichzeitig über zwei Verbindungen gemeldet.
             return Err(Refusal::BadOffer);
@@ -269,6 +276,7 @@ impl<O: Owner> Relay<O> {
             connection: device.connection,
             device: Some(device.sender.clone()),
             downloads: 0,
+            previews,
             ended: CancellationToken::new(),
         });
         Ok(share.remaining(now()))
@@ -415,12 +423,23 @@ impl<O: Owner> Relay<O> {
         }
     }
 
-    /// Prüft, ob gerade ein Download beginnen darf, und hält einen Platz frei.
+    /// Die Plätze für Vorschauen, oder `None`, wenn es den Link nicht gibt.
+    pub fn previews(&self, link: Link) -> Option<Arc<Semaphore>> {
+        let state = self.state();
+        state
+            .shares
+            .get(&link)
+            .map(|share| Arc::clone(&share.previews))
+    }
+
+    /// Prüft, ob gerade ein Download beginnen darf, und hält einen Platz frei. Eine
+    /// Vorschau bringt ihren Platz aus [`Self::previews`] mit.
     pub fn reserve(
         self: &Arc<Self>,
         link: Link,
         file: usize,
         password: PasswordCheck,
+        preview: Option<OwnedSemaphorePermit>,
     ) -> Result<Slot<O>, NotAvailable> {
         let mut state = self.state();
         let share = state.shares.get(&link).ok_or(NotAvailable::NotFound)?;
@@ -436,17 +455,20 @@ impl<O: Owner> Relay<O> {
             .of_account(&share.owner)
             .map(|share| share.downloads)
             .sum();
-        if running >= limits::DOWNLOADS {
+        if preview.is_none() && running >= limits::DOWNLOADS {
             return Err(NotAvailable::TooManyDownloads);
         }
         let number = state.next_number();
         let share = state.shares.get_mut(&link).ok_or(NotAvailable::NotFound)?;
-        share.downloads += 1;
+        if preview.is_none() {
+            share.downloads += 1;
+        }
         Ok(Slot {
             relay: Arc::clone(self),
             link,
             file,
             number,
+            preview,
             rules: Arc::clone(&share.rules),
             ended: share.ended.clone(),
             has_started: false,
@@ -474,6 +496,8 @@ pub struct Slot<O: Owner> {
     link: Link,
     file: usize,
     number: u64,
+    /// Ohne den Platz einer Vorschau ist es ein Download.
+    preview: Option<OwnedSemaphorePermit>,
     rules: Arc<Mutex<TempShare>>,
     ended: CancellationToken,
     has_started: bool,
@@ -498,8 +522,16 @@ impl<O: Owner> Slot<O> {
             })
     }
 
-    /// Meldet dem Gerät, dass jemand lädt.
+    pub const fn is_preview(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    /// Meldet dem Gerät, dass jemand lädt. Von Vorschauen erfährt es nichts, sonst
+    /// sähe jeder Blick auf die Seite wie ein Download aus.
     pub fn announce(&mut self, range: ByteRange) {
+        if self.is_preview() {
+            return;
+        }
         self.has_started = true;
         self.tell(ServerMessage::DownloadStarted {
             download: self.number,
@@ -524,6 +556,9 @@ impl<O: Owner> Slot<O> {
     }
 
     pub fn report_progress(&self, position: u64) {
+        if !self.has_started {
+            return;
+        }
         self.tell(ServerMessage::DownloadProgress {
             download: self.number,
             position,
@@ -577,7 +612,9 @@ impl<O: Owner> Drop for Slot<O> {
         let Some(share) = share.filter(|share| Arc::ptr_eq(&share.rules, &self.rules)) else {
             return;
         };
-        share.downloads -= 1;
+        if !self.is_preview() {
+            share.downloads -= 1;
+        }
         if self.has_started {
             share.tell(ServerMessage::DownloadEnded {
                 download: self.number,
