@@ -28,6 +28,7 @@ mod dialog;
 mod dmx;
 mod emoji;
 mod field_history;
+mod file_conflict;
 mod file_view;
 mod files;
 mod form;

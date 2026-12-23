@@ -124,7 +124,8 @@ impl Http {
         self.content(server, session, &path).await
     }
 
-    /// Beginnt, eine Datei aus einem Projekt zu laden.
+    /// Beginnt, eine Datei aus einem Projekt zu laden. Ohne `version` ist es die
+    /// Fassung, die gerade gilt.
     pub async fn file(
         &self,
         server: &str,

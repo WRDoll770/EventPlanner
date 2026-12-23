@@ -29,6 +29,8 @@ pub enum Route {
     DirectChat(Id),
     /// Widersprüche, über die jemand entscheiden muss.
     Conflicts,
+    /// Die Fassungen einer Datei, über die jemand entscheiden muss: Projekt und Datei.
+    FileConflict(Id, Id),
     /// Alles, was sich wiederherstellen lässt.
     Deleted,
     /// Dateien kurz weitergeben.
@@ -89,6 +91,13 @@ impl Route {
                     None => Self::Unknown,
                 },
             },
+            Some(("konflikte", file)) => match file.split_once('/') {
+                Some((project, file)) => match (project.parse(), file.parse()) {
+                    (Ok(project), Ok(file)) => Self::FileConflict(project, file),
+                    _ => Self::Unknown,
+                },
+                None => Self::Unknown,
+            },
             Some(("material", id)) => id.parse().map_or(Self::Unknown, Self::StockItem),
             Some(("chat", id)) => id.parse().map_or(Self::Unknown, Self::DirectChat),
             Some(("wiki", rest)) => match rest.split_once('/') {
@@ -122,6 +131,7 @@ impl fmt::Display for Route {
             Self::Files(id, Some(folder)) => write!(f, "#/projekte/{id}/dateien/{folder}"),
             Self::DirectChat(id) => write!(f, "#/chat/{id}"),
             Self::Conflicts => f.write_str("#/konflikte"),
+            Self::FileConflict(project, file) => write!(f, "#/konflikte/{project}/{file}"),
             Self::Deleted => f.write_str("#/geloeschtes"),
             Self::Share => f.write_str("#/teilen"),
             Self::Receive => f.write_str("#/empfangen"),
@@ -161,6 +171,7 @@ mod tests {
             Route::Files(id, Some(Id::from_u128(8))),
             Route::DirectChat(id),
             Route::Conflicts,
+            Route::FileConflict(id, Id::from_u128(8)),
             Route::Deleted,
             Route::Share,
             Route::Receive,
@@ -186,6 +197,8 @@ mod tests {
             "#/projekte/7/8",
             "#/material/7",
             "#/wiki/7",
+            "#/konflikte/7",
+            "#/konflikte/00000000000000000000000000000007/8",
             "#/wiki/00000000000000000000000000000007/x",
         ] {
             assert_eq!(Route::parse(wrong), Route::Unknown, "{wrong}");

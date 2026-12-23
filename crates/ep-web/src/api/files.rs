@@ -7,6 +7,8 @@ use js_sys::{ArrayBuffer, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
+use crate::browser::time_zone;
+
 use super::{ApiError, accept, fetch, field, read_answer, read_json, send};
 use crate::servers;
 
@@ -93,14 +95,25 @@ fn read_progress(answer: &JsValue) -> Result<Progress, ApiError> {
     progress.ok_or(ApiError::Unreachable)
 }
 
-/// Hier lädt der Browser eine Datei aus einem Projekt herunter. Gilt nur, solange die
-/// Seite mit demselben Hauptserver arbeitet.
-pub fn file_url(file: ObjectRef) -> String {
-    servers::url(servers::current().as_deref(), &file_path(file))
+fn file_path(file: ObjectRef, version: Option<Id>) -> String {
+    let ObjectRef { project, object } = file;
+    let path = format!("api/files/content?project={project}&entry={object}");
+    match version {
+        // Mit der Zeitzone steht im Dateinamen dieselbe Uhrzeit wie auf der Seite.
+        Some(version) => {
+            let zone = js_sys::encode_uri_component(&time_zone());
+            format!("{path}&version={version}&zone={zone}")
+        }
+        None => path,
+    }
 }
 
-fn file_path(ObjectRef { project, object }: ObjectRef) -> String {
-    format!("api/files/content?project={project}&entry={object}")
+/// Hier lädt der Browser eine Datei aus einem Projekt herunter. Ohne `version` ist es
+/// die Fassung, die gerade gilt. Die Adresse stimmt nur, solange die Seite mit
+/// demselben Hauptserver arbeitet.
+pub fn file_url(file: ObjectRef, version: Option<Id>) -> String {
+    let path = file_path(file, version);
+    servers::url(servers::current().as_deref(), &path)
 }
 
 fn attachment_path(message: Id, number: usize) -> String {
@@ -130,7 +143,7 @@ pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, ApiEr
 /// Hier spielt der Browser eine Datei aus einem Projekt ab und lädt nur die Teile, die
 /// er braucht. Sonst wie [`file_url`].
 pub fn file_media_url(file: ObjectRef) -> String {
-    format!("{}&show=true", file_url(file))
+    format!("{}&show=true", file_url(file, None))
 }
 
 /// Der ganze Inhalt einer Datei aus einem Projekt, um sie hier zu zeigen. `version`
@@ -139,11 +152,7 @@ pub async fn file_content(file: ObjectRef, version: Option<Id>) -> Result<ArrayB
     if is_desktop_app() {
         return from_app(app::file_content(file, version).await);
     }
-    let mut path = file_path(file);
-    if let Some(version) = version {
-        path += &format!("&version={version}");
-    }
-    to_show(&path).await
+    to_show(&file_path(file, version)).await
 }
 
 fn from_app(content: Result<ArrayBuffer, StoreError>) -> Result<ArrayBuffer, ApiError> {

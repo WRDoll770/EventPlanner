@@ -22,17 +22,8 @@ pub fn version_name(name: &str, author: Option<&str>, time: WallTime, zone: &Tim
         .chars()
         .map(|c| if matches!(c, '/' | '\\') { '_' } else { c })
         .collect();
-    let addition = format!(" ({author}, {})", written_time(time, zone));
-    // Ein Punkt am Anfang gehört zum Namen und trennt keine Endung ab.
-    let (stem, ending) = match name.rfind('.') {
-        Some(dot) if dot > 0 => name.split_at(dot),
-        _ => (name, ""),
-    };
     // Zu lange Namen kürzt sonst der Browser, und dann fehlt womöglich die Endung.
-    let room = FileName::MAX_BYTES.saturating_sub(addition.len());
-    let ending = &ending[..ending.floor_char_boundary(room)];
-    let stem = &stem[..stem.floor_char_boundary(room - ending.len())];
-    format!("{stem}{addition}{ending}")
+    FileName::with_addition(name, &format!("{author}, {}", written_time(time, zone)))
 }
 
 /// Mit Punkten statt Doppelpunkten, die Windows in Namen nicht erlaubt.
