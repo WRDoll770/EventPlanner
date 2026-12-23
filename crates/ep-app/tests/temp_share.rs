@@ -15,7 +15,11 @@ use ep_json::ServerRequest;
 use ep_sync::temp_share::{
     DownloadResult, Link, Over, Share, ShareOverview, Status, TransferState,
 };
-use reqwest::Response;
+use reqwest::{
+    Client, Method, Response, StatusCode,
+    header::{CONTENT_DISPOSITION, CONTENT_RANGE, COOKIE, ETAG, IF_RANGE, RANGE, SET_COOKIE},
+    redirect::Policy,
+};
 use serde_json::{Value as Json, json};
 use tempfile::TempDir;
 use tokio::{
@@ -381,4 +385,263 @@ async fn an_ended_login_ends_the_sharing_with_a_reason() {
     })
     .await;
     assert!(!app.backend.is_sharing().await);
+}
+
+impl App {
+    /// Der Zugang, den die App im lokalen Netz selbst öffnet, von diesem Rechner aus.
+    async fn direct(&self) -> String {
+        self.until_overview("direkter Zugang", |now| now.direct.is_some())
+            .await;
+        let direct = self.backend.shares(0).await.unwrap().direct.unwrap();
+        // Nur in einem Rechner ohne Netz gibt es hier keine Adresse.
+        let (_, port) = direct.addresses[0].server.rsplit_once(':').unwrap();
+        format!("http://127.0.0.1:{port}")
+    }
+}
+
+async fn is_closed(address: &str) -> bool {
+    let address = address.trim_start_matches("http://");
+    TcpStream::connect(address).await.is_err()
+}
+
+/// „Zu“ heißt: Der Rechner nimmt keine Verbindung mehr an.
+async fn until_closed(address: &str) {
+    let closing = async {
+        while !is_closed(address).await {
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let result = timeout(PATIENCE, closing).await;
+    assert!(result.is_ok(), "der Zugang ist noch offen");
+}
+
+async fn occupy_fixed_port() -> TcpListener {
+    let occupying = async {
+        loop {
+            if let Ok(listener) = TcpListener::bind("0.0.0.0:8481").await {
+                return listener;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let result = timeout(PATIENCE, occupying).await;
+    result.expect("der Anschluss wird frei")
+}
+
+#[tokio::test]
+async fn directly_only_the_page_and_the_file_are_reachable() {
+    let folder = TempDir::new().unwrap();
+    let server = TestServer::start(folder.path(), None).await;
+    let app = App::start(&server.address, &server.code).await;
+    app.file("privat.txt", b"geheim");
+    let original = content(3 * MIB + 5);
+    let link = app
+        .share(app.file("Film ä.mov", &original), None, HOUR)
+        .await;
+    let direct = app.direct().await;
+    let page = format!("{direct}{}", link.path());
+
+    let text = reqwest::get(&page).await.unwrap().text().await.unwrap();
+    assert!(text.contains("Kim teilt mit dir") && text.contains("Film ä.mov"));
+    let whole = load(&direct, link).await;
+    assert_eq!(whole.status(), StatusCode::OK);
+    let disposition = whole.headers()[CONTENT_DISPOSITION].to_str().unwrap();
+    assert!(disposition.starts_with("attachment;"), "{disposition}");
+    let tag = whole.headers()[ETAG].clone();
+    assert!(whole.bytes().await.unwrap() == original);
+    app.until_result(link, DownloadResult::Finished).await;
+
+    let client = Client::new();
+    let rest = client
+        .get(format!("{page}/0"))
+        .header(RANGE, format!("bytes={MIB}-"))
+        .header(IF_RANGE, tag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rest.status(), StatusCode::PARTIAL_CONTENT);
+    let expected = format!("bytes {MIB}-{}/{}", original.len() - 1, original.len());
+    assert_eq!(rest.headers()[CONTENT_RANGE], expected);
+    assert!(rest.bytes().await.unwrap() == original[MIB..]);
+
+    // Weder die Website noch der temporäre Server noch andere Dateien.
+    let foreign = "/s/0123456789abcdef0123456789abcdef";
+    let own = link.path();
+    for path in [
+        "/",
+        "/index.html",
+        "/style.css",
+        "/s",
+        "/s/",
+        "/api/health",
+        "/api/session",
+        "/api/temp-shares",
+        ep_json::LAN_API,
+        foreign,
+        &format!("{foreign}/0"),
+        &format!("{own}/1"),
+        &format!("{own}/-1"),
+        &format!("{own}/privat.txt"),
+        &format!("{own}/..%2Fprivat.txt"),
+        &format!("{own}/0/0"),
+    ] {
+        let answer = client.get(format!("{direct}{path}")).send().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{path}");
+        let text = answer.text().await.unwrap();
+        assert!(!text.contains("Film") && !text.contains("Kim"), "{path}");
+    }
+    for method in [Method::PUT, Method::DELETE, Method::PATCH] {
+        let answer = client.request(method, format!("{page}/0")).send().await;
+        assert_eq!(answer.unwrap().status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+}
+
+#[tokio::test]
+async fn directly_a_preview_is_shown_and_is_no_download() {
+    let folder = TempDir::new().unwrap();
+    let server = TestServer::start(folder.path(), None).await;
+    let app = App::start(&server.address, &server.code).await;
+    let link = app.share(app.file("Patch.csv", b"Front;1"), None, HOUR);
+    let link = link.await;
+    let page = format!("{}{}", app.direct().await, link.path());
+
+    let text = reqwest::get(&page).await.unwrap().text().await.unwrap();
+    let source = format!("{}/0?show=true", link.path());
+    assert!(text.contains(&source), "{text}");
+    let shown = reqwest::get(format!("{page}/0?show=true")).await.unwrap();
+    assert_eq!(shown.status(), StatusCode::OK);
+    let disposition = shown.headers()[CONTENT_DISPOSITION].to_str().unwrap();
+    assert!(disposition.starts_with("inline;"), "{disposition}");
+    assert_eq!(shown.text().await.unwrap(), "Front;1");
+    let now = app.backend.shares(0).await.unwrap();
+    assert!(now.shares.get(link).unwrap().downloads.is_empty());
+}
+
+#[tokio::test]
+async fn ending_a_share_closes_the_direct_port() {
+    let folder = TempDir::new().unwrap();
+    let server = TestServer::start(folder.path(), None).await;
+    let app = App::start(&server.address, &server.code).await;
+    assert!(app.backend.shares(0).await.unwrap().direct.is_none());
+    let original = content(48 * MIB);
+    let link = app.share(app.file("Film.mov", &original), None, HOUR).await;
+    let other = app.share(app.file("a.txt", b"Hallo"), None, HOUR).await;
+    let direct = app.direct().await;
+    let mut response = load(&direct, link).await;
+    let mut received = Vec::new();
+    assert!(read(&mut response, &mut received, MIB).await);
+    assert!(app.backend.is_loading().await);
+
+    app.backend.end_share(link).await.unwrap();
+    assert!(!read(&mut response, &mut received, original.len()).await);
+    assert!(received.len() < original.len());
+    // Der andere läuft weiter.
+    let still = load(&direct, other).await;
+    assert_eq!(still.bytes().await.unwrap(), "Hallo");
+    assert_eq!(load(&direct, link).await.status(), StatusCode::NOT_FOUND);
+
+    app.backend.end_share(other).await.unwrap();
+    until_closed(&direct).await;
+    app.until_overview("Ende", |now| now.direct.is_none()).await;
+}
+
+#[tokio::test]
+async fn expiry_closes_the_direct_port_and_extending_opens_it_again() {
+    let folder = TempDir::new().unwrap();
+    let server = TestServer::start(folder.path(), None).await;
+    let app = App::start(&server.address, &server.code).await;
+    // Mit einem beliebigen Anschluss, denn um den festen streiten sich die Tests.
+    let _occupied = occupy_fixed_port().await;
+    let original = content(48 * MIB);
+    let short = Duration::from_secs(5);
+    let link = app
+        .share(app.file("Film.mov", &original), None, short)
+        .await;
+    let direct = app.direct().await;
+    let mut response = load(&direct, link).await;
+    let mut received = Vec::new();
+    assert!(read(&mut response, &mut received, MIB).await);
+    until_closed(&direct).await;
+    // Ein laufender Download darf fertig werden.
+    assert!(read(&mut response, &mut received, original.len()).await);
+    assert!(received == original, "der Inhalt stimmt nicht");
+    app.until_result(link, DownloadResult::Finished).await;
+
+    app.backend.extend_share(link, HOUR).await.unwrap();
+    // Derselbe Code gilt weiter.
+    assert_eq!(app.direct().await, direct);
+    assert_eq!(load(&direct, link).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn direct_downloads_need_no_server_and_end_with_the_login() {
+    let folder = TempDir::new().unwrap();
+    let server = TestServer::start(folder.path(), None).await;
+    let app = App::start(&server.address, &server.code).await;
+    let link = app.share(app.file("a.txt", b"Hallo"), None, HOUR).await;
+    let direct = app.direct().await;
+    let address = server.stop().await;
+    app.until_overview("Abbruch", |now| now.is_broken).await;
+    let response = load(&direct, link).await;
+    assert_eq!(response.bytes().await.unwrap(), "Hallo");
+
+    let _server = TestServer::start(folder.path(), Some(&address)).await;
+    app.until_overview("Rückkehr", |now| now.is_connected).await;
+    app.send("DELETE", "api/session", json!({})).await;
+    until_closed(&direct).await;
+}
+
+#[tokio::test]
+async fn a_server_in_the_network_replaces_the_direct_access() {
+    let folder = TempDir::new().unwrap();
+    let server = TestServer::start(folder.path(), None).await;
+    let app = App::start(&server.address, &server.code).await;
+    app.share(app.file("a.txt", b"Hallo"), None, HOUR).await;
+    let direct = app.direct().await;
+    let body = json!({ "address": "https://lan.example.com" });
+    app.send("PUT", "api/local-address", body).await;
+    app.until_overview("Server im Netz", |now| now.direct.is_none())
+        .await;
+    until_closed(&direct).await;
+    app.send("DELETE", "api/local-address", json!({})).await;
+    app.direct().await;
+}
+
+#[tokio::test]
+async fn directly_the_password_counts_too() {
+    let folder = TempDir::new().unwrap();
+    let server = TestServer::start(folder.path(), None).await;
+    let app = App::start(&server.address, &server.code).await;
+    let path = app.file("a.txt", b"Hallo");
+    let link = app.share(path, Some("geheim"), HOUR).await;
+    let direct = app.direct().await;
+    let page = format!("{direct}{}", link.path());
+    assert_eq!(load(&direct, link).await.status(), StatusCode::FORBIDDEN);
+    let client = Client::builder().redirect(Policy::none()).build().unwrap();
+    let enter = async |password: &str| {
+        let form = [("password", password)];
+        client.post(&page).form(&form).send().await.unwrap()
+    };
+    assert_eq!(enter("falsch").await.status(), StatusCode::FORBIDDEN);
+    let right = enter("geheim").await;
+    assert_eq!(right.status(), StatusCode::SEE_OTHER);
+    let cookie = right.headers()[SET_COOKIE].to_str().unwrap();
+    // Ohne HTTPS nähme der Browser es sonst nicht an.
+    assert!(!cookie.contains("Secure"), "{cookie}");
+    let cookie = cookie.split(';').next().unwrap();
+    let get = async |server: &str| {
+        let address = format!("{server}{}/0", link.path());
+        let request = client.get(address).header(COOKIE, cookie);
+        request.send().await.unwrap()
+    };
+    assert_eq!(get(&direct).await.bytes().await.unwrap(), "Hallo");
+    // Wer im lokalen Netz mitliest, kommt damit nicht beim Server weiter.
+    assert_eq!(get(&server.address).await.status(), StatusCode::FORBIDDEN);
+
+    // Auch hier bremst die App das Durchprobieren.
+    let mut last = StatusCode::OK;
+    for _ in 0..20 {
+        last = enter("falsch").await.status();
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
 }

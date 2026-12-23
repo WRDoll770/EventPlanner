@@ -26,6 +26,7 @@ use tokio::{
 use crate::{
     AppError, LocalNetwork, Mdns, WebFiles,
     browser_login::BrowserLogin,
+    direct_share::DirectShare,
     download,
     identity::Identity,
     pass,
@@ -91,6 +92,8 @@ struct Online {
     sync: SyncClient,
     /// Endet beim Abmelden, so wie die Tempshares auf dem Server.
     shares: ShareClient,
+    /// Bietet dieselben Dateien im lokalen Netz selbst an, wenn dort kein Server steht.
+    direct_share: DirectShare,
     temp_server: TempServer,
     watching: JoinHandle<()>,
 }
@@ -504,6 +507,7 @@ impl Backend {
         let mut new = self.0.go_online(vec![address.clone()], login).await?;
         // Was gerade geteilt wird, hat mit dem Abgleich nichts zu tun.
         std::mem::swap(&mut new.shares, &mut online.shares);
+        std::mem::swap(&mut new.direct_share, &mut online.direct_share);
         *online = new;
         self.0.announce(false);
         Ok(())
@@ -796,6 +800,12 @@ impl Shared {
             session: login.session.clone(),
             times: self.times,
         };
+        let direct_share = DirectShare::start(
+            shares.direct(),
+            Arc::clone(&self.network),
+            author,
+            login.account.name.clone(),
+        );
         let sync = SyncClient::start(store.clone(), settings).await?;
         let shared = Arc::downgrade(self);
         let temp_server = TempServer::start(Setup {
@@ -829,6 +839,7 @@ impl Shared {
             workspace,
             sync,
             shares,
+            direct_share,
             temp_server,
             watching,
         })

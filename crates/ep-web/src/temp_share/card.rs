@@ -1,15 +1,13 @@
 use std::collections::BTreeSet;
 
 use ep_core::{TempShare, WallTime};
-use ep_sync::temp_share::{DownloadResult, Link, Share, Status, Transfer, TransferState};
+use ep_sync::temp_share::{
+    DownloadResult, Link, Place, Share, Status, Transfer, TransferState, Ways,
+};
 use ep_web_store::is_desktop_app;
 use leptos::prelude::*;
 
-use super::{
-    place::{Place, Ways},
-    qr::QrImage,
-    use_sharing,
-};
+use super::{desktop::DirectCode, qr::QrImage, use_sharing};
 use crate::{
     browser::local_time,
     copy_row::CopyRow,
@@ -212,7 +210,11 @@ fn Places(link: Link) -> impl IntoView {
     let local_address = use_sharing().local_address;
     // Die Desktop-App nennt die Adresse des Servers erst nach dem Start.
     let ways = Memo::new(move |_| Ways::new(&session.server.read(), local_address.get()));
+    let is_direct = Memo::new(move |_| is_desktop_app() && ways.read().need_direct());
     let local = move || {
+        if is_direct.get() {
+            return view! { <DirectCode link /> }.into_any();
+        }
         match ways.get().local {
         Some(server) => view! { <Code server link /> }.into_any(),
         None => view! {
@@ -236,7 +238,7 @@ fn Places(link: Link) -> impl IntoView {
     };
     view! {
         <div class="share-places">
-            <section class:unavailable=move || ways.read().local.is_none()>
+            <section class:unavailable=move || !is_direct.get() && ways.read().local.is_none()>
                 <h3>"Hier im Netz"</h3>
                 {local}
                 <Show when=move || local_address.read().is_some()>
@@ -253,7 +255,7 @@ fn Places(link: Link) -> impl IntoView {
 
 /// Der Code zu einer der beiden Adressen des Servers.
 #[component]
-fn Code(server: String, link: Link) -> impl IntoView {
+pub fn Code(server: String, link: Link) -> impl IntoView {
     let (place, is_readable) = Place::of_server(&server);
     let only_here = place == Place::ThisDevice;
     let address = format!("{server}{}", link.path());

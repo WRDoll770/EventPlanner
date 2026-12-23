@@ -22,8 +22,8 @@ use axum::{
 };
 use ep_calendar::{Event, write_calendar, write_subscription};
 use ep_core::{Area, ConflictView, Id, Project, WallTime};
+pub use ep_share_relay::link_page::escape;
 use ep_store::{Snapshot, Store};
-pub use response::escape;
 use sha2::{Digest, Sha256};
 use tracing::debug;
 
