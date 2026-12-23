@@ -3,7 +3,11 @@
 //! Den Commit nennt die Umgebungsvariable `EP_COMMIT` beim Übersetzen. Ohne sie
 //! läuft der Bau trotzdem durch, und der Commit gilt als unbekannt.
 
+mod release;
+
 use std::fmt;
+
+pub use release::{InvalidRelease, Release};
 
 /// Die Versionsnummer von App, Website und Server.
 pub const NUMBER: &str = env!("CARGO_PKG_VERSION");

@@ -29,6 +29,8 @@ GitHub baut sie nach jeder Änderung an `main`, für Linux und Windows auch bei 
 
 Am Ende jedes Dateinamens steht der kurze Git-Commit, zum Beispiel `Event Planner_0.1.0_amd64_1a2b3c4.deb`. Dieselben Zeichen zeigt die App unten in der Seitenleiste neben der Version. So erkennst du, welcher Stand läuft.
 
+Wie sich installierte Apps danach selbst aktualisieren, steht in [docs/APP-UPDATES.md](../../docs/APP-UPDATES.md).
+
 Die Pakete sind nicht mit einem gekauften Zertifikat unterschrieben. macOS und Windows warnen darum beim ersten Start.
 
 ## Selbst bauen
@@ -53,6 +55,8 @@ cargo clippy -p ep-app --features window --all-targets -- -D warnings
 cargo test -p ep-app --features window
 # Klickt sich durch die echte App. Vorher die Website bauen.
 cargo run -p ep-app --features window,custom-protocol --example click_test
+# Baut zwei Stände, installiert den alten und aktualisiert ihn. Dauert länger.
+scripts/test-app-update.sh
 ```
 
 ## Aufbau
@@ -70,8 +74,9 @@ cargo run -p ep-app --features window,custom-protocol --example click_test
 - `src/lan_website.rs` gibt als temporärer Server die Website an Browser im lokalen Netz und lässt sie erst nach einer Entscheidung am PC mitlesen. `src/lan_projects.rs` bestimmt, was sie sehen.
 - `src/saved.rs` merkt sich Server und Anmeldung.
 - `src/notification.rs` zeigt Benachrichtigungen des Betriebssystems und meldet, ob jemand sie anklickt. Unter Windows und macOS erscheinen sie nur in der installierten App unter ihrem Namen.
+- `src/app_update.rs` holt Updates vom Server, `src/window/update.rs` prüft und installiert sie.
 - `src/window.rs` öffnet das Fenster und verbindet es mit dem Speicher.
-- `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern, über die App mit dem gewählten Server arbeiten, dessen Anmeldung im Browser öffnen, ausgewählte Dateien teilen, Dateien aus dem Chat bei den Downloads speichern und benachrichtigen. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.
+- `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern, über die App mit dem gewählten Server arbeiten, dessen Anmeldung im Browser öffnen, ausgewählte Dateien teilen, Dateien aus dem Chat bei den Downloads speichern, benachrichtigen und unterschriebene Updates vom Server installieren. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.
 - Sprachnachrichten aufnehmen hängt vom System ab. `Info.plist` und `Entitlements.plist` erlauben es unter macOS, nachdem die Person gefragt wurde. Unter Linux fehlt es je nach WebKitGTK, dann sagt die App das.
 - `tauri.conf.json` verbietet der Oberfläche fremde Skripte und Zugriffe aufs Netz.
 
