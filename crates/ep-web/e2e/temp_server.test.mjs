@@ -37,7 +37,7 @@ async function storedProjects(open, names) {
 async function openApp(anotherBrowser, { entries = [], ...start }) {
   const app = await anotherBrowser();
   await app.context.addInitScript(({ entries, start, KIM, PC }) => {
-    const now = { version: 1, link: "online", is_admin: false, permissions: ["read_projects"], state: "unused", devices: [], addresses: [], browsers: [], bridge: "unused", ...start };
+    const now = { version: 1, link: "online", is_admin: false, permissions: ["read_projects"], state: "unused", devices: [], addresses: [], browsers: [], bridge: "unused", browser_way: null, ...start };
     const calls = [];
     const server = { devices: [], chosen: null };
     let waiting = [];
@@ -50,8 +50,8 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
     const commands = {
       overview: async ({ seen }) => {
         if (seen === now.version) await new Promise((go) => waiting.push(go));
-        const { version, link, is_admin, state, devices, addresses, browsers, bridge, permissions } = now;
-        const temp_server = { state, devices, website: { addresses, browsers }, bridge };
+        const { version, link, is_admin, state, devices, addresses, browsers, bridge, browser_way, permissions } = now;
+        const temp_server = { state, devices, website: { addresses, browsers }, bridge, browser_way };
         const signed_in = { server: "https://planer.example.com", servers: [], is_provisional: false, on_second: [], id: KIM, name: "Kim", is_admin, permissions, projects: {}, link, problem: null, temp_server };
         return { version, data: 0, place: { signed_in } };
       },
@@ -84,6 +84,11 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
         const isPc = now.bridge === "closed" || now.bridge.serving;
         const [yes, no] = isPc ? ["unused", "closed"] : ["waiting", "declined"];
         change({ bridge: allowed ? yes : no });
+        return null;
+      },
+      allow_browser_way: async ({ allowed }) => {
+        if (window.fails) throw window.fails;
+        change({ browser_way: { is_allowed: allowed, addresses: allowed ? ["http://192.0.2.7:8482/proxy.pac"] : [] } });
         return null;
       },
       ask_temp_server: async () => {
@@ -319,6 +324,30 @@ scenario("Hat nur der festgelegte PC Internet, geht alles über ihn", async ({ a
   await assertFitsPhone(page);
   await button(page, "Wieder erlauben").click();
   await page.getByRole("heading", { name: "Geräte ohne Internet verbinden" }).waitFor({ state: "detached" });
+}, { viewport: { width: 360, height: 740 } });
+
+scenario("Am PC lässt sich der Weg für Browser ohne Internet einschalten", async ({ anotherBrowser }) => {
+  const page = await openApp(anotherBrowser, { browser_way: { is_allowed: false, addresses: [] } });
+  await page.getByRole("link", { name: "Temporärer Server", exact: true }).click();
+  await page.getByRole("heading", { name: "iPad oder Handy ohne Internet" }).waitFor();
+  await assertFitsPhone(page);
+  await page.evaluate(() => { window.fails = "Kein Platz"; });
+  await button(page, "Einschalten").click();
+  await page.getByText("Nicht geändert. Kein Platz").waitFor();
+  await page.evaluate(() => { window.fails = null; });
+  await button(page, "Einschalten").click();
+  await page.getByText("http://192.0.2.7:8482/proxy.pac").waitFor();
+  await page.getByText("„Proxy konfigurieren“").waitFor();
+  await assertFitsPhone(page);
+  await change(page, { browser_way: { is_allowed: true, addresses: ["http://192.0.2.7:8482/proxy.pac", "http://198.51.100.9:8482/proxy.pac"] } });
+  await page.getByText("in mehreren Netzen").waitFor();
+  await change(page, { browser_way: { is_allowed: true, addresses: [] } });
+  await page.getByText("Gerade gibt es keine Adresse.").waitFor();
+  await button(page, "Ausschalten").click();
+  await button(page, "Einschalten").waitFor();
+  // Ohne eigenes Internet kann der PC niemanden weiterreichen.
+  await change(page, { browser_way: null });
+  await page.getByRole("heading", { name: "iPad oder Handy ohne Internet" }).waitFor({ state: "detached" });
 }, { viewport: { width: 360, height: 740 } });
 
 scenario("Am PC stehen Adresse und QR-Code, und Browser zeigen ihren Code", async ({ anotherBrowser }) => {

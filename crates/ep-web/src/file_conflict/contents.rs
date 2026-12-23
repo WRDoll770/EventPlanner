@@ -9,6 +9,7 @@ use leptos::prelude::*;
 use super::{
     archive_view::ArchiveView,
     media_view::{Media, MediaView},
+    picture_view::{Picture, PictureView},
     text_view::{Difference, TextView},
 };
 
@@ -21,6 +22,8 @@ pub enum Content {
     Archive(Arc<Archive<'static>>),
     /// Ton oder Video. Nur der Browser kann das lesen.
     Media(Arc<Media>),
+    /// Bild oder PDF. Ob es heil ist, zeigt sich erst beim Anzeigen.
+    Picture(Arc<Picture>),
     /// Lässt sich hier nicht zeigen, mit dem Grund.
     Unreadable(String),
 }
@@ -50,6 +53,9 @@ impl Content {
                 }
             };
         }
+        if let Some(picture) = Picture::read(name, &bytes) {
+            return Self::Picture(Arc::new(picture));
+        }
         if FileKind::of(&bytes) == FileKind::Zip {
             return match open(bytes) {
                 Ok(archive) => Self::Archive(Arc::new(archive)),
@@ -72,6 +78,13 @@ pub fn media_type(name: &str) -> Option<&'static str> {
         Preview::Video(media_type) | Preview::Audio(media_type) => Some(media_type),
         _ => None,
     }
+}
+
+/// Zeigt die App eine Datei mit diesem Namen als Bild oder PDF? SVG zählt nicht mit,
+/// es ist Text und klein.
+pub fn is_picture_name(name: &str) -> bool {
+    let preview = FileName::new(name).ok().and_then(|name| Preview::of(&name));
+    matches!(preview, Some(Preview::Image(_) | Preview::Pdf))
 }
 
 /// Links und rechts, wie sie im Vergleich heißen.
@@ -117,6 +130,13 @@ pub fn ContentsView(
                 _ => None,
             });
             view! { <MediaView media sides /> }.into_any()
+        }
+        (Some(Content::Picture(_)) | None, Some(Content::Picture(_)) | None) => {
+            let pictures = [left, right].map(|content| match content.as_deref() {
+                Some(Content::Picture(picture)) => Some(picture.clone()),
+                _ => None,
+            });
+            view! { <PictureView pictures sides /> }.into_any()
         }
         (Some(Content::Text(old)), Some(Content::Text(new))) => {
             view! { <SideLabels sides=sides.clone() /> <TextView difference=difference(old, new) /> }.into_any()

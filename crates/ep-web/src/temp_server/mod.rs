@@ -2,6 +2,7 @@
 //! hereinlassen und sehen, womit man gerade verbunden ist.
 
 mod bridge;
+mod browser_way;
 mod choice;
 mod devices;
 mod hint;
@@ -15,6 +16,7 @@ use crate::{
     session::{Connection, use_session},
 };
 use bridge::{ClosedGateway, DeclinedBridge};
+use browser_way::BrowserWaySection;
 use choice::Choice;
 use devices::Devices;
 use website::Website;
@@ -30,6 +32,7 @@ pub fn has_devices(temp_server: &TempServer) -> bool {
 /// Gehört die Seite auch ohne Admin-Rechte ins Menü?
 pub fn is_in_menu(temp_server: &TempServer) -> bool {
     has_devices(temp_server)
+        || temp_server.browser_way.is_some()
         || matches!(
             temp_server.bridge,
             BridgeState::Declined | BridgeState::Closed
@@ -90,6 +93,7 @@ pub fn TempServerPage() -> impl IntoView {
         </p>
         <DeclinedBridge />
         <ClosedGateway />
+        <BrowserWaySection />
         <Show when=move || has_devices.get()>
             <Devices />
         </Show>
@@ -110,7 +114,7 @@ pub fn TempServerPage() -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
-    use ep_web_store::app::{LanWebsite, LocalBrowser, LocalDevice};
+    use ep_web_store::app::{BrowserWay, LanWebsite, LocalBrowser, LocalDevice};
 
     use super::*;
 
@@ -125,6 +129,7 @@ mod tests {
             devices: devices.collect(),
             website: LanWebsite::default(),
             bridge: BridgeState::Unused,
+            browser_way: None,
         }
     }
 
@@ -192,6 +197,11 @@ mod tests {
             TempServerState::Unused,
             BridgeState::Closed
         )));
+        let gateway = TempServer {
+            browser_way: Some(BrowserWay::default()),
+            ..TempServer::default()
+        };
+        assert!(is_in_menu(&gateway));
         for unimportant in [BridgeState::Offered, BridgeState::Serving(2)] {
             assert!(!is_in_menu(&bridge(TempServerState::Unused, unimportant)));
         }
