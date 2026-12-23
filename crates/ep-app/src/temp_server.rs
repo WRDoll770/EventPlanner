@@ -50,6 +50,7 @@ use tokio::{
     task::{JoinHandle, JoinSet, spawn_blocking},
     time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout},
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     AppError, LocalNetwork, WebFiles,
@@ -699,7 +700,11 @@ struct Runner {
 impl Runner {
     async fn run(&self) {
         let mut main = MainServer::new(self.main_server.clone(), self.times);
+        // Tempshares, aus denen noch jemand lädt, obwohl der temporäre Server schon
+        // vorbei ist.
+        let mut finishing = JoinSet::new();
         loop {
+            while finishing.try_join_next().is_some() {}
             tokio::select! {
                 () = main.until_switch(false) => {}
                 never = self.help() => match never {},
@@ -717,12 +722,24 @@ impl Runner {
                         ..
                     },
                 ))) => {
-                    let hosting = self.host(lan, &servers, may_let_browsers_in, may_share, &name);
+                    let mut sharing = JoinSet::new();
+                    let hosting = self.host(
+                        lan,
+                        &servers,
+                        may_let_browsers_in,
+                        may_share,
+                        &name,
+                        &mut sharing,
+                    );
                     let hosting = timeout(valid_for, hosting);
-                    let failure = tokio::select! {
-                        ended = hosting => ended.ok(),
-                        () = main.until_switch(true) => None,
+                    let (is_back, failure) = tokio::select! {
+                        ended = hosting => (false, ended.ok()),
+                        () = main.until_switch(true) => (true, None),
                     };
+                    if is_back {
+                        finishing
+                            .spawn(async move { while sharing.join_next().await.is_some() {} });
+                    }
                     if let Some(reason) = failure {
                         self.set(TempServerState::Failed(reason));
                         pause(&mut main).await;
@@ -732,7 +749,7 @@ impl Runner {
                     let joined = watch::Sender::new(None);
                     tokio::select! {
                         () = self.visit(&lan, &pass, &servers, &mut main, &joined) => {}
-                        () = self.share(&lan, &pass, &servers, joined.subscribe()) => {}
+                        () = self.share(&lan, &pass, &servers, joined.subscribe(), &mut finishing) => {}
                     }
                 }
                 // Ohne gültigen Ausweis bleibt nur das Arbeiten allein.
@@ -932,6 +949,9 @@ impl Runner {
 
     /// Springt als temporärer Server ein. Endet nur mit einem Grund, warum es nicht
     /// geht.
+    ///
+    /// In `sharing` laufen die Tempshares der Geräte. Endet diese Funktion, enden sie
+    /// erst, wenn niemand mehr lädt.
     async fn host(
         &self,
         lan: Lan,
@@ -939,6 +959,7 @@ impl Runner {
         may_let_browsers_in: bool,
         may_share: bool,
         name: &str,
+        sharing: &mut JoinSet<()>,
     ) -> String {
         let (host, _announced) = match self.open_door(servers).await {
             Ok(open) => open,
@@ -955,7 +976,9 @@ impl Runner {
         let (sender, mut guests) = mpsc::channel(8);
         let revision = Arc::new(watch::Sender::new(0));
         let mut changes = revision.subscribe();
-        // Endet diese Funktion, enden damit auch alle Verbindungen.
+        let closing = CancellationToken::new();
+        let _hosting = closing.clone().drop_guard();
+        // Endet diese Funktion, enden damit auch alle anderen Verbindungen.
         let mut running = JoinSet::new();
         let main_server = self.main_server.clone();
         running.spawn(host.run(move || corrected_time(&main_server), sender));
@@ -977,7 +1000,7 @@ impl Runner {
             &main_servers,
         );
         let mut website = std::pin::pin!(website);
-        let mut sharing = std::pin::pin!(self.shares.host(may_share));
+        let mut own_shares = std::pin::pin!(self.shares.host(may_share));
         self.set(TempServerState::Hosting);
         loop {
             tokio::select! {
@@ -987,7 +1010,8 @@ impl Runner {
                     };
                     if guest.purpose == Purpose::TempShare {
                         let shares = self.guest_shares.clone();
-                        running.spawn(async move { shares.serve(guest).await });
+                        let closing = closing.clone();
+                        sharing.spawn(async move { shares.serve(guest, closing).await });
                         continue;
                     }
                     let (lan, revision) = (lan.clone(), Arc::clone(&revision));
@@ -1016,8 +1040,9 @@ impl Runner {
                 }
                 () = news(&mut changes) => (self.on_change)(true),
                 Some(_) = running.join_next() => {}
+                Some(_) = sharing.join_next() => {}
                 never = &mut website, if may_let_browsers_in => match never {},
-                never = &mut sharing => match never {},
+                never = &mut own_shares => match never {},
             }
         }
     }
@@ -1105,12 +1130,16 @@ impl Runner {
     ///
     /// Wechselt die Adresse des PCs, sucht das Gerät ihn hier selbst wieder. Dann
     /// steht der neue Code schnell da.
+    ///
+    /// Endet diese Funktion oder der temporäre Server, läuft in `finishing` noch zu Ende,
+    /// was gerade jemand lädt.
     async fn share(
         &self,
         lan: &Lan,
         pass: &SignedPass,
         servers: &[PublicKey],
         mut joined: watch::Receiver<Option<SocketAddr>>,
+        finishing: &mut JoinSet<()>,
     ) {
         loop {
             news(&mut joined).await;
@@ -1120,7 +1149,12 @@ impl Runner {
             // nichts zu tun.
             while let Ok(stream) = self.reach_to_share(lan, pass, servers, &mut last).await {
                 if let Some(stream) = stream {
-                    self.shares.visit(stream).await;
+                    let leaving = CancellationToken::new();
+                    let _visiting = leaving.clone().drop_guard();
+                    let (shares, left) = (self.shares.clone(), leaving.clone());
+                    while finishing.try_join_next().is_some() {}
+                    finishing.spawn(async move { shares.visit(stream, left).await });
+                    leaving.cancelled().await;
                     pause = FIRST_PAUSE;
                 }
                 tokio::select! {
