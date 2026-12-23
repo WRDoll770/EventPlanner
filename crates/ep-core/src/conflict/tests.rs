@@ -3,6 +3,8 @@ use proptest::{collection::vec, prelude::*};
 use super::*;
 use crate::{Account, Change, Denied, InitialSetup, Permission, PermissionSet, Person, Value};
 
+mod unseen_deletion;
+
 const ADMIN: Id = Id::from_u128(0x10);
 const OTHER_ADMIN: Id = Id::from_u128(0x11);
 const USER: Id = Id::from_u128(0x20);

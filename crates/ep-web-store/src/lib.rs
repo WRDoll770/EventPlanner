@@ -21,4 +21,4 @@ pub use local::LocalStore;
 pub use model::{Model, Placement, Start};
 pub use outgoing::{OutgoingFile, OutgoingMessage, OutgoingStore};
 pub use store::{WebStore, local_time, new_id, random_bytes};
-pub use sync::{Identity, SyncError, TrustedServer};
+pub use sync::{Identity, SyncError};

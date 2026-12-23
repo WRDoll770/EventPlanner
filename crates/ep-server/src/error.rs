@@ -74,6 +74,9 @@ pub enum ApiError {
     OidcUnknownAddress,
     /// Anmeldung nicht in diesem Browser begonnen oder zu lange her.
     OidcAttemptMissing,
+    /// Der Code, mit dem die Website ihre Anmeldung zum anderen Hauptserver
+    /// mitnimmt, ist verbraucht oder abgelaufen.
+    HandoverMissing,
     OidcUnavailable,
     /// Abgebrochen oder abgelehnt. Der Grund steht nur im Protokoll.
     OidcFailed,
@@ -102,6 +105,8 @@ pub enum ApiError {
     FirstServerGone,
     /// Die Rollen der Hauptserver ändern sich gerade.
     ServerChanging,
+    /// Ein Admin hat diesen Server getrennt. Mit der Adresse von Server 1.
+    NoMainServer(String),
     /// Die Rollen lassen sich so nicht ändern.
     Role(RoleChangeError),
     /// Eine Angabe zu Google Drive ist unbrauchbar.
@@ -144,9 +149,10 @@ impl ApiError {
             | Self::InvalidDriveSetting(_)
             | Self::DriveNotConnected(_)
             | Self::OidcProviderUnusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::BadQuery | Self::OidcAttemptMissing | Self::OidcUnknownAddress => {
-                StatusCode::BAD_REQUEST
-            }
+            Self::BadQuery
+            | Self::OidcAttemptMissing
+            | Self::HandoverMissing
+            | Self::OidcUnknownAddress => StatusCode::BAD_REQUEST,
             Self::OidcNotConfigured => StatusCode::NOT_FOUND,
             Self::WrongLogin | Self::NotSignedIn | Self::OidcFailed | Self::OidcClientRejected => {
                 StatusCode::UNAUTHORIZED
@@ -198,6 +204,7 @@ impl ApiError {
             | Self::FirstServerGone
             | Self::ServerChanging
             | Self::ContentLost => StatusCode::SERVICE_UNAVAILABLE,
+            Self::NoMainServer(_) => StatusCode::GONE,
             Self::Role(RoleChangeError::NotAdmin) => StatusCode::FORBIDDEN,
             Self::Role(_) => StatusCode::CONFLICT,
             Self::BadAddress(_) | Self::TempServerNotChosen(NotChosen::NoProjects) => {
@@ -283,6 +290,7 @@ impl ApiError {
             Self::OidcAttemptMissing => {
                 "Die Anmeldung hat zu lange gedauert. Bitte melde dich noch einmal an"
             }
+            Self::HandoverMissing => "Der Code ist abgelaufen oder schon benutzt",
             Self::OidcUnavailable => {
                 "Der Anmeldedienst ist gerade nicht erreichbar. \
                  Mit Name und Passwort eines lokalen Kontos geht die Anmeldung weiterhin"
@@ -331,6 +339,11 @@ impl ApiError {
             }
             Self::ServerChanging => {
                 "Die Hauptserver wechseln sich gerade ab. Bitte versuch es gleich noch einmal"
+            }
+            Self::NoMainServer(first) => {
+                return format!(
+                    "Dieser Server ist kein Hauptserver mehr. Bitte öffne stattdessen {first}"
+                );
             }
             Self::Role(error) => return error.to_string(),
             Self::BadAddress(error) => return error.to_string(),

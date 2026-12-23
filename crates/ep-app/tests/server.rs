@@ -5,14 +5,16 @@ mod common;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    sync::Arc,
     time::Duration,
 };
 
 use common::{TestServer, browse, start_provider};
-use ep_app::{AppError, Backend};
+use ep_app::{AppError, Backend, Mdns};
 use ep_core::{
-    Action, Answer as Reply, DevicePass, Field, FileContent, FileName, FileNode, Id, ObjectRef,
-    PackingEntry, Permission, Project, StockItem, Value,
+    Action, Answer as Reply, Attachment, ChatMessage, ChatTarget, DevicePass, Field, FileContent,
+    FileName, FileNode, Id, ObjectRef, PackingEntry, Permission, Project, StockItem, SwitchTimes,
+    Value,
 };
 use ep_json::{
     Absence, Account, Answer, DecideRequest, Link, Overview, Place, ServerAnswer, ServerRequest,
@@ -28,6 +30,7 @@ const PASSWORD: &str = "nur für Tests erfunden";
 const GALA: Id = Id::from_u128(10);
 const FAIR: Id = Id::from_u128(12);
 const LAMP: Id = Id::from_u128(3);
+const MESSAGE: Id = Id::from_u128(13);
 /// Großzügig, weil Rechner in der Prüfung langsam sein können.
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -64,15 +67,27 @@ fn names(state: &Snapshot) -> Vec<String> {
 /// Eine App mit eigenem Ordner.
 struct App {
     backend: Backend,
+    times: SwitchTimes,
     account: Option<Id>,
     folder: TempDir,
 }
 
+async fn open(folder: &TempDir, times: SwitchTimes) -> Backend {
+    Backend::open_with(folder.path(), Arc::new(Mdns), times)
+        .await
+        .unwrap()
+}
+
 impl App {
     async fn new() -> Self {
+        Self::with_times(SwitchTimes::default()).await
+    }
+
+    async fn with_times(times: SwitchTimes) -> Self {
         let folder = TempDir::new().unwrap();
         Self {
-            backend: Backend::open(folder.path()).await.unwrap(),
+            backend: open(&folder, times).await,
+            times,
             account: None,
             folder,
         }
@@ -81,7 +96,7 @@ impl App {
     async fn restart(self) -> Self {
         drop(self.backend);
         Self {
-            backend: Backend::open(self.folder.path()).await.unwrap(),
+            backend: open(&self.folder, self.times).await,
             ..self
         }
     }
@@ -93,6 +108,32 @@ impl App {
             body: Some(body.to_string()),
         };
         self.backend.request(request).await.unwrap()
+    }
+
+    /// Lädt eine Datei hoch und schreibt dazu eine Nachricht im Projekt Gala.
+    async fn send_file(&self, message: Id, bytes: &[u8]) {
+        let hash = blake3::hash(bytes);
+        let size = bytes.len();
+        let body = json!({ "hash": hash.to_string(), "size": size });
+        let answer = self.send("POST", "api/files/upload", body).await;
+        assert_eq!(answer.status, 200, "{answer:?}");
+        let path = format!("api/files/upload?hash={hash}&size={size}&offset=0&checksum={hash}");
+        let answer = self.backend.send_bytes(&path, bytes.to_vec()).await;
+        assert_eq!(answer.unwrap().status, 200);
+        let attachment = Attachment {
+            name: FileName::new("Plan.txt").unwrap(),
+            content: FileContent {
+                hash: *hash.as_bytes(),
+                size: size as u64,
+            },
+            voice: None,
+        };
+        let action = ChatMessage::create(ChatTarget::Project(GALA), "", &[attachment]).unwrap();
+        self.write(&[(ChatMessage::object(message), action)]).await;
+        self.until("die Nachricht ist endgültig", async |_| {
+            self.state().await.waiting.is_empty()
+        })
+        .await;
     }
 
     async fn sign_in(&mut self, name: &str) {
@@ -225,6 +266,7 @@ async fn first_start_asks_and_remembers_the_choice() {
     let app = app.restart().await;
     let signed_out = Place::SignedOut {
         server: server.address.clone(),
+        servers: Vec::new(),
     };
     assert_eq!(app.place().await, signed_out);
 
@@ -372,6 +414,7 @@ async fn session_stays_inside_the_app() {
     assert_eq!(answer.status, 204);
     let signed_out = Place::SignedOut {
         server: server.address.clone(),
+        servers: Vec::new(),
     };
     assert_eq!(kim.place().await, signed_out);
     let saved = fs::read_to_string(kim.folder.path().join("verbindung.json")).unwrap();
@@ -407,6 +450,7 @@ async fn temporary_password_is_replaced_before_the_app_signs_in() {
     let mut zoe = zoe(&server, &kim).await;
     let signed_out = Place::SignedOut {
         server: server.address.clone(),
+        servers: Vec::new(),
     };
     assert!(needs_new_password(&zoe).await);
     assert_eq!(zoe.place().await, signed_out);
@@ -783,6 +827,7 @@ async fn cancelled_browser_login_leaves_the_app_usable() {
     let (server, app) = server_with_provider(&folder).await;
     let signed_out = Place::SignedOut {
         server: server.address.clone(),
+        servers: Vec::new(),
     };
 
     let (waiting, _) = begin_browser_login(&app).await;
@@ -814,4 +859,115 @@ async fn login_for_a_server_no_longer_chosen_is_dropped() {
     assert!(page.contains("nicht geklappt"), "{page}");
     assert!(!waiting.await.unwrap().unwrap());
     assert_eq!(app.place().await, Place::Local);
+}
+
+/// Kürzer als im Alltag. Server 2 springt trotzdem erst nach 10 Sekunden ein.
+fn quick() -> SwitchTimes {
+    SwitchTimes {
+        to_other: Duration::from_secs(2),
+        back: Duration::from_secs(3),
+        ..SwitchTimes::default()
+    }
+}
+
+/// Server 1 aus, weiterarbeiten, Server 1 an, nichts fehlt.
+#[tokio::test]
+async fn app_switches_to_the_second_server_and_back() {
+    let folders = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let (first, kim) = server(&folders[0]).await;
+    let second = TestServer::start(folders[1].path(), None).await;
+    let both = vec![first.address.clone(), second.address.clone()];
+    let mut alex = App::with_times(quick()).await;
+    // Eine Adresse genügt.
+    alex.backend.connect(Some(&both[0])).await.unwrap();
+    alex.sign_in("Alex").await;
+    allow(&kim, &alex, &["read_projects", "edit_projects"]).await;
+    alex.write(&[project(GALA, "Gala")]).await;
+    alex.until("Gala ist endgültig", async |_| {
+        alex.state().await.waiting.is_empty()
+    })
+    .await;
+
+    let chat = ["read_chat", "write_chat", "download_files"];
+    allow(&kim, &alex, &chat).await;
+    let plan = b"Plan";
+    alex.send_file(MESSAGE, plan).await;
+
+    let body = json!({ "address": both[1], "code": second.code, "own_address": both[0] });
+    let answer = kim.send("POST", "api/main-servers/second", body).await;
+    assert_eq!(answer.status, 201, "{answer:?}");
+    let is_at = |overview: &Overview, address: &str, provisional: bool| {
+        matches!(
+            &overview.place,
+            Place::SignedIn { server, servers, is_provisional, link: Link::Online, .. }
+                if server == address && *servers == both && *is_provisional == provisional
+        )
+    };
+    alex.until("Alex kennt beide Server", async |overview| {
+        is_at(overview, &both[0], false)
+    })
+    .await;
+    // Bis dahin muss Server 2 auch die Anmeldung kennen.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let address = first.stop().await;
+    alex.write(&[project(FAIR, "Messe")]).await;
+    alex.until("Server 2 hat die Messe", async |overview| {
+        let Place::SignedIn { on_second, .. } = &overview.place else {
+            panic!("nicht mehr angemeldet");
+        };
+        let on_second: BTreeSet<Id> = on_second.iter().map(|id| id.parse().unwrap()).collect();
+        let state = alex.state().await;
+        is_at(overview, &both[1], true)
+            && state.saved_on_second(&on_second) == [Project::object(FAIR)].into()
+    })
+    .await;
+    // Nur Server 1 leert den Postausgang.
+    let waiting = [Project::object(FAIR)].into();
+    assert_eq!(alex.state().await.waiting, waiting);
+    // Auch andere Anfragen gehen jetzt an Server 2.
+    let answer = alex.send("GET", "api/people", Json::Null).await;
+    assert_eq!(answer.status, 200);
+
+    // Dateien aus dem Chat kommen von dort, neue nimmt es nicht an.
+    assert_eq!(alex.backend.attachment(MESSAGE, 0).await.unwrap(), plan);
+    let path = "api/files/upload?hash=0&size=1&offset=0&checksum=0";
+    let refused = alex.backend.send_bytes(path, vec![0]).await.unwrap();
+    assert_eq!(refused.status, 503);
+
+    // Wer sich erst jetzt anmeldet, landet auch dort.
+    let mut late = App::with_times(quick()).await;
+    late.backend.connect(Some(&both[1])).await.unwrap();
+    late.sign_in("Alex").await;
+    late.until("auch dort steht die Messe", async |_| {
+        names(&late.state().await) == ["Gala", "Messe"]
+    })
+    .await;
+
+    let first = TestServer::start(folders[0].path(), Some(&address)).await;
+    for app in [&alex, &late] {
+        app.until("zurück bei Server 1", async |overview| {
+            is_at(overview, &both[0], false) && app.state().await.waiting.is_empty()
+        })
+        .await;
+    }
+    kim.until_names(&["Gala", "Messe"]).await;
+
+    // Wer abgemeldet ist, kennt weiter beide.
+    let answer = alex.send("DELETE", "api/session", Json::Null).await;
+    assert_eq!(answer.status, 204);
+    let signed_out = Place::SignedOut {
+        server: both[0].clone(),
+        servers: both.clone(),
+    };
+    assert_eq!(alex.place().await, signed_out);
+    drop(first);
+    // Eine Frage beantwortet dann eben Server 2, sobald er einspringt.
+    let is_answered = async {
+        while alex.send("GET", "api/server", Json::Null).await.status != 200 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    let result = tokio::time::timeout(PATIENCE, is_answered).await;
+    assert!(result.is_ok(), "Server 2 antwortet nicht");
 }

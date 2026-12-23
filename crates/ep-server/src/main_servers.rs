@@ -11,6 +11,7 @@ mod link;
 mod pairing;
 mod receiver;
 mod seal;
+mod website;
 
 use axum::{
     Json,
@@ -38,6 +39,7 @@ pub use forward::FORWARDED_HOST;
 pub use gate::Gate;
 pub use link::LinkError;
 pub use receiver::Receiving;
+pub use website::{ListedWebsite, answer_preflight, is_preflight};
 
 const SWAP: &str = "/api/main-servers/swap";
 const PROMOTE: &str = "/api/main-servers/promote";
@@ -46,10 +48,11 @@ const PROMOTE: &str = "/api/main-servers/promote";
 /// bleibt gleich, damit eine Übertragung nach einem Neustart weitergehen kann.
 const UPLOADS: Id = Id::from_u128(0x4576_656e_7450_6c61_6e6e_6572_5365_7232);
 
-pub fn endpoints() -> [Endpoint; 6] {
+pub fn endpoints() -> [Endpoint; 7] {
     [
         Endpoint::new(Method::GET, "/api/main-servers", show),
         Endpoint::new(Method::POST, "/api/main-servers/second", connect_second),
+        Endpoint::new(Method::DELETE, "/api/main-servers/second", remove_second),
         Endpoint::new(
             Method::POST,
             "/api/main-servers/second/reconnect",
@@ -227,6 +230,26 @@ async fn reconnect_second(
     pairing::reconnect(&state, &address).await?;
     state.copier.roles_changed();
     Ok(Json(second_info(&state, address).await?))
+}
+
+#[derive(Serialize)]
+struct Removed {
+    /// Weiß Server 2 schon davon? Sonst erfährt er es, sobald er Server 1 wieder
+    /// erreicht.
+    was_told: bool,
+}
+
+/// Trennt Server 2. Geht nur auf Server 1, auch wenn Server 2 gerade aus ist.
+async fn remove_second(
+    State(state): State<AppState>,
+    signed_in: SignedIn,
+) -> Result<Json<Removed>, ApiError> {
+    check_admin(&signed_in)?;
+    let second = pairing::remove(&state, signed_in.person).await?;
+    state.copier.roles_changed();
+    info!("Server 2 ist getrennt, auf Wunsch eines Admins");
+    let was_told = pairing::tell_removed(&state, &second).await;
+    Ok(Json(Removed { was_told }))
 }
 
 /// Tauscht die Rollen. Geht nur auf Server 1 und nur, wenn Server 2 alles hat.

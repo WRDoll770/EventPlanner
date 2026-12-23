@@ -33,6 +33,12 @@ pub fn PeoplePage() -> impl IntoView {
         Some(text) => view! {
             <h1>"Personen"</h1>
             <Locked text />
+            // Gerade bei einer Störung führt der Weg oft über diese Seite.
+            <Show when=move || session.is_admin.get()>
+                <div class="tools">
+                    <a class="button" href=Route::MainServers.to_string()>"Hauptserver"</a>
+                </div>
+            </Show>
         }
         .into_any(),
     }
@@ -128,6 +134,7 @@ fn Management() -> impl IntoView {
         <div class="tools">
             <a class="button" href=Route::LoginService.to_string()>"Anmeldung über Keycloak"</a>
             <a class="button" href=Route::Backups.to_string()>"Backups"</a>
+            <a class="button" href=Route::MainServers.to_string()>"Hauptserver"</a>
             <a class="button" href=Route::TempServer.to_string()>"Temporärer Server"</a>
         </div>
         {move || {

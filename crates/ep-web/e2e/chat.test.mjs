@@ -288,6 +288,119 @@ scenario("Benachrichtigung, wenn die Seite nicht vorn ist, und keine von stummen
   await button(kim.page, "Stummschalten").waitFor();
 }, { serve: serveApp, full: true });
 
+/** Der Server antwortet auf den nächsten Abgleich von Gelesenem und Stummem. */
+const exchanged = (page) => page.waitForResponse((answer) => answer.url().endsWith("/api/chat/state") && answer.ok());
+
+/** Fragt sofort nach Neuem von den anderen Geräten, statt eine halbe Minute zu warten. */
+async function askNow(page) {
+  const answer = exchanged(page);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await answer;
+}
+
+scenario("Gelesen und stumm gilt auf allen eigenen Geräten, auch nach einer Zeit ohne Netz", async (tools) => {
+  const { kim, alex, zoe } = await three(tools);
+  const unread = (page, number) => menu(page, number ? `Chat (${number})` : "Chat").waitFor();
+  await openChat(kim.page, "Stadtfest");
+  await say(kim.page, "Aufbau um 8");
+  await openDirect(kim.page, "Alex");
+  await say(kim.page, "Hast du Zeit?");
+  await unread(alex.page, 2);
+
+  // Ein neues Gerät kennt sofort, was noch ungelesen ist.
+  const other = await tools.anotherBrowser();
+  const phone = await other.open();
+  await signIn(phone, "Alex");
+  await unread(phone, 2);
+
+  // Beide lesen ohne Netz etwas anderes.
+  for (const { page, context } of [alex, { page: phone, context: other.context }]) {
+    await context.setOffline(true);
+    await page.evaluate(() => dispatchEvent(new Event("offline")));
+    await page.getByText("Offline").waitFor();
+  }
+  await nav(alex.page, /^Chat/);
+  await row(alex.page, /Stadtfest/).click();
+  await message(alex.page, "Aufbau um 8").waitFor();
+  await unread(alex.page, 1);
+  await nav(phone, /^Chat/);
+  await row(phone, /^Kim/).click();
+  await message(phone, "Hast du Zeit?").waitFor();
+  await unread(phone, 1);
+  await button(phone, "Stummschalten").click();
+
+  for (const { page, context } of [{ page: phone, context: other.context }, alex]) {
+    await context.setOffline(false);
+    const answer = exchanged(page);
+    await page.evaluate(() => dispatchEvent(new Event("online")));
+    await answer;
+  }
+  await askNow(phone);
+  await askNow(alex.page);
+  await unread(alex.page, 0);
+  await askNow(phone);
+  await unread(phone, 0);
+  await nav(alex.page, /^Chat/);
+  await row(alex.page, /Kim.*Stummgeschaltet/).waitFor();
+
+  // Wieder laut gilt auch auf dem Gerät, das den Chat stumm geschaltet hat.
+  await row(alex.page, /Kim.*Stummgeschaltet/).click();
+  const sent = exchanged(alex.page);
+  await button(alex.page, "Stumm, wieder einschalten").click();
+  await sent;
+  await askNow(phone);
+  await button(phone, "Stummschalten").waitFor();
+
+  // Zoe merkt von allem nichts.
+  await askNow(zoe.page);
+  await unread(zoe.page, 1);
+}, { serve: serveApp });
+
+scenario("War die Seite beim ersten Mal nur kurz offen, ist Neues trotzdem ungelesen", async (tools) => {
+  const kim = await tools.open();
+  await setUp(kim, tools.server);
+  await createProject(kim, { name: "Stadtfest" });
+  await createAccount(kim, "Alex");
+  await grant(kim, "Alex", "write_chat");
+  const other = await tools.anotherBrowser();
+  // Der Server ist zu langsam für den kurzen Besuch.
+  await other.context.route("**/api/chat/state", (route) => route.abort());
+  const first = await other.open();
+  await signIn(first, "Alex");
+  await first.getByRole("link", { name: /Stadtfest/ }).waitFor();
+  await first.close();
+  await openChat(kim, "Stadtfest");
+  await say(kim, "Aufbau um 8");
+  await allSent(kim);
+  await other.context.unroute("**/api/chat/state");
+  await menu(await other.open(), "Chat (1)").waitFor();
+}, { serve: serveApp });
+
+scenario("Was ein Browser sich früher selbst gemerkt hat, gilt weiter", async (tools) => {
+  const { kim, alex } = await three(tools);
+  await openChat(kim.page, "Stadtfest");
+  await say(kim.page, "Aufbau um 8");
+  await openChat(alex.page, "Stadtfest");
+  await message(alex.page, "Aufbau um 8").waitFor();
+  await menu(alex.page, "Chat").waitFor();
+
+  // Vor dem Abgleich stand im Speicher nur, was stumm ist, ohne Zeit.
+  const other = await tools.anotherBrowser();
+  const old = await other.open();
+  await signIn(old, "Zoe");
+  await menu(old, "Chat (1)").waitFor();
+  const project = new URL(alex.page.url()).hash.match(/[0-9a-f]{32}/)[0];
+  await old.evaluate((project) => {
+    const me = localStorage.getItem("account-id");
+    localStorage.setItem(`chat-muted-${me}`, `project ${project}`);
+  }, project);
+  const sent = exchanged(old);
+  await old.reload();
+  await sent;
+  await nav(old, /^Chat/);
+  await row(old, /Stadtfest.*Stummgeschaltet.*1 neu/).waitFor();
+}, { serve: serveApp });
+
 scenario("Ohne das Recht bleibt die Nachricht mit Grund stehen, HTML bleibt Text", async (tools) => {
   const { kim, alex } = await three(tools);
   await openChat(alex.page, "Stadtfest");

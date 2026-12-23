@@ -1,6 +1,6 @@
 //! Prüft eine ganze Datenbank, zum Beispiel aus einem Backup.
 
-use ep_core::WallTime;
+use ep_core::{Mutes, ReadMarks, WallTime};
 use futures_util::TryStreamExt;
 use sqlx::Row;
 
@@ -8,6 +8,7 @@ use crate::{
     Store, StoreError,
     accounts::{read_id, read_login},
     app_passwords::{read_app_password, read_owner},
+    chat_state::read_state,
     encoding::{read_change, read_decision},
     file_links::read_link,
     refusals,
@@ -150,6 +151,19 @@ impl Store {
             .await?;
         for row in &refusals {
             refusals::read_row(row)?;
+        }
+
+        for row in &sqlx::query("SELECT state FROM chat_mutes")
+            .fetch_all(&self.pool)
+            .await?
+        {
+            read_state::<Mutes>(row)?;
+        }
+        for row in &sqlx::query("SELECT state FROM chat_reads")
+            .fetch_all(&self.pool)
+            .await?
+        {
+            read_state::<ReadMarks>(row)?;
         }
         Ok(())
     }

@@ -37,6 +37,11 @@ fn main_server() -> SecretKey {
     key(1)
 }
 
+/// Auch seine Ausweise gelten.
+fn second_server() -> SecretKey {
+    key(9)
+}
+
 fn pc() -> SecretKey {
     key(2)
 }
@@ -82,7 +87,7 @@ impl Pc {
         let host = Host::bind(
             "127.0.0.1:0".parse().unwrap(),
             &Identity::from_secret_key(key).unwrap(),
-            main_server().public(),
+            &[main_server().public(), second_server().public()],
             desk.clone(),
         )
         .await
@@ -109,8 +114,8 @@ impl Pc {
     ) -> JoinHandle<Result<PcStream, JoinFailed>> {
         let (address, device) = (self.address, device.clone());
         tokio::spawn(async move {
-            let server = main_server().public();
-            join(address, &device, &pass, server, NOW, ask, || ()).await
+            let servers = [main_server().public(), second_server().public()];
+            join(address, &device, &pass, &servers, NOW, ask, || ()).await
         })
     }
 
@@ -205,7 +210,16 @@ async fn nobody_gets_in_before_the_admin_decides() {
             let count = || {
                 is_waiting.fetch_add(1, Ordering::SeqCst);
             };
-            join(address, &device, &signed(&device), server, NOW, true, count).await
+            join(
+                address,
+                &device,
+                &signed(&device),
+                &[server],
+                NOW,
+                true,
+                count,
+            )
+            .await
         }
     });
     pc.wait_for(&device, JoinState::Requested).await;
@@ -259,6 +273,18 @@ async fn device_with_a_bad_pass_cannot_even_ask() {
         assert_eq!(show(&pc, &device, &pass).await, expected);
     }
     assert_eq!(pc.desk.devices(), []);
+}
+
+#[tokio::test]
+async fn pass_of_the_second_server_is_as_good_as_one_of_the_first() {
+    let mut pc = Pc::start().await;
+    let device = key(3);
+    let valid = pass(&device, later(DevicePass::LIFETIME));
+    let joining = pc.join_with(&device, SignedPass::sign(&valid, &second_server()), true);
+    pc.wait_for(&device, JoinState::Requested).await;
+    pc.desk.accept(device.public().id()).unwrap();
+    finish(joining).await.unwrap();
+    assert_eq!(pc.guests.recv().await.unwrap().pass, valid);
 }
 
 /// Zeigt den Ausweis, ohne ihn wie `join` vorher selbst zu prüfen.
@@ -376,7 +402,7 @@ async fn device_checks_its_own_pass_before_connecting() {
     let address = "127.0.0.1:1".parse().unwrap();
     let try_with = async |pass: SignedPass, now| {
         let server = main_server().public();
-        join(address, &device, &pass, server, now, true, || ())
+        join(address, &device, &pass, &[server], now, true, || ())
             .await
             .unwrap_err()
     };
@@ -585,12 +611,25 @@ async fn search_can_check_the_pc_on_the_same_port() {
 
 #[tokio::test]
 async fn unreachable_pc_is_reported() {
+    // Der Port ist belegt, aber niemand nimmt dort an. Ein freigegebener Port
+    // könnte schon einem anderen Test gehören.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
+    let taken = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let address = taken.local_addr().unwrap();
     let device = key(3);
     let server: PublicKey = main_server().public();
-    let result = join(address, &device, &signed(&device), server, NOW, true, || ()).await;
+    let result = join(
+        address,
+        &device,
+        &signed(&device),
+        &[server],
+        NOW,
+        true,
+        || (),
+    )
+    .await;
     assert!(
         matches!(result, Err(JoinFailed::Connect(CheckError::Unreachable(_)))),
         "{result:?}"
