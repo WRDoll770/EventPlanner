@@ -93,7 +93,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /f/<Geheimnis>/<Kennung>` | auf Wunsch `Range` und `If-Range` | alle mit dem Link | lädt eine Datei oder öffnet einen Ordner darin |
 | `POST /api/files/upload` | `hash`, `size` | „Projekte bearbeiten“ oder „Chatten“, Admins immer | beginnt das [Hochladen](#dateien-hoch--und-herunterladen) oder sagt, wo es weitergeht |
 | `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | „Projekte bearbeiten“ oder „Chatten“, Admins immer | lädt den nächsten Teil hoch |
-| `GET /api/files/content` | `?project=…&entry=…` | wer die Datei sieht | lädt die geltende Fassung herunter, auch in Teilen |
+| `GET /api/files/content` | `?project=…&entry=…` | wer die Datei sieht | lädt die geltende Fassung herunter, auch in Teilen. Mit `version` ist es [eine bestimmte](#dateien-hoch--und-herunterladen) |
 | `GET /api/chat/content` | `?message=…&attachment=…` | wer die Nachricht lesen darf | lädt eine Datei aus dem Chat, gezählt ab 0 |
 | `GET /api/backups` | | Admin | zeigt, ob es gute [Backups](backup.md) gibt und woran das letzte gescheitert ist |
 | `GET /api/backups/drive` | | Admin | zeigt, wie es um [Google Drive](backup.md#in-google-drive) steht. Das Client-Secret steht nie in der Antwort |
@@ -193,6 +193,8 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 **Wer darf einen Inhalt verwenden?** Wer ihn in den letzten sieben Tagen selbst hochgeladen hat oder schon in einer anderen Datei sehen darf. Die Prüfsumme allein genügt nicht. Liegt ein Inhalt schon auf dem Server, ohne dass die Person ihn sehen darf, erfährt sie das nicht und lädt ihn ganz normal hoch. Gespeichert wird er trotzdem nur einmal.
 
 **Herunterladen:** Der Server prüft den Zugriff bei jeder Anfrage. Mit `Range` und `If-Range` geht ein abgebrochener Download weiter. Gibt es inzwischen eine neue Fassung, beginnt er von vorn. Endet der Zugriff während einer laufenden Übertragung, läuft diese noch zu Ende. Der Browser speichert die Datei immer und zeigt sie nie an, auch keine HTML- oder SVG-Datei. Ein Skript darin hätte sonst die Rechte der angemeldeten Person.
+
+**Eine bestimmte Fassung:** Mit `&version=…` kommt die Fassung aus dieser Änderung, zum Beispiel vor einer Entscheidung über zwei Fassungen. Die Kennung der Änderung kennt die App aus dem Verlauf, siehe `FileVersion::all`. Der Dateiname nennt Person und Zeitpunkt: `Plan (Kim, 2026-12-22 15.03.09).pdf`. Mit `&zone=Europe/Berlin` steht dort die Uhrzeit dieser Zeitzone, sonst UTC mit dem Zusatz „UTC“. Das geht auch bei einer gelöschten Datei, für alle, die sie zuletzt sehen durften. Allen anderen antwortet der Server genauso wie bei einer Fassung, die es nicht gibt.
 
 **Anhänge im Chat:** Sie gehen genauso zum Server. Danach steht der Inhalt in der Nachricht statt in einer Datei. `GET /api/chat/content?message=…&attachment=0` liefert den ersten Anhang einer Nachricht an alle, die sie lesen dürfen. Bei einer Direktnachricht sind das nur die beiden, auch kein Admin. Ist die Nachricht gelöscht, antwortet der Server mit `404` und entfernt den Inhalt bei einer der nächsten Reinigungen.
 

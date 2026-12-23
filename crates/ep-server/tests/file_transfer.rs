@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime};
 
 use common::{ALEX, Device, KIM, PATIENCE, Server, eventually, noise};
 use ep_core::{
-    Action, Attachment, ChatMessage, ChatTarget, Entry, FileContent, FileName, FileNode, Id,
-    Permission, ProjectFiles, Refusal,
+    Action, Attachment, ChangeContent, ChatMessage, ChatTarget, ConflictView, Entry, FileContent,
+    FileName, FileNode, FileVersion, Id, Permission, ProjectFiles, Refusal,
 };
 use ep_server::{Removed, clean_files};
 use ep_store::{ContentHash, FileLimits};
@@ -129,6 +129,13 @@ impl<'a> Client<'a> {
 
     async fn download(&self, entry: Id, headers: &str) -> Reply {
         self.request_download("GET", entry, headers).await
+    }
+
+    async fn download_version(&self, entry: Id, version: Id, zone: &str) -> Reply {
+        let request = format!(
+            "GET /api/files/content?project={PROJECT}&entry={entry}&version={version}{zone}"
+        );
+        self.send(&request, "", b"").await
     }
 
     async fn attachment(&self, message: Id, number: usize) -> Reply {
@@ -520,6 +527,172 @@ async fn cleanup_keeps_uploads_until_they_are_used() {
     assert!(files.nodes.contains_key(&COPY));
     assert_eq!(kim.download(COPY, "").await.status, 503);
     assert_eq!(kim.begin(unused).await.json(), receiving(0));
+}
+
+/// Alle Fassungen einer Datei, wie ein Gerät sie kennt, die neueste zuerst.
+async fn versions(device: &Device, id: Id) -> Vec<FileVersion> {
+    let snapshot = device.store.snapshot().await.unwrap();
+    let may_resolve = |change: &ChangeContent| snapshot.may_resolve.contains(&change.id);
+    let view = ConflictView::new(&snapshot.history, &snapshot.decisions, &may_resolve);
+    FileVersion::all(&view, FileNode::object(PROJECT, id))
+}
+
+async fn has_conflict(device: &Device, id: Id) -> bool {
+    let snapshot = device.store.snapshot().await.unwrap();
+    let may_resolve = |change: &ChangeContent| snapshot.may_resolve.contains(&change.id);
+    let view = ConflictView::new(&snapshot.history, &snapshot.decisions, &may_resolve);
+    let state = view.object(FileNode::object(PROJECT, id));
+    state.is_some_and(|state| state.conflicts().next().is_some())
+}
+
+/// Wer über zwei Fassungen entscheidet, kann jede davon prüfen.
+#[tokio::test]
+async fn both_versions_of_a_conflict_can_be_downloaded() {
+    let server = Server::start(&[Permission::EditProjects, Permission::ResolveConflicts]).await;
+    let (kim, alex) = (
+        Client::new(&server, KIM).await,
+        Client::new(&server, ALEX).await,
+    );
+    let (mut kims, mut alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
+    let first = kim.upload(b"erste Fassung").await;
+    add_file(&kims, PLAN, "Plan.html", first).await;
+    share_plan(&server, true).await;
+    eventually("Alex sieht den Plan", async || {
+        (versions(&alexs, PLAN).await.len() == 1).then_some(())
+    })
+    .await;
+
+    // Beide ändern ihn, ohne voneinander zu wissen.
+    kims.disconnect();
+    alexs.disconnect();
+    let by_kim = kim.upload(b"von Kim").await;
+    let by_alex = alex.upload(b"von Alex").await;
+    for (device, content) in [(&kims, by_kim), (&alexs, by_alex)] {
+        let name = FileName::new("Plan.html").unwrap();
+        let action = FileNode::create_file(&name, None, content).remove(0);
+        device.change(FileNode::object(PROJECT, PLAN), action).await;
+    }
+    kims.connect(&server.address()).await;
+    sent(&kims).await;
+    alexs.connect(&server.address()).await;
+    sent(&alexs).await;
+    eventually("beide sehen die Frage", async || {
+        let (one, two) = (
+            has_conflict(&kims, PLAN).await,
+            has_conflict(&alexs, PLAN).await,
+        );
+        (one && two).then_some(())
+    })
+    .await;
+
+    let later = SystemTime::now() + 2 * WEEK;
+    let removed = clean_files(&server.store, server.files(), later).await;
+    let nothing = Removed {
+        uploads: 0,
+        contents: 0,
+    };
+    assert_eq!(removed.unwrap(), nothing);
+    let known = versions(&kims, PLAN).await;
+    assert_eq!(known.len(), 3);
+    let expected = |version: &FileVersion| match version.content {
+        content if content == first => ("Kim", &b"erste Fassung"[..]),
+        content if content == by_kim => ("Kim", &b"von Kim"[..]),
+        content if content == by_alex => ("Alex", &b"von Alex"[..]),
+        _ => panic!("unbekannte Fassung"),
+    };
+    for version in &known {
+        let (author, body) = expected(version);
+        for client in [&kim, &alex] {
+            let reply = client.download_version(PLAN, version.change, "").await;
+            assert_eq!((reply.status, &reply.body[..]), (200, body));
+            // Auch eine einzelne Fassung wird nur gespeichert und nie angezeigt.
+            let name = reply.header("content-disposition").unwrap();
+            let start = format!("attachment; filename=\"Plan ({author}, 20");
+            assert!(name.starts_with(&start), "{name}");
+            assert!(name.contains(" UTC).html\""), "{name}");
+            assert_eq!(
+                reply.header("content-type"),
+                Some("application/octet-stream")
+            );
+            assert_eq!(reply.header("x-content-type-options"), Some("nosniff"));
+            let policy = reply.header("content-security-policy").unwrap();
+            assert!(policy.starts_with("sandbox; "));
+        }
+    }
+    let version = known[0].change;
+    let reply = kim
+        .download_version(PLAN, version, "&zone=Europe/Berlin")
+        .await;
+    assert_eq!(reply.status, 200);
+    assert!(!reply.header("content-disposition").unwrap().contains("UTC"));
+    let reply = kim.download_version(PLAN, version, "&zone=Nirgendwo").await;
+    assert_eq!(reply.status, 400);
+    let request = format!("GET /api/files/content?project={PROJECT}&entry={PLAN}&version=x");
+    assert_eq!(kim.send(&request, "", b"").await.status, 400);
+
+    // Auch nach dem Löschen lassen sich die Fassungen noch prüfen.
+    kims.change(FileNode::object(PROJECT, PLAN), Action::Delete)
+        .await;
+    sent(&kims).await;
+    assert_eq!(kim.download(PLAN, "").await.status, 404);
+    for client in [&kim, &alex] {
+        let reply = client.download_version(PLAN, version, "").await;
+        assert_eq!(reply.status, 200);
+    }
+}
+
+/// Die Antwort verrät nicht einmal, dass es die Fassung gibt.
+#[tokio::test]
+async fn hidden_versions_look_like_missing_ones() {
+    let server = Server::start(EDIT).await;
+    let (kim, alex) = (
+        Client::new(&server, KIM).await,
+        Client::new(&server, ALEX).await,
+    );
+    let (kims, alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
+    let secret = kim.upload(b"geheim").await;
+    add_file(&kims, PLAN, "Geheim.pdf", secret).await;
+    let own = alex.upload(b"eigener Inhalt").await;
+    add_file(&alexs, COPY, "Eigene.pdf", own).await;
+    let version = versions(&kims, PLAN).await[0].change;
+    let nothing = Id::from_u128(999);
+
+    let missing = alex.download_version(nothing, nothing, "").await;
+    assert_eq!(missing.status, 404);
+    let check_hidden = async || {
+        for (entry, version) in [
+            (PLAN, version),
+            (PLAN, nothing),
+            // Über eine eigene Datei führt auch kein Weg zur fremden Fassung.
+            (COPY, version),
+            (PROJECT, version),
+        ] {
+            let reply = alex.download_version(entry, version, "").await;
+            assert_eq!((reply.status, &reply.body), (404, &missing.body));
+            assert!(!reply.head.contains("Geheim"));
+        }
+    };
+    check_hidden().await;
+
+    share_plan(&server, true).await;
+    let reply = alex.download_version(PLAN, version, "").await;
+    assert_eq!(reply.body, b"geheim");
+    share_plan(&server, false).await;
+    check_hidden().await;
+
+    kims.change(FileNode::object(PROJECT, PLAN), Action::Delete)
+        .await;
+    sent(&kims).await;
+    check_hidden().await;
+    let reply = kim.download_version(PLAN, version, "").await;
+    assert_eq!(reply.body, b"geheim");
+
+    for action in FileNode::create_folder(&FileName::new("Ordner").unwrap(), None) {
+        kims.change(FileNode::object(PROJECT, FOLDER), action).await;
+    }
+    sent(&kims).await;
+    let reply = kim.download_version(FOLDER, version, "").await;
+    assert_eq!(reply.status, 404);
 }
 
 /// Schreibt eine Nachricht mit je einem Anhang je Inhalt.
