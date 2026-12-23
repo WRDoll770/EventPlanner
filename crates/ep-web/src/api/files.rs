@@ -142,8 +142,8 @@ pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, ApiEr
 
 /// Hier spielt der Browser eine Datei aus einem Projekt ab und lädt nur die Teile, die
 /// er braucht. Sonst wie [`file_url`].
-pub fn file_media_url(file: ObjectRef) -> String {
-    format!("{}&show=true", file_url(file, None))
+pub fn file_media_url(file: ObjectRef, version: Option<Id>) -> String {
+    format!("{}&show=true", file_url(file, version))
 }
 
 /// Der ganze Inhalt einer Datei aus einem Projekt, um sie hier zu zeigen. `version`
