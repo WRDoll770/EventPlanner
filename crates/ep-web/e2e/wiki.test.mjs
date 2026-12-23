@@ -262,16 +262,18 @@ scenario("Wiki offline ändern, wieder verbinden, und das Recht prüft der Serve
   const allSent = (one) => one.getByText("Alles ist auf dem Server").waitFor();
   await allSent(page);
 
-  // Ohne das Recht darf Alex lesen, aber nicht ändern.
+  // Alex verliert das Recht zu schreiben, und die Seite weiß noch nichts davon.
+  await grant(page, "Alex", "edit_wiki");
   const alex = await (await anotherBrowser()).open();
   await signIn(alex, "Alex");
   await openWiki(alex);
   await alex.getByRole("main").getByRole("link", { name: /^Hazer/ }).click();
   await alex.getByText("alt", { exact: true }).waitFor();
+  await grant(page, "Alex", "edit_wiki", false);
   await edit(alex, { text: "nicht erlaubt" });
   await save(alex);
   const refused = alex.getByRole("region", { name: "Abgelehnte Änderungen" });
-  await refused.getByText("Wiki-Seite. Dafür fehlt das Recht „Wiki bearbeiten“.").waitFor();
+  await refused.getByText("Wiki-Seite. Dafür fehlt das Recht „Wiki schreiben“.").waitFor();
   await refused.getByText("Text: nicht erlaubt").waitFor();
   await alex.getByText("alt", { exact: true }).waitFor();
   await refused.getByRole("button", { name: "Löschen: Hazer" }).click();

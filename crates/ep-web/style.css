@@ -447,7 +447,15 @@ a.badge { min-height: 44px; padding: 10px 12px; }
 .people { display: grid; gap: 14px; }
 .person { display: grid; gap: 12px; padding: 16px 20px; border: 1px solid var(--line); border-radius: 14px; }
 .person .row-text { flex: 1 1 220px; }
-.rights { border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 0 20px; }
+.rights { border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 8px 32px; align-items: start; }
+.rights-table { border-collapse: collapse; width: 100%; }
+.rights-table th { text-align: left; font-weight: 550; padding: 0; border-bottom: 1px solid var(--line); }
+.rights-table thead th { font-size: 14px; color: var(--soft); padding-block: 8px; }
+.rights-table :is(td, thead th:not(:first-child)) { width: 88px; text-align: center; }
+.rights-table td { padding: 0; border-bottom: 1px solid var(--line); }
+.rights-table label { display: grid; place-items: center; min-height: 44px; cursor: pointer; }
+.more-rights { display: grid; gap: 4px; }
+.rights-hint { padding: 12px 16px; border-radius: 10px; background: var(--panel); }
 .log > .button { margin-top: 12px; }
 @media (max-width: 600px) {
   .person { padding: 14px; }

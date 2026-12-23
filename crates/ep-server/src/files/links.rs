@@ -65,7 +65,7 @@ async fn create(
     // Vor dem Rechnen, damit nicht jedes Konto den Server damit beschäftigen
     // kann. Verbindlich ist die zweite Prüfung beim Speichern.
     let files = state.store.project_files(project).await?;
-    files.tree.check_link_sharing(person, project, entry)?;
+    files.tree.check_link_sharing(person, entry)?;
 
     let now = now();
     let expires_at = expires_at.map(WallTime::from_unix_millis);
@@ -146,7 +146,7 @@ async fn list(
     let now = now();
     let links = links.into_iter().map(|link| {
         let is_direct = link.entry == entry;
-        let may_change = tree.check_link_sharing(person, project, link.entry).is_ok();
+        let may_change = tree.check_link_sharing(person, link.entry).is_ok();
         let shows_folder = !is_direct && tree.check_person(person, link.entry).is_ok();
         ListedLink {
             access: may_change.then(|| CreatedLink {
@@ -169,7 +169,7 @@ async fn list(
         }
     });
     Ok(Json(Links {
-        may_change: tree.check_link_sharing(person, project, entry).is_ok(),
+        may_change: tree.check_link_sharing(person, entry).is_ok(),
         links: links.collect(),
     }))
 }

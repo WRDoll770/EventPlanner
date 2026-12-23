@@ -5,32 +5,13 @@ use ep_web_store::OutgoingMessage;
 
 use crate::format::count;
 
-/// Die Art eines Bildes nach seiner Endung. Nur Formate, die nichts ausführen
-/// können, also kein SVG.
-pub fn image_type(name: &FileName) -> Option<&'static str> {
-    Some(match extension(name).as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" | "jfif" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "avif" => "image/avif",
-        "bmp" => "image/bmp",
-        _ => return None,
-    })
-}
-
 /// Die Art einer Aufnahme nach ihrer Endung, siehe [`crate::recorder`].
 pub fn audio_type(name: &FileName) -> &'static str {
-    match extension(name).as_str() {
+    match name.extension().as_str() {
         "m4a" => "audio/mp4",
         "ogg" => "audio/ogg",
         _ => "audio/webm",
     }
-}
-
-fn extension(name: &FileName) -> String {
-    let extension = name.as_str().rsplit_once('.');
-    extension.map_or_else(String::new, |(_, extension)| extension.to_lowercase())
 }
 
 /// Eine Dauer wie „1:05“.
@@ -64,7 +45,7 @@ fn join<'a>(files: impl Iterator<Item = (&'a FileName, bool)>, text: &str) -> St
         [(_, true)] => "Sprachnachricht".to_owned(),
         _ if files
             .iter()
-            .all(|(name, is_voice)| !is_voice && image_type(name).is_some()) =>
+            .all(|(name, is_voice)| !is_voice && name.image_type().is_some()) =>
         {
             count(number, "Bild", "Bilder")
                 .trim_start_matches("1 ")
@@ -86,14 +67,6 @@ mod tests {
 
     fn name(text: &str) -> FileName {
         FileName::new(text).unwrap()
-    }
-
-    #[test]
-    fn only_harmless_images_are_shown() {
-        assert_eq!(image_type(&name("Foto.JPG")), Some("image/jpeg"));
-        for other in ["Logo.svg", "Seite.html", "png", "Foto.png.exe", "Plan.pdf"] {
-            assert_eq!(image_type(&name(other)), None, "{other}");
-        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use ep_core::{Day, Period, Project};
+use ep_core::{Area, Day, Period, Permission, Project};
 use leptos::prelude::*;
 
 use crate::{
@@ -7,6 +7,7 @@ use crate::{
     field_history::OpenHint,
     format,
     hand_over::LocalProjectsHint,
+    rights::{RightsHint, may},
     route::Route,
     state::{Dialog, app_state},
     timeline::Timeline,
@@ -24,28 +25,38 @@ pub fn ProjectList() -> impl IntoView {
             .with(|projects| Groups::new(projects, &query.read(), today))
     });
     let has_projects = Memo::new(move |_| !state.projects.read().is_empty());
+    let (may_read, may_write) = (may(Permission::ReadProjects), may(Permission::EditProjects));
     let has_past = Memo::new(move |_| !groups.read().past.is_empty());
 
     view! {
         <div class="head">
             <h1>"Projekte"</h1>
-            <button class="button primary" on:click=move |_| {
-                state.dialog.set(Some(Dialog::CreateProject));
-            }>"Neues Projekt"</button>
+            <Show when=move || may_write.get()>
+                <button class="button primary" on:click=move |_| {
+                    state.dialog.set(Some(Dialog::CreateProject));
+                }>"Neues Projekt"</button>
+            </Show>
             <Show when=move || has_projects.get()>
                 <ExportButton />
             </Show>
         </div>
+        <RightsHint area=Area::Projects />
         <LocalProjectsHint />
         <Show
             when=move || has_projects.get()
-            fallback=|| {
-                view! {
-                    <div class="empty">
-                        <h2>"Noch kein Projekt"</h2>
-                        <p>"Leg dein erstes an. Du brauchst nur einen Namen und die Dauer."</p>
-                    </div>
-                }
+            fallback=move || {
+                may_read
+                    .get()
+                    .then(|| {
+                        view! {
+                            <div class="empty">
+                                <h2>"Noch kein Projekt"</h2>
+                                <Show when=move || may_write.get()>
+                                    <p>"Leg dein erstes an. Du brauchst nur einen Namen und die Dauer."</p>
+                                </Show>
+                            </div>
+                        }
+                    })
             }
         >
             <input

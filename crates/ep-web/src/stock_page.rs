@@ -1,10 +1,11 @@
-use ep_core::{Id, StockField, StockItem};
+use ep_core::{Area, Id, Permission, StockField, StockItem};
 use leptos::prelude::*;
 
 use crate::{
     field_history::{FieldTools, has_history},
     format,
     project_list::display_name,
+    rights::{RightsHint, may},
     route::Route,
     state::{Deletion, Dialog, app_state},
     stock_list::{overbooked_text, place_text, project_names, usages},
@@ -24,6 +25,7 @@ pub fn StockPage(id: Id) -> impl IntoView {
                 view! {
                     <h1>"Dieses Material gibt es hier nicht"</h1>
                     <p>"Es wurde gelöscht oder in einem anderen Browser angelegt."</p>
+                    <RightsHint area=Area::Material />
                 }
                     .into_any()
             }
@@ -37,6 +39,7 @@ fn Details(item: StockItem) -> impl IntoView {
     let id = item.id;
     document().set_title(&format!("{}, Event Planner", item.title));
     let (for_edit, for_delete) = (item.clone(), item.clone());
+    let may_write = may(Permission::EditMaterial);
     let object = StockItem::object(id);
     let tools = move |field: StockField| {
         view! { <dd class="field-tools"><FieldTools object field=field.to_field() /></dd> }
@@ -52,13 +55,18 @@ fn Details(item: StockItem) -> impl IntoView {
     view! {
         <div class="head">
             <h1>{item.title.clone()}</h1>
-            <button class="button" on:click=move |_| {
-                state.dialog.set(Some(Dialog::EditStock(for_edit.clone())));
-            }>"Bearbeiten"</button>
-            <button class="button danger" on:click=move |_| {
-                state.dialog.set(Some(Dialog::Delete(Deletion::Stock(for_delete.clone()))));
-            }>"Löschen"</button>
+            <Show when=move || may_write.get()>
+                <button class="button" on:click={
+                    let item = for_edit.clone();
+                    move |_| state.dialog.set(Some(Dialog::EditStock(item.clone())))
+                }>"Bearbeiten"</button>
+                <button class="button danger" on:click={
+                    let deletion = Deletion::Stock(for_delete.clone());
+                    move |_| state.dialog.set(Some(Dialog::Delete(deletion.clone())))
+                }>"Löschen"</button>
+            </Show>
         </div>
+        <RightsHint area=Area::Material />
         {move || {
             overbooked_text(&state.inventory.read(), &state.projects.read(), id)
                 .map(|text| view! { <p class="warning">{text}</p> })

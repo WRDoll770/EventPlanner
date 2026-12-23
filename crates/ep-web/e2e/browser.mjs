@@ -349,9 +349,12 @@ export const grant = (page, name, permission, enabled = true) =>
     [name, permission, enabled],
   );
 
-/** Legt über die Schnittstelle ein weiteres Konto an. */
-export const createAccount = (page, name) =>
-  page.evaluate(
+/** Damit sieht ein Konto alles, was für es bestimmt ist, und ändert nichts. */
+export const READING = ["read_projects", "read_files", "download_files", "read_material", "read_wiki", "read_chat", "read_direct"];
+
+/** Legt über die Schnittstelle ein weiteres Konto mit diesen Rechten an. */
+export async function createAccount(page, name, permissions = READING) {
+  await page.evaluate(
     async ([name, password]) => {
       const headers = { "content-type": "application/json" };
       const answer = await fetch("api/accounts", { method: "POST", headers, body: JSON.stringify({ name, password }) });
@@ -359,3 +362,5 @@ export const createAccount = (page, name) =>
     },
     [name, PASSWORD],
   );
+  for (const permission of permissions) await grant(page, name, permission);
+}

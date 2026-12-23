@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use ep_core::{Attachment, FileName, Id};
+use ep_core::{Attachment, FileName, Id, Permission};
 use ep_web_store::{OutgoingFile, app, is_desktop_app};
 use js_sys::Array;
 use leptos::{html, prelude::*, task::spawn_local};
@@ -18,7 +18,8 @@ use crate::{
     browser::{ObjectUrl, blob},
     dialog::DialogFrame,
     format::megabytes,
-    media::{audio_type, duration, image_type},
+    media::{audio_type, duration},
+    rights::may,
     session::{Connection, use_session},
     state::app_state,
 };
@@ -47,7 +48,7 @@ pub fn AttachmentView(
     let is_small = content.size <= LARGEST_PREVIEW;
     if let Some(millis) = voice {
         view! { <Voice message number name millis is_waiting /> }.into_any()
-    } else if let Some(media_type) = image_type(&name).filter(|_| is_small) {
+    } else if let Some(media_type) = name.image_type().filter(|_| is_small) {
         view! { <Picture message number name media_type is_waiting /> }.into_any()
     } else {
         let size = megabytes(content.size as f64);
@@ -256,6 +257,7 @@ async fn load(message: Id, number: usize, media_type: &str) -> Result<Arc<Object
 fn Download(message: Id, number: usize, name: FileName, is_waiting: Signal<bool>) -> impl IntoView {
     let state = app_state();
     let session = use_session();
+    let may_download = may(Permission::DownloadFiles);
     let label = format!("Herunterladen: {}", name.as_str());
     let is_saving = RwSignal::new(false);
     let save = {
@@ -277,6 +279,13 @@ fn Download(message: Id, number: usize, name: FileName, is_waiting: Signal<bool>
     move || {
         if is_waiting.get() {
             None
+        } else if !may_download.get() {
+            Some(
+                view! {
+                    <p class="soft">"Zum Herunterladen fehlt dir das Recht „Dateien herunterladen“."</p>
+                }
+                    .into_any(),
+            )
         } else if session.connection.get() != Connection::Online {
             Some(
                 view! { <p class="soft">"Herunterladen geht nur mit Verbindung zum Server."</p> }
@@ -318,7 +327,7 @@ pub fn LocalFile(file: OutgoingFile) -> impl IntoView {
         Some(url) if file.voice.is_some() => {
             view! { <Player url plays=false on_broken /> }.into_any()
         }
-        Some(url) if image_type(&file.name).is_some() => {
+        Some(url) if file.name.image_type().is_some() => {
             let (address, _url) = (url.as_str().to_owned(), StoredValue::new(url));
             view! {
                 <Show when=move || !is_broken.get()>

@@ -13,8 +13,8 @@ use std::{
 };
 
 use ep_core::{
-    Account, AccountName, Action, Change, ConflictView, Entry, Field, FileContent, Id, ObjectRef,
-    Permission, PermissionSet, Person, SwitchTimes, Value, WallTime,
+    AccountName, Action, Change, ConflictView, Entry, Field, FileContent, Id, ObjectRef,
+    Permission, SwitchTimes, Value, WallTime,
 };
 use ep_server::{
     BackupConfig, Copier, DataDir, OidcSettings, SetupCode,
@@ -233,16 +233,18 @@ impl Server {
         saved.await.unwrap();
     }
 
-    /// Setzt die Rechte von Alex.
+    /// Setzt die Rechte von Alex, so wie Kim auf der Website.
     pub async fn allow(&self, permissions: &[Permission]) {
-        let setup = self.store.initial_setup().await.unwrap();
-        let kim = Person::from_local_login(Account::new(KIM, PermissionSet::EMPTY), &setup);
+        let cookie = self.cookie(KIM).await;
         for permission in Permission::ALL {
-            let enabled = permissions.contains(&permission);
-            let changed = self
-                .store
-                .change_permission(kim, ALEX, permission, enabled, now());
-            assert_eq!(changed.await.unwrap(), Ok(true));
+            let body = serde_json::json!({
+                "account": ALEX.to_string(),
+                "permission": permission.code(),
+                "enabled": permissions.contains(&permission),
+            });
+            let path = "/api/accounts/permission";
+            let answer = http(self.socket_address(), "PUT", path, &cookie, &body).await;
+            assert_eq!(answer.status, 204, "{}", answer.body);
         }
     }
 

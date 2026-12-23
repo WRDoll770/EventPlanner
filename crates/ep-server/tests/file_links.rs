@@ -22,7 +22,11 @@ const PATCH: Id = Id::from_u128(104);
 const PLAN_BYTES: &[u8] = b"Der ganze Lichtplan";
 const PATCH_BYTES: &[u8] = b"Die Patchliste";
 const PASSWORD: &str = "Kabeltrommel";
-const EDIT: &[Permission] = &[Permission::EditProjects];
+const EDIT: &[Permission] = &[
+    Permission::ReadFiles,
+    Permission::WriteFiles,
+    Permission::DownloadFiles,
+];
 
 struct Reply {
     status: u16,
@@ -385,19 +389,39 @@ async fn wrong_expired_and_revoked_links_look_alike() {
 #[tokio::test]
 async fn only_editors_who_see_the_file_may_share_it() {
     let (server, _kim) = start(&[]).await;
-    let shares = async |person| create(&server, person, PLAN, json!({})).await.status;
+    let shares = async |server: &Server, person| {
+        let reply = create(server, person, PLAN, json!({})).await;
+        reply.status
+    };
     // Unsichtbar sieht aus wie nicht vorhanden.
     let missing = create(&server, ALEX, Id::from_u128(999), json!({})).await;
     let hidden = create(&server, ALEX, PLAN, json!({})).await;
     assert_eq!((hidden.status, missing.status), (404, 404));
     assert_eq!(hidden.body, missing.body);
     server.allow(EDIT).await;
-    assert_eq!(shares(ALEX).await, 404);
-    assert_eq!(shares(KIM).await, 201);
+    assert_eq!(shares(&server, ALEX).await, 404);
+    assert_eq!(shares(&server, KIM).await, 201);
 
     let (server, _kim) = start(&[]).await;
     share_with_alex(&server, PLANS).await;
-    assert_eq!(create(&server, ALEX, PLAN, json!({})).await.status, 403);
+    assert_eq!(shares(&server, ALEX).await, 404);
+    // Ohne „Dateien herunterladen“ käme Alex über den eigenen Link an den Inhalt.
+    for rights in [
+        &[Permission::ReadFiles][..],
+        &[Permission::ReadFiles, Permission::WriteFiles],
+        &[Permission::ReadFiles, Permission::DownloadFiles],
+    ] {
+        server.allow(rights).await;
+        assert_eq!(shares(&server, ALEX).await, 403, "{rights:?}");
+        let (id, _) = link(&server, PLAN, json!({})).await;
+        let listed = list(&server, ALEX, PLAN).await.json();
+        assert_eq!(listed["may_change"], false, "{rights:?}");
+        for hidden in ["id", "path"] {
+            assert!(listed["links"][0].get(hidden).is_none_or(Value::is_null));
+        }
+        assert_eq!(revoke(&server, ALEX, &id).await, 403, "{rights:?}");
+        assert_eq!(revoke(&server, KIM, &id).await, 204);
+    }
     server.allow(EDIT).await;
     let own = create(&server, ALEX, PLAN, json!({})).await;
     assert_eq!(own.status, 201);

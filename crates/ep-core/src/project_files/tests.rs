@@ -4,8 +4,8 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::{
-    Account, Change, ChangeContent, Decisions, DisplacedReason, InitialSetup, Inventory,
-    PermissionSet, Project, Scope, Task, WallTime,
+    Account, Change, ChangeContent, Decisions, DisplacedReason, InitialSetup, Inventory, Project,
+    Scope, Task, WallTime,
 };
 
 const PROJECT: Id = Id::from_u128(1);
@@ -706,14 +706,27 @@ fn only_objects_with_file_fields_are_files() {
 }
 
 #[test]
-fn versions_are_visible_like_the_file_even_after_deletion() {
-    let account = |id, permission: Option<Permission>| {
-        let account = Account::new(id, PermissionSet::from_iter(permission));
+fn only_harmless_images_have_an_image_type() {
+    assert_eq!(name("Foto.JPG").image_type(), Some("image/jpeg"));
+    for other in ["Logo.svg", "Seite.html", "png", "Foto.png.exe", "Plan.pdf"] {
+        assert_eq!(name(other).image_type(), None, "{other}");
+    }
+}
+
+#[test]
+fn versions_can_be_downloaded_like_the_file_even_after_deletion() {
+    use Permission::{DownloadFiles, ReadFiles, ViewAllFiles, WriteFiles};
+    let account = |id, permissions: &[Permission]| {
+        let account = Account::new(id, permissions.iter().copied().collect());
         Person::from_local_login(account, &InitialSetup::open())
     };
-    let ben = account(BEN, None);
-    let sees_all = account(NEW, Some(Permission::ViewAllFiles));
-    let editor = account(NEW, Some(Permission::EditProjects));
+    let ben = account(BEN, &[ReadFiles, DownloadFiles]);
+    // Sieht die Datei, darf sie aber nicht speichern.
+    let only_reads = account(BEN, &[ReadFiles]);
+    let hidden = Err(SharingDenied::NotVisible(AccessDenied::NotShared));
+    let sees_all = account(NEW, &[ReadFiles, ViewAllFiles, DownloadFiles]);
+    // Ohne „Dateien lesen“ hilft alles andere nicht.
+    let blind = account(NEW, &[ViewAllFiles, WriteFiles, DownloadFiles]);
     let mut device = Device::new(ANNA);
     device.add_folder(LIGHT, "Licht", None);
     device.add_file(PLAN, "Plan.pdf", Some(LIGHT), 1);
@@ -728,12 +741,18 @@ fn versions_are_visible_like_the_file_even_after_deletion() {
         // Eine Freigabe für etwas, das es nicht gibt, erlaubt nichts.
         files.add_share(NEW, BEN);
         assert_eq!(files.check_versions(ben, PLAN), Ok(()));
+        let denied = files.check_versions(only_reads, PLAN);
+        assert!(
+            matches!(denied, Err(SharingDenied::Denied(_))),
+            "{denied:?}"
+        );
+        assert_eq!(files.check_versions(only_reads, SHOW), hidden);
         for id in [SHOW, NEW] {
-            assert_eq!(files.check_versions(ben, id), Err(AccessDenied::NotShared));
+            assert_eq!(files.check_versions(ben, id), hidden);
         }
         for id in [PLAN, SHOW] {
             assert_eq!(files.check_versions(sees_all, id), Ok(()));
-            assert!(files.check_versions(editor, id).is_err());
+            assert_eq!(files.check_versions(blind, id), hidden);
             let node = FileNode::find_with_deleted(&device.view().current(), object(id));
             assert!(!node.unwrap().name.is_empty());
             assert_eq!(device.node(id).is_none(), is_deleted);
