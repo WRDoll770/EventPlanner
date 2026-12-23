@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,13 +20,20 @@ const TYPES = { html: "text/html", js: "text/javascript", wasm: "application/was
 
 /** Führt im Testbrowser auf diesen Rechner, zählt dort aber wie jede fremde Adresse als nicht sicher. */
 export const OTHER_HOST = "planer.test";
+// Unter diesen Namen erreicht der Browser den Server mit `serveBehindProxy`.
+const INTERNET = "plan.example.com";
+const LOCAL = "lan.example.com";
 
 let browser;
 let fullBrowser;
 // Ein Mikrofon, das piept, und niemand fragt danach.
 const microphone = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"];
-const args = [...microphone, "--enable-unsafe-swiftshader", `--host-resolver-rules=MAP ${OTHER_HOST} 127.0.0.1`];
-before(async () => { browser = await chromium.launch({ args }); });
+const hosts = [OTHER_HOST, INTERNET, LOCAL];
+const args = [...microphone, "--enable-unsafe-swiftshader", `--host-resolver-rules=${hosts.map((host) => `MAP ${host} 127.0.0.1`).join()}`];
+// Ein Proxy aus der Umgebung würde die Namen selbst im Internet suchen.
+const direct = [process.env.no_proxy ?? process.env.NO_PROXY, ...hosts].filter(Boolean).join();
+const env = { ...process.env, no_proxy: direct, NO_PROXY: direct };
+before(async () => { browser = await chromium.launch({ args, env }); });
 after(() => Promise.all([browser.close(), fullBrowser?.close()]));
 
 /** Liefert die Website aus. `replaced` ersetzt einzelne Dateien. */
@@ -119,6 +127,55 @@ export async function serveApp({ listen = ANY_PORT, settings = {} } = {}) {
   };
 }
 const ANY_PORT = "127.0.0.1:0";
+
+/**
+ * Wie `serveApp`, aber hinter einem Proxy mit HTTPS wie im Betrieb. `url` ist die Adresse im
+ * Internet, `localUrl` die im lokalen Netz. Das Zertifikat entsteht für jeden Lauf neu, darum
+ * braucht der Test `ignoreHTTPSErrors`.
+ */
+export async function serveBehindProxy() {
+  const folder = await mkdtemp(join(tmpdir(), "ep-web-e2e-tls-"));
+  const [key, cert] = [join(folder, "key.pem"), join(folder, "cert.pem")];
+  const args = ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2"];
+  await promisify(execFile)("openssl", [...args, "-subj", `/CN=${INTERNET}`, "-keyout", key, "-out", cert]);
+  const tls = { key: await readFile(key), cert: await readFile(cert) };
+  await rm(folder, { recursive: true });
+
+  const app = await serveApp();
+  const forward = ({ method, url, headers }) =>
+    httpRequest(new URL(url, app.url), { method, headers: { ...headers, "x-forwarded-proto": "https" } });
+  const proxy = createHttpsServer(tls, (request, response) => {
+    const onward = forward(request);
+    onward.on("response", (answer) => answer.pipe(response.writeHead(answer.statusCode, answer.headers)));
+    onward.on("error", () => response.destroy());
+    request.pipe(onward);
+  });
+  proxy.on("upgrade", (request, socket) => {
+    const onward = forward(request);
+    onward.on("upgrade", (answer, server) => {
+      const lines = Object.entries(answer.headers).map(([name, value]) => `${name}: ${value}\r\n`);
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\n${lines.join("")}\r\n`);
+      for (const [from, to] of [[server, socket], [socket, server]]) {
+        from.on("error", () => to.destroy());
+        from.pipe(to);
+      }
+    });
+    onward.on("response", () => socket.destroy());
+    onward.on("error", () => socket.destroy());
+    onward.end();
+  });
+  await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  const { port } = proxy.address();
+  return {
+    ...app,
+    url: `https://${INTERNET}:${port}/`,
+    localUrl: `https://${LOCAL}:${port}/`,
+    stop: async () => {
+      proxy.closeAllConnections();
+      await Promise.all([new Promise((resolve) => proxy.close(resolve)), app.stop()]);
+    },
+  };
+}
 
 /**
  * Startet mit leerem Browserspeicher. Unerwartete Fehler lassen den Test scheitern.

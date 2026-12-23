@@ -138,6 +138,10 @@ async fn connect(
 }
 
 fn handle(message: ServerMessage, sharing: Sharing, socket: &Socket) {
+    if let ServerMessage::LocalAddress { address } = message {
+        sharing.local_address.set(address);
+        return;
+    }
     let ServerMessage::Read {
         request,
         link,
