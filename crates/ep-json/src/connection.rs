@@ -51,7 +51,7 @@ pub enum Place {
         link: Link,
         /// Woran der Abgleich scheitert, falls die Person davon wissen muss.
         problem: Option<String>,
-        temp_server: TempServer,
+        temp_server: Box<TempServer>,
     },
 }
 

@@ -9,6 +9,30 @@ pub struct TempServer {
     pub state: TempServerState,
     /// Über wen an diesem PC entschieden wird oder schon entschieden ist.
     pub devices: Vec<LocalDevice>,
+    pub website: LanWebsite,
+}
+
+/// Die Website, die dieser PC als temporärer Server für Browser bereitstellt.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LanWebsite {
+    /// Leer, solange sie nicht läuft.
+    pub addresses: Vec<String>,
+    pub browsers: Vec<LocalBrowser>,
+}
+
+/// Ein Browser, der an diesem PC angefragt hat.
+///
+/// Sperren gibt es hier nicht. Ein neues Fenster wäre schon ein neuer Browser.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalBrowser {
+    pub id: String,
+    /// Selbst eingetippt und nicht geprüft.
+    pub name: String,
+    /// Steht auch im Browser. So lässt sich vergleichen, wer da fragt.
+    pub code: String,
+    pub state: LocalDeviceState,
 }
 
 /// Was die App gerade am temporären Server tut.
