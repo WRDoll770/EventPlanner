@@ -5,7 +5,7 @@ mod entry_dialog;
 mod uploads;
 
 use ep_core::{
-    Area, FileContent, FileField, FileNode, History, Id, NodeKind, ObjectRef, Permission,
+    Area, Field, FileContent, FileField, FileNode, History, Id, NodeKind, ObjectRef, Permission,
     ProjectFiles,
 };
 use ep_web_store::{app, is_desktop_app};
@@ -282,14 +282,26 @@ fn FolderRow(node: FileNode, inside: usize) -> impl IntoView {
 /// Ist der Server erreichbar und kennt er die geltende Fassung? Bis dahin lieferte er
 /// noch die alte oder gar keine.
 pub fn is_at_server(file: ObjectRef) -> Memo<bool> {
+    is_field_at_server(file, FileField::Content.of_file())
+}
+
+/// Kennt der Server die Datei oder den Ordner? Den Namen bekommt beides beim Anlegen.
+fn is_known_to_server(node: &FileNode) -> Memo<bool> {
+    let field = match node.kind {
+        NodeKind::Folder => FileField::Name.of_folder(),
+        NodeKind::File(_) => None,
+    };
+    is_field_at_server(node.object, field.unwrap_or(FileField::Name.of_file()))
+}
+
+fn is_field_at_server(object: ObjectRef, field: Field) -> Memo<bool> {
     let state = app_state();
     let session = use_session();
     Memo::new(move |_| {
-        let field = FileField::Content.of_file();
         let is_waiting = session.on_second.with(|on_second| {
             state.data.with(|data| {
                 matches!(data, Data::Ready(snapshot)
-                    if snapshot.is_field_waiting(file, &field, on_second))
+                    if snapshot.is_field_waiting(object, &field, on_second))
             })
         });
         session.connection.get() == Connection::Online && !is_waiting
