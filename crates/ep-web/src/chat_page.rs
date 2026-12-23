@@ -204,7 +204,23 @@ fn NotificationHint() -> impl IntoView {
             permission.try_set(answer);
         });
     };
+    // Vielleicht war die Person gerade in den Einstellungen.
+    let listener = window_event_listener(ev::visibilitychange, move |_| {
+        let now = Permission::current();
+        if now != permission.get_untracked() {
+            permission.set(now);
+        }
+    });
+    on_cleanup(move || listener.remove());
+    // Der Schalter bleibt stehen, während die Person auf die Frage antwortet.
+    let has_one_switch = Memo::new(move |_| {
+        is_iphone_or_ipad()
+            && matches!(permission.get(), Permission::NotAsked | Permission::Granted)
+    });
     move || {
+        if has_one_switch.get() {
+            return view! { <PushSwitch permission /> }.into_any();
+        }
         let text = match permission.get() {
             Permission::NotAsked => {
                 return view! {
@@ -220,17 +236,11 @@ fn NotificationHint() -> impl IntoView {
                 .into_any();
             }
             Permission::Granted => {
-                // Dort hält das Gerät die Seite an, sobald sie nicht mehr zu sehen ist.
-                let text = if is_iphone_or_ipad() {
-                    "Auf iPhone und iPad kommt nur dann etwas an, wenn „Bei geschlossener Website“ \
-                     eingeschaltet ist."
-                } else {
-                    "Benachrichtigungen sind auf diesem Gerät an, solange der Event Planner geöffnet \
-                     ist."
-                };
+                let text = "Benachrichtigungen sind auf diesem Gerät an, solange der Event Planner \
+                            geöffnet ist.";
                 return view! {
                     <p class="soft">{text}</p>
-                    <PushSwitch />
+                    <PushSwitch permission />
                 }
                 .into_any();
             }

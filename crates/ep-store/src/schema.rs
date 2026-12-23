@@ -34,6 +34,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0026_push.sql"),
     include_str!("../migrations/0027_calendar_links.sql"),
     include_str!("../migrations/0028_project_access.sql"),
+    include_str!("../migrations/0029_project_access_log.sql"),
 ];
 
 /// Die Version, auf die [`migrate`] die Datenbank bringt.

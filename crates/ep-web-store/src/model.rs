@@ -1,4 +1,4 @@
-//! 3D-Modelle in diesem Browser. Sie stehen nicht im Verlauf, dafür sind sie zu groß.
+//! 3D-Modelle auf diesem Gerät. Sie stehen nicht im Verlauf, dafür sind sie zu groß.
 //!
 //! Zu jedem Projekt kann es zwei geben: ein eigenes, das noch nicht beim Server ist,
 //! und eine Kopie des gemeinsamen, damit es sich auch ohne Netz öffnen lässt.
@@ -9,10 +9,10 @@ use ep_core::{Id, ProjectModel};
 use js_sys::{Array, ArrayBuffer, Object, Reflect};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::IdbObjectStore;
+use web_sys::{IdbDatabase, IdbObjectStore};
 
 use crate::{
-    StoreError, WebStore,
+    StoreError,
     database::{self, MODELS},
     store::new_id,
 };
@@ -106,8 +106,51 @@ fn delete_own(models: &IdbObjectStore, project: Id) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Die Modelle eines Kontos.
+///
+/// Im Browser liegen sie in seiner Datenbank neben dem Verlauf. In der Desktop-App
+/// haben sie eine eigene im Fenster, denn dort speichert die App nur den Verlauf.
+#[derive(Clone, Debug)]
+pub struct ModelStore(pub(crate) IdbDatabase);
+
+impl ModelStore {
+    /// `None` steht für das Arbeiten ohne Server.
+    pub async fn open_in_app(account: Option<Id>) -> Result<Self, StoreError> {
+        let name = match account {
+            None => "event-planner-models".to_owned(),
+            Some(account) => format!("event-planner-models-{account}"),
+        };
+        let database = database::open_with(&name, 1, |database| {
+            database.create_object_store(MODELS).map(drop)
+        });
+        Ok(Self(database.await?))
+    }
+
+    /// Holt das eigene Modell aus `other`, mit Startpunkt und Ausrichtung. Hier soll
+    /// es danach zum Server. `false`, wenn es dort keines gibt.
+    pub async fn take_over(&self, other: &Self, project: Id) -> Result<bool, StoreError> {
+        let Some(model) = other.model(project).await? else {
+            return Ok(false);
+        };
+        let start = other.model_start(project).await?;
+        let placement = other.model_placement(project).await?;
+        self.set_model(project, &model, None).await?;
+        if let Some(start) = start {
+            self.set_model_start(project, &start).await?;
+        }
+        if let Some(placement) = placement {
+            self.set_model_placement(project, &placement).await?;
+        }
+        // Erst jetzt, sonst ginge es ohne Startpunkt los.
+        let sending = Sending::new(None)?;
+        self.set_model_sending(project, Some(&sending)).await?;
+        other.remove_model(project).await?;
+        Ok(true)
+    }
+}
+
 /// Das eigene Modell.
-impl WebStore {
+impl ModelStore {
     pub async fn model(&self, project: Id) -> Result<Option<Model>, StoreError> {
         let stored = self.read_model_part(project, "").await?;
         if stored.is_undefined() {
@@ -122,12 +165,9 @@ impl WebStore {
         }))
     }
 
-    /// Wie [`WebStore::model`], aber ohne das große Modell zu lesen.
+    /// Wie [`ModelStore::model`], aber ohne das große Modell zu lesen.
     pub async fn has_model(&self, project: Id) -> Result<bool, StoreError> {
-        let models = self
-            .database
-            .transaction_with_str(MODELS)?
-            .object_store(MODELS)?;
+        let models = self.0.transaction_with_str(MODELS)?.object_store(MODELS)?;
         let request = models.count_with_key(&key(project, ""))?;
         let count = database::finished(&request).await?;
         Ok(count.as_f64().is_some_and(|count| count > 0.0))
@@ -186,10 +226,7 @@ impl WebStore {
 
     /// Alle Projekte, deren eigenes Modell zum Server soll.
     pub async fn models_to_send(&self) -> Result<BTreeSet<Id>, StoreError> {
-        let models = self
-            .database
-            .transaction_with_str(MODELS)?
-            .object_store(MODELS)?;
+        let models = self.0.transaction_with_str(MODELS)?.object_store(MODELS)?;
         let keys: Array = database::finished(&models.get_all_keys()?)
             .await?
             .unchecked_into();
@@ -223,7 +260,7 @@ impl WebStore {
 }
 
 /// Die Kopie des gemeinsamen Modells.
-impl WebStore {
+impl ModelStore {
     /// Welches gemeinsame Modell hier zuletzt geladen wurde.
     pub async fn shared_model(&self, project: Id) -> Result<Option<ProjectModel>, StoreError> {
         let info = self.read_model_part(project, SHARED_INFO).await?;
@@ -314,12 +351,9 @@ impl WebStore {
     }
 }
 
-impl WebStore {
+impl ModelStore {
     async fn read_model_part(&self, project: Id, part: &str) -> Result<JsValue, StoreError> {
-        let models = self
-            .database
-            .transaction_with_str(MODELS)?
-            .object_store(MODELS)?;
+        let models = self.0.transaction_with_str(MODELS)?.object_store(MODELS)?;
         database::finished(&models.get(&key(project, part))?).await
     }
 
@@ -350,7 +384,7 @@ impl WebStore {
         &self,
         work: impl AsyncFnOnce(&IdbObjectStore) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
-        let transaction = database::begin_model_write(&self.database)?;
+        let transaction = database::begin_model_write(&self.0)?;
         let committed = database::committed(&transaction);
         if let Err(error) = work(&transaction.object_store(MODELS)?).await {
             // Nach einem Fehler hat der Browser oft schon selbst abgebrochen.

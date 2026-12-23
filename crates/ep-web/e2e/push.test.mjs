@@ -216,6 +216,97 @@ scenario("Ohne erreichbaren Dienst sagt die Seite das, und auf dem Handy passt a
   assert.ok(await turnOn(alex).isDisabled());
 }, { serve, full: true, viewport: { width: 375, height: 740 } });
 
+const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+
+/**
+ * Ein iPhone, das nach dem Tippen fragt. `answers` sind die Antworten der Person, der
+ * Reihe nach. `log` merkt sich, was in welcher Reihenfolge geschieht.
+ */
+async function askingPhone({ context, open, server }, answers) {
+  await useService(context, "iphone");
+  await context.grantPermissions(["notifications"]);
+  await context.addInitScript((answers) => {
+    // Läuft auch in der leeren Seite davor.
+    if (location.protocol === "about:") return;
+    window.log = [];
+    const real = window.fetch;
+    window.fetch = (request, ...more) => {
+      const address = String(request.url ?? request);
+      if (address.includes("api/push")) window.log.push("server");
+      return real(request, ...more);
+    };
+    let permission = localStorage.getItem("test-permission") ?? "default";
+    Object.defineProperty(Notification, "permission", { get: () => permission, configurable: true });
+    window.setPermission = (now) => localStorage.setItem("test-permission", permission = now);
+    Notification.requestPermission = async () => {
+      window.log.push("question");
+      window.setPermission(answers.shift());
+      return permission;
+    };
+  }, answers);
+  const page = await open();
+  await setUp(page, server);
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await nav(page, /^Chat/);
+  return page;
+}
+
+const onePhone = { serve, full: true, userAgent: IPHONE, viewport: { width: 390, height: 844 } };
+const single = (page) => page.getByRole("region", { name: "Benachrichtigungen", exact: true });
+const startSingle = (page) => button(page, "Benachrichtigungen einschalten");
+
+scenario("Auf dem iPhone schaltet ein Tippen alles ein", async (tools) => {
+  const page = await askingPhone(tools, ["default", "granted"]);
+  await single(page).getByText("Dafür weckt ein Dienst von Apple dieses Gerät.").waitFor();
+  assert.equal(await turnOn(page).count(), 0);
+  await assertFitsPhone(page);
+
+  // Wer die Frage wegwischt, kann es gleich noch einmal versuchen.
+  await startSingle(page).click();
+  await single(page).getByRole("alert").getByText("Ohne deine Erlaubnis geht es nicht.").waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem("test-endpoint")), null);
+
+  await page.evaluate(() => { window.log = []; });
+  await startSingle(page).click();
+  await single(page).getByText("Ist auf diesem Gerät an").waitFor();
+  assert.equal(await single(page).getByRole("alert").count(), 0);
+  // Safari fragt nur, wenn davor nichts anderes geschieht.
+  assert.equal(await page.evaluate(() => window.log[0]), "question");
+  const saved = () => page.evaluate(async () => (await (await fetch("api/push")).json()).endpoint);
+  assert.equal(await saved(), `${service.url}/iphone`);
+
+  await page.reload();
+  await single(page).getByText("Ist auf diesem Gerät an").waitFor();
+  await button(page, "Ausschalten").click();
+  await startSingle(page).waitFor();
+  assert.ok(!(await saved()));
+}, onePhone);
+
+scenario("Lehnt jemand auf dem iPhone ab, steht dort, wo man es ändert", async (tools) => {
+  const page = await askingPhone(tools, ["denied"]);
+  await startSingle(page).click();
+  await page.getByText("in den Einstellungen des Geräts unter „Mitteilungen“").waitFor();
+  assert.equal(await startSingle(page).count(), 0);
+  // Zurück aus den Einstellungen geht es ohne Neuladen weiter.
+  await page.evaluate(() => {
+    window.setPermission("granted");
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+  });
+  await startSingle(page).click();
+  await single(page).getByText("Ist auf diesem Gerät an").waitFor();
+}, onePhone);
+
+scenario("Hat ein Admin es abgeschaltet, fragt das iPhone gar nicht erst", async (tools) => {
+  const page = await askingPhone(tools, ["granted"]);
+  await single(page).getByText("Für den ganzen Server").click();
+  await button(page, "Für alle abschalten").click();
+  await single(page).getByText("Das hat ein Admin für diesen Server abgeschaltet.").waitFor();
+  await page.reload();
+  await single(page).getByText("Das hat ein Admin für diesen Server abgeschaltet.").waitFor();
+  assert.equal(await startSingle(page).count(), 0);
+  assert.ok(!(await page.evaluate(() => window.log)).includes("question"));
+}, onePhone);
+
 scenario("Auf dem iPhone steht, wie es geht", async (tools) => {
   await tools.context.addInitScript(() => { delete window.Notification; });
   const page = await tools.open();
@@ -228,4 +319,4 @@ scenario("Auf dem iPhone steht, wie es geht", async (tools) => {
     return [manifest.display, manifest.icons[0].src, image.headers.get("content-type")];
   });
   assert.deepEqual(icon, ["standalone", "icon.png", "image/png"]);
-}, { serve, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1" });
+}, { serve, userAgent: IPHONE });

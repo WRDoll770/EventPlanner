@@ -1,16 +1,19 @@
 //! Das 3D-Modell für alle im Projekt: eigene Modelle hochladen und das gemeinsame
 //! laden.
 //!
-//! Ein gewähltes Modell liegt sofort in diesem Browser. In den Verlauf kommt es
+//! Ein gewähltes Modell liegt sofort auf diesem Gerät. In den Verlauf kommt es
 //! erst, wenn der Server den Inhalt hat. Ohne Netz oder nach dem Schließen der
 //! Seite geht es beim nächsten Mal weiter.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use ep_core::{
     FileName, History, Id, ModelPlacement, ModelStart, Permission, ProjectModel, UpdateError,
 };
-use ep_web_store::{Start, StoreError, WebStore};
+use ep_web_store::{ModelStore, Start, StoreError, is_desktop_app};
 use futures_util::future::{AbortHandle, abortable};
 use js_sys::{ArrayBuffer, Uint8Array};
 use leptos::{prelude::*, task::spawn_local};
@@ -37,7 +40,7 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(15);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Shared(ProjectModel),
-    /// Nur in diesem Browser, wenigstens noch.
+    /// Nur auf diesem Gerät, wenigstens noch.
     Own,
 }
 
@@ -194,7 +197,7 @@ impl ModelUploads {
                     }
                     Ok(Err(Problem::Stop(reason))) => self.stop(project, reason),
                     Ok(Err(Problem::Overtaken)) => {
-                        // Es bleibt in diesem Browser. Die Seite fragt, was gelten soll.
+                        // Es bleibt auf diesem Gerät. Die Seite fragt, was gelten soll.
                         let kept = match state.models() {
                             Ok(store) => store.set_model_sending(project, None).await,
                             Err(error) => Err(error),
@@ -221,6 +224,23 @@ impl ModelUploads {
             problems.insert(project, reason);
         });
     }
+}
+
+/// Nimmt die Modelle von Projekten mit, die eben vom Arbeiten ohne Server ins Konto
+/// gekommen sind.
+pub async fn take_over(
+    state: AppState,
+    session: Session,
+    projects: &BTreeSet<Id>,
+) -> Result<(), StoreError> {
+    let local = ModelStore::open_in_app(None).await?;
+    let own = state.models()?;
+    for project in projects {
+        if own.take_over(&local, *project).await? {
+            state.model_uploads.restart(state, session, *project).await;
+        }
+    }
+    Ok(())
 }
 
 /// Bringt das eigene Modell zum Server und trägt es für alle ein.
@@ -357,7 +377,7 @@ pub fn from_current<T>(state: AppState, read: impl FnOnce(&History) -> Option<T>
 /// Welches Modell das Projekt hier zeigt. Ein eigenes geht nur vor, solange es zum
 /// Server unterwegs ist oder es kein gemeinsames gibt.
 pub async fn source(
-    store: &WebStore,
+    store: &ModelStore,
     project: Id,
     shared: Option<ProjectModel>,
 ) -> Result<Option<Source>, StoreError> {
@@ -382,7 +402,7 @@ pub async fn open(
         return Ok(data);
     }
     if model.content.size > MAX_BYTES {
-        return Err("Das Modell ist zu groß, um es im Browser zu öffnen.".to_owned());
+        return Err("Das Modell ist zu groß, um es hier zu öffnen.".to_owned());
     }
     let data = download(project, model, report)
         .await
@@ -414,7 +434,11 @@ async fn download(
         let mut pause = FIRST_PAUSE;
         let part = loop {
             match files::model_part(project, content, start, end).await {
-                Err(ApiError::Unreachable) if tries < TRIES => {
+                // Die Desktop-App sagt nur mit Worten, woran es lag.
+                Err(error)
+                    if tries < TRIES
+                        && (is_desktop_app() || matches!(error, ApiError::Unreachable)) =>
+                {
                     tries += 1;
                     sleep(pause).await;
                     pause *= 2;

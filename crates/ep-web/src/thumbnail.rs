@@ -103,9 +103,7 @@ pub fn FileThumbnail(node: FileNode) -> impl IntoView {
                         is_loading.try_set_value(false);
                     });
                 }
-                // In der Desktop-App kommt das Video von einer anderen Adresse. Davon gibt
-                // der Browser kein Bild heraus.
-                Some(Preview::Video(_)) if !is_desktop_app() => shows_video.set(true),
+                Some(Preview::Video(_)) => shows_video.set(true),
                 _ => {}
             }
         });
@@ -162,6 +160,9 @@ fn VideoFrame(
                     return;
                 };
                 if let Ok(small) = first_frame(&video) {
+                    // Sonst lädt der Browser im Hintergrund weiter, auch ohne die Zeile.
+                    let _ = video.remove_attribute("src");
+                    video.load();
                     on_frame.try_run(small);
                     return;
                 }
@@ -169,10 +170,15 @@ fn VideoFrame(
             }
         });
     };
+    // In der Desktop-App kommt das Video von einer anderen Adresse. Ohne diese Angabe
+    // gibt der Browser davon kein Bild heraus. Auf der Website fehlte damit die Anmeldung
+    // beim anderen Hauptserver.
+    let crossorigin = is_desktop_app().then_some("anonymous");
     // Ohne den Zeitpunkt bleibt das Bild auf dem iPhone leer.
     view! {
         <video
             node_ref=video
+            crossorigin=crossorigin
             muted
             playsinline
             preload="metadata"

@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use ep_core::{
-    Action, Change, ChangeContent, Choice, Decision, Field, Id, ObjectRef, Permission, Refusal,
-    Scope, Signature, Timestamp, Value, WallTime,
+    Action, Change, ChangeContent, Choice, Decision, Field, Id, ObjectRef, Permission,
+    PermissionSet, Refusal, Scope, Signature, Timestamp, Value, WallTime,
 };
 use sqlx::{
     Decode, Row, Sqlite, Type,
@@ -158,6 +158,21 @@ pub fn parse_permission(code: i64) -> Option<Permission> {
         .find(|permission| permission_code(*permission) == code)
 }
 
+/// Mehrere Rechte in einer Zahl. Für jedes steht das Bit mit der Nummer aus
+/// [`permission_code`].
+pub fn permissions_code(permissions: PermissionSet) -> i64 {
+    permissions.iter().fold(0, |bits, permission| {
+        bits | 1 << permission_code(permission)
+    })
+}
+
+/// `None`, wenn ein Bit kein bekanntes Recht ist.
+pub fn parse_permissions(code: i64) -> Option<PermissionSet> {
+    let is_in = |permission: &Permission| code & (1 << permission_code(*permission)) != 0;
+    let permissions = Permission::ALL.into_iter().filter(is_in).collect();
+    (permissions_code(permissions) == code).then_some(permissions)
+}
+
 /// Fehlende Rechte stehen unter der Zahl des Rechts, alles andere ab 100.
 pub const fn refusal_code(refusal: Refusal) -> i64 {
     match refusal {
@@ -295,4 +310,30 @@ pub fn parse_timestamp(bytes: &[u8]) -> Option<Timestamp> {
         u32::from_be_bytes(*counter),
         parse_id(device)?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permission_sets_survive_as_a_number() {
+        assert_eq!(permissions_code(PermissionSet::EMPTY), 0);
+        assert_eq!(parse_permissions(0), Some(PermissionSet::EMPTY));
+        for permission in Permission::ALL {
+            let one: PermissionSet = [permission].into_iter().collect();
+            assert_eq!(parse_permissions(permissions_code(one)), Some(one));
+            let others = Permission::ALL
+                .into_iter()
+                .filter(|other| *other != permission);
+            let others: PermissionSet = others.collect();
+            assert_eq!(parse_permissions(permissions_code(others)), Some(others));
+        }
+        // Diese Zahl steht so in vorhandenen Datenbanken.
+        let read_projects = [Permission::ReadProjects].into_iter().collect();
+        assert_eq!(permissions_code(read_projects), 256);
+        for unknown in [1, 1 << 40, -1] {
+            assert_eq!(parse_permissions(unknown), None);
+        }
+    }
 }

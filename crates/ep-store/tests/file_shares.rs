@@ -222,7 +222,12 @@ async fn deleted_accounts_lose_their_shares_for_good() {
     assert_eq!(share_plan().await, Ok(()));
     assert!(sees_plan().await);
 
-    assert!(store.delete_account(robin.id).await.unwrap());
+    assert!(
+        store
+            .delete_account(KIM, robin.id, WallTime::from_unix_millis(1))
+            .await
+            .unwrap()
+    );
     assert!(!sees_plan().await);
     assert_eq!(share_plan().await, Err(ShareError::UnknownAccount));
     sign_in(&[2; 32]).await;

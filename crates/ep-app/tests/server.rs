@@ -11,14 +11,17 @@ use std::{
 
 use axum::http::{
     HeaderMap,
-    header::{CACHE_CONTROL, CONTENT_RANGE, CONTENT_TYPE, HOST, IF_RANGE, RANGE},
+    header::{
+        ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_RANGE, CONTENT_TYPE, HOST, IF_RANGE,
+        ORIGIN, RANGE,
+    },
 };
 use common::{TestServer, browse, start_provider};
 use ep_app::{AppError, Backend, Mdns, MediaServer, WebFiles, media_piece};
 use ep_core::{
     Action, Answer as Reply, Attachment, ChatMessage, ChatTarget, DevicePass, Field, FileContent,
-    FileName, FileNode, Id, ObjectRef, PackingEntry, Permission, Project, StockItem, SwitchTimes,
-    Value,
+    FileName, FileNode, Id, ObjectRef, PackingEntry, Permission, Project, ProjectModel, StockItem,
+    SwitchTimes, Value,
 };
 use ep_json::{
     Absence, Account, Answer, DecideRequest, Link, Overview, Place, ServerAnswer, ServerRequest,
@@ -315,6 +318,62 @@ async fn two_apps_share_their_changes_and_work_offline() {
     kim.until_names(&["Gala im Park"]).await;
 }
 
+/// Die BLAKE3-Prüfsumme von „abc“.
+const HASH: &str = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85";
+
+/// Lädt den Inhalt „abc“ hoch.
+async fn upload(kim: &App) -> FileContent {
+    let begin = json!({ "hash": HASH, "size": 3 });
+    let answer = kim.send("POST", "api/files/upload", begin).await;
+    assert_eq!(answer.status, 200, "{answer:?}");
+    let path = format!("api/files/upload?hash={HASH}&size=3&offset=0&checksum={HASH}");
+    let answer = kim.backend.send_bytes(&path, b"abc".to_vec()).await;
+    assert_eq!(answer.unwrap().status, 200);
+    FileContent {
+        hash: std::array::from_fn(|at| u8::from_str_radix(&HASH[2 * at..][..2], 16).unwrap()),
+        size: 3,
+    }
+}
+
+#[tokio::test]
+async fn model_arrives_in_parts() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    let alex = alex(&server).await;
+    allow(&kim, &alex, &["read_projects"]).await;
+    let model = ProjectModel {
+        name: FileName::new("Halle.glb").unwrap(),
+        content: upload(&kim).await,
+    };
+    kim.write(&[project(GALA, "Gala")]).await;
+    let current = kim.state().await.current;
+    let choose = ProjectModel::replace(&current, GALA, None, Some(&model)).unwrap();
+    kim.write(&choose).await;
+    alex.until("das Modell", async |_| {
+        ProjectModel::find(&alex.state().await.current, GALA).is_some()
+    })
+    .await;
+
+    let part = async |hash, range| alex.backend.model_part(GALA, hash, range).await;
+    assert_eq!(part(HASH, 0..2).await.unwrap(), b"ab");
+    assert_eq!(part(HASH, 2..3).await.unwrap(), b"c");
+    // Ein zu kurzer Teil gilt nicht als ganzer.
+    assert!(part(HASH, 2..9).await.is_err());
+    let unknown = "0".repeat(64);
+    let missing = part(unknown.as_str(), 0..2).await;
+    assert!(
+        matches!(missing, Err(AppError::NoAttachment)),
+        "{missing:?}"
+    );
+    for (hash, range) in [("x&project=1", 0..2), (HASH, 2..2)] {
+        let refused = part(hash, range).await;
+        assert!(
+            matches!(refused, Err(AppError::InvalidRequest)),
+            "{refused:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn file_of_a_project_is_saved_and_checked() {
     let folder = TempDir::new().unwrap();
@@ -322,20 +381,8 @@ async fn file_of_a_project_is_saved_and_checked() {
     let alex = alex(&server).await;
     let rights = ["read_projects", "read_files", "download_files"];
     allow(&kim, &alex, &rights).await;
-    // Die BLAKE3-Prüfsumme von „abc“.
-    const HASH: &str = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85";
-    let begin = json!({ "hash": HASH, "size": 3 });
-    let answer = kim.send("POST", "api/files/upload", begin).await;
-    assert_eq!(answer.status, 200, "{answer:?}");
-    let path = format!("api/files/upload?hash={HASH}&size=3&offset=0&checksum={HASH}");
-    let answer = kim.backend.send_bytes(&path, b"abc".to_vec()).await;
-    assert_eq!(answer.unwrap().status, 200);
-
+    let content = upload(&kim).await;
     let file = FileNode::object(GALA, Id::from_u128(20));
-    let content = FileContent {
-        hash: std::array::from_fn(|at| u8::from_str_radix(&HASH[2 * at..][..2], 16).unwrap()),
-        size: 3,
-    };
     let create = FileNode::create_file(&FileName::new("Plan.txt").unwrap(), None, content);
     let mut actions = vec![project(GALA, "Gala")];
     actions.extend(create.into_iter().map(|action| (file, action)));
@@ -387,6 +434,26 @@ fn range(range: &str) -> HeaderMap {
     [(RANGE, range.parse().unwrap())].into_iter().collect()
 }
 
+/// Die Oberfläche der App und einige, die es nicht sind.
+const OWN_PAGE: &str = if cfg!(windows) {
+    "http://tauri.localhost"
+} else {
+    "tauri://localhost"
+};
+const FOREIGN_PAGES: [&str; 5] = [
+    "null",
+    "https://example.com",
+    "tauri://localhost.example.com",
+    "http://tauri.localhost:8080",
+    "http://127.0.0.1:8081",
+];
+
+fn asked_by(page: &str) -> HeaderMap {
+    let mut headers = range("bytes=0-9");
+    headers.insert(ORIGIN, page.parse().unwrap());
+    headers
+}
+
 #[tokio::test]
 async fn media_comes_in_small_pieces_and_only_with_access() {
     const PIECE: usize = 1024 * 1024;
@@ -414,6 +481,18 @@ async fn media_comes_in_small_pieces_and_only_with_access() {
         assert_eq!(answer.headers()[CONTENT_TYPE], "video/webm");
         assert_eq!(answer.headers()[CACHE_CONTROL], "no-store");
         assert!(*answer.body() == content[start..end], "{wanted}");
+    }
+    // Nur die Oberfläche der App darf Bilder aus dem Video behalten.
+    let answer = get(&kim, &address, asked_by(OWN_PAGE)).await;
+    assert_eq!(answer.headers()[ACCESS_CONTROL_ALLOW_ORIGIN], OWN_PAGE);
+    for foreign in FOREIGN_PAGES {
+        let answer = get(&kim, &address, asked_by(foreign)).await;
+        let allowed = answer.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN);
+        assert_eq!(
+            (answer.status().as_u16(), allowed),
+            (206, None),
+            "{foreign}"
+        );
     }
     let after_end = get(&kim, &address, range("bytes=2500000-")).await;
     assert_eq!(after_end.status(), 416);
@@ -477,6 +556,7 @@ async fn media_server_answers_only_the_own_player() {
     let own = format!("{start}{address}");
     let (status, headers, body) = get(own.clone(), HeaderMap::new()).await;
     assert_eq!((status, headers.get(CONTENT_RANGE)), (200, None));
+    assert_eq!(headers.get(ACCESS_CONTROL_ALLOW_ORIGIN), None);
     assert!(body == content);
     // Über mehrere Stücke hinweg.
     let (status, headers, body) = get(own.clone(), range("bytes=100-2400000")).await;
@@ -485,6 +565,14 @@ async fn media_server_answers_only_the_own_player() {
     assert!(body == content[100..=2_400_000]);
     let (status, ..) = get(own.clone(), range("bytes=2500000-")).await;
     assert_eq!(status, 416);
+
+    let (_, headers, _) = get(own.clone(), asked_by(OWN_PAGE)).await;
+    assert_eq!(headers[ACCESS_CONTROL_ALLOW_ORIGIN], OWN_PAGE);
+    for foreign in FOREIGN_PAGES {
+        let (_, headers, _) = get(own.clone(), asked_by(foreign)).await;
+        let allowed = headers.get(ACCESS_CONTROL_ALLOW_ORIGIN);
+        assert_eq!(allowed, None, "{foreign}");
+    }
 
     let root = start.split_inclusive('/').take(3).collect::<String>();
     let wrong = format!("{root}{}/{address}", "0".repeat(64));

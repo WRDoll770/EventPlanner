@@ -1,6 +1,6 @@
 //! Anfragen an den Hauptserver.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, ops::Range, sync::Arc, time::Duration};
 
 use ep_core::{ContentPurpose, Id, LARGEST_BRIDGED_FILE, ObjectRef};
 use ep_json::{Absence, RightsByProject, ServerAnswer, ServerRequest};
@@ -216,6 +216,40 @@ impl Http {
     ) -> Result<Response, AppError> {
         let path = file_path(file, version, purpose);
         self.content(server, session, &path).await
+    }
+
+    /// Lädt einen Teil eines 3D-Modells.
+    pub async fn model_part(
+        &self,
+        server: &str,
+        session: &str,
+        project: Id,
+        hash: &str,
+        range: Range<u64>,
+    ) -> Result<Vec<u8>, AppError> {
+        // Die Prüfsumme kommt von der Oberfläche und steht gleich in einer Adresse.
+        if range.is_empty() || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(AppError::InvalidRequest);
+        }
+        let length = usize::try_from(range.end - range.start);
+        let length = length.map_err(|_| AppError::InvalidRequest)?;
+        let path = format!("api/models/content?project={project}&hash={hash}");
+        let url = api_url(server, &path).ok_or(AppError::InvalidRequest)?;
+        let request = with_session(self.client(&url).get(url), Some(session))?
+            .header(RANGE, format!("bytes={}-{}", range.start, range.end - 1))
+            .timeout(TRANSFER_TIMEOUT);
+        let response = request.send().await.map_err(AppError::Http)?;
+        if !response.status().is_success() {
+            return Err(refusal(response.status()));
+        }
+        // Mehr nimmt sie nicht an, auch wenn ein Dienst dazwischen die Angabe überging
+        // und alles schickt.
+        let content = read_content(response, length).await?;
+        if content.len() == length {
+            Ok(content)
+        } else {
+            Err(AppError::ServerFailed)
+        }
     }
 
     /// Holt von einer Datei nur die Bytes von `first` bis `last`, um sie abzuspielen.

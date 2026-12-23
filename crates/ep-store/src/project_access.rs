@@ -8,7 +8,7 @@ use std::{
 
 use ep_core::{
     Denied, Exceptions, Id, Permission, PermissionSet, Person, Project, ProjectAccess,
-    ProjectAccesses, ProjectEntry, RoleName,
+    ProjectAccesses, ProjectEntry, RoleName, WallTime,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -16,6 +16,7 @@ use crate::{
     Store, StoreError,
     accounts::{read_account, read_id},
     encoding::{id_blob, permission_code},
+    project_access_log::{State, Subject, log_change},
     user_management::read_permission,
 };
 
@@ -119,8 +120,10 @@ impl Store {
         project: Id,
         id: Id,
         name: &RoleName,
+        now: WallTime,
     ) -> Outcome {
-        self.change_access(person, project, async |connection| {
+        let subject = Subject::Role(id);
+        self.change_access(person, project, subject, now, async |connection| {
             if is_name_taken(connection, project, id, name).await? {
                 return Ok(Err(ProjectAccessError::RoleNameTaken));
             }
@@ -144,8 +147,10 @@ impl Store {
         project: Id,
         role: Id,
         name: &RoleName,
+        now: WallTime,
     ) -> Outcome {
-        self.change_access(person, project, async |connection| {
+        let subject = Subject::Role(role);
+        self.change_access(person, project, subject, now, async |connection| {
             if is_name_taken(connection, project, role, name).await? {
                 return Ok(Err(ProjectAccessError::RoleNameTaken));
             }
@@ -168,8 +173,15 @@ impl Store {
 
     /// Löscht eine Rolle, die niemand mehr hat. Sonst verlöre oder behielte jemand
     /// Rechte, ohne dass es auffällt.
-    pub async fn delete_project_role(&self, person: Person, project: Id, role: Id) -> Outcome {
-        self.change_access(person, project, async |connection| {
+    pub async fn delete_project_role(
+        &self,
+        person: Person,
+        project: Id,
+        role: Id,
+        now: WallTime,
+    ) -> Outcome {
+        let subject = Subject::Role(role);
+        self.change_access(person, project, subject, now, async |connection| {
             let used: u32 =
                 sqlx::query_scalar("SELECT count(*) FROM project_members WHERE role = ?")
                     .bind(id_blob(role))
@@ -199,8 +211,10 @@ impl Store {
         role: Id,
         permission: Permission,
         enabled: bool,
+        now: WallTime,
     ) -> Outcome {
-        self.change_access(person, project, async |connection| {
+        let subject = Subject::Role(role);
+        self.change_access(person, project, subject, now, async |connection| {
             if !permission.is_for_projects() {
                 return Ok(Err(Denied::NotInProject(permission).into()));
             }
@@ -230,11 +244,13 @@ impl Store {
         project: Id,
         account: Id,
         role: Option<Id>,
+        now: WallTime,
     ) -> Outcome {
         self.change_entry(
             person,
             project,
             account,
+            now,
             async |connection, before, current| {
                 if let Some(role) = role
                     && !has_role(connection, project, role).await?
@@ -256,8 +272,9 @@ impl Store {
         account: Id,
         permission: Permission,
         enabled: Option<bool>,
+        now: WallTime,
     ) -> Outcome {
-        self.change_entry(person, project, account, async |_, before, _| {
+        self.change_entry(person, project, account, now, async |_, before, _| {
             if !permission.is_for_projects() {
                 return Ok(Err(Denied::NotInProject(permission).into()));
             }
@@ -267,8 +284,15 @@ impl Store {
     }
 
     /// Löscht den Eintrag einer Person. Danach gelten wieder ihre allgemeinen Rechte.
-    pub async fn remove_project_member(&self, person: Person, project: Id, account: Id) -> Outcome {
-        self.change_access(person, project, async |connection| {
+    pub async fn remove_project_member(
+        &self,
+        person: Person,
+        project: Id,
+        account: Id,
+        now: WallTime,
+    ) -> Outcome {
+        let subject = Subject::Member(account);
+        self.change_access(person, project, subject, now, async |connection| {
             sqlx::query("DELETE FROM project_members WHERE project = ? AND account = ?")
                 .bind(id_blob(project))
                 .bind(id_blob(account))
@@ -287,8 +311,10 @@ impl Store {
         project: Id,
         account: Id,
         enabled: bool,
+        now: WallTime,
     ) -> Outcome {
-        self.change_access(person, project, async |connection| {
+        let subject = Subject::Member(account);
+        self.change_access(person, project, subject, now, async |connection| {
             if let Err(denied) = person.check_changing_owners() {
                 return Ok(Err(denied.into()));
             }
@@ -316,6 +342,7 @@ impl Store {
         person: Person,
         project: Id,
         account: Id,
+        now: WallTime,
         change: impl AsyncFnOnce(
             &mut SqliteConnection,
             ProjectEntry,
@@ -323,7 +350,8 @@ impl Store {
         )
             -> Result<Result<ProjectEntry, ProjectAccessError>, StoreError>,
     ) -> Outcome {
-        self.change_access(person, project, async |connection| {
+        let subject = Subject::Member(account);
+        self.change_access(person, project, subject, now, async |connection| {
             if !has_account(connection, account).await? {
                 return Ok(Err(ProjectAccessError::UnknownAccount));
             }
@@ -347,11 +375,14 @@ impl Store {
         .await
     }
 
-    /// Prüft, ob die Person den Zugriff verwalten darf, und speichert dann `change`.
+    /// Prüft, ob die Person den Zugriff verwalten darf, speichert dann `change` und
+    /// schreibt ins Protokoll, was sich an `subject` geändert hat.
     async fn change_access(
         &self,
         person: Person,
         project: Id,
+        subject: Subject,
+        now: WallTime,
         change: impl AsyncFnOnce(
             &mut SqliteConnection,
         ) -> Result<Result<(), ProjectAccessError>, StoreError>,
@@ -363,8 +394,11 @@ impl Store {
         if let Err(error) = allowed {
             return Ok(Err(error));
         }
+        let before = State::load(&mut transaction, project, subject).await?;
         let result = change(&mut transaction).await?;
         if result.is_ok() {
+            let author = person.account().id();
+            log_change(&mut transaction, author, project, subject, &before, now).await?;
             transaction.commit().await?;
         }
         Ok(result)
@@ -384,7 +418,7 @@ impl Store {
     }
 }
 
-async fn check_manager(
+pub(crate) async fn check_manager(
     connection: &mut SqliteConnection,
     person: Person,
     project: Id,
@@ -486,9 +520,56 @@ async fn save_entry(
     Ok(())
 }
 
+/// Wer ein Projekt anlegt, wird mit einem Eintrag im Protokoll sein Owner.
+pub(crate) async fn add_creator(
+    connection: &mut SqliteConnection,
+    project: Id,
+    account: Id,
+    now: WallTime,
+) -> Result<(), StoreError> {
+    let subject = Subject::Member(account);
+    let before = State::load(connection, project, subject).await?;
+    add_owner(connection, project, account).await?;
+    log_change(connection, account, project, subject, &before, now).await
+}
+
+/// Nimmt einem Konto, das gelöscht wird, in allen Projekten den Zugriff.
+pub(crate) async fn remove_everywhere(
+    connection: &mut SqliteConnection,
+    author: Id,
+    account: Id,
+    now: WallTime,
+) -> Result<(), StoreError> {
+    let subject = Subject::Member(account);
+    let projects = sqlx::query(
+        "SELECT project FROM project_owners WHERE account = ?1
+         UNION SELECT project FROM project_members WHERE account = ?1",
+    )
+    .bind(id_blob(account))
+    .fetch_all(&mut *connection)
+    .await?;
+    for row in &projects {
+        let project = read_id(row, "project")?;
+        let before = State::load(connection, project, subject).await?;
+        for delete in [
+            "DELETE FROM project_owners WHERE project = ? AND account = ?",
+            // Die einzelnen Rechte dazu löscht die Datenbank mit.
+            "DELETE FROM project_members WHERE project = ? AND account = ?",
+        ] {
+            sqlx::query(delete)
+                .bind(id_blob(project))
+                .bind(id_blob(account))
+                .execute(&mut *connection)
+                .await?;
+        }
+        log_change(connection, author, project, subject, &before, now).await?;
+    }
+    Ok(())
+}
+
 /// Ein gelöschtes Konto wird nie Owner. Nach dem Einspielen eines Backups kann es auch
 /// ganz fehlen.
-pub(crate) async fn add_owner(
+async fn add_owner(
     connection: &mut SqliteConnection,
     project: Id,
     account: Id,
@@ -504,7 +585,7 @@ pub(crate) async fn add_owner(
     Ok(())
 }
 
-async fn load_overview(
+pub(crate) async fn load_overview(
     connection: &mut SqliteConnection,
     project: Id,
 ) -> Result<ProjectAccessOverview, StoreError> {
@@ -516,8 +597,7 @@ async fn load_overview(
         .await?
     {
         let id = read_id(&row, "id")?;
-        let name = RoleName::new(row.try_get("name")?)
-            .map_err(|_| StoreError::DamagedAccount { column: "name" })?;
+        let name = read_role_name(row.try_get("name")?)?;
         roles.push(ProjectRole {
             id,
             name,
@@ -532,6 +612,10 @@ async fn load_overview(
             .map(|((_, account), member)| (account, member))
             .collect(),
     })
+}
+
+pub(crate) fn read_role_name(name: &str) -> Result<RoleName, StoreError> {
+    RoleName::new(name).map_err(|_| StoreError::DamagedAccount { column: "name" })
 }
 
 /// Was für ein Konto in einem Projekt gilt.
