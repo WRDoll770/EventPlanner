@@ -81,7 +81,7 @@ impl Store {
              WHERE account = ? ORDER BY created_at, user_name",
         )
         .bind(id_blob(account))
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.pool.acquire().await?)
         .await?
         .iter()
         .map(read_app_password)
@@ -117,7 +117,7 @@ impl Store {
         let row = sqlx::query(owner_query!("app_passwords", "user_name", "password_hash"))
             .bind(user_name)
             .bind(millis(confirmed_after))
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *self.pool.acquire().await?)
             .await?;
         row.as_ref().map(read_owner).transpose()
     }

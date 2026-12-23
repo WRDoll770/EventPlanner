@@ -1,7 +1,7 @@
 //! Verbindung zum Viewer in `model-viewer/`. Den Plan in 3D zeigt `dmx/space.rs`.
 
-use ep_web_store::{Model, Start};
-use js_sys::{Function, Object, Reflect};
+use ep_web_store::Start;
+use js_sys::{ArrayBuffer, Function, Object, Reflect};
 use leptos::prelude::*;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{HtmlElement, HtmlMetaElement};
@@ -21,7 +21,7 @@ impl Viewer {
     /// Zeigt das Modell in `host`. `on_start` bekommt jeden neuen Startpunkt.
     pub async fn open(
         host: &HtmlElement,
-        model: &Model,
+        data: &ArrayBuffer,
         start: Option<&Start>,
         mut on_start: impl FnMut(Start) + 'static,
     ) -> Result<Self, JsValue> {
@@ -32,7 +32,7 @@ impl Viewer {
             }
         });
         let options = Object::new();
-        Reflect::set(&options, &"data".into(), &model.data)?;
+        Reflect::set(&options, &"data".into(), data)?;
         Reflect::set(&options, &"onStart".into(), on_start.as_ref())?;
         if let Some(start) = start {
             Reflect::set(&options, &"start".into(), &write_start(start)?)?;

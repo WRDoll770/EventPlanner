@@ -357,7 +357,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         }),
         // Eine leere Datei.
         "/api/files/upload" => json!({ "hash": ContentHash::of(b"").to_string(), "size": 0 }),
-        "/api/files/content" | "/api/chat/content" => Value::Null,
+        "/api/files/content" | "/api/chat/content" | "/api/models/content" => Value::Null,
         "/api/accounts/permission-log"
         | "/api/backups"
         | "/api/people"
@@ -523,6 +523,7 @@ async fn no_endpoint_makes_an_admin() {
             // Braucht Angaben in der Adresse, siehe `tests/file_transfer.rs`.
             "/api/files/content",
             "/api/chat/content",
+            "/api/models/content",
             "/api/main-servers/second",
             "/api/main-servers/second/reconnect",
             "/api/main-servers/requests/accept",

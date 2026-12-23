@@ -9,7 +9,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::browser::time_zone;
 
-use super::{ApiError, accept, fetch, field, read_answer, read_json, send};
+use super::{ApiError, accept, fetch, fetch_range, field, read_answer, read_json, send};
 use crate::servers;
 
 const UPLOAD: &str = "api/files/upload";
@@ -183,8 +183,40 @@ async fn to_show(path: &str) -> Result<ArrayBuffer, ApiError> {
         None,
         TRANSFER_TIMEOUT_MILLIS,
     )
-    .await
-    .map_err(unreachable)?;
+    .await;
+    read_content(response.map_err(unreachable)?).await
+}
+
+/// Ein Teil eines 3D-Modells, von `start` bis vor `end`. Die Desktop-App zeigt noch
+/// keine Modelle.
+pub async fn model_part(
+    project: Id,
+    model: FileContent,
+    start: u64,
+    end: u64,
+) -> Result<Uint8Array, ApiError> {
+    let (hash, _) = parts(model);
+    let path = format!("api/models/content?project={project}&hash={hash}");
+    let server = servers::current();
+    let response = fetch_range(
+        server.as_deref(),
+        &path,
+        start,
+        end,
+        TRANSFER_TIMEOUT_MILLIS,
+    )
+    .await;
+    let content = read_content(response.map_err(|_| ApiError::Unreachable)?).await?;
+    // Auch wenn ein Dienst dazwischen die Angabe überging und alles schickt.
+    if u64::from(content.byte_length()) == end - start {
+        Ok(Uint8Array::new(&content))
+    } else {
+        Err(ApiError::Unreachable)
+    }
+}
+
+async fn read_content(response: web_sys::Response) -> Result<ArrayBuffer, ApiError> {
+    let unreachable = |_: JsValue| ApiError::Unreachable;
     if !response.ok() {
         let answer = read_json(&response).await.map_err(unreachable)?;
         return Err(accept(answer).err().unwrap_or(ApiError::Unreachable));

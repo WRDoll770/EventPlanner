@@ -3,12 +3,13 @@
 mod archive_view;
 mod contents;
 mod media_view;
+mod picture_view;
 mod text_view;
 mod versions;
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use contents::{Content, ContentsView, Sides, media_type};
+use contents::{Content, ContentsView, Sides, is_picture_name, media_type};
 use ep_compare::Text;
 use ep_core::{Choice, FileName, Id, ObjectRef, Permission, Preview};
 use ep_web_store::new_id;
@@ -493,6 +494,8 @@ enum Kind {
     /// Auch alles Unbekannte.
     Text,
     Archive,
+    /// Bild oder PDF.
+    Picture,
     /// Ton oder Video, mit seiner Art. Beim Abspielen holt der Browser nur die Teile,
     /// die er braucht.
     Streamed(&'static str),
@@ -503,6 +506,7 @@ impl Kind {
         match media_type(name) {
             Some(media_type) => Self::Streamed(media_type),
             None if has_archive_name(name) => Self::Archive,
+            None if is_picture_name(name) => Self::Picture,
             None => Self::Text,
         }
     }
@@ -566,6 +570,7 @@ fn load_obstacle(
     let (limit, kind) = match kind {
         Kind::Text => (Text::MAX_BYTES as u64, "Texte"),
         Kind::Archive => (MAX_WHOLE_BYTES, "Archive"),
+        Kind::Picture => (MAX_WHOLE_BYTES, "Bilder und PDF"),
         Kind::Streamed(_) => return None,
     };
     let sizes = [left.content.size, right.content.size];

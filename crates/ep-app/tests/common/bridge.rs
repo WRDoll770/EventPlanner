@@ -7,10 +7,13 @@ use std::{
     collections::BTreeSet, fs, net::TcpListener as StdListener, path::Path, process::Command,
 };
 
-use ep_json::BridgeState;
+use ep_json::{BridgeState, BrowserWay};
 use ep_sync::client::splice;
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
 use tokio_rustls::{
     TlsAcceptor,
     rustls::{
@@ -96,6 +99,13 @@ fn through(name: &str) -> BridgeState {
 impl App {
     fn uplink(&self) -> &Uplink {
         &self.cable.1
+    }
+
+    async fn server_address(&self) -> String {
+        let Place::SignedIn { server, .. } = self.backend.overview(0).await.place else {
+            panic!("nicht angemeldet");
+        };
+        server
     }
 
     async fn bridge(&self) -> BridgeState {
@@ -367,6 +377,128 @@ async fn only_the_pc_has_internet() {
     zoe.until_bridge(through_pc).await;
     zoe.until_nothing_waits().await;
     alex.until_names(&["Gala von Zoe", "Messe später"]).await;
+}
+
+/// Was ein Browser am PC über `address` bekommt, von `start` bis zur ersten Antwort.
+async fn ask_pc(address: &str, start: &str) -> (TcpStream, String) {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let request = format!("{start} HTTP/1.1\r\nHost: {address}\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = vec![0; 4096];
+    let count = stream.read(&mut answer).await.unwrap();
+    answer.truncate(count);
+    (stream, String::from_utf8(answer).unwrap())
+}
+
+async fn until_cut(line: &mut TcpStream) {
+    let mut rest = [0; 16];
+    let ended = tokio::time::timeout(PATIENCE, line.read(&mut rest)).await;
+    assert!(matches!(ended.unwrap(), Ok(0) | Err(_)));
+}
+
+impl App {
+    async fn browser_way(&self) -> Option<BrowserWay> {
+        self.backend.temp_server().await.unwrap().browser_way
+    }
+
+    /// Die Adresse aus der Oberfläche, ohne den Pfad der Proxy-Datei.
+    async fn browser_address(&self) -> String {
+        let has_address = async |_: &Overview| {
+            let way = self.browser_way().await;
+            way.is_some_and(|way| !way.addresses.is_empty())
+        };
+        self.until("Adresse für Browser", has_address).await;
+        let way = self.browser_way().await.unwrap();
+        let address = way.addresses[0].strip_prefix("http://").unwrap();
+        address.strip_suffix("/proxy.pac").unwrap().to_owned()
+    }
+}
+
+#[test]
+fn browser_reaches_only_the_main_server_through_the_pc() {
+    run("browser_goes_through_the_pc");
+}
+
+#[tokio::test]
+#[ignore = "läuft in einem eigenen Prozess"]
+async fn browser_goes_through_the_pc() {
+    let team = Team::behind(TIMES, encrypted).await;
+    let Team { pc, alex, .. } = team;
+    pc.until("PC bereit", async |_| pc.browser_way().await.is_some())
+        .await;
+    // Browser haben keinen Ausweis. Darum ist erst einmal alles zu.
+    assert_eq!(pc.browser_way().await, Some(BrowserWay::default()));
+    assert_eq!(alex.browser_way().await, None);
+
+    pc.backend.allow_browser_way(true).await.unwrap();
+    let address = pc.browser_address().await;
+    let server = pc.server_address().await;
+    let target = server.strip_prefix("https://").unwrap();
+
+    let (_, file) = ask_pc(&address, "GET /proxy.pac").await;
+    assert!(file.contains("application/x-ns-proxy-autoconfig"), "{file}");
+    assert!(file.contains(r#"var servers = ["localhost"];"#), "{file}");
+    assert!(file.contains(&format!("PROXY {address}; DIRECT")), "{file}");
+
+    let before = pc.uplink().opened();
+    for other in [
+        "CONNECT localhost:1".to_owned(),
+        "CONNECT example.com:443".to_owned(),
+        format!("GET http://{target}/"),
+        "GET /".to_owned(),
+    ] {
+        let (_, answer) = ask_pc(&address, &other).await;
+        assert!(answer.starts_with("HTTP/1.1 403"), "{other}: {answer}");
+    }
+    assert_eq!(pc.uplink().opened(), before);
+
+    let proxy = reqwest::Proxy::https(format!("http://{address}")).unwrap();
+    let browser = reqwest::Client::builder().proxy(proxy).build().unwrap();
+    let body = json!({ "name": "Alex", "password": PASSWORD }).to_string();
+    let answer = browser
+        .post(format!("{server}/api/session"))
+        .header("content-type", "application/json")
+        .header("origin", &server)
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert!(answer.status().is_success(), "{answer:?}");
+    assert!(pc.uplink().opened() > before);
+    assert!(!contains(&pc.uplink().sent(), PASSWORD));
+
+    // Viele Leitungen eines Geräts sind am PC ein Gerät, und keines nimmt alle Plätze.
+    let connect = format!("CONNECT {target}");
+    let mut lines = Vec::new();
+    loop {
+        let (line, answer) = ask_pc(&address, &connect).await;
+        if !answer.starts_with("HTTP/1.1 200") {
+            assert!(answer.starts_with("HTTP/1.1 503"), "{answer}");
+            break;
+        }
+        lines.push(line);
+        assert!(lines.len() <= 32);
+    }
+    assert!(lines.len() >= 30);
+    pc.until_bridge(BridgeState::Serving(1)).await;
+
+    // Beenden trennt sofort alle, das Einschalten bleibt aber gemerkt.
+    pc.backend.allow_bridge(false).await.unwrap();
+    for line in &mut lines {
+        until_cut(line).await;
+    }
+    assert_eq!(pc.browser_way().await, None);
+    pc.backend.allow_bridge(true).await.unwrap();
+    let pc = pc.restart().await;
+    let address = pc.browser_address().await;
+    let (mut line, answer) = ask_pc(&address, &connect).await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+
+    pc.backend.allow_browser_way(false).await.unwrap();
+    until_cut(&mut line).await;
+    let is_shut = async |_: &Overview| pc.browser_way().await == Some(BrowserWay::default());
+    pc.until("ausgeschaltet", is_shut).await;
+    assert!(TcpStream::connect(&address).await.is_err());
 }
 
 #[test]

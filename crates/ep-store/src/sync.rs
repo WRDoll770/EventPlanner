@@ -241,7 +241,7 @@ impl Store {
         .bind(place.term.promotions)
         .bind(place.term.revision)
         .bind(server_signature.as_bytes())
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *self.pool.acquire().await?)
         .await?)
     }
 
@@ -336,7 +336,7 @@ impl Store {
     pub async fn file_objects(&self) -> Result<BTreeSet<ObjectRef>, StoreError> {
         let rows =
             sqlx::query("SELECT * FROM changes WHERE field LIKE 'file.%' OR field LIKE 'folder.%'")
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *self.pool.acquire().await?)
                 .await?;
         let mut objects = BTreeSet::new();
         for row in &rows {
@@ -419,7 +419,7 @@ impl Store {
     pub async fn withheld(&self) -> Result<Vec<u64>, StoreError> {
         let numbers: Vec<i64> =
             sqlx::query_scalar("SELECT number FROM withheld_confirmations ORDER BY number")
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *self.pool.acquire().await?)
                 .await?;
         Ok(numbers.into_iter().map(from_sql).collect())
     }
@@ -432,7 +432,7 @@ impl Store {
              SELECT number, promotions, revision, signature FROM withheld_confirmations
              ORDER BY number DESC LIMIT 1",
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.pool.acquire().await?)
         .await?;
         row.map(|row| {
             Ok(SignedPlace {
@@ -680,7 +680,7 @@ impl Store {
 
     pub async fn main_server(&self) -> Result<Option<MainServer>, StoreError> {
         let row = sqlx::query("SELECT public_key, promotions, revision FROM main_server")
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *self.pool.acquire().await?)
             .await?;
         row.map(|row| {
             Ok(MainServer {
@@ -874,16 +874,23 @@ async fn accept_one(
         Entry::Change(change) => contents_of(change),
         Entry::Decision(_) => Vec::new(),
     };
-    let mut content = ContentOrigin::Unknown;
+    let mut content = None;
     for one in contents {
-        content = content_origin(connection, entry.author(), one).await?;
-        // Fehlt ein Anhang, fehlt die ganze Nachricht.
-        if content != ContentOrigin::Own {
-            break;
+        match content_origin(connection, entry.author(), one).await? {
+            ContentOrigin::Own => {
+                content.get_or_insert(ContentOrigin::Own);
+            }
+            // Dafür ist zusätzlich ein Recht nötig.
+            model @ ContentOrigin::Model(_) => content = Some(model),
+            // Fehlt ein Anhang, fehlt die ganze Nachricht.
+            missing => {
+                content = Some(missing);
+                break;
+            }
         }
     }
     let known = Known {
-        content,
+        content: content.unwrap_or_default(),
         is_shared: is_file && is_shared_with(connection, entry.object(), entry.author()).await?,
         is_recipient_deleted: is_recipient_deleted(connection, entry).await?,
         history: &object.history,
