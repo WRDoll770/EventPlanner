@@ -168,10 +168,13 @@ async fn receive(
     transfer.go_on(upload).await
 }
 
-/// Neue Dateien anlegen darf nur, wer Projekte bearbeiten darf. Ohne diese
-/// Prüfung könnte jedes Konto den Speicher füllen.
+/// Neue Dateien anlegen darf nur, wer Projekte bearbeiten darf, und im Chat, wer
+/// chatten darf. Ohne diese Prüfung könnte jedes Konto den Speicher füllen.
 fn check_permission(person: Person) -> Result<(), ApiError> {
-    Ok(person.check(Permission::EditProjects, Object::Upload)?)
+    person
+        .check(Permission::WriteChat, Object::Upload)
+        .or_else(|_| person.check(Permission::EditProjects, Object::Upload))?;
+    Ok(())
 }
 
 /// Ein Inhalt, den ein Konto hochlädt.

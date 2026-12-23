@@ -36,8 +36,8 @@ pub fn endpoints() -> Vec<Endpoint> {
     let mut endpoints = vec![
         Endpoint::new(Method::GET, SHARES, list_shares),
         Endpoint::new(Method::PUT, SHARES, change_share),
-        download::endpoint(),
     ];
+    endpoints.extend(download::endpoints());
     endpoints.extend(upload::endpoints());
     endpoints.extend(links::endpoints());
     endpoints.extend(link_visit::endpoints());

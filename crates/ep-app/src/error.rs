@@ -27,6 +27,10 @@ pub enum AppError {
     /// Unter der Adresse antwortet etwas anderes.
     NoPlanner,
     NotSignedIn,
+    /// Den Anhang gibt es nicht mehr, oder die Person darf ihn nicht sehen.
+    NoAttachment,
+    /// Der Ordner für Downloads fehlt oder ist nicht beschreibbar.
+    Download(io::Error),
     MissingPermission(Permission),
     Share(ShareError),
     /// Der Browser lässt sich nicht öffnen oder kann nicht hierher zurück.
@@ -69,6 +73,12 @@ impl fmt::Display for AppError {
                 f.write_str("Unter dieser Adresse antwortet kein Server des Event Planners.")
             }
             Self::NotSignedIn => f.write_str("Bitte melde dich an."),
+            Self::NoAttachment => {
+                f.write_str("Die Datei gibt es nicht mehr, oder du darfst sie nicht sehen.")
+            }
+            Self::Download(error) => {
+                write!(f, "Die Datei lässt sich nicht speichern: {error}")
+            }
             Self::MissingPermission(permission) => {
                 write!(f, "{}.", Denied::MissingPermission(*permission))
             }
@@ -90,7 +100,7 @@ impl fmt::Display for AppError {
 impl Error for AppError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Folder(error) | Self::Browser(error) => Some(error),
+            Self::Folder(error) | Self::Browser(error) | Self::Download(error) => Some(error),
             Self::Store(error) => Some(error),
             Self::Random(error) => Some(error),
             Self::Clock(error) => Some(error),
@@ -103,6 +113,7 @@ impl Error for AppError {
             | Self::ServerFailed
             | Self::NoPlanner
             | Self::NotSignedIn
+            | Self::NoAttachment
             | Self::BrowserTimeout
             | Self::BrowserLoginFailed
             | Self::MissingPermission(_) => None,

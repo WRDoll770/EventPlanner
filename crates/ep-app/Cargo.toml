@@ -63,7 +63,7 @@ tauri = { workspace = true, optional = true }
 tauri-plugin-dialog = { version = "2.9.0", optional = true }
 # Ein zweiter Start holt das Fenster zurück, statt dieselben Daten zu öffnen.
 tauri-plugin-single-instance = { version = "2.5.5", optional = true }
-tokio = { version = "1.55.0", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 
 # Das Symbol neben der Uhr. Linux bekommt keins, siehe `background.rs`.
 # `tauri build` achtet nicht darauf, für welches System ein Feature gilt, und

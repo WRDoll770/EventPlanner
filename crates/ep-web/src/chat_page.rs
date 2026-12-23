@@ -1,20 +1,24 @@
 //! Übersicht der Chats und der einzelne Chat.
 
-use std::{collections::BTreeSet, convert::Infallible};
+use std::collections::BTreeSet;
 
 use ep_core::{ChatMessage, ChatTarget, Id};
-use ep_web_store::{Absence, new_id};
+use ep_web_store::Absence;
 use leptos::{ev, html, prelude::*, task::spawn_local};
 
 use crate::{
-    browser::{go_to, has_touch_keyboard},
+    attachment_view::{AttachmentView, LocalFile},
+    browser::go_to,
     chat::{chat_name, chat_route, excerpt},
+    composer::{Composer, Picked},
     format::count,
     labels::{person_name, time_text},
+    markdown::Markdown,
+    media::{outgoing_summary, summary},
     notification::{Permission, is_page_in_use},
     route::Route,
-    session::use_session,
-    state::{Data, Deletion, Dialog, app_state, on},
+    session::{Connection, use_session},
+    state::{Data, Deletion, Dialog, app_state},
 };
 
 const NO_SERVER: &str = "Ein Chat braucht einen Server mit Konten. Hier gibt es keinen.";
@@ -115,7 +119,7 @@ fn ChatRow(chat: ChatTarget, last: Option<ChatMessage>) -> impl IntoView {
     let preview = move || {
         last.as_ref().map(|last| {
             let author = person_name(&state.account.read(), last.author);
-            format!("{author}: {}", excerpt(&last.text))
+            format!("{author}: {}", excerpt(&summary(last)))
         })
     };
     view! {
@@ -277,8 +281,15 @@ pub fn ChatView(chat: ChatTarget) -> impl IntoView {
             is_at_end.set_value(rest < NEAR_END);
         }
     };
+    // Nachrichten mit Dateien, die noch hochladen.
+    let outgoing = Memo::new(move |_| {
+        let all = state.outgoing.messages.read();
+        let here = all.iter().filter(|message| message.target == chat);
+        here.map(|message| message.id).collect::<Vec<_>>()
+    });
     Effect::new(move |_| {
         messages.track();
+        outgoing.track();
         if let Some(list) = list.get()
             && is_at_end.get_value()
         {
@@ -286,6 +297,13 @@ pub fn ChatView(chat: ChatTarget) -> impl IntoView {
         }
     });
 
+    let picked = Picked::new(state, chat);
+    let on_drop = move |event: ev::DragEvent| {
+        if let Some(files) = event.data_transfer().and_then(|data| data.files()) {
+            event.prevent_default();
+            picked.add(&files);
+        }
+    };
     let is_muted = Memo::new(move |_| state.chat.is_muted(chat));
     let absence = Memo::new(move |_| match chat {
         ChatTarget::Project(_) => None,
@@ -299,7 +317,7 @@ pub fn ChatView(chat: ChatTarget) -> impl IntoView {
         }
     };
     view! {
-        <section class="chat" aria-label="Chat">
+        <section class="chat" aria-label="Chat" on:dragover=|event| event.prevent_default() on:drop=on_drop>
             <div class="head">
                 <p class="soft">{who}</p>
                 <button
@@ -322,15 +340,18 @@ pub fn ChatView(chat: ChatTarget) -> impl IntoView {
                             }
                         })
                 }}
-                <Show when=move || messages.read().1.is_empty()>
+                <Show when=move || messages.read().1.is_empty() && outgoing.read().is_empty()>
                     <p class="empty">"Noch keine Nachrichten."</p>
                 </Show>
                 <For each=move || messages.get().1 key=|message| (message.id, message.sent) let:message>
                     <Message message me />
                 </For>
+                <For each=move || outgoing.get() key=|id| *id let:id>
+                    <Unsent id />
+                </For>
             </div>
             {move || match absence.get() {
-                None => view! { <Composer chat /> }.into_any(),
+                None => view! { <Composer chat picked /> }.into_any(),
                 Some(absence) => {
                     let text = absence_text(&chat_name(state, chat), absence);
                     view! { <p class="soft">{text}</p> }.into_any()
@@ -372,7 +393,13 @@ fn Message(message: ChatMessage, me: Id) -> impl IntoView {
         let message = message.clone();
         move || message.may_delete(me, is_admin.get())
     };
-    let label = format!("Löschen: {}", excerpt(&message.text));
+    let files: Vec<_> = (0..)
+        .zip(message.attachments.clone())
+        .map(|(number, attachment)| {
+            view! { <AttachmentView message=message.id number attachment is_waiting /> }
+        })
+        .collect();
+    let label = format!("Löschen: {}", excerpt(&summary(&message)));
     let delete = move |_| {
         let deletion = Deletion::Message(for_delete.clone());
         state.dialog.set(Some(Dialog::Delete(deletion)));
@@ -391,7 +418,8 @@ fn Message(message: ChatMessage, me: Id) -> impl IntoView {
                     </button>
                 </Show>
             </div>
-            <p class="note-text">{message.text}</p>
+            {files}
+            {(!message.text.is_empty()).then(|| view! { <Markdown text=message.text /> })}
             <Show when=move || is_waiting.get()>
                 <p class="soft">"Wird gesendet, sobald der Server erreichbar ist."</p>
             </Show>
@@ -399,79 +427,62 @@ fn Message(message: ChatMessage, me: Id) -> impl IntoView {
     }
 }
 
+/// Eine eigene Nachricht, deren Dateien noch nicht beim Server sind.
 #[component]
-fn Composer(chat: ChatTarget) -> impl IntoView {
+fn Unsent(id: Id) -> impl IntoView {
     let state = app_state();
-    let text = RwSignal::new(state.chat.draft(chat));
-    let problem = RwSignal::new(None::<String>);
-    let sending = RwSignal::new(false);
-    on_cleanup(move || {
-        if let Some(text) = text.try_get_untracked() {
-            state.chat.keep_draft(chat, text);
-        }
+    let outgoing = state.outgoing;
+    let connection = use_session().connection;
+    let message = outgoing.messages.with_untracked(|messages| {
+        let mut messages = messages.iter();
+        messages.find(|message| message.id == id).cloned()
+    })?;
+    let label = format!("Verwerfen: {}", excerpt(&outgoing_summary(&message)));
+    let files: Vec<_> = message
+        .files
+        .into_iter()
+        .map(|file| view! { <LocalFile file /> })
+        .collect();
+    let problem = Memo::new(move |_| outgoing.problems.read().get(&id).cloned());
+    let share = Memo::new(move |_| {
+        let progress = outgoing
+            .progress
+            .get()
+            .filter(|(sending, _)| *sending == id);
+        progress.map(|(_, share)| share)
     });
-    let send = move || {
-        if sending.get_untracked() {
-            return;
+    let status = move || {
+        if let Some(problem) = problem.get() {
+            format!("Nicht gesendet. {problem}")
+        } else if let Some(share) = share.get() {
+            format!("Wird gesendet, {:.0} %", (share * 100.0).floor())
+        } else if connection.get() == Connection::Online {
+            "Wird gleich gesendet.".to_owned()
+        } else {
+            "Wird gesendet, sobald der Server erreichbar ist.".to_owned()
         }
-        let written = text.get_untracked();
-        let action = match ChatMessage::create(chat, &written) {
-            Ok(action) => action,
-            Err(error) => {
-                problem.set(Some(error.to_string()));
-                return;
-            }
-        };
-        problem.set(None);
-        sending.set(true);
+    };
+    let discard = move |_| {
         spawn_local(async move {
-            let result = match new_id() {
-                Ok(id) => {
-                    let object = ChatMessage::object(id);
-                    let plan = |_: &_| Ok::<_, Infallible>(on(object, vec![action.clone()]));
-                    state.write(plan).await
-                }
-                Err(error) => Err(error),
-            };
-            sending.try_set(false);
-            match result {
-                // Was inzwischen dazukam, ist eine neue Nachricht.
-                Ok(_) => {
-                    text.try_update(|text| {
-                        if *text == written {
-                            text.clear();
-                        }
-                    });
-                }
-                Err(error) => {
-                    problem.try_set(Some(format!("Nicht gesendet. {error}")));
-                }
+            if let Err(error) = outgoing.discard(id).await {
+                state.alert.set(Some(format!("Nicht verworfen. {error}")));
             }
         });
     };
-    let on_key = move |event: ev::KeyboardEvent| {
-        // Am Handy fehlt die Umschalttaste für eine neue Zeile.
-        let is_plain = !event.shift_key() && !event.is_composing();
-        if event.key() == "Enter" && is_plain && !has_touch_keyboard() {
-            event.prevent_default();
-            send();
-        }
-    };
-    let on_submit = move |event: ev::SubmitEvent| {
-        event.prevent_default();
-        send();
-    };
-    view! {
-        <form class="composer" novalidate on:submit=on_submit>
-            <textarea
-                aria-label="Nachricht"
-                placeholder="Nachricht"
-                rows="2"
-                bind:value=text
-                on:keydown=on_key
-            ></textarea>
-            <button type="submit" class="button primary">"Senden"</button>
-            <p role="alert" class="problem">{problem}</p>
-        </form>
-    }
+    Some(view! {
+        <article class="message own">
+            {files}
+            {(!message.text.is_empty()).then(|| view! { <Markdown text=message.text /> })}
+            <p class:problem=move || problem.read().is_some() class="soft">{status}</p>
+            <Show when=move || share.read().is_some()>
+                <progress aria-label="Hochladen" max="1" value=move || share.get().unwrap_or_default().to_string()></progress>
+            </Show>
+            <div class="message-actions">
+                <Show when=move || problem.read().is_some()>
+                    <button class="button small" on:click=move |_| outgoing.retry(id)>"Noch einmal versuchen"</button>
+                </Show>
+                <button class="button small" aria-label=label on:click=discard>"Verwerfen"</button>
+            </div>
+        </article>
+    })
 }

@@ -4,10 +4,11 @@ use std::time::Duration;
 
 use ep_core::{Date, Day, WallTime};
 use ep_web_store::is_desktop_app;
-use js_sys::Reflect;
+use futures_channel::oneshot;
+use js_sys::{Array, ArrayBuffer, Function, Promise, Reflect};
 use leptos::prelude::*;
-use wasm_bindgen::{JsCast, JsValue};
-use wasm_bindgen_futures::JsFuture;
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
 use crate::{format, route::Route};
 
@@ -43,7 +44,7 @@ fn local_day(date: &js_sys::Date) -> Option<Day> {
 
 pub async fn sleep(duration: Duration) {
     let millis = i32::try_from(duration.as_millis()).unwrap_or(i32::MAX);
-    let done = js_sys::Promise::new(&mut |resolve, _| {
+    let done = Promise::new(&mut |resolve, _| {
         // Scheitert laut Standard nie.
         let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, millis);
     });
@@ -82,11 +83,77 @@ pub async fn copy(text: &str) -> bool {
     JsFuture::from(done).await.is_ok()
 }
 
+/// Eine Adresse, unter der die Seite einen Inhalt anzeigen kann. Sie gilt, bis
+/// dieser Wert verschwindet.
+#[derive(Debug)]
+pub struct ObjectUrl(String);
+
+impl ObjectUrl {
+    pub fn of(data: &web_sys::Blob) -> Result<Self, JsValue> {
+        web_sys::Url::create_object_url_with_blob(data).map(Self)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for ObjectUrl {
+    fn drop(&mut self) {
+        let _ = web_sys::Url::revoke_object_url(&self.0);
+    }
+}
+
+/// Macht aus Bytes etwas, das der Browser als `media_type` behandelt.
+pub fn blob(bytes: &ArrayBuffer, media_type: &str) -> Result<web_sys::Blob, JsValue> {
+    let options = web_sys::BlobPropertyBag::new();
+    options.set_type(media_type);
+    web_sys::Blob::new_with_buffer_source_sequence_and_options(&Array::of1(bytes), &options)
+}
+
+/// Solange es diesen Wert gibt, arbeitet kein anderer Tab an derselben Sache.
+#[derive(Debug)]
+pub struct TabLock {
+    /// Schließt sich der Kanal, gibt der Browser die Sperre frei.
+    _release: oneshot::Sender<()>,
+}
+
+impl TabLock {
+    /// Wartet, bis die Sperre frei ist. `None`, wenn der Browser keine anbietet, so
+    /// wie ohne HTTPS.
+    pub async fn acquire(name: &str) -> Option<Self> {
+        // `web-sys` bietet die Sperren noch nicht fest an.
+        let locks = Reflect::get(&window().navigator(), &"locks".into()).ok()?;
+        let request: Function = Reflect::get(&locks, &"request".into())
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        let (granted, is_granted) = oneshot::channel();
+        let (release, released) = oneshot::channel::<()>();
+        let hold = Closure::once_into_js(move |_: JsValue| -> Promise {
+            let _ = granted.send(());
+            future_to_promise(async move {
+                let _ = released.await;
+                Ok(JsValue::UNDEFINED)
+            })
+        });
+        let done: Promise = request
+            .call2(&locks, &name.into(), &hold)
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        // Lehnt der Browser ab, endet auch das Warten darunter.
+        let _ = done;
+        is_granted.await.ok()?;
+        Some(Self { _release: release })
+    }
+}
+
 /// Bietet einen im Browser erzeugten Text als Datei zum Herunterladen an.
 pub fn download(name: &str, media_type: &str, text: &str) -> Result<(), JsValue> {
     let options = web_sys::BlobPropertyBag::new();
     options.set_type(media_type);
-    let parts = js_sys::Array::of1(&text.into());
+    let parts = Array::of1(&text.into());
     let file = web_sys::Blob::new_with_str_sequence_and_options(&parts, &options)?;
     let address = web_sys::Url::create_object_url_with_blob(&file)?;
     let link: web_sys::HtmlAnchorElement = document().create_element("a")?.unchecked_into();

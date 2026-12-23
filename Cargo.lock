@@ -2030,6 +2030,7 @@ version = "0.1.0"
 name = "ep-web"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "console_error_panic_hook",
  "ep-calendar",
  "ep-core",

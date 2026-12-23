@@ -26,8 +26,10 @@ const LOCAL = "lan.example.com";
 
 let browser;
 let fullBrowser;
+// Ein Mikrofon, das piept, und niemand fragt danach.
+const microphone = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"];
 const hosts = [OTHER_HOST, INTERNET, LOCAL];
-const args = ["--enable-unsafe-swiftshader", `--host-resolver-rules=${hosts.map((host) => `MAP ${host} 127.0.0.1`).join()}`];
+const args = [...microphone, "--enable-unsafe-swiftshader", `--host-resolver-rules=${hosts.map((host) => `MAP ${host} 127.0.0.1`).join()}`];
 // Ein Proxy aus der Umgebung würde die Namen selbst im Internet suchen.
 const direct = [process.env.no_proxy ?? process.env.NO_PROXY, ...hosts].filter(Boolean).join();
 const env = { ...process.env, no_proxy: direct, NO_PROXY: direct };
@@ -181,6 +183,18 @@ export async function serveBehindProxy() {
   };
 }
 
+/** Bleibt ein Test hängen, soll wenigstens sein Name dastehen. */
+const LIMIT = 3 * 60 * 1000;
+
+/** Schreibt auf, was jede offene Seite nach einem Fehler zeigt. Manche Fehler gibt es nur auf GitHub. */
+async function describe(contexts) {
+  for (const page of contexts.flatMap((context) => context.pages())) {
+    // Eine abgestürzte Seite antwortet nicht mehr.
+    const text = await page.locator("body").innerText({ timeout: 2000 }).catch((error) => String(error));
+    console.log(`--- ${page.url()}\n${text}\n---`);
+  }
+}
+
 /**
  * Startet mit leerem Browserspeicher. Unerwartete Fehler lassen den Test scheitern.
  * `anotherBrowser` liefert einen zweiten Browser mit eigenem Speicher.
@@ -188,7 +202,7 @@ export async function serveBehindProxy() {
  * Benachrichtigungen.
  */
 export function scenario(name, run, { serve = serveFiles, full = false, ...options } = {}) {
-  test(name, async () => {
+  test(name, { timeout: LIMIT }, async () => {
     const program = full ? (fullBrowser ??= await chromium.launch({ args, channel: "chromium" })) : browser;
     const server = await serve();
     const contexts = [];
@@ -209,6 +223,9 @@ export function scenario(name, run, { serve = serveFiles, full = false, ...optio
     try {
       await run({ ...(await anotherBrowser()), server, anotherBrowser });
       assert.deepEqual(crashes, []);
+    } catch (error) {
+      await describe(contexts);
+      throw error;
     } finally {
       await Promise.all(contexts.map((context) => context.close()));
       await server.stop();

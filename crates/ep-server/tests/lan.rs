@@ -306,7 +306,8 @@ async fn files_messages_and_other_projects_stay_on_the_device() {
         };
         device.change(other_project, set("title")).await;
         let message = ep_core::ChatMessage::object(Id::from_u128(number + 1));
-        let text = ep_core::ChatMessage::create(ChatTarget::Person(KIM), "nur für Kim").unwrap();
+        let text =
+            ep_core::ChatMessage::create(ChatTarget::Person(KIM), "nur für Kim", &[]).unwrap();
         device.change(message, text).await;
     }
 
