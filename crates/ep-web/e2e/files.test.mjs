@@ -232,6 +232,17 @@ scenario("Ändert sich die Liste bei offener Dateiauswahl, geht die gewählte Fa
   await entry(page, "Plan.txt").getByText("16 Bytes").waitFor();
   await choice.setFiles(file("Plan.txt", "von hier"));
   await uploads(page).getByText("Inzwischen hat jemand anderes eine neue Fassung hochgeladen.").waitFor();
+  await button(page, "Als eigene Datei: Plan.txt").click();
+  await entry(page, "Plan.txt").nth(1).waitFor();
+
+  // Jemand löscht sie.
+  choice = await openVersionChoice(page, "Ton.txt");
+  await button(other, "Bearbeiten: Ton.txt").click();
+  await dialog(other).getByRole("button", { name: "Löschen" }).click();
+  await other.getByRole("dialog", { name: "Datei löschen?" }).getByRole("button", { name: "Löschen" }).click();
+  await entry(page, "Ton.txt").waitFor({ state: "detached" });
+  await choice.setFiles(file("Ton.txt", "noch neuer"));
+  await uploads(page).getByText("Die Datei wurde inzwischen gelöscht.").waitFor();
 }, { serve: serveApp });
 
 scenario("Ordner anlegen, umbenennen, verschieben und löschen, nur mit der Tastatur", async (tools) => {
