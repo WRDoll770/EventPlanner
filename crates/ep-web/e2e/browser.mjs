@@ -154,14 +154,13 @@ export async function serveBehindProxy() {
     onward.on("error", () => response.destroy());
     request.pipe(onward);
   });
-  proxy.on("upgrade", (request, socket, early) => {
+  proxy.on("upgrade", (request, socket) => {
     const onward = forward(request);
     onward.on("upgrade", (answer, server, first) => {
       const lines = Object.entries(answer.headers).map(([name, value]) => `${name}: ${value}\r\n`);
       socket.write(`HTTP/1.1 101 Switching Protocols\r\n${lines.join("")}\r\n`);
-      // Was schon zusammen mit den Kopfzeilen kam, ginge sonst verloren.
+      // Die ersten Nachrichten des Servers kommen manchmal zusammen mit seiner Antwort an.
       socket.write(first);
-      server.write(early);
       for (const [from, to] of [[server, socket], [socket, server]]) {
         from.on("error", () => to.destroy());
         from.pipe(to);

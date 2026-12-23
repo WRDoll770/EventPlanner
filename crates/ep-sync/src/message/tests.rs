@@ -1,6 +1,6 @@
 use ep_core::{
-    Accepted, Action, ChangeContent, Choice, Confirmation, Decision, Entry, Field, ObjectRef,
-    Permission, Scope, Term, Timestamp, Value,
+    Accepted, Action, ChangeContent, Choice, Confirmation, Decision, Entry, Field, MainServer,
+    ObjectRef, Permission, Scope, ServerList, Term, Timestamp, Value,
 };
 use proptest::{collection::btree_set, prelude::*};
 
@@ -149,6 +149,7 @@ fn all_other_messages_survive_the_transfer() {
             signature: signature.clone(),
             data_state: last.as_ref().map(|_| Id::from_u128(9)),
             withheld: last.as_ref().map(|_| vec![2, 7]),
+            understands_lists: last.is_some(),
             last,
         }));
     }
@@ -170,6 +171,7 @@ fn all_other_messages_survive_the_transfer() {
         server_round_trip(&ServerMessage::Ready {
             resumed: true,
             data_state,
+            lists: data_state.map(|_| server_lists()).unwrap_or_default(),
         });
     }
     server_round_trip(&ServerMessage::Refused(vec![RefusalReceipt {
@@ -261,6 +263,7 @@ fn unknown_details_are_ignored_but_wrong_ones_are_not() {
     let expected = ServerMessage::Ready {
         resumed: true,
         data_state: None,
+        lists: Vec::new(),
     };
     assert_eq!(read, expected);
     // Ohne Kennung sieht die Nachricht aus wie früher.
@@ -271,10 +274,25 @@ fn unknown_details_are_ignored_but_wrong_ones_are_not() {
         unreachable!()
     };
     assert_eq!(read.withheld, None);
+    assert!(!read.understands_lists);
     assert_eq!(ClientMessage::Proof(read).to_json(), proof);
     let fault = ServerMessage::from_json(r#"{"type":"fault","reason":"aus der Zukunft"}"#);
     assert_eq!(fault.unwrap(), ServerMessage::Fault(Fault::Unknown));
     for wrong in ["", "{}", r#"{"type":"ready"}"#, r#"{"type":"neu"}"#] {
         assert!(ServerMessage::from_json(wrong).is_err(), "{wrong}");
     }
+}
+
+fn server_lists() -> Vec<SignedServerList> {
+    let server = |number: u8| MainServer {
+        key: SecretKey::from_bytes(&[number; 32]).public().into(),
+        address: format!("https://s{number}.example.com"),
+    };
+    [None, Some(server(2))]
+        .into_iter()
+        .map(|second| {
+            let list = ServerList::from_parts(TERM, server(1), second).unwrap();
+            SecretKey::from_bytes(&[1; 32]).sign_list(list)
+        })
+        .collect()
 }

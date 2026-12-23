@@ -309,7 +309,12 @@ scenario("Gelöschte Personen kommen nicht mehr hinein, ihre Einträge bleiben",
   await toggle(page, "Alex", "Projekte bearbeiten");
   const alex = await (await anotherBrowser()).open();
   await signIn(alex, "Alex");
-  await createProject(alex, { name: "Stadtfest" });
+  await createProject(alex, { name: "Stadtfest", location: "Rathausplatz" });
+  // Erst eine Änderung ergibt einen Verlauf, und darin steht der Name.
+  await button(alex, "Bearbeiten").click();
+  await dialog(alex).getByLabel("Location").fill("Marktplatz");
+  await button(alex, "Speichern").click();
+  await dialog(alex).waitFor({ state: "detached" });
   await alex.getByText("Alles ist auf dem Server").waitFor();
 
   // Nicht bei der eigenen Person, die hier auch der lokale Admin ist.
@@ -329,10 +334,14 @@ scenario("Gelöschte Personen kommen nicht mehr hinein, ihre Einträge bleiben",
   await signIn(alex, "Alex");
   await alex.getByText("Name oder Passwort ist falsch.").waitFor();
 
+  // Neu geladen, damit nicht nur die Meldung vom Löschen noch den Namen zeigt.
+  await page.reload();
   await nav(page, "Projekte");
   await page.getByText("Stadtfest").first().click();
   await heading(page, "Stadtfest").waitFor();
-  await page.getByText(/Alex/).first().waitFor({ state: "attached" });
+  await button(page, "Verlauf von Location").click();
+  await dialog(page).getByText(/Alex/).first().waitFor();
+  await dialog(page).getByRole("button", { name: "Schließen" }).click();
 
   // Der Name ist wieder frei.
   await createAccount(page, "Alex");

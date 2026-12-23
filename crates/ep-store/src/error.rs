@@ -21,6 +21,8 @@ pub enum StoreError {
     PlaceTaken { number: u64 },
     /// Die Daten von Server 1 passen nicht zum Aufbau dieser Datenbank.
     UnusableCopy,
+    /// Inzwischen gilt eine andere Serverliste. Gespeichert ist nichts.
+    RolesChanged,
     /// Fehler von SQLite, zum Beispiel weil der Speicher voll ist.
     Database(sqlx::Error),
 }
@@ -62,6 +64,9 @@ impl fmt::Display for StoreError {
             Self::UnusableCopy => {
                 write!(f, "Die Daten von Server 1 passen nicht zu dieser Datenbank")
             }
+            Self::RolesChanged => {
+                write!(f, "Die Rollen der Hauptserver haben sich gerade geändert")
+            }
             Self::Database(_) => write!(f, "Die Datenbank meldet einen Fehler"),
         }
     }
@@ -77,7 +82,8 @@ impl Error for StoreError {
             | Self::Corrupt { .. }
             | Self::DamagedKey { .. }
             | Self::PlaceTaken { .. }
-            | Self::UnusableCopy => None,
+            | Self::UnusableCopy
+            | Self::RolesChanged => None,
         }
     }
 }
