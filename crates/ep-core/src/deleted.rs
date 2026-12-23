@@ -1,10 +1,13 @@
 //! Gelöschtes, das sich wiederherstellen lässt.
 
-use std::{cmp::Reverse, collections::BTreeSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use crate::{
-    Action, ChangeContent, ChatMessage, History, Id, ObjectRef, ObjectState, PackingEntry, Project,
-    StockItem, StockUnit, Task, WikiPage,
+    Action, ChangeContent, ChatMessage, FileNode, History, Id, ObjectRef, ObjectState,
+    PackingEntry, Project, StockItem, StockUnit, Task, WikiPage, deleted_files::DeletedFiles,
 };
 
 /// Ein gelöschtes Objekt mit den Angaben, die es nach dem Wiederherstellen hat.
@@ -29,6 +32,15 @@ pub enum DeletedContent {
         project: Id,
         task: Task,
     },
+    /// Eine Datei, oder ein Ordner mit allem, was zusammen mit ihm gelöscht wurde.
+    File {
+        node: FileNode,
+        /// Wie viel mit einem Ordner zurückkommt.
+        inside: usize,
+        /// Ist der Ordner darüber auch gelöscht? Dann liegt der Eintrag vorerst
+        /// auf der obersten Ebene.
+        in_deleted_folder: bool,
+    },
     /// Etwas in einem Projekt, das nur ein anderes Paket kennt, zum Beispiel ein
     /// Teil des Stromplans.
     Other,
@@ -39,22 +51,31 @@ impl DeletedObject {
     ///
     /// Einträge gelöschter Projekte und Geräte gelöschten Materials fehlen,
     /// denn allein wiederhergestellt wären sie nirgends zu sehen. Sie stehen
-    /// hier, sobald das Projekt oder Material wieder da ist.
+    /// hier, sobald das Projekt oder Material wieder da ist. Auch der Inhalt eines
+    /// Ordners fehlt, soweit er mit ihm zurückkommt.
     pub fn all(history: &History) -> Vec<Self> {
         let states = history.state();
         let exists = |object| states.get(&object).is_some_and(|state| !state.is_deleted());
+        let files = DeletedFiles::new(&states);
+        let groups = files.groups();
         let mut deleted: Vec<Self> = states
             .iter()
-            .filter_map(|(object, state)| Self::from_state(*object, state))
+            .filter_map(|(object, state)| match files.node(*object) {
+                Some(node) => {
+                    let together = groups.get(object)?;
+                    Self::from_file(node, together, &files, &states)
+                }
+                None => Self::from_state(*object, state),
+            })
             .filter(|deleted| match &deleted.content {
                 DeletedContent::Project(_)
                 | DeletedContent::Stock(_)
                 | DeletedContent::WikiPage(_) => true,
                 DeletedContent::Unit(unit) => exists(StockItem::object(unit.material)),
                 DeletedContent::Packing(entry) => exists(Project::object(entry.object.project)),
-                DeletedContent::Task { .. } | DeletedContent::Other => {
-                    exists(Project::object(deleted.object().project))
-                }
+                DeletedContent::Task { .. }
+                | DeletedContent::File { .. }
+                | DeletedContent::Other => exists(Project::object(deleted.object().project)),
             })
             .collect();
         deleted.sort_by_key(|one| Reverse((one.deletion.timestamp, one.deletion.id)));
@@ -63,6 +84,30 @@ impl DeletedObject {
 
     pub const fn object(&self) -> ObjectRef {
         self.deletion.object
+    }
+
+    /// `together` ist alles, was mit dem Eintrag zurückkommt, auch er selbst.
+    fn from_file(
+        node: &FileNode,
+        together: &[ObjectRef],
+        files: &DeletedFiles,
+        states: &BTreeMap<ObjectRef, ObjectState<'_>>,
+    ) -> Option<Self> {
+        let object = node.object;
+        let is_changed = |object: &ObjectRef| {
+            let state = &states[object];
+            (state.deleted_by).is_some_and(|deletion| is_changed_since(&deletion.seen, state))
+        };
+        Some(Self {
+            content: DeletedContent::File {
+                node: node.clone(),
+                inside: together.len() - 1,
+                in_deleted_folder: (files.folder(object))
+                    .is_some_and(|folder| !together.contains(&folder)),
+            },
+            changed_since: together.iter().any(is_changed),
+            deletion: states[&object].deleted_by?.clone(),
+        })
     }
 
     /// `None`, wenn es nicht gelöscht ist oder als Einzelgerät kein Material hat.

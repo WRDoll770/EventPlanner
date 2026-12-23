@@ -11,6 +11,7 @@ mod checklist;
 mod conflict;
 mod date;
 mod deleted;
+mod deleted_files;
 mod device_pass;
 mod edit;
 mod entry;
