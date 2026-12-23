@@ -225,7 +225,7 @@ Dafür öffnet das Gerät eine zweite Verbindung neben dem Abgleich, damit groß
 ## Grenzen
 
 - Über die Brücke geht es nur mit HTTPS und unter einer Adresse, die auch die Brücke kennt. Mit einem einzelnen Hauptserver müssen sich deshalb alle unter derselben Adresse angemeldet haben.
-- Ohne den festgelegten PC im Netz geht es nicht über andere Geräte, auch wenn eines davon Internet hat. Über mehrere Geräte hintereinander geht es auch nicht.
+- Ohne den festgelegten PC im Netz geht es nicht über andere Geräte, auch wenn eines davon Internet hat (#397). Über mehrere Geräte hintereinander geht es auch nicht.
 - Browser kommen nicht über den PC zum Hauptserver. Eine Website kann keinen anderen Weg ins Netz wählen, das kann nur das Gerät selbst.
 - Wer am PC oder an der Brücke mitliest, sieht nicht den Inhalt, aber wann wie viel übertragen wird.
 - macOS fragt nach dem Zugriff auf das lokale Netz, sobald die App den PC zum ersten Mal sucht. Das ist jetzt schon vor dem ersten Ausfall.
