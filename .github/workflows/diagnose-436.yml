@@ -5,39 +5,16 @@ on:
     branches: [issue-436-diagnose]
 permissions:
   contents: read
+  actions: read
 jobs:
-  linux:
+  kalt:
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install && rustup target add wasm32-unknown-unknown
-      - run: |
-          curl -sSfL -o trunk.tar.gz https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-x86_64-unknown-linux-gnu.tar.gz
-          echo "755255661b7742c87dcf7f966d71c5b0b36cc45ab937305f3a5d297c46f5e797  trunk.tar.gz" | sha256sum --check
-          tar -xzf trunk.tar.gz -C "$HOME" trunk
-          cd crates/ep-web && "$HOME/trunk" build --release --locked
-      - run: |
-          sudo apt-get update
-          sudo apt-get install --yes libwebkit2gtk-4.1-dev librsvg2-dev xdg-utils xvfb imagemagick
-          dpkg -l | grep -E "gstreamer|libwebkit2gtk" | awk '{print $2,$3}'
-      - run: cargo build --locked -p ep-app --features window,custom-protocol --example click_test
-      - run: tar -czf test.tar.gz target/debug/examples/click_test crates/ep-web/dist
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: klicktest
-          path: test.tar.gz
-          retention-days: 1
-  viele:
-    needs: linux
-    runs-on: ubuntu-22.04
-    timeout-minutes: 40
+    timeout-minutes: 15
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
-        nummer: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        nummer: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,17 +25,13 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: klicktest
-      - name: Mehrmals auf diesem Rechner
+          run-id: 51452085253
+          github-token: ${{ github.token }}
+      - name: Einmal auf diesem frischen Rechner
         run: |
           tar -xzf test.tar.gz
-          grep -m1 "model name" /proc/cpuinfo; nproc
-          for i in $(seq 6); do
-            unset DIAG_SCHNELL GST_DEBUG
-            [ $((i % 2)) = 1 ] && export DIAG_SCHNELL=1
-            [ $i -gt 2 ] && export GST_DEBUG=2,webkitmediaplayer:5,webkitvideosink:5,matroskademux:5,basesink:4,videodecoder:4 GST_DEBUG_NO_COLOR=1
-            timeout 200 xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24 -noreset" dbus-run-session -- target/debug/examples/click_test > log.txt 2>&1 || true
-            sed -n '/Ton in Teilen/,/Bild aus einem\|gescheitert\|panicked/p' log.txt > part.txt
-            bytes=$(grep -a -o "Für das Bild geladen: [0-9]*" part.txt | grep -o "[0-9]*$" || echo 999999999)
-            echo "== Lauf $i schnell=${DIAG_SCHNELL:-0} $bytes $(grep -ac DIAG part.txt)"
-            if [ "$bytes" -gt 25000000 ]; then cut -c1-280 part.txt | grep -av "jack\|pulse\|oss\|CRITICAL" | head -500; fi
-          done
+          timeout 300 xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24 -noreset" dbus-run-session -- target/debug/examples/click_test > log.txt 2>&1 || true
+          sed -n '/Ton in Teilen/,/Bild aus einem\|gescheitert\|panicked/p' log.txt > part.txt
+          echo "== Kalt: $(grep -a 'Für das Bild geladen\|gescheitert' log.txt)"
+          grep -a "DIAG\|Seite:" part.txt | cut -c1-300 | sed -n '1p;$p'
+          tail -5 log.txt | cut -c1-600
