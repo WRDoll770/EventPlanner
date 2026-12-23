@@ -13,8 +13,9 @@ use std::{
 };
 
 use crate::{
-    Action, ChangeContent, ConflictView, Displaced, Field, FileTree, History, Id, MergedEntry,
-    ObjectRef, ObjectState, Timestamp, TreeError, UpdateError, Value,
+    AccessDenied, Action, ChangeContent, ConflictView, Displaced, Field, FileTree, History, Id,
+    MergedEntry, Object, ObjectRef, ObjectState, Permission, Person, Timestamp, TreeError,
+    UpdateError, Value,
     edit::{Edit, changes},
 };
 
@@ -106,6 +107,12 @@ impl FileNode {
         if state.is_deleted() {
             return None;
         }
+        Self::from_state(object, &state).map(|(node, _)| node)
+    }
+
+    /// Wie [`Self::find`], findet aber auch gelöschte Einträge.
+    pub fn find_with_deleted(history: &History, object: ObjectRef) -> Option<Self> {
+        let state = history.object_state(object)?;
         Self::from_state(object, &state).map(|(node, _)| node)
     }
 
@@ -289,6 +296,22 @@ impl ProjectFiles {
             next = self.deleted.get(&id).copied().flatten();
         }
         false
+    }
+
+    /// Darf die Person jede Fassung der Datei sehen?
+    ///
+    /// Eine Datei ist immer mit allen Fassungen sichtbar oder gar nicht. Auch
+    /// eine gelöschte zählt, denn wer über eine Löschung entscheidet, muss die
+    /// Fassungen vorher prüfen können.
+    pub fn check_versions(&self, person: Person, id: Id) -> Result<(), AccessDenied> {
+        if !self.deleted.contains_key(&id) {
+            return self.tree.check_person(person, id);
+        }
+        let sees_all_files = person
+            .check(Permission::ViewAllFiles, Object::File(id))
+            .is_ok();
+        let allowed = sees_all_files || self.is_shared_with(id, person.account().id());
+        allowed.then_some(()).ok_or(AccessDenied::NotShared)
     }
 
     /// Was direkt in einem Ordner liegt: erst Ordner, dann Dateien, jeweils
@@ -496,7 +519,7 @@ impl FileName {
     }
 }
 
-fn is_forbidden(c: char) -> bool {
+pub(crate) fn is_forbidden(c: char) -> bool {
     matches!(c, '/' | '\\') || c.is_control()
 }
 

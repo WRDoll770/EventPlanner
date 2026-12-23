@@ -11,6 +11,7 @@ mod link;
 mod pairing;
 mod receiver;
 mod seal;
+mod website;
 
 use axum::{
     Json,
@@ -38,6 +39,7 @@ pub use forward::FORWARDED_HOST;
 pub use gate::Gate;
 pub use link::LinkError;
 pub use receiver::Receiving;
+pub use website::{ListedWebsite, answer_preflight, is_preflight};
 
 const SWAP: &str = "/api/main-servers/swap";
 const PROMOTE: &str = "/api/main-servers/promote";

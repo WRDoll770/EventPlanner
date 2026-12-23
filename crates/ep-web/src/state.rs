@@ -9,8 +9,10 @@ use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
 use crate::{
     chat::{self, Chat},
+    chat_sync,
     conflict_cards::{Card, Open, Refusal, cards, open_scopes, refusals},
     deleted_list::DeletedRow,
+    deleted_meanwhile::DeletedMeanwhile,
     desktop,
     dmx::DmxDialog,
     files::{FileDialog, Uploads},
@@ -104,13 +106,17 @@ pub struct AppState {
     /// Eigene Änderungen, die der Hauptserver abgelehnt hat.
     pub refused: Memo<Vec<RefusedGroup>>,
     pub deleted: Memo<Vec<DeletedRow>>,
+    /// Was jemand gelöscht hat, während die Person es ohne davon zu wissen änderte.
+    pub deleted_meanwhile: Memo<Vec<DeletedMeanwhile>>,
     /// Kennung dieses Browsers, um eigene Löschungen zu erkennen.
     pub device: Memo<Option<Id>>,
     /// Wer diesen Browser benutzt, und die Namen der anderen.
     pub account: Memo<Account>,
-    /// Objekte, die noch auf keinem Hauptserver liegen, und Nachrichten mit Dateien,
-    /// die noch hochladen.
+    /// Objekte, die noch nicht endgültig auf dem Server liegen, und Nachrichten mit
+    /// Dateien, die noch hochladen.
     pub waiting: Memo<usize>,
+    /// Davon alle, die Server 2 schon vorläufig gespeichert hat.
+    pub on_second: Memo<usize>,
     /// Projekte dieses Rechners, die nicht auf dem Server liegen. Gefüllt nur in
     /// der Desktop-App, solange jemand angemeldet ist.
     pub local_projects: RwSignal<Vec<Project>>,
@@ -187,6 +193,12 @@ impl AppState {
                     _ => Vec::new(),
                 })
             }),
+            deleted_meanwhile: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => DeletedMeanwhile::all(snapshot),
+                    _ => Vec::new(),
+                })
+            }),
             device: Memo::new(move |_| {
                 data.with(|data| match data {
                     Data::Ready(snapshot) => snapshot.device,
@@ -205,6 +217,16 @@ impl AppState {
                     _ => 0,
                 });
                 entries + outgoing.messages.read().len()
+            }),
+            on_second: Memo::new(move |_| {
+                session.on_second.with(|entries| {
+                    data.with(|data| match data {
+                        Data::Ready(snapshot) if !entries.is_empty() => {
+                            snapshot.saved_on_second(entries).len()
+                        }
+                        _ => 0,
+                    })
+                })
             }),
             local_projects: RwSignal::new(Vec::new()),
             protection: RwSignal::new(Protection::Unknown),
@@ -233,6 +255,7 @@ impl AppState {
                         return;
                     }
                     outgoing::start(state, session);
+                    chat_sync::start(state.chat, session);
                     if let Some(store) = store.browser() {
                         let handle = sync::start(state, session, store.clone());
                         state.sync.set_value(Some(handle));

@@ -50,7 +50,7 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
         if (seen === now.version) await new Promise((go) => waiting.push(go));
         const { version, link, is_admin, state, devices } = now;
         const temp_server = { state, devices };
-        const signed_in = { server: "https://planer.example.com", id: KIM, name: "Kim", is_admin, may_share: false, link, problem: null, temp_server };
+        const signed_in = { server: "https://planer.example.com", servers: [], is_provisional: false, on_second: [], id: KIM, name: "Kim", is_admin, may_share: false, link, problem: null, temp_server };
         return { version, data: 0, place: { signed_in } };
       },
       load: async () => ({ entries, decisions: [], device: PC, author: KIM, may_resolve: false, names: {}, absent: {}, done: true }),

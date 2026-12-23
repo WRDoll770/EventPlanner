@@ -103,8 +103,10 @@ scenario("Rollen tauschen", async (tools) => {
 }, { serve: servePair });
 
 scenario("Server 1 ist verloren, Server 2 wird befördert", async (tools) => {
-  const { first, second } = await connected(tools);
+  const { page, first, second } = await connected(tools);
   await first.halt();
+  // Eine offene Seite wechselt von selbst und zeigt, was jetzt gilt.
+  await page.getByText("Meistens musst du nichts tun").waitFor(SOON);
   const other = await (await tools.anotherBrowser()).context.newPage();
   const isStandingIn = async () => (await fetch(`${second.url}api/server`)).status === 200;
   while (!(await isStandingIn())) await other.waitForTimeout(200);

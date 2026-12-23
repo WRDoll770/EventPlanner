@@ -471,8 +471,8 @@ fn Pair(page: Page) -> impl IntoView {
         <section class="account-section login-service">
             <h2>"Wenn Server 1 für immer verloren ist"</h2>
             <p>
-                "Öffne dann diese Seite unter der Adresse von Server 2. Dort kannst du ihn zu "
-                "Server 1 machen."
+                "Diese Seite wechselt dann meist von selbst zu Server 2. Wenn nicht, öffne sie "
+                "unter seiner Adresse. Dort kannst du ihn zu Server 1 machen."
             </p>
         </section>
     }

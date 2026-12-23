@@ -427,7 +427,7 @@ fn Message(message: ChatMessage, me: Id) -> impl IntoView {
 fn Unsent(id: Id) -> impl IntoView {
     let state = app_state();
     let outgoing = state.outgoing;
-    let connection = use_session().connection;
+    let session = use_session();
     let message = outgoing.messages.with_untracked(|messages| {
         let mut messages = messages.iter();
         messages.find(|message| message.id == id).cloned()
@@ -451,7 +451,9 @@ fn Unsent(id: Id) -> impl IntoView {
             format!("Nicht gesendet. {problem}")
         } else if let Some(share) = share.get() {
             format!("Wird gesendet, {:.0} %", (share * 100.0).floor())
-        } else if connection.get() == Connection::Online {
+        } else if session.is_provisional.get() {
+            "Wird gesendet, sobald Server 1 wieder da ist.".to_owned()
+        } else if session.connection.get() == Connection::Online {
             "Wird gleich gesendet.".to_owned()
         } else {
             "Wird gesendet, sobald der Server erreichbar ist.".to_owned()
