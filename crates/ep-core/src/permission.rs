@@ -14,43 +14,76 @@
 
 use std::{error::Error, fmt};
 
-use crate::Id;
+use crate::{Id, ObjectRef, chat::CHAT, stock::STOCK, wiki::WIKI};
 
 /// Ein Einzelrecht. Es gilt auf dem ganzen Server, nicht nur für ein Projekt.
+///
+/// Lesen und Schreiben sind in jedem [`Area`] getrennt, und keines schließt das
+/// andere ein.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 pub enum Permission {
+    ReadProjects,
     EditProjects,
+    /// Freigegebene und selbst angelegte Dateien ansehen.
+    ReadFiles,
+    /// Erweitert [`Self::ReadFiles`] auf alle Dateien. Allein bewirkt es nichts.
     ViewAllFiles,
+    WriteFiles,
+    /// Dateien, die man sieht, auch als Datei speichern.
+    DownloadFiles,
+    ReadMaterial,
     EditMaterial,
+    ReadWiki,
+    EditWiki,
+    ReadChat,
+    WriteChat,
+    ReadDirect,
+    WriteDirect,
     ResolveConflicts,
     ShareTemporarily,
-    EditWiki,
-    WriteChat,
 }
 
 impl Permission {
     /// Alle Rechte, zum Beispiel für die Liste in der Nutzerverwaltung.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 16] = [
+        Self::ReadProjects,
         Self::EditProjects,
+        Self::ReadFiles,
         Self::ViewAllFiles,
+        Self::WriteFiles,
+        Self::DownloadFiles,
+        Self::ReadMaterial,
         Self::EditMaterial,
+        Self::ReadWiki,
+        Self::EditWiki,
+        Self::ReadChat,
+        Self::WriteChat,
+        Self::ReadDirect,
+        Self::WriteDirect,
         Self::ResolveConflicts,
         Self::ShareTemporarily,
-        Self::EditWiki,
-        Self::WriteChat,
     ];
 
     /// Fester Name für Schnittstellen. Er darf sich nicht mehr ändern.
     pub const fn code(self) -> &'static str {
         match self {
+            Self::ReadProjects => "read_projects",
             Self::EditProjects => "edit_projects",
+            Self::ReadFiles => "read_files",
             Self::ViewAllFiles => "view_all_files",
+            Self::WriteFiles => "write_files",
+            Self::DownloadFiles => "download_files",
+            Self::ReadMaterial => "read_material",
             Self::EditMaterial => "edit_material",
+            Self::ReadWiki => "read_wiki",
+            Self::EditWiki => "edit_wiki",
+            Self::ReadChat => "read_chat",
+            Self::WriteChat => "write_chat",
+            Self::ReadDirect => "read_direct",
+            Self::WriteDirect => "write_direct",
             Self::ResolveConflicts => "resolve_conflicts",
             Self::ShareTemporarily => "share_temporarily",
-            Self::EditWiki => "edit_wiki",
-            Self::WriteChat => "write_chat",
         }
     }
 
@@ -63,13 +96,24 @@ impl Permission {
 
     const fn applies_to(self, object: Object) -> bool {
         match self {
+            Self::ReadProjects => matches!(object, Object::Project(_)),
+            // Hochladen für das 3D-Modell.
             Self::EditProjects => matches!(object, Object::Project(_) | Object::Upload),
-            Self::ViewAllFiles => matches!(object, Object::File(_)),
-            Self::EditMaterial => matches!(object, Object::Material(_)),
+            Self::ReadFiles | Self::ViewAllFiles => matches!(object, Object::File(_)),
+            // Auch die Dateien an Nachrichten.
+            Self::DownloadFiles => matches!(
+                object,
+                Object::File(_) | Object::ChatMessage(_) | Object::DirectMessage(_)
+            ),
+            Self::WriteFiles => matches!(object, Object::File(_) | Object::Upload),
+            Self::ReadMaterial | Self::EditMaterial => matches!(object, Object::Material(_)),
+            Self::ReadWiki | Self::EditWiki => matches!(object, Object::WikiPage(_)),
+            Self::ReadChat => matches!(object, Object::ChatMessage(_)),
+            Self::WriteChat => matches!(object, Object::ChatMessage(_) | Object::Upload),
+            Self::ReadDirect => matches!(object, Object::DirectMessage(_)),
+            Self::WriteDirect => matches!(object, Object::DirectMessage(_) | Object::Upload),
             Self::ResolveConflicts => matches!(object, Object::Conflict(_)),
             Self::ShareTemporarily => matches!(object, Object::TempShare),
-            Self::EditWiki => matches!(object, Object::WikiPage(_)),
-            Self::WriteChat => matches!(object, Object::ChatMessage(_) | Object::Upload),
         }
     }
 
@@ -81,13 +125,105 @@ impl Permission {
 impl fmt::Display for Permission {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::EditProjects => "Projekte bearbeiten",
-            Self::ViewAllFiles => "Alle Dateien sehen",
-            Self::EditMaterial => "Material bearbeiten",
+            Self::ReadProjects => "Projekte lesen",
+            Self::EditProjects => "Projekte schreiben",
+            Self::ReadFiles => "Dateien lesen",
+            Self::ViewAllFiles => "Alle Dateien lesen",
+            Self::WriteFiles => "Dateien schreiben",
+            Self::DownloadFiles => "Dateien herunterladen",
+            Self::ReadMaterial => "Material lesen",
+            Self::EditMaterial => "Material schreiben",
+            Self::ReadWiki => "Wiki lesen",
+            Self::EditWiki => "Wiki schreiben",
+            Self::ReadChat => "Projekt-Chat lesen",
+            Self::WriteChat => "Projekt-Chat schreiben",
+            Self::ReadDirect => "Direktnachrichten lesen",
+            Self::WriteDirect => "Direktnachrichten schreiben",
             Self::ResolveConflicts => "Konflikte entscheiden",
             Self::ShareTemporarily => "Kurz teilen",
-            Self::EditWiki => "Wiki bearbeiten",
-            Self::WriteChat => "Chatten",
+        })
+    }
+}
+
+/// Ein Bereich, in dem sich Lesen und Schreiben einzeln schalten lassen.
+///
+/// Wer nur schreiben darf, liest auch das nicht, was er selbst geschrieben hat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub enum Area {
+    Projects,
+    Files,
+    Material,
+    Wiki,
+    ProjectChat,
+    DirectMessages,
+}
+
+impl Area {
+    pub const ALL: [Self; 6] = [
+        Self::Projects,
+        Self::Files,
+        Self::Material,
+        Self::Wiki,
+        Self::ProjectChat,
+        Self::DirectMessages,
+    ];
+
+    pub const fn read(self) -> Permission {
+        match self {
+            Self::Projects => Permission::ReadProjects,
+            Self::Files => Permission::ReadFiles,
+            Self::Material => Permission::ReadMaterial,
+            Self::Wiki => Permission::ReadWiki,
+            Self::ProjectChat => Permission::ReadChat,
+            Self::DirectMessages => Permission::ReadDirect,
+        }
+    }
+
+    pub const fn write(self) -> Permission {
+        match self {
+            Self::Projects => Permission::EditProjects,
+            Self::Files => Permission::WriteFiles,
+            Self::Material => Permission::EditMaterial,
+            Self::Wiki => Permission::EditWiki,
+            Self::ProjectChat => Permission::WriteChat,
+            Self::DirectMessages => Permission::WriteDirect,
+        }
+    }
+
+    /// Der Bereich eines Objekts, das weder eine Datei noch eine Direktnachricht
+    /// ist. Beides sieht man der Kennung nicht an.
+    pub fn of(object: ObjectRef) -> Self {
+        match object.project {
+            STOCK => Self::Material,
+            WIKI => Self::Wiki,
+            CHAT => Self::ProjectChat,
+            _ => Self::Projects,
+        }
+    }
+
+    /// Worauf sich eine Prüfung der beiden Rechte bezieht.
+    pub const fn object(self, object: ObjectRef) -> Object {
+        match self {
+            Self::Projects => Object::Project(object.project),
+            Self::Files => Object::File(object.object),
+            Self::Material => Object::Material(object.object),
+            Self::Wiki => Object::WikiPage(object.object),
+            Self::ProjectChat => Object::ChatMessage(object.object),
+            Self::DirectMessages => Object::DirectMessage(object.object),
+        }
+    }
+}
+
+impl fmt::Display for Area {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Projects => "Projekte",
+            Self::Files => "Dateien",
+            Self::Material => "Material",
+            Self::Wiki => "Wiki",
+            Self::ProjectChat => "Projekt-Chat",
+            Self::DirectMessages => "Direktnachrichten",
         })
     }
 }
@@ -103,8 +239,11 @@ pub enum Object {
     /// Ein neuer Tempshare. Er wird nie gespeichert und hat darum keine Kennung.
     TempShare,
     WikiPage(Id),
+    /// Eine Nachricht im Chat eines Projekts.
     ChatMessage(Id),
-    /// Ein Inhalt, den jemand hochlädt. Er gehört noch zu keiner Datei.
+    DirectMessage(Id),
+    /// Ein Inhalt, den jemand hochlädt. Er gehört noch zu keiner Datei, keiner
+    /// Nachricht und keinem Projekt.
     Upload,
 }
 
@@ -292,6 +431,23 @@ impl Person {
         } else {
             Err(Denied::MissingPermission(permission))
         }
+    }
+
+    /// Darf die Person in diesem Bereich lesen? Wer etwas geschrieben hat, spielt
+    /// dabei keine Rolle.
+    ///
+    /// Bei Dateien und Direktnachrichten genügt das allein nicht, siehe
+    /// [`Self::reads_file`] und [`crate::ChatMessage::only_for`].
+    pub const fn check_reading(self, area: Area, object: ObjectRef) -> Result<(), Denied> {
+        self.check(area.read(), area.object(object))
+    }
+
+    /// Darf die Person die Datei oder den Ordner sehen? `is_shared` sagt, ob der
+    /// Eintrag für sie freigegeben ist.
+    pub fn reads_file(self, file: Id, is_shared: bool) -> bool {
+        let file = Object::File(file);
+        self.check(Permission::ReadFiles, file).is_ok()
+            && (is_shared || self.check(Permission::ViewAllFiles, file).is_ok())
     }
 
     /// Schaltet ein einzelnes Recht an oder aus und liefert das geänderte Konto.

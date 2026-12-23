@@ -9,8 +9,10 @@ use leptos::{leptos_dom::helpers::TimeoutHandle, prelude::*, task::spawn_local};
 
 use crate::{
     chat::{self, Chat},
+    chat_sync,
     conflict_cards::{Card, Open, Refusal, cards, open_scopes, refusals},
     deleted_list::DeletedRow,
+    deleted_meanwhile::DeletedMeanwhile,
     desktop,
     dmx::DmxDialog,
     files::{FileDialog, Uploads},
@@ -107,13 +109,17 @@ pub struct AppState {
     /// Eigene Änderungen, die der Hauptserver abgelehnt hat.
     pub refused: Memo<Vec<RefusedGroup>>,
     pub deleted: Memo<Vec<DeletedRow>>,
+    /// Was jemand gelöscht hat, während die Person es ohne davon zu wissen änderte.
+    pub deleted_meanwhile: Memo<Vec<DeletedMeanwhile>>,
     /// Kennung dieses Browsers, um eigene Löschungen zu erkennen.
     pub device: Memo<Option<Id>>,
     /// Wer diesen Browser benutzt, und die Namen der anderen.
     pub account: Memo<Account>,
-    /// Objekte, die noch auf keinem Hauptserver liegen, Nachrichten mit Dateien und
-    /// 3D-Modelle, die noch hochladen.
+    /// Objekte, die noch nicht endgültig auf dem Server liegen, Nachrichten mit
+    /// Dateien und 3D-Modelle, die noch hochladen.
     pub waiting: Memo<usize>,
+    /// Davon alle, die Server 2 schon vorläufig gespeichert hat.
+    pub on_second: Memo<usize>,
     /// Projekte dieses Rechners, die nicht auf dem Server liegen. Gefüllt nur in
     /// der Desktop-App, solange jemand angemeldet ist.
     pub local_projects: RwSignal<Vec<Project>>,
@@ -124,6 +130,8 @@ pub struct AppState {
     /// Ein Fehler, der stehen bleibt, bis man ihn schließt.
     pub alert: RwSignal<Option<String>>,
     notice_timeout: StoredValue<Option<TimeoutHandle>>,
+    /// Kommt nach der laufenden Bestätigung.
+    next_notice: StoredValue<Option<String>>,
 }
 
 impl AppState {
@@ -192,6 +200,12 @@ impl AppState {
                     _ => Vec::new(),
                 })
             }),
+            deleted_meanwhile: Memo::new(move |_| {
+                data.with(|data| match data {
+                    Data::Ready(snapshot) => DeletedMeanwhile::all(snapshot),
+                    _ => Vec::new(),
+                })
+            }),
             device: Memo::new(move |_| {
                 data.with(|data| match data {
                     Data::Ready(snapshot) => snapshot.device,
@@ -211,6 +225,16 @@ impl AppState {
                 });
                 entries + outgoing.messages.read().len() + model_uploads.waiting.read().len()
             }),
+            on_second: Memo::new(move |_| {
+                session.on_second.with(|entries| {
+                    data.with(|data| match data {
+                        Data::Ready(snapshot) if !entries.is_empty() => {
+                            snapshot.saved_on_second(entries).len()
+                        }
+                        _ => 0,
+                    })
+                })
+            }),
             local_projects: RwSignal::new(Vec::new()),
             protection: RwSignal::new(Protection::Unknown),
             has_requested_protection: StoredValue::new(false),
@@ -218,6 +242,7 @@ impl AppState {
             notice: RwSignal::new(None),
             alert: RwSignal::new(None),
             notice_timeout: StoredValue::new(None),
+            next_notice: StoredValue::new(None),
         };
         if session.account().is_some() {
             state.uploads.start(state, session);
@@ -237,7 +262,9 @@ impl AppState {
                     if session.account().is_none() {
                         return;
                     }
+                    session.follow();
                     outgoing::start(state, session);
+                    chat_sync::start(state.chat, session);
                     if let Some(store) = store.browser() {
                         state.model_uploads.start(state, session);
                         let handle = sync::start(state, session, store.clone());
@@ -342,8 +369,24 @@ impl AppState {
             previous.clear();
         }
         self.notice.set(Some(text.into()));
-        let timeout = set_timeout_with_handle(move || self.notice.set(None), NOTICE_DURATION);
+        let end = move || {
+            self.notice.set(None);
+            if let Some(next) = self.next_notice.try_update_value(Option::take).flatten() {
+                self.notify(next);
+            }
+        };
+        let timeout = set_timeout_with_handle(end, NOTICE_DURATION);
         self.notice_timeout.set_value(timeout.ok());
+    }
+
+    /// Für etwas, das von selbst geschehen ist. Es verdrängt keine Bestätigung,
+    /// sondern kommt danach.
+    pub fn notify_afterwards(self, text: impl Into<String>) {
+        if self.notice.read_untracked().is_some() {
+            self.next_notice.set_value(Some(text.into()));
+        } else {
+            self.notify(text);
+        }
     }
 }
 

@@ -355,10 +355,11 @@ mod tests {
 
     #[test]
     fn closed_port_is_unreachable() {
-        let address = TcpListener::bind(localhost())
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        // Der Port ist belegt, aber niemand nimmt dort an. Ein freigegebener Port
+        // könnte schon einem anderen Test gehören.
+        let listener = TcpListener::bind(localhost()).unwrap();
+        let taken = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let address = taken.local_addr().unwrap();
         let result = check_device(new_identity().id(), address, TIMEOUT);
         assert!(
             matches!(result, Err(CheckError::Unreachable(_))),

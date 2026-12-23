@@ -8,7 +8,7 @@
 - Hauptserver, temporärer Server und Apps nutzen denselben Kern. Der temporäre Server ist die normale App mit eingeschalteter Serverfunktion und bestätigt nur vorläufig.
 - Geräte erkennen sich am Schlüssel, nicht an der Adresse.
 - Gespeichert wird eine Liste von Änderungen, der sichtbare Stand wird daraus berechnet. Unterlegene Stände bleiben im Verlauf.
-- Jede Änderung nennt ein Objekt und das Projekt, zu dem es gehört. Das Projekt selbst trägt darin zweimal seine eigene Kennung. Material und seine einzelnen Geräte gehören zu keinem Projekt und stehen unter der Kennung 0. Seiten des Wikis stehen aus demselben Grund unter der Kennung 1, Nachrichten im Chat unter der Kennung 2.
+- Jede Änderung nennt ein Objekt und das Projekt, zu dem es gehört. Das Projekt selbst trägt darin zweimal seine eigene Kennung. Material und seine einzelnen Geräte gehören zu keinem Projekt und stehen unter der Kennung 0. Seiten des Wikis stehen aus demselben Grund unter der Kennung 1, Nachrichten im Chat unter der Kennung 2, GDTF-Dateien der gemeinsamen Ablage unter der Kennung 3, Plugins für Lichtpulte unter der Kennung 4.
 
 ## Geplante Pakete
 
@@ -19,6 +19,7 @@
 | `ep-planner` | Speichert Pläne aus `planner-core` als Änderungen im Verlauf von `ep-core`, ohne Netz, Uhr oder Dateizugriff |
 | `ep-calendar` | Projekte als Kalendertermine im iCalendar-Format, ohne Netz, Uhr oder Dateizugriff |
 | `ep-compare` | Dateiart erkennen, Texte und ZIP-Archive vergleichen, ohne Netz, Uhr oder Dateizugriff |
+| `ep-gdtf` | GDTF-Dateien für die gemeinsame Ablage prüfen und auslesen, ohne Netz, Uhr oder Dateizugriff |
 | `ep-store` | Datenbank und Dateiablage |
 | `ep-sync` | Protokoll, Verbindungen, Weiterleitung über andere Geräte. Siehe [ABGLEICH.md](ABGLEICH.md) |
 | `ep-sync-model` | Modell des Abgleichs zum Prüfen, kein Teil der App. Siehe [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md) |
@@ -125,7 +126,7 @@ Beide Fassungen bleiben gespeichert, mindestens solange die Frage offen ist.
 Entschieden am 22.12.2026:
 
 - **E11:** Neben den Fassungen gibt es „Beide behalten“. Die zweite Fassung wird eine eigene Datei.
-- **E12:** Löscht jemand eine Datei, die jemand anderes gleichzeitig ändert, und niemand mit dem Recht ist beteiligt, bleibt sie gelöscht. Sie liegt mit der späteren Änderung unter „Gelöschtes“ wie in einem Papierkorb und lässt sich wiederherstellen. Wer sie geändert hat, bekommt nach dem Abgleich eine Benachrichtigung.
+- **E12:** Löscht jemand eine Datei, die jemand anderes gleichzeitig ändert, und niemand mit dem Recht ist beteiligt, bleibt sie gelöscht. Sie liegt mit der späteren Änderung unter „Gelöschtes“ wie in einem Papierkorb und lässt sich wiederherstellen. Wer sie geändert hat, bekommt nach dem Abgleich eine Benachrichtigung. Der Hinweis steht oben in der App, bis die Person „Wiederherstellen“ oder „Verstanden“ wählt oder jemand anderes die Datei zurückholt. „Verstanden“ ist eine Änderung am gelöschten Objekt, die von der Löschung weiß. Dadurch gilt es ohne eigene Schnittstelle auf allen Geräten der Person, auch ohne Netz. Die Regel steht in `crates/ep-core/src/conflict/unseen_deletion.rs` und gilt für alle Objekte.
 - **Wer entscheidet:** Nur Admins und Personen mit dem Recht „Konflikte entscheiden“. Schreibrecht an der Datei reicht nicht.
 - **E13:** Personen mit diesem Recht entscheiden nur über Dateien, die sie sehen dürfen. Admins entscheiden über alle. Jede Datei wird einzeln entschieden, deshalb können mehrere Personen die Konflikte eines Abgleichs lösen. Ist an einem Konflikt niemand beteiligt, der über diese Datei entscheiden darf, gilt die neueste Fassung, bei einer Löschung E12.
 
@@ -173,19 +174,53 @@ Entschieden am 22.12.2026:
 
 - Eine Nachricht ist ein eigenes Objekt im Verlauf mit einem einzigen Feld. Darin stehen Ziel (Projekt oder Person), Angaben zu angehängten Dateien und Text zusammen, damit nie nur ein Teil ankommt. So nutzt der Chat denselben Abgleich wie alles andere, auch ohne Netz.
 - Eine Nachricht lässt sich nicht ändern, nur löschen: die eigene immer, im Chat eines Projekts auch durch Admins. Wiederherstellen geht nicht. Deshalb gibt es im Chat keine Konflikte. Der Text einer gelöschten Nachricht bleibt im Verlauf gespeichert.
-- Schreiben und löschen braucht das Recht „Chatten“. Den Chat eines Projekts lesen alle mit einem Konto, wie das Projekt selbst.
+- Lesen und Schreiben sind getrennte Rechte, für den Chat der Projekte und für Direktnachrichten je eigene, siehe [Rechte](#rechte). Löschen zählt als Schreiben.
 - Direktnachrichten schickt der Server nur an die beiden, siehe [ABGLEICH.md](ABGLEICH.md#direktnachrichten). Wer den Server betreibt, kommt trotzdem an die gespeicherten Daten. Sie sind nicht Ende zu Ende verschlüsselt.
 - Gelöschte und gesperrte Personen stehen nicht zur Auswahl. Eine Nachricht, die ohne Netz an ein inzwischen gelöschtes Konto entstand, lehnt der Server ab. Sie bleibt mit dem Grund beim Verfasser stehen. Wer gesperrt ist, liest nach dem Entsperren, was in der Zwischenzeit ankam.
-- Was gelesen und was stumm ist, merkt sich jeder Browser je Konto selbst.
+- Was gelesen und was stumm ist, merkt sich jeder Browser je Konto und gleicht es über den Server mit den anderen Geräten dieses Kontos ab. Gelesenes bleibt gelesen, bei „stumm“ gilt die letzte Umstellung. Das steht nicht im Verlauf, weil den auch andere bekommen. Andere Personen erfahren es nie, auch Admins nicht. Wer den Server betreibt, käme an die gespeicherten Daten.
+- Ein neues Gerät fragt erst den Server, was schon gelesen ist. Nur auf dem ersten Gerät einer Person zählt alles Bisherige als gelesen.
 - Die Website benachrichtigt, solange sie irgendwo offen ist, und nur über HTTPS oder auf dem eigenen Rechner. Mehr erlauben Browser ohne die Push-Dienste ihrer Hersteller nicht.
 - Die Desktop-App benachrichtigt über das Betriebssystem, solange sie geöffnet ist. Dafür braucht sie kein Internet.
-- Bilder, Sprachnachrichten und andere Dateien liegen in der Dateiablage des Servers, im Verlauf stehen nur Name, Größe und Prüfsumme. Laden darf sie, wer die Nachricht lesen darf. Wird sie gelöscht, räumt der Server die Dateien weg.
+- Bilder, Sprachnachrichten und andere Dateien liegen in der Dateiablage des Servers, im Verlauf stehen nur Name, Größe und Prüfsumme. Ansehen und anhören darf sie, wer die Nachricht lesen darf. Speichern darf sie nur, wer auch „Dateien herunterladen“ hat. Wird sie gelöscht, räumt der Server die Dateien weg.
 - Eine Nachricht mit Dateien kommt erst in den Verlauf, wenn die Dateien beim Server sind. Bis dahin liegt sie auf dem Gerät und zeigt, wie weit sie ist. Das übersteht auch ein Neuladen. Nach einem Abbruch geht es an derselben Stelle weiter.
 - Dateien anderer lassen sich nur mit Verbindung zum Server ansehen und herunterladen, das Gerät behält sie nicht.
 - Von selbst zeigt die Oberfläche nur Bilder in Formaten, die nichts ausführen können, und höchstens 15 MB große. Alles andere, auch SVG und HTML, lässt sich nur herunterladen.
 - Sprachnachrichten sind höchstens 10 Minuten lang. Das Mikrofon erlauben Browser nur über HTTPS oder auf dem eigenen Rechner.
 - Formatierung steht als Markdown im Text der Nachricht. Angezeigt wird sie wie im Wiki, HTML bleibt dabei Text. Listen und Benachrichtigungen zeigen nur die Wörter.
 - Die Regeln stehen in `chat.rs` in `ep-core`.
+
+## Rechte
+
+- Jeder Bereich hat ein Recht zum Lesen und eins zum Schreiben: Projekte (mit Packliste, Strom, DMX und Checkliste), Dateien, Material, Wiki, Projekt-Chat und Direktnachrichten. Keins schließt das andere ein. Neue Konten haben keins davon.
+- **Nur schreiben** heißt: Der Server schickt aus dem Bereich nichts, auch nicht das Eigene. Sobald er einen eigenen Eintrag bestätigt, löscht ihn das Gerät. Was noch wartet oder abgelehnt wurde, bleibt auf dem Gerät sichtbar.
+- **Dateien** sieht, wer „Dateien lesen“ hat und für wen sie freigegeben sind. „Alle Dateien lesen“ erspart die Freigabe, gilt aber nur zusammen mit „Dateien lesen“. Wer Dateien nur schreiben darf, kann neue anlegen, aber keine vorhandene ändern, denn dafür müsste er sie sehen. Zum Anlegen gehört, was an der eigenen neuen Datei noch fehlt, also Name und Ordner.
+- **Dateien herunterladen** ist ein eigenes Recht und gilt auch für Dateien im Chat. Ohne es gibt der Server nur heraus, was die Oberfläche selbst anzeigt: Bilder und Sprachnachrichten. Ganz verhindern lässt sich das Speichern nicht. Was ein Gerät anzeigt, hat es auch bekommen, und einen Bildschirm kann jeder abfotografieren.
+- **Konflikte** entscheidet nur, wer den Bereich auch lesen darf.
+- Admins dürfen alles. Nur fremde Direktnachrichten sehen auch sie nicht.
+- Die Regeln stehen in `permission.rs` in `ep-core`. Dass kein Recht zu lesen eins zu schreiben ersetzt und umgekehrt, ist dort mit Kani bewiesen.
+
+## GDTF-Ablage
+
+Gebaut sind bisher die Prüfung und die Regeln (#343). Server und Rechte (#344) und die Seite (#345) fehlen noch.
+
+- Jede Datei ist ein eigenes Objekt im Verlauf und ändert sich nie. Ihre Kennung ist der Anfang der Prüfsumme. Dieselbe Datei ergibt deshalb immer denselben Eintrag, auch wenn zwei Personen sie gleichzeitig hochladen.
+- Im Verlauf stehen Prüfsumme, Größe, Hersteller, Name, Kennung des Geräts, neueste Revision und DMX-Modi mit Kanalzahl. Alles davon kommt aus der Datei selbst, darum gibt es keine Konflikte. Der ursprüngliche Dateiname wird nicht gespeichert. Beim Herunterladen heißt die Datei `Hersteller@Gerät@Revision.gdtf`.
+- Eine neue Fassung ist eine weitere Datei. Sie gehört zum selben Gerät, wenn die `FixtureTypeID` gleich ist. Fehlt diese, zählen Hersteller und Name.
+- Vor dem Hochladen prüft die Oberfläche die Datei. Verbindlich prüft sie der Server noch einmal. Dafür entpackt er sie einmal ganz, nur im Arbeitsspeicher und nie auf die Festplatte.
+- Abgelehnt werden beschädigte und verschlüsselte Archive, Verknüpfungen, doppelte Pfade und Pfade, die aus dem Archiv hinausführen. Startwerte der Grenzen: 100 MB je Datei, 16 MB für die `description.xml`, sonst wie bei [Archiven im Vergleich](#dateien).
+- Die Regeln stehen in `gdtf.rs` in `ep-core`, die Prüfung in `ep-gdtf`.
+
+## Plugin-Share
+
+Gebaut sind bisher nur die Regeln (#359). Server und Rechte (#360) und die Seiten (#361) fehlen noch. Der Event Planner verteilt nur Dateien und führt kein Plugin aus.
+
+- Jedes Plugin ist ein Objekt im Verlauf. Titel, Beschreibung, Pult, Autor und Bilder lassen sich ändern.
+- Jede Version ist ein eigenes Feld, benannt nach ihrer Nummer. Darin stehen Pult-Software, Beschreibung der Änderungen und je Datei Name, Prüfsumme und Größe. Es zählt nur, was zuerst da war. So bleiben die Dateien einer Version immer gleich.
+- Eine Nummer ist für immer vergeben, auch nach dem Löschen ihrer Version. Groß- und Kleinschreibung und ein „v“ davor zählen nicht. Oben steht die zuletzt hochgeladene Version, nicht die höchste Nummer.
+- Dateinamen, die als Pfad gelesen werden könnten oder die ein Betriebssystem nicht speichern kann, werden abgelehnt. So kommt jede Datei unter ihrem Namen wieder heraus.
+- Bilder sind PNG, JPEG oder WebP, erkannt am Inhalt. SVG ist nicht erlaubt, weil es Skripte enthalten kann.
+- Startwerte der Grenzen: 50 Dateien und 100 MB je Version, 10 Bilder je Plugin mit je 5 MB.
+- Die Regeln stehen in `plugin.rs` in `ep-core`.
 
 ## Checkliste
 

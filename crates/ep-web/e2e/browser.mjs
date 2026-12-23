@@ -29,7 +29,13 @@ let fullBrowser;
 // Ein Mikrofon, das piept, und niemand fragt danach.
 const microphone = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"];
 const hosts = [OTHER_HOST, INTERNET, LOCAL];
-const args = [...microphone, "--enable-unsafe-swiftshader", `--host-resolver-rules=${hosts.map((host) => `MAP ${host} 127.0.0.1`).join()}`];
+const args = [
+  ...microphone,
+  "--enable-unsafe-swiftshader",
+  // Der Test mit zwei Servern nutzt ein eigenes Zertifikat, dem sonst niemand vertraut.
+  "--ignore-certificate-errors",
+  `--host-resolver-rules=${hosts.map((host) => `MAP ${host} 127.0.0.1`).join()}`,
+];
 // Ein Proxy aus der Umgebung würde die Namen selbst im Internet suchen.
 const direct = [process.env.no_proxy ?? process.env.NO_PROXY, ...hosts].filter(Boolean).join();
 const env = { ...process.env, no_proxy: direct, NO_PROXY: direct };
@@ -64,6 +70,7 @@ export const SERVER = new URL("../../../target/debug/ep-server", import.meta.url
  * Nach `halt` startet `restart` ihn unter derselben Adresse wieder. `backup` sichert alles beim
  * Neustart, `restore` spielt das ein und startet ihn danach.
  * `log` liefert das bisherige Protokoll aller Starts.
+ * `database` ist die Datei der Datenbank, zum Ändern, während der Server steht.
  * `run` ruft einen Befehl des Programms auf, während der Server steht.
  */
 export async function serveApp({ listen = ANY_PORT, settings = {} } = {}) {
@@ -108,6 +115,7 @@ export async function serveApp({ listen = ANY_PORT, settings = {} } = {}) {
     url: `http://${address}/`,
     code,
     halt,
+    database: join(data, "event-planner.db"),
     log: () => wholeLog,
     restart: () => start(address),
     backup: async () => {
@@ -154,13 +162,14 @@ export async function serveBehindProxy() {
     onward.on("error", () => response.destroy());
     request.pipe(onward);
   });
-  proxy.on("upgrade", (request, socket) => {
+  proxy.on("upgrade", (request, socket, early) => {
     const onward = forward(request);
     onward.on("upgrade", (answer, server, first) => {
       const lines = Object.entries(answer.headers).map(([name, value]) => `${name}: ${value}\r\n`);
       socket.write(`HTTP/1.1 101 Switching Protocols\r\n${lines.join("")}\r\n`);
-      // Die ersten Nachrichten des Servers kommen manchmal zusammen mit seiner Antwort an.
+      // Was die andere Seite gleich mitschickt, liefert Node getrennt. Es darf nicht verloren gehen.
       socket.write(first);
+      server.write(early);
       for (const [from, to] of [[server, socket], [socket, server]]) {
         from.on("error", () => to.destroy());
         from.pipe(to);
@@ -340,9 +349,12 @@ export const grant = (page, name, permission, enabled = true) =>
     [name, permission, enabled],
   );
 
-/** Legt über die Schnittstelle ein weiteres Konto an. */
-export const createAccount = (page, name) =>
-  page.evaluate(
+/** Damit sieht ein Konto alles, was für es bestimmt ist, und ändert nichts. */
+export const READING = ["read_projects", "read_files", "download_files", "read_material", "read_wiki", "read_chat", "read_direct"];
+
+/** Legt über die Schnittstelle ein weiteres Konto mit diesen Rechten an. */
+export async function createAccount(page, name, permissions = READING) {
+  await page.evaluate(
     async ([name, password]) => {
       const headers = { "content-type": "application/json" };
       const answer = await fetch("api/accounts", { method: "POST", headers, body: JSON.stringify({ name, password }) });
@@ -350,3 +362,5 @@ export const createAccount = (page, name) =>
     },
     [name, PASSWORD],
   );
+  for (const permission of permissions) await grant(page, name, permission);
+}

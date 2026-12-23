@@ -27,7 +27,8 @@ use tokio::{
 
 use super::connection::{SEND_TIMEOUT, SILENCE_TIMEOUT};
 use crate::{
-    BadSignature, PublicKey, Receipt, SecretKey, SignedEntry, Standing, Unreadable, frame,
+    BadSignature, KnownServers, PublicKey, Receipt, SecretKey, SignedEntry, Standing, Unreadable,
+    frame,
     lan::{GuestMessage, PcMessage, Taken},
     limits,
 };
@@ -93,7 +94,7 @@ impl Lan {
                 }
             }
         };
-        let sending = self.relay(&mut writer, guest.id(), guest_known, waiting);
+        let sending = self.relay(&mut writer, guest.id(), pass, guest_known, waiting);
         end_of(receiving, sending).await
     }
 
@@ -190,13 +191,17 @@ impl Lan {
         receipts: Vec<Receipt>,
         revision: &watch::Sender<u64>,
     ) -> Result<(), LanEnded> {
-        let main_server = self.store.main_server().await?;
-        let main_server = main_server.and_then(|main| PublicKey::from_bytes(&main.public_key));
+        let connected = self.store.main_server().await?;
+        let connected = connected.and_then(|main| PublicKey::from_bytes(&main.public_key));
+        let known = KnownServers {
+            last: None,
+            lists: self.store.server_lists().await?,
+        };
         let genuine = receipts.into_iter().filter(|receipt| {
-            // Nach einem Wechsel des Hauptservers stammen ältere vom vorigen. Die
-            // bekommt der PC dann erst vom neuen.
+            let term = receipt.confirmation.place.term;
             receipt.standing == Standing::Final
-                && main_server.is_some_and(|key| receipt.verify(key).is_ok())
+                && connected
+                    .is_some_and(|server| receipt.verify(known.signer(term, server)).is_ok())
         });
         let entries = genuine.map(as_signed_entry).collect();
         if self.save_shared(entries).await? {
@@ -228,6 +233,7 @@ impl Lan {
         &self,
         writer: &mut (impl AsyncWrite + Unpin),
         guest: Id,
+        pass: &DevicePass,
         guest_known: oneshot::Receiver<u64>,
         mut answers: mpsc::Receiver<Vec<(Id, Taken)>>,
     ) -> Result<Infallible, LanEnded> {
@@ -239,16 +245,17 @@ impl Lan {
         let mut ping = ping();
         loop {
             saved.borrow_and_update();
-            // Vom Gerät selbst stammt nur, was es schon hat.
-            let is_foreign = |device| device != guest;
-            while let Some(receipts) = news.confirmed(self, is_foreign).await? {
+            // Vom Gerät selbst stammt nur, was es schon hat. Ohne das Leserecht
+            // bekommt es gar nichts.
+            let is_wanted = |device| device != guest && pass.reads_projects();
+            while let Some(receipts) = news.confirmed(self, is_wanted).await? {
                 let entries: Vec<_> = receipts.into_iter().map(as_signed_entry).collect();
                 for batch in batches(entries, SignedEntry::json_size) {
                     send(writer, &PcMessage::Changes(batch).to_json()).await?;
                 }
             }
             let unconfirmed = news
-                .unconfirmed(self, |change| is_foreign(change.timestamp.device()))
+                .unconfirmed(self, |change| is_wanted(change.timestamp.device()))
                 .await?;
             for batch in batches(unconfirmed, SignedEntry::json_size) {
                 send(writer, &PcMessage::Changes(batch).to_json()).await?;

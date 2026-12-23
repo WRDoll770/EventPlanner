@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use ep_core::{Id, ObjectRef};
+use ep_core::{AttachmentPurpose, Id, ObjectRef};
 use ep_json::{Absence, ServerAnswer, ServerRequest};
 use reqwest::{
     Client, Method, RequestBuilder, Response, StatusCode, Url,
@@ -117,8 +117,10 @@ impl Http {
         session: &str,
         message: Id,
         number: usize,
+        purpose: AttachmentPurpose,
     ) -> Result<Response, AppError> {
-        let path = format!("api/chat/content?message={message}&attachment={number}");
+        let show = purpose == AttachmentPurpose::Show;
+        let path = format!("api/chat/content?message={message}&attachment={number}&show={show}");
         self.content(server, session, &path).await
     }
 
@@ -147,6 +149,35 @@ impl Http {
             status if status.is_server_error() => Err(AppError::ServerFailed),
             _ => Err(AppError::NoAttachment),
         }
+    }
+
+    /// Wie [`Self::send`], versucht aber der Reihe nach alle Hauptserver. Liefert auch
+    /// die Adresse, von der die Antwort kommt.
+    pub async fn send_to_any(
+        &self,
+        servers: &[String],
+        session: Option<&str>,
+        request: ServerRequest,
+    ) -> Result<(String, Reply), AppError> {
+        let mut servers = servers.iter().peekable();
+        while let Some(server) = servers.next() {
+            let result = self.send(server, session, request.clone()).await;
+            if servers.peek().is_some() && was_not_handled(&result, request.method == "GET") {
+                continue;
+            }
+            return Ok((server.clone(), result?));
+        }
+        Err(AppError::InvalidRequest)
+    }
+
+    /// Der erste Hauptserver, der antwortet. Antwortet keiner, ist es der erste.
+    pub async fn first_answering(&self, servers: &[String]) -> String {
+        for server in servers {
+            if self.check(server).await.is_ok() {
+                return server.clone();
+            }
+        }
+        servers.first().cloned().unwrap_or_default()
     }
 
     /// Antwortet unter dieser Adresse ein Event Planner?
@@ -221,6 +252,21 @@ impl Http {
             (Ok(status), _) if status.is_server_error() => Err(AppError::ServerFailed),
             _ => Err(AppError::NoPlanner),
         }
+    }
+}
+
+/// Darf dieselbe Anfrage noch an den anderen Hauptserver gehen?
+///
+/// Bei einer Änderung nur, wenn sie sicher nicht ausgeführt wurde.
+fn was_not_handled(result: &Result<Reply, AppError>, is_question: bool) -> bool {
+    match result {
+        Ok(reply) => match reply.answer.status {
+            503 => true,
+            502 | 504 => is_question,
+            _ => false,
+        },
+        Err(AppError::Http(error)) => is_question || error.is_connect(),
+        Err(_) => false,
     }
 }
 

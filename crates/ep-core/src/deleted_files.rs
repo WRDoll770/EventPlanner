@@ -92,6 +92,19 @@ impl DeletedFiles {
 }
 
 impl History {
+    /// Ist der Ordner gelöscht, in dem die Datei oder der Ordner liegt oder vor
+    /// dem Löschen lag? Bei allem anderen `false`.
+    pub fn is_folder_deleted(&self, object: ObjectRef) -> bool {
+        let read = |object| {
+            let state = self.object_state(object)?;
+            let (node, _) = FileNode::from_state(object, &state)?;
+            Some((node, state.is_deleted()))
+        };
+        read(object)
+            .and_then(|(node, _)| read(FileNode::object(object.project, node.folder?)))
+            .is_some_and(|(folder, is_deleted)| folder.kind == NodeKind::Folder && is_deleted)
+    }
+
     /// Aktionen, die ein Objekt wiederherstellen, bei einem Ordner mit allem, was
     /// zusammen mit ihm gelöscht wurde. Einzeln vorher Gelöschtes bleibt gelöscht,
     /// und was schon wieder da ist, bleibt, wie es ist.
@@ -339,5 +352,20 @@ mod tests {
         assert_eq!(restored, [(project, Action::Restore)]);
         write(&mut history, 7, restored);
         assert_eq!(shown(&history), [(LIGHT, 3, false)]);
+    }
+
+    #[test]
+    fn a_deleted_folder_is_noticed() {
+        let mut history = example();
+        let is_deleted = |history: &History| {
+            [LIGHT, PLANS, RIG, NOTES].map(|id| history.is_folder_deleted(object(id)))
+        };
+        assert_eq!(is_deleted(&history), [false; 4]);
+        delete(&mut history, 5, RIG);
+        assert_eq!(is_deleted(&history), [false; 4]);
+        delete(&mut history, 6, PLANS);
+        assert_eq!(is_deleted(&history), [false, false, true, false]);
+        assert!(!history.is_folder_deleted(Project::object(GALA)));
+        assert!(!history.is_folder_deleted(object(Id::from_u128(99))));
     }
 }

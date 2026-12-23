@@ -91,7 +91,14 @@ async fn accept_from(store: &Store, author: Id, id: Id, actions: Vec<Action>) {
 fn person(id: Id) -> Person {
     let mut setup = InitialSetup::open();
     setup.complete(KIM).unwrap();
-    let permissions = PermissionSet::from_iter([Permission::EditProjects]);
+    let permissions = PermissionSet::from_iter([
+        Permission::ReadProjects,
+        Permission::ReadMaterial,
+        Permission::ReadWiki,
+        Permission::ReadChat,
+        Permission::ReadFiles,
+        Permission::WriteFiles,
+    ]);
     Person::from_local_login(Account::new(id, permissions), &setup)
 }
 
@@ -246,14 +253,14 @@ async fn hidden_confirmations_follow_shares_and_new_files() {
     }];
     accept(&store, LATER, task).await;
     let later = store.file_access(Some(&access)).await.unwrap();
-    assert!(later.hides_the_same(&access));
+    assert!(later.hides_the_same(&access, person(ALEX)));
     assert_eq!(later.newest(), newest + 1);
     assert_eq!(hidden_from_alex(&later), hidden_from_alex(&access));
 
     // Auch das Löschen einer Datei betrifft sie.
     accept(&store, PLAN, vec![Action::Delete]).await;
     let deleted = store.file_access(Some(&later)).await.unwrap();
-    assert!(!deleted.hides_the_same(&later));
+    assert!(!deleted.hides_the_same(&later, person(ALEX)));
     assert!(hidden_from_alex(&deleted).contains(&(newest + 2)));
 
     share(&store, LIGHT, true).await;
@@ -425,7 +432,7 @@ async fn models_stay_and_belong_to_everyone() {
         let elsewhere = store.project_model(Id::from_u128(77), hash).await.unwrap();
         assert_eq!(elsewhere, None);
         let origin = store.content_origin(ALEX, model.content).await.unwrap();
-        assert_eq!(origin, ContentOrigin::Own);
+        assert_eq!(origin, ContentOrigin::Model(PROJECT));
     }
     let other_size = FileContent {
         size: 60,

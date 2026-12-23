@@ -8,10 +8,11 @@
 use std::{collections::BTreeSet, error::Error, fmt};
 
 use crate::{
-    ChangeContent, ChatMessage, Decision, Decisions, Denied, FileContent, History, Id, Object,
-    ObjectRef, Permission, Person, ProjectModel, Rejected, Signature, Term, Timestamp,
-    TimestampsExhausted, WallTime, chat::CHAT, chat::check_chat_change, is_file_change,
-    stock::STOCK, wiki::WIKI,
+    Action, Area, ChangeContent, ChatMessage, Decision, Decisions, Denied, FileContent, History,
+    Id, Object, ObjectRef, Permission, Person, ProjectModel, Rejected, Signature, Term, Timestamp,
+    TimestampsExhausted, WallTime,
+    chat::{CHAT, check_chat_change, is_direct_message},
+    is_file_change,
 };
 
 /// Was Geräte und Server austauschen.
@@ -41,6 +42,15 @@ impl Entry {
         match self {
             Self::Change(change) => change.object,
             Self::Decision(decision) => decision.choice.object,
+        }
+    }
+
+    /// Woran die Oberfläche den Eintrag erkennt: die Kennung der Änderung, bei einer
+    /// Entscheidung die des Konflikts.
+    pub const fn key(&self) -> Id {
+        match self {
+            Self::Change(change) => change.id,
+            Self::Decision(decision) => decision.choice.conflict,
         }
     }
 
@@ -113,8 +123,9 @@ pub struct Known<'a> {
     /// nur bei so einer Nachricht.
     pub is_recipient_deleted: bool,
     /// Woher die Person den Inhalt hat, den [`FileContent::of_change`] nennt.
-    /// Bei einer Nachricht im Chat [`ContentOrigin::Own`] nur, wenn das für alle
-    /// Anhänge gilt. Bei einem 3D-Modell geht es um [`ProjectModel::of_change`]. Zählt nur bei solchen Änderungen.
+    /// Bei einer Nachricht im Chat zählt der Anhang, für den am meisten nötig ist.
+    /// Bei einem 3D-Modell geht es um [`ProjectModel::of_change`]. Zählt nur bei
+    /// solchen Änderungen.
     pub content: ContentOrigin,
     /// Der größte Zeitstempel überhaupt.
     pub latest: Option<Timestamp>,
@@ -129,11 +140,27 @@ pub enum ContentOrigin {
     /// Nur Dateien, die nicht für die Person freigegeben sind, verwenden ihn.
     HiddenFile,
     /// Die Person hat ihn selbst hochgeladen, oder eine Datei verwendet ihn, die
-    /// für sie freigegeben ist, oder er ist oder war das 3D-Modell eines Projekts.
+    /// für sie freigegeben ist.
     Own,
+    /// Er ist oder war das 3D-Modell dieses Projekts. Das sehen alle, die Projekte
+    /// lesen dürfen.
+    Model(Id),
 }
 
 impl ContentOrigin {
+    /// Hat die Person den Inhalt selbst, oder bekommt sie ihn ohnehin?
+    ///
+    /// Eine Datei, die sie nur wegen des Rechts auf alle Dateien sieht, zählt nicht.
+    pub fn is_open_to(self, person: Person) -> bool {
+        match self {
+            Self::Unknown | Self::HiddenFile => false,
+            Self::Own => true,
+            Self::Model(project) => person
+                .check(Permission::ReadProjects, Object::Project(project))
+                .is_ok(),
+        }
+    }
+
     /// Darf die Person den Inhalt für eine Datei verwenden?
     ///
     /// Sonst bekäme jeder, der eine Prüfsumme kennt, mit einer eigenen neuen
@@ -141,11 +168,8 @@ impl ContentOrigin {
     /// sehen von außen gleich aus.
     pub fn allows(self, person: Person, file: Id) -> bool {
         match self {
-            Self::Unknown => false,
-            Self::HiddenFile => person
-                .check(Permission::ViewAllFiles, Object::File(file))
-                .is_ok(),
-            Self::Own => true,
+            Self::HiddenFile => person.reads_file(file, false),
+            Self::Unknown | Self::Own | Self::Model(_) => self.is_open_to(person),
         }
     }
 }
@@ -165,22 +189,9 @@ pub fn judge(
         return Err(NotAccepted::WrongAuthor);
     }
     let changes = || known.history.object_changes(entry.object());
+    let area = area_of(&entry, known.history);
     let (object, permission) = match &entry {
-        Entry::Change(change) if change.object.project == STOCK => (
-            Object::Material(change.object.object),
-            Permission::EditMaterial,
-        ),
-        Entry::Change(change) if change.object.project == WIKI => {
-            (Object::WikiPage(change.object.object), Permission::EditWiki)
-        }
-        Entry::Change(change) if change.object.project == CHAT => (
-            Object::ChatMessage(change.object.object),
-            Permission::WriteChat,
-        ),
-        Entry::Change(change) => (
-            Object::Project(change.object.project),
-            Permission::EditProjects,
-        ),
+        Entry::Change(change) => (area.object(change.object), area.write()),
         Entry::Decision(decision) => (
             Object::Conflict(decision.choice.conflict),
             Permission::ResolveConflicts,
@@ -189,6 +200,15 @@ pub fn judge(
     person
         .check(permission, object)
         .map_err(|_| Refusal::MissingPermission(permission))?;
+    // Zwischen Fassungen wählen kann nur, wer sie sehen darf. Bei Dateien zählen
+    // auch Freigaben, das kommt weiter unten.
+    if let Entry::Decision(_) = &entry
+        && area != Area::Files
+    {
+        person
+            .check_reading(area, entry.object())
+            .map_err(|_| Refusal::MissingPermission(area.read()))?;
+    }
 
     if let Entry::Change(change) = &entry
         && change.object.project == CHAT
@@ -203,19 +223,14 @@ pub fn judge(
         // Zugriff auf alle nicht so weitergeben.
         let has_attachments =
             ChatMessage::from_change(change).is_some_and(|message| !message.attachments.is_empty());
-        if has_attachments && known.content != ContentOrigin::Own {
+        if has_attachments && !known.content.is_open_to(person) {
             return Err(Refusal::ContentMissing.into());
         }
     }
 
     if changes().any(is_file_change) {
-        let sees_all_files = person
-            .check(
-                Permission::ViewAllFiles,
-                Object::File(entry.object().object),
-            )
-            .is_ok();
-        if !known.is_shared && !sees_all_files {
+        let is_visible = person.reads_file(entry.object().object, known.is_shared);
+        if !is_visible && !completes_new_file(&entry, known.history) {
             return Err(Refusal::FileNotShared.into());
         }
     } else if let Entry::Change(change) = &entry
@@ -232,11 +247,11 @@ pub fn judge(
         return Err(Refusal::ContentMissing.into());
     }
 
-    // Das Modell sehen danach alle. Wer eine nicht freigegebene Datei nur wegen
+    // Das Modell sehen danach alle, die Projekte lesen dürfen. Wer eine nicht freigegebene Datei nur wegen
     // eines Rechts sieht, darf sie nicht so weitergeben.
     if let Entry::Change(change) = &entry
         && ProjectModel::of_change(change).is_some()
-        && known.content != ContentOrigin::Own
+        && !known.content.is_open_to(person)
     {
         return Err(Refusal::ContentMissing.into());
     }
@@ -272,6 +287,47 @@ pub fn judge(
         written_at,
         may_resolve: person.check(Permission::ResolveConflicts, conflict).is_ok(),
     })
+}
+
+/// Gehört der Eintrag noch zum Anlegen einer Datei oder eines Ordners?
+///
+/// Inhalt, Name und Ordner kommen als einzelne Änderungen an. Wer nur schreiben
+/// darf, sieht die Datei schon nach der ersten nicht mehr. Die übrigen Angaben darf
+/// er trotzdem noch machen, solange dort nichts steht.
+fn completes_new_file(entry: &Entry, history: &History) -> bool {
+    let Entry::Change(change) = entry else {
+        return false;
+    };
+    let Action::Set { field, .. } = &change.action else {
+        return false;
+    };
+    let changes = || history.object_changes(change.object);
+    let is_set = changes()
+        .any(|known| matches!(&known.action, Action::Set { field: known, .. } if known == field));
+    let is_deleted = changes().any(|known| known.action == Action::Delete);
+    let creator = changes()
+        .min_by_key(|known| known.timestamp)
+        .map(|known| known.author);
+    is_file_change(change) && !is_set && !is_deleted && creator == Some(change.author)
+}
+
+/// In welchem Bereich der Eintrag etwas ändert.
+fn area_of(entry: &Entry, history: &History) -> Area {
+    let object = entry.object();
+    let area = Area::of(object);
+    let new = match entry {
+        Entry::Change(change) => Some(change),
+        Entry::Decision(_) => None,
+    };
+    let is_file = || {
+        let mut changes = history.object_changes(object).chain(new);
+        changes.any(is_file_change)
+    };
+    match area {
+        Area::ProjectChat if is_direct_message(history, object, new) => Area::DirectMessages,
+        Area::Projects if is_file() => Area::Files,
+        area => area,
+    }
 }
 
 /// Prüft einen Eintrag, den der Hauptserver schon einmal bestätigt hatte und nach

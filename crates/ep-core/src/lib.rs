@@ -15,6 +15,7 @@ mod deleted_files;
 mod device_pass;
 mod edit;
 mod entry;
+mod gdtf;
 mod handover;
 mod history;
 mod id;
@@ -25,6 +26,7 @@ mod material;
 mod packing;
 mod period;
 mod permission;
+mod plugin;
 mod project;
 mod project_files;
 mod project_model;
@@ -37,14 +39,17 @@ mod wiki;
 
 pub use account_name::{AccountName, InvalidAccountName};
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
-pub use chat::{Attachment, ChatError, ChatMessage, ChatTarget, ParseAttachmentError, ReadMarks};
+pub use chat::{
+    Attachment, AttachmentPurpose, ChatError, ChatMessage, ChatState, ChatTarget, Mutes,
+    ParseAttachmentError, ParseChatStateError, ParseChatTargetError, ReadMarks,
+};
 pub use checklist::{
     Checklist, ChecklistField, ListedPoint, OpenPoint, PackingItem, Planner, PlannerPoint,
     ProjectChecklist, ProjectFacts, Task, TaskError, TaskTitle, set_confirmed,
 };
 pub use conflict::{
     Answer, Choice, Conflict, ConflictView, Contender, Decision, Decisions, NotInConflict,
-    Rejected, ResolvedField, ResolvedObject, Scope,
+    Rejected, ResolvedField, ResolvedObject, Scope, UnseenDeletion,
 };
 pub use date::Date;
 pub use deleted::{DeletedContent, DeletedObject};
@@ -54,6 +59,7 @@ pub use entry::{
     Accepted, Confirmation, ContentOrigin, Entry, Known, NotAccepted, Place, Refusal, judge,
     readmit,
 };
+pub use gdtf::{GdtfDetails, GdtfDetailsTooLong, GdtfFile, GdtfFixture, GdtfMode};
 pub use handover::hand_over;
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
@@ -61,7 +67,7 @@ pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};
 pub use login_throttle::{LoginThrottle, MustWait, Throttle};
 pub use main_servers::{
     ConfirmationCheck, Connection, Contact, Handling, ListComparison, ListRejected, MainServer,
-    PublicKey, Role, RoleChangeError, ServerList, SignedServerList, SwitchTimes, Term,
+    PublicKey, Role, RoleChangeError, ServerList, ServerWatch, SignedServerList, SwitchTimes, Term,
     choose_connection, compare_lists, temporary_server_should_run,
 };
 pub use material::{
@@ -71,8 +77,13 @@ pub use material::{
 pub use packing::{Inventory, PackingEntry, PackingField, Shortage};
 pub use period::{Day, Period, ReversedPeriodError};
 pub use permission::{
-    Account, Denied, InitialSetup, KeycloakAdminRole, Object, Permission, PermissionSet, Person,
-    SetupAlreadyCompleted, keycloak_allows_login,
+    Account, Area, Denied, InitialSetup, KeycloakAdminRole, Object, Permission, PermissionSet,
+    Person, SetupAlreadyCompleted, keycloak_allows_login,
+};
+pub use plugin::{
+    AddVersionError, ImageFormat, ParsePluginImageError, Plugin, PluginDetails, PluginDraft,
+    PluginError, PluginField, PluginFile, PluginImage, PluginNumber, PluginVersion,
+    PluginVersionDetails, PluginVersionDraft, PluginVersionError,
 };
 pub use project::{Project, ProjectDetails, ProjectDraft, ProjectError, ProjectField, UpdateError};
 pub use project_files::{

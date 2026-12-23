@@ -8,6 +8,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
 use super::{ApiError, accept, fetch, fetch_range, field, read_answer, read_json, send};
+use crate::servers;
 
 const UPLOAD: &str = "api/files/upload";
 /// So lange darf ein einzelner Teil oder ein Anhang brauchen, auch bei schlechtem
@@ -51,8 +52,16 @@ pub async fn send_part(
     let answer = if is_desktop_app() {
         read_answer(app::send_bytes(&path, &part).await)?
     } else {
+        let server = servers::current();
         let body = Some(("application/octet-stream", part.into()));
-        let response = fetch("PUT", &path, body, TRANSFER_TIMEOUT_MILLIS).await;
+        let response = fetch(
+            server.as_deref(),
+            "PUT",
+            &path,
+            body,
+            TRANSFER_TIMEOUT_MILLIS,
+        )
+        .await;
         read_json(&response.map_err(unreachable)?)
             .await
             .map_err(unreachable)?
@@ -84,18 +93,25 @@ fn read_progress(answer: &JsValue) -> Result<Progress, ApiError> {
     progress.ok_or(ApiError::Unreachable)
 }
 
-/// Unter dieser Adresse lädt der Browser eine Datei aus einem Projekt herunter.
-pub fn file_path(file: ObjectRef) -> String {
+/// Hier lädt der Browser eine Datei aus einem Projekt herunter. Gilt nur, solange die
+/// Seite mit demselben Hauptserver arbeitet.
+pub fn file_url(file: ObjectRef) -> String {
     let ObjectRef { project, object } = file;
-    format!("api/files/content?project={project}&entry={object}")
+    let path = format!("api/files/content?project={project}&entry={object}");
+    servers::url(servers::current().as_deref(), &path)
 }
 
-/// Unter dieser Adresse lädt der Browser eine Datei aus dem Chat herunter.
-pub fn attachment_path(message: Id, number: usize) -> String {
+fn attachment_path(message: Id, number: usize) -> String {
     format!("api/chat/content?message={message}&attachment={number}")
 }
 
-/// Der ganze Inhalt einer Datei aus dem Chat.
+/// Hier lädt er eine Datei aus dem Chat herunter, sonst wie [`file_url`].
+pub fn attachment_url(message: Id, number: usize) -> String {
+    let path = attachment_path(message, number);
+    servers::url(servers::current().as_deref(), &path)
+}
+
+/// Der ganze Inhalt einer Datei aus dem Chat, um sie hier zu zeigen.
 pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, ApiError> {
     let unreachable = |_: JsValue| ApiError::Unreachable;
     if is_desktop_app() {
@@ -105,8 +121,16 @@ pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, ApiEr
             Err(_) => Err(ApiError::Unreachable),
         };
     }
-    let path = attachment_path(message, number);
-    let response = fetch("GET", &path, None, TRANSFER_TIMEOUT_MILLIS).await;
+    let path = format!("{}&show=true", attachment_path(message, number));
+    let server = servers::current();
+    let response = fetch(
+        server.as_deref(),
+        "GET",
+        &path,
+        None,
+        TRANSFER_TIMEOUT_MILLIS,
+    )
+    .await;
     read_content(response.map_err(unreachable)?).await
 }
 
@@ -120,7 +144,15 @@ pub async fn model_part(
 ) -> Result<Uint8Array, ApiError> {
     let (hash, _) = parts(model);
     let path = format!("api/models/content?project={project}&hash={hash}");
-    let response = fetch_range(&path, start, end, TRANSFER_TIMEOUT_MILLIS).await;
+    let server = servers::current();
+    let response = fetch_range(
+        server.as_deref(),
+        &path,
+        start,
+        end,
+        TRANSFER_TIMEOUT_MILLIS,
+    )
+    .await;
     let content = read_content(response.map_err(|_| ApiError::Unreachable)?).await?;
     // Auch wenn ein Dienst dazwischen die Angabe überging und alles schickt.
     if u64::from(content.byte_length()) == end - start {

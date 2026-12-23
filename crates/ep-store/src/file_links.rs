@@ -92,10 +92,7 @@ impl Store {
         // Prüfen und Speichern ändert.
         let mut transaction = self.write().await?;
         let files = load_files(&mut transaction, link.project).await?;
-        if let Err(denied) = files
-            .tree
-            .check_link_sharing(person, link.project, link.entry)
-        {
+        if let Err(denied) = files.tree.check_link_sharing(person, link.entry) {
             return Ok(Err(denied));
         }
         let password_hash = match &link.lock {
@@ -179,7 +176,7 @@ impl Store {
         };
         let FileLink { project, entry, .. } = read_link(&row)?;
         let files = load_files(&mut transaction, project).await?;
-        if let Err(denied) = files.tree.check_link_sharing(person, project, entry) {
+        if let Err(denied) = files.tree.check_link_sharing(person, entry) {
             return Ok(Err(RevokeError::Denied(denied)));
         }
         sqlx::query("DELETE FROM file_links WHERE id = ?")

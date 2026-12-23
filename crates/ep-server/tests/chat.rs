@@ -3,13 +3,23 @@
 
 mod common;
 
-use common::{ALEX, Device, KIM, Server, case, eventually};
-use ep_core::{Action, ChatMessage, ChatTarget, Entry, Id, Permission, Refusal};
+use common::{ALEX, Device, KIM, Server, case, eventually, http};
+use ep_core::{
+    Action, ChatMessage, ChatTarget, Entry, Id, Mutes, Permission, ReadMarks, Refusal, WallTime,
+};
+use serde_json::{Value, json};
 
 const GALA: ChatTarget = ChatTarget::Project(Id::from_u128(10));
 /// Eine dritte Person, die hier kein Gerät hat.
 const ZOE: Id = Id::from_u128(0x30);
-const RIGHTS: &[Permission] = &[Permission::WriteChat, Permission::EditProjects];
+const RIGHTS: &[Permission] = &[
+    Permission::ReadChat,
+    Permission::WriteChat,
+    Permission::ReadDirect,
+    Permission::WriteDirect,
+    Permission::ReadProjects,
+    Permission::EditProjects,
+];
 
 /// Die Kennung 2 selbst steht für den Chat.
 fn message_id(number: u128) -> Id {
@@ -158,7 +168,7 @@ async fn messages_to_blocked_accounts_wait_for_them() {
 
 #[tokio::test]
 async fn server_refuses_what_the_rules_forbid() {
-    let server = Server::start(&[Permission::EditProjects]).await;
+    let server = Server::start(&[Permission::ReadProjects, Permission::EditProjects]).await;
     let mut kim = Device::new(&server, KIM).await;
     let mut alex = Device::new(&server, ALEX).await;
     kim.connect(&server.address()).await;
@@ -192,4 +202,123 @@ async fn server_refuses_what_the_rules_forbid() {
     settle(&server, &[(&kim, both), (&alex, both)]).await;
     delete(&kim, 3).await;
     settle(&server, &[(&kim, &["von Kim"]), (&alex, &["von Kim"])]).await;
+}
+
+/// Wartet, bis das Gerät genau diese Nachrichten zeigt.
+async fn shows(device: &Device, expected: &[&str]) {
+    eventually("das Gerät zeigt die richtigen Nachrichten", async || {
+        (device.waiting().await.is_empty() && texts(device).await == expected).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn reading_and_writing_the_chat_are_separate_rights() {
+    let server = Server::start(&[Permission::WriteChat]).await;
+    let mut kim = Device::new(&server, KIM).await;
+    let mut alex = Device::new(&server, ALEX).await;
+    kim.connect(&server.address()).await;
+    alex.connect(&server.address()).await;
+
+    // Wer nur schreibt, sieht nichts, auch nicht das Eigene.
+    say(&kim, 1, GALA, "von Kim").await;
+    say(&alex, 2, GALA, "blind").await;
+    shows(&kim, &["blind", "von Kim"]).await;
+    shows(&alex, &[]).await;
+
+    // Mit dem Leserecht kommt alles, das Schreiben geht dann nicht mehr. Was der
+    // Server ablehnt, bleibt auf dem Gerät.
+    server.allow(&[Permission::ReadChat]).await;
+    shows(&alex, &["blind", "von Kim"]).await;
+    let refused = say(&alex, 3, GALA, "abgelehnt").await;
+    eventually("der Server lehnt ab", async || {
+        let refusals = alex.store.refused().await.unwrap();
+        (refusals
+            == [(
+                refused.clone(),
+                Refusal::MissingPermission(Permission::WriteChat),
+            )])
+        .then_some(())
+    })
+    .await;
+    shows(&alex, &["blind", "von Kim"]).await;
+    shows(&kim, &["blind", "von Kim"]).await;
+
+    // Der Projekt-Chat sagt nichts über Direktnachrichten und umgekehrt.
+    say(&kim, 4, ChatTarget::Person(ALEX), "nur für Alex").await;
+    shows(&kim, &["blind", "nur für Alex", "von Kim"]).await;
+    server.allow(&[Permission::ReadDirect]).await;
+    shows(&alex, &["nur für Alex"]).await;
+    server.allow(&[]).await;
+    shows(&alex, &[]).await;
+    assert_eq!(alex.store.refused().await.unwrap().len(), 1);
+}
+
+async fn exchange(server: &Server, cookie: &str, body: Value) -> (u16, Value) {
+    let path = "/api/chat/state";
+    let answer = http(server.socket_address(), "PUT", path, cookie, &body).await;
+    (answer.status, answer.body)
+}
+
+/// Das Handy liest den Chat des Projekts, der Rechner die Direktnachricht. Danach
+/// wissen beide beides, und Kim erfährt nichts davon.
+#[tokio::test]
+async fn what_someone_read_reaches_only_their_own_devices() {
+    let server = Server::start(RIGHTS).await;
+    let (phone, laptop) = (server.cookie(ALEX).await, server.cookie(ALEX).await);
+    let kim = server.cookie(KIM).await;
+    let news = |target, millis| ChatMessage {
+        id: message_id(1),
+        target,
+        author: KIM,
+        sent: ep_core::Timestamp::from_parts(WallTime::from_unix_millis(millis), 0, KIM),
+        text: "Hallo".to_owned(),
+        attachments: Vec::new(),
+    };
+    let messages = [news(GALA, 50), news(ChatTarget::Person(ALEX), 60)];
+    let start = ReadMarks::new(WallTime::from_unix_millis(10));
+    let mut mutes = Mutes::default();
+    mutes.set(GALA, true, WallTime::from_unix_millis(70));
+
+    // Beide lesen, bevor sie wieder Netz haben.
+    let mut bodies = Vec::new();
+    for message in &messages {
+        let mut marks = start.clone();
+        assert!(marks.mark(message, ALEX));
+        bodies.push(json!({ "state": { "read": marks.to_string(), "muted": "" } }));
+    }
+    bodies[0]["state"]["muted"] = mutes.to_string().into();
+    let (status, first) = exchange(&server, &phone, bodies[0].clone()).await;
+    assert_eq!(status, 200);
+    let (_, on_laptop) = exchange(&server, &laptop, bodies[1].clone()).await;
+    let known = first["version"].clone();
+    let (_, on_phone) = exchange(&server, &phone, json!({ "known": known })).await;
+    assert_eq!(on_phone, on_laptop);
+    let text = |part: &str| on_phone["state"][part].as_str().unwrap().to_owned();
+    let marks: ReadMarks = text("read").parse().unwrap();
+    assert!(messages.iter().all(|one| !marks.is_unread(one, ALEX)));
+    assert_eq!(text("muted").parse(), Ok(mutes));
+
+    // Ohne Neues antwortet der Server kurz.
+    let known = on_phone["version"].clone();
+    let (_, unchanged) = exchange(&server, &phone, json!({ "known": known })).await;
+    assert_eq!(unchanged, json!({ "version": known, "state": null }));
+
+    let (_, for_kim) = exchange(&server, &kim, json!({})).await;
+    assert_eq!(for_kim["state"], json!({ "read": "", "muted": "" }));
+}
+
+#[tokio::test]
+async fn only_readable_states_of_signed_in_people_are_accepted() {
+    let server = Server::start(RIGHTS).await;
+    let alex = server.cookie(ALEX).await;
+    assert_eq!(exchange(&server, "", json!({})).await.0, 401);
+    for body in [
+        json!({ "state": { "read": "x", "muted": "" } }),
+        json!({ "state": { "read": "5", "muted": "laut" } }),
+        json!({ "state": { "read": "5" } }),
+        json!({ "account": KIM.to_string() }),
+    ] {
+        assert_eq!(exchange(&server, &alex, body).await.0, 422);
+    }
 }

@@ -4,14 +4,17 @@
 //! Darum gibt es im Chat keine Konflikte. Löschen lässt sie sich.
 
 mod attachment;
+mod personal;
 
-use std::{collections::BTreeMap, error::Error, fmt};
+use std::{error::Error, fmt, str::FromStr};
 
 use crate::{
-    Action, ChangeContent, Field, History, Id, ObjectRef, Refusal, Timestamp, Value, WallTime,
+    AccessDenied, Action, Area, ChangeContent, Field, History, Id, ObjectRef, Permission, Person,
+    Refusal, SharingDenied, Timestamp, Value,
 };
 
-pub use attachment::{Attachment, ParseAttachmentError};
+pub use attachment::{Attachment, AttachmentPurpose, ParseAttachmentError};
+pub use personal::{ChatState, Mutes, ParseChatStateError, ReadMarks};
 
 /// Der Chat steht im Verlauf unter dieser Kennung, so wie das Wiki unter seiner.
 pub(crate) const CHAT: Id = Id::from_u128(2);
@@ -24,10 +27,46 @@ const PERSON: &str = "person";
 /// Wohin eine Nachricht geht.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ChatTarget {
-    /// Alle mit Konto sehen sie, so wie das Projekt selbst.
+    /// Alle mit dem Recht „Projekt-Chat lesen“ sehen sie.
     Project(Id),
-    /// Nur diese Person und der Verfasser sehen sie.
+    /// Nur diese Person und der Verfasser sehen sie, die Person nur mit dem Recht
+    /// „Direktnachrichten lesen“.
     Person(Id),
+}
+
+impl fmt::Display for ChatTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Project(id) => write!(f, "{PROJECT} {id}"),
+            Self::Person(id) => write!(f, "{PERSON} {id}"),
+        }
+    }
+}
+
+/// Der Text nennt keinen Chat in der Form, die [`ChatTarget`] schreibt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParseChatTargetError;
+
+impl fmt::Display for ParseChatTargetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Das ist kein Chat")
+    }
+}
+
+impl Error for ParseChatTargetError {}
+
+impl FromStr for ChatTarget {
+    type Err = ParseChatTargetError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (kind, id) = text.split_once(' ').ok_or(ParseChatTargetError)?;
+        let id = id.parse().map_err(|_| ParseChatTargetError)?;
+        match kind {
+            PROJECT => Ok(Self::Project(id)),
+            PERSON => Ok(Self::Person(id)),
+            _ => Err(ParseChatTargetError),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,11 +108,7 @@ impl ChatMessage {
     ) -> Result<Action, ChatError> {
         let text = text.trim();
         check(text, attachments)?;
-        let (kind, id) = match target {
-            ChatTarget::Project(id) => (PROJECT, id),
-            ChatTarget::Person(id) => (PERSON, id),
-        };
-        let mut content = format!("{kind} {id}");
+        let mut content = target.to_string();
         if !attachments.is_empty() {
             content.push_str(&format!(" {}", attachments.len()));
         }
@@ -168,10 +203,47 @@ impl ChatMessage {
         }
     }
 
-    /// Darf die Person mit Konto sie lesen, also auch ihre Anhänge laden?
-    pub fn is_for(&self, person: Id) -> bool {
-        self.only_for()
-            .is_none_or(|people| people.contains(&person))
+    /// In welchem Bereich sie steht.
+    const fn area(&self) -> Area {
+        match self.target {
+            ChatTarget::Project(_) => Area::ProjectChat,
+            ChatTarget::Person(_) => Area::DirectMessages,
+        }
+    }
+
+    /// Darf die Person sie lesen? Direktnachrichten sehen nur die beiden, auch kein
+    /// Admin.
+    pub fn is_readable_by(&self, person: Person) -> bool {
+        let is_for_them = self
+            .only_for()
+            .is_none_or(|people| people.contains(&person.account().id()));
+        is_for_them
+            && person
+                .check_reading(self.area(), Self::object(self.id))
+                .is_ok()
+    }
+
+    /// Darf die Person diesen Anhang der Nachricht haben? Zum Anzeigen genügt, dass
+    /// sie die Nachricht lesen darf. Zum Speichern und für alles, was sich nicht
+    /// anzeigen lässt, muss sie auch Dateien herunterladen dürfen.
+    pub fn check_attachment(
+        &self,
+        person: Person,
+        attachment: &Attachment,
+        purpose: AttachmentPurpose,
+    ) -> Result<(), SharingDenied> {
+        if !self.is_readable_by(person) {
+            return Err(SharingDenied::NotVisible(AccessDenied::NotShared));
+        }
+        if purpose == AttachmentPurpose::Show && attachment.can_be_shown() {
+            return Ok(());
+        }
+        person
+            .check(
+                Permission::DownloadFiles,
+                self.area().object(Self::object(self.id)),
+            )
+            .map_err(SharingDenied::Denied)
     }
 
     /// In welchem Chat `me` die Nachricht sieht. Eine Direktnachricht steht bei
@@ -202,9 +274,21 @@ fn check(text: &str, attachments: &[Attachment]) -> Result<(), ChatError> {
     }
 }
 
+/// Geht es um eine Direktnachricht? `new` ist die Änderung, um die es geht, falls
+/// die Nachricht noch nicht bestätigt ist.
+pub(crate) fn is_direct_message(
+    history: &History,
+    object: ObjectRef,
+    new: Option<&ChangeContent>,
+) -> bool {
+    ChatMessage::created(history, object)
+        .or_else(|| ChatMessage::from_change(new?))
+        .is_some_and(|message| message.only_for().is_some())
+}
+
 /// Prüft eine Änderung im Chat. `history` enthält alles Bestätigte zu diesem
-/// Objekt. Das Recht „Chatten“ ist schon geprüft. `is_recipient_deleted` sagt, ob
-/// es das Konto nicht mehr gibt, an das eine Direktnachricht geht.
+/// Objekt. Das Recht zum Schreiben ist schon geprüft. `is_recipient_deleted` sagt,
+/// ob es das Konto nicht mehr gibt, an das eine Direktnachricht geht.
 pub(crate) fn check_chat_change(
     history: &History,
     change: &ChangeContent,
@@ -257,59 +341,6 @@ impl fmt::Display for ChatError {
 }
 
 impl Error for ChatError {}
-
-/// Was jemand schon gelesen hat.
-///
-/// Gemerkt wird je Chat und Gerät der Verfasser die letzte gelesene Nachricht.
-/// Ein Zeitpunkt für alle zusammen reicht nicht: Eine Nachricht, die ohne Netz
-/// entstand, kommt später an als neuere von anderen und wäre dann nie ungelesen.
-/// Vom selben Gerät kommen Nachrichten dagegen immer in ihrer Reihenfolge.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReadMarks {
-    /// Alles bis dahin zählt als gelesen. So ist in einem neuen Browser nicht
-    /// der ganze alte Chat ungelesen.
-    pub since: WallTime,
-    /// Chat und Gerät mit der letzten gelesenen Nachricht.
-    pub seen: BTreeMap<(ChatTarget, Id), Timestamp>,
-}
-
-impl ReadMarks {
-    pub const fn new(since: WallTime) -> Self {
-        Self {
-            since,
-            seen: BTreeMap::new(),
-        }
-    }
-
-    /// Hat `me` die Nachricht noch nicht gelesen? Eigene sind immer gelesen.
-    pub fn is_unread(&self, message: &ChatMessage, me: Id) -> bool {
-        let key = (message.chat_for(me), message.sent.device());
-        let is_seen = self
-            .seen
-            .get(&key)
-            .is_some_and(|last| *last >= message.sent);
-        message.author != me && message.sent.time() > self.since && !is_seen
-    }
-
-    /// Merkt sich die Nachricht als gelesen und meldet, ob das etwas ändert.
-    pub fn mark(&mut self, message: &ChatMessage, me: Id) -> bool {
-        let is_unread = self.is_unread(message, me);
-        if is_unread {
-            let key = (message.chat_for(me), message.sent.device());
-            self.seen.insert(key, message.sent);
-        }
-        is_unread
-    }
-
-    /// Übernimmt, was in einem anderen Tab gelesen wurde.
-    pub fn merge(&mut self, other: &Self) {
-        self.since = self.since.max(other.since);
-        for (key, sent) in &other.seen {
-            let last = self.seen.entry(*key).or_insert(*sent);
-            *last = (*last).max(*sent);
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests;

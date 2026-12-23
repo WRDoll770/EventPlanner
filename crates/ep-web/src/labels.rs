@@ -3,7 +3,8 @@
 use ep_core::{
     Action, ChatMessage, ChecklistField, Date, Field, FileContent, FileField, FileNode, History,
     Id, ModelField, ModelPlacement, ModelStart, ObjectRef, PackingField, Project, ProjectField,
-    ProjectModel, StockField, StockItem, UnitField, Value, WallTime, WikiField, WikiPage,
+    ProjectModel, StockField, StockItem, UnitField, UnseenDeletion, Value, WallTime, WikiField,
+    WikiPage,
 };
 use ep_planner::Part;
 use ep_web_store::Account;
@@ -245,6 +246,10 @@ pub fn field_label(field: &Field) -> String {
         .find(|(known, _)| known == field)
         .map(|(_, label)| label.to_owned())
         .or_else(|| ep_planner::field_label(field.as_str()))
+        .or_else(|| {
+            UnseenDeletion::is_acknowledgement(field)
+                .then(|| "Löschung zur Kenntnis genommen".to_owned())
+        })
         .unwrap_or_else(|| field.as_str().to_owned())
 }
 
@@ -466,7 +471,10 @@ mod tests {
             .chain([Field::new(UNIT_MATERIAL)]);
         let planned = ep_planner::field::ALL.iter().copied().map(Field::new);
         let cable = Field::new(format!("{CIRCUIT_CABLE_PREFIX}L1/2"));
-        for field in own.chain(planned).chain([cable]) {
+        let Action::Set { field: seen, .. } = UnseenDeletion::acknowledge(Id::from_u128(7)) else {
+            panic!("kein Feld");
+        };
+        for field in own.chain(planned).chain([cable, seen]) {
             assert_ne!(field_label(&field), field.as_str());
         }
     }

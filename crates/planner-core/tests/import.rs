@@ -355,3 +355,58 @@ fn geraete_ohne_position_werden_gemeldet() {
     assert!(at(""));
     assert!(!at("<Matrix>{1,0,0}{0,1,0}{0,0,1}{0,0,0}</Matrix>"));
 }
+
+#[test]
+fn kennung_und_neueste_fassung() {
+    let read = |attribute: &str, inner: &str| {
+        let g = gdtf_xml(&format!(
+            r#"<GDTF><FixtureType Name="A" {attribute}>{inner}</FixtureType></GDTF>"#
+        ))
+        .unwrap();
+        (g.fixture_type_id, g.revision)
+    };
+    assert_eq!(read("", ""), (String::new(), String::new()));
+    let revisions = r#"<Revisions><Revision Text="neu" Date="2026-02-01T10:00:00"/>
+        <Revision Text="alt" Date="2025-12-31T10:00:00"/><Revision Text="ohne Datum"/></Revisions>"#;
+    assert_eq!(
+        read(r#"FixtureTypeID=" 0A1B ""#, revisions),
+        ("0A1B".into(), "neu".into())
+    );
+}
+
+/// Kleine Dateien, die ohne Grenzen sehr lange rechnen oder den Speicher füllen würden.
+#[test]
+fn aufwendige_dateien_enden_schnell() {
+    let file = |geometries: &str, modes: &str| {
+        format!(
+            r#"<GDTF><FixtureType Name="A"><Geometries>{geometries}</Geometries><DMXModes>{modes}</DMXModes></FixtureType></GDTF>"#
+        )
+    };
+    // Jede Ebene verweist zehnmal auf die nächste.
+    let mut geometries = String::from(r#"<Geometry Name="g5"/>"#);
+    for level in 0..5 {
+        let next = level + 1;
+        let reference = format!(r#"<GeometryReference Name="r" Geometry="g{next}"/>"#);
+        geometries += &format!(
+            r#"<Geometry Name="g{level}">{}</Geometry>"#,
+            reference.repeat(8)
+        );
+    }
+    let channels = r#"<DMXChannel Geometry="g5" Offset="1"/>"#.repeat(20_000);
+    let mode = format!(
+        r#"<DMXMode Name="M" Geometry="g0"><DMXChannels>{channels}</DMXChannels></DMXMode>"#
+    );
+    let start = std::time::Instant::now();
+    let g = gdtf_xml(&file(&geometries, &mode.repeat(5))).unwrap();
+    assert_eq!(g.modes.len(), 5);
+    assert!(g.modes.iter().all(|m| m.incomplete && m.watts.is_none()));
+
+    let many: String = (0..60_000).map(|n| format!(" a{n}=''")).collect();
+    assert!(gdtf_xml(&file(&format!("<Geometry{many}/>"), "")).is_err());
+    let long = "n".repeat(256);
+    assert!(gdtf_xml(&file(&format!(r#"<Geometry Name="{long}"/>"#), "")).is_err());
+    assert!(gdtf_xml(&file(&format!(r#"<Geometry Name="{}"/>"#, &long[1..]), "")).is_ok());
+    let deep = "<Geometry Name=\"g\">".repeat(100_000) + &"</Geometry>".repeat(100_000);
+    let _ = gdtf_xml(&file(&deep, r#"<DMXMode Name="M" Geometry="g"/>"#));
+    assert!(start.elapsed().as_secs() < 20);
+}

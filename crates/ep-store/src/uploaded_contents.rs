@@ -209,20 +209,6 @@ pub(crate) async fn content_origin(
     if is_uploaded {
         return Ok(ContentOrigin::Own);
     }
-    // Das Modell eines Projekts sehen alle.
-    let is_model: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM changes
-             WHERE project = object AND field = ?1 AND confirmed = 1
-                 AND substr(value, 1, length(?2)) = ?2)",
-    )
-    .bind(ModelField::Model.to_field().as_str())
-    .bind(format!("{content} "))
-    .fetch_one(&mut *connection)
-    .await?;
-    if is_model {
-        return Ok(ContentOrigin::Own);
-    }
     let files = sqlx::query(
         "SELECT DISTINCT project, object FROM changes
          WHERE field = 'file.content' AND value = ? AND confirmed = 1",
@@ -238,6 +224,19 @@ pub(crate) async fn content_origin(
         if is_shared_with(connection, file, account).await? {
             return Ok(ContentOrigin::Own);
         }
+    }
+    let model = sqlx::query(
+        "SELECT project FROM changes
+         WHERE project = object AND field = ?1 AND confirmed = 1
+             AND substr(value, 1, length(?2)) = ?2
+         LIMIT 1",
+    )
+    .bind(ModelField::Model.to_field().as_str())
+    .bind(format!("{content} "))
+    .fetch_optional(&mut *connection)
+    .await?;
+    if let Some(row) = model {
+        return Ok(ContentOrigin::Model(read_id(&row, "project")?));
     }
     Ok(if files.is_empty() {
         ContentOrigin::Unknown

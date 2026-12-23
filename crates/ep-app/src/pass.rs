@@ -3,7 +3,10 @@
 use ep_core::Id;
 use ep_json::ServerRequest;
 use ep_store::Store;
-use ep_sync::{PassRequest, PublicKey, SignedPass, client::device_key};
+use ep_sync::{
+    PassRequest, PublicKey, SignedPass,
+    client::{device_key, trusted_servers},
+};
 
 use crate::{AppError, server::Http};
 
@@ -36,9 +39,10 @@ pub async fn refresh(
         return Err(AppError::NoPlanner);
     }
     let known = store.device_pass().await?;
+    let servers = trusted_servers(store).await?;
     let known = known.and_then(|(content, signature)| {
-        // Unlesbar oder von einem anderen Server ist er so gut wie keiner.
-        SignedPass { content, signature }.open(server).ok()
+        // Unlesbar oder von einem fremden Server ist er so gut wie keiner.
+        SignedPass { content, signature }.open_from(&servers).ok()
     });
     if known.is_none_or(|known| known.is_outdated_by(&new)) {
         store
