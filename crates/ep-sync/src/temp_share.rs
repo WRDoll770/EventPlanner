@@ -360,6 +360,9 @@ pub enum ServerMessage {
         /// `https://lan.example.com`. Fehlt, solange keine eingetragen ist.
         address: Option<String>,
     },
+    /// Der temporäre Server hört auf, weil ein Hauptserver zurück ist. Er reicht nur noch
+    /// zu Ende, was gerade jemand lädt, und trennt danach.
+    Closing,
     /// Letzte Nachricht vor dem Trennen.
     Fault { fault: Fault },
     /// Von einem neueren Server.

@@ -347,6 +347,14 @@ impl Shares {
         self.list.iter().any(Share::is_loading)
     }
 
+    /// Lädt gerade jemand über den temporären Server?
+    pub fn is_loading_at_temp_server(&self) -> bool {
+        let mut transfers = self.list.iter().flat_map(|share| &share.downloads);
+        transfers.any(|transfer| {
+            transfer.way == Way::TempServer && transfer.state == TransferState::Running
+        })
+    }
+
     /// Hat der Server noch etwas zu erfahren oder zu holen?
     pub fn needs_server(&self) -> bool {
         !self.to_end.is_empty() || self.list.iter().any(|share| !share.is_over())
@@ -636,6 +644,7 @@ impl Shares {
             | ServerMessage::Read { .. }
             | ServerMessage::Checksum { .. }
             | ServerMessage::LocalAddress { .. }
+            | ServerMessage::Closing
             | ServerMessage::Fault { .. }
             | ServerMessage::Unknown => {}
         }

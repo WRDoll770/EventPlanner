@@ -101,7 +101,7 @@ Jede angemeldete Desktop-App achtet darauf, ob sie einen Hauptserver erreicht. F
 - **Reißt die Verbindung ab**, versucht die App zuerst die letzte Adresse und sucht dann neu. Die Pausen wachsen von 2 auf 30 Sekunden. Eine Annahme gilt dabei weiter.
 - **Ein fremder PC** mit derselben Kennung hält nichts auf. Ohne den richtigen Schlüssel bekommt er den Ausweis nicht zu sehen, und die App probiert die nächste Adresse.
 - **Entscheidungen des lokalen Admins** stehen auf dem PC in `lokale-geraete-….json`. Sie gelten auch nach einem Neustart und beim nächsten Ausfall.
-- **Zurück geht es**, wenn der PC den Hauptserver 60 Sekunden am Stück erreicht. Er beendet dann alle Verbindungen. Wer selbst noch kein Internet hat, verbindet sich gleich wieder und kommt über ihn zum Hauptserver. Der Abgleich mit dem Hauptserver läuft auf jedem Gerät die ganze Zeit daneben und holt alles nach, sobald er ihn erreicht.
+- **Zurück geht es**, wenn der PC den Hauptserver 60 Sekunden am Stück erreicht. Er beendet dann alle Verbindungen, nur [laufende Downloads](#dateien-kurz-teilen) reicht er noch zu Ende durch. Wer selbst noch kein Internet hat, verbindet sich gleich wieder und kommt über ihn zum Hauptserver. Der Abgleich mit dem Hauptserver läuft auf jedem Gerät die ganze Zeit daneben und holt alles nach, sobald er ihn erreicht.
 
 ### Was die App zeigt
 
@@ -231,11 +231,21 @@ Mit „Kurz teilen“ gibt eine Desktop-App auch ohne Internet Dateien weiter. D
 | Er lehnt ein Gerät ab oder sperrt es | Dessen Tempshares enden sofort. |
 | Ein Gerät ist weg | 60 Sekunden warten, dann enden seine Tempshares. |
 | Der Ausweis läuft ab | Die Tempshares des Geräts enden. |
-| Der PC hört auf, weil ein Hauptserver zurück ist | Laufende Downloads brechen ab. Die App hat den Tempshare dann schon am Hauptserver angemeldet. |
+| Der PC hört auf, weil ein Hauptserver zurück ist | Laufende Downloads reicht er noch zu Ende durch, neue nimmt er nicht mehr an. Dafür gilt der Code des Hauptservers. |
+
+Für die letzten Downloads nach der Rückkehr eines Hauptservers gilt:
+
+- **Sie enden spätestens, wenn der Tempshare abläuft.** Wer verlängert, verlängert auch sie. „Alle rauswerfen“, Ablehnen und Sperren beenden sie sofort.
+- **Der Zugang auf Port 8481 bleibt so lange offen**, aber der Code führt dort zu nichts Neuem. Nach dem letzten Download wartet der PC noch 5 Sekunden, falls eine App eine Prüfsumme braucht, und schließt ihn dann. Teilt die Person am PC selbst etwas [direkt](ARCHITEKTUR.md#tempshare), bleibt er dafür offen.
+- **Reißt die Verbindung des Geräts zum PC ab**, brechen sie ab, denn eine neue nimmt er nicht mehr an. Bricht der Empfänger ab, lädt er über den Hauptserver neu. Auf eine laufende Vorschau im Browser wartet der PC nicht.
+- **Fällt der Hauptserver wieder aus**, springt der PC wie sonst ein. Die Downloads laufen weiter, und auch der alte Code geht wieder.
+- **Eine ältere App** auf dem Gerät kann nach der Rückkehr zu früh auflegen. Dann bricht der Download ab wie bisher.
+
+Abgleich und Mitlesen im Browser enden dagegen sofort.
 
 Was der Hauptserver schon erlaubt hat, geht dort auch nach dem Rauswerfen weiter. Hat ihm der Hauptserver nie zugestimmt, ist der Tempshare damit ganz vorbei.
 
-Dafür öffnet das Gerät eine zweite Verbindung neben dem Abgleich, damit große Dateien ihn nicht aufhalten. Der Beitritt läuft wie oben, mit `purpose: "temp_share"` und ab Version 2. Danach folgt ein WebSocket mit denselben Nachrichten wie beim [Hauptserver](server.md#tempshare). Die Seite des PCs steht in `ep-app`, `guest_shares.rs`, die des Geräts in `ep-sync`, `client/temp_share/temp_server.rs`.
+Dafür öffnet das Gerät eine zweite Verbindung neben dem Abgleich, damit große Dateien ihn nicht aufhalten. Der Beitritt läuft wie oben, mit `purpose: "temp_share"` und ab Version 2. Danach folgt ein WebSocket mit denselben Nachrichten wie beim [Hauptserver](server.md#tempshare). Dazu kommt `closing`, wenn der PC nur noch zu Ende durchreicht. Die Seite des PCs steht in `ep-app`, `guest_shares.rs`, die des Geräts in `ep-sync`, `client/temp_share/temp_server.rs`.
 
 ### Über die Brücke online teilen
 

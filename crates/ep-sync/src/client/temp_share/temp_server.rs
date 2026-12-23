@@ -3,19 +3,22 @@
 //! Der Weg über den Hauptserver läuft daneben unverändert weiter. Fällt einer aus,
 //! gilt der Code des anderen trotzdem.
 
-use std::{collections::HashSet, convert::Infallible, future::pending, pin::pin, sync::Arc};
+use std::{
+    collections::HashSet, convert::Infallible, future::pending, pin::pin, sync::Arc, time::Duration,
+};
 
 use futures_util::StreamExt;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::{Semaphore, mpsc},
     task::JoinSet,
-    time::{Instant, timeout, timeout_at},
+    time::{Instant, sleep_until, timeout, timeout_at},
 };
 use tokio_tungstenite::{
     client_async_with_config,
     tungstenite::{Message, protocol::WebSocketConfig},
 };
+use tokio_util::sync::CancellationToken;
 
 use super::{
     Answers, Extension, Nudge, Peer, READS_AT_ONCE, READY_PARTS, SETUP_TIMEOUT, Shared, now,
@@ -33,6 +36,10 @@ use crate::{
 /// Nur der Form halber, denn die Verbindung steht schon.
 const ADDRESS: &str = "ws://temp-server/";
 
+/// So lange wartet das Gerät nach dem letzten Download noch auf Fragen nach Prüfsummen.
+/// Meistens trennt der temporäre Server vorher.
+const LAST_QUESTIONS: Duration = Duration::from_secs(15);
+
 /// Der Blick auf alles Geteilte für den temporären Server.
 #[derive(Clone)]
 pub struct TempServerShares {
@@ -43,7 +50,16 @@ pub struct TempServerShares {
 impl TempServerShares {
     /// Teilt über den temporären Server, bis die Verbindung endet. `stream` gehört zu
     /// einem angenommenen Gerät.
-    pub async fn visit(&self, stream: impl AsyncRead + AsyncWrite + Unpin) {
+    ///
+    /// Nach `leaving` läuft nur noch zu Ende, was gerade jemand lädt. Das löst der
+    /// Aufrufer aus oder der temporäre Server, wenn er aufhört. Danach oder am Ende der
+    /// Verbindung darf eine neue beginnen.
+    pub async fn visit(
+        &self,
+        stream: impl AsyncRead + AsyncWrite + Unpin,
+        leaving: CancellationToken,
+    ) {
+        let _left = leaving.clone().drop_guard();
         let config = WebSocketConfig::default()
             .max_message_size(Some(limits::MESSAGE))
             .max_frame_size(Some(limits::MESSAGE));
@@ -62,11 +78,11 @@ impl TempServerShares {
             permits: Arc::new(Semaphore::new(READS_AT_ONCE)),
             running: JoinSet::new(),
         };
-        let (_present, extensions) =
+        let (present, extensions) =
             Present::enter(&self.shared, TempServerAccess::Connected { address: None });
         let sending = pin!(send_all(sink, waiting_messages, waiting_parts));
         tokio::select! {
-            () = self.follow(stream, answers, extensions) => {}
+            () = self.follow(stream, answers, extensions, &present, &leaving) => {}
             () = sending => {}
         }
     }
@@ -76,7 +92,11 @@ impl TempServerShares {
         mut stream: impl StreamExt<Item = Result<Message, E>> + Unpin,
         mut answers: Answers,
         mut extensions: mpsc::UnboundedReceiver<Extension>,
+        present: &Present<'_>,
+        leaving: &CancellationToken,
     ) {
+        let mut is_leaving = false;
+        let mut last_loading = Instant::now();
         let mut overview = self.shared.overview.subscribe();
         let mut offered = HashSet::new();
         let mut deadline = Instant::now() + lan_times::SILENCE;
@@ -91,18 +111,35 @@ impl TempServerShares {
                 is_wanted
             });
             for (link, offer) in wanted {
-                if offered.insert(link) {
+                if !is_leaving && offered.insert(link) {
                     answers.send(&offer);
                 }
             }
+            let is_loading = overview.borrow().shares.is_loading_at_temp_server();
+            if is_loading {
+                last_loading = Instant::now();
+            }
             tokio::select! {
+                () = leaving.cancelled(), if !is_leaving => {
+                    is_leaving = true;
+                    last_loading = Instant::now();
+                    present.hide();
+                }
+                () = sleep_until(last_loading + LAST_QUESTIONS), if is_leaving && !is_loading => {
+                    return;
+                }
                 next = timeout_at(deadline, stream.next()) => {
                     match next {
                         Ok(Some(Ok(Message::Text(text)))) => {
                             let Ok(message) = ServerMessage::from_json(&text) else {
                                 return;
                             };
-                            answers.handle(&message);
+                            match message {
+                                ServerMessage::Closing => leaving.cancel(),
+                                // Diesen Code soll niemand mehr scannen.
+                                ServerMessage::LocalAddress { .. } if is_leaving => {}
+                                message => answers.handle(&message),
+                            }
                         }
                         Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => {}
                         _ => return,
@@ -192,7 +229,10 @@ impl TempServerShares {
 }
 
 /// Solange es diesen Wert gibt, zeigt die App den Weg über den temporären Server.
-struct Present<'a>(&'a Shared);
+struct Present<'a> {
+    shared: &'a Shared,
+    extensions: mpsc::UnboundedSender<Extension>,
+}
 
 impl<'a> Present<'a> {
     fn enter(
@@ -200,16 +240,39 @@ impl<'a> Present<'a> {
         access: TempServerAccess,
     ) -> (Self, mpsc::UnboundedReceiver<Extension>) {
         let (sender, extensions) = mpsc::unbounded_channel();
-        *shared.temp_server() = Some(sender);
+        *shared.temp_server() = Some(sender.clone());
         shared.update(|overview| overview.temp_server = Some(access));
-        (Self(shared), extensions)
+        let present = Self {
+            shared,
+            extensions: sender,
+        };
+        (present, extensions)
+    }
+
+    /// Zeigt den Weg nicht mehr. Laufende Downloads und Verlängern gehen weiter.
+    fn hide(&self) {
+        if self.is_latest() {
+            self.shared.update(|overview| overview.temp_server = None);
+        }
+    }
+
+    /// Während die letzten Downloads zu Ende laufen, kann es schon eine neue Verbindung
+    /// geben.
+    fn is_latest(&self) -> bool {
+        let latest = self.shared.temp_server();
+        latest
+            .as_ref()
+            .is_some_and(|latest| latest.same_channel(&self.extensions))
     }
 }
 
 impl Drop for Present<'_> {
     fn drop(&mut self) {
-        *self.0.temp_server() = None;
-        self.0.update(|overview| {
+        if !self.is_latest() {
+            return;
+        }
+        *self.shared.temp_server() = None;
+        self.shared.update(|overview| {
             overview.temp_server = None;
             overview.shares.temp_server_disconnected();
         });
