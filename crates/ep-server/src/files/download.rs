@@ -1,5 +1,5 @@
-//! Herunterladen der geltenden Fassung einer Datei und der Anhänge im Chat, auch
-//! in Teilen.
+//! Herunterladen der geltenden Fassung einer Datei, der Anhänge im Chat und der
+//! 3D-Modelle, auch in Teilen.
 
 use axum::{
     body::Body,
@@ -32,10 +32,11 @@ use crate::{
 /// So viel liest der Server auf einmal in den Arbeitsspeicher.
 const PIECE: usize = 64 * 1024;
 
-pub fn endpoints() -> [Endpoint; 2] {
+pub fn endpoints() -> [Endpoint; 3] {
     [
         Endpoint::new(Method::GET, "/api/files/content", download),
         Endpoint::new(Method::GET, "/api/chat/content", download_attachment),
+        Endpoint::new(Method::GET, "/api/models/content", download_model),
     ]
 }
 
@@ -99,6 +100,30 @@ async fn download_attachment(
         &headers,
     )
     .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelQuery {
+    #[serde(deserialize_with = "read_id")]
+    project: Id,
+    /// Prüfsumme des Modells, wie sie im Verlauf steht. So bekommt jeder genau das
+    /// Modell, das seine Seite gerade zeigt, auch wenn es schon ein neueres gibt.
+    hash: String,
+}
+
+/// Das 3D-Modell bekommt, wer das Projekt sieht. Das sind alle mit Konto.
+async fn download_model(
+    State(state): State<AppState>,
+    _: SignedIn,
+    query: Result<Query<ModelQuery>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Query(ModelQuery { project, hash }) = query.map_err(|_| ApiError::BadQuery)?;
+    let hash = hash.parse().map_err(|_| ApiError::BadQuery)?;
+    let model = state.store.project_model(project, hash).await?;
+    let model = model.ok_or(ApiError::UnknownFile)?;
+    send_content(&state, model.content, model.name.as_str(), &headers).await
 }
 
 async fn send_content(

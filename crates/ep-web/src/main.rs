@@ -49,6 +49,7 @@ mod recorder;
 mod refused;
 mod route;
 mod session;
+mod shared_model;
 mod sign_out_dialog;
 mod socket;
 mod state;

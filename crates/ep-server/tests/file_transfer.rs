@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use common::{ALEX, Device, KIM, PATIENCE, Server, eventually, noise};
 use ep_core::{
     Action, Attachment, ChatMessage, ChatTarget, Entry, FileContent, FileName, FileNode, Id,
-    Permission, ProjectFiles, Refusal,
+    Permission, Project, ProjectField, ProjectFiles, ProjectModel, Refusal,
 };
 use ep_server::{Removed, clean_files};
 use ep_store::{ContentHash, FileLimits};
@@ -136,10 +136,20 @@ impl<'a> Client<'a> {
         self.send(&format!("GET {path}"), "", b"").await
     }
 
+    async fn model(&self, project: Id, content: FileContent, headers: &str) -> Reply {
+        self.send(&model_request(project, content), headers, b"")
+            .await
+    }
+
     async fn request_download(&self, method: &str, entry: Id, headers: &str) -> Reply {
         let request = format!("{method} /api/files/content?project={PROJECT}&entry={entry}");
         self.send(&request, headers, b"").await
     }
+}
+
+fn model_request(project: Id, content: FileContent) -> String {
+    let hash = ContentHash::from_bytes(content.hash);
+    format!("GET /api/models/content?project={project}&hash={hash}")
 }
 
 fn part_request(content: FileContent, offset: usize, part: &[u8]) -> String {
@@ -593,4 +603,117 @@ async fn attachments_in_the_chat_follow_the_message() {
     assert_eq!(alex.attachment(open, 0).await.status, 404);
     assert_eq!(clean().await, 2);
     assert_eq!(kim.attachment(direct, 0).await.body, b"nur wir beide");
+}
+
+/// Legt das Projekt an, falls nötig, und gibt ihm das Modell.
+async fn give_model(device: &Device, name: &str, content: FileContent) {
+    let object = Project::object(PROJECT);
+    let action = Action::Set {
+        field: ProjectField::Name.to_field(),
+        value: ep_core::Value::Text("Gala".to_owned()),
+    };
+    device.change(object, action).await;
+    let model = ProjectModel {
+        name: FileName::new(name).unwrap(),
+        content,
+    };
+    let history = device.store.load().await.unwrap();
+    let seen = ProjectModel::find(&history, PROJECT);
+    let changes = ProjectModel::replace(&history, PROJECT, seen.as_ref(), Some(&model));
+    for (object, action) in changes.unwrap() {
+        device.change(object, action).await;
+    }
+    sent(device).await;
+}
+
+#[tokio::test]
+async fn models_are_only_for_people_with_an_account() {
+    let server = Server::start(EDIT).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let kims = device(&server, KIM).await;
+    let bytes = noise(1000, 1);
+    let first = kim.upload(&bytes).await;
+    give_model(&kims, "Geheime Halle.glb", first).await;
+
+    // Alex braucht dafür weder ein Recht noch eine Freigabe.
+    let reply = alex.model(PROJECT, first, "").await;
+    assert_eq!((reply.status, &reply.body), (200, &bytes));
+    assert!(
+        reply
+            .header("content-disposition")
+            .unwrap()
+            .starts_with("attachment")
+    );
+    let part = alex.model(PROJECT, first, "Range: bytes=100-199\r\n").await;
+    assert_eq!((part.status, &part.body[..]), (206, &bytes[100..200]));
+
+    // Ohne Anmeldung sieht ein vorhandenes Modell aus wie ein unbekanntes.
+    let unknown = content(b"gibt es nicht");
+    for cookie in ["", "__Host-ep_session=erfunden"] {
+        let stranger = Client {
+            server: &server,
+            cookie: cookie.to_owned(),
+        };
+        let replies = [
+            stranger.model(PROJECT, first, "").await,
+            stranger.model(PROJECT, unknown, "").await,
+        ];
+        for reply in &replies {
+            assert_eq!(reply.status, 401);
+            assert!(!reply.head.contains("Halle"));
+            assert!(!String::from_utf8_lossy(&reply.body).contains("Halle"));
+        }
+        assert_eq!(replies[0].body, replies[1].body);
+    }
+
+    // Nur was wirklich ein Modell dieses Projekts ist oder war.
+    let file = kim.upload(b"Vertrag").await;
+    add_file(&kims, PLAN, "Vertrag.pdf", file).await;
+    for (project, content) in [(PROJECT, file), (PROJECT, unknown), (FOLDER, first)] {
+        assert_eq!(alex.model(project, content, "").await.status, 404);
+    }
+    let second = kim.upload(b"neues Modell").await;
+    give_model(&kims, "Zelt.glb", second).await;
+    for (content, body) in [(first, &bytes[..]), (second, b"neues Modell")] {
+        assert_eq!(alex.model(PROJECT, content, "").await.body, body);
+    }
+    kims.change(Project::object(PROJECT), Action::Delete).await;
+    sent(&kims).await;
+    assert_eq!(alex.model(PROJECT, second, "").await.status, 404);
+}
+
+/// Sonst käme jeder mit einer Prüfsumme über ein Modell an eine fremde Datei.
+#[tokio::test]
+async fn hidden_file_cannot_become_a_model() {
+    let server = Server::start(EDIT).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let (kims, alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
+    let secret = kim.upload(b"geheim").await;
+    add_file(&kims, PLAN, "Geheim.pdf", secret).await;
+    give_model(&alexs, "Trick.glb", secret).await;
+    let refused = alexs.store.refused().await.unwrap();
+    assert!(matches!(
+        refused[..],
+        [(Entry::Change(_), Refusal::ContentMissing)]
+    ));
+    assert_eq!(alex.model(PROJECT, secret, "").await.status, 404);
+}
+
+#[tokio::test]
+async fn cleanup_keeps_replaced_models() {
+    let server = Server::start(EDIT).await;
+    let kim = Client::new(&server, KIM).await;
+    let kims = device(&server, KIM).await;
+    let first = kim.upload(b"erstes Modell").await;
+    give_model(&kims, "Halle.glb", first).await;
+    let second = kim.upload(b"zweites Modell").await;
+    give_model(&kims, "Zelt.glb", second).await;
+    let later = SystemTime::now() + 2 * WEEK;
+    clean_files(&server.store, server.files(), later)
+        .await
+        .unwrap();
+    assert_eq!(kim.model(PROJECT, first, "").await.body, b"erstes Modell");
+    assert_eq!(kim.model(PROJECT, second, "").await.body, b"zweites Modell");
 }

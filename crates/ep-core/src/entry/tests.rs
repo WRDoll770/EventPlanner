@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     Account, Action, Answer, Change, Choice, ConflictView, Field, FileName, FileNode, InitialSetup,
-    PermissionSet, Scope, Value,
+    ModelField, PermissionSet, Project, Scope, Value,
 };
 
 const KIM: Id = Id::from_u128(0x10);
@@ -447,5 +447,37 @@ fn file_content_must_be_uploaded_or_already_visible() {
                 assert_eq!(result, missing, "{origin:?}");
             }
         }
+    }
+}
+
+/// Das Modell sehen alle im Projekt. Mit einer fremden Prüfsumme käme sonst jeder an
+/// eine Datei, die nicht für ihn freigegeben ist.
+#[test]
+fn model_needs_content_of_ones_own() {
+    let content = FileContent {
+        hash: [7; 32],
+        size: 3,
+    };
+    let mut set_model = change(1, KIM, NOON, "");
+    set_model.object = Project::object(CASE.project);
+    set_model.action = Action::Set {
+        field: ModelField::Model.to_field(),
+        value: Value::Text(format!("{content} Halle.glb")),
+    };
+    let sees_all = person(KIM, &[Permission::EditProjects, Permission::ViewAllFiles]);
+    let missing = Err(Refusal::ContentMissing.into());
+    let forbidden = Refusal::MissingPermission(Permission::EditProjects);
+    for (origin, person, expected) in [
+        (ContentOrigin::Unknown, sees_all, missing),
+        (ContentOrigin::HiddenFile, sees_all, missing),
+        (ContentOrigin::Own, sees_all, Ok(())),
+        (ContentOrigin::Own, person(KIM, &[]), Err(forbidden.into())),
+    ] {
+        let mut server = Server {
+            content: origin,
+            ..Server::default()
+        };
+        let result = server.receive(person, Entry::Change(set_model.clone()), at(NOON));
+        assert_eq!(result.map(drop), expected, "{origin:?}");
     }
 }

@@ -19,6 +19,7 @@ use crate::{
     protection::Protection,
     refused::{RefusedGroup, refused_groups},
     session::Session,
+    shared_model::ModelUploads,
     sync::{self, SyncHandle},
     wiki_list::WikiEntry,
 };
@@ -95,6 +96,8 @@ pub struct AppState {
     pub outgoing: Outgoing,
     /// Dateien, die gerade in Projekte hochladen.
     pub uploads: Uploads,
+    /// 3D-Modelle, die noch für alle zum Server müssen.
+    pub model_uploads: ModelUploads,
     /// Karten mit allem, worüber noch jemand entscheiden muss.
     pub conflicts: Memo<Vec<Card>>,
     /// Dasselbe zum Nachsehen bei einzelnen Angaben.
@@ -108,8 +111,8 @@ pub struct AppState {
     pub device: Memo<Option<Id>>,
     /// Wer diesen Browser benutzt, und die Namen der anderen.
     pub account: Memo<Account>,
-    /// Objekte, die noch auf keinem Hauptserver liegen, und Nachrichten mit Dateien,
-    /// die noch hochladen.
+    /// Objekte, die noch auf keinem Hauptserver liegen, Nachrichten mit Dateien und
+    /// 3D-Modelle, die noch hochladen.
     pub waiting: Memo<usize>,
     /// Projekte dieses Rechners, die nicht auf dem Server liegen. Gefüllt nur in
     /// der Desktop-App, solange jemand angemeldet ist.
@@ -129,6 +132,7 @@ impl AppState {
     pub fn start(session: Session) -> Self {
         let data = RwSignal::new(Data::Loading);
         let outgoing = Outgoing::new();
+        let model_uploads = ModelUploads::new();
         let state = Self {
             store: StoredValue::new_local(None),
             sync: StoredValue::new(None),
@@ -157,6 +161,7 @@ impl AppState {
             chat: Chat::start(session, data),
             outgoing,
             uploads: Uploads::new(),
+            model_uploads,
             conflicts: Memo::new(move |_| {
                 data.with(|data| match data {
                     Data::Ready(snapshot) => cards(snapshot),
@@ -204,7 +209,7 @@ impl AppState {
                     Data::Ready(snapshot) => snapshot.waiting.len(),
                     _ => 0,
                 });
-                entries + outgoing.messages.read().len()
+                entries + outgoing.messages.read().len() + model_uploads.waiting.read().len()
             }),
             local_projects: RwSignal::new(Vec::new()),
             protection: RwSignal::new(Protection::Unknown),
@@ -234,6 +239,7 @@ impl AppState {
                     }
                     outgoing::start(state, session);
                     if let Some(store) = store.browser() {
+                        state.model_uploads.start(state, session);
                         let handle = sync::start(state, session, store.clone());
                         state.sync.set_value(Some(handle));
                     } else {
@@ -280,8 +286,8 @@ impl AppState {
         }))
     }
 
-    /// Der Speicher für 3D-Modelle. Sie sind kein Teil des Verlaufs, und in der
-    /// Desktop-App gibt es sie noch nicht.
+    /// Der Speicher für 3D-Modelle. Im Verlauf stehen nur ihr Name und ihre
+    /// Prüfsumme. In der Desktop-App gibt es sie noch nicht.
     pub fn models(self) -> Result<WebStore, StoreError> {
         self.store
             .with_value(|store| store.as_ref()?.browser().cloned())

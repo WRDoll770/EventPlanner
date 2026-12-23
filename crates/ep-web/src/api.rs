@@ -94,6 +94,8 @@ pub struct SessionInfo {
     pub is_admin: bool,
     /// Hat das Konto hier ein eigenes Passwort?
     pub is_local: bool,
+    /// Darf die Person Projekte bearbeiten?
+    pub may_edit: bool,
     /// Darf die Person Konflikte entscheiden?
     pub may_resolve: bool,
     /// Darf die Person Dateien kurz teilen?
@@ -118,6 +120,7 @@ pub async fn session() -> Result<SessionInfo, ApiError> {
             account: Account { id, name },
             is_admin,
             is_local,
+            may_edit: may(is_admin, &permissions, Permission::EditProjects),
             may_resolve: may(is_admin, &permissions, Permission::ResolveConflicts),
             may_share: may(is_admin, &permissions, Permission::ShareTemporarily),
             needs_new_password: flag("needs_new_password") == Some(true),
@@ -221,16 +224,38 @@ async fn fetch(
 ) -> Result<web_sys::Response, JsValue> {
     let options = web_sys::RequestInit::new();
     options.set_method(method);
-    options.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(
-        timeout_millis,
-    )));
     if let Some((kind, body)) = body {
         let headers = web_sys::Headers::new()?;
         headers.set("content-type", kind)?;
         options.set_headers_headers(&headers);
         options.set_body(&body);
     }
-    let response = JsFuture::from(window().fetch_with_str_and_init(path, &options)).await?;
+    fetch_with(path, &options, timeout_millis).await
+}
+
+/// Lädt die Bytes von `start` bis vor `end`.
+async fn fetch_range(
+    path: &str,
+    start: u64,
+    end: u64,
+    timeout_millis: u32,
+) -> Result<web_sys::Response, JsValue> {
+    let headers = web_sys::Headers::new()?;
+    headers.set("range", &format!("bytes={start}-{}", end - 1))?;
+    let options = web_sys::RequestInit::new();
+    options.set_headers_headers(&headers);
+    fetch_with(path, &options, timeout_millis).await
+}
+
+async fn fetch_with(
+    path: &str,
+    options: &web_sys::RequestInit,
+    timeout_millis: u32,
+) -> Result<web_sys::Response, JsValue> {
+    options.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(
+        timeout_millis,
+    )));
+    let response = JsFuture::from(window().fetch_with_str_and_init(path, options)).await?;
     Ok(response.unchecked_into())
 }
 

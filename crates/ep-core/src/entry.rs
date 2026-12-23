@@ -9,8 +9,9 @@ use std::{collections::BTreeSet, error::Error, fmt};
 
 use crate::{
     ChangeContent, ChatMessage, Decision, Decisions, Denied, FileContent, History, Id, Object,
-    ObjectRef, Permission, Person, Rejected, Signature, Term, Timestamp, TimestampsExhausted,
-    WallTime, chat::CHAT, chat::check_chat_change, is_file_change, stock::STOCK, wiki::WIKI,
+    ObjectRef, Permission, Person, ProjectModel, Rejected, Signature, Term, Timestamp,
+    TimestampsExhausted, WallTime, chat::CHAT, chat::check_chat_change, is_file_change,
+    stock::STOCK, wiki::WIKI,
 };
 
 /// Was Geräte und Server austauschen.
@@ -113,7 +114,7 @@ pub struct Known<'a> {
     pub is_recipient_deleted: bool,
     /// Woher die Person den Inhalt hat, den [`FileContent::of_change`] nennt.
     /// Bei einer Nachricht im Chat [`ContentOrigin::Own`] nur, wenn das für alle
-    /// Anhänge gilt. Zählt nur bei solchen Änderungen.
+    /// Anhänge gilt. Bei einem 3D-Modell geht es um [`ProjectModel::of_change`]. Zählt nur bei solchen Änderungen.
     pub content: ContentOrigin,
     /// Der größte Zeitstempel überhaupt.
     pub latest: Option<Timestamp>,
@@ -128,7 +129,7 @@ pub enum ContentOrigin {
     /// Nur Dateien, die nicht für die Person freigegeben sind, verwenden ihn.
     HiddenFile,
     /// Die Person hat ihn selbst hochgeladen, oder eine Datei verwendet ihn, die
-    /// für sie freigegeben ist.
+    /// für sie freigegeben ist, oder er ist oder war das 3D-Modell eines Projekts.
     Own,
 }
 
@@ -227,6 +228,15 @@ pub fn judge(
     if let Entry::Change(change) = &entry
         && FileContent::of_change(change).is_some()
         && !known.content.allows(person, change.object.object)
+    {
+        return Err(Refusal::ContentMissing.into());
+    }
+
+    // Das Modell sehen danach alle. Wer eine nicht freigegebene Datei nur wegen
+    // eines Rechts sieht, darf sie nicht so weitergeben.
+    if let Entry::Change(change) = &entry
+        && ProjectModel::of_change(change).is_some()
+        && known.content != ContentOrigin::Own
     {
         return Err(Refusal::ContentMissing.into());
     }

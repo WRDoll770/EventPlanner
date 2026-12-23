@@ -2,8 +2,8 @@
 
 use ep_core::{
     Action, ChatMessage, ChecklistField, Date, Field, FileContent, FileField, FileNode, History,
-    Id, ObjectRef, PackingField, Project, ProjectField, StockField, StockItem, UnitField, Value,
-    WallTime, WikiField, WikiPage,
+    Id, ModelField, ModelPlacement, ModelStart, ObjectRef, PackingField, Project, ProjectField,
+    ProjectModel, StockField, StockItem, UnitField, Value, WallTime, WikiField, WikiPage,
 };
 use ep_planner::Part;
 use ep_web_store::Account;
@@ -166,6 +166,14 @@ pub fn field_label(field: &Field) -> String {
         };
         (known.to_field(), label)
     });
+    let model = ModelField::ALL.map(|known| {
+        let label = match known {
+            ModelField::Model => "3D-Modell",
+            ModelField::Start => "Startpunkt im 3D-Modell",
+            ModelField::Placement => "Ausrichtung des 3D-Modells",
+        };
+        (known.to_field(), label)
+    });
     let stock = StockField::ALL.map(|known| {
         let label = match known {
             StockField::Title => "Titel",
@@ -223,6 +231,7 @@ pub fn field_label(field: &Field) -> String {
     let files = files.map(|(known, label)| (known.of_file(), label));
     let mut labels = project
         .into_iter()
+        .chain(model)
         .chain(stock)
         .chain(unit)
         .chain([(Field::new(UNIT_MATERIAL), "Material")])
@@ -261,6 +270,18 @@ pub fn value_text(current: &History, object: ObjectRef, field: &Field, value: &V
             } else if *field == FileField::Content.of_file() {
                 FileContent::read(value)
                     .map(|content| format!("Fassung mit {}", format::file_size(content.size)))
+            } else if *field == ModelField::Model.to_field() {
+                ProjectModel::read(value).map(|model| {
+                    let size = format::file_size(model.content.size);
+                    format!("{} ({size})", model.name.as_str())
+                })
+            } else if *field == ModelField::Start.to_field() {
+                ModelStart::read(value).map(|at| place_text(at.x, at.z, at.y))
+            } else if *field == ModelField::Placement.to_field() {
+                ModelPlacement::read(value).map(|at| {
+                    let turn = format::decimal(at.turn);
+                    format!("{}, {turn}° gedreht", place_text(at.x, at.y, at.z))
+                })
             } else if *field == ProjectField::Period.to_field() {
                 Project::read_period(value).map(format::period)
             } else if *field == UnitField::InspectionDate.to_field() {
@@ -272,6 +293,12 @@ pub fn value_text(current: &History, object: ObjectRef, field: &Field, value: &V
         }
         Value::Id(id) => object_name(current, StockItem::object(*id)),
     }
+}
+
+/// Eine Stelle in Metern.
+fn place_text(across: f64, depth: f64, height: f64) -> String {
+    let [across, depth, height] = [across, depth, height].map(format::decimal);
+    format!("quer {across} m, Tiefe {depth} m, Höhe {height} m")
 }
 
 /// Vor dem Text steht in einer eigenen Zeile, wohin die Nachricht geht.
@@ -428,6 +455,7 @@ mod tests {
     #[test]
     fn every_known_field_has_a_label() {
         let own = (ProjectField::ALL.map(ProjectField::to_field).into_iter())
+            .chain(ModelField::ALL.map(ModelField::to_field))
             .chain(StockField::ALL.map(StockField::to_field))
             .chain(UnitField::ALL.map(UnitField::to_field))
             .chain(PackingField::ALL.map(PackingField::to_field))
@@ -461,6 +489,26 @@ mod tests {
         }
         assert_eq!(value_text(&none, object, &note, &Value::Empty), "Leer");
         assert_eq!(value_text(&none, object, &note, &Value::Bool(true)), "Ja");
+        let hash = "07".repeat(32);
+        for (known, value, expected) in [
+            (ModelField::Model, "Halle.glb", "Halle.glb (1,5 KB)"),
+            (
+                ModelField::Start,
+                "1.26 0 -3 0 0 walk",
+                "quer 1,3 m, Tiefe -3 m, Höhe 0 m",
+            ),
+            (
+                ModelField::Placement,
+                "1 2.5 0 90",
+                "quer 1 m, Tiefe 2,5 m, Höhe 0 m, 90° gedreht",
+            ),
+        ] {
+            let value = Value::Text(format!("{hash} 1500 {value}"));
+            assert_eq!(
+                value_text(&none, object, &known.to_field(), &value),
+                expected
+            );
+        }
         let fuse = Field::new(FEED_FUSE);
         let amps = Value::Integer(32_000);
         assert_eq!(value_text(&none, object, &fuse, &amps), "32 A");
