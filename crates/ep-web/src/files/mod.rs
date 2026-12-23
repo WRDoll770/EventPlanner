@@ -257,6 +257,13 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
             Some(format!("{time}, {person}"))
         })
     };
+    // Bis dahin lieferte der Server noch die alte Fassung oder gar keine.
+    let is_waiting = Memo::new(move |_| {
+        let field = FileField::Content.of_file();
+        state.data.with(
+            |data| matches!(data, Data::Ready(snapshot) if snapshot.is_field_waiting(object, &field)),
+        )
+    });
     let name = shown_name(&node);
     let for_version = node.clone();
     let on_version = move |mut chosen: Vec<web_sys::File>| {
@@ -271,9 +278,16 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
                 <b>{name.clone()}</b>
                 <span>{size}</span>
                 <span>{changed}</span>
+                <Show when=move || is_online.get() && is_waiting.get()>
+                    <span>"Herunterladen geht, sobald diese Fassung beim Server ist."</span>
+                </Show>
             </div>
             <div class="row-actions">
-                <Download node=node.clone() name=name.clone() is_online />
+                <Download
+                    node=node.clone()
+                    name=name.clone()
+                    is_ready=Memo::new(move |_| is_online.get() && !is_waiting.get())
+                />
                 <Picker
                     label="Neue Fassung"
                     name=format!("Neue Fassung: {name}")
@@ -333,7 +347,7 @@ fn EditButton(node: FileNode, name: String) -> impl IntoView {
 }
 
 #[component]
-fn Download(node: FileNode, name: String, is_online: Memo<bool>) -> impl IntoView {
+fn Download(node: FileNode, name: String, is_ready: Memo<bool>) -> impl IntoView {
     let state = app_state();
     let object = node.object;
     let label = format!("Herunterladen: {name}");
@@ -356,7 +370,7 @@ fn Download(node: FileNode, name: String, is_online: Memo<bool>) -> impl IntoVie
     };
     move || {
         let (label, name) = (label.clone(), name.clone());
-        if is_online.get() && !is_desktop_app() {
+        if is_ready.get() && !is_desktop_app() {
             view! {
                 <a class="button" aria-label=label href=file_path(object) download=name>
                     "Herunterladen"
@@ -369,7 +383,7 @@ fn Download(node: FileNode, name: String, is_online: Memo<bool>) -> impl IntoVie
                     type="button"
                     class="button"
                     aria-label=label
-                    disabled=move || !is_online.get() || is_saving.get()
+                    disabled=move || !is_ready.get() || is_saving.get()
                     on:click=save.clone()
                 >
                     {move || if is_saving.get() { "Lädt …" } else { "Herunterladen" }}

@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{DecisionEntry, Entry};
 use ep_core::{
-    ChangeContent, Choice, ConflictView, Decision, Decisions, Denied, History, Id, ObjectRef,
-    Permission, Refusal, Rejected, TimestampsExhausted, WallTime,
+    Action, ChangeContent, Choice, ConflictView, Decision, Decisions, Denied, Field, History, Id,
+    ObjectRef, Permission, Refusal, Rejected, TimestampsExhausted, WallTime,
 };
 use serde::{Deserialize, Serialize};
 
@@ -126,6 +126,24 @@ impl Snapshot {
             self.waiting.insert(entry.decision.choice.object);
             self.pending.push(entry.decision);
         }
+    }
+
+    /// Kennt der Hauptserver vielleicht noch einen anderen Stand dieses Feldes?
+    ///
+    /// Anders als bei [`Self::waiting`] zählen Änderungen an anderen Feldern nicht.
+    pub fn is_field_waiting(&self, object: ObjectRef, field: &Field) -> bool {
+        // Löschen und Wiederherstellen betreffen jedes Feld.
+        let concerns_field = |action: &Action| match action {
+            Action::Set { field: changed, .. } => changed == field,
+            _ => true,
+        };
+        self.waiting.contains(&object)
+            && (self.history.object_changes(object).any(|change| {
+                self.unconfirmed.contains(&change.id) && concerns_field(&change.action)
+            }) || self
+                .pending
+                .iter()
+                .any(|decision| decision.choice.object == object))
     }
 
     /// Berechnet neu, was gilt.
@@ -285,6 +303,43 @@ mod tests {
         let mixed = Snapshot::new(me(false), [first, second], []);
         assert_eq!(mixed.waiting, BTreeSet::from([OBJECT]));
         assert_eq!(mixed.history.iter().count(), 2);
+    }
+
+    #[test]
+    fn field_waits_only_for_what_concerns_it() {
+        let (name_field, place) = (Field::new("name"), Field::new("place"));
+        let first = entry(10, ME, name("a"), true);
+        let with = |action| {
+            let second = entry(11, ME, action, false);
+            Snapshot::new(me(false), [first.clone(), second], [])
+        };
+        for action in [name("b"), Action::Delete, Action::Restore] {
+            assert!(with(action).is_field_waiting(OBJECT, &name_field));
+        }
+        let renamed = with(name("b"));
+        assert!(!renamed.is_field_waiting(OBJECT, &place));
+        let confirmed = Snapshot::new(me(false), [first.clone()], []);
+        assert!(!confirmed.is_field_waiting(OBJECT, &name_field));
+
+        // Auch eine eigene Entscheidung ändert, was gilt.
+        let mut mine = entry(10, ME, name("meins"), true);
+        mine.may_resolve = true;
+        let entries = [mine, entry(11, KIM, name("Kims"), true)];
+        let open = Snapshot::new(me(true), entries.clone(), []);
+        assert!(!open.is_field_waiting(OBJECT, &name_field));
+        let decision = decide(&open, &open_choices(&open, &Answer::KeepUser(KIM)))
+            .unwrap()
+            .remove(0);
+        let decision = DecisionEntry {
+            decision,
+            confirmed: false,
+            state: SyncState::default(),
+            signature: None,
+            may_resolve: false,
+            receipt: None,
+        };
+        let decided = Snapshot::new(me(true), entries, [decision]);
+        assert!(decided.is_field_waiting(OBJECT, &name_field));
     }
 
     #[test]
