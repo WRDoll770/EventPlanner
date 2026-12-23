@@ -8,7 +8,7 @@ use calcard::{
     },
 };
 use chrono::NaiveDate;
-use ep_calendar::{Event, EventError, Project, write_calendar};
+use ep_calendar::{Event, EventError, Project, write_calendar, write_subscription};
 use ep_core::{Id, WallTime};
 use proptest::prelude::*;
 
@@ -117,6 +117,31 @@ fn whole_file_looks_as_expected() {
     ]
     .join("\r\n");
     assert_eq!(write(&project()), expected);
+}
+
+#[test]
+fn subscription_adds_only_name_and_interval() {
+    let event = Event::new(&project()).unwrap();
+    let text = write_subscription("Ton, Licht", [&event]);
+    let added = [
+        "NAME:Ton\\, Licht",
+        "X-WR-CALNAME:Ton\\, Licht",
+        "REFRESH-INTERVAL;VALUE=DURATION:PT1H",
+        "X-PUBLISHED-TTL:PT1H",
+        "BEGIN:VEVENT",
+    ];
+    assert!(text.contains(&added.join("\r\n")), "{text}");
+    let without: String = text
+        .split_inclusive("\r\n")
+        .filter(|line| !added[..4].contains(&line.trim_end()))
+        .collect();
+    assert_eq!(without, write(&project()));
+
+    let Entry::ICalendar(calendar) = Parser::new(&text).entry() else {
+        panic!("Kein gültiger Kalender: {text}");
+    };
+    assert_eq!(events(&calendar).len(), 1);
+    assert_eq!(calendar.components[0].entries.len(), 6);
 }
 
 #[test]

@@ -874,16 +874,23 @@ async fn accept_one(
         Entry::Change(change) => contents_of(change),
         Entry::Decision(_) => Vec::new(),
     };
-    let mut content = ContentOrigin::Unknown;
+    let mut content = None;
     for one in contents {
-        content = content_origin(connection, entry.author(), one).await?;
-        // Fehlt ein Anhang, fehlt die ganze Nachricht.
-        if content != ContentOrigin::Own {
-            break;
+        match content_origin(connection, entry.author(), one).await? {
+            ContentOrigin::Own => {
+                content.get_or_insert(ContentOrigin::Own);
+            }
+            // Dafür ist zusätzlich ein Recht nötig.
+            model @ ContentOrigin::Model(_) => content = Some(model),
+            // Fehlt ein Anhang, fehlt die ganze Nachricht.
+            missing => {
+                content = Some(missing);
+                break;
+            }
         }
     }
     let known = Known {
-        content,
+        content: content.unwrap_or_default(),
         // Dafür müsste die Datenbank warten, bis die Datei gelesen ist. Der Aufrufer
         // prüft das vorher.
         is_genuine_gdtf: false,

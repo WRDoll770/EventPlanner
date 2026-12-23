@@ -4,7 +4,7 @@ use ep_core::{Area, GdtfFile, GdtfFixture, GdtfMode, History, Id, Permission, Pr
 use leptos::prelude::*;
 
 use crate::{
-    files::{Download, DownloadHint, Picker, UploadList, is_waiting},
+    files::{Download, DownloadHint, Picker, UploadList, is_field_at_server},
     format::{count, file_size},
     labels::{person_name, time_text},
     rights::{RightsHint, may},
@@ -217,7 +217,7 @@ fn VersionRow(
     let size = file_size(file.content.size);
     let (author, added) = (file.author, time_text(file.added.time()));
     let added = move || format!("{added}, {}", person_name(&state.account.read(), author));
-    let is_waiting = is_waiting(object, GdtfFile::field());
+    let is_ready = is_field_at_server(object, GdtfFile::field());
     let is_online = Memo::new(move |_| session.connection.get() == Connection::Online);
     let (may_delete, may_download) = (may(Permission::DeleteGdtf), may(Permission::DownloadFiles));
     let download_name = file.download_name().as_str().to_owned();
@@ -229,16 +229,17 @@ fn VersionRow(
                 <span>{size}</span>
                 <span>{added}</span>
                 {is_newest.then(|| view! { <span class="badge calm">"Neueste Fassung"</span> })}
-                <Show when=move || is_online.get() && may_download.get() && is_waiting.get()>
+                <Show when=move || is_online.get() && may_download.get() && !is_ready.get()>
                     <span>"Herunterladen geht, sobald der Server die Datei geprüft hat."</span>
                 </Show>
             </div>
             <div class="row-actions">
                 <Download
-                    object
-                    label=format!("Herunterladen: {full_name}")
+                    file=object
+                    version=None
                     name=download_name
-                    is_ready=Memo::new(move |_| is_online.get() && !is_waiting.get())
+                    label=full_name
+                    is_ready
                 />
                 <Show when=move || may_delete.get()>
                     <button

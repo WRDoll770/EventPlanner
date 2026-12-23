@@ -18,10 +18,10 @@ use ep_core::{
 use ep_sync::temp_share::{
     DownloadResult, Link, OfferedFile, PartHeader, ReadProblem, Refusal, ServerMessage, limits,
 };
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::auth::{SignedIn, now};
+use crate::{Owner, now};
 
 /// Nachrichten an ein Originalgerät. Ihre Zahl begrenzen die Downloads, die es
 /// gleichzeitig geben darf.
@@ -31,22 +31,30 @@ pub type ToDevice = mpsc::UnboundedSender<ServerMessage>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ConnectionId(u64);
 
-#[derive(Default)]
-pub struct Relay {
-    state: Mutex<State>,
-    /// Meldet nur, dass sich etwas geändert hat. Die Adresse steht im Speicher.
-    local_address: watch::Sender<()>,
+pub struct Relay<O> {
+    state: Mutex<State<O>>,
 }
 
-#[derive(Default)]
-struct State {
-    shares: HashMap<Link, Share>,
+impl<O> Default for Relay<O> {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(State {
+                shares: HashMap::new(),
+                requests: HashMap::new(),
+                last_number: 0,
+            }),
+        }
+    }
+}
+
+struct State<O> {
+    shares: HashMap<Link, Share<O>>,
     requests: HashMap<u64, Request>,
     last_number: u64,
 }
 
-struct Share {
-    owner: Arc<SignedIn>,
+struct Share<O> {
+    owner: Arc<O>,
     files: Vec<SharedFile>,
     rules: Arc<Mutex<TempShare>>,
     password: Option<PasswordGate>,
@@ -54,6 +62,8 @@ struct Share {
     /// `None`, solange das Gerät getrennt ist.
     device: Option<ToDevice>,
     downloads: usize,
+    /// Alle Tempshares eines Kontos teilen sich diese Plätze.
+    previews: Arc<Semaphore>,
     ended: CancellationToken,
 }
 
@@ -125,7 +135,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-impl State {
+impl<O: Owner> State<O> {
     fn next_number(&mut self) -> u64 {
         self.last_number += 1;
         self.last_number
@@ -142,7 +152,7 @@ impl State {
         self.requests.retain(|_, request| request.link != link);
     }
 
-    fn end_all(&mut self, is_affected: impl Fn(&Share) -> bool) {
+    fn end_all(&mut self, is_affected: impl Fn(&Share<O>) -> bool) {
         let affected: Vec<_> = self
             .shares
             .iter()
@@ -154,15 +164,15 @@ impl State {
         }
     }
 
-    fn of_account(&self, owner: &SignedIn) -> impl Iterator<Item = &Share> {
-        let account = owner.person.account().id();
+    fn of_account(&self, owner: &O) -> impl Iterator<Item = &Share<O>> {
+        let account = owner.account();
         self.shares
             .values()
             .filter(move |share| share.belongs_to(account))
     }
 }
 
-impl Share {
+impl<O: Owner> Share<O> {
     fn tell(&self, message: ServerMessage) {
         // Ist das Gerät gerade weg, räumt dessen Verbindung hinter sich auf.
         if let Some(device) = &self.device {
@@ -171,7 +181,7 @@ impl Share {
     }
 
     fn belongs_to(&self, account: Id) -> bool {
-        self.owner.person.account().id() == account
+        self.owner.account() == account
     }
 
     fn remaining(&self, now: WallTime) -> u64 {
@@ -181,23 +191,15 @@ impl Share {
 }
 
 /// Ein Originalgerät, das gerade verbunden ist.
-pub struct Device {
+pub struct Device<O> {
     pub connection: ConnectionId,
-    pub owner: Arc<SignedIn>,
+    pub owner: Arc<O>,
     pub sender: ToDevice,
 }
 
-impl Relay {
-    fn state(&self) -> MutexGuard<'_, State> {
+impl<O: Owner> Relay<O> {
+    fn state(&self) -> MutexGuard<'_, State<O>> {
         lock(&self.state)
-    }
-
-    pub fn local_address_changed(&self) {
-        self.local_address.send_replace(());
-    }
-
-    pub fn watch_local_address(&self) -> watch::Receiver<()> {
-        self.local_address.subscribe()
     }
 
     pub fn new_connection(&self) -> ConnectionId {
@@ -210,7 +212,7 @@ impl Relay {
     /// `None`, wenn er ihn nicht kennt.
     pub fn resume(
         &self,
-        device: &Device,
+        device: &Device<O>,
         link: Link,
         files: &[OfferedFile],
     ) -> Option<Result<u64, Refusal>> {
@@ -221,7 +223,7 @@ impl Relay {
             .iter()
             .map(|file| &file.name)
             .eq(files.iter().map(|file| &file.name));
-        if !share.belongs_to(device.owner.person.account().id()) || !has_same_names {
+        if !share.belongs_to(device.owner.account()) || !has_same_names {
             return Some(Err(Refusal::BadOffer));
         }
         share.owner = Arc::clone(&device.owner);
@@ -240,19 +242,21 @@ impl Relay {
     /// Legt einen neuen Tempshare an und liefert die restlichen Millisekunden.
     pub fn insert(
         &self,
-        device: &Device,
+        device: &Device<O>,
         link: Link,
         files: Vec<OfferedFile>,
         password: Option<PasswordGate>,
-        duration: Duration,
+        rules: TempShare,
     ) -> Result<u64, Refusal> {
-        let now = now();
-        let rules = TempShare::new(device.owner.person, now, duration, password.is_some())
-            .map_err(|_| Refusal::NotAllowed)?;
         let mut state = self.state();
         if state.of_account(&device.owner).count() >= limits::SHARES {
             return Err(Refusal::TooMany);
         }
+        let previews = state.of_account(&device.owner).next();
+        let previews = previews.map_or_else(
+            || Arc::new(Semaphore::new(limits::PREVIEWS)),
+            |share| Arc::clone(&share.previews),
+        );
         let Entry::Vacant(place) = state.shares.entry(link) else {
             // Dasselbe Gerät hat ihn gleichzeitig über zwei Verbindungen gemeldet.
             return Err(Refusal::BadOffer);
@@ -272,9 +276,10 @@ impl Relay {
             connection: device.connection,
             device: Some(device.sender.clone()),
             downloads: 0,
+            previews,
             ended: CancellationToken::new(),
         });
-        Ok(share.remaining(now))
+        Ok(share.remaining(now()))
     }
 
     pub fn extend(&self, person: Person, link: Link, duration: Duration) -> Result<u64, Refusal> {
@@ -294,11 +299,64 @@ impl Relay {
         Ok(share.remaining(now))
     }
 
+    /// Wie [`Self::extend`], wenn der Aufrufer das Recht von `account` schon geprüft
+    /// hat.
+    pub fn extend_approved(
+        &self,
+        account: Id,
+        link: Link,
+        duration: Duration,
+    ) -> Result<u64, Refusal> {
+        let state = self.state();
+        let share = state.shares.get(&link);
+        let share = share
+            .filter(|share| share.belongs_to(account))
+            .ok_or(Refusal::NotFound)?;
+        let now = now();
+        lock(&share.rules)
+            .extend_approved(now, duration)
+            .map_err(|_| Refusal::NotFound)?;
+        Ok(share.remaining(now))
+    }
+
+    /// Bis wann sich hier noch etwas laden lässt. `None`, wenn niemand etwas teilt.
+    pub fn open_until(&self) -> Option<WallTime> {
+        let state = self.state();
+        let shares = state.shares.values();
+        shares.map(|share| lock(&share.rules).expires_at()).max()
+    }
+
+    /// Lädt gerade jemand?
+    pub fn is_loading(&self) -> bool {
+        self.state()
+            .shares
+            .values()
+            .any(|share| share.downloads > 0)
+    }
+
+    /// Übernimmt das Ende, das ein anderer Server genannt hat, siehe
+    /// [`TempShare::approved`]. `false`, wenn es den Tempshare hier nicht gibt.
+    pub fn set_expiry(&self, link: Link, expires_at: WallTime) -> bool {
+        let state = self.state();
+        let share = state.shares.get(&link);
+        share.is_some_and(|share| lock(&share.rules).set_expiry(expires_at).is_ok())
+    }
+
+    /// Alle Tempshares eines Kontos, auch abgelaufene.
+    pub fn links(&self, account: Id) -> Vec<Link> {
+        let state = self.state();
+        let shares = state.shares.iter();
+        shares
+            .filter(|(_, share)| share.belongs_to(account))
+            .map(|(link, _)| *link)
+            .collect()
+    }
+
     /// Beendet einen Tempshare auf Wunsch des Absenders. Fremde bleiben, wie sie
     /// sind.
     pub fn end(&self, account: Id, link: Link) {
         let mut state = self.state();
-        let is_own = |share: &Share| share.belongs_to(account);
+        let is_own = |share: &Share<O>| share.belongs_to(account);
         if state.shares.get(&link).is_some_and(is_own) {
             state.end(link);
         }
@@ -319,7 +377,7 @@ impl Relay {
     }
 
     /// Alle, die gerade etwas teilen, je Verbindung einmal.
-    pub fn owners(&self) -> HashMap<ConnectionId, Arc<SignedIn>> {
+    pub fn owners(&self) -> HashMap<ConnectionId, Arc<O>> {
         let state = self.state();
         let owners = state.shares.values();
         owners
@@ -364,7 +422,7 @@ impl Relay {
         let share = state.shares.get(&link)?;
         let rules = lock(&share.rules);
         (rules.state(now()) == TempShareState::Active).then(|| Overview {
-            sender: share.owner.name.as_str().to_owned(),
+            sender: share.owner.name().to_owned(),
             files: share.files.clone(),
             needs_password: rules.needs_password(),
         })
@@ -400,13 +458,24 @@ impl Relay {
         }
     }
 
-    /// Prüft, ob gerade ein Download beginnen darf, und hält einen Platz frei.
+    /// Die Plätze für Vorschauen, oder `None`, wenn es den Link nicht gibt.
+    pub fn previews(&self, link: Link) -> Option<Arc<Semaphore>> {
+        let state = self.state();
+        state
+            .shares
+            .get(&link)
+            .map(|share| Arc::clone(&share.previews))
+    }
+
+    /// Prüft, ob gerade ein Download beginnen darf, und hält einen Platz frei. Eine
+    /// Vorschau bringt ihren Platz aus [`Self::previews`] mit.
     pub fn reserve(
         self: &Arc<Self>,
         link: Link,
         file: usize,
         password: PasswordCheck,
-    ) -> Result<Slot, NotAvailable> {
+        preview: Option<OwnedSemaphorePermit>,
+    ) -> Result<Slot<O>, NotAvailable> {
         let mut state = self.state();
         let share = state.shares.get(&link).ok_or(NotAvailable::NotFound)?;
         let stamp = share.files.get(file).map(|file| file.stamp);
@@ -421,17 +490,20 @@ impl Relay {
             .of_account(&share.owner)
             .map(|share| share.downloads)
             .sum();
-        if running >= limits::DOWNLOADS {
+        if preview.is_none() && running >= limits::DOWNLOADS {
             return Err(NotAvailable::TooManyDownloads);
         }
         let number = state.next_number();
         let share = state.shares.get_mut(&link).ok_or(NotAvailable::NotFound)?;
-        share.downloads += 1;
+        if preview.is_none() {
+            share.downloads += 1;
+        }
         Ok(Slot {
             relay: Arc::clone(self),
             link,
             file,
             number,
+            preview,
             rules: Arc::clone(&share.rules),
             ended: share.ended.clone(),
             has_started: false,
@@ -454,11 +526,13 @@ impl PasswordGate {
 
 /// Ein laufender Download. Beim Verschwinden wird sein Platz wieder frei, und das
 /// Gerät erfährt, wie es ausging.
-pub struct Slot {
-    relay: Arc<Relay>,
+pub struct Slot<O: Owner> {
+    relay: Arc<Relay<O>>,
     link: Link,
     file: usize,
     number: u64,
+    /// Ohne den Platz einer Vorschau ist es ein Download.
+    preview: Option<OwnedSemaphorePermit>,
     rules: Arc<Mutex<TempShare>>,
     ended: CancellationToken,
     has_started: bool,
@@ -466,7 +540,7 @@ pub struct Slot {
     result: DownloadResult,
 }
 
-impl Slot {
+impl<O: Owner> Slot<O> {
     pub fn start(
         &self,
         password: PasswordCheck,
@@ -483,8 +557,16 @@ impl Slot {
             })
     }
 
-    /// Meldet dem Gerät, dass jemand lädt.
+    pub const fn is_preview(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    /// Meldet dem Gerät, dass jemand lädt. Von Vorschauen erfährt es nichts, sonst
+    /// sähe jeder Blick auf die Seite wie ein Download aus.
     pub fn announce(&mut self, range: ByteRange) {
+        if self.is_preview() {
+            return;
+        }
         self.has_started = true;
         self.tell(ServerMessage::DownloadStarted {
             download: self.number,
@@ -509,6 +591,9 @@ impl Slot {
     }
 
     pub fn report_progress(&self, position: u64) {
+        if !self.has_started {
+            return;
+        }
         self.tell(ServerMessage::DownloadProgress {
             download: self.number,
             position,
@@ -525,7 +610,7 @@ impl Slot {
 
     /// Fordert ein Stück an. Ist das Gerät gerade weg, bekommt es die Anforderung,
     /// sobald es sich wieder meldet.
-    pub fn request(&self, chunk: Chunk) -> Pending {
+    pub fn request(&self, chunk: Chunk) -> Pending<O> {
         let (answer, waiting) = oneshot::channel();
         let mut state = self.relay.state();
         let number = state.next_number();
@@ -554,7 +639,7 @@ impl Slot {
     }
 }
 
-impl Drop for Slot {
+impl<O: Owner> Drop for Slot<O> {
     fn drop(&mut self) {
         let mut state = self.relay.state();
         // Unter demselben Link kann es inzwischen einen neuen Tempshare geben.
@@ -562,7 +647,9 @@ impl Drop for Slot {
         let Some(share) = share.filter(|share| Arc::ptr_eq(&share.rules, &self.rules)) else {
             return;
         };
-        share.downloads -= 1;
+        if !self.is_preview() {
+            share.downloads -= 1;
+        }
         if self.has_started {
             share.tell(ServerMessage::DownloadEnded {
                 download: self.number,
@@ -573,20 +660,20 @@ impl Drop for Slot {
 }
 
 /// Eine Anforderung, auf deren Antwort jemand wartet.
-pub struct Pending {
-    relay: Arc<Relay>,
+pub struct Pending<O: Owner> {
+    relay: Arc<Relay<O>>,
     number: u64,
     answer: oneshot::Receiver<Part>,
 }
 
-impl Pending {
+impl<O: Owner> Pending<O> {
     /// `None`, wenn der Tempshare inzwischen beendet ist.
     pub async fn part(&mut self) -> Option<Part> {
         (&mut self.answer).await.ok()
     }
 }
 
-impl Drop for Pending {
+impl<O: Owner> Drop for Pending<O> {
     fn drop(&mut self) {
         self.relay.state().requests.remove(&self.number);
     }

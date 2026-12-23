@@ -1,17 +1,21 @@
 //! Anfragen an den Hauptserver.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use ep_core::{AttachmentPurpose, GdtfFile, Id, ObjectRef};
+use ep_core::{ContentPurpose, GdtfFile, Id, ObjectRef};
 use ep_json::{Absence, ServerAnswer, ServerRequest};
 use reqwest::{
-    Client, Method, RequestBuilder, Response, StatusCode, Url,
+    Client, ClientBuilder, Method, RequestBuilder, Response, StatusCode, Url,
     header::{CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, SET_COOKIE},
     redirect::Policy,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 
-use crate::{AppError, saved::SavedAccount};
+use crate::{
+    AppError,
+    detour::{CurrentWay, Proxy},
+    saved::SavedAccount,
+};
 
 /// So lange darf eine Antwort dauern. Die Anmeldung rechnet absichtlich langsam.
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -28,8 +32,21 @@ const LARGEST_ANSWER: usize = 16 * 1024 * 1024;
 /// So nennt der Server das Cookie der Sitzung.
 const SESSION_COOKIE: &str = "__Host-ep_session";
 
-#[derive(Clone, Debug)]
-pub struct Http(Client);
+#[derive(Clone)]
+pub struct Http {
+    direct: Client,
+    /// Fehlt, wenn dieser Rechner den Proxy dafür nicht zulässt. Dann bleibt nur der
+    /// direkte Weg.
+    detour: Option<Detour>,
+}
+
+#[derive(Clone)]
+struct Detour {
+    client: Client,
+    way: CurrentWay,
+    /// Läuft, solange es jemanden gibt, der ihn braucht.
+    _proxy: Arc<Proxy>,
+}
 
 pub struct Reply {
     pub answer: ServerAnswer,
@@ -60,17 +77,36 @@ struct PersonInfo {
 }
 
 impl Http {
-    pub fn new() -> Result<Self, AppError> {
-        let client = Client::builder()
-            .timeout(TIMEOUT)
-            .read_timeout(SILENCE)
-            // Sonst ginge das Cookie womöglich an einen fremden Server.
-            .redirect(Policy::none())
-            // Auch der Abgleich verbindet sich immer direkt.
-            .no_proxy()
-            .build()
-            .map_err(AppError::Http)?;
-        Ok(Self(client))
+    /// Fragt über den festgelegten PC, sobald `way` das zulässt.
+    pub async fn new(way: CurrentWay) -> Result<Self, AppError> {
+        let direct = client().build().map_err(AppError::Http)?;
+        let detour = match Proxy::start(way.clone()).await {
+            Ok(proxy) => {
+                let secret = HeaderValue::from_str(proxy.secret()).expect("nur einfache Zeichen");
+                let through = reqwest::Proxy::https(proxy.url())
+                    .map_err(AppError::Http)?
+                    .custom_http_auth(secret);
+                // Offene Verbindungen gelten nur für ihren Weg. Darum gibt es zwei.
+                let client = client().proxy(through).build().map_err(AppError::Http)?;
+                Some(Detour {
+                    client,
+                    way,
+                    _proxy: Arc::new(proxy),
+                })
+            }
+            Err(_) => None,
+        };
+        Ok(Self { direct, detour })
+    }
+
+    /// Unverschlüsselt geht nichts über ein anderes Gerät.
+    fn client(&self, url: &Url) -> &Client {
+        match &self.detour {
+            Some(detour) if url.scheme() == "https" && detour.way.detour().is_some() => {
+                &detour.client
+            }
+            _ => &self.direct,
+        }
     }
 
     pub async fn send(
@@ -87,7 +123,7 @@ impl Http {
             "DELETE" => Method::DELETE,
             _ => return Err(AppError::InvalidRequest),
         };
-        let mut sending = with_session(self.0.request(method, url), session)?;
+        let mut sending = with_session(self.client(&url).request(method, url), session)?;
         if let Some(body) = request.body {
             sending = sending.header(CONTENT_TYPE, "application/json").body(body);
         }
@@ -103,7 +139,7 @@ impl Http {
         bytes: Vec<u8>,
     ) -> Result<ServerAnswer, AppError> {
         let url = api_url(server, path).ok_or(AppError::InvalidRequest)?;
-        let sending = with_session(self.0.put(url), Some(session))?
+        let sending = with_session(self.client(&url).put(url), Some(session))?
             .header(CONTENT_TYPE, "application/octet-stream")
             .timeout(TRANSFER_TIMEOUT)
             .body(bytes);
@@ -117,32 +153,40 @@ impl Http {
         session: &str,
         message: Id,
         number: usize,
-        purpose: AttachmentPurpose,
+        purpose: ContentPurpose,
     ) -> Result<Response, AppError> {
-        let show = purpose == AttachmentPurpose::Show;
+        let show = purpose == ContentPurpose::Show;
         let path = format!("api/chat/content?message={message}&attachment={number}&show={show}");
         self.content(server, session, &path).await
     }
 
-    /// Beginnt, eine Datei aus einem Projekt oder der GDTF-Ablage zu laden.
+    /// Beginnt, eine Datei aus einem Projekt oder der GDTF-Ablage zu laden. Ohne
+    /// `version` ist es die Fassung, die gerade gilt. In der Ablage gibt es nur eine.
     pub async fn file(
         &self,
         server: &str,
         session: &str,
         file: ObjectRef,
+        version: Option<Id>,
+        purpose: ContentPurpose,
     ) -> Result<Response, AppError> {
         let ObjectRef { project, object } = file;
         let path = if GdtfFile::is_in_library(file) {
             format!("api/gdtf/content?file={object}")
         } else {
-            format!("api/files/content?project={project}&entry={object}")
+            let show = purpose == ContentPurpose::Show;
+            let path = format!("api/files/content?project={project}&entry={object}&show={show}");
+            match version {
+                Some(version) => format!("{path}&version={version}"),
+                None => path,
+            }
         };
         self.content(server, session, &path).await
     }
 
     async fn content(&self, server: &str, session: &str, path: &str) -> Result<Response, AppError> {
         let url = api_url(server, path).ok_or(AppError::InvalidRequest)?;
-        let response = with_session(self.0.get(url), Some(session))?
+        let response = with_session(self.client(&url).get(url), Some(session))?
             .timeout(DOWNLOAD_TIMEOUT)
             .send()
             .await
@@ -226,6 +270,64 @@ impl Http {
         }))
     }
 
+    /// Fragt nach etwas, das es auf dem Server nicht geben muss. Ältere Server
+    /// kennen auch die Frage nicht.
+    pub async fn find<T: DeserializeOwned>(
+        &self,
+        server: &str,
+        session: &str,
+        path: &str,
+    ) -> Result<Option<T>, AppError> {
+        let request = ServerRequest {
+            method: "GET".to_owned(),
+            path: path.to_owned(),
+            body: None,
+        };
+        let answer = self.send(server, Some(session), request).await?.answer;
+        match answer.status {
+            204 | 404 => Ok(None),
+            _ => parse(answer).map(Some),
+        }
+    }
+
+    /// Lädt genau `size` Bytes in den Speicher.
+    pub async fn download(
+        &self,
+        server: &str,
+        session: &str,
+        path: &str,
+        size: u64,
+    ) -> Result<Vec<u8>, AppError> {
+        let url = api_url(server, path).ok_or(AppError::InvalidRequest)?;
+        let mut response = with_session(self.client(&url).get(url), Some(session))?
+            .timeout(DOWNLOAD_TIMEOUT)
+            .send()
+            .await
+            .map_err(AppError::Http)?;
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::UNAUTHORIZED => return Err(AppError::NotSignedIn),
+            // Der Server bietet inzwischen vielleicht einen neueren Stand an.
+            _ => return Err(AppError::IncompletePackage),
+        }
+        let size = usize::try_from(size).map_err(|_| AppError::IncompletePackage)?;
+        let mut content = Vec::new();
+        while let Some(part) = response
+            .chunk()
+            .await
+            .map_err(|_| AppError::IncompletePackage)?
+        {
+            content.extend_from_slice(&part);
+            if content.len() > size {
+                return Err(AppError::IncompletePackage);
+            }
+        }
+        if content.len() < size {
+            return Err(AppError::IncompletePackage);
+        }
+        Ok(content)
+    }
+
     async fn get<T: DeserializeOwned>(
         &self,
         server: &str,
@@ -247,15 +349,29 @@ impl Http {
         session: Option<&str>,
         request: ServerRequest,
     ) -> Result<T, AppError> {
-        let answer = self.send(server, session, request).await?.answer;
-        match (StatusCode::from_u16(answer.status), answer.body) {
-            (Ok(StatusCode::OK), Some(body)) => {
-                serde_json::from_str(&body).map_err(|_| AppError::NoPlanner)
-            }
-            (Ok(StatusCode::UNAUTHORIZED), _) => Err(AppError::NotSignedIn),
-            (Ok(status), _) if status.is_server_error() => Err(AppError::ServerFailed),
-            _ => Err(AppError::NoPlanner),
+        parse(self.send(server, session, request).await?.answer)
+    }
+}
+
+fn client() -> ClientBuilder {
+    Client::builder()
+        .timeout(TIMEOUT)
+        .read_timeout(SILENCE)
+        // Sonst ginge das Cookie womöglich an einen fremden Server.
+        .redirect(Policy::none())
+        // Auch der Abgleich nimmt nie den Proxy des Systems.
+        .no_proxy()
+}
+
+/// Liest, was der Server geantwortet hat.
+fn parse<T: DeserializeOwned>(answer: ServerAnswer) -> Result<T, AppError> {
+    match (StatusCode::from_u16(answer.status), answer.body) {
+        (Ok(StatusCode::OK), Some(body)) => {
+            serde_json::from_str(&body).map_err(|_| AppError::NoPlanner)
         }
+        (Ok(StatusCode::UNAUTHORIZED), _) => Err(AppError::NotSignedIn),
+        (Ok(status), _) if status.is_server_error() => Err(AppError::ServerFailed),
+        _ => Err(AppError::NoPlanner),
     }
 }
 
@@ -295,7 +411,7 @@ async fn read(request: RequestBuilder) -> Result<Reply, AppError> {
         .headers()
         .get(CONTENT_TYPE)
         .is_some_and(|kind| kind.as_bytes().starts_with(b"application/json"));
-    let content = read_content(response).await?;
+    let content = read_content(response, LARGEST_ANSWER).await?;
     let body = if is_json {
         Some(String::from_utf8(content).map_err(|_| AppError::NoPlanner)?)
     } else {
@@ -307,11 +423,11 @@ async fn read(request: RequestBuilder) -> Result<Reply, AppError> {
     })
 }
 
-/// Der ganze Inhalt, höchstens [`LARGEST_ANSWER`].
-pub async fn read_content(mut response: Response) -> Result<Vec<u8>, AppError> {
+/// Der ganze Inhalt, höchstens `limit` Bytes.
+pub async fn read_content(mut response: Response, limit: usize) -> Result<Vec<u8>, AppError> {
     let mut content = Vec::new();
     while let Some(part) = response.chunk().await.map_err(AppError::Http)? {
-        if content.len() + part.len() > LARGEST_ANSWER {
+        if content.len() + part.len() > limit {
             return Err(AppError::NoPlanner);
         }
         content.extend_from_slice(&part);

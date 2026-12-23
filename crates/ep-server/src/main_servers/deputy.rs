@@ -105,6 +105,11 @@ impl Deputy {
         self.order(Command::Promote, actor).await
     }
 
+    /// Für Anfragen an den anderen Hauptserver. Folgt keiner Weiterleitung.
+    pub fn http(&self) -> &reqwest::Client {
+        self.forwarder.http()
+    }
+
     async fn order(&self, command: Command, actor: Person) -> Result<(), ApiError> {
         let (answer, answered) = oneshot::channel();
         let order = Order {
@@ -396,6 +401,7 @@ impl Worker {
             auth: Arc::new(Auth::new(SetupCode::generate(), oidc)),
             sync: Arc::new(SyncState::new()),
             temp_shares: Arc::default(),
+            push: Arc::new(self.state.push.fresh()),
             gate: Arc::new(Gate::open()),
             provisional_after: Some(start),
             store,

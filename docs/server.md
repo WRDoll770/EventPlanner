@@ -36,11 +36,13 @@ docker build --build-arg EP_COMMIT=$(git rev-parse HEAD) --tag event-planner-ser
 
 Der Server nennt Version und Commit bei jedem Start im Protokoll. App und Website zeigen unten in der Seitenleiste ihre eigene Version. Ein Klick darauf zeigt daneben die Version des verbundenen Servers und kopiert beides für Fehlerberichte.
 
+Damit sich auch die Desktop-Apps von diesem Server aktualisieren, brauchst du ihre Pakete, siehe [APP-UPDATES.md](APP-UPDATES.md).
+
 Der Server nennt seine Version nur Angemeldeten. Die Dateien der Website kann aber jeder laden, der die Adresse erreicht, und in ihnen steht der Commit der Website.
 
 ## Einrichten
 
-Soll der Server nur die Kopie eines anderen werden, richte ihn nicht ein und lies [ZWEITER-SERVER.md](ZWEITER-SERVER.md).
+Soll der Server der zweite zu einem vorhandenen werden, wähl auf der Seite „Server einrichten“ stattdessen „Als zweiten Server verwenden“, siehe [ZWEITER-SERVER.md](ZWEITER-SERVER.md#verbinden).
 
 Beim ersten Start legst du den einen lokalen Admin an. Dafür brauchst du den Einmalcode aus dem Protokoll. So kann niemand Fremdes einen frisch gestarteten Server übernehmen.
 
@@ -69,6 +71,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `POST /api/session/handover/accept` | `code` | alle | löst ihn einmal und höchstens 60 Sekunden lang ein und setzt das Cookie derselben Sitzung |
 | `PUT /api/password` | `current_password`, `new_password` | Angemeldete | ändert das eigene Passwort und meldet alle anderen Geräte ab |
 | `GET /api/version` | | Angemeldete | zeigt Version und Commit des Servers (`version`, `commit`). `commit` ist `null`, wenn er beim Bauen nicht bekannt war |
+| `GET /api/app-update` | | Angemeldete | zeigt das [Update der Desktop-App](APP-UPDATES.md), das der Server anbietet |
 | `GET /api/people` | | Angemeldete | zeigt Kennung und Namen aller Konten und ob sie gesperrt (`is_blocked`) oder gelöscht (`is_deleted`) sind, aber keine Rechte |
 | `POST /api/accounts` | `name`, `password`, auf Wunsch `is_temporary` | Admin | legt ein Konto ohne Rechte an |
 | `GET /api/accounts` | | Admin | zeigt alle Konten, siehe [Nutzer verwalten](#nutzer-verwalten) |
@@ -90,13 +93,18 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `DELETE /api/files/links/<Kennung>` | | wer sie freigeben und herunterladen darf | nimmt einen Link zurück |
 | `GET /f/<Geheimnis>` | | alle mit dem Link | zeigt die Datei oder den Ordner |
 | `POST /f/<Geheimnis>` | Formular mit `password` | alle mit dem Link | prüft das Passwort und setzt dafür ein Cookie |
-| `GET /f/<Geheimnis>/<Kennung>` | auf Wunsch `Range` und `If-Range` | alle mit dem Link | lädt eine Datei oder öffnet einen Ordner darin |
-| `POST /api/files/upload` | `hash`, `size` | ein Recht, Dateien, Nachrichten oder die GDTF-Ablage zu schreiben, Admins immer | beginnt das [Hochladen](#dateien-hoch--und-herunterladen) oder sagt, wo es weitergeht |
-| `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | ein Recht, Dateien, Nachrichten oder die GDTF-Ablage zu schreiben, Admins immer | lädt den nächsten Teil hoch |
-| `GET /api/files/content` | `?project=…&entry=…` | wer die Datei sieht und „Dateien herunterladen“ hat | lädt die geltende Fassung herunter, auch in Teilen. Mit `version` ist es [eine bestimmte](#dateien-hoch--und-herunterladen) |
-| `GET /api/chat/content` | `?message=…&attachment=…`, auf Wunsch `&show=true` | wer die Nachricht lesen darf und „Dateien herunterladen“ hat | lädt eine Datei aus dem Chat, gezählt ab 0. Mit `show` genügt es bei Bildern und Sprachnachrichten, die Nachricht lesen zu dürfen |
+| `GET /f/<Geheimnis>/<Kennung>` | auf Wunsch `?show=true`, `Range` und `If-Range` | alle mit dem Link | lädt eine Datei oder öffnet einen Ordner darin. Mit `show` [zeigt](#vorschau) der Browser die Datei |
+| `POST /api/files/upload` | `hash`, `size` | „Projekte schreiben“ oder ein Recht, Dateien, Nachrichten oder die GDTF-Ablage zu schreiben, Admins immer | beginnt das [Hochladen](#dateien-hoch--und-herunterladen) oder sagt, wo es weitergeht |
+| `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | „Projekte schreiben“ oder ein Recht, Dateien, Nachrichten oder die GDTF-Ablage zu schreiben, Admins immer | lädt den nächsten Teil hoch |
+| `GET /api/files/content` | `?project=…&entry=…`, auf Wunsch `&show=true` | wer die Datei sieht und „Dateien herunterladen“ hat | lädt die geltende Fassung herunter, auch in Teilen. Mit `version` ist es [eine bestimmte](#dateien-hoch--und-herunterladen). Mit `show` genügt es bei Bildern, Videos, Tonaufnahmen, PDF und Texten, die Datei zu sehen |
+| `GET /api/chat/content` | `?message=…&attachment=…`, auf Wunsch `&show=true` | wer die Nachricht lesen darf und „Dateien herunterladen“ hat | lädt eine Datei aus dem Chat, gezählt ab 0. Mit `show` genügt es bei Bildern, Videos und Tonaufnahmen, die Nachricht lesen zu dürfen |
+| `GET /api/models/content` | `?project=…&hash=…` | „Projekte lesen“ | lädt das [3D-Modell](#dateien-hoch--und-herunterladen) eines Projekts, auch in Teilen |
 | `GET /api/gdtf/content` | `?file=…` | wer „GDTF-Ablage lesen“ und „Dateien herunterladen“ hat | lädt eine Datei der [GDTF-Ablage](ARCHITEKTUR.md#gdtf-ablage) herunter, auch in Teilen |
 | `PUT /api/chat/state` | auf Wunsch `known` und `state` mit `read` und `muted` | Angemeldete, nur für sich selbst | gleicht zwischen den eigenen Geräten ab, was gelesen und was stumm ist. Mit `state` ergänzt das Gerät eigene Angaben, `known` ist die Version, die es schon hat |
+| `GET /api/push` | | Angemeldete | zeigt für den eigenen Browser, ob [Benachrichtigungen bei geschlossener Website](#benachrichtigungen-bei-geschlossener-website) erlaubt (`allowed`) und eingetragen (`endpoint`) sind, dazu den öffentlichen Schlüssel (`key`) |
+| `PUT /api/push` | `endpoint` | Angemeldete | trägt den eigenen Browser mit seiner Adresse beim Push-Dienst ein |
+| `DELETE /api/push` | | Angemeldete | trägt den eigenen Browser wieder aus |
+| `PUT /api/push/allowed` | `allowed` | Admin | erlaubt es für den ganzen Server oder beendet es für alle |
 | `GET /api/backups` | | Admin | zeigt, ob es gute [Backups](backup.md) gibt und woran das letzte gescheitert ist |
 | `GET /api/backups/drive` | | Admin | zeigt, wie es um [Google Drive](backup.md#in-google-drive) steht. Das Client-Secret steht nie in der Antwort |
 | `PUT /api/backups/drive/client`, `…/plan`, `…/paused` | siehe `backup/drive/api.rs` | Admin | speichert den Zugang aus der Google Cloud, Zeiten und Anzahl oder hält das Hochladen an |
@@ -106,15 +114,20 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `POST /api/app-passwords` | `label` | Angemeldete | legt ein App-Passwort für den [Kalender](KALENDER.md) an |
 | `GET /api/app-passwords` | | Angemeldete | zeigt die eigenen App-Passwörter, aber nicht das Passwort selbst |
 | `DELETE /api/app-passwords/<Benutzername>` | | Angemeldete | widerruft ein eigenes App-Passwort |
+| `GET /api/calendar-link` | | Angemeldete | zeigt, seit wann es den eigenen [Link zum Abonnieren](KALENDER.md#über-einen-link-abonnieren) gibt, aber nicht den Link selbst |
+| `POST /api/calendar-link` | | Angemeldete | legt ihn an oder erneuert ihn und nennt ihn dieses eine Mal |
+| `DELETE /api/calendar-link` | | Angemeldete | schaltet ihn ab |
+| `GET /calendar/<Geheimnis>.ics` | | alle mit dem Link | liefert den Kalender |
 | `GET /api/temp-shares` | WebSocket, siehe [Tempshare](#tempshare) | Angemeldete mit „Kurz teilen“ | meldet ein Gerät an, das Dateien kurz weitergibt |
 | `GET /s/<Geheimnis>` | | alle mit dem Link | zeigt die geteilten Dateien |
 | `POST /s/<Geheimnis>` | Formular mit `password` | alle mit dem Link | prüft das Passwort und setzt dafür ein Cookie |
-| `GET /s/<Geheimnis>/<Nummer>` | auf Wunsch `Range` und `If-Range` | alle mit dem Link | lädt eine Datei, gezählt ab 0 |
+| `GET /s/<Geheimnis>/<Nummer>` | auf Wunsch `?show=true`, `Range` und `If-Range` | alle mit dem Link | lädt eine Datei, gezählt ab 0. Mit `show` [zeigt](#vorschau) der Browser sie |
 | `GET /api/local-address` | | Admin | zeigt die [Adresse im lokalen Netz](#adresse-im-lokalen-netz), ohne Eintrag `null` |
 | `PUT /api/local-address` | `address` | Admin | trägt sie ein oder ersetzt sie |
 | `DELETE /api/local-address` | | Admin | entfernt sie |
 | `GET /api/main-servers` | | Admin | zeigt beide Hauptserver und den Stand der Kopie, siehe [ZWEITER-SERVER.md](ZWEITER-SERVER.md) |
 | `POST /api/main-servers/second` | `address`, `code`, `own_address` | Admin | verbindet einen neuen Server als Server 2 |
+| `POST /api/main-servers/requests`, auch `/accept` und `/decline`, `POST /api/setup/second` | | siehe dort | ein neuer Server [bittet darum, Server 2 zu werden](ZWEITER-SERVER.md#verbinden) |
 | `DELETE /api/main-servers/second` | | Admin, auf Server 1 | [trennt Server 2](ZWEITER-SERVER.md#trennen) |
 | `POST /api/main-servers/second/reconnect` | `address` | Admin | findet Server 2 [nach einem alten Backup](ZWEITER-SERVER.md#nach-einem-backup-aus-der-zeit-vor-dem-verbinden) wieder |
 | `POST /api/main-servers/swap` | | Admin, auf Server 1 | [tauscht die Rollen](ZWEITER-SERVER.md#rollen-ändern) |
@@ -127,6 +140,25 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 - Das Cookie überträgt der Browser nur verschlüsselt oder an `localhost`. Von anderen Geräten aus geht die Anmeldung im Browser deshalb nur über HTTPS.
 - Keine Adresse macht ein Konto zum Admin.
 - Solange Server 2 für Server 1 [einspringt](ZWEITER-SERVER.md#weiterleiten-und-einspringen), geht dort alles, was nur liest, dazu Anmelden, Abmelden, Abgleichen und Sperren. Der Rest antwortet mit `503`.
+
+### Benachrichtigungen bei geschlossener Website
+
+Wer es auf der Seite „Chat“ einschaltet, erfährt auch bei geschlossener Website von neuen Nachrichten. Ein geschlossener Browser ist nur über den Push-Dienst seines Herstellers erreichbar. Der Server braucht dafür Verbindungen über HTTPS (Port 443) nach außen zu:
+
+| Browser | Adresse |
+| --- | --- |
+| Chrome und die meisten unter Android | `fcm.googleapis.com` |
+| Firefox | `*.push.services.mozilla.com` |
+| Safari, iPhone und iPad | `*.push.apple.com` |
+| Edge | `*.notify.windows.com` |
+
+- An andere Adressen schickt der Server nichts und nimmt sie auch nicht an. Weiterleitungen folgt er nicht.
+- Die Anfrage hat keinen Inhalt. Der Dienst erfährt, wann er welches Gerät wecken soll und von welchem Server das kommt, aber weder Text noch Namen noch Projekt. Auf dem Gerät steht „Neue Nachricht“.
+- Der Server wartet drei Sekunden. Was die Person bis dahin auf einem anderen Gerät gelesen hat, löst nichts aus, genauso wenig ein stummer Chat oder einer, den die Person nicht lesen darf.
+- Es endet mit der Anmeldung: nach dem Abmelden, Sperren oder Löschen des Kontos und wenn die Person den Event Planner 14 Tage lang nicht geöffnet hat. Kennt der Dienst ein Gerät nicht mehr, löscht der Server es.
+- Ein Admin schaltet es auf der Seite „Chat“ für den ganzen Server ab. Danach muss es jede Person selbst wieder einschalten.
+- Der Server weist sich mit einem eigenen Schlüssel aus. Er entsteht beim ersten Gebrauch, ist geheim und liegt in der Datenbank, also auch in Backups und auf Server 2. Springt Server 2 ein, schickt er weiter.
+- Ohne Internet am Server oder am Gerät geht es nicht. Dann meldet sich nur die geöffnete Website.
 
 ### Nutzer verwalten
 
@@ -167,8 +199,8 @@ Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt 19 Rechte. 
 - **Ein temporäres Passwort** (`is_temporary: true`) muss die Person nach der Anmeldung durch ein anderes ersetzen. Vorher lehnt der Server mit `403` alles ab, außer `GET /api/session`, `PUT /api/password` und dem Abmelden. Das gilt beim Anlegen und beim Zurücksetzen.
 - **Rechte gelten sofort**, auch auf Geräten, die gerade verbunden sind. Änderungen, die ein Gerät ohne Verbindung gemacht hat, prüft der Server erst beim Abgleich. Fehlt das Recht dann, lehnt er sie ab.
 - **Admins** dürfen auch ohne Einzelrechte alles. `is_admin` lässt sich nur ansehen, nicht ändern.
-- **Eine Sperre** meldet alle Geräte des Kontos ab und trennt sie sofort. Rechte und Daten bleiben erhalten. Nach dem Entsperren muss sich die Person neu anmelden. Der lokale Admin lässt sich nicht sperren. App-Passwörter für den Kalender gelten währenddessen auch nicht. Konten aus Keycloak sperrst du in Keycloak.
-- **Gelöschte Konten** werden überall abgemeldet und verlieren Anmeldung, Rechte, Dateifreigaben und App-Passwörter. Ihre Einträge bleiben, im Verlauf und im Protokoll auch der Name. Der Name ist danach wieder frei. Was ein Gerät noch nicht abgeglichen hat, nimmt der Server nicht mehr an. Rückgängig machen lässt sich das nicht. Wer sich über Keycloak anmeldet, muss auch dort gelöscht oder gesperrt werden, sonst entsteht bei der nächsten Anmeldung wieder ein Konto ohne Rechte.
+- **Eine Sperre** meldet alle Geräte des Kontos ab und trennt sie sofort. Rechte und Daten bleiben erhalten. Nach dem Entsperren muss sich die Person neu anmelden. Der lokale Admin lässt sich nicht sperren. App-Passwörter und Link für den Kalender gelten währenddessen auch nicht. Konten aus Keycloak sperrst du in Keycloak.
+- **Gelöschte Konten** werden überall abgemeldet und verlieren Anmeldung, Rechte, Dateifreigaben, App-Passwörter und den Kalender-Link. Ihre Einträge bleiben, im Verlauf und im Protokoll auch der Name. Der Name ist danach wieder frei. Was ein Gerät noch nicht abgeglichen hat, nimmt der Server nicht mehr an. Rückgängig machen lässt sich das nicht. Wer sich über Keycloak anmeldet, muss auch dort gelöscht oder gesperrt werden, sonst entsteht bei der nächsten Anmeldung wieder ein Konto ohne Rechte.
 - **Das Protokoll** zeigt die neuesten 100 Änderungen zuerst. Ältere kommen mit `?before=` und der kleinsten `number` der letzten Antwort. `changed_at` zählt Millisekunden seit 1970. Sperren stehen nicht darin.
 
 ## Dateien hoch- und herunterladen
@@ -193,19 +225,23 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 
 | Status | Bedeutung |
 | --- | --- |
-| `403` | Es fehlt jedes Recht, Dateien oder Nachrichten zu schreiben. Eins davon genügt zum Hochladen. |
+| `403` | Es fehlt jedes Recht, Projekte, Dateien oder Nachrichten zu schreiben. Eins davon genügt zum Hochladen. |
 | `409` | Der Teil passt nicht an diese Stelle, oder dieselbe Datei wird gerade schon übertragen. |
 | `413` | Die Datei oder der Teil ist zu groß. |
 | `422` | Der Teil oder die ganze Datei kam beschädigt an. Beim Teil genügt es, ihn noch einmal zu senden. |
 | `507` | Der Speicher ist voll. |
 
-**Wer darf einen Inhalt verwenden?** Wer ihn in den letzten sieben Tagen selbst hochgeladen hat oder schon in einer anderen Datei sehen darf. Die Prüfsumme allein genügt nicht. Liegt ein Inhalt schon auf dem Server, ohne dass die Person ihn sehen darf, erfährt sie das nicht und lädt ihn ganz normal hoch. Gespeichert wird er trotzdem nur einmal.
+**Wer darf einen Inhalt verwenden?** Wer ihn in den letzten sieben Tagen selbst hochgeladen hat oder schon in einer anderen Datei sehen darf. Dasselbe gilt für 3D-Modelle, die jemand einem Projekt gegeben hat. Die Prüfsumme allein genügt nicht. Liegt ein Inhalt schon auf dem Server, ohne dass die Person ihn sehen darf, erfährt sie das nicht und lädt ihn ganz normal hoch. Gespeichert wird er trotzdem nur einmal.
 
 **Herunterladen:** Der Server prüft den Zugriff bei jeder Anfrage. Mit `Range` und `If-Range` geht ein abgebrochener Download weiter. Gibt es inzwischen eine neue Fassung, beginnt er von vorn. Endet der Zugriff während einer laufenden Übertragung, läuft diese noch zu Ende. Der Browser speichert die Datei immer und zeigt sie nie an, auch keine HTML- oder SVG-Datei. Ein Skript darin hätte sonst die Rechte der angemeldeten Person.
 
+**Ansehen:** Zum Anzeigen hängt die App `&show=true` an. Dann genügt es, die Datei zu sehen, „Dateien herunterladen“ ist nicht nötig. Das gilt nur für Bilder, Videos, Tonaufnahmen, PDF und Texte, die der Event Planner selbst zeigt. Der Server prüft dafür Endung und Anfang des Inhalts, ein umbenanntes Archiv gibt er nicht heraus. Für alles andere gelten dieselben Regeln wie beim Herunterladen. Welche Endungen das sind, steht in `preview.rs` in `ep-core`. Das geht auch zusammen mit `version`.
+
 **Eine bestimmte Fassung:** Mit `&version=…` kommt die Fassung aus dieser Änderung, zum Beispiel vor einer Entscheidung über zwei Fassungen. Die Kennung der Änderung kennt die App aus dem Verlauf, siehe `FileVersion::all`. Der Dateiname nennt Person und Zeitpunkt: `Plan (Kim, 2026-12-22 15.03.09).pdf`. Mit `&zone=Europe/Berlin` steht dort die Uhrzeit dieser Zeitzone, sonst UTC mit dem Zusatz „UTC“. Das geht auch bei einer gelöschten Datei, für alle, die sie zuletzt sehen durften. „Dateien herunterladen“ ist auch hier nötig. Wer die Datei nicht sehen darf, dem antwortet der Server genauso wie bei einer Fassung, die es nicht gibt.
 
-**Anhänge im Chat:** Sie gehen genauso zum Server. Danach steht der Inhalt in der Nachricht statt in einer Datei. `GET /api/chat/content?message=…&attachment=0` liefert den ersten Anhang einer Nachricht an alle, die sie lesen und Dateien herunterladen dürfen. Zum Anzeigen hängt die App `&show=true` an. Dann genügt es bei Bildern und Sprachnachrichten, die Nachricht lesen zu dürfen. Bei einer Direktnachricht sind das nur die beiden, auch kein Admin. Ist die Nachricht gelöscht, antwortet der Server mit `404` und entfernt den Inhalt bei einer der nächsten Reinigungen.
+**Anhänge im Chat:** Sie gehen genauso zum Server. Danach steht der Inhalt in der Nachricht statt in einer Datei. `GET /api/chat/content?message=…&attachment=0` liefert den ersten Anhang einer Nachricht an alle, die sie lesen und Dateien herunterladen dürfen. Zum Anzeigen hängt die App `&show=true` an. Dann genügt es bei Bildern, Videos und Tonaufnahmen, die Nachricht lesen zu dürfen. Bei einer Direktnachricht sind das nur die beiden, auch kein Admin. Ist die Nachricht gelöscht, antwortet der Server mit `404` und entfernt den Inhalt bei einer der nächsten Reinigungen.
+
+**3D-Modelle:** Auch sie gehen genauso zum Server. Danach stehen Name, Prüfsumme und Größe am Projekt im Verlauf. `GET /api/models/content?project=…&hash=…` liefert den Inhalt an alle mit dem Recht „Projekte lesen“. Ohne dieses Recht kommt immer `403`, auch wenn es das Modell nicht gibt. Die Prüfsumme muss zu einem Modell gehören, das dieses Projekt hat oder hatte. Sonst und bei einem gelöschten Projekt antwortet der Server mit `404`. Ersetzte und entfernte Modelle bleiben erhalten, damit der Verlauf sie zurückholen kann.
 
 **Platz:** Eine einzelne Datei darf höchstens 10 GB groß sein, alle zusammen 100 GB. Beides lässt sich [einstellen](#einstellungen). Für eine angefangene Datei hält der Server sofort den ganzen Platz frei. Beim Start und alle sechs Stunden entfernt er, was sieben Tage lang niemand fortgesetzt oder verwendet hat. Frühere Fassungen bleiben erhalten.
 
@@ -233,13 +269,30 @@ Ein Link öffnet genau eine Datei oder einen Ordner, auch für Leute ohne Konto.
 - Die Antwort auf das Anlegen enthält `path`. Zusammen mit der Adresse des Servers ist das der Link. Er besteht aus 128 Bit Zufall und lässt sich nicht erraten.
 - `GET /api/files/links` nennt auch Links zu Ordnern darüber und abgelaufene. `path` und `id` stehen nur bei Links, die die fragende Person selbst zurücknehmen darf.
 - Ein Ordner zeigt immer, was gerade darin liegt, und nie etwas darüber oder daneben.
-- Name und Größe erscheinen erst nach Passwort oder Anmeldung. Geladen wird erst nach einem Klick, damit Vorschauen in Messengern nichts übertragen.
+- Name, Größe und [Vorschau](#vorschau) erscheinen erst nach Passwort oder Anmeldung.
 - Falsche, abgelaufene und zurückgenommene Links antworten alle gleich mit `404`, ebenso Links zu gelöschten Dateien. Kommt die Datei wieder, gilt der Link weiter.
 - Zurücknehmen wirkt sofort. Eine laufende Übertragung geht noch zu Ende.
 - Falsche Passwörter bremst der Server wie bei der Anmeldung, aber für alle Empfänger eines Links zusammen. Wer das Passwort schon eingegeben hat, merkt davon nichts.
 - Verliert die Person, die den Link angelegt hat, später Rechte oder ihr Konto, bleibt er trotzdem gültig. Alle, die Links zu der Datei anlegen dürfen, können ihn zurücknehmen.
 
 Die Links stehen lesbar in der Datenbank und damit in jedem Backup, Passwörter nur als Hash. In das Protokoll schreibt der Server keine Links. Ein Proxy davor tut das oft, siehe [Von anderen Geräten erreichen](#von-anderen-geräten-erreichen).
+
+## Vorschau
+
+Die Seiten hinter Links nach außen und Tempshares zeigen Dateien gleich an, soweit der Browser das kann:
+
+| Art | Endungen | Auf der Seite |
+| --- | --- | --- |
+| Bild | `png`, `jpg`, `gif`, `webp`, `avif`, `bmp` | gleich zu sehen, über 15 MB erst nach „Ansehen“ |
+| Video | `mp4`, `m4v`, `mov`, `webm` | erstes Bild und Abspielen, ab dem siebten Video ohne Bild |
+| Ton | `mp3`, `m4a`, `wav`, `ogg`, `opus`, `flac` | Abspielen |
+| PDF, Text | `pdf`, `txt`, `csv`, `md` und andere | Knopf „Ansehen“. Ist es die einzige Datei, steht sie gleich auf der Seite, ein PDF nur am Rechner |
+
+- Alles andere lässt sich nur laden, auch SVG und HTML, weil darin Skripte stehen können.
+- Ob ein Video läuft, hängt vom Browser und vom Format darin ab. „Laden“ geht immer.
+- Bilder lädt der Browser erst, wenn man zu ihnen kommt, und von Videos nur die nötigen Teile. Vorschauen in Messengern lesen nur die Seite selbst und übertragen keine Dateien.
+
+Welche Dateien dazugehören, steht in `crates/ep-core/src/preview.rs`.
 
 ## Tempshare
 
@@ -248,7 +301,7 @@ Ein [Tempshare](ARCHITEKTUR.md#tempshare) gibt Dateien kurz weiter, auch an Leut
 Es gibt zwei Codes: „Über das Internet“ und „Hier im Netz“. Für den zweiten braucht der Server eine [Adresse im lokalen Netz](#adresse-im-lokalen-netz).
 
 1. Das Gerät verbindet sich mit `/api/temp-shares`, erfährt die lokale Adresse und schickt Schlüssel, Dateinamen, Dauer und auf Wunsch ein Passwort. Aus dem zufälligen Schlüssel ergibt sich der Link, aber nicht umgekehrt.
-2. Wer den Link öffnet, sieht Name, Größe und Absender. Erst ein Klick lädt.
+2. Wer den Link öffnet, sieht Name, Größe, Absender und eine [Vorschau](#vorschau). Sie zählt nicht als Download, darum sieht der Absender davon nichts.
 3. Der Server fordert die Datei in Stücken von höchstens 1 MiB beim Gerät an, höchstens 4 MiB auf einmal. Das nächste Stück holt er erst, wenn der Empfänger Platz hat.
 
 Die Nachrichten stehen in `crates/ep-sync/src/temp_share.rs`.
@@ -262,7 +315,7 @@ Die Nachrichten stehen in `crates/ep-sync/src/temp_share.rs`.
 | Recht „Kurz teilen“ entzogen, Konto gesperrt oder gelöscht | Alle Tempshares des Kontos enden sofort. Eine Abmeldung oder eine entzogene Rolle in Keycloak bemerkt der Server höchstens 20 Sekunden, nachdem sie bei ihm gilt. |
 | Link falsch, abgelaufen oder beendet, Gerät zu lange weg | Die Antwort ist immer dieselbe Seite mit `404`. |
 
-**Grenzen je Konto:** 20 Tempshares mit je 100 Dateien und 10 Downloads gleichzeitig. Mehr Downloads lehnt der Server mit `503` ab. Falsche Passwörter bremst er wie bei der Anmeldung, aber für alle Empfänger eines Links zusammen.
+**Grenzen je Konto:** 20 Tempshares mit je 100 Dateien und 10 Downloads gleichzeitig. Mehr Downloads lehnt der Server mit `503` ab. Dazu kommen 8 Vorschauen, weitere warten bis zu einer Minute. Falsche Passwörter bremst er wie bei der Anmeldung, aber für alle Empfänger eines Links zusammen.
 
 Was ein Proxy davor braucht, steht unter [Von anderen Geräten erreichen](#von-anderen-geräten-erreichen).
 
@@ -380,7 +433,7 @@ Auf der Anmeldeseite erscheint dann zusätzlich „Mit dem Konto deines Teams an
 - **Lokale Konten** bleiben getrennt, auch bei gleichem Namen oder gleicher E-Mail. Sie funktionieren weiter, wenn Keycloak ausfällt.
 - **Mehrere Adressen:** Trag alle Rücksprungadressen ein, auch in Keycloak. Der Server nimmt die, unter der er gerade aufgerufen wird. Dafür muss der Proxy die Angabe `Host` weitergeben, bei nginx mit `proxy_set_header Host $host;`.
 - **Zwei Hauptserver:** Beide bekommen dieselben Werte und brauchen eine eigene Rücksprungadresse. Wer sich an beiden anmeldet, hat dort dieselbe Kennung.
-- **Abmelden** beendet nur die Sitzung im Event Planner, nicht die bei Keycloak. Das gespeicherte Token löscht der Server dabei. Nur wenn die Person App-Passwörter für den Kalender hat, behält er das letzte, um [weiter nachzufragen](KALENDER.md#konten-aus-keycloak).
+- **Abmelden** beendet nur die Sitzung im Event Planner, nicht die bei Keycloak. Das gespeicherte Token löscht der Server dabei. Nur wenn die Person App-Passwörter oder einen Link für den Kalender hat, behält er das letzte, um [weiter nachzufragen](KALENDER.md#konten-aus-keycloak).
 - Ändert sich die Adresse des Anbieters, gelten alle als neue Personen und bekommen neue Konten.
 
 ### Desktop-App und Keycloak
@@ -481,6 +534,15 @@ Auch die [Links nach außen](#links-nach-außen) unter `/f/` gehören nicht in d
 
 ```nginx
 location /f/ {
+    proxy_pass http://127.0.0.1:8080;
+    access_log off;
+}
+```
+
+Dasselbe gilt für den [Link zum Abonnieren des Kalenders](KALENDER.md#über-einen-link-abonnieren) unter `/calendar/`. Er gilt, bis die Person ihn erneuert oder abschaltet:
+
+```nginx
+location /calendar/ {
     proxy_pass http://127.0.0.1:8080;
     access_log off;
 }

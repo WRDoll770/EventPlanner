@@ -6,7 +6,7 @@ use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use ep_core::{PassRejected, WallTime};
 use ep_sync::{
     PublicKey, choose_version, frame,
-    join::{Answer, Hello, MAX_MESSAGE, VERSIONS},
+    join::{Answer, Hello, MAX_MESSAGE, Purpose, VERSIONS},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -45,6 +45,7 @@ struct Door {
     main_servers: Arc<[PublicKey]>,
     desk: JoinDesk,
     waiting: Arc<Semaphore>,
+    is_gateway: bool,
 }
 
 impl Host {
@@ -62,8 +63,18 @@ impl Host {
                 main_servers: main_servers.into(),
                 desk,
                 waiting: Arc::new(Semaphore::new(MAX_WAITING)),
+                is_gateway: false,
             },
         })
+    }
+
+    /// Dieser PC erreicht selbst einen Hauptserver und reicht andere nur dorthin weiter.
+    ///
+    /// Dafür genügt ein gültiger Ausweis, denn Daten bekommt hier niemand. Nur wer
+    /// gesperrt ist, bleibt draußen. Der lokale Admin muss nichts entscheiden.
+    pub fn as_gateway(mut self) -> Self {
+        self.door.is_gateway = true;
+        self
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -121,8 +132,10 @@ impl Door {
         };
         let (mut stream, key, hello) = timeout(GREETING_TIMEOUT, greeting).await??;
         let hello = Hello::from_json(&hello).map_err(io::Error::other)?;
+        let own_address = stream.get_ref().0.local_addr()?;
 
-        let Some(version) = choose_version(VERSIONS, &hello.versions) else {
+        let version = choose_version(VERSIONS, &hello.versions);
+        let Some(version) = version.filter(|_| hello.purpose != Purpose::Unknown) else {
             return refuse(stream, Answer::Version).await;
         };
         let Ok(pass) = hello.pass.open_from(&self.main_servers) else {
@@ -144,19 +157,42 @@ impl Door {
         drop(place);
 
         let device = key.id();
-        let mut seat = self.desk.arrive(device, &pass, hello.ask);
+        let is_gateway = self.is_gateway;
+        let is_for_gateway = matches!(hello.purpose, Purpose::Sync | Purpose::Reach(_));
+        let mut seat = self.desk.arrive(device, &pass, hello.ask && !is_gateway);
+        let accept = async move |mut stream, seat, token| {
+            let answer = Answer::Accepted {
+                version,
+                is_gateway,
+            };
+            send(&mut stream, answer).await?;
+            Ok(Some(Guest {
+                device,
+                pass,
+                version,
+                purpose: hello.purpose,
+                own_address,
+                stream: GuestStream::new(stream, seat, token, expires),
+            }))
+        };
+        if is_gateway {
+            if !is_for_gateway {
+                return refuse(stream, Answer::NotNeeded).await;
+            }
+            // Ältere Geräte wissen nicht, wie es über den PC weitergeht.
+            if version < 2 {
+                return refuse(stream, Answer::Version).await;
+            }
+            // Ohne Anfrage. Sie bliebe sonst beim lokalen Admin stehen.
+            return match seat.decision() {
+                Decision::Blocked => refuse(stream, Answer::Blocked).await,
+                _ => accept(stream, seat, None).await,
+            };
+        }
         loop {
             match seat.decision() {
                 Decision::Open => send(&mut stream, Answer::Waiting).await?,
-                Decision::Accepted(token) => {
-                    send(&mut stream, Answer::Accepted { version }).await?;
-                    return Ok(Some(Guest {
-                        device,
-                        pass,
-                        version,
-                        stream: GuestStream::new(stream, seat, token, expires),
-                    }));
-                }
+                Decision::Accepted(token) => return accept(stream, seat, Some(token)).await,
                 Decision::Rejected => return refuse(stream, Answer::Rejected).await,
                 Decision::Blocked => return refuse(stream, Answer::Blocked).await,
                 Decision::NotAsked => return refuse(stream, Answer::NotAsked).await,

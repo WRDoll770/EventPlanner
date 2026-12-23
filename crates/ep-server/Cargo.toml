@@ -13,12 +13,15 @@ workspace = true
 [dependencies]
 age = { version = "0.13.0", default-features = false }
 argon2 = "0.6.0"
+# Unterschreibt Anfragen an die Push-Dienste der Browser. Steckt schon in `rustls`.
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "alloc"] }
 axum = { version = "0.8.9", default-features = false, features = ["form", "http1", "json", "query", "tokio", "ws"] }
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 base64 = "0.22.1"
 ep-calendar = { path = "../ep-calendar" }
 ep-core = { path = "../ep-core" }
 ep-gdtf = { path = "../ep-gdtf" }
+ep-share-relay = { path = "../ep-share-relay" }
 ep-store = { path = "../ep-store" }
 ep-sync = { path = "../ep-sync", features = ["peer"] }
 ep-version = { path = "../ep-version" }

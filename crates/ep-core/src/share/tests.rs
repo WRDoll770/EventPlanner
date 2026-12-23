@@ -486,6 +486,32 @@ fn downloads_and_links_need_the_right_to_download() {
 }
 
 #[test]
+fn showing_a_file_needs_no_permission_to_download() {
+    use ContentPurpose::{Save, Show};
+    use Permission::{DownloadFiles, ReadFiles};
+    let mut tree = tree();
+    tree.share_with(PLAN, USER).unwrap();
+    let missing = Err(SharingDenied::Denied(Denied::MissingPermission(
+        DownloadFiles,
+    )));
+    let hidden = Err(SharingDenied::NotVisible(AccessDenied::NotShared));
+    for (permissions, id, shown, saved) in [
+        (&[ReadFiles][..], PLAN, Ok(()), missing),
+        (&[ReadFiles, DownloadFiles], PLAN, Ok(()), Ok(())),
+        (&[DownloadFiles], PLAN, hidden, hidden),
+        (&[ReadFiles, DownloadFiles], SOUND, hidden, hidden),
+    ] {
+        let person = person(USER, permissions.iter().copied().collect());
+        let check = |purpose, can_be_shown| tree.check_content(person, id, purpose, can_be_shown);
+        let context = format!("{permissions:?}");
+        assert_eq!(check(Show, true), shown, "{context}");
+        // Was die App nicht zeigen kann, zählt als Herunterladen.
+        assert_eq!(check(Show, false), saved, "{context}");
+        assert_eq!(check(Save, true), saved, "{context}");
+    }
+}
+
+#[test]
 fn shares_are_listed_from_the_entry_upwards() {
     let mut tree = tree();
     for (entry, account) in [(LIGHT, USER), (PLAN, OTHER), (PLAN, USER), (SOUND, OTHER)] {

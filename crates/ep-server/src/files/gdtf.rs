@@ -8,6 +8,7 @@ use axum::{
     response::Response,
 };
 use ep_core::{ContentOrigin, Entry, GdtfFile, Id};
+use ep_share_relay::attachment;
 use ep_store::{ContentHash, FileStore, Store};
 use serde::Deserialize;
 use tokio::sync::Semaphore;
@@ -109,5 +110,11 @@ async fn download(
     let file = state.store.gdtf_file(file).await?;
     let file = file.ok_or(ApiError::UnknownFile)?;
     let name = file.download_name();
-    send_content(&state, file.content, name.as_str(), &headers).await
+    send_content(
+        &state,
+        file.content,
+        attachment::headers(name.as_str()),
+        &headers,
+    )
+    .await
 }

@@ -36,6 +36,8 @@ const NOT_CHECKED: &[&str] = &[
     "device_pass",
     "app_devices",
     "withheld_confirmations",
+    "push_settings",
+    "push_subscriptions",
 ];
 
 /// Tabelle, Schaden und ein Teil der erwarteten Meldung.
@@ -99,6 +101,11 @@ const DAMAGE: &[(&str, &str, &str)] = &[
     (
         "app_passwords",
         "UPDATE app_passwords SET password_hash = x'01'",
+        "Spalte password_hash",
+    ),
+    (
+        "calendar_links",
+        "UPDATE calendar_links SET token_hash = x'01'",
         "Spalte password_hash",
     ),
     (
@@ -267,6 +274,7 @@ async fn add_accounts(store: &Store) {
         .create_app_password(ALEX, &password, &[7; 32])
         .await
         .unwrap();
+    store.set_calendar_link(ALEX, &[7; 32], NOW).await.unwrap();
 }
 
 /// Eine Datenbank mit mindestens einer Zeile in jeder geprüften Tabelle.

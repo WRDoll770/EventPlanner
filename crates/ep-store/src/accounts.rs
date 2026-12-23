@@ -536,7 +536,7 @@ impl Store {
 
 /// Räumt abgelaufene Sitzungen weg.
 ///
-/// Hat ein Konto App-Passwörter, bleibt von seinen Sitzungen mit einem Token zum
+/// Hat ein Konto App-Passwörter oder einen Kalender-Link, bleibt von seinen Sitzungen mit einem Token zum
 /// Nachfragen immer die neueste stehen. Anmelden kann sich damit niemand mehr. Der
 /// Server erfährt so aber auch dann von einer Sperre, wenn die Person nur noch den
 /// Kalender nutzt.
@@ -548,7 +548,10 @@ pub async fn delete_expired_sessions(
         "DELETE FROM sessions
          WHERE expires_at <= ? AND NOT (
              refresh_token IS NOT NULL
-             AND EXISTS (SELECT 1 FROM app_passwords WHERE account = sessions.account)
+             AND (
+                 EXISTS (SELECT 1 FROM app_passwords WHERE account = sessions.account)
+                 OR EXISTS (SELECT 1 FROM calendar_links WHERE account = sessions.account)
+             )
              AND NOT EXISTS (
                  SELECT 1 FROM sessions AS newer
                  WHERE newer.account = sessions.account AND newer.refresh_token IS NOT NULL
@@ -641,6 +644,13 @@ pub fn read_id(row: &SqliteRow, column: &'static str) -> Result<Id, StoreError> 
 
 pub fn read_name(row: &SqliteRow, column: &'static str) -> Result<AccountName, StoreError> {
     AccountName::new(row.try_get(column)?).map_err(|_| StoreError::DamagedAccount { column })
+}
+
+pub fn read_token(row: &SqliteRow) -> Result<TokenHash, StoreError> {
+    let token: &[u8] = row.try_get("token_hash")?;
+    token.try_into().map_err(|_| StoreError::DamagedAccount {
+        column: "token_hash",
+    })
 }
 
 /// SQLite kennt nur Zahlen mit Vorzeichen. Der Rest liegt weit in der Zukunft.

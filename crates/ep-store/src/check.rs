@@ -27,7 +27,8 @@ impl Store {
     ///
     /// Nicht gelesen werden Tabellen, die der Server nach dem Einspielen nicht
     /// braucht: Sitzungen, weil man sich neu anmelden kann, Schlüssel der
-    /// Geräte, weil er sie nur sammelt, die Liste der Apps, weil sie sich wieder
+    /// Geräte, weil er sie nur sammelt, die Browser für den Push-Dienst,
+    /// weil man sie wieder einschalten kann, die Liste der Apps, weil sie sich wieder
     /// melden, und was es nur auf Geräten gibt.
     pub async fn check_everything(&self) -> Result<(), StoreError> {
         self.check_file().await?;
@@ -120,6 +121,17 @@ impl Store {
         .await?;
         for row in &app_passwords {
             read_app_password(row)?;
+            read_owner(row)?;
+        }
+
+        let calendar_links = sqlx::query(
+            "SELECT token_hash AS password_hash, id, name, issuer, access_role, admin_role
+             FROM calendar_links JOIN accounts ON id = calendar_links.account
+             LEFT JOIN oidc_logins ON id = oidc_logins.account",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for row in &calendar_links {
             read_owner(row)?;
         }
 

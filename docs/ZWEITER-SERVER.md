@@ -6,13 +6,37 @@ Was die beiden Server dürfen und warum, steht in [ARCHITEKTUR.md](ARCHITEKTUR.m
 
 ## Verbinden
 
-Du brauchst einen neuen, leeren Server unter einer eigenen Adresse mit HTTPS. Richte ihn **nicht** ein. In seinem Protokoll steht der Einmalcode:
+Du brauchst einen neuen, leeren Server unter einer eigenen Adresse mit HTTPS. Er nutzt dasselbe Image wie Server 1. In seinem Protokoll steht der Einmalcode:
 
 ```sh
 docker compose logs | grep Einmalcode
 ```
 
-Dann trägt ein Admin auf Server 1 unter „Personen“ → „Hauptserver“ die Adresse und den Code ein. Die Seite schickt diese Anfrage:
+1. Öffne die Adresse des neuen Servers im Browser und wähl „Als zweiten Server verwenden“.
+2. Trag den Einmalcode und die Adresse von Server 1 ein. Der neue Server fragt dort an und zeigt danach eine Zahl mit sechs Ziffern.
+3. Öffne auf Server 1 als Admin „Personen“ → „Hauptserver“, tipp diese Zahl bei der Anfrage ein und bestätige.
+
+Danach tauschen beide ihre Schlüssel aus, und die Kopie beginnt. Alles läuft über HTTPS.
+
+**Warum die Zahl?** Eine Anfrage kann jeder stellen, ohne Anmeldung, und jede beliebige Adresse nennen. Server 1 würfelt für jede Anfrage eine eigene Zahl und nennt sie nur dem, der fragt. Auf der Seite des Admins steht sie nicht. Wer sie abtippt, hat also wirklich den eigenen neuen Server vor sich. Zeigt der keine passende Zahl, lehn die Anfrage ab.
+
+- Den Einmalcode schickt der neue Server nicht weiter. Für jede Anfrage erfindet er ein eigenes Geheimnis, mit dem sich beide beim Verbinden ausweisen. Abbrechen macht es ungültig.
+- Eine Anfrage verfällt nach zehn Minuten, in denen die Seite des neuen Servers nicht mehr nachfragt. Höchstens fünf warten gleichzeitig. Blockiert sie jemand absichtlich, geht der Weg mit dem Einmalcode weiter.
+- Startet Server 1 zwischendurch neu, fragt die Seite von selbst wieder an und zeigt eine neue Zahl. Startet der neue Server neu, gilt ein neuer Einmalcode.
+
+| Anfrage | Wo | Wer | Was |
+| --- | --- | --- | --- |
+| `POST /api/setup/second` | neuer Server | wer den Einmalcode hat | fragt Server 1 (`code`, `first_address`, `own_address`) und danach jedes Mal nach. Antwortet mit `state`: `waiting` samt `number` oder `declined` |
+| `POST /api/setup/second/cancel` | neuer Server | wer den Einmalcode hat | macht die Anfrage ungültig (`code`) |
+| `POST /api/main-servers/requests` | Server 1 | alle | damit fragt der neue Server an (`address`, `first_address`, `secret`) |
+| `POST /api/main-servers/requests/accept` | Server 1 | Admins | verbindet ihn (`request`, `number`) |
+| `POST /api/main-servers/requests/decline` | Server 1 | Admins | lehnt ab (`request`) |
+
+Offene Anfragen stehen in `GET /api/main-servers` unter `requests`.
+
+### Alles auf Server 1 eintragen
+
+Das geht auch ohne Anfrage. Richte den neuen Server dafür **nicht** ein. Dann trägt ein Admin auf Server 1 unter „Personen“ → „Hauptserver“ → „Lieber alles hier eintragen?“ die Adresse und den Einmalcode ein. Die Seite schickt diese Anfrage:
 
 `POST /api/main-servers/second`
 
@@ -139,6 +163,7 @@ Seine Kopie bleibt auf ihm liegen, auch Konten und Passwort-Hashes. Wer sie nich
 | `second.missing_changes` | So viele Änderungen fehlen ihm. Leer, wenn er sich seit dem Start von Server 1 nicht gemeldet hat. |
 | `second.missing_files` | So viele Dateien fehlen ihm, soweit bekannt |
 | `second.returning_files` | So viele Dateien holt sich Server 1 gerade von ihm zurück |
+| `requests` | Neue Server, die [angefragt haben](#verbinden), mit `id`, `address` und `first_address` |
 | `second.problem` | Warum die Verbindung getrennt ist oder eine Datei nicht ankommt |
 
 ## Was Server 2 bekommt
@@ -146,7 +171,7 @@ Seine Kopie bleibt auf ihm liegen, auch Konten und Passwort-Hashes. Wer sie nich
 | Daten | Wie |
 | --- | --- |
 | Änderungen und Entscheidungen | einzeln, mit den Unterschriften von Gerät und Server 1. Server 2 prüft die von Server 1. |
-| Konten, Passwort-Hashes, App-Passwörter, Rechte und ihr Protokoll, Anmeldungen, Schlüssel der Geräte, stumme Chats | nach jeder Änderung ganz, Server 2 ersetzt seine in einem Schritt |
+| Konten, Passwort-Hashes, App-Passwörter, Rechte und ihr Protokoll, Anmeldungen, Schlüssel der Geräte, stumme Chats, Browser für Benachrichtigungen und der Schlüssel dafür | nach jeder Änderung ganz, Server 2 ersetzt seine in einem Schritt |
 | Einstellungen für die Anmeldung über Keycloak | zusammen mit den Konten. Der Schlüssel zum Client-Secret kommt zusätzlich verschlüsselt mit. |
 | Dateien | jeder Inhalt einmal, in Stücken von 256 KiB |
 | Serverlisten | alle, auch ältere. Geräte brauchen verpasste der Reihe nach. |
@@ -174,7 +199,7 @@ Server 1 baut die Verbindung zu `/api/peer` auf Server 2 auf. Alles läuft als J
 
 Nach einem Start oder Wechsel verbindet sich auch Server 2 einmal mit Server 1, nur um die Serverlisten abzugleichen.
 
-Beim ersten Verbinden kennt noch keiner den Schlüssel des anderen. Dann beweisen sich beide, dass sie den Einmalcode kennen, ohne ihn zu verschicken. In den Beweis gehen beide Schlüssel ein. Deshalb kann sich niemand dazwischensetzen.
+Beim ersten Verbinden kennt noch keiner den Schlüssel des anderen. Dann beweisen sich beide, dass sie den Einmalcode oder das Geheimnis aus der Anfrage kennen, ohne es dabei zu verschicken. In den Beweis gehen beide Schlüssel ein. Deshalb kann sich niemand dazwischensetzen.
 
 Unverschlüsselt verbindet sich Server 1 nur mit dem eigenen Rechner.
 

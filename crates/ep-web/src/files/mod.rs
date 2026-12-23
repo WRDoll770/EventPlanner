@@ -18,12 +18,14 @@ use uploads::{Goal, Status, Upload};
 
 use crate::{
     api::files::file_url,
+    file_view::{ViewButton, can_be_shown},
     format::{count, file_size},
     labels::{person_name, time_text},
     rights::{RightsHint, may},
     route::Route,
     session::{Connection, use_session},
     state::{AppState, Data, Dialog, app_state},
+    thumbnail::{FileThumbnail, Thumbnails},
 };
 
 /// Fenster dieser Seite.
@@ -32,6 +34,8 @@ pub enum FileDialog {
     CreateFolder(Option<Id>),
     /// Umbenennen, verschieben oder löschen.
     Edit(FileNode),
+    /// Den Inhalt zeigen.
+    View(FileNode),
     /// Freigaben für Personen und Links nach außen.
     Access(FileNode),
 }
@@ -54,7 +58,7 @@ fn path_to(files: &ProjectFiles, folder: Id) -> Vec<&FileNode> {
 }
 
 /// Warum das Hoch- und Herunterladen gerade nicht geht.
-fn obstacle(connection: Connection, is_provisional: bool) -> Option<&'static str> {
+pub fn obstacle(connection: Connection, is_provisional: bool) -> Option<&'static str> {
     match connection {
         Connection::Online if is_provisional => Some(
             "Hochladen geht erst wieder, wenn Server 1 zurück ist. Herunterladen, ordnen und \
@@ -66,16 +70,18 @@ fn obstacle(connection: Connection, is_provisional: bool) -> Option<&'static str
              schon anlegen.",
         ),
         Connection::Connecting => Some(
-            "Die Verbindung zum Server wird gerade aufgebaut. Danach gehen Hoch- und \
-             Herunterladen.",
+            "Die Verbindung zum Server wird gerade aufgebaut. Danach gehen Ansehen, \
+             Hoch- und Herunterladen.",
         ),
         Connection::Offline => Some(
-            "Du bist offline. Hoch- und Herunterladen gehen erst wieder mit Verbindung zum \
+            "Du bist offline. Ansehen, Hoch- und Herunterladen gehen erst wieder mit Verbindung zum \
              Server. Ordnen und umbenennen kannst du weiter.",
         ),
-        Connection::Expired => Some("Zum Hoch- und Herunterladen musst du dich neu anmelden."),
+        Connection::Expired => {
+            Some("Zum Ansehen, Hoch- und Herunterladen musst du dich neu anmelden.")
+        }
         Connection::OtherServer | Connection::Failing => Some(
-            "Hoch- und Herunterladen gehen gerade nicht, weil der Abgleich mit dem Server \
+            "Ansehen, Hoch- und Herunterladen gehen gerade nicht, weil der Abgleich mit dem Server \
              gestört ist. Oben steht, woran es liegt.",
         ),
     }
@@ -86,6 +92,7 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
     let state = app_state();
     let session = use_session();
     let files = Memo::new(move |_| read(state, project));
+    Thumbnails::provide();
     let is_online = Memo::new(move |_| session.connection.get() == Connection::Online);
     let (may_read, may_write) = (may(Permission::ReadFiles), may(Permission::WriteFiles));
     let exists = Memo::new(move |_| {
@@ -258,6 +265,11 @@ fn FolderRow(node: FileNode, inside: usize) -> impl IntoView {
     let name = shown_name(&node);
     view! {
         <li class="row entry">
+            <div class="thumbnail" aria-hidden="true">
+                <svg viewBox="0 0 24 24">
+                    <path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2.2h8.4A1.5 1.5 0 0 1 21 8.7v8.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z" />
+                </svg>
+            </div>
             <a class="row-text" href=route.to_string()>
                 <b>{name.clone()}</b>
                 <span>{details}</span>
@@ -268,6 +280,36 @@ fn FolderRow(node: FileNode, inside: usize) -> impl IntoView {
             </div>
         </li>
     }
+}
+
+/// Ist der Server erreichbar und kennt er die geltende Fassung? Bis dahin lieferte er
+/// noch die alte oder gar keine.
+pub fn is_at_server(file: ObjectRef) -> Memo<bool> {
+    is_field_at_server(file, FileField::Content.of_file())
+}
+
+/// Kennt der Server die Datei oder den Ordner? Den Namen bekommt beides beim Anlegen.
+fn is_known_to_server(node: &FileNode) -> Memo<bool> {
+    let field = match node.kind {
+        NodeKind::Folder => FileField::Name.of_folder(),
+        NodeKind::File(_) => None,
+    };
+    is_field_at_server(node.object, field.unwrap_or(FileField::Name.of_file()))
+}
+
+/// Ist der Server erreichbar und kennt er den geltenden Wert dieses Feldes?
+pub fn is_field_at_server(object: ObjectRef, field: Field) -> Memo<bool> {
+    let state = app_state();
+    let session = use_session();
+    Memo::new(move |_| {
+        let is_waiting = session.on_second.with(|on_second| {
+            state.data.with(|data| {
+                matches!(data, Data::Ready(snapshot)
+                    if snapshot.is_field_waiting(object, &field, on_second))
+            })
+        });
+        session.connection.get() == Connection::Online && !is_waiting
+    })
 }
 
 #[component]
@@ -292,7 +334,8 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
             Some(format!("{time}, {person}"))
         })
     };
-    let is_waiting = is_waiting(object, FileField::Content.of_file());
+    let is_ready = is_at_server(object);
+    let can_be_shown = can_be_shown(&node);
     let (may_write, may_download) = (may(Permission::WriteFiles), may(Permission::DownloadFiles));
     let name = shown_name(&node);
     let version_name = format!("Neue Fassung: {name}");
@@ -305,22 +348,30 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
     };
     view! {
         <li class="row entry">
+            <FileThumbnail node=node.clone() />
             <div class="row-text">
                 <b>{name.clone()}</b>
                 <span>{size}</span>
                 <span>{changed}</span>
-                <Show when=move || {
-                    is_online.get() && may_download.get() && is_waiting.get()
-                }>
-                    <span>"Herunterladen geht, sobald diese Fassung beim Server ist."</span>
-                </Show>
+                {move || {
+                    let what = match (can_be_shown, may_download.get()) {
+                        _ if !is_online.get() || is_ready.get() => return None,
+                        (true, true) => "Ansehen und Herunterladen geht",
+                        (true, false) => "Ansehen geht",
+                        (false, true) => "Herunterladen geht",
+                        (false, false) => return None,
+                    };
+                    Some(view! { <span>{what} ", sobald diese Fassung beim Server ist."</span> })
+                }}
             </div>
             <div class="row-actions">
+                <ViewButton node=node.clone() name=name.clone() is_ready />
                 <Download
-                    object
-                    label=format!("Herunterladen: {name}")
+                    file=object
+                    version=None
                     name=name.clone()
-                    is_ready=Memo::new(move |_| is_online.get() && !is_waiting.get())
+                    label=name.clone()
+                    is_ready
                 />
                 <Show when=move || may_write.get()>
                     <Picker
@@ -336,20 +387,6 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
             </div>
         </li>
     }
-}
-
-/// Ist der Inhalt eines Feldes noch nicht beim Server? Bis dahin lieferte er noch die
-/// alte Fassung oder gar keine.
-pub fn is_waiting(object: ObjectRef, field: Field) -> Memo<bool> {
-    let (state, session) = (app_state(), use_session());
-    Memo::new(move |_| {
-        session.on_second.with(|on_second| {
-            state.data.with(|data| {
-                matches!(data, Data::Ready(snapshot)
-                    if snapshot.is_field_waiting(object, &field, on_second))
-            })
-        })
-    })
 }
 
 /// Ohne Server gibt es niemanden, für den man freigeben könnte.
@@ -405,14 +442,17 @@ fn EditButton(node: FileNode, name: String) -> impl IntoView {
 
 #[component]
 pub fn Download(
-    object: ObjectRef,
-    /// Wie ihn ein Vorleseprogramm nennt.
-    label: String,
-    /// So heißt die Datei danach auf dem Gerät.
+    file: ObjectRef,
+    /// Ohne Angabe die Fassung, die gerade gilt.
+    version: Option<Id>,
+    /// Unter diesem Namen landet sie bei den Downloads.
     name: String,
-    is_ready: Memo<bool>,
+    /// Was ein Vorleseprogramm dazu sagt.
+    label: String,
+    #[prop(into)] is_ready: Signal<bool>,
 ) -> impl IntoView {
     let state = app_state();
+    let label = format!("Herunterladen: {label}");
     let may_download = may(Permission::DownloadFiles);
     let is_saving = RwSignal::new(false);
     let save = {
@@ -421,7 +461,7 @@ pub fn Download(
             let name = name.clone();
             is_saving.set(true);
             spawn_local(async move {
-                match app::save_file(object, &name).await {
+                match app::save_file(file, version, &name).await {
                     Ok(saved) => {
                         state.notify(format!("„{saved}“ liegt jetzt bei deinen Downloads."));
                     }
@@ -437,7 +477,7 @@ pub fn Download(
             ().into_any()
         } else if is_ready.get() && !is_desktop_app() {
             view! {
-                <a class="button" aria-label=label href=file_url(object) download=name>
+                <a class="button" aria-label=label href=file_url(file, version) download=name>
                     "Herunterladen"
                 </a>
             }

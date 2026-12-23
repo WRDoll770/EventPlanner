@@ -1,25 +1,19 @@
-// Erzeugt MVR-Dateien für die Klicktests. Alles darin ist erfunden.
+// Erzeugt MVR-Dateien und andere Archive für die Klicktests. Alles darin ist erfunden.
+import { crc32, deflateRawSync } from "node:zlib";
 
-function crc32(bytes) {
-  let crc = ~0;
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-  }
-  return ~crc >>> 0;
-}
-
-/** Ein ZIP-Archiv mit nicht gepackten Dateien. */
-export function zip(files) {
+/** Ein ZIP-Archiv. Ohne `level` sind die Dateien nicht gepackt. */
+export function zip(files, level) {
   const [parts, directory] = [[], []];
   let offset = 0;
   for (const [name, content] of Object.entries(files)) {
-    const [file, data] = [Buffer.from(name), Buffer.from(content)];
+    const [file, plain] = [Buffer.from(name), Buffer.from(content)];
+    const data = level === undefined ? plain : deflateRawSync(plain, { level });
     const shared = Buffer.alloc(26);
     shared.writeUInt16LE(20, 0);
-    shared.writeUInt32LE(crc32(data), 10);
+    shared.writeUInt16LE(level === undefined ? 0 : 8, 4);
+    shared.writeUInt32LE(crc32(plain), 10);
     shared.writeUInt32LE(data.length, 14);
-    shared.writeUInt32LE(data.length, 18);
+    shared.writeUInt32LE(plain.length, 18);
     shared.writeUInt16LE(file.length, 22);
     const rest = Buffer.alloc(14);
     rest.writeUInt32LE(offset, 10);

@@ -8,11 +8,15 @@ use std::fmt::Write;
 
 use axum::{
     Form,
-    extract::{Path, State, rejection::FormRejection},
+    extract::{
+        Path, Query, State,
+        rejection::{FormRejection, QueryRejection},
+    },
     http::{HeaderMap, HeaderValue, Method, StatusCode, header::REFRESH},
     response::Response,
 };
 use ep_core::{AccessDenied, Id, LinkAccess, NodeKind, PasswordCheck, ProjectFiles};
+use ep_share_relay::attachment;
 use ep_store::{FileLink, LinkLock};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -20,9 +24,11 @@ use sha2::{Digest, Sha256};
 use super::download;
 use crate::{
     auth::{Password, cookie_value, hex, is_signed_in, now},
-    caldav::escape,
+    caldav::{escape, is_protected},
     error::ApiError,
-    link_page::{failure, page, password_form, problem_note, readable_size, reopen},
+    link_page::{
+        Previews, ShowQuery, failure, page, password_form, problem_note, readable_size, reopen,
+    },
     server::{AppState, Endpoint},
 };
 
@@ -143,7 +149,7 @@ impl Visit {
         });
 
         let mut html = match node.kind {
-            NodeKind::File(_) => "<h1>Datei laden</h1>\n".to_owned(),
+            NodeKind::File(_) => "<h1>Geteilte Datei</h1>\n".to_owned(),
             NodeKind::Folder => format!("<h1>{}</h1>\n", escape(&node.name)),
         };
         // Über das Ziel des Links geht es nie hinaus.
@@ -162,21 +168,27 @@ impl Visit {
             html.push_str("<p>Dieser Ordner ist leer.</p>\n");
         }
         html.push_str("<ul>\n");
+        let files = entries
+            .iter()
+            .filter(|(_, node)| node.kind != NodeKind::Folder);
+        let mut previews = Previews::new(files.count());
         for (id, node) in entries {
             let name = escape(&node.name);
-            let (detail, action) = match node.kind {
-                NodeKind::Folder => ("Ordner".to_owned(), "Öffnen"),
-                NodeKind::File(Some(content)) => (readable_size(content.size), "Laden"),
-                NodeKind::File(None) => ("Der Inhalt fehlt gerade".to_owned(), ""),
-            };
-            let button = if action.is_empty() {
-                String::new()
-            } else {
-                format!("<a class=\"button\" href=\"{path}/{id}\" rel=\"nofollow\">{action}</a>")
+            let address = format!("{path}/{id}");
+            let (detail, actions) = match node.kind {
+                NodeKind::Folder => (
+                    "Ordner".to_owned(),
+                    format!("<a class=\"button\" href=\"{address}\" rel=\"nofollow\">Öffnen</a>"),
+                ),
+                NodeKind::File(Some(content)) => (
+                    readable_size(content.size),
+                    previews.file(&address, &node.name, content.size),
+                ),
+                NodeKind::File(None) => ("Der Inhalt fehlt gerade".to_owned(), String::new()),
             };
             writeln!(
                 html,
-                "<li><div><b>{name}</b><span>{detail}</span></div>{button}</li>"
+                "<li><div><b>{name}</b><span>{detail}</span></div>{actions}</li>"
             )
             .expect("Schreiben in einen String gelingt immer");
         }
@@ -185,8 +197,8 @@ impl Visit {
     }
 }
 
-/// Zeigt, was hinter dem Link steckt. Geladen wird erst nach einem Klick, damit
-/// Vorschauen in Messengern nichts übertragen.
+/// Zeigt, was hinter dem Link steckt. Bilder und Videos holt erst der Browser dazu.
+/// Vorschauen in Messengern lesen nur die Seite und übertragen deshalb nichts.
 async fn show(
     State(state): State<AppState>,
     Path(link): Path<String>,
@@ -198,10 +210,11 @@ async fn show(
     }
 }
 
-/// Lädt eine Datei oder öffnet einen Ordner.
+/// Lädt oder zeigt eine Datei oder öffnet einen Ordner.
 async fn show_entry(
     State(state): State<AppState>,
     Path((link, entry)): Path<(String, String)>,
+    query: Result<Query<ShowQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
     let visit = match Visit::begin(&state, &link, Some(&entry), &headers).await {
@@ -210,7 +223,12 @@ async fn show_entry(
     };
     match visit.files.nodes.get(&visit.entry) {
         Some(node) if node.kind != NodeKind::Folder => {
-            download::send(&state, node.clone(), &headers)
+            let answer = if query.is_ok_and(|Query(query)| query.show) {
+                attachment::headers_to_show(&node.name)
+            } else {
+                attachment::headers(&node.name)
+            };
+            download::send(&state, node.kind, answer, &headers)
                 .await
                 .unwrap_or_else(|error| failure(TITLE, &error))
         }
@@ -236,7 +254,7 @@ async fn enter_password(
     match check_password(&state, &link, password.into()).await {
         Ok((path, access)) => {
             let cookie = access.as_deref().map(|access| (COOKIE_NAME, access));
-            reopen(&path, cookie, &headers)
+            reopen(&path, cookie, is_protected(&headers))
         }
         Err(problem) => explain(problem, &headers),
     }

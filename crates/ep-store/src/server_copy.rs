@@ -26,6 +26,7 @@ const COPIED: &[&str] = &[
     "permissions",
     "permission_log",
     "app_passwords",
+    "calendar_links",
     "devices",
     "file_shares",
     "file_links",
@@ -39,6 +40,9 @@ const COPIED: &[&str] = &[
     // Wird er Server 1, fragen die Geräte ihn danach.
     "refusals",
     "chat_mutes",
+    // Mit dem Schlüssel für den Push-Dienst. Sonst könnte Server 2 niemanden wecken.
+    "push_settings",
+    "push_subscriptions",
 ];
 
 /// Was Server 2 nicht als Tabelle übernimmt, mit dem Grund.

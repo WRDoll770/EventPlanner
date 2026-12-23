@@ -29,7 +29,7 @@ use super::connection::{SEND_TIMEOUT, SILENCE_TIMEOUT};
 use crate::{
     BadSignature, KnownServers, PublicKey, Receipt, SecretKey, SignedEntry, Standing, Unreadable,
     frame,
-    lan::{GuestMessage, PcMessage, Taken},
+    lan::{BridgeOrder, BridgeReport, GuestMessage, PcMessage, Taken},
     limits,
 };
 
@@ -57,16 +57,57 @@ pub struct LanStatus {
     pub answers: BTreeMap<Id, Taken>,
 }
 
+/// Nachrichten zur Brücke, die neben dem Abgleich über dieselbe Verbindung laufen.
+///
+/// Was sie bewirken, entscheidet der Aufrufer. Verschwindet dessen Seite, läuft der
+/// Abgleich weiter.
+#[derive(Debug)]
+pub struct BridgeTalk<Out, In> {
+    pub outgoing: mpsc::Receiver<Out>,
+    pub incoming: mpsc::Sender<In>,
+}
+
+/// Auf der Seite des PCs.
+pub type PcTalk = BridgeTalk<BridgeOrder, BridgeReport>;
+/// Auf der Seite des Geräts.
+pub type GuestTalk = BridgeTalk<BridgeReport, BridgeOrder>;
+
+impl<Out, In> BridgeTalk<Out, In> {
+    /// Für ein Gegenüber, das keine Brücke kennt.
+    pub fn none() -> Self {
+        Self {
+            outgoing: mpsc::channel(1).1,
+            incoming: mpsc::channel(1).0,
+        }
+    }
+}
+
+/// Wartet auf eine Nachricht. Gibt es keinen Absender mehr, kommt auch keine.
+async fn next<T>(outgoing: &mut mpsc::Receiver<T>) -> T {
+    match outgoing.recv().await {
+        Some(message) => message,
+        None => std::future::pending().await,
+    }
+}
+
 impl Lan {
+    /// Für die Verbindung zu einem PC, der nur zum Hauptserver weiterreicht. Änderungen
+    /// laufen dann nicht über ihn, nur noch die Nachrichten zur Brücke.
+    pub fn without_projects(mut self) -> Self {
+        self.pc.projects.clear();
+        self
+    }
+
     /// Gleicht am PC mit einem angenommenen Gerät ab, bis die Verbindung endet.
     ///
     /// `pass` ist sein geprüfter Ausweis. `revision` steigt mit jeder neuen
-    /// Änderung, die das Gerät mitbringt.
+    /// Änderung, die das Gerät mitbringt. `talk` ist nur für Geräte ab Version 2.
     pub async fn serve(
         &self,
         stream: impl AsyncRead + AsyncWrite,
         pass: &DevicePass,
         revision: &watch::Sender<u64>,
+        talk: PcTalk,
     ) -> LanEnded {
         let Some(guest) = PublicKey::from_bytes(&pass.device.0) else {
             return LanEnded::BadSignature;
@@ -90,11 +131,18 @@ impl Lan {
                     GuestMessage::Confirmed(receipts) => {
                         self.take_confirmed(receipts, revision).await?;
                     }
+                    GuestMessage::Bridge(report) => {
+                        let _ = talk.incoming.send(report).await;
+                    }
                     GuestMessage::Ping => {}
                 }
             }
         };
-        let sending = self.relay(&mut writer, guest.id(), pass, guest_known, waiting);
+        let replies = Replies {
+            answers: waiting,
+            orders: talk.outgoing,
+        };
+        let sending = self.relay(&mut writer, guest.id(), pass, guest_known, replies);
         end_of(receiving, sending).await
     }
 
@@ -106,6 +154,7 @@ impl Lan {
         stream: impl AsyncRead + AsyncWrite,
         account: Id,
         status: &watch::Sender<LanStatus>,
+        talk: GuestTalk,
     ) -> LanEnded {
         let (known, pc_known) = oneshot::channel();
         let (mut reader, mut writer) = split(Box::pin(stream));
@@ -125,11 +174,14 @@ impl Lan {
                     PcMessage::Answers(answers) => {
                         status.send_modify(|status| status.answers.extend(answers));
                     }
+                    PcMessage::Bridge(order) => {
+                        let _ = talk.incoming.send(order).await;
+                    }
                     PcMessage::Ping => {}
                 }
             }
         };
-        let sending = self.push(&mut writer, account, pc_known);
+        let sending = self.push(&mut writer, account, pc_known, talk.outgoing);
         end_of(receiving, sending).await
     }
 
@@ -235,7 +287,7 @@ impl Lan {
         guest: Id,
         pass: &DevicePass,
         guest_known: oneshot::Receiver<u64>,
-        mut answers: mpsc::Receiver<Vec<(Id, Taken)>>,
+        mut replies: Replies,
     ) -> Result<Infallible, LanEnded> {
         let mut saved = self.store.saved();
         let mut news = News::start(&self.store, guest_known);
@@ -262,9 +314,12 @@ impl Lan {
             }
             tokio::select! {
                 changed = saved.changed() => changed.map_err(|_| LanEnded::Lost)?,
-                given = answers.recv() => {
+                given = replies.answers.recv() => {
                     let given = given.ok_or(LanEnded::Lost)?;
                     send(writer, &PcMessage::Answers(given).to_json()).await?;
+                }
+                order = next(&mut replies.orders) => {
+                    send(writer, &PcMessage::Bridge(order).to_json()).await?;
                 }
                 _ = ping.tick() => send(writer, &PcMessage::Ping.to_json()).await?,
             }
@@ -277,6 +332,7 @@ impl Lan {
         writer: &mut (impl AsyncWrite + Unpin),
         account: Id,
         pc_known: oneshot::Receiver<u64>,
+        mut reports: mpsc::Receiver<BridgeReport>,
     ) -> Result<Infallible, LanEnded> {
         let own_device = self.key.public().id();
         let mut saved = self.store.saved();
@@ -301,6 +357,9 @@ impl Lan {
             }
             tokio::select! {
                 changed = saved.changed() => changed.map_err(|_| LanEnded::Lost)?,
+                report = next(&mut reports) => {
+                    send(writer, &GuestMessage::Bridge(report).to_json()).await?;
+                }
                 _ = ping.tick() => send(writer, &GuestMessage::Ping.to_json()).await?,
             }
         }
@@ -311,6 +370,12 @@ impl Lan {
             && !is_file_change(change)
             && !files.contains(&change.object)
     }
+}
+
+/// Was der PC dem Gerät außer Änderungen schickt.
+struct Replies {
+    answers: mpsc::Receiver<Vec<(Id, Taken)>>,
+    orders: mpsc::Receiver<BridgeOrder>,
 }
 
 /// Was die andere Seite noch nicht hat.

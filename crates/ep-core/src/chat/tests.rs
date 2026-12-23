@@ -244,10 +244,12 @@ fn with(id: Id, permissions: &[Permission]) -> Person {
 
 #[test]
 fn seeing_an_attachment_is_not_saving_it() {
-    use AttachmentPurpose::{Save, Show};
+    use ContentPurpose::{Save, Show};
     let [plan, voice] = attachments().try_into().unwrap();
     let mut picture = plan.clone();
     picture.name = FileName::new("Foto.jpg").unwrap();
+    let mut video = plan.clone();
+    video.name = FileName::new("Probe.mp4").unwrap();
     for (target, read, other) in [
         (GALA, Permission::ReadChat, Permission::ReadDirect),
         (
@@ -263,7 +265,7 @@ fn seeing_an_attachment_is_not_saving_it() {
         let denied = Err(SharingDenied::Denied(Denied::MissingPermission(
             Permission::DownloadFiles,
         )));
-        for shown in [&picture, &voice] {
+        for shown in [&picture, &video, &voice] {
             assert_eq!(check(&[read], shown, Show), Ok(()));
             assert_eq!(check(&[read], shown, Save), denied);
         }

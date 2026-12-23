@@ -1,5 +1,7 @@
-//! Herunterladen einer Datei und der Anhänge im Chat, auch in Teilen. Ohne weitere
-//! Angabe ist es die geltende Fassung.
+//! Herunterladen einer Datei, der Anhänge im Chat und der 3D-Modelle, auch in Teilen.
+//! Ohne weitere Angabe ist es bei einer Datei die geltende Fassung.
+
+use std::io::Read;
 
 use axum::{
     body::Body,
@@ -11,9 +13,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use ep_core::{
-    AttachmentPurpose, ByteRange, FileContent, FileNode, Id, NodeKind, ObjectRef, Person,
-    SharingDenied,
+    ByteRange, ContentPurpose, FileContent, FileName, Id, NodeKind, Object, ObjectRef, Permission,
+    Person, Preview, SharingDenied,
 };
+use ep_share_relay::attachment;
 use ep_store::{ContentHash, FileStoreError, StoredFile};
 use futures_util::StreamExt;
 use jiff::tz::TimeZone;
@@ -27,7 +30,6 @@ use tracing::warn;
 
 use super::{blocking, version_name};
 use crate::{
-    attachment,
     auth::{SignedIn, read_id},
     error::ApiError,
     server::{AppState, Endpoint},
@@ -36,10 +38,11 @@ use crate::{
 /// So viel liest der Server auf einmal in den Arbeitsspeicher.
 const PIECE: usize = 64 * 1024;
 
-pub fn endpoints() -> [Endpoint; 2] {
+pub fn endpoints() -> [Endpoint; 3] {
     [
         Endpoint::new(Method::GET, "/api/files/content", download),
         Endpoint::new(Method::GET, "/api/chat/content", download_attachment),
+        Endpoint::new(Method::GET, "/api/models/content", download_model),
     ]
 }
 
@@ -54,6 +57,9 @@ struct DownloadQuery {
     version: Option<String>,
     /// Zeitzone für den Zeitpunkt im Dateinamen, zum Beispiel `Europe/Berlin`.
     zone: Option<String>,
+    /// Will die App die Datei nur anzeigen?
+    #[serde(default)]
+    show: bool,
 }
 
 /// Prüft den Zugriff bei jeder Anfrage neu, also auch vor dem Fortsetzen.
@@ -68,6 +74,7 @@ async fn download(
         entry,
         version,
         zone,
+        show,
     }) = query.map_err(|_| ApiError::BadQuery)?;
     if let Some(version) = version {
         let version = version.parse().map_err(|_| ApiError::BadQuery)?;
@@ -79,13 +86,63 @@ async fn download(
             project,
             object: entry,
         };
-        let (content, name) = find_version(&state, person, file, version, &zone).await?;
-        return send_content(&state, content, &name, &headers).await;
+        let (content, answer) =
+            find_version(&state, person, file, version, &zone, purpose(show)).await?;
+        return send_content(&state, content, answer, &headers).await;
     }
     let mut files = state.store.project_files(project).await?;
-    files.tree.check_download(person, entry).map_err(explain)?;
+    // Vor dem Blick in den Inhalt.
+    let is_visible = files.tree.check_person(person, entry);
+    is_visible.map_err(|_| ApiError::UnknownFile)?;
     let node = files.nodes.remove(&entry).ok_or(ApiError::UnknownFile)?;
-    send(&state, node, &headers).await
+    let can_be_shown = match node.kind {
+        NodeKind::File(Some(content)) if show => can_be_shown(&state, &node.name, content).await?,
+        _ => false,
+    };
+    files
+        .tree
+        .check_content(person, entry, purpose(show), can_be_shown)
+        .map_err(explain)?;
+    let answer = answer(&node.name, show && can_be_shown);
+    send(&state, node.kind, answer, &headers).await
+}
+
+/// Mit `show` darf der Browser den Inhalt selbst zeigen, sonst speichert er ihn.
+fn answer(name: &str, show: bool) -> HeaderMap {
+    if show {
+        attachment::headers_to_show(name)
+    } else {
+        attachment::headers(name)
+    }
+}
+
+const fn purpose(show: bool) -> ContentPurpose {
+    if show {
+        ContentPurpose::Show
+    } else {
+        ContentPurpose::Save
+    }
+}
+
+/// Zeigt die App diese Datei selbst? Dafür zählen Endung und Inhalt.
+async fn can_be_shown(
+    state: &AppState,
+    name: &str,
+    content: FileContent,
+) -> Result<bool, ApiError> {
+    let name = FileName::new(name).ok();
+    let Some(preview) = name.and_then(|name| Preview::of(&name)) else {
+        return Ok(false);
+    };
+    let stored = find(state, content).await?;
+    let start = blocking(move || {
+        let mut start = Vec::with_capacity(Preview::START);
+        let file = stored.open()?;
+        Read::take(file, Preview::START as u64).read_to_end(&mut start)?;
+        Ok(start)
+    })
+    .await?;
+    Ok(preview.fits(&start))
 }
 
 /// Sucht eine einzelne Fassung, auch von einer gelöschten Datei. Dazu kommt der
@@ -96,41 +153,49 @@ async fn find_version(
     file: ObjectRef,
     version: Id,
     zone: &TimeZone,
-) -> Result<(FileContent, String), ApiError> {
+    purpose: ContentPurpose,
+) -> Result<(FileContent, HeaderMap), ApiError> {
     let found = state
         .store
         .file_versions(file.project, file.object)
         .await?
         .ok_or(ApiError::UnknownFile)?;
-    found
-        .files
-        .check_versions(person, file.object)
-        .map_err(explain)?;
+    let check = |purpose, can_be_shown| {
+        let checked = (found.files).check_versions(person, file.object, purpose, can_be_shown);
+        checked.map_err(explain)
+    };
+    // Vor dem Blick in den Inhalt.
+    check(ContentPurpose::Show, true)?;
     let version = found
         .versions
         .into_iter()
         .find(|known| known.change == version)
         .ok_or(ApiError::UnknownFile)?;
+    let can_be_shown = purpose == ContentPurpose::Show
+        && can_be_shown(state, &found.name, version.content).await?;
+    check(purpose, can_be_shown)?;
     let accounts = state.store.account_names().await?;
     let author = accounts
         .iter()
         .find(|account| account.id == version.author)
         .map(|account| account.name.as_str());
     let name = version_name::version_name(&found.name, author, version.timestamp.time(), zone);
-    Ok((version.content, name))
+    Ok((version.content, answer(&name, can_be_shown)))
 }
 
-/// Schickt den Inhalt einer Datei. Den Zugriff prüft der Aufrufer.
+/// Schickt den Inhalt einer Datei mit den Kopfzeilen `answer`. Den Zugriff prüft der
+/// Aufrufer.
 pub async fn send(
     state: &AppState,
-    node: FileNode,
-    headers: &HeaderMap,
+    kind: NodeKind,
+    answer: HeaderMap,
+    request: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    let content = match node.kind {
+    let content = match kind {
         NodeKind::File(content) => content.ok_or(ApiError::ContentLost)?,
         NodeKind::Folder => return Err(ApiError::IsFolder),
     };
-    send_content(state, content, &node.name, headers).await
+    send_content(state, content, answer, request).await
 }
 
 /// Was jemand nicht sehen darf, gibt es für diese Person nicht.
@@ -164,44 +229,67 @@ async fn download_attachment(
     let Query(query) = query.map_err(|_| ApiError::BadQuery)?;
     let message = state.store.chat_message(query.message).await?;
     let message = message.ok_or(ApiError::UnknownFile)?;
-    let attachment = message.attachments.get(query.attachment);
-    let attachment = attachment.ok_or(ApiError::UnknownFile)?;
-    let purpose = if query.show {
-        AttachmentPurpose::Show
-    } else {
-        AttachmentPurpose::Save
-    };
+    let found = message.attachments.get(query.attachment);
+    let found = found.ok_or(ApiError::UnknownFile)?;
     message
-        .check_attachment(person, attachment, purpose)
+        .check_attachment(person, found, purpose(query.show))
         .map_err(explain)?;
-    send_content(
-        &state,
-        attachment.content,
-        attachment.name.as_str(),
-        &headers,
-    )
-    .await
+    let name = found.name.as_str();
+    let answer = answer(name, query.show);
+    send_content(&state, found.content, answer, &headers).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelQuery {
+    #[serde(deserialize_with = "read_id")]
+    project: Id,
+    /// Prüfsumme des Modells, wie sie im Verlauf steht. So bekommt jeder genau das
+    /// Modell, das seine Seite gerade zeigt, auch wenn es schon ein neueres gibt.
+    hash: String,
+}
+
+/// Das 3D-Modell bekommt, wer Projekte lesen darf. Allen anderen verrät die Antwort
+/// auch nicht, ob es das Modell gibt.
+async fn download_model(
+    State(state): State<AppState>,
+    SignedIn { person, .. }: SignedIn,
+    query: Result<Query<ModelQuery>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Query(ModelQuery { project, hash }) = query.map_err(|_| ApiError::BadQuery)?;
+    let hash = hash.parse().map_err(|_| ApiError::BadQuery)?;
+    person.check(Permission::ReadProjects, Object::Project(project))?;
+    let model = state.store.project_model(project, hash).await?;
+    let model = model.ok_or(ApiError::UnknownFile)?;
+    let answer = attachment::headers(model.name.as_str());
+    send_content(&state, model.content, answer, &headers).await
 }
 
 pub async fn send_content(
     state: &AppState,
     content: FileContent,
-    name: &str,
-    headers: &HeaderMap,
+    answer: HeaderMap,
+    request: &HeaderMap,
 ) -> Result<Response, ApiError> {
+    let stored = find(state, content).await?;
+    respond(stored, content, answer, request).await
+}
+
+async fn find(state: &AppState, content: FileContent) -> Result<StoredFile, ApiError> {
     let hash = ContentHash::from_bytes(content.hash);
     let store = state.copier.files.clone();
-    let Some(stored) = blocking(move || store.find(hash)).await? else {
+    let stored = blocking(move || store.find(hash)).await?;
+    stored.ok_or_else(|| {
         warn!(%hash, "Der Inhalt einer Datei fehlt in der Ablage");
-        return Err(ApiError::ContentLost);
-    };
-    respond(stored, content, name, headers).await
+        ApiError::ContentLost
+    })
 }
 
 async fn respond(
     stored: StoredFile,
     content: FileContent,
-    name: &str,
+    mut headers: HeaderMap,
     request: &HeaderMap,
 ) -> Result<Response, ApiError> {
     let size = stored.size();
@@ -223,7 +311,6 @@ async fn respond(
     };
 
     let length = range.end() - range.start();
-    let mut headers = attachment::headers(name);
     headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     headers.insert(ETAG, ascii(&etag));
     // Fehlt am Ende etwas, erkennt der Browser daran den Abbruch.
