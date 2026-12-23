@@ -2,6 +2,7 @@
 
 mod accounts;
 mod app_password;
+mod calendar_link;
 mod handover;
 mod oidc;
 mod password;
@@ -39,11 +40,10 @@ use token::{SessionToken, hash_from_request, removal_cookie};
 
 pub use accounts::{Admin, people, read_id};
 pub use app_password::CalendarLogin;
+pub use ep_share_relay::cookie_value;
 pub use oidc::{CopyError, OidcSettings, watch_oidc_logins};
 pub use password::Password;
-pub use token::{
-    LoginAttempt, SetupCode, cookie_value, hex, normalize_code, random_bytes, random_id,
-};
+pub use token::{LoginAttempt, SetupCode, hex, normalize_code, random_bytes, random_id};
 
 /// So lange bleibt ein Gerät angemeldet, das sich nicht meldet (Entscheidung E3).
 /// Mit lokalem Konto verlängert jede Nutzung die Sitzung wieder auf diese Dauer.
@@ -116,6 +116,7 @@ pub fn endpoints() -> Vec<Endpoint> {
         ),
     ];
     endpoints.extend(app_password::endpoints());
+    endpoints.extend(calendar_link::endpoints());
     endpoints
 }
 

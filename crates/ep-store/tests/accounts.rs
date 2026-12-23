@@ -711,6 +711,83 @@ async fn app_passwords_belong_to_one_account_and_are_revoked_one_by_one() {
     }
 }
 
+#[tokio::test]
+async fn calendar_link_is_replaced_removed_and_blocked_with_its_account() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory).await;
+    let (kim, alex) = (login(1, "Kim"), login(2, "Alex"));
+    for login in [&kim, &alex] {
+        assert!(store.create_local_login(login).await.unwrap());
+    }
+    let owner = async |token: &TokenHash| {
+        let owner = store.calendar_link_owner(token, day(0)).await.unwrap();
+        owner.map(|owner| owner.account)
+    };
+    let (first, second, other) = ([1; 32], [2; 32], [3; 32]);
+    store
+        .set_calendar_link(kim.id, &first, day(1))
+        .await
+        .unwrap();
+    store
+        .set_calendar_link(alex.id, &other, day(1))
+        .await
+        .unwrap();
+    // Ein Geheimnis gehört nie zwei Konten.
+    let taken = store.set_calendar_link(alex.id, &first, day(1)).await;
+    assert!(taken.is_err());
+    assert_eq!(owner(&first).await, Some(kim.id));
+
+    store
+        .set_calendar_link(kim.id, &second, day(2))
+        .await
+        .unwrap();
+    assert_eq!(owner(&first).await, None);
+    assert_eq!(owner(&second).await, Some(kim.id));
+    assert_eq!(store.calendar_link(kim.id).await.unwrap(), Some(day(2)));
+
+    for blocked in [true, false] {
+        assert!(store.set_blocked(kim.id, blocked).await.unwrap());
+        assert_eq!(owner(&second).await.is_none(), blocked);
+    }
+    // Auch noch einmal, wenn es schon keinen mehr gibt.
+    for _ in 0..2 {
+        store.remove_calendar_link(kim.id).await.unwrap();
+        assert_eq!(owner(&second).await, None);
+    }
+    assert_eq!(store.calendar_link(kim.id).await.unwrap(), None);
+    assert_eq!(owner(&other).await, Some(alex.id));
+}
+
+#[tokio::test]
+async fn calendar_link_needs_a_recent_confirmation_and_keeps_the_token() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory).await;
+    let robin = oidc_login(1, "Robin", None);
+    start_with_token(&store, &robin, 1, "erstes", 0).await;
+    store
+        .set_calendar_link(robin.id, &[9; 32], day(0))
+        .await
+        .unwrap();
+    let owner = store.calendar_link_owner(&[9; 32], day(0)).await;
+    assert!(owner.unwrap().is_none(), "zuletzt an Tag 0 bestätigt");
+    // Eine Bestätigung zählt wie eine Anmeldung, und die abgelaufene Sitzung bleibt
+    // zum Nachfragen stehen.
+    let issuer = robin.issuer.as_str();
+    assert_eq!(due(&store, issuer, 20).await, [robin.id]);
+    let check = store.oidc_check(robin.id).await.unwrap().unwrap();
+    store
+        .confirm_oidc_login(&check, &robin, None, day(20))
+        .await
+        .unwrap();
+    for (confirmed_after, is_open) in [(19, true), (20, false)] {
+        let owner = store.calendar_link_owner(&[9; 32], day(confirmed_after));
+        assert_eq!(owner.await.unwrap().is_some(), is_open);
+    }
+
+    store.remove_calendar_link(robin.id).await.unwrap();
+    assert!(due(&store, issuer, 40).await.is_empty());
+}
+
 async fn add_app_password(store: &Store, account: Id) {
     let password = AppPassword {
         user_name: "kalender".to_owned(),

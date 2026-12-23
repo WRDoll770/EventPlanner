@@ -17,6 +17,7 @@ Wiki-Seiten und Material, das auf keiner übernommenen Packliste steht, bleiben 
 
 Unter „Kurz teilen“ gibst du Dateien per QR-Code weiter, solange du an einem Server angemeldet bist und das Recht dazu hast. Die App liest sie direkt von der Festplatte. Änderst du eine Datei danach, lässt sie sich nicht mehr laden, bis du sie neu auswählst.
 
+- **Im selben Netz:** Steht dort kein Server, schickt die App die Dateien direkt. Fragt die Firewall danach, erlaube ihr eingehende Verbindungen.
 - **Fenster schließen:** Die App fragt nach und teilt auf Wunsch im Hintergrund weiter. Unter macOS und Windows zeigt das ein Symbol neben der Uhr, unter Linux bleibt das Fenster klein in der Leiste. Ist die Zeit um, beendet sich die App von selbst.
 - **Netz weg:** Die App verbindet sich von selbst neu, und die Links gelten weiter. Downloads gehen weiter, wenn sie nach höchstens 60 Sekunden zurück ist.
 - **Ruhezustand:** Solange jemand lädt, schläft der Rechner nicht von selbst ein. Klappst du ihn zu, kann er trotzdem einschlafen.
@@ -60,7 +61,7 @@ scripts/test-app-update.sh
 ## Aufbau
 
 - `src/backend.rs` beantwortet alles, was die Oberfläche von der App braucht, und startet den Abgleich mit `ep-sync`.
-- Das Senden beim Teilen steht in `crates/ep-sync/src/client/temp_share.rs`.
+- Das Senden beim Teilen steht in `crates/ep-sync/src/client/temp_share.rs`. `src/direct_share.rs` bietet dieselben Dateien im lokalen Netz selbst an, mit den Seiten aus `ep-share-relay`.
 - `src/workspace.rs` liest und schreibt eine Datenbank mit `ep-store`. Jedes Konto hat eine eigene.
 - `src/background.rs` teilt mit geschlossenem Fenster weiter und hält den Rechner wach.
 - `src/browser_login.rs` wartet auf die Anmeldung im Browser und nimmt den Einmalcode entgegen.

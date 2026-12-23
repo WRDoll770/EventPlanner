@@ -9,6 +9,7 @@ mod backend;
 #[cfg(feature = "window")]
 mod background;
 mod browser_login;
+mod direct_share;
 mod download;
 mod error;
 mod identity;
@@ -28,7 +29,7 @@ mod workspace;
 pub use backend::Backend;
 pub use error::AppError;
 pub use lan_website::{WebFile, WebFiles};
-pub use local_network::{LocalNetwork, Mdns};
+pub use local_network::{LocalNetwork, Mdns, OwnNetwork};
 pub use temp_server::TempServerOverview;
 #[cfg(feature = "window")]
 pub use window::{System, Updates, app, app_with, context, website};

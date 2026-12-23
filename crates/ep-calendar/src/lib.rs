@@ -76,10 +76,31 @@ impl Event {
 /// leerer Kalender. RFC 5545 verlangt eigentlich mindestens einen Eintrag, wer
 /// eine Datei zum Herunterladen anbietet, sollte den Fall also vorher abfangen.
 pub fn write_calendar<'a>(events: impl IntoIterator<Item = &'a Event>) -> String {
+    write("", events)
+}
+
+/// Wie [`write_calendar`], für einen Kalender, den eine App unter einer Adresse
+/// abonniert und immer wieder neu lädt.
+///
+/// `name` schlägt die App als Namen des Kalenders vor.
+pub fn write_subscription<'a>(name: &str, events: impl IntoIterator<Item = &'a Event>) -> String {
+    let mut header = String::new();
+    // Die erste Angabe steht jeweils in RFC 7986. Ältere Apps und Outlook kennen
+    // nur die zweite.
+    push_text(&mut header, "NAME", name);
+    push_text(&mut header, "X-WR-CALNAME", name);
+    push_line(&mut header, "REFRESH-INTERVAL;VALUE=DURATION:PT1H");
+    push_line(&mut header, "X-PUBLISHED-TTL:PT1H");
+    write(&header, events)
+}
+
+/// `header` besteht aus fertigen Zeilen.
+fn write<'a>(header: &str, events: impl IntoIterator<Item = &'a Event>) -> String {
     let mut calendar = String::new();
     push_line(&mut calendar, "BEGIN:VCALENDAR");
     push_line(&mut calendar, "VERSION:2.0");
     push_line(&mut calendar, "PRODID:-//Event Planner//Event Planner//DE");
+    calendar.push_str(header);
     for event in events {
         calendar.push_str(&event.lines);
     }

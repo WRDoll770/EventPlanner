@@ -26,6 +26,7 @@ const COPIED: &[&str] = &[
     "permissions",
     "permission_log",
     "app_passwords",
+    "calendar_links",
     "devices",
     "file_shares",
     "file_links",

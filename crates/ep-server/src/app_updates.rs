@@ -17,11 +17,12 @@ use axum::{
     http::{Method, StatusCode},
     response::{IntoResponse, Response},
 };
+use ep_share_relay::attachment;
 use ep_sync::app_update::{AppUpdate, PATH, is_plain_file_name};
 use ep_version::Release;
 use tower_http::services::ServeFile;
 
-use crate::{attachment, auth::SignedIn, error::ApiError, server::Endpoint};
+use crate::{auth::SignedIn, error::ApiError, server::Endpoint};
 
 const DESCRIPTION: &str = "updates.json";
 

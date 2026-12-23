@@ -11,6 +11,7 @@ mod backups_page;
 mod browser;
 mod calendar;
 mod calendar_access;
+mod calendar_link;
 mod chat;
 mod chat_page;
 mod chat_sync;

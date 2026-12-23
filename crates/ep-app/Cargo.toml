@@ -47,12 +47,13 @@ required-features = ["update-test"]
 tauri-build = { version = "2.8.1", optional = true, features = [] }
 
 [dependencies]
-# Die Website für Browser im lokalen Netz. Dieselbe Version wie im Server.
+# Seiten für Browser im lokalen Netz. Dieselbe Version wie im Server.
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 ep-core = { path = "../ep-core" }
 ep-discovery = { path = "../ep-discovery" }
 ep-json = { path = "../ep-json" }
 ep-planner = { path = "../ep-planner" }
+ep-share-relay = { path = "../ep-share-relay" }
 ep-store = { path = "../ep-store" }
 ep-sync = { path = "../ep-sync", features = ["client"] }
 ep-version = { path = "../ep-version", optional = true }

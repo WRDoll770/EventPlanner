@@ -4,7 +4,6 @@
 //! vorgeschalteter Proxy, siehe `docs/server.md`.
 
 mod app_updates;
-mod attachment;
 mod auth;
 pub mod backup;
 mod caldav;
