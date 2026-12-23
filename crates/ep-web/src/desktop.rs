@@ -57,6 +57,7 @@ fn show(place: &Place, session: Session) -> bool {
         may_share,
         link,
         problem,
+        temp_server,
         ..
     } = place
     else {
@@ -69,6 +70,7 @@ fn show(place: &Place, session: Session) -> bool {
     session.is_admin.set(*is_admin);
     session.may_share.set(*may_share);
     session.problem.set(problem.clone());
+    session.temp_server.set(temp_server.clone());
     session.connection.set(match link {
         Link::Connecting => Connection::Connecting,
         Link::Online => Connection::Online,

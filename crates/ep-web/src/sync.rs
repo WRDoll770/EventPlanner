@@ -304,12 +304,15 @@ impl Runner {
                 last: identity.last.clone(),
                 data_state: identity.data_state,
                 withheld: Some(identity.withheld.iter().copied().collect()),
+                // Bis #83 kennt die Website nur einen Hauptserver.
+                understands_lists: false,
             })
             .to_json(),
         );
         let ServerMessage::Ready {
             resumed,
             data_state,
+            ..
         } = within(SETUP_TIMEOUT, receive(&mut socket)).await?
         else {
             return Err(Problem::Protocol);

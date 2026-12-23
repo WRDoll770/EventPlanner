@@ -101,6 +101,21 @@ impl OidcSettings {
         Ok(Arc::new(settings))
     }
 
+    /// Dieselben Einstellungen für den Zwischenstand, solange Server 2 einspringt.
+    /// Ändern lassen sie sich dort nicht.
+    pub async fn for_interim(&self, store: Store) -> Result<Arc<Self>, StoreError> {
+        let settings = Self {
+            store,
+            key: self.key.clone(),
+            initial: self.initial.clone(),
+            current: RwLock::default(),
+            asking: Asking::default(),
+        };
+        let current = settings.load(settings.store.oidc_settings().await?, &Current::default());
+        *settings.current.write().await = current;
+        Ok(Arc::new(settings))
+    }
+
     /// Macht aus dem Gespeicherten, was gilt. Was sich gegenüber `previous` nicht
     /// geändert hat, bleibt dasselbe.
     fn load(&self, saved: SavedOidcSettings, previous: &Current) -> Current {

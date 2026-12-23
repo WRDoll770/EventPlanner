@@ -2,17 +2,19 @@
 //!
 //! Den Adminstatus zeigt sie nur an. Eine Adresse, um ihn zu ändern, gibt es nicht.
 
+use std::collections::HashMap;
+
 use axum::{
     Json,
     extract::{FromRequestParts, Path, Query, State, rejection::QueryRejection},
     http::{StatusCode, request::Parts},
 };
-use ep_core::{AccountName, Id, Permission, Person};
-use ep_store::{LoginSource, PermissionChange};
+use ep_core::{AccountName, Id, InitialSetup, Permission, Person};
+use ep_store::{AccountOverview, LoginSource, PermissionChange, Store, StoreError};
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use tracing::info;
 
-use super::{AccountInfo, Body, SignedIn, now};
+use super::{AccountInfo, Body, OidcSettings, SignedIn, now, oidc::Oidc};
 use crate::{error::ApiError, server::AppState, temp_share};
 
 /// So viele Einträge des Protokolls kommen höchstens auf einmal.
@@ -48,27 +50,10 @@ pub async fn list(
     let accounts = state.store.accounts().await?;
     let oidc = state.auth.oidc.active().await;
     let list = accounts.into_iter().map(|overview| {
-        let account = overview.account;
-        let person = match &overview.source {
-            LoginSource::Local => Person::from_local_login(account, &setup),
-            // Ohne diesen Anbieter kann sich die Person nicht anmelden und ist
-            // deshalb auch kein Admin.
-            LoginSource::Oidc {
-                issuer,
-                access_role,
-                admin_role,
-            } => oidc
-                .as_ref()
-                .and_then(|oidc| {
-                    oidc.person(
-                        account,
-                        issuer,
-                        access_role.as_deref(),
-                        admin_role.as_deref(),
-                    )
-                })
-                .unwrap_or_else(|| Person::from_keycloak_login(account, None)),
-        };
+        // Ohne den Anbieter kann sich die Person nicht anmelden und ist deshalb auch
+        // kein Admin.
+        let person = person(&overview, &setup, oidc.as_deref())
+            .unwrap_or_else(|| Person::from_keycloak_login(overview.account, None));
         ListedAccount {
             info: AccountInfo::new(person, &overview.name),
             is_local: overview.source == LoginSource::Local,
@@ -76,6 +61,38 @@ pub async fn list(
         }
     });
     Ok(Json(list.collect()))
+}
+
+/// Die Person zu einem Konto. `None`, wenn sie sich nach den Einstellungen nicht über
+/// den Anbieter anmelden darf.
+fn person(overview: &AccountOverview, setup: &InitialSetup, oidc: Option<&Oidc>) -> Option<Person> {
+    match &overview.source {
+        LoginSource::Local => Some(Person::from_local_login(overview.account, setup)),
+        LoginSource::Oidc {
+            issuer,
+            access_role,
+            admin_role,
+        } => oidc?.person(
+            overview.account,
+            issuer,
+            access_role.as_deref(),
+            admin_role.as_deref(),
+        ),
+    }
+}
+
+/// Alle, die sich gerade anmelden dürfen, mit ihren Rechten.
+pub async fn people(store: &Store, oidc: &OidcSettings) -> Result<HashMap<Id, Person>, StoreError> {
+    let setup = store.initial_setup().await?;
+    let revoked = store.revoked_oidc_accounts().await?;
+    let oidc = oidc.active().await;
+    let accounts = store.accounts().await?;
+    Ok(accounts
+        .iter()
+        .filter(|overview| !overview.is_blocked && !revoked.contains(&overview.account.id()))
+        .filter_map(|overview| person(overview, &setup, oidc.as_deref()))
+        .map(|person| (person.account().id(), person))
+        .collect())
 }
 
 #[derive(Serialize)]
@@ -153,6 +170,9 @@ pub async fn set_blocked(
     Admin(admin): Admin,
     Body(request): Body<BlockRequest>,
 ) -> Result<StatusCode, ApiError> {
+    if state.provisional_after.is_some() && !request.blocked {
+        return Err(ApiError::NeedsFirstServer);
+    }
     let setup = state.store.initial_setup().await?;
     admin.check_blocking(request.account, &setup)?;
     let exists = state

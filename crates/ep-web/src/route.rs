@@ -39,8 +39,12 @@ pub enum Route {
     LoginService,
     /// Backups und Google Drive, nur für Admins.
     Backups,
+    /// Der PC, der ohne Hauptserver einspringt.
+    TempServer,
     /// Das eigene Konto.
     Account,
+    /// Welcher Stand der App und des Servers läuft.
+    Version,
     Unknown,
 }
 
@@ -58,7 +62,9 @@ impl Route {
             None if path == "personen" => Self::People,
             None if path == "keycloak" => Self::LoginService,
             None if path == "backups" => Self::Backups,
+            None if path == "temporaerer-server" => Self::TempServer,
             None if path == "konto" => Self::Account,
+            None if path == "version" => Self::Version,
             Some(("projekte", rest)) => match rest.split_once('/') {
                 None => rest.parse().map_or(Self::Unknown, Self::Project),
                 Some((id, "packliste")) => id.parse().map_or(Self::Unknown, Self::PackingList),
@@ -115,7 +121,9 @@ impl fmt::Display for Route {
             Self::People => f.write_str("#/personen"),
             Self::LoginService => f.write_str("#/keycloak"),
             Self::Backups => f.write_str("#/backups"),
+            Self::TempServer => f.write_str("#/temporaerer-server"),
             Self::Account => f.write_str("#/konto"),
+            Self::Version => f.write_str("#/version"),
         }
     }
 }
@@ -149,7 +157,9 @@ mod tests {
             Route::Share,
             Route::People,
             Route::Backups,
+            Route::TempServer,
             Route::Account,
+            Route::Version,
         ] {
             assert_eq!(Route::parse(&route.to_string()), route);
         }

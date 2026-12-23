@@ -1,6 +1,6 @@
 # Zweiter Hauptserver
 
-> **Stand:** Server 2 lässt sich verbinden und hält eine laufende Kopie (#80). Weiterleiten, Einspringen und Rollentausch kommen mit #81, die Seite zum Verwalten und das Trennen mit #82, der Wechsel in den Apps mit #83.
+> **Stand:** Server 2 hält eine laufende Kopie (#80), leitet weiter, springt ein und kann die Rolle tauschen (#81). Die Seite zum Verwalten und das Trennen kommen mit #82, der Wechsel in den Apps und auf der Website mit #83. **Tausche oder befördere vorher nicht im echten Betrieb:** Die Website und ältere Apps kennen nur einen Hauptserver und gleichen mit einem neuen Server 1 nicht ab.
 
 Was die beiden Server dürfen und warum, steht in [ARCHITEKTUR.md](ARCHITEKTUR.md#zwei-hauptserver).
 
@@ -43,9 +43,53 @@ Ein Einmalcode ist nicht nötig. Server 2 erkennt Server 1 an seinem Schlüssel,
 - Die älteste hat er früher selbst unterschrieben, und jede weitere stammt von einem Server aus der Liste davor.
 - Nach der neuesten ist er selbst Server 1 und der andere Server 2.
 
-Wurde Server 2 inzwischen befördert, bleibt der alte Server 1 deshalb abgelöst. Danach holen Geräte und Server 2 alles zurück, was ihm fehlt.
+Wurde Server 2 inzwischen befördert, bleibt der alte Server 1 deshalb abgelöst und übernimmt die Listen nicht. Danach holen Geräte und Server 2 alles zurück, was ihm fehlt.
 
 **Nicht neu verbinden:** Wer stattdessen einen anderen, leeren Server als Server 2 verbindet, vergibt dieselbe Nummer für eine zweite Serverliste. Der alte Server 2 lässt sich danach nicht mehr zurückholen.
+
+## Weiterleiten und einspringen
+
+Solange Server 2 seinen Server 1 erreicht, reicht er alles an ihn durch: Website, Anmeldung, Abgleich und Kalender. Er fragt dafür jede Sekunde dessen `/health` ab.
+
+Fehlt Server 1 **10 Sekunden** lang, springt Server 2 ein:
+
+- Er nimmt Änderungen an, verteilt sie und bestätigt sie **vorläufig**. Sie bleiben deshalb auf den Geräten im Postausgang.
+- Anmelden, Abmelden und Ausweise für den [temporären Server](TEMPORAERER-SERVER.md) gehen weiter, ebenso alles, was nur liest, auch hinter [Links nach außen](server.md#links-nach-außen).
+- Sperren wirkt sofort. Hochladen von Dateien, neue Links, neue Konten, Rechte, Passwörter und Einstellungen lehnt er mit `503` ab und sagt, dass Server 1 dafür zurück sein muss (E9).
+
+Was in dieser Zeit entsteht, liegt getrennt in `interim.db`, dem Zwischenstand. In der normalen Datenbank von Server 2 steht weiter nur, was Server 1 bestätigt hat.
+
+Ist Server 1 zurück, geht es von selbst weiter:
+
+1. Er verbindet sich mit Server 2 und bekommt alle Einträge aus dem Zwischenstand mit der Unterschrift ihres Geräts, danach neue Sitzungen, Abmeldungen und Sperren.
+2. Er prüft jeden Eintrag wie einen, der direkt vom Gerät kommt. Es gelten seine Rechte und die normalen Konfliktregeln. Was er ablehnt, erfährt die Person auf ihrem Gerät.
+3. Hat er alles und steht es auch in der Kopie auf Server 2, hält dieser kurz neue Anfragen an, überträgt den Rest und trennt die Geräte. Ab dann leitet er wieder weiter und löscht den Zwischenstand.
+
+Das übersteht auch einen Neustart beider Server an jeder Stelle. Mehrmals Übertragenes ändert nichts.
+
+| Lage | Verhalten |
+| --- | --- |
+| Server 1 ist aus | Server 2 springt ein. |
+| Gerät erreicht nur Server 2, die Server sehen sich | Server 2 leitet weiter. |
+| Beide laufen, sehen sich nicht, Geräte erreichen beide | Server 2 springt ein, aber niemand nutzt ihn. |
+| Beide laufen, sehen sich nicht, manche Geräte erreichen nur Server 2 | Diese arbeiten dort vorläufig weiter. Danach gelten die normalen Konfliktregeln. |
+| Beide sind weg | Alles bleibt auf den Geräten, bis einer zurück ist. Der temporäre Server kommt mit #30. |
+
+Bis die erste Kopie vollständig angekommen ist, springt Server 2 nicht ein.
+
+## Rollen ändern
+
+Beides dürfen nur Admins, und beides antwortet mit `204`.
+
+**Geplanter Tausch**, zum Beispiel vor einem Umzug, auf Server 1: `POST /api/main-servers/swap`
+
+Server 1 hält neue Anfragen an, bis Server 2 alles hat, und gibt dann in einem Schritt ab. Dauert das länger als 10 Sekunden oder fehlt noch eine Datei, bleibt alles beim Alten und die Antwort ist `409`.
+
+**Beförderung**, wenn Server 1 dauerhaft verloren ist, auf Server 2: `POST /api/main-servers/promote`
+
+Von selbst passiert das nie (E8). Ist Server 1 erreichbar oder noch verbunden, kommt `409`. Fällt er ohne Vorwarnung aus, gilt die alte Verbindung noch bis zu 50 Sekunden. Nach der Beförderung bestätigt der neue Server 1 alles Vorläufige endgültig.
+
+Kommt der alte Server 1 später doch zurück, erfährt er beim ersten Kontakt von seiner neuen Rolle. Er bestätigt dann nichts mehr endgültig, bringt zurück, was dem neuen fehlt, und arbeitet als Server 2 weiter. Bis dahin lehnen ihn alle Geräte ab, die von der Beförderung wissen. Nach jedem Start fragt er deshalb bis zu 10 Sekunden lang zuerst Server 2, bevor er selbst antwortet.
 
 ## Zustand
 
@@ -54,6 +98,7 @@ Wurde Server 2 inzwischen befördert, bleibt der alte Server 1 deshalb abgelöst
 | Angabe | Bedeutung |
 | --- | --- |
 | `first` | Adresse von Server 1, leer ohne zweiten Server |
+| `is_standing_in` | Springt Server 2 gerade ein? Dann antwortet er selbst und weiß nichts über den Stand seiner Kopie. |
 | `second.address` | Adresse von Server 2 |
 | `second.is_connected` | Sind beide gerade verbunden? |
 | `second.is_complete` | Hat Server 2 gerade alles? |
@@ -86,11 +131,14 @@ Server 1 baut die Verbindung zu `/api/peer` auf Server 2 auf. Alles läuft als J
 
 1. `hello` und `welcome`: Versionen, Schlüssel und Zufallswerte. Dazu nennt Server 2 einen Schlüssel, mit dem Server 1 Geheimnisse nur für diese Verbindung verschlüsselt. Server 2 unterschreibt alles zusammen.
 2. Server 1 prüft Schlüssel und Unterschrift. Passt etwas nicht, trennt er, bevor er mehr verschickt als seinen öffentlichen Schlüssel.
-3. `proof`: Server 1 unterschreibt dasselbe. Server 2 lässt nur den Server 1 aus seiner Serverliste herein.
+3. `proof`: Server 1 unterschreibt dasselbe. Server 2 lässt nur Server aus seiner Serverliste herein.
 4. `ready`: Server 2 nennt seine Serverlisten, die letzte Bestätigung, die er hat, und den Datenstand, zu dem sie gehört.
-5. Server 1 vergleicht die Listen, schickt fehlende und danach alles, was Server 2 noch nicht hat.
-
+5. Server 1 vergleicht die Listen und schickt fehlende. Kennt Server 2 neuere, übernimmt Server 1 sie und mit ihnen seine neue Rolle. Bleibt er Server 1, schickt er alles, was Server 2 noch nicht hat.
 6. Fehlen Server 1 Dateien, auf die seine Einträge verweisen, fragt er Server 2 danach (`files_wanted`). Was es dort gibt, holt er Stück für Stück (`part_wanted`), auch frühere Fassungen.
+
+7. Hat Server 2 alles, schickt er seinen Zwischenstand in Gruppen (`interim`). Server 1 antwortet mit dem Stand, ab dem die Kopie sie enthält (`interim_stored`).
+
+Nach einem Start oder Wechsel verbindet sich auch Server 2 einmal mit Server 1, nur um die Serverlisten abzugleichen.
 
 Beim ersten Verbinden kennt noch keiner den Schlüssel des anderen. Dann beweisen sich beide, dass sie den Einmalcode kennen, ohne ihn zu verschicken. In den Beweis gehen beide Schlüssel ein. Deshalb kann sich niemand dazwischensetzen.
 
@@ -101,7 +149,7 @@ Unverschlüsselt verbindet sich Server 1 nur mit dem eigenen Rechner.
 - **Verbindung weg oder Server 2 aus:** Server 1 arbeitet normal weiter und versucht es immer wieder, höchstens alle 30 Sekunden. Danach kommt nur, was fehlt. Angefangene Dateien gehen dort weiter, wo sie aufgehört haben.
 - **Zwei Verbindungen gleichzeitig:** Nur die neueste darf auf Server 2 schreiben.
 - **Server 1 hat ein Backup eingespielt:** Server 2 merkt das am neuen Datenstand, holt sich alles von vorn und schickt danach zurück, was Server 1 fehlt. Der prüft es wie bei den Geräten, siehe [ABGLEICH.md](ABGLEICH.md#nach-dem-einspielen-eines-backups). Danach holt sich Server 1 die Dateien, die ihm fehlen. Bricht das ab, geht es an derselben Stelle weiter. Was nicht zur Prüfsumme passt, nimmt er nicht an und meldet es bei `problem`. Konten und Rechte gelten so, wie sie im Backup stehen.
-- **Die Serverliste im Backup ist veraltet:** Server 1 übernimmt die neueren Listen von Server 2, wenn er danach immer noch Server 1 ist. Weiß er nach dem Backup nichts mehr von Server 2, muss ihm ein Admin [dessen Adresse nennen](#nach-einem-backup-aus-der-zeit-vor-dem-verbinden).
+- **Die Serverliste im Backup ist veraltet:** Server 1 übernimmt die neueren Listen von Server 2. Wurde dieser inzwischen befördert, wird er selbst zu Server 2. Weiß er nach dem Backup nichts mehr von Server 2, muss ihm ein Admin [dessen Adresse nennen](#nach-einem-backup-aus-der-zeit-vor-dem-verbinden).
 - **Server 2 hat ein Backup eingespielt:** Er bekommt, was ihm seitdem fehlt.
 - **Verschiedene Serverlisten mit derselben Nummer:** Server 1 überträgt nichts mehr und meldet es bei `problem`. Entscheiden muss ein Admin.
 - **Eine Datei ist auf Server 1 beschädigt:** Sie wird übersprungen und gemeldet, alle anderen kommen an.
@@ -109,7 +157,12 @@ Unverschlüsselt verbindet sich Server 1 nur mit dem eigenen Rechner.
 
 ## Grenzen
 
-- Server 2 beantwortet bisher nur `/health` und die Verbindung von Server 1. Alles andere lehnt er mit `503` und der Adresse von Server 1 ab. Sonst überschriebe die nächste Übertragung, was dort jemand ändert.
+- Wer Server 2 betreibt, kann alles mitlesen, was er weiterleitet, auch Passwörter bei der Anmeldung. Er hält ohnehin alle Daten.
+- Neue Konten aus Keycloak entstehen nur mit Server 1. Wer sich beim Einspringen über Keycloak anmeldet, muss es danach noch einmal tun. Eine entzogene Rolle fällt in dieser Zeit nur beim Anmelden auf.
+- Beide Server müssen sich gegenseitig unter den Adressen aus der Serverliste erreichen. Kommt nur Server 2 zu Server 1 durch, aber nicht umgekehrt, behält er seinen Zwischenstand und springt weiter ein.
+- Der Zwischenstand gehört nicht zum Backup von Server 2. Die Änderungen darin liegen auch noch auf den Geräten.
+- Ein alter Server 1, der von einer Beförderung noch nichts weiß, nimmt weiter Änderungen an Konten und Rechten an. Der neue Server 1 überschreibt sie.
+- Lehnt Server 1 einen vorläufigen Eintrag ab, sehen ihn andere Geräte, die ihn von Server 2 hatten, weiter als unbestätigt.
 - Trennen lässt sich Server 2 noch nicht (#82).
 - Startwerte aus `EP_OIDC_…` überträgt Server 1 nicht. Sie gelten nur, solange niemand Einstellungen für Keycloak gespeichert hat. Trag sie bis dahin auf beiden Servern ein.
 - Nicht mehr verwendete Dateien räumt jeder Server für sich auf. Auf Server 2 kann das einige Tage später sein.
@@ -119,9 +172,9 @@ Unverschlüsselt verbindet sich Server 1 nur mit dem eigenen Rechner.
 ## Testen
 
 ```sh
-cargo test -p ep-server --test two_servers --test restored_server
+cargo test -p ep-server --test two_servers --test restored_server --test failover
 docker compose build
 scripts/test-two-servers.sh
 ```
 
-Der erste Befehl trennt die Leitung zwischen zwei Servern an vielen Stellen und spielt Backups ein. Das Skript startet zwei Container, lässt beide mitten in einer Datei abstürzen und vergleicht danach alle Daten.
+Der erste Befehl trennt die Leitung zwischen zwei Servern an vielen Stellen, spielt Backups ein und prüft Einspringen, Tausch und Beförderung. Das Skript startet zwei Container, lässt beide mitten in einer Datei abstürzen, spielt jede Lage aus der Tabelle oben durch und vergleicht danach alle Daten.

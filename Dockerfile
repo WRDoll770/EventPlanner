@@ -15,6 +15,8 @@ FROM trunk-$BUILDARCH AS website
 RUN tar -xzf /trunk.tar.gz -C /usr/local/bin trunk
 WORKDIR /source
 COPY . .
+# Der Commit steht später in der Website. `.git` gelangt absichtlich nicht hierher.
+ARG EP_COMMIT
 # Eigene Zwischenspeicher, weil Server und Website gleichzeitig gebaut werden.
 # Zwei Cargos im selben Ordner kämen sich dabei in die Quere.
 RUN --mount=type=cache,id=website-registry,target=/usr/local/cargo/registry \
@@ -28,6 +30,7 @@ RUN --mount=type=cache,id=website-registry,target=/usr/local/cargo/registry \
 FROM rust:1.100.1-slim-trixie AS build
 WORKDIR /source
 COPY . .
+ARG EP_COMMIT
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/source/target \
     cargo build --release --locked --package ep-server \
