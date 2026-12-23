@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { assertFitsPhone, button, createAccount, createProject, grant, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
-import { clip, longClip } from "./media.mjs";
+import { clip, longClip, pdf, png } from "./media.mjs";
 import { zip } from "./mvr.mjs";
 
 const allSent = (page) => page.getByText("Alles ist auf dem Server").waitFor();
@@ -258,7 +258,7 @@ scenario("Archive: geänderte Einträge finden, vergleichen und einzeln herunter
   await button(kim, "Zurück zur Liste").click();
 
   await kim.getByRole("button", { name: /^logo\.png/ }).click();
-  await differences(kim).getByText(/^Diese Art von Datei lässt sich hier nicht nebeneinander zeigen\./).waitFor();
+  await differences(kim).getByText(/^Das lässt sich hier nicht zeigen\./).nth(1).waitFor();
   await button(kim, "Zurück zur Liste").click();
   await kim.getByRole("button", { name: /^nur-kim\.txt/ }).click();
   await differences(kim).getByText("Nebel").waitFor();
@@ -426,6 +426,135 @@ scenario("Video: am Handy, mit einer beschädigten Fassung und im Archiv", async
   await area.getByText("Dauer 0:02").waitFor();
   await button(area, "Abspielen").click();
   await until(kim, (all) => all.length === 2 && all.every((side) => side.currentTime > 0.3));
+}, { serve: serveApp, viewport: { width: 390, height: 844 } });
+
+/** Die Rahmen links und rechts, mit dem, was darin zu sehen ist. */
+const frames = (page) => differences(page).locator(".shown-file");
+const scrolls = (page) => frames(page).evaluateAll((all) => all.map(({ scrollLeft, scrollTop }) => [scrollLeft, scrollTop]));
+
+async function untilScrolled(page, isReached) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const found = await scrolls(page);
+    if (isReached(found)) return found;
+    await page.waitForTimeout(50);
+  }
+  assert.fail(`Stattdessen: ${JSON.stringify(await scrolls(page))}`);
+}
+
+const SVG = (color) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><script>window.top.ranAway = true</script>` +
+  `<rect width="80" height="40" fill="${color}" onload="window.top.ranAway = true"/></svg>`;
+
+scenario("Bilder: gemeinsam vergrößern und verschieben", async (tools) => {
+  const { kim } = await start(tools, [
+    { name: "Bühne.png", kim: png(1200, 600, [200, 40, 40]), alex: png(600, 400, [40, 40, 200]) },
+    { name: "Logo.svg", kim: SVG("red"), alex: SVG("blue") },
+    { name: "Foto.jpg", kim: png(30, 20, [40, 200, 40]), alex: "kein Bild" },
+    { name: "Riesig.png", kim: png(12_000, 9_000, [0, 0, 0]), alex: png(10, 10, [0, 0, 0]) },
+  ]);
+  const area = differences(kim);
+  for (const colorScheme of ["light", "dark"]) {
+    await kim.emulateMedia({ colorScheme });
+    await compare(kim, "Bühne.png");
+    await area.getByText("600 × 400 Bildpunkte").waitFor();
+    await area.getByText("1200 × 600 Bildpunkte").waitFor();
+    await area.getByText("100 %").waitFor();
+    assert.deepEqual(await scrolls(kim), [[0, 0], [0, 0]]);
+    for (const size of ["150 %", "200 %", "300 %"]) {
+      await button(area, "Größer").click();
+      await area.getByText(size).waitFor();
+    }
+    // Beim Vergrößern bleibt die Mitte in der Mitte, auf beiden Seiten.
+    await untilScrolled(kim, (all) => all.every(([left]) => left > 100));
+
+    const box = await frames(kim).first().boundingBox();
+    await kim.mouse.move(box.x + 200, box.y + 100);
+    await kim.mouse.down();
+    await kim.mouse.move(box.x + 100, box.y + 70, { steps: 4 });
+    await kim.mouse.up();
+    const [left, right] = await untilScrolled(kim, ([one, two]) => Math.abs(one[0] - two[0]) <= 2 && one[1] > 0 && two[1] > 0);
+    // Mit der Tastatur geht es von der anderen Seite aus.
+    await frames(kim).nth(1).focus();
+    await kim.keyboard.press("ArrowRight");
+    await untilScrolled(kim, ([one, two]) => one[0] > left[0] && two[0] > right[0]);
+    await kim.getByRole("link", { name: "Schließen" }).click();
+  }
+
+  await compare(kim, "Logo.svg");
+  await area.getByText("80 × 40 Bildpunkte").nth(1).waitFor();
+  // Mit eigener Adresse bekäme ein Skript darin die Rechte der Website.
+  assert.ok((await area.locator("img").evaluateAll((all) => all.map((one) => one.src))).every((src) => src.startsWith("data:")));
+  assert.equal(await kim.evaluate(() => window.ranAway), undefined);
+  await kim.getByRole("link", { name: "Schließen" }).click();
+
+  await compare(kim, "Foto.jpg");
+  await area.getByText(/^Das lässt sich hier nicht zeigen\./).waitFor();
+  await area.getByText("30 × 20 Bildpunkte").waitFor();
+  await version(kim, "Alex").getByText("9 Bytes").waitFor();
+  assert.equal((await downloadVersion(kim, "Alex")).content, "kein Bild");
+  await kim.getByRole("link", { name: "Schließen" }).click();
+
+  await compare(kim, "Riesig.png");
+  await area.getByText(/^Das Bild hat zu viele Bildpunkte/).waitFor();
+  await area.getByText("10 × 10 Bildpunkte").waitFor();
+}, { serve: serveApp });
+
+scenario("PDF: gemeinsam blättern, auch am Handy und im Archiv", async (tools) => {
+  const [long, short] = [pdf("1 0 0", "0 1 0", "0 0 1", "1 1 0"), pdf("1 0 0", "0 0 1")];
+  const { kim } = await start(tools, [
+    { name: "Plan.pdf", kim: long, alex: short },
+    { name: "Kaputt.pdf", kim: short, alex: "%PDF-1.7 und dann nichts" },
+    { name: "Pläne.zip", kim: zip({ "plan.pdf": long }), alex: zip({ "plan.pdf": short }) },
+  ]);
+  const area = differences(kim);
+  /** Welche Seite in jedem Rahmen oben steht. */
+  const tops = () => frames(kim).evaluateAll((all) => all.map((frame) => {
+    const top = frame.getBoundingClientRect().top;
+    const sheets = [...frame.querySelectorAll(".sheet")];
+    return 1 + sheets.findIndex((sheet) => sheet.getBoundingClientRect().bottom > top + 2);
+  }));
+  const untilTops = async (expected) => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (JSON.stringify(await tops()) === JSON.stringify(expected)) return;
+      await kim.waitForTimeout(50);
+    }
+    assert.deepEqual(await tops(), expected);
+  };
+  await compare(kim, "Plan.pdf");
+  await area.getByText("2 Seiten").waitFor();
+  await area.getByText("4 Seiten").waitFor();
+  await area.getByText("von 4").waitFor();
+  await assertFitsPhone(kim);
+  const page = area.getByRole("spinbutton", { name: "Seite" });
+  // Vergrößert, damit jede Seite höher ist als der Rahmen.
+  for (let step = 0; step < 4; step++) await button(area, "Größer").click();
+  await button(area, "Nächste").click();
+  await untilTops([2, 2]);
+  assert.equal(await page.inputValue(), "2");
+  await page.fill("4");
+  await page.press("Enter");
+  // Links gibt es nur zwei Seiten, dort bleibt die letzte stehen.
+  await untilTops([2, 4]);
+  assert.ok(await button(area, "Nächste").isDisabled());
+  await page.fill("99");
+  await page.press("Enter");
+  assert.equal(await page.inputValue(), "4");
+  // Beim Scrollen zählt die Seite mit.
+  await frames(kim).nth(1).evaluate((frame) => (frame.scrollTop = 0));
+  await untilTops([1, 1]);
+  assert.equal(await page.inputValue(), "1");
+  assert.ok(await button(area, "Vorige").isDisabled());
+  await kim.getByRole("link", { name: "Schließen" }).click();
+
+  await compare(kim, "Kaputt.pdf");
+  await area.getByText(/Lade dieses PDF herunter, um es zu prüfen\./).waitFor();
+  await area.getByText("2 Seiten").waitFor();
+  await kim.getByRole("link", { name: "Schließen" }).click();
+
+  await compare(kim, "Pläne.zip");
+  await kim.getByRole("button", { name: /^plan\.pdf/ }).click();
+  await area.getByText("4 Seiten").waitFor();
+  await area.getByRole("img", { name: "Seite 1 von 4" }).locator("canvas").waitFor();
 }, { serve: serveApp, viewport: { width: 390, height: 844 } });
 
 scenario("Am Handy stehen die Fassungen untereinander", async (tools) => {
