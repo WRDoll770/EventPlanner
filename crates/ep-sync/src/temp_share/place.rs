@@ -99,6 +99,15 @@ impl Ways {
             }
         }
     }
+
+    /// Muss dieses Gerät die Dateien im lokalen Netz selbst anbieten?
+    ///
+    /// Das gilt auch für einen Server, dessen Adresse nur auf diesem Gerät stimmt.
+    /// Andere im Netz erreichen ihn darüber nicht.
+    pub fn need_direct(&self) -> bool {
+        let local = self.local.as_deref();
+        local.is_none_or(|local| Place::of_server(local).0 == Place::ThisDevice)
+    }
 }
 
 #[cfg(test)]
@@ -164,6 +173,21 @@ mod tests {
         for own in ["http://192.168.0.5:8080", "http://localhost:8080"] {
             assert_eq!(ways(own, None), (some(own), None));
             assert_eq!(ways(own, Some(lan)), (some(lan), None));
+        }
+    }
+
+    #[test]
+    fn the_device_steps_in_only_without_a_server_in_the_network() {
+        let lan = Some("https://lan.example.com");
+        for (server, entered, expected) in [
+            ("https://plan.example.com", None, true),
+            ("https://plan.example.com", lan, false),
+            ("http://192.168.0.5:8080", None, false),
+            ("http://localhost:8080", None, true),
+            ("http://localhost:8080", lan, false),
+        ] {
+            let ways = Ways::new(server, entered.map(str::to_owned));
+            assert_eq!(ways.need_direct(), expected, "{server} {entered:?}");
         }
     }
 

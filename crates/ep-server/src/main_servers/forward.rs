@@ -88,6 +88,8 @@ impl Forwarder {
             forwarded = forwarded.body(reqwest::Body::wrap_stream(body.into_data_stream()));
         }
         let mut answer = forwarded.send().await.map_err(|error| {
+            // In der Adresse kann ein geheimer Link stehen.
+            let error = error.without_url();
             debug!(
                 error = &error as &dyn std::error::Error,
                 "Server 1 antwortet nicht auf eine weitergeleitete Anfrage"

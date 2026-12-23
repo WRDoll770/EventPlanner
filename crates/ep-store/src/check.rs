@@ -124,6 +124,17 @@ impl Store {
             read_owner(row)?;
         }
 
+        let calendar_links = sqlx::query(
+            "SELECT token_hash AS password_hash, id, name, issuer, access_role, admin_role
+             FROM calendar_links JOIN accounts ON id = calendar_links.account
+             LEFT JOIN oidc_logins ON id = oidc_logins.account",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for row in &calendar_links {
+            read_owner(row)?;
+        }
+
         let shares = sqlx::query("SELECT project, entry, account FROM file_shares")
             .fetch_all(&self.pool)
             .await?;

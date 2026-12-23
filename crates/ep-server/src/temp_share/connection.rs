@@ -9,6 +9,8 @@ use axum::{
     },
     response::Response,
 };
+use ep_core::TempShare;
+use ep_share_relay::{Device, PasswordGate, is_valid_offer, safe_name};
 use ep_sync::{
     Fault,
     temp_share::{DeviceMessage, Link, OfferedFile, Refusal, ServerMessage, ShareKey, limits},
@@ -23,12 +25,9 @@ use tokio::{
 };
 use tracing::debug;
 
-use super::{
-    may_share,
-    relay::{Device, PasswordGate},
-};
+use super::may_share;
 use crate::{
-    auth::{Password, SignedIn, hex},
+    auth::{Password, SignedIn, hex, now},
     error::ApiError,
     server::AppState,
 };
@@ -55,7 +54,7 @@ pub async fn connect(
         .on_upgrade(async move |socket| {
             let (sender, messages) = mpsc::unbounded_channel();
             let device = Device {
-                connection: state.temp_shares.new_connection(),
+                connection: state.temp_shares.relay.new_connection(),
                 owner: Arc::new(signed_in),
                 sender,
             };
@@ -74,7 +73,7 @@ struct End(Option<Fault>);
 
 struct Connection<'a> {
     state: &'a AppState,
-    device: Device,
+    device: Device<SignedIn>,
     /// Das letzte Lebenszeichen des Geräts.
     last_sign: Instant,
 }
@@ -95,11 +94,15 @@ impl Connection<'_> {
             Err(end) = send_all(state, &owner, &mut sink, &mut messages) => end,
             () = state.store.closed() => End(None),
         };
-        self.state.temp_shares.disconnect(self.device.connection);
+        self.state
+            .temp_shares
+            .relay
+            .disconnect(self.device.connection);
         if let End(Some(fault)) = end {
             if fault == Fault::NotSignedIn {
                 self.state
                     .temp_shares
+                    .relay
                     .end_connection(self.device.connection);
             }
             let _ = timeout(CLOSE_TIMEOUT, async {
@@ -122,6 +125,7 @@ impl Connection<'_> {
         }
         self.state
             .temp_shares
+            .relay
             .end_connection(self.device.connection);
     }
 
@@ -141,7 +145,7 @@ impl Connection<'_> {
                     self.handle(message).await?;
                 }
                 Some(Ok(Message::Binary(frame))) => {
-                    let relay = &self.state.temp_shares;
+                    let relay = &self.state.temp_shares.relay;
                     if !relay.answer_frame(self.device.connection, &frame) {
                         return Err(End(Some(Fault::BadMessage)));
                     }
@@ -153,7 +157,7 @@ impl Connection<'_> {
     }
 
     async fn handle(&self, message: DeviceMessage) -> Result<(), End> {
-        let relay = &self.state.temp_shares;
+        let relay = &self.state.temp_shares.relay;
         let account = self.device.owner.person.account().id();
         let answer = match message {
             DeviceMessage::Offer {
@@ -197,13 +201,13 @@ impl Connection<'_> {
             super::recheck(self.state).await;
             return Ok(Err(Refusal::NotAllowed));
         }
-        if !is_valid(&files, password.as_deref()) {
+        if !is_valid_offer(&files, password.as_deref()) {
             return Ok(Err(Refusal::BadOffer));
         }
         for file in &mut files {
             file.name = safe_name(&file.name);
         }
-        let relay = &self.state.temp_shares;
+        let relay = &self.state.temp_shares.relay;
         let link = key.link();
         let result = match relay.resume(&self.device, link, &files) {
             Some(result) => result,
@@ -217,7 +221,11 @@ impl Connection<'_> {
                         hash: self.state.auth.hash(Password::from(password)).await?,
                     }),
                 };
-                relay.insert(&self.device, link, files, gate, duration)
+                let rules = TempShare::new(owner.person, now(), duration, gate.is_some());
+                match rules {
+                    Ok(rules) => relay.insert(&self.device, link, files, gate, rules),
+                    Err(_) => Err(Refusal::NotAllowed),
+                }
             }
         };
         // Wurde das Recht genau währenddessen entzogen, hat die Prüfung diesen
@@ -235,33 +243,6 @@ fn shared(link: Link, result: Result<u64, Refusal>) -> ServerMessage {
         Ok(remaining_ms) => ServerMessage::Shared { link, remaining_ms },
         Err(reason) => ServerMessage::Refused { link, reason },
     }
-}
-
-fn is_valid(files: &[OfferedFile], password: Option<&str>) -> bool {
-    let is_length = |text: &str, longest| (1..=longest).contains(&text.chars().count());
-    (1..=limits::FILES).contains(&files.len())
-        && files
-            .iter()
-            .all(|file| is_length(file.name.trim(), limits::NAME))
-        && password.is_none_or(|password| is_length(password, limits::PASSWORD))
-}
-
-/// Ersetzt, was einen Pfad ergäbe oder den Namen anders aussehen ließe, als er
-/// ist. Mit umgekehrter Schreibrichtung sähe `fdp.exe` sonst aus wie `exe.pdf`.
-fn safe_name(name: &str) -> String {
-    let is_unsafe = |character: char| {
-        character.is_control()
-            || matches!(
-                character,
-                '/' | '\\'
-                    | '\u{61c}'
-                    | '\u{200b}'..='\u{200f}'
-                    | '\u{2028}'..='\u{202e}'
-                    | '\u{2060}'..='\u{2069}'
-                    | '\u{feff}'
-            )
-    };
-    name.trim().replace(is_unsafe, "_")
 }
 
 impl From<ApiError> for End {
