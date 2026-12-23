@@ -1,7 +1,7 @@
 // Klicktests für die Dateien im Projekt mit dem echten Server.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { assertFitsPhone, button, createAccount, createProject, grant, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { assertFitsPhone, button, createAccount, createProject, grant, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
 
 const PART = 1024 * 1024;
 const LONG = "Ein ziemlich langer Name für einen Ordner mit Plänen";
@@ -264,6 +264,81 @@ scenario("Ohne Zugriff erscheint die Datei nicht", async (tools) => {
   await entry(alex, "Eigene.txt").waitFor();
   await entry(page, "Eigene.txt").waitFor();
   assert.equal(await entry(alex, "Geheim.txt").count(), 0);
+}, { serve: serveApp });
+
+const deletedRow = (page, name) => page.locator(".row.deleted").filter({ has: page.getByText(name, { exact: true }) });
+async function remove(page, name) {
+  await button(page, `Bearbeiten: ${name}`).click();
+  await dialog(page).getByRole("button", { name: "Löschen" }).click();
+  await dialog(page).getByText("Unter „Gelöschtes“ kannst du das rückgängig machen.").waitFor();
+  await dialog(page).getByRole("button", { name: "Löschen" }).click();
+  await dialog(page).waitFor({ state: "detached" });
+  await entry(page, name).waitFor({ state: "detached" });
+}
+async function restore(page, name) {
+  await button(page, `Wiederherstellen: ${name}`).click();
+  await page.getByText(`„${name}“ ist wiederhergestellt.`).waitFor();
+}
+
+scenario("Gelöschtes kommt zurück: Datei einzeln, Ordner samt Inhalt", async (tools) => {
+  const page = await start(tools);
+  const plan = Buffer.alloc(PART + 9, "Rigg ");
+  await createFolder(page, "Licht");
+  await openFolder(page, "Licht");
+  await pick(page, [file("Rigg.txt", plan), file("Notiz.txt", "Notiz")]);
+  await entry(page, "Notiz.txt").waitFor();
+  await remove(page, "Rigg.txt");
+  await openFiles(page);
+  await remove(page, "Licht");
+
+  await nav(page, "Gelöschtes");
+  await deletedRow(page, "Licht").getByText("Ordner in Stadtfest, kommt mit 1 Eintrag darin zurück").waitFor();
+  assert.equal(await deletedRow(page, "Notiz.txt").count(), 0);
+  await deletedRow(page, "Rigg.txt").getByText(/^Der Ordner darüber ist auch gelöscht\./).waitFor();
+  await assertFitsPhone(page);
+  await restore(page, "Rigg.txt");
+  await openFiles(page);
+  assert.ok((await download(page, "Rigg.txt")).equals(plan));
+
+  await nav(page, "Gelöschtes");
+  await restore(page, "Licht");
+  await page.getByText("Hier ist nichts").waitFor();
+  await openFiles(page);
+  await openFolder(page, "Licht");
+  await entry(page, "Rigg.txt").waitFor();
+  assert.equal((await download(page, "Notiz.txt")).toString(), "Notiz");
+}, { serve: serveApp, viewport: PHONE });
+
+scenario("Gelöschtes ohne Zugriff erscheint auch unter „Gelöschtes“ nicht", async (tools) => {
+  const page = await start(tools);
+  await createAccount(page, "Alex");
+  await grant(page, "Alex", "edit_projects");
+  await pick(page, [file("Geheim.txt", "geheim")]);
+  await entry(page, "Geheim.txt").waitFor();
+  await allSent(page);
+  const alex = await (await tools.anotherBrowser()).open();
+  await signIn(alex, "Alex");
+  await openFiles(alex);
+  await pick(alex, [file("Eigene.txt", "eigene")]);
+  await entry(alex, "Eigene.txt").waitFor();
+  await remove(alex, "Eigene.txt");
+  await remove(page, "Geheim.txt");
+  await allSent(page);
+
+  // Erst wenn Alex danach etwas Neues von Kim hat, wäre auch die Löschung da.
+  await createFolder(page, "Licht");
+  await nav(page, "Projekte");
+  await createProject(page, { name: "Hafenkonzert" });
+  await nav(alex, "Projekte");
+  await alex.getByRole("link", { name: /Hafenkonzert/ }).waitFor();
+  await nav(alex, "Gelöschtes");
+  await deletedRow(alex, "Eigene.txt").waitFor();
+  assert.equal(await alex.locator(".row.deleted").count(), 1);
+  await nav(page, "Gelöschtes");
+  await deletedRow(page, "Geheim.txt").waitFor();
+  await restore(alex, "Eigene.txt");
+  await openFiles(alex);
+  assert.equal((await download(alex, "Eigene.txt")).toString(), "eigene");
 }, { serve: serveApp });
 
 scenario("Dateien passen aufs Handy", async (tools) => {
