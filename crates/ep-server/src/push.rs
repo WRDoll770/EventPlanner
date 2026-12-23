@@ -4,25 +4,26 @@
 //! Der Dienst erfährt nur, dass es etwas gibt. Die Anfrage an ihn hat gar keinen
 //! Inhalt, den Text „Neue Nachricht“ kennt der Browser schon, siehe `sw.js`.
 
+mod answer;
 mod api;
 mod key;
 mod services;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     error::Error,
     sync::{Mutex, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ep_core::{ChatMessage, Id, WallTime};
-use ep_store::StoreError;
+use ep_store::{StoreError, TokenHash};
 use futures_util::{StreamExt, stream};
-use reqwest::{StatusCode, Url, redirect::Policy};
+use reqwest::{Url, redirect::Policy};
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{debug, error, warn};
 
-use self::key::PushKey;
+use self::{answer::Answer, key::PushKey};
 pub use self::{api::endpoints, services::PushServices};
 use crate::{
     auth::{now, person_of_session},
@@ -34,9 +35,21 @@ use crate::{
 const COLLECT: Duration = Duration::from_secs(3);
 /// So lange hebt der Dienst es für ein ausgeschaltetes Gerät auf, in Sekunden.
 const KEEP_SECONDS: u32 = 24 * 60 * 60;
+/// Ein Test hilft nur, solange die Person darauf wartet.
+const KEEP_TEST_SECONDS: u32 = 60;
+/// So lange muss eine Anmeldung zwischen zwei Tests warten. Sonst könnte jemand den
+/// Dienst so oft fragen lassen, dass er den Server für alle sperrt.
+const TEST_PAUSE: Duration = Duration::from_secs(5);
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// So viele Geräte weckt der Server gleichzeitig.
 const AT_ONCE: usize = 8;
+
+/// Weshalb der Server ein Gerät weckt.
+#[derive(Clone, Copy)]
+enum Cause {
+    News,
+    Test,
+}
 
 pub struct Push {
     services: PushServices,
@@ -44,6 +57,8 @@ pub struct Push {
     key: AsyncMutex<Option<PushKey>>,
     /// Nachrichten, über die gleich jemand Bescheid bekommt.
     pending: Mutex<Vec<ChatMessage>>,
+    /// Wann welche Anmeldung zuletzt getestet hat.
+    tests: Mutex<BTreeMap<TokenHash, Instant>>,
 }
 
 impl Push {
@@ -60,12 +75,24 @@ impl Push {
             http,
             key: AsyncMutex::default(),
             pending: Mutex::default(),
+            tests: Mutex::default(),
         }
     }
 
     /// Mit demselben Dienst, aber für einen anderen Stand der Daten.
     pub fn fresh(&self) -> Self {
         Self::new(self.services.clone())
+    }
+
+    /// Darf diese Anmeldung schon wieder testen? Wenn ja, zählt es als neuer Test.
+    fn begin_test(&self, session: &TokenHash, now: Instant) -> bool {
+        let mut tests = self.tests.lock().unwrap_or_else(PoisonError::into_inner);
+        tests.retain(|_, last| now.saturating_duration_since(*last) < TEST_PAUSE);
+        let is_allowed = !tests.contains_key(session);
+        if is_allowed {
+            tests.insert(*session, now);
+        }
+        is_allowed
     }
 
     /// Meldet neu gespeicherte Nachrichten. Verschickt wird es kurz danach im
@@ -128,21 +155,34 @@ async fn wake_recipients(state: &AppState, news: &[ChatMessage]) -> Result<(), S
         return Ok(());
     }
     stream::iter(endpoints)
-        .for_each_concurrent(AT_ONCE, async |endpoint| wake(state, &endpoint).await)
+        .for_each_concurrent(AT_ONCE, async |endpoint| {
+            wake(state, &endpoint, Cause::News).await;
+        })
         .await;
     Ok(())
 }
 
+/// Weckt ein Gerät und schreibt ins Protokoll, wenn es nicht klappt. `None` heißt, der
+/// Server kann es gar nicht erst versuchen.
+///
 /// Scheitert es, zeigt die Website beim nächsten Öffnen trotzdem, was neu ist.
-async fn wake(state: &AppState, endpoint: &str) {
+async fn wake(state: &AppState, endpoint: &str, cause: Cause) -> Option<Answer> {
     // Auch hier, falls eine neuere Version des Servers weniger Dienste zulässt.
-    let Some(url) = state.push.services.parse(endpoint) else {
-        return;
+    let url = state.push.services.parse(endpoint)?;
+    let authorization = match authorization(state, &url).await {
+        Ok(authorization) => authorization,
+        Err(error) => {
+            error!(
+                error = &*error as &dyn Error,
+                "Der Server kann sich beim Push-Dienst nicht ausweisen"
+            );
+            return None;
+        }
     };
-    match request(state, url).await {
-        Ok(status) if status.is_success() => debug!("Ein Gerät ist geweckt"),
-        // Die Person hat es im Browser abgeschaltet oder ihn gelöscht.
-        Ok(StatusCode::NOT_FOUND | StatusCode::GONE) => {
+    let answer = request(state, url, authorization, cause).await;
+    match &answer {
+        Answer::Accepted => debug!("Ein Gerät ist geweckt"),
+        answer if answer.is_gone() => {
             if let Err(error) = state.store.forget_push_endpoint(endpoint).await {
                 error!(
                     error = &error as &dyn Error,
@@ -150,31 +190,44 @@ async fn wake(state: &AppState, endpoint: &str) {
                 );
             }
         }
-        Ok(status) => warn!(%status, "Der Push-Dienst lehnt eine Benachrichtigung ab"),
-        Err(error) => warn!(
-            error = &*error as &dyn Error,
-            "Der Push-Dienst ist nicht erreichbar"
-        ),
+        Answer::Refused { status, reason } => {
+            warn!(%status, reason, "Der Push-Dienst lehnt eine Benachrichtigung ab");
+        }
+        // Steht schon im Protokoll, dort mit der Ursache.
+        Answer::Unreachable => {}
     }
+    Some(answer)
 }
 
-async fn request(state: &AppState, url: Url) -> Result<StatusCode, Box<dyn Error + Send + Sync>> {
-    let authorization = authorization(state, &url).await?;
+async fn request(state: &AppState, url: Url, authorization: String, cause: Cause) -> Answer {
+    let (topic, keep_seconds) = match cause {
+        Cause::News => ("chat", KEEP_SECONDS),
+        Cause::Test => ("test", KEEP_TEST_SECONDS),
+    };
     let answer = state
         .push
         .http
-        .post(url)
+        .post(url.clone())
         .header("authorization", authorization)
-        .header("ttl", KEEP_SECONDS)
+        .header("ttl", keep_seconds)
         .header("urgency", "high")
         // Hebt der Dienst mehrere auf, reicht die letzte.
-        .header("topic", "chat")
+        .header("topic", topic)
         .header("content-length", 0)
         .send()
-        .await
-        // Die Adresse ist geheim und gehört nicht ins Protokoll.
-        .map_err(reqwest::Error::without_url)?;
-    Ok(answer.status())
+        .await;
+    match answer {
+        Ok(response) => Answer::read(response, &url).await,
+        Err(error) => {
+            // Die Adresse ist geheim und gehört nicht ins Protokoll.
+            let error = error.without_url();
+            warn!(
+                error = &error as &dyn Error,
+                "Der Push-Dienst ist nicht erreichbar"
+            );
+            Answer::Unreachable
+        }
+    }
 }
 
 async fn authorization(
@@ -218,4 +271,23 @@ pub fn new_messages<'a>(
         })
         .filter(|message| seen.insert(message.id))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_session_waits_between_two_tests() {
+        let push = Push::new(PushServices::default());
+        let (one, other) = ([1; 32], [2; 32]);
+        let start = Instant::now();
+        assert!(push.begin_test(&one, start));
+        assert!(push.begin_test(&other, start));
+        let early = start + TEST_PAUSE - Duration::from_millis(1);
+        assert!(!push.begin_test(&one, early));
+        // Ein zu früher Versuch verlängert die Pause nicht.
+        assert!(push.begin_test(&one, start + TEST_PAUSE));
+        assert_eq!(push.tests.lock().unwrap().len(), 1);
+    }
 }

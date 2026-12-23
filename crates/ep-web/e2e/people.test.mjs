@@ -39,7 +39,7 @@ scenario("Konto anlegen und Rechte schalten, sie gelten sofort", async ({ open, 
   await button(page, "Anlegen").click();
   await dialog(page).waitFor({ state: "detached" });
   await page.getByRole("heading", { name: "Alex" }).waitFor();
-  assert.equal(await page.getByRole("checkbox").count(), 16);
+  assert.equal(await page.getByRole("checkbox").count(), 22);
   assert.equal(await page.getByRole("checkbox", { checked: true }).count(), 0);
 
   await toggle(page, "Alex", "Projekte lesen");

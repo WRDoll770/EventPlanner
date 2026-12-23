@@ -178,6 +178,15 @@ pub fn blob(bytes: &ArrayBuffer, media_type: &str) -> Result<web_sys::Blob, JsVa
     web_sys::Blob::new_with_buffer_source_sequence_and_options(&Array::of1(bytes), &options)
 }
 
+/// Wo etwas liegt, das nur dieses Gerät kennt.
+pub fn here() -> &'static str {
+    if is_desktop_app() {
+        "auf diesem Rechner"
+    } else {
+        "in diesem Browser"
+    }
+}
+
 /// Solange es diesen Wert gibt, arbeitet kein anderer Tab an derselben Sache.
 #[derive(Debug)]
 pub struct TabLock {

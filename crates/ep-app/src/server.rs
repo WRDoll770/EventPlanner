@@ -1,8 +1,8 @@
 //! Anfragen an den Hauptserver.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, ops::Range, sync::Arc, time::Duration};
 
-use ep_core::{ContentPurpose, Id, ObjectRef};
+use ep_core::{ContentPurpose, GdtfFile, Id, ObjectRef};
 use ep_json::{Absence, RightsByProject, ServerAnswer, ServerRequest};
 use reqwest::{
     Client, ClientBuilder, Method, RequestBuilder, Response, StatusCode, Url,
@@ -163,8 +163,8 @@ impl Http {
         self.content(server, session, &path).await
     }
 
-    /// Beginnt, eine Datei aus einem Projekt zu laden. Ohne `version` ist es die
-    /// Fassung, die gerade gilt.
+    /// Beginnt, eine Datei aus einem Projekt oder der GDTF-Ablage zu laden. Ohne
+    /// `version` ist es die Fassung, die gerade gilt. In der Ablage gibt es nur eine.
     pub async fn file(
         &self,
         server: &str,
@@ -175,6 +175,40 @@ impl Http {
     ) -> Result<Response, AppError> {
         let path = file_path(file, version, purpose);
         self.content(server, session, &path).await
+    }
+
+    /// Lädt einen Teil eines 3D-Modells.
+    pub async fn model_part(
+        &self,
+        server: &str,
+        session: &str,
+        project: Id,
+        hash: &str,
+        range: Range<u64>,
+    ) -> Result<Vec<u8>, AppError> {
+        // Die Prüfsumme kommt von der Oberfläche und steht gleich in einer Adresse.
+        if range.is_empty() || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(AppError::InvalidRequest);
+        }
+        let length = usize::try_from(range.end - range.start);
+        let length = length.map_err(|_| AppError::InvalidRequest)?;
+        let path = format!("api/models/content?project={project}&hash={hash}");
+        let url = api_url(server, &path).ok_or(AppError::InvalidRequest)?;
+        let request = with_session(self.client(&url).get(url), Some(session))?
+            .header(RANGE, format!("bytes={}-{}", range.start, range.end - 1))
+            .timeout(TRANSFER_TIMEOUT);
+        let response = request.send().await.map_err(AppError::Http)?;
+        if !response.status().is_success() {
+            return Err(refusal(response.status()));
+        }
+        // Mehr nimmt sie nicht an, auch wenn ein Dienst dazwischen die Angabe überging
+        // und alles schickt.
+        let content = read_content(response, length).await?;
+        if content.len() == length {
+            Ok(content)
+        } else {
+            Err(AppError::ServerFailed)
+        }
     }
 
     /// Holt von einer Datei nur die Bytes von `first` bis `last`, um sie abzuspielen.
@@ -330,17 +364,26 @@ impl Http {
             // Der Server bietet inzwischen vielleicht einen neueren Stand an.
             _ => return Err(AppError::IncompletePackage),
         }
+        // Dann lohnt es sich nicht, erst alles zu laden.
+        if response.content_length().is_some_and(|real| real != size) {
+            return Err(AppError::IncompletePackage);
+        }
         let size = usize::try_from(size).map_err(|_| AppError::IncompletePackage)?;
+        // Gleich genug Platz, sonst liegt das Paket beim Wachsen zeitweise mehrfach im
+        // Speicher.
         let mut content = Vec::new();
+        content
+            .try_reserve_exact(size)
+            .map_err(|_| AppError::IncompletePackage)?;
         while let Some(part) = response
             .chunk()
             .await
             .map_err(|_| AppError::IncompletePackage)?
         {
-            content.extend_from_slice(&part);
-            if content.len() > size {
+            if part.len() > size - content.len() {
                 return Err(AppError::IncompletePackage);
             }
+            content.extend_from_slice(&part);
         }
         if content.len() < size {
             return Err(AppError::IncompletePackage);
@@ -380,6 +423,10 @@ fn attachment_path(message: Id, number: usize, purpose: ContentPurpose) -> Strin
 
 fn file_path(file: ObjectRef, version: Option<Id>, purpose: ContentPurpose) -> String {
     let ObjectRef { project, object } = file;
+    if GdtfFile::is_in_library(file) {
+        // Dort ist jede Datei genau eine Fassung.
+        return format!("api/gdtf/content?file={object}");
+    }
     let show = purpose == ContentPurpose::Show;
     let mut path = format!("api/files/content?project={project}&entry={object}&show={show}");
     if let Some(version) = version {

@@ -33,6 +33,7 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/test-name-packages.sh
+      - run: sudo apt-get update && sudo apt-get install --yes minisign
       - run: scripts/test-sign-packages.sh
       - run: rustup toolchain install
       - run: rustup target add wasm32-unknown-unknown
@@ -91,7 +92,7 @@ jobs:
         if: matrix.name == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install --yes libwebkit2gtk-4.1-dev librsvg2-dev xdg-utils xvfb
+          sudo apt-get install --yes libwebkit2gtk-4.1-dev librsvg2-dev xdg-utils xvfb imagemagick
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: website
@@ -100,12 +101,30 @@ jobs:
       - run: cargo test --locked -p ep-app --features window
       # Ohne `-noreset` startet sich Xvfb neu, sobald die App zugeht. Der nächste
       # Schritt findet dann manchmal keinen Bildschirm.
+      # GTK fragt beim Start das Portal des Systems. Der Dienst des Rechners kennt den
+      # Bildschirm von Xvfb nicht, und jede App wartete 25 Sekunden auf ihn. Mit
+      # `dbus-run-session` startet er innerhalb von Xvfb.
       - name: Projekt anlegen, App beenden, neu starten, Projekt ist da
-        run: ${{ matrix.name == 'Linux' && 'xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24 -noreset"' || '' }} cargo run --locked -p ep-app --features window,custom-protocol --example click_test
+        env:
+          KLICKTEST_BILD: ${{ github.workspace }}/target/klicktest.png
+        run: ${{ matrix.name == 'Linux' && 'xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24 -noreset" dbus-run-session --' || '' }} cargo run --locked -p ep-app --features window,custom-protocol --example click_test
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: failure() && matrix.name == 'Linux'
+        with:
+          name: klicktest-bild
+          path: target/klicktest.png
+          if-no-files-found: ignore
+          retention-days: 14
       # Dieselbe Version steht in crates/ep-app/README.md.
       - name: Paket bauen
         run: npx --yes @tauri-apps/cli@2.13.1 build --ci --target ${{ matrix.target }} -- --locked
         working-directory: crates/ep-app
+      # Ohne den Schlüssel sucht die App nie nach Updates, auch wenn sonst alles klappt.
+      - name: Der Schlüssel für Updates steckt in der App
+        if: vars.EP_UPDATE_KEY != ''
+        run: |
+          app="target/${{ matrix.target }}/release/event-planner"
+          grep --quiet --fixed-strings --text "$EP_UPDATE_KEY" "$app${{ matrix.name == 'Windows' && '.exe' || '' }}"
       - name: App für macOS als Update packen
         if: matrix.name == 'macOS'
         run: |
@@ -163,6 +182,9 @@ jobs:
           time=$(git show -s --format=%ct HEAD)
           scripts/sign-packages.sh "$version+$time" "$EP_COMMIT" packages app-updates
           echo "UPDATE=app-updates-${EP_COMMIT:0:7}" >> "$GITHUB_ENV"
+      - run: sudo apt-get update && sudo apt-get install --yes minisign
+      - name: Unterschriften passen zum Schlüssel in der App
+        run: scripts/check-signatures.sh app-updates
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: ${{ env.UPDATE }}

@@ -9,11 +9,13 @@
 
 use std::{cmp::Reverse, collections::BTreeMap, error::Error, fmt};
 
-use crate::{Action, ChangeContent, Field, FileContent, FileName, History, Id, ObjectRef, Value};
-use crate::{Timestamp, project_files::is_forbidden};
+use crate::{
+    Action, ChangeContent, Denied, Field, FileContent, FileName, History, Id, Object, ObjectRef,
+    Permission, Person, Refusal, Timestamp, UnseenDeletion, Value,
+};
 
 /// Die Ablage steht im Verlauf unter dieser Kennung, so wie das Wiki unter seiner.
-const GDTF: Id = Id::from_u128(3);
+pub(crate) const GDTF: Id = Id::from_u128(3);
 
 // Dieser Name steht in gespeicherten Änderungen und darf sich nicht ändern.
 const FILE: &str = "gdtf.file";
@@ -72,6 +74,16 @@ impl GdtfDetails {
             return Err(GdtfDetailsTooLong);
         }
         Ok(details)
+    }
+
+    /// Hersteller und Name, so wie man das Gerät nennt.
+    pub fn title(&self) -> String {
+        let parts = [self.manufacturer.as_str(), &self.name];
+        let title = parts.join(" ");
+        match title.trim() {
+            "" => "Ohne Namen".to_owned(),
+            title => title.to_owned(),
+        }
     }
 
     fn from_lines(text: &str) -> Option<Self> {
@@ -164,10 +176,20 @@ impl GdtfFile {
     /// der Prüfsumme.
     pub fn object(content: FileContent) -> ObjectRef {
         let start: [u8; 16] = std::array::from_fn(|index| content.hash[index]);
+        Self::object_with_id(Id::from_u128(u128::from_be_bytes(start)))
+    }
+
+    /// Das Objekt zu einer bekannten Kennung.
+    pub const fn object_with_id(id: Id) -> ObjectRef {
         ObjectRef {
             project: GDTF,
-            object: Id::from_u128(u128::from_be_bytes(start)),
+            object: id,
         }
+    }
+
+    /// Gehört das Objekt zur Ablage?
+    pub fn is_in_library(object: ObjectRef) -> bool {
+        object.project == GDTF
     }
 
     /// Das einzige Feld. Darin stehen der Inhalt und alle Angaben.
@@ -198,66 +220,91 @@ impl GdtfFile {
     ///
     /// Ob die Angaben wirklich in der Datei stehen, zeigt erst deren Inhalt.
     pub fn from_change(change: &ChangeContent) -> Option<Self> {
-        let Action::Set {
-            field,
-            value: Value::Text(text),
-        } = &change.action
-        else {
+        let Action::Set { field, value } = &change.action else {
             return None;
         };
         if *field != Self::field() {
             return None;
         }
-        let (content, details) = text.split_once('\n')?;
-        let content: FileContent = content
-            .parse()
-            .ok()
-            .filter(|parsed: &FileContent| parsed.to_string() == content)?;
+        let (content, details) = Self::read_value(value)?;
         (change.object == Self::object(content)).then_some(())?;
         Some(Self {
             id: change.object.object,
             content,
-            details: GdtfDetails::from_lines(details)?,
+            details,
             author: change.author,
             added: change.timestamp,
         })
     }
 
+    /// Der Wert von [`Self::field`]. `None`, wenn er ungültig ist.
+    pub fn read_value(value: &Value) -> Option<(FileContent, GdtfDetails)> {
+        let Value::Text(text) = value else {
+            return None;
+        };
+        let (content, details) = text.split_once('\n')?;
+        let content: FileContent = content
+            .parse()
+            .ok()
+            .filter(|parsed: &FileContent| parsed.to_string() == content)?;
+        Some((content, GdtfDetails::from_lines(details)?))
+    }
+
     /// `None`, wenn sie unbekannt oder gelöscht ist.
     pub fn find(history: &History, id: Id) -> Option<Self> {
-        let object = ObjectRef {
-            project: GDTF,
-            object: id,
-        };
+        let object = Self::object_with_id(id);
         if history.object_state(object)?.is_deleted() {
             return None;
         }
         Self::created(history, object)
     }
 
-    fn created(history: &History, object: ObjectRef) -> Option<Self> {
+    /// Die Datei zu einer Kennung, auch wenn sie gelöscht ist.
+    pub(crate) fn created(history: &History, object: ObjectRef) -> Option<Self> {
         let files = history.object_changes(object).filter_map(Self::from_change);
         files.min_by_key(|file| file.added)
+    }
+
+    /// Darf die Person die Datei mit dieser Kennung herunterladen?
+    pub fn check_download(person: Person, id: Id) -> Result<(), Denied> {
+        let file = Object::Gdtf(id);
+        person.check(Permission::ReadGdtf, file)?;
+        person.check(Permission::DownloadFiles, file)
     }
 
     /// Name zum Herunterladen, wie die Norm ihn vorsieht:
     /// `Hersteller@Gerät@Fassung.gdtf`.
     pub fn download_name(&self) -> FileName {
-        const ENDING: &str = ".gdtf";
         let details = &self.details;
         let parts = [&details.manufacturer, &details.name, &details.revision];
-        // `@` trennt die Teile. Die übrigen Zeichen verbietet Windows.
-        let is_bad = |c| is_forbidden(c) || "@<>:\"|?*".contains(c);
-        let parts = parts.map(|part| part.replace(is_bad, "_"));
-        let mut name = parts.join("@");
-        let mut end = name.len().min(FileName::MAX_BYTES - ENDING.len());
-        while !name.is_char_boundary(end) {
-            end -= 1;
-        }
-        name.truncate(end);
-        let name = name.trim_end_matches(['@', ' ', '.']);
-        FileName::new(&format!("{name}{ENDING}")).expect("enthält nur erlaubte Zeichen")
+        // `@` trennt die Teile.
+        let parts = parts.map(|part| part.replace('@', "_"));
+        FileName::for_download(&parts.join("@"), ".gdtf")
     }
+}
+
+/// Prüft eine Änderung in der Ablage. Das nötige Recht ist schon geprüft.
+/// `is_own` sagt, ob die Person die Datei selbst hat, `is_genuine`, ob sie
+/// gültig ist und die Angaben wirklich darin stehen.
+pub(crate) fn check_gdtf_change(
+    change: &ChangeContent,
+    is_own: bool,
+    is_genuine: bool,
+) -> Result<(), Refusal> {
+    let Action::Set { field, .. } = &change.action else {
+        return Ok(());
+    };
+    // Wer von einer Löschung nichts wusste, bestätigt sie so.
+    if UnseenDeletion::is_acknowledgement(field) {
+        return Ok(());
+    }
+    GdtfFile::from_change(change).ok_or(Refusal::InvalidGdtf)?;
+    // Zuerst, denn wer nur die Prüfsumme kennt, soll nicht erfahren, ob die Angaben
+    // zu einem fremden Inhalt passen.
+    if !is_own {
+        return Err(Refusal::ContentMissing);
+    }
+    is_genuine.then_some(()).ok_or(Refusal::InvalidGdtf)
 }
 
 /// Ein Gerät in der Ablage mit allen Fassungen seiner Datei.

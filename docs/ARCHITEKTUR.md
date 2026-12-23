@@ -29,6 +29,7 @@
 | `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten, Strom, DMX, Wiki und Chat, mit Anmeldung und Abgleich |
 | `ep-web-store` | Speichert für die Oberfläche, im Browser oder über die Desktop-App |
 | `ep-share-relay` | Seiten und Downloads beim Tempshare, für Hauptserver und Desktop-App |
+| `ep-web-policy` | Welche Skripte und Verbindungen der Browser der Website erlaubt, für Hauptserver und temporären Server |
 | `ep-json` | Änderungen und Entscheidungen als JSON und der Stand daraus, für den Browserspeicher und zwischen Oberfläche und Desktop-App |
 
 Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschieden am 21.12.2026, Gründe in [oberflaeche.md](entscheidungen/oberflaeche.md).
@@ -208,25 +209,27 @@ Entschieden am 22.12.2026:
 - Gelöschte und gesperrte Personen stehen nicht zur Auswahl. Eine Nachricht, die ohne Netz an ein inzwischen gelöschtes Konto entstand, lehnt der Server ab. Sie bleibt mit dem Grund beim Verfasser stehen. Wer gesperrt ist, liest nach dem Entsperren, was in der Zwischenzeit ankam.
 - Was gelesen und was stumm ist, merkt sich jeder Browser je Konto und gleicht es über den Server mit den anderen Geräten dieses Kontos ab. Gelesenes bleibt gelesen, bei „stumm“ gilt die letzte Umstellung. Das steht nicht im Verlauf, weil den auch andere bekommen. Andere Personen erfahren es nie, auch Admins nicht. Wer den Server betreibt, käme an die gespeicherten Daten.
 - Ein neues Gerät fragt erst den Server, was schon gelesen ist. Nur auf dem ersten Gerät einer Person zählt alles Bisherige als gelesen.
-- Die Website benachrichtigt, solange sie irgendwo offen ist, und nur über HTTPS oder auf dem eigenen Rechner. Bei geschlossener Website geht es nur über den Push-Dienst des Browsers. Das schaltet jede Person je Browser selbst ein, ein Admin kann es für den Server abschalten. Der Dienst bekommt eine Anfrage ohne Inhalt, siehe [server.md](server.md#benachrichtigungen-bei-geschlossener-website).
+- Die Website benachrichtigt, solange sie irgendwo offen ist, und nur über HTTPS oder auf dem eigenen Rechner. Bei geschlossener Website geht es nur über den Push-Dienst des Browsers. Das schaltet jede Person je Browser selbst ein, auf iPhone und iPad mit demselben Knopf wie die Benachrichtigungen selbst. Ein Admin kann es für den Server abschalten. Der Dienst bekommt eine Anfrage ohne Inhalt, siehe [server.md](server.md#benachrichtigungen-bei-geschlossener-website).
 - Die Desktop-App benachrichtigt über das Betriebssystem, solange sie geöffnet ist. Dafür braucht sie kein Internet.
 - Bilder, Sprachnachrichten und andere Dateien liegen in der Dateiablage des Servers, im Verlauf stehen nur Name, Größe und Prüfsumme. Ansehen und anhören darf sie, wer die Nachricht lesen darf. Speichern darf sie nur, wer auch „Dateien herunterladen“ hat. Wird sie gelöscht, räumt der Server die Dateien weg.
 - Eine Nachricht mit Dateien kommt erst in den Verlauf, wenn die Dateien beim Server sind. Bis dahin liegt sie auf dem Gerät und zeigt, wie weit sie ist. Das übersteht auch ein Neuladen. Nach einem Abbruch geht es an derselben Stelle weiter.
 - Dateien anderer lassen sich nur mit Verbindung zum Server ansehen und herunterladen, das Gerät behält sie nicht.
-- Von selbst zeigt die Oberfläche nur Bilder in Formaten, die nichts ausführen können, und höchstens 15 MB große. Videos und Tonaufnahmen spielt sie in Teilen ab, egal wie groß sie sind. Alles andere, auch SVG und HTML, lässt sich nur herunterladen.
+- Von selbst zeigt die Oberfläche nur Bilder in Formaten, die nichts ausführen können, und höchstens 15 MB große. Videos und Tonaufnahmen spielt sie in Teilen ab, egal wie groß sie sind. PDF und Texte öffnet der Knopf „Ansehen“ im selben Fenster wie bei Dateien im Projekt. Alles andere, auch SVG und HTML, lässt sich nur herunterladen.
 - Sprachnachrichten sind höchstens 10 Minuten lang. Das Mikrofon erlauben Browser nur über HTTPS oder auf dem eigenen Rechner.
 - Formatierung steht als Markdown im Text der Nachricht. Angezeigt wird sie wie im Wiki, HTML bleibt dabei Text. Listen und Benachrichtigungen zeigen nur die Wörter.
 - Die Regeln stehen in `chat.rs` in `ep-core`.
 
 ## Rechte
 
-- Jeder Bereich hat ein Recht zum Lesen und eins zum Schreiben: Projekte (mit Packliste, Strom, DMX und Checkliste), Dateien, Material, Wiki, Projekt-Chat und Direktnachrichten. Keins schließt das andere ein. Neue Konten haben keins davon.
+- Jeder Bereich hat ein Recht zum Lesen und eins zum Schreiben: Projekte (mit Packliste, Strom, DMX und Checkliste), Dateien, Material, Wiki, Projekt-Chat, Direktnachrichten, GDTF-Ablage und Plugins. Keins schließt das andere ein. Neue Konten haben keins davon.
 - **Nur schreiben** heißt: Der Server schickt aus dem Bereich nichts, auch nicht das Eigene. Sobald er einen eigenen Eintrag bestätigt, löscht ihn das Gerät. Was noch wartet oder abgelehnt wurde, bleibt auf dem Gerät sichtbar.
 - **Dateien** sieht, wer „Dateien lesen“ hat und für wen sie freigegeben sind. „Alle Dateien lesen“ erspart die Freigabe, gilt aber nur zusammen mit „Dateien lesen“. Wer Dateien nur schreiben darf, kann neue anlegen, aber keine vorhandene ändern, denn dafür müsste er sie sehen. Zum Anlegen gehört, was an der eigenen neuen Datei noch fehlt, also Name und Ordner.
-- **Dateien herunterladen** ist ein eigenes Recht und gilt auch für Dateien im Chat. Ohne es gibt der Server nur heraus, was die Oberfläche selbst anzeigt: Bilder, Videos und Tonaufnahmen, im Projekt auch PDF und Texte. Bei Dateien im Projekt muss auch der Anfang des Inhalts zur Endung passen, sonst genügte Umbenennen. Ganz verhindern lässt sich das Speichern nicht. Was ein Gerät anzeigt, hat es auch bekommen, und einen Bildschirm kann jeder abfotografieren.
+- **Dateien herunterladen** ist ein eigenes Recht und gilt auch für Dateien im Chat. Ohne es gibt der Server nur heraus, was die Oberfläche selbst anzeigt: Bilder, Videos, Tonaufnahmen, PDF und Texte. Dabei muss auch der Anfang des Inhalts zur Endung passen, sonst genügte Umbenennen. Ganz verhindern lässt sich das Speichern nicht. Was ein Gerät anzeigt, hat es auch bekommen, und einen Bildschirm kann jeder abfotografieren.
+- **GDTF-Dateien löschen** ist ein eigenes Recht und gilt auch für selbst hochgeladene. Hochladen und Wiederherstellen erlaubt „GDTF-Ablage schreiben“. Zum Herunterladen braucht es „GDTF-Ablage lesen“ und „Dateien herunterladen“. Die Ablage gehört zu keinem Projekt, Rechte in einem Projekt zählen dort nicht.
+- **Plugins löschen** ist genauso ein eigenes Recht, für ganze Plugins und einzelne Versionen. Anlegen, ändern, Versionen hochladen und Gelöschtes zurückholen erlaubt „Plugins schreiben“, auch bei Plugins von anderen. Zum Herunterladen braucht es „Plugins lesen“ und „Dateien herunterladen“, für die Bilder genügt „Plugins lesen“. Auch Plugins gehören zu keinem Projekt.
 - **Konflikte** entscheidet nur, wer den Bereich auch lesen darf.
 - Admins dürfen alles. Nur fremde Direktnachrichten sehen auch sie nicht.
-- **Rechte je Projekt** ersetzen dort die allgemeinen. Vergeben lassen sich Lesen und Schreiben von Projekt, Dateien und Projekt-Chat, dazu „Alle Dateien lesen“, „Dateien herunterladen“ und „Konflikte entscheiden“. Material, Wiki, Direktnachrichten und „Kurz teilen“ gelten für den ganzen Server und bleiben Sache der Admins.
+- **Rechte je Projekt** ersetzen dort die allgemeinen. Vergeben lassen sich Lesen und Schreiben von Projekt, Dateien und Projekt-Chat, dazu „Alle Dateien lesen“, „Dateien herunterladen“ und „Konflikte entscheiden“. Material, Wiki, Direktnachrichten, GDTF-Ablage, Plugins und „Kurz teilen“ gelten für den ganzen Server und bleiben Sache der Admins.
   - Ein **Eintrag** für eine Person besteht aus einer Rolle mit Abweichungen oder nur aus einzelnen Rechten. Ohne Eintrag gelten die allgemeinen Rechte. Nimmt ein Admin später ein allgemeines Recht weg, bleibt der Eintrag, wie er ist.
   - **Owner** dürfen in ihrem Projekt alles aus dieser Liste und verwalten Rollen und Einträge. Dazu gehört „Konflikte entscheiden“: Ändern ein Owner und jemand anderes gleichzeitig dasselbe, entsteht also ein Konflikt wie bei Admins. Owner wird, wer ein Projekt anlegt, sofern die Person „Projekte lesen“ hat. Sonst sähe sie es trotz fehlendem Leserecht. Weitere Owner ernennen und entfernen nur Admins. Ein Projekt kann mehrere haben oder keinen. Projekte aus der Zeit vor den Ownern haben keinen, bis ein Admin jemanden bestimmt.
   - **Rollen** gehören zu einem Projekt. Eine Änderung gilt sofort für alle, die sie haben. Löschen lässt sich eine Rolle erst, wenn niemand sie mehr hat.
@@ -236,24 +239,28 @@ Entschieden am 22.12.2026:
 
 ## GDTF-Ablage
 
-Gebaut sind bisher die Prüfung und die Regeln (#343). Server und Rechte (#344) und die Seite (#345) fehlen noch.
+Auf der Seite „GDTF“ stehen alle Geräte mit ihren DMX-Modi und Fassungen. Suchen geht auch ohne Verbindung, Hoch- und Herunterladen nur mit.
 
 - Jede Datei ist ein eigenes Objekt im Verlauf und ändert sich nie. Ihre Kennung ist der Anfang der Prüfsumme. Dieselbe Datei ergibt deshalb immer denselben Eintrag, auch wenn zwei Personen sie gleichzeitig hochladen.
 - Im Verlauf stehen Prüfsumme, Größe, Hersteller, Name, Kennung des Geräts, neueste Revision und DMX-Modi mit Kanalzahl. Alles davon kommt aus der Datei selbst, darum gibt es keine Konflikte. Der ursprüngliche Dateiname wird nicht gespeichert. Beim Herunterladen heißt die Datei `Hersteller@Gerät@Revision.gdtf`.
 - Eine neue Fassung ist eine weitere Datei. Sie gehört zum selben Gerät, wenn die `FixtureTypeID` gleich ist. Fehlt diese, zählen Hersteller und Name.
-- Vor dem Hochladen prüft die Oberfläche die Datei. Verbindlich prüft sie der Server noch einmal. Dafür entpackt er sie einmal ganz, nur im Arbeitsspeicher und nie auf die Festplatte.
+- Vor dem Hochladen prüft die Oberfläche die Datei. Sie nennt dann den Grund, ohne etwas zu senden. Verbindlich prüft sie der Server noch einmal. Dafür entpackt er sie einmal ganz, nur im Arbeitsspeicher und nie auf die Festplatte, und vergleicht die Angaben im Eintrag mit denen in der Datei. Das macht er für eine Datei nach der anderen.
+- Auch der Inhalt gelöschter Dateien bleibt gespeichert, damit sie sich wiederherstellen lassen. Der zweite Hauptserver bekommt alle Dateien, der temporäre Server keine.
 - Abgelehnt werden beschädigte und verschlüsselte Archive, Verknüpfungen, doppelte Pfade und Pfade, die aus dem Archiv hinausführen. Startwerte der Grenzen: 100 MB je Datei, 16 MB für die `description.xml`, sonst wie bei [Archiven im Vergleich](#dateien).
-- Die Regeln stehen in `gdtf.rs` in `ep-core`, die Prüfung in `ep-gdtf`.
+- Die Regeln stehen in `gdtf.rs` in `ep-core`, die Prüfung in `ep-gdtf`, die Seite in `gdtf_page.rs` in `ep-web`.
 
 ## Plugin-Share
 
-Gebaut sind bisher nur die Regeln (#359). Server und Rechte (#360) und die Seiten (#361) fehlen noch. Der Event Planner verteilt nur Dateien und führt kein Plugin aus.
+Gebaut sind bisher die Regeln, der Server und die Rechte (#359, #360). Die Seiten (#361) fehlen noch. Der Event Planner verteilt nur Dateien und führt kein Plugin aus.
 
 - Jedes Plugin ist ein Objekt im Verlauf. Titel, Beschreibung, Pult, Autor und Bilder lassen sich ändern.
 - Jede Version ist ein eigenes Feld, benannt nach ihrer Nummer. Darin stehen Pult-Software, Beschreibung der Änderungen und je Datei Name, Prüfsumme und Größe. Es zählt nur, was zuerst da war. So bleiben die Dateien einer Version immer gleich.
 - Eine Nummer ist für immer vergeben, auch nach dem Löschen ihrer Version. Groß- und Kleinschreibung und ein „v“ davor zählen nicht. Oben steht die zuletzt hochgeladene Version, nicht die höchste Nummer.
 - Dateinamen, die als Pfad gelesen werden könnten oder die ein Betriebssystem nicht speichern kann, werden abgelehnt. So kommt jede Datei unter ihrem Namen wieder heraus.
 - Bilder sind PNG, JPEG oder WebP, erkannt am Inhalt. SVG ist nicht erlaubt, weil es Skripte enthalten kann.
+- Der Server prüft jede Angabe mit denselben Regeln noch einmal und bei Bildern, ob das Format zum Inhalt passt. Eine Version nimmt er erst an, wenn das Plugin Titel und Pult hat. Gibt es die Nummer schon, lehnt er ab, egal welche Uhrzeit das Gerät nennt. Zurückholen lässt sich eine gelöschte Version nur unverändert.
+- Den Inhalt der Plugin-Dateien prüft niemand. Der Server gibt sie immer so heraus, dass der Browser sie speichert und nicht öffnet, einzeln oder alle zusammen als ZIP-Archiv.
+- Auch der Inhalt gelöschter Versionen und ersetzter Bilder bleibt gespeichert. Der zweite Hauptserver bekommt alles, der temporäre Server nichts.
 - Startwerte der Grenzen: 50 Dateien und 100 MB je Version, 10 Bilder je Plugin mit je 5 MB.
 - Die Regeln stehen in `plugin.rs` in `ep-core`.
 

@@ -2,21 +2,24 @@
 //!
 //! Alles gilt sofort: Der Server liest die Rechte bei jeder Anfrage und jeder Änderung
 //! neu. Jede Anfrage ändert nur eine Sache. So überschreibt niemand etwas, das jemand
-//! anderes gleichzeitig geändert hat.
+//! anderes gleichzeitig geändert hat. Was sich ändert, schreibt `ep-store` ins Protokoll.
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State, rejection::QueryRejection},
     http::{Method, StatusCode},
     response::IntoResponse,
 };
 use ep_core::{Id, Permission, PermissionSet, Person, RoleName};
-use ep_store::{ProjectAccessError, StoreError};
+use ep_store::{
+    AccessChange, ChangedAccess, LoggedMember, LoggedPerson, LoggedRole, ProjectAccessError,
+    StoreError,
+};
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use tracing::info;
 
 use crate::{
-    auth::{Body, SignedIn, people, random_id, read_permission},
+    auth::{Body, LOG_PAGE, LogQuery, SignedIn, now, people, random_id, read_permission},
     error::ApiError,
     server::{AppState, Endpoint},
 };
@@ -24,9 +27,10 @@ use crate::{
 const ROLE: &str = "/api/projects/{project}/access/roles/{role}";
 const MEMBER: &str = "/api/projects/{project}/access/people/{account}";
 
-pub fn endpoints() -> [Endpoint; 9] {
+pub fn endpoints() -> [Endpoint; 10] {
     [
         Endpoint::new(Method::GET, "/api/projects/{project}/access", show),
+        Endpoint::new(Method::GET, "/api/projects/{project}/access/log", show_log),
         Endpoint::new(
             Method::POST,
             "/api/projects/{project}/access/roles",
@@ -194,6 +198,129 @@ async fn show(
     }))
 }
 
+#[derive(Serialize)]
+struct LogPage {
+    /// Das Neueste zuerst.
+    entries: Vec<LogEntry>,
+    /// Gibt es Älteres?
+    has_more: bool,
+}
+
+#[derive(Serialize)]
+struct LogEntry {
+    number: i64,
+    /// Millisekunden seit 1970.
+    changed_at: u64,
+    author: NamedPerson,
+    /// Fehlt, wenn es um eine Rolle geht.
+    account: Option<NamedPerson>,
+    before: LoggedState,
+    after: LoggedState,
+}
+
+#[derive(Serialize)]
+struct NamedPerson {
+    id: String,
+    name: String,
+    is_deleted: bool,
+}
+
+/// Der Stand vor oder nach einer Änderung.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum LoggedState {
+    /// `null`, wenn es die Rolle da nicht gab.
+    Role(Option<RoleState>),
+    Member(MemberState),
+}
+
+#[derive(Serialize)]
+struct RoleState {
+    name: String,
+    permissions: Codes,
+}
+
+#[derive(Serialize)]
+struct MemberState {
+    is_owner: bool,
+    /// Wie in der Übersicht, nur steht in `role` der damalige Name.
+    entry: Option<ListedEntry>,
+}
+
+impl From<LoggedPerson> for NamedPerson {
+    fn from(person: LoggedPerson) -> Self {
+        Self {
+            id: person.id.to_string(),
+            name: person.name.as_str().to_owned(),
+            is_deleted: person.is_deleted,
+        }
+    }
+}
+
+impl From<Option<LoggedRole>> for LoggedState {
+    fn from(role: Option<LoggedRole>) -> Self {
+        Self::Role(role.map(|role| RoleState {
+            name: role.name.as_str().to_owned(),
+            permissions: codes(role.permissions),
+        }))
+    }
+}
+
+impl From<LoggedMember> for LoggedState {
+    fn from(member: LoggedMember) -> Self {
+        Self::Member(MemberState {
+            is_owner: member.is_owner,
+            entry: member.entry.map(|entry| ListedEntry {
+                role: entry.role.map(|role| role.as_str().to_owned()),
+                granted: codes(entry.granted),
+                revoked: codes(entry.revoked),
+            }),
+        })
+    }
+}
+
+impl From<AccessChange> for LogEntry {
+    fn from(change: AccessChange) -> Self {
+        let (account, before, after) = match change.what {
+            ChangedAccess::Role { before, after } => (None, before.into(), after.into()),
+            ChangedAccess::Member {
+                person,
+                before,
+                after,
+            } => (Some(person.into()), before.into(), after.into()),
+        };
+        Self {
+            number: change.number,
+            changed_at: change.at.as_unix_millis(),
+            author: change.author.into(),
+            account,
+            before,
+            after,
+        }
+    }
+}
+
+async fn show_log(
+    State(state): State<AppState>,
+    SignedIn { person, .. }: SignedIn,
+    Path(path): Path<ProjectPath>,
+    query: Result<Query<LogQuery>, QueryRejection>,
+) -> Result<Json<LogPage>, ApiError> {
+    let project = path.read()?;
+    let Query(query) = query.map_err(|_| ApiError::BadQuery)?;
+    // Eine mehr, um zu wissen, ob es weitergeht.
+    let changes = state
+        .store
+        .project_access_changes(person, project, query.before, LOG_PAGE + 1);
+    let mut changes = changes.await??;
+    let has_more = changes.len() > LOG_PAGE as usize;
+    changes.truncate(LOG_PAGE as usize);
+    Ok(Json(LogPage {
+        entries: changes.into_iter().map(LogEntry::from).collect(),
+        has_more,
+    }))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NameRequest {
@@ -222,7 +349,7 @@ async fn create_role(
     let name = request.read()?;
     let id = random_id();
     let store = &state.store;
-    let created = store.create_project_role(person, project, id, &name);
+    let created = store.create_project_role(person, project, id, &name, now());
     created.await??;
     log(person, project, &format!("Rolle {id} ist angelegt"));
     let created = CreatedRole { id: id.to_string() };
@@ -238,7 +365,7 @@ async fn rename_role(
     let (project, role) = path.read()?;
     let name = request.read()?;
     let store = &state.store;
-    let renamed = store.rename_project_role(person, project, role, &name);
+    let renamed = store.rename_project_role(person, project, role, &name, now());
     renamed.await??;
     log(person, project, &format!("Rolle {role} ist umbenannt"));
     Ok(StatusCode::NO_CONTENT)
@@ -250,7 +377,9 @@ async fn delete_role(
     Path(path): Path<RolePath>,
 ) -> Result<StatusCode, ApiError> {
     let (project, role) = path.read()?;
-    let deleted = state.store.delete_project_role(person, project, role);
+    let deleted = state
+        .store
+        .delete_project_role(person, project, role, now());
     deleted.await??;
     log(person, project, &format!("Rolle {role} ist gelöscht"));
     Ok(StatusCode::NO_CONTENT)
@@ -275,9 +404,10 @@ async fn change_role_permission(
         permission,
         enabled,
     } = request;
-    let changed = state
-        .store
-        .change_role_permission(person, project, role, permission, enabled);
+    let changed =
+        state
+            .store
+            .change_role_permission(person, project, role, permission, enabled, now());
     let what = format!("Rolle {role}, {}: {enabled}", permission.code());
     finish(&state, person, project, changed.await, &what).await
 }
@@ -288,7 +418,9 @@ async fn remove_member(
     Path(path): Path<MemberPath>,
 ) -> Result<StatusCode, ApiError> {
     let (project, account) = path.read()?;
-    let removed = state.store.remove_project_member(person, project, account);
+    let removed = state
+        .store
+        .remove_project_member(person, project, account, now());
     let what = format!("Eintrag von {account} ist gelöscht");
     finish(&state, person, project, removed.await, &what).await
 }
@@ -316,7 +448,7 @@ async fn change_member_role(
     let (project, account) = path.read()?;
     let changed = state
         .store
-        .change_member_role(person, project, account, role);
+        .change_member_role(person, project, account, role, now());
     let what = match role {
         Some(role) => format!("{account} hat jetzt Rolle {role}"),
         None => format!("{account} hat jetzt keine Rolle"),
@@ -345,9 +477,10 @@ async fn change_member_permission(
         permission,
         enabled,
     } = request;
-    let changed = state
-        .store
-        .change_member_permission(person, project, account, permission, enabled);
+    let changed =
+        state
+            .store
+            .change_member_permission(person, project, account, permission, enabled, now());
     let enabled = enabled.map_or("wie in der Rolle".to_owned(), |enabled| enabled.to_string());
     let what = format!("{account}, {}: {enabled}", permission.code());
     finish(&state, person, project, changed.await, &what).await
@@ -368,7 +501,7 @@ async fn change_owner(
     let (project, account) = path.read()?;
     let changed = state
         .store
-        .change_project_owner(person, project, account, enabled);
+        .change_project_owner(person, project, account, enabled, now());
     let what = format!("{account}, Owner: {enabled}");
     finish(&state, person, project, changed.await, &what).await
 }

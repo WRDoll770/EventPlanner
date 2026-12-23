@@ -236,11 +236,16 @@ async fn download_attachment(
     };
     let found = message.attachments.get(query.attachment);
     let found = found.ok_or(ApiError::UnknownFile)?;
-    message
-        .check_attachment(person, found, purpose(query.show))
-        .map_err(explain)?;
+    let check = |purpose, can_be_shown| {
+        let checked = message.check_attachment(person, purpose, can_be_shown);
+        checked.map_err(explain)
+    };
+    // Vor dem Blick in den Inhalt.
+    check(ContentPurpose::Show, true)?;
     let name = found.name.as_str();
-    let answer = answer(name, query.show);
+    let can_be_shown = query.show && can_be_shown(&state, name, found.content).await?;
+    check(purpose(query.show), can_be_shown)?;
+    let answer = answer(name, can_be_shown);
     send_content(&state, found.content, answer, &headers).await
 }
 
@@ -272,7 +277,7 @@ async fn download_model(
     send_content(&state, model.content, answer, &headers).await
 }
 
-async fn send_content(
+pub async fn send_content(
     state: &AppState,
     content: FileContent,
     answer: HeaderMap,

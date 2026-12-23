@@ -33,7 +33,7 @@ Das macht der Projektinhaber, denn dafür braucht es Admin-Rechte im Repository.
    | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | das Passwort |
 
 5. Unter Settings > Secrets and variables > Actions > Variables die Variable `EP_UPDATE_KEY` mit dem Inhalt von `event-planner-updates.key.pub` anlegen. Dieser Teil ist öffentlich.
-6. Die beiden Dateien vom Rechner löschen.
+6. Den nächsten Lauf von „Desktop-App“ auf `main` abwarten. Der Job „Update unterschreiben“ prüft, ob beide Schlüssel zusammengehören. Ist er grün, die beiden Dateien vom Rechner löschen.
 
 Erst Apps, die danach gebaut sind, kennen den Schlüssel. Sie muss jede Person einmal von Hand installieren.
 

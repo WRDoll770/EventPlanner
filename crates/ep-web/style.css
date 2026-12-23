@@ -268,6 +268,7 @@ progress { width: 100%; height: 10px; accent-color: var(--main); }
 .assumptions p { flex: 1 1 280px; }
 .push { display: grid; gap: 12px; justify-items: start; padding: 12px 16px; border-radius: 10px; background: var(--panel); }
 .push p { max-width: 68ch; }
+.push ul { display: grid; gap: 8px; margin: 8px 0 0; padding-left: 20px; list-style: disc; }
 .push details[open] summary { margin-bottom: 8px; }
 .push details p { margin-bottom: 8px; }
 .issue { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 12px; padding: 10px; border-bottom: 1px solid var(--line); }
@@ -702,6 +703,12 @@ pre.shown-file { padding: 14px 16px; font: 15px/1.5 ui-monospace, monospace; whi
 .uploads li { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
 .uploads .row-text { flex: 1 1 260px; min-width: 0; }
 .uploads progress { margin-top: 6px; }
+
+/* GDTF-Ablage */
+.fixtures { margin: 0; padding: 0; list-style: none; }
+.fixtures > li { padding: 20px 0; border-top: 1px solid var(--line); }
+.fixtures h2 { margin: 0; overflow-wrap: anywhere; }
+.modes { margin: 0 0 12px; padding-left: 24px; overflow-wrap: anywhere; }
 
 /* Fenster „Zugriff“ */
 .access, .access-part, .access-form, .link { display: grid; gap: 12px; }

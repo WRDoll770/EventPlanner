@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{
-    Action, ChangeContent, ChatMessage, FileNode, History, Id, ObjectRef, ObjectState,
+    Action, ChangeContent, ChatMessage, FileNode, GdtfFile, History, Id, ObjectRef, ObjectState,
     PackingEntry, Project, StockItem, StockUnit, Task, WikiPage, deleted_files::DeletedFiles,
 };
 
@@ -27,6 +27,8 @@ pub enum DeletedContent {
     Unit(StockUnit),
     Packing(PackingEntry),
     WikiPage(WikiPage),
+    /// Eine Datei der GDTF-Ablage.
+    Gdtf(GdtfFile),
     /// Eine eigene Aufgabe aus der Checkliste des Projekts `project`.
     Task {
         project: Id,
@@ -65,12 +67,13 @@ impl DeletedObject {
                     let together = groups.get(object)?;
                     Self::from_file(node, together, &files, &states)
                 }
-                None => Self::from_state(*object, state),
+                None => Self::from_state(history, *object, state),
             })
             .filter(|deleted| match &deleted.content {
                 DeletedContent::Project(_)
                 | DeletedContent::Stock(_)
-                | DeletedContent::WikiPage(_) => true,
+                | DeletedContent::WikiPage(_)
+                | DeletedContent::Gdtf(_) => true,
                 DeletedContent::Unit(unit) => exists(StockItem::object(unit.material)),
                 DeletedContent::Packing(entry) => exists(Project::object(entry.object.project)),
                 DeletedContent::Task { .. }
@@ -110,8 +113,9 @@ impl DeletedObject {
         })
     }
 
-    /// `None`, wenn es nicht gelöscht ist oder als Einzelgerät kein Material hat.
-    fn from_state(object: ObjectRef, state: &ObjectState<'_>) -> Option<Self> {
+    /// `None`, wenn es nicht gelöscht ist, als Einzelgerät kein Material hat oder in
+    /// der GDTF-Ablage keine gültige Datei ist.
+    fn from_state(history: &History, object: ObjectRef, state: &ObjectState<'_>) -> Option<Self> {
         let deletion = state.deleted_by?;
         // Gelöschte Nachrichten im Chat bleiben gelöscht.
         if object == ChatMessage::object(object.object) {
@@ -121,6 +125,8 @@ impl DeletedObject {
             DeletedContent::Project(Project::read(object.project, state))
         } else if object == WikiPage::object(object.object) {
             DeletedContent::WikiPage(WikiPage::read(object.object, state))
+        } else if GdtfFile::is_in_library(object) {
+            DeletedContent::Gdtf(GdtfFile::created(history, object)?)
         } else if object != StockItem::object(object.object) {
             if let Some(entry) = PackingEntry::read(object, state) {
                 DeletedContent::Packing(entry)
@@ -301,6 +307,28 @@ mod tests {
                 crate::Inventory::from_history(&before)
             );
         }
+    }
+
+    #[test]
+    fn gdtf_files_come_back_with_their_details() {
+        let content = crate::FileContent {
+            hash: [7; 32],
+            size: 3,
+        };
+        let details = crate::GdtfDetails::new("", "Beispiel", "Spot 1", "Neu", []).unwrap();
+        let object = GdtfFile::object(content);
+        let mut history = History::default();
+        let actions = GdtfFile::add(&history, content, &details);
+        on(&mut history, object, actions);
+        let file = GdtfFile::find(&history, object.object).unwrap();
+        on(&mut history, object, vec![Action::Delete]);
+        let deleted = DeletedObject::all(&history);
+        assert_eq!(deleted.len(), 1);
+        assert_eq!(deleted[0].content, DeletedContent::Gdtf(file.clone()));
+        let actions = history.restore(object);
+        on(&mut history, object, actions);
+        assert_eq!(objects(&history), []);
+        assert_eq!(GdtfFile::find(&history, object.object), Some(file));
     }
 
     #[test]

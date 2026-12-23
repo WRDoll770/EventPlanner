@@ -13,12 +13,16 @@ use crate::{
         push::{self, Saved},
     },
     notification::{Permission, has, service_worker},
+    push_test::PushTest,
     session::{Connection, Session, use_session},
     state::app_state,
 };
 
 const NO_SERVICE: &str = "Der Browser hat keinen Dienst dafür erreicht. Manche Browser schalten ihn \
                           ab, und ohne Internet geht es nicht.";
+
+const NOT_ALLOWED: &str = "Ohne deine Erlaubnis geht es nicht. Tippe noch einmal auf den Knopf und \
+                           dann auf „Erlauben“.";
 
 /// Wie es in diesem Browser steht.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +131,16 @@ async fn subscribe(manager: &PushManager, saved: &Saved) -> Result<(), String> {
     Ok(())
 }
 
-async fn turn_on() -> Result<Status, String> {
+/// Fragt zuerst die Person, falls das noch aussteht. Safari erlaubt die Frage nur
+/// direkt nach dem Tippen, davor darf also keine Anfrage an den Server stehen.
+async fn turn_on(permission: RwSignal<Permission>) -> Result<Status, String> {
+    if Permission::current() == Permission::NotAsked {
+        let answer = Permission::request().await;
+        permission.try_set(answer);
+        if answer != Permission::Granted {
+            return Err(NOT_ALLOWED.to_owned());
+        }
+    }
     let saved = push::load().await.map_err(|error| error.text())?;
     if !saved.allowed {
         return Ok(Status::Forbidden);
@@ -153,8 +166,15 @@ async fn allow(allowed: bool) -> Result<Status, String> {
 }
 
 /// Schalter für diesen Browser und für Admins der für den ganzen Server.
+///
+/// Auf iPhone und iPad ist es der einzige Schalter für Benachrichtigungen. Dort hält
+/// das Gerät die Seite an, sobald sie nicht mehr zu sehen ist.
 #[component]
-pub fn PushSwitch() -> impl IntoView {
+pub fn PushSwitch(
+    /// Was die Person dem Browser schon erlaubt hat.
+    permission: RwSignal<Permission>,
+) -> impl IntoView {
+    let is_only_switch = is_iphone_or_ipad();
     let (state, session) = (app_state(), use_session());
     // `None`, solange der Server noch nicht geantwortet hat.
     let status = RwSignal::new(None::<Status>);
@@ -192,13 +212,27 @@ pub fn PushSwitch() -> impl IntoView {
     let is_off = move || is_busy.get() || !is_online.get();
     let turn_on = move |_| {
         run(
-            Box::pin(turn_on()),
+            Box::pin(turn_on(permission)),
             "Eingeschaltet. Neues kommt hier jetzt auch bei geschlossener Website an.",
         );
     };
     let turn_off = move |_| run(Box::pin(turn_off()), "Ausgeschaltet.");
     let content = move || {
         match status.get()? {
+        Status::Off if is_only_switch => Some(
+            view! {
+                <p>
+                    "Lass dich über neue Nachrichten benachrichtigen, auch wenn der Event Planner zu ist. "
+                    "Dafür weckt ein Dienst von Apple dieses Gerät. Er sieht, wann hier etwas ankommt, "
+                    "aber nicht, von wem oder was darin steht. Es erscheint nur „Neue Nachricht“. Ohne "
+                    "Internet geht es nicht."
+                </p>
+                <button class="button" disabled=is_off on:click=turn_on>
+                    "Benachrichtigungen einschalten"
+                </button>
+            }
+            .into_any(),
+        ),
         Status::Off => Some(
             view! {
                 <p>
@@ -257,11 +291,25 @@ pub fn PushSwitch() -> impl IntoView {
         })
     };
     let is_visible = move || status.read().is_some() || problem.read().is_some();
+    let (label, title) = if is_only_switch {
+        ("Benachrichtigungen", "Benachrichtigungen")
+    } else {
+        (
+            "Benachrichtigungen bei geschlossener Website",
+            "Bei geschlossener Website",
+        )
+    };
+    let is_on = Memo::new(move |_| status.get() == Some(Status::On));
+    let forget = move |()| status.set(Some(Status::Off));
     view! {
+        <Show when=move || is_only_switch && !is_visible() && !is_online.get()>
+            <p class="soft">"Benachrichtigungen einschalten geht nur mit Verbindung zum Server."</p>
+        </Show>
         <Show when=is_visible>
-            <section class="push" aria-label="Benachrichtigungen bei geschlossener Website">
-                <h2>"Bei geschlossener Website"</h2>
+            <section class="push" aria-label=label>
+                <h2>{title}</h2>
                 {content}
+                <PushTest is_on is_off=Signal::derive(is_off) on_forgotten=forget />
                 {move || problem.get().map(|text| view! { <p role="alert">{text}</p> })}
                 {for_admins}
             </section>

@@ -26,8 +26,10 @@ use crate::{
 const SIZE: f64 = 144.0;
 
 /// So oft und in diesem Abstand sieht die Liste nach, ob ein Video schon ein Bild hat.
-const FRAME_TRIES: usize = 20;
-const FRAME_PAUSE: Duration = Duration::from_millis(250);
+/// Solange lädt der Browser weiter, `WebKitGTK` in der Desktop-App rund 40 MB in jeder
+/// Sekunde. Deshalb ist der Abstand kurz.
+const FRAME_TRIES: usize = 200;
+const FRAME_PAUSE: Duration = Duration::from_millis(25);
 
 /// Was schon verkleinert ist, solange die Dateiseite offen ist. Die Liste entsteht bei
 /// jeder Änderung neu und lüde sonst alles noch einmal.
@@ -99,9 +101,7 @@ pub fn FileThumbnail(node: FileNode) -> impl IntoView {
                         is_loading.try_set_value(false);
                     });
                 }
-                // In der Desktop-App kommt das Video von einer anderen Adresse. Davon gibt
-                // der Browser kein Bild heraus.
-                Some(Preview::Video(_)) if !is_desktop_app() => shows_video.set(true),
+                Some(Preview::Video(_)) => shows_video.set(true),
                 _ => {}
             }
         });
@@ -158,6 +158,9 @@ fn VideoFrame(
                     return;
                 };
                 if let Ok(small) = first_frame(&video) {
+                    // Sonst lädt der Browser im Hintergrund weiter, auch ohne die Zeile.
+                    let _ = video.remove_attribute("src");
+                    video.load();
                     on_frame.try_run(small);
                     return;
                 }
@@ -165,10 +168,15 @@ fn VideoFrame(
             }
         });
     };
+    // In der Desktop-App kommt das Video von einer anderen Adresse. Ohne diese Angabe
+    // gibt der Browser davon kein Bild heraus. Auf der Website fehlte damit die Anmeldung
+    // beim anderen Hauptserver.
+    let crossorigin = is_desktop_app().then_some("anonymous");
     // Ohne den Zeitpunkt bleibt das Bild auf dem iPhone leer.
     view! {
         <video
             node_ref=video
+            crossorigin=crossorigin
             muted
             playsinline
             preload="metadata"

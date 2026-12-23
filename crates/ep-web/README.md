@@ -58,6 +58,7 @@ npm test
 - `src/join_page.rs` macht einen neuen Server zum zweiten, siehe [Verbinden](../../docs/ZWEITER-SERVER.md#verbinden).
 - `src/servers.rs` wählt zwischen den beiden Hauptservern und nimmt die Anmeldung mit, siehe [Wechsel auf den Geräten](../../docs/ZWEITER-SERVER.md#wechsel-auf-den-geräten).
 - `src/sync.rs` gleicht mit dem Hauptserver ab, `src/refused.rs` zeigt, was er abgelehnt hat.
+- `src/gdtf_page.rs` zeigt die GDTF-Ablage. Hochladen geht über dieselbe Liste wie bei den Dateien im Projekt, siehe `src/files/uploads.rs`. Geprüft wird vorher mit `ep-gdtf`.
 - `src/temp_share/` teilt Dateien kurz, siehe [Tempshare](../../docs/server.md#tempshare). Den Stand führt `ep-sync` ohne Netz und Uhr, `connection.rs` liest dem Server die Dateien vor. In der Desktop-App macht das die App, und `desktop.rs` zeigt nur ihren Stand. Der QR-Code entsteht im Browser. Welche Adresse in welchem der beiden Codes steht, entscheidet `Ways` in `ep-sync`.
 - `src/receive/` zeigt in der Desktop-App, was sie gerade empfängt. Laden, Prüfen und Löschen macht `ep-app`.
 - `src/temp_server/` legt den PC fest, der ohne Hauptserver einspringt. In der Desktop-App lässt man dort Geräte und Browser herein und findet die Adresse für Browser. Was die App gerade tut, kommt über `src/desktop.rs`.
@@ -72,7 +73,7 @@ npm test
 - `model-viewer/` zeigt 3D-Modelle und den DMX-Plan in 3D und ist JavaScript, weil es auf [three.js](https://threejs.org) aufbaut. Gebaut liegt es in `assets/`, darum braucht `trunk build` kein Node. Nach einer Änderung in `model-viewer/src` dort `npm ci && npm run build` ausführen und alles zusammen einchecken.
 - `src/file_view.rs` zeigt Bilder, PDF und Texte aus einem Projekt. Welche Dateien das sind, entscheidet `ep-core`.
 - `pdf-viewer/` zeichnet PDF mit [PDF.js](https://mozilla.github.io/pdf.js/), weil Handys und die Desktop-App unter Linux PDF nicht selbst in einer Seite zeigen. Gebaut wird es wie `model-viewer/`. Ohne Netz ist es nicht dabei, denn die Dateien fehlen dann auch.
-- `src/shared_model.rs` lädt gewählte Modelle (`.glb`) für alle zum Server und holt das gemeinsame. Name, Prüfsumme, Startpunkt und Ausrichtung stehen am Projekt im Verlauf, die Regeln dazu in `ep-core`. Den Inhalt hält `ep-web-store` getrennt davon: das eigene Modell, bis es beim Server ist, und das zuletzt geladene gemeinsame für das Öffnen ohne Netz. Ohne Hauptserver bleibt ein Modell in diesem Browser. In der Desktop-App gibt es Modelle noch nicht.
+- `src/shared_model.rs` lädt gewählte Modelle (`.glb`) für alle zum Server und holt das gemeinsame. Name, Prüfsumme, Startpunkt und Ausrichtung stehen am Projekt im Verlauf, die Regeln dazu in `ep-core`. Den Inhalt hält `ep-web-store` getrennt davon: das eigene Modell, bis es beim Server ist, und das zuletzt geladene gemeinsame für das Öffnen ohne Netz. Ohne Hauptserver bleibt ein Modell auf diesem Gerät. In der Desktop-App liegen Modelle in einer eigenen Datenbank im Fenster, wie die Dateien im Chat. Übernimmt die Person dort Projekte ins Konto, kommen ihre Modelle mit.
 - `sw.js` lässt die Seite ohne Netz starten. Browser verlangen dafür HTTPS oder `localhost`.
 - Die Schrift Archivo liegt in `assets/` und steht unter der [SIL Open Font License](assets/archivo-LICENSE.txt).
 

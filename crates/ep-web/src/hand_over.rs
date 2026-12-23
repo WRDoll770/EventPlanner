@@ -12,6 +12,8 @@ use crate::{
     dialog::DialogFrame,
     format::count,
     project_list::{display_name, period_text},
+    session::use_session,
+    shared_model,
     state::{Dialog, app_state},
 };
 
@@ -41,6 +43,7 @@ pub fn LocalProjectsHint() -> impl IntoView {
 #[component]
 pub fn HandOverDialog() -> impl IntoView {
     let state = app_state();
+    let session = use_session();
     let chosen = RwSignal::new(BTreeSet::<Id>::new());
     let problem = RwSignal::new(None::<String>);
     let sending = RwSignal::new(false);
@@ -66,6 +69,13 @@ pub fn HandOverDialog() -> impl IntoView {
             sending.set(false);
             match result {
                 Ok(()) => {
+                    let models = shared_model::take_over(state, session, &projects).await;
+                    if let Err(error) = models {
+                        state.alert.set(Some(format!(
+                            "Die 3D-Modelle sind nicht mitgekommen. Wähl sie in den Projekten \
+                             unter „3D“ noch einmal aus. {error}"
+                        )));
+                    }
                     close();
                     let projects = text(projects.len(), "Projekt", "Projekte");
                     state.notify(format!("{projects} übernommen."));
