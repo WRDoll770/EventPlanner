@@ -143,6 +143,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn existing_accounts_may_do_the_same_as_before() {
+        let before = MIGRATIONS
+            .iter()
+            .position(|migration| migration.contains("Lesen und Schreiben sind jetzt"))
+            .unwrap();
+        let pool = memory().await;
+        migrate_with(&pool, &MIGRATIONS[..before]).await.unwrap();
+        // Ein Konto ohne Rechte, eins mit den alten Rechten 1 bis 7 und eins, das
+        // gelöscht ist.
+        sqlx::raw_sql(
+            "INSERT INTO accounts (id, name, deleted) VALUES
+                 (x'00000000000000000000000000000001', 'Alex', 0),
+                 (x'00000000000000000000000000000002', 'Zoe', 0),
+                 (x'00000000000000000000000000000003', 'Ben', 1);
+             INSERT INTO permissions (account, permission)
+             SELECT x'00000000000000000000000000000002', value FROM json_each('[1,2,3,4,5,6,7]')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        migrate(&pool).await.unwrap();
+        let rights = async |account: u8| -> Vec<i64> {
+            sqlx::query_scalar(
+                "SELECT permission FROM permissions WHERE account = ? ORDER BY permission",
+            )
+            .bind([[0; 15].as_slice(), &[account]].concat())
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        // Lesen und Herunterladen durfte jedes Konto, schreiben nur mit Recht.
+        assert_eq!(rights(1).await, [8, 10, 11, 12, 13, 15, 16]);
+        assert_eq!(rights(2).await, (1..=16).collect::<Vec<_>>());
+        assert_eq!(rights(3).await, []);
+    }
+
+    #[tokio::test]
     async fn failed_update_leaves_the_old_version_untouched() {
         let pool = memory().await;
         migrate_with(&pool, &[FIRST]).await.unwrap();

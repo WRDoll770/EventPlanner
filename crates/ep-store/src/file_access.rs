@@ -14,7 +14,7 @@ use crate::{
     accounts::read_id,
     encoding::{id_blob, read_change},
     file_shares::{add_shares, current_files},
-    sync::{from_sql, last_number, read_confirmed, to_sql},
+    sync::{from_sql, last_number, load_object, read_confirmed, to_sql},
 };
 
 /// Ein Stand aller Dateien mit ihren Freigaben und aller übrigen Objekte.
@@ -143,6 +143,16 @@ impl Store {
             files,
             objects,
         })
+    }
+}
+
+impl Store {
+    /// Eine bestätigte Nachricht im Chat. `None`, wenn es sie nicht gibt oder sie
+    /// gelöscht ist.
+    pub async fn chat_message(&self, id: Id) -> Result<Option<ChatMessage>, StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        let found = load_object(&mut transaction, ChatMessage::object(id)).await?;
+        Ok(ChatMessage::find(&found.history, id))
     }
 }
 

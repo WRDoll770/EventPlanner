@@ -1,4 +1,4 @@
-use ep_core::{ChatTarget, Id, Project, ProjectField};
+use ep_core::{Area, ChatTarget, Id, Permission, Project, ProjectField};
 use leptos::prelude::*;
 
 use crate::{
@@ -13,6 +13,7 @@ use crate::{
     packing_list::PackingList,
     power::PowerPage,
     project_list::{display_name, location_text},
+    rights::{RightsHint, may},
     route::Route,
     state::{Deletion, Dialog, app_state},
 };
@@ -41,6 +42,8 @@ pub fn ProjectPage(id: Id, tab: Tab) -> impl IntoView {
         <a class="back" href=Route::Projects.to_string()>"Alle Projekte"</a>
         <Show when=move || exists.get() fallback=|| view! { <Missing /> }>
             {move || project.get().map(|project| view! { <Head project /> })}
+            // Der Chat hat eigene Rechte und sagt sie selbst.
+            {(tab != Tab::Chat).then(|| view! { <RightsHint area=Area::Projects /> })}
             <nav class="tabs" aria-label="Bereiche des Projekts">
                 <TabLink route=Route::Project(id) text="Überblick" on=tab == Tab::Overview />
                 <TabLink route=Route::PackingList(id) text="Packliste" on=tab == Tab::PackingList />
@@ -81,18 +84,23 @@ fn Head(project: Project) -> impl IntoView {
     document().set_title(&format!("{name}, Event Planner"));
     let id = project.id;
     let (for_edit, for_delete) = (project.clone(), project);
+    let may_write = may(Permission::EditProjects);
     view! {
         <div class="head">
             <h1>{name}</h1>
-            <button class="button primary" on:click=move |_| {
-                state.dialog.set(Some(Dialog::Plan(id)));
-            }>"Material einplanen"</button>
-            <button class="button" on:click=move |_| {
-                state.dialog.set(Some(Dialog::EditProject(for_edit.clone())));
-            }>"Bearbeiten"</button>
-            <button class="button danger" on:click=move |_| {
-                state.dialog.set(Some(Dialog::Delete(Deletion::Project(for_delete.clone()))));
-            }>"Löschen"</button>
+            <Show when=move || may_write.get()>
+                <button class="button primary" on:click=move |_| {
+                    state.dialog.set(Some(Dialog::Plan(id)));
+                }>"Material einplanen"</button>
+                <button class="button" on:click={
+                    let project = for_edit.clone();
+                    move |_| state.dialog.set(Some(Dialog::EditProject(project.clone())))
+                }>"Bearbeiten"</button>
+                <button class="button danger" on:click={
+                    let deletion = Deletion::Project(for_delete.clone());
+                    move |_| state.dialog.set(Some(Dialog::Delete(deletion.clone())))
+                }>"Löschen"</button>
+            </Show>
         </div>
     }
 }

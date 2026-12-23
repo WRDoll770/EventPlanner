@@ -26,7 +26,7 @@ use crate::{
     quantity_dialog::QuantityDialog,
     refused::RefusedHint,
     route::Route,
-    session::{Connection, Session, use_session},
+    session::{Connection, use_session},
     sign_out_dialog::SignOutDialog,
     state::{AppState, Data, Dialog, app_state},
     stock_dialog::StockDialog,
@@ -189,15 +189,12 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                 | Route::Dmx(_)
         )
     };
-    let Session {
-        is_admin,
-        may_share,
-        ..
-    } = use_session();
+    let session = use_session();
+    let is_admin = session.is_admin;
     let sharing = use_sharing();
     let on_share = move || route.get() == Route::Share;
     // Was gerade läuft, bleibt erreichbar, auch wenn das Recht inzwischen fehlt.
-    let shows_share = Memo::new(move |_| may_share.get() || !sharing.shares.read().is_empty());
+    let shows_share = Memo::new(move |_| session.may_share() || !sharing.shares.read().is_empty());
     let on_people = move || {
         matches!(
             route.get(),

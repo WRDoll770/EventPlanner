@@ -22,14 +22,7 @@ pub const SETTINGS: &str = "settings";
 pub const MODELS: &str = "models";
 
 pub async fn open(name: &str) -> Result<IdbDatabase, StoreError> {
-    let factory = web_sys::window()
-        .and_then(|window| window.indexed_db().ok().flatten())
-        .ok_or(StoreError::Unavailable)?;
-    let request = factory.open_with_u32(name, VERSION)?;
-    let for_upgrade = request.clone();
-    let on_upgrade = Closure::once_into_js(move || {
-        // Scheitert etwas davon, bricht der Browser das Öffnen mit Fehler ab.
-        let database: IdbDatabase = for_upgrade.result()?.unchecked_into();
+    open_with(name, VERSION, |database| {
         let numbered = IdbObjectStoreParameters::new();
         numbered.set_auto_increment(true);
         let existing = database.object_store_names();
@@ -43,7 +36,26 @@ pub async fn open(name: &str) -> Result<IdbDatabase, StoreError> {
                 database.create_object_store(name)?;
             }
         }
-        Ok::<(), JsValue>(())
+        Ok(())
+    })
+    .await
+}
+
+/// Öffnet eine Datenbank. `upgrade` legt an, was in dieser Version neu ist.
+pub async fn open_with(
+    name: &str,
+    version: u32,
+    upgrade: impl FnOnce(&IdbDatabase) -> Result<(), JsValue> + 'static,
+) -> Result<IdbDatabase, StoreError> {
+    let factory = web_sys::window()
+        .and_then(|window| window.indexed_db().ok().flatten())
+        .ok_or(StoreError::Unavailable)?;
+    let request = factory.open_with_u32(name, version)?;
+    let for_upgrade = request.clone();
+    let on_upgrade = Closure::once_into_js(move || {
+        // Scheitert etwas davon, bricht der Browser das Öffnen mit Fehler ab.
+        let database: IdbDatabase = for_upgrade.result()?.unchecked_into();
+        upgrade(&database)
     });
     request.set_onupgradeneeded(Some(on_upgrade.unchecked_ref()));
     let database: IdbDatabase = finished(&request).await?.unchecked_into();
@@ -80,7 +92,10 @@ pub fn begin_model_write(database: &IdbDatabase) -> Result<IdbTransaction, Store
     begin_write_in(database, &Array::of1(&MODELS.into()))
 }
 
-fn begin_write_in(database: &IdbDatabase, stores: &Array) -> Result<IdbTransaction, StoreError> {
+pub fn begin_write_in(
+    database: &IdbDatabase,
+    stores: &Array,
+) -> Result<IdbTransaction, StoreError> {
     // `web-sys` bietet die Einstellung `durability` noch nicht fest an. Browser,
     // die sie nicht kennen, übergehen sie.
     let options = Object::new();

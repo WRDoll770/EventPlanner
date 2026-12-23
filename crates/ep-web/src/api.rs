@@ -5,17 +5,19 @@ pub mod accounts;
 pub mod app_passwords;
 pub mod backups;
 pub mod drive;
+pub mod files;
 pub mod local_address;
 pub mod login_service;
 
 use std::collections::BTreeMap;
 
-use ep_core::{Id, Permission};
+use ep_core::{Id, Permission, PermissionSet};
 use ep_web_store::{
-    app::{self, ServerRequest},
+    StoreError,
+    app::{self, ServerAnswer, ServerRequest},
     is_desktop_app,
 };
-use js_sys::{Array, JSON, JsString, Object, Reflect};
+use js_sys::{Array, JSON, Object, Reflect};
 use leptos::prelude::window;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -80,10 +82,8 @@ pub struct SessionInfo {
     pub is_admin: bool,
     /// Hat das Konto hier ein eigenes Passwort?
     pub is_local: bool,
-    /// Darf die Person Konflikte entscheiden?
-    pub may_resolve: bool,
-    /// Darf die Person Dateien kurz teilen?
-    pub may_share: bool,
+    /// Admins dürfen auch ohne einzelne Rechte alles.
+    pub permissions: PermissionSet,
     /// Hat ein Admin das Passwort vergeben, und die Person noch kein eigenes?
     pub needs_new_password: bool,
 }
@@ -96,16 +96,16 @@ pub async fn session() -> Result<SessionInfo, ApiError> {
     let flag = |name| field(&answer, name).and_then(|value| value.as_bool());
     let (is_admin, is_local) = (flag("is_admin"), flag("is_local"));
     let permissions = field(&answer, "permissions").map(|value| js_sys::Array::from(&value));
-    let may = |is_admin, permissions: &Array, permission: Permission| {
-        is_admin || permissions.includes(&permission.code().into(), 0)
-    };
     match (id, text("name"), is_admin.zip(is_local), permissions) {
         (Some(id), Some(name), Some((is_admin, is_local)), Some(permissions)) => Ok(SessionInfo {
             account: Account { id, name },
             is_admin,
             is_local,
-            may_resolve: may(is_admin, &permissions, Permission::ResolveConflicts),
-            may_share: may(is_admin, &permissions, Permission::ShareTemporarily),
+            // Ein neuerer Server kann Rechte nennen, die diese Seite nicht kennt.
+            permissions: permissions
+                .iter()
+                .filter_map(|code| Permission::from_code(&code.as_string()?))
+                .collect(),
             needs_new_password: flag("needs_new_password") == Some(true),
         }),
         _ => Err(ApiError::Unreachable),
@@ -160,11 +160,20 @@ async fn send(method: &str, path: &str, body: &[(&str, JsValue)]) -> Result<JsVa
         }
         Some(JSON::stringify(&object).map_err(unreachable)?)
     };
-    let (status, content) = if is_desktop_app() {
+    let answer = if is_desktop_app() {
         ask_app(method, path, body.map(String::from)).await?
     } else {
-        fetch(method, path, body).await.map_err(unreachable)?
+        let body = body.map(|text| ("application/json", text.into()));
+        let response = fetch(method, path, body, TIMEOUT_MILLIS).await;
+        read_json(&response.map_err(unreachable)?)
+            .await
+            .map_err(unreachable)?
     };
+    accept(answer)
+}
+
+/// Das JSON einer Antwort, oder warum es keins gibt.
+fn accept((status, content): (u16, Option<JsValue>)) -> Result<JsValue, ApiError> {
     let reason = content
         .as_ref()
         .and_then(|content| field(content, "error"))
@@ -173,26 +182,31 @@ async fn send(method: &str, path: &str, body: &[(&str, JsValue)]) -> Result<JsVa
     Ok(content.unwrap_or(JsValue::NULL))
 }
 
-/// Fragt den Server, von dem die Seite stammt. Das Ergebnis sind der Status und,
-/// falls vorhanden, das JSON.
+/// Fragt den Server, von dem die Seite stammt. `body` ist die Art des Inhalts und
+/// der Inhalt.
 async fn fetch(
     method: &str,
     path: &str,
-    body: Option<JsString>,
-) -> Result<(u16, Option<JsValue>), JsValue> {
+    body: Option<(&str, JsValue)>,
+    timeout_millis: u32,
+) -> Result<web_sys::Response, JsValue> {
     let options = web_sys::RequestInit::new();
     options.set_method(method);
     options.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(
-        TIMEOUT_MILLIS,
+        timeout_millis,
     )));
-    if let Some(body) = body {
+    if let Some((kind, body)) = body {
         let headers = web_sys::Headers::new()?;
-        headers.set("content-type", "application/json")?;
+        headers.set("content-type", kind)?;
         options.set_headers_headers(&headers);
         options.set_body(&body);
     }
     let response = JsFuture::from(window().fetch_with_str_and_init(path, &options)).await?;
-    let response: web_sys::Response = response.unchecked_into();
+    Ok(response.unchecked_into())
+}
+
+/// Der Status und, falls vorhanden, das JSON.
+async fn read_json(response: &web_sys::Response) -> Result<(u16, Option<JsValue>), JsValue> {
     let is_json = response
         .headers()
         .get("content-type")
@@ -217,9 +231,13 @@ async fn ask_app(
         path: path.to_owned(),
         body,
     };
-    let answer = app::request(&request)
-        .await
-        .map_err(|_| ApiError::Unreachable)?;
+    read_answer(app::request(&request).await)
+}
+
+fn read_answer(
+    answer: Result<ServerAnswer, StoreError>,
+) -> Result<(u16, Option<JsValue>), ApiError> {
+    let answer = answer.map_err(|_| ApiError::Unreachable)?;
     let content = answer.body.map(|body| JSON::parse(&body)).transpose();
     Ok((answer.status, content.map_err(|_| ApiError::Unreachable)?))
 }
@@ -229,6 +247,8 @@ fn judge(status: u16, is_json: bool, reason: Option<String>) -> Result<(), ApiEr
     match (status, reason) {
         (204, _) => Ok(()),
         (200..=299, _) if is_json => Ok(()),
+        // Der Speicher des Servers ist voll. Warten hilft dagegen nicht.
+        (507, Some(reason)) => Err(ApiError::Refused(reason)),
         (500.., _) => Err(ApiError::Unreachable),
         // Anmelden mit falschem Passwort ergibt auch 401, nennt aber den Grund.
         (_, Some(reason)) if status != 401 || reason != NOT_SIGNED_IN => {
@@ -287,6 +307,10 @@ mod tests {
         for (status, is_json) in [(404, false), (200, false)] {
             assert_eq!(judge(status, is_json, None), Err(ApiError::NoServer));
         }
+        assert_eq!(
+            judge(507, true, reason("Kein Platz")),
+            Err(ApiError::Refused("Kein Platz".to_owned()))
+        );
         for status in [500, 502, 503, 403, 302] {
             assert_eq!(judge(status, false, None), Err(ApiError::Unreachable));
         }

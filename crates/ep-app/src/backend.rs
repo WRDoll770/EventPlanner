@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{Id, Permission, StockItem, WallTime};
+use ep_core::{AttachmentPurpose, Id, Permission, StockItem, WallTime};
 use ep_json::{
     Answer, DecideRequest, Link, Overview, Place, ServerAnswer, ServerRequest, WriteRequest,
     decode_decision,
@@ -23,10 +23,11 @@ use tokio::{
 use crate::{
     AppError,
     browser_login::BrowserLogin,
+    download,
     identity::Identity,
     pass,
     saved::{Login, Saved, SavedAccount},
-    server::Http,
+    server::{Http, read_content},
     workspace::{Person, Workspace, local_time, open_store},
 };
 
@@ -216,6 +217,50 @@ impl Backend {
             }
         }
         Ok(reply.answer)
+    }
+
+    /// Schickt einen Teil einer Datei an den Server.
+    pub async fn send_bytes(&self, path: &str, bytes: Vec<u8>) -> Result<ServerAnswer, AppError> {
+        let (address, session) = self.signed_in_server().await?;
+        self.0
+            .http
+            .send_bytes(&address, &session, path, bytes)
+            .await
+    }
+
+    /// Lädt eine Datei an einer Chat-Nachricht, damit die Oberfläche sie zeigen kann.
+    pub async fn attachment(&self, message: Id, number: usize) -> Result<Vec<u8>, AppError> {
+        let (address, session) = self.signed_in_server().await?;
+        let http = &self.0.http;
+        let show = AttachmentPurpose::Show;
+        let response = http.attachment(&address, &session, message, number, show);
+        read_content(response.await?).await
+    }
+
+    /// Speichert eine Datei an einer Chat-Nachricht in `folder` und liefert ihren
+    /// Namen dort. Vorhandene Dateien bleiben, wie sie sind.
+    pub async fn save_attachment(
+        &self,
+        message: Id,
+        number: usize,
+        folder: &Path,
+        name: &str,
+    ) -> Result<String, AppError> {
+        let (address, session) = self.signed_in_server().await?;
+        let http = &self.0.http;
+        let save = AttachmentPurpose::Save;
+        let response = http.attachment(&address, &session, message, number, save);
+        download::save(response.await?, folder, name).await
+    }
+
+    async fn signed_in_server(&self) -> Result<(String, String), AppError> {
+        match &self.0.current.read().await.saved {
+            Saved::Server {
+                address,
+                login: Some(login),
+            } => Ok((address.clone(), login.session.clone())),
+            _ => Err(AppError::NotSignedIn),
+        }
     }
 
     /// Meldet über Keycloak oder Ähnliches an. `open` öffnet die Adresse im normalen

@@ -703,3 +703,11 @@ fn only_objects_with_file_fields_are_files() {
         assert!(!is_file_change(&change(object(PLAN), action)));
     }
 }
+
+#[test]
+fn only_harmless_images_have_an_image_type() {
+    assert_eq!(name("Foto.JPG").image_type(), Some("image/jpeg"));
+    for other in ["Logo.svg", "Seite.html", "png", "Foto.png.exe", "Plan.pdf"] {
+        assert_eq!(name(other).image_type(), None, "{other}");
+    }
+}

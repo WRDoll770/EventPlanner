@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{ClockOffset, Entry, Id, Refusal};
+use ep_core::{ClockOffset, Entry, Id, Permission, Refusal};
 use ep_sync::{
     BadSignature, ClientMessage, DataState, EntryDigest, Fault, Handshake, Hello, Proof, PublicKey,
     Receipt, RefusalReceipt, Retry, SUPPORTED_VERSIONS, SecretKey, ServerMessage, SignedEntry,
@@ -24,9 +24,9 @@ use futures_util::{
 use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
-    api::{self, ApiError, SessionInfo},
+    api::{self, ApiError},
     browser::sleep,
-    session::{self, Connection, Session},
+    session::{Connection, Session},
     socket::{Socket, SocketEvent},
     state::AppState,
 };
@@ -216,22 +216,15 @@ impl Runner {
     /// Fragt nach der Anmeldung. Beim WebSocket verrät der Browser nicht, warum
     /// der Server ablehnt. Dabei kommen auch Rechte und Namen auf den neuesten Stand.
     async fn check_session(&mut self) -> Result<(), Problem> {
-        let SessionInfo {
-            account,
-            is_admin,
-            may_resolve,
-            may_share,
-            needs_new_password,
-            ..
-        } = api::session().await?;
+        let info = api::session().await?;
         // Das eigene Passwort setzt die Person auf der Seite nach der Anmeldung.
-        if needs_new_password || Some(account.id) != self.session.account_id() {
+        if info.needs_new_password || Some(info.account.id) != self.session.account_id() {
             // In einem anderen Tab hat sich jemand anderes angemeldet.
             return Err(Problem::NotSignedIn);
         }
-        session::remember(&account, is_admin, may_share);
-        self.session.is_admin.set(is_admin);
-        self.session.may_share.set(may_share);
+        self.session.update(&info);
+        let is_admin = info.is_admin;
+        let may_resolve = is_admin || info.permissions.contains(Permission::ResolveConflicts);
         let names = api::people().await?;
         self.people.extend(names.keys());
         if self.store.save_people(may_resolve, &names).await? {

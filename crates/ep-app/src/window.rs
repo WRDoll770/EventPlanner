@@ -1,8 +1,12 @@
-use std::{collections::BTreeSet, io};
+use std::{collections::BTreeSet, io, path::PathBuf};
 
 use ep_core::Id;
 use ep_json::{Answer, DecideRequest, Overview, ServerAnswer, ServerRequest, WriteRequest};
-use tauri::{AppHandle, Builder, Context, Manager, State, Url, Wry, plugin};
+use tauri::{
+    AppHandle, Builder, Context, Manager, State, Url, Wry,
+    ipc::{self, InvokeBody},
+    plugin,
+};
 use tokio::sync::OnceCell;
 
 use crate::{
@@ -39,6 +43,8 @@ pub struct System {
     /// Öffnet eine Adresse im normalen Browser.
     pub open_browser: fn(&str) -> io::Result<()>,
     pub notify: Notify,
+    /// Der Ordner für Downloads.
+    pub downloads: fn(&AppHandle) -> tauri::Result<PathBuf>,
 }
 
 /// Der Text eines Fehlers geht so an die Person vor dem Bildschirm.
@@ -117,6 +123,69 @@ async fn request(
     text(backend.request(request).await)
 }
 
+/// Schickt einen Teil einer Datei an den Server. Der Körper sind die Bytes, der Pfad
+/// steht daneben. Als JSON wäre jeder Teil ein Vielfaches so groß.
+#[tauri::command]
+async fn send_bytes(
+    app: AppHandle,
+    data: State<'_, Data>,
+    request: ipc::Request<'_>,
+) -> Reply<ServerAnswer> {
+    let path = request.headers().get("path");
+    let path = path.and_then(|path| path.to_str().ok().map(str::to_owned));
+    let (Some(path), Some(bytes)) = (path, read_bytes(request.body())) else {
+        return text(Err(AppError::InvalidRequest));
+    };
+    let backend = data.backend(&app).await?;
+    text(backend.send_bytes(&path, bytes).await)
+}
+
+/// Wo das System keine rohen Bytes durchlässt, macht Tauri daraus eine Liste von
+/// Zahlen.
+fn read_bytes(body: &InvokeBody) -> Option<Vec<u8>> {
+    match body {
+        InvokeBody::Raw(bytes) => Some(bytes.clone()),
+        InvokeBody::Json(list) => {
+            let bytes = list.as_array()?.iter();
+            bytes.map(|byte| byte.as_u64()?.try_into().ok()).collect()
+        }
+    }
+}
+
+/// Der Inhalt einer Datei an einer Chat-Nachricht.
+#[tauri::command]
+async fn attachment(
+    app: AppHandle,
+    data: State<'_, Data>,
+    message: String,
+    number: usize,
+) -> Reply<ipc::Response> {
+    let backend = data.backend(&app).await?;
+    let content = text(backend.attachment(read_id(&message)?, number).await)?;
+    Ok(ipc::Response::new(content))
+}
+
+/// Speichert eine Datei an einer Chat-Nachricht. In welchem Ordner, bestimmt die App
+/// und nicht die Oberfläche.
+#[tauri::command]
+async fn save_attachment(
+    app: AppHandle,
+    data: State<'_, Data>,
+    system: State<'_, System>,
+    message: String,
+    number: usize,
+    name: String,
+) -> Reply<String> {
+    let folder = (system.downloads)(&app).map_err(|error| error.to_string())?;
+    let backend = data.backend(&app).await?;
+    let message = read_id(&message)?;
+    text(
+        backend
+            .save_attachment(message, number, &folder, &name)
+            .await,
+    )
+}
+
 /// Wartet, bis sich die Person im Browser angemeldet hat. `false` heißt abgebrochen.
 /// Welche Adresse sich öffnet, bestimmt die App und nicht die Oberfläche.
 #[tauri::command]
@@ -189,6 +258,7 @@ pub fn app() -> Builder<Wry> {
     app_with(System {
         open_browser: |url| open::that_detached(url),
         notify: notification::show_with_system,
+        downloads: |app| app.path().download_dir(),
     })
 }
 
@@ -211,6 +281,9 @@ pub fn app_with(system: System) -> Builder<Wry> {
             overview,
             connect,
             request,
+            send_bytes,
+            attachment,
+            save_attachment,
             sign_in_with_browser,
             cancel_browser_login,
             trust_new_server,

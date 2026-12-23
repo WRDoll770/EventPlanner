@@ -4,9 +4,8 @@
 use std::collections::BTreeSet;
 
 use ep_core::{
-    Accepted, Change, Confirmation, ContentOrigin, Decision, Decisions, Entry, FileContent,
-    History, Id, Known, NotAccepted, ObjectRef, Place, Refusal, Signature, Term, Timestamp,
-    is_file_change, readmit,
+    Accepted, Change, Confirmation, ContentOrigin, Decision, Decisions, Entry, History, Id, Known,
+    NotAccepted, ObjectRef, Place, Refusal, Signature, Term, Timestamp, is_file_change, readmit,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -18,7 +17,7 @@ use crate::{
     },
     file_access::{is_shared_with, share_with_author},
     store::{find_change, insert_change, load_history},
-    uploaded_contents::content_origin,
+    uploaded_contents::{content_origin, contents_of},
 };
 
 /// Der Hauptserver, dem dieses Gerät vertraut.
@@ -832,14 +831,18 @@ async fn accept_one(
         .history
         .object_changes(entry.object())
         .any(is_file_change);
-    let content = match entry {
-        Entry::Change(change) => FileContent::of_change(change),
-        Entry::Decision(_) => None,
+    let contents = match entry {
+        Entry::Change(change) => contents_of(change),
+        Entry::Decision(_) => Vec::new(),
     };
-    let content = match content {
-        Some(content) => content_origin(connection, entry.author(), content).await?,
-        None => ContentOrigin::Unknown,
-    };
+    let mut content = ContentOrigin::Unknown;
+    for one in contents {
+        content = content_origin(connection, entry.author(), one).await?;
+        // Fehlt ein Anhang, fehlt die ganze Nachricht.
+        if content != ContentOrigin::Own {
+            break;
+        }
+    }
     let known = Known {
         content,
         is_shared: is_file && is_shared_with(connection, entry.object(), entry.author()).await?,
@@ -1098,7 +1101,7 @@ async fn pending_decisions(connection: &mut SqliteConnection) -> Result<Vec<Deci
 }
 
 /// Alles Bestätigte zu einem Objekt.
-async fn load_object(
+pub async fn load_object(
     connection: &mut SqliteConnection,
     object: ObjectRef,
 ) -> Result<Snapshot, StoreError> {

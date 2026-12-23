@@ -145,8 +145,8 @@ async fn calendar_app_finds_loads_and_follows_projects() {
     device.write(item, "name", "Kabel").await;
     delivered(&device).await;
 
-    // Auch wer nichts bearbeiten darf, sieht in der App alle Projekte.
-    server.allow(&[]).await;
+    // Zum Ansehen genügt das Recht zu lesen.
+    server.allow(&[Permission::ReadProjects]).await;
     let (client, calendar) = open_calendar!(server, app_password(&server, ALEX, "Handy").await);
     let name = GetProperty::new(&calendar, &names::DISPLAY_NAME);
     let name = client.request(name).await.unwrap().value;
@@ -358,4 +358,25 @@ async fn app_password_opens_only_the_calendar() {
     let login = json!({ "name": user, "password": password });
     let status = send(Method::POST, "/api/session", HeaderMap::new(), login).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn calendar_is_empty_without_the_right_to_read_projects() {
+    let server = Server::start(&[Permission::EditProjects]).await;
+    let mut writer = Device::new(&server, ALEX).await;
+    writer.connect(&server.address()).await;
+    create_project(&writer, FIRST, "Winterklang", "2027-01-14/2027-01-18").await;
+    delivered(&writer).await;
+
+    let events = async |person| {
+        let password = app_password(&server, person, "PC").await;
+        let (client, calendar) = open_calendar!(server, password);
+        let answer = client.request(ListCalendarResources::new(&calendar)).await;
+        answer.unwrap().resources.len()
+    };
+    // Wer nur schreiben darf, findet auch das eigene Projekt nicht.
+    assert_eq!(events(ALEX).await, 0);
+    assert_eq!(events(KIM).await, 1);
+    server.allow(&[Permission::ReadProjects]).await;
+    assert_eq!(events(ALEX).await, 1);
 }

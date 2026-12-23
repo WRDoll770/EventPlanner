@@ -1,21 +1,30 @@
 //! Wer angemeldet ist und ob der Hauptserver erreichbar ist.
 
-use ep_core::Id;
-use ep_web_store::is_desktop_app;
-use leptos::{ev, prelude::*};
+use std::time::Duration;
 
-use crate::api::backups::BackupReport;
+use ep_core::{Id, Permission, PermissionSet};
+use ep_web_store::is_desktop_app;
+use leptos::{ev, prelude::*, task::spawn_local};
+
+use crate::{
+    api::{self, SessionInfo, backups::BackupReport},
+    browser::sleep,
+};
 
 // Diese Namen stehen im Speicher des Browsers. Dort steht nie ein Geheimnis: Die
 // Sitzung liegt in einem Cookie, das die Seite nicht lesen kann.
 const ACCOUNT_ID: &str = "account-id";
 const ACCOUNT_NAME: &str = "account-name";
 const ACCOUNT_IS_ADMIN: &str = "account-is-admin";
-const ACCOUNT_MAY_SHARE: &str = "account-may-share";
+/// Die Namen der Rechte, getrennt durch Leerzeichen.
+const ACCOUNT_RIGHTS: &str = "account-rights";
 /// Gesetzt, wenn es unter dieser Adresse nur die Website gibt.
 const NO_SERVER: &str = "no-server";
 /// Wann zuletzt jemand abgemeldet wurde. Andere Tabs erfahren es dadurch.
 const SIGNED_OUT: &str = "signed-out";
+
+/// So oft fragt die Seite nach, ob sich die Rechte geändert haben.
+const RECHECK_EVERY: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
@@ -68,8 +77,8 @@ pub struct Session {
     account: StoredValue<Option<Account>>,
     /// Entscheidet nur, was die Seite anbietet. Jede Anfrage prüft der Server.
     pub is_admin: RwSignal<bool>,
-    /// Gibt es hier „Kurz teilen“? Auch das entscheidet am Ende der Server.
-    pub may_share: RwSignal<bool>,
+    /// Nur für [`Self::may`].
+    permissions: RwSignal<PermissionSet>,
     pub connection: RwSignal<Connection>,
     /// Adresse des Hauptservers. Die Desktop-App nennt sie erst nach dem Start.
     pub server: RwSignal<String>,
@@ -101,10 +110,7 @@ impl Session {
                 window().location().origin().unwrap_or_default()
             }),
             is_admin: RwSignal::new(account.is_some() && read(ACCOUNT_IS_ADMIN).is_some()),
-            // Die Desktop-App kann das noch nicht.
-            may_share: RwSignal::new(
-                account.is_some() && !is_desktop_app() && read(ACCOUNT_MAY_SHARE).is_some(),
-            ),
+            permissions: RwSignal::new(remembered_permissions()),
             account: StoredValue::new(account),
             problem: RwSignal::new(None),
             backups: RwSignal::new(None),
@@ -118,6 +124,67 @@ impl Session {
     pub fn account_id(self) -> Option<Id> {
         self.account().map(|account| account.id)
     }
+
+    /// Darf die Person das, soweit die Seite weiß? Ohne Server gibt es keine Rechte,
+    /// dann geht alles. Entscheidet nur, was die Seite anbietet.
+    pub fn may(self, permission: Permission) -> bool {
+        self.account.with_value(Option::is_none)
+            || self.is_admin.get()
+            || self.permissions.read().contains(permission)
+    }
+
+    /// Hält Rechte und Adminrolle aktuell, solange die Seite offen ist. Ein Admin
+    /// kann sie jederzeit ändern.
+    pub fn follow(self) {
+        if self.account.with_value(Option::is_none) {
+            return;
+        }
+        let ask = move || {
+            spawn_local(async move {
+                if let Ok(info) = api::session().await
+                    && Some(info.account.id) == self.account_id()
+                    && !info.needs_new_password
+                {
+                    self.update(&info);
+                }
+            });
+        };
+        // Im Browser fragt schon der Abgleich beim Verbinden.
+        if is_desktop_app() {
+            Effect::new(move |_| {
+                if self.connection.get() == Connection::Online {
+                    ask();
+                }
+            });
+        }
+        spawn_local(async move {
+            loop {
+                sleep(RECHECK_EVERY).await;
+                if self.connection.get_untracked() == Connection::Online {
+                    ask();
+                }
+            }
+        });
+    }
+
+    /// Gibt es hier „Kurz teilen“? Die Desktop-App kann das noch nicht.
+    pub fn may_share(self) -> bool {
+        self.account.with_value(Option::is_some)
+            && !is_desktop_app()
+            && self.may(Permission::ShareTemporarily)
+    }
+
+    /// Übernimmt, was der Server über das Konto sagt.
+    pub fn update(self, info: &SessionInfo) {
+        remember(&info.account, info.is_admin, Some(info.permissions));
+        // Sonst baute jede Nachfrage die Seite neu auf.
+        if self.is_admin.get_untracked() != info.is_admin {
+            self.is_admin.set(info.is_admin);
+        }
+        if self.permissions.get_untracked() != info.permissions {
+            self.permissions.set(info.permissions);
+        }
+    }
 }
 
 pub fn use_session() -> Session {
@@ -125,12 +192,30 @@ pub fn use_session() -> Session {
 }
 
 /// Merkt sich das Konto, damit die Seite auch ohne Netz startet.
-pub fn remember(account: &Account, is_admin: bool, may_share: bool) {
-    write(ACCOUNT_MAY_SHARE, may_share.then_some("1"));
+///
+/// `permissions` ist `None`, wenn sie erst noch vom Server kommen. Dann gelten so
+/// lange die zuletzt bekannten.
+pub fn remember(account: &Account, is_admin: bool, permissions: Option<PermissionSet>) {
+    let id = account.id.to_string();
+    if permissions.is_some() || read(ACCOUNT_ID).as_ref() != Some(&id) {
+        let codes = permissions.map(|permissions| {
+            let codes: Vec<_> = permissions.iter().map(Permission::code).collect();
+            codes.join(" ")
+        });
+        write(ACCOUNT_RIGHTS, codes.as_deref());
+    }
     write(ACCOUNT_IS_ADMIN, is_admin.then_some("1"));
-    write(ACCOUNT_ID, Some(&account.id.to_string()));
+    write(ACCOUNT_ID, Some(&id));
     write(ACCOUNT_NAME, Some(&account.name));
     write(NO_SERVER, None);
+}
+
+/// Weiß die Seite noch nichts, bietet sie alles an. Ablehnen kann dann der Server.
+fn remembered_permissions() -> PermissionSet {
+    match read(ACCOUNT_RIGHTS) {
+        Some(codes) => codes.split(' ').filter_map(Permission::from_code).collect(),
+        None => Permission::ALL.into_iter().collect(),
+    }
 }
 
 /// Beim nächsten Start ist wieder die Anmeldung nötig. Die Einträge bleiben.
@@ -138,7 +223,7 @@ pub fn forget() {
     write(ACCOUNT_ID, None);
     write(ACCOUNT_NAME, None);
     write(ACCOUNT_IS_ADMIN, None);
-    write(ACCOUNT_MAY_SHARE, None);
+    write(ACCOUNT_RIGHTS, None);
 }
 
 /// Wie [`forget`], beendet aber auch die Arbeit in den anderen Tabs.

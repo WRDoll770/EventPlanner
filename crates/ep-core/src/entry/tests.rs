@@ -123,13 +123,13 @@ fn every_area_has_its_own_permission_to_write() {
     let greeting = crate::ChatTarget::Project(Id::from_u128(10));
     let message = Entry::Change(ChangeContent {
         object: crate::ChatMessage::object(Id::from_u128(3)),
-        action: crate::ChatMessage::create(greeting, "Hallo").unwrap(),
+        action: crate::ChatMessage::create(greeting, "Hallo", &[]).unwrap(),
         ..change(1, ALEX, NOON, "")
     });
     let to_kim = crate::ChatTarget::Person(KIM);
     let direct = Entry::Change(ChangeContent {
         object: crate::ChatMessage::object(Id::from_u128(3)),
-        action: crate::ChatMessage::create(to_kim, "Hallo").unwrap(),
+        action: crate::ChatMessage::create(to_kim, "Hallo", &[]).unwrap(),
         ..change(1, ALEX, NOON, "")
     });
     let folder = Entry::Change(ChangeContent {
@@ -168,7 +168,7 @@ fn deleting_a_message_needs_the_right_for_its_chat() {
         let object = crate::ChatMessage::object(Id::from_u128(3));
         let write = ChangeContent {
             object,
-            action: crate::ChatMessage::create(target, "Hallo").unwrap(),
+            action: crate::ChatMessage::create(target, "Hallo", &[]).unwrap(),
             ..change(1, ALEX, NOON, "")
         };
         let everything = person(ALEX, &Permission::ALL);

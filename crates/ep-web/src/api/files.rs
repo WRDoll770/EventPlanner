@@ -1,0 +1,115 @@
+//! Inhalte von Dateien hoch- und herunterladen. Den Ablauf beschreibt
+//! `docs/server.md`.
+
+use ep_core::{FileContent, Id};
+use ep_web_store::{StoreError, app, is_desktop_app};
+use js_sys::{ArrayBuffer, Uint8Array};
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
+
+use super::{ApiError, accept, fetch, field, read_answer, read_json, send};
+
+const UPLOAD: &str = "api/files/upload";
+/// So lange darf ein einzelner Teil oder ein Anhang brauchen, auch bei schlechtem
+/// Netz.
+const TRANSFER_TIMEOUT_MILLIS: u32 = 120_000;
+const CONFLICT: u16 = 409;
+
+/// Was beim Hochladen als Nächstes zu tun ist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    /// Den nächsten Teil ab diesem Byte senden.
+    Receiving {
+        received: u64,
+        max_part: u64,
+    },
+    /// Alles ist da, der Server prüft noch.
+    Checking,
+    Complete,
+    /// Der Server hat einen anderen Stand. Kurz warten und neu fragen.
+    AskAgain,
+}
+
+/// Fragt, wo es mit diesem Inhalt weitergeht.
+pub async fn begin_upload(content: FileContent) -> Result<Progress, ApiError> {
+    let (hash, size) = parts(content);
+    let body = [("hash", hash.into()), ("size", (size as f64).into())];
+    read_progress(&send("POST", UPLOAD, &body).await?)
+}
+
+/// Schickt den Teil ab dem Byte `offset`.
+pub async fn send_part(
+    content: FileContent,
+    offset: u64,
+    part: &[u8],
+) -> Result<Progress, ApiError> {
+    let (hash, size) = parts(content);
+    let checksum = blake3::hash(part).to_hex();
+    let path = format!("{UPLOAD}?hash={hash}&size={size}&offset={offset}&checksum={checksum}");
+    let part = Uint8Array::from(part);
+    let unreachable = |_: JsValue| ApiError::Unreachable;
+    let answer = if is_desktop_app() {
+        read_answer(app::send_bytes(&path, &part).await)?
+    } else {
+        let body = Some(("application/octet-stream", part.into()));
+        let response = fetch("PUT", &path, body, TRANSFER_TIMEOUT_MILLIS).await;
+        read_json(&response.map_err(unreachable)?)
+            .await
+            .map_err(unreachable)?
+    };
+    if answer.0 == CONFLICT {
+        return Ok(Progress::AskAgain);
+    }
+    read_progress(&accept(answer)?)
+}
+
+fn parts(content: FileContent) -> (String, u64) {
+    (
+        blake3::Hash::from_bytes(content.hash).to_string(),
+        content.size,
+    )
+}
+
+fn read_progress(answer: &JsValue) -> Result<Progress, ApiError> {
+    let number = |name| field(answer, name)?.as_f64().map(|number| number as u64);
+    let progress = match super::text(answer, "state").as_deref() {
+        Some("receiving") => number("received")
+            .zip(number("max_part"))
+            .filter(|(_, max_part)| *max_part > 0)
+            .map(|(received, max_part)| Progress::Receiving { received, max_part }),
+        Some("checking") => Some(Progress::Checking),
+        Some("complete") => Some(Progress::Complete),
+        _ => None,
+    };
+    progress.ok_or(ApiError::Unreachable)
+}
+
+/// Unter dieser Adresse lädt der Browser eine Datei aus dem Chat herunter.
+pub fn attachment_path(message: Id, number: usize) -> String {
+    format!("api/chat/content?message={message}&attachment={number}")
+}
+
+/// Der ganze Inhalt einer Datei aus dem Chat, um sie hier zu zeigen.
+pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, ApiError> {
+    let unreachable = |_: JsValue| ApiError::Unreachable;
+    if is_desktop_app() {
+        return match app::attachment(message, number).await {
+            Ok(content) => Ok(content),
+            Err(StoreError::App(reason)) => Err(ApiError::Refused(reason)),
+            Err(_) => Err(ApiError::Unreachable),
+        };
+    }
+    let path = format!("{}&show=true", attachment_path(message, number));
+    let response = fetch("GET", &path, None, TRANSFER_TIMEOUT_MILLIS)
+        .await
+        .map_err(unreachable)?;
+    if !response.ok() {
+        let answer = read_json(&response).await.map_err(unreachable)?;
+        return Err(accept(answer).err().unwrap_or(ApiError::Unreachable));
+    }
+    let content = JsFuture::from(response.array_buffer().map_err(unreachable)?).await;
+    content
+        .map_err(unreachable)?
+        .dyn_into()
+        .map_err(unreachable)
+}

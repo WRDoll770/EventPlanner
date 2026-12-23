@@ -486,6 +486,26 @@ impl FileName {
         &self.0
     }
 
+    /// Die Endung in Kleinbuchstaben, ohne Punkt. Leer, wenn es keine gibt.
+    pub fn extension(&self) -> String {
+        let extension = self.0.rsplit_once('.');
+        extension.map_or_else(String::new, |(_, extension)| extension.to_lowercase())
+    }
+
+    /// Die Art eines Bildes nach seiner Endung. Nur Formate, die nichts ausführen
+    /// können, also kein SVG.
+    pub fn image_type(&self) -> Option<&'static str> {
+        Some(match self.extension().as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" | "jfif" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "avif" => "image/avif",
+            "bmp" => "image/bmp",
+            _ => return None,
+        })
+    }
+
     fn value(&self) -> Value {
         Value::Text(self.0.clone())
     }

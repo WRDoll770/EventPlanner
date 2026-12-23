@@ -1,8 +1,9 @@
-use ep_core::{Id, WikiField, WikiPage};
+use ep_core::{Area, Id, Permission, WikiField, WikiPage};
 use leptos::prelude::*;
 
 use crate::{
     markdown::Markdown,
+    rights::{RightsHint, may},
     route::Route,
     state::{AppState, Data, Deletion, Dialog, app_state},
 };
@@ -43,6 +44,7 @@ fn Content(page: WikiPage) -> impl IntoView {
     let id = page.id;
     document().set_title(&format!("{}, Wiki, Event Planner", page.title));
     let (for_edit, for_delete) = (page.clone(), page.clone());
+    let may_write = may(Permission::EditWiki);
     let overridden = Memo::new(move |_| {
         state.data.with(|data| match data {
             Data::Ready(snapshot) => WikiPage::overridden(&snapshot.history, id),
@@ -53,13 +55,18 @@ fn Content(page: WikiPage) -> impl IntoView {
         <div class="head">
             <h1>{page.title}</h1>
             <a class="button" href=Route::WikiHistory(id).to_string()>"Verlauf"</a>
-            <button class="button" on:click=move |_| {
-                state.dialog.set(Some(Dialog::EditWikiPage(for_edit.clone())));
-            }>"Bearbeiten"</button>
-            <button class="button danger" on:click=move |_| {
-                state.dialog.set(Some(Dialog::Delete(Deletion::WikiPage(for_delete.clone()))));
-            }>"Löschen"</button>
+            <Show when=move || may_write.get()>
+                <button class="button" on:click={
+                    let page = for_edit.clone();
+                    move |_| state.dialog.set(Some(Dialog::EditWikiPage(page.clone())))
+                }>"Bearbeiten"</button>
+                <button class="button danger" on:click={
+                    let deletion = Deletion::WikiPage(for_delete.clone());
+                    move |_| state.dialog.set(Some(Dialog::Delete(deletion.clone())))
+                }>"Löschen"</button>
+            </Show>
         </div>
+        <RightsHint area=Area::Wiki />
         {move || {
             overridden_text(&overridden.read())
                 .map(|text| view! { <p class="warning">{text}</p> })

@@ -164,6 +164,7 @@ async fn folders_above_stay_hidden() {
     let (kim_id, alex_id) = (server.account("Kim").await, server.account("Alex").await);
     server.share(&kim, LIGHT, &kim_id, true).await;
     server.share(&kim, PLAN, &alex_id, true).await;
+    server.allow(&kim, &alex_id, &["read_files"]).await;
     let expected = json!([
         { "account": alex_id, "name": "Alex", "is_direct": true, "folder": null },
         { "account": kim_id, "name": "Kim", "is_direct": false, "folder": null },

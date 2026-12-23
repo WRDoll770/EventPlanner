@@ -16,6 +16,8 @@ ep-core = { path = "../ep-core" }
 ep-planner = { path = "../ep-planner" }
 ep-sync = { path = "../ep-sync" }
 ep-web-store = { path = "../ep-web-store" }
+# Prüfsummen beim Hochladen. Dieselbe Bibliothek und Einstellung wie in `ep-core`.
+blake3 = { version = "1.8.9", default-features = false, features = ["pure"] }
 console_error_panic_hook = "0.1.7"
 futures-channel = "0.3.34"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
@@ -33,10 +35,15 @@ features = [
   "AbortSignal",
   "BeforeUnloadEvent",
   "Blob",
+  "BlobEvent",
   "BlobPropertyBag",
   "Clipboard",
+  "ClipboardEvent",
+  "DataTransfer",
   "Document",
   "DomRect",
+  "DragEvent",
+  "DomException",
   "Element",
   "File",
   "FileList",
@@ -51,7 +58,16 @@ features = [
   "HtmlScriptElement",
   "HtmlTextAreaElement",
   "Location",
+  "IntersectionObserver",
+  "IntersectionObserverEntry",
+  "IntersectionObserverInit",
   "MediaQueryList",
+  "MediaDevices",
+  "MediaRecorder",
+  "MediaRecorderOptions",
+  "MediaStream",
+  "MediaStreamConstraints",
+  "MediaStreamTrack",
   "MessageEvent",
   "MouseEvent",
   "Navigator",

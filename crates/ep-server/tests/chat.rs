@@ -25,7 +25,7 @@ fn message_id(number: u128) -> Id {
 
 async fn say(device: &Device, id: u128, target: ChatTarget, text: &str) -> Entry {
     let object = ChatMessage::object(message_id(id));
-    let action = ChatMessage::create(target, text).unwrap();
+    let action = ChatMessage::create(target, text, &[]).unwrap();
     device.change(object, action).await
 }
 
@@ -145,7 +145,7 @@ async fn server_refuses_what_the_rules_forbid() {
     let foreign = delete(&alex, 2).await;
     assert_eq!(refused(&alex, &foreign).await, Refusal::ForeignMessage);
     let object = ChatMessage::object(message_id(2));
-    let changed = ChatMessage::create(GALA, "geändert").unwrap();
+    let changed = ChatMessage::create(GALA, "geändert", &[]).unwrap();
     let changed = kim.change(object, changed).await;
     assert_eq!(refused(&kim, &changed).await, Refusal::InvalidMessage);
 
@@ -156,4 +156,54 @@ async fn server_refuses_what_the_rules_forbid() {
     settle(&server, &[(&kim, both), (&alex, both)]).await;
     delete(&kim, 3).await;
     settle(&server, &[(&kim, &["von Kim"]), (&alex, &["von Kim"])]).await;
+}
+
+/// Wartet, bis das Gerät genau diese Nachrichten zeigt.
+async fn shows(device: &Device, expected: &[&str]) {
+    eventually("das Gerät zeigt die richtigen Nachrichten", async || {
+        (device.waiting().await.is_empty() && texts(device).await == expected).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn reading_and_writing_the_chat_are_separate_rights() {
+    let server = Server::start(&[Permission::WriteChat]).await;
+    let mut kim = Device::new(&server, KIM).await;
+    let mut alex = Device::new(&server, ALEX).await;
+    kim.connect(&server.address()).await;
+    alex.connect(&server.address()).await;
+
+    // Wer nur schreibt, sieht nichts, auch nicht das Eigene.
+    say(&kim, 1, GALA, "von Kim").await;
+    say(&alex, 2, GALA, "blind").await;
+    shows(&kim, &["blind", "von Kim"]).await;
+    shows(&alex, &[]).await;
+
+    // Mit dem Leserecht kommt alles, das Schreiben geht dann nicht mehr. Was der
+    // Server ablehnt, bleibt auf dem Gerät.
+    server.allow(&[Permission::ReadChat]).await;
+    shows(&alex, &["blind", "von Kim"]).await;
+    let refused = say(&alex, 3, GALA, "abgelehnt").await;
+    eventually("der Server lehnt ab", async || {
+        let refusals = alex.store.refused().await.unwrap();
+        (refusals
+            == [(
+                refused.clone(),
+                Refusal::MissingPermission(Permission::WriteChat),
+            )])
+        .then_some(())
+    })
+    .await;
+    shows(&alex, &["blind", "von Kim"]).await;
+    shows(&kim, &["blind", "von Kim"]).await;
+
+    // Der Projekt-Chat sagt nichts über Direktnachrichten und umgekehrt.
+    say(&kim, 4, ChatTarget::Person(ALEX), "nur für Alex").await;
+    shows(&kim, &["blind", "nur für Alex", "von Kim"]).await;
+    server.allow(&[Permission::ReadDirect]).await;
+    shows(&alex, &["nur für Alex"]).await;
+    server.allow(&[]).await;
+    shows(&alex, &[]).await;
+    assert_eq!(alex.store.refused().await.unwrap().len(), 1);
 }

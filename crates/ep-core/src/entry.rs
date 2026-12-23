@@ -8,8 +8,9 @@
 use std::{collections::BTreeSet, error::Error, fmt};
 
 use crate::{
-    Area, ChangeContent, Decision, Decisions, Denied, FileContent, History, Id, Object, ObjectRef,
-    Permission, Person, Rejected, Signature, Term, Timestamp, TimestampsExhausted, WallTime,
+    Area, ChangeContent, ChatMessage, Decision, Decisions, Denied, FileContent, History, Id,
+    Object, ObjectRef, Permission, Person, Rejected, Signature, Term, Timestamp,
+    TimestampsExhausted, WallTime,
     chat::{CHAT, check_chat_change, is_direct_message},
     is_file_change,
 };
@@ -110,7 +111,8 @@ pub struct Known<'a> {
     /// oder ein Ordner ist, siehe [`crate::ProjectFiles::is_shared_with`].
     pub is_shared: bool,
     /// Woher die Person den Inhalt hat, den [`FileContent::of_change`] nennt.
-    /// Zählt nur bei so einer Änderung.
+    /// Bei einer Nachricht im Chat [`ContentOrigin::Own`] nur, wenn das für alle
+    /// Anhänge gilt. Zählt nur bei solchen Änderungen.
     pub content: ContentOrigin,
     /// Der größte Zeitstempel überhaupt.
     pub latest: Option<Timestamp>,
@@ -184,6 +186,13 @@ pub fn judge(
         && change.object.project == CHAT
     {
         check_chat_change(known.history, change, person.is_admin())?;
+        // Den Inhalt einer Datei, die nicht freigegeben ist, darf auch jemand mit
+        // Zugriff auf alle nicht so weitergeben.
+        let has_attachments =
+            ChatMessage::from_change(change).is_some_and(|message| !message.attachments.is_empty());
+        if has_attachments && known.content != ContentOrigin::Own {
+            return Err(Refusal::ContentMissing.into());
+        }
     }
 
     if changes().any(is_file_change) {

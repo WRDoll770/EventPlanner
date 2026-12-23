@@ -1,6 +1,6 @@
 //! Nutzerverwaltung: Konten anlegen, sperren und löschen, Rechte schalten, Protokoll.
 
-use ep_core::{Id, Permission};
+use ep_core::{Area, Id, Permission};
 use leptos::{ev, html, prelude::*, task::spawn_local};
 
 use crate::{
@@ -121,8 +121,8 @@ fn Management() -> impl IntoView {
             </button>
         </div>
         <p class="soft">
-            "Ein Recht gilt sofort, auch auf Geräten, die gerade verbunden sind. Admins dürfen "
-            "alles. Wer Admin ist, legst du nicht hier fest, sondern über die Rolle in Keycloak. "
+            "Ein Recht gilt sofort, auch auf Geräten, die gerade verbunden sind. Wer nur schreiben "
+            "darf, sieht dort nichts, auch nicht die eigenen Einträge. Admins dürfen alles. Wer Admin ist, legst du nicht hier fest, sondern über die Rolle in Keycloak. "
             "Dazu kommt der lokale Admin aus der Einrichtung des Servers."
         </p>
         <div class="tools">
@@ -251,16 +251,91 @@ fn PersonRow(id: Id, people: People) -> impl IntoView {
                     <legend class="visually-hidden">
                         {move || format!("Rechte von {}", name.get().unwrap_or_default())}
                     </legend>
-                    {Permission::ALL
-                        .map(|permission| {
-                            view! { <PermissionSwitch id person permission people /> }
-                        })}
+                    <RightsTable id person people />
+                    <div class="more-rights">
+                        {FURTHER
+                            .map(|(permission, hint)| {
+                                view! { <FurtherRight id person permission hint people /> }
+                            })}
+                    </div>
                 </fieldset>
             </Show>
         </li>
     }
 }
 
+/// Rechte, die es nicht in jedem Bereich zum Lesen und Schreiben gibt.
+const FURTHER: [(Permission, &str); 4] = [
+    (
+        Permission::DownloadFiles,
+        "Dateien speichern, auch aus dem Chat. Ohne dieses Recht lässt sich nur ansehen, was die \
+         App selbst zeigt.",
+    ),
+    (
+        Permission::ViewAllFiles,
+        "Auch Dateien, die nicht für die Person freigegeben sind. Wirkt nur zusammen mit \
+         „Dateien lesen“.",
+    ),
+    (
+        Permission::ResolveConflicts,
+        "Nur in Bereichen, die die Person auch lesen darf.",
+    ),
+    (
+        Permission::ShareTemporarily,
+        "Dateien mit einem QR-Code weitergeben.",
+    ),
+];
+
+/// Eine Zeile je Bereich, mit je einem Haken für Lesen und Schreiben.
+#[component]
+fn RightsTable(id: Id, person: Memo<Option<Person>>, people: People) -> impl IntoView {
+    let rows = Area::ALL.map(|area| {
+        let cell = |permission| {
+            view! {
+                <td>
+                    <label><PermissionSwitch id person permission people /></label>
+                </td>
+            }
+        };
+        view! {
+            <tr>
+                <th scope="row">{area.to_string()}</th>
+                {cell(area.read())}
+                {cell(area.write())}
+            </tr>
+        }
+    });
+    view! {
+        <table class="rights-table">
+            <thead>
+                <tr>
+                    <th scope="col">"Bereich"</th>
+                    <th scope="col">"Lesen"</th>
+                    <th scope="col">"Schreiben"</th>
+                </tr>
+            </thead>
+            <tbody>{rows}</tbody>
+        </table>
+    }
+}
+
+#[component]
+fn FurtherRight(
+    id: Id,
+    person: Memo<Option<Person>>,
+    permission: Permission,
+    hint: &'static str,
+    people: People,
+) -> impl IntoView {
+    view! {
+        <label class="check">
+            <PermissionSwitch id person permission people />
+            <span class="row-text"><b>{permission.to_string()}</b><span>{hint}</span></span>
+        </label>
+    }
+}
+
+/// Nur der Haken. Wofür er steht, sagt auch sein Name für Screenreader.
 #[component]
 fn PermissionSwitch(
     id: Id,
@@ -308,15 +383,13 @@ fn PermissionSwitch(
         });
     };
     view! {
-        <label class="check">
-            <input
-                type="checkbox"
-                prop:checked=is_on
-                aria-busy=move || sending.get().to_string()
-                on:change=on_change
-            />
-            <span>{permission.to_string()}</span>
-        </label>
+        <input
+            type="checkbox"
+            aria-label=permission.to_string()
+            prop:checked=is_on
+            aria-busy=move || sending.get().to_string()
+            on:change=on_change
+        />
     }
 }
 
@@ -608,7 +681,10 @@ fn CreateDialog(people: People) -> impl IntoView {
             match accounts::create(&name, &password, is_temporary.get_untracked()).await {
                 Ok(()) => {
                     people.dialog.try_set(None);
-                    state.notify(format!("{} ist angelegt, noch ohne Rechte.", name.trim()));
+                    state.notify(format!(
+                        "{} ist angelegt, sieht aber noch nichts. Gib der Person unten Rechte.",
+                        name.trim()
+                    ));
                     people.load().await;
                 }
                 Err(error) => {

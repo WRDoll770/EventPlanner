@@ -97,14 +97,19 @@ impl Permission {
     const fn applies_to(self, object: Object) -> bool {
         match self {
             Self::ReadProjects | Self::EditProjects => matches!(object, Object::Project(_)),
-            Self::ReadFiles | Self::ViewAllFiles | Self::DownloadFiles => {
-                matches!(object, Object::File(_))
-            }
+            Self::ReadFiles | Self::ViewAllFiles => matches!(object, Object::File(_)),
+            // Auch die Dateien an Nachrichten.
+            Self::DownloadFiles => matches!(
+                object,
+                Object::File(_) | Object::ChatMessage(_) | Object::DirectMessage(_)
+            ),
             Self::WriteFiles => matches!(object, Object::File(_) | Object::Upload),
             Self::ReadMaterial | Self::EditMaterial => matches!(object, Object::Material(_)),
             Self::ReadWiki | Self::EditWiki => matches!(object, Object::WikiPage(_)),
-            Self::ReadChat | Self::WriteChat => matches!(object, Object::ChatMessage(_)),
-            Self::ReadDirect | Self::WriteDirect => matches!(object, Object::DirectMessage(_)),
+            Self::ReadChat => matches!(object, Object::ChatMessage(_)),
+            Self::WriteChat => matches!(object, Object::ChatMessage(_) | Object::Upload),
+            Self::ReadDirect => matches!(object, Object::DirectMessage(_)),
+            Self::WriteDirect => matches!(object, Object::DirectMessage(_) | Object::Upload),
             Self::ResolveConflicts => matches!(object, Object::Conflict(_)),
             Self::ShareTemporarily => matches!(object, Object::TempShare),
         }
