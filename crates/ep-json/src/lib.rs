@@ -21,7 +21,7 @@ pub use lan_website::{
 };
 pub use snapshot::{Absence, Account, Snapshot};
 pub use temp_server::{
-    BridgeState, DeviceDecision, LanWebsite, LocalBrowser, LocalDevice, LocalDeviceState,
-    TempServer, TempServerState,
+    BridgeState, BrowserWay, DeviceDecision, LanWebsite, LocalBrowser, LocalDevice,
+    LocalDeviceState, TempServer, TempServerState,
 };
 pub use write::{Answer, DecideRequest, WriteRequest};

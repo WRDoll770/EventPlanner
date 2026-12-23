@@ -8,8 +8,9 @@ use ep_json::{
     decode_decision, encode_decision,
 };
 pub use ep_json::{
-    AvailableUpdate, BridgeState, DeviceDecision, LanWebsite, Link, LocalBrowser, LocalDevice,
-    LocalDeviceState, Overview, Place, ServerAnswer, ServerRequest, TempServer, TempServerState,
+    AvailableUpdate, BridgeState, BrowserWay, DeviceDecision, LanWebsite, Link, LocalBrowser,
+    LocalDevice, LocalDeviceState, Overview, Place, ServerAnswer, ServerRequest, TempServer,
+    TempServerState,
 };
 use ep_sync::temp_share::{self, ChosenFiles, ShareOverview, millis};
 use js_sys::{ArrayBuffer, Function, JSON, Object, Promise, Reflect, Uint8Array};
@@ -184,6 +185,11 @@ pub async fn kick_all_devices() -> Result<(), StoreError> {
 /// Dürfen andere Geräte den Hauptserver über dieses erreichen?
 pub async fn allow_bridge(allowed: bool) -> Result<(), StoreError> {
     call("allow_bridge", json!({ "allowed": allowed })).await
+}
+
+/// Dürfen Browser im selben Netz den Hauptserver über diesen PC erreichen?
+pub async fn allow_browser_way(allowed: bool) -> Result<(), StoreError> {
+    call("allow_browser_way", json!({ "allowed": allowed })).await
 }
 
 /// Fragt den temporären Server noch einmal, etwa nach einer Ablehnung.
