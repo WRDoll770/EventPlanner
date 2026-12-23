@@ -851,7 +851,7 @@ mod tests {
 
     #[tokio::test]
     async fn direct_access_follows_the_current_server() {
-        let client = ShareClient::start("http://192.168.0.5", "a=b".to_owned()).unwrap();
+        let client = ShareClient::start("https://192.168.0.5", "a=b".to_owned()).unwrap();
         let direct = client.direct();
         let mut overview = direct.overview();
         assert!(!direct.are_needed());
