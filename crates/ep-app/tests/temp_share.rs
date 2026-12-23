@@ -211,6 +211,9 @@ async fn download_survives_a_short_loss_of_the_network() {
     })
     .await;
     assert!(app.backend.is_sharing().await);
+    // Ein Update startete die App neu, und das Laden bräche endgültig ab.
+    let refused = app.backend.check_may_restart().await;
+    assert!(matches!(refused, Err(AppError::RestartWhileSharing)));
     sleep(Duration::from_secs(2)).await;
     network.restore().await;
 
@@ -282,6 +285,7 @@ async fn an_expired_share_can_be_extended_and_an_ended_one_is_gone() {
     let link = app.share(app.file("a.txt", b"Hallo"), None, short).await;
     sleep(Duration::from_millis(50)).await;
     assert!(!app.backend.is_sharing().await);
+    app.backend.check_may_restart().await.unwrap();
     assert_eq!(load(&server.address, link).await.status(), 404);
 
     app.backend.extend_share(link, HOUR).await.unwrap();

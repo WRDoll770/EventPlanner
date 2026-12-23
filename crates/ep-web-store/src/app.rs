@@ -8,8 +8,8 @@ use ep_json::{
     decode_decision, encode_decision,
 };
 pub use ep_json::{
-    DeviceDecision, LanWebsite, Link, LocalBrowser, LocalDevice, LocalDeviceState, Overview, Place,
-    ServerAnswer, ServerRequest, TempServer, TempServerState,
+    AvailableUpdate, DeviceDecision, LanWebsite, Link, LocalBrowser, LocalDevice, LocalDeviceState,
+    Overview, Place, ServerAnswer, ServerRequest, TempServer, TempServerState,
 };
 use ep_sync::temp_share::{self, ChosenFiles, ShareOverview, millis};
 use js_sys::{ArrayBuffer, Function, JSON, Object, Promise, Reflect, Uint8Array};
@@ -62,6 +62,16 @@ pub async fn sign_in_with_browser() -> Result<bool, StoreError> {
 /// `true` heißt, die Person hat sie angeklickt.
 pub async fn show_notification(title: &str, text: &str) -> Result<bool, StoreError> {
     call("show_notification", json!({ "title": title, "text": text })).await
+}
+
+/// Ein neuerer Stand der App auf dem Server.
+pub async fn find_update() -> Result<Option<AvailableUpdate>, StoreError> {
+    call("find_update", json!({})).await
+}
+
+/// Lädt und installiert das neueste Update. Klappt es, startet die App neu.
+pub async fn install_update() -> Result<(), StoreError> {
+    call("install_update", json!({})).await
 }
 
 /// Schickt rohe Bytes an den Server.
