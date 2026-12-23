@@ -66,7 +66,7 @@ async fn devices_of_a_person_share_their_state() {
     assert_eq!(store.chat_state(ALEX).await.unwrap(), expected);
     store.check_everything().await.unwrap();
 
-    assert!(store.delete_account(ALEX).await.unwrap());
+    assert!(store.delete_account(KIM, ALEX, NOW).await.unwrap());
     assert_eq!(store.chat_state(ALEX).await.unwrap(), ChatState::default());
 }
 

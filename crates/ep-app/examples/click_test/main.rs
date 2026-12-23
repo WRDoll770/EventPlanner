@@ -2,7 +2,8 @@
 //!
 //! Er legt ohne Server ein Projekt an, schließt die App, startet sie neu und
 //! sucht das Projekt. Danach verbindet er sie mit einem Server auf diesem
-//! Rechner, übergibt das Projekt, sieht ein PDF an, spielt eine große Tonaufnahme ab, teilt eine Datei auch mit geschlossenem Fenster,
+//! Rechner, übergibt das Projekt, sieht ein PDF an, spielt eine große Tonaufnahme ab, zeigt in der
+//! Dateiliste ein Bild aus einem Video, teilt eine Datei auch mit geschlossenem Fenster,
 //! meldet sich ab und über einen nachgebauten Anmeldedienst wieder an. Den Browser
 //! ersetzt er dabei. Gefälschte und ältere Updates muss sie ablehnen. Außerdem prüft
 //! er, dass die Oberfläche sonst nichts darf. Aufruf siehe `README.md`. Die Daten
@@ -50,6 +51,9 @@ const FILE: &str = "KLICKTEST_DATEI";
 const CONTENT: &str = "Nur für den Klicktest erfunden.";
 /// Hier geht es nach dem Skript in Rust weiter.
 const SHARE: &str = "teilen";
+const THUMBNAIL: &str = "Bild aus einem Video zeigen";
+/// Mehr darf die App für dieses Bild nicht laden, die Hälfte des Videos.
+const MOST_FOR_THUMBNAIL: u64 = 60 * 1024 * 1024;
 const LIMIT: Duration = Duration::from_secs(60);
 const FORGED_UPDATE: &str = "verändertes Update ablehnen";
 const RELABELED_UPDATE: &str = "altes Update mit neuer Nummer ablehnen";
@@ -63,6 +67,7 @@ const STEPS: [(&str, &[&str]); 13] = [
     ("3D-Modell vom Server", &[include_str!("model.js")]),
     ("Datei ansehen", &[include_str!("view_file.js")]),
     ("Ton in Teilen abspielen", &[include_str!("media.js")]),
+    (THUMBNAIL, &[include_str!("thumbnail.js")]),
     (SHARE, &[include_str!("share.js")]),
     (FORGED_UPDATE, &[include_str!("bad_update.js")]),
     (RELABELED_UPDATE, &[include_str!("bad_update.js")]),
@@ -127,6 +132,7 @@ fn run_all() -> ExitCode {
         } else {
             "0.1.0+10"
         };
+        let before = server.file_bytes.load(Ordering::Relaxed);
         let status = Command::new(&program)
             .arg(name)
             .env(SERVER, &server.address)
@@ -139,6 +145,11 @@ fn run_all() -> ExitCode {
         if !status.success() {
             eprintln!("„{name}“ ist gescheitert: {status}");
             return ExitCode::FAILURE;
+        }
+        if name == THUMBNAIL {
+            let loaded = server.file_bytes.load(Ordering::Relaxed) - before;
+            assert!(loaded > 0, "Das Bild kommt nicht vom Server");
+            assert!(loaded <= MOST_FOR_THUMBNAIL, "{loaded} Bytes geladen");
         }
         println!("„{name}“ hat geklappt.");
     }

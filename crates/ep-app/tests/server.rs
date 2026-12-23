@@ -11,7 +11,10 @@ use std::{
 
 use axum::http::{
     HeaderMap,
-    header::{CACHE_CONTROL, CONTENT_RANGE, CONTENT_TYPE, HOST, IF_RANGE, RANGE},
+    header::{
+        ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_RANGE, CONTENT_TYPE, HOST, IF_RANGE,
+        ORIGIN, RANGE,
+    },
 };
 use common::{TestServer, browse, start_provider};
 use ep_app::{AppError, Backend, Mdns, MediaServer, WebFiles, media_piece};
@@ -431,6 +434,26 @@ fn range(range: &str) -> HeaderMap {
     [(RANGE, range.parse().unwrap())].into_iter().collect()
 }
 
+/// Die Oberfläche der App und einige, die es nicht sind.
+const OWN_PAGE: &str = if cfg!(windows) {
+    "http://tauri.localhost"
+} else {
+    "tauri://localhost"
+};
+const FOREIGN_PAGES: [&str; 5] = [
+    "null",
+    "https://example.com",
+    "tauri://localhost.example.com",
+    "http://tauri.localhost:8080",
+    "http://127.0.0.1:8081",
+];
+
+fn asked_by(page: &str) -> HeaderMap {
+    let mut headers = range("bytes=0-9");
+    headers.insert(ORIGIN, page.parse().unwrap());
+    headers
+}
+
 #[tokio::test]
 async fn media_comes_in_small_pieces_and_only_with_access() {
     const PIECE: usize = 1024 * 1024;
@@ -458,6 +481,18 @@ async fn media_comes_in_small_pieces_and_only_with_access() {
         assert_eq!(answer.headers()[CONTENT_TYPE], "video/webm");
         assert_eq!(answer.headers()[CACHE_CONTROL], "no-store");
         assert!(*answer.body() == content[start..end], "{wanted}");
+    }
+    // Nur die Oberfläche der App darf Bilder aus dem Video behalten.
+    let answer = get(&kim, &address, asked_by(OWN_PAGE)).await;
+    assert_eq!(answer.headers()[ACCESS_CONTROL_ALLOW_ORIGIN], OWN_PAGE);
+    for foreign in FOREIGN_PAGES {
+        let answer = get(&kim, &address, asked_by(foreign)).await;
+        let allowed = answer.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN);
+        assert_eq!(
+            (answer.status().as_u16(), allowed),
+            (206, None),
+            "{foreign}"
+        );
     }
     let after_end = get(&kim, &address, range("bytes=2500000-")).await;
     assert_eq!(after_end.status(), 416);
@@ -521,6 +556,7 @@ async fn media_server_answers_only_the_own_player() {
     let own = format!("{start}{address}");
     let (status, headers, body) = get(own.clone(), HeaderMap::new()).await;
     assert_eq!((status, headers.get(CONTENT_RANGE)), (200, None));
+    assert_eq!(headers.get(ACCESS_CONTROL_ALLOW_ORIGIN), None);
     assert!(body == content);
     // Über mehrere Stücke hinweg.
     let (status, headers, body) = get(own.clone(), range("bytes=100-2400000")).await;
@@ -529,6 +565,14 @@ async fn media_server_answers_only_the_own_player() {
     assert!(body == content[100..=2_400_000]);
     let (status, ..) = get(own.clone(), range("bytes=2500000-")).await;
     assert_eq!(status, 416);
+
+    let (_, headers, _) = get(own.clone(), asked_by(OWN_PAGE)).await;
+    assert_eq!(headers[ACCESS_CONTROL_ALLOW_ORIGIN], OWN_PAGE);
+    for foreign in FOREIGN_PAGES {
+        let (_, headers, _) = get(own.clone(), asked_by(foreign)).await;
+        let allowed = headers.get(ACCESS_CONTROL_ALLOW_ORIGIN);
+        assert_eq!(allowed, None, "{foreign}");
+    }
 
     let root = start.split_inclusive('/').take(3).collect::<String>();
     let wrong = format!("{root}{}/{address}", "0".repeat(64));
