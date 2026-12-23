@@ -230,8 +230,21 @@ async fn shake_hands<'a>(
     }
 
     // Auch Server 2 darf sich melden, denn vielleicht ist er inzwischen Server 1.
-    let list = state.store.server_list().await?;
-    if !list.is_some_and(|list| knows_both(&list, first, key.public())) {
+    let lists = state.store.server_lists().await?;
+    let knows = |signed: &SignedServerList| knows_both(&signed.list, first, key.public());
+    if !lists.last().is_some_and(knows) {
+        if lists.iter().any(knows) {
+            // Ein Admin hat einen von beiden getrennt. Mehr als die Listen, die das
+            // belegen, bekommt der andere nicht.
+            let ready = SecondMessage::Ready {
+                code: None,
+                lists,
+                last: None,
+                data_state: None,
+            };
+            send(socket, &ready).await?;
+            return Err(PeerFault::UnknownServer.into());
+        }
         warn!("Ein fremder Server wollte sich verbinden und wurde abgelehnt");
         return Err(PeerFault::UnknownServer.into());
     }
@@ -541,7 +554,8 @@ impl Session<'_> {
             PeerFault::BadSignature
         })?;
         let newest = newest.ok_or(PeerFault::BadMessage)?;
-        if !knows_both(&newest, self.first, self.own) {
+        // Dieser Server darf darin fehlen: Dann hat ihn ein Admin getrennt.
+        if newest.role_of(self.first.into()).is_none() {
             return Err(PeerFault::UnknownServer.into());
         }
         let term = current.map(|list| list.term());

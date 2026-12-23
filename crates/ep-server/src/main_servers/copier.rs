@@ -8,7 +8,10 @@ use std::{
     fs::File,
     future::ready,
     io::{Read, Seek, SeekFrom},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -96,6 +99,8 @@ pub struct Copier {
     /// Hat der andere Hauptserver seit dem Start schon einmal geantwortet und seine
     /// Serverliste genannt?
     contacted: watch::Sender<bool>,
+    /// Soll Server 2 seine Serverliste noch einmal mit Server 1 abgleichen?
+    must_announce: AtomicBool,
 }
 
 impl Copier {
@@ -109,6 +114,7 @@ impl Copier {
             returned: watch::Sender::default(),
             roles: watch::Sender::default(),
             contacted: watch::Sender::default(),
+            must_announce: AtomicBool::new(false),
         })
     }
 
@@ -124,6 +130,13 @@ impl Copier {
     /// Muss nach jeder neuen Serverliste kommen.
     pub(super) fn roles_changed(&self) {
         self.roles.send_replace(());
+        self.wake();
+    }
+
+    /// Gleicht als Server 2 die Serverliste noch einmal ab. Während Server 1 nicht
+    /// erreichbar war, kann ihn ein Admin dort getrennt haben.
+    pub(super) fn announce_again(&self) {
+        self.must_announce.store(true, Ordering::Relaxed);
         self.wake();
     }
 
@@ -182,6 +195,9 @@ impl Copier {
         let mut announced = None;
         loop {
             roles.mark_unchanged();
+            if self.must_announce.swap(false, Ordering::Relaxed) {
+                announced = None;
+            }
             let is_done = |target: &Target| target.is_announcement && announced == target.term;
             let problem = match self.target_uninterrupted().await {
                 Ok(Some(target)) if !is_done(&target) => {
@@ -361,7 +377,10 @@ async fn target(store: &Store) -> Result<Option<Target>, LinkError> {
         return Ok(None);
     };
     let key = device_key(store).await?;
-    let is_announcement = list.role_of(key.public().into()) != Some(Role::First);
+    let Some(role) = list.role_of(key.public().into()) else {
+        return Ok(None);
+    };
+    let is_announcement = role == Role::Second;
     let other = if is_announcement {
         Some(list.first())
     } else {
