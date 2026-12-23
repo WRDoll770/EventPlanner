@@ -279,7 +279,8 @@ scenario("Gelöschte und gesperrte Personen stehen nicht zur Auswahl", async (to
   await button(page, "Entsperren: Mika").waitFor();
   await button(page, "Löschen: Zoe").click();
   await page.getByRole("dialog").getByRole("button", { name: "Löschen" }).click();
-  await page.getByText("Zoe ist gelöscht.").waitFor();
+  // Den Hinweis dazu kann „Abgleich fertig.“ gleich wieder ersetzen.
+  await button(page, "Löschen: Zoe").waitFor({ state: "detached" });
   await page.reload();
   await openFiles(page);
   await allSent(page);
