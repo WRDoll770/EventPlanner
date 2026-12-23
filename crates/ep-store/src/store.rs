@@ -10,6 +10,7 @@ use tokio::sync::{Mutex, watch};
 use crate::{
     StoreError,
     encoding::{bind_content, id_blob, read_change},
+    pool::Pool,
     schema, server_copy,
     sync::read_written_at,
 };
@@ -37,7 +38,7 @@ pub enum Delivery {
 /// die Sperren von SQLite nicht zuverlässig.
 #[derive(Clone, Debug)]
 pub struct Store {
-    pub(crate) pool: SqlitePool,
+    pub(crate) pool: Pool,
     /// Wer gerade schreiben darf, siehe [`Store::write`].
     pub(crate) writer: Arc<Mutex<()>>,
     /// Ändert sich, sobald etwas gespeichert ist.
@@ -69,7 +70,7 @@ impl Store {
         schema::migrate(&pool).await?;
         server_copy::count_revisions(&pool).await?;
         Ok(Self {
-            pool,
+            pool: Pool::new(pool),
             writer: Arc::default(),
             saved: watch::Sender::new(()),
         })
@@ -106,7 +107,7 @@ impl Store {
              WHERE confirmed = 0 AND number NOT IN (SELECT change FROM refused_changes)
              ORDER BY number",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.pool.acquire().await?)
         .await?
         .iter()
         .map(read_change)
@@ -124,7 +125,7 @@ impl Store {
     /// schnell. Ob noch Platz zum Speichern ist, zeigt sich erst beim Speichern.
     pub async fn check(&self) -> Result<(), StoreError> {
         sqlx::query("SELECT number FROM changes LIMIT 1")
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *self.pool.acquire().await?)
             .await?;
         Ok(())
     }

@@ -78,14 +78,16 @@ impl Calendar {
     /// Hier ist die einzige Stelle, an der sich entscheidet, welche Projekte im
     /// Kalender stehen.
     ///
-    /// Es sind dieselben wie beim Abgleich: mit dem Recht „Projekte lesen“ alle,
-    /// sonst keine.
+    /// Es sind dieselben wie beim Abgleich: alle, in denen die Person das Recht
+    /// „Projekte lesen“ hat.
     async fn load(store: &Store, login: CalendarLogin) -> Result<Self, ApiError> {
         let CalendarLogin { person, name } = login;
         let account = person.account().id();
+        let accesses = store.project_accesses(account).await?;
         let mut events = events(&store.projects().await?);
         events.retain(|event| {
             let project = Project::object(event.project);
+            let person = accesses.person(person, Some(event.project));
             person.check_reading(Area::Projects, project).is_ok()
         });
         Ok(Self {

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    Account, Action, Answer, Change, Choice, ConflictView, Field, FileName, FileNode, InitialSetup,
-    ModelField, PermissionSet, Project, Scope, Value,
+    Account, Action, Answer, Attachment, Change, ChatTarget, Choice, ConflictView, Field, FileName,
+    FileNode, InitialSetup, ModelField, PermissionSet, Project, Scope, Value,
 };
 
 mod file_conflicts;
@@ -34,6 +34,7 @@ struct Server {
     history: History,
     decisions: Decisions,
     may_resolve: BTreeSet<Id>,
+    access: ProjectAccess,
     latest: Option<Timestamp>,
 }
 
@@ -47,10 +48,11 @@ impl Server {
         let known = Known {
             is_shared: self.is_shared,
             is_recipient_deleted: self.is_recipient_deleted,
-            content: self.content,
+            contents: &[self.content],
             history: &self.history,
             decisions: &self.decisions,
             may_resolve: &self.may_resolve,
+            access: self.access,
             latest: self.latest,
         };
         let accepted = judge(person, entry, now, known)?;
@@ -349,10 +351,11 @@ fn returned_decision_counts_unless_someone_answered_again() {
         let known = Known {
             is_shared: server.is_shared,
             is_recipient_deleted: server.is_recipient_deleted,
-            content: server.content,
+            contents: &[server.content],
             history: &server.history,
             decisions: &server.decisions,
             may_resolve: &server.may_resolve,
+            access: server.access,
             latest: server.latest,
         };
         readmit(accepted.clone(), known)
@@ -531,6 +534,25 @@ fn who_only_writes_can_finish_a_new_file() {
     }
 }
 
+/// Ein Inhalt, der als Datei oder als Modell in Projekten liegt. Angegeben ist
+/// jeweils, ob er dort sichtbar ist und ob dort die allgemeinen Rechte gelten.
+fn in_projects(files: Option<(bool, bool)>, models: Option<(bool, bool)>) -> ContentOrigin {
+    let reach = |found: Option<(bool, bool)>| {
+        found.map_or(
+            Reach::default(),
+            |(is_visible_there, is_under_general_rights)| Reach {
+                is_somewhere: true,
+                is_visible_there,
+                is_under_general_rights,
+            },
+        )
+    };
+    ContentOrigin::InProjects {
+        files: reach(files),
+        models: reach(models),
+    }
+}
+
 #[test]
 fn file_content_must_be_uploaded_or_already_visible() {
     let editor = person(KIM, &[Permission::ReadFiles, Permission::WriteFiles]);
@@ -540,14 +562,6 @@ fn file_content_must_be_uploaded_or_already_visible() {
             Permission::ReadFiles,
             Permission::WriteFiles,
             Permission::ViewAllFiles,
-        ],
-    );
-    let reads_projects = person(
-        KIM,
-        &[
-            Permission::ReadFiles,
-            Permission::WriteFiles,
-            Permission::ReadProjects,
         ],
     );
     let name = FileName::new("Plan.pdf").unwrap();
@@ -560,14 +574,29 @@ fn file_content_must_be_uploaded_or_already_visible() {
     assert_eq!(FileContent::of_change(&set_content), Some(content));
 
     let missing = Err(Refusal::ContentMissing.into());
+    let hidden = |visible, general| in_projects(Some((visible, general)), None);
+    let model = |visible, general| in_projects(None, Some((visible, general)));
+    let reads_projects = person(KIM, &[Permission::WriteFiles, Permission::ReadProjects]);
     for (origin, person, allowed) in [
         (ContentOrigin::Unknown, editor, false),
         (ContentOrigin::Unknown, sees_all, false),
-        (ContentOrigin::HiddenFile, editor, false),
-        (ContentOrigin::HiddenFile, sees_all, true),
+        (hidden(false, true), editor, false),
+        (hidden(false, true), sees_all, true),
+        // Im Projekt des Inhalts gilt ein Eintrag, die allgemeinen Rechte zählen nicht.
+        (hidden(false, false), sees_all, false),
+        (hidden(true, false), editor, true),
+        // Ein Modell sieht, wer das Projekt lesen darf, in dem es liegt.
+        (model(false, true), sees_all, false),
+        (model(false, true), reads_projects, true),
+        (model(false, false), reads_projects, false),
+        (model(true, false), sees_all, true),
+        // Liegt er als Datei und als Modell vor, genügt eins davon.
+        (
+            in_projects(Some((true, false)), Some((false, false))),
+            editor,
+            true,
+        ),
         (ContentOrigin::Own, editor, true),
-        (ContentOrigin::Model(CASE.project), sees_all, false),
-        (ContentOrigin::Model(CASE.project), reads_projects, true),
     ] {
         // Für eine neue Datei und für eine neue Fassung gilt dasselbe.
         for is_new in [true, false] {
@@ -592,8 +621,113 @@ fn file_content_must_be_uploaded_or_already_visible() {
     }
 }
 
-/// Das Modell sehen alle, die Projekte lesen dürfen. Mit einer fremden Prüfsumme käme sonst jeder an
-/// eine Datei, die nicht für ihn freigegeben ist.
+/// Ein Eintrag im Projekt gibt und nimmt Rechte, auch die zum Entscheiden.
+#[test]
+fn access_to_the_project_replaces_general_rights() {
+    let entry = |permissions: &[Permission]| ProjectAccess {
+        is_owner: false,
+        entry: Some(permissions.iter().copied().collect()),
+    };
+    let owner = ProjectAccess {
+        is_owner: true,
+        entry: None,
+    };
+    let all = person(KIM, &Permission::ALL);
+    let none = person(KIM, &[]);
+    let denied = Err(Refusal::MissingPermission(Permission::EditProjects).into());
+    for (person, access, expected) in [
+        (none, owner, Ok(true)),
+        (none, entry(&[Permission::EditProjects]), Ok(false)),
+        (all, entry(&[Permission::EditProjects]), Ok(false)),
+        (all, ProjectAccess::GENERAL, Ok(true)),
+        (all, entry(&[Permission::ReadProjects]), denied),
+        (none, ProjectAccess::GENERAL, denied),
+    ] {
+        let mut server = Server {
+            access,
+            ..Server::default()
+        };
+        let change = Entry::Change(change(1, KIM, NOON, "Ablauf"));
+        let result = server.receive(person, change, at(NOON));
+        assert_eq!(result.map(|accepted| accepted.may_resolve), expected);
+    }
+}
+
+/// Mit einem Inhalt aus einem anderen Projekt helfen die Rechte im eigenen nicht.
+#[test]
+fn owners_get_no_hidden_content_from_other_projects() {
+    let name = FileName::new("Plan.pdf").unwrap();
+    let content = FileContent {
+        hash: [7; 32],
+        size: 3,
+    };
+    let mut change = change(1, KIM, NOON, "");
+    change.action = FileNode::create_file(&name, None, content).remove(0);
+    let mut server = Server {
+        access: ProjectAccess {
+            is_owner: true,
+            entry: None,
+        },
+        content: in_projects(Some((false, true)), None),
+        ..Server::default()
+    };
+    let result = server.receive(person(KIM, &[]), Entry::Change(change), at(NOON));
+    assert_eq!(result, Err(Refusal::ContentMissing.into()));
+}
+
+#[test]
+fn entries_know_their_project() {
+    let history = History::default();
+    let project = |entry: &Entry| entry.project(&history);
+    assert_eq!(
+        project(&Entry::Change(change(1, KIM, NOON, "x"))),
+        Some(CASE.project)
+    );
+    for area in [STOCK, WIKI] {
+        let mut other = change(1, KIM, NOON, "x");
+        other.object.project = area;
+        assert_eq!(project(&Entry::Change(other)), None);
+    }
+
+    let gala = Id::from_u128(77);
+    for (target, expected) in [
+        (ChatTarget::Project(gala), Some(gala)),
+        (ChatTarget::Person(ALEX), None),
+    ] {
+        let mut message = change(5, KIM, NOON, "");
+        message.object = ChatMessage::object(Id::from_u128(6));
+        message.action = ChatMessage::create(target, "Hallo", &[]).unwrap();
+        assert_eq!(project(&Entry::Change(message.clone())), expected);
+
+        // Beim Löschen steht das Ziel nur im Verlauf.
+        let mut delete = change(7, KIM, NOON, "");
+        delete.object = message.object;
+        delete.action = Action::Delete;
+        let delete = Entry::Change(delete);
+        assert_eq!(project(&delete), None);
+        let mut known = History::default();
+        known.insert(Change {
+            content: message,
+            signature: None,
+        });
+        assert_eq!(delete.project(&known), expected);
+    }
+}
+
+/// Admins sehen jede Datei. Zum Modell wird davon aber nur, was für sie freigegeben ist.
+#[test]
+fn admins_see_every_content_but_open_only_models() {
+    let mut setup = InitialSetup::open();
+    setup.complete(KIM).unwrap();
+    let admin = Person::from_local_login(Account::new(KIM, PermissionSet::EMPTY), &setup);
+    let hidden = in_projects(Some((false, false)), None);
+    assert!(hidden.allows(admin, CASE.object));
+    assert!(!hidden.is_open_to(admin));
+    assert!(in_projects(None, Some((false, false))).is_open_to(admin));
+}
+
+/// Das Modell sehen alle, die das Projekt lesen dürfen. Mit einer fremden Prüfsumme
+/// käme sonst jeder an eine Datei, die nicht für ihn freigegeben ist.
 #[test]
 fn model_needs_content_of_ones_own() {
     let content = FileContent {
@@ -612,11 +746,22 @@ fn model_needs_content_of_ones_own() {
     let forbidden = Refusal::MissingPermission(Permission::EditProjects);
     for (origin, person, expected) in [
         (ContentOrigin::Unknown, sees_all, missing),
-        (ContentOrigin::HiddenFile, sees_all, missing),
+        (in_projects(Some((true, true)), None), sees_all, missing),
         (ContentOrigin::Own, sees_all, Ok(())),
         // Ein anderes Modell geht nur, wenn man es sehen darf.
-        (ContentOrigin::Model(CASE.project), sees_all, missing),
-        (ContentOrigin::Model(CASE.project), reads_projects, Ok(())),
+        (in_projects(None, Some((false, true))), sees_all, missing),
+        (
+            in_projects(None, Some((false, true))),
+            reads_projects,
+            Ok(()),
+        ),
+        // Dort gilt ein Eintrag, also helfen die allgemeinen Rechte nicht.
+        (
+            in_projects(None, Some((false, false))),
+            reads_projects,
+            missing,
+        ),
+        (in_projects(None, Some((true, false))), sees_all, Ok(())),
         (ContentOrigin::Own, person(KIM, &[]), Err(forbidden.into())),
     ] {
         let mut server = Server {
@@ -625,5 +770,47 @@ fn model_needs_content_of_ones_own() {
         };
         let result = server.receive(person, Entry::Change(set_model.clone()), at(NOON));
         assert_eq!(result.map(drop), expected, "{origin:?}");
+    }
+}
+
+/// Bei mehreren Anhängen zählt jeder für sich, egal in welcher Reihenfolge.
+#[test]
+fn every_attachment_must_be_open() {
+    let gala = Id::from_u128(77);
+    let attachment = Attachment {
+        name: FileName::new("Halle.glb").unwrap(),
+        content: FileContent {
+            hash: [7; 32],
+            size: 3,
+        },
+        voice: None,
+    };
+    let mut message = change(5, KIM, NOON, "");
+    message.object = ChatMessage::object(Id::from_u128(6));
+    let target = ChatTarget::Project(gala);
+    message.action = ChatMessage::create(target, "", &[attachment.clone(), attachment]).unwrap();
+    let writer = person(KIM, &[Permission::WriteChat]);
+    let open = in_projects(None, Some((true, false)));
+    let hidden = in_projects(None, Some((false, false)));
+    for (contents, is_sent) in [
+        (&[open, ContentOrigin::Own][..], true),
+        (&[open, hidden], false),
+        (&[hidden, open], false),
+        (&[ContentOrigin::Unknown, ContentOrigin::Own], false),
+        (&[], false),
+    ] {
+        let known = Known {
+            is_shared: false,
+            is_recipient_deleted: false,
+            contents,
+            history: &History::default(),
+            decisions: &Decisions::default(),
+            may_resolve: &BTreeSet::new(),
+            access: ProjectAccess::GENERAL,
+            latest: None,
+        };
+        let result = judge(writer, Entry::Change(message.clone()), at(NOON), known);
+        let expected = is_sent.then_some(()).ok_or(Refusal::ContentMissing.into());
+        assert_eq!(result.map(drop), expected, "{contents:?}");
     }
 }

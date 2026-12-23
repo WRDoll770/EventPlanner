@@ -20,7 +20,7 @@ use crate::{
     file_view::{ContentView, Source},
     format::megabytes,
     media::{audio_type, duration},
-    rights::may,
+    rights::may_at,
     session::{Connection, use_session},
     state::app_state,
 };
@@ -31,16 +31,23 @@ const UNREADABLE: &str = "Das lässt sich hier nicht anzeigen. Lade es herunter.
 
 type Url = Option<Arc<ObjectUrl>>;
 
+/// Für den Knopf zum Herunterladen, der an vielen Stellen steckt.
+#[derive(Clone, Copy)]
+struct MayDownload(Memo<bool>);
+
 /// Eine Datei, die schon beim Server ist.
 #[component]
 pub fn AttachmentView(
     message: Id,
+    /// Dort gelten eigene Rechte. Fehlt bei Direktnachrichten.
+    project: Option<Id>,
     number: usize,
     attachment: Attachment,
     /// Kennt der Server die Nachricht noch nicht, liefert er auch die Datei nicht.
     #[prop(into)]
     is_waiting: Signal<bool>,
 ) -> impl IntoView {
+    provide_context(MayDownload(may_at(project, Permission::DownloadFiles)));
     let Attachment {
         name,
         content,
@@ -88,6 +95,7 @@ fn View(
     is_waiting: Signal<bool>,
 ) -> impl IntoView {
     let session = use_session();
+    let MayDownload(may_download) = expect_context();
     let is_open = RwSignal::new(false);
     let is_online = Memo::new(move |_| session.connection.get() == Connection::Online);
     let name = StoredValue::new(name);
@@ -123,6 +131,7 @@ fn View(
                 preview=Some(preview)
                 size
                 is_ready=is_online
+                may_download
                 on_close=move |()| is_open.set(false)
             >
                 <Download message number name=name.get_value() is_waiting />
@@ -457,7 +466,7 @@ async fn load(message: Id, number: usize, media_type: &str) -> Result<Arc<Object
 fn Download(message: Id, number: usize, name: FileName, is_waiting: Signal<bool>) -> impl IntoView {
     let state = app_state();
     let session = use_session();
-    let may_download = may(Permission::DownloadFiles);
+    let MayDownload(may_download) = expect_context();
     let label = format!("Herunterladen: {}", name.as_str());
     let is_saving = RwSignal::new(false);
     let save = {

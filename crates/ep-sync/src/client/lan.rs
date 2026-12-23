@@ -297,18 +297,18 @@ impl Lan {
         let mut ping = ping();
         loop {
             saved.borrow_and_update();
-            // Vom Gerät selbst stammt nur, was es schon hat. Ohne das Leserecht
-            // bekommt es gar nichts.
-            let is_wanted = |device| device != guest && pass.reads_projects();
+            // Vom Gerät selbst stammt nur, was es schon hat. Aus Projekten, die die
+            // Person nicht lesen darf, bekommt es gar nichts.
+            let is_wanted = |change: &ChangeContent| {
+                change.timestamp.device() != guest && pass.reads_project(change.object.project)
+            };
             while let Some(receipts) = news.confirmed(self, is_wanted).await? {
                 let entries: Vec<_> = receipts.into_iter().map(as_signed_entry).collect();
                 for batch in batches(entries, SignedEntry::json_size) {
                     send(writer, &PcMessage::Changes(batch).to_json()).await?;
                 }
             }
-            let unconfirmed = news
-                .unconfirmed(self, |change| is_wanted(change.timestamp.device()))
-                .await?;
+            let unconfirmed = news.unconfirmed(self, is_wanted).await?;
             for batch in batches(unconfirmed, SignedEntry::json_size) {
                 send(writer, &PcMessage::Changes(batch).to_json()).await?;
             }
@@ -416,7 +416,7 @@ impl<'a> News<'a> {
     async fn confirmed(
         &mut self,
         lan: &Lan,
-        from_device: impl Fn(Id) -> bool,
+        wanted: impl Fn(&ChangeContent) -> bool,
     ) -> Result<Option<Vec<Receipt>>, LanEnded> {
         let confirmations = self
             .store
@@ -431,8 +431,7 @@ impl<'a> News<'a> {
             let Entry::Change(change) = &confirmation.accepted.entry else {
                 return None;
             };
-            let device = confirmation.accepted.written_at.device();
-            (from_device(device) && lan.is_shared(change, &files)).then_some(Receipt {
+            (wanted(change) && lan.is_shared(change, &files)).then_some(Receipt {
                 standing: Standing::Final,
                 confirmation,
             })

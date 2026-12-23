@@ -18,7 +18,7 @@ use crate::{
     dialog::DialogFrame,
     files::{Download, FileDialog, is_at_server, shown_name},
     pdf_viewer::{PdfViewer, needs_password},
-    rights::may,
+    rights::may_in,
     state::{AppState, Dialog, app_state},
 };
 
@@ -152,6 +152,7 @@ pub fn FileView(node: FileNode) -> impl IntoView {
     let state = app_state();
     let file = node.object;
     let is_ready = is_at_server(file);
+    let may_download = may_in(file.project, Permission::DownloadFiles);
     let name = shown_name(&node);
     let size = match node.kind {
         NodeKind::File(Some(content)) => content.size,
@@ -160,7 +161,7 @@ pub fn FileView(node: FileNode) -> impl IntoView {
     let preview = preview(&node);
     let close = move |()| state.dialog.set(None);
     view! {
-        <ContentView source=Source::File(file) name=name.clone() preview size is_ready on_close=close>
+        <ContentView source=Source::File(file) name=name.clone() preview size is_ready may_download on_close=close>
             <Download file version=None label=name.clone() name=name.clone() is_ready />
         </ContentView>
     }
@@ -177,11 +178,12 @@ pub fn ContentView(
     /// Lässt sich der Inhalt gerade vom Server holen?
     #[prop(into)]
     is_ready: Signal<bool>,
+    /// Im Projekt der Datei oder Nachricht.
+    may_download: Memo<bool>,
     #[prop(into)] on_close: Callback<()>,
     /// Der Knopf zum Herunterladen. Er fehlt ohne das Recht dazu.
     children: ChildrenFn,
 ) -> impl IntoView {
-    let may_download = may(Permission::DownloadFiles);
     let zoom = RwSignal::new(0_usize);
     let shown = RwSignal::new_local(Shown::Loading);
     match preview {

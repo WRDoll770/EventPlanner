@@ -214,7 +214,13 @@ Entschieden am 22.12.2026:
 - **Dateien herunterladen** ist ein eigenes Recht und gilt auch für Dateien im Chat. Ohne es gibt der Server nur heraus, was die Oberfläche selbst anzeigt: Bilder, Videos, Tonaufnahmen, PDF und Texte. Dabei muss auch der Anfang des Inhalts zur Endung passen, sonst genügte Umbenennen. Ganz verhindern lässt sich das Speichern nicht. Was ein Gerät anzeigt, hat es auch bekommen, und einen Bildschirm kann jeder abfotografieren.
 - **Konflikte** entscheidet nur, wer den Bereich auch lesen darf.
 - Admins dürfen alles. Nur fremde Direktnachrichten sehen auch sie nicht.
-- Die Regeln stehen in `permission.rs` in `ep-core`. Dass kein Recht zu lesen eins zu schreiben ersetzt und umgekehrt, ist dort mit Kani bewiesen.
+- **Rechte je Projekt** ersetzen dort die allgemeinen. Vergeben lassen sich Lesen und Schreiben von Projekt, Dateien und Projekt-Chat, dazu „Alle Dateien lesen“, „Dateien herunterladen“ und „Konflikte entscheiden“. Material, Wiki, Direktnachrichten und „Kurz teilen“ gelten für den ganzen Server und bleiben Sache der Admins.
+  - Ein **Eintrag** für eine Person besteht aus einer Rolle mit Abweichungen oder nur aus einzelnen Rechten. Ohne Eintrag gelten die allgemeinen Rechte. Nimmt ein Admin später ein allgemeines Recht weg, bleibt der Eintrag, wie er ist.
+  - **Owner** dürfen in ihrem Projekt alles aus dieser Liste und verwalten Rollen und Einträge. Dazu gehört „Konflikte entscheiden“: Ändern ein Owner und jemand anderes gleichzeitig dasselbe, entsteht also ein Konflikt wie bei Admins. Owner wird, wer ein Projekt anlegt, sofern die Person „Projekte lesen“ hat. Sonst sähe sie es trotz fehlendem Leserecht. Weitere Owner ernennen und entfernen nur Admins. Ein Projekt kann mehrere haben oder keinen. Projekte aus der Zeit vor den Ownern haben keinen, bis ein Admin jemanden bestimmt.
+  - **Rollen** gehören zu einem Projekt. Eine Änderung gilt sofort für alle, die sie haben. Löschen lässt sich eine Rolle erst, wenn niemand sie mehr hat.
+  - Das alles steht nicht im Verlauf, sondern in eigenen Tabellen, und ändert sich nur mit Verbindung zu Server 1. Server 2 bekommt eine Kopie. Jede Anfrage ändert nur eine Angabe, damit niemand die Änderung von jemand anderem überschreibt.
+  - Was noch wartet, prüft der Server mit den Rechten, die beim Abgleich in diesem Projekt gelten.
+- Die Regeln stehen in `permission.rs` in `ep-core`. Dass kein Recht zu lesen eins zu schreiben ersetzt und umgekehrt, ist dort mit Kani bewiesen. Für die Rechte je Projekt steht dort auch der Beweis, dass sie nie über das Projekt hinaus gelten, niemanden zum Admin machen und dass Owner nichts anderes vergeben können.
 
 ## GDTF-Ablage
 
