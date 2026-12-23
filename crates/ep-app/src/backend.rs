@@ -293,16 +293,18 @@ impl Backend {
         read_content(response.await?, LARGEST_SHOWN).await
     }
 
-    /// Speichert eine Datei aus einem Projekt, sonst wie [`Self::save_attachment`].
+    /// Speichert eine Datei aus einem Projekt, sonst wie [`Self::file_content`] und
+    /// [`Self::save_attachment`].
     pub async fn save_file(
         &self,
         file: ObjectRef,
+        version: Option<Id>,
         folder: &Path,
         name: &str,
     ) -> Result<String, AppError> {
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
-        let response = http.file(&address, &session, file, None, ContentPurpose::Save);
+        let response = http.file(&address, &session, file, version, ContentPurpose::Save);
         download::save(response.await?, folder, name).await
     }
 

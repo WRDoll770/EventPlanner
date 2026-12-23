@@ -117,10 +117,15 @@ pub async fn save_attachment(message: Id, number: usize, name: &str) -> Result<S
 
 /// Speichert eine Datei aus einem Projekt im Ordner für Downloads und liefert ihren
 /// Namen dort.
-pub async fn save_file(file: ObjectRef, name: &str) -> Result<String, StoreError> {
+pub async fn save_file(
+    file: ObjectRef,
+    version: Option<Id>,
+    name: &str,
+) -> Result<String, StoreError> {
     let arguments = json!({
         "project": file.project.to_string(),
         "entry": file.object.to_string(),
+        "version": version.map(|version| version.to_string()),
         "name": name,
     });
     call("save_file", arguments).await

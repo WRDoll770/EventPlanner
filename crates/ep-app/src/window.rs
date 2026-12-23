@@ -266,6 +266,7 @@ async fn save_file(
     system: State<'_, System>,
     project: String,
     entry: String,
+    version: Option<String>,
     name: String,
 ) -> Reply<String> {
     let folder = (system.downloads)(&app).map_err(|error| error.to_string())?;
@@ -274,7 +275,8 @@ async fn save_file(
         project: read_id(&project)?,
         object: read_id(&entry)?,
     };
-    text(backend.save_file(file, &folder, &name).await)
+    let version = version.as_deref().map(read_id).transpose()?;
+    text(backend.save_file(file, version, &folder, &name).await)
 }
 
 /// Wartet, bis sich die Person im Browser angemeldet hat. `false` heißt abgebrochen.
