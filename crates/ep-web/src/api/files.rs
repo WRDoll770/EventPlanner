@@ -97,15 +97,30 @@ pub fn attachment_path(message: Id, number: usize) -> String {
 
 /// Der ganze Inhalt einer Datei aus dem Chat, um sie hier zu zeigen.
 pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, ApiError> {
-    let unreachable = |_: JsValue| ApiError::Unreachable;
     if is_desktop_app() {
-        return match app::attachment(message, number).await {
-            Ok(content) => Ok(content),
-            Err(StoreError::App(reason)) => Err(ApiError::Refused(reason)),
-            Err(_) => Err(ApiError::Unreachable),
-        };
+        return from_app(app::attachment(message, number).await);
     }
-    let path = format!("{}&show=true", attachment_path(message, number));
+    to_show(&attachment_path(message, number)).await
+}
+
+/// Der ganze Inhalt einer Datei aus einem Projekt, um sie hier zu zeigen.
+pub async fn file(file: ObjectRef) -> Result<ArrayBuffer, ApiError> {
+    if is_desktop_app() {
+        return from_app(app::file(file).await);
+    }
+    to_show(&file_path(file)).await
+}
+
+fn from_app(content: Result<ArrayBuffer, StoreError>) -> Result<ArrayBuffer, ApiError> {
+    content.map_err(|error| match error {
+        StoreError::App(reason) => ApiError::Refused(reason),
+        _ => ApiError::Unreachable,
+    })
+}
+
+async fn to_show(path: &str) -> Result<ArrayBuffer, ApiError> {
+    let unreachable = |_: JsValue| ApiError::Unreachable;
+    let path = format!("{path}&show=true");
     let response = fetch("GET", &path, None, TRANSFER_TIMEOUT_MILLIS)
         .await
         .map_err(unreachable)?;

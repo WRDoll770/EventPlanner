@@ -13,6 +13,7 @@ use uploads::{Goal, Status, Upload};
 
 use crate::{
     api::files::file_path,
+    file_view::ViewButton,
     format::{count, file_size},
     labels::{person_name, time_text},
     route::Route,
@@ -26,6 +27,8 @@ pub enum FileDialog {
     CreateFolder(Option<Id>),
     /// Umbenennen, verschieben oder löschen.
     Edit(FileNode),
+    /// Den Inhalt zeigen.
+    View(FileNode),
 }
 
 /// Der Name zum Anzeigen. Er fehlt nur, solange erst ein Teil angekommen ist.
@@ -54,16 +57,18 @@ fn obstacle(connection: Connection) -> Option<&'static str> {
              schon anlegen.",
         ),
         Connection::Connecting => Some(
-            "Die Verbindung zum Server wird gerade aufgebaut. Danach gehen Hoch- und \
-             Herunterladen.",
+            "Die Verbindung zum Server wird gerade aufgebaut. Danach gehen Ansehen, \
+             Hoch- und Herunterladen.",
         ),
         Connection::Offline => Some(
-            "Du bist offline. Hoch- und Herunterladen gehen erst wieder mit Verbindung zum \
+            "Du bist offline. Ansehen, Hoch- und Herunterladen gehen erst wieder mit Verbindung zum \
              Server. Ordnen und umbenennen kannst du weiter.",
         ),
-        Connection::Expired => Some("Zum Hoch- und Herunterladen musst du dich neu anmelden."),
+        Connection::Expired => {
+            Some("Zum Ansehen, Hoch- und Herunterladen musst du dich neu anmelden.")
+        }
         Connection::OtherServer | Connection::Failing => Some(
-            "Hoch- und Herunterladen gehen gerade nicht, weil der Abgleich mit dem Server \
+            "Ansehen, Hoch- und Herunterladen gehen gerade nicht, weil der Abgleich mit dem Server \
              gestört ist. Oben steht, woran es liegt.",
         ),
     }
@@ -266,6 +271,7 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
                 <span>{changed}</span>
             </div>
             <div class="row-actions">
+                <ViewButton node=node.clone() name=name.clone() is_online />
                 <Download node=node.clone() name=name.clone() is_online />
                 <Picker
                     label="Neue Fassung"
@@ -299,7 +305,7 @@ fn EditButton(node: FileNode, name: String) -> impl IntoView {
 }
 
 #[component]
-fn Download(node: FileNode, name: String, is_online: Memo<bool>) -> impl IntoView {
+pub fn Download(node: FileNode, name: String, is_online: Memo<bool>) -> impl IntoView {
     let state = app_state();
     let object = node.object;
     let label = format!("Herunterladen: {name}");

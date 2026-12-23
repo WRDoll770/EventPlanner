@@ -83,6 +83,23 @@ pub async fn copy(text: &str) -> bool {
     JsFuture::from(done).await.is_ok()
 }
 
+/// Lädt ein Skript dieser Website und wartet, bis es gelaufen ist. `kind` ist
+/// `module` oder leer.
+pub async fn run_script(address: &str, kind: &str) -> Result<(), JsValue> {
+    let script: web_sys::HtmlScriptElement = document().create_element("script")?.unchecked_into();
+    script.set_type(kind);
+    script.set_src(address);
+    let done = Promise::new(&mut |resolve, reject| {
+        script.set_onload(Some(&resolve));
+        script.set_onerror(Some(&reject));
+    });
+    let head = document().head().ok_or("Die Seite hat keinen Kopf")?;
+    head.append_child(&script)?;
+    let result = JsFuture::from(done).await;
+    script.remove();
+    result.map(|_| ())
+}
+
 /// Eine Adresse, unter der die Seite einen Inhalt anzeigen kann. Sie gilt, bis
 /// dieser Wert verschwindet.
 #[derive(Debug)]

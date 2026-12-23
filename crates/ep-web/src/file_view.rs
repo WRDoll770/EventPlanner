@@ -1,0 +1,246 @@
+//! Zeigt Bilder, PDF und Texte aus einem Projekt, ohne sie herunterzuladen.
+
+use std::sync::Arc;
+
+use ep_core::{FileName, FileNode, NodeKind, Permission, Preview};
+use js_sys::{ArrayBuffer, Uint8Array};
+use leptos::{html, prelude::*, task::spawn_local};
+
+use crate::{
+    api::files::file,
+    browser::{ObjectUrl, blob},
+    dialog::DialogFrame,
+    files::{Download, FileDialog, shown_name},
+    pdf_viewer::{PdfViewer, needs_password},
+    rights::may,
+    session::{Connection, use_session},
+    state::{Dialog, app_state},
+};
+
+const UNREADABLE: &str = "Diese Datei lässt sich hier nicht anzeigen.";
+/// Vergrößerungen in Prozent der Fensterbreite.
+const ZOOMS: [u32; 6] = [100, 150, 200, 300, 400, 600];
+
+/// Öffnet die Ansicht. Fehlt bei allem, was der Event Planner nicht selbst zeigt.
+#[component]
+pub fn ViewButton(node: FileNode, name: String, is_online: Memo<bool>) -> impl IntoView {
+    let state = app_state();
+    let can_be_shown = matches!(node.kind, NodeKind::File(Some(_))) && preview(&node).is_some();
+    can_be_shown.then(|| {
+        view! {
+            <button
+                type="button"
+                class="button"
+                aria-label=format!("Ansehen: {name}")
+                disabled=move || !is_online.get()
+                on:click=move |_| {
+                    let dialog = FileDialog::View(node.clone());
+                    state.dialog.set(Some(Dialog::Files(node.object.project, dialog)));
+                }
+            >
+                "Ansehen"
+            </button>
+        }
+    })
+}
+
+fn preview(node: &FileNode) -> Option<Preview> {
+    Preview::of(&FileName::new(&node.name).ok()?)
+}
+
+/// Was gerade zu sehen ist.
+#[derive(Clone)]
+enum Shown {
+    Loading,
+    Image(Arc<ObjectUrl>),
+    Pdf(ArrayBuffer),
+    Text(String),
+    Problem(String),
+}
+
+impl Shown {
+    fn unreadable() -> Self {
+        Self::Problem(UNREADABLE.to_owned())
+    }
+
+    /// Bilder bekommen den Typ, den die Endung verspricht. So kann keine Datei als
+    /// Seite laufen.
+    fn new(preview: Preview, content: ArrayBuffer) -> Self {
+        match preview {
+            Preview::Image(media_type) => blob(&content, media_type)
+                .and_then(|data| ObjectUrl::of(&data))
+                .map_or_else(|_| Self::unreadable(), |url| Self::Image(Arc::new(url))),
+            Preview::Pdf => Self::Pdf(content),
+            Preview::Text => Self::Text(decode(&Uint8Array::new(&content).to_vec())),
+        }
+    }
+}
+
+/// Texte aus Windows-Programmen sind oft noch nicht in UTF-8.
+fn decode(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(_) => web_sys::TextDecoder::new_with_label("windows-1252")
+            .and_then(|decoder| decoder.decode_with_u8_array(bytes))
+            .unwrap_or_else(|_| String::from_utf8_lossy(bytes).into_owned()),
+    }
+}
+
+#[component]
+pub fn FileView(node: FileNode) -> impl IntoView {
+    let state = app_state();
+    let session = use_session();
+    let may_download = may(Permission::DownloadFiles);
+    let is_online = Memo::new(move |_| session.connection.get() == Connection::Online);
+    let name = shown_name(&node);
+    let zoom = RwSignal::new(0_usize);
+    let shown = RwSignal::new_local(Shown::Loading);
+    let object = node.object;
+    let size = match node.kind {
+        NodeKind::File(Some(content)) => content.size,
+        _ => 0,
+    };
+    match preview(&node) {
+        Some(preview) if size <= preview.largest() => spawn_local(async move {
+            let result = match file(object).await {
+                Ok(content) => Shown::new(preview, content),
+                Err(error) => Shown::Problem(error.text()),
+            };
+            shown.try_set(result);
+        }),
+        Some(_) => shown.set(Shown::Problem(
+            "Diese Datei ist zu groß, um sie hier zu zeigen.".to_owned(),
+        )),
+        None => shown.set(Shown::unreadable()),
+    }
+    let on_problem = move |text: &str| {
+        shown.try_set(Shown::Problem(text.to_owned()));
+    };
+    let can_zoom = move || shown.with(|shown| matches!(shown, Shown::Image(_) | Shown::Pdf(_)));
+    let shown_name = name.clone();
+    let content = move || match shown.get() {
+        Shown::Loading => view! { <p role="status">"Lädt …"</p> }.into_any(),
+        Shown::Problem(text) => view! { <p role="alert" class="problem">{text}</p> }.into_any(),
+        Shown::Text(text) if text.trim().is_empty() => {
+            view! { <p>"In dieser Datei steht nichts."</p> }.into_any()
+        }
+        Shown::Text(text) => {
+            let label = shown_name.clone();
+            view! { <pre class="shown-file" tabindex="0" role="region" aria-label=label>{text}</pre> }
+                .into_any()
+        }
+        Shown::Image(url) => {
+            let (address, label) = (url.as_str().to_owned(), shown_name.clone());
+            // Die Adresse gilt nur, solange es den Wert gibt.
+            let _url = StoredValue::new(url);
+            view! {
+                <Zoomed zoom label=label.clone()>
+                    <img
+                        class:fitted=move || zoom.get() == 0
+                        src=address
+                        alt=label
+                        on:error=move |_| on_problem(UNREADABLE)
+                    />
+                </Zoomed>
+            }
+            .into_any()
+        }
+        Shown::Pdf(data) => {
+            let label = shown_name.clone();
+            view! {
+                <Zoomed zoom label><Pdf data on_problem=move |text| on_problem(text) /></Zoomed>
+            }
+            .into_any()
+        }
+    };
+    let close = move || state.dialog.set(None);
+    view! {
+        <DialogFrame title="Datei ansehen" on_close=move |()| close()>
+            <div class="view-head">
+                <p><b>{name.clone()}</b></p>
+                <Show when=can_zoom>
+                    <div class="zoom" role="group" aria-label="Größe">
+                        <button
+                            type="button"
+                            class="button"
+                            disabled=move || zoom.get() == 0
+                            on:click=move |_| zoom.update(|zoom| *zoom = zoom.saturating_sub(1))
+                        >
+                            "Kleiner"
+                        </button>
+                        <span role="status">{move || format!("{} %", ZOOMS[zoom.get()])}</span>
+                        <button
+                            type="button"
+                            class="button"
+                            disabled=move || zoom.get() + 1 == ZOOMS.len()
+                            on:click=move |_| zoom.update(|zoom| *zoom = (*zoom + 1).min(ZOOMS.len() - 1))
+                        >
+                            "Größer"
+                        </button>
+                    </div>
+                </Show>
+            </div>
+            {content}
+            <Show when=move || !may_download.get()>
+                <p class="soft">
+                    "Zum Herunterladen fehlt dir das Recht „Dateien herunterladen“."
+                </p>
+            </Show>
+            <div class="actions">
+                {move || {
+                    let (node, name) = (node.clone(), name.clone());
+                    may_download.get().then(|| view! { <Download node name is_online /> })
+                }}
+                <button type="button" class="button primary" on:click=move |_| close()>
+                    "Schließen"
+                </button>
+            </div>
+        </DialogFrame>
+    }
+}
+
+/// Ein Ausschnitt, in dem sich ein vergrößerter Inhalt verschieben lässt.
+#[component]
+fn Zoomed(zoom: RwSignal<usize>, label: String, children: Children) -> impl IntoView {
+    view! {
+        <div class="shown-file" tabindex="0" role="region" aria-label=label>
+            <div style:width=move || format!("{}%", ZOOMS[zoom.get()])>{children()}</div>
+        </div>
+    }
+}
+
+#[component]
+fn Pdf(data: ArrayBuffer, #[prop(into)] on_problem: Callback<&'static str>) -> impl IntoView {
+    let host = NodeRef::<html::Div>::new();
+    let viewer = StoredValue::new_local(None::<PdfViewer>);
+    let is_ready = RwSignal::new(false);
+    Effect::new(move |_| {
+        let Some(host) = host.get() else { return };
+        let data = data.clone();
+        spawn_local(async move {
+            match PdfViewer::open(&host, &data).await {
+                // Ist das Fenster schon zu, schließt sich das PDF hier gleich wieder.
+                Ok(opened) => {
+                    viewer.try_set_value(Some(opened));
+                    is_ready.try_set(true);
+                }
+                Err(error) => {
+                    leptos::logging::warn!("{error:?}");
+                    let text = if needs_password(&error) {
+                        "Dieses PDF ist mit einem Passwort geschützt und lässt sich hier nicht anzeigen."
+                    } else {
+                        UNREADABLE
+                    };
+                    on_problem.try_run(text);
+                }
+            }
+        });
+    });
+    view! {
+        <Show when=move || !is_ready.get()>
+            <p role="status">"Lädt …"</p>
+        </Show>
+        <div node_ref=host></div>
+    }
+}

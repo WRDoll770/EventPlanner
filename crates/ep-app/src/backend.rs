@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{Area, AttachmentPurpose, Id, ObjectRef, StockItem, SwitchTimes, WallTime};
+use ep_core::{Area, ContentPurpose, Id, ObjectRef, Preview, StockItem, SwitchTimes, WallTime};
 use ep_json::{
     Answer, DecideRequest, DeviceDecision, Link, Overview, Place, ServerAnswer, ServerRequest,
     WriteRequest, decode_decision,
@@ -30,11 +30,13 @@ use crate::{
     identity::Identity,
     pass,
     saved::{Login, Saved, SavedAccount},
-    server::{Http, read_content},
+    server::{Http, LARGEST_ANSWER, read_content},
     temp_server::{Setup, TempServer, TempServerOverview},
     workspace::{Person, Workspace, local_time, open_store},
 };
 
+/// So große Dateien zeigt die Oberfläche höchstens.
+const LARGEST_SHOWN: usize = Preview::Pdf.largest() as usize;
 const DATABASE: &str = "event-planner.db";
 /// So oft fragt die App nach Rechten und Namen.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
@@ -253,9 +255,9 @@ impl Backend {
     pub async fn attachment(&self, message: Id, number: usize) -> Result<Vec<u8>, AppError> {
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
-        let show = AttachmentPurpose::Show;
+        let show = ContentPurpose::Show;
         let response = http.attachment(&address, &session, message, number, show);
-        read_content(response.await?).await
+        read_content(response.await?, LARGEST_ANSWER).await
     }
 
     /// Speichert eine Datei an einer Chat-Nachricht in `folder` und liefert ihren
@@ -269,9 +271,17 @@ impl Backend {
     ) -> Result<String, AppError> {
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
-        let save = AttachmentPurpose::Save;
+        let save = ContentPurpose::Save;
         let response = http.attachment(&address, &session, message, number, save);
         download::save(response.await?, folder, name).await
+    }
+
+    /// Der Inhalt einer Datei aus einem Projekt, um sie zu zeigen.
+    pub async fn file(&self, file: ObjectRef) -> Result<Vec<u8>, AppError> {
+        let (address, session) = self.signed_in_server().await?;
+        let http = &self.0.http;
+        let response = http.file(&address, &session, file, ContentPurpose::Show);
+        read_content(response.await?, LARGEST_SHOWN).await
     }
 
     /// Speichert eine Datei aus einem Projekt, sonst wie [`Self::save_attachment`].
@@ -282,8 +292,9 @@ impl Backend {
         name: &str,
     ) -> Result<String, AppError> {
         let (address, session) = self.signed_in_server().await?;
-        let response = self.0.http.file(&address, &session, file).await?;
-        download::save(response, folder, name).await
+        let http = &self.0.http;
+        let response = http.file(&address, &session, file, ContentPurpose::Save);
+        download::save(response.await?, folder, name).await
     }
 
     async fn signed_in_server(&self) -> Result<(String, String), AppError> {

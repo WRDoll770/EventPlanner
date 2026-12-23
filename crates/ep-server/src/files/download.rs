@@ -1,6 +1,8 @@
 //! Herunterladen der geltenden Fassung einer Datei und der Anhänge im Chat, auch
 //! in Teilen.
 
+use std::io::Read;
+
 use axum::{
     body::Body,
     extract::{Query, State, rejection::QueryRejection},
@@ -10,7 +12,10 @@ use axum::{
     },
     response::{IntoResponse, Response},
 };
-use ep_core::{AttachmentPurpose, ByteRange, FileContent, FileNode, Id, NodeKind, SharingDenied};
+use ep_core::{
+    ByteRange, ContentPurpose, FileContent, FileName, FileNode, Id, NodeKind, Preview,
+    SharingDenied,
+};
 use ep_store::{ContentHash, FileStoreError, StoredFile};
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -21,7 +26,7 @@ use tokio::{
 use tokio_util::io::ReaderStream;
 use tracing::warn;
 
-use super::{EntryQuery, blocking};
+use super::blocking;
 use crate::{
     attachment,
     auth::{SignedIn, read_id},
@@ -43,14 +48,54 @@ pub fn endpoints() -> [Endpoint; 2] {
 async fn download(
     State(state): State<AppState>,
     SignedIn { person, .. }: SignedIn,
-    query: Result<Query<EntryQuery>, QueryRejection>,
+    query: Result<Query<ContentQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let Query(EntryQuery { project, entry }) = query.map_err(|_| ApiError::BadQuery)?;
+    let Query(query) = query.map_err(|_| ApiError::BadQuery)?;
+    let ContentQuery {
+        project,
+        entry,
+        show,
+    } = query;
     let mut files = state.store.project_files(project).await?;
-    files.tree.check_download(person, entry).map_err(explain)?;
+    // Vor dem Blick in den Inhalt.
+    let is_visible = files.tree.check_person(person, entry);
+    is_visible.map_err(|_| ApiError::UnknownFile)?;
     let node = files.nodes.remove(&entry).ok_or(ApiError::UnknownFile)?;
+    let can_be_shown = show && can_be_shown(&state, &node).await?;
+    files
+        .tree
+        .check_content(person, entry, purpose(show), can_be_shown)
+        .map_err(explain)?;
     send(&state, node, &headers).await
+}
+
+const fn purpose(show: bool) -> ContentPurpose {
+    if show {
+        ContentPurpose::Show
+    } else {
+        ContentPurpose::Save
+    }
+}
+
+/// Zeigt die App diese Datei selbst? Dafür zählen Endung und Inhalt.
+async fn can_be_shown(state: &AppState, node: &FileNode) -> Result<bool, ApiError> {
+    let NodeKind::File(Some(content)) = node.kind else {
+        return Ok(false);
+    };
+    let name = FileName::new(&node.name).ok();
+    let Some(preview) = name.and_then(|name| Preview::of(&name)) else {
+        return Ok(false);
+    };
+    let stored = find(state, content).await?;
+    let start = blocking(move || {
+        let mut start = Vec::with_capacity(Preview::START);
+        let file = stored.open()?;
+        Read::take(file, Preview::START as u64).read_to_end(&mut start)?;
+        Ok(start)
+    })
+    .await?;
+    Ok(preview.fits(&start))
 }
 
 /// Schickt den Inhalt einer Datei. Den Zugriff prüft der Aufrufer.
@@ -72,6 +117,18 @@ fn explain(denied: SharingDenied) -> ApiError {
         SharingDenied::NotVisible(_) => ApiError::UnknownFile,
         SharingDenied::Denied(denied) => denied.into(),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContentQuery {
+    #[serde(deserialize_with = "read_id")]
+    project: Id,
+    #[serde(deserialize_with = "read_id")]
+    entry: Id,
+    /// Will die App die Datei nur anzeigen?
+    #[serde(default)]
+    show: bool,
 }
 
 #[derive(Deserialize)]
@@ -99,13 +156,8 @@ async fn download_attachment(
     let message = message.ok_or(ApiError::UnknownFile)?;
     let attachment = message.attachments.get(query.attachment);
     let attachment = attachment.ok_or(ApiError::UnknownFile)?;
-    let purpose = if query.show {
-        AttachmentPurpose::Show
-    } else {
-        AttachmentPurpose::Save
-    };
     message
-        .check_attachment(person, attachment, purpose)
+        .check_attachment(person, attachment, purpose(query.show))
         .map_err(explain)?;
     send_content(
         &state,
@@ -122,13 +174,18 @@ async fn send_content(
     name: &str,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
+    let stored = find(state, content).await?;
+    respond(stored, content, name, headers).await
+}
+
+async fn find(state: &AppState, content: FileContent) -> Result<StoredFile, ApiError> {
     let hash = ContentHash::from_bytes(content.hash);
     let store = state.copier.files.clone();
-    let Some(stored) = blocking(move || store.find(hash)).await? else {
+    let stored = blocking(move || store.find(hash)).await?;
+    stored.ok_or_else(|| {
         warn!(%hash, "Der Inhalt einer Datei fehlt in der Ablage");
-        return Err(ApiError::ContentLost);
-    };
-    respond(stored, content, name, headers).await
+        ApiError::ContentLost
+    })
 }
 
 async fn respond(

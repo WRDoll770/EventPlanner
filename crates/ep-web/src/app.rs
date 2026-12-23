@@ -13,6 +13,7 @@ use crate::{
     deleted_list::DeletedList,
     dmx::DmxDialogs,
     field_history::HistoryDialog,
+    file_view::FileView,
     files::{EntryDialog, FileDialog, FolderDialog},
     format::count,
     hand_over::HandOverDialog,
@@ -167,6 +168,7 @@ pub fn App() -> impl IntoView {
                 view! { <FolderDialog project folder /> }.into_any()
             }
             Dialog::Files(_, FileDialog::Edit(node)) => view! { <EntryDialog node /> }.into_any(),
+            Dialog::Files(_, FileDialog::View(node)) => view! { <FileView node /> }.into_any(),
             Dialog::History(object, fields) => {
                 view! { <HistoryDialog object fields /> }.into_any()
             }

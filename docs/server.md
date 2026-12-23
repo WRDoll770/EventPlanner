@@ -91,7 +91,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /f/<Geheimnis>/<Kennung>` | auf Wunsch `Range` und `If-Range` | alle mit dem Link | lädt eine Datei oder öffnet einen Ordner darin |
 | `POST /api/files/upload` | `hash`, `size` | ein Recht, Dateien oder Nachrichten zu schreiben, Admins immer | beginnt das [Hochladen](#dateien-hoch--und-herunterladen) oder sagt, wo es weitergeht |
 | `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | ein Recht, Dateien oder Nachrichten zu schreiben, Admins immer | lädt den nächsten Teil hoch |
-| `GET /api/files/content` | `?project=…&entry=…` | wer die Datei sieht und „Dateien herunterladen“ hat | lädt die geltende Fassung herunter, auch in Teilen |
+| `GET /api/files/content` | `?project=…&entry=…`, auf Wunsch `&show=true` | wer die Datei sieht und „Dateien herunterladen“ hat | lädt die geltende Fassung herunter, auch in Teilen. Mit `show` genügt es bei Bildern, PDF und Texten, die Datei zu sehen |
 | `GET /api/chat/content` | `?message=…&attachment=…`, auf Wunsch `&show=true` | wer die Nachricht lesen darf und „Dateien herunterladen“ hat | lädt eine Datei aus dem Chat, gezählt ab 0. Mit `show` genügt es bei Bildern und Sprachnachrichten, die Nachricht lesen zu dürfen |
 | `GET /api/backups` | | Admin | zeigt, ob es gute [Backups](backup.md) gibt und woran das letzte gescheitert ist |
 | `GET /api/backups/drive` | | Admin | zeigt, wie es um [Google Drive](backup.md#in-google-drive) steht. Das Client-Secret steht nie in der Antwort |
@@ -195,6 +195,8 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 **Wer darf einen Inhalt verwenden?** Wer ihn in den letzten sieben Tagen selbst hochgeladen hat oder schon in einer anderen Datei sehen darf. Die Prüfsumme allein genügt nicht. Liegt ein Inhalt schon auf dem Server, ohne dass die Person ihn sehen darf, erfährt sie das nicht und lädt ihn ganz normal hoch. Gespeichert wird er trotzdem nur einmal.
 
 **Herunterladen:** Der Server prüft den Zugriff bei jeder Anfrage. Mit `Range` und `If-Range` geht ein abgebrochener Download weiter. Gibt es inzwischen eine neue Fassung, beginnt er von vorn. Endet der Zugriff während einer laufenden Übertragung, läuft diese noch zu Ende. Der Browser speichert die Datei immer und zeigt sie nie an, auch keine HTML- oder SVG-Datei. Ein Skript darin hätte sonst die Rechte der angemeldeten Person.
+
+**Ansehen:** Zum Anzeigen hängt die App `&show=true` an. Dann genügt es, die Datei zu sehen, „Dateien herunterladen“ ist nicht nötig. Das gilt nur für Bilder, PDF und Texte, die der Event Planner selbst zeigt. Der Server prüft dafür Endung und Anfang des Inhalts, ein umbenanntes Archiv gibt er nicht heraus. Für alles andere gelten dieselben Regeln wie beim Herunterladen. Welche Endungen das sind, steht in `preview.rs` in `ep-core`.
 
 **Anhänge im Chat:** Sie gehen genauso zum Server. Danach steht der Inhalt in der Nachricht statt in einer Datei. `GET /api/chat/content?message=…&attachment=0` liefert den ersten Anhang einer Nachricht an alle, die sie lesen und Dateien herunterladen dürfen. Zum Anzeigen hängt die App `&show=true` an. Dann genügt es bei Bildern und Sprachnachrichten, die Nachricht lesen zu dürfen. Bei einer Direktnachricht sind das nur die beiden, auch kein Admin. Ist die Nachricht gelöscht, antwortet der Server mit `404` und entfernt den Inhalt bei einer der nächsten Reinigungen.
 

@@ -24,6 +24,7 @@ mod material;
 mod packing;
 mod period;
 mod permission;
+mod preview;
 mod project;
 mod project_files;
 mod share;
@@ -35,10 +36,7 @@ mod wiki;
 
 pub use account_name::{AccountName, InvalidAccountName};
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
-pub use chat::{
-    Attachment, AttachmentPurpose, ChatError, ChatMessage, ChatTarget, ParseAttachmentError,
-    ReadMarks,
-};
+pub use chat::{Attachment, ChatError, ChatMessage, ChatTarget, ParseAttachmentError, ReadMarks};
 pub use checklist::{
     Checklist, ChecklistField, ListedPoint, OpenPoint, PackingItem, Planner, PlannerPoint,
     ProjectChecklist, ProjectFacts, Task, TaskError, TaskTitle, set_confirmed,
@@ -75,6 +73,7 @@ pub use permission::{
     Account, Area, Denied, InitialSetup, KeycloakAdminRole, Object, Permission, PermissionSet,
     Person, SetupAlreadyCompleted, keycloak_allows_login,
 };
+pub use preview::{ContentPurpose, Preview};
 pub use project::{Project, ProjectDetails, ProjectDraft, ProjectError, ProjectField, UpdateError};
 pub use project_files::{
     FileContent, FileField, FileName, FileNameError, FileNode, FileVersion, NodeKind,

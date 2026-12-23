@@ -16,15 +16,6 @@ pub struct Attachment {
     pub voice: Option<u32>,
 }
 
-/// Wofür eine Person einen Anhang haben will.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AttachmentPurpose {
-    /// In der App ansehen oder anhören.
-    Show,
-    /// Als Datei speichern.
-    Save,
-}
-
 impl Attachment {
     /// Zeigt die App den Anhang selbst, ohne dass man ihn speichert?
     pub fn can_be_shown(&self) -> bool {

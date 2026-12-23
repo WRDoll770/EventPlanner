@@ -8,11 +8,11 @@ mod attachment;
 use std::{collections::BTreeMap, error::Error, fmt};
 
 use crate::{
-    AccessDenied, Action, Area, ChangeContent, Field, History, Id, ObjectRef, Permission, Person,
-    Refusal, SharingDenied, Timestamp, Value, WallTime,
+    AccessDenied, Action, Area, ChangeContent, ContentPurpose, Field, History, Id, ObjectRef,
+    Permission, Person, Refusal, SharingDenied, Timestamp, Value, WallTime,
 };
 
-pub use attachment::{Attachment, AttachmentPurpose, ParseAttachmentError};
+pub use attachment::{Attachment, ParseAttachmentError};
 
 /// Der Chat steht im Verlauf unter dieser Kennung, so wie das Wiki unter seiner.
 pub(crate) const CHAT: Id = Id::from_u128(2);
@@ -197,12 +197,12 @@ impl ChatMessage {
         &self,
         person: Person,
         attachment: &Attachment,
-        purpose: AttachmentPurpose,
+        purpose: ContentPurpose,
     ) -> Result<(), SharingDenied> {
         if !self.is_readable_by(person) {
             return Err(SharingDenied::NotVisible(AccessDenied::NotShared));
         }
-        if purpose == AttachmentPurpose::Show && attachment.can_be_shown() {
+        if purpose == ContentPurpose::Show && attachment.can_be_shown() {
             return Ok(());
         }
         person
