@@ -9,7 +9,7 @@ use std::{
 
 use common::{ALEX, Device, KIM, Mode, PATIENCE, Proxy, Server, case, eventually, now, title};
 use ep_core::{
-    Accepted, Action, Answer, ChangeContent, Confirmation, Entry, Field, Id, MainServer,
+    Accepted, Action, Answer, Change, ChangeContent, Confirmation, Entry, Field, Id, MainServer,
     Permission, Place, Refusal, ServerList, Signature, Term, Timestamp, Value, WallTime,
 };
 use ep_store::Snapshot;
@@ -856,4 +856,120 @@ async fn second_address_is_used_when_the_first_fails() {
         .connect_to(vec![proxy.address(), server.address()])
         .await;
     assert_eq!(count(&converge(&server, &[&device]).await), 1);
+}
+
+/// Als wären die Änderungen über das lokale Netz oder Server 2 gekommen.
+async fn receive_from(device: &Device, entries: &[Entry]) {
+    let changes: Vec<Change> = entries
+        .iter()
+        .map(|entry| match entry {
+            Entry::Change(content) => Change {
+                content: content.clone(),
+                signature: Some(Signature::from_bytes([1])),
+            },
+            Entry::Decision(_) => unreachable!(),
+        })
+        .collect();
+    device.store.save_foreign(&changes).await.unwrap();
+}
+
+/// Kennungen der fremden Änderungen, die hier noch unbestätigt stehen.
+async fn unconfirmed(device: &Device) -> BTreeSet<Id> {
+    device.store.snapshot().await.unwrap().unconfirmed
+}
+
+fn ids(entries: &[Entry]) -> BTreeSet<Id> {
+    let ids = entries.iter().map(|entry| match entry {
+        Entry::Change(change) => change.id,
+        Entry::Decision(_) => unreachable!(),
+    });
+    ids.collect()
+}
+
+#[tokio::test]
+async fn refused_changes_of_others_disappear_everywhere() {
+    let mut server = Server::start(EDIT).await;
+    let mut author = Device::new(&server, ALEX).await;
+    let mut away = Device::new(&server, ALEX).await;
+    let mut early = Device::new(&server, KIM).await;
+    let mut late = Device::new(&server, KIM).await;
+    let refused = [
+        author.write(case(1), "title", "abgelehnt").await,
+        author.write(case(1), "note", "auch").await,
+    ];
+    let undecided = [away.write(case(2), "title", "noch unterwegs").await];
+    for device in [&early, &late] {
+        receive_from(device, &refused).await;
+        receive_from(device, &undecided).await;
+    }
+
+    // Dieses Gerät fragt, bevor der Server die Änderungen überhaupt kennt.
+    early.connect(&server.address()).await;
+    early.online().await;
+    early.write(case(3), "title", "von Kim").await;
+    eventually("Kims Änderung ist bestätigt", async || {
+        (unconfirmed(&early).await.len() == 3).then_some(())
+    })
+    .await;
+
+    server.allow(&[]).await;
+    author.connect(&server.address()).await;
+    eventually("nur das Unentschiedene bleibt", async || {
+        (unconfirmed(&early).await == ids(&undecided)).then_some(())
+    })
+    .await;
+    // Beim Verfasser bleiben sie mit dem Grund.
+    let reason = Refusal::MissingPermission(Permission::EditProjects);
+    let kept = author.store.refused().await.unwrap();
+    assert_eq!(kept.len(), 2);
+    assert!(
+        kept.iter()
+            .all(|(entry, why)| { refused.contains(entry) && *why == reason })
+    );
+
+    // Der Server weiß es auch nach einem Neustart noch.
+    author.disconnect();
+    early.disconnect();
+    server.stop().await;
+    server.restart().await;
+    late.connect(&server.address()).await;
+    early.connect(&server.address()).await;
+    for device in [&early, &late] {
+        eventually("auch später verschwinden sie", async || {
+            (unconfirmed(device).await == ids(&undecided)).then_some(())
+        })
+        .await;
+    }
+    // Kommen sie auf einer offenen Verbindung noch einmal an, genauso.
+    receive_from(&early, &refused).await;
+    eventually("und sie bleiben weg", async || {
+        (unconfirmed(&early).await == ids(&undecided)).then_some(())
+    })
+    .await;
+
+    server.allow(EDIT).await;
+    away.connect(&server.address()).await;
+    let state = converge(&server, &[&early, &late, &away]).await;
+    assert_eq!(count(&state), 2);
+}
+
+#[tokio::test]
+async fn accepted_change_of_others_stays_even_if_asked_about() {
+    let server = Server::start(EDIT).await;
+    let mut author = Device::new(&server, ALEX).await;
+    let mut other = Device::new(&server, KIM).await;
+    let entry = author.write(case(1), "title", "angenommen").await;
+    receive_from(&other, std::slice::from_ref(&entry)).await;
+    other.connect(&server.address()).await;
+    other.online().await;
+    author.connect(&server.address()).await;
+    converge(&server, &[&author, &other]).await;
+
+    // Selbst eine falsche Notiz auf dem Server löscht nichts Bestätigtes.
+    let digest = ep_sync::EntryDigest::of(&entry).to_bytes();
+    let refusals = [(digest, Refusal::Outdated)];
+    server.store.remember_refusals(&refusals).await.unwrap();
+    author.write(case(2), "title", "danach").await;
+    let state = converge(&server, &[&author, &other]).await;
+    assert_eq!(count(&state), 2);
 }
