@@ -7,6 +7,7 @@
 
 mod browser_way;
 mod gateway;
+mod neighbours;
 
 use std::{
     convert::Infallible,
@@ -21,7 +22,8 @@ use std::{
 };
 
 use ep_core::{
-    AccountName, Contact, Id, JoinState, SwitchTimes, WallTime, temporary_server_should_run,
+    AccountName, Contact, DevicePass, Id, JoinState, SwitchTimes, WallTime,
+    temporary_server_should_run,
 };
 use ep_discovery::{
     Errand, Guest, Host, Identity, JoinDesk, JoinFailed, Joined, JoiningDevice, PcStream, join,
@@ -190,6 +192,8 @@ impl TempServer {
             task: tokio::spawn(async move {
                 tokio::join!(
                     runner.run(),
+                    runner.seek_neighbours(),
+                    runner.help_neighbours(),
                     runner.keep_decisions(),
                     runner.report_browsers(),
                     runner.report_helping()
@@ -281,6 +285,10 @@ struct Helping {
     /// So viele Geräte erreichen den Hauptserver gerade über diesen PC. `None`, wenn es
     /// nicht der festgelegte ist oder er ihn selbst nicht erreicht.
     gateway: Option<u32>,
+    /// Der PC fehlt, und jemand ohne Internet sucht ein Gerät wie dieses.
+    is_neighbour_needed: bool,
+    /// Der Umweg geht über eine andere App und nicht über den PC.
+    is_through_neighbour: bool,
     /// Die Person am festgelegten PC möchte niemanden weiterreichen. Ohne ihr Zutun tut
     /// er es, denn dafür hat ihn ein Admin ausgewählt.
     is_closed: bool,
@@ -328,10 +336,10 @@ impl Helping {
             None => {}
         }
         match (self.pc, self.allowed) {
-            (Nearness::Unknown, _) => BridgeState::Unused,
+            (Nearness::Unknown, _) if !self.is_neighbour_needed => BridgeState::Unused,
             (_, None) => BridgeState::Offered,
             (_, Some(false)) => BridgeState::Declined,
-            (Nearness::Connected, Some(true)) => BridgeState::Active,
+            (Nearness::Unknown | Nearness::Connected, Some(true)) => BridgeState::Active,
             (Nearness::Seen | Nearness::Waiting, Some(true)) => BridgeState::Waiting,
         }
     }
@@ -529,7 +537,10 @@ impl AtPc<'_> {
     fn set_way(&self, through: Option<String>, way: impl FnOnce() -> Arc<dyn Way>) {
         let way = through.is_some().then(way);
         let helping = &self.runner.helping;
-        helping.send_modify(|helping| helping.through = through);
+        helping.send_modify(|helping| {
+            helping.through = through;
+            helping.is_through_neighbour = false;
+        });
         self.runner.detour.send_replace(way);
     }
 }
@@ -741,7 +752,10 @@ impl Runner {
         }
     }
 
-    async fn role(&self) -> Result<Option<(Vec<PublicKey>, Role)>, AppError> {
+    /// Der eigene Ausweis, wenn er gilt, und die Hauptserver, denen das Gerät vertraut.
+    async fn valid_pass(
+        &self,
+    ) -> Result<Option<(Vec<PublicKey>, SignedPass, DevicePass)>, AppError> {
         let servers = trusted_servers(&self.store).await?;
         let Some((content, signature)) = self.store.device_pass().await? else {
             return Ok(None);
@@ -752,12 +766,17 @@ impl Runner {
             // Nach einem Wechsel des Kontos kann noch der alte da sein.
             pass.account == self.account && pass.check_holder(own, now).is_ok()
         });
-        let Some((pass, pc)) = pass.and_then(|pass| {
-            let pc = pass.temp_server.clone()?;
-            Some((pass, pc))
-        }) else {
+        Ok(pass.map(|pass| (servers, signed, pass)))
+    }
+
+    async fn role(&self) -> Result<Option<(Vec<PublicKey>, Role)>, AppError> {
+        let Some((servers, signed, pass)) = self.valid_pass().await? else {
             return Ok(None);
         };
+        let Some(pc) = pass.temp_server.clone() else {
+            return Ok(None);
+        };
+        let (now, own) = (self.now(), self.key.public().into());
         let lan = Lan {
             store: self.store.clone(),
             key: self.key.clone(),
@@ -1407,6 +1426,36 @@ mod tests {
             assert_eq!(outgoing.recv().await, Some(BridgeReport::Failed(tunnel)));
         }
         while carrying.join_next().await.is_some() {}
+    }
+
+    #[test]
+    fn person_is_only_asked_when_someone_needs_this_device() {
+        let main_server = status(Link::Online);
+        let state = |pc, is_neighbour_needed, allowed| {
+            let helping = Helping {
+                pc,
+                is_neighbour_needed,
+                allowed,
+                ..Helping::default()
+            };
+            helping.state(&main_server)
+        };
+        let answers = [None, Some(false), Some(true)];
+        for answer in answers {
+            let nobody = state(Nearness::Unknown, false, answer);
+            assert_eq!(nobody, BridgeState::Unused);
+        }
+        assert_eq!(
+            answers.map(|answer| state(Nearness::Unknown, true, answer)),
+            [
+                BridgeState::Offered,
+                BridgeState::Declined,
+                BridgeState::Active
+            ]
+        );
+        // Ist der PC da, muss dort erst jemand zustimmen.
+        let at_pc = state(Nearness::Seen, true, Some(true));
+        assert_eq!(at_pc, BridgeState::Waiting);
     }
 
     #[test]

@@ -226,6 +226,126 @@ async fn only_alex_has_internet() {
 }
 
 #[test]
+fn any_device_with_internet_helps_when_the_pc_is_missing() {
+    run("pc_is_missing_and_only_alex_has_internet");
+}
+
+#[tokio::test]
+#[ignore = "läuft in einem eigenen Prozess"]
+async fn pc_is_missing_and_only_alex_has_internet() {
+    let team = Team::behind(TIMES, encrypted).await;
+    let Team {
+        pc,
+        alex,
+        zoe,
+        server: _server,
+        data: _data,
+    } = team;
+    // Der PC ist ausgeschaltet.
+    drop(pc);
+    assert_eq!(alex.bridge().await, BridgeState::Unused);
+    zoe.uplink().connect(false);
+    zoe.name_project(FAIR, "Messe von Zoe").await;
+
+    // Ohne Zustimmung geht nichts über Alex.
+    alex.until_bridge(BridgeState::Offered).await;
+    alex.backend.allow_bridge(false).await.unwrap();
+    alex.until_bridge(BridgeState::Declined).await;
+    tokio::time::sleep(4 * TIMES.to_temporary).await;
+    assert_eq!(zoe.bridge().await, BridgeState::Unused);
+    assert_eq!(zoe.state().await.waiting.len(), 1);
+
+    alex.backend.allow_bridge(true).await.unwrap();
+    alex.until_bridge(BridgeState::Active).await;
+    zoe.until_bridge(through("Alex")).await;
+    zoe.until_nothing_waits().await;
+    for app in [&alex, &zoe] {
+        app.until_names(&["Gala", "Messe von Zoe"]).await;
+    }
+    // Was bei Alex vorbeikam, verrät nichts.
+    let sent = alex.uplink().sent();
+    assert!(sent.len() > 1024);
+    for secret in ["Messe von Zoe", "ep_session", "api/sync"] {
+        assert!(!contains(&sent, secret), "{secret}");
+    }
+
+    // Alex verliert das Internet. Was Zoe danach schreibt, bleibt auf dem Gerät.
+    alex.uplink().connect(false);
+    zoe.until_bridge(BridgeState::Unused).await;
+    zoe.name_project(FAIR, "Messe später").await;
+    tokio::time::sleep(2 * TIMES.to_temporary).await;
+    assert_eq!(zoe.state().await.waiting.len(), 1);
+    alex.uplink().connect(true);
+    zoe.until_bridge(through("Alex")).await;
+    zoe.until_nothing_waits().await;
+    alex.until_names(&["Gala", "Messe später"]).await;
+
+    // Mit eigenem Internet braucht Zoe niemanden mehr.
+    zoe.uplink().connect(true);
+    zoe.until_bridge(BridgeState::Unused).await;
+    zoe.name_project(FAIR, "Messe von allein").await;
+    zoe.until_nothing_waits().await;
+    alex.until_names(&["Gala", "Messe von allein"]).await;
+    assert_eq!(alex.entry_count().await, 4);
+}
+
+#[test]
+fn neighbours_help_even_if_no_pc_was_ever_chosen() {
+    run("nobody_is_the_pc_and_alex_has_internet");
+}
+
+#[tokio::test]
+#[ignore = "läuft in einem eigenen Prozess"]
+async fn nobody_is_the_pc_and_alex_has_internet() {
+    let team = Team::behind(TIMES, encrypted).await;
+    team.pc.send("DELETE", "api/temp-server", Json::Null).await;
+    // Beim nächsten Verbinden kommt der neue Ausweis.
+    let (alex, zoe) = (team.alex.restart().await, team.zoe.restart().await);
+    for app in [&alex, &zoe] {
+        app.until_online().await;
+        app.until_pass(|pass| pass.get("temp_server").is_none())
+            .await;
+    }
+    zoe.uplink().connect(false);
+    zoe.name_project(FAIR, "Messe von Zoe").await;
+    alex.until_bridge(BridgeState::Offered).await;
+    alex.backend.allow_bridge(true).await.unwrap();
+    zoe.until_bridge(through("Alex")).await;
+    zoe.until_nothing_waits().await;
+    alex.until_names(&["Gala", "Messe von Zoe"]).await;
+}
+
+#[test]
+fn pc_that_comes_back_takes_over_from_a_neighbour() {
+    run("pc_returns_while_alex_helps");
+}
+
+#[tokio::test]
+#[ignore = "läuft in einem eigenen Prozess"]
+async fn pc_returns_while_alex_helps() {
+    let team = Team::behind(TIMES, encrypted).await;
+    let Team { pc, alex, zoe, .. } = &team;
+    // Im Netz ist vom PC erst nichts zu sehen, weil er selbst alles erreicht und
+    // niemanden weiterreichen möchte.
+    pc.until("bereit", async |_| pc.browser_way().await.is_some())
+        .await;
+    pc.backend.allow_bridge(false).await.unwrap();
+    pc.until_bridge(BridgeState::Closed).await;
+    zoe.uplink().connect(false);
+    alex.until_bridge(BridgeState::Offered).await;
+    alex.backend.allow_bridge(true).await.unwrap();
+    zoe.until_bridge(through("Alex")).await;
+
+    pc.backend.allow_bridge(true).await.unwrap();
+    zoe.until_bridge(BridgeState::ThroughPc("Kim".to_owned()))
+        .await;
+    zoe.name_project(FAIR, "Messe von Zoe").await;
+    zoe.until_nothing_waits().await;
+    pc.until_names(&["Gala", "Messe von Zoe"]).await;
+    assert_eq!(zoe.bridge().await, BridgeState::ThroughPc("Kim".to_owned()));
+}
+
+#[test]
 fn next_bridge_finishes_what_the_first_one_started() {
     run("alex_fails_and_zoe_takes_over");
 }

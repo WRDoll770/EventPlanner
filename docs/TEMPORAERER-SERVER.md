@@ -1,6 +1,6 @@
 # Temporärer Server
 
-> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Desktop-Apps teilen über ihn auch Dateien kurz (#192). Hat nur ein Gerät Internet, erreichen die anderen darüber den Hauptserver (#31). Ist es der festgelegte PC, geht alles über ihn, auch Dateien. Browser erreichen den Hauptserver über ihn, wenn das Gerät einmal dafür eingestellt ist (#399).
+> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Desktop-Apps teilen über ihn auch Dateien kurz (#192). Hat nur ein Gerät Internet, erreichen die anderen darüber den Hauptserver (#31). Ist es der festgelegte PC, geht alles über ihn, auch Dateien. Fehlt der PC, hilft jede andere Desktop-App mit Internet (#397). Browser erreichen den Hauptserver über ihn, wenn das Gerät einmal dafür eingestellt ist (#399).
 
 Ist kein Hauptserver erreichbar, auch nicht Server 2, übernimmt nach 30 Sekunden ein festgelegter PC im lokalen Netz (E2). Dann ist niemand da, der Konten und Rechte kennt. Deshalb verteilt der Hauptserver vorher Ausweise, mit denen sich Gerät und PC gegenseitig prüfen.
 
@@ -20,6 +20,8 @@ Jede angemeldete Desktop-App holt sich einen. Der Hauptserver unterschreibt ihn.
 Ein fremder PC hat den geheimen Schlüssel nicht. Dass er dieselbe Kennung oder Adresse nennt, nützt ihm nichts. Die Regeln stehen in `ep-core`, `device_pass.rs`, die Unterschriften in `ep-sync`, `device_pass.rs`.
 
 Die App fragt beim Verbinden und danach alle 30 Sekunden mit `POST /api/device-pass` nach. Sie speichert den neuen Ausweis, wenn sich etwas geändert hat oder der alte mindestens eine Stunde alt ist. Mit der Anfrage beweist sie, dass ihr der Schlüssel gehört. Browser bekommen keinen Ausweis.
+
+Im Ausweis steckt eine **Karte**. Sie enthält nur den Schlüssel des Geräts und den Ablauf und ist einzeln unterschrieben. Damit zeigt ein Gerät einem unbekannten anderen, dass es zum selben Hauptserver gehört, ohne Namen, Konto oder Rechte zu verraten. Gebraucht wird sie, [wenn der PC fehlt](#wenn-der-pc-fehlt).
 
 Unterschrieben ist der Text des Ausweises, so wie er übertragen wird. Neue Angaben brauchen deshalb keine neue Version: Ein älteres Programm prüft die Unterschrift und übergeht, was es nicht kennt.
 
@@ -92,8 +94,9 @@ Jede angemeldete Desktop-App achtet darauf, ob sie einen Hauptserver erreicht. F
 | Im Ausweis steht | Was die App tut |
 | --- | --- |
 | sie selbst als PC | Sie springt ein und meldet sich im lokalen Netz. |
-| ein anderer PC | Sie sucht ihn. Ist er eingesprungen, fragt sie an und gleicht nach der Annahme über ihn ab. Hat er Internet, erreicht sie [den Hauptserver über ihn](#wenn-der-pc-selbst-internet-hat). |
-| kein PC, oder er ist abgelaufen | Die Person arbeitet allein weiter. |
+| ein anderer PC | Sie sucht ihn. Fehlt er, hilft vielleicht [eine andere App](#wenn-der-pc-fehlt). Ist er eingesprungen, fragt sie an und gleicht nach der Annahme über ihn ab. Hat er Internet, erreicht sie [den Hauptserver über ihn](#wenn-der-pc-selbst-internet-hat). |
+| kein PC | Sie sucht [eine andere App mit Internet](#wenn-der-pc-fehlt). Bis dahin arbeitet die Person allein weiter. |
+| er ist abgelaufen | Die Person arbeitet allein weiter. |
 
 - **Kurze Aussetzer** lösen nichts aus. Jeder gelungene Kontakt beginnt die 30 Sekunden von vorn.
 - **Lehnt der Hauptserver die App ab**, etwa nach einer Sperre, ist er nicht ausgefallen. Dann springt niemand ein, und die App sucht auch keinen PC.
@@ -189,6 +192,31 @@ Ob ein Gerät über Mobilfunk verbunden ist, lässt sich nicht zuverlässig erke
 
 Welches Gerät die Brücke ist, entscheidet `Bridges` in `ep-core`. Die Leitungen stehen in `ep-app`, `bridge.rs`, der Umweg im Abgleich in `ep-sync`, `client/way.rs`. Ältere Apps kennen keine Brücke und bekommen dazu auch keine Nachrichten.
 
+## Wenn der PC fehlt
+
+Ist der festgelegte PC aus oder gar nicht vor Ort, reicht eine andere Desktop-App mit Internet die übrigen weiter:
+
+```
+Gerät ── App mit Internet ── Hauptserver
+  └───── eine TLS-Verbindung ─────┘
+```
+
+1. **Suchen:** Nach 30 Sekunden ohne Hauptserver sucht ein Gerät zuerst den PC. Findet es ihn nicht, meldet es sich im Netz als suchend. Die Meldung ist bei allen gleich und verrät nicht, wer sucht.
+2. **Fragen:** Eine App mit Internet sieht alle 30 Sekunden nach. Sucht jemand, fragt sie die Person und warnt vor dem Datenvolumen. Erst nach dem Ja meldet sie sich als Helfer und nimmt Verbindungen an.
+3. **Prüfen:** Beide verbinden sich mit TLS 1.3 und beweisen dabei ihren Geräteschlüssel. Dann zeigt das suchende Gerät seine [Karte](#ausweis) und danach der Helfer seine. Stimmt eine nicht, ist die Verbindung sofort zu Ende. Erst wenn beide stimmen, zeigt das Gerät seinen Ausweis.
+4. **Weiterreichen:** Wie beim PC nennt das Gerät für jede Verbindung die Adresse, und der Helfer öffnet sie nur, wenn sie zu einem Hauptserver gehört, den er selbst kennt.
+
+- **Nur der Abgleich geht darüber**, wie bei der [Brücke](#über-ein-anderes-gerät-zum-hauptserver). Der temporäre Server fehlt ja, also geben sich die Geräte untereinander keine Projekte.
+- **Der PC geht vor.** Das Gerät sucht ihn weiter. Ist er wieder da, endet der Weg über die andere App, und alles läuft wie sonst.
+- **Fällt der Helfer aus** oder verliert er sein Internet, bleibt alles auf dem Gerät, bis er zurück ist oder ein anderer hilft. Der Abgleich beginnt dort, wo der Hauptserver zuletzt bestätigt hat.
+- **Die Erlaubnis** gilt so lange wie bei der Brücke. Ist fünf bis zehn Minuten niemand mehr da, nimmt der Helfer keine Verbindungen mehr an.
+- **Auch ohne festgelegten PC** geht es. Es reicht, dass beide einen gültigen Ausweis haben.
+- **Eine gefälschte Suche** kann nur die Frage auslösen. Wer keine gültige Karte hat, bekommt danach keine Antwort.
+
+Karten gibt es erst mit einem Ausweis von einem aktuellen Hauptserver. Ältere Apps nehmen an diesem Weg nicht teil.
+
+Das steht in `ep-app`, `temp_server/neighbours.rs`, der Beitritt in `ep-discovery`, `Host::as_neighbour` und `join_neighbour`, die Karte in `ep-sync`, `DeviceCard`.
+
 ## Mitlesen im Browser
 
 Wer keine Desktop-App hat, öffnet auf einem Handy oder Rechner im selben Netz die Adresse, die auf dem PC unter „Temporärer Server“ steht, auch als QR-Code. Browser haben keinen Ausweis, und ohne HTTPS kann jemand im Netz mitlesen. Darum gilt für sie:
@@ -240,7 +268,7 @@ Dafür öffnet das Gerät eine zweite Verbindung neben dem Abgleich, damit groß
 ## Grenzen
 
 - Über die Brücke geht es nur mit HTTPS und unter einer Adresse, die auch die Brücke kennt. Mit einem einzelnen Hauptserver müssen sich deshalb alle unter derselben Adresse angemeldet haben.
-- Ohne den festgelegten PC im Netz geht es nicht über andere Geräte, auch wenn eines davon Internet hat (#397). Über mehrere Geräte hintereinander geht es auch nicht.
+- Fehlt der festgelegte PC, gibt es zwischen den Geräten keinen Abgleich ohne Hauptserver. Über mehrere Geräte hintereinander geht es auch nicht.
 - Browser kommen nur über den festgelegten PC zum Hauptserver, wenn er selbst Internet hat und das Gerät dafür [eingestellt](#browser-ohne-internet) ist. Bekommt der PC im Netz eine neue Adresse, muss man sie dort neu eintragen. Eine feste Adresse im Router verhindert das.
 - Die Anmeldung über Keycloak geht im Browser so nur, wenn das Gerät Keycloak selbst erreicht. Der PC reicht nur den Hauptserver weiter (#401). Wer schon angemeldet ist, merkt davon nichts.
 - Wer am PC oder an der Brücke mitliest, sieht nicht den Inhalt, aber wann wie viel übertragen wird.

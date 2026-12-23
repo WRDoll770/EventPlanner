@@ -51,14 +51,14 @@ type Announced = Arc<Mutex<Vec<(Id, SocketAddr)>>>;
 #[derive(Clone, Default)]
 struct Cable(Announced, Uplink);
 
-struct Announcement(Announced, SocketAddr);
+struct Announcement(Announced, (Id, SocketAddr));
 
 impl Drop for Announcement {
     fn drop(&mut self) {
-        self.0
-            .lock()
-            .unwrap()
-            .retain(|(_, address)| *address != self.1);
+        let mut announced = self.0.lock().unwrap();
+        // Mehrere Suchende melden sich mit demselben Port. Nur eine Meldung endet hier.
+        let own = announced.iter().position(|known| *known == self.1);
+        announced.remove(own.unwrap());
     }
 }
 
@@ -66,7 +66,10 @@ impl LocalNetwork for Cable {
     fn announce(&self, device: Id, port: u16) -> Result<Box<dyn Send>, SearchError> {
         let address = (Ipv4Addr::LOCALHOST, port).into();
         self.0.lock().unwrap().push((device, address));
-        Ok(Box::new(Announcement(Arc::clone(&self.0), address)))
+        Ok(Box::new(Announcement(
+            Arc::clone(&self.0),
+            (device, address),
+        )))
     }
 
     fn find(&self, device: Id) -> Result<Vec<SocketAddr>, SearchError> {

@@ -81,15 +81,14 @@ impl Runner {
         let Ok((host, _announced)) = self.open_door(servers).await else {
             return;
         };
-        let devices = Arc::new(watch::Sender::new(0));
-        let mut count = devices.subscribe();
         let (sender, mut guests) = mpsc::channel(8);
         // Endet diese Funktion, enden damit auch alle Leitungen.
-        let mut running = JoinSet::new();
+        let mut lines = self.passing_on(lan.clone(), name.to_owned());
+        let devices = Arc::clone(&lines.devices);
+        let mut count = devices.subscribe();
         let main_server = self.main_server.clone();
         let host = host.as_gateway();
-        running.spawn(host.run(move || super::corrected_time(&main_server), sender));
-        let lines = Arc::new(Semaphore::new(MAX_CARRIED));
+        lines.spawn(host.run(move || super::corrected_time(&main_server), sender));
         let mut browsers = std::pin::pin!(self.carry_browsers(&devices));
         loop {
             let guest = tokio::select! {
@@ -100,35 +99,82 @@ impl Runner {
                     self.helping.send_modify(|now| now.gateway = Some(count));
                     continue;
                 }
-                Some(_) = running.join_next() => continue,
+                () = lines.ended() => continue,
             };
             let Some(guest) = guest else {
                 return;
             };
-            match &guest.purpose {
-                Purpose::Reach(server) => {
-                    let (server, lines) = (server.clone(), Arc::clone(&lines));
-                    let (status, way) = (self.main_server.clone(), self.network.way());
-                    running.spawn(async move {
-                        // Zu viele auf einmal. Das Gerät versucht es später wieder.
-                        if let Ok(_place) = lines.try_acquire() {
-                            reach(guest, &status, &*way, &server).await;
-                        }
-                    });
-                }
-                Purpose::Sync => {
-                    let lan = lan.clone();
-                    let (status, name) = (self.main_server.clone(), name.to_owned());
-                    let present = Present::new(&devices);
-                    running.spawn(async move {
-                        let _present = present;
-                        attend(guest, lan, status, name).await;
-                    });
-                }
-                // Alles andere lehnt schon der Beitritt ab.
-                _ => {}
-            }
+            lines.serve(guest);
         }
+    }
+
+    /// `name` erfahren die Geräte, die weitergereicht werden.
+    pub(super) fn passing_on(&self, lan: Lan, name: String) -> PassingOn {
+        PassingOn {
+            lan,
+            name,
+            status: self.main_server.clone(),
+            way: self.network.way(),
+            places: Arc::new(Semaphore::new(MAX_CARRIED)),
+            devices: Arc::new(watch::Sender::new(0)),
+            running: JoinSet::new(),
+        }
+    }
+}
+
+/// Alle, die gerade über dieses Gerät zum Hauptserver kommen. Verschwindet dieser Wert,
+/// enden ihre Verbindungen.
+pub(super) struct PassingOn {
+    lan: Lan,
+    name: String,
+    status: watch::Receiver<Status>,
+    way: Arc<dyn Way>,
+    places: Arc<Semaphore>,
+    devices: Arc<watch::Sender<u32>>,
+    running: JoinSet<()>,
+}
+
+impl PassingOn {
+    pub(super) fn serve(&mut self, guest: Guest) {
+        let status = self.status.clone();
+        match &guest.purpose {
+            Purpose::Reach(server) => {
+                let (server, places) = (server.clone(), Arc::clone(&self.places));
+                let way = Arc::clone(&self.way);
+                self.running.spawn(async move {
+                    // Zu viele auf einmal. Das Gerät versucht es später wieder.
+                    if let Ok(_place) = places.try_acquire() {
+                        reach(guest, &status, &*way, &server).await;
+                    }
+                });
+            }
+            Purpose::Sync => {
+                let (lan, name) = (self.lan.clone(), self.name.clone());
+                let present = Present::new(&self.devices);
+                self.running.spawn(async move {
+                    let _present = present;
+                    attend(guest, lan, status, name).await;
+                });
+            }
+            // Alles andere lehnt schon der Beitritt ab.
+            _ => {}
+        }
+    }
+
+    /// Läuft daneben, solange dieser Wert besteht.
+    pub(super) fn spawn(&mut self, task: impl Future<Output = ()> + Send + 'static) {
+        self.running.spawn(task);
+    }
+
+    /// Räumt eine beendete Verbindung weg.
+    pub(super) async fn ended(&mut self) {
+        if self.running.join_next().await.is_none() {
+            std::future::pending().await
+        }
+    }
+
+    pub(super) fn devices(&self) -> u32 {
+        *self.devices.borrow()
     }
 }
 
@@ -172,7 +218,7 @@ async fn reach(guest: Guest, status: &watch::Receiver<Status>, way: &dyn Way, as
     }
 }
 
-fn has_encrypted_server(status: &Status) -> bool {
+pub(super) fn has_encrypted_server(status: &Status) -> bool {
     let mut known = status.servers.iter().chain([&status.address]);
     known.any(|known| known.starts_with("https://"))
 }

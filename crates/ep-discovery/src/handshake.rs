@@ -95,7 +95,7 @@ pub fn check_device(id: Id, address: SocketAddr, timeout: Duration) -> Result<()
     let throwaway = Identity::generate_pkcs8()
         .and_then(|pkcs8| Identity::from_pkcs8(&pkcs8))
         .map_err(|_| CheckError::Protocol(rustls::Error::FailedToGetRandomBytes))?;
-    let config = client_config(id, &throwaway).map_err(CheckError::Protocol)?;
+    let config = client_config(Some(id), &throwaway).map_err(CheckError::Protocol)?;
     let mut connection =
         ClientConnection::new(Arc::new(config), unused_name()).map_err(CheckError::Protocol)?;
 
@@ -111,8 +111,8 @@ pub fn check_device(id: Id, address: SocketAddr, timeout: Duration) -> Result<()
 }
 
 /// Einstellungen, um sich mit dem Schlüssel `own` genau mit dem Gerät `id` zu
-/// verbinden.
-pub(crate) fn client_config(id: Id, own: &Identity) -> Result<ClientConfig, rustls::Error> {
+/// verbinden. Ohne `id` beweist das Gegenüber nur, dass ihm irgendein Schlüssel gehört.
+pub(crate) fn client_config(id: Option<Id>, own: &Identity) -> Result<ClientConfig, rustls::Error> {
     let provider = Arc::new(aws_lc_rs::default_provider());
     let mut config = ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&[&TLS13])?
@@ -132,10 +132,11 @@ pub(crate) fn unused_name() -> ServerName<'static> {
     ServerName::try_from("device.invalid").expect("fester, gültiger Name")
 }
 
-/// Nimmt nur den Schlüssel an, aus dem die erwartete Kennung berechnet ist.
+/// Nimmt nur den Schlüssel an, aus dem die erwartete Kennung berechnet ist. Ohne
+/// Kennung nimmt es jeden.
 #[derive(Debug)]
 struct ExpectedDevice {
-    id: Id,
+    id: Option<Id>,
     provider: Arc<CryptoProvider>,
 }
 
@@ -149,7 +150,7 @@ impl ServerCertVerifier for ExpectedDevice {
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
         // Bei Raw Public Keys (RFC 7250) steht hier der öffentliche Schlüssel.
-        if id_of_public_key(end_entity) == self.id {
+        if self.id.is_none_or(|id| id_of_public_key(end_entity) == id) {
             Ok(ServerCertVerified::assertion())
         } else {
             Err(CertificateError::ApplicationVerificationFailure.into())
