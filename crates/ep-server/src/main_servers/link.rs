@@ -39,7 +39,8 @@ pub struct Greeted {
 pub enum Expected<'a> {
     /// Am Schlüssel aus der Serverliste.
     Key(ep_core::PublicKey),
-    /// Beim ersten Verbinden daran, dass er den Einmalcode kennt.
+    /// Beim ersten Verbinden daran, dass er den Einmalcode oder das Geheimnis aus
+    /// seiner Anfrage kennt.
     Code(&'a [u8]),
     /// Nach einem Backup an seinen Serverlisten. Die prüft der Aufrufer, bevor er
     /// ihm etwas schickt.
