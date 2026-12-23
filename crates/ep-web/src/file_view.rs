@@ -3,11 +3,13 @@
 use std::sync::Arc;
 
 use ep_core::{FileName, FileNode, NodeKind, Permission, Preview};
+use ep_web_store::is_desktop_app;
 use js_sys::{ArrayBuffer, Uint8Array};
 use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{
-    api::files::file_content,
+    api::files::{file_content, file_media_url},
+    attachment_view::MediaPlayer,
     browser::{ObjectUrl, blob},
     dialog::DialogFrame,
     files::{Download, FileDialog, is_at_server, shown_name},
@@ -56,6 +58,13 @@ fn preview(node: &FileNode) -> Option<Preview> {
 enum Shown {
     Loading,
     Image(Arc<ObjectUrl>),
+    Media {
+        address: String,
+        is_video: bool,
+        /// In der Desktop-App liegt der ganze Inhalt im Speicher. Die Adresse gilt nur,
+        /// solange es den Wert gibt.
+        _content: Option<Arc<ObjectUrl>>,
+    },
     Pdf(ArrayBuffer),
     Text(String),
     Problem(String),
@@ -69,10 +78,25 @@ impl Shown {
     /// Bilder bekommen den Typ, den die Endung verspricht. So kann keine Datei als
     /// Seite laufen.
     fn new(preview: Preview, content: ArrayBuffer) -> Self {
+        let url = |media_type| {
+            let data = blob(&content, media_type)?;
+            ObjectUrl::of(&data).map(Arc::new)
+        };
         match preview {
-            Preview::Image(media_type) => blob(&content, media_type)
-                .and_then(|data| ObjectUrl::of(&data))
-                .map_or_else(|_| Self::unreadable(), |url| Self::Image(Arc::new(url))),
+            Preview::Image(media_type) => {
+                url(media_type).map_or_else(|_| Self::unreadable(), Self::Image)
+            }
+            Preview::Video(media_type) | Preview::Audio(media_type) => {
+                let is_video = matches!(preview, Preview::Video(_));
+                url(media_type).map_or_else(
+                    |_| Self::unreadable(),
+                    |url| Self::Media {
+                        address: url.as_str().to_owned(),
+                        is_video,
+                        _content: Some(url),
+                    },
+                )
+            }
             Preview::Pdf => Self::Pdf(content),
             Preview::Text => Self::Text(decode(&Uint8Array::new(&content).to_vec())),
         }
@@ -104,6 +128,14 @@ pub fn FileView(node: FileNode) -> impl IntoView {
         _ => 0,
     };
     match preview(&node) {
+        // Der Browser holt sich nur die Teile, die er braucht, darum ist die Größe egal.
+        Some(preview @ (Preview::Video(_) | Preview::Audio(_))) if !is_desktop_app() => {
+            shown.set(Shown::Media {
+                address: file_media_url(object),
+                is_video: matches!(preview, Preview::Video(_)),
+                _content: None,
+            });
+        }
         Some(preview) if size <= preview.largest() => spawn_local(async move {
             let result = match file_content(object, None).await {
                 Ok(content) => Shown::new(preview, content),
@@ -147,6 +179,20 @@ pub fn FileView(node: FileNode) -> impl IntoView {
                 </Zoomed>
             }
             .into_any()
+        }
+        Shown::Media {
+            address, is_video, ..
+        } => {
+            let label = shown_name.clone();
+            // Ohne Verbindung sagt das nichts über die Datei.
+            let on_broken = move |()| {
+                on_problem(if is_ready.get_untracked() {
+                    UNREADABLE
+                } else {
+                    "Zum Abspielen fehlt die Verbindung zum Server."
+                });
+            };
+            view! { <MediaPlayer address label is_video plays=false on_broken /> }.into_any()
         }
         Shown::Pdf(data) => {
             let label = shown_name.clone();

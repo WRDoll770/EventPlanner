@@ -766,6 +766,10 @@ async fn attachments_in_the_chat_follow_the_message() {
     assert_eq!((reply.status, reply.body.as_slice()), (200, &b"zwei"[..]));
     let disposition = reply.header("content-disposition").unwrap();
     assert!(disposition.starts_with("attachment; filename=\"Foto.jpg\""));
+    let shown = kim.shown_attachment(open, 1).await;
+    assert_eq!(shown.header("content-type"), Some("image/jpeg"));
+    let disposition = shown.header("content-disposition").unwrap();
+    assert!(disposition.starts_with("inline; "), "{disposition}");
     assert_eq!(kim.attachment(open, 2).await.status, 404);
 
     // Direktnachrichten: nur die beiden, auch kein Admin.
@@ -884,19 +888,26 @@ async fn seeing_a_file_is_enough_to_show_it() {
     add_file(&kims, PLAN, "Alles.zip", first).await;
     share_plan(&server, true).await;
 
-    for (name, bytes, status) in [
-        ("Foto.png", PNG, 200),
-        ("Plan.pdf", b"%PDF-1.7 Plan", 200),
-        ("Patch.csv", b"Kanal;1", 200),
-        ("Alles.zip", ZIP, 403),
-        ("Seite.html", HTML, 403),
+    let text = "text/plain; charset=utf-8";
+    for (name, bytes, kind) in [
+        ("Foto.png", PNG, Some("image/png")),
+        ("Probe.webm", b"\x1a\x45\xdf\xa3Film", Some("video/webm")),
+        ("Ansage.mp3", b"ID3\x04\0Ton", Some("audio/mpeg")),
+        ("Plan.pdf", b"%PDF-1.7 Plan", Some("application/pdf")),
+        ("Patch.csv", b"Kanal;1", Some(text)),
+        // Direkt geöffnet wird daraus trotzdem keine Seite.
+        ("Seite.txt", HTML, Some(text)),
+        ("Alles.zip", ZIP, None),
+        ("Seite.html", HTML, None),
         // Umbenennen hilft nicht.
-        ("Alles.png", ZIP, 403),
-        ("Alles.txt", ZIP, 403),
+        ("Alles.png", ZIP, None),
+        ("Alles.mp4", ZIP, None),
+        ("Alles.txt", ZIP, None),
     ] {
         let content = kim.upload(bytes).await;
         add_file(&kims, PLAN, name, content).await;
         let reply = alex.show(PLAN, "").await;
+        let status = if kind.is_some() { 200 } else { 403 };
         assert_eq!(reply.status, status, "{name}");
         assert_eq!(alex.download(PLAN, "").await.status, 403, "{name}");
         // Auch ein Teil verrät nichts.
@@ -904,11 +915,9 @@ async fn seeing_a_file_is_enough_to_show_it() {
         if status == 200 {
             assert_eq!(reply.body, bytes, "{name}");
             assert_eq!(part.body, &bytes[5..], "{name}");
-            // Direkt geöffnet wird daraus trotzdem keine Seite.
-            let kind = reply.header("content-type");
-            assert_eq!(kind, Some("application/octet-stream"), "{name}");
-            let disposition = reply.header("content-disposition").unwrap();
-            assert!(disposition.starts_with("attachment; "), "{disposition}");
+            assert_eq!(reply.header("content-type"), kind, "{name}");
+            let nosniff = reply.header("x-content-type-options");
+            assert_eq!(nosniff, Some("nosniff"), "{name}");
         } else {
             assert_eq!(part.status, 403, "{name}");
         }
@@ -918,7 +927,11 @@ async fn seeing_a_file_is_enough_to_show_it() {
     server
         .allow(&[Permission::ReadFiles, Permission::DownloadFiles])
         .await;
-    assert_eq!(alex.show(PLAN, "").await.body, ZIP);
+    let reply = alex.show(PLAN, "").await;
+    assert_eq!(reply.body, ZIP);
+    // Was die App nicht zeigt, soll auch der Browser nur speichern.
+    let disposition = reply.header("content-disposition").unwrap();
+    assert!(disposition.starts_with("attachment; "), "{disposition}");
 
     // Wer die Datei nicht sieht, erfährt nichts von ihr.
     let picture = kim.upload(PNG).await;

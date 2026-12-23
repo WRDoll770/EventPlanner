@@ -13,8 +13,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use ep_core::{
-    ByteRange, ContentPurpose, FileContent, FileName, FileNode, Id, NodeKind, ObjectRef, Person,
-    Preview, SharingDenied,
+    ByteRange, ContentPurpose, FileContent, FileName, Id, NodeKind, ObjectRef, Person, Preview,
+    SharingDenied,
 };
 use ep_store::{ContentHash, FileStoreError, StoredFile};
 use futures_util::StreamExt;
@@ -85,9 +85,9 @@ async fn download(
             project,
             object: entry,
         };
-        let (content, name) =
+        let (content, answer) =
             find_version(&state, person, file, version, &zone, purpose(show)).await?;
-        return send_content(&state, content, &name, &headers).await;
+        return send_content(&state, content, answer, &headers).await;
     }
     let mut files = state.store.project_files(project).await?;
     // Vor dem Blick in den Inhalt.
@@ -102,7 +102,17 @@ async fn download(
         .tree
         .check_content(person, entry, purpose(show), can_be_shown)
         .map_err(explain)?;
-    send(&state, node, &headers).await
+    let answer = answer(&node.name, show && can_be_shown);
+    send(&state, node.kind, answer, &headers).await
+}
+
+/// Mit `show` darf der Browser den Inhalt selbst zeigen, sonst speichert er ihn.
+fn answer(name: &str, show: bool) -> HeaderMap {
+    if show {
+        attachment::headers_to_show(name)
+    } else {
+        attachment::headers(name)
+    }
 }
 
 const fn purpose(show: bool) -> ContentPurpose {
@@ -143,7 +153,7 @@ async fn find_version(
     version: Id,
     zone: &TimeZone,
     purpose: ContentPurpose,
-) -> Result<(FileContent, String), ApiError> {
+) -> Result<(FileContent, HeaderMap), ApiError> {
     let found = state
         .store
         .file_versions(file.project, file.object)
@@ -169,20 +179,22 @@ async fn find_version(
         .find(|account| account.id == version.author)
         .map(|account| account.name.as_str());
     let name = version_name::version_name(&found.name, author, version.timestamp.time(), zone);
-    Ok((version.content, name))
+    Ok((version.content, answer(&name, can_be_shown)))
 }
 
-/// Schickt den Inhalt einer Datei. Den Zugriff prüft der Aufrufer.
+/// Schickt den Inhalt einer Datei mit den Kopfzeilen `answer`. Den Zugriff prüft der
+/// Aufrufer.
 pub async fn send(
     state: &AppState,
-    node: FileNode,
-    headers: &HeaderMap,
+    kind: NodeKind,
+    answer: HeaderMap,
+    request: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    let content = match node.kind {
+    let content = match kind {
         NodeKind::File(content) => content.ok_or(ApiError::ContentLost)?,
         NodeKind::Folder => return Err(ApiError::IsFolder),
     };
-    send_content(state, content, &node.name, headers).await
+    send_content(state, content, answer, request).await
 }
 
 /// Was jemand nicht sehen darf, gibt es für diese Person nicht.
@@ -216,28 +228,24 @@ async fn download_attachment(
     let Query(query) = query.map_err(|_| ApiError::BadQuery)?;
     let message = state.store.chat_message(query.message).await?;
     let message = message.ok_or(ApiError::UnknownFile)?;
-    let attachment = message.attachments.get(query.attachment);
-    let attachment = attachment.ok_or(ApiError::UnknownFile)?;
+    let found = message.attachments.get(query.attachment);
+    let found = found.ok_or(ApiError::UnknownFile)?;
     message
-        .check_attachment(person, attachment, purpose(query.show))
+        .check_attachment(person, found, purpose(query.show))
         .map_err(explain)?;
-    send_content(
-        &state,
-        attachment.content,
-        attachment.name.as_str(),
-        &headers,
-    )
-    .await
+    let name = found.name.as_str();
+    let answer = answer(name, query.show);
+    send_content(&state, found.content, answer, &headers).await
 }
 
 async fn send_content(
     state: &AppState,
     content: FileContent,
-    name: &str,
-    headers: &HeaderMap,
+    answer: HeaderMap,
+    request: &HeaderMap,
 ) -> Result<Response, ApiError> {
     let stored = find(state, content).await?;
-    respond(stored, content, name, headers).await
+    respond(stored, content, answer, request).await
 }
 
 async fn find(state: &AppState, content: FileContent) -> Result<StoredFile, ApiError> {
@@ -253,7 +261,7 @@ async fn find(state: &AppState, content: FileContent) -> Result<StoredFile, ApiE
 async fn respond(
     stored: StoredFile,
     content: FileContent,
-    name: &str,
+    mut headers: HeaderMap,
     request: &HeaderMap,
 ) -> Result<Response, ApiError> {
     let size = stored.size();
@@ -275,7 +283,6 @@ async fn respond(
     };
 
     let length = range.end() - range.start();
-    let mut headers = attachment::headers(name);
     headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     headers.insert(ETAG, ascii(&etag));
     // Fehlt am Ende etwas, erkennt der Browser daran den Abbruch.

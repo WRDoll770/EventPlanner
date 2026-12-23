@@ -30,14 +30,14 @@ use crate::{
     identity::Identity,
     pass,
     saved::{Login, Saved, SavedAccount},
-    server::{Http, LARGEST_ANSWER, read_content},
+    server::{Http, read_content},
     temp_server::{Setup, TempServer, TempServerOverview},
     workspace::{Person, Workspace, local_time, open_store},
 };
 
+const DATABASE: &str = "event-planner.db";
 /// So große Dateien zeigt die Oberfläche höchstens.
 const LARGEST_SHOWN: usize = Preview::Pdf.largest() as usize;
-const DATABASE: &str = "event-planner.db";
 /// So oft fragt die App nach Rechten und Namen.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 /// Beim Verbinden fragt der Server bei Keycloak nach, ob sich Rollen geändert haben.
@@ -254,7 +254,7 @@ impl Backend {
         let http = &self.0.http;
         let show = ContentPurpose::Show;
         let response = http.attachment(&address, &session, message, number, show);
-        read_content(response.await?, LARGEST_ANSWER).await
+        read_content(response.await?, LARGEST_SHOWN).await
     }
 
     /// Speichert eine Datei an einer Chat-Nachricht in `folder` und liefert ihren

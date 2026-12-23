@@ -24,7 +24,7 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 const SILENCE: Duration = Duration::from_secs(60);
 /// Mehr nimmt die App nicht an. Listen von Personen sind viel
 /// kleiner, und größere Bilder zeigt der Chat nicht von selbst.
-pub const LARGEST_ANSWER: usize = 16 * 1024 * 1024;
+const LARGEST_ANSWER: usize = 16 * 1024 * 1024;
 /// So nennt der Server das Cookie der Sitzung.
 const SESSION_COOKIE: &str = "__Host-ep_session";
 

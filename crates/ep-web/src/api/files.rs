@@ -113,12 +113,24 @@ pub fn attachment_url(message: Id, number: usize) -> String {
     servers::url(servers::current().as_deref(), &path)
 }
 
+/// Hier spielt der Browser eine Datei aus dem Chat ab und lädt nur die Teile, die er
+/// braucht. Sonst wie [`file_url`].
+pub fn attachment_media_url(message: Id, number: usize) -> String {
+    format!("{}&show=true", attachment_url(message, number))
+}
+
 /// Der ganze Inhalt einer Datei aus dem Chat, um sie hier zu zeigen.
 pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, ApiError> {
     if is_desktop_app() {
         return from_app(app::attachment(message, number).await);
     }
     to_show(&attachment_path(message, number)).await
+}
+
+/// Hier spielt der Browser eine Datei aus einem Projekt ab und lädt nur die Teile, die
+/// er braucht. Sonst wie [`file_url`].
+pub fn file_media_url(file: ObjectRef) -> String {
+    format!("{}&show=true", file_url(file))
 }
 
 /// Der ganze Inhalt einer Datei aus einem Projekt, um sie hier zu zeigen. `version`

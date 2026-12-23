@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { deflateSync } from "node:zlib";
 import { assertFitsPhone, button, createAccount, createProject, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { clip } from "./media.mjs";
 
 const PHONE = { width: 390, height: 844 };
 const dialog = (page) => page.getByRole("dialog");
@@ -61,6 +62,7 @@ function png(width, height) {
 }
 
 const FILES = {
+  [clip.name]: clip.buffer,
   "Bühne.png": png(1200, 600),
   "Plan.pdf": pdf("1 0 0", "0 0 1", "0 1 0"),
   "Kabel.txt": "Zeile 1\n<b>kein Fett</b>\n",
@@ -147,6 +149,15 @@ scenario("Bild, PDF und Text ansehen, ohne herunterladen zu dürfen", async (too
   await close(alex);
   await view(alex, "Patch.csv");
   await dialog(alex).getByText("Bühne;1").waitFor();
+  await close(alex);
+
+  // Videos laufen direkt vom Server.
+  await view(alex, clip.name);
+  const video = dialog(alex).getByLabel(clip.name, { exact: true });
+  await alex.waitForFunction(() => document.querySelector("dialog video")?.videoWidth === 160);
+  await video.evaluate((video) => video.play());
+  await alex.waitForFunction(() => document.querySelector("dialog video").currentTime > 0.5);
+  await assertFitsPhone(alex);
   await close(alex);
 
   await view(alex, "Kaputt.pdf");

@@ -1,8 +1,8 @@
 // Klicktests für den Chat mit dem echten Server.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { deflateSync, crc32 } from "node:zlib";
 import { assertFitsPhone, button, createAccount, createProject, grant, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { clip, photo } from "./media.mjs";
 
 const allSent = (page) => page.getByText("Alles ist auf dem Server").waitFor();
 const log = (page) => page.getByRole("log", { name: "Nachrichten" });
@@ -442,26 +442,6 @@ scenario("Ohne Server gibt es keinen Chat", async ({ open }) => {
   assert.equal(await menu(page, "Chat").count(), 0);
 });
 
-/** Ein Bild in einer Farbe. */
-function png(width, height, color) {
-  const chunk = (type, data) => {
-    const body = Buffer.concat([Buffer.from(type), data]);
-    const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
-    size.writeUInt32BE(data.length);
-    sum.writeUInt32BE(crc32(body));
-    return Buffer.concat([size, body, sum]);
-  };
-  const head = Buffer.alloc(13);
-  head.writeUInt32BE(width, 0);
-  head.writeUInt32BE(height, 4);
-  head.set([8, 2, 0, 0, 0], 8);
-  const line = Buffer.concat([Buffer.from([0]), ...Array(width).fill(Buffer.from(color))]);
-  const pixels = deflateSync(Buffer.concat(Array(height).fill(line)));
-  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  return Buffer.concat([signature, chunk("IHDR", head), chunk("IDAT", pixels), chunk("IEND", Buffer.alloc(0))]);
-}
-
-const photo = { name: "Bühne.png", mimeType: "image/png", buffer: png(320, 200, [40, 120, 160]) };
 const file = (name, content) => ({ name, mimeType: "application/octet-stream", buffer: Buffer.from(content) });
 const attach = (page, files) => page.locator("input[type=file]:not([accept])").setInputFiles(files);
 const picked = (page) => page.getByRole("list", { name: "Angehängt" }).getByRole("listitem");
@@ -514,6 +494,27 @@ scenario("Bilder und Dateien: anhängen, ansehen, herunterladen, löschen", asyn
   await alex.page.getByRole("dialog").getByRole("button", { name: "Löschen" }).click();
   await log(zoe.page).locator("article").waitFor({ state: "detached" });
   assert.equal(await status(zoe.page), 404);
+}, { serve: serveApp });
+
+const width = (page, name) => page.getByLabel(name, { exact: true }).evaluate((video) => video.videoWidth);
+
+scenario("Videos zeigen gleich ein Bild und spielen im Chat", async (tools) => {
+  const { alex, zoe } = await three(tools);
+  await openDirect(alex.page, "Zoe");
+  await attach(alex.page, [clip, file("Kaputt.mp4", "kein Video")]);
+  await eventually("die Vorschau ist da", async () => (await width(alex.page, clip.name)) === 160);
+  await send(alex.page);
+  await picked(alex.page).first().waitFor({ state: "detached" });
+
+  await openDirect(zoe.page, "Alex");
+  const video = log(zoe.page).getByLabel(clip.name, { exact: true });
+  await eventually("das erste Bild ist da", () => video.evaluate((video) => video.videoWidth === 160 && video.readyState >= 2));
+  assert.ok(await video.evaluate((video) => video.paused));
+  await video.evaluate((video) => video.play());
+  await eventually("es spielt", () => video.evaluate((video) => video.currentTime > 0.5));
+  assert.ok((await download(zoe.page, clip.name)).equals(clip.buffer));
+  await zoe.page.getByText("Das lässt sich hier nicht anzeigen.").waitFor();
+  await zoe.page.getByRole("link", { name: "Herunterladen: Kaputt.mp4" }).waitFor();
 }, { serve: serveApp });
 
 scenario("Ohne Netz bleiben Dateien auch nach dem Neuladen liegen und gehen später weg", async (tools) => {
