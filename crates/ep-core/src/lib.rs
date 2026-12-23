@@ -5,6 +5,7 @@
 //! sich die Regeln gründlich testen und beweisen.
 
 mod account_name;
+mod bridge;
 mod change;
 mod chat;
 mod checklist;
@@ -38,6 +39,7 @@ mod unit;
 mod wiki;
 
 pub use account_name::{AccountName, InvalidAccountName};
+pub use bridge::Bridges;
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
 pub use chat::{
     Attachment, AttachmentPurpose, ChatError, ChatMessage, ChatState, ChatTarget, Mutes,

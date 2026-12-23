@@ -154,6 +154,7 @@ impl Door {
                         device,
                         pass,
                         version,
+                        purpose: hello.purpose,
                         stream: GuestStream::new(stream, seat, token, expires),
                     }));
                 }

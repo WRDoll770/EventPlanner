@@ -64,6 +64,7 @@ cargo run -p ep-app --features window,custom-protocol --example click_test
 - `src/pass.rs` holt den [Ausweis](../../docs/TEMPORAERER-SERVER.md) für die Zeit ohne Hauptserver.
 - `src/download.rs` speichert Dateien aus dem Chat im Ordner für Downloads.
 - `src/temp_server.rs` springt ohne Hauptserver ein oder sucht den PC, der das tut. `src/local_network.rs` ist die Suche dafür.
+- `src/bridge.rs` bringt Geräte ohne Internet über ein anderes zum Hauptserver, siehe [Temporärer Server](../../docs/TEMPORAERER-SERVER.md#über-ein-anderes-gerät-zum-hauptserver).
 - `src/lan_website.rs` gibt als temporärer Server die Website an Browser im lokalen Netz und lässt sie erst nach einer Entscheidung am PC mitlesen. `src/lan_projects.rs` bestimmt, was sie sehen.
 - `src/saved.rs` merkt sich Server und Anmeldung.
 - `src/notification.rs` zeigt Benachrichtigungen des Betriebssystems und meldet, ob jemand sie anklickt. Unter Windows und macOS erscheinen sie nur in der installierten App unter ihrem Namen.

@@ -6,12 +6,13 @@
 //! `docs/TEMPORAERER-SERVER.md`.
 
 use std::{
+    convert::Infallible,
     fs,
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -19,16 +20,22 @@ use std::{
 use ep_core::{
     AccountName, Contact, Id, JoinState, SwitchTimes, WallTime, temporary_server_should_run,
 };
-use ep_discovery::{Host, Identity, JoinDesk, JoinFailed, JoiningDevice, PcStream, join};
-use ep_json::{DeviceDecision, LanWebsite, LocalDevice, LocalDeviceState, TempServerState};
+use ep_discovery::{
+    Errand, Guest, Host, Identity, JoinDesk, JoinFailed, JoiningDevice, PcStream, join,
+};
+use ep_json::{
+    BridgeState, DeviceDecision, LanWebsite, LocalDevice, LocalDeviceState, TempServerState,
+};
 use ep_store::Store;
 use ep_sync::{
     PublicKey, SecretKey, SignedPass,
     client::{
-        Link, Problem, Status,
-        lan::{Lan, LanStatus},
+        Link, Problem, Status, Way,
+        lan::{BridgeTalk, Lan, LanStatus},
         trusted_servers,
     },
+    join::{Answer, Purpose},
+    lan::{BridgeOrder, BridgeReport},
 };
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -39,6 +46,7 @@ use tokio::{
 
 use crate::{
     AppError, LocalNetwork, WebFiles,
+    bridge::{FromPc, PcBridge, ToPc},
     lan_website::{self, Room},
     saved::write_private,
     workspace::local_time,
@@ -50,6 +58,15 @@ const FIRST_PAUSE: Duration = Duration::from_secs(2);
 const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 /// So lange wartet die App, wenn sie nicht einspringen oder suchen kann.
 const NEXT_TRY: Duration = Duration::from_secs(30);
+/// So oft sucht ein Gerät mit Hauptserver den PC, um ihm zu helfen.
+const HELP_EVERY: Duration = Duration::from_secs(30);
+/// Die Erlaubnis zum Weiterleiten gilt nur für ein Netz. Hat das Gerät den PC so lange
+/// nicht gesehen, fragt es die Person neu. Vielleicht hängt es jetzt am Mobilfunk.
+const FORGET_AFTER_MS: u64 = 10 * 60 * 1000;
+/// So viele Nachrichten zur Brücke dürfen auf einer Verbindung warten.
+const TALK_AHEAD: usize = 16;
+/// So viele Leitungen reicht eine Brücke höchstens gleichzeitig weiter.
+const MAX_CARRIED: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TempServerOverview {
@@ -57,6 +74,7 @@ pub struct TempServerOverview {
     /// Über wen der lokale Admin an diesem PC entscheidet oder entschieden hat.
     pub devices: Vec<JoiningDevice>,
     pub website: LanWebsite,
+    pub bridge: BridgeState,
 }
 
 impl From<TempServerOverview> for ep_json::TempServer {
@@ -77,6 +95,7 @@ impl From<TempServerOverview> for ep_json::TempServer {
                 })
                 .collect(),
             website: overview.website,
+            bridge: overview.bridge,
         }
     }
 }
@@ -88,6 +107,8 @@ pub struct Setup {
     /// Der Abgleich mit dem Hauptserver.
     pub main_server: watch::Receiver<Status>,
     pub network: Arc<dyn LocalNetwork>,
+    /// Hierüber erfährt der Abgleich, dass es über ein anderes Gerät geht.
+    pub detour: watch::Sender<Option<Arc<dyn Way>>>,
     pub times: SwitchTimes,
     /// Bekommen Browser, solange dieser PC der temporäre Server ist.
     pub website: WebFiles,
@@ -103,6 +124,8 @@ pub struct TempServer {
     room: Arc<Room>,
     status: watch::Receiver<TempServerState>,
     ask: Arc<Notify>,
+    main_server: watch::Receiver<Status>,
+    helping: Arc<watch::Sender<Helping>>,
     task: JoinHandle<()>,
 }
 
@@ -112,12 +135,17 @@ impl TempServer {
         let room = Arc::new(Room::default());
         let ask = Arc::new(Notify::new());
         let (sender, status) = watch::channel(TempServerState::default());
+        let helping = Arc::new(watch::Sender::new(Helping::default()));
+        let main_server = setup.main_server.clone();
         let runner = Runner {
             store: setup.store,
             key: setup.key,
             account: setup.account,
             main_server: setup.main_server,
             network: setup.network,
+            detour: setup.detour,
+            helping: Arc::clone(&helping),
+            pc_seen_at: AtomicU64::new(0),
             times: setup.times,
             website: setup.website,
             desk: Arc::clone(&desk),
@@ -131,11 +159,14 @@ impl TempServer {
             room,
             status,
             ask,
+            main_server,
+            helping,
             task: tokio::spawn(async move {
                 tokio::join!(
                     runner.run(),
                     runner.keep_decisions(),
-                    runner.report_browsers()
+                    runner.report_browsers(),
+                    runner.report_helping()
                 );
             }),
         }
@@ -146,6 +177,7 @@ impl TempServer {
             state: self.status.borrow().clone(),
             devices: self.desk.list.devices(),
             website: self.room.overview(),
+            bridge: self.helping.borrow().state(&self.main_server.borrow()),
         }
     }
 
@@ -171,6 +203,12 @@ impl TempServer {
         self.desk.save()
     }
 
+    /// Dürfen andere Geräte über dieses zum Hauptserver?
+    pub fn allow_bridge(&self, allowed: bool) {
+        self.helping
+            .send_modify(|helping| helping.allowed = Some(allowed));
+    }
+
     /// Fragt den PC noch einmal.
     pub fn ask(&self) {
         self.ask.notify_one();
@@ -180,6 +218,46 @@ impl TempServer {
 impl Drop for TempServer {
     fn drop(&mut self) {
         self.task.abort();
+    }
+}
+
+/// Was dieses Gerät über das Weiterleiten weiß.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Helping {
+    pc: Nearness,
+    /// Was die Person entschieden hat. `None`, solange sie noch gefragt werden muss.
+    allowed: Option<bool>,
+    /// Wem das Gerät gehört, das gerade weiterleitet.
+    through: Option<String>,
+}
+
+/// Wie nah dieses Gerät dem temporären Server ist.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Nearness {
+    #[default]
+    Unknown,
+    /// Er ist im Netz, aber dieses Gerät hat noch nicht angefragt.
+    Seen,
+    /// Die Anfrage ist noch offen.
+    Waiting,
+    Connected,
+}
+
+impl Helping {
+    fn state(&self, main_server: &Status) -> BridgeState {
+        if !matches!(main_server.link, Link::Online) {
+            return BridgeState::Unused;
+        }
+        if main_server.is_detour {
+            return BridgeState::Through(self.through.clone().unwrap_or_default());
+        }
+        match (self.pc, self.allowed) {
+            (Nearness::Unknown, _) => BridgeState::Unused,
+            (_, None) => BridgeState::Offered,
+            (_, Some(false)) => BridgeState::Declined,
+            (Nearness::Connected, Some(true)) => BridgeState::Active,
+            (Nearness::Seen | Nearness::Waiting, Some(true)) => BridgeState::Waiting,
+        }
     }
 }
 
@@ -314,16 +392,19 @@ impl MainServer {
     }
 
     fn update(&mut self) {
-        let is_reachable = match &self.status.borrow_and_update().link {
+        let status = self.status.borrow_and_update();
+        let is_reachable = match &status.link {
             // Ob der Versuch klappt, zeigt sich erst danach.
             Link::Connecting => return,
-            Link::Online => true,
+            // Über ein anderes Gerät erreicht es ihn nur, solange der PC läuft.
+            Link::Online => !status.is_detour,
             // Wer eine Antwort bekommt, und sei es eine Ablehnung, hat keinen
             // Ausfall. Sonst käme ein gesperrtes Konto über den PC weiter.
             Link::Offline(problem) | Link::Stopped(problem) => {
                 !matches!(**problem, Problem::Unreachable(_) | Problem::Lost)
             }
         };
+        drop(status);
         if is_reachable != self.is_reachable {
             self.is_reachable = is_reachable;
             self.since = Instant::now();
@@ -354,9 +435,35 @@ enum Role {
 
 /// Wie ein Versuch ausging, den PC zu erreichen.
 enum Reached {
-    Connected(Box<PcStream>),
-    Refused(String),
+    /// Mit der Adresse des PCs.
+    Connected(Box<PcStream>, SocketAddr),
+    Refused(JoinFailed),
     Nobody,
+}
+
+/// Was über den PC geht, solange die Verbindung zu ihm steht. Danach nichts mehr.
+struct AtPc<'a> {
+    runner: &'a Runner,
+}
+
+impl AtPc<'_> {
+    fn set_way(&self, through: Option<String>, way: impl FnOnce() -> Arc<dyn Way>) {
+        let way = through.is_some().then(way);
+        let helping = &self.runner.helping;
+        helping.send_modify(|helping| helping.through = through);
+        self.runner.detour.send_replace(way);
+    }
+}
+
+impl Drop for AtPc<'_> {
+    fn drop(&mut self) {
+        self.runner.detour.send_replace(None);
+        self.runner.helping.send_modify(|helping| {
+            helping.through = None;
+            helping.pc = Nearness::Unknown;
+        });
+        self.runner.saw_pc();
+    }
 }
 
 struct Runner {
@@ -365,6 +472,11 @@ struct Runner {
     account: Id,
     main_server: watch::Receiver<Status>,
     network: Arc<dyn LocalNetwork>,
+    detour: watch::Sender<Option<Arc<dyn Way>>>,
+    helping: Arc<watch::Sender<Helping>>,
+    /// Wann dieses Gerät den PC zuletzt gesehen hat, nach der eigenen Uhr. Die läuft
+    /// auch weiter, während der Rechner schläft.
+    pc_seen_at: AtomicU64,
     times: SwitchTimes,
     website: WebFiles,
     desk: Arc<Desk>,
@@ -378,7 +490,10 @@ impl Runner {
     async fn run(&self) {
         let mut main = MainServer::new(self.main_server.clone(), self.times);
         loop {
-            main.until_switch(false).await;
+            tokio::select! {
+                () = main.until_switch(false) => {}
+                never = self.help() => match never {},
+            }
             // Den Ausweis erst jetzt lesen, dann ist es der neueste.
             match self.role().await {
                 Ok(Some((
@@ -439,6 +554,101 @@ impl Runner {
         }
     }
 
+    /// Meldet, wenn sich beim Weiterleiten etwas ändert.
+    async fn report_helping(&self) {
+        let mut helping = self.helping.subscribe();
+        loop {
+            news(&mut helping).await;
+            (self.on_change)(false);
+        }
+    }
+
+    /// Sucht den PC, während dieses Gerät selbst einen Hauptserver erreicht. Erlaubt es
+    /// die Person, tritt es ihm bei, damit andere den Hauptserver darüber erreichen.
+    ///
+    /// Vorher fragt es am PC nicht an. Sonst stünden dort lauter Geräte, die ihn gar
+    /// nicht brauchen.
+    async fn help(&self) -> Infallible {
+        let mut last = None;
+        let mut has_asked = false;
+        let mut helping = self.helping.subscribe();
+        loop {
+            self.until_direct().await;
+            self.forget_old_answer();
+            let allowed = helping.borrow_and_update().allowed;
+            has_asked &= allowed == Some(true);
+            let ask = AtomicBool::new(allowed == Some(true) && !has_asked);
+            let nearness = match self.role().await {
+                Ok(Some((servers, Role::Guest(lan, pass)))) => {
+                    let show = |state| {
+                        if state == TempServerState::Waiting {
+                            has_asked = true;
+                            self.set_nearness(Nearness::Waiting);
+                        }
+                    };
+                    let door = Door {
+                        pass: &pass,
+                        servers: &servers,
+                        ask: &ask,
+                    };
+                    match self.reach(&lan, &door, &mut last, show).await {
+                        Reached::Connected(stream, address) => {
+                            has_asked = true;
+                            self.set(TempServerState::Connected);
+                            self.follow(&lan, stream, door.to_pc(self, address)).await;
+                            self.set(TempServerState::Unused);
+                            Nearness::Unknown
+                        }
+                        Reached::Refused(JoinFailed::Refused(
+                            Answer::NotAsked | Answer::Rejected,
+                        )) => {
+                            self.saw_pc();
+                            if allowed == Some(true) {
+                                self.helping.send_modify(|now| now.allowed = Some(false));
+                            }
+                            Nearness::Seen
+                        }
+                        Reached::Refused(_) | Reached::Nobody => Nearness::Unknown,
+                    }
+                }
+                _ => Nearness::Unknown,
+            };
+            self.set_nearness(nearness);
+            let is_answered = helping.wait_for(|now| now.allowed != allowed);
+            let _ = timeout(HELP_EVERY.min(self.times.to_temporary), is_answered).await;
+        }
+    }
+
+    /// Wartet, bis dieses Gerät selbst mit einem Hauptserver verbunden ist.
+    async fn until_direct(&self) {
+        let mut status = self.main_server.clone();
+        if status.wait_for(is_direct).await.is_err() {
+            std::future::pending().await
+        }
+    }
+
+    fn set_nearness(&self, pc: Nearness) {
+        self.helping.send_if_modified(|helping| {
+            let is_new = helping.pc != pc;
+            helping.pc = pc;
+            is_new
+        });
+    }
+
+    fn saw_pc(&self) {
+        let now = local_time().as_unix_millis();
+        self.pc_seen_at.store(now, Ordering::Relaxed);
+    }
+
+    fn forget_old_answer(&self) {
+        let now = local_time().as_unix_millis();
+        let seen_at = self.pc_seen_at.load(Ordering::Relaxed);
+        if now.abs_diff(seen_at) > FORGET_AFTER_MS {
+            self.helping
+                .send_if_modified(|helping| helping.allowed.take().is_some());
+        }
+    }
+
     async fn role(&self) -> Result<Option<(Vec<PublicKey>, Role)>, AppError> {
         let servers = trusted_servers(&self.store).await?;
         let Some((content, signature)) = self.store.device_pass().await? else {
@@ -489,14 +699,18 @@ impl Runner {
             Ok(bound) => bound,
             Err(error) => return format!("Der temporäre Server startet nicht: {error}"),
         };
+        let own = identity.id();
         let network = Arc::clone(&self.network);
-        let announced = spawn_blocking(move || network.announce(identity.id(), port).map(Quietly));
+        let announced = spawn_blocking(move || network.announce(own, port).map(Quietly));
         let _announced = match announced.await {
             Ok(Ok(announced)) => announced,
             Ok(Err(error)) => return error.to_string(),
             Err(error) => return error.to_string(),
         };
 
+        let bridge = PcBridge::new();
+        let mut through = bridge.through();
+        let at_pc = AtPc { runner: self };
         let (sender, mut guests) = mpsc::channel(8);
         let revision = Arc::new(watch::Sender::new(0));
         let mut changes = revision.subscribe();
@@ -530,10 +744,12 @@ impl Runner {
                         return "Der temporäre Server hat sich unerwartet beendet".to_owned();
                     };
                     let (lan, revision) = (lan.clone(), Arc::clone(&revision));
-                    running.spawn(async move {
-                        // Warum eine Verbindung endet, ist egal. Das Gerät kommt wieder.
-                        let _ = lan.serve(guest.stream, &guest.pass, &revision).await;
-                    });
+                    running.spawn(serve(guest, lan, revision, bridge.clone()));
+                }
+                () = news(&mut through) => {
+                    let name = through.borrow_and_update().clone();
+                    let bridge = bridge.clone();
+                    at_pc.set_way(name, || Arc::new(FromPc { bridge, own }));
                 }
                 () = news(&mut changes) => (self.on_change)(true),
                 Some(_) = running.join_next() => {}
@@ -557,20 +773,25 @@ impl Runner {
         let mut pause = FIRST_PAUSE;
         loop {
             self.set(TempServerState::Searching);
+            let door = Door {
+                pass,
+                servers,
+                ask: &ask,
+            };
             let reached = tokio::select! {
-                reached = self.reach(lan, pass, servers, &ask, &mut last) => reached,
+                reached = self.reach(lan, &door, &mut last, |state| self.set(state)) => reached,
                 () = main.until_contact() => return,
             };
             match reached {
-                Reached::Connected(stream) => {
+                Reached::Connected(stream, address) => {
                     self.set(TempServerState::Connected);
                     // Bleibt auch, wenn dieses Gerät den Hauptserver wieder erreicht.
                     // Der PC beendet die Verbindung, sobald er ihn selbst erreicht.
-                    self.follow(lan, stream).await;
+                    self.follow(lan, stream, door.to_pc(self, address)).await;
                     pause = FIRST_PAUSE;
                 }
                 Reached::Refused(reason) => {
-                    self.set(TempServerState::Refused(reason));
+                    self.set(TempServerState::Refused(format!("{reason}.")));
                     tokio::select! {
                         () = self.ask.notified() => ask.store(true, Ordering::Relaxed),
                         () = main.until_contact() => return,
@@ -589,16 +810,16 @@ impl Runner {
     }
 
     /// `last` ist die Adresse, unter der der PC zuletzt seinen Schlüssel bewiesen hat.
+    /// `show` erfährt, wie es unterwegs steht.
     async fn reach(
         &self,
         lan: &Lan,
-        pass: &SignedPass,
-        servers: &[PublicKey],
-        ask: &AtomicBool,
+        door: &Door<'_>,
         last: &mut Option<SocketAddr>,
+        mut show: impl FnMut(TempServerState),
     ) -> Reached {
         if let Some(address) = *last {
-            match self.join(address, pass, servers, ask).await {
+            match self.join(address, door, &mut show).await {
                 Reached::Nobody => *last = None,
                 reached => return reached,
             }
@@ -611,7 +832,7 @@ impl Runner {
         // Ohne Netz geht auch die Suche nicht. Dann hilft nur ein neuer Versuch.
         let found = found.ok().and_then(Result::ok).unwrap_or_default();
         for address in found {
-            match self.join(address, pass, servers, ask).await {
+            match self.join(address, door, &mut show).await {
                 // Dort antwortet niemand oder jemand mit falschem Schlüssel.
                 Reached::Nobody => {}
                 reached => {
@@ -626,15 +847,15 @@ impl Runner {
     async fn join(
         &self,
         address: SocketAddr,
-        pass: &SignedPass,
-        servers: &[PublicKey],
-        ask: &AtomicBool,
+        door: &Door<'_>,
+        show: &mut impl FnMut(TempServerState),
     ) -> Reached {
+        let Door { pass, servers, ask } = *door;
         let waiting = || {
             // Der PC merkt sich die Anfrage. Noch eine nach einer Ablehnung wäre
             // lästig.
             ask.store(false, Ordering::Relaxed);
-            self.set(TempServerState::Waiting);
+            show(TempServerState::Waiting);
         };
         let wants_in = ask.load(Ordering::Relaxed);
         let joined = join(
@@ -643,34 +864,86 @@ impl Runner {
             pass,
             servers,
             self.now(),
-            wants_in,
+            Errand::Sync { ask: wants_in },
             waiting,
         );
         match joined.await {
             Ok(stream) => {
                 ask.store(false, Ordering::Relaxed);
-                Reached::Connected(Box::new(stream))
+                Reached::Connected(Box::new(stream), address)
             }
             Err(JoinFailed::Connect(_)) => Reached::Nobody,
             Err(JoinFailed::Lost(_)) => {
-                self.set(TempServerState::Searching);
+                show(TempServerState::Searching);
                 Reached::Nobody
             }
             Err(error) => {
                 ask.store(false, Ordering::Relaxed);
-                Reached::Refused(format!("{error}."))
+                Reached::Refused(error)
             }
         }
     }
 
-    async fn follow(&self, lan: &Lan, stream: Box<PcStream>) {
+    /// Arbeitet über den PC, bis die Verbindung endet, und leitet dabei weiter, wenn die
+    /// Person es erlaubt.
+    async fn follow(&self, lan: &Lan, stream: Box<PcStream>, to_pc: ToPc) {
+        self.forget_old_answer();
+        let at_pc = AtPc { runner: self };
+        self.set_nearness(Nearness::Connected);
+        let (reports, outgoing) = mpsc::channel(TALK_AHEAD);
+        let (incoming, mut orders) = mpsc::channel(TALK_AHEAD);
+        let talk = BridgeTalk { outgoing, incoming };
+        let mut main_server = self.main_server.clone();
+        let mut helping = self.helping.subscribe();
+        let mut reaches_server = false;
+        // Was der PC zuletzt gehört hat. `None`, solange er keine Brücke kennt.
+        let mut told = None;
+        // Endet diese Funktion, enden damit auch alle Leitungen.
+        let mut carrying = JoinSet::new();
         let status = watch::Sender::new(LanStatus::default());
         let mut changes = status.subscribe();
         let mut revision = 0;
-        let mut following = std::pin::pin!(lan.follow(stream, self.account, &status));
+        let mut following = std::pin::pin!(lan.follow(stream, self.account, &status, talk));
         loop {
+            {
+                let status = main_server.borrow_and_update();
+                // Ob der Versuch klappt, zeigt sich erst danach.
+                if !matches!(status.link, Link::Connecting) {
+                    reaches_server = is_direct(&status);
+                }
+            }
+            let may_carry = helping.borrow_and_update().allowed == Some(true);
+            let is_ready = reaches_server && may_carry;
+            if told.is_some_and(|told| told != is_ready) {
+                if reports.try_send(BridgeReport::Ready(is_ready)).is_ok() {
+                    told = Some(is_ready);
+                }
+                if !is_ready {
+                    carrying.abort_all();
+                }
+            }
             tokio::select! {
                 _ = &mut following => return,
+                () = news(&mut main_server) => {}
+                () = news(&mut helping) => {}
+                Some(order) = orders.recv() => match order {
+                    BridgeOrder::Through(name) => {
+                        // Die erste Nachricht zeigt, dass er Meldungen versteht.
+                        told.get_or_insert(false);
+                        at_pc.set_way(name, || Arc::new(to_pc.clone()));
+                    }
+                    BridgeOrder::Open { tunnel, server } => {
+                        let (to_pc, reports) = (to_pc.clone(), reports.clone());
+                        let direct = self.network.way();
+                        let can_carry = is_ready && carrying.len() < MAX_CARRIED;
+                        carrying.spawn(async move {
+                            if !can_carry || !to_pc.carry(&*direct, tunnel, &server).await {
+                                let _ = reports.send(BridgeReport::Failed(tunnel)).await;
+                            }
+                        });
+                    }
+                },
+                Some(_) = carrying.join_next() => {}
                 () = news(&mut changes) => {
                     let new = changes.borrow_and_update().revision;
                     if new != revision {
@@ -698,8 +971,63 @@ impl Runner {
     }
 }
 
+/// Womit sich dieses Gerät am PC ausweist.
+struct Door<'a> {
+    pass: &'a SignedPass,
+    servers: &'a [PublicKey],
+    ask: &'a AtomicBool,
+}
+
+impl Door<'_> {
+    fn to_pc(&self, runner: &Runner, address: SocketAddr) -> ToPc {
+        ToPc {
+            address,
+            key: runner.key.clone(),
+            pass: self.pass.clone(),
+            servers: self.servers.to_vec(),
+            main_server: runner.main_server.clone(),
+        }
+    }
+}
+
+/// Bedient am PC eine Verbindung bis zu ihrem Ende. Warum sie endet, ist egal, denn
+/// das Gerät kommt wieder.
+async fn serve(guest: Guest, lan: Lan, revision: Arc<watch::Sender<u64>>, bridge: PcBridge) {
+    let Guest {
+        device,
+        pass,
+        version,
+        purpose,
+        stream,
+    } = guest;
+    match purpose {
+        // Ältere Geräte brechen bei Nachrichten ab, die sie nicht kennen.
+        Purpose::Sync if version < 2 => {
+            lan.serve(stream, &pass, &revision, BridgeTalk::none())
+                .await;
+        }
+        Purpose::Sync => {
+            let (orders, outgoing) = mpsc::channel(TALK_AHEAD);
+            let (incoming, reports) = mpsc::channel(TALK_AHEAD);
+            let talk = BridgeTalk { outgoing, incoming };
+            let name = pass.name.as_str().to_owned();
+            tokio::select! {
+                _ = lan.serve(stream, &pass, &revision, talk) => {}
+                () = bridge.attend(device, name, orders, reports) => {}
+            }
+        }
+        Purpose::Reach(server) => bridge.reach(device, &server, stream).await,
+        Purpose::Carry(tunnel) => bridge.deliver(device, tunnel, stream),
+    }
+}
+
+/// Erreicht das Gerät selbst einen Hauptserver?
+fn is_direct(status: &Status) -> bool {
+    matches!(status.link, Link::Online) && !status.is_detour
+}
+
 /// Möglichst nach der Uhr des Hauptservers, so wie bei neuen Änderungen.
-fn corrected_time(main_server: &watch::Receiver<Status>) -> WallTime {
+pub fn corrected_time(main_server: &watch::Receiver<Status>) -> WallTime {
     main_server.borrow().correct(local_time())
 }
 
@@ -738,6 +1066,7 @@ mod tests {
             address: "https://planer.example.com".to_owned(),
             servers: Vec::new(),
             is_provisional: false,
+            is_detour: false,
             on_second: BTreeSet::new(),
             clock: None,
             revision: 0,

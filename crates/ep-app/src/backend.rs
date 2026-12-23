@@ -14,7 +14,8 @@ use ep_json::{
 use ep_sync::{
     Fault,
     client::{
-        self, Problem, Settings, ShareClient, Status, SyncClient, device_key, normalize_address,
+        self, Problem, Settings, ShareClient, Status, SyncClient, Ways, device_key,
+        normalize_address,
     },
     temp_share::{self, ChosenFiles, ShareOverview},
 };
@@ -524,6 +525,16 @@ impl Backend {
         self.at_temp_server(TempServer::kick_all).await
     }
 
+    /// Dürfen andere Geräte den Hauptserver über dieses erreichen? Das fragt die
+    /// Oberfläche immer zuerst die Person, denn es kostet ihr Datenvolumen.
+    pub async fn allow_bridge(&self, allowed: bool) -> Result<(), AppError> {
+        self.at_temp_server(|temp_server| {
+            temp_server.allow_bridge(allowed);
+            Ok(())
+        })
+        .await
+    }
+
     /// Fragt den temporären Server noch einmal, etwa nach einer Ablehnung. Nur
     /// aufrufen, wenn die Person das möchte.
     pub async fn ask_temp_server(&self) -> Result<(), AppError> {
@@ -782,7 +793,12 @@ impl Shared {
             session: login.session.clone(),
             times: self.times,
         };
-        let sync = SyncClient::start(store.clone(), settings).await?;
+        let (detour, bridge) = watch::channel(None);
+        let ways = Ways {
+            direct: self.network.way(),
+            detour: bridge,
+        };
+        let sync = SyncClient::start_over(store.clone(), settings, ways).await?;
         let shared = Arc::downgrade(self);
         let temp_server = TempServer::start(Setup {
             store: store.clone(),
@@ -790,6 +806,7 @@ impl Shared {
             account: author,
             main_server: sync.status(),
             network: Arc::clone(&self.network),
+            detour,
             times: self.times,
             website: self.website.clone(),
             file: self.folder.join(format!("lokale-geraete-{author}.json")),
@@ -877,7 +894,8 @@ async fn watch_sync(
         };
         let (new_revision, is_online, address, servers) = {
             let status = status.borrow_and_update();
-            let is_online = matches!(status.link, client::Link::Online);
+            // Über einen Umweg läuft nur der Abgleich, keine andere Anfrage.
+            let is_online = matches!(status.link, client::Link::Online) && !status.is_detour;
             (
                 status.revision,
                 is_online,
@@ -933,6 +951,9 @@ async fn watch_sync(
 fn describe(status: &Status) -> (Link, Option<String>) {
     match &status.link {
         client::Link::Connecting => (Link::Connecting, None),
+        // Alles außer dem Abgleich wartet dann, zum Beispiel jede Datei. Was die
+        // Oberfläche dazu sagt, steht in `BridgeState`.
+        client::Link::Online if status.is_detour => (Link::Offline, None),
         client::Link::Online => (Link::Online, None),
         client::Link::Offline(problem) | client::Link::Stopped(problem) => match &**problem {
             Problem::Unreachable(_) | Problem::Lost => (Link::Offline, None),

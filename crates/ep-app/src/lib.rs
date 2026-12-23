@@ -7,6 +7,7 @@
 mod backend;
 #[cfg(feature = "window")]
 mod background;
+mod bridge;
 mod browser_login;
 mod download;
 mod error;

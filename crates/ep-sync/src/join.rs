@@ -4,12 +4,16 @@
 //! bewiesen haben, siehe `ep-discovery`. Nach [`Answer::Accepted`] gehört die
 //! Verbindung dem Abgleich.
 
+use ep_core::Id;
 use serde::{Deserialize, Serialize};
 
-use crate::{SignedPass, Unreadable, message::to_json};
+use crate::{SignedPass, Unreadable, hex::IdText, message::to_json};
 
 /// Diese Versionen versteht das Programm, die neueste zuletzt.
-pub const VERSIONS: &[u32] = &[1];
+///
+/// Ab Version 2 versteht es auch [`Purpose`] und die Nachrichten zur Brücke in
+/// [`crate::lan`].
+pub const VERSIONS: &[u32] = &[1, 2];
 
 /// So groß darf eine Nachricht höchstens sein. Der Ausweis nennt alle Projekte des
 /// temporären Servers, davon passen einige Tausend hinein.
@@ -23,6 +27,43 @@ pub struct Hello {
     /// Möchte die Person beitreten? Sonst kommt das Gerät nur herein, wenn es schon
     /// angenommen ist oder seine Anfrage noch offen ist.
     pub ask: bool,
+    /// Ein älterer PC übergeht das. Etwas anderes als [`Purpose::Sync`] bekommt nur,
+    /// wer selbst schon Nachrichten zur Brücke geschickt hat.
+    #[serde(default, skip_serializing_if = "Purpose::is_sync")]
+    pub purpose: Purpose,
+}
+
+/// Wofür eine Verbindung zum temporären Server da ist.
+///
+/// Nach der Annahme laufen bei [`Purpose::Reach`] und [`Purpose::Carry`] nur noch
+/// Bytes durch. Der PC gibt sie unverändert weiter.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    /// Abgleich mit dem PC.
+    #[default]
+    Sync,
+    /// Das Gerät möchte über eine Brücke zu dem Hauptserver mit dieser Adresse.
+    Reach(String),
+    /// Das Gerät ist die Brücke und hat die bestellte Verbindung geöffnet.
+    Carry(TunnelId),
+}
+
+impl Purpose {
+    fn is_sync(&self) -> bool {
+        *self == Self::Sync
+    }
+}
+
+/// Kennung einer Verbindung über die Brücke. Der PC würfelt sie aus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TunnelId(IdText);
+
+impl TunnelId {
+    pub const fn new(id: Id) -> Self {
+        Self(IdText(id))
+    }
 }
 
 /// Was der temporäre Server antwortet. Auf [`Answer::Waiting`] folgen weitere, nach
@@ -86,10 +127,32 @@ mod tests {
                 signature: Signature::from_bytes([0xab, 0xcd]),
             },
             ask: true,
+            purpose: Purpose::Sync,
         };
         let json = r#"{"versions":[1],"pass":{"content":"{}","signature":"abcd"},"ask":true}"#;
         assert_eq!(hello.to_json(), json);
         assert_eq!(Hello::from_json(json.as_bytes()).unwrap(), hello);
+
+        let tunnel = TunnelId::new(Id::from_u128(10));
+        let server = "https://planer.example.com".to_owned();
+        for (purpose, json) in [
+            (
+                Purpose::Reach(server),
+                r#"{"reach":"https://planer.example.com"}"#,
+            ),
+            (
+                Purpose::Carry(tunnel),
+                r#"{"carry":"0000000000000000000000000000000a"}"#,
+            ),
+        ] {
+            let hello = Hello {
+                purpose,
+                ..hello.clone()
+            };
+            let text = hello.to_json();
+            assert!(text.ends_with(&format!(r#""ask":true,"purpose":{json}}}"#)));
+            assert_eq!(Hello::from_json(text.as_bytes()).unwrap(), hello);
+        }
 
         for (answer, json) in [
             (Answer::Waiting, r#"{"answer":"waiting"}"#),

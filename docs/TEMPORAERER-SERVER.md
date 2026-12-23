@@ -1,6 +1,6 @@
 # Temporärer Server
 
-> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331).
+> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Hat nur ein Gerät Internet, erreichen die anderen darüber den Hauptserver (#31).
 
 Ist kein Hauptserver erreichbar, auch nicht Server 2, übernimmt nach 30 Sekunden ein festgelegter PC im lokalen Netz (E2). Dann ist niemand da, der Konten und Rechte kennt. Deshalb verteilt der Hauptserver vorher Ausweise, mit denen sich Gerät und PC gegenseitig prüfen.
 
@@ -116,6 +116,40 @@ Wer die App auf dem PC bedient, ist dort der lokale Admin und braucht dafür kei
 
 Die Oberfläche steht in `ep-web`, `temp_server`, der Ablauf in `ep-app`, `temp_server.rs`, die Regel zum Einspringen in `ep-core`, `temporary_server_should_run`.
 
+## Über ein anderes Gerät zum Hauptserver
+
+Hat am Veranstaltungsort nur ein Laptop Internet, kommen trotzdem alle Änderungen beim Hauptserver an. Dieser Laptop ist dann die Brücke:
+
+```
+Gerät ── PC ── Brücke ── Hauptserver
+  └────── eine TLS-Verbindung ──┘
+```
+
+Jedes Gerät gleicht dabei selbst mit dem Hauptserver ab, mit der eigenen Anmeldung und demselben Ablauf wie [sonst](ABGLEICH.md). PC und Brücke reichen nur Bytes durch. Die Verschlüsselung beginnt auf dem Gerät und endet beim Hauptserver. Deshalb kann keiner von beiden etwas lesen, und ändert jemand unterwegs ein Byte, bricht die Verbindung ab.
+
+1. **Finden:** Jede Desktop-App mit einem Ausweis, der einen anderen PC nennt, sucht ihn alle 30 Sekunden, auch wenn sie den Hauptserver selbst erreicht. Er meldet sich nur, solange er einspringt.
+2. **Fragen:** Findet ihn eine App mit Internet, fragt sie die Person, ob andere darüber zum Hauptserver dürfen, und warnt vor dem Datenvolumen. Erst nach dem Ja fragt sie am PC an. Dort lässt der lokale Admin sie herein wie jedes andere Gerät.
+3. **Melden:** Das Gerät meldet dem PC, ob es selbst einen Hauptserver erreicht und die Person zugestimmt hat, und danach jede Änderung.
+4. **Wählen:** Der PC nimmt das erste, das sich gemeldet hat, und bleibt dabei, denn jeder Wechsel bricht Übertragungen ab. Er sagt allen, wessen Gerät es ist.
+5. **Verbinden:** Will ein Gerät zum Hauptserver, öffnet es eine zweite Verbindung zum PC und nennt die Adresse. Der PC gibt der Brücke den Auftrag. Sie verbindet sich mit dem Hauptserver und meldet sich mit der Kennung des Auftrags beim PC, der beide Leitungen zusammensteckt.
+
+| Fällt aus | Was geschieht |
+| --- | --- |
+| die Brücke oder ihr Internet | Der PC nimmt das nächste Gerät. Der Abgleich beginnt dort, wo der Hauptserver zuletzt bestätigt hat. Was er schon kennt, speichert er nicht doppelt. |
+| die Brücke antwortet nur nicht | Nach 4 Sekunden versucht es der PC beim nächsten Gerät. Das bisherige kommt erst wieder dran, wenn kein anderes da ist. |
+| der PC | Wie ohne Brücke: Alle arbeiten allein weiter, bis er zurück ist. |
+
+- **Direkt geht vor.** Den Umweg nimmt ein Gerät nur, wenn es keinen Hauptserver selbst erreicht. Alle 15 Sekunden versucht es das wieder.
+- **Der PC bleibt temporärer Server**, solange er nur über die Brücke zum Hauptserver kommt. Sonst endete mit ihm auch der Umweg. Auch die Brücke arbeitet weiter über ihn.
+- **Zwei Hauptserver:** Es gelten dieselben Regeln wie [ohne Umweg](ZWEITER-SERVER.md#wechsel-auf-den-geräten), Server 1 geht also vor.
+- **Die Brücke spricht nur Hauptserver an.** Sie vergleicht jede Adresse mit denen, die sie selbst kennt, und nimmt nur verschlüsselte. Alles andere lehnt sie ab, auch wenn der PC es verlangt.
+- **Nur der Abgleich geht über die Brücke**, also Änderungen in allen Projekten, Chat, Wiki, Material und Entscheidungen. Alle Dateien warten auf eigenes Internet, ebenso Anmelden, Einstellungen und Tempshares. Die App zeigt den Hauptserver dafür weiter als nicht erreichbar.
+- **Die Erlaubnis** gilt, bis die Person sie beendet, die App schließt oder das Gerät den PC länger als 10 Minuten nicht gesehen hat. Danach fragt die App neu, denn vielleicht hängt sie inzwischen am Mobilfunk.
+
+Ob ein Gerät über Mobilfunk verbunden ist, lässt sich nicht zuverlässig erkennen: Der Hotspot eines Handys sieht aus wie jedes WLAN. Darum fragt die App immer.
+
+Welches Gerät die Brücke ist, entscheidet `Bridges` in `ep-core`. Die Leitungen stehen in `ep-app`, `bridge.rs`, der Umweg im Abgleich in `ep-sync`, `client/way.rs`. Ältere Apps kennen keine Brücke und bekommen dazu auch keine Nachrichten.
+
 ## Mitlesen im Browser
 
 Wer keine Desktop-App hat, öffnet auf einem Handy oder Rechner im selben Netz die Adresse, die auf dem PC unter „Temporärer Server“ steht, auch als QR-Code. Browser haben keinen Ausweis, und ohne HTTPS kann jemand im Netz mitlesen. Darum gilt für sie:
@@ -144,6 +178,10 @@ Der PC benutzt dafür Port 8480. Ist er belegt, nimmt er einen freien, und die A
 
 ## Grenzen
 
+- Über die Brücke geht es nur mit HTTPS und unter einer Adresse, die auch die Brücke kennt. Mit einem einzelnen Hauptserver müssen sich deshalb alle unter derselben Adresse angemeldet haben.
+- Eine Brücke hilft nur, solange der PC einspringt. Über mehrere Geräte hintereinander geht es nicht.
+- Wer am PC oder an der Brücke mitliest, sieht nicht den Inhalt, aber wann wie viel übertragen wird.
+- macOS fragt nach dem Zugriff auf das lokale Netz, sobald die App den PC zum ersten Mal sucht. Das ist jetzt schon vor dem ersten Ausfall.
 - Stürzt der Hauptserver ab oder reißt das Kabel, merkt es ein Gerät manchmal erst nach 50 Sekunden Stille. Die 30 Sekunden beginnen danach.
 - Die Suche braucht ein Netz, das sie durchlässt. Gäste-WLAN, Firewall und die Rückfragen von macOS und Windows beschreibt der [Bericht zur Suche](versuche/netzsuche.md#wenn-die-suche-gesperrt-ist). Von Hand eingeben lässt sich eine Adresse noch nicht.
 - Die App muss auf dem PC laufen und angemeldet sein.

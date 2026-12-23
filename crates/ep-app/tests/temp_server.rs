@@ -1,7 +1,11 @@
 //! Drei Apps arbeiten ohne Hauptserver über den festgelegten PC weiter und kehren
 //! danach zurück. Nur das Suchen im Netz ist nachgestellt.
 
+#[path = "common/bridge.rs"]
+mod bridge;
 mod common;
+#[path = "common/uplink.rs"]
+mod uplink;
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
@@ -21,8 +25,10 @@ use ep_json::{
     ServerAnswer, ServerRequest, Snapshot, TempServerState, WriteRequest, decode, decode_decision,
 };
 use ep_store::Store;
+use ep_sync::client::Way;
 use serde_json::{Value as Json, json};
 use tempfile::TempDir;
+use uplink::Uplink;
 
 const PASSWORD: &str = "nur für Tests erfunden";
 const GALA: Id = Id::from_u128(10);
@@ -37,9 +43,10 @@ const TIMES: SwitchTimes = SwitchTimes {
 
 type Announced = Arc<Mutex<Vec<(Id, SocketAddr)>>>;
 
-/// Ein lokales Netz, in dem jede Meldung sofort ankommt.
+/// Ein lokales Netz, in dem jede Meldung sofort ankommt. Ins Internet kommt jede App
+/// für sich.
 #[derive(Clone, Default)]
-struct Cable(Announced);
+struct Cable(Announced, Uplink);
 
 struct Announcement(Announced, SocketAddr);
 
@@ -67,6 +74,10 @@ impl LocalNetwork for Cable {
 
     fn own_addresses(&self) -> Vec<Ipv4Addr> {
         vec![Ipv4Addr::LOCALHOST]
+    }
+
+    fn way(&self) -> Arc<dyn Way> {
+        Arc::new(self.1.clone())
     }
 }
 
@@ -98,13 +109,14 @@ async fn open(folder: &TempDir, cable: &Cable, times: SwitchTimes) -> Backend {
 impl App {
     async fn new(server: &str, cable: &Cable, times: SwitchTimes) -> Self {
         let folder = TempDir::new().unwrap();
-        let backend = open(&folder, cable, times).await;
+        let cable = Cable(Arc::clone(&cable.0), Uplink::default());
+        let backend = open(&folder, &cable, times).await;
         backend.connect(Some(server)).await.unwrap();
         Self {
             backend,
             account: None,
             folder,
-            cable: cable.clone(),
+            cable,
             times,
         }
     }
@@ -301,10 +313,16 @@ struct Team {
 
 impl Team {
     async fn new(times: SwitchTimes) -> Self {
+        Self::behind(times, str::to_owned).await
+    }
+
+    /// `front` liefert zur Adresse des Hauptservers die, unter der ihn alle erreichen.
+    async fn behind(times: SwitchTimes, front: impl FnOnce(&str) -> String) -> Self {
         let data = TempDir::new().unwrap();
         let cable = Cable::default();
         let server = TestServer::start(data.path(), None).await;
-        let kim = App::new(&server.address, &cable, times).await;
+        let address = front(&server.address);
+        let kim = App::new(&address, &cable, times).await;
         let body = json!({ "code": server.code, "name": "Kim", "password": PASSWORD });
         kim.send("POST", "api/setup", body).await;
         let pc = kim.sign_in("Kim").await;
@@ -313,10 +331,7 @@ impl Team {
         for name in ["Alex", "Zoe"] {
             let body = json!({ "name": name, "password": PASSWORD });
             pc.send("POST", "api/accounts", body).await;
-            let guest = App::new(&server.address, &cable, times)
-                .await
-                .sign_in(name)
-                .await;
+            let guest = App::new(&address, &cable, times).await.sign_in(name).await;
             for permission in ["read_projects", "edit_projects"] {
                 let body = json!({
                     "account": guest.account.unwrap().to_string(),

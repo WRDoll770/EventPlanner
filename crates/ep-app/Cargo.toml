@@ -84,7 +84,10 @@ ep-version = { path = "../ep-version" }
 # Damit baut der Test einen Anmeldedienst nach, so wie in `ep-server`.
 openidconnect = { version = "4.1.0", default-features = false }
 planner-core = { path = "../planner-core" }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
 rsa = "0.9.10"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tempfile = "3.27.0"
 tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "test-util", "time"] }
+# Verschlüsselt im Test vor dem Hauptserver. Dieselbe Version wie in `ep-discovery`.
+tokio-rustls = { version = "0.26.6", default-features = false }

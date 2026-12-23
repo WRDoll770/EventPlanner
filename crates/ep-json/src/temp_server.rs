@@ -10,6 +10,28 @@ pub struct TempServer {
     /// Über wen an diesem PC entschieden wird oder schon entschieden ist.
     pub devices: Vec<LocalDevice>,
     pub website: LanWebsite,
+    pub bridge: BridgeState,
+}
+
+/// Wie dieses Gerät mit einem anderen zusammenarbeitet, wenn nur eines von beiden den
+/// Hauptserver erreicht.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BridgeState {
+    #[default]
+    Unused,
+    /// Dieses Gerät erreicht den Hauptserver über das einer anderen Person.
+    Through(String),
+    /// Der temporäre Server ist im Netz, und dieses Gerät könnte weiterleiten. Die
+    /// Person muss entscheiden.
+    Offered,
+    /// Die Person erlaubt es, aber am temporären Server muss noch jemand das Gerät
+    /// hereinlassen.
+    Waiting,
+    /// Dieses Gerät leitet weiter, sobald ein anderes es braucht.
+    Active,
+    /// Die Person möchte es nicht, oder am temporären Server wurde sie abgelehnt.
+    Declined,
 }
 
 /// Die Website, die dieser PC als temporärer Server für Browser bereitstellt.

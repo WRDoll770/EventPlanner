@@ -39,6 +39,27 @@ impl Address {
     pub fn uri(&self) -> &Uri {
         &self.0
     }
+
+    pub fn is_encrypted(&self) -> bool {
+        self.0.scheme_str() == Some("wss")
+    }
+
+    /// Die Adresse des Servers ohne Pfad, wie [`normalize_address`] sie liefert.
+    pub fn server(&self) -> String {
+        let scheme = if self.is_encrypted() { "https" } else { "http" };
+        let authority = self
+            .0
+            .authority()
+            .map_or("", |authority| authority.as_str());
+        format!("{scheme}://{authority}")
+    }
+
+    /// Zum Beispiel `planer.example.com:443`.
+    pub fn host_and_port(&self) -> String {
+        let usual = if self.is_encrypted() { 443 } else { 80 };
+        let port = self.0.port_u16().unwrap_or(usual);
+        format!("{}:{port}", self.0.host().unwrap_or_default())
+    }
 }
 
 /// Prüft die Adresse eines Servers und bringt sie auf eine einheitliche Form
@@ -46,13 +67,7 @@ impl Address {
 ///
 /// Es gelten dieselben Regeln wie für [`super::Settings::addresses`].
 pub fn normalize_address(text: &str) -> Result<String, BadAddress> {
-    let address = Address::parse(text)?;
-    let scheme = match address.uri().scheme_str() {
-        Some("wss") => "https",
-        _ => "http",
-    };
-    let authority = address.uri().authority().ok_or(BadAddress)?;
-    Ok(format!("{scheme}://{authority}"))
+    Ok(Address::parse(text)?.server())
 }
 
 fn is_own_computer(host: &str) -> bool {
@@ -91,6 +106,18 @@ mod tests {
         let local = normalize_address("http://127.0.0.1:8080/").unwrap();
         assert_eq!(local, "http://127.0.0.1:8080");
         assert_eq!(normalize_address("http://192.0.2.1"), Err(BadAddress));
+    }
+
+    #[test]
+    fn port_is_added_when_it_is_missing() {
+        for (text, expected) in [
+            ("https://planer.example.com", "planer.example.com:443"),
+            ("https://planer.example.com:8443", "planer.example.com:8443"),
+            ("http://localhost", "localhost:80"),
+            ("http://[::1]:8080", "[::1]:8080"),
+        ] {
+            assert_eq!(Address::parse(text).unwrap().host_and_port(), expected);
+        }
     }
 
     #[test]

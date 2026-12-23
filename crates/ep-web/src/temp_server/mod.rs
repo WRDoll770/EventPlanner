@@ -1,27 +1,35 @@
 //! Der PC, der ohne Hauptserver einspringt: ihn festlegen, an ihm Geräte
 //! hereinlassen und sehen, womit man gerade verbunden ist.
 
+mod bridge;
 mod choice;
 mod devices;
 mod hint;
 mod website;
 
-use ep_web_store::app::{LocalDeviceState, TempServer, TempServerState};
+use ep_web_store::app::{BridgeState, LocalDeviceState, TempServer, TempServerState};
 use leptos::prelude::*;
 
 use crate::{
     access::Locked,
     session::{Connection, use_session},
 };
+use bridge::DeclinedBridge;
 use choice::Choice;
 use devices::Devices;
 use website::Website;
 
+pub use bridge::BridgeHint;
 pub use hint::TempServerHint;
 
 /// Gibt es an diesem PC etwas über Geräte zu entscheiden?
 pub fn has_devices(temp_server: &TempServer) -> bool {
     temp_server.state == TempServerState::Hosting || !temp_server.devices.is_empty()
+}
+
+/// Gehört die Seite auch ohne Admin-Rechte ins Menü?
+pub fn is_in_menu(temp_server: &TempServer) -> bool {
+    has_devices(temp_server) || temp_server.bridge == BridgeState::Declined
 }
 
 /// So viele Geräte möchten gerade herein. Ist der Hauptserver zurück, wartet
@@ -39,14 +47,17 @@ pub fn open_requests(temp_server: &TempServer) -> usize {
 }
 
 /// Was die Anzeige der Verbindung statt „Offline“ sagt.
-pub fn place_text(connection: Connection, state: &TempServerState) -> Option<&'static str> {
+pub fn place_text(connection: Connection, temp_server: &TempServer) -> Option<&'static str> {
     // Während die App den Hauptserver wieder versucht, ändert sich hier nichts.
     if !matches!(connection, Connection::Offline | Connection::Connecting) {
         return None;
     }
-    match state {
-        TempServerState::Unused | TempServerState::Failed(_) => None,
+    match &temp_server.state {
         TempServerState::Hosting => Some("Dieser PC ist der temporäre Server"),
+        _ if matches!(temp_server.bridge, BridgeState::Through(_)) => {
+            Some("Über ein anderes Gerät verbunden")
+        }
+        TempServerState::Unused | TempServerState::Failed(_) => None,
         TempServerState::Searching => Some("Offline, sucht den temporären Server"),
         TempServerState::Waiting => Some("Offline, wartet auf Einlass"),
         TempServerState::Connected => Some("Über den temporären Server verbunden"),
@@ -68,6 +79,7 @@ pub fn TempServerPage() -> impl IntoView {
             "Ist kein Hauptserver erreichbar, übernimmt nach 30 Sekunden ein PC im lokalen Netz. "
             "Die Desktop-Apps im selben Netz finden ihn von selbst und arbeiten über ihn weiter."
         </p>
+        <DeclinedBridge />
         <Show when=move || has_devices.get()>
             <Devices />
         </Show>
@@ -102,6 +114,7 @@ mod tests {
             state,
             devices: devices.collect(),
             website: LanWebsite::default(),
+            bridge: BridgeState::Unused,
         }
     }
 
@@ -129,7 +142,7 @@ mod tests {
 
     #[test]
     fn main_server_goes_before_the_temporary_one() {
-        let connected = TempServerState::Connected;
+        let connected = with_devices(TempServerState::Connected, &[]);
         for connection in [
             Connection::Online,
             Connection::Expired,
@@ -141,7 +154,33 @@ mod tests {
         }
         for connection in [Connection::Offline, Connection::Connecting] {
             assert!(place_text(connection, &connected).is_some());
-            assert_eq!(place_text(connection, &TempServerState::Unused), None);
+            assert_eq!(place_text(connection, &TempServer::default()), None);
         }
+    }
+
+    #[test]
+    fn bridge_shows_up_only_where_it_matters() {
+        let bridge = |state, bridge| TempServer {
+            bridge,
+            ..with_devices(state, &[])
+        };
+        let through = BridgeState::Through("Alex".to_owned());
+        let guest = bridge(TempServerState::Connected, through.clone());
+        let text = place_text(Connection::Offline, &guest);
+        assert_eq!(text, Some("Über ein anderes Gerät verbunden"));
+        assert!(!is_in_menu(&guest));
+        // Am PC bleibt wichtiger, dass andere an ihm hängen.
+        let pc = bridge(TempServerState::Hosting, through);
+        let text = place_text(Connection::Offline, &pc);
+        assert_eq!(text, Some("Dieser PC ist der temporäre Server"));
+        // Nur dort lässt sich ein Nein zurücknehmen.
+        assert!(is_in_menu(&bridge(
+            TempServerState::Unused,
+            BridgeState::Declined
+        )));
+        assert!(!is_in_menu(&bridge(
+            TempServerState::Unused,
+            BridgeState::Offered
+        )));
     }
 }

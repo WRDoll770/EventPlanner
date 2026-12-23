@@ -15,9 +15,12 @@ use ep_core::{
     AccountName, DevicePass, Id, JoinState, PassRejected, Permission, TempServerPc, WallTime,
 };
 use ep_discovery::{
-    CheckError, Guest, Host, Identity, JoinDesk, JoinFailed, PcStream, check_device, join,
+    CheckError, Errand, Guest, Host, Identity, JoinDesk, JoinFailed, PcStream, check_device, join,
 };
-use ep_sync::{PublicKey, SecretKey, SignedPass, join::Answer};
+use ep_sync::{
+    PublicKey, SecretKey, SignedPass,
+    join::{Answer, Purpose},
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -115,7 +118,16 @@ impl Pc {
         let (address, device) = (self.address, device.clone());
         tokio::spawn(async move {
             let servers = [main_server().public(), second_server().public()];
-            join(address, &device, &pass, &servers, NOW, ask, || ()).await
+            join(
+                address,
+                &device,
+                &pass,
+                &servers,
+                NOW,
+                Errand::Sync { ask },
+                || (),
+            )
+            .await
         })
     }
 
@@ -216,7 +228,7 @@ async fn nobody_gets_in_before_the_admin_decides() {
                 &signed(&device),
                 &[server],
                 NOW,
-                true,
+                Errand::Sync { ask: true },
                 count,
             )
             .await
@@ -294,6 +306,7 @@ async fn show(pc: &Pc, device: &SecretKey, pass: &SignedPass) -> Answer {
         versions: vec![1],
         pass: pass.clone(),
         ask: true,
+        purpose: Purpose::Sync,
     };
     raw::send(&mut stream, &hello.to_json()).await;
     raw::receive(&mut stream).await
@@ -402,9 +415,17 @@ async fn device_checks_its_own_pass_before_connecting() {
     let address = "127.0.0.1:1".parse().unwrap();
     let try_with = async |pass: SignedPass, now| {
         let server = main_server().public();
-        join(address, &device, &pass, &[server], now, true, || ())
-            .await
-            .unwrap_err()
+        join(
+            address,
+            &device,
+            &pass,
+            &[server],
+            now,
+            Errand::Sync { ask: true },
+            || (),
+        )
+        .await
+        .unwrap_err()
     };
 
     let error = try_with(signed(&device), later(DevicePass::LIFETIME)).await;
@@ -589,6 +610,7 @@ async fn garbage_does_not_disturb_the_pc() {
         versions: vec![1000],
         pass: signed(&key(4)),
         ask: true,
+        purpose: Purpose::Sync,
     };
     raw::send(&mut newer, &hello.to_json()).await;
     assert_eq!(raw::receive(&mut newer).await, Answer::Version);
@@ -626,7 +648,7 @@ async fn unreachable_pc_is_reported() {
         &signed(&device),
         &[server],
         NOW,
-        true,
+        Errand::Sync { ask: true },
         || (),
     )
     .await;

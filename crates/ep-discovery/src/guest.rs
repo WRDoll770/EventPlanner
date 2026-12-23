@@ -5,6 +5,7 @@ use std::{
 };
 
 use ep_core::{DevicePass, Id, SessionToken};
+use ep_sync::join::Purpose;
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::TcpStream,
@@ -22,6 +23,7 @@ pub struct Guest {
     pub pass: DevicePass,
     /// Mit welcher Version der Beitritt lief, siehe [`ep_sync::join::VERSIONS`].
     pub version: u32,
+    pub purpose: Purpose,
     pub stream: GuestStream,
 }
 
