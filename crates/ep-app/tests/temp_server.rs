@@ -363,8 +363,7 @@ impl Team {
         let zoe = guests.pop().unwrap().restart().await;
         let alex = guests.pop().unwrap().restart().await;
         // Ein langsamer PC springt beim Start kurz ein. Die anderen sollen dann schon
-        // verbunden sein, sonst fragen sie gleich bei ihm an. Unter Windows dauert das
-        // erste Verbinden zu `localhost` etwa zwei Sekunden.
+        // verbunden sein, sonst fragen sie gleich bei ihm an.
         for app in [&alex, &zoe] {
             app.until_online().await;
         }
