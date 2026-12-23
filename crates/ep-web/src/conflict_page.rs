@@ -31,7 +31,13 @@ pub fn ConflictPage() -> impl IntoView {
     });
     let may_resolve = Memo::new(move |_| {
         state.data.with(|data| match data {
-            Data::Ready(snapshot) => snapshot.account.may_resolve,
+            Data::Ready(snapshot) => {
+                let account = &snapshot.account;
+                objects
+                    .read()
+                    .iter()
+                    .any(|object| account.may_resolve_in(object.project))
+            }
             _ => false,
         })
     });
@@ -67,7 +73,7 @@ pub fn ConflictPage() -> impl IntoView {
                 }}
             </p>
             <For each=move || objects.get() key=|object| *object let(object)>
-                <CardView object may_resolve on_done />
+                <CardView object on_done />
             </For>
         </Show>
         <Show when=move || !decided.read().is_empty()>
@@ -122,8 +128,14 @@ fn verdict_row(verdict: Verdict) -> impl IntoView {
 }
 
 #[component]
-fn CardView(object: ObjectRef, may_resolve: Memo<bool>, on_done: Callback<()>) -> impl IntoView {
+fn CardView(object: ObjectRef, on_done: Callback<()>) -> impl IntoView {
     let state = app_state();
+    let may_resolve = Memo::new(move |_| {
+        state.data.with(|data| match data {
+            Data::Ready(snapshot) => snapshot.account.may_resolve_in(object.project),
+            _ => false,
+        })
+    });
     let card = Memo::new(move |_| {
         let cards = state.conflicts.read();
         cards.iter().find(|card| card.object == object).cloned()

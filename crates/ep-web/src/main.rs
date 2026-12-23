@@ -47,6 +47,7 @@ mod pdf_viewer;
 mod people_page;
 mod plan_dialog;
 mod power;
+mod project_access_page;
 mod project_dialog;
 mod project_list;
 mod project_page;

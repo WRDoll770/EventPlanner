@@ -425,7 +425,7 @@ impl Backend {
         let online = self.0.go_online(addresses, &login, None).await?;
         let mut saved = current.signed_out();
         if let Saved::Server { login: new, .. } = &mut saved {
-            *new = Some(login);
+            *new = Some(Box::new(login));
         }
         self.0.replace(&mut current, saved, Some(online))
     }
@@ -688,7 +688,7 @@ impl Backend {
 impl Current {
     fn login(&self) -> Option<&Login> {
         match &self.saved {
-            Saved::Server { login, .. } => login.as_ref(),
+            Saved::Server { login, .. } => login.as_deref(),
             _ => None,
         }
     }
@@ -745,6 +745,7 @@ impl Current {
             name: login.account.name.clone(),
             is_admin: login.account.is_admin,
             permissions: login.account.permissions.clone(),
+            projects: login.account.projects.clone(),
             link,
             problem,
             temp_server: Box::new(online.temp_server.overview().into()),

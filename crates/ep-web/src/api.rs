@@ -12,6 +12,7 @@ pub mod lan;
 pub mod local_address;
 pub mod login_service;
 pub mod main_servers;
+pub mod project_access;
 pub mod push;
 pub mod shares;
 pub mod temp_server;
@@ -21,7 +22,7 @@ use std::collections::BTreeMap;
 use ep_core::{Id, Permission, PermissionSet};
 use ep_version::Version;
 use ep_web_store::{
-    Absence, StoreError,
+    Absence, RightsByProject, StoreError,
     app::{self, ServerAnswer, ServerRequest},
     is_desktop_app,
 };
@@ -106,6 +107,8 @@ pub struct SessionInfo {
     pub is_local: bool,
     /// Admins dürfen auch ohne einzelne Rechte alles.
     pub permissions: PermissionSet,
+    /// Projekte, in denen etwas anderes gilt. Bei älteren Servern leer.
+    pub projects: RightsByProject,
     /// Hat ein Admin das Passwort vergeben, und die Person noch kein eigenes?
     pub needs_new_password: bool,
 }
@@ -148,6 +151,10 @@ fn read_session(answer: &JsValue) -> Result<SessionInfo, ApiError> {
                 .iter()
                 .filter_map(|code| Permission::from_code(&code.as_string()?))
                 .collect(),
+            projects: field(answer, "projects")
+                .and_then(|projects| js_sys::JSON::stringify(&projects).ok()?.as_string())
+                .and_then(|text| RightsByProject::from_json(&text))
+                .unwrap_or_default(),
             needs_new_password: flag("needs_new_password") == Some(true),
         }),
         _ => Err(ApiError::Unreachable),

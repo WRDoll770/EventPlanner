@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use ep_core::{ContentPurpose, Id, ObjectRef};
-use ep_json::{Absence, ServerAnswer, ServerRequest};
+use ep_json::{Absence, RightsByProject, ServerAnswer, ServerRequest};
 use reqwest::{
     Client, Method, RequestBuilder, Response, StatusCode, Url,
     header::{CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, SET_COOKIE},
@@ -43,6 +43,9 @@ struct SessionInfo {
     name: String,
     is_admin: bool,
     permissions: Vec<String>,
+    /// Ältere Server kennen das noch nicht.
+    #[serde(default)]
+    projects: RightsByProject,
     /// Ältere Server kennen das noch nicht.
     #[serde(default)]
     needs_new_password: bool,
@@ -214,6 +217,7 @@ impl Http {
             name: info.name,
             is_admin: info.is_admin,
             permissions: info.permissions,
+            projects: info.projects,
             absent: people
                 .iter()
                 .filter_map(|person| {

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::TempServer;
+use crate::{RightsByProject, TempServer};
 
 /// Womit die App gerade arbeitet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +48,8 @@ pub enum Place {
         is_admin: bool,
         /// Die Namen der Rechte, siehe `Permission::code` in `ep-core`.
         permissions: Vec<String>,
+        /// Fehlt bei älteren Servern und ist dann leer.
+        projects: RightsByProject,
         link: Link,
         /// Woran der Abgleich scheitert, falls die Person davon wissen muss.
         problem: Option<String>,

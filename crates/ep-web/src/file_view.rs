@@ -14,7 +14,7 @@ use crate::{
     dialog::DialogFrame,
     files::{Download, FileDialog, is_at_server, shown_name},
     pdf_viewer::{PdfViewer, needs_password},
-    rights::may,
+    rights::may_in,
     state::{AppState, Dialog, app_state},
 };
 
@@ -120,7 +120,7 @@ fn decode(bytes: &[u8]) -> String {
 #[component]
 pub fn FileView(node: FileNode) -> impl IntoView {
     let state = app_state();
-    let may_download = may(Permission::DownloadFiles);
+    let may_download = may_in(node.object.project, Permission::DownloadFiles);
     let is_ready = is_at_server(node.object);
     let name = shown_name(&node);
     let zoom = RwSignal::new(0_usize);

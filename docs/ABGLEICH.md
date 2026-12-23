@@ -154,7 +154,7 @@ Nach einer Abmeldung oder wenn ein anderer Server antwortet, versucht es das Ger
 
 ## Grenzen
 
-- Leserechte gelten für einen ganzen Bereich, bei Projekten also für alle Projekte. Nur Dateien, Ordner und Direktnachrichten sind einzeln verborgen. Rechte zum Ansehen einzelner Projekte gibt es in den Anforderungen nicht.
+- Leserechte gelten für einen ganzen Bereich, in Projekten für jedes Projekt einzeln. Einzeln verborgen sind außerdem Dateien, Ordner und Direktnachrichten.
 - Ändert ein Admin ein Recht zu schreiben, erfährt ein verbundenes Gerät das erst aus einer Ablehnung oder über `GET /api/session`. Danach fragen App und Website alle 30 Sekunden.
 - Wer nur schreiben darf, arbeitet blind: Die App kann nicht zeigen, was sich dabei überschneidet. Mit dem Bestätigen verschwindet das Eigene vom Gerät. Was noch wartet oder abgelehnt wurde, bleibt dort zu sehen, damit nichts still verloren geht.
 - Aus den Platzhaltern lässt sich ablesen, wie viele verborgene Einträge es zusammen gibt und wann sie ankamen.
