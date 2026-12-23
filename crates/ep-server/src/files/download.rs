@@ -1,5 +1,5 @@
-//! Herunterladen einer Datei und der Anhänge im Chat, auch in Teilen. Ohne weitere
-//! Angabe ist es die geltende Fassung.
+//! Herunterladen einer Datei, der Anhänge im Chat und der 3D-Modelle, auch in Teilen.
+//! Ohne weitere Angabe ist es bei einer Datei die geltende Fassung.
 
 use std::io::Read;
 
@@ -13,8 +13,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use ep_core::{
-    ByteRange, ContentPurpose, FileContent, FileName, Id, NodeKind, ObjectRef, Person, Preview,
-    SharingDenied,
+    ByteRange, ContentPurpose, FileContent, FileName, Id, NodeKind, Object, ObjectRef, Permission,
+    Person, Preview, SharingDenied,
 };
 use ep_share_relay::attachment;
 use ep_store::{ContentHash, FileStoreError, StoredFile};
@@ -38,10 +38,11 @@ use crate::{
 /// So viel liest der Server auf einmal in den Arbeitsspeicher.
 const PIECE: usize = 64 * 1024;
 
-pub fn endpoints() -> [Endpoint; 2] {
+pub fn endpoints() -> [Endpoint; 3] {
     [
         Endpoint::new(Method::GET, "/api/files/content", download),
         Endpoint::new(Method::GET, "/api/chat/content", download_attachment),
+        Endpoint::new(Method::GET, "/api/models/content", download_model),
     ]
 }
 
@@ -241,6 +242,33 @@ async fn download_attachment(
     check(purpose(query.show), can_be_shown)?;
     let answer = answer(name, can_be_shown);
     send_content(&state, found.content, answer, &headers).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelQuery {
+    #[serde(deserialize_with = "read_id")]
+    project: Id,
+    /// Prüfsumme des Modells, wie sie im Verlauf steht. So bekommt jeder genau das
+    /// Modell, das seine Seite gerade zeigt, auch wenn es schon ein neueres gibt.
+    hash: String,
+}
+
+/// Das 3D-Modell bekommt, wer Projekte lesen darf. Allen anderen verrät die Antwort
+/// auch nicht, ob es das Modell gibt.
+async fn download_model(
+    State(state): State<AppState>,
+    SignedIn { person, .. }: SignedIn,
+    query: Result<Query<ModelQuery>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Query(ModelQuery { project, hash }) = query.map_err(|_| ApiError::BadQuery)?;
+    let hash = hash.parse().map_err(|_| ApiError::BadQuery)?;
+    person.check(Permission::ReadProjects, Object::Project(project))?;
+    let model = state.store.project_model(project, hash).await?;
+    let model = model.ok_or(ApiError::UnknownFile)?;
+    let answer = attachment::headers(model.name.as_str());
+    send_content(&state, model.content, answer, &headers).await
 }
 
 async fn send_content(

@@ -11,6 +11,18 @@ pub struct TempServer {
     pub devices: Vec<LocalDevice>,
     pub website: LanWebsite,
     pub bridge: BridgeState,
+    /// `None`, wenn dieser PC gerade niemanden weiterreichen kann.
+    pub browser_way: Option<BrowserWay>,
+}
+
+/// Wie Browser ohne Internet den Hauptserver über diesen PC erreichen.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserWay {
+    pub is_allowed: bool,
+    /// Eine davon kommt am anderen Gerät in die Einstellungen des WLANs. Leer, solange
+    /// es nicht erlaubt ist oder kein Netz da ist.
+    pub addresses: Vec<String>,
 }
 
 /// Wie dieses Gerät mit einem anderen zusammenarbeitet, wenn nur eines von beiden den

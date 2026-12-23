@@ -90,8 +90,10 @@ impl Runner {
         let host = host.as_gateway();
         running.spawn(host.run(move || super::corrected_time(&main_server), sender));
         let lines = Arc::new(Semaphore::new(MAX_CARRIED));
+        let mut browsers = std::pin::pin!(self.carry_browsers(&devices));
         loop {
             let guest = tokio::select! {
+                never = &mut browsers => match never {},
                 guest = guests.recv() => guest,
                 () = news(&mut count) => {
                     let count = *count.borrow_and_update();
@@ -193,10 +195,10 @@ impl Drop for IsGateway {
 }
 
 /// Zählt ein verbundenes Gerät, bis dieser Wert verschwindet.
-struct Present(Arc<watch::Sender<u32>>);
+pub(super) struct Present(Arc<watch::Sender<u32>>);
 
 impl Present {
-    fn new(devices: &Arc<watch::Sender<u32>>) -> Self {
+    pub(super) fn new(devices: &Arc<watch::Sender<u32>>) -> Self {
         devices.send_modify(|devices| *devices += 1);
         Self(Arc::clone(devices))
     }
