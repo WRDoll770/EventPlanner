@@ -5,7 +5,7 @@ use std::{error::Error, fmt, io, net::SocketAddr, time::Duration};
 use ep_core::{PassRejected, WallTime};
 use ep_sync::{
     PassError, PublicKey, SecretKey, SignedPass, frame,
-    join::{Answer, Hello, MAX_MESSAGE, VERSIONS},
+    join::{Answer, Hello, MAX_MESSAGE, Purpose, SHARE_VERSIONS, VERSIONS},
 };
 use tokio::{net::TcpStream, time::timeout};
 use tokio_rustls::client::TlsStream;
@@ -19,14 +19,34 @@ const SILENCE: Duration = Duration::from_secs(3 * WAITING_EVERY.as_secs());
 /// Die Verbindung zum temporären Server nach dem Beitritt.
 pub type PcStream = TlsStream<TcpStream>;
 
+/// Eine Verbindung nach dem Beitritt.
+#[derive(Debug)]
+pub struct Joined {
+    pub stream: PcStream,
+    /// Der PC reicht nur zum Hauptserver weiter, siehe [`crate::Host::as_gateway`].
+    pub is_gateway: bool,
+}
+
+/// Was das Gerät beim temporären Server will.
+#[derive(Clone, Debug)]
+pub enum Errand {
+    /// `ask` sagt, ob die Person beitreten möchte. Beim Wiederverbinden ohne ihr Zutun
+    /// gehört hier `false` hin, sonst fragt ein abgelehntes Gerät endlos weiter.
+    Sync { ask: bool },
+    /// Wie `Sync`, aber dieses Gerät erreicht selbst einen Hauptserver und möchte andere
+    /// weiterleiten. Braucht der PC das nicht, lehnt er mit [`Answer::NotNeeded`] ab.
+    Help { ask: bool },
+    /// Eine weitere Verbindung für die Brücke. Dafür ist das Gerät schon angenommen.
+    Bridge(Purpose),
+}
+
 /// Tritt dem temporären Server unter `address` bei. Endet erst, wenn dort der lokale
 /// Admin entschieden hat. Abbrechen ist jederzeit möglich, die Anfrage bleibt dann
 /// beim PC stehen.
 ///
 /// - `pass` ist der eigene Ausweis, unterschrieben von einem der `main_servers`. Er
 ///   nennt den PC, und nur diesem zeigt ihn das Gerät.
-/// - `ask` sagt, ob die Person beitreten möchte. Beim Wiederverbinden ohne ihr Zutun
-///   gehört hier `false` hin, sonst fragt ein abgelehntes Gerät endlos weiter.
+/// - `errand` sagt, wozu die Verbindung dient und ob die Person beitreten möchte.
 /// - `waiting` wird aufgerufen, sobald die Anfrage beim lokalen Admin liegt.
 pub async fn join(
     address: SocketAddr,
@@ -34,9 +54,53 @@ pub async fn join(
     pass: &SignedPass,
     main_servers: &[PublicKey],
     now: WallTime,
-    ask: bool,
+    errand: Errand,
     waiting: impl FnOnce(),
+) -> Result<Joined, JoinFailed> {
+    let (ask, purpose) = match errand {
+        Errand::Sync { ask } => (ask, Purpose::Sync),
+        Errand::Help { ask } => (ask, Purpose::Help),
+        Errand::Bridge(purpose) => (false, purpose),
+    };
+    let greeting = |pass| Hello {
+        versions: VERSIONS.to_vec(),
+        pass,
+        ask,
+        purpose,
+    };
+    enter(address, device, pass, main_servers, now, greeting, waiting).await
+}
+
+/// Öffnet eine weitere Verbindung, über die das Gerät Dateien kurz teilt.
+///
+/// Das geht nur, solange das Gerät am PC angenommen ist. Eine neue Anfrage entsteht
+/// dabei nie.
+pub async fn join_to_share(
+    address: SocketAddr,
+    device: &SecretKey,
+    pass: &SignedPass,
+    main_servers: &[PublicKey],
+    now: WallTime,
 ) -> Result<PcStream, JoinFailed> {
+    let greeting = |pass| Hello {
+        versions: SHARE_VERSIONS.to_vec(),
+        pass,
+        ask: false,
+        purpose: Purpose::TempShare,
+    };
+    let entered = enter(address, device, pass, main_servers, now, greeting, || {}).await;
+    entered.map(|joined| joined.stream)
+}
+
+async fn enter(
+    address: SocketAddr,
+    device: &SecretKey,
+    pass: &SignedPass,
+    main_servers: &[PublicKey],
+    now: WallTime,
+    hello: impl FnOnce(SignedPass) -> Hello,
+    waiting: impl FnOnce(),
+) -> Result<Joined, JoinFailed> {
     let own = pass.open_from(main_servers).map_err(JoinFailed::BadPass)?;
     own.check_holder(device.public().into(), now)
         .map_err(JoinFailed::Pass)?;
@@ -46,11 +110,7 @@ pub async fn join(
         .ok_or(JoinFailed::Pass(PassRejected::NotTempServer))?;
     let identity = Identity::from_secret_key(device).map_err(JoinFailed::Identity)?;
 
-    let hello = Hello {
-        versions: VERSIONS.to_vec(),
-        pass: pass.clone(),
-        ask,
-    };
+    let hello = hello(pass.clone());
     let greeting = async {
         let mut stream = link::connect(address, &identity, pc)
             .await
@@ -78,7 +138,12 @@ pub async fn join(
                     waiting();
                 }
             }
-            Answer::Accepted { version } if VERSIONS.contains(&version) => return Ok(stream),
+            Answer::Accepted {
+                version,
+                is_gateway,
+            } if hello.versions.contains(&version) => {
+                return Ok(Joined { stream, is_gateway });
+            }
             Answer::Accepted { .. } => return Err(JoinFailed::Refused(Answer::Version)),
             refused => return Err(JoinFailed::Refused(refused)),
         }
@@ -122,6 +187,7 @@ impl fmt::Display for JoinFailed {
                     "Dieses Gerät war zu lange nicht mit dem Hauptserver verbunden. \
                      Sein Ausweis ist abgelaufen"
                 }
+                Answer::NotNeeded => "Der temporäre Server braucht dieses Gerät gerade nicht",
                 Answer::Waiting | Answer::Accepted { .. } | Answer::Unknown => {
                     "Der temporäre Server hat die Verbindung abgelehnt"
                 }

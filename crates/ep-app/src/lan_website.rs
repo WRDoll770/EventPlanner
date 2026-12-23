@@ -386,9 +386,11 @@ pub async fn host(
     let watching = async {
         loop {
             let network = Arc::clone(network);
-            let own = spawn_blocking(move || network.own_addresses()).await;
+            let own = spawn_blocking(move || network.own_networks()).await;
             let own = own.unwrap_or_default().into_iter();
-            let new: Vec<_> = own.map(|own| format!("http://{own}:{port}/")).collect();
+            let new: Vec<_> = own
+                .map(|own| format!("http://{}:{port}/", own.address))
+                .collect();
             if room.guests().addresses != new {
                 room.change(|guests| guests.addresses = new);
             }

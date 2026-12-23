@@ -104,6 +104,11 @@ const DAMAGE: &[(&str, &str, &str)] = &[
         "Spalte password_hash",
     ),
     (
+        "calendar_links",
+        "UPDATE calendar_links SET token_hash = x'01'",
+        "Spalte password_hash",
+    ),
+    (
         "file_shares",
         "UPDATE file_shares SET entry = x'01'",
         "Spalte entry",
@@ -269,6 +274,7 @@ async fn add_accounts(store: &Store) {
         .create_app_password(ALEX, &password, &[7; 32])
         .await
         .unwrap();
+    store.set_calendar_link(ALEX, &[7; 32], NOW).await.unwrap();
 }
 
 /// Eine Datenbank mit mindestens einer Zeile in jeder geprüften Tabelle.

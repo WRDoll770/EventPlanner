@@ -880,20 +880,28 @@ async fn accept_one(
         .object_changes(entry.object())
         .flat_map(plugin_contents)
         .collect();
-    let mut content = ContentOrigin::Unknown;
+    let mut content = None;
     for one in contents {
-        content = if known_to_plugin.contains(&one) {
+        let origin = if known_to_plugin.contains(&one) {
             ContentOrigin::Own
         } else {
             content_origin(connection, entry.author(), one).await?
         };
-        // Fehlt ein Anhang, fehlt die ganze Nachricht. Bei Plugins ist es ebenso.
-        if content != ContentOrigin::Own {
-            break;
+        match origin {
+            ContentOrigin::Own => {
+                content.get_or_insert(ContentOrigin::Own);
+            }
+            // Dafür ist zusätzlich ein Recht nötig.
+            model @ ContentOrigin::Model(_) => content = Some(model),
+            // Fehlt ein Anhang, fehlt die ganze Nachricht. Bei Plugins ist es ebenso.
+            missing => {
+                content = Some(missing);
+                break;
+            }
         }
     }
     let known = Known {
-        content,
+        content: content.unwrap_or_default(),
         // Dafür müsste die Datenbank warten, bis die Datei gelesen ist. Der Aufrufer
         // prüft das vorher.
         is_genuine: false,

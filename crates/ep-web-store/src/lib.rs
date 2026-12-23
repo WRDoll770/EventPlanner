@@ -27,7 +27,7 @@ pub mod lan {
 pub use ep_json::{Absence, Account, Snapshot};
 pub use error::StoreError;
 pub use local::LocalStore;
-pub use model::{Model, Placement, Start};
+pub use model::{Model, Placement, Sending, Start};
 pub use outgoing::{OutgoingFile, OutgoingMessage, OutgoingStore};
 pub use store::{WebStore, local_time, new_id, random_bytes};
 pub use sync::{Identity, SyncError};

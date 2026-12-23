@@ -14,7 +14,7 @@ use std::{
     fmt, iter,
 };
 
-use crate::{Denied, Id, Object, Permission, Person, WallTime};
+use crate::{ContentPurpose, Denied, Id, Object, Permission, Person, WallTime};
 
 mod merged;
 
@@ -152,6 +152,24 @@ impl FileTree {
         person
             .check(Permission::DownloadFiles, Object::File(id))
             .map_err(SharingDenied::Denied)
+    }
+
+    /// Darf die Person den Inhalt haben? Zum Ansehen genügt es, dass sie die Datei
+    /// sieht. Zum Speichern und für alles, was die App nicht zeigen kann, muss sie
+    /// auch Dateien herunterladen dürfen, siehe [`crate::Preview`].
+    pub fn check_content(
+        &self,
+        person: Person,
+        id: Id,
+        purpose: ContentPurpose,
+        can_be_shown: bool,
+    ) -> Result<(), SharingDenied> {
+        if purpose == ContentPurpose::Show && can_be_shown {
+            self.check_person(person, id)
+                .map_err(SharingDenied::NotVisible)
+        } else {
+            self.check_download(person, id)
+        }
     }
 
     /// Darf die Person Links nach außen zu dem Eintrag anlegen, ihre Adresse sehen

@@ -727,6 +727,12 @@ fn versions_can_be_downloaded_like_the_file_even_after_deletion() {
     let sees_all = account(NEW, &[ReadFiles, ViewAllFiles, DownloadFiles]);
     // Ohne „Dateien lesen“ hilft alles andere nicht.
     let blind = account(NEW, &[ViewAllFiles, WriteFiles, DownloadFiles]);
+    let check = |files: &ProjectFiles, person, id| {
+        files.check_versions(person, id, ContentPurpose::Save, true)
+    };
+    let show = |files: &ProjectFiles, person, id, can_be_shown| {
+        files.check_versions(person, id, ContentPurpose::Show, can_be_shown)
+    };
     let mut device = Device::new(ANNA);
     device.add_folder(LIGHT, "Licht", None);
     device.add_file(PLAN, "Plan.pdf", Some(LIGHT), 1);
@@ -740,23 +746,53 @@ fn versions_can_be_downloaded_like_the_file_even_after_deletion() {
         files.add_share(LIGHT, BEN);
         // Eine Freigabe für etwas, das es nicht gibt, erlaubt nichts.
         files.add_share(NEW, BEN);
-        assert_eq!(files.check_versions(ben, PLAN), Ok(()));
-        let denied = files.check_versions(only_reads, PLAN);
+        assert_eq!(check(&files, ben, PLAN), Ok(()));
+        // Zum Ansehen genügt Lesen, aber nur, wenn die App es kann.
+        assert_eq!(show(&files, only_reads, PLAN, true), Ok(()));
+        assert!(show(&files, only_reads, PLAN, false).is_err());
+        assert_eq!(show(&files, only_reads, SHOW, true), hidden);
+        assert_eq!(show(&files, blind, PLAN, true), hidden);
+        let denied = check(&files, only_reads, PLAN);
         assert!(
             matches!(denied, Err(SharingDenied::Denied(_))),
             "{denied:?}"
         );
-        assert_eq!(files.check_versions(only_reads, SHOW), hidden);
+        assert_eq!(check(&files, only_reads, SHOW), hidden);
         for id in [SHOW, NEW] {
-            assert_eq!(files.check_versions(ben, id), hidden);
+            assert_eq!(check(&files, ben, id), hidden);
         }
         for id in [PLAN, SHOW] {
-            assert_eq!(files.check_versions(sees_all, id), Ok(()));
-            assert_eq!(files.check_versions(blind, id), hidden);
+            assert_eq!(check(&files, sees_all, id), Ok(()));
+            assert_eq!(check(&files, blind, id), hidden);
             let node = FileNode::find_with_deleted(&device.view().current(), object(id));
             assert!(!node.unwrap().name.is_empty());
             assert_eq!(device.node(id).is_none(), is_deleted);
         }
-        assert!(files.check_versions(sees_all, NEW).is_err());
+        assert!(check(&files, sees_all, NEW).is_err());
+    }
+}
+
+#[test]
+fn addition_stands_before_the_ending() {
+    for (name, expected) in [
+        ("Plan.pdf", "Plan (Kim).pdf"),
+        ("a.tar.gz", "a.tar (Kim).gz"),
+        ("Notiz", "Notiz (Kim)"),
+        (".profil", ".profil (Kim)"),
+    ] {
+        assert_eq!(FileName::with_addition(name, "Kim"), expected);
+    }
+}
+
+proptest! {
+    #[test]
+    fn name_with_addition_is_never_too_long(
+        name in "[a-zäß🎭.]{1,300}",
+        addition in "[a-zäß🎭]{0,60}",
+    ) {
+        let long = FileName::with_addition(&name, &addition);
+        prop_assert!(long.len() <= FileName::MAX_BYTES);
+        let written = format!(" ({addition})");
+        prop_assert!(long.contains(&written));
     }
 }

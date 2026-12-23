@@ -3,6 +3,15 @@
 
 use crate::FileName;
 
+/// Wofür eine Person den Inhalt einer Datei haben will.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContentPurpose {
+    /// In der App ansehen oder anhören.
+    Show,
+    /// Als Datei speichern.
+    Save,
+}
+
 /// Wie die App eine Datei zeigt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preview {

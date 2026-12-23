@@ -327,3 +327,34 @@ scenario("Das Fenster sagt, welches Recht zum Freigeben oder für Links fehlt", 
   assert.equal(await inDialog(alex, "Freigeben").count(), 0);
   assert.equal(await inDialog(alex, "Zurücknehmen").count(), 0);
 }, { serve: serveApp });
+
+scenario("Der Zugriff wartet, bis der Server die Datei oder den Ordner kennt", async (tools) => {
+  await two(tools, async (kim) => {
+    // Hält auf Wunsch auf, was der Browser beim Abgleich sendet.
+    let held;
+    await kim.routeWebSocket(/api\/sync/, (socket) => {
+      const server = socket.connectToServer();
+      socket.onMessage((message) => (held ? held.push([server, message]) : server.send(message)));
+    });
+    // Erst neue Verbindungen laufen darüber.
+    await kim.reload();
+    await kim.getByText("Verbunden", { exact: true }).waitFor();
+    for (const [name, create, hint] of [
+      ["Plan.txt", () => upload(kim, "Plan.txt", "Plan"), "Das geht, sobald die Datei beim Server ist."],
+      ["Licht", () => createFolder(kim, "Licht"), "Das geht, sobald der Ordner beim Server ist."],
+    ]) {
+      await allSent(kim);
+      held = [];
+      await create();
+      await button(kim, `Zugriff: ${name}`).click();
+      await dialog(kim).getByText(hint).waitFor();
+      assert.equal(await dialog(kim).getByText("Nicht gefunden").count(), 0);
+      const messages = held;
+      held = undefined;
+      assert.notEqual(messages.length, 0);
+      for (const [server, message] of messages) server.send(message);
+      await dialog(kim).getByRole("heading", { name: "Links nach außen" }).waitFor();
+      await close(kim);
+    }
+  });
+}, { serve: serveApp });

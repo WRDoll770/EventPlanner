@@ -8,6 +8,7 @@ use axum::{
     response::Response,
 };
 use ep_core::{ContentOrigin, Entry, GdtfFile, Id};
+use ep_share_relay::attachment;
 use ep_store::{ContentHash, FileStore, Store};
 use serde::Deserialize;
 use tokio::sync::Semaphore;
@@ -15,7 +16,6 @@ use tracing::info;
 
 use super::{blocking, download::send_content, plugins};
 use crate::{
-    attachment,
     auth::{SignedIn, read_id},
     error::ApiError,
     server::{AppState, Endpoint},

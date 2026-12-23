@@ -15,6 +15,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use ep_core::{ChangeContent, Id, ImageFormat, Plugin, PluginFile, PluginImage};
+use ep_share_relay::attachment;
 use ep_store::{ContentHash, FileStore, Store, StoredFile};
 use futures_util::stream;
 use serde::Deserialize;
@@ -24,7 +25,6 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 use super::{blocking, download::send_content, upload::read_hash};
 use crate::{
-    attachment,
     auth::{SignedIn, read_id},
     error::ApiError,
     server::{AppState, Endpoint},

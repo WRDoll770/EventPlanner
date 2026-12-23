@@ -277,7 +277,8 @@ const FURTHER: [(Permission, &str); 6] = [
     (
         Permission::DownloadFiles,
         "Dateien speichern, auch aus dem Chat. Ohne dieses Recht lässt sich nur ansehen, was die \
-         App selbst zeigt.",
+         App selbst zeigt. Ganz verhindern lässt sich das Speichern damit nicht: Wer etwas sieht, \
+         kann es zum Beispiel abfotografieren.",
     ),
     (
         Permission::ViewAllFiles,

@@ -12,7 +12,7 @@ use ep_core::{
     Action, Attachment, ChangeContent, ChatMessage, ChatTarget, ConflictView, Decisions, Entry,
     FileContent, FileName, FileNode, FileVersion, GdtfDetails, GdtfFile, GdtfFixture, Id,
     ImageFormat, Permission, Plugin, PluginDraft, PluginFile, PluginImage, PluginVersion,
-    PluginVersionDraft, ProjectFiles, Refusal,
+    PluginVersionDraft, Project, ProjectField, ProjectFiles, ProjectModel, Refusal,
 };
 use ep_server::{Removed, clean_files};
 use ep_store::{ContentHash, FileLimits};
@@ -154,16 +154,31 @@ impl<'a> Client<'a> {
         self.send(&format!("GET {path}"), "", b"").await
     }
 
+    async fn model(&self, project: Id, content: FileContent, headers: &str) -> Reply {
+        self.send(&model_request(project, content), headers, b"")
+            .await
+    }
+
     /// Wie [`Self::attachment`], aber nur zum Anzeigen.
     async fn shown_attachment(&self, message: Id, number: usize) -> Reply {
         let path = format!("/api/chat/content?message={message}&attachment={number}&show=true");
         self.send(&format!("GET {path}"), "", b"").await
     }
 
+    async fn show(&self, entry: Id, headers: &str) -> Reply {
+        let request = format!("GET /api/files/content?project={PROJECT}&entry={entry}&show=true");
+        self.send(&request, headers, b"").await
+    }
+
     async fn request_download(&self, method: &str, entry: Id, headers: &str) -> Reply {
         let request = format!("{method} /api/files/content?project={PROJECT}&entry={entry}");
         self.send(&request, headers, b"").await
     }
+}
+
+fn model_request(project: Id, content: FileContent) -> String {
+    let hash = ContentHash::from_bytes(content.hash);
+    format!("GET /api/models/content?project={project}&hash={hash}")
 }
 
 fn part_request(content: FileContent, offset: usize, part: &[u8]) -> String {
@@ -699,6 +714,16 @@ async fn hidden_versions_look_like_missing_ones() {
     let reply = alex.download_version(PLAN, version, "").await;
     assert_eq!(reply.status, 403);
     assert!(!reply.head.contains("Geheim"));
+    // „Geheim.pdf“ ist gar kein PDF, darum hilft auch Ansehen nicht.
+    let reply = alex.download_version(PLAN, version, "&show=true").await;
+    assert_eq!(reply.status, 403);
+    let pdf = kim.upload(b"%PDF-1.7 zweite").await;
+    add_file(&kims, PLAN, "Geheim.pdf", pdf).await;
+    let second = versions(&kims, PLAN).await[0].change;
+    let reply = alex.download_version(PLAN, second, "").await;
+    assert_eq!(reply.status, 403);
+    let reply = alex.download_version(PLAN, second, "&show=true").await;
+    assert_eq!(reply.body, b"%PDF-1.7 zweite");
     server.allow(EDIT).await;
     share_plan(&server, false).await;
     check_hidden().await;
@@ -800,6 +825,204 @@ async fn attachments_in_the_chat_follow_the_message() {
     assert_eq!(alex.attachment(open, 0).await.status, 404);
     assert_eq!(clean().await, 2);
     assert_eq!(kim.attachment(direct, 0).await.body, b"nur wir beide");
+}
+
+/// Legt das Projekt an, falls nötig, und gibt ihm das Modell.
+async fn give_model(device: &Device, name: &str, content: FileContent) {
+    let object = Project::object(PROJECT);
+    let action = Action::Set {
+        field: ProjectField::Name.to_field(),
+        value: ep_core::Value::Text("Gala".to_owned()),
+    };
+    device.change(object, action).await;
+    let model = ProjectModel {
+        name: FileName::new(name).unwrap(),
+        content,
+    };
+    let history = device.store.load().await.unwrap();
+    let seen = ProjectModel::find(&history, PROJECT);
+    let changes = ProjectModel::replace(&history, PROJECT, seen.as_ref(), Some(&model));
+    for (object, action) in changes.unwrap() {
+        device.change(object, action).await;
+    }
+    sent(device).await;
+}
+
+#[tokio::test]
+async fn models_are_only_for_people_who_may_read_projects() {
+    let server = Server::start(EDIT).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let kims = device(&server, KIM).await;
+    let bytes = noise(1000, 1);
+    let first = kim.upload(&bytes).await;
+    give_model(&kims, "Geheime Halle.glb", first).await;
+
+    // Alex braucht dafür nur dieses Recht und keine Freigabe.
+    server.allow(&[Permission::ReadProjects]).await;
+    let reply = alex.model(PROJECT, first, "").await;
+    assert_eq!((reply.status, &reply.body), (200, &bytes));
+    assert!(
+        reply
+            .header("content-disposition")
+            .unwrap()
+            .starts_with("attachment")
+    );
+    let part = alex.model(PROJECT, first, "Range: bytes=100-199\r\n").await;
+    assert_eq!((part.status, &part.body[..]), (206, &bytes[100..200]));
+
+    // Ohne Anmeldung sieht ein vorhandenes Modell aus wie ein unbekanntes.
+    let unknown = content(b"gibt es nicht");
+    for cookie in ["", "__Host-ep_session=erfunden"] {
+        let stranger = Client {
+            server: &server,
+            cookie: cookie.to_owned(),
+        };
+        let replies = [
+            stranger.model(PROJECT, first, "").await,
+            stranger.model(PROJECT, unknown, "").await,
+        ];
+        for reply in &replies {
+            assert_eq!(reply.status, 401);
+            assert!(!reply.head.contains("Halle"));
+            assert!(!String::from_utf8_lossy(&reply.body).contains("Halle"));
+        }
+        assert_eq!(replies[0].body, replies[1].body);
+    }
+
+    // Ohne das Recht auch nicht, egal welche anderen Alex hat.
+    let others = Permission::ALL.into_iter();
+    let others: Vec<_> = others
+        .filter(|right| *right != Permission::ReadProjects)
+        .collect();
+    server.allow(&others).await;
+    let replies = [
+        alex.model(PROJECT, first, "").await,
+        alex.model(PROJECT, first, "Range: bytes=0-9\r\n").await,
+        alex.model(PROJECT, unknown, "").await,
+    ];
+    for reply in &replies {
+        assert_eq!(reply.status, 403);
+        assert!(!reply.head.contains("Halle"));
+        assert_eq!(reply.body, replies[2].body);
+    }
+    server.allow(EDIT).await;
+
+    // Nur was wirklich ein Modell dieses Projekts ist oder war.
+    let file = kim.upload(b"Vertrag").await;
+    add_file(&kims, PLAN, "Vertrag.pdf", file).await;
+    for (project, content) in [(PROJECT, file), (PROJECT, unknown), (FOLDER, first)] {
+        assert_eq!(alex.model(project, content, "").await.status, 404);
+    }
+    let second = kim.upload(b"neues Modell").await;
+    give_model(&kims, "Zelt.glb", second).await;
+    for (content, body) in [(first, &bytes[..]), (second, b"neues Modell")] {
+        assert_eq!(alex.model(PROJECT, content, "").await.body, body);
+    }
+    kims.change(Project::object(PROJECT), Action::Delete).await;
+    sent(&kims).await;
+    assert_eq!(alex.model(PROJECT, second, "").await.status, 404);
+}
+
+/// Sonst käme jeder mit einer Prüfsumme über ein Modell an eine fremde Datei.
+#[tokio::test]
+async fn hidden_file_cannot_become_a_model() {
+    let server = Server::start(EDIT).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let (kims, alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
+    let secret = kim.upload(b"geheim").await;
+    add_file(&kims, PLAN, "Geheim.pdf", secret).await;
+    give_model(&alexs, "Trick.glb", secret).await;
+    let refused = alexs.store.refused().await.unwrap();
+    assert!(matches!(
+        refused[..],
+        [(Entry::Change(_), Refusal::ContentMissing)]
+    ));
+    assert_eq!(alex.model(PROJECT, secret, "").await.status, 404);
+}
+
+/// Wer keine Projekte lesen darf, kommt auch mit der Prüfsumme nicht an das Modell.
+#[tokio::test]
+async fn hidden_model_cannot_become_a_file_or_an_attachment() {
+    let server = Server::start(EDIT).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let (kims, alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
+    let model = kim.upload(b"Halle").await;
+    give_model(&kims, "Halle.glb", model).await;
+
+    let others = [
+        Permission::ReadFiles,
+        Permission::WriteFiles,
+        Permission::DownloadFiles,
+        Permission::ReadChat,
+        Permission::WriteChat,
+    ];
+    server.allow(&others).await;
+    let own = alex.upload(b"eigenes").await;
+    // Dass es den Inhalt schon gibt, erfährt Alex nicht.
+    assert_eq!(alex.begin(model).await.json()["state"], "receiving");
+    let attachment = |content| Attachment {
+        name: FileName::new("Anhang.glb").unwrap(),
+        content,
+        voice: None,
+    };
+    let send = async |id: u128, contents: [FileContent; 2]| {
+        let attachments = contents.map(attachment);
+        let target = ChatTarget::Project(PROJECT);
+        let action = ChatMessage::create(target, "", &attachments).unwrap();
+        alexs
+            .change(ChatMessage::object(Id::from_u128(id)), action)
+            .await;
+        sent(&alexs).await;
+        alexs.store.refused().await.unwrap().len()
+    };
+    // Die Reihenfolge der Anhänge ist egal.
+    assert_eq!(send(201, [own, model]).await, 1);
+    assert_eq!(send(202, [model, own]).await, 2);
+    add_file(&alexs, COPY, "Trick.glb", model).await;
+    let refused = alexs.store.refused().await.unwrap();
+    let missing = refused
+        .iter()
+        .filter(|(_, reason)| *reason == Refusal::ContentMissing);
+    assert_eq!(missing.count(), 3);
+    assert_ne!(alex.download(COPY, "").await.status, 200);
+
+    // Mit dem Recht sieht Alex das Modell ohnehin und darf es verwenden.
+    server
+        .allow(&[&others[..], &[Permission::ReadProjects]].concat())
+        .await;
+    assert_eq!(send(203, [own, model]).await, refused.len());
+    assert_eq!(alex.begin(model).await.json()["state"], "complete");
+}
+
+#[tokio::test]
+async fn writing_projects_is_enough_to_upload_a_model() {
+    let server = Server::start(&[Permission::ReadProjects, Permission::EditProjects]).await;
+    let alex = Client::new(&server, ALEX).await;
+    let alexs = device(&server, ALEX).await;
+    let model = alex.upload(b"Halle").await;
+    give_model(&alexs, "Halle.glb", model).await;
+    assert_eq!(alexs.store.refused().await.unwrap().len(), 0);
+    assert_eq!(alex.model(PROJECT, model, "").await.body, b"Halle");
+}
+
+#[tokio::test]
+async fn cleanup_keeps_replaced_models() {
+    let server = Server::start(EDIT).await;
+    let kim = Client::new(&server, KIM).await;
+    let kims = device(&server, KIM).await;
+    let first = kim.upload(b"erstes Modell").await;
+    give_model(&kims, "Halle.glb", first).await;
+    let second = kim.upload(b"zweites Modell").await;
+    give_model(&kims, "Zelt.glb", second).await;
+    let later = SystemTime::now() + 2 * WEEK;
+    clean_files(&server.store, server.files(), later)
+        .await
+        .unwrap();
+    assert_eq!(kim.model(PROJECT, first, "").await.body, b"erstes Modell");
+    assert_eq!(kim.model(PROJECT, second, "").await.body, b"zweites Modell");
 }
 
 #[tokio::test]
@@ -1385,4 +1608,74 @@ async fn plugin_rights_apply_on_the_server() {
     let missing = Refusal::MissingPermission(Permission::DeletePlugins);
     assert_eq!(refusals(&alexs).await, [missing, missing]);
     assert_eq!(get_plugin(&alex, version, "").await.status, 200);
+}
+
+#[tokio::test]
+async fn seeing_a_file_is_enough_to_show_it() {
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nBildpunkte";
+    const ZIP: &[u8] = b"PK\x03\x04\x14\0\0\0Showfile";
+    const HTML: &[u8] = b"<script>1</script>";
+    let server = Server::start(&[Permission::ReadFiles]).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let kims = device(&server, KIM).await;
+    server.allow(&[Permission::ReadFiles]).await;
+    let first = kim.upload(ZIP).await;
+    add_file(&kims, PLAN, "Alles.zip", first).await;
+    share_plan(&server, true).await;
+
+    let text = "text/plain; charset=utf-8";
+    for (name, bytes, kind) in [
+        ("Foto.png", PNG, Some("image/png")),
+        ("Probe.webm", b"\x1a\x45\xdf\xa3Film", Some("video/webm")),
+        ("Ansage.mp3", b"ID3\x04\0Ton", Some("audio/mpeg")),
+        ("Plan.pdf", b"%PDF-1.7 Plan", Some("application/pdf")),
+        ("Patch.csv", b"Kanal;1", Some(text)),
+        // Direkt geöffnet wird daraus trotzdem keine Seite.
+        ("Seite.txt", HTML, Some(text)),
+        ("Alles.zip", ZIP, None),
+        ("Seite.html", HTML, None),
+        // Umbenennen hilft nicht.
+        ("Alles.png", ZIP, None),
+        ("Alles.mp4", ZIP, None),
+        ("Alles.txt", ZIP, None),
+    ] {
+        let content = kim.upload(bytes).await;
+        add_file(&kims, PLAN, name, content).await;
+        let reply = alex.show(PLAN, "").await;
+        let status = if kind.is_some() { 200 } else { 403 };
+        assert_eq!(reply.status, status, "{name}");
+        assert_eq!(alex.download(PLAN, "").await.status, 403, "{name}");
+        // Auch ein Teil verrät nichts.
+        let part = alex.show(PLAN, "Range: bytes=5-\r\n").await;
+        if status == 200 {
+            assert_eq!(reply.body, bytes, "{name}");
+            assert_eq!(part.body, &bytes[5..], "{name}");
+            assert_eq!(reply.header("content-type"), kind, "{name}");
+            let nosniff = reply.header("x-content-type-options");
+            assert_eq!(nosniff, Some("nosniff"), "{name}");
+        } else {
+            assert_eq!(part.status, 403, "{name}");
+        }
+    }
+
+    // Wer herunterladen darf, bekommt auch zum Ansehen alles.
+    server
+        .allow(&[Permission::ReadFiles, Permission::DownloadFiles])
+        .await;
+    let reply = alex.show(PLAN, "").await;
+    assert_eq!(reply.body, ZIP);
+    // Was die App nicht zeigt, soll auch der Browser nur speichern.
+    let disposition = reply.header("content-disposition").unwrap();
+    assert!(disposition.starts_with("attachment; "), "{disposition}");
+
+    // Wer die Datei nicht sieht, erfährt nichts von ihr.
+    let picture = kim.upload(PNG).await;
+    add_file(&kims, PLAN, "Foto.png", picture).await;
+    server.allow(&[Permission::DownloadFiles]).await;
+    assert_eq!(alex.show(PLAN, "").await.status, 404);
+    server.allow(&[Permission::ReadFiles]).await;
+    assert_eq!(alex.show(COPY, "").await.status, 404);
+    share_plan(&server, false).await;
+    assert_eq!(alex.show(PLAN, "").await.status, 404);
 }

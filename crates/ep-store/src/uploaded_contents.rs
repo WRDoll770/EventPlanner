@@ -4,17 +4,17 @@
 use std::collections::HashSet;
 
 use ep_core::{
-    ChangeContent, ChatMessage, ContentOrigin, FileContent, GdtfFile, Id, ObjectRef, Plugin,
-    WallTime, plugin_contents,
+    ChangeContent, ChatMessage, ContentOrigin, FileContent, GdtfFile, Id, ModelField, ObjectRef,
+    Plugin, Project, ProjectModel, WallTime, plugin_contents,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
     ContentHash, Store, StoreError,
     accounts::read_id,
-    encoding::{DELETE, id_blob, read_change},
+    encoding::{DELETE, SET_TEXT, id_blob, read_change},
     file_access::is_shared_with,
-    sync::{from_sql, read_key, to_sql},
+    sync::{from_sql, load_object, read_key, to_sql},
 };
 
 impl Store {
@@ -53,10 +53,29 @@ impl Store {
         content_origin(&mut *self.pool.begin().await?, account, content).await
     }
 
+    /// Das 3D-Modell eines Projekts mit dieser Prüfsumme, auch wenn es inzwischen ein
+    /// anderes gibt. `None`, wenn das Projekt nie so eines hatte oder gelöscht ist.
+    pub async fn project_model(
+        &self,
+        project: Id,
+        hash: ContentHash,
+    ) -> Result<Option<ProjectModel>, StoreError> {
+        let object = Project::object(project);
+        let found = load_object(&mut *self.pool.begin().await?, object).await?;
+        if Project::find(&found.history, project).is_none() {
+            return Ok(None);
+        }
+        let mut models = found
+            .history
+            .object_changes(object)
+            .filter_map(ProjectModel::of_change);
+        Ok(models.find(|model| model.content.hash == *hash.as_bytes()))
+    }
+
     /// Alle Inhalte, die nicht entfernt werden dürfen: jede Fassung jeder Datei
-    /// im Verlauf, jede Datei der GDTF-Ablage und der Plugins samt Bildern, auch
-    /// gelöschte, die Anhänge aller Nachrichten, die nicht gelöscht sind, und alles, was seit `cutoff` jemand
-    /// hochgeladen hat.
+    /// im Verlauf, jedes 3D-Modell, jede Datei der GDTF-Ablage und der Plugins samt
+    /// Bildern, auch gelöschte, die Anhänge aller Nachrichten, die nicht gelöscht
+    /// sind, und alles, was seit `cutoff` jemand hochgeladen hat.
     ///
     /// Was vorher hochgeladen und nie verwendet wurde, lässt sich danach auch
     /// nicht mehr verwenden. Wer noch etwas anderes in die
@@ -81,6 +100,7 @@ impl Store {
         let attached = attached_contents(&mut transaction, 0).await?;
         let gdtf = gdtf_contents(&mut transaction, 0).await?;
         let plugins = contents_of_plugins(&mut transaction, 0).await?;
+        let models = model_contents(&mut transaction, 0).await?;
         let uploaded = sqlx::query("SELECT * FROM uploaded_contents")
             .fetch_all(&mut *transaction)
             .await?;
@@ -93,6 +113,7 @@ impl Store {
             .chain(attached)
             .chain(gdtf)
             .chain(plugins)
+            .chain(models)
             .map(|content| ContentHash::from_bytes(content.hash))
             .collect();
         for row in &uploaded {
@@ -103,8 +124,8 @@ impl Store {
 }
 
 /// Die Inhalte, die eine Änderung verwendet: höchstens einer bei einer Datei, auch
-/// in der GDTF-Ablage, bei einer Nachricht im Chat alle Anhänge und bei einem Plugin
-/// alle Dateien oder Bilder.
+/// in der GDTF-Ablage, oder einem 3D-Modell, bei einer Nachricht im Chat alle Anhänge
+/// und bei einem Plugin alle Dateien oder Bilder.
 pub(crate) fn contents_of(change: &ChangeContent) -> Vec<FileContent> {
     let attached = ChatMessage::from_change(change)
         .into_iter()
@@ -114,9 +135,32 @@ pub(crate) fn contents_of(change: &ChangeContent) -> Vec<FileContent> {
     FileContent::of_change(change)
         .into_iter()
         .chain(gdtf)
+        .chain(ProjectModel::of_change(change).map(|model| model.content))
         .chain(attached)
         .chain(plugin_contents(change))
         .collect()
+}
+
+/// Die 3D-Modelle aller Projekte ab der Änderung nach `after`, auch ersetzte und
+/// entfernte. Sie lassen sich über den Verlauf zurückholen.
+pub(crate) async fn model_contents(
+    connection: &mut SqliteConnection,
+    after: i64,
+) -> Result<Vec<FileContent>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT * FROM changes
+         WHERE project = object AND number > ? AND field = ? AND action = ?",
+    )
+    .bind(after)
+    .bind(ModelField::Model.to_field().as_str())
+    .bind(SET_TEXT)
+    .fetch_all(connection)
+    .await?;
+    let mut contents = Vec::new();
+    for row in &rows {
+        contents.extend(contents_of(&read_change(row)?.content));
+    }
+    Ok(contents)
 }
 
 /// Die Anhänge aller Nachrichten im Chat, die nicht gelöscht sind, ab der Änderung
@@ -230,6 +274,19 @@ pub(crate) async fn content_origin(
         if is_shared_with(connection, file, account).await? {
             return Ok(ContentOrigin::Own);
         }
+    }
+    let model = sqlx::query(
+        "SELECT project FROM changes
+         WHERE project = object AND field = ?1 AND confirmed = 1
+             AND substr(value, 1, length(?2)) = ?2
+         LIMIT 1",
+    )
+    .bind(ModelField::Model.to_field().as_str())
+    .bind(format!("{content} "))
+    .fetch_optional(&mut *connection)
+    .await?;
+    if let Some(row) = model {
+        return Ok(ContentOrigin::Model(read_id(&row, "project")?));
     }
     Ok(if files.is_empty() {
         ContentOrigin::Unknown

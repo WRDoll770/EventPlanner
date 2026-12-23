@@ -271,6 +271,12 @@ pub fn PushSwitch() -> impl IntoView {
 
 type LocalFuture = std::pin::Pin<Box<dyn Future<Output = Result<Status, String>>>>;
 
+/// Läuft die Seite in einem eigenen Fenster, zum Beispiel vom Home-Bildschirm aus?
+pub fn is_installed() -> bool {
+    let query = window().match_media("(display-mode: standalone)");
+    query.is_ok_and(|query| query.is_some_and(|query| query.matches()))
+}
+
 /// Auf iPhone und iPad gibt es Benachrichtigungen nur für Seiten auf dem
 /// Home-Bildschirm.
 pub fn is_iphone_or_ipad() -> bool {
