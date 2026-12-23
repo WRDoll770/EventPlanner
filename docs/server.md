@@ -63,7 +63,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /api/server` | | alle | zeigt, ob der Server eingerichtet ist und ob es die Anmeldung über Keycloak gibt |
 | `POST /api/setup` | `code`, `name`, `password` | wer den Code hat | legt den lokalen Admin an, nur einmal |
 | `POST /api/session` | `name`, `password` | alle | meldet an und setzt das Cookie |
-| `GET /api/session` | | Angemeldete | zeigt Kennung, Name, Einzelrechte, ob die Person Admin ist und ob ihr Konto hier ein Passwort hat (`is_local`) und ob sie noch ein eigenes setzen muss (`needs_new_password`) |
+| `GET /api/session` | | Angemeldete | zeigt Kennung, Name, Einzelrechte, ob die Person Admin ist und ob ihr Konto hier ein Passwort hat (`is_local`) und ob sie noch ein eigenes setzen muss (`needs_new_password`). `projects` nennt je Projekt mit eigenen Rechten, ob sie dort Owner ist (`is_owner`) und was sie dort darf (`permissions`) |
 | `DELETE /api/session` | | alle | meldet dieses Gerät ab |
 | `POST /api/session/handover` | | Angemeldete | liefert einen Einmalcode (`code`), mit dem die Website ihre Anmeldung zum anderen Hauptserver mitnimmt |
 | `POST /api/session/handover/accept` | `code` | alle | löst ihn einmal und höchstens 60 Sekunden lang ein und setzt das Cookie derselben Sitzung |
@@ -77,6 +77,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `DELETE /api/accounts/<Kennung>` | | Admin | löscht ein Konto, aber nie das eigene oder das des lokalen Admins |
 | `GET /api/accounts/permission-log` | `?before=…` | Admin | zeigt, wer wann welches Recht geändert hat |
 | `PUT /api/accounts/password` | `name`, `new_password`, auf Wunsch `is_temporary` | Admin | setzt das Passwort eines anderen lokalen Kontos neu und meldet alle seine Geräte ab |
+| `/api/projects/<Kennung>/access` und darunter | siehe [Rechte in einem Projekt](#rechte-in-einem-projekt) | Owner des Projekts und Admins | verwaltet Owner, Rollen und Rechte in einem Projekt |
 | `GET /api/oidc/login` | | alle, im Browser | leitet zur Anmeldung bei Keycloak weiter |
 | `GET /api/oidc/callback` | kommen von Keycloak | alle, im Browser | meldet an, setzt das Cookie und leitet zur Startseite |
 | `GET /api/oidc/app-login` | `?port=…&state=…&challenge=…` | alle, im Browser | wie `login`, aber für die [Desktop-App](#desktop-app-und-keycloak): Danach geht der Browser mit einem Einmalcode zu `127.0.0.1` |
@@ -194,6 +195,28 @@ Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt 16 Rechte. 
 - **Eine Sperre** meldet alle Geräte des Kontos ab und trennt sie sofort. Rechte und Daten bleiben erhalten. Nach dem Entsperren muss sich die Person neu anmelden. Der lokale Admin lässt sich nicht sperren. App-Passwörter und Link für den Kalender gelten währenddessen auch nicht. Konten aus Keycloak sperrst du in Keycloak.
 - **Gelöschte Konten** werden überall abgemeldet und verlieren Anmeldung, Rechte, Dateifreigaben, App-Passwörter und den Kalender-Link. Ihre Einträge bleiben, im Verlauf und im Protokoll auch der Name. Der Name ist danach wieder frei. Was ein Gerät noch nicht abgeglichen hat, nimmt der Server nicht mehr an. Rückgängig machen lässt sich das nicht. Wer sich über Keycloak anmeldet, muss auch dort gelöscht oder gesperrt werden, sonst entsteht bei der nächsten Anmeldung wieder ein Konto ohne Rechte.
 - **Das Protokoll** zeigt die neuesten 100 Änderungen zuerst. Ältere kommen mit `?before=` und der kleinsten `number` der letzten Antwort. `changed_at` zählt Millisekunden seit 1970. Sperren stehen nicht darin.
+
+## Rechte in einem Projekt
+
+Die Seite „Zugriff“ in jedem Projekt nutzt diese Anfragen. Erlaubt sind sie Admins und den Ownern dieses Projekts, sonst antwortet der Server mit `403`. Alle Adressen beginnen mit `/api/projects/<Kennung>/access`:
+
+| Anfrage | Angaben | Wirkung |
+| --- | --- | --- |
+| `GET` | | zeigt Rollen und alle Konten mit Eintrag und geltenden Rechten |
+| `POST /roles` | `name` | legt eine Rolle ohne Rechte an und liefert ihre Kennung (`id`) |
+| `PUT /roles/<Rolle>` | `name` | benennt sie um |
+| `DELETE /roles/<Rolle>` | | löscht sie, wenn niemand sie hat |
+| `PUT /roles/<Rolle>/permission` | `permission`, `enabled` | schaltet ein Recht der Rolle |
+| `PUT /people/<Konto>/role` | `role`, auch `null` | gibt der Person eine Rolle. Mit `null` hat sie keine mehr, darf aber weiter dasselbe |
+| `PUT /people/<Konto>/permission` | `permission`, `enabled`, auch `null` | erlaubt oder verbietet ein einzelnes Recht. Mit `null` gilt wieder die Rolle |
+| `DELETE /people/<Konto>` | | löscht den Eintrag. Danach gelten die allgemeinen Rechte |
+| `PUT /people/<Konto>/owner` | `enabled` | ernennt oder entfernt einen Owner, **nur Admins** |
+
+- **Diese Rechte gibt es je Projekt:** `read_projects`, `edit_projects`, `read_files`, `view_all_files`, `write_files`, `download_files`, `read_chat`, `write_chat` und `resolve_conflicts`. Alle anderen gelten für den ganzen Server, und nur Admins vergeben sie.
+- **Ein Eintrag ersetzt die allgemeinen Rechte** in diesem Projekt. Die erste Änderung an einer Person ohne Eintrag übernimmt, was sie bis dahin durfte. Nimmt ein Admin ihr später ein allgemeines Recht, bleibt der Eintrag.
+- **Owner** wird, wer ein Projekt anlegt und „Projekte lesen“ hat. Projekte von vor diesem Update haben keinen, bis ein Admin jemanden ernennt. Am Zugriff der Konten ändert das Update nichts.
+- **Alles gilt sofort**, auch auf verbundenen Geräten. Wer ein Projekt nicht mehr lesen darf, verliert es beim nächsten Abgleich vom Gerät.
+- Änderungen stehen im Log des Servers, noch nicht im Protokoll auf der Website.
 
 ## Dateien hoch- und herunterladen
 

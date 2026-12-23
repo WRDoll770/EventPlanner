@@ -23,14 +23,15 @@ pub fn Website() -> impl IntoView {
     }
 }
 
-/// Es zählt jedes Projekt, das der PC bereitstellt. Sonst sähe die Person im eigenen Browser, was sie nicht sehen darf.
+/// Es zählt jedes Projekt, das der PC bereitstellt. Sonst sähe die Person im eigenen
+/// Browser, was sie nicht sehen darf.
 #[component]
 fn MissingRight() -> impl IntoView {
     let right = format!("„{}“", Permission::ReadProjects);
     view! {
         <p class="rights-hint">
             "Hier kann gerade niemand im Browser mitlesen. Dafür brauchst du in allen Projekten dieses PCs das Recht " {right}
-            ". Ein Admin kann es dir geben."
+            ". Ein Owner des Projekts oder ein Admin kann es dir geben."
         </p>
     }
 }
