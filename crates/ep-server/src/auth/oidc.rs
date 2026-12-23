@@ -139,6 +139,11 @@ impl Oidc {
             .then(|| Person::from_keycloak_login(account, role))
     }
 
+    /// Wo sich die Person anmeldet, ohne den Pfad des Realms.
+    pub fn address(&self) -> String {
+        self.config.issuer.url().origin().ascii_serialization()
+    }
+
     pub fn is_issuer(&self, issuer: &str) -> bool {
         issuer == self.config.issuer.as_str()
     }

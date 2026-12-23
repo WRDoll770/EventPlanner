@@ -146,10 +146,11 @@ Ein iPad, Handy oder Rechner ohne Desktop-App findet den PC nicht selbst, denn e
 
 1. **Einschalten:** Am PC schaltet es die Person unter „Temporärer Server“ einmal ein. Browser haben keinen Ausweis, darum ist es vorher aus. Die Einstellung bleibt nach einem Neustart.
 2. **Eintragen:** Dort steht dann eine Adresse wie `http://192.0.2.7:8482/proxy.pac`. Auf iPad und iPhone gehört sie in die Einstellungen des WLANs, unter „Proxy konfigurieren“ und „Automatisch“.
-3. **Verbinden:** Die Datei sagt dem Gerät, dass es nur für die Hauptserver den PC fragen soll. Es bittet ihn mit `CONNECT` um eine Leitung und verschlüsselt selbst bis zum Hauptserver.
+3. **Verbinden:** Die Datei sagt dem Gerät, dass es nur für die Hauptserver und ihren Anmeldedienst den PC fragen soll. Es bittet ihn mit `CONNECT` um eine Leitung und verschlüsselt selbst bis zum Ziel.
 
-- **Der PC öffnet nur Leitungen zu Hauptservern, die er selbst kennt**, und nur über HTTPS. Alles andere lehnt er ab, auch andere Ports.
-- **Jedes Gerät im Netz kann diesen Weg benutzen**, solange er eingeschaltet ist. Es kommt damit nur bis zur Anmeldung des Hauptservers. Erreicht der PC den Hauptserver nur über ein VPN, ist die Anmeldung damit auch für das lokale Netz erreichbar.
+- **Der PC öffnet nur Leitungen zu Hauptservern, die er selbst kennt, und zu ihrem Anmeldedienst**, und nur über HTTPS. Alles andere lehnt er ab, auch andere Ports.
+- **Den Anmeldedienst nennt der Hauptserver**, zum Beispiel Keycloak. Der PC fragt ihn alle 10 Sekunden danach. Eine geänderte Adresse gilt also ohne Neustart der App. Geräte merken sich die Proxy-Datei aber eine Weile. Geht das Anmelden nach einem Wechsel nicht, hilft es, das WLAN am Gerät kurz auszuschalten.
+- **Jedes Gerät im Netz kann diesen Weg benutzen**, solange er eingeschaltet ist. Es kommt damit nur bis zur Anmeldung des Hauptservers und zum Anmeldedienst. Erreicht der PC beide nur über ein VPN, sind sie damit auch für das lokale Netz erreichbar.
 - **Ohne den PC geht es direkt.** Antwortet er nicht, soll das Gerät den Hauptserver selbst versuchen, das steht so in der Datei. Solange der PC da ist, geht die Website über ihn, auch wenn das Gerät selbst Internet hat.
 - **Beenden** trennt auch alle Browser sofort. Am PC zählt jedes Gerät einmal, egal wie viele Leitungen es hat, und bekommt höchstens 32.
 
@@ -262,7 +263,7 @@ Die Zustimmung merkt sich `OnlineConsent` in `ep-core`, und nur die Brücke selb
 - Nimmt die Person an der Brücke einen Tempshare zurück, verbindet sich das Originalgerät neu. Laufende Downloads seiner anderen Tempshares stocken dabei kurz oder brechen ab.
 - Den Vorrang des Abgleichs kennt nur die Brücke. Was der Hauptserver oder ein Router im Netz warten lässt, kann sie nicht beeinflussen.
 - Browser kommen nur über den festgelegten PC zum Hauptserver, wenn er selbst Internet hat und das Gerät dafür [eingestellt](#browser-ohne-internet) ist. Bekommt der PC im Netz eine neue Adresse, muss man sie dort neu eintragen. Eine feste Adresse im Router verhindert das.
-- Die Anmeldung über Keycloak geht im Browser so nur, wenn das Gerät Keycloak selbst erreicht. Der PC reicht nur den Hauptserver weiter (#401). Wer schon angemeldet ist, merkt davon nichts.
+- Neu über Keycloak anmelden geht im Browser so nur, wenn Keycloak alles unter der Adresse ausliefert, die beim Hauptserver eingestellt ist, und nur über HTTPS. Leitet es zu einem weiteren Anbieter weiter, etwa zu einem Firmenkonto, muss das Gerät diesen selbst erreichen. Wer schon angemeldet ist, merkt davon nichts.
 - Wer am PC oder an der Brücke mitliest, sieht nicht den Inhalt, aber wann wie viel übertragen wird.
 - macOS fragt nach dem Zugriff auf das lokale Netz, sobald die App den PC zum ersten Mal sucht. Das ist jetzt schon vor dem ersten Ausfall.
 - Stürzt der Hauptserver ab oder reißt das Kabel, merkt es ein Gerät manchmal erst nach 50 Sekunden Stille. Die 30 Sekunden beginnen danach.

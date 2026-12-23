@@ -26,7 +26,7 @@ use ep_server::{AppUpdates, Copier, OidcSettings, SetupCode, backup::BackupStatu
 use ep_store::{FileLimits, FileStore, Store};
 use tokio::{net::TcpListener, runtime::Runtime};
 
-pub use provider::{browse, start_provider};
+pub use provider::{browse, browse_through, start_provider, start_provider_behind};
 
 pub struct TestServer {
     /// Zum Beispiel `http://127.0.0.1:12345`.
@@ -44,12 +44,23 @@ impl TestServer {
     /// Startet mit den Daten aus `folder`. Neue Daten sind noch nicht
     /// eingerichtet. Ohne `address` sucht das System einen freien Anschluss.
     pub async fn start(folder: &Path, address: Option<&str>) -> Self {
-        Self::launch(folder, address, None, None).await
+        Self::launch(folder, address, None, None, None).await
     }
 
     /// Startet mit der Anmeldung über den Anbieter unter `issuer`.
     pub async fn start_with_provider(folder: &Path, issuer: String) -> Self {
-        Self::launch(folder, None, Some(issuer), None).await
+        Self::launch(folder, None, Some(issuer), None, None).await
+    }
+
+    /// Wie [`Self::start_with_provider`], aber Browser erreichen den Server unter
+    /// `public`.
+    pub async fn start_with_provider_behind(
+        folder: &Path,
+        address: &str,
+        issuer: String,
+        public: String,
+    ) -> Self {
+        Self::launch(folder, Some(address), Some(issuer), None, Some(public)).await
     }
 
     /// Startet mit den Paketen der App aus `app_dir`.
@@ -59,7 +70,7 @@ impl TestServer {
         issuer: Option<String>,
         app_dir: &Path,
     ) -> Self {
-        Self::launch(folder, address, issuer, Some(app_dir.to_owned())).await
+        Self::launch(folder, address, issuer, Some(app_dir.to_owned()), None).await
     }
 
     async fn launch(
@@ -67,6 +78,7 @@ impl TestServer {
         address: Option<&str>,
         issuer: Option<String>,
         app_dir: Option<PathBuf>,
+        public: Option<String>,
     ) -> Self {
         let runtime = Runtime::new().unwrap();
         let address = address.map_or("127.0.0.1:0", |address| {
@@ -78,6 +90,7 @@ impl TestServer {
             address.to_owned(),
             issuer,
             app_dir,
+            public,
             Arc::clone(&file_bytes),
         ));
         let (address, code) = running.await.unwrap();
@@ -111,6 +124,7 @@ async fn run(
     address: String,
     issuer: Option<String>,
     app_dir: Option<PathBuf>,
+    public: Option<String>,
     file_bytes: Arc<AtomicU64>,
 ) -> (String, String) {
     let listener = TcpListener::bind(address).await.unwrap();
@@ -121,7 +135,8 @@ async fn run(
         max_total: u64::MAX,
     };
     let files = FileStore::open(folder.join("files"), limits).unwrap();
-    let login = issuer.map(|issuer| provider::login_config(issuer, &address));
+    let public = public.as_ref().unwrap_or(&address);
+    let login = issuer.map(|issuer| provider::login_config(issuer, public));
     let oidc = OidcSettings::open(store.clone(), &folder, login)
         .await
         .unwrap();
