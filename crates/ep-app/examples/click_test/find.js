@@ -10,6 +10,9 @@ for (const [command, args] of [
   ["plugin:webview|create_webview_window", { options: { label: "zwei", url: "index.html" } }],
   ["plugin:event|emit", { event: "x", payload: null }],
   ["plugin:app|version", {}],
+  // Dateien wählt nur die App selbst aus, und einen Ort nimmt sie nicht an.
+  ["plugin:dialog|open", { options: { multiple: true } }],
+  ["plugin:dialog|save", { options: {} }],
 ]) {
   let answer;
   try {

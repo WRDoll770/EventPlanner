@@ -210,7 +210,7 @@ Die Links stehen lesbar in der Datenbank und damit in jedem Backup, Passwörter 
 
 ## Tempshare
 
-Ein [Tempshare](ARCHITEKTUR.md#tempshare) gibt Dateien kurz weiter, auch an Leute ohne Konto. Die Datei bleibt auf dem Gerät des Absenders. Der Server reicht sie nur durch und speichert weder Inhalt noch Name oder Link. Auf der Website geht das unter „Kurz teilen“, solange die Seite offen bleibt. In der Desktop-App fehlt es noch (#191).
+Ein [Tempshare](ARCHITEKTUR.md#tempshare) gibt Dateien kurz weiter, auch an Leute ohne Konto. Die Datei bleibt auf dem Gerät des Absenders. Der Server reicht sie nur durch und speichert weder Inhalt noch Name oder Link. Auf der Website geht das unter „Kurz teilen“, solange die Seite offen bleibt. Die Desktop-App teilt auch mit geschlossenem Fenster weiter.
 
 Es gibt zwei Codes: „Über das Internet“ und „Hier im Netz“. Für den zweiten braucht der Server eine [Adresse im lokalen Netz](#adresse-im-lokalen-netz).
 

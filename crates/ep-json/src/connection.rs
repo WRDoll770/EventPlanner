@@ -29,6 +29,8 @@ pub enum Place {
         id: String,
         name: String,
         is_admin: bool,
+        /// Hat die Person das Recht „Kurz teilen“?
+        may_share: bool,
         link: Link,
         /// Woran der Abgleich scheitert, falls die Person davon wissen muss.
         problem: Option<String>,

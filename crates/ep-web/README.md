@@ -48,7 +48,7 @@ npm test
 - `ep-web-store` speichert die Änderungen im Browser. Es kennt Leptos nicht.
 - `src/access.rs` zeigt Einrichtung und Anmeldung, `src/session.rs` weiß, wer angemeldet und ob der Server erreichbar ist.
 - `src/sync.rs` gleicht mit dem Hauptserver ab, `src/refused.rs` zeigt, was er abgelehnt hat.
-- `src/temp_share/` teilt Dateien kurz, siehe [Tempshare](../../docs/server.md#tempshare). `shares.rs` kennt den Stand ohne Netz und Uhr, `connection.rs` liest dem Server die Dateien vor. Der QR-Code entsteht im Browser. Welche Adresse in welchem der beiden Codes steht, entscheidet `place.rs`.
+- `src/temp_share/` teilt Dateien kurz, siehe [Tempshare](../../docs/server.md#tempshare). Den Stand führt `ep-sync` ohne Netz und Uhr, `connection.rs` liest dem Server die Dateien vor. In der Desktop-App macht das die App, und `desktop.rs` zeigt nur ihren Stand. Der QR-Code entsteht im Browser. Welche Adresse in welchem der beiden Codes steht, entscheidet `place.rs`.
 - `src/backup_hint.rs` warnt Admins, wenn es keine guten Backups des Servers gibt.
 - `src/state.rs` hält den gemeinsamen Zustand, die übrigen Dateien sind Seiten und Fenster.
 - `src/chat.rs` weiß, was im Chat neu und was stumm ist, `src/chat_page.rs` zeigt ihn, `src/notification.rs` benachrichtigt über den Browser.
