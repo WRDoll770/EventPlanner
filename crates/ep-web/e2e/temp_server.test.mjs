@@ -32,12 +32,12 @@ async function storedProjects(open, names) {
 
 /**
  * Öffnet die Seite so wie im Fenster der App. `change` ändert, was die App meldet:
- * `link`, `is_admin`, `permissions`, `state`, `devices`, `addresses`, `browsers` und `bridge`. `calls` sind die Aufrufe der Seite.
+ * `link`, `is_admin`, `permissions`, `state`, `devices`, `addresses`, `browsers`, `bridge` und `carried`. `calls` sind die Aufrufe der Seite.
  */
 async function openApp(anotherBrowser, { entries = [], ...start }) {
   const app = await anotherBrowser();
   await app.context.addInitScript(({ entries, start, KIM, PC }) => {
-    const now = { version: 1, link: "online", is_admin: false, permissions: ["read_projects"], state: "unused", devices: [], addresses: [], browsers: [], bridge: "unused", ...start };
+    const now = { version: 1, link: "online", is_admin: false, permissions: ["read_projects"], state: "unused", devices: [], addresses: [], browsers: [], bridge: "unused", carried: { shares: [], bytes: 0 }, ...start };
     const calls = [];
     const server = { devices: [], chosen: null };
     let waiting = [];
@@ -50,8 +50,8 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
     const commands = {
       overview: async ({ seen }) => {
         if (seen === now.version) await new Promise((go) => waiting.push(go));
-        const { version, link, is_admin, state, devices, addresses, browsers, bridge, permissions } = now;
-        const temp_server = { state, devices, website: { addresses, browsers }, bridge };
+        const { version, link, is_admin, state, devices, addresses, browsers, bridge, carried, permissions } = now;
+        const temp_server = { state, devices, website: { addresses, browsers }, bridge, carried };
         const signed_in = { server: "https://planer.example.com", servers: [], is_provisional: false, on_second: [], id: KIM, name: "Kim", is_admin, permissions, link, problem: null, temp_server };
         return { version, data: 0, place: { signed_in } };
       },
@@ -84,6 +84,12 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
         const isPc = now.bridge === "closed" || now.bridge.serving;
         const [yes, no] = isPc ? ["unused", "closed"] : ["waiting", "declined"];
         change({ bridge: allowed ? yes : no });
+        return null;
+      },
+      allow_share: async ({ device, share, allowed }) => {
+        if (window.fails) throw window.fails;
+        const answered = (one) => (one.device === device && one.id === share ? { ...one, allowed } : one);
+        change({ carried: { ...now.carried, shares: now.carried.shares.map(answered) } });
         return null;
       },
       ask_temp_server: async () => {
@@ -281,6 +287,41 @@ scenario("Wer Internet hat, wird gefragt und kann das Weiterleiten beenden", asy
   await assertFitsPhone(page);
   await button(page, "Weiterleiten erlauben").click();
   await page.getByText("muss noch jemand dieses Gerät hereinlassen").waitFor();
+}, { viewport: { width: 360, height: 740 } });
+
+scenario("Über jeden Tempshare, der das eigene Internet nutzt, entscheidet die Person einzeln", async ({ anotherBrowser }) => {
+  const film = { device: "d".repeat(32), id: "1".repeat(32), name: "Zoe", files: 1, size: 5_000_000_000, allowed: null };
+  const plans = { ...film, id: "2".repeat(32), files: 3, size: 2_000_000 };
+  const page = await openApp(anotherBrowser, { bridge: "active", carried: { shares: [film], bytes: 0 } });
+  const asks = (text) => page.getByRole("alert").filter({ hasText: text });
+  await asks("Zoe möchte 1 Datei mit zusammen 5,0 GB über dein Internet teilen.").waitFor();
+  await asks("So viel Datenvolumen verbraucht jeder, der alles lädt.").waitFor();
+  await assertFitsPhone(page);
+
+  await page.evaluate(() => { window.fails = "Du bist nicht angemeldet."; });
+  await button(page, "Teilen erlauben").click();
+  await page.getByText("Nicht geändert. Du bist nicht angemeldet.").waitFor();
+  await page.evaluate(() => { window.fails = null; });
+  await button(page, "Teilen erlauben").click();
+  await asks("5,0 GB").waitFor({ state: "detached" });
+
+  // Die nächste Anfrage braucht eine eigene Antwort.
+  await change(page, { carried: { shares: [{ ...film, allowed: true }, plans], bytes: 7_500_000_000 } });
+  await asks("Zoe möchte 3 Dateien mit zusammen 2,0 MB").waitFor();
+  await page.getByText("Andere Geräte dürfen dein Internet mitbenutzen.").click();
+  await page.getByText("Für geteilte Dateien bisher übertragen: 7,5 GB").waitFor();
+  await assertFitsPhone(page);
+  await button(page, "Ablehnen").click();
+  await asks("3 Dateien").waitFor({ state: "detached" });
+  assert.equal(await button(page, "Teilen beenden").count(), 1);
+
+  // Dieselbe Kennung mit mehr Daten ist eine neue Frage.
+  await change(page, { carried: { shares: [{ ...film, size: 9_000_000_000 }], bytes: 7_500_000_000 } });
+  await asks("9,0 GB").waitFor();
+  await button(page, "Teilen erlauben").click();
+  await page.getByText("1 Datei, 9,0 GB").waitFor();
+  await button(page, "Teilen beenden").click();
+  await page.getByText("Darüber werden gerade geteilt:").waitFor({ state: "detached" });
 }, { viewport: { width: 360, height: 740 } });
 
 scenario("Die Anzeige sagt, über wen man den Hauptserver erreicht", async ({ anotherBrowser }) => {

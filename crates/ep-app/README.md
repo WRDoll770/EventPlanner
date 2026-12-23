@@ -18,7 +18,7 @@ Wiki-Seiten und Material, das auf keiner übernommenen Packliste steht, bleiben 
 Unter „Kurz teilen“ gibst du Dateien per QR-Code weiter, solange du an einem Server angemeldet bist und das Recht dazu hast. Die App liest sie direkt von der Festplatte. Änderst du eine Datei danach, lässt sie sich nicht mehr laden, bis du sie neu auswählst.
 
 - **Im selben Netz:** Steht dort kein Server, schickt die App die Dateien direkt. Fragt die Firewall danach, erlaube ihr eingehende Verbindungen.
-- **Ohne Internet:** Springt der [temporäre Server](../../docs/TEMPORAERER-SERVER.md#dateien-kurz-teilen) ein, läuft das Teilen über ihn. Mit Internet stehen beide Codes da.
+- **Ohne Internet:** Springt der [temporäre Server](../../docs/TEMPORAERER-SERVER.md#dateien-kurz-teilen) ein, läuft das Teilen über ihn. Mit Internet stehen beide Codes da. Hat nur ein anderes Gerät Internet, geht es [darüber auch online](../../docs/TEMPORAERER-SERVER.md#über-die-brücke-online-teilen), wenn dort jemand zustimmt.
 - **Fenster schließen:** Die App fragt nach und teilt auf Wunsch im Hintergrund weiter. Unter macOS und Windows zeigt das ein Symbol neben der Uhr, unter Linux bleibt das Fenster klein in der Leiste. Ist die Zeit um, beendet sich die App von selbst.
 - **Netz weg:** Die App verbindet sich von selbst neu, und die Links gelten weiter. Downloads gehen weiter, wenn sie nach höchstens 60 Sekunden zurück ist.
 - **Ruhezustand:** Solange jemand lädt, schläft der Rechner nicht von selbst ein. Klappst du ihn zu, kann er trotzdem einschlafen.
@@ -82,7 +82,7 @@ scripts/test-app-update.sh
 - `src/guest_shares.rs` nimmt am temporären Server an, was andere Geräte teilen, und gibt es über denselben Zugang weiter, siehe [Dateien kurz teilen](../../docs/TEMPORAERER-SERVER.md#dateien-kurz-teilen).
 - `src/temp_server.rs` springt ohne Hauptserver ein oder sucht den PC, der das tut. `src/local_network.rs` ist die Suche dafür.
 - `src/temp_server/gateway.rs` reicht am festgelegten PC andere Geräte zum Hauptserver weiter, solange er selbst Internet hat. `src/detour.rs` legt auf dem Gerät auch alles außer dem Abgleich auf diesen Weg, siehe [Wenn der PC selbst Internet hat](../../docs/TEMPORAERER-SERVER.md#wenn-der-pc-selbst-internet-hat).
-- `src/bridge.rs` bringt Geräte ohne Internet über ein anderes zum Hauptserver, siehe [Temporärer Server](../../docs/TEMPORAERER-SERVER.md#über-ein-anderes-gerät-zum-hauptserver).
+- `src/bridge.rs` bringt Geräte ohne Internet über ein anderes zum Hauptserver, siehe [Temporärer Server](../../docs/TEMPORAERER-SERVER.md#über-ein-anderes-gerät-zum-hauptserver). `src/traffic.rs` lässt dabei den Abgleich vor geteilten Dateien durch und zählt deren Bytes.
 - `src/lan_website.rs` gibt als temporärer Server die Website an Browser im lokalen Netz und lässt sie erst nach einer Entscheidung am PC mitlesen. `src/lan_projects.rs` bestimmt, was sie sehen.
 - `src/saved.rs` merkt sich Server und Anmeldung.
 - `src/notification.rs` zeigt Benachrichtigungen des Betriebssystems und meldet, ob jemand sie anklickt. Unter Windows und macOS erscheinen sie nur in der installierten App unter ihrem Namen.

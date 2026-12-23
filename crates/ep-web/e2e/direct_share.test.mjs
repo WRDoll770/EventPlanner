@@ -39,6 +39,12 @@ async function openApp(anotherBrowser, server, link = "online") {
         return structuredClone(now);
       },
       request: () => ({ status: 500, body: null }),
+      offer_online: ({ link }) => {
+        if (window.fails) throw window.fails;
+        const list = now.shares.list.map((one) => (one.link === link ? { ...one, online: "asked" } : one));
+        window.change({ shares: { list } });
+        return null;
+      },
     };
     const invoke = async (command, args) => {
       if (!commands[command]) throw `${command} fehlt`;
@@ -191,3 +197,46 @@ scenario("Ist dieser Rechner der temporäre Server, zeigt er seinen eigenen Code
   await shows(page, CABLE.server);
   await hides(page, "https://planer.local");
 });
+
+scenario("Ohne eigenes Internet geht es über ein anderes Gerät, wenn dort jemand zustimmt", async ({ anotherBrowser }) => {
+  const page = await openApp(anotherBrowser, INTERNET, "offline");
+  const answered = (online, status = waiting) => {
+    const { shares: { list: [share] } } = film(status, until());
+    return { shares: { list: [{ ...share, online }] } };
+  };
+  await change(page, { is_connected: false, is_broken: true, ...connected(PC), ...film(waiting, until()), online_through: "Alex" });
+  await page.getByText("Alex muss vorher zustimmen.").waitFor();
+  await hides(page, INTERNET);
+  await shows(page, PC);
+  await assertFitsPhone(page);
+
+  const offer = page.getByRole("button", { name: "Online anbieten" });
+  await page.evaluate(() => { window.fails = "Die Verbindung ist weg."; });
+  await offer.click();
+  await page.getByText("Nicht gefragt. Die Verbindung ist weg.").waitFor();
+  await page.evaluate(() => { window.fails = null; });
+  await offer.click();
+  await page.getByText("Am Gerät von Alex muss noch jemand zustimmen.").waitFor();
+
+  await change(page, answered("declined"));
+  await page.getByText("Am Gerät von Alex hat jemand abgelehnt.").waitFor();
+  await assertFitsPhone(page);
+  await page.getByRole("button", { name: "Noch einmal fragen" }).click();
+  await page.getByText("Am Gerät von Alex muss noch jemand zustimmen.").waitFor();
+
+  await change(page, { is_connected: true, is_broken: false, is_detour: true, ...answered("allowed", until()) });
+  await shows(page, INTERNET);
+  await page.getByText("Die Dateien laufen über das Gerät von Alex.").waitFor();
+  await shows(page, PC);
+  await assertFitsPhone(page);
+
+  // Was dort niemand erlaubt hat, kennt der Hauptserver nicht.
+  await change(page, film(waiting, until()));
+  await offer.waitFor();
+  await hides(page, INTERNET);
+
+  // Mit eigenem Internet braucht es niemanden mehr.
+  await change(page, { is_detour: false, online_through: null, ...film(until(), until()) });
+  await shows(page, INTERNET);
+  assert.equal(await page.getByText("über das Gerät von Alex").count(), 0);
+}, { viewport: { width: 360, height: 740 } });
