@@ -16,7 +16,7 @@ use crate::{
     markdown::Markdown,
     media::{outgoing_summary, summary},
     notification::{Permission, is_page_in_use},
-    push::{PushSwitch, is_iphone_or_ipad},
+    push::{PushSwitch, is_installed, is_iphone_or_ipad},
     rights::{RightsHint, may},
     route::Route,
     session::{Connection, use_session},
@@ -216,14 +216,23 @@ fn NotificationHint() -> impl IntoView {
                 .into_any();
             }
             Permission::Granted => {
+                // Dort hält das Gerät die Seite an, sobald sie nicht mehr zu sehen ist.
+                let text = if is_iphone_or_ipad() {
+                    "Auf iPhone und iPad kommt nur dann etwas an, wenn „Bei geschlossener Website“ \
+                     eingeschaltet ist."
+                } else {
+                    "Benachrichtigungen sind auf diesem Gerät an, solange der Event Planner geöffnet \
+                     ist."
+                };
                 return view! {
-                    <p class="soft">
-                        "Benachrichtigungen sind auf diesem Gerät an, solange der Event Planner geöffnet "
-                        "ist."
-                    </p>
+                    <p class="soft">{text}</p>
                     <PushSwitch />
                 }
                 .into_any();
+            }
+            Permission::Denied if is_iphone_or_ipad() => {
+                "Dieses Gerät blockiert Benachrichtigungen für den Event Planner. Ändern kannst du \
+                 das in den Einstellungen des Geräts unter „Mitteilungen“."
             }
             Permission::Denied => {
                 "Dieser Browser blockiert Benachrichtigungen für den Event Planner. Ändern kannst \
@@ -232,10 +241,15 @@ fn NotificationHint() -> impl IntoView {
             Permission::NeedsHttps => {
                 "Benachrichtigungen erlaubt der Browser nur über HTTPS. Neues zeigt das Menü."
             }
+            Permission::Unsupported if is_iphone_or_ipad() && is_installed() => {
+                "Benachrichtigungen gibt es auf iPhone und iPad erst ab Version 16.4 des Systems. \
+                 Neues zeigt das Menü."
+            }
             Permission::Unsupported if is_iphone_or_ipad() => {
                 "Auf iPhone und iPad gibt es Benachrichtigungen nur, wenn der Event Planner auf dem \
                  Home-Bildschirm liegt. Tippe im Browser auf „Teilen“ und dann auf „Zum \
-                 Home-Bildschirm“. Öffne ihn danach von dort und melde dich an."
+                 Home-Bildschirm“. Öffne ihn danach von dort und melde dich an. Gibt es dort schon ein \
+                 Symbol, das nur den Browser öffnet, lösch es vorher."
             }
             Permission::Unsupported => {
                 "Dieser Browser bietet hier keine Benachrichtigungen an. Neues zeigt das Menü."
