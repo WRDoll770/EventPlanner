@@ -3,6 +3,7 @@
 //! Der Server spricht unverschlüsseltes HTTP. Für HTTPS sorgt vorerst ein
 //! vorgeschalteter Proxy, siehe `docs/server.md`.
 
+mod app_updates;
 mod auth;
 pub mod backup;
 mod caldav;
@@ -24,6 +25,7 @@ mod update;
 mod version;
 mod website;
 
+pub use app_updates::{AppUpdates, AppUpdatesError};
 pub use auth::{OidcSettings, SetupCode, watch_oidc_logins};
 pub use config::{
     BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, ConfigError, DATA_DIR, OidcConfig, listen_address,

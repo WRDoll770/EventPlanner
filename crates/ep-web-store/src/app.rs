@@ -8,8 +8,8 @@ use ep_json::{
     decode_decision, encode_decision,
 };
 pub use ep_json::{
-    BridgeState, DeviceDecision, LanWebsite, Link, LocalBrowser, LocalDevice, LocalDeviceState,
-    Overview, Place, ServerAnswer, ServerRequest, TempServer, TempServerState,
+    AvailableUpdate, BridgeState, DeviceDecision, LanWebsite, Link, LocalBrowser, LocalDevice,
+    LocalDeviceState, Overview, Place, ServerAnswer, ServerRequest, TempServer, TempServerState,
 };
 use ep_sync::temp_share::{self, ChosenFiles, ShareOverview, millis};
 use js_sys::{ArrayBuffer, Function, JSON, Object, Promise, Reflect, Uint8Array};
@@ -64,6 +64,16 @@ pub async fn show_notification(title: &str, text: &str) -> Result<bool, StoreErr
     call("show_notification", json!({ "title": title, "text": text })).await
 }
 
+/// Ein neuerer Stand der App auf dem Server.
+pub async fn find_update() -> Result<Option<AvailableUpdate>, StoreError> {
+    call("find_update", json!({})).await
+}
+
+/// Lädt und installiert das neueste Update. Klappt es, startet die App neu.
+pub async fn install_update() -> Result<(), StoreError> {
+    call("install_update", json!({})).await
+}
+
 /// Schickt rohe Bytes an den Server.
 pub async fn send_bytes(path: &str, bytes: &Uint8Array) -> Result<ServerAnswer, StoreError> {
     // Der Körper der Anfrage sind die Bytes, darum steht der Pfad daneben.
@@ -107,10 +117,15 @@ pub async fn save_attachment(message: Id, number: usize, name: &str) -> Result<S
 
 /// Speichert eine Datei aus einem Projekt im Ordner für Downloads und liefert ihren
 /// Namen dort.
-pub async fn save_file(file: ObjectRef, name: &str) -> Result<String, StoreError> {
+pub async fn save_file(
+    file: ObjectRef,
+    version: Option<Id>,
+    name: &str,
+) -> Result<String, StoreError> {
     let arguments = json!({
         "project": file.project.to_string(),
         "entry": file.object.to_string(),
+        "version": version.map(|version| version.to_string()),
         "name": name,
     });
     call("save_file", arguments).await
