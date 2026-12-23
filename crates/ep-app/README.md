@@ -32,6 +32,8 @@ Der Player in der Oberfläche holt sich nur die Teile einer Datei, die er gerade
 
 Welche Formate laufen, hängt vom System ab. Unter Linux brauchen MP4-Videos meist das Paket `gstreamer1.0-libav`.
 
+In der Dateiliste zeigt die App von Videos ein kleines Bild, auch dafür lädt sie nur den Anfang. Damit die Oberfläche das Bild behalten darf, nennt die Antwort der App sie als erlaubte Seite (`Access-Control-Allow-Origin`). Für jede andere Seite fehlt die Angabe, auch für `trunk serve` beim Entwickeln. Dort steht dann nur die Endung.
+
 ## Fertige Pakete
 
 GitHub baut sie nach jeder Änderung an `main`, für Linux und Windows auch bei jedem Pull Request. Sie hängen 14 Tage lang unten auf der Seite des jeweiligen Laufs unter [Desktop-App](https://github.com/WRDoll770/EventPlanner/actions/workflows/desktop.yml). Zum Herunterladen musst du bei GitHub angemeldet sein.
