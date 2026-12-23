@@ -71,6 +71,7 @@ mod temp_server;
 mod temp_share;
 mod text_format;
 mod theme;
+mod thumbnail;
 mod timeline;
 mod transfer;
 mod unit_dialog;
