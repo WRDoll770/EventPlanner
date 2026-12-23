@@ -108,7 +108,7 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
       // Nimmt jede Datei sofort ganz an.
       send_bytes: async () => ({ status: 200, body: JSON.stringify({ state: "complete" }) }),
       attachment: async () => new Uint8Array(window.picture).buffer,
-      write: async () => ({ entries, decisions: [], device: PC, author: KIM, may_resolve: false, names: {}, absent: {}, done: true }),
+      write: async () => ({ entries, decisions: [], device: PC, author: KIM, may_resolve: false, resolves_in: {}, names: {}, absent: {}, done: true }),
       ask_temp_server: async () => {
         change({ state: "waiting" });
         return null;
@@ -404,6 +404,8 @@ scenario("Über ein anderes Gerät lädt ein Bild im Chat erst nach einem Klick"
   const permissions = ["read_projects", "read_chat", "download_files"];
   const page = await openApp(anotherBrowser, { entries, permissions, link: "offline", state: "connected", bridge: { through: "Alex" }, file_limit: 10_000_000 });
   await page.evaluate((picture) => { window.picture = picture; }, [...photo.buffer]);
+  // Ohne Adresse der App gäbe es keinen Player. Hier spielt niemand etwas ab.
+  await page.evaluate(() => { window.EP_MEDIA = "http://127.0.0.1:1/media/"; });
   await openProject(page, "Sommerfest");
   await page.getByRole("navigation", { name: "Bereiche des Projekts" }).getByRole("link", { name: "Chat" }).click();
   const load = button(page, "Bild laden: Bühne.png");
