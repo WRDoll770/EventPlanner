@@ -36,7 +36,7 @@ use crate::{
 use oidc::{app_login, settings};
 use token::{SessionToken, hash_from_request, removal_cookie};
 
-pub use accounts::{Admin, read_id};
+pub use accounts::{Admin, people, read_id};
 pub use app_password::CalendarLogin;
 pub use oidc::{CopyError, OidcSettings, watch_oidc_logins};
 pub use password::Password;
@@ -58,8 +58,8 @@ pub fn endpoints() -> Vec<Endpoint> {
         Endpoint::new(Method::GET, "/api/server", describe_server),
         Endpoint::new(Method::POST, "/api/setup", complete_setup),
         Endpoint::new(Method::GET, "/api/session", show_session),
-        Endpoint::new(Method::POST, "/api/session", sign_in),
-        Endpoint::new(Method::DELETE, "/api/session", sign_out),
+        Endpoint::new(Method::POST, "/api/session", sign_in).also_while_standing_in(),
+        Endpoint::new(Method::DELETE, "/api/session", sign_out).also_while_standing_in(),
         Endpoint::new(Method::PUT, "/api/password", change_password),
         Endpoint::new(Method::GET, "/api/people", accounts::list_names),
         Endpoint::new(Method::POST, "/api/accounts", create_account),
@@ -70,7 +70,9 @@ pub fn endpoints() -> Vec<Endpoint> {
             "/api/accounts/permission",
             accounts::change_permission,
         ),
-        Endpoint::new(Method::PUT, "/api/accounts/blocked", accounts::set_blocked),
+        // Nur sperren, das Entsperren lehnt die Funktion selbst ab (E9).
+        Endpoint::new(Method::PUT, "/api/accounts/blocked", accounts::set_blocked)
+            .also_while_standing_in(),
         Endpoint::new(
             Method::GET,
             "/api/accounts/permission-log",
@@ -80,7 +82,8 @@ pub fn endpoints() -> Vec<Endpoint> {
         Endpoint::new(Method::GET, "/api/oidc/login", oidc::start),
         Endpoint::new(Method::GET, OIDC_CALLBACK_PATH, oidc::finish),
         Endpoint::new(Method::GET, "/api/oidc/app-login", app_login::start),
-        Endpoint::new(Method::POST, "/api/oidc/app-session", app_login::redeem),
+        Endpoint::new(Method::POST, "/api/oidc/app-session", app_login::redeem)
+            .also_while_standing_in(),
         Endpoint::new(Method::GET, "/api/oidc/settings", settings::show),
         Endpoint::new(Method::PUT, "/api/oidc/settings", settings::save),
         Endpoint::new(
@@ -92,7 +95,8 @@ pub fn endpoints() -> Vec<Endpoint> {
             Method::GET,
             "/api/oidc/settings/test-login",
             settings::start_trial,
-        ),
+        )
+        .only_on_first(),
         Endpoint::new(
             Method::POST,
             "/api/oidc/settings/activate",

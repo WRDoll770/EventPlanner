@@ -9,10 +9,12 @@ pub mod files;
 pub mod local_address;
 pub mod login_service;
 pub mod shares;
+pub mod temp_server;
 
 use std::collections::BTreeMap;
 
 use ep_core::{Id, Permission};
+use ep_version::Version;
 use ep_web_store::{
     Absence, StoreError,
     app::{self, ServerAnswer, ServerRequest},
@@ -75,6 +77,15 @@ pub async fn server_info() -> Result<ServerInfo, ApiError> {
         }),
         _ => Err(ApiError::Unreachable),
     }
+}
+
+/// Welcher Stand des Servers läuft. Das sagt er nur Angemeldeten.
+pub async fn version() -> Result<Version, ApiError> {
+    let answer = send("GET", "api/version", &[]).await?;
+    Ok(Version {
+        number: text(&answer, "version").ok_or(ApiError::Unreachable)?,
+        commit: text(&answer, "commit"),
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

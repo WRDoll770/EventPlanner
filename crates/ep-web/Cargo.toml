@@ -1,7 +1,7 @@
 [package]
 name = "ep-web"
 description = "Oberfläche des Event Planners im Browser"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -15,6 +15,7 @@ ep-calendar = { path = "../ep-calendar" }
 ep-core = { path = "../ep-core" }
 ep-planner = { path = "../ep-planner" }
 ep-sync = { path = "../ep-sync" }
+ep-version = { path = "../ep-version" }
 ep-web-store = { path = "../ep-web-store" }
 # Prüfsummen beim Hochladen. Dieselbe Bibliothek und Einstellung wie in `ep-core`.
 blake3 = { version = "1.8.9", default-features = false, features = ["pure"] }

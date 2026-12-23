@@ -1,9 +1,14 @@
-//! Die Serverlisten eines Hauptservers.
+//! Die Serverlisten. Hauptserver und Geräte speichern sie gleich.
 
 use ep_core::{MainServer, PublicKey, ServerList, Signature, SignedServerList, Term};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
-use crate::{Store, StoreError, accounts::read_setup, sync::read_key};
+use crate::{
+    Store, StoreError,
+    accounts::read_setup,
+    server_copy::read_revision,
+    sync::{last_number, read_key},
+};
 
 impl Store {
     /// Die geltende Serverliste. `None`, solange dieser Server keinen zweiten
@@ -37,16 +42,36 @@ impl Store {
         lists: &[SignedServerList],
     ) -> Result<bool, StoreError> {
         let mut transaction = self.write().await?;
-        let row = sqlx::query(
-            "SELECT * FROM server_lists ORDER BY promotions DESC, revision DESC LIMIT 1",
-        )
-        .fetch_optional(&mut *transaction)
-        .await?;
-        let current = row.as_ref().map(read_list).transpose()?;
-        if current.map(|signed| signed.list.term()) != known {
+        if newest_term(&mut transaction).await? != known {
             return Ok(false);
         }
         insert_lists(&mut transaction, lists).await?;
+        transaction.commit().await?;
+        Ok(true)
+    }
+
+    /// Übergibt die Rolle von Server 1 mit der Liste `new`, die auf `known`
+    /// aufbaut.
+    ///
+    /// Server 2 muss alles haben: die Bestätigungen bis `stored` und die Konten mit
+    /// dem Stand `rows`. Ist hier etwas dazugekommen, passiert nichts und es kommt
+    /// `false`. Nach dem Wechsel nimmt [`Store::accept`] mit der alten Nummer
+    /// nichts mehr an. Dazwischen kann nichts verloren gehen.
+    pub async fn hand_over(
+        &self,
+        known: Term,
+        stored: u64,
+        rows: i64,
+        new: &SignedServerList,
+    ) -> Result<bool, StoreError> {
+        let mut transaction = self.write().await?;
+        if newest_term(&mut transaction).await? != Some(known)
+            || last_number(&mut transaction).await? != stored
+            || read_revision(&mut transaction).await? != rows
+        {
+            return Ok(false);
+        }
+        insert_lists(&mut transaction, std::slice::from_ref(new)).await?;
         transaction.commit().await?;
         Ok(true)
     }
@@ -68,6 +93,23 @@ impl Store {
         transaction.commit().await?;
         Ok(true)
     }
+}
+
+/// Die Nummer der geltenden Serverliste.
+pub async fn newest_term(connection: &mut SqliteConnection) -> Result<Option<Term>, StoreError> {
+    let row = sqlx::query(
+        "SELECT promotions, revision FROM server_lists
+         ORDER BY promotions DESC, revision DESC LIMIT 1",
+    )
+    .fetch_optional(connection)
+    .await?;
+    row.map(|row| {
+        Ok(Term {
+            promotions: row.try_get("promotions")?,
+            revision: row.try_get("revision")?,
+        })
+    })
+    .transpose()
 }
 
 /// Gehört dieser Server schon zu einem anderen?
