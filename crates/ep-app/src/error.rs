@@ -2,7 +2,7 @@ use std::{error::Error, fmt, io};
 
 use ep_core::{Denied, JoinError, Permission, TimestampsExhausted};
 use ep_store::StoreError;
-use ep_sync::client::{BadAddress, StartError};
+use ep_sync::client::{BadAddress, ShareError, StartError};
 
 /// Warum die App nichts laden oder speichern konnte.
 ///
@@ -28,6 +28,7 @@ pub enum AppError {
     NoPlanner,
     NotSignedIn,
     MissingPermission(Permission),
+    Share(ShareError),
     /// Der Browser lässt sich nicht öffnen oder kann nicht hierher zurück.
     Browser(io::Error),
     /// Im Browser hat sich zu lange niemand angemeldet.
@@ -38,6 +39,8 @@ pub enum AppError {
     IncompletePackage,
     /// Dieser PC ist gerade der temporäre Server.
     RestartWhileHosting,
+    /// Dieser PC teilt gerade Dateien.
+    RestartWhileSharing,
     /// Diese Entscheidung über ein Gerät am temporären Server geht gerade nicht.
     Join(JoinError),
 }
@@ -75,12 +78,16 @@ impl fmt::Display for AppError {
             Self::MissingPermission(permission) => {
                 write!(f, "{}.", Denied::MissingPermission(*permission))
             }
+            Self::Share(error) => write!(f, "{error}."),
             Self::Join(error) => write!(f, "{error}."),
             Self::Browser(error) => {
                 write!(f, "Die Anmeldung im Browser geht hier nicht: {error}")
             }
             Self::IncompletePackage => f.write_str(
                 "Das Update ist nicht vollständig angekommen. Versuch es später noch einmal.",
+            ),
+            Self::RestartWhileSharing => f.write_str(
+                "Du teilst gerade Dateien. Beende das zuerst, denn die App startet neu.",
             ),
             Self::RestartWhileHosting => f.write_str(
                 "Dieser PC ist gerade der temporäre Server. Das Update geht erst danach.",
@@ -104,6 +111,7 @@ impl Error for AppError {
             Self::Clock(error) => Some(error),
             Self::Address(error) => Some(error),
             Self::Http(error) => Some(error),
+            Self::Share(error) => Some(error),
             Self::Join(error) => Some(error),
             Self::InvalidRequest
             | Self::OtherAccount
@@ -113,6 +121,7 @@ impl Error for AppError {
             | Self::BrowserTimeout
             | Self::IncompletePackage
             | Self::RestartWhileHosting
+            | Self::RestartWhileSharing
             | Self::BrowserLoginFailed
             | Self::MissingPermission(_) => None,
         }
@@ -134,6 +143,12 @@ impl From<StoreError> for AppError {
 impl From<BadAddress> for AppError {
     fn from(error: BadAddress) -> Self {
         Self::Address(error)
+    }
+}
+
+impl From<ShareError> for AppError {
+    fn from(error: ShareError) -> Self {
+        Self::Share(error)
     }
 }
 

@@ -34,7 +34,7 @@ use crate::{
     stock_list::StockList,
     stock_page::StockPage,
     task_dialog::TaskDialog,
-    temp_share::{SharePage, Sharing, use_sharing},
+    temp_share::{CloseQuestion, SharePage, Sharing, use_sharing},
     theme::ThemeChoice,
     unit_dialog::UnitDialog,
     version_page::{VersionLink, VersionPage},
@@ -165,6 +165,7 @@ pub fn App() -> impl IntoView {
             Dialog::AppUpdate => view! { <AppUpdateDialog /> }.into_any(),
             Dialog::Delete(deletion) => view! { <DeleteDialog deletion /> }.into_any(),
         })}
+        <CloseQuestion />
         <div class="notice" role="status">{move || state.notice.get()}</div>
     }
 }

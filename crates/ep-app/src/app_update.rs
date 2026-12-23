@@ -31,8 +31,12 @@ impl Backend {
         http.download(&server, &session, &path, package.size).await
     }
 
-    /// Andere Geräte arbeiten gerade über diesen PC. Ein Neustart risse sie heraus.
+    /// Ein Neustart risse andere heraus, die über diesen PC arbeiten oder von ihm
+    /// laden.
     pub async fn check_may_restart(&self) -> Result<(), AppError> {
+        if self.is_sharing().await {
+            return Err(AppError::RestartWhileSharing);
+        }
         match self.temp_server().await {
             Some(overview) if overview.status == TempServerStatus::Hosting => {
                 Err(AppError::RestartWhileHosting)

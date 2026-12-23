@@ -2,11 +2,11 @@
 //!
 //! Er legt ohne Server ein Projekt an, schließt die App, startet sie neu und
 //! sucht das Projekt. Danach verbindet er sie mit einem Server auf diesem
-//! Rechner, übergibt das Projekt, meldet sich ab und über einen nachgebauten
-//! Anmeldedienst wieder an. Den Browser ersetzt er dabei. Gefälschte und ältere
-//! Updates muss sie ablehnen. Außerdem prüft er, dass die Oberfläche sonst nichts
-//! darf. Aufruf siehe `README.md`. Die Daten liegen in einem eigenen Ordner, die der
-//! echten App bleiben unberührt.
+//! Rechner, übergibt das Projekt, teilt eine Datei auch mit geschlossenem Fenster,
+//! meldet sich ab und über einen nachgebauten Anmeldedienst wieder an. Den Browser
+//! ersetzt er dabei. Gefälschte und ältere Updates muss sie ablehnen. Außerdem prüft
+//! er, dass die Oberfläche sonst nichts darf. Aufruf siehe `README.md`. Die Daten
+//! liegen in einem eigenen Ordner, die der echten App bleiben unberührt.
 
 #[path = "../../tests/common/mod.rs"]
 mod common;
@@ -14,15 +14,15 @@ mod drive;
 
 use std::{
     env, fs, io,
-    path::Path,
+    path::{Path, PathBuf},
     process::{self, Command, ExitCode},
     sync::atomic::{AtomicBool, Ordering},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use common::{TestServer, browse, start_provider};
-use drive::run_script;
+use drive::{evaluate, run_script};
 use ep_app::{System, Updates};
 use ep_sync::app_update::{AppPackage, AppUpdate};
 use ep_version::Version;
@@ -43,15 +43,21 @@ const UPDATE_KEY: &str = include_str!("update.key.pub");
 /// `tauri signer sign --app-version 0.1.0+20` für eine Datei mit [`PACKAGE`].
 const SIGNATURE: &str = include_str!("update.sig");
 const PACKAGE: &str = "Paket";
+/// Diese Datei wählt der Test an Stelle der Person aus.
+const FILE: &str = "KLICKTEST_DATEI";
+const CONTENT: &str = "Nur für den Klicktest erfunden.";
+/// Hier geht es nach dem Skript in Rust weiter.
+const SHARE: &str = "teilen";
 const LIMIT: Duration = Duration::from_secs(60);
 const FORGED_UPDATE: &str = "verändertes Update ablehnen";
 const RELABELED_UPDATE: &str = "altes Update mit neuer Nummer ablehnen";
 const OLD_UPDATE: &str = "älteres Update nicht anbieten";
 /// Lädt sich die Seite zwischendurch neu, geht es mit dem nächsten Skript weiter.
-const STEPS: [(&str, &[&str]); 8] = [
+const STEPS: [(&str, &[&str]); 9] = [
     ("anlegen", &[include_str!("create.js")]),
     ("wiederfinden", &[include_str!("find.js")]),
     ("verbinden", &[include_str!("connect.js")]),
+    (SHARE, &[include_str!("share.js")]),
     (FORGED_UPDATE, &[include_str!("bad_update.js")]),
     (RELABELED_UPDATE, &[include_str!("bad_update.js")]),
     (OLD_UPDATE, &[include_str!("no_update.js")]),
@@ -76,7 +82,8 @@ fn main() -> ExitCode {
         clear();
     }
     let scripts = STEPS.iter().find(|(name, _)| *name == step);
-    run_app(scripts.expect("diesen Schritt gibt es nicht").1)
+    let (name, scripts) = scripts.expect("diesen Schritt gibt es nicht");
+    run_app(scripts, *name == SHARE)
 }
 
 /// Jeder Schritt läuft in einem eigenen Prozess, wie nach echtem Beenden.
@@ -91,6 +98,8 @@ fn run_all() -> ExitCode {
         issuer.clone(),
     ));
     let code = server.code.clone();
+    let file = folder.path().join("Lageplan.txt");
+    fs::write(&file, CONTENT).expect("Datei zum Teilen");
     let names = STEPS.map(|(name, _)| name);
     for name in [CLEAR].into_iter().chain(names) {
         let packages = TempDir::new().expect("Ordner für Pakete");
@@ -113,6 +122,7 @@ fn run_all() -> ExitCode {
             .env(SERVER, &server.address)
             .env(CODE, &code)
             .env(RELEASE, current)
+            .env(FILE, &file)
             .status()
             .expect("Start");
         if !status.success() {
@@ -179,10 +189,11 @@ fn clear() -> ! {
     process::exit(0)
 }
 
-fn run_app(scripts: &'static [&'static str]) -> ExitCode {
+fn run_app(scripts: &'static [&'static str], shares: bool) -> ExitCode {
     let system = System {
         open_browser,
         notify: |_, title, text| Ok(title == "angeklickt" && text == "<b>Text</b>"),
+        choose_files: |_| Some(vec![PathBuf::from(env::var_os(FILE)?)]),
         updates: Updates {
             key: Some(UPDATE_KEY.trim()),
             current: env::var(RELEASE).ok().and_then(|text| text.parse().ok()),
@@ -192,7 +203,15 @@ fn run_app(scripts: &'static [&'static str]) -> ExitCode {
         .setup(move |app| {
             let window = app.get_webview_window("main").expect("Fenster");
             let app = app.handle().clone();
-            thread::spawn(move || match drive(&window, scripts) {
+            let work = move |window: &WebviewWindow| {
+                drive(window, scripts)?;
+                if shares {
+                    close_while_sharing(window)
+                } else {
+                    Ok(())
+                }
+            };
+            thread::spawn(move || match work(&window) {
                 // So wie die Person es tut. Damit endet auch die App.
                 Ok(()) => window.close().expect("Schließen"),
                 Err(problem) => {
@@ -205,6 +224,48 @@ fn run_app(scripts: &'static [&'static str]) -> ExitCode {
         .run(context())
         .expect("Start der App");
     ExitCode::SUCCESS
+}
+
+/// Schließt das Fenster wie die Person, lässt im Hintergrund weiter teilen und
+/// lädt dann von außen.
+fn close_while_sharing(window: &WebviewWindow) -> Result<(), String> {
+    let text = |error: tauri::Error| error.to_string();
+    let link = evaluate(
+        window,
+        "document.querySelector('.copy-rows dd code').textContent",
+    )
+    .ok_or("Kein Link")?;
+    window.close().map_err(text)?;
+    run_next(window, include_str!("close.js"))?;
+    // Unter Linux wird das Fenster nur klein.
+    let started = Instant::now();
+    while !cfg!(target_os = "linux") && window.is_visible().map_err(text)? {
+        if started.elapsed() > LIMIT {
+            return Err("Das Fenster ist noch zu sehen".to_owned());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let address = format!("{link}/0");
+    let loading = async {
+        let response = reqwest::get(&address).await?;
+        Ok((response.status(), response.text().await?))
+    };
+    let runtime = Runtime::new().expect("Laufzeit");
+    let (status, content) = runtime
+        .block_on(loading)
+        .map_err(|error: reqwest::Error| error.to_string())?;
+    if !status.is_success() || content != CONTENT {
+        return Err(format!("{address} liefert {status}: „{content}“"));
+    }
+    window.show().map_err(text)?;
+    run_next(window, include_str!("end_share.js"))
+}
+
+/// Startet ein weiteres Skript auf derselben Seite.
+fn run_next(window: &WebviewWindow, script: &str) -> Result<(), String> {
+    let forget = window.eval("delete window.result");
+    forget.map_err(|error| error.to_string())?;
+    run_script(window, &constants(), script, false, LIMIT)
 }
 
 /// Meldet sich anstelle der Person an. Beim ersten Mal tut sie nichts, damit das
@@ -220,15 +281,20 @@ fn open_browser(url: &str) -> io::Result<()> {
 
 fn drive(window: &WebviewWindow, scripts: &[&str]) -> Result<(), String> {
     let (last, others) = scripts.split_last().expect("jeder Schritt hat ein Skript");
-    let value = |name| env::var(name).unwrap_or_default();
-    let constants = format!(
-        "const SERVER = {:?}, CODE = {:?}, VERSION = {:?};",
-        value(SERVER),
-        value(CODE),
-        Version::of_this_build().to_string()
-    );
+    let constants = constants();
     for script in others {
         run_script(window, &constants, script, true, LIMIT)?;
     }
     run_script(window, &constants, last, false, LIMIT)
+}
+
+/// Was die Skripte schon kennen.
+fn constants() -> String {
+    let value = |name| env::var(name).unwrap_or_default();
+    format!(
+        "const SERVER = {:?}, CODE = {:?}, VERSION = {:?};",
+        value(SERVER),
+        value(CODE),
+        Version::of_this_build().to_string()
+    )
 }

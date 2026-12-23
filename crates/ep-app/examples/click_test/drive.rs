@@ -55,11 +55,14 @@ pub fn run_script(
     Err(format!("Zeit abgelaufen, Stand: „{last}“, Seite: {page}"))
 }
 
-fn evaluate(window: &WebviewWindow, script: &str) -> Option<String> {
+/// Das Skript muss einen Text liefern.
+pub fn evaluate(window: &WebviewWindow, script: &str) -> Option<String> {
     let (sender, receiver) = mpsc::channel();
-    let send = move |answer| {
+    let send = move |answer: String| {
         let _ = sender.send(answer);
     };
     window.eval_with_callback(script, send).ok()?;
-    receiver.recv_timeout(Duration::from_secs(5)).ok()
+    let answer = receiver.recv_timeout(Duration::from_secs(5)).ok()?;
+    // Der Text kommt als JSON an, unter macOS mit `\/` statt `/`.
+    serde_json::from_str(&answer).ok()
 }

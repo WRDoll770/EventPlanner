@@ -6,6 +6,8 @@
 
 mod app_update;
 mod backend;
+#[cfg(feature = "window")]
+mod background;
 mod browser_login;
 mod error;
 mod identity;

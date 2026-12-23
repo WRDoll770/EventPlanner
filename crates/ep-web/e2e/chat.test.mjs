@@ -51,6 +51,21 @@ async function three({ open, context, server, anotherBrowser }) {
   return { kim: { page: kim, context }, alex: people[0], zoe: people[1] };
 }
 
+/** Kim sperrt, entsperrt oder löscht ein Konto über die Schnittstelle. */
+const changeAccount = (page, name, change) =>
+  page.evaluate(
+    async ([name, change]) => {
+      const people = await (await fetch("api/people")).json();
+      const account = people.find((one) => one.name === name).id;
+      const headers = { "content-type": "application/json" };
+      const answer = change === "delete"
+        ? await fetch(`api/accounts/${account}`, { method: "DELETE" })
+        : await fetch("api/accounts/blocked", { method: "PUT", headers, body: JSON.stringify({ account, blocked: change === "block" }) });
+      if (!answer.ok) throw new Error(`Status ${answer.status}`);
+    },
+    [name, change],
+  );
+
 const everythingStored = (page) =>
   page.evaluate(async () => {
     const name = `event-planner-${localStorage.getItem("account-id")}`;
@@ -67,24 +82,26 @@ const everythingStored = (page) =>
 /** Als wäre gerade ein anderes Programm vorn. */
 const lookAway = (page) => page.evaluate(() => { document.hasFocus = () => false; });
 const lookBack = (page) => page.evaluate(() => { delete document.hasFocus; dispatchEvent(new Event("focus")); });
-/** Merkt sich ab dem nächsten Laden, wie viele Benachrichtigungen Chromium fertig angenommen hat. */
-const countShown = (page) => page.addInitScript(() => {
-  const { prototype } = ServiceWorkerRegistration;
-  const show = prototype.showNotification;
-  window.shownCount = 0;
-  prototype.showNotification = async function (...values) {
-    await show.apply(this, values);
-    window.shownCount += 1;
-  };
-});
-/**
- * Erst fragen, wenn keine mehr unterwegs ist: `getNotifications` räumt in Chromium auf und verwirft dabei
- * auch eine, die gerade erst entsteht.
- */
 const shown = (page) =>
   page.evaluate(async () => {
     const worker = await navigator.serviceWorker.ready;
     return (await worker.getNotifications()).map(({ title, body, data }) => ({ title, body, data }));
+  });
+
+/**
+ * Zählt in `notified`, was die Seite gemeldet hat. Wiederholt nach `shown` zu
+ * fragen geht nicht: Chromium verwirft dabei jede Benachrichtigung, die gerade
+ * erst entsteht.
+ */
+const countNotifications = (page) =>
+  page.evaluate(() => {
+    const worker = ServiceWorkerRegistration.prototype;
+    const show = worker.showNotification;
+    window.notified = 0;
+    worker.showNotification = async function (...all) {
+      await show.apply(this, all);
+      window.notified += 1;
+    };
   });
 
 async function eventually(what, check) {
@@ -174,10 +191,56 @@ scenario("Ohne Netz geschrieben, später gesendet und trotzdem ungelesen", async
   await menu(kim.page, "Chat (1)").waitFor();
 }, { serve: serveApp });
 
+scenario("Gesperrte und gelöschte Personen stehen nicht zur Auswahl, und nichts geht still verloren", async (tools) => {
+  const { kim, alex } = await three(tools);
+  const choices = (page) => page.getByLabel("Neue Direktnachricht an").getByRole("option").allTextContents();
+  const directWithZoe = async (page) => {
+    await nav(page, /^Chat/);
+    await row(page, /^Zoe/).click();
+    await heading(page, "Zoe").waitFor();
+  };
+  await openDirect(alex.page, "Zoe");
+  await say(alex.page, "Kommst du?");
+  await allSent(alex.page);
+
+  await changeAccount(kim.page, "Zoe", "block");
+  await alex.page.reload();
+  await alex.page.getByText("Zoe ist gesperrt und kann hier nichts lesen.").waitFor();
+  assert.equal(await input(alex.page).count(), 0);
+  await message(alex.page, "Kommst du?").waitFor();
+  await nav(alex.page, /^Chat/);
+  await heading(alex.page, "Chat").waitFor();
+  assert.deepEqual(await choices(alex.page), ["Neue Nachricht an …", "Kim"]);
+
+  await changeAccount(kim.page, "Zoe", "unblock");
+  await alex.page.reload();
+  await alex.page.getByLabel("Neue Direktnachricht an").getByRole("option", { name: "Zoe" }).waitFor({ state: "attached" });
+  await directWithZoe(alex.page);
+  await input(alex.page).waitFor();
+
+  // Ohne Netz weiß Alex noch nicht, dass Zoe gelöscht wird.
+  await alex.context.setOffline(true);
+  await alex.page.evaluate(() => dispatchEvent(new Event("offline")));
+  await alex.page.getByText("Offline").waitFor();
+  await say(alex.page, "Tor 3 ist offen");
+  await changeAccount(kim.page, "Zoe", "delete");
+  await alex.context.setOffline(false);
+  await alex.page.evaluate(() => dispatchEvent(new Event("online")));
+  const refused = alex.page.getByRole("region", { name: "Abgelehnte Änderungen" });
+  await refused.getByText("Die Person hat kein Konto mehr und bekommt die Nachricht nicht.").waitFor();
+  await refused.getByText("Tor 3 ist offen", { exact: true }).waitFor();
+  await alex.page.getByText("Zoe hat kein Konto mehr und bekommt keine Nachrichten.").waitFor();
+  assert.equal(await input(alex.page).count(), 0);
+  await message(alex.page, "Kommst du?").waitFor();
+  await message(alex.page, "Tor 3 ist offen").waitFor({ state: "detached" });
+  await nav(alex.page, /^Chat/);
+  await heading(alex.page, "Chat").waitFor();
+  assert.deepEqual(await choices(alex.page), ["Neue Nachricht an …", "Kim"]);
+}, { serve: serveApp });
+
 scenario("Benachrichtigung, wenn die Seite nicht vorn ist, und keine von stummen Chats", async (tools) => {
   const { kim, alex } = await three(tools);
   await kim.context.grantPermissions(["notifications"]);
-  await countShown(kim.page);
   await kim.page.reload();
   await kim.page.evaluate(() => navigator.serviceWorker.ready);
   await allSent(kim.page);
@@ -192,10 +255,11 @@ scenario("Benachrichtigung, wenn die Seite nicht vorn ist, und keine von stummen
   await kim.page.waitForTimeout(1200);
   assert.deepEqual(await shown(kim.page), []);
 
+  await countNotifications(kim.page);
   await lookAway(kim.page);
   await say(alex.page, "zwei");
-  await kim.page.waitForFunction(() => window.shownCount === 1);
-  await eventually("die Benachrichtigung ist da", async () => (await shown(kim.page)).length === 1);
+  await kim.page.waitForFunction(() => window.notified === 1);
+  await kim.page.waitForTimeout(500);
   const [one] = await shown(kim.page);
   assert.equal(one.title, "Alex in Stadtfest");
   assert.equal(one.body, "zwei");

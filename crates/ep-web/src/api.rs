@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use ep_core::{Id, Permission};
 use ep_version::Version;
 use ep_web_store::{
+    Absence,
     app::{self, ServerRequest},
     is_desktop_app,
 };
@@ -122,12 +123,27 @@ pub async fn session() -> Result<SessionInfo, ApiError> {
     }
 }
 
-/// Die Namen aller Personen, die auf dem Server ein Konto haben.
-pub async fn people() -> Result<BTreeMap<Id, String>, ApiError> {
-    let people = read_list(&send("GET", "api/people", &[]).await?, |person| {
-        Some((text(person, "id")?.parse().ok()?, text(person, "name")?))
+/// Alle Personen, die auf dem Server ein Konto haben oder hatten.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct People {
+    pub names: BTreeMap<Id, String>,
+    pub absent: BTreeMap<Id, Absence>,
+}
+
+pub async fn people() -> Result<People, ApiError> {
+    let list = read_list(&send("GET", "api/people", &[]).await?, |person| {
+        let id: Id = text(person, "id")?.parse().ok()?;
+        // Ältere Server nennen beides nicht.
+        let flag = |name| field(person, name).and_then(|value| value.as_bool()) == Some(true);
+        let absence = Absence::new(flag("is_blocked"), flag("is_deleted"));
+        Some((id, text(person, "name")?, absence))
     })?;
-    Ok(people.into_iter().collect())
+    let mut people = People::default();
+    for (id, name, absence) in list {
+        people.names.insert(id, name);
+        people.absent.extend(absence.map(|absence| (id, absence)));
+    }
+    Ok(people)
 }
 
 pub async fn sign_in(name: &str, password: &str) -> Result<(), ApiError> {

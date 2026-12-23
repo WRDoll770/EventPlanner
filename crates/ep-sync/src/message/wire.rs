@@ -210,7 +210,7 @@ pub struct RefusalReceipt {
 #[serde(try_from = "String", into = "&'static str")]
 struct Reason(Refusal);
 
-const REFUSALS: [Refusal; 15] = [
+const REFUSALS: [Refusal; 16] = [
     Refusal::MissingPermission(Permission::EditProjects),
     Refusal::MissingPermission(Permission::ViewAllFiles),
     Refusal::MissingPermission(Permission::EditMaterial),
@@ -224,6 +224,7 @@ const REFUSALS: [Refusal; 15] = [
     Refusal::TooLarge,
     Refusal::FileNotShared,
     Refusal::InvalidMessage,
+    Refusal::RecipientDeleted,
     Refusal::ForeignMessage,
     Refusal::ContentMissing,
 ];
@@ -245,6 +246,7 @@ pub fn refusal_name(refusal: Refusal) -> &'static str {
         Refusal::TooLarge => "too_large",
         Refusal::FileNotShared => "file_not_shared",
         Refusal::InvalidMessage => "invalid_message",
+        Refusal::RecipientDeleted => "recipient_deleted",
         Refusal::ForeignMessage => "foreign_message",
         Refusal::ContentMissing => "content_missing",
     }

@@ -9,7 +9,6 @@ use crate::{
     browser::sleep,
     dialog::DialogFrame,
     state::{Dialog, app_state},
-    temp_share::use_sharing,
 };
 
 /// So oft fragt die App nach Updates.
@@ -56,15 +55,9 @@ pub fn AppUpdateHint() -> impl IntoView {
 #[component]
 pub fn AppUpdateDialog() -> impl IntoView {
     let state = app_state();
-    let sharing = use_sharing();
     let problem = RwSignal::new(None::<String>);
     let is_running = move || problem.with(Option::is_none);
     let install = move || {
-        if sharing.is_busy() {
-            let text = "Du teilst gerade Dateien. Beende das zuerst, denn die App startet neu.";
-            problem.set(Some(text.to_owned()));
-            return;
-        }
         problem.set(None);
         spawn_local(async move {
             // Klappt es, startet die App neu, und diese Seite ist weg.
