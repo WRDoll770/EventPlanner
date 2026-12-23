@@ -17,14 +17,39 @@ pub struct AppPassword {
     pub created_at: WallTime,
 }
 
-/// Wem ein App-Passwort gehört. Hat bewusst kein `Debug`, wie [`crate::LocalLogin`].
+/// Wem ein App-Passwort oder ein Kalender-Link gehört. Hat bewusst kein `Debug`, wie [`crate::LocalLogin`].
 #[derive(Clone, PartialEq, Eq)]
 pub struct AppPasswordOwner {
     pub account: Id,
     pub name: AccountName,
     pub source: LoginSource,
+    /// Prüfsumme des App-Passworts, beim Link die seines Geheimnisses.
     pub password_hash: TokenHash,
 }
+
+/// Findet das Konto hinter einem Zugang zum Kalender. Bei gesperrten und gelöschten
+/// Konten so, als gäbe es den Zugang nicht.
+///
+/// Steht nur einmal da, damit eine Sperre für jede Art von Zugang gilt.
+macro_rules! owner_query {
+    ($table:literal, $key:literal, $hash:literal) => {
+        concat!(
+            "SELECT id, name, ",
+            $hash,
+            " AS password_hash, issuer, access_role, admin_role
+             FROM ",
+            $table,
+            " AS access JOIN accounts ON id = access.account
+             LEFT JOIN oidc_logins ON id = oidc_logins.account
+             WHERE ",
+            $key,
+            " = ? AND deleted = 0 AND NOT EXISTS (
+                 SELECT 1 FROM local_logins WHERE local_logins.account = id AND blocked = 1
+             ) AND (issuer IS NULL OR checked_at > ?)"
+        )
+    };
+}
+pub(crate) use owner_query;
 
 impl Store {
     pub async fn create_app_password(
@@ -89,18 +114,11 @@ impl Store {
         user_name: &str,
         confirmed_after: WallTime,
     ) -> Result<Option<AppPasswordOwner>, StoreError> {
-        let row = sqlx::query(
-            "SELECT id, name, password_hash, issuer, access_role, admin_role
-             FROM app_passwords JOIN accounts ON id = app_passwords.account
-             LEFT JOIN oidc_logins ON id = oidc_logins.account
-             WHERE user_name = ? AND deleted = 0 AND NOT EXISTS (
-                 SELECT 1 FROM local_logins WHERE local_logins.account = id AND blocked = 1
-             ) AND (issuer IS NULL OR checked_at > ?)",
-        )
-        .bind(user_name)
-        .bind(millis(confirmed_after))
-        .fetch_optional(&self.pool)
-        .await?;
+        let row = sqlx::query(owner_query!("app_passwords", "user_name", "password_hash"))
+            .bind(user_name)
+            .bind(millis(confirmed_after))
+            .fetch_optional(&self.pool)
+            .await?;
         row.as_ref().map(read_owner).transpose()
     }
 }

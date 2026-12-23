@@ -16,8 +16,12 @@ use ep_core::{
 };
 use ep_discovery::{
     CheckError, Guest, Host, Identity, JoinDesk, JoinFailed, PcStream, check_device, join,
+    join_to_share,
 };
-use ep_sync::{PublicKey, SecretKey, SignedPass, join::Answer};
+use ep_sync::{
+    PublicKey, SecretKey, SignedPass,
+    join::{Answer, Purpose},
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -294,6 +298,7 @@ async fn show(pc: &Pc, device: &SecretKey, pass: &SignedPass) -> Answer {
         versions: vec![1],
         pass: pass.clone(),
         ask: true,
+        purpose: Purpose::Sync,
     };
     raw::send(&mut stream, &hello.to_json()).await;
     raw::receive(&mut stream).await
@@ -589,6 +594,7 @@ async fn garbage_does_not_disturb_the_pc() {
         versions: vec![1000],
         pass: signed(&key(4)),
         ask: true,
+        purpose: Purpose::Sync,
     };
     raw::send(&mut newer, &hello.to_json()).await;
     assert_eq!(raw::receive(&mut newer).await, Answer::Version);
@@ -634,4 +640,36 @@ async fn unreachable_pc_is_reported() {
         matches!(result, Err(JoinFailed::Connect(CheckError::Unreachable(_)))),
         "{result:?}"
     );
+}
+
+/// Tritt bei, um Dateien zu teilen.
+fn join_sharing(pc: &Pc, device: &SecretKey) -> JoinHandle<Result<PcStream, JoinFailed>> {
+    let (address, device) = (pc.address, device.clone());
+    tokio::spawn(async move {
+        let servers = [main_server().public()];
+        join_to_share(address, &device, &signed(&device), &servers, NOW).await
+    })
+}
+
+#[tokio::test]
+async fn sharing_needs_an_accepted_device_and_never_asks() {
+    let mut pc = Pc::start().await;
+    let device = key(3);
+    assert_eq!(refusal(join_sharing(&pc, &device)).await, Answer::NotAsked);
+    assert!(pc.desk.devices().is_empty());
+
+    let (_stream, syncing) = pc.admit(&device).await;
+    assert_eq!(syncing.purpose, Purpose::Sync);
+    let mut sharing = finish(join_sharing(&pc, &device)).await.unwrap();
+    let guest = pc.guest().await;
+    assert_eq!(guest.purpose, Purpose::TempShare);
+    assert_eq!(guest.device, device.public().id());
+    assert_eq!(guest.own_address, pc.address);
+
+    // Rauswerfen beendet auch diese Verbindung.
+    let permit = guest.stream.permit();
+    pc.desk.kick_all();
+    timeout(LIMIT, permit.ended()).await.unwrap();
+    drop(guest);
+    assert_closed(&mut sharing).await;
 }

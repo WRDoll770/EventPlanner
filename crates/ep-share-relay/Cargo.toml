@@ -1,0 +1,20 @@
+[package]
+name = "ep-share-relay"
+description = "Reicht Tempshares vom Originalgerät an Empfänger weiter, im Server und in der Desktop-App"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["form", "http1", "query", "tokio"] }
+ep-core = { path = "../ep-core" }
+ep-sync = { path = "../ep-sync" }
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+serde = { version = "1.0.230", features = ["derive"] }
+tokio = { version = "1.55.0", features = ["macros", "rt", "sync", "time"] }
+tokio-util = { version = "0.7.20", default-features = false }

@@ -1,10 +1,12 @@
 use std::{
     fmt, io,
+    net::SocketAddr,
     pin::Pin,
     task::{Context, Poll},
 };
 
 use ep_core::{DevicePass, Id, SessionToken};
+use ep_sync::join::Purpose;
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::TcpStream,
@@ -22,6 +24,9 @@ pub struct Guest {
     pub pass: DevicePass,
     /// Mit welcher Version der Beitritt lief, siehe [`ep_sync::join::VERSIONS`].
     pub version: u32,
+    pub purpose: Purpose,
+    /// Unter dieser Adresse hat das Gerät den PC erreicht.
+    pub own_address: SocketAddr,
     pub stream: GuestStream,
 }
 
@@ -60,6 +65,12 @@ impl GuestStream {
         }
     }
 
+    /// Damit erfährt auch jemand ohne die Verbindung selbst, wann das Gerät gehen
+    /// muss.
+    pub fn permit(&self) -> Permit {
+        Permit(ended(self.seat.clone(), self.token, self.expires))
+    }
+
     fn check(&mut self, cx: &mut Context<'_>, is_reading: bool) -> io::Result<()> {
         // Die direkte Prüfung entscheidet. Das Warten sorgt nur fürs Wecken.
         if !self.seat.allows(&self.token) || Instant::now() >= self.expires {
@@ -78,6 +89,17 @@ impl GuestStream {
             }
             Poll::Pending => Ok(()),
         }
+    }
+}
+
+/// Die Annahme eines Geräts, solange sie gilt.
+pub struct Permit(Ended);
+
+impl Permit {
+    /// Wartet, bis der lokale Admin die Annahme zurücknimmt oder der Ausweis abläuft.
+    /// Eine abgerissene Verbindung ändert daran nichts.
+    pub async fn ended(self) {
+        self.0.await;
     }
 }
 

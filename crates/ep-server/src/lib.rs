@@ -3,7 +3,6 @@
 //! Der Server spricht unverschlüsseltes HTTP. Für HTTPS sorgt vorerst ein
 //! vorgeschalteter Proxy, siehe `docs/server.md`.
 
-mod attachment;
 mod auth;
 pub mod backup;
 mod caldav;

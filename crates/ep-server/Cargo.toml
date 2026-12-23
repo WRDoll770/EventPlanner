@@ -20,6 +20,7 @@ chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["
 base64 = "0.22.1"
 ep-calendar = { path = "../ep-calendar" }
 ep-core = { path = "../ep-core" }
+ep-share-relay = { path = "../ep-share-relay" }
 ep-store = { path = "../ep-store" }
 ep-sync = { path = "../ep-sync", features = ["peer"] }
 ep-version = { path = "../ep-version" }
