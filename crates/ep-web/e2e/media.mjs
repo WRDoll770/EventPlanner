@@ -29,3 +29,10 @@ export const clip = {
   mimeType: "video/webm",
   buffer: await readFile(new URL("clip.webm", import.meta.url)),
 };
+
+/** Vier Sekunden Testbild mit Ton, dazu noch `sine` von FFmpeg. */
+export const longClip = {
+  name: "Probe lang.webm",
+  mimeType: "video/webm",
+  buffer: await readFile(new URL("clip-long.webm", import.meta.url)),
+};

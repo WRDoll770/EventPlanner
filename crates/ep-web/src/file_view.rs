@@ -131,7 +131,7 @@ pub fn FileView(node: FileNode) -> impl IntoView {
         // Der Browser holt sich nur die Teile, die er braucht, darum ist die Größe egal.
         Some(preview @ (Preview::Video(_) | Preview::Audio(_))) if !is_desktop_app() => {
             shown.set(Shown::Media {
-                address: file_media_url(object),
+                address: file_media_url(object, None),
                 is_video: matches!(preview, Preview::Video(_)),
                 _content: None,
             });

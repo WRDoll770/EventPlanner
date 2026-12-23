@@ -438,6 +438,17 @@ a.badge { min-height: 44px; padding: 10px 12px; }
 .archive h3 { overflow-wrap: anywhere; }
 button.row { border: 0; border-bottom: 1px solid var(--line); background: none; font: inherit; text-align: left; cursor: pointer; }
 button.row:hover { background: var(--panel); }
+.media { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.media-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 14px; }
+.media-sides figure { margin: 0; display: flex; flex-direction: column; align-items: start; gap: 8px; }
+.media-sides video { width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; background: #000; }
+.media-controls { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; }
+.media-controls input[type="range"] { flex: 1 1 200px; min-width: 0; min-height: 44px; accent-color: var(--main); }
+.media-controls output { font-variant-numeric: tabular-nums; }
+.media-sound { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: center; margin: 0; padding: 0; border: 0; }
+.media-sound legend { float: left; margin-right: 18px; padding: 0; }
+.media-sound label { display: flex; gap: 8px; align-items: center; min-height: 44px; }
+.media-sides video[hidden], .media-controls[hidden], .media-sound[hidden] { display: none; }
 .version-pickers { display: flex; flex-wrap: wrap; gap: 14px; }
 .diff-sides { width: 100%; display: grid; grid-template-columns: 1fr 1fr; color: var(--soft); font-size: 14px; }
 .diff { width: 100%; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; font-size: 14px; }
