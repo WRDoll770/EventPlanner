@@ -55,6 +55,35 @@ impl Place {
     }
 }
 
+/// Die Adressen des Servers für beide Codes. `None`, wo gerade keiner geht.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ways {
+    pub local: Option<String>,
+    pub internet: Option<String>,
+}
+
+impl Ways {
+    /// `server` ist die Adresse, über die dieses Gerät den Server erreicht, und
+    /// `place`, wo sie gilt. `entered` hat ein Admin für das lokale Netz
+    /// eingetragen und geht deshalb dort immer vor.
+    pub fn new(place: Place, server: &str, entered: Option<String>) -> Self {
+        // Auch hinter einem Namen wie im Internet kann die lokale Adresse stecken.
+        let is_internet = place == Place::Internet && entered.as_deref() != Some(server);
+        let server = server.to_owned();
+        if is_internet {
+            Self {
+                local: entered,
+                internet: Some(server),
+            }
+        } else {
+            Self {
+                local: Some(entered.unwrap_or(server)),
+                internet: None,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,6 +113,28 @@ mod tests {
             ("[2001:db8::1]", Place::Internet),
         ] {
             assert_eq!(Place::of(host), expected, "{host}");
+        }
+    }
+
+    #[test]
+    fn entered_address_only_changes_the_local_code() {
+        let ways = |place, server, entered: Option<&str>| {
+            let ways = Ways::new(place, server, entered.map(str::to_owned));
+            (ways.local, ways.internet)
+        };
+        let some = |text: &str| Some(text.to_owned());
+        let (plan, lan) = ("https://plan.example.com", "https://lan.example.com");
+        let own = "http://localhost:8080";
+        assert_eq!(ways(Place::Internet, plan, None), (None, some(plan)));
+        assert_eq!(
+            ways(Place::Internet, plan, Some(lan)),
+            (some(lan), some(plan))
+        );
+        // Die Seite selbst ist über die lokale Adresse geöffnet.
+        assert_eq!(ways(Place::Internet, lan, Some(lan)), (some(lan), None));
+        for place in [Place::LocalNetwork, Place::ThisDevice] {
+            assert_eq!(ways(place, own, None), (some(own), None));
+            assert_eq!(ways(place, own, Some(lan)), (some(lan), None));
         }
     }
 

@@ -297,6 +297,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
             "access_role": "planner",
             "admin_role": "planner-admin",
         }),
+        "/api/local-address" => json!({ "address": "https://lan.example.com" }),
         "/api/oidc/settings/test"
         | "/api/oidc/settings/test-login"
         | "/api/oidc/settings/activate"

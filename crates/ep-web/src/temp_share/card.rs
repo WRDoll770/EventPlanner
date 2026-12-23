@@ -5,7 +5,7 @@ use ep_sync::temp_share::{DownloadResult, Link};
 use leptos::prelude::*;
 
 use super::{
-    place::Place,
+    place::{Place, Ways},
     qr::QrImage,
     shares::{Share, Status, Transfer, TransferState},
     use_sharing,
@@ -208,62 +208,89 @@ pub fn heading_id(link: Link) -> String {
 /// Beide Wege zum Empfänger. Geht einer nicht, steht dort der Grund.
 #[component]
 fn Places(link: Link) -> impl IntoView {
-    let location = window().location();
-    let place = Place::of(&location.hostname().unwrap_or_default());
-    let is_readable = place.is_readable_by_others(&location.protocol().unwrap_or_default());
-    let address = format!("{}{}", use_session().server.get_untracked(), link.path());
-    let code = move || {
-        view! {
-            <QrImage text=address.clone() />
-            <dl class="copy-rows">
-                <CopyRow name="Link" value=address.clone() />
-            </dl>
-            {is_readable
-                .then(|| {
-                    view! {
-                        <p class="warning">
-                            "Diese Übertragung ist nicht verschlüsselt. Wer im selben Netz mitliest, "
-                            "kann die Dateien sehen."
-                        </p>
-                    }
-                })}
+    let session = use_session();
+    let local_address = use_sharing().local_address;
+    let ways = Memo::new(move |_| {
+        let host = window().location().hostname().unwrap_or_default();
+        Ways::new(
+            Place::of(&host),
+            &session.server.read(),
+            local_address.get(),
+        )
+    });
+    let local = move || {
+        match ways.get().local {
+        Some(server) => view! { <Code server link /> }.into_any(),
+        None => view! {
+            <p class="soft">
+                "Das geht noch nicht, weil für den Server keine Adresse im lokalen Netz eingetragen "
+                "ist. "
+                {move || if session.is_admin.get() {
+                    "Weiter unten kannst du sie eintragen. "
+                } else {
+                    "Ein Admin kann sie eintragen. "
+                }}
+                "Mit Internet klappt der andere Code auch hier."
+            </p>
         }
+        .into_any(),
+    }
     };
-    let (local, internet) = match place {
-        Place::Internet => (
-            view! {
-                <p class="soft">
-                    "Das geht noch nicht, weil für den Server keine Adresse im lokalen Netz bekannt "
-                    "ist. Mit Internet klappt der andere Code auch hier."
-                </p>
-            }
-            .into_any(),
-            code().into_any(),
-        ),
-        Place::LocalNetwork => (code().into_any(), only_local().into_any()),
-        Place::ThisDevice => (
-            view! {
-                {code()}
-                <p class="warning">
-                    "Der Link gilt nur auf diesem Gerät. Öffne die Seite über die Adresse, unter der "
-                    "auch andere den Server erreichen."
-                </p>
-            }
-            .into_any(),
-            only_local().into_any(),
-        ),
+    let internet = move || match ways.get().internet {
+        Some(server) => view! { <Code server link /> }.into_any(),
+        None => only_local().into_any(),
     };
     view! {
         <div class="share-places">
-            <section class:unavailable=place == Place::Internet>
+            <section class:unavailable=move || ways.read().local.is_none()>
                 <h3>"Hier im Netz"</h3>
                 {local}
+                <Show when=move || local_address.read().is_some()>
+                    <p class="soft">"Dieser Code geht nur im selben Netz wie der Server."</p>
+                </Show>
             </section>
-            <section class:unavailable=place != Place::Internet>
+            <section class:unavailable=move || ways.read().internet.is_none()>
                 <h3>"Über das Internet"</h3>
                 {internet}
             </section>
         </div>
+    }
+}
+
+/// Der Code zu einer der beiden Adressen des Servers.
+#[component]
+fn Code(server: String, link: Link) -> impl IntoView {
+    // Nur die eingetragene Adresse weicht ab, und sie beginnt immer mit https.
+    let is_own = server == use_session().server.get_untracked();
+    let location = window().location();
+    let place = Place::of(&location.hostname().unwrap_or_default());
+    let is_readable =
+        is_own && place.is_readable_by_others(&location.protocol().unwrap_or_default());
+    let only_here = is_own && place == Place::ThisDevice;
+    let address = format!("{server}{}", link.path());
+    view! {
+        <QrImage text=address.clone() />
+        <dl class="copy-rows">
+            <CopyRow name="Link" value=address />
+        </dl>
+        {is_readable
+            .then(|| {
+                view! {
+                    <p class="warning">
+                        "Diese Übertragung ist nicht verschlüsselt. Wer im selben Netz mitliest, "
+                        "kann die Dateien sehen."
+                    </p>
+                }
+            })}
+        {only_here
+            .then(|| {
+                view! {
+                    <p class="warning">
+                        "Der Link gilt nur auf diesem Gerät. Öffne die Seite über die Adresse, unter der "
+                        "auch andere den Server erreichen."
+                    </p>
+                }
+            })}
     }
 }
 

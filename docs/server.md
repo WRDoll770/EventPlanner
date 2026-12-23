@@ -92,6 +92,9 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /s/<Geheimnis>` | | alle mit dem Link | zeigt die geteilten Dateien |
 | `POST /s/<Geheimnis>` | Formular mit `password` | alle mit dem Link | prüft das Passwort und setzt dafür ein Cookie |
 | `GET /s/<Geheimnis>/<Nummer>` | auf Wunsch `Range` und `If-Range` | alle mit dem Link | lädt eine Datei, gezählt ab 0 |
+| `GET /api/local-address` | | Admin | zeigt die [Adresse im lokalen Netz](#adresse-im-lokalen-netz), ohne Eintrag `null` |
+| `PUT /api/local-address` | `address` | Admin | trägt sie ein oder ersetzt sie |
+| `DELETE /api/local-address` | | Admin | entfernt sie |
 | `GET /api/main-servers` | | Admin | zeigt beide Hauptserver und den Stand der Kopie, siehe [ZWEITER-SERVER.md](ZWEITER-SERVER.md) |
 | `POST /api/main-servers/second` | `address`, `code`, `own_address` | Admin | verbindet einen neuen Server als Server 2 |
 | `POST /api/main-servers/second/reconnect` | `address` | Admin | findet Server 2 [nach einem alten Backup](ZWEITER-SERVER.md#nach-einem-backup-aus-der-zeit-vor-dem-verbinden) wieder |
@@ -209,7 +212,9 @@ Die Links stehen lesbar in der Datenbank und damit in jedem Backup, Passwörter 
 
 Ein [Tempshare](ARCHITEKTUR.md#tempshare) gibt Dateien kurz weiter, auch an Leute ohne Konto. Die Datei bleibt auf dem Gerät des Absenders. Der Server reicht sie nur durch und speichert weder Inhalt noch Name oder Link. Auf der Website geht das unter „Kurz teilen“, solange die Seite offen bleibt. In der Desktop-App fehlt es noch (#191).
 
-1. Das Gerät verbindet sich mit `/api/temp-shares` und schickt Schlüssel, Dateinamen, Dauer und auf Wunsch ein Passwort. Aus dem zufälligen Schlüssel ergibt sich der Link, aber nicht umgekehrt.
+Es gibt zwei Codes: „Über das Internet“ und „Hier im Netz“. Für den zweiten braucht der Server eine [Adresse im lokalen Netz](#adresse-im-lokalen-netz).
+
+1. Das Gerät verbindet sich mit `/api/temp-shares`, erfährt die lokale Adresse und schickt Schlüssel, Dateinamen, Dauer und auf Wunsch ein Passwort. Aus dem zufälligen Schlüssel ergibt sich der Link, aber nicht umgekehrt.
 2. Wer den Link öffnet, sieht Name, Größe und Absender. Erst ein Klick lädt.
 3. Der Server fordert die Datei in Stücken von höchstens 1 MiB beim Gerät an, höchstens 4 MiB auf einmal. Das nächste Stück holt er erst, wenn der Empfänger Platz hat.
 
@@ -449,6 +454,40 @@ location /f/ {
 ```
 
 Mit `EP_PUBLISH=0.0.0.0:8080` nimmt der Server Anfragen aus dem ganzen Netz an, unverschlüsselt. Zum Ausprobieren im Browser reicht das nicht: Die Seite lädt auf anderen Geräten zwar, sagt dort aber nur, dass die Anmeldung HTTPS braucht. Ohne Verbindung startet die Seite dort auch nicht. Nutze es höchstens, wenn der Proxy auf einem anderen Rechner läuft, und nur in einem Netz, dem du vertraust.
+
+## Adresse im lokalen Netz
+
+Steht der Server im selben Netz wie eure Geräte, müssen große Dateien nicht über das Internet laufen. Dafür bekommt er eine zweite Adresse, die nur im lokalen Netz gilt. Im [Tempshare](#tempshare) steht sie im Code „Hier im Netz“. Der Server kann sie nicht selbst herausfinden, weil er meist in Docker läuft.
+
+Im Beispiel ist der Server aus dem Internet unter `plan.example.com` erreichbar und hat im lokalen Netz die feste IP-Adresse `192.168.1.20`.
+
+1. **Name:** Lege bei deiner Domain einen DNS-Eintrag vom Typ `A` an, der `lan.example.com` auf `192.168.1.20` zeigen lässt. Die IP-Adresse steht dann öffentlich im DNS, erreichbar ist der Server darüber von außen nicht.
+2. **Zertifikat:** Fremde Handys müssen es ohne Warnung annehmen, ein selbst erstelltes reicht also nicht. Let's Encrypt erreicht `lan.example.com` nicht und kann den Namen nur über einen DNS-Eintrag prüfen (DNS-Challenge). Das können zum Beispiel certbot, Traefik und Caddy. Caddy braucht dafür ein Modul für deinen DNS-Anbieter.
+3. **Proxy:** Er nimmt `lan.example.com` auf Port 443 an, auch aus dem lokalen Netz, und leitet wie bei der anderen Adresse an `127.0.0.1:8080` weiter. Es gelten dieselben Hinweise wie unter [Von anderen Geräten erreichen](#von-anderen-geräten-erreichen).
+4. **Testen:** Öffne `https://lan.example.com/health` auf einem Handy im WLAN. Dort muss ohne Warnung „bereit“ stehen.
+5. **Eintragen:** Melde dich auf der Website als Admin an und trag unter „Kurz teilen“, „Adresse im lokalen Netz“ `https://lan.example.com` ein. Sie gilt sofort, auch für alles, was gerade geteilt wird.
+
+So sieht das mit Caddy aus. `<anbieter>` ist der Name des Moduls, der Schlüssel steht in einer Umgebungsvariable:
+
+```caddyfile
+plan.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+
+lan.example.com {
+    tls {
+        dns <anbieter> {env.DNS_API_TOKEN}
+    }
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+Wenn etwas nicht geht:
+
+- **Der Name wird im WLAN nicht gefunden:** Manche Router blockieren Namen, die auf eine lokale IP-Adresse zeigen. Bei der FRITZ!Box heißt das DNS-Rebind-Schutz. Trag `lan.example.com` dort als Ausnahme ein.
+- **Der Code geht nur bei manchen Handys nicht:** Sie sind vielleicht im Mobilfunk oder im Gäste-WLAN. Dort klappt der Code „Über das Internet“.
+
+Der Server prüft beim Speichern nur den Aufbau: `https://`, ein Name oder eine IP-Adresse und höchstens ein Port. Ob die Adresse erreichbar ist, prüft er nicht. Server 2 übernimmt sie nicht, weil er meist in einem anderen Netz steht.
 
 ## Zustand prüfen
 

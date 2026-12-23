@@ -33,6 +33,7 @@ impl Store {
         self.check_accounts().await?;
 
         self.oidc_settings().await?;
+        self.local_address().await?;
         self.server_lists().await?;
         self.copy_revision().await?;
         self.data_state().await?;
