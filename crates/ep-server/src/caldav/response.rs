@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use super::{Calendar, CalendarEvent, ICAL_TYPE, query::PropertyRequest};
+use super::{Calendar, CalendarEvent, ICAL_TYPE, escape, query::PropertyRequest};
 
 pub const DAV: &str = "DAV:";
 pub const CALDAV: &str = "urn:ietf:params:xml:ns:caldav";
@@ -228,27 +228,6 @@ pub fn xml_response(status: StatusCode, body: &str) -> Response {
 fn push(xml: &mut String, text: std::fmt::Arguments<'_>) {
     xml.write_fmt(text)
         .expect("Schreiben in einen String gelingt immer");
-}
-
-/// Macht aus beliebigem Text gültigen Inhalt für XML und HTML.
-///
-/// `\r` muss maskiert sein, sonst macht der Leser aus dem Zeilenende von
-/// iCalendar ein einfaches `\n`. Andere Steuerzeichen verbietet XML ganz.
-pub fn escape(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\r' => escaped.push_str("&#13;"),
-            '\n' | '\t' => escaped.push(character),
-            '\u{0}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {}
-            _ => escaped.push(character),
-        }
-    }
-    escaped
 }
 
 #[cfg(test)]

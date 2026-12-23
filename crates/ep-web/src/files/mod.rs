@@ -5,7 +5,7 @@ mod entry_dialog;
 mod uploads;
 
 use ep_core::{
-    Area, FileContent, FileField, FileNode, History, Id, NodeKind, ObjectRef, Permission,
+    Area, Field, FileContent, FileField, FileNode, History, Id, NodeKind, ObjectRef, Permission,
     ProjectFiles,
 };
 use ep_web_store::{app, is_desktop_app};
@@ -25,6 +25,7 @@ use crate::{
     route::Route,
     session::{Connection, use_session},
     state::{AppState, Data, Dialog, app_state},
+    thumbnail::{FileThumbnail, Thumbnails},
 };
 
 /// Fenster dieser Seite.
@@ -91,6 +92,7 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
     let state = app_state();
     let session = use_session();
     let files = Memo::new(move |_| read(state, project));
+    Thumbnails::provide();
     let is_online = Memo::new(move |_| session.connection.get() == Connection::Online);
     let (may_read, may_write) = (may(Permission::ReadFiles), may(Permission::WriteFiles));
     let exists = Memo::new(move |_| {
@@ -260,6 +262,11 @@ fn FolderRow(node: FileNode, inside: usize) -> impl IntoView {
     let name = shown_name(&node);
     view! {
         <li class="row entry">
+            <div class="thumbnail" aria-hidden="true">
+                <svg viewBox="0 0 24 24">
+                    <path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2.2h8.4A1.5 1.5 0 0 1 21 8.7v8.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z" />
+                </svg>
+            </div>
             <a class="row-text" href=route.to_string()>
                 <b>{name.clone()}</b>
                 <span>{details}</span>
@@ -275,14 +282,26 @@ fn FolderRow(node: FileNode, inside: usize) -> impl IntoView {
 /// Ist der Server erreichbar und kennt er die geltende Fassung? Bis dahin lieferte er
 /// noch die alte oder gar keine.
 pub fn is_at_server(file: ObjectRef) -> Memo<bool> {
+    is_field_at_server(file, FileField::Content.of_file())
+}
+
+/// Kennt der Server die Datei oder den Ordner? Den Namen bekommt beides beim Anlegen.
+fn is_known_to_server(node: &FileNode) -> Memo<bool> {
+    let field = match node.kind {
+        NodeKind::Folder => FileField::Name.of_folder(),
+        NodeKind::File(_) => None,
+    };
+    is_field_at_server(node.object, field.unwrap_or(FileField::Name.of_file()))
+}
+
+fn is_field_at_server(object: ObjectRef, field: Field) -> Memo<bool> {
     let state = app_state();
     let session = use_session();
     Memo::new(move |_| {
-        let field = FileField::Content.of_file();
         let is_waiting = session.on_second.with(|on_second| {
             state.data.with(|data| {
                 matches!(data, Data::Ready(snapshot)
-                    if snapshot.is_field_waiting(file, &field, on_second))
+                    if snapshot.is_field_waiting(object, &field, on_second))
             })
         });
         session.connection.get() == Connection::Online && !is_waiting
@@ -325,6 +344,7 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
     };
     view! {
         <li class="row entry">
+            <FileThumbnail node=node.clone() />
             <div class="row-text">
                 <b>{name.clone()}</b>
                 <span>{size}</span>

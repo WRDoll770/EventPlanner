@@ -16,6 +16,7 @@ use ep_core::{
     ByteRange, ContentPurpose, FileContent, FileName, Id, NodeKind, ObjectRef, Person, Preview,
     SharingDenied,
 };
+use ep_share_relay::attachment;
 use ep_store::{ContentHash, FileStoreError, StoredFile};
 use futures_util::StreamExt;
 use jiff::tz::TimeZone;
@@ -29,7 +30,6 @@ use tracing::warn;
 
 use super::{blocking, version_name};
 use crate::{
-    attachment,
     auth::{SignedIn, read_id},
     error::ApiError,
     server::{AppState, Endpoint},

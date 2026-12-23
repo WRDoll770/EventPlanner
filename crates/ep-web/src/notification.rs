@@ -2,17 +2,28 @@
 //! Betriebssystems. Sie erscheinen auch, wenn gerade ein anderes
 //! Programm vorn ist, aber nur, solange die Seite irgendwo offen ist.
 
+use std::cell::Cell;
+
 use ep_web_store::{app, is_desktop_app};
-use js_sys::Reflect;
+use js_sys::{Date, Reflect};
 use leptos::{prelude::*, task::spawn_local};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    MessageEvent, NotificationOptions, NotificationPermission, ServiceWorkerRegistration,
-    VisibilityState,
+    MessageEvent, MessagePort, NotificationOptions, NotificationPermission,
+    ServiceWorkerRegistration, VisibilityState,
 };
 
 use crate::route::Route;
+
+/// So lange gilt eine Meldung dieser Seite als die zu einer gerade eingetroffenen
+/// Nachricht. Der Dienst des Browsers weckt das Gerät etwas später.
+const RECENT_MILLIS: f64 = 30_000.0;
+
+thread_local! {
+    /// Wann diese Seite zuletzt selbst etwas gezeigt hat.
+    static LAST_SHOWN: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) };
+}
 
 pub struct Notification {
     pub title: String,
@@ -90,8 +101,10 @@ pub fn show(notification: Notification) {
         // auch um den Klick, siehe `sw.js`.
         let title = &notification.title;
         if let Some(worker) = service_worker().await {
-            if let Ok(shown) = worker.show_notification_with_options(title, &options) {
-                let _ = JsFuture::from(shown).await;
+            if let Ok(shown) = worker.show_notification_with_options(title, &options)
+                && JsFuture::from(shown).await.is_ok()
+            {
+                LAST_SHOWN.set(Date::now());
             }
         } else if let Ok(shown) = web_sys::Notification::new_with_options(title, &options) {
             let route = notification.route;
@@ -126,14 +139,24 @@ pub async fn service_worker() -> Option<ServiceWorkerRegistration> {
     worker.active().is_some().then_some(worker)
 }
 
-/// Öffnet den Chat, wenn jemand auf eine Benachrichtigung klickt.
-pub fn follow_clicks() {
+/// Öffnet den Chat, wenn jemand auf eine Benachrichtigung klickt, und sagt `sw.js` auf
+/// Nachfrage, ob diese Seite sich um das Neue schon gekümmert hat.
+pub fn listen_to_service_worker() {
     let navigator = window().navigator();
     if !has(&navigator, "serviceWorker") {
         return;
     }
     let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
-        if let Some(address) = event.data().as_string() {
+        if let Ok(port) = event.ports().get(0).dyn_into::<MessagePort>() {
+            let answer = if is_page_in_use() {
+                "in-use"
+            } else if Date::now() - LAST_SHOWN.get() < RECENT_MILLIS {
+                "reported"
+            } else {
+                "nothing"
+            };
+            let _ = port.post_message(&answer.into());
+        } else if let Some(address) = event.data().as_string() {
             crate::browser::go_to(Route::parse(&address));
         }
     });

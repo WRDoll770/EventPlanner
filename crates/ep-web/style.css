@@ -571,6 +571,7 @@ button.row:hover { background: var(--panel); }
 .qr { display: block; width: min(100%, 340px); height: auto; border: 1px solid var(--line); border-radius: 10px; }
 .local-address { display: grid; gap: 14px; max-width: 640px; }
 .local-address code { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.firewall-hint ul { display: grid; gap: 8px; margin: 8px 0 0; padding-left: 20px; list-style: disc; }
 .share progress { margin: 6px 0; }
 .share h3 { padding-bottom: 8px; }
 @media (max-width: 600px) {
@@ -657,7 +658,11 @@ button.row:hover { background: var(--panel); }
 .path li::after { content: "/"; padding: 0 8px; color: var(--soft); }
 .path a { display: inline-flex; align-items: center; min-height: 44px; color: var(--soft); }
 .row.entry { flex-wrap: wrap; }
-.entry .row-text { flex: 1 1 260px; min-width: 0; color: inherit; text-decoration: none; }
+.thumbnail { flex: none; display: grid; place-items: center; width: 56px; height: 56px; overflow: hidden; border-radius: 8px; background: var(--panel); color: var(--soft); font-size: 13px; font-weight: 650; }
+.thumbnail.opens { cursor: pointer; }
+.thumbnail > img, .thumbnail > video { display: block; width: 100%; height: 100%; object-fit: cover; }
+.thumbnail > svg { width: 28px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.entry .row-text { flex: 1 1 200px; min-width: 0; color: inherit; text-decoration: none; }
 .entry a.row-text b { text-decoration: underline; text-underline-offset: 3px; }
 .entry .row-actions, .uploads .row-actions { flex: 0 1 auto; flex-flow: row wrap; }
 /* Ansicht einer Datei */

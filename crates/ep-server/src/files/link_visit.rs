@@ -16,15 +16,15 @@ use axum::{
     response::Response,
 };
 use ep_core::{AccessDenied, Id, LinkAccess, NodeKind, PasswordCheck, ProjectFiles};
+use ep_share_relay::attachment;
 use ep_store::{FileLink, LinkLock};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::download;
 use crate::{
-    attachment,
     auth::{Password, cookie_value, hex, is_signed_in, now},
-    caldav::escape,
+    caldav::{escape, is_protected},
     error::ApiError,
     link_page::{
         Previews, ShowQuery, failure, page, password_form, problem_note, readable_size, reopen,
@@ -254,7 +254,7 @@ async fn enter_password(
     match check_password(&state, &link, password.into()).await {
         Ok((path, access)) => {
             let cookie = access.as_deref().map(|access| (COOKIE_NAME, access));
-            reopen(&path, cookie, &headers)
+            reopen(&path, cookie, is_protected(&headers))
         }
         Err(problem) => explain(problem, &headers),
     }
