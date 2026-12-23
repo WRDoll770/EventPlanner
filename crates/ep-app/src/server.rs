@@ -364,17 +364,26 @@ impl Http {
             // Der Server bietet inzwischen vielleicht einen neueren Stand an.
             _ => return Err(AppError::IncompletePackage),
         }
+        // Dann lohnt es sich nicht, erst alles zu laden.
+        if response.content_length().is_some_and(|real| real != size) {
+            return Err(AppError::IncompletePackage);
+        }
         let size = usize::try_from(size).map_err(|_| AppError::IncompletePackage)?;
+        // Gleich genug Platz, sonst liegt das Paket beim Wachsen zeitweise mehrfach im
+        // Speicher.
         let mut content = Vec::new();
+        content
+            .try_reserve_exact(size)
+            .map_err(|_| AppError::IncompletePackage)?;
         while let Some(part) = response
             .chunk()
             .await
             .map_err(|_| AppError::IncompletePackage)?
         {
-            content.extend_from_slice(&part);
-            if content.len() > size {
+            if part.len() > size - content.len() {
                 return Err(AppError::IncompletePackage);
             }
+            content.extend_from_slice(&part);
         }
         if content.len() < size {
             return Err(AppError::IncompletePackage);

@@ -35,7 +35,7 @@ fn run(name: &str) {
     authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let authority = CertifiedIssuer::self_signed(authority, KeyPair::generate().unwrap()).unwrap();
     let key = KeyPair::generate().unwrap();
-    let certificate = CertificateParams::new(["localhost".to_owned()])
+    let certificate = CertificateParams::new([Ipv4Addr::LOCALHOST.to_string()])
         .unwrap()
         .signed_by(&key, &authority)
         .unwrap();
@@ -89,7 +89,9 @@ fn encrypted(server: &str) -> String {
             });
         }
     });
-    format!("https://localhost:{port}")
+    // Nicht `localhost`: Unter Windows dauert damit jedes Verbinden zwei Sekunden, weil es
+    // zuerst IPv6 versucht. Unter Last reichte das bis an `OPEN_TIMEOUT`.
+    format!("https://127.0.0.1:{port}")
 }
 
 fn through(name: &str) -> BridgeState {
@@ -236,17 +238,19 @@ async fn alex_fails_and_zoe_takes_over() {
     let Team { pc, alex, zoe, .. } = &team;
     pc.uplink().connect(false);
     pc.until_status(TempServerState::Hosting).await;
+    // Der PC nimmt das Gerät, das sich zuerst bei ihm meldet. Zoe kommt deshalb erst
+    // dazu, wenn er Alex schon gewählt hat.
+    pc.accept_bridge(alex).await;
+    pc.until_bridge(through("Alex")).await;
+    pc.accept_bridge(zoe).await;
+    assert_eq!(pc.bridge().await, through("Alex"));
+
     // Zusammen mehr, als in eine einzelne Nachricht passt.
     let long = "Bühne ".repeat(8_000);
     let id = |number| Id::from_u128(100 + number as u128);
-    for number in 0..NEW {
-        pc.name_project(id(number), &format!("{number} {long}"))
-            .await;
-    }
     alex.uplink().fail_after(700_000);
-    pc.accept_bridge(alex).await;
-    pc.accept_bridge(zoe).await;
-
+    pc.name_projects((0..NEW).map(|number| (id(number), format!("{number} {long}"))))
+        .await;
     pc.until_bridge(through("Zoe")).await;
     assert!(!alex.uplink().is_connected());
     pc.until_nothing_waits().await;
@@ -437,12 +441,12 @@ async fn browser_goes_through_the_pc() {
 
     let (_, file) = ask_pc(&address, "GET /proxy.pac").await;
     assert!(file.contains("application/x-ns-proxy-autoconfig"), "{file}");
-    assert!(file.contains(r#"var servers = ["localhost"];"#), "{file}");
+    assert!(file.contains(r#"var servers = ["127.0.0.1"];"#), "{file}");
     assert!(file.contains(&format!("PROXY {address}; DIRECT")), "{file}");
 
     let before = pc.uplink().opened();
     for other in [
-        "CONNECT localhost:1".to_owned(),
+        "CONNECT 127.0.0.1:1".to_owned(),
         "CONNECT example.com:443".to_owned(),
         format!("GET http://{target}/"),
         "GET /".to_owned(),

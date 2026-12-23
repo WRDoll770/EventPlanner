@@ -23,6 +23,7 @@ use ep_sync::{
 use tokio::{
     sync::{RwLock, oneshot, watch},
     task::JoinHandle,
+    time::{Interval, MissedTickBehavior, interval},
 };
 
 use crate::{
@@ -74,6 +75,9 @@ pub(crate) struct Shared {
     changes: watch::Sender<Counters>,
     /// Bricht das Warten auf den Browser ab, sobald der Sender verschwindet.
     browser_login: Mutex<Option<oneshot::Sender<()>>>,
+    /// Was gerade geteilt wird, auch ohne [`Shared::current`] zu sperren. Das Fenster
+    /// fragt danach, während es zugeht, und darf dabei auf nichts warten.
+    sharing: Mutex<Weak<Sharing>>,
     website: WebFiles,
     network: Arc<dyn LocalNetwork>,
 }
@@ -165,6 +169,7 @@ impl Backend {
                 data: 0,
             }),
             browser_login: Mutex::default(),
+            sharing: Mutex::default(),
             website,
             network,
         });
@@ -381,15 +386,25 @@ impl Backend {
     ) -> Result<bool, AppError> {
         let addresses = self.signed_out_servers().await;
         let addresses = addresses.ok_or(AppError::InvalidRequest)?;
-        let (keep_waiting, cancelled) = oneshot::channel();
+        let (keep_waiting, mut cancelled) = oneshot::channel();
         self.replace_browser_login(Some(keep_waiting));
-        // Den Einmalcode kennt nur der Server, der ihn ausgestellt hat.
-        let address = self.0.http.first_answering(&addresses).await;
-        let login = BrowserLogin::start(&address).await?;
+        let starting = async {
+            // Den Einmalcode kennt nur der Server, der ihn ausgestellt hat.
+            let address = self.0.http.first_answering(&addresses).await;
+            let login = BrowserLogin::start(&address).await?;
+            Ok::<_, AppError>((address, login))
+        };
+        // Bis ein Server antwortet, kann es dauern. Nach einem Abbruch soll sich kein
+        // Browser mehr öffnen.
+        let (address, login) = tokio::select! {
+            biased;
+            _ = &mut cancelled => return Ok(false),
+            started = starting => started?,
+        };
         open(login.url()).map_err(AppError::Browser)?;
         let returned = tokio::select! {
             returned = login.returned() => returned?,
-            _ = cancelled => return Ok(false),
+            _ = &mut cancelled => return Ok(false),
             () = tokio::time::sleep(BROWSER_LOGIN_LIMIT) => return Err(AppError::BrowserTimeout),
         };
         let result = self
@@ -466,8 +481,12 @@ impl Backend {
             return Ok(());
         };
         let login = Login { session, account };
-        // Der alte Abgleich endet, bevor der neue dieselbe Datei öffnet.
-        current.online = None;
+        // Der alte Abgleich endet, bevor der neue dieselbe Datei öffnet. Klappt danach
+        // etwas nicht, ist die App richtig abgemeldet und nicht nur halb.
+        let saved = current.signed_out();
+        self.0.replace(&mut current, saved, None)?;
+        // Damit geht dann auch ein neuer Versuch.
+        current.unfinished = unfinished.map(str::to_owned);
         let mut addresses = current.saved.addresses();
         addresses.retain(|known| *known != address);
         addresses.insert(0, address);
@@ -724,8 +743,10 @@ impl Backend {
     }
 
     /// Bräche beim Beenden der App etwas ab?
-    pub async fn is_sharing(&self) -> bool {
-        self.sharing(ShareClient::is_busy).await.unwrap_or(false)
+    pub fn is_sharing(&self) -> bool {
+        self.0
+            .sharing()
+            .is_some_and(|sharing| sharing.shares.is_busy())
     }
 
     /// Lädt gerade jemand etwas von diesem Rechner oder über ihn?
@@ -738,10 +759,10 @@ impl Backend {
     }
 
     /// Siehe [`ShareClient::ask_to_close`].
-    pub async fn ask_to_close(&self, asks: bool) -> bool {
-        self.sharing(|shares| shares.ask_to_close(asks))
-            .await
-            .unwrap_or(false)
+    pub fn ask_to_close(&self, asks: bool) -> bool {
+        self.0
+            .sharing()
+            .is_some_and(|sharing| sharing.shares.ask_to_close(asks))
     }
 
     async fn sharing<T>(&self, use_it: impl FnOnce(&ShareClient) -> T) -> Result<T, AppError> {
@@ -828,6 +849,15 @@ impl Shared {
         });
     }
 
+    /// `None`, solange niemand angemeldet ist.
+    fn sharing(&self) -> Option<Arc<Sharing>> {
+        let sharing = &self.sharing;
+        sharing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .upgrade()
+    }
+
     fn replace(
         &self,
         current: &mut Current,
@@ -884,18 +914,20 @@ impl Shared {
                 Arc::new(Sharing { shares, direct })
             }
         };
+        *self.sharing.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&sharing);
         let settings = Settings {
             addresses,
             session: login.session.clone(),
             times: self.times,
         };
         let (detour, bridge) = watch::channel(None);
-        self.way.follow(bridge.clone());
         let ways = Ways {
             direct: self.network.way(),
-            detour: bridge,
+            detour: bridge.clone(),
         };
         let sync = SyncClient::start_over(store.clone(), settings, ways).await?;
+        // Erst jetzt, denn ohne neuen Abgleich gilt der bisherige Umweg weiter.
+        self.way.follow(bridge);
         let shared = Arc::downgrade(self);
         let temp_server = TempServer::start(Setup {
             store: store.clone(),
@@ -983,7 +1015,7 @@ async fn watch_sync(
 ) {
     let mut revision = 0;
     let mut was_online = false;
-    let mut next_check = tokio::time::interval(CHECK_EVERY);
+    let mut next_check = regular_checks();
     loop {
         let is_check = tokio::select! {
             changed = status.changed() => match changed {
@@ -1047,6 +1079,14 @@ async fn watch_sync(
     }
 }
 
+/// Holt Versäumtes nicht nach. Sonst fragte die App nach dem Ruhezustand den Server
+/// hundertfach ohne Pause.
+fn regular_checks() -> Interval {
+    let mut checks = interval(CHECK_EVERY);
+    checks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    checks
+}
+
 /// Kein Netz zu haben, ist kein Fehler und braucht keine Erklärung.
 fn describe(status: &Status) -> (Link, Option<String>) {
     match &status.link {
@@ -1075,5 +1115,59 @@ fn with_scheme(text: &str) -> String {
         text.to_owned()
     } else {
         format!("https://{text}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+    use tokio::time::{advance, timeout};
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn missed_checks_are_not_made_up_for() {
+        let mut checks = regular_checks();
+        checks.tick().await;
+        advance(100 * CHECK_EVERY).await;
+        checks.tick().await;
+        let next = timeout(CHECK_EVERY / 2, checks.tick()).await;
+        assert!(next.is_err());
+    }
+
+    /// Mit Anmeldung bei einem Server, der nicht antwortet.
+    async fn signed_in(folder: &TempDir) -> Backend {
+        let account = Id::from_u128(7);
+        let saved = serde_json::json!({ "Server": {
+            "address": "http://127.0.0.1:9",
+            "login": {
+                "session": "cookie=erfunden",
+                "account": {
+                    "id": account.to_string(),
+                    "name": "Kim",
+                    "is_admin": false,
+                    "permissions": [],
+                    "names": {},
+                },
+            },
+        }});
+        std::fs::write(folder.path().join("verbindung.json"), saved.to_string()).unwrap();
+        Backend::open(folder.path(), WebFiles::default())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn window_can_close_while_the_account_changes() {
+        let folder = TempDir::new().unwrap();
+        let backend = signed_in(&folder).await;
+        // So lange wie ein Wechsel des Kontos.
+        let mut current = backend.0.current.write().await;
+        assert!(!backend.is_sharing());
+        assert!(!backend.ask_to_close(true));
+        assert!(backend.ask_to_close(true));
+        // Danach gibt es nichts mehr, was abbräche.
+        current.online = None;
+        assert!(!backend.ask_to_close(true));
     }
 }

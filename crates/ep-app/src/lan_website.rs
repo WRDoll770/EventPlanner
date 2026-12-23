@@ -205,11 +205,14 @@ impl Guests {
         let is_open = |id: &Id| self.registry.state(*id) == Some(JoinState::Requested);
         let open = self.browsers.iter().filter(|(id, _)| is_open(id));
         let from_here = open.filter(|(_, browser)| browser.from == from).count();
-        if from_here >= MAX_OPEN_EACH || self.browsers.len() >= MAX_BROWSERS {
+        if from_here >= MAX_OPEN_EACH {
             return Err(NotAsked::TooMany);
         }
         if let Some(old) = ticket.filter(|old| self.state(Some(*old)) == LanState::Rejected) {
             self.browsers.remove(&old.id);
+        }
+        if self.browsers.len() >= MAX_BROWSERS && !self.forget_one_refused() {
+            return Err(NotAsked::TooMany);
         }
         let ticket = Ticket {
             id: Id::from_u128(random()),
@@ -238,6 +241,24 @@ impl Guests {
         }
     }
 
+    /// Macht Platz für eine neue Anfrage. Abgelehnte dürfen ohnehin nichts und sollen
+    /// niemanden aussperren.
+    fn forget_one_refused(&mut self) -> bool {
+        let registry = &self.registry;
+        let is_refused = |id: &Id| {
+            !matches!(
+                registry.state(*id),
+                Some(JoinState::Accepted | JoinState::Requested)
+            )
+        };
+        let refused = self.browsers.iter().filter(|(id, _)| is_refused(id));
+        let longest_gone = refused.min_by_key(|(_, browser)| browser.last_seen);
+        let Some(id) = longest_gone.map(|(id, _)| *id) else {
+            return false;
+        };
+        self.browsers.remove(&id).is_some()
+    }
+
     /// Räumt auf, wer nicht mehr da ist und auch nichts mehr darf.
     fn forget_gone(&mut self) {
         let registry = &self.registry;
@@ -257,6 +278,26 @@ impl Room {
         let result = change(&mut self.guests());
         self.version.send_modify(|version| *version += 1);
         result
+    }
+
+    /// Wie [`Self::change`], weckt die wartenden Browser aber nur, wenn `change` mit
+    /// `true` meldet, dass sich etwas geändert hat.
+    fn try_change<T>(&self, change: impl FnOnce(&mut Guests) -> (bool, T)) -> T {
+        let (is_new, result) = change(&mut self.guests());
+        if is_new {
+            self.version.send_modify(|version| *version += 1);
+        }
+        result
+    }
+
+    fn ask(&self, known: Option<Ticket>, name: &str, from: IpAddr) -> Result<Ticket, NotAsked> {
+        self.try_change(|guests| {
+            let before = guests.browsers.len();
+            let result = guests.ask(known, name, from);
+            let is_new = result.is_ok_and(|ticket| Some(ticket) != known);
+            // Auch bei einer Absage kann jemand weggefallen sein, der nicht mehr da ist.
+            (is_new || guests.browsers.len() != before, result)
+        })
     }
 
     /// Meldet jede Änderung an [`Self::overview`].
@@ -289,12 +330,13 @@ impl Room {
     }
 
     pub fn decide(&self, browser: Id, let_in: bool) -> Result<(), JoinError> {
-        self.change(|guests| {
-            if let_in {
+        self.try_change(|guests| {
+            let result = if let_in {
                 guests.registry.accept(browser, random()).map(drop)
             } else {
                 guests.registry.reject(browser)
-            }
+            };
+            (result.is_ok(), result)
         })
     }
 
@@ -317,7 +359,10 @@ impl Room {
 
     fn answer(&self, ticket: Option<Ticket>) -> LanAnswer {
         let mut guests = self.guests();
-        if let Some(browser) = ticket.and_then(|ticket| guests.browsers.get_mut(&ticket.id)) {
+        if let Some(ticket) = ticket
+            && let Some(browser) = guests.browsers.get_mut(&ticket.id)
+            && browser.secret == ticket.secret
+        {
             browser.last_seen = Instant::now();
         }
         LanAnswer {
@@ -447,7 +492,7 @@ async fn ask(
     Json(Ask { name }): Json<Ask>,
 ) -> Response {
     let known = Ticket::read(&headers);
-    match room.change(|guests| guests.ask(known, &name, from.ip())) {
+    match room.ask(known, &name, from.ip()) {
         Ok(ticket) => {
             let mut response = Json(room.answer(Some(ticket))).into_response();
             let headers = response.headers_mut();
@@ -546,7 +591,7 @@ mod tests {
     }
 
     fn ask(room: &Room, ticket: Option<Ticket>, name: &str) -> Result<Ticket, NotAsked> {
-        room.change(|guests| guests.ask(ticket, name, HERE))
+        room.ask(ticket, name, HERE)
     }
 
     #[tokio::test]
@@ -602,12 +647,92 @@ mod tests {
         }
         assert_eq!(ask(&room, None, "Handy"), Err(NotAsked::TooMany));
         let other = Ipv4Addr::new(192, 0, 2, 1).into();
-        room.change(|guests| guests.ask(None, "Tablet", other))
-            .unwrap();
+        room.ask(None, "Tablet", other).unwrap();
         // Geschlossene Seiten geben den Platz wieder frei, angenommene bleiben.
         sleep(GONE_AFTER).await;
         ask(&room, None, "Handy").unwrap();
         assert_eq!(room.overview().browsers.len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_real_changes_wake_the_waiting_browsers() {
+        let room = Room::default();
+        let _open = room.open();
+        let ticket = ask(&room, None, "Handy").unwrap();
+        let mut changes = room.changes();
+        assert_eq!(ask(&room, None, ""), Err(NotAsked::NoName));
+        assert_eq!(ask(&room, Some(ticket), "Handy"), Ok(ticket));
+        let unknown = Id::from_u128(1);
+        assert_eq!(room.decide(unknown, true), Err(JoinError::NoRequest));
+        assert!(!changes.has_changed().unwrap());
+
+        let second = ask(&room, None, "Tablet").unwrap();
+        assert!(changes.has_changed().unwrap());
+        changes.mark_unchanged();
+        room.decide(second.id, true).unwrap();
+        assert!(changes.has_changed().unwrap());
+        changes.mark_unchanged();
+
+        // Bei dieser Absage fällt jemand weg, der nicht mehr da ist. Das ist am PC zu
+        // sehen.
+        sleep(GONE_AFTER).await;
+        for _ in 0..MAX_OPEN_EACH {
+            ask(&room, None, "Handy").unwrap();
+        }
+        sleep(GONE_AFTER / 2).await;
+        let other = Ipv4Addr::new(192, 0, 2, 1).into();
+        let gone = room.ask(None, "Tablet", other).unwrap();
+        room.guests().browsers.get_mut(&gone.id).unwrap().last_seen -= GONE_AFTER;
+        changes.mark_unchanged();
+        assert_eq!(ask(&room, None, "Handy"), Err(NotAsked::TooMany));
+        assert!(changes.has_changed().unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_the_own_cookie_keeps_a_request_alive() {
+        let room = Room::default();
+        let _open = room.open();
+        let ticket = ask(&room, None, "Handy").unwrap();
+        sleep(GONE_AFTER / 2).await;
+        let guessed = Ticket {
+            secret: ticket.secret ^ 1,
+            ..ticket
+        };
+        room.answer(Some(guessed));
+        sleep(GONE_AFTER / 2).await;
+        ask(&room, None, "Tablet").unwrap();
+        assert_eq!(room.answer(Some(ticket)).state, LanState::New);
+    }
+
+    #[tokio::test]
+    async fn refused_requests_do_not_lock_others_out() {
+        let room = Room::default();
+        let _open = room.open();
+        let accepted = ask(&room, None, "Tablet").unwrap();
+        room.decide(accepted.id, true).unwrap();
+        for _ in 0..2 * MAX_BROWSERS {
+            let spam = ask(&room, None, "Spam").unwrap();
+            room.decide(spam.id, false).unwrap();
+        }
+        let waiting = ask(&room, None, "Handy").unwrap();
+        assert!(is_waiting(&room, waiting));
+        assert!(matches!(
+            room.answer(Some(accepted)).state,
+            LanState::Accepted(_)
+        ));
+        assert!(room.overview().browsers.len() <= MAX_BROWSERS);
+    }
+
+    #[tokio::test]
+    async fn full_list_of_accepted_and_open_requests_stays_full() {
+        let room = Room::default();
+        let _open = room.open();
+        for _ in 0..MAX_BROWSERS {
+            let ticket = ask(&room, None, "Handy").unwrap();
+            room.decide(ticket.id, true).unwrap();
+        }
+        assert_eq!(ask(&room, None, "Handy"), Err(NotAsked::TooMany));
+        assert_eq!(room.overview().browsers.len(), MAX_BROWSERS);
     }
 
     #[test]
