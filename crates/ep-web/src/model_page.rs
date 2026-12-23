@@ -8,7 +8,7 @@ use wasm_bindgen_futures::JsFuture;
 use crate::{
     dialog::DialogFrame,
     field_history::FieldTools,
-    format::{file_size, megabytes},
+    format::file_size,
     model_viewer::Viewer,
     session::{Connection, Session, use_session},
     shared_model::{self, MAX_BYTES, from_current, to_own, to_shared},
@@ -214,7 +214,7 @@ fn Models(project: Id) -> impl IntoView {
         view! {
             <section>
                 <div class="head"><h2>{name}</h2></div>
-                <p class="soft">{megabytes(size as f64)}</p>
+                <p class="soft">{file_size(size)}</p>
             </section>
             <div class="tools">
                 <button class="button primary" on:click=open>"Modell öffnen"</button>
