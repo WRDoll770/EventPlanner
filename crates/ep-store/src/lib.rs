@@ -7,6 +7,7 @@
 
 mod accounts;
 mod app_passwords;
+mod chat_state;
 mod check;
 mod content_hash;
 mod encoding;

@@ -36,6 +36,7 @@ const COPIED: &[&str] = &[
     "oidc_settings",
     "temp_server",
     "temp_server_projects",
+    "chat_mutes",
 ];
 
 /// Was Server 2 nicht als Tabelle übernimmt, mit dem Grund.
@@ -59,6 +60,9 @@ const NOT_COPIED: &[&str] = &[
     // Server 2 steht meist in einem anderen Netz.
     "local_address",
     "device_pass",
+    // Bringt jedes Gerät beim nächsten Abgleich selbst wieder mit. Es ändert sich so
+    // oft, dass Server 1 sonst ständig alle Tabellen schicken müsste.
+    "chat_reads",
     // Jede App meldet sich bei einem neuen Server 1 selbst wieder.
     "app_devices",
     // Jeder Server hat seinen eigenen Schlüssel.

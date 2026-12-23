@@ -7,9 +7,10 @@ use std::{
 };
 
 use ep_core::{
-    Accepted, Account, AccountName, Action, ChangeContent, Choice, Decision, Entry, FileContent,
-    Id, Known, MainServer, ObjectRef, Permission, PermissionSet, Person, Place, PublicKey, Scope,
-    ServerList, Signature, SignedServerList, Term, Timestamp, WallTime,
+    Accepted, Account, AccountName, Action, ChangeContent, ChatState, ChatTarget, Choice, Decision,
+    Entry, FileContent, Id, Known, MainServer, Mutes, ObjectRef, Permission, PermissionSet, Person,
+    Place, PublicKey, ReadMarks, Scope, ServerList, Signature, SignedServerList, Term, Timestamp,
+    WallTime,
 };
 use ep_store::{
     AppPassword, LocalLogin, OidcLogin, OidcSettings, SavedOidcSettings, Store, StoreError,
@@ -114,6 +115,16 @@ const DAMAGE: &[(&str, &str, &str)] = &[
         "uploaded_contents",
         "UPDATE uploaded_contents SET hash = x'01'",
         "Spalte hash",
+    ),
+    (
+        "chat_mutes",
+        "UPDATE chat_mutes SET state = 'laut'",
+        "Spalte state",
+    ),
+    (
+        "chat_reads",
+        "UPDATE chat_reads SET state = 'laut'",
+        "Spalte state",
     ),
     (
         "oidc_settings",
@@ -295,6 +306,13 @@ async fn healthy(path: &Path) {
         size: 1,
     };
     store.remember_upload(ALEX, content, NOW).await.unwrap();
+    let mut chats = ChatState {
+        read: ReadMarks::new(NOW),
+        muted: Mutes::default(),
+    };
+    chats.muted.set(ChatTarget::Person(KIM), true, NOW);
+    let merged = store.merge_chat_state(ALEX, &chats, NOW).await;
+    assert_eq!(merged.unwrap(), chats);
     store.close().await;
 
     execute(

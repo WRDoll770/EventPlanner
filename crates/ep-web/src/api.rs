@@ -4,6 +4,7 @@
 pub mod accounts;
 pub mod app_passwords;
 pub mod backups;
+pub mod chat_state;
 pub mod drive;
 pub mod files;
 pub mod local_address;
