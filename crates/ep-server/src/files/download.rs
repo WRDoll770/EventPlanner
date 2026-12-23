@@ -1,4 +1,5 @@
-//! Herunterladen der geltenden Fassung einer Datei, auch in Teilen.
+//! Herunterladen der geltenden Fassung einer Datei und der Anhänge im Chat, auch
+//! in Teilen.
 
 use axum::{
     body::Body,
@@ -9,9 +10,10 @@ use axum::{
     },
     response::{IntoResponse, Response},
 };
-use ep_core::{ByteRange, FileContent, FileNode, NodeKind};
+use ep_core::{ByteRange, FileContent, FileNode, Id, NodeKind};
 use ep_store::{ContentHash, FileStoreError, StoredFile};
 use futures_util::StreamExt;
+use serde::Deserialize;
 use tokio::{
     fs::File,
     io::{AsyncReadExt, AsyncSeekExt, SeekFrom},
@@ -22,7 +24,7 @@ use tracing::warn;
 use super::{EntryQuery, blocking};
 use crate::{
     attachment,
-    auth::SignedIn,
+    auth::{SignedIn, read_id},
     error::ApiError,
     server::{AppState, Endpoint},
 };
@@ -30,8 +32,11 @@ use crate::{
 /// So viel liest der Server auf einmal in den Arbeitsspeicher.
 const PIECE: usize = 64 * 1024;
 
-pub fn endpoint() -> Endpoint {
-    Endpoint::new(Method::GET, "/api/files/content", download)
+pub fn endpoints() -> [Endpoint; 2] {
+    [
+        Endpoint::new(Method::GET, "/api/files/content", download),
+        Endpoint::new(Method::GET, "/api/chat/content", download_attachment),
+    ]
 }
 
 /// Prüft den Zugriff bei jeder Anfrage neu, also auch vor dem Fortsetzen.
@@ -61,13 +66,54 @@ pub async fn send(
         NodeKind::File(content) => content.ok_or(ApiError::ContentLost)?,
         NodeKind::Folder => return Err(ApiError::IsFolder),
     };
+    send_content(state, content, &node.name, headers).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachmentQuery {
+    #[serde(deserialize_with = "read_id")]
+    message: Id,
+    /// Der wievielte Anhang der Nachricht, ab 0.
+    attachment: usize,
+}
+
+/// Einen Anhang bekommt, wer die Nachricht lesen darf, solange sie nicht gelöscht
+/// ist. Bei einer Direktnachricht sind das nur die beiden, auch kein Admin.
+async fn download_attachment(
+    State(state): State<AppState>,
+    SignedIn { person, .. }: SignedIn,
+    query: Result<Query<AttachmentQuery>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Query(query) = query.map_err(|_| ApiError::BadQuery)?;
+    let message = state.store.chat_message(query.message).await?;
+    let attachment = message
+        .filter(|message| message.is_for(person.account().id()))
+        .and_then(|message| message.attachments.into_iter().nth(query.attachment))
+        .ok_or(ApiError::UnknownFile)?;
+    send_content(
+        &state,
+        attachment.content,
+        attachment.name.as_str(),
+        &headers,
+    )
+    .await
+}
+
+async fn send_content(
+    state: &AppState,
+    content: FileContent,
+    name: &str,
+    request: &HeaderMap,
+) -> Result<Response, ApiError> {
     let hash = ContentHash::from_bytes(content.hash);
     let store = state.copier.files.clone();
     let Some(stored) = blocking(move || store.find(hash)).await? else {
         warn!(%hash, "Der Inhalt einer Datei fehlt in der Ablage");
         return Err(ApiError::ContentLost);
     };
-    respond(stored, content, &node.name, headers).await
+    respond(stored, content, name, request).await
 }
 
 async fn respond(

@@ -396,7 +396,7 @@ mod tests {
         let text = "Aufbau um 8 Uhr\n".repeat(20);
         let text = text.trim();
         let object = ChatMessage::object(Id::from_u128(3));
-        let action = ChatMessage::create(ChatTarget::Project(GALA), text).unwrap();
+        let action = ChatMessage::create(ChatTarget::Project(GALA), text, &[]).unwrap();
         let Action::Set { field, value } = action.clone() else {
             panic!("keine neue Nachricht");
         };

@@ -8,9 +8,9 @@
 use std::{collections::BTreeSet, error::Error, fmt};
 
 use crate::{
-    ChangeContent, Decision, Decisions, Denied, FileContent, History, Id, Object, ObjectRef,
-    Permission, Person, Rejected, Signature, Term, Timestamp, TimestampsExhausted, WallTime,
-    chat::CHAT, chat::check_chat_change, is_file_change, stock::STOCK, wiki::WIKI,
+    ChangeContent, ChatMessage, Decision, Decisions, Denied, FileContent, History, Id, Object,
+    ObjectRef, Permission, Person, Rejected, Signature, Term, Timestamp, TimestampsExhausted,
+    WallTime, chat::CHAT, chat::check_chat_change, is_file_change, stock::STOCK, wiki::WIKI,
 };
 
 /// Was Geräte und Server austauschen.
@@ -112,7 +112,8 @@ pub struct Known<'a> {
     /// nur bei so einer Nachricht.
     pub is_recipient_deleted: bool,
     /// Woher die Person den Inhalt hat, den [`FileContent::of_change`] nennt.
-    /// Zählt nur bei so einer Änderung.
+    /// Bei einer Nachricht im Chat [`ContentOrigin::Own`] nur, wenn das für alle
+    /// Anhänge gilt. Zählt nur bei solchen Änderungen.
     pub content: ContentOrigin,
     /// Der größte Zeitstempel überhaupt.
     pub latest: Option<Timestamp>,
@@ -197,6 +198,13 @@ pub fn judge(
             person.is_admin(),
             known.is_recipient_deleted,
         )?;
+        // Den Inhalt einer Datei, die nicht freigegeben ist, darf auch jemand mit
+        // Zugriff auf alle nicht so weitergeben.
+        let has_attachments =
+            ChatMessage::from_change(change).is_some_and(|message| !message.attachments.is_empty());
+        if has_attachments && known.content != ContentOrigin::Own {
+            return Err(Refusal::ContentMissing.into());
+        }
     }
 
     if changes().any(is_file_change) {

@@ -5,7 +5,10 @@ mod common;
 use std::time::{Duration, SystemTime};
 
 use common::{ALEX, Device, KIM, PATIENCE, Server, eventually, noise};
-use ep_core::{Entry, FileContent, FileName, FileNode, Id, Permission, ProjectFiles, Refusal};
+use ep_core::{
+    Action, Attachment, ChatMessage, ChatTarget, Entry, FileContent, FileName, FileNode, Id,
+    Permission, ProjectFiles, Refusal,
+};
 use ep_server::{Removed, clean_files};
 use ep_store::{ContentHash, FileLimits};
 use serde_json::{Value, json};
@@ -126,6 +129,11 @@ impl<'a> Client<'a> {
 
     async fn download(&self, entry: Id, headers: &str) -> Reply {
         self.request_download("GET", entry, headers).await
+    }
+
+    async fn attachment(&self, message: Id, number: usize) -> Reply {
+        let path = format!("/api/chat/content?message={message}&attachment={number}");
+        self.send(&format!("GET {path}"), "", b"").await
     }
 
     async fn request_download(&self, method: &str, entry: Id, headers: &str) -> Reply {
@@ -512,4 +520,77 @@ async fn cleanup_keeps_uploads_until_they_are_used() {
     assert!(files.nodes.contains_key(&COPY));
     assert_eq!(kim.download(COPY, "").await.status, 503);
     assert_eq!(kim.begin(unused).await.json(), receiving(0));
+}
+
+/// Schreibt eine Nachricht mit je einem Anhang je Inhalt.
+async fn say(device: &Device, id: Id, target: ChatTarget, contents: &[FileContent]) {
+    let attachments: Vec<_> = contents
+        .iter()
+        .map(|content| Attachment {
+            name: FileName::new("Foto.jpg").unwrap(),
+            content: *content,
+            voice: None,
+        })
+        .collect();
+    let action = ChatMessage::create(target, "", &attachments).unwrap();
+    device.change(ChatMessage::object(id), action).await;
+    sent(device).await;
+}
+
+#[tokio::test]
+async fn attachments_in_the_chat_follow_the_message() {
+    // Zum Hochladen genügt „Chatten“.
+    let server = Server::start(&[Permission::WriteChat]).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let (kims, alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
+    let [open, direct, foreign, stolen] = [201, 202, 203, 204].map(Id::from_u128);
+    let zoe = ChatTarget::Person(Id::from_u128(0x30));
+
+    let (one, two) = (alex.upload(b"eins").await, alex.upload(b"zwei").await);
+    say(&alexs, open, ChatTarget::Project(PROJECT), &[one, two]).await;
+    let reply = kim.attachment(open, 1).await;
+    assert_eq!((reply.status, reply.body.as_slice()), (200, &b"zwei"[..]));
+    let disposition = reply.header("content-disposition").unwrap();
+    assert!(disposition.starts_with("attachment; filename=\"Foto.jpg\""));
+    assert_eq!(kim.attachment(open, 2).await.status, 404);
+
+    // Direktnachrichten: nur die beiden, auch kein Admin.
+    let secret = alex.upload(b"nur wir beide").await;
+    say(&alexs, direct, ChatTarget::Person(KIM), &[secret]).await;
+    assert_eq!(kim.attachment(direct, 0).await.body, b"nur wir beide");
+    let hidden = alex.upload(b"nicht der Admin").await;
+    say(&alexs, foreign, zoe, &[hidden]).await;
+    assert_eq!(alex.attachment(foreign, 0).await.status, 200);
+    let refused = kim.attachment(foreign, 0).await;
+    let missing = kim.attachment(Id::from_u128(999), 0).await;
+    assert_eq!((refused.status, &refused.body), (404, &missing.body));
+
+    // Die Prüfsumme allein genügt nicht, auch nicht neben einem eigenen Inhalt.
+    let own = kim.upload(b"von Kim").await;
+    let mine = ChatTarget::Project(PROJECT);
+    say(&kims, stolen, mine, &[own, hidden]).await;
+    let refusals = kims.store.refused().await.unwrap();
+    assert_eq!(refusals.len(), 1);
+    assert_eq!(refusals[0].1, Refusal::ContentMissing);
+    assert_eq!(kim.attachment(stolen, 1).await.status, 404);
+
+    // Solange es die Nachricht gibt, bleibt der Inhalt liegen. Danach geht er mit
+    // der nächsten Reinigung.
+    let clean = async || {
+        let later = SystemTime::now() + 2 * WEEK;
+        clean_files(&server.store, server.files(), later)
+            .await
+            .unwrap()
+            .contents
+    };
+    assert_eq!(clean().await, 1, "nur „von Kim“ verwendet niemand");
+    assert_eq!(kim.attachment(open, 0).await.body, b"eins");
+    alexs
+        .change(ChatMessage::object(open), Action::Delete)
+        .await;
+    sent(&alexs).await;
+    assert_eq!(alex.attachment(open, 0).await.status, 404);
+    assert_eq!(clean().await, 2);
+    assert_eq!(kim.attachment(direct, 0).await.body, b"nur wir beide");
 }
