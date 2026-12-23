@@ -9,8 +9,8 @@ use std::{collections::BTreeSet, error::Error, fmt};
 
 use crate::{
     Action, Area, ChangeContent, ChatMessage, Decision, Decisions, Denied, FileContent, History,
-    Id, Object, ObjectRef, Permission, Person, ProjectAccess, Rejected, Signature, Term, Timestamp,
-    TimestampsExhausted, WallTime,
+    Id, Object, ObjectRef, Permission, Person, ProjectAccess, ProjectModel, Rejected, Signature,
+    Term, Timestamp, TimestampsExhausted, WallTime,
     chat::{CHAT, check_chat_change, is_direct_message, project_of_message},
     is_file_change,
     stock::STOCK,
@@ -143,10 +143,10 @@ pub struct Known<'a> {
     /// Gibt es das Konto nicht mehr, an das eine neue Direktnachricht geht? Zählt
     /// nur bei so einer Nachricht.
     pub is_recipient_deleted: bool,
-    /// Woher die Person den Inhalt hat, den [`FileContent::of_change`] nennt.
-    /// Bei einer Nachricht im Chat [`ContentOrigin::Own`] nur, wenn das für alle
-    /// Anhänge gilt. Zählt nur bei solchen Änderungen.
-    pub content: ContentOrigin,
+    /// Woher die Person die Inhalte hat, die [`FileContent::of_change`] oder
+    /// [`ProjectModel::of_change`] nennen, bei einer Nachricht im Chat für jeden
+    /// Anhang. Zählt nur bei solchen Änderungen und ist sonst leer.
+    pub contents: &'a [ContentOrigin],
     /// Der größte Zeitstempel überhaupt.
     pub latest: Option<Timestamp>,
 }
@@ -154,42 +154,79 @@ pub struct Known<'a> {
 /// Was der Hauptserver über einen Inhalt weiß, den eine Person verwenden will.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ContentOrigin {
-    /// Die Person hat ihn nicht hochgeladen, und keine Datei verwendet ihn.
+    /// Die Person hat ihn nicht hochgeladen, und nichts, was sie sehen könnte,
+    /// verwendet ihn.
     #[default]
     Unknown,
-    /// Nur Dateien, die nicht für die Person freigegeben sind, verwenden ihn.
-    HiddenFile {
-        /// Liegt eine davon in einem Projekt, in dem die Person alle Dateien sieht,
-        /// weil sie dort Owner ist oder ihr Eintrag das erlaubt?
-        is_visible_there: bool,
-        /// Liegt eine davon in einem Projekt, in dem ihre allgemeinen Rechte gelten?
-        is_under_general_rights: bool,
-    },
     /// Die Person hat ihn selbst hochgeladen, oder eine Datei verwendet ihn, die
     /// für sie freigegeben ist.
     Own,
+    /// Er liegt schon in Projekten, aber keine Datei dort ist für sie freigegeben.
+    InProjects {
+        /// Projekte, in denen eine Datei ihn verwendet. Sie sieht ihn dort nur mit
+        /// dem Recht auf alle Dateien.
+        files: Reach,
+        /// Projekte, deren 3D-Modell er ist oder war. Das sehen alle, die das
+        /// Projekt lesen dürfen.
+        models: Reach,
+    },
+}
+
+/// Wo ein Inhalt liegt und welche Rechte dort zählen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reach {
+    /// Liegt er überhaupt in einem Projekt?
+    pub is_somewhere: bool,
+    /// Liegt er in einem Projekt, in dem die Person ihn sieht, weil sie dort Owner
+    /// ist oder ihr Eintrag das erlaubt?
+    pub is_visible_there: bool,
+    /// Liegt er in einem Projekt, in dem ihre allgemeinen Rechte gelten?
+    pub is_under_general_rights: bool,
+}
+
+impl Reach {
+    /// `sees` sagt, ob die allgemeinen Rechte der Person genügen.
+    fn includes(self, person: Person, sees: bool) -> bool {
+        let Self {
+            is_somewhere,
+            is_visible_there,
+            is_under_general_rights,
+        } = self;
+        is_somewhere && (person.is_admin() || is_visible_there || (is_under_general_rights && sees))
+    }
 }
 
 impl ContentOrigin {
-    /// Darf die Person den Inhalt für eine Datei verwenden? `person` hat dabei ihre
-    /// allgemeinen Rechte. Es zählt, was sie dort darf, wo der Inhalt schon liegt.
+    /// Hat die Person den Inhalt selbst, oder bekommt sie ihn ohnehin? `person` hat
+    /// dabei ihre allgemeinen Rechte. Es zählt, was sie dort darf, wo der Inhalt
+    /// schon liegt.
+    ///
+    /// Eine Datei, die sie nur wegen des Rechts auf alle Dateien sieht, zählt nicht.
+    pub fn is_open_to(self, person: Person) -> bool {
+        match self {
+            Self::Unknown => false,
+            Self::Own => true,
+            Self::InProjects { models, .. } => {
+                let permissions = person.account().permissions();
+                models.includes(person, permissions.contains(Permission::ReadProjects))
+            }
+        }
+    }
+
+    /// Darf die Person den Inhalt für eine Datei verwenden? `person` ist wie bei
+    /// [`Self::is_open_to`].
     ///
     /// Sonst bekäme jeder, der eine Prüfsumme kennt, mit einer eigenen neuen
     /// Datei Zugriff auf den Inhalt einer fremden. Beide Gründe für ein Nein
     /// sehen von außen gleich aus.
     pub fn allows(self, person: Person, file: Id) -> bool {
-        match self {
-            Self::Unknown => false,
-            Self::HiddenFile {
-                is_visible_there,
-                is_under_general_rights,
-            } => {
-                person.is_admin()
-                    || is_visible_there
-                    || (is_under_general_rights && person.reads_file(file, false))
+        let sees_file = match self {
+            Self::InProjects { files, .. } => {
+                files.includes(person, person.reads_file(file, false))
             }
-            Self::Own => true,
-        }
+            Self::Unknown | Self::Own => false,
+        };
+        sees_file || self.is_open_to(person)
     }
 }
 
@@ -210,6 +247,10 @@ pub fn judge(
     }
     let general = person;
     let person = person.within(known.access);
+    // Fehlt eine Angabe, fehlt auch der Inhalt.
+    let is_every_content = |is_allowed: &dyn Fn(&ContentOrigin) -> bool| {
+        !known.contents.is_empty() && known.contents.iter().all(is_allowed)
+    };
     let changes = || known.history.object_changes(entry.object());
     let area = area_of(&entry, known.history);
     let (object, permission) = match &entry {
@@ -245,7 +286,7 @@ pub fn judge(
         // Zugriff auf alle nicht so weitergeben.
         let has_attachments =
             ChatMessage::from_change(change).is_some_and(|message| !message.attachments.is_empty());
-        if has_attachments && known.content != ContentOrigin::Own {
+        if has_attachments && !is_every_content(&|content| content.is_open_to(general)) {
             return Err(Refusal::ContentMissing.into());
         }
     }
@@ -264,7 +305,16 @@ pub fn judge(
     }
     if let Entry::Change(change) = &entry
         && FileContent::of_change(change).is_some()
-        && !known.content.allows(general, change.object.object)
+        && !is_every_content(&|content| content.allows(general, change.object.object))
+    {
+        return Err(Refusal::ContentMissing.into());
+    }
+
+    // Das Modell sehen danach alle, die das Projekt lesen dürfen. Wer eine nicht
+    // freigegebene Datei nur wegen eines Rechts sieht, darf sie nicht so weitergeben.
+    if let Entry::Change(change) = &entry
+        && ProjectModel::of_change(change).is_some()
+        && !is_every_content(&|content| content.is_open_to(general))
     {
         return Err(Refusal::ContentMissing.into());
     }

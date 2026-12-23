@@ -103,7 +103,9 @@ impl Permission {
 
     const fn applies_to(self, object: Object) -> bool {
         match self {
-            Self::ReadProjects | Self::EditProjects => matches!(object, Object::Project(_)),
+            Self::ReadProjects => matches!(object, Object::Project(_)),
+            // Hochladen für das 3D-Modell.
+            Self::EditProjects => matches!(object, Object::Project(_) | Object::Upload),
             Self::ReadFiles | Self::ViewAllFiles => matches!(object, Object::File(_)),
             // Auch die Dateien an Nachrichten.
             Self::DownloadFiles => matches!(
@@ -247,7 +249,8 @@ pub enum Object {
     /// Eine Nachricht im Chat eines Projekts.
     ChatMessage(Id),
     DirectMessage(Id),
-    /// Ein Inhalt, den jemand hochlädt. Er gehört noch zu keiner Datei.
+    /// Ein Inhalt, den jemand hochlädt. Er gehört noch zu keiner Datei, keiner
+    /// Nachricht und keinem Projekt.
     Upload,
 }
 

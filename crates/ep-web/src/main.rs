@@ -63,6 +63,7 @@ mod rights;
 mod route;
 mod servers;
 mod session;
+mod shared_model;
 mod sign_out_dialog;
 mod socket;
 mod state;

@@ -6,9 +6,9 @@ mod common;
 use common::{ALEX, Answer, Device, KIM, Server, eventually, http};
 use ep_core::{
     AccountName, ChatMessage, ChatTarget, Entry, FileContent, FileName, FileNode, Id, Permission,
-    Project, Refusal,
+    Project, ProjectModel, Refusal,
 };
-use ep_store::LocalLogin;
+use ep_store::{ContentHash, LocalLogin};
 use serde_json::{Value, json};
 
 const GALA: Id = Id::from_u128(10);
@@ -341,4 +341,112 @@ async fn files_of_a_project_follow_its_rights() {
     // Erlaubt, nur liegt der Inhalt in diesem Test nicht auf dem Server.
     assert_eq!(status(GALA, "content").await, 503);
     assert_eq!(status(FAIR, "content").await, 404);
+}
+
+/// Gibt dem Projekt ein 3D-Modell mit diesem Inhalt.
+async fn give_model(device: &Device, project: Id, content: FileContent) {
+    let model = ProjectModel {
+        name: FileName::new("Halle.glb").unwrap(),
+        content,
+    };
+    let history = device.store.load().await.unwrap();
+    let seen = ProjectModel::find(&history, project);
+    let changes = ProjectModel::replace(&history, project, seen.as_ref(), Some(&model));
+    for (object, action) in changes.unwrap() {
+        device.change(object, action).await;
+    }
+    eventually("Modell ist beim Server", async || {
+        device.waiting().await.is_empty().then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn models_follow_the_rights_in_the_project() {
+    let server = Server::start(&[]).await;
+    let kim = with_projects(&server).await;
+    let [hall, tent] = [1, 2].map(|number| FileContent {
+        hash: [number; 32],
+        size: 1,
+    });
+    for (project, content) in [(GALA, hall), (FAIR, tent)] {
+        server.has_uploaded(KIM, content).await;
+        give_model(&kim, project, content).await;
+    }
+    let status = async |project: Id, content: FileContent| {
+        let hash = ContentHash::from_bytes(content.hash);
+        let path = format!("/api/models/content?project={project}&hash={hash}");
+        call(&server, ALEX, "GET", &path, Value::Null).await.status
+    };
+    let statuses = async || [status(GALA, hall).await, status(FAIR, tent).await];
+
+    // Erlaubt heißt hier 503, denn der Inhalt liegt in diesem Test nicht auf dem Server.
+    assert_eq!(statuses().await, [403, 403]);
+    set(&server, GALA, Permission::ReadProjects, true).await;
+    assert_eq!(statuses().await, [503, 403]);
+    server.allow(&[Permission::ReadProjects]).await;
+    assert_eq!(statuses().await, [503, 503]);
+    set(&server, GALA, Permission::ReadProjects, false).await;
+    assert_eq!(statuses().await, [403, 503]);
+}
+
+/// In welches Projekt der Inhalt kommt, weiß der Server beim Hochladen noch nicht.
+#[tokio::test]
+async fn one_project_to_write_in_is_enough_to_upload() {
+    let server = Server::start(&[]).await;
+    with_projects(&server).await;
+    let begin = async || {
+        let body = json!({ "hash": ContentHash::of(b"Halle").to_string(), "size": 5 });
+        let answer = call(&server, ALEX, "POST", "/api/files/upload", body).await;
+        answer.status
+    };
+    set(&server, GALA, Permission::ReadProjects, true).await;
+    assert_eq!(begin().await, 403);
+    for permission in [
+        Permission::EditProjects,
+        Permission::WriteFiles,
+        Permission::WriteChat,
+    ] {
+        set(&server, GALA, permission, true).await;
+        assert_eq!(begin().await, 200, "{permission}");
+        set(&server, GALA, permission, false).await;
+        assert_eq!(begin().await, 403);
+    }
+}
+
+/// Wer in einem Projekt alles darf, kommt so nicht an das Modell eines anderen.
+#[tokio::test]
+async fn model_can_be_used_again_only_where_it_is_visible() {
+    let server = Server::start(&[]).await;
+    let kim = with_projects(&server).await;
+    let content = FileContent {
+        hash: [1; 32],
+        size: 1,
+    };
+    server.has_uploaded(KIM, content).await;
+    give_model(&kim, FAIR, content).await;
+    let path = format!("{GALA}/access/people/{ALEX}/owner");
+    let body = json!({ "enabled": true });
+    assert_eq!(change(&server, KIM, "PUT", &path, body).await, 204);
+
+    let alex = connected(&server, ALEX).await;
+    settle(&alex, &["Gala", "Nachricht 1"]).await;
+    let refused = async || alex.store.refused().await.unwrap().len();
+    give_model(&alex, GALA, content).await;
+    assert!(matches!(
+        alex.store.refused().await.unwrap()[..],
+        [(Entry::Change(_), Refusal::ContentMissing)]
+    ));
+    let models = async || {
+        let history = kim.store.load().await.unwrap();
+        ProjectModel::find(&history, GALA)
+    };
+    assert_eq!(models().await, None);
+
+    // Sieht Alex das Projekt mit dem Modell, darf es auch in das eigene.
+    set(&server, FAIR, Permission::ReadProjects, true).await;
+    settle(&alex, &["Gala", "Messe", "Nachricht 1"]).await;
+    give_model(&alex, GALA, content).await;
+    assert_eq!(refused().await, 1);
+    eventually("Kim sieht das Modell", models).await;
 }

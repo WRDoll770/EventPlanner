@@ -20,7 +20,7 @@ use axum::{
     http::{Method, StatusCode},
     response::IntoResponse,
 };
-use ep_core::{ContentOrigin, FileContent, Id, Object, Permission, Person};
+use ep_core::{FileContent, Id, Object, Permission, Person};
 use ep_store::{ContentHash, FileStoreError, Upload};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use tokio::{sync::watch, time::timeout};
@@ -113,7 +113,7 @@ async fn begin(
         return Ok(Json(Progress::Complete));
     }
     let files = transfer.state.copier.files.clone();
-    let account = transfer.account;
+    let account = transfer.account();
     let upload = blocking(move || files.upload(account, hash, size)).await?;
     transfer.go_on(upload).await
 }
@@ -152,7 +152,7 @@ async fn receive(
     })?;
     let transfer = Transfer::new(state, person, hash, size);
     let files = transfer.state.copier.files.clone();
-    let account = transfer.account;
+    let account = transfer.account();
     let upload = blocking(move || {
         let mut upload = files.upload(account, hash, size)?;
         if upload.received() == 0 && offset > 0 {
@@ -168,7 +168,7 @@ async fn receive(
     transfer.go_on(upload).await
 }
 
-/// Hochladen darf, wer irgendwo Dateien oder Nachrichten schreiben darf. Ohne diese
+/// Hochladen darf, wer irgendwo Dateien, Nachrichten oder Projekte schreiben darf. Ohne diese
 /// Prüfung könnte jedes Konto den Speicher füllen. In welches Projekt der Inhalt
 /// gehört, steht erst im Eintrag, und den prüft der Abgleich.
 async fn check_permission(state: &AppState, person: Person) -> Result<(), ApiError> {
@@ -176,9 +176,10 @@ async fn check_permission(state: &AppState, person: Person) -> Result<(), ApiErr
     let writing = [
         Permission::WriteChat,
         Permission::WriteDirect,
+        Permission::EditProjects,
         Permission::WriteFiles,
     ];
-    if writing.map(|one| accesses.has_anywhere(person, one)) == [false; 3] {
+    if writing.map(|one| accesses.has_anywhere(person, one)) == [false; 4] {
         person.check(Permission::WriteFiles, Object::Upload)?;
     }
     Ok(())
@@ -187,7 +188,7 @@ async fn check_permission(state: &AppState, person: Person) -> Result<(), ApiErr
 /// Ein Inhalt, den ein Konto hochlädt.
 struct Transfer {
     state: AppState,
-    account: Id,
+    person: Person,
     content: FileContent,
 }
 
@@ -195,7 +196,7 @@ impl Transfer {
     fn new(state: AppState, person: Person, hash: ContentHash, size: u64) -> Self {
         Self {
             state,
-            account: person.account().id(),
+            person,
             content: FileContent {
                 hash: *hash.as_bytes(),
                 size,
@@ -203,8 +204,12 @@ impl Transfer {
         }
     }
 
+    fn account(&self) -> Id {
+        self.person.account().id()
+    }
+
     fn find_check(&self) -> Option<Checking> {
-        let key = (self.account, self.content);
+        let key = (self.account(), self.content);
         self.state.uploads.checking().get(&key).cloned()
     }
 
@@ -214,8 +219,8 @@ impl Transfer {
     /// ganz normal hoch.
     async fn is_stored(&self) -> Result<bool, ApiError> {
         let store = &self.state.store;
-        let origin = store.content_origin(self.account, self.content).await?;
-        if origin != ContentOrigin::Own {
+        let origin = store.content_origin(self.account(), self.content).await?;
+        if !origin.is_open_to(self.person) {
             return Ok(false);
         }
         let files = self.state.copier.files.clone();
@@ -225,7 +230,7 @@ impl Transfer {
         };
         // Damit die Frist neu beginnt.
         store
-            .remember_upload(self.account, self.content, now())
+            .remember_upload(self.account(), self.content, now())
             .await?;
         Ok(true)
     }
@@ -238,7 +243,7 @@ impl Transfer {
             }));
         }
         let (done, checking) = watch::channel(None);
-        let key = (self.account, self.content);
+        let key = (self.account(), self.content);
         self.state.uploads.checking().insert(key, checking.clone());
         // Läuft weiter, auch wenn die Person ihre Anfrage abbricht.
         tokio::spawn(async move {
@@ -261,7 +266,7 @@ impl Transfer {
         let saved = self
             .state
             .store
-            .remember_upload(self.account, self.content, now());
+            .remember_upload(self.account(), self.content, now());
         match saved.await {
             Ok(()) => Outcome::Complete,
             Err(error) => {

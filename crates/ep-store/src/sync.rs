@@ -4,9 +4,9 @@
 use std::collections::BTreeSet;
 
 use ep_core::{
-    Accepted, Area, Change, ChatMessage, ChatTarget, Confirmation, ContentOrigin, Decision,
-    Decisions, Entry, History, Id, Known, NotAccepted, ObjectRef, Place, Project, ProjectAccess,
-    Refusal, Signature, Term, Timestamp, is_file_change, readmit,
+    Accepted, Area, Change, ChatMessage, ChatTarget, Confirmation, Decision, Decisions, Entry,
+    History, Id, Known, NotAccepted, ObjectRef, Place, Project, ProjectAccess, Refusal, Signature,
+    Term, Timestamp, is_file_change, readmit,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -886,16 +886,10 @@ async fn accept_one(
         .history
         .object_changes(entry.object())
         .any(is_file_change);
-    let contents = match entry {
-        Entry::Change(change) => contents_of(change),
-        Entry::Decision(_) => Vec::new(),
-    };
-    let mut content = ContentOrigin::Unknown;
-    for one in contents {
-        content = content_origin(connection, entry.author(), one).await?;
-        // Fehlt ein Anhang, fehlt die ganze Nachricht.
-        if content != ContentOrigin::Own {
-            break;
+    let mut contents = Vec::new();
+    if let Entry::Change(change) = entry {
+        for content in contents_of(change) {
+            contents.push(content_origin(connection, entry.author(), content).await?);
         }
     }
     let access = match entry.project(&object.history) {
@@ -903,7 +897,7 @@ async fn accept_one(
         None => ProjectAccess::GENERAL,
     };
     let known = Known {
-        content,
+        contents: &contents,
         access,
         is_shared: is_file && is_shared_with(connection, entry.object(), entry.author()).await?,
         is_recipient_deleted: is_recipient_deleted(connection, entry).await?,

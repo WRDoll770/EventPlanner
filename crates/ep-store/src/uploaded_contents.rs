@@ -4,18 +4,19 @@
 use std::collections::HashSet;
 
 use ep_core::{
-    Account, ChangeContent, ChatMessage, ContentOrigin, FileContent, Id, ObjectRef, PermissionSet,
-    Person, ProjectAccess, WallTime,
+    Account, ChangeContent, ChatMessage, ContentOrigin, FileContent, Id, ModelField, Object,
+    ObjectRef, Permission, PermissionSet, Person, Project, ProjectAccess, ProjectModel, Reach,
+    WallTime,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
     ContentHash, Store, StoreError,
     accounts::read_id,
-    encoding::{DELETE, id_blob, read_change},
+    encoding::{DELETE, SET_TEXT, id_blob, read_change},
     file_access::is_shared_with,
     project_access::access_to,
-    sync::{from_sql, read_key, to_sql},
+    sync::{from_sql, load_object, read_key, to_sql},
 };
 
 impl Store {
@@ -54,8 +55,28 @@ impl Store {
         content_origin(&mut *self.pool.begin().await?, account, content).await
     }
 
+    /// Das 3D-Modell eines Projekts mit dieser Prüfsumme, auch wenn es inzwischen ein
+    /// anderes gibt. `None`, wenn das Projekt nie so eines hatte oder gelöscht ist.
+    pub async fn project_model(
+        &self,
+        project: Id,
+        hash: ContentHash,
+    ) -> Result<Option<ProjectModel>, StoreError> {
+        let object = Project::object(project);
+        let found = load_object(&mut *self.pool.begin().await?, object).await?;
+        if Project::find(&found.history, project).is_none() {
+            return Ok(None);
+        }
+        let mut models = found
+            .history
+            .object_changes(object)
+            .filter_map(ProjectModel::of_change);
+        Ok(models.find(|model| model.content.hash == *hash.as_bytes()))
+    }
+
     /// Alle Inhalte, die nicht entfernt werden dürfen: jede Fassung jeder Datei
-    /// im Verlauf, die Anhänge aller Nachrichten, die nicht gelöscht sind, und alles, was seit `cutoff` jemand hochgeladen hat.
+    /// im Verlauf, jedes 3D-Modell, die Anhänge aller Nachrichten, die nicht gelöscht
+    /// sind, und alles, was seit `cutoff` jemand hochgeladen hat.
     ///
     /// Was vorher hochgeladen und nie verwendet wurde, lässt sich danach auch
     /// nicht mehr verwenden. Wer noch etwas anderes in die
@@ -78,6 +99,7 @@ impl Store {
         .fetch_all(&mut *transaction)
         .await?;
         let attached = attached_contents(&mut transaction, 0).await?;
+        let models = model_contents(&mut transaction, 0).await?;
         let uploaded = sqlx::query("SELECT * FROM uploaded_contents")
             .fetch_all(&mut *transaction)
             .await?;
@@ -88,6 +110,7 @@ impl Store {
             .filter_map(|text| text.parse::<FileContent>().ok());
         let mut needed: HashSet<_> = used
             .chain(attached)
+            .chain(models)
             .map(|content| ContentHash::from_bytes(content.hash))
             .collect();
         for row in &uploaded {
@@ -97,8 +120,8 @@ impl Store {
     }
 }
 
-/// Die Inhalte, die eine Änderung verwendet: höchstens einer bei einer Datei, bei
-/// einer Nachricht im Chat alle Anhänge.
+/// Die Inhalte, die eine Änderung verwendet: höchstens einer bei einer Datei oder
+/// einem 3D-Modell, bei einer Nachricht im Chat alle Anhänge.
 pub(crate) fn contents_of(change: &ChangeContent) -> Vec<FileContent> {
     let attached = ChatMessage::from_change(change)
         .into_iter()
@@ -106,8 +129,31 @@ pub(crate) fn contents_of(change: &ChangeContent) -> Vec<FileContent> {
         .map(|attachment| attachment.content);
     FileContent::of_change(change)
         .into_iter()
+        .chain(ProjectModel::of_change(change).map(|model| model.content))
         .chain(attached)
         .collect()
+}
+
+/// Die 3D-Modelle aller Projekte ab der Änderung nach `after`, auch ersetzte und
+/// entfernte. Sie lassen sich über den Verlauf zurückholen.
+pub(crate) async fn model_contents(
+    connection: &mut SqliteConnection,
+    after: i64,
+) -> Result<Vec<FileContent>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT * FROM changes
+         WHERE project = object AND number > ? AND field = ? AND action = ?",
+    )
+    .bind(after)
+    .bind(ModelField::Model.to_field().as_str())
+    .bind(SET_TEXT)
+    .fetch_all(connection)
+    .await?;
+    let mut contents = Vec::new();
+    for row in &rows {
+        contents.extend(contents_of(&read_change(row)?.content));
+    }
+    Ok(contents)
 }
 
 /// Die Anhänge aller Nachrichten im Chat, die nicht gelöscht sind, ab der Änderung
@@ -172,7 +218,9 @@ pub(crate) async fn content_origin(
     .bind(content.to_string())
     .fetch_all(&mut *connection)
     .await?;
-    let (mut is_visible_there, mut is_under_general_rights) = (false, false);
+    // Ohne die allgemeinen Rechte bleibt nur, was im Projekt gilt.
+    let nobody = Person::from_keycloak_login(Account::new(account, PermissionSet::EMPTY), None);
+    let mut in_files = Reach::default();
     for row in &files {
         let file = ObjectRef {
             project: read_id(row, "project")?,
@@ -182,17 +230,43 @@ pub(crate) async fn content_origin(
             return Ok(ContentOrigin::Own);
         }
         let access = access_to(connection, file.project, account).await?;
-        is_under_general_rights |= access == ProjectAccess::GENERAL;
-        // Ohne die allgemeinen Rechte bleibt nur, was im Projekt gilt.
-        let nobody = Person::from_keycloak_login(Account::new(account, PermissionSet::EMPTY), None);
-        is_visible_there |= nobody.within(access).reads_file(file.object, false);
+        add_project(&mut in_files, access, || {
+            nobody.within(access).reads_file(file.object, false)
+        });
     }
-    Ok(if files.is_empty() {
+    let models = sqlx::query(
+        "SELECT DISTINCT project FROM changes
+         WHERE project = object AND field = ?1 AND confirmed = 1
+             AND substr(value, 1, length(?2)) = ?2",
+    )
+    .bind(ModelField::Model.to_field().as_str())
+    .bind(format!("{content} "))
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut in_models = Reach::default();
+    for row in &models {
+        let project = read_id(row, "project")?;
+        let access = access_to(connection, project, account).await?;
+        add_project(&mut in_models, access, || {
+            let person = nobody.within(access);
+            let seen = person.check(Permission::ReadProjects, Object::Project(project));
+            seen.is_ok()
+        });
+    }
+    Ok(if files.is_empty() && models.is_empty() {
         ContentOrigin::Unknown
     } else {
-        ContentOrigin::HiddenFile {
-            is_visible_there,
-            is_under_general_rights,
+        ContentOrigin::InProjects {
+            files: in_files,
+            models: in_models,
         }
     })
+}
+
+/// Merkt sich ein Projekt, in dem der Inhalt liegt. `sees_there` sagt, ob die Person
+/// ihn dort auch ohne ihre allgemeinen Rechte sieht.
+fn add_project(reach: &mut Reach, access: ProjectAccess, sees_there: impl Fn() -> bool) {
+    reach.is_somewhere = true;
+    reach.is_under_general_rights |= access == ProjectAccess::GENERAL;
+    reach.is_visible_there |= sees_there();
 }

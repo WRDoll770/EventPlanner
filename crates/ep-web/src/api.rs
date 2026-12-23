@@ -300,6 +300,36 @@ async fn fetch(
 ) -> Result<web_sys::Response, JsValue> {
     let options = web_sys::RequestInit::new();
     options.set_method(method);
+    if let Some((kind, body)) = body {
+        let headers = web_sys::Headers::new()?;
+        headers.set("content-type", kind)?;
+        options.set_headers_headers(&headers);
+        options.set_body(&body);
+    }
+    fetch_with(server, path, &options, timeout_millis).await
+}
+
+/// Lädt die Bytes von `start` bis vor `end`.
+async fn fetch_range(
+    server: Option<&str>,
+    path: &str,
+    start: u64,
+    end: u64,
+    timeout_millis: u32,
+) -> Result<web_sys::Response, JsValue> {
+    let headers = web_sys::Headers::new()?;
+    headers.set("range", &format!("bytes={start}-{}", end - 1))?;
+    let options = web_sys::RequestInit::new();
+    options.set_headers_headers(&headers);
+    fetch_with(server, path, &options, timeout_millis).await
+}
+
+async fn fetch_with(
+    server: Option<&str>,
+    path: &str,
+    options: &web_sys::RequestInit,
+    timeout_millis: u32,
+) -> Result<web_sys::Response, JsValue> {
     options.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(
         timeout_millis,
     )));
@@ -307,14 +337,8 @@ async fn fetch(
         // Sonst schickt der Browser das Cookie der Sitzung nicht mit.
         options.set_credentials(web_sys::RequestCredentials::Include);
     }
-    if let Some((kind, body)) = body {
-        let headers = web_sys::Headers::new()?;
-        headers.set("content-type", kind)?;
-        options.set_headers_headers(&headers);
-        options.set_body(&body);
-    }
     let url = servers::url(server, path);
-    let response = JsFuture::from(window().fetch_with_str_and_init(&url, &options)).await?;
+    let response = JsFuture::from(window().fetch_with_str_and_init(&url, options)).await?;
     Ok(response.unchecked_into())
 }
 
