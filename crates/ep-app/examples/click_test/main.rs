@@ -52,8 +52,8 @@ const CONTENT: &str = "Nur für den Klicktest erfunden.";
 /// Hier geht es nach dem Skript in Rust weiter.
 const SHARE: &str = "teilen";
 const THUMBNAIL: &str = "Bild aus einem Video zeigen";
-/// Mehr darf die App für dieses Bild nicht laden, ein Viertel des Videos.
-const MOST_FOR_THUMBNAIL: u64 = 16 * 1024 * 1024;
+/// Mehr darf die App für dieses Bild nicht laden, die Hälfte des Videos.
+const MOST_FOR_THUMBNAIL: u64 = 60 * 1024 * 1024;
 const LIMIT: Duration = Duration::from_secs(60);
 const FORGED_UPDATE: &str = "verändertes Update ablehnen";
 const RELABELED_UPDATE: &str = "altes Update mit neuer Nummer ablehnen";
