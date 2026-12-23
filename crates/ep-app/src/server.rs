@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use ep_core::{AttachmentPurpose, Id, ObjectRef};
+use ep_core::{ContentPurpose, Id, ObjectRef};
 use ep_json::{Absence, ServerAnswer, ServerRequest};
 use reqwest::{
     Client, Method, RequestBuilder, Response, StatusCode, Url,
@@ -24,7 +24,7 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 const SILENCE: Duration = Duration::from_secs(60);
 /// Mehr nimmt die App nicht an. Listen von Personen sind viel
 /// kleiner, und größere Bilder zeigt der Chat nicht von selbst.
-pub const LARGEST_ANSWER: usize = 16 * 1024 * 1024;
+const LARGEST_ANSWER: usize = 16 * 1024 * 1024;
 /// So nennt der Server das Cookie der Sitzung.
 const SESSION_COOKIE: &str = "__Host-ep_session";
 
@@ -117,9 +117,9 @@ impl Http {
         session: &str,
         message: Id,
         number: usize,
-        purpose: AttachmentPurpose,
+        purpose: ContentPurpose,
     ) -> Result<Response, AppError> {
-        let show = purpose == AttachmentPurpose::Show;
+        let show = purpose == ContentPurpose::Show;
         let path = format!("api/chat/content?message={message}&attachment={number}&show={show}");
         self.content(server, session, &path).await
     }
@@ -132,9 +132,11 @@ impl Http {
         session: &str,
         file: ObjectRef,
         version: Option<Id>,
+        purpose: ContentPurpose,
     ) -> Result<Response, AppError> {
         let ObjectRef { project, object } = file;
-        let mut path = format!("api/files/content?project={project}&entry={object}");
+        let show = purpose == ContentPurpose::Show;
+        let mut path = format!("api/files/content?project={project}&entry={object}&show={show}");
         if let Some(version) = version {
             path += &format!("&version={version}");
         }

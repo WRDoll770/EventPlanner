@@ -40,8 +40,8 @@ mod wiki;
 pub use account_name::{AccountName, InvalidAccountName};
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
 pub use chat::{
-    Attachment, AttachmentPurpose, ChatError, ChatMessage, ChatState, ChatTarget, Mutes,
-    ParseAttachmentError, ParseChatStateError, ParseChatTargetError, ReadMarks,
+    Attachment, ChatError, ChatMessage, ChatState, ChatTarget, Mutes, ParseAttachmentError,
+    ParseChatStateError, ParseChatTargetError, ReadMarks,
 };
 pub use checklist::{
     Checklist, ChecklistField, ListedPoint, OpenPoint, PackingItem, Planner, PlannerPoint,
@@ -85,7 +85,7 @@ pub use plugin::{
     PluginError, PluginField, PluginFile, PluginImage, PluginNumber, PluginVersion,
     PluginVersionDetails, PluginVersionDraft, PluginVersionError,
 };
-pub use preview::Preview;
+pub use preview::{ContentPurpose, Preview};
 pub use project::{Project, ProjectDetails, ProjectDraft, ProjectError, ProjectField, UpdateError};
 pub use project_files::{
     FileContent, FileField, FileName, FileNameError, FileNode, FileVersion, NodeKind,

@@ -263,7 +263,7 @@ fn Media(
 }
 
 #[component]
-fn MediaPlayer(
+pub fn MediaPlayer(
     address: String,
     label: String,
     is_video: bool,

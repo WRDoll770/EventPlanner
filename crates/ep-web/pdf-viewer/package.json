@@ -1,0 +1,7 @@
+{
+  "name": "ep-web-pdf-viewer",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "node build.mjs" },
+  "devDependencies": { "esbuild": "0.28.2", "pdfjs-dist": "6.5.438" }
+}
