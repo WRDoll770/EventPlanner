@@ -6,7 +6,9 @@ mod common;
 use std::{collections::BTreeSet, time::Duration};
 
 use common::{ALEX, Device, KIM, Mode, Proxy, Server, case, eventually, http, put_file, title};
-use ep_core::{AccountName, ConflictView, FileContent, FileName, FileNode, Id, Permission, Role};
+use ep_core::{
+    AccountName, ConflictView, FileContent, FileName, FileNode, Id, Permission, Role, SwitchTimes,
+};
 use ep_store::{ContentHash, Snapshot};
 use ep_sync::client::{Link, Problem, Status, device_key};
 use serde_json::{Value, json};
@@ -146,6 +148,25 @@ impl Pair {
             (status == 204).then_some(())
         })
         .await;
+    }
+
+    async fn remove_second(&self) -> (u16, Value) {
+        let path = "/api/main-servers/second";
+        self.as_admin(&self.first, "DELETE", path, Value::Null)
+            .await
+    }
+
+    /// Wartet, bis der getrennte Server von allein nichts mehr annimmt.
+    async fn second_is_retired(&self) {
+        eventually("Server 2 weiß, dass er getrennt ist", async || {
+            let path = "/api/main-servers";
+            let answer = self.as_admin(&self.second, "GET", path, Value::Null).await;
+            (answer.0 == 410).then_some(())
+        })
+        .await;
+        let list = self.second.store.server_list().await.unwrap().unwrap();
+        let key = device_key(&self.second.store).await.unwrap().public();
+        assert_eq!(list.role_of(key.into()), None);
     }
 
     async fn promote(&self) -> (u16, Value) {
@@ -924,4 +945,89 @@ impl Pair {
         device.connect(&self.first.address()).await;
         device
     }
+}
+
+#[tokio::test]
+async fn removed_second_server_accepts_nothing_any_more() {
+    let mut pair = Pair::new().await;
+    let device = pair.device().await;
+    let alex = pair.first.cookie(ALEX).await;
+    let path = "/api/main-servers/second";
+    for (cookie, expected) in [("", 401), (alex.as_str(), 403)] {
+        let answer = send(&pair.first, "DELETE", path, cookie, Value::Null).await;
+        assert_eq!(answer.0, expected, "{}", answer.1);
+    }
+    assert!(pair.info(&pair.first).await["second"].is_object());
+
+    let (status, body) = pair.remove_second().await;
+    assert_eq!((status, &body["was_told"]), (200, &json!(true)));
+    pair.second_is_retired().await;
+    let info = pair.info(&pair.first).await;
+    assert_eq!(info["second"], Value::Null);
+    assert_eq!(pair.remove_second().await.0, 409);
+
+    // Auch ohne Server 1 springt er nicht ein und lässt sich nicht befördern.
+    device.write(case(1), "title", "ohne Server 2").await;
+    converge(&pair.first, &[&device]).await;
+    pair.first.stop().await;
+    pair.second.stop().await;
+    pair.restart_second().await;
+    let (status, body) = pair.promote().await;
+    assert_eq!(status, 410, "{body}");
+    let text = body.to_string();
+    assert!(text.contains(&pair.to_first.address()), "{text}");
+    tokio::time::sleep(SwitchTimes::default().to_other + Duration::from_secs(2)).await;
+    assert_eq!(pair.promote().await.0, 410);
+    assert!(!has_interim(&pair.second));
+
+    // Danach lässt sich ein neuer, leerer Server verbinden.
+    pair.restart_first().await;
+    pair.second = Server::start_empty().await;
+    pair.to_second.forward_to(&pair.second);
+    let body = json!({
+        "address": pair.to_second.address(),
+        "code": pair.second.code(),
+        "own_address": pair.to_first.address(),
+    });
+    let (status, body) = pair.as_admin(&pair.first, "POST", path, body).await;
+    assert_eq!(status, 201, "{body}");
+    pair.same().await;
+}
+
+/// Server 2 springt gerade ein, während ihn ein Admin auf Server 1 trennt.
+#[tokio::test]
+async fn second_server_learns_later_that_it_was_removed() {
+    let pair = Pair::new().await;
+    let mut device = pair.device().await;
+    pair.cut();
+    device.disconnect();
+    device.connect_to(vec![pair.second.address()]).await;
+    pair.stands_in().await;
+    device.write(case(1), "title", "vorläufig").await;
+    eventually("Server 2 hat es", async || {
+        has_interim(&pair.second).then_some(())
+    })
+    .await;
+
+    let (status, body) = pair.remove_second().await;
+    assert_eq!((status, &body["was_told"]), (200, &json!(false)));
+    // Er hört davon, ohne neu zu starten.
+    pair.reconnect();
+    pair.second_is_retired().await;
+
+    // Was er nur vorläufig hatte, kommt vom Gerät.
+    device.disconnect();
+    device.connect_to(vec![pair.first.address()]).await;
+    let state = converge(&pair.first, &[&device]).await;
+    assert_eq!(title(&state, case(1)), "vorläufig");
+}
+
+#[tokio::test]
+async fn second_server_learns_after_a_restart_that_it_was_removed() {
+    let mut pair = Pair::new().await;
+    pair.second.stop().await;
+    let (status, body) = pair.remove_second().await;
+    assert_eq!((status, &body["was_told"]), (200, &json!(false)));
+    pair.restart_second().await;
+    pair.second_is_retired().await;
 }

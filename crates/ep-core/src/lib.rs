@@ -26,6 +26,7 @@ mod material;
 mod packing;
 mod period;
 mod permission;
+mod plugin;
 mod preview;
 mod project;
 mod project_files;
@@ -78,6 +79,11 @@ pub use period::{Day, Period, ReversedPeriodError};
 pub use permission::{
     Account, Area, Denied, InitialSetup, KeycloakAdminRole, Object, Permission, PermissionSet,
     Person, SetupAlreadyCompleted, keycloak_allows_login,
+};
+pub use plugin::{
+    AddVersionError, ImageFormat, ParsePluginImageError, Plugin, PluginDetails, PluginDraft,
+    PluginError, PluginField, PluginFile, PluginImage, PluginNumber, PluginVersion,
+    PluginVersionDetails, PluginVersionDraft, PluginVersionError,
 };
 pub use preview::Preview;
 pub use project::{Project, ProjectDetails, ProjectDraft, ProjectError, ProjectField, UpdateError};
