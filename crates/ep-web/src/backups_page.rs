@@ -52,8 +52,8 @@ pub fn BackupsPage() -> impl IntoView {
                 BackupDialog::Client => view! { <ClientDialog drive page /> }.into_any(),
                 BackupDialog::Plan => view! { <PlanDialog drive page /> }.into_any(),
                 BackupDialog::Disconnect => {
-                    let is_only_copy = drive.is_only_copy;
-                    view! { <DisconnectDialog is_only_copy page /> }.into_any()
+                    let Drive { is_only_copy, is_restored, .. } = drive;
+                    view! { <DisconnectDialog is_only_copy is_restored page /> }.into_any()
                 }
             })
         }}
@@ -571,6 +571,7 @@ fn ClientDialog(drive: Drive, page: Page) -> impl IntoView {
     let state = app_state();
     let known = drive.client.unwrap_or_default();
     let is_connected = drive.account.is_some();
+    let is_restored = drive.is_restored;
     let client = RwSignal::new(known.clone());
     let secret = RwSignal::new(String::new());
     let known = StoredValue::new(known);
@@ -645,7 +646,12 @@ fn ClientDialog(drive: Drive, page: Page) -> impl IntoView {
                     "Lässt du das Secret leer, bleibt das gespeicherte."
                 </p>
                 <p class="soft" hidden=move || !is_connected || is_known()>
-                    "Mit einer anderen Client-ID musst du Google Drive danach neu verbinden."
+                    "Mit einer anderen Client-ID musst du Google Drive danach neu verbinden. "
+                    {(!is_restored)
+                        .then_some(
+                            "Google beendet dabei den Zugriff für alle Server, die das bisherige \
+                             Projekt in der Google Cloud nutzen.",
+                        )}
                 </p>
                 <p role="alert" class="problem">{problem}</p>
                 <div class="actions">
@@ -814,8 +820,33 @@ fn PlanDialog(drive: Drive, page: Page) -> impl IntoView {
     }
 }
 
+/// Was „Trennen“ für andere Server bedeutet.
 #[component]
-fn DisconnectDialog(is_only_copy: bool, page: Page) -> impl IntoView {
+fn DisconnectEffect(is_restored: bool) -> impl IntoView {
+    if is_restored {
+        return view! {
+            <p>
+                "Auf diesem Server ist ein Backup eingespielt. Deshalb endet nur seine eigene "
+                "Verbindung. Andere Server laden weiter hoch."
+            </p>
+        }
+        .into_any();
+    }
+    view! {
+        <div class="warning">
+            <p>
+                <b>"Das trifft auch andere Server. "</b>
+                "Google beendet den Zugriff für alle, die dasselbe Projekt in der Google Cloud "
+                "nutzen, zum Beispiel den richtigen Server neben einem Testserver. Auch dort gibt "
+                "es dann keine neuen Backups in Drive, bis jemand neu verbindet."
+            </p>
+        </div>
+    }
+    .into_any()
+}
+
+#[component]
+fn DisconnectDialog(is_only_copy: bool, is_restored: bool, page: Page) -> impl IntoView {
     let state = app_state();
     let close = move || page.dialog.set(None);
     let disconnect = move |_| {
@@ -829,14 +860,14 @@ fn DisconnectDialog(is_only_copy: bool, page: Page) -> impl IntoView {
     view! {
         <DialogFrame title="Google Drive trennen?" on_close=move |()| close()>
             <p>
-                "Der Server lädt dann nichts mehr hoch und verliert den Zugriff. Was schon in Drive "
-                "liegt, bleibt dort. "
+                "Dieser Server lädt dann nichts mehr hoch. Was schon in Drive liegt, bleibt dort. "
                 {if is_only_copy {
                     "Neue Backups gibt es erst wieder, wenn Google Drive verbunden ist."
                 } else {
                     "Die Backups auf dem Server gehen normal weiter."
                 }}
             </p>
+            <DisconnectEffect is_restored />
             <p role="alert" class="problem">{page.problem}</p>
             <div class="actions">
                 <button type="button" class="button" on:click=move |_| close()>"Abbrechen"</button>
@@ -872,6 +903,7 @@ mod tests {
             },
             is_only_copy: false,
             is_paused: false,
+            is_restored: false,
             last_upload: None,
             next_upload_at: None,
             next_backup_at: None,

@@ -113,6 +113,9 @@ struct DriveView {
     is_only_copy: bool,
     plan: Plan,
     is_paused: bool,
+    /// Lässt „Trennen“ den Zugriff bei Google bestehen, weil ihn vermutlich noch
+    /// ein anderer Server nutzt?
+    is_restored: bool,
     last_upload: Option<UploadView>,
     /// Fehlt, wenn nichts geplant ist.
     next_upload_at: Option<u64>,
@@ -175,6 +178,7 @@ impl Drive {
             is_only_copy,
             plan: saved.plan.clone(),
             is_paused: saved.is_paused,
+            is_restored: saved.is_restored,
             last_upload: saved.last_upload.as_ref().map(|upload| UploadView {
                 at: unix_millis(upload.time()),
                 size: upload.size,
@@ -197,6 +201,9 @@ impl Drive {
 
     /// Meldet den Zugriff bei Google ab. Scheitert das, gilt das Token dort weiter,
     /// der Server kennt es aber nicht mehr.
+    ///
+    /// Google beendet dabei den Zugriff aller Server, die dasselbe Projekt in der
+    /// Google Cloud nutzen.
     fn forget(self: &Arc<Self>, connection: Option<Connection>) {
         let Some(connection) = connection else {
             return;
@@ -255,7 +262,7 @@ async fn save_client(
         let known = saved.client.take().filter(|client| client.id == id);
         // Ein Token gilt nur für den Client, der es bekommen hat.
         if known.is_none() {
-            old = saved.connection.take();
+            old = saved.take_connection();
         }
         let secret = secret
             .or(known.map(|client| client.secret))
@@ -373,6 +380,7 @@ impl Drive {
                 account,
             });
             saved.is_paused = false;
+            saved.is_restored = false;
             Ok(())
         })?;
         info!("Google Drive ist verbunden");
@@ -404,6 +412,8 @@ async fn set_paused(
 ) -> Result<Json<View>, ApiError> {
     managed.drive.change(|saved| {
         saved.is_paused = paused;
+        // Wer fortsetzt, arbeitet mit diesem Server weiter.
+        saved.is_restored &= paused;
         Ok::<_, ApiError>(())
     })?;
     managed.drive.wake();
@@ -433,7 +443,7 @@ async fn upload_now(managed: Managed) -> Result<Json<View>, ApiError> {
 async fn disconnect(managed: Managed) -> Result<Json<View>, ApiError> {
     let mut old = None;
     managed.drive.change(|saved| {
-        old = saved.connection.take();
+        old = saved.take_connection();
         Ok::<_, ApiError>(())
     })?;
     {

@@ -109,7 +109,9 @@ Hochgeladen wird immer das neueste fertige Backup, jedes nur einmal. Gibt es ein
 
 Bricht die Verbindung ab, macht der Server dort weiter, wo er war. Klappt es gar nicht, versucht er es nach einer Stunde wieder. Admins sehen dann oben auf der Website einen Hinweis.
 
-„Trennen“ widerruft den Zugriff bei Google und löscht die Verbindung auf dem Server. Die Backups in Drive bleiben liegen.
+„Trennen“ löscht nach einer Rückfrage die Verbindung auf dem Server und widerruft den Zugriff bei Google. Die Backups in Drive bleiben liegen.
+
+**Google beendet dabei den Zugriff für alle Server, die dasselbe Projekt in der Google Cloud nutzen.** Auch sie laden dann nichts mehr hoch, bis jemand sie neu verbindet. Dasselbe passiert, wenn du eine andere Client-ID einträgst. Nur nach dem Wiederherstellen eines Backups ist es anders: Solange das Hochladen dort angehalten ist, vergisst der Server nur seine eigene Verbindung.
 
 ### Aus Google Drive wiederherstellen
 
@@ -134,6 +136,17 @@ In Kubernetes setzt du das Deployment auf null Replikate und startest denselben 
 Im Datenverzeichnis muss Platz für das Backup, seinen Inhalt und die bisherigen Daten sein. Geht der Weg über Google nicht, lade die Datei im Browser herunter, lege sie in einen Ordner, den der Server lesen darf, und gib `restore` den ganzen Pfad.
 
 Nach jedem Wiederherstellen ist das Hochladen angehalten. Sonst würden ein Testserver und der richtige Server in denselben Ordner schreiben und dort Backups löschen. Klick nur auf dem Server auf „Fortsetzen“, mit dem ihr arbeitet.
+
+### Zur Probe auf einem anderen Rechner
+
+So bleibt der richtige Server unberührt:
+
+1. Den Testserver wie oben einrichten, verbinden und das Backup einspielen. Nimm dafür dasselbe Google-Konto und dieselbe Client-ID. Die Weiterleitungs-URI des Testservers kommt in der Google Cloud zusätzlich dazu, zum Beispiel `http://localhost:8080/api/backups/drive/callback`.
+2. Den Testserver danach **ohne `EP_BACKUP_KEY`** starten. So erreicht er Google Drive nicht.
+3. Mit dem lokalen Admin des richtigen Servers anmelden, denn Keycloak kennt die neue Adresse nicht.
+4. Zum Schluss `docker compose down --volumes` ausführen, denn der Testserver enthält echte Daten. In Drive kannst du den Ordner löschen, den er beim Verbinden angelegt hat.
+
+Klick auf dem Testserver **vor** dem Einspielen nicht auf „Trennen“, das träfe auch den richtigen Server. Öffne ihn nur im Browser und nicht mit den Apps, denn er gibt sich danach als der richtige aus. Gibt es einen zweiten Hauptserver, darf der Testserver ihn nicht erreichen.
 
 ### Wo stehen die Zugangsdaten?
 
