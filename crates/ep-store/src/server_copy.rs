@@ -25,6 +25,11 @@ const COPIED: &[&str] = &[
     "sessions",
     "permissions",
     "permission_log",
+    "project_owners",
+    "project_roles",
+    "project_role_permissions",
+    "project_members",
+    "project_member_permissions",
     "app_passwords",
     "calendar_links",
     "devices",
@@ -240,7 +245,7 @@ mod tests {
         let mut found: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
         )
-        .fetch_all(&store.pool)
+        .fetch_all(&mut *store.pool.acquire().await.unwrap())
         .await
         .unwrap();
         found.sort_unstable();

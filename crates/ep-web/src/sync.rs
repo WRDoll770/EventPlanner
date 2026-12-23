@@ -307,9 +307,12 @@ impl Runner {
         self.session.update(&info);
         let is_admin = info.is_admin;
         let may_resolve = is_admin || info.permissions.contains(Permission::ResolveConflicts);
+        let resolves_in = info.projects.resolving(is_admin);
         let People { names, absent } = api::people().await?;
         self.people.extend(names.keys());
-        let has_changed = self.store.save_people(may_resolve, &names, &absent);
+        let has_changed = self
+            .store
+            .save_people(may_resolve, &resolves_in, &names, &absent);
         if has_changed.await? {
             self.state.reload().await;
         }

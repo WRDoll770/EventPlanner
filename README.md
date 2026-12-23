@@ -15,7 +15,7 @@ Der Server startet schon als Docker-Container, kann aber noch nicht viel: [docs/
 - **Material und Packliste:** Was ist wo, und ist es schon für ein anderes Projekt eingeplant?
 - **Checkliste** mit allem, was im Projekt noch offen ist
 - **GDTF-Share, Plugin-Share** für Lichtpult-Plugins **und Wiki**
-- **Nutzerverwaltung,** in der nur Admins Rechte vergeben
+- **Nutzerverwaltung,** in der Admins Rechte vergeben, dazu Owner, die das für ihr Projekt tun
 - **Eigener Server** mit Docker, dazu ein temporärer Server im lokalen Netz, falls der Hauptserver ausfällt
 
 Die vollständigen Vorgaben stehen in [docs/ANFORDERUNGEN.md](docs/ANFORDERUNGEN.md), das technische Konzept in [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md).

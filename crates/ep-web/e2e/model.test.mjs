@@ -236,7 +236,7 @@ scenario("Die Desktop-App sagt, dass es dort noch keine Modelle gibt", async ({ 
 
   // So antwortet die App der Seite in ihrem Fenster.
   const id = "0".repeat(31) + "7";
-  const known = { entries, decisions: [], device: id, author: id, may_resolve: false, names: {}, absent: {}, done: true };
+  const known = { entries, decisions: [], device: id, author: id, may_resolve: false, resolves_in: {}, names: {}, absent: {}, done: true };
   const answers = { overview: { version: 1, data: 0, place: "local" }, load: known, find_update: null };
   const app = await anotherBrowser();
   await app.context.addInitScript((answers) => {

@@ -98,7 +98,7 @@ impl Store {
             "SELECT id, name, deleted, coalesce(blocked, 0) AS is_blocked
              FROM accounts LEFT JOIN local_logins ON account = id",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.pool.acquire().await?)
         .await?
         .iter()
         .map(|row| {
@@ -182,7 +182,7 @@ impl Store {
         )
         .bind(before.unwrap_or(i64::MAX))
         .bind(limit)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.pool.acquire().await?)
         .await?
         .iter()
         .map(|row| {
@@ -225,6 +225,7 @@ impl Store {
     }
 
     /// Löscht ein Konto mit Anmeldung, Sitzungen, Rechten, Dateifreigaben,
+    /// Einträgen in Projekten,
     /// App-Passwörtern und den Angaben zu gelesenen und stummen Chats.
     /// Kennung und Name bleiben, denn beides steht im Verlauf und im Protokoll.
     ///
@@ -244,6 +245,9 @@ impl Store {
             "DELETE FROM app_passwords WHERE account = ?",
             "DELETE FROM calendar_links WHERE account = ?",
             "DELETE FROM permissions WHERE account = ?",
+            "DELETE FROM project_owners WHERE account = ?",
+            // Die einzelnen Rechte dazu löscht die Datenbank mit.
+            "DELETE FROM project_members WHERE account = ?",
             "DELETE FROM file_shares WHERE account = ?",
             "DELETE FROM uploaded_contents WHERE account = ?",
             "DELETE FROM oidc_logins WHERE account = ?",
@@ -265,7 +269,7 @@ impl Store {
         let blocked: Option<bool> =
             sqlx::query_scalar("SELECT blocked FROM local_logins WHERE account = ?")
                 .bind(id_blob(account))
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *self.pool.acquire().await?)
                 .await?;
         Ok(blocked.unwrap_or(false))
     }
@@ -289,7 +293,7 @@ async fn save_permissions(
     Ok(())
 }
 
-fn read_permission(row: &SqliteRow) -> Result<Permission, StoreError> {
+pub(crate) fn read_permission(row: &SqliteRow) -> Result<Permission, StoreError> {
     parse_permission(row.try_get("permission")?).ok_or(StoreError::DamagedAccount {
         column: "permission",
     })

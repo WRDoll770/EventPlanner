@@ -10,8 +10,8 @@
 use std::{cmp::Reverse, collections::BTreeMap, error::Error, fmt};
 
 use crate::{
-    Action, ChangeContent, ContentOrigin, Denied, Field, FileContent, FileName, History, Id,
-    Object, ObjectRef, Permission, Person, Refusal, Timestamp, Value, project_files::is_forbidden,
+    Action, ChangeContent, Denied, Field, FileContent, FileName, History, Id, Object, ObjectRef,
+    Permission, Person, Refusal, Timestamp, Value, project_files::is_forbidden,
 };
 
 /// Die Ablage steht im Verlauf unter dieser Kennung, so wie das Wiki unter seiner.
@@ -272,10 +272,10 @@ impl GdtfFile {
 }
 
 /// Prüft eine Änderung in der Ablage. Das nötige Recht ist schon geprüft.
-/// `is_genuine` sagt, ob die Datei gültig ist und die Angaben wirklich darin stehen.
+/// `is_own` sagt, ob die Person die Datei selbst hat, `is_genuine`, ob die Datei gültig ist und die Angaben wirklich darin stehen.
 pub(crate) fn check_gdtf_change(
     change: &ChangeContent,
-    content: ContentOrigin,
+    is_own: bool,
     is_genuine: bool,
 ) -> Result<(), Refusal> {
     if !matches!(change.action, Action::Set { .. }) {
@@ -284,7 +284,7 @@ pub(crate) fn check_gdtf_change(
     GdtfFile::from_change(change).ok_or(Refusal::InvalidGdtf)?;
     // Zuerst, denn wer nur die Prüfsumme kennt, soll nicht erfahren, ob die Angaben
     // zu einem fremden Inhalt passen.
-    if content != ContentOrigin::Own {
+    if !is_own {
         return Err(Refusal::ContentMissing);
     }
     is_genuine.then_some(()).ok_or(Refusal::InvalidGdtf)

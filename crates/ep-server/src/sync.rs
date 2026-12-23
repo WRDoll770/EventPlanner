@@ -36,7 +36,7 @@ use tokio::{
 use tracing::{debug, error};
 
 use crate::{
-    auth::{SignedIn, now, random_bytes},
+    auth::{SignedIn, now, owns_new_projects, people, random_bytes},
     error::ApiError,
     files::{genuine_files, is_genuine},
     main_servers::final_term,
@@ -535,6 +535,7 @@ impl Session<'_> {
             )
         };
         let standing = standing(self.state);
+        let owns = |_| person.owns_new_projects();
         let sign = |accepted: &Accepted, device_signature: &Signature, place: Place| {
             Receipt::sign(key, standing, accepted, device_signature, place)
         };
@@ -545,7 +546,7 @@ impl Session<'_> {
         let store = &self.state.store;
         let newest = store.last_number().await?;
         let outcomes = store
-            .accept(&signed, term(self.state).await?, &judge, &sign)
+            .accept(&signed, term(self.state).await?, &judge, &owns, &sign)
             .await?;
         let news = new_messages(outcomes.iter().flatten(), newest);
         Push::announce(self.state, news);
@@ -593,7 +594,9 @@ impl Session<'_> {
         let sign = |accepted: &Accepted, device_signature: &Signature, place: Place| {
             Receipt::sign(key, Standing::Final, accepted, device_signature, place)
         };
-        let outcomes = store.readmit(&former, term(self.state).await?, &sign);
+        let people = people(store, &self.state.auth.oidc).await?;
+        let owns = |author| owns_new_projects(&people, author);
+        let outcomes = store.readmit(&former, term(self.state).await?, &owns, &sign);
         let outcomes = outcomes.await?;
         let entries = former.iter().map(|former| former.accepted.original());
         self.answers(key, entries, outcomes)
