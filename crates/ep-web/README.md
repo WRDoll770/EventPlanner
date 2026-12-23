@@ -62,7 +62,7 @@ npm test
 - `src/backup_hint.rs` warnt Admins, wenn es keine guten Backups des Servers gibt.
 - `src/version_page.rs` zeigt die eigene Version und die des Servers. `ep-version` kennt den Commit.
 - `src/state.rs` hält den gemeinsamen Zustand, die übrigen Dateien sind Seiten und Fenster.
-- `src/chat.rs` weiß, was im Chat neu und was stumm ist, `src/chat_sync.rs` gleicht das mit den anderen Geräten der Person ab, `src/chat_page.rs` zeigt ihn, `src/notification.rs` benachrichtigt über den Browser.
+- `src/chat.rs` weiß, was im Chat neu und was stumm ist, `src/chat_sync.rs` gleicht das mit den anderen Geräten der Person ab, `src/push.rs` meldet den Browser für Benachrichtigungen bei geschlossener Website an, `src/chat_page.rs` zeigt ihn, `src/notification.rs` benachrichtigt über den Browser.
 - `src/composer.rs` ist das Eingabefeld im Chat, `src/text_format.rs` formatiert darin markierten Text, `src/recorder.rs` nimmt Sprachnachrichten auf, `src/attachment_view.rs` zeigt Dateien an Nachrichten.
 - `src/transfer.rs` lädt eine Datei in Teilen hoch und kennt den Chat nicht. `src/outgoing.rs` schickt damit Nachrichten mit Dateien ab. Bis dahin liegen sie in einer eigenen Datenbank des Browsers, auch in der Desktop-App.
 - `src/markdown.rs` zeigt den Text des Wikis an. Er gilt als fremd, darum entsteht daraus nie HTML als Text. Bitte dort kein `inner_html` einbauen.

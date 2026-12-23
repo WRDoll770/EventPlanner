@@ -81,6 +81,7 @@ impl Server {
                 oidc,
                 copier,
                 BackupStatus::not_configured().into(),
+                crate::PushServices::default(),
             ),
             store,
             _directory: directory,

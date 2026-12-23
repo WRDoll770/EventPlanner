@@ -74,6 +74,7 @@ Diese Vorgaben kommen vom Projektinhaber. Änderungen daran bitte zuerst in eine
 - Text lässt sich formatieren: fett, kursiv, Listen, Zitate, Links und Code. Emojis sind auswählbar.
 - Der Chat funktioniert auch im lokalen Netz ohne Internet. Ohne Verbindung Geschriebenes wird später gesendet.
 - App und Website benachrichtigen über neue Nachrichten. Jeder Chat lässt sich stummschalten.
+- Auf Wunsch benachrichtigt die Website auch, wenn sie geschlossen ist. Der Dienst des Browsers dafür erfährt weder Text noch Namen.
 
 ## 8. Nutzer und Rechte
 

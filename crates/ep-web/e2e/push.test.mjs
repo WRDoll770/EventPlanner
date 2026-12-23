@@ -1,0 +1,208 @@
+// Klicktests für Benachrichtigungen bei geschlossener Website, mit dem echten Server
+// und einem nachgebauten Push-Dienst.
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { after } from "node:test";
+import { assertFitsPhone, button, createAccount, createProject, grant, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+
+/** Merkt sich, welche Geräte der Server wecken will. */
+async function startService() {
+  const service = { woken: [] };
+  const server = createServer((request, response) => {
+    service.woken.push(request.url);
+    response.writeHead(201).end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  service.url = `http://127.0.0.1:${server.address().port}`;
+  service.stop = () => {
+    server.closeAllConnections();
+    server.close();
+  };
+  return service;
+}
+
+const service = await startService();
+after(service.stop);
+const serve = () => serveApp({ settings: { EP_PUSH_TEST_ADDRESS: service.url } });
+
+/**
+ * Der echte Dienst ist im Test nicht erreichbar. Statt seiner vergibt der Browser hier
+ * eine Adresse bei dem nachgebauten und merkt sie sich wie sonst auch.
+ */
+const useService = (context, name) =>
+  context.addInitScript(({ url, name }) => {
+    const subscription = () => ({
+      endpoint: localStorage.getItem("test-endpoint"),
+      unsubscribe: async () => {
+        localStorage.removeItem("test-endpoint");
+        return true;
+      },
+    });
+    PushManager.prototype.getSubscription = async () => (localStorage.getItem("test-endpoint") ? subscription() : null);
+    PushManager.prototype.subscribe = async (options) => {
+      if (!options.userVisibleOnly || options.applicationServerKey.length !== 87) throw new Error("falsche Angaben");
+      localStorage.setItem("test-endpoint", `${url}/${name}`);
+      return subscription();
+    };
+  }, { url: service.url, name });
+
+/** Kim ist Admin, Alex darf chatten. Beide sind angemeldet und erlauben Benachrichtigungen. */
+async function two({ open, context, server, anotherBrowser }) {
+  const kim = await open();
+  await setUp(kim, server);
+  await createProject(kim, { name: "Stadtfest" });
+  await createAccount(kim, "Alex");
+  await grant(kim, "Alex", "write_chat");
+  await kim.getByText("Alles ist auf dem Server").waitFor();
+  const other = await anotherBrowser();
+  await useService(other.context, "alex");
+  await other.context.grantPermissions(["notifications"]);
+  const alex = await other.open();
+  await signIn(alex, "Alex");
+  await alex.getByRole("link", { name: /Stadtfest/ }).waitFor();
+  await alex.evaluate(() => navigator.serviceWorker.ready);
+  // Erst nach dem Neuladen gehört die Seite zum Service Worker.
+  await alex.reload();
+  await nav(alex, /^Chat/);
+  await context.grantPermissions(["notifications"]);
+  return { kim, alex, phone: other };
+}
+
+const section = (page) => page.getByRole("region", { name: "Benachrichtigungen bei geschlossener Website" });
+const turnOn = (page) => button(page, "Auch bei geschlossener Website benachrichtigen");
+
+async function say(page, text) {
+  await page.getByLabel("Nachricht", { exact: true }).fill(text);
+  await button(page, "Senden").click();
+  await page.getByRole("log", { name: "Nachrichten" }).locator("article").filter({ hasText: text }).waitFor();
+}
+
+async function openChat(page) {
+  await openProject(page, "Stadtfest");
+  await page.getByRole("navigation", { name: "Bereiche des Projekts" }).getByRole("link", { name: "Chat" }).click();
+}
+
+/** Wartet, bis der Server etwas verschickt hat, und liefert die Adressen. */
+async function woken() {
+  for (let left = 80; left > 0 && service.woken.length === 0; left -= 1) await new Promise((next) => setTimeout(next, 100));
+  return service.woken.splice(0);
+}
+
+/** Weckt den Service Worker so, wie es der Browser täte. */
+async function deliver(page) {
+  const session = await page.context().newCDPSession(page);
+  const registration = new Promise((resolve) => {
+    session.on("ServiceWorker.workerRegistrationUpdated", ({ registrations }) => {
+      if (registrations.length > 0) resolve(registrations[0]);
+    });
+  });
+  await session.send("ServiceWorker.enable");
+  const { registrationId, scopeURL } = await registration;
+  const origin = new URL(scopeURL).origin;
+  await session.send("ServiceWorker.deliverPushMessage", { origin, registrationId, data: "" });
+  // Erst danach fragen, siehe `countNotifications` in chat.test.mjs.
+  await page.waitForTimeout(1000);
+}
+
+const shown = (page) =>
+  page.evaluate(async () => {
+    const worker = await navigator.serviceWorker.ready;
+    return (await worker.getNotifications()).map(({ title, body, data }) => ({ title, body, data }));
+  });
+
+scenario("Einschalten, Nachricht bei geschlossener Website, Klick öffnet den Chat", async (tools) => {
+  const { kim, alex, phone } = await two(tools);
+  await section(alex).getByText("von Google, Apple, Mozilla oder Microsoft").waitFor();
+  assert.equal(await section(alex).getByText("Für den ganzen Server").count(), 0);
+  await turnOn(alex).click();
+  await section(alex).getByText("Ist auf diesem Gerät an").waitFor();
+  // Es bleibt an.
+  await alex.reload();
+  await section(alex).getByText("Ist auf diesem Gerät an").waitFor();
+  await alex.close();
+
+  await openChat(kim);
+  await say(kim, "Der Bühnenplan ist geheim");
+  assert.deepEqual(await woken(), ["/alex"]);
+
+  // Eine Seite muss offen sein, um den Browser zu steuern. Diese ist nicht unsere App.
+  const elsewhere = await phone.context.newPage();
+  await elsewhere.goto(`${tools.server.url}api/server`);
+  await deliver(elsewhere);
+  const [news, ...more] = await elsewhere.evaluate(async () => {
+    const worker = await navigator.serviceWorker.getRegistration("/");
+    return (await worker.getNotifications()).map(({ title, body, data }) => ({ title, body, data }));
+  });
+  assert.deepEqual([news, more], [{ title: "Neue Nachricht", body: "", data: "#/chat" }, []]);
+
+  // Den Klick selbst kann der Test nicht auslösen, wohl aber das Ziel öffnen.
+  const page = await phone.open(news.data);
+  await heading(page, "Chat").waitFor();
+  await page.getByRole("main").getByRole("link", { name: /Stadtfest.*1 neu/ }).waitFor();
+
+  await button(page, "Ausschalten").click();
+  await turnOn(page).waitFor();
+  await say(kim, "Noch etwas");
+  await kim.waitForTimeout(5000);
+  assert.deepEqual(service.woken, []);
+}, { serve, full: true });
+
+scenario("Ist die Seite offen, bleibt es bei ihrer genaueren Meldung", async (tools) => {
+  const { kim, alex } = await two(tools);
+  await turnOn(alex).click();
+  await section(alex).getByText("Ist auf diesem Gerät an").waitFor();
+  await alex.evaluate(() => { document.hasFocus = () => false; });
+  await openChat(kim);
+  await say(kim, "Aufbau um 8");
+  assert.deepEqual(await woken(), ["/alex"]);
+  await deliver(alex);
+  const [one, ...more] = await shown(alex);
+  assert.deepEqual([one.title, one.body, more], ["Kim in Stadtfest", "Aufbau um 8", []]);
+}, { serve, full: true });
+
+scenario("Ein Admin schaltet es für alle ab und erlaubt es wieder", async (tools) => {
+  const { kim, alex } = await two(tools);
+  await turnOn(alex).click();
+  await section(alex).getByText("Ist auf diesem Gerät an").waitFor();
+
+  await kim.reload();
+  await nav(kim, /^Chat/);
+  await turnOn(kim).waitFor();
+  await kim.getByText("Für den ganzen Server").click();
+  await button(kim, "Für alle abschalten").click();
+  await section(kim).getByText("Das hat ein Admin für diesen Server abgeschaltet.").waitFor();
+  assert.equal(await turnOn(kim).count(), 0);
+
+  await alex.reload();
+  await section(alex).getByText("Das hat ein Admin für diesen Server abgeschaltet.").waitFor();
+  assert.equal(await alex.evaluate(() => localStorage.getItem("test-endpoint")), null);
+
+  await button(kim, "Für diesen Server erlauben").click();
+  await turnOn(kim).waitFor();
+  // Alex muss es selbst wieder einschalten.
+  await alex.reload();
+  await turnOn(alex).waitFor();
+}, { serve, full: true });
+
+scenario("Ohne erreichbaren Dienst sagt die Seite das, und auf dem Handy passt alles", async (tools) => {
+  const { alex, phone } = await two(tools);
+  await alex.evaluate(() => {
+    PushManager.prototype.subscribe = async () => { throw new DOMException("kein Dienst", "AbortError"); };
+  });
+  await turnOn(alex).click();
+  await section(alex).getByRole("alert").getByText("Der Browser hat keinen Dienst dafür erreicht.").waitFor();
+  await turnOn(alex).waitFor();
+  await assertFitsPhone(alex);
+  await phone.context.setOffline(true);
+  await alex.evaluate(() => dispatchEvent(new Event("offline")));
+  await alex.getByText("Offline").waitFor();
+  assert.ok(await turnOn(alex).isDisabled());
+}, { serve, full: true, viewport: { width: 375, height: 740 } });
+
+scenario("Auf dem iPhone steht, wie es geht", async (tools) => {
+  await tools.context.addInitScript(() => { delete window.Notification; });
+  const page = await tools.open();
+  await setUp(page, tools.server);
+  await nav(page, /^Chat/);
+  await page.getByText("wenn der Event Planner auf dem Home-Bildschirm liegt").waitFor();
+}, { serve, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1" });

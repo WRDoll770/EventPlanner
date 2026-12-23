@@ -138,7 +138,7 @@ Kommt der alte Server 1 später doch zurück, erfährt er beim ersten Kontakt vo
 | Daten | Wie |
 | --- | --- |
 | Änderungen und Entscheidungen | einzeln, mit den Unterschriften von Gerät und Server 1. Server 2 prüft die von Server 1. |
-| Konten, Passwort-Hashes, App-Passwörter, Rechte und ihr Protokoll, Anmeldungen, Schlüssel der Geräte, stumme Chats | nach jeder Änderung ganz, Server 2 ersetzt seine in einem Schritt |
+| Konten, Passwort-Hashes, App-Passwörter, Rechte und ihr Protokoll, Anmeldungen, Schlüssel der Geräte, stumme Chats, Browser für Benachrichtigungen und der Schlüssel dafür | nach jeder Änderung ganz, Server 2 ersetzt seine in einem Schritt |
 | Einstellungen für die Anmeldung über Keycloak | zusammen mit den Konten. Der Schlüssel zum Client-Secret kommt zusätzlich verschlüsselt mit. |
 | Dateien | jeder Inhalt einmal, in Stücken von 256 KiB |
 | Serverlisten | alle, auch ältere. Geräte brauchen verpasste der Reihe nach. |
