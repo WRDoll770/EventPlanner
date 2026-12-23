@@ -22,8 +22,8 @@ use std::{
 };
 
 use ep_core::{
-    AccountName, Contact, Id, JoinState, OnlineConsent, OnlineRequest, SwitchTimes, WallTime,
-    temporary_server_should_run,
+    AccountName, Contact, Id, JoinState, LARGEST_BRIDGED_FILE, OnlineConsent, OnlineRequest,
+    SwitchTimes, WallTime, temporary_server_should_run,
 };
 use ep_discovery::{
     Errand, Guest, Host, Identity, JoinDesk, JoinFailed, Joined, JoiningDevice, PcStream, join,
@@ -53,7 +53,7 @@ use tokio::{
 
 use crate::{
     AppError, LocalNetwork, WebFiles,
-    bridge::{Cargo, FromPc, PcBridge, ToPc, ToShare},
+    bridge::{Cargo, ForFiles, FromPc, PcBridge, ToPc, ToShare},
     guest_shares::GuestShares,
     lan_website::{self, Room},
     saved::write_private,
@@ -89,6 +89,8 @@ pub struct TempServerOverview {
     pub carried: CarriedShares,
     /// `None`, wenn dieser PC gerade niemanden weiterreichen kann.
     pub browser_way: Option<BrowserWay>,
+    /// Bis zu dieser Größe gehen Dateien gerade über die Brücke.
+    pub file_limit: Option<u64>,
 }
 
 impl From<TempServerOverview> for ep_json::TempServer {
@@ -112,6 +114,7 @@ impl From<TempServerOverview> for ep_json::TempServer {
             bridge: overview.bridge,
             carried: overview.carried,
             browser_way: overview.browser_way,
+            file_limit: overview.file_limit,
         }
     }
 }
@@ -125,6 +128,8 @@ pub struct Setup {
     pub network: Arc<dyn LocalNetwork>,
     /// Hierüber erfährt der Abgleich, dass es über ein anderes Gerät geht.
     pub detour: watch::Sender<Option<Arc<dyn Way>>>,
+    /// Ebenso der Umweg für kleine Dateien, solange es ihn gibt.
+    pub small_files: watch::Sender<Option<Arc<dyn Way>>>,
     pub times: SwitchTimes,
     /// Bekommen Browser, solange dieser PC der temporäre Server ist.
     pub website: WebFiles,
@@ -174,6 +179,7 @@ impl TempServer {
             main_server: setup.main_server,
             network: setup.network,
             detour: setup.detour,
+            small_files: setup.small_files,
             helping: Arc::clone(&helping),
             traffic: Arc::clone(&traffic),
             pc_seen_at: AtomicU64::new(0),
@@ -220,6 +226,7 @@ impl TempServer {
             bridge: helping.state(&main_server),
             carried: helping.carried(),
             browser_way: helping.browser_way(),
+            file_limit: helping.file_limit(&main_server),
         }
     }
 
@@ -301,11 +308,13 @@ struct Helping {
     allowed: Option<bool>,
     /// Wem das Gerät gehört, das gerade weiterleitet.
     through: Option<String>,
+    /// Gehen darüber auch kleine Dateien?
+    takes_files: bool,
     /// Welche Tempshares anderer die Person hier erlaubt.
     online: OnlineConsent,
     /// Wem die Geräte darin gehören.
     names: BTreeMap<Id, String>,
-    /// So viele Bytes gingen dafür schon über dieses Gerät.
+    /// So viele Bytes gingen für Dateien schon über dieses Gerät, auch für kleine.
     file_bytes: u64,
     /// So viele Geräte erreichen den Hauptserver gerade über diesen PC. `None`, wenn es
     /// nicht der festgelegte ist oder er ihn selbst nicht erreicht.
@@ -386,6 +395,11 @@ impl Helping {
             is_allowed: self.are_browsers_allowed,
             addresses: self.browser_addresses.clone(),
         })
+    }
+
+    fn file_limit(&self, main_server: &Status) -> Option<u64> {
+        let is_through = matches!(self.state(main_server), BridgeState::Through(_));
+        (is_through && self.takes_files).then_some(LARGEST_BRIDGED_FILE)
     }
 
     fn state(&self, main_server: &Status) -> BridgeState {
@@ -612,6 +626,16 @@ impl AtPc<'_> {
         self.runner.detour.send_replace(way);
     }
 
+    /// Können gerade kleine Dateien über ein anderes Gerät gehen?
+    fn set_small_files(&self, can_go: bool, way: impl FnOnce() -> Arc<dyn Way>) {
+        self.runner.small_files.send_replace(can_go.then(way));
+        self.runner.helping.send_if_modified(|helping| {
+            let is_new = helping.takes_files != can_go;
+            helping.takes_files = can_go;
+            is_new
+        });
+    }
+
     /// Über welches Gerät Tempshares online gehen können, und was dort erlaubt ist.
     fn set_online(
         &self,
@@ -632,9 +656,11 @@ impl AtPc<'_> {
 impl Drop for AtPc<'_> {
     fn drop(&mut self) {
         self.runner.detour.send_replace(None);
+        self.runner.small_files.send_replace(None);
         self.runner.shares.set_online(None);
         self.runner.helping.send_modify(|helping| {
             helping.through = None;
+            helping.takes_files = false;
             helping.set_wishes(Vec::new());
             helping.pc = Nearness::Unknown;
         });
@@ -649,6 +675,7 @@ struct Runner {
     main_server: watch::Receiver<Status>,
     network: Arc<dyn LocalNetwork>,
     detour: watch::Sender<Option<Arc<dyn Way>>>,
+    small_files: watch::Sender<Option<Arc<dyn Way>>>,
     helping: Arc<watch::Sender<Helping>>,
     traffic: Arc<Traffic>,
     /// Wann dieses Gerät den PC zuletzt gesehen hat, nach der eigenen Uhr. Die läuft
@@ -918,6 +945,7 @@ impl Runner {
         let bridge = PcBridge::new();
         let mut through = bridge.through();
         let mut online = bridge.online();
+        let mut for_files = bridge.for_files();
         let mut wishes = Vec::new();
         let at_pc = AtPc { runner: self };
         let (sender, mut guests) = mpsc::channel(8);
@@ -972,6 +1000,11 @@ impl Runner {
                     at_pc.set_online(through, answers, || {
                         Arc::new(ToShare(FromPc { bridge, own }))
                     });
+                }
+                () = news(&mut for_files) => {
+                    let can_go = !for_files.borrow_and_update().is_empty();
+                    let bridge = bridge.clone();
+                    at_pc.set_small_files(can_go, || Arc::new(ForFiles(FromPc { bridge, own })));
                 }
                 new = self.shares.wishes_changed(&wishes) => {
                     bridge.set_wishes(own, name.to_owned(), new.clone());
@@ -1322,12 +1355,17 @@ impl Runner {
                         wishes.get_or_insert_default();
                         at_pc.set_online(through, answers, || Arc::new(ToShare(to_pc.clone())));
                     }
+                    BridgeOrder::SmallFiles(can_go) => {
+                        at_pc.set_small_files(can_go, || Arc::new(ForFiles(to_pc.clone())));
+                    }
                     BridgeOrder::Wishes(new) => {
                         self.helping.send_modify(|helping| helping.set_wishes(new));
                         // Er hat vielleicht vergessen, was die Person schon gesagt hat.
                         answers.clear();
                     }
-                    order @ (BridgeOrder::Open { .. } | BridgeOrder::OpenToShare { .. }) => {
+                    order @ (BridgeOrder::Open { .. }
+                    | BridgeOrder::OpenToShare { .. }
+                    | BridgeOrder::OpenForFiles { .. }) => {
                         let can_carry = is_ready && carrying.len() < MAX_CARRIED;
                         let carried = self.carry(to_pc.clone(), order, can_carry);
                         let reports = reports.clone();
@@ -1362,13 +1400,16 @@ impl Runner {
         let traffic = Arc::clone(&self.traffic);
         let mut helping = self.helping.subscribe();
         async move {
-            let (tunnel, server, device) = match order {
-                BridgeOrder::Open { tunnel, server } => (tunnel, server, None),
+            let (tunnel, server, cargo, device) = match order {
+                BridgeOrder::Open { tunnel, server } => (tunnel, server, Cargo::Sync, None),
+                BridgeOrder::OpenForFiles { tunnel, server } => {
+                    (tunnel, server, Cargo::SmallFiles, None)
+                }
                 BridgeOrder::OpenToShare {
                     tunnel,
                     server,
                     device,
-                } => (tunnel, server, Some(device)),
+                } => (tunnel, server, Cargo::Shares, Some(device)),
                 _ => return Ok(()),
             };
             let is_allowed =
@@ -1376,7 +1417,6 @@ impl Runner {
             if !can_carry || !is_allowed(&helping.borrow()) {
                 return Err(tunnel);
             }
-            let cargo = device.map_or(Cargo::Sync, |_| Cargo::Files);
             tokio::select! {
                 is_done = to_pc.carry(&*direct, tunnel, &server, cargo, &traffic) => {
                     if is_done { Ok(()) } else { Err(tunnel) }
@@ -1453,6 +1493,7 @@ async fn serve(guest: Guest, lan: Lan, revision: Arc<watch::Sender<u64>>, bridge
         }
         Purpose::Reach(server) => bridge.reach(device, &server, stream).await,
         Purpose::ReachToShare(server) => bridge.reach_to_share(device, &server, stream).await,
+        Purpose::ReachForFiles(server) => bridge.reach_for_files(device, &server, stream).await,
         Purpose::Carry(tunnel) => bridge.deliver(device, tunnel, stream),
         // Das Teilen läuft schon vorher eigene Wege, und Unbekanntes lehnt der Beitritt ab.
         Purpose::TempShare | Purpose::Unknown => {}

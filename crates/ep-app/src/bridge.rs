@@ -36,6 +36,8 @@ pub const OPEN_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_LINES: usize = 256;
 /// Ab dieser Version des Beitritts kennt ein Gerät Tempshares über die Brücke.
 const SHARES_SINCE: u32 = 3;
+/// Ab dieser Version kennt es dort auch kleine Dateien.
+const FILES_SINCE: u32 = 4;
 
 /// Am PC: wer weiterleiten kann, und welche Leitungen bestellt sind.
 #[derive(Clone)]
@@ -45,6 +47,8 @@ struct Shared {
     state: Mutex<State>,
     through: watch::Sender<Option<String>>,
     online: watch::Sender<Online>,
+    /// Über diese Geräte können kleine Dateien gehen.
+    for_files: watch::Sender<Vec<Id>>,
     lines: Semaphore,
 }
 
@@ -119,6 +123,7 @@ impl PcBridge {
             state: Mutex::default(),
             through: watch::Sender::new(None),
             online: watch::Sender::default(),
+            for_files: watch::Sender::default(),
             lines: Semaphore::new(MAX_LINES),
         }))
     }
@@ -131,6 +136,11 @@ impl PcBridge {
     /// Wie es um die Tempshares über die Brücke steht.
     pub fn online(&self) -> watch::Receiver<Online> {
         self.0.online.subscribe()
+    }
+
+    /// Über welche Geräte kleine Dateien gehen können.
+    pub fn for_files(&self) -> watch::Receiver<Vec<Id>> {
+        self.0.for_files.subscribe()
     }
 
     /// Was ein Gerät online anbieten möchte. Ersetzt, was es vorher wollte.
@@ -151,6 +161,12 @@ impl PcBridge {
         self.0.online.send_if_modified(|known| {
             let is_new = *known != online;
             *known = online;
+            is_new
+        });
+        let for_files: Vec<_> = state.ready_since(FILES_SINCE).collect();
+        self.0.for_files.send_if_modified(|known| {
+            let is_new = *known != for_files;
+            *known = for_files;
             is_new
         });
         let chosen = state.bridges.chosen();
@@ -197,7 +213,18 @@ impl PcBridge {
         through.mark_changed();
         let mut online = self.online();
         let (mut last_online, mut to_decide) = (None, Vec::new());
+        let mut for_files = self.for_files();
+        let mut takes_files = false;
         loop {
+            if version >= FILES_SINCE {
+                let now = for_files.borrow_and_update().iter().any(|id| *id != device);
+                if takes_files != now {
+                    takes_files = now;
+                    if orders.send(BridgeOrder::SmallFiles(now)).await.is_err() {
+                        return std::future::pending().await;
+                    }
+                }
+            }
             if version >= SHARES_SINCE {
                 let now = online.borrow_and_update().clone();
                 let new = now.of(device);
@@ -220,6 +247,7 @@ impl PcBridge {
             }
             tokio::select! {
                 Ok(()) = online.changed(), if version >= SHARES_SINCE => {}
+                Ok(()) = for_files.changed(), if version >= FILES_SINCE => {}
                 Ok(()) = through.changed() => {
                     let name = through.borrow_and_update().clone();
                     if orders.send(BridgeOrder::Through(name)).await.is_err() {
@@ -237,12 +265,32 @@ impl PcBridge {
     /// Öffnet für das Gerät `asking` eine Leitung zum Hauptserver `server`.
     pub async fn open(&self, asking: Id, server: &str) -> io::Result<Box<dyn Line>> {
         let candidates: Vec<_> = self.state().bridges.for_device(asking).collect();
+        let order = |tunnel| BridgeOrder::Open {
+            tunnel,
+            server: server.to_owned(),
+        };
+        self.order_from_any(candidates, order).await
+    }
+
+    /// Ebenso für kleine Dateien. Ältere Geräte ließen sie dem Abgleich in die Quere
+    /// kommen und zählen deshalb nicht.
+    pub async fn open_for_files(&self, asking: Id, server: &str) -> io::Result<Box<dyn Line>> {
+        let mut candidates = self.0.for_files.borrow().clone();
+        candidates.retain(|device| *device != asking);
+        let order = |tunnel| BridgeOrder::OpenForFiles {
+            tunnel,
+            server: server.to_owned(),
+        };
+        self.order_from_any(candidates, order).await
+    }
+
+    async fn order_from_any(
+        &self,
+        candidates: Vec<Id>,
+        order: impl Fn(TunnelId) -> BridgeOrder,
+    ) -> io::Result<Box<dyn Line>> {
         for device in candidates {
-            let order = |tunnel| BridgeOrder::Open {
-                tunnel,
-                server: server.to_owned(),
-            };
-            match self.order(device, order).await {
+            match self.order(device, &order).await {
                 Ok(line) => return Ok(line),
                 // Ein anderes Gerät erreicht den Server vielleicht. Über dieses sagt das
                 // nichts, denn auch der Server kann aus sein.
@@ -316,6 +364,16 @@ impl PcBridge {
         }
     }
 
+    /// Ebenso für kleine Dateien.
+    pub async fn reach_for_files(&self, asking: Id, server: &str, line: impl Line) {
+        let Ok(_place) = self.0.lines.try_acquire() else {
+            return;
+        };
+        if let Ok(other) = self.open_for_files(asking, server).await {
+            splice(line, other).await;
+        }
+    }
+
     /// Die Brücke `device` hat eine bestellte Leitung geöffnet.
     pub fn deliver(&self, device: Id, tunnel: TunnelId, line: impl Line + 'static) {
         let mut state = self.state();
@@ -347,12 +405,16 @@ impl State {
         }
     }
 
-    fn choose_share_bridge(&mut self) {
-        let can_share = |device: &Id| {
+    /// Alle Geräte, die weiterleiten können und mindestens `version` haben.
+    fn ready_since(&self, version: u32) -> impl Iterator<Item = Id> + '_ {
+        self.bridges.all().filter(move |device| {
             let known = self.devices.get(device);
-            known.is_some_and(|known| known.version >= SHARES_SINCE)
-        };
-        let ready: Vec<_> = self.bridges.all().filter(can_share).collect();
+            known.is_some_and(|known| known.version >= version)
+        })
+    }
+
+    fn choose_share_bridge(&mut self) {
+        let ready: Vec<_> = self.ready_since(SHARES_SINCE).collect();
         let current = self.share_bridge.filter(|current| ready.contains(current));
         self.share_bridge = current.or(ready.first().copied());
         if self.share_bridge.is_some() && self.share_bridge != self.answered_by {
@@ -463,6 +525,21 @@ impl Way for ToShare<ToPc> {
     }
 }
 
+/// Derselbe Umweg, aber für kleine Dateien.
+pub struct ForFiles<T>(pub T);
+
+impl Way for ForFiles<FromPc> {
+    fn open<'a>(&'a self, server: &'a str) -> Opening<'a> {
+        Box::pin(self.0.bridge.open_for_files(self.0.own, server))
+    }
+}
+
+impl Way for ForFiles<ToPc> {
+    fn open<'a>(&'a self, server: &'a str) -> Opening<'a> {
+        Box::pin(self.0.connect(Purpose::ReachForFiles(server.to_owned())))
+    }
+}
+
 /// Der Umweg des PCs selbst.
 pub struct FromPc {
     pub bridge: PcBridge,
@@ -520,7 +597,7 @@ impl ToPc {
         };
         let opening = match cargo {
             Cargo::Sync => direct.open(&server),
-            Cargo::Files => direct.open_for_files(&server),
+            Cargo::Shares | Cargo::SmallFiles => direct.open_for_files(&server),
         };
         let Ok(Ok(line)) = timeout(OPEN_TIMEOUT, opening).await else {
             return false;
@@ -529,7 +606,8 @@ impl ToPc {
         if let Ok(Ok(to_pc)) = to_pc.await {
             match cargo {
                 Cargo::Sync => splice(traffic.of_sync(to_pc), line).await,
-                Cargo::Files => traffic.splice_files(to_pc, line).await,
+                Cargo::Shares => traffic.splice_shares(to_pc, line).await,
+                Cargo::SmallFiles => traffic.splice_small_files(to_pc, line).await,
             }
         }
         true
@@ -541,8 +619,8 @@ impl Way for ToPc {
         Box::pin(self.connect(Purpose::Reach(server.to_owned())))
     }
 
-    /// Eine Brücke hat nur dem Abgleich zugestimmt, denn alles kostet ihr
-    /// Datenvolumen.
+    /// Eine Brücke hat nur dem Abgleich und kleinen Dateien zugestimmt, denn alles kostet
+    /// ihr Datenvolumen. Die Dateien nehmen einen eigenen Weg, siehe [`ForFiles`].
     fn carries_everything(&self) -> bool {
         self.is_gateway
     }
@@ -553,7 +631,9 @@ impl Way for ToPc {
 pub enum Cargo {
     Sync,
     /// Tempshares. Sie warten, solange der Abgleich etwas zu sagen hat.
-    Files,
+    Shares,
+    /// Kleine Dateien aus Projekten und Chat. Sie warten ebenso, in beide Richtungen.
+    SmallFiles,
 }
 
 /// Die eigene Adresse des Hauptservers, zu dem ein anderes Gerät möchte.
@@ -814,6 +894,45 @@ mod tests {
         // Mit dem Gerät verschwinden auch seine Wünsche.
         kim.task.abort();
         alex.until_wishes(0).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn small_files_only_go_over_devices_that_let_the_sync_go_first() {
+        async fn until_files(guest: &mut Guest, wanted: bool) {
+            while guest.order().await != BridgeOrder::SmallFiles(wanted) {}
+        }
+        let pc = PcBridge::new();
+        let old = Guest::with_version(&pc, 1, "Alt", 3).await;
+        old.report(BridgeReport::Ready(true)).await;
+        until_through(&pc, Some("Alt")).await;
+        assert!(pc.open_for_files(id(9), SERVER).await.is_err());
+
+        let mut kim = Guest::with_version(&pc, 5, "Kim", 4).await;
+        let mut alex = Guest::with_version(&pc, 2, "Alex", 4).await;
+        alex.report(BridgeReport::Ready(true)).await;
+        until_files(&mut kim, true).await;
+        // Den Abgleich leitet weiter das erste Gerät.
+        until_through(&pc, Some("Alt")).await;
+        assert!(pc.open_for_files(alex.id, SERVER).await.is_err());
+        let opening = {
+            let (pc, kim) = (pc.clone(), kim.id);
+            tokio::spawn(async move { pc.open_for_files(kim, SERVER).await })
+        };
+        let tunnel = loop {
+            match alex.order().await {
+                BridgeOrder::OpenForFiles { tunnel, server } => {
+                    assert_eq!(server, SERVER);
+                    break tunnel;
+                }
+                // Über sich selbst schickt Alex nichts.
+                order => assert_ne!(order, BridgeOrder::SmallFiles(true)),
+            }
+        };
+        pc.deliver(alex.id, tunnel, duplex(64).0);
+        opening.await.unwrap().unwrap();
+
+        alex.report(BridgeReport::Ready(false)).await;
+        until_files(&mut kim, false).await;
     }
 
     #[tokio::test(start_paused = true)]

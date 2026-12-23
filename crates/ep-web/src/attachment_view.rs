@@ -45,23 +45,23 @@ pub fn AttachmentView(
         content,
         voice,
     } = attachment;
-    let is_small = content.size <= LARGEST_PREVIEW;
+    let size = content.size;
+    let is_small = size <= LARGEST_PREVIEW;
     if let Some(millis) = voice {
-        view! { <Voice message number name millis is_waiting /> }.into_any()
+        view! { <Voice message number name size millis is_waiting /> }.into_any()
     } else if let Some(media_type) = name.image_type().filter(|_| is_small) {
-        view! { <Picture message number name media_type is_waiting /> }.into_any()
+        view! { <Picture message number name size media_type is_waiting /> }.into_any()
     } else if let Some(preview @ (Preview::Video(media_type) | Preview::Audio(media_type))) =
         Preview::of(&name).filter(|_| content.size > 0)
     {
         let is_video = matches!(preview, Preview::Video(_));
-        let size = content.size;
         view! { <Media message number name size media_type is_video is_waiting /> }.into_any()
     } else {
-        let size = megabytes(content.size as f64);
+        let shown_size = megabytes(size as f64);
         view! {
             <div class="file">
-                <p><b>{name.as_str().to_owned()}</b><br /><span class="soft">{size}</span></p>
-                <Download message number name is_waiting />
+                <p><b>{name.as_str().to_owned()}</b><br /><span class="soft">{shown_size}</span></p>
+                <Download message number name size is_waiting />
             </div>
         }
         .into_any()
@@ -73,6 +73,7 @@ fn Picture(
     message: Id,
     number: usize,
     name: FileName,
+    size: u64,
     media_type: &'static str,
     is_waiting: Signal<bool>,
 ) -> impl IntoView {
@@ -82,10 +83,19 @@ fn Picture(
     let url = RwSignal::new(None as Url);
     let problem = RwSignal::new(None::<String>);
     let is_loading = StoredValue::new(false);
+    // Über das Gerät einer anderen Person kostet jedes Bild deren Datenvolumen. Darum
+    // lädt es dann erst nach einem Klick.
+    let is_wanted = RwSignal::new(false);
+    let needs_click = Memo::new(move |_| {
+        session.connection.get() != Connection::Online
+            && session.can_load(size)
+            && !is_waiting.get()
+            && !is_wanted.get()
+    });
     // Erst wenn man es sehen kann. Kommt die Verbindung wieder, geht es weiter.
     Effect::new(move |_| {
-        let is_online = session.connection.get() == Connection::Online;
-        let can_load = is_visible.get() && is_online && !is_waiting.get();
+        let can_load =
+            is_visible.get() && session.can_load(size) && !needs_click.get() && !is_waiting.get();
         if !can_load || is_loading.get_value() || url.with_untracked(Option::is_some) {
             return;
         }
@@ -106,6 +116,7 @@ fn Picture(
     let state_text = move || match (problem.get(), session.connection.get()) {
         (Some(problem), _) => problem,
         (None, Connection::Online | Connection::Connecting) => "Bild lädt …".to_owned(),
+        _ if session.can_load(size) => "Bild lädt …".to_owned(),
         _ => "Dieses Bild ist nur mit Verbindung zum Server zu sehen.".to_owned(),
     };
     let open_name = name.clone();
@@ -121,8 +132,22 @@ fn Picture(
                     let download_name = open_name.clone();
                     view! {
                         <OpenPicture name url=shown on_broken>
-                            <Download message number name=download_name.clone() is_waiting />
+                            <Download message number name=download_name.clone() size is_waiting />
                         </OpenPicture>
+                    }
+                        .into_any()
+                }
+                None if needs_click.get() => {
+                    let label = format!("Bild laden: {}", open_name.as_str());
+                    view! {
+                        <button
+                            type="button"
+                            class="button"
+                            aria-label=label
+                            on:click=move |_| is_wanted.set(true)
+                        >
+                            {format!("Bild laden, {}", megabytes(size as f64))}
+                        </button>
                     }
                         .into_any()
                 }
@@ -131,7 +156,7 @@ fn Picture(
         </div>
         {move || {
             let name = name.clone();
-            problem.read().is_some().then(|| view! { <Download message number name is_waiting /> })
+            problem.read().is_some().then(|| view! { <Download message number name size is_waiting /> })
         }}
     }
 }
@@ -243,7 +268,7 @@ fn Media(
                     type="button"
                     class="button"
                     aria-label=format!("Abspielen: {label}")
-                    disabled=move || is_loading.get() || is_waiting.get() || !is_online()
+                    disabled=move || is_loading.get() || is_waiting.get() || !session.can_load(size)
                     on:click=load_all
                 >
                     {move || if is_loading.get() { "Lädt …" } else { "Abspielen" }}
@@ -256,7 +281,7 @@ fn Media(
         <div class="file" node_ref=frame>
             {player}
             <p><b>{shown_name}</b><br /><span class="soft">{megabytes(size as f64)}</span></p>
-            <Download message number name is_waiting />
+            <Download message number name size is_waiting />
             {move || problem.get().map(|text| view! { <p role="alert" class="problem">{text}</p> })}
         </div>
     }
@@ -306,6 +331,7 @@ fn Voice(
     message: Id,
     number: usize,
     name: FileName,
+    size: u64,
     millis: u32,
     is_waiting: Signal<bool>,
 ) -> impl IntoView {
@@ -354,7 +380,7 @@ fn Voice(
             <p role="alert" class="problem">{problem}</p>
             {move || {
                 let name = name.clone();
-                is_broken.get().then(|| view! { <Download message number name is_waiting /> })
+                is_broken.get().then(|| view! { <Download message number name size is_waiting /> })
             }}
         </div>
     }
@@ -391,7 +417,13 @@ async fn load(message: Id, number: usize, media_type: &str) -> Result<Arc<Object
 }
 
 #[component]
-fn Download(message: Id, number: usize, name: FileName, is_waiting: Signal<bool>) -> impl IntoView {
+fn Download(
+    message: Id,
+    number: usize,
+    name: FileName,
+    size: u64,
+    is_waiting: Signal<bool>,
+) -> impl IntoView {
     let state = app_state();
     let session = use_session();
     let may_download = may(Permission::DownloadFiles);
@@ -423,11 +455,11 @@ fn Download(message: Id, number: usize, name: FileName, is_waiting: Signal<bool>
                 }
                     .into_any(),
             )
-        } else if session.connection.get() != Connection::Online {
-            Some(
-                view! { <p class="soft">"Herunterladen geht nur mit Verbindung zum Server."</p> }
-                    .into_any(),
-            )
+        } else if !session.can_load(size) {
+            let reason = session
+                .too_large(size)
+                .unwrap_or_else(|| "Herunterladen geht nur mit Verbindung zum Server.".to_owned());
+            Some(view! { <p class="soft">{reason}</p> }.into_any())
         } else if is_desktop_app() {
             let (label, save) = (label.clone(), save.clone());
             Some(

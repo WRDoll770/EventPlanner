@@ -4,6 +4,10 @@ use std::collections::BTreeMap;
 
 use crate::Id;
 
+/// Größere Dateien gehen nicht von selbst über das Gerät einer anderen Person, denn es
+/// kostet ihr Datenvolumen. Sie warten auf eigenes Internet.
+pub const LARGEST_BRIDGED_FILE: u64 = 10_000_000;
+
 /// Die Geräte, die gerade weiterleiten könnten, in der Reihenfolge ihrer Wahl.
 ///
 /// Gewählt ist immer das erste. Es bleibt gewählt, solange es kann, denn jeder

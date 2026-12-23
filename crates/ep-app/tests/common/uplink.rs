@@ -28,8 +28,8 @@ struct Seen {
     /// Verändert auf neuen Verbindungen jedes Byte nach dem ersten Kilobyte.
     spoils: bool,
     opened: usize,
-    /// So viele Bytes schafft der Anschluss in einer Sekunde, für alle Verbindungen
-    /// zusammen.
+    /// So viele Bytes schafft der Anschluss in einer Sekunde, für alle Verbindungen und
+    /// beide Richtungen zusammen.
     speed: Option<u32>,
     /// Bis dahin ist er damit beschäftigt.
     busy_until: Option<Instant>,
@@ -150,9 +150,22 @@ impl Uplink {
                 }
             }
         };
+        let receiving = async {
+            let mut buffer = vec![0; 4096];
+            loop {
+                let count = from_server.read(&mut buffer).await.unwrap_or(0);
+                if count == 0 {
+                    return;
+                }
+                self.transmit(count).await;
+                if to_device.write_all(&buffer[..count]).await.is_err() {
+                    return;
+                }
+            }
+        };
         tokio::select! {
             () = sending => {}
-            _ = tokio::io::copy(&mut from_server, &mut to_device) => {}
+            () = receiving => {}
             _ = is_connected.wait_for(|is_connected| !is_connected) => {}
         }
     }

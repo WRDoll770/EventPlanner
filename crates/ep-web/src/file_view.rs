@@ -121,7 +121,7 @@ fn decode(bytes: &[u8]) -> String {
 pub fn FileView(node: FileNode) -> impl IntoView {
     let state = app_state();
     let may_download = may(Permission::DownloadFiles);
-    let is_ready = is_at_server(node.object);
+    let is_ready = is_at_server(&node);
     let name = shown_name(&node);
     let zoom = RwSignal::new(0_usize);
     let shown = RwSignal::new_local(Shown::Loading);

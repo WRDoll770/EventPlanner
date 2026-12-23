@@ -82,6 +82,8 @@ async fn connect_for_files(address: SocketAddr) -> io::Result<TcpStream> {
         TcpSocket::new_v6()?
     };
     socket.set_send_buffer_size(WAITING_FILES)?;
+    // Ebenso beim Herunterladen: Mehr schickt der Server nicht voraus.
+    socket.set_recv_buffer_size(WAITING_FILES)?;
     let stream = socket.connect(address).await?;
     stream.set_nodelay(true)?;
     Ok(stream)

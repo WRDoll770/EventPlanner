@@ -7,6 +7,7 @@ use std::{
     collections::BTreeSet, fs, net::TcpListener as StdListener, path::Path, process::Command,
 };
 
+use ep_core::{FileContent, FileName, FileNode, LARGEST_BRIDGED_FILE, ObjectRef};
 use ep_json::{BridgeState, BrowserWay, CarriedShare, CarriedShares};
 use ep_sync::{
     client::splice,
@@ -830,4 +831,233 @@ async fn zoe_works_on_during_a_download() {
     }
     assert!(!loading.is_finished());
     assert!(loading.await.unwrap() == film);
+}
+
+impl App {
+    async fn file_limit(&self) -> Option<u64> {
+        self.backend.temp_server().await.unwrap().file_limit
+    }
+
+    async fn until_file_limit(&self, wanted: Option<u64>) {
+        self.until(&format!("Grenze {wanted:?}"), async |_| {
+            self.file_limit().await == wanted
+        })
+        .await;
+    }
+
+    /// Bringt eine Datei so wie die Oberfläche zum Hauptserver.
+    async fn upload(&self, bytes: &[u8]) -> Result<FileContent, AppError> {
+        let (hash, size) = (blake3::hash(bytes), bytes.len());
+        let request = ServerRequest {
+            method: "POST".to_owned(),
+            path: "api/files/upload".to_owned(),
+            body: Some(json!({ "hash": hash.to_string(), "size": size }).to_string()),
+        };
+        assert_eq!(self.backend.request(request).await?.status, 200);
+        for (number, part) in bytes.chunks(MIB).enumerate() {
+            let (offset, checksum) = (number * MIB, blake3::hash(part));
+            let path = format!(
+                "api/files/upload?hash={hash}&size={size}&offset={offset}&checksum={checksum}"
+            );
+            let answer = self.backend.send_bytes(&path, part.to_vec()).await?;
+            assert_eq!(answer.status, 200, "{answer:?}");
+        }
+        Ok(FileContent {
+            hash: *hash.as_bytes(),
+            size: size as u64,
+        })
+    }
+
+    /// Trägt eine Datei ein, die schon beim Hauptserver ist.
+    async fn enter_file(&self, id: u128, name: &str, content: FileContent) -> ObjectRef {
+        let file = FileNode::object(GALA, Id::from_u128(id));
+        let create = FileNode::create_file(&FileName::new(name).unwrap(), None, content);
+        let actions: Vec<_> = create.into_iter().map(|action| (file, action)).collect();
+        loop {
+            let request = WriteRequest::new(&self.state().await, &actions);
+            let answer = self.backend.write(self.account, request).await.unwrap();
+            if answer.done {
+                break;
+            }
+        }
+        self.until_nothing_waits().await;
+        file
+    }
+}
+
+/// Zoe darf auch mit Dateien arbeiten. Nur Alex hat Internet und leitet weiter.
+async fn team_with_files() -> Team {
+    let team = Team::behind(TIMES, encrypted).await;
+    let Team { pc, alex, zoe, .. } = &team;
+    for permission in ["read_files", "write_files", "download_files"] {
+        let body = json!({
+            "account": zoe.account.unwrap().to_string(),
+            "permission": permission,
+            "enabled": true,
+        });
+        pc.send("PUT", "api/accounts/permission", body).await;
+    }
+    for app in [pc, zoe] {
+        assert_eq!(app.file_limit().await, None);
+        app.uplink().connect(false);
+    }
+    pc.until_status(TempServerState::Hosting).await;
+    pc.accept(zoe).await;
+    pc.accept_bridge(alex).await;
+    for app in [pc, zoe] {
+        app.until_file_limit(Some(LARGEST_BRIDGED_FILE)).await;
+    }
+    team
+}
+
+#[test]
+fn small_files_go_over_the_bridge_and_large_ones_wait() {
+    run("zoe_sends_files_over_alex");
+}
+
+#[tokio::test]
+#[ignore = "läuft in einem eigenen Prozess"]
+async fn zoe_sends_files_over_alex() {
+    let team = team_with_files().await;
+    let Team { pc, alex, zoe, .. } = &team;
+    let own_lines = [pc, zoe].map(|app| app.uplink().opened());
+
+    let plan = readable(2 * MIB + 7);
+    let content = zoe.upload(&plan).await.unwrap();
+    let small = zoe.enter_file(20, "Geheimer Plan.pdf", content).await;
+    // Vom Hauptserver zurück kommt sie genauso, zum Gerät und zum PC selbst.
+    for app in [pc, zoe] {
+        app.until_nothing_waits().await;
+        assert!(app.backend.file_content(small, None).await.unwrap() == plan);
+    }
+    let folder = TempDir::new().unwrap();
+    let saving = zoe
+        .backend
+        .save_file(small, None, folder.path(), "Plan.pdf");
+    let saved = folder.path().join(saving.await.unwrap());
+    assert!(fs::read(saved).unwrap() == plan);
+    assert_eq!(own_lines, [pc, zoe].map(|app| app.uplink().opened()));
+
+    // Alex erfährt, wie viel es war, aber nicht, was.
+    let is_counted = async |_: &Overview| alex.carried().await.bytes > 4 * plan.len() as u64;
+    alex.until("Datenmenge", is_counted).await;
+    let sent = alex.uplink().sent();
+    assert!(sent.len() > plan.len());
+    for secret in ["Geheime Zeile", "Geheimer Plan", "ep_session", "api/files"] {
+        assert!(!contains(&sent, secret), "{secret}");
+    }
+    // Alles andere nimmt den Weg nicht. Die eigene Verbindung ohne Umweg gelingt im Test
+    // trotzdem, denn getrennt ist nur der Anschluss des Abgleichs.
+    let before = alex.carried().await.bytes;
+    zoe.send("GET", "api/people", Json::Null).await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(alex.carried().await.bytes, before);
+
+    // Eine große geht in keine Richtung darüber.
+    let film = readable(usize::try_from(LARGEST_BRIDGED_FILE).unwrap() + 1);
+    let before = alex.uplink().sent().len();
+    for app in [pc, zoe] {
+        let refused = app.upload(&film).await;
+        assert!(matches!(refused, Err(AppError::WaitsForInternet)));
+    }
+    assert!(alex.uplink().sent().len() < before + MIB);
+
+    // Mit eigenem Internet kommt sie an.
+    pc.uplink().connect(true);
+    pc.until_online().await;
+    assert_eq!(pc.file_limit().await, None);
+    let before = alex.uplink().sent().len();
+    let content = pc.upload(&film).await.unwrap();
+    let large = pc.enter_file(21, "Film.mov", content).await;
+    assert!(pc.backend.file_content(large, None).await.unwrap() == film);
+    assert!(alex.uplink().sent().len() < before + MIB);
+}
+
+#[test]
+fn large_file_is_not_downloaded_over_the_bridge() {
+    run("zoe_wants_a_film");
+}
+
+#[tokio::test]
+#[ignore = "läuft in einem eigenen Prozess"]
+async fn zoe_wants_a_film() {
+    let team = team_with_files().await;
+    let Team { pc, alex, zoe, .. } = &team;
+    // Der Film ist schon beim Hauptserver.
+    zoe.uplink().connect(true);
+    zoe.until_online().await;
+    assert_eq!(zoe.file_limit().await, None);
+    let film = readable(usize::try_from(LARGEST_BRIDGED_FILE).unwrap() + 1);
+    let content = zoe.upload(&film).await.unwrap();
+    let file = zoe.enter_file(20, "Film.mov", content).await;
+    zoe.uplink().connect(false);
+    zoe.until_file_limit(Some(LARGEST_BRIDGED_FILE)).await;
+
+    for app in [pc, zoe] {
+        let refused = app.backend.file_content(file, None).await;
+        assert!(matches!(refused, Err(AppError::WaitsForInternet)));
+    }
+    // Ohne die Erlaubnis geht auch keine kleine mehr.
+    let small = b"klein".as_slice();
+    zoe.upload(small).await.unwrap();
+    alex.backend.allow_bridge(false).await.unwrap();
+    for app in [pc, zoe] {
+        app.until_file_limit(None).await;
+    }
+    let opened = alex.uplink().opened();
+    zoe.upload(small).await.unwrap();
+    assert_eq!(alex.uplink().opened(), opened);
+    zoe.uplink().connect(true);
+    zoe.until_online().await;
+    assert!(zoe.backend.file_content(file, None).await.unwrap() == film);
+}
+
+#[test]
+fn changes_arrive_quickly_while_small_files_are_on_their_way() {
+    run("zoe_works_on_while_files_pass");
+}
+
+#[tokio::test]
+#[ignore = "läuft in einem eigenen Prozess"]
+async fn zoe_works_on_while_files_pass() {
+    /// So viel Verzug fällt beim Arbeiten nicht auf.
+    const QUICKLY: Duration = Duration::from_secs(5);
+    let team = team_with_files().await;
+    let Team { pc, alex, zoe, .. } = &team;
+    let photo = readable(usize::try_from(LARGEST_BRIDGED_FILE).unwrap());
+    alex.uplink().limit(1024 * 1024);
+    let work = async |direction: &str| {
+        for round in 0..3 {
+            let name = format!("Messe {direction} {round}");
+            let start = std::time::Instant::now();
+            zoe.name_project(FAIR, &name).await;
+            zoe.until_nothing_waits().await;
+            alex.until_names(&["Gala", &name]).await;
+            assert!(start.elapsed() < QUICKLY, "{:?}", start.elapsed());
+        }
+    };
+    let bytes = async || alex.carried().await.bytes;
+
+    // Beide Richtungen sind für den Anschluss von Alex gleich langsam.
+    let mut uploading = std::pin::pin!(pc.upload(&photo));
+    tokio::select! {
+        _ = &mut uploading => panic!("schneller als der Anschluss"),
+        () = async {
+            alex.until("Datei unterwegs", async |_| bytes().await > MIB as u64).await;
+            work("hin").await;
+        } => {}
+    }
+    let content = uploading.await.unwrap();
+    let file = pc.enter_file(20, "Foto.jpg", content).await;
+    let before = bytes().await;
+    let mut loading = std::pin::pin!(pc.backend.file_content(file, None));
+    tokio::select! {
+        _ = &mut loading => panic!("schneller als der Anschluss"),
+        () = async {
+            let has_begun = async |_: &Overview| bytes().await > before + MIB as u64;
+            alex.until("Datei unterwegs", has_begun).await;
+            work("her").await;
+        } => {}
+    }
+    assert!(loading.await.unwrap() == photo);
 }

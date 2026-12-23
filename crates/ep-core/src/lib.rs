@@ -41,7 +41,7 @@ mod unit;
 mod wiki;
 
 pub use account_name::{AccountName, InvalidAccountName};
-pub use bridge::{Bridges, OnlineConsent, OnlineRequest};
+pub use bridge::{Bridges, LARGEST_BRIDGED_FILE, OnlineConsent, OnlineRequest};
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
 pub use chat::{
     Attachment, ChatError, ChatMessage, ChatState, ChatTarget, Mutes, ParseAttachmentError,

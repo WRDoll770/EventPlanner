@@ -93,7 +93,6 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
     let session = use_session();
     let files = Memo::new(move |_| read(state, project));
     Thumbnails::provide();
-    let is_online = Memo::new(move |_| session.connection.get() == Connection::Online);
     let (may_read, may_write) = (may(Permission::ReadFiles), may(Permission::WriteFiles));
     let exists = Memo::new(move |_| {
         folder.is_none_or(|id| {
@@ -114,7 +113,7 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
         };
         if list.length() > 0 {
             event.prevent_default();
-            if untrack(|| session.can_upload() && may_write.get()) {
+            if untrack(|| session.can_send(0) && may_write.get()) {
                 add(to_vec(&list));
             }
         }
@@ -138,7 +137,7 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                             label="Dateien hochladen"
                             name="Dateien hochladen".to_owned()
                             is_multiple=true
-                            is_disabled=Signal::derive(move || !session.can_upload())
+                            is_disabled=Signal::derive(move || !session.can_send(0))
                             on_files=add
                         />
                         <button
@@ -155,7 +154,14 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                 </div>
                 <RightsHint area=Area::Files />
                 <DownloadHint />
-                <p role="status" class="soft">{move || obstacle(session.connection.get(), session.is_provisional.get())}</p>
+                <p role="status" class="soft">
+                    {move || {
+                        session.limit_hint().or_else(|| {
+                            let provisional = session.is_provisional.get();
+                            obstacle(session.connection.get(), provisional).map(str::to_owned)
+                        })
+                    }}
+                </p>
                 <UploadList project files />
                 {move || {
                     let entries = entries.get();
@@ -182,7 +188,7 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                                 view! { <FolderRow node inside /> }.into_any()
                             }
                             NodeKind::File(content) => {
-                                view! { <FileRow node content is_online /> }.into_any()
+                                view! { <FileRow node content /> }.into_any()
                             }
                         })
                         .collect_view();
@@ -279,10 +285,20 @@ fn FolderRow(node: FileNode, inside: usize) -> impl IntoView {
     }
 }
 
-/// Ist der Server erreichbar und kennt er die geltende Fassung? Bis dahin lieferte er
-/// noch die alte oder gar keine.
-pub fn is_at_server(file: ObjectRef) -> Memo<bool> {
-    is_field_at_server(file, FileField::Content.of_file())
+/// Lässt sich die geltende Fassung gerade laden? Kennt der Server sie noch nicht, lieferte
+/// er die alte oder gar keine.
+pub fn is_at_server(node: &FileNode) -> Memo<bool> {
+    let session = use_session();
+    let size = content_size(node);
+    let is_waiting = is_field_waiting(node.object, FileField::Content.of_file());
+    Memo::new(move |_| session.can_load(size) && !is_waiting.get())
+}
+
+fn content_size(node: &FileNode) -> u64 {
+    match node.kind {
+        NodeKind::File(Some(content)) => content.size,
+        _ => 0,
+    }
 }
 
 /// Kennt der Server die Datei oder den Ordner? Den Namen bekommt beides beim Anlegen.
@@ -291,25 +307,27 @@ fn is_known_to_server(node: &FileNode) -> Memo<bool> {
         NodeKind::Folder => FileField::Name.of_folder(),
         NodeKind::File(_) => None,
     };
-    is_field_at_server(node.object, field.unwrap_or(FileField::Name.of_file()))
+    let session = use_session();
+    let is_waiting = is_field_waiting(node.object, field.unwrap_or(FileField::Name.of_file()));
+    Memo::new(move |_| session.connection.get() == Connection::Online && !is_waiting.get())
 }
 
-fn is_field_at_server(object: ObjectRef, field: Field) -> Memo<bool> {
+/// Fehlt die letzte Änderung daran noch beim Server?
+fn is_field_waiting(object: ObjectRef, field: Field) -> Memo<bool> {
     let state = app_state();
     let session = use_session();
     Memo::new(move |_| {
-        let is_waiting = session.on_second.with(|on_second| {
+        session.on_second.with(|on_second| {
             state.data.with(|data| {
                 matches!(data, Data::Ready(snapshot)
                     if snapshot.is_field_waiting(object, &field, on_second))
             })
-        });
-        session.connection.get() == Connection::Online && !is_waiting
+        })
     })
 }
 
 #[component]
-fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) -> impl IntoView {
+fn FileRow(node: FileNode, content: Option<FileContent>) -> impl IntoView {
     let state = app_state();
     let session = use_session();
     let object = node.object;
@@ -330,7 +348,8 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
             Some(format!("{time}, {person}"))
         })
     };
-    let is_ready = is_at_server(object);
+    let is_ready = is_at_server(&node);
+    let bytes = content_size(&node);
     let can_be_shown = can_be_shown(&node);
     let (may_write, may_download) = (may(Permission::WriteFiles), may(Permission::DownloadFiles));
     let name = shown_name(&node);
@@ -350,14 +369,20 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
                 <span>{size}</span>
                 <span>{changed}</span>
                 {move || {
+                    if let Some(reason) = session.too_large(bytes) {
+                        return Some(view! { <span>{reason}</span> }.into_any());
+                    }
                     let what = match (can_be_shown, may_download.get()) {
-                        _ if !is_online.get() || is_ready.get() => return None,
+                        _ if !session.can_load(bytes) || is_ready.get() => return None,
                         (true, true) => "Ansehen und Herunterladen geht",
                         (true, false) => "Ansehen geht",
                         (false, true) => "Herunterladen geht",
                         (false, false) => return None,
                     };
-                    Some(view! { <span>{what} ", sobald diese Fassung beim Server ist."</span> })
+                    Some(
+                        view! { <span>{what} ", sobald diese Fassung beim Server ist."</span> }
+                            .into_any(),
+                    )
                 }}
             </div>
             <div class="row-actions">
@@ -374,7 +399,7 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
                         label="Neue Fassung"
                         name=version_name.clone()
                         is_multiple=false
-                        is_disabled=Signal::derive(move || !session.can_upload())
+                        is_disabled=Signal::derive(move || !session.can_send(0))
                         on_files=on_version.clone()
                     />
                 </Show>
@@ -584,7 +609,7 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
     let state = app_state();
     let session = use_session();
     let name = upload.name.as_str().to_owned();
-    let size = upload.data.size() as u64;
+    let size = upload.size();
     let id = upload.id;
     let status = RwSignal::from(upload.status.clone());
     let target = {
@@ -610,8 +635,10 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
             Status::Waiting if session.is_provisional.get() => {
                 "Geht weiter, sobald Server 1 zurück ist.".to_owned()
             }
-            Status::Waiting if session.connection.get() != Connection::Online => {
-                "Geht weiter, sobald die Verbindung zum Server steht.".to_owned()
+            Status::Waiting if !session.can_load(size) => {
+                session.too_large(size).unwrap_or_else(|| {
+                    "Geht weiter, sobald die Verbindung zum Server steht.".to_owned()
+                })
             }
             Status::Waiting => "Wartet".to_owned(),
             Status::Running(None) => "Wird vorbereitet …".to_owned(),

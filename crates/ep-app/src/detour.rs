@@ -11,10 +11,11 @@ use std::{
     time::Duration,
 };
 
-use ep_sync::client::{Detour, Opening, Way, splice};
+use ep_sync::client::{Detour, Link, Opening, Status, Way, splice};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+    sync::watch,
     task::{JoinHandle, JoinSet},
     time::{sleep, timeout},
 };
@@ -29,6 +30,23 @@ const LONGEST_REQUEST: usize = 4096;
 pub struct CurrentWay {
     direct: Arc<dyn Way>,
     detour: Arc<Mutex<Option<Detour>>>,
+    small_files: Arc<Mutex<Option<SmallFiles>>>,
+}
+
+#[derive(Clone)]
+struct SmallFiles {
+    detour: Detour,
+    /// Sagt, ob das Gerät den Umweg gerade braucht.
+    main_server: watch::Receiver<Status>,
+}
+
+/// Der Umweg, den alles nimmt, was über denselben Proxy geht.
+#[derive(Clone, Copy, Debug)]
+pub enum Through {
+    /// Der festgelegte PC mit eigenem Internet.
+    Pc,
+    /// Das Gerät einer anderen Person. Dort gehen nur kleine Dateien darüber.
+    Bridge,
 }
 
 impl CurrentWay {
@@ -36,12 +54,22 @@ impl CurrentWay {
         Self {
             direct,
             detour: Arc::default(),
+            small_files: Arc::default(),
         }
     }
 
     /// Folgt ab jetzt diesem Umweg statt dem bisherigen.
     pub fn follow(&self, detour: Detour) {
         *self.lock() = Some(detour);
+    }
+
+    /// Ebenso für kleine Dateien. `main_server` sagt, ob das Gerät den Umweg braucht.
+    pub fn follow_for_files(&self, detour: Detour, main_server: watch::Receiver<Status>) {
+        let known = self.small_files.lock();
+        *known.unwrap_or_else(PoisonError::into_inner) = Some(SmallFiles {
+            detour,
+            main_server,
+        });
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<Detour>> {
@@ -52,6 +80,29 @@ impl CurrentWay {
     pub fn detour(&self) -> Option<Arc<dyn Way>> {
         let detour = self.lock().as_ref()?.borrow().clone();
         detour.filter(|way| way.carries_everything())
+    }
+
+    /// Der Umweg nur für kleine Dateien. `None`, solange es ihn nicht gibt oder dieses
+    /// Gerät ihn nicht braucht.
+    pub fn for_small_files(&self) -> Option<Arc<dyn Way>> {
+        let known = self.small_files.lock();
+        let known = known.unwrap_or_else(PoisonError::into_inner).clone();
+        let SmallFiles {
+            detour,
+            main_server,
+        } = known?;
+        let is_needed = {
+            let status = main_server.borrow();
+            matches!(status.link, Link::Online) && status.is_sync_only
+        };
+        is_needed.then(|| detour.borrow().clone()).flatten()
+    }
+
+    pub fn through(&self, through: Through) -> Option<Arc<dyn Way>> {
+        match through {
+            Through::Pc => self.detour(),
+            Through::Bridge => self.for_small_files(),
+        }
     }
 }
 
@@ -75,7 +126,7 @@ pub struct Proxy {
 }
 
 impl Proxy {
-    pub async fn start(way: CurrentWay) -> io::Result<Self> {
+    pub async fn start(way: CurrentWay, through: Through) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let mut bytes = [0; 16];
         getrandom::fill(&mut bytes).map_err(io::Error::other)?;
@@ -83,7 +134,7 @@ impl Proxy {
         Ok(Self {
             address: listener.local_addr()?,
             secret: secret.clone(),
-            task: tokio::spawn(run(listener, way, secret)),
+            task: tokio::spawn(run(listener, way, through, secret)),
         })
     }
 
@@ -103,7 +154,7 @@ impl Drop for Proxy {
     }
 }
 
-async fn run(listener: TcpListener, way: CurrentWay, secret: String) {
+async fn run(listener: TcpListener, way: CurrentWay, through: Through, secret: String) {
     // Endet diese Funktion, enden damit auch alle Verbindungen.
     let mut running = JoinSet::new();
     loop {
@@ -113,7 +164,7 @@ async fn run(listener: TcpListener, way: CurrentWay, secret: String) {
                     let (way, secret) = (way.clone(), secret.clone());
                     running.spawn(async move {
                         // Ein Fehler betrifft nur diese Verbindung, `reqwest` meldet ihn.
-                        let _ = serve(stream, &way, &secret).await;
+                        let _ = serve(stream, &way, through, &secret).await;
                     });
                 }
                 // Etwa zu viele offene Dateien. Kurz warten statt im Kreis zu laufen.
@@ -124,13 +175,18 @@ async fn run(listener: TcpListener, way: CurrentWay, secret: String) {
     }
 }
 
-async fn serve(mut stream: TcpStream, way: &CurrentWay, secret: &str) -> io::Result<()> {
+async fn serve(
+    mut stream: TcpStream,
+    way: &CurrentWay,
+    through: Through,
+    secret: &str,
+) -> io::Result<()> {
     let request = timeout(REQUEST_TIMEOUT, read_request(&mut stream)).await??;
     let Some(target) = target(&request, secret) else {
         return stream.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await;
     };
     // Ein Umweg, der gerade endet, soll nicht unbemerkt zu einem direkten Weg werden.
-    let line = match way.detour() {
+    let line = match way.through(through) {
         Some(way) => way.open(&format!("https://{target}")).await,
         None => Err(io::ErrorKind::HostUnreachable.into()),
     };
@@ -173,10 +229,10 @@ fn target<'a>(request: &'a str, secret: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
-    use ep_sync::client::Direct;
-    use tokio::sync::watch;
+    use std::collections::BTreeSet;
 
     use super::*;
+    use ep_sync::client::Direct;
 
     #[test]
     fn only_this_app_gets_through() {
@@ -210,6 +266,36 @@ mod tests {
 
         fn carries_everything(&self) -> bool {
             false
+        }
+    }
+
+    #[test]
+    fn small_files_take_the_detour_only_when_the_sync_needs_it() {
+        let status = |link, is_sync_only| Status {
+            link,
+            address: "https://planer.example.com".to_owned(),
+            servers: Vec::new(),
+            is_provisional: false,
+            is_detour: is_sync_only,
+            is_sync_only,
+            on_second: BTreeSet::new(),
+            clock: None,
+            revision: 0,
+        };
+        let current = CurrentWay::new(Arc::new(Direct));
+        assert!(current.for_small_files().is_none());
+        let (main_server, status_now) = watch::channel(status(Link::Online, true));
+        let (sender, detour) = watch::channel::<Option<Arc<dyn Way>>>(None);
+        current.follow_for_files(detour, status_now);
+        assert!(current.for_small_files().is_none());
+        sender.send_replace(Some(Arc::new(OnlySync)));
+        assert!(current.for_small_files().is_some());
+        // Für alles andere gibt es den Weg nicht.
+        assert!(current.detour().is_none());
+        // Das Gerät erreicht den Hauptserver selbst, oder niemand tut es.
+        for (link, is_sync_only) in [(Link::Online, false), (Link::Connecting, true)] {
+            main_server.send_replace(status(link, is_sync_only));
+            assert!(current.for_small_files().is_none());
         }
     }
 

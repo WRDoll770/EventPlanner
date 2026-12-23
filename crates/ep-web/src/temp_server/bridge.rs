@@ -1,11 +1,12 @@
 //! Den Hauptserver über ein anderes Gerät erreichen, oder anderen das ermöglichen.
 
+use ep_core::LARGEST_BRIDGED_FILE;
 use ep_web_store::app::{self, BridgeState, CarriedShare};
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
     format::{count, file_size},
-    session::use_session,
+    session::{megabytes_limit, use_session},
     state::app_state,
 };
 
@@ -121,7 +122,7 @@ fn CarriedList() -> impl IntoView {
             </ul>
         </Show>
         <Show when=move || { bytes.get() > 0 }>
-            <p>"Für geteilte Dateien bisher übertragen: " {move || file_size(bytes.get())}</p>
+            <p>"Für Dateien bisher übertragen: " {move || file_size(bytes.get())}</p>
         </Show>
     }
 }
@@ -267,14 +268,23 @@ fn Cost() -> impl IntoView {
     view! {
         <p>
             "Das verbraucht Datenvolumen. Achte darauf, wenn du über ein Handy oder einen mobilen "
-            "Router verbunden bist. Kurz geteilte Dateien gehen nur darüber, wenn du jedes Mal "
-            "zustimmst, andere Dateien gar nicht."
+            "Router verbunden bist. Auch Dateien aus Projekten und Chat bis "
+            {megabytes_limit(LARGEST_BRIDGED_FILE)}
+            " gehen darüber. Kurz geteilte Dateien nur, wenn du jedes Mal zustimmst."
         </p>
     }
 }
 
 #[component]
 fn Through(name: String) -> impl IntoView {
+    let session = use_session();
+    let files = move || match session.file_limit.get() {
+        Some(limit) => format!(
+            "Dateien aus Projekten und Chat gehen bis {} darüber, größere warten.",
+            megabytes_limit(limit)
+        ),
+        None => "Dateien aus Projekten und Chat warten.".to_owned(),
+    };
     view! {
         <details class="warning">
             <summary>
@@ -285,9 +295,10 @@ fn Through(name: String) -> impl IntoView {
                 "andere Gerät kann sie nicht lesen."
             </p>
             <p>
-                "Unter „Kurz teilen“ kannst du auch Dateien darüber online anbieten, wenn die andere "
-                "Person zustimmt. Alle anderen Dateien, Einstellungen und alles andere, was eine "
-                "direkte Verbindung braucht, warten auf eigenes Internet."
+                {files}
+                " Unter „Kurz teilen“ kannst du Dateien darüber online anbieten, wenn die andere "
+                "Person zustimmt. Alles andere, zum Beispiel Einstellungen, wartet auf eigenes "
+                "Internet."
             </p>
         </details>
     }

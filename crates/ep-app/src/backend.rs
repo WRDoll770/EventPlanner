@@ -914,6 +914,8 @@ impl Shared {
             detour: bridge,
         };
         let sync = SyncClient::start_over(store.clone(), settings, ways).await?;
+        let (small_files, bridge) = watch::channel(None);
+        self.way.follow_for_files(bridge, sync.status());
         let shared = Arc::downgrade(self);
         let temp_server = TempServer::start(Setup {
             store: store.clone(),
@@ -922,6 +924,7 @@ impl Shared {
             main_server: sync.status(),
             network: Arc::clone(&self.network),
             detour,
+            small_files,
             times: self.times,
             website: self.website.clone(),
             shares: sharing.shares.at_temp_server(),
@@ -1071,8 +1074,8 @@ async fn watch_sync(
 fn describe(status: &Status) -> (Link, Option<String>) {
     match &status.link {
         client::Link::Connecting => (Link::Connecting, None),
-        // Alles außer dem Abgleich wartet dann, zum Beispiel jede Datei. Was die
-        // Oberfläche dazu sagt, steht in `BridgeState`.
+        // Fast alles außer dem Abgleich wartet dann. Was die Oberfläche dazu sagt, steht in
+        // `BridgeState`, und welche Dateien trotzdem gehen, in `TempServer::file_limit`.
         client::Link::Online if status.is_sync_only => (Link::Offline, None),
         client::Link::Online => (Link::Online, None),
         client::Link::Offline(problem) | client::Link::Stopped(problem) => match &**problem {

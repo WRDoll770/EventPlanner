@@ -131,6 +131,7 @@ mod tests {
             bridge: BridgeState::Unused,
             carried: CarriedShares::default(),
             browser_way: None,
+            file_limit: None,
         }
     }
 
