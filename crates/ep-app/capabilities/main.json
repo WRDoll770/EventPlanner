@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Alles, was die Oberfläche darf: Änderungen laden und speichern, über die App mit dem gewählten Hauptserver arbeiten, dessen Anmeldung im Browser öffnen, am temporären Server Geräte und Browser hereinlassen, benachrichtigen, Dateien aus Chat und Projekten bei den Downloads speichern, Dateien teilen, die die Person im Fenster des Systems auswählt, und geteilte Dateien über einen Link in einen Ordner laden, den sie dort auswählt. Kein eigener Zugriff auf andere Dateien, Netz oder andere Programme.",
+  "description": "Alles, was die Oberfläche darf: Änderungen laden und speichern, über die App mit dem gewählten Hauptserver arbeiten, dessen Anmeldung im Browser öffnen, am temporären Server Geräte und Browser hereinlassen, benachrichtigen, Dateien aus Chat und Projekten bei den Downloads speichern, Dateien teilen, die die Person im Fenster des Systems auswählt, geteilte Dateien über einen Link in einen Ordner laden, den sie dort auswählt, und unterschriebene Updates vom Server installieren. Kein eigener Zugriff auf andere Dateien, Netz oder andere Programme.",
   "windows": ["main"],
   "permissions": [
     "allow-load",
@@ -36,6 +36,8 @@
     "allow-receive",
     "allow-act-on-received",
     "allow-answer-closing",
-    "allow-show-notification"
+    "allow-show-notification",
+    "allow-find-update",
+    "allow-install-update"
   ]
 }

@@ -38,6 +38,7 @@ async function openApp(anotherBrowser, files = [], answers = []) {
         return answer;
       },
       act_on_received: () => null,
+      find_update: () => null,
     };
     const invoke = async (command, args) => {
       if (!commands[command]) throw `${command} fehlt`;

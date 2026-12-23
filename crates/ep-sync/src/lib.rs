@@ -9,6 +9,7 @@
 //!
 //! Den Ablauf beschreibt `docs/ABGLEICH.md`.
 
+pub mod app_update;
 #[cfg(feature = "client")]
 pub mod client;
 mod device_pass;

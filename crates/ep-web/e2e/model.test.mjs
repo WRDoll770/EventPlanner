@@ -238,7 +238,7 @@ scenario("Die Desktop-App sagt, dass es dort noch keine Modelle gibt", async ({ 
   const id = "0".repeat(31) + "7";
   const known = { entries, decisions: [], device: id, author: id, may_resolve: false, names: {}, absent: {}, done: true };
   const received = { version: 1, folder: "/Musterordner", files: [] };
-  const answers = { overview: { version: 1, data: 0, place: "local" }, load: known, received };
+  const answers = { overview: { version: 1, data: 0, place: "local" }, load: known, received, find_update: null };
   const app = await anotherBrowser();
   await app.context.addInitScript((answers) => {
     window.__TAURI__ = { core: { invoke: async (command) => answers[command] } };
