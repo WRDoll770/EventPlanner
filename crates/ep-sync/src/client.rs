@@ -2,6 +2,7 @@
 
 mod address;
 mod connection;
+pub mod lan;
 
 use std::{error::Error, fmt, sync::Arc, time::Duration};
 

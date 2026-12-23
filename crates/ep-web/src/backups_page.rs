@@ -1,4 +1,4 @@
-//! Hier sehen Admins die Backups und richten Google Drive als zweiten Ort ein.
+//! Hier sehen Admins die Backups und richten Google Drive dafür ein.
 
 use std::{collections::BTreeSet, time::Duration};
 
@@ -51,7 +51,10 @@ pub fn BackupsPage() -> impl IntoView {
             Some(match dialog {
                 BackupDialog::Client => view! { <ClientDialog drive page /> }.into_any(),
                 BackupDialog::Plan => view! { <PlanDialog drive page /> }.into_any(),
-                BackupDialog::Disconnect => view! { <DisconnectDialog page /> }.into_any(),
+                BackupDialog::Disconnect => {
+                    let is_only_copy = drive.is_only_copy;
+                    view! { <DisconnectDialog is_only_copy page /> }.into_any()
+                }
             })
         }}
     }
@@ -157,7 +160,7 @@ fn Overview(page: Page) -> impl IntoView {
             <section class="account-section login-service">
                 <p>
                     "Auf dem Server sind noch keine Backups eingerichtet. Dafür braucht er einen "
-                    "Schlüssel und einen Ordner. Danach geht es hier mit Google Drive weiter."
+                    "Schlüssel. Danach geht es hier mit Google Drive weiter."
                 </p>
                 <div>
                     <a class="button" href=INSTRUCTIONS target="_blank" rel="noopener">
@@ -180,8 +183,11 @@ fn Backups(page: Page) -> impl IntoView {
     };
     let is_connected = part(|drive| drive.account.is_some());
     let has_client = part(|drive| drive.client.is_some());
+    let is_only_copy = part(|drive| drive.is_only_copy);
     view! {
-        <ServerSection page />
+        <Show when=move || !is_only_copy.get()>
+            <ServerSection page />
+        </Show>
         {move || {
             if is_connected.get() {
                 view! { <Connected page /> }.into_any()
@@ -214,7 +220,7 @@ fn describe(backup: Option<&StoredBackup>) -> String {
 #[component]
 fn ServerSection(page: Page) -> impl IntoView {
     let newest = read(page, |drive| describe(drive.newest_backup.as_ref()));
-    let time = read(page, |drive| local_clock(drive.next_backup_at));
+    let time = read(page, |drive| drive.next_backup_at.map(local_clock));
     view! {
         <section class="account-section login-service">
             <h2>"Auf dem Server"</h2>
@@ -222,7 +228,7 @@ fn ServerSection(page: Page) -> impl IntoView {
                 <dt>"Neuestes Backup"</dt>
                 <dd>{newest}</dd>
                 <dt>"Neues Backup"</dt>
-                <dd>{move || time.get().map(|time| format!("Jeden Tag um {time} Uhr"))}</dd>
+                <dd>{move || time.get().flatten().map(|time| format!("Jeden Tag um {time} Uhr"))}</dd>
             </dl>
         </section>
     }
@@ -231,6 +237,7 @@ fn ServerSection(page: Page) -> impl IntoView {
 #[component]
 fn Setup(page: Page, has_client: Memo<bool>) -> impl IntoView {
     let client = read(page, |drive| drive.client.clone());
+    let is_only_copy = read(page, |drive| drive.is_only_copy);
     let edit = move |_| page.dialog.set(Some(BackupDialog::Client));
     let origin = use_session().server.get_untracked();
     view! {
@@ -238,7 +245,15 @@ fn Setup(page: Page, has_client: Memo<bool>) -> impl IntoView {
             <h2>"Google Drive"</h2>
             <p class="badge calm">"Nicht verbunden"</p>
             <p>
-                "Der Server kann jedes Backup zusätzlich in Google Drive ablegen. Geht der Server "
+                {move || {
+                    if is_only_copy.get() == Some(true) {
+                        "Der Server legt seine Backups nur in Google Drive ab. Bis es verbunden \
+                         ist, gibt es keine. "
+                    } else {
+                        "Der Server kann jedes Backup zusätzlich in Google Drive ablegen. "
+                    }
+                }}
+                "Geht der Server "
                 "kaputt, sind die Daten dann trotzdem noch da. Google kann sie nicht lesen, denn "
                 "sie sind schon verschlüsselt. Den Schlüssel dafür legst du deshalb besser nicht "
                 "ins selbe Drive."
@@ -397,6 +412,10 @@ fn progress(drive: &Drive) -> (&'static str, String) {
                 .to_owned(),
         );
     }
+    if drive.is_creating {
+        let text = "Der Server erstellt und prüft gerade ein Backup. Danach geht es hoch.";
+        return ("Backup entsteht", text.to_owned());
+    }
     if let Some((sent, total)) = drive.progress {
         let text = format!(
             "{} von {} sind hochgeladen.",
@@ -434,6 +453,8 @@ fn Connected(page: Page) -> impl IntoView {
     let has_failed = Memo::new(move |_| status.get().is_some_and(|(state, _)| state == FAILED));
     let bytes = read(page, |drive| drive.progress);
     let is_paused = read(page, |drive| drive.is_paused);
+    let is_only_copy = read(page, |drive| drive.is_only_copy);
+    let is_busy = read(page, |drive| drive.is_creating || drive.progress.is_some());
     let plan = read(page, |drive| drive.plan.clone());
     let account = read(page, |drive| drive.account.clone());
     let last = read(page, |drive| describe(drive.last_upload.as_ref()));
@@ -447,7 +468,11 @@ fn Connected(page: Page) -> impl IntoView {
     let upload = move |_| {
         page.run(async move {
             page.show(drive::upload_now().await?);
-            state.notify("Das neueste Backup geht jetzt zu Google Drive.");
+            state.notify(if is_only_copy.get_untracked() == Some(true) {
+                "Der Server erstellt jetzt ein Backup."
+            } else {
+                "Das neueste Backup geht jetzt zu Google Drive."
+            });
             Ok(())
         });
     };
@@ -480,11 +505,14 @@ fn Connected(page: Page) -> impl IntoView {
                     class="button primary"
                     disabled=move || {
                         page.sending.get() || is_paused.get() != Some(false)
-                            || bytes.get().flatten().is_some()
+                            || is_busy.get() == Some(true)
                     }
                     on:click=upload
                 >
-                    "Jetzt hochladen"
+                    {move || match is_only_copy.get() {
+                        Some(true) => "Jetzt sichern",
+                        _ => "Jetzt hochladen",
+                    }}
                 </button>
                 <button class="button" disabled=page.sending on:click=toggle>
                     {move || if is_paused.get() == Some(true) { "Fortsetzen" } else { "Anhalten" }}
@@ -497,7 +525,7 @@ fn Connected(page: Page) -> impl IntoView {
                 let plan = plan.get()?;
                 Some(view! {
                     <dl class="settings-list">
-                        <dt>"Hochladen"</dt>
+                        <dt>{if is_only_copy.get() == Some(true) { "Backup" } else { "Hochladen" }}</dt>
                         <dd>
                             {format!("{} um {} Uhr", weekdays(&plan.weekdays), plan.time)}
                         </dd>
@@ -648,7 +676,11 @@ fn estimate(keep: &str, size: Option<f64>) -> Option<String> {
 #[component]
 fn PlanDialog(drive: Drive, page: Page) -> impl IntoView {
     let state = app_state();
-    let size = drive.newest_backup.map(|backup| backup.size);
+    let is_only_copy = drive.is_only_copy;
+    let size = drive
+        .newest_backup
+        .or(drive.last_upload)
+        .map(|backup| backup.size);
     let before = StoredValue::new(drive.plan.clone());
     let time = RwSignal::new(drive.plan.time);
     let zone = RwSignal::new(drive.plan.zone);
@@ -740,7 +772,11 @@ fn PlanDialog(drive: Drive, page: Page) -> impl IntoView {
                     {day_boxes.collect_view()}
                 </fieldset>
                 <p class="soft">
-                    "Entsteht zu dieser Zeit gerade ein neues Backup, wartet der Server darauf."
+                    {if is_only_copy {
+                        "Dann erstellt der Server ein Backup, lädt es hoch und löscht es bei sich."
+                    } else {
+                        "Entsteht zu dieser Zeit gerade ein neues Backup, wartet der Server darauf."
+                    }}
                 </p>
                 <Field id=KEEP label="So viele Backups bleiben in Drive" error=keep_error>
                     <input
@@ -779,7 +815,7 @@ fn PlanDialog(drive: Drive, page: Page) -> impl IntoView {
 }
 
 #[component]
-fn DisconnectDialog(page: Page) -> impl IntoView {
+fn DisconnectDialog(is_only_copy: bool, page: Page) -> impl IntoView {
     let state = app_state();
     let close = move || page.dialog.set(None);
     let disconnect = move |_| {
@@ -794,7 +830,12 @@ fn DisconnectDialog(page: Page) -> impl IntoView {
         <DialogFrame title="Google Drive trennen?" on_close=move |()| close()>
             <p>
                 "Der Server lädt dann nichts mehr hoch und verliert den Zugriff. Was schon in Drive "
-                "liegt, bleibt dort. Die Backups auf dem Server gehen normal weiter."
+                "liegt, bleibt dort. "
+                {if is_only_copy {
+                    "Neue Backups gibt es erst wieder, wenn Google Drive verbunden ist."
+                } else {
+                    "Die Backups auf dem Server gehen normal weiter."
+                }}
             </p>
             <p role="alert" class="problem">{page.problem}</p>
             <div class="actions">
@@ -829,11 +870,13 @@ mod tests {
                 weekdays: (1..=7).collect(),
                 keep: 7,
             },
+            is_only_copy: false,
             is_paused: false,
             last_upload: None,
             next_upload_at: None,
-            next_backup_at: WallTime::from_unix_millis(0),
+            next_backup_at: None,
             newest_backup: None,
+            is_creating: false,
             progress: None,
             failure: None,
         }
@@ -860,9 +903,14 @@ mod tests {
         let (state, text) = progress(&running);
         assert_eq!(state, "Lädt hoch");
         assert_eq!(text, "1,0 MB von 4,0 MB sind hochgeladen.");
+        let creating = Drive {
+            is_creating: true,
+            ..running
+        };
+        assert_eq!(progress(&creating).0, "Backup entsteht");
         let paused = Drive {
             is_paused: true,
-            ..running
+            ..creating
         };
         assert_eq!(progress(&paused).0, "Angehalten");
     }

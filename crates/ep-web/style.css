@@ -482,6 +482,8 @@ a.badge { min-height: 44px; padding: 10px 12px; }
 .share-places > .unavailable { order: 1; }
 /* Groß genug, um ihn von einem anderen Bildschirm zu scannen. */
 .qr { display: block; width: min(100%, 340px); height: auto; border: 1px solid var(--line); border-radius: 10px; }
+.local-address { display: grid; gap: 14px; max-width: 640px; }
+.local-address code { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
 .share progress { margin: 6px 0; }
 .share h3 { padding-bottom: 8px; }
 @media (max-width: 600px) {

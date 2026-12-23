@@ -1,10 +1,11 @@
-//! Legt Backups zusätzlich in Google Drive ab, siehe `docs/backup.md`.
+//! Legt Backups in Google Drive ab, siehe `docs/backup.md`.
 //!
-//! Hoch geht nur, was schon verschlüsselt im Ordner für Backups liegt. Google
+//! Hoch geht nur, was schon verschlüsselt auf dem Server liegt. Google
 //! bekommt nichts Lesbares zu sehen.
 
 mod api;
 mod error;
+mod fetch;
 mod google;
 mod plan;
 mod saved;
@@ -25,7 +26,7 @@ use tracing::{error, info, warn};
 
 use super::{
     BackupError, blocking, list, schedule,
-    status::{Failure, unix_millis},
+    status::{Failure, OVERDUE_AFTER, OnlyCopy, unix_millis},
 };
 use crate::{auth::hex, config::BackupConfig, error::with_causes};
 use google::{Access, Client, Google, RemoteFile, Sent};
@@ -34,6 +35,7 @@ use saved::{Connection, LastUpload, Saved};
 
 pub(crate) use api::{CALLBACK_PATH, endpoints};
 pub use error::DriveError;
+pub use fetch::{Download, RemoteBackup, download, list as list_remote};
 pub use google::GoogleApi;
 pub use saved::is_paused;
 pub(super) use saved::pause_restored;
@@ -47,6 +49,8 @@ const MAX_ATTEMPTS: u32 = 6;
 pub struct Drive {
     path: PathBuf,
     backup: BackupConfig,
+    /// Hier liegen die Backups auf dem Server.
+    folder: PathBuf,
     google: Google,
     state: Mutex<State>,
     wake: Notify,
@@ -59,6 +63,8 @@ struct State {
     started: Option<String>,
     /// Jemand will nicht bis zur geplanten Zeit warten.
     is_asked: bool,
+    /// Entsteht gerade ein Backup nur für Google Drive?
+    is_creating: bool,
     progress: Option<Progress>,
     failure: Option<Failure>,
     /// Nach einem Fehler geht es erst dann weiter.
@@ -71,6 +77,15 @@ struct Progress {
     total: u64,
 }
 
+/// Was ohne eigenen Ordner für Backups als Nächstes zu tun ist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Ein neues Backup erstellen und hochladen.
+    Create,
+    /// Das wartende hochladen.
+    Upload,
+}
+
 /// Damit arbeitet ein laufender Upload.
 struct Session {
     client: Client,
@@ -81,7 +96,7 @@ struct Session {
 impl Drive {
     /// Unbrauchbare Einstellungen verhindern den Start nicht. Sonst könnte sie auch
     /// niemand auf der Website reparieren.
-    pub fn open(data_dir: &Path, backup: BackupConfig, google: GoogleApi) -> Self {
+    pub fn open(data_dir: &Path, backup: BackupConfig, folder: PathBuf, google: GoogleApi) -> Self {
         let path = saved::path(data_dir);
         let saved = saved::load(&path).unwrap_or_else(|error| {
             error!(
@@ -93,6 +108,7 @@ impl Drive {
         Self {
             path,
             backup,
+            folder,
             google: Google::new(google),
             state: Mutex::new(State {
                 saved: saved.unwrap_or_default(),
@@ -145,18 +161,90 @@ impl Drive {
     pub fn wants_upload(&self, now: SystemTime) -> bool {
         let state = self.state();
         let saved = &state.saved;
-        if saved.connection.is_none() || saved.is_paused {
+        if !state.is_active() {
             return false;
         }
-        let is_waiting = state.wait_until.is_some_and(|until| Instant::now() < until);
+        let is_waiting = state.is_waiting();
         let last = saved.last_upload.as_ref().map(LastUpload::time);
         state.is_asked || (!is_waiting && saved.plan.is_due(last, now))
     }
 
-    /// Bringt das neueste Backup nach Drive. Wie es ausgeht, zeigt die Website.
+    /// Was zu tun ist, wenn Backups nur in Google Drive bleiben. `waiting` ist das
+    /// neueste, das noch auf dem Server liegt.
+    pub fn next_step(&self, waiting: Option<SystemTime>, now: SystemTime) -> Option<Step> {
+        let state = self.state();
+        if !state.is_active() {
+            return None;
+        }
+        // Wer nicht warten will, meint den Stand von jetzt.
+        if state.is_asked {
+            return Some(Step::Create);
+        }
+        if state.is_waiting() {
+            return None;
+        }
+        let plan = &state.saved.plan;
+        if waiting.is_some() {
+            // Von einem gescheiterten Versuch oder von vor einem Update. Ist
+            // inzwischen das nächste fällig, ist es überholt.
+            let is_outdated = plan.is_due(waiting, now);
+            return Some(if is_outdated {
+                Step::Create
+            } else {
+                Step::Upload
+            });
+        }
+        let last = state.saved.last_upload.as_ref().map(LastUpload::time);
+        plan.is_due(last, now).then_some(Step::Create)
+    }
+
+    pub fn begin_creating(&self) {
+        let mut state = self.state();
+        state.is_asked = false;
+        state.is_creating = true;
+    }
+
+    pub fn end_creating(&self, error: Option<&BackupError>) {
+        let mut state = self.state();
+        state.is_creating = false;
+        if let Some(error) = error
+            && !matches!(error, BackupError::Cancelled)
+        {
+            error!(
+                error = error as &dyn std::error::Error,
+                "Das Backup ist fehlgeschlagen. Der nächste Versuch folgt in einer Stunde"
+            );
+            state.fail(error);
+        }
+    }
+
+    /// Wie es um die Backups steht, wenn sie nur in Google Drive bleiben. `None`,
+    /// wenn sie auf dem Server liegen.
+    pub(super) fn only_copy(&self, now: SystemTime, started_at: SystemTime) -> Option<OnlyCopy> {
+        if !self.backup.is_drive_only() {
+            return None;
+        }
+        let state = self.state();
+        let saved = &state.saved;
+        let last_good = saved.last_upload.as_ref().map(LastUpload::time);
+        // Gleich nach dem Verbinden ist das erste noch unterwegs. Was dabei
+        // schiefgeht, steht in `failure`.
+        let since = last_good.or(saved.is_paused.then_some(started_at));
+        // Gemessen am Zeitplan, denn er kann auch nur einen Tag je Woche vorsehen.
+        let is_overdue = now.checked_sub(OVERDUE_AFTER).is_some_and(|limit| {
+            since.is_some_and(|since| since < limit && saved.plan.is_due(Some(since), limit))
+        });
+        Some(OnlyCopy {
+            is_connected: saved.connection.is_some(),
+            last_good,
+            is_overdue,
+        })
+    }
+
+    /// Bringt das neueste Backup nach Drive und gibt seinen Namen zurück. Wie es ausgeht, zeigt die Website.
     ///
     /// Mit `may_remove` verschwinden dort überzählige.
-    pub async fn upload(&self, now: SystemTime, may_remove: bool) {
+    pub async fn upload(&self, now: SystemTime, may_remove: bool) -> Option<String> {
         self.state().is_asked = false;
         let result = self.try_upload(now, may_remove).await;
         let mut state = self.state();
@@ -166,19 +254,17 @@ impl Drive {
                 info!("Das Backup {name} liegt in Google Drive");
                 state.failure = None;
                 state.wait_until = None;
+                Some(name)
             }
-            Err(DriveError::Stopped) => {}
+            Err(DriveError::Stopped) => None,
             Err(error) => {
                 error!(
                     error = &error as &dyn std::error::Error,
                     "Das Backup ist nicht in Google Drive angekommen. Der nächste Versuch \
                      folgt in einer Stunde"
                 );
-                state.failure = Some(Failure {
-                    at: unix_millis(SystemTime::now()),
-                    reason: with_causes(&error),
-                });
-                state.wait_until = Some(Instant::now() + RETRY_AFTER);
+                state.fail(&error);
+                None
             }
         }
     }
@@ -245,7 +331,7 @@ impl Drive {
 
     /// Das neueste Backup auf dem Server. Zeiten aus der Zukunft zählen nicht.
     async fn newest(&self, now: SystemTime) -> Result<Option<(SystemTime, PathBuf)>, BackupError> {
-        let folder = self.backup.dir.clone();
+        let folder = self.folder.clone();
         let backups = blocking(move || list(&folder)).await?;
         Ok(backups.into_iter().rfind(|(time, _)| *time <= now))
     }
@@ -375,6 +461,26 @@ impl Drive {
     async fn new_access(&self, session: &Session) -> Result<Access, DriveError> {
         let token = &session.connection.refresh_token;
         self.google.access(&session.client, token).await
+    }
+}
+
+impl State {
+    /// Ist Google Drive verbunden und nicht angehalten?
+    fn is_active(&self) -> bool {
+        self.saved.connection.is_some() && !self.saved.is_paused
+    }
+
+    /// Läuft noch die Pause nach einem Fehler?
+    fn is_waiting(&self) -> bool {
+        self.wait_until.is_some_and(|until| Instant::now() < until)
+    }
+
+    fn fail(&mut self, error: &dyn std::error::Error) {
+        self.failure = Some(Failure {
+            at: unix_millis(SystemTime::now()),
+            reason: with_causes(error),
+        });
+        self.wait_until = Some(Instant::now() + RETRY_AFTER);
     }
 }
 

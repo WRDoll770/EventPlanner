@@ -297,6 +297,11 @@ fn names_on_disk_consist_only_of_numbers() {
     assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 3);
 }
 
+/// Damit zählt beim Aufräumen alles als alt.
+fn tomorrow() -> SystemTime {
+    SystemTime::now() + Duration::from_secs(86_400)
+}
+
 #[test]
 fn foreign_files_are_ignored_and_kept() {
     let folder = TempDir::new().unwrap();
@@ -308,10 +313,11 @@ fn foreign_files_are_ignored_and_kept() {
 
     let files = open(&folder);
     assert_eq!(files.used(), 0);
-    let removed = files.start_cleanup().remove_unused(&HashSet::new());
+    let removed = files
+        .start_cleanup()
+        .remove_unused(&HashSet::new(), tomorrow());
     assert!(removed.unwrap().is_empty());
-    let tomorrow = SystemTime::now() + Duration::from_secs(86_400);
-    assert_eq!(files.remove_stale_uploads(tomorrow).unwrap(), 0);
+    assert_eq!(files.remove_stale_uploads(tomorrow()).unwrap(), 0);
     assert!(foreign.iter().all(|path| path.exists()));
 }
 
@@ -337,11 +343,30 @@ fn cleanup_removes_only_unused_contents() {
     drop((used, unused));
 
     let cleanup = files.start_cleanup();
-    assert_eq!(cleanup.find_unused(&in_use).unwrap(), [unused_hash]);
-    assert_eq!(cleanup.remove_unused(&in_use).unwrap(), [unused_hash]);
+    assert_eq!(
+        cleanup.find_unused(&in_use, tomorrow()).unwrap(),
+        [unused_hash]
+    );
+    assert_eq!(
+        cleanup.remove_unused(&in_use, tomorrow()).unwrap(),
+        [unused_hash]
+    );
     assert!(files.find(unused_hash).unwrap().is_none());
     assert_eq!(read(&held), b"held");
     assert_eq!(files.used(), 8);
+}
+
+#[test]
+fn cleanup_keeps_what_arrived_recently() {
+    let folder = TempDir::new().unwrap();
+    let files = open(&folder);
+    let hash = put(&files, 1, TEXT).hash();
+    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+    let unused = HashSet::new();
+    let removed = files.start_cleanup().remove_unused(&unused, hour_ago);
+    assert!(removed.unwrap().is_empty());
+    let removed = files.start_cleanup().remove_unused(&unused, tomorrow());
+    assert_eq!(removed.unwrap(), [hash]);
 }
 
 /// Jemand verwendet einen Inhalt, nachdem das Aufräumen die Verwendungen schon
@@ -359,12 +384,20 @@ fn content_used_during_cleanup_is_kept() {
     let held_hash = held.hash();
     drop(held);
     let new = put(&files, 1, b"new").hash();
-    assert!(cleanup.remove_unused(&in_use).unwrap().is_empty());
+    assert!(
+        cleanup
+            .remove_unused(&in_use, tomorrow())
+            .unwrap()
+            .is_empty()
+    );
 
     for hash in [old, held_hash, new] {
         assert!(files.find(hash).unwrap().is_some());
     }
-    let removed = files.start_cleanup().remove_unused(&in_use).unwrap();
+    let removed = files
+        .start_cleanup()
+        .remove_unused(&in_use, tomorrow())
+        .unwrap();
     assert_eq!(removed.len(), 3);
     assert_eq!(files.used(), 0);
 }
@@ -455,7 +488,7 @@ proptest! {
                 Step::ReadUsage => {}
                 Step::Remove => {
                     if let Some(usage) = usage_read.take() {
-                        cleanup.take().unwrap().remove_unused(&usage).unwrap();
+                        cleanup.take().unwrap().remove_unused(&usage, tomorrow()).unwrap();
                     }
                 }
             }
@@ -478,12 +511,17 @@ fn nothing_is_removed_while_everything_is_kept() {
     // Auch ein Aufräumen, das schon vorher begonnen hat, entfernt nichts.
     let cleanup = files.start_cleanup();
     let (first, second) = (files.keep_all(), files.keep_all());
-    assert!(cleanup.remove_unused(&in_use).unwrap().is_empty());
+    assert!(
+        cleanup
+            .remove_unused(&in_use, tomorrow())
+            .unwrap()
+            .is_empty()
+    );
     drop(first);
     assert!(
         files
             .start_cleanup()
-            .remove_unused(&in_use)
+            .remove_unused(&in_use, tomorrow())
             .unwrap()
             .is_empty()
     );
@@ -502,13 +540,16 @@ fn nothing_is_removed_while_everything_is_kept() {
     assert!(
         files
             .start_cleanup()
-            .remove_unused(&in_use)
+            .remove_unused(&in_use, tomorrow())
             .unwrap()
             .is_empty()
     );
     drop(contents);
     assert_eq!(
-        files.start_cleanup().remove_unused(&in_use).unwrap(),
+        files
+            .start_cleanup()
+            .remove_unused(&in_use, tomorrow())
+            .unwrap(),
         [hash]
     );
 }

@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# Ein neuer Stand im selben Pull Request bricht die Prüfung des alten ab.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
   # In Pull Requests wäre `github.sha` ein vorläufiger Merge-Commit.
   EP_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}

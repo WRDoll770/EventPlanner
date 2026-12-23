@@ -66,6 +66,10 @@ async function startGoogle() {
       json({ id: "ordner" });
     } else if (url.pathname === "/drive/v3/files") {
       json({ files: [...google.files].map(([id, name]) => ({ id, name, size: String(google.uploads.get(id).size) })) });
+    } else if (url.searchParams.get("alt") === "media") {
+      const [first, last] = request.headers.range.match(/\d+/g).map(Number);
+      const { content } = google.uploads.get(url.pathname.split("/").at(-1));
+      response.writeHead(206).end(content.subarray(first, last + 1));
     } else {
       json({ trashed: false });
     }
@@ -187,3 +191,53 @@ scenario("Ohne Backups auf dem Server erklärt die Seite, was zuerst fehlt", asy
   await page.evaluate(() => { location.hash = "#/backups"; });
   await page.getByText("Auf dem Server sind noch keine Backups eingerichtet.").waitFor();
 }, { serve: serveApp });
+
+scenario("Backups nur in Google Drive lassen nichts auf dem Server liegen", async ({ open, server }) => {
+  const page = await open();
+  await setUp(page, server);
+  // Ohne Verbindung gibt es keine Backups, darum führt der Hinweis zur Einrichtung.
+  await page.getByText("Es gibt keine Backups.").click();
+  await page.getByRole("link", { name: "Zu den Backups" }).click();
+  await page.getByText("Der Server legt seine Backups nur in Google Drive ab.").waitFor();
+  assert.equal(await page.getByText("Auf dem Server", { exact: true }).count(), 0);
+  await assertFitsPhone(page);
+
+  const before = new Set(google.files.keys());
+  await button(page, "Eintragen").click();
+  await page.getByLabel("Client-ID").fill("beispiel.apps.googleusercontent.com");
+  await page.getByLabel("Client-Secret").fill("ein-geheimnis");
+  await button(page, "Speichern").click();
+  await page.getByRole("link", { name: "Mit Google verbinden" }).click();
+  await page.getByRole("link", { name: "Zulassen" }).click();
+  await page.getByText("Das Hochladen läuft von selbst.").waitFor();
+  const added = () => [...google.files.keys()].filter((id) => !before.has(id));
+  assert.equal(added().length, 1);
+  await assertFitsPhone(page);
+  await picture(page, "nur-drive-handy");
+  await page.getByText("Es gibt keine Backups.").waitFor({ state: "detached" });
+
+  await button(page, "Jetzt sichern").click();
+  for (let attempt = 0; attempt < 100 && added().length < 2; attempt++) await page.waitForTimeout(100);
+  assert.equal(added().length, 2);
+  await page.getByText("Das Hochladen läuft von selbst.").waitFor();
+
+  // Alles nach dem Backup ist nach dem Einspielen wieder weg.
+  await createAccount(page, "Zu spät");
+  await server.halt();
+  const newest = google.files.get(added().at(-1));
+  assert.ok((await server.run("restore")).includes(newest));
+  assert.ok((await server.run("restore", newest)).includes("aus Google Drive"));
+  await server.restart();
+  await page.reload();
+  await button(page, "Neu anmelden").click();
+  await signIn(page, "Kim");
+  await page.getByText("Alles ist auf dem Server").waitFor();
+  await page.getByRole("link", { name: "Personen" }).click();
+  await page.getByRole("link", { name: "Backups", exact: true }).waitFor();
+  assert.equal(await page.getByText("Zu spät").count(), 0);
+  await page.getByRole("link", { name: "Backups", exact: true }).click();
+  await page.getByText("Der Server lädt nichts hoch.").waitFor();
+
+  await button(page, "Trennen").click();
+  await page.getByText("Neue Backups gibt es erst wieder").waitFor();
+}, { serve: () => serveApp({ settings: { EP_BACKUP_KEY: key, EP_GOOGLE_TEST_ADDRESS: google.url } }), viewport: PHONE, ...(SCREENSHOTS && { deviceScaleFactor: 2 }) });

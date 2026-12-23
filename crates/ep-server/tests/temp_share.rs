@@ -1069,3 +1069,58 @@ impl Drop for Nginx {
         let _ = self.0.wait();
     }
 }
+
+#[tokio::test]
+async fn devices_learn_the_local_address_and_only_admins_change_it() {
+    let local = "/api/local-address";
+    let (server, mut sender) = start(&[]).await;
+    let address = server.socket_address();
+    let next = async |sender: &mut Sender| {
+        let find = |message: &ServerMessage| match message {
+            ServerMessage::LocalAddress { address } => Some(address.clone()),
+            _ => None,
+        };
+        sender.wait_for("Adresse im lokalen Netz", find).await
+    };
+    assert_eq!(next(&mut sender).await, None);
+
+    let (alex, kim) = (server.cookie(ALEX).await, server.cookie(KIM).await);
+    let call = async |method: &str, cookie: &str, body: &str| {
+        let headers = [("Cookie", cookie), ("Content-Type", "application/json")];
+        let reply = request(address, method, local, &headers, body).await;
+        let status = reply.status;
+        let text = if status == 204 {
+            String::new()
+        } else {
+            reply.text().await
+        };
+        (status, text)
+    };
+    let lan = r#"{"address":"https://LAN.example.com:443/"}"#;
+    for (cookie, status) in [("", 401), (alex.as_str(), 403)] {
+        for method in ["GET", "PUT", "DELETE"] {
+            assert_eq!(call(method, cookie, lan).await.0, status, "{method}");
+        }
+    }
+    let wrong = r#"{"address":"http://lan.example.com"}"#;
+    for (body, status) in [(wrong, 422), ("{}", 422), (r#"{"address":null}"#, 422)] {
+        assert_eq!(call("PUT", &kim, body).await.0, status, "{body}");
+    }
+    let nothing = r#"{"address":null}"#;
+    assert_eq!(call("GET", &kim, "").await, (200, nothing.to_owned()));
+    // Nichts davon hat etwas geändert, sonst käme hier zuerst eine Nachricht.
+    let saved = (200, r#"{"address":"https://lan.example.com"}"#.to_owned());
+    assert_eq!(call("PUT", &kim, lan).await, saved);
+    assert_eq!(call("GET", &kim, "").await, saved);
+    let expected = Some("https://lan.example.com".to_owned());
+    assert_eq!(next(&mut sender).await, expected);
+
+    // Wer sich später verbindet, erfährt sie zuerst.
+    let mut later = Sender::connect(address, &alex, &[]).await;
+    let first = later.news.recv().await.unwrap();
+    assert!(first == ServerMessage::LocalAddress { address: expected });
+
+    assert_eq!(call("DELETE", &kim, "").await.0, 204);
+    assert_eq!(next(&mut sender).await, None);
+    assert_eq!(next(&mut later).await, None);
+}

@@ -40,6 +40,8 @@ Der Server sichert jede Nacht und vor jedem Update die Datenbank, alle Dateien u
 
 Am besten auf ein anderes Gerät, zum Beispiel ein eingebundenes Netzlaufwerk. Ohne `EP_BACKUP_TARGET` landen sie im Docker-Volume `event-planner_backups` auf derselben Festplatte. Geht sie kaputt, sind Daten und Backups weg.
 
+Ganz ohne eigenen Ordner geht es auch: siehe [Nur in Google Drive](#nur-in-google-drive).
+
 ### Wohin mit dem Schlüssel?
 
 **Ohne den Schlüssel lässt sich kein Backup öffnen, auch nicht von uns.** Bewahre ihn an zwei Orten auf, zum Beispiel im Passwortmanager und ausgedruckt im Tresor. Er darf nicht nur auf dem Server liegen und nicht bei den Backups. Wer beides hat, kann alles lesen.
@@ -52,6 +54,7 @@ Neuer Schlüssel: Erzeuge ihn wie oben und trage ihn ein. Ältere Backups brauch
 | --- | --- | --- |
 | `EP_BACKUP_KEY` | Schlüssel, schaltet Backups ein | keine Backups |
 | `EP_BACKUP_TARGET` | Ordner auf dem Rechner, nur mit Docker | Docker-Volume |
+| `EP_BACKUP_DIR` | Ordner aus Sicht des Servers. Leer heißt: nur in Google Drive | mit Docker Compose `/backups`, sonst nur in Google Drive |
 | `EP_BACKUP_TIME` | Uhrzeit in UTC. In Deutschland ist es eine Stunde später, im Sommer zwei. | `02:00` |
 | `EP_BACKUP_KEEP_DAYS` | So viele Tage bleiben Backups liegen | `14` |
 
@@ -59,9 +62,9 @@ Neuer Schlüssel: Erzeuge ihn wie oben und trage ihn ein. Ältere Backups brauch
 
 Jedes Backup enthält alles und steht für sich. Rechne also mit bis zu 15-mal so viel Platz, wie Datenbank und Dateien belegen. Dazu kommen Backups vor Updates.
 
-## Zusätzlich in Google Drive
+## In Google Drive
 
-Der Server kann jedes Backup zusätzlich in Google Drive ablegen. Geht der Rechner samt Laufwerk kaputt, gibt es dort noch eine Kopie. Zuerst müssen die Backups selbst laufen, wie oben beschrieben.
+Der Server kann Backups in Google Drive ablegen, zusätzlich zum Ordner oder nur dort. Geht der Rechner samt Laufwerk kaputt, sind sie dort noch da. In jedem Fall braucht er zuerst einen Schlüssel, also `EP_BACKUP_KEY`.
 
 Google sieht nur verschlüsselte Dateien. **Lege den Schlüssel deshalb nicht ins selbe Drive.** Der Event Planner sieht in deinem Drive nur, was er selbst hochgeladen hat.
 
@@ -80,6 +83,20 @@ Danach geht das neueste Backup gleich hoch. Das Verbinden geht nur im Browser, n
 
 Der Server braucht Zugriff auf `oauth2.googleapis.com` und `www.googleapis.com`, jeweils Port 443.
 
+### Nur in Google Drive
+
+Dafür brauchst du weder einen Ordner noch ein eigenes Volume:
+
+- **Docker Compose:** In `.env` die Zeile `EP_BACKUP_DIR=` eintragen, also mit leerem Wert.
+- **Kubernetes und andere:** `EP_BACKUP_KEY` setzen und `EP_BACKUP_DIR` weglassen.
+
+Zur eingestellten Zeit erstellt der Server ein Backup, prüft es, lädt es hoch und löscht es bei sich. So lange liegt es verschlüsselt im Datenverzeichnis unter `backup-outbox`. Dort muss genug Platz für ein Backup und eine Kopie der Datenbank sein.
+
+- **Scheitert das Hochladen,** bleibt dieses eine Backup liegen und geht beim nächsten Versuch hoch.
+- **Vor einem Update** entsteht auch hier zuerst ein Backup. Es geht hoch, sobald der Server wieder läuft. So startet er auch, wenn Google gerade nicht erreichbar ist.
+- **Ist Google Drive nicht verbunden oder angehalten, gibt es keine neuen Backups,** nur das eine vor einem Update. Es bleibt dann auf dem Server. Admins sehen auf der Website einen Hinweis, wenn nichts verbunden ist oder seit über zwei Tagen ein geplantes Backup fehlt.
+- `EP_BACKUP_TIME` und `EP_BACKUP_KEEP_DAYS` gelten hier nicht. Zeit und Anzahl stellst du auf der Website ein.
+
 ### Zeiten und Anzahl
 
 | Einstellung | Am Anfang |
@@ -88,7 +105,7 @@ Der Server braucht Zugriff auf `oauth2.googleapis.com` und `www.googleapis.com`,
 | Zeitzone | `Europe/Berlin`, Sommerzeit wird beachtet |
 | So viele Backups bleiben in Drive, 1 bis 365 | 7 |
 
-Hochgeladen wird immer das neueste fertige Backup, jedes nur einmal. Wann es entsteht, bestimmt weiter `EP_BACKUP_TIME`. Ältere Backups löscht der Server in Drive endgültig, ohne Papierkorb, aber erst wenn das neue vollständig angekommen ist. Platz brauchst du also für ein Backup mehr als eingestellt. Andere Dateien rührt er nicht an.
+Hochgeladen wird immer das neueste fertige Backup, jedes nur einmal. Gibt es einen Ordner für Backups, bestimmt weiter `EP_BACKUP_TIME`, wann sie entstehen. Ältere Backups löscht der Server in Drive endgültig, ohne Papierkorb, aber erst wenn das neue vollständig angekommen ist. Platz brauchst du also für ein Backup mehr als eingestellt. Andere Dateien rührt er nicht an.
 
 Bricht die Verbindung ab, macht der Server dort weiter, wo er war. Klappt es gar nicht, versucht er es nach einer Stunde wieder. Admins sehen dann oben auf der Website einen Hinweis.
 
@@ -96,8 +113,25 @@ Bricht die Verbindung ab, macht der Server dort weiter, wo er war. Klappt es gar
 
 ### Aus Google Drive wiederherstellen
 
-1. Das Backup in Drive aus dem Ordner „Event Planner Backups“ herunterladen und in den Ordner für Backups legen. Nutzer 65532 muss es lesen dürfen.
-2. Weiter wie unter [Wiederherstellen](#wiederherstellen).
+1. Auf einem neuen Rechner zuerst den Server mit demselben `EP_BACKUP_KEY` einrichten und auf der Website mit demselben Google-Konto und derselben Client-ID verbinden. Er legt dabei in Drive einen eigenen Ordner mit einem fast leeren Backup an. Das kannst du später löschen.
+2. Server beenden: `docker compose down`
+3. Alle Backups in Drive anzeigen:
+
+   ```sh
+   docker compose run --rm server restore
+   ```
+
+4. Eines davon einspielen. Der Name genügt, der Server lädt es selbst herunter:
+
+   ```sh
+   docker compose run --rm server restore event-planner-2026-12-21T02-00-00Z.tar.age
+   ```
+
+5. Server starten: `docker compose up --detach`
+
+In Kubernetes setzt du das Deployment auf null Replikate und startest denselben Container einmal als Job, mit demselben Volume und denselben Variablen und mit `args: ["restore", "<Name>"]`. Nimm `restartPolicy: Never` und `backoffLimit: 0`, sonst spielt er das Backup womöglich mehrmals ein.
+
+Im Datenverzeichnis muss Platz für das Backup, seinen Inhalt und die bisherigen Daten sein. Geht der Weg über Google nicht, lade die Datei im Browser herunter, lege sie in einen Ordner, den der Server lesen darf, und gib `restore` den ganzen Pfad.
 
 Nach jedem Wiederherstellen ist das Hochladen angehalten. Sonst würden ein Testserver und der richtige Server in denselben Ordner schreiben und dort Backups löschen. Klick nur auf dem Server auf „Fortsetzen“, mit dem ihr arbeitet.
 
@@ -163,6 +197,7 @@ Alle Fehler stehen auch im Protokoll. Ältere Backups bleiben dabei immer erhalt
 | „Google ist vom Server aus nicht erreichbar“ | Die beiden Adressen oben in der Firewall erlauben. |
 | „Google erlaubt den Zugriff nicht mehr“ | Neu verbinden. Passiert es nach sieben Tagen wieder, die App in der Google Cloud veröffentlichen. |
 | „Der Speicherplatz bei Google reicht nicht“ | Platz schaffen oder weniger Backups in Drive lassen. |
+| „Dieser Server ist nicht mit Google Drive verbunden“ | Auf der Website verbinden, dann `restore` wiederholen. |
 | „redirect_uri_mismatch“ auf der Seite von Google | Die Weiterleitungs-URI im Client genau so eintragen, wie die Website sie zeigt. |
 | „Eine Wiederherstellung wurde unterbrochen“ | Das Einspielen aus Schritt 3 wiederholen. |
 

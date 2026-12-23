@@ -13,8 +13,8 @@ use std::{
 };
 
 use ep_core::{
-    Account, AccountName, Action, Change, ConflictView, Entry, Field, Id, ObjectRef, Permission,
-    PermissionSet, Person, Value, WallTime,
+    Account, AccountName, Action, Change, ConflictView, Entry, Field, FileContent, Id, ObjectRef,
+    Permission, PermissionSet, Person, Value, WallTime,
 };
 use ep_server::{
     BackupConfig, Copier, DataDir, OidcSettings, SetupCode,
@@ -159,6 +159,7 @@ pub struct Server {
     directory: TempDir,
     backups: TempDir,
     backup_key: BackupKey,
+    limits: FileLimits,
 }
 
 impl Server {
@@ -185,8 +186,13 @@ impl Server {
     pub async fn start_empty() -> Self {
         let directory = TempDir::new().unwrap();
         let store = Store::open(directory.path().join(DATABASE)).await.unwrap();
+        let limits = FileLimits {
+            max_file: u64::MAX,
+            max_total: u64::MAX,
+        };
         Self {
-            running: Some(run(&store, directory.path()).await),
+            running: Some(run(&store, directory.path(), limits).await),
+            limits,
             store,
             directory,
             backups: TempDir::new().unwrap(),
@@ -212,6 +218,19 @@ impl Server {
 
     pub fn address(&self) -> String {
         format!("http://{}", self.socket_address())
+    }
+
+    /// Startet neu mit anderen Grenzen für Dateien.
+    pub async fn restart_with(&mut self, limits: FileLimits) {
+        self.stop().await;
+        self.limits = limits;
+        self.restart().await;
+    }
+
+    /// Als hätte `person` den Inhalt gerade hochgeladen.
+    pub async fn has_uploaded(&self, person: Id, content: FileContent) {
+        let saved = self.store.remember_upload(person, content, now());
+        saved.await.unwrap();
     }
 
     /// Setzt die Rechte von Alex.
@@ -261,13 +280,13 @@ impl Server {
 
     pub async fn restart(&mut self) {
         self.store = Store::open(self.database()).await.unwrap();
-        self.running = Some(run(&self.store, self.directory.path()).await);
+        self.running = Some(run(&self.store, self.directory.path(), self.limits).await);
     }
 
     /// Sichert alles im laufenden Betrieb.
     pub async fn backup(&self) -> PathBuf {
         let config = BackupConfig {
-            dir: self.backups.path().to_owned(),
+            dir: Some(self.backups.path().to_owned()),
             key: self.backup_key.clone(),
             time: "02:00".parse().unwrap(),
             keep_days: 14,
@@ -292,14 +311,10 @@ impl Server {
     }
 }
 
-async fn run(store: &Store, directory: &Path) -> Running {
+async fn run(store: &Store, directory: &Path, limits: FileLimits) -> Running {
     device_key(store).await.unwrap();
     // Nach einem Neustart hält eine alte Verbindung die Ablage noch kurz offen.
     let files = eventually("die Dateiablage ist frei", async || {
-        let limits = FileLimits {
-            max_file: u64::MAX,
-            max_total: u64::MAX,
-        };
         FileStore::open(directory.join("files"), limits).ok()
     })
     .await;

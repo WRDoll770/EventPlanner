@@ -1,6 +1,6 @@
 # Temporärer Server
 
-> **Stand:** Der Hauptserver stellt Ausweise aus, und Admins können den PC festlegen (#274). Verbindung und Beitritt im lokalen Netz sind gebaut (#294), aber noch nicht in der App. Einspringen kann der PC deshalb noch nicht. Die weiteren Teile stehen in #30.
+> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Es fehlt noch die Oberfläche: Ein Admin kann den PC nur über die Schnittstelle festlegen, und am PC lassen sich Anfragen noch nicht annehmen. Bis dahin hilft das im Betrieb nicht. Die weiteren Teile stehen in #30.
 
 Ist kein Hauptserver erreichbar, übernimmt nach 30 Sekunden ein festgelegter PC im lokalen Netz (E2). Dann ist niemand da, der Konten und Rechte kennt. Deshalb verteilt der Hauptserver vorher Ausweise, mit denen sich Gerät und PC gegenseitig prüfen.
 
@@ -59,8 +59,58 @@ Die Annahme ersetzt keine Rechte. Was jemand sehen und ändern darf, steht im Au
 
 Die Nachrichten stehen in `ep-sync`, `join.rs`, die Verbindung in `ep-discovery`: `Host` für den PC, `join` für das Gerät und `JoinDesk` für den lokalen Admin.
 
+## Abgleich über den PC
+
+PC und Geräte arbeiten dabei mit demselben Speicher wie beim Abgleich mit dem Hauptserver. Der PC braucht keine eigene Datenbank.
+
+1. Beide nennen die Nummer der letzten Bestätigung des Hauptservers, die sie kennen.
+2. Wer mehr kennt, schickt der anderen Seite, was ihr fehlt. Der PC prüft dabei die Unterschrift des Hauptservers.
+3. Das Gerät schickt die eigenen Änderungen aus seinem Postausgang, danach jede neue sofort.
+4. Der PC prüft Unterschrift, Gerät, Konto, Recht und Projekt. Er speichert die Änderung dauerhaft und antwortet erst danach mit `saved`.
+5. Der PC gibt alles an die anderen Geräte weiter, auch seine eigenen Änderungen.
+
+**Nichts davon ist endgültig.** Eigene Änderungen bleiben auf jedem Gerät im Postausgang, auch nach `saved` und auch, wenn der PC sie ablehnt. Ist der Hauptserver zurück, schickt sie ihm jedes Gerät selbst, und er entscheidet. Fällt der PC aus, geht deshalb nichts verloren. Was von anderen kommt, gilt als unbestätigt, bis der Hauptserver es bestätigt.
+
+Nur das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn festgelegt hat. Anderes bleibt auf dem Gerät, bis der Hauptserver zurück ist:
+
+| Was | Warum |
+| --- | --- |
+| Dateien und Ordner | Der PC weiß nicht, wer sie sehen darf. |
+| Chat, Wiki und Material | Sie gehören zu keinem festgelegten Projekt. Im Chat stehen auch Direktnachrichten. |
+| Entscheidungen zu Konflikten | Welche die erste war, weiß nur der Hauptserver. |
+
+Die Nachrichten stehen in `ep-sync`, `lan.rs`, der Ablauf in `client/lan.rs`: `Lan::serve` für den PC, `Lan::follow` für das Gerät. Eine Nachricht ist höchstens 4 MiB groß. Beide Seiten melden sich alle 20 Sekunden, nach 50 Sekunden Stille gilt die Verbindung als tot.
+
+## Einspringen und Zurückkehren
+
+Jede angemeldete Desktop-App achtet darauf, ob sie den Hauptserver erreicht. Nach 30 Sekunden ohne ihn sieht sie in ihrem Ausweis nach:
+
+| Im Ausweis steht | Was die App tut |
+| --- | --- |
+| sie selbst als PC | Sie springt ein und meldet sich im lokalen Netz. |
+| ein anderer PC | Sie sucht ihn, fragt an und gleicht nach der Annahme über ihn ab. |
+| kein PC, oder er ist abgelaufen | Die Person arbeitet allein weiter. |
+
+- **Kurze Aussetzer** lösen nichts aus. Jeder gelungene Kontakt beginnt die 30 Sekunden von vorn.
+- **Lehnt der Hauptserver die App ab**, etwa nach einer Sperre, ist er nicht ausgefallen. Dann springt niemand ein, und die App sucht auch keinen PC.
+- **Eine Anfrage** schickt die App je Ausfall von selbst, also erst nach dem nächsten Kontakt zum Hauptserver wieder. Wer abgelehnt oder rausgeworfen wurde, fragt nur auf Wunsch der Person noch einmal.
+- **Reißt die Verbindung ab**, versucht die App zuerst die letzte Adresse und sucht dann neu. Die Pausen wachsen von 2 auf 30 Sekunden. Eine Annahme gilt dabei weiter.
+- **Ein fremder PC** mit derselben Kennung hält nichts auf. Ohne den richtigen Schlüssel bekommt er den Ausweis nicht zu sehen, und die App probiert die nächste Adresse.
+- **Entscheidungen des lokalen Admins** stehen auf dem PC in `lokale-geraete-….json`. Sie gelten auch nach einem Neustart und beim nächsten Ausfall.
+- **Zurück geht es**, wenn der PC den Hauptserver 60 Sekunden am Stück erreicht. Er beendet dann alle Verbindungen. Der Abgleich mit dem Hauptserver läuft auf jedem Gerät die ganze Zeit daneben und holt alles nach, sobald er ihn erreicht.
+
+Wer die App auf dem PC bedient, ist dort der lokale Admin und braucht dafür kein eigenes Passwort (entschieden am 22.12.2026, #306). Über Geräte entscheiden lässt sich nur an diesem PC. Zusätzliche Rechte in Projekten bekommt dadurch niemand.
+
+Der Ablauf steht in `ep-app`, `temp_server.rs`, die Regel zum Einspringen in `ep-core`, `temporary_server_should_run`.
+
 ## Grenzen
 
+- Stürzt der Hauptserver ab oder reißt das Kabel, merkt es ein Gerät manchmal erst nach 50 Sekunden Stille. Die 30 Sekunden beginnen danach.
+- Der PC kennt bisher nur einen Hauptserver. Server 2 zählt erst mit, wenn die Apps ihn selbst benutzen (#83).
+- Die Suche braucht ein Netz, das sie durchlässt. Gäste-WLAN, Firewall und die Rückfragen von macOS und Windows beschreibt der [Bericht zur Suche](versuche/netzsuche.md#wenn-die-suche-gesperrt-ist). Von Hand eingeben lässt sich eine Adresse noch nicht.
+- Die App muss auf dem PC laufen und angemeldet sein.
+- Die Geräte vertrauen dem PC, dass er fremde Änderungen geprüft hat. Ein manipulierter PC könnte ihnen falsche zeigen, bis der Hauptserver zurück ist. Zum Hauptserver kommen sie nicht, denn dorthin schickt jedes Gerät nur Eigenes.
+- Lehnt der Hauptserver eine Änderung später ab, erfährt das nur ihr Gerät. Bei den anderen bleibt sie als unbestätigt stehen (#302).
 - Ein ausgestellter Ausweis lässt sich nicht zurückrufen. Sperrt ein Admin ein Konto oder nimmt ein Recht weg, erfährt ein Gerät ohne Verbindung davon nichts, höchstens 14 Tage lang. Der lokale Admin kann es am temporären Server trotzdem ablehnen, und endgültig prüft der Hauptserver jede Änderung selbst.
 - Ein Gerät kann auch einen älteren Ausweis zeigen, solange er noch gilt. Der PC merkt das nicht.
 - Gerät und PC müssen demselben Hauptserver vertrauen. Hat nur eines von beiden schon einen Wechsel des Hauptservers mitbekommen, erkennt der PC den Ausweis nicht an, bis auch das andere wieder verbunden war.

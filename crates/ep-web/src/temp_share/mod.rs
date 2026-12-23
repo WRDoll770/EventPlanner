@@ -4,6 +4,7 @@
 mod card;
 mod connection;
 mod form;
+mod local_address;
 mod page;
 mod place;
 mod qr;
@@ -43,6 +44,8 @@ pub struct Sharing {
     is_broken: RwSignal<bool>,
     /// Woran die Verbindung scheitert, falls es nicht am Netz liegt.
     problem: RwSignal<Option<String>>,
+    /// Adresse des Servers im lokalen Netz, falls ein Admin eine eingetragen hat.
+    local_address: RwSignal<Option<String>>,
     nudges: StoredValue<UnboundedSender<Nudge>>,
 }
 
@@ -60,6 +63,7 @@ impl Sharing {
             is_connected: RwSignal::new(false),
             is_broken: RwSignal::new(false),
             problem: RwSignal::new(None),
+            local_address: RwSignal::new(None),
             nudges: StoredValue::new(sender),
         };
         if is_desktop_app() || session.account().is_none() {

@@ -109,14 +109,20 @@ struct DriveView {
     client: Option<ClientView>,
     /// Das verbundene Konto.
     account: Option<String>,
+    /// Bleiben Backups nur in Google Drive?
+    is_only_copy: bool,
     plan: Plan,
     is_paused: bool,
     last_upload: Option<UploadView>,
     /// Fehlt, wenn nichts geplant ist.
     next_upload_at: Option<u64>,
-    /// Wann der Server das nächste Backup erstellt.
-    next_backup_at: u64,
+    /// Wann auf dem Server das nächste Backup entsteht. Fehlt, wenn dort keine
+    /// bleiben.
+    next_backup_at: Option<u64>,
+    /// Das neueste auf dem Server.
     newest_backup: Option<UploadView>,
+    /// Entsteht gerade eines nur für Google Drive?
+    is_creating: bool,
     progress: Option<ProgressView>,
     failure: Option<Failure>,
 }
@@ -143,7 +149,11 @@ impl Drive {
     async fn view(&self) -> DriveView {
         let now = std::time::SystemTime::now();
         // Ein unlesbarer Ordner steht schon im Hinweis zu den Backups selbst.
-        let newest = self.newest(now).await.ok().flatten();
+        let is_only_copy = self.backup.is_drive_only();
+        let newest = match is_only_copy {
+            true => None,
+            false => self.newest(now).await.ok().flatten(),
+        };
         let newest_backup = newest.and_then(|(time, path)| {
             Some(UploadView {
                 at: unix_millis(time),
@@ -162,6 +172,7 @@ impl Drive {
                 .connection
                 .as_ref()
                 .map(|connection| connection.account.clone()),
+            is_only_copy,
             plan: saved.plan.clone(),
             is_paused: saved.is_paused,
             last_upload: saved.last_upload.as_ref().map(|upload| UploadView {
@@ -172,8 +183,10 @@ impl Drive {
                 .then(|| saved.plan.next(now))
                 .flatten()
                 .map(unix_millis),
-            next_backup_at: unix_millis(schedule::next_planned(now, self.backup.time)),
+            next_backup_at: (!is_only_copy)
+                .then(|| unix_millis(schedule::next_planned(now, self.backup.time))),
             newest_backup,
+            is_creating: state.is_creating,
             progress: state.progress.map(|progress| ProgressView {
                 sent: progress.sent,
                 total: progress.total,
