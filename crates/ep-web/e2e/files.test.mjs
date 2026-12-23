@@ -86,6 +86,8 @@ scenario("Hochladen, abbrechen, nach dem Neuladen fortsetzen, herunterladen", as
   await pick(page, [file("Plan.pdf", plan)]);
   await entry(page, "Plan.pdf").waitFor();
   assert.deepEqual(resumed, [2 * PART, 3 * PART]);
+  // Vorher kennt der Server die neue Datei noch nicht.
+  await allSent(page);
   assert.ok((await download(page, "Plan.pdf")).equals(plan));
 }, { serve: serveApp });
 
