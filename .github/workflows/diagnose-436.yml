@@ -24,15 +24,41 @@ jobs:
           sudo apt-get install --yes libwebkit2gtk-4.1-dev librsvg2-dev xdg-utils xvfb imagemagick
           dpkg -l | grep -E "gstreamer|libwebkit2gtk" | awk '{print $2,$3}'
       - run: cargo build --locked -p ep-app --features window,custom-protocol --example click_test
-      - name: Oft wiederholen
+      - run: tar -czf test.tar.gz target/debug/examples/click_test crates/ep-web/dist
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: klicktest
+          path: test.tar.gz
+          retention-days: 1
+  viele:
+    needs: linux
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        nummer: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install --yes libwebkit2gtk-4.1-dev librsvg2-dev xdg-utils xvfb imagemagick
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: klicktest
+      - name: Mehrmals auf diesem Rechner
         run: |
-          for i in $(seq 40); do
-            if [ $((i % 2)) = 0 ]; then export DIAG_SCHNELL=1; else unset DIAG_SCHNELL; fi
-            export GST_DEBUG=2,webkit*:4,matroskademux:4 GST_DEBUG_NO_COLOR=1
+          tar -xzf test.tar.gz
+          grep -m1 "model name" /proc/cpuinfo; nproc
+          for i in $(seq 6); do
+            unset DIAG_SCHNELL GST_DEBUG
+            [ $((i % 2)) = 1 ] && export DIAG_SCHNELL=1
+            [ $i -gt 2 ] && export GST_DEBUG=2,webkitmediaplayer:5,webkitvideosink:5,matroskademux:5,basesink:4,videodecoder:4 GST_DEBUG_NO_COLOR=1
             timeout 200 xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24 -noreset" dbus-run-session -- target/debug/examples/click_test > log.txt 2>&1 || true
             sed -n '/Ton in Teilen/,/Bild aus einem\|gescheitert\|panicked/p' log.txt > part.txt
             bytes=$(grep -a -o "Für das Bild geladen: [0-9]*" part.txt | grep -o "[0-9]*$" || echo 999999999)
-            echo "== Lauf $i schnell=${DIAG_SCHNELL:-0} $bytes"
-            if [ "$bytes" -gt 25000000 ] && [ "${bad:-0}" -lt 4 ]; then bad=$((${bad:-0} + 1)); cut -c1-330 part.txt | head -400; fi
-            if [ $i = 1 ]; then cut -c1-330 part.txt | head -300; fi
+            echo "== Lauf $i schnell=${DIAG_SCHNELL:-0} $bytes $(grep -ac DIAG part.txt)"
+            if [ "$bytes" -gt 25000000 ]; then cut -c1-280 part.txt | grep -av "jack\|pulse\|oss\|CRITICAL" | head -500; fi
           done
