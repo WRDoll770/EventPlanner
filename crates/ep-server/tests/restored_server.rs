@@ -271,7 +271,8 @@ async fn second_server_brings_everything_back_to_the_first() {
         device.write(case(number), "title", "danach").await;
     }
     same_confirmations(&first, &second, 150).await;
-    let before = device.store.snapshot().await.unwrap();
+    // Die Bestätigungen kommen beim Gerät manchmal später an als bei Server 2.
+    let before = converge(&first, &[&device]).await;
     drop(device);
 
     first.stop().await;
