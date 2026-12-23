@@ -12,7 +12,7 @@ use crate::{
     chat::{chat_name, chat_route, excerpt},
     composer::{Composer, Picked},
     format::count,
-    labels::{person_name, time_text},
+    labels::{person_name, present_people, time_text},
     markdown::Markdown,
     media::{outgoing_summary, summary},
     notification::{Permission, is_page_in_use},
