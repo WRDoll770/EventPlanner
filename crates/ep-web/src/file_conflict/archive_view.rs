@@ -11,7 +11,7 @@ use futures_util::future::abortable;
 use js_sys::Uint8Array;
 use leptos::{html, prelude::*, task::spawn_local};
 
-use super::contents::{Content, ContentsView, Sides};
+use super::contents::{Content, ContentsView, SideLabels, Sides};
 use crate::{
     browser::{blob, breather, download_blob},
     format::{count, file_size},
@@ -133,6 +133,7 @@ pub fn ArchiveView(
     let limit = RwSignal::new(STEP);
     view! {
         <div class="archive" hidden=move || opened.read().is_some()>
+            <SideLabels sides=sides.clone() />
             {move || match rows.get() {
                 None => view! { <p role="status" class="soft">"Vergleicht die Archive …"</p> }.into_any(),
                 Some(Err(text)) => {

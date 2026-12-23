@@ -62,6 +62,18 @@ pub struct Sides {
     pub additions: [String; 2],
 }
 
+/// Sagt über einem Vergleich, was links und was rechts steht.
+#[component]
+pub fn SideLabels(sides: Arc<Sides>) -> impl IntoView {
+    let [left, right] = &sides.labels;
+    view! {
+        <p class="diff-sides">
+            <span>{format!("− Links: {left}")}</span>
+            <span>{format!("+ Rechts: {right}")}</span>
+        </p>
+    }
+}
+
 /// Eine Seite fehlt, wenn es den Eintrag dort nicht gibt.
 #[component]
 pub fn ContentsView(
@@ -69,27 +81,17 @@ pub fn ContentsView(
     right: Option<Arc<Content>>,
     sides: Arc<Sides>,
 ) -> impl IntoView {
-    let header = |sides: &Sides| {
-        let [left, right] = &sides.labels;
-        view! {
-            <p class="diff-sides">
-                <span>{format!("− Links: {left}")}</span>
-                <span>{format!("+ Rechts: {right}")}</span>
-            </p>
-        }
-    };
     let reason = |text: &str| {
         view! { <p role="status" class="soft">{format!("{text} {DOWNLOAD}")}</p> }.into_any()
     };
     match (left.as_deref(), right.as_deref()) {
         (Some(Content::Unreadable(text)), _) | (_, Some(Content::Unreadable(text))) => reason(text),
         (Some(Content::Archive(old)), Some(Content::Archive(new))) => view! {
-            {header(&sides)}
             <ArchiveView old=old.clone() new=new.clone() sides />
         }
         .into_any(),
         (Some(Content::Text(old)), Some(Content::Text(new))) => {
-            view! { {header(&sides)} <TextView difference=difference(old, new) /> }.into_any()
+            view! { <SideLabels sides=sides.clone() /> <TextView difference=difference(old, new) /> }.into_any()
         }
         (Some(Content::Text(only)), None) | (None, Some(Content::Text(only))) => {
             if only.as_str().is_empty() {
@@ -101,7 +103,7 @@ pub fn ContentsView(
             } else {
                 difference(&nothing, only)
             };
-            view! { {header(&sides)} <TextView difference /> }.into_any()
+            view! { <SideLabels sides=sides.clone() /> <TextView difference /> }.into_any()
         }
         (Some(Content::Archive(_)), None) | (None, Some(Content::Archive(_))) => {
             let text =
