@@ -100,9 +100,6 @@ pub fn GdtfPage() -> impl IntoView {
             <h1>"GDTF"</h1>
             <Show when=move || may_write.get()>
                 <Picker
-                    label="Dateien hochladen"
-                    name="GDTF-Dateien hochladen".to_owned()
-                    is_multiple=true
                     is_disabled=Signal::derive(move || !session.can_upload())
                     on_files=move |chosen| state.uploads.add_gdtf(state, session, chosen)
                 />

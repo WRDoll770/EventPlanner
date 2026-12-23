@@ -243,6 +243,11 @@ export function scenario(name, run, { serve = serveFiles, full = false, ...optio
 }
 
 export const button = (page, name) => page.getByRole("button", { name, exact: true });
+/** Öffnet die Auswahl für eine neue Fassung. Danach nimmt `setFiles` die Datei an. */
+export async function openVersionChoice(page, name) {
+  const [choice] = await Promise.all([page.waitForEvent("filechooser"), button(page, `Neue Fassung: ${name}`).click()]);
+  return choice;
+}
 export const heading = (page, name) => page.getByRole("heading", { level: 1, name, exact: true });
 
 export async function createProject(page, { name, location = "", first = "2027-01-14", last = "2027-01-18" }) {
@@ -350,7 +355,7 @@ export const grant = (page, name, permission, enabled = true) =>
   );
 
 /** Damit sieht ein Konto alles, was für es bestimmt ist, und ändert nichts. */
-export const READING = ["read_projects", "read_files", "download_files", "read_material", "read_wiki", "read_chat", "read_direct", "read_gdtf"];
+export const READING = ["read_projects", "read_files", "download_files", "read_material", "read_wiki", "read_chat", "read_direct", "read_gdtf", "read_plugins"];
 
 /** Legt über die Schnittstelle ein weiteres Konto mit diesen Rechten an. */
 export async function createAccount(page, name, permissions = READING) {

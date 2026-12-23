@@ -18,7 +18,7 @@ function gdtf({ name = "Spot 1", id = SPOT, revision = "Erste Fassung", modes = 
 }
 
 const file = (name, buffer) => ({ name, mimeType: "application/octet-stream", buffer });
-const pick = (page, ...files) => page.locator('input[type=file][aria-label="GDTF-Dateien hochladen"]').setInputFiles(files);
+const pick = (page, ...files) => page.locator('input[type=file][aria-label="Dateien hochladen"]').setInputFiles(files);
 const uploads = (page) => page.getByRole("list", { name: "Hochladen" }).getByRole("listitem");
 const fixture = (page, name) => page.locator(".fixtures > li").filter({ has: page.getByRole("heading", { name, exact: true }) });
 const newest = (page, title) => page.getByRole("list", { name: `Neueste Fassung von ${title}` });
@@ -101,7 +101,7 @@ scenario("Andere sehen die Datei, jedes Recht einzeln, Löschen und Wiederherste
   const name = "Beispiel Spot 1, Erste Fassung";
   await saveLink(alex, name).waitFor();
   await alex.getByText("Zum Ändern fehlt dir das Recht „GDTF-Ablage schreiben“.").waitFor();
-  assert.equal(await button(alex, "GDTF-Dateien hochladen").count(), 0);
+  assert.equal(await button(alex, "Dateien hochladen").count(), 0);
   assert.equal(await button(alex, `Löschen: ${name}`).count(), 0);
 
   await button(page, `Löschen: ${name}`).click();
@@ -146,7 +146,7 @@ scenario("GDTF-Ablage auf dem Handy und ohne Verbindung", async (tools) => {
 
   await tools.context.setOffline(true);
   await page.getByText(/^Du bist offline\. Hoch- und Herunterladen/).waitFor();
-  assert.ok(await button(page, "GDTF-Dateien hochladen").isDisabled());
+  assert.ok(await button(page, "Dateien hochladen").isDisabled());
   assert.ok(await button(page, `Herunterladen: Beispiel ${name}, Zweite`).isDisabled());
   await page.getByRole("searchbox").fill("gerätename");
   await long.waitFor();

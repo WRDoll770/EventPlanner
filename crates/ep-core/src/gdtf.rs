@@ -11,7 +11,7 @@ use std::{cmp::Reverse, collections::BTreeMap, error::Error, fmt};
 
 use crate::{
     Action, ChangeContent, Denied, Field, FileContent, FileName, History, Id, Object, ObjectRef,
-    Permission, Person, Refusal, Timestamp, UnseenDeletion, Value, project_files::is_forbidden,
+    Permission, Person, Refusal, Timestamp, UnseenDeletion, Value,
 };
 
 /// Die Ablage steht im Verlauf unter dieser Kennung, so wie das Wiki unter seiner.
@@ -275,25 +275,16 @@ impl GdtfFile {
     /// Name zum Herunterladen, wie die Norm ihn vorsieht:
     /// `Hersteller@Gerät@Fassung.gdtf`.
     pub fn download_name(&self) -> FileName {
-        const ENDING: &str = ".gdtf";
         let details = &self.details;
         let parts = [&details.manufacturer, &details.name, &details.revision];
-        // `@` trennt die Teile. Die übrigen Zeichen verbietet Windows.
-        let is_bad = |c| is_forbidden(c) || "@<>:\"|?*".contains(c);
-        let parts = parts.map(|part| part.replace(is_bad, "_"));
-        let mut name = parts.join("@");
-        let mut end = name.len().min(FileName::MAX_BYTES - ENDING.len());
-        while !name.is_char_boundary(end) {
-            end -= 1;
-        }
-        name.truncate(end);
-        let name = name.trim_end_matches(['@', ' ', '.']);
-        FileName::new(&format!("{name}{ENDING}")).expect("enthält nur erlaubte Zeichen")
+        // `@` trennt die Teile.
+        let parts = parts.map(|part| part.replace('@', "_"));
+        FileName::for_download(&parts.join("@"), ".gdtf")
     }
 }
 
 /// Prüft eine Änderung in der Ablage. Das nötige Recht ist schon geprüft.
-/// `is_own` sagt, ob die Person die Datei selbst hat. `is_genuine` sagt, ob die Datei
+/// `is_own` sagt, ob die Person die Datei selbst hat, `is_genuine`, ob sie
 /// gültig ist und die Angaben wirklich darin stehen.
 pub(crate) fn check_gdtf_change(
     change: &ChangeContent,

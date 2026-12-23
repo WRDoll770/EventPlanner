@@ -88,7 +88,7 @@ pub use permission::{
 pub use plugin::{
     AddVersionError, ImageFormat, ParsePluginImageError, Plugin, PluginDetails, PluginDraft,
     PluginError, PluginField, PluginFile, PluginImage, PluginNumber, PluginVersion,
-    PluginVersionDetails, PluginVersionDraft, PluginVersionError,
+    PluginVersionDetails, PluginVersionDraft, PluginVersionError, plugin_contents,
 };
 pub use preview::{ContentPurpose, Preview};
 pub use project::{Project, ProjectDetails, ProjectDraft, ProjectError, ProjectField, UpdateError};

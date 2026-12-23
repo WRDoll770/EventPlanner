@@ -220,7 +220,7 @@ pub struct RefusalReceipt {
 #[serde(try_from = "String", into = "&'static str")]
 struct Reason(Refusal);
 
-const REFUSALS: [Refusal; 29] = [
+const REFUSALS: [Refusal; 34] = [
     Refusal::MissingPermission(Permission::EditProjects),
     Refusal::MissingPermission(Permission::ViewAllFiles),
     Refusal::MissingPermission(Permission::EditMaterial),
@@ -240,6 +240,9 @@ const REFUSALS: [Refusal; 29] = [
     Refusal::MissingPermission(Permission::ReadGdtf),
     Refusal::MissingPermission(Permission::WriteGdtf),
     Refusal::MissingPermission(Permission::DeleteGdtf),
+    Refusal::MissingPermission(Permission::ReadPlugins),
+    Refusal::MissingPermission(Permission::WritePlugins),
+    Refusal::MissingPermission(Permission::DeletePlugins),
     Refusal::DuplicateId,
     Refusal::AlreadyDecided,
     Refusal::Outdated,
@@ -250,6 +253,8 @@ const REFUSALS: [Refusal; 29] = [
     Refusal::ForeignMessage,
     Refusal::ContentMissing,
     Refusal::InvalidGdtf,
+    Refusal::InvalidPlugin,
+    Refusal::PluginNumberTaken,
 ];
 
 pub fn refusal_name(refusal: Refusal) -> &'static str {
@@ -274,6 +279,9 @@ pub fn refusal_name(refusal: Refusal) -> &'static str {
             Permission::ReadGdtf => "needs_read_gdtf",
             Permission::WriteGdtf => "needs_write_gdtf",
             Permission::DeleteGdtf => "needs_delete_gdtf",
+            Permission::ReadPlugins => "needs_read_plugins",
+            Permission::WritePlugins => "needs_write_plugins",
+            Permission::DeletePlugins => "needs_delete_plugins",
         },
         Refusal::DuplicateId => "duplicate_id",
         Refusal::AlreadyDecided => "already_decided",
@@ -285,6 +293,8 @@ pub fn refusal_name(refusal: Refusal) -> &'static str {
         Refusal::ForeignMessage => "foreign_message",
         Refusal::ContentMissing => "content_missing",
         Refusal::InvalidGdtf => "invalid_gdtf",
+        Refusal::InvalidPlugin => "invalid_plugin",
+        Refusal::PluginNumberTaken => "plugin_number_taken",
     }
 }
 

@@ -5,6 +5,7 @@ use crate::{
 };
 
 mod file_conflicts;
+mod plugins;
 
 const KIM: Id = Id::from_u128(0x10);
 const ALEX: Id = Id::from_u128(0x20);
@@ -31,7 +32,7 @@ struct Server {
     is_shared: bool,
     is_recipient_deleted: bool,
     content: ContentOrigin,
-    is_genuine_gdtf: bool,
+    is_genuine: bool,
     history: History,
     decisions: Decisions,
     may_resolve: BTreeSet<Id>,
@@ -50,7 +51,7 @@ impl Server {
             is_shared: self.is_shared,
             is_recipient_deleted: self.is_recipient_deleted,
             contents: &[self.content],
-            is_genuine_gdtf: self.is_genuine_gdtf,
+            is_genuine: self.is_genuine,
             history: &self.history,
             decisions: &self.decisions,
             may_resolve: &self.may_resolve,
@@ -145,7 +146,13 @@ fn every_area_has_its_own_permission_to_write() {
         ..change(1, ALEX, NOON, "")
     });
     let project = Entry::Change(change(1, ALEX, NOON, "Kiste"));
+    let plugin = Entry::Change(ChangeContent {
+        object: crate::Plugin::object(Id::from_u128(4711)),
+        action: plugins::set(crate::PluginField::Title.to_field(), "Farbkreis"),
+        ..change(1, ALEX, NOON, "")
+    });
     for (entry, needed) in [
+        (plugin, Permission::WritePlugins),
         (gdtf_file(1, ALEX), Permission::WriteGdtf),
         (message, Permission::WriteChat),
         (direct, Permission::WriteDirect),
@@ -158,7 +165,7 @@ fn every_area_has_its_own_permission_to_write() {
             let alex = person(ALEX, &[permission]);
             let mut server = Server {
                 content: ContentOrigin::Own,
-                is_genuine_gdtf: true,
+                is_genuine: true,
                 ..Server::default()
             };
             let result = server.receive(alex, entry.clone(), at(NOON));
@@ -360,7 +367,7 @@ fn returned_decision_counts_unless_someone_answered_again() {
             is_shared: server.is_shared,
             is_recipient_deleted: server.is_recipient_deleted,
             contents: &[server.content],
-            is_genuine_gdtf: false,
+            is_genuine: false,
             history: &server.history,
             decisions: &server.decisions,
             may_resolve: &server.may_resolve,
@@ -650,7 +657,7 @@ fn gdtf_file_must_be_uploaded_and_genuine() {
     let kim = person(KIM, &[Permission::WriteGdtf]);
     // Wer nur die Prüfsumme kennt, erfährt nicht, ob die Angaben stimmen.
     let hidden = in_projects(Some((false, true)), None);
-    for (content, is_genuine_gdtf, expected) in [
+    for (content, is_genuine, expected) in [
         (ContentOrigin::Own, true, None),
         (ContentOrigin::Own, false, Some(Refusal::InvalidGdtf)),
         (hidden, true, Some(Refusal::ContentMissing)),
@@ -660,7 +667,7 @@ fn gdtf_file_must_be_uploaded_and_genuine() {
     ] {
         let mut server = Server {
             content,
-            is_genuine_gdtf,
+            is_genuine,
             ..Server::default()
         };
         let result = server.receive(kim, gdtf_file(1, KIM), at(NOON));
@@ -695,7 +702,7 @@ fn gdtf_library_takes_nothing_but_files() {
     ] {
         let mut server = Server {
             content: ContentOrigin::Own,
-            is_genuine_gdtf: true,
+            is_genuine: true,
             ..Server::default()
         };
         let entry = Entry::Change(ChangeContent {
@@ -712,12 +719,12 @@ fn gdtf_library_takes_nothing_but_files() {
 fn deleting_a_gdtf_file_needs_its_own_right() {
     let mut server = Server {
         content: ContentOrigin::Own,
-        is_genuine_gdtf: true,
+        is_genuine: true,
         ..Server::default()
     };
     let kim = person(KIM, &[Permission::WriteGdtf]);
     assert!(server.receive(kim, gdtf_file(1, KIM), at(NOON)).is_ok());
-    server.is_genuine_gdtf = false;
+    server.is_genuine = false;
     server.content = ContentOrigin::Unknown;
     let entry = |id, action| {
         Entry::Change(ChangeContent {
@@ -786,7 +793,7 @@ fn project_roles_do_not_count_in_the_gdtf_library() {
     ] {
         let mut server = Server {
             content: ContentOrigin::Own,
-            is_genuine_gdtf: true,
+            is_genuine: true,
             access,
             ..Server::default()
         };
@@ -857,7 +864,7 @@ fn entries_know_their_project() {
         project(&Entry::Change(change(1, KIM, NOON, "x"))),
         Some(CASE.project)
     );
-    for area in [STOCK, WIKI, crate::gdtf::GDTF] {
+    for area in [STOCK, WIKI, crate::gdtf::GDTF, crate::plugin::PLUGINS] {
         let mut other = change(1, KIM, NOON, "x");
         other.object.project = area;
         assert_eq!(project(&Entry::Change(other)), None);
@@ -977,7 +984,7 @@ fn every_attachment_must_be_open() {
             is_shared: false,
             is_recipient_deleted: false,
             contents,
-            is_genuine_gdtf: false,
+            is_genuine: false,
             history: &History::default(),
             decisions: &Decisions::default(),
             may_resolve: &BTreeSet::new(),

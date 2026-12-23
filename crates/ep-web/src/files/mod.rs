@@ -93,6 +93,10 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
     let session = use_session();
     let files = Memo::new(move |_| read(state, project));
     Thumbnails::provide();
+    provide_context(VersionChoice {
+        input: NodeRef::new(),
+        node: StoredValue::new(None),
+    });
     let is_online = Memo::new(move |_| session.connection.get() == Connection::Online);
     let (may_read, may_write) = (
         may_in(project, Permission::ReadFiles),
@@ -126,6 +130,7 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
         let files = files.read();
         files.in_folder(folder).into_iter().cloned().collect()
     });
+    let is_empty = Memo::new(move |_| entries.read().is_empty());
     view! {
         <section
             aria-label="Dateien"
@@ -133,14 +138,12 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
             on:dragover=|event| event.prevent_default()
             on:drop=on_drop
         >
+            <VersionInput />
             <Show when=move || exists.get() fallback=move || view! { <MissingFolder project /> }>
                 <div class="head">
                     {move || view! { <Path project files=files.get() folder /> }}
                     <Show when=move || may_write.get()>
                         <Picker
-                            label="Dateien hochladen"
-                            name="Dateien hochladen".to_owned()
-                            is_multiple=true
                             is_disabled=Signal::derive(move || !session.can_upload())
                             on_files=add
                         />
@@ -160,37 +163,35 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                 <DownloadHint project=Some(project) read=Permission::ReadFiles />
                 <p role="status" class="soft">{move || obstacle(session.connection.get(), session.is_provisional.get())}</p>
                 <UploadList project=Some(project) files />
-                {move || {
-                    let entries = entries.get();
-                    if entries.is_empty() {
+                <Show
+                    when=move || !is_empty.get()
+                    fallback=move || {
                         // Ohne das Recht zu lesen steht das schon oben.
-                        if !may_read.get() {
-                            return ().into_any();
+                        view! {
+                            <Show when=move || may_read.get()>
+                                <div class="empty">
+                                    <h2>"Hier liegt noch nichts"</h2>
+                                    <Show when=move || may_write.get()>
+                                        <p>"Lade Dateien hoch oder leg einen Ordner an, zum Beispiel für Licht oder Ton."</p>
+                                    </Show>
+                                </div>
+                            </Show>
                         }
-                        return view! {
-                            <div class="empty">
-                                <h2>"Hier liegt noch nichts"</h2>
-                                <Show when=move || may_write.get()>
-                                    <p>"Lade Dateien hoch oder leg einen Ordner an, zum Beispiel für Licht oder Ton."</p>
-                                </Show>
-                            </div>
-                        }
-                            .into_any();
                     }
-                    let rows = entries
-                        .into_iter()
-                        .map(|node| match node.kind {
-                            NodeKind::Folder => {
-                                let inside = files.read().in_folder(Some(node.object.object)).len();
-                                view! { <FolderRow node inside /> }.into_any()
-                            }
-                            NodeKind::File(content) => {
-                                view! { <FileRow node content is_online /> }.into_any()
-                            }
-                        })
-                        .collect_view();
-                    view! { <ul class="rows">{rows}</ul> }.into_any()
-                }}
+                >
+                    <ul class="rows">
+                        // Nur geänderte Zeilen entstehen neu. Sonst verlören bei jeder
+                        // Änderung alle Knöpfe den Tastaturfokus.
+                        <For each=move || entries.get() key=FileNode::clone let:node>
+                            {match node.kind {
+                                NodeKind::Folder => view! { <FolderRow node files /> }.into_any(),
+                                NodeKind::File(content) => {
+                                    view! { <FileRow node content is_online /> }.into_any()
+                                }
+                            }}
+                        </For>
+                    </ul>
+                </Show>
             </Show>
         </section>
     }
@@ -262,9 +263,10 @@ fn Path(project: Id, files: ProjectFiles, folder: Option<Id>) -> impl IntoView {
 }
 
 #[component]
-fn FolderRow(node: FileNode, inside: usize) -> impl IntoView {
+fn FolderRow(node: FileNode, files: Memo<ProjectFiles>) -> impl IntoView {
     let route = Route::Files(node.object.project, Some(node.object.object));
-    let details = match inside {
+    let folder = Some(node.object.object);
+    let details = move || match files.read().in_folder(folder).len() {
         0 => "Ordner, leer".to_owned(),
         inside => format!("Ordner, {}", count(inside as i64, "Eintrag", "Einträge")),
     };
@@ -348,13 +350,8 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
     );
     let name = shown_name(&node);
     let version_name = format!("Neue Fassung: {name}");
-    let for_version = node.clone();
-    let on_version = move |mut chosen: Vec<web_sys::File>| {
-        if let Some(data) = chosen.pop() {
-            let node = for_version.clone();
-            state.uploads.add_version(state, session, node, data);
-        }
-    };
+    let choice = expect_context::<VersionChoice>();
+    let for_version = StoredValue::new(node.clone());
     view! {
         <li class="row entry">
             <FileThumbnail node=node.clone() />
@@ -383,13 +380,15 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
                     is_ready
                 />
                 <Show when=move || may_write.get()>
-                    <Picker
-                        label="Neue Fassung"
-                        name=version_name.clone()
-                        is_multiple=false
-                        is_disabled=Signal::derive(move || !session.can_upload())
-                        on_files=on_version.clone()
-                    />
+                    <button
+                        type="button"
+                        class="button"
+                        aria-label=version_name.clone()
+                        disabled=move || !session.can_upload()
+                        on:click=move |_| choice.open(for_version.get_value())
+                    >
+                        "Neue Fassung"
+                    </button>
                 </Show>
                 <AccessButton node=node.clone() name=name.clone() />
                 <EditButton node name />
@@ -508,13 +507,46 @@ pub fn Download(
     }
 }
 
-/// Ein Knopf, der die Dateiauswahl öffnet.
+/// Die Auswahl einer neuen Fassung.
+///
+/// Sie gehört der Seite und nicht der Zeile. Ändert jemand die Datei, während die
+/// Auswahl offen ist, entsteht die Zeile neu, und die gewählte Datei ginge mit der
+/// alten verloren.
+#[derive(Clone, Copy)]
+struct VersionChoice {
+    input: NodeRef<html::Input>,
+    /// Die Datei, so wie die Person sie beim Öffnen gesehen hat.
+    node: StoredValue<Option<FileNode>>,
+}
+
+impl VersionChoice {
+    fn open(self, node: FileNode) {
+        self.node.set_value(Some(node));
+        if let Some(input) = self.input.get_untracked() {
+            input.click();
+        }
+    }
+}
+
+#[component]
+fn VersionInput() -> impl IntoView {
+    let state = app_state();
+    let session = use_session();
+    let VersionChoice { input, node } = expect_context();
+    let on_change = move |_| {
+        let chosen = input
+            .get_untracked()
+            .and_then(|input| take_files(&input).pop());
+        if let (Some(data), Some(node)) = (chosen, node.get_value()) {
+            state.uploads.add_version(state, session, node, data);
+        }
+    };
+    view! { <input node_ref=input type="file" hidden aria-label="Neue Fassung" on:change=on_change /> }
+}
+
+/// Der Knopf, der Dateien für den Ordner oder die GDTF-Ablage auswählt.
 #[component]
 pub fn Picker(
-    label: &'static str,
-    /// Wie ihn ein Vorleseprogramm nennt.
-    name: String,
-    is_multiple: bool,
     #[prop(into)] is_disabled: Signal<bool>,
     #[prop(into)] on_files: Callback<Vec<web_sys::File>>,
 ) -> impl IntoView {
@@ -528,31 +560,36 @@ pub fn Picker(
         let Some(input) = input.get_untracked() else {
             return;
         };
-        let chosen = input.files().map(|list| to_vec(&list)).unwrap_or_default();
-        // Sonst meldet der Browser dieselbe Datei beim nächsten Mal nicht.
-        input.set_value("");
+        let chosen = take_files(&input);
         if !chosen.is_empty() {
             on_files.run(chosen);
         }
     };
-    let class = if is_multiple {
-        "button primary"
-    } else {
-        "button"
-    };
     view! {
-        <button type="button" class=class aria-label=name.clone() disabled=is_disabled on:click=open>
-            {label}
+        <button
+            type="button"
+            class="button primary"
+            disabled=is_disabled
+            on:click=open
+        >
+            "Dateien hochladen"
         </button>
         <input
             node_ref=input
             type="file"
             hidden
-            aria-label=name
-            multiple=is_multiple
+            aria-label="Dateien hochladen"
+            multiple
             on:change=on_change
         />
     }
+}
+
+fn take_files(input: &web_sys::HtmlInputElement) -> Vec<web_sys::File> {
+    let chosen = input.files().map(|list| to_vec(&list)).unwrap_or_default();
+    // Sonst meldet der Browser dieselbe Datei beim nächsten Mal nicht.
+    input.set_value("");
+    chosen
 }
 
 fn to_vec(list: &web_sys::FileList) -> Vec<web_sys::File> {

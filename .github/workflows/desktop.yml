@@ -33,6 +33,7 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/test-name-packages.sh
+      - run: sudo apt-get update && sudo apt-get install --yes minisign
       - run: scripts/test-sign-packages.sh
       - run: rustup toolchain install
       - run: rustup target add wasm32-unknown-unknown
@@ -106,6 +107,12 @@ jobs:
       - name: Paket bauen
         run: npx --yes @tauri-apps/cli@2.13.1 build --ci --target ${{ matrix.target }} -- --locked
         working-directory: crates/ep-app
+      # Ohne den Schlüssel sucht die App nie nach Updates, auch wenn sonst alles klappt.
+      - name: Der Schlüssel für Updates steckt in der App
+        if: vars.EP_UPDATE_KEY != ''
+        run: |
+          app="target/${{ matrix.target }}/release/event-planner"
+          grep --quiet --fixed-strings --text "$EP_UPDATE_KEY" "$app${{ matrix.name == 'Windows' && '.exe' || '' }}"
       - name: App für macOS als Update packen
         if: matrix.name == 'macOS'
         run: |
@@ -163,6 +170,9 @@ jobs:
           time=$(git show -s --format=%ct HEAD)
           scripts/sign-packages.sh "$version+$time" "$EP_COMMIT" packages app-updates
           echo "UPDATE=app-updates-${EP_COMMIT:0:7}" >> "$GITHUB_ENV"
+      - run: sudo apt-get update && sudo apt-get install --yes minisign
+      - name: Unterschriften passen zum Schlüssel in der App
+        run: scripts/check-signatures.sh app-updates
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: ${{ env.UPDATE }}

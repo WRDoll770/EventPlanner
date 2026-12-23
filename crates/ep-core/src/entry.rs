@@ -14,6 +14,7 @@ use crate::{
     chat::{CHAT, check_chat_change, is_direct_message, project_of_message},
     gdtf::{GDTF, check_gdtf_change},
     is_file_change,
+    plugin::{AddVersionError, PLUGINS, check_plugin_change, is_plugin_deletion},
     stock::STOCK,
     wiki::WIKI,
 };
@@ -58,12 +59,12 @@ impl Entry {
     }
 
     /// Zu welchem Projekt der Eintrag gehört. `history` enthält alles Bestätigte zu
-    /// seinem Objekt. `None` bei Material, Wiki, GDTF-Ablage und
-    /// Direktnachrichten.
+    /// seinem Objekt. `None` bei Material, Wiki, GDTF-Ablage, Plugins
+    /// und Direktnachrichten.
     pub fn project(&self, history: &History) -> Option<Id> {
         let object = self.object();
         match object.project {
-            STOCK | WIKI | GDTF => None,
+            STOCK | WIKI | GDTF | PLUGINS => None,
             CHAT => {
                 let new = match self {
                     Self::Change(change) => Some(change),
@@ -146,12 +147,17 @@ pub struct Known<'a> {
     /// nur bei so einer Nachricht.
     pub is_recipient_deleted: bool,
     /// Woher die Person die Inhalte hat, die [`FileContent::of_change`],
-    /// [`ProjectModel::of_change`] oder [`crate::GdtfFile::from_change`] nennen, bei
-    /// einer Nachricht im Chat für jeden Anhang. Zählt nur bei solchen Änderungen und ist sonst leer.
+    /// [`ProjectModel::of_change`], [`crate::GdtfFile::from_change`] oder
+    /// [`crate::plugin_contents`] nennen, bei einer Nachricht im Chat für jeden
+    /// Anhang. Was in einem Plugin schon einmal vorkam, gilt dort als eigenes. Zählt
+    /// nur bei solchen Änderungen und ist sonst leer.
     pub contents: &'a [ContentOrigin],
-    /// Ist die Datei gültig, und stehen die Angaben aus [`crate::GdtfFile`] wirklich
-    /// darin? Zählt nur, wenn die Änderung eine Datei in die GDTF-Ablage bringt.
-    pub is_genuine_gdtf: bool,
+    /// Passt der Inhalt zu den Angaben in der Änderung? Zählt nur bei zwei Arten:
+    ///
+    /// - Bringt sie eine Datei in die GDTF-Ablage, muss diese gültig sein, und die
+    ///   Angaben aus [`crate::GdtfFile`] müssen wirklich darin stehen.
+    /// - Nennt sie Bilder eines Plugins, muss jedes das Format haben, das dabei steht.
+    pub is_genuine: bool,
     /// Der größte Zeitstempel überhaupt.
     pub latest: Option<Timestamp>,
 }
@@ -260,11 +266,10 @@ pub fn judge(
     let area = area_of(&entry, known.history);
     let (object, permission) = match &entry {
         Entry::Change(change) => {
-            let is_gdtf_deletion = area == Area::Gdtf && change.action == Action::Delete;
-            let permission = if is_gdtf_deletion {
-                Permission::DeleteGdtf
-            } else {
-                area.write()
+            let permission = match area {
+                Area::Gdtf if change.action == Action::Delete => Permission::DeleteGdtf,
+                Area::Plugins if is_plugin_deletion(change) => Permission::DeletePlugins,
+                area => area.write(),
             };
             (area.object(change.object), permission)
         }
@@ -308,7 +313,13 @@ pub fn judge(
         && change.object.project == GDTF
     {
         let is_own = is_every_content(&|content| *content == ContentOrigin::Own);
-        check_gdtf_change(change, is_own, known.is_genuine_gdtf)?;
+        check_gdtf_change(change, is_own, known.is_genuine)?;
+    }
+    if let Entry::Change(change) = &entry
+        && change.object.project == PLUGINS
+    {
+        let is_own = is_every_content(&|content| *content == ContentOrigin::Own);
+        check_plugin_change(known.history, change, is_own, known.is_genuine)?;
     }
 
     if changes().any(is_file_change) {
@@ -458,6 +469,10 @@ pub enum Refusal {
     ContentMissing,
     /// Die Datei ist keine gültige GDTF-Datei, oder die Angaben passen nicht dazu.
     InvalidGdtf,
+    /// Eine Angabe zum Plugin ist nicht erlaubt, oder ein Bild ist keins.
+    InvalidPlugin,
+    /// Die Versionsnummer gab es bei diesem Plugin schon.
+    PluginNumberTaken,
 }
 
 impl fmt::Display for Refusal {
@@ -481,6 +496,10 @@ impl fmt::Display for Refusal {
             Self::InvalidGdtf => {
                 f.write_str("Das ist keine gültige GDTF-Datei, oder die Angaben passen nicht dazu")
             }
+            Self::InvalidPlugin => {
+                f.write_str("Eine Angabe oder ein Bild ist bei Plugins nicht erlaubt")
+            }
+            Self::PluginNumberTaken => AddVersionError::NumberTaken.fmt(f),
             Self::ContentMissing => f.write_str(
                 "Der Inhalt der Datei ist nicht hochgeladen. Bitte lade sie noch einmal hoch",
             ),
