@@ -847,12 +847,12 @@ mod tests {
         };
         assert_eq!(
             change_text(&change),
-            "Kim hat Alex „Projekte bearbeiten“ gegeben"
+            "Kim hat Alex „Projekte schreiben“ gegeben"
         );
         change.enabled = false;
         assert_eq!(
             change_text(&change),
-            "Kim hat Alex „Projekte bearbeiten“ entzogen"
+            "Kim hat Alex „Projekte schreiben“ entzogen"
         );
     }
 }

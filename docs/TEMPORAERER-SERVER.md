@@ -67,7 +67,7 @@ PC und Geräte arbeiten dabei mit demselben Speicher wie beim Abgleich mit dem H
 2. Wer mehr kennt, schickt der anderen Seite, was ihr fehlt. Der PC prüft dabei die Unterschrift des Hauptservers.
 3. Das Gerät schickt die eigenen Änderungen aus seinem Postausgang, danach jede neue sofort.
 4. Der PC prüft Unterschrift, Gerät, Konto, Recht und Projekt. Er speichert die Änderung dauerhaft und antwortet erst danach mit `saved`.
-5. Der PC gibt alles an die anderen Geräte weiter, auch seine eigenen Änderungen.
+5. Der PC gibt alles an die anderen Geräte weiter, auch seine eigenen Änderungen. Ein Gerät, in dessen Ausweis „Projekte lesen“ fehlt, bekommt nichts, darf aber mit „Projekte schreiben“ eigene Änderungen abgeben.
 
 **Nichts davon ist endgültig.** Eigene Änderungen bleiben auf jedem Gerät im Postausgang, auch nach `saved` und auch, wenn der PC sie ablehnt. Ist der Hauptserver zurück, schickt sie ihm jedes Gerät selbst, und er entscheidet. Fällt der PC aus, geht deshalb nichts verloren. Was von anderen kommt, gilt als unbestätigt, bis der Hauptserver es bestätigt.
 
@@ -82,6 +82,9 @@ Nur das läuft über den PC: Änderungen in den Projekten, die ein Admin für ih
 Die Nachrichten stehen in `ep-sync`, `lan.rs`, der Ablauf in `client/lan.rs`: `Lan::serve` für den PC, `Lan::follow` für das Gerät. Eine Nachricht ist höchstens 4 MiB groß. Beide Seiten melden sich alle 20 Sekunden, nach 50 Sekunden Stille gilt die Verbindung als tot.
 
 ## Grenzen
+
+- Der PC selbst hat die festgelegten Projekte gespeichert, auch für Änderungen von Leuten, die sie nicht lesen dürfen. Leg nur einen PC fest, dessen Nutzer sie sehen darf.
+- Ein Ausweis von vor der Trennung von Lesen und Schreiben enthält kein Recht zu lesen. Das Gerät muss sich nach dem Update einmal mit dem Hauptserver verbinden, dann bekommt es von selbst einen neuen.
 
 - Die Geräte vertrauen dem PC, dass er fremde Änderungen geprüft hat. Ein manipulierter PC könnte ihnen falsche zeigen, bis der Hauptserver zurück ist. Zum Hauptserver kommen sie nicht, denn dorthin schickt jedes Gerät nur Eigenes.
 - Lehnt der Hauptserver eine Änderung später ab, erfährt das nur ihr Gerät. Bei den anderen bleibt sie als unbestätigt stehen (#302).

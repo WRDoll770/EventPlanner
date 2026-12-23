@@ -69,11 +69,11 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /api/sync` | WebSocket, siehe [ABGLEICH.md](ABGLEICH.md) | Angemeldete | gleicht Änderungen mit einem Gerät ab |
 | `/api/oidc/settings` und darunter | siehe [Keycloak](#anmeldung-über-keycloak) | nur der lokale Admin | stellt die Anmeldung über Keycloak ein |
 | `GET /api/files/shares` | `?project=…&entry=…` | wer die Datei oder den Ordner sieht | zeigt, für wen er freigegeben ist, siehe [Dateien freigeben](#dateien-freigeben) |
-| `PUT /api/files/shares` | `project`, `entry`, `account`, `enabled` | wer sie sieht und „Projekte bearbeiten“ hat, Admins immer | gibt für ein Konto frei oder nimmt es zurück |
-| `POST /api/files/upload` | `hash`, `size` | „Projekte bearbeiten“ oder „Chatten“, Admins immer | beginnt das [Hochladen](#dateien-hoch--und-herunterladen) oder sagt, wo es weitergeht |
-| `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | „Projekte bearbeiten“ oder „Chatten“, Admins immer | lädt den nächsten Teil hoch |
-| `GET /api/files/content` | `?project=…&entry=…` | wer die Datei sieht | lädt die geltende Fassung herunter, auch in Teilen |
-| `GET /api/chat/content` | `?message=…&attachment=…` | wer die Nachricht lesen darf | lädt eine Datei aus dem Chat, gezählt ab 0 |
+| `PUT /api/files/shares` | `project`, `entry`, `account`, `enabled` | wer sie sieht und „Dateien schreiben“ hat, Admins immer | gibt für ein Konto frei oder nimmt es zurück |
+| `POST /api/files/upload` | `hash`, `size` | ein Recht, Dateien oder Nachrichten zu schreiben, Admins immer | beginnt das [Hochladen](#dateien-hoch--und-herunterladen) oder sagt, wo es weitergeht |
+| `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | ein Recht, Dateien oder Nachrichten zu schreiben, Admins immer | lädt den nächsten Teil hoch |
+| `GET /api/files/content` | `?project=…&entry=…` | wer die Datei sieht und „Dateien herunterladen“ hat | lädt die geltende Fassung herunter, auch in Teilen |
+| `GET /api/chat/content` | `?message=…&attachment=…`, auf Wunsch `&show=true` | wer die Nachricht lesen darf und „Dateien herunterladen“ hat | lädt eine Datei aus dem Chat, gezählt ab 0. Mit `show` genügt es bei Bildern und Sprachnachrichten, die Nachricht lesen zu dürfen |
 | `GET /api/backups` | | Admin | zeigt, ob es gute [Backups](backup.md) gibt und woran das letzte gescheitert ist |
 | `GET /api/backups/drive` | | Admin | zeigt, wie es um [Google Drive](backup.md#in-google-drive) steht. Das Client-Secret steht nie in der Antwort |
 | `PUT /api/backups/drive/client`, `…/plan`, `…/paused` | siehe `backup/drive/api.rs` | Admin | speichert den Zugang aus der Google Cloud, Zeiten und Anzahl oder hält das Hochladen an |
@@ -118,19 +118,23 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 ]
 ```
 
-Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt sieben Rechte:
+Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt 16 Rechte. Lesen und Schreiben sind überall getrennt, siehe [Rechte](ARCHITEKTUR.md#rechte):
 
 | `permission` | Recht |
 | --- | --- |
-| `edit_projects` | Projekte bearbeiten |
-| `view_all_files` | Alle Dateien sehen |
-| `edit_material` | Material bearbeiten |
+| `read_projects`, `edit_projects` | Projekte lesen, Projekte schreiben |
+| `read_files`, `write_files` | Dateien lesen, Dateien schreiben |
+| `view_all_files` | Alle Dateien lesen, auch nicht freigegebene. Gilt nur zusammen mit `read_files` |
+| `download_files` | Dateien herunterladen, auch aus dem Chat |
+| `read_material`, `edit_material` | Material lesen, Material schreiben |
+| `read_wiki`, `edit_wiki` | Wiki lesen, Wiki schreiben |
+| `read_chat`, `write_chat` | Projekt-Chat lesen, Projekt-Chat schreiben |
+| `read_direct`, `write_direct` | Direktnachrichten lesen, Direktnachrichten schreiben |
 | `resolve_conflicts` | Konflikte entscheiden |
 | `share_temporarily` | Kurz teilen: Dateien als [Tempshare](ARCHITEKTUR.md#tempshare) weitergeben |
-| `edit_wiki` | Wiki bearbeiten |
-| `write_chat` | Chatten: im Chat von Projekten und Direktnachrichten schreiben |
 
-- **Am Anfang** sind bei einem neuen Konto alle Rechte aus.
+- **Am Anfang** sind bei einem neuen Konto alle Rechte aus. Die Person sieht dann noch nichts.
+- **Update von einer Version mit sieben Rechten:** Vorhandene Konten dürfen danach genau dasselbe wie vorher. Sie bekommen alle Rechte zum Lesen und Herunterladen. Wer „Projekte bearbeiten“ hatte, darf auch Dateien schreiben, wer „Chatten“ hatte, auch Direktnachrichten.
 - **Ein temporäres Passwort** (`is_temporary: true`) muss die Person nach der Anmeldung durch ein anderes ersetzen. Vorher lehnt der Server mit `403` alles ab, außer `GET /api/session`, `PUT /api/password` und dem Abmelden. Das gilt beim Anlegen und beim Zurücksetzen.
 - **Rechte gelten sofort**, auch auf Geräten, die gerade verbunden sind. Änderungen, die ein Gerät ohne Verbindung gemacht hat, prüft der Server erst beim Abgleich. Fehlt das Recht dann, lehnt er sie ab.
 - **Admins** dürfen auch ohne Einzelrechte alles. `is_admin` lässt sich nur ansehen, nicht ändern.
@@ -160,7 +164,7 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 
 | Status | Bedeutung |
 | --- | --- |
-| `403` | Es fehlt „Projekte bearbeiten“ und auch „Chatten“. Eins davon genügt zum Hochladen. |
+| `403` | Es fehlt jedes Recht, Dateien oder Nachrichten zu schreiben. Eins davon genügt zum Hochladen. |
 | `409` | Der Teil passt nicht an diese Stelle, oder dieselbe Datei wird gerade schon übertragen. |
 | `413` | Die Datei oder der Teil ist zu groß. |
 | `422` | Der Teil oder die ganze Datei kam beschädigt an. Beim Teil genügt es, ihn noch einmal zu senden. |
@@ -170,7 +174,7 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 
 **Herunterladen:** Der Server prüft den Zugriff bei jeder Anfrage. Mit `Range` und `If-Range` geht ein abgebrochener Download weiter. Gibt es inzwischen eine neue Fassung, beginnt er von vorn. Endet der Zugriff während einer laufenden Übertragung, läuft diese noch zu Ende. Der Browser speichert die Datei immer und zeigt sie nie an, auch keine HTML- oder SVG-Datei. Ein Skript darin hätte sonst die Rechte der angemeldeten Person.
 
-**Anhänge im Chat:** Sie gehen genauso zum Server. Danach steht der Inhalt in der Nachricht statt in einer Datei. `GET /api/chat/content?message=…&attachment=0` liefert den ersten Anhang einer Nachricht an alle, die sie lesen dürfen. Bei einer Direktnachricht sind das nur die beiden, auch kein Admin. Ist die Nachricht gelöscht, antwortet der Server mit `404` und entfernt den Inhalt bei einer der nächsten Reinigungen.
+**Anhänge im Chat:** Sie gehen genauso zum Server. Danach steht der Inhalt in der Nachricht statt in einer Datei. `GET /api/chat/content?message=…&attachment=0` liefert den ersten Anhang einer Nachricht an alle, die sie lesen und Dateien herunterladen dürfen. Zum Anzeigen hängt die App `&show=true` an. Dann genügt es bei Bildern und Sprachnachrichten, die Nachricht lesen zu dürfen. Bei einer Direktnachricht sind das nur die beiden, auch kein Admin. Ist die Nachricht gelöscht, antwortet der Server mit `404` und entfernt den Inhalt bei einer der nächsten Reinigungen.
 
 **Platz:** Eine einzelne Datei darf höchstens 10 GB groß sein, alle zusammen 100 GB. Beides lässt sich [einstellen](#einstellungen). Für eine angefangene Datei hält der Server sofort den ganzen Platz frei. Beim Start und alle sechs Stunden entfernt er, was sieben Tage lang niemand fortgesetzt oder verwendet hat. Frühere Fassungen bleiben erhalten.
 
@@ -178,7 +182,7 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 
 - Eine Freigabe hängt an einer Datei oder einem Ordner. Beim Ordner gilt sie für alles, was gerade darin liegt.
 - `GET /api/files/shares` antwortet mit `may_change` und einer Liste `people` aus `account`, `name`, `is_direct` und `folder`. Bei einer Freigabe über einen Ordner darüber ist `is_direct` falsch, und `folder` nennt ihn, falls die fragende Person ihn sehen darf.
-- Admins und Personen mit dem Recht „Alle Dateien sehen“ sehen alles, auch ohne in der Liste zu stehen.
+- Admins und Personen mit den Rechten „Dateien lesen“ und „Alle Dateien lesen“ sehen alles, auch ohne in der Liste zu stehen.
 - Wer eine Datei nicht sehen darf, bekommt dieselbe Antwort wie bei einer, die es nicht gibt.
 - Freigeben braucht eine Verbindung zum Server. Eine zurückgenommene Freigabe gilt sofort nicht mehr.
 - Der Abgleich schickt Einträge zu Dateien nur an Geräte von Leuten mit Zugriff, siehe [ABGLEICH.md](ABGLEICH.md#dateien-nur-für-leute-mit-zugriff).
@@ -314,7 +318,7 @@ EP_OIDC_ADMIN_ROLE=planner-admin
 
 Auf der Anmeldeseite erscheint dann zusätzlich „Mit dem Konto deines Teams anmelden“.
 
-- **Wer darf sich anmelden?** Nur, wer die Zugangsrolle oder die Adminrolle hat. Beim ersten Mal entsteht ein Konto ohne Rechte.
+- **Wer darf sich anmelden?** Nur, wer die Zugangsrolle oder die Adminrolle hat. Beim ersten Mal entsteht ein Konto ohne Rechte. Die Person sieht erst etwas, wenn ein Admin ihr Rechte gibt.
 - **Wer ist Admin?** Nur, wer die Rolle hat. Eine Anmeldung über Keycloak gilt höchstens 14 Tage, auch bei täglicher Nutzung.
 - **Wie schnell wirken Änderungen?** Bei jeder Anmeldung sofort. Außerdem fragt der Server bei Keycloak nach, sobald jemand die App oder die Website öffnet oder neu lädt. Eine neue oder entzogene Rolle wirkt dann meistens nach wenigen Sekunden. Das Öffnen wartet nicht darauf, und innerhalb von 10 Sekunden fragt der Server für dasselbe Konto nur einmal. Für alle, die nichts öffnen, fragt er etwa stündlich nach. Entziehst du eine Rolle oder sperrst du das Konto, wirkt das spätestens nach gut einer Stunde: Ohne die Adminrolle ist die Person auf allen Geräten kein Admin mehr. Ohne Zugangs- und Adminrolle oder mit gesperrtem Konto ist sie überall abgemeldet. Dann zeigt ihr auch der [Kalender](KALENDER.md#konten-aus-keycloak) nichts mehr. Meldet sie sich vorher neu an, gilt der neue Stand sofort.
 - **Wer abgemeldet ist, weil die Rolle fehlte,** meldet sich mit der Rolle einfach neu an.

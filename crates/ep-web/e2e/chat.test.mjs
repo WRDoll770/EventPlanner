@@ -38,7 +38,7 @@ async function three({ open, context, server, anotherBrowser }) {
   const people = [];
   for (const name of ["Alex", "Zoe"]) {
     await createAccount(kim, name);
-    await grant(kim, name, "write_chat");
+    for (const permission of ["write_chat", "write_direct"]) await grant(kim, name, permission);
   }
   await allSent(kim);
   for (const name of ["Alex", "Zoe"]) {
@@ -221,7 +221,7 @@ scenario("Ohne das Recht bleibt die Nachricht mit Grund stehen, HTML bleibt Text
   await input(alex.page).fill("geht nicht mehr");
   await button(alex.page, "Senden").click();
   const refused = alex.page.getByRole("region", { name: "Abgelehnte Änderungen" });
-  await refused.getByText("Dafür fehlt das Recht „Chatten“.").waitFor();
+  await refused.getByText("Dafür fehlt das Recht „Projekt-Chat schreiben“.").waitFor();
   await refused.getByText("geht nicht mehr", { exact: true }).waitFor();
   assert.equal(await message(kim.page, "geht nicht mehr").count(), 0);
 }, { serve: serveApp });
@@ -396,7 +396,8 @@ scenario("Einfügen, Ziehen und nichts, das im Browser ausgeführt wird", async 
 scenario("Ohne das Recht bleibt eine Datei mit Grund stehen, bis man sie verwirft", async (tools) => {
   const { kim, alex } = await three(tools);
   await openChat(alex.page, "Stadtfest");
-  await grant(kim.page, "Alex", "write_chat", false);
+  // Eins von beiden genügte noch zum Hochladen.
+  for (const permission of ["write_chat", "write_direct"]) await grant(kim.page, "Alex", permission, false);
   await attach(alex.page, [photo]);
   await send(alex.page);
   const unsent = log(alex.page).locator("article");

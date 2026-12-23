@@ -35,6 +35,7 @@ pub fn MissingPage() -> impl IntoView {
     view! {
         <h1>"Diese Seite gibt es hier nicht"</h1>
         <p>"Sie wurde gelöscht oder in einem anderen Browser angelegt."</p>
+        <RightsHint area=Area::Wiki />
     }
 }
 

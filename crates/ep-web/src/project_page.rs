@@ -171,5 +171,6 @@ fn Missing() -> impl IntoView {
     view! {
         <h1>"Dieses Projekt gibt es hier nicht"</h1>
         <p>"Es wurde gelöscht oder in einem anderen Browser angelegt."</p>
+        <RightsHint area=Area::Projects />
     }
 }

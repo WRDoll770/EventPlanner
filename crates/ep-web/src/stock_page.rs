@@ -25,6 +25,7 @@ pub fn StockPage(id: Id) -> impl IntoView {
                 view! {
                     <h1>"Dieses Material gibt es hier nicht"</h1>
                     <p>"Es wurde gelöscht oder in einem anderen Browser angelegt."</p>
+                    <RightsHint area=Area::Material />
                 }
                     .into_any()
             }
