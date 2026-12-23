@@ -5,10 +5,10 @@ mod entry_dialog;
 mod uploads;
 
 use ep_core::{
-    Area, Field, FileContent, FileField, FileNode, History, Id, NodeKind, ObjectRef, Permission,
-    ProjectFiles,
+    Area, Field, FileContent, FileField, FileNode, GdtfFile, History, Id, NodeKind, ObjectRef,
+    Permission, ProjectFiles,
 };
-use ep_web_store::{app, is_desktop_app};
+use ep_web_store::{StoreError, app, is_desktop_app};
 use leptos::{ev, html, prelude::*, task::spawn_local};
 
 pub use access_dialog::AccessDialog;
@@ -17,7 +17,7 @@ pub use uploads::Uploads;
 use uploads::{Goal, Status, Upload};
 
 use crate::{
-    api::files::file_url,
+    api::files::{file_url, plugin_version_url},
     file_view::{ViewButton, can_be_shown},
     format::{count, file_size},
     labels::{person_name, time_text},
@@ -207,7 +207,7 @@ fn read(state: AppState, project: Id) -> ProjectFiles {
 /// Erklärt, warum der Knopf zum Herunterladen fehlt.
 #[component]
 pub fn DownloadHint(
-    /// `None` steht für die GDTF-Ablage.
+    /// `None` steht für die GDTF-Ablage und Plugins.
     project: Option<Id>,
     /// Das Recht, die Dateien hier zu sehen.
     read: Permission,
@@ -373,8 +373,7 @@ fn FileRow(node: FileNode, content: Option<FileContent>, is_online: Memo<bool>) 
             <div class="row-actions">
                 <ViewButton node=node.clone() name=name.clone() is_ready />
                 <Download
-                    file=object
-                    version=None
+                    source=DownloadSource::File(object, None)
                     name=name.clone()
                     label=name.clone()
                     is_ready
@@ -448,11 +447,56 @@ fn EditButton(node: FileNode, name: String) -> impl IntoView {
     }
 }
 
+/// Was es herunterzuladen gibt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadSource {
+    /// Eine Datei aus einem Projekt oder der GDTF-Ablage. Ohne Fassung ist es die, die
+    /// gerade gilt.
+    File(ObjectRef, Option<Id>),
+    /// Eine Version eines Plugins, mit der Nummer einer Datei ab 0 nur diese.
+    PluginVersion {
+        plugin: Id,
+        version: Id,
+        file: Option<usize>,
+    },
+}
+
+impl DownloadSource {
+    /// `None`, wo die allgemeinen Rechte gelten.
+    fn project(self) -> Option<Id> {
+        match self {
+            Self::File(file, _) => (!GdtfFile::is_in_library(file)).then_some(file.project),
+            Self::PluginVersion { .. } => None,
+        }
+    }
+
+    fn url(self) -> String {
+        match self {
+            Self::File(file, version) => file_url(file, version),
+            Self::PluginVersion {
+                plugin,
+                version,
+                file,
+            } => plugin_version_url(plugin, version, file),
+        }
+    }
+
+    /// Nur in der Desktop-App.
+    async fn save(self, name: &str) -> Result<String, StoreError> {
+        match self {
+            Self::File(file, version) => app::save_file(file, version, name).await,
+            Self::PluginVersion {
+                plugin,
+                version,
+                file,
+            } => app::save_plugin_version(plugin, version, file, name).await,
+        }
+    }
+}
+
 #[component]
 pub fn Download(
-    file: ObjectRef,
-    /// Ohne Angabe die Fassung, die gerade gilt.
-    version: Option<Id>,
+    source: DownloadSource,
     /// Unter diesem Namen landet sie bei den Downloads.
     name: String,
     /// Was ein Vorleseprogramm dazu sagt.
@@ -461,7 +505,7 @@ pub fn Download(
 ) -> impl IntoView {
     let state = app_state();
     let label = format!("Herunterladen: {label}");
-    let may_download = may_in(file.project, Permission::DownloadFiles);
+    let may_download = may_at(source.project(), Permission::DownloadFiles);
     let is_saving = RwSignal::new(false);
     let save = {
         let name = name.clone();
@@ -469,7 +513,7 @@ pub fn Download(
             let name = name.clone();
             is_saving.set(true);
             spawn_local(async move {
-                match app::save_file(file, version, &name).await {
+                match source.save(&name).await {
                     Ok(saved) => {
                         state.notify(format!("„{saved}“ liegt jetzt bei deinen Downloads."));
                     }
@@ -485,7 +529,7 @@ pub fn Download(
             ().into_any()
         } else if is_ready.get() && !is_desktop_app() {
             view! {
-                <a class="button" aria-label=label href=file_url(file, version) download=name>
+                <a class="button" aria-label=label href=source.url() download=name>
                     "Herunterladen"
                 </a>
             }
@@ -544,9 +588,16 @@ fn VersionInput() -> impl IntoView {
     view! { <input node_ref=input type="file" hidden aria-label="Neue Fassung" on:change=on_change /> }
 }
 
-/// Der Knopf, der Dateien für den Ordner oder die GDTF-Ablage auswählt.
+/// Ein Knopf, der Dateien auswählen lässt.
 #[component]
 pub fn Picker(
+    #[prop(default = "Dateien hochladen")] label: &'static str,
+    /// Welche Dateien der Browser vorschlägt. Verlassen kann man sich darauf nicht.
+    #[prop(optional)]
+    accept: Option<&'static str>,
+    /// Gibt es daneben etwas Wichtigeres?
+    #[prop(optional)]
+    is_quiet: bool,
     #[prop(into)] is_disabled: Signal<bool>,
     #[prop(into)] on_files: Callback<Vec<web_sys::File>>,
 ) -> impl IntoView {
@@ -565,21 +616,18 @@ pub fn Picker(
             on_files.run(chosen);
         }
     };
+    let class = if is_quiet { "button" } else { "button primary" };
     view! {
-        <button
-            type="button"
-            class="button primary"
-            disabled=is_disabled
-            on:click=open
-        >
-            "Dateien hochladen"
+        <button type="button" class=class disabled=is_disabled on:click=open>
+            {label}
         </button>
         <input
             node_ref=input
             type="file"
             hidden
-            aria-label="Dateien hochladen"
+            aria-label=label
             multiple
+            accept=accept
             on:change=on_change
         />
     }

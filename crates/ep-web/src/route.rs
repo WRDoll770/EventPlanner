@@ -22,6 +22,9 @@ pub enum Route {
     WikiHistory(Id),
     /// Die gemeinsame Ablage für GDTF-Dateien.
     Gdtf,
+    /// Plugins für Lichtpulte.
+    Plugins,
+    Plugin(Id),
     /// Alle Chats.
     Chat,
     ProjectChat(Id),
@@ -64,6 +67,7 @@ impl Route {
             None if path == "material" => Self::Stock,
             None if path == "wiki" => Self::Wiki,
             None if path == "gdtf" => Self::Gdtf,
+            None if path == "plugins" => Self::Plugins,
             None if path == "chat" => Self::Chat,
             None if path == "konflikte" => Self::Conflicts,
             None if path == "geloeschtes" => Self::Deleted,
@@ -102,6 +106,7 @@ impl Route {
                 None => Self::Unknown,
             },
             Some(("material", id)) => id.parse().map_or(Self::Unknown, Self::StockItem),
+            Some(("plugins", id)) => id.parse().map_or(Self::Unknown, Self::Plugin),
             Some(("chat", id)) => id.parse().map_or(Self::Unknown, Self::DirectChat),
             Some(("wiki", rest)) => match rest.split_once('/') {
                 None => rest.parse().map_or(Self::Unknown, Self::WikiPage),
@@ -129,6 +134,8 @@ impl fmt::Display for Route {
             Self::WikiPage(id) => write!(f, "#/wiki/{id}"),
             Self::WikiHistory(id) => write!(f, "#/wiki/{id}/verlauf"),
             Self::Gdtf => f.write_str("#/gdtf"),
+            Self::Plugins => f.write_str("#/plugins"),
+            Self::Plugin(id) => write!(f, "#/plugins/{id}"),
             Self::Chat => f.write_str("#/chat"),
             Self::ProjectChat(id) => write!(f, "#/projekte/{id}/chat"),
             Self::Access(id) => write!(f, "#/projekte/{id}/zugriff"),
@@ -170,6 +177,8 @@ mod tests {
             Route::WikiPage(id),
             Route::WikiHistory(id),
             Route::Gdtf,
+            Route::Plugins,
+            Route::Plugin(id),
             Route::Chat,
             Route::ProjectChat(id),
             Route::Access(id),
@@ -204,6 +213,7 @@ mod tests {
             "#/wiki/7",
             "#/konflikte/7",
             "#/konflikte/00000000000000000000000000000007/8",
+            "#/plugins/7",
             "#/wiki/00000000000000000000000000000007/x",
         ] {
             assert_eq!(Route::parse(wrong), Route::Unknown, "{wrong}");

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use ep_core::FileContent;
 use js_sys::Uint8Array;
+use leptos::prelude::untrack;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::Blob;
 
@@ -14,6 +15,7 @@ use crate::{
         files::{self, Progress},
     },
     browser::sleep,
+    session::Session,
 };
 
 /// So groß ist ein Teil höchstens. nginx nimmt ohne eigene Einstellung nicht mehr
@@ -22,6 +24,8 @@ const PART: u64 = 1024 * 1024;
 /// So viel liest die Seite auf einmal, um die Prüfsumme zu berechnen.
 const READ: u64 = 4 * 1024 * 1024;
 const ASK_AGAIN: Duration = Duration::from_secs(1);
+/// So lange wartet [`send_patiently`] höchstens bis zum nächsten Versuch.
+const LONGEST_PAUSE: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TransferError {
@@ -67,6 +71,27 @@ pub async fn send(
                 files::send_part(content, received, &part).await?
             }
         };
+    }
+}
+
+/// Wie [`send`], macht aber nach einer Unterbrechung von selbst weiter. Aufhören lässt
+/// es sich nur von außen.
+pub async fn send_patiently(
+    session: Session,
+    data: &Blob,
+    content: FileContent,
+    report: impl Fn(u64),
+) -> Result<(), TransferError> {
+    let mut pause = ASK_AGAIN;
+    loop {
+        if untrack(|| session.can_upload()) {
+            match send(data, content, &report).await {
+                Err(TransferError::Api(error)) if !matches!(error, ApiError::Refused(_)) => {}
+                result => return result,
+            }
+        }
+        sleep(pause).await;
+        pause = LONGEST_PAUSE.min(pause * 2);
     }
 }
 

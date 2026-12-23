@@ -26,6 +26,10 @@ use crate::{
     main_servers_page::MainServersPage,
     people_page::PeoplePage,
     plan_dialog::PlanDialog,
+    plugin_dialog::PluginDialog,
+    plugin_list::PluginList,
+    plugin_page::PluginPage,
+    plugin_version_dialog::PluginVersionDialog,
     power::PowerDialogs,
     project_dialog::ProjectDialog,
     project_list::ProjectList,
@@ -142,6 +146,8 @@ pub fn App() -> impl IntoView {
                         Route::WikiPage(id) => view! { <WikiPageView id /> }.into_any(),
                         Route::WikiHistory(id) => view! { <WikiHistory id /> }.into_any(),
                         Route::Gdtf => view! { <GdtfPage /> }.into_any(),
+                        Route::Plugins => view! { <PluginList /> }.into_any(),
+                        Route::Plugin(id) => view! { <PluginPage id /> }.into_any(),
                         Route::Conflicts => view! { <ConflictPage /> }.into_any(),
                         Route::FileConflict(project, file) => {
                             view! { <FileConflictPage file=FileNode::object(project, file) /> }.into_any()
@@ -180,6 +186,13 @@ pub fn App() -> impl IntoView {
                 view! { <PowerDialogs project dialog /> }.into_any()
             }
             Dialog::CreateWikiPage => view! { <WikiDialog page=None /> }.into_any(),
+            Dialog::CreatePlugin => view! { <PluginDialog plugin=None /> }.into_any(),
+            Dialog::EditPlugin(plugin) => {
+                view! { <PluginDialog plugin=Some(plugin) /> }.into_any()
+            }
+            Dialog::AddPluginVersion(plugin) => {
+                view! { <PluginVersionDialog plugin /> }.into_any()
+            }
             Dialog::EditWikiPage(page) => view! { <WikiDialog page=Some(page) /> }.into_any(),
             Dialog::Dmx(project, dialog) => view! { <DmxDialogs project dialog /> }.into_any(),
             Dialog::Files(project, FileDialog::CreateFolder(folder)) => {
@@ -256,6 +269,7 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
         )
     };
     let on_gdtf = move || route.get() == Route::Gdtf;
+    let on_plugins = move || matches!(route.get(), Route::Plugins | Route::Plugin(_));
     let on_wiki = move || {
         matches!(
             route.get(),
@@ -293,6 +307,13 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                     aria-current=move || on_gdtf().then_some("page")
                 >
                     "GDTF"
+                </a>
+                <a
+                    href=Route::Plugins.to_string()
+                    class:on=on_plugins
+                    aria-current=move || on_plugins().then_some("page")
+                >
+                    "Plugins"
                 </a>
                 <Show when=move || shows_share.get()>
                     <a

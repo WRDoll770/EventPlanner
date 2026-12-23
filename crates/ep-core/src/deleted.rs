@@ -7,7 +7,8 @@ use std::{
 
 use crate::{
     Action, ChangeContent, ChatMessage, FileNode, GdtfFile, History, Id, ObjectRef, ObjectState,
-    PackingEntry, Project, StockItem, StockUnit, Task, WikiPage, deleted_files::DeletedFiles,
+    PackingEntry, Plugin, Project, StockItem, StockUnit, Task, WikiPage,
+    deleted_files::DeletedFiles,
 };
 
 /// Ein gelöschtes Objekt mit den Angaben, die es nach dem Wiederherstellen hat.
@@ -29,6 +30,8 @@ pub enum DeletedContent {
     WikiPage(WikiPage),
     /// Eine Datei der GDTF-Ablage.
     Gdtf(GdtfFile),
+    /// Ein Plugin mit allen Versionen. Einzeln gelöschte stehen nur auf seiner Seite.
+    Plugin(Plugin),
     /// Eine eigene Aufgabe aus der Checkliste des Projekts `project`.
     Task {
         project: Id,
@@ -73,7 +76,8 @@ impl DeletedObject {
                 DeletedContent::Project(_)
                 | DeletedContent::Stock(_)
                 | DeletedContent::WikiPage(_)
-                | DeletedContent::Gdtf(_) => true,
+                | DeletedContent::Gdtf(_)
+                | DeletedContent::Plugin(_) => true,
                 DeletedContent::Unit(unit) => exists(StockItem::object(unit.material)),
                 DeletedContent::Packing(entry) => exists(Project::object(entry.object.project)),
                 DeletedContent::Task { .. }
@@ -127,6 +131,8 @@ impl DeletedObject {
             DeletedContent::WikiPage(WikiPage::read(object.object, state))
         } else if GdtfFile::is_in_library(object) {
             DeletedContent::Gdtf(GdtfFile::created(history, object)?)
+        } else if object == Plugin::object(object.object) {
+            DeletedContent::Plugin(Plugin::read(object.object, state))
         } else if object != StockItem::object(object.object) {
             if let Some(entry) = PackingEntry::read(object, state) {
                 DeletedContent::Packing(entry)
@@ -329,6 +335,46 @@ mod tests {
         on(&mut history, object, actions);
         assert_eq!(objects(&history), []);
         assert_eq!(GdtfFile::find(&history, object.object), Some(file));
+    }
+
+    #[test]
+    fn plugins_come_back_with_page_and_versions() {
+        let id = Id::from_u128(60);
+        let object = Plugin::object(id);
+        let mut history = History::default();
+        let page = crate::PluginDraft {
+            title: "Farbkreis".to_owned(),
+            desk: "grandMA3".to_owned(),
+            ..crate::PluginDraft::default()
+        };
+        on(&mut history, object, page.check().unwrap().create());
+        let version = crate::PluginVersionDraft {
+            number: "1.0".to_owned(),
+            software: "2.1".to_owned(),
+            notes: String::new(),
+            files: vec![crate::PluginFile {
+                name: crate::FileName::new("Farbkreis.lua").unwrap(),
+                content: crate::FileContent {
+                    hash: [7; 32],
+                    size: 3,
+                },
+            }],
+        };
+        let version = version.check().unwrap().add(&history, id).unwrap();
+        on(&mut history, object, vec![version]);
+        let plugin = Plugin::find(&history, id).unwrap();
+        on(&mut history, object, vec![Action::Delete]);
+        let deleted = DeletedObject::all(&history);
+        assert_eq!(deleted.len(), 1);
+        assert_eq!(deleted[0].content, DeletedContent::Plugin(plugin.clone()));
+        let actions = history.restore(object);
+        on(&mut history, object, actions);
+        assert_eq!(objects(&history), []);
+        assert_eq!(Plugin::find(&history, id), Some(plugin));
+        let decisions = crate::Decisions::default();
+        let view = crate::ConflictView::new(&history, &decisions, &|_| false);
+        let versions = crate::PluginVersion::all(&view, id);
+        assert!(matches!(&versions[..], [only] if !only.is_deleted));
     }
 
     #[test]

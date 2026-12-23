@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    FileContent, FileName, FileNode, GdtfDetails, GdtfFile, Project, StockItem, StockUnit,
+    FileContent, FileName, FileNode, GdtfDetails, GdtfFile, Plugin, Project, StockItem, StockUnit,
     UnitDraft,
 };
 
@@ -252,6 +252,19 @@ fn only_what_has_a_place_is_told() {
     write(&mut first, spot, Action::Delete);
     second.send(&mut first);
     assert_eq!(objects(&first), [spot, file]);
+
+    // Auch Plugins gehören zu keinem Projekt.
+    let plugin = Plugin::object(id(60));
+    let desk = |desk: &str| Action::Set {
+        field: crate::PluginField::Desk.to_field(),
+        value: Value::Text(desk.to_owned()),
+    };
+    write(&mut first, plugin, desk("grandMA2"));
+    first.send(&mut second);
+    write(&mut second, plugin, desk("grandMA3"));
+    write(&mut first, plugin, Action::Delete);
+    second.send(&mut first);
+    assert_eq!(objects(&first), [plugin, spot, file]);
 }
 
 #[test]

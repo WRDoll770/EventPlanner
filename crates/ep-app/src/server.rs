@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, ops::Range, sync::Arc, time::Duration};
 
 use ep_core::{ContentPurpose, GdtfFile, Id, ObjectRef};
 use ep_json::{Absence, RightsByProject, ServerAnswer, ServerRequest};
+use ep_store::ContentHash;
 use reqwest::{
     Client, ClientBuilder, Method, RequestBuilder, Response, StatusCode, Url,
     header::{CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, RANGE, SET_COOKIE},
@@ -237,6 +238,35 @@ impl Http {
             StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE => Ok(response),
             status => Err(refusal(status)),
         }
+    }
+
+    /// Beginnt, eine Version eines Plugins zu laden: eine Datei daraus oder alle als
+    /// Archiv.
+    pub async fn plugin_version(
+        &self,
+        server: &str,
+        session: &str,
+        plugin: Id,
+        version: Id,
+        file: Option<usize>,
+    ) -> Result<Response, AppError> {
+        let mut path = format!("api/plugins/content?plugin={plugin}&version={version}");
+        if let Some(file) = file {
+            path += &format!("&file={file}");
+        }
+        self.content(server, session, &path).await
+    }
+
+    /// Beginnt, ein Bild von der Seite eines Plugins zu laden.
+    pub async fn plugin_image(
+        &self,
+        server: &str,
+        session: &str,
+        plugin: Id,
+        image: ContentHash,
+    ) -> Result<Response, AppError> {
+        let path = format!("api/plugins/image?plugin={plugin}&image={image}");
+        self.content(server, session, &path).await
     }
 
     async fn content(&self, server: &str, session: &str, path: &str) -> Result<Response, AppError> {

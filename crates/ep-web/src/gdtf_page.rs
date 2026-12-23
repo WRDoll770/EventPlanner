@@ -4,7 +4,7 @@ use ep_core::{Area, GdtfFile, GdtfFixture, GdtfMode, History, Id, Permission, Pr
 use leptos::prelude::*;
 
 use crate::{
-    files::{Download, DownloadHint, Picker, UploadList, is_field_at_server},
+    files::{Download, DownloadHint, DownloadSource, Picker, UploadList, is_field_at_server},
     format::{count, file_size},
     labels::{person_name, time_text},
     rights::{RightsHint, may},
@@ -232,8 +232,7 @@ fn VersionRow(
             </div>
             <div class="row-actions">
                 <Download
-                    file=object
-                    version=None
+                    source=DownloadSource::File(object, None)
                     name=download_name
                     label=full_name
                     is_ready

@@ -1,5 +1,5 @@
-//! Lädt Dateien ins Projekt oder in die GDTF-Ablage hoch, eine nach der anderen. Die Liste gilt für alle
-//! Seiten, damit es beim Wechseln weitergeht.
+//! Lädt Dateien ins Projekt oder in die GDTF-Ablage hoch, eine nach der anderen. Die
+//! Liste gilt für alle Seiten, damit es beim Wechseln weitergeht.
 //!
 //! In den Verlauf kommt eine Datei erst, wenn ihr Inhalt beim Server ist. Wird die
 //! Seite vorher geschlossen, behält der Server, was schon da ist. Wer dieselbe Datei

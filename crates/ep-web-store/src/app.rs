@@ -168,6 +168,32 @@ pub async fn save_bytes(name: &str, bytes: &Uint8Array) -> Result<String, StoreE
     read(&invoke("save_bytes", bytes, &options).await?)
 }
 
+/// Speichert eine Version eines Plugins, sonst wie [`save_file`]. `file` ist die
+/// Nummer der Datei ab 0, ohne sie kommen alle als Archiv.
+pub async fn save_plugin_version(
+    plugin: Id,
+    version: Id,
+    file: Option<usize>,
+    name: &str,
+) -> Result<String, StoreError> {
+    let arguments = json!({
+        "plugin": plugin.to_string(),
+        "version": version.to_string(),
+        "file": file,
+        "name": name,
+    });
+    call("save_plugin_version", arguments).await
+}
+
+/// Ein Bild von der Seite eines Plugins. `image` ist seine Prüfsumme.
+pub async fn plugin_image(plugin: Id, image: &str) -> Result<ArrayBuffer, StoreError> {
+    let arguments = json!({ "plugin": plugin.to_string(), "image": image });
+    let arguments = JSON::parse(&arguments.to_string())?;
+    let content = invoke("plugin_image", &arguments, &JsValue::UNDEFINED).await?;
+    let unreadable = |_| StoreError::App("Das Bild ist nicht lesbar.".to_owned());
+    content.dyn_into().map_err(unreadable)
+}
+
 /// Hört auf, auf den Browser zu warten.
 pub async fn cancel_browser_login() -> Result<(), StoreError> {
     call("cancel_browser_login", json!({})).await

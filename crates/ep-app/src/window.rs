@@ -317,6 +317,44 @@ async fn save_bytes(
     text(backend.save_bytes(&bytes, &folder, &name).await)
 }
 
+/// Speichert eine Version eines Plugins, sonst wie [`save_attachment`]. Ohne `file`
+/// alle Dateien als Archiv.
+#[tauri::command]
+async fn save_plugin_version(
+    app: AppHandle,
+    data: State<'_, Data>,
+    system: State<'_, System>,
+    plugin: String,
+    version: String,
+    file: Option<usize>,
+    name: String,
+) -> Reply<String> {
+    let folder = (system.downloads)(&app).map_err(|error| error.to_string())?;
+    let backend = data.backend(&app).await?;
+    let (plugin, version) = (read_id(&plugin)?, read_id(&version)?);
+    text(
+        backend
+            .save_plugin_version(plugin, version, file, &folder, &name)
+            .await,
+    )
+}
+
+/// Ein Bild von der Seite eines Plugins. `image` ist seine Prüfsumme.
+#[tauri::command]
+async fn plugin_image(
+    app: AppHandle,
+    data: State<'_, Data>,
+    plugin: String,
+    image: String,
+) -> Reply<ipc::Response> {
+    let backend = data.backend(&app).await?;
+    let Ok(image) = image.parse() else {
+        return text(Err(AppError::InvalidRequest));
+    };
+    let content = text(backend.plugin_image(read_id(&plugin)?, image).await)?;
+    Ok(ipc::Response::new(content))
+}
+
 /// Wartet, bis sich die Person im Browser angemeldet hat. `false` heißt abgebrochen.
 /// Welche Adresse sich öffnet, bestimmt die App und nicht die Oberfläche.
 #[tauri::command]
@@ -565,6 +603,8 @@ pub fn app_with(system: System) -> Builder<Wry> {
             file_content,
             save_file,
             save_bytes,
+            save_plugin_version,
+            plugin_image,
             sign_in_with_browser,
             cancel_browser_login,
             trust_new_server,

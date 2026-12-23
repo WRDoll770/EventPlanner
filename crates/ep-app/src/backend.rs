@@ -7,11 +7,14 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{Area, ContentPurpose, Id, ObjectRef, Preview, StockItem, SwitchTimes, WallTime};
+use ep_core::{
+    Area, ContentPurpose, Id, ObjectRef, PluginImage, Preview, StockItem, SwitchTimes, WallTime,
+};
 use ep_json::{
     Answer, DecideRequest, DeviceDecision, Link, Overview, Place, ServerAnswer, ServerRequest,
     WriteRequest, decode_decision,
 };
+use ep_store::ContentHash;
 use ep_sync::{
     Fault,
     client::{
@@ -358,6 +361,29 @@ impl Backend {
         name: &str,
     ) -> Result<String, AppError> {
         download::save_bytes(content, folder, name).await
+    }
+
+    /// Speichert eine Version eines Plugins, sonst wie [`Self::save_attachment`]. Ohne
+    /// `file` alle Dateien als Archiv.
+    pub async fn save_plugin_version(
+        &self,
+        plugin: Id,
+        version: Id,
+        file: Option<usize>,
+        folder: &Path,
+        name: &str,
+    ) -> Result<String, AppError> {
+        let (address, session) = self.signed_in_server().await?;
+        let http = &self.0.http;
+        let response = http.plugin_version(&address, &session, plugin, version, file);
+        download::save(response.await?, folder, name).await
+    }
+
+    /// Lädt ein Bild von der Seite eines Plugins, damit die Oberfläche es zeigen kann.
+    pub async fn plugin_image(&self, plugin: Id, image: ContentHash) -> Result<Vec<u8>, AppError> {
+        let (address, session) = self.signed_in_server().await?;
+        let response = self.0.http.plugin_image(&address, &session, plugin, image);
+        read_content(response.await?, PluginImage::MAX_BYTES as usize).await
     }
 
     /// Der Server, mit dem die App gerade arbeitet, und die Anmeldung dort.

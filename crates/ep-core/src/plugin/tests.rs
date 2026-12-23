@@ -516,3 +516,61 @@ fn archive_names_work_on_every_computer() {
     assert_eq!(name("a/b: \"c\"?").as_str(), "a_b_ _c__ 1.0.zip");
     assert!(name(&"ü".repeat(200)).as_str().ends_with(".zip"));
 }
+
+#[test]
+fn draft_takes_over_what_others_changed() {
+    let before = Plugin::find(&Log::with_plugin().0, PLUGIN).unwrap();
+    let now = Plugin {
+        desk: "grandMA2".into(),
+        images: vec![image(3)],
+        ..before.clone()
+    };
+    let mut draft = PluginDraft::from(&before);
+    assert_eq!(draft, page());
+    draft.title = "Meiner".into();
+    draft.rebase(&before, &now);
+    let expected = PluginDraft {
+        title: "Meiner".into(),
+        ..PluginDraft::from(&now)
+    };
+    assert_eq!(draft, expected);
+
+    // Eigene Bilder bleiben stehen.
+    let mut draft = PluginDraft::from(&before);
+    draft.images = vec![image(4)];
+    draft.rebase(&before, &now);
+    assert_eq!(draft.images, [image(4)]);
+}
+
+#[test]
+fn number_is_read_from_the_field() {
+    let Action::Set { field, value } = version("2.0-Beta", 1).check().unwrap().set() else {
+        panic!("kein Feld");
+    };
+    let number = PluginNumber::of_field(&field).unwrap();
+    assert_eq!(number.as_str(), "2.0-beta");
+    let details = PluginVersionDetails::read_value(&value).unwrap();
+    assert_eq!(
+        (details.number().as_str(), details.size()),
+        ("2.0-Beta", 20)
+    );
+    assert_eq!(PluginVersionDetails::read_value(&Value::Empty), None);
+    for other in ["plugin.title", "plugin.version.", "plugin.version.V1"] {
+        assert_eq!(PluginNumber::of_field(&Field::new(other)), None, "{other}");
+    }
+}
+
+#[test]
+fn version_exists_until_it_or_its_plugin_is_deleted() {
+    let mut log = Log::with_plugin();
+    log.add(&version("1.0", 1)).unwrap();
+    let version = log.all().remove(0);
+    let exists = |log: &Log| version.exists(&log.0, PLUGIN);
+    assert!(exists(&log));
+    log.act(version.delete());
+    assert!(!exists(&log));
+    log.act(version.restore());
+    assert!(exists(&log));
+    log.act(Action::Delete);
+    assert!(!exists(&log));
+}

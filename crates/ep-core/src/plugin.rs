@@ -92,7 +92,7 @@ impl Plugin {
         plugins
     }
 
-    fn read(id: Id, state: &ObjectState<'_>) -> Self {
+    pub(crate) fn read(id: Id, state: &ObjectState<'_>) -> Self {
         let text = |field: PluginField| {
             let field = state.fields.get(&field.to_field())?;
             match &field.current.action {
@@ -253,6 +253,15 @@ impl ImageFormat {
         }
     }
 
+    /// Für den Browser.
+    pub const fn media_type(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::WebP => "image/webp",
+        }
+    }
+
     // Diese Wörter stehen in gespeicherten Änderungen und dürfen sich nicht ändern.
     const fn code(self) -> &'static str {
         match self {
@@ -273,7 +282,36 @@ pub struct PluginDraft {
     pub images: Vec<PluginImage>,
 }
 
+impl From<&Plugin> for PluginDraft {
+    fn from(plugin: &Plugin) -> Self {
+        Self {
+            title: plugin.title.clone(),
+            description: plugin.description.clone(),
+            desk: plugin.desk.clone(),
+            author: plugin.author.clone(),
+            images: plugin.images.clone(),
+        }
+    }
+}
+
 impl PluginDraft {
+    /// Wie [`crate::ProjectDraft::rebase`].
+    pub fn rebase(&mut self, before: &Plugin, now: &Plugin) {
+        for (mine, before, now) in [
+            (&mut self.title, &before.title, &now.title),
+            (&mut self.description, &before.description, &now.description),
+            (&mut self.desk, &before.desk, &now.desk),
+            (&mut self.author, &before.author, &now.author),
+        ] {
+            if mine.trim() == before {
+                mine.clone_from(now);
+            }
+        }
+        if self.images == before.images {
+            self.images.clone_from(&now.images);
+        }
+    }
+
     /// Prüft die Eingaben und entfernt überflüssigen Leerraum. Bei Fehlern stehen
     /// alle auf einmal im Ergebnis.
     pub fn check(&self) -> Result<PluginDetails, Vec<PluginError>> {
