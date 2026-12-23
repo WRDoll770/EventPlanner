@@ -1,0 +1,17 @@
+[package]
+name = "ep-web-policy"
+description = "Woher die Website Skripte, Bilder und Verbindungen laden darf"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Beide in derselben Version wie im Server. Der Browser verlangt genau diese
+# Prüfsumme in genau dieser Schreibweise.
+base64 = "0.22.1"
+sha2 = "0.11.3"

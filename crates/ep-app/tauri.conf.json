@@ -29,7 +29,7 @@
         "font-src": "'self'",
         "img-src": "'self' data: blob:",
         "media-src": "blob: media: http://media.localhost",
-        "connect-src": "'self' ipc: http://ipc.localhost"
+        "connect-src": "'self' blob: ipc: http://ipc.localhost"
       }
     }
   },

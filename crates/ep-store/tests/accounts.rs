@@ -293,7 +293,12 @@ async fn deleted_person_returns_from_the_provider_without_permissions() {
     let changed = store.change_permission(admin, robin.id, edit, true, day(0));
     assert_eq!(changed.await.unwrap(), Ok(true));
 
-    assert!(store.delete_account(robin.id).await.unwrap());
+    assert!(
+        store
+            .delete_account(admin.account().id(), robin.id, day(0))
+            .await
+            .unwrap()
+    );
     assert!(!is_signed_in(&store, &TOKEN, day(1)).await);
     assert_eq!(store.accounts().await.unwrap().len(), 1);
 

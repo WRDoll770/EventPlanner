@@ -9,12 +9,11 @@ use std::{io, pin::Pin, sync::Arc, time::Duration};
 
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, copy, split},
-    net::TcpStream,
     sync::watch,
     time::timeout,
 };
 
-use super::address::Address;
+use super::{address::Address, dial::dial};
 
 /// Eine Leitung, auf der Bytes in beide Richtungen laufen.
 pub trait Line: AsyncRead + AsyncWrite + Send + Unpin {}
@@ -42,7 +41,7 @@ impl Way for Direct {
     fn open<'a>(&'a self, server: &'a str) -> Opening<'a> {
         Box::pin(async move {
             let address = Address::parse(server).map_err(io::Error::other)?;
-            let stream = TcpStream::connect(address.host_and_port()).await?;
+            let stream = dial(address.host_and_port()).await?;
             stream.set_nodelay(true)?;
             Ok(Box::new(stream) as Box<dyn Line>)
         })

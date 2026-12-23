@@ -110,11 +110,28 @@ pub async fn file_content(file: ObjectRef, version: Option<Id>) -> Result<ArrayB
     content("file_content", &arguments).await
 }
 
+/// Ruft eine Funktion der App auf, die rohe Bytes liefert.
 async fn content(command: &str, arguments: &Json) -> Result<ArrayBuffer, StoreError> {
     let arguments = JSON::parse(&arguments.to_string())?;
     let content = invoke(command, &arguments, &JsValue::UNDEFINED).await?;
     let unreadable = |_| StoreError::App("Die Datei ist nicht lesbar.".to_owned());
     content.dyn_into().map_err(unreadable)
+}
+
+/// Ein Teil eines 3D-Modells, von `start` bis vor `end`. `hash` ist seine Prüfsumme.
+pub async fn model_part(
+    project: Id,
+    hash: &str,
+    start: u64,
+    end: u64,
+) -> Result<ArrayBuffer, StoreError> {
+    let arguments = json!({
+        "project": project.to_string(),
+        "hash": hash,
+        "start": start,
+        "end": end,
+    });
+    content("model_part", &arguments).await
 }
 
 /// Speichert eine Datei an einer Chat-Nachricht im Ordner für Downloads und liefert

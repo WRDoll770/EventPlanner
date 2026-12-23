@@ -289,6 +289,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         | "/api/main-servers/swap"
         | "/api/main-servers/promote"
         | "/api/peer"
+        | "/api/push/test"
         | "/api/app-passwords/{user}"
         | "/api/accounts/{account}"
         | "/.well-known/caldav"
@@ -358,7 +359,12 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         }),
         // Eine leere Datei.
         "/api/files/upload" => json!({ "hash": ContentHash::of(b"").to_string(), "size": 0 }),
-        "/api/files/content" | "/api/chat/content" | "/api/models/content" => Value::Null,
+        "/api/files/content"
+        | "/api/chat/content"
+        | "/api/gdtf/content"
+        | "/api/plugins/content"
+        | "/api/plugins/image"
+        | "/api/models/content" => Value::Null,
         "/api/accounts/permission-log"
         | "/api/backups"
         | "/api/people"
@@ -394,9 +400,9 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
             "code": "",
             "own_address": "http://127.0.0.1:8080",
         }),
-        "/api/projects/{project}/access" | "/api/projects/{project}/access/people/{account}" => {
-            Value::Null
-        }
+        "/api/projects/{project}/access"
+        | "/api/projects/{project}/access/log"
+        | "/api/projects/{project}/access/people/{account}" => Value::Null,
         "/api/projects/{project}/access/roles" | "/api/projects/{project}/access/roles/{role}" => {
             json!({ "name": format!("Neu {number}") })
         }
@@ -550,9 +556,14 @@ async fn no_endpoint_makes_an_admin() {
             "/f/{link}/{entry}",
             "/api/files/links/{link}",
             "/api/peer",
+            // Kein Gerät ist eingetragen, siehe `tests/push.rs`.
+            "/api/push/test",
             // Braucht Angaben in der Adresse, siehe `tests/file_transfer.rs`.
             "/api/files/content",
             "/api/chat/content",
+            "/api/gdtf/content",
+            "/api/plugins/content",
+            "/api/plugins/image",
             "/api/models/content",
             "/api/main-servers/second",
             "/api/main-servers/second/reconnect",

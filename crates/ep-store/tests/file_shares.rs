@@ -2,8 +2,9 @@
 
 use ep_core::{
     Accepted, Account, AccountName, Action, ContentOrigin, Entry, Field, FileContent, FileName,
-    FileNode, Id, InitialSetup, Known, Permission, PermissionSet, Person, Place, ProjectField,
-    ProjectModel, Reach, Signature, Term, Value, WallTime,
+    FileNode, GdtfDetails, GdtfFile, Id, ImageFormat, InitialSetup, Known, ObjectRef, Permission,
+    PermissionSet, Person, Place, Plugin, PluginDraft, PluginFile, PluginImage, PluginVersionDraft,
+    ProjectField, ProjectModel, Reach, Signature, Term, Value, WallTime,
 };
 use ep_store::{ContentHash, FileAccess, LocalLogin, OidcLogin, ShareError, Store, snapshot};
 use tempfile::TempDir;
@@ -61,6 +62,10 @@ async fn accept(store: &Store, id: Id, actions: Vec<Action>) {
 }
 
 async fn accept_from(store: &Store, author: Id, id: Id, actions: Vec<Action>) {
+    accept_at(store, author, FileNode::object(PROJECT, id), actions).await;
+}
+
+async fn accept_at(store: &Store, author: Id, object: ObjectRef, actions: Vec<Action>) {
     for action in actions {
         let history = store.load().await.unwrap();
         let number = history.iter().count() as u64 + 1;
@@ -70,7 +75,7 @@ async fn accept_from(store: &Store, author: Id, id: Id, actions: Vec<Action>) {
                 WallTime::from_unix_millis(number * 1000),
                 Id::from_u128(1),
                 author,
-                FileNode::object(PROJECT, id),
+                object,
                 action,
             )
             .unwrap();
@@ -98,6 +103,8 @@ fn person(id: Id) -> Person {
         Permission::ReadMaterial,
         Permission::ReadWiki,
         Permission::ReadChat,
+        Permission::ReadGdtf,
+        Permission::ReadPlugins,
         Permission::ReadFiles,
         Permission::WriteFiles,
     ]);
@@ -222,7 +229,12 @@ async fn deleted_accounts_lose_their_shares_for_good() {
     assert_eq!(share_plan().await, Ok(()));
     assert!(sees_plan().await);
 
-    assert!(store.delete_account(robin.id).await.unwrap());
+    assert!(
+        store
+            .delete_account(KIM, robin.id, WallTime::from_unix_millis(1))
+            .await
+            .unwrap()
+    );
     assert!(!sees_plan().await);
     assert_eq!(share_plan().await, Err(ShareError::UnknownAccount));
     sign_in(&[2; 32]).await;
@@ -399,6 +411,96 @@ async fn every_content_in_the_history_counts_as_used() {
     assert_eq!(nothing_new, (Vec::new(), newest));
     let (contents, _) = store.file_contents_after(0).await.unwrap();
     assert_eq!(contents, [first, second]);
+}
+
+/// Eine Datei in der GDTF-Ablage, einmal hochgeladen und danach gelöscht.
+#[tokio::test]
+async fn gdtf_files_stay_needed_even_when_deleted() {
+    let directory = TempDir::new().unwrap();
+    let store = with_files(&directory).await;
+    let (_, seen) = store.file_contents_after(0).await.unwrap();
+    let details = GdtfDetails::new("", "Beispiel", "Spot 1", "", []).unwrap();
+    let spot = content(6);
+    let object = GdtfFile::object(spot);
+    let add = GdtfFile::add(&store.load().await.unwrap(), spot, &details);
+    assert_eq!(store.gdtf_file(object.object).await.unwrap(), None);
+    accept_at(&store, KIM, object, add).await;
+    let found = store.gdtf_file(object.object).await.unwrap().unwrap();
+    assert_eq!((found.content, found.details), (spot, details));
+    // Wer die Datei nur in der Ablage sieht, muss sie selbst hochladen.
+    let origin = store.content_origin(ALEX, spot).await.unwrap();
+    assert_ne!(origin, ContentOrigin::Own);
+
+    accept_at(&store, KIM, object, vec![Action::Delete]).await;
+    assert_eq!(store.gdtf_file(object.object).await.unwrap(), None);
+    let needed = store.needed_contents(WallTime::from_unix_millis(u64::MAX / 4));
+    let needed = needed.await.unwrap();
+    assert!(needed.iter().any(|hash| hash.as_bytes() == &spot.hash));
+    let (contents, _) = store.file_contents_after(seen).await.unwrap();
+    assert_eq!(contents, [spot]);
+}
+
+/// Ersetzte Bilder und gelöschte Versionen eingeschlossen, denn beides lässt sich
+/// zurückholen.
+#[tokio::test]
+async fn contents_of_plugins_stay_needed() {
+    let directory = TempDir::new().unwrap();
+    let store = with_files(&directory).await;
+    let (_, seen) = store.file_contents_after(0).await.unwrap();
+    let id = Id::from_u128(77);
+    let object = Plugin::object(id);
+    let image = |content| PluginImage {
+        content,
+        format: ImageFormat::Png,
+    };
+    let page = |images| PluginDraft {
+        title: "Farbkreis".into(),
+        desk: "grandMA3".into(),
+        images,
+        ..PluginDraft::default()
+    };
+    let old = page(vec![image(content(6))]).check().unwrap();
+    accept_at(&store, KIM, object, old.create()).await;
+    let (before, _) = store.plugin(id).await.unwrap().unwrap();
+    let new = page(vec![image(content(7))]).check().unwrap();
+    let replaced = new.update(&before, Some(&before)).unwrap();
+    accept_at(&store, KIM, object, replaced).await;
+    let file = |name: &str, content| PluginFile {
+        name: FileName::new(name).unwrap(),
+        content,
+    };
+    let version = PluginVersionDraft {
+        number: "1.0".into(),
+        software: "2.1".into(),
+        notes: String::new(),
+        files: vec![file("a.lua", content(8)), file("a.xml", content(9))],
+    };
+    let add = version.check().unwrap();
+    let add = add.add(&store.load().await.unwrap(), id).unwrap();
+    accept_at(&store, KIM, object, vec![add]).await;
+
+    let (plugin, versions) = store.plugin(id).await.unwrap().unwrap();
+    assert_eq!(plugin.images, [image(content(7))]);
+    accept_at(&store, KIM, object, vec![versions[0].delete()]).await;
+    let (_, versions) = store.plugin(id).await.unwrap().unwrap();
+    assert!(versions[0].is_deleted);
+    accept_at(&store, KIM, object, vec![Action::Delete]).await;
+    assert_eq!(store.plugin(id).await.unwrap(), None);
+
+    let needed = store.needed_contents(WallTime::from_unix_millis(u64::MAX / 4));
+    let needed = needed.await.unwrap();
+    let all = [6, 7, 8, 9].map(content);
+    for content in all {
+        assert!(needed.iter().any(|hash| hash.as_bytes() == &content.hash));
+    }
+    let (contents, _) = store.file_contents_after(seen).await.unwrap();
+    assert_eq!(contents, all);
+    let images = store.plugin_images(id).await.unwrap();
+    assert!(
+        images
+            .into_iter()
+            .eq([image(content(6)), image(content(7))])
+    );
 }
 
 async fn give_model(store: &Store, name: &str, number: u8) -> ProjectModel {

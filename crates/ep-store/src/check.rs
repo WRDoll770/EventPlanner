@@ -102,6 +102,7 @@ impl Store {
         self.initial_setup().await?;
         self.permission_changes(None, u32::MAX).await?;
         self.check_project_access().await?;
+        self.check_project_access_log().await?;
 
         let logins = sqlx::query(
             "SELECT id, name, name_key, password_hash, temporary

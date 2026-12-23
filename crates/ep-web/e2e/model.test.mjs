@@ -221,30 +221,3 @@ scenario("Wischen dreht den Blick in Richtung des Fingers", async ({ open, conte
   await page.touchscreen.tap(195, 330);
   await page.locator(".mv-picked").getByText("Boden").waitFor();
 }, phone);
-
-scenario("Die Desktop-App sagt, dass es dort noch keine Modelle gibt", async ({ open, anotherBrowser }) => {
-  const website = await open();
-  await createProject(website, { name: "Sommerfest" });
-  const entries = await website.evaluate(() => new Promise((resolve, reject) => {
-    const request = indexedDB.open("event-planner");
-    request.onerror = reject;
-    request.onsuccess = () => {
-      const all = request.result.transaction("changes").objectStore("changes").getAll();
-      all.onsuccess = () => { request.result.close(); resolve(all.result); };
-    };
-  }));
-
-  // So antwortet die App der Seite in ihrem Fenster.
-  const id = "0".repeat(31) + "7";
-  const known = { entries, decisions: [], device: id, author: id, may_resolve: false, resolves_in: {}, names: {}, absent: {}, done: true };
-  const answers = { overview: { version: 1, data: 0, place: "local" }, load: known, find_update: null, received: { version: 1, folder: "/Musterordner", files: [] } };
-  const app = await anotherBrowser();
-  await app.context.addInitScript((answers) => {
-    window.__TAURI__ = { core: { invoke: async (command) => answers[command] } };
-  }, answers);
-  const page = await app.open();
-  await openProject(page, "Sommerfest");
-  await openTab(page);
-  await page.getByRole("heading", { name: "3D-Modelle gibt es in der Desktop-App noch nicht" }).waitFor();
-  assert.equal(await page.locator("input[type=file]").count(), 0);
-});

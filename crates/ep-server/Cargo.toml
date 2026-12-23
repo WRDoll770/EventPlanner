@@ -20,10 +20,12 @@ chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["
 base64 = "0.22.1"
 ep-calendar = { path = "../ep-calendar" }
 ep-core = { path = "../ep-core" }
+ep-gdtf = { path = "../ep-gdtf" }
 ep-share-relay = { path = "../ep-share-relay" }
 ep-store = { path = "../ep-store" }
 ep-sync = { path = "../ep-sync", features = ["peer"] }
 ep-version = { path = "../ep-version" }
+ep-web-policy = { path = "../ep-web-policy" }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4.4"
 rpassword = "7.5.5"
@@ -52,6 +54,8 @@ tower = { version = "0.5.3", default-features = false, features = ["util"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["io"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
+# Packt alle Dateien eines Plugins in ein Archiv. Dieselbe Auswahl wie in `ep-compare`.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 ep-discovery = { path = "../ep-discovery" }

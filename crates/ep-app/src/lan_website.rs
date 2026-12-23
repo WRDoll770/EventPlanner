@@ -16,7 +16,6 @@ use std::{
 
 use axum::{
     Json, Router,
-    body::Bytes,
     extract::{ConnectInfo, Query, State},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header},
     middleware::map_response,
@@ -30,6 +29,7 @@ use ep_json::{
     LocalDeviceState,
 };
 use ep_store::Store;
+use ep_web_policy::{Servers, content_security_policy};
 use serde::Deserialize;
 use tokio::{
     net::TcpListener,
@@ -520,18 +520,12 @@ async fn ask(
     }
 }
 
-const HEADERS: [(HeaderName, HeaderValue); 4] = [
+const HEADERS: [(HeaderName, HeaderValue); 3] = [
     // Der Browser soll hier nichts behalten.
     (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
     (
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
-    ),
-    (
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'",
-        ),
     ),
     (
         header::REFERRER_POLICY,
@@ -540,7 +534,12 @@ const HEADERS: [(HeaderName, HeaderValue); 4] = [
 ];
 
 async fn with_headers(mut response: Response) -> Response {
-    response.headers_mut().extend(HEADERS);
+    let headers = response.headers_mut();
+    headers.extend(HEADERS);
+    // Die Startseite bringt ihre eigene mit, siehe `file`.
+    headers
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert_with(|| policy(""));
     response
 }
 
@@ -565,19 +564,27 @@ async fn file(
         return StatusCode::NOT_FOUND.into_response();
     };
     // Statt einer fehlenden Datei kann hier auch die Startseite kommen.
-    let content = if file.media_type.starts_with("text/html") {
-        mark(&file.content)
-    } else {
-        Bytes::from(file.content)
-    };
-    ([(header::CONTENT_TYPE, file.media_type)], content).into_response()
+    let kind = [(header::CONTENT_TYPE, file.media_type.clone())];
+    if file.media_type.starts_with("text/html") {
+        let page = mark(&file.content);
+        let policy = [(header::CONTENT_SECURITY_POLICY, policy(&page))];
+        return (policy, kind, page).into_response();
+    }
+    (kind, file.content).into_response()
+}
+
+/// Dieselbe Vorgabe wie auf dem Hauptserver. Mit anderen Servern spricht die Seite hier
+/// nicht.
+fn policy(page: &str) -> HeaderValue {
+    let policy = content_security_policy(page, Servers::Own);
+    policy.parse().expect("die Vorgabe besteht aus ASCII")
 }
 
 /// Sagt der Oberfläche schon beim Laden, dass sie hier nur zum Lesen da ist.
-fn mark(page: &[u8]) -> Bytes {
+fn mark(page: &[u8]) -> String {
     let page = String::from_utf8_lossy(page);
     let marker = format!("<head><meta name=\"{LAN_MARKER}\" content=\"\">");
-    page.replacen("<head>", &marker, 1).into()
+    page.replacen("<head>", &marker, 1)
 }
 
 #[cfg(test)]
@@ -757,7 +764,6 @@ mod tests {
     #[test]
     fn only_the_start_page_carries_the_marker() {
         let page = mark(b"<html><head><title>x</title></head>");
-        let text = std::str::from_utf8(&page).unwrap();
-        assert!(text.contains("<head><meta name=\"temporary-server\" content=\"\"><title>"));
+        assert!(page.contains("<head><meta name=\"temporary-server\" content=\"\"><title>"));
     }
 }

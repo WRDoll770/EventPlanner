@@ -219,6 +219,11 @@ async fn owners_manage_their_project_without_being_admin() {
             403,
         ),
         (
+            format!("{GALA}/access/people/{ROBIN}/permission"),
+            json!({ "permission": "read_gdtf", "enabled": true }),
+            403,
+        ),
+        (
             format!("{GALA}/access/roles/{role}/permission"),
             json!({ "permission": "share_temporarily", "enabled": true }),
             403,
@@ -449,4 +454,103 @@ async fn model_can_be_used_again_only_where_it_is_visible() {
     give_model(&alex, GALA, content).await;
     assert_eq!(refused().await, 1);
     eventually("Kim sieht das Modell", models).await;
+}
+
+/// Kims Einträge im Protokoll von Gala, das Neueste zuerst.
+async fn log(server: &Server, query: &str) -> Value {
+    let path = format!("/api/projects/{GALA}/access/log{query}");
+    let answer = call(server, KIM, "GET", &path, Value::Null).await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    answer.body
+}
+
+/// Jede Anfrage zum Ändern kommt genau einmal ins Protokoll, wenn sie etwas bewirkt.
+#[tokio::test]
+async fn log_shows_owners_who_changed_what() {
+    let server = Server::start(&[]).await;
+    let _kim = with_projects(&server).await;
+    let path = format!("/api/projects/{GALA}/access/log");
+    let status = async || call(&server, ALEX, "GET", &path, Value::Null).await.status;
+    // Alle Rechte im Projekt genügen nicht, man muss Owner sein.
+    for permission in Permission::IN_PROJECT {
+        set(&server, GALA, permission, true).await;
+    }
+    assert_eq!(status().await, 403);
+    let count = async || log(&server, "").await["entries"].as_array().unwrap().len();
+    // Kim ist beim Anlegen Owner geworden.
+    let mut expected = 1 + Permission::IN_PROJECT.len();
+    assert_eq!(count().await, expected);
+
+    let roles = format!("/api/projects/{GALA}/access/roles");
+    let created = call(&server, KIM, "POST", &roles, json!({ "name": "Licht" })).await;
+    assert_eq!(created.status, 201);
+    expected += 1;
+    assert_eq!(count().await, expected);
+    let role = created.body["id"].as_str().unwrap();
+    let role_path = format!("{GALA}/access/roles/{role}");
+    let alex = format!("{GALA}/access/people/{ALEX}");
+    let read = |enabled: Value| json!({ "permission": "read_projects", "enabled": enabled });
+    for (method, path, body) in [
+        ("PUT", format!("{alex}/owner"), json!({ "enabled": true })),
+        ("PUT", role_path.clone(), json!({ "name": "Ton" })),
+        ("PUT", format!("{role_path}/permission"), read(true.into())),
+        ("PUT", format!("{alex}/role"), json!({ "role": role })),
+        ("PUT", format!("{alex}/permission"), read(false.into())),
+        ("DELETE", alex, Value::Null),
+        ("DELETE", role_path, Value::Null),
+    ] {
+        let status = change(&server, KIM, method, &path, body.clone()).await;
+        assert_eq!(status, 204, "{method} {path}");
+        expected += 1;
+        assert_eq!(count().await, expected, "{method} {path}");
+        // Beim zweiten Mal ändert sich nichts mehr.
+        change(&server, KIM, method, &path, body).await;
+        assert_eq!(count().await, expected, "noch einmal {method} {path}");
+    }
+
+    assert_eq!(status().await, 200);
+    let shown = log(&server, "").await;
+    assert_eq!(shown["has_more"], false);
+    let entries = shown["entries"].as_array().unwrap();
+    let kim = json!({ "id": KIM.to_string(), "name": "Kim", "is_deleted": false });
+    assert_eq!(entries[0]["author"], kim);
+    assert_eq!(entries[0]["account"], Value::Null);
+    let ton = json!({ "name": "Ton", "permissions": ["read_projects"] });
+    assert_eq!(entries[0]["before"], ton);
+    assert_eq!(entries[0]["after"], Value::Null);
+    assert!(entries[0]["changed_at"].as_u64().unwrap() > 1_700_000_000_000);
+    assert_eq!(entries[1]["account"]["name"], "Alex");
+    // Rolle und Name von damals, obwohl es sie nicht mehr gibt.
+    let before = json!({
+        "is_owner": true,
+        "entry": { "role": "Ton", "granted": [], "revoked": ["read_projects"] },
+    });
+    assert_eq!(entries[1]["before"], before);
+    let after = json!({ "is_owner": true, "entry": null });
+    assert_eq!(entries[1]["after"], after);
+}
+
+#[tokio::test]
+async fn log_comes_in_pages() {
+    let server = Server::start(&[]).await;
+    let _kim = with_projects(&server).await;
+    // Mit dem Eintrag vom Anlegen sind es 101.
+    for number in 0..100 {
+        set(&server, GALA, Permission::ReadChat, number % 2 == 0).await;
+    }
+    let first = log(&server, "").await;
+    let entries = first["entries"].as_array().unwrap();
+    assert_eq!((entries.len(), &first["has_more"]), (100, &true.into()));
+    let oldest = &entries[99]["number"];
+    let rest = log(&server, &format!("?before={oldest}")).await;
+    let entries = rest["entries"].as_array().unwrap();
+    assert_eq!((entries.len(), &rest["has_more"]), (1, &false.into()));
+    assert_eq!(entries[0]["after"]["is_owner"], true);
+
+    let status = async |project: Id, query: &str| {
+        let path = format!("/api/projects/{project}/access/log{query}");
+        call(&server, KIM, "GET", &path, Value::Null).await.status
+    };
+    assert_eq!(status(GALA, "?before=x").await, 400);
+    assert_eq!(status(PLAN, "").await, 404);
 }

@@ -42,6 +42,28 @@ const env = { ...process.env, no_proxy: direct, NO_PROXY: direct };
 before(async () => { browser = await chromium.launch({ args, env }); });
 after(() => Promise.all([browser.close(), fullBrowser?.close()]));
 
+/**
+ * Woher die Seite etwas laden darf, so wie es der echte Server vorgibt. Die Tests schreiben
+ * es nicht selbst hin, sonst prüften sie etwas anderes als das, was ausgeliefert wird.
+ */
+let policies;
+const readPolicies = async () => {
+  const server = await serveApp();
+  try {
+    const read = async (path) => (await fetch(server.url + path)).headers.get("content-security-policy");
+    return { page: await read(""), file: await read("sw.js") };
+  } finally {
+    await server.stop();
+  }
+};
+/** Mit `onlyOwn` wie am temporären Server, der keine anderen Server erlaubt. */
+export const policyFor = async (path, { onlyOwn = false } = {}) => {
+  policies ??= readPolicies();
+  const { page, file } = await policies;
+  const policy = path === "index.html" ? page : file;
+  return { "content-security-policy": onlyOwn ? policy.replace(/ (https:|wss:|http:\/\/[^ ;]+|ws:\/\/[^ ;]+)(?=[ ;])/g, "") : policy };
+};
+
 /** Liefert die Website aus. `replaced` ersetzt einzelne Dateien. */
 async function serveFiles() {
   const replaced = new Map();
@@ -49,7 +71,7 @@ async function serveFiles() {
     const path = request.url === "/" ? "index.html" : request.url.slice(1);
     try {
       const body = replaced.get(path) ?? (await readFile(new URL(path, DIST)));
-      response.writeHead(200, { "content-type": TYPES[path.split(".").pop()] }).end(body);
+      response.writeHead(200, { "content-type": TYPES[path.split(".").pop()], ...(await policyFor(path)) }).end(body);
     } catch {
       response.writeHead(404).end();
     }
@@ -205,12 +227,13 @@ async function describe(contexts) {
 }
 
 /**
- * Startet mit leerem Browserspeicher. Unerwartete Fehler lassen den Test scheitern.
+ * Startet mit leerem Browserspeicher. Unerwartete Fehler lassen den Test scheitern, auch
+ * wenn der Browser etwas blockiert. Mit `mayBlock` darf er das.
  * `anotherBrowser` liefert einen zweiten Browser mit eigenem Speicher.
  * `full` nimmt den ganzen Chromium statt des schlanken, denn nur der kann
  * Benachrichtigungen.
  */
-export function scenario(name, run, { serve = serveFiles, full = false, ...options } = {}) {
+export function scenario(name, run, { serve = serveFiles, full = false, mayBlock = false, ...options } = {}) {
   test(name, { timeout: LIMIT }, async () => {
     const program = full ? (fullBrowser ??= await chromium.launch({ args, channel: "chromium" })) : browser;
     const server = await serve();
@@ -221,6 +244,9 @@ export function scenario(name, run, { serve = serveFiles, full = false, ...optio
       contexts.push(context);
       context.setDefaultTimeout(8000);
       context.on("weberror", (error) => crashes.push(String(error.error())));
+      context.on("console", (message) => {
+        if (!mayBlock && message.text().includes("Content Security Policy")) crashes.push(message.text());
+      });
       const open = async (hash = "") => {
         const page = await context.newPage();
         await page.goto(server.url + hash);
@@ -243,6 +269,11 @@ export function scenario(name, run, { serve = serveFiles, full = false, ...optio
 }
 
 export const button = (page, name) => page.getByRole("button", { name, exact: true });
+/** Öffnet die Auswahl für eine neue Fassung. Danach nimmt `setFiles` die Datei an. */
+export async function openVersionChoice(page, name) {
+  const [choice] = await Promise.all([page.waitForEvent("filechooser"), button(page, `Neue Fassung: ${name}`).click()]);
+  return choice;
+}
 export const heading = (page, name) => page.getByRole("heading", { level: 1, name, exact: true });
 
 export async function createProject(page, { name, location = "", first = "2027-01-14", last = "2027-01-18" }) {
@@ -350,7 +381,7 @@ export const grant = (page, name, permission, enabled = true) =>
   );
 
 /** Damit sieht ein Konto alles, was für es bestimmt ist, und ändert nichts. */
-export const READING = ["read_projects", "read_files", "download_files", "read_material", "read_wiki", "read_chat", "read_direct"];
+export const READING = ["read_projects", "read_files", "download_files", "read_material", "read_wiki", "read_chat", "read_direct", "read_gdtf", "read_plugins"];
 
 /** Legt über die Schnittstelle ein weiteres Konto mit diesen Rechten an. */
 export async function createAccount(page, name, permissions = READING) {

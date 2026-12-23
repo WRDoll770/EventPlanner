@@ -95,15 +95,19 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /f/<Geheimnis>` | | alle mit dem Link | zeigt die Datei oder den Ordner |
 | `POST /f/<Geheimnis>` | Formular mit `password` | alle mit dem Link | prüft das Passwort und setzt dafür ein Cookie |
 | `GET /f/<Geheimnis>/<Kennung>` | auf Wunsch `?show=true`, `Range` und `If-Range` | alle mit dem Link | lädt eine Datei oder öffnet einen Ordner darin. Mit `show` [zeigt](#vorschau) der Browser die Datei |
-| `POST /api/files/upload` | `hash`, `size` | „Projekte schreiben“ oder ein Recht, Dateien oder Nachrichten zu schreiben, Admins immer | beginnt das [Hochladen](#dateien-hoch--und-herunterladen) oder sagt, wo es weitergeht |
-| `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | „Projekte schreiben“ oder ein Recht, Dateien oder Nachrichten zu schreiben, Admins immer | lädt den nächsten Teil hoch |
+| `POST /api/files/upload` | `hash`, `size` | „Projekte schreiben“ oder ein Recht, Dateien, Nachrichten, Plugins oder die GDTF-Ablage zu schreiben, Admins immer | beginnt das [Hochladen](#dateien-hoch--und-herunterladen) oder sagt, wo es weitergeht |
+| `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | „Projekte schreiben“ oder ein Recht, Dateien, Nachrichten, Plugins oder die GDTF-Ablage zu schreiben, Admins immer | lädt den nächsten Teil hoch |
 | `GET /api/files/content` | `?project=…&entry=…`, auf Wunsch `&show=true` | wer die Datei sieht und „Dateien herunterladen“ hat | lädt die geltende Fassung herunter, auch in Teilen. Mit `version` ist es [eine bestimmte](#dateien-hoch--und-herunterladen). Mit `show` genügt es bei Bildern, Videos, Tonaufnahmen, PDF und Texten, die Datei zu sehen |
 | `GET /api/chat/content` | `?message=…&attachment=…`, auf Wunsch `&show=true` | wer die Nachricht lesen darf und „Dateien herunterladen“ hat | lädt eine Datei aus dem Chat, gezählt ab 0. Mit `show` genügt es bei Bildern, Videos und Tonaufnahmen, die Nachricht lesen zu dürfen |
 | `GET /api/models/content` | `?project=…&hash=…` | „Projekte lesen“ in diesem Projekt | lädt das [3D-Modell](#dateien-hoch--und-herunterladen) eines Projekts, auch in Teilen |
+| `GET /api/gdtf/content` | `?file=…` | wer „GDTF-Ablage lesen“ und „Dateien herunterladen“ hat | lädt eine Datei der [GDTF-Ablage](ARCHITEKTUR.md#gdtf-ablage) herunter, auch in Teilen |
+| `GET /api/plugins/content` | `?plugin=…&version=…`, auf Wunsch `&file=…` | wer „Plugins lesen“ und „Dateien herunterladen“ hat | lädt alle Dateien einer Version eines [Plugins](ARCHITEKTUR.md#plugin-share) als ZIP-Archiv herunter. Mit `file` ist es eine einzelne, gezählt ab 0, auch in Teilen. `version` ist die Kennung der Änderung, aus der die Version stammt |
+| `GET /api/plugins/image` | `?plugin=…&image=…` | wer „Plugins lesen“ hat | zeigt ein Bild von der Seite des Plugins. `image` ist seine Prüfsumme |
 | `PUT /api/chat/state` | auf Wunsch `known` und `state` mit `read` und `muted` | Angemeldete, nur für sich selbst | gleicht zwischen den eigenen Geräten ab, was gelesen und was stumm ist. Mit `state` ergänzt das Gerät eigene Angaben, `known` ist die Version, die es schon hat |
 | `GET /api/push` | | Angemeldete | zeigt für den eigenen Browser, ob [Benachrichtigungen bei geschlossener Website](#benachrichtigungen-bei-geschlossener-website) erlaubt (`allowed`) und eingetragen (`endpoint`) sind, dazu den öffentlichen Schlüssel (`key`) |
 | `PUT /api/push` | `endpoint` | Angemeldete | trägt den eigenen Browser mit seiner Adresse beim Push-Dienst ein |
 | `DELETE /api/push` | | Angemeldete | trägt den eigenen Browser wieder aus |
+| `POST /api/push/test` | | Angemeldete | weckt zum Test den eigenen Browser und nennt die Antwort des Push-Dienstes (`answer`): `accepted`, `refused` mit `status` und `reason` oder `unreachable` |
 | `PUT /api/push/allowed` | `allowed` | Admin | erlaubt es für den ganzen Server oder beendet es für alle |
 | `GET /api/backups` | | Admin | zeigt, ob es gute [Backups](backup.md) gibt und woran das letzte gescheitert ist |
 | `GET /api/backups/drive` | | Admin | zeigt, wie es um [Google Drive](backup.md#in-google-drive) steht. Das Client-Secret steht nie in der Antwort |
@@ -138,6 +142,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 - Passwörter haben 12 bis 256 Zeichen. Bei Namen zählt die Groß- und Kleinschreibung nicht.
 - Nach 5 Fehlversuchen wartet ein Name 5 Sekunden, danach immer länger, höchstens 60. Der Server antwortet dann mit `429`. Wer schon angemeldet ist, merkt davon nichts.
 - Mit einem lokalen Konto bleibt ein Gerät angemeldet, bis es sich 14 Tage lang nicht gemeldet hat.
+- Die Website führt nur ihre eigenen Skripte aus und lädt nichts von fremden Adressen nach (`Content-Security-Policy`, siehe `crates/ep-web-policy`). Verbinden darf sie sich außer mit ihrem Server nur verschlüsselt, weil sie beim Ausfall zum zweiten Hauptserver wechselt. Ein Proxy davor darf diese Angabe nicht ändern und keine Skripte in die Seite einfügen. Safari versteht sie ab Version 16.
 - Das Cookie überträgt der Browser nur verschlüsselt oder an `localhost`. Von anderen Geräten aus geht die Anmeldung im Browser deshalb nur über HTTPS.
 - Keine Adresse macht ein Konto zum Admin.
 - Solange Server 2 für Server 1 [einspringt](ZWEITER-SERVER.md#weiterleiten-und-einspringen), geht dort alles, was nur liest, dazu Anmelden, Abmelden, Abgleichen und Sperren. Der Rest antwortet mit `503`.
@@ -157,6 +162,7 @@ Wer es auf der Seite „Chat“ einschaltet, erfährt auch bei geschlossener Web
 - Die Anfrage hat keinen Inhalt. Der Dienst erfährt, wann er welches Gerät wecken soll und von welchem Server das kommt, aber weder Text noch Namen noch Projekt. Auf dem Gerät steht „Neue Nachricht“.
 - Der Server wartet drei Sekunden. Was die Person bis dahin auf einem anderen Gerät gelesen hat, löst nichts aus, genauso wenig ein stummer Chat oder einer, den die Person nicht lesen darf.
 - Es endet mit der Anmeldung: nach dem Abmelden, Sperren oder Löschen des Kontos und wenn die Person den Event Planner 14 Tage lang nicht geöffnet hat. Kennt der Dienst ein Gerät nicht mehr, löscht der Server es.
+- Kommt nichts an, hilft „Testnachricht schicken“ auf der Seite „Chat“. Der Server weckt damit nur das Gerät, das für diese Anmeldung eingetragen ist, höchstens alle fünf Sekunden. Die Seite zeigt, ob der Dienst angenommen oder abgelehnt hat, ob er nicht erreichbar war und ob die Testnachricht angekommen ist. Den Grund einer Ablehnung schreibt der Server auch ins Protokoll, ohne die Adresse des Geräts.
 - Ein Admin schaltet es auf der Seite „Chat“ für den ganzen Server ab. Danach muss es jede Person selbst wieder einschalten.
 - Der Server weist sich mit einem eigenen Schlüssel aus. Er entsteht beim ersten Gebrauch, ist geheim und liegt in der Datenbank, also auch in Backups und auf Server 2. Springt Server 2 ein, schickt er weiter.
 - Ohne Internet am Server oder am Gerät geht es nicht. Dann meldet sich nur die geöffnete Website.
@@ -178,7 +184,7 @@ Wer es auf der Seite „Chat“ einschaltet, erfährt auch bei geschlossener Web
 ]
 ```
 
-Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt 16 Rechte. Lesen und Schreiben sind überall getrennt, siehe [Rechte](ARCHITEKTUR.md#rechte):
+Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt 22 Rechte. Lesen und Schreiben sind überall getrennt, siehe [Rechte](ARCHITEKTUR.md#rechte):
 
 | `permission` | Recht |
 | --- | --- |
@@ -190,6 +196,10 @@ Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt 16 Rechte. 
 | `read_wiki`, `edit_wiki` | Wiki lesen, Wiki schreiben |
 | `read_chat`, `write_chat` | Projekt-Chat lesen, Projekt-Chat schreiben |
 | `read_direct`, `write_direct` | Direktnachrichten lesen, Direktnachrichten schreiben |
+| `read_gdtf`, `write_gdtf` | GDTF-Ablage lesen, GDTF-Ablage schreiben, also hochladen und wiederherstellen |
+| `delete_gdtf` | GDTF-Dateien löschen, auch eigene |
+| `read_plugins`, `write_plugins` | Plugins lesen, Plugins schreiben, also anlegen, ändern, Versionen hochladen und Gelöschtes zurückholen |
+| `delete_plugins` | Plugins und einzelne Versionen löschen, auch eigene |
 | `resolve_conflicts` | Konflikte entscheiden |
 | `share_temporarily` | Kurz teilen: Dateien als [Tempshare](ARCHITEKTUR.md#tempshare) weitergeben |
 
@@ -209,6 +219,7 @@ Die Seite „Zugriff“ in jedem Projekt nutzt diese Anfragen. Erlaubt sind sie 
 | Anfrage | Angaben | Wirkung |
 | --- | --- | --- |
 | `GET` | | zeigt Rollen und alle Konten mit Eintrag und geltenden Rechten |
+| `GET /log` | `?before=…` | zeigt, wer wann was daran geändert hat |
 | `POST /roles` | `name` | legt eine Rolle ohne Rechte an und liefert ihre Kennung (`id`) |
 | `PUT /roles/<Rolle>` | `name` | benennt sie um |
 | `DELETE /roles/<Rolle>` | | löscht sie, wenn niemand sie hat |
@@ -222,7 +233,8 @@ Die Seite „Zugriff“ in jedem Projekt nutzt diese Anfragen. Erlaubt sind sie 
 - **Ein Eintrag ersetzt die allgemeinen Rechte** in diesem Projekt. Die erste Änderung an einer Person ohne Eintrag übernimmt, was sie bis dahin durfte. Nimmt ein Admin ihr später ein allgemeines Recht, bleibt der Eintrag.
 - **Owner** wird, wer ein Projekt anlegt und „Projekte lesen“ hat. Projekte von vor diesem Update haben keinen, bis ein Admin jemanden ernennt. Am Zugriff der Konten ändert das Update nichts.
 - **Alles gilt sofort**, auch auf verbundenen Geräten. Wer ein Projekt nicht mehr lesen darf, verliert es beim nächsten Abgleich vom Gerät.
-- Änderungen stehen im Log des Servers, noch nicht im Protokoll auf der Website.
+- **Das Protokoll** nennt zu jeder Änderung an Ownern, Rollen und Einträgen, wer sie wann gemacht hat und was davor und danach galt. Auch das Anlegen eines Projekts und das Löschen eines Kontos stehen darin, wenn sich dadurch etwas am Zugriff ändert. Was der Server ablehnt oder was nichts bewirkt, steht nicht darin. Rollen und Personen behalten dort ihren Namen, auch wenn es sie nicht mehr gibt. Es beginnt mit dem Update, das es eingeführt hat.
+- `GET /log` liefert die neuesten 100 Einträge in `entries`. Ist `has_more` wahr, kommen ältere mit `?before=` und der kleinsten `number` der letzten Antwort. `account` ist `null`, wenn es um eine Rolle geht. `before` und `after` haben dann `name` und `permissions` und sind `null`, wenn es die Rolle da nicht gab. Bei einer Person haben sie `is_owner` und `entry`, bei `null` galten die allgemeinen Rechte. `changed_at` zählt Millisekunden seit 1970.
 
 ## Dateien hoch- und herunterladen
 
@@ -246,7 +258,7 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 
 | Status | Bedeutung |
 | --- | --- |
-| `403` | Es fehlt jedes Recht, Projekte, Dateien oder Nachrichten zu schreiben. Eins davon genügt zum Hochladen, auch nur in einem Projekt. |
+| `403` | Es fehlt jedes Recht, Projekte, Dateien, Nachrichten, Plugins oder die GDTF-Ablage zu schreiben. Eins davon genügt zum Hochladen, auch nur in einem Projekt. |
 | `409` | Der Teil passt nicht an diese Stelle, oder dieselbe Datei wird gerade schon übertragen. |
 | `413` | Die Datei oder der Teil ist zu groß. |
 | `422` | Der Teil oder die ganze Datei kam beschädigt an. Beim Teil genügt es, ihn noch einmal zu senden. |

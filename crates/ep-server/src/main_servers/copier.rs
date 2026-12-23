@@ -705,11 +705,14 @@ impl Transfer<'_> {
         entries: &[InterimEntry],
         accounts: Option<&InterimAccounts>,
     ) -> Result<(), LinkError> {
-        let Copier { store, oidc, .. } = self.copier;
+        let Copier {
+            store, files, oidc, ..
+        } = self.copier;
         // Wer nicht mehr Server 1 ist, darf nichts endgültig bestätigen.
         let term = final_term_for(store, self.key).await?;
         let term = term.ok_or(LinkError::Lost)?;
-        let (newest, revision) = take_back(store, oidc, self.key, term, entries, accounts).await?;
+        let (newest, revision) =
+            take_back(store, files, oidc, self.key, term, entries, accounts).await?;
         self.copier.returned.send_replace(());
         let answer = FirstMessage::InterimStored { newest, revision };
         self.sender.send(&answer).await?;

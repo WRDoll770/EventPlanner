@@ -39,7 +39,9 @@ use crate::{
 use oidc::{app_login, settings};
 use token::{SessionToken, hash_from_request, removal_cookie};
 
-pub use accounts::{Admin, owns_new_projects, people, read_id, read_permission};
+pub use accounts::{
+    Admin, LOG_PAGE, LogQuery, owns_new_projects, people, read_id, read_permission,
+};
 pub use app_password::CalendarLogin;
 pub use ep_share_relay::cookie_value;
 pub use oidc::{CopyError, OidcSettings, watch_oidc_logins};

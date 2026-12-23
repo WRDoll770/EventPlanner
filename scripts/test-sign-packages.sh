@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Prüft scripts/sign-packages.sh mit einem Schlüssel nur für diesen Test. Dass die App
-# die Unterschriften annimmt, prüft scripts/test-app-update.sh.
+# Prüft scripts/sign-packages.sh und scripts/check-signatures.sh mit einem Schlüssel nur
+# für diesen Test. Dass die App die Unterschriften annimmt, prüft
+# scripts/test-app-update.sh.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -42,6 +43,22 @@ linux-x86_64-deb event-planner_1a2b3c4.deb"
 jq -r '.packages[].signature' "$folder/update/updates.json" | while read -r signature; do
     base64 -d <<<"$signature" | grep -q 'version:0.1.0+5$' || fail "Der Stand ist nicht unterschrieben"
 done
+
+EP_UPDATE_KEY=$(cat "$folder/test.key.pub") ./check-signatures.sh "$folder/update"
+rejects() {
+    local key=$1 update=$2
+    if EP_UPDATE_KEY=$key ./check-signatures.sh "$update" >/dev/null 2>&1; then fail "Angenommen: $3"; fi
+}
+npx --yes @tauri-apps/cli@2.13.1 signer generate --ci -p "" -w "$folder/other.key" >/dev/null
+rejects "$(cat "$folder/other.key.pub")" "$folder/update" "ein anderer Schlüssel"
+rejects "" "$folder/update" "kein Schlüssel"
+rejects "kein Schlüssel" "$folder/update" "etwas, das kein Schlüssel ist"
+cp -r "$folder/update" "$folder/changed"
+echo mehr >>"$folder/changed/event-planner_1a2b3c4.deb"
+rejects "$(cat "$folder/test.key.pub")" "$folder/changed" "ein verändertes Paket"
+cp "$folder/update/event-planner_1a2b3c4.deb" "$folder/changed/"
+jq '.release = "0.1.0+6"' "$folder/update/updates.json" >"$folder/changed/updates.json"
+rejects "$(cat "$folder/test.key.pub")" "$folder/changed" "ein anderer Stand"
 
 refuses() {
     if ./sign-packages.sh "$@" >/dev/null 2>&1; then fail "Kein Fehler bei: $*"; fi

@@ -2,7 +2,7 @@ use super::*;
 
 /// Davor steht der feste Teil, danach die Nummer. So hat jede Nummer genau ein
 /// Feld. Der Name steht in gespeicherten Änderungen und darf sich nicht ändern.
-const VERSION: &str = "plugin.version.";
+pub(super) const VERSION: &str = "plugin.version.";
 
 /// Eine Nummer wie `1.2.0` oder `2.0-beta`.
 ///
@@ -239,10 +239,11 @@ impl PluginVersion {
     ///
     /// Zu jeder Nummer zählt nur, was zuerst da war. Was jemand später unter
     /// derselben Nummer schreibt, ändert deshalb nie die Dateien.
-    pub fn all(history: &History, plugin: Id) -> Vec<Self> {
+    pub fn all(view: &ConflictView<'_>, plugin: Id) -> Vec<Self> {
         let object = Plugin::object(plugin);
         let mut first: BTreeMap<Field, Self> = BTreeMap::new();
-        for version in history.object_changes(object).filter_map(Self::from_change) {
+        let changes = view.history().object_changes(object);
+        for version in changes.filter_map(Self::from_change) {
             let order = |version: &Self| (version.added, version.change);
             let field = version.details.number.field();
             let is_first = first.get(&field).is_none_or(|v| order(&version) < order(v));
@@ -250,13 +251,10 @@ impl PluginVersion {
                 first.insert(field, version);
             }
         }
-        let state = history.object_state(object);
+        let state = view.object(object);
         let is_deleted = |field: &Field| {
             let field = state.as_ref().and_then(|state| state.fields.get(field));
-            field.is_some_and(|field| {
-                let action = &field.current.action;
-                matches!(action, Action::Set { value, .. } if *value == Value::Empty)
-            })
+            field.is_some_and(|field| is_empty(field.current))
         };
         let mut versions: Vec<Self> = first
             .into_iter()
@@ -304,6 +302,11 @@ impl PluginVersion {
     pub fn restore(&self) -> Action {
         self.details.set()
     }
+}
+
+/// Leert die Änderung ihr Feld? Bei einer Version heißt das, sie ist gelöscht.
+pub(super) fn is_empty(change: &ChangeContent) -> bool {
+    matches!(&change.action, Action::Set { value, .. } if *value == Value::Empty)
 }
 
 /// Was an den Eingaben für eine Version nicht stimmt.
