@@ -1003,12 +1003,14 @@ async fn zoe_wants_a_film() {
     zoe.uplink().connect(true);
     zoe.until_online().await;
     assert_eq!(zoe.file_limit().await, None);
-    let film = readable(usize::try_from(LARGEST_BRIDGED_FILE).unwrap() + 1);
+    // Abspielen lässt der Hauptserver nur, was so beginnt wie ein Video.
+    let video = |size| [b"\x1a\x45\xdf\xa3", readable(size).as_slice()].concat();
+    let film = video(usize::try_from(LARGEST_BRIDGED_FILE).unwrap() + 1);
     let content = zoe.upload(&film).await.unwrap();
-    let file = zoe.enter_file(20, "Film.mov", content).await;
-    let song = readable(MIB);
-    let content = zoe.upload(&song).await.unwrap();
-    let small_song = zoe.enter_file(21, "Lied.mp3", content).await;
+    let file = zoe.enter_file(20, "Film.webm", content).await;
+    let trailer = video(MIB);
+    let content = zoe.upload(&trailer).await.unwrap();
+    let trailer_file = zoe.enter_file(21, "Trailer.webm", content).await;
     let beginning = (StatusCode::PARTIAL_CONTENT, film[..100].to_vec());
     assert_eq!(play(zoe, file).await, beginning);
     zoe.uplink().connect(false);
@@ -1021,8 +1023,8 @@ async fn zoe_wants_a_film() {
         let refused = (StatusCode::BAD_GATEWAY, Vec::new());
         assert_eq!(play(app, file).await, refused);
     }
-    let beginning = (StatusCode::PARTIAL_CONTENT, song[..100].to_vec());
-    assert_eq!(play(zoe, small_song).await, beginning);
+    let beginning = (StatusCode::PARTIAL_CONTENT, trailer[..100].to_vec());
+    assert_eq!(play(zoe, trailer_file).await, beginning);
     // Ohne die Erlaubnis geht auch keine kleine mehr.
     let small = b"klein".as_slice();
     zoe.upload(small).await.unwrap();
