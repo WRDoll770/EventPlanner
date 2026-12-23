@@ -114,6 +114,9 @@ scenario("Die Zustimmung gilt nur für den einen Link", async ({ anotherBrowser 
   await link.fill(LINK);
   await button(page, "Laden").click();
   await button(page, "Trotzdem laden").click();
+  // Die Seite springt selbst in dieses Feld. Käme das erst beim Ausfüllen des Links, landete
+  // er im Passwort.
+  await page.locator("#receive-password:focus").waitFor();
   await page.getByLabel("Passwort vom Absender").fill("Nebel");
   await link.fill(`${LINK}/0`);
   await button(page, "Laden").click();
