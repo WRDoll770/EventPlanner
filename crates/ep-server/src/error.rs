@@ -4,10 +4,10 @@ use axum::{
     response::{Html, IntoResponse, Response},
 };
 use ep_core::{
-    AccessDenied, AccountName, Denied, InvalidAccountName, MustWait, RangeNotSatisfiable,
-    RoleChangeError, SetupAlreadyCompleted, SharingDenied,
+    AccessDenied, AccountName, Denied, InvalidAccountName, InvalidRoleName, MustWait,
+    RangeNotSatisfiable, RoleChangeError, SetupAlreadyCompleted, SharingDenied,
 };
-use ep_store::{FileStoreError, NotChosen, StoreError};
+use ep_store::{FileStoreError, NotChosen, ProjectAccessError, StoreError};
 use ep_sync::{client::BadAddress, peer::PeerFault};
 use serde_json::json;
 use tracing::error;
@@ -26,6 +26,10 @@ pub enum ApiError {
     WrongSetupCode,
     SetupCompleted(SetupAlreadyCompleted),
     InvalidName(InvalidAccountName),
+    /// Der Name einer Rolle in einem Projekt.
+    RoleName(InvalidRoleName),
+    /// Am Zugriff auf ein Projekt ändert sich nichts.
+    ProjectAccess(ProjectAccessError),
     PasswordLength,
     AppPasswordLabel,
     UnknownAppPassword,
@@ -143,6 +147,7 @@ impl ApiError {
         match self {
             Self::BadBody(status) => *status,
             Self::InvalidName(_)
+            | Self::RoleName(_)
             | Self::PasswordLength
             | Self::SamePassword
             | Self::AppPasswordLabel
@@ -176,6 +181,15 @@ impl ApiError {
             | Self::UnknownLink
             | Self::NotLocalAccount
             | Self::UnknownAppPassword => StatusCode::NOT_FOUND,
+            Self::ProjectAccess(error) => match error {
+                ProjectAccessError::Denied(_) => StatusCode::FORBIDDEN,
+                ProjectAccessError::UnknownProject
+                | ProjectAccessError::UnknownAccount
+                | ProjectAccessError::UnknownRole => StatusCode::NOT_FOUND,
+                ProjectAccessError::RoleNameTaken | ProjectAccessError::RoleInUse(_) => {
+                    StatusCode::CONFLICT
+                }
+            },
             Self::SetupCompleted(_)
             | Self::NameTaken
             | Self::NoLocalPassword
@@ -239,6 +253,8 @@ impl ApiError {
             }
             Self::SetupCompleted(error) => return error.to_string(),
             Self::InvalidName(error) => return error.to_string(),
+            Self::RoleName(error) => return error.to_string(),
+            Self::ProjectAccess(error) => return error.to_string(),
             Self::PasswordLength => "Das Passwort muss 12 bis 256 Zeichen lang sein",
             Self::AppPasswordLabel => {
                 "Bitte gib an, wofür das App-Passwort ist, mit höchstens 64 Zeichen"
@@ -490,6 +506,15 @@ impl From<SharingDenied> for ApiError {
         match error {
             SharingDenied::NotVisible(_) => Self::UnknownFile,
             SharingDenied::Denied(denied) => Self::Denied(denied),
+        }
+    }
+}
+
+impl From<ProjectAccessError> for ApiError {
+    fn from(error: ProjectAccessError) -> Self {
+        match error {
+            ProjectAccessError::Denied(denied) => Self::Denied(denied),
+            error => Self::ProjectAccess(error),
         }
     }
 }

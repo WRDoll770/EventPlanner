@@ -61,6 +61,7 @@ fn pass(device: &SecretKey, valid_until: WallTime) -> DevicePass {
         name: AccountName::new("mia").unwrap(),
         is_admin: false,
         permissions: [Permission::EditProjects].into_iter().collect(),
+        in_projects: [].into(),
         issued_at: NOW,
         valid_until,
         temp_server: Some(TempServerPc {

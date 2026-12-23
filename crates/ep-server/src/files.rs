@@ -89,6 +89,7 @@ async fn list_shares(
     query: Result<Query<EntryQuery>, QueryRejection>,
 ) -> Result<Json<Shares>, ApiError> {
     let Query(EntryQuery { project, entry }) = query.map_err(|_| ApiError::BadQuery)?;
+    let person = state.store.person_within(person, project).await?;
     let tree = state.store.project_files(project).await?.tree;
     tree.check_person(person, entry)
         .map_err(|_| ApiError::UnknownFile)?;

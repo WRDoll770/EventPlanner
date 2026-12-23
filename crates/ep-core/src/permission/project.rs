@@ -151,6 +151,17 @@ impl ProjectAccess {
         is_owner: false,
         entry: None,
     };
+
+    /// Was jemand mit den allgemeinen Rechten `general` in dem Projekt darf.
+    pub const fn permissions(self, general: PermissionSet) -> PermissionSet {
+        match self {
+            Self { is_owner: true, .. } => PermissionSet::ALL_IN_PROJECT,
+            Self {
+                entry: Some(entry), ..
+            } => entry.in_project(),
+            Self { entry: None, .. } => general.in_project(),
+        }
+    }
 }
 
 impl Person {
@@ -160,15 +171,10 @@ impl Person {
     /// Server und der Adminstatus bleiben, wie sie sind.
     #[must_use]
     pub const fn within(self, access: ProjectAccess) -> Self {
-        let in_project = match access {
-            ProjectAccess { is_owner: true, .. } => PermissionSet::ALL_IN_PROJECT,
-            ProjectAccess {
-                entry: Some(entry), ..
-            } => entry.in_project(),
-            ProjectAccess { entry: None, .. } => return self,
-        };
         let mut person = self;
-        let elsewhere = person.account.permissions.0 & !Permission::IN_PROJECT_BITS;
+        let general = person.account.permissions;
+        let in_project = access.permissions(general);
+        let elsewhere = general.0 & !Permission::IN_PROJECT_BITS;
         person.account.permissions = PermissionSet(elsewhere | in_project.0);
         person
     }

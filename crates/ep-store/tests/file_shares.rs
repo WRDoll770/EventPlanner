@@ -83,7 +83,9 @@ async fn accept_from(store: &Store, author: Id, id: Id, actions: Vec<Action>) {
         };
         let sign = |_: &Accepted, _: &Signature, _: Place| Signature::from_bytes([2]);
         let entries = [(Entry::Change(content), Signature::from_bytes([1]))];
-        let outcomes = store.accept(&entries, Term::default(), &judge, &sign).await;
+        let outcomes = store
+            .accept(&entries, Term::default(), &judge, &|_| false, &sign)
+            .await;
         assert!(outcomes.unwrap()[0].is_ok());
     }
 }
@@ -297,14 +299,18 @@ async fn origin_of_content_follows_uploads_and_shares() {
     let store = with_files(&directory).await;
     let origin = async |account, content| store.content_origin(account, content).await.unwrap();
     assert_eq!(origin(KIM, content(1)).await, ContentOrigin::Own);
-    assert_eq!(origin(ALEX, content(1)).await, ContentOrigin::HiddenFile);
+    let hidden = ContentOrigin::HiddenFile {
+        is_visible_there: false,
+        is_under_general_rights: true,
+    };
+    assert_eq!(origin(ALEX, content(1)).await, hidden);
     assert_eq!(origin(ALEX, content(2)).await, ContentOrigin::Unknown);
 
     // Auch über einen Ordner, und danach wieder nicht mehr.
     share(&store, LIGHT, true).await;
     assert_eq!(origin(ALEX, content(1)).await, ContentOrigin::Own);
     share(&store, LIGHT, false).await;
-    assert_eq!(origin(ALEX, content(1)).await, ContentOrigin::HiddenFile);
+    assert_eq!(origin(ALEX, content(1)).await, hidden);
 
     let now = WallTime::from_unix_millis(5);
     for content in [content(1), content(2)] {

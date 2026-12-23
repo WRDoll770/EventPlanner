@@ -26,6 +26,7 @@ use crate::{
         self, Copier, Deputy, Gate, ListedWebsite, Receiving, answer_preflight, distribute,
         is_preflight, through_gate,
     },
+    project_access,
     push::{self, Push, PushServices},
     sync::{self, SyncState},
     temp_server,
@@ -121,6 +122,7 @@ pub fn endpoints() -> Vec<Endpoint> {
     endpoints.extend(main_servers::endpoints());
     endpoints.extend(files::endpoints());
     endpoints.extend(temp_server::endpoints());
+    endpoints.extend(project_access::endpoints());
     endpoints.push(backup::endpoint());
     endpoints.extend(backup::drive_endpoints());
     endpoints.push(version::endpoint());

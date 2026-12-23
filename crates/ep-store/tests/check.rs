@@ -9,8 +9,8 @@ use std::{
 use ep_core::{
     Accepted, Account, AccountName, Action, ChangeContent, ChatState, ChatTarget, Choice, Decision,
     Entry, FileContent, Id, Known, MainServer, Mutes, ObjectRef, Permission, PermissionSet, Person,
-    Place, PublicKey, ReadMarks, Scope, ServerList, Signature, SignedServerList, Term, Timestamp,
-    WallTime,
+    Place, Project, PublicKey, ReadMarks, RoleName, Scope, ServerList, Signature, SignedServerList,
+    Term, Timestamp, WallTime,
 };
 use ep_store::{
     AppPassword, LocalLogin, OidcLogin, OidcSettings, SavedOidcSettings, Store, StoreError,
@@ -174,6 +174,31 @@ const DAMAGE: &[(&str, &str, &str)] = &[
         "Spalte project",
     ),
     (
+        "project_owners",
+        "UPDATE project_owners SET project = x'01'",
+        "Spalte project",
+    ),
+    (
+        "project_roles",
+        "UPDATE project_roles SET name = ''",
+        "Spalte name",
+    ),
+    (
+        "project_role_permissions",
+        "UPDATE project_role_permissions SET permission = 99",
+        "Spalte permission",
+    ),
+    (
+        "project_members",
+        "UPDATE project_members SET project = x'01'",
+        "In project_member_permissions fehlt ein Eintrag aus project_members",
+    ),
+    (
+        "project_member_permissions",
+        "UPDATE project_member_permissions SET permission = 99",
+        "Spalte permission",
+    ),
+    (
         "copy_revision",
         "DELETE FROM copy_revision",
         "Datenbank meldet einen Fehler",
@@ -221,6 +246,37 @@ fn decision() -> Entry {
     })
 }
 
+fn project_change() -> Entry {
+    let Entry::Change(mut content) = change(4) else {
+        unreachable!()
+    };
+    content.object = Project::object(content.object.project);
+    Entry::Change(content)
+}
+
+async fn add_project_access(store: &Store) {
+    let setup = store.initial_setup().await.unwrap();
+    let kim = Person::from_local_login(Account::new(KIM, PermissionSet::EMPTY), &setup);
+    let (project, role) = (Id::from_u128(5), Id::from_u128(8));
+    let (read, edit) = (Permission::ReadProjects, Permission::EditProjects);
+    let name = RoleName::new("Licht").unwrap();
+    for changed in [
+        store.create_project_role(kim, project, role, &name).await,
+        store
+            .change_role_permission(kim, project, role, read, true)
+            .await,
+        store
+            .change_member_role(kim, project, ALEX, Some(role))
+            .await,
+        store
+            .change_member_permission(kim, project, ALEX, edit, Some(true))
+            .await,
+        store.change_project_owner(kim, project, ALEX, true).await,
+    ] {
+        assert_eq!(changed.unwrap(), Ok(()));
+    }
+}
+
 async fn accept(store: &Store, entries: &[Entry]) {
     let entries: Vec<_> = entries
         .iter()
@@ -236,7 +292,11 @@ async fn accept(store: &Store, entries: &[Entry]) {
     let sign = |_: &Accepted, _: &Signature, place: Place| {
         Signature::from_bytes(place.number.to_be_bytes())
     };
-    for outcome in store.accept(&entries, TERM, &judge, &sign).await.unwrap() {
+    for outcome in store
+        .accept(&entries, TERM, &judge, &|_| false, &sign)
+        .await
+        .unwrap()
+    {
         outcome.unwrap();
     }
 }
@@ -284,7 +344,8 @@ async fn healthy(path: &Path) {
 
     accept(&store, &[change(1), decision()]).await;
     store.start_over(Some(Id::from_u128(9))).await.unwrap();
-    accept(&store, &[change(3)]).await;
+    accept(&store, &[change(3), project_change()]).await;
+    add_project_access(&store).await;
 
     let settings = OidcSettings {
         issuer: "https://login.example.com".to_owned(),

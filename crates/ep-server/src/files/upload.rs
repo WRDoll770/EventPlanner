@@ -103,7 +103,7 @@ async fn begin(
     SignedIn { person, .. }: SignedIn,
     Body(BeginRequest { hash, size }): Body<BeginRequest>,
 ) -> Result<Json<Progress>, ApiError> {
-    check_permission(person)?;
+    check_permission(&state, person).await?;
     let transfer = Transfer::new(state, person, hash, size);
     // Zuerst, denn eine Prüfung endet erst, wenn der Inhalt als hochgeladen gilt.
     if let Some(checking) = transfer.find_check() {
@@ -138,7 +138,7 @@ async fn receive(
     query: Result<Query<PartQuery>, QueryRejection>,
     part: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Progress>, ApiError> {
-    check_permission(person)?;
+    check_permission(&state, person).await?;
     let Query(query) = query.map_err(|_| ApiError::BadQuery)?;
     let PartQuery {
         hash,
@@ -168,13 +168,19 @@ async fn receive(
     transfer.go_on(upload).await
 }
 
-/// Hochladen darf, wer Dateien oder Nachrichten schreiben darf. Ohne diese Prüfung
-/// könnte jedes Konto den Speicher füllen.
-fn check_permission(person: Person) -> Result<(), ApiError> {
-    let may = |permission| person.check(permission, Object::Upload);
-    may(Permission::WriteChat)
-        .or_else(|_| may(Permission::WriteDirect))
-        .or_else(|_| may(Permission::WriteFiles))?;
+/// Hochladen darf, wer irgendwo Dateien oder Nachrichten schreiben darf. Ohne diese
+/// Prüfung könnte jedes Konto den Speicher füllen. In welches Projekt der Inhalt
+/// gehört, steht erst im Eintrag, und den prüft der Abgleich.
+async fn check_permission(state: &AppState, person: Person) -> Result<(), ApiError> {
+    let accesses = state.store.project_accesses(person.account().id()).await?;
+    let writing = [
+        Permission::WriteChat,
+        Permission::WriteDirect,
+        Permission::WriteFiles,
+    ];
+    if writing.map(|one| accesses.has_anywhere(person, one)) == [false; 3] {
+        person.check(Permission::WriteFiles, Object::Upload)?;
+    }
     Ok(())
 }
 

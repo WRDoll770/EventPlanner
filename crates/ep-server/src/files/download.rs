@@ -75,6 +75,7 @@ async fn download(
         zone,
         show,
     }) = query.map_err(|_| ApiError::BadQuery)?;
+    let person = state.store.person_within(person, project).await?;
     if let Some(version) = version {
         let version = version.parse().map_err(|_| ApiError::BadQuery)?;
         let zone = match zone {
@@ -228,6 +229,10 @@ async fn download_attachment(
     let Query(query) = query.map_err(|_| ApiError::BadQuery)?;
     let message = state.store.chat_message(query.message).await?;
     let message = message.ok_or(ApiError::UnknownFile)?;
+    let person = match message.project() {
+        Some(project) => state.store.person_within(person, project).await?,
+        None => person,
+    };
     let found = message.attachments.get(query.attachment);
     let found = found.ok_or(ApiError::UnknownFile)?;
     message
