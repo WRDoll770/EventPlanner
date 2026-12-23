@@ -432,6 +432,7 @@ a.badge { min-height: 44px; padding: 10px 12px; }
 @media (max-width: 600px) {
   .row.deleted { flex-wrap: wrap; }
   .row.deleted .row-text { flex-basis: 100%; }
+  .row.deleted .row-actions { flex-flow: row wrap; }
 }
 
 /* Temporärer Server */
