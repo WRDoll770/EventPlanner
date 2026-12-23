@@ -112,7 +112,8 @@ Unverschlüsselt verbindet sich Server 1 nur mit dem eigenen Rechner.
 - Server 2 beantwortet bisher nur `/health` und die Verbindung von Server 1. Alles andere lehnt er mit `503` und der Adresse von Server 1 ab. Sonst überschriebe die nächste Übertragung, was dort jemand ändert.
 - Trennen lässt sich Server 2 noch nicht (#82).
 - Startwerte aus `EP_OIDC_…` überträgt Server 1 nicht. Sie gelten nur, solange niemand Einstellungen für Keycloak gespeichert hat. Trag sie bis dahin auf beiden Servern ein.
-- Dateien, die Server 1 aufräumt, bleiben auf Server 2 liegen.
+- Nicht mehr verwendete Dateien räumt jeder Server für sich auf. Auf Server 2 kann das einige Tage später sein.
+- Die [Grenzen für Dateien](server.md#einstellungen) müssen auf beiden Servern gleich sein. Ist Server 2 kleiner eingestellt, kommen große Dateien dort nicht an.
 - HTTPS endet wie bei den Geräten am Proxy vor Server 2. Zwischen Proxy und Server müssen die Daten auf demselben Rechner bleiben.
 
 ## Testen

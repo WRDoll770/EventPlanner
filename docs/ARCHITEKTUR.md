@@ -42,7 +42,7 @@ Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschie
 | Verschlüsselung | `rustls` |
 | Anmeldung | `openidconnect`, lokale Passwörter mit `argon2` |
 | Dateiablage nach Prüfsumme | `blake3` |
-| Backups | `tar`, verschlüsselt mit `age` |
+| Backups | `tar`, verschlüsselt mit `age`, auf Wunsch auch oder nur in Google Drive. Zeitzonen mit `jiff` |
 | Tests und Beweise | `proptest`, `kani`, `stateright` |
 
 Versionen bitte beim Einbauen prüfen.
@@ -142,7 +142,7 @@ Ein Tempshare gibt Dateien vom Originalgerät per QR-Code weiter. Der Server ist
 | Hier im Netz | Temporärer Server oder die eingetragene lokale Adresse des Hauptservers. Gibt es beides nicht, bietet die Desktop-App die Datei selbst an (E16). |
 | Über das Internet | Der Hauptserver, mit dem das Originalgerät verbunden ist |
 
-Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Der lokale Code enthält die aktuelle IP-Adresse und erneuert sich, wenn sie sich ändert.
+Geht ein Weg gerade nicht, steht dort der Grund statt des Codes. Der lokale Code enthält die aktuelle IP-Adresse und erneuert sich, wenn sie sich ändert. Beim Hauptserver ist es stattdessen die Adresse, die ein Admin einträgt, siehe [server.md](server.md#adresse-im-lokalen-netz).
 
 **Zugang:** Der Link enthält ein zufälliges Geheimnis mit mindestens 128 Bit, dazu auf Wunsch ein Passwort. Er öffnet nur diese Dateien und gibt am temporären Server sonst keinen Zugriff. Die Seite dahinter zeigt Name, Größe und Absender. Erst ein Klick startet den Download, damit Link-Vorschauen in Messengern nichts laden.
 

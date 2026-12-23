@@ -535,6 +535,7 @@ impl WithFiles {
                 hash: *hash.as_bytes(),
                 size: bytes.len() as u64,
             };
+            self.first.has_uploaded(ALEX, content).await;
             if hashes.is_empty() {
                 for action in FileNode::create_file(&name, None, content) {
                     device.change(case(number), action).await;

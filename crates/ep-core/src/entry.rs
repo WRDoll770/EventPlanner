@@ -8,9 +8,9 @@
 use std::{collections::BTreeSet, error::Error, fmt};
 
 use crate::{
-    ChangeContent, Decision, Decisions, Denied, History, Id, Object, ObjectRef, Permission, Person,
-    Rejected, Signature, Term, Timestamp, TimestampsExhausted, WallTime, chat::CHAT,
-    chat::check_chat_change, is_file_change, stock::STOCK, wiki::WIKI,
+    ChangeContent, Decision, Decisions, Denied, FileContent, History, Id, Object, ObjectRef,
+    Permission, Person, Rejected, Signature, Term, Timestamp, TimestampsExhausted, WallTime,
+    chat::CHAT, chat::check_chat_change, is_file_change, stock::STOCK, wiki::WIKI,
 };
 
 /// Was Geräte und Server austauschen.
@@ -111,8 +111,41 @@ pub struct Known<'a> {
     /// Gibt es das Konto nicht mehr, an das eine neue Direktnachricht geht? Zählt
     /// nur bei so einer Nachricht.
     pub is_recipient_deleted: bool,
+    /// Woher die Person den Inhalt hat, den [`FileContent::of_change`] nennt.
+    /// Zählt nur bei so einer Änderung.
+    pub content: ContentOrigin,
     /// Der größte Zeitstempel überhaupt.
     pub latest: Option<Timestamp>,
+}
+
+/// Was der Hauptserver über einen Inhalt weiß, den eine Person verwenden will.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ContentOrigin {
+    /// Die Person hat ihn nicht hochgeladen, und keine Datei verwendet ihn.
+    #[default]
+    Unknown,
+    /// Nur Dateien, die nicht für die Person freigegeben sind, verwenden ihn.
+    HiddenFile,
+    /// Die Person hat ihn selbst hochgeladen, oder eine Datei verwendet ihn, die
+    /// für sie freigegeben ist.
+    Own,
+}
+
+impl ContentOrigin {
+    /// Darf die Person den Inhalt für eine Datei verwenden?
+    ///
+    /// Sonst bekäme jeder, der eine Prüfsumme kennt, mit einer eigenen neuen
+    /// Datei Zugriff auf den Inhalt einer fremden. Beide Gründe für ein Nein
+    /// sehen von außen gleich aus.
+    pub fn allows(self, person: Person, file: Id) -> bool {
+        match self {
+            Self::Unknown => false,
+            Self::HiddenFile => person
+                .check(Permission::ViewAllFiles, Object::File(file))
+                .is_ok(),
+            Self::Own => true,
+        }
+    }
 }
 
 /// Prüft einen neuen Eintrag, der von `person` stammt.
@@ -182,6 +215,12 @@ pub fn judge(
     {
         // Sonst ließe sich zum Beispiel eine Aufgabe vor allen anderen verstecken.
         return Err(Refusal::DuplicateId.into());
+    }
+    if let Entry::Change(change) = &entry
+        && FileContent::of_change(change).is_some()
+        && !known.content.allows(person, change.object.object)
+    {
+        return Err(Refusal::ContentMissing.into());
     }
 
     let refers_to = match &entry {
@@ -257,6 +296,9 @@ pub enum Refusal {
     RecipientDeleted,
     /// Die Nachricht im Chat stammt von jemand anderem.
     ForeignMessage,
+    /// Die Person hat den Inhalt der Datei nicht hochgeladen und sieht ihn auch
+    /// nicht in einer anderen Datei.
+    ContentMissing,
 }
 
 impl fmt::Display for Refusal {
@@ -277,6 +319,9 @@ impl fmt::Display for Refusal {
                 f.write_str("Die Person hat kein Konto mehr und bekommt die Nachricht nicht")
             }
             Self::ForeignMessage => f.write_str("Diese Nachricht im Chat darfst du nicht löschen"),
+            Self::ContentMissing => f.write_str(
+                "Der Inhalt der Datei ist nicht hochgeladen. Bitte lade sie noch einmal hoch",
+            ),
         }
     }
 }

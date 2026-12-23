@@ -1,16 +1,17 @@
 use std::{error::Error, fmt, net::SocketAddr, path::PathBuf};
 
+use ep_store::FileLimits;
 use openidconnect::{IssuerUrl, RedirectUrl};
 use reqwest::Url;
 use tracing::level_filters::LevelFilter;
 
 use crate::{
     auth::OIDC_CALLBACK_PATH,
-    backup::{BackupKey, TimeOfDay},
+    backup::{BackupKey, DRIVE_CALLBACK_PATH, TimeOfDay},
 };
 
 const LISTEN: &str = "EP_LISTEN";
-const DATA_DIR: &str = "EP_DATA_DIR";
+pub const DATA_DIR: &str = "EP_DATA_DIR";
 const LOG: &str = "EP_LOG";
 const WEB_DIR: &str = "EP_WEB_DIR";
 const OIDC_ISSUER: &str = "EP_OIDC_ISSUER";
@@ -28,6 +29,11 @@ pub const BACKUP_KEY: &str = "EP_BACKUP_KEY";
 const BACKUP_TIME: &str = "EP_BACKUP_TIME";
 const BACKUP_KEEP_DAYS: &str = "EP_BACKUP_KEEP_DAYS";
 
+const FILE_SIZE_LIMIT: &str = "EP_FILE_SIZE_LIMIT_GB";
+const STORAGE_LIMIT: &str = "EP_STORAGE_LIMIT_GB";
+
+const DEFAULT_FILE_SIZE_LIMIT: &str = "10";
+const DEFAULT_STORAGE_LIMIT: &str = "100";
 const DEFAULT_BACKUP_TIME: &str = "02:00";
 const DEFAULT_BACKUP_KEEP_DAYS: &str = "14";
 
@@ -52,13 +58,15 @@ pub struct Config {
     pub oidc: Option<OidcConfig>,
     /// Fehlt, solange kein Schlüssel für Backups eingetragen ist.
     pub backup: Option<BackupConfig>,
+    /// Wie viel die Dateiablage aufnimmt.
+    pub files: FileLimits,
 }
 
 /// Einstellungen für automatische Backups.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackupConfig {
-    /// Hier landen die fertigen Backups.
-    pub dir: PathBuf,
+    /// Hier landen die fertigen Backups. Ohne Ordner bleiben sie nur in Google Drive.
+    pub dir: Option<PathBuf>,
     pub key: BackupKey,
     /// Uhrzeit des täglichen Backups in UTC.
     pub time: TimeOfDay,
@@ -90,6 +98,10 @@ impl Config {
             oidc: OidcConfig::read(&variable)?,
             web_dir: value(&variable, WEB_DIR).map(PathBuf::from),
             backup: BackupConfig::read(&variable)?,
+            files: FileLimits {
+                max_file: read_gigabytes(&variable, FILE_SIZE_LIMIT, DEFAULT_FILE_SIZE_LIMIT)?,
+                max_total: read_gigabytes(&variable, STORAGE_LIMIT, DEFAULT_STORAGE_LIMIT)?,
+            },
             listen: listen_address(variable)?,
             data_dir: data_dir.into(),
             log,
@@ -97,7 +109,30 @@ impl Config {
     }
 }
 
+/// Liefert die Größe in Bytes.
+fn read_gigabytes(
+    variable: impl Fn(&str) -> Option<String>,
+    name: &'static str,
+    default: &str,
+) -> Result<u64, ConfigError> {
+    let text = value(variable, name).unwrap_or_else(|| default.to_owned());
+    text.parse::<u64>()
+        .ok()
+        .filter(|gigabytes| *gigabytes > 0)
+        .and_then(|gigabytes| gigabytes.checked_mul(1_000_000_000))
+        .ok_or(ConfigError::Invalid {
+            name,
+            value: text,
+            expected: "eine ganze Zahl von Gigabyte ab 1",
+        })
+}
+
 impl BackupConfig {
+    /// Ohne eigenen Ordner bleiben Backups nur in Google Drive.
+    pub fn is_drive_only(&self) -> bool {
+        self.dir.is_none()
+    }
+
     /// Der Schlüssel schaltet Backups ein.
     fn read(variable: impl Fn(&str) -> Option<String>) -> Result<Option<Self>, ConfigError> {
         let Some(key) = value(&variable, BACKUP_KEY) else {
@@ -105,7 +140,7 @@ impl BackupConfig {
         };
         // Der Wert ist geheim und darf in keiner Meldung stehen.
         let key = key.parse().map_err(|_| ConfigError::InvalidBackupKey)?;
-        let dir = value(&variable, BACKUP_DIR).ok_or(ConfigError::Missing(BACKUP_DIR))?;
+        let dir = value(&variable, BACKUP_DIR).map(PathBuf::from);
 
         let time = value(&variable, BACKUP_TIME).unwrap_or_else(|| DEFAULT_BACKUP_TIME.into());
         let time = time.parse().map_err(|_| ConfigError::Invalid {
@@ -126,7 +161,7 @@ impl BackupConfig {
             }
         };
         Ok(Some(Self {
-            dir: dir.into(),
+            dir,
             key,
             time,
             keep_days,
@@ -233,6 +268,14 @@ pub fn parse_redirect_url(text: &str) -> Option<RedirectUrl> {
         .map(RedirectUrl::from_url)
 }
 
+/// Ist das eine Adresse dieses Servers, an die Google den Browser zurückschicken
+/// kann?
+pub fn is_drive_redirect_url(text: &str) -> bool {
+    secure_url(text).is_some_and(|url| {
+        url.path() == DRIVE_CALLBACK_PATH && url.query().is_none() && url.fragment().is_none()
+    })
+}
+
 /// Verlangt HTTPS, außer auf dem eigenen Rechner. Wer unterwegs mitlesen und
 /// Antworten ändern kann, könnte sich sonst selbst zum Admin machen.
 fn secure_url(text: &str) -> Option<Url> {
@@ -310,6 +353,10 @@ mod tests {
             log: LevelFilter::INFO,
             oidc: None,
             backup: None,
+            files: FileLimits {
+                max_file: 10_000_000_000,
+                max_total: 100_000_000_000,
+            },
         };
         assert_eq!(read(&[(DATA_DIR, "/data")]), Ok(expected.clone()));
         assert_eq!(
@@ -328,12 +375,16 @@ mod tests {
             (LISTEN, "[::]:80"),
             (LOG, "debug"),
             (WEB_DIR, "dist"),
+            (FILE_SIZE_LIMIT, "2"),
+            (STORAGE_LIMIT, "500"),
         ])
         .unwrap();
         assert_eq!(config.web_dir, Some("dist".into()));
         assert_eq!(config.listen, "[::]:80".parse().unwrap());
         assert_eq!(config.log, LevelFilter::DEBUG);
         assert_eq!(config.data_dir, PathBuf::from("daten"));
+        assert_eq!(config.files.max_file, 2_000_000_000);
+        assert_eq!(config.files.max_total, 500_000_000_000);
     }
 
     #[test]
@@ -346,7 +397,7 @@ mod tests {
         let mut variables = base.to_vec();
         variables.push((BACKUP_KEY, &text));
         let expected = BackupConfig {
-            dir: "/backups".into(),
+            dir: Some("/backups".into()),
             key,
             time: "02:00".parse().unwrap(),
             keep_days: 14,
@@ -361,10 +412,12 @@ mod tests {
         };
         assert_eq!(read(&variables).unwrap().backup, Some(expected));
 
-        assert_eq!(
-            read(&[(DATA_DIR, "/data"), (BACKUP_KEY, &text)]),
-            Err(ConfigError::Missing(BACKUP_DIR))
-        );
+        // So reicht Compose eine leere Angabe weiter.
+        for empty in [None, Some((BACKUP_DIR, ""))] {
+            let mut variables = vec![(DATA_DIR, "/data"), (BACKUP_KEY, text.as_str())];
+            variables.extend(empty);
+            assert_eq!(read(&variables).unwrap().backup.unwrap().dir, None);
+        }
         for (name, value) in [
             (BACKUP_TIME, "24:00"),
             (BACKUP_KEEP_DAYS, "0"),
@@ -404,6 +457,10 @@ mod tests {
             (LISTEN, "localhost:8080"),
             (LISTEN, "0.0.0.0:99999"),
             (LOG, "laut"),
+            (FILE_SIZE_LIMIT, "0"),
+            (FILE_SIZE_LIMIT, "1,5"),
+            (STORAGE_LIMIT, "-1"),
+            (STORAGE_LIMIT, "99999999999999999"),
         ] {
             let error = read(&[(DATA_DIR, "/data"), (name, value)]).unwrap_err();
             let text = error.to_string();

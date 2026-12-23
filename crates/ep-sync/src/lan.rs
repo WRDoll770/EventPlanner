@@ -1,0 +1,201 @@
+//! Nachrichten zwischen Gerät und temporärem Server nach dem Beitritt.
+//!
+//! Beide Seiten kennen sich schon, siehe [`crate::join`]. Der PC bestätigt nur
+//! vorläufig: Eigene Änderungen bleiben auf jedem Gerät im Postausgang, bis der
+//! Hauptserver sie bestätigt.
+
+use ep_core::Id;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Receipt, SignedEntry, Unreadable,
+    hex::IdText,
+    message::{to_json, wire},
+};
+
+/// Was das Gerät schickt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GuestMessage {
+    /// Nummer der letzten Bestätigung des Hauptservers, die das Gerät kennt. Kommt
+    /// genau einmal, als Erstes.
+    Known(u64),
+    /// Eigene Änderungen aus dem Postausgang.
+    Own(Vec<SignedEntry>),
+    /// Endgültige Bestätigungen, die dem PC fehlen, auch zu Einträgen anderer. Er
+    /// prüft daran die Unterschrift des Hauptservers.
+    Confirmed(Vec<Receipt>),
+    /// Lebenszeichen.
+    Ping,
+}
+
+/// Was der temporäre Server schickt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PcMessage {
+    /// Wie [`GuestMessage::Known`].
+    Known(u64),
+    /// Änderungen, die dem Gerät fehlen können. Geprüft hat sie der PC.
+    Changes(Vec<SignedEntry>),
+    /// Antwort auf [`GuestMessage::Own`], mit den Kennungen der Änderungen.
+    Answers(Vec<(Id, Taken)>),
+    Ping,
+}
+
+/// Was der PC mit einer Änderung getan hat. Endgültig ist nichts davon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Taken {
+    /// Dauerhaft gespeichert. Die anderen bekommen sie.
+    Saved,
+    /// Die Person darf laut Ausweis keine Projekte bearbeiten.
+    MissingPermission,
+    /// Das Projekt gibt es hier nicht, oder es geht um eine Datei.
+    NotShared,
+    /// Unter dieser Kennung ist schon etwas anderes gespeichert.
+    DuplicateId,
+    /// Von einer neueren Version.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum GuestText {
+    Known { number: u64 },
+    Own { entries: Vec<wire::SignedEntry> },
+    Confirmed { receipts: Vec<wire::Receipt> },
+    Ping,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum PcText {
+    Known { number: u64 },
+    Changes { entries: Vec<wire::SignedEntry> },
+    Answers { answers: Vec<AnswerText> },
+    Ping,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AnswerText {
+    change: IdText,
+    result: Taken,
+}
+
+impl GuestMessage {
+    pub fn to_json(&self) -> String {
+        to_json(&match self {
+            Self::Known(number) => GuestText::Known { number: *number },
+            Self::Own(entries) => GuestText::Own {
+                entries: entries.iter().map(Into::into).collect(),
+            },
+            Self::Confirmed(receipts) => GuestText::Confirmed {
+                receipts: receipts.iter().map(Into::into).collect(),
+            },
+            Self::Ping => GuestText::Ping,
+        })
+    }
+
+    pub fn from_json(text: &[u8]) -> Result<Self, Unreadable> {
+        Ok(match serde_json::from_slice(text).map_err(Unreadable)? {
+            GuestText::Known { number } => Self::Known(number),
+            GuestText::Own { entries } => Self::Own(entries.into_iter().map(Into::into).collect()),
+            GuestText::Confirmed { receipts } => {
+                Self::Confirmed(receipts.into_iter().map(Into::into).collect())
+            }
+            GuestText::Ping => Self::Ping,
+        })
+    }
+}
+
+impl PcMessage {
+    pub fn to_json(&self) -> String {
+        to_json(&match self {
+            Self::Known(number) => PcText::Known { number: *number },
+            Self::Changes(entries) => PcText::Changes {
+                entries: entries.iter().map(Into::into).collect(),
+            },
+            Self::Answers(answers) => PcText::Answers {
+                answers: answers
+                    .iter()
+                    .map(|(change, result)| AnswerText {
+                        change: IdText(*change),
+                        result: *result,
+                    })
+                    .collect(),
+            },
+            Self::Ping => PcText::Ping,
+        })
+    }
+
+    pub fn from_json(text: &[u8]) -> Result<Self, Unreadable> {
+        Ok(match serde_json::from_slice(text).map_err(Unreadable)? {
+            PcText::Known { number } => Self::Known(number),
+            PcText::Changes { entries } => {
+                Self::Changes(entries.into_iter().map(Into::into).collect())
+            }
+            PcText::Answers { answers } => Self::Answers(
+                answers
+                    .into_iter()
+                    .map(|answer| (answer.change.0, answer.result))
+                    .collect(),
+            ),
+            PcText::Ping => Self::Ping,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn form_of_the_messages_does_not_change() {
+        let id = "0000000000000000000000000000000a";
+        for (message, json) in [
+            (
+                GuestMessage::Known(7),
+                r#"{"type":"known","number":7}"#.to_owned(),
+            ),
+            (
+                GuestMessage::Own(vec![]),
+                r#"{"type":"own","entries":[]}"#.to_owned(),
+            ),
+            (
+                GuestMessage::Confirmed(vec![]),
+                r#"{"type":"confirmed","receipts":[]}"#.to_owned(),
+            ),
+            (GuestMessage::Ping, r#"{"type":"ping"}"#.to_owned()),
+        ] {
+            assert_eq!(message.to_json(), json);
+            assert_eq!(GuestMessage::from_json(json.as_bytes()).unwrap(), message);
+        }
+        let answer = |result| PcMessage::Answers(vec![(Id::from_u128(10), result)]);
+        let answer_json = |result| {
+            format!(r#"{{"type":"answers","answers":[{{"change":"{id}","result":"{result}"}}]}}"#)
+        };
+        for (message, json) in [
+            (
+                PcMessage::Known(7),
+                r#"{"type":"known","number":7}"#.to_owned(),
+            ),
+            (
+                PcMessage::Changes(vec![]),
+                r#"{"type":"changes","entries":[]}"#.to_owned(),
+            ),
+            (answer(Taken::Saved), answer_json("saved")),
+            (
+                answer(Taken::MissingPermission),
+                answer_json("missing_permission"),
+            ),
+            (answer(Taken::NotShared), answer_json("not_shared")),
+            (answer(Taken::DuplicateId), answer_json("duplicate_id")),
+            (PcMessage::Ping, r#"{"type":"ping"}"#.to_owned()),
+        ] {
+            assert_eq!(message.to_json(), json);
+            assert_eq!(PcMessage::from_json(json.as_bytes()).unwrap(), message);
+        }
+        let newer = answer_json("come_back_later");
+        let newer = PcMessage::from_json(newer.as_bytes()).unwrap();
+        assert_eq!(newer, answer(Taken::Unknown));
+    }
+}

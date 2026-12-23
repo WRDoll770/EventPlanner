@@ -16,11 +16,8 @@ use axum::{
     body::{Body, Bytes},
     extract::{Path, State},
     http::{
-        HeaderMap, HeaderName, HeaderValue, Method, StatusCode,
-        header::{
-            ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE,
-            CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, IF_RANGE, RANGE, X_CONTENT_TYPE_OPTIONS,
-        },
+        HeaderMap, HeaderValue, Method, StatusCode,
+        header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE, RANGE},
     },
     response::{IntoResponse, Response},
 };
@@ -33,7 +30,7 @@ use super::{
     page::{self, access_from},
     relay::{NotAvailable, Part, Pending, Slot},
 };
-use crate::server::AppState;
+use crate::{attachment, server::AppState};
 
 /// So lange darf das Gerät vor dem Beginn brauchen, um die Datei zu öffnen.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
@@ -43,9 +40,6 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// In so großen Teilen bekommt der Empfänger ein Stück. Kleiner als der Puffer von
 /// HTTP, damit dort nie viel wartet.
 const PIECE: usize = 64 * 1024;
-
-/// nginx speichert große Antworten sonst auf der Festplatte zwischen.
-const X_ACCEL_BUFFERING: HeaderName = HeaderName::from_static("x-accel-buffering");
 
 pub async fn download(
     State(state): State<AppState>,
@@ -126,23 +120,11 @@ impl Started {
         } = self;
         let range = download.range();
         let length = range.end() - range.start();
-        let mut headers = HeaderMap::new();
+        let mut headers = attachment::headers(&name);
         let mut set = |name, value: String| {
             let value = HeaderValue::try_from(value).expect("besteht nur aus ASCII-Zeichen");
             headers.insert(name, value);
         };
-        // Der Browser soll die Datei immer speichern und nie anzeigen. Sonst liefe
-        // eine geteilte HTML-Seite unter der Adresse dieses Servers.
-        set(CONTENT_DISPOSITION, disposition(&name));
-        set(CONTENT_TYPE, "application/octet-stream".to_owned());
-        set(X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned());
-        set(
-            CONTENT_SECURITY_POLICY,
-            "sandbox; default-src 'none'; frame-ancestors 'none'".to_owned(),
-        );
-        // Auch kein Proxy darf die Datei behalten oder umpacken.
-        set(CACHE_CONTROL, "no-store, no-transform".to_owned());
-        set(X_ACCEL_BUFFERING, "no".to_owned());
         set(ETAG, etag(file));
         set(ACCEPT_RANGES, "bytes".to_owned());
         // Fehlt am Ende etwas, erkennt der Browser daran den Abbruch.
@@ -179,28 +161,6 @@ impl Started {
         };
         (status, headers, body).into_response()
     }
-}
-
-/// Der Name in zwei Formen: für alte Programme nur mit ASCII, dahinter der echte.
-fn disposition(name: &str) -> String {
-    let simple: String = name
-        .chars()
-        .map(|character| match character {
-            '"' | '\\' | '%' => '_',
-            ' '..='~' => character,
-            _ => '_',
-        })
-        .collect();
-    let mut exact = String::new();
-    for byte in name.bytes() {
-        match byte {
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' | b'_' => {
-                exact.push(byte.into());
-            }
-            _ => exact.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    format!("attachment; filename=\"{simple}\"; filename*=UTF-8''{exact}")
 }
 
 /// Holt die Stücke beim Gerät und reicht sie weiter.
@@ -332,20 +292,3 @@ impl fmt::Display for Incomplete {
 }
 
 impl Error for Incomplete {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_cannot_break_out_of_the_header() {
-        assert_eq!(
-            disposition("Plan.pdf"),
-            "attachment; filename=\"Plan.pdf\"; filename*=UTF-8''Plan.pdf"
-        );
-        assert_eq!(
-            disposition("a\"; b=ü%.html"),
-            "attachment; filename=\"a_; b=__.html\"; filename*=UTF-8''a%22%3B%20b%3D%C3%BC%25.html"
-        );
-    }
-}

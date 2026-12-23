@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    Account, Action, Answer, Change, Choice, ConflictView, Field, InitialSetup, PermissionSet,
-    Scope, Value,
+    Account, Action, Answer, Change, Choice, ConflictView, Field, FileName, FileNode, InitialSetup,
+    PermissionSet, Scope, Value,
 };
 
 const KIM: Id = Id::from_u128(0x10);
@@ -28,6 +28,7 @@ fn person(id: Id, permissions: &[Permission]) -> Person {
 struct Server {
     is_shared: bool,
     is_recipient_deleted: bool,
+    content: ContentOrigin,
     history: History,
     decisions: Decisions,
     may_resolve: BTreeSet<Id>,
@@ -44,6 +45,7 @@ impl Server {
         let known = Known {
             is_shared: self.is_shared,
             is_recipient_deleted: self.is_recipient_deleted,
+            content: self.content,
             history: &self.history,
             decisions: &self.decisions,
             may_resolve: &self.may_resolve,
@@ -280,6 +282,7 @@ fn returned_decision_counts_unless_someone_answered_again() {
         let known = Known {
             is_shared: server.is_shared,
             is_recipient_deleted: server.is_recipient_deleted,
+            content: server.content,
             history: &server.history,
             decisions: &server.decisions,
             may_resolve: &server.may_resolve,
@@ -401,4 +404,48 @@ fn nothing_else_turns_into_a_file() {
     };
     let refused = server.receive(kim, Entry::Change(hide), at(NOON));
     assert_eq!(refused, Err(Refusal::DuplicateId.into()));
+}
+
+#[test]
+fn file_content_must_be_uploaded_or_already_visible() {
+    let editor = person(KIM, &[Permission::EditProjects]);
+    let sees_all = person(KIM, &[Permission::EditProjects, Permission::ViewAllFiles]);
+    let name = FileName::new("Plan.pdf").unwrap();
+    let content = FileContent {
+        hash: [7; 32],
+        size: 3,
+    };
+    let mut set_content = change(1, KIM, NOON, "");
+    set_content.action = FileNode::create_file(&name, None, content).remove(0);
+    assert_eq!(FileContent::of_change(&set_content), Some(content));
+
+    let missing = Err(Refusal::ContentMissing.into());
+    for (origin, person, allowed) in [
+        (ContentOrigin::Unknown, editor, false),
+        (ContentOrigin::Unknown, sees_all, false),
+        (ContentOrigin::HiddenFile, editor, false),
+        (ContentOrigin::HiddenFile, sees_all, true),
+        (ContentOrigin::Own, editor, true),
+    ] {
+        // Für eine neue Datei und für eine neue Fassung gilt dasselbe.
+        for is_new in [true, false] {
+            let mut server = Server {
+                is_shared: true,
+                ..Server::default()
+            };
+            if !is_new {
+                let mut rename = change(2, KIM, NOON, "");
+                rename.action = FileNode::create_file(&name, None, content).remove(1);
+                let renamed = server.receive(person, Entry::Change(rename), at(NOON));
+                assert!(renamed.is_ok(), "ein Name braucht keinen Inhalt");
+            }
+            server.content = origin;
+            let result = server.receive(person, Entry::Change(set_content.clone()), at(NOON));
+            if allowed {
+                assert!(result.is_ok(), "{origin:?}");
+            } else {
+                assert_eq!(result, missing, "{origin:?}");
+            }
+        }
+    }
 }

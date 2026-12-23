@@ -5,8 +5,8 @@ use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
 use ep_core::{PassRejected, WallTime};
 use ep_sync::{
-    PublicKey, choose_version,
-    join::{Answer, Hello, VERSIONS},
+    PublicKey, choose_version, frame,
+    join::{Answer, Hello, MAX_MESSAGE, VERSIONS},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -17,7 +17,7 @@ use tokio::{
 };
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
 
-use crate::{Guest, GuestStream, Identity, JoinDesk, desk::Decision, frame, link};
+use crate::{Guest, GuestStream, Identity, JoinDesk, desk::Decision, link};
 
 /// So lange darf ein Gerät für Schlüssel und Ausweis brauchen.
 const GREETING_TIMEOUT: Duration = Duration::from_secs(5);
@@ -116,7 +116,7 @@ impl Door {
     ) -> io::Result<Option<Guest>> {
         let greeting = async {
             let (mut stream, key) = link::accept(&self.acceptor, stream).await?;
-            let hello = frame::read(&mut stream).await?;
+            let hello = frame::read(&mut stream, MAX_MESSAGE).await?;
             io::Result::Ok((stream, key, hello))
         };
         let (mut stream, key, hello) = timeout(GREETING_TIMEOUT, greeting).await??;
@@ -180,7 +180,11 @@ fn time_between(from: WallTime, to: WallTime) -> Duration {
 }
 
 async fn send(stream: &mut TlsStream<TcpStream>, answer: Answer) -> io::Result<()> {
-    timeout(SEND_TIMEOUT, frame::write(stream, &answer.to_json())).await?
+    timeout(
+        SEND_TIMEOUT,
+        frame::write(stream, &answer.to_json(), MAX_MESSAGE),
+    )
+    .await?
 }
 
 async fn refuse(mut stream: TlsStream<TcpStream>, answer: Answer) -> io::Result<Option<Guest>> {

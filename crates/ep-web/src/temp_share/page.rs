@@ -7,6 +7,7 @@ use leptos::prelude::*;
 use super::{
     card::{ShareCard, heading_id},
     form::ShareForm,
+    local_address::LocalAddressSection,
     use_sharing,
 };
 use crate::{
@@ -39,6 +40,11 @@ pub fn SharePage() -> impl IntoView {
     let obstacle = Memo::new(move |_| obstacle(session.connection.get(), session.may_share.get()));
     let waits_for = Memo::new(move |_| {
         waits_for(session.connection.get()).filter(|_| obstacle.get().is_none())
+    });
+    // Bricht die Verbindung kurz ab, bleiben angefangene Eingaben stehen.
+    let shows_settings = Memo::new(move |was_shown: Option<&bool>| {
+        session.is_admin.get()
+            && (session.connection.get() == Connection::Online || was_shown == Some(&true))
     });
     let is_interrupted =
         Memo::new(move |_| sharing.is_broken.get() && sharing.shares.read().needs_server());
@@ -93,6 +99,9 @@ pub fn SharePage() -> impl IntoView {
                 <ShareCard link now />
             </For>
         </ul>
+        <Show when=move || shows_settings.get()>
+            <LocalAddressSection />
+        </Show>
     }
 }
 

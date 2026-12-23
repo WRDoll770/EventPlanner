@@ -11,7 +11,9 @@ pub const FILES: &str = "files";
 const LOCK: &str = "lock";
 const VERSION: &str = "server-version";
 const BACKUP_TEMP: &str = "backup-temp";
+const BACKUP_OUTBOX: &str = "backup-outbox";
 const RESTORE_TEMP: &str = "restore-temp";
+const RESTORE_DOWNLOAD: &str = "restore-download";
 const RESTORE_UNFINISHED: &str = "restore-unfinished";
 const REPLACED_PREFIX: &str = "replaced-";
 
@@ -75,6 +77,17 @@ impl DataDir {
         self.path.join(BACKUP_TEMP)
     }
 
+    /// Hier wartet ein fertiges Backup auf Google Drive, wenn es keinen eigenen
+    /// Ordner für Backups gibt.
+    pub fn backup_outbox(&self) -> PathBuf {
+        self.path.join(BACKUP_OUTBOX)
+    }
+
+    /// Ein Backup, das aus Google Drive kommt, bis es eingespielt ist.
+    pub fn restore_download(&self) -> PathBuf {
+        self.path.join(RESTORE_DOWNLOAD)
+    }
+
     /// Hier entsteht eine Wiederherstellung. Die alten Daten gelten noch.
     pub fn restore_temp(&self) -> PathBuf {
         self.path.join(RESTORE_TEMP)
@@ -113,7 +126,15 @@ impl DataDir {
         for entry in fs::read_dir(&self.path)? {
             let name = entry?.file_name();
             let is_helper = name.to_str().is_some_and(|name| {
-                [LOCK, BACKUP_TEMP, RESTORE_TEMP, RESTORE_UNFINISHED].contains(&name)
+                [
+                    LOCK,
+                    BACKUP_TEMP,
+                    BACKUP_OUTBOX,
+                    RESTORE_TEMP,
+                    RESTORE_DOWNLOAD,
+                    RESTORE_UNFINISHED,
+                ]
+                .contains(&name)
                     || name.starts_with(REPLACED_PREFIX)
                     // Legt Linux auf eigenen Laufwerken an, nur für root lesbar.
                     || name == "lost+found"

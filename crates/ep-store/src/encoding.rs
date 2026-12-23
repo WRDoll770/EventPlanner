@@ -161,6 +161,7 @@ pub const fn refusal_code(refusal: Refusal) -> i64 {
         Refusal::InvalidMessage => 105,
         Refusal::RecipientDeleted => 108,
         Refusal::ForeignMessage => 106,
+        Refusal::ContentMissing => 107,
     }
 }
 
@@ -174,6 +175,7 @@ pub fn parse_refusal(code: i64) -> Option<Refusal> {
         105 => Some(Refusal::InvalidMessage),
         108 => Some(Refusal::RecipientDeleted),
         106 => Some(Refusal::ForeignMessage),
+        107 => Some(Refusal::ContentMissing),
         _ => parse_permission(code).map(Refusal::MissingPermission),
     }
 }

@@ -4,14 +4,15 @@ use axum::{
     response::{Html, IntoResponse, Response},
 };
 use ep_core::{
-    AccessDenied, AccountName, Denied, InvalidAccountName, MustWait, SetupAlreadyCompleted,
+    AccessDenied, AccountName, Denied, InvalidAccountName, MustWait, RangeNotSatisfiable,
+    SetupAlreadyCompleted,
 };
-use ep_store::{NotChosen, StoreError};
+use ep_store::{FileStoreError, NotChosen, StoreError};
 use ep_sync::{client::BadAddress, peer::PeerFault};
 use serde_json::json;
 use tracing::error;
 
-use crate::main_servers::LinkError;
+use crate::{files::MAX_PART, main_servers::LinkError};
 
 /// Warum eine Anfrage scheitert. Der Text geht an die Person vor dem Gerät.
 #[derive(Debug)]
@@ -33,6 +34,15 @@ pub enum ApiError {
     UnknownAccount,
     /// Nicht vorhanden oder nicht freigegeben. Beides antwortet gleich.
     UnknownFile,
+    /// Einen Ordner kann man nicht herunterladen.
+    IsFolder,
+    /// Die Datei gibt es, aber ihr Inhalt fehlt auf dem Server, zum Beispiel
+    /// nach dem Einspielen eines Backups.
+    ContentLost,
+    RangeNotSatisfiable,
+    PartTooLarge,
+    /// Etwas passt beim Hochladen nicht, oder die Dateiablage streikt.
+    File(FileStoreError),
     /// Passwort neu setzen und Sperren gehen nur bei lokalen Konten.
     NotLocalAccount,
     /// Nur nach dem richtigen Passwort.
@@ -81,9 +91,17 @@ pub enum ApiError {
     OidcNotTested,
     /// Die Probeanmeldung gehört nicht zu den aktuellen Einstellungen.
     OidcTrialOutdated,
+    /// Eine Angabe zu Google Drive ist unbrauchbar.
+    InvalidDriveSetting(&'static str),
+    /// Vorher fehlt noch ein anderer Schritt.
+    DriveNotReady(&'static str),
+    /// Das Verbinden mit Google hat nicht geklappt, mit dem Grund.
+    DriveNotConnected(String),
     /// Dieser Server ist Server 2. Mit der Adresse von Server 1.
     SecondServer(String),
     BadAddress(BadAddress),
+    /// Die Adresse für das lokale Netz geht so nicht, mit dem Grund.
+    InvalidLocalAddress(&'static str),
     /// Das Gerät hat nicht bewiesen, dass ihm sein Schlüssel gehört, oder dieser
     /// gehört schon zu einem anderen Konto.
     WrongDeviceKey,
@@ -109,6 +127,9 @@ impl ApiError {
             | Self::SamePassword
             | Self::AppPasswordLabel
             | Self::InvalidOidcSetting(_)
+            | Self::InvalidLocalAddress(_)
+            | Self::InvalidDriveSetting(_)
+            | Self::DriveNotConnected(_)
             | Self::OidcProviderUnusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::BadQuery | Self::OidcAttemptMissing | Self::OidcUnknownAddress => {
                 StatusCode::BAD_REQUEST
@@ -133,12 +154,31 @@ impl ApiError {
             Self::SetupCompleted(_)
             | Self::NameTaken
             | Self::NoLocalPassword
+            | Self::DriveNotReady(_)
             | Self::OidcNoDraft
             | Self::OidcNotTested
             | Self::OidcTrialOutdated => StatusCode::CONFLICT,
+            Self::IsFolder => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::RangeNotSatisfiable => StatusCode::RANGE_NOT_SATISFIABLE,
+            Self::PartTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::File(error) => match error {
+                FileStoreError::FileTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+                FileStoreError::LimitReached { .. } | FileStoreError::DiskFull(_) => {
+                    StatusCode::INSUFFICIENT_STORAGE
+                }
+                FileStoreError::UploadBusy
+                | FileStoreError::WrongOffset { .. }
+                | FileStoreError::Incomplete { .. } => StatusCode::CONFLICT,
+                FileStoreError::TooMuchData { .. }
+                | FileStoreError::DamagedPart
+                | FileStoreError::DamagedFile => StatusCode::UNPROCESSABLE_ENTITY,
+                FileStoreError::AlreadyOpen | FileStoreError::Io(_) => {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                }
+            },
             Self::MustWait(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::NeedsWebSocket => StatusCode::UPGRADE_REQUIRED,
-            Self::Busy | Self::OidcUnavailable | Self::SecondServer(_) => {
+            Self::Busy | Self::OidcUnavailable | Self::SecondServer(_) | Self::ContentLost => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
             Self::BadAddress(_) | Self::TempServerNotChosen(NotChosen::NoProjects) => {
@@ -174,6 +214,28 @@ impl ApiError {
             Self::NameTaken => "Diesen Namen gibt es schon",
             Self::UnknownAccount => "Dieses Konto gibt es nicht",
             Self::UnknownFile => return AccessDenied::NotShared.to_string(),
+            Self::IsFolder => "Ein Ordner lässt sich nicht herunterladen, nur die Dateien darin",
+            Self::ContentLost => {
+                "Der Inhalt dieser Datei fehlt gerade auf dem Server. Bitte gib einem Admin Bescheid"
+            }
+            Self::RangeNotSatisfiable => return RangeNotSatisfiable.to_string(),
+            Self::PartTooLarge => return format!("Ein Teil darf höchstens {MAX_PART} Bytes haben"),
+            Self::File(error) => match error {
+                FileStoreError::FileTooLarge { limit, .. } => {
+                    return format!(
+                        "Die Datei ist zu groß. Erlaubt sind höchstens {}",
+                        readable_size(*limit)
+                    );
+                }
+                FileStoreError::LimitReached { .. } | FileStoreError::DiskFull(_) => {
+                    "Auf dem Server ist kein Platz mehr für diese Datei. \
+                     Bitte gib einem Admin Bescheid"
+                }
+                FileStoreError::AlreadyOpen | FileStoreError::Io(_) => {
+                    "Auf dem Server ist ein Fehler aufgetreten"
+                }
+                error => return error.to_string(),
+            },
             Self::NotLocalAccount => "Dieses lokale Konto gibt es nicht",
             Self::AccountBlocked => "Dieses Konto ist gesperrt. Bitte wende dich an einen Admin",
             Self::WrongLogin => "Name oder Passwort ist falsch",
@@ -220,7 +282,12 @@ impl ApiError {
                 "Der Anmeldedienst lehnt diesen Server ab. Wahrscheinlich stimmt in den \
                  Einstellungen das Client-Secret nicht. Bitte gib dem lokalen Admin Bescheid"
             }
-            Self::InvalidOidcSetting(reason) | Self::OidcProviderUnusable(reason) => reason,
+            Self::InvalidOidcSetting(reason)
+            | Self::InvalidLocalAddress(reason)
+            | Self::OidcProviderUnusable(reason)
+            | Self::InvalidDriveSetting(reason)
+            | Self::DriveNotReady(reason) => reason,
+            Self::DriveNotConnected(reason) => return reason.clone(),
             Self::OidcNoDraft => "Es gibt keine neuen Einstellungen. Bitte speichere sie zuerst",
             Self::OidcNotTested => {
                 "Die neuen Einstellungen sind noch nicht getestet. \
@@ -275,6 +342,33 @@ impl IntoResponse for PageError {
             escape_html(&self.0.message())
         );
         (self.0.status(), Html(page)).into_response()
+    }
+}
+
+/// Zum Beispiel „10 GB“. Abgerundet, damit niemand eine zu große Datei versucht.
+fn readable_size(bytes: u64) -> String {
+    let (unit, name) = match bytes {
+        1_000_000_000.. => (1_000_000_000, "GB"),
+        1_000_000.. => (1_000_000, "MB"),
+        1000.. => (1000, "kB"),
+        _ => (1, "Bytes"),
+    };
+    format!("{} {name}", bytes / unit)
+}
+
+impl From<FileStoreError> for ApiError {
+    fn from(error: FileStoreError) -> Self {
+        // Hier müssen Admins etwas tun, deshalb gehört es ins Protokoll.
+        if matches!(
+            error,
+            FileStoreError::LimitReached { .. }
+                | FileStoreError::DiskFull(_)
+                | FileStoreError::AlreadyOpen
+                | FileStoreError::Io(_)
+        ) {
+            error!(error = &error as &dyn std::error::Error, "Dateiablage");
+        }
+        Self::File(error)
     }
 }
 

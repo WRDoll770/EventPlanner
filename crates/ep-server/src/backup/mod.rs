@@ -1,6 +1,7 @@
 //! Automatische Backups und ihre Wiederherstellung, siehe `docs/backup.md`.
 
 mod archive;
+mod drive;
 mod error;
 mod key;
 mod restore;
@@ -17,6 +18,11 @@ use std::{
 
 use tokio::task::spawn_blocking;
 
+pub(crate) use drive::{CALLBACK_PATH as DRIVE_CALLBACK_PATH, endpoints as drive_endpoints};
+pub use drive::{
+    Download, DriveError, GoogleApi, RemoteBackup, download, is_paused as drive_is_paused,
+    list_remote,
+};
 pub use error::BackupError;
 pub use key::{BackupKey, InvalidBackupKey};
 pub use restore::{Restored, restore};
@@ -24,6 +30,11 @@ pub use run::{Backups, Finished};
 pub use schedule::{InvalidTimeOfDay, TimeOfDay};
 pub use status::BackupStatus;
 pub(crate) use status::endpoint;
+
+/// Heißt so ein Backup des Event Planners?
+pub fn is_backup_name(name: &str) -> bool {
+    schedule::parse_file_name(name).is_some()
+}
 
 /// Alle fertigen Backups in `folder`, die ältesten zuerst. Andere Dateien
 /// bleiben unbeachtet.
