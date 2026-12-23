@@ -70,7 +70,7 @@ fn Requests(route: Signal<Route>) -> impl IntoView {
                 <div class="alert" role="alert">
                     <p>
                         {count(requests, "Gerät möchte", "Geräte möchten")}
-                        " über diesen PC weiterarbeiten."
+                        " auf diesen PC zugreifen."
                     </p>
                     <a class="button" href=Route::TempServer.to_string()>"Ansehen"</a>
                 </div>

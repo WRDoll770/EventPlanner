@@ -11,8 +11,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use ep_core::{
-    AttachmentPurpose, ByteRange, FileContent, FileNode, Id, NodeKind, Object, ObjectRef,
-    Permission, Person, SharingDenied,
+    AttachmentPurpose, ByteRange, FileContent, Id, NodeKind, Object, ObjectRef, Permission, Person,
+    SharingDenied,
 };
 use ep_store::{ContentHash, FileStoreError, StoredFile};
 use futures_util::StreamExt;
@@ -81,12 +81,12 @@ async fn download(
             object: entry,
         };
         let (content, name) = find_version(&state, person, file, version, &zone).await?;
-        return send_content(&state, content, &name, &headers).await;
+        return send_content(&state, content, attachment::headers(&name), &headers).await;
     }
     let mut files = state.store.project_files(project).await?;
     files.tree.check_download(person, entry).map_err(explain)?;
     let node = files.nodes.remove(&entry).ok_or(ApiError::UnknownFile)?;
-    send(&state, node, &headers).await
+    send(&state, node.kind, attachment::headers(&node.name), &headers).await
 }
 
 /// Sucht eine einzelne Fassung, auch von einer gelöschten Datei. Dazu kommt der
@@ -121,17 +121,19 @@ async fn find_version(
     Ok((version.content, name))
 }
 
-/// Schickt den Inhalt einer Datei. Den Zugriff prüft der Aufrufer.
+/// Schickt den Inhalt einer Datei mit den Kopfzeilen `answer`. Den Zugriff prüft der
+/// Aufrufer.
 pub async fn send(
     state: &AppState,
-    node: FileNode,
-    headers: &HeaderMap,
+    kind: NodeKind,
+    answer: HeaderMap,
+    request: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    let content = match node.kind {
+    let content = match kind {
         NodeKind::File(content) => content.ok_or(ApiError::ContentLost)?,
         NodeKind::Folder => return Err(ApiError::IsFolder),
     };
-    send_content(state, content, &node.name, headers).await
+    send_content(state, content, answer, request).await
 }
 
 /// Was jemand nicht sehen darf, gibt es für diese Person nicht.
@@ -165,23 +167,22 @@ async fn download_attachment(
     let Query(query) = query.map_err(|_| ApiError::BadQuery)?;
     let message = state.store.chat_message(query.message).await?;
     let message = message.ok_or(ApiError::UnknownFile)?;
-    let attachment = message.attachments.get(query.attachment);
-    let attachment = attachment.ok_or(ApiError::UnknownFile)?;
+    let found = message.attachments.get(query.attachment);
+    let found = found.ok_or(ApiError::UnknownFile)?;
     let purpose = if query.show {
         AttachmentPurpose::Show
     } else {
         AttachmentPurpose::Save
     };
     message
-        .check_attachment(person, attachment, purpose)
+        .check_attachment(person, found, purpose)
         .map_err(explain)?;
-    send_content(
-        &state,
-        attachment.content,
-        attachment.name.as_str(),
-        &headers,
-    )
-    .await
+    let name = found.name.as_str();
+    let answer = match purpose {
+        AttachmentPurpose::Show => attachment::headers_to_show(name),
+        AttachmentPurpose::Save => attachment::headers(name),
+    };
+    send_content(&state, found.content, answer, &headers).await
 }
 
 #[derive(Deserialize)]
@@ -207,14 +208,15 @@ async fn download_model(
     person.check(Permission::ReadProjects, Object::Project(project))?;
     let model = state.store.project_model(project, hash).await?;
     let model = model.ok_or(ApiError::UnknownFile)?;
-    send_content(&state, model.content, model.name.as_str(), &headers).await
+    let answer = attachment::headers(model.name.as_str());
+    send_content(&state, model.content, answer, &headers).await
 }
 
 async fn send_content(
     state: &AppState,
     content: FileContent,
-    name: &str,
-    headers: &HeaderMap,
+    answer: HeaderMap,
+    request: &HeaderMap,
 ) -> Result<Response, ApiError> {
     let hash = ContentHash::from_bytes(content.hash);
     let store = state.copier.files.clone();
@@ -222,13 +224,13 @@ async fn send_content(
         warn!(%hash, "Der Inhalt einer Datei fehlt in der Ablage");
         return Err(ApiError::ContentLost);
     };
-    respond(stored, content, name, headers).await
+    respond(stored, content, answer, request).await
 }
 
 async fn respond(
     stored: StoredFile,
     content: FileContent,
-    name: &str,
+    mut headers: HeaderMap,
     request: &HeaderMap,
 ) -> Result<Response, ApiError> {
     let size = stored.size();
@@ -250,7 +252,6 @@ async fn respond(
     };
 
     let length = range.end() - range.start();
-    let mut headers = attachment::headers(name);
     headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     headers.insert(ETAG, ascii(&etag));
     // Fehlt am Ende etwas, erkennt der Browser daran den Abbruch.

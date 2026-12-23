@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { assertFitsPhone, button, createAccount, grant, heading, nav, scenario, serveApp, serveBehindProxy, setUp, signIn, signOut } from "./browser.mjs";
+import { clip, photo } from "./media.mjs";
 
 const JSQR = createRequire(import.meta.url).resolve("jsqr");
 
@@ -97,6 +98,40 @@ scenario("Teilen, scannen, laden, beenden", async ({ open, server, anotherBrowse
   assert.equal(await status(link), 404);
   assert.equal(await status(`${link}/0`), 404);
 }, { serve: serveApp });
+
+scenario("Bilder, Videos und Text sind auf der Seite gleich zu sehen", async ({ open, server, anotherBrowser }) => {
+  const page = await open();
+  await setUp(page, server);
+  const list = { name: "Patch.csv", mimeType: "text/csv", buffer: Buffer.from("Gerät;Kanal\nFront 1;1\n") };
+  await share(page, [photo, clip, list, file("Show.zip", 100)]);
+  const link = await linkOn(page, "4 Dateien");
+
+  const guest = await (await anotherBrowser()).open(link.replace(server.url, ""));
+  await guest.waitForFunction(() => document.querySelector("img")?.naturalWidth === 320);
+  await guest.waitForFunction(() => document.querySelector("video")?.readyState >= 2);
+  await assertFitsPhone(guest);
+  await guest.evaluate(() => document.querySelector("video").play());
+  await guest.waitForFunction(() => document.querySelector("video").currentTime > 0.5);
+  assert.equal(await guest.getByRole("link", { name: "Ansehen" }).count(), 1);
+  // Für den Absender ist Ansehen noch kein Download.
+  assert.equal(await card(page, "4 Dateien").getByText("Fertig geladen.").count(), 0);
+
+  await guest.getByRole("link", { name: "Ansehen" }).click();
+  await guest.getByText("Gerät;Kanal").waitFor();
+  await guest.goBack();
+  await guest.getByRole("link", { name: "Bühne.png groß zeigen" }).click();
+  await guest.waitForFunction(() => document.images[0]?.naturalWidth === 320);
+  await guest.goBack();
+  assert.ok((await load(guest, 1)).content.equals(clip.buffer));
+  await card(page, "4 Dateien").getByText("Fertig geladen.").waitFor();
+
+  // Steht nur ein Text dort, ist er gleich zu lesen.
+  await button(page, "Weitere Dateien teilen").click();
+  await share(page, list);
+  await guest.goto(await linkOn(page, "Patch.csv"));
+  await guest.frameLocator("iframe").getByText("Gerät;Kanal").waitFor();
+  await assertFitsPhone(guest);
+}, { serve: serveApp, viewport: { width: 390, height: 844 } });
 
 scenario("Mehrere Dateien mit Passwort, auch leere, und der Code im Dunkeln", async ({ open, server, anotherBrowser }) => {
   const page = await open();

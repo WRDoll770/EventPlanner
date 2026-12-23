@@ -10,7 +10,7 @@ use std::{
 };
 
 use common::TestServer;
-use ep_app::{AppError, Backend};
+use ep_app::{AppError, Backend, WebFiles};
 use ep_json::ServerRequest;
 use ep_sync::temp_share::{
     DownloadResult, Link, Over, Share, ShareOverview, Status, TransferState,
@@ -85,7 +85,9 @@ struct App {
 impl App {
     async fn start(address: &str, code: &str) -> Self {
         let folder = TempDir::new().unwrap();
-        let backend = Backend::open(&folder.path().join("daten")).await.unwrap();
+        let backend = Backend::open(&folder.path().join("daten"), WebFiles::default())
+            .await
+            .unwrap();
         backend.connect(Some(address)).await.unwrap();
         let app = Self { backend, folder };
         let body = json!({ "code": code, "name": "Kim", "password": PASSWORD });
@@ -361,7 +363,7 @@ async fn an_ended_login_ends_the_sharing_with_a_reason() {
     let link = app.share(app.file("a.txt", b"Hallo"), None, HOUR).await;
     network.cut().await;
     // Ein neues Passwort auf einem anderen Gerät meldet diese App ab.
-    let other = Backend::open(&app.folder.path().join("anderes"))
+    let other = Backend::open(&app.folder.path().join("anderes"), WebFiles::default())
         .await
         .unwrap();
     other.connect(Some(&server.address)).await.unwrap();
