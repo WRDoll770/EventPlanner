@@ -2,7 +2,7 @@
 //!
 //! Er legt ohne Server ein Projekt an, schließt die App, startet sie neu und
 //! sucht das Projekt. Danach verbindet er sie mit einem Server auf diesem
-//! Rechner, übergibt das Projekt, teilt eine Datei auch mit geschlossenem Fenster,
+//! Rechner, übergibt das Projekt, sieht ein PDF an, teilt eine Datei auch mit geschlossenem Fenster,
 //! meldet sich ab und über einen nachgebauten Anmeldedienst wieder an. Den Browser
 //! ersetzt er dabei. Gefälschte und ältere Updates muss sie ablehnen. Außerdem prüft
 //! er, dass die Oberfläche sonst nichts darf. Aufruf siehe `README.md`. Die Daten
@@ -26,7 +26,7 @@ use drive::{evaluate, run_script};
 use ep_app::{System, Updates};
 use ep_sync::app_update::{AppPackage, AppUpdate};
 use ep_version::Version;
-use tauri::{Context, Manager, WebviewWindow};
+use tauri::{AppHandle, Context, Manager, WebviewWindow};
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
@@ -55,11 +55,12 @@ const FORGED_UPDATE: &str = "verändertes Update ablehnen";
 const RELABELED_UPDATE: &str = "altes Update mit neuer Nummer ablehnen";
 const OLD_UPDATE: &str = "älteres Update nicht anbieten";
 /// Lädt sich die Seite zwischendurch neu, geht es mit dem nächsten Skript weiter.
-const STEPS: [(&str, &[&str]); 10] = [
+const STEPS: [(&str, &[&str]); 11] = [
     ("anlegen", &[include_str!("create.js")]),
     ("wiederfinden", &[include_str!("find.js")]),
     ("verbinden", &[include_str!("connect.js")]),
     ("Dateien im Chat", &[include_str!("chat.js")]),
+    ("Datei ansehen", &[include_str!("view_file.js")]),
     (SHARE, &[include_str!("share.js")]),
     (FORGED_UPDATE, &[include_str!("bad_update.js")]),
     (RELABELED_UPDATE, &[include_str!("bad_update.js")]),
@@ -214,6 +215,7 @@ fn run_app(scripts: &'static [&'static str], shares: bool) -> ExitCode {
         .setup(move |app| {
             let window = app.get_webview_window("main").expect("Fenster");
             let app = app.handle().clone();
+            check_website(&app);
             let work = move |window: &WebviewWindow| {
                 drive(window, scripts)?;
                 if shares {
@@ -235,6 +237,32 @@ fn run_app(scripts: &'static [&'static str], shares: bool) -> ExitCode {
         .run(context())
         .expect("Start der App");
     ExitCode::SUCCESS
+}
+
+/// Als temporärer Server gibt die App ihre Oberfläche an Browser weiter.
+fn check_website(app: &AppHandle) {
+    let website = ep_app::website(app);
+    let text = |path: &str| {
+        let file = website.find(path).expect("Datei der Website");
+        (
+            String::from_utf8_lossy(&file.content).into_owned(),
+            file.media_type,
+        )
+    };
+    let (page, kind) = text("index.html");
+    // Dort trägt der temporäre Server ein, dass die Seite von ihm kommt.
+    assert!(
+        page.contains("<head>") && kind.starts_with("text/html"),
+        "{kind}: {page}"
+    );
+    // Ohne den richtigen Typ startet der Browser das Programm nicht.
+    for (end, kind) in [(".js", "javascript"), ("_bg.wasm", "application/wasm")] {
+        let mut parts = page.split(['"', '\'']);
+        let path = parts.find(|part| part.contains("ep-web") && part.ends_with(end));
+        let path = path.expect("Programm in der Startseite");
+        let found = text(path.trim_start_matches(['.', '/'])).1;
+        assert!(found.contains(kind), "{path}: {found}");
+    }
 }
 
 /// Schließt das Fenster wie die Person, lässt im Hintergrund weiter teilen und

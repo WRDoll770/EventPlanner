@@ -115,6 +115,7 @@ async fn run(
         oidc,
         Arc::clone(&copier),
         BackupStatus::not_configured().into(),
+        ep_server::PushServices::default(),
     );
     let router = match app_dir {
         Some(folder) => {
@@ -123,6 +124,7 @@ async fn run(
         }
         None => router,
     };
+    tokio::spawn(async move { copier.run().await });
     let forever = std::future::pending();
     tokio::spawn(serve(listener, router, forever, Duration::ZERO));
     (address, code)

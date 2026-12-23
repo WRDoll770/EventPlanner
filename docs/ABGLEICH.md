@@ -1,6 +1,6 @@
 # Abgleich zwischen Gerät und Hauptserver
 
-> **Stand:** Gebaut für einen Hauptserver, die Desktop-Apps (#19) und die Website (#21). Den zweiten Hauptserver beschreibt [ZWEITER-SERVER.md](ZWEITER-SERVER.md), der Wechsel dorthin kommt mit #81 und #83. Über den temporären Server läuft ein eigener, einfacherer Ablauf, siehe [TEMPORAERER-SERVER.md](TEMPORAERER-SERVER.md#abgleich-über-den-pc).
+> **Stand:** Gebaut für Desktop-Apps (#19) und Website (#21), mit einem oder zwei Hauptservern. Den zweiten und den Wechsel zwischen beiden beschreibt [ZWEITER-SERVER.md](ZWEITER-SERVER.md). Über den temporären Server läuft ein eigener, einfacherer Ablauf, siehe [TEMPORAERER-SERVER.md](TEMPORAERER-SERVER.md#abgleich-über-den-pc).
 
 Der Ablauf folgt den Regeln aus [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md).
 
@@ -16,9 +16,9 @@ Der Ablauf folgt den Regeln aus [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md).
 ## So nutzt ihn eine App
 
 1. `device_key(&store)` liefert den Schlüssel des Geräts. Dessen Kennung gehört als Gerät in jeden Zeitstempel.
-2. `SyncClient::start` mit den Adressen der Hauptserver und dem Cookie der Anmeldung aufrufen. Verbinden, Senden, Empfangen und Wiederverbinden laufen dann von selbst.
+2. `SyncClient::start` mit einer bekannten Adresse und dem Cookie der Anmeldung aufrufen. Verbinden, Senden, Empfangen, Wiederverbinden und der [Wechsel zu Server 2](ZWEITER-SERVER.md#wechsel-auf-den-geräten) laufen dann von selbst.
 3. Eigene Änderungen mit `Store::save` speichern, Entscheidungen mit `Store::save_decision`, danach `SyncClient::wake` aufrufen.
-4. `SyncClient::status` zeigt, ob das Gerät verbunden ist und warum nicht. Steigt dort `revision`, gibt es Neues: `Store::snapshot` und `Store::refused` neu laden.
+4. `SyncClient::status` zeigt, ob das Gerät verbunden ist, mit welchem Server und warum nicht. In `on_second` steht, was Server 2 schon vorläufig hat. Steigt dort `revision`, gibt es Neues: `Store::snapshot` und `Store::refused` neu laden.
 5. Abgelehntes aus `Store::refused` mit dem Grund anzeigen. Erst `Store::discard_refused` löscht es, auf Wunsch der Person.
 
 ## Unterschiede bei der Website
@@ -26,7 +26,7 @@ Der Ablauf folgt den Regeln aus [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md).
 - Der Abgleich beginnt nach dem Anmelden von selbst. Jeder offene Tab hat eine eigene Verbindung, alle teilen sich Datenbank und Schlüssel. Beim Speichern prüft jeder Tab in derselben Transaktion, was schon da ist. Deshalb kommt nichts doppelt an, und es entsteht keine Lücke.
 - Beim WebSocket verrät der Browser nicht, warum ein Server ablehnt, und zeigt die Lebenszeichen nicht. Die Seite fragt deshalb vor dem Verbinden und danach alle 30 Sekunden `GET /api/session`.
 - Der geheime Schlüssel liegt in der Datenbank des Browsers. Lesen kann ihn nur diese Website, aber auch jedes Skript, das in ihr läuft.
-- Von einem Hauptserver, der nur einspringt, zeigt die Website fremde Änderungen erst, wenn sie endgültig bestätigt sind. Eigene bleiben im Postausgang.
+- Die Website spricht auch mit dem Hauptserver, von dem sie nicht stammt. Die Server erlauben das nur Adressen aus der Serverliste. Wie sie ihre Anmeldung mitnimmt, steht in [ZWEITER-SERVER.md](ZWEITER-SERVER.md#wechsel-auf-den-geräten).
 - Bei derselben Gelegenheit holt sie mit `GET /api/people` die Namen aller Personen und wer gesperrt oder gelöscht ist und merkt sich das für die Zeit ohne Verbindung.
 
 ## Ablauf
@@ -48,7 +48,7 @@ Er speichert zuerst dauerhaft und bestätigt danach. Bricht die Verbindung dazwi
 
 ## Dateien nur für Leute mit Zugriff
 
-Name, Ordner, Größe und Prüfsumme einer Datei bekommt nur ein Gerät, dessen Person die Datei sehen darf: weil die Datei oder ein Ordner darüber für sie freigegeben ist, weil sie „Alle Dateien sehen“ hat oder weil sie Admin ist. Für Ordner gilt dasselbe. Eine Datei ist dabei immer ganz sichtbar oder gar nicht, mit allen früheren Fassungen. Welche Änderung zu einer Datei gehört, sagt `is_file_change` in `ep-core`, wer sie sieht `ProjectFiles::is_shared_with`.
+Name, Ordner, Größe und Prüfsumme einer Datei bekommt nur ein Gerät, dessen Person die Datei sehen darf. Dafür braucht sie „Dateien lesen“, und die Datei oder ein Ordner darüber muss für sie freigegeben sein. Mit „Alle Dateien lesen“ geht es auch ohne Freigabe, und Admins sehen alles. Für Ordner gilt dasselbe. Eine Datei ist dabei immer ganz sichtbar oder gar nicht, mit allen früheren Fassungen. Welche Änderung zu einer Datei gehört, sagt `is_file_change` in `ep-core`, wer sie sieht `ProjectFiles::is_shared_with`.
 
 1. An der Stelle jeder verborgenen Bestätigung schickt der Server einen Platzhalter: Nummer, Unterschrift der Bestätigung und Prüfsumme des Eintrags, alles vom Server unterschrieben. Die Nummern bleiben so ohne Lücke. Projekt und Datei nennt er nicht.
 2. Das Gerät merkt sich den Platz. Hat es den Eintrag schon, löscht es ihn.
@@ -61,6 +61,10 @@ Wer eine Datei oder einen Ordner anlegt, bekommt beim Bestätigen eine eigene Fr
 Server 2 bekommt immer alles, dazu die Freigaben mit der Kopie der Konten.
 
 Ein älteres Gerät nennt in `proof` keine Platzhalter. Muss der Server ihm etwas vorenthalten, beendet er die Verbindung mit der Bitte, die App zu aktualisieren. Ohne solche Dateien gleicht es ab wie bisher.
+
+## Bereiche nur für Leute mit Leserecht
+
+Genauso ist es mit Projekten, Material, Wiki, Projekt-Chat und Direktnachrichten. Fehlt der Person das Recht, einen Bereich zu lesen, bekommt ihr Gerät für alles darin nur Platzhalter, auch für die eigenen Einträge. Das Gerät löscht den eigenen Eintrag, sobald der Server ihn bestätigt hat. Schaltet ein Admin das Recht ein, kommt alles nach. Schaltet er es aus, verschwindet alles von den Geräten.
 
 ## Direktnachrichten
 
@@ -84,7 +88,7 @@ Vorläufige Bestätigungen und solche von einem anderen Server zählen nicht. Ha
 ## Was nur der Server festlegt
 
 - **Verfasser:** Der Eintrag muss von der angemeldeten Person stammen. Änderungen einer anderen Person bleiben im Postausgang, bis sie sich wieder anmeldet.
-- **Rechte:** Der Server liest sie für jede Gruppe neu. Wer abgemeldet wird, bekommt spätestens nach 20 Sekunden nichts mehr, bei einer Sperre des Kontos sofort. Änderungen am Material brauchen „Material bearbeiten“, Änderungen an Wiki-Seiten „Wiki bearbeiten“, Nachrichten im Chat „Chatten“, alle anderen „Projekte bearbeiten“, Entscheidungen „Konflikte entscheiden“. Bei einer Datei, die es schon gibt, kommt der Zugriff auf sie dazu. Einen Eintrag, der jemanden zum Admin macht, gibt es nicht.
+- **Rechte:** Der Server liest sie für jede Gruppe neu. Wer abgemeldet wird, bekommt spätestens nach 20 Sekunden nichts mehr, bei einer Sperre des Kontos sofort. Jede Änderung braucht das Recht, in ihrem Bereich zu schreiben: „Projekte schreiben“, „Dateien schreiben“, „Material schreiben“, „Wiki schreiben“, „Projekt-Chat schreiben“ oder „Direktnachrichten schreiben“. Lesen muss die Person dort nicht dürfen. Entscheidungen brauchen „Konflikte entscheiden“ und das Recht, den Bereich zu lesen. Bei einer Datei, die es schon gibt, kommt der Zugriff auf sie dazu. Einen Eintrag, der jemanden zum Admin macht, gibt es nicht.
 - **Recht zu entscheiden:** Ob die Person bei ihrer Änderung Konflikte entscheiden durfte, steht in der Bestätigung. So kommen alle Geräte zum selben Ergebnis.
 - **Endgültige Zeit:** Liegt die Zeit eines Eintrags in der Zukunft, gilt stattdessen die Zeit der Ankunft. Er kommt dabei immer nach allem, worauf er sich bezieht. Sonst gewänne ein Gerät mit falscher Uhr jeden Vergleich. Die ursprüngliche Zeit bleibt gespeichert, weil die Unterschrift des Geräts sonst nicht mehr passte.
 
@@ -99,7 +103,7 @@ Ein abgelehnter Eintrag verlässt den Postausgang und zählt nicht mehr zum sich
 **Änderungen anderer:** Über den [temporären Server](TEMPORAERER-SERVER.md#abgleich-über-den-pc) oder von Server 2 hat ein Gerät manchmal fremde Änderungen, über die Server 1 noch nicht entschieden hat. Damit abgelehnte nicht für immer stehen bleiben:
 
 1. Der Server merkt sich von jeder abgelehnten Änderung Prüfsumme und Grund, bevor er sie dem Verfasser meldet.
-2. Kennt das Gerät alle Bestätigungen des Servers, schickt es `ask_refused` mit den Prüfsummen der fremden Änderungen, die dann noch unbestätigt sind. Kommen später welche dazu, fragt es danach ebenso.
+2. Kennt das Gerät alle Bestätigungen des Servers, schickt es `ask_refused` mit den Prüfsummen der fremden Änderungen, die dann noch unbestätigt sind. Kommen später welche dazu, fragt es danach ebenso, die Website erst beim nächsten Verbinden.
 3. Der Server antwortet mit `refused` für alles, was er abgelehnt hat, sofort oder sobald es so weit ist. Zu allem anderen sagt er nichts, denn vielleicht war das Gerät des Verfassers nur noch nicht verbunden.
 4. Das Gerät löscht die abgelehnten fremden Änderungen, aber nie etwas Bestätigtes. Beim Verfasser bleiben sie mit dem Grund stehen.
 
@@ -150,9 +154,10 @@ Nach einer Abmeldung oder wenn ein anderer Server antwortet, versucht es das Ger
 
 ## Grenzen
 
-- Alle angemeldeten Konten bekommen alle Projekte und alle Seiten des Wikis. Verborgen sind nur Dateien, Ordner und Direktnachrichten. Rechte zum Ansehen einzelner Projekte gibt es in den Anforderungen nicht.
-- Ändert ein Admin die Rechte, erfährt ein verbundenes Gerät das erst aus einer Ablehnung oder über `GET /api/session`.
-- Aus den Platzhaltern lässt sich ablesen, wie viele Änderungen an verborgenen Dateien und wie viele fremde Direktnachrichten es zusammen gibt und wann sie ankamen.
+- Leserechte gelten für einen ganzen Bereich, bei Projekten also für alle Projekte. Nur Dateien, Ordner und Direktnachrichten sind einzeln verborgen. Rechte zum Ansehen einzelner Projekte gibt es in den Anforderungen nicht.
+- Ändert ein Admin ein Recht zu schreiben, erfährt ein verbundenes Gerät das erst aus einer Ablehnung oder über `GET /api/session`. Danach fragen App und Website alle 30 Sekunden.
+- Wer nur schreiben darf, arbeitet blind: Die App kann nicht zeigen, was sich dabei überschneidet. Mit dem Bestätigen verschwindet das Eigene vom Gerät. Was noch wartet oder abgelehnt wurde, bleibt dort zu sehen, damit nichts still verloren geht.
+- Aus den Platzhaltern lässt sich ablesen, wie viele verborgene Einträge es zusammen gibt und wann sie ankamen.
 - Was die Person schon gesehen hat, kann sie sich gemerkt oder kopiert haben. Gelöscht wird es erst, wenn sich das Gerät wieder verbindet.
 - Freigaben, die nach einem Backup entstanden, fehlen nach dem Einspielen. Jemand muss sie neu erteilen. Eigene Dateien sieht jeder weiter.
 - Alle Nummern der Platzhalter stehen in `proof`. Bei mehr als etwa 400.000 wäre diese Nachricht zu groß.

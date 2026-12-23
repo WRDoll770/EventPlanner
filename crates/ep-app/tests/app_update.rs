@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 
 use common::TestServer;
-use ep_app::{AppError, Backend};
+use ep_app::{AppError, Backend, WebFiles};
 use ep_json::ServerRequest;
 use ep_sync::app_update::AppPackage;
 use serde_json::json;
@@ -16,7 +16,9 @@ use tempfile::TempDir;
 const CONTENT: &[u8] = &[7; 300_000];
 
 async fn signed_in(server: &TestServer, folder: &TempDir) -> Backend {
-    let backend = Backend::open(folder.path()).await.unwrap();
+    let backend = Backend::open(folder.path(), WebFiles::default())
+        .await
+        .unwrap();
     assert_eq!(backend.offered_update().await.unwrap(), None);
     backend.connect(Some(&server.address)).await.unwrap();
     // Ohne Anmeldung verrät der Server nichts, und die App fragt gar nicht erst.

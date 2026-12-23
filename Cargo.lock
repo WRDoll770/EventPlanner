@@ -1849,18 +1849,22 @@ name = "ep-app"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "blake3",
  "ep-core",
  "ep-discovery",
  "ep-json",
+ "ep-planner",
  "ep-server",
  "ep-store",
  "ep-sync",
  "ep-version",
  "getrandom 0.4.4",
+ "if-addrs",
  "keepawake",
  "notify-rust",
  "open",
  "openidconnect",
+ "planner-core",
  "reqwest 0.12.28",
  "rsa",
  "serde",
@@ -1917,6 +1921,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ep-gdtf"
+version = "0.1.0"
+dependencies = [
+ "ep-compare",
+ "ep-core",
+ "planner-core",
+ "proptest",
+ "zip",
+]
+
+[[package]]
 name = "ep-json"
 version = "0.1.0"
 dependencies = [
@@ -1941,6 +1956,7 @@ version = "0.1.0"
 dependencies = [
  "age",
  "argon2",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "chacha20poly1305",

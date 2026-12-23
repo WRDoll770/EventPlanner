@@ -61,6 +61,8 @@ enum Mode {
     Forward(String),
     /// Beantwortet alles aus dem Zwischenstand.
     StandingIn(Router),
+    /// Ein Admin hat diesen Server getrennt. Mit der Adresse von Server 1.
+    Removed(String),
 }
 
 enum Command {
@@ -142,6 +144,7 @@ pub async fn distribute(State(state): State<AppState>, request: Request, next: N
             let answer = router.oneshot(without_route(request)).await;
             Ok(answer.into_response())
         }
+        Mode::Removed(first) => Err(ApiError::NoMainServer(first)),
         // Ob Server 1 wirklich weg ist, prüft dieser Server selbst.
         Mode::Forward(_) if path == PROMOTE => return next.run(request).await,
         // Danach sähe Server 1 nur noch den verschlüsselten Weg von hier zu ihm.
@@ -236,11 +239,31 @@ impl Worker {
     async fn serve_role(&mut self) -> Result<(), StoreError> {
         let roles = self.state.copier.roles();
         let own = server_key(&self.state).await?.public();
-        match self.state.store.server_list().await? {
-            Some(list) if list.role_of(own.into()) != Some(Role::First) => {
-                self.follow(&list, roles).await
+        let list = self.state.store.server_list().await?;
+        match (list.as_ref().map(|list| list.role_of(own.into())), list) {
+            (Some(Some(Role::Second)), Some(list)) => self.follow(&list, roles).await,
+            (Some(None), Some(list)) => {
+                self.retire(&list, roles).await;
+                Ok(())
             }
-            list => self.lead(list.as_ref(), roles).await,
+            (_, list) => self.lead(list.as_ref(), roles).await,
+        }
+    }
+
+    /// Als getrennter Server. Er nimmt nichts mehr an und springt auch nicht ein.
+    /// Seine Daten bleiben liegen, bis sie jemand löscht.
+    async fn retire(&mut self, list: &ServerList, mut roles: watch::Receiver<()>) {
+        if let Some(interim) = self.state.receiving.interim.send_replace(None) {
+            interim.state.sync.disconnect();
+        }
+        self.set_mode(Mode::Removed(list.first().address.clone()));
+        loop {
+            tokio::select! {
+                _ = roles.changed() => return,
+                Some(order) = self.orders.recv() => {
+                    let _ = order.answer.send(Err(ApiError::ServerChanging));
+                }
+            }
         }
     }
 
@@ -307,6 +330,7 @@ impl Worker {
             None => self.set_mode(Mode::Forward(first.clone())),
         }
         let mut reached = Instant::now();
+        let mut was_reached = true;
         let mut probes = interval(PROBE_EVERY);
         probes.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -320,7 +344,12 @@ impl Worker {
                     let _ = order.answer.send(result);
                 }
                 _ = probes.tick() => {
-                    if self.state.deputy.forwarder.reaches(first).await {
+                    let is_reached = self.state.deputy.forwarder.reaches(first).await;
+                    if is_reached && !was_reached {
+                        self.state.copier.announce_again();
+                    }
+                    was_reached = is_reached;
+                    if is_reached {
                         reached = Instant::now();
                         self.hand_back(first).await?;
                     } else if self.interim().is_none()
@@ -367,6 +396,7 @@ impl Worker {
             auth: Arc::new(Auth::new(SetupCode::generate(), oidc)),
             sync: Arc::new(SyncState::new()),
             temp_shares: Arc::default(),
+            push: Arc::new(self.state.push.fresh()),
             gate: Arc::new(Gate::open()),
             provisional_after: Some(start),
             store,

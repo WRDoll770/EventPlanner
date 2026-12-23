@@ -12,6 +12,8 @@ mod browser_login;
 mod download;
 mod error;
 mod identity;
+mod lan_projects;
+mod lan_website;
 mod local_network;
 #[cfg(feature = "window")]
 mod notification;
@@ -25,7 +27,8 @@ mod workspace;
 
 pub use backend::Backend;
 pub use error::AppError;
+pub use lan_website::{WebFile, WebFiles};
 pub use local_network::{LocalNetwork, Mdns};
 pub use temp_server::TempServerOverview;
 #[cfg(feature = "window")]
-pub use window::{System, Updates, app, app_with, context};
+pub use window::{System, Updates, app, app_with, context, website};

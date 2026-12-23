@@ -11,7 +11,7 @@ use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
     browser::sleep,
-    session::{Connection, Session},
+    session::{self, Connection, Session},
     state::AppState,
 };
 
@@ -52,9 +52,12 @@ pub fn watch(state: AppState, session: Session) {
 fn show(place: &Place, session: Session) -> bool {
     let Place::SignedIn {
         server,
+        servers,
+        is_provisional,
+        on_second,
         id,
         is_admin,
-        may_share,
+        permissions,
         link,
         problem,
         temp_server,
@@ -67,10 +70,13 @@ fn show(place: &Place, session: Session) -> bool {
         return false;
     }
     session.server.set(server.clone());
-    session.is_admin.set(*is_admin);
-    session.may_share.set(*may_share);
+    session.set_rights(*is_admin, session::read_codes(permissions));
+    session.servers.set(servers.clone());
+    session.is_provisional.set(*is_provisional);
+    let on_second = on_second.iter().filter_map(|id| id.parse().ok());
+    session.on_second.set(on_second.collect());
     session.problem.set(problem.clone());
-    session.temp_server.set(temp_server.clone());
+    session.temp_server.set((**temp_server).clone());
     session.connection.set(match link {
         Link::Connecting => Connection::Connecting,
         Link::Online => Connection::Online,

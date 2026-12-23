@@ -22,6 +22,7 @@ use crate::session::{self, Connection, Session};
 
 pub use desktop::CloseQuestion;
 pub use page::SharePage;
+pub use qr::QrImage;
 
 /// Was die Person zum Teilen ausgewählt hat.
 #[derive(Clone)]
@@ -101,6 +102,14 @@ impl Sharing {
             return sharing;
         }
         spawn_local(connection::run(sharing, session, nudges));
+        let server = Memo::new(move |_| session.server.get());
+        Effect::new(move |previous: Option<()>| {
+            server.track();
+            // Der neue Server kennt die Links noch nicht.
+            if previous.is_some() {
+                sharing.nudge(Nudge::Reconnect);
+            }
+        });
         Effect::new(move |was_online: Option<bool>| {
             let is_online = session.connection.get() == Connection::Online;
             if is_online && was_online == Some(false) {

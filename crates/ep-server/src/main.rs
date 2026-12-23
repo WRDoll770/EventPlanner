@@ -12,7 +12,7 @@ use std::{
 
 use ep_server::{
     AppUpdates, BACKUP_DIR, BACKUP_KEY, BackupConfig, Config, Copier, DATA_DIR, DataDir,
-    OidcSettings, SetupCode, Website, backup,
+    OidcSettings, PushServices, SetupCode, Website, backup,
     backup::{
         BackupError, BackupKey, BackupStatus, Backups, DriveError, GoogleApi, RemoteBackup,
         Restored,
@@ -35,6 +35,8 @@ const BACKUP_GRACE: Duration = Duration::from_secs(1);
 
 /// Ein nachgebautes Google auf dem eigenen Rechner, nur für die Klicktests.
 const GOOGLE_TEST_ADDRESS: &str = "EP_GOOGLE_TEST_ADDRESS";
+/// Dasselbe für die Push-Dienste der Browser.
+const PUSH_TEST_ADDRESS: &str = "EP_PUSH_TEST_ADDRESS";
 
 /// Entscheidet auch, ob vor dem Start ein Backup nötig ist. Deshalb ohne Commit:
 /// Sonst entstünde bei jedem neuen Stand eines, auch wenn sich an den Daten nichts
@@ -92,6 +94,14 @@ async fn health() -> Result<(), Box<dyn Error>> {
 
 async fn reset() -> Result<(), Box<dyn Error>> {
     reset_admin_password(&Config::read(variable)?).await
+}
+
+fn push_services() -> Result<PushServices, Box<dyn Error>> {
+    match variable(PUSH_TEST_ADDRESS) {
+        None => Ok(PushServices::default()),
+        Some(address) => PushServices::for_tests(&address)
+            .ok_or_else(|| format!("{PUSH_TEST_ADDRESS} geht nur mit http://127.0.0.1").into()),
+    }
 }
 
 fn google_api() -> Result<GoogleApi, Box<dyn Error>> {
@@ -211,6 +221,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         oidc,
         Arc::clone(&copier),
         backup_status,
+        push_services()?,
     );
     let copying = tokio::spawn(async move { copier.run().await });
     let shutdown = async move {

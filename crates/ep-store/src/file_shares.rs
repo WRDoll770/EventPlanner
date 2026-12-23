@@ -3,7 +3,8 @@
 use std::{error::Error, fmt};
 
 use ep_core::{
-    ChangeContent, ConflictView, FileContent, FileField, Id, Person, ProjectFiles, SharingDenied,
+    ChangeContent, ConflictView, FileContent, FileField, FileNode, FileVersion, Id, NodeKind,
+    ObjectRef, Person, ProjectFiles, SharingDenied,
 };
 use sqlx::SqliteConnection;
 
@@ -34,6 +35,17 @@ impl fmt::Display for ShareError {
 
 impl Error for ShareError {}
 
+/// Die Fassungen einer Datei mit allem, was für die Prüfung des Zugriffs nötig
+/// ist. Alles ist vom selben Stand.
+#[derive(Clone, Debug)]
+pub struct FileVersions {
+    /// Der geltende Name der Datei, bei einer gelöschten der letzte.
+    pub name: String,
+    /// Die neueste zuerst.
+    pub versions: Vec<FileVersion>,
+    pub files: ProjectFiles,
+}
+
 impl Store {
     /// Alle bestätigten Dateien und Ordner eines Projekts. Der Baum enthält die
     /// Freigaben für Personen, aber noch keine Links.
@@ -41,6 +53,24 @@ impl Store {
         // Eine Transaktion, damit Dateien und Freigaben vom selben Stand sind.
         let mut transaction = self.pool.begin().await?;
         load_files(&mut transaction, project).await
+    }
+
+    /// Alle bestätigten Fassungen einer Datei, auch einer gelöschten. `None`,
+    /// wenn es die Datei nie gab oder der Eintrag ein Ordner ist.
+    ///
+    /// Ob jemand sie sehen darf, sagt [`ProjectFiles::check_versions`].
+    pub async fn file_versions(
+        &self,
+        project: Id,
+        file: Id,
+    ) -> Result<Option<FileVersions>, StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        let snapshot = load_snapshot(&mut transaction, project).await?;
+        let Some(mut found) = versions_of(&snapshot, FileNode::object(project, file)) else {
+            return Ok(None);
+        };
+        add_shares(&mut transaction, project, &mut found.files).await?;
+        Ok(Some(found))
     }
 
     /// Alle Inhalte, auf die Änderungen nach der Stelle `after` verweisen, auch
@@ -88,7 +118,7 @@ impl Store {
         // Prüfen und Speichern ändert.
         let mut transaction = self.write().await?;
         let files = load_files(&mut transaction, project).await?;
-        if let Err(denied) = files.tree.check_sharing(person, project, entry) {
+        if let Err(denied) = files.tree.check_sharing(person, entry) {
             return Ok(Err(ShareError::Denied(denied)));
         }
         let exists: bool = sqlx::query_scalar(
@@ -120,6 +150,16 @@ pub(crate) async fn load_files(
     connection: &mut SqliteConnection,
     project: Id,
 ) -> Result<ProjectFiles, StoreError> {
+    let mut files = current_files(&load_snapshot(connection, project).await?, project);
+    add_shares(connection, project, &mut files).await?;
+    Ok(files)
+}
+
+/// Der bestätigte Verlauf aller Dateien und Ordner eines Projekts.
+async fn load_snapshot(
+    connection: &mut SqliteConnection,
+    project: Id,
+) -> Result<Snapshot, StoreError> {
     let project_blob = id_blob(project);
     // Ein Objekt gehört zu den Dateien, sobald eines seiner Felder dazugehört.
     // Gebraucht wird es dann ganz, auch Löschen und Wiederherstellen.
@@ -137,9 +177,7 @@ pub(crate) async fn load_files(
         .bind(&project_blob)
         .fetch_all(&mut *connection)
         .await?;
-    let mut files = current_files(&read_confirmed(&changes, &decisions)?, project);
-    add_shares(connection, project, &mut files).await?;
-    Ok(files)
+    read_confirmed(&changes, &decisions)
 }
 
 pub(crate) async fn add_shares(
@@ -155,6 +193,19 @@ pub(crate) async fn add_shares(
         files.add_share(read_id(&row, "entry")?, read_id(&row, "account")?);
     }
     Ok(())
+}
+
+/// Noch ohne Freigaben.
+fn versions_of(snapshot: &Snapshot, object: ObjectRef) -> Option<FileVersions> {
+    let may_resolve = |change: &ChangeContent| snapshot.may_resolve.contains(&change.id);
+    let view = ConflictView::new(&snapshot.history, &snapshot.decisions, &may_resolve);
+    let current = view.current();
+    let node = FileNode::find_with_deleted(&current, object)?;
+    matches!(node.kind, NodeKind::File(_)).then(|| FileVersions {
+        name: node.name,
+        versions: FileVersion::all(&view, object),
+        files: ProjectFiles::from_history(&current, object.project),
+    })
 }
 
 pub(crate) fn current_files(snapshot: &Snapshot, project: Id) -> ProjectFiles {

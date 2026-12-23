@@ -793,6 +793,48 @@ async fn each_account_has_limits() {
 }
 
 #[tokio::test]
+async fn previews_are_no_downloads_and_take_no_place_from_them() {
+    let film = File::new("Film.mov", 30 * MIB);
+    let files = [film.clone(), File::new("Seite.html", 9)];
+    let (server, mut sender) = start(&files).await;
+    let address = server.socket_address();
+    sender.share(&key(1)).await;
+    let link = key(1).link();
+    let show = format!("{}?show=true", first_file(link));
+    let page = get(address, &link.path(), &[]).await.text().await;
+    assert!(page.contains(&format!("src=\"{show}#t=0.1\"")), "{page}");
+
+    // Ein Teil aus der Mitte, so wie beim Springen im Video.
+    let part = get(address, &show, &[("Range", "bytes=1000-1999")]).await;
+    assert_eq!(part.status, 206);
+    assert_eq!(part.headers["content-type"], "video/mp4");
+    assert!(part.headers["content-disposition"].starts_with("inline; "));
+    assert_eq!(part.read().await, (film.all()[1000..2000].to_vec(), true));
+    let html = format!("{}/1?show=true", link.path());
+    let html = get(address, &html, &[]).await;
+    assert_eq!(html.headers["content-type"], "application/octet-stream");
+    assert!(html.read().await.1);
+    // Davon erfährt der Absender nichts.
+    assert!(sender.news.try_recv().is_err());
+
+    sender.allow_only(0);
+    let mut previews = Vec::new();
+    for _ in 0..limits::PREVIEWS {
+        previews.push(get(address, &show, &[]).await);
+    }
+    assert!(previews.iter().all(|preview| preview.status == 200));
+    // Eine weitere wartet, ein Download nicht.
+    let waiting = {
+        let show = show.clone();
+        tokio::spawn(async move { get(address, &show, &[]).await.status })
+    };
+    assert_eq!(get(address, &first_file(link), &[]).await.status, 200);
+    assert!(!waiting.is_finished());
+    previews.pop();
+    assert_eq!(timeout(PATIENCE * 3, waiting).await.unwrap().unwrap(), 200);
+}
+
+#[tokio::test]
 async fn slow_recipient_slows_the_sender_down() {
     let (server, mut sender) = start(&[File::new("Film.mov", 500 * MIB)]).await;
     let address = server.socket_address();

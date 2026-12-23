@@ -7,6 +7,7 @@
 
 mod accounts;
 mod app_passwords;
+mod chat_state;
 mod check;
 mod content_hash;
 mod encoding;
@@ -19,6 +20,7 @@ mod files;
 mod interim;
 mod local_address;
 mod oidc_settings;
+mod push;
 mod refusals;
 mod schema;
 mod server_copy;
@@ -40,10 +42,11 @@ pub use error::StoreError;
 pub use file_access::FileAccess;
 pub use file_error::FileStoreError;
 pub use file_links::{FileLink, LinkLock, RevokeError};
-pub use file_shares::ShareError;
+pub use file_shares::{FileVersions, ShareError};
 pub use files::{Cleanup, FileLimits, FileStore, KeepAll, StoredFile, Upload};
 pub use interim::{InterimAccounts, StartedSession};
 pub use oidc_settings::{OidcSettings, OidcTrial, SavedOidcSettings};
+pub use push::PushState;
 pub use server_copy::{Cell, ServerCopy, TableCopy};
 pub use snapshot::{needs_migration, snapshot};
 pub use store::{Delivery, Store};

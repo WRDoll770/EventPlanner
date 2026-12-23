@@ -3,17 +3,27 @@
 
 mod common;
 
+use std::{collections::BTreeSet, time::Duration};
+
 use common::{ALEX, Device, KIM, Mode, Proxy, Server, case, eventually, http, put_file, title};
-use ep_core::{AccountName, ConflictView, FileContent, FileName, FileNode, Id, Permission, Role};
+use ep_core::{
+    AccountName, ConflictView, FileContent, FileName, FileNode, Id, Permission, Role, SwitchTimes,
+};
 use ep_store::{ContentHash, Snapshot};
-use ep_sync::client::device_key;
+use ep_sync::client::{Link, Problem, Status, device_key};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
 };
 
-const EDIT: &[Permission] = &[Permission::EditProjects];
+const EDIT: &[Permission] = &[
+    Permission::ReadProjects,
+    Permission::EditProjects,
+    Permission::ReadFiles,
+    Permission::WriteFiles,
+    Permission::DownloadFiles,
+];
 const PASSWORD: &str = "Kabeltrommel-81";
 
 /// Zwei verbundene Server und die Leitungen zwischen ihnen.
@@ -138,6 +148,25 @@ impl Pair {
             (status == 204).then_some(())
         })
         .await;
+    }
+
+    async fn remove_second(&self) -> (u16, Value) {
+        let path = "/api/main-servers/second";
+        self.as_admin(&self.first, "DELETE", path, Value::Null)
+            .await
+    }
+
+    /// Wartet, bis der getrennte Server von allein nichts mehr annimmt.
+    async fn second_is_retired(&self) {
+        eventually("Server 2 weiß, dass er getrennt ist", async || {
+            let path = "/api/main-servers";
+            let answer = self.as_admin(&self.second, "GET", path, Value::Null).await;
+            (answer.0 == 410).then_some(())
+        })
+        .await;
+        let list = self.second.store.server_list().await.unwrap().unwrap();
+        let key = device_key(&self.second.store).await.unwrap().public();
+        assert_eq!(list.role_of(key.into()), None);
     }
 
     async fn promote(&self) -> (u16, Value) {
@@ -440,6 +469,203 @@ async fn second_server_stands_in_and_hands_everything_back() {
     assert_eq!(blocked[0].account.id(), ALEX);
 }
 
+/// Das Gerät kennt nur die Adressen aus der Serverliste.
+#[tokio::test]
+async fn device_changes_the_server_only_after_a_real_outage() {
+    let mut pair = Pair::new().await;
+    let mut device = Device::new(&pair.first, ALEX).await;
+    pair.same().await;
+    device.times.to_other = Duration::from_secs(4);
+    device.times.back = Duration::from_secs(5);
+    device.connect(&pair.to_first.address()).await;
+    device.online().await;
+    let both = [pair.to_first.address(), pair.to_second.address()];
+    let is_at = |status: &Status, address: &str| {
+        matches!(status.link, Link::Online) && status.address == address && status.servers == both
+    };
+    let at_first = |status: &Status| is_at(status, &both[0]);
+    device.status("bei Server 1", at_first).await;
+
+    // Kurze Aussetzer ändern nichts.
+    let mut status = device.sync.as_ref().unwrap().status();
+    let watching = tokio::spawn(async move {
+        let mut used = BTreeSet::new();
+        while status.changed().await.is_ok() {
+            used.insert(status.borrow_and_update().address.clone());
+        }
+        used
+    });
+    for _ in 0..4 {
+        pair.to_first.set(Mode::Down);
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        pair.to_first.set(Mode::Open);
+        device.status("wieder bei Server 1", at_first).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    device.write(case(1), "title", "vorher").await;
+    converge(&pair.first, &[&device]).await;
+
+    // Server 1 läuft, ist aber für alle still: Niemand trennt die Verbindung.
+    pair.to_first.set(Mode::SwallowDown);
+    let at_second = |status: &Status| is_at(status, &both[1]);
+    device.status("bei Server 2", at_second).await;
+    pair.to_first.set(Mode::Open);
+    device.status("zurück bei Server 1", at_first).await;
+
+    pair.first.stop().await;
+    let entry = device.write(case(1), "title", "bei Server 2").await;
+    let on_second = |status: &Status| {
+        is_at(status, &both[1]) && status.is_provisional && status.on_second.contains(&entry.key())
+    };
+    device.status("Server 2 hat es", on_second).await;
+    assert_eq!(device.waiting().await, std::slice::from_ref(&entry));
+
+    pair.restart_first().await;
+    let is_final =
+        |status: &Status| at_first(status) && !status.is_provisional && status.on_second.is_empty();
+    device.status("wieder endgültig", is_final).await;
+    let state = converge(&pair.first, &[&device]).await;
+    assert_eq!(title(&state, case(1)), "bei Server 2");
+    device.disconnect();
+    let used = watching.await.unwrap();
+    assert_eq!(used, both.clone().into());
+}
+
+/// Kennt Server 2 die Anmeldung nicht, versucht es das Gerät weiter und kehrt
+/// zurück.
+#[tokio::test]
+async fn rejection_by_the_second_server_is_not_the_end() {
+    let mut pair = Pair::new().await;
+    let mut device = Device::new(&pair.first, ALEX).await;
+    pair.same().await;
+    device.times.to_other = Duration::from_secs(1);
+    device.times.back = Duration::from_secs(2);
+    device.connect(&pair.to_first.address()).await;
+    device.online().await;
+    pair.first.stop().await;
+    pair.stands_in().await;
+    let block = json!({ "account": ALEX.to_string(), "blocked": true });
+    let path = "/api/accounts/blocked";
+    let (status, body) = pair.as_admin(&pair.second, "PUT", path, block).await;
+    assert_eq!(status, 204, "{body}");
+    device.write(case(1), "title", "bleibt hier").await;
+    let is_rejected = |status: &Status| {
+        matches!(&status.link, Link::Offline(problem)
+                 if matches!(**problem, Problem::NotSignedIn))
+    };
+    device.status("Server 2 lehnt ab", is_rejected).await;
+    // Bei Server 1 ist die Ablehnung endgültig.
+    pair.restart_first().await;
+    assert!(matches!(*device.stopped().await, Problem::NotSignedIn));
+    assert_eq!(device.waiting().await.len(), 1);
+}
+
+/// Eine Anfrage, wie sie ein Browser für die Website von `origin` schickt. Liefert
+/// die ganze Antwort.
+async fn from_website(
+    server: &Server,
+    origin: &str,
+    site: &str,
+    [method, path]: [&str; 2],
+    cookie: &str,
+    body: &Value,
+) -> String {
+    let body = body.to_string();
+    let length = body.len();
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: planer.example.com\r\nConnection: close\r\n\
+         Origin: {origin}\r\nSec-Fetch-Site: {site}\r\nAccess-Control-Request-Method: POST\r\n\
+         Cookie: {cookie}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n\
+         {body}"
+    );
+    let mut stream = TcpStream::connect(server.socket_address()).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    answer
+}
+
+fn header<'a>(answer: &'a str, name: &str) -> Vec<&'a str> {
+    let head = answer.split("\r\n\r\n").next().unwrap();
+    let pairs = head.lines().filter_map(|line| line.split_once(": "));
+    pairs
+        .filter(|(found, _)| *found == name)
+        .map(|(_, value)| value)
+        .collect()
+}
+
+/// Die Website von Server 1 nimmt ihre Anmeldung zu Server 2 mit und umgekehrt.
+#[tokio::test]
+async fn website_takes_its_session_to_the_other_server() {
+    let mut pair = Pair::new().await;
+    let alex = pair.first.cookie(ALEX).await;
+    pair.same().await;
+    let offer = ["POST", "/api/session/handover"];
+    let accept = ["POST", "/api/session/handover/accept"];
+    let session = ["GET", "/api/session"];
+    let allowed = "access-control-allow-origin";
+    let nothing = Value::Null;
+    for (here, there, origin) in [
+        (&pair.first, &pair.second, pair.to_first.address()),
+        (&pair.second, &pair.first, pair.to_second.address()),
+    ] {
+        let there = async |request, cookie: &str, body: &Value| {
+            from_website(there, &origin, "same-site", request, cookie, body).await
+        };
+        let answer = there(["OPTIONS", accept[1]], "", &nothing).await;
+        assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+        assert_eq!(header(&answer, "access-control-allow-headers").len(), 1);
+        assert_eq!(header(&answer, allowed), [origin.as_str()]);
+
+        // Auch dass sie dort noch nicht angemeldet ist, darf die Seite lesen.
+        let answer = there(session, "", &nothing).await;
+        assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+        assert_eq!(header(&answer, allowed), [origin.as_str()]);
+
+        assert_eq!(send(here, offer[0], offer[1], "", Value::Null).await.0, 401);
+        let (status, body) = send(here, offer[0], offer[1], &alex, Value::Null).await;
+        assert_eq!(status, 200, "{body}");
+        let answer = there(accept, "", &body).await;
+        assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+        let cookies = header(&answer, "set-cookie");
+        // Nur für die Adresse dieses Servers, nicht für die ganze Domain.
+        assert!(!cookies[0].to_lowercase().contains("domain"), "{answer}");
+        assert_eq!(cookies[0].split(';').next(), Some(alex.as_str()));
+        let answer = there(accept, "", &body).await;
+        assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+
+        let answer = there(session, &alex, &nothing).await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    }
+
+    // Andere Websites dürfen weiterhin nichts, auch nicht unter derselben Domain.
+    let foreign = "https://wiki.example.com";
+    for server in [&pair.first, &pair.second] {
+        for request in [["OPTIONS", offer[1]], offer, session] {
+            let answer = from_website(server, foreign, "same-site", request, &alex, &nothing);
+            let answer = answer.await;
+            assert!(header(&answer, allowed).is_empty(), "{answer}");
+            assert_eq!(answer.starts_with("HTTP/1.1 200"), request == session);
+        }
+    }
+
+    // Die Seite von Server 1 arbeitet weiter, wenn er aus ist.
+    let origin = pair.to_first.address();
+    pair.first.stop().await;
+    pair.stands_in().await;
+    let ask = async |request| {
+        let second = &pair.second;
+        from_website(second, &origin, "same-site", request, &alex, &nothing).await
+    };
+    let answer = ask(session).await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert_eq!(header(&answer, allowed), [origin.as_str()]);
+    // Den Code kennte Server 1 danach nicht mehr.
+    let answer = ask(offer).await;
+    assert!(answer.starts_with("HTTP/1.1 503"), "{answer}");
+    assert_eq!(header(&answer, allowed), [origin.as_str()]);
+}
+
 /// Die Leitung zwischen den Servern ist weg, beide laufen. Manche Geräte erreichen
 /// nur einen davon.
 #[tokio::test]
@@ -507,7 +733,7 @@ async fn refused_provisional_changes_disappear_on_other_devices() {
     author.write(case(1), "title", "vorläufig").await;
     sees(&other, 1, "vorläufig").await;
     // Davon weiß Server 2 noch nichts.
-    pair.first.allow(&[]).await;
+    pair.first.allow(&[Permission::ReadProjects]).await;
     pair.reconnect();
 
     let state = converge(&pair.first, &[&author, &other]).await;
@@ -579,7 +805,7 @@ async fn planned_swap_changes_the_roles_without_a_gap() {
     let writing = async {
         for number in 10..60 {
             one.write(case(number), "title", "beim Tausch").await;
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
     tokio::join!(writing, pair.swap(&pair.first));
@@ -719,4 +945,89 @@ impl Pair {
         device.connect(&self.first.address()).await;
         device
     }
+}
+
+#[tokio::test]
+async fn removed_second_server_accepts_nothing_any_more() {
+    let mut pair = Pair::new().await;
+    let device = pair.device().await;
+    let alex = pair.first.cookie(ALEX).await;
+    let path = "/api/main-servers/second";
+    for (cookie, expected) in [("", 401), (alex.as_str(), 403)] {
+        let answer = send(&pair.first, "DELETE", path, cookie, Value::Null).await;
+        assert_eq!(answer.0, expected, "{}", answer.1);
+    }
+    assert!(pair.info(&pair.first).await["second"].is_object());
+
+    let (status, body) = pair.remove_second().await;
+    assert_eq!((status, &body["was_told"]), (200, &json!(true)));
+    pair.second_is_retired().await;
+    let info = pair.info(&pair.first).await;
+    assert_eq!(info["second"], Value::Null);
+    assert_eq!(pair.remove_second().await.0, 409);
+
+    // Auch ohne Server 1 springt er nicht ein und lässt sich nicht befördern.
+    device.write(case(1), "title", "ohne Server 2").await;
+    converge(&pair.first, &[&device]).await;
+    pair.first.stop().await;
+    pair.second.stop().await;
+    pair.restart_second().await;
+    let (status, body) = pair.promote().await;
+    assert_eq!(status, 410, "{body}");
+    let text = body.to_string();
+    assert!(text.contains(&pair.to_first.address()), "{text}");
+    tokio::time::sleep(SwitchTimes::default().to_other + Duration::from_secs(2)).await;
+    assert_eq!(pair.promote().await.0, 410);
+    assert!(!has_interim(&pair.second));
+
+    // Danach lässt sich ein neuer, leerer Server verbinden.
+    pair.restart_first().await;
+    pair.second = Server::start_empty().await;
+    pair.to_second.forward_to(&pair.second);
+    let body = json!({
+        "address": pair.to_second.address(),
+        "code": pair.second.code(),
+        "own_address": pair.to_first.address(),
+    });
+    let (status, body) = pair.as_admin(&pair.first, "POST", path, body).await;
+    assert_eq!(status, 201, "{body}");
+    pair.same().await;
+}
+
+/// Server 2 springt gerade ein, während ihn ein Admin auf Server 1 trennt.
+#[tokio::test]
+async fn second_server_learns_later_that_it_was_removed() {
+    let pair = Pair::new().await;
+    let mut device = pair.device().await;
+    pair.cut();
+    device.disconnect();
+    device.connect_to(vec![pair.second.address()]).await;
+    pair.stands_in().await;
+    device.write(case(1), "title", "vorläufig").await;
+    eventually("Server 2 hat es", async || {
+        has_interim(&pair.second).then_some(())
+    })
+    .await;
+
+    let (status, body) = pair.remove_second().await;
+    assert_eq!((status, &body["was_told"]), (200, &json!(false)));
+    // Er hört davon, ohne neu zu starten.
+    pair.reconnect();
+    pair.second_is_retired().await;
+
+    // Was er nur vorläufig hatte, kommt vom Gerät.
+    device.disconnect();
+    device.connect_to(vec![pair.first.address()]).await;
+    let state = converge(&pair.first, &[&device]).await;
+    assert_eq!(title(&state, case(1)), "vorläufig");
+}
+
+#[tokio::test]
+async fn second_server_learns_after_a_restart_that_it_was_removed() {
+    let mut pair = Pair::new().await;
+    pair.second.stop().await;
+    let (status, body) = pair.remove_second().await;
+    assert_eq!((status, &body["was_told"]), (200, &json!(false)));
+    pair.restart_second().await;
+    pair.second_is_retired().await;
 }
