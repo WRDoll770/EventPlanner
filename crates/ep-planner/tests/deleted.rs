@@ -164,3 +164,23 @@ fn what_is_not_part_of_the_plan_is_left_out() {
     assert_eq!(found(&store, 60), None);
     assert_eq!(found(&store, 99), None);
 }
+
+#[test]
+fn fixture_brings_its_type_back_so_it_can_be_seen() {
+    let mut store = example();
+    let before = load(&store.history, PROJECT);
+    delete(&mut store, 5, 2, &[KIND, SPOT, SECOND]);
+    let actions = restore(&store.history, object(SPOT));
+    let mut restored: Vec<_> = actions.iter().map(|(object, _)| *object).collect();
+    restored.sort();
+    assert_eq!(restored, [KIND, SPOT, SECOND].map(object));
+    store.write(actions);
+    assert_eq!(load(&store.history, PROJECT), before);
+
+    // Auch wenn beides einzeln gelöscht wurde.
+    delete(&mut store, 6, 2, &[SPOT]);
+    delete(&mut store, 7, 2, &[KIND]);
+    let actions = restore(&store.history, object(SPOT));
+    let expected = [SPOT, KIND].map(|at| (object(at), Action::Restore));
+    assert_eq!(actions, expected);
+}

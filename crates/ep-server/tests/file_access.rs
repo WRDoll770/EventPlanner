@@ -6,8 +6,8 @@ use std::collections::BTreeSet;
 
 use common::{ALEX, Device, KIM, Mode, Proxy, Server, case, eventually, http, title};
 use ep_core::{
-    Account, Entry, FileContent, FileName, FileNode, Id, Object, ObjectRef, Permission,
-    PermissionSet, Person, ProjectFiles, Refusal,
+    Account, Answer, ConflictView, Entry, FileContent, FileName, FileNode, Id, Object, ObjectRef,
+    Permission, PermissionSet, Person, ProjectFiles, Refusal,
 };
 use serde_json::json;
 
@@ -308,6 +308,73 @@ async fn change_without_access_is_refused_with_the_reason() {
     // Bei allem anderen geht die Arbeit weiter.
     alex.write(case(1), "title", "Aufgabe").await;
     settle(&server, &[&kim, &alex]).await;
+}
+
+async fn has_question(device: &Device, id: Id) -> bool {
+    let snapshot = device.store.snapshot().await.unwrap();
+    let may_resolve = |change: &ep_core::ChangeContent| snapshot.may_resolve.contains(&change.id);
+    let view = ConflictView::new(&snapshot.history, &snapshot.decisions, &may_resolve);
+    let state = view.object(file(id)).unwrap();
+    state.conflicts().next().is_some()
+}
+
+/// Alex darf Konflikte entscheiden und antwortet offline, während Kim die Freigabe
+/// einer der beiden Dateien zurücknimmt.
+#[tokio::test]
+async fn decision_without_access_is_refused_and_the_question_stays_open() {
+    const LIST: Id = Id::from_u128(102);
+    let server = start().await;
+    server
+        .allow(&[Permission::EditProjects, Permission::ResolveConflicts])
+        .await;
+    let mut kim = Device::new(&server, KIM).await;
+    let mut alex = Device::new(&server, ALEX).await;
+    kim.connect(&server.address()).await;
+    alex.connect(&server.address()).await;
+    for id in [PLAN, LIST] {
+        add_file(&kim, id, "Plan.pdf", None).await;
+    }
+    settle(&server, &[&kim, &alex]).await;
+    for id in [PLAN, LIST] {
+        share(&server, id, true).await;
+    }
+    settle(&server, &[&kim, &alex]).await;
+    kim.disconnect();
+    alex.disconnect();
+    for id in [PLAN, LIST] {
+        rename(&kim, id, "Von Kim.pdf").await;
+        rename(&alex, id, "Von Alex.pdf").await;
+    }
+    kim.connect(&server.address()).await;
+    alex.connect(&server.address()).await;
+    settle(&server, &[&kim, &alex]).await;
+    assert!(has_question(&alex, PLAN).await && has_question(&alex, LIST).await);
+
+    alex.disconnect();
+    for id in [PLAN, LIST] {
+        alex.answer(file(id), &Answer::KeepMine).await;
+    }
+    share(&server, PLAN, false).await;
+    alex.connect(&server.address()).await;
+    settle(&server, &[&kim, &alex]).await;
+    let refused = alex.store.refused().await.unwrap();
+    assert!(matches!(
+        &refused[..],
+        [(Entry::Decision(decision), Refusal::FileNotShared)]
+            if decision.choice.object == file(PLAN)
+    ));
+    eventually("die andere Entscheidung ist bei Kim", async || {
+        (!has_question(&kim, LIST).await).then_some(())
+    })
+    .await;
+    assert_eq!(files(&kim).await.nodes[&LIST].name, "Von Alex.pdf");
+
+    // Über den Plan kann Kim als Admin noch entscheiden.
+    assert!(has_question(&kim, PLAN).await);
+    kim.answer(file(PLAN), &Answer::KeepMine).await;
+    settle(&server, &[&kim, &alex]).await;
+    assert!(!has_question(&kim, PLAN).await);
+    assert_eq!(kim.store.refused().await.unwrap(), []);
 }
 
 /// Der Server hat die Änderung, aber das Gerät weiß es noch nicht, als die

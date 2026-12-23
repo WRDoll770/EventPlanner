@@ -128,10 +128,17 @@ impl Snapshot {
         }
     }
 
-    /// Kennt der Hauptserver vielleicht noch einen anderen Stand dieses Feldes?
+    /// Kennt der verbundene Server vielleicht noch einen anderen Stand dieses Feldes?
     ///
-    /// Anders als bei [`Self::waiting`] zählen Änderungen an anderen Feldern nicht.
-    pub fn is_field_waiting(&self, object: ObjectRef, field: &Field) -> bool {
+    /// Anders als bei [`Self::waiting`] zählen Änderungen an anderen Feldern nicht und
+    /// auch keine, die Server 2 schon hat. Welche das sind, sagt `on_second`, siehe
+    /// [`Self::saved_on_second`].
+    pub fn is_field_waiting(
+        &self,
+        object: ObjectRef,
+        field: &Field,
+        on_second: &BTreeSet<Id>,
+    ) -> bool {
         // Löschen und Wiederherstellen betreffen jedes Feld.
         let concerns_field = |action: &Action| match action {
             Action::Set { field: changed, .. } => changed == field,
@@ -139,11 +146,12 @@ impl Snapshot {
         };
         self.waiting.contains(&object)
             && (self.history.object_changes(object).any(|change| {
-                self.unconfirmed.contains(&change.id) && concerns_field(&change.action)
-            }) || self
-                .pending
-                .iter()
-                .any(|decision| decision.choice.object == object))
+                self.unconfirmed.contains(&change.id)
+                    && !on_second.contains(&change.id)
+                    && concerns_field(&change.action)
+            }) || self.pending.iter().any(|decision| {
+                decision.choice.object == object && !on_second.contains(&decision.choice.conflict)
+            }))
     }
 
     /// Berechnet neu, was gilt.
@@ -184,6 +192,24 @@ impl Snapshot {
     /// Durfte, wer diese Änderung schrieb, Konflikte entscheiden, soweit bekannt?
     pub(crate) fn could_resolve(&self, change: &ChangeContent) -> bool {
         self.may_resolve.contains(&change.id)
+    }
+
+    /// Wartende Objekte, von denen Server 2 schon alles vorläufig gespeichert hat.
+    ///
+    /// `entries` sind die Einträge, die er bestätigt hat, siehe
+    /// [`Entry::key`](ep_core::Entry::key).
+    pub fn saved_on_second(&self, entries: &BTreeSet<Id>) -> BTreeSet<ObjectRef> {
+        let changes = self.history.iter().map(|(change, _)| change);
+        let only_here = changes
+            .filter(|change| self.unconfirmed.contains(&change.id))
+            .filter(|change| !entries.contains(&change.id))
+            .map(|change| change.object);
+        let decisions = self.pending.iter().map(|decision| &decision.choice);
+        let undecided = decisions
+            .filter(|choice| !entries.contains(&choice.conflict))
+            .map(|choice| choice.object);
+        let only_here: BTreeSet<_> = only_here.chain(undecided).collect();
+        &self.waiting - &only_here
     }
 
     /// Wartet diese Entscheidung noch auf den Hauptserver?
@@ -308,28 +334,40 @@ mod tests {
     #[test]
     fn field_waits_only_for_what_concerns_it() {
         let (name_field, place) = (Field::new("name"), Field::new("place"));
+        let nothing = BTreeSet::new();
         let first = entry(10, ME, name("a"), true);
         let with = |action| {
             let second = entry(11, ME, action, false);
             Snapshot::new(me(false), [first.clone(), second], [])
         };
         for action in [name("b"), Action::Delete, Action::Restore] {
-            assert!(with(action).is_field_waiting(OBJECT, &name_field));
+            assert!(with(action).is_field_waiting(OBJECT, &name_field, &nothing));
         }
         let renamed = with(name("b"));
-        assert!(!renamed.is_field_waiting(OBJECT, &place));
+        assert!(!renamed.is_field_waiting(OBJECT, &place, &nothing));
+        // Server 2 kennt sie schon, wenn auch nur vorläufig.
+        let on_second = BTreeSet::from([Id::from_u128(11)]);
+        assert!(!renamed.is_field_waiting(OBJECT, &name_field, &on_second));
+        let entries = [
+            first.clone(),
+            entry(11, ME, name("b"), false),
+            entry(12, ME, name("c"), false),
+        ];
+        let newer = Snapshot::new(me(false), entries, []);
+        assert!(newer.is_field_waiting(OBJECT, &name_field, &on_second));
         let confirmed = Snapshot::new(me(false), [first.clone()], []);
-        assert!(!confirmed.is_field_waiting(OBJECT, &name_field));
+        assert!(!confirmed.is_field_waiting(OBJECT, &name_field, &nothing));
 
         // Auch eine eigene Entscheidung ändert, was gilt.
         let mut mine = entry(10, ME, name("meins"), true);
         mine.may_resolve = true;
         let entries = [mine, entry(11, KIM, name("Kims"), true)];
         let open = Snapshot::new(me(true), entries.clone(), []);
-        assert!(!open.is_field_waiting(OBJECT, &name_field));
+        assert!(!open.is_field_waiting(OBJECT, &name_field, &nothing));
         let decision = decide(&open, &open_choices(&open, &Answer::KeepUser(KIM)))
             .unwrap()
             .remove(0);
+        let on_second = BTreeSet::from([decision.choice.conflict]);
         let decision = DecisionEntry {
             decision,
             confirmed: false,
@@ -339,7 +377,49 @@ mod tests {
             receipt: None,
         };
         let decided = Snapshot::new(me(true), entries, [decision]);
-        assert!(decided.is_field_waiting(OBJECT, &name_field));
+        assert!(decided.is_field_waiting(OBJECT, &name_field, &nothing));
+        assert!(!decided.is_field_waiting(OBJECT, &name_field, &on_second));
+    }
+
+    #[test]
+    fn object_is_on_second_only_with_all_of_its_entries() {
+        let confirmed = entry(10, KIM, name("a"), true);
+        let entries = [
+            confirmed,
+            entry(11, ME, name("b"), false),
+            entry(12, ME, name("c"), false),
+        ];
+        let snapshot = Snapshot::new(me(false), entries, []);
+        let on_second = |ids: &[u128]| {
+            let ids = ids.iter().map(|&id| Id::from_u128(id)).collect();
+            snapshot.saved_on_second(&ids)
+        };
+        assert!(on_second(&[]).is_empty());
+        assert!(on_second(&[10, 11]).is_empty());
+        assert_eq!(on_second(&[11, 12]), BTreeSet::from([OBJECT]));
+    }
+
+    #[test]
+    fn decision_on_second_is_known_by_its_conflict() {
+        let mut mine = entry(10, ME, name("meins"), true);
+        mine.may_resolve = true;
+        let changes = [mine, entry(11, KIM, name("Kims"), true)];
+        let open = Snapshot::new(me(true), changes.clone(), []);
+        let choices = open_choices(&open, &Answer::KeepUser(KIM));
+        let decision = decide(&open, &choices).unwrap().remove(0);
+        let conflict = decision.choice.conflict;
+        let waiting = DecisionEntry {
+            decision,
+            confirmed: false,
+            state: SyncState::default(),
+            signature: None,
+            may_resolve: false,
+            receipt: None,
+        };
+        let decided = Snapshot::new(me(true), changes, [waiting]);
+        assert!(decided.saved_on_second(&BTreeSet::new()).is_empty());
+        let on_second = decided.saved_on_second(&BTreeSet::from([conflict]));
+        assert_eq!(on_second, BTreeSet::from([OBJECT]));
     }
 
     #[test]

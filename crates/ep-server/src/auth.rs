@@ -2,6 +2,7 @@
 
 mod accounts;
 mod app_password;
+mod handover;
 mod oidc;
 mod password;
 mod token;
@@ -60,6 +61,12 @@ pub fn endpoints() -> Vec<Endpoint> {
         Endpoint::new(Method::GET, "/api/session", show_session),
         Endpoint::new(Method::POST, "/api/session", sign_in).also_while_standing_in(),
         Endpoint::new(Method::DELETE, "/api/session", sign_out).also_while_standing_in(),
+        Endpoint::new(Method::POST, "/api/session/handover", handover::offer),
+        Endpoint::new(
+            Method::POST,
+            "/api/session/handover/accept",
+            handover::accept,
+        ),
         Endpoint::new(Method::PUT, "/api/password", change_password),
         Endpoint::new(Method::GET, "/api/people", accounts::list_names),
         Endpoint::new(Method::POST, "/api/accounts", create_account),
@@ -129,6 +136,7 @@ pub struct Auth {
     decoy_hash: String,
     oidc: Arc<OidcSettings>,
     app_logins: app_login::AppLogins,
+    handovers: handover::Handovers,
 }
 
 impl Auth {
@@ -147,6 +155,7 @@ impl Auth {
                 .expect("die Einstellungen von Argon2 sind gültig"),
             oidc,
             app_logins: app_login::AppLogins::default(),
+            handovers: handover::Handovers::default(),
         }
     }
 

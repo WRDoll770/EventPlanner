@@ -23,8 +23,8 @@ pub type PcStream = TlsStream<TcpStream>;
 /// Admin entschieden hat. Abbrechen ist jederzeit möglich, die Anfrage bleibt dann
 /// beim PC stehen.
 ///
-/// - `pass` ist der eigene Ausweis, unterschrieben von `main_server`. Er nennt den PC,
-///   und nur diesem zeigt ihn das Gerät.
+/// - `pass` ist der eigene Ausweis, unterschrieben von einem der `main_servers`. Er
+///   nennt den PC, und nur diesem zeigt ihn das Gerät.
 /// - `ask` sagt, ob die Person beitreten möchte. Beim Wiederverbinden ohne ihr Zutun
 ///   gehört hier `false` hin, sonst fragt ein abgelehntes Gerät endlos weiter.
 /// - `waiting` wird aufgerufen, sobald die Anfrage beim lokalen Admin liegt.
@@ -32,12 +32,12 @@ pub async fn join(
     address: SocketAddr,
     device: &SecretKey,
     pass: &SignedPass,
-    main_server: PublicKey,
+    main_servers: &[PublicKey],
     now: WallTime,
     ask: bool,
     waiting: impl FnOnce(),
 ) -> Result<PcStream, JoinFailed> {
-    let own = pass.open(main_server).map_err(JoinFailed::BadPass)?;
+    let own = pass.open_from(main_servers).map_err(JoinFailed::BadPass)?;
     own.check_holder(device.public().into(), now)
         .map_err(JoinFailed::Pass)?;
     let pc = own.temp_server.as_ref().map(|pc| pc.key);

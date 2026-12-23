@@ -27,7 +27,8 @@ use tokio::{
 
 use super::connection::{SEND_TIMEOUT, SILENCE_TIMEOUT};
 use crate::{
-    BadSignature, PublicKey, Receipt, SecretKey, SignedEntry, Standing, Unreadable, frame,
+    BadSignature, KnownServers, PublicKey, Receipt, SecretKey, SignedEntry, Standing, Unreadable,
+    frame,
     lan::{GuestMessage, PcMessage, Taken},
     limits,
 };
@@ -190,13 +191,17 @@ impl Lan {
         receipts: Vec<Receipt>,
         revision: &watch::Sender<u64>,
     ) -> Result<(), LanEnded> {
-        let main_server = self.store.main_server().await?;
-        let main_server = main_server.and_then(|main| PublicKey::from_bytes(&main.public_key));
+        let connected = self.store.main_server().await?;
+        let connected = connected.and_then(|main| PublicKey::from_bytes(&main.public_key));
+        let known = KnownServers {
+            last: None,
+            lists: self.store.server_lists().await?,
+        };
         let genuine = receipts.into_iter().filter(|receipt| {
-            // Nach einem Wechsel des Hauptservers stammen ältere vom vorigen. Die
-            // bekommt der PC dann erst vom neuen.
+            let term = receipt.confirmation.place.term;
             receipt.standing == Standing::Final
-                && main_server.is_some_and(|key| receipt.verify(key).is_ok())
+                && connected
+                    .is_some_and(|server| receipt.verify(known.signer(term, server)).is_ok())
         });
         let entries = genuine.map(as_signed_entry).collect();
         if self.save_shared(entries).await? {

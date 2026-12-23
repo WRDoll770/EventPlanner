@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ep_core::{
     Accepted, Action, Change, ChangeContent, Confirmation, Entry, Field, Id, ObjectRef, Place,
-    Refusal, ServerList, SignedServerList, Term, Timestamp, Value, WallTime,
+    Refusal, ServerList, SignedServerList, SwitchTimes, Term, Timestamp, Value, WallTime,
 };
 use ep_store::{Delivery, Store};
 use ep_sync::{
@@ -97,9 +97,15 @@ impl Device {
     }
 
     async fn connect(&self, server: &FakeServer) -> SyncClient {
+        self.connect_to(server.address(), SwitchTimes::default())
+            .await
+    }
+
+    async fn connect_to(&self, address: String, times: SwitchTimes) -> SyncClient {
         let settings = Settings {
-            addresses: vec![format!("http://{}", server.listener.local_addr().unwrap())],
+            addresses: vec![address],
             session: "sitzung=erfunden".into(),
+            times,
         };
         SyncClient::start(self.store.clone(), settings)
             .await
@@ -124,6 +130,10 @@ impl FakeServer {
             term: FIRST_TERM,
             lists: Vec::new(),
         }
+    }
+
+    fn address(&self) -> String {
+        format!("http://{}", self.listener.local_addr().unwrap())
     }
 
     /// Nimmt die nächste Verbindung an und begrüßt das Gerät.
