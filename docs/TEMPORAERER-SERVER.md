@@ -2,11 +2,11 @@
 
 > **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Es fehlt noch die Website im lokalen Netz, also das Arbeiten im Browser ohne Hauptserver. Die Teile stehen in #30.
 
-Ist kein Hauptserver erreichbar, übernimmt nach 30 Sekunden ein festgelegter PC im lokalen Netz (E2). Dann ist niemand da, der Konten und Rechte kennt. Deshalb verteilt der Hauptserver vorher Ausweise, mit denen sich Gerät und PC gegenseitig prüfen.
+Ist kein Hauptserver erreichbar, auch nicht Server 2, übernimmt nach 30 Sekunden ein festgelegter PC im lokalen Netz (E2). Dann ist niemand da, der Konten und Rechte kennt. Deshalb verteilt der Hauptserver vorher Ausweise, mit denen sich Gerät und PC gegenseitig prüfen.
 
 ## Ausweis
 
-Jede angemeldete Desktop-App holt sich einen. Der Hauptserver unterschreibt ihn. Darin stehen:
+Jede angemeldete Desktop-App holt sich einen. Der Hauptserver unterschreibt ihn. Springt gerade Server 2 ein, tut er es. Geräte und PC nehmen Ausweise von jedem Hauptserver aus der geltenden Serverliste an. Darin stehen:
 
 - der öffentliche Schlüssel des Geräts, Konto, Name und Rechte
 - wann er ausgestellt wurde und bis wann er gilt, nämlich 14 Tage (E3)
@@ -14,7 +14,7 @@ Jede angemeldete Desktop-App holt sich einen. Der Hauptserver unterschreibt ihn.
 
 | Wer prüft | Womit | Was |
 | --- | --- | --- |
-| Der PC | Ausweis, den das Gerät vorzeigt | Unterschrift des Hauptservers, Ablauf, Schlüssel des Geräts |
+| Der PC | Ausweis, den das Gerät vorzeigt | Unterschrift eines Hauptservers, Ablauf, Schlüssel des Geräts |
 | Das Gerät | eigener Ausweis | Ablauf, und ob der Schlüssel des PCs darin steht |
 
 Ein fremder PC hat den geheimen Schlüssel nicht. Dass er dieselbe Kennung oder Adresse nennt, nützt ihm nichts. Die Regeln stehen in `ep-core`, `device_pass.rs`, die Unterschriften in `ep-sync`, `device_pass.rs`.
@@ -87,7 +87,7 @@ Die Nachrichten stehen in `ep-sync`, `lan.rs`, der Ablauf in `client/lan.rs`: `L
 
 ## Einspringen und Zurückkehren
 
-Jede angemeldete Desktop-App achtet darauf, ob sie den Hauptserver erreicht. Nach 30 Sekunden ohne ihn sieht sie in ihrem Ausweis nach:
+Jede angemeldete Desktop-App achtet darauf, ob sie einen Hauptserver erreicht. Fehlt Server 1, arbeitet sie zuerst mit [Server 2](ZWEITER-SERVER.md#wechsel-auf-den-geräten) weiter. Nach 30 Sekunden ohne beide sieht sie in ihrem Ausweis nach:
 
 | Im Ausweis steht | Was die App tut |
 | --- | --- |
@@ -119,13 +119,12 @@ Die Oberfläche steht in `ep-web`, `temp_server`, der Ablauf in `ep-app`, `temp_
 ## Grenzen
 
 - Stürzt der Hauptserver ab oder reißt das Kabel, merkt es ein Gerät manchmal erst nach 50 Sekunden Stille. Die 30 Sekunden beginnen danach.
-- Der PC kennt bisher nur einen Hauptserver. Server 2 zählt erst mit, wenn die Apps ihn selbst benutzen (#83).
 - Die Suche braucht ein Netz, das sie durchlässt. Gäste-WLAN, Firewall und die Rückfragen von macOS und Windows beschreibt der [Bericht zur Suche](versuche/netzsuche.md#wenn-die-suche-gesperrt-ist). Von Hand eingeben lässt sich eine Adresse noch nicht.
 - Die App muss auf dem PC laufen und angemeldet sein.
 - Die Geräte vertrauen dem PC, dass er fremde Änderungen geprüft hat. Ein manipulierter PC könnte ihnen falsche zeigen, bis der Hauptserver zurück ist. Zum Hauptserver kommen sie nicht, denn dorthin schickt jedes Gerät nur Eigenes.
 - Ein ausgestellter Ausweis lässt sich nicht zurückrufen. Sperrt ein Admin ein Konto oder nimmt ein Recht weg, erfährt ein Gerät ohne Verbindung davon nichts, höchstens 14 Tage lang. Der lokale Admin kann es am temporären Server trotzdem ablehnen, und endgültig prüft der Hauptserver jede Änderung selbst.
 - Ein Gerät kann auch einen älteren Ausweis zeigen, solange er noch gilt. Der PC merkt das nicht.
-- Gerät und PC müssen demselben Hauptserver vertrauen. Hat nur eines von beiden schon einen Wechsel des Hauptservers mitbekommen, erkennt der PC den Ausweis nicht an, bis auch das andere wieder verbunden war.
+- Gerät und PC müssen demselben Hauptserver vertrauen. Kommt ein ganz neuer Hauptserver dazu und hat nur eines von beiden dessen Serverliste, erkennt der PC einen Ausweis von ihm nicht an, bis auch das andere wieder verbunden war.
 - Der PC bearbeitet höchstens 64 Verbindungen ohne geprüften Ausweis und 256 wartende Geräte gleichzeitig. Wer das lokale Netz mit Verbindungen überflutet, kann den Beitritt aufhalten, kommt aber nicht herein.
 - Wer die Uhr des PCs zurückstellt, verlängert dort abgelaufene Ausweise.
 - Der PC kann nur weitergeben, was sein eigenes Konto sehen darf.

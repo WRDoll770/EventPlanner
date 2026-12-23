@@ -49,6 +49,7 @@ mod quantity_dialog;
 mod recorder;
 mod refused;
 mod route;
+mod servers;
 mod session;
 mod sign_out_dialog;
 mod socket;

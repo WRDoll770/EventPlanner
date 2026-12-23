@@ -118,6 +118,19 @@ impl SignedPass {
             .and_then(PassText::into_pass)
             .ok_or(PassError::Unreadable)
     }
+
+    /// Wie [`Self::open`], wenn es mehrere Hauptserver gibt. Einer von ihnen muss
+    /// unterschrieben haben.
+    pub fn open_from(&self, servers: &[PublicKey]) -> Result<DevicePass, PassError> {
+        let mut result = Err(PassError::Signature(BadSignature));
+        for server in servers {
+            result = self.open(*server);
+            if !matches!(result, Err(PassError::Signature(_))) {
+                break;
+            }
+        }
+        result
+    }
 }
 
 fn pass_bytes(content: &str) -> Vec<u8> {
@@ -238,6 +251,21 @@ mod tests {
             let read: SignedPass = serde_json::from_str(&to_json(&signed)).unwrap();
             assert_eq!(read, signed);
             assert_eq!(read.open(key(1).public()), Ok(pass));
+        }
+    }
+
+    #[test]
+    fn any_listed_server_may_sign() {
+        let pass = pass(Some(pc()));
+        let signed = SignedPass::sign(&pass, &key(4));
+        let open = |servers: &[u8]| {
+            let servers: Vec<_> = servers.iter().map(|n| key(*n).public()).collect();
+            signed.open_from(&servers)
+        };
+        assert_eq!(open(&[4, 1]), Ok(pass.clone()));
+        assert_eq!(open(&[1, 4]), Ok(pass));
+        for servers in [&[][..], &[1], &[1, 9]] {
+            assert_eq!(open(servers), Err(PassError::Signature(BadSignature)));
         }
     }
 

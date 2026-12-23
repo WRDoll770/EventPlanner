@@ -35,7 +35,9 @@ pub fn SignOutDialog() -> impl IntoView {
             }
         });
     };
-    let warning = move || match state.waiting.get() {
+    // Was Server 2 schon hat, gibt er später selbst an Server 1.
+    let only_here = move || state.waiting.get().saturating_sub(state.on_second.get());
+    let warning = move || match only_here() {
         0 => None,
         waiting => {
             let waiting = i64::try_from(waiting).unwrap_or(i64::MAX);
@@ -60,7 +62,7 @@ pub fn SignOutDialog() -> impl IntoView {
             view! { <p class="warning">"Du teilst gerade Dateien. Beim Abmelden endet das."</p> }
         })
     };
-    let has_waiting = move || state.waiting.get() > 0;
+    let has_waiting = move || only_here() > 0;
     view! {
         <DialogFrame title="Abmelden?" on_close=move |()| close()>
             {warning}

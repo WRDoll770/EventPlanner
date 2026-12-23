@@ -23,7 +23,7 @@ use leptos::{
 use crate::{
     api::ApiError,
     browser::sleep,
-    session::{self, Connection, Session},
+    session::{self, Session},
     state::{AppState, on},
     transfer::{self, TransferError},
 };
@@ -121,7 +121,7 @@ impl Uploads {
     /// der Seite nach.
     pub fn start(self, state: AppState, session: Session) {
         Effect::new(move |_| {
-            if session.connection.get() == Connection::Online {
+            if session.can_upload() {
                 self.go_on(state, session);
             } else {
                 self.wait();
@@ -258,7 +258,7 @@ impl Uploads {
         self.is_running.set_value(true);
         spawn_local(async move {
             let mut pause = FIRST_PAUSE;
-            while session.connection.get_untracked() == Connection::Online
+            while untrack(|| session.can_upload())
                 && let Some(upload) = self.next()
             {
                 let (work, handle) = abortable(send(state, upload.clone()));

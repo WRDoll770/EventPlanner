@@ -42,24 +42,24 @@ pub struct Host {
 #[derive(Clone)]
 struct Door {
     acceptor: TlsAcceptor,
-    main_server: PublicKey,
+    main_servers: Arc<[PublicKey]>,
     desk: JoinDesk,
     waiting: Arc<Semaphore>,
 }
 
 impl Host {
-    /// `main_server` ist der Hauptserver, dessen Ausweise gelten.
+    /// `main_servers` sind die Hauptserver, deren Ausweise gelten.
     pub async fn bind(
         address: SocketAddr,
         own: &Identity,
-        main_server: PublicKey,
+        main_servers: &[PublicKey],
         desk: JoinDesk,
     ) -> io::Result<Self> {
         Ok(Self {
             listener: TcpListener::bind(address).await?,
             door: Door {
                 acceptor: link::acceptor(own)?,
-                main_server,
+                main_servers: main_servers.into(),
                 desk,
                 waiting: Arc::new(Semaphore::new(MAX_WAITING)),
             },
@@ -125,7 +125,7 @@ impl Door {
         let Some(version) = choose_version(VERSIONS, &hello.versions) else {
             return refuse(stream, Answer::Version).await;
         };
-        let Ok(pass) = hello.pass.open(self.main_server) else {
+        let Ok(pass) = hello.pass.open_from(&self.main_servers) else {
             return refuse(stream, Answer::BadPass).await;
         };
         let now = now();

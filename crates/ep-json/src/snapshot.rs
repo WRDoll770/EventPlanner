@@ -168,6 +168,24 @@ impl Snapshot {
         self.may_resolve.contains(&change.id)
     }
 
+    /// Wartende Objekte, von denen Server 2 schon alles vorläufig gespeichert hat.
+    ///
+    /// `entries` sind die Einträge, die er bestätigt hat, siehe
+    /// [`Entry::key`](ep_core::Entry::key).
+    pub fn saved_on_second(&self, entries: &BTreeSet<Id>) -> BTreeSet<ObjectRef> {
+        let changes = self.history.iter().map(|(change, _)| change);
+        let only_here = changes
+            .filter(|change| self.unconfirmed.contains(&change.id))
+            .filter(|change| !entries.contains(&change.id))
+            .map(|change| change.object);
+        let decisions = self.pending.iter().map(|decision| &decision.choice);
+        let undecided = decisions
+            .filter(|choice| !entries.contains(&choice.conflict))
+            .map(|choice| choice.object);
+        let only_here: BTreeSet<_> = only_here.chain(undecided).collect();
+        &self.waiting - &only_here
+    }
+
     /// Wartet diese Entscheidung noch auf den Hauptserver?
     pub fn is_pending(&self, decision: &Decision) -> bool {
         self.pending.contains(decision)
@@ -285,6 +303,47 @@ mod tests {
         let mixed = Snapshot::new(me(false), [first, second], []);
         assert_eq!(mixed.waiting, BTreeSet::from([OBJECT]));
         assert_eq!(mixed.history.iter().count(), 2);
+    }
+
+    #[test]
+    fn object_is_on_second_only_with_all_of_its_entries() {
+        let confirmed = entry(10, KIM, name("a"), true);
+        let entries = [
+            confirmed,
+            entry(11, ME, name("b"), false),
+            entry(12, ME, name("c"), false),
+        ];
+        let snapshot = Snapshot::new(me(false), entries, []);
+        let on_second = |ids: &[u128]| {
+            let ids = ids.iter().map(|&id| Id::from_u128(id)).collect();
+            snapshot.saved_on_second(&ids)
+        };
+        assert!(on_second(&[]).is_empty());
+        assert!(on_second(&[10, 11]).is_empty());
+        assert_eq!(on_second(&[11, 12]), BTreeSet::from([OBJECT]));
+    }
+
+    #[test]
+    fn decision_on_second_is_known_by_its_conflict() {
+        let mut mine = entry(10, ME, name("meins"), true);
+        mine.may_resolve = true;
+        let changes = [mine, entry(11, KIM, name("Kims"), true)];
+        let open = Snapshot::new(me(true), changes.clone(), []);
+        let choices = open_choices(&open, &Answer::KeepUser(KIM));
+        let decision = decide(&open, &choices).unwrap().remove(0);
+        let conflict = decision.choice.conflict;
+        let waiting = DecisionEntry {
+            decision,
+            confirmed: false,
+            state: SyncState::default(),
+            signature: None,
+            may_resolve: false,
+            receipt: None,
+        };
+        let decided = Snapshot::new(me(true), changes, [waiting]);
+        assert!(decided.saved_on_second(&BTreeSet::new()).is_empty());
+        let on_second = decided.saved_on_second(&BTreeSet::from([conflict]));
+        assert_eq!(on_second, BTreeSet::from([OBJECT]));
     }
 
     #[test]

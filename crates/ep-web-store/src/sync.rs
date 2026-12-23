@@ -17,7 +17,10 @@ use ep_json::{
     Absence, DecisionEntry, Entry, ServerReceipt, SyncState, decode, decode_decision, encode,
     encode_decision,
 };
-use ep_sync::{EntryDigest, LastKnown, PublicKey, SecretKey, Withheld};
+use ep_sync::{
+    EntryDigest, KnownServers, LastKnown, PublicKey, SecretKey, Withheld, lists_from_json,
+    lists_to_json,
+};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::JsValue;
 use web_sys::IdbTransaction;
@@ -30,33 +33,29 @@ use crate::{
 
 /// Der Hauptserver, dem dieser Browser vertraut.
 const SERVER: &str = "server";
+/// Alle geprüften Serverlisten.
+const SERVER_LISTS: &str = "server_lists";
 /// Der letzte bekannte Platz in der Reihenfolge des Hauptservers.
 const LAST: &str = "last_confirmation";
 /// Kennung des Hauptservers für den Stand, zu dem [`LAST`] gehört.
 const DATA_STATE: &str = "data_state";
 /// Nummern der Plätze, deren Eintrag die Person nicht sehen darf.
 const WITHHELD: &str = "withheld";
-/// Steht da, wenn der Abgleich schon einmal von vorn begonnen hat. Dann können
-/// auch fremde Einträge schon da sein, ohne bestätigt zu sein.
+/// Steht da, wenn der Abgleich schon einmal von vorn begonnen hat oder Server 2
+/// eingesprungen ist. Dann können auch fremde Einträge schon da sein, ohne bestätigt
+/// zu sein.
 const RESTARTED: &str = "restarted";
 
 /// Womit sich dieser Browser beim Hauptserver meldet.
 #[derive(Clone, Debug)]
 pub struct Identity {
     pub key: SecretKey,
-    /// Fehlt vor dem ersten Abgleich.
-    pub server: Option<TrustedServer>,
+    pub known: KnownServers,
     pub last: Option<LastKnown>,
     /// Kennung des Servers für den Stand, zu dem `last` gehört.
     pub data_state: Option<Id>,
     /// Nummern aller Plätze aus [`WebStore::withhold`].
     pub withheld: BTreeSet<u64>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TrustedServer {
-    pub key: PublicKey,
-    pub term: Term,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,7 +109,7 @@ impl WebStore {
             })?;
             Ok(Identity {
                 key: SecretKey::from_bytes(&key),
-                server: setting(transaction, SERVER, parse_server).await?,
+                known: read_known_servers(transaction).await?,
                 last: setting(transaction, LAST, parse_last).await?,
                 data_state: setting(transaction, DATA_STATE, |text| text.parse().ok()).await?,
                 withheld: read_withheld(transaction).await?,
@@ -119,20 +118,41 @@ impl WebStore {
         .await
     }
 
-    pub async fn trust_server(&self, server: TrustedServer) -> Result<(), StoreError> {
-        let text = to_json(&StoredServer {
-            key: to_hex(&server.key.to_bytes()),
-            term: server.term.into(),
-        });
-        self.update(async |transaction| put_setting(transaction, SERVER, &text).await)
-            .await
+    /// Speichert, welchen Hauptservern dieser Browser vertraut. `new` muss aus `seen`
+    /// entstanden und geprüft sein, siehe [`KnownServers::accept`].
+    ///
+    /// Hat ein anderer Tab inzwischen etwas anderes gespeichert, geschieht nichts und
+    /// das Ergebnis ist [`SyncError::Gap`].
+    pub async fn save_known_servers(
+        &self,
+        seen: &KnownServers,
+        new: &KnownServers,
+    ) -> Result<(), SyncError> {
+        self.update(async |transaction| {
+            if read_known_servers(transaction).await? != *seen {
+                return Err(SyncError::Gap);
+            }
+            if let Some((key, term)) = new.last {
+                let server = StoredServer {
+                    key: to_hex(&key.to_bytes()),
+                    term: term.into(),
+                };
+                put_setting(transaction, SERVER, &to_json(&server)).await?;
+            }
+            put_setting(transaction, SERVER_LISTS, &lists_to_json(&new.lists)).await?;
+            Ok(())
+        })
+        .await
     }
 
     /// Vertraut beim nächsten Verbinden einem anderen Hauptserver. Nur aufrufen,
     /// wenn die Person das ausdrücklich bestätigt.
     pub async fn forget_server(&self) -> Result<(), StoreError> {
-        self.update(async |transaction| remove_setting(transaction, SERVER).await)
-            .await
+        self.update(async |transaction| {
+            remove_setting(transaction, SERVER).await?;
+            remove_setting(transaction, SERVER_LISTS).await
+        })
+        .await
     }
 
     /// Merkt sich, was der Server über Personen sagt. Liefert, ob das neu war.
@@ -196,6 +216,67 @@ impl WebStore {
     pub async fn confirm(&self, confirmations: &[Confirmation]) -> Result<(), SyncError> {
         self.update(async |transaction| confirm_in(transaction, confirmations).await)
             .await?;
+        self.tell_other_tabs();
+        Ok(())
+    }
+
+    /// Speichert fremde Änderungen, die Server 2 nur vorläufig bestätigt hat. Sie
+    /// zählen schon zum Stand, gelten aber noch nicht als gesichert.
+    pub async fn save_provisional(&self, changes: Vec<Change>) -> Result<(), StoreError> {
+        self.update(async |transaction| {
+            let mut rows = Rows::read(transaction).await?;
+            for change in changes {
+                if rows
+                    .take(&SyncEntry::Change(change.content.clone()))
+                    .is_some()
+                {
+                    continue;
+                }
+                Row::unconfirmed(change).save(transaction).await?;
+            }
+            // Die endgültige Bestätigung muss diese Zeilen wiederfinden.
+            put_setting(transaction, RESTARTED, "true").await
+        })
+        .await?;
+        self.tell_other_tabs();
+        Ok(())
+    }
+
+    /// Fremde Änderungen, die Server 1 noch nicht bestätigt hat. `device` ist dieses
+    /// Gerät.
+    pub async fn foreign_unconfirmed(&self, device: Id) -> Result<Vec<EntryDigest>, StoreError> {
+        let transaction = self.begin_read()?;
+        let is_restarted = setting(&transaction, RESTARTED, |text| text.parse().ok()).await?;
+        if is_restarted != Some(true) {
+            // Fremdes ist dann nur bestätigt da.
+            return Ok(Vec::new());
+        }
+        let rows = Rows::read(&transaction).await?.into_all();
+        let foreign = rows.filter(|row| row.is_foreign_unconfirmed(device));
+        Ok(foreign
+            .map(|row| EntryDigest::of(&row.original()))
+            .collect())
+    }
+
+    /// Löscht fremde Änderungen, die Server 1 abgelehnt hat. Bestätigtes bleibt.
+    ///
+    /// Eigene behält [`Self::refuse`] mit dem Grund, damit die Person davon erfährt.
+    pub async fn remove_refused_foreign(
+        &self,
+        device: Id,
+        refused: &HashSet<EntryDigest>,
+    ) -> Result<(), StoreError> {
+        self.update(async |transaction| {
+            for row in Rows::read(transaction).await?.into_all() {
+                if row.is_foreign_unconfirmed(device)
+                    && refused.contains(&EntryDigest::of(&row.original()))
+                {
+                    row.delete(transaction).await?;
+                }
+            }
+            Ok::<_, StoreError>(())
+        })
+        .await?;
         self.tell_other_tabs();
         Ok(())
     }
@@ -464,6 +545,19 @@ enum RowContent {
 }
 
 impl Row {
+    fn unconfirmed(change: Change) -> Self {
+        Self {
+            key: None,
+            content: RowContent::Change(Entry {
+                change,
+                confirmed: false,
+                may_resolve: false,
+                state: SyncState::default(),
+                receipt: None,
+            }),
+        }
+    }
+
     fn confirmed(confirmation: &Confirmation) -> Self {
         let accepted = &confirmation.accepted;
         let is_changed = accepted.written_at != accepted.entry.timestamp();
@@ -571,6 +665,14 @@ impl Row {
             RowContent::Change(entry) => entry.confirmed,
             RowContent::Decision(entry) => entry.confirmed,
         }
+    }
+
+    /// Eine Änderung eines anderen Geräts, die noch niemand endgültig bestätigt hat.
+    fn is_foreign_unconfirmed(&self, device: Id) -> bool {
+        let (entry, _) = self.entry();
+        matches!(self.content, RowContent::Change(_))
+            && !self.is_confirmed()
+            && entry.timestamp().device() != device
     }
 
     fn state_mut(&mut self) -> &mut SyncState {
@@ -703,12 +805,18 @@ struct StoredServer {
     term: StoredTerm,
 }
 
-fn parse_server(text: &str) -> Option<TrustedServer> {
-    let stored: StoredServer = serde_json::from_str(text).ok()?;
-    Some(TrustedServer {
-        key: PublicKey::from_bytes(&parse_hex(&stored.key)?)?,
-        term: stored.term.into(),
+async fn read_known_servers(transaction: &IdbTransaction) -> Result<KnownServers, StoreError> {
+    let lists = setting(transaction, SERVER_LISTS, lists_from_json).await?;
+    Ok(KnownServers {
+        last: setting(transaction, SERVER, parse_server).await?,
+        lists: lists.unwrap_or_default(),
     })
+}
+
+fn parse_server(text: &str) -> Option<(PublicKey, Term)> {
+    let stored: StoredServer = serde_json::from_str(text).ok()?;
+    let key = PublicKey::from_bytes(&parse_hex(&stored.key)?)?;
+    Some((key, stored.term.into()))
 }
 
 #[derive(Serialize, Deserialize)]
