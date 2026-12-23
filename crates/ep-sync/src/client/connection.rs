@@ -30,8 +30,6 @@ use tokio_tungstenite::{
 };
 use tracing::info;
 
-#[cfg(feature = "peer")]
-use super::way::Direct;
 use super::{
     Problem, Runner,
     address::Address,
@@ -605,7 +603,7 @@ pub async fn open_socket(
     address: &Address,
     cookie: Option<HeaderValue>,
 ) -> Result<Socket, Box<dyn Error + Send + Sync>> {
-    open_socket_over(&Direct, address, cookie).await
+    open_socket_over(&super::Direct, address, cookie).await
 }
 
 async fn open_socket_over(

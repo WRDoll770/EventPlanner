@@ -25,8 +25,8 @@ mod shares;
 pub use encryption::ShareKeys;
 pub use place::{Place, Ways};
 pub use shares::{
-    Approved, AtTempServer, DirectPassword, Over, Share, Shares, Status, Transfer, TransferState,
-    millis,
+    Approved, AtTempServer, DirectPassword, Online, Over, Share, Shares, Status, Transfer,
+    TransferState, millis,
 };
 
 /// Hier meldet sich das Originalgerät an.
@@ -216,6 +216,14 @@ pub struct ShareOverview {
     /// Vorhanden, solange ein temporärer Server die Dateien weiterreicht.
     #[serde(default)]
     pub temp_server: Option<TempServerAccess>,
+    /// Wem das Gerät gehört, über das sich Dateien online anbieten lassen, obwohl dieses
+    /// kein Internet hat.
+    #[serde(default)]
+    pub online_through: Option<String>,
+    /// Läuft die Verbindung zum Hauptserver gerade über dieses andere Gerät? Dann kennt er
+    /// nur, was dort erlaubt ist.
+    #[serde(default)]
+    pub is_detour: bool,
     /// Die Person will die App schließen, obwohl sie noch teilt.
     pub asks_to_close: bool,
 }
@@ -352,6 +360,9 @@ pub enum ServerMessage {
         /// `https://lan.example.com`. Fehlt, solange keine eingetragen ist.
         address: Option<String>,
     },
+    /// Der temporäre Server hört auf, weil ein Hauptserver zurück ist. Er reicht nur noch
+    /// zu Ende, was gerade jemand lädt, und trennt danach.
+    Closing,
     /// Letzte Nachricht vor dem Trennen.
     Fault { fault: Fault },
     /// Von einem neueren Server.

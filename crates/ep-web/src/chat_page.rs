@@ -16,10 +16,11 @@ use crate::{
     markdown::Markdown,
     media::{outgoing_summary, summary},
     notification::{Permission, is_page_in_use},
+    outgoing::largest_file,
     push::{PushSwitch, is_installed, is_iphone_or_ipad},
     rights::{RightsHint, may, may_at, may_in},
     route::Route,
-    session::{Connection, use_session},
+    session::use_session,
     state::{Data, Deletion, Dialog, app_state},
 };
 
@@ -527,6 +528,7 @@ fn Unsent(id: Id) -> impl IntoView {
         messages.find(|message| message.id == id).cloned()
     })?;
     let label = format!("Verwerfen: {}", excerpt(&outgoing_summary(&message)));
+    let largest = largest_file(&message);
     let files: Vec<_> = message
         .files
         .into_iter()
@@ -547,8 +549,10 @@ fn Unsent(id: Id) -> impl IntoView {
             format!("Wird gesendet, {:.0} %", (share * 100.0).floor())
         } else if session.is_provisional.get() {
             "Wird gesendet, sobald Server 1 wieder da ist.".to_owned()
-        } else if session.connection.get() == Connection::Online {
+        } else if session.can_load(largest) {
             "Wird gleich gesendet.".to_owned()
+        } else if let Some(reason) = session.too_large(largest) {
+            reason
         } else {
             "Wird gesendet, sobald der Server erreichbar ist.".to_owned()
         }

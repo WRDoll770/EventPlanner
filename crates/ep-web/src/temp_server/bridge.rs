@@ -1,9 +1,14 @@
 //! Den Hauptserver über ein anderes Gerät erreichen, oder anderen das ermöglichen.
 
-use ep_web_store::app::{self, BridgeState};
+use ep_core::LARGEST_BRIDGED_FILE;
+use ep_web_store::app::{self, BridgeState, CarriedShare};
 use leptos::{prelude::*, task::spawn_local};
 
-use crate::{format::count, session::use_session, state::app_state};
+use crate::{
+    format::{count, file_size},
+    session::{megabytes_limit, use_session},
+    state::app_state,
+};
 
 /// Steht über der Seite, solange dieses Gerät weiterleiten könnte, es tut oder selbst
 /// über ein anderes arbeitet.
@@ -11,7 +16,7 @@ use crate::{format::count, session::use_session, state::app_state};
 pub fn BridgeHint() -> impl IntoView {
     let session = use_session();
     let bridge = Memo::new(move |_| session.temp_server.with(|now| now.bridge.clone()));
-    move || {
+    let hint = move || {
         match bridge.get() {
         BridgeState::Unused | BridgeState::Declined | BridgeState::Closed => None,
         BridgeState::ThroughPc(name) => Some(view! { <ThroughPc name /> }.into_any()),
@@ -38,12 +43,117 @@ pub fn BridgeHint() -> impl IntoView {
                         "Sie erreichen darüber nur den Hauptserver. Lass die App offen, bis es wieder "
                         "ohne geht. Mitlesen kann dieses Gerät dabei nicht."
                     </p>
+                    <CarriedList />
                     <Decide allowed=false label="Weiterleiten beenden" />
                 </details>
             }
             .into_any(),
         ),
     }
+    };
+    view! {
+        <ShareQuestions />
+        {hint}
+    }
+}
+
+/// Fragt für jeden Tempshare einzeln, ob er über dieses Gerät online gehen darf.
+#[component]
+fn ShareQuestions() -> impl IntoView {
+    let session = use_session();
+    let open = Memo::new(move |_| {
+        let temp_server = session.temp_server.read();
+        let shares = temp_server.carried.shares.iter();
+        shares
+            .filter(|share| share.allowed.is_none())
+            .cloned()
+            .collect::<Vec<_>>()
+    });
+    view! {
+        <For each=move || open.get() key=|share| (share.id.clone(), share.files, share.size) let:share>
+            <div class="alert" role="alert">
+                <p>
+                    <b>{share.name.clone()}</b>
+                    {format!(
+                        " möchte {} mit zusammen {} über dein Internet teilen.",
+                        files(&share),
+                        file_size(share.size),
+                    )}
+                </p>
+                <p>
+                    "So viel Datenvolumen verbraucht jeder, der alles lädt. Änderungen an Projekten "
+                    "gehen vor. Lesen kann dieses Gerät die Dateien nicht."
+                </p>
+                <div class="tools">
+                    <DecideShare share=share.clone() allowed=true label="Teilen erlauben" />
+                    <DecideShare share=share.clone() allowed=false label="Ablehnen" />
+                </div>
+            </div>
+        </For>
+    }
+}
+
+/// Was gerade über dieses Gerät geteilt wird und wie viel das schon war.
+#[component]
+fn CarriedList() -> impl IntoView {
+    let session = use_session();
+    let allowed = Memo::new(move |_| {
+        let temp_server = session.temp_server.read();
+        let shares = temp_server.carried.shares.iter();
+        shares
+            .filter(|share| share.allowed == Some(true))
+            .cloned()
+            .collect::<Vec<_>>()
+    });
+    let bytes = Memo::new(move |_| session.temp_server.read().carried.bytes);
+    view! {
+        <Show when=move || !allowed.read().is_empty()>
+            <p>"Darüber werden gerade geteilt:"</p>
+            <ul class="rows">
+                <For each=move || allowed.get() key=|share| (share.id.clone(), share.files, share.size) let:share>
+                    <li class="row">
+                        <div class="row-text">
+                            <b>{share.name.clone()}</b>
+                            <span>{format!("{}, {}", files(&share), file_size(share.size))}</span>
+                        </div>
+                        <DecideShare share=share.clone() allowed=false label="Teilen beenden" />
+                    </li>
+                </For>
+            </ul>
+        </Show>
+        <Show when=move || { bytes.get() > 0 }>
+            <p>"Für Dateien bisher übertragen: " {move || file_size(bytes.get())}</p>
+        </Show>
+    }
+}
+
+fn files(share: &CarriedShare) -> String {
+    count(i64::from(share.files), "Datei", "Dateien")
+}
+
+#[component]
+fn DecideShare(share: CarriedShare, allowed: bool, label: &'static str) -> impl IntoView {
+    let state = app_state();
+    let sending = RwSignal::new(false);
+    let decide = move |_| {
+        if sending.get_untracked() {
+            return;
+        }
+        sending.set(true);
+        let share = share.clone();
+        spawn_local(async move {
+            let result = app::allow_share(&share, allowed).await;
+            sending.try_set(false);
+            let problem = result.err();
+            state
+                .alert
+                .set(problem.map(|error| format!("Nicht geändert. {error}")));
+        });
+    };
+    view! {
+        <button class="button" class:primary=allowed disabled=sending on:click=decide>
+            {label}
+        </button>
     }
 }
 
@@ -158,13 +268,23 @@ fn Cost() -> impl IntoView {
     view! {
         <p>
             "Das verbraucht Datenvolumen. Achte darauf, wenn du über ein Handy oder einen mobilen "
-            "Router verbunden bist. Dateien gehen nicht darüber."
+            "Router verbunden bist. Auch Dateien aus Projekten, Chat und GDTF-Ablage bis "
+            {megabytes_limit(LARGEST_BRIDGED_FILE)}
+            " gehen darüber. Kurz geteilte Dateien nur, wenn du jedes Mal zustimmst."
         </p>
     }
 }
 
 #[component]
 fn Through(name: String) -> impl IntoView {
+    let session = use_session();
+    let files = move || match session.file_limit.get() {
+        Some(limit) => format!(
+            "Dateien aus Projekten, Chat und GDTF-Ablage gehen bis {} darüber, größere warten.",
+            megabytes_limit(limit)
+        ),
+        None => "Dateien aus Projekten, Chat und GDTF-Ablage warten.".to_owned(),
+    };
     view! {
         <details class="warning">
             <summary>
@@ -175,8 +295,10 @@ fn Through(name: String) -> impl IntoView {
                 "andere Gerät kann sie nicht lesen."
             </p>
             <p>
-                "Dateien, Einstellungen und alles andere, was eine direkte Verbindung braucht, warten "
-                "auf eigenes Internet."
+                {files}
+                " Unter „Kurz teilen“ kannst du Dateien darüber online anbieten, wenn die andere "
+                "Person zustimmt. Alles andere, zum Beispiel Einstellungen, wartet auf eigenes "
+                "Internet."
             </p>
         </details>
     }

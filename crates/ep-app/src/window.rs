@@ -394,6 +394,20 @@ async fn allow_bridge(app: AppHandle, data: State<'_, Data>, allowed: bool) -> R
     text(data.backend(&app).await?.allow_bridge(allowed).await)
 }
 
+/// Darf ein anderes Gerät diesen Tempshare über das Internet dieses Rechners anbieten?
+#[tauri::command]
+async fn allow_share(
+    app: AppHandle,
+    data: State<'_, Data>,
+    device: String,
+    share: String,
+    allowed: bool,
+) -> Reply<()> {
+    let backend = data.backend(&app).await?;
+    let (device, share) = (read_id(&device)?, read_id(&share)?);
+    text(backend.allow_share(device, share, allowed).await)
+}
+
 /// Dürfen Browser im selben Netz den Hauptserver über diesen PC erreichen?
 #[tauri::command]
 async fn allow_browser_way(app: AppHandle, data: State<'_, Data>, allowed: bool) -> Reply<()> {
@@ -453,6 +467,12 @@ async fn extend_share(
     let backend = data.backend(&app).await?;
     let duration = Duration::from_millis(duration_ms);
     text(backend.extend_share(link, duration).await)
+}
+
+/// Bittet darum, einen Tempshare über ein anderes Gerät online anbieten zu dürfen.
+#[tauri::command]
+async fn offer_online(app: AppHandle, data: State<'_, Data>, link: Link) -> Reply<()> {
+    text(data.backend(&app).await?.offer_online(link).await)
 }
 
 #[tauri::command]
@@ -637,12 +657,14 @@ pub fn app_with(system: System) -> Builder<Wry> {
             decide_browser,
             kick_all_devices,
             allow_bridge,
+            allow_share,
             allow_browser_way,
             ask_temp_server,
             shares,
             choose_files,
             share,
             extend_share,
+            offer_online,
             end_share,
             received,
             choose_receive_folder,

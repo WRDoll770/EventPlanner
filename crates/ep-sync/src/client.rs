@@ -35,7 +35,7 @@ pub use address::{BadAddress, normalize_address};
 pub(crate) use connection::{SEND_TIMEOUT, SETUP_TIMEOUT, SILENCE_TIMEOUT, Socket, open_socket};
 pub use servers::trusted_servers;
 pub use temp_share::{DirectShares, ShareClient, ShareError, TempServerShares};
-pub use way::{Detour, Direct, Line, Opening, Way, Ways, splice};
+pub use way::{Detour, Direct, Line, OnlineWay, Opening, Way, Ways, splice};
 
 /// Woher das Gerät seine Daten bekommt.
 #[derive(Clone)]
