@@ -39,8 +39,8 @@ pub enum LanState {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LanProjects {
-    /// Dorthin geht es, sobald der Hauptserver wieder da ist.
-    pub main_server: String,
+    /// Dorthin geht es, sobald ein Hauptserver wieder da ist, zuerst Server 1.
+    pub main_servers: Vec<String>,
     pub projects: Vec<LanProject>,
 }
 

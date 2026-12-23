@@ -345,7 +345,7 @@ pub async fn host(
     network: &Arc<dyn LocalNetwork>,
     store: &Store,
     pc: &TempServerPc,
-    main_server: &str,
+    main_servers: &[String],
 ) -> Infallible {
     let _open = room.open();
     let (listener, port) = loop {
@@ -372,7 +372,7 @@ pub async fn host(
         loop {
             saved.borrow_and_update();
             if let Ok(state) = store.snapshot().await {
-                let new = lan_projects(&state, pc, main_server);
+                let new = lan_projects(&state, pc, main_servers);
                 if room.guests().projects != new {
                     room.change(|guests| guests.projects = new);
                 }

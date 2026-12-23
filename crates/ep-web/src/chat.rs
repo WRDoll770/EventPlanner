@@ -2,11 +2,12 @@
 //! neuen Nachrichten benachrichtigt sie.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, HashSet},
+    str::FromStr,
     time::Duration,
 };
 
-use ep_core::{ChatMessage, ChatTarget, Id, ReadMarks, Timestamp, WallTime};
+use ep_core::{ChatMessage, ChatState, ChatTarget, Id};
 use ep_web_store::{OutgoingFile, local_time};
 use leptos::{ev, prelude::*, task::spawn_local};
 
@@ -29,7 +30,8 @@ const NOTIFY_DELAY: Duration = Duration::from_millis(700);
 /// So viele Zeichen einer Nachricht stehen in Listen und Benachrichtigungen.
 const EXCERPT: usize = 120;
 
-/// Gelesenes und Stummes gilt je Konto und nur in diesem Browser.
+/// Gelesenes und Stummes gilt je Konto. `chat_sync` gleicht es mit dessen anderen
+/// Geräten ab.
 #[derive(Clone, Copy)]
 pub struct Chat {
     me: Option<Id>,
@@ -37,8 +39,8 @@ pub struct Chat {
     pub messages: Memo<Vec<ChatMessage>>,
     /// Anzahl der ungelesenen Nachrichten je Chat, auch in stummen.
     pub unread: Memo<BTreeMap<ChatTarget, usize>>,
-    marks: RwSignal<ReadMarks>,
-    pub muted: RwSignal<BTreeSet<ChatTarget>>,
+    /// Was die Person gelesen und stummgeschaltet hat.
+    pub personal: RwSignal<ChatState>,
     /// Angefangene Nachrichten, solange die Seite offen ist.
     drafts: StoredValue<BTreeMap<ChatTarget, String>>,
     draft_files: StoredValue<BTreeMap<ChatTarget, Vec<OutgoingFile>>, LocalStorage>,
@@ -53,16 +55,15 @@ impl Chat {
                 _ => Vec::new(),
             })
         });
-        let marks = RwSignal::new(me.map_or_else(|| ReadMarks::new(local_time()), read_marks));
-        let muted = RwSignal::new(me.map(read_muted).unwrap_or_default());
+        let personal = RwSignal::new(me.map(stored).unwrap_or_default());
         let unread = Memo::new(move |_| {
             let mut unread = BTreeMap::new();
             if let Some(me) = me {
-                let marks = marks.read();
+                let personal = personal.read();
                 for message in messages
                     .read()
                     .iter()
-                    .filter(|one| marks.is_unread(one, me))
+                    .filter(|one| personal.read.is_unread(one, me))
                 {
                     *unread.entry(message.chat_for(me)).or_default() += 1;
                 }
@@ -73,10 +74,8 @@ impl Chat {
             // Ein anderer Tab hat etwas gelesen oder stummgeschaltet.
             let _ = window_event_listener(ev::storage, move |event| {
                 let key = event.key();
-                if key.as_deref() == Some(&marks_key(me)) {
-                    marks.update(|marks| marks.merge(&read_marks(me)));
-                } else if key.as_deref() == Some(&muted_key(me)) {
-                    muted.set(read_muted(me));
+                if [marks_key(me), muted_key(me)].map(Some).contains(&key) {
+                    merge_into(personal, &stored(me));
                 }
             });
         }
@@ -84,8 +83,7 @@ impl Chat {
             me,
             messages,
             unread,
-            marks,
-            muted,
+            personal,
             drafts: StoredValue::default(),
             draft_files: StoredValue::new_local(BTreeMap::new()),
         }
@@ -97,29 +95,52 @@ impl Chat {
     }
 
     pub fn is_muted(self, chat: ChatTarget) -> bool {
-        self.muted.read().contains(&chat)
+        self.personal.read().muted.contains(chat)
     }
 
     pub fn set_muted(self, chat: ChatTarget, muted: bool) {
-        self.muted.update(|all| {
-            if muted {
-                all.insert(chat);
-            } else {
-                all.remove(&chat);
-            }
-        });
-        if let Some(me) = self.me {
-            session::write(
-                &muted_key(me),
-                Some(&muted_text(&self.muted.read_untracked())),
-            );
+        self.change(|state| state.muted.set(chat, muted, local_time()));
+    }
+
+    /// Ergänzt, was auf einem anderen Gerät oder in einem anderen Tab geschah.
+    pub fn add(self, other: &ChatState) {
+        self.change(|state| state.merge(other));
+    }
+
+    /// Übernimmt die Antwort des Servers auf `sent`.
+    ///
+    /// Hat sich hier seitdem nichts geändert, gilt sie ganz. Nur so verschwinden
+    /// auch Zeiten in der Zukunft, die der Server nicht annimmt.
+    pub fn take_over(self, answer: &ChatState, sent: Option<&ChatState>) {
+        let Some(me) = self.me else { return };
+        let is_unchanged = sent
+            .is_some_and(|sent| *sent == stored(me) && *sent == *self.personal.read_untracked());
+        if is_unchanged {
+            store(me, answer);
+            self.personal.set(answer.clone());
+        } else {
+            self.add(answer);
+        }
+    }
+
+    /// Ein anderer Tab kann seit dem letzten Mal etwas gespeichert haben.
+    fn change(self, change: impl FnOnce(&mut ChatState)) {
+        let Some(me) = self.me else { return };
+        let mut state = stored(me);
+        state.merge(&self.personal.read_untracked());
+        change(&mut state);
+        store(me, &state);
+        if state != *self.personal.read_untracked() {
+            self.personal.set(state);
         }
     }
 
     /// Ungelesenes in allen Chats, die nicht stumm sind.
     pub fn unread_count(self) -> usize {
-        let (unread, muted) = (self.unread.read(), self.muted.read());
-        let loud = unread.iter().filter(|(chat, _)| !muted.contains(chat));
+        let (unread, personal) = (self.unread.read(), self.personal.read());
+        let loud = unread
+            .iter()
+            .filter(|(chat, _)| !personal.muted.contains(**chat));
         loud.map(|(_, number)| number).sum()
     }
 
@@ -129,16 +150,13 @@ impl Chat {
         if !self.unread.read_untracked().contains_key(&chat) {
             return;
         }
-        // Ein anderer Tab kann seitdem mehr gelesen haben.
-        let mut marks = read_marks(me);
-        marks.merge(&self.marks.read_untracked());
-        for message in self.messages.read_untracked().iter() {
-            if message.chat_for(me) == chat {
-                marks.mark(message, me);
+        self.change(|state| {
+            for message in self.messages.read_untracked().iter() {
+                if message.chat_for(me) == chat {
+                    state.read.mark(message, me);
+                }
             }
-        }
-        session::write(&marks_key(me), Some(&marks_text(&marks)));
-        self.marks.set(marks);
+        });
     }
 
     pub fn draft(self, chat: ChatTarget) -> String {
@@ -167,14 +185,22 @@ impl Chat {
     /// Alles, worüber noch niemand Bescheid weiß, sofern es noch da ist.
     fn still_news(self, ids: &HashSet<Id>) -> Vec<ChatMessage> {
         let Some(me) = self.me else { return Vec::new() };
-        let (marks, muted) = (self.marks.read_untracked(), self.muted.read_untracked());
+        let personal = self.personal.read_untracked();
         let messages = self.messages.read_untracked();
         let news = messages.iter().filter(|message| {
             ids.contains(&message.id)
-                && marks.is_unread(message, me)
-                && !muted.contains(&message.chat_for(me))
+                && personal.read.is_unread(message, me)
+                && !personal.muted.contains(message.chat_for(me))
         });
         news.cloned().collect()
+    }
+}
+
+fn merge_into(personal: RwSignal<ChatState>, other: &ChatState) {
+    let mut state = personal.get_untracked();
+    state.merge(other);
+    if state != *personal.read_untracked() {
+        personal.set(state);
     }
 }
 
@@ -271,99 +297,33 @@ fn muted_key(me: Id) -> String {
     format!("chat-muted-{me}")
 }
 
-/// Beim ersten Mal zählt alles Bisherige als gelesen, sonst wäre in einem neuen
-/// Browser der ganze alte Chat ungelesen.
-fn read_marks(me: Id) -> ReadMarks {
-    let stored = session::read(&marks_key(me)).and_then(|text| parse_marks(&text));
-    stored.unwrap_or_else(|| {
-        let marks = ReadMarks::new(local_time());
-        session::write(&marks_key(me), Some(&marks_text(&marks)));
-        marks
-    })
-}
-
-fn read_muted(me: Id) -> BTreeSet<ChatTarget> {
-    let text = session::read(&muted_key(me)).unwrap_or_default();
-    text.lines().filter_map(parse_chat).collect()
-}
-
-fn chat_text(chat: ChatTarget) -> String {
-    match chat {
-        ChatTarget::Project(id) => format!("project {id}"),
-        ChatTarget::Person(id) => format!("person {id}"),
+/// Was hier zuletzt gespeichert wurde. Fehlt es oder ist es beschädigt, bleibt es
+/// leer, bis der Server antwortet, siehe `chat_sync`.
+fn stored(me: Id) -> ChatState {
+    fn parse<T: FromStr + Default>(key: &str) -> T {
+        let text = session::read(key).and_then(|text| text.parse().ok());
+        text.unwrap_or_default()
+    }
+    ChatState {
+        read: parse(&marks_key(me)),
+        muted: parse(&muted_key(me)),
     }
 }
 
-fn parse_chat(text: &str) -> Option<ChatTarget> {
-    match text.split_once(' ')? {
-        ("project", id) => id.parse().ok().map(ChatTarget::Project),
-        ("person", id) => id.parse().ok().map(ChatTarget::Person),
-        _ => None,
+/// Schreibt nur, was sich geändert hat. Sonst wecken sich zwei Tabs gegenseitig.
+fn store(me: Id, state: &ChatState) {
+    let before = stored(me);
+    if before.read != state.read {
+        session::write(&marks_key(me), Some(&state.read.to_string()));
     }
-}
-
-fn muted_text(muted: &BTreeSet<ChatTarget>) -> String {
-    let lines: Vec<String> = muted.iter().copied().map(chat_text).collect();
-    lines.join("\n")
-}
-
-/// Erste Zeile: ab wann gezählt wird. Danach je Zeile Zeit, Zähler, Gerät und Chat.
-fn marks_text(marks: &ReadMarks) -> String {
-    let mut text = marks.since.as_unix_millis().to_string();
-    for ((chat, device), sent) in &marks.seen {
-        let (time, counter) = (sent.time().as_unix_millis(), sent.counter());
-        text.push_str(&format!("\n{time} {counter} {device} {}", chat_text(*chat)));
+    if before.muted != state.muted {
+        session::write(&muted_key(me), Some(&state.muted.to_string()));
     }
-    text
-}
-
-fn parse_marks(text: &str) -> Option<ReadMarks> {
-    let mut lines = text.lines();
-    let since = WallTime::from_unix_millis(lines.next()?.parse().ok()?);
-    let mut marks = ReadMarks::new(since);
-    for line in lines {
-        let mut parts = line.splitn(4, ' ');
-        let time = WallTime::from_unix_millis(parts.next()?.parse().ok()?);
-        let counter = parts.next()?.parse().ok()?;
-        let device: Id = parts.next()?.parse().ok()?;
-        let chat = parse_chat(parts.next()?)?;
-        let sent = Timestamp::from_parts(time, counter, device);
-        marks.seen.insert((chat, device), sent);
-    }
-    Some(marks)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const GALA: ChatTarget = ChatTarget::Project(Id::from_u128(9));
-    const ALEX: ChatTarget = ChatTarget::Person(Id::from_u128(0x20));
-
-    #[test]
-    fn stored_marks_come_back() {
-        let mut marks = ReadMarks::new(WallTime::from_unix_millis(5));
-        assert_eq!(parse_marks(&marks_text(&marks)), Some(marks.clone()));
-        for (chat, device) in [(GALA, 1), (GALA, 2), (ALEX, 1)] {
-            let device = Id::from_u128(device);
-            let sent = Timestamp::from_parts(WallTime::from_unix_millis(77), 3, device);
-            marks.seen.insert((chat, device), sent);
-        }
-        assert_eq!(parse_marks(&marks_text(&marks)), Some(marks));
-        for damaged in ["", "x", "5\n7", "5\n7 1 2 team 3"] {
-            assert_eq!(parse_marks(damaged), None, "{damaged}");
-        }
-    }
-
-    #[test]
-    fn stored_chats_come_back() {
-        for chat in [GALA, ALEX] {
-            assert_eq!(parse_chat(&chat_text(chat)), Some(chat));
-        }
-        let muted = BTreeSet::from([GALA, ALEX]);
-        assert_eq!(muted_text(&muted).lines().count(), 2);
-        assert_eq!(parse_chat("team 7"), None);
-    }
 
     #[test]
     fn excerpts_fit_in_one_line() {

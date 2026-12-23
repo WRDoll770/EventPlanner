@@ -15,6 +15,13 @@ const DEFAULT_LAMP_WATTS: f64 = 1000.0;
 /// Grenzen für Anschlüsse je Gerät, damit eine verfälschte Datei nicht den Speicher füllt.
 const MAX_WIRINGS: usize = 10_000;
 const MAX_DEPTH: usize = 40;
+/// Längster erlaubter Name einer Geometrie, in Bytes. Sonst füllen wenige lange Namen den Speicher.
+const MAX_NAME: usize = 255;
+/// So viele Schritte darf das Zählen der Kanäle je Datei dauern. Übliche Dateien brauchen einige Tausend. Verweise
+/// lassen sich aber so schachteln, dass eine kleine Datei Milliarden davon verlangt.
+const MAX_STEPS: u64 = 5_000_000;
+/// So viele Angaben darf ein Element haben. `roxmltree` vergleicht jede mit jeder und bräuchte sonst Minuten.
+const MAX_ATTRIBUTES: usize = 1000;
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct Mode {
@@ -31,6 +38,10 @@ pub struct Mode {
 pub struct Gdtf {
     pub name: String,
     pub manufacturer: String,
+    /// `FixtureTypeID`, wie sie in der Datei steht. Alle Fassungen eines Geräts sollen dieselbe haben.
+    pub fixture_type_id: String,
+    /// Beschreibung der neuesten `Revision`. Leer, wenn es keine gibt.
+    pub revision: String,
     pub modes: Vec<Mode>,
     /// Anschlüsse, auf die Kabelverbindungen im MVR verweisen.
     pub wiring: Vec<Wiring>,
@@ -145,13 +156,26 @@ struct Walk {
     /// Mindestens eine Lichtquelle hat nur den Vorgabewert der Norm.
     lamp_default: bool,
     visits: u32,
+    /// Verbleibende Schritte für die ganze Datei, siehe [`MAX_STEPS`].
+    steps: u64,
     /// Zu groß oder zu tief verschachtelt, die Summen sind unvollständig.
     cut: bool,
 }
 
+impl Walk {
+    /// Verbraucht Schritte. `false`, wenn keine mehr übrig sind.
+    fn spend(&mut self, steps: usize) -> bool {
+        let left = self.steps.checked_sub(steps as u64);
+        self.steps = left.unwrap_or(0);
+        self.cut |= left.is_none();
+        left.is_some()
+    }
+}
+
 fn walk(top: &BTreeMap<&str, Xml>, g: Xml, ctx: &Ctx, depth: u32, w: &mut Walk) {
     w.visits += 1;
-    if depth > 40 || w.visits > 50_000 {
+    let steps = 1 + g.attributes().len() + ctx.offsets.len();
+    if depth > 40 || w.visits > 50_000 || !w.spend(steps) {
         w.cut = true;
         return;
     }
@@ -185,7 +209,13 @@ fn walk(top: &BTreeMap<&str, Xml>, g: Xml, ctx: &Ctx, depth: u32, w: &mut Walk) 
                 referenced: true,
                 ..Default::default()
             };
-            for b in g.children().filter(|c| c.has_tag_name("Break")) {
+            for b in g.children() {
+                if !w.spend(1) {
+                    return;
+                }
+                if !b.has_tag_name("Break") {
+                    continue;
+                }
                 let brk = b
                     .attribute("DMXBreak")
                     .and_then(|v| v.parse().ok())
@@ -203,11 +233,13 @@ fn walk(top: &BTreeMap<&str, Xml>, g: Xml, ctx: &Ctx, depth: u32, w: &mut Walk) 
         }
         _ => {}
     }
-    for c in g
-        .children()
-        .filter(|c| c.is_element() && c.attribute("Name").is_some())
-    {
-        walk(top, c, ctx, depth + 1, w);
+    for c in g.children() {
+        if !w.spend(1) {
+            return;
+        }
+        if c.is_element() && c.attribute("Name").is_some() {
+            walk(top, c, ctx, depth + 1, w);
+        }
     }
 }
 
@@ -241,12 +273,26 @@ fn wirings(geometries: Xml) -> Vec<Wiring> {
 
 /// Liest description.xml. Fehlende Angaben bleiben leer; der Vorgabewert 1000 W der Norm wird nicht übernommen.
 pub fn gdtf_xml(xml: &str) -> Result<Gdtf, String> {
+    // `<` steht in XML nie in einem Wert, und jede Angabe braucht ein Gleichheitszeichen.
+    let attributes = |element: &str| element.bytes().filter(|b| *b == b'=').count();
+    if xml.split('<').any(|e| attributes(e) > MAX_ATTRIBUTES) {
+        return Err("description.xml: ein Element hat zu viele Angaben".into());
+    }
     let doc = roxmltree::Document::parse(xml).map_err(|e| format!("description.xml: {e}"))?;
     let ft = doc
         .root_element()
         .children()
         .find(|n| n.has_tag_name("FixtureType"))
         .ok_or("description.xml: FixtureType fehlt")?;
+    let too_long = |n: Xml| {
+        let names = [n.attribute("Name"), n.attribute("Geometry")];
+        names.into_iter().flatten().any(|n| n.len() > MAX_NAME)
+    };
+    if ft.descendants().any(too_long) {
+        return Err(format!(
+            "description.xml: ein Name ist länger als {MAX_NAME} Bytes"
+        ));
+    }
     let mut g = Gdtf {
         name: [ft.attribute("LongName"), ft.attribute("Name")]
             .into_iter()
@@ -256,6 +302,17 @@ pub fn gdtf_xml(xml: &str) -> Result<Gdtf, String> {
             .trim()
             .into(),
         manufacturer: ft.attribute("Manufacturer").unwrap_or("").trim().into(),
+        fixture_type_id: ft.attribute("FixtureTypeID").unwrap_or("").trim().into(),
+        revision: child(ft, "Revisions")
+            .iter()
+            .flat_map(|n| n.children())
+            .filter(|n| n.has_tag_name("Revision"))
+            // Das Datum beginnt mit dem Jahr und sortiert deshalb als Text richtig.
+            .max_by_key(|n| n.attribute("Date").unwrap_or("").trim())
+            .and_then(|n| n.attribute("Text"))
+            .unwrap_or("")
+            .trim()
+            .into(),
         modes: vec![],
         wiring: child(ft, "Geometries").map(wirings).unwrap_or_default(),
     };
@@ -270,12 +327,16 @@ pub fn gdtf_xml(xml: &str) -> Result<Gdtf, String> {
                 .collect()
         })
         .unwrap_or_default();
+    let mut steps = MAX_STEPS;
     for m in child(ft, "DMXModes")
         .iter()
         .flat_map(|n| n.children())
         .filter(|n| n.has_tag_name("DMXMode"))
     {
-        let mut w = Walk::default();
+        let mut w = Walk {
+            steps,
+            ..Default::default()
+        };
         if let Some(root) = m.attribute("Geometry").and_then(|n| top.get(n)) {
             walk(&top, *root, &Ctx::default(), 0, &mut w);
         }
@@ -306,9 +367,14 @@ pub fn gdtf_xml(xml: &str) -> Result<Gdtf, String> {
             };
             let b = c.attribute("DMXBreak").unwrap_or("1");
             let direct = [Ctx::default()];
+            let geometry = c.attribute("Geometry").unwrap_or("");
+            let count = w.seen.get(geometry).map_or(1, Vec::len);
+            if !w.spend(count) {
+                break;
+            }
             let ctxs = w
                 .seen
-                .get(c.attribute("Geometry").unwrap_or(""))
+                .get(geometry)
                 .map(|v| v.as_slice())
                 .unwrap_or(&direct);
             for x in ctxs {
@@ -328,6 +394,7 @@ pub fn gdtf_xml(xml: &str) -> Result<Gdtf, String> {
                 *e = (*e).max(end);
             }
         }
+        steps = w.steps;
         mode.incomplete = w.cut;
         if w.cut {
             // Eine Teilsumme wäre zu klein und sähe trotzdem gültig aus.
@@ -348,7 +415,11 @@ pub fn gdtf_xml(xml: &str) -> Result<Gdtf, String> {
 }
 pub fn gdtf(bytes: &[u8]) -> Result<Gdtf, String> {
     let mut z = open(bytes)?;
-    gdtf_xml(&text(read(&mut z, "description.xml")?))
+    gdtf_description(read(&mut z, "description.xml")?)
+}
+/// Wie [`gdtf_xml`], nimmt aber den Inhalt der Datei, wie er im Archiv steht.
+pub fn gdtf_description(content: Vec<u8>) -> Result<Gdtf, String> {
+    gdtf_xml(&text(content))
 }
 
 fn to_type(id: String, g: &Gdtf, m: &Mode) -> FixtureType {
