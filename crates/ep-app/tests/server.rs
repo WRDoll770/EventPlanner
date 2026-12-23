@@ -336,15 +336,22 @@ async fn file_of_a_project_is_saved_and_checked() {
     let downloads = TempDir::new().unwrap();
     let save = |app: &App| {
         let (backend, folder) = (app.backend.clone(), downloads.path().to_owned());
-        async move { backend.save_file(file, &folder, "Plan.txt").await }
+        async move { backend.save_file(file, None, &folder, "Plan.txt").await }
     };
     let name = save(&kim).await.unwrap();
     assert_eq!(name, "Plan.txt");
     assert_eq!(fs::read(downloads.path().join(&name)).unwrap(), b"abc");
+    let shown = kim.backend.file_content(file, None).await.unwrap();
+    assert_eq!(shown, b"abc");
+    let unknown = Some(Id::from_u128(99));
+    kim.backend.file_content(file, unknown).await.unwrap_err();
     // Was schon da ist, bleibt.
     assert_ne!(save(&kim).await.unwrap(), name);
+    assert_eq!(kim.backend.file_content(file, None).await.unwrap(), b"abc");
     // Ohne Zugriff kommt nichts an.
+    alex.backend.file_content(file, None).await.unwrap_err();
     save(&alex).await.unwrap_err();
+    alex.backend.file_content(file, None).await.unwrap_err();
     assert_eq!(fs::read_dir(downloads.path()).unwrap().count(), 2);
 }
 

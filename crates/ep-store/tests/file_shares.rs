@@ -3,9 +3,9 @@
 use ep_core::{
     Accepted, Account, AccountName, Action, ContentOrigin, Entry, Field, FileContent, FileName,
     FileNode, GdtfDetails, GdtfFile, Id, InitialSetup, Known, ObjectRef, Permission, PermissionSet,
-    Person, Place, Signature, Term, Value, WallTime,
+    Person, Place, ProjectField, ProjectModel, Signature, Term, Value, WallTime,
 };
-use ep_store::{FileAccess, LocalLogin, OidcLogin, ShareError, Store, snapshot};
+use ep_store::{ContentHash, FileAccess, LocalLogin, OidcLogin, ShareError, Store, snapshot};
 use tempfile::TempDir;
 
 const PROJECT: Id = Id::from_u128(0xa0);
@@ -419,4 +419,64 @@ async fn gdtf_files_stay_needed_even_when_deleted() {
     assert!(needed.iter().any(|hash| hash.as_bytes() == &spot.hash));
     let (contents, _) = store.file_contents_after(seen).await.unwrap();
     assert_eq!(contents, [spot]);
+}
+
+async fn give_model(store: &Store, name: &str, number: u8) -> ProjectModel {
+    let model = ProjectModel {
+        name: FileName::new(name).unwrap(),
+        content: content(number),
+    };
+    let history = store.load().await.unwrap();
+    let seen = ProjectModel::find(&history, PROJECT);
+    let changes = ProjectModel::replace(&history, PROJECT, seen.as_ref(), Some(&model)).unwrap();
+    accept(
+        store,
+        PROJECT,
+        changes.into_iter().map(|(_, action)| action).collect(),
+    )
+    .await;
+    model
+}
+
+#[tokio::test]
+async fn models_stay_and_belong_to_everyone() {
+    let directory = TempDir::new().unwrap();
+    let store = with_files(&directory).await;
+    let named = Action::Set {
+        field: ProjectField::Name.to_field(),
+        value: Value::Text("Gala".to_owned()),
+    };
+    accept(&store, PROJECT, vec![named]).await;
+    let (_, seen) = store.file_contents_after(0).await.unwrap();
+    let hall = give_model(&store, "Halle.glb", 6).await;
+    let tent = give_model(&store, "Zelt 100%.glb", 7).await;
+
+    // Auch das ersetzte bleibt, denn über den Verlauf kommt es zurück.
+    let (contents, _) = store.file_contents_after(seen).await.unwrap();
+    assert_eq!(contents, [content(6), content(7)]);
+    let needed = store.needed_contents(WallTime::from_unix_millis(u64::MAX >> 1));
+    let needed = needed.await.unwrap();
+    for model in [&hall, &tent] {
+        let hash = ContentHash::from_bytes(model.content.hash);
+        assert!(needed.contains(&hash));
+        let found = store.project_model(PROJECT, hash).await.unwrap();
+        assert_eq!(found.as_ref(), Some(model));
+        let elsewhere = store.project_model(Id::from_u128(77), hash).await.unwrap();
+        assert_eq!(elsewhere, None);
+        let origin = store.content_origin(ALEX, model.content).await.unwrap();
+        assert_eq!(origin, ContentOrigin::Model(PROJECT));
+    }
+    let other_size = FileContent {
+        size: 60,
+        ..content(6)
+    };
+    let origin = store.content_origin(ALEX, other_size).await.unwrap();
+    assert_eq!(origin, ContentOrigin::Unknown);
+    // Eine Datei ist kein Modell.
+    let plan = ContentHash::from_bytes(content(1).hash);
+    assert_eq!(store.project_model(PROJECT, plan).await.unwrap(), None);
+
+    accept(&store, PROJECT, vec![Action::Delete]).await;
+    let hash = ContentHash::from_bytes(hall.content.hash);
+    assert_eq!(store.project_model(PROJECT, hash).await.unwrap(), None);
 }

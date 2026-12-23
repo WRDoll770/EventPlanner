@@ -7,7 +7,9 @@ use js_sys::{ArrayBuffer, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
-use super::{ApiError, accept, fetch, field, read_answer, read_json, send};
+use crate::browser::time_zone;
+
+use super::{ApiError, accept, fetch, fetch_range, field, read_answer, read_json, send};
 use crate::servers;
 
 const UPLOAD: &str = "api/files/upload";
@@ -93,11 +95,24 @@ fn read_progress(answer: &JsValue) -> Result<Progress, ApiError> {
     progress.ok_or(ApiError::Unreachable)
 }
 
-/// Hier lädt der Browser eine Datei aus einem Projekt herunter. Gilt nur, solange die
-/// Seite mit demselben Hauptserver arbeitet.
-pub fn file_url(file: ObjectRef) -> String {
+fn file_path(file: ObjectRef, version: Option<Id>) -> String {
     let ObjectRef { project, object } = file;
     let path = format!("api/files/content?project={project}&entry={object}");
+    match version {
+        // Mit der Zeitzone steht im Dateinamen dieselbe Uhrzeit wie auf der Seite.
+        Some(version) => {
+            let zone = js_sys::encode_uri_component(&time_zone());
+            format!("{path}&version={version}&zone={zone}")
+        }
+        None => path,
+    }
+}
+
+/// Hier lädt der Browser eine Datei aus einem Projekt herunter. Ohne `version` ist es
+/// die Fassung, die gerade gilt. Die Adresse stimmt nur, solange die Seite mit
+/// demselben Hauptserver arbeitet.
+pub fn file_url(file: ObjectRef, version: Option<Id>) -> String {
+    let path = file_path(file, version);
     servers::url(servers::current().as_deref(), &path)
 }
 
@@ -119,15 +134,37 @@ pub fn attachment_media_url(message: Id, number: usize) -> String {
 
 /// Der ganze Inhalt einer Datei aus dem Chat, um sie hier zu zeigen.
 pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, ApiError> {
-    let unreachable = |_: JsValue| ApiError::Unreachable;
     if is_desktop_app() {
-        return match app::attachment(message, number).await {
-            Ok(content) => Ok(content),
-            Err(StoreError::App(reason)) => Err(ApiError::Refused(reason)),
-            Err(_) => Err(ApiError::Unreachable),
-        };
+        return from_app(app::attachment(message, number).await);
     }
-    let path = format!("{}&show=true", attachment_path(message, number));
+    to_show(&attachment_path(message, number)).await
+}
+
+/// Hier spielt der Browser eine Datei aus einem Projekt ab und lädt nur die Teile, die
+/// er braucht. Sonst wie [`file_url`].
+pub fn file_media_url(file: ObjectRef, version: Option<Id>) -> String {
+    format!("{}&show=true", file_url(file, version))
+}
+
+/// Der ganze Inhalt einer Datei aus einem Projekt, um sie hier zu zeigen. `version`
+/// ist die Änderung, aus der die Fassung stammt, sonst gilt die jetzige.
+pub async fn file_content(file: ObjectRef, version: Option<Id>) -> Result<ArrayBuffer, ApiError> {
+    if is_desktop_app() {
+        return from_app(app::file_content(file, version).await);
+    }
+    to_show(&file_path(file, version)).await
+}
+
+fn from_app(content: Result<ArrayBuffer, StoreError>) -> Result<ArrayBuffer, ApiError> {
+    content.map_err(|error| match error {
+        StoreError::App(reason) => ApiError::Refused(reason),
+        _ => ApiError::Unreachable,
+    })
+}
+
+async fn to_show(path: &str) -> Result<ArrayBuffer, ApiError> {
+    let unreachable = |_: JsValue| ApiError::Unreachable;
+    let path = format!("{path}&show=true");
     let server = servers::current();
     let response = fetch(
         server.as_deref(),
@@ -136,8 +173,40 @@ pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, ApiEr
         None,
         TRANSFER_TIMEOUT_MILLIS,
     )
-    .await
-    .map_err(unreachable)?;
+    .await;
+    read_content(response.map_err(unreachable)?).await
+}
+
+/// Ein Teil eines 3D-Modells, von `start` bis vor `end`. Die Desktop-App zeigt noch
+/// keine Modelle.
+pub async fn model_part(
+    project: Id,
+    model: FileContent,
+    start: u64,
+    end: u64,
+) -> Result<Uint8Array, ApiError> {
+    let (hash, _) = parts(model);
+    let path = format!("api/models/content?project={project}&hash={hash}");
+    let server = servers::current();
+    let response = fetch_range(
+        server.as_deref(),
+        &path,
+        start,
+        end,
+        TRANSFER_TIMEOUT_MILLIS,
+    )
+    .await;
+    let content = read_content(response.map_err(|_| ApiError::Unreachable)?).await?;
+    // Auch wenn ein Dienst dazwischen die Angabe überging und alles schickt.
+    if u64::from(content.byte_length()) == end - start {
+        Ok(Uint8Array::new(&content))
+    } else {
+        Err(ApiError::Unreachable)
+    }
+}
+
+async fn read_content(response: web_sys::Response) -> Result<ArrayBuffer, ApiError> {
+    let unreachable = |_: JsValue| ApiError::Unreachable;
     if !response.ok() {
         let answer = read_json(&response).await.map_err(unreachable)?;
         return Err(accept(answer).err().unwrap_or(ApiError::Unreachable));

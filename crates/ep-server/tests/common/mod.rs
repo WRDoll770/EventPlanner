@@ -18,7 +18,7 @@ use ep_core::{
     Permission, SwitchTimes, Value, WallTime,
 };
 use ep_server::{
-    BackupConfig, Copier, DataDir, OidcSettings, PushServices, SetupCode,
+    AppUpdates, BackupConfig, Copier, DataDir, OidcSettings, PushServices, SetupCode,
     backup::{self, BackupKey, BackupStatus, Backups},
     router, serve,
 };
@@ -178,6 +178,8 @@ pub struct Server {
     backups: TempDir,
     backup_key: BackupKey,
     limits: FileLimits,
+    /// Ordner mit Paketen der App.
+    app_dir: Option<PathBuf>,
     push: PushServices,
 }
 
@@ -210,8 +212,18 @@ impl Server {
             max_total: u64::MAX,
         };
         Self {
-            running: Some(run(&store, directory.path(), limits, PushServices::default()).await),
+            running: Some(
+                run(
+                    &store,
+                    directory.path(),
+                    limits,
+                    PushServices::default(),
+                    None,
+                )
+                .await,
+            ),
             limits,
+            app_dir: None,
             push: PushServices::default(),
             store,
             directory,
@@ -251,6 +263,13 @@ impl Server {
     pub async fn restart_with(&mut self, limits: FileLimits) {
         self.stop().await;
         self.limits = limits;
+        self.restart().await;
+    }
+
+    /// Startet neu und bietet die Pakete in `folder` an.
+    pub async fn restart_with_app_updates(&mut self, folder: &Path) {
+        self.stop().await;
+        self.app_dir = Some(folder.to_owned());
         self.restart().await;
     }
 
@@ -309,15 +328,9 @@ impl Server {
 
     pub async fn restart(&mut self) {
         self.store = Store::open(self.database()).await.unwrap();
-        self.running = Some(
-            run(
-                &self.store,
-                self.directory.path(),
-                self.limits,
-                self.push.clone(),
-            )
-            .await,
-        );
+        let (folder, app_dir) = (self.directory.path(), self.app_dir.as_deref());
+        let push = self.push.clone();
+        self.running = Some(run(&self.store, folder, self.limits, push, app_dir).await);
     }
 
     /// Sichert alles im laufenden Betrieb.
@@ -348,7 +361,13 @@ impl Server {
     }
 }
 
-async fn run(store: &Store, directory: &Path, limits: FileLimits, push: PushServices) -> Running {
+async fn run(
+    store: &Store,
+    directory: &Path,
+    limits: FileLimits,
+    push: PushServices,
+    app_dir: Option<&Path>,
+) -> Running {
     device_key(store).await.unwrap();
     // Nach einem Neustart hält eine alte Verbindung die Ablage noch kurz offen.
     let files = eventually("die Dateiablage ist frei", async || {
@@ -375,6 +394,13 @@ async fn run(store: &Store, directory: &Path, limits: FileLimits, push: PushServ
         BackupStatus::not_configured().into(),
         push,
     );
+    let router = match app_dir {
+        Some(folder) => {
+            let updates = AppUpdates::open(folder).unwrap().unwrap();
+            updates.serve_with(router)
+        }
+        None => router,
+    };
     let grace = Duration::from_secs(5);
     Running {
         address,

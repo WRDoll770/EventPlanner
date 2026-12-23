@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     Account, Action, Answer, Change, Choice, ConflictView, Field, FileName, FileNode, InitialSetup,
-    PermissionSet, Scope, Value,
+    ModelField, PermissionSet, Project, Scope, Value,
 };
 
 mod file_conflicts;
@@ -551,6 +551,14 @@ fn file_content_must_be_uploaded_or_already_visible() {
             Permission::ViewAllFiles,
         ],
     );
+    let reads_projects = person(
+        KIM,
+        &[
+            Permission::ReadFiles,
+            Permission::WriteFiles,
+            Permission::ReadProjects,
+        ],
+    );
     let name = FileName::new("Plan.pdf").unwrap();
     let content = FileContent {
         hash: [7; 32],
@@ -567,6 +575,8 @@ fn file_content_must_be_uploaded_or_already_visible() {
         (ContentOrigin::HiddenFile, editor, false),
         (ContentOrigin::HiddenFile, sees_all, true),
         (ContentOrigin::Own, editor, true),
+        (ContentOrigin::Model(CASE.project), sees_all, false),
+        (ContentOrigin::Model(CASE.project), reads_projects, true),
     ] {
         // Für eine neue Datei und für eine neue Fassung gilt dasselbe.
         for is_new in [true, false] {
@@ -707,4 +717,40 @@ fn deleting_a_gdtf_file_needs_its_own_right() {
     assert_eq!(result, Err(refusal.into()));
     let result = server.receive(kim, entry(3, Action::Restore), at(NOON + 1));
     assert!(result.is_ok());
+}
+
+/// Das Modell sehen alle, die Projekte lesen dürfen. Mit einer fremden Prüfsumme käme sonst jeder an
+/// eine Datei, die nicht für ihn freigegeben ist.
+#[test]
+fn model_needs_content_of_ones_own() {
+    let content = FileContent {
+        hash: [7; 32],
+        size: 3,
+    };
+    let mut set_model = change(1, KIM, NOON, "");
+    set_model.object = Project::object(CASE.project);
+    set_model.action = Action::Set {
+        field: ModelField::Model.to_field(),
+        value: Value::Text(format!("{content} Halle.glb")),
+    };
+    let sees_all = person(KIM, &[Permission::EditProjects, Permission::ViewAllFiles]);
+    let reads_projects = person(KIM, &[Permission::EditProjects, Permission::ReadProjects]);
+    let missing = Err(Refusal::ContentMissing.into());
+    let forbidden = Refusal::MissingPermission(Permission::EditProjects);
+    for (origin, person, expected) in [
+        (ContentOrigin::Unknown, sees_all, missing),
+        (ContentOrigin::HiddenFile, sees_all, missing),
+        (ContentOrigin::Own, sees_all, Ok(())),
+        // Ein anderes Modell geht nur, wenn man es sehen darf.
+        (ContentOrigin::Model(CASE.project), sees_all, missing),
+        (ContentOrigin::Model(CASE.project), reads_projects, Ok(())),
+        (ContentOrigin::Own, person(KIM, &[]), Err(forbidden.into())),
+    ] {
+        let mut server = Server {
+            content: origin,
+            ..Server::default()
+        };
+        let result = server.receive(person, Entry::Change(set_model.clone()), at(NOON));
+        assert_eq!(result.map(drop), expected, "{origin:?}");
+    }
 }

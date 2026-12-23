@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// Größere Bilder lädt die Seite nicht von selbst.
-const LARGEST_PREVIEW: u64 = 15_000_000;
+pub const LARGEST_PREVIEW: u64 = 15_000_000;
 const UNREADABLE: &str = "Das lässt sich hier nicht anzeigen. Lade es herunter.";
 
 type Url = Option<Arc<ObjectUrl>>;
@@ -263,7 +263,7 @@ fn Media(
 }
 
 #[component]
-fn MediaPlayer(
+pub fn MediaPlayer(
     address: String,
     label: String,
     is_video: bool,
@@ -503,7 +503,7 @@ pub fn LocalFile(file: OutgoingFile) -> impl IntoView {
 }
 
 /// Wird wahr, sobald das Element zum ersten Mal zu sehen ist.
-fn seen(element: NodeRef<html::Div>) -> RwSignal<bool> {
+pub fn seen(element: NodeRef<html::Div>) -> RwSignal<bool> {
     struct Watch {
         observer: IntersectionObserver,
         _on_change: Closure<dyn FnMut(Array)>,

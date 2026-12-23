@@ -15,9 +15,13 @@ use ep_core::{
     AccountName, DevicePass, Id, JoinState, PassRejected, Permission, TempServerPc, WallTime,
 };
 use ep_discovery::{
-    CheckError, Guest, Host, Identity, JoinDesk, JoinFailed, PcStream, check_device, join,
+    CheckError, Errand, Guest, Host, Identity, JoinDesk, JoinFailed, Joined, PcStream,
+    check_device, join, join_to_share,
 };
-use ep_sync::{PublicKey, SecretKey, SignedPass, join::Answer};
+use ep_sync::{
+    PublicKey, SecretKey, SignedPass,
+    join::{Answer, Purpose},
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -83,6 +87,14 @@ impl Pc {
     }
 
     async fn start_with(key: &SecretKey) -> Self {
+        Self::run(key, |host| host).await
+    }
+
+    async fn start_as_gateway() -> Self {
+        Self::run(&pc(), Host::as_gateway).await
+    }
+
+    async fn run(key: &SecretKey, change: impl FnOnce(Host) -> Host) -> Self {
         let desk = JoinDesk::new();
         let host = Host::bind(
             "127.0.0.1:0".parse().unwrap(),
@@ -94,7 +106,7 @@ impl Pc {
         .unwrap();
         let address = host.local_addr().unwrap();
         let (sender, guests) = mpsc::channel(8);
-        tokio::spawn(host.run(|| NOW, sender));
+        tokio::spawn(change(host).run(|| NOW, sender));
         Self {
             address,
             desk,
@@ -115,7 +127,17 @@ impl Pc {
         let (address, device) = (self.address, device.clone());
         tokio::spawn(async move {
             let servers = [main_server().public(), second_server().public()];
-            join(address, &device, &pass, &servers, NOW, ask, || ()).await
+            join(
+                address,
+                &device,
+                &pass,
+                &servers,
+                NOW,
+                Errand::Sync { ask },
+                || (),
+            )
+            .await
+            .map(|joined| joined.stream)
         })
     }
 
@@ -155,7 +177,7 @@ async fn finish<T>(task: JoinHandle<T>) -> T {
     timeout(LIMIT, task).await.unwrap().unwrap()
 }
 
-async fn refusal(task: JoinHandle<Result<PcStream, JoinFailed>>) -> Answer {
+async fn refusal<T: std::fmt::Debug>(task: JoinHandle<Result<T, JoinFailed>>) -> Answer {
     match finish(task).await {
         Err(JoinFailed::Refused(answer)) => answer,
         other => panic!("{other:?}"),
@@ -216,7 +238,7 @@ async fn nobody_gets_in_before_the_admin_decides() {
                 &signed(&device),
                 &[server],
                 NOW,
-                true,
+                Errand::Sync { ask: true },
                 count,
             )
             .await
@@ -294,6 +316,7 @@ async fn show(pc: &Pc, device: &SecretKey, pass: &SignedPass) -> Answer {
         versions: vec![1],
         pass: pass.clone(),
         ask: true,
+        purpose: Purpose::Sync,
     };
     raw::send(&mut stream, &hello.to_json()).await;
     raw::receive(&mut stream).await
@@ -402,9 +425,17 @@ async fn device_checks_its_own_pass_before_connecting() {
     let address = "127.0.0.1:1".parse().unwrap();
     let try_with = async |pass: SignedPass, now| {
         let server = main_server().public();
-        join(address, &device, &pass, &[server], now, true, || ())
-            .await
-            .unwrap_err()
+        join(
+            address,
+            &device,
+            &pass,
+            &[server],
+            now,
+            Errand::Sync { ask: true },
+            || (),
+        )
+        .await
+        .unwrap_err()
     };
 
     let error = try_with(signed(&device), later(DevicePass::LIFETIME)).await;
@@ -589,6 +620,7 @@ async fn garbage_does_not_disturb_the_pc() {
         versions: vec![1000],
         pass: signed(&key(4)),
         ask: true,
+        purpose: Purpose::Sync,
     };
     raw::send(&mut newer, &hello.to_json()).await;
     assert_eq!(raw::receive(&mut newer).await, Answer::Version);
@@ -626,7 +658,7 @@ async fn unreachable_pc_is_reported() {
         &signed(&device),
         &[server],
         NOW,
-        true,
+        Errand::Sync { ask: true },
         || (),
     )
     .await;
@@ -634,4 +666,101 @@ async fn unreachable_pc_is_reported() {
         matches!(result, Err(JoinFailed::Connect(CheckError::Unreachable(_)))),
         "{result:?}"
     );
+}
+
+/// Tritt mit einem bestimmten Zweck bei und liefert, ob der PC nur weiterreicht.
+async fn enter(pc: &Pc, device: &SecretKey, errand: Errand) -> Result<Joined, JoinFailed> {
+    let servers = [main_server().public()];
+    let pass = signed(device);
+    let joining = join(pc.address, device, &pass, &servers, NOW, errand, || ());
+    timeout(LIMIT, joining).await.unwrap()
+}
+
+#[tokio::test]
+async fn gateway_needs_no_decision_but_a_genuine_pass() {
+    let mut pc = Pc::start_as_gateway().await;
+    let device = key(3);
+    let reach = Errand::Bridge(Purpose::Reach("https://planer.example.com".to_owned()));
+    for errand in [Errand::Sync { ask: true }, reach] {
+        assert!(enter(&pc, &device, errand).await.unwrap().is_gateway);
+        assert_eq!(pc.guests.recv().await.unwrap().device, device.public().id());
+    }
+    // Beim lokalen Admin bleibt nichts stehen.
+    assert_eq!(pc.desk.devices(), []);
+
+    // Wer selbst einen Hauptserver erreicht oder Dateien teilt, ist hier falsch.
+    let help = Errand::Help { ask: true };
+    let refused = enter(&pc, &device, help.clone()).await.unwrap_err();
+    assert!(matches!(refused, JoinFailed::Refused(Answer::NotNeeded)));
+    let sharing = finish(join_sharing(&pc, &device)).await.unwrap_err();
+    assert!(matches!(sharing, JoinFailed::Refused(Answer::NotNeeded)));
+
+    let old = pass(&device, NOW);
+    let old = show(&pc, &device, &SignedPass::sign(&old, &main_server())).await;
+    assert_eq!(old, Answer::PassExpired);
+    let forged = pass(&device, later(DevicePass::LIFETIME));
+    let forged = show(&pc, &device, &SignedPass::sign(&forged, &key(8))).await;
+    assert_eq!(forged, Answer::BadPass);
+
+    // Am temporären Server entscheidet auch über Helfer der lokale Admin.
+    let pc = Pc::start().await;
+    let refused = enter(&pc, &device, Errand::Help { ask: false }).await;
+    assert!(matches!(
+        refused.unwrap_err(),
+        JoinFailed::Refused(Answer::NotAsked)
+    ));
+    let (joined, ()) = tokio::join!(enter(&pc, &device, help), async {
+        pc.wait_for(&device, JoinState::Requested).await;
+        pc.desk.accept(device.public().id()).unwrap();
+    });
+    assert!(!joined.unwrap().is_gateway);
+}
+
+#[tokio::test]
+async fn blocked_device_leaves_the_gateway_at_once() {
+    let mut pc = Pc::start_as_gateway().await;
+    let device = key(3);
+    let errand = Errand::Sync { ask: false };
+    let _joined = enter(&pc, &device, errand.clone()).await.unwrap();
+    let mut stream = pc.guests.recv().await.unwrap().stream;
+    pc.desk.kick_all();
+    stream.write_all(b"noch da").await.unwrap();
+    pc.desk.block(device.public().id());
+    let mut buffer = [0; 8];
+    let ended = timeout(LIMIT, stream.read(&mut buffer)).await.unwrap();
+    assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
+    let refused = enter(&pc, &device, errand).await.unwrap_err();
+    assert!(matches!(refused, JoinFailed::Refused(Answer::Blocked)));
+}
+
+/// Tritt bei, um Dateien zu teilen.
+fn join_sharing(pc: &Pc, device: &SecretKey) -> JoinHandle<Result<PcStream, JoinFailed>> {
+    let (address, device) = (pc.address, device.clone());
+    tokio::spawn(async move {
+        let servers = [main_server().public()];
+        join_to_share(address, &device, &signed(&device), &servers, NOW).await
+    })
+}
+
+#[tokio::test]
+async fn sharing_needs_an_accepted_device_and_never_asks() {
+    let mut pc = Pc::start().await;
+    let device = key(3);
+    assert_eq!(refusal(join_sharing(&pc, &device)).await, Answer::NotAsked);
+    assert!(pc.desk.devices().is_empty());
+
+    let (_stream, syncing) = pc.admit(&device).await;
+    assert_eq!(syncing.purpose, Purpose::Sync);
+    let mut sharing = finish(join_sharing(&pc, &device)).await.unwrap();
+    let guest = pc.guest().await;
+    assert_eq!(guest.purpose, Purpose::TempShare);
+    assert_eq!(guest.device, device.public().id());
+    assert_eq!(guest.own_address, pc.address);
+
+    // Rauswerfen beendet auch diese Verbindung.
+    let permit = guest.stream.permit();
+    pc.desk.kick_all();
+    timeout(LIMIT, permit.ended()).await.unwrap();
+    drop(guest);
+    assert_closed(&mut sharing).await;
 }

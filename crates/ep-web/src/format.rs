@@ -37,6 +37,13 @@ pub fn megabytes(bytes: f64) -> String {
     format!("{megabytes:.1} MB").replace('.', ",")
 }
 
+/// Höchstens eine Nachkommastelle, zum Beispiel „1,5“ oder „2“.
+pub fn decimal(number: f64) -> String {
+    let rounded = (number * 10.0).round() / 10.0;
+    // Aus -0 wird 0.
+    (rounded + 0.0).to_string().replace('.', ",")
+}
+
 /// Die genaue Größe einer Datei, zum Beispiel „1,5 GB“. Gerechnet wird mit 1000
 /// wie auf der Seite für die Empfänger.
 pub fn file_size(bytes: u64) -> String {
@@ -134,6 +141,13 @@ mod tests {
         }
         let single = span("2027-01-14", "2027-01-14");
         assert_eq!(progress(single, day("2027-01-14")), "Ist heute");
+    }
+
+    #[test]
+    fn decimals_are_short() {
+        for (number, expected) in [(-0.04, "0"), (1.26, "1,3"), (-3.0, "-3")] {
+            assert_eq!(decimal(number), expected);
+        }
     }
 
     #[test]

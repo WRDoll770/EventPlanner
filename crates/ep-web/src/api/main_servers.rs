@@ -2,7 +2,7 @@
 
 use wasm_bindgen::JsValue;
 
-use super::{ApiError, field, send, text};
+use super::{ApiError, field, read_list, send, text};
 
 const SECOND: &str = "api/main-servers/second";
 
@@ -14,6 +14,16 @@ pub struct MainServers {
     /// Antwortet gerade Server 2, weil Server 1 fehlt? Dann ist über seine Kopie
     /// nichts bekannt.
     pub is_standing_in: bool,
+    /// Neue Server, die Server 2 werden möchten.
+    pub requests: Vec<Request>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub id: String,
+    pub address: String,
+    /// Unter dieser Adresse hat er Server 1 erreicht.
+    pub first_address: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -43,6 +53,19 @@ pub async fn connect(own_address: &str, address: &str, code: &str) -> Result<(),
         ("own_address", own_address.into()),
     ];
     send("POST", SECOND, &body).await.map(drop)
+}
+
+/// Verbindet einen Server, der angefragt hat. `number` zeigt nur er selbst.
+pub async fn accept(request: &str, number: &str) -> Result<(), ApiError> {
+    let body = [("request", request.into()), ("number", number.into())];
+    let path = "api/main-servers/requests/accept";
+    send("POST", path, &body).await.map(drop)
+}
+
+pub async fn decline(request: &str) -> Result<(), ApiError> {
+    let body = [("request", request.into())];
+    let path = "api/main-servers/requests/decline";
+    send("POST", path, &body).await.map(drop)
 }
 
 /// Findet Server 2 nach dem Einspielen eines Backups wieder, das ihn nicht kennt.
@@ -79,6 +102,19 @@ fn read(answer: &JsValue) -> Option<MainServers> {
             None => None,
         },
         is_standing_in: field(answer, "is_standing_in")?.as_bool()?,
+        requests: match field(answer, "requests").filter(JsValue::is_object) {
+            Some(requests) => read_list(&requests, read_request).ok()?,
+            // Ein älterer Server kennt keine Anfragen.
+            None => Vec::new(),
+        },
+    })
+}
+
+fn read_request(request: &JsValue) -> Option<Request> {
+    Some(Request {
+        id: text(request, "id")?,
+        address: text(request, "address")?,
+        first_address: text(request, "first_address")?,
     })
 }
 
