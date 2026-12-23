@@ -22,7 +22,7 @@ pub(super) async fn dial(host_and_port: String) -> io::Result<TcpStream> {
     first_connected(alternating(addresses), TcpStream::connect).await
 }
 
-/// Ebenso, aber höchstens `waiting` Bytes warten im System auf das Netz.
+/// Ebenso, aber höchstens `waiting` Bytes warten in jeder Richtung im System.
 pub(super) async fn dial_with_buffer(host_and_port: String, waiting: u32) -> io::Result<TcpStream> {
     let addresses = lookup_host(host_and_port).await?.collect();
     let connect = |address: SocketAddr| async move {
@@ -32,6 +32,8 @@ pub(super) async fn dial_with_buffer(host_and_port: String, waiting: u32) -> io:
             TcpSocket::new_v6()?
         };
         socket.set_send_buffer_size(waiting)?;
+        // Ebenso beim Herunterladen: Mehr schickt der Server nicht voraus.
+        socket.set_recv_buffer_size(waiting)?;
         socket.connect(address).await
     };
     first_connected(alternating(addresses), connect).await

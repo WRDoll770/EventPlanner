@@ -53,31 +53,31 @@ pub fn AttachmentView(
         content,
         voice,
     } = attachment;
-    let is_small = content.size <= LARGEST_PREVIEW;
+    let size = content.size;
+    let is_small = size <= LARGEST_PREVIEW;
     if let Some(millis) = voice {
-        view! { <Voice message number name millis is_waiting /> }.into_any()
+        view! { <Voice message number name size millis is_waiting /> }.into_any()
     } else if let Some(media_type) = name.image_type().filter(|_| is_small) {
-        view! { <Picture message number name media_type is_waiting /> }.into_any()
+        view! { <Picture message number name size media_type is_waiting /> }.into_any()
     } else if let Some(preview @ (Preview::Video(_) | Preview::Audio(_))) =
         Preview::of(&name).filter(|_| content.size > 0)
     {
         let is_video = matches!(preview, Preview::Video(_));
-        let size = content.size;
         view! { <Media message number name size is_video is_waiting /> }.into_any()
     } else {
-        let size = megabytes(content.size as f64);
+        let shown_size = megabytes(size as f64);
         let preview = Preview::of(&name);
         let view_button = preview
             .filter(|preview| matches!(preview, Preview::Pdf | Preview::Text))
             .map(|preview| {
-                let (name, size) = (name.clone(), content.size);
+                let name = name.clone();
                 view! { <View message number name preview size is_waiting /> }
             });
         view! {
             <div class="file">
-                <p><b>{name.as_str().to_owned()}</b><br /><span class="soft">{size}</span></p>
+                <p><b>{name.as_str().to_owned()}</b><br /><span class="soft">{shown_size}</span></p>
                 {view_button}
-                <Download message number name is_waiting />
+                <Download message number name size is_waiting />
             </div>
         }
         .into_any()
@@ -97,13 +97,13 @@ fn View(
     let session = use_session();
     let MayDownload(may_download) = expect_context();
     let is_open = RwSignal::new(false);
-    let is_online = Memo::new(move |_| session.connection.get() == Connection::Online);
+    let is_ready = Memo::new(move |_| session.can_load(size));
     let name = StoredValue::new(name);
     let shown_name = move || name.with_value(|name| name.as_str().to_owned());
     let button = move || {
         if is_waiting.get() {
             None
-        } else if is_online.get() {
+        } else if is_ready.get() {
             Some(
                 view! {
                     <button
@@ -130,11 +130,11 @@ fn View(
                 name=shown_name()
                 preview=Some(preview)
                 size
-                is_ready=is_online
+                is_ready
                 may_download
                 on_close=move |()| is_open.set(false)
             >
-                <Download message number name=name.get_value() is_waiting />
+                <Download message number name=name.get_value() size is_waiting />
             </ContentView>
         </Show>
     }
@@ -145,6 +145,7 @@ fn Picture(
     message: Id,
     number: usize,
     name: FileName,
+    size: u64,
     media_type: &'static str,
     is_waiting: Signal<bool>,
 ) -> impl IntoView {
@@ -154,10 +155,19 @@ fn Picture(
     let url = RwSignal::new(None as Url);
     let problem = RwSignal::new(None::<String>);
     let is_loading = StoredValue::new(false);
+    // Über das Gerät einer anderen Person kostet jedes Bild deren Datenvolumen. Darum
+    // lädt es dann erst nach einem Klick.
+    let is_wanted = RwSignal::new(false);
+    let needs_click = Memo::new(move |_| {
+        session.connection.get() != Connection::Online
+            && session.can_load(size)
+            && !is_waiting.get()
+            && !is_wanted.get()
+    });
     // Erst wenn man es sehen kann. Kommt die Verbindung wieder, geht es weiter.
     Effect::new(move |_| {
-        let is_online = session.connection.get() == Connection::Online;
-        let can_load = is_visible.get() && is_online && !is_waiting.get();
+        let can_load =
+            is_visible.get() && session.can_load(size) && !needs_click.get() && !is_waiting.get();
         if !can_load || is_loading.get_value() || url.with_untracked(Option::is_some) {
             return;
         }
@@ -178,6 +188,7 @@ fn Picture(
     let state_text = move || match (problem.get(), session.connection.get()) {
         (Some(problem), _) => problem,
         (None, Connection::Online | Connection::Connecting) => "Bild lädt …".to_owned(),
+        _ if session.can_load(size) => "Bild lädt …".to_owned(),
         _ => "Dieses Bild ist nur mit Verbindung zum Server zu sehen.".to_owned(),
     };
     let open_name = name.clone();
@@ -193,8 +204,22 @@ fn Picture(
                     let download_name = open_name.clone();
                     view! {
                         <OpenPicture name url=shown on_broken>
-                            <Download message number name=download_name.clone() is_waiting />
+                            <Download message number name=download_name.clone() size is_waiting />
                         </OpenPicture>
+                    }
+                        .into_any()
+                }
+                None if needs_click.get() => {
+                    let label = format!("Bild laden: {}", open_name.as_str());
+                    view! {
+                        <button
+                            type="button"
+                            class="button"
+                            aria-label=label
+                            on:click=move |_| is_wanted.set(true)
+                        >
+                            {format!("Bild laden, {}", megabytes(size as f64))}
+                        </button>
                     }
                         .into_any()
                 }
@@ -203,7 +228,7 @@ fn Picture(
         </div>
         {move || {
             let name = name.clone();
-            problem.read().is_some().then(|| view! { <Download message number name is_waiting /> })
+            problem.read().is_some().then(|| view! { <Download message number name size is_waiting /> })
         }}
     }
 }
@@ -258,10 +283,18 @@ fn Media(
     let is_visible = seen(frame);
     let address = RwSignal::new(None::<String>);
     let problem = RwSignal::new(None::<String>);
+    // Wie bei Bildern: über das Gerät einer anderen Person erst nach einem Klick.
+    let is_wanted = RwSignal::new(false);
+    let needs_click = Memo::new(move |_| {
+        session.connection.get() != Connection::Online
+            && session.can_load(size)
+            && !is_waiting.get()
+            && !is_wanted.get()
+    });
     // Fällt die Verbindung kurz aus, läuft weiter, was schon da ist.
     Effect::new(move |_| {
         let can_load =
-            is_visible.get() && session.connection.get() == Connection::Online && !is_waiting.get();
+            is_visible.get() && session.can_load(size) && !needs_click.get() && !is_waiting.get();
         if can_load && address.with_untracked(Option::is_none) {
             problem.set(None);
             address.set(Some(attachment_media_url(message, number)));
@@ -276,19 +309,35 @@ fn Media(
         };
         problem.set(Some(text.to_owned()));
         address.set(None);
+        // Sonst lüde es über ein anderes Gerät gleich von selbst neu.
+        is_wanted.set(false);
     };
     let label = name.as_str().to_owned();
     let shown_name = label.clone();
     let player = move || {
         let label = label.clone();
-        let address = address.get()?;
-        Some(view! { <MediaPlayer address label is_video on_broken /> })
+        if let Some(address) = address.get() {
+            return Some(view! { <MediaPlayer address label is_video on_broken /> }.into_any());
+        }
+        needs_click.get().then(|| {
+            view! {
+                <button
+                    type="button"
+                    class="button"
+                    aria-label=format!("Abspielen: {label}")
+                    on:click=move |_| is_wanted.set(true)
+                >
+                    "Abspielen"
+                </button>
+            }
+            .into_any()
+        })
     };
     view! {
         <div class="file" node_ref=frame>
             {player}
             <p><b>{shown_name}</b><br /><span class="soft">{megabytes(size as f64)}</span></p>
-            <Download message number name is_waiting />
+            <Download message number name size is_waiting />
             {move || problem.get().map(|text| view! { <p role="alert" class="problem">{text}</p> })}
         </div>
     }
@@ -334,6 +383,7 @@ fn Voice(
     message: Id,
     number: usize,
     name: FileName,
+    size: u64,
     millis: u32,
     is_waiting: Signal<bool>,
 ) -> impl IntoView {
@@ -382,7 +432,7 @@ fn Voice(
             <p role="alert" class="problem">{problem}</p>
             {move || {
                 let name = name.clone();
-                is_broken.get().then(|| view! { <Download message number name is_waiting /> })
+                is_broken.get().then(|| view! { <Download message number name size is_waiting /> })
             }}
         </div>
     }
@@ -419,7 +469,13 @@ async fn load(message: Id, number: usize, media_type: &str) -> Result<Arc<Object
 }
 
 #[component]
-fn Download(message: Id, number: usize, name: FileName, is_waiting: Signal<bool>) -> impl IntoView {
+fn Download(
+    message: Id,
+    number: usize,
+    name: FileName,
+    size: u64,
+    is_waiting: Signal<bool>,
+) -> impl IntoView {
     let state = app_state();
     let session = use_session();
     let MayDownload(may_download) = expect_context();
@@ -451,11 +507,11 @@ fn Download(message: Id, number: usize, name: FileName, is_waiting: Signal<bool>
                 }
                     .into_any(),
             )
-        } else if session.connection.get() != Connection::Online {
-            Some(
-                view! { <p class="soft">"Herunterladen geht nur mit Verbindung zum Server."</p> }
-                    .into_any(),
-            )
+        } else if !session.can_load(size) {
+            let reason = session
+                .too_large(size)
+                .unwrap_or_else(|| "Herunterladen geht nur mit Verbindung zum Server.".to_owned());
+            Some(view! { <p class="soft">{reason}</p> }.into_any())
         } else if is_desktop_app() {
             let (label, save) = (label.clone(), save.clone());
             Some(

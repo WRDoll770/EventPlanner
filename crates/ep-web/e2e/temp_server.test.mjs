@@ -5,11 +5,14 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 
 import { DIST, OTHER_HOST, assertFitsPhone, button, createAccount, createProject, heading, nav, openProject, policyFor, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { photo } from "./media.mjs";
 
 const KIM = `${"0".repeat(31)}7`;
 const PC = "1".repeat(32);
 const ALEX = "2".repeat(32);
 const ZOE = "3".repeat(32);
+// Zu diesem festen Platz gehören alle Nachrichten.
+const CHAT = `${"0".repeat(31)}2`;
 const status = (page) => page.locator(".storage b");
 const row = (page, name) => page.locator(".person", { hasText: name });
 
@@ -32,13 +35,14 @@ async function storedProjects(open, names) {
 
 /**
  * Öffnet die Seite so wie im Fenster der App. `change` ändert, was die App meldet:
- * `link`, `is_admin`, `permissions`, `state`, `devices`, `addresses`, `browsers`, `bridge` und `carried`. `calls` sind die Aufrufe der Seite.
+ * `link`, `is_admin`, `permissions`, `state`, `devices`, `addresses`, `browsers`, `bridge`, `carried` und `file_limit`. `calls` sind die Aufrufe der Seite.
  */
 async function openApp(anotherBrowser, { entries = [], ...start }) {
   const app = await anotherBrowser();
   await app.context.addInitScript(({ entries, start, KIM, PC }) => {
-    const now = { version: 1, link: "online", is_admin: false, permissions: ["read_projects"], state: "unused", devices: [], addresses: [], browsers: [], bridge: "unused", browser_way: null, carried: { shares: [], bytes: 0 }, ...start };
+    const now = { version: 1, link: "online", is_admin: false, permissions: ["read_projects"], state: "unused", devices: [], addresses: [], browsers: [], bridge: "unused", browser_way: null, carried: { shares: [], bytes: 0 }, file_limit: null, ...start };
     const calls = [];
+    const sizes = [];
     const server = { devices: [], chosen: null };
     let waiting = [];
     const change = (new_) => {
@@ -50,8 +54,8 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
     const commands = {
       overview: async ({ seen }) => {
         if (seen === now.version) await new Promise((go) => waiting.push(go));
-        const { version, link, is_admin, state, devices, addresses, browsers, bridge, browser_way, carried, permissions } = now;
-        const temp_server = { state, devices, website: { addresses, browsers }, bridge, browser_way, carried };
+        const { version, link, is_admin, state, devices, addresses, browsers, bridge, browser_way, carried, permissions, file_limit } = now;
+        const temp_server = { state, devices, website: { addresses, browsers }, bridge, browser_way, carried, file_limit };
         const signed_in = { server: "https://planer.example.com", servers: [], is_provisional: false, on_second: [], id: KIM, name: "Kim", is_admin, permissions, projects: {}, link, problem: null, temp_server };
         return { version, data: 0, place: { signed_in } };
       },
@@ -60,6 +64,10 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
       // Beim Teilen tut sich hier nie etwas.
       shares: () => new Promise(() => {}),
       request: async ({ request: { method, path, body } }) => {
+        if (path === "api/files/upload") {
+          sizes.push(JSON.parse(body).size);
+          return { status: 200, body: JSON.stringify({ state: "receiving", received: 0, max_part: 99_000_000 }) };
+        }
         if (path !== "api/temp-server") return { status: 500, body: null };
         if (method === "GET") return { status: 200, body: JSON.stringify(server) };
         server.chosen = method === "PUT" ? { ...JSON.parse(body), is_signed_in: true } : null;
@@ -97,12 +105,16 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
         change({ browser_way: { is_allowed: allowed, addresses: allowed ? ["http://192.0.2.7:8482/proxy.pac"] : [] } });
         return null;
       },
+      // Nimmt jede Datei sofort ganz an.
+      send_bytes: async () => ({ status: 200, body: JSON.stringify({ state: "complete" }) }),
+      attachment: async () => new Uint8Array(window.picture).buffer,
+      write: async () => ({ entries, decisions: [], device: PC, author: KIM, may_resolve: false, resolves_in: {}, names: {}, absent: {}, done: true }),
       ask_temp_server: async () => {
         change({ state: "waiting" });
         return null;
       },
     };
-    Object.assign(window, { change, calls, server });
+    Object.assign(window, { change, calls, server, sizes });
     window.__TAURI__ = {
       core: {
         invoke: (command, args) => {
@@ -270,6 +282,7 @@ scenario("Wer Internet hat, wird gefragt und kann das Weiterleiten beenden", asy
   const page = await openApp(anotherBrowser, { bridge: "offered" });
   const menu = page.getByRole("link", { name: "Temporärer Server", exact: true });
   await page.getByText("Das verbraucht Datenvolumen.").waitFor();
+  await page.getByText("Auch Dateien aus Projekten, Chat und GDTF-Ablage bis 10 MB gehen darüber.").waitFor();
   await assertFitsPhone(page);
   await page.evaluate(() => { window.fails = "Du bist nicht angemeldet."; });
   await button(page, "Erlauben").click();
@@ -314,7 +327,7 @@ scenario("Über jeden Tempshare, der das eigene Internet nutzt, entscheidet die 
   await change(page, { carried: { shares: [{ ...film, allowed: true }, plans], bytes: 7_500_000_000 } });
   await asks("Zoe möchte 3 Dateien mit zusammen 2,0 MB").waitFor();
   await page.getByText("Andere Geräte dürfen dein Internet mitbenutzen.").click();
-  await page.getByText("Für geteilte Dateien bisher übertragen: 7,5 GB").waitFor();
+  await page.getByText("Für Dateien bisher übertragen: 7,5 GB").waitFor();
   await assertFitsPhone(page);
   await button(page, "Ablehnen").click();
   await asks("3 Dateien").waitFor({ state: "detached" });
@@ -333,7 +346,10 @@ scenario("Die Anzeige sagt, über wen man den Hauptserver erreicht", async ({ an
   const page = await openApp(anotherBrowser, { link: "offline", state: "connected", bridge: { through: "Alex" } });
   await page.locator(".storage b", { hasText: "Über ein anderes Gerät verbunden" }).waitFor();
   await page.getByText("Du erreichst den Hauptserver über das Gerät von Alex.").click();
-  await page.getByText("warten auf eigenes Internet").waitFor();
+  await page.getByText("wartet auf eigenes Internet").waitFor();
+  await page.getByText("Dateien aus Projekten, Chat und GDTF-Ablage warten.").waitFor();
+  await change(page, { file_limit: 10_000_000 });
+  await page.getByText("Dateien aus Projekten, Chat und GDTF-Ablage gehen bis 10 MB darüber, größere warten.").waitFor();
   // Dass erst der Hauptserver bestätigt, stimmt hier nicht mehr.
   assert.equal(await page.getByText("Du arbeitest über den temporären Server").count(), 0);
   await assertFitsPhone(page);
@@ -342,6 +358,77 @@ scenario("Die Anzeige sagt, über wen man den Hauptserver erreicht", async ({ an
   await page.getByText("Du erreichst den Hauptserver über das Gerät von Alex.").waitFor();
   await change(page, { state: "connected", bridge: "unused" });
   await page.getByText("Du arbeitest über den temporären Server").waitFor();
+}, { viewport: { width: 360, height: 740 } });
+
+scenario("Über ein anderes Gerät gehen kleine Dateien sofort, große warten auf eigenes Internet", async ({ open, anotherBrowser }) => {
+  const entries = await storedProjects(open, ["Sommerfest"]);
+  const permissions = ["read_projects", "edit_projects", "read_files", "write_files", "download_files"];
+  const page = await openApp(anotherBrowser, { entries, permissions, link: "offline", state: "connected", bridge: { through: "Alex" } });
+  await openProject(page, "Sommerfest");
+  await page.getByRole("link", { name: "Dateien", exact: true }).click();
+  await page.getByText("Du bist offline. Ansehen, Hoch- und Herunterladen").waitFor();
+  assert.ok(await button(page, "Dateien hochladen").isDisabled());
+
+  await change(page, { file_limit: 10_000_000 });
+  await page.getByText("Dateien bis 10 MB gehen darüber, größere warten").waitFor();
+  await assertFitsPhone(page);
+  const file = (name, size) => ({ name, mimeType: "application/octet-stream", buffer: Buffer.alloc(size, name) });
+  // Die große steht zuerst und hält die kleine nicht auf.
+  await page.locator('input[type=file][aria-label="Dateien hochladen"]').setInputFiles([file("Film.mov", 10_000_001), file("Plan.pdf", 10_000_000)]);
+  await page.getByText("„Plan.pdf“ ist hochgeladen.").waitFor();
+  const film = page.getByRole("list", { name: "Hochladen" }).getByRole("listitem");
+  await film.getByText("Größer als 10 MB. Geht, sobald dieses Gerät selbst Internet hat.").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.sizes), [10_000_000]);
+  await assertFitsPhone(page);
+
+  await change(page, { link: "online", state: "unused", bridge: "unused", file_limit: null });
+  await page.getByText("„Film.mov“ ist hochgeladen.").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.sizes), [10_000_000, 10_000_001]);
+}, { viewport: { width: 360, height: 740 } });
+
+scenario("Über ein anderes Gerät lädt ein Bild im Chat erst nach einem Klick", async ({ open, anotherBrowser }) => {
+  const stored = await storedProjects(open, ["Sommerfest"]);
+  const [first] = stored.map((text) => JSON.parse(text));
+  const message = (number, name, size) => JSON.stringify({
+    ...first,
+    id: `${"0".repeat(30)}a${number}`,
+    counter: first.counter + 100 + number,
+    author: ALEX,
+    project: CHAT,
+    object: `${"0".repeat(30)}b${number}`,
+    seen: [],
+    confirmed: true,
+    action: { set: { field: "message", value: { text: `project ${first.project} 1\nfile ${"ab".repeat(32)} ${size} ${name}\n` } } },
+  });
+  const entries = [...stored, message(1, "Bühne.png", 2_100_000), message(2, "Poster.png", 12_000_000), message(3, "Lied.mp3", 3_000_000), message(4, "Konzert.mp3", 30_000_000), message(5, "Ablauf.txt", 3_000)];
+  const permissions = ["read_projects", "read_chat", "download_files"];
+  const page = await openApp(anotherBrowser, { entries, permissions, link: "offline", state: "connected", bridge: { through: "Alex" }, file_limit: 10_000_000 });
+  await page.evaluate((picture) => { window.picture = picture; }, [...photo.buffer]);
+  // Ohne Adresse der App gäbe es keinen Player. Hier spielt niemand etwas ab.
+  await page.evaluate(() => { window.EP_MEDIA = "http://127.0.0.1:1/media/"; });
+  await openProject(page, "Sommerfest");
+  await page.getByRole("navigation", { name: "Bereiche des Projekts" }).getByRole("link", { name: "Chat" }).click();
+  const load = button(page, "Bild laden: Bühne.png");
+  await load.waitFor();
+  assert.equal(await load.textContent(), "Bild laden, 2,1 MB");
+  await page.getByText("Dieses Bild ist nur mit Verbindung zum Server zu sehen.").waitFor();
+  assert.equal(await button(page, "Bild laden: Poster.png").count(), 0);
+  // Ton und Video holt sich der Player sonst schon beim Anzeigen.
+  await button(page, "Abspielen: Lied.mp3").waitFor();
+  await button(page, "Ansehen: Ablauf.txt").waitFor();
+  assert.equal(await button(page, "Abspielen: Konzert.mp3").count(), 0);
+  assert.equal(await page.locator("audio").count(), 0);
+  assert.equal(await page.evaluate(() => window.calls.includes("attachment")), false);
+  await assertFitsPhone(page);
+  await load.click();
+  await button(page, "Bild Bühne.png groß zeigen").waitFor();
+  await button(page, "Abspielen: Lied.mp3").click();
+  await page.getByLabel("Lied.mp3", { exact: true }).waitFor();
+  assert.equal(await page.locator("audio").count(), 1);
+
+  // Mit eigenem Internet laden Bilder wieder von selbst.
+  await change(page, { link: "online", state: "unused", bridge: "unused", file_limit: null });
+  await button(page, "Bild Poster.png groß zeigen").waitFor();
 }, { viewport: { width: 360, height: 740 } });
 
 scenario("Hat nur der festgelegte PC Internet, geht alles über ihn", async ({ anotherBrowser }) => {

@@ -183,12 +183,24 @@ Jedes Gerät gleicht dabei selbst mit dem Hauptserver ab, mit der eigenen Anmeld
 - **Der PC bleibt temporärer Server**, solange er nur über die Brücke zum Hauptserver kommt. Sonst endete mit ihm auch der Umweg. Auch die Brücke arbeitet weiter über ihn.
 - **Zwei Hauptserver:** Es gelten dieselben Regeln wie [ohne Umweg](ZWEITER-SERVER.md#wechsel-auf-den-geräten), Server 1 geht also vor.
 - **Die Brücke spricht nur Hauptserver an.** Sie vergleicht jede Adresse mit denen, die sie selbst kennt, und nimmt nur verschlüsselte. Alles andere lehnt sie ab, auch wenn der PC es verlangt.
-- **Von selbst geht nur der Abgleich über die Brücke**, also Änderungen in allen Projekten, Chat, Wiki, Material und Entscheidungen. Kurz geteilte Dateien brauchen [jedes Mal eine Zustimmung](#über-die-brücke-online-teilen). Alle anderen Dateien warten auf eigenes Internet, ebenso Anmelden und Einstellungen. Die App zeigt den Hauptserver dafür weiter als nicht erreichbar.
+- **Von selbst geht nur der Abgleich über die Brücke**, also Änderungen in allen Projekten, Chat, Wiki, Material und Entscheidungen, und dazu [kleine Dateien](#kleine-dateien-über-die-brücke). Kurz geteilte Dateien brauchen [jedes Mal eine Zustimmung](#über-die-brücke-online-teilen). Größere Dateien, Anmelden und Einstellungen warten auf eigenes Internet. Die App zeigt den Hauptserver dafür weiter als nicht erreichbar.
 - **Die Erlaubnis** gilt, bis die Person sie beendet, die App schließt oder das Gerät den PC länger als 10 Minuten nicht gesehen hat. Danach fragt die App neu, denn vielleicht hängt sie inzwischen am Mobilfunk.
 
 Ob ein Gerät über Mobilfunk verbunden ist, lässt sich nicht zuverlässig erkennen: Der Hotspot eines Handys sieht aus wie jedes WLAN. Darum fragt die App immer.
 
 Welches Gerät die Brücke ist, entscheidet `Bridges` in `ep-core`. Die Leitungen stehen in `ep-app`, `bridge.rs`, der Umweg im Abgleich in `ep-sync`, `client/way.rs`. Ältere Apps kennen keine Brücke und bekommen dazu auch keine Nachrichten.
+
+### Kleine Dateien über die Brücke
+
+Dateien aus Projekten, Chat und GDTF-Ablage bis 10 MB lassen sich über die Brücke hoch- und herunterladen. Die Frage an ihre Person nennt diese Grenze, das Ja gilt also auch dafür.
+
+- **Größere warten** auf eigenes Internet und gehen dann von selbst weiter. In der Liste steht bei jeder, warum. Kleinere, die danach kommen, hält das nicht auf.
+- **Der Abgleich geht vor**, in beide Richtungen und nach denselben Regeln wie beim [Teilen über die Brücke](#über-die-brücke-online-teilen).
+- **Niemand unterwegs liest mit.** Auch hier geht die Verschlüsselung vom Gerät bis zum Hauptserver. Die Person an der Brücke sieht, wie viel schon übertragen wurde.
+- **Bilder, Ton und Video laden erst nach einem Klick**, auch die kleinen in der Dateiliste fehlen so lange. Sonst verbrauchte schon ein Blick in den Chat fremdes Datenvolumen.
+- **Nicht dabei** sind 3D-Modelle und der Vergleich zweier Fassungen.
+
+Die Grenze steht als `LARGEST_BRIDGED_FILE` in `ep-core`. Die App prüft sie auf dem Gerät, das die Datei schickt oder lädt, siehe `ep-app`, `server.rs`. Die Brücke sieht nur verschlüsselte Bytes und kann sie nicht prüfen. Der PC meldet jedem Gerät, ob gerade eine Brücke dafür da ist, und bestellt dort eigene Leitungen. Das gibt es ab Version 4 des Beitritts. Über eine ältere Brücke gehen nur Abgleich und Tempshares.
 
 ## Mitlesen im Browser
 
