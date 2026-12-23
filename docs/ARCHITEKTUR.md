@@ -29,6 +29,7 @@
 | `ep-web` | Website mit Leptos. [Vorhanden](../crates/ep-web/README.md) für Projekte, Material, Packlisten, Strom, DMX, Wiki und Chat, mit Anmeldung und Abgleich |
 | `ep-web-store` | Speichert für die Oberfläche, im Browser oder über die Desktop-App |
 | `ep-share-relay` | Seiten und Downloads beim Tempshare, für Hauptserver und Desktop-App |
+| `ep-web-policy` | Welche Skripte und Verbindungen der Browser der Website erlaubt, für Hauptserver und temporären Server |
 | `ep-json` | Änderungen und Entscheidungen als JSON und der Stand daraus, für den Browserspeicher und zwischen Oberfläche und Desktop-App |
 
 Website und Desktop-App nutzen dieselbe Oberfläche, gebaut mit Leptos. Entschieden am 21.12.2026, Gründe in [oberflaeche.md](entscheidungen/oberflaeche.md).

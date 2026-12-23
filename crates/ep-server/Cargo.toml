@@ -24,6 +24,7 @@ ep-share-relay = { path = "../ep-share-relay" }
 ep-store = { path = "../ep-store" }
 ep-sync = { path = "../ep-sync", features = ["peer"] }
 ep-version = { path = "../ep-version" }
+ep-web-policy = { path = "../ep-web-policy" }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4.4"
 rpassword = "7.5.5"

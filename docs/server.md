@@ -137,6 +137,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 - Passwörter haben 12 bis 256 Zeichen. Bei Namen zählt die Groß- und Kleinschreibung nicht.
 - Nach 5 Fehlversuchen wartet ein Name 5 Sekunden, danach immer länger, höchstens 60. Der Server antwortet dann mit `429`. Wer schon angemeldet ist, merkt davon nichts.
 - Mit einem lokalen Konto bleibt ein Gerät angemeldet, bis es sich 14 Tage lang nicht gemeldet hat.
+- Die Website führt nur ihre eigenen Skripte aus und lädt nichts von fremden Adressen nach (`Content-Security-Policy`, siehe `crates/ep-web-policy`). Verbinden darf sie sich außer mit ihrem Server nur verschlüsselt, weil sie beim Ausfall zum zweiten Hauptserver wechselt. Ein Proxy davor darf diese Angabe nicht ändern und keine Skripte in die Seite einfügen. Safari versteht sie ab Version 16.
 - Das Cookie überträgt der Browser nur verschlüsselt oder an `localhost`. Von anderen Geräten aus geht die Anmeldung im Browser deshalb nur über HTTPS.
 - Keine Adresse macht ein Konto zum Admin.
 - Solange Server 2 für Server 1 [einspringt](ZWEITER-SERVER.md#weiterleiten-und-einspringen), geht dort alles, was nur liest, dazu Anmelden, Abmelden, Abgleichen und Sperren. Der Rest antwortet mit `503`.

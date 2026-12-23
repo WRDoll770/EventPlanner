@@ -58,6 +58,7 @@ ep-share-relay = { path = "../ep-share-relay" }
 ep-store = { path = "../ep-store" }
 ep-sync = { path = "../ep-sync", features = ["client"] }
 ep-version = { path = "../ep-version", optional = true }
+ep-web-policy = { path = "../ep-web-policy" }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4.4"
 # Unter welchen Adressen dieser Rechner erreichbar ist. Steckt schon in `mdns-sd`.
