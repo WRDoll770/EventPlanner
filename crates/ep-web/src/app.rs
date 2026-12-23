@@ -214,16 +214,16 @@ fn SideBar(route: RwSignal<Route>) -> impl IntoView {
                 | Route::Files(..)
         )
     };
+    let session = use_session();
     let Session {
         is_admin,
-        may_share,
         temp_server,
         ..
-    } = use_session();
+    } = session;
     let sharing = use_sharing();
     let on_share = move || route.get() == Route::Share;
     // Was gerade läuft, bleibt erreichbar, auch wenn das Recht inzwischen fehlt.
-    let shows_share = Memo::new(move |_| may_share.get() || !sharing.shares.read().is_empty());
+    let shows_share = Memo::new(move |_| session.may_share() || !sharing.shares.read().is_empty());
     // Am eigenen PC ist das der Weg zu den Geräten, auch ohne Admin-Rechte. Sonst
     // gehört die Seite zu „Personen“.
     let shows_temp_server = Memo::new(move |_| temp_server.with(has_devices));

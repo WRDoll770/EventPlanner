@@ -46,8 +46,8 @@ pub enum Place {
         id: String,
         name: String,
         is_admin: bool,
-        /// Hat die Person das Recht „Kurz teilen“?
-        may_share: bool,
+        /// Die Namen der Rechte, siehe `Permission::code` in `ep-core`.
+        permissions: Vec<String>,
         link: Link,
         /// Woran der Abgleich scheitert, falls die Person davon wissen muss.
         problem: Option<String>,

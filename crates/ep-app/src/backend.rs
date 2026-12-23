@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{Id, ObjectRef, Permission, StockItem, SwitchTimes, WallTime};
+use ep_core::{Area, AttachmentPurpose, Id, ObjectRef, StockItem, SwitchTimes, WallTime};
 use ep_json::{
     Answer, DecideRequest, DeviceDecision, Link, Overview, Place, ServerAnswer, ServerRequest,
     WriteRequest, decode_decision,
@@ -245,7 +245,9 @@ impl Backend {
     pub async fn attachment(&self, message: Id, number: usize) -> Result<Vec<u8>, AppError> {
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
-        read_content(http.attachment(&address, &session, message, number).await?).await
+        let show = AttachmentPurpose::Show;
+        let response = http.attachment(&address, &session, message, number, show);
+        read_content(response.await?).await
     }
 
     /// Speichert eine Datei an einer Chat-Nachricht in `folder` und liefert ihren
@@ -259,8 +261,9 @@ impl Backend {
     ) -> Result<String, AppError> {
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
-        let response = http.attachment(&address, &session, message, number).await?;
-        download::save(response, folder, name).await
+        let save = AttachmentPurpose::Save;
+        let response = http.attachment(&address, &session, message, number, save);
+        download::save(response.await?, folder, name).await
     }
 
     /// Lädt eine Datei aus einem Projekt, damit die Oberfläche sie zeigen kann. Ohne
@@ -560,14 +563,17 @@ impl Backend {
             let changes = local.for_target(projects, &online.workspace).await?;
             for change in &changes {
                 let is_stock = change.object == StockItem::object(change.object.object);
-                let needed = if is_stock {
-                    Permission::EditMaterial
+                let area = if is_stock {
+                    Area::Material
                 } else {
-                    Permission::EditProjects
+                    Area::Projects
                 };
-                // Sonst lehnte der Server sie erst ab, wenn sie hier weg sind.
-                if !login.account.may(needed) {
-                    return Err(AppError::MissingPermission(needed));
+                // Sonst lehnte der Server sie erst ab, wenn sie hier weg sind. Und
+                // ohne das Recht zu lesen sähe die Person sie danach nie wieder.
+                for needed in [area.write(), area.read()] {
+                    if !login.account.may(needed) {
+                        return Err(AppError::MissingPermission(needed));
+                    }
                 }
             }
             online.workspace.take(changes).await?;
@@ -712,7 +718,7 @@ impl Current {
             id: login.account.id.clone(),
             name: login.account.name.clone(),
             is_admin: login.account.is_admin,
-            may_share: login.account.may(Permission::ShareTemporarily),
+            permissions: login.account.permissions.clone(),
             link,
             problem,
             temp_server: online.temp_server.overview().into(),

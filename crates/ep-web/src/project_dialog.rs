@@ -1,5 +1,6 @@
 use ep_core::{
-    Date, Day, Project, ProjectDetails, ProjectDraft, ProjectError, ProjectField, UpdateError,
+    Date, Day, Permission, Project, ProjectDetails, ProjectDraft, ProjectError, ProjectField,
+    UpdateError,
 };
 use ep_web_store::new_id;
 use leptos::{ev, prelude::*, task::spawn_local};
@@ -8,6 +9,7 @@ use crate::{
     browser::go_to,
     dialog::DialogFrame,
     form::{Field, changed_text, described, focus},
+    rights::may,
     route::Route,
     state::{AppState, app_state, on},
 };
@@ -23,6 +25,7 @@ pub fn ProjectDialog(project: Option<Project>) -> impl IntoView {
     let errors = RwSignal::new(Vec::<ProjectError>::new());
     let problem = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
+    let may_read = may(Permission::ReadProjects);
     let close = move || state.dialog.set(None);
 
     let is_dirty = move |()| {
@@ -53,7 +56,14 @@ pub fn ProjectDialog(project: Option<Project>) -> impl IntoView {
         }
         saving.set(true);
         spawn_local(async move {
-            match save(state, seen.get_untracked(), details).await {
+            match save(
+                state,
+                seen.get_untracked(),
+                details,
+                may_read.get_untracked(),
+            )
+            .await
+            {
                 Ok(()) => close(),
                 Err(Problem::Text(text)) => problem.set(Some(text)),
                 Err(Problem::Changed(now, fields)) => {
@@ -198,6 +208,8 @@ async fn save(
     state: AppState,
     seen: Option<Project>,
     details: ProjectDetails,
+    // Sieht die Person danach, was sie angelegt hat?
+    may_read: bool,
 ) -> Result<(), Problem> {
     let not_saved =
         |error: &dyn std::fmt::Display| Problem::Text(format!("Nicht gespeichert. {error}"));
@@ -219,9 +231,17 @@ async fn save(
         .await
         .map_err(|error| not_saved(&error))?;
     match result {
-        Ok(()) if seen.is_none() => {
+        Ok(()) if seen.is_none() && may_read => {
             state.notify("Projekt angelegt.");
             go_to(Route::Project(id));
+            Ok(())
+        }
+        // Die Seite des Projekts verschwände gleich wieder.
+        Ok(()) if seen.is_none() => {
+            state.notify(format!(
+                "Das Projekt ist angelegt. Ansehen kannst du es ohne das Recht „{}“ nicht.",
+                Permission::ReadProjects
+            ));
             Ok(())
         }
         Ok(()) => {

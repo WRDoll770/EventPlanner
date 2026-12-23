@@ -5,7 +5,7 @@ import { PASSWORD, assertFitsPhone, button, createAccount, createProject, headin
 
 const dialog = (page) => page.getByRole("dialog");
 const switchOf = (page, name, permission) =>
-  page.getByRole("group", { name: `Rechte von ${name}` }).getByLabel(permission);
+  page.getByRole("group", { name: `Rechte von ${name}` }).getByLabel(permission, { exact: true });
 
 /** Wartet, bis der Server die Änderung bestätigt hat. */
 async function toggle(page, name, permission) {
@@ -39,30 +39,31 @@ scenario("Konto anlegen und Rechte schalten, sie gelten sofort", async ({ open, 
   await button(page, "Anlegen").click();
   await dialog(page).waitFor({ state: "detached" });
   await page.getByRole("heading", { name: "Alex" }).waitFor();
-  assert.equal(await page.getByRole("checkbox").count(), 7);
+  assert.equal(await page.getByRole("checkbox").count(), 16);
   assert.equal(await page.getByRole("checkbox", { checked: true }).count(), 0);
 
-  await toggle(page, "Alex", "Projekte bearbeiten");
+  await toggle(page, "Alex", "Projekte lesen");
+  await toggle(page, "Alex", "Projekte schreiben");
   const alex = await (await anotherBrowser()).open();
   await signIn(alex, "Alex");
   await createProject(alex, { name: "Stadtfest" });
   await alex.getByText("Alles ist auf dem Server").waitFor();
 
   // Alex bleibt verbunden, das nächste Speichern lehnt der Server schon ab.
-  await toggle(page, "Alex", "Projekte bearbeiten");
+  await toggle(page, "Alex", "Projekte schreiben");
   await nav(alex, "Projekte");
   await createProject(alex, { name: "Hafenkonzert" });
-  await alex.getByText("Dafür fehlt das Recht „Projekte bearbeiten“.").waitFor();
+  await alex.getByText("Dafür fehlt das Recht „Projekte schreiben“.").waitFor();
 
-  await toggle(page, "Alex", "Material bearbeiten");
+  await toggle(page, "Alex", "Material schreiben");
   await page.reload();
-  await switchOf(page, "Alex", "Material bearbeiten").waitFor();
-  assert.equal(await switchOf(page, "Alex", "Material bearbeiten").isChecked(), true);
-  assert.equal(await switchOf(page, "Alex", "Projekte bearbeiten").isChecked(), false);
+  await switchOf(page, "Alex", "Material schreiben").waitFor();
+  assert.equal(await switchOf(page, "Alex", "Material schreiben").isChecked(), true);
+  assert.equal(await switchOf(page, "Alex", "Projekte schreiben").isChecked(), false);
 
   await page.getByText("Protokoll: wer wann").click();
-  await page.getByText("Kim hat Alex „Material bearbeiten“ gegeben").waitFor();
-  await page.getByText("Kim hat Alex „Projekte bearbeiten“ entzogen").waitFor();
+  await page.getByText("Kim hat Alex „Material schreiben“ gegeben").waitFor();
+  await page.getByText("Kim hat Alex „Projekte schreiben“ entzogen").waitFor();
   assert.equal(await button(page, "Ältere anzeigen").count(), 0);
   await toggle(page, "Alex", "Konflikte entscheiden");
   await page.getByText("Kim hat Alex „Konflikte entscheiden“ gegeben").waitFor();
@@ -208,12 +209,12 @@ scenario("Ohne Adminstatus oder ohne Verbindung ist die Verwaltung zu", async ({
   }
 
   await nav(page, "Personen");
-  await switchOf(page, "Alex", "Projekte bearbeiten").waitFor();
+  await switchOf(page, "Alex", "Projekte schreiben").waitFor();
   // Scheitert eine Änderung, zeigt der Haken weiter, was auf dem Server gilt.
   await page.route("**/api/accounts/permission", (route) => route.abort());
-  await switchOf(page, "Alex", "Projekte bearbeiten").click();
+  await switchOf(page, "Alex", "Projekte schreiben").click();
   await page.getByText("Das Recht ist nicht geändert.").waitFor();
-  assert.equal(await switchOf(page, "Alex", "Projekte bearbeiten").isChecked(), false);
+  assert.equal(await switchOf(page, "Alex", "Projekte schreiben").isChecked(), false);
 
   await page.evaluate(() => navigator.serviceWorker.ready);
   await context.setOffline(true);
@@ -225,15 +226,15 @@ scenario("Ohne Adminstatus oder ohne Verbindung ist die Verwaltung zu", async ({
   await context.setOffline(false);
   await server.restart();
   await page.evaluate(() => dispatchEvent(new Event("online")));
-  await switchOf(page, "Alex", "Projekte bearbeiten").waitFor();
+  await switchOf(page, "Alex", "Projekte schreiben").waitFor();
 }, { serve: serveApp });
 
 scenario("Personen auf dem Handy", async ({ open, server }) => {
   const page = await open();
   await setUp(page, server);
-  await createAccount(page, "Alex");
+  await createAccount(page, "Alex", []);
   await nav(page, "Personen");
-  await switchOf(page, "Alex", "Projekte bearbeiten").waitFor();
+  await switchOf(page, "Alex", "Projekte schreiben").waitFor();
   await assertFitsPhone(page);
   await page.getByText("Protokoll: wer wann").click();
   await page.getByText("Noch hat niemand ein Recht geändert.").waitFor();
@@ -306,7 +307,7 @@ scenario("Gelöschte Personen kommen nicht mehr hinein, ihre Einträge bleiben",
   await setUp(page, server);
   await createAccount(page, "Alex");
   await nav(page, "Personen");
-  await toggle(page, "Alex", "Projekte bearbeiten");
+  await toggle(page, "Alex", "Projekte schreiben");
   const alex = await (await anotherBrowser()).open();
   await signIn(alex, "Alex");
   await createProject(alex, { name: "Stadtfest", location: "Rathausplatz" });

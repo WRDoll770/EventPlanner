@@ -238,15 +238,17 @@ async fn alex(server: &TestServer) -> App {
     app
 }
 
-/// Schaltet ein Recht von Alex.
-async fn allow(kim: &App, alex: &App, permission: &str) {
-    let body = json!({
-        "account": alex.account.unwrap().to_string(),
-        "permission": permission,
-        "enabled": true,
-    });
-    let answer = kim.send("PUT", "api/accounts/permission", body).await;
-    assert!(matches!(answer.status, 200..=204), "{answer:?}");
+/// Schaltet Rechte einer Person ein.
+async fn allow(kim: &App, person: &App, permissions: &[&str]) {
+    for permission in permissions {
+        let body = json!({
+            "account": person.account.unwrap().to_string(),
+            "permission": permission,
+            "enabled": true,
+        });
+        let answer = kim.send("PUT", "api/accounts/permission", body).await;
+        assert!(matches!(answer.status, 200..=204), "{answer:?}");
+    }
 }
 
 #[tokio::test]
@@ -285,6 +287,7 @@ async fn two_apps_share_their_changes_and_work_offline() {
     let folder = TempDir::new().unwrap();
     let (server, kim) = server(&folder).await;
     let alex = alex(&server).await;
+    allow(&kim, &alex, &["read_projects"]).await;
     kim.write(&[project(GALA, "Gala")]).await;
     alex.until_names(&["Gala"]).await;
     kim.until_names(&["Gala"]).await;
@@ -308,6 +311,8 @@ async fn file_of_a_project_is_saved_and_checked() {
     let folder = TempDir::new().unwrap();
     let (server, kim) = server(&folder).await;
     let alex = alex(&server).await;
+    let rights = ["read_projects", "read_files", "download_files"];
+    allow(&kim, &alex, &rights).await;
     // Die BLAKE3-Prüfsumme von „abc“.
     const HASH: &str = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85";
     let begin = json!({ "hash": HASH, "size": 3 });
@@ -369,7 +374,7 @@ async fn app_keeps_its_pass_up_to_date_and_can_check_the_chosen_pc_offline() {
     let body = json!({ "device": pc.unwrap()["id"], "projects": [GALA.to_string()] });
     let answer = kim.send("PUT", "api/temp-server", body).await;
     assert_eq!(answer.status, 204, "{answer:?}");
-    allow(&kim, &alex, "edit_projects").await;
+    allow(&kim, &alex, &["read_projects", "edit_projects"]).await;
 
     // Beim nächsten Verbinden kommt der neue sofort, sonst nach höchstens 30
     // Sekunden.
@@ -470,6 +475,7 @@ async fn temporary_password_is_replaced_before_the_app_signs_in() {
     assert_eq!(name, "Zoe");
     zoe.account = Some(id.parse().unwrap());
     assert!(!needs_new_password(&zoe).await);
+    allow(&kim, &zoe, &["read_projects"]).await;
     zoe.until_names(&["Gala"]).await;
 
     // Auch nach einem Neustart ist Zoe noch angemeldet.
@@ -539,7 +545,7 @@ async fn ended_session_is_noticed_and_nothing_is_lost() {
     let folder = TempDir::new().unwrap();
     let (server, kim) = server(&folder).await;
     let mut alex = alex(&server).await;
-    allow(&kim, &alex, "edit_projects").await;
+    allow(&kim, &alex, &["read_projects", "edit_projects"]).await;
     alex.until_link(Link::Online).await;
     let body = json!({ "account": alex.account.unwrap().to_string(), "blocked": true });
     let answer = kim.send("PUT", "api/accounts/blocked", body).await;
@@ -589,6 +595,7 @@ async fn changes_return_after_the_server_restored_a_backup() {
 
     // Der Server hat die Messe nur von Kims App.
     let alex = alex(&server).await;
+    allow(&kim, &alex, &["read_projects"]).await;
     alex.until_names(&["Gala", "Messe"]).await;
     kim.until_names(&["Gala", "Messe"]).await;
     assert!(kim.state().await.refused.is_empty());
@@ -618,17 +625,23 @@ async fn only_chosen_local_projects_reach_the_server() {
     app.until_link(Link::Online).await;
     assert!(names(&app.state().await).is_empty());
 
-    // Ohne das nötige Recht bleibt alles hier.
+    // Ohne die nötigen Rechte bleibt alles hier. Nur mit denen zum Schreiben sähe
+    // Alex die eigenen Projekte danach nicht mehr.
     let chosen = BTreeSet::from([GALA]);
-    let error = app.backend.hand_over(&chosen).await.unwrap_err();
-    assert!(error.to_string().contains("Recht"), "{error}");
-    let local = read(&app.backend.load_local().await.unwrap());
-    assert_eq!(names(&local), ["Gala", "Messe"]);
-    assert!(names(&app.state().await).is_empty());
+    let writing = ["edit_projects", "edit_material"];
+    let reading = ["read_projects", "read_material"];
+    for rights in [&[][..], &writing] {
+        allow(&kim, &app, rights).await;
+        // Mit der neuen Anmeldung kennt die App die Rechte sofort.
+        app.sign_in("Alex").await;
+        let error = app.backend.hand_over(&chosen).await.unwrap_err();
+        assert!(error.to_string().contains("Recht"), "{error}");
+        let local = read(&app.backend.load_local().await.unwrap());
+        assert_eq!(names(&local), ["Gala", "Messe"]);
+        assert!(names(&app.state().await).is_empty());
+    }
 
-    allow(&kim, &app, "edit_projects").await;
-    allow(&kim, &app, "edit_material").await;
-    // Mit der neuen Anmeldung kennt die App die Rechte sofort.
+    allow(&kim, &app, &reading).await;
     app.sign_in("Alex").await;
     app.backend.hand_over(&chosen).await.unwrap();
     kim.until_names(&["Gala"]).await;
@@ -681,7 +694,7 @@ async fn admin_decides_a_conflict_in_the_app() {
     let folder = TempDir::new().unwrap();
     let (server, kim) = server(&folder).await;
     let alex = alex(&server).await;
-    allow(&kim, &alex, "edit_projects").await;
+    allow(&kim, &alex, &["read_projects", "edit_projects"]).await;
     kim.write(&[project(GALA, "Gala")]).await;
     alex.until_names(&["Gala"]).await;
     kim.until_names(&["Gala"]).await;
@@ -873,14 +886,15 @@ async fn app_switches_to_the_second_server_and_back() {
     // Eine Adresse genügt.
     alex.backend.connect(Some(&both[0])).await.unwrap();
     alex.sign_in("Alex").await;
-    allow(&kim, &alex, "edit_projects").await;
+    allow(&kim, &alex, &["read_projects", "edit_projects"]).await;
     alex.write(&[project(GALA, "Gala")]).await;
     alex.until("Gala ist endgültig", async |_| {
         alex.state().await.waiting.is_empty()
     })
     .await;
 
-    allow(&kim, &alex, "write_chat").await;
+    let chat = ["read_chat", "write_chat", "download_files"];
+    allow(&kim, &alex, &chat).await;
     let plan = b"Plan";
     alex.send_file(MESSAGE, plan).await;
 

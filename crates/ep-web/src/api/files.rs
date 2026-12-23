@@ -134,12 +134,12 @@ pub fn attachment_url(message: Id, number: usize) -> String {
     servers::url(servers::current().as_deref(), &path)
 }
 
-/// Der ganze Inhalt einer Datei aus dem Chat.
+/// Der ganze Inhalt einer Datei aus dem Chat, um sie hier zu zeigen.
 pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, ApiError> {
     if is_desktop_app() {
         return from_app(app::attachment(message, number).await);
     }
-    load(&attachment_path(message, number)).await
+    load(&format!("{}&show=true", attachment_path(message, number))).await
 }
 
 fn from_app(content: Result<ArrayBuffer, StoreError>) -> Result<ArrayBuffer, ApiError> {
