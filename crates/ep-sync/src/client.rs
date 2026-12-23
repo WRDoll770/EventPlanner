@@ -65,8 +65,10 @@ pub struct Status {
     /// Springt am anderen Ende gerade Server 2 ein? Dann ist nichts endgültig.
     pub is_provisional: bool,
     /// Läuft die Verbindung über ein anderes Gerät? Dann erreicht dieses Gerät selbst
-    /// keinen Hauptserver, und außer dem Abgleich geht nichts.
+    /// keinen Hauptserver.
     pub is_detour: bool,
+    /// Geht über den Umweg nur der Abgleich, siehe [`Way::carries_everything`]?
+    pub is_sync_only: bool,
     /// Einträge aus dem Postausgang, die Server 2 vorläufig gespeichert hat, siehe
     /// [`Entry::key`](ep_core::Entry::key). Gilt nur, solange die Verbindung zu ihm
     /// steht.
@@ -214,6 +216,7 @@ impl SyncClient {
             servers: choice.both(),
             is_provisional: false,
             is_detour: false,
+            is_sync_only: false,
             on_second: BTreeSet::new(),
             clock: None,
             revision: 0,
@@ -393,7 +396,8 @@ impl Runner {
             self.status
                 .send_modify(|status| status.address.clone_from(&text));
             match self.connect(&address).await {
-                Ok((connection, is_detour)) => {
+                Ok((connection, detour)) => {
+                    let is_detour = detour.is_some();
                     info!("Der Abgleich ist verbunden");
                     let list = match self.store.server_list().await {
                         Ok(list) => list,
@@ -406,6 +410,7 @@ impl Runner {
                         status.servers = choice.both();
                         status.is_provisional = is_provisional;
                         status.is_detour = is_detour;
+                        status.is_sync_only = detour.is_some_and(|way| !way.carries_everything());
                     });
                     let problem = tokio::select! {
                         problem = connection.run() => problem,
@@ -426,17 +431,20 @@ impl Runner {
         End::Problem(last_problem)
     }
 
-    /// Verbindet möglichst direkt, sonst über ein anderes Gerät. Liefert auch, ob es ein
-    /// Umweg ist.
-    async fn connect(&self, address: &Address) -> Result<(Connection<'_>, bool), Problem> {
+    /// Verbindet möglichst direkt, sonst über ein anderes Gerät. Liefert dann auch den
+    /// Umweg.
+    async fn connect(
+        &self,
+        address: &Address,
+    ) -> Result<(Connection<'_>, Option<Arc<dyn Way>>), Problem> {
         match Connection::open(self, address, &*self.ways.direct).await {
-            Ok(connection) => Ok((connection, false)),
+            Ok(connection) => Ok((connection, None)),
             Err(problem @ (Problem::Unreachable(_) | Problem::Lost)) => {
                 let Some(detour) = self.detour(address) else {
                     return Err(problem);
                 };
                 let connection = Connection::open(self, address, &*detour).await?;
-                Ok((connection, true))
+                Ok((connection, Some(detour)))
             }
             Err(problem) => Err(problem),
         }
@@ -551,6 +559,7 @@ impl Runner {
             status.link = link;
             status.is_provisional = false;
             status.is_detour = false;
+            status.is_sync_only = false;
             // Ein einspringender Server kann seine Daten verlieren. Nach dem nächsten
             // Verbinden sagt er neu, was er hat.
             status.on_second.clear();

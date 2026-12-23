@@ -27,7 +27,7 @@ use super::{
     address::Address,
     connection::{SETUP_TIMEOUT, SILENCE_TIMEOUT, Socket, connect_over, is_answering, now},
     random_bytes,
-    way::{OnlineWay, Way},
+    way::{Direct, OnlineWay, Way},
 };
 use crate::{
     Fault, Retry,
@@ -107,9 +107,17 @@ enum Nudge {
 
 impl ShareClient {
     /// Verbindet sich erst, wenn es etwas zu teilen gibt. `session` ist das
-    /// Cookie der Anmeldung in der Form `name=wert`, `direct` der eigene Weg zum
-    /// Hauptserver. Er geht immer vor.
-    pub fn start(address: &str, session: String, direct: Arc<dyn Way>) -> Result<Self, BadAddress> {
+    /// Cookie der Anmeldung in der Form `name=wert`.
+    pub fn start(address: &str, session: String) -> Result<Self, BadAddress> {
+        Self::start_over(address, session, Arc::new(Direct))
+    }
+
+    /// Wie [`Self::start`], auf dem Weg `way`. Er geht immer vor.
+    pub fn start_over(
+        address: &str,
+        session: String,
+        way: Arc<dyn Way>,
+    ) -> Result<Self, BadAddress> {
         let server = Mutex::new(address.to_owned());
         let address = watch::Sender::new(Address::with_path(address, PATH)?);
         let shared = Arc::new(Shared {
@@ -127,8 +135,8 @@ impl ShareClient {
             shared: Arc::clone(&shared),
             address: address.subscribe(),
             online: shared.online.subscribe(),
-            direct,
             session,
+            way,
             nudges: receiver,
         };
         Ok(Self {
@@ -558,8 +566,8 @@ struct Runner {
     shared: Arc<Shared>,
     address: watch::Receiver<Address>,
     online: watch::Receiver<Option<OnlineWay>>,
-    direct: Arc<dyn Way>,
     session: String,
+    way: Arc<dyn Way>,
     nudges: mpsc::UnboundedReceiver<Nudge>,
 }
 
@@ -666,12 +674,12 @@ impl Runner {
         // Senden und Empfangen laufen unabhängig, sonst könnten sich App und
         // Server bei vollen Puffern gegenseitig sperren.
         let mut sending = pin!(send_all(sink, waiting_messages, waiting_parts));
-        let direct = Arc::clone(&self.direct);
+        let way = Arc::clone(&self.way);
         let end = tokio::select! {
             end = self.serve(&mut stream, &mut answers, &mut route, retry) => end?,
             () = &mut sending => return Err(Problem::Lost),
             // Ab jetzt ohne das andere Gerät. Der Server wartet mit laufenden Downloads.
-            () = until_answering(&*direct, &address), if is_detour => return Err(Problem::Lost),
+            () = until_answering(&*way, &address), if is_detour => return Err(Problem::Lost),
         };
         // Der Server soll noch erfahren, was die Person beendet hat. Legte die App
         // zuerst auf, während noch etwas zu ihr unterwegs ist, verwürfe Windows das
@@ -694,7 +702,7 @@ impl Runner {
                 .await
                 .map_err(|_| Problem::Lost)?
         };
-        let problem = match open(&*self.direct).await {
+        let problem = match open(&*self.way).await {
             Ok(socket) => return Ok((socket, Route::Direct)),
             Err(problem) => problem,
         };
@@ -944,7 +952,7 @@ mod tests {
     use tokio::{io::AsyncReadExt, net::TcpListener};
     use tokio_tungstenite::accept_async;
 
-    use super::{super::way::Direct, *};
+    use super::*;
 
     fn chosen(folder: &TempDir, content: &str) -> LocalFile {
         let path = folder.path().join("Plan ä.pdf");
@@ -1039,7 +1047,7 @@ mod tests {
         let address = format!("http://{}", listener.local_addr().unwrap());
         let folder = TempDir::new().unwrap();
         let path = chosen(&folder, "x").path;
-        let client = ShareClient::start(&address, "a=b".to_owned(), Arc::new(Direct)).unwrap();
+        let client = ShareClient::start(&address, "a=b".to_owned()).unwrap();
         let chosen = client.choose(vec![path]).await.unwrap();
         let hour = Duration::from_secs(3600);
         let link = client.share(&chosen.id, None, hour).unwrap();
@@ -1075,8 +1083,7 @@ mod tests {
         let address = |server: &TcpListener| format!("http://{}", server.local_addr().unwrap());
         let folder = TempDir::new().unwrap();
         let path = chosen(&folder, "x").path;
-        let client =
-            ShareClient::start(&address(&servers[0]), "a=b".to_owned(), Arc::new(Direct)).unwrap();
+        let client = ShareClient::start(&address(&servers[0]), "a=b".to_owned()).unwrap();
         let chosen = client.choose(vec![path]).await.unwrap();
         let hour = Duration::from_secs(3600);
         client.share(&chosen.id, None, hour).unwrap();
@@ -1106,8 +1113,7 @@ mod tests {
 
     #[tokio::test]
     async fn direct_access_follows_the_current_server() {
-        let client =
-            ShareClient::start("https://192.168.0.5", "a=b".to_owned(), Arc::new(Direct)).unwrap();
+        let client = ShareClient::start("https://192.168.0.5", "a=b".to_owned()).unwrap();
         let direct = client.direct();
         let mut overview = direct.overview();
         assert!(!direct.are_needed());
@@ -1131,8 +1137,7 @@ mod tests {
     async fn only_the_latest_choice_can_be_shared() {
         let folder = TempDir::new().unwrap();
         let path = chosen(&folder, "x").path;
-        let client =
-            ShareClient::start("http://127.0.0.1:9", "a=b".to_owned(), Arc::new(Direct)).unwrap();
+        let client = ShareClient::start("http://127.0.0.1:9", "a=b".to_owned()).unwrap();
         let hour = Duration::from_secs(3600);
         let share = |id: &str| client.share(id, None, hour);
         assert!(matches!(share(""), Err(ShareError::ChooseAgain)));

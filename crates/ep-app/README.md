@@ -81,6 +81,7 @@ scripts/test-app-update.sh
 - `src/download.rs` speichert Dateien aus dem Chat im Ordner für Downloads.
 - `src/guest_shares.rs` nimmt am temporären Server an, was andere Geräte teilen, und gibt es über denselben Zugang weiter, siehe [Dateien kurz teilen](../../docs/TEMPORAERER-SERVER.md#dateien-kurz-teilen).
 - `src/temp_server.rs` springt ohne Hauptserver ein oder sucht den PC, der das tut. `src/local_network.rs` ist die Suche dafür.
+- `src/temp_server/gateway.rs` reicht am festgelegten PC andere Geräte zum Hauptserver weiter, solange er selbst Internet hat. `src/detour.rs` legt auf dem Gerät auch alles außer dem Abgleich auf diesen Weg, siehe [Wenn der PC selbst Internet hat](../../docs/TEMPORAERER-SERVER.md#wenn-der-pc-selbst-internet-hat).
 - `src/bridge.rs` bringt Geräte ohne Internet über ein anderes zum Hauptserver, siehe [Temporärer Server](../../docs/TEMPORAERER-SERVER.md#über-ein-anderes-gerät-zum-hauptserver).
 - `src/lan_website.rs` gibt als temporärer Server die Website an Browser im lokalen Netz und lässt sie erst nach einer Entscheidung am PC mitlesen. `src/lan_projects.rs` bestimmt, was sie sehen.
 - `src/saved.rs` merkt sich Server und Anmeldung.

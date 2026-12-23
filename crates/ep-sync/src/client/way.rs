@@ -35,6 +35,11 @@ pub trait Way: Send + Sync {
     fn open_for_files<'a>(&'a self, server: &'a str) -> Opening<'a> {
         self.open(server)
     }
+
+    /// Darf außer dem Abgleich auch alles andere darüber, zum Beispiel Dateien?
+    fn carries_everything(&self) -> bool {
+        true
+    }
 }
 
 /// Ohne Umweg, so wie jede andere Verbindung dieses Rechners.

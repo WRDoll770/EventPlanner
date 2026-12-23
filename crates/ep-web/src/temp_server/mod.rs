@@ -14,7 +14,7 @@ use crate::{
     access::Locked,
     session::{Connection, use_session},
 };
-use bridge::DeclinedBridge;
+use bridge::{ClosedGateway, DeclinedBridge};
 use choice::Choice;
 use devices::Devices;
 use website::Website;
@@ -29,7 +29,11 @@ pub fn has_devices(temp_server: &TempServer) -> bool {
 
 /// Gehört die Seite auch ohne Admin-Rechte ins Menü?
 pub fn is_in_menu(temp_server: &TempServer) -> bool {
-    has_devices(temp_server) || temp_server.bridge == BridgeState::Declined
+    has_devices(temp_server)
+        || matches!(
+            temp_server.bridge,
+            BridgeState::Declined | BridgeState::Closed
+        )
 }
 
 /// So viele Geräte möchten gerade herein. Ist der Hauptserver zurück, wartet
@@ -54,7 +58,11 @@ pub fn place_text(connection: Connection, temp_server: &TempServer) -> Option<&'
     }
     match &temp_server.state {
         TempServerState::Hosting => Some("Dieser PC ist der temporäre Server"),
-        _ if matches!(temp_server.bridge, BridgeState::Through(_)) => {
+        _ if matches!(
+            temp_server.bridge,
+            BridgeState::Through(_) | BridgeState::ThroughPc(_)
+        ) =>
+        {
             Some("Über ein anderes Gerät verbunden")
         }
         TempServerState::Unused | TempServerState::Failed(_) => None,
@@ -77,9 +85,11 @@ pub fn TempServerPage() -> impl IntoView {
         <h1>"Temporärer Server"</h1>
         <p class="soft">
             "Ist kein Hauptserver erreichbar, übernimmt nach 30 Sekunden ein PC im lokalen Netz. "
-            "Die Desktop-Apps im selben Netz finden ihn von selbst und arbeiten über ihn weiter."
+            "Die Desktop-Apps im selben Netz finden ihn von selbst und arbeiten über ihn weiter. "
+            "Hat nur dieser PC Internet, erreichen sie den Hauptserver über ihn."
         </p>
         <DeclinedBridge />
+        <ClosedGateway />
         <Show when=move || has_devices.get()>
             <Devices />
         </Show>
@@ -179,9 +189,12 @@ mod tests {
             TempServerState::Unused,
             BridgeState::Declined
         )));
-        assert!(!is_in_menu(&bridge(
+        assert!(is_in_menu(&bridge(
             TempServerState::Unused,
-            BridgeState::Offered
+            BridgeState::Closed
         )));
+        for unimportant in [BridgeState::Offered, BridgeState::Serving(2)] {
+            assert!(!is_in_menu(&bridge(TempServerState::Unused, unimportant)));
+        }
     }
 }

@@ -47,7 +47,18 @@ pub enum BridgeState {
     #[default]
     Unused,
     /// Dieses Gerät erreicht den Hauptserver über das einer anderen Person.
+    ///
+    /// Nur der Abgleich geht darüber.
     Through(String),
+    /// Dieses Gerät erreicht den Hauptserver über den festgelegten PC dieser Person.
+    /// Alles geht darüber.
+    ThroughPc(String),
+    /// Dieser PC ist der festgelegte. So viele Geräte erreichen den Hauptserver gerade
+    /// über ihn.
+    Serving(u32),
+    /// Dieser PC ist der festgelegte und könnte andere weiterreichen, aber die Person
+    /// möchte es nicht.
+    Closed,
     /// Der temporäre Server ist im Netz, und dieses Gerät könnte weiterleiten. Die
     /// Person muss entscheiden.
     Offered,
