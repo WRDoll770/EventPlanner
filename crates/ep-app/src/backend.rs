@@ -24,7 +24,7 @@ use tokio::{
 };
 
 use crate::{
-    AppError, LocalNetwork, Mdns,
+    AppError, LocalNetwork, Mdns, WebFiles,
     browser_login::BrowserLogin,
     download,
     identity::Identity,
@@ -61,6 +61,7 @@ struct Shared {
     changes: watch::Sender<Counters>,
     /// Bricht das Warten auf den Browser ab, sobald der Sender verschwindet.
     browser_login: Mutex<Option<oneshot::Sender<()>>>,
+    website: WebFiles,
     network: Arc<dyn LocalNetwork>,
     times: SwitchTimes,
 }
@@ -108,14 +109,17 @@ impl Online {
 impl Backend {
     /// Öffnet die Daten in `folder` und legt ihn an, falls es ihn nicht gibt.
     /// Ist jemand angemeldet, beginnt auch der Abgleich.
-    pub async fn open(folder: &Path) -> Result<Self, AppError> {
-        Self::open_with(folder, Arc::new(Mdns), SwitchTimes::default()).await
+    ///
+    /// Als temporärer Server gibt die App `website` an Browser im lokalen Netz.
+    pub async fn open(folder: &Path, website: WebFiles) -> Result<Self, AppError> {
+        Self::open_with(folder, website, Arc::new(Mdns), SwitchTimes::default()).await
     }
 
     /// Wie [`Self::open`], mit einem anderen lokalen Netz und anderen Wartezeiten.
     /// So kommen Tests ohne echtes Netz und ohne langes Warten aus.
     pub async fn open_with(
         folder: &Path,
+        website: WebFiles,
         network: Arc<dyn LocalNetwork>,
         times: SwitchTimes,
     ) -> Result<Self, AppError> {
@@ -140,6 +144,7 @@ impl Backend {
                 data: 0,
             }),
             browser_login: Mutex::default(),
+            website,
             network,
             times,
         });
@@ -484,7 +489,13 @@ impl Backend {
             .await
     }
 
-    /// Trennt alle. Wer wieder herein will, muss neu anfragen.
+    /// Lässt am temporären Server einen Browser herein oder schickt ihn weg.
+    pub async fn decide_browser(&self, browser: Id, let_in: bool) -> Result<(), AppError> {
+        self.at_temp_server(|temp_server| temp_server.decide_browser(browser, let_in))
+            .await
+    }
+
+    /// Trennt alle, auch Browser. Wer wieder herein will, muss neu anfragen.
     pub async fn kick_all_devices(&self) -> Result<(), AppError> {
         self.at_temp_server(TempServer::kick_all).await
     }
@@ -713,8 +724,10 @@ impl Shared {
             key,
             account: author,
             main_server: sync.status(),
+            main_address: address.to_owned(),
             network: Arc::clone(&self.network),
             times: self.times,
+            website: self.website.clone(),
             file: self.folder.join(format!("lokale-geraete-{author}.json")),
             on_change: Box::new(move |has_new_data| {
                 if let Some(shared) = shared.upgrade() {

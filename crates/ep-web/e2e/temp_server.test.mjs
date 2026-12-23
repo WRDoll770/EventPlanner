@@ -1,8 +1,10 @@
 // Klicktests für den temporären Server. Die Desktop-App ist hier nachgestellt, mit
 // der echten läuft das Festlegen im Klicktest von ep-app.
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
 
-import { assertFitsPhone, button, createAccount, createProject, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { DIST, OTHER_HOST, assertFitsPhone, button, createAccount, createProject, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
 
 const KIM = `${"0".repeat(31)}7`;
 const PC = "1".repeat(32);
@@ -30,12 +32,13 @@ async function storedProjects(open, names) {
 
 /**
  * Öffnet die Seite so wie im Fenster der App. `change` ändert, was die App meldet:
- * `link`, `is_admin`, `state` und `devices`. `calls` sind die Aufrufe der Seite.
+ * `link`, `is_admin`, `state`, `devices`,
+ * `addresses` und `browsers`. `calls` sind die Aufrufe der Seite.
  */
 async function openApp(anotherBrowser, { entries = [], ...start }) {
   const app = await anotherBrowser();
   await app.context.addInitScript(({ entries, start, KIM, PC }) => {
-    const now = { version: 1, link: "online", is_admin: false, state: "unused", devices: [], ...start };
+    const now = { version: 1, link: "online", is_admin: false, state: "unused", devices: [], addresses: [], browsers: [], ...start };
     const calls = [];
     const server = { devices: [], chosen: null };
     let waiting = [];
@@ -48,8 +51,8 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
     const commands = {
       overview: async ({ seen }) => {
         if (seen === now.version) await new Promise((go) => waiting.push(go));
-        const { version, link, is_admin, state, devices } = now;
-        const temp_server = { state, devices };
+        const { version, link, is_admin, state, devices, addresses, browsers } = now;
+        const temp_server = { state, devices, website: { addresses, browsers } };
         const signed_in = { server: "https://planer.example.com", id: KIM, name: "Kim", is_admin, may_share: false, link, problem: null, temp_server };
         return { version, data: 0, place: { signed_in } };
       },
@@ -68,8 +71,12 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
         change({ devices: now.devices.map((one) => (one.id === device ? { ...one, state: decided[decision] } : one)) });
         return null;
       },
+      decide_browser: async ({ browser, letIn }) => {
+        change({ browsers: now.browsers.map((one) => (one.id === browser ? { ...one, state: letIn ? "accepted" : "rejected" } : one)) });
+        return null;
+      },
       kick_all_devices: async () => {
-        change({ devices: now.devices.filter((one) => one.state === "blocked") });
+        change({ browsers: [], devices: now.devices.filter((one) => one.state === "blocked") });
         return null;
       },
       ask_temp_server: async () => {
@@ -173,7 +180,7 @@ scenario("Am PC Geräte hereinlassen, sperren und rauswerfen, auch ohne Admin-Re
       { id: ZOE, name: "Zoe", state: "requested" },
     ],
   });
-  await page.getByText("2 Geräte möchten über diesen PC weiterarbeiten.").waitFor();
+  await page.getByText("2 Geräte möchten auf diesen PC zugreifen.").waitFor();
   await page.getByRole("link", { name: "Temporärer Server (2)" }).waitFor();
   await page.getByRole("link", { name: "Ansehen" }).click();
   await heading(page, "Temporärer Server").waitFor();
@@ -240,3 +247,170 @@ scenario("Die Anzeige sagt, womit man verbunden ist, und fragt auf Wunsch noch e
   await change(page, { link: "offline", state: { failed: "Der Ausweis ist abgelaufen" } });
   await page.getByText("Der temporäre Server klappt gerade nicht. Der Ausweis ist abgelaufen. Die App versucht es weiter.").waitFor();
 }, { viewport: { width: 360, height: 740 } });
+
+scenario("Am PC stehen Adresse und QR-Code, und Browser zeigen ihren Code", async ({ anotherBrowser }) => {
+  const page = await openApp(anotherBrowser, { link: "offline", state: "hosting" });
+  await page.getByRole("link", { name: "Temporärer Server", exact: true }).click();
+  await page.getByText("Gerade gibt es keine Adresse.").waitFor();
+  await change(page, { addresses: ["http://192.0.2.7:8480/"] });
+  await page.getByRole("img", { name: "QR-Code mit dem Link" }).waitFor();
+  await page.getByText("http://192.0.2.7:8480/").waitFor();
+  assert.equal(await page.getByText("in mehreren Netzen").count(), 0);
+  await change(page, { addresses: ["http://192.0.2.7:8480/", "http://198.51.100.9:8480/"] });
+  await page.getByText("in mehreren Netzen").waitFor();
+
+  await change(page, {
+    devices: [{ id: ALEX, name: "Alex", state: "accepted" }],
+    browsers: [{ id: ZOE, name: "Handy von Zoe", code: "0412", state: "requested" }],
+  });
+  await page.getByRole("link", { name: "Temporärer Server (1)" }).waitFor();
+  await row(page, "Handy von Zoe").getByText("Browser mit dem Code 0412").waitFor();
+  // Ein neues Fenster wäre schon ein neuer Browser. Sperren hülfe nicht.
+  assert.equal(await button(page, "Sperren: Handy von Zoe").count(), 0);
+  await assertFitsPhone(page);
+  await button(page, "Hereinlassen: Handy von Zoe").click();
+  await row(page, "Handy von Zoe").getByText("Darf herein").waitFor();
+  await button(page, "Rauswerfen: Handy von Zoe").click();
+  await row(page, "Handy von Zoe").getByText("Abgelehnt").waitFor();
+  await button(page, "Alle rauswerfen").click();
+  await page.getByText("auch die von Browsern").waitFor();
+  await page.getByRole("dialog").getByRole("button", { name: "Alle rauswerfen" }).click();
+  await page.getByText("Noch hat kein Gerät angefragt.").waitFor();
+
+  await change(page, { link: "online", state: "unused", addresses: [] });
+  await page.getByRole("heading", { name: "Im Browser mitlesen" }).waitFor({ state: "detached" });
+}, { viewport: { width: 360, height: 740 } });
+
+const GALA = {
+  id: "a".repeat(32), name: "Sommergala", location: "Halle 1", period: [20833, 20835], note: "Strom ab 8 Uhr",
+  tasks: [{ title: "Truss bestellen", done: false }],
+  packing: [{ title: "Lampe", quantity: 4, packed: true, returned: false }],
+  fixtures: [{ name: "Spot (101)", circuit: "Bühne L1.2", address: "2.101" }],
+};
+const accepted = (...projects) => ({ accepted: { main_server: "https://planer.example.com", projects } });
+
+/**
+ * Ein nachgestellter temporärer Server, wie `lan_website.rs` in ep-app. `set` ändert,
+ * was ein Browser mit Cookie bekommt. `requests` sind alle Anfragen außer Dateien.
+ */
+async function servePc() {
+  let version = 1;
+  let state = "new";
+  let waiting = [];
+  const requests = [];
+  const set = (new_) => {
+    state = new_;
+    version += 1;
+    waiting.forEach((go) => go());
+    waiting = [];
+  };
+  const server = createServer(async (request, response) => {
+    const { pathname, searchParams } = new URL(request.url, "http://pc");
+    if (pathname !== "/api/local") {
+      const name = pathname === "/" ? "index.html" : pathname.slice(1);
+      try {
+        let content = await readFile(new URL(name, DIST));
+        if (name === "index.html") content = String(content).replace("<head>", '<head><meta name="temporary-server" content="">');
+        const type = { html: "text/html", js: "text/javascript", wasm: "application/wasm", css: "text/css" }[name.split(".").pop()];
+        response.writeHead(200, { "content-type": type ?? "application/octet-stream" }).end(content);
+      } catch {
+        response.writeHead(404).end();
+      }
+      return;
+    }
+    requests.push(request.method);
+    const headers = { "content-type": "application/json" };
+    const answer = (state) => response.writeHead(200, headers).end(JSON.stringify({ version, state }));
+    if (request.method === "POST") {
+      let body = "";
+      for await (const part of request) body += part;
+      if (!JSON.parse(body).name.trim()) {
+        response.writeHead(400, headers).end(JSON.stringify({ error: "Gib einen Namen mit höchstens 60 Zeichen ein" }));
+        return;
+      }
+      headers["set-cookie"] = "temporary-server=1.2; Path=/; HttpOnly; SameSite=Strict";
+      set({ waiting: { code: "0412" } });
+      answer(state);
+      return;
+    }
+    if (Number(searchParams.get("seen")) === version) await new Promise((go) => { waiting.push(go); setTimeout(go, 10_000).unref(); });
+    answer(request.headers.cookie || state === "closed" ? state : "new");
+  });
+  const listen = (port) => new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
+  await listen(0);
+  const { port } = server.address();
+  const stop = () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });
+  return { url: `http://${OTHER_HOST}:${port}/`, set, requests, halt: stop, restart: () => listen(port), stop: () => server.listening && stop() };
+}
+
+scenario("Im Browser am temporären Server liest man nur nach der Entscheidung am PC", async ({ open, server }) => {
+  const page = await open();
+  await heading(page, "Am temporären Server mitlesen").waitFor();
+  await page.getByText("Die Verbindung ist nicht verschlüsselt.").waitFor();
+  assert.equal(await page.locator("input[type=password]").count(), 0);
+  await button(page, "Anfragen").click();
+  await page.getByText("Gib einen Namen mit höchstens 60 Zeichen ein.").waitFor();
+  await page.getByLabel("Wer bist du?").fill("Handy von Alex");
+  await assertFitsPhone(page);
+  await button(page, "Anfragen").click();
+  await heading(page, "Warte auf Einlass").waitFor();
+  await page.getByText("0412").waitFor();
+  assert.equal(await page.getByText("Sommergala").count(), 0);
+
+  server.set(accepted(GALA));
+  await heading(page, "Projekte am temporären Server").waitFor();
+  for (const text of ["Truss bestellen", "4 Stück · Gepackt", "Stromkreis Bühne L1.2 · DMX 2.101", "Eine Elektrofachkraft muss den Plan prüfen."]) {
+    await page.getByText(text).waitFor();
+  }
+  // Es gibt nichts zum Ändern.
+  assert.equal(await page.locator("button, input, select, textarea").count(), 0);
+  await assertFitsPhone(page);
+  server.set(accepted({ ...GALA, tasks: [{ title: "Truss bestellen", done: true }] }));
+  await page.getByText("Erledigt").waitFor();
+
+  server.set("rejected");
+  await heading(page, "Nicht eingelassen").waitFor();
+  assert.equal(await page.getByText("Sommergala").count(), 0);
+  await page.getByLabel("Wer bist du?").fill("Handy von Alex");
+  await button(page, "Noch einmal anfragen").click();
+  await heading(page, "Warte auf Einlass").waitFor();
+  server.set(accepted(GALA));
+  await heading(page, "Projekte am temporären Server").waitFor();
+  server.set("new");
+  await page.getByText("Am PC wurde dein Zugang beendet.").waitFor();
+
+  // Der Browser behält nichts.
+  const kept = await page.evaluate(async () => [
+    localStorage.length, sessionStorage.length, (await indexedDB.databases()).length, document.cookie,
+  ]);
+  assert.deepEqual(kept, [0, 0, 0, ""]);
+}, { serve: servePc, viewport: { width: 360, height: 740 } });
+
+scenario("Der Browser sagt, wenn der PC weg oder der Hauptserver zurück ist", async ({ open, server }) => {
+  const page = await open();
+  await page.getByLabel("Wer bist du?").fill("Tablet");
+  await button(page, "Anfragen").click();
+  await heading(page, "Warte auf Einlass").waitFor();
+  server.set(accepted(GALA, { ...GALA, id: "b".repeat(32), name: "Messe" }));
+  await page.getByRole("heading", { name: "Sommergala" }).waitFor();
+  // Bei mehreren Projekten sucht man sich eins aus.
+  assert.equal(await page.getByText("Truss bestellen").first().isVisible(), false);
+  await page.getByRole("heading", { name: "Messe" }).click();
+  await page.getByText("Truss bestellen").last().waitFor();
+
+  await server.halt();
+  await heading(page, "Keine Verbindung zum PC").waitFor();
+  assert.equal(await page.getByText("Sommergala").count(), 0);
+  await server.restart();
+  await page.getByRole("heading", { name: "Sommergala" }).waitFor();
+  server.set("closed");
+  await heading(page, "Der temporäre Server ist beendet").waitFor();
+  const link = page.getByRole("link", { name: "Zum Hauptserver" });
+  assert.equal(await link.getAttribute("href"), "https://planer.example.com");
+  assert.equal(await page.getByText("Sommergala").count(), 0);
+  await assertFitsPhone(page);
+  // Danach antwortet der PC gar nicht mehr. Der Grund bleibt trotzdem stehen.
+  await server.halt();
+  await page.waitForTimeout(500);
+  await heading(page, "Der temporäre Server ist beendet").waitFor();
+}, { serve: servePc, viewport: { width: 360, height: 740 } });

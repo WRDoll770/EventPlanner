@@ -253,7 +253,7 @@ fn ServerLine(step: RwSignal<Step>) -> impl IntoView {
 }
 
 #[component]
-fn Gate(title: &'static str, children: Children) -> impl IntoView {
+pub fn Gate(title: &'static str, children: Children) -> impl IntoView {
     view! {
         <main class="gate">
             <p class="brand">"Event Planner"</p>

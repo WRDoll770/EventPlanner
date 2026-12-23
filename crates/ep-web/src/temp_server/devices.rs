@@ -1,6 +1,12 @@
-//! Am PC: Geräte hereinlassen, sperren und rauswerfen.
+//! Am PC: Geräte und Browser hereinlassen, sperren und rauswerfen.
 
-use ep_web_store::app::{self, DeviceDecision, LocalDevice, LocalDeviceState, TempServerState};
+use ep_web_store::{
+    StoreError,
+    app::{
+        self, DeviceDecision, LocalBrowser, LocalDevice, LocalDeviceState, TempServer,
+        TempServerState,
+    },
+};
 use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{dialog::DialogFrame, session::use_session, state::app_state};
@@ -14,9 +20,74 @@ const fn state_text(state: LocalDeviceState) -> &'static str {
     }
 }
 
+/// Wer an diesem PC anfragt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Guest {
+    id: String,
+    name: String,
+    state: LocalDeviceState,
+    /// Nur Browser zeigen einen. Eine Desktop-App weist sich selbst aus.
+    code: Option<String>,
+}
+
+impl From<&LocalDevice> for Guest {
+    fn from(device: &LocalDevice) -> Self {
+        Self {
+            id: device.id.clone(),
+            name: device.name.clone(),
+            state: device.state,
+            code: None,
+        }
+    }
+}
+
+impl From<&LocalBrowser> for Guest {
+    fn from(browser: &LocalBrowser) -> Self {
+        Self {
+            id: browser.id.clone(),
+            name: browser.name.clone(),
+            state: browser.state,
+            code: Some(browser.code.clone()),
+        }
+    }
+}
+
+impl Guest {
+    fn all(temp_server: &TempServer) -> impl Iterator<Item = Self> {
+        let devices = temp_server.devices.iter().map(Self::from);
+        devices.chain(temp_server.website.browsers.iter().map(Self::from))
+    }
+
+    fn text(&self) -> String {
+        let state = state_text(self.state);
+        match &self.code {
+            None => state.to_owned(),
+            Some(code) => format!("Browser mit dem Code {code}, liest nur mit. {state}"),
+        }
+    }
+
+    async fn decide(self, decision: DeviceDecision) -> Result<(), StoreError> {
+        if self.code.is_some() {
+            app::decide_browser(&self.id, decision == DeviceDecision::Accept).await
+        } else {
+            app::decide_device(&self.id, decision).await
+        }
+    }
+}
+
 /// Was gerade möglich ist, das Wichtigste zuerst.
-const fn decisions(state: LocalDeviceState) -> &'static [(DeviceDecision, &'static str)] {
+const fn decisions(
+    state: LocalDeviceState,
+    is_browser: bool,
+) -> &'static [(DeviceDecision, &'static str)] {
     match state {
+        // Sperren brächte nichts, ein neues Fenster wäre schon ein neuer Browser.
+        LocalDeviceState::Requested if is_browser => &[
+            (DeviceDecision::Accept, "Hereinlassen"),
+            (DeviceDecision::Reject, "Ablehnen"),
+        ],
+        LocalDeviceState::Accepted if is_browser => &[(DeviceDecision::Reject, "Rauswerfen")],
+        _ if is_browser => &[],
         LocalDeviceState::Requested => &[
             (DeviceDecision::Accept, "Hereinlassen"),
             (DeviceDecision::Reject, "Ablehnen"),
@@ -32,7 +103,8 @@ const fn decisions(state: LocalDeviceState) -> &'static [(DeviceDecision, &'stat
 }
 
 /// Offene Anfragen stehen oben, sonst zählt der Name.
-fn sorted(mut devices: Vec<LocalDevice>) -> Vec<LocalDevice> {
+fn sorted(devices: impl Iterator<Item = Guest>) -> Vec<Guest> {
+    let mut devices: Vec<_> = devices.collect();
     devices.sort_by_cached_key(|device| {
         let is_settled = device.state != LocalDeviceState::Requested;
         (is_settled, device.name.to_lowercase(), device.id.clone())
@@ -47,7 +119,7 @@ pub fn Devices() -> impl IntoView {
     let is_hosting =
         Memo::new(move |_| session.temp_server.read().state == TempServerState::Hosting);
     let ids = Memo::new(move |_| {
-        let devices = sorted(session.temp_server.read().devices.clone());
+        let devices = sorted(Guest::all(&session.temp_server.read()));
         devices
             .into_iter()
             .map(|device| device.id)
@@ -55,8 +127,7 @@ pub fn Devices() -> impl IntoView {
     });
     let has_accepted = Memo::new(move |_| {
         let temp_server = session.temp_server.read();
-        let mut devices = temp_server.devices.iter();
-        devices.any(|device| device.state == LocalDeviceState::Accepted)
+        Guest::all(&temp_server).any(|device| device.state == LocalDeviceState::Accepted)
     });
     view! {
         <section class="devices">
@@ -100,14 +171,10 @@ fn DeviceRow(id: String) -> impl IntoView {
     let session = use_session();
     let row = NodeRef::<html::Li>::new();
     let sending = RwSignal::new(false);
-    let device = {
-        let id = id.clone();
-        Memo::new(move |_| {
-            let temp_server = session.temp_server.read();
-            let mut devices = temp_server.devices.iter();
-            devices.find(|device| device.id == id).cloned()
-        })
-    };
+    let device = Memo::new(move |_| {
+        let temp_server = session.temp_server.read();
+        Guest::all(&temp_server).find(|device| device.id == id)
+    });
     // Mit der Entscheidung verschwinden ihre Knöpfe, und die Zeile wandert
     // vielleicht. Der Tastaturfokus soll trotzdem bei diesem Gerät bleiben.
     let has_decided = StoredValue::new(false);
@@ -122,15 +189,14 @@ fn DeviceRow(id: String) -> impl IntoView {
             });
         }
     });
-    let id = StoredValue::new(id);
     let decide = move |decision| {
-        if sending.get_untracked() {
+        let Some(device) = device.get_untracked().filter(|_| !sending.get_untracked()) else {
             return;
-        }
+        };
         sending.set(true);
         has_decided.set_value(true);
         spawn_local(async move {
-            let result = app::decide_device(&id.get_value(), decision).await;
+            let result = device.decide(decision).await;
             sending.try_set(false);
             match result {
                 Ok(()) => state.alert.set(None),
@@ -144,9 +210,9 @@ fn DeviceRow(id: String) -> impl IntoView {
             }
         });
     };
-    let buttons = move |device: &LocalDevice| {
+    let buttons = move |device: &Guest| {
         let name = device.name.clone();
-        let decisions = decisions(device.state).iter();
+        let decisions = decisions(device.state, device.code.is_some()).iter();
         decisions
             .map(move |(decision, label)| {
                 let decision = *decision;
@@ -173,7 +239,7 @@ fn DeviceRow(id: String) -> impl IntoView {
                             view! {
                                 <div class="row-text">
                                     <h3>{device.name.clone()}</h3>
-                                    <span>{state_text(device.state)}</span>
+                                    <span>{device.text()}</span>
                                 </div>
                                 {buttons(&device)}
                             }
@@ -212,7 +278,7 @@ fn KickDialog(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
     view! {
         <DialogFrame title="Alle Geräte rauswerfen?" on_close>
             <p>
-                "Alle Verbindungen zu diesem PC enden sofort. Wer wieder herein will, muss neu "
+                "Alle Verbindungen zu diesem PC enden sofort, auch die von Browsern. Wer wieder herein will, muss neu "
                 "anfragen. Niemand verliert dabei Änderungen, und Sperren bleiben."
             </p>
             <p role="alert" class="problem">{problem}</p>
@@ -234,16 +300,18 @@ mod tests {
 
     #[test]
     fn requests_come_first_and_then_names() {
-        let device = |id: &str, name: &str, state| LocalDevice {
+        let device = |id: &str, name: &str, state| Guest {
             id: id.to_owned(),
             name: name.to_owned(),
             state,
+            code: None,
         };
-        let devices = sorted(vec![
+        let devices = [
             device("1", "zoe", LocalDeviceState::Accepted),
             device("2", "Alex", LocalDeviceState::Blocked),
             device("3", "Robin", LocalDeviceState::Requested),
-        ]);
+        ];
+        let devices = sorted(devices.into_iter());
         let ids: Vec<_> = devices.iter().map(|device| device.id.as_str()).collect();
         assert_eq!(ids, ["3", "2", "1"]);
     }

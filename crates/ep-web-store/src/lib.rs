@@ -15,6 +15,15 @@ mod store;
 mod sync;
 
 pub use app::is_desktop_app;
+
+/// Was ein Browser am temporären Server bekommt.
+pub mod lan {
+    pub use ep_json::{
+        LAN_API, LAN_MARKER, LanAnswer, LanFixture, LanPacking, LanProject, LanProjects, LanState,
+        LanTask,
+    };
+}
+
 pub use ep_json::{Absence, Account, Snapshot};
 pub use error::StoreError;
 pub use local::LocalStore;

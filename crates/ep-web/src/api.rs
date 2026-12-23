@@ -6,6 +6,7 @@ pub mod app_passwords;
 pub mod backups;
 pub mod drive;
 pub mod files;
+pub mod lan;
 pub mod local_address;
 pub mod login_service;
 pub mod temp_server;

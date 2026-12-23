@@ -20,7 +20,7 @@ use ep_core::{
     AccountName, Contact, Id, JoinState, SwitchTimes, WallTime, temporary_server_should_run,
 };
 use ep_discovery::{Host, Identity, JoinDesk, JoinFailed, JoiningDevice, PcStream, join};
-use ep_json::{DeviceDecision, LocalDevice, LocalDeviceState, TempServerState};
+use ep_json::{DeviceDecision, LanWebsite, LocalDevice, LocalDeviceState, TempServerState};
 use ep_store::Store;
 use ep_sync::{
     PublicKey, SecretKey, SignedPass,
@@ -36,7 +36,12 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-use crate::{AppError, LocalNetwork, saved::write_private, workspace::local_time};
+use crate::{
+    AppError, LocalNetwork, WebFiles,
+    lan_website::{self, Room},
+    saved::write_private,
+    workspace::local_time,
+};
 
 /// Pausen zwischen zwei Suchen. Sie werden länger, weil jemand auch tagelang allein
 /// ohne Netz arbeiten kann.
@@ -50,6 +55,7 @@ pub struct TempServerOverview {
     pub state: TempServerState,
     /// Über wen der lokale Admin an diesem PC entscheidet oder entschieden hat.
     pub devices: Vec<JoiningDevice>,
+    pub website: LanWebsite,
 }
 
 impl From<TempServerOverview> for ep_json::TempServer {
@@ -69,6 +75,7 @@ impl From<TempServerOverview> for ep_json::TempServer {
                     },
                 })
                 .collect(),
+            website: overview.website,
         }
     }
 }
@@ -79,8 +86,11 @@ pub struct Setup {
     pub account: Id,
     /// Der Abgleich mit dem Hauptserver.
     pub main_server: watch::Receiver<Status>,
+    pub main_address: String,
     pub network: Arc<dyn LocalNetwork>,
     pub times: SwitchTimes,
+    /// Bekommen Browser, solange dieser PC der temporäre Server ist.
+    pub website: WebFiles,
     /// Hier merkt sich der PC die Entscheidungen des lokalen Admins.
     pub file: PathBuf,
     /// Meldet jede Änderung, mit `true` auch neue Daten im Speicher.
@@ -90,6 +100,7 @@ pub struct Setup {
 /// Läuft im Hintergrund, bis dieser Wert verschwindet.
 pub struct TempServer {
     desk: Arc<Desk>,
+    room: Arc<Room>,
     status: watch::Receiver<TempServerState>,
     ask: Arc<Notify>,
     task: JoinHandle<()>,
@@ -98,6 +109,7 @@ pub struct TempServer {
 impl TempServer {
     pub fn start(setup: Setup) -> Self {
         let desk = Arc::new(Desk::load(setup.file));
+        let room = Arc::new(Room::default());
         let ask = Arc::new(Notify::new());
         let (sender, status) = watch::channel(TempServerState::default());
         let runner = Runner {
@@ -105,19 +117,27 @@ impl TempServer {
             key: setup.key,
             account: setup.account,
             main_server: setup.main_server,
+            main_address: setup.main_address,
             network: setup.network,
             times: setup.times,
+            website: setup.website,
             desk: Arc::clone(&desk),
+            room: Arc::clone(&room),
             status: sender,
             ask: Arc::clone(&ask),
             on_change: setup.on_change,
         };
         Self {
             desk,
+            room,
             status,
             ask,
             task: tokio::spawn(async move {
-                tokio::join!(runner.run(), runner.keep_decisions());
+                tokio::join!(
+                    runner.run(),
+                    runner.keep_decisions(),
+                    runner.report_browsers()
+                );
             }),
         }
     }
@@ -126,6 +146,7 @@ impl TempServer {
         TempServerOverview {
             state: self.status.borrow().clone(),
             devices: self.desk.list.devices(),
+            website: self.room.overview(),
         }
     }
 
@@ -140,7 +161,13 @@ impl TempServer {
         self.desk.save()
     }
 
+    /// Lässt einen Browser herein, lehnt ihn ab oder wirft ihn raus.
+    pub fn decide_browser(&self, browser: Id, let_in: bool) -> Result<(), AppError> {
+        Ok(self.room.decide(browser, let_in)?)
+    }
+
     pub fn kick_all(&self) -> Result<(), AppError> {
+        self.room.kick_all();
         self.desk.list.kick_all();
         self.desk.save()
     }
@@ -329,9 +356,12 @@ struct Runner {
     key: SecretKey,
     account: Id,
     main_server: watch::Receiver<Status>,
+    main_address: String,
     network: Arc<dyn LocalNetwork>,
     times: SwitchTimes,
+    website: WebFiles,
     desk: Arc<Desk>,
+    room: Arc<Room>,
     status: watch::Sender<TempServerState>,
     ask: Arc<Notify>,
     on_change: Box<dyn Fn(bool) + Send + Sync>,
@@ -377,6 +407,20 @@ impl Runner {
             // Entscheidungen des lokalen Admins erfährt er selbst von dem Fehler.
             let _ = self.desk.save();
             (self.on_change)(false);
+        }
+    }
+
+    /// Meldet, wenn ein Browser anfragt oder sich eine Adresse ändert.
+    async fn report_browsers(&self) {
+        let mut changes = self.room.changes();
+        let mut known = self.room.overview();
+        loop {
+            news(&mut changes).await;
+            let new = self.room.overview();
+            if new != known {
+                known = new;
+                (self.on_change)(false);
+            }
         }
     }
 
@@ -443,6 +487,15 @@ impl Runner {
         let mut running = JoinSet::new();
         let main_server = self.main_server.clone();
         running.spawn(host.run(move || corrected_time(&main_server), sender));
+        let website = lan_website::host(
+            &self.room,
+            self.website.clone(),
+            &self.network,
+            &lan.store,
+            &lan.pc,
+            &self.main_address,
+        );
+        let mut website = std::pin::pin!(website);
         self.set(TempServerState::Hosting);
         loop {
             tokio::select! {
@@ -458,6 +511,7 @@ impl Runner {
                 }
                 () = news(&mut changes) => (self.on_change)(true),
                 Some(_) = running.join_next() => {}
+                never = &mut website => match never {},
             }
         }
     }

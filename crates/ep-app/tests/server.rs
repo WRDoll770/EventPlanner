@@ -9,7 +9,7 @@ use std::{
 };
 
 use common::{TestServer, browse, start_provider};
-use ep_app::{AppError, Backend};
+use ep_app::{AppError, Backend, WebFiles};
 use ep_core::{
     Action, Answer as Reply, DevicePass, Field, Id, ObjectRef, PackingEntry, Permission, Project,
     StockItem, Value,
@@ -72,7 +72,9 @@ impl App {
     async fn new() -> Self {
         let folder = TempDir::new().unwrap();
         Self {
-            backend: Backend::open(folder.path()).await.unwrap(),
+            backend: Backend::open(folder.path(), WebFiles::default())
+                .await
+                .unwrap(),
             account: None,
             folder,
         }
@@ -81,7 +83,9 @@ impl App {
     async fn restart(self) -> Self {
         drop(self.backend);
         Self {
-            backend: Backend::open(self.folder.path()).await.unwrap(),
+            backend: Backend::open(self.folder.path(), WebFiles::default())
+                .await
+                .unwrap(),
             ..self
         }
     }
