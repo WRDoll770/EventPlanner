@@ -5,6 +5,7 @@
 
 mod cleanup;
 mod download;
+mod gdtf;
 mod link_visit;
 mod links;
 mod upload;
@@ -28,6 +29,7 @@ use crate::{
 };
 
 pub use cleanup::{Removed, clean_files, clean_files_regularly};
+pub use gdtf::{genuine_files, is_genuine};
 pub use upload::{MAX_PART, Uploads};
 
 const SHARES: &str = "/api/files/shares";
@@ -38,6 +40,7 @@ pub fn endpoints() -> Vec<Endpoint> {
         Endpoint::new(Method::PUT, SHARES, change_share),
     ];
     endpoints.extend(download::endpoints());
+    endpoints.extend(gdtf::endpoints());
     endpoints.extend(upload::endpoints());
     endpoints.extend(links::endpoints());
     endpoints.extend(link_visit::endpoints());

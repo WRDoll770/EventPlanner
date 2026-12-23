@@ -4,11 +4,11 @@ mod common;
 
 use std::time::{Duration, SystemTime};
 
-use common::{ALEX, Device, KIM, PATIENCE, Server, eventually, noise};
+use common::{ALEX, Device, KIM, PATIENCE, Server, eventually, gdtf, noise};
 use ep_core::{
     Action, Attachment, ChangeContent, ChatMessage, ChatTarget, ConflictView, Entry, FileContent,
-    FileName, FileNode, FileVersion, Id, Permission, Project, ProjectField, ProjectFiles,
-    ProjectModel, Refusal,
+    FileName, FileNode, FileVersion, GdtfDetails, GdtfFile, GdtfFixture, Id, Permission, Project,
+    ProjectField, ProjectFiles, ProjectModel, Refusal,
 };
 use ep_server::{Removed, clean_files};
 use ep_store::{ContentHash, FileLimits};
@@ -1101,6 +1101,223 @@ async fn reading_a_file_does_not_allow_downloading_it() {
     assert_eq!(alex.download(PLAN, "").await.status, 403);
     server.allow(&[Permission::DownloadFiles]).await;
     assert_eq!(alex.download(PLAN, "").await.status, 404);
+}
+
+const GDTF: &[Permission] = &[
+    Permission::ReadGdtf,
+    Permission::WriteGdtf,
+    Permission::DeleteGdtf,
+    Permission::DownloadFiles,
+];
+
+/// Trägt eine Datei so in die GDTF-Ablage ein wie die Oberfläche.
+async fn add_gdtf(device: &Device, content: FileContent, details: &GdtfDetails) {
+    let history = device.store.load().await.unwrap();
+    for action in GdtfFile::add(&history, content, details) {
+        device.change(GdtfFile::object(content), action).await;
+    }
+    sent(device).await;
+}
+
+async fn download_gdtf(client: &Client<'_>, content: FileContent) -> Reply {
+    let id = GdtfFile::object(content).object;
+    let request = format!("GET /api/gdtf/content?file={id}");
+    client.send(&request, "", b"").await
+}
+
+async fn sees_gdtf(device: &Device, count: usize) {
+    eventually("die Ablage ist auf dem Gerät", async || {
+        let history = device.store.load().await.unwrap();
+        (GdtfFixture::all(&history).len() == count).then_some(())
+    })
+    .await;
+}
+
+async fn refusals(device: &Device) -> Vec<Refusal> {
+    let refused = device.store.refused().await.unwrap();
+    refused.into_iter().map(|(_, refusal)| refusal).collect()
+}
+
+#[tokio::test]
+async fn gdtf_files_are_shared_with_everyone_who_may_read_them() {
+    let server = Server::start(GDTF).await;
+    let (kim, alex) = (
+        Client::new(&server, KIM).await,
+        Client::new(&server, ALEX).await,
+    );
+    let (kims, alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
+    let bytes = gdtf("Spot 1");
+    let details = ep_gdtf::read(&bytes).unwrap();
+    let spot = alex.upload(&bytes).await;
+    assert_eq!(download_gdtf(&kim, spot).await.status, 404);
+    add_gdtf(&alexs, spot, &details).await;
+    sees_gdtf(&kims, 1).await;
+
+    let file = download_gdtf(&kim, spot).await;
+    assert_eq!(file.status, 200);
+    assert!(file.body == bytes);
+    let disposition = file.header("content-disposition").unwrap();
+    assert!(disposition.starts_with("attachment"), "{disposition}");
+    assert!(disposition.contains("Spot"), "{disposition}");
+
+    // Gelöscht ist sie nicht mehr abrufbar, ihr Inhalt bleibt aber erhalten.
+    kims.change(GdtfFile::object(spot), Action::Delete).await;
+    sees_gdtf(&alexs, 0).await;
+    assert_eq!(download_gdtf(&alex, spot).await.status, 404);
+    let later = SystemTime::now() + 2 * WEEK;
+    let removed = clean_files(&server.store, server.files(), later).await;
+    assert_eq!(removed.unwrap().contents, 0);
+    alexs.change(GdtfFile::object(spot), Action::Restore).await;
+    sees_gdtf(&kims, 1).await;
+    assert!(download_gdtf(&alex, spot).await.body == bytes);
+    assert_eq!(refusals(&alexs).await, []);
+}
+
+#[tokio::test]
+async fn same_gdtf_file_from_two_people_is_one_entry() {
+    let server = Server::start(GDTF).await;
+    let bytes = gdtf("Spot 1");
+    let details = ep_gdtf::read(&bytes).unwrap();
+    let mut devices = Vec::new();
+    for person in [KIM, ALEX] {
+        let spot = Client::new(&server, person).await.upload(&bytes).await;
+        // Noch ohne Verbindung, damit keiner vom anderen weiß.
+        let device = Device::new(&server, person).await;
+        let history = device.store.load().await.unwrap();
+        for action in GdtfFile::add(&history, spot, &details) {
+            device.change(GdtfFile::object(spot), action).await;
+        }
+        devices.push(device);
+    }
+    for device in &mut devices {
+        device.connect(&server.address()).await;
+        sent(device).await;
+    }
+    for device in &devices {
+        assert_eq!(refusals(device).await, []);
+        eventually("beide Einträge sind da", async || {
+            let history = device.store.load().await.unwrap();
+            (history.iter().count() == 2).then_some(())
+        })
+        .await;
+        let history = device.store.load().await.unwrap();
+        let fixtures = GdtfFixture::all(&history);
+        assert_eq!(fixtures.len(), 1);
+        assert_eq!(fixtures[0].versions().len(), 1);
+        let object = GdtfFile::object(content(&bytes));
+        let snapshot = device.store.snapshot().await.unwrap();
+        let may_resolve = |_: &ChangeContent| true;
+        let view = ConflictView::new(&snapshot.history, &snapshot.decisions, &may_resolve);
+        assert!(view.object(object).unwrap().conflicts().next().is_none());
+    }
+    assert_eq!(server.files().list().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn server_refuses_wrong_gdtf_files() {
+    let server = Server::start(GDTF).await;
+    let alex = Client::new(&server, ALEX).await;
+    let alexs = device(&server, ALEX).await;
+    let details = ep_gdtf::read(&gdtf("Spot 1")).unwrap();
+
+    // Kein Archiv, ein anderes Gerät als angegeben und nie hochgeladen.
+    let broken = alex.upload(b"kein GDTF").await;
+    add_gdtf(&alexs, broken, &details).await;
+    let other = alex.upload(&gdtf("Spot 2")).await;
+    add_gdtf(&alexs, other, &details).await;
+    add_gdtf(&alexs, content(&gdtf("Spot 1")), &details).await;
+    let mut found = refusals(&alexs).await;
+    found.sort_by_key(|refusal| refusal.to_string());
+    let mut expected = [
+        Refusal::InvalidGdtf,
+        Refusal::InvalidGdtf,
+        Refusal::ContentMissing,
+    ];
+    expected.sort_by_key(|refusal| refusal.to_string());
+    assert_eq!(found, expected);
+    for content in [broken, other] {
+        assert_eq!(download_gdtf(&alex, content).await.status, 404);
+    }
+}
+
+#[tokio::test]
+async fn gdtf_rights_apply_on_the_server() {
+    let server = Server::start(&[Permission::WriteGdtf]).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let kims = device(&server, KIM).await;
+    let bytes = gdtf("Spot 1");
+    let spot = kim.upload(&bytes).await;
+    add_gdtf(&kims, spot, &ep_gdtf::read(&bytes).unwrap()).await;
+
+    // Schreiben allein genügt zum Hochladen, aber nicht zum Lesen.
+    assert_eq!(alex.begin(content(b"x")).await.status, 200);
+    let alexs = device(&server, ALEX).await;
+    alexs.online().await;
+    sees_gdtf(&alexs, 0).await;
+    let unknown = content(b"gibt es nicht");
+    for permissions in [
+        &[Permission::WriteGdtf][..],
+        &[Permission::ReadGdtf],
+        &[Permission::DownloadFiles],
+    ] {
+        server.allow(permissions).await;
+        // Ob es die Datei gibt, verrät die Antwort nicht.
+        for content in [spot, unknown] {
+            let status = download_gdtf(&alex, content).await.status;
+            assert_eq!(status, 403, "{permissions:?}");
+        }
+    }
+    assert_eq!(alex.begin(content(b"x")).await.status, 403);
+    server
+        .allow(&[Permission::ReadGdtf, Permission::DownloadFiles])
+        .await;
+    assert!(download_gdtf(&alex, spot).await.body == bytes);
+    let bad = alex.send("GET /api/gdtf/content?file=x", "", b"").await;
+    assert_eq!(bad.status, 400);
+
+    sees_gdtf(&alexs, 1).await;
+    alexs.change(GdtfFile::object(spot), Action::Delete).await;
+    sent(&alexs).await;
+    let missing = Refusal::MissingPermission(Permission::DeleteGdtf);
+    assert_eq!(refusals(&alexs).await, [missing]);
+    assert_eq!(download_gdtf(&kim, spot).await.status, 200);
+}
+
+/// Alex ist Owner eines Projekts und darf dort alles.
+#[tokio::test]
+async fn owning_a_project_does_not_open_the_gdtf_library() {
+    const EDIT: [Permission; 2] = [Permission::ReadProjects, Permission::EditProjects];
+    let server = Server::start(&EDIT).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let (kims, alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
+    let bytes = gdtf("Spot 1");
+    let spot = kim.upload(&bytes).await;
+    add_gdtf(&kims, spot, &ep_gdtf::read(&bytes).unwrap()).await;
+
+    let project = Project::object(PROJECT);
+    alexs.write(project, "name", "Gala").await;
+    sent(&alexs).await;
+    assert_eq!(refusals(&alexs).await, []);
+    sees_gdtf(&alexs, 0).await;
+    assert_eq!(download_gdtf(&alex, spot).await.status, 403);
+
+    // Hochladen darf Alex für das Projekt, aber nicht in die Ablage.
+    let bytes = gdtf("Spot 2");
+    let other = alex.upload(&bytes).await;
+    add_gdtf(&alexs, other, &ep_gdtf::read(&bytes).unwrap()).await;
+    let missing = Refusal::MissingPermission(Permission::WriteGdtf);
+    assert_eq!(refusals(&alexs).await, [missing]);
+
+    // Auch „Dateien herunterladen“ aus dem Projekt hilft hier nicht.
+    server.allow(&[Permission::ReadGdtf]).await;
+    sees_gdtf(&alexs, 1).await;
+    assert_eq!(download_gdtf(&alex, spot).await.status, 403);
+    server
+        .allow(&[Permission::ReadGdtf, Permission::DownloadFiles])
+        .await;
+    assert!(download_gdtf(&alex, spot).await.body == gdtf("Spot 1"));
 }
 
 #[tokio::test]

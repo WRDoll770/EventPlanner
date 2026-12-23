@@ -20,7 +20,7 @@ pub use project::{
     Exceptions, InvalidRoleName, ProjectAccess, ProjectAccesses, ProjectEntry, RoleName,
 };
 
-use crate::{Id, ObjectRef, chat::CHAT, stock::STOCK, wiki::WIKI};
+use crate::{Id, ObjectRef, chat::CHAT, gdtf::GDTF, stock::STOCK, wiki::WIKI};
 
 /// Ein Einzelrecht. Es gilt auf dem ganzen Server. Hat die Person in einem Projekt
 /// einen eigenen Eintrag, zählt dort dieser, siehe [`Person::within`].
@@ -47,13 +47,17 @@ pub enum Permission {
     WriteChat,
     ReadDirect,
     WriteDirect,
+    ReadGdtf,
+    /// Dateien in die GDTF-Ablage hochladen.
+    WriteGdtf,
+    DeleteGdtf,
     ResolveConflicts,
     ShareTemporarily,
 }
 
 impl Permission {
     /// Alle Rechte, zum Beispiel für die Liste in der Nutzerverwaltung.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 19] = [
         Self::ReadProjects,
         Self::EditProjects,
         Self::ReadFiles,
@@ -68,6 +72,9 @@ impl Permission {
         Self::WriteChat,
         Self::ReadDirect,
         Self::WriteDirect,
+        Self::ReadGdtf,
+        Self::WriteGdtf,
+        Self::DeleteGdtf,
         Self::ResolveConflicts,
         Self::ShareTemporarily,
     ];
@@ -89,6 +96,9 @@ impl Permission {
             Self::WriteChat => "write_chat",
             Self::ReadDirect => "read_direct",
             Self::WriteDirect => "write_direct",
+            Self::ReadGdtf => "read_gdtf",
+            Self::WriteGdtf => "write_gdtf",
+            Self::DeleteGdtf => "delete_gdtf",
             Self::ResolveConflicts => "resolve_conflicts",
             Self::ShareTemporarily => "share_temporarily",
         }
@@ -107,10 +117,13 @@ impl Permission {
             // Hochladen für das 3D-Modell.
             Self::EditProjects => matches!(object, Object::Project(_) | Object::Upload),
             Self::ReadFiles | Self::ViewAllFiles => matches!(object, Object::File(_)),
-            // Auch die Dateien an Nachrichten.
+            // Auch die Dateien an Nachrichten und in der GDTF-Ablage.
             Self::DownloadFiles => matches!(
                 object,
-                Object::File(_) | Object::ChatMessage(_) | Object::DirectMessage(_)
+                Object::File(_)
+                    | Object::ChatMessage(_)
+                    | Object::DirectMessage(_)
+                    | Object::Gdtf(_)
             ),
             Self::WriteFiles => matches!(object, Object::File(_) | Object::Upload),
             Self::ReadMaterial | Self::EditMaterial => matches!(object, Object::Material(_)),
@@ -119,6 +132,8 @@ impl Permission {
             Self::WriteChat => matches!(object, Object::ChatMessage(_) | Object::Upload),
             Self::ReadDirect => matches!(object, Object::DirectMessage(_)),
             Self::WriteDirect => matches!(object, Object::DirectMessage(_) | Object::Upload),
+            Self::ReadGdtf | Self::DeleteGdtf => matches!(object, Object::Gdtf(_)),
+            Self::WriteGdtf => matches!(object, Object::Gdtf(_) | Object::Upload),
             Self::ResolveConflicts => matches!(object, Object::Conflict(_)),
             Self::ShareTemporarily => matches!(object, Object::TempShare),
         }
@@ -146,6 +161,9 @@ impl fmt::Display for Permission {
             Self::WriteChat => "Projekt-Chat schreiben",
             Self::ReadDirect => "Direktnachrichten lesen",
             Self::WriteDirect => "Direktnachrichten schreiben",
+            Self::ReadGdtf => "GDTF-Ablage lesen",
+            Self::WriteGdtf => "GDTF-Ablage schreiben",
+            Self::DeleteGdtf => "GDTF-Dateien löschen",
             Self::ResolveConflicts => "Konflikte entscheiden",
             Self::ShareTemporarily => "Kurz teilen",
         })
@@ -164,16 +182,18 @@ pub enum Area {
     Wiki,
     ProjectChat,
     DirectMessages,
+    Gdtf,
 }
 
 impl Area {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Projects,
         Self::Files,
         Self::Material,
         Self::Wiki,
         Self::ProjectChat,
         Self::DirectMessages,
+        Self::Gdtf,
     ];
 
     pub const fn read(self) -> Permission {
@@ -184,9 +204,12 @@ impl Area {
             Self::Wiki => Permission::ReadWiki,
             Self::ProjectChat => Permission::ReadChat,
             Self::DirectMessages => Permission::ReadDirect,
+            Self::Gdtf => Permission::ReadGdtf,
         }
     }
 
+    /// In der GDTF-Ablage gehört das Löschen nicht dazu, siehe
+    /// [`Permission::DeleteGdtf`].
     pub const fn write(self) -> Permission {
         match self {
             Self::Projects => Permission::EditProjects,
@@ -195,6 +218,7 @@ impl Area {
             Self::Wiki => Permission::EditWiki,
             Self::ProjectChat => Permission::WriteChat,
             Self::DirectMessages => Permission::WriteDirect,
+            Self::Gdtf => Permission::WriteGdtf,
         }
     }
 
@@ -205,6 +229,7 @@ impl Area {
             STOCK => Self::Material,
             WIKI => Self::Wiki,
             CHAT => Self::ProjectChat,
+            GDTF => Self::Gdtf,
             _ => Self::Projects,
         }
     }
@@ -218,6 +243,7 @@ impl Area {
             Self::Wiki => Object::WikiPage(object.object),
             Self::ProjectChat => Object::ChatMessage(object.object),
             Self::DirectMessages => Object::DirectMessage(object.object),
+            Self::Gdtf => Object::Gdtf(object.object),
         }
     }
 }
@@ -231,6 +257,7 @@ impl fmt::Display for Area {
             Self::Wiki => "Wiki",
             Self::ProjectChat => "Projekt-Chat",
             Self::DirectMessages => "Direktnachrichten",
+            Self::Gdtf => "GDTF-Ablage",
         })
     }
 }
@@ -249,6 +276,8 @@ pub enum Object {
     /// Eine Nachricht im Chat eines Projekts.
     ChatMessage(Id),
     DirectMessage(Id),
+    /// Eine Datei in der GDTF-Ablage.
+    Gdtf(Id),
     /// Ein Inhalt, den jemand hochlädt. Er gehört noch zu keiner Datei, keiner
     /// Nachricht und keinem Projekt.
     Upload,

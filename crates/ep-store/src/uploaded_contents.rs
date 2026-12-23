@@ -4,9 +4,9 @@
 use std::collections::HashSet;
 
 use ep_core::{
-    Account, ChangeContent, ChatMessage, ContentOrigin, FileContent, Id, ModelField, Object,
-    ObjectRef, Permission, PermissionSet, Person, Project, ProjectAccess, ProjectModel, Reach,
-    WallTime,
+    Account, ChangeContent, ChatMessage, ContentOrigin, FileContent, GdtfFile, Id, ModelField,
+    Object, ObjectRef, Permission, PermissionSet, Person, Project, ProjectAccess, ProjectModel,
+    Reach, WallTime,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -75,8 +75,9 @@ impl Store {
     }
 
     /// Alle Inhalte, die nicht entfernt werden dürfen: jede Fassung jeder Datei
-    /// im Verlauf, jedes 3D-Modell, die Anhänge aller Nachrichten, die nicht gelöscht
-    /// sind, und alles, was seit `cutoff` jemand hochgeladen hat.
+    /// im Verlauf, jedes 3D-Modell, jede Datei der GDTF-Ablage, auch gelöschte, die
+    /// Anhänge aller Nachrichten, die nicht gelöscht sind, und alles, was seit
+    /// `cutoff` jemand hochgeladen hat.
     ///
     /// Was vorher hochgeladen und nie verwendet wurde, lässt sich danach auch
     /// nicht mehr verwenden. Wer noch etwas anderes in die
@@ -99,6 +100,7 @@ impl Store {
         .fetch_all(&mut *transaction)
         .await?;
         let attached = attached_contents(&mut transaction, 0).await?;
+        let gdtf = gdtf_contents(&mut transaction, 0).await?;
         let models = model_contents(&mut transaction, 0).await?;
         let uploaded = sqlx::query("SELECT * FROM uploaded_contents")
             .fetch_all(&mut *transaction)
@@ -110,6 +112,7 @@ impl Store {
             .filter_map(|text| text.parse::<FileContent>().ok());
         let mut needed: HashSet<_> = used
             .chain(attached)
+            .chain(gdtf)
             .chain(models)
             .map(|content| ContentHash::from_bytes(content.hash))
             .collect();
@@ -120,15 +123,17 @@ impl Store {
     }
 }
 
-/// Die Inhalte, die eine Änderung verwendet: höchstens einer bei einer Datei oder
-/// einem 3D-Modell, bei einer Nachricht im Chat alle Anhänge.
+/// Die Inhalte, die eine Änderung verwendet: höchstens einer bei einer Datei, auch
+/// in der GDTF-Ablage, oder einem 3D-Modell, bei einer Nachricht im Chat alle Anhänge.
 pub(crate) fn contents_of(change: &ChangeContent) -> Vec<FileContent> {
     let attached = ChatMessage::from_change(change)
         .into_iter()
         .flat_map(|message| message.attachments)
         .map(|attachment| attachment.content);
+    let gdtf = GdtfFile::from_change(change).map(|file| file.content);
     FileContent::of_change(change)
         .into_iter()
+        .chain(gdtf)
         .chain(ProjectModel::of_change(change).map(|model| model.content))
         .chain(attached)
         .collect()
@@ -183,6 +188,27 @@ pub(crate) async fn attached_contents(
         contents.extend(contents_of(&read_change(row)?.content));
     }
     Ok(contents)
+}
+
+/// Die Inhalte der GDTF-Ablage ab der Änderung nach `after`. Auch gelöschte, denn
+/// sie lassen sich wiederherstellen.
+///
+/// Gelesen wird nur die erste Zeile. So bleibt eine Datei auch dann erhalten, wenn
+/// eine spätere Version die Angaben dahinter nicht mehr versteht.
+pub(crate) async fn gdtf_contents(
+    connection: &mut SqliteConnection,
+    after: i64,
+) -> Result<Vec<FileContent>, StoreError> {
+    let lines: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT substr(value, 1, instr(value, char(10)) - 1) FROM changes
+         WHERE number > ? AND field = ? AND typeof(value) = 'text'
+             AND instr(value, char(10)) > 0",
+    )
+    .bind(after)
+    .bind(GdtfFile::field().as_str())
+    .fetch_all(connection)
+    .await?;
+    Ok(lines.iter().filter_map(|line| line.parse().ok()).collect())
 }
 
 /// Liest eine Zeile aus `uploaded_contents`: das Konto und den Inhalt.

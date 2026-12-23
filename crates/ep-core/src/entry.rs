@@ -12,6 +12,7 @@ use crate::{
     Id, Object, ObjectRef, Permission, Person, ProjectAccess, ProjectModel, Rejected, Signature,
     Term, Timestamp, TimestampsExhausted, WallTime,
     chat::{CHAT, check_chat_change, is_direct_message, project_of_message},
+    gdtf::{GDTF, check_gdtf_change},
     is_file_change,
     stock::STOCK,
     wiki::WIKI,
@@ -57,11 +58,12 @@ impl Entry {
     }
 
     /// Zu welchem Projekt der Eintrag gehört. `history` enthält alles Bestätigte zu
-    /// seinem Objekt. `None` bei Material, Wiki und Direktnachrichten.
+    /// seinem Objekt. `None` bei Material, Wiki, GDTF-Ablage und
+    /// Direktnachrichten.
     pub fn project(&self, history: &History) -> Option<Id> {
         let object = self.object();
         match object.project {
-            STOCK | WIKI => None,
+            STOCK | WIKI | GDTF => None,
             CHAT => {
                 let new = match self {
                     Self::Change(change) => Some(change),
@@ -143,10 +145,13 @@ pub struct Known<'a> {
     /// Gibt es das Konto nicht mehr, an das eine neue Direktnachricht geht? Zählt
     /// nur bei so einer Nachricht.
     pub is_recipient_deleted: bool,
-    /// Woher die Person die Inhalte hat, die [`FileContent::of_change`] oder
-    /// [`ProjectModel::of_change`] nennen, bei einer Nachricht im Chat für jeden
-    /// Anhang. Zählt nur bei solchen Änderungen und ist sonst leer.
+    /// Woher die Person die Inhalte hat, die [`FileContent::of_change`],
+    /// [`ProjectModel::of_change`] oder [`crate::GdtfFile::from_change`] nennen, bei
+    /// einer Nachricht im Chat für jeden Anhang. Zählt nur bei solchen Änderungen und ist sonst leer.
     pub contents: &'a [ContentOrigin],
+    /// Ist die Datei gültig, und stehen die Angaben aus [`crate::GdtfFile`] wirklich
+    /// darin? Zählt nur, wenn die Änderung eine Datei in die GDTF-Ablage bringt.
+    pub is_genuine_gdtf: bool,
     /// Der größte Zeitstempel überhaupt.
     pub latest: Option<Timestamp>,
 }
@@ -254,7 +259,15 @@ pub fn judge(
     let changes = || known.history.object_changes(entry.object());
     let area = area_of(&entry, known.history);
     let (object, permission) = match &entry {
-        Entry::Change(change) => (area.object(change.object), area.write()),
+        Entry::Change(change) => {
+            let is_gdtf_deletion = area == Area::Gdtf && change.action == Action::Delete;
+            let permission = if is_gdtf_deletion {
+                Permission::DeleteGdtf
+            } else {
+                area.write()
+            };
+            (area.object(change.object), permission)
+        }
         Entry::Decision(decision) => (
             Object::Conflict(decision.choice.conflict),
             Permission::ResolveConflicts,
@@ -289,6 +302,13 @@ pub fn judge(
         if has_attachments && !is_every_content(&|content| content.is_open_to(general)) {
             return Err(Refusal::ContentMissing.into());
         }
+    }
+
+    if let Entry::Change(change) = &entry
+        && change.object.project == GDTF
+    {
+        let is_own = is_every_content(&|content| *content == ContentOrigin::Own);
+        check_gdtf_change(change, is_own, known.is_genuine_gdtf)?;
     }
 
     if changes().any(is_file_change) {
@@ -436,6 +456,8 @@ pub enum Refusal {
     /// Die Person hat den Inhalt der Datei nicht hochgeladen und sieht ihn auch
     /// nicht in einer anderen Datei.
     ContentMissing,
+    /// Die Datei ist keine gültige GDTF-Datei, oder die Angaben passen nicht dazu.
+    InvalidGdtf,
 }
 
 impl fmt::Display for Refusal {
@@ -456,6 +478,9 @@ impl fmt::Display for Refusal {
                 f.write_str("Die Person hat kein Konto mehr und bekommt die Nachricht nicht")
             }
             Self::ForeignMessage => f.write_str("Diese Nachricht im Chat darfst du nicht löschen"),
+            Self::InvalidGdtf => {
+                f.write_str("Das ist keine gültige GDTF-Datei, oder die Angaben passen nicht dazu")
+            }
             Self::ContentMissing => f.write_str(
                 "Der Inhalt der Datei ist nicht hochgeladen. Bitte lade sie noch einmal hoch",
             ),

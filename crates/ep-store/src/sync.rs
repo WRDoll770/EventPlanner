@@ -899,6 +899,9 @@ async fn accept_one(
     let known = Known {
         contents: &contents,
         access,
+        // Dafür müsste die Datenbank warten, bis die Datei gelesen ist. Der Aufrufer
+        // prüft das vorher.
+        is_genuine_gdtf: false,
         is_shared: is_file && is_shared_with(connection, entry.object(), entry.author()).await?,
         is_recipient_deleted: is_recipient_deleted(connection, entry).await?,
         history: &object.history,

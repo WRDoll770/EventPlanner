@@ -208,13 +208,14 @@ Entschieden am 22.12.2026:
 
 ## Rechte
 
-- Jeder Bereich hat ein Recht zum Lesen und eins zum Schreiben: Projekte (mit Packliste, Strom, DMX und Checkliste), Dateien, Material, Wiki, Projekt-Chat und Direktnachrichten. Keins schließt das andere ein. Neue Konten haben keins davon.
+- Jeder Bereich hat ein Recht zum Lesen und eins zum Schreiben: Projekte (mit Packliste, Strom, DMX und Checkliste), Dateien, Material, Wiki, Projekt-Chat, Direktnachrichten und GDTF-Ablage. Keins schließt das andere ein. Neue Konten haben keins davon.
 - **Nur schreiben** heißt: Der Server schickt aus dem Bereich nichts, auch nicht das Eigene. Sobald er einen eigenen Eintrag bestätigt, löscht ihn das Gerät. Was noch wartet oder abgelehnt wurde, bleibt auf dem Gerät sichtbar.
 - **Dateien** sieht, wer „Dateien lesen“ hat und für wen sie freigegeben sind. „Alle Dateien lesen“ erspart die Freigabe, gilt aber nur zusammen mit „Dateien lesen“. Wer Dateien nur schreiben darf, kann neue anlegen, aber keine vorhandene ändern, denn dafür müsste er sie sehen. Zum Anlegen gehört, was an der eigenen neuen Datei noch fehlt, also Name und Ordner.
 - **Dateien herunterladen** ist ein eigenes Recht und gilt auch für Dateien im Chat. Ohne es gibt der Server nur heraus, was die Oberfläche selbst anzeigt: Bilder, Videos, Tonaufnahmen, PDF und Texte. Dabei muss auch der Anfang des Inhalts zur Endung passen, sonst genügte Umbenennen. Ganz verhindern lässt sich das Speichern nicht. Was ein Gerät anzeigt, hat es auch bekommen, und einen Bildschirm kann jeder abfotografieren.
+- **GDTF-Dateien löschen** ist ein eigenes Recht und gilt auch für selbst hochgeladene. Hochladen und Wiederherstellen erlaubt „GDTF-Ablage schreiben“. Zum Herunterladen braucht es „GDTF-Ablage lesen“ und „Dateien herunterladen“. Die Ablage gehört zu keinem Projekt, Rechte in einem Projekt zählen dort nicht.
 - **Konflikte** entscheidet nur, wer den Bereich auch lesen darf.
 - Admins dürfen alles. Nur fremde Direktnachrichten sehen auch sie nicht.
-- **Rechte je Projekt** ersetzen dort die allgemeinen. Vergeben lassen sich Lesen und Schreiben von Projekt, Dateien und Projekt-Chat, dazu „Alle Dateien lesen“, „Dateien herunterladen“ und „Konflikte entscheiden“. Material, Wiki, Direktnachrichten und „Kurz teilen“ gelten für den ganzen Server und bleiben Sache der Admins.
+- **Rechte je Projekt** ersetzen dort die allgemeinen. Vergeben lassen sich Lesen und Schreiben von Projekt, Dateien und Projekt-Chat, dazu „Alle Dateien lesen“, „Dateien herunterladen“ und „Konflikte entscheiden“. Material, Wiki, Direktnachrichten, GDTF-Ablage und „Kurz teilen“ gelten für den ganzen Server und bleiben Sache der Admins.
   - Ein **Eintrag** für eine Person besteht aus einer Rolle mit Abweichungen oder nur aus einzelnen Rechten. Ohne Eintrag gelten die allgemeinen Rechte. Nimmt ein Admin später ein allgemeines Recht weg, bleibt der Eintrag, wie er ist.
   - **Owner** dürfen in ihrem Projekt alles aus dieser Liste und verwalten Rollen und Einträge. Dazu gehört „Konflikte entscheiden“: Ändern ein Owner und jemand anderes gleichzeitig dasselbe, entsteht also ein Konflikt wie bei Admins. Owner wird, wer ein Projekt anlegt, sofern die Person „Projekte lesen“ hat. Sonst sähe sie es trotz fehlendem Leserecht. Weitere Owner ernennen und entfernen nur Admins. Ein Projekt kann mehrere haben oder keinen. Projekte aus der Zeit vor den Ownern haben keinen, bis ein Admin jemanden bestimmt.
   - **Rollen** gehören zu einem Projekt. Eine Änderung gilt sofort für alle, die sie haben. Löschen lässt sich eine Rolle erst, wenn niemand sie mehr hat.
@@ -224,12 +225,13 @@ Entschieden am 22.12.2026:
 
 ## GDTF-Ablage
 
-Gebaut sind bisher die Prüfung und die Regeln (#343). Server und Rechte (#344) und die Seite (#345) fehlen noch.
+Gebaut sind bisher die Prüfung, die Regeln, der Server und die Rechte (#343, #344). Die Seite (#345) fehlt noch.
 
 - Jede Datei ist ein eigenes Objekt im Verlauf und ändert sich nie. Ihre Kennung ist der Anfang der Prüfsumme. Dieselbe Datei ergibt deshalb immer denselben Eintrag, auch wenn zwei Personen sie gleichzeitig hochladen.
 - Im Verlauf stehen Prüfsumme, Größe, Hersteller, Name, Kennung des Geräts, neueste Revision und DMX-Modi mit Kanalzahl. Alles davon kommt aus der Datei selbst, darum gibt es keine Konflikte. Der ursprüngliche Dateiname wird nicht gespeichert. Beim Herunterladen heißt die Datei `Hersteller@Gerät@Revision.gdtf`.
 - Eine neue Fassung ist eine weitere Datei. Sie gehört zum selben Gerät, wenn die `FixtureTypeID` gleich ist. Fehlt diese, zählen Hersteller und Name.
-- Vor dem Hochladen prüft die Oberfläche die Datei. Verbindlich prüft sie der Server noch einmal. Dafür entpackt er sie einmal ganz, nur im Arbeitsspeicher und nie auf die Festplatte.
+- Vor dem Hochladen prüft die Oberfläche die Datei. Verbindlich prüft sie der Server noch einmal. Dafür entpackt er sie einmal ganz, nur im Arbeitsspeicher und nie auf die Festplatte, und vergleicht die Angaben im Eintrag mit denen in der Datei. Das macht er für eine Datei nach der anderen.
+- Auch der Inhalt gelöschter Dateien bleibt gespeichert, damit sie sich wiederherstellen lassen. Der zweite Hauptserver bekommt alle Dateien, der temporäre Server keine.
 - Abgelehnt werden beschädigte und verschlüsselte Archive, Verknüpfungen, doppelte Pfade und Pfade, die aus dem Archiv hinausführen. Startwerte der Grenzen: 100 MB je Datei, 16 MB für die `description.xml`, sonst wie bei [Archiven im Vergleich](#dateien).
 - Die Regeln stehen in `gdtf.rs` in `ep-core`, die Prüfung in `ep-gdtf`.
 

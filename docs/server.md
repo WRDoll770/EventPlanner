@@ -95,11 +95,12 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /f/<Geheimnis>` | | alle mit dem Link | zeigt die Datei oder den Ordner |
 | `POST /f/<Geheimnis>` | Formular mit `password` | alle mit dem Link | prüft das Passwort und setzt dafür ein Cookie |
 | `GET /f/<Geheimnis>/<Kennung>` | auf Wunsch `?show=true`, `Range` und `If-Range` | alle mit dem Link | lädt eine Datei oder öffnet einen Ordner darin. Mit `show` [zeigt](#vorschau) der Browser die Datei |
-| `POST /api/files/upload` | `hash`, `size` | „Projekte schreiben“ oder ein Recht, Dateien oder Nachrichten zu schreiben, Admins immer | beginnt das [Hochladen](#dateien-hoch--und-herunterladen) oder sagt, wo es weitergeht |
-| `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | „Projekte schreiben“ oder ein Recht, Dateien oder Nachrichten zu schreiben, Admins immer | lädt den nächsten Teil hoch |
+| `POST /api/files/upload` | `hash`, `size` | „Projekte schreiben“ oder ein Recht, Dateien, Nachrichten oder die GDTF-Ablage zu schreiben, Admins immer | beginnt das [Hochladen](#dateien-hoch--und-herunterladen) oder sagt, wo es weitergeht |
+| `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | „Projekte schreiben“ oder ein Recht, Dateien, Nachrichten oder die GDTF-Ablage zu schreiben, Admins immer | lädt den nächsten Teil hoch |
 | `GET /api/files/content` | `?project=…&entry=…`, auf Wunsch `&show=true` | wer die Datei sieht und „Dateien herunterladen“ hat | lädt die geltende Fassung herunter, auch in Teilen. Mit `version` ist es [eine bestimmte](#dateien-hoch--und-herunterladen). Mit `show` genügt es bei Bildern, Videos, Tonaufnahmen, PDF und Texten, die Datei zu sehen |
 | `GET /api/chat/content` | `?message=…&attachment=…`, auf Wunsch `&show=true` | wer die Nachricht lesen darf und „Dateien herunterladen“ hat | lädt eine Datei aus dem Chat, gezählt ab 0. Mit `show` genügt es bei Bildern, Videos und Tonaufnahmen, die Nachricht lesen zu dürfen |
 | `GET /api/models/content` | `?project=…&hash=…` | „Projekte lesen“ in diesem Projekt | lädt das [3D-Modell](#dateien-hoch--und-herunterladen) eines Projekts, auch in Teilen |
+| `GET /api/gdtf/content` | `?file=…` | wer „GDTF-Ablage lesen“ und „Dateien herunterladen“ hat | lädt eine Datei der [GDTF-Ablage](ARCHITEKTUR.md#gdtf-ablage) herunter, auch in Teilen |
 | `PUT /api/chat/state` | auf Wunsch `known` und `state` mit `read` und `muted` | Angemeldete, nur für sich selbst | gleicht zwischen den eigenen Geräten ab, was gelesen und was stumm ist. Mit `state` ergänzt das Gerät eigene Angaben, `known` ist die Version, die es schon hat |
 | `GET /api/push` | | Angemeldete | zeigt für den eigenen Browser, ob [Benachrichtigungen bei geschlossener Website](#benachrichtigungen-bei-geschlossener-website) erlaubt (`allowed`) und eingetragen (`endpoint`) sind, dazu den öffentlichen Schlüssel (`key`) |
 | `PUT /api/push` | `endpoint` | Angemeldete | trägt den eigenen Browser mit seiner Adresse beim Push-Dienst ein |
@@ -177,7 +178,7 @@ Wer es auf der Seite „Chat“ einschaltet, erfährt auch bei geschlossener Web
 ]
 ```
 
-Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt 16 Rechte. Lesen und Schreiben sind überall getrennt, siehe [Rechte](ARCHITEKTUR.md#rechte):
+Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt 19 Rechte. Lesen und Schreiben sind überall getrennt, siehe [Rechte](ARCHITEKTUR.md#rechte):
 
 | `permission` | Recht |
 | --- | --- |
@@ -189,6 +190,8 @@ Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt 16 Rechte. 
 | `read_wiki`, `edit_wiki` | Wiki lesen, Wiki schreiben |
 | `read_chat`, `write_chat` | Projekt-Chat lesen, Projekt-Chat schreiben |
 | `read_direct`, `write_direct` | Direktnachrichten lesen, Direktnachrichten schreiben |
+| `read_gdtf`, `write_gdtf` | GDTF-Ablage lesen, GDTF-Ablage schreiben, also hochladen und wiederherstellen |
+| `delete_gdtf` | GDTF-Dateien löschen, auch eigene |
 | `resolve_conflicts` | Konflikte entscheiden |
 | `share_temporarily` | Kurz teilen: Dateien als [Tempshare](ARCHITEKTUR.md#tempshare) weitergeben |
 

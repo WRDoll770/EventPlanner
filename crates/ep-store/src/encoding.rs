@@ -149,6 +149,9 @@ pub const fn permission_code(permission: Permission) -> i64 {
         Permission::WriteDirect => 14,
         Permission::ReadFiles => 15,
         Permission::DownloadFiles => 16,
+        Permission::ReadGdtf => 17,
+        Permission::WriteGdtf => 18,
+        Permission::DeleteGdtf => 19,
     }
 }
 
@@ -186,6 +189,7 @@ pub const fn refusal_code(refusal: Refusal) -> i64 {
         Refusal::RecipientDeleted => 108,
         Refusal::ForeignMessage => 106,
         Refusal::ContentMissing => 107,
+        Refusal::InvalidGdtf => 109,
     }
 }
 
@@ -200,6 +204,7 @@ pub fn parse_refusal(code: i64) -> Option<Refusal> {
         108 => Some(Refusal::RecipientDeleted),
         106 => Some(Refusal::ForeignMessage),
         107 => Some(Refusal::ContentMissing),
+        109 => Some(Refusal::InvalidGdtf),
         _ => parse_permission(code).map(Refusal::MissingPermission),
     }
 }

@@ -168,9 +168,10 @@ async fn receive(
     transfer.go_on(upload).await
 }
 
-/// Hochladen darf, wer irgendwo Dateien, Nachrichten oder Projekte schreiben darf. Ohne diese
-/// Prüfung könnte jedes Konto den Speicher füllen. In welches Projekt der Inhalt
-/// gehört, steht erst im Eintrag, und den prüft der Abgleich.
+/// Hochladen darf, wer irgendwo Dateien, Nachrichten, Projekte oder in die GDTF-Ablage
+/// schreiben darf. Ohne diese Prüfung könnte jedes Konto den Speicher füllen. In
+/// welches Projekt der Inhalt gehört, steht erst im Eintrag, und den prüft der
+/// Abgleich.
 async fn check_permission(state: &AppState, person: Person) -> Result<(), ApiError> {
     let accesses = state.store.project_accesses(person.account().id()).await?;
     let writing = [
@@ -178,8 +179,9 @@ async fn check_permission(state: &AppState, person: Person) -> Result<(), ApiErr
         Permission::WriteDirect,
         Permission::EditProjects,
         Permission::WriteFiles,
+        Permission::WriteGdtf,
     ];
-    if writing.map(|one| accesses.has_anywhere(person, one)) == [false; 4] {
+    if writing.map(|one| accesses.has_anywhere(person, one)) == [false; 5] {
         person.check(Permission::WriteFiles, Object::Upload)?;
     }
     Ok(())
