@@ -39,6 +39,9 @@ use crate::{
 const DATABASE: &str = "event-planner.db";
 /// So große Dateien zeigt die Oberfläche höchstens.
 const LARGEST_SHOWN: usize = Preview::Pdf.largest() as usize;
+/// So große Fassungen vergleicht die Oberfläche höchstens, das gilt für Archive. Größere
+/// fragt sie nicht an.
+const LARGEST_COMPARED: usize = 100 * 1024 * 1024;
 /// So oft fragt die App nach Rechten und Namen.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 /// Beim Verbinden fragt der Server bei Keycloak nach, ob sich Rollen geändert haben.
@@ -290,7 +293,7 @@ impl Backend {
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
         let response = http.file(&address, &session, file, version, ContentPurpose::Show);
-        read_content(response.await?, LARGEST_SHOWN).await
+        read_content(response.await?, LARGEST_COMPARED).await
     }
 
     /// Speichert eine Datei aus einem Projekt, sonst wie [`Self::file_content`] und
@@ -306,6 +309,17 @@ impl Backend {
         let http = &self.0.http;
         let response = http.file(&address, &session, file, version, ContentPurpose::Save);
         download::save(response.await?, folder, name).await
+    }
+
+    /// Speichert etwas, das die Oberfläche schon hat, sonst wie
+    /// [`Self::save_attachment`].
+    pub async fn save_bytes(
+        &self,
+        content: &[u8],
+        folder: &Path,
+        name: &str,
+    ) -> Result<String, AppError> {
+        download::save_bytes(content, folder, name).await
     }
 
     /// Der Server, mit dem die App gerade arbeitet, und die Anmeldung dort.

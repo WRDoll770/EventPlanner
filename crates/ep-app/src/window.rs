@@ -6,6 +6,7 @@ use ep_json::{
 };
 use ep_sync::temp_share::{ChosenFiles, Link, ShareOverview};
 use ep_version::Release;
+use percent_encoding::percent_decode;
 use tauri::{
     AppHandle, Builder, Context, Manager, State, Url, WebviewWindow, WindowEvent, Wry,
     ipc::{self, InvokeBody},
@@ -279,6 +280,27 @@ async fn save_file(
     text(backend.save_file(file, version, &folder, &name).await)
 }
 
+/// Speichert etwas, das die Oberfläche schon hat, zum Beispiel eine Datei aus einem
+/// Archiv. Sonst wie [`save_attachment`].
+#[tauri::command]
+async fn save_bytes(
+    app: AppHandle,
+    data: State<'_, Data>,
+    system: State<'_, System>,
+    request: ipc::Request<'_>,
+) -> Reply<String> {
+    let name = request.headers().get("name").and_then(|name| {
+        let name = percent_decode(name.as_bytes()).decode_utf8().ok()?;
+        Some(name.into_owned())
+    });
+    let (Some(name), Some(bytes)) = (name, read_bytes(request.body())) else {
+        return text(Err(AppError::InvalidRequest));
+    };
+    let folder = (system.downloads)(&app).map_err(|error| error.to_string())?;
+    let backend = data.backend(&app).await?;
+    text(backend.save_bytes(&bytes, &folder, &name).await)
+}
+
 /// Wartet, bis sich die Person im Browser angemeldet hat. `false` heißt abgebrochen.
 /// Welche Adresse sich öffnet, bestimmt die App und nicht die Oberfläche.
 #[tauri::command]
@@ -513,6 +535,7 @@ pub fn app_with(system: System) -> Builder<Wry> {
             save_attachment,
             file_content,
             save_file,
+            save_bytes,
             sign_in_with_browser,
             cancel_browser_login,
             trust_new_server,
