@@ -9,7 +9,7 @@ Du brauchst Git und [Docker](https://docs.docker.com/get-started/get-docker/) mi
 ```sh
 git clone https://github.com/WRDoll770/EventPlanner.git
 cd EventPlanner
-docker compose up --detach --wait
+EP_COMMIT=$(git rev-parse HEAD) docker compose up --detach --wait
 ```
 
 Der erste Start dauert einige Minuten, weil Docker den Server und die Website baut. Danach zeigt diese Adresse „bereit“:
@@ -22,9 +22,21 @@ curl http://localhost:8080/health
 | --- | --- |
 | Protokoll ansehen | `docker compose logs --follow` |
 | Beenden | `docker compose down` |
-| Neue Version holen | `git pull`, danach `docker compose up --build --detach` |
+| Neue Version holen | `git pull`, danach `EP_COMMIT=$(git rev-parse HEAD) docker compose up --build --detach` |
 
 Nach einem Neustart des Rechners startet der Server von selbst wieder, außer du hast ihn beendet.
+
+### Welcher Stand läuft?
+
+`EP_COMMIT` sagt Docker beim Bauen, aus welchem Git-Commit Server und Website entstehen. Ohne diese Angabe klappt der Bau auch, dann heißt es „Commit unbekannt“. Baust du ohne Compose, gib ihn so mit:
+
+```sh
+docker build --build-arg EP_COMMIT=$(git rev-parse HEAD) --tag event-planner-server .
+```
+
+Der Server nennt Version und Commit bei jedem Start im Protokoll. App und Website zeigen unten in der Seitenleiste ihre eigene Version. Ein Klick darauf zeigt daneben die Version des verbundenen Servers und kopiert beides für Fehlerberichte.
+
+Der Server nennt seine Version nur Angemeldeten. Die Dateien der Website kann aber jeder laden, der die Adresse erreicht, und in ihnen steht der Commit der Website.
 
 ## Einrichten
 
@@ -54,6 +66,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /api/session` | | Angemeldete | zeigt Kennung, Name, Einzelrechte, ob die Person Admin ist und ob ihr Konto hier ein Passwort hat (`is_local`) und ob sie noch ein eigenes setzen muss (`needs_new_password`) |
 | `DELETE /api/session` | | alle | meldet dieses Gerät ab |
 | `PUT /api/password` | `current_password`, `new_password` | Angemeldete | ändert das eigene Passwort und meldet alle anderen Geräte ab |
+| `GET /api/version` | | Angemeldete | zeigt Version und Commit des Servers (`version`, `commit`). `commit` ist `null`, wenn er beim Bauen nicht bekannt war |
 | `GET /api/people` | | Angemeldete | zeigt Kennung und Namen aller Konten und ob sie gesperrt (`is_blocked`) oder gelöscht (`is_deleted`) sind, aber keine Rechte |
 | `POST /api/accounts` | `name`, `password`, auf Wunsch `is_temporary` | Admin | legt ein Konto ohne Rechte an |
 | `GET /api/accounts` | | Admin | zeigt alle Konten, siehe [Nutzer verwalten](#nutzer-verwalten) |
@@ -98,13 +111,16 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /api/main-servers` | | Admin | zeigt beide Hauptserver und den Stand der Kopie, siehe [ZWEITER-SERVER.md](ZWEITER-SERVER.md) |
 | `POST /api/main-servers/second` | `address`, `code`, `own_address` | Admin | verbindet einen neuen Server als Server 2 |
 | `POST /api/main-servers/second/reconnect` | `address` | Admin | findet Server 2 [nach einem alten Backup](ZWEITER-SERVER.md#nach-einem-backup-aus-der-zeit-vor-dem-verbinden) wieder |
-| `GET /api/peer` | WebSocket | Server 1 | überträgt die Kopie an Server 2 |
+| `POST /api/main-servers/swap` | | Admin, auf Server 1 | [tauscht die Rollen](ZWEITER-SERVER.md#rollen-ändern) |
+| `POST /api/main-servers/promote` | | Admin, auf Server 2 | macht Server 2 zu Server 1, wenn dieser verloren ist |
+| `GET /api/peer` | WebSocket | der andere Hauptserver | überträgt die Kopie an Server 2 |
 
 - Passwörter haben 12 bis 256 Zeichen. Bei Namen zählt die Groß- und Kleinschreibung nicht.
 - Nach 5 Fehlversuchen wartet ein Name 5 Sekunden, danach immer länger, höchstens 60. Der Server antwortet dann mit `429`. Wer schon angemeldet ist, merkt davon nichts.
 - Mit einem lokalen Konto bleibt ein Gerät angemeldet, bis es sich 14 Tage lang nicht gemeldet hat.
 - Das Cookie überträgt der Browser nur verschlüsselt oder an `localhost`. Von anderen Geräten aus geht die Anmeldung im Browser deshalb nur über HTTPS.
 - Keine Adresse macht ein Konto zum Admin.
+- Solange Server 2 für Server 1 [einspringt](ZWEITER-SERVER.md#weiterleiten-und-einspringen), geht dort alles, was nur liest, dazu Anmelden, Abmelden, Abgleichen und Sperren. Der Rest antwortet mit `503`.
 
 ### Nutzer verwalten
 

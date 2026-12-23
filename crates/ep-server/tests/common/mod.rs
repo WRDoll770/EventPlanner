@@ -563,11 +563,15 @@ struct Line {
 
 impl Proxy {
     pub async fn start(server: &Server) -> Self {
+        Self::start_to(server.socket_address()).await
+    }
+
+    pub async fn start_to(target: SocketAddr) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let line = Arc::new(Line {
             mode: watch::Sender::new(Mode::Open),
             cuts: watch::Sender::new(()),
-            target: Mutex::new(server.socket_address()),
+            target: Mutex::new(target),
             swallowed: AtomicU64::new(0),
             forwarded: AtomicU64::new(0),
             budget: AtomicUsize::new(usize::MAX),
@@ -588,6 +592,10 @@ impl Proxy {
 
     pub fn address(&self) -> String {
         format!("http://{}", self.address)
+    }
+
+    pub fn socket_address(&self) -> SocketAddr {
+        self.address
     }
 
     pub fn set(&self, mode: Mode) {

@@ -17,12 +17,14 @@ use crate::{
         read_decision, refusal_code, timestamp_blob,
     },
     file_access::{is_shared_with, share_with_author},
+    server_list::newest_term,
     store::{find_change, insert_change, load_history},
     uploaded_contents::content_origin,
     user_management::is_deleted,
 };
 
-/// Der Hauptserver, dem dieses Gerät vertraut.
+/// Der Hauptserver, mit dem dieses Gerät zuletzt verbunden war. Gibt es zwei,
+/// vertraut es außerdem allen aus der neuesten [`Store::server_list`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MainServer {
     pub public_key: [u8; 32],
@@ -72,7 +74,9 @@ impl Store {
     /// sein. Was schon gespeichert ist, wird nur erneut bestätigt.
     ///
     /// Erst nach `Ok` darf eine Bestätigung den Server verlassen. Bei einem
-    /// Fehler ist nichts gespeichert.
+    /// Fehler ist nichts gespeichert. Gilt inzwischen eine andere Serverliste als
+    /// `term`, kommt [`StoreError::RolesChanged`]. So bestätigt ein abgelöster
+    /// Server 1 auch dann nichts mehr, wenn er die Anfrage schon angefangen hatte.
     pub async fn accept(
         &self,
         entries: &[(Entry, Signature)],
@@ -83,6 +87,7 @@ impl Store {
         // Sperrt vor dem Lesen. Nummern und Entscheidungen haben dadurch eine
         // eindeutige Reihenfolge.
         let mut transaction = self.write().await?;
+        check_term(&mut transaction, term).await?;
         let mut outcomes = Vec::with_capacity(entries.len());
         for (entry, device_signature) in entries {
             let judge = |known: Known<'_>| judge(entry.clone(), known);
@@ -113,6 +118,7 @@ impl Store {
         sign: &(dyn Fn(&Accepted, &Signature, Place) -> Signature + Sync),
     ) -> Result<Vec<Result<Confirmation, NotAccepted>>, StoreError> {
         let mut transaction = self.write().await?;
+        check_term(&mut transaction, term).await?;
         let mut outcomes = Vec::with_capacity(former.len());
         for former in former {
             let accepted = &former.accepted;
@@ -707,7 +713,11 @@ impl Store {
     /// wenn die Person das ausdrücklich bestätigt.
     pub async fn forget_main_server(&self) -> Result<(), StoreError> {
         let mut write = self.write().await?;
-        for sql in ["DELETE FROM main_server", "DELETE FROM device_pass"] {
+        for sql in [
+            "DELETE FROM main_server",
+            "DELETE FROM device_pass",
+            "DELETE FROM server_lists",
+        ] {
             sqlx::query(sql).execute(&mut *write).await?;
         }
         write.commit().await?;
@@ -800,6 +810,17 @@ async fn unconfirm(
         sqlx::query(sql).bind(row).execute(&mut *connection).await?;
     }
     Ok(())
+}
+
+/// Ohne Serverliste gibt es nur einen Hauptserver und nichts zu prüfen.
+pub(crate) async fn check_term(
+    connection: &mut SqliteConnection,
+    term: Term,
+) -> Result<(), StoreError> {
+    match newest_term(connection).await? {
+        Some(newest) if newest != term => Err(StoreError::RolesChanged),
+        _ => Ok(()),
+    }
 }
 
 /// Geht der Eintrag als Direktnachricht an ein gelöschtes Konto?
@@ -1180,7 +1201,7 @@ async fn latest_timestamp(
     Ok(latest)
 }
 
-async fn read_confirmation(
+pub(crate) async fn read_confirmation(
     connection: &mut SqliteConnection,
     row: &SqliteRow,
 ) -> Result<Confirmation, StoreError> {

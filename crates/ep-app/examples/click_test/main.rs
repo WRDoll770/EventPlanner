@@ -25,6 +25,7 @@ use std::{
 
 use common::{TestServer, browse, start_provider};
 use ep_app::System;
+use ep_version::Version;
 use tauri::{Context, Manager, WebviewWindow};
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
@@ -218,9 +219,10 @@ fn drive(window: &WebviewWindow, scripts: &[&str]) -> Result<(), String> {
 fn run_script(window: &WebviewWindow, script: &str, may_reload: bool) -> Result<(), String> {
     let value = |name| env::var(name).unwrap_or_default();
     let constants = format!(
-        "const SERVER = {:?}, CODE = {:?};",
+        "const SERVER = {:?}, CODE = {:?}, VERSION = {:?};",
         value(SERVER),
-        value(CODE)
+        value(CODE),
+        Version::of_this_build().to_string()
     );
     let started = Instant::now();
     let mut has_started = false;

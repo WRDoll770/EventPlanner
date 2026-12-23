@@ -35,7 +35,8 @@ const NOT_FOUND: &str = "Dieser Link gilt nicht. Vielleicht ist er abgelaufen od
 pub fn endpoints() -> [Endpoint; 3] {
     [
         Endpoint::new(Method::GET, "/f/{link}", show),
-        Endpoint::new(Method::POST, "/f/{link}", enter_password),
+        // Speichert nichts, nur der Browser merkt sich etwas.
+        Endpoint::new(Method::POST, "/f/{link}", enter_password).also_while_standing_in(),
         Endpoint::new(Method::GET, "/f/{link}/{entry}", show_entry),
     ]
 }

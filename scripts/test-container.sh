@@ -82,6 +82,22 @@ curl --fail --silent --show-error --max-time 10 "http://$EP_PUBLISH/" | grep --q
     fail "Der Server liefert die Website nicht aus"
 echo "Der Server liefert die Website aus"
 
+echo "== Version"
+# Diesen Commit hat der Bau bekommen. Ohne Angabe gilt er als unbekannt.
+commit=${EP_COMMIT:-unbekannt}
+[ "$commit" = "unbekannt" ] || commit=${commit:0:7}
+log=$(compose logs --no-log-prefix server)
+grep --quiet "commit=\"$commit\"" <<<"$log" ||
+    fail "Im Protokoll fehlt der Commit $commit"
+# Die Website nennt ihn in ihrem WebAssembly.
+if [ "$commit" != "unbekannt" ]; then
+    wasm=$(curl --fail --silent --show-error --max-time 10 "http://$EP_PUBLISH/" |
+        grep --only-matching '[A-Za-z0-9_-]*_bg\.wasm' | head -n 1)
+    curl --fail --silent --show-error --max-time 30 "http://$EP_PUBLISH/$wasm" |
+        grep --text --count "$EP_COMMIT" >/dev/null || fail "Die Website kennt den Commit nicht"
+fi
+echo "Server und Website nennen den Commit $commit"
+
 echo "== Einrichtung"
 code=$(compose logs --no-log-prefix server | sed -n 's/.*Einmalcode.*: //p' | tail -n 1)
 setup='{"code":"'$code'","name":"Kim","password":"nur-fuer-diesen-test"}'
