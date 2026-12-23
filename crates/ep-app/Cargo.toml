@@ -103,6 +103,7 @@ tokio-tungstenite = { version = "0.29.0", default-features = false, features = [
 tauri = { workspace = true, optional = true, features = ["tray-icon"] }
 
 [dev-dependencies]
+ep-gdtf = { path = "../ep-gdtf" }
 ep-server = { path = "../ep-server" }
 ep-version = { path = "../ep-version" }
 # Damit baut der Test einen Anmeldedienst nach, so wie in `ep-server`.
@@ -115,3 +116,4 @@ tempfile = "3.27.0"
 tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "test-util", "time"] }
 # Verschlüsselt im Test vor dem Hauptserver. Dieselbe Version wie in `ep-discovery`.
 tokio-rustls = { version = "0.26.6", default-features = false }
+zip = { version = "9", default-features = false }

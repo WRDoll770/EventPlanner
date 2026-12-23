@@ -239,15 +239,15 @@ Entschieden am 22.12.2026:
 
 ## GDTF-Ablage
 
-Gebaut sind bisher die Prüfung, die Regeln, der Server und die Rechte (#343, #344). Die Seite (#345) fehlt noch.
+Auf der Seite „GDTF“ stehen alle Geräte mit ihren DMX-Modi und Fassungen. Suchen geht auch ohne Verbindung, Hoch- und Herunterladen nur mit.
 
 - Jede Datei ist ein eigenes Objekt im Verlauf und ändert sich nie. Ihre Kennung ist der Anfang der Prüfsumme. Dieselbe Datei ergibt deshalb immer denselben Eintrag, auch wenn zwei Personen sie gleichzeitig hochladen.
 - Im Verlauf stehen Prüfsumme, Größe, Hersteller, Name, Kennung des Geräts, neueste Revision und DMX-Modi mit Kanalzahl. Alles davon kommt aus der Datei selbst, darum gibt es keine Konflikte. Der ursprüngliche Dateiname wird nicht gespeichert. Beim Herunterladen heißt die Datei `Hersteller@Gerät@Revision.gdtf`.
 - Eine neue Fassung ist eine weitere Datei. Sie gehört zum selben Gerät, wenn die `FixtureTypeID` gleich ist. Fehlt diese, zählen Hersteller und Name.
-- Vor dem Hochladen prüft die Oberfläche die Datei. Verbindlich prüft sie der Server noch einmal. Dafür entpackt er sie einmal ganz, nur im Arbeitsspeicher und nie auf die Festplatte, und vergleicht die Angaben im Eintrag mit denen in der Datei. Das macht er für eine Datei nach der anderen.
+- Vor dem Hochladen prüft die Oberfläche die Datei. Sie nennt dann den Grund, ohne etwas zu senden. Verbindlich prüft sie der Server noch einmal. Dafür entpackt er sie einmal ganz, nur im Arbeitsspeicher und nie auf die Festplatte, und vergleicht die Angaben im Eintrag mit denen in der Datei. Das macht er für eine Datei nach der anderen.
 - Auch der Inhalt gelöschter Dateien bleibt gespeichert, damit sie sich wiederherstellen lassen. Der zweite Hauptserver bekommt alle Dateien, der temporäre Server keine.
 - Abgelehnt werden beschädigte und verschlüsselte Archive, Verknüpfungen, doppelte Pfade und Pfade, die aus dem Archiv hinausführen. Startwerte der Grenzen: 100 MB je Datei, 16 MB für die `description.xml`, sonst wie bei [Archiven im Vergleich](#dateien).
-- Die Regeln stehen in `gdtf.rs` in `ep-core`, die Prüfung in `ep-gdtf`.
+- Die Regeln stehen in `gdtf.rs` in `ep-core`, die Prüfung in `ep-gdtf`, die Seite in `gdtf_page.rs` in `ep-web`.
 
 ## Plugin-Share
 

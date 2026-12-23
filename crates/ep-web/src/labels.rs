@@ -1,10 +1,10 @@
 //! Übersetzt Einträge aus dem Verlauf in Text für die Oberfläche.
 
 use ep_core::{
-    Action, ChatMessage, ChecklistField, Date, Field, FileContent, FileField, FileNode, History,
-    Id, ModelField, ModelPlacement, ModelStart, ObjectRef, PackingField, Project, ProjectField,
-    ProjectModel, StockField, StockItem, UnitField, UnseenDeletion, Value, WallTime, WikiField,
-    WikiPage,
+    Action, ChatMessage, ChecklistField, Date, Field, FileContent, FileField, FileNode, GdtfFile,
+    History, Id, ModelField, ModelPlacement, ModelStart, ObjectRef, PackingField, Project,
+    ProjectField, ProjectModel, StockField, StockItem, UnitField, UnseenDeletion, Value, WallTime,
+    WikiField, WikiPage,
 };
 use ep_planner::Part;
 use ep_web_store::Account;
@@ -31,6 +31,8 @@ pub fn object_name(current: &History, object: ObjectRef) -> String {
             _ => None,
         },
         Kind::WikiPage => named(object, WikiField::Title.to_field()),
+        Kind::Gdtf => value_of(current, object, GdtfFile::field())
+            .and_then(|value| Some(GdtfFile::read_value(&value)?.1.title())),
         Kind::Message => value_of(current, object, ChatMessage::field())
             .map(|value| excerpt(message_text(&value))),
         Kind::Task => named(object, ChecklistField::TaskTitle.to_field()),
@@ -54,6 +56,7 @@ pub fn object_kind(current: &History, object: ObjectRef) -> String {
         Kind::Unit => "Einzelnes Gerät".to_owned(),
         Kind::PackingEntry => format!("Packliste von {}", project()),
         Kind::WikiPage => "Wiki-Seite".to_owned(),
+        Kind::Gdtf => "GDTF-Datei".to_owned(),
         Kind::Message => "Nachricht im Chat".to_owned(),
         Kind::Task => format!("Aufgabe in {}", project()),
         Kind::Confirmation => format!("Checkliste von {}", project()),
@@ -70,6 +73,7 @@ pub fn object_title(current: &History, object: ObjectRef) -> String {
     let name = object_name(current, object);
     match Kind::of(current, object) {
         Kind::WikiPage => format!("Wiki-Seite {name}"),
+        Kind::Gdtf => format!("GDTF-Datei {name}"),
         Kind::Message => format!("Nachricht {name}"),
         Kind::Task => format!("Aufgabe {name}"),
         Kind::File => format!("Datei {name}"),
@@ -91,6 +95,7 @@ enum Kind {
     Unit,
     PackingEntry,
     WikiPage,
+    Gdtf,
     Message,
     Task,
     Confirmation,
@@ -107,6 +112,9 @@ impl Kind {
         }
         if object == WikiPage::object(object.object) {
             return Self::WikiPage;
+        }
+        if GdtfFile::is_in_library(object) {
+            return Self::Gdtf;
         }
         if object == ChatMessage::object(object.object) {
             return Self::Message;
@@ -239,6 +247,7 @@ pub fn field_label(field: &Field) -> String {
         .chain(packing)
         .chain(wiki)
         .chain([(ChatMessage::field(), "Nachricht")])
+        .chain([(GdtfFile::field(), "Fassung")])
         .chain(checklist)
         .chain(files)
         .chain(folders);
@@ -275,6 +284,13 @@ pub fn value_text(current: &History, object: ObjectRef, field: &Field, value: &V
             } else if *field == FileField::Content.of_file() {
                 FileContent::read(value)
                     .map(|content| format!("Fassung mit {}", format::file_size(content.size)))
+            } else if *field == GdtfFile::field() {
+                GdtfFile::read_value(value).map(|(content, details)| {
+                    let size = format::file_size(content.size);
+                    format!("{} mit {size}", details.revision)
+                        .trim_start()
+                        .to_owned()
+                })
             } else if *field == ModelField::Model.to_field() {
                 ProjectModel::read(value).map(|model| {
                     let size = format::file_size(model.content.size);
@@ -341,7 +357,7 @@ pub fn present_people(account: &Account) -> Vec<(Id, String)> {
 
 #[cfg(test)]
 mod tests {
-    use ep_core::{Change, ChatTarget, FileName, PackingEntry};
+    use ep_core::{Change, ChatTarget, FileName, GdtfDetails, PackingEntry};
     use ep_planner::field::{CIRCUIT_CABLE_PREFIX, FEED_FUSE, FEED_MILLIAMPS, FEED_NAME};
     use ep_web_store::Absence;
 
@@ -383,6 +399,22 @@ mod tests {
             project: GALA,
             object: Id::from_u128(id),
         });
+        let spot = FileContent {
+            hash: [2; 32],
+            size: 1_300_000,
+        };
+        let details = GdtfDetails::new("", "Beispiel", "Spot 1", "Neu", []).unwrap();
+        let spot_file = GdtfFile::add(&History::default(), spot, &details).remove(0);
+        let Action::Set { value, .. } = &spot_file else {
+            panic!("{spot_file:?}")
+        };
+        let shown = value_text(
+            &History::default(),
+            GdtfFile::object(spot),
+            &GdtfFile::field(),
+            value,
+        );
+        assert_eq!(shown, "Neu mit 1,3 MB");
         let [title, passed] = [ChecklistField::TaskTitle, ChecklistField::Confirmed];
         let base = [
             (project, text(ProjectField::Name.to_field(), "Gala")),
@@ -399,6 +431,7 @@ mod tests {
             ),
             (feed, text(Field::new(FEED_NAME), "Bühne")),
             (feed, Action::Delete),
+            (GdtfFile::object(spot), spot_file),
         ];
         let plan = PackingEntry::plan(&History::default(), GALA, LAMP, 2, Id::from_u128(4));
         let packed = plan[0].0;
@@ -449,6 +482,12 @@ mod tests {
             (feed, "Bühne", "Zuleitung in Gala", "Zuleitung Bühne"),
             (folder, "Licht", "Ordner in Gala", "Ordner Licht"),
             (file, "Plan.pdf", "Datei in Gala", "Datei Plan.pdf"),
+            (
+                GdtfFile::object(spot),
+                "Beispiel Spot 1",
+                "GDTF-Datei",
+                "GDTF-Datei Beispiel Spot 1",
+            ),
             (other, "Ohne Namen", "Eintrag in Gala", "Ohne Namen"),
         ] {
             assert_eq!(object_name(&current, object), name);

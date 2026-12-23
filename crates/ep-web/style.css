@@ -704,6 +704,12 @@ pre.shown-file { padding: 14px 16px; font: 15px/1.5 ui-monospace, monospace; whi
 .uploads .row-text { flex: 1 1 260px; min-width: 0; }
 .uploads progress { margin-top: 6px; }
 
+/* GDTF-Ablage */
+.fixtures { margin: 0; padding: 0; list-style: none; }
+.fixtures > li { padding: 20px 0; border-top: 1px solid var(--line); }
+.fixtures h2 { margin: 0; overflow-wrap: anywhere; }
+.modes { margin: 0 0 12px; padding-left: 24px; overflow-wrap: anywhere; }
+
 /* Fenster „Zugriff“ */
 .access, .access-part, .access-form, .link { display: grid; gap: 12px; }
 .access { gap: 24px; }

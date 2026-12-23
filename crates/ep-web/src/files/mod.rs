@@ -21,7 +21,7 @@ use crate::{
     file_view::{ViewButton, can_be_shown},
     format::{count, file_size},
     labels::{person_name, time_text},
-    rights::{RightsHint, may_in},
+    rights::{RightsHint, may_at, may_in},
     route::Route,
     session::{Connection, use_session},
     state::{AppState, Data, Dialog, app_state},
@@ -160,9 +160,9 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                     </Show>
                 </div>
                 <RightsHint area=Area::Files project />
-                <DownloadHint project />
+                <DownloadHint project=Some(project) read=Permission::ReadFiles />
                 <p role="status" class="soft">{move || obstacle(session.connection.get(), session.is_provisional.get())}</p>
-                <UploadList project files />
+                <UploadList project=Some(project) files />
                 <Show
                     when=move || !is_empty.get()
                     fallback=move || {
@@ -206,11 +206,14 @@ fn read(state: AppState, project: Id) -> ProjectFiles {
 
 /// Erklärt, warum der Knopf zum Herunterladen fehlt.
 #[component]
-fn DownloadHint(project: Id) -> impl IntoView {
-    let (may_read, may_download) = (
-        may_in(project, Permission::ReadFiles),
-        may_in(project, Permission::DownloadFiles),
-    );
+pub fn DownloadHint(
+    /// `None` steht für die GDTF-Ablage.
+    project: Option<Id>,
+    /// Das Recht, die Dateien hier zu sehen.
+    read: Permission,
+) -> impl IntoView {
+    let may_read = may_at(project, read);
+    let may_download = may_at(project, Permission::DownloadFiles);
     view! {
         <Show when=move || may_read.get() && !may_download.get()>
             <p class="rights-hint">
@@ -302,7 +305,8 @@ fn is_known_to_server(node: &FileNode) -> Memo<bool> {
     is_field_at_server(node.object, field.unwrap_or(FileField::Name.of_file()))
 }
 
-fn is_field_at_server(object: ObjectRef, field: Field) -> Memo<bool> {
+/// Ist der Server erreichbar und kennt er den geltenden Wert dieses Feldes?
+pub fn is_field_at_server(object: ObjectRef, field: Field) -> Memo<bool> {
     let state = app_state();
     let session = use_session();
     Memo::new(move |_| {
@@ -540,9 +544,9 @@ fn VersionInput() -> impl IntoView {
     view! { <input node_ref=input type="file" hidden aria-label="Neue Fassung" on:change=on_change /> }
 }
 
-/// Der Knopf, der Dateien für den Ordner auswählt.
+/// Der Knopf, der Dateien für den Ordner oder die GDTF-Ablage auswählt.
 #[component]
-fn Picker(
+pub fn Picker(
     #[prop(into)] is_disabled: Signal<bool>,
     #[prop(into)] on_files: Callback<Vec<web_sys::File>>,
 ) -> impl IntoView {
@@ -594,9 +598,14 @@ fn to_vec(list: &web_sys::FileList) -> Vec<web_sys::File> {
         .collect()
 }
 
-/// Was in diesem Projekt gerade hochlädt oder auf eine Antwort wartet.
+/// Was in diesem Projekt oder in der GDTF-Ablage gerade hochlädt oder auf eine Antwort
+/// wartet.
 #[component]
-fn UploadList(project: Id, files: Memo<ProjectFiles>) -> impl IntoView {
+pub fn UploadList(
+    /// `None` steht für die Ablage.
+    project: Option<Id>,
+    files: Memo<ProjectFiles>,
+) -> impl IntoView {
     let state = app_state();
     let own = move || -> Vec<Upload> {
         let all = state.uploads.all.read();
@@ -637,7 +646,7 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
         let goal = upload.goal.clone();
         let name = name.clone();
         move || match goal.get() {
-            Goal::New(None) => None,
+            Goal::New(None) | Goal::Gdtf => None,
             Goal::New(Some(folder)) => {
                 let files = files.read();
                 files
@@ -669,13 +678,18 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
                 "Inzwischen hat jemand anderes eine neue Fassung hochgeladen.".to_owned()
             }
             Status::Gone => "Die Datei wurde inzwischen gelöscht.".to_owned(),
-            Status::Failed(reason) => format!("Nicht hochgeladen. {reason}"),
+            Status::Failed(reason) | Status::Invalid(reason) => {
+                format!("Nicht hochgeladen. {reason}")
+            }
+            Status::AlreadyThere(title) => {
+                format!("Diese Datei gibt es schon in der Ablage, bei „{title}“.")
+            }
         }
     };
     let is_problem = move || {
         !matches!(
             *status.read(),
-            Status::Waiting | Status::Running(_) | Status::Paused
+            Status::Waiting | Status::Running(_) | Status::Paused | Status::AlreadyThere(_)
         )
     };
     let progress = move || match *status.read() {
@@ -693,6 +707,7 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
             let as_new = |node: Option<&FileNode>| {
                 let folder = match (goal.get_untracked(), node) {
                     (Goal::New(folder), _) => folder,
+                    (Goal::Gdtf, _) => None,
                     (Goal::Version(seen), node) => node.map_or(seen.folder, |node| node.folder),
                 };
                 Goal::New(folder)
@@ -713,7 +728,10 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
                 Status::Gone => vec![answer("Als neue Datei", as_new(None))],
                 Status::Failed(_) => vec![answer("Noch einmal", goal.get_untracked())],
                 Status::Paused => vec![answer("Fortsetzen", goal.get_untracked())],
-                Status::Waiting | Status::Running(_) => Vec::new(),
+                Status::Waiting
+                | Status::Running(_)
+                | Status::Invalid(_)
+                | Status::AlreadyThere(_) => Vec::new(),
             }
         }
     };
@@ -744,7 +762,21 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
                 .collect_view()
         }
     };
-    let (pause_label, remove_label) = (format!("Anhalten: {name}"), format!("Abbrechen: {name}"));
+    let pause_label = format!("Anhalten: {name}");
+    // Hier gibt es nichts mehr abzubrechen.
+    let is_over =
+        Memo::new(move |_| matches!(*status.read(), Status::Invalid(_) | Status::AlreadyThere(_)));
+    let remove = move || {
+        if is_over.get() {
+            "Schließen"
+        } else {
+            "Abbrechen"
+        }
+    };
+    let remove_label = {
+        let name = name.clone();
+        move || format!("{}: {name}", remove())
+    };
     view! {
         <li>
             <div class="row-text">
@@ -773,7 +805,7 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
                     aria-label=remove_label
                     on:click=move |_| state.uploads.remove(id)
                 >
-                    "Abbrechen"
+                    {remove}
                 </button>
             </div>
         </li>

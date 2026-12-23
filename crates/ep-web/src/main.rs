@@ -34,6 +34,7 @@ mod file_view;
 mod files;
 mod form;
 mod format;
+mod gdtf_page;
 mod hand_over;
 mod join_page;
 mod labels;
