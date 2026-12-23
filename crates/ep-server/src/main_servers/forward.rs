@@ -60,6 +60,10 @@ impl Forwarder {
         Self(http)
     }
 
+    pub const fn http(&self) -> &reqwest::Client {
+        &self.0
+    }
+
     /// Antwortet der Server unter dieser Adresse und ist er bereit?
     pub async fn reaches(&self, address: &str) -> bool {
         let request = self.0.get(format!("{address}/health"));

@@ -23,6 +23,11 @@ async function openPage(page) {
   await heading(page, "Hauptserver").waitFor();
 }
 
+/** Der Weg ohne Anfrage: Der Admin trägt alles auf Server 1 ein. */
+async function openConnectForm(page) {
+  await page.getByText("Lieber alles hier eintragen?").click();
+}
+
 async function connect(page, { address, code }) {
   await page.getByLabel("Adresse des neuen Servers").fill(address);
   await page.getByLabel("Einmalcode aus seinem Protokoll").fill(code);
@@ -36,6 +41,7 @@ async function connected(tools) {
   await createProject(page, { name: "Stadtfest" });
   await page.getByText("Alles ist auf dem Server").waitFor();
   await openPage(page);
+  await openConnectForm(page);
   await connect(page, { address: origin(second), code: second.code });
   await fact(page, "Server 2", "Kopie").getByText("Vollständig").waitFor(SOON);
   return { page, first, second };
@@ -50,6 +56,7 @@ scenario("Zweiten Server verbinden, Zustand sehen und wieder trennen", async (to
   await createProject(page, { name: "Stadtfest" });
   await page.getByText("Alles ist auf dem Server").waitFor();
   await openPage(page);
+  await openConnectForm(page);
   await assertFitsPhone(page);
 
   await button(page, "Verbinden").click();
@@ -93,6 +100,99 @@ scenario("Zweiten Server verbinden, Zustand sehen und wieder trennen", async (to
   await page.getByRole("link", { name: /Stadtfest/ }).waitFor();
 }, { serve: servePair, viewport: PHONE });
 
+/** Füllt auf dem neuen Server das Formular aus und fragt den ersten. */
+async function ask(page, { first, second, code = second.code }) {
+  await page.getByLabel("Einmalcode").fill(code);
+  await page.getByLabel("Adresse des ersten Servers").fill(origin(first));
+  await button(page, "Beim ersten Server anfragen").click();
+}
+
+const REQUEST = "Ein neuer Server möchte Server 2 werden";
+
+scenario("Der neue Server fragt beim Einrichten an, und ein Admin bestätigt", async (tools) => {
+  const { first, second } = tools.server;
+  const admin = await tools.open();
+  await setUp(admin, tools.server);
+  await createProject(admin, { name: "Stadtfest" });
+  await admin.getByText("Alles ist auf dem Server").waitFor();
+  await openPage(admin);
+
+  const fresh = await (await tools.anotherBrowser()).context.newPage();
+  await fresh.goto(second.url);
+  await heading(fresh, "Server einrichten").waitFor();
+  await assertFitsPhone(fresh);
+  await button(fresh, "Als zweiten Server verwenden").click();
+  await heading(fresh, "Als zweiten Server verwenden").waitFor();
+  await assertFitsPhone(fresh);
+  assert.equal(await fresh.getByLabel("Adresse dieses neuen Servers").inputValue(), origin(second));
+  await button(fresh, "Beim ersten Server anfragen").click();
+  await fresh.getByText("Bitte trag den Einmalcode aus dem Protokoll ein.").waitFor();
+  await ask(fresh, { first, second, code: "ABCDE-FGHJK-LMNPQ-RSTUV" });
+  await fresh.getByText("Der Einmalcode stimmt nicht.").waitFor();
+
+  await ask(fresh, { first, second });
+  await heading(fresh, "Jetzt auf dem ersten Server bestätigen").waitFor();
+  await assertFitsPhone(fresh);
+  const link = fresh.getByRole("link", { name: "die Seite „Hauptserver“" });
+  assert.equal(await link.getAttribute("href"), `${first.url}#/hauptserver`);
+
+  // Abgelehnt: Der neue Server erfährt es und kann noch einmal fragen.
+  await admin.getByRole("heading", { name: REQUEST }).waitFor(SOON);
+  await assertFitsPhone(admin);
+  await button(admin, "Ablehnen").click();
+  await admin.getByText("Die Anfrage ist abgelehnt.").waitFor();
+  await admin.getByRole("heading", { name: REQUEST }).waitFor({ state: "detached" });
+  await fresh.getByText("hat ein Admin die Anfrage abgelehnt").waitFor(SOON);
+  await button(fresh, "Beim ersten Server anfragen").click();
+  await heading(fresh, "Jetzt auf dem ersten Server bestätigen").waitFor();
+
+  await admin.getByRole("heading", { name: REQUEST }).waitFor(SOON);
+  const number = (await fresh.locator(".check-number").textContent()).trim();
+  const input = admin.getByLabel("Zahl, die der neue Server zeigt");
+  await button(admin, "Bestätigen").click();
+  await admin.getByText("Bitte tipp die Zahl ab, die der neue Server zeigt.").waitFor();
+  await input.fill(number === "000 000" ? "000 001" : "000 000");
+  await button(admin, "Bestätigen").click();
+  await admin.getByText("Die Zahl stimmt nicht.").waitFor();
+  // Die Seite lädt alle paar Sekunden neu, das Getippte bleibt trotzdem stehen.
+  await input.fill(number.slice(0, 3));
+  await admin.waitForTimeout(3500);
+  assert.equal(await input.inputValue(), number.slice(0, 3));
+  await input.fill(number.replace(" ", ""));
+  await button(admin, "Bestätigen").click();
+  await fact(admin, "Server 2", "Kopie").getByText("Vollständig").waitFor(SOON);
+  assert.equal(await fact(admin, "Server 1", "Adresse").textContent(), origin(first));
+  assert.equal(await fact(admin, "Server 2", "Adresse").textContent(), origin(second));
+
+  await heading(fresh, "Dieser Server ist jetzt Server 2").waitFor(SOON);
+  await button(fresh, "Zur Anmeldung").click();
+  await signIn(fresh, "Kim");
+  await fresh.getByRole("link", { name: /Stadtfest/ }).waitFor(SOON);
+}, { serve: servePair, viewport: PHONE });
+
+scenario("Eine abgebrochene Anfrage lässt sich nicht mehr bestätigen", async (tools) => {
+  const { first, second } = tools.server;
+  const admin = await tools.open();
+  await setUp(admin, tools.server);
+  await openPage(admin);
+  const fresh = await (await tools.anotherBrowser()).context.newPage();
+  await fresh.goto(second.url);
+  await button(fresh, "Als zweiten Server verwenden").click();
+  await ask(fresh, { first, second });
+  const number = await fresh.locator(".check-number").textContent();
+  await button(fresh, "Abbrechen").click();
+  await heading(fresh, "Als zweiten Server verwenden").waitFor();
+  await button(fresh, "Zurück").click();
+  await heading(fresh, "Server einrichten").waitFor();
+
+  await admin.getByLabel("Zahl, die der neue Server zeigt").fill(number, SOON);
+  await button(admin, "Bestätigen").click();
+  // Die Karte verschwindet mit der Anfrage, der Grund bleibt aber stehen.
+  await admin.getByText("Diese Anfrage gilt nicht mehr.").waitFor();
+  await admin.getByRole("heading", { name: REQUEST }).waitFor({ state: "detached" });
+  await admin.getByText("Es gibt nur diesen einen Server.").waitFor();
+}, { serve: servePair });
+
 scenario("Rollen tauschen", async (tools) => {
   const { page, first, second } = await connected(tools);
   await button(page, "Rollen tauschen").click();
@@ -131,6 +231,7 @@ scenario("Nach einem Backup ohne Server 2 findet ihn die Seite wieder", async (t
   await first.backup();
   await page.getByText("Alles ist auf dem Server").waitFor(SOON);
   await openPage(page);
+  await openConnectForm(page);
   await connect(page, { address: origin(second), code: second.code });
   await fact(page, "Server 2", "Kopie").getByText("Vollständig").waitFor(SOON);
   await first.restore();
