@@ -13,7 +13,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use ep_core::{Id, Object, Permission};
-use ep_share_relay::{FILE, Host, Owner, PAGE, Relay, download, enter_password, show};
+use ep_share_relay::{
+    CHECKSUM, FILE, Host, Owner, PAGE, Relay, checksum, download, enter_password, show,
+};
 use ep_sync::temp_share::PATH;
 use tokio::sync::watch;
 
@@ -69,12 +71,13 @@ impl Host for AppState {
     }
 }
 
-pub fn endpoints() -> [Endpoint; 7] {
+pub fn endpoints() -> [Endpoint; 8] {
     [
         Endpoint::new(Method::GET, PATH, connection::connect),
         Endpoint::new(Method::GET, PAGE, show::<AppState>),
         Endpoint::new(Method::POST, PAGE, enter_password::<AppState>).also_while_standing_in(),
         Endpoint::new(Method::GET, FILE, download::<AppState>),
+        Endpoint::new(Method::GET, CHECKSUM, checksum::<AppState>),
         Endpoint::new(Method::GET, local_address::PATH, local_address::show),
         Endpoint::new(Method::PUT, local_address::PATH, local_address::save),
         Endpoint::new(Method::DELETE, local_address::PATH, local_address::remove),

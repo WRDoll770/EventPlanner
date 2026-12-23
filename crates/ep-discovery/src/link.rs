@@ -79,7 +79,7 @@ pub async fn accept(
     Ok((stream, key))
 }
 
-fn peer_key(shown: Option<&[CertificateDer<'_>]>) -> Option<PublicKey> {
+pub(crate) fn peer_key(shown: Option<&[CertificateDer<'_>]>) -> Option<PublicKey> {
     // Bei Raw Public Keys (RFC 7250) steht hier nur der öffentliche Schlüssel.
     match shown? {
         [key] => PublicKey::from_spki(key),

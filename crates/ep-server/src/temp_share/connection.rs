@@ -165,9 +165,12 @@ impl Connection<'_> {
                 files,
                 password,
                 duration_ms,
+                has_checksums,
             } => {
                 let duration = Duration::from_millis(duration_ms);
-                let result = self.offer(&key, files, password, duration).await?;
+                let result = self
+                    .offer(&key, files, has_checksums, password, duration)
+                    .await?;
                 shared(key.link(), result)
             }
             DeviceMessage::Extend { link, duration_ms } => {
@@ -192,6 +195,7 @@ impl Connection<'_> {
         &self,
         key: &ShareKey,
         mut files: Vec<OfferedFile>,
+        has_checksums: bool,
         password: Option<String>,
         duration: Duration,
     ) -> Result<Result<u64, Refusal>, End> {
@@ -209,7 +213,7 @@ impl Connection<'_> {
         }
         let relay = &self.state.temp_shares.relay;
         let link = key.link();
-        let result = match relay.resume(&self.device, link, &files) {
+        let result = match relay.resume(&self.device, link, &files, has_checksums) {
             Some(result) => result,
             None => {
                 let gate = match password {
@@ -223,7 +227,9 @@ impl Connection<'_> {
                 };
                 let rules = TempShare::new(owner.person, now(), duration, gate.is_some());
                 match rules {
-                    Ok(rules) => relay.insert(&self.device, link, files, gate, rules),
+                    Ok(rules) => {
+                        relay.insert(&self.device, link, files, has_checksums, gate, rules)
+                    }
                     Err(_) => Err(Refusal::NotAllowed),
                 }
             }
