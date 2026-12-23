@@ -7,15 +7,13 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{ClockOffset, Entry, Id, Permission, Refusal};
+use ep_core::{Change, ClockOffset, Connection as Role, Entry, Id, Permission, Refusal};
 use ep_sync::{
-    BadSignature, ClientMessage, DataState, EntryDigest, Fault, Handshake, Hello, Proof, PublicKey,
-    Receipt, RefusalReceipt, Retry, SUPPORTED_VERSIONS, SecretKey, ServerMessage, SignedEntry,
-    Standing, Withheld, limits,
+    BadSignature, ClientMessage, DataState, Distrust, EntryDigest, Fault, Handshake, Hello,
+    KnownServers, Proof, PublicKey, Receipt, RefusalReceipt, Retry, SUPPORTED_VERSIONS, SecretKey,
+    ServerChoice, ServerMessage, SignedEntry, Standing, Withheld, limits,
 };
-use ep_web_store::{
-    Identity, StoreError, SyncError, TrustedServer, WebStore, local_time, random_bytes,
-};
+use ep_web_store::{StoreError, SyncError, WebStore, local_time, random_bytes};
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures_util::{
     FutureExt, StreamExt,
@@ -26,6 +24,7 @@ use leptos::{ev, prelude::*, task::spawn_local};
 use crate::{
     api::{self, ApiError, People},
     browser::sleep,
+    servers,
     session::{Connection, Session},
     socket::{Socket, SocketEvent},
     state::AppState,
@@ -41,6 +40,8 @@ const CHECK_EVERY: Duration = Duration::from_secs(30);
 const FIRST_CHECK: Duration = Duration::from_secs(3);
 /// Kommt so lange nichts Neues, ist das Nachholen fertig.
 const QUIET: Duration = Duration::from_secs(1);
+/// Nach so vielen Änderungen fragt die Seite höchstens in einer Nachricht.
+const ASK_AT_ONCE: usize = 10_000;
 /// So lange wartet die Seite mindestens zwischen zwei Versuchen.
 const MIN_PAUSE: Duration = Duration::from_millis(500);
 
@@ -130,6 +131,17 @@ impl From<BadSignature> for Problem {
     }
 }
 
+impl From<Distrust> for Problem {
+    fn from(distrust: Distrust) -> Self {
+        match distrust {
+            Distrust::OtherServer => Self::OtherServer,
+            Distrust::Outdated => Self::OutdatedServer,
+            Distrust::BadSignature => Self::BadSignature,
+            Distrust::WrongRole => Self::Protocol,
+        }
+    }
+}
+
 impl From<ApiError> for Problem {
     fn from(error: ApiError) -> Self {
         match error {
@@ -168,6 +180,13 @@ impl Problem {
     }
 }
 
+/// Warum eine Verbindung vorbei ist.
+enum End {
+    Problem(Problem),
+    /// Die Seite nimmt ab jetzt den anderen Hauptserver.
+    Switch,
+}
+
 struct Runner {
     state: AppState,
     session: Session,
@@ -180,12 +199,36 @@ struct Runner {
 impl Runner {
     async fn run(mut self) {
         let mut retry = Retry::default();
+        // Lässt sich der Speicher nicht lesen, zeigt das gleich der erste Versuch.
+        let known = self.store.identity().await;
+        let known = known.map(|identity| identity.known).unwrap_or_default();
+        let mut choice = servers::choice(known.list());
+        self.show_servers(&known);
         loop {
-            let problem = self.connect_and_sync(&mut retry).await;
-            self.session.connection.set(problem.connection());
-            self.session.problem.set(problem.text());
+            let problem = match self.connect_and_sync(&mut choice, &mut retry).await {
+                End::Problem(problem) => problem,
+                End::Switch => {
+                    self.disconnected(Connection::Connecting, None);
+                    continue;
+                }
+            };
+            let is_second = choice.current() == Role::Second;
+            if is_second && matches!(problem, Problem::OtherServer) {
+                // Mit Server 1 geht es weiter wie bisher.
+                self.disconnected(Connection::Offline, None);
+            } else {
+                self.disconnected(problem.connection(), problem.text());
+            }
+            servers::ask_other(self.session, &mut choice, false).await;
+            if choice.choose(servers::now()) {
+                retry.reset();
+                continue;
+            }
             let random = random_bytes().map_or(0, u32::from_ne_bytes);
-            let pause = sleep(retry.next_pause(random));
+            let pause = retry.next_pause(random);
+            // Nach der Wartezeit soll der Wechsel nicht noch auf die Pause warten.
+            let until_switch = choice.until_switch(servers::now());
+            let pause = sleep(until_switch.map_or(pause, |time| time.min(pause)));
             if let Either::Right((nudge, _)) = select(Box::pin(pause), self.nudges.next()).await {
                 if nudge.is_none() {
                     return;
@@ -196,21 +239,60 @@ impl Runner {
         }
     }
 
+    fn disconnected(&self, connection: Connection, problem: Option<String>) {
+        self.session.connection.set(connection);
+        self.session.problem.set(problem);
+        self.session.is_provisional.set(false);
+        // Ein einspringender Server kann seine Daten verlieren. Nach dem nächsten
+        // Verbinden sagt er neu, was er hat.
+        self.session.on_second.set(BTreeSet::new());
+    }
+
+    fn show_servers(&self, known: &KnownServers) {
+        let addresses = known.list().map(servers::addresses).unwrap_or_default();
+        let is_pair = addresses.len() > 1;
+        self.session
+            .servers
+            .set(if is_pair { addresses } else { Vec::new() });
+    }
+
     /// Verbindet und gleicht ab. Kehrt erst zurück, wenn die Verbindung vorbei ist.
-    async fn connect_and_sync(&mut self, retry: &mut Retry) -> Problem {
+    async fn connect_and_sync(&mut self, choice: &mut ServerChoice, retry: &mut Retry) -> End {
+        let address = choice.addresses().first().cloned();
+        let address = address.unwrap_or_else(servers::own);
+        servers::use_server(&address);
+        self.session.server.set(address.clone());
+        let tried = servers::now();
         let connection = match self.open().await {
             Ok(connection) => connection,
-            Err(problem) => return problem,
+            Err(problem) => {
+                // Weist Server 2 die Seite ab, kann Server 1 sie trotzdem kennen.
+                let is_second = choice.current() == Role::Second;
+                if is_second || matches!(problem, Problem::Unreachable) {
+                    choice.observe(choice.current(), false, tried);
+                }
+                return End::Problem(problem);
+            }
         };
+        servers::connected(choice, connection.known_servers.list(), &address);
+        self.show_servers(&connection.known_servers);
+        let is_provisional = connection.standing == Standing::Provisional;
+        self.session.is_provisional.set(is_provisional);
         self.session.connection.set(Connection::Online);
         self.session.problem.set(None);
-        let Err(problem) = connection.run(self).await;
+        let session = self.session;
+        let syncing = Box::pin(connection.run(self));
+        let watching = Box::pin(servers::watch(session, choice));
+        let Err(problem) = match select(syncing, watching).await {
+            Either::Left((result, _)) => result,
+            Either::Right(_) => return End::Switch,
+        };
         // Lehnt der Server diesen Browser jedes Mal ab, werden die Pausen trotz
         // gelungener Verbindung länger.
         if matches!(problem, Problem::Unreachable) {
             retry.reset();
         }
-        problem
+        End::Problem(problem)
     }
 
     /// Fragt nach der Anmeldung. Beim WebSocket verrät der Browser nicht, warum
@@ -282,14 +364,7 @@ impl Runner {
         if Some(welcome.account) != self.session.account_id() {
             return Err(Problem::NotSignedIn);
         }
-        self.trust(
-            &identity,
-            TrustedServer {
-                key: welcome.server,
-                term: welcome.term,
-            },
-        )
-        .await?;
+        identity.known.check(&welcome)?;
 
         socket.send(
             &ClientMessage::Proof(Proof {
@@ -297,19 +372,26 @@ impl Runner {
                 last: identity.last.clone(),
                 data_state: identity.data_state,
                 withheld: Some(identity.withheld.iter().copied().collect()),
-                // Bis #83 kennt die Website nur einen Hauptserver.
-                understands_lists: false,
+                understands_lists: true,
             })
             .to_json(),
         );
         let ServerMessage::Ready {
             resumed,
             data_state,
-            ..
+            lists,
+            remembers_refusals,
         } = within(SETUP_TIMEOUT, receive(&mut socket)).await?
         else {
             return Err(Problem::Protocol);
         };
+        let known_servers = identity.known.accept(&welcome, lists)?;
+        if known_servers != identity.known {
+            let store = &self.store;
+            store
+                .save_known_servers(&identity.known, &known_servers)
+                .await?;
+        }
         let id = data_state.map(|state| state.id);
         let mut known = identity.last.as_ref().map_or(0, |last| last.place.number);
         if !resumed {
@@ -326,25 +408,18 @@ impl Runner {
             socket,
             key: identity.key,
             server: welcome.server,
+            standing: welcome.standing,
+            known_servers,
             known,
             to_return: data_state,
+            may_ask: remembers_refusals,
+            asked: HashSet::new(),
             in_flight: HashMap::new(),
             provisional: HashSet::new(),
             has_news: !resumed,
             authors: BTreeSet::new(),
             catch_up: Some(CatchUp::default()),
         })
-    }
-
-    /// Vertraut beim ersten Verbinden dem Schlüssel des Servers und danach nur
-    /// noch diesem.
-    async fn trust(&self, identity: &Identity, current: TrustedServer) -> Result<(), Problem> {
-        match identity.server {
-            Some(known) if known.key != current.key => Err(Problem::OtherServer),
-            Some(known) if known.term > current.term => Err(Problem::OutdatedServer),
-            Some(known) if known == current => Ok(()),
-            _ => Ok(self.store.trust_server(current).await?),
-        }
     }
 }
 
@@ -353,11 +428,18 @@ struct LiveConnection {
     socket: Socket,
     key: SecretKey,
     server: PublicKey,
+    standing: Standing,
+    known_servers: KnownServers,
     /// Nummer des letzten Platzes, den diese Verbindung kennt.
     known: u64,
     /// Steht da, bis der Server alles zurückhat, was er seit dem Einspielen eines
     /// Backups nicht mehr kennt. Fehlt bei älteren Servern.
     to_return: Option<DataState>,
+    /// Beantwortet der Server Fragen nach fremden Änderungen, und steht die Frage
+    /// noch aus?
+    may_ask: bool,
+    /// Fremde unbestätigte Änderungen, nach denen die Seite gefragt hat.
+    asked: HashSet<EntryDigest>,
     /// Gesendet, aber noch ohne Antwort.
     in_flight: HashMap<EntryDigest, Entry>,
     /// Vorläufig bestätigt. Das gilt nur bis zum nächsten Verbinden, weil ein
@@ -496,7 +578,27 @@ impl LiveConnection {
         }
         if !batch.is_empty() {
             self.socket.send(&ClientMessage::Push(batch).to_json());
+        } else if self.may_ask {
+            self.ask_refused(runner).await?;
         }
+        Ok(())
+    }
+
+    /// Fragt einmal je Verbindung, welche fremden Änderungen Server 1 abgelehnt hat.
+    ///
+    /// Sie kamen von Server 2. Sonst erführe das nur ihr eigenes Gerät. Der Server
+    /// antwortet auch später noch, sobald er entschieden hat.
+    async fn ask_refused(&mut self, runner: &Runner) -> Result<(), Problem> {
+        self.may_ask = false;
+        let device = self.key.public().id();
+        let mut entries = runner.store.foreign_unconfirmed(device).await?;
+        // Nach dem Rest fragt die Seite beim nächsten Verbinden.
+        entries.truncate(limits::ASKED);
+        for entries in entries.chunks(ASK_AT_ONCE) {
+            let question = ClientMessage::AskRefused(entries.to_vec());
+            self.socket.send(&question.to_json());
+        }
+        self.asked = entries.into_iter().collect();
         Ok(())
     }
 
@@ -511,7 +613,9 @@ impl LiveConnection {
                 standing: Standing::Final,
                 confirmation,
             };
-            if receipt.verify(self.server).is_err() {
+            let term = receipt.confirmation.place.term;
+            let signer = self.known_servers.signer(term, self.server);
+            if receipt.verify(signer).is_err() {
                 // Die Person hat inzwischen einem anderen Server zugestimmt.
                 foreign.push(receipt.confirmation);
                 continue;
@@ -553,12 +657,21 @@ impl LiveConnection {
     }
 
     async fn confirmed(&mut self, receipts: Vec<Receipt>, runner: &Runner) -> Result<(), Problem> {
+        let own_device = self.key.public().id();
         let mut confirmations = Vec::with_capacity(receipts.len());
+        let mut on_second = Vec::new();
+        let mut foreign = Vec::new();
         for receipt in receipts {
-            receipt.verify(self.server)?;
-            let entry = receipt.confirmation.accepted.original();
-            self.authors.insert(entry.author());
-            let digest = EntryDigest::of(&entry);
+            let term = receipt.confirmation.place.term;
+            receipt.verify(match receipt.standing {
+                // Springt Server 2 nur ein, gibt er weiter, was Server 1 früher
+                // unterschrieben hat.
+                Standing::Final => self.known_servers.signer(term, self.server),
+                Standing::Provisional => self.server,
+            })?;
+            let original = receipt.confirmation.accepted.original();
+            self.authors.insert(original.author());
+            let digest = EntryDigest::of(&original);
             self.in_flight.remove(&digest);
             match receipt.standing {
                 Standing::Final => {
@@ -572,10 +685,27 @@ impl LiveConnection {
                 // Eigenes bleibt im Postausgang, bis Hauptserver 1 zustimmt.
                 Standing::Provisional => {
                     self.provisional.insert(digest);
+                    on_second.push(original.key());
+                    // Welche Entscheidung die erste war, weiß nur Server 1.
+                    if original.timestamp().device() != own_device
+                        && let Entry::Change(content) = original
+                    {
+                        let signature = Some(receipt.confirmation.device_signature);
+                        foreign.push(Change { content, signature });
+                    }
                 }
             }
         }
-        runner.store.confirm(&confirmations).await?;
+        if !confirmations.is_empty() {
+            runner.store.confirm(&confirmations).await?;
+        }
+        if !foreign.is_empty() {
+            runner.store.save_provisional(foreign).await?;
+        }
+        if !on_second.is_empty() {
+            let known = runner.session.on_second;
+            known.update(|known| known.extend(on_second));
+        }
         self.has_news = true;
         if let Some(catch_up) = &mut self.catch_up {
             catch_up.has_moved = true;
@@ -606,17 +736,34 @@ impl LiveConnection {
         runner: &Runner,
     ) -> Result<(), Problem> {
         let mut refused = Vec::new();
+        let mut foreign = HashSet::new();
         for refusal in refusals {
             refusal.verify(self.server)?;
             // Nur was wirklich unterwegs ist, darf den Postausgang verlassen.
-            let entry = self.in_flight.remove(&refusal.entry);
-            let entry = entry.ok_or(Problem::Protocol)?;
+            let Some(entry) = self.in_flight.remove(&refusal.entry) else {
+                if refusal.standing == Standing::Final && self.asked.remove(&refusal.entry) {
+                    foreign.insert(refusal.entry);
+                    continue;
+                }
+                return Err(Problem::Protocol);
+            };
             match refusal.standing {
                 Standing::Final => refused.push((entry, refusal.refusal)),
                 Standing::Provisional => {
                     self.provisional.insert(refusal.entry);
                 }
             }
+        }
+        if !foreign.is_empty() {
+            let device = self.key.public().id();
+            runner
+                .store
+                .remove_refused_foreign(device, &foreign)
+                .await?;
+            self.has_news = true;
+        }
+        if refused.is_empty() {
+            return Ok(());
         }
         self.refuse(&refused, runner).await
     }

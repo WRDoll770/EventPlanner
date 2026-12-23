@@ -239,7 +239,10 @@ fn ServerLine(step: RwSignal<Step>) -> impl IntoView {
     is_desktop_app().then(|| {
         spawn_local(async move {
             let place = desktop_app::overview(0).await.map(|now| now.place);
-            if let Ok(Place::SignedOut { server: address }) = place {
+            if let Ok(Place::SignedOut {
+                server: address, ..
+            }) = place
+            {
                 server.set(address);
             }
         });

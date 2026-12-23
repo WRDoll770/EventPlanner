@@ -13,7 +13,7 @@ use web_sys::{IntersectionObserver, IntersectionObserverEntry};
 use crate::{
     api::{
         ApiError,
-        files::{attachment, attachment_path},
+        files::{attachment, attachment_url},
     },
     browser::{ObjectUrl, blob},
     dialog::DialogFrame,
@@ -302,7 +302,7 @@ fn Download(message: Id, number: usize, name: FileName, is_waiting: Signal<bool>
                     .into_any(),
             )
         } else {
-            let address = attachment_path(message, number);
+            let address = attachment_url(message, number);
             let (label, name) = (label.clone(), name.as_str().to_owned());
             Some(
                 view! {

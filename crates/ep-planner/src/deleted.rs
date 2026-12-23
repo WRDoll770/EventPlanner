@@ -35,14 +35,19 @@ impl DeletedPart {
 
 /// Aktionen, die etwas wiederherstellen. Mit einem Gerätetyp kommen die Geräte
 /// zurück, die beim selben Löschen verschwunden sind, mit einem Ordner sein Inhalt.
+/// Ein Gerät holt seinen Gerätetyp mit zurück, denn ohne ihn wäre es nicht zu sehen.
 pub fn restore(history: &History, object: ObjectRef) -> Vec<(ObjectRef, Action)> {
-    let deletion = history
-        .object_state(object)
-        .and_then(|state| state.deleted_by.map(together));
-    let Some(deletion) = deletion else {
+    let Some(state) = history.object_state(object) else {
+        return Vec::new();
+    };
+    let Some(deletion) = state.deleted_by.map(together) else {
         return Vec::new();
     };
     let mut actions = history.restore_with_contents(object);
+    if let Some(kind) = fixture_type(object, &state) {
+        let with_kind = restore(history, kind);
+        actions.extend(with_kind.into_iter().filter(|(one, _)| *one != object));
+    }
     let states = history.state();
     let fixtures = states.iter().filter(|(one, state)| {
         fixture_type(**one, state) == Some(object)
