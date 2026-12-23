@@ -30,7 +30,7 @@ pub enum Permission {
     DesktopApp,
     /// Browser bieten sie nur über HTTPS oder auf dem eigenen Rechner an.
     NeedsHttps,
-    /// Zum Beispiel auf dem iPhone, solange die Seite nicht auf dem
+    /// Zum Beispiel auf iPhone und iPad, solange die Seite nicht auf dem
     /// Home-Bildschirm liegt.
     Unsupported,
     NotAsked,
@@ -64,7 +64,7 @@ impl Permission {
     }
 }
 
-fn has(object: &JsValue, name: &str) -> bool {
+pub fn has(object: &JsValue, name: &str) -> bool {
     Reflect::get(object, &name.into()).is_ok_and(|value| !value.is_undefined())
 }
 
@@ -116,7 +116,7 @@ fn show_in_app(notification: Notification) {
     });
 }
 
-async fn service_worker() -> Option<ServiceWorkerRegistration> {
+pub async fn service_worker() -> Option<ServiceWorkerRegistration> {
     let navigator = window().navigator();
     if !has(&navigator, "serviceWorker") {
         return None;
