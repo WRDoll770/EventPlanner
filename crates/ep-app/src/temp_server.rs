@@ -1,0 +1,748 @@
+//! Arbeiten ohne Hauptserver: Der festgelegte PC springt ein, alle anderen Apps
+//! suchen ihn im lokalen Netz und gleichen über ihn ab.
+//!
+//! Der Abgleich mit dem Hauptserver läuft daneben unverändert weiter. Er versucht es
+//! immer wieder und schickt nach der Rückkehr alles Eigene selbst. Siehe
+//! `docs/TEMPORAERER-SERVER.md`.
+
+use std::{
+    fs,
+    net::{Ipv4Addr, SocketAddr},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use ep_core::{
+    AccountName, Contact, Id, JoinState, SwitchTimes, WallTime, temporary_server_should_run,
+};
+use ep_discovery::{Host, Identity, JoinDesk, JoinFailed, JoiningDevice, PcStream, join};
+use ep_store::Store;
+use ep_sync::{
+    PublicKey, SecretKey, SignedPass,
+    client::{
+        Link, Problem, Status,
+        lan::{Lan, LanStatus},
+    },
+};
+use serde::{Deserialize, Serialize};
+use tokio::{
+    sync::{Notify, mpsc, watch},
+    task::{JoinHandle, JoinSet, spawn_blocking},
+    time::{Instant, sleep, timeout},
+};
+
+use crate::{AppError, LocalNetwork, saved::write_private, workspace::local_time};
+
+/// Pausen zwischen zwei Suchen. Sie werden länger, weil jemand auch tagelang allein
+/// ohne Netz arbeiten kann.
+const FIRST_PAUSE: Duration = Duration::from_secs(2);
+const LONGEST_PAUSE: Duration = Duration::from_secs(30);
+/// So lange wartet die App, wenn sie nicht einspringen oder suchen kann.
+const NEXT_TRY: Duration = Duration::from_secs(30);
+
+/// Was eine App gerade am temporären Server tut.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum TempServerStatus {
+    /// Der Hauptserver ist da oder noch nicht lange genug weg, oder dieses Gerät
+    /// kennt keinen festgelegten PC.
+    #[default]
+    Unused,
+    /// Dieser PC ist eingesprungen.
+    Hosting,
+    /// Es geht gerade nicht, etwa weil dieser PC nicht einspringen kann. Die App
+    /// versucht es wieder.
+    Failed(String),
+    Searching,
+    /// Die Anfrage liegt beim lokalen Admin.
+    Waiting,
+    Connected,
+    /// Der PC lässt dieses Gerät nicht herein. Von selbst fragt es nicht noch
+    /// einmal.
+    Refused(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TempServerOverview {
+    pub status: TempServerStatus,
+    /// Über wen der lokale Admin an diesem PC entscheidet oder entschieden hat.
+    pub devices: Vec<JoiningDevice>,
+}
+
+pub struct Setup {
+    pub store: Store,
+    pub key: SecretKey,
+    pub account: Id,
+    /// Der Abgleich mit dem Hauptserver.
+    pub main_server: watch::Receiver<Status>,
+    pub network: Arc<dyn LocalNetwork>,
+    pub times: SwitchTimes,
+    /// Hier merkt sich der PC die Entscheidungen des lokalen Admins.
+    pub file: PathBuf,
+    /// Meldet jede Änderung, mit `true` auch neue Daten im Speicher.
+    pub on_change: Box<dyn Fn(bool) + Send + Sync>,
+}
+
+/// Läuft im Hintergrund, bis dieser Wert verschwindet.
+pub struct TempServer {
+    desk: Arc<Desk>,
+    status: watch::Receiver<TempServerStatus>,
+    ask: Arc<Notify>,
+    task: JoinHandle<()>,
+}
+
+impl TempServer {
+    pub fn start(setup: Setup) -> Self {
+        let desk = Arc::new(Desk::load(setup.file));
+        let ask = Arc::new(Notify::new());
+        let (sender, status) = watch::channel(TempServerStatus::default());
+        let runner = Runner {
+            store: setup.store,
+            key: setup.key,
+            account: setup.account,
+            main_server: setup.main_server,
+            network: setup.network,
+            times: setup.times,
+            desk: Arc::clone(&desk),
+            status: sender,
+            ask: Arc::clone(&ask),
+            on_change: setup.on_change,
+        };
+        Self {
+            desk,
+            status,
+            ask,
+            task: tokio::spawn(async move {
+                tokio::join!(runner.run(), runner.keep_decisions());
+            }),
+        }
+    }
+
+    pub fn overview(&self) -> TempServerOverview {
+        TempServerOverview {
+            status: self.status.borrow().clone(),
+            devices: self.desk.list.devices(),
+        }
+    }
+
+    pub fn accept(&self, device: Id) -> Result<(), AppError> {
+        self.desk.list.accept(device)?;
+        self.desk.save()
+    }
+
+    pub fn reject(&self, device: Id) -> Result<(), AppError> {
+        self.desk.list.reject(device)?;
+        self.desk.save()
+    }
+
+    pub fn block(&self, device: Id) -> Result<(), AppError> {
+        self.desk.list.block(device);
+        self.desk.save()
+    }
+
+    pub fn unblock(&self, device: Id) -> Result<(), AppError> {
+        self.desk.list.unblock(device)?;
+        self.desk.save()
+    }
+
+    pub fn kick_all(&self) -> Result<(), AppError> {
+        self.desk.list.kick_all();
+        self.desk.save()
+    }
+
+    /// Fragt den PC noch einmal.
+    pub fn ask(&self) {
+        self.ask.notify_one();
+    }
+}
+
+impl Drop for TempServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Die Liste der Geräte und die Datei, in der sie einen Neustart übersteht.
+struct Desk {
+    list: JoinDesk,
+    /// Nur einer schreibt, sonst gewänne vielleicht der ältere Stand.
+    file: Mutex<PathBuf>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedDevice {
+    device: String,
+    account: String,
+    name: String,
+    #[serde(with = "StateNames")]
+    state: JoinState,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", remote = "JoinState")]
+enum StateNames {
+    Requested,
+    Accepted,
+    Rejected,
+    Blocked,
+}
+
+impl SavedDevice {
+    fn read(&self) -> Option<JoiningDevice> {
+        Some(JoiningDevice {
+            device: self.device.parse().ok()?,
+            account: self.account.parse().ok()?,
+            name: AccountName::new(&self.name).ok()?,
+            state: self.state,
+        })
+    }
+}
+
+impl Desk {
+    /// Fehlt die Datei oder ist sie unlesbar, müssen alle neu anfragen.
+    fn load(file: PathBuf) -> Self {
+        let saved: Vec<SavedDevice> = fs::read_to_string(&file)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        Self {
+            list: JoinDesk::restore(saved.iter().filter_map(SavedDevice::read)),
+            file: Mutex::new(file),
+        }
+    }
+
+    fn save(&self) -> Result<(), AppError> {
+        let file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        let devices: Vec<_> = self
+            .list
+            .devices()
+            .into_iter()
+            .map(|known| SavedDevice {
+                device: known.device.to_string(),
+                account: known.account.to_string(),
+                name: known.name.as_str().to_owned(),
+                state: known.state,
+            })
+            .collect();
+        let text = serde_json::to_string(&devices).expect("nur Texte, das geht immer");
+        write_private(&file, &text)
+    }
+}
+
+/// Wie lange der Hauptserver schon da oder weg ist.
+struct MainServer {
+    status: watch::Receiver<Status>,
+    times: SwitchTimes,
+    is_reachable: bool,
+    since: Instant,
+}
+
+impl MainServer {
+    /// Bis zum ersten Kontakt gilt er als nicht erreichbar.
+    fn new(status: watch::Receiver<Status>, times: SwitchTimes) -> Self {
+        Self {
+            status,
+            times,
+            is_reachable: false,
+            since: Instant::now(),
+        }
+    }
+
+    /// Wartet, bis der temporäre Server laufen soll, oder mit `running`, bis er
+    /// nicht mehr laufen soll. Abbrechen und neu aufrufen ist jederzeit möglich.
+    async fn until_switch(&mut self, running: bool) {
+        loop {
+            self.update();
+            let time = self.since.elapsed();
+            let contact = if self.is_reachable {
+                Contact::ReachableFor(time)
+            } else {
+                Contact::UnreachableFor(time)
+            };
+            if temporary_server_should_run(running, contact, None, self.times) != running {
+                return;
+            }
+            let needed = if running {
+                self.times.back
+            } else {
+                self.times.to_temporary
+            };
+            let is_counting = self.is_reachable == running;
+            tokio::select! {
+                () = news(&mut self.status) => {}
+                () = sleep(needed.saturating_sub(time)), if is_counting => {}
+            }
+        }
+    }
+
+    /// Wartet, bis der Hauptserver erreichbar ist, und sei es nur kurz.
+    ///
+    /// Dabei kann ein neuer Ausweis gekommen sein. Danach zählt die Zeit bis zum
+    /// Einspringen von vorn.
+    async fn until_contact(&mut self) {
+        loop {
+            self.update();
+            if self.is_reachable {
+                return;
+            }
+            news(&mut self.status).await;
+        }
+    }
+
+    fn update(&mut self) {
+        let is_reachable = match &self.status.borrow_and_update().link {
+            // Ob der Versuch klappt, zeigt sich erst danach.
+            Link::Connecting => return,
+            Link::Online => true,
+            // Wer eine Antwort bekommt, und sei es eine Ablehnung, hat keinen
+            // Ausfall. Sonst käme ein gesperrtes Konto über den PC weiter.
+            Link::Offline(problem) | Link::Stopped(problem) => {
+                !matches!(**problem, Problem::Unreachable(_) | Problem::Lost)
+            }
+        };
+        if is_reachable != self.is_reachable {
+            self.is_reachable = is_reachable;
+            self.since = Instant::now();
+        }
+    }
+}
+
+/// Wartet auf einen neuen Wert. Gibt es keinen Sender mehr, kommt auch keiner.
+async fn news<T>(receiver: &mut watch::Receiver<T>) {
+    if receiver.changed().await.is_err() {
+        std::future::pending().await
+    }
+}
+
+/// Welche Aufgabe dieses Gerät ohne Hauptserver hat.
+enum Role {
+    /// Es ist der festgelegte PC. So lange gilt sein Ausweis noch.
+    Pc(Lan, Duration),
+    /// Es arbeitet über den PC.
+    Guest(Lan, SignedPass),
+}
+
+/// Wie ein Versuch ausging, den PC zu erreichen.
+enum Reached {
+    Connected(Box<PcStream>),
+    Refused(String),
+    Nobody,
+}
+
+struct Runner {
+    store: Store,
+    key: SecretKey,
+    account: Id,
+    main_server: watch::Receiver<Status>,
+    network: Arc<dyn LocalNetwork>,
+    times: SwitchTimes,
+    desk: Arc<Desk>,
+    status: watch::Sender<TempServerStatus>,
+    ask: Arc<Notify>,
+    on_change: Box<dyn Fn(bool) + Send + Sync>,
+}
+
+impl Runner {
+    async fn run(&self) {
+        let mut main = MainServer::new(self.main_server.clone(), self.times);
+        loop {
+            main.until_switch(false).await;
+            // Den Ausweis erst jetzt lesen, dann ist es der neueste.
+            match self.role().await {
+                Ok(Some((server, Role::Pc(lan, valid_for)))) => {
+                    let hosting = timeout(valid_for, self.host(lan, server));
+                    let failure = tokio::select! {
+                        ended = hosting => ended.ok(),
+                        () = main.until_switch(true) => None,
+                    };
+                    if let Some(reason) = failure {
+                        self.set(TempServerStatus::Failed(reason));
+                        pause(&mut main).await;
+                    }
+                }
+                Ok(Some((server, Role::Guest(lan, pass)))) => {
+                    self.visit(&lan, &pass, server, &mut main).await;
+                }
+                // Ohne gültigen Ausweis bleibt nur das Arbeiten allein.
+                Ok(None) => pause(&mut main).await,
+                Err(error) => {
+                    self.set(TempServerStatus::Failed(error.to_string()));
+                    pause(&mut main).await;
+                }
+            }
+            self.set(TempServerStatus::Unused);
+        }
+    }
+
+    /// Hält fest, wer angefragt hat und wer hereindarf.
+    async fn keep_decisions(&self) {
+        let mut changes = self.desk.list.changes();
+        while changes.next().await {
+            // Klappt es hier nicht, fragt ein Gerät nach einem Neustart neu. Bei
+            // Entscheidungen des lokalen Admins erfährt er selbst von dem Fehler.
+            let _ = self.desk.save();
+            (self.on_change)(false);
+        }
+    }
+
+    async fn role(&self) -> Result<Option<(PublicKey, Role)>, AppError> {
+        let server = self.store.main_server().await?;
+        let server = server.and_then(|main| PublicKey::from_bytes(&main.public_key));
+        let signed = self.store.device_pass().await?;
+        let (Some(server), Some((content, signature))) = (server, signed) else {
+            return Ok(None);
+        };
+        let signed = SignedPass { content, signature };
+        let (now, own) = (self.now(), self.key.public().into());
+        let pass = signed.open(server).ok().filter(|pass| {
+            // Nach einem Wechsel des Kontos kann noch der alte da sein.
+            pass.account == self.account && pass.check_holder(own, now).is_ok()
+        });
+        let Some((pass, pc)) = pass.and_then(|pass| {
+            let pc = pass.temp_server.clone()?;
+            Some((pass, pc))
+        }) else {
+            return Ok(None);
+        };
+        let lan = Lan {
+            store: self.store.clone(),
+            key: self.key.clone(),
+            pc,
+        };
+        let role = if pass.check_temp_server(own, now).is_ok() {
+            let end = pass.valid_until.as_unix_millis();
+            let left = end.saturating_sub(now.as_unix_millis());
+            Role::Pc(lan, Duration::from_millis(left))
+        } else {
+            Role::Guest(lan, signed)
+        };
+        Ok(Some((server, role)))
+    }
+
+    /// Springt als temporärer Server ein. Endet nur mit einem Grund, warum es nicht
+    /// geht.
+    async fn host(&self, lan: Lan, server: PublicKey) -> String {
+        let identity = match Identity::from_secret_key(&self.key) {
+            Ok(identity) => identity,
+            Err(error) => return error.to_string(),
+        };
+        let everywhere = (Ipv4Addr::UNSPECIFIED, 0).into();
+        let host = Host::bind(everywhere, &identity, server, self.desk.list.clone()).await;
+        let bound = host.and_then(|host| Ok((host.local_addr()?.port(), host)));
+        let (port, host) = match bound {
+            Ok(bound) => bound,
+            Err(error) => return format!("Der temporäre Server startet nicht: {error}"),
+        };
+        let network = Arc::clone(&self.network);
+        let announced = spawn_blocking(move || network.announce(identity.id(), port).map(Quietly));
+        let _announced = match announced.await {
+            Ok(Ok(announced)) => announced,
+            Ok(Err(error)) => return error.to_string(),
+            Err(error) => return error.to_string(),
+        };
+
+        let (sender, mut guests) = mpsc::channel(8);
+        let revision = Arc::new(watch::Sender::new(0));
+        let mut changes = revision.subscribe();
+        // Endet diese Funktion, enden damit auch alle Verbindungen.
+        let mut running = JoinSet::new();
+        let main_server = self.main_server.clone();
+        running.spawn(host.run(move || corrected_time(&main_server), sender));
+        self.set(TempServerStatus::Hosting);
+        loop {
+            tokio::select! {
+                guest = guests.recv() => {
+                    let Some(guest) = guest else {
+                        return "Der temporäre Server hat sich unerwartet beendet".to_owned();
+                    };
+                    let (lan, revision) = (lan.clone(), Arc::clone(&revision));
+                    running.spawn(async move {
+                        // Warum eine Verbindung endet, ist egal. Das Gerät kommt wieder.
+                        let _ = lan.serve(guest.stream, &guest.pass, &revision).await;
+                    });
+                }
+                () = news(&mut changes) => (self.on_change)(true),
+                Some(_) = running.join_next() => {}
+            }
+        }
+    }
+
+    /// Sucht den PC und arbeitet über ihn. Endet, wenn dieses Gerät den Hauptserver
+    /// erreicht und nicht gerade mit dem PC verbunden ist.
+    async fn visit(&self, lan: &Lan, pass: &SignedPass, server: PublicKey, main: &mut MainServer) {
+        // Einmal fragt die App von selbst. Danach nur noch, wenn die Person es will.
+        let ask = AtomicBool::new(true);
+        let mut last = None;
+        let mut pause = FIRST_PAUSE;
+        loop {
+            self.set(TempServerStatus::Searching);
+            let reached = tokio::select! {
+                reached = self.reach(lan, pass, server, &ask, &mut last) => reached,
+                () = main.until_contact() => return,
+            };
+            match reached {
+                Reached::Connected(stream) => {
+                    self.set(TempServerStatus::Connected);
+                    // Bleibt auch, wenn dieses Gerät den Hauptserver wieder erreicht.
+                    // Der PC beendet die Verbindung, sobald er ihn selbst erreicht.
+                    self.follow(lan, stream).await;
+                    pause = FIRST_PAUSE;
+                }
+                Reached::Refused(reason) => {
+                    self.set(TempServerStatus::Refused(reason));
+                    tokio::select! {
+                        () = self.ask.notified() => ask.store(true, Ordering::Relaxed),
+                        () = main.until_contact() => return,
+                    }
+                }
+                Reached::Nobody => {
+                    tokio::select! {
+                        () = sleep(pause) => {}
+                        () = self.ask.notified() => ask.store(true, Ordering::Relaxed),
+                        () = main.until_contact() => return,
+                    }
+                    pause = (pause * 2).min(LONGEST_PAUSE);
+                }
+            }
+        }
+    }
+
+    /// `last` ist die Adresse, unter der der PC zuletzt seinen Schlüssel bewiesen hat.
+    async fn reach(
+        &self,
+        lan: &Lan,
+        pass: &SignedPass,
+        server: PublicKey,
+        ask: &AtomicBool,
+        last: &mut Option<SocketAddr>,
+    ) -> Reached {
+        if let Some(address) = *last {
+            match self.join(address, pass, server, ask).await {
+                Reached::Nobody => *last = None,
+                reached => return reached,
+            }
+        }
+        let network = Arc::clone(&self.network);
+        let Some(pc) = PublicKey::from_bytes(&lan.pc.key.0) else {
+            return Reached::Nobody;
+        };
+        let found = spawn_blocking(move || network.find(pc.id())).await;
+        // Ohne Netz geht auch die Suche nicht. Dann hilft nur ein neuer Versuch.
+        let found = found.ok().and_then(Result::ok).unwrap_or_default();
+        for address in found {
+            match self.join(address, pass, server, ask).await {
+                // Dort antwortet niemand oder jemand mit falschem Schlüssel.
+                Reached::Nobody => {}
+                reached => {
+                    *last = Some(address);
+                    return reached;
+                }
+            }
+        }
+        Reached::Nobody
+    }
+
+    async fn join(
+        &self,
+        address: SocketAddr,
+        pass: &SignedPass,
+        server: PublicKey,
+        ask: &AtomicBool,
+    ) -> Reached {
+        let waiting = || {
+            // Der PC merkt sich die Anfrage. Noch eine nach einer Ablehnung wäre
+            // lästig.
+            ask.store(false, Ordering::Relaxed);
+            self.set(TempServerStatus::Waiting);
+        };
+        let wants_in = ask.load(Ordering::Relaxed);
+        let joined = join(
+            address,
+            &self.key,
+            pass,
+            server,
+            self.now(),
+            wants_in,
+            waiting,
+        );
+        match joined.await {
+            Ok(stream) => {
+                ask.store(false, Ordering::Relaxed);
+                Reached::Connected(Box::new(stream))
+            }
+            Err(JoinFailed::Connect(_)) => Reached::Nobody,
+            Err(JoinFailed::Lost(_)) => {
+                self.set(TempServerStatus::Searching);
+                Reached::Nobody
+            }
+            Err(error) => {
+                ask.store(false, Ordering::Relaxed);
+                Reached::Refused(format!("{error}."))
+            }
+        }
+    }
+
+    async fn follow(&self, lan: &Lan, stream: Box<PcStream>) {
+        let status = watch::Sender::new(LanStatus::default());
+        let mut changes = status.subscribe();
+        let mut revision = 0;
+        let mut following = std::pin::pin!(lan.follow(stream, self.account, &status));
+        loop {
+            tokio::select! {
+                _ = &mut following => return,
+                () = news(&mut changes) => {
+                    let new = changes.borrow_and_update().revision;
+                    if new != revision {
+                        revision = new;
+                        (self.on_change)(true);
+                    }
+                }
+            }
+        }
+    }
+
+    fn now(&self) -> WallTime {
+        corrected_time(&self.main_server)
+    }
+
+    fn set(&self, status: TempServerStatus) {
+        let is_new = self.status.send_if_modified(|current| {
+            let is_new = *current != status;
+            *current = status;
+            is_new
+        });
+        if is_new {
+            (self.on_change)(false);
+        }
+    }
+}
+
+/// Möglichst nach der Uhr des Hauptservers, so wie bei neuen Änderungen.
+fn corrected_time(main_server: &watch::Receiver<Status>) -> WallTime {
+    main_server.borrow().correct(local_time())
+}
+
+/// Wartet kurz, oder bis der Hauptserver wieder da ist.
+async fn pause(main: &mut MainServer) {
+    tokio::select! {
+        () = sleep(NEXT_TRY) => {}
+        () = main.until_contact() => {}
+    }
+}
+
+/// Das Abmelden im Netz wartet auf eine Antwort. Das darf hier nichts aufhalten.
+struct Quietly(Box<dyn Send>);
+
+impl Drop for Quietly {
+    fn drop(&mut self) {
+        let announced = std::mem::replace(&mut self.0, Box::new(()));
+        std::thread::spawn(move || drop(announced));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ep_sync::Fault;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    fn status(link: Link) -> Status {
+        Status {
+            link,
+            clock: None,
+            revision: 0,
+        }
+    }
+
+    fn lost() -> Link {
+        Link::Offline(Arc::new(Problem::Lost))
+    }
+
+    /// Ändert sich nichts, vergeht hier keine echte Zeit.
+    async fn switches_within(main: &mut MainServer, running: bool, time: Duration) -> bool {
+        timeout(time, main.until_switch(running)).await.is_ok()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pc_takes_over_after_30_seconds_without_the_main_server() {
+        let (sender, receiver) = watch::channel(status(Link::Connecting));
+        let mut main = MainServer::new(receiver, SwitchTimes::default());
+        assert!(!switches_within(&mut main, false, 29 * SECOND).await);
+        // Weitere Versuche ändern nichts daran, dass er weg ist.
+        for link in [lost(), Link::Connecting, lost()] {
+            sender.send_replace(status(link));
+        }
+        assert!(switches_within(&mut main, false, 2 * SECOND).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn short_interruptions_change_nothing() {
+        let (sender, receiver) = watch::channel(status(Link::Online));
+        let mut main = MainServer::new(receiver, SwitchTimes::default());
+        for _ in 0..10 {
+            assert!(!switches_within(&mut main, false, 100 * SECOND).await);
+            sender.send_replace(status(lost()));
+            assert!(!switches_within(&mut main, false, 29 * SECOND).await);
+            sender.send_replace(status(Link::Connecting));
+            sender.send_replace(status(Link::Online));
+        }
+        // Zurück geht es erst nach 60 Sekunden am Stück.
+        for _ in 0..3 {
+            assert!(!switches_within(&mut main, true, 59 * SECOND).await);
+            sender.send_replace(status(lost()));
+            assert!(!switches_within(&mut main, true, 100 * SECOND).await);
+            sender.send_replace(status(Link::Online));
+        }
+        assert!(switches_within(&mut main, true, 61 * SECOND).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn server_that_refuses_this_device_is_not_gone() {
+        let problems = [
+            Problem::NotSignedIn,
+            Problem::OtherServer,
+            Problem::Fault(Fault::Internal),
+        ];
+        for problem in problems {
+            let (sender, receiver) = watch::channel(status(Link::Connecting));
+            let mut main = MainServer::new(receiver, SwitchTimes::default());
+            sender.send_replace(status(Link::Stopped(Arc::new(problem))));
+            // Danach meldet sich der Abgleich nicht mehr.
+            drop(sender);
+            assert!(!switches_within(&mut main, false, 1_000 * SECOND).await);
+            assert!(switches_within(&mut main, true, 61 * SECOND).await);
+        }
+    }
+
+    #[test]
+    fn decisions_survive_a_restart_and_damage_only_asks_again() {
+        let folder = TempDir::new().unwrap();
+        let file = folder.path().join("geraete.json");
+        let devices = [
+            (1, JoinState::Requested),
+            (2, JoinState::Accepted),
+            (3, JoinState::Rejected),
+            (4, JoinState::Blocked),
+        ]
+        .map(|(number, state)| JoiningDevice {
+            device: Id::from_u128(number),
+            account: Id::from_u128(9),
+            name: AccountName::new("Alex").unwrap(),
+            state,
+        });
+        let desk = Desk {
+            list: JoinDesk::restore(devices.clone()),
+            file: Mutex::new(file.clone()),
+        };
+        desk.save().unwrap();
+        assert_eq!(Desk::load(file.clone()).list.devices(), devices);
+        fs::write(&file, "[{").unwrap();
+        assert_eq!(Desk::load(file).list.devices(), []);
+    }
+}

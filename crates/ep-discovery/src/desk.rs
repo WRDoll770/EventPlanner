@@ -43,6 +43,42 @@ impl JoinDesk {
         Self::default()
     }
 
+    /// Stellt die Liste nach einem Neustart wieder her, siehe [`JoinDesk::devices`].
+    ///
+    /// Wer angenommen war, bleibt es. Die alten Token gelten trotzdem nicht mehr.
+    pub fn restore(devices: impl IntoIterator<Item = JoiningDevice>) -> Self {
+        let mut list = List::default();
+        for JoiningDevice {
+            device,
+            account,
+            name,
+            state,
+        } in devices
+        {
+            let registry = &mut list.registry;
+            // Bei einer frischen Liste scheitert keiner dieser Schritte.
+            let restored = match state {
+                JoinState::Requested => registry.request(device).map(drop),
+                JoinState::Accepted => registry
+                    .request(device)
+                    .and_then(|_| registry.accept(device, new_secret()).map(drop)),
+                JoinState::Rejected => registry
+                    .request(device)
+                    .and_then(|_| registry.reject(device)),
+                JoinState::Blocked => {
+                    registry.block(device);
+                    Ok(())
+                }
+            };
+            if restored.is_ok() {
+                list.owners.insert(device, Owner { account, name });
+            }
+        }
+        Self {
+            list: Arc::new(watch::Sender::new(list)),
+        }
+    }
+
     pub fn devices(&self) -> Vec<JoiningDevice> {
         let list = self.list.borrow();
         list.owners
@@ -64,12 +100,7 @@ impl JoinDesk {
     }
 
     pub fn accept(&self, device: Id) -> Result<(), JoinError> {
-        // Ohne sicheren Zufall darf niemand hereinkommen.
-        let mut secret = [0; 16];
-        SystemRandom::new()
-            .fill(&mut secret)
-            .expect("das Betriebssystem liefert keinen Zufall");
-        self.change(|registry| registry.accept(device, u128::from_ne_bytes(secret)))?;
+        self.change(|registry| registry.accept(device, new_secret()))?;
         Ok(())
     }
 
@@ -118,6 +149,15 @@ impl JoinDesk {
             list: self.list.subscribe(),
         }
     }
+}
+
+fn new_secret() -> u128 {
+    let mut secret = [0; 16];
+    // Ohne sicheren Zufall darf niemand hereinkommen.
+    SystemRandom::new()
+        .fill(&mut secret)
+        .expect("das Betriebssystem liefert keinen Zufall");
+    u128::from_ne_bytes(secret)
 }
 
 /// Wartet auf Änderungen an der Liste.
@@ -181,5 +221,35 @@ impl Seat {
             .list
             .wait_for(|list| !list.registry.allows_data(device, &token))
             .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restored_list_keeps_every_decision_but_no_token() {
+        let id = Id::from_u128;
+        let known = |number, state| JoiningDevice {
+            device: id(number),
+            account: id(number + 10),
+            name: AccountName::new("Alex").unwrap(),
+            state,
+        };
+        let devices = vec![
+            known(1, JoinState::Requested),
+            known(2, JoinState::Accepted),
+            known(3, JoinState::Rejected),
+            known(4, JoinState::Blocked),
+        ];
+        let first = JoinDesk::restore(devices.clone());
+        let second = JoinDesk::restore(first.devices());
+        assert_eq!(second.devices(), devices);
+
+        let token = |desk: &JoinDesk| desk.list.borrow().registry.token(id(2)).unwrap();
+        let old = token(&first);
+        assert_ne!(old, token(&second));
+        assert!(!second.list.borrow().registry.allows_data(id(2), &old));
     }
 }

@@ -1,6 +1,6 @@
 use std::{error::Error, fmt, io};
 
-use ep_core::{Denied, Permission, TimestampsExhausted};
+use ep_core::{Denied, JoinError, Permission, TimestampsExhausted};
 use ep_store::StoreError;
 use ep_sync::client::{BadAddress, ShareError, StartError};
 
@@ -35,6 +35,8 @@ pub enum AppError {
     BrowserTimeout,
     /// Der Server nimmt den Einmalcode aus dem Browser nicht an.
     BrowserLoginFailed,
+    /// Diese Entscheidung über ein Gerät am temporären Server geht gerade nicht.
+    Join(JoinError),
 }
 
 impl fmt::Display for AppError {
@@ -71,6 +73,7 @@ impl fmt::Display for AppError {
                 write!(f, "{}.", Denied::MissingPermission(*permission))
             }
             Self::Share(error) => write!(f, "{error}."),
+            Self::Join(error) => write!(f, "{error}."),
             Self::Browser(error) => {
                 write!(f, "Die Anmeldung im Browser geht hier nicht: {error}")
             }
@@ -94,6 +97,7 @@ impl Error for AppError {
             Self::Address(error) => Some(error),
             Self::Http(error) => Some(error),
             Self::Share(error) => Some(error),
+            Self::Join(error) => Some(error),
             Self::InvalidRequest
             | Self::OtherAccount
             | Self::ServerFailed
@@ -148,5 +152,11 @@ impl From<getrandom::Error> for AppError {
 impl From<TimestampsExhausted> for AppError {
     fn from(error: TimestampsExhausted) -> Self {
         Self::Clock(error)
+    }
+}
+
+impl From<JoinError> for AppError {
+    fn from(error: JoinError) -> Self {
+        Self::Join(error)
     }
 }
