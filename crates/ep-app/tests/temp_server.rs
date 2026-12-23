@@ -169,11 +169,20 @@ impl App {
     }
 
     async fn name_project(&self, project: Id, name: &str) {
-        let action = Action::Set {
-            field: Field::new("name"),
-            value: Value::Text(name.to_owned()),
-        };
-        let actions = [(Project::object(project), action)];
+        self.name_projects([(project, name.to_owned())]).await;
+    }
+
+    /// Speichert alle Namen auf einmal.
+    async fn name_projects(&self, projects: impl IntoIterator<Item = (Id, String)>) {
+        let projects = projects.into_iter();
+        let actions = projects.map(|(project, name)| {
+            let action = Action::Set {
+                field: Field::new("name"),
+                value: Value::Text(name),
+            };
+            (Project::object(project), action)
+        });
+        let actions: Vec<_> = actions.collect();
         loop {
             let request = WriteRequest::new(&self.state().await, &actions);
             let answer = self.backend.write(self.account, request).await.unwrap();
