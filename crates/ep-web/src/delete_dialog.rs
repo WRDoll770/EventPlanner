@@ -1,6 +1,6 @@
 use ep_core::{
-    Action, ChatMessage, FileNode, GdtfFile, History, NodeKind, ObjectRef, Project, ProjectFiles,
-    StockItem, StockUnit, Task, WikiPage,
+    Action, ChatMessage, FileNode, GdtfFile, History, NodeKind, ObjectRef, Plugin, Project,
+    ProjectFiles, StockItem, StockUnit, Task, WikiPage,
 };
 use leptos::{prelude::*, task::spawn_local};
 
@@ -27,6 +27,7 @@ impl Deletion {
             Self::Task(project, task) => Task::object(*project, task.id),
             Self::WikiPage(page) => WikiPage::object(page.id),
             Self::Gdtf(file) => GdtfFile::object(file.content),
+            Self::Plugin(plugin, _) | Self::PluginVersion(plugin, _) => Plugin::object(plugin.id),
             Self::Message(message) => ChatMessage::object(message.id),
             Self::File { node, .. } => node.object,
         }
@@ -48,6 +49,7 @@ impl Deletion {
                 let ObjectRef { project, object } = node.object;
                 ProjectFiles::from_history(history, project).delete(object)
             }
+            Self::PluginVersion(_, version) => on(self.object(), vec![version.delete()]),
             _ => on(self.object(), vec![Action::Delete]),
         }
     }
@@ -64,6 +66,12 @@ impl Deletion {
             Self::WikiPage(page) => WikiPage::find(history, page.id).map(Self::WikiPage),
             // Auch diese Dateien ändern sich nie.
             Self::Gdtf(file) => GdtfFile::find(history, file.id).map(|_| self.clone()),
+            Self::Plugin(plugin, versions) => {
+                Plugin::find(history, plugin.id).map(|now| Self::Plugin(now, *versions))
+            }
+            Self::PluginVersion(plugin, version) => {
+                version.exists(history, plugin.id).then(|| self.clone())
+            }
             // Nachrichten ändern sich nie, nur der Server berichtigt manchmal die Zeit.
             Self::Message(message) => ChatMessage::find(history, message.id).map(|_| self.clone()),
             Self::File { node, .. } => {
@@ -83,6 +91,8 @@ impl Deletion {
             Self::Task(..) => "Aufgabe löschen?",
             Self::WikiPage(_) => "Wiki-Seite löschen?",
             Self::Gdtf(_) => "GDTF-Datei löschen?",
+            Self::Plugin(..) => "Plugin löschen?",
+            Self::PluginVersion(..) => "Version löschen?",
             Self::Message(_) => "Nachricht löschen?",
             Self::File { node, .. } if node.kind == NodeKind::Folder => "Ordner löschen?",
             Self::File { .. } => "Datei löschen?",
@@ -97,6 +107,10 @@ impl Deletion {
             Self::Task(_, task) => task.title.clone(),
             Self::WikiPage(page) => page.title.clone(),
             Self::Gdtf(file) => file.details.title(),
+            Self::Plugin(plugin, _) => plugin.title.clone(),
+            Self::PluginVersion(plugin, version) => {
+                format!("{} {}", plugin.title, version.details.number().as_str())
+            }
             Self::Message(message) => excerpt(&summary(message)),
             Self::File { node, .. } => shown_name(node),
         }
@@ -104,12 +118,13 @@ impl Deletion {
 
     fn restore_hint(&self) -> &'static str {
         match self {
-            Self::Project(_) | Self::Stock(_) | Self::Unit(_) => {
+            Self::Project(_) | Self::Stock(_) | Self::Unit(_) | Self::Plugin(..) => {
                 " Unter „Gelöschtes“ kannst du es wiederherstellen."
             }
             Self::Task(..) | Self::WikiPage(_) | Self::Gdtf(_) => {
                 " Unter „Gelöschtes“ kannst du sie wiederherstellen."
             }
+            Self::PluginVersion(..) => " Auf der Seite des Plugins kannst du sie wiederherstellen.",
             Self::File { .. } => " Unter „Gelöschtes“ kannst du das rückgängig machen.",
             Self::Message(_) => {
                 " Wiederherstellen lässt sie sich nicht. Im gespeicherten Verlauf auf dem Server \
@@ -144,6 +159,17 @@ impl Deletion {
                 };
                 format!("{version} verschwindet für alle aus der Ablage.")
             }
+            Self::Plugin(_, 0) => "Es verschwindet für alle.".to_owned(),
+            Self::Plugin(_, versions) => format!(
+                "Es verschwindet für alle mit {}.",
+                match versions {
+                    1 => "seiner Version".to_owned(),
+                    versions => format!("allen {versions} Versionen"),
+                }
+            ),
+            Self::PluginVersion(..) => {
+                "Sie verschwindet für alle. Ihre Nummer bleibt vergeben.".to_owned()
+            }
             Self::File { inside: 0, .. } => "Das gilt für alle im Projekt.".to_owned(),
             Self::File { inside, .. } => format!(
                 "Mit dem Ordner verschwindet für alle auch, was darin liegt: {}.",
@@ -162,6 +188,8 @@ impl Deletion {
             Self::Task(project, _) => Route::Project(*project),
             Self::WikiPage(_) => Route::Wiki,
             Self::Gdtf(_) => Route::Gdtf,
+            Self::Plugin(..) => Route::Plugins,
+            Self::PluginVersion(plugin, _) => Route::Plugin(plugin.id),
             Self::File { node, place, .. } => Route::Files(node.object.project, *place),
             Self::Message(message) => match state.chat.me() {
                 Some(me) => chat_route(message.chat_for(me)),

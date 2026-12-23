@@ -29,7 +29,29 @@ pub async fn connect(
     own: &Identity,
     expected: PublicKey,
 ) -> Result<client::TlsStream<TcpStream>, CheckError> {
-    let config = client_config(expected.id(), own).map_err(CheckError::Protocol)?;
+    // Die Kennung ist nur der Anfang einer Prüfsumme. Hier zählt der ganze Schlüssel.
+    match connect_to(address, own, Some(expected)).await? {
+        (stream, key) if key == expected => Ok(stream),
+        _ => Err(CheckError::WrongKey),
+    }
+}
+
+/// Verbindet sich mit irgendeinem Gerät und liefert den Schlüssel, den es bewiesen hat.
+/// Wem er gehört, muss der Aufrufer prüfen. Eine Frist setzt er auch.
+pub async fn connect_to_any(
+    address: SocketAddr,
+    own: &Identity,
+) -> Result<(client::TlsStream<TcpStream>, PublicKey), CheckError> {
+    connect_to(address, own, None).await
+}
+
+async fn connect_to(
+    address: SocketAddr,
+    own: &Identity,
+    expected: Option<PublicKey>,
+) -> Result<(client::TlsStream<TcpStream>, PublicKey), CheckError> {
+    let id = expected.map(PublicKey::id);
+    let config = client_config(id, own).map_err(CheckError::Protocol)?;
     let stream = TcpStream::connect(address)
         .await
         .map_err(CheckError::Unreachable)?;
@@ -39,12 +61,8 @@ pub async fn connect(
         .connect(unused_name(), stream)
         .await
         .map_err(CheckError::from_io)?;
-    // Die Kennung ist nur der Anfang einer Prüfsumme. Hier zählt der ganze Schlüssel.
-    if peer_key(stream.get_ref().1.peer_certificates()) == Some(expected) {
-        Ok(stream)
-    } else {
-        Err(CheckError::WrongKey)
-    }
+    let key = peer_key(stream.get_ref().1.peer_certificates()).ok_or(CheckError::WrongKey)?;
+    Ok((stream, key))
 }
 
 pub fn acceptor(own: &Identity) -> io::Result<TlsAcceptor> {

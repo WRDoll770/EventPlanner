@@ -23,7 +23,7 @@ use crate::{
     browser::{go_to, time_in_file_name},
     conflict_cards::verdicts,
     conflict_page::decide,
-    files::{Download, obstacle},
+    files::{Download, DownloadSource, obstacle},
     format::file_size,
     labels::time_text,
     rights::may_in,
@@ -286,7 +286,7 @@ fn VersionCard(
             {version.chosen_by.map(|person| view! { <p class="soft">{format!("Schon einmal gewählt von: {person}")}</p> })}
             {version.is_provisional.then(|| view! { <p><span class="badge">"Gilt vorläufig"</span></p> })}
             <div class="version-actions">
-                <Download file version=Some(version.change) name label=label.clone() is_ready=is_online />
+                <Download source=DownloadSource::File(file, Some(version.change)) name label=label.clone() is_ready=is_online />
                 {keep}
             </div>
         </section>

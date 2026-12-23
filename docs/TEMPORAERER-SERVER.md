@@ -1,6 +1,6 @@
 # Temporärer Server
 
-> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Desktop-Apps teilen über ihn auch Dateien kurz (#192). Hat nur ein Gerät Internet, erreichen die anderen darüber den Hauptserver (#31). Ist es der festgelegte PC, geht alles über ihn, auch Dateien. Ist es ein anderes, gehen kurz geteilte Dateien darüber, wenn die Person dort zustimmt (#195). Browser erreichen den Hauptserver über den festgelegten PC, wenn das Gerät einmal dafür eingestellt ist (#399).
+> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Desktop-Apps teilen über ihn auch Dateien kurz (#192). Hat nur ein Gerät Internet, erreichen die anderen darüber den Hauptserver (#31). Ist es der festgelegte PC, geht alles über ihn, auch Dateien. Ist es ein anderes, gehen kurz geteilte Dateien darüber, wenn die Person dort zustimmt (#195). Fehlt der PC, hilft jede andere Desktop-App mit Internet beim Abgleich (#397). Browser erreichen den Hauptserver über den festgelegten PC, wenn das Gerät einmal dafür eingestellt ist (#399).
 
 Ist kein Hauptserver erreichbar, auch nicht Server 2, übernimmt nach 30 Sekunden ein festgelegter PC im lokalen Netz (E2). Dann ist niemand da, der Konten und Rechte kennt. Deshalb verteilt der Hauptserver vorher Ausweise, mit denen sich Gerät und PC gegenseitig prüfen.
 
@@ -20,6 +20,8 @@ Jede angemeldete Desktop-App holt sich einen. Der Hauptserver unterschreibt ihn.
 Ein fremder PC hat den geheimen Schlüssel nicht. Dass er dieselbe Kennung oder Adresse nennt, nützt ihm nichts. Die Regeln stehen in `ep-core`, `device_pass.rs`, die Unterschriften in `ep-sync`, `device_pass.rs`.
 
 Die App fragt beim Verbinden und danach alle 30 Sekunden mit `POST /api/device-pass` nach. Sie speichert den neuen Ausweis, wenn sich etwas geändert hat oder der alte mindestens eine Stunde alt ist. Mit der Anfrage beweist sie, dass ihr der Schlüssel gehört. Browser bekommen keinen Ausweis.
+
+Im Ausweis steckt eine **Karte**. Sie enthält nur den Schlüssel des Geräts und den Ablauf und ist einzeln unterschrieben. Damit zeigt ein Gerät einem unbekannten anderen, dass es zum selben Hauptserver gehört, ohne Namen, Konto oder Rechte zu verraten. Gebraucht wird sie, [wenn der PC fehlt](#wenn-der-pc-fehlt).
 
 Unterschrieben ist der Text des Ausweises, so wie er übertragen wird. Neue Angaben brauchen deshalb keine neue Version: Ein älteres Programm prüft die Unterschrift und übergeht, was es nicht kennt.
 
@@ -92,8 +94,9 @@ Jede angemeldete Desktop-App achtet darauf, ob sie einen Hauptserver erreicht. F
 | Im Ausweis steht | Was die App tut |
 | --- | --- |
 | sie selbst als PC | Sie springt ein und meldet sich im lokalen Netz. |
-| ein anderer PC | Sie sucht ihn. Ist er eingesprungen, fragt sie an und gleicht nach der Annahme über ihn ab. Hat er Internet, erreicht sie [den Hauptserver über ihn](#wenn-der-pc-selbst-internet-hat). |
-| kein PC, oder er ist abgelaufen | Die Person arbeitet allein weiter. |
+| ein anderer PC | Sie sucht ihn. Fehlt er, hilft vielleicht [eine andere App](#wenn-der-pc-fehlt). Ist er eingesprungen, fragt sie an und gleicht nach der Annahme über ihn ab. Hat er Internet, erreicht sie [den Hauptserver über ihn](#wenn-der-pc-selbst-internet-hat). |
+| kein PC | Sie sucht [eine andere App mit Internet](#wenn-der-pc-fehlt). Bis dahin arbeitet die Person allein weiter. |
+| er ist abgelaufen | Die Person arbeitet allein weiter. |
 
 - **Kurze Aussetzer** lösen nichts aus. Jeder gelungene Kontakt beginnt die 30 Sekunden von vorn.
 - **Lehnt der Hauptserver die App ab**, etwa nach einer Sperre, ist er nicht ausgefallen. Dann springt niemand ein, und die App sucht auch keinen PC.
@@ -198,9 +201,34 @@ Dateien aus Projekten, Chat und GDTF-Ablage bis 10 MB lassen sich über die Brü
 - **Der Abgleich geht vor**, in beide Richtungen und nach denselben Regeln wie beim [Teilen über die Brücke](#über-die-brücke-online-teilen).
 - **Niemand unterwegs liest mit.** Auch hier geht die Verschlüsselung vom Gerät bis zum Hauptserver. Die Person an der Brücke sieht, wie viel schon übertragen wurde.
 - **Bilder, Ton und Video laden erst nach einem Klick**, auch die kleinen in der Dateiliste fehlen so lange. Sonst verbrauchte schon ein Blick in den Chat fremdes Datenvolumen.
-- **Nicht dabei** sind 3D-Modelle und der Vergleich zweier Fassungen.
+- **Nicht dabei** sind 3D-Modelle, Plugins und der Vergleich zweier Fassungen.
 
 Die Grenze steht als `LARGEST_BRIDGED_FILE` in `ep-core`. Die App prüft sie auf dem Gerät, das die Datei schickt oder lädt, siehe `ep-app`, `server.rs`. Die Brücke sieht nur verschlüsselte Bytes und kann sie nicht prüfen. Der PC meldet jedem Gerät, ob gerade eine Brücke dafür da ist, und bestellt dort eigene Leitungen. Das gibt es ab Version 4 des Beitritts. Über eine ältere Brücke gehen nur Abgleich und Tempshares.
+
+## Wenn der PC fehlt
+
+Ist der festgelegte PC aus oder gar nicht vor Ort, reicht eine andere Desktop-App mit Internet die übrigen weiter:
+
+```
+Gerät ── App mit Internet ── Hauptserver
+  └───── eine TLS-Verbindung ─────┘
+```
+
+1. **Suchen:** Nach 30 Sekunden ohne Hauptserver sucht ein Gerät zuerst den PC. Findet es ihn nicht, meldet es sich im Netz als suchend. Die Meldung ist bei allen gleich und verrät nicht, wer sucht.
+2. **Fragen:** Eine App mit Internet sieht alle 30 Sekunden nach. Sucht jemand, fragt sie die Person und warnt vor dem Datenvolumen. Erst nach dem Ja meldet sie sich als Helfer und nimmt Verbindungen an.
+3. **Prüfen:** Beide verbinden sich mit TLS 1.3 und beweisen dabei ihren Geräteschlüssel. Dann zeigt das suchende Gerät seine [Karte](#ausweis) und danach der Helfer seine. Stimmt eine nicht, ist die Verbindung sofort zu Ende. Erst wenn beide stimmen, zeigt das Gerät seinen Ausweis.
+4. **Weiterreichen:** Wie beim PC nennt das Gerät für jede Verbindung die Adresse, und der Helfer öffnet sie nur, wenn sie zu einem Hauptserver gehört, den er selbst kennt.
+
+- **Nur der Abgleich geht darüber**, wie bei der [Brücke](#über-ein-anderes-gerät-zum-hauptserver). Der temporäre Server fehlt ja, also geben sich die Geräte untereinander keine Projekte.
+- **Der PC geht vor.** Das Gerät sucht ihn weiter. Ist er wieder da, endet der Weg über die andere App, und alles läuft wie sonst.
+- **Fällt der Helfer aus** oder verliert er sein Internet, bleibt alles auf dem Gerät, bis er zurück ist oder ein anderer hilft. Der Abgleich beginnt dort, wo der Hauptserver zuletzt bestätigt hat.
+- **Die Erlaubnis** gilt so lange wie bei der Brücke. Ist fünf bis zehn Minuten niemand mehr da, nimmt der Helfer keine Verbindungen mehr an.
+- **Auch ohne festgelegten PC** geht es. Es reicht, dass beide einen gültigen Ausweis haben.
+- **Eine gefälschte Suche** kann nur die Frage auslösen. Wer keine gültige Karte hat, bekommt danach keine Antwort.
+
+Karten gibt es erst mit einem Ausweis von einem aktuellen Hauptserver. Ältere Apps nehmen an diesem Weg nicht teil.
+
+Das steht in `ep-app`, `temp_server/neighbours.rs`, der Beitritt in `ep-discovery`, `Host::as_neighbour` und `join_neighbour`, die Karte in `ep-sync`, `DeviceCard`.
 
 ## Mitlesen im Browser
 
@@ -280,7 +308,7 @@ Die Zustimmung merkt sich `OnlineConsent` in `ep-core`, und nur die Brücke selb
 ## Grenzen
 
 - Über die Brücke geht es nur mit HTTPS und unter einer Adresse, die auch die Brücke kennt. Mit einem einzelnen Hauptserver müssen sich deshalb alle unter derselben Adresse angemeldet haben.
-- Ohne den festgelegten PC im Netz geht es nicht über andere Geräte, auch wenn eines davon Internet hat (#397). Über mehrere Geräte hintereinander geht es auch nicht.
+- Fehlt der festgelegte PC, gibt es zwischen den Geräten keinen Abgleich ohne Hauptserver. Über mehrere Geräte hintereinander geht es auch nicht.
 - Wie groß ein Tempshare ist, sagt das Originalgerät. Jeder Download kostet die Brücke so viel, auch mehrere vom selben Empfänger. Verlässlich ist nur die Anzeige, wie viel schon übertragen wurde.
 - Nimmt die Person an der Brücke einen Tempshare zurück, verbindet sich das Originalgerät neu. Laufende Downloads seiner anderen Tempshares stocken dabei kurz oder brechen ab.
 - Den Vorrang des Abgleichs kennt nur die Brücke. Was der Hauptserver oder ein Router im Netz warten lässt, kann sie nicht beeinflussen.

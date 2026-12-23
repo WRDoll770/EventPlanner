@@ -80,14 +80,7 @@ fn check_version(history: &History, change: &ChangeContent, field: &Field) -> Re
 fn has_complete_page(history: &History, plugin: ObjectRef) -> bool {
     history.object_state(plugin).is_some_and(|state| {
         let page = Plugin::read(plugin.object, &state);
-        let draft = PluginDraft {
-            title: page.title,
-            description: page.description,
-            desk: page.desk,
-            author: page.author,
-            images: page.images,
-        };
-        draft.check().is_ok()
+        PluginDraft::from(&page).check().is_ok()
     })
 }
 

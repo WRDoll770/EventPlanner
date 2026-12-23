@@ -7,7 +7,7 @@ use std::{
     fs,
     io::{Cursor, Write},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::http::{
@@ -21,14 +21,15 @@ use common::{TestServer, browse, start_provider};
 use ep_app::{AppError, Backend, Mdns, MediaServer, WebFiles, media_piece};
 use ep_core::{
     Action, Answer as Reply, Attachment, ChatMessage, ChatTarget, DevicePass, Field, FileContent,
-    FileName, FileNode, GdtfFile, History, Id, ObjectRef, PackingEntry, Permission, Project,
+    FileName, FileNode, GdtfFile, History, Id, ImageFormat, ObjectRef, PackingEntry, Permission,
+    Plugin, PluginDraft, PluginFile, PluginImage, PluginVersion, PluginVersionDraft, Project,
     ProjectModel, StockItem, SwitchTimes, Value,
 };
 use ep_json::{
     Absence, Account, Answer, DecideRequest, Link, Overview, Place, ServerAnswer, ServerRequest,
     Snapshot, WriteRequest, decode, decode_decision,
 };
-use ep_store::Store;
+use ep_store::{ContentHash, Store};
 use ep_sync::{PublicKey, SignedPass};
 use reqwest::Client;
 use serde_json::{Value as Json, json};
@@ -121,14 +122,21 @@ impl App {
     }
 
     async fn upload(&self, bytes: &[u8]) -> FileContent {
+        /// So groß darf ein Teil höchstens sein.
+        const PART: usize = 8 * 1024 * 1024;
         let hash = blake3::hash(bytes);
         let size = bytes.len();
         let body = json!({ "hash": hash.to_string(), "size": size });
         let answer = self.send("POST", "api/files/upload", body).await;
         assert_eq!(answer.status, 200, "{answer:?}");
-        let path = format!("api/files/upload?hash={hash}&size={size}&offset=0&checksum={hash}");
-        let answer = self.backend.send_bytes(&path, bytes.to_vec()).await;
-        assert_eq!(answer.unwrap().status, 200);
+        for (at, part) in bytes.chunks(PART).enumerate() {
+            let (offset, checksum) = (at * PART, blake3::hash(part));
+            let path = format!(
+                "api/files/upload?hash={hash}&size={size}&offset={offset}&checksum={checksum}"
+            );
+            let answer = self.backend.send_bytes(&path, part.to_vec()).await;
+            assert_eq!(answer.unwrap().status, 200);
+        }
         FileContent {
             hash: *hash.as_bytes(),
             size: size as u64,
@@ -414,8 +422,8 @@ async fn file_of_a_project_is_saved_and_checked() {
 }
 
 /// Projekt Gala mit einem „Video“, das in kein einzelnes Stück passt.
-async fn video(kim: &App) -> (Vec<u8>, String) {
-    let mut content: Vec<u8> = (0..2_500_000_u32).map(|at| (at % 251) as u8).collect();
+async fn video(kim: &App, size: u32) -> (Vec<u8>, String) {
+    let mut content: Vec<u8> = (0..size).map(|at| (at % 251) as u8).collect();
     content[..4].copy_from_slice(b"\x1a\x45\xdf\xa3");
     let file = FileNode::object(GALA, Id::from_u128(30));
     let name = FileName::new("Probe.webm").unwrap();
@@ -461,7 +469,7 @@ async fn media_comes_in_small_pieces_and_only_with_access() {
     const PIECE: usize = 1024 * 1024;
     let folder = TempDir::new().unwrap();
     let (server, kim) = server(&folder).await;
-    let (content, address) = video(&kim).await;
+    let (content, address) = video(&kim, 2_500_000).await;
     let size = content.len();
     let get = async |app: &App, address: &str, headers: HeaderMap| {
         media_piece(Some(&app.backend), address, &headers).await
@@ -539,7 +547,7 @@ async fn media_comes_in_small_pieces_and_only_with_access() {
 async fn media_server_answers_only_the_own_player() {
     let folder = TempDir::new().unwrap();
     let (_server, kim) = server(&folder).await;
-    let (content, address) = video(&kim).await;
+    let (content, address) = video(&kim, 2_500_000).await;
     let media = MediaServer::bind().unwrap();
     let start = media.address();
     assert!(start.starts_with("http://127.0.0.1:"), "{start}");
@@ -590,6 +598,26 @@ async fn media_server_answers_only_the_own_player() {
 }
 
 #[tokio::test]
+async fn thumbnail_gets_only_the_beginning_of_a_video_at_once() {
+    const PIECE: u32 = 1024 * 1024;
+    let folder = TempDir::new().unwrap();
+    let (_server, kim) = server(&folder).await;
+    let (content, address) = video(&kim, 14 * PIECE).await;
+    let media = MediaServer::bind().unwrap();
+    let url = format!("{}{address}&thumbnail=true", media.address());
+    let backend = kim.backend.clone();
+    tokio::spawn(media.run(move || Some(backend.clone())));
+
+    let started = Instant::now();
+    let client = Client::builder().no_proxy().build().unwrap();
+    let answer = client.get(url).send().await.unwrap();
+    assert!(answer.bytes().await.unwrap() == content);
+    // Acht Stücke kommen sofort, vor jedem der übrigen sechs ist eine Pause.
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(600), "{took:?}");
+}
+
+#[tokio::test]
 async fn gdtf_file_is_saved_from_the_library() {
     let folder = TempDir::new().unwrap();
     let (_server, kim) = server(&folder).await;
@@ -631,6 +659,69 @@ async fn gdtf_file_is_saved_from_the_library() {
         .await;
     assert_eq!(saved.unwrap(), name);
     assert_eq!(fs::read(downloads.path().join(name)).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn plugin_version_is_saved_and_its_image_shown() {
+    let folder = TempDir::new().unwrap();
+    let (_server, kim) = server(&folder).await;
+    let id = Id::from_u128(60);
+    let picture = b"\x89PNG\r\n\x1a\nBeispiel";
+    let image = PluginImage {
+        content: kim.upload(picture).await,
+        format: ImageFormat::Png,
+    };
+    let page = PluginDraft {
+        title: "Farbkreis".to_owned(),
+        desk: "grandMA3".to_owned(),
+        images: vec![image],
+        ..PluginDraft::default()
+    };
+    let mut files = Vec::new();
+    for name in ["Farbkreis.xml", "Farbkreis.lua"] {
+        files.push(PluginFile {
+            name: FileName::new(name).unwrap(),
+            content: kim.upload(name.as_bytes()).await,
+        });
+    }
+    let version = PluginVersionDraft {
+        number: "1.0".to_owned(),
+        software: "2.1".to_owned(),
+        notes: String::new(),
+        files,
+    };
+    let on = |action| (Plugin::object(id), action);
+    let actions = page.check().unwrap().create();
+    kim.write(&actions.into_iter().map(on).collect::<Vec<_>>())
+        .await;
+    let current = kim.state().await.current;
+    let version = version.check().unwrap().add(&current, id).unwrap();
+    kim.write(&[on(version)]).await;
+    kim.until("die Version ist beim Server", async |_| {
+        kim.state().await.waiting.is_empty()
+    })
+    .await;
+    let versions = kim.state().await.view(|view| PluginVersion::all(&view, id));
+    let version = versions[0].change;
+
+    let downloads = TempDir::new().unwrap();
+    let save = |file, name| {
+        let backend = &kim.backend;
+        backend.save_plugin_version(id, version, file, downloads.path(), name)
+    };
+    let name = save(Some(1), "Farbkreis.lua").await.unwrap();
+    let saved = fs::read(downloads.path().join(name)).unwrap();
+    assert_eq!(saved, b"Farbkreis.lua");
+    let name = save(None, "Farbkreis 1.0.zip").await.unwrap();
+    let archive = fs::File::open(downloads.path().join(name)).unwrap();
+    assert_eq!(zip::ZipArchive::new(archive).unwrap().len(), 2);
+    save(Some(2), "Fehlt.lua").await.unwrap_err();
+
+    let hash = ContentHash::from_bytes(image.content.hash);
+    let shown = kim.backend.plugin_image(id, hash).await.unwrap();
+    assert_eq!(shown, picture);
+    let unknown = ContentHash::of(b"anderes Bild");
+    kim.backend.plugin_image(id, unknown).await.unwrap_err();
 }
 
 #[tokio::test]

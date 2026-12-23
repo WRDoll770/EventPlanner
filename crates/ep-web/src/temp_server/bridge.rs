@@ -168,7 +168,7 @@ pub fn DeclinedBridge() -> impl IntoView {
             <section>
                 <h2>"Dein Internet mitbenutzen lassen"</h2>
                 <p>
-                    "Der temporäre Server in diesem Netz erreicht den Hauptserver nicht, dieses Gerät "
+                    "Andere Geräte in diesem Netz erreichen den Hauptserver nicht, dieses Gerät "
                     "schon. Gerade leitet es nichts weiter."
                 </p>
                 <Cost />
@@ -251,8 +251,8 @@ fn Question() -> impl IntoView {
     view! {
         <div class="alert" role="alert">
             <p>
-                "Der temporäre Server in diesem Netz hat kein Internet, dieses Gerät schon. Dürfen "
-                "andere Geräte den Hauptserver darüber erreichen?"
+                "Andere Geräte in diesem Netz haben kein Internet, dieses Gerät schon. Dürfen sie "
+                "den Hauptserver darüber erreichen?"
             </p>
             <Cost />
             <div class="tools">
