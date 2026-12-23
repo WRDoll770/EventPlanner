@@ -16,7 +16,9 @@ use axum::{
     },
     routing::{get, post},
 };
+use ep_core::{MainServer, ServerList, Term};
 use ep_store::LoginSource;
+use ep_sync::{SecretKey, client::device_key};
 use openidconnect::{
     Audience, EndUserEmail, EndUserUsername, IdToken, IssuerUrl, JsonWebKeyId, JsonWebKeySet,
     PrivateSigningKey, StandardClaims, SubjectIdentifier,
@@ -768,6 +770,54 @@ async fn return_address_matches_the_called_one() {
         assert!(single.redirect_url(&headers).is_some());
     }
     assert_eq!(several.redirect_url(&HeaderMap::new()), None);
+
+    // Von Server 2 weitergeleitet: Dorthin muss der Browser auch zurück.
+    let mut headers = HeaderMap::new();
+    headers.insert(HOST, HeaderValue::from_static("s1.example.com"));
+    headers.insert(
+        FORWARDED_HOST,
+        HeaderValue::from_static("s2.example.com:8443"),
+    );
+    let expected = callback_url("https://s2.example.com:8443");
+    assert_eq!(several.redirect_url(&headers), Some(&expected));
+}
+
+/// Server 1 ist nicht erreichbar, und dieser hier ist Server 2.
+#[tokio::test]
+async fn only_known_accounts_sign_in_while_the_first_server_is_gone() {
+    let (provider, server) = start().await;
+    let known = TokenPlan::new(&["user"]);
+    session_cookie(&provider.sign_in(&server, &known).await);
+    let own = device_key(&server.store).await.unwrap().public();
+    let first = SecretKey::from_bytes(&[7; 32]);
+    let main_server = |key: ep_sync::PublicKey, port: u16| MainServer {
+        key: key.into(),
+        address: format!("http://127.0.0.1:{port}"),
+    };
+    // Dort lauscht niemand.
+    let one = main_server(first.public(), 9);
+    let list = ServerList::from_parts(Term::default(), one, Some(main_server(own, 10)));
+    let lists = [first.sign_list(list.unwrap())];
+    assert!(server.store.add_server_lists(None, &lists).await.unwrap());
+    let accounts = server.store.accounts().await.unwrap().len();
+    let server = server.restart(Some(provider.config())).await;
+
+    let cookie = loop {
+        let answer = open(&server, "/api/oidc/login", "").await;
+        if answer.status == 303 {
+            break session_cookie(&provider.sign_in(&server, &known).await);
+        }
+        assert_eq!(answer.status, 503, "{}", answer.text);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(server.session(&cookie).await.body["name"], "robin");
+
+    let mut unknown = TokenPlan::new(&["user"]);
+    unknown.subject = "4712";
+    let answer = provider.sign_in(&server, &unknown).await;
+    assert_no_session(&answer, 503);
+    assert!(answer.text.contains("Server 1"), "{}", answer.text);
+    assert_eq!(server.store.accounts().await.unwrap().len(), accounts);
 }
 
 #[tokio::test]

@@ -8,8 +8,8 @@ use std::{
 
 use ep_core::{Id, ObjectRef, Permission, StockItem, SwitchTimes, WallTime};
 use ep_json::{
-    Answer, DecideRequest, Link, Overview, Place, ServerAnswer, ServerRequest, WriteRequest,
-    decode_decision,
+    Answer, DecideRequest, DeviceDecision, Link, Overview, Place, ServerAnswer, ServerRequest,
+    WriteRequest, decode_decision,
 };
 use ep_sync::{
     Fault,
@@ -485,51 +485,39 @@ impl Backend {
         current.online.as_ref().map(|o| o.temp_server.overview())
     }
 
-    /// Lässt ein Gerät an diesem PC herein. Das und alle anderen Entscheidungen über
-    /// Geräte trifft, wer hier am PC sitzt.
-    pub async fn accept_device(&self, device: Id) -> Result<(), AppError> {
-        self.decide_join(|temp_server| temp_server.accept(device))
-            .await
-    }
-
-    /// Lehnt eine Anfrage ab oder nimmt eine Annahme zurück.
-    pub async fn reject_device(&self, device: Id) -> Result<(), AppError> {
-        self.decide_join(|temp_server| temp_server.reject(device))
-            .await
-    }
-
-    pub async fn block_device(&self, device: Id) -> Result<(), AppError> {
-        self.decide_join(|temp_server| temp_server.block(device))
-            .await
-    }
-
-    pub async fn unblock_device(&self, device: Id) -> Result<(), AppError> {
-        self.decide_join(|temp_server| temp_server.unblock(device))
+    /// Entscheidet, ob ein Gerät an diesem PC hereindarf. Das und
+    /// [`Self::kick_all_devices`] darf, wer hier am PC sitzt.
+    pub async fn decide_device(
+        &self,
+        device: Id,
+        decision: DeviceDecision,
+    ) -> Result<(), AppError> {
+        self.at_temp_server(|temp_server| temp_server.decide(device, decision))
             .await
     }
 
     /// Trennt alle. Wer wieder herein will, muss neu anfragen.
     pub async fn kick_all_devices(&self) -> Result<(), AppError> {
-        self.decide_join(TempServer::kick_all).await
+        self.at_temp_server(TempServer::kick_all).await
     }
 
     /// Fragt den temporären Server noch einmal, etwa nach einer Ablehnung. Nur
     /// aufrufen, wenn die Person das möchte.
     pub async fn ask_temp_server(&self) -> Result<(), AppError> {
-        self.decide_join(|temp_server| {
+        self.at_temp_server(|temp_server| {
             temp_server.ask();
             Ok(())
         })
         .await
     }
 
-    async fn decide_join(
+    async fn at_temp_server(
         &self,
-        decide: impl FnOnce(&TempServer) -> Result<(), AppError>,
+        act: impl FnOnce(&TempServer) -> Result<(), AppError>,
     ) -> Result<(), AppError> {
         let current = self.0.current.read().await;
         let online = current.online.as_ref().ok_or(AppError::NotSignedIn)?;
-        decide(&online.temp_server)
+        act(&online.temp_server)
     }
 
     /// Was ohne Server auf diesem Rechner liegt.
@@ -676,6 +664,7 @@ impl Current {
             may_share: login.account.may(Permission::ShareTemporarily),
             link,
             problem,
+            temp_server: online.temp_server.overview().into(),
         }
     }
 }

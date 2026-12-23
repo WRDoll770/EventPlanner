@@ -46,6 +46,7 @@ use super::{
 use crate::{
     config::OidcConfig,
     error::{ApiError, PageError},
+    main_servers::FORWARDED_HOST,
     server::AppState,
 };
 
@@ -169,7 +170,10 @@ impl Oidc {
         if let [only] = self.config.redirect_urls.as_slice() {
             return Some(only);
         }
-        let host = headers.get(HOST)?.to_str().ok()?;
+        // Hat Server 2 die Anfrage weitergeleitet, nennt er die Adresse, unter der sie
+        // bei ihm ankam.
+        let host = headers.get(FORWARDED_HOST).or(headers.get(HOST))?;
+        let host = host.to_str().ok()?;
         self.config.redirect_urls.iter().find(|allowed| {
             let allowed = allowed.url();
             Url::parse(&format!("{}://{host}", allowed.scheme())).is_ok_and(|called| {
@@ -508,6 +512,15 @@ async fn start_session(
     let still_active = state.auth.oidc.hold(&verified.oidc).await;
     if still_active.is_none() {
         return Err(ApiError::OidcAttemptMissing);
+    }
+    // Ein neues Konto darf nur Server 1 anlegen (E9), und ein gelöschtes ist erst mit
+    // ihm wieder da.
+    if state.provisional_after.is_some() {
+        let accounts = state.store.accounts().await?;
+        let mut known = accounts.iter().map(|overview| overview.account.id());
+        if !known.any(|id| id == verified.login.id) {
+            return Err(ApiError::NeedsFirstServer);
+        }
     }
     let token = SessionToken::generate();
     let now = now();

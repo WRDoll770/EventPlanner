@@ -17,6 +17,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # In Pull Requests wäre `github.sha` ein vorläufiger Merge-Commit.
+  EP_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
   website:
@@ -27,6 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: scripts/test-name-packages.sh
       - run: rustup toolchain install
       - run: rustup target add wasm32-unknown-unknown
       # Dieselbe Version steht in crates/ep-web/README.md und ci.yml.
@@ -96,9 +99,14 @@ jobs:
       - name: Paket bauen
         run: npx --yes @tauri-apps/cli@2.13.1 build --ci --target ${{ matrix.target }} -- --locked
         working-directory: crates/ep-app
+      - name: Commit in die Dateinamen schreiben
+        id: names
+        run: |
+          scripts/name-packages.sh "$EP_COMMIT" "target/${{ matrix.target }}/release/bundle"
+          echo "commit=${EP_COMMIT:0:7}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: event-planner-${{ matrix.name }}
+          name: event-planner-${{ matrix.name }}-${{ steps.names.outputs.commit }}
           path: |
             target/${{ matrix.target }}/release/bundle/deb/*.deb
             target/${{ matrix.target }}/release/bundle/appimage/*.AppImage

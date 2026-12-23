@@ -24,7 +24,7 @@ const CHOICE: &str = "/api/temp-server";
 
 pub fn endpoints() -> [Endpoint; 4] {
     [
-        Endpoint::new(Method::POST, "/api/device-pass", issue_pass),
+        Endpoint::new(Method::POST, "/api/device-pass", issue_pass).also_while_standing_in(),
         Endpoint::new(Method::GET, CHOICE, show),
         Endpoint::new(Method::PUT, CHOICE, choose),
         Endpoint::new(Method::DELETE, CHOICE, remove),

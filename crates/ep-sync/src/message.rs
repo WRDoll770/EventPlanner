@@ -8,7 +8,7 @@ pub(crate) mod wire;
 
 use std::{error::Error, fmt};
 
-use ep_core::{Id, Place, Refusal, Signature, Term, WallTime};
+use ep_core::{Id, Place, Refusal, Signature, SignedServerList, Term, WallTime};
 use serde::{Deserialize, Serialize};
 
 use crate::{PublicKey, Receipt, RefusalReceipt, SignedEntry, Standing, Withheld};
@@ -74,6 +74,10 @@ pub struct Proof {
     /// Nummern der Plätze, zu denen das Gerät nur [`Withheld`] bekommen hat. Fehlt
     /// bei älteren Geräten, die das noch nicht verstehen.
     pub withheld: Option<Vec<u64>>,
+    /// Versteht das Gerät `lists` in [`ServerMessage::Ready`]? Nur dann kann es
+    /// prüfen, was ein anderer als der Server unterschrieben hat, mit dem es
+    /// verbunden ist. Fehlt bei älteren Geräten.
+    pub understands_lists: bool,
 }
 
 /// Welchen Stand der Server hat.
@@ -121,8 +125,12 @@ pub enum ServerMessage {
     /// nicht, und beide beginnen von vorn.
     Ready {
         resumed: bool,
-        /// Fehlt bei älteren Servern.
+        /// Fehlt bei älteren Servern und bei einem, der nur einspringt. Der
+        /// zweite kennt nicht alles, was Server 1 bestätigt hat.
         data_state: Option<DataState>,
+        /// Alle Serverlisten, die älteste zuerst. Leer, solange es nur einen
+        /// Hauptserver gibt, und bei Geräten ohne `understands_lists`.
+        lists: Vec<SignedServerList>,
     },
     /// Bestätigte Einträge aller Geräte in der Reihenfolge des Hauptservers.
     Confirmed(Vec<Receipt>),
