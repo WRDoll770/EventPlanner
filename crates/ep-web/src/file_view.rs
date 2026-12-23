@@ -15,7 +15,7 @@ use crate::{
     files::{Download, FileDialog, is_at_server, shown_name},
     pdf_viewer::{PdfViewer, needs_password},
     rights::may,
-    state::{Dialog, app_state},
+    state::{AppState, Dialog, app_state},
 };
 
 const UNREADABLE: &str = "Diese Datei lässt sich hier nicht anzeigen.";
@@ -33,10 +33,7 @@ pub fn ViewButton(node: FileNode, name: String, is_ready: Memo<bool>) -> impl In
                 class="button"
                 aria-label=format!("Ansehen: {name}")
                 disabled=move || !is_ready.get()
-                on:click=move |_| {
-                    let dialog = FileDialog::View(node.clone());
-                    state.dialog.set(Some(Dialog::Files(node.object.project, dialog)));
-                }
+                on:click=move |_| open_view(state, node.clone())
             >
                 "Ansehen"
             </button>
@@ -44,12 +41,18 @@ pub fn ViewButton(node: FileNode, name: String, is_ready: Memo<bool>) -> impl In
     })
 }
 
+pub fn open_view(state: AppState, node: FileNode) {
+    let project = node.object.project;
+    let dialog = Dialog::Files(project, FileDialog::View(node));
+    state.dialog.set(Some(dialog));
+}
+
 /// Zeigt der Event Planner Dateien dieser Art selbst?
 pub fn can_be_shown(node: &FileNode) -> bool {
     matches!(node.kind, NodeKind::File(Some(_))) && preview(node).is_some()
 }
 
-fn preview(node: &FileNode) -> Option<Preview> {
+pub fn preview(node: &FileNode) -> Option<Preview> {
     Preview::of(&FileName::new(&node.name).ok()?)
 }
 
