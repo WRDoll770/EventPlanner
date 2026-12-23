@@ -20,7 +20,7 @@ use axum::{
     },
     response::{IntoResponse, Response},
 };
-use ep_calendar::{Event, write_calendar};
+use ep_calendar::{Event, write_calendar, write_subscription};
 use ep_core::{ConflictView, Id, Project, WallTime};
 use ep_store::{Snapshot, Store};
 pub use response::escape;
@@ -37,7 +37,7 @@ use response::{Collection, Multistatus, Resource};
 
 const ROOT: &str = "/caldav/";
 const CALENDAR: &str = "projekte";
-const ICAL_TYPE: &str = "text/calendar; charset=utf-8; component=VEVENT";
+pub const ICAL_TYPE: &str = "text/calendar; charset=utf-8; component=VEVENT";
 const READING: [&str; 5] = ["OPTIONS", "GET", "HEAD", "PROPFIND", "REPORT"];
 
 pub fn endpoints() -> [Endpoint; 4] {
@@ -60,6 +60,7 @@ struct CalendarEvent {
     /// Tage seit 1970, beide gehören dazu.
     first_day: i32,
     last_day: i32,
+    event: Event,
     ical: String,
     /// Ändert sich mit jedem Zeichen von `ical`.
     etag: String,
@@ -154,6 +155,14 @@ impl Calendar {
     }
 }
 
+/// Derselbe Kalender in einer einzigen Datei, für Apps, die ihn über einen Link
+/// abonnieren.
+pub async fn subscription(store: &Store, login: CalendarLogin) -> Result<String, ApiError> {
+    let calendar = Calendar::load(store, login).await?;
+    let events = calendar.events.iter().map(|event| &event.event);
+    Ok(write_subscription("Event Planner", events))
+}
+
 fn events(snapshot: &Snapshot) -> Vec<CalendarEvent> {
     let may_resolve = |change: &ep_core::ChangeContent| snapshot.may_resolve.contains(&change.id);
     let view = ConflictView::new(&snapshot.history, &snapshot.decisions, &may_resolve);
@@ -188,6 +197,7 @@ fn events(snapshot: &Snapshot) -> Vec<CalendarEvent> {
                 first_day,
                 last_day,
                 etag: format!("\"{}\"", checksum(&ical)),
+                event,
                 ical,
             })
         })
@@ -210,7 +220,7 @@ fn last_changed(snapshot: &Snapshot, project: Id) -> WallTime {
         .map_or(WallTime::from_unix_millis(0), |latest| latest.time())
 }
 
-fn checksum(text: &str) -> String {
+pub fn checksum(text: &str) -> String {
     let hash: [u8; 32] = Sha256::digest(text).into();
     let (half, _) = hash.split_at(16);
     half.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -340,8 +350,8 @@ pub fn is_protected(headers: &HeaderMap) -> bool {
 /// Geht diese Anfrage an den Kalender, aber ungeschützt? Dann wird sie abgelehnt.
 pub fn needs_https(request: &axum::extract::Request) -> bool {
     let path = request.uri().path();
-    (path.starts_with("/caldav") || path == "/.well-known/caldav")
-        && !is_protected(request.headers())
+    let is_calendar = path.starts_with("/caldav") || path == "/.well-known/caldav";
+    (is_calendar || path.starts_with("/calendar/")) && !is_protected(request.headers())
 }
 
 /// Warum der Kalender eine Anfrage ablehnt.

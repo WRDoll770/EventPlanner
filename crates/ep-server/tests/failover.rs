@@ -285,19 +285,24 @@ async fn second_server_forwards_everything_to_the_first() {
     assert!(!has_interim(&pair.second));
 
     // Der Weg zu Server 1 ist geschützt, der zu Server 2 hier nicht. Für das
-    // App-Passwort des Kalenders zählt der ganze Weg.
-    let calendar = async |host: &str| {
+    // App-Passwort und den Link des Kalenders zählt der ganze Weg.
+    let calendar = async |path: &str, host: &str| {
         let mut stream = TcpStream::connect(pair.second.socket_address())
             .await
             .unwrap();
-        let request = format!("GET /caldav/ HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut answer = String::new();
         stream.read_to_string(&mut answer).await.unwrap();
         answer.split(' ').nth(1).unwrap().to_owned()
     };
-    assert_eq!(calendar("s2.example.com").await, "403");
-    assert_eq!(calendar("localhost").await, "401");
+    let path = "/api/calendar-link";
+    let (_, answer) = pair.as_admin(&pair.second, "POST", path, Value::Null).await;
+    let link = answer["path"].as_str().unwrap();
+    for (path, status) in [("/caldav/", "401"), (link, "200")] {
+        assert_eq!(calendar(path, "s2.example.com").await, "403");
+        assert_eq!(calendar(path, "localhost").await, status);
+    }
     pair.same().await;
 }
 

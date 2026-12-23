@@ -113,7 +113,7 @@ async fn revoke(
     }
 }
 
-/// Wer sich mit einem App-Passwort ausgewiesen hat.
+/// Wer sich mit einem App-Passwort oder einem Kalender-Link ausgewiesen hat.
 ///
 /// Das ist bewusst nicht [`SignedIn`]: Damit kommt man nur an den Kalender.
 pub struct CalendarLogin {
@@ -127,14 +127,9 @@ impl CalendarLogin {
     pub async fn check(state: &AppState, headers: &HeaderMap) -> Result<Self, ApiError> {
         let (user, password) = credentials(headers).ok_or(ApiError::NotSignedIn)?;
         let user = AccountName::new(&user).map_err(|_| ApiError::WrongLogin)?;
-        // Ohne Bestätigung vom Anmeldedienst gilt der Kalender so lange wie eine
-        // Sitzung.
-        let confirmed_after = now()
-            .as_unix_millis()
-            .saturating_sub(SESSION_LIFETIME.as_millis() as u64);
         let owner = state
             .store
-            .app_password_owner(&user.key(), WallTime::from_unix_millis(confirmed_after))
+            .app_password_owner(&user.key(), confirmed_after())
             .await?;
         let owner = match owner {
             Some(owner) if is_shut_out(state, &owner.source).await => None,
@@ -161,9 +156,16 @@ impl CalendarLogin {
     }
 }
 
+/// Ohne Bestätigung vom Anmeldedienst seit diesem Zeitpunkt öffnet sich kein
+/// Kalender mehr. Er gilt damit so lange wie eine Sitzung.
+pub fn confirmed_after() -> WallTime {
+    let lifetime = SESSION_LIFETIME.as_millis() as u64;
+    WallTime::from_unix_millis(now().as_unix_millis().saturating_sub(lifetime))
+}
+
 /// Fehlt dem Konto die Rolle, die der Anmeldedienst jetzt verlangt? Ist er
 /// abgeschaltet oder ein anderer, gilt nur die Frist seit der letzten Bestätigung.
-async fn is_shut_out(state: &AppState, source: &LoginSource) -> bool {
+pub async fn is_shut_out(state: &AppState, source: &LoginSource) -> bool {
     let LoginSource::Oidc {
         issuer,
         access_role,
