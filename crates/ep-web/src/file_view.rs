@@ -1,13 +1,17 @@
-//! Zeigt Bilder, PDF und Texte aus einem Projekt, ohne sie herunterzuladen.
+//! Zeigt Bilder, PDF und Texte aus einem Projekt oder dem Chat, ohne sie
+//! herunterzuladen.
 
 use std::sync::Arc;
 
-use ep_core::{FileName, FileNode, NodeKind, Permission, Preview};
+use ep_core::{FileName, FileNode, Id, NodeKind, ObjectRef, Permission, Preview};
 use js_sys::{ArrayBuffer, Uint8Array};
 use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{
-    api::files::{file_content, file_media_url},
+    api::{
+        ApiError,
+        files::{attachment, attachment_media_url, file_content, file_media_url},
+    },
     attachment_view::MediaPlayer,
     browser::{ObjectUrl, blob},
     dialog::DialogFrame,
@@ -97,29 +101,81 @@ fn decode(bytes: &[u8]) -> String {
     }
 }
 
+/// Woher der Inhalt kommt.
+#[derive(Clone, Copy)]
+pub enum Source {
+    /// Aus einem Projekt.
+    File(ObjectRef),
+    /// Aus dem Chat, mit der Nummer an der Nachricht.
+    Attachment { message: Id, number: usize },
+}
+
+impl Source {
+    fn media_url(self) -> String {
+        match self {
+            Self::File(file) => file_media_url(file, None),
+            Self::Attachment { message, number } => attachment_media_url(message, number),
+        }
+    }
+
+    async fn load(self) -> Result<ArrayBuffer, ApiError> {
+        match self {
+            Self::File(file) => file_content(file, None).await,
+            Self::Attachment { message, number } => attachment(message, number).await,
+        }
+    }
+}
+
+/// Zeigt eine Datei aus einem Projekt.
 #[component]
 pub fn FileView(node: FileNode) -> impl IntoView {
     let state = app_state();
-    let may_download = may_in(node.object.project, Permission::DownloadFiles);
-    let is_ready = is_at_server(node.object);
+    let file = node.object;
+    let is_ready = is_at_server(file);
+    let may_download = may_in(file.project, Permission::DownloadFiles);
     let name = shown_name(&node);
-    let zoom = RwSignal::new(0_usize);
-    let shown = RwSignal::new_local(Shown::Loading);
-    let object = node.object;
     let size = match node.kind {
         NodeKind::File(Some(content)) => content.size,
         _ => 0,
     };
-    match preview(&node) {
+    let preview = preview(&node);
+    let close = move |()| state.dialog.set(None);
+    view! {
+        <ContentView source=Source::File(file) name=name.clone() preview size is_ready may_download on_close=close>
+            <Download file version=None label=name.clone() name=name.clone() is_ready />
+        </ContentView>
+    }
+}
+
+/// Das Fenster mit dem Inhalt.
+#[component]
+pub fn ContentView(
+    source: Source,
+    name: String,
+    /// `None`, wenn der Event Planner so etwas nicht zeigt.
+    preview: Option<Preview>,
+    size: u64,
+    /// Lässt sich der Inhalt gerade vom Server holen?
+    #[prop(into)]
+    is_ready: Signal<bool>,
+    /// Im Projekt der Datei oder Nachricht.
+    may_download: Memo<bool>,
+    #[prop(into)] on_close: Callback<()>,
+    /// Der Knopf zum Herunterladen. Er fehlt ohne das Recht dazu.
+    children: ChildrenFn,
+) -> impl IntoView {
+    let zoom = RwSignal::new(0_usize);
+    let shown = RwSignal::new_local(Shown::Loading);
+    match preview {
         // Der Browser holt sich nur die Teile, die er braucht, darum ist die Größe egal.
         Some(preview @ (Preview::Video(_) | Preview::Audio(_))) => {
             shown.set(Shown::Media {
-                address: file_media_url(object, None),
+                address: source.media_url(),
                 is_video: matches!(preview, Preview::Video(_)),
             });
         }
         Some(preview) if size <= preview.largest() => spawn_local(async move {
-            let result = match file_content(object, None).await {
+            let result = match source.load().await {
                 Ok(content) => Shown::new(preview, content),
                 Err(error) => Shown::Problem(error.text()),
             };
@@ -182,11 +238,11 @@ pub fn FileView(node: FileNode) -> impl IntoView {
             .into_any()
         }
     };
-    let close = move || state.dialog.set(None);
+    let children = StoredValue::new(children);
     view! {
-        <DialogFrame title="Datei ansehen" on_close=move |()| close()>
+        <DialogFrame title="Datei ansehen" on_close>
             <div class="view-head">
-                <p><b>{name.clone()}</b></p>
+                <p><b>{name}</b></p>
                 <Show when=can_zoom>
                     <ZoomButtons zoom on_change=move |step| zoom.set(step) />
                 </Show>
@@ -198,23 +254,10 @@ pub fn FileView(node: FileNode) -> impl IntoView {
                 </p>
             </Show>
             <div class="actions">
-                {move || {
-                    let name = name.clone();
-                    may_download
-                        .get()
-                        .then(|| {
-                            view! {
-                                <Download
-                                    file=object
-                                    version=None
-                                    label=name.clone()
-                                    name
-                                    is_ready
-                                />
-                            }
-                        })
-                }}
-                <button type="button" class="button primary" on:click=move |_| close()>
+                <Show when=move || may_download.get()>
+                    {children.with_value(|children| children())}
+                </Show>
+                <button type="button" class="button primary" on:click=move |_| on_close.run(())>
                     "Schließen"
                 </button>
             </div>
