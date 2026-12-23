@@ -22,6 +22,7 @@ use crate::session::{self, Connection, Session};
 
 pub use desktop::CloseQuestion;
 pub use page::SharePage;
+pub use qr::QrImage;
 
 /// Was die Person zum Teilen ausgewählt hat.
 #[derive(Clone)]

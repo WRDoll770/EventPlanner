@@ -8,9 +8,11 @@
 use std::{collections::BTreeSet, error::Error, fmt};
 
 use crate::{
-    ChangeContent, ChatMessage, Decision, Decisions, Denied, FileContent, History, Id, Object,
-    ObjectRef, Permission, Person, Rejected, Signature, Term, Timestamp, TimestampsExhausted,
-    WallTime, chat::CHAT, chat::check_chat_change, is_file_change, stock::STOCK, wiki::WIKI,
+    Action, Area, ChangeContent, ChatMessage, Decision, Decisions, Denied, FileContent, History,
+    Id, Object, ObjectRef, Permission, Person, Rejected, Signature, Term, Timestamp,
+    TimestampsExhausted, WallTime,
+    chat::{CHAT, check_chat_change, is_direct_message},
+    is_file_change,
 };
 
 /// Was Geräte und Server austauschen.
@@ -150,9 +152,7 @@ impl ContentOrigin {
     pub fn allows(self, person: Person, file: Id) -> bool {
         match self {
             Self::Unknown => false,
-            Self::HiddenFile => person
-                .check(Permission::ViewAllFiles, Object::File(file))
-                .is_ok(),
+            Self::HiddenFile => person.reads_file(file, false),
             Self::Own => true,
         }
     }
@@ -173,22 +173,9 @@ pub fn judge(
         return Err(NotAccepted::WrongAuthor);
     }
     let changes = || known.history.object_changes(entry.object());
+    let area = area_of(&entry, known.history);
     let (object, permission) = match &entry {
-        Entry::Change(change) if change.object.project == STOCK => (
-            Object::Material(change.object.object),
-            Permission::EditMaterial,
-        ),
-        Entry::Change(change) if change.object.project == WIKI => {
-            (Object::WikiPage(change.object.object), Permission::EditWiki)
-        }
-        Entry::Change(change) if change.object.project == CHAT => (
-            Object::ChatMessage(change.object.object),
-            Permission::WriteChat,
-        ),
-        Entry::Change(change) => (
-            Object::Project(change.object.project),
-            Permission::EditProjects,
-        ),
+        Entry::Change(change) => (area.object(change.object), area.write()),
         Entry::Decision(decision) => (
             Object::Conflict(decision.choice.conflict),
             Permission::ResolveConflicts,
@@ -197,6 +184,15 @@ pub fn judge(
     person
         .check(permission, object)
         .map_err(|_| Refusal::MissingPermission(permission))?;
+    // Zwischen Fassungen wählen kann nur, wer sie sehen darf. Bei Dateien zählen
+    // auch Freigaben, das kommt weiter unten.
+    if let Entry::Decision(_) = &entry
+        && area != Area::Files
+    {
+        person
+            .check_reading(area, entry.object())
+            .map_err(|_| Refusal::MissingPermission(area.read()))?;
+    }
 
     if let Entry::Change(change) = &entry
         && change.object.project == CHAT
@@ -217,13 +213,8 @@ pub fn judge(
     }
 
     if changes().any(is_file_change) {
-        let sees_all_files = person
-            .check(
-                Permission::ViewAllFiles,
-                Object::File(entry.object().object),
-            )
-            .is_ok();
-        if !known.is_shared && !sees_all_files {
+        let is_visible = person.reads_file(entry.object().object, known.is_shared);
+        if !is_visible && !completes_new_file(&entry, known.history) {
             return Err(Refusal::FileNotShared.into());
         }
     } else if let Entry::Change(change) = &entry
@@ -271,6 +262,47 @@ pub fn judge(
         written_at,
         may_resolve: person.check(Permission::ResolveConflicts, conflict).is_ok(),
     })
+}
+
+/// Gehört der Eintrag noch zum Anlegen einer Datei oder eines Ordners?
+///
+/// Inhalt, Name und Ordner kommen als einzelne Änderungen an. Wer nur schreiben
+/// darf, sieht die Datei schon nach der ersten nicht mehr. Die übrigen Angaben darf
+/// er trotzdem noch machen, solange dort nichts steht.
+fn completes_new_file(entry: &Entry, history: &History) -> bool {
+    let Entry::Change(change) = entry else {
+        return false;
+    };
+    let Action::Set { field, .. } = &change.action else {
+        return false;
+    };
+    let changes = || history.object_changes(change.object);
+    let is_set = changes()
+        .any(|known| matches!(&known.action, Action::Set { field: known, .. } if known == field));
+    let is_deleted = changes().any(|known| known.action == Action::Delete);
+    let creator = changes()
+        .min_by_key(|known| known.timestamp)
+        .map(|known| known.author);
+    is_file_change(change) && !is_set && !is_deleted && creator == Some(change.author)
+}
+
+/// In welchem Bereich der Eintrag etwas ändert.
+fn area_of(entry: &Entry, history: &History) -> Area {
+    let object = entry.object();
+    let area = Area::of(object);
+    let new = match entry {
+        Entry::Change(change) => Some(change),
+        Entry::Decision(_) => None,
+    };
+    let is_file = || {
+        let mut changes = history.object_changes(object).chain(new);
+        changes.any(is_file_change)
+    };
+    match area {
+        Area::ProjectChat if is_direct_message(history, object, new) => Area::DirectMessages,
+        Area::Projects if is_file() => Area::Files,
+        area => area,
+    }
 }
 
 /// Prüft einen Eintrag, den der Hauptserver schon einmal bestätigt hatte und nach

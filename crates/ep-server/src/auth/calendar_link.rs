@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use super::{
     CalendarLogin, SignedIn,
-    app_password::{confirmed_after, is_shut_out},
+    app_password::{confirmed_after, is_shut_out, person},
     now,
     token::{hash_typed, random_characters},
 };
@@ -91,7 +91,7 @@ impl CalendarLogin {
             .await?;
         Ok(match owner {
             Some(owner) if !is_shut_out(state, &owner.source).await => Some(Self {
-                account: owner.account,
+                person: person(state, owner.account, &owner.source).await?,
                 name: owner.name,
             }),
             _ => None,

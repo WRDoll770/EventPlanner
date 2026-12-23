@@ -121,6 +121,10 @@ impl Side {
     }
 
     fn serve(&self) -> Peer {
+        self.serve_with(&[Permission::ReadProjects, Permission::EditProjects])
+    }
+
+    fn serve_with(&self, permissions: &[Permission]) -> Peer {
         let (own, other) = tokio::io::duplex(1024);
         let lan = self.lan.clone();
         let pass = DevicePass {
@@ -128,7 +132,7 @@ impl Side {
             account: ALEX,
             name: AccountName::new("Alex").unwrap(),
             is_admin: false,
-            permissions: [Permission::EditProjects].into_iter().collect(),
+            permissions: permissions.iter().copied().collect(),
             issued_at: WallTime::from_unix_millis(0),
             valid_until: WallTime::from_unix_millis(u64::MAX),
             temp_server: Some(lan.pc.clone()),
@@ -320,6 +324,27 @@ async fn pc_checks_who_confirmed_what_a_device_brings() {
     assert_eq!(side.stored().await, [Id::from_u128(1)]);
     // Es zählt trotzdem nicht als Bestätigung, sonst fehlte später etwas davor.
     assert_eq!(side.lan.store.last_place().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn pc_sends_nothing_to_a_guest_who_may_not_read() {
+    let side = Side::new().await;
+    let mut peer = side.serve_with(&[Permission::EditProjects]);
+    assert_eq!(peer.next_from_pc().await, PcMessage::Known(0));
+    peer.send(&GuestMessage::Known(0).to_json()).await;
+    let other = secret(6);
+    let foreign = sign(&change(&other, 1), &other);
+    let receipts = vec![receipt(foreign, 1, Standing::Final, &main_server())];
+    peer.send(&GuestMessage::Confirmed(receipts).to_json())
+        .await;
+    // Das Eigene nimmt der PC, und mehr als die Antwort darauf kommt nie.
+    for _ in 0..3 {
+        peer.push(vec![sign(&change(&guest_key(), 2), &guest_key())])
+            .await;
+        let answer = PcMessage::Answers(vec![(Id::from_u128(2), Taken::Saved)]);
+        assert_eq!(peer.next_from_pc().await, answer);
+    }
+    assert_eq!(side.stored().await, [Id::from_u128(1), Id::from_u128(2)]);
 }
 
 #[tokio::test]

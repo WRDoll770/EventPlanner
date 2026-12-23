@@ -124,6 +124,8 @@ scenario("Gleicher Name: neue Fassung oder beide behalten", async (tools) => {
   await uploads(page).getByText("Hier gibt es schon eine Datei „Plan.txt“.").waitFor();
   await button(page, "Als neue Fassung: Plan.txt").click();
   await entry(page, "Plan.txt").getByText("6 Bytes").waitFor();
+  // Die Seite zeigt sie schon, bevor der Server sie hat.
+  await allSent(page);
   assert.equal((await download(page, "Plan.txt")).toString(), "zweite");
 
   await pick(page, [file("Plan.txt", "daneben")]);
@@ -135,7 +137,39 @@ scenario("Gleicher Name: neue Fassung oder beide behalten", async (tools) => {
   await entry(page, "Ton.txt").waitFor();
   await pick(page, file("Ton neu.txt", "neuer Ton"), "Neue Fassung: Ton.txt");
   await entry(page, "Ton.txt").getByText("9 Bytes").waitFor();
+  await allSent(page);
   assert.equal((await download(page, "Ton.txt")).toString(), "neuer Ton");
+}, { serve: serveApp });
+
+scenario("Herunterladen wartet, bis der Server die neue Fassung kennt", async (tools) => {
+  const page = await start(tools);
+  // Hält auf Wunsch auf, was der Browser beim Abgleich sendet.
+  let held;
+  await page.routeWebSocket(/api\/sync/, (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((message) => (held ? held.push([server, message]) : server.send(message)));
+  });
+  // Erst neue Verbindungen laufen darüber.
+  await page.reload();
+  await place(page, "Dateien");
+  await pick(page, [file("Plan.txt", "eins")]);
+  await entry(page, "Plan.txt").waitFor();
+  await allSent(page);
+  assert.equal((await download(page, "Plan.txt")).toString(), "eins");
+
+  held = [];
+  await pick(page, file("Plan.txt", "zweite"), "Neue Fassung: Plan.txt");
+  const row = entry(page, "Plan.txt");
+  await row.getByText("6 Bytes").waitFor();
+  await row.getByText("Herunterladen geht, sobald diese Fassung beim Server ist.").waitFor();
+  assert.ok(await button(page, "Herunterladen: Plan.txt").isDisabled());
+
+  const messages = held;
+  held = undefined;
+  assert.notEqual(messages.length, 0);
+  for (const [server, message] of messages) server.send(message);
+  assert.equal((await download(page, "Plan.txt")).toString(), "zweite");
+  await row.getByText("sobald diese Fassung").waitFor({ state: "detached" });
 }, { serve: serveApp });
 
 scenario("Hat jemand anderes eine neue Fassung hochgeladen, geht keine verloren", async (tools) => {
@@ -247,7 +281,7 @@ scenario("Löschen nennt den Inhalt eines Ordners", async (tools) => {
 scenario("Ohne Zugriff erscheint die Datei nicht", async (tools) => {
   const page = await start(tools);
   await createAccount(page, "Alex");
-  await grant(page, "Alex", "edit_projects");
+  await grant(page, "Alex", "write_files");
   await pick(page, [file("Geheim.txt", "geheim")]);
   await entry(page, "Geheim.txt").waitFor();
   await allSent(page);
@@ -279,6 +313,44 @@ async function restore(page, name) {
   await button(page, `Wiederherstellen: ${name}`).click();
   await page.getByText(`„${name}“ ist wiederhergestellt.`).waitFor();
 }
+
+scenario("Die Dateiseite bietet nur an, was die Person darf", async (tools) => {
+  const page = await start(tools);
+  await createAccount(page, "Alex", ["read_projects", "read_files", "view_all_files"]);
+  await createFolder(page, "Licht");
+  await pick(page, [file("Plan.txt", "Plan")]);
+  await entry(page, "Plan.txt").waitFor();
+  await allSent(page);
+  const alex = await (await tools.anotherBrowser()).open();
+  await signIn(alex, "Alex");
+  await openFiles(alex);
+  const buttons = async () => {
+    const found = await alex.locator("section[aria-label=Dateien]").locator("button:visible, a.button:visible").all();
+    return Promise.all(found.map((one) => one.textContent()));
+  };
+  await entry(alex, "Plan.txt").waitFor();
+  await alex.getByText("Zum Ändern fehlt dir das Recht „Dateien schreiben“.").waitFor();
+  await alex.getByText("Zum Herunterladen fehlt dir das Recht „Dateien herunterladen“.").waitFor();
+  // Der Ordner und die Datei. Wer Zugriff hat, darf Alex sehen.
+  assert.deepEqual(await buttons(), ["Zugriff", "Zugriff"]);
+
+  await grant(page, "Alex", "download_files");
+  await alex.reload();
+  assert.equal((await download(alex, "Plan.txt")).toString(), "Plan");
+  assert.deepEqual(await buttons(), ["Zugriff", "Herunterladen", "Zugriff"]);
+
+  // Wer nur schreiben darf, lädt hoch und sieht danach nichts davon.
+  for (const right of ["read_files", "view_all_files", "download_files"]) await grant(page, "Alex", right, false);
+  await grant(page, "Alex", "write_files");
+  await alex.reload();
+  await alex.getByText("Du darfst hier nur schreiben.").waitFor();
+  assert.deepEqual(await buttons(), ["Dateien hochladen", "Neuer Ordner"]);
+  assert.equal(await alex.getByText("Hier liegt noch nichts").count(), 0);
+  await pick(alex, [file("Von Alex.txt", "neu")]);
+  await entry(page, "Von Alex.txt").waitFor();
+  await allSent(alex);
+  await entry(alex, "Von Alex.txt").waitFor({ state: "detached" });
+}, { serve: serveApp });
 
 scenario("Gelöschtes kommt zurück: Datei einzeln, Ordner samt Inhalt", async (tools) => {
   const page = await start(tools);
@@ -312,7 +384,7 @@ scenario("Gelöschtes kommt zurück: Datei einzeln, Ordner samt Inhalt", async (
 scenario("Gelöschtes ohne Zugriff erscheint auch unter „Gelöschtes“ nicht", async (tools) => {
   const page = await start(tools);
   await createAccount(page, "Alex");
-  await grant(page, "Alex", "edit_projects");
+  await grant(page, "Alex", "write_files");
   await pick(page, [file("Geheim.txt", "geheim")]);
   await entry(page, "Geheim.txt").waitFor();
   await allSent(page);

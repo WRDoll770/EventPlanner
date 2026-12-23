@@ -8,14 +8,16 @@ pub mod calendar_link;
 pub mod chat_state;
 pub mod drive;
 pub mod files;
+pub mod lan;
 pub mod local_address;
 pub mod login_service;
+pub mod main_servers;
 pub mod shares;
 pub mod temp_server;
 
 use std::collections::BTreeMap;
 
-use ep_core::{Id, Permission};
+use ep_core::{Id, Permission, PermissionSet};
 use ep_version::Version;
 use ep_web_store::{
     Absence, StoreError,
@@ -101,10 +103,8 @@ pub struct SessionInfo {
     pub is_admin: bool,
     /// Hat das Konto hier ein eigenes Passwort?
     pub is_local: bool,
-    /// Darf die Person Konflikte entscheiden?
-    pub may_resolve: bool,
-    /// Darf die Person Dateien kurz teilen?
-    pub may_share: bool,
+    /// Admins dürfen auch ohne einzelne Rechte alles.
+    pub permissions: PermissionSet,
     /// Hat ein Admin das Passwort vergeben, und die Person noch kein eigenes?
     pub needs_new_password: bool,
 }
@@ -137,16 +137,16 @@ fn read_session(answer: &JsValue) -> Result<SessionInfo, ApiError> {
     let flag = |name| field(answer, name).and_then(|value| value.as_bool());
     let (is_admin, is_local) = (flag("is_admin"), flag("is_local"));
     let permissions = field(answer, "permissions").map(|value| js_sys::Array::from(&value));
-    let may = |is_admin, permissions: &Array, permission: Permission| {
-        is_admin || permissions.includes(&permission.code().into(), 0)
-    };
     match (id, text("name"), is_admin.zip(is_local), permissions) {
         (Some(id), Some(name), Some((is_admin, is_local)), Some(permissions)) => Ok(SessionInfo {
             account: Account { id, name },
             is_admin,
             is_local,
-            may_resolve: may(is_admin, &permissions, Permission::ResolveConflicts),
-            may_share: may(is_admin, &permissions, Permission::ShareTemporarily),
+            // Ein neuerer Server kann Rechte nennen, die diese Seite nicht kennt.
+            permissions: permissions
+                .iter()
+                .filter_map(|code| Permission::from_code(&code.as_string()?))
+                .collect(),
             needs_new_password: flag("needs_new_password") == Some(true),
         }),
         _ => Err(ApiError::Unreachable),
@@ -321,6 +321,8 @@ fn judge(status: u16, is_json: bool, reason: Option<String>) -> Result<(), ApiEr
         (503, Some(reason)) => Err(ApiError::Unavailable(reason)),
         // Der Speicher des Servers ist voll. Warten hilft dagegen nicht.
         (507, Some(reason)) => Err(ApiError::Refused(reason)),
+        // Der Server ist da, erreicht aber den anderen Hauptserver nicht.
+        (502, Some(reason)) => Err(ApiError::Refused(reason)),
         (500.., _) => Err(ApiError::Unreachable),
         // Anmelden mit falschem Passwort ergibt auch 401, nennt aber den Grund.
         (_, Some(reason)) if status != 401 || reason != NOT_SIGNED_IN => {
@@ -389,6 +391,10 @@ mod tests {
         assert_eq!(
             judge(507, true, reason("Kein Platz")),
             Err(ApiError::Refused("Kein Platz".to_owned()))
+        );
+        assert_eq!(
+            judge(502, true, reason("Server 2 fehlt")),
+            Err(ApiError::Refused("Server 2 fehlt".to_owned()))
         );
         for status in [500, 502, 503, 403, 302] {
             assert_eq!(judge(status, false, None), Err(ApiError::Unreachable));

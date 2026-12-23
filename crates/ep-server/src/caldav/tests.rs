@@ -5,7 +5,8 @@ use axum::{
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
 use ep_core::{
-    Accepted, AccountName, Action, Entry, History, Place, ProjectDraft, Signature, Term,
+    Accepted, Account, AccountName, Action, Entry, History, InitialSetup, Permission,
+    PermissionSet, Person, Place, ProjectDraft, Signature, Term,
 };
 use ep_store::{AppPassword, FileLimits, FileStore, LocalLogin, TokenHash};
 use tempfile::TempDir;
@@ -51,6 +52,15 @@ impl Server {
                 is_temporary: false,
             };
             assert!(store.create_local_login(&login).await.unwrap());
+        }
+        let mut setup = InitialSetup::open();
+        setup.complete(KIM).unwrap();
+        let admin = Person::from_local_login(Account::new(KIM, PermissionSet::EMPTY), &setup);
+        for id in [KIM, ALEX] {
+            let read = Permission::ReadProjects;
+            let time = WallTime::from_unix_millis(0);
+            let changed = store.change_permission(admin, id, read, true, time);
+            assert_eq!(changed.await.unwrap(), Ok(true));
         }
         let hash: TokenHash = Sha256::digest(PASSWORD.replace('-', "")).into();
         for (account, user) in [(KIM, "kalender-kim"), (ALEX, "kalender-alex")] {

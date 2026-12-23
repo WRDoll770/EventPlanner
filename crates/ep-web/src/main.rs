@@ -32,7 +32,9 @@ mod form;
 mod format;
 mod hand_over;
 mod labels;
+mod lan_page;
 mod login_service_page;
+mod main_servers_page;
 mod markdown;
 mod media;
 mod model_page;
@@ -50,6 +52,7 @@ mod protection;
 mod quantity_dialog;
 mod recorder;
 mod refused;
+mod rights;
 mod route;
 mod servers;
 mod session;
@@ -77,6 +80,10 @@ mod wiki_page;
 
 fn main() {
     console_error_panic_hook::set_once();
+    if lan_page::comes_from_temp_server() {
+        leptos::mount::mount_to_body(lan_page::LanPage);
+        return;
+    }
     browser::register_service_worker();
     notification::follow_clicks();
     leptos::mount::mount_to_body(access::Access);

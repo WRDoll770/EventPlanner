@@ -1,7 +1,8 @@
 //! Wie sich Apps im lokalen Netz finden.
 
 use std::{
-    net::SocketAddr,
+    collections::BTreeSet,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     time::{Duration, Instant},
 };
 
@@ -15,7 +16,7 @@ const SEARCH_TIME: Duration = Duration::from_secs(3);
 /// beliebig lange beschäftigen.
 const MAX_ADDRESSES: usize = 16;
 
-/// Das lokale Netz. Beide Funktionen dürfen den Thread anhalten.
+/// Das lokale Netz. Alle Funktionen dürfen den Thread anhalten.
 pub trait LocalNetwork: Send + Sync {
     /// Meldet dieses Gerät, bis der gelieferte Wert verschwindet.
     fn announce(&self, device: Id, port: u16) -> Result<Box<dyn Send>, SearchError>;
@@ -23,6 +24,9 @@ pub trait LocalNetwork: Send + Sync {
     /// Unter welchen Adressen sich `device` meldet. Ungeprüft, denn jeder kann eine
     /// Meldung fälschen.
     fn find(&self, device: Id) -> Result<Vec<SocketAddr>, SearchError>;
+
+    /// Unter welchen Adressen andere im Netz diesen Rechner erreichen.
+    fn own_addresses(&self) -> Vec<Ipv4Addr>;
 }
 
 /// Das echte Netz.
@@ -50,11 +54,49 @@ impl LocalNetwork for Mdns {
         }
         Ok(addresses)
     }
+
+    fn own_addresses(&self) -> Vec<Ipv4Addr> {
+        let interfaces = if_addrs::get_if_addrs().unwrap_or_default().into_iter();
+        let addresses = interfaces
+            .filter(if_addrs::Interface::is_oper_up)
+            .filter_map(|interface| match interface.ip() {
+                IpAddr::V4(address) => Some(address),
+                IpAddr::V6(_) => None,
+            });
+        reachable(addresses)
+    }
+}
+
+/// Ohne Adressen, die nur auf diesem Rechner gelten. Selbst vergebene (169.254)
+/// zählen nur, wenn es keine andere gibt.
+fn reachable(addresses: impl Iterator<Item = Ipv4Addr>) -> Vec<Ipv4Addr> {
+    let known: BTreeSet<_> = addresses.filter(|one| !one.is_loopback()).collect();
+    let (fallback, normal): (Vec<_>, Vec<_>) = known.into_iter().partition(Ipv4Addr::is_link_local);
+    if normal.is_empty() { fallback } else { normal }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_addresses_are_useful_to_others() {
+        let own = |texts: &[&str]| {
+            let addresses = texts.iter().map(|text| text.parse().unwrap());
+            let found = reachable(addresses).into_iter();
+            found.map(|address| address.to_string()).collect::<Vec<_>>()
+        };
+        let normal = [
+            "192.168.1.7",
+            "169.254.3.4",
+            "127.0.0.1",
+            "10.0.0.2",
+            "10.0.0.2",
+        ];
+        assert_eq!(own(&normal), ["10.0.0.2", "192.168.1.7"]);
+        assert_eq!(own(&["127.0.0.1", "169.254.3.4"]), ["169.254.3.4"]);
+        assert!(own(&["127.0.0.1"]).is_empty());
+    }
 
     #[test]
     #[ignore = "braucht ein Netz mit Multicast"]

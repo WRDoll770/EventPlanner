@@ -111,7 +111,13 @@ pub fn attachment_url(message: Id, number: usize) -> String {
     servers::url(servers::current().as_deref(), &path)
 }
 
-/// Der ganze Inhalt einer Datei aus dem Chat.
+/// Hier spielt der Browser eine Datei aus dem Chat ab und lädt nur die Teile, die er
+/// braucht. Sonst wie [`file_url`].
+pub fn attachment_media_url(message: Id, number: usize) -> String {
+    format!("{}&show=true", attachment_url(message, number))
+}
+
+/// Der ganze Inhalt einer Datei aus dem Chat, um sie hier zu zeigen.
 pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, ApiError> {
     let unreachable = |_: JsValue| ApiError::Unreachable;
     if is_desktop_app() {
@@ -121,7 +127,7 @@ pub async fn attachment(message: Id, number: usize) -> Result<ArrayBuffer, ApiEr
             Err(_) => Err(ApiError::Unreachable),
         };
     }
-    let path = attachment_path(message, number);
+    let path = format!("{}&show=true", attachment_path(message, number));
     let server = servers::current();
     let response = fetch(
         server.as_deref(),

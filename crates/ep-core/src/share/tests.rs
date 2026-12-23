@@ -53,8 +53,13 @@ fn person(id: Id, permissions: PermissionSet) -> Person {
     Person::from_local_login(Account::new(id, permissions), &setup)
 }
 
+/// Darf lesen, was für die Person freigegeben ist.
+fn reader(id: Id) -> Person {
+    person(id, PermissionSet::from_iter([Permission::ReadFiles]))
+}
+
 fn user() -> Person {
-    person(USER, PermissionSet::EMPTY)
+    reader(USER)
 }
 
 /// Welche der Einträge aus [`tree`] sind sichtbar?
@@ -86,8 +91,11 @@ fn folder_share_covers_nested_content_only_for_that_person() {
         visible(|id| tree.check_person(user(), id)),
         [LIGHT, PLANS, PLAN, NEIGHBOR, OVERVIEW]
     );
-    let other = person(OTHER, PermissionSet::EMPTY);
-    assert_eq!(visible(|id| tree.check_person(other, id)), []);
+    assert_eq!(visible(|id| tree.check_person(reader(OTHER), id)), []);
+    // Eine Freigabe ersetzt das Recht „Dateien lesen“ nicht.
+    let writer = PermissionSet::from_iter([Permission::WriteFiles, Permission::DownloadFiles]);
+    let writer = person(USER, writer);
+    assert_eq!(visible(|id| tree.check_person(writer, id)), []);
 }
 
 #[test]
@@ -160,8 +168,7 @@ fn stopped_person_share_ends_access() {
         tree.check_person(user(), PLAN),
         Err(AccessDenied::NotShared)
     );
-    let other = person(OTHER, PermissionSet::EMPTY);
-    assert_eq!(tree.check_person(other, PLAN), Ok(()));
+    assert_eq!(tree.check_person(reader(OTHER), PLAN), Ok(()));
 }
 
 #[test]
@@ -181,7 +188,9 @@ fn share_of_the_folder_above_outlives_the_file_share() {
 #[test]
 fn admins_and_people_with_the_permission_see_every_file() {
     let tree = tree();
-    let view_all = [Permission::ViewAllFiles].into_iter().collect();
+    let view_all = [Permission::ReadFiles, Permission::ViewAllFiles]
+        .into_iter()
+        .collect();
     let all_others = Permission::ALL
         .into_iter()
         .filter(|permission| *permission != Permission::ViewAllFiles)
@@ -420,22 +429,60 @@ fn content_from_above(tree: &FileTree, top: Id) -> BTreeSet<Id> {
 
 #[test]
 fn sharing_needs_both_the_permission_and_access() {
-    let editor = |id| person(id, PermissionSet::from_iter([Permission::EditProjects]));
+    let editor = |id| {
+        let permissions = [Permission::ReadFiles, Permission::WriteFiles];
+        person(id, PermissionSet::from_iter(permissions))
+    };
     let mut tree = tree();
     tree.share_with(PLANS, USER).unwrap();
-    let check = |who, id| tree.check_sharing(who, SOUND, id);
+    let check = |who, id| tree.check_sharing(who, id);
     let hidden = Err(SharingDenied::NotVisible(AccessDenied::NotShared));
 
     assert_eq!(check(editor(USER), PLAN), Ok(()));
     assert_eq!(check(editor(USER), LIGHT), hidden);
     assert_eq!(check(editor(OTHER), PLAN), hidden);
-    let missing = Denied::MissingPermission(Permission::EditProjects);
+    let missing = Denied::MissingPermission(Permission::WriteFiles);
     assert_eq!(check(user(), PLAN), Err(SharingDenied::Denied(missing)));
     // Ohne beides darf die Antwort die Datei nicht verraten.
     assert_eq!(check(person(OTHER, PermissionSet::EMPTY), PLAN), hidden);
     let admin = person(ADMIN, PermissionSet::EMPTY);
     assert_eq!(check(admin, PLAN), Ok(()));
     assert_eq!(check(admin, UNKNOWN), hidden);
+}
+
+#[test]
+fn downloads_and_links_need_the_right_to_download() {
+    use Permission::{DownloadFiles, ReadFiles, ViewAllFiles, WriteFiles};
+    let mut tree = tree();
+    tree.share_with(PLANS, USER).unwrap();
+    let hidden = Err(SharingDenied::NotVisible(AccessDenied::NotShared));
+    let missing = |permission| {
+        let denied = Denied::MissingPermission(permission);
+        Err(SharingDenied::Denied(denied))
+    };
+    for (permissions, download, link) in [
+        (
+            &[ReadFiles][..],
+            missing(DownloadFiles),
+            missing(WriteFiles),
+        ),
+        (
+            &[ReadFiles, WriteFiles],
+            missing(DownloadFiles),
+            missing(DownloadFiles),
+        ),
+        (&[ReadFiles, DownloadFiles], Ok(()), missing(WriteFiles)),
+        (&[ReadFiles, WriteFiles, DownloadFiles], Ok(()), Ok(())),
+        // Wer eine Datei nicht sieht, erfährt auch hier nichts von ihr.
+        (&[WriteFiles, DownloadFiles, ViewAllFiles], hidden, hidden),
+    ] {
+        let person = person(USER, permissions.iter().copied().collect());
+        let context = format!("{permissions:?}");
+        assert_eq!(tree.check_download(person, PLAN), download, "{context}");
+        assert_eq!(tree.check_link_sharing(person, PLAN), link, "{context}");
+    }
+    let admin = person(ADMIN, PermissionSet::EMPTY);
+    assert_eq!(tree.check_link_sharing(admin, OVERVIEW), Ok(()));
 }
 
 #[test]

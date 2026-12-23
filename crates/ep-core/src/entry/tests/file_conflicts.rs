@@ -9,8 +9,12 @@ const LIST: ObjectRef = ObjectRef {
     object: Id::from_u128(3),
     ..CASE
 };
-const EDITOR: &[Permission] = &[Permission::EditProjects];
-const RESOLVER: &[Permission] = &[Permission::EditProjects, Permission::ResolveConflicts];
+const EDITOR: &[Permission] = &[Permission::ReadFiles, Permission::WriteFiles];
+const RESOLVER: &[Permission] = &[
+    Permission::ReadFiles,
+    Permission::WriteFiles,
+    Permission::ResolveConflicts,
+];
 
 fn admin(id: Id) -> Person {
     let mut setup = InitialSetup::open();
@@ -122,12 +126,19 @@ fn version(number: u8) -> Action {
 fn deciding_needs_the_permission_and_access() {
     let no_access = Err(Refusal::FileNotShared.into());
     let no_permission = Err(Refusal::MissingPermission(Permission::ResolveConflicts).into());
-    let sees_all = &[Permission::ResolveConflicts, Permission::ViewAllFiles];
+    // Wer nicht lesen darf, sieht die Datei auch mit Freigabe nicht.
+    let writes_only = &[Permission::WriteFiles, Permission::ResolveConflicts];
+    let sees_all = &[
+        Permission::ResolveConflicts,
+        Permission::ReadFiles,
+        Permission::ViewAllFiles,
+    ];
     for (decider, is_shared, expected) in [
         (person(KIM, RESOLVER), false, no_access),
         (person(KIM, RESOLVER), true, Ok(())),
         (person(KIM, sees_all), false, Ok(())),
         (person(KIM, EDITOR), true, no_permission),
+        (person(KIM, writes_only), true, no_access),
         (admin(KIM), false, Ok(())),
     ] {
         let mut files = Files::default();

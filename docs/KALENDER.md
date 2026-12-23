@@ -31,7 +31,7 @@ Tippe auf der Website oben auf deinen Namen und leg unter „Kalender abonnieren
 
 ## Gut zu wissen
 
-- Alle mit einem Konto sehen alle Projekte, genau wie in der App.
+- Im Kalender stehen alle Projekte, wenn die Person das Recht „Projekte lesen“ hat, genau wie in der App. Ohne dieses Recht ist er leer.
 - Projekte ohne Dauer fehlen im Kalender.
 - Wie schnell Änderungen erscheinen, bestimmt die Kalender-App. Sie fragt in Abständen nach.
 - Ein App-Passwort öffnet nur den Kalender. Geht ein Gerät verloren, widerrufst du seines, die anderen gelten weiter. Es gilt sofort nicht mehr, schon geladene Termine bleiben aber auf dem Gerät.

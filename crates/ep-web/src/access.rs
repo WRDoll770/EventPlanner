@@ -132,7 +132,7 @@ async fn next_step() -> Step {
     match api::session().await {
         Ok(info) if info.needs_new_password => Step::ReplacePassword(info.account),
         Ok(info) => {
-            session::remember(&info.account, info.is_admin, info.may_share);
+            session::remember(&info.account, info.is_admin, info.permissions);
             Step::Open(Some(info.account))
         }
         Err(ApiError::NoServer) => {
@@ -166,14 +166,14 @@ async fn desktop_step() -> Option<Step> {
             id,
             name,
             is_admin,
-            may_share,
+            permissions,
             ..
         }) => {
             let account = Account {
                 id: id.parse().ok()?,
                 name,
             };
-            session::remember(&account, is_admin, may_share);
+            session::remember(&account, is_admin, session::read_codes(&permissions));
             Step::Open(Some(account))
         }
         // Dann lassen sich auch die Daten nicht öffnen. Die Seite zeigt den Grund.
@@ -256,7 +256,7 @@ fn ServerLine(step: RwSignal<Step>) -> impl IntoView {
 }
 
 #[component]
-fn Gate(title: &'static str, children: Children) -> impl IntoView {
+pub fn Gate(title: &'static str, children: Children) -> impl IntoView {
     view! {
         <main class="gate">
             <p class="brand">"Event Planner"</p>

@@ -3,7 +3,9 @@ use std::collections::BTreeSet;
 use proptest::prelude::*;
 
 use super::*;
-use crate::{Change, DeletedObject, FileContent, FileName, WallTime};
+use crate::{
+    Account, Change, DeletedObject, Denied, FileContent, FileName, InitialSetup, WallTime,
+};
 
 pub const KIM: Id = Id::from_u128(0x10);
 pub const ALEX: Id = Id::from_u128(0x20);
@@ -233,6 +235,57 @@ fn deleted_messages_are_gone_for_good() {
     assert_eq!(ChatMessage::all(&history), []);
     assert_eq!(ChatMessage::find(&history, MESSAGE_ID), None);
     assert_eq!(DeletedObject::all(&history), []);
+}
+
+fn with(id: Id, permissions: &[Permission]) -> Person {
+    let account = Account::new(id, permissions.iter().copied().collect());
+    Person::from_local_login(account, &InitialSetup::open())
+}
+
+#[test]
+fn seeing_an_attachment_is_not_saving_it() {
+    use AttachmentPurpose::{Save, Show};
+    let [plan, voice] = attachments().try_into().unwrap();
+    let mut picture = plan.clone();
+    picture.name = FileName::new("Foto.jpg").unwrap();
+    let mut video = plan.clone();
+    video.name = FileName::new("Probe.mp4").unwrap();
+    for (target, read, other) in [
+        (GALA, Permission::ReadChat, Permission::ReadDirect),
+        (
+            ChatTarget::Person(ALEX),
+            Permission::ReadDirect,
+            Permission::ReadChat,
+        ),
+    ] {
+        let message = message(target, KIM, at(1, KIM));
+        let check = |permissions: &[Permission], attachment, purpose| {
+            message.check_attachment(with(ALEX, permissions), attachment, purpose)
+        };
+        let denied = Err(SharingDenied::Denied(Denied::MissingPermission(
+            Permission::DownloadFiles,
+        )));
+        for shown in [&picture, &video, &voice] {
+            assert_eq!(check(&[read], shown, Show), Ok(()));
+            assert_eq!(check(&[read], shown, Save), denied);
+        }
+        assert_eq!(check(&[read], &plan, Show), denied);
+        assert_eq!(
+            check(&[read, Permission::DownloadFiles], &plan, Save),
+            Ok(())
+        );
+        // Ohne Leserecht in genau diesem Bereich gibt es die Nachricht nicht.
+        for permissions in [&[][..], &[other, Permission::DownloadFiles]] {
+            let hidden = Err(SharingDenied::NotVisible(AccessDenied::NotShared));
+            assert_eq!(check(permissions, &picture, Show), hidden);
+        }
+    }
+    // Fremde Direktnachrichten sieht auch ein Admin nicht.
+    let mut setup = InitialSetup::open();
+    setup.complete(ZOE).unwrap();
+    let admin = Person::from_local_login(Account::new(ZOE, [].into_iter().collect()), &setup);
+    assert!(message(GALA, KIM, at(1, KIM)).is_readable_by(admin));
+    assert!(!message(ChatTarget::Person(ALEX), KIM, at(1, KIM)).is_readable_by(admin));
 }
 
 proptest! {

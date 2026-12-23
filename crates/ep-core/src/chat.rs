@@ -8,9 +8,12 @@ mod personal;
 
 use std::{error::Error, fmt, str::FromStr};
 
-use crate::{Action, ChangeContent, Field, History, Id, ObjectRef, Refusal, Timestamp, Value};
+use crate::{
+    AccessDenied, Action, Area, ChangeContent, Field, History, Id, ObjectRef, Permission, Person,
+    Refusal, SharingDenied, Timestamp, Value,
+};
 
-pub use attachment::{Attachment, ParseAttachmentError};
+pub use attachment::{Attachment, AttachmentPurpose, ParseAttachmentError};
 pub use personal::{ChatState, Mutes, ParseChatStateError, ReadMarks};
 
 /// Der Chat steht im Verlauf unter dieser Kennung, so wie das Wiki unter seiner.
@@ -24,9 +27,10 @@ const PERSON: &str = "person";
 /// Wohin eine Nachricht geht.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ChatTarget {
-    /// Alle mit Konto sehen sie, so wie das Projekt selbst.
+    /// Alle mit dem Recht „Projekt-Chat lesen“ sehen sie.
     Project(Id),
-    /// Nur diese Person und der Verfasser sehen sie.
+    /// Nur diese Person und der Verfasser sehen sie, die Person nur mit dem Recht
+    /// „Direktnachrichten lesen“.
     Person(Id),
 }
 
@@ -199,10 +203,47 @@ impl ChatMessage {
         }
     }
 
-    /// Darf die Person mit Konto sie lesen, also auch ihre Anhänge laden?
-    pub fn is_for(&self, person: Id) -> bool {
-        self.only_for()
-            .is_none_or(|people| people.contains(&person))
+    /// In welchem Bereich sie steht.
+    const fn area(&self) -> Area {
+        match self.target {
+            ChatTarget::Project(_) => Area::ProjectChat,
+            ChatTarget::Person(_) => Area::DirectMessages,
+        }
+    }
+
+    /// Darf die Person sie lesen? Direktnachrichten sehen nur die beiden, auch kein
+    /// Admin.
+    pub fn is_readable_by(&self, person: Person) -> bool {
+        let is_for_them = self
+            .only_for()
+            .is_none_or(|people| people.contains(&person.account().id()));
+        is_for_them
+            && person
+                .check_reading(self.area(), Self::object(self.id))
+                .is_ok()
+    }
+
+    /// Darf die Person diesen Anhang der Nachricht haben? Zum Anzeigen genügt, dass
+    /// sie die Nachricht lesen darf. Zum Speichern und für alles, was sich nicht
+    /// anzeigen lässt, muss sie auch Dateien herunterladen dürfen.
+    pub fn check_attachment(
+        &self,
+        person: Person,
+        attachment: &Attachment,
+        purpose: AttachmentPurpose,
+    ) -> Result<(), SharingDenied> {
+        if !self.is_readable_by(person) {
+            return Err(SharingDenied::NotVisible(AccessDenied::NotShared));
+        }
+        if purpose == AttachmentPurpose::Show && attachment.can_be_shown() {
+            return Ok(());
+        }
+        person
+            .check(
+                Permission::DownloadFiles,
+                self.area().object(Self::object(self.id)),
+            )
+            .map_err(SharingDenied::Denied)
     }
 
     /// In welchem Chat `me` die Nachricht sieht. Eine Direktnachricht steht bei
@@ -233,9 +274,21 @@ fn check(text: &str, attachments: &[Attachment]) -> Result<(), ChatError> {
     }
 }
 
+/// Geht es um eine Direktnachricht? `new` ist die Änderung, um die es geht, falls
+/// die Nachricht noch nicht bestätigt ist.
+pub(crate) fn is_direct_message(
+    history: &History,
+    object: ObjectRef,
+    new: Option<&ChangeContent>,
+) -> bool {
+    ChatMessage::created(history, object)
+        .or_else(|| ChatMessage::from_change(new?))
+        .is_some_and(|message| message.only_for().is_some())
+}
+
 /// Prüft eine Änderung im Chat. `history` enthält alles Bestätigte zu diesem
-/// Objekt. Das Recht „Chatten“ ist schon geprüft. `is_recipient_deleted` sagt, ob
-/// es das Konto nicht mehr gibt, an das eine Direktnachricht geht.
+/// Objekt. Das Recht zum Schreiben ist schon geprüft. `is_recipient_deleted` sagt,
+/// ob es das Konto nicht mehr gibt, an das eine Direktnachricht geht.
 pub(crate) fn check_chat_change(
     history: &History,
     change: &ChangeContent,
