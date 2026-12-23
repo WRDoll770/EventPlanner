@@ -1,6 +1,6 @@
 # Temporärer Server
 
-> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Desktop-Apps teilen über ihn auch Dateien kurz (#192). Hat nur ein Gerät Internet, erreichen die anderen darüber den Hauptserver (#31). Ist es der festgelegte PC, geht alles über ihn, auch Dateien. Ist es ein anderes, gehen kurz geteilte Dateien darüber, wenn die Person dort zustimmt (#195).
+> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Desktop-Apps teilen über ihn auch Dateien kurz (#192). Hat nur ein Gerät Internet, erreichen die anderen darüber den Hauptserver (#31). Ist es der festgelegte PC, geht alles über ihn, auch Dateien. Ist es ein anderes, gehen kurz geteilte Dateien darüber, wenn die Person dort zustimmt (#195). Browser erreichen den Hauptserver über den festgelegten PC, wenn das Gerät einmal dafür eingestellt ist (#399).
 
 Ist kein Hauptserver erreichbar, auch nicht Server 2, übernimmt nach 30 Sekunden ein festgelegter PC im lokalen Netz (E2). Dann ist niemand da, der Konten und Rechte kennt. Deshalb verteilt der Hauptserver vorher Ausweise, mit denen sich Gerät und PC gegenseitig prüfen.
 
@@ -140,6 +140,21 @@ Er ist dabei kein temporärer Server. Geräte bekommen von ihm keine Projekte, n
 
 Der PC steht in `ep-app`, `temp_server/gateway.rs`, der Beitritt ohne Annahme in `ep-discovery`, `Host::as_gateway`. Den Abgleich legt `ep-sync` auf den Umweg, alles andere `ep-app` in `detour.rs`.
 
+### Browser ohne Internet
+
+Ein iPad, Handy oder Rechner ohne Desktop-App findet den PC nicht selbst, denn eine Website kann ihren Weg ins Netz nicht wählen. Das Gerät kann es: Dort trägt man im WLAN einmal eine automatische Proxy-Adresse ein. Danach geht die normale Website mit allen Funktionen über den PC.
+
+1. **Einschalten:** Am PC schaltet es die Person unter „Temporärer Server“ einmal ein. Browser haben keinen Ausweis, darum ist es vorher aus. Die Einstellung bleibt nach einem Neustart.
+2. **Eintragen:** Dort steht dann eine Adresse wie `http://192.0.2.7:8482/proxy.pac`. Auf iPad und iPhone gehört sie in die Einstellungen des WLANs, unter „Proxy konfigurieren“ und „Automatisch“.
+3. **Verbinden:** Die Datei sagt dem Gerät, dass es nur für die Hauptserver den PC fragen soll. Es bittet ihn mit `CONNECT` um eine Leitung und verschlüsselt selbst bis zum Hauptserver.
+
+- **Der PC öffnet nur Leitungen zu Hauptservern, die er selbst kennt**, und nur über HTTPS. Alles andere lehnt er ab, auch andere Ports.
+- **Jedes Gerät im Netz kann diesen Weg benutzen**, solange er eingeschaltet ist. Es kommt damit nur bis zur Anmeldung des Hauptservers. Erreicht der PC den Hauptserver nur über ein VPN, ist die Anmeldung damit auch für das lokale Netz erreichbar.
+- **Ohne den PC geht es direkt.** Antwortet er nicht, soll das Gerät den Hauptserver selbst versuchen, das steht so in der Datei. Solange der PC da ist, geht die Website über ihn, auch wenn das Gerät selbst Internet hat.
+- **Beenden** trennt auch alle Browser sofort. Am PC zählt jedes Gerät einmal, egal wie viele Leitungen es hat, und bekommt höchstens 32.
+
+Das steht in `ep-app`, `temp_server/browser_way.rs`.
+
 ## Über ein anderes Gerät zum Hauptserver
 
 Hat am Veranstaltungsort nur ein Laptop Internet und der festgelegte PC nicht, kommen trotzdem alle Änderungen beim Hauptserver an. Dieser Laptop ist dann die Brücke:
@@ -246,7 +261,8 @@ Die Zustimmung merkt sich `OnlineConsent` in `ep-core`, und nur die Brücke selb
 - Wie groß ein Tempshare ist, sagt das Originalgerät. Jeder Download kostet die Brücke so viel, auch mehrere vom selben Empfänger. Verlässlich ist nur die Anzeige, wie viel schon übertragen wurde.
 - Nimmt die Person an der Brücke einen Tempshare zurück, verbindet sich das Originalgerät neu. Laufende Downloads seiner anderen Tempshares stocken dabei kurz oder brechen ab.
 - Den Vorrang des Abgleichs kennt nur die Brücke. Was der Hauptserver oder ein Router im Netz warten lässt, kann sie nicht beeinflussen.
-- Browser kommen nicht über den PC zum Hauptserver. Eine Website kann keinen anderen Weg ins Netz wählen, das kann nur das Gerät selbst.
+- Browser kommen nur über den festgelegten PC zum Hauptserver, wenn er selbst Internet hat und das Gerät dafür [eingestellt](#browser-ohne-internet) ist. Bekommt der PC im Netz eine neue Adresse, muss man sie dort neu eintragen. Eine feste Adresse im Router verhindert das.
+- Die Anmeldung über Keycloak geht im Browser so nur, wenn das Gerät Keycloak selbst erreicht. Der PC reicht nur den Hauptserver weiter (#401). Wer schon angemeldet ist, merkt davon nichts.
 - Wer am PC oder an der Brücke mitliest, sieht nicht den Inhalt, aber wann wie viel übertragen wird.
 - macOS fragt nach dem Zugriff auf das lokale Netz, sobald die App den PC zum ersten Mal sucht. Das ist jetzt schon vor dem ersten Ausfall.
 - Stürzt der Hauptserver ab oder reißt das Kabel, merkt es ein Gerät manchmal erst nach 50 Sekunden Stille. Die 30 Sekunden beginnen danach.
@@ -254,7 +270,7 @@ Die Zustimmung merkt sich `OnlineConsent` in `ep-core`, und nur die Brücke selb
 - Die App muss auf dem PC laufen und angemeldet sein.
 - Wer im lokalen Netz mitliest, sieht auch, was jemand über einen Link lädt. Zwischen Gerät und PC ist die Übertragung verschlüsselt, vom PC zu einem Browser nicht. Lädt der Empfänger mit der [Desktop-App](ARCHITEKTUR.md#tempshare), ist auch dieser Teil verschlüsselt.
 - Wer im lokalen Netz mitliest, sieht auch, was ein Browser sieht, und könnte mit dessen Cookie selbst lesen. Ändern kann er nichts. In einem fremden Netz lässt man besser niemanden im Browser herein.
-- Die Firewall des PCs muss Verbindungen auf den Ports 8480 und 8481 zulassen. Windows und macOS fragen beim ersten Mal danach.
+- Die Firewall des PCs muss Verbindungen auf den Ports 8480, 8481 und 8482 zulassen. Windows und macOS fragen beim ersten Mal danach.
 - Der PC selbst hat die festgelegten Projekte gespeichert, auch für Änderungen von Leuten, die sie nicht lesen dürfen. Leg nur einen PC fest, dessen Nutzer sie sehen darf.
 - Ein Ausweis von vor der Trennung von Lesen und Schreiben enthält kein Recht zu lesen. Das Gerät muss sich nach dem Update einmal mit dem Hauptserver verbinden, dann bekommt es von selbst einen neuen.
 - Die Geräte vertrauen dem PC, dass er fremde Änderungen geprüft hat. Ein manipulierter PC könnte ihnen falsche zeigen, bis der Hauptserver zurück ist. Zum Hauptserver kommen sie nicht, denn dorthin schickt jedes Gerät nur Eigenes.

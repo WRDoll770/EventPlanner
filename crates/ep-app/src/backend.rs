@@ -593,6 +593,12 @@ impl Backend {
         .await
     }
 
+    /// Dürfen Browser im selben Netz den Hauptserver über diesen PC erreichen?
+    pub async fn allow_browser_way(&self, allowed: bool) -> Result<(), AppError> {
+        self.at_temp_server(|temp_server| temp_server.allow_browser_way(allowed))
+            .await
+    }
+
     /// Fragt den temporären Server noch einmal, etwa nach einer Ablehnung. Nur
     /// aufrufen, wenn die Person das möchte.
     pub async fn ask_temp_server(&self) -> Result<(), AppError> {
@@ -921,6 +927,7 @@ impl Shared {
             shares: sharing.shares.at_temp_server(),
             guest_shares: sharing.direct.guests(),
             file: self.folder.join(format!("lokale-geraete-{author}.json")),
+            browser_way_file: self.folder.join(format!("browser-weg-{author}.json")),
             on_change: Box::new(move |has_new_data| {
                 if let Some(shared) = shared.upgrade() {
                     shared.announce(has_new_data);

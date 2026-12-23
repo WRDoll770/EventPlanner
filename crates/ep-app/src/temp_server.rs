@@ -5,6 +5,7 @@
 //! immer wieder und schickt nach der Rückkehr alles Eigene selbst. Siehe
 //! `docs/TEMPORAERER-SERVER.md`.
 
+mod browser_way;
 mod gateway;
 
 use std::{
@@ -29,7 +30,7 @@ use ep_discovery::{
     join_to_share,
 };
 use ep_json::{
-    BridgeState, CarriedShare, CarriedShares, DeviceDecision, LanWebsite, LocalDevice,
+    BridgeState, BrowserWay, CarriedShare, CarriedShares, DeviceDecision, LanWebsite, LocalDevice,
     LocalDeviceState, TempServerState,
 };
 use ep_store::Store;
@@ -86,6 +87,8 @@ pub struct TempServerOverview {
     pub website: LanWebsite,
     pub bridge: BridgeState,
     pub carried: CarriedShares,
+    /// `None`, wenn dieser PC gerade niemanden weiterreichen kann.
+    pub browser_way: Option<BrowserWay>,
 }
 
 impl From<TempServerOverview> for ep_json::TempServer {
@@ -108,6 +111,7 @@ impl From<TempServerOverview> for ep_json::TempServer {
             website: overview.website,
             bridge: overview.bridge,
             carried: overview.carried,
+            browser_way: overview.browser_way,
         }
     }
 }
@@ -130,6 +134,8 @@ pub struct Setup {
     pub guest_shares: GuestShares,
     /// Hier merkt sich der PC die Entscheidungen des lokalen Admins.
     pub file: PathBuf,
+    /// Hier steht, ob Browser den Hauptserver über diesen PC erreichen dürfen.
+    pub browser_way_file: PathBuf,
     /// Meldet jede Änderung, mit `true` auch neue Daten im Speicher.
     pub on_change: Box<dyn Fn(bool) + Send + Sync>,
 }
@@ -145,6 +151,7 @@ pub struct TempServer {
     main_server: watch::Receiver<Status>,
     helping: Arc<watch::Sender<Helping>>,
     traffic: Arc<Traffic>,
+    browser_way_file: PathBuf,
     task: JoinHandle<()>,
 }
 
@@ -154,7 +161,10 @@ impl TempServer {
         let room = Arc::new(Room::default());
         let ask = Arc::new(Notify::new());
         let (sender, status) = watch::channel(TempServerState::default());
-        let helping = Arc::new(watch::Sender::new(Helping::default()));
+        let helping = Arc::new(watch::Sender::new(Helping {
+            are_browsers_allowed: browser_way::load(&setup.browser_way_file),
+            ..Helping::default()
+        }));
         let traffic = Arc::new(Traffic::default());
         let main_server = setup.main_server.clone();
         let runner = Runner {
@@ -187,6 +197,7 @@ impl TempServer {
             main_server,
             helping,
             traffic,
+            browser_way_file: setup.browser_way_file,
             task: tokio::spawn(async move {
                 tokio::join!(
                     runner.run(),
@@ -208,6 +219,7 @@ impl TempServer {
             website: self.room.overview(),
             bridge: helping.state(&main_server),
             carried: helping.carried(),
+            browser_way: helping.browser_way(),
         }
     }
 
@@ -255,6 +267,15 @@ impl TempServer {
             .send_if_modified(|helping| helping.online.answer(device, share, allowed));
     }
 
+    /// Dürfen Browser in diesem Netz über diesen PC zum Hauptserver? Das gilt auch nach
+    /// einem Neustart.
+    pub fn allow_browser_way(&self, allowed: bool) -> Result<(), AppError> {
+        browser_way::save(&self.browser_way_file, allowed)?;
+        self.helping
+            .send_modify(|helping| helping.are_browsers_allowed = allowed);
+        Ok(())
+    }
+
     /// Lädt gerade jemand Dateien, die ein anderes Gerät über diesen PC teilt?
     pub fn is_loading(&self) -> bool {
         self.guest_shares.is_loading()
@@ -292,6 +313,9 @@ struct Helping {
     /// Die Person am festgelegten PC möchte niemanden weiterreichen. Ohne ihr Zutun tut
     /// er es, denn dafür hat ihn ein Admin ausgewählt.
     is_closed: bool,
+    are_browsers_allowed: bool,
+    /// Unter diesen Adressen holen sich Browser die Proxy-Datei.
+    browser_addresses: Vec<String>,
 }
 
 /// Wie nah dieses Gerät dem temporären Server ist.
@@ -355,6 +379,13 @@ impl Helping {
             shares: shares.collect(),
             bytes: self.file_bytes,
         }
+    }
+
+    fn browser_way(&self) -> Option<BrowserWay> {
+        (self.gateway.is_some() && !self.is_closed).then(|| BrowserWay {
+            is_allowed: self.are_browsers_allowed,
+            addresses: self.browser_addresses.clone(),
+        })
     }
 
     fn state(&self, main_server: &Status) -> BridgeState {

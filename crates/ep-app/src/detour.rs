@@ -145,7 +145,7 @@ async fn serve(mut stream: TcpStream, way: &CurrentWay, secret: &str) -> io::Res
 }
 
 /// Liest bis zur Leerzeile. Danach schickt die andere Seite erst nach der Antwort etwas.
-async fn read_request(stream: &mut TcpStream) -> io::Result<String> {
+pub async fn read_request(stream: &mut TcpStream) -> io::Result<String> {
     let mut request = Vec::new();
     while !request.ends_with(b"\r\n\r\n") {
         let mut part = [0; 512];

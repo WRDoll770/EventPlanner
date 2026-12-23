@@ -28,6 +28,7 @@ fn main() {
             "kick_all_devices",
             "allow_bridge",
             "allow_share",
+            "allow_browser_way",
             "ask_temp_server",
             "shares",
             "choose_files",

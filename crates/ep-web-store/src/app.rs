@@ -8,10 +8,10 @@ use ep_json::{
     decode_decision, encode_decision,
 };
 pub use ep_json::{
-    AvailableUpdate, BridgeState, CarriedShare, CarriedShares, DeviceDecision, LanWebsite, Link,
-    LocalBrowser, LocalDevice, LocalDeviceState, Overview, Place, ReceiveAnswer, ReceiveRequest,
-    Received, ReceivedAction, ReceivedFile, ReceivedState, ServerAnswer, ServerRequest, TempServer,
-    TempServerState,
+    AvailableUpdate, BridgeState, BrowserWay, CarriedShare, CarriedShares, DeviceDecision,
+    LanWebsite, Link, LocalBrowser, LocalDevice, LocalDeviceState, Overview, Place, ReceiveAnswer,
+    ReceiveRequest, Received, ReceivedAction, ReceivedFile, ReceivedState, ServerAnswer,
+    ServerRequest, TempServer, TempServerState,
 };
 use ep_sync::temp_share::{self, ChosenFiles, ShareOverview, millis};
 use js_sys::{ArrayBuffer, Function, JSON, Object, Promise, Reflect, Uint8Array};
@@ -192,6 +192,11 @@ pub async fn allow_bridge(allowed: bool) -> Result<(), StoreError> {
 pub async fn allow_share(share: &CarriedShare, allowed: bool) -> Result<(), StoreError> {
     let arguments = json!({ "device": share.device, "share": share.id, "allowed": allowed });
     call("allow_share", arguments).await
+}
+
+/// Dürfen Browser im selben Netz den Hauptserver über diesen PC erreichen?
+pub async fn allow_browser_way(allowed: bool) -> Result<(), StoreError> {
+    call("allow_browser_way", json!({ "allowed": allowed })).await
 }
 
 /// Fragt den temporären Server noch einmal, etwa nach einer Ablehnung.

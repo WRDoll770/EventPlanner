@@ -392,6 +392,12 @@ async fn allow_share(
     text(backend.allow_share(device, share, allowed).await)
 }
 
+/// Dürfen Browser im selben Netz den Hauptserver über diesen PC erreichen?
+#[tauri::command]
+async fn allow_browser_way(app: AppHandle, data: State<'_, Data>, allowed: bool) -> Reply<()> {
+    text(data.backend(&app).await?.allow_browser_way(allowed).await)
+}
+
 /// Fragt den temporären Server noch einmal.
 #[tauri::command]
 async fn ask_temp_server(app: AppHandle, data: State<'_, Data>) -> Reply<()> {
@@ -635,6 +641,7 @@ pub fn app_with(system: System) -> Builder<Wry> {
             kick_all_devices,
             allow_bridge,
             allow_share,
+            allow_browser_way,
             ask_temp_server,
             shares,
             choose_files,

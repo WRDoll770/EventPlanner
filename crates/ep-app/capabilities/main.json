@@ -28,6 +28,7 @@
     "allow-kick-all-devices",
     "allow-allow-bridge",
     "allow-allow-share",
+    "allow-allow-browser-way",
     "allow-ask-temp-server",
     "allow-shares",
     "allow-choose-files",

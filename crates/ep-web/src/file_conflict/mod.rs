@@ -3,12 +3,13 @@
 mod archive_view;
 mod contents;
 mod media_view;
+mod picture_view;
 mod text_view;
 mod versions;
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use contents::{Content, ContentsView, Sides, media_type};
+use contents::{Content, ContentsView, Sides, is_picture_name, media_type};
 use ep_compare::Text;
 use ep_core::{Choice, FileName, Id, ObjectRef, Permission, Preview};
 use ep_web_store::{is_desktop_app, new_id};
@@ -493,6 +494,8 @@ enum Kind {
     /// Auch alles Unbekannte.
     Text,
     Archive,
+    /// Bild oder PDF.
+    Picture,
     /// Ton oder Video in der Desktop-App. Dort braucht der Browser die ganze Datei,
     /// weil er sich nicht selbst beim Server anmelden kann.
     Media,
@@ -507,6 +510,7 @@ impl Kind {
             Some(_) if is_desktop_app() => Self::Media,
             Some(media_type) => Self::Streamed(media_type),
             None if has_archive_name(name) => Self::Archive,
+            None if is_picture_name(name) => Self::Picture,
             None => Self::Text,
         }
     }
@@ -570,6 +574,7 @@ fn load_obstacle(
     let (limit, kind) = match kind {
         Kind::Text => (Text::MAX_BYTES as u64, "Texte"),
         Kind::Archive => (MAX_WHOLE_BYTES, "Archive"),
+        Kind::Picture => (MAX_WHOLE_BYTES, "Bilder und PDF"),
         Kind::Media => (MAX_WHOLE_BYTES, "Ton und Video"),
         Kind::Streamed(_) => return None,
     };

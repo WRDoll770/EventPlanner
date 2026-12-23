@@ -9,7 +9,7 @@ use std::{collections::BTreeSet, error::Error, fmt};
 
 use crate::{
     Action, Area, ChangeContent, ChatMessage, Decision, Decisions, Denied, FileContent, History,
-    Id, Object, ObjectRef, Permission, Person, Rejected, Signature, Term, Timestamp,
+    Id, Object, ObjectRef, Permission, Person, ProjectModel, Rejected, Signature, Term, Timestamp,
     TimestampsExhausted, WallTime,
     chat::{CHAT, check_chat_change, is_direct_message},
     is_file_change,
@@ -123,8 +123,9 @@ pub struct Known<'a> {
     /// nur bei so einer Nachricht.
     pub is_recipient_deleted: bool,
     /// Woher die Person den Inhalt hat, den [`FileContent::of_change`] nennt.
-    /// Bei einer Nachricht im Chat [`ContentOrigin::Own`] nur, wenn das für alle
-    /// Anhänge gilt. Zählt nur bei solchen Änderungen.
+    /// Bei einer Nachricht im Chat zählt der Anhang, für den am meisten nötig ist.
+    /// Bei einem 3D-Modell geht es um [`ProjectModel::of_change`]. Zählt nur bei
+    /// solchen Änderungen.
     pub content: ContentOrigin,
     /// Der größte Zeitstempel überhaupt.
     pub latest: Option<Timestamp>,
@@ -141,9 +142,25 @@ pub enum ContentOrigin {
     /// Die Person hat ihn selbst hochgeladen, oder eine Datei verwendet ihn, die
     /// für sie freigegeben ist.
     Own,
+    /// Er ist oder war das 3D-Modell dieses Projekts. Das sehen alle, die Projekte
+    /// lesen dürfen.
+    Model(Id),
 }
 
 impl ContentOrigin {
+    /// Hat die Person den Inhalt selbst, oder bekommt sie ihn ohnehin?
+    ///
+    /// Eine Datei, die sie nur wegen des Rechts auf alle Dateien sieht, zählt nicht.
+    pub fn is_open_to(self, person: Person) -> bool {
+        match self {
+            Self::Unknown | Self::HiddenFile => false,
+            Self::Own => true,
+            Self::Model(project) => person
+                .check(Permission::ReadProjects, Object::Project(project))
+                .is_ok(),
+        }
+    }
+
     /// Darf die Person den Inhalt für eine Datei verwenden?
     ///
     /// Sonst bekäme jeder, der eine Prüfsumme kennt, mit einer eigenen neuen
@@ -151,9 +168,8 @@ impl ContentOrigin {
     /// sehen von außen gleich aus.
     pub fn allows(self, person: Person, file: Id) -> bool {
         match self {
-            Self::Unknown => false,
             Self::HiddenFile => person.reads_file(file, false),
-            Self::Own => true,
+            Self::Unknown | Self::Own | Self::Model(_) => self.is_open_to(person),
         }
     }
 }
@@ -207,7 +223,7 @@ pub fn judge(
         // Zugriff auf alle nicht so weitergeben.
         let has_attachments =
             ChatMessage::from_change(change).is_some_and(|message| !message.attachments.is_empty());
-        if has_attachments && known.content != ContentOrigin::Own {
+        if has_attachments && !known.content.is_open_to(person) {
             return Err(Refusal::ContentMissing.into());
         }
     }
@@ -227,6 +243,15 @@ pub fn judge(
     if let Entry::Change(change) = &entry
         && FileContent::of_change(change).is_some()
         && !known.content.allows(person, change.object.object)
+    {
+        return Err(Refusal::ContentMissing.into());
+    }
+
+    // Das Modell sehen danach alle, die Projekte lesen dürfen. Wer eine nicht freigegebene Datei nur wegen
+    // eines Rechts sieht, darf sie nicht so weitergeben.
+    if let Entry::Change(change) = &entry
+        && ProjectModel::of_change(change).is_some()
+        && !known.content.is_open_to(person)
     {
         return Err(Refusal::ContentMissing.into());
     }
