@@ -37,6 +37,7 @@ const READY: ServerMessage = ServerMessage::Ready {
     resumed: true,
     data_state: None,
     lists: Vec::new(),
+    remembers_refusals: false,
 };
 
 struct Device {
@@ -175,6 +176,7 @@ impl FakeServer {
             resumed: true,
             data_state: None,
             lists: self.lists.clone(),
+            remembers_refusals: false,
         })
         .await;
         peer
@@ -191,6 +193,7 @@ impl FakeServer {
             resumed: false,
             data_state,
             lists: Vec::new(),
+            remembers_refusals: data_state.is_some(),
         })
         .await;
         peer
