@@ -26,6 +26,7 @@ mod material;
 mod packing;
 mod period;
 mod permission;
+mod preview;
 mod project;
 mod project_files;
 mod share;
@@ -78,6 +79,7 @@ pub use permission::{
     Account, Area, Denied, InitialSetup, KeycloakAdminRole, Object, Permission, PermissionSet,
     Person, SetupAlreadyCompleted, keycloak_allows_login,
 };
+pub use preview::Preview;
 pub use project::{Project, ProjectDetails, ProjectDraft, ProjectError, ProjectField, UpdateError};
 pub use project_files::{
     FileContent, FileField, FileName, FileNameError, FileNode, FileVersion, NodeKind,

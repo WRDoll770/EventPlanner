@@ -90,11 +90,11 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `DELETE /api/files/links/<Kennung>` | | wer sie freigeben und herunterladen darf | nimmt einen Link zurück |
 | `GET /f/<Geheimnis>` | | alle mit dem Link | zeigt die Datei oder den Ordner |
 | `POST /f/<Geheimnis>` | Formular mit `password` | alle mit dem Link | prüft das Passwort und setzt dafür ein Cookie |
-| `GET /f/<Geheimnis>/<Kennung>` | auf Wunsch `Range` und `If-Range` | alle mit dem Link | lädt eine Datei oder öffnet einen Ordner darin |
+| `GET /f/<Geheimnis>/<Kennung>` | auf Wunsch `?show=true`, `Range` und `If-Range` | alle mit dem Link | lädt eine Datei oder öffnet einen Ordner darin. Mit `show` [zeigt](#vorschau) der Browser die Datei |
 | `POST /api/files/upload` | `hash`, `size` | ein Recht, Dateien oder Nachrichten zu schreiben, Admins immer | beginnt das [Hochladen](#dateien-hoch--und-herunterladen) oder sagt, wo es weitergeht |
 | `PUT /api/files/upload` | `?hash=…&size=…&offset=…&checksum=…`, dazu die Bytes | ein Recht, Dateien oder Nachrichten zu schreiben, Admins immer | lädt den nächsten Teil hoch |
 | `GET /api/files/content` | `?project=…&entry=…` | wer die Datei sieht und „Dateien herunterladen“ hat | lädt die geltende Fassung herunter, auch in Teilen. Mit `version` ist es [eine bestimmte](#dateien-hoch--und-herunterladen) |
-| `GET /api/chat/content` | `?message=…&attachment=…`, auf Wunsch `&show=true` | wer die Nachricht lesen darf und „Dateien herunterladen“ hat | lädt eine Datei aus dem Chat, gezählt ab 0. Mit `show` genügt es bei Bildern und Sprachnachrichten, die Nachricht lesen zu dürfen |
+| `GET /api/chat/content` | `?message=…&attachment=…`, auf Wunsch `&show=true` | wer die Nachricht lesen darf und „Dateien herunterladen“ hat | lädt eine Datei aus dem Chat, gezählt ab 0. Mit `show` genügt es bei Bildern, Videos und Tonaufnahmen, die Nachricht lesen zu dürfen |
 | `PUT /api/chat/state` | auf Wunsch `known` und `state` mit `read` und `muted` | Angemeldete, nur für sich selbst | gleicht zwischen den eigenen Geräten ab, was gelesen und was stumm ist. Mit `state` ergänzt das Gerät eigene Angaben, `known` ist die Version, die es schon hat |
 | `GET /api/backups` | | Admin | zeigt, ob es gute [Backups](backup.md) gibt und woran das letzte gescheitert ist |
 | `GET /api/backups/drive` | | Admin | zeigt, wie es um [Google Drive](backup.md#in-google-drive) steht. Das Client-Secret steht nie in der Antwort |
@@ -108,7 +108,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /api/temp-shares` | WebSocket, siehe [Tempshare](#tempshare) | Angemeldete mit „Kurz teilen“ | meldet ein Gerät an, das Dateien kurz weitergibt |
 | `GET /s/<Geheimnis>` | | alle mit dem Link | zeigt die geteilten Dateien |
 | `POST /s/<Geheimnis>` | Formular mit `password` | alle mit dem Link | prüft das Passwort und setzt dafür ein Cookie |
-| `GET /s/<Geheimnis>/<Nummer>` | auf Wunsch `Range` und `If-Range` | alle mit dem Link | lädt eine Datei, gezählt ab 0 |
+| `GET /s/<Geheimnis>/<Nummer>` | auf Wunsch `?show=true`, `Range` und `If-Range` | alle mit dem Link | lädt eine Datei, gezählt ab 0. Mit `show` [zeigt](#vorschau) der Browser sie |
 | `GET /api/local-address` | | Admin | zeigt die [Adresse im lokalen Netz](#adresse-im-lokalen-netz), ohne Eintrag `null` |
 | `PUT /api/local-address` | `address` | Admin | trägt sie ein oder ersetzt sie |
 | `DELETE /api/local-address` | | Admin | entfernt sie |
@@ -201,7 +201,7 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 
 **Eine bestimmte Fassung:** Mit `&version=…` kommt die Fassung aus dieser Änderung, zum Beispiel vor einer Entscheidung über zwei Fassungen. Die Kennung der Änderung kennt die App aus dem Verlauf, siehe `FileVersion::all`. Der Dateiname nennt Person und Zeitpunkt: `Plan (Kim, 2026-12-22 15.03.09).pdf`. Mit `&zone=Europe/Berlin` steht dort die Uhrzeit dieser Zeitzone, sonst UTC mit dem Zusatz „UTC“. Das geht auch bei einer gelöschten Datei, für alle, die sie zuletzt sehen durften. „Dateien herunterladen“ ist auch hier nötig. Wer die Datei nicht sehen darf, dem antwortet der Server genauso wie bei einer Fassung, die es nicht gibt.
 
-**Anhänge im Chat:** Sie gehen genauso zum Server. Danach steht der Inhalt in der Nachricht statt in einer Datei. `GET /api/chat/content?message=…&attachment=0` liefert den ersten Anhang einer Nachricht an alle, die sie lesen und Dateien herunterladen dürfen. Zum Anzeigen hängt die App `&show=true` an. Dann genügt es bei Bildern und Sprachnachrichten, die Nachricht lesen zu dürfen. Bei einer Direktnachricht sind das nur die beiden, auch kein Admin. Ist die Nachricht gelöscht, antwortet der Server mit `404` und entfernt den Inhalt bei einer der nächsten Reinigungen.
+**Anhänge im Chat:** Sie gehen genauso zum Server. Danach steht der Inhalt in der Nachricht statt in einer Datei. `GET /api/chat/content?message=…&attachment=0` liefert den ersten Anhang einer Nachricht an alle, die sie lesen und Dateien herunterladen dürfen. Zum Anzeigen hängt die App `&show=true` an. Dann genügt es bei Bildern, Videos und Tonaufnahmen, die Nachricht lesen zu dürfen. Bei einer Direktnachricht sind das nur die beiden, auch kein Admin. Ist die Nachricht gelöscht, antwortet der Server mit `404` und entfernt den Inhalt bei einer der nächsten Reinigungen.
 
 **Platz:** Eine einzelne Datei darf höchstens 10 GB groß sein, alle zusammen 100 GB. Beides lässt sich [einstellen](#einstellungen). Für eine angefangene Datei hält der Server sofort den ganzen Platz frei. Beim Start und alle sechs Stunden entfernt er, was sieben Tage lang niemand fortgesetzt oder verwendet hat. Frühere Fassungen bleiben erhalten.
 
@@ -229,13 +229,30 @@ Ein Link öffnet genau eine Datei oder einen Ordner, auch für Leute ohne Konto.
 - Die Antwort auf das Anlegen enthält `path`. Zusammen mit der Adresse des Servers ist das der Link. Er besteht aus 128 Bit Zufall und lässt sich nicht erraten.
 - `GET /api/files/links` nennt auch Links zu Ordnern darüber und abgelaufene. `path` und `id` stehen nur bei Links, die die fragende Person selbst zurücknehmen darf.
 - Ein Ordner zeigt immer, was gerade darin liegt, und nie etwas darüber oder daneben.
-- Name und Größe erscheinen erst nach Passwort oder Anmeldung. Geladen wird erst nach einem Klick, damit Vorschauen in Messengern nichts übertragen.
+- Name, Größe und [Vorschau](#vorschau) erscheinen erst nach Passwort oder Anmeldung.
 - Falsche, abgelaufene und zurückgenommene Links antworten alle gleich mit `404`, ebenso Links zu gelöschten Dateien. Kommt die Datei wieder, gilt der Link weiter.
 - Zurücknehmen wirkt sofort. Eine laufende Übertragung geht noch zu Ende.
 - Falsche Passwörter bremst der Server wie bei der Anmeldung, aber für alle Empfänger eines Links zusammen. Wer das Passwort schon eingegeben hat, merkt davon nichts.
 - Verliert die Person, die den Link angelegt hat, später Rechte oder ihr Konto, bleibt er trotzdem gültig. Alle, die Links zu der Datei anlegen dürfen, können ihn zurücknehmen.
 
 Die Links stehen lesbar in der Datenbank und damit in jedem Backup, Passwörter nur als Hash. In das Protokoll schreibt der Server keine Links. Ein Proxy davor tut das oft, siehe [Von anderen Geräten erreichen](#von-anderen-geräten-erreichen).
+
+## Vorschau
+
+Die Seiten hinter Links nach außen und Tempshares zeigen Dateien gleich an, soweit der Browser das kann:
+
+| Art | Endungen | Auf der Seite |
+| --- | --- | --- |
+| Bild | `png`, `jpg`, `gif`, `webp`, `avif`, `bmp` | gleich zu sehen, über 15 MB erst nach „Ansehen“ |
+| Video | `mp4`, `m4v`, `mov`, `webm` | erstes Bild und Abspielen, ab dem siebten Video ohne Bild |
+| Ton | `mp3`, `m4a`, `wav`, `ogg`, `opus`, `flac` | Abspielen |
+| PDF, Text | `pdf`, `txt`, `csv`, `md` und andere | Knopf „Ansehen“. Ist es die einzige Datei, steht sie gleich auf der Seite, ein PDF nur am Rechner |
+
+- Alles andere lässt sich nur laden, auch SVG und HTML, weil darin Skripte stehen können.
+- Ob ein Video läuft, hängt vom Browser und vom Format darin ab. „Laden“ geht immer.
+- Bilder lädt der Browser erst, wenn man zu ihnen kommt, und von Videos nur die nötigen Teile. Vorschauen in Messengern lesen nur die Seite selbst und übertragen keine Dateien.
+
+Welche Dateien dazugehören, steht in `crates/ep-core/src/preview.rs`.
 
 ## Tempshare
 
@@ -244,7 +261,7 @@ Ein [Tempshare](ARCHITEKTUR.md#tempshare) gibt Dateien kurz weiter, auch an Leut
 Es gibt zwei Codes: „Über das Internet“ und „Hier im Netz“. Für den zweiten braucht der Server eine [Adresse im lokalen Netz](#adresse-im-lokalen-netz).
 
 1. Das Gerät verbindet sich mit `/api/temp-shares`, erfährt die lokale Adresse und schickt Schlüssel, Dateinamen, Dauer und auf Wunsch ein Passwort. Aus dem zufälligen Schlüssel ergibt sich der Link, aber nicht umgekehrt.
-2. Wer den Link öffnet, sieht Name, Größe und Absender. Erst ein Klick lädt.
+2. Wer den Link öffnet, sieht Name, Größe, Absender und eine [Vorschau](#vorschau). Sie zählt nicht als Download, darum sieht der Absender davon nichts.
 3. Der Server fordert die Datei in Stücken von höchstens 1 MiB beim Gerät an, höchstens 4 MiB auf einmal. Das nächste Stück holt er erst, wenn der Empfänger Platz hat.
 
 Die Nachrichten stehen in `crates/ep-sync/src/temp_share.rs`.
@@ -258,7 +275,7 @@ Die Nachrichten stehen in `crates/ep-sync/src/temp_share.rs`.
 | Recht „Kurz teilen“ entzogen, Konto gesperrt oder gelöscht | Alle Tempshares des Kontos enden sofort. Eine Abmeldung oder eine entzogene Rolle in Keycloak bemerkt der Server höchstens 20 Sekunden, nachdem sie bei ihm gilt. |
 | Link falsch, abgelaufen oder beendet, Gerät zu lange weg | Die Antwort ist immer dieselbe Seite mit `404`. |
 
-**Grenzen je Konto:** 20 Tempshares mit je 100 Dateien und 10 Downloads gleichzeitig. Mehr Downloads lehnt der Server mit `503` ab. Falsche Passwörter bremst er wie bei der Anmeldung, aber für alle Empfänger eines Links zusammen.
+**Grenzen je Konto:** 20 Tempshares mit je 100 Dateien und 10 Downloads gleichzeitig. Mehr Downloads lehnt der Server mit `503` ab. Dazu kommen 8 Vorschauen, weitere warten bis zu einer Minute. Falsche Passwörter bremst er wie bei der Anmeldung, aber für alle Empfänger eines Links zusammen.
 
 Was ein Proxy davor braucht, steht unter [Von anderen Geräten erreichen](#von-anderen-geräten-erreichen).
 
