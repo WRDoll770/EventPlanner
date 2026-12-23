@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
 use ep_core::{Id, Permission};
+use ep_json::Absence;
 use serde::{Deserialize, Serialize};
 
 use crate::{AppError, workspace::Person};
@@ -38,6 +39,9 @@ pub struct SavedAccount {
     /// Letzter bekannter Stand. Endgültig prüft immer der Server.
     pub permissions: Vec<String>,
     pub names: BTreeMap<String, String>,
+    /// Wer gesperrt oder gelöscht ist. Ältere Versionen haben das nicht gespeichert.
+    #[serde(default)]
+    pub absent: BTreeMap<String, Absence>,
 }
 
 // Die Sitzung soll in keinem Protokoll landen.
@@ -62,6 +66,7 @@ impl SavedAccount {
         Person {
             may_resolve: self.may(Permission::ResolveConflicts),
             names: self.names.clone(),
+            absent: self.absent.clone(),
         }
     }
 }
@@ -122,6 +127,7 @@ mod tests {
                     is_admin: false,
                     permissions: vec!["edit_projects".to_owned()],
                     names: BTreeMap::new(),
+                    absent: BTreeMap::from([("8".to_owned(), Absence::Blocked)]),
                 },
             }),
         }
@@ -137,6 +143,20 @@ mod tests {
         }
         fs::write(folder.path().join(FILE), "{").unwrap();
         assert_eq!(Saved::load(folder.path()), Saved::Undecided);
+    }
+
+    #[test]
+    fn older_files_do_not_know_who_is_absent() {
+        let text = serde_json::to_string(&signed_in()).unwrap();
+        let old = text.replace(r#","absent":{"8":"blocked"}"#, "");
+        assert_ne!(old, text);
+        let Ok(Saved::Server {
+            login: Some(login), ..
+        }) = serde_json::from_str(&old)
+        else {
+            panic!("nicht lesbar");
+        };
+        assert!(login.account.absent.is_empty());
     }
 
     #[test]

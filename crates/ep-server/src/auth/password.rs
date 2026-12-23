@@ -5,6 +5,8 @@ use argon2::{
 use serde::Deserialize;
 
 const MIN_CHARS: usize = 12;
+/// Kürzer als bei Konten, weil zusätzlich der Link geheim ist.
+const MIN_LINK_CHARS: usize = 8;
 const MAX_CHARS: usize = 256;
 
 /// Ein Passwort im Klartext.
@@ -24,6 +26,11 @@ impl Password {
     /// Gilt nur für neue Passwörter. Beim Anmelden zählt allein der Vergleich.
     pub fn has_valid_length(&self) -> bool {
         (MIN_CHARS..=MAX_CHARS).contains(&self.0.chars().count())
+    }
+
+    /// Dasselbe für das Passwort eines Links zu Dateien.
+    pub fn has_valid_link_length(&self) -> bool {
+        (MIN_LINK_CHARS..=MAX_CHARS).contains(&self.0.chars().count())
     }
 
     /// Rechnet absichtlich lange und gehört deshalb nicht in eine async-Funktion.

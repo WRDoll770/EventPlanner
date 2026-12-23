@@ -1,13 +1,13 @@
 use std::collections::BTreeSet;
 
 use ep_core::{TempShare, WallTime};
-use ep_sync::temp_share::{DownloadResult, Link};
+use ep_sync::temp_share::{DownloadResult, Link, Share, Status, Transfer, TransferState};
+use ep_web_store::is_desktop_app;
 use leptos::prelude::*;
 
 use super::{
     place::{Place, Ways},
     qr::QrImage,
-    shares::{Share, Status, Transfer, TransferState},
     use_sharing,
 };
 use crate::{
@@ -132,7 +132,7 @@ pub fn ShareCard(link: Link, now: RwSignal<WallTime>) -> impl IntoView {
             <div>
                 <h2 id=heading_id(link) tabindex="-1">{title}</h2>
                 <p role="status" class:problem=move || is_over.get()>{time}</p>
-                {share.has_password().then(|| view! {
+                {share.has_password.then(|| view! {
                     <p class="soft">"Mit Passwort geschützt. Gib es am besten getrennt vom Link weiter."</p>
                 })}
             </div>
@@ -210,14 +210,8 @@ pub fn heading_id(link: Link) -> String {
 fn Places(link: Link) -> impl IntoView {
     let session = use_session();
     let local_address = use_sharing().local_address;
-    let ways = Memo::new(move |_| {
-        let host = window().location().hostname().unwrap_or_default();
-        Ways::new(
-            Place::of(&host),
-            &session.server.read(),
-            local_address.get(),
-        )
-    });
+    // Die Desktop-App nennt die Adresse des Servers erst nach dem Start.
+    let ways = Memo::new(move |_| Ways::new(&session.server.read(), local_address.get()));
     let local = move || {
         match ways.get().local {
         Some(server) => view! { <Code server link /> }.into_any(),
@@ -260,13 +254,8 @@ fn Places(link: Link) -> impl IntoView {
 /// Der Code zu einer der beiden Adressen des Servers.
 #[component]
 fn Code(server: String, link: Link) -> impl IntoView {
-    // Nur die eingetragene Adresse weicht ab, und sie beginnt immer mit https.
-    let is_own = server == use_session().server.get_untracked();
-    let location = window().location();
-    let place = Place::of(&location.hostname().unwrap_or_default());
-    let is_readable =
-        is_own && place.is_readable_by_others(&location.protocol().unwrap_or_default());
-    let only_here = is_own && place == Place::ThisDevice;
+    let (place, is_readable) = Place::of_server(&server);
+    let only_here = place == Place::ThisDevice;
     let address = format!("{server}{}", link.path());
     view! {
         <QrImage text=address.clone() />
@@ -286,8 +275,14 @@ fn Code(server: String, link: Link) -> impl IntoView {
             .then(|| {
                 view! {
                     <p class="warning">
-                        "Der Link gilt nur auf diesem Gerät. Öffne die Seite über die Adresse, unter der "
-                        "auch andere den Server erreichen."
+                        "Der Link gilt nur auf diesem Gerät. "
+                        {if is_desktop_app() {
+                            "Verbinde die App über die Adresse, unter der auch andere den Server \
+                             erreichen."
+                        } else {
+                            "Öffne die Seite über die Adresse, unter der auch andere den Server \
+                             erreichen."
+                        }}
                     </p>
                 }
             })}
@@ -297,8 +292,13 @@ fn Code(server: String, link: Link) -> impl IntoView {
 fn only_local() -> impl IntoView {
     view! {
         <p class="soft">
-            "Das geht gerade nicht, weil du die Seite über eine lokale Adresse geöffnet hast. Öffne "
-            "sie über die Internetadresse des Servers, dann steht der Code hier."
+            {if is_desktop_app() {
+                "Das geht gerade nicht, weil die App über eine lokale Adresse mit dem Server \
+                 verbunden ist. Mit der Internetadresse des Servers steht der Code hier."
+            } else {
+                "Das geht gerade nicht, weil du die Seite über eine lokale Adresse geöffnet hast. \
+                 Öffne sie über die Internetadresse des Servers, dann steht der Code hier."
+            }}
         </p>
     }
 }

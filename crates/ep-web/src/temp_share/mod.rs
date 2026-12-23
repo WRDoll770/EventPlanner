@@ -1,26 +1,50 @@
-//! Tempshare: Dateien kurz weitergeben, solange die Seite offen ist. Die Dateien
-//! bleiben auf diesem Gerät, der Server reicht sie nur durch.
+//! Tempshare: Dateien kurz weitergeben. Sie bleiben auf diesem Gerät, der Server
+//! reicht sie nur durch. Im Browser geht das, solange die Seite offen ist. In der
+//! Desktop-App sendet die App selbst.
 
 mod card;
 mod connection;
+mod desktop;
 mod form;
 mod local_address;
 mod page;
 mod place;
 mod qr;
-mod shares;
 
 use std::{collections::HashMap, time::Duration};
 
-use ep_sync::temp_share::{DeviceMessage, Link, ShareKey};
-use ep_web_store::{StoreError, is_desktop_app, local_time, random_bytes};
+use ep_sync::temp_share::{ChosenFiles, DeviceMessage, Link, Share, ShareKey, Shares, millis};
+use ep_web_store::{StoreError, app as desktop_app, is_desktop_app, local_time, random_bytes};
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::session::{self, Connection, Session};
-use shares::{Share, Shares, millis};
 
+pub use desktop::CloseQuestion;
 pub use page::SharePage;
+
+/// Was die Person zum Teilen ausgewählt hat.
+#[derive(Clone)]
+enum Selection {
+    Browser(Vec<web_sys::File>),
+    App(ChosenFiles),
+}
+
+impl Selection {
+    fn count(&self) -> usize {
+        match self {
+            Self::Browser(files) => files.len(),
+            Self::App(chosen) => chosen.files.len(),
+        }
+    }
+
+    fn size(&self) -> u64 {
+        match self {
+            Self::Browser(files) => files.iter().map(|file| file.size() as u64).sum(),
+            Self::App(chosen) => chosen.files.iter().map(|file| file.size).sum(),
+        }
+    }
+}
 
 /// Etwas Neues für die laufende Verbindung.
 enum Nudge {
@@ -44,6 +68,8 @@ pub struct Sharing {
     is_broken: RwSignal<bool>,
     /// Woran die Verbindung scheitert, falls es nicht am Netz liegt.
     problem: RwSignal<Option<String>>,
+    /// Will die Person die Desktop-App schließen, obwohl sie noch teilt?
+    asks_to_close: RwSignal<bool>,
     /// Adresse des Servers im lokalen Netz, falls ein Admin eine eingetragen hat.
     local_address: RwSignal<Option<String>>,
     nudges: StoredValue<UnboundedSender<Nudge>>,
@@ -63,10 +89,15 @@ impl Sharing {
             is_connected: RwSignal::new(false),
             is_broken: RwSignal::new(false),
             problem: RwSignal::new(None),
+            asks_to_close: RwSignal::new(false),
             local_address: RwSignal::new(None),
             nudges: StoredValue::new(sender),
         };
-        if is_desktop_app() || session.account().is_none() {
+        if session.account().is_none() {
+            return sharing;
+        }
+        if is_desktop_app() {
+            spawn_local(desktop::watch(sharing));
             return sharing;
         }
         spawn_local(connection::run(sharing, session, nudges));
@@ -89,17 +120,23 @@ impl Sharing {
         sharing
     }
 
-    /// Bräche beim Schließen der Seite etwas ab?
+    /// Bräche beim Schließen oder Abmelden etwas ab?
     pub fn is_busy(self) -> bool {
         self.shares.read_untracked().is_busy(local_time())
     }
 
-    fn add(
+    async fn add(
         self,
-        files: Vec<web_sys::File>,
+        selection: Selection,
         password: Option<String>,
         duration: Duration,
     ) -> Result<Link, StoreError> {
+        let files = match selection {
+            Selection::Browser(files) => files,
+            Selection::App(chosen) => {
+                return desktop_app::share(&chosen.id, password.as_deref(), duration).await;
+            }
+        };
         let key = ShareKey::from_bytes(random_bytes()?);
         let offered = files.iter().map(connection::describe).collect();
         let share = Share::new(key, offered, password, duration);
@@ -116,12 +153,21 @@ impl Sharing {
     }
 
     fn extend(self, link: Link, duration: Duration) {
+        if is_desktop_app() {
+            // Scheitert nur, wenn sich die Person gerade abmeldet.
+            spawn_local(async move { drop(desktop_app::extend_share(link, duration).await) });
+            return;
+        }
         let duration_ms = millis(duration);
         self.nudge(Nudge::Send(DeviceMessage::Extend { link, duration_ms }));
     }
 
     /// Beendet das Teilen, falls es noch läuft, und nimmt es aus der Liste.
     fn remove(self, link: Link) {
+        if is_desktop_app() {
+            spawn_local(async move { drop(desktop_app::end_share(link).await) });
+            return;
+        }
         self.shares.update(|shares| shares.remove(link));
         self.files.update_value(|all| {
             all.remove(&link);
