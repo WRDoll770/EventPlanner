@@ -24,9 +24,15 @@ jobs:
           sudo apt-get install --yes libwebkit2gtk-4.1-dev librsvg2-dev xdg-utils xvfb imagemagick
           dpkg -l | grep -E "gstreamer|libwebkit2gtk" | awk '{print $2,$3}'
       - run: cargo build --locked -p ep-app --features window,custom-protocol --example click_test
-      - name: Gebremst und ungebremst
+      - name: Oft wiederholen
         run: |
-          run() { timeout 240 xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24 -noreset" dbus-run-session -- target/debug/examples/click_test 2>&1 | grep -a "DIAG\|GST\|Für das Bild\|geklappt\|gescheitert\|geladen" | sed -n '/Ton in Teilen/,/Bild aus einem/p' | cut -c1-300 | head -250; }
-          echo "== gebremst"; run || true
-          echo "== schnell"; DIAG_SCHNELL=1 run || true
-          echo "== schnell mit GST"; DIAG_SCHNELL=1 GST_DEBUG=2,matroskademux:4,queue2:4,multiqueue:3,webkitwebsrc:4 GST_DEBUG_NO_COLOR=1 run || true
+          for i in $(seq 40); do
+            if [ $((i % 2)) = 0 ]; then export DIAG_SCHNELL=1; else unset DIAG_SCHNELL; fi
+            export GST_DEBUG=2,webkit*:4,matroskademux:4 GST_DEBUG_NO_COLOR=1
+            timeout 200 xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24 -noreset" dbus-run-session -- target/debug/examples/click_test > log.txt 2>&1 || true
+            sed -n '/Ton in Teilen/,/Bild aus einem\|gescheitert\|panicked/p' log.txt > part.txt
+            bytes=$(grep -a -o "Für das Bild geladen: [0-9]*" part.txt | grep -o "[0-9]*$" || echo 999999999)
+            echo "== Lauf $i schnell=${DIAG_SCHNELL:-0} $bytes"
+            if [ "$bytes" -gt 25000000 ] && [ "${bad:-0}" -lt 4 ]; then bad=$((${bad:-0} + 1)); cut -c1-330 part.txt | head -400; fi
+            if [ $i = 1 ]; then cut -c1-330 part.txt | head -300; fi
+          done
