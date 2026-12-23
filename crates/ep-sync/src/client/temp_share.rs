@@ -14,16 +14,13 @@ use std::{
 };
 
 use ep_core::{Download, FileStamp, Id, WallTime};
-use futures_util::{
-    SinkExt, StreamExt,
-    stream::{SplitSink, SplitStream},
-};
+use futures_util::{Sink, SinkExt, StreamExt, stream::SplitStream};
 use tokio::{
     sync::{Semaphore, mpsc, watch},
     task::{JoinHandle, JoinSet},
     time::{Instant, sleep, timeout, timeout_at},
 };
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{self, Message};
 
 use super::{
     BadAddress, MIN_PAUSE, Problem,
@@ -35,9 +32,13 @@ use crate::{
     Fault, Retry,
     temp_share::{
         Approved, ChosenFiles, DeviceMessage, DirectAccess, Link, OfferedFile, PATH, PartHeader,
-        ReadProblem, ServerMessage, Share, ShareKey, ShareOverview, Ways, millis,
+        ReadProblem, ServerMessage, Share, ShareKey, ShareOverview, TempServerAccess, Ways, millis,
     },
 };
+
+mod temp_server;
+
+pub use temp_server::TempServerShares;
 
 /// Der Server wartet 60 Sekunden auf ein verschwundenes Gerät. So lange nach
 /// einem Abbruch versucht es die App in kurzen Abständen.
@@ -66,6 +67,14 @@ struct Shared {
     server: Mutex<String>,
     overview: watch::Sender<ShareOverview>,
     files: Mutex<Files>,
+    /// Vorhanden, solange es einen temporären Server gibt. Dorthin geht, was die
+    /// Person verlängert.
+    temp_server: Mutex<Option<mpsc::UnboundedSender<Extension>>>,
+}
+
+struct Extension {
+    link: Link,
+    duration: Duration,
 }
 
 #[derive(Default)]
@@ -105,6 +114,7 @@ impl ShareClient {
                 ..ShareOverview::default()
             }),
             files: Mutex::default(),
+            temp_server: Mutex::default(),
         });
         let (nudges, receiver) = mpsc::unbounded_channel();
         let runner = Runner {
@@ -142,6 +152,14 @@ impl ShareClient {
     /// Damit bietet die App dieselben Dateien im lokalen Netz selbst an.
     pub fn direct(&self) -> DirectShares {
         DirectShares(Arc::clone(&self.shared))
+    }
+
+    /// Damit teilt die App dieselben Dateien auch über den temporären Server.
+    pub fn at_temp_server(&self) -> TempServerShares {
+        TempServerShares {
+            shared: Arc::clone(&self.shared),
+            nudges: self.nudges.clone(),
+        }
     }
 
     /// Merkt sich, was die Person ausgewählt hat. Es ersetzt die vorige Auswahl.
@@ -185,6 +203,9 @@ impl ShareClient {
     }
 
     pub fn extend(&self, link: Link, duration: Duration) {
+        if let Some(temp_server) = &*self.shared.temp_server() {
+            let _ = temp_server.send(Extension { link, duration });
+        }
         let duration_ms = millis(duration);
         self.nudge(Nudge::Send(DeviceMessage::Extend { link, duration_ms }));
     }
@@ -236,6 +257,11 @@ impl Drop for ShareClient {
 impl Shared {
     fn files(&self) -> MutexGuard<'_, Files> {
         self.files.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn temp_server(&self) -> MutexGuard<'_, Option<mpsc::UnboundedSender<Extension>>> {
+        let sender = self.temp_server.lock();
+        sender.unwrap_or_else(PoisonError::into_inner)
     }
 
     fn server(&self) -> MutexGuard<'_, String> {
@@ -290,11 +316,21 @@ impl DirectShares {
     }
 
     pub fn approved(&self) -> Vec<Approved> {
-        self.0.overview.borrow().shares.approved()
+        let is_temp_server = self.is_temp_server();
+        self.0.overview.borrow().shares.approved(is_temp_server)
     }
 
-    /// Gibt es im lokalen Netz keinen Server, der die Dateien weiterreicht?
+    /// Ist dieser Rechner gerade der temporäre Server?
+    fn is_temp_server(&self) -> bool {
+        self.0.overview.borrow().temp_server == Some(TempServerAccess::Here)
+    }
+
+    /// Muss dieser Rechner die Dateien im lokalen Netz selbst weiterreichen? Das gilt,
+    /// wenn es dort keinen Server gibt oder wenn er selbst der temporäre ist.
     pub fn are_needed(&self) -> bool {
+        if self.is_temp_server() {
+            return true;
+        }
         let entered = self.0.overview.borrow().local_address.clone();
         Ways::new(&self.0.server(), entered).need_direct()
     }
@@ -526,6 +562,7 @@ impl Runner {
         let (parts, waiting_parts) = mpsc::channel(READY_PARTS);
         let mut answers = Answers {
             shared: Arc::clone(&self.shared),
+            peer: Peer::MainServer,
             messages,
             parts,
             permits: Arc::new(Semaphore::new(READS_AT_ONCE)),
@@ -608,9 +645,16 @@ impl Runner {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Peer {
+    MainServer,
+    TempServer,
+}
+
 /// Beantwortet die Fragen des Servers auf einer Verbindung.
 struct Answers {
     shared: Arc<Shared>,
+    peer: Peer,
     messages: mpsc::UnboundedSender<Message>,
     parts: mpsc::Sender<Message>,
     permits: Arc<Semaphore>,
@@ -626,8 +670,13 @@ impl Answers {
 
     fn handle(&mut self, message: &ServerMessage) {
         if let ServerMessage::LocalAddress { address } = message {
-            self.shared
-                .update(|overview| overview.local_address.clone_from(address));
+            let address = address.clone();
+            self.shared.update(|overview| match self.peer {
+                Peer::MainServer => overview.local_address = address,
+                Peer::TempServer => {
+                    overview.temp_server = Some(TempServerAccess::Connected { address });
+                }
+            });
             return;
         }
         let ServerMessage::Read {
@@ -638,8 +687,10 @@ impl Answers {
             length,
         } = *message
         else {
-            self.shared
-                .update(|overview| overview.shares.apply(message, now()));
+            self.shared.update(|overview| match self.peer {
+                Peer::MainServer => overview.shares.apply(message, now()),
+                Peer::TempServer => overview.shares.apply_temp_server(message, now()),
+            });
             return;
         };
         while self.running.try_join_next().is_some() {}
@@ -677,7 +728,7 @@ impl Answers {
 /// Sendet, bis die Verbindung weg ist oder nichts mehr kommen kann. Nachrichten
 /// gehen vor.
 async fn send_all(
-    mut sink: SplitSink<Socket, Message>,
+    mut sink: impl Sink<Message, Error = tungstenite::Error> + Unpin,
     mut messages: mpsc::UnboundedReceiver<Message>,
     mut parts: mpsc::Receiver<Message>,
 ) {

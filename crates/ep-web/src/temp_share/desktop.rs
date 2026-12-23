@@ -29,6 +29,7 @@ pub async fn watch(sharing: Sharing) {
             problem,
             local_address,
             direct,
+            temp_server,
             asks_to_close,
         } = overview;
         seen = version;
@@ -41,6 +42,9 @@ pub async fn watch(sharing: Sharing) {
         }
         if sharing.direct.read_untracked() != direct {
             sharing.direct.set(direct);
+        }
+        if sharing.temp_server.read_untracked() != temp_server {
+            sharing.temp_server.set(temp_server);
         }
         if sharing.asks_to_close.get_untracked() != asks_to_close {
             sharing.asks_to_close.set(asks_to_close);
@@ -140,7 +144,8 @@ fn background_hint() -> &'static str {
     }
 }
 
-/// Der Code zu diesem Rechner, wenn es im lokalen Netz keinen Server gibt.
+/// Der Code zu diesem Rechner, wenn es im lokalen Netz keinen Server gibt oder er selbst
+/// der temporäre ist.
 #[component]
 pub fn DirectCode(link: Link) -> impl IntoView {
     let sharing = use_sharing();

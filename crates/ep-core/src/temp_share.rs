@@ -104,6 +104,16 @@ impl TempShare {
         person
             .check(Permission::ShareTemporarily, Object::TempShare)
             .map_err(NotExtended::Denied)?;
+        self.extend_approved(now, duration)
+    }
+
+    /// Wie [`Self::extend`], wenn der Aufrufer das Recht schon geprüft hat, etwa am
+    /// temporären Server mit dem Ausweis des Geräts.
+    pub fn extend_approved(
+        &mut self,
+        now: WallTime,
+        duration: Duration,
+    ) -> Result<(), NotExtended> {
         if self.ended {
             return Err(NotExtended::Ended);
         }

@@ -1,8 +1,9 @@
-//! Bietet Tempshares im lokalen Netz selbst an, wenn dort kein Server steht.
+//! Bietet Tempshares im lokalen Netz selbst an, wenn dort kein Server steht oder wenn
+//! dieser Rechner der temporäre Server ist. Dann auch die anderer Geräte.
 //!
 //! Erreichbar sind nur die Seiten der laufenden Tempshares und ihre Dateien. Sie
 //! kommen aus `ep-share-relay`, genau wie beim Hauptserver. Ob geteilt werden darf
-//! und bis wann, entscheidet weiterhin er. Siehe `docs/ARCHITEKTUR.md`, „Tempshare“.
+//! und bis wann, entscheidet weiterhin er, ohne ihn der temporäre Server. Siehe `docs/ARCHITEKTUR.md`, „Tempshare“.
 
 use std::{
     collections::HashMap,
@@ -39,7 +40,7 @@ use tokio::{
     time::{MissedTickBehavior, interval, sleep},
 };
 
-use crate::{LocalNetwork, OwnNetwork, workspace::local_time};
+use crate::{LocalNetwork, OwnNetwork, guest_shares::GuestShares, workspace::local_time};
 
 /// Fest, damit ein Code nach dem Verlängern noch stimmt und eine Ausnahme in der
 /// Firewall beim nächsten Mal weiter passt. Ist er belegt, nimmt die App irgendeinen
@@ -49,7 +50,10 @@ const CHECK_NETWORKS: Duration = Duration::from_secs(5);
 
 /// Endet, sobald dieser Wert verschwindet. Dann brechen auch alle direkten
 /// Downloads ab, und der Zugang ist zu.
-pub struct DirectShare(JoinHandle<()>);
+pub struct DirectShare {
+    guests: GuestShares,
+    task: JoinHandle<()>,
+}
 
 impl DirectShare {
     /// `name` sehen die Empfänger.
@@ -61,6 +65,13 @@ impl DirectShare {
     ) -> Self {
         let (sender, messages) = mpsc::unbounded_channel();
         let relay = Arc::<Relay<Sender>>::default();
+        let guests_changed = watch::Sender::new(());
+        let own_port = watch::Sender::new(None);
+        let guests = GuestShares::new(
+            Arc::clone(&relay),
+            guests_changed.clone(),
+            own_port.subscribe(),
+        );
         let device = Device {
             connection: relay.new_connection(),
             owner: Arc::new(Sender { account, name }),
@@ -75,21 +86,33 @@ impl DirectShare {
             },
             network,
             port: PORT,
+            open_port: own_port,
+            guests: guests_changed.subscribe(),
         };
-        Self(tokio::spawn(running.run(messages)))
+        Self {
+            guests,
+            task: tokio::spawn(running.run(messages)),
+        }
+    }
+
+    /// Damit reicht dieser Rechner als temporärer Server auch Dateien anderer Geräte
+    /// weiter.
+    pub fn guests(&self) -> GuestShares {
+        self.guests.clone()
     }
 }
 
 impl Drop for DirectShare {
     fn drop(&mut self) {
-        self.0.abort();
+        self.task.abort();
     }
 }
 
-/// Die Person, die an diesem Rechner angemeldet ist.
-struct Sender {
-    account: Id,
-    name: String,
+/// Wem die Dateien gehören: der Person an diesem Rechner oder der an einem Gerät, für
+/// das er sie als temporärer Server weiterreicht.
+pub struct Sender {
+    pub account: Id,
+    pub name: String,
 }
 
 impl Owner for Sender {
@@ -135,7 +158,9 @@ impl Access {
                 self.offered.insert(link, until);
             }
         }
-        let last = self.offered.values().max().copied();
+        // Dazu gehört auch, was andere Geräte über diesen Rechner teilen. Das gibt es
+        // nur, solange er der temporäre Server ist.
+        let last = self.relay.open_until();
         // Bekommt der Server eine Adresse im lokalen Netz, geht der Zugang zu.
         // Laufende Downloads werden trotzdem fertig.
         last.filter(|until| *until > local_time() && self.shares.are_needed())
@@ -168,7 +193,7 @@ impl Drop for Access {
     }
 }
 
-fn checksum(bytes: &[u8]) -> String {
+pub fn checksum(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -178,6 +203,10 @@ struct Running {
     network: Arc<dyn LocalNetwork>,
     /// Der zuletzt benutzte Anschluss.
     port: u16,
+    /// Derselbe, aber nur, solange der Zugang offen ist.
+    open_port: watch::Sender<Option<u16>>,
+    /// Meldet Änderungen an den Tempshares anderer Geräte.
+    guests: watch::Receiver<()>,
 }
 
 impl Running {
@@ -189,16 +218,24 @@ impl Running {
         check.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             overview.borrow_and_update();
+            self.guests.borrow_and_update();
             let open_until = self.access.update();
             match open_until {
                 Some(_) if door.is_none() => door = self.open().await,
                 Some(_) => {}
                 None => door = None,
             }
+            let port = door.as_ref().map(|door| door.port);
+            self.open_port.send_if_modified(|open| {
+                let is_new = *open != port;
+                *open = port;
+                is_new
+            });
             let access = door.as_ref().map(Door::describe);
             self.access.shares.show_access(access);
             tokio::select! {
                 changed = overview.changed() => if changed.is_err() { return },
+                Ok(()) = self.guests.changed() => {}
                 Some(message) = messages.recv() => self.answer(&message, &mut reading),
                 Some(_) = reading.join_next() => {}
                 () = visited(&mut door) => {}

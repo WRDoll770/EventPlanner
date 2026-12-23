@@ -299,6 +299,41 @@ impl<O: Owner> Relay<O> {
         Ok(share.remaining(now))
     }
 
+    /// Wie [`Self::extend`], wenn der Aufrufer das Recht von `account` schon geprüft
+    /// hat.
+    pub fn extend_approved(
+        &self,
+        account: Id,
+        link: Link,
+        duration: Duration,
+    ) -> Result<u64, Refusal> {
+        let state = self.state();
+        let share = state.shares.get(&link);
+        let share = share
+            .filter(|share| share.belongs_to(account))
+            .ok_or(Refusal::NotFound)?;
+        let now = now();
+        lock(&share.rules)
+            .extend_approved(now, duration)
+            .map_err(|_| Refusal::NotFound)?;
+        Ok(share.remaining(now))
+    }
+
+    /// Bis wann sich hier noch etwas laden lässt. `None`, wenn niemand etwas teilt.
+    pub fn open_until(&self) -> Option<WallTime> {
+        let state = self.state();
+        let shares = state.shares.values();
+        shares.map(|share| lock(&share.rules).expires_at()).max()
+    }
+
+    /// Lädt gerade jemand?
+    pub fn is_loading(&self) -> bool {
+        self.state()
+            .shares
+            .values()
+            .any(|share| share.downloads > 0)
+    }
+
     /// Übernimmt das Ende, das ein anderer Server genannt hat, siehe
     /// [`TempShare::approved`]. `false`, wenn es den Tempshare hier nicht gibt.
     pub fn set_expiry(&self, link: Link, expires_at: WallTime) -> bool {
