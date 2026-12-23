@@ -104,6 +104,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 | `GET /api/push` | | Angemeldete | zeigt für den eigenen Browser, ob [Benachrichtigungen bei geschlossener Website](#benachrichtigungen-bei-geschlossener-website) erlaubt (`allowed`) und eingetragen (`endpoint`) sind, dazu den öffentlichen Schlüssel (`key`) |
 | `PUT /api/push` | `endpoint` | Angemeldete | trägt den eigenen Browser mit seiner Adresse beim Push-Dienst ein |
 | `DELETE /api/push` | | Angemeldete | trägt den eigenen Browser wieder aus |
+| `POST /api/push/test` | | Angemeldete | weckt zum Test den eigenen Browser und nennt die Antwort des Push-Dienstes (`answer`): `accepted`, `refused` mit `status` und `reason` oder `unreachable` |
 | `PUT /api/push/allowed` | `allowed` | Admin | erlaubt es für den ganzen Server oder beendet es für alle |
 | `GET /api/backups` | | Admin | zeigt, ob es gute [Backups](backup.md) gibt und woran das letzte gescheitert ist |
 | `GET /api/backups/drive` | | Admin | zeigt, wie es um [Google Drive](backup.md#in-google-drive) steht. Das Client-Secret steht nie in der Antwort |
@@ -156,6 +157,7 @@ Wer es auf der Seite „Chat“ einschaltet, erfährt auch bei geschlossener Web
 - Die Anfrage hat keinen Inhalt. Der Dienst erfährt, wann er welches Gerät wecken soll und von welchem Server das kommt, aber weder Text noch Namen noch Projekt. Auf dem Gerät steht „Neue Nachricht“.
 - Der Server wartet drei Sekunden. Was die Person bis dahin auf einem anderen Gerät gelesen hat, löst nichts aus, genauso wenig ein stummer Chat oder einer, den die Person nicht lesen darf.
 - Es endet mit der Anmeldung: nach dem Abmelden, Sperren oder Löschen des Kontos und wenn die Person den Event Planner 14 Tage lang nicht geöffnet hat. Kennt der Dienst ein Gerät nicht mehr, löscht der Server es.
+- Kommt nichts an, hilft „Testnachricht schicken“ auf der Seite „Chat“. Der Server weckt damit nur das Gerät, das für diese Anmeldung eingetragen ist, höchstens alle fünf Sekunden. Die Seite zeigt, ob der Dienst angenommen oder abgelehnt hat, ob er nicht erreichbar war und ob die Testnachricht angekommen ist. Den Grund einer Ablehnung schreibt der Server auch ins Protokoll, ohne die Adresse des Geräts.
 - Ein Admin schaltet es auf der Seite „Chat“ für den ganzen Server ab. Danach muss es jede Person selbst wieder einschalten.
 - Der Server weist sich mit einem eigenen Schlüssel aus. Er entsteht beim ersten Gebrauch, ist geheim und liegt in der Datenbank, also auch in Backups und auf Server 2. Springt Server 2 ein, schickt er weiter.
 - Ohne Internet am Server oder am Gerät geht es nicht. Dann meldet sich nur die geöffnete Website.
