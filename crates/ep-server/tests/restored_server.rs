@@ -18,7 +18,13 @@ use ep_sync::{
 use futures_util::future::join_all;
 use serde_json::{Value, json};
 
-const EDIT: &[Permission] = &[Permission::EditProjects];
+const EDIT: &[Permission] = &[
+    Permission::ReadProjects,
+    Permission::EditProjects,
+    Permission::ReadFiles,
+    Permission::WriteFiles,
+    Permission::DownloadFiles,
+];
 
 /// Wartet, bis alle denselben Stand haben und nichts mehr unterwegs ist.
 async fn converge(server: &Server, devices: &[&Device]) -> Snapshot {
@@ -115,7 +121,7 @@ async fn others_bring_back_the_entries_of_a_lost_device() {
 
     server.stop().await;
     server.restore(&backup).await;
-    server.allow(&[]).await;
+    server.allow(&[Permission::ReadProjects]).await;
     sign_in_and_connect(&server, &mut [&mut user]).await;
     let after = converge(&server, &[&user]).await;
     // Dazu gehört auch, dass Kim entscheiden durfte.

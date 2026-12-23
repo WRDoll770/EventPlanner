@@ -14,7 +14,7 @@ pub mod temp_server;
 
 use std::collections::BTreeMap;
 
-use ep_core::{Id, Permission};
+use ep_core::{Id, Permission, PermissionSet};
 use ep_version::Version;
 use ep_web_store::{
     Absence, StoreError,
@@ -100,10 +100,8 @@ pub struct SessionInfo {
     pub is_admin: bool,
     /// Hat das Konto hier ein eigenes Passwort?
     pub is_local: bool,
-    /// Darf die Person Konflikte entscheiden?
-    pub may_resolve: bool,
-    /// Darf die Person Dateien kurz teilen?
-    pub may_share: bool,
+    /// Admins dürfen auch ohne einzelne Rechte alles.
+    pub permissions: PermissionSet,
     /// Hat ein Admin das Passwort vergeben, und die Person noch kein eigenes?
     pub needs_new_password: bool,
 }
@@ -136,16 +134,16 @@ fn read_session(answer: &JsValue) -> Result<SessionInfo, ApiError> {
     let flag = |name| field(answer, name).and_then(|value| value.as_bool());
     let (is_admin, is_local) = (flag("is_admin"), flag("is_local"));
     let permissions = field(answer, "permissions").map(|value| js_sys::Array::from(&value));
-    let may = |is_admin, permissions: &Array, permission: Permission| {
-        is_admin || permissions.includes(&permission.code().into(), 0)
-    };
     match (id, text("name"), is_admin.zip(is_local), permissions) {
         (Some(id), Some(name), Some((is_admin, is_local)), Some(permissions)) => Ok(SessionInfo {
             account: Account { id, name },
             is_admin,
             is_local,
-            may_resolve: may(is_admin, &permissions, Permission::ResolveConflicts),
-            may_share: may(is_admin, &permissions, Permission::ShareTemporarily),
+            // Ein neuerer Server kann Rechte nennen, die diese Seite nicht kennt.
+            permissions: permissions
+                .iter()
+                .filter_map(|code| Permission::from_code(&code.as_string()?))
+                .collect(),
             needs_new_password: flag("needs_new_password") == Some(true),
         }),
         _ => Err(ApiError::Unreachable),

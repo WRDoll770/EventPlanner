@@ -144,7 +144,7 @@ struct StoredTimestamp {
     device: String,
 }
 
-const REFUSALS: [(Refusal, &str); 16] = [
+const REFUSALS: [(Refusal, &str); 25] = [
     (
         Refusal::MissingPermission(Permission::EditProjects),
         "needs_edit_projects",
@@ -172,6 +172,42 @@ const REFUSALS: [(Refusal, &str); 16] = [
     (
         Refusal::MissingPermission(Permission::WriteChat),
         "needs_write_chat",
+    ),
+    (
+        Refusal::MissingPermission(Permission::ReadProjects),
+        "needs_read_projects",
+    ),
+    (
+        Refusal::MissingPermission(Permission::WriteFiles),
+        "needs_write_files",
+    ),
+    (
+        Refusal::MissingPermission(Permission::ReadMaterial),
+        "needs_read_material",
+    ),
+    (
+        Refusal::MissingPermission(Permission::ReadWiki),
+        "needs_read_wiki",
+    ),
+    (
+        Refusal::MissingPermission(Permission::ReadChat),
+        "needs_read_chat",
+    ),
+    (
+        Refusal::MissingPermission(Permission::ReadDirect),
+        "needs_read_direct",
+    ),
+    (
+        Refusal::MissingPermission(Permission::WriteDirect),
+        "needs_write_direct",
+    ),
+    (
+        Refusal::MissingPermission(Permission::ReadFiles),
+        "needs_read_files",
+    ),
+    (
+        Refusal::MissingPermission(Permission::DownloadFiles),
+        "needs_download_files",
     ),
     (Refusal::DuplicateId, "duplicate_id"),
     (Refusal::AlreadyDecided, "already_decided"),

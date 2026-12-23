@@ -1,7 +1,7 @@
 // Klicktests für Freigaben und Links nach außen mit dem echten Server.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { assertFitsPhone, button, createAccount, createProject, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { assertFitsPhone, button, createAccount, createProject, grant, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
 
 const PHONE = { width: 390, height: 844 };
 const allSent = (page) => page.getByText("Alles ist auf dem Server").waitFor();
@@ -279,7 +279,8 @@ scenario("Gelöschte und gesperrte Personen stehen nicht zur Auswahl", async (to
   await button(page, "Entsperren: Mika").waitFor();
   await button(page, "Löschen: Zoe").click();
   await page.getByRole("dialog").getByRole("button", { name: "Löschen" }).click();
-  await page.getByText("Zoe ist gelöscht.").waitFor();
+  // Den Hinweis dazu kann „Abgleich fertig.“ gleich wieder ersetzen.
+  await button(page, "Löschen: Zoe").waitFor({ state: "detached" });
   await page.reload();
   await openFiles(page);
   await allSent(page);
@@ -292,4 +293,37 @@ scenario("Gelöschte und gesperrte Personen stehen nicht zur Auswahl", async (to
   await button(page, "Zurücknehmen: Mika").click();
   await people(page).filter({ hasText: "Mika" }).waitFor({ state: "detached" });
   await offers("Alex");
+}, { serve: serveApp });
+
+scenario("Das Fenster sagt, welches Recht zum Freigeben oder für Links fehlt", async (tools) => {
+  const { kim, alex } = await two(tools, async (kim) => {
+    await createAccount(kim, "Mika");
+    await upload(kim, "Plan.txt", "Plan");
+    await openAccess(kim, "Plan.txt");
+    await inDialog(kim, "Link erstellen").click();
+    await links(kim).waitFor();
+    await close(kim);
+  });
+  const missing = (name) => dialog(alex).getByText(`das Recht „${name}“`);
+  for (const [right, enabled] of [["view_all_files", true], ["write_files", true], ["download_files", false]]) {
+    await grant(kim, "Alex", right, enabled);
+  }
+  await alex.reload();
+  // Personen gehen weiter, Links nicht.
+  await openAccess(alex, "Plan.txt");
+  await missing("Dateien herunterladen").waitFor();
+  await links(alex).waitFor();
+  assert.equal(await inDialog(alex, "Link erstellen").count(), 0);
+  assert.equal(await inDialog(alex, "Link zurücknehmen").count(), 0);
+  await shareWith(alex, "Mika");
+  await close(alex);
+
+  await grant(kim, "Alex", "write_files", false);
+  await alex.reload();
+  await openAccess(alex, "Plan.txt");
+  await missing("Dateien schreiben").waitFor();
+  assert.equal(await missing("Dateien herunterladen").count(), 0);
+  await people(alex).filter({ hasText: "Mika" }).waitFor();
+  assert.equal(await inDialog(alex, "Freigeben").count(), 0);
+  assert.equal(await inDialog(alex, "Zurücknehmen").count(), 0);
 }, { serve: serveApp });

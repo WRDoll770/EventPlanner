@@ -49,6 +49,7 @@ mod protection;
 mod quantity_dialog;
 mod recorder;
 mod refused;
+mod rights;
 mod route;
 mod servers;
 mod session;

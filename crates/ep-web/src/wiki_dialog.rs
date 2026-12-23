@@ -1,4 +1,6 @@
-use ep_core::{Id, UpdateError, WikiDetails, WikiDraft, WikiError, WikiField, WikiPage};
+use ep_core::{
+    Id, Permission, UpdateError, WikiDetails, WikiDraft, WikiError, WikiField, WikiPage,
+};
 use ep_web_store::new_id;
 use leptos::{ev, html, prelude::*, task::spawn_local};
 
@@ -7,6 +9,7 @@ use crate::{
     dialog::DialogFrame,
     form::{Field, described, focus},
     markdown::{Markdown, page_link},
+    rights::may,
     route::Route,
     state::{AppState, app_state, on},
 };
@@ -23,6 +26,7 @@ pub fn WikiDialog(page: Option<WikiPage>) -> impl IntoView {
     let errors = RwSignal::new(Vec::<WikiError>::new());
     let problem = RwSignal::new(None::<Changed>);
     let saving = RwSignal::new(false);
+    let may_read = may(Permission::ReadWiki);
     let shows_preview = RwSignal::new(false);
     let text_input = NodeRef::<html::Textarea>::new();
     let close = move || state.dialog.set(None);
@@ -56,7 +60,14 @@ pub fn WikiDialog(page: Option<WikiPage>) -> impl IntoView {
         }
         saving.set(true);
         spawn_local(async move {
-            match save(state, seen.get_untracked(), details).await {
+            match save(
+                state,
+                seen.get_untracked(),
+                details,
+                may_read.get_untracked(),
+            )
+            .await
+            {
                 Ok(()) => close(),
                 Err(Problem::Text(text)) => problem.set(Some(Changed {
                     message: text,
@@ -318,6 +329,8 @@ async fn save(
     state: AppState,
     seen: Option<WikiPage>,
     details: WikiDetails,
+    // Sieht die Person danach, was sie angelegt hat?
+    may_read: bool,
 ) -> Result<(), Problem> {
     let not_saved =
         |error: &dyn std::fmt::Display| Problem::Text(format!("Nicht gespeichert. {error}"));
@@ -340,9 +353,16 @@ async fn save(
         .await
         .map_err(|error| not_saved(&error))?;
     match result {
-        Ok(()) if seen.is_none() => {
+        Ok(()) if seen.is_none() && may_read => {
             state.notify("Seite angelegt.");
             go_to(Route::WikiPage(id));
+            Ok(())
+        }
+        Ok(()) if seen.is_none() => {
+            state.notify(format!(
+                "Die Seite ist angelegt. Ansehen kannst du sie ohne das Recht „{}“ nicht.",
+                Permission::ReadWiki
+            ));
             Ok(())
         }
         Ok(()) => {
