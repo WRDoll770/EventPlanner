@@ -42,6 +42,9 @@ pub enum ClientMessage {
     Return {
         receipts: Vec<Receipt>,
     },
+    AskRefused {
+        entries: Vec<Bytes32>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -67,6 +70,8 @@ pub enum ServerMessage {
         data_state: Option<DataStateText>,
         #[serde(default, skip_serializing_if = "Vec::is_empty", with = "server_lists")]
         lists: Vec<SignedServerList>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        remembers_refusals: bool,
     },
     Confirmed {
         receipts: Vec<Receipt>,
@@ -623,6 +628,9 @@ impl From<&super::ClientMessage> for ClientMessage {
             super::ClientMessage::Return(receipts) => Self::Return {
                 receipts: receipts.iter().map(Into::into).collect(),
             },
+            super::ClientMessage::AskRefused(entries) => Self::AskRefused {
+                entries: entries.iter().map(|entry| Hex(entry.0)).collect(),
+            },
         }
     }
 }
@@ -658,6 +666,9 @@ impl From<ClientMessage> for super::ClientMessage {
             ClientMessage::Return { receipts } => {
                 Self::Return(receipts.into_iter().map(Into::into).collect())
             }
+            ClientMessage::AskRefused { entries } => {
+                Self::AskRefused(entries.into_iter().map(|e| EntryDigest(e.0)).collect())
+            }
         }
     }
 }
@@ -679,10 +690,12 @@ impl From<&super::ServerMessage> for ServerMessage {
                 resumed,
                 data_state,
                 lists,
+                remembers_refusals,
             } => Self::Ready {
                 resumed: *resumed,
                 data_state: data_state.map(Into::into),
                 lists: lists.clone(),
+                remembers_refusals: *remembers_refusals,
             },
             super::ServerMessage::Confirmed(receipts) => Self::Confirmed {
                 receipts: receipts.iter().map(Into::into).collect(),
@@ -724,10 +737,12 @@ impl From<ServerMessage> for super::ServerMessage {
                 resumed,
                 data_state,
                 lists,
+                remembers_refusals,
             } => Self::Ready {
                 resumed,
                 data_state: data_state.map(Into::into),
                 lists,
+                remembers_refusals,
             },
             ServerMessage::Confirmed { receipts } => {
                 Self::Confirmed(receipts.into_iter().map(Into::into).collect())
