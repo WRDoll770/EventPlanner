@@ -34,7 +34,8 @@ jobs:
   test:
     name: Clippy und Tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # Unter Windows braucht dieser Job oft fast 30 Minuten, das meiste davon baut er.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
