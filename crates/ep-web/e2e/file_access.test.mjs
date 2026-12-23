@@ -149,9 +149,10 @@ scenario("Links: offen, mit Passwort, mit Anmeldung, abgelaufen und zurückgenom
     const row = links(kim).filter({ hasText: text });
     await row.waitFor();
     await row.getByRole("button", { name: "Link kopieren" }).click();
-    await kim.getByText("Link kopiert.").waitFor();
-    const address = await kim.evaluate(() => navigator.clipboard.readText());
-    assert.equal(address, await row.locator("code").textContent());
+    const address = await row.locator("code").textContent();
+    // Nicht auf „Link kopiert.“ warten: Es ist nur Platz für eine Meldung, und
+    // „Abgleich fertig.“ kann sie sofort ersetzen.
+    await kim.waitForFunction(async (expected) => (await navigator.clipboard.readText()) === expected, address);
     return address;
   };
   const kind = (value) => dialog(kim).getByLabel("Wer darf den neuen Link öffnen?").selectOption(value);
