@@ -223,6 +223,22 @@ async fn sign_in(server: &Server, name: &str) -> (u16, String) {
     (answer.status, cookie.unwrap_or_default().to_owned())
 }
 
+/// Gibt das Passwort auf der Seite eines Links ein.
+async fn open_link(server: &Server, link: &str, password: &str) -> u16 {
+    let body = format!("password={password}");
+    let request = format!(
+        "POST {link} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(server.socket_address()).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    answer.split(' ').nth(1).unwrap().parse().unwrap()
+}
+
 async fn is_signed_in(server: &Server, cookie: &str) -> bool {
     let answer = send(server, "GET", "/api/session", cookie, Value::Null);
     answer.await.0 == 200
@@ -313,6 +329,15 @@ async fn second_server_stands_in_and_hands_everything_back() {
         one.change(FileNode::object(project, plan), action).await;
     }
     converge(&pair.first, &[&one, &two]).await;
+    let link = json!({
+        "project": project.to_string(),
+        "entry": plan.to_string(),
+        "password": PASSWORD,
+    });
+    let path = "/api/files/links";
+    let (status, link) = pair.as_admin(&pair.first, "POST", path, link).await;
+    assert_eq!(status, 201, "{link}");
+    let link = link["path"].as_str().unwrap();
     pair.same().await;
     eventually("Server 2 hat auch die Datei", async || {
         let info = pair.info(&pair.first).await;
@@ -357,6 +382,8 @@ async fn second_server_stands_in_and_hands_everything_back() {
     for (method, path, body) in [
         ("POST", "/api/files/upload", begin),
         ("PUT", part.as_str(), bytes),
+        ("POST", "/api/files/links", Value::Null),
+        ("DELETE", "/api/files/links/1", Value::Null),
         ("PUT", "/api/accounts/permission", right),
         ("POST", "/api/accounts", account),
         ("PUT", "/api/accounts/blocked", unblock),
@@ -382,6 +409,9 @@ async fn second_server_stands_in_and_hands_everything_back() {
     let path = format!("/api/files/content?project={project}&entry={plan}");
     let found = pair.as_admin(&pair.second, "GET", &path, Value::Null).await;
     assert_eq!(found, (200, file));
+    // Auch hinter einem Link mit Passwort. Seine Adresse enthält einen Platzhalter.
+    assert_eq!(open_link(&pair.second, link, "falsch-falsch").await, 403);
+    assert_eq!(open_link(&pair.second, link, PASSWORD).await, 303);
 
     // Sperren gilt sofort.
     let block = json!({ "account": ALEX.to_string(), "blocked": true });

@@ -54,8 +54,8 @@ Solange Server 2 seinen Server 1 erreicht, reicht er alles an ihn durch: Website
 Fehlt Server 1 **10 Sekunden** lang, springt Server 2 ein:
 
 - Er nimmt Änderungen an, verteilt sie und bestätigt sie **vorläufig**. Sie bleiben deshalb auf den Geräten im Postausgang.
-- Anmelden, Abmelden und Ausweise für den [temporären Server](TEMPORAERER-SERVER.md) gehen weiter, ebenso alles, was nur liest.
-- Sperren wirkt sofort. Hochladen von Dateien, neue Konten, Rechte, Passwörter und Einstellungen lehnt er mit `503` ab und sagt, dass Server 1 dafür zurück sein muss (E9).
+- Anmelden, Abmelden und Ausweise für den [temporären Server](TEMPORAERER-SERVER.md) gehen weiter, ebenso alles, was nur liest, auch hinter [Links nach außen](server.md#links-nach-außen).
+- Sperren wirkt sofort. Hochladen von Dateien, neue Links, neue Konten, Rechte, Passwörter und Einstellungen lehnt er mit `503` ab und sagt, dass Server 1 dafür zurück sein muss (E9).
 
 Was in dieser Zeit entsteht, liegt getrennt in `interim.db`, dem Zwischenstand. In der normalen Datenbank von Server 2 steht weiter nur, was Server 1 bestätigt hat.
 
