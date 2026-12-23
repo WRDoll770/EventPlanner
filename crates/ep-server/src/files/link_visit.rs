@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use super::download;
 use crate::{
     auth::{Password, cookie_value, hex, is_signed_in, now},
-    caldav::escape,
+    caldav::{escape, is_protected},
     error::ApiError,
     link_page::{failure, page, password_form, problem_note, readable_size, reopen},
     server::{AppState, Endpoint},
@@ -236,7 +236,7 @@ async fn enter_password(
     match check_password(&state, &link, password.into()).await {
         Ok((path, access)) => {
             let cookie = access.as_deref().map(|access| (COOKIE_NAME, access));
-            reopen(&path, cookie, &headers)
+            reopen(&path, cookie, is_protected(&headers))
         }
         Err(problem) => explain(problem, &headers),
     }

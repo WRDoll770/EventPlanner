@@ -34,8 +34,8 @@ use super::{
 use crate::{
     Fault, Retry,
     temp_share::{
-        ChosenFiles, DeviceMessage, Link, OfferedFile, PATH, PartHeader, ReadProblem,
-        ServerMessage, Share, ShareKey, ShareOverview, millis,
+        Approved, ChosenFiles, DeviceMessage, DirectAccess, Link, OfferedFile, PATH, PartHeader,
+        ReadProblem, ServerMessage, Share, ShareKey, ShareOverview, Ways, millis,
     },
 };
 
@@ -61,6 +61,8 @@ pub struct ShareClient {
 }
 
 struct Shared {
+    /// Über diese Adresse erreicht die App den Server.
+    server: String,
     overview: watch::Sender<ShareOverview>,
     files: Mutex<Files>,
 }
@@ -93,8 +95,10 @@ impl ShareClient {
     /// Verbindet sich erst, wenn es etwas zu teilen gibt. `session` ist das
     /// Cookie der Anmeldung in der Form `name=wert`.
     pub fn start(address: &str, session: String) -> Result<Self, BadAddress> {
+        let server = address.to_owned();
         let address = Address::with_path(address, PATH)?;
         let shared = Arc::new(Shared {
+            server,
             overview: watch::Sender::new(ShareOverview {
                 version: 1,
                 ..ShareOverview::default()
@@ -117,6 +121,11 @@ impl ShareClient {
 
     pub fn overview(&self) -> watch::Receiver<ShareOverview> {
         self.shared.overview.subscribe()
+    }
+
+    /// Damit bietet die App dieselben Dateien im lokalen Netz selbst an.
+    pub fn direct(&self) -> DirectShares {
+        DirectShares(Arc::clone(&self.shared))
     }
 
     /// Merkt sich, was die Person ausgewählt hat. Es ersetzt die vorige Auswahl.
@@ -226,6 +235,80 @@ impl Shared {
 
     fn file(&self, link: Link, number: usize) -> Option<LocalFile> {
         self.files().shared.get(&link)?.get(number).cloned()
+    }
+
+    async fn read(
+        &self,
+        link: Link,
+        file: usize,
+        start: u64,
+        length: u64,
+    ) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
+        let result = match self.file(link, file) {
+            Some(source) => {
+                let read = move || source.read(start, length);
+                let reading = tokio::task::spawn_blocking(read).await;
+                reading.unwrap_or(Err(ReadProblem::Unreadable))
+            }
+            None => Err(ReadProblem::Unreadable),
+        };
+        if result.is_err() {
+            // Wer erst laden will, taucht beim Absender sonst gar nicht auf.
+            self.update(|overview| overview.shares.unreadable(link, file));
+        }
+        result
+    }
+}
+
+/// Der Blick auf alles Geteilte für den direkten Zugang im lokalen Netz.
+#[derive(Clone)]
+pub struct DirectShares(Arc<Shared>);
+
+impl DirectShares {
+    pub fn overview(&self) -> watch::Receiver<ShareOverview> {
+        self.0.overview.subscribe()
+    }
+
+    pub fn approved(&self) -> Vec<Approved> {
+        self.0.overview.borrow().shares.approved()
+    }
+
+    /// Gibt es im lokalen Netz keinen Server, der die Dateien weiterreicht?
+    pub fn are_needed(&self) -> bool {
+        let entered = self.0.overview.borrow().local_address.clone();
+        Ways::new(&self.0.server, entered).need_direct()
+    }
+
+    /// Liest einen Teil einer geteilten Datei, siehe [`ServerMessage::Read`].
+    pub async fn read(
+        &self,
+        link: Link,
+        file: usize,
+        start: u64,
+        length: u64,
+    ) -> Result<(FileStamp, Vec<u8>), ReadProblem> {
+        self.0.read(link, file, start, length).await
+    }
+
+    /// Zeigt der Person einen direkten Download.
+    pub fn show_download(&self, message: &ServerMessage) {
+        self.0
+            .update(|overview| overview.shares.apply_direct(message));
+    }
+
+    /// Zeigt der Person, ob und wie andere diesen Rechner erreichen.
+    pub fn show_access(&self, access: Option<DirectAccess>) {
+        if self.0.overview.borrow().direct != access {
+            self.0.update(|overview| overview.direct = access);
+        }
+    }
+
+    /// Alle direkten Downloads sind abgebrochen.
+    pub fn closed(&self) {
+        self.0.update(|overview| {
+            overview.direct = None;
+            overview.shares.direct_closed();
+        });
     }
 }
 
@@ -542,15 +625,7 @@ impl Answers {
                 0 => None,
                 _ => permits.acquire_owned().await.ok(),
             };
-            let result = match shared.file(link, file) {
-                Some(source) => {
-                    let read = move || source.read(start, length);
-                    let reading = tokio::task::spawn_blocking(read).await;
-                    reading.unwrap_or(Err(ReadProblem::Unreadable))
-                }
-                None => Err(ReadProblem::Unreadable),
-            };
-            match result {
+            match shared.read(link, file, start, length).await {
                 Ok((stamp, content)) => {
                     let header = PartHeader {
                         request,
@@ -563,8 +638,6 @@ impl Answers {
                     };
                 }
                 Err(problem) => {
-                    // Wer erst laden will, taucht beim Absender sonst gar nicht auf.
-                    shared.update(|overview| overview.shares.unreadable(link, file));
                     let failed = DeviceMessage::Failed { request, problem };
                     let _ = messages.send(Message::text(failed.to_json()));
                 }

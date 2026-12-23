@@ -77,6 +77,8 @@ impl fmt::Display for Over {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Transfer {
     number: u64,
+    /// Zählt der Server oder dieser Rechner? Beide vergeben eigene Nummern.
+    way: Way,
     /// Stelle in [`Share::files`].
     pub file: usize,
     /// Bis hierhin ist die Datei beim Empfänger.
@@ -84,6 +86,15 @@ pub struct Transfer {
     /// Bis hierhin will er sie haben.
     pub end: u64,
     pub state: TransferState,
+}
+
+/// Worüber ein Download läuft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Way {
+    Server,
+    /// Ohne Umweg von der Desktop-App zum Empfänger.
+    Direct,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,12 +174,12 @@ impl Share {
 
     fn over(&mut self, reason: Over) {
         self.status = Status::Over(reason);
-        self.interrupt();
+        self.interrupt(|_| true);
     }
 
-    fn interrupt(&mut self) {
+    fn interrupt(&mut self, is_affected: impl Fn(Way) -> bool) {
         for transfer in &mut self.downloads {
-            if transfer.state == TransferState::Running {
+            if transfer.state == TransferState::Running && is_affected(transfer.way) {
                 transfer.state = TransferState::Interrupted;
             }
         }
@@ -176,7 +187,7 @@ impl Share {
 
     fn started(&mut self, transfer: Transfer) {
         self.downloads
-            .retain(|known| known.number != transfer.number);
+            .retain(|known| (known.way, known.number) != (transfer.way, transfer.number));
         self.downloads.insert(0, transfer);
         while self.downloads.len() > SHOWN_DOWNLOADS {
             let is_old = |transfer: &Transfer| transfer.state != TransferState::Running;
@@ -198,6 +209,24 @@ fn write_time<S: Serializer>(time: &WallTime, serializer: S) -> Result<S::Ok, S:
 
 fn read_time<'de, D: Deserializer<'de>>(deserializer: D) -> Result<WallTime, D::Error> {
     u64::deserialize(deserializer).map(WallTime::from_unix_millis)
+}
+
+/// Ein Tempshare, dem der Server zugestimmt hat. Damit darf ihn dieser Rechner auch
+/// selbst anbieten.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Approved {
+    pub link: Link,
+    pub files: Vec<OfferedFile>,
+    pub until: WallTime,
+    pub password: Option<DirectPassword>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct DirectPassword {
+    pub password: String,
+    /// Den bekommt der Browser nach dem richtigen Passwort. Beim Server gilt ein
+    /// anderer, denn im lokalen Netz kann jemand mitlesen.
+    pub access: [u8; 32],
 }
 
 /// Der neueste steht vorn.
@@ -272,7 +301,14 @@ impl Shares {
     /// Die Verbindung ist weg. Was danach weitergeht, meldet der Server.
     pub fn disconnected(&mut self) {
         for share in &mut self.list {
-            share.interrupt();
+            share.interrupt(|way| way == Way::Server);
+        }
+    }
+
+    /// Der direkte Zugang ist zu, etwa weil die Person beim Beenden schneller war.
+    pub fn direct_closed(&mut self) {
+        for share in &mut self.list {
+            share.interrupt(|way| way == Way::Direct);
         }
     }
 
@@ -311,6 +347,18 @@ impl Shares {
                     share.over(Over::EndedByServer);
                 }
             }
+            _ => self.apply_download(Way::Server, message),
+        }
+    }
+
+    /// Dieser Rechner reicht die Dateien selbst weiter. Zeit und Ende bestimmt auch
+    /// dann der Server, darum zählen hier nur Downloads.
+    pub fn apply_direct(&mut self, message: &ServerMessage) {
+        self.apply_download(Way::Direct, message);
+    }
+
+    fn apply_download(&mut self, way: Way, message: &ServerMessage) {
+        match *message {
             ServerMessage::DownloadStarted {
                 download,
                 link,
@@ -322,6 +370,7 @@ impl Shares {
                 if let Some(share) = share.filter(|share| file < share.files.len()) {
                     share.started(Transfer {
                         number: download,
+                        way,
                         file,
                         position: start,
                         end,
@@ -330,22 +379,46 @@ impl Shares {
                 }
             }
             ServerMessage::DownloadProgress { download, position } => {
-                if let Some(transfer) = self.transfer(download) {
+                if let Some(transfer) = self.transfer(way, download) {
                     transfer.position = position;
                     transfer.state = TransferState::Running;
                 }
             }
             ServerMessage::DownloadEnded { download, result } => {
-                if let Some(transfer) = self.transfer(download) {
+                if let Some(transfer) = self.transfer(way, download) {
                     transfer.state = TransferState::Done(result);
                 }
             }
-            // Betrifft keinen einzelnen Tempshare.
-            ServerMessage::Read { .. }
+            // Betrifft keinen einzelnen Download.
+            ServerMessage::Shared { .. }
+            | ServerMessage::Refused { .. }
+            | ServerMessage::Ended { .. }
+            | ServerMessage::Read { .. }
             | ServerMessage::LocalAddress { .. }
             | ServerMessage::Fault { .. }
             | ServerMessage::Unknown => {}
         }
+    }
+
+    /// Alles, was der Server erlaubt hat und das noch nicht beendet ist, auch
+    /// Abgelaufenes. Es lässt sich ja verlängern.
+    pub fn approved(&self) -> Vec<Approved> {
+        let approved = self.list.iter().filter_map(|share| {
+            let Status::Shared { until } = share.status else {
+                return None;
+            };
+            let Secret { key, password } = share.secret.clone()?;
+            Some(Approved {
+                link: share.link,
+                files: share.files.clone(),
+                until,
+                password: password.map(|password| DirectPassword {
+                    access: key.derive(&format!("direct access {password}")),
+                    password,
+                }),
+            })
+        });
+        approved.collect()
     }
 
     /// Nur was noch läuft, ändert sich durch Nachrichten des Servers.
@@ -355,12 +428,12 @@ impl Shares {
             .find(|share| share.link == link && !share.is_over())
     }
 
-    fn transfer(&mut self, number: u64) -> Option<&mut Transfer> {
+    fn transfer(&mut self, way: Way, number: u64) -> Option<&mut Transfer> {
         self.list
             .iter_mut()
             .filter(|share| !share.is_over())
             .flat_map(|share| &mut share.downloads)
-            .find(|transfer| transfer.number == number)
+            .find(|transfer| (transfer.way, transfer.number) == (way, number))
     }
 }
 
@@ -535,6 +608,55 @@ mod tests {
     }
 
     #[test]
+    fn direct_downloads_do_not_depend_on_the_server() {
+        let (mut shares, link) = shares();
+        assert!(shares.approved().is_empty());
+        let remaining_ms = 1_000;
+        shares.apply(&ServerMessage::Shared { link, remaining_ms }, at(5));
+        let [approved] = shares.approved().try_into().ok().unwrap();
+        assert!(approved.link == link && approved.until == at(1_005));
+        assert!(
+            approved
+                .password
+                .is_some_and(|one| one.password == "geheim")
+        );
+
+        // Beide zählen von vorn, gemeint sind verschiedene Downloads.
+        shares.apply(&started(link, 1), at(0));
+        shares.apply_direct(&started(link, 1));
+        let position = 100;
+        let download = 1;
+        shares.apply_direct(&ServerMessage::DownloadProgress { download, position });
+        let states = |shares: &Shares| -> Vec<_> {
+            let downloads = &shares.get(link).unwrap().downloads;
+            downloads
+                .iter()
+                .map(|one| (one.state, one.position))
+                .collect()
+        };
+        let (running, interrupted) = (TransferState::Running, TransferState::Interrupted);
+        assert_eq!(states(&shares), [(running, 100), (running, 0)]);
+        shares.disconnected();
+        assert_eq!(states(&shares), [(running, 100), (interrupted, 0)]);
+        assert!(shares.is_loading());
+        // Über Zeit und Ende entscheidet nur der Server.
+        for message in [
+            ServerMessage::Ended { link },
+            ServerMessage::Shared {
+                link,
+                remaining_ms: 9,
+            },
+        ] {
+            shares.apply_direct(&message);
+        }
+        assert_eq!(shares.approved().len(), 1);
+        shares.direct_closed();
+        assert!(!shares.is_loading());
+        shares.apply(&ServerMessage::Ended { link }, at(0));
+        assert!(shares.approved().is_empty());
+    }
+
+    #[test]
     fn old_downloads_make_room_but_running_ones_stay() {
         let (mut shares, link) = shares();
         for download in 0..20 {
@@ -554,6 +676,7 @@ mod tests {
     fn empty_files_are_complete_at_once() {
         let transfer = Transfer {
             number: 1,
+            way: Way::Server,
             file: 0,
             position: 0,
             end: 0,

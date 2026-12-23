@@ -11,6 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use ep_core::{ByteRange, FileContent, FileNode, Id, NodeKind};
+use ep_share_relay::attachment;
 use ep_store::{ContentHash, FileStoreError, StoredFile};
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -23,7 +24,6 @@ use tracing::warn;
 
 use super::{EntryQuery, blocking};
 use crate::{
-    attachment,
     auth::{SignedIn, read_id},
     error::ApiError,
     server::{AppState, Endpoint},

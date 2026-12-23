@@ -18,9 +18,13 @@ use crate::{
     message::to_json,
 };
 
+mod place;
 mod shares;
 
-pub use shares::{Over, Share, Shares, Status, Transfer, TransferState, millis};
+pub use place::{Place, Ways};
+pub use shares::{
+    Approved, DirectPassword, Over, Share, Shares, Status, Transfer, TransferState, millis,
+};
 
 /// Hier meldet sich das Originalgerät an.
 pub const PATH: &str = "/api/temp-shares";
@@ -150,8 +154,29 @@ pub struct ShareOverview {
     pub problem: Option<String>,
     /// Zuletzt aus [`ServerMessage::LocalAddress`].
     pub local_address: Option<String>,
+    /// Vorhanden, solange dieser Rechner die Dateien im lokalen Netz selbst anbietet.
+    pub direct: Option<DirectAccess>,
     /// Die Person will die App schließen, obwohl sie noch teilt.
     pub asks_to_close: bool,
+}
+
+/// Der Zugang, den die Desktop-App im lokalen Netz selbst öffnet, wenn dort kein
+/// Server steht.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectAccess {
+    /// Die vermutlich passende steht vorn. Leer, solange der Rechner in keinem Netz
+    /// ist.
+    pub addresses: Vec<DirectAddress>,
+    /// Hat ihn schon ein anderes Gerät erreicht? Dann blockiert keine Firewall.
+    pub was_reached: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectAddress {
+    /// Zum Beispiel `http://192.168.1.7:8481`.
+    pub server: String,
+    /// So nennt das System den Netzwerkanschluss, etwa „WLAN“ oder `en0`.
+    pub network: String,
 }
 
 /// Vom Originalgerät an den Server.

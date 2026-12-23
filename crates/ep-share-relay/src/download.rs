@@ -26,11 +26,11 @@ use ep_sync::temp_share::{DownloadResult, Link, ReadProblem};
 use futures_util::Stream;
 use tokio::{sync::mpsc, time::timeout};
 
-use super::{
+use crate::{
+    Host, Owner, attachment,
     page::{self, access_from},
     relay::{NotAvailable, Part, Pending, Slot},
 };
-use crate::{attachment, server::AppState};
 
 /// So lange darf das Gerät vor dem Beginn brauchen, um die Datei zu öffnen.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
@@ -41,35 +41,35 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// HTTP, damit dort nie viel wartet.
 const PIECE: usize = 64 * 1024;
 
-pub async fn download(
-    State(state): State<AppState>,
+pub async fn download<H: Host>(
+    State(host): State<H>,
     Path((link, file)): Path<(String, String)>,
     method: Method,
     headers: HeaderMap,
 ) -> Response {
     let Ok(link) = link.parse::<Link>() else {
-        return page::not_available(&state, None, NotAvailable::NotFound);
+        return page::not_available(&host, None, NotAvailable::NotFound);
     };
-    match begin(&state, link, &file, &headers).await {
+    match begin(&host, link, &file, &headers).await {
         Ok(started) => started.into_response(method == Method::HEAD),
-        Err(reason) => page::not_available(&state, Some(link), reason),
+        Err(reason) => page::not_available(&host, Some(link), reason),
     }
 }
 
-struct Started {
-    slot: Slot,
+struct Started<O: Owner> {
+    slot: Slot<O>,
     download: Download,
     file: FileStamp,
     name: String,
 }
 
-async fn begin(
-    state: &AppState,
+async fn begin<H: Host>(
+    host: &H,
     link: Link,
     file: &str,
     headers: &HeaderMap,
-) -> Result<Started, NotAvailable> {
-    let relay = &state.temp_shares;
+) -> Result<Started<H::Owner>, NotAvailable> {
+    let relay = host.relay();
     let file: usize = file.parse().map_err(|_| NotAvailable::NotFound)?;
     let password = relay.check_access(link, access_from(headers));
     let slot = relay.reserve(link, file, password)?;
@@ -110,7 +110,7 @@ fn etag(file: FileStamp) -> String {
     format!("\"{:x}-{modified_at:x}\"", file.size)
 }
 
-impl Started {
+impl<O: Owner> Started<O> {
     fn into_response(self, is_head: bool) -> Response {
         let Self {
             mut slot,
@@ -164,15 +164,15 @@ impl Started {
 }
 
 /// Holt die Stücke beim Gerät und reicht sie weiter.
-struct Transfer {
-    slot: Slot,
+struct Transfer<O: Owner> {
+    slot: Slot<O>,
     download: Download,
     pieces: mpsc::Sender<Bytes>,
     /// So viele Bytes hat der Empfänger abgenommen.
     taken: Arc<AtomicU64>,
 }
 
-impl Transfer {
+impl<O: Owner> Transfer<O> {
     async fn run(mut self) {
         let range = self.download.range();
         let recipient = self.pieces.clone();
@@ -191,7 +191,7 @@ impl Transfer {
 
     async fn transfer(&mut self) -> DownloadResult {
         // Schon angeforderte Stücke in ihrer Reihenfolge, höchstens 4 MiB.
-        let mut waiting: Vec<(Chunk, Pending)> = Vec::new();
+        let mut waiting: Vec<(Chunk, Pending<O>)> = Vec::new();
         loop {
             match self.slot.next_step(&mut self.download) {
                 NextStep::Request(chunk) => waiting.push((chunk, self.slot.request(chunk))),
@@ -207,7 +207,11 @@ impl Transfer {
         }
     }
 
-    async fn pass_on(&mut self, chunk: Chunk, mut pending: Pending) -> Result<(), DownloadResult> {
+    async fn pass_on(
+        &mut self,
+        chunk: Chunk,
+        mut pending: Pending<O>,
+    ) -> Result<(), DownloadResult> {
         let part: Part = timeout(STALL_TIMEOUT, pending.part())
             .await
             .map_err(|_| DownloadResult::Failed)?

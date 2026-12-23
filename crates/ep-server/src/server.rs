@@ -25,7 +25,7 @@ use crate::{
     main_servers::{self, Copier, Deputy, Gate, Receiving, distribute, through_gate},
     sync::{self, SyncState},
     temp_server,
-    temp_share::{self, Relay},
+    temp_share::{self, TempShares},
     version,
 };
 
@@ -41,7 +41,7 @@ pub struct AppState {
     pub receiving: Arc<Receiving>,
     pub backups: Arc<BackupStatus>,
     pub uploads: Arc<Uploads>,
-    pub temp_shares: Arc<Relay>,
+    pub temp_shares: Arc<TempShares>,
     pub deputy: Arc<Deputy>,
     /// Wer etwas speichern will, muss hier hindurch.
     pub gate: Arc<Gate>,

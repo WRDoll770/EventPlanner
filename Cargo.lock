@@ -1854,6 +1854,7 @@ dependencies = [
  "ep-json",
  "ep-planner",
  "ep-server",
+ "ep-share-relay",
  "ep-store",
  "ep-sync",
  "ep-version",
@@ -1949,6 +1950,7 @@ dependencies = [
  "ep-calendar",
  "ep-core",
  "ep-discovery",
+ "ep-share-relay",
  "ep-store",
  "ep-sync",
  "ep-version",
@@ -1980,6 +1982,19 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "ep-share-relay"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "ep-core",
+ "ep-sync",
+ "futures-util",
+ "serde",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

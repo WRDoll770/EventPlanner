@@ -71,6 +71,13 @@ pub fn SharePage() -> impl IntoView {
                 <p>
                     "Die Verbindung zum Server fehlt gerade. Sie wird von selbst wieder aufgebaut, "
                     "danach gelten dieselben Links weiter. "
+                    {move || {
+                        sharing
+                            .direct
+                            .read()
+                            .is_some()
+                            .then_some("Der Code „Hier im Netz“ geht solange weiter. ")
+                    }}
                     {sharing.problem}
                 </p>
             </div>
