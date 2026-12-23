@@ -97,6 +97,7 @@ impl Store {
         self.account_names().await?;
         self.initial_setup().await?;
         self.permission_changes(None, u32::MAX).await?;
+        self.check_project_access().await?;
 
         let logins = sqlx::query(
             "SELECT id, name, name_key, password_hash, temporary

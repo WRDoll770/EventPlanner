@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    Account, Action, Answer, Change, Choice, ConflictView, Field, FileName, FileNode, InitialSetup,
-    PermissionSet, Scope, Value,
+    Account, Action, Answer, Change, ChatTarget, Choice, ConflictView, Field, FileName, FileNode,
+    InitialSetup, PermissionSet, Scope, Value,
 };
 
 mod file_conflicts;
@@ -34,6 +34,7 @@ struct Server {
     history: History,
     decisions: Decisions,
     may_resolve: BTreeSet<Id>,
+    access: ProjectAccess,
     latest: Option<Timestamp>,
 }
 
@@ -51,6 +52,7 @@ impl Server {
             history: &self.history,
             decisions: &self.decisions,
             may_resolve: &self.may_resolve,
+            access: self.access,
             latest: self.latest,
         };
         let accepted = judge(person, entry, now, known)?;
@@ -353,6 +355,7 @@ fn returned_decision_counts_unless_someone_answered_again() {
             history: &server.history,
             decisions: &server.decisions,
             may_resolve: &server.may_resolve,
+            access: server.access,
             latest: server.latest,
         };
         readmit(accepted.clone(), known)
@@ -552,11 +555,18 @@ fn file_content_must_be_uploaded_or_already_visible() {
     assert_eq!(FileContent::of_change(&set_content), Some(content));
 
     let missing = Err(Refusal::ContentMissing.into());
+    let hidden = |is_visible_there, is_under_general_rights| ContentOrigin::HiddenFile {
+        is_visible_there,
+        is_under_general_rights,
+    };
     for (origin, person, allowed) in [
         (ContentOrigin::Unknown, editor, false),
         (ContentOrigin::Unknown, sees_all, false),
-        (ContentOrigin::HiddenFile, editor, false),
-        (ContentOrigin::HiddenFile, sees_all, true),
+        (hidden(false, true), editor, false),
+        (hidden(false, true), sees_all, true),
+        // Im Projekt des Inhalts gilt ein Eintrag, die allgemeinen Rechte zählen nicht.
+        (hidden(false, false), sees_all, false),
+        (hidden(true, false), editor, true),
         (ContentOrigin::Own, editor, true),
     ] {
         // Für eine neue Datei und für eine neue Fassung gilt dasselbe.
@@ -579,5 +589,101 @@ fn file_content_must_be_uploaded_or_already_visible() {
                 assert_eq!(result, missing, "{origin:?}");
             }
         }
+    }
+}
+
+/// Ein Eintrag im Projekt gibt und nimmt Rechte, auch die zum Entscheiden.
+#[test]
+fn access_to_the_project_replaces_general_rights() {
+    let entry = |permissions: &[Permission]| ProjectAccess {
+        is_owner: false,
+        entry: Some(permissions.iter().copied().collect()),
+    };
+    let owner = ProjectAccess {
+        is_owner: true,
+        entry: None,
+    };
+    let all = person(KIM, &Permission::ALL);
+    let none = person(KIM, &[]);
+    let denied = Err(Refusal::MissingPermission(Permission::EditProjects).into());
+    for (person, access, expected) in [
+        (none, owner, Ok(true)),
+        (none, entry(&[Permission::EditProjects]), Ok(false)),
+        (all, entry(&[Permission::EditProjects]), Ok(false)),
+        (all, ProjectAccess::GENERAL, Ok(true)),
+        (all, entry(&[Permission::ReadProjects]), denied),
+        (none, ProjectAccess::GENERAL, denied),
+    ] {
+        let mut server = Server {
+            access,
+            ..Server::default()
+        };
+        let change = Entry::Change(change(1, KIM, NOON, "Ablauf"));
+        let result = server.receive(person, change, at(NOON));
+        assert_eq!(result.map(|accepted| accepted.may_resolve), expected);
+    }
+}
+
+/// Mit einem Inhalt aus einem anderen Projekt helfen die Rechte im eigenen nicht.
+#[test]
+fn owners_get_no_hidden_content_from_other_projects() {
+    let name = FileName::new("Plan.pdf").unwrap();
+    let content = FileContent {
+        hash: [7; 32],
+        size: 3,
+    };
+    let mut change = change(1, KIM, NOON, "");
+    change.action = FileNode::create_file(&name, None, content).remove(0);
+    let mut server = Server {
+        access: ProjectAccess {
+            is_owner: true,
+            entry: None,
+        },
+        content: ContentOrigin::HiddenFile {
+            is_visible_there: false,
+            is_under_general_rights: true,
+        },
+        ..Server::default()
+    };
+    let result = server.receive(person(KIM, &[]), Entry::Change(change), at(NOON));
+    assert_eq!(result, Err(Refusal::ContentMissing.into()));
+}
+
+#[test]
+fn entries_know_their_project() {
+    let history = History::default();
+    let project = |entry: &Entry| entry.project(&history);
+    assert_eq!(
+        project(&Entry::Change(change(1, KIM, NOON, "x"))),
+        Some(CASE.project)
+    );
+    for area in [STOCK, WIKI] {
+        let mut other = change(1, KIM, NOON, "x");
+        other.object.project = area;
+        assert_eq!(project(&Entry::Change(other)), None);
+    }
+
+    let gala = Id::from_u128(77);
+    for (target, expected) in [
+        (ChatTarget::Project(gala), Some(gala)),
+        (ChatTarget::Person(ALEX), None),
+    ] {
+        let mut message = change(5, KIM, NOON, "");
+        message.object = ChatMessage::object(Id::from_u128(6));
+        message.action = ChatMessage::create(target, "Hallo", &[]).unwrap();
+        assert_eq!(project(&Entry::Change(message.clone())), expected);
+
+        // Beim Löschen steht das Ziel nur im Verlauf.
+        let mut delete = change(7, KIM, NOON, "");
+        delete.object = message.object;
+        delete.action = Action::Delete;
+        let delete = Entry::Change(delete);
+        assert_eq!(project(&delete), None);
+        let mut known = History::default();
+        known.insert(Change {
+            content: message,
+            signature: None,
+        });
+        assert_eq!(delete.project(&known), expected);
     }
 }

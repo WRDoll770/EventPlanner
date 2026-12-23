@@ -3,7 +3,10 @@
 
 use std::collections::HashSet;
 
-use ep_core::{ChangeContent, ChatMessage, ContentOrigin, FileContent, Id, ObjectRef, WallTime};
+use ep_core::{
+    Account, ChangeContent, ChatMessage, ContentOrigin, FileContent, Id, ObjectRef, PermissionSet,
+    Person, ProjectAccess, WallTime,
+};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
@@ -11,6 +14,7 @@ use crate::{
     accounts::read_id,
     encoding::{DELETE, id_blob, read_change},
     file_access::is_shared_with,
+    project_access::access_to,
     sync::{from_sql, read_key, to_sql},
 };
 
@@ -168,6 +172,7 @@ pub(crate) async fn content_origin(
     .bind(content.to_string())
     .fetch_all(&mut *connection)
     .await?;
+    let (mut is_visible_there, mut is_under_general_rights) = (false, false);
     for row in &files {
         let file = ObjectRef {
             project: read_id(row, "project")?,
@@ -176,10 +181,18 @@ pub(crate) async fn content_origin(
         if is_shared_with(connection, file, account).await? {
             return Ok(ContentOrigin::Own);
         }
+        let access = access_to(connection, file.project, account).await?;
+        is_under_general_rights |= access == ProjectAccess::GENERAL;
+        // Ohne die allgemeinen Rechte bleibt nur, was im Projekt gilt.
+        let nobody = Person::from_keycloak_login(Account::new(account, PermissionSet::EMPTY), None);
+        is_visible_there |= nobody.within(access).reads_file(file.object, false);
     }
     Ok(if files.is_empty() {
         ContentOrigin::Unknown
     } else {
-        ContentOrigin::HiddenFile
+        ContentOrigin::HiddenFile {
+            is_visible_there,
+            is_under_general_rights,
+        }
     })
 }

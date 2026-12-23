@@ -225,6 +225,7 @@ impl Store {
     }
 
     /// Löscht ein Konto mit Anmeldung, Sitzungen, Rechten, Dateifreigaben,
+    /// Einträgen in Projekten,
     /// App-Passwörtern und den Angaben zu gelesenen und stummen Chats.
     /// Kennung und Name bleiben, denn beides steht im Verlauf und im Protokoll.
     ///
@@ -244,6 +245,9 @@ impl Store {
             "DELETE FROM app_passwords WHERE account = ?",
             "DELETE FROM calendar_links WHERE account = ?",
             "DELETE FROM permissions WHERE account = ?",
+            "DELETE FROM project_owners WHERE account = ?",
+            // Die einzelnen Rechte dazu löscht die Datenbank mit.
+            "DELETE FROM project_members WHERE account = ?",
             "DELETE FROM file_shares WHERE account = ?",
             "DELETE FROM uploaded_contents WHERE account = ?",
             "DELETE FROM oidc_logins WHERE account = ?",
@@ -289,7 +293,7 @@ async fn save_permissions(
     Ok(())
 }
 
-fn read_permission(row: &SqliteRow) -> Result<Permission, StoreError> {
+pub(crate) fn read_permission(row: &SqliteRow) -> Result<Permission, StoreError> {
     parse_permission(row.try_get("permission")?).ok_or(StoreError::DamagedAccount {
         column: "permission",
     })

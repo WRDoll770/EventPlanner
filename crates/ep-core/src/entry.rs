@@ -9,10 +9,12 @@ use std::{collections::BTreeSet, error::Error, fmt};
 
 use crate::{
     Action, Area, ChangeContent, ChatMessage, Decision, Decisions, Denied, FileContent, History,
-    Id, Object, ObjectRef, Permission, Person, Rejected, Signature, Term, Timestamp,
+    Id, Object, ObjectRef, Permission, Person, ProjectAccess, Rejected, Signature, Term, Timestamp,
     TimestampsExhausted, WallTime,
-    chat::{CHAT, check_chat_change, is_direct_message},
+    chat::{CHAT, check_chat_change, is_direct_message, project_of_message},
     is_file_change,
+    stock::STOCK,
+    wiki::WIKI,
 };
 
 /// Was Geräte und Server austauschen.
@@ -51,6 +53,23 @@ impl Entry {
         match self {
             Self::Change(change) => change.id,
             Self::Decision(decision) => decision.choice.conflict,
+        }
+    }
+
+    /// Zu welchem Projekt der Eintrag gehört. `history` enthält alles Bestätigte zu
+    /// seinem Objekt. `None` bei Material, Wiki und Direktnachrichten.
+    pub fn project(&self, history: &History) -> Option<Id> {
+        let object = self.object();
+        match object.project {
+            STOCK | WIKI => None,
+            CHAT => {
+                let new = match self {
+                    Self::Change(change) => Some(change),
+                    Self::Decision(_) => None,
+                };
+                project_of_message(history, object, new)
+            }
+            project => Some(project),
         }
     }
 
@@ -116,6 +135,8 @@ pub struct Known<'a> {
     pub decisions: &'a Decisions,
     /// Die Änderungen daran, deren Verfasser entscheiden durften.
     pub may_resolve: &'a BTreeSet<Id>,
+    /// Was für die Person in [`Entry::project`] gilt.
+    pub access: ProjectAccess,
     /// Ist das Objekt für die Person freigegeben? Zählt nur, wenn es eine Datei
     /// oder ein Ordner ist, siehe [`crate::ProjectFiles::is_shared_with`].
     pub is_shared: bool,
@@ -137,14 +158,21 @@ pub enum ContentOrigin {
     #[default]
     Unknown,
     /// Nur Dateien, die nicht für die Person freigegeben sind, verwenden ihn.
-    HiddenFile,
+    HiddenFile {
+        /// Liegt eine davon in einem Projekt, in dem die Person alle Dateien sieht,
+        /// weil sie dort Owner ist oder ihr Eintrag das erlaubt?
+        is_visible_there: bool,
+        /// Liegt eine davon in einem Projekt, in dem ihre allgemeinen Rechte gelten?
+        is_under_general_rights: bool,
+    },
     /// Die Person hat ihn selbst hochgeladen, oder eine Datei verwendet ihn, die
     /// für sie freigegeben ist.
     Own,
 }
 
 impl ContentOrigin {
-    /// Darf die Person den Inhalt für eine Datei verwenden?
+    /// Darf die Person den Inhalt für eine Datei verwenden? `person` hat dabei ihre
+    /// allgemeinen Rechte. Es zählt, was sie dort darf, wo der Inhalt schon liegt.
     ///
     /// Sonst bekäme jeder, der eine Prüfsumme kennt, mit einer eigenen neuen
     /// Datei Zugriff auf den Inhalt einer fremden. Beide Gründe für ein Nein
@@ -152,13 +180,21 @@ impl ContentOrigin {
     pub fn allows(self, person: Person, file: Id) -> bool {
         match self {
             Self::Unknown => false,
-            Self::HiddenFile => person.reads_file(file, false),
+            Self::HiddenFile {
+                is_visible_there,
+                is_under_general_rights,
+            } => {
+                person.is_admin()
+                    || is_visible_there
+                    || (is_under_general_rights && person.reads_file(file, false))
+            }
             Self::Own => true,
         }
     }
 }
 
-/// Prüft einen neuen Eintrag, der von `person` stammt.
+/// Prüft einen neuen Eintrag, der von `person` stammt. Sie bringt ihre allgemeinen
+/// Rechte mit, was im Projekt gilt, steht in `known`.
 ///
 /// Die Unterschrift muss vorher geprüft sein. Ob der Eintrag schon gespeichert
 /// ist, muss der Aufrufer ebenfalls vorher nachsehen: Eine Wiederholung wird
@@ -172,6 +208,8 @@ pub fn judge(
     if entry.author() != person.account().id() {
         return Err(NotAccepted::WrongAuthor);
     }
+    let general = person;
+    let person = person.within(known.access);
     let changes = || known.history.object_changes(entry.object());
     let area = area_of(&entry, known.history);
     let (object, permission) = match &entry {
@@ -226,7 +264,7 @@ pub fn judge(
     }
     if let Entry::Change(change) = &entry
         && FileContent::of_change(change).is_some()
-        && !known.content.allows(person, change.object.object)
+        && !known.content.allows(general, change.object.object)
     {
         return Err(Refusal::ContentMissing.into());
     }
