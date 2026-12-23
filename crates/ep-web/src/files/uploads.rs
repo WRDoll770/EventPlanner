@@ -123,6 +123,8 @@ impl Uploads {
         Effect::new(move |_| {
             if session.connection.get() == Connection::Online {
                 self.go_on(state, session);
+            } else {
+                self.wait();
             }
         });
         let warning = window_event_listener(ev::beforeunload, move |event| {
@@ -210,6 +212,18 @@ impl Uploads {
     pub fn pause(self, upload: &Upload) {
         upload.status.set(Status::Paused);
         self.interrupt(upload.id);
+    }
+
+    /// Hört ohne Verbindung sofort auf. Sonst hinge der angefangene Teil bis zum
+    /// Ablauf seiner Frist, auch wenn der Server längst wieder da ist.
+    fn wait(self) {
+        let all = self.all.read_untracked();
+        for upload in all.iter() {
+            if matches!(upload.status.get_untracked(), Status::Running(_)) {
+                upload.status.set(Status::Waiting);
+                self.interrupt(upload.id);
+            }
+        }
     }
 
     /// Nimmt eine Datei aus der Liste. Was schon beim Server ist, räumt er später

@@ -61,7 +61,7 @@ scenario("Hochladen, abbrechen, nach dem Neuladen fortsetzen, herunterladen", as
     if (offsets.length <= 2) await route.continue();
   });
   await pick(page, [file("Plan.pdf", plan)]);
-  await uploads(page).getByText("2,1 MB von 3,1 MB").waitFor();
+  await uploads(page).getByText("2,0 MB von 3,1 MB").waitFor();
   await page.getByRole("progressbar", { name: "Hochladen: Plan.pdf" }).waitFor();
   assert.equal(await entry(page, "Plan.pdf").count(), 0);
 
