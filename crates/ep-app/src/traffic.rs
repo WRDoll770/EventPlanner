@@ -123,7 +123,9 @@ impl Traffic {
             if gives_way {
                 self.wait_for_turn().await;
             }
-            if to.write_all(&buffer[..count]).await.is_err() {
+            // Erst `flush` schickt auch den Rest, den eine verschlüsselte Leitung behält,
+            // wenn das Netz gerade nicht alles nimmt.
+            if to.write_all(&buffer[..count]).await.is_err() || to.flush().await.is_err() {
                 return;
             }
             self.file_bytes.fetch_add(count as u64, Ordering::Relaxed);
@@ -182,7 +184,7 @@ mod tests {
     use std::sync::Arc;
 
     use ep_sync::client::splice;
-    use tokio::io::{DuplexStream, duplex};
+    use tokio::io::{BufStream, DuplexStream, duplex};
 
     use super::*;
 
@@ -267,6 +269,23 @@ mod tests {
             assert!(start.elapsed() < 2 * QUIET);
         }
         assert_eq!(traffic.file_bytes(), 2 * 4);
+    }
+
+    /// Eine verschlüsselte Leitung behält einen Rest für sich, wenn das Netz gerade nicht
+    /// alles nimmt.
+    #[tokio::test(start_paused = true)]
+    async fn nothing_stays_behind_in_a_line_that_collects_bytes() {
+        let traffic = Traffic::default();
+        let ((mut device, near), (far, mut server)) = (duplex(PIECE), duplex(PIECE));
+        let (near, far) = (BufStream::new(near), BufStream::new(far));
+        let both = async {
+            pass(&mut server, &mut device, b"das Ende vom Plan").await;
+            pass(&mut device, &mut server, b"das Ende vom Foto").await;
+        };
+        tokio::select! {
+            () = traffic.splice_small_files(near, far) => panic!("zu früh beendet"),
+            done = timeout(LONGEST_WAIT, both) => done.unwrap(),
+        }
     }
 
     #[tokio::test(start_paused = true)]
