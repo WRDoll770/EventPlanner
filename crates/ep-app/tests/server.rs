@@ -269,6 +269,8 @@ async fn file_of_a_project_is_saved_and_checked() {
     let folder = TempDir::new().unwrap();
     let (server, kim) = server(&folder).await;
     let alex = alex(&server).await;
+    let rights = ["read_projects", "read_files", "download_files"];
+    allow(&kim, &alex, &rights).await;
     // Die BLAKE3-Prüfsumme von „abc“.
     const HASH: &str = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85";
     let begin = json!({ "hash": HASH, "size": 3 });

@@ -124,6 +124,8 @@ scenario("Gleicher Name: neue Fassung oder beide behalten", async (tools) => {
   await uploads(page).getByText("Hier gibt es schon eine Datei „Plan.txt“.").waitFor();
   await button(page, "Als neue Fassung: Plan.txt").click();
   await entry(page, "Plan.txt").getByText("6 Bytes").waitFor();
+  // Die Seite zeigt sie schon, bevor der Server sie hat.
+  await allSent(page);
   assert.equal((await download(page, "Plan.txt")).toString(), "zweite");
 
   await pick(page, [file("Plan.txt", "daneben")]);
@@ -135,6 +137,7 @@ scenario("Gleicher Name: neue Fassung oder beide behalten", async (tools) => {
   await entry(page, "Ton.txt").waitFor();
   await pick(page, file("Ton neu.txt", "neuer Ton"), "Neue Fassung: Ton.txt");
   await entry(page, "Ton.txt").getByText("9 Bytes").waitFor();
+  await allSent(page);
   assert.equal((await download(page, "Ton.txt")).toString(), "neuer Ton");
 }, { serve: serveApp });
 
