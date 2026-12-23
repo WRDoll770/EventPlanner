@@ -604,6 +604,28 @@ async fn copied_settings_apply_without_restart() {
     assert!(two.oidc.active().await.is_none());
 }
 
+/// Danach richtet sich der festgelegte PC, der Browser zum Anmelden durchlässt.
+#[tokio::test]
+async fn server_names_only_the_active_login_service() {
+    let provider = Provider::start().await;
+    let server = Server::with_accounts_and_oidc(None).await;
+    let service = async || open(&server, "/api/server", "").await.body["login_service"].clone();
+    // Ein Entwurf gilt noch nicht.
+    assert_eq!(
+        save(&server, request(&provider, json!({}))).await.status,
+        200
+    );
+    assert_eq!(service().await, Value::Null);
+
+    switch_to(&server, &provider, json!({})).await;
+    // Vom Realm gehört nur die Adresse des Dienstes dazu.
+    let address = Url::parse(&provider.issuer).unwrap().origin();
+    assert_eq!(service().await, json!(address.ascii_serialization()));
+
+    assert_eq!(post(&server, TURN_OFF).await.status, 200);
+    assert_eq!(service().await, Value::Null);
+}
+
 /// Startwerte gelten auf Server 2 nur, bis Server 1 etwas gespeichert hat.
 #[tokio::test]
 async fn copied_settings_replace_the_initial_ones() {

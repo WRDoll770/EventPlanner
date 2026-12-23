@@ -22,7 +22,7 @@ use openidconnect::{
     },
 };
 use reqwest::{
-    Client, Url,
+    Client, ClientBuilder, Proxy, Url,
     header::{COOKIE, LOCATION, SET_COOKIE},
     redirect::Policy,
 };
@@ -45,8 +45,13 @@ impl AdditionalClaims for Roles {}
 /// Startet den Anbieter und liefert seine Adresse. Er meldet jeden sofort als
 /// `robin` an.
 pub async fn start_provider() -> String {
+    start_provider_behind(str::to_owned).await
+}
+
+/// `front` liefert zur Adresse des Anbieters die, unter der ihn alle erreichen.
+pub async fn start_provider_behind(front: impl FnOnce(&str) -> String) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    let issuer = front(&format!("http://{}", listener.local_addr().unwrap()));
     let key = tokio::task::spawn_blocking(signing_key).await.unwrap();
     let key = Arc::new(key);
     let metadata = Json(json!({
@@ -127,11 +132,17 @@ pub fn login_config(issuer: String, server: &str) -> OidcConfig {
 /// Folgt allen Weiterleitungen wie ein Browser. Liefert alle besuchten Adressen
 /// und den Text der letzten Seite.
 pub async fn browse(url: &str) -> (Vec<String>, String) {
-    let client = Client::builder()
-        .redirect(Policy::none())
-        .no_proxy()
-        .build()
-        .unwrap();
+    browse_with(Client::builder().no_proxy(), url).await
+}
+
+/// Wie [`browse`], über einen Proxy: Direkt erreicht dieser Browser nichts.
+pub async fn browse_through(proxy: &str, url: &str) -> (Vec<String>, String) {
+    let proxy = Proxy::all(proxy).unwrap();
+    browse_with(Client::builder().proxy(proxy), url).await
+}
+
+async fn browse_with(client: ClientBuilder, url: &str) -> (Vec<String>, String) {
+    let client = client.redirect(Policy::none()).build().unwrap();
     let mut cookies = HashMap::new();
     let mut visited = vec![url.to_owned()];
     loop {

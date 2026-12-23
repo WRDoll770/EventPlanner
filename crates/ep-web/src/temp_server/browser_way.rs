@@ -32,8 +32,9 @@ fn Closed() -> impl IntoView {
             "anderen Gerät einmal eine Adresse im WLAN ein. Dann geht dort die normale Website."
         </p>
         <p>
-            "Jedes Gerät in diesem Netz kann dann den Hauptserver über diesen PC erreichen, aber "
-            "nichts anderes. Anmelden muss man sich dort wie immer. Das verbraucht Datenvolumen."
+            "Jedes Gerät in diesem Netz kann dann den Hauptserver und seinen Anmeldedienst über "
+            "diesen PC erreichen, aber nichts anderes. Anmelden muss man sich dort wie immer. Das "
+            "verbraucht Datenvolumen."
         </p>
         <div class="tools">
             <Decide allowed=true label="Einschalten" />

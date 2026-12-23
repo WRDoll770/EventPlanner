@@ -62,7 +62,7 @@ Alle Adressen nehmen JSON an und lehnen unbekannte Angaben ab. Fehler kommen als
 
 | Anfrage | Angaben | Wer | Wirkung |
 | --- | --- | --- | --- |
-| `GET /api/server` | | alle | zeigt, ob der Server eingerichtet ist und ob es die Anmeldung über Keycloak gibt |
+| `GET /api/server` | | alle | zeigt, ob der Server eingerichtet ist, ob es die Anmeldung über Keycloak gibt und unter welcher Adresse |
 | `POST /api/setup` | `code`, `name`, `password` | wer den Code hat | legt den lokalen Admin an, nur einmal |
 | `POST /api/session` | `name`, `password` | alle | meldet an und setzt das Cookie |
 | `GET /api/session` | | Angemeldete | zeigt Kennung, Name, Einzelrechte, ob die Person Admin ist und ob ihr Konto hier ein Passwort hat (`is_local`) und ob sie noch ein eigenes setzen muss (`needs_new_password`). `projects` nennt je Projekt mit eigenen Rechten, ob sie dort Owner ist (`is_owner`) und was sie dort darf (`permissions`) |
