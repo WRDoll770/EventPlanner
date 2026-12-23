@@ -2,7 +2,11 @@
 
 mod common;
 
-use std::{collections::BTreeSet, fs, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    time::Duration,
+};
 
 use common::{TestServer, browse, start_provider};
 use ep_app::{AppError, Backend};
@@ -11,8 +15,8 @@ use ep_core::{
     StockItem, Value,
 };
 use ep_json::{
-    Account, Answer, DecideRequest, Link, Overview, Place, ServerAnswer, ServerRequest, Snapshot,
-    WriteRequest, decode, decode_decision,
+    Absence, Account, Answer, DecideRequest, Link, Overview, Place, ServerAnswer, ServerRequest,
+    Snapshot, WriteRequest, decode, decode_decision,
 };
 use ep_store::Store;
 use ep_sync::{PublicKey, SignedPass};
@@ -386,6 +390,41 @@ async fn temporary_password_is_replaced_before_the_app_signs_in() {
     // Auch nach einem Neustart ist Zoe noch angemeldet.
     let zoe = zoe.restart().await;
     zoe.until_link(Link::Online).await;
+}
+
+#[tokio::test]
+async fn app_knows_who_is_blocked_or_deleted() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    let mut ids = Vec::new();
+    for name in ["Robin", "Sascha"] {
+        let body = json!({ "name": name, "password": PASSWORD });
+        assert_eq!(kim.send("POST", "api/accounts", body).await.status, 201);
+        let people = kim.send("GET", "api/people", Json::Null).await;
+        let people: Json = serde_json::from_str(&people.body.unwrap()).unwrap();
+        let mut people = people.as_array().unwrap().iter();
+        let person = people.find(|person| person["name"] == name).unwrap();
+        ids.push(person["id"].as_str().unwrap().to_owned());
+    }
+    let body = json!({ "account": ids[0], "blocked": true });
+    let blocked = kim.send("PUT", "api/accounts/blocked", body).await;
+    assert_eq!(blocked.status, 204, "{blocked:?}");
+    let path = format!("api/accounts/{}", ids[1]);
+    let deleted = kim.send("DELETE", &path, Json::Null).await;
+    assert_eq!(deleted.status, 204, "{deleted:?}");
+
+    let mut other = App::new().await;
+    let connected = other.backend.connect(Some(&server.address));
+    connected.await.unwrap();
+    other.sign_in("Kim").await;
+    let expected = [Absence::Blocked, Absence::Deleted];
+    let expected: BTreeMap<_, _> = ids.into_iter().zip(expected).collect();
+    // Auch nach einem Neustart.
+    for _ in 0..2 {
+        let answer = other.backend.load(other.account).await.unwrap();
+        assert_eq!(answer.absent, expected);
+        other = other.restart().await;
+    }
 }
 
 #[tokio::test]

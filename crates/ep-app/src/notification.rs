@@ -7,8 +7,10 @@ use std::{
 };
 
 use notify_rust::{Notification, NotificationResponse};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 use tokio::sync::oneshot;
+
+use crate::background;
 
 /// Je offener Benachrichtigung wartet ein Thread auf den Klick. macOS meldet nicht
 /// immer, dass eine weg ist. Weitere erscheinen darum nur noch, ohne Klick.
@@ -32,9 +34,9 @@ pub async fn show(app: AppHandle, notify: Notify, title: String, text: String) -
         })
         .map_err(|error| error.to_string())?;
     let is_clicked = receiver.await.unwrap_or(Ok(false))?;
-    if is_clicked && let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+    if is_clicked {
+        // Vielleicht teilt die App gerade nur im Hintergrund.
+        background::show(&app);
     }
     Ok(is_clicked)
 }

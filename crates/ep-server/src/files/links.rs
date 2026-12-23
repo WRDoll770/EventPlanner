@@ -140,8 +140,9 @@ async fn list(
     links.retain(|link| tree.is_within(entry, link.entry));
     links.sort_by_key(|link| Reverse(link.entry == entry));
 
-    let names = state.store.account_names().await?;
-    let names: HashMap<Id, AccountName> = names.into_iter().collect();
+    let accounts = state.store.account_names().await?.into_iter();
+    let names: HashMap<Id, AccountName> =
+        accounts.map(|account| (account.id, account.name)).collect();
     let now = now();
     let links = links.into_iter().map(|link| {
         let is_direct = link.entry == entry;

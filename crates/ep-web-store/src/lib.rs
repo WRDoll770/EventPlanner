@@ -15,7 +15,7 @@ mod store;
 mod sync;
 
 pub use app::is_desktop_app;
-pub use ep_json::{Account, Snapshot};
+pub use ep_json::{Absence, Account, Snapshot};
 pub use error::StoreError;
 pub use local::LocalStore;
 pub use model::{Model, Placement, Start};

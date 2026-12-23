@@ -11,7 +11,7 @@ use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
     browser::sleep,
-    session::{Connection, Session},
+    session::{self, Connection, Session},
     state::AppState,
 };
 
@@ -54,6 +54,7 @@ fn show(place: &Place, session: Session) -> bool {
         server,
         id,
         is_admin,
+        permissions,
         link,
         problem,
         ..
@@ -65,7 +66,7 @@ fn show(place: &Place, session: Session) -> bool {
         return false;
     }
     session.server.set(server.clone());
-    session.is_admin.set(*is_admin);
+    session.set_rights(*is_admin, session::read_codes(permissions));
     session.problem.set(problem.clone());
     session.connection.set(match link {
         Link::Connecting => Connection::Connecting,

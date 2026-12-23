@@ -27,7 +27,7 @@ Der Ablauf folgt den Regeln aus [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md).
 - Beim WebSocket verrät der Browser nicht, warum ein Server ablehnt, und zeigt die Lebenszeichen nicht. Die Seite fragt deshalb vor dem Verbinden und danach alle 30 Sekunden `GET /api/session`.
 - Der geheime Schlüssel liegt in der Datenbank des Browsers. Lesen kann ihn nur diese Website, aber auch jedes Skript, das in ihr läuft.
 - Von einem Hauptserver, der nur einspringt, zeigt die Website fremde Änderungen erst, wenn sie endgültig bestätigt sind. Eigene bleiben im Postausgang.
-- Bei derselben Gelegenheit holt sie mit `GET /api/people` die Namen aller Personen und merkt sie sich für die Zeit ohne Verbindung.
+- Bei derselben Gelegenheit holt sie mit `GET /api/people` die Namen aller Personen und wer gesperrt oder gelöscht ist und merkt sich das für die Zeit ohne Verbindung.
 
 ## Ablauf
 
@@ -94,7 +94,7 @@ Vorläufige Bestätigungen und solche von einem anderen Server zählen nicht. Ha
 
 ## Ablehnungen
 
-Endgültig abgelehnt wird ein Eintrag, wenn das Recht oder der Zugriff auf die Datei fehlt, der Inhalt einer Datei nicht hochgeladen ist, jemand anderes den Konflikt zuerst entschieden hat, der Konflikt so nicht mehr besteht, unter derselben Kennung etwas anderes gespeichert ist, eine Nachricht im Chat ungültig ist oder jemand anderem gehört oder der Eintrag größer als 1 MiB ist.
+Endgültig abgelehnt wird ein Eintrag, wenn das Recht oder der Zugriff auf die Datei fehlt, der Inhalt einer Datei nicht hochgeladen ist, jemand anderes den Konflikt zuerst entschieden hat, der Konflikt so nicht mehr besteht, unter derselben Kennung etwas anderes gespeichert ist, eine Nachricht im Chat ungültig ist, jemand anderem gehört oder an ein gelöschtes Konto geht oder der Eintrag größer als 1 MiB ist.
 
 Den Inhalt einer Datei muss die App deshalb [hochladen](server.md#dateien-hoch--und-herunterladen), bevor sie die Datei oder ihre neue Fassung einträgt. Er darf auch aus einer anderen Datei stammen, die die Person sehen darf. Sonst käme jeder, der eine Prüfsumme kennt, mit einer eigenen neuen Datei an fremden Inhalt.
 

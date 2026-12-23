@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use ep_core::{AttachmentPurpose, Id};
-use ep_json::{ServerAnswer, ServerRequest};
+use ep_json::{Absence, ServerAnswer, ServerRequest};
 use reqwest::{
     Client, Method, RequestBuilder, Response, StatusCode, Url,
     header::{CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, SET_COOKIE},
@@ -52,6 +52,11 @@ struct SessionInfo {
 struct PersonInfo {
     id: String,
     name: String,
+    // Ältere Server kennen diese beiden noch nicht.
+    #[serde(default)]
+    is_blocked: bool,
+    #[serde(default)]
+    is_deleted: bool,
 }
 
 impl Http {
@@ -158,6 +163,13 @@ impl Http {
             name: info.name,
             is_admin: info.is_admin,
             permissions: info.permissions,
+            absent: people
+                .iter()
+                .filter_map(|person| {
+                    let absence = Absence::new(person.is_blocked, person.is_deleted)?;
+                    Some((person.id.clone(), absence))
+                })
+                .collect(),
             names: people
                 .into_iter()
                 .map(|person| (person.id, person.name))

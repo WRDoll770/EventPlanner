@@ -136,7 +136,8 @@ impl Session {
     /// Hält Rechte und Adminrolle aktuell, solange die Seite offen ist. Ein Admin
     /// kann sie jederzeit ändern.
     pub fn follow(self) {
-        if self.account.with_value(Option::is_none) {
+        // Die Desktop-App fragt selbst nach, siehe `desktop.rs`.
+        if self.account.with_value(Option::is_none) || is_desktop_app() {
             return;
         }
         let ask = move || {
@@ -149,14 +150,7 @@ impl Session {
                 }
             });
         };
-        // Im Browser fragt schon der Abgleich beim Verbinden.
-        if is_desktop_app() {
-            Effect::new(move |_| {
-                if self.connection.get() == Connection::Online {
-                    ask();
-                }
-            });
-        }
+        // Beim Verbinden fragt schon der Abgleich.
         spawn_local(async move {
             loop {
                 sleep(RECHECK_EVERY).await;
@@ -167,22 +161,24 @@ impl Session {
         });
     }
 
-    /// Gibt es hier „Kurz teilen“? Die Desktop-App kann das noch nicht.
+    /// Gibt es hier „Kurz teilen“?
     pub fn may_share(self) -> bool {
-        self.account.with_value(Option::is_some)
-            && !is_desktop_app()
-            && self.may(Permission::ShareTemporarily)
+        self.account.with_value(Option::is_some) && self.may(Permission::ShareTemporarily)
     }
 
     /// Übernimmt, was der Server über das Konto sagt.
     pub fn update(self, info: &SessionInfo) {
-        remember(&info.account, info.is_admin, Some(info.permissions));
+        remember(&info.account, info.is_admin, info.permissions);
+        self.set_rights(info.is_admin, info.permissions);
+    }
+
+    pub fn set_rights(self, is_admin: bool, permissions: PermissionSet) {
         // Sonst baute jede Nachfrage die Seite neu auf.
-        if self.is_admin.get_untracked() != info.is_admin {
-            self.is_admin.set(info.is_admin);
+        if self.is_admin.get_untracked() != is_admin {
+            self.is_admin.set(is_admin);
         }
-        if self.permissions.get_untracked() != info.permissions {
-            self.permissions.set(info.permissions);
+        if self.permissions.get_untracked() != permissions {
+            self.permissions.set(permissions);
         }
     }
 }
@@ -192,22 +188,19 @@ pub fn use_session() -> Session {
 }
 
 /// Merkt sich das Konto, damit die Seite auch ohne Netz startet.
-///
-/// `permissions` ist `None`, wenn sie erst noch vom Server kommen. Dann gelten so
-/// lange die zuletzt bekannten.
-pub fn remember(account: &Account, is_admin: bool, permissions: Option<PermissionSet>) {
-    let id = account.id.to_string();
-    if permissions.is_some() || read(ACCOUNT_ID).as_ref() != Some(&id) {
-        let codes = permissions.map(|permissions| {
-            let codes: Vec<_> = permissions.iter().map(Permission::code).collect();
-            codes.join(" ")
-        });
-        write(ACCOUNT_RIGHTS, codes.as_deref());
-    }
+pub fn remember(account: &Account, is_admin: bool, permissions: PermissionSet) {
+    let codes: Vec<_> = permissions.iter().map(Permission::code).collect();
+    write(ACCOUNT_RIGHTS, Some(&codes.join(" ")));
     write(ACCOUNT_IS_ADMIN, is_admin.then_some("1"));
-    write(ACCOUNT_ID, Some(&id));
+    write(ACCOUNT_ID, Some(&account.id.to_string()));
     write(ACCOUNT_NAME, Some(&account.name));
     write(NO_SERVER, None);
+}
+
+/// Rechte, die diese Version noch nicht kennt, zählen nicht.
+pub fn read_codes(codes: &[String]) -> PermissionSet {
+    let codes = codes.iter().map(String::as_str);
+    codes.filter_map(Permission::from_code).collect()
 }
 
 /// Weiß die Seite noch nichts, bietet sie alles an. Ablehnen kann dann der Server.

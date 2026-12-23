@@ -24,7 +24,7 @@ use futures_util::{
 use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
-    api::{self, ApiError},
+    api::{self, ApiError, People},
     browser::sleep,
     session::{Connection, Session},
     socket::{Socket, SocketEvent},
@@ -225,9 +225,10 @@ impl Runner {
         self.session.update(&info);
         let is_admin = info.is_admin;
         let may_resolve = is_admin || info.permissions.contains(Permission::ResolveConflicts);
-        let names = api::people().await?;
+        let People { names, absent } = api::people().await?;
         self.people.extend(names.keys());
-        if self.store.save_people(may_resolve, &names).await? {
+        let has_changed = self.store.save_people(may_resolve, &names, &absent);
+        if has_changed.await? {
             self.state.reload().await;
         }
         // Daran soll der Abgleich nicht scheitern. Dann bleibt der letzte Stand.

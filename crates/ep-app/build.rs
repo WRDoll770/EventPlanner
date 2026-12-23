@@ -20,6 +20,12 @@ fn main() {
             "trust_new_server",
             "load_local",
             "hand_over",
+            "shares",
+            "choose_files",
+            "share",
+            "extend_share",
+            "end_share",
+            "answer_closing",
             "show_notification",
         ]);
         let attributes = tauri_build::Attributes::new().app_manifest(commands);

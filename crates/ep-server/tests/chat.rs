@@ -120,6 +120,49 @@ async fn messages_written_offline_arrive_later() {
     settle(&server, &[(&kim, both), (&alex, both)]).await;
 }
 
+/// Sonst läge die Nachricht für immer ungelesen auf dem Server.
+#[tokio::test]
+async fn messages_to_an_account_deleted_meanwhile_come_back() {
+    let server = Server::start(RIGHTS).await;
+    let mut kim = Device::new(&server, KIM).await;
+    let to_alex = ChatTarget::Person(ALEX);
+    kim.connect(&server.address()).await;
+    say(&kim, 1, to_alex, "noch da").await;
+    settle(&server, &[(&kim, &["noch da"])]).await;
+    kim.disconnect();
+
+    let late = say(&kim, 2, to_alex, "zu spät").await;
+    say(&kim, 3, GALA, "an alle").await;
+    assert!(server.store.delete_account(ALEX).await.unwrap());
+    kim.connect(&server.address()).await;
+    eventually("nur die eine Nachricht ist abgelehnt", async || {
+        let refused = kim.store.refused().await.unwrap();
+        (refused == [(late.clone(), Refusal::RecipientDeleted)]).then_some(())
+    })
+    .await;
+    settle(&server, &[(&kim, &["an alle", "noch da"])]).await;
+
+    // Was früher ankam, lässt sich weiter löschen.
+    delete(&kim, 1).await;
+    settle(&server, &[(&kim, &["an alle"])]).await;
+}
+
+/// Nach dem Entsperren liest Alex, was in der Zwischenzeit ankam.
+#[tokio::test]
+async fn messages_to_blocked_accounts_wait_for_them() {
+    let server = Server::start(RIGHTS).await;
+    let mut kim = Device::new(&server, KIM).await;
+    assert!(server.store.set_blocked(ALEX, true).await.unwrap());
+    kim.connect(&server.address()).await;
+    say(&kim, 1, ChatTarget::Person(ALEX), "bis später").await;
+    settle(&server, &[(&kim, &["bis später"])]).await;
+
+    assert!(server.store.set_blocked(ALEX, false).await.unwrap());
+    let mut alex = Device::new(&server, ALEX).await;
+    alex.connect(&server.address()).await;
+    settle(&server, &[(&alex, &["bis später"])]).await;
+}
+
 #[tokio::test]
 async fn server_refuses_what_the_rules_forbid() {
     let server = Server::start(&[Permission::ReadProjects, Permission::EditProjects]).await;

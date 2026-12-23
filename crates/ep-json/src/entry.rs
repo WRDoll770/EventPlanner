@@ -144,7 +144,7 @@ struct StoredTimestamp {
     device: String,
 }
 
-const REFUSALS: [(Refusal, &str); 24] = [
+const REFUSALS: [(Refusal, &str); 25] = [
     (
         Refusal::MissingPermission(Permission::EditProjects),
         "needs_edit_projects",
@@ -215,6 +215,7 @@ const REFUSALS: [(Refusal, &str); 24] = [
     (Refusal::TooLarge, "too_large"),
     (Refusal::FileNotShared, "file_not_shared"),
     (Refusal::InvalidMessage, "invalid_message"),
+    (Refusal::RecipientDeleted, "recipient_deleted"),
     (Refusal::ForeignMessage, "foreign_message"),
     (Refusal::ContentMissing, "content_missing"),
 ];

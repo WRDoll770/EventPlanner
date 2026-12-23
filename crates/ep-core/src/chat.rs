@@ -254,16 +254,22 @@ pub(crate) fn is_direct_message(
 }
 
 /// Prüft eine Änderung im Chat. `history` enthält alles Bestätigte zu diesem
-/// Objekt. Das Recht zum Schreiben ist schon geprüft.
+/// Objekt. Das Recht zum Schreiben ist schon geprüft. `is_recipient_deleted` sagt,
+/// ob es das Konto nicht mehr gibt, an das eine Direktnachricht geht.
 pub(crate) fn check_chat_change(
     history: &History,
     change: &ChangeContent,
     is_admin: bool,
+    is_recipient_deleted: bool,
 ) -> Result<(), Refusal> {
     let is_new = history.object_changes(change.object).next().is_none();
     if is_new {
-        let message = ChatMessage::from_change(change);
-        return message.map(|_| ()).ok_or(Refusal::InvalidMessage);
+        let message = ChatMessage::from_change(change).ok_or(Refusal::InvalidMessage)?;
+        // Sonst bliebe sie liegen, ohne dass der Verfasser es erfährt.
+        if message.only_for().is_some() && is_recipient_deleted {
+            return Err(Refusal::RecipientDeleted);
+        }
+        return Ok(());
     }
     // Eine Nachricht ändern oder zurückholen geht nicht.
     if change.action != Action::Delete {
