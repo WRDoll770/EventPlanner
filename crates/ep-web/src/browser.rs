@@ -196,3 +196,12 @@ pub fn register_service_worker() {
         let _ = navigator.service_worker().register("sw.js");
     }
 }
+
+/// Setzt den Tastaturfokus an den Anfang der Seite, wenn das Element mit dem
+/// Fokus gleich verschwindet.
+pub fn focus_main() {
+    let main = document().query_selector("main").ok().flatten();
+    if let Some(main) = main.and_then(|main| main.dyn_into::<web_sys::HtmlElement>().ok()) {
+        let _ = main.focus();
+    }
+}

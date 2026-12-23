@@ -28,8 +28,10 @@ use crate::{
 };
 
 mod decision;
+mod unseen_deletion;
 
 pub use decision::{Decision, Decisions, Rejected};
+pub use unseen_deletion::UnseenDeletion;
 
 /// Wird auch gefragt, wenn sich nur Personen mit dem Recht widersprechen?
 ///

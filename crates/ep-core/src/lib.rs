@@ -43,7 +43,7 @@ pub use checklist::{
 };
 pub use conflict::{
     Answer, Choice, Conflict, ConflictView, Contender, Decision, Decisions, NotInConflict,
-    Rejected, ResolvedField, ResolvedObject, Scope,
+    Rejected, ResolvedField, ResolvedObject, Scope, UnseenDeletion,
 };
 pub use date::Date;
 pub use deleted::{DeletedContent, DeletedObject};

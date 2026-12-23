@@ -19,6 +19,7 @@ mod conflict_page;
 mod copy_row;
 mod delete_dialog;
 mod deleted_list;
+mod deleted_meanwhile;
 mod desktop;
 mod dialog;
 mod dmx;

@@ -424,6 +424,10 @@ a.badge { min-height: 44px; padding: 10px 12px; }
 .refused h2 { color: var(--hot); }
 .refused > .button { margin-top: 12px; }
 
+/* Etwas, das die Person geändert hat, ist inzwischen gelöscht */
+.deleted-meanwhile { border: 1px solid var(--main); border-radius: 10px; padding: 12px 16px; margin-bottom: 20px; }
+.deleted-meanwhile > .button { margin-top: 12px; }
+
 /* Gelöschtes: Auf dem Handy steht der Knopf unter dem Text. */
 @media (max-width: 600px) {
   .row.deleted { flex-wrap: wrap; }
