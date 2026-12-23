@@ -9,6 +9,7 @@ pub mod drive;
 pub mod files;
 pub mod local_address;
 pub mod login_service;
+pub mod shares;
 pub mod temp_server;
 
 use std::collections::BTreeMap;

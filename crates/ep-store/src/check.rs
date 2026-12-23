@@ -11,6 +11,7 @@ use crate::{
     chat_state::read_state,
     encoding::{read_change, read_decision},
     file_links::read_link,
+    refusals,
     sync::read_key,
     uploaded_contents::read_upload,
 };
@@ -143,6 +144,13 @@ impl Store {
             .await?;
         for row in &uploads {
             read_upload(row)?;
+        }
+
+        let refusals = sqlx::query("SELECT * FROM refusals")
+            .fetch_all(&self.pool)
+            .await?;
+        for row in &refusals {
+            refusals::read_row(row)?;
         }
 
         for row in &sqlx::query("SELECT state FROM chat_mutes")

@@ -117,6 +117,11 @@ const DAMAGE: &[(&str, &str, &str)] = &[
         "Spalte hash",
     ),
     (
+        "refusals",
+        "UPDATE refusals SET reason = 99",
+        "Spalte reason",
+    ),
+    (
         "chat_mutes",
         "UPDATE chat_mutes SET state = 'laut'",
         "Spalte state",
@@ -306,6 +311,8 @@ async fn healthy(path: &Path) {
         size: 1,
     };
     store.remember_upload(ALEX, content, NOW).await.unwrap();
+    let refusal = ([1; 32], ep_core::Refusal::Outdated);
+    store.remember_refusals(&[refusal]).await.unwrap();
     let mut chats = ChatState {
         read: ReadMarks::new(NOW),
         muted: Mutes::default(),

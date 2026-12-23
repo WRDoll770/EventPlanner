@@ -20,6 +20,7 @@ mod files;
 mod interim;
 mod local_address;
 mod oidc_settings;
+mod refusals;
 mod schema;
 mod server_copy;
 mod server_list;

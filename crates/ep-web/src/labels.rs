@@ -1,8 +1,9 @@
 //! Übersetzt Einträge aus dem Verlauf in Text für die Oberfläche.
 
 use ep_core::{
-    Action, ChatMessage, ChecklistField, Date, Field, History, Id, ObjectRef, PackingField,
-    Project, ProjectField, StockField, StockItem, UnitField, Value, WallTime, WikiField, WikiPage,
+    Action, ChatMessage, ChecklistField, Date, Field, FileContent, FileField, FileNode, History,
+    Id, ObjectRef, PackingField, Project, ProjectField, StockField, StockItem, UnitField, Value,
+    WallTime, WikiField, WikiPage,
 };
 use ep_planner::Part;
 use ep_web_store::Account;
@@ -33,6 +34,10 @@ pub fn object_name(current: &History, object: ObjectRef) -> String {
             .map(|value| excerpt(message_text(&value))),
         Kind::Task => named(object, ChecklistField::TaskTitle.to_field()),
         Kind::Confirmation => Some("Bestätigter Punkt".to_owned()),
+        Kind::File => named(object, FileField::Name.of_file()),
+        Kind::Folder => FileField::Name
+            .of_folder()
+            .and_then(|field| named(object, field)),
         Kind::Plan(part) => part.name(current, object),
         Kind::Other => None,
     }
@@ -51,6 +56,8 @@ pub fn object_kind(current: &History, object: ObjectRef) -> String {
         Kind::Message => "Nachricht im Chat".to_owned(),
         Kind::Task => format!("Aufgabe in {}", project()),
         Kind::Confirmation => format!("Checkliste von {}", project()),
+        Kind::File => format!("Datei in {}", project()),
+        Kind::Folder => format!("Ordner in {}", project()),
         Kind::Plan(part) => format!("{} in {}", part.label(), project()),
         Kind::Other => format!("Eintrag in {}", project()),
     }
@@ -64,6 +71,8 @@ pub fn object_title(current: &History, object: ObjectRef) -> String {
         Kind::WikiPage => format!("Wiki-Seite {name}"),
         Kind::Message => format!("Nachricht {name}"),
         Kind::Task => format!("Aufgabe {name}"),
+        Kind::File => format!("Datei {name}"),
+        Kind::Folder => format!("Ordner {name}"),
         Kind::Plan(part) => format!("{} {name}", part.label()),
         Kind::Project
         | Kind::Stock
@@ -84,6 +93,8 @@ enum Kind {
     Message,
     Task,
     Confirmation,
+    File,
+    Folder,
     Plan(Part),
     Other,
 }
@@ -117,6 +128,13 @@ impl Kind {
             Self::Task
         } else if has(ChecklistField::Confirmed.to_field()) {
             Self::Confirmation
+        } else if FileField::ALL.iter().any(|field| has(field.of_file())) {
+            Self::File
+        } else if FileField::ALL
+            .iter()
+            .any(|field| field.of_folder().is_some_and(&has))
+        {
+            Self::Folder
         } else {
             Part::of(current, object).map_or(Self::Other, Self::Plan)
         }
@@ -191,6 +209,18 @@ pub fn field_label(field: &Field) -> String {
         };
         (known.to_field(), label)
     });
+    let files = FileField::ALL.map(|known| {
+        let label = match known {
+            FileField::Name => "Name",
+            FileField::Folder => "Liegt in",
+            FileField::Content => "Inhalt",
+        };
+        (known, label)
+    });
+    let folders = files
+        .into_iter()
+        .filter_map(|(known, label)| Some((known.of_folder()?, label)));
+    let files = files.map(|(known, label)| (known.of_file(), label));
     let mut labels = project
         .into_iter()
         .chain(stock)
@@ -199,7 +229,9 @@ pub fn field_label(field: &Field) -> String {
         .chain(packing)
         .chain(wiki)
         .chain([(ChatMessage::field(), "Nachricht")])
-        .chain(checklist);
+        .chain(checklist)
+        .chain(files)
+        .chain(folders);
     labels
         .find(|(known, _)| known == field)
         .map(|(_, label)| label.to_owned())
@@ -213,7 +245,11 @@ pub fn value_text(current: &History, object: ObjectRef, field: &Field, value: &V
     if let Some(text) = planned {
         return text;
     }
+    let is_folder = *field == FileField::Folder.of_file()
+        || Some(field) == FileField::Folder.of_folder().as_ref();
     match value {
+        Value::Empty if is_folder => "Oberste Ebene".to_owned(),
+        Value::Id(id) if is_folder => object_name(current, FileNode::object(object.project, *id)),
         Value::Empty => "Leer".to_owned(),
         Value::Bool(true) => "Ja".to_owned(),
         Value::Bool(false) => "Nein".to_owned(),
@@ -222,6 +258,9 @@ pub fn value_text(current: &History, object: ObjectRef, field: &Field, value: &V
             let known = if *field == ChatMessage::field() {
                 // Ungekürzt, sonst käme niemand mehr an eine abgelehnte Nachricht.
                 Some(message_text(value).to_owned())
+            } else if *field == FileField::Content.of_file() {
+                FileContent::read(value)
+                    .map(|content| format!("Fassung mit {}", format::file_size(content.size)))
             } else if *field == ProjectField::Period.to_field() {
                 Project::read_period(value).map(format::period)
             } else if *field == UnitField::InspectionDate.to_field() {
@@ -259,10 +298,20 @@ pub fn time_text(time: WallTime) -> String {
     local_time(time).unwrap_or_else(|| "Zeit unbekannt".to_owned())
 }
 
+/// Alle, denen man etwas schicken oder freigeben kann, nach Namen geordnet. Wer
+/// gesperrt oder gelöscht ist, fehlt.
+pub fn present_people(account: &Account) -> Vec<(Id, String)> {
+    let present = (account.names.iter()).filter(|(id, _)| !account.absent.contains_key(id));
+    let mut people: Vec<_> = present.map(|(id, name)| (*id, name.clone())).collect();
+    people.sort_by_cached_key(|(id, name)| (name.to_lowercase(), *id));
+    people
+}
+
 #[cfg(test)]
 mod tests {
-    use ep_core::{Change, ChatTarget, PackingEntry};
+    use ep_core::{Change, ChatTarget, FileName, PackingEntry};
     use ep_planner::field::{CIRCUIT_CABLE_PREFIX, FEED_FUSE, FEED_MILLIAMPS, FEED_NAME};
+    use ep_web_store::Absence;
 
     use super::*;
 
@@ -325,7 +374,32 @@ mod tests {
             project: GALA,
             object: Id::from_u128(5),
         };
-        let current = history(base.into_iter().chain(plan));
+        let [folder, file] = [30, 31].map(|id| FileNode::object(GALA, Id::from_u128(id)));
+        let named = |name| FileName::new(name).unwrap();
+        let content = FileContent {
+            hash: [1; 32],
+            size: 1_300_000,
+        };
+        let files = [
+            (folder, FileNode::create_folder(&named("Licht"), None)),
+            (
+                file,
+                FileNode::create_file(&named("Plan.pdf"), None, content),
+            ),
+        ];
+        let files = files
+            .into_iter()
+            .flat_map(|(object, actions)| actions.into_iter().map(move |action| (object, action)));
+        let current = history(base.into_iter().chain(plan).chain(files));
+        let of_file = FileField::Content.of_file();
+        let shown = match &current.object_state(file).unwrap().fields[&of_file]
+            .current
+            .action
+        {
+            Action::Set { value, .. } => value_text(&current, file, &of_file, value),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(shown, "Fassung mit 1,3 MB");
         let point = "Bestätigter Punkt";
         for (object, name, kind, title) in [
             (project, "Gala", "Projekt", "Gala"),
@@ -341,6 +415,8 @@ mod tests {
             ),
             (confirmed, point, "Checkliste von Gala", point),
             (feed, "Bühne", "Zuleitung in Gala", "Zuleitung Bühne"),
+            (folder, "Licht", "Ordner in Gala", "Ordner Licht"),
+            (file, "Plan.pdf", "Datei in Gala", "Datei Plan.pdf"),
             (other, "Ohne Namen", "Eintrag in Gala", "Ohne Namen"),
         ] {
             assert_eq!(object_name(&current, object), name);
@@ -357,6 +433,8 @@ mod tests {
             .chain(PackingField::ALL.map(PackingField::to_field))
             .chain(WikiField::ALL.map(WikiField::to_field))
             .chain(ChecklistField::ALL.map(ChecklistField::to_field))
+            .chain(FileField::ALL.map(FileField::of_file))
+            .chain(FileField::ALL.into_iter().filter_map(FileField::of_folder))
             .chain([Field::new(UNIT_MATERIAL)]);
         let planned = ep_planner::field::ALL.iter().copied().map(Field::new);
         let cable = Field::new(format!("{CIRCUIT_CABLE_PREFIX}L1/2"));
@@ -386,6 +464,17 @@ mod tests {
         let fuse = Field::new(FEED_FUSE);
         let amps = Value::Integer(32_000);
         assert_eq!(value_text(&none, object, &fuse, &amps), "32 A");
+        let folder = FileNode::object(GALA, Id::from_u128(20));
+        let create = FileNode::create_folder(&FileName::new("Licht").unwrap(), None);
+        let files = history(create.into_iter().map(|action| (folder, action)));
+        for field in [
+            FileField::Folder.of_file(),
+            FileField::Folder.of_folder().unwrap(),
+        ] {
+            let shown = |value| value_text(&files, folder, &field, &value);
+            assert_eq!(shown(Value::Empty), "Oberste Ebene");
+            assert_eq!(shown(Value::Id(folder.object)), "Licht");
+        }
         assert_eq!(field_label(&period), "Dauer");
         assert_eq!(field_label(&WikiField::Text.to_field()), "Text");
         assert_eq!(field_label(&Field::new("neu.feld")), "neu.feld");
@@ -416,5 +505,22 @@ mod tests {
         assert_eq!(name(1), "Du");
         assert_eq!(name(2), "Kim");
         assert_eq!(name(0xabcd), "Unbekannte Person abcd");
+    }
+
+    #[test]
+    fn blocked_and_deleted_people_are_not_offered() {
+        let [zoe, alex, kim, jo] = [1, 2, 3, 4].map(Id::from_u128);
+        let account = Account {
+            names: [(zoe, "Zoe"), (alex, "alex"), (kim, "Kim"), (jo, "Jo")]
+                .map(|(id, name)| (id, name.to_owned()))
+                .into(),
+            absent: [(kim, Absence::Blocked), (jo, Absence::Deleted)].into(),
+            ..Account::default()
+        };
+        let offered = present_people(&account);
+        assert_eq!(
+            offered,
+            [(alex, "alex".to_owned()), (zoe, "Zoe".to_owned())]
+        );
     }
 }
