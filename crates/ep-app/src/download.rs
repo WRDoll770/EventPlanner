@@ -18,31 +18,65 @@ const LONGEST_NAME: usize = 240;
 /// Speichert den Inhalt unter `name` oder, wenn es ihn schon gibt, mit einer Nummer.
 /// Bricht das Laden ab, bleibt nichts Halbes liegen.
 pub async fn save(mut response: Response, folder: &Path, name: &str) -> Result<String, AppError> {
-    fs::create_dir_all(folder)
-        .await
-        .map_err(AppError::Download)?;
-    let (mut file, name) = create(folder, &safe_name(name))
-        .await
-        .map_err(AppError::Download)?;
+    let mut target = Target::create(folder, name).await?;
     let result = async {
         while let Some(part) = response.chunk().await.map_err(AppError::Http)? {
-            file.write_all(&part).await.map_err(AppError::Download)?;
+            target.write(&part).await?;
         }
-        file.sync_all().await.map_err(AppError::Download)
+        Ok(())
     }
     .await;
-    drop(file);
-    if let Err(error) = result {
-        let _ = fs::remove_file(folder.join(&name)).await;
-        return Err(error);
+    target.finish(result).await
+}
+
+/// Wie [`save`], für einen Inhalt, der schon da ist.
+pub async fn save_bytes(content: &[u8], folder: &Path, name: &str) -> Result<String, AppError> {
+    let mut target = Target::create(folder, name).await?;
+    let result = target.write(content).await;
+    target.finish(result).await
+}
+
+/// Eine neue Datei, die gerade geschrieben wird.
+struct Target<'a> {
+    file: File,
+    folder: &'a Path,
+    name: String,
+}
+
+impl<'a> Target<'a> {
+    async fn create(folder: &'a Path, name: &str) -> Result<Self, AppError> {
+        fs::create_dir_all(folder)
+            .await
+            .map_err(AppError::Download)?;
+        let (file, name) = create(folder, &safe_name(name))
+            .await
+            .map_err(AppError::Download)?;
+        Ok(Self { file, folder, name })
     }
-    if cfg!(windows) {
-        // So wie ein Browser: Windows warnt dann, bevor es ein Programm startet. Auf
-        // einem Laufwerk, das den Vermerk nicht kennt, fehlt er.
-        let mark = folder.join(format!("{name}:Zone.Identifier"));
-        let _ = fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n").await;
+
+    async fn write(&mut self, part: &[u8]) -> Result<(), AppError> {
+        self.file.write_all(part).await.map_err(AppError::Download)
     }
-    Ok(name)
+
+    /// `result` sagt, ob alles geschrieben ist. Liefert den Namen der Datei.
+    async fn finish(self, mut result: Result<(), AppError>) -> Result<String, AppError> {
+        let Self { file, folder, name } = self;
+        if result.is_ok() {
+            result = file.sync_all().await.map_err(AppError::Download);
+        }
+        drop(file);
+        if let Err(error) = result {
+            let _ = fs::remove_file(folder.join(&name)).await;
+            return Err(error);
+        }
+        if cfg!(windows) {
+            // So wie ein Browser: Windows warnt dann, bevor es ein Programm startet. Auf
+            // einem Laufwerk, das den Vermerk nicht kennt, fehlt er.
+            let mark = folder.join(format!("{name}:Zone.Identifier"));
+            let _ = fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n").await;
+        }
+        Ok(name)
+    }
 }
 
 /// Legt die erste freie Datei an, ohne je eine vorhandene zu öffnen.
@@ -146,6 +180,20 @@ mod tests {
         assert!(long.len() <= LONGEST_NAME && long.ends_with("ä.pdf"));
         // Auch eine riesige Endung ergibt einen Namen.
         assert!(!safe_name(&format!("a.{}", "b".repeat(300))).is_empty());
+    }
+
+    #[tokio::test]
+    async fn bytes_are_saved_and_nothing_is_left_after_a_failure() {
+        let folder = tempfile::tempdir().unwrap();
+        let name = save_bytes(b"abc", folder.path(), "a/b.txt").await.unwrap();
+        assert_eq!(name, "a_b.txt");
+        assert_eq!(std::fs::read(folder.path().join(name)).unwrap(), b"abc");
+
+        let mut target = Target::create(folder.path(), "c.txt").await.unwrap();
+        target.write(b"Anfang").await.unwrap();
+        let failed = target.finish(Err(AppError::InvalidRequest)).await;
+        failed.unwrap_err();
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
     }
 
     #[tokio::test]

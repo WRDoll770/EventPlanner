@@ -17,6 +17,7 @@
     "allow-save-attachment",
     "allow-file-content",
     "allow-save-file",
+    "allow-save-bytes",
     "allow-sign-in-with-browser",
     "allow-cancel-browser-login",
     "allow-trust-new-server",

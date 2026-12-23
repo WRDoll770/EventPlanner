@@ -308,6 +308,10 @@ progress { width: 100%; height: 10px; accent-color: var(--main); }
 .gate .brand { padding: 0; color: var(--main); }
 .gate .theme { padding: 0; color: var(--soft); }
 .gate .theme select { color: var(--ink); background-color: var(--field); border-color: var(--field-line); }
+.steps { display: grid; gap: 8px; margin: 0; padding-left: 24px; }
+.steps a { color: inherit; display: inline-flex; align-items: center; min-height: 44px; }
+.check-number { font-size: 40px; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: .06em; text-align: center; }
+.join-request { display: grid; gap: 14px; padding: 20px; border: 2px solid var(--main); border-radius: 14px; }
 .account { display: flex; align-items: center; gap: 8px; padding: 0 12px; font-size: 14px; }
 .account a { flex: 1; overflow-wrap: anywhere; min-height: 44px; display: flex; align-items: center; text-decoration: underline; text-underline-offset: 3px; }
 .account button { min-height: 44px; padding: 0 12px; border: 1px solid #ffffff80; border-radius: 8px; background: none; cursor: pointer; }
@@ -432,6 +436,13 @@ a.badge { min-height: 44px; padding: 10px 12px; }
 .keep-all { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-bottom: 20px; }
 .keep-all p { flex: 1 1 280px; overflow-wrap: anywhere; }
 .compared { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; justify-items: start; }
+.archive { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; justify-items: start; }
+.archive[hidden] { display: none; }
+.archive .rows { width: 100%; }
+.archive .row { width: 100%; }
+.archive h3 { overflow-wrap: anywhere; }
+button.row { border: 0; border-bottom: 1px solid var(--line); background: none; font: inherit; text-align: left; cursor: pointer; }
+button.row:hover { background: var(--panel); }
 .version-pickers { display: flex; flex-wrap: wrap; gap: 14px; }
 .diff-sides { width: 100%; display: grid; grid-template-columns: 1fr 1fr; color: var(--soft); font-size: 14px; }
 .diff { width: 100%; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; font-size: 14px; }

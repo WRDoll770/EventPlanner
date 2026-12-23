@@ -115,6 +115,8 @@ Jede Datei und jeder Ordner ist ein eigenes Objekt im Verlauf. Der Inhalt ist ei
 
 **Seite zum Entscheiden:** Unter „Konflikte“ öffnet „Fassungen vergleichen“ alle Fassungen nebeneinander, mit Person, Zeitpunkt, Größe und Herunterladen. Texte zeigt sie mit markierten Unterschieden. Schließen ändert nichts. Der Inhalt kommt immer vom Server. Ohne Verbindung zeigt die Seite die Angaben und sagt, warum der Vergleich fehlt. Entscheiden geht auch dann. Dateien, die die App selbst anzeigt, vergleicht jeder, der sie lesen darf. Bei allen anderen braucht es dafür wie zum Herunterladen das Recht „Dateien herunterladen“. „Beide behalten“ legt eine neue Datei an und braucht deshalb „Dateien schreiben“. Fehlt eines davon, nennt die Seite es.
 
+**Archive** vergleicht die Seite Eintrag für Eintrag. Gleiche Einträge sind ausgeblendet, jeder andere lässt sich öffnen, vergleichen und einzeln herunterladen. Gewählt wird immer das ganze Archiv. Entpackt wird in kleinen Stücken mit Pausen dazwischen, damit die Seite bedienbar bleibt. Schließt man sie, hört die Arbeit auf und alles Entpackte ist weg. Archive über 100 MB lassen sich nur herunterladen, ab zusammen 20 MB fragt die Seite vor dem Laden.
+
 **Audio und Video** spielt der Browser selbst ab, mit gemeinsamem Start und Sprung an dieselbe Stelle. Formate, die er nicht kennt, zeigen nur die Angaben zur Datei und das Herunterladen. Umgewandelt wird nichts.
 
 **Fremder Inhalt:**
