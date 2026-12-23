@@ -488,6 +488,40 @@ async fn both_sides_have_the_same_state_after_the_separation() {
     assert!(field.conflict.is_some());
 }
 
+/// Server 2 nahm etwas an, das Server 1 danach ablehnt.
+#[tokio::test]
+async fn refused_provisional_changes_disappear_on_other_devices() {
+    let pair = Pair::new().await;
+    let mut author = pair.device().await;
+    let mut other = pair.device().await;
+    other.person = KIM;
+    for device in [&mut author, &mut other] {
+        device.connect(&pair.second.address()).await;
+    }
+    author.write(case(1), "title", "vorher").await;
+    converge(&pair.first, &[&author, &other]).await;
+    pair.same().await;
+
+    pair.cut();
+    pair.stands_in().await;
+    author.write(case(1), "title", "vorläufig").await;
+    sees(&other, 1, "vorläufig").await;
+    // Davon weiß Server 2 noch nichts.
+    pair.first.allow(&[]).await;
+    pair.reconnect();
+
+    let state = converge(&pair.first, &[&author, &other]).await;
+    assert_eq!(title(&state, case(1)), "vorher");
+    assert_eq!(author.store.refused().await.unwrap().len(), 1);
+    pair.is_handed_back().await;
+    pair.same().await;
+    let second = pair.second.store.snapshot().await.unwrap();
+    assert_eq!(second, state);
+    // Wird Server 2 später Server 1, weiß er auch davon.
+    let copied = pair.second.store.last_refusal().await.unwrap();
+    assert_eq!(copied, 1);
+}
+
 /// Server 2 fällt mitten im Einspringen auch noch aus.
 #[tokio::test]
 async fn standing_in_survives_a_restart_of_the_second_server() {

@@ -73,7 +73,7 @@ PC und Geräte arbeiten dabei mit demselben Speicher wie beim Abgleich mit dem H
 4. Der PC prüft Unterschrift, Gerät, Konto, Recht und Projekt. Er speichert die Änderung dauerhaft und antwortet erst danach mit `saved`.
 5. Der PC gibt alles an die anderen Geräte weiter, auch seine eigenen Änderungen.
 
-**Nichts davon ist endgültig.** Eigene Änderungen bleiben auf jedem Gerät im Postausgang, auch nach `saved` und auch, wenn der PC sie ablehnt. Ist der Hauptserver zurück, schickt sie ihm jedes Gerät selbst, und er entscheidet. Fällt der PC aus, geht deshalb nichts verloren. Was von anderen kommt, gilt als unbestätigt, bis der Hauptserver es bestätigt.
+**Nichts davon ist endgültig.** Eigene Änderungen bleiben auf jedem Gerät im Postausgang, auch nach `saved` und auch, wenn der PC sie ablehnt. Ist der Hauptserver zurück, schickt sie ihm jedes Gerät selbst, und er entscheidet. Fällt der PC aus, geht deshalb nichts verloren. Was von anderen kommt, gilt als unbestätigt, bis der Hauptserver es bestätigt. Lehnt er es ab, [verschwindet es](ABGLEICH.md#ablehnungen) auf allen Geräten außer dem des Verfassers.
 
 Nur das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn festgelegt hat. Anderes bleibt auf dem Gerät, bis der Hauptserver zurück ist:
 
@@ -150,7 +150,6 @@ Der PC benutzt dafür Port 8480. Ist er belegt, nimmt er einen freien, und die A
 - Wer im lokalen Netz mitliest, sieht auch, was ein Browser sieht, und könnte mit dessen Cookie selbst lesen. Ändern kann er nichts. In einem fremden Netz lässt man besser niemanden im Browser herein.
 - Die Firewall des PCs muss Verbindungen auf Port 8480 zulassen. Windows und macOS fragen beim ersten Mal danach.
 - Die Geräte vertrauen dem PC, dass er fremde Änderungen geprüft hat. Ein manipulierter PC könnte ihnen falsche zeigen, bis der Hauptserver zurück ist. Zum Hauptserver kommen sie nicht, denn dorthin schickt jedes Gerät nur Eigenes.
-- Lehnt der Hauptserver eine Änderung später ab, erfährt das nur ihr Gerät. Bei den anderen bleibt sie als unbestätigt stehen (#302).
 - Ein ausgestellter Ausweis lässt sich nicht zurückrufen. Sperrt ein Admin ein Konto oder nimmt ein Recht weg, erfährt ein Gerät ohne Verbindung davon nichts, höchstens 14 Tage lang. Der lokale Admin kann es am temporären Server trotzdem ablehnen, und endgültig prüft der Hauptserver jede Änderung selbst.
 - Ein Gerät kann auch einen älteren Ausweis zeigen, solange er noch gilt. Der PC merkt das nicht.
 - Gerät und PC müssen demselben Hauptserver vertrauen. Hat nur eines von beiden schon einen Wechsel des Hauptservers mitbekommen, erkennt der PC den Ausweis nicht an, bis auch das andere wieder verbunden war.

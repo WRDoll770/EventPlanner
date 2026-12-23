@@ -11,7 +11,7 @@ use std::{error::Error, fmt};
 use ep_core::{Id, Place, Refusal, Signature, SignedServerList, Term, WallTime};
 use serde::{Deserialize, Serialize};
 
-use crate::{PublicKey, Receipt, RefusalReceipt, SignedEntry, Standing, Withheld};
+use crate::{EntryDigest, PublicKey, Receipt, RefusalReceipt, SignedEntry, Standing, Withheld};
 
 /// Diese Versionen versteht das Programm, die neueste zuletzt.
 ///
@@ -27,6 +27,8 @@ pub mod limits {
     pub const BATCH: usize = 1024 * 1024;
     /// Eine ganze Nachricht. Darin haben `BATCH` und ein letzter Eintrag Platz.
     pub const MESSAGE: usize = 4 * 1024 * 1024;
+    /// So viele Fragen nach fremden Änderungen dürfen auf einer Verbindung offen sein.
+    pub const ASKED: usize = 100_000;
 }
 
 /// Wählt die neueste Version, die beide verstehen.
@@ -112,6 +114,12 @@ pub enum ClientMessage {
     /// eines Backups fehlen, auch von anderen Geräten. Nur an Server schicken,
     /// die in [`ServerMessage::Ready`] einen [`DataState`] nennen.
     Return(Vec<Receipt>),
+    /// Hat der Server diese Änderungen anderer Geräte abgelehnt? Er antwortet mit
+    /// [`ServerMessage::Refused`], auch später noch, solange die Verbindung hält.
+    /// Zu allem anderen schweigt er. Nur an Server schicken, die in
+    /// [`ServerMessage::Ready`] `remembers_refusals` nennen. Höchstens
+    /// [`limits::ASKED`] Fragen dürfen auf einer Verbindung offen sein.
+    AskRefused(Vec<EntryDigest>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,6 +139,9 @@ pub enum ServerMessage {
         /// Alle Serverlisten, die älteste zuerst. Leer, solange es nur einen
         /// Hauptserver gibt, und bei Geräten ohne `understands_lists`.
         lists: Vec<SignedServerList>,
+        /// Beantwortet der Server [`ClientMessage::AskRefused`]? Fehlt bei älteren
+        /// Servern und bei einem, der nur einspringt.
+        remembers_refusals: bool,
     },
     /// Bestätigte Einträge aller Geräte in der Reihenfolge des Hauptservers.
     Confirmed(Vec<Receipt>),

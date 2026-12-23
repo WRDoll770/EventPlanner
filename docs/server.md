@@ -162,7 +162,7 @@ Diese Kennung gehört bei den anderen Anfragen in `account`. Es gibt sieben Rech
 
 ## Dateien hoch- und herunterladen
 
-Der Chat nutzt das schon, Seiten für die Dateien eines Projekts kommen mit #237. Jede Datei geht in Teilen zum Server, jeder Teil höchstens 8 MiB groß. So passt jede Anfrage auch durch Dienste wie Cloudflare, die nur 100 MB auf einmal erlauben.
+Der Chat und die Seite „Dateien“ in jedem Projekt nutzen das. Jede Datei geht in Teilen zum Server, jeder Teil höchstens 8 MiB groß. So passt jede Anfrage auch durch Dienste wie Cloudflare, die nur 100 MB auf einmal erlauben.
 
 **Hochladen:**
 
@@ -207,7 +207,7 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 
 ## Links nach außen
 
-Ein Link öffnet genau eine Datei oder einen Ordner, auch für Leute ohne Konto. Seiten zum Verwalten kommen mit #238, die Schnittstelle dahinter gibt es schon.
+Ein Link öffnet genau eine Datei oder einen Ordner, auch für Leute ohne Konto. Auf der Website und in der App verwaltest du Links und Freigaben im Projekt unter „Dateien“ mit dem Knopf „Zugriff“.
 
 | Art | Angabe beim Anlegen | Wer kommt hinein? |
 | --- | --- | --- |

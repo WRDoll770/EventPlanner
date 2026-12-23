@@ -153,6 +153,7 @@ fn all_other_messages_survive_the_transfer() {
             last,
         }));
     }
+    client_round_trip(&ClientMessage::AskRefused(vec![EntryDigest([8; 32])]));
     server_round_trip(&ServerMessage::Welcome(Welcome {
         version: 1,
         server: key.public(),
@@ -172,6 +173,7 @@ fn all_other_messages_survive_the_transfer() {
             resumed: true,
             data_state,
             lists: data_state.map(|_| server_lists()).unwrap_or_default(),
+            remembers_refusals: data_state.is_some(),
         });
     }
     server_round_trip(&ServerMessage::Refused(vec![RefusalReceipt {
@@ -264,6 +266,7 @@ fn unknown_details_are_ignored_but_wrong_ones_are_not() {
         resumed: true,
         data_state: None,
         lists: Vec::new(),
+        remembers_refusals: false,
     };
     assert_eq!(read, expected);
     // Ohne Kennung sieht die Nachricht aus wie früher.
