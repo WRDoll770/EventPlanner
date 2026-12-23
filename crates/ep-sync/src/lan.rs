@@ -118,6 +118,11 @@ pub enum BridgeOrder {
         #[serde(with = "id_text")]
         device: Id,
     },
+    /// Leitet gerade ein anderes Gerät auch kleine Dateien weiter? Erst ab Version 4.
+    SmallFiles(bool),
+    /// Wie [`Self::Open`], für kleine Dateien. Sie warten, solange der Abgleich etwas zu
+    /// sagen hat. Erst ab Version 4.
+    OpenForFiles { tunnel: TunnelId, server: String },
 }
 
 /// Was der temporäre Server schickt.
@@ -359,6 +364,19 @@ mod tests {
                 }),
                 format!(
                     r#"{{"type":"bridge","order":{{"open_to_share":{{"tunnel":"{id}","server":"https://planer.example.com","device":"{id}"}}}}}}"#
+                ),
+            ),
+            (
+                PcMessage::Bridge(BridgeOrder::SmallFiles(true)),
+                r#"{"type":"bridge","order":{"small_files":true}}"#.to_owned(),
+            ),
+            (
+                PcMessage::Bridge(BridgeOrder::OpenForFiles {
+                    tunnel: TunnelId::new(Id::from_u128(10)),
+                    server: "https://planer.example.com".to_owned(),
+                }),
+                format!(
+                    r#"{{"type":"bridge","order":{{"open_for_files":{{"tunnel":"{id}","server":"https://planer.example.com"}}}}}}"#
                 ),
             ),
             (PcMessage::Ping, r#"{"type":"ping"}"#.to_owned()),

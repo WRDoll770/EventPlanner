@@ -83,13 +83,23 @@ impl Traffic {
     }
 
     /// Reicht Tempshares unverändert weiter, bis eine der beiden Leitungen endet. Was zum
-    /// Hauptserver geht, macht dem Abgleich Platz.
-    pub async fn splice_files(&self, device: impl Line, server: impl Line) {
+    /// Hauptserver geht, macht dem Abgleich Platz. Zurück kommen nur kurze Fragen.
+    pub async fn splice_shares(&self, device: impl Line, server: impl Line) {
+        self.splice_files(device, server, false).await;
+    }
+
+    /// Ebenso für Dateien aus Projekten, Chat und GDTF-Ablage. Hier machen auch die Platz, die vom
+    /// Hauptserver kommen.
+    pub async fn splice_small_files(&self, device: impl Line, server: impl Line) {
+        self.splice_files(device, server, true).await;
+    }
+
+    async fn splice_files(&self, device: impl Line, server: impl Line, both_give_way: bool) {
         let (mut from_device, mut to_device) = split(device);
         let (mut from_server, mut to_server) = split(server);
         tokio::select! {
             () = self.pass(&mut from_device, &mut to_server, true) => {}
-            () = self.pass(&mut from_server, &mut to_device, false) => {}
+            () = self.pass(&mut from_server, &mut to_device, both_give_way) => {}
         }
         let _ = timeout(CLOSING_TIMEOUT, async {
             let _ = to_server.shutdown().await;
@@ -113,7 +123,9 @@ impl Traffic {
             if gives_way {
                 self.wait_for_turn().await;
             }
-            if to.write_all(&buffer[..count]).await.is_err() {
+            // Erst `flush` schickt auch den Rest, den eine verschlüsselte Leitung behält,
+            // wenn das Netz gerade nicht alles nimmt.
+            if to.write_all(&buffer[..count]).await.is_err() || to.flush().await.is_err() {
                 return;
             }
             self.file_bytes.fetch_add(count as u64, Ordering::Relaxed);
@@ -172,7 +184,7 @@ mod tests {
     use std::sync::Arc;
 
     use ep_sync::client::splice;
-    use tokio::io::{DuplexStream, duplex};
+    use tokio::io::{BufStream, DuplexStream, duplex};
 
     use super::*;
 
@@ -185,7 +197,14 @@ mod tests {
     fn files(traffic: &Arc<Traffic>) -> Ends {
         let ((device, near), (far, server)) = (duplex(PIECE), duplex(PIECE));
         let traffic = Arc::clone(traffic);
-        tokio::spawn(async move { traffic.splice_files(near, far).await });
+        tokio::spawn(async move { traffic.splice_shares(near, far).await });
+        Ends { device, server }
+    }
+
+    fn small_files(traffic: &Arc<Traffic>) -> Ends {
+        let ((device, near), (far, server)) = (duplex(PIECE), duplex(PIECE));
+        let traffic = Arc::clone(traffic);
+        tokio::spawn(async move { traffic.splice_small_files(near, far).await });
         Ends { device, server }
     }
 
@@ -232,6 +251,41 @@ mod tests {
         assert_eq!(traffic.file_bytes(), 4 * 4);
         traffic.forget_file_bytes();
         assert_eq!(traffic.file_bytes(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn small_files_give_way_in_both_directions() {
+        let traffic = Arc::new(Traffic::default());
+        let (mut files, mut sync) = (small_files(&traffic), sync(&traffic));
+        for to_server in [true, false] {
+            pass(&mut sync.device, &mut sync.server, b"neu").await;
+            let start = Instant::now();
+            if to_server {
+                pass(&mut files.device, &mut files.server, b"Foto").await;
+            } else {
+                pass(&mut files.server, &mut files.device, b"Plan").await;
+            }
+            assert!(start.elapsed() >= QUIET);
+            assert!(start.elapsed() < 2 * QUIET);
+        }
+        assert_eq!(traffic.file_bytes(), 2 * 4);
+    }
+
+    /// Eine verschlüsselte Leitung behält einen Rest für sich, wenn das Netz gerade nicht
+    /// alles nimmt.
+    #[tokio::test(start_paused = true)]
+    async fn nothing_stays_behind_in_a_line_that_collects_bytes() {
+        let traffic = Traffic::default();
+        let ((mut device, near), (far, mut server)) = (duplex(PIECE), duplex(PIECE));
+        let (near, far) = (BufStream::new(near), BufStream::new(far));
+        let both = async {
+            pass(&mut server, &mut device, b"das Ende vom Plan").await;
+            pass(&mut device, &mut server, b"das Ende vom Foto").await;
+        };
+        tokio::select! {
+            () = traffic.splice_small_files(near, far) => panic!("zu früh beendet"),
+            done = timeout(LONGEST_WAIT, both) => done.unwrap(),
+        }
     }
 
     #[tokio::test(start_paused = true)]

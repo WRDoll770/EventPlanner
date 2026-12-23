@@ -1,6 +1,6 @@
 use std::{error::Error, fmt, io};
 
-use ep_core::{Denied, JoinError, Permission, TimestampsExhausted};
+use ep_core::{Denied, JoinError, LARGEST_BRIDGED_FILE, Permission, TimestampsExhausted};
 use ep_store::StoreError;
 use ep_sync::client::{BadAddress, ShareError, StartError};
 
@@ -31,6 +31,9 @@ pub enum AppError {
     NotSignedIn,
     /// Den Anhang gibt es nicht mehr, oder die Person darf ihn nicht sehen.
     NoAttachment,
+    /// Gerade geht alles über das Gerät einer anderen Person, und dafür ist die Datei zu
+    /// groß.
+    WaitsForInternet,
     /// Der Ordner für Downloads fehlt oder ist nicht beschreibbar.
     Download(io::Error),
     MissingPermission(Permission),
@@ -85,6 +88,11 @@ impl fmt::Display for AppError {
             Self::NoAttachment => {
                 f.write_str("Die Datei gibt es nicht mehr, oder du darfst sie nicht sehen.")
             }
+            Self::WaitsForInternet => write!(
+                f,
+                "Dateien über {} MB warten, bis dieses Gerät selbst Internet hat.",
+                LARGEST_BRIDGED_FILE / 1_000_000
+            ),
             Self::Download(error) => {
                 write!(f, "Die Datei lässt sich nicht speichern: {error}")
             }
@@ -134,6 +142,7 @@ impl Error for AppError {
             | Self::NoPlanner
             | Self::NotSignedIn
             | Self::NoAttachment
+            | Self::WaitsForInternet
             | Self::BrowserTimeout
             | Self::IncompletePackage
             | Self::RestartWhileHosting

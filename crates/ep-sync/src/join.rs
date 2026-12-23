@@ -13,10 +13,11 @@ use crate::{SignedPass, Unreadable, hex::IdText, message::to_json};
 ///
 /// - 2: [`Purpose`] und die Nachrichten zur Brücke in [`crate::lan`]
 /// - 3: Tempshares über die Brücke
-pub const VERSIONS: &[u32] = &[1, 2, 3];
+/// - 4: kleine Dateien über die Brücke
+pub const VERSIONS: &[u32] = &[1, 2, 3, 4];
 /// Ein älterer PC hielte eine Verbindung zum Teilen für einen Abgleich. Deshalb nennt
 /// das Gerät dafür nur diese Versionen.
-pub const SHARE_VERSIONS: &[u32] = &[2, 3];
+pub const SHARE_VERSIONS: &[u32] = &[2, 3, 4];
 
 /// So groß darf eine Nachricht höchstens sein. Der Ausweis nennt alle Projekte des
 /// temporären Servers, davon passen einige Tausend hinein.
@@ -39,8 +40,8 @@ pub struct Hello {
 /// Wofür die Verbindung nach der Annahme da ist.
 ///
 /// Dateien laufen getrennt vom Abgleich, sonst hielten sie ihn auf. Bei
-/// [`Purpose::Reach`], [`Purpose::ReachToShare`] und [`Purpose::Carry`] laufen nur noch Bytes durch. Der PC gibt
-/// sie unverändert weiter.
+/// [`Purpose::Reach`], [`Purpose::ReachToShare`], [`Purpose::ReachForFiles`] und
+/// [`Purpose::Carry`] laufen nur noch Bytes durch. Der PC gibt sie unverändert weiter.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Purpose {
@@ -57,6 +58,9 @@ pub enum Purpose {
     /// Ebenso, aber für Tempshares. Die Person an der Brücke hat zugestimmt, und der
     /// Abgleich geht dort vor. Erst ab Version 3.
     ReachToShare(String),
+    /// Ebenso, aber für kleine Dateien. Nur, solange der PC das mit
+    /// [`BridgeOrder::SmallFiles`](crate::lan::BridgeOrder::SmallFiles) anbietet.
+    ReachForFiles(String),
     /// Das Gerät ist die Brücke und hat die bestellte Verbindung geöffnet.
     Carry(TunnelId),
     /// Von einer neueren Version.
@@ -177,8 +181,12 @@ mod tests {
                 r#"{"reach":"https://planer.example.com"}"#,
             ),
             (
-                Purpose::ReachToShare(server),
+                Purpose::ReachToShare(server.clone()),
                 r#"{"reach_to_share":"https://planer.example.com"}"#,
+            ),
+            (
+                Purpose::ReachForFiles(server),
+                r#"{"reach_for_files":"https://planer.example.com"}"#,
             ),
             (
                 Purpose::Carry(tunnel),

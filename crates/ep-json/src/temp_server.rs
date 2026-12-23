@@ -15,6 +15,10 @@ pub struct TempServer {
     pub carried: CarriedShares,
     /// `None`, wenn dieser PC gerade niemanden weiterreichen kann.
     pub browser_way: Option<BrowserWay>,
+    /// Bis zu dieser Größe in Bytes gehen Dateien gerade über das Gerät aus
+    /// [`BridgeState::Through`]. `None`, wenn keine darüber gehen.
+    #[serde(default)]
+    pub file_limit: Option<u64>,
 }
 
 /// Wie Browser ohne Internet den Hauptserver über diesen PC erreichen.
@@ -60,7 +64,7 @@ pub enum BridgeState {
     Unused,
     /// Dieses Gerät erreicht den Hauptserver über das einer anderen Person.
     ///
-    /// Nur der Abgleich geht darüber.
+    /// Nur der Abgleich geht darüber und Dateien bis [`TempServer::file_limit`].
     Through(String),
     /// Dieses Gerät erreicht den Hauptserver über den festgelegten PC dieser Person.
     /// Alles geht darüber.
