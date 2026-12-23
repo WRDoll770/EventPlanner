@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 
 import { assertFitsPhone, button, createAccount, createProject, heading, nav, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { hall } from "./glb.mjs";
 
 const allSent = (page) => page.getByText("Alles ist auf dem Server").waitFor();
 const projectLink = (page, name) => page.getByRole("link", { name: new RegExp(name) });
@@ -93,6 +94,19 @@ scenario("Ein Owner vergibt ohne Adminrechte eine Rolle mit und ohne einzelne Re
   await row(alex, "Robin").getByText("Darf hier: Projekte schreiben").waitFor();
   await nav(robin, "Projekte");
   await projectLink(robin, "Stadtfest").waitFor({ state: "detached" });
+}, { serve: serveApp });
+
+scenario("Ein Owner ohne allgemeine Rechte gibt dem Projekt ein 3D-Modell für alle", async (tools) => {
+  const { kim, alex } = await start(tools, [["Alex", []]]);
+  await openAccess(kim, "Stadtfest");
+  await kim.getByLabel("Owner: Alex", { exact: true }).check();
+  await projectLink(alex, "Stadtfest").click();
+  await alex.getByRole("link", { name: "3D", exact: true }).click();
+  await alex.getByLabel("Modell wählen", { exact: true })
+    .setInputFiles({ name: "halle.glb", mimeType: "model/gltf-binary", buffer: hall() });
+  await alex.getByText("Alle im Projekt sehen dieses Modell.").waitFor();
+  await kim.getByRole("link", { name: "3D", exact: true }).click();
+  await kim.getByRole("heading", { level: 2, name: "halle.glb", exact: true }).waitFor();
 }, { serve: serveApp });
 
 scenario("Einzelne Rechte ersetzen in einem Projekt die allgemeinen", async (tools) => {
