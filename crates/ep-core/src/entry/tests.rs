@@ -553,11 +553,23 @@ fn who_only_writes_can_finish_a_new_file() {
 /// Alles im Projekt ist verboten.
 const NOTHING: ProjectAccess = ProjectAccess::exactly(PermissionSet::EMPTY);
 
-/// Ein Inhalt, der als Datei oder als Modell in Projekten liegt, mit dem, was dort für
-/// die Person gilt.
+/// Eine Datei in einem anderen Projekt als [`CASE`].
+fn elsewhere(access: ProjectAccess, is_shared: bool) -> FilePlace {
+    FilePlace {
+        project: Id::from_u128(77),
+        access,
+        is_shared,
+    }
+}
+
+/// Ein Inhalt, der als nicht freigegebene Datei oder als Modell in anderen Projekten
+/// liegt, mit dem, was dort für die Person gilt.
 fn in_projects(files: &[ProjectAccess], models: &[ProjectAccess]) -> ContentOrigin {
     ContentOrigin::InProjects {
-        files: files.to_vec(),
+        files: files
+            .iter()
+            .map(|access| elsewhere(*access, false))
+            .collect(),
         models: models.to_vec(),
     }
 }
@@ -571,6 +583,7 @@ fn file_content_must_be_uploaded_or_already_visible() {
             Permission::ReadFiles,
             Permission::WriteFiles,
             Permission::ViewAllFiles,
+            Permission::DownloadFiles,
         ],
     );
     let name = FileName::new("Plan.pdf").unwrap();
@@ -590,6 +603,12 @@ fn file_content_must_be_uploaded_or_already_visible() {
         granted: [permission].into_iter().collect(),
         ..general
     };
+    let views_and_downloads = ProjectAccess {
+        granted: [Permission::ViewAllFiles, Permission::DownloadFiles]
+            .into_iter()
+            .collect(),
+        ..general
+    };
     let reads_projects = person(KIM, &[Permission::WriteFiles, Permission::ReadProjects]);
     for (origin, person, allowed) in [
         (ContentOrigin::Unknown, editor, false),
@@ -600,12 +619,10 @@ fn file_content_must_be_uploaded_or_already_visible() {
         (hidden(NOTHING), sees_all, false),
         (hidden(ProjectAccess::OWNER), editor, true),
         // Ein Recht von hier und eins von dort ergeben zusammen beide.
-        (hidden(grants(Permission::ViewAllFiles)), editor, true),
-        (
-            hidden(grants(Permission::ViewAllFiles)),
-            reads_projects,
-            false,
-        ),
+        (hidden(views_and_downloads), editor, true),
+        // Nur ansehen genügt in einem anderen Projekt nicht.
+        (hidden(grants(Permission::ViewAllFiles)), editor, false),
+        (hidden(views_and_downloads), reads_projects, false),
         // Ein Modell sieht, wer das Projekt lesen darf, in dem es liegt.
         (model(general), sees_all, false),
         (model(general), reads_projects, true),
@@ -898,9 +915,46 @@ fn admins_see_every_content_but_open_only_models() {
     setup.complete(KIM).unwrap();
     let admin = Person::from_local_login(Account::new(KIM, PermissionSet::EMPTY), &setup);
     let hidden = in_projects(&[NOTHING], &[]);
-    assert!(hidden.allows(admin, CASE.object));
+    assert!(hidden.allows(admin, CASE));
     assert!(!hidden.is_open_to(admin));
     assert!(in_projects(&[], &[NOTHING]).is_open_to(admin));
+}
+
+/// Wer eine Datei nur ansehen darf, bekommt sie auch über ein anderes Projekt, eine
+/// Nachricht oder ein Modell nicht zum Speichern.
+#[test]
+fn seeing_a_file_is_not_enough_to_take_it_elsewhere() {
+    let general = ProjectAccess::GENERAL;
+    let read = Permission::ReadFiles;
+    let download = Permission::DownloadFiles;
+    let here = |access| FilePlace {
+        project: CASE.project,
+        ..elsewhere(access, true)
+    };
+    // Danach: im Projekt der neuen Datei verwenden, anderswo weitergeben.
+    for (place, permissions, for_file, is_open) in [
+        (elsewhere(general, true), &[read, download][..], true, true),
+        (elsewhere(general, true), &[read], false, false),
+        (elsewhere(general, true), &[download], false, false),
+        (elsewhere(general, true), &[], false, false),
+        (elsewhere(general, false), &[read, download], false, false),
+        // Allgemein erlaubt, dort aber verboten, und umgekehrt.
+        (elsewhere(NOTHING, true), &[read, download], false, false),
+        (elsewhere(ProjectAccess::OWNER, true), &[], true, true),
+        // Beim Kopieren im selben Projekt gewinnt niemand etwas.
+        (here(general), &[read], true, false),
+        (here(general), &[read, download], true, true),
+        (here(general), &[download], false, false),
+    ] {
+        let person = person(KIM, permissions);
+        let origin = ContentOrigin::InProjects {
+            files: vec![place],
+            models: Vec::new(),
+        };
+        let case = format!("{place:?} {permissions:?}");
+        assert_eq!(origin.allows(person, CASE), for_file, "{case}");
+        assert_eq!(origin.is_open_to(person), is_open, "{case}");
+    }
 }
 
 /// Das Modell sehen alle, die das Projekt lesen dürfen. Mit einer fremden Prüfsumme

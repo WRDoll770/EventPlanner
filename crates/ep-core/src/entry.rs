@@ -165,25 +165,32 @@ pub struct Known<'a> {
 /// Was der Hauptserver über einen Inhalt weiß, den eine Person verwenden will.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ContentOrigin {
-    /// Die Person hat ihn nicht hochgeladen, und nichts, was sie sehen könnte,
-    /// verwendet ihn.
+    /// Die Person hat ihn nicht hochgeladen, und nichts in einem Projekt verwendet
+    /// ihn.
     #[default]
     Unknown,
-    /// Die Person hat ihn selbst hochgeladen, oder eine Datei verwendet ihn, die
-    /// für sie freigegeben ist.
+    /// Die Person hat ihn selbst hochgeladen.
     Own,
-    /// Er liegt schon in Projekten, aber keine Datei dort ist für sie freigegeben.
-    ///
-    /// Zu jedem Projekt steht hier, was dort für die Person gilt. Gilt in mehreren
-    /// dasselbe, genügt es einmal.
+    /// Er liegt schon in Projekten.
     InProjects {
-        /// Projekte, in denen eine Datei ihn verwendet. Sie sieht ihn dort nur mit
-        /// dem Recht auf alle Dateien.
-        files: Vec<ProjectAccess>,
-        /// Projekte, deren 3D-Modell er ist oder war. Das sehen alle, die das
-        /// Projekt lesen dürfen.
+        /// Dateien, die ihn verwenden.
+        files: Vec<FilePlace>,
+        /// Projekte, deren 3D-Modell er ist oder war, mit dem, was dort für die
+        /// Person gilt. Das Modell sehen alle, die das Projekt lesen dürfen. Gilt in
+        /// mehreren dasselbe, genügt es einmal.
         models: Vec<ProjectAccess>,
     },
+}
+
+/// Wo eine Datei liegt, die einen Inhalt verwendet, und was dort für die Person gilt.
+///
+/// Mehrere Dateien, für die alles gleich ist, genügen einmal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilePlace {
+    pub project: Id,
+    pub access: ProjectAccess,
+    /// Ist die Datei für die Person freigegeben?
+    pub is_shared: bool,
 }
 
 impl ContentOrigin {
@@ -191,33 +198,61 @@ impl ContentOrigin {
     /// dabei ihre allgemeinen Rechte. Es zählt, was sie dort darf, wo der Inhalt
     /// schon liegt.
     ///
-    /// Eine Datei, die sie nur wegen des Rechts auf alle Dateien sieht, zählt nicht.
+    /// Eine Datei zählt nur, wenn sie für sie freigegeben ist und sie sie auch
+    /// herunterladen darf. Sonst bekäme sie über eine Nachricht oder ein Modell,
+    /// was sie nur ansehen darf.
     pub fn is_open_to(&self, person: Person) -> bool {
         match self {
             Self::Unknown => false,
             Self::Own => true,
-            Self::InProjects { models, .. } => models.iter().any(|access| {
-                let permissions = person.within(*access).account().permissions();
-                person.is_admin() || permissions.contains(Permission::ReadProjects)
-            }),
+            Self::InProjects { files, models } => {
+                let gets_file = files.iter().any(|place| {
+                    place.is_shared
+                        && place.permits(person, Permission::ReadFiles)
+                        && place.permits(person, Permission::DownloadFiles)
+                });
+                gets_file
+                    || models
+                        .iter()
+                        .any(|access| permits(person, *access, Permission::ReadProjects))
+            }
         }
     }
 
-    /// Darf die Person den Inhalt für eine Datei verwenden? `person` ist wie bei
+    /// Darf die Person den Inhalt für diese Datei verwenden? `person` ist wie bei
     /// [`Self::is_open_to`].
     ///
     /// Sonst bekäme jeder, der eine Prüfsumme kennt, mit einer eigenen neuen
-    /// Datei Zugriff auf den Inhalt einer fremden. Beide Gründe für ein Nein
-    /// sehen von außen gleich aus.
-    pub fn allows(&self, person: Person, file: Id) -> bool {
+    /// Datei Zugriff auf den Inhalt einer fremden. Im selben Projekt genügt es,
+    /// eine Datei mit dem Inhalt zu sehen, denn dort gilt für beide dasselbe. In
+    /// einem anderen muss die Person sie herunterladen dürfen. Alle Gründe für ein
+    /// Nein sehen von außen gleich aus.
+    pub fn allows(&self, person: Person, file: ObjectRef) -> bool {
         let sees_file = match self {
-            Self::InProjects { files, .. } => files
-                .iter()
-                .any(|access| person.within(*access).reads_file(file, false)),
+            Self::InProjects { files, .. } => files.iter().any(|place| {
+                let is_visible = person
+                    .within(place.access)
+                    .reads_file(file.object, place.is_shared);
+                is_visible
+                    && (place.project == file.project
+                        || place.permits(person, Permission::DownloadFiles))
+            }),
             Self::Unknown | Self::Own => false,
         };
         sees_file || self.is_open_to(person)
     }
+}
+
+impl FilePlace {
+    fn permits(self, person: Person, permission: Permission) -> bool {
+        permits(person, self.access, permission)
+    }
+}
+
+/// Hat die Person das Recht in einem Projekt, in dem `access` für sie gilt?
+fn permits(person: Person, access: ProjectAccess, permission: Permission) -> bool {
+    let permissions = person.within(access).account().permissions();
+    person.is_admin() || permissions.contains(permission)
 }
 
 /// Prüft einen neuen Eintrag, der von `person` stammt. Sie bringt ihre allgemeinen
@@ -315,7 +350,7 @@ pub fn judge(
     }
     if let Entry::Change(change) = &entry
         && FileContent::of_change(change).is_some()
-        && !is_every_content(&|content| content.allows(general, change.object.object))
+        && !is_every_content(&|content| content.allows(general, change.object))
     {
         return Err(Refusal::ContentMissing.into());
     }
