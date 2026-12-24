@@ -6,7 +6,7 @@ use crate::{
     access::{ChooseServer, ConnectionHint},
     account_page::AccountPage,
     app_update::{AppUpdateDialog, AppUpdateHint},
-    backup_hint::BackupHint,
+    backup_hint::{self, BackupHint},
     backups_page::BackupsPage,
     browser::current_route,
     chat_page::{ChatList, DirectChatPage},
@@ -22,6 +22,7 @@ use crate::{
     format::count,
     gdtf_page::GdtfPage,
     hand_over::HandOverDialog,
+    late_hint::{LateHint, LatePlace},
     login_service_page::LoginServicePage,
     main_servers_page::MainServersPage,
     people_page::PeoplePage,
@@ -34,7 +35,7 @@ use crate::{
     project_dialog::ProjectDialog,
     project_list::ProjectList,
     project_page::{ProjectPage, Tab},
-    protection::ProtectionHint,
+    protection::{self, ProtectionHint},
     quantity_dialog::QuantityDialog,
     receive::{DeleteChangedQuestion, ReceivePage, Receiving},
     refused::RefusedHint,
@@ -92,6 +93,9 @@ pub fn App() -> impl IntoView {
         })
     });
 
+    let protection_place = LatePlace::new(route, protection::is_needed(state));
+    let backup_place = LatePlace::new(route, backup_hint::is_needed());
+
     view! {
         <div class="shell">
             <SideBar route />
@@ -107,8 +111,8 @@ pub fn App() -> impl IntoView {
                 <BridgeHint />
                 <RefusedHint />
                 <DeletedMeanwhileHint />
-                <ProtectionHint />
-                <BackupHint />
+                <LateHint place=protection_place is_top=true><ProtectionHint /></LateHint>
+                <LateHint place=backup_place is_top=true><BackupHint /></LateHint>
                 {move || match shown.get() {
                     Shown::Loading => view! { <p class="empty">"Wird geladen …"</p> }.into_any(),
                     Shown::Failure(text) => view! { <Failure text /> }.into_any(),
@@ -168,6 +172,10 @@ pub fn App() -> impl IntoView {
                     },
                 }}
             </main>
+            <div class="late-hints" role="group" aria-label="Hinweise">
+                <LateHint place=protection_place is_top=false><ProtectionHint /></LateHint>
+                <LateHint place=backup_place is_top=false><BackupHint /></LateHint>
+            </div>
         </div>
         {move || state.dialog.get().map(|dialog| match dialog {
             Dialog::CreateProject => view! { <ProjectDialog project=None /> }.into_any(),

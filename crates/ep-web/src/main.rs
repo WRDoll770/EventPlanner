@@ -39,6 +39,7 @@ mod hand_over;
 mod join_page;
 mod labels;
 mod lan_page;
+mod late_hint;
 mod login_service_page;
 mod main_servers_page;
 mod markdown;

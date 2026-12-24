@@ -10,7 +10,7 @@ use leptos::{prelude::*, task::spawn_local};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
-use crate::state::app_state;
+use crate::state::{AppState, app_state};
 
 /// Darf der Browser die Daten von sich aus löschen?
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,11 +66,16 @@ fn storage_manager() -> Option<web_sys::StorageManager> {
     (!storage.is_undefined()).then(|| storage.unchecked_into())
 }
 
+/// Gibt es etwas zu warnen?
+pub fn is_needed(state: AppState) -> Memo<bool> {
+    Memo::new(move |_| state.protection.get().needs_warning(state.waiting.get()))
+}
+
 /// Warnt, solange Änderungen nur hier liegen und der Browser sie löschen darf.
 #[component]
 pub fn ProtectionHint() -> impl IntoView {
     let state = app_state();
-    let is_shown = Memo::new(move |_| state.protection.get().needs_warning(state.waiting.get()));
+    let is_shown = is_needed(state);
     let was_refused = RwSignal::new(false);
     let ask_again = move |_| {
         was_refused.set(false);

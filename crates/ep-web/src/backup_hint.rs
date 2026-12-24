@@ -8,7 +8,7 @@ use crate::{
     browser::local_time,
     format::count,
     route::Route,
-    session::use_session,
+    session::{Session, use_session},
 };
 
 pub const INSTRUCTIONS: &str = "https://github.com/WRDoll770/EventPlanner/blob/main/docs/backup.md";
@@ -52,11 +52,22 @@ impl Problem {
     }
 }
 
+/// Nur Admins erfahren etwas über Backups.
+fn shown_report(session: Session) -> Option<BackupReport> {
+    session.backups.get().filter(|_| session.is_admin.get())
+}
+
+/// Gibt es ein Problem?
+pub fn is_needed() -> Memo<bool> {
+    let session = use_session();
+    Memo::new(move |_| shown_report(session).is_some_and(|report| Problem::of(&report).is_some()))
+}
+
 #[component]
 pub fn BackupHint() -> impl IntoView {
     let session = use_session();
     // Eigener Zwischenwert, damit der Hinweis nicht bei jeder Abfrage zuklappt.
-    let report = Memo::new(move |_| session.backups.get().filter(|_| session.is_admin.get()));
+    let report = Memo::new(move |_| shown_report(session));
     move || {
         let report = report.get()?;
         let problem = Problem::of(&report)?;

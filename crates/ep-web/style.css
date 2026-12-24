@@ -74,6 +74,14 @@ main {
   gap: 24px;
   align-content: start;
 }
+/* Hinweise, die erst nach dem Laden kommen, siehe late_hint.rs */
+.shell > main { grid-area: 1 / 2; }
+.shell:has(.late-hints > *) > main { padding-bottom: 150px; }
+/* Was in den Blick rückt, soll nicht unter ihnen liegen. */
+html:has(.late-hints > *) { scroll-padding-bottom: 150px; }
+.late-hints { grid-area: 1 / 2; align-self: end; position: sticky; bottom: 0; z-index: 2; display: grid; gap: 8px; max-width: 1280px; padding: 0 clamp(16px, 3.4vw, 52px); pointer-events: none; }
+.late-hints > .warning { background: var(--bg); max-height: 70dvh; margin-bottom: calc(12px + env(safe-area-inset-bottom)); overflow: auto; pointer-events: auto; }
+.late-hints > .warning + .warning { margin-top: -12px; }
 .head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .head h1 { flex: 1 1 280px; }
 .head h2 { flex: 1 1 180px; }
@@ -180,6 +188,7 @@ form { display: grid; gap: 16px; }
   position: fixed;
   left: 50%;
   bottom: 20px;
+  z-index: 3;
   translate: -50% 0;
   background: var(--ink);
   color: var(--bg);
