@@ -14,8 +14,8 @@ use ep_core::{
 };
 use ep_store::{ContentHash, Snapshot};
 use ep_sync::{
-    ContentKey, DeviceProof, KeyRequest, PassRequest, ProjectFileList, SealingKey, SecretKey,
-    SignedKeyList,
+    ContentKey, DeviceProof, Fault, KeyRequest, PassRequest, ProjectFileList, SealingKey,
+    SecretKey, SignedKeyList,
     client::{Link, Problem, Status, device_key},
 };
 use serde_json::{Value, json};
@@ -566,9 +566,17 @@ async fn rejection_by_the_second_server_is_not_the_end() {
                  if matches!(**problem, Problem::NotSignedIn))
     };
     device.status("Server 2 lehnt ab", is_rejected).await;
-    // Bei Server 1 ist die Ablehnung endgültig.
+    // Bei Server 1 ist die Ablehnung endgültig. Verbindet sich das Gerät, kurz bevor er
+    // von der Sperre weiß, kommt sie erst in der stehenden Verbindung.
     pair.restart_first().await;
-    assert!(matches!(*device.stopped().await, Problem::NotSignedIn));
+    let problem = device.stopped().await;
+    assert!(
+        matches!(
+            *problem,
+            Problem::NotSignedIn | Problem::Fault(Fault::NotSignedIn)
+        ),
+        "{problem:?}"
+    );
     assert_eq!(device.waiting().await.len(), 1);
 }
 
