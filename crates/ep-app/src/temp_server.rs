@@ -6,46 +6,42 @@
 //! `docs/TEMPORAERER-SERVER.md`.
 
 mod browser_way;
+mod desk;
 mod gateway;
+mod helping;
+mod main_server;
 mod neighbours;
 
 use std::{
-    collections::BTreeMap,
     convert::Infallible,
-    fs,
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
 
-use ep_core::{
-    AccountName, Contact, DevicePass, Id, JoinState, LARGEST_BRIDGED_FILE, OnlineConsent,
-    OnlineRequest, SwitchTimes, WallTime, temporary_server_should_run,
-};
+use ep_core::{DevicePass, Id, JoinState, SwitchTimes, WallTime};
 use ep_discovery::{
-    Errand, Guest, Host, Identity, JoinDesk, JoinFailed, Joined, JoiningDevice, PcStream, join,
-    join_to_share,
+    Errand, Guest, Host, Identity, JoinFailed, Joined, JoiningDevice, PcStream, join, join_to_share,
 };
 use ep_json::{
-    BridgeState, BrowserWay, CarriedShare, CarriedShares, DeviceDecision, LanWebsite, LocalDevice,
+    BridgeState, BrowserWay, CarriedShares, DeviceDecision, LanWebsite, LocalDevice,
     LocalDeviceState, TempServerState,
 };
 use ep_store::Store;
 use ep_sync::{
     PublicKey, SecretKey, SignedPass,
     client::{
-        Link, OnlineWay, Problem, Status, TempServerShares, Way,
+        Link, OnlineWay, Status, TempServerShares, Way,
         lan::{BridgeTalk, Lan, LanStatus},
         trusted_servers,
     },
     join::{Answer, Purpose, TunnelId},
-    lan::{BridgeOrder, BridgeReport, Wish, WishAnswer, WishOf},
+    lan::{BridgeOrder, BridgeReport, Wish, WishAnswer},
 };
-use serde::{Deserialize, Serialize};
 use tokio::{
     sync::{Notify, mpsc, watch},
     task::{JoinHandle, JoinSet, spawn_blocking},
@@ -53,12 +49,16 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+use self::{
+    desk::Desk,
+    helping::{Helping, Nearness},
+    main_server::MainServer,
+};
 use crate::{
     AppError, LocalNetwork, WebFiles,
     bridge::{Cargo, ForFiles, FromPc, PcBridge, ToPc, ToShare},
     guest_shares::GuestShares,
     lan_website::{self, Room},
-    saved::write_private,
     server::Http,
     traffic::Traffic,
     workspace::local_time,
@@ -304,291 +304,6 @@ impl TempServer {
 impl Drop for TempServer {
     fn drop(&mut self) {
         self.task.abort();
-    }
-}
-
-/// Was dieses Gerät über das Weiterleiten weiß.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Helping {
-    pc: Nearness,
-    /// Was die Person entschieden hat. `None`, solange sie noch gefragt werden muss.
-    allowed: Option<bool>,
-    /// Wem das Gerät gehört, das gerade weiterleitet.
-    through: Option<String>,
-    /// Gehen darüber auch kleine Dateien?
-    takes_files: bool,
-    /// Welche Tempshares anderer die Person hier erlaubt.
-    online: OnlineConsent,
-    /// Wem die Geräte darin gehören.
-    names: BTreeMap<Id, String>,
-    /// So viele Bytes gingen für Dateien schon über dieses Gerät, auch für kleine.
-    file_bytes: u64,
-    /// So viele Geräte erreichen den Hauptserver gerade über diesen PC. `None`, wenn es
-    /// nicht der festgelegte ist oder er ihn selbst nicht erreicht.
-    gateway: Option<u32>,
-    /// Der PC fehlt, und jemand ohne Internet sucht ein Gerät wie dieses.
-    is_neighbour_needed: bool,
-    /// Der Umweg geht über eine andere App und nicht über den PC.
-    is_through_neighbour: bool,
-    /// Die Person am festgelegten PC möchte niemanden weiterreichen. Ohne ihr Zutun tut
-    /// er es, denn dafür hat ihn ein Admin ausgewählt.
-    is_closed: bool,
-    are_browsers_allowed: bool,
-    /// Unter diesen Adressen holen sich Browser die Proxy-Datei.
-    browser_addresses: Vec<String>,
-}
-
-/// Wie nah dieses Gerät dem temporären Server ist.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Nearness {
-    #[default]
-    Unknown,
-    /// Er ist im Netz, aber dieses Gerät hat noch nicht angefragt.
-    Seen,
-    /// Die Anfrage ist noch offen.
-    Waiting,
-    Connected,
-}
-
-impl Helping {
-    /// Ein neues Ja gilt noch für keinen Tempshare. Liefert, ob sich etwas ändert.
-    fn allow(&mut self, allowed: Option<bool>) -> bool {
-        let is_new = self.allowed != allowed;
-        if is_new {
-            self.online.clear();
-            self.file_bytes = 0;
-        }
-        self.allowed = allowed;
-        is_new
-    }
-
-    fn set_wishes(&mut self, wishes: Vec<WishOf>) {
-        let requests = wishes
-            .iter()
-            .map(|WishOf { device, wish, .. }| OnlineRequest {
-                device: *device,
-                id: wish.id,
-                files: wish.files,
-                size: wish.size,
-            });
-        self.online.set_requests(requests.collect());
-        self.names = wishes.into_iter().map(|of| (of.device, of.name)).collect();
-    }
-
-    fn answers(&self) -> Vec<WishAnswer> {
-        let answers = self.online.requests().filter_map(|(request, answer)| {
-            Some(WishAnswer {
-                id: request.id,
-                allowed: answer?,
-            })
-        });
-        answers.collect()
-    }
-
-    fn carried(&self) -> CarriedShares {
-        let requests = self.online.requests();
-        let shares = requests.map(|(request, allowed)| CarriedShare {
-            device: request.device.to_string(),
-            id: request.id.to_string(),
-            name: self.names.get(&request.device).cloned().unwrap_or_default(),
-            files: request.files,
-            size: request.size,
-            allowed,
-        });
-        CarriedShares {
-            shares: shares.collect(),
-            bytes: self.file_bytes,
-        }
-    }
-
-    fn browser_way(&self) -> Option<BrowserWay> {
-        (self.gateway.is_some() && !self.is_closed).then(|| BrowserWay {
-            is_allowed: self.are_browsers_allowed,
-            addresses: self.browser_addresses.clone(),
-        })
-    }
-
-    fn file_limit(&self, main_server: &Status) -> Option<u64> {
-        let is_through = matches!(self.state(main_server), BridgeState::Through(_));
-        (is_through && self.takes_files).then_some(LARGEST_BRIDGED_FILE)
-    }
-
-    fn state(&self, main_server: &Status) -> BridgeState {
-        if !matches!(main_server.link, Link::Online) {
-            return BridgeState::Unused;
-        }
-        if main_server.is_detour {
-            let name = self.through.clone().unwrap_or_default();
-            return if main_server.is_sync_only {
-                BridgeState::Through(name)
-            } else {
-                BridgeState::ThroughPc(name)
-            };
-        }
-        match self.gateway {
-            Some(_) if self.is_closed => return BridgeState::Closed,
-            Some(0) => return BridgeState::Unused,
-            Some(devices) => return BridgeState::Serving(devices),
-            None => {}
-        }
-        match (self.pc, self.allowed) {
-            (Nearness::Unknown, _) if !self.is_neighbour_needed => BridgeState::Unused,
-            (_, None) => BridgeState::Offered,
-            (_, Some(false)) => BridgeState::Declined,
-            (Nearness::Unknown | Nearness::Connected, Some(true)) => BridgeState::Active,
-            (Nearness::Seen | Nearness::Waiting, Some(true)) => BridgeState::Waiting,
-        }
-    }
-}
-
-/// Die Liste der Geräte und die Datei, in der sie einen Neustart übersteht.
-struct Desk {
-    list: JoinDesk,
-    /// Nur einer schreibt, sonst gewänne vielleicht der ältere Stand.
-    file: Mutex<PathBuf>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct SavedDevice {
-    device: String,
-    account: String,
-    name: String,
-    #[serde(with = "StateNames")]
-    state: JoinState,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", remote = "JoinState")]
-enum StateNames {
-    Requested,
-    Accepted,
-    Rejected,
-    Blocked,
-}
-
-impl SavedDevice {
-    fn read(&self) -> Option<JoiningDevice> {
-        Some(JoiningDevice {
-            device: self.device.parse().ok()?,
-            account: self.account.parse().ok()?,
-            name: AccountName::new(&self.name).ok()?,
-            state: self.state,
-        })
-    }
-}
-
-impl Desk {
-    /// Fehlt die Datei oder ist sie unlesbar, müssen alle neu anfragen.
-    fn load(file: PathBuf) -> Self {
-        let saved: Vec<SavedDevice> = fs::read_to_string(&file)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
-        Self {
-            list: JoinDesk::restore(saved.iter().filter_map(SavedDevice::read)),
-            file: Mutex::new(file),
-        }
-    }
-
-    fn save(&self) -> Result<(), AppError> {
-        let file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
-        let devices: Vec<_> = self
-            .list
-            .devices()
-            .into_iter()
-            .map(|known| SavedDevice {
-                device: known.device.to_string(),
-                account: known.account.to_string(),
-                name: known.name.as_str().to_owned(),
-                state: known.state,
-            })
-            .collect();
-        let text = serde_json::to_string(&devices).expect("nur Texte, das geht immer");
-        write_private(&file, &text)
-    }
-}
-
-/// Wie lange schon ein Hauptserver da ist oder beide weg sind.
-///
-/// Zwischen Server 1 und 2 wählt nur der Abgleich. Er ist erst getrennt, wenn er
-/// keinen von beiden erreicht, deshalb zählt hier allein sein Zustand.
-struct MainServer {
-    status: watch::Receiver<Status>,
-    times: SwitchTimes,
-    is_reachable: bool,
-    since: Instant,
-}
-
-impl MainServer {
-    /// Bis zum ersten Kontakt gilt er als nicht erreichbar.
-    fn new(status: watch::Receiver<Status>, times: SwitchTimes) -> Self {
-        Self {
-            status,
-            times,
-            is_reachable: false,
-            since: Instant::now(),
-        }
-    }
-
-    /// Wartet, bis der temporäre Server laufen soll, oder mit `running`, bis er
-    /// nicht mehr laufen soll. Abbrechen und neu aufrufen ist jederzeit möglich.
-    async fn until_switch(&mut self, running: bool) {
-        loop {
-            self.update();
-            let time = self.since.elapsed();
-            let contact = if self.is_reachable {
-                Contact::ReachableFor(time)
-            } else {
-                Contact::UnreachableFor(time)
-            };
-            if temporary_server_should_run(running, contact, None, self.times) != running {
-                return;
-            }
-            let needed = if running {
-                self.times.back
-            } else {
-                self.times.to_temporary
-            };
-            let is_counting = self.is_reachable == running;
-            tokio::select! {
-                () = news(&mut self.status) => {}
-                () = sleep(needed.saturating_sub(time)), if is_counting => {}
-            }
-        }
-    }
-
-    /// Wartet, bis der Hauptserver erreichbar ist, und sei es nur kurz.
-    ///
-    /// Dabei kann ein neuer Ausweis gekommen sein. Danach zählt die Zeit bis zum
-    /// Einspringen von vorn.
-    async fn until_contact(&mut self) {
-        loop {
-            self.update();
-            if self.is_reachable {
-                return;
-            }
-            news(&mut self.status).await;
-        }
-    }
-
-    fn update(&mut self) {
-        let status = self.status.borrow_and_update();
-        let is_reachable = match &status.link {
-            // Ob der Versuch klappt, zeigt sich erst danach.
-            Link::Connecting => return,
-            // Über ein anderes Gerät erreicht es ihn nur, solange der PC läuft.
-            Link::Online => !status.is_detour,
-            // Wer eine Antwort bekommt, und sei es eine Ablehnung, hat keinen
-            // Ausfall. Sonst käme ein gesperrtes Konto über den PC weiter.
-            Link::Offline(problem) | Link::Stopped(problem) => {
-                !matches!(**problem, Problem::Unreachable(_) | Problem::Lost)
-            }
-        };
-        drop(status);
-        if is_reachable != self.is_reachable {
-            self.is_reachable = is_reachable;
-            self.since = Instant::now();
-        }
     }
 }
 
@@ -1617,88 +1332,8 @@ impl Drop for Quietly {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
-    use ep_sync::Fault;
-    use tempfile::TempDir;
 
     use super::*;
-
-    const SECOND: Duration = Duration::from_secs(1);
-
-    fn status(link: Link) -> Status {
-        Status {
-            link,
-            address: "https://planer.example.com".to_owned(),
-            servers: Vec::new(),
-            is_provisional: false,
-            is_detour: false,
-            is_sync_only: false,
-            on_second: BTreeSet::new(),
-            clock: None,
-            revision: 0,
-        }
-    }
-
-    fn lost() -> Link {
-        Link::Offline(Arc::new(Problem::Lost))
-    }
-
-    /// Ändert sich nichts, vergeht hier keine echte Zeit.
-    async fn switches_within(main: &mut MainServer, running: bool, time: Duration) -> bool {
-        timeout(time, main.until_switch(running)).await.is_ok()
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn pc_takes_over_after_30_seconds_without_the_main_server() {
-        let (sender, receiver) = watch::channel(status(Link::Connecting));
-        let mut main = MainServer::new(receiver, SwitchTimes::default());
-        assert!(!switches_within(&mut main, false, 29 * SECOND).await);
-        // Weitere Versuche ändern nichts daran, dass er weg ist.
-        for link in [lost(), Link::Connecting, lost()] {
-            sender.send_replace(status(link));
-        }
-        assert!(switches_within(&mut main, false, 2 * SECOND).await);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn short_interruptions_change_nothing() {
-        let (sender, receiver) = watch::channel(status(Link::Online));
-        let mut main = MainServer::new(receiver, SwitchTimes::default());
-        for _ in 0..10 {
-            assert!(!switches_within(&mut main, false, 100 * SECOND).await);
-            sender.send_replace(status(lost()));
-            assert!(!switches_within(&mut main, false, 29 * SECOND).await);
-            sender.send_replace(status(Link::Connecting));
-            sender.send_replace(status(Link::Online));
-        }
-        // Zurück geht es erst nach 60 Sekunden am Stück.
-        for _ in 0..3 {
-            assert!(!switches_within(&mut main, true, 59 * SECOND).await);
-            sender.send_replace(status(lost()));
-            assert!(!switches_within(&mut main, true, 100 * SECOND).await);
-            sender.send_replace(status(Link::Online));
-        }
-        assert!(switches_within(&mut main, true, 61 * SECOND).await);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn server_that_refuses_this_device_is_not_gone() {
-        let problems = [
-            Problem::NotSignedIn,
-            Problem::OtherServer,
-            Problem::Fault(Fault::Internal),
-        ];
-        for problem in problems {
-            let (sender, receiver) = watch::channel(status(Link::Connecting));
-            let mut main = MainServer::new(receiver, SwitchTimes::default());
-            sender.send_replace(status(Link::Stopped(Arc::new(problem))));
-            // Danach meldet sich der Abgleich nicht mehr.
-            drop(sender);
-            assert!(!switches_within(&mut main, false, 1_000 * SECOND).await);
-            assert!(switches_within(&mut main, true, 61 * SECOND).await);
-        }
-    }
 
     #[test]
     fn only_the_newest_report_of_each_kind_waits() {
@@ -1739,61 +1374,5 @@ mod tests {
             assert_eq!(outgoing.recv().await, Some(BridgeReport::Failed(tunnel)));
         }
         while carrying.join_next().await.is_some() {}
-    }
-
-    #[test]
-    fn person_is_only_asked_when_someone_needs_this_device() {
-        let main_server = status(Link::Online);
-        let state = |pc, is_neighbour_needed, allowed| {
-            let helping = Helping {
-                pc,
-                is_neighbour_needed,
-                allowed,
-                ..Helping::default()
-            };
-            helping.state(&main_server)
-        };
-        let answers = [None, Some(false), Some(true)];
-        for answer in answers {
-            let nobody = state(Nearness::Unknown, false, answer);
-            assert_eq!(nobody, BridgeState::Unused);
-        }
-        assert_eq!(
-            answers.map(|answer| state(Nearness::Unknown, true, answer)),
-            [
-                BridgeState::Offered,
-                BridgeState::Declined,
-                BridgeState::Active
-            ]
-        );
-        // Ist der PC da, muss dort erst jemand zustimmen.
-        let at_pc = state(Nearness::Seen, true, Some(true));
-        assert_eq!(at_pc, BridgeState::Waiting);
-    }
-
-    #[test]
-    fn decisions_survive_a_restart_and_damage_only_asks_again() {
-        let folder = TempDir::new().unwrap();
-        let file = folder.path().join("geraete.json");
-        let devices = [
-            (1, JoinState::Requested),
-            (2, JoinState::Accepted),
-            (3, JoinState::Rejected),
-            (4, JoinState::Blocked),
-        ]
-        .map(|(number, state)| JoiningDevice {
-            device: Id::from_u128(number),
-            account: Id::from_u128(9),
-            name: AccountName::new("Alex").unwrap(),
-            state,
-        });
-        let desk = Desk {
-            list: JoinDesk::restore(devices.clone()),
-            file: Mutex::new(file.clone()),
-        };
-        desk.save().unwrap();
-        assert_eq!(Desk::load(file.clone()).list.devices(), devices);
-        fs::write(&file, "[{").unwrap();
-        assert_eq!(Desk::load(file).list.devices(), []);
     }
 }
