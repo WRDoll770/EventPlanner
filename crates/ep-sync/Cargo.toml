@@ -15,7 +15,9 @@ workspace = true
 # Datenbank und lässt sich auch für die Website übersetzen.
 client = [
     "frames",
+    "dep:aead-stream",
     "dep:blake3",
+    "dep:chacha20poly1305",
     "dep:ep-store",
     "dep:futures-util",
     "dep:getrandom",
@@ -39,7 +41,11 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 
+# Verschlüsselt Dateien für den temporären Server in Stücken (Verfahren STREAM).
+aead-stream = { version = "0.6.0", default-features = false, features = ["alloc"], optional = true }
 blake3 = { version = "1.8.9", optional = true }
+# Dieselbe Version wie im Server.
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"], optional = true }
 ep-store = { path = "../ep-store", optional = true }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"], optional = true }
 # Verschließt Direktnachrichten für den Weg über den temporären Server (RFC 9180).

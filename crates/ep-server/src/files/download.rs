@@ -136,13 +136,14 @@ async fn can_be_shown(
         return Ok(false);
     };
     let stored = find(state, content).await?;
-    let start = blocking(move || {
-        let mut start = Vec::with_capacity(Preview::START);
-        let file = stored.open()?;
-        Read::take(file, Preview::START as u64).read_to_end(&mut start)?;
-        Ok(start)
-    })
-    .await?;
+    blocking(move || starts_like(&stored, preview)).await
+}
+
+/// Passt der Anfang des Inhalts zur Art der Datei?
+pub fn starts_like(stored: &StoredFile, preview: Preview) -> Result<bool, FileStoreError> {
+    let mut start = Vec::with_capacity(Preview::START);
+    let file = stored.open()?;
+    Read::take(file, Preview::START as u64).read_to_end(&mut start)?;
     Ok(preview.fits(&start))
 }
 
@@ -287,7 +288,7 @@ pub async fn send_content(
     respond(stored, content, answer, request).await
 }
 
-async fn find(state: &AppState, content: FileContent) -> Result<StoredFile, ApiError> {
+pub async fn find(state: &AppState, content: FileContent) -> Result<StoredFile, ApiError> {
     let hash = ContentHash::from_bytes(content.hash);
     let store = state.copier.files.clone();
     let stored = blocking(move || store.find(hash)).await?;
@@ -300,11 +301,41 @@ async fn find(state: &AppState, content: FileContent) -> Result<StoredFile, ApiE
 async fn respond(
     stored: StoredFile,
     content: FileContent,
-    mut headers: HeaderMap,
+    headers: HeaderMap,
     request: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    let size = stored.size();
-    let etag = format!("\"{}\"", ContentHash::from_bytes(content.hash));
+    let name = ContentHash::from_bytes(content.hash).to_string();
+    let (status, headers, range) = match with_range(request, stored.size(), &name, headers) {
+        Ok(found) => found,
+        Err(refusal) => return Ok(*refusal),
+    };
+    let (stored, file) = blocking(move || {
+        let file = stored.open()?;
+        Ok((stored, file))
+    })
+    .await?;
+    let mut file = File::from_std(file);
+    file.seek(SeekFrom::Start(range.start()))
+        .await
+        .map_err(FileStoreError::from)?;
+    let length = range.end() - range.start();
+    let pieces = ReaderStream::with_capacity(file.take(length), PIECE).map(move |piece| {
+        // Bis zum letzten Stück darf das Aufräumen den Inhalt nicht entfernen.
+        let _ = &stored;
+        piece
+    });
+    Ok((status, headers, Body::from_stream(pieces)).into_response())
+}
+
+/// Welchen Teil die Anfrage haben will, mit den Kopfzeilen dazu. Sonst die fertige
+/// Ablehnung. `name` steht für genau diesen Inhalt.
+pub fn with_range(
+    request: &HeaderMap,
+    size: u64,
+    name: &str,
+    mut headers: HeaderMap,
+) -> Result<(StatusCode, HeaderMap, ByteRange), Box<Response>> {
+    let etag = format!("\"{name}\"");
     // Gibt es inzwischen eine neue Fassung, beginnt der Download von vorn. Sonst
     // mischten sich zwei Fassungen.
     let is_same = request
@@ -318,7 +349,7 @@ async fn respond(
         let mut response = ApiError::RangeNotSatisfiable.into_response();
         let whole = ascii(&format!("bytes */{size}"));
         response.headers_mut().insert(CONTENT_RANGE, whole);
-        return Ok(response);
+        return Err(response.into());
     };
 
     let length = range.end() - range.start();
@@ -333,22 +364,7 @@ async fn respond(
     } else {
         StatusCode::OK
     };
-
-    let (stored, file) = blocking(move || {
-        let file = stored.open()?;
-        Ok((stored, file))
-    })
-    .await?;
-    let mut file = File::from_std(file);
-    file.seek(SeekFrom::Start(range.start()))
-        .await
-        .map_err(FileStoreError::from)?;
-    let pieces = ReaderStream::with_capacity(file.take(length), PIECE).map(move |piece| {
-        // Bis zum letzten Stück darf das Aufräumen den Inhalt nicht entfernen.
-        let _ = &stored;
-        piece
-    });
-    Ok((status, headers, Body::from_stream(pieces)).into_response())
+    Ok((status, headers, range))
 }
 
 fn ascii(text: &str) -> HeaderValue {

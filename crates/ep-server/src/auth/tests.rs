@@ -6,7 +6,8 @@ use axum::{
 use ep_core::Id;
 use ep_store::{AppPassword, ContentHash, FileLimits, FileStore};
 use ep_sync::{
-    KeyRequest, PassRequest, SealingKey, SecretKey, app_update, client::device_key, temp_share,
+    DeviceProof, KeyRequest, PassRequest, SealingKey, SecretKey, app_update, client::device_key,
+    temp_share,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -391,7 +392,11 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         }),
         "/api/backups/drive/paused" => json!({ "paused": true }),
         // Die Unterschrift hängt von der Person ab und kommt später dazu.
-        "/api/device-pass" | "/api/message-keys" => json!({}),
+        "/api/device-pass"
+        | "/api/message-keys"
+        | "/api/lan-files/access"
+        | "/api/lan-files/contents"
+        | "/api/lan-files/content" => json!({}),
         "/api/temp-server" => json!({
             "device": alex.to_string(),
             "projects": [files::PROJECT.to_string()],
@@ -509,6 +514,9 @@ async fn no_endpoint_makes_an_admin() {
                         let key = SealingKey([secret; 32]);
                         body = json!(KeyRequest::new(&device, key, server_key, account, None));
                     }
+                    if path.starts_with("/api/lan-files/") {
+                        body = json!({ "proof": DeviceProof::new(&device, server_key, account) });
+                    }
                     if let (Some((key, value)), Some(object)) = (extra, body.as_object_mut()) {
                         object.insert((*key).to_owned(), value.clone());
                     }
@@ -566,6 +574,9 @@ async fn no_endpoint_makes_an_admin() {
             "/api/push/test",
             // Braucht Angaben in der Adresse, siehe `tests/file_transfer.rs`.
             "/api/files/content",
+            // Dieses Gerät ist nicht festgelegt, siehe `tests/lan_files.rs`.
+            "/api/lan-files/contents",
+            "/api/lan-files/content",
             "/api/chat/content",
             "/api/gdtf/content",
             "/api/plugins/content",

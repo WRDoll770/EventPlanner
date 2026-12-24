@@ -9,12 +9,13 @@ use common::{
     ALEX, Device, KIM, Mode, Proxy, Server, case, eventually, gdtf, http, put_file, title,
 };
 use ep_core::{
-    AccountName, ConflictView, FileContent, FileName, FileNode, GdtfFile, Id, Permission, Role,
-    SwitchTimes,
+    AccountName, ConflictView, FileContent, FileName, FileNode, GdtfFile, Id, Permission, Project,
+    Role, SwitchTimes,
 };
 use ep_store::{ContentHash, Snapshot};
 use ep_sync::{
-    KeyRequest, SealingKey, SecretKey, SignedKeyList,
+    ContentKey, DeviceProof, KeyRequest, PassRequest, ProjectFileList, SealingKey, SecretKey,
+    SignedKeyList,
     client::{Link, Problem, Status, device_key},
 };
 use serde_json::{Value, json};
@@ -818,6 +819,61 @@ async fn second_server_hands_out_message_keys_but_takes_no_new_ones() {
     let mut both = [id(1), id(2)];
     both.sort_unstable();
     assert_eq!(listed_devices(&pair, &pair.first, 2).await, both);
+}
+
+/// Kims Schlüssel für die Dateien, die der PC bereithält.
+async fn file_keys(pair: &Pair, server: &Server) -> Vec<ContentKey> {
+    let key = device_key(&server.store).await.unwrap().public();
+    let proof = DeviceProof::new(&SecretKey::from_bytes(&[1; 32]), key, KIM);
+    let request = json!({ "proof": proof });
+    let path = "/api/lan-files/access";
+    let (status, body) = pair.as_admin(server, "POST", path, request).await;
+    assert_eq!(status, 200, "{body}");
+    let mut lists: Vec<ProjectFileList> = serde_json::from_value(body).unwrap();
+    assert_eq!(lists.len(), 1);
+    lists.remove(0).list.unwrap().keys
+}
+
+/// Sonst passten die Dateien auf dem PC nicht mehr zu den Schlüsseln der Geräte.
+#[tokio::test]
+async fn second_server_hands_out_the_same_keys_for_files() {
+    let mut pair = Pair::new().await;
+    let project = Id::from_u128(10);
+    let content = FileContent {
+        hash: *put_file(pair.first.files(), b"Plan").as_bytes(),
+        size: 4,
+    };
+    pair.first.has_uploaded(ALEX, content).await;
+    let device = pair.device().await;
+    device.write(Project::object(project), "name", "Gala").await;
+    let name = FileName::new("Plan.pdf").unwrap();
+    for action in FileNode::create_file(&name, None, content) {
+        let file = FileNode::object(project, Id::from_u128(101));
+        device.change(file, action).await;
+    }
+    converge(&pair.first, &[&device]).await;
+    let pc = SecretKey::from_bytes(&[1; 32]);
+    let key = device_key(&pair.first.store).await.unwrap().public();
+    let pass = json!(PassRequest::new(&pc, key, KIM));
+    let (status, _) = pair
+        .as_admin(&pair.first, "POST", "/api/device-pass", pass)
+        .await;
+    assert_eq!(status, 200);
+    let choice = json!({
+        "device": pc.public().id().to_string(),
+        "projects": [project.to_string()],
+    });
+    let (status, _) = pair
+        .as_admin(&pair.first, "PUT", "/api/temp-server", choice)
+        .await;
+    assert_eq!(status, 204);
+    let keys = file_keys(&pair, &pair.first).await;
+    assert_eq!((keys.len(), keys[0].content), (1, content));
+
+    pair.same().await;
+    pair.first.stop().await;
+    pair.stands_in().await;
+    assert_eq!(file_keys(&pair, &pair.second).await, keys);
 }
 
 /// Solange beide weg sind, bleibt alles auf dem Gerät.

@@ -41,6 +41,7 @@ impl Store {
         self.copy_revision().await?;
         self.data_state().await?;
         self.temp_server(WallTime::from_unix_millis(0)).await?;
+        self.known_lan_secret().await?;
         if let Some(row) = sqlx::query("SELECT secret FROM own_key")
             .fetch_optional(&mut *self.pool.acquire().await?)
             .await?

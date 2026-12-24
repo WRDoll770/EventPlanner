@@ -125,6 +125,8 @@ pub enum ApiError {
     /// Das Gerät hat nicht bewiesen, dass ihm sein Schlüssel gehört, oder dieser
     /// gehört schon zu einem anderen Konto.
     WrongDeviceKey,
+    /// Das darf nur der PC, der als temporärer Server festgelegt ist.
+    NotTempServer,
     /// Der PC oder die Projekte für den temporären Server passen nicht.
     TempServerNotChosen(NotChosen),
     /// Der zweite Hauptserver lässt sich nicht verbinden.
@@ -186,6 +188,7 @@ impl ApiError {
             | Self::AccountBlocked
             | Self::NewPasswordNeeded
             | Self::WrongDeviceKey
+            | Self::NotTempServer
             | Self::OidcRoleMissing
             | Self::OidcTrialRefused { .. }
             | Self::Denied(_) => StatusCode::FORBIDDEN,
@@ -403,6 +406,7 @@ impl ApiError {
             Self::Role(error) => return error.to_string(),
             Self::BadAddress(error) => return error.to_string(),
             Self::WrongDeviceKey => "Dieses Gerät konnte sich nicht ausweisen",
+            Self::NotTempServer => "Dieser PC ist nicht als temporärer Server festgelegt",
             Self::TempServerNotChosen(error) => return error.to_string(),
             Self::NotConnected(error) => return error.to_string(),
             Self::SecondRequest(reason) => return reason.to_string(),

@@ -385,7 +385,7 @@ Das steht in `ep-app`, `temp_server/neighbours.rs`, der Beitritt in `ep-discover
 
 ## Dateien im Projekt über den PC
 
-> **Konzept zu #481, noch nicht gebaut.** Bis dahin warten Dateien auf den Hauptserver.
+> **Zum Teil gebaut (#481).** Der Hauptserver stellt schon alles bereit, siehe [Aufteilung](#aufteilung-beim-bauen). PC und Geräte nutzen es noch nicht. Bis dahin warten Dateien auf den Hauptserver.
 
 Der PC hält die Dateien der für ihn festgelegten Projekte schon vor einem Ausfall bereit. Fällt der Hauptserver aus, laden die anderen Desktop-Apps sie von ihm und geben neue an ihn weiter. Dabei gilt:
 
@@ -395,9 +395,9 @@ Der PC hält die Dateien der für ihn festgelegten Projekte schon vor einem Ausf
 
 ### Vorher: Der PC holt die Dateien
 
-1. Der Hauptserver vergibt je Dateiinhalt eine zufällige Kennung und einen zufälligen Schlüssel. Beides bleibt gleich, solange der Inhalt in einem bereitgestellten Projekt gebraucht wird.
-2. Der festgelegte PC bekommt eine Liste mit Kennungen und Größen, sonst nichts: keine Namen, keine Ordner, keine Prüfsummen und keine Schlüssel. Nur dieser PC bekommt sie, und er beweist dafür seinen Geräteschlüssel wie beim [Ausweis](#ausweis).
-3. Er lädt, was ihm fehlt, die kleinsten Dateien zuerst. Nach einer Unterbrechung geht es an derselben Stelle weiter. Über das Internet einer anderen Person lädt er dafür nichts.
+1. Der Hauptserver hat einen geheimen Zufallswert. Aus ihm und der Prüfsumme eines Inhalts berechnet er dessen Kennung und Schlüssel (BLAKE3 mit Schlüssel). Beides bleibt immer gleich. Ohne den Zufallswert lässt sich weder von der Kennung auf den Inhalt schließen noch umgekehrt.
+2. Der festgelegte PC fragt mit `POST /api/lan-files/contents` und bekommt eine Liste mit Kennungen und Größen, sonst nichts: keine Namen, keine Ordner, keine Prüfsummen und keine Schlüssel. Nur dieser PC bekommt sie, und er beweist dafür seinen Geräteschlüssel wie beim [Ausweis](#ausweis).
+3. Er lädt mit `GET /api/lan-files/content`, was ihm fehlt, die kleinsten Dateien zuerst. Nach einer Unterbrechung geht es an derselben Stelle weiter. Über das Internet einer anderen Person lädt er dafür nichts.
 4. Was nicht mehr auf der Liste steht, löscht er: gelöschte Dateien, frühere Fassungen und Projekte, die ein Admin abgewählt hat. Bereit liegt immer nur die geltende Fassung.
 
 Auch Dateien, die die Person am PC sehen darf, liegen dort so. Ihre App bekommt die Schlüssel dazu wie jedes andere Gerät. So gibt es nur einen Weg, und ein Entzug wirkt überall gleich.
@@ -415,7 +415,7 @@ Der Hauptserver stellt jeder Desktop-App für jedes bereitgestellte Projekt zwei
 
 Was jemand sehen darf, entscheidet dabei dieselbe Regel wie beim [Abgleich](ABGLEICH.md#dateien-nur-für-leute-mit-zugriff). Fehlt „Dateien herunterladen“, stehen nur Inhalte darin, die der Event Planner selbst anzeigt, und die App bietet nur das Ansehen an. Das prüft der Hauptserver wie beim [Ansehen](server.md#dateien-hoch--und-herunterladen) vorher am Inhalt.
 
-Die App fragt zusammen mit dem Ausweis nach und nennt die Prüfsumme ihrer Listen. Eine neue bekommt sie nur, wenn sich etwas geändert hat oder ihre mindestens eine Stunde alt ist. Beim Abmelden löscht sie die Listen.
+Die App fragt zusammen mit dem Ausweis nach, mit `POST /api/lan-files/access`, und nennt die Prüfsumme ihrer Listen. Eine neue bekommt sie nur, wenn sich etwas geändert hat oder ihre mindestens eine Stunde alt ist. Beim Abmelden löscht sie die Listen.
 
 **Lange Listen** gehen in mehreren Teilen an den PC, denn eine Nachricht im Abgleich ist höchstens 4 MiB groß. Jeder Teil ist einzeln unterschrieben und nennt Gerät, Projekt, Zeitpunkt der Ausstellung, seine Nummer und die Zahl aller Teile. Der PC benutzt die Liste erst, wenn alle Teile derselben Ausstellung da sind. Vorher gibt er aus dem Projekt keine Dateien heraus und sagt dem Gerät, was fehlt.
 
@@ -491,7 +491,9 @@ Verschlüsselt wird mit ChaCha20-Poly1305 in Stücken von 64 KiB nach dem Verfah
 
 Dafür nehmen wir [`aead-stream`](https://crates.io/crates/aead-stream) 0.6.0 vom Juni 2026 aus RustCrypto, Lizenz MIT oder Apache 2.0. Es baut auf `chacha20poly1305` auf, das der Server schon benutzt.
 
-Server 2 bekommt Kennungen und Schlüssel mit und stellt Listen auch aus, während er einspringt.
+Server 2 bekommt den geheimen Zufallswert mit und stellt Listen auch aus, während er einspringt. Er steckt auch im Backup. Gibt es noch keinen, legt ihn nur Server 1 an.
+
+Was jemand sieht, entscheidet `lan_files.rs` in `ep-core`. Die Nachrichten stehen in `lan_files.rs`, die Verschlüsselung in `lan_cipher.rs` in `ep-sync`.
 
 ### Dateien und ältere Programme
 
@@ -500,7 +502,7 @@ Server 2 bekommt Kennungen und Schlüssel mit und stellt Listen auch aus, währe
 
 ### Aufteilung beim Bauen
 
-1. **Hauptserver:** Kennungen, Schlüssel, verschlüsselte Auslieferung und beide Listen
+1. **Hauptserver** (gebaut): Kennungen, Schlüssel, verschlüsselte Auslieferung und beide Listen
 2. **PC:** holt und löscht Dateien, dazu Hinweis und Anzeige für den Admin
 3. **Laden vom PC**
 4. **Neues und Änderungen** über den PC
