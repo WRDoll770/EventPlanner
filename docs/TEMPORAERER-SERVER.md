@@ -74,19 +74,34 @@ PC und Geräte arbeiten dabei mit demselben Speicher wie beim Abgleich mit dem H
 2. Wer mehr kennt, schickt der anderen Seite, was ihr fehlt. Der PC prüft dabei die Unterschrift des Hauptservers.
 3. Das Gerät schickt die eigenen Änderungen aus seinem Postausgang, danach jede neue sofort.
 4. Der PC prüft Unterschrift, Gerät, Konto, Recht und Projekt. Er speichert die Änderung dauerhaft und antwortet erst danach mit `saved`.
-5. Der PC gibt alles an die anderen Geräte weiter, auch seine eigenen Änderungen. Aus einem Projekt, für das im Ausweis „Projekte lesen“ fehlt, bekommt ein Gerät nichts, darf aber mit „Projekte schreiben“ eigene Änderungen abgeben.
+5. Der PC gibt alles an die anderen Geräte weiter, auch seine eigenen Änderungen. Aus einem Projekt, für das im Ausweis „Projekte lesen“ fehlt, bekommt ein Gerät nichts, darf aber mit „Projekte schreiben“ eigene Änderungen abgeben. Für den Chat eines Projekts gelten genauso „Projekt-Chat lesen“ und „Projekt-Chat schreiben“.
 
 **Nichts davon ist endgültig.** Eigene Änderungen bleiben auf jedem Gerät im Postausgang, auch nach `saved` und auch, wenn der PC sie ablehnt. Ist der Hauptserver zurück, schickt sie ihm jedes Gerät selbst, und er entscheidet. Fällt der PC aus, geht deshalb nichts verloren. Was von anderen kommt, gilt als unbestätigt, bis der Hauptserver es bestätigt. Lehnt er es ab, [verschwindet es](ABGLEICH.md#ablehnungen) auf allen Geräten außer dem des Verfassers.
 
-Nur das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn festgelegt hat. Anderes bleibt auf dem Gerät, bis der Hauptserver zurück ist:
+Nur das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn festgelegt hat, und Nachrichten in deren Chat. Anderes bleibt auf dem Gerät, bis der Hauptserver zurück ist:
 
 | Was | Warum |
 | --- | --- |
 | Dateien und Ordner | Der PC weiß nicht, wer sie sehen darf. |
-| Chat, Wiki und Material | Sie gehören zu keinem festgelegten Projekt. Im Chat stehen auch Direktnachrichten. |
+| Direktnachrichten | Sie gehen nur die beiden etwas an, nicht den PC. |
+| Wiki und Material | Sie gehören zu keinem festgelegten Projekt. |
 | Entscheidungen zu Konflikten | Welche die erste war, weiß nur der Hauptserver. |
 
-Die Nachrichten stehen in `ep-sync`, `lan.rs`, der Ablauf in `client/lan.rs`: `Lan::serve` für den PC, `Lan::follow` für das Gerät. Eine Nachricht ist höchstens 4 MiB groß. Beide Seiten melden sich alle 20 Sekunden, nach 50 Sekunden Stille gilt die Verbindung als tot.
+### Chat der Projekte
+
+Direktnachrichten und Nachrichten aller Projekte stehen im Verlauf nebeneinander. Jedes Gerät sieht deshalb vor dem Abschicken in die Nachricht, wohin sie gehört, und der PC prüft es noch einmal.
+
+- **Löschungen** nennen kein Projekt. Es zählt die Nachricht, die verschwindet. Kennt ein Gerät sie nicht, gibt es die Löschung nicht weiter, denn es könnte eine Direktnachricht sein. Das betrifft auch ältere Nachrichten, wenn die Person am PC diesen Chat nicht lesen darf: Ihre Löschung kommt dann erst über den Hauptserver an.
+- **Regeln:** Wie beim Hauptserver lässt sich eine Nachricht nicht ändern, und löschen darf sie nur, wer sie geschrieben hat, oder ein Admin. Sonst antwortet der PC mit `not_allowed`.
+- **Darf die Person am PC den Chat nicht lesen**, speichert ihr Gerät die Nachrichten trotzdem, um sie weiterzugeben. Die Oberfläche zeigt sie dort nicht. Ist der Hauptserver zurück, löscht das Gerät sie.
+- **Dateien und Sprachnachrichten** im Chat warten auf den Hauptserver, auch der Text dazu.
+- **Ältere Apps** gleichen weiter ab, bekommen den Chat aber erst über den Hauptserver. Ob der PC ihn weitergibt, erkennt ein Gerät an Version 5 des Beitritts. Danach richten sich die Hinweise in der App.
+
+Was der PC annimmt, entscheiden `TempServerPc::place_of` und `DevicePass::check_change` in `ep-core`.
+
+### Protokoll
+
+Die Nachrichten zwischen den Geräten stehen in `ep-sync`, `lan.rs`, der Ablauf in `client/lan.rs`: `Lan::serve` für den PC, `Lan::follow` für das Gerät. Eine Nachricht ist höchstens 4 MiB groß. Beide Seiten melden sich alle 20 Sekunden, nach 50 Sekunden Stille gilt die Verbindung als tot.
 
 ## Einspringen und Zurückkehren
 

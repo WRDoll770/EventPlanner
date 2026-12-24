@@ -134,6 +134,7 @@ mod tests {
             carried: CarriedShares::default(),
             browser_way: None,
             file_limit: None,
+            chats: Vec::new(),
         }
     }
 

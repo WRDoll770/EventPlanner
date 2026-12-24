@@ -91,6 +91,11 @@ impl ChatMessage {
         }
     }
 
+    /// Steht unter dieser Kennung eine Nachricht?
+    pub fn is_message(object: ObjectRef) -> bool {
+        object.project == CHAT
+    }
+
     /// Das Feld, in dem Ziel und Text stehen.
     pub fn field() -> Field {
         Field::new(MESSAGE)
@@ -296,6 +301,16 @@ pub(crate) fn project_of_message(
     ChatMessage::created(history, object)
         .or_else(|| ChatMessage::from_change(new?))?
         .project()
+}
+
+/// Das Projekt, in dessen Chat diese Änderung etwas schreibt oder löscht. `None` bei
+/// Direktnachrichten und immer, wenn es sich nicht sicher sagen lässt.
+pub(crate) fn project_of_chat_change(history: &History, change: &ChangeContent) -> Option<Id> {
+    let project = project_of_message(history, change.object, Some(change))?;
+    // Unter der Kennung einer Nachricht kann noch eine Änderung mit anderem Ziel stehen.
+    let fits = change.action == Action::Delete
+        || ChatMessage::from_change(change).is_some_and(|new| new.project() == Some(project));
+    fits.then_some(project)
 }
 
 /// Geht es um eine Direktnachricht? `new` ist die Änderung, um die es geht, falls

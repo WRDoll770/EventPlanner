@@ -7,6 +7,7 @@
 //!
 //! Dieses Paket greift nicht auf Netz, Uhr, Zufall oder Dateien zu.
 
+mod add;
 mod cable;
 mod cabling;
 mod checklist;
@@ -17,6 +18,7 @@ mod merge;
 mod plan;
 mod record;
 
+pub use add::{add_from_gdtf, known_type};
 pub use cable::{circuit_cable, update_circuit_cable};
 pub use cabling::{
     CableError, Place, Suggested, connect, draw_cable, line_changes, output_label, place_of,

@@ -30,7 +30,7 @@ pub fn Fixtures(project: Id, plan: Memo<Project>) -> impl IntoView {
                 fallback=|| {
                     view! {
                         <p class="empty">
-                            "Noch keine Geräte. Lade eine MVR-Datei oder leg sie mit „Geräte anlegen“ an."
+                            "Noch keine Geräte. Lade eine MVR- oder GDTF-Datei, oder leg sie mit „Geräte anlegen“ an."
                         </p>
                     }
                 }

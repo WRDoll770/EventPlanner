@@ -86,18 +86,37 @@ fn Requests(route: Signal<Route>) -> impl IntoView {
 /// Sagt, was gerade geht und was auf den Hauptserver wartet.
 #[component]
 fn Meaning() -> impl IntoView {
+    let session = use_session();
+    // Ein PC mit einer älteren App gibt den Chat nicht weiter.
+    let has_chat = Memo::new(move |_| !session.temp_server.read().chats.is_empty());
+    let shared = move || {
+        if has_chat.get() {
+            "Was du in den Projekten änderst und in ihrem Chat schreibst, sehen die anderen \
+             Geräte in diesem Netz sofort. Das gilt für die Projekte, die ein Admin dafür \
+             ausgewählt hat. "
+        } else {
+            "Was du in den Projekten änderst, die ein Admin dafür ausgewählt hat, sehen die \
+             anderen Geräte in diesem Netz sofort. "
+        }
+    };
+    let kept = move || {
+        if has_chat.get() {
+            "Andere Projekte, Direktnachrichten, Dateien, Wiki, Material und Entscheidungen zu \
+             Konflikten bleiben bis dahin auf diesem Rechner, auch Dateien und Sprachnachrichten \
+             im Chat."
+        } else {
+            "Andere Projekte, Dateien, Chat, Wiki, Material und Entscheidungen zu Konflikten \
+             bleiben bis dahin auf diesem Rechner."
+        }
+    };
     view! {
         <details class="warning">
             <summary>"Du arbeitest über den temporären Server. Was heißt das?"</summary>
             <p>
-                "Der Hauptserver ist gerade nicht erreichbar. Was du in den Projekten änderst, die "
-                "ein Admin dafür ausgewählt hat, sehen die anderen Geräte in diesem Netz sofort. "
+                "Der Hauptserver ist gerade nicht erreichbar. " {shared}
                 "Endgültig bestätigt es erst der Hauptserver, sobald er zurück ist."
             </p>
-            <p>
-                "Andere Projekte, Dateien, Chat, Wiki, Material und Entscheidungen zu Konflikten "
-                "bleiben bis dahin auf diesem Rechner."
-            </p>
+            <p>{kept}</p>
         </details>
     }
 }

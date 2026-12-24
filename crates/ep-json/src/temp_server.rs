@@ -19,6 +19,9 @@ pub struct TempServer {
     /// [`BridgeState::Through`]. `None`, wenn keine darüber gehen.
     #[serde(default)]
     pub file_limit: Option<u64>,
+    /// Kennungen der Projekte, deren Chat gerade über den temporären Server geht.
+    #[serde(default)]
+    pub chats: Vec<String>,
 }
 
 /// Wie Browser ohne Internet den Hauptserver über diesen PC erreichen.
