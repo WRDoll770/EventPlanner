@@ -24,7 +24,7 @@ pub fn ReceivePage() -> impl IntoView {
     });
     view! {
         <h1>"Empfangen"</h1>
-        <p class="soft">
+        <p class="soft receive-intro">
             "Füge einen Link ein, den dir jemand über „Kurz teilen“ geschickt hat. Die App lädt die "
             "Dateien und prüft am Ende, ob sie genau dem Original entsprechen. Ein Konto brauchst du "
             "dafür nicht."
