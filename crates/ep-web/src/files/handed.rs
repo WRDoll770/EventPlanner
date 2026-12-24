@@ -164,12 +164,20 @@ fn Row(object: ObjectRef) -> impl IntoView {
         } => Some(*sent as f64 / (*size as f64).max(1.0)),
         _ => None,
     };
+    let kept = StoredValue::new(format!(
+        "„{name}“ bleibt nur auf diesem Rechner. Ohne Server findest du sie mit ihrem Projekt \
+         unter „Gelöschtes“."
+    ));
     let is_sending = RwSignal::new(false);
     let decide = move |send: bool| {
         is_sending.set(true);
+        // Danach kann die Zeile schon weg sein.
+        let kept = kept.get_value();
         spawn_local(async move {
-            if let Err(error) = app::decide_handed_file(object, send).await {
-                state.alert.set(Some(error.to_string()));
+            match app::decide_handed_file(object, send).await {
+                Ok(()) if !send => state.notify(kept),
+                Ok(()) => {}
+                Err(error) => state.alert.set(Some(error.to_string())),
             }
             is_sending.try_set(false);
         });
@@ -180,10 +188,6 @@ fn Row(object: ObjectRef) -> impl IntoView {
         format!("Hochladen: {name}"),
     );
     let (again_label, keep_label, progress_label) = labels;
-    let kept = format!(
-        "„{name}“ bleibt nur auf diesem Rechner. Ohne Server findest du sie mit ihrem Projekt \
-         unter „Gelöschtes“."
-    );
     view! {
         <li>
             <div class="row-text">
@@ -210,10 +214,7 @@ fn Row(object: ObjectRef) -> impl IntoView {
                     class="button"
                     aria-label=keep_label
                     disabled=is_sending
-                    on:click=move |_| {
-                        decide(false);
-                        state.notify(kept.clone());
-                    }
+                    on:click=move |_| decide(false)
                 >
                     "Nicht übernehmen"
                 </button>

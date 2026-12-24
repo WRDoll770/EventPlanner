@@ -231,7 +231,7 @@ Entschieden am 22.12.2026:
 - Welche Dateien noch fehlen, merkt sich die App vor dem Übernehmen in einer Liste. Nach einem Abbruch oder Neustart geht es dort weiter. Doppelt kommt nichts an, weil Einträge ihre Kennungen und Inhalte ihre Prüfsummen behalten.
 - Hochgeladen wird nur mit eigener Verbindung zum Server 1, nicht über das Gerät einer anderen Person.
 - Lehnt der Server eine Datei ab, bleibt sie mit dem Grund auf dem Rechner. Die Person versucht es noch einmal oder übernimmt sie doch nicht.
-- Der Inhalt auf dem Rechner geht erst weg, wenn der Server den Eintrag bestätigt hat und das Projekt hier gelöscht ist. Stellt die Person das Projekt danach ohne Server wieder her, sagt die App bei diesen Dateien, dass sie im Konto liegen.
+- Der Inhalt auf dem Rechner geht erst weg, wenn der Server den Eintrag bestätigt hat und das Projekt hier gelöscht ist. Bestätigt ist er auch, wenn die Person ihn inzwischen nicht mehr lesen darf. Stellt die Person das Projekt danach ohne Server wieder her, sagt die App bei diesen Dateien, dass sie im Konto liegen.
 - Was gleich mitgeht und was auf dem Rechner bleiben muss, entscheiden `separate_files` und `contents_to_keep` in `ep-core`.
 
 ## Chat

@@ -54,7 +54,10 @@ async function openApp(anotherBrowser, { entries, place, handed = [], refusal = 
         if (seen === now.version) await new Promise((go) => waiting.push(go));
         return structuredClone(now);
       },
-      decide_handed_file: (args) => { window.calls.push(args); },
+      decide_handed_file: (args) => {
+        window.calls.push(args);
+        if (window.failure) throw window.failure;
+      },
       add_file_part: () => { throw refusal; },
     };
     // Auf alles andere kommt nie eine Antwort.
@@ -107,11 +110,17 @@ scenario("Übernommene Dateien zeigen ihren Stand, und die Person entscheidet na
   assert.equal(await button(page, "Noch einmal: Plan.pdf").count(), 0);
   await button(page, "Noch einmal: Film.mov").click();
   await page.waitForFunction(() => window.calls.length === 1);
+  // Klappt das Speichern nicht, behauptet die App auch nichts.
+  await page.evaluate(() => { window.failure = "Speichern geht gerade nicht."; });
   await button(page, "Nicht übernehmen: Film.mov").click();
-  await page.waitForFunction(() => window.calls.length === 2);
+  await page.getByText("Speichern geht gerade nicht.").waitFor();
+  assert.equal(await page.getByText("bleibt nur auf diesem Rechner").count(), 0);
+  await page.evaluate(() => { window.failure = null; });
+  await button(page, "Nicht übernehmen: Film.mov").click();
+  await page.waitForFunction(() => window.calls.length === 3);
   await page.getByText("„Film.mov“ bleibt nur auf diesem Rechner.").waitFor();
   const entry = "1".repeat(32);
-  assert.deepEqual(await page.evaluate(() => window.calls), [{ project, entry, send: true }, { project, entry, send: false }]);
+  assert.deepEqual(await page.evaluate(() => window.calls), [true, false, false].map((send) => ({ project, entry, send })));
 
   await page.evaluate((files) => window.show(files), [film({ sending: 1_000_000 }), file(2, "Plan.pdf", "entered")]);
   await list.getByText("1,0 MB von 4,0 MB").waitFor();

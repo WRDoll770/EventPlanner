@@ -271,6 +271,48 @@ async fn interrupted_hand_over_goes_on_after_a_restart() {
     assert_eq!(contents(&folder.path().join("files")), 3);
 }
 
+/// Alex lädt gerade die Show hoch und verliert dabei „Dateien lesen“, darf aber weiter
+/// schreiben. Was der Server bestätigt, darf die App dann nicht behalten.
+#[tokio::test]
+async fn confirmed_file_is_done_even_if_the_person_may_no_longer_read_files() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    let line = Line::to(&server.address).await;
+    let mut app = App::local().await;
+    sign_in_alex(&kim, &mut app, &line.address).await;
+    let rights = ["read_files", "write_files"];
+    allow(&kim, &app, &rights).await;
+    line.allow(2_500_000);
+    app.backend.hand_over(&[GALA].into()).await.unwrap();
+    app.until_link(Link::Offline).await;
+    kim.until_names(&["Gala"]).await;
+
+    // Als Owner dürfte Alex weiter alles lesen.
+    let people = format!("api/projects/{GALA}/access/people");
+    for (person, enabled) in [(&kim, true), (&app, false)] {
+        let path = format!("{people}/{}/owner", person.account.unwrap());
+        let answer = kim.send("PUT", &path, json!({ "enabled": enabled })).await;
+        assert_eq!(answer.status, 204, "{answer:?}");
+    }
+    let body = json!({
+        "account": app.account.unwrap().to_string(),
+        "permission": "read_files",
+        "enabled": false,
+    });
+    let answer = kim.send("PUT", "api/accounts/permission", body).await;
+    assert!(matches!(answer.status, 200..=204), "{answer:?}");
+
+    line.allow(u64::MAX);
+    kim.until_files(2).await;
+    assert!(kim.read_file(SHOW, None).await.unwrap() == film());
+    app.until_handed("alles übernommen", <[_]>::is_empty).await;
+    app.until("aufgeräumt", async |_| app.local_contents() == 0)
+        .await;
+    let state = app.state().await;
+    assert!(FileNode::find(&state.current, in_gala(SHOW)).is_none());
+    assert!(state.waiting.is_empty() && state.refused.is_empty());
+}
+
 #[tokio::test]
 async fn refused_file_stays_with_its_reason_until_the_person_decides() {
     let folder = TempDir::new().unwrap();

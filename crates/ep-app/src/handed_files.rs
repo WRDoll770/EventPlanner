@@ -22,7 +22,7 @@ use ep_core::{
 };
 use ep_json::{HandedFile, HandedFiles as Overview, HandedState};
 use ep_sync::{
-    Retry,
+    EntryDigest, Retry,
     client::{Link, Status},
 };
 use serde::{Deserialize, Serialize};
@@ -388,6 +388,7 @@ impl Shared {
         // In dieser Reihenfolge fehlt nichts, was der Server dazwischen ablehnt.
         let known = target.workspace.store.snapshot().await?;
         let ids: BTreeSet<Id> = known.history.iter().map(|(change, _)| change.id).collect();
+        let withheld = self.withheld(target, &local, &own).await?;
         let refused: BTreeMap<Id, String> = target
             .workspace
             .store
@@ -402,6 +403,14 @@ impl Shared {
         let step = |waiting: &Waiting, project: Id| {
             let changes = waiting.change_ids();
             let refusal = changes.iter().find_map(|id| refused.get(id));
+            let is_confirmed = |id: &Id| {
+                let is_here = ids.contains(id) && !known.unconfirmed.contains(id);
+                (is_here && !refused.contains_key(id)) || withheld.contains(id)
+            };
+            // Das gilt auch, wenn die Person das Projekt inzwischen nicht mehr sehen darf.
+            if waiting.problem.is_none() && changes.iter().all(is_confirmed) {
+                return Step::Done;
+            }
             if Project::find(&known.history, project).is_none() {
                 return match Project::find(&local, project) {
                     Some(_) => Step::NotYet,
@@ -415,7 +424,6 @@ impl Shared {
                 (Some(problem), Some(_)) => Step::Refused(problem.clone()),
                 (None, Some(reason)) => Step::Refused(reason.clone()),
                 (Some(problem), None) => Step::Failed(problem.clone()),
-                (None, None) if changes.is_subset(&ids) => Step::Done,
                 (None, None) => Step::Send,
             }
         };
@@ -460,6 +468,35 @@ impl Shared {
             let _ = self.clean().await;
         }
         Ok(next)
+    }
+
+    /// Welche Änderungen an diesen Dateien der Server hat, das Konto aber nicht behalten
+    /// darf, weil der Person inzwischen das Leserecht fehlt.
+    async fn withheld(
+        &self,
+        target: &Target,
+        local: &History,
+        files: &[Waiting],
+    ) -> Result<BTreeSet<Id>, AppError> {
+        let Workspace {
+            store,
+            device,
+            author,
+            ..
+        } = &target.workspace;
+        let entries = store.withheld_entries().await?;
+        if entries.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let projects = files.iter().filter_map(|w| Some(w.object()?.project));
+        let handed = hand_over(local, &projects.collect(), *device, *author);
+        let digest = |entry: &Entry| EntryDigest::of(entry).to_bytes();
+        Ok(handed
+            .into_iter()
+            .map(|change| (change.id, Entry::Change(change)))
+            .filter(|(_, entry)| entries.contains(&digest(entry)))
+            .map(|(id, _)| id)
+            .collect())
     }
 
     /// Bringt alle Fassungen einer Datei zum Server und trägt sie danach im Konto ein.
