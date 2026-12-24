@@ -50,7 +50,7 @@ impl Server {
         let known = Known {
             is_shared: self.is_shared,
             is_recipient_deleted: self.is_recipient_deleted,
-            contents: &[self.content],
+            contents: std::slice::from_ref(&self.content),
             is_genuine: self.is_genuine,
             history: &self.history,
             decisions: &self.decisions,
@@ -366,7 +366,7 @@ fn returned_decision_counts_unless_someone_answered_again() {
         let known = Known {
             is_shared: server.is_shared,
             is_recipient_deleted: server.is_recipient_deleted,
-            contents: &[server.content],
+            contents: std::slice::from_ref(&server.content),
             is_genuine: false,
             history: &server.history,
             decisions: &server.decisions,
@@ -550,22 +550,15 @@ fn who_only_writes_can_finish_a_new_file() {
     }
 }
 
-/// Ein Inhalt, der als Datei oder als Modell in Projekten liegt. Angegeben ist
-/// jeweils, ob er dort sichtbar ist und ob dort die allgemeinen Rechte gelten.
-fn in_projects(files: Option<(bool, bool)>, models: Option<(bool, bool)>) -> ContentOrigin {
-    let reach = |found: Option<(bool, bool)>| {
-        found.map_or(
-            Reach::default(),
-            |(is_visible_there, is_under_general_rights)| Reach {
-                is_somewhere: true,
-                is_visible_there,
-                is_under_general_rights,
-            },
-        )
-    };
+/// Alles im Projekt ist verboten.
+const NOTHING: ProjectAccess = ProjectAccess::exactly(PermissionSet::EMPTY);
+
+/// Ein Inhalt, der als Datei oder als Modell in Projekten liegt, mit dem, was dort für
+/// die Person gilt.
+fn in_projects(files: &[ProjectAccess], models: &[ProjectAccess]) -> ContentOrigin {
     ContentOrigin::InProjects {
-        files: reach(files),
-        models: reach(models),
+        files: files.to_vec(),
+        models: models.to_vec(),
     }
 }
 
@@ -590,25 +583,38 @@ fn file_content_must_be_uploaded_or_already_visible() {
     assert_eq!(FileContent::of_change(&set_content), Some(content));
 
     let missing = Err(Refusal::ContentMissing.into());
-    let hidden = |visible, general| in_projects(Some((visible, general)), None);
-    let model = |visible, general| in_projects(None, Some((visible, general)));
+    let hidden = |access| in_projects(&[access], &[]);
+    let model = |access| in_projects(&[], &[access]);
+    let general = ProjectAccess::GENERAL;
+    let grants = |permission| ProjectAccess {
+        granted: [permission].into_iter().collect(),
+        ..general
+    };
     let reads_projects = person(KIM, &[Permission::WriteFiles, Permission::ReadProjects]);
     for (origin, person, allowed) in [
         (ContentOrigin::Unknown, editor, false),
         (ContentOrigin::Unknown, sees_all, false),
-        (hidden(false, true), editor, false),
-        (hidden(false, true), sees_all, true),
-        // Im Projekt des Inhalts gilt ein Eintrag, die allgemeinen Rechte zählen nicht.
-        (hidden(false, false), sees_all, false),
-        (hidden(true, false), editor, true),
-        // Ein Modell sieht, wer das Projekt lesen darf, in dem es liegt.
-        (model(false, true), sees_all, false),
-        (model(false, true), reads_projects, true),
-        (model(false, false), reads_projects, false),
-        (model(true, false), sees_all, true),
-        // Liegt er als Datei und als Modell vor, genügt eins davon.
+        (hidden(general), editor, false),
+        (hidden(general), sees_all, true),
+        // Im Projekt des Inhalts ist es verboten, die allgemeinen Rechte helfen nicht.
+        (hidden(NOTHING), sees_all, false),
+        (hidden(ProjectAccess::OWNER), editor, true),
+        // Ein Recht von hier und eins von dort ergeben zusammen beide.
+        (hidden(grants(Permission::ViewAllFiles)), editor, true),
         (
-            in_projects(Some((true, false)), Some((false, false))),
+            hidden(grants(Permission::ViewAllFiles)),
+            reads_projects,
+            false,
+        ),
+        // Ein Modell sieht, wer das Projekt lesen darf, in dem es liegt.
+        (model(general), sees_all, false),
+        (model(general), reads_projects, true),
+        (model(NOTHING), reads_projects, false),
+        (model(grants(Permission::ReadProjects)), sees_all, true),
+        // Liegt er in mehreren Projekten, genügt eins davon.
+        (in_projects(&[NOTHING, general], &[]), sees_all, true),
+        (
+            in_projects(&[ProjectAccess::OWNER], &[NOTHING]),
             editor,
             true,
         ),
@@ -626,7 +632,7 @@ fn file_content_must_be_uploaded_or_already_visible() {
                 let renamed = server.receive(person, Entry::Change(rename), at(NOON));
                 assert!(renamed.is_ok(), "ein Name braucht keinen Inhalt");
             }
-            server.content = origin;
+            server.content = origin.clone();
             let result = server.receive(person, Entry::Change(set_content.clone()), at(NOON));
             if allowed {
                 assert!(result.is_ok(), "{origin:?}");
@@ -656,17 +662,17 @@ fn gdtf_file(id: u128, author: Id) -> Entry {
 fn gdtf_file_must_be_uploaded_and_genuine() {
     let kim = person(KIM, &[Permission::WriteGdtf]);
     // Wer nur die Prüfsumme kennt, erfährt nicht, ob die Angaben stimmen.
-    let hidden = in_projects(Some((false, true)), None);
+    let hidden = in_projects(&[ProjectAccess::GENERAL], &[]);
     for (content, is_genuine, expected) in [
         (ContentOrigin::Own, true, None),
         (ContentOrigin::Own, false, Some(Refusal::InvalidGdtf)),
-        (hidden, true, Some(Refusal::ContentMissing)),
+        (hidden.clone(), true, Some(Refusal::ContentMissing)),
         (hidden, false, Some(Refusal::ContentMissing)),
         (ContentOrigin::Unknown, true, Some(Refusal::ContentMissing)),
         (ContentOrigin::Unknown, false, Some(Refusal::ContentMissing)),
     ] {
         let mut server = Server {
-            content,
+            content: content.clone(),
             is_genuine,
             ..Server::default()
         };
@@ -772,18 +778,9 @@ fn uploader_may_confirm_an_unseen_deletion_of_a_gdtf_file() {
 /// auch nichts weg.
 #[test]
 fn project_roles_do_not_count_in_the_gdtf_library() {
-    let all_in_project = ProjectAccess {
-        is_owner: false,
-        entry: Some(Permission::ALL.into_iter().collect()),
-    };
-    let owner = ProjectAccess {
-        is_owner: true,
-        entry: None,
-    };
-    let nothing = ProjectAccess {
-        is_owner: false,
-        entry: Some(PermissionSet::EMPTY),
-    };
+    let all_in_project = ProjectAccess::exactly(Permission::ALL.into_iter().collect());
+    let owner = ProjectAccess::OWNER;
+    let nothing = ProjectAccess::exactly(PermissionSet::EMPTY);
     let writer = person(KIM, &[Permission::WriteGdtf]);
     let denied = Refusal::MissingPermission(Permission::WriteGdtf);
     for (person, access, expected) in [
@@ -802,26 +799,28 @@ fn project_roles_do_not_count_in_the_gdtf_library() {
     }
 }
 
-/// Ein Eintrag im Projekt gibt und nimmt Rechte, auch die zum Entscheiden.
+/// Allgemeine Rechte gelten auch im Projekt, solange sie dort nicht verboten sind.
+/// Das gilt auch für das Recht zum Entscheiden.
 #[test]
-fn access_to_the_project_replaces_general_rights() {
-    let entry = |permissions: &[Permission]| ProjectAccess {
+fn project_adds_to_general_rights_and_bans_win() {
+    let edit = Permission::EditProjects;
+    let set = |permissions: &[Permission]| permissions.iter().copied().collect();
+    let access = |granted: &[Permission], revoked: &[Permission]| ProjectAccess {
         is_owner: false,
-        entry: Some(permissions.iter().copied().collect()),
-    };
-    let owner = ProjectAccess {
-        is_owner: true,
-        entry: None,
+        granted: set(granted),
+        revoked: set(revoked),
     };
     let all = person(KIM, &Permission::ALL);
     let none = person(KIM, &[]);
-    let denied = Err(Refusal::MissingPermission(Permission::EditProjects).into());
+    let denied = Err(Refusal::MissingPermission(edit).into());
     for (person, access, expected) in [
-        (none, owner, Ok(true)),
-        (none, entry(&[Permission::EditProjects]), Ok(false)),
-        (all, entry(&[Permission::EditProjects]), Ok(false)),
+        (none, ProjectAccess::OWNER, Ok(true)),
+        (none, access(&[edit], &[]), Ok(false)),
+        (all, access(&[edit], &[]), Ok(true)),
+        (all, access(&[], &[Permission::ResolveConflicts]), Ok(false)),
         (all, ProjectAccess::GENERAL, Ok(true)),
-        (all, entry(&[Permission::ReadProjects]), denied),
+        (all, access(&[], &[edit]), denied),
+        (none, access(&[Permission::ReadProjects], &[]), denied),
         (none, ProjectAccess::GENERAL, denied),
     ] {
         let mut server = Server {
@@ -845,11 +844,8 @@ fn owners_get_no_hidden_content_from_other_projects() {
     let mut change = change(1, KIM, NOON, "");
     change.action = FileNode::create_file(&name, None, content).remove(0);
     let mut server = Server {
-        access: ProjectAccess {
-            is_owner: true,
-            entry: None,
-        },
-        content: in_projects(Some((false, true)), None),
+        access: ProjectAccess::OWNER,
+        content: in_projects(&[ProjectAccess::GENERAL], &[]),
         ..Server::default()
     };
     let result = server.receive(person(KIM, &[]), Entry::Change(change), at(NOON));
@@ -901,10 +897,10 @@ fn admins_see_every_content_but_open_only_models() {
     let mut setup = InitialSetup::open();
     setup.complete(KIM).unwrap();
     let admin = Person::from_local_login(Account::new(KIM, PermissionSet::EMPTY), &setup);
-    let hidden = in_projects(Some((false, false)), None);
+    let hidden = in_projects(&[NOTHING], &[]);
     assert!(hidden.allows(admin, CASE.object));
     assert!(!hidden.is_open_to(admin));
-    assert!(in_projects(None, Some((false, false))).is_open_to(admin));
+    assert!(in_projects(&[], &[NOTHING]).is_open_to(admin));
 }
 
 /// Das Modell sehen alle, die das Projekt lesen dürfen. Mit einer fremden Prüfsumme
@@ -927,26 +923,26 @@ fn model_needs_content_of_ones_own() {
     let forbidden = Refusal::MissingPermission(Permission::EditProjects);
     for (origin, person, expected) in [
         (ContentOrigin::Unknown, sees_all, missing),
-        (in_projects(Some((true, true)), None), sees_all, missing),
+        (in_projects(&[ProjectAccess::OWNER], &[]), sees_all, missing),
         (ContentOrigin::Own, sees_all, Ok(())),
         // Ein anderes Modell geht nur, wenn man es sehen darf.
-        (in_projects(None, Some((false, true))), sees_all, missing),
         (
-            in_projects(None, Some((false, true))),
+            in_projects(&[], &[ProjectAccess::GENERAL]),
+            sees_all,
+            missing,
+        ),
+        (
+            in_projects(&[], &[ProjectAccess::GENERAL]),
             reads_projects,
             Ok(()),
         ),
         // Dort gilt ein Eintrag, also helfen die allgemeinen Rechte nicht.
-        (
-            in_projects(None, Some((false, false))),
-            reads_projects,
-            missing,
-        ),
-        (in_projects(None, Some((true, false))), sees_all, Ok(())),
+        (in_projects(&[], &[NOTHING]), reads_projects, missing),
+        (in_projects(&[], &[ProjectAccess::OWNER]), sees_all, Ok(())),
         (ContentOrigin::Own, person(KIM, &[]), Err(forbidden.into())),
     ] {
         let mut server = Server {
-            content: origin,
+            content: origin.clone(),
             ..Server::default()
         };
         let result = server.receive(person, Entry::Change(set_model.clone()), at(NOON));
@@ -971,11 +967,11 @@ fn every_attachment_must_be_open() {
     let target = ChatTarget::Project(gala);
     message.action = ChatMessage::create(target, "", &[attachment.clone(), attachment]).unwrap();
     let writer = person(KIM, &[Permission::WriteChat]);
-    let open = in_projects(None, Some((true, false)));
-    let hidden = in_projects(None, Some((false, false)));
+    let open = in_projects(&[], &[ProjectAccess::OWNER]);
+    let hidden = in_projects(&[], &[NOTHING]);
     for (contents, is_sent) in [
-        (&[open, ContentOrigin::Own][..], true),
-        (&[open, hidden], false),
+        (&[open.clone(), ContentOrigin::Own][..], true),
+        (&[open.clone(), hidden.clone()], false),
         (&[hidden, open], false),
         (&[ContentOrigin::Unknown, ContentOrigin::Own], false),
         (&[], false),

@@ -317,24 +317,36 @@ async fn role_and_exceptions_decide_together() {
     assert_eq!(robin().await, set(&[read, edit, files]));
     change(&store, files, None).await;
     assert_eq!(robin().await, set(&[read, edit]));
-    // Ohne Rolle bleibt genau das übrig, was die Person gerade darf.
+    // Ohne Rolle bleibt, was einzeln eingestellt ist: Lesen im Chat ist verboten.
+    change(&store, files, Some(true)).await;
     give(&store, None).await;
-    assert_eq!(robin().await, set(&[read, edit]));
-    let changed = store.change_role_permission(alex(), GALA, OTHER_ROLE, read, false, NOW);
-    assert_eq!(changed.await.unwrap(), Ok(()));
-    assert_eq!(robin().await, set(&[read, edit]));
+    assert_eq!(robin().await, set(&[files]));
+    let with_general = rights(&store, ROBIN, GALA, set(&[read, chat])).await;
+    assert_eq!(with_general, set(&[read, files]));
     // Im anderen Projekt hat sich nie etwas geändert.
     let elsewhere = rights(&store, ROBIN, FAIR, PermissionSet::EMPTY).await;
     assert_eq!(elsewhere, PermissionSet::EMPTY);
 
+    // Ist nichts mehr eingestellt, gibt es auch keinen Eintrag mehr.
+    change(&store, files, None).await;
+    let has_entry = async || {
+        let overview = store.project_access(kim(), GALA).await.unwrap().unwrap();
+        overview.members.contains_key(&ROBIN)
+    };
+    assert!(has_entry().await);
+    change(&store, chat, None).await;
+    assert!(!has_entry().await);
+
+    give(&store, Some(ROLE)).await;
     let removed = store.remove_project_member(alex(), GALA, ROBIN, NOW);
     assert_eq!(removed.await.unwrap(), Ok(()));
     assert_eq!(robin().await, PermissionSet::EMPTY);
 }
 
-/// Entzieht man jemandem das erste Recht, bleiben alle anderen.
+/// Verboten ist nur, was ausdrücklich verboten wurde. Alles andere folgt den
+/// allgemeinen Rechten, auch wenn die sich später ändern.
 #[tokio::test]
-async fn first_change_starts_from_the_general_rights() {
+async fn general_rights_count_unless_the_project_bans_them() {
     let directory = TempDir::new().unwrap();
     let store = with_projects(&directory).await;
     let (read, edit) = (Permission::ReadProjects, Permission::EditProjects);
@@ -343,12 +355,17 @@ async fn first_change_starts_from_the_general_rights() {
     assert_eq!(rights(&store, ALEX, GALA, general()).await, set(&[read]));
     let unchanged = rights(&store, ALEX, FAIR, general()).await;
     assert_eq!(unchanged, set(&[read, edit]));
+    let more = set(&[read, edit, Permission::ReadFiles]);
+    let expected = set(&[read, Permission::ReadFiles]);
+    assert_eq!(rights(&store, ALEX, GALA, more).await, expected);
+    let nothing = rights(&store, ALEX, GALA, PermissionSet::EMPTY).await;
+    assert_eq!(nothing, PermissionSet::EMPTY);
     // Rechte für den ganzen Server bleiben auch in diesem Projekt.
     let person = store.person_within(alex(), GALA).await.unwrap();
     let permissions = person.account().permissions();
     assert!(permissions.contains(Permission::EditWiki));
 
-    // Als Owner darf Alex alles. Danach zählt der Eintrag wieder.
+    // Als Owner darf Alex alles. Danach gilt das Verbot wieder.
     make_owner(&store, ALEX, GALA).await;
     let all = PermissionSet::ALL_IN_PROJECT;
     assert_eq!(rights(&store, ALEX, GALA, general()).await, all);
@@ -465,8 +482,8 @@ async fn second_server_gets_every_change() {
     assert_eq!(log(&second, GALA).await, changes);
     let robin = second.project_accesses(ROBIN).await.unwrap().get(GALA);
     let expected = ProjectAccess {
-        is_owner: false,
-        entry: Some(set(&[Permission::ReadProjects, Permission::ReadChat])),
+        granted: set(&[Permission::ReadProjects, Permission::ReadChat]),
+        ..ProjectAccess::GENERAL
     };
     assert_eq!(robin, expected);
 }
@@ -553,6 +570,7 @@ async fn every_change_is_logged_once_with_before_and_after() {
             person,
             before,
             after,
+            replaced_general: false,
         } = what
         else {
             panic!("{what:?}");
@@ -709,7 +727,7 @@ async fn new_projects_and_deleted_accounts_are_logged_too() {
     assert_eq!(created.author.id, ALEX);
     assert!(matches!(
         &created.what,
-        ChangedAccess::Member { person, before, after }
+        ChangedAccess::Member { person, before, after, .. }
             if person.id == ALEX && !before.is_owner && after.is_owner
     ));
 
@@ -727,6 +745,7 @@ async fn new_projects_and_deleted_accounts_are_logged_too() {
         person,
         before,
         after,
+        ..
     } = &changes[0].what
     else {
         panic!("{changes:?}");

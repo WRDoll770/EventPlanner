@@ -4,7 +4,9 @@ use ep_core::{Id, PermissionSet};
 use leptos::prelude::*;
 
 use crate::{
-    api::project_access::{self, AccessChange, ChangedAccess, LoggedEntry, LoggedPerson},
+    api::project_access::{
+        self, AccessChange, ChangedAccess, LoggedEntry, LoggedMember, LoggedPerson,
+    },
     change_log::{ChangeLog, LogLine, LogPage},
 };
 
@@ -90,6 +92,7 @@ fn describe(change: &AccessChange) -> (String, Vec<String>) {
             person,
             before,
             after,
+            replaced_general,
         } => {
             let is_self = person.id == change.author.id;
             let name = person_text(person);
@@ -104,10 +107,12 @@ fn describe(change: &AccessChange) -> (String, Vec<String>) {
             let details = if before.entry == after.entry {
                 Vec::new()
             } else {
-                steps(
-                    entry_text(before.entry.as_ref()),
-                    entry_text(after.entry.as_ref()),
-                )
+                let text = |member: &LoggedMember| match &member.entry {
+                    None => "allgemeine Rechte".to_owned(),
+                    Some(entry) if *replaced_general => old_entry_text(entry),
+                    Some(entry) => entry_text(entry),
+                };
+                steps(text(before), text(after))
             };
             (title, details)
         }
@@ -136,26 +141,35 @@ fn rights_text(permissions: PermissionSet) -> String {
     }
 }
 
-fn entry_text(entry: Option<&LoggedEntry>) -> String {
-    let Some(entry) = entry else {
-        return "allgemeine Rechte".to_owned();
-    };
+/// Was zu den allgemeinen Rechten dazukam und was verboten war.
+fn entry_text(entry: &LoggedEntry) -> String {
+    let mut text = "allgemeine Rechte".to_owned();
+    if let Some(role) = &entry.role {
+        text.push_str(&format!(" und Rolle „{role}“"));
+    }
+    text + &details_text(entry, "zusätzlich", "verboten")
+}
+
+fn details_text(entry: &LoggedEntry, granted: &str, revoked: &str) -> String {
+    [(granted, entry.granted), (revoked, entry.revoked)]
+        .into_iter()
+        .filter(|(_, permissions)| *permissions != PermissionSet::EMPTY)
+        .map(|(word, permissions)| format!(", {word}: {}", names(permissions)))
+        .collect()
+}
+
+/// Ein Eintrag aus der Zeit, als er die allgemeinen Rechte noch ersetzte.
+fn old_entry_text(entry: &LoggedEntry) -> String {
     let Some(role) = &entry.role else {
         return format!(
-            "einzelne Rechte: {}",
+            "nur einzelne Rechte: {}",
             match names(entry.granted) {
                 names if names.is_empty() => "keine".to_owned(),
                 names => names,
             }
         );
     };
-    let mut text = format!("Rolle „{role}“");
-    for (word, permissions) in [("zusätzlich", entry.granted), ("aber ohne", entry.revoked)] {
-        if permissions != PermissionSet::EMPTY {
-            text.push_str(&format!(", {word}: {}", names(permissions)));
-        }
-    }
-    text
+    format!("nur Rolle „{role}“") + &details_text(entry, "zusätzlich", "aber ohne")
 }
 
 #[cfg(test)]
@@ -163,7 +177,7 @@ mod tests {
     use ep_core::{Permission, WallTime};
 
     use super::*;
-    use crate::api::project_access::{LoggedMember, LoggedRole};
+    use crate::api::project_access::LoggedRole;
 
     fn person(id: u128, name: &str) -> LoggedPerson {
         LoggedPerson {
@@ -251,11 +265,12 @@ mod tests {
             is_deleted: true,
             ..alex.clone()
         };
-        for (person, before, after, title, details) in [
+        for (person, before, after, replaced_general, title, details) in [
             (
                 &alex,
                 member(false, None),
                 member(true, None),
+                false,
                 "Kim hat Alex zum Owner gemacht",
                 &[][..],
             ),
@@ -263,6 +278,7 @@ mod tests {
                 &kim,
                 member(false, None),
                 member(true, None),
+                false,
                 "Kim ist jetzt Owner",
                 &[],
             ),
@@ -270,24 +286,42 @@ mod tests {
                 &alex,
                 member(false, None),
                 member(false, single(&[])),
+                true,
                 "Kim hat den Zugriff von Alex geändert",
-                &["Vorher: allgemeine Rechte", "Jetzt: einzelne Rechte: keine"],
+                &[
+                    "Vorher: allgemeine Rechte",
+                    "Jetzt: nur einzelne Rechte: keine",
+                ],
             ),
             (
                 &kim,
                 member(true, single(&[Permission::ReadFiles])),
                 member(true, role.clone()),
+                true,
                 "Kim hat den eigenen Zugriff geändert",
                 &[
-                    "Vorher: einzelne Rechte: Dateien lesen",
-                    "Jetzt: Rolle „Licht“, zusätzlich: Projekte schreiben, aber ohne: Projekt-Chat \
-                     lesen",
+                    "Vorher: nur einzelne Rechte: Dateien lesen",
+                    "Jetzt: nur Rolle „Licht“, zusätzlich: Projekte schreiben, aber ohne: \
+                     Projekt-Chat lesen",
+                ],
+            ),
+            (
+                &alex,
+                member(false, single(&[Permission::ReadFiles])),
+                member(false, role.clone()),
+                false,
+                "Kim hat den Zugriff von Alex geändert",
+                &[
+                    "Vorher: allgemeine Rechte, zusätzlich: Dateien lesen",
+                    "Jetzt: allgemeine Rechte und Rolle „Licht“, zusätzlich: Projekte schreiben, \
+                     verboten: Projekt-Chat lesen",
                 ],
             ),
             (
                 &gone,
                 member(true, None),
                 member(false, None),
+                false,
                 "Kim hat Alex (gelöscht) als Owner entfernt",
                 &[],
             ),
@@ -296,6 +330,7 @@ mod tests {
                 person: person.clone(),
                 before,
                 after,
+                replaced_general,
             });
             assert_eq!(shown, title);
             assert_eq!(lines, details);

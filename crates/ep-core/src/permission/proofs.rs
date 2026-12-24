@@ -234,27 +234,44 @@ fn project_access_stays_in_the_project() {
     }
 }
 
-/// Im Projekt zählt genau der Eintrag, bei Ownern alles. Die allgemeinen Rechte
-/// spielen dann keine Rolle mehr.
+/// Ein ausdrückliches Verbot geht vor. Sonst genügt es, wenn die Person etwas allgemein,
+/// mit ihrer Rolle oder mit ihrem Eintrag darf. Owner dürfen alles.
 #[kani::proof]
-fn entry_replaces_the_general_rights() {
+fn only_an_explicit_ban_takes_a_general_right() {
     let person = any_person();
     let (role, exceptions): (PermissionSet, Exceptions) = (kani::any(), kani::any());
     let is_owner = kani::any();
-    let access = ProjectAccess {
-        is_owner,
-        entry: Some(exceptions.apply(role)),
+    let entry = ProjectEntry {
+        role: None,
+        exceptions,
     };
+    let access = entry.access(is_owner, role);
     let permission: Permission = kani::any();
     kani::assume(permission.is_for_projects());
-    let expected = is_owner
-        || (role.contains(permission) || exceptions.granted().contains(permission))
-            && !exceptions.revoked().contains(permission);
-    kani::cover!(expected && !is_owner, "erlaubt");
-    kani::cover!(!expected, "verboten");
+    let is_general = person.account().permissions().contains(permission);
+    let is_banned = exceptions.revoked().contains(permission);
+    let is_given = role.contains(permission) || exceptions.granted().contains(permission);
+    let expected = is_owner || (is_general || is_given) && !is_banned;
+    kani::cover!(expected && !is_owner && !is_given, "nur allgemein erlaubt");
+    kani::cover!(expected && !is_owner && !is_general, "nur hier erlaubt");
+    kani::cover!(!expected && is_general, "hier verboten");
 
     let inside = person.within(access).account().permissions();
     assert!(inside.contains(permission) == expected);
+}
+
+/// Was ein Gerät sich vom Server gemerkt hat, gilt genau so, auch wenn sich die
+/// allgemeinen Rechte unterscheiden.
+#[kani::proof]
+fn remembered_rights_are_exact() {
+    let person = any_person();
+    let permissions: PermissionSet = kani::any();
+    let inside = person.within(ProjectAccess::exactly(permissions));
+    let permission: Permission = kani::any();
+    kani::assume(permission.is_for_projects());
+    assert!(
+        inside.account().permissions().contains(permission) == permissions.contains(permission)
+    );
 }
 
 /// Rechte im Projekt vergeben genau seine Owner und Admins, und nie eins, das für

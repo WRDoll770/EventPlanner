@@ -4,9 +4,8 @@
 use std::collections::HashSet;
 
 use ep_core::{
-    Account, ChangeContent, ChatMessage, ContentOrigin, FileContent, GdtfFile, Id, ModelField,
-    Object, ObjectRef, Permission, PermissionSet, Person, Plugin, Project, ProjectAccess,
-    ProjectModel, Reach, WallTime, plugin_contents,
+    ChangeContent, ChatMessage, ContentOrigin, FileContent, GdtfFile, Id, ModelField, ObjectRef,
+    Plugin, Project, ProjectModel, WallTime, plugin_contents,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -268,9 +267,7 @@ pub(crate) async fn content_origin(
     .bind(content.to_string())
     .fetch_all(&mut *connection)
     .await?;
-    // Ohne die allgemeinen Rechte bleibt nur, was im Projekt gilt.
-    let nobody = Person::from_keycloak_login(Account::new(account, PermissionSet::EMPTY), None);
-    let mut in_files = Reach::default();
+    let mut in_files = Vec::new();
     for row in &files {
         let file = ObjectRef {
             project: read_id(row, "project")?,
@@ -280,9 +277,10 @@ pub(crate) async fn content_origin(
             return Ok(ContentOrigin::Own);
         }
         let access = access_to(connection, file.project, account).await?;
-        add_project(&mut in_files, access, || {
-            nobody.within(access).reads_file(file.object, false)
-        });
+        // Meistens gilt überall dasselbe.
+        if !in_files.contains(&access) {
+            in_files.push(access);
+        }
     }
     let models = sqlx::query(
         "SELECT DISTINCT project FROM changes
@@ -293,15 +291,13 @@ pub(crate) async fn content_origin(
     .bind(format!("{content} "))
     .fetch_all(&mut *connection)
     .await?;
-    let mut in_models = Reach::default();
+    let mut in_models = Vec::new();
     for row in &models {
         let project = read_id(row, "project")?;
         let access = access_to(connection, project, account).await?;
-        add_project(&mut in_models, access, || {
-            let person = nobody.within(access);
-            let seen = person.check(Permission::ReadProjects, Object::Project(project));
-            seen.is_ok()
-        });
+        if !in_models.contains(&access) {
+            in_models.push(access);
+        }
     }
     Ok(if files.is_empty() && models.is_empty() {
         ContentOrigin::Unknown
@@ -311,12 +307,4 @@ pub(crate) async fn content_origin(
             models: in_models,
         }
     })
-}
-
-/// Merkt sich ein Projekt, in dem der Inhalt liegt. `sees_there` sagt, ob die Person
-/// ihn dort auch ohne ihre allgemeinen Rechte sieht.
-fn add_project(reach: &mut Reach, access: ProjectAccess, sees_there: impl Fn() -> bool) {
-    reach.is_somewhere = true;
-    reach.is_under_general_rights |= access == ProjectAccess::GENERAL;
-    reach.is_visible_there |= sees_there();
 }

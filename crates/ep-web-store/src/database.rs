@@ -5,7 +5,7 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{IdbDatabase, IdbObjectStoreParameters, IdbRequest, IdbTransaction};
 
-use crate::StoreError;
+use crate::{StoreError, saving::Saving};
 
 /// Version 2 brachte [`DECISIONS`], Version 3 [`MODELS`]. Seit Version 4 stehen
 /// Bestätigungen des Hauptservers in den Einträgen. Umzubauen gibt es dafür
@@ -118,9 +118,16 @@ pub async fn finished(request: &IdbRequest) -> Result<JsValue, StoreError> {
 
 /// Ergibt sich, sobald alles gespeichert ist. Muss vor dem ersten Warten
 /// angelegt werden, sonst kann das Ereignis schon vorbei sein.
-pub fn committed(transaction: &IdbTransaction) -> JsFuture {
-    JsFuture::from(Promise::new(&mut |resolve, reject| {
+pub fn committed(
+    transaction: &IdbTransaction,
+) -> impl Future<Output = Result<JsValue, JsValue>> + use<> {
+    let saving = Saving::begin();
+    let done = JsFuture::from(Promise::new(&mut |resolve, reject| {
         transaction.set_oncomplete(Some(&resolve));
         transaction.set_onabort(Some(&reject));
-    }))
+    }));
+    async move {
+        let _saving = saving;
+        done.await
+    }
 }
