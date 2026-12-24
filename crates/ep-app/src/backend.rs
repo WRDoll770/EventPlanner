@@ -10,7 +10,8 @@ use std::{
 };
 
 use ep_core::{
-    Area, ContentPurpose, Id, ObjectRef, PluginImage, Preview, StockItem, SwitchTimes, WallTime,
+    Area, ContentPurpose, FileContent, FileNode, Id, NodeKind, ObjectRef, PluginImage, Preview,
+    StockItem, SwitchTimes, WallTime, separate_files,
 };
 use ep_json::{
     Answer, DecideRequest, DeviceDecision, Link, Overview, Place, ReceiveAnswer, ReceiveRequest,
@@ -36,10 +37,12 @@ use crate::{
     detour::CurrentWay,
     direct_share::DirectShare,
     download,
+    handed_files::{HandedFiles, Target},
     identity::Identity,
     lan_stock::{self, DISK_RESERVE, LanStock},
+    local_files::LocalFiles,
     media::MediaFile,
-    offline_files::{self, OfflineFiles},
+    offline_files::{self, Copy, OfflineFiles},
     receive::Receiver,
     saved::{Login, Saved, SavedAccount},
     server::{Http, read_content},
@@ -64,6 +67,10 @@ pub(crate) struct Shared {
     folder: PathBuf,
     /// Projekte ohne Server.
     local: Workspace,
+    /// Die Inhalte ihrer Dateien.
+    local_files: LocalFiles,
+    /// Was davon gerade in ein Konto geht.
+    handed_files: HandedFiles,
     pub(crate) http: Http,
     /// Wie alles außer dem Abgleich zum Hauptserver kommt.
     way: CurrentWay,
@@ -107,6 +114,7 @@ struct Online {
     temp_server: TempServer,
     offline_files: OfflineFiles,
     lan_stock: LanStock,
+    handing: JoinHandle<()>,
     watching: JoinHandle<()>,
 }
 
@@ -120,6 +128,7 @@ struct Sharing {
 impl Drop for Online {
     fn drop(&mut self) {
         self.watching.abort();
+        self.handing.abort();
     }
 }
 
@@ -158,13 +167,20 @@ impl Backend {
         let Identity { device, author } = Identity::load_or_create(folder)?;
         let saved = Saved::load(folder);
         let way = CurrentWay::new(network.way());
+        let local = Workspace {
+            store,
+            device,
+            author,
+        };
+        let local_files = LocalFiles::new(folder);
+        let handed_files = HandedFiles::new(folder, local.clone(), local_files.clone());
+        // Klappt es nicht, belegen alte Dateien nur Platz bis zum nächsten Start.
+        let _ = handed_files.clean().await;
         let shared = Arc::new(Shared {
             folder: folder.to_owned(),
-            local: Workspace {
-                store,
-                device,
-                author,
-            },
+            local,
+            local_files,
+            handed_files,
             http: Http::new(way.clone()).await?,
             way,
             times,
@@ -334,9 +350,7 @@ impl Backend {
         file: ObjectRef,
         version: Option<Id>,
     ) -> Result<Vec<u8>, AppError> {
-        if version.is_none()
-            && let Some(copy) = self.offline_copy(file).await
-        {
+        if let Some(copy) = self.copy_here(file, version).await? {
             if copy.content.size > LARGEST_COMPARED as u64 {
                 return Err(AppError::InvalidRequest);
             }
@@ -348,11 +362,81 @@ impl Backend {
         read_content(response.await?, LARGEST_COMPARED).await
     }
 
-    /// Siehe [`OfflineFiles::instead_of_server`].
-    pub(crate) async fn offline_copy(&self, file: ObjectRef) -> Option<offline_files::Copy> {
+    /// Der Inhalt einer Datei, wenn er gerade von diesem Rechner kommt und nicht vom
+    /// Server. Mit Konto siehe [`OfflineFiles::instead_of_server`].
+    pub(crate) async fn copy_here(
+        &self,
+        file: ObjectRef,
+        version: Option<Id>,
+    ) -> Result<Option<Copy>, AppError> {
+        {
+            let current = self.0.current.read().await;
+            if let Some(online) = &current.online {
+                let copy = || online.offline_files.instead_of_server(file);
+                return Ok(version.is_none().then(copy).flatten());
+            }
+            if current.saved != Saved::Local {
+                return Ok(None);
+            }
+        }
+        let state = self.0.local.current(&Person::default()).await?;
+        let node = FileNode::find_with_deleted(&state.current, file);
+        let node = node.ok_or(AppError::NoAttachment)?;
+        let content = match (version, node.kind) {
+            (Some(version), _) => {
+                let mut changes = state.history.iter().map(|(change, _)| change);
+                let change = changes.find(|change| change.id == version && change.object == file);
+                change.and_then(FileContent::of_change)
+            }
+            (None, NodeKind::File(content)) => content,
+            (None, NodeKind::Folder) => None,
+        };
+        let content = content.ok_or(AppError::NoAttachment)?;
+        let stored = self.0.local_files.find(content).await?;
+        Ok(Some(Copy {
+            path: stored.ok_or(AppError::HandedOver)?.path(),
+            name: node.name,
+            content,
+        }))
+    }
+
+    /// Nimmt ohne Server einen Teil einer Datei auf, siehe [`LocalFiles::add`]. In den
+    /// Verlauf trägt sie die Oberfläche danach selbst ein.
+    pub async fn add_file_part(
+        &self,
+        content: FileContent,
+        offset: u64,
+        part: Vec<u8>,
+    ) -> Result<u64, AppError> {
+        // Bis das geschrieben ist, soll niemand das Konto wechseln.
         let current = self.0.current.read().await;
-        let online = current.online.as_ref()?;
-        online.offline_files.instead_of_server(file)
+        if current.saved != Saved::Local {
+            return Err(AppError::InvalidRequest);
+        }
+        self.0.local_files.add(content, offset, part).await
+    }
+
+    /// Wartet, bis sich bei den Dateien aus übernommenen Projekten seit `seen` etwas
+    /// geändert hat. Bei 0 kommt die Antwort sofort.
+    pub async fn handed_files(&self, seen: u64) -> Result<ep_json::HandedFiles, AppError> {
+        let account = self.account().await?;
+        Ok(self.0.handed_files.overview(account, seen).await)
+    }
+
+    /// Lädt eine übernommene Datei nach einem Fehler noch einmal hoch.
+    pub async fn send_handed_file(&self, file: ObjectRef) -> Result<(), AppError> {
+        self.0.handed_files.retry(self.account().await?, file)
+    }
+
+    /// Siehe [`HandedFiles::keep_here`].
+    pub async fn keep_handed_file(&self, file: ObjectRef) -> Result<(), AppError> {
+        self.0.handed_files.keep_here(self.account().await?, file)
+    }
+
+    async fn account(&self) -> Result<Id, AppError> {
+        let current = self.0.current.read().await;
+        let online = current.online.as_ref().ok_or(AppError::NotSignedIn)?;
+        Ok(online.workspace.author)
     }
 
     /// Wartet, bis sich bei den behaltenen Dateien seit `seen` etwas geändert hat. Bei 0
@@ -395,9 +479,7 @@ impl Backend {
         folder: &Path,
         name: &str,
     ) -> Result<String, AppError> {
-        if version.is_none()
-            && let Some(copy) = self.offline_copy(file).await
-        {
+        if let Some(copy) = self.copy_here(file, version).await? {
             return download::save_copy(&copy.path, folder, name).await;
         }
         let (address, session) = self.signed_in_server().await?;
@@ -631,8 +713,9 @@ impl Backend {
 
     /// Übergibt ausgewählte Projekte dieses Rechners an das angemeldete Konto.
     ///
-    /// Danach stehen sie hier unter den gelöschten. Bricht es dazwischen ab,
-    /// sind sie an beiden Stellen, und ein zweiter Versuch legt nichts doppelt an.
+    /// Danach stehen sie hier unter den gelöschten. Dateien laden danach nach und nach
+    /// hoch, siehe [`HandedFiles`]. Bricht es dazwischen ab, sind sie an beiden Stellen,
+    /// und ein zweiter Versuch legt nichts doppelt an.
     pub async fn hand_over(&self, projects: &BTreeSet<Id>) -> Result<(), AppError> {
         let current = self.0.current.read().await;
         let (Some(online), Some(login)) = (&current.online, current.login()) else {
@@ -640,8 +723,10 @@ impl Backend {
         };
         let local = &self.0.local;
         loop {
+            let account = online.workspace.author;
             let changes = local.for_target(projects, &online.workspace).await?;
-            for change in &changes {
+            let separated = separate_files(changes, &self.0.handed_files.waiting(account));
+            for change in &separated.at_once {
                 let is_stock = change.object == StockItem::object(change.object.object);
                 let area = if is_stock {
                     Area::Material
@@ -656,9 +741,12 @@ impl Backend {
                     }
                 }
             }
-            online.workspace.take(changes).await?;
+            // Zuerst, sonst fehlten die Dateien nach einem Absturz im Konto.
+            self.0.handed_files.add(account, &separated.files).await?;
+            online.workspace.take(separated.at_once).await?;
             current.wake();
-            let known = online.workspace.known_ids().await?;
+            let mut known = online.workspace.known_ids().await?;
+            known.extend(self.0.handed_files.waiting_changes(account));
             let is_known = |id| known.contains(&id);
             // Kam inzwischen etwas dazu, geht auch das noch mit.
             if local
@@ -990,6 +1078,18 @@ impl Shared {
                 disk_reserve: self.disk_reserve,
             },
         );
+        let shared = Arc::downgrade(self);
+        let handing = self.handed_files.start(Target {
+            workspace: workspace.clone(),
+            http: self.http.clone(),
+            session: login.session.clone(),
+            status: sync.status(),
+            on_change: Box::new(move || {
+                if let Some(shared) = shared.upgrade() {
+                    shared.announce(true);
+                }
+            }),
+        });
         let watching = tokio::spawn(watch_sync(
             Arc::downgrade(self),
             workspace.clone(),
@@ -1005,6 +1105,7 @@ impl Shared {
             temp_server,
             offline_files,
             lan_stock,
+            handing,
             watching,
         })
     }

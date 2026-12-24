@@ -14,9 +14,9 @@ use tokio::{
 
 use super::*;
 
-const LIGHT: Id = Id::from_u128(40);
-const PLAN: Id = Id::from_u128(41);
-const SHOW: Id = Id::from_u128(42);
+pub const LIGHT: Id = Id::from_u128(40);
+pub const PLAN: Id = Id::from_u128(41);
+pub const SHOW: Id = Id::from_u128(42);
 const NEW: Id = Id::from_u128(43);
 const FILE_RIGHTS: [&str; 4] = [
     "read_projects",
@@ -25,11 +25,11 @@ const FILE_RIGHTS: [&str; 4] = [
     "download_files",
 ];
 
-fn in_gala(id: Id) -> ObjectRef {
+pub fn in_gala(id: Id) -> ObjectRef {
     FileNode::object(GALA, id)
 }
 
-fn file_name(text: &str) -> FileName {
+pub fn file_name(text: &str) -> FileName {
     FileName::new(text).unwrap()
 }
 
@@ -352,13 +352,13 @@ async fn signing_out_deletes_the_copies_but_not_the_choice() {
 }
 
 /// Lässt nur so viele Bytes durch, wie der Test erlaubt. Danach kommt nichts mehr an.
-struct Line {
-    address: String,
+pub struct Line {
+    pub address: String,
     left: Arc<AtomicU64>,
 }
 
 impl Line {
-    async fn to(server: &str) -> Self {
+    pub async fn to(server: &str) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let left = Arc::new(AtomicU64::new(u64::MAX));
@@ -384,7 +384,7 @@ impl Line {
         Self { address, left }
     }
 
-    fn allow(&self, bytes: u64) {
+    pub fn allow(&self, bytes: u64) {
         self.left.store(bytes, Ordering::SeqCst);
     }
 }

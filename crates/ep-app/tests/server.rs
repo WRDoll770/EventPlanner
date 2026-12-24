@@ -1,6 +1,8 @@
 //! Prüft die App mit einem echten Hauptserver, ohne Fenster.
 
 mod common;
+#[path = "common/local_files.rs"]
+mod local_files;
 #[path = "common/offline_files.rs"]
 mod offline_files;
 

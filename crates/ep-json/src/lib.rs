@@ -5,6 +5,7 @@
 
 mod connection;
 mod entry;
+mod handed;
 mod lan_website;
 mod offline;
 mod received;
@@ -18,6 +19,7 @@ pub use entry::{
     DecisionEntry, Entry, ServerReceipt, SyncState, decode, decode_decision, encode,
     encode_decision,
 };
+pub use handed::{HandedFile, HandedFiles, HandedState};
 pub use lan_website::{
     LAN_API, LAN_MARKER, LanAnswer, LanFixture, LanPacking, LanProject, LanProjects, LanState,
     LanTask,

@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    Action, ChangeContent, History, Id, ObjectRef, StockItem, StockUnit, Timestamp, Value,
+    Action, ChangeContent, FileContent, History, Id, ObjectRef, Project, StockItem, StockUnit,
+    Timestamp, Value,
 };
 
 /// Alle Änderungen der `projects` und des Materials, das sie brauchen, so als
@@ -40,6 +41,54 @@ pub fn hand_over(
         .collect();
     changes.sort();
     changes
+}
+
+/// Was gleich ins Konto kann und welche Dateien erst ihren Inhalt brauchen.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Separated {
+    pub at_once: Vec<ChangeContent>,
+    /// Alle Änderungen dieser Dateien. Der Server nimmt sie erst, wenn er die Inhalte
+    /// hat.
+    pub files: BTreeMap<ObjectRef, Vec<ChangeContent>>,
+}
+
+/// Trennt aus [`hand_over`] die Dateien ab, die noch hochladen müssen.
+///
+/// Dazu gehören auch neue Angaben zu Dateien, die schon warten (`waiting`). Sonst stünde
+/// im Konto eine Datei ohne Inhalt.
+pub fn separate_files(changes: Vec<ChangeContent>, waiting: &BTreeSet<ObjectRef>) -> Separated {
+    let has_content = |change: &&ChangeContent| FileContent::of_change(change).is_some();
+    let mut files = waiting.clone();
+    files.extend(changes.iter().filter(has_content).map(|c| c.object));
+    let mut separated = Separated::default();
+    for change in changes {
+        if files.contains(&change.object) {
+            let of_file = separated.files.entry(change.object).or_default();
+            of_file.push(change);
+        } else {
+            separated.at_once.push(change);
+        }
+    }
+    separated
+}
+
+/// Alle Inhalte von Dateien, die auf dem Rechner bleiben müssen.
+///
+/// `handed` sind Änderungen, die der Server eines Kontos bestätigt hat. Deren Inhalt darf
+/// weg, sobald auch das Projekt hier gelöscht ist. Arbeitet die Person hier weiter damit,
+/// bleibt er. Alles andere bleibt immer, denn Gelöschtes lässt sich wiederherstellen.
+pub fn contents_to_keep(history: &History, handed: &BTreeSet<Id>) -> BTreeSet<FileContent> {
+    let mut is_live = BTreeMap::new();
+    let contents = history.iter().filter_map(|(change, _)| {
+        let content = FileContent::of_change(change)?;
+        let project = change.object.project;
+        let is_needed = !handed.contains(&change.id)
+            || *is_live
+                .entry(project)
+                .or_insert_with(|| Project::find(history, project).is_some());
+        is_needed.then_some(content)
+    });
+    contents.collect()
 }
 
 /// Das Material auf den Packlisten und alle Geräte, die dazu erfasst sind.
@@ -83,7 +132,7 @@ fn needed_stock(history: &History, projects: &BTreeSet<Id>) -> BTreeSet<ObjectRe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Change, Field, PackingEntry, Project, WallTime};
+    use crate::{Change, Field, FileName, FileNode, PackingEntry, WallTime};
 
     const OLD_DEVICE: Id = Id::from_u128(1);
     const NOBODY: Id = Id::from_u128(2);
@@ -199,5 +248,92 @@ mod tests {
     #[test]
     fn nothing_chosen_means_nothing_handed_over() {
         assert_eq!(hand_over(&example(), &BTreeSet::new(), DEVICE, KIM), []);
+    }
+
+    const PLAN: Id = Id::from_u128(30);
+    const SHOW: Id = Id::from_u128(31);
+    const LIGHT: Id = Id::from_u128(32);
+
+    fn content(number: u8) -> FileContent {
+        FileContent {
+            hash: [number; 32],
+            size: 5,
+        }
+    }
+
+    /// Gala mit einem Ordner und dem Plan in zwei Fassungen, die Messe mit der Show.
+    fn with_files() -> Local {
+        let mut local = Local::default();
+        let name = |text| FileName::new(text).unwrap();
+        for (id, title) in [(GALA, "Gala"), (FAIR, "Messe")] {
+            local.set(Project::object(id), "name", text(title));
+        }
+        let folder = FileNode::create_folder(&name("Licht"), None);
+        let plan = FileNode::create_file(&name("Plan.pdf"), Some(LIGHT), content(1));
+        let show = FileNode::create_file(&name("Show.txt"), None, content(2));
+        for (project, id, actions) in [
+            (GALA, LIGHT, folder),
+            (GALA, PLAN, plan),
+            (FAIR, SHOW, show),
+        ] {
+            for action in actions {
+                local.write(FileNode::object(project, id), action);
+            }
+        }
+        let plan = FileNode::object(GALA, PLAN);
+        let seen = FileNode::find(&local.history, plan).unwrap();
+        for action in seen.replace_content(Some(&seen), content(3)).unwrap() {
+            local.write(plan, action);
+        }
+        local
+    }
+
+    #[test]
+    fn files_wait_with_everything_about_them_and_folders_do_not() {
+        let mut local = with_files();
+        let plan = FileNode::object(GALA, PLAN);
+        let changes = hand_over(&local.history, &[GALA].into(), DEVICE, KIM);
+        let separated = separate_files(changes, &BTreeSet::new());
+        let at_once = separated.at_once.iter().map(|change| change.object);
+        let expected = [Project::object(GALA), FileNode::object(GALA, LIGHT)];
+        assert_eq!(at_once.collect::<BTreeSet<_>>(), expected.into());
+        assert_eq!(separated.files.keys().collect::<Vec<_>>(), [&plan]);
+        // Zwei Fassungen, Name und Ordner.
+        assert_eq!(separated.files[&plan].len(), 4);
+
+        // Ein neuer Name geht nur dann allein, wenn der Inhalt nicht mehr wartet.
+        local.set(plan, "file.name", text("Neu.pdf"));
+        let changes = hand_over(&local.history, &[GALA].into(), DEVICE, KIM);
+        let rename = vec![changes.last().unwrap().clone()];
+        let alone = separate_files(rename.clone(), &BTreeSet::new());
+        assert_eq!((alone.at_once.len(), alone.files.len()), (1, 0));
+        let waiting = separate_files(rename, &[plan].into());
+        assert_eq!((waiting.at_once.len(), waiting.files.len()), (0, 1));
+    }
+
+    #[test]
+    fn contents_go_only_when_the_server_has_them_and_the_project_is_gone() {
+        let mut local = with_files();
+        let of_gala = local.history.iter().map(|(change, _)| change);
+        let of_gala = of_gala.filter(|change| change.object.project == GALA);
+        let handed: BTreeSet<Id> = of_gala.map(|change| change.id).collect();
+        let all = BTreeSet::from([content(1), content(2), content(3)]);
+        let keep = |local: &Local, handed| contents_to_keep(&local.history, handed);
+        assert_eq!(keep(&local, &handed), all);
+        for project in [GALA, FAIR] {
+            local.write(Project::object(project), Action::Delete);
+        }
+        // Die Messe ist nur gelöscht und kann wiederkommen.
+        assert_eq!(keep(&local, &handed), [content(2)].into());
+        let nothing = BTreeSet::new();
+        assert_eq!(keep(&local, &nothing), all);
+        // Dieselbe Datei noch einmal in einem anderen Projekt hält den Inhalt fest.
+        let name = FileName::new("Kopie.pdf").unwrap();
+        for action in FileNode::create_file(&name, None, content(1)) {
+            local.write(FileNode::object(FAIR, LAMP), action);
+        }
+        assert_eq!(keep(&local, &handed), [content(1), content(2)].into());
+        local.write(Project::object(GALA), Action::Restore);
+        assert_eq!(keep(&local, &handed), all);
     }
 }

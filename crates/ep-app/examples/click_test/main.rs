@@ -1,8 +1,9 @@
 //! Klicktest für die fertige App, mit echtem Fenster auf jedem System.
 //!
 //! Er legt ohne Server ein Projekt an, schließt die App, startet sie neu und
-//! sucht das Projekt. Danach verbindet er sie mit einem Server auf diesem
-//! Rechner, übergibt das Projekt, sieht ein PDF an, auch ohne Server, spielt eine große Tonaufnahme ab,
+//! sucht das Projekt. Dort legt er eine Datei ab und öffnet sie nach einem Neustart.
+//! Danach verbindet er die App mit einem Server auf diesem
+//! Rechner, übergibt das Projekt mit der Datei, sieht ein PDF an, auch ohne Server, spielt eine große Tonaufnahme ab,
 //! zeigt in der Dateiliste ein Bild aus einem Video, teilt eine Datei auch mit
 //! geschlossenem Fenster, empfängt sie selbst wieder,
 //! meldet sich ab und über einen nachgebauten Anmeldedienst wieder an. Den Browser
@@ -68,6 +69,14 @@ const OLD_UPDATE: &str = "älteres Update nicht anbieten";
 const STEPS: &[(&str, &[&str])] = &[
     ("anlegen", &[include_str!("create.js")]),
     ("wiederfinden", &[include_str!("find.js")]),
+    (
+        "Datei ganz ohne Server hinzufügen",
+        &[include_str!("add_local_file.js")],
+    ),
+    (
+        "Datei ganz ohne Server wiederfinden",
+        &[include_str!("open_local_file.js")],
+    ),
     (CRASH, &[include_str!("before_crash.js")]),
     ("verbinden", &[include_str!("connect.js")]),
     ("Dateien im Chat", &[include_str!("chat.js")]),

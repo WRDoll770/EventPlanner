@@ -5,6 +5,9 @@
 //! ein Neuladen und warten ohne Verbindung. Passt eine nicht aufs Gerät, geht sie nur
 //! mit Verbindung und solange die Seite offen ist. So ist es auch bei der GDTF-Ablage.
 //!
+//! Arbeitet die Desktop-App ganz ohne Server, legt sie Dateien fürs Projekt selbst ab. Dann
+//! ist nichts hochzuladen, und in der Liste steht nur, was gerade noch gespeichert wird.
+//!
 //! In den Verlauf kommt eine Datei erst, wenn ihr Inhalt beim Server ist.
 
 use std::time::Duration;
@@ -15,9 +18,10 @@ use ep_core::{
 };
 use ep_gdtf::GdtfError;
 use ep_web_store::{
-    FileGoal, Snapshot, StoreError, WaitingFile, WaitingFileStore, WaitingState, new_id,
+    FileGoal, Snapshot, StoreError, WaitingFile, WaitingFileStore, WaitingState, app, new_id,
 };
 use futures_util::future::{AbortHandle, abortable};
+use js_sys::Uint8Array;
 use leptos::{
     ev,
     prelude::*,
@@ -37,6 +41,8 @@ use crate::{
 
 /// So lange wartet die Seite nach einem Fehler, danach immer doppelt so lange.
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
+/// So viel bekommt die Desktop-App auf einmal, wenn es keinen Server gibt.
+const LOCAL_PART: u64 = 4 * 1024 * 1024;
 const LONGEST_PAUSE: Duration = Duration::from_secs(15);
 
 /// Was aus einer Datei werden soll.
@@ -177,6 +183,11 @@ impl Upload {
     /// Steht sie schon bei den Dateien im Projekt?
     pub fn is_entered(&self) -> bool {
         matches!(*self.status.read(), Status::Entered(_))
+    }
+
+    /// Kann sie gerade zum Server oder ohne Server in den Ordner der App?
+    fn can_go(&self, session: Session) -> bool {
+        self.project.is_some() && session.keeps_files() || session.can_send(self.size)
     }
 
     fn is_running(&self) -> bool {
@@ -425,8 +436,7 @@ impl Uploads {
                     // Mit Verbindung geht sie auch so hoch. Dann muss nur die Seite
                     // offen bleiben, und das sagt sie.
                     Err(StoreError::Full | StoreError::Unavailable | StoreError::Browser(_))
-                        if untrack(|| session.can_send(upload.size))
-                            && is_readable(&upload).await =>
+                        if untrack(|| upload.can_go(session)) && is_readable(&upload).await =>
                     {
                         upload.status.set(next);
                     }
@@ -559,7 +569,7 @@ impl Uploads {
         session.can_send(0);
         let all = self.all.read_untracked();
         for upload in all.iter() {
-            if upload.is_running() && !session.can_send(upload.size) {
+            if upload.is_running() && !upload.can_go(session) {
                 upload.status.set(Status::Waiting);
                 self.interrupt(upload.id);
             }
@@ -616,7 +626,7 @@ impl Uploads {
             let mut waiting = all.iter().filter(|upload| {
                 upload.is_saved() == is_saved
                     && *upload.status.read() == Status::Waiting
-                    && session.can_send(upload.size)
+                    && upload.can_go(session)
             });
             waiting.next().cloned()
         })
@@ -654,7 +664,7 @@ impl Uploads {
             } else {
                 None
             };
-            let (work, handle) = abortable(self.send(state, upload.clone()));
+            let (work, handle) = abortable(self.send(state, session, upload.clone()));
             lane.current.set_value(Some((upload.id, handle)));
             let result = work.await;
             lane.current.set_value(None);
@@ -671,13 +681,15 @@ impl Uploads {
                         }
                         _ => self.take_out(upload.id),
                     }
-                    state.notify(format!("„{}“ ist hochgeladen.", upload.name.as_str()));
+                    let done = done_word(session);
+                    state.notify(format!("„{}“ ist {done}.", upload.name.as_str()));
                 }
                 Ok(Err(Problem::Stop(status))) => {
                     upload.content.set_value(None);
                     self.set_status(state, &upload, status).await;
-                    if is_saved {
-                        ask_for_decision(state, &upload);
+                    if is_saved || untrack(|| session.keeps_files()) {
+                        let (name, done) = (upload.name.as_str(), done_word(session));
+                        tell_place(state, upload.project, name, done);
                     }
                 }
                 Ok(Err(Problem::Later)) => {
@@ -690,7 +702,12 @@ impl Uploads {
         }
     }
 
-    async fn send(self, state: AppState, upload: Upload) -> Result<Sent, Problem> {
+    async fn send(
+        self,
+        state: AppState,
+        session: Session,
+        upload: Upload,
+    ) -> Result<Sent, Problem> {
         let Some(project) = upload.project else {
             return send_gdtf(state, upload).await.map(|()| Sent::Done);
         };
@@ -722,7 +739,11 @@ impl Uploads {
             }
         };
         let report = |bytes| status.set(Status::Running(Some(bytes)));
-        transfer::send(&data, content, report).await?;
+        if untrack(|| session.keeps_files()) {
+            store_here(&data, content, report).await?;
+        } else {
+            transfer::send(&data, content, report).await?;
+        }
         // Hat ein anderer Tab sie inzwischen verworfen, darf sie nicht mehr ankommen.
         if is_saved && !self.store()?.contains(upload.id).await? {
             return Ok(Sent::Discarded);
@@ -783,7 +804,7 @@ impl Uploads {
                             upload.content.set_value(None);
                             self.set_status(state, &upload, Status::Failed(reason))
                                 .await;
-                            ask_for_decision(state, &upload);
+                            tell_place(state, upload.project, upload.name.as_str(), "hochgeladen");
                             // Der Grund steht jetzt bei der Datei.
                             if let Err(error) = state.discard_refused(&changes).await {
                                 state.alert.set(Some(error.to_string()));
@@ -810,13 +831,43 @@ fn missing_project() -> Status {
     Status::Failed(text.to_owned())
 }
 
-/// Sagt Bescheid, wenn die Person die Liste mit dem Grund gerade nicht sieht.
-fn ask_for_decision(state: AppState, upload: &Upload) {
+/// Legt den Inhalt ohne Server auf diesem Rechner ab.
+async fn store_here(
+    data: &Blob,
+    content: FileContent,
+    report: impl Fn(u64),
+) -> Result<(), Problem> {
+    let mut stored = 0;
+    loop {
+        report(stored);
+        let end = content.size.min(stored + LOCAL_PART);
+        let part = transfer::read(data, stored, end).await?;
+        let part = Uint8Array::from(part.as_slice());
+        // Von einem früheren Versuch kann schon mehr da sein.
+        stored = app::add_file_part(content, stored, &part).await?;
+        if stored == content.size {
+            return Ok(());
+        }
+    }
+}
+
+/// Was mit einer fertigen Datei passiert ist.
+pub fn done_word(session: Session) -> &'static str {
+    if untrack(|| session.keeps_files()) {
+        "hinzugefügt"
+    } else {
+        "hochgeladen"
+    }
+}
+
+/// Sagt, wo der Grund steht, wenn die Person die Liste damit gerade nicht sieht. `done`
+/// ist, was mit der Datei nicht geklappt hat.
+pub fn tell_place(state: AppState, project: Option<Id>, name: &str, done: &str) {
     let has_project = |id| {
         let projects = state.projects.read_untracked();
         projects.iter().any(|project| project.id == id)
     };
-    let (is_shown, place) = match upload.project {
+    let (is_shown, place) = match project {
         Some(id) if has_project(id) => (
             matches!(current_route(), Route::Files(shown, _) if shown == id),
             "Im Projekt unter „Dateien“",
@@ -825,8 +876,7 @@ fn ask_for_decision(state: AppState, upload: &Upload) {
     };
     if !is_shown {
         state.alert.set(Some(format!(
-            "„{}“ ist nicht hochgeladen. {place} steht, warum.",
-            upload.name.as_str()
+            "„{name}“ ist nicht {done}. {place} steht, warum."
         )));
     }
 }

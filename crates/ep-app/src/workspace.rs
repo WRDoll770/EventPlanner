@@ -176,8 +176,7 @@ impl Workspace {
     }
 
     /// Löscht `projects`, sofern sie nur aus Änderungen bestehen, für die
-    /// `is_handed` gilt. Sie
-    /// lassen sich wiederherstellen.
+    /// `is_handed` gilt. Sie lassen sich wiederherstellen.
     pub async fn remove_projects(
         &self,
         projects: &BTreeSet<Id>,

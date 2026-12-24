@@ -68,7 +68,7 @@ pub use entry::{
     readmit,
 };
 pub use gdtf::{GdtfDetails, GdtfDetailsTooLong, GdtfFile, GdtfFixture, GdtfMode};
-pub use handover::hand_over;
+pub use handover::{Separated, contents_to_keep, hand_over, separate_files};
 pub use hidden_booking::HiddenBooking;
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};

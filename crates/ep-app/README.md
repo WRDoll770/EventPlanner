@@ -7,7 +7,7 @@ Der Event Planner als App für macOS, Windows und Linux, gebaut mit [Tauri 2](ht
 Beim ersten Start fragt die App, ob du dich mit einem Server verbinden oder ohne arbeiten willst. Das lässt sich später ändern, links unten oder auf der Seite zum Anmelden.
 
 - **Mit Server:** Adresse eingeben und anmelden, mit dem lokalen Konto oder über Keycloak. Danach gleicht die App von selbst ab und startet auch offline mit deinen Daten. Die Adresse muss mit `https://` beginnen, nur auf dem eigenen Rechner genügt `http://`.
-- **Ohne Server:** Alles bleibt auf diesem Rechner. Meldest du dich später an einem Server an, bietet die Seite „Projekte“ an, einzelne davon zu übernehmen. Ihr Verlauf und das Material auf ihren Packlisten kommen mit. Ohne Server stehen sie danach unter „Gelöschtes“ und lassen sich dort wiederherstellen.
+- **Ohne Server:** Alles bleibt auf diesem Rechner. Meldest du dich später an einem Server an, bietet die Seite „Projekte“ an, einzelne davon zu übernehmen. Ihr Verlauf und das Material auf ihren Packlisten kommen mit. Ihre Dateien laden danach im Hintergrund hoch. Ohne Server stehen sie danach unter „Gelöschtes“ und lassen sich dort wiederherstellen.
 
 Für die Anmeldung über Keycloak oder Ähnliches öffnet die App deinen normalen Browser. Danach geht es in der App von selbst weiter. Wie das abgesichert ist, steht in [docs/server.md](../../docs/server.md#desktop-app-und-keycloak).
 
@@ -34,6 +34,10 @@ Unter „Empfangen“ fügst du den Link ein, den du über „Kurz teilen“ bek
 ## Dateien offline behalten
 
 Bei jeder Datei und jedem Ordner eines Projekts steht der Knopf „Offline“. Was du dort auswählst, speichert die App auf diesem Rechner und hält es aktuell, solange die Verbindung steht. Ohne Verbindung öffnet sie die Kopie. Beim Abmelden löscht sie alle Kopien. Die Regeln stehen in [docs/ARCHITEKTUR.md](../../docs/ARCHITEKTUR.md#dateien-offline-behalten).
+
+## Dateien ganz ohne Server
+
+Auch ohne Server legst du Dateien in Projekten ab, siehst sie an, ordnest sie und speicherst sie bei den Downloads. Sie liegen nur auf diesem Rechner, also denk an ein Backup des Datenordners. Übernimmst du ein Projekt in ein Konto, zeigt die Seite „Dateien“ dort, was noch hochlädt. Bis der Server eine Datei hat, bleibt sie hier. Die Regeln stehen in [docs/ARCHITEKTUR.md](../../docs/ARCHITEKTUR.md#dateien-ganz-ohne-server).
 
 ## Ton und Video
 
@@ -96,6 +100,7 @@ scripts/test-app-update.sh
 - `src/media.rs` gibt Ton und Video in Teilen an den Player. `tauri.linux.conf.json` erlaubt der Oberfläche die Adresse dafür unter Linux.
 - `src/download.rs` speichert Dateien vom Server im Ordner für Downloads.
 - `src/offline_files.rs` hält die offline behaltenen Dateien aktuell und löscht, was nicht bleiben darf. `offline_files/loading.rs` lädt und prüft, `offline_files/folder.rs` ist der Ordner auf der Festplatte.
+- `src/local_files.rs` speichert die Inhalte der Dateien, die ganz ohne Server entstehen, und räumt sie auf. `src/handed_files.rs` bringt sie nach dem Übernehmen eines Projekts ins Konto, `handed_files/upload.rs` lädt einen Inhalt hoch.
 - `src/guest_shares.rs` nimmt am temporären Server an, was andere Geräte teilen, und gibt es über denselben Zugang weiter, siehe [Dateien kurz teilen](../../docs/TEMPORAERER-SERVER.md#dateien-kurz-teilen).
 - `src/temp_server.rs` springt ohne Hauptserver ein oder sucht den PC, der das tut. `src/local_network.rs` ist die Suche dafür. In `src/temp_server/` stehen die Liste der Geräte (`desk.rs`), die Wartezeiten beim Ausfall (`main_server.rs`) und das Weiterleiten für andere (`helping.rs`).
 - `src/temp_server/gateway.rs` reicht am festgelegten PC andere Geräte zum Hauptserver weiter, solange er selbst Internet hat. `src/detour.rs` legt auf dem Gerät auch alles außer dem Abgleich auf diesen Weg, siehe [Wenn der PC selbst Internet hat](../../docs/TEMPORAERER-SERVER.md#wenn-der-pc-selbst-internet-hat).
@@ -106,7 +111,7 @@ scripts/test-app-update.sh
 - `src/notification.rs` zeigt Benachrichtigungen des Betriebssystems und meldet, ob jemand sie anklickt. Unter Windows und macOS erscheinen sie nur in der installierten App unter ihrem Namen.
 - `src/app_update.rs` holt Updates vom Server, `src/window/update.rs` prüft und installiert sie.
 - `src/window.rs` öffnet das Fenster und verbindet es mit dem Speicher. `src/window/crash.rs` lädt die Oberfläche unter Linux und macOS neu, wenn der Prozess abstürzt, der sie zeichnet.
-- `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern, über die App mit dem gewählten Server arbeiten, dessen Anmeldung im Browser öffnen, ausgewählte Dateien teilen, geteilte Dateien in einen ausgewählten Ordner laden, Dateien vom Server bei den Downloads speichern, Dateien offline behalten, benachrichtigen und unterschriebene Updates vom Server installieren. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.
+- `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern, über die App mit dem gewählten Server arbeiten, dessen Anmeldung im Browser öffnen, ausgewählte Dateien teilen, geteilte Dateien in einen ausgewählten Ordner laden, Dateien vom Server bei den Downloads speichern, Dateien offline behalten, ohne Server auf diesem Rechner ablegen und später ins Konto übernehmen, benachrichtigen und unterschriebene Updates vom Server installieren. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.
 - Sprachnachrichten aufnehmen hängt vom System ab. `Info.plist` und `Entitlements.plist` erlauben es unter macOS, nachdem die Person gefragt wurde. Unter Linux fehlt es je nach WebKitGTK, dann sagt die App das.
 - `tauri.conf.json` verbietet der Oberfläche fremde Skripte und Zugriffe aufs Netz.
 
@@ -120,7 +125,9 @@ scripts/test-app-update.sh
 
 | Datei | Inhalt |
 | --- | --- |
-| `event-planner.db` | Alles, was ohne Server entstanden ist |
+| `event-planner.db` | Alles, was ohne Server entstanden ist, außer den Inhalten von Dateien |
+| `dateien-ohne-server/` | Die Inhalte dieser Dateien, benannt nach ihrer Prüfsumme. Geschützt wie `verbindung.json` |
+| `uebernahme.json` | Welche dieser Dateien noch in ein Konto sollen und welche schon dort sind |
 | `event-planner-<Konto>.db` | Die Daten eines Kontos und der geheime Schlüssel dieses Geräts |
 | `verbindung.json` | Gewählter Server, beide Hauptserver, falls es zwei gibt, Konto und Cookie der Anmeldung. Unter macOS und Linux darf nur dein Benutzerkonto sie lesen, unter Windows schützt sie der Ordner deines Benutzers. |
 | `empfangen.json` | Was die App empfängt und wann sie es löscht. Solange eine Datei lädt, stehen dort auch ihr Link und der Zugang nach einem Passwort. Geschützt wie `verbindung.json` |

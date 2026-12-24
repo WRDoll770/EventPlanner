@@ -486,6 +486,15 @@ impl Store {
         Ok(numbers.into_iter().map(from_sql).collect())
     }
 
+    /// Prüfsummen der Einträge aus [`Store::withhold`]. Der Hauptserver hat sie also,
+    /// auch wenn sie hier fehlen.
+    pub async fn withheld_entries(&self) -> Result<BTreeSet<[u8; 32]>, StoreError> {
+        let rows = sqlx::query("SELECT entry FROM withheld_confirmations WHERE entry IS NOT NULL")
+            .fetch_all(&mut *self.pool.acquire().await?)
+            .await?;
+        rows.iter().map(|row| read_key(row, "entry")).collect()
+    }
+
     /// Der letzte Platz, den dieses Gerät kennt, mit oder ohne Eintrag.
     pub async fn last_place(&self) -> Result<Option<SignedPlace>, StoreError> {
         let row = sqlx::query(

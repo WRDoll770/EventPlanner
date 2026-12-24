@@ -116,6 +116,12 @@ impl Session {
         self.connection.get() == Connection::Online && !self.is_provisional.get()
     }
 
+    /// Liegen Dateien aus Projekten ganz ohne Server auf diesem Rechner? Das kann nur
+    /// die Desktop-App.
+    pub fn keeps_files(&self) -> bool {
+        self.connection.get() == Connection::NoServer && is_desktop_app()
+    }
+
     /// Kommt eine Datei dieser Größe gerade vom Server hierher?
     pub fn can_load(&self, size: u64) -> bool {
         self.connection.get() == Connection::Online
