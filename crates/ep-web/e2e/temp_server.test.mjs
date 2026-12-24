@@ -35,12 +35,12 @@ async function storedProjects(open, names) {
 
 /**
  * Öffnet die Seite so wie im Fenster der App. `change` ändert, was die App meldet:
- * `link`, `is_admin`, `permissions`, `state`, `devices`, `addresses`, `browsers`, `bridge`, `carried`, `file_limit`, `chats`, `has_material_and_wiki`, `direct_messages`, `files` und `new_files`. `calls` sind die Aufrufe der Seite.
+ * `link`, `is_admin`, `permissions`, `state`, `devices`, `addresses`, `browsers`, `bridge`, `carried`, `file_limit`, `chats`, `has_material_and_wiki`, `direct_messages`, `files`, `new_files`, `chat_files`, `is_pc_full` und mit `data` neue Einträge. `calls` sind die Aufrufe der Seite.
  */
 async function openApp(anotherBrowser, { entries = [], ...start }) {
   const app = await anotherBrowser();
   await app.context.addInitScript(({ entries, start, KIM, PC }) => {
-    const now = { version: 1, link: "online", is_admin: false, permissions: ["read_projects"], state: "unused", devices: [], addresses: [], browsers: [], bridge: "unused", browser_way: null, carried: { shares: [], bytes: 0 }, file_limit: null, chats: [], has_material_and_wiki: false, direct_messages: [], files: [], new_files: [], ...start };
+    const now = { version: 1, link: "online", is_admin: false, permissions: ["read_projects"], state: "unused", devices: [], addresses: [], browsers: [], bridge: "unused", browser_way: null, carried: { shares: [], bytes: 0 }, file_limit: null, chats: [], has_material_and_wiki: false, direct_messages: [], files: [], new_files: [], chat_files: [], is_pc_full: false, data: 0, ...start };
     const calls = [];
     const sizes = [];
     const server = { devices: [], chosen: null };
@@ -54,10 +54,10 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
     const commands = {
       overview: async ({ seen }) => {
         if (seen === now.version) await new Promise((go) => waiting.push(go));
-        const { version, link, is_admin, state, devices, addresses, browsers, bridge, browser_way, carried, permissions, file_limit, chats, has_material_and_wiki, direct_messages, files, new_files } = now;
-        const temp_server = { state, devices, website: { addresses, browsers }, bridge, browser_way, carried, file_limit, chats, has_material_and_wiki, direct_messages, files, new_files };
+        const { version, link, is_admin, state, devices, addresses, browsers, bridge, browser_way, carried, permissions, file_limit, chats, has_material_and_wiki, direct_messages, files, new_files, chat_files, is_pc_full, data } = now;
+        const temp_server = { state, devices, website: { addresses, browsers }, bridge, browser_way, carried, file_limit, chats, has_material_and_wiki, direct_messages, files, new_files, chat_files, is_pc_full };
         const signed_in = { server: "https://planer.example.com", servers: [], is_provisional: false, on_second: [], id: KIM, name: "Kim", is_admin, permissions, projects: {}, link, problem: null, temp_server };
-        return { version, data: 0, place: { signed_in } };
+        return { version, data, place: { signed_in } };
       },
       load: async () => ({ entries, decisions: [], device: PC, author: KIM, may_resolve: false, resolves_in: {}, names: {}, absent: {}, hidden_bookings: "[]", done: true }),
       load_local: async () => ({ entries: [], decisions: [], device: PC, author: KIM, may_resolve: false, resolves_in: {}, names: {}, absent: {}, hidden_bookings: "[]", done: true }),
@@ -112,13 +112,20 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
       file_content: async () => new Uint8Array(window.picture).buffer,
       save_file: async ({ name }) => name,
       add_file_part: async () => 4,
-      write: async () => ({ entries, decisions: [], device: PC, author: KIM, may_resolve: false, resolves_in: {}, names: {}, absent: {}, hidden_bookings: "[]", done: true }),
+      discard_refused: async ({ changes }) => {
+        window.entries = entries = entries.filter((text) => !changes.includes(JSON.parse(text).id));
+        return null;
+      },
+      write: async ({ request }) => {
+        window.onWrite?.(request.actions);
+        return commands.load();
+      },
       ask_temp_server: async () => {
         change({ state: "waiting" });
         return null;
       },
     };
-    Object.assign(window, { change, calls, server, sizes });
+    Object.assign(window, { change, calls, server, sizes, entries });
     window.__TAURI__ = {
       core: {
         invoke: (command, args) => {
@@ -797,4 +804,96 @@ scenario("Dateien kommen ohne Hauptserver vom PC, und die Texte sagen das", asyn
   await change(page, { files: [], new_files: [], permissions });
   await page.getByText("Du bist offline.").waitFor();
   assert.equal(await view("Plan.png").isDisabled(), true);
+}, { viewport: { width: 360, height: 740 } });
+
+scenario("Dateien im Chat gehen über den temporären Server und bleiben hier, bis der Hauptserver sie hat", async ({ open, anotherBrowser }) => {
+  const stored = await storedProjects(open, ["Sommerfest"]);
+  const [first] = stored.map((text) => JSON.parse(text));
+  const picture = [...photo.buffer];
+  const message = (number, name, confirmed) => JSON.stringify({
+    ...first,
+    id: `${"0".repeat(30)}a${number}`,
+    counter: first.counter + 100 + number,
+    author: ALEX,
+    project: CHAT,
+    object: `${"0".repeat(30)}b${number}`,
+    seen: [],
+    confirmed,
+    action: { set: { field: "message", value: { text: `project ${first.project} 1\nfile ${"ab".repeat(32)} ${picture.length} ${name}\n` } } },
+  });
+  const entries = [...stored, message(1, "Früher.png", true), message(2, "Bühne.png", false)];
+  const permissions = ["read_projects", "read_chat", "write_chat", "download_files"];
+  const page = await openApp(anotherBrowser, { entries, permissions, link: "offline", state: "connected", chats: [first.project] });
+  await page.evaluate(({ picture, first, KIM, CHAT }) => {
+    window.picture = picture;
+    // Die App legt die Nachricht im Verlauf ab.
+    window.onWrite = (actions) => {
+      for (const { project, object, action } of actions) {
+        window.entries.push(JSON.stringify({ ...first, id: `${"0".repeat(29)}e0${window.entries.length}`, counter: first.counter + 200 + window.entries.length, author: KIM, project, object, seen: [], confirmed: false, action }));
+      }
+    };
+  }, { picture, first, KIM, CHAT });
+  await openProject(page, "Sommerfest");
+  await page.getByRole("navigation", { name: "Bereiche des Projekts" }).getByRole("link", { name: /^Chat/ }).click();
+  const said = (text) => page.getByRole("article").filter({ hasText: text });
+  const attach = async (name, text) => {
+    await page.locator("input[type=file]:not([accept])").setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from("Plan") });
+    await page.getByRole("textbox", { name: "Nachricht" }).fill(text);
+    await button(page, "Senden").click();
+  };
+
+  // Ein PC mit einer älteren App nimmt keine Dateien.
+  await attach("Ablauf.txt", "Der Ablauf");
+  await said("Der Ablauf").getByText("Wird gesendet, sobald der Server erreichbar ist.").waitFor();
+  assert.equal(await page.getByRole("img").count(), 0);
+
+  await change(page, { chat_files: [first.project] });
+  await said("Der Ablauf").getByText("Geht an die Geräte am temporären Server.").waitFor();
+  assert.equal(await said("Der Ablauf").count(), 1);
+  await button(page, "Ansehen: Ablauf.txt").waitFor();
+  await button(page, "Herunterladen: Ablauf.txt").waitFor();
+  // Älteres hat der PC nicht.
+  await button(page, "Bild Bühne.png groß zeigen").waitFor();
+  await page.getByText("Dieses Bild ist nur mit Verbindung zum Server zu sehen.").waitFor();
+  const calls = await page.evaluate(() => window.calls);
+  assert.ok(calls.indexOf("add_file_part") < calls.lastIndexOf("write"));
+  assert.ok(!calls.includes("send_bytes"));
+  await page.getByText("Was heißt das?").click();
+  await page.getByText("ebenso neue Dateien und Sprachnachrichten in ihrem Chat").waitFor();
+  await page.getByText("Ältere Dateien im Chat gibt es erst wieder vom Hauptserver.").waitFor();
+  await assertFitsPhone(page);
+
+  await change(page, { is_pc_full: true });
+  await page.getByText("ist kein Platz mehr").waitFor();
+  await assertFitsPhone(page);
+  await change(page, { is_pc_full: false });
+  await page.getByText("ist kein Platz mehr").waitFor({ state: "detached" });
+
+  // Lehnt der Hauptserver sie ab, ist die Datei noch da und geht noch einmal weg.
+  const answer = (name, new_, data) => page.evaluate(({ name, new_, data }) => {
+    const index = window.entries.findIndex((text) => text.includes(name));
+    window.entries[index] = JSON.stringify({ ...JSON.parse(window.entries[index]), ...new_ });
+    window.change({ data });
+  }, { name, new_, data });
+  await answer("Ablauf.txt", { refused: "content_missing" }, 1);
+  await said("Der Ablauf").getByText("Nicht gesendet.").waitFor();
+  await page.getByText("Der Server hat eine Nachricht mit Dateien abgelehnt.").waitFor();
+  assert.equal(await page.getByText("Der Server hat Änderungen abgelehnt").count(), 0);
+  await button(page, "Noch einmal versuchen").click();
+  await said("Der Ablauf").getByText("Geht an die Geräte am temporären Server.").waitFor();
+
+  // Erst nach der Bestätigung räumt die Seite auf.
+  const kept = () => page.evaluate((KIM) => new Promise((resolve, reject) => {
+    const request = indexedDB.open(`event-planner-outgoing-${KIM}`);
+    request.onerror = reject;
+    request.onsuccess = () => {
+      const count = request.result.transaction("messages").objectStore("messages").count();
+      count.onsuccess = () => { request.result.close(); resolve(count.result); };
+    };
+  }), KIM);
+  assert.equal(await kept(), 1);
+  await answer("Ablauf.txt", { confirmed: true }, 2);
+  await said("Der Ablauf").getByText("Geht an die Geräte").waitFor({ state: "detached" });
+  while (await kept()) await page.waitForTimeout(50);
+  assert.equal(await said("Der Ablauf").count(), 1);
 }, { viewport: { width: 360, height: 740 } });

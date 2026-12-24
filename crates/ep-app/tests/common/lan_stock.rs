@@ -4,7 +4,10 @@ use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use axum::http::{HeaderMap, header::RANGE};
 use ep_app::media_piece;
-use ep_core::{Action, FileContent, FileName, FileNode, NodeKind, ObjectRef};
+use ep_core::{
+    Action, Attachment, ChatMessage, ChatTarget, FileContent, FileName, FileNode, NodeKind,
+    ObjectRef,
+};
 
 use super::*;
 
@@ -638,4 +641,228 @@ async fn new_files_pass_a_pc_whose_person_sees_nothing_of_them() {
         }
     };
     tokio::time::timeout(PATIENCE, is_clean).await.unwrap();
+}
+
+impl App {
+    /// Schreibt in den Chat der Gala, so wie die Oberfläche: erst die Dateien, dann die
+    /// Nachricht.
+    async fn send_files(&self, id: u128, files: &[(&str, &[u8])]) -> Id {
+        let mut attachments = Vec::new();
+        for (name, bytes) in files {
+            attachments.push(Attachment {
+                name: FileName::new(name).unwrap(),
+                content: self.add_here(bytes).await,
+                voice: None,
+            });
+        }
+        let id = Id::from_u128(id);
+        let action = ChatMessage::create(ChatTarget::Project(GALA), "", &attachments).unwrap();
+        self.create(ChatMessage::object(id), vec![action]).await;
+        id
+    }
+
+    async fn has_message(&self, id: Id) -> bool {
+        ChatMessage::find(&self.state().await.current, id).is_some()
+    }
+
+    async fn until_message(&self, id: Id) {
+        self.until("Nachricht", async |_: &Overview| self.has_message(id).await)
+            .await;
+    }
+
+    async fn until_takes_chat_files(&self) {
+        let takes = async |overview: &Overview| match &overview.place {
+            Place::SignedIn { temp_server, .. } => temp_server.chat_files == [GALA.to_string()],
+            _ => false,
+        };
+        self.until("Dateien im Chat", takes).await;
+    }
+
+    async fn until_new_files(&self, number: usize) {
+        let waiting = async {
+            while self.new_files().len() != number {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let result = tokio::time::timeout(PATIENCE, waiting).await;
+        assert!(result.is_ok(), "{} statt {number}", self.new_files().len());
+    }
+}
+
+const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\nGeheimes Bild";
+
+/// Eine Halle mit Alex am PC, der den Chat nicht lesen darf, und mit Zoe, die alles darf.
+/// Max darf nichts herunterladen, und Eva schreibt nur.
+async fn chat_hall(reserve: u64) -> (Hall, [App; 3]) {
+    let mut hall = Hall::new().await;
+    let mut guests = Vec::new();
+    for (name, rights) in [
+        (
+            "Zoe",
+            &["read_projects", "read_chat", "write_chat", "download_files"][..],
+        ),
+        ("Max", &["read_projects", "read_chat"]),
+        ("Eva", &["read_projects", "write_chat", "download_files"]),
+    ] {
+        let body = json!({ "name": name, "password": PASSWORD });
+        hall.kim.send("POST", "api/accounts", body).await;
+        let guest = App::new(&hall.server.address, &hall.alex.cable, TIMES).await;
+        let guest = guest.sign_in(name).await;
+        grant(&hall.kim, &guest, rights).await;
+        guests.push(guest.restart().await);
+    }
+    hall.alex = hall.alex.restart_with_reserve(reserve).await;
+    hall.kim = hall.kim.restart().await;
+    let guests: [App; 3] = guests.try_into().ok().unwrap();
+    for app in guests.iter().chain([&hall.alex, &hall.kim]) {
+        app.until_online().await;
+        app.until_pass_names_a_pc().await;
+    }
+    (hall, guests)
+}
+
+/// Danach steht jede Nachricht genau einmal am Hauptserver, und der PC hat keine Kopie mehr.
+#[tokio::test]
+async fn files_in_the_chat_pass_a_pc_whose_person_must_not_read_it() {
+    let (hall, [zoe, max, eva]) = chat_hall(0).await;
+    let Hall {
+        server,
+        data,
+        kim,
+        alex,
+        ..
+    } = hall;
+    let address = server.stop().await;
+    alex.until_status(TempServerState::Hosting).await;
+    for guest in [&zoe, &max, &eva, &kim] {
+        alex.accept(guest).await;
+        guest.until_takes_chat_files().await;
+    }
+    let song = [&b"ID3"[..], &text(200_000)].concat();
+    let files = [
+        ("Bild.png", PICTURE),
+        ("Pulte.zip", b"Geheime Zeile A"),
+        ("Trick.png", b"Geheime Zeile B"),
+        ("Lied.mp3", &song[..]),
+    ];
+    let message = zoe.send_files(40, &files).await;
+    for app in [&max, &kim, &zoe] {
+        app.until_message(message).await;
+        assert_eq!(app.backend.attachment(message, 0).await.unwrap(), PICTURE);
+    }
+    let downloads = TempDir::new().unwrap();
+    let save = async |app: &App, number, name: &str| {
+        let saving = app
+            .backend
+            .save_attachment(message, number, downloads.path(), name);
+        saving
+            .await
+            .map(|name| fs::read(downloads.path().join(name)).unwrap())
+    };
+    assert_eq!(save(&kim, 1, "Pulte.zip").await.unwrap(), files[1].1);
+    let refused = save(&max, 0, "Bild.png").await;
+    assert!(
+        matches!(refused, Err(AppError::MissingPermission(_))),
+        "{refused:?}"
+    );
+    for number in [1, 2] {
+        let refused = max.backend.attachment(message, number).await;
+        assert!(matches!(refused, Err(AppError::Lan(_))), "{refused:?}");
+    }
+    let request = [(RANGE, "bytes=65530-65545".parse().unwrap())];
+    let request: HeaderMap = request.into_iter().collect();
+    let song_address = format!("api/chat/content?message={message}&attachment=3");
+    let answer = media_piece(Some(&max.backend), &song_address, &request).await;
+    assert_eq!(answer.status(), 206);
+    assert_eq!(answer.body(), &song[65_530..=65_545]);
+
+    // Wer nur schreiben darf, bekommt nichts, und Alex am PC auch nicht.
+    let from_eva = eva.send_files(41, &[("Von Eva.png", PICTURE)]).await;
+    max.until_message(from_eva).await;
+    assert!(!eva.has_message(message).await);
+    for (app, message) in [(&eva, message), (&alex, message), (&alex, from_eva)] {
+        app.backend.attachment(message, 0).await.unwrap_err();
+    }
+
+    // Zu einer gelöschten Nachricht bleibt auf dem PC nichts liegen. Dieselbe Datei kommt
+    // danach trotzdem wieder an.
+    alex.until_new_files(4).await;
+    let text = &[("Text.txt", &b"Doch nicht"[..])];
+    let wrong = zoe.send_files(42, text).await;
+    max.until_message(wrong).await;
+    zoe.write(vec![(ChatMessage::object(wrong), Action::Delete)])
+        .await;
+    alex.until_new_files(4).await;
+    max.until("gelöscht", async |_: &Overview| {
+        !max.has_message(wrong).await
+    })
+    .await;
+    let again = zoe.send_files(43, text).await;
+    max.until_message(again).await;
+    assert_eq!(max.backend.attachment(again, 0).await.unwrap(), text[0].1);
+
+    // Kims Löschung kommt vielleicht vor Zoes Nachricht am Hauptserver an.
+    let removed = zoe.send_files(45, &[("Weg.txt", b"Kommt weg")]).await;
+    kim.until_message(removed).await;
+    kim.write(vec![(ChatMessage::object(removed), Action::Delete)])
+        .await;
+
+    // Zoe schließt die App mittendrin.
+    let last = zoe.send_files(44, &[("Letztes.mp3", &song[..9_000])]).await;
+    let zoe = zoe.restart().await;
+    max.until_message(last).await;
+
+    let _server = TestServer::start(data.path(), Some(&address)).await;
+    for app in [&zoe, &eva, &kim] {
+        app.until_online().await;
+        app.until_nothing_waits().await;
+        assert_eq!(app.store().await.refused().await.unwrap(), []);
+    }
+    for id in [message, from_eva, again, last] {
+        kim.until_message(id).await;
+    }
+    let state = kim.state().await;
+    assert_eq!(ChatMessage::all(&state.current).len(), 4);
+    assert_eq!(kim.backend.attachment(message, 0).await.unwrap(), PICTURE);
+    assert_eq!(
+        kim.backend.attachment(last, 0).await.unwrap(),
+        song[..9_000]
+    );
+    for app in [&zoe, &eva, &alex] {
+        app.until_new_files(0).await;
+    }
+}
+
+/// Ist auf dem PC kein Platz, wartet die Nachricht, und die App sagt den Grund.
+#[tokio::test]
+async fn a_message_waits_when_the_disk_of_the_pc_is_full() {
+    let (hall, [zoe, max, _eva]) = chat_hall(u64::MAX).await;
+    let Hall {
+        server, data, alex, ..
+    } = hall;
+    let address = server.stop().await;
+    alex.until_status(TempServerState::Hosting).await;
+    for guest in [&zoe, &max] {
+        alex.accept(guest).await;
+        guest.until_takes_chat_files().await;
+    }
+    let message = zoe.send_files(40, &[("Bild.png", PICTURE)]).await;
+    let is_full = async |overview: &Overview| match &overview.place {
+        Place::SignedIn { temp_server, .. } => temp_server.is_pc_full,
+        _ => false,
+    };
+    zoe.until("Festplatte voll", is_full).await;
+    // Zoe selbst sieht ihr Bild, und was keine Datei hat, kommt weiter an.
+    assert_eq!(zoe.backend.attachment(message, 0).await.unwrap(), PICTURE);
+    let plain = Id::from_u128(41);
+    let action = ChatMessage::create(ChatTarget::Project(GALA), "Kommt an", &[]).unwrap();
+    zoe.create(ChatMessage::object(plain), vec![action]).await;
+    max.until_message(plain).await;
+    assert!(!max.has_message(message).await);
+
+    let _server = TestServer::start(data.path(), Some(&address)).await;
+    max.until_message(message).await;
+    zoe.until_nothing_waits().await;
+    max.until_online().await;
+    assert_eq!(max.backend.attachment(message, 0).await.unwrap(), PICTURE);
 }

@@ -15,7 +15,8 @@ use std::{
 };
 
 use ep_core::{
-    Change, DevicePass, FileContent, FileName, FileNode, Id, NodeKind, ObjectRef, Preview, WallTime,
+    Attachment, Change, ChatMessage, DevicePass, FileContent, FileName, FileNode, Id, LanPlace,
+    NodeKind, ObjectRef, Preview, WallTime, contents_to_bring, deleted_messages,
 };
 use ep_store::{FileStoreError, Store, StoredFile};
 use ep_sync::{
@@ -144,19 +145,64 @@ impl NewFiles {
         }))
     }
 
-    /// Eigene Inhalte für diese Projekte, die der Hauptserver noch nicht bestätigt hat.
+    /// Eine Datei an einer Nachricht, die von diesem Gerät kommt und die der Hauptserver noch
+    /// nicht hat.
+    pub async fn own_attachment(
+        &self,
+        message: Id,
+        number: usize,
+    ) -> Result<Option<Copy>, AppError> {
+        let new = self.store.new_contents().await?;
+        if new.is_empty() {
+            return Ok(None);
+        }
+        let Some((_, Attachment { name, content, .. })) =
+            find_attachment(&self.store, message, number).await?
+        else {
+            return Ok(None);
+        };
+        if !new.contains(&content) {
+            return Ok(None);
+        }
+        let stored = self.find(content).await?;
+        Ok(stored.map(|stored| Copy {
+            path: stored.path(),
+            name: name.as_str().to_owned(),
+            content,
+        }))
+    }
+
+    /// Eigene Inhalte für die Dateien und Chats dieser Projekte, die der Hauptserver noch
+    /// nicht bestätigt hat. Was zu einer gelöschten Nachricht gehört, braucht dort niemand.
     pub async fn own_contents(
         &self,
         projects: &BTreeSet<Id>,
-    ) -> Result<Vec<(Id, FileContent)>, AppError> {
+    ) -> Result<Vec<(LanPlace, FileContent)>, AppError> {
         let outbox = self.store.outbox().await?;
+        let deleted = deleted_messages(outbox.iter().map(|change| &change.content));
         let own = outbox.iter().filter(|change| self.is_own(change));
-        let own = own.filter(|change| projects.contains(&change.content.object.project));
-        let contents = own.filter_map(|change| {
-            let content = FileContent::of_change(&change.content)?;
-            Some((change.content.object.project, content))
+        let own = own.filter(|change| !deleted.contains(&change.content.object));
+        let contents = own.filter_map(
+            |Change {
+                 content: change, ..
+             }| {
+                let place = if ChatMessage::is_message(change.object) {
+                    LanPlace::Chat(ChatMessage::from_change(change)?.project()?)
+                } else {
+                    LanPlace::Files(change.object.project)
+                };
+                Some((place, contents_to_bring(change)))
+            },
+        );
+        let contents = contents.flat_map(|(place, contents)| {
+            let contents = contents.into_iter();
+            contents.map(move |content| (place, content))
         });
-        Ok(contents.collect())
+        let is_shared = |place| match place {
+            LanPlace::Files(project) | LanPlace::Chat(project) => projects.contains(&project),
+            LanPlace::Project(_) | LanPlace::Material | LanPlace::Wiki => false,
+        };
+        Ok(contents.filter(|(place, _)| is_shared(*place)).collect())
     }
 
     fn is_own(&self, change: &Change) -> bool {
@@ -181,7 +227,7 @@ impl NewFiles {
         let outbox = self.store.outbox().await?;
         let named = outbox.iter();
         let named: BTreeSet<_> = named
-            .filter_map(|change| FileContent::of_change(&change.content))
+            .flat_map(|change| contents_to_bring(&change.content))
             .collect();
         for content in self.store.new_contents().await?.difference(&named) {
             self.store.remove_new_content(*content).await?;
@@ -247,7 +293,7 @@ impl NewFiles {
         let mut contents = outbox
             .iter()
             .filter(|change| self.is_own(change))
-            .filter_map(|change| FileContent::of_change(&change.content));
+            .flat_map(|change| contents_to_bring(&change.content));
         Ok(contents.find(|content| new.contains(content)))
     }
 
@@ -284,18 +330,23 @@ impl NewFiles {
         };
         let outbox = self.store.outbox().await?;
         let mut needed = self.store.new_contents().await?;
-        needed.extend(outbox.iter().filter_map(|change| {
-            let is_needed =
-                self.is_own(change) || is_pc && is_fresh(change.content.timestamp.time());
-            FileContent::of_change(&change.content).filter(|_| is_needed)
-        }));
+        let deleted = deleted_messages(outbox.iter().map(|change| &change.content));
+        let is_needed = |change: &&Change| {
+            let content = &change.content;
+            let is_kept_for_all = || {
+                is_pc && is_fresh(content.timestamp.time()) && !deleted.contains(&content.object)
+            };
+            self.is_own(change) || is_kept_for_all()
+        };
+        let kept = outbox.iter().filter(is_needed);
+        needed.extend(kept.flat_map(|change| contents_to_bring(&change.content)));
         let is_recent = last.at.is_some_and(|at| at.elapsed() < LOOK_AGAIN);
         if is_recent && last.needed.as_ref() == Some(&needed) {
             return Ok(());
         }
         let before = last.needed.take().unwrap_or_default();
         let named = outbox.iter();
-        let named = named.filter_map(|change| FileContent::of_change(&change.content));
+        let named = named.flat_map(|change| contents_to_bring(&change.content));
         let known: BTreeSet<_> = named.chain(before).collect();
         cleanup.finish(needed.clone(), known).await?;
         *last = Cleaned {
@@ -328,6 +379,21 @@ async fn delete_foreign(data: &Path, folder: PathBuf, account: Id) -> Result<(),
     cleanup.keep_only(store.new_contents().await?).await
 }
 
+/// Die Datei mit dieser Nummer an der Nachricht. Dazu, wo die Nachricht steht: `None` bei
+/// Direktnachrichten.
+pub async fn find_attachment(
+    store: &Store,
+    message: Id,
+    number: usize,
+) -> Result<Option<(Option<Id>, Attachment)>, AppError> {
+    let object = ChatMessage::object(message);
+    let history = store.history_of(&[object].into()).await?;
+    Ok(ChatMessage::find(&history, message).and_then(|message| {
+        let attachment = message.attachments.get(number)?.clone();
+        Some((message.project(), attachment))
+    }))
+}
+
 async fn until_offline(mut status: watch::Receiver<Status>) {
     if status.wait_for(|status| !may_upload(status)).await.is_err() {
         std::future::pending().await
@@ -342,47 +408,75 @@ pub struct PcContents {
 }
 
 impl PcContents {
-    /// Der Inhalt, wenn ihn das Gerät mit diesem Ausweis haben darf.
+    /// Der Inhalt, wenn ihn das Gerät mit diesem Ausweis haben darf. `object` ist eine Datei
+    /// oder eine Nachricht im Chat.
     pub async fn find_new(
         &self,
         pass: &DevicePass,
-        file: ObjectRef,
+        object: ObjectRef,
         content: FileContent,
     ) -> Result<StoredFile, NoNewContent> {
         // Was sich nicht prüfen lässt, gibt der PC nicht heraus.
-        let is_visible = self.lan.shows_new_content(pass, file, content).await;
-        if !is_visible.unwrap_or(false) {
-            return Err(NoNewContent::NotAllowed);
-        }
+        let visible = self.find_visible(pass, object, content).await;
+        let visible = visible.ok().flatten().ok_or(NoNewContent::NotAllowed)?;
         let stored = self.new.find(content).await.ok().flatten();
         let stored = Arc::new(stored.ok_or(NoNewContent::NotHere)?);
-        let is_allowed = pass.downloads_files(file.project)
-            || self.is_shown(file, &stored).await.unwrap_or(false);
+        let is_allowed = pass.downloads_files(visible.project)
+            || is_shown(visible.name, &stored).await.unwrap_or(false);
         if !is_allowed {
             return Err(NoNewContent::NotAllowed);
         }
         Arc::into_inner(stored).ok_or(NoNewContent::NotHere)
     }
 
-    /// Zeigt der Event Planner die Datei selbst an? Der Name ist der, den sie hier hat.
-    async fn is_shown(&self, file: ObjectRef, stored: &Arc<StoredFile>) -> Result<bool, AppError> {
-        let history = self.lan.store.history_of(&[file].into()).await?;
-        let name = FileNode::find_with_deleted(&history, file).map(|node| node.name);
-        let name = name.and_then(|name| FileName::new(&name).ok());
-        let Some(preview) = name.as_ref().and_then(Preview::of) else {
-            return Ok(false);
-        };
-        let stored = Arc::clone(stored);
-        let reading = spawn_blocking(move || {
-            let mut start = Vec::with_capacity(Preview::START);
-            let content = stored.open()?;
-            content
-                .take(Preview::START as u64)
-                .read_to_end(&mut start)?;
-            Ok::<_, AppError>(preview.fits(&start))
-        });
-        reading.await.map_err(std::io::Error::other)?
+    /// `None`, wenn das Gerät mit diesem Ausweis davon nichts sehen darf.
+    async fn find_visible(
+        &self,
+        pass: &DevicePass,
+        object: ObjectRef,
+        content: FileContent,
+    ) -> Result<Option<Visible>, AppError> {
+        if ChatMessage::is_message(object) {
+            let found = self.lan.shown_attachment(pass, object, content).await?;
+            return Ok(found.map(|(project, attachment)| Visible {
+                project,
+                name: Some(attachment.name),
+            }));
+        }
+        if !self.lan.shows_new_content(pass, object, content).await? {
+            return Ok(None);
+        }
+        let history = self.lan.store.history_of(&[object].into()).await?;
+        let name = FileNode::find_with_deleted(&history, object).map(|node| node.name);
+        Ok(Some(Visible {
+            project: object.project,
+            name: name.and_then(|name| FileName::new(&name).ok()),
+        }))
     }
+}
+
+/// Eine Datei am temporären Server, die jemand sehen darf.
+struct Visible {
+    project: Id,
+    /// So heißt sie auf diesem PC. `None`, wenn er ihren Namen nicht kennt.
+    name: Option<FileName>,
+}
+
+/// Zeigt der Event Planner die Datei selbst an?
+async fn is_shown(name: Option<FileName>, stored: &Arc<StoredFile>) -> Result<bool, AppError> {
+    let Some(preview) = name.as_ref().and_then(Preview::of) else {
+        return Ok(false);
+    };
+    let stored = Arc::clone(stored);
+    let reading = spawn_blocking(move || {
+        let mut start = Vec::with_capacity(Preview::START);
+        let content = stored.open()?;
+        content
+            .take(Preview::START as u64)
+            .read_to_end(&mut start)?;
+        Ok::<_, AppError>(preview.fits(&start))
+    });
+    reading.await.map_err(std::io::Error::other)?
 }
 
 impl Contents for PcContents {

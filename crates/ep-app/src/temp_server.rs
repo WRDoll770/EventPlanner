@@ -42,8 +42,8 @@ use ep_sync::{
         trusted_servers,
     },
     join::{
-        Answer, CHAT_VERSION, DIRECT_MESSAGES_VERSION, FILE_CHANGES_VERSION, FILES_VERSION,
-        MATERIAL_AND_WIKI_VERSION, Purpose, TunnelId,
+        Answer, CHAT_FILES_VERSION, CHAT_VERSION, DIRECT_MESSAGES_VERSION, FILE_CHANGES_VERSION,
+        FILES_VERSION, MATERIAL_AND_WIKI_VERSION, Purpose, TunnelId,
     },
     lan::{BridgeOrder, BridgeReport, Wish, WishAnswer},
     lan_transfer::Shelf,
@@ -114,6 +114,10 @@ pub struct TempServerOverview {
     pub files: Vec<Id>,
     /// Projekte, in denen jetzt auch neue und geänderte Dateien über ihn gehen.
     pub new_files: Vec<Id>,
+    /// Projekte, in deren Chat jetzt auch Dateien und Sprachnachrichten über ihn gehen.
+    pub chat_files: BTreeSet<Id>,
+    /// Warten neue Dateien, weil auf der Festplatte des PCs kein Platz mehr ist?
+    pub is_pc_full: bool,
 }
 
 impl From<TempServerOverview> for ep_json::TempServer {
@@ -144,6 +148,8 @@ impl From<TempServerOverview> for ep_json::TempServer {
             direct_messages: overview.direct_messages.iter().map(Id::to_string).collect(),
             files: overview.files.iter().map(Id::to_string).collect(),
             new_files: overview.new_files.iter().map(Id::to_string).collect(),
+            chat_files: overview.chat_files.iter().map(Id::to_string).collect(),
+            is_pc_full: overview.is_pc_full,
         }
     }
 }
@@ -271,11 +277,17 @@ impl TempServer {
             carried: helping.carried(),
             browser_way: helping.browser_way(),
             file_limit: helping.file_limit(&main_server),
+            chat_files: if self.lan_files.takes_attachments() {
+                helping.chats.clone()
+            } else {
+                BTreeSet::new()
+            },
             chats: helping.chats,
             has_material_and_wiki: helping.has_material_and_wiki,
             direct_messages: helping.direct_messages,
             files: self.lan_files.projects(),
             new_files: self.lan_files.changing_projects(),
+            is_pc_full: *self.lan_files.is_pc_full().borrow(),
         }
     }
 
@@ -581,11 +593,15 @@ impl Runner {
         }
     }
 
-    /// Meldet, wenn sich beim Weiterleiten etwas ändert.
+    /// Meldet, wenn sich beim Weiterleiten etwas ändert oder die Festplatte des PCs voll ist.
     async fn report_helping(&self) {
         let mut helping = self.helping.subscribe();
+        let mut is_pc_full = self.lan_files.is_pc_full();
         loop {
-            news(&mut helping).await;
+            tokio::select! {
+                () = news(&mut helping) => {}
+                () = news(&mut is_pc_full) => {}
+            }
             (self.on_change)(false);
         }
     }
@@ -812,7 +828,7 @@ impl Runner {
             lan: lan.clone(),
         });
         let here = Source::Here(Arc::clone(&contents));
-        at_pc.set_shared(&lan, FILE_CHANGES_VERSION, here).await;
+        at_pc.set_shared(&lan, CHAT_FILES_VERSION, here).await;
         let (sender, mut guests) = mpsc::channel(8);
         let revision = Arc::new(watch::Sender::new(0));
         let mut changes = revision.subscribe();
@@ -1175,6 +1191,7 @@ impl Runner {
             pass: door.pass.clone(),
             servers: door.servers.to_vec(),
             takes_changes: lan.files.is_some(),
+            takes_attachments: lan.files.is_some() && version >= CHAT_FILES_VERSION,
         });
         let source = Source::Pc(Arc::clone(&pc));
         at_pc.set_shared(&lan, version, source).await;

@@ -280,6 +280,7 @@ async fn submit(
             target: chat,
             text: text.trim().to_owned(),
             files: files.to_vec(),
+            is_entered: false,
         };
         state.outgoing.add(&message).await.map_err(not_sent)?;
         state.request_protection();

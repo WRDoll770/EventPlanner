@@ -20,10 +20,9 @@ use ep_core::{
 };
 use ep_gdtf::GdtfError;
 use ep_web_store::{
-    FileGoal, Snapshot, StoreError, WaitingFile, WaitingFileStore, WaitingState, app, new_id,
+    FileGoal, Snapshot, StoreError, WaitingFile, WaitingFileStore, WaitingState, new_id,
 };
 use futures_util::future::{AbortHandle, abortable};
-use js_sys::Uint8Array;
 use leptos::{
     ev,
     prelude::*,
@@ -43,8 +42,6 @@ use crate::{
 
 /// So lange wartet die Seite nach einem Fehler, danach immer doppelt so lange.
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
-/// So viel bekommt die Desktop-App auf einmal, wenn es keinen Server gibt.
-const LOCAL_PART: u64 = 4 * 1024 * 1024;
 const LONGEST_PAUSE: Duration = Duration::from_secs(15);
 
 /// Was aus einer Datei werden soll.
@@ -756,7 +753,7 @@ impl Uploads {
         };
         let report = |bytes| status.set(Status::Running(Some(bytes)));
         if upload.is_kept.get_value() {
-            store_here(&data, content, report).await?;
+            transfer::store_here::<Problem>(&data, content, report).await?;
         } else {
             transfer::send(&data, content, report).await?;
         }
@@ -845,26 +842,6 @@ async fn is_readable(upload: &Upload) -> bool {
 fn missing_project() -> Status {
     let text = "Das Projekt ist gelöscht, oder du darfst es nicht mehr sehen.";
     Status::Failed(text.to_owned())
-}
-
-/// Legt den Inhalt ohne Hauptserver auf diesem Rechner ab.
-async fn store_here(
-    data: &Blob,
-    content: FileContent,
-    report: impl Fn(u64),
-) -> Result<(), Problem> {
-    let mut stored = 0;
-    loop {
-        report(stored);
-        let end = content.size.min(stored + LOCAL_PART);
-        let part = transfer::read(data, stored, end).await?;
-        let part = Uint8Array::from(part.as_slice());
-        // Von einem früheren Versuch kann schon mehr da sein.
-        stored = app::add_file_part(content, stored, &part).await?;
-        if stored == content.size {
-            return Ok(());
-        }
-    }
 }
 
 /// Was mit einer fertigen Datei passiert ist. `is_kept` heißt, dass die App sie hat.

@@ -7,7 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    Action, ChangeContent, FileContent, FileField, Id, LanAccess, ObjectRef, Value, WallTime,
+    Action, ChangeContent, ChatMessage, FileContent, FileField, Id, LanAccess, ObjectRef, Value,
+    WallTime,
 };
 
 /// Was seit dem Ausfall mit Dateien und Ordnern geschah. Die Reihenfolge ist egal.
@@ -155,37 +156,61 @@ impl LanFileChanges {
     }
 }
 
-/// Dateien, zu denen es unter `changes` einen Inhalt aus `missing` gibt.
+/// Die Inhalte, die mit dieser Änderung in eine Datei eines Projekts oder an eine Nachricht
+/// kommen.
 ///
-/// Solange der Empfänger ihn nicht hat, wartet alles zu diesen Dateien. Der Hauptserver
+/// Solange kein Hauptserver da ist, bringt sie das Gerät selbst zum temporären Server.
+pub fn contents_to_bring(change: &ChangeContent) -> Vec<FileContent> {
+    let message = ChatMessage::from_change(change).into_iter();
+    let attached = message.flat_map(|message| message.attachments);
+    let attached = attached.map(|attachment| attachment.content);
+    let of_file = FileContent::of_change(change).into_iter();
+    of_file.chain(attached).collect()
+}
+
+/// Dateien und Nachrichten, zu denen es unter `changes` einen Inhalt aus `missing` gibt.
+///
+/// Solange der Empfänger ihn nicht hat, wartet alles, was zu ihnen gehört. Der Hauptserver
 /// lehnte einen Eintrag ohne Inhalt endgültig ab.
-pub fn files_missing_content<'a>(
+pub fn objects_missing_content<'a>(
     changes: impl IntoIterator<Item = &'a ChangeContent>,
     missing: &BTreeSet<FileContent>,
 ) -> BTreeSet<ObjectRef> {
     let changes = changes.into_iter();
     changes
         .filter(|change| {
-            let content = FileContent::of_change(change);
-            content.is_some_and(|content| missing.contains(&content))
+            let contents = contents_to_bring(change);
+            contents.iter().any(|content| missing.contains(content))
         })
         .map(|change| change.object)
         .collect()
 }
 
-/// Dateien und Ordner, die laut `unconfirmed` auf einem anderen Gerät als `device`
+/// Nachrichten, die laut `changes` jemand gelöscht hat. Sie kommen nicht zurück, und ihre
+/// Dateien braucht am temporären Server niemand mehr.
+pub fn deleted_messages<'a>(
+    changes: impl IntoIterator<Item = &'a ChangeContent>,
+) -> BTreeSet<ObjectRef> {
+    let changes = changes.into_iter();
+    changes
+        .filter(|change| ChatMessage::is_message(change.object) && change.action == Action::Delete)
+        .map(|change| change.object)
+        .collect()
+}
+
+/// Dateien, Ordner und Nachrichten, die laut `unconfirmed` auf einem anderen Gerät als `device`
 /// entstanden sind und die der Hauptserver noch nicht kennt.
 ///
 /// Was hier danach mit ihnen geschah, wartet auf sie. Käme eine Löschung vor der Datei an,
 /// wüsste der Hauptserver nicht, was sie löscht, und eine neue Fassung hielte er für eine
 /// neue Datei. Dann lehnte er womöglich die Datei selbst ab.
-pub fn files_created_elsewhere<'a>(
+pub fn created_elsewhere<'a>(
     unconfirmed: impl IntoIterator<Item = &'a ChangeContent>,
     device: Id,
 ) -> BTreeSet<ObjectRef> {
     let creations = unconfirmed
         .into_iter()
-        .filter(|change| creates_file(change));
+        .filter(|change| creates_file(change) || ChatMessage::from_change(change).is_some());
     let (own, others): (Vec<_>, Vec<_>) =
         creations.partition(|change| change.timestamp.device() == device);
     let own: BTreeSet<_> = own.into_iter().map(|change| change.object).collect();
@@ -208,7 +233,7 @@ mod tests {
     use proptest::{collection::vec, prelude::*};
 
     use super::*;
-    use crate::{FileName, FileNode, PublicKey, Timestamp};
+    use crate::{Attachment, ChatTarget, FileName, FileNode, PublicKey, Timestamp};
 
     const PROJECT: Id = Id::from_u128(1);
     const KIM: Id = Id::from_u128(0x20);
@@ -421,13 +446,58 @@ mod tests {
         let changes = [create(KIM, NEW, None), vec![rename]].concat();
         let waiting = |missing: &[FileContent]| {
             let missing = missing.iter().copied().collect();
-            files_missing_content(&changes, &missing)
+            objects_missing_content(&changes, &missing)
         };
         assert_eq!(
             waiting(&[content(1)]),
             [FileNode::object(PROJECT, NEW)].into()
         );
         assert_eq!(waiting(&[content(2)]), [].into());
+    }
+
+    #[test]
+    fn a_message_waits_for_all_its_files() {
+        let attachment = |number| Attachment {
+            name: FileName::new("Bild.png").unwrap(),
+            content: content(number),
+            voice: None,
+        };
+        let target = ChatTarget::Project(PROJECT);
+        let files = [attachment(1), attachment(2)];
+        let message = ChatMessage::object(NEW);
+        let write = ChangeContent {
+            object: message,
+            ..change(
+                KIM,
+                NEW,
+                ChatMessage::create(target, "", &files).unwrap(),
+                &[],
+            )
+        };
+        let delete = ChangeContent {
+            action: Action::Delete,
+            ..write.clone()
+        };
+        assert_eq!(contents_to_bring(&write), [content(1), content(2)]);
+        for (missing, waiting) in [(1, true), (2, true), (3, false)] {
+            let missing = [content(missing)].into();
+            let found = objects_missing_content([&write, &delete], &missing);
+            assert_eq!(found, waiting.then_some(message).into_iter().collect());
+        }
+        // Eine gelöschte Datei lässt sich wiederherstellen, eine Nachricht nicht.
+        let of_file = change(KIM, PLAN, Action::Delete, &[]);
+        assert_eq!(deleted_messages([&write]), [].into());
+        assert_eq!(
+            deleted_messages([&write, &delete, &of_file]),
+            [message].into()
+        );
+        // Auch die Löschung durch jemand anderen kommt erst nach der Nachricht an.
+        let (writer, other) = (KIM, ALEX);
+        assert_eq!(created_elsewhere([&write, &delete], writer), [].into());
+        assert_eq!(
+            created_elsewhere([&write, &delete], other),
+            [message].into()
+        );
     }
 
     #[test]

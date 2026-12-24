@@ -240,7 +240,18 @@ impl DevicePass {
         self.may_at(place, Permission::WriteFiles) && self.reads(place)
     }
 
-    /// Darf die Person dort Dateien, die sie sieht, auch als Datei speichern?
+    /// Nimmt der PC von der Person neue Inhalte für diesen Ort an?
+    pub fn brings_contents(&self, place: LanPlace) -> bool {
+        match place {
+            LanPlace::Files(project) => self.writes_files(project),
+            // Schreiben genügt. Wer den Chat nicht lesen darf, hängt trotzdem Dateien an.
+            LanPlace::Chat(_) => self.may_at(place, place.area().write()),
+            LanPlace::Project(_) | LanPlace::Material | LanPlace::Wiki => false,
+        }
+    }
+
+    /// Darf die Person Dateien dieses Projekts und seines Chats, die sie sieht, auch als
+    /// Datei speichern?
     pub fn downloads_files(&self, project: Id) -> bool {
         self.may_at(LanPlace::Files(project), Permission::DownloadFiles)
     }

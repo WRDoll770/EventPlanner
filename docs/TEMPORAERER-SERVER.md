@@ -1,6 +1,6 @@
 # Temporärer Server
 
-> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Desktop-Apps teilen über ihn auch Dateien kurz (#192) und laden, ergänzen und ändern über ihn die Dateien der Projekte (#481). Hat nur ein Gerät Internet, erreichen die anderen darüber den Hauptserver (#31). Ist es der festgelegte PC, geht alles über ihn, auch Dateien. Ist es ein anderes, gehen kurz geteilte Dateien darüber, wenn die Person dort zustimmt (#195). Fehlt der PC, hilft jede andere Desktop-App mit Internet beim Abgleich (#397). Browser erreichen den Hauptserver über den festgelegten PC, wenn das Gerät einmal dafür eingestellt ist (#399).
+> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Desktop-Apps teilen über ihn auch Dateien kurz (#192) und laden, ergänzen und ändern über ihn die Dateien der Projekte (#481) und hängen Dateien an Nachrichten in deren Chat (#482). Hat nur ein Gerät Internet, erreichen die anderen darüber den Hauptserver (#31). Ist es der festgelegte PC, geht alles über ihn, auch Dateien. Ist es ein anderes, gehen kurz geteilte Dateien darüber, wenn die Person dort zustimmt (#195). Fehlt der PC, hilft jede andere Desktop-App mit Internet beim Abgleich (#397). Browser erreichen den Hauptserver über den festgelegten PC, wenn das Gerät einmal dafür eingestellt ist (#399).
 
 Ist kein Hauptserver erreichbar, auch nicht Server 2, übernimmt nach 30 Sekunden ein festgelegter PC im lokalen Netz (E2). Dann ist niemand da, der Konten und Rechte kennt. Deshalb verteilt der Hauptserver vorher Ausweise, mit denen sich Gerät und PC gegenseitig prüfen.
 
@@ -78,12 +78,11 @@ PC und Geräte arbeiten dabei mit demselben Speicher wie beim Abgleich mit dem H
 
 **Nichts davon ist endgültig.** Eigene Änderungen bleiben auf jedem Gerät im Postausgang, auch nach `saved` und auch, wenn der PC sie ablehnt. Ist der Hauptserver zurück, schickt sie ihm jedes Gerät selbst, und er entscheidet. Fällt der PC aus, geht deshalb nichts verloren. Was von anderen kommt, gilt als unbestätigt, bis der Hauptserver es bestätigt. Lehnt er es ab, [verschwindet es](ABGLEICH.md#ablehnungen) auf allen Geräten außer dem des Verfassers.
 
-Das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn festgelegt hat, Nachrichten in deren Chat, [Dateien im Projekt](#dateien-im-projekt-über-den-pc), Material und Wiki sowie [verschlüsselte Direktnachrichten](#direktnachrichten-über-den-pc). Anderes bleibt auf dem Gerät, bis der Hauptserver zurück ist:
+Das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn festgelegt hat, Nachrichten in deren Chat [mit ihren Dateien](#dateien-und-sprachnachrichten-im-chat), [Dateien im Projekt](#dateien-im-projekt-über-den-pc), Material und Wiki sowie [verschlüsselte Direktnachrichten](#direktnachrichten-über-den-pc). Anderes bleibt auf dem Gerät, bis der Hauptserver zurück ist:
 
 | Was | Warum |
 | --- | --- |
 | Freigaben von Dateien | Sie stehen nicht im Verlauf, und ändern kann sie nur der Hauptserver. |
-| Dateien und Sprachnachrichten im Chat | Noch nicht gebaut (#482). |
 | Direktnachrichten mit Dateien oder an Personen, für die ein Gerät keinen Schlüssel kennt | Siehe [Direktnachrichten über den PC](#direktnachrichten-über-den-pc). |
 | GDTF-Ablage und Plugins | Sie bestehen aus Dateien. |
 | Entscheidungen zu Konflikten | Welche die erste war, weiß nur der Hauptserver. |
@@ -97,10 +96,25 @@ Direktnachrichten und Nachrichten aller Projekte stehen im Verlauf nebeneinander
 - **Löschungen** nennen kein Projekt. Es zählt die Nachricht, die verschwindet. Kennt ein Gerät sie nicht, gibt es die Löschung nicht weiter, denn es könnte eine Direktnachricht sein. Das betrifft auch ältere Nachrichten, wenn die Person am PC diesen Chat nicht lesen darf: Ihre Löschung kommt dann erst über den Hauptserver an.
 - **Regeln:** Wie beim Hauptserver lässt sich eine Nachricht nicht ändern, und löschen darf sie nur, wer sie geschrieben hat, oder ein Admin. Sonst antwortet der PC mit `not_allowed`.
 - **Darf die Person am PC den Chat nicht lesen**, speichert ihr Gerät die Nachrichten trotzdem, um sie weiterzugeben. Die Oberfläche zeigt sie dort nicht. Ist der Hauptserver zurück, löscht das Gerät sie.
-- **Dateien und Sprachnachrichten** im Chat warten auf den Hauptserver, auch der Text dazu.
 - **Ältere Apps** gleichen weiter ab, bekommen den Chat aber erst über den Hauptserver. Ob der PC ihn weitergibt, erkennt ein Gerät an Version 5 des Beitritts. Danach richten sich die Hinweise in der App.
 
 Was der PC annimmt, entscheiden `TempServerPc::place_of` und `DevicePass::check_change` in `ep-core`.
+
+#### Dateien und Sprachnachrichten im Chat
+
+Sie gehen denselben Weg wie [neue Dateien im Projekt](#ohne-hauptserver-neues-und-änderungen):
+
+1. Das Gerät bringt zuerst die Inhalte zum PC, in Teilen und mit Prüfsumme. Dafür braucht es in diesem Projekt „Projekt-Chat schreiben“. Bricht die Verbindung ab, geht es an derselben Stelle weiter.
+2. Erst wenn der PC alle Inhalte einer Nachricht hat, bekommt er sie und gibt sie weiter.
+3. Ein Gerät lädt einen Inhalt mit der Kennung der Nachricht. Der PC sieht in der Nachricht nach, ob er wirklich daran hängt, und im Ausweis, ob die Person den Chat dieses Projekts lesen darf. Eine Dateiliste braucht es dafür nicht. Ohne „Dateien herunterladen“ gibt er nur heraus, was der Event Planner selbst anzeigt, nach derselben Prüfung wie bei Dateien.
+4. Ist der Hauptserver zurück, bekommt er vom Gerät des Verfassers erst die Inhalte und dann genau diese Nachricht.
+
+- **Bis der Hauptserver geantwortet hat**, bleibt alles auch beim Verfasser. Lehnt er die Nachricht ab, steht sie mit dem Grund und ihren Dateien wieder im Chat, zum Verwerfen oder für einen neuen Versuch.
+- **Der PC löscht seine Kopien**, sobald der Hauptserver über die Nachricht entschieden hat oder jemand sie gelöscht hat, spätestens nach 14 Tagen. Auf seiner Festplatte liegen sie [unverschlüsselt](#wie-die-dateien-auf-dem-pc-geschützt-sind), wie der Text der Nachricht.
+- **Ist auf dem PC kein Platz mehr**, wartet die Nachricht auf dem Gerät, und die App sagt den Grund. Nachrichten ohne Dateien gehen weiter.
+- **Löscht ein Admin** eine Nachricht, die der Hauptserver noch nicht kennt, wartet seine Löschung, bis die Nachricht dort angekommen ist.
+- **Ältere Dateien** aus dem Chat, von vor dem Ausfall, hat der PC nicht.
+- **Ältere Apps:** Nimmt der PC noch keine Dateien im Chat, warten Nachrichten damit auf den Hauptserver. Ein Gerät erkennt es an Version 10 des Beitritts.
 
 ### Material und Wiki
 
@@ -158,7 +172,7 @@ Jede Desktop-App erzeugt neben ihrem Geräteschlüssel (Ed25519, nur zum Untersc
 | der Schlüssel eines von mehreren Geräten | Die anderen Geräte bekommen sie gleich, dieses über den Hauptserver. |
 | die ganze Liste, oder sie ist abgelaufen | wie in der ersten Zeile |
 
-Nachrichten mit Anhang warten ganz, wie im Chat der Projekte vor #482.
+Nachrichten mit Anhang warten ganz auf den Hauptserver, anders als im [Chat der Projekte](#dateien-und-sprachnachrichten-im-chat).
 
 ### Empfangen
 
@@ -473,7 +487,7 @@ Lehnt der Hauptserver den Eintrag ab, verschwindet er [auf allen anderen Geräte
 | --- | --- |
 | Dateien vom Hauptserver | verschlüsselt. Den Schlüssel hat der PC nicht, außer die Person dort darf die Datei selbst sehen. |
 | Namen und Ordner, die sie nicht sehen darf | gar nicht. Zu sehen sind nur Zahl und Größe der Dateien und zufällige Kennungen. |
-| Was während eines Ausfalls dazukommt | **nicht verschlüsselt**, mit Namen und Inhalt. Die Oberfläche zeigt es der Person nicht, wenn sie es nicht sehen darf. |
+| Was während eines Ausfalls dazukommt, auch im Chat | **nicht verschlüsselt**, mit Namen und Inhalt. Die Oberfläche zeigt es der Person nicht, wenn sie es nicht sehen darf. |
 
 Das Letzte ist wie beim [Chat der Projekte](#chat-der-projekte): Ohne Hauptserver kann niemand einen Schlüssel an alle verteilen, die eine neue Datei sehen dürfen. Der PC löscht den Inhalt, sobald sein Hauptserver darüber entschieden hat, spätestens nach 14 Tagen, und die Einträge mit dem nächsten Abgleich. Lässt ein neuer Inhalt auf der Festplatte weniger Platz als die Reserve übrig, nimmt er ihn nicht an, und die Datei wartet auf den Hauptserver.
 

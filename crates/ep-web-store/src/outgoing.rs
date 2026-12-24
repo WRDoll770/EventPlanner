@@ -24,6 +24,8 @@ const FILES: &str = "files";
 const NAME: &str = "name";
 const VOICE: &str = "voice";
 const DATA: &str = "data";
+/// Steht nur bei Nachrichten, die schon im Verlauf sind.
+const ENTERED: &str = "entered";
 /// Fehlt bei Nachrichten, die eine ältere Fassung gespeichert hat.
 const TYPE: &str = "type";
 
@@ -33,6 +35,9 @@ pub struct OutgoingMessage {
     pub target: ChatTarget,
     pub text: String,
     pub files: Vec<OutgoingFile>,
+    /// Steht sie schon im Verlauf? Dann wartet sie hier nur noch, bis der Hauptserver sie
+    /// bestätigt hat. Lehnt er sie ab, sind ihre Dateien noch da.
+    pub is_entered: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -115,6 +120,28 @@ impl OutgoingStore {
         Ok(())
     }
 
+    /// Hält fest, ob die Nachricht schon im Verlauf steht. Gibt es sie hier nicht mehr,
+    /// ändert das nichts.
+    pub async fn set_entered(&self, id: Id, is_entered: bool) -> Result<(), StoreError> {
+        let messages = self
+            .0
+            .transaction_with_str(MESSAGES)?
+            .object_store(MESSAGES)?;
+        let key = id.to_string().into();
+        let entry = database::finished(&messages.get(&key)?).await?;
+        if entry.is_undefined() {
+            return Ok(());
+        }
+        Reflect::set(&entry, &ENTERED.into(), &is_entered.into())?;
+        let transaction = database::begin_write_in(&self.0, &Array::of1(&MESSAGES.into()))?;
+        let committed = database::committed(&transaction);
+        transaction
+            .object_store(MESSAGES)?
+            .put_with_key(&entry, &key)?;
+        committed.await?;
+        Ok(())
+    }
+
     pub async fn remove(&self, id: Id) -> Result<(), StoreError> {
         let transaction = database::begin_write_in(&self.0, &Array::of1(&MESSAGES.into()))?;
         let committed = database::committed(&transaction);
@@ -147,6 +174,7 @@ fn write(message: &OutgoingMessage, data: Vec<JsValue>) -> Result<Object, JsValu
         (kind, target.to_string().into()),
         (TEXT, message.text.as_str().into()),
         (FILES, files.into()),
+        (ENTERED, message.is_entered.into()),
     ])
 }
 
@@ -180,6 +208,8 @@ fn read(entry: &JsValue) -> Option<(f64, OutgoingMessage)> {
         target,
         text: text(entry, TEXT)?,
         files: files.collect::<Option<_>>()?,
+        // Ältere Fassungen kannten das nicht.
+        is_entered: get(entry, ENTERED)?.as_bool().unwrap_or(false),
     };
     Some((get(entry, CREATED)?.as_f64()?, message))
 }

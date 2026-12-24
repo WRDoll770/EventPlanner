@@ -19,7 +19,7 @@ use crate::{
     markdown::Markdown,
     media::{outgoing_summary, summary},
     notification::{Permission, is_page_in_use},
-    outgoing::largest_file,
+    outgoing::{largest_file, project_of},
     push::{PushSwitch, is_installed, is_iphone_or_ipad},
     rights::{RightsHint, may, may_at, may_in},
     route::Route,
@@ -480,7 +480,12 @@ fn local_way(temp_server: &TempServer, target: ChatTarget, has_files: bool) -> L
     );
     match target {
         ChatTarget::Project(project) if temp_server.chats.contains(&project.to_string()) => {
-            LocalWay::Goes
+            // Ein PC mit einer älteren App nimmt keine Dateien im Chat.
+            if has_files && !temp_server.chat_files.contains(&project.to_string()) {
+                LocalWay::Waits
+            } else {
+                LocalWay::Goes
+            }
         }
         ChatTarget::Person(person)
             if !has_files && temp_server.direct_messages.contains(&person.to_string()) =>
@@ -583,6 +588,7 @@ fn Unsent(id: Id) -> impl IntoView {
     })?;
     let label = format!("Verwerfen: {}", excerpt(&outgoing_summary(&message)));
     let largest = largest_file(&message);
+    let project = project_of(message.target);
     let files: Vec<_> = message
         .files
         .into_iter()
@@ -603,7 +609,7 @@ fn Unsent(id: Id) -> impl IntoView {
             format!("Wird gesendet, {:.0} %", (share * 100.0).floor())
         } else if session.is_provisional.get() {
             "Wird gesendet, sobald Server 1 wieder da ist.".to_owned()
-        } else if session.can_load(largest) {
+        } else if session.can_load(largest) || session.sends_chat_to_pc(project, largest) {
             "Wird gleich gesendet.".to_owned()
         } else if let Some(reason) = session.too_large(largest) {
             reason
@@ -642,10 +648,11 @@ mod tests {
 
     #[test]
     fn hint_says_what_the_temp_server_passes_on() {
-        let (gala, alex, zoe) = (Id::from_u128(1), Id::from_u128(2), Id::from_u128(3));
+        let [gala, alex, zoe, old] = [1, 2, 3, 4].map(Id::from_u128);
         let mut server = TempServer {
             state: TempServerState::Connected,
-            chats: vec![gala.to_string()],
+            chats: vec![gala.to_string(), old.to_string()],
+            chat_files: vec![gala.to_string()],
             direct_messages: vec![alex.to_string()],
             ..TempServer::default()
         };
@@ -655,6 +662,9 @@ mod tests {
         assert_eq!(local_way(&server, person(zoe), false), LocalWay::Waits);
         let project = ChatTarget::Project;
         assert_eq!(local_way(&server, project(gala), false), LocalWay::Goes);
+        assert_eq!(local_way(&server, project(gala), true), LocalWay::Goes);
+        assert_eq!(local_way(&server, project(old), false), LocalWay::Goes);
+        assert_eq!(local_way(&server, project(old), true), LocalWay::Waits);
         assert_eq!(local_way(&server, project(zoe), false), LocalWay::Absent);
         server = TempServer::default();
         assert_eq!(local_way(&server, person(alex), false), LocalWay::Absent);

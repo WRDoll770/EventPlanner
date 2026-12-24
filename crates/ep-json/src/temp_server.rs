@@ -36,6 +36,14 @@ pub struct TempServer {
     /// gehen. Ihre Inhalte nimmt die App mit `add_file_part`.
     #[serde(default)]
     pub new_files: Vec<String>,
+    /// Projekte, in deren Chat auch Dateien und Sprachnachrichten gerade über den temporären
+    /// Server gehen. Auch sie nimmt die App mit `add_file_part`.
+    #[serde(default)]
+    pub chat_files: Vec<String>,
+    /// Warten neue Dateien, weil auf der Festplatte des temporären Servers kein Platz mehr
+    /// ist?
+    #[serde(default)]
+    pub is_pc_full: bool,
 }
 
 /// Wie Browser ohne Internet den Hauptserver über diesen PC erreichen.

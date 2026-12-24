@@ -22,6 +22,7 @@ use crate::{SignedPass, Unreadable, hex::IdText, message::to_json};
 /// - 8: Dateien der Projekte, siehe [`Purpose::Files`]
 /// - 9: neue und geänderte Dateien. Die Nachrichten dazu gehen nur an Gegenüber, die sie
 ///   kennen.
+/// - 10: Dateien und Sprachnachrichten im Chat der Projekte
 pub const VERSIONS: &[u32] = &[
     1,
     2,
@@ -32,6 +33,7 @@ pub const VERSIONS: &[u32] = &[
     DIRECT_MESSAGES_VERSION,
     FILES_VERSION,
     FILE_CHANGES_VERSION,
+    CHAT_FILES_VERSION,
 ];
 /// Ab dieser Version gibt der PC auch den Chat der Projekte weiter.
 pub const CHAT_VERSION: u32 = 5;
@@ -43,6 +45,8 @@ pub const DIRECT_MESSAGES_VERSION: u32 = 7;
 pub const FILES_VERSION: u32 = 8;
 /// Ab dieser Version nimmt der PC auch neue Dateien und Änderungen an Dateien an.
 pub const FILE_CHANGES_VERSION: u32 = 9;
+/// Ab dieser Version nimmt der PC auch Dateien und Sprachnachrichten im Chat der Projekte an.
+pub const CHAT_FILES_VERSION: u32 = 10;
 /// Ein älterer PC hielte eine Verbindung zum Teilen für einen Abgleich. Deshalb nennt
 /// das Gerät dafür nur diese Versionen.
 pub const SHARE_VERSIONS: &[u32] = &[
@@ -54,6 +58,7 @@ pub const SHARE_VERSIONS: &[u32] = &[
     DIRECT_MESSAGES_VERSION,
     FILES_VERSION,
     FILE_CHANGES_VERSION,
+    CHAT_FILES_VERSION,
 ];
 
 /// So groß darf eine Nachricht höchstens sein. Der Ausweis nennt alle Projekte des

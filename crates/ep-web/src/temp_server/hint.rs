@@ -95,6 +95,7 @@ fn Meaning() -> impl IntoView {
         Memo::new(move |_| !session.temp_server.read().direct_messages.is_empty());
     let has_files = Memo::new(move |_| !session.temp_server.read().files.is_empty());
     let has_new_files = Memo::new(move |_| !session.temp_server.read().new_files.is_empty());
+    let has_chat_files = Memo::new(move |_| !session.temp_server.read().chat_files.is_empty());
     let shared = move || {
         if has_material_and_wiki.get() {
             "Was du in den Projekten, im Material und im Wiki änderst und im Chat der Projekte \
@@ -117,7 +118,11 @@ fn Meaning() -> impl IntoView {
         )
     };
     let files = move || {
-        if has_new_files.get() {
+        if has_chat_files.get() {
+            "Auch Dateien aus diesen Projekten gehen über den PC, alte und neue, ebenso neue \
+             Dateien und Sprachnachrichten in ihrem Chat. Die anderen sehen sie, sobald er sie \
+             ganz hat. "
+        } else if has_new_files.get() {
             "Auch Dateien aus diesen Projekten gehen über den PC, alte und neue. Eine neue Datei \
              sehen die anderen, sobald er sie ganz hat. "
         } else if has_files.get() {
@@ -128,7 +133,11 @@ fn Meaning() -> impl IntoView {
         }
     };
     let kept = move || {
-        if has_new_files.get() {
+        if has_chat_files.get() {
+            "Andere Projekte, GDTF-Ablage, Plugins und Entscheidungen zu Konflikten bleiben bis \
+             dahin auf diesem Rechner, auch Direktnachrichten mit Dateien. Ältere Dateien im \
+             Chat gibt es erst wieder vom Hauptserver."
+        } else if has_new_files.get() {
             "Andere Projekte, GDTF-Ablage, Plugins und Entscheidungen zu Konflikten bleiben bis \
              dahin auf diesem Rechner, auch Dateien und Sprachnachrichten im Chat und \
              Direktnachrichten mit Dateien."
@@ -153,7 +162,15 @@ fn Meaning() -> impl IntoView {
              bleiben bis dahin auf diesem Rechner."
         }
     };
+    let is_pc_full = Memo::new(move |_| session.temp_server.read().is_pc_full);
     view! {
+        <Show when=move || is_pc_full.get()>
+            <p class="warning" role="status">
+                "Auf dem PC, der gerade einspringt, ist kein Platz mehr. Neue Dateien und \
+                 Nachrichten mit Dateien warten auf diesem Rechner, bis dort wieder Platz ist \
+                 oder der Hauptserver zurück ist."
+            </p>
+        </Show>
         <details class="warning">
             <summary>"Du arbeitest über den temporären Server. Was heißt das?"</summary>
             <p>

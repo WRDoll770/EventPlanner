@@ -16,9 +16,9 @@ use std::{
 };
 
 use ep_core::{
-    Change, ChangeContent, ChangeRejected, ChatMessage, Confirmation, DevicePass, Entry,
-    FileContent, History, Id, LanFileChanges, LanPlace, LanViewer, ObjectRef, Place, TempServerPc,
-    WallTime, files_missing_content, is_file_change,
+    Attachment, Change, ChangeContent, ChangeRejected, ChatMessage, Confirmation, DevicePass,
+    Entry, FileContent, History, Id, LanFileChanges, LanPlace, LanViewer, ObjectRef, Place,
+    TempServerPc, WallTime, deleted_messages, is_file_change, objects_missing_content,
 };
 use ep_store::{Foreign, Store, StoreError};
 use tokio::{
@@ -75,7 +75,8 @@ pub enum LanFiles {
 pub struct GuestFiles {
     /// Die eigenen Dateilisten. Der PC bekommt daraus nur die unterschriebenen Teile.
     pub lists: watch::Receiver<BTreeMap<Id, Arc<NewFileList>>>,
-    /// Neue Inhalte, die der PC schon hat. Erst dann bekommt er die Einträge dazu.
+    /// Neue Inhalte, die der PC schon hat. Erst dann bekommt er die Dateien und Nachrichten
+    /// dazu.
     pub given: watch::Receiver<BTreeSet<FileContent>>,
 }
 
@@ -625,17 +626,46 @@ impl Lan {
             && self.sees_file(pass, file, &known))
     }
 
-    /// Dateien aus `outbox`, deren neuen Inhalt der PC noch nicht hat. In `given` steht, was
-    /// er schon hat.
-    async fn files_to_wait_for(
+    /// Die Datei an der Nachricht `message` mit diesem Inhalt und das Projekt dazu, wenn das
+    /// Gerät mit diesem Ausweis die Nachricht lesen darf. Nur am PC. Ob es die Datei auch
+    /// herunterladen darf, prüft der Aufrufer.
+    pub async fn shown_attachment(
+        &self,
+        pass: &DevicePass,
+        message: ObjectRef,
+        content: FileContent,
+    ) -> Result<Option<(Id, Attachment)>, StoreError> {
+        let history = self.store.history_of(&[message].into()).await?;
+        let Some(message) = ChatMessage::find(&history, message.object) else {
+            return Ok(None);
+        };
+        let Some(project) = message.project() else {
+            return Ok(None);
+        };
+        if !self.pc.shares(project) || !pass.reads(LanPlace::Chat(project)) {
+            return Ok(None);
+        }
+        let mut attachments = message.attachments.into_iter();
+        let found = attachments.find(|attachment| attachment.content == content);
+        Ok(found.map(|attachment| (project, attachment)))
+    }
+
+    /// Dateien und Nachrichten aus `outbox`, zu denen dem PC noch ein neuer Inhalt fehlt. In
+    /// `given` steht, was er schon hat.
+    async fn objects_to_wait_for(
         &self,
         outbox: &[Change],
         given: &BTreeSet<FileContent>,
     ) -> Result<BTreeSet<ObjectRef>, LanEnded> {
         let new = self.store.new_contents().await?;
         let missing: BTreeSet<_> = new.difference(given).copied().collect();
-        let changes = outbox.iter().map(|change| &change.content);
-        Ok(files_missing_content(changes, &missing))
+        let changes = || outbox.iter().map(|change| &change.content);
+        // Zu einer gelöschten Nachricht bringt niemand mehr etwas. Dass sie gelöscht ist,
+        // muss der PC trotzdem erfahren.
+        let deleted = deleted_messages(changes());
+        let mut waiting = objects_missing_content(changes(), &missing);
+        waiting.retain(|object| !deleted.contains(object));
+        Ok(waiting)
     }
 }
 
@@ -797,8 +827,8 @@ impl<'a> News<'a> {
     }
 
     /// Alles Unbestätigte aus `wanted`, das auf dieser Verbindung noch nicht unterwegs war.
-    /// Auf dem Gerät steht in `given`, welche neuen Inhalte der PC schon hat. Dateien mit
-    /// anderen neuen Inhalten warten.
+    /// Auf dem Gerät steht in `given`, welche neuen Inhalte der PC schon hat. Dateien
+    /// und Nachrichten mit anderen neuen Inhalten warten.
     async fn unconfirmed(
         &mut self,
         lan: &Lan,
@@ -820,7 +850,7 @@ impl<'a> News<'a> {
         // Auch das muss derselbe Stand sein. Sonst ginge eine Datei, die gerade dazukam, vor
         // ihrem Inhalt weg.
         let waiting = match given {
-            Some(given) => lan.files_to_wait_for(&outbox, given).await?,
+            Some(given) => lan.objects_to_wait_for(&outbox, given).await?,
             None => BTreeSet::new(),
         };
         let own_device = lan.key.public().id();

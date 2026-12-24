@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use ep_core::FileContent;
+use ep_web_store::{StoreError, app};
 use js_sys::Uint8Array;
 use leptos::prelude::untrack;
 use wasm_bindgen_futures::JsFuture;
@@ -23,6 +24,8 @@ use crate::{
 const PART: u64 = 1024 * 1024;
 /// So viel liest die Seite auf einmal, um die Prüfsumme zu berechnen.
 const READ: u64 = 4 * 1024 * 1024;
+/// So viel bekommt die Desktop-App auf einmal, wenn der Hauptserver fehlt.
+const LOCAL_PART: u64 = 4 * 1024 * 1024;
 const ASK_AGAIN: Duration = Duration::from_secs(1);
 /// So lange wartet [`send_patiently`] höchstens bis zum nächsten Versuch.
 const LONGEST_PAUSE: Duration = Duration::from_secs(15);
@@ -92,6 +95,27 @@ pub async fn send_patiently(
         }
         sleep(pause).await;
         pause = LONGEST_PAUSE.min(pause * 2);
+    }
+}
+
+/// Legt den Inhalt ohne Hauptserver auf diesem Rechner ab. Das geht nur in der
+/// Desktop-App.
+pub async fn store_here<E: From<TransferError> + From<StoreError>>(
+    data: &Blob,
+    content: FileContent,
+    report: impl Fn(u64),
+) -> Result<(), E> {
+    let mut stored = 0;
+    loop {
+        report(stored);
+        let end = content.size.min(stored + LOCAL_PART);
+        let part = read(data, stored, end).await?;
+        let part = Uint8Array::from(part.as_slice());
+        // Von einem früheren Versuch kann schon mehr da sein.
+        stored = app::add_file_part(content, stored, &part).await?;
+        if stored == content.size {
+            return Ok(());
+        }
     }
 }
 

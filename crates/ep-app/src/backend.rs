@@ -317,6 +317,21 @@ impl Backend {
 
     /// Lädt eine Datei an einer Chat-Nachricht, damit die Oberfläche sie zeigen kann.
     pub async fn attachment(&self, message: Id, number: usize) -> Result<Vec<u8>, AppError> {
+        if let Some(copy) = self.own_attachment(message, number).await? {
+            if copy.content.size > LARGEST_SHOWN as u64 {
+                return Err(AppError::InvalidRequest);
+            }
+            return tokio::fs::read(copy.path).await.map_err(AppError::Folder);
+        }
+        if let Some((files, file)) = self.lan_attachment(message, number).await? {
+            if file.content().size > LARGEST_SHOWN as u64 {
+                return Err(AppError::InvalidRequest);
+            }
+            let reading = files.open_whole(&file).await;
+            if let Some(reading) = self.unless_bridged(reading).await? {
+                return reading.read_all().await;
+            }
+        }
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
         let show = ContentPurpose::Show;
@@ -346,6 +361,16 @@ impl Backend {
         folder: &Path,
         name: &str,
     ) -> Result<String, AppError> {
+        if let Some(copy) = self.own_attachment(message, number).await? {
+            return download::save_copy(&copy.path, folder, name).await;
+        }
+        if let Some((files, file)) = self.lan_attachment(message, number).await? {
+            file.check_download()?;
+            let reading = files.open_whole(&file).await;
+            if let Some(reading) = self.unless_bridged(reading).await? {
+                return download::save_reading(reading, folder, name).await;
+            }
+        }
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
         let save = ContentPurpose::Save;
@@ -490,6 +515,40 @@ impl Backend {
         };
         let found = self.unless_bridged(found).await?;
         Ok(found.map(|found| (files, found)))
+    }
+
+    /// Wie [`Self::lan_file`], für eine Datei an einer Chat-Nachricht.
+    pub(crate) async fn lan_attachment(
+        &self,
+        message: Id,
+        number: usize,
+    ) -> Result<Option<(Arc<LanFiles>, LanFile)>, AppError> {
+        let files = {
+            let current = self.0.current.read().await;
+            let Some(online) = &current.online else {
+                return Ok(None);
+            };
+            if offline_files::may_load(&online.sync.status().borrow()) {
+                return Ok(None);
+            }
+            Arc::clone(&online.lan_files)
+        };
+        let found = files.find_attachment(message, number).await?;
+        Ok(found.map(|found| (files, found)))
+    }
+
+    /// Eine Datei an einer Chat-Nachricht, die von diesem Gerät kommt und die der
+    /// Hauptserver noch nicht hat.
+    pub(crate) async fn own_attachment(
+        &self,
+        message: Id,
+        number: usize,
+    ) -> Result<Option<Copy>, AppError> {
+        let current = self.0.current.read().await;
+        match &current.online {
+            Some(online) => online.new_files.own_attachment(message, number).await,
+            None => Ok(None),
+        }
     }
 
     /// Klappt es am temporären Server nicht, kommen kleine Dateien vielleicht noch über

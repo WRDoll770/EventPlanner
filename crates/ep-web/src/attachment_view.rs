@@ -35,6 +35,11 @@ type Url = Option<Arc<ObjectUrl>>;
 #[derive(Clone, Copy)]
 struct MayDownload(Memo<bool>);
 
+/// Kommt die Datei gerade vom temporären Server oder aus der App selbst? Dann braucht sie
+/// keine Verbindung zum Hauptserver.
+#[derive(Clone, Copy)]
+struct IsNear(Memo<bool>);
+
 /// Eine Datei, die schon beim Server ist.
 #[component]
 pub fn AttachmentView(
@@ -48,6 +53,14 @@ pub fn AttachmentView(
     is_waiting: Signal<bool>,
 ) -> impl IntoView {
     provide_context(MayDownload(may_at(project, Permission::DownloadFiles)));
+    let (state, session) = (app_state(), use_session());
+    let is_near = Memo::new(move |_| {
+        // Älteres hat der temporäre Server nicht.
+        is_waiting.get()
+            && (state.outgoing.is_entered(message) || session.loads_chat_from_pc(project))
+    });
+    provide_context(IsNear(is_near));
+    let is_waiting = Signal::derive(move || is_waiting.get() && !is_near.get());
     let Attachment {
         name,
         content,
@@ -97,7 +110,8 @@ fn View(
     let session = use_session();
     let MayDownload(may_download) = expect_context();
     let is_open = RwSignal::new(false);
-    let is_ready = Memo::new(move |_| session.can_load(size));
+    let IsNear(is_near) = expect_context();
+    let is_ready = Memo::new(move |_| is_near.get() || session.can_load(size));
     let name = StoredValue::new(name);
     let shown_name = move || name.with_value(|name| name.as_str().to_owned());
     let button = move || {
@@ -158,16 +172,20 @@ fn Picture(
     // Über das Gerät einer anderen Person kostet jedes Bild deren Datenvolumen. Darum
     // lädt es dann erst nach einem Klick.
     let is_wanted = RwSignal::new(false);
+    let IsNear(is_near) = expect_context();
     let needs_click = Memo::new(move |_| {
-        session.connection.get() != Connection::Online
+        !is_near.get()
+            && session.connection.get() != Connection::Online
             && session.can_load(size)
             && !is_waiting.get()
             && !is_wanted.get()
     });
     // Erst wenn man es sehen kann. Kommt die Verbindung wieder, geht es weiter.
     Effect::new(move |_| {
-        let can_load =
-            is_visible.get() && session.can_load(size) && !needs_click.get() && !is_waiting.get();
+        let can_load = is_visible.get()
+            && (is_near.get() || session.can_load(size))
+            && !needs_click.get()
+            && !is_waiting.get();
         if !can_load || is_loading.get_value() || url.with_untracked(Option::is_some) {
             return;
         }
@@ -188,7 +206,7 @@ fn Picture(
     let state_text = move || match (problem.get(), session.connection.get()) {
         (Some(problem), _) => problem,
         (None, Connection::Online | Connection::Connecting) => "Bild lädt …".to_owned(),
-        _ if session.can_load(size) => "Bild lädt …".to_owned(),
+        _ if is_near.get() || session.can_load(size) => "Bild lädt …".to_owned(),
         _ => "Dieses Bild ist nur mit Verbindung zum Server zu sehen.".to_owned(),
     };
     let open_name = name.clone();
@@ -285,16 +303,20 @@ fn Media(
     let problem = RwSignal::new(None::<String>);
     // Wie bei Bildern: über das Gerät einer anderen Person erst nach einem Klick.
     let is_wanted = RwSignal::new(false);
+    let IsNear(is_near) = expect_context();
     let needs_click = Memo::new(move |_| {
-        session.connection.get() != Connection::Online
+        !is_near.get()
+            && session.connection.get() != Connection::Online
             && session.can_load(size)
             && !is_waiting.get()
             && !is_wanted.get()
     });
     // Fällt die Verbindung kurz aus, läuft weiter, was schon da ist.
     Effect::new(move |_| {
-        let can_load =
-            is_visible.get() && session.can_load(size) && !needs_click.get() && !is_waiting.get();
+        let can_load = is_visible.get()
+            && (is_near.get() || session.can_load(size))
+            && !needs_click.get()
+            && !is_waiting.get();
         if can_load && address.with_untracked(Option::is_none) {
             problem.set(None);
             address.set(Some(attachment_media_url(message, number)));
@@ -302,7 +324,9 @@ fn Media(
     });
     let on_broken = move |()| {
         // Ohne Verbindung sagt das nichts über die Datei.
-        let text = if session.connection.get_untracked() == Connection::Online {
+        let is_reachable =
+            is_near.get_untracked() || session.connection.get_untracked() == Connection::Online;
+        let text = if is_reachable {
             UNREADABLE
         } else {
             "Zum Abspielen fehlt die Verbindung zum Server."
@@ -479,6 +503,7 @@ fn Download(
     let state = app_state();
     let session = use_session();
     let MayDownload(may_download) = expect_context();
+    let IsNear(is_near) = expect_context();
     let label = format!("Herunterladen: {}", name.as_str());
     let is_saving = RwSignal::new(false);
     let save = {
@@ -507,7 +532,7 @@ fn Download(
                 }
                     .into_any(),
             )
-        } else if !session.can_load(size) {
+        } else if !is_near.get() && !session.can_load(size) {
             let reason = session
                 .too_large(size)
                 .unwrap_or_else(|| "Herunterladen geht nur mit Verbindung zum Server.".to_owned());
