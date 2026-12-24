@@ -19,7 +19,7 @@ use tokio::sync::watch;
 
 use super::{
     envelope::{self, Address, OpeningKey, opening_key},
-    lan::{Lan, LanEnded, digest_of, into_change},
+    lan::{Lan, LanEnded, batches, digest_of, into_change, part_size},
 };
 use crate::{
     KeyList, PublicKey, SignedEntry, SignedKeyList,
@@ -155,10 +155,13 @@ impl Lan {
             };
             let id = change.content.id;
             let parts = self.seal(change, direct.account, to, &list);
-            if !parts.is_empty() {
-                let change = id;
-                sealed.push(Sealed { change, to, parts });
-            }
+            // Eine lange an viele Geräte passt nicht in eine einzige Nachricht.
+            let groups = batches(parts, part_size).into_iter();
+            sealed.extend(groups.map(|parts| Sealed {
+                change: id,
+                to,
+                parts,
+            }));
         }
         Ok(sealed)
     }

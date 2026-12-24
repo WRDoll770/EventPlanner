@@ -32,7 +32,9 @@ use super::{
 use crate::{
     BadSignature, EntryDigest, KnownServers, PublicKey, Receipt, SecretKey, SignedEntry, Standing,
     Unreadable, frame,
-    lan::{BridgeOrder, BridgeReport, EnvelopeId, GuestMessage, PcMessage, Sealed, Taken},
+    lan::{
+        BridgeOrder, BridgeReport, EnvelopeId, GuestMessage, PcMessage, Sealed, SealedPart, Taken,
+    },
     limits,
 };
 
@@ -594,7 +596,7 @@ fn as_signed_entry(receipt: Receipt) -> SignedEntry {
 }
 
 /// Teilt in Gruppen, die in eine Nachricht passen.
-fn batches<T>(items: Vec<T>, size_of: impl Fn(&T) -> usize) -> Vec<Vec<T>> {
+pub(super) fn batches<T>(items: Vec<T>, size_of: impl Fn(&T) -> usize) -> Vec<Vec<T>> {
     let mut batches = Vec::new();
     let mut batch = Vec::new();
     let mut size = 0;
@@ -612,12 +614,13 @@ fn batches<T>(items: Vec<T>, size_of: impl Fn(&T) -> usize) -> Vec<Vec<T>> {
     batches
 }
 
+/// In JSON braucht jedes Byte zwei Zeichen.
+pub(super) fn part_size(part: &SealedPart) -> usize {
+    part.content.len() * 2
+}
+
 fn sealed_size(message: &Sealed) -> usize {
-    message
-        .parts
-        .iter()
-        .map(|part| part.content.len() * 2)
-        .sum()
+    message.parts.iter().map(part_size).sum()
 }
 
 fn ping() -> tokio::time::Interval {

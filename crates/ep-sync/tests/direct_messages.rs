@@ -607,3 +607,50 @@ async fn own_messages_from_another_device_arrive() {
     assert_eq!(peer.next_from_guest().await, received);
     assert_eq!(side.stored().await, [1]);
 }
+
+/// Zusammen wären die Umschläge viel größer, als eine Nachricht im Netz sein darf.
+#[tokio::test]
+async fn longest_message_reaches_very_many_devices() {
+    let side = Side::new().await;
+    let own_device = side.lan.key.clone();
+    let devices: Vec<_> = (0..256_u16)
+        .map(|number| {
+            let mut bytes = [9; 32];
+            bytes[..2].copy_from_slice(&number.to_be_bytes());
+            SecretKey::from_bytes(&bytes)
+        })
+        .collect();
+    let list = devices
+        .iter()
+        .map(|one| listed(one, ALEX, Some(side.sealing)));
+    side.know(list.collect()).await;
+    let long = "🎚".repeat(ChatMessage::MAX_LENGTH);
+    let action = ChatMessage::create(ChatTarget::Person(ALEX), &long, &[]).unwrap();
+    side.write(&[
+        change(&own_device, 1, KIM, action),
+        change(&own_device, 2, KIM, text(ALEX)),
+    ])
+    .await;
+
+    let pc = Side::new().await;
+    let own_pass = pass(&own_device, KIM, &BOTH, &pc.lan.pc);
+    let (guest, host) = tokio::io::duplex(1 << 20);
+    let (pc_lan, guest_lan) = (pc.lan.clone(), side.lan.clone());
+    let revision = watch::Sender::new(0);
+    let status = watch::Sender::new(LanStatus::default());
+    let mut answers = status.subscribe();
+    let _both = tokio::spawn(async move {
+        tokio::join!(
+            pc_lan.serve(host, &own_pass, &revision, BridgeTalk::none()),
+            guest_lan.follow(guest, KIM, &status, BridgeTalk::none()),
+        )
+    });
+    let saved = answers.wait_for(|status| status.answers.len() == 2);
+    timeout(PATIENCE, saved).await.unwrap().unwrap();
+    for device in &devices {
+        let device = device.public().id();
+        let waiting = pc.lan.store.envelopes_for(device, 0, 10).await.unwrap();
+        let changes: BTreeSet<_> = waiting.iter().map(|one| one.change.as_u128()).collect();
+        assert_eq!(changes, [1, 2].into());
+    }
+}
