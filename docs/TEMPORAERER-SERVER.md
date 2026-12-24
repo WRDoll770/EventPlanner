@@ -86,6 +86,8 @@ Nur das läuft über den PC: Änderungen in den Projekten, die ein Admin für ih
 | Wiki und Material | Sie gehören zu keinem festgelegten Projekt. |
 | Entscheidungen zu Konflikten | Welche die erste war, weiß nur der Hauptserver. |
 
+Bis auf die Entscheidungen zu Konflikten soll das alles noch dazukommen, siehe E1 in [ARCHITEKTUR.md](ARCHITEKTUR.md#getroffene-entscheidungen).
+
 ### Chat der Projekte
 
 Direktnachrichten und Nachrichten aller Projekte stehen im Verlauf nebeneinander. Jedes Gerät sieht deshalb vor dem Abschicken in die Nachricht, wohin sie gehört, und der PC prüft es noch einmal.
