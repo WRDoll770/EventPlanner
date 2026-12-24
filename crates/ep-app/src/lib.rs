@@ -29,6 +29,7 @@ mod saved;
 mod server;
 mod temp_server;
 mod traffic;
+mod viewer;
 #[cfg(feature = "window")]
 mod window;
 mod workspace;

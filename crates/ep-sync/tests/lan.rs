@@ -5,8 +5,8 @@ use std::{collections::BTreeSet, time::Duration};
 
 use ep_core::{
     Accepted, AccountName, Action, Change, ChangeContent, ChatMessage, ChatTarget, Choice,
-    Confirmation, Decision, DevicePass, Entry, Field, Id, ObjectRef, Permission, Place, Scope,
-    TempServerPc, Term, Timestamp, Value, WallTime,
+    Confirmation, Decision, DevicePass, Entry, Field, Id, ObjectRef, Permission, Place, Project,
+    Scope, StockItem, StockUnit, TempServerPc, Term, Timestamp, Value, WallTime, WikiPage,
 };
 use ep_store::{Delivery, MainServer, SignedPlace, Store, WithheldPlace};
 use ep_sync::{
@@ -565,6 +565,161 @@ async fn pc_gives_messages_only_to_those_who_may_read_the_chat() {
         let answer = PcMessage::Answers(vec![(Id::from_u128(20), Taken::Saved)]);
         assert_eq!(peer.next_from_pc().await, answer, "{permission:?}");
     }
+}
+
+/// Alex ändert auf diesem Gerät etwas unter dieser Kennung.
+fn change_in(object: ObjectRef, device: &SecretKey, number: u128) -> ChangeContent {
+    ChangeContent {
+        object,
+        ..change(device, number)
+    }
+}
+
+#[tokio::test]
+async fn pc_checks_the_right_to_write_material_and_wiki() {
+    let guest = guest_key();
+    let entries = [
+        change_in(StockItem::object(Id::from_u128(50)), &guest, 1),
+        change_in(StockUnit::object(Id::from_u128(51)), &guest, 2),
+        change_in(WikiPage::object(Id::from_u128(52)), &guest, 3),
+        change_in(Project::object(Id::from_u128(11)), &guest, 4),
+    ];
+    let (saved, denied) = (Taken::Saved, Taken::MissingPermission);
+    for (permission, expected) in [
+        (Permission::EditMaterial, [saved, saved, denied]),
+        (Permission::EditWiki, [denied, denied, saved]),
+        (Permission::ReadMaterial, [denied; 3]),
+        (Permission::EditProjects, [denied; 3]),
+    ] {
+        let side = Side::new().await;
+        let mut peer = side.serve_with(&[permission]);
+        assert_eq!(peer.next_from_pc().await, PcMessage::Known(0));
+        peer.send(&GuestMessage::Known(0).to_json()).await;
+        peer.push(entries.iter().map(|one| sign(one, &guest)).collect())
+            .await;
+        let answers = (1..).map(Id::from_u128);
+        let answers: Vec<_> = answers
+            .zip(expected.into_iter().chain([Taken::NotShared]))
+            .collect();
+        let stored = answers.iter().filter(|(_, taken)| *taken == Taken::Saved);
+        let stored: Vec<_> = stored.map(|(id, _)| *id).collect();
+        let answer = PcMessage::Answers(answers);
+        assert_eq!(peer.next_from_pc().await, answer, "{permission:?}");
+        assert_eq!(side.stored().await, stored, "{permission:?}");
+    }
+}
+
+#[tokio::test]
+async fn pc_gives_material_and_wiki_only_to_those_who_may_read_them() {
+    let other = secret(6);
+    let confirmed = [
+        change_in(StockItem::object(Id::from_u128(50)), &other, 1),
+        change_in(WikiPage::object(Id::from_u128(51)), &other, 2),
+    ];
+    let pending = [
+        change_in(StockUnit::object(Id::from_u128(52)), &other, 11),
+        change_in(WikiPage::object(Id::from_u128(53)), &other, 12),
+    ];
+    for (permission, expected) in [
+        (Permission::ReadMaterial, Some(0)),
+        (Permission::ReadWiki, Some(1)),
+        (Permission::EditMaterial, None),
+        (Permission::ReadProjects, None),
+    ] {
+        let side = Side::new().await;
+        let store = &side.lan.store;
+        let receipts = (1..).zip(&confirmed).map(|(number, content)| {
+            let signed = sign(content, &other);
+            receipt(signed, number, Standing::Final, &main_server()).confirmation
+        });
+        store.confirm(&receipts.collect::<Vec<_>>()).await.unwrap();
+        let foreign = pending.iter().map(|content| Change {
+            content: content.clone(),
+            signature: Some(sign(content, &other).signature),
+        });
+        let foreign: Vec<_> = foreign.collect();
+        store.save_foreign(&foreign, digest_of).await.unwrap();
+
+        let mut peer = side.serve_with(&[permission, Permission::EditProjects]);
+        assert_eq!(peer.next_from_pc().await, PcMessage::Known(2));
+        peer.send(&GuestMessage::Known(0).to_json()).await;
+        if let Some(wanted) = expected {
+            for group in [&confirmed, &pending] {
+                let changes = PcMessage::Changes(vec![sign(&group[wanted], &other)]);
+                assert_eq!(peer.next_from_pc().await, changes, "{permission:?}");
+            }
+        }
+        // Danach kommt nur noch die Antwort.
+        peer.push(vec![sign(&change(&guest_key(), 20), &guest_key())])
+            .await;
+        let answer = PcMessage::Answers(vec![(Id::from_u128(20), Taken::Saved)]);
+        assert_eq!(peer.next_from_pc().await, answer, "{permission:?}");
+    }
+}
+
+/// Ein PC mit einer älteren App nimmt Material und Wiki nicht an. Der Abgleich der Projekte
+/// läuft trotzdem weiter, und alles bleibt für den Hauptserver im Postausgang.
+#[tokio::test]
+async fn older_pc_refuses_material_and_the_rest_goes_on() {
+    let side = Side::new().await;
+    let (own, store) = (&side.lan.key, &side.lan.store);
+    let write = async |content: ChangeContent| {
+        let content = ChangeContent {
+            author: KIM,
+            ..content
+        };
+        let own_change = Change {
+            content: content.clone(),
+            signature: None,
+        };
+        store.save(&[own_change], Delivery::Pending).await.unwrap();
+        GuestMessage::Own(vec![sign(&content, own)])
+    };
+    let material = write(change_in(StockItem::object(Id::from_u128(50)), own, 1)).await;
+    let (mut peer, mut status) = side.follow();
+    assert_eq!(peer.next_from_guest().await, GuestMessage::Known(0));
+    peer.send(&PcMessage::Known(0).to_json()).await;
+    assert_eq!(peer.next_from_guest().await, material);
+    let refused = vec![(Id::from_u128(1), Taken::NotShared)];
+    peer.send(&PcMessage::Answers(refused).to_json()).await;
+    let project = write(change(own, 2)).await;
+    assert_eq!(peer.next_from_guest().await, project);
+    let other = secret(6);
+    let news = PcMessage::Changes(vec![sign(&change(&other, 3), &other)]);
+    peer.send(&news.to_json()).await;
+    let arrived = timeout(PATIENCE, status.wait_for(|status| status.revision == 1));
+    arrived.await.unwrap().unwrap();
+    assert_eq!(store.outbox().await.unwrap().len(), 3);
+}
+
+/// Über einen PC, der nur zum Hauptserver weiterreicht, laufen keine Änderungen.
+#[tokio::test]
+async fn nothing_goes_to_a_pc_that_only_passes_on() {
+    let side = Side::new().await;
+    let own = &side.lan.key;
+    let contents = [
+        change(own, 1),
+        change_in(StockItem::object(Id::from_u128(50)), own, 2),
+        change_in(WikiPage::object(Id::from_u128(51)), own, 3),
+    ];
+    let changes = contents.map(|content| Change {
+        content: ChangeContent {
+            author: KIM,
+            ..content
+        },
+        signature: None,
+    });
+    let store = &side.lan.store;
+    store.save(&changes, Delivery::Pending).await.unwrap();
+    let side = Side {
+        lan: side.lan.clone().without_projects(),
+        _directory: side._directory,
+    };
+    let (mut peer, _status) = side.follow();
+    assert_eq!(peer.next_from_guest().await, GuestMessage::Known(0));
+    peer.send(&PcMessage::Known(0).to_json()).await;
+    let silence = timeout(Duration::from_secs(1), peer.next_from_guest());
+    assert!(silence.await.is_err());
 }
 
 #[tokio::test]

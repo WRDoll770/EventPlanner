@@ -87,10 +87,16 @@ fn Requests(route: Signal<Route>) -> impl IntoView {
 #[component]
 fn Meaning() -> impl IntoView {
     let session = use_session();
-    // Ein PC mit einer älteren App gibt den Chat nicht weiter.
+    // Ein PC mit einer älteren App gibt den Chat oder Material und Wiki nicht weiter.
     let has_chat = Memo::new(move |_| !session.temp_server.read().chats.is_empty());
+    let has_material_and_wiki =
+        Memo::new(move |_| session.temp_server.read().has_material_and_wiki);
     let shared = move || {
-        if has_chat.get() {
+        if has_material_and_wiki.get() {
+            "Was du in den Projekten, im Material und im Wiki änderst und im Chat der Projekte \
+             schreibst, sehen die anderen Geräte in diesem Netz sofort. Bei den Projekten gilt \
+             das nur für die, die ein Admin dafür ausgewählt hat. "
+        } else if has_chat.get() {
             "Was du in den Projekten änderst und in ihrem Chat schreibst, sehen die anderen \
              Geräte in diesem Netz sofort. Das gilt für die Projekte, die ein Admin dafür \
              ausgewählt hat. "
@@ -100,7 +106,11 @@ fn Meaning() -> impl IntoView {
         }
     };
     let kept = move || {
-        if has_chat.get() {
+        if has_material_and_wiki.get() {
+            "Andere Projekte, Direktnachrichten, Dateien, GDTF-Ablage, Plugins und Entscheidungen \
+             zu Konflikten bleiben bis dahin auf diesem Rechner, auch Dateien und \
+             Sprachnachrichten im Chat."
+        } else if has_chat.get() {
             "Andere Projekte, Direktnachrichten, Dateien, Wiki, Material und Entscheidungen zu \
              Konflikten bleiben bis dahin auf diesem Rechner, auch Dateien und Sprachnachrichten \
              im Chat."

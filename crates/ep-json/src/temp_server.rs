@@ -22,6 +22,9 @@ pub struct TempServer {
     /// Kennungen der Projekte, deren Chat gerade über den temporären Server geht.
     #[serde(default)]
     pub chats: Vec<String>,
+    /// Gehen gerade auch Material und Wiki über den temporären Server?
+    #[serde(default)]
+    pub has_material_and_wiki: bool,
 }
 
 /// Wie Browser ohne Internet den Hauptserver über diesen PC erreichen.

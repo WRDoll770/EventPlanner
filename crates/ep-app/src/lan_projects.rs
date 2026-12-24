@@ -5,12 +5,21 @@ use ep_json::{LanFixture, LanPacking, LanProject, LanProjects, LanTask};
 use ep_planner::{circuit_label, fixture_name, natural_key, patch_text};
 use ep_store::Snapshot;
 
+use crate::viewer::Viewer;
+
 /// Nur die Projekte, die ein Admin für `pc` ausgewählt hat.
 ///
-/// Bei Konflikten steht hier dasselbe wie auf den anderen Geräten am PC.
-pub fn lan_projects(state: &Snapshot, pc: &TempServerPc, main_servers: &[String]) -> LanProjects {
+/// `viewer` ist die Person am PC. Was sie nicht sehen darf, fehlt auch hier. Bei
+/// Konflikten steht hier dasselbe wie auf den anderen Geräten am PC.
+pub fn lan_projects(
+    state: &Snapshot,
+    pc: &TempServerPc,
+    viewer: &Viewer,
+    main_servers: &[String],
+) -> LanProjects {
     let may_resolve = |change: &ChangeContent| state.may_resolve.contains(&change.id);
-    let history = ConflictView::new(&state.history, &state.decisions, &may_resolve).current();
+    let history =
+        ConflictView::new(&viewer.visible(state), &state.decisions, &may_resolve).current();
     let inventory = Inventory::from_history(&history);
     let projects = Project::all(&history).into_iter();
     LanProjects {
@@ -78,8 +87,8 @@ fn fixtures(history: &History, project: Id) -> Vec<LanFixture> {
 #[cfg(test)]
 mod tests {
     use ep_core::{
-        Action, Change, Day, Field, ObjectRef, PackingEntry, ProjectDraft, PublicKey, StockDraft,
-        StockItem, TaskTitle, Value, WallTime,
+        Action, Area, Change, Day, Field, ObjectRef, PackingEntry, ProjectDraft, PublicKey,
+        StockDraft, StockItem, TaskTitle, Value, WallTime,
     };
     use ep_planner::create;
     use planner_core::model::{Feed, Fixture, Patch};
@@ -114,6 +123,7 @@ mod tests {
         lan_projects(
             &state,
             &pc(projects),
+            &Viewer::default(),
             &["https://plan.example.com".to_owned()],
         )
     }
@@ -208,6 +218,51 @@ mod tests {
     }
 
     #[test]
+    fn page_hides_material_the_person_at_the_pc_may_not_read() {
+        let mut history = History::default();
+        let draft = ProjectDraft {
+            name: "Gala".to_owned(),
+            first: Some(Day::from_days_since_1970(5)),
+            last: Some(Day::from_days_since_1970(7)),
+            ..ProjectDraft::default()
+        };
+        let object = Project::object(GALA);
+        let actions = draft.check().unwrap().create();
+        write(&mut history, object.project, object.object, actions);
+        let draft = StockDraft {
+            title: "Lampe".to_owned(),
+            quantity: Some(10),
+            ..StockDraft::default()
+        };
+        let object = StockItem::object(LAMP);
+        let actions = draft.check().unwrap().create();
+        write(&mut history, object.project, object.object, actions);
+        for (object, action) in PackingEntry::plan(&history, GALA, LAMP, 4, Id::from_u128(23)) {
+            write(&mut history, object.project, object.object, vec![action]);
+        }
+        let title = |viewer: &Viewer, unconfirmed: &[Id]| {
+            let state = Snapshot {
+                history: history.clone(),
+                unconfirmed: unconfirmed.iter().copied().collect(),
+                ..Snapshot::default()
+            };
+            let page = lan_projects(&state, &pc(&[GALA]), viewer, &[]);
+            assert_eq!(page.projects[0].packing[0].quantity, 4);
+            page.projects[0].packing[0].title.clone()
+        };
+        let ids: Vec<_> = history.iter().map(|(change, _)| change.id).collect();
+        let reader = Viewer::default();
+        let other = Viewer {
+            unreadable: [Area::Material].into(),
+            ..Viewer::default()
+        };
+        assert_eq!(title(&reader, &ids), "Lampe");
+        assert_eq!(title(&other, &ids), "Gelöschtes Material");
+        // Was der Hauptserver ihr gegeben hat, darf sie sehen.
+        assert_eq!(title(&other, &[]), "Lampe");
+    }
+
+    #[test]
     fn open_conflict_shows_the_value_that_counts() {
         let object = Project::object(GALA);
         let name = |name: &str| {
@@ -241,7 +296,7 @@ mod tests {
             may_resolve: [by_admin].into(),
             ..Snapshot::default()
         };
-        let page = lan_projects(&state, &pc(&[GALA]), &[]);
+        let page = lan_projects(&state, &pc(&[GALA]), &Viewer::default(), &[]);
         assert_eq!(page.projects[0].name, "Vom Admin");
     }
 }
