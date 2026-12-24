@@ -790,6 +790,9 @@ impl Runner {
             Ok(open) => open,
             Err(reason) => return reason,
         };
+        if let Err(error) = self.lan_files.start_collecting().await {
+            return error.to_string();
+        }
         self.desk.list.forget_once();
         let own = self.key.public().id();
 

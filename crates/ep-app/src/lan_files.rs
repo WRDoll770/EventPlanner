@@ -13,7 +13,10 @@ use std::{
     net::SocketAddr,
     ops::Range,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -64,6 +67,8 @@ pub struct LanFiles {
     /// Der eigene Ausweis. `None`, solange es keinen gibt.
     pass: Mutex<Option<DevicePass>>,
     new: Arc<NewFiles>,
+    /// Siehe [`Store::has_collected`].
+    has_collected: AtomicBool,
     /// Neue Inhalte, die der PC schon ganz hat.
     given: watch::Sender<BTreeSet<FileContent>>,
     source: watch::Sender<Option<Source>>,
@@ -180,6 +185,7 @@ impl LanFiles {
             new,
             given: watch::Sender::default(),
             folder,
+            has_collected: AtomicBool::new(false),
             source: watch::Sender::new(None),
             main_server,
             unused: Mutex::default(),
@@ -195,7 +201,19 @@ impl LanFiles {
             pass.open_from(&servers).ok()
         });
         *self.pass() = pass.filter(|pass| pass.account == self.account);
+        self.look_for_collected().await
+    }
+
+    async fn look_for_collected(&self) -> Result<(), AppError> {
+        let has_collected = self.store.has_collected().await?;
+        self.has_collected.store(has_collected, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Ab jetzt nimmt dieser PC auch an, was seine Person nicht sehen darf.
+    pub async fn start_collecting(&self) -> Result<(), AppError> {
+        self.store.start_collecting().await?;
+        self.look_for_collected().await
     }
 
     fn pass(&self) -> MutexGuard<'_, Option<DevicePass>> {
@@ -205,6 +223,10 @@ impl LanFiles {
     /// Holt neue Listen vom Hauptserver und löscht, was nicht mehr gilt.
     pub async fn refresh(&self, http: &Http, address: &str, session: &str) -> Result<(), AppError> {
         self.read_pass().await?;
+        if !self.is_pc() && !matches!(*self.source.borrow(), Some(Source::Here(_))) {
+            self.store.finish_collecting(self.account).await?;
+            self.look_for_collected().await?;
+        }
         let Some(proof) = device_proof(&self.store, self.account).await? else {
             return Ok(());
         };
@@ -316,10 +338,11 @@ impl LanFiles {
     }
 
     /// Unbestätigte Änderungen an Dateien, die nur für andere hier liegen. Am festgelegten
-    /// PC sammelt sich mehr, als die Person dort sehen darf.
+    /// PC sammelt sich mehr, als die Person dort sehen darf. Das bleibt so, bis der
+    /// Hauptserver alles davon kennt, auch wenn inzwischen ein anderer PC festgelegt ist.
     pub fn hidden_changes(&self, state: &Snapshot) -> BTreeSet<Id> {
-        let is_pc = self.is_pc();
-        if !is_pc || state.unconfirmed.is_empty() {
+        let has_collected = self.has_collected.load(Ordering::Relaxed);
+        if !has_collected || state.unconfirmed.is_empty() {
             return BTreeSet::new();
         }
         let mut files = BTreeMap::new();

@@ -38,6 +38,7 @@ const NOT_CHECKED: &[&str] = &[
     "lan_files_report",
     "hidden_bookings",
     "new_contents",
+    "collected_changes",
     "withheld_confirmations",
     "push_settings",
     "push_subscriptions",
