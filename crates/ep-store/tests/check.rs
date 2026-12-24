@@ -37,6 +37,7 @@ const NOT_CHECKED: &[&str] = &[
     "app_devices",
     "lan_files_report",
     "hidden_bookings",
+    "new_contents",
     "withheld_confirmations",
     "push_settings",
     "push_subscriptions",
