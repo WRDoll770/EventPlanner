@@ -4,7 +4,8 @@
 //! es aus seiner Umgebung. Darum läuft jeder Ablauf hier in einem eigenen Prozess.
 
 use std::{
-    collections::BTreeSet, fs, io, net::TcpListener as StdListener, path::Path, process::Command,
+    cell::RefCell, collections::BTreeSet, fs, io, net::TcpListener as StdListener, path::Path,
+    process::Command,
 };
 
 use ep_app::media_piece;
@@ -541,13 +542,18 @@ impl App {
 
     /// Die Adresse aus der Oberfläche, ohne den Pfad der Proxy-Datei.
     async fn browser_address(&self) -> String {
+        // Nicht danach noch einmal fragen: Springt der PC kurz ein, ist der Weg wieder zu.
+        let found = RefCell::new(None);
         let has_address = async |_: &Overview| {
             let way = self.browser_way().await;
-            way.is_some_and(|way| !way.addresses.is_empty())
+            let address = way.and_then(|way| way.addresses.into_iter().next());
+            let is_found = address.is_some();
+            found.replace(address);
+            is_found
         };
         self.until("Adresse für Browser", has_address).await;
-        let way = self.browser_way().await.unwrap();
-        let address = way.addresses[0].strip_prefix("http://").unwrap();
+        let address = found.into_inner().unwrap();
+        let address = address.strip_prefix("http://").unwrap();
         address.strip_suffix("/proxy.pac").unwrap().to_owned()
     }
 }
