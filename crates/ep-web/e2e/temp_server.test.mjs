@@ -847,9 +847,18 @@ scenario("Dateien im Chat gehen über den temporären Server und bleiben hier, b
   await said("Der Ablauf").getByText("Wird gesendet, sobald der Server erreichbar ist.").waitFor();
   assert.equal(await page.getByRole("img").count(), 0);
 
+  // Beim Wechsel in den Verlauf steht die Nachricht auch keinen Augenblick doppelt da.
+  await page.evaluate(() => {
+    window.most = 0;
+    new MutationObserver(() => {
+      const shown = [...document.querySelectorAll("article")].filter((e) => e.textContent.includes("Der Ablauf"));
+      window.most = Math.max(window.most, shown.length);
+    }).observe(document.body, { childList: true, subtree: true });
+  });
   await change(page, { chat_files: [first.project] });
   await said("Der Ablauf").getByText("Geht an die Geräte am temporären Server.").waitFor();
   assert.equal(await said("Der Ablauf").count(), 1);
+  assert.equal(await page.evaluate(() => window.most), 1);
   await button(page, "Ansehen: Ablauf.txt").waitFor();
   await button(page, "Herunterladen: Ablauf.txt").waitFor();
   // Älteres hat der PC nicht.
