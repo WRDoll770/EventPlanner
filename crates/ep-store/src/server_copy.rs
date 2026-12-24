@@ -49,6 +49,8 @@ const COPIED: &[&str] = &[
     // Mit dem Schlüssel für den Push-Dienst. Sonst könnte Server 2 niemanden wecken.
     "push_settings",
     "push_subscriptions",
+    // Ohne sie wäre seine erste Schlüsselliste fast leer.
+    "message_keys",
 ];
 
 /// Was Server 2 nicht als Tabelle übernimmt, mit dem Grund.
@@ -73,6 +75,9 @@ const NOT_COPIED: &[&str] = &[
     // Server 2 steht meist in einem anderen Netz.
     "local_address",
     "device_pass",
+    "message_key",
+    "message_key_list",
+    "envelopes",
     // Bringt jedes Gerät beim nächsten Abgleich selbst wieder mit. Es ändert sich so
     // oft, dass Server 1 sonst ständig alle Tabellen schicken müsste.
     "chat_reads",

@@ -25,6 +25,11 @@ pub enum Purpose {
     DevicePass,
     DevicePassRequest,
     DeviceCard,
+    MessageKeyRequest,
+    MessageKeyList,
+    /// Was außen auf einem Umschlag steht, siehe `client/envelope.rs`.
+    #[cfg(feature = "client")]
+    Envelope,
     #[cfg(feature = "peer")]
     FirstServerHandshake,
     #[cfg(feature = "peer")]
@@ -43,6 +48,10 @@ impl Purpose {
             Self::DevicePass => "EventPlanner device pass v1",
             Self::DevicePassRequest => "EventPlanner device pass request v1",
             Self::DeviceCard => "EventPlanner device card v1",
+            Self::MessageKeyRequest => "EventPlanner message key request v1",
+            Self::MessageKeyList => "EventPlanner message key list v1",
+            #[cfg(feature = "client")]
+            Self::Envelope => "EventPlanner envelope v1",
             #[cfg(feature = "peer")]
             Self::FirstServerHandshake => "EventPlanner first server handshake v1",
             #[cfg(feature = "peer")]

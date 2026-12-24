@@ -78,16 +78,16 @@ PC und Geräte arbeiten dabei mit demselben Speicher wie beim Abgleich mit dem H
 
 **Nichts davon ist endgültig.** Eigene Änderungen bleiben auf jedem Gerät im Postausgang, auch nach `saved` und auch, wenn der PC sie ablehnt. Ist der Hauptserver zurück, schickt sie ihm jedes Gerät selbst, und er entscheidet. Fällt der PC aus, geht deshalb nichts verloren. Was von anderen kommt, gilt als unbestätigt, bis der Hauptserver es bestätigt. Lehnt er es ab, [verschwindet es](ABGLEICH.md#ablehnungen) auf allen Geräten außer dem des Verfassers.
 
-Das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn festgelegt hat, Nachrichten in deren Chat sowie Material und Wiki. Anderes bleibt auf dem Gerät, bis der Hauptserver zurück ist:
+Das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn festgelegt hat, Nachrichten in deren Chat, Material und Wiki sowie [verschlüsselte Direktnachrichten](#direktnachrichten-über-den-pc). Anderes bleibt auf dem Gerät, bis der Hauptserver zurück ist:
 
 | Was | Warum |
 | --- | --- |
 | Dateien und Ordner | Der PC weiß nicht, wer sie sehen darf. |
-| Direktnachrichten | Sie gehen nur die beiden etwas an, nicht den PC. Verschlüsselt sollen sie folgen, siehe [Konzept](#direktnachrichten-über-den-pc). |
+| Direktnachrichten mit Dateien oder an Personen, für die ein Gerät keinen Schlüssel kennt | Siehe [Direktnachrichten über den PC](#direktnachrichten-über-den-pc). |
 | GDTF-Ablage und Plugins | Sie bestehen aus Dateien. |
 | Entscheidungen zu Konflikten | Welche die erste war, weiß nur der Hauptserver. |
 
-Dateien und Direktnachrichten sollen noch dazukommen, siehe E1 in [ARCHITEKTUR.md](ARCHITEKTUR.md#getroffene-entscheidungen).
+Dateien sollen noch dazukommen, siehe E1 in [ARCHITEKTUR.md](ARCHITEKTUR.md#getroffene-entscheidungen).
 
 ### Chat der Projekte
 
@@ -117,9 +117,7 @@ Die Nachrichten zwischen den Geräten stehen in `ep-sync`, `lan.rs`, der Ablauf 
 
 ## Direktnachrichten über den PC
 
-> **Konzept zu #483, noch nicht gebaut.** Bis dahin warten Direktnachrichten auf den Hauptserver.
-
-Der PC soll Direktnachrichten weitergeben, ohne sie lesen zu können. Deshalb verschlüsselt sie das Gerät des Verfassers für jedes Gerät, das sie bekommen soll, einzeln. Der PC bekommt nur verschlossene **Umschläge** und die Angabe, an wen sie gehen.
+Der PC gibt Direktnachrichten weiter, ohne sie lesen zu können. Deshalb verschlüsselt sie das Gerät des Verfassers für jedes Gerät, das sie bekommen soll, einzeln. Der PC bekommt nur verschlossene **Umschläge** und die Angabe, an wen sie gehen.
 
 ```
 Gerät von Alex ── Umschlag für Kims Laptop ──┐
@@ -182,12 +180,14 @@ Die Nachricht gilt als unbestätigt wie alles, was über den PC kommt. Lehnt der
 - **Datenbank und Protokoll:** Umschläge stehen in einer eigenen Tabelle, nicht im Verlauf. Ins Protokoll kommen weder Inhalt noch Beteiligte.
 - **Die Person am PC** kann selbst Direktnachrichten schreiben und bekommen. Ihre App ist dabei ein Gerät wie jedes andere und verschließt die Nachrichten ebenso, bevor der Teil für den temporären Server sie sieht.
 
+Die Regeln zum Verschließen und Öffnen stehen in `ep-sync`, `client/envelope.rs` und `client/direct.rs`, die Schlüsselliste in `message_keys.rs`.
+
 ### Was der PC trotzdem erfährt
 
 - welches Konto wann welchem anderen etwas schickt und wie viele Geräte die beiden haben
 - wann ein Gerät es abgeholt hat
 - die zufällige Kennung der Änderung, an der er Wiederholungen erkennt
-- ungefähr, wie lang es ist. Die App füllt den Inhalt vor dem Verschlüsseln auf 512 Byte auf, größere auf die nächste Verdopplung. Eine Löschung sieht deshalb aus wie eine kurze Nachricht.
+- ungefähr, wie lang es ist. Die App füllt den Inhalt vor dem Verschlüsseln auf 1.024 Byte auf, größere auf die nächste Verdopplung. Eine Löschung sieht deshalb aus wie eine kurze Nachricht.
 
 Er kann Umschläge zurückhalten oder löschen. Dann kommen die Nachrichten erst über den Hauptserver an. Lesen, ändern, vertauschen oder erfinden kann er sie nicht.
 
@@ -219,17 +219,17 @@ Verschlossen wird mit **HPKE** nach [RFC 9180](https://www.rfc-editor.org/rfc/rf
 - **Wer der Absender ist**, beweist nicht HPKE, sondern die Unterschrift im Eintrag. Der Modus „Base“ genügt deshalb.
 - **Wiederholungen** erkennt HPKE nicht. Dafür gibt es die Kennung der Änderung, siehe [Empfangen](#empfangen).
 - **Jeder Umschlag enthält die ganze Nachricht.** Ein gemeinsamer Schlüssel für alle Geräte sparte Platz, wäre aber ein eigenes Verfahren. Nachrichten sind höchstens 4.000 Zeichen lang.
-- **Neuere Verfahren:** In Liste und Umschlag steht eine Nummer für das Verfahren. Kennt eine App sie nicht, behandelt sie den Schlüssel wie einen fehlenden. So lässt sich später eins ergänzen, das auch künftigen Quantencomputern standhält. Dafür gibt es bisher nur Entwürfe, darum ist es jetzt nicht dabei.
+- **Neuere Verfahren:** In der Liste steht an jedem Schlüssel eine Nummer für das Verfahren. Kennt eine App sie nicht, behandelt sie den Schlüssel wie einen fehlenden. So lässt sich später eins ergänzen, das auch künftigen Quantencomputern standhält. Dafür gibt es bisher nur Entwürfe, darum ist es jetzt nicht dabei.
 
-**Bibliothek:** [`hpke`](https://crates.io/crates/hpke) 0.15.3 vom Dezember 2026, Lizenz MIT oder Apache 2.0, reines Rust. Sie steckt über `age` (Backups) schon in unserer `Cargo.lock`. Nötig sind nur `alloc`, `getrandom`, `x25519` und `chacha`. Eine bezahlte Prüfung gab es laut ihren Autoren nicht, Cloudflare hat Version 0.8 selbst geprüft und keine Sicherheitslücke gefunden. Beim Bau prüfen wir sie zusätzlich gegen die Testwerte aus RFC 9180.
+**Bibliothek:** [`hpke`](https://crates.io/crates/hpke) 0.15.3 vom Dezember 2026, Lizenz MIT oder Apache 2.0, reines Rust. Sie steckt über `age` (Backups) schon in unserer `Cargo.lock`. Nötig sind nur `alloc`, `getrandom`, `x25519` und `chacha`. Eine bezahlte Prüfung gab es laut ihren Autoren nicht, Cloudflare hat Version 0.8 selbst geprüft und keine Sicherheitslücke gefunden. Ein Test prüft sie zusätzlich gegen einen Testwert aus RFC 9180.
 
 ### Ältere Programme
 
 - **Hauptserver ohne `/api/message-keys`:** Es gibt keine Liste, Direktnachrichten warten wie bisher.
-- **Beitritt:** Umschläge und Empfangsbestätigungen sind neue Nachrichten im [Protokoll](#protokoll). Sie gehen nur an Gegenüber, deren Version des Beitritts sie kennt. Alles andere gleicht mit älteren Apps weiter ab.
+- **Beitritt:** Umschläge und Empfangsbestätigungen sind neue Nachrichten im [Protokoll](#protokoll). Sie gehen nur an Gegenüber ab Version 7 des Beitritts. Alles andere gleicht mit älteren Apps weiter ab.
 - **Ausweis und seine Anfrage** bleiben unverändert, denn ältere Server lehnen unbekannte Angaben in der Anfrage ab.
 
-### Was die Tests zeigen müssen
+### Was die Tests zeigen
 
 - Drei Geräte ohne Hauptserver: Die Nachricht kommt beim Empfänger und auf dem zweiten Gerät des Verfassers an. Danach hat der Hauptserver sie genau einmal. Dasselbe mit einer Löschung.
 - Ein auffälliger Text steht nirgends in Datenbank und Protokoll des PCs und eines dritten Geräts.

@@ -154,7 +154,12 @@ impl Side {
             projects: BTreeSet::from([PROJECT]),
         };
         Self {
-            lan: Lan { store, key, pc },
+            lan: Lan {
+                store,
+                key,
+                pc,
+                direct: None,
+            },
             _directory: directory,
         }
     }

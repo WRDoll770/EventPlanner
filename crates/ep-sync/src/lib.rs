@@ -21,6 +21,7 @@ pub mod join;
 mod key;
 pub mod lan;
 mod message;
+mod message_keys;
 #[cfg(feature = "peer")]
 pub mod peer;
 mod receipt;
@@ -35,6 +36,9 @@ pub use message::{
     ClientMessage, DataState, Fault, Hello, LastKnown, Proof, SUPPORTED_VERSIONS, ServerMessage,
     Unreadable, Welcome, choose_version, hidden_bookings_from_json, hidden_bookings_to_json,
     limits,
+};
+pub use message_keys::{
+    KeyList, KeyListError, KeyRequest, KnownList, ListedDevice, SealingKey, SignedKeyList,
 };
 pub use receipt::{
     EntryDigest, Handshake, Receipt, RefusalReceipt, SignedEntry, Standing, Withheld,

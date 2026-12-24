@@ -5,7 +5,9 @@ use axum::{
 };
 use ep_core::Id;
 use ep_store::{AppPassword, ContentHash, FileLimits, FileStore};
-use ep_sync::{PassRequest, SecretKey, app_update, client::device_key, temp_share};
+use ep_sync::{
+    KeyRequest, PassRequest, SealingKey, SecretKey, app_update, client::device_key, temp_share,
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -389,7 +391,7 @@ fn valid_body(path: &str, number: usize, alex: Id) -> Value {
         }),
         "/api/backups/drive/paused" => json!({ "paused": true }),
         // Die Unterschrift hängt von der Person ab und kommt später dazu.
-        "/api/device-pass" => json!({}),
+        "/api/device-pass" | "/api/message-keys" => json!({}),
         "/api/temp-server" => json!({
             "device": alex.to_string(),
             "projects": [files::PROJECT.to_string()],
@@ -495,13 +497,17 @@ async fn no_endpoint_makes_an_admin() {
                     if path == "/api/setup" {
                         body["code"] = json!(server.code);
                     }
+                    let (account, secret) = match actor {
+                        Some("Kim") => (kim.id, 1),
+                        _ => (alex.id, 2),
+                    };
+                    let device = SecretKey::from_bytes(&[secret; 32]);
                     if path == "/api/device-pass" {
-                        let (account, secret) = match actor {
-                            Some("Kim") => (kim.id, 1),
-                            _ => (alex.id, 2),
-                        };
-                        let device = SecretKey::from_bytes(&[secret; 32]);
                         body = json!(PassRequest::new(&device, server_key, account));
+                    }
+                    if path == "/api/message-keys" {
+                        let key = SealingKey([secret; 32]);
+                        body = json!(KeyRequest::new(&device, key, server_key, account, None));
                     }
                     if let (Some((key, value)), Some(object)) = (extra, body.as_object_mut()) {
                         object.insert((*key).to_owned(), value.clone());

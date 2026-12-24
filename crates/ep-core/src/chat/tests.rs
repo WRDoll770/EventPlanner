@@ -294,3 +294,60 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn direct_messages_are_recognized_even_when_deleted() {
+    let create = |target| ChatMessage::create(target, "Hallo", &[]).unwrap();
+    let to_alex = change(1, KIM, create(ChatTarget::Person(ALEX)));
+    let nothing = history([]);
+    let expected = message(ChatTarget::Person(ALEX), KIM, at(1, KIM));
+    let found = direct_message_of(&nothing, &to_alex);
+    assert_eq!(found.as_ref(), Some(&expected));
+    let to_all = change(1, KIM, create(GALA));
+    assert_eq!(direct_message_of(&nothing, &to_all), None);
+
+    // Eine Löschung verrät allein nicht, wohin die Nachricht ging.
+    let deletion = change(2, KIM, Action::Delete);
+    assert_eq!(direct_message_of(&nothing, &deletion), None);
+    let known = history([to_alex]);
+    assert_eq!(direct_message_of(&known, &deletion), Some(expected));
+    let known = history([to_all]);
+    assert_eq!(direct_message_of(&known, &deletion), None);
+    // Unter derselben Kennung steht schon etwas anderes.
+    let other = change(3, KIM, create(ChatTarget::Person(ALEX)));
+    assert_eq!(direct_message_of(&known, &other), None);
+}
+
+#[test]
+fn only_real_direct_messages_for_this_person_are_accepted() {
+    let nothing = history([]);
+    let text = |target| ChatMessage::create(target, "Hallo", &[]).unwrap();
+    let good = change(1, KIM, text(ChatTarget::Person(ALEX)));
+    let accepts = |change: &ChangeContent, me, author, to| {
+        accepts_direct_message(&nothing, change, me, author, to)
+    };
+    assert!(accepts(&good, ALEX, KIM, ALEX));
+    // Auf dem zweiten Gerät des Verfassers.
+    assert!(accepts(&good, KIM, KIM, ALEX));
+    assert!(!accepts(&good, ZOE, KIM, ALEX));
+    // Das Gerät gehört jemand anderem, oder der Umschlag ging woanders hin.
+    assert!(!accepts(&good, ALEX, ZOE, ALEX));
+    assert!(!accepts(&good, ZOE, KIM, ZOE));
+    // Nichts anderes kommt in einem Umschlag an.
+    assert!(!accepts(&change(1, KIM, text(GALA)), ALEX, KIM, ALEX));
+    assert!(!accepts(&change(1, KIM, Action::Delete), ALEX, KIM, ALEX));
+    let project = ChangeContent {
+        object: crate::Project::object(Id::from_u128(5)),
+        ..good.clone()
+    };
+    assert!(!accepts(&project, ALEX, KIM, ALEX));
+
+    let known = history([good.clone()]);
+    let accepts =
+        |change: &ChangeContent, author| accepts_direct_message(&known, change, ALEX, author, ALEX);
+    assert!(accepts(&good, KIM), "noch einmal dieselbe");
+    assert!(accepts(&change(2, KIM, Action::Delete), KIM));
+    assert!(!accepts(&change(2, ZOE, Action::Delete), ZOE));
+    let again = change(2, KIM, text(ChatTarget::Person(ALEX)));
+    assert!(!accepts(&again, KIM), "zwei Nachrichten mit einer Kennung");
+}

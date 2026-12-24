@@ -156,6 +156,7 @@ impl Runner {
                 key: self.key.public().into(),
                 projects: BTreeSet::new(),
             },
+            direct: None,
         }
     }
 

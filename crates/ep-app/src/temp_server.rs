@@ -37,10 +37,13 @@ use ep_sync::{
     PublicKey, SecretKey, SignedPass,
     client::{
         Link, OnlineWay, Status, TempServerShares, Way,
+        direct::Direct,
         lan::{BridgeTalk, Lan, LanStatus},
         trusted_servers,
     },
-    join::{Answer, CHAT_VERSION, MATERIAL_AND_WIKI_VERSION, Purpose, TunnelId},
+    join::{
+        Answer, CHAT_VERSION, DIRECT_MESSAGES_VERSION, MATERIAL_AND_WIKI_VERSION, Purpose, TunnelId,
+    },
     lan::{BridgeOrder, BridgeReport, Wish, WishAnswer},
 };
 use tokio::{
@@ -100,6 +103,8 @@ pub struct TempServerOverview {
     pub chats: BTreeSet<Id>,
     /// Gehen gerade auch Material und Wiki über den temporären Server?
     pub has_material_and_wiki: bool,
+    /// Konten, an die Direktnachrichten gerade über den temporären Server gehen.
+    pub direct_messages: BTreeSet<Id>,
 }
 
 impl From<TempServerOverview> for ep_json::TempServer {
@@ -127,6 +132,7 @@ impl From<TempServerOverview> for ep_json::TempServer {
             file_limit: overview.file_limit,
             chats: overview.chats.iter().map(Id::to_string).collect(),
             has_material_and_wiki: overview.has_material_and_wiki,
+            direct_messages: overview.direct_messages.iter().map(Id::to_string).collect(),
         }
     }
 }
@@ -247,6 +253,7 @@ impl TempServer {
             file_limit: helping.file_limit(&main_server),
             chats: helping.chats,
             has_material_and_wiki: helping.has_material_and_wiki,
+            direct_messages: helping.direct_messages,
         }
     }
 
@@ -334,15 +341,10 @@ async fn news<T>(receiver: &mut watch::Receiver<T>) {
 /// Welche Aufgabe dieses Gerät ohne Hauptserver hat.
 enum Role {
     /// Es ist der festgelegte PC. So lange gilt sein Ausweis noch.
-    ///
-    /// Browser lesen nur mit, wenn die Person am PC die Projekte selbst lesen darf.
     Pc {
         lan: Lan,
-        /// Wem er gehört.
-        name: String,
+        pass: DevicePass,
         valid_for: Duration,
-        for_browsers: Option<Viewer>,
-        may_share: bool,
     },
     /// Es arbeitet über den PC.
     Guest(Lan, SignedPass),
@@ -374,13 +376,22 @@ impl AtPc<'_> {
 
     /// Was ab jetzt außer den Projekten über den temporären Server geht. Ein PC mit einer
     /// älteren `version` gibt weniger weiter.
-    fn set_shared(&self, pc: &TempServerPc, version: u32) {
+    async fn set_shared(&self, lan: &Lan, version: u32) {
+        let direct_messages = match &lan.direct {
+            // Klappt das Lesen nicht, heißt es nur, dass sie auf den Hauptserver warten.
+            Some(direct) => direct.key_list(&lan.store).await.ok().flatten(),
+            None => None,
+        };
+        let pc = &lan.pc;
         self.runner.helping.send_modify(|helping| {
             if version >= CHAT_VERSION {
                 helping.chats.clone_from(&pc.projects);
             }
             helping.has_material_and_wiki =
                 version >= MATERIAL_AND_WIKI_VERSION && !pc.projects.is_empty();
+            helping.direct_messages = direct_messages
+                .map(|list| list.readers())
+                .unwrap_or_default();
         });
     }
 
@@ -421,6 +432,7 @@ impl Drop for AtPc<'_> {
             helping.takes_files = false;
             helping.chats.clear();
             helping.has_material_and_wiki = false;
+            helping.direct_messages.clear();
             helping.set_wishes(Vec::new());
             helping.pc = Nearness::Unknown;
         });
@@ -471,17 +483,13 @@ impl Runner {
                     servers,
                     Role::Pc {
                         lan,
+                        pass,
                         valid_for,
-                        for_browsers,
-                        may_share,
-                        name,
-                        ..
                     },
                 ))) => {
                     let pc = lan.pc.clone();
                     let mut sharing = JoinSet::new();
-                    let hosting =
-                        self.host(lan, &servers, for_browsers, may_share, &name, &mut sharing);
+                    let hosting = self.host(lan, &servers, &pass, &mut sharing);
                     let hosting = timeout(valid_for, hosting);
                     let (is_back, failure) = tokio::select! {
                         ended = hosting => (false, ended.ok()),
@@ -568,7 +576,8 @@ impl Runner {
             has_asked &= allowed == Some(true);
             let ask = AtomicBool::new(allowed == Some(true) && !has_asked);
             let nearness = match self.role().await {
-                Ok(Some((servers, Role::Pc { lan, name, .. }))) => {
+                Ok(Some((servers, Role::Pc { lan, pass, .. }))) => {
+                    let name = pass.name.as_str().to_owned();
                     self.pass_on(lan, name, &servers).await;
                     Nearness::Unknown
                 }
@@ -588,8 +597,8 @@ impl Runner {
                     match self.reach(&lan, &door, &mut last, show).await {
                         Reached::Connected(joined, address) => {
                             has_asked = true;
-                            self.set(TempServerState::Connected);
-                            self.follow(&lan, joined, &door, address).await;
+                            let state = TempServerState::Connected;
+                            self.follow(&lan, joined, &door, address, state).await;
                             self.set(TempServerState::Unused);
                             Nearness::Unknown
                         }
@@ -692,20 +701,25 @@ impl Runner {
             return Ok(None);
         };
         let (now, own) = (self.now(), self.key.public().into());
+        let main_server = self.main_server.clone();
+        let direct = Direct {
+            account: self.account,
+            servers: servers.clone(),
+            now: Arc::new(move || corrected_time(&main_server)),
+        };
         let lan = Lan {
             store: self.store.clone(),
             key: self.key.clone(),
             pc,
+            direct: Some(direct),
         };
         let role = if pass.check_temp_server(own, now).is_ok() {
             let end = pass.valid_until.as_unix_millis();
             let left = end.saturating_sub(now.as_unix_millis());
             Role::Pc {
                 lan,
-                name: pass.name.as_str().to_owned(),
+                pass,
                 valid_for: Duration::from_millis(left),
-                for_browsers: pass.reads_projects().then(|| Viewer::of_pass(&pass)),
-                may_share: pass.may_share_temporarily(),
             }
         } else {
             Role::Guest(lan, signed)
@@ -738,9 +752,7 @@ impl Runner {
         &self,
         lan: Lan,
         servers: &[PublicKey],
-        for_browsers: Option<Viewer>,
-        may_share: bool,
-        name: &str,
+        pass: &DevicePass,
         sharing: &mut JoinSet<()>,
     ) -> String {
         let (host, _announced) = match self.open_door(servers).await {
@@ -756,7 +768,7 @@ impl Runner {
         let mut for_files = bridge.for_files();
         let mut wishes = Vec::new();
         let at_pc = AtPc { runner: self };
-        at_pc.set_shared(&lan.pc, MATERIAL_AND_WIKI_VERSION);
+        at_pc.set_shared(&lan, DIRECT_MESSAGES_VERSION).await;
         let (sender, mut guests) = mpsc::channel(8);
         let revision = Arc::new(watch::Sender::new(0));
         let mut changes = revision.subscribe();
@@ -775,6 +787,8 @@ impl Runner {
                 status.servers.clone()
             }
         };
+        // Browser lesen nur mit, wenn die Person am PC die Projekte selbst lesen darf.
+        let for_browsers = pass.reads_projects().then(|| Viewer::of_pass(pass));
         let may_let_browsers_in = for_browsers.is_some();
         let website = lan_website::host(
             &self.room,
@@ -786,7 +800,8 @@ impl Runner {
             &main_servers,
         );
         let mut website = std::pin::pin!(website);
-        let mut own_shares = std::pin::pin!(self.shares.host(may_share));
+        let mut own_shares = std::pin::pin!(self.shares.host(pass.may_share_temporarily()));
+        let mut own_messages = std::pin::pin!(exchange_own(&lan, pass, &revision));
         self.set(TempServerState::Hosting);
         loop {
             tokio::select! {
@@ -821,7 +836,7 @@ impl Runner {
                     at_pc.set_small_files(can_go, || Arc::new(ForFiles(FromPc { bridge, own })));
                 }
                 new = self.shares.wishes_changed(&wishes) => {
-                    bridge.set_wishes(own, name.to_owned(), new.clone());
+                    bridge.set_wishes(own, pass.name.as_str().to_owned(), new.clone());
                     wishes = new;
                 }
                 () = news(&mut changes) => (self.on_change)(true),
@@ -829,6 +844,7 @@ impl Runner {
                 Some(_) = sharing.join_next() => {}
                 never = &mut website, if may_let_browsers_in => match never {},
                 never = &mut own_shares => match never {},
+                never = &mut own_messages => match never {},
             }
         }
     }
@@ -870,17 +886,17 @@ impl Runner {
             match reached {
                 Reached::Connected(entered, address) => {
                     if entered.is_gateway {
-                        self.set(TempServerState::Unused);
-                        self.follow(lan, entered, &door, address).await;
+                        let state = TempServerState::Unused;
+                        self.follow(lan, entered, &door, address, state).await;
                         // Über den PC kam vielleicht ein neuer Ausweis. Springt der PC jetzt
                         // ein, muss das Gerät den zeigen und doch noch anfragen.
                         return;
                     } else {
-                        self.set(TempServerState::Connected);
                         joined.send_replace(last);
                         // Bleibt auch, wenn dieses Gerät den Hauptserver wieder erreicht.
                         // Der PC beendet die Verbindung, sobald er ihn selbst erreicht.
-                        self.follow(lan, entered, &door, address).await;
+                        let state = TempServerState::Connected;
+                        self.follow(lan, entered, &door, address, state).await;
                     }
                     pause = FIRST_PAUSE;
                 }
@@ -1076,21 +1092,32 @@ impl Runner {
     ///
     /// Reicht der PC nur zum Hauptserver weiter, endet das auch, sobald dieses Gerät ihn
     /// wieder verlässlich selbst erreicht.
-    async fn follow(&self, lan: &Lan, joined: Box<Joined>, door: &Door<'_>, address: SocketAddr) {
+    ///
+    /// `state` zeigt die App, sobald auch feststeht, was über den PC geht.
+    async fn follow(
+        &self,
+        lan: &Lan,
+        joined: Box<Joined>,
+        door: &Door<'_>,
+        address: SocketAddr,
+        state: TempServerState,
+    ) {
         let Joined {
             stream,
             is_gateway,
             version,
         } = *joined;
         let to_pc = door.to_pc(self, address, is_gateway);
+        let lan = for_version(lan.clone(), version);
         let lan = if is_gateway {
-            lan.clone().without_projects()
+            lan.without_projects()
         } else {
-            lan.clone()
+            lan
         };
         self.forget_old_answer();
         let at_pc = AtPc { runner: self };
-        at_pc.set_shared(&lan.pc, version);
+        at_pc.set_shared(&lan, version).await;
+        self.set(state);
         self.set_nearness(Nearness::Connected);
         let (reports, outgoing) = mpsc::channel(TALK_AHEAD);
         // Beides läuft in derselben Aufgabe. Wartete sie hier auf Platz, ginge auch nichts
@@ -1302,6 +1329,23 @@ fn carry_or_refuse(
     });
 }
 
+/// Eine ältere App auf der anderen Seite bricht bei Umschlägen ab.
+fn for_version(mut lan: Lan, version: u32) -> Lan {
+    if version < DIRECT_MESSAGES_VERSION {
+        lan.direct = None;
+    }
+    lan
+}
+
+/// Am PC: schreibt und bekommt die eigenen Direktnachrichten, bis er aufhört.
+async fn exchange_own(lan: &Lan, pass: &DevicePass, revision: &watch::Sender<u64>) -> Infallible {
+    loop {
+        // Mehr als ein Fehler beim Speichern kann es nicht sein. Der geht vielleicht vorbei.
+        let Err(_) = lan.exchange_own(pass, revision).await;
+        sleep(NEXT_TRY).await;
+    }
+}
+
 /// Womit sich dieses Gerät am PC ausweist.
 struct Door<'a> {
     pass: &'a SignedPass,
@@ -1335,6 +1379,7 @@ async fn serve(guest: Guest, lan: Lan, revision: Arc<watch::Sender<u64>>, bridge
         stream,
         ..
     } = guest;
+    let lan = for_version(lan, version);
     match purpose {
         // Ältere Geräte brechen bei Nachrichten ab, die sie nicht kennen.
         Purpose::Sync if version < 2 => {
