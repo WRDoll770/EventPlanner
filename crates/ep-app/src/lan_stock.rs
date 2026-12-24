@@ -67,25 +67,9 @@ pub struct Setup {
 impl LanStock {
     /// Macht mit dem weiter, was in `data` steht.
     pub fn start(data: &Path, setup: Setup) -> Self {
-        let check = Arc::new(Notify::new());
-        let shared = Shared {
-            folder: Folder(data.join(format!("{PREFIX}{}", setup.account))),
-            setup,
-        };
-        let keeper = Keeper {
-            stock: shared.folder.load(),
-            shared: Arc::new(shared),
-            check: Arc::clone(&check),
-            held: BTreeSet::new(),
-            loading: None,
-            paused: BTreeMap::new(),
-            not_before: None,
-            retry: Retry::default(),
-            is_full: false,
-            reported: None,
-        };
+        let keeper = Keeper::new(data, setup);
         Self {
-            check,
+            check: Arc::clone(&keeper.check),
             task: tokio::spawn(keeper.run()),
         }
     }
@@ -123,7 +107,26 @@ enum Role {
     Unknown,
 }
 
+/// Was der Ausweis und der Hauptserver sagen.
+enum News {
+    /// Mit einer neuen Liste, wenn die bisherige nicht mehr stimmt.
+    Chosen(Option<Stock>),
+    NotChosen,
+    /// Dann gilt die bisherige Liste weiter.
+    Unknown,
+}
+
 impl Shared {
+    async fn news(&self, known: Option<Stock>, report: Option<StockReport>) -> News {
+        match self.role().await {
+            Ok(Role::Chosen) if self.may_load() => {}
+            Ok(Role::NotChosen) => return News::NotChosen,
+            _ => return News::Unknown,
+        }
+        let new = self.ask(known.as_ref(), report).await;
+        new.map_or(News::Unknown, News::Chosen)
+    }
+
     async fn role(&self) -> Result<Role, AppError> {
         let store = &self.setup.store;
         let Some((content, signature)) = store.device_pass().await? else {
@@ -290,8 +293,28 @@ struct Keeper {
 }
 
 impl Keeper {
+    fn new(data: &Path, setup: Setup) -> Self {
+        let shared = Shared {
+            folder: Folder(data.join(format!("{PREFIX}{}", setup.account))),
+            setup,
+        };
+        Self {
+            stock: shared.folder.load(),
+            shared: Arc::new(shared),
+            check: Arc::default(),
+            held: BTreeSet::new(),
+            loading: None,
+            paused: BTreeMap::new(),
+            not_before: None,
+            retry: Retry::default(),
+            is_full: false,
+            reported: None,
+        }
+    }
+
     async fn run(mut self) {
         let mut status = self.shared.setup.status.clone();
+        let check = Arc::clone(&self.check);
         let mut has_ended = false;
         if let Some(stock) = &self.stock {
             self.held = self.shared.folder.tidy(stock);
@@ -308,12 +331,8 @@ impl Keeper {
             }
             tokio::select! {
                 changed = status.changed(), if !has_ended => has_ended = changed.is_err(),
-                () = self.check.notified() => self.refresh().await,
-                result = progress(&mut self.loading) => {
-                    if let Some((id, _)) = self.loading.take() {
-                        self.finished(id, result);
-                    }
-                }
+                () = check.notified() => self.refresh().await,
+                () = self.load_on() => {}
                 () = wait_until(next_try) => {}
             }
         }
@@ -322,9 +341,20 @@ impl Keeper {
     /// Fragt den Hauptserver, was hier liegen soll, und meldet ihm, was schon da ist.
     async fn refresh(&mut self) {
         self.reported = self.report();
-        match self.shared.role().await {
-            Ok(Role::Chosen) => {}
-            Ok(Role::NotChosen) => {
+        let shared = Arc::clone(&self.shared);
+        let asking = shared.news(self.stock.clone(), self.reported);
+        tokio::pin!(asking);
+        // Ruhte das Laden so lange, könnte es die Datenbank festhalten, auf die die Frage
+        // wartet. Dann ginge es nie weiter.
+        let news = loop {
+            tokio::select! {
+                news = &mut asking => break news,
+                () = self.load_on() => {}
+            }
+        };
+        let new = match news {
+            News::Chosen(new) => new,
+            News::NotChosen => {
                 self.loading = None;
                 self.stock = None;
                 self.held.clear();
@@ -333,14 +363,8 @@ impl Keeper {
                 let _ = self.shared.folder.delete();
                 return;
             }
-            Ok(Role::Unknown) | Err(_) => return,
-        }
-        if !self.shared.may_load() {
-            return;
-        }
-        let new = self.shared.ask(self.stock.as_ref(), self.reported).await;
-        // Ohne Antwort gilt die bisherige Liste weiter.
-        let Ok(new) = new else { return };
+            News::Unknown => return,
+        };
         if let Some(new) = new {
             // Klappt es nicht, fragt die App nach einem Neustart noch einmal.
             let _ = self.shared.folder.save(&new);
@@ -351,6 +375,16 @@ impl Keeper {
         self.loading.take_if(|(id, _)| !is_wanted(*id));
         self.held = self.shared.folder.tidy(stock);
         self.is_full = false;
+    }
+
+    /// Lädt weiter. Ohne Inhalt wartet das für immer.
+    async fn load_on(&mut self) {
+        let Some((id, work)) = &mut self.loading else {
+            return pending().await;
+        };
+        let (id, result) = (*id, work.await);
+        self.loading = None;
+        self.finished(id, result);
     }
 
     /// Beginnt mit dem kleinsten Inhalt, der fehlt und noch Platz hat. Sonst sagt der
@@ -424,14 +458,6 @@ impl Keeper {
     }
 }
 
-/// Lädt weiter. Ohne Inhalt wartet das für immer.
-async fn progress(loading: &mut Option<(Id, Loading)>) -> Result<(), Problem> {
-    match loading {
-        Some((_, work)) => work.await,
-        None => pending().await,
-    }
-}
-
 /// Löscht die Dateien aller Konten außer `signed_in`.
 ///
 /// Klappt es nicht ganz, holt die App es beim nächsten Start nach.
@@ -455,10 +481,19 @@ pub async fn delete_stock_except(data: &Path, signed_in: Option<Id>) {
 
 #[cfg(test)]
 mod tests {
-    use ep_sync::StockedContent;
+    use std::{future::ready, time::Duration};
+
+    use ep_core::{AccountName, DevicePass, PermissionSet, TempServerPc, Term, WallTime};
+    use ep_store::MainServer;
+    use ep_sync::{
+        SecretKey, StockedContent,
+        client::{Direct, Link},
+    };
     use tempfile::TempDir;
+    use tokio::time::timeout;
 
     use super::*;
+    use crate::detour::CurrentWay;
 
     #[test]
     fn only_complete_wanted_contents_count_and_the_rest_goes() {
@@ -481,6 +516,71 @@ mod tests {
         let left: BTreeSet<_> = left.map(|entry| entry.unwrap().path()).collect();
         let expected = [folder.whole(id(1)), folder.part(id(3)), folder.0.join(LIST)];
         assert_eq!(left, expected.into());
+    }
+
+    /// Beides liest den Schlüssel des Geräts, und das geht nur der Reihe nach.
+    #[tokio::test]
+    async fn asking_while_loading_never_blocks() {
+        let data = TempDir::new().unwrap();
+        let store = Store::open(data.path().join("test.db")).await.unwrap();
+        let server = SecretKey::from_bytes(&[1; 32]);
+        let device = device_key(&store).await.unwrap().public().into();
+        let pass = DevicePass {
+            device,
+            account: Id::from_u128(7),
+            name: AccountName::new("Alex").unwrap(),
+            is_admin: false,
+            permissions: PermissionSet::default(),
+            in_projects: BTreeMap::new(),
+            issued_at: WallTime::from_unix_millis(1),
+            valid_until: WallTime::from_unix_millis(2),
+            temp_server: Some(TempServerPc {
+                key: device,
+                projects: BTreeSet::new(),
+            }),
+        };
+        let pass = SignedPass::sign(&pass, &server);
+        let main_server = MainServer {
+            public_key: server.public().to_bytes(),
+            term: Term::default(),
+        };
+        store.save_main_server(&main_server).await.unwrap();
+        let saving = store.save_device_pass(&pass.content, &pass.signature);
+        saving.await.unwrap();
+
+        let (_sender, status) = watch::channel(Status {
+            link: Link::Connecting,
+            address: String::new(),
+            servers: Vec::new(),
+            is_provisional: false,
+            is_detour: false,
+            is_sync_only: false,
+            on_second: BTreeSet::new(),
+            clock: None,
+            revision: 0,
+        });
+        let setup = Setup {
+            store: store.clone(),
+            account: Id::from_u128(7),
+            http: Http::new(CurrentWay::new(Arc::new(Direct))).await.unwrap(),
+            session: String::new(),
+            status,
+            disk_reserve: 0,
+        };
+        let mut keeper = Keeper::new(data.path(), setup);
+        let loading = async move {
+            device_key(&store).await.unwrap();
+            Ok(())
+        };
+        keeper.loading = Some((Id::from_u128(1), Box::pin(loading)));
+        tokio::select! {
+            biased;
+            () = keeper.load_on() => panic!("ist schon fertig"),
+            () = ready(()) => {}
+        }
+        let refreshing = timeout(Duration::from_secs(20), keeper.refresh()).await;
+        refreshing.expect("das Laden hält die Frage auf");
+        assert_eq!(keeper.held, [Id::from_u128(1)].into());
     }
 
     #[tokio::test]
