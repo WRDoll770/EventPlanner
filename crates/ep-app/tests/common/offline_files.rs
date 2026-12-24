@@ -165,8 +165,11 @@ async fn kept_folder_stays_current_and_opens_without_the_server() {
         node.is_some_and(|node| format!("{:?}", node.kind).contains("size: 10"))
     })
     .await;
+    // Bis die App den Ordner neu durchgesehen hat, gilt dort noch die alte Fassung.
+    let is_new = |kept: &OfflineFiles| kept.used == 3_000_010;
+    alex.until_offline("die neue Fassung liegt hier", is_new)
+        .await;
     let kept = alex.until_kept(&[PLAN, NEW]).await;
-    assert_eq!(kept.used, 3_000_010);
     assert!(kept.is_marked(in_gala(LIGHT)) && !kept.is_marked(in_gala(PLAN)));
     // Die alte Fassung ist weg.
     assert_eq!(alex.copies().len(), 2);
