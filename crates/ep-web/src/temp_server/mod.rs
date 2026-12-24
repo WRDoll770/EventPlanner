@@ -137,6 +137,7 @@ mod tests {
             chats: Vec::new(),
             has_material_and_wiki: false,
             direct_messages: Vec::new(),
+            files: Vec::new(),
         }
     }
 

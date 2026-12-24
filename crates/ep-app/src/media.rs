@@ -39,7 +39,13 @@ use tokio::{
     time::sleep,
 };
 
-use crate::{AppError, Backend, browser_login::random_text, offline_files::Copy, server::etag};
+use crate::{
+    AppError, Backend,
+    browser_login::random_text,
+    lan_files::{LanFile, LanFiles},
+    offline_files::Copy,
+    server::etag,
+};
 
 /// So viel holt die App auf einmal. Mehr liegt nie im Speicher.
 const PIECE: u64 = 1024 * 1024;
@@ -144,6 +150,20 @@ async fn load(
     {
         return read_copy(copy, start, length).await;
     }
+    if let MediaFile::Project {
+        file,
+        version: None,
+    } = file
+        && let Some((files, file)) = backend.lan_file(file).await?
+    {
+        let piece = match read_lan(&files, &file, start, length).await {
+            Err(Failure::App(error)) => backend.unless_bridged(Err(error)).await?,
+            piece => return piece,
+        };
+        if let Some(piece) = piece {
+            return Ok(piece);
+        }
+    }
     let last = start.saturating_add(length - 1);
     let response = backend.media_part(file, start, last).await?;
     if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
@@ -185,10 +205,7 @@ async fn read_copy(copy: Copy, start: u64, length: u64) -> Result<Piece, Failure
         name,
         content: FileContent { size, .. },
     } = copy;
-    let preview = FileName::new(&name).ok().as_ref().and_then(Preview::of);
-    let Some(Preview::Audio(media_type) | Preview::Video(media_type)) = preview else {
-        return Err(AppError::NoAttachment.into());
-    };
+    let media_type = media_type(&name)?;
     if start >= size {
         return Err(Failure::OutOfRange);
     }
@@ -203,13 +220,47 @@ async fn read_copy(copy: Copy, start: u64, length: u64) -> Result<Piece, Failure
     if content.is_empty() {
         return Err(AppError::NoAttachment.into());
     }
-    let etag = HeaderValue::try_from(etag(copy.content)).expect("nur Ziffern und Buchstaben");
     Ok(Piece {
         content,
         size,
-        media_type: HeaderValue::from_static(media_type),
-        etag: Some(etag),
+        media_type,
+        etag: Some(etag_of(copy.content)),
     })
+}
+
+/// Dasselbe vom temporären Server.
+async fn read_lan(
+    files: &LanFiles,
+    file: &LanFile,
+    start: u64,
+    length: u64,
+) -> Result<Piece, Failure> {
+    let media_type = media_type(&file.name)?;
+    let FileContent { size, .. } = file.content();
+    if start >= size {
+        return Err(Failure::OutOfRange);
+    }
+    let end = start.saturating_add(length).min(size);
+    let content = files.open(file, start..end).await?.read_all().await?;
+    Ok(Piece {
+        content,
+        size,
+        media_type,
+        etag: Some(etag_of(file.content())),
+    })
+}
+
+/// Bilder und Texte gehen andere Wege.
+fn media_type(name: &str) -> Result<HeaderValue, AppError> {
+    let preview = FileName::new(name).ok().as_ref().and_then(Preview::of);
+    match preview {
+        Some(Preview::Audio(kind) | Preview::Video(kind)) => Ok(HeaderValue::from_static(kind)),
+        _ => Err(AppError::NoAttachment),
+    }
+}
+
+fn etag_of(content: FileContent) -> HeaderValue {
+    HeaderValue::try_from(etag(content)).expect("nur Ziffern und Buchstaben")
 }
 
 /// Der erste Teil einer Antwort. Was danach noch fehlt, reicht bis `range.end()`.

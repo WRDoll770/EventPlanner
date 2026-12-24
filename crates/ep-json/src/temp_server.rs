@@ -29,6 +29,9 @@ pub struct TempServer {
     /// gehen. An alle anderen warten sie auf den Hauptserver.
     #[serde(default)]
     pub direct_messages: Vec<String>,
+    /// Kennungen der Projekte, aus denen gerade Dateien vom temporären Server kommen.
+    #[serde(default)]
+    pub files: Vec<String>,
 }
 
 /// Wie Browser ohne Internet den Hauptserver über diesen PC erreichen.

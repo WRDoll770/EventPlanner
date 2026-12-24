@@ -18,7 +18,7 @@ use crate::{
     attachment_view::{LARGEST_PREVIEW, seen},
     browser::{blob, sleep},
     file_view::{open_view, preview},
-    files::{can_be_opened, copy_in_use, is_older},
+    files::{can_be_opened, copy_in_use, is_at_pc, is_older},
     session::{Connection, use_session},
     state::app_state,
 };
@@ -69,6 +69,7 @@ pub fn FileThumbnail(node: FileNode) -> impl IntoView {
     let frame = NodeRef::<html::Div>::new();
     let is_visible = seen(frame);
     let is_ready = can_be_opened(&node);
+    let is_at_pc = is_at_pc(node.object);
     let copy = copy_in_use(node.object);
     let found = preview(&node);
     let name = node.name.rsplit_once('.');
@@ -89,9 +90,11 @@ pub fn FileThumbnail(node: FileNode) -> impl IntoView {
                 return;
             }
             // Über das Gerät einer anderen Person kostet jedes Bild deren Datenvolumen.
-            // Eine Kopie auf diesem Rechner kostet nichts, muss aber die geltende Fassung sein.
+            // Der temporäre Server steht im selben Netz und kostet nichts, ebenso eine Kopie
+            // auf diesem Rechner. Die muss aber die geltende Fassung sein.
             let copy = copy.get();
             let is_free = session.connection.get() == Connection::Online
+                || is_at_pc.get()
                 || (copy.is_some() && !is_older(copy.as_ref()));
             if !is_ready || !is_free || is_loading.get_value() {
                 return;

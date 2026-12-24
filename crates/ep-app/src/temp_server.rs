@@ -42,9 +42,11 @@ use ep_sync::{
         trusted_servers,
     },
     join::{
-        Answer, CHAT_VERSION, DIRECT_MESSAGES_VERSION, MATERIAL_AND_WIKI_VERSION, Purpose, TunnelId,
+        Answer, CHAT_VERSION, DIRECT_MESSAGES_VERSION, FILES_VERSION, MATERIAL_AND_WIKI_VERSION,
+        Purpose, TunnelId,
     },
     lan::{BridgeOrder, BridgeReport, Wish, WishAnswer},
+    lan_transfer::Shelf,
 };
 use tokio::{
     sync::{Notify, mpsc, watch},
@@ -62,6 +64,8 @@ use crate::{
     AppError, LocalNetwork, WebFiles,
     bridge::{Cargo, ForFiles, FromPc, PcBridge, ToPc, ToShare},
     guest_shares::GuestShares,
+    lan_files::{LanFiles, PcDoor, Source},
+    lan_stock::StockFolder,
     lan_website::{self, Room},
     server::Http,
     traffic::Traffic,
@@ -105,6 +109,8 @@ pub struct TempServerOverview {
     pub has_material_and_wiki: bool,
     /// Konten, an die Direktnachrichten gerade über den temporären Server gehen.
     pub direct_messages: BTreeSet<Id>,
+    /// Projekte, aus denen diese Person jetzt Dateien vom temporären Server bekommt.
+    pub files: Vec<Id>,
 }
 
 impl From<TempServerOverview> for ep_json::TempServer {
@@ -133,6 +139,7 @@ impl From<TempServerOverview> for ep_json::TempServer {
             chats: overview.chats.iter().map(Id::to_string).collect(),
             has_material_and_wiki: overview.has_material_and_wiki,
             direct_messages: overview.direct_messages.iter().map(Id::to_string).collect(),
+            files: overview.files.iter().map(Id::to_string).collect(),
         }
     }
 }
@@ -149,6 +156,9 @@ pub struct Setup {
     /// Ebenso der Umweg für kleine Dateien, solange es ihn gibt.
     pub small_files: watch::Sender<Option<Arc<dyn Way>>>,
     pub http: Http,
+    pub lan_files: Arc<LanFiles>,
+    /// Hier liegen am festgelegten PC die Dateien für alle.
+    pub stock: StockFolder,
     pub times: SwitchTimes,
     /// Bekommen Browser, solange dieser PC der temporäre Server ist.
     pub website: WebFiles,
@@ -172,6 +182,7 @@ pub struct TempServer {
     room: Arc<Room>,
     shares: TempServerShares,
     guest_shares: GuestShares,
+    lan_files: Arc<LanFiles>,
     status: watch::Receiver<TempServerState>,
     ask: Arc<Notify>,
     main_server: watch::Receiver<Status>,
@@ -202,6 +213,8 @@ impl TempServer {
             detour: setup.detour,
             small_files: setup.small_files,
             http: setup.http,
+            lan_files: Arc::clone(&setup.lan_files),
+            stock: setup.stock,
             helping: Arc::clone(&helping),
             traffic: Arc::clone(&traffic),
             pc_seen_at: AtomicU64::new(0),
@@ -220,6 +233,7 @@ impl TempServer {
             room,
             shares: setup.shares,
             guest_shares: setup.guest_shares,
+            lan_files: setup.lan_files,
             status,
             ask,
             main_server,
@@ -254,6 +268,7 @@ impl TempServer {
             chats: helping.chats,
             has_material_and_wiki: helping.has_material_and_wiki,
             direct_messages: helping.direct_messages,
+            files: self.lan_files.projects(),
         }
     }
 
@@ -375,14 +390,18 @@ impl AtPc<'_> {
     }
 
     /// Was ab jetzt außer den Projekten über den temporären Server geht. Ein PC mit einer
-    /// älteren `version` gibt weniger weiter.
-    async fn set_shared(&self, lan: &Lan, version: u32) {
+    /// älteren `version` gibt weniger weiter. Dateien kommen aus `source`.
+    async fn set_shared(&self, lan: &Lan, version: u32, source: Source) {
         let direct_messages = match &lan.direct {
             // Klappt das Lesen nicht, heißt es nur, dass sie auf den Hauptserver warten.
             Some(direct) => direct.key_list(&lan.store).await.ok().flatten(),
             None => None,
         };
         let pc = &lan.pc;
+        let has_files = version >= FILES_VERSION && !pc.projects.is_empty();
+        self.runner
+            .lan_files
+            .set_source(has_files.then_some(source));
         self.runner.helping.send_modify(|helping| {
             if version >= CHAT_VERSION {
                 helping.chats.clone_from(&pc.projects);
@@ -426,6 +445,7 @@ impl Drop for AtPc<'_> {
     fn drop(&mut self) {
         self.runner.detour.send_replace(None);
         self.runner.small_files.send_replace(None);
+        self.runner.lan_files.set_source(None);
         self.runner.shares.set_online(None);
         self.runner.helping.send_modify(|helping| {
             helping.through = None;
@@ -449,6 +469,8 @@ struct Runner {
     detour: watch::Sender<Option<Arc<dyn Way>>>,
     small_files: watch::Sender<Option<Arc<dyn Way>>>,
     http: Http,
+    lan_files: Arc<LanFiles>,
+    stock: StockFolder,
     helping: Arc<watch::Sender<Helping>>,
     traffic: Arc<Traffic>,
     /// Wann dieses Gerät den PC zuletzt gesehen hat, nach der eigenen Uhr. Die läuft
@@ -768,7 +790,12 @@ impl Runner {
         let mut for_files = bridge.for_files();
         let mut wishes = Vec::new();
         let at_pc = AtPc { runner: self };
-        at_pc.set_shared(&lan, DIRECT_MESSAGES_VERSION).await;
+        let here = Source::Here(self.stock.clone());
+        at_pc.set_shared(&lan, FILES_VERSION, here).await;
+        let main_server = self.main_server.clone();
+        let now = Arc::new(move || corrected_time(&main_server));
+        let shelf = Shelf::new(servers.to_vec(), lan.pc.projects.clone(), now);
+        let shelf = Arc::new(shelf);
         let (sender, mut guests) = mpsc::channel(8);
         let revision = Arc::new(watch::Sender::new(0));
         let mut changes = revision.subscribe();
@@ -813,6 +840,14 @@ impl Runner {
                         let shares = self.guest_shares.clone();
                         let closing = closing.clone();
                         sharing.spawn(async move { shares.serve(guest, closing).await });
+                        continue;
+                    }
+                    if guest.purpose == Purpose::Files {
+                        let (shelf, stock) = (Arc::clone(&shelf), self.stock.clone());
+                        running.spawn(async move {
+                            // Warum die Verbindung endet, ist egal. Das Gerät kommt wieder.
+                            let _ = shelf.serve(guest.stream, guest.pass.device, &stock).await;
+                        });
                         continue;
                     }
                     let (lan, revision) = (lan.clone(), Arc::clone(&revision));
@@ -1116,7 +1151,13 @@ impl Runner {
         };
         self.forget_old_answer();
         let at_pc = AtPc { runner: self };
-        at_pc.set_shared(&lan, version).await;
+        let pc = Source::Pc(Arc::new(PcDoor {
+            address,
+            key: self.key.clone(),
+            pass: door.pass.clone(),
+            servers: door.servers.to_vec(),
+        }));
+        at_pc.set_shared(&lan, version, pc).await;
         self.set(state);
         self.set_nearness(Nearness::Connected);
         let (reports, outgoing) = mpsc::channel(TALK_AHEAD);
@@ -1400,8 +1441,9 @@ async fn serve(guest: Guest, lan: Lan, revision: Arc<watch::Sender<u64>>, bridge
         Purpose::ReachToShare(server) => bridge.reach_to_share(device, &server, stream).await,
         Purpose::ReachForFiles(server) => bridge.reach_for_files(device, &server, stream).await,
         Purpose::Carry(tunnel) => bridge.deliver(device, tunnel, stream),
-        // Das Teilen läuft schon vorher eigene Wege, und Unbekanntes lehnt der Beitritt ab.
-        Purpose::TempShare | Purpose::Unknown => {}
+        // Teilen und Dateien gehen schon vorher eigene Wege, und Unbekanntes lehnt der
+        // Beitritt ab.
+        Purpose::TempShare | Purpose::Files | Purpose::Unknown => {}
     }
 }
 

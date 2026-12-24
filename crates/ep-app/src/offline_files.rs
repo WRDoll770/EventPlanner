@@ -41,7 +41,9 @@ pub use self::{
     folder::{delete_copies_except, private_folder},
     loading::{Problem, fill},
 };
-use crate::{AppError, saved::SavedAccount, server::Http, workspace::Workspace};
+use crate::{
+    AppError, lan_files::LanFiles, saved::SavedAccount, server::Http, workspace::Workspace,
+};
 
 /// Bei vielen Änderungen kurz nacheinander rechnet die App nur einmal neu.
 const GATHER: Duration = Duration::from_millis(300);
@@ -66,6 +68,8 @@ pub struct Setup {
     pub http: Http,
     pub session: String,
     pub status: watch::Receiver<Status>,
+    /// Ohne Hauptserver kommen neue Fassungen vom temporären.
+    pub lan_files: Arc<LanFiles>,
 }
 
 /// Eine Kopie zum Lesen.
@@ -81,6 +85,7 @@ struct Shared {
     http: Http,
     session: String,
     status: watch::Receiver<Status>,
+    lan_files: Arc<LanFiles>,
     state: Mutex<State>,
     version: watch::Sender<u64>,
     /// Die Person oder ihre Rechte haben etwas geändert.
@@ -119,6 +124,7 @@ impl OfflineFiles {
             http,
             session,
             status,
+            lan_files,
         } = setup;
         let folder = Folder::open(data, workspace.author)?;
         let shared = Arc::new(Shared {
@@ -132,6 +138,7 @@ impl OfflineFiles {
             http,
             session,
             status,
+            lan_files,
             version: watch::Sender::new(1),
             changed: Notify::new(),
         });
@@ -251,6 +258,7 @@ impl Watcher {
 /// Hält die Kopien aktuell. Lädt immer nur eine, damit für alles andere Netz bleibt.
 async fn run(shared: Arc<Shared>) {
     let mut status = shared.status.clone();
+    let mut source = shared.lan_files.source_changes();
     let mut seen = None;
     let mut has_ended = false;
     let mut review_at = None;
@@ -258,7 +266,8 @@ async fn run(shared: Arc<Shared>) {
     loop {
         let now = {
             let status = status.borrow_and_update();
-            (contact(&status), may_load(&status), status.revision)
+            let can_load = may_load(&status) || source.borrow_and_update().is_some();
+            (contact(&status), can_load, status.revision)
         };
         if seen != Some(now) {
             let could_load = seen.is_some_and(|(_, could_load, _)| could_load);
@@ -269,7 +278,16 @@ async fn run(shared: Arc<Shared>) {
             review_at.get_or_insert_with(|| Instant::now() + GATHER);
         }
         if review_at.is_some_and(|at| at <= Instant::now()) {
-            let failed = shared.review().await.is_err();
+            let reviewing = shared.review();
+            tokio::pin!(reviewing);
+            // Ruhte das Laden so lange, könnte es die Datenbank festhalten, auf die der
+            // Blick in das Projekt wartet. Dann ginge es nie weiter.
+            let failed = loop {
+                tokio::select! {
+                    result = &mut reviewing => break result.is_err(),
+                    () = load_on(&shared, &mut loading) => {}
+                }
+            };
             review_at = failed.then(|| Instant::now() + TRY_AGAIN);
         }
         let may_go_on = |file, content| now.1 && shared.wants(file, content);
@@ -293,23 +311,23 @@ async fn run(shared: Arc<Shared>) {
             // Auch wenn der Abgleich endgültig aufhört, etwa bei einem gesperrten Konto,
             // muss die App noch aufräumen.
             changed = status.changed(), if !has_ended => has_ended = changed.is_err(),
+            // Den Sender hält `shared`.
+            Ok(()) = source.changed() => shared.forget_pauses(),
             () = shared.changed.notified() => review_at = Some(Instant::now()),
-            result = progress(&mut loading) => {
-                if let Some((file, content, _)) = loading.take() {
-                    shared.finished(file, content, result);
-                }
-            }
+            () = load_on(&shared, &mut loading) => {}
             () = wait_until(wake) => {}
         }
     }
 }
 
 /// Lädt weiter. Ohne Datei wartet das für immer.
-async fn progress(loading: &mut Option<(ObjectRef, FileContent, Loading)>) -> Result<(), Problem> {
-    match loading {
-        Some((_, _, work)) => work.await,
-        None => pending().await,
-    }
+async fn load_on(shared: &Shared, loading: &mut Option<(ObjectRef, FileContent, Loading)>) {
+    let Some((file, content, work)) = loading else {
+        return pending().await;
+    };
+    let (file, content, result) = (*file, *content, work.await);
+    *loading = None;
+    shared.finished(file, content, result);
 }
 
 pub async fn wait_until(time: Option<Instant>) {

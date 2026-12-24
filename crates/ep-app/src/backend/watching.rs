@@ -12,7 +12,9 @@ use tokio::{
 };
 
 use super::Shared;
-use crate::{pass, server::Http, temp_server::corrected_time, workspace::Workspace};
+use crate::{
+    lan_files::LanFiles, pass, server::Http, temp_server::corrected_time, workspace::Workspace,
+};
 
 /// So oft fragt die App nach Rechten und Namen.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
@@ -28,6 +30,7 @@ pub(super) async fn watch_sync(
     mut status: watch::Receiver<Status>,
     http: Http,
     session: String,
+    lan_files: Arc<LanFiles>,
     lan_stock: Arc<Notify>,
 ) {
     let mut revision = 0;
@@ -90,6 +93,8 @@ pub(super) async fn watch_sync(
             // Ebenso gilt die bisherige Schlüsselliste weiter.
             let _ =
                 pass::refresh_message_keys(&http, store, *author, &address, &session, now).await;
+            // Und die bisherigen Dateilisten.
+            let _ = lan_files.refresh(&http, &address, &session).await;
             lan_stock.notify_one();
         }
         if is_online && !was_online {

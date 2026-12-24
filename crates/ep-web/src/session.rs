@@ -128,6 +128,13 @@ impl Session {
             || self.file_limit.get().is_some_and(|limit| size <= limit)
     }
 
+    /// Kommen Dateien dieses Projekts gerade vom temporären Server? Der hat nur, was
+    /// beim Hauptserver schon da war.
+    pub fn loads_from_pc(&self, project: Id) -> bool {
+        self.temp_server
+            .with(|temp_server| temp_server.files.contains(&project.to_string()))
+    }
+
     /// Wie [`Self::can_upload`], für eine Datei dieser Größe.
     pub fn can_send(&self, size: u64) -> bool {
         self.can_load(size) && !self.is_provisional.get()

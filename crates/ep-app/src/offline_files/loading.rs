@@ -10,8 +10,8 @@ use tokio::{
     task::spawn_blocking,
 };
 
-use super::{Shared, folder::open_part};
-use crate::AppError;
+use super::{Shared, folder::open_part, may_load};
+use crate::{AppError, lan_files::LanFiles};
 
 const WRITE_BUFFER: usize = 1024 * 1024;
 
@@ -100,13 +100,60 @@ async fn load_part(
         rest.ok_or(Problem::OtherVersion)
     };
     let show = |loaded| shared.show_loaded(file, loaded);
-    fill(part, content.size, rest, show).await?;
+    if may_load(&shared.status.borrow()) {
+        fill(part, content.size, rest, show).await?;
+    } else {
+        fill_from_lan(&shared.lan_files, file, content, part, show).await?;
+    }
     let part = part.to_owned();
     let checking = spawn_blocking(move || is_intact(&part, content));
     if checking.await.map_err(io::Error::other)?? {
         Ok(())
     } else {
         Err(Problem::Damaged)
+    }
+}
+
+/// Wie [`fill`], vom temporären Server.
+async fn fill_from_lan(
+    files: &LanFiles,
+    file: ObjectRef,
+    content: FileContent,
+    part: &Path,
+    show: impl Fn(u64),
+) -> Result<(), Problem> {
+    let found = files.find(file).await.ok_or(Problem::Unreachable)?;
+    // Was er nicht hat, wartet wie sonst auf den Hauptserver.
+    let found = found.map_err(|_| Problem::Unreachable)?;
+    if found.content() != content {
+        return Err(Problem::OtherVersion);
+    }
+    found.check_download()?;
+    let mut target = File::from_std(open_part(part)?);
+    let mut position = target.metadata().await?.len();
+    if position > content.size {
+        target.set_len(0).await?;
+        position = 0;
+    }
+    show(position);
+    target.seek(SeekFrom::Start(position)).await?;
+    let mut writer = BufWriter::with_capacity(WRITE_BUFFER, target);
+    let reading = async {
+        let mut reading = files.open(&found, position..content.size).await?;
+        while let Some(piece) = reading.next().await? {
+            writer.write_all(&piece).await?;
+            position += piece.len() as u64;
+            show(position);
+        }
+        Ok(())
+    }
+    .await;
+    // Auch nach einem Abbruch soll alles liegen bleiben, was schon da war.
+    writer.flush().await?;
+    match reading {
+        Ok(()) => Ok(writer.get_ref().sync_all().await?),
+        Err(AppError::Lan(_) | AppError::TempServer(_)) => Err(Problem::Unreachable),
+        Err(error) => Err(error.into()),
     }
 }
 

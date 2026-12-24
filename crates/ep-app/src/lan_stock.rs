@@ -19,10 +19,12 @@ use ep_core::Id;
 use ep_json::ServerRequest;
 use ep_store::Store;
 use ep_sync::{
-    DeviceProof, PublicKey, Retry, SignedPass, Stock, StockReport, StockRequest,
+    Retry, SignedPass, Stock, StockReport, StockRequest,
     client::{Status, device_key, trusted_servers},
+    lan_transfer::Contents,
 };
 use tokio::{
+    fs::File,
     sync::{Notify, watch},
     task::JoinHandle,
     time::{Instant, sleep},
@@ -31,6 +33,7 @@ use tokio::{
 use crate::{
     AppError,
     offline_files::{Problem, fill, may_load, private_folder, wait_until},
+    pass::device_proof,
     saved::write_private,
     server::Http,
 };
@@ -94,7 +97,7 @@ impl Drop for LanStock {
 }
 
 struct Shared {
-    folder: Folder,
+    folder: StockFolder,
     setup: Setup,
 }
 
@@ -146,17 +149,6 @@ impl Shared {
         })
     }
 
-    /// `None`, bevor das Gerät einem Hauptserver vertraut.
-    async fn proof(&self) -> Result<Option<DeviceProof>, AppError> {
-        let store = &self.setup.store;
-        let Some(server) = store.main_server().await? else {
-            return Ok(None);
-        };
-        let server = PublicKey::from_bytes(&server.public_key).ok_or(AppError::NoPlanner)?;
-        let device = device_key(store).await?;
-        Ok(Some(DeviceProof::new(&device, server, self.setup.account)))
-    }
-
     fn may_load(&self) -> bool {
         may_load(&self.setup.status.borrow())
     }
@@ -171,7 +163,7 @@ impl Shared {
         known: Option<&Stock>,
         report: Option<StockReport>,
     ) -> Result<Option<Stock>, AppError> {
-        let Some(proof) = self.proof().await? else {
+        let Some(proof) = device_proof(&self.setup.store, self.setup.account).await? else {
             return Ok(None);
         };
         let known = known.map(|stock| stock.revision);
@@ -193,7 +185,9 @@ impl Shared {
     /// Lädt einen Inhalt ganz. Bricht es ab, bleibt der Anfang für den nächsten Versuch
     /// liegen, aber nie unter dem Namen eines fertigen.
     async fn load(&self, id: Id, size: u64) -> Result<(), Problem> {
-        let proof = self.proof().await?.ok_or(Problem::Unreachable)?;
+        let proof = device_proof(&self.setup.store, self.setup.account)
+            .await?
+            .ok_or(Problem::Unreachable)?;
         let rest = async |start| {
             let Setup { http, session, .. } = &self.setup;
             let address = self.address();
@@ -207,20 +201,34 @@ impl Shared {
             let _ = fs::remove_file(&part);
         }
         result?;
-        Ok(fs::rename(&part, self.folder.whole(id))?)
+        fs::rename(&part, self.folder.whole(id))?;
+        // Bleibt es liegen, kommt der Inhalt nur noch einmal.
+        let _ = fs::remove_file(self.folder.damaged(id));
+        Ok(())
     }
 }
 
 /// Der Ordner eines Kontos. Es gibt ihn nur auf dem festgelegten PC.
-struct Folder(PathBuf);
+#[derive(Clone)]
+pub struct StockFolder(PathBuf);
 
-impl Folder {
+impl StockFolder {
+    pub fn of(data: &Path, account: Id) -> Self {
+        Self(data.join(format!("{PREFIX}{account}")))
+    }
+
+    /// Hier liegt ein vollständiger Inhalt, verschlüsselt.
     fn whole(&self, id: Id) -> PathBuf {
         self.0.join(id.to_string())
     }
 
     fn part(&self, id: Id) -> PathBuf {
         self.0.join(format!("{id}.teil"))
+    }
+
+    /// Liegt das hier, muss der vollständige Inhalt neu kommen.
+    fn damaged(&self, id: Id) -> PathBuf {
+        self.0.join(format!("{id}.defekt"))
     }
 
     fn load(&self) -> Option<Stock> {
@@ -240,18 +248,22 @@ impl Folder {
         let contents = stock.contents.iter();
         let sizes: BTreeMap<Id, u64> = contents.map(|one| (one.id(), one.size)).collect();
         let mut held = BTreeSet::new();
+        let mut damaged = BTreeSet::new();
         for entry in fs::read_dir(&self.0).into_iter().flatten().flatten() {
             let name = entry.file_name();
             let name = name.to_str().unwrap_or_default();
-            let (id, is_part) = match name.strip_suffix(".teil") {
-                Some(id) => (id, true),
-                None => (name, false),
-            };
+            let (id, ending) = name.split_once('.').unwrap_or((name, ""));
             let id: Option<Id> = id.parse().ok();
             let wanted = id.and_then(|id| Some((id, *sizes.get(&id)?)));
             match wanted {
-                Some(_) if is_part => {}
-                Some((id, size)) if entry.metadata().is_ok_and(|found| found.len() == size) => {
+                Some(_) if ending == "teil" => {}
+                Some((id, _)) if ending == "defekt" => {
+                    damaged.insert(id);
+                }
+                Some((id, size))
+                    if ending.is_empty()
+                        && entry.metadata().is_ok_and(|found| found.len() == size) =>
+                {
                     held.insert(id);
                 }
                 _ if name == LIST => {}
@@ -260,13 +272,30 @@ impl Folder {
                 }
             }
         }
-        held
+        &held - &damaged
     }
 
     fn delete(&self) -> io::Result<()> {
         match fs::remove_dir_all(&self.0) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
+        }
+    }
+}
+
+impl Contents for StockFolder {
+    type File = File;
+
+    async fn open(&self, id: Id) -> Option<(File, u64)> {
+        let file = File::open(self.whole(id)).await.ok()?;
+        let length = file.metadata().await.ok()?.len();
+        Some((file, length))
+    }
+
+    fn suspect(&self, id: Id) {
+        if self.whole(id).exists() {
+            // Klappt es nicht, meldet es das nächste Gerät wieder.
+            let _ = fs::write(self.damaged(id), "");
         }
     }
 }
@@ -295,7 +324,7 @@ struct Keeper {
 impl Keeper {
     fn new(data: &Path, setup: Setup) -> Self {
         let shared = Shared {
-            folder: Folder(data.join(format!("{PREFIX}{}", setup.account))),
+            folder: StockFolder::of(data, setup.account),
             setup,
         };
         Self {
@@ -469,7 +498,7 @@ pub async fn delete_stock_except(data: &Path, signed_in: Option<Id>) {
         if !name.starts_with(PREFIX) || Some(name) == own.as_deref() {
             continue;
         }
-        let folder = Folder(entry.path());
+        let folder = StockFolder(entry.path());
         for _ in 0..TRIES {
             if folder.delete().is_ok() {
                 break;
@@ -480,7 +509,7 @@ pub async fn delete_stock_except(data: &Path, signed_in: Option<Id>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{future::ready, time::Duration};
 
     use ep_core::{AccountName, DevicePass, PermissionSet, TempServerPc, Term, WallTime};
@@ -495,10 +524,25 @@ mod tests {
     use super::*;
     use crate::detour::CurrentWay;
 
+    /// Der Abgleich, solange kein Hauptserver erreichbar ist.
+    pub fn offline() -> (watch::Sender<Status>, watch::Receiver<Status>) {
+        watch::channel(Status {
+            link: Link::Connecting,
+            address: String::new(),
+            servers: Vec::new(),
+            is_provisional: false,
+            is_detour: false,
+            is_sync_only: false,
+            on_second: BTreeSet::new(),
+            clock: None,
+            revision: 0,
+        })
+    }
+
     #[test]
     fn only_complete_wanted_contents_count_and_the_rest_goes() {
         let data = TempDir::new().unwrap();
-        let folder = Folder(data.path().join("lan"));
+        let folder = StockFolder(data.path().join("lan"));
         let id = Id::from_u128;
         let contents = (1..=3).map(|number| StockedContent::new(id(number), 4));
         let stock = Stock::new(contents.collect());
@@ -511,11 +555,19 @@ mod tests {
         fs::write(folder.part(id(3)), b"an").unwrap();
         fs::write(folder.whole(id(4)), b"fort").unwrap();
         fs::write(folder.part(id(4)), b"fort").unwrap();
+        folder.suspect(id(4));
+        assert!(folder.damaged(id(4)).exists());
         assert_eq!(folder.tidy(&stock), [id(1)].into());
         let left = fs::read_dir(&folder.0).unwrap();
         let left: BTreeSet<_> = left.map(|entry| entry.unwrap().path()).collect();
         let expected = [folder.whole(id(1)), folder.part(id(3)), folder.0.join(LIST)];
         assert_eq!(left, expected.into());
+
+        // Beschädigtes bleibt, bis es neu kommt. Was fehlt, kann nicht beschädigt sein.
+        folder.suspect(id(1));
+        folder.suspect(id(2));
+        assert!(folder.tidy(&stock).is_empty());
+        assert!(folder.whole(id(1)).exists() && !folder.damaged(id(2)).exists());
     }
 
     /// Beides liest den Schlüssel des Geräts, und das geht nur der Reihe nach.
@@ -548,17 +600,7 @@ mod tests {
         let saving = store.save_device_pass(&pass.content, &pass.signature);
         saving.await.unwrap();
 
-        let (_sender, status) = watch::channel(Status {
-            link: Link::Connecting,
-            address: String::new(),
-            servers: Vec::new(),
-            is_provisional: false,
-            is_detour: false,
-            is_sync_only: false,
-            on_second: BTreeSet::new(),
-            clock: None,
-            revision: 0,
-        });
+        let (_sender, status) = offline();
         let setup = Setup {
             store: store.clone(),
             account: Id::from_u128(7),
@@ -588,7 +630,7 @@ mod tests {
         let data = TempDir::new().unwrap();
         let folders = [7, 8].map(|account| {
             let name = format!("{PREFIX}{}", Id::from_u128(account));
-            let folder = Folder(data.path().join(name));
+            let folder = StockFolder(data.path().join(name));
             folder.save(&Stock::new(Vec::new())).unwrap();
             folder
         });

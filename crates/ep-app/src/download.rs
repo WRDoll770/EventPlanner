@@ -8,7 +8,7 @@ use tokio::{
     io::AsyncWriteExt,
 };
 
-use crate::AppError;
+use crate::{AppError, lan_files::Reading};
 
 /// So viele Dateien mit demselben Namen dürfen nebeneinander liegen.
 const MOST_COPIES: usize = 1000;
@@ -22,6 +22,23 @@ pub async fn save(mut response: Response, folder: &Path, name: &str) -> Result<S
     let result = async {
         while let Some(part) = response.chunk().await.map_err(AppError::Http)? {
             target.write(&part).await?;
+        }
+        Ok(())
+    }
+    .await;
+    target.finish(result).await
+}
+
+/// Wie [`save`], für eine Datei vom temporären Server.
+pub async fn save_reading(
+    mut reading: Reading<'_>,
+    folder: &Path,
+    name: &str,
+) -> Result<String, AppError> {
+    let mut target = Target::create(folder, name).await?;
+    let result = async {
+        while let Some(piece) = reading.next().await? {
+            target.write(&piece).await?;
         }
         Ok(())
     }
