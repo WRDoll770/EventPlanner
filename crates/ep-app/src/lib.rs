@@ -18,6 +18,7 @@ mod error;
 mod guest_shares;
 mod identity;
 mod lan_projects;
+mod lan_stock;
 mod lan_website;
 mod local_network;
 mod media;
@@ -37,6 +38,7 @@ mod workspace;
 
 pub use backend::Backend;
 pub use error::AppError;
+pub use lan_stock::DISK_RESERVE;
 pub use lan_website::{WebFile, WebFiles};
 pub use local_network::{LocalNetwork, Mdns, OwnNetwork};
 pub use media::{MediaServer, media_piece};

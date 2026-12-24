@@ -19,10 +19,12 @@ use ep_core::{
     Preview, ProjectFiles, PublicKey, WallTime,
 };
 use ep_share_relay::attachment;
-use ep_store::{ContentHash, FileAccess, FileStore, FileStoreError, LanSecret, StoredFile};
+use ep_store::{
+    ContentHash, FileAccess, FileStore, FileStoreError, LanFilesReport, LanSecret, StoredFile,
+};
 use ep_sync::{
     ContentKey, DeviceProof, FileListRequest, NewFileList, ProjectFileList, SecretKey, Stock,
-    StockRequest, StockedContent,
+    StockReport, StockRequest, StockedContent,
     lan_cipher::{FileCipher, sealed_size},
 };
 use futures_util::stream;
@@ -198,7 +200,14 @@ async fn list_contents(
     signed_in: SignedIn,
     Body(request): Body<StockRequest>,
 ) -> Result<Json<Option<Stock>>, ApiError> {
-    let Some((contents, _)) = stocked(&state, &signed_in, &request.proof).await? else {
+    let found = stocked(&state, &signed_in, &request.proof).await?;
+    // Was Server 2 beim Einspringen speichert, ginge mit seiner Kopie verloren.
+    if let Some(report) = request.report
+        && state.provisional_after.is_none()
+    {
+        save_report(&state, &request.proof, report).await?;
+    }
+    let Some((contents, _)) = found else {
         return Ok(Json(None));
     };
     let contents = contents
@@ -207,6 +216,31 @@ async fn list_contents(
     let stock = Stock::new(contents.collect());
     let is_new = request.known != Some(stock.revision);
     Ok(Json(is_new.then_some(stock)))
+}
+
+/// Merkt sich für den Admin, was der PC schon hat.
+async fn save_report(
+    state: &AppState,
+    proof: &DeviceProof,
+    report: StockReport,
+) -> Result<(), ApiError> {
+    let StockReport {
+        files,
+        size,
+        missing_files,
+        missing_size,
+        is_disk_full,
+    } = report;
+    let report = LanFilesReport {
+        device: proof.device().ok_or(ApiError::WrongDeviceKey)?.id(),
+        files,
+        size,
+        missing_files,
+        missing_size,
+        is_disk_full,
+        reported_at: now(),
+    };
+    Ok(state.store.save_lan_files_report(&report).await?)
 }
 
 // Unbekannte Angaben lassen sich hier nicht ablehnen, das kann `flatten` nicht.

@@ -85,6 +85,8 @@ const NOT_COPIED: &[&str] = &[
     "chat_reads",
     // Jede App meldet sich bei einem neuen Server 1 selbst wieder.
     "app_devices",
+    // Der PC meldet es bei jeder Nachfrage neu.
+    "lan_files_report",
     // Jeder Server hat seinen eigenen Schlüssel.
     "own_key",
     "copy_revision",

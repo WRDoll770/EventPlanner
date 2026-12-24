@@ -141,6 +141,7 @@ async fn only_admins_choose_a_known_pc_and_known_projects() {
     let shown = send(&server, "GET", CHOICE, &kim, Value::Null).await.body;
     let mut expected = good;
     expected["is_signed_in"] = json!(true);
+    expected["files"] = Value::Null;
     assert_eq!(shown["chosen"], expected);
 }
 

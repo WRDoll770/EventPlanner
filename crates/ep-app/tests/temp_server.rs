@@ -4,6 +4,8 @@
 #[path = "common/bridge.rs"]
 mod bridge;
 mod common;
+#[path = "common/lan_stock.rs"]
+mod lan_stock;
 #[path = "common/uplink.rs"]
 mod uplink;
 
@@ -110,6 +112,16 @@ struct App {
 }
 
 async fn open(folder: &TempDir, cable: &Cable, times: SwitchTimes) -> Backend {
+    open_with_reserve(folder, cable, times, 0).await
+}
+
+/// `disk_reserve` Bytes müssen auf der Festplatte frei bleiben.
+async fn open_with_reserve(
+    folder: &TempDir,
+    cable: &Cable,
+    times: SwitchTimes,
+    disk_reserve: u64,
+) -> Backend {
     // Fehlt eine Datei, kommt wie in der echten App die Startseite.
     let website = WebFiles::new(|path| {
         let (content, kind) = match path {
@@ -124,7 +136,8 @@ async fn open(folder: &TempDir, cable: &Cable, times: SwitchTimes) -> Backend {
             media_type: kind.to_owned(),
         })
     });
-    Backend::open_with(folder.path(), website, Arc::new(cable.clone()), times)
+    let network = Arc::new(cable.clone());
+    Backend::open_with(folder.path(), website, network, times, disk_reserve)
         .await
         .unwrap()
 }

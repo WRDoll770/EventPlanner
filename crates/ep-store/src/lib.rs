@@ -52,7 +52,7 @@ pub use file_links::{FileLink, LinkLock, RevokeError};
 pub use file_shares::{FileVersions, ShareError};
 pub use files::{Cleanup, FileLimits, FileStore, KeepAll, StoredFile, Upload};
 pub use interim::{InterimAccounts, StartedSession};
-pub use lan_files::LanSecret;
+pub use lan_files::{LanFilesReport, LanSecret};
 pub use message_keys::{Envelope, MessageKey, SealedMessage};
 pub use oidc_settings::{OidcSettings, OidcTrial, SavedOidcSettings};
 pub use project_access::{ProjectAccessError, ProjectAccessOverview, ProjectMember, ProjectRole};

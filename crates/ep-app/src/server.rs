@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, ops::Range, sync::Arc, time::Duration};
 use ep_core::{ContentPurpose, FileContent, GdtfFile, Id, LARGEST_BRIDGED_FILE, ObjectRef};
 use ep_json::{Absence, RightsByProject, ServerAnswer, ServerRequest};
 use ep_store::ContentHash;
+use ep_sync::DeviceProof;
 use reqwest::{
     Client, ClientBuilder, Method, RequestBuilder, Response, StatusCode, Url,
     header::{
@@ -257,6 +258,32 @@ impl Http {
         let found = response.headers().get(ETAG);
         let is_same = found.is_some_and(|found| found == expected.as_str());
         Ok(is_same.then_some((start, response)))
+    }
+
+    /// Beginnt, einen Inhalt für den temporären Server ab dem Byte `start` zu laden, und
+    /// liefert auch, wo die Antwort wirklich beginnt. `proof` zeigt, dass dieser PC ihn
+    /// haben darf.
+    pub async fn rest_of_lan_content(
+        &self,
+        server: &str,
+        session: &str,
+        proof: &DeviceProof,
+        id: Id,
+        start: u64,
+    ) -> Result<(u64, Response), AppError> {
+        let path = format!("api/lan-files/content?id={id}&{}", proof.to_query());
+        let url = api_url(server, &path).ok_or(AppError::InvalidRequest)?;
+        let response = with_session(self.client(&url).get(url), Some(session))?
+            .header(RANGE, format!("bytes={start}-"))
+            .timeout(DOWNLOAD_TIMEOUT)
+            .send()
+            .await
+            .map_err(AppError::Http)?;
+        match response.status() {
+            StatusCode::OK => Ok((0, response)),
+            StatusCode::PARTIAL_CONTENT => Ok((start, response)),
+            status => Err(refusal(status)),
+        }
     }
 
     /// Lädt einen Teil eines 3D-Modells.

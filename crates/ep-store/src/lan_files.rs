@@ -1,11 +1,32 @@
 //! Kennungen und Schlüssel der Dateiinhalte für den temporären Server. Den Ablauf
 //! beschreibt `docs/TEMPORAERER-SERVER.md`.
 
-use std::fmt;
+use std::{fmt, time::Duration};
 
-use ep_core::{FileContent, Id};
+use ep_core::{FileContent, Id, WallTime};
+use sqlx::Row;
 
-use crate::{Store, StoreError, sync::read_key};
+use crate::{
+    Store, StoreError,
+    accounts::read_id,
+    encoding::id_blob,
+    sync::{from_sql, read_key, to_sql},
+};
+
+/// Ändert sich am Bericht nichts, genügt sein Zeitpunkt auf so viel genau.
+const REPORT_EVERY: Duration = Duration::from_secs(60);
+
+/// Was ein PC an Dateien bereithält, wie er es selbst gemeldet hat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LanFilesReport {
+    pub device: Id,
+    pub files: u64,
+    pub size: u64,
+    pub missing_files: u64,
+    pub missing_size: u64,
+    pub is_disk_full: bool,
+    pub reported_at: WallTime,
+}
 
 /// Daraus entstehen Kennung und Schlüssel jedes Inhalts.
 ///
@@ -72,6 +93,61 @@ impl Store {
         write.commit().await?;
         Ok(LanSecret(secret))
     }
+
+    /// Der letzte Bericht. Er kann von einem PC stammen, der nicht mehr festgelegt ist.
+    pub async fn lan_files_report(&self) -> Result<Option<LanFilesReport>, StoreError> {
+        let row = sqlx::query("SELECT * FROM lan_files_report")
+            .fetch_optional(&mut *self.pool.acquire().await?)
+            .await?;
+        row.map(|row| {
+            let number = |column| row.try_get(column).map(from_sql);
+            Ok(LanFilesReport {
+                device: read_id(&row, "device")?,
+                files: number("files")?,
+                size: number("size")?,
+                missing_files: number("missing_files")?,
+                missing_size: number("missing_size")?,
+                is_disk_full: row.try_get("is_disk_full")?,
+                reported_at: WallTime::from_unix_millis(number("reported_at")?),
+            })
+        })
+        .transpose()
+    }
+
+    /// Ersetzt den letzten Bericht.
+    pub async fn save_lan_files_report(&self, new: &LanFilesReport) -> Result<(), StoreError> {
+        let is_known = self.lan_files_report().await?.is_some_and(|known| {
+            let passed = new.reported_at.as_unix_millis();
+            let passed = passed.abs_diff(known.reported_at.as_unix_millis());
+            let reported_at = new.reported_at;
+            LanFilesReport {
+                reported_at,
+                ..known
+            } == *new
+                && u128::from(passed) < REPORT_EVERY.as_millis()
+        });
+        if is_known {
+            return Ok(());
+        }
+        let mut write = self.write().await?;
+        sqlx::query(
+            "INSERT OR REPLACE INTO lan_files_report
+                 (only_row, device, files, size, missing_files, missing_size, is_disk_full,
+                  reported_at)
+             VALUES (1, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id_blob(new.device))
+        .bind(to_sql(new.files))
+        .bind(to_sql(new.size))
+        .bind(to_sql(new.missing_files))
+        .bind(to_sql(new.missing_size))
+        .bind(new.is_disk_full)
+        .bind(to_sql(new.reported_at.as_unix_millis()))
+        .execute(&mut *write)
+        .await?;
+        write.commit().await?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -108,5 +184,31 @@ mod tests {
         assert_eq!(store.lan_secret([2; 32]).await.unwrap(), first);
         assert_eq!(store.known_lan_secret().await.unwrap(), Some(first.clone()));
         assert_eq!(format!("{first:?}"), "LanSecret(…)");
+    }
+
+    #[tokio::test]
+    async fn newest_report_replaces_the_one_before() {
+        let directory = TempDir::new().unwrap();
+        let store = Store::open(directory.path().join("test.db")).await.unwrap();
+        assert_eq!(store.lan_files_report().await.unwrap(), None);
+        let report = |files, seconds: u64| LanFilesReport {
+            device: Id::from_u128(5),
+            files,
+            size: 12,
+            missing_files: 1,
+            missing_size: u64::MAX,
+            is_disk_full: true,
+            reported_at: WallTime::from_unix_millis(seconds * 1000),
+        };
+        // Ohne Neues schreibt der Server nicht jedes Mal.
+        for (new, expected) in [
+            (report(3, 0), report(3, 0)),
+            (report(3, 59), report(3, 0)),
+            (report(4, 59), report(4, 59)),
+            (report(4, 119), report(4, 119)),
+        ] {
+            store.save_lan_files_report(&new).await.unwrap();
+            assert_eq!(store.lan_files_report().await.unwrap(), Some(expected));
+        }
     }
 }

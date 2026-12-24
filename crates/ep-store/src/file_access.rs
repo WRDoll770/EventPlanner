@@ -125,6 +125,17 @@ impl FileAccess {
         self.files.projects.get(&project)
     }
 
+    /// Wie viel Platz die geltenden Fassungen jedes Projekts brauchen. Gleiche Inhalte
+    /// zählen in einem Projekt nur einmal.
+    pub fn file_sizes(&self) -> BTreeMap<Id, u64> {
+        let size = |files: &ProjectFiles| {
+            let contents: BTreeSet<_> = files.contents().collect();
+            contents.iter().map(|content| content.size).sum()
+        };
+        let projects = self.files.projects.iter();
+        projects.map(|(id, files)| (*id, size(files))).collect()
+    }
+
     /// Die Person mit den Rechten, die sie in diesem Projekt hat.
     pub fn person_within(&self, person: Person, project: Id) -> Person {
         self.accesses_of(person).person(person, Some(project))

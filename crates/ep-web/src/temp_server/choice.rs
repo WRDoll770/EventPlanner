@@ -7,9 +7,9 @@ use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
     access::Locked,
-    api::temp_server::{self, Pc, TempServerChoice},
+    api::temp_server::{self, Pc, PcFiles, TempServerChoice},
     browser::today,
-    format::count,
+    format::{count, file_size},
     labels::time_text,
     project_list::{display_name, period_text},
     session::{Connection, use_session},
@@ -175,6 +175,7 @@ pub fn Choice() -> impl IntoView {
             <form class="temp-server" novalidate on:submit=save>
                 <Pcs form />
                 <Projects form />
+                <p class="hint">{move || files_hint(form)}</p>
                 <p role="alert" class="problem">{form.problem}</p>
                 <div class="tools">
                     <button type="submit" class="button primary" disabled=form.sending>
@@ -250,6 +251,71 @@ fn status_text(choice: &TempServerChoice) -> String {
     }
 }
 
+/// Welche Dateien der gewählte PC schon hat.
+fn files_state(choice: &TempServerChoice) -> Option<String> {
+    choice.file_sizes.as_ref()?;
+    let Some(files) = &choice.chosen.as_ref()?.files else {
+        let text = "Welche Dateien er schon hat, hat der PC noch nicht gemeldet.";
+        return Some(text.to_owned());
+    };
+    let time = time_text(files.reported_at);
+    Some(format!("{} Stand: {time}.", files_text(files)))
+}
+
+fn files_text(files: &PcFiles) -> String {
+    let &PcFiles {
+        ready,
+        ready_size,
+        missing,
+        missing_size,
+        is_disk_full,
+        ..
+    } = files;
+    if missing == 0 {
+        match ready {
+            0 => "In den gewählten Projekten gibt es noch keine Dateien.".to_owned(),
+            1 => format!("Die Datei ist dort bereit ({}).", file_size(ready_size)),
+            _ => format!(
+                "Alle {ready} Dateien sind dort bereit ({}).",
+                file_size(ready_size)
+            ),
+        }
+    } else {
+        let all = ready.saturating_add(missing);
+        let missing_size = file_size(missing_size);
+        let why = if is_disk_full {
+            "Auf der Festplatte ist zu wenig Platz. Schaff dort Platz, dann lädt der PC von \
+             selbst weiter."
+        } else {
+            "Sie kommen von selbst, solange der PC den Hauptserver erreicht."
+        };
+        let are = if ready == 1 { "ist" } else { "sind" };
+        format!("{ready} von {all} Dateien {are} dort bereit, {missing_size} fehlen noch. {why}")
+    }
+}
+
+/// Was die Auswahl für die Dateien bedeutet, noch vor dem Speichern.
+fn files_hint(form: Form) -> Option<String> {
+    let saved = form.saved.read();
+    let saved = saved.as_ref()?;
+    let pc = form.pc.get()?;
+    let pc = saved.pcs.iter().find(|known| known.id == pc)?;
+    let sizes = saved.file_sizes.as_ref()?;
+    let projects = form.projects.read();
+    let sizes = projects.iter().filter_map(|project| sizes.get(project));
+    Some(hint_text(&pc.name, sizes.sum()))
+}
+
+fn hint_text(name: &str, size: u64) -> String {
+    let size = file_size(size);
+    format!(
+        "Der PC von {name} speichert alle Dateien der ausgewählten Projekte, zurzeit {size}. \
+         Dateien, die {name} nicht sehen darf, sind dort verschlüsselt und lassen sich nicht \
+         öffnen. Was ohne Hauptserver neu dazukommt, ist auf dem PC nicht verschlüsselt. Nimm \
+         deshalb einen PC, dessen Person du vertraust."
+    )
+}
+
 #[component]
 fn Pcs(form: Form) -> impl IntoView {
     let state = app_state();
@@ -280,6 +346,7 @@ fn Pcs(form: Form) -> impl IntoView {
     };
     view! {
         <p>{move || form.saved.read().as_ref().map(status_text)}</p>
+        <p>{move || form.saved.read().as_ref().and_then(files_state)}</p>
         <fieldset class="choices">
             <legend>"PC"</legend>
             {move || {
@@ -380,6 +447,8 @@ fn Projects(form: Form) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use ep_core::WallTime;
 
     use super::*;
@@ -394,6 +463,7 @@ mod tests {
                 last_seen: WallTime::from_unix_millis(0),
             }],
             chosen: None,
+            file_sizes: None,
         };
         assert!(status_text(&choice).contains("kein PC"));
         let mut choose = |pc, is_signed_in| {
@@ -401,6 +471,7 @@ mod tests {
                 pc: Id::from_u128(pc),
                 projects: BTreeSet::new(),
                 is_signed_in,
+                files: None,
             });
             status_text(&choice)
         };
@@ -408,5 +479,52 @@ mod tests {
         assert!(choose(1, false).contains("niemand mehr angemeldet"));
         // Das Konto dort kann inzwischen gelöscht sein.
         assert!(choose(2, false).starts_with("Ein PC ist festgelegt"));
+    }
+
+    #[test]
+    fn files_say_what_is_missing_and_why() {
+        let text = |ready, missing, is_disk_full| {
+            files_text(&PcFiles {
+                ready,
+                ready_size: 1_500_000,
+                missing,
+                missing_size: 2_000,
+                is_disk_full,
+                reported_at: WallTime::from_unix_millis(0),
+            })
+        };
+        assert!(text(0, 0, false).contains("noch keine Dateien"));
+        assert_eq!(text(1, 0, false), "Die Datei ist dort bereit (1,5 MB).");
+        let all = "Alle 3 Dateien sind dort bereit (1,5 MB).";
+        assert_eq!(text(3, 0, false), all);
+        let loading = text(3, 1, false);
+        assert!(loading.starts_with("3 von 4 Dateien sind dort bereit, 2,0 KB fehlen noch."));
+        assert!(!loading.contains("Platz"));
+        assert!(text(1, 3, false).starts_with("1 von 4 Dateien ist dort bereit"));
+        assert!(text(3, 1, true).contains("zu wenig Platz"));
+    }
+
+    #[test]
+    fn older_servers_and_new_pcs_say_nothing_wrong() {
+        let mut choice = TempServerChoice {
+            pcs: Vec::new(),
+            chosen: Some(Chosen {
+                pc: Id::from_u128(1),
+                projects: BTreeSet::new(),
+                is_signed_in: true,
+                files: None,
+            }),
+            // Ältere Server geben dem PC gar keine Dateien.
+            file_sizes: None,
+        };
+        assert_eq!(files_state(&choice), None);
+        choice.file_sizes = Some(BTreeMap::new());
+        assert!(
+            files_state(&choice)
+                .unwrap()
+                .contains("noch nicht gemeldet")
+        );
+        choice.chosen = None;
+        assert_eq!(files_state(&choice), None);
     }
 }

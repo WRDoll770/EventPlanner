@@ -1,10 +1,13 @@
 //! Was die App neben dem Abgleich im Blick behält.
 
-use std::{sync::Weak, time::Duration};
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use ep_sync::client::{self, Status};
 use tokio::{
-    sync::watch,
+    sync::{Notify, watch},
     time::{Interval, MissedTickBehavior, interval},
 };
 
@@ -25,6 +28,7 @@ pub(super) async fn watch_sync(
     mut status: watch::Receiver<Status>,
     http: Http,
     session: String,
+    lan_stock: Arc<Notify>,
 ) {
     let mut revision = 0;
     let mut was_online = false;
@@ -86,6 +90,7 @@ pub(super) async fn watch_sync(
             // Ebenso gilt die bisherige Schlüsselliste weiter.
             let _ =
                 pass::refresh_message_keys(&http, store, *author, &address, &session, now).await;
+            lan_stock.notify_one();
         }
         if is_online && !was_online {
             let Some(shared) = shared.upgrade() else {

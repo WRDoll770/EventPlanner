@@ -37,8 +37,9 @@ use crate::{
     direct_share::DirectShare,
     download,
     identity::Identity,
+    lan_stock::{self, DISK_RESERVE, LanStock},
     media::MediaFile,
-    offline_files::{self, OfflineFiles, delete_copies_except},
+    offline_files::{self, OfflineFiles},
     receive::Receiver,
     saved::{Login, Saved, SavedAccount},
     server::{Http, read_content},
@@ -67,6 +68,8 @@ pub(crate) struct Shared {
     /// Wie alles außer dem Abgleich zum Hauptserver kommt.
     way: CurrentWay,
     times: SwitchTimes,
+    /// So viel Platz bleibt auf der Festplatte frei.
+    disk_reserve: u64,
     pub(crate) current: RwLock<Current>,
     changes: watch::Sender<Counters>,
     /// Bricht das Warten auf den Browser ab, sobald der Sender verschwindet.
@@ -103,6 +106,7 @@ struct Online {
     sharing: Arc<Sharing>,
     temp_server: TempServer,
     offline_files: OfflineFiles,
+    lan_stock: LanStock,
     watching: JoinHandle<()>,
 }
 
@@ -120,6 +124,11 @@ impl Drop for Online {
 }
 
 impl Online {
+    async fn stop_loading(&mut self) {
+        self.offline_files.stop().await;
+        self.lan_stock.stop().await;
+    }
+
     /// Die Uhrzeit für neue Einträge, möglichst nach der Uhr des Servers.
     fn now(&self) -> WallTime {
         self.sync.status().borrow().correct(local_time())
@@ -132,7 +141,8 @@ impl Backend {
     ///
     /// Als temporärer Server gibt die App `website` an Browser im lokalen Netz.
     pub async fn open(folder: &Path, website: WebFiles) -> Result<Self, AppError> {
-        Self::open_with(folder, website, Arc::new(Mdns), SwitchTimes::default()).await
+        let times = SwitchTimes::default();
+        Self::open_with(folder, website, Arc::new(Mdns), times, DISK_RESERVE).await
     }
 
     /// Wie [`Self::open`], mit einem anderen lokalen Netz und anderen Wartezeiten.
@@ -142,6 +152,7 @@ impl Backend {
         website: WebFiles,
         network: Arc<dyn LocalNetwork>,
         times: SwitchTimes,
+        disk_reserve: u64,
     ) -> Result<Self, AppError> {
         let store = open_store(folder, DATABASE).await?;
         let Identity { device, author } = Identity::load_or_create(folder)?;
@@ -157,6 +168,7 @@ impl Backend {
             http: Http::new(way.clone()).await?,
             way,
             times,
+            disk_reserve,
             current: RwLock::new(Current {
                 saved: Saved::Undecided,
                 online: None,
@@ -176,7 +188,7 @@ impl Backend {
             Saved::Server { login, .. } => login.as_ref().and_then(|login| login.account.id()),
             _ => None,
         };
-        delete_copies_except(folder, signed_in).await;
+        delete_files_except(folder, signed_in).await;
         let online = match &saved {
             Saved::Server {
                 address,
@@ -248,10 +260,10 @@ impl Backend {
         let (address, reply) = self.0.http.send_to_any(&addresses, cookie, request).await?;
         if is_sign_out && reply.answer.status == 204 {
             let mut current = self.0.current.write().await;
-            current.stop_offline_files().await;
+            current.stop_loading().await;
             let saved = current.signed_out();
             self.0.replace(&mut current, saved, None)?;
-            delete_copies_except(&self.0.folder, None).await;
+            delete_files_except(&self.0.folder, None).await;
         } else if let Some(session) = reply.session {
             self.sign_in(address, session, None).await?;
         } else if let Some(session) = unfinished
@@ -522,7 +534,7 @@ impl Backend {
         };
         online.workspace.store.forget_main_server().await?;
         // Sonst arbeiteten gleich zwei im selben Ordner.
-        online.offline_files.stop().await;
+        online.stop_loading().await;
         // Was gerade geteilt wird, hat mit dem Abgleich nichts zu tun.
         let sharing = Some(Arc::clone(&online.sharing));
         *online = self
@@ -792,10 +804,10 @@ impl Current {
         }
     }
 
-    /// Danach schreibt niemand mehr in den Ordner mit den behaltenen Dateien.
-    async fn stop_offline_files(&mut self) {
+    /// Danach schreibt niemand mehr in die Ordner mit den Dateien.
+    async fn stop_loading(&mut self) {
         if let Some(online) = &mut self.online {
-            online.offline_files.stop().await;
+            online.stop_loading().await;
         }
     }
 
@@ -967,12 +979,24 @@ impl Shared {
             status: sync.status(),
         };
         let offline_files = OfflineFiles::start(&self.folder, offline_files).await?;
+        let lan_stock = LanStock::start(
+            &self.folder,
+            lan_stock::Setup {
+                store: workspace.store.clone(),
+                account: author,
+                http: self.http.clone(),
+                session: login.session.clone(),
+                status: sync.status(),
+                disk_reserve: self.disk_reserve,
+            },
+        );
         let watching = tokio::spawn(watch_sync(
             Arc::downgrade(self),
             workspace.clone(),
             sync.status(),
             self.http.clone(),
             login.session.clone(),
+            lan_stock.check(),
         ));
         Ok(Online {
             workspace,
@@ -980,6 +1004,7 @@ impl Shared {
             sharing,
             temp_server,
             offline_files,
+            lan_stock,
             watching,
         })
     }
@@ -1051,6 +1076,12 @@ fn with_scheme(text: &str) -> String {
     } else {
         format!("https://{text}")
     }
+}
+
+/// Löscht, was die App für andere Konten als `signed_in` auf dieses Gerät geladen hat.
+async fn delete_files_except(folder: &Path, signed_in: Option<Id>) {
+    offline_files::delete_copies_except(folder, signed_in).await;
+    lan_stock::delete_stock_except(folder, signed_in).await;
 }
 
 #[cfg(test)]

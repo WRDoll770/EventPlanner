@@ -3,6 +3,7 @@
 use std::{fs, io, path::Path};
 
 use ep_core::{FileContent, ObjectRef};
+use reqwest::Response;
 use tokio::{
     fs::File,
     io::{AsyncSeekExt, AsyncWriteExt, BufWriter, SeekFrom},
@@ -94,16 +95,40 @@ async fn load_part(
     content: FileContent,
     part: &Path,
 ) -> Result<(), Problem> {
+    let rest = async |start| {
+        let rest = shared.rest_of(file, content, start).await?;
+        rest.ok_or(Problem::OtherVersion)
+    };
+    let show = |loaded| shared.show_loaded(file, loaded);
+    fill(part, content.size, rest, show).await?;
+    let part = part.to_owned();
+    let checking = spawn_blocking(move || is_intact(&part, content));
+    if checking.await.map_err(io::Error::other)?? {
+        Ok(())
+    } else {
+        Err(Problem::Damaged)
+    }
+}
+
+/// Lädt nach `part`, was dort bis `size` noch fehlt. `rest` liefert den Inhalt ab der
+/// genannten Stelle und wo er wirklich beginnt, `show` erfährt, wie viel da ist.
+///
+/// Ob der Inhalt stimmt, prüft das nicht, nur seine Länge.
+pub async fn fill(
+    part: &Path,
+    size: u64,
+    rest: impl AsyncFnOnce(u64) -> Result<(u64, Response), Problem>,
+    show: impl Fn(u64),
+) -> Result<(), Problem> {
     let mut target = File::from_std(open_part(part)?);
     let mut position = target.metadata().await?.len();
-    if position > content.size {
+    if position > size {
         target.set_len(0).await?;
         position = 0;
     }
-    shared.show_loaded(file, position);
-    if position < content.size {
-        let rest = shared.rest_of(file, content, position).await?;
-        let (start, mut response) = rest.ok_or(Problem::OtherVersion)?;
+    show(position);
+    if position < size {
+        let (start, mut response) = rest(position).await?;
         if start != position {
             target.set_len(start).await?;
             position = start;
@@ -114,13 +139,13 @@ async fn load_part(
             match response.chunk().await {
                 Ok(Some(bytes)) => {
                     position += bytes.len() as u64;
-                    if position > content.size {
+                    if position > size {
                         break Err(Problem::Damaged);
                     }
                     writer.write_all(&bytes).await?;
-                    shared.show_loaded(file, position);
+                    show(position);
                 }
-                Ok(None) if position == content.size => break Ok(()),
+                Ok(None) if position == size => break Ok(()),
                 // Zu früh zu Ende heißt immer: abgebrochen.
                 Ok(None) | Err(_) => break Err(Problem::Unreachable),
             }
@@ -129,14 +154,7 @@ async fn load_part(
         result?;
     }
     target.sync_all().await?;
-    drop(target);
-    let part = part.to_owned();
-    let checking = spawn_blocking(move || is_intact(&part, content));
-    if checking.await.map_err(io::Error::other)?? {
-        Ok(())
-    } else {
-        Err(Problem::Damaged)
-    }
+    Ok(())
 }
 
 /// Liest die Datei noch einmal ganz von der Festplatte.

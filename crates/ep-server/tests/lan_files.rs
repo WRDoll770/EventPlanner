@@ -8,7 +8,7 @@ use ep_core::{FileContent, FileName, FileNode, Id, LanAccess, Permission, Projec
 use ep_store::ContentHash;
 use ep_sync::{
     ContentKey, DeviceProof, FileListRequest, KnownFileList, PassRequest, ProjectFileList,
-    PublicKey, Revision, SecretKey, SignedLanAccess, Stock, StockRequest,
+    PublicKey, Revision, SecretKey, SignedLanAccess, Stock, StockReport, StockRequest,
     client::device_key,
     lan_cipher::{FileCipher, PIECE, sealed_size},
 };
@@ -157,7 +157,11 @@ impl Setup {
         } else {
             &self.alex
         };
-        let request = json!(StockRequest { proof, known });
+        let request = json!(StockRequest {
+            proof,
+            known,
+            report: None
+        });
         let path = "/api/lan-files/contents";
         self.send("POST", path, cookie, request).await
     }
@@ -374,6 +378,47 @@ async fn stock_follows_files_and_chosen_projects() {
     assert_eq!(other.contents.len(), 1);
     let gone = second.contents[0].id();
     assert_eq!(setup.load(PC, &setup.kim, gone, "").await.0, 404);
+}
+
+#[tokio::test]
+async fn admin_sees_what_the_pc_holds() {
+    let setup = Setup::new(READ).await;
+    let overview = async || {
+        let answer = setup.send("GET", "/api/temp-server", &setup.kim, Value::Null);
+        answer.await.body
+    };
+    let sizes = overview().await["file_sizes"].clone();
+    let gala = setup.plan.len() + 4 + 5;
+    let expected = json!({ GALA.to_string(): gala, OTHER.to_string(): 10 });
+    assert_eq!(sizes, expected);
+
+    setup.choose(&[GALA]).await;
+    assert_eq!(overview().await["chosen"]["files"], Value::Null);
+    let report = StockReport {
+        files: 3,
+        size: 57,
+        missing_files: 1,
+        missing_size: 200_000,
+        is_disk_full: true,
+    };
+    let send = async |number, account, cookie| {
+        let proof = setup.proof(number, account);
+        let request = json!(StockRequest {
+            proof,
+            known: None,
+            report: Some(report)
+        });
+        let path = "/api/lan-files/contents";
+        setup.send("POST", path, cookie, request).await.status
+    };
+    // Sonst könnte jemand dem Admin etwas vormachen.
+    assert_eq!(send(2, ALEX, &setup.alex).await, 403);
+    assert_eq!(overview().await["chosen"]["files"], Value::Null);
+    assert_eq!(send(PC, KIM, &setup.kim).await, 200);
+    let mut shown = overview().await["chosen"]["files"].clone();
+    let time = shown.as_object_mut().unwrap().remove("reported_at");
+    assert!(time.unwrap().as_u64().unwrap() > 0);
+    assert_eq!(shown, json!(report));
 }
 
 #[tokio::test]
