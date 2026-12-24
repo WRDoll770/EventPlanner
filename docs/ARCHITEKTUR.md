@@ -247,7 +247,7 @@ Entschieden am 22.12.2026:
 - Die Website benachrichtigt, solange sie irgendwo offen ist, und nur über HTTPS oder auf dem eigenen Rechner. Bei geschlossener Website geht es nur über den Push-Dienst des Browsers. Das schaltet jede Person je Browser selbst ein, auf iPhone und iPad mit demselben Knopf wie die Benachrichtigungen selbst. Ein Admin kann es für den Server abschalten. Der Dienst bekommt eine Anfrage ohne Inhalt, siehe [server.md](server.md#benachrichtigungen-bei-geschlossener-website).
 - Die Desktop-App benachrichtigt über das Betriebssystem, solange sie geöffnet ist. Dafür braucht sie kein Internet.
 - Bilder, Sprachnachrichten und andere Dateien liegen in der Dateiablage des Servers, im Verlauf stehen nur Name, Größe und Prüfsumme. Ansehen und anhören darf sie, wer die Nachricht lesen darf. Speichern darf sie nur, wer auch „Dateien herunterladen“ hat. Wird sie gelöscht, räumt der Server die Dateien weg.
-- Eine Nachricht mit Dateien kommt erst in den Verlauf, wenn die Dateien beim Server sind. Bis dahin liegt sie auf dem Gerät und zeigt, wie weit sie ist. Das übersteht auch ein Neuladen. Nach einem Abbruch geht es an derselben Stelle weiter.
+- Eine Nachricht mit Dateien kommt erst in den Verlauf, wenn die Dateien beim Server sind. Am temporären Server nimmt sie die Desktop-App, siehe [TEMPORAERER-SERVER.md](TEMPORAERER-SERVER.md#dateien-und-sprachnachrichten-im-chat). Bis dahin liegt sie auf dem Gerät und zeigt, wie weit sie ist. Das übersteht auch ein Neuladen. Nach einem Abbruch geht es an derselben Stelle weiter.
 - Dateien anderer lassen sich nur mit Verbindung zum Server ansehen und herunterladen, das Gerät behält sie nicht.
 - Von selbst zeigt die Oberfläche nur Bilder in Formaten, die nichts ausführen können, und höchstens 15 MB große. Videos und Tonaufnahmen spielt sie in Teilen ab, egal wie groß sie sind. PDF und Texte öffnet der Knopf „Ansehen“ im selben Fenster wie bei Dateien im Projekt. Alles andere, auch SVG und HTML, lässt sich nur herunterladen.
 - Sprachnachrichten sind höchstens 10 Minuten lang. Das Mikrofon erlauben Browser nur über HTTPS oder auf dem eigenen Rechner.
@@ -320,7 +320,7 @@ Nicht jedes Projekt nutzt beide Planer. Fehlende Leistung und fehlende Stromkrei
 
 ## Getroffene Entscheidungen
 
-- **E1 (21.12.2026, genauer gefasst am 24.12.2026):** Am temporären Server können die Apps alles, nur Entscheidungen zu Konflikten bleiben beim Hauptserver. Gebaut sind bisher die Projektdaten, Dateien im Projekt, der Projekt-Chat ohne Dateien, Material, Wiki und Direktnachrichten ohne Dateien, verschlüsselt, damit der PC sie nicht lesen kann. Es folgen Dateien im Projekt-Chat (#482). Der Browser arbeitet dort nur bei bestehender Verbindung und speichert nichts offline.
+- **E1 (21.12.2026, genauer gefasst am 24.12.2026):** Am temporären Server können die Apps alles, nur Entscheidungen zu Konflikten bleiben beim Hauptserver. Gebaut sind bisher die Projektdaten, Dateien im Projekt, der Projekt-Chat mit seinen Dateien, Material, Wiki und Direktnachrichten ohne Dateien, verschlüsselt, damit der PC sie nicht lesen kann. Der Browser arbeitet dort nur bei bestehender Verbindung und speichert nichts offline.
 - **E2 (21.12.2026):** Der festgelegte PC übernimmt nach 30 Sekunden ohne Hauptserver von selbst.
 - **E3 (21.12.2026):** Ein Gerät bleibt ohne Hauptserver 14 Tage angemeldet.
 - **E4 (21.12.2026):** Widersprechen sich zwei Admins, werden alle Berechtigten gefragt. Die erste Entscheidung, die den Hauptserver erreicht, gilt.

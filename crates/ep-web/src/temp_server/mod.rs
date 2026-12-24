@@ -139,6 +139,8 @@ mod tests {
             direct_messages: Vec::new(),
             files: Vec::new(),
             new_files: Vec::new(),
+            chat_files: Vec::new(),
+            is_pc_full: false,
         }
     }
 

@@ -21,8 +21,8 @@ use std::{
 };
 
 use ep_core::{
-    Action, DevicePass, FileContent, FileNode, Id, LanAccess, LanFileChanges, LanViewer, NodeKind,
-    ObjectRef, Permission, WallTime, is_file_change,
+    Action, Attachment, ChatMessage, DevicePass, FileContent, FileNode, Id, LanAccess,
+    LanFileChanges, LanPlace, LanViewer, NodeKind, ObjectRef, Permission, WallTime, is_file_change,
 };
 use ep_discovery::{PcStream, join_for_files};
 use ep_json::ServerRequest;
@@ -41,7 +41,7 @@ use tokio::{
 
 use crate::{
     AppError,
-    new_files::{NewFiles, PcContents},
+    new_files::{NewFiles, PcContents, find_attachment},
     offline_files::private_folder,
     pass::device_proof,
     saved::write_private,
@@ -71,6 +71,8 @@ pub struct LanFiles {
     has_collected: AtomicBool,
     /// Neue Inhalte, die der PC schon ganz hat.
     given: watch::Sender<BTreeSet<FileContent>>,
+    /// Nimmt der PC gerade nichts Neues, weil seine Festplatte zu voll ist?
+    is_pc_full: watch::Sender<bool>,
     source: watch::Sender<Option<Source>>,
     main_server: watch::Receiver<Status>,
     /// Die letzte Verbindung zum PC. Ein Player fragt oft nacheinander.
@@ -93,6 +95,8 @@ pub struct PcDoor {
     pub servers: Vec<PublicKey>,
     /// Kennt er neue und geänderte Dateien?
     pub takes_changes: bool,
+    /// Kennt er Dateien im Chat der Projekte?
+    pub takes_attachments: bool,
 }
 
 impl Source {
@@ -102,21 +106,33 @@ impl Source {
             Self::Pc(door) => door.takes_changes,
         }
     }
+
+    fn takes_attachments(&self) -> bool {
+        match self {
+            Self::Here(_) => true,
+            Self::Pc(door) => door.takes_attachments,
+        }
+    }
 }
 
 /// Eine Datei, die gerade vom temporären Server kommen kann.
 pub struct LanFile {
     pub name: String,
-    list: Arc<NewFileList>,
     kind: Kind,
 }
 
 enum Kind {
     /// Sie stammt vom Hauptserver und liegt verschlüsselt auf dem PC.
-    Stocked(ContentKey),
+    Stocked {
+        list: Arc<NewFileList>,
+        key: ContentKey,
+    },
     /// Sie kam seit dem Ausfall dazu.
     New {
-        file: ObjectRef,
+        /// Fehlt bei einer Nachricht im Chat.
+        list: Option<Arc<NewFileList>>,
+        /// Die Datei oder Nachricht.
+        object: ObjectRef,
         content: FileContent,
         show_only: bool,
     },
@@ -125,7 +141,7 @@ enum Kind {
 impl LanFile {
     pub const fn content(&self) -> FileContent {
         match &self.kind {
-            Kind::Stocked(key) => key.content,
+            Kind::Stocked { key, .. } => key.content,
             Kind::New { content, .. } => *content,
         }
     }
@@ -133,7 +149,7 @@ impl LanFile {
     /// Fehlt der Person „Dateien herunterladen“, darf die App sie nur zeigen.
     pub const fn check_download(&self) -> Result<(), AppError> {
         let show_only = match &self.kind {
-            Kind::Stocked(key) => key.show_only,
+            Kind::Stocked { key, .. } => key.show_only,
             Kind::New { show_only, .. } => *show_only,
         };
         if show_only {
@@ -146,10 +162,19 @@ impl LanFile {
 impl LanFile {
     async fn ask(&self, stream: &mut PcStream, range: &Range<u64>) -> Result<(), LoadError> {
         match &self.kind {
-            Kind::Stocked(key) => lan_transfer::ask(stream, &self.list, key, range).await,
-            Kind::New { file, content, .. } => {
-                lan_transfer::ask_new(stream, &self.list, *file, *content, range).await
-            }
+            Kind::Stocked { list, key } => lan_transfer::ask(stream, list, key, range).await,
+            Kind::New {
+                list: Some(list),
+                object,
+                content,
+                ..
+            } => lan_transfer::ask_new(stream, list, *object, *content, range).await,
+            Kind::New {
+                list: None,
+                object,
+                content,
+                ..
+            } => lan_transfer::ask_attachment(stream, object.object, *content, range).await,
         }
     }
 }
@@ -184,6 +209,7 @@ impl LanFiles {
             pass: Mutex::default(),
             new,
             given: watch::Sender::default(),
+            is_pc_full: watch::Sender::default(),
             folder,
             has_collected: AtomicBool::new(false),
             source: watch::Sender::new(None),
@@ -304,12 +330,24 @@ impl LanFiles {
         self.unused().take();
         // Ein anderer PC hat noch nichts davon.
         self.given.send_replace(BTreeSet::new());
+        self.is_pc_full.send_replace(false);
         self.source.send_replace(source);
     }
 
     /// Meldet, wenn der temporäre Server kommt oder geht.
     pub fn source_changes(&self) -> watch::Receiver<Option<Source>> {
         self.source.subscribe()
+    }
+
+    /// Wartet Neues nur, weil auf der Festplatte des PCs kein Platz mehr ist?
+    pub fn is_pc_full(&self) -> watch::Receiver<bool> {
+        self.is_pc_full.subscribe()
+    }
+
+    /// Gehen gerade auch Dateien im Chat der Projekte über den temporären Server?
+    pub fn takes_attachments(&self) -> bool {
+        let source = self.source.borrow();
+        source.as_ref().is_some_and(Source::takes_attachments)
     }
 
     pub fn is_available(&self) -> bool {
@@ -404,21 +442,42 @@ impl LanFiles {
         let mut saved = self.store.saved();
         loop {
             saved.borrow_and_update();
-            let mut has_problem = false;
+            let (mut has_problem, mut is_full) = (false, false);
             let own = self.new.own_contents(projects).await;
-            for (project, content) in own.unwrap_or_default() {
+            has_problem |= own.is_err();
+            let mut own = own.unwrap_or_default();
+            own.retain(|(place, _)| door.takes_attachments || !matches!(place, LanPlace::Chat(_)));
+            if !has_problem {
+                // Ist eine Nachricht gelöscht, wirft der PC ihre Dateien weg. Dieselbe Datei an
+                // einer neuen Nachricht braucht er dann noch einmal.
+                let named: BTreeSet<_> = own.iter().map(|(_, content)| *content).collect();
+                self.given.send_if_modified(|given| {
+                    let before = given.len();
+                    given.retain(|content| named.contains(content));
+                    given.len() != before
+                });
+            }
+            for (place, content) in own {
                 if self.given.borrow().contains(&content) {
                     continue;
                 }
-                match self.give(door, project, content).await {
+                match self.give(door, place, content).await {
                     Ok(true) => self.given.send_modify(|given| {
                         given.insert(content);
                     }),
                     // Es gibt ihn hier nicht mehr. Der Hauptserver hat ihn schon.
                     Ok(false) => {}
-                    Err(_) => has_problem = true,
+                    Err(error) => {
+                        has_problem = true;
+                        is_full |= matches!(error, AppError::Lan(LoadError::NoSpace));
+                    }
                 }
             }
+            self.is_pc_full.send_if_modified(|known| {
+                let is_new = *known != is_full;
+                *known = is_full;
+                is_new
+            });
             tokio::select! {
                 () = sleep(GIVE_AGAIN), if has_problem => {}
                 changed = saved.changed() => if changed.is_err() {
@@ -431,7 +490,7 @@ impl LanFiles {
     async fn give(
         &self,
         door: &PcDoor,
-        project: Id,
+        place: LanPlace,
         content: FileContent,
     ) -> Result<bool, AppError> {
         let Some(stored) = self.new.find(content).await? else {
@@ -443,7 +502,7 @@ impl LanFiles {
             file.seek(SeekFrom::Start(start)).await?;
             Ok(file)
         };
-        lan_transfer::give(&mut stream, project, content, open).await?;
+        lan_transfer::give(&mut stream, place, content, open).await?;
         Ok(true)
     }
 
@@ -465,20 +524,48 @@ impl LanFiles {
         let key = list.keys.iter().find(|key| key.content == content).cloned();
         let takes_changes = self.source.borrow().as_ref().map(Source::takes_changes);
         let kind = match key {
-            Some(key) => Kind::Stocked(key),
+            Some(key) => Kind::Stocked { list, key },
             // Dann kam er vielleicht seit dem Ausfall dazu. Das weiß nur der PC.
-            None if takes_changes == Some(true) => {
-                let pass = self.pass();
-                let may_save = pass.as_ref().map(|pass| pass.downloads_files(file.project));
-                Kind::New {
-                    file,
-                    content,
-                    show_only: may_save != Some(true),
-                }
-            }
+            None if takes_changes == Some(true) => Kind::New {
+                list: Some(list),
+                object: file,
+                content,
+                show_only: !self.may_download(file.project),
+            },
             None => return Some(Err(LoadError::NotAllowed.into())),
         };
-        Some(Ok(LanFile { name, list, kind }))
+        Some(Ok(LanFile { name, kind }))
+    }
+
+    /// Die Datei mit dieser Nummer an einer Nachricht, wenn sie vom temporären Server kommen
+    /// kann. Er hat nur, was seit dem Ausfall dazukam.
+    pub async fn find_attachment(
+        &self,
+        message: Id,
+        number: usize,
+    ) -> Result<Option<LanFile>, AppError> {
+        if !self.takes_attachments() {
+            return Ok(None);
+        }
+        let found = find_attachment(&self.store, message, number).await?;
+        let Some((Some(project), Attachment { name, content, .. })) = found else {
+            return Ok(None);
+        };
+        Ok(Some(LanFile {
+            name: name.as_str().to_owned(),
+            kind: Kind::New {
+                list: None,
+                object: ChatMessage::object(message),
+                content,
+                show_only: !self.may_download(project),
+            },
+        }))
+    }
+
+    fn may_download(&self, project: Id) -> bool {
+        let pass = self.pass();
+        pass.as_ref()
+            .is_some_and(|pass| pass.downloads_files(project))
     }
 
     fn list(&self, project: Id) -> Option<Arc<NewFileList>> {
@@ -498,16 +585,21 @@ impl LanFiles {
     ) -> Result<Reading<'a>, AppError> {
         let source = self.source.borrow().clone();
         let pieces = match (source.ok_or(LoadError::NotHere)?, &file.kind) {
-            (Source::Here(contents), Kind::Stocked(key)) => {
+            (Source::Here(contents), Kind::Stocked { key, .. }) => {
                 let start = lan_transfer::sealed_start(key, &range)?;
                 let sealed = contents.open(key.id).await;
                 let (mut sealed, _) = sealed.ok_or(LoadError::NotHere)?;
                 sealed.seek(SeekFrom::Start(start)).await?;
                 Incoming::Here(Pieces::new(sealed, key, range)?)
             }
-            (Source::Here(contents), Kind::New { file, content, .. }) => {
+            (
+                Source::Here(contents),
+                Kind::New {
+                    object, content, ..
+                },
+            ) => {
                 let pass = self.pass().clone().ok_or(LoadError::NotAllowed)?;
-                let found = contents.open_new(&pass, *file, *content).await;
+                let found = contents.open_new(&pass, *object, *content).await;
                 let mut found = found.map_err(|reason| match reason {
                     NoNewContent::NotAllowed => LoadError::NotAllowed,
                     NoNewContent::NotHere => LoadError::NotHere,
@@ -515,7 +607,7 @@ impl LanFiles {
                 found.seek(SeekFrom::Start(range.start)).await?;
                 Incoming::NewHere(Plain::new(found, &range))
             }
-            (Source::Pc(door), Kind::Stocked(key)) => {
+            (Source::Pc(door), Kind::Stocked { key, .. }) => {
                 let stream = self.ask(&door, file, &range).await?;
                 Incoming::Pc(Pieces::new(stream, key, range)?)
             }
@@ -575,7 +667,7 @@ impl LanFiles {
 
     /// Damit der PC den Inhalt neu holt, sobald der Hauptserver wieder da ist.
     async fn report_damage(&self, file: &LanFile) -> Result<(), AppError> {
-        let Kind::Stocked(key) = &file.kind else {
+        let Kind::Stocked { list, key } = &file.kind else {
             // Einen neuen hat nur das Gerät des Verfassers noch einmal.
             return Ok(());
         };
@@ -584,7 +676,7 @@ impl LanFiles {
             Source::Here(contents) => contents.suspect(key.id),
             Source::Pc(door) => {
                 let mut stream = self.join(&door).await?;
-                lan_transfer::report_damage(&mut stream, &file.list, key).await?;
+                lan_transfer::report_damage(&mut stream, list, key).await?;
             }
         }
         Ok(())
@@ -775,6 +867,7 @@ mod tests {
                 },
                 servers: Vec::new(),
                 takes_changes: true,
+                takes_attachments: true,
             }))));
             assert!(files.projects().is_empty());
         }

@@ -149,6 +149,21 @@ impl Session {
             && !self.can_send(size)
     }
 
+    /// Hat der temporäre Server Dateien, die seit dem Ausfall in den Chat dieses Projekts
+    /// kamen? Bei Direktnachrichten fehlt `project`, die gehen nicht über ihn.
+    pub fn loads_chat_from_pc(&self, project: Option<Id>) -> bool {
+        project.is_some_and(|project| {
+            self.temp_server
+                .with(|temp_server| temp_server.chat_files.contains(&project.to_string()))
+        })
+    }
+
+    /// Geht eine Datei dieser Größe an einer Nachricht gerade über den temporären Server,
+    /// weil der Hauptserver sie nicht annimmt?
+    pub fn sends_chat_to_pc(&self, project: Option<Id>, size: u64) -> bool {
+        self.loads_chat_from_pc(project) && !self.can_send(size)
+    }
+
     /// Wie [`Self::can_upload`], für eine Datei dieser Größe.
     pub fn can_send(&self, size: u64) -> bool {
         self.can_load(size) && !self.is_provisional.get()

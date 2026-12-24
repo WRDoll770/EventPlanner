@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{DevicePass, FileContent, Id, LanAccess, ObjectRef, WallTime};
+use ep_core::{ChatMessage, DevicePass, FileContent, Id, LanAccess, LanPlace, ObjectRef, WallTime};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt, AsyncWrite, AsyncWriteExt, SeekFrom},
@@ -87,6 +87,45 @@ enum Question {
         hash: Hex<[u8; 32]>,
         size: u64,
     },
+    /// Wie `LoadNew`, für eine Datei an einer Nachricht im Chat eines Projekts. Listen gibt
+    /// es dafür nicht. Erst ab [`crate::join::CHAT_FILES_VERSION`].
+    LoadAttachment {
+        message: IdText,
+        hash: Hex<[u8; 32]>,
+        size: u64,
+        start: u64,
+        end: u64,
+    },
+    /// Wie `Offer`, für den Chat dieses Projekts. Erst ab
+    /// [`crate::join::CHAT_FILES_VERSION`].
+    OfferAttachment {
+        project: IdText,
+        hash: Hex<[u8; 32]>,
+        size: u64,
+    },
+}
+
+impl Question {
+    /// Wohin ein neuer Inhalt soll, wenn das Gerät einen anbietet.
+    const fn offer(&self) -> Option<(LanPlace, FileContent)> {
+        match self {
+            Self::Offer {
+                project,
+                hash,
+                size,
+            } => Some((LanPlace::Files(project.0), content(hash, *size))),
+            Self::OfferAttachment {
+                project,
+                hash,
+                size,
+            } => Some((LanPlace::Chat(project.0), content(hash, *size))),
+            _ => None,
+        }
+    }
+}
+
+const fn content(hash: &Hex<[u8; 32]>, size: u64) -> FileContent {
+    FileContent { hash: hash.0, size }
 }
 
 /// Was der PC auf alles außer [`Question::List`] antwortet.
@@ -125,8 +164,9 @@ pub trait Contents {
     /// Gerät kann sich irren.
     fn suspect(&self, id: Id);
 
-    /// Öffnet einen neuen Inhalt von `file` für das Gerät mit diesem Ausweis. Seine Liste
-    /// kennt der PC schon.
+    /// Öffnet einen neuen Inhalt von `file` für das Gerät mit diesem Ausweis. `file` ist
+    /// eine Datei oder eine Nachricht im Chat. Bei einer Datei kennt der PC die Liste des
+    /// Geräts schon.
     fn open_new(
         &self,
         pass: &DevicePass,
@@ -222,15 +262,8 @@ impl Shelf {
             if !parts.is_empty() {
                 self.learn(&std::mem::take(&mut parts), pass.device);
             }
-            if let Question::Offer {
-                project,
-                hash,
-                size,
-            } = question
-            {
-                let content = FileContent { hash: hash.0, size };
-                let is_wanted = self.projects.contains(&project.0) && pass.writes_files(project.0);
-                let reply = if is_wanted {
+            if let Some((place, content)) = question.offer() {
+                let reply = if self.takes(pass, place) {
                     receive_new(&mut stream, contents, content).await?
                 } else {
                     Reply::NotAllowed
@@ -249,6 +282,14 @@ impl Shelf {
         }
     }
 
+    fn takes(&self, pass: &DevicePass, place: LanPlace) -> bool {
+        let is_shared = match place {
+            LanPlace::Files(project) | LanPlace::Chat(project) => self.projects.contains(&project),
+            LanPlace::Project(_) | LanPlace::Material | LanPlace::Wiki => false,
+        };
+        is_shared && pass.brings_contents(place)
+    }
+
     /// Liefert die Datei und welche Bytes davon das Gerät will, sonst die Antwort.
     async fn answer<C: Contents>(
         &self,
@@ -265,6 +306,16 @@ impl Shelf {
             is_allowed.then_some(()).ok_or(Reply::NotAllowed)
         };
         let fits = |place: &Range<u64>, length| place.start <= place.end && place.end <= length;
+        let open_new = async |file, content: FileContent, place: Range<u64>| {
+            if !fits(&place, content.size) {
+                return Err(Reply::NotHere);
+            }
+            match contents.open_new(pass, file, content).await {
+                Ok(file) => Ok((file, place)),
+                Err(NoNewContent::NotAllowed) => Err(Reply::NotAllowed),
+                Err(NoNewContent::NotHere) => Err(Reply::NotHere),
+            }
+        };
         match question {
             Question::Load {
                 project,
@@ -299,23 +350,26 @@ impl Shelf {
                 end,
             } => {
                 access(project, issued_at)?;
-                let place = start..end;
-                if !fits(&place, size) {
-                    return Err(Reply::NotHere);
-                }
                 let object = ObjectRef {
                     project: project.0,
                     object: file.0,
                 };
-                let content = FileContent { hash: hash.0, size };
-                match contents.open_new(pass, object, content).await {
-                    Ok(file) => Ok((file, place)),
-                    Err(NoNewContent::NotAllowed) => Err(Reply::NotAllowed),
-                    Err(NoNewContent::NotHere) => Err(Reply::NotHere),
-                }
+                open_new(object, content(&hash, size), start..end).await
             }
-            // Beides ist oben schon erledigt.
-            Question::List { .. } | Question::Offer { .. } => Err(Reply::Unknown),
+            Question::LoadAttachment {
+                message,
+                hash,
+                size,
+                start,
+                end,
+            } => {
+                let message = ChatMessage::object(message.0);
+                open_new(message, content(&hash, size), start..end).await
+            }
+            // Das ist oben schon erledigt.
+            Question::List { .. } | Question::Offer { .. } | Question::OfferAttachment { .. } => {
+                Err(Reply::Unknown)
+            }
         }
     }
 
@@ -500,7 +554,7 @@ pub async fn ask(
         start: cipher.sealed(*pieces.start()).start,
         end: cipher.sealed(*pieces.end()).end,
     };
-    match question(stream, list, &load).await? {
+    match question(stream, Some(list), &load).await? {
         Reply::Found => Ok(()),
         _ => Err(unexpected()),
     }
@@ -524,24 +578,55 @@ pub async fn ask_new(
         start: range.start,
         end: range.end,
     };
-    match question(stream, list, &load).await? {
+    match question(stream, Some(list), &load).await? {
         Reply::Found => Ok(()),
         _ => Err(unexpected()),
     }
 }
 
-/// Bringt dem PC einen neuen Inhalt für dieses Projekt. `open` liefert ihn ab der
-/// genannten Stelle. Danach hat ihn der PC ganz.
+/// Wie [`ask_new`], für eine Datei an der Nachricht `message`.
+pub async fn ask_attachment(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    message: Id,
+    content: FileContent,
+    range: &Range<u64>,
+) -> Result<(), LoadError> {
+    let load = Question::LoadAttachment {
+        message: IdText(message),
+        hash: Hex(content.hash),
+        size: content.size,
+        start: range.start,
+        end: range.end,
+    };
+    match question(stream, None, &load).await? {
+        Reply::Found => Ok(()),
+        _ => Err(unexpected()),
+    }
+}
+
+/// Bringt dem PC einen neuen Inhalt für die Dateien oder den Chat eines Projekts. `open`
+/// liefert ihn ab der genannten Stelle. Danach hat ihn der PC ganz.
 pub async fn give<R: AsyncRead + Unpin>(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
-    project: Id,
+    place: LanPlace,
     content: FileContent,
     open: impl AsyncFnOnce(u64) -> io::Result<R>,
 ) -> Result<(), LoadError> {
-    let offer = Question::Offer {
-        project: IdText(project),
-        hash: Hex(content.hash),
-        size: content.size,
+    let (hash, size) = (Hex(content.hash), content.size);
+    let offer = match place {
+        LanPlace::Files(project) => Question::Offer {
+            project: IdText(project),
+            hash,
+            size,
+        },
+        LanPlace::Chat(project) => Question::OfferAttachment {
+            project: IdText(project),
+            hash,
+            size,
+        },
+        LanPlace::Project(_) | LanPlace::Material | LanPlace::Wiki => {
+            return Err(LoadError::NotAllowed);
+        }
     };
     write(stream, &offer).await?;
     let mut reply = read_reply(stream).await?;
@@ -572,7 +657,7 @@ pub async fn report_damage(
         issued_at: list.known.issued_at(),
         content: IdText(key.id),
     };
-    match question(stream, list, &damaged).await? {
+    match question(stream, Some(list), &damaged).await? {
         Reply::Noted => Ok(()),
         _ => Err(unexpected()),
     }
@@ -581,23 +666,23 @@ pub async fn report_damage(
 /// Liefert nur [`Reply::Found`] oder [`Reply::Noted`].
 async fn question(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
-    list: &NewFileList,
+    list: Option<&NewFileList>,
     question: &Question,
 ) -> Result<Reply, LoadError> {
     let mut has_shown = false;
     loop {
         write(stream, question).await?;
-        match read_reply(stream).await? {
-            reply @ (Reply::Found | Reply::Noted) => return Ok(reply),
-            Reply::ListMissing if !has_shown => {
+        match (read_reply(stream).await?, list) {
+            (reply @ (Reply::Found | Reply::Noted), _) => return Ok(reply),
+            (Reply::ListMissing, Some(list)) if !has_shown => {
                 has_shown = true;
                 for part in &list.access {
                     write(stream, &Question::List { part: part.clone() }).await?;
                 }
             }
-            Reply::ListMissing | Reply::NotAllowed => return Err(LoadError::NotAllowed),
-            Reply::NotHere => return Err(LoadError::NotHere),
-            Reply::Missing { .. } | Reply::NoSpace | Reply::Unknown => {
+            (Reply::ListMissing | Reply::NotAllowed, _) => return Err(LoadError::NotAllowed),
+            (Reply::NotHere, _) => return Err(LoadError::NotHere),
+            (Reply::Missing { .. } | Reply::NoSpace | Reply::Unknown, _) => {
                 return Err(unexpected());
             }
         }
@@ -779,9 +864,13 @@ mod tests {
             account: Id::from_u128(7),
             name: AccountName::new("Alex").unwrap(),
             is_admin: false,
-            permissions: [Permission::ReadFiles, Permission::WriteFiles]
-                .into_iter()
-                .collect(),
+            permissions: [
+                Permission::ReadFiles,
+                Permission::WriteFiles,
+                Permission::WriteChat,
+            ]
+            .into_iter()
+            .collect(),
             in_projects: BTreeMap::new(),
             issued_at: WallTime::from_unix_millis(NOW),
             valid_until: WallTime::from_unix_millis(u64::MAX),
@@ -964,7 +1053,7 @@ mod tests {
     async fn give_and_load(
         pass: &DevicePass,
         contents: &OnlyPlan,
-        project: Id,
+        place: LanPlace,
         content: FileContent,
         bytes: &[u8],
         file: Id,
@@ -975,18 +1064,22 @@ mod tests {
         let serving = shelf.serve(pc, pass, contents);
         let using = async {
             let rest = async |start: u64| Ok(Cursor::new(bytes[start as usize..].to_vec()));
-            give(&mut guest, project, content, rest).await?;
+            give(&mut guest, place, content, rest).await?;
             // Beim zweiten Mal braucht der PC nichts mehr.
             let nothing = async |_| -> io::Result<Cursor<Vec<u8>>> { panic!("schon da") };
-            give(&mut guest, project, content, nothing).await?;
-            let file = ObjectRef {
-                project,
-                object: file,
-            };
+            give(&mut guest, place, content, nothing).await?;
             let range = content.size / 2..content.size;
             let mut part = vec![0; (range.end - range.start) as usize];
             for _ in 0..2 {
-                ask_new(&mut guest, &list, file, content, &range).await?;
+                if let LanPlace::Files(project) = place {
+                    let file = ObjectRef {
+                        project,
+                        object: file,
+                    };
+                    ask_new(&mut guest, &list, file, content, &range).await?;
+                } else {
+                    ask_attachment(&mut guest, file, content, &range).await?;
+                }
                 guest.read_exact(&mut part).await?;
             }
             Ok(part)
@@ -999,13 +1092,15 @@ mod tests {
 
     #[tokio::test]
     async fn new_contents_reach_the_pc_and_others() {
-        for size in [0, 5, NEW_PART, 2 * NEW_PART + 9] {
+        let places = [LanPlace::Files(GALA), LanPlace::Chat(GALA)];
+        let sizes = [0, 5, NEW_PART, 2 * NEW_PART + 9];
+        for (place, size) in places.into_iter().flat_map(|p| sizes.map(|size| (p, size))) {
             let bytes = file(size);
             let (content, contents) = (content_of(&bytes), OnlyPlan::new(b""));
             // Beim ersten Versuch kam nur ein Teil an.
             let first = bytes[..bytes.len() / 3].to_vec();
             contents.new.lock().unwrap().insert(content.hash, first);
-            let loaded = give_and_load(&pass(2), &contents, GALA, content, &bytes, FOLDER).await;
+            let loaded = give_and_load(&pass(2), &contents, place, content, &bytes, FOLDER).await;
             assert!(loaded.unwrap() == bytes[bytes.len() / 2..], "{size}");
         }
     }
@@ -1014,32 +1109,45 @@ mod tests {
     async fn pc_refuses_what_it_may_not_or_cannot_keep() {
         let bytes = file(9);
         let content = content_of(&bytes);
-        let try_it = async |pass: DevicePass, project, content, file| {
+        let try_it = async |pass: DevicePass, place, content, file| {
             let contents = OnlyPlan::new(b"");
-            give_and_load(&pass, &contents, project, content, &bytes, file).await
+            give_and_load(&pass, &contents, place, content, &bytes, file).await
         };
-        assert!(try_it(pass(2), GALA, content, FOLDER).await.is_ok());
-        let mut reader = pass(2);
-        reader.permissions = [Permission::ReadFiles].into_iter().collect();
-        for (pass, project, file) in [
-            (reader, GALA, FOLDER),
-            (pass(2), Id::from_u128(11), FOLDER),
-            (pass(2), GALA, PLAN),
+        let (files, chat) = (LanPlace::Files(GALA), LanPlace::Chat(GALA));
+        let with = |permission| {
+            let mut pass = pass(2);
+            pass.permissions = [permission].into_iter().collect();
+            pass
+        };
+        assert!(try_it(pass(2), files, content, FOLDER).await.is_ok());
+        // Ob das Gerät die Nachricht lesen darf, prüft erst das Laden.
+        let writer = with(Permission::WriteChat);
+        assert!(try_it(writer, chat, content, FOLDER).await.is_ok());
+        let other = Id::from_u128(11);
+        for (pass, place, file) in [
+            (with(Permission::ReadFiles), files, FOLDER),
+            (pass(2), LanPlace::Files(other), FOLDER),
+            (pass(2), files, PLAN),
+            (with(Permission::ReadChat), chat, FOLDER),
+            (with(Permission::WriteFiles), chat, FOLDER),
+            (pass(2), LanPlace::Chat(other), FOLDER),
+            (pass(2), chat, PLAN),
+            (pass(2), LanPlace::Project(GALA), FOLDER),
         ] {
-            let result = try_it(pass, project, content, file).await;
+            let result = try_it(pass, place, content, file).await;
             assert!(matches!(result, Err(LoadError::NotAllowed)), "{result:?}");
         }
         let wrong = FileContent {
             hash: [1; 32],
             ..content
         };
-        let result = try_it(pass(2), GALA, wrong, FOLDER).await;
+        let result = try_it(pass(2), files, wrong, FOLDER).await;
         assert!(matches!(result, Err(LoadError::Damaged)), "{result:?}");
         let large = FileContent {
             size: ROOM + 1,
             ..content
         };
-        let result = try_it(pass(2), GALA, large, FOLDER).await;
+        let result = try_it(pass(2), files, large, FOLDER).await;
         assert!(matches!(result, Err(LoadError::NoSpace)), "{result:?}");
     }
 
@@ -1090,6 +1198,25 @@ mod tests {
             size: 9,
         };
         let json = format!(r#"{{"type":"offer","project":"{id}","hash":"{zeros}","size":9}}"#);
+        assert_eq!(to_json(&offer), json);
+        let load = Question::LoadAttachment {
+            message: IdText(Id::from_u128(10)),
+            hash: Hex([0; 32]),
+            size: 9,
+            start: 1,
+            end: 9,
+        };
+        let json = format!(
+            r#"{{"type":"load_attachment","message":"{id}","hash":"{zeros}","size":9,"start":1,"end":9}}"#
+        );
+        assert_eq!(to_json(&load), json);
+        let offer = Question::OfferAttachment {
+            project: IdText(Id::from_u128(10)),
+            hash: Hex([0; 32]),
+            size: 9,
+        };
+        let json =
+            format!(r#"{{"type":"offer_attachment","project":"{id}","hash":"{zeros}","size":9}}"#);
         assert_eq!(to_json(&offer), json);
         for (reply, json) in [
             (

@@ -1,12 +1,16 @@
 //! Schickt Nachrichten mit Dateien ab: erst die Dateien, dann die Nachricht.
 //!
+//! Solange nur der temporäre Server da ist, nimmt die Desktop-App die Dateien und bringt sie
+//! ihm und später dem Hauptserver. Die Nachricht bleibt dann auch hier, bis er sie
+//! bestätigt hat. Lehnt er sie ab, ist so noch alles da.
+//!
 //! Ohne Netz oder nach dem Schließen der Seite bleibt alles auf dem Gerät und geht
 //! beim nächsten Mal weiter.
 
 use std::{cell::Cell, collections::BTreeMap, time::Duration};
 
-use ep_core::{Attachment, ChatMessage, Id};
-use ep_web_store::{OutgoingMessage, OutgoingStore, StoreError};
+use ep_core::{Attachment, ChatMessage, ChatTarget, Id};
+use ep_web_store::{OutgoingMessage, OutgoingStore, Snapshot, StoreError};
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures_util::{StreamExt, future::select};
 use leptos::{prelude::*, task::spawn_local};
@@ -15,7 +19,7 @@ use crate::{
     api::ApiError,
     browser::{TabLock, sleep},
     session::Session,
-    state::{AppState, on},
+    state::{AppState, Data, on},
     transfer::{self, TransferError},
 };
 
@@ -28,8 +32,10 @@ const FIRST_PAUSE: Duration = Duration::from_secs(2);
 pub struct Outgoing {
     // Dateien des Browsers sind an diesen Thread gebunden.
     store: StoredValue<Option<OutgoingStore>, LocalStorage>,
-    /// Die älteste zuerst.
+    /// Was noch nicht im Verlauf steht, das Älteste zuerst.
     pub messages: RwSignal<Vec<OutgoingMessage>, LocalStorage>,
+    /// Was schon im Verlauf steht und nur noch auf den Hauptserver wartet.
+    entered: RwSignal<Vec<Id>>,
     /// Welche Nachricht gerade hochlädt und wie viel davon fertig ist, von 0 bis 1.
     pub progress: RwSignal<Option<(Id, f64)>>,
     /// Woran Nachrichten gescheitert sind. Sie warten, bis die Person entscheidet.
@@ -68,6 +74,7 @@ impl Outgoing {
         Self {
             store: StoredValue::new_local(None),
             messages: RwSignal::new_local(Vec::new()),
+            entered: RwSignal::default(),
             progress: RwSignal::new(None),
             problems: RwSignal::default(),
             wake: StoredValue::new(None),
@@ -105,7 +112,13 @@ impl Outgoing {
     }
 
     async fn reload(self) -> Result<(), StoreError> {
-        let messages = self.store()?.all().await?;
+        let all = self.store()?.all().await?;
+        let (entered, messages): (Vec<_>, Vec<_>) =
+            all.into_iter().partition(|message| message.is_entered);
+        let entered: Vec<_> = entered.iter().map(|message| message.id).collect();
+        if entered != *self.entered.read_untracked() {
+            self.entered.set(entered);
+        }
         // Sonst baute die Seite alle 30 Sekunden die Vorschau neu auf.
         let ids = |messages: &[OutgoingMessage]| -> Vec<Id> {
             messages.iter().map(|message| message.id).collect()
@@ -116,6 +129,52 @@ impl Outgoing {
         Ok(())
     }
 
+    /// Steht die Nachricht im Verlauf, und liegen ihre Dateien trotzdem noch auf diesem
+    /// Gerät?
+    pub fn is_entered(self, id: Id) -> bool {
+        self.entered.read().contains(&id)
+    }
+
+    /// Räumt weg, was der Hauptserver bestätigt hat. Was er abgelehnt hat, steht danach mit
+    /// dem Grund wieder unter den ungesendeten.
+    async fn settle(self, state: AppState) -> Result<(), StoreError> {
+        for (id, answer) in untrack(|| self.answers(state)) {
+            let store = self.store()?;
+            match answer {
+                Answer::Confirmed => store.remove(id).await?,
+                Answer::Refused { reason, changes } => {
+                    self.problems.update(|problems| {
+                        problems.insert(id, reason);
+                    });
+                    store.set_entered(id, false).await?;
+                    // Der Grund steht jetzt bei der Nachricht.
+                    state.discard_refused(&changes).await?;
+                    state.alert.set(Some(
+                        "Der Server hat eine Nachricht mit Dateien abgelehnt. Im Chat steht, warum."
+                            .to_owned(),
+                    ));
+                }
+            }
+        }
+        self.reload().await
+    }
+
+    fn answers(self, state: AppState) -> Vec<(Id, Answer)> {
+        let entered = self.entered.read();
+        if entered.is_empty() {
+            return Vec::new();
+        }
+        state.data.with(|data| {
+            let Data::Ready(snapshot) = data else {
+                return Vec::new();
+            };
+            let answers = entered.iter();
+            answers
+                .filter_map(|id| Some((*id, answer(snapshot, *id)?)))
+                .collect()
+        })
+    }
+
     fn wake(self) {
         self.wake.with_value(|wake| {
             if let Some(wake) = wake {
@@ -123,6 +182,37 @@ impl Outgoing {
             }
         });
     }
+}
+
+/// Was der Hauptserver zu einer Nachricht sagt, die schon im Verlauf steht.
+#[derive(Debug, PartialEq, Eq)]
+enum Answer {
+    Confirmed,
+    Refused {
+        reason: String,
+        /// Die abgelehnten Änderungen.
+        changes: Vec<Id>,
+    },
+}
+
+/// `None`, solange er noch nicht geantwortet hat.
+fn answer(snapshot: &Snapshot, id: Id) -> Option<Answer> {
+    let object = ChatMessage::object(id);
+    if snapshot.waiting.contains(&object) {
+        return None;
+    }
+    let refused = snapshot.refused.iter();
+    let own: Vec<_> = refused
+        .filter(|(change, _)| change.object == object)
+        .collect();
+    let creates = |change| ChatMessage::from_change(change).is_some();
+    let Some((_, refusal)) = own.iter().find(|(change, _)| creates(change)) else {
+        return Some(Answer::Confirmed);
+    };
+    Some(Answer::Refused {
+        reason: format!("{refusal}."),
+        changes: own.iter().map(|(change, _)| change.id).collect(),
+    })
 }
 
 /// Beginnt mit dem Senden. Es läuft, solange die Seite offen ist.
@@ -135,7 +225,12 @@ pub fn start(state: AppState, session: Session) {
     outgoing.wake.set_value(Some(wake));
     Effect::new(move |_| {
         // Bei jeder Änderung. Vielleicht geht jetzt auch eine größere Datei.
-        if session.can_send(0) {
+        let has_pc = session
+            .temp_server
+            .with(|temp_server| !temp_server.chat_files.is_empty());
+        // Steht zuerst da, damit jede Antwort des Hauptservers sofort zählt.
+        let has_answer = !outgoing.answers(state).is_empty();
+        if has_answer || session.can_send(0) || has_pc {
             outgoing.wake();
         }
     });
@@ -160,6 +255,8 @@ async fn run(state: AppState, session: Session, account: Id, mut wakes: Unbounde
                 .any(|message| !problems.contains_key(&message.id) && can_go(session, message))
         };
         let mut pause = LOOK_EVERY;
+        // Klappt es nicht, kommt es beim nächsten Mal dran.
+        let _ = outgoing.settle(state).await;
         if outgoing.reload().await.is_ok() && has_work() {
             let _lock = TabLock::acquire(&format!("event-planner-outgoing-{account}")).await;
             if send_all(state, session).await {
@@ -176,9 +273,24 @@ async fn run(state: AppState, session: Session, account: Id, mut wakes: Unbounde
     }
 }
 
-/// Kommen gerade alle Dateien dieser Nachricht zum Server?
+/// Kommen gerade alle Dateien dieser Nachricht zum Hauptserver oder zum temporären Server?
 fn can_go(session: Session, message: &OutgoingMessage) -> bool {
-    untrack(|| session.can_send(largest_file(message)))
+    let largest = largest_file(message);
+    untrack(|| session.can_send(largest)) || is_kept(session, message)
+}
+
+/// Nimmt gerade die App die Dateien dieser Nachricht, damit sie über den temporären Server
+/// gehen?
+fn is_kept(session: Session, message: &OutgoingMessage) -> bool {
+    let project = project_of(message.target);
+    untrack(|| session.sends_chat_to_pc(project, largest_file(message)))
+}
+
+pub const fn project_of(target: ChatTarget) -> Option<Id> {
+    match target {
+        ChatTarget::Project(project) => Some(project),
+        ChatTarget::Person(_) => None,
+    }
 }
 
 pub fn largest_file(message: &OutgoingMessage) -> u64 {
@@ -198,7 +310,7 @@ async fn send_all(state: AppState, session: Session) -> bool {
         if has_problem || !can_go(session, &message) {
             continue;
         }
-        let result = send(state, &message).await;
+        let result = send(state, session, &message).await;
         outgoing.progress.set(None);
         match result {
             Ok(()) => {}
@@ -211,8 +323,9 @@ async fn send_all(state: AppState, session: Session) -> bool {
     true
 }
 
-async fn send(state: AppState, message: &OutgoingMessage) -> Result<(), Problem> {
+async fn send(state: AppState, session: Session, message: &OutgoingMessage) -> Result<(), Problem> {
     let outgoing = state.outgoing;
+    let is_kept = is_kept(session, message);
     let total: f64 = message.files.iter().map(|file| file.data.size()).sum();
     let done = Cell::new(0.0);
     let mut attachments = Vec::new();
@@ -222,7 +335,13 @@ async fn send(state: AppState, message: &OutgoingMessage) -> Result<(), Problem>
             outgoing.progress.set(Some((message.id, share)));
         };
         report(0);
-        let content = transfer::upload(&file.data, report).await?;
+        let content = if is_kept {
+            let content = transfer::content_of(&file.data).await?;
+            transfer::store_here::<Problem>(&file.data, content, report).await?;
+            content
+        } else {
+            transfer::upload(&file.data, report).await?
+        };
         done.set(done.get() + content.size as f64);
         attachments.push(Attachment {
             name: file.name.clone(),
@@ -246,8 +365,42 @@ async fn send(state: AppState, message: &OutgoingMessage) -> Result<(), Problem>
             })
             .await?;
         let Ok(()) = result;
-        store.remove(message.id).await?;
+        if is_kept {
+            store.set_entered(message.id, true).await?;
+        } else {
+            store.remove(message.id).await?;
+        }
     }
     outgoing.reload().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use ep_core::{History, Refusal, WallTime};
+
+    use super::*;
+
+    /// Erst wenn der Hauptserver geantwortet hat, dürfen die Dateien hier weg. Nach einer
+    /// Ablehnung braucht die Person sie noch.
+    #[test]
+    fn a_message_stays_here_until_the_main_server_has_answered() {
+        let (me, id) = (Id::from_u128(1), Id::from_u128(50));
+        let object = ChatMessage::object(id);
+        let action = ChatMessage::create(ChatTarget::Project(Id::from_u128(3)), "Hallo", &[]);
+        let now = WallTime::from_unix_millis(5);
+        let change = History::default()
+            .next_change(Id::from_u128(4), now, me, me, object, action.unwrap())
+            .unwrap();
+        let mut snapshot = Snapshot::default();
+        assert_eq!(answer(&snapshot, id), Some(Answer::Confirmed));
+        snapshot.waiting.insert(object);
+        assert_eq!(answer(&snapshot, id), None);
+        snapshot.waiting.clear();
+        snapshot.refused.push((change, Refusal::ContentMissing));
+        let Some(Answer::Refused { changes, .. }) = answer(&snapshot, id) else {
+            panic!("ist abgelehnt");
+        };
+        assert_eq!(changes, [Id::from_u128(4)]);
+    }
 }

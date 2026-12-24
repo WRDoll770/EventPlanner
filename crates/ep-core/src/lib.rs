@@ -77,7 +77,8 @@ pub use join::{
     BROWSER_REMEMBERED_FOR, JoinError, JoinRegistry, JoinState, SessionToken, is_browser_forgotten,
 };
 pub use lan_file_changes::{
-    LanFileChanges, LanViewer, files_created_elsewhere, files_missing_content,
+    LanFileChanges, LanViewer, contents_to_bring, created_elsewhere, deleted_messages,
+    objects_missing_content,
 };
 pub use lan_files::{LanAccess, VisibleFiles};
 pub use login_throttle::{LoginThrottle, MustWait, Throttle};

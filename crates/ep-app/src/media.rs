@@ -145,17 +145,26 @@ async fn load(
     length: u64,
 ) -> Result<Piece, Failure> {
     let length = length.clamp(1, PIECE);
-    if let MediaFile::Project { file, version } = file
-        && let Some(copy) = backend.copy_here(file, version).await?
-    {
+    let copy = match file {
+        MediaFile::Project { file, version } => backend.copy_here(file, version).await?,
+        MediaFile::Attachment { message, number } => {
+            backend.own_attachment(message, number).await?
+        }
+    };
+    if let Some(copy) = copy {
         return read_copy(copy, start, length).await;
     }
-    if let MediaFile::Project {
-        file,
-        version: None,
-    } = file
-        && let Some((files, file)) = backend.lan_file(file).await?
-    {
+    let at_pc = match file {
+        MediaFile::Project {
+            file,
+            version: None,
+        } => backend.lan_file(file).await?,
+        MediaFile::Project { .. } => None,
+        MediaFile::Attachment { message, number } => {
+            backend.lan_attachment(message, number).await?
+        }
+    };
+    if let Some((files, file)) = at_pc {
         let piece = match read_lan(&files, &file, start, length).await {
             Err(Failure::App(error)) => backend.unless_bridged(Err(error)).await?,
             piece => return piece,
