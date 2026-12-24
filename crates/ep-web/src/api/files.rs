@@ -9,7 +9,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::browser::time_zone;
 
-use super::{ApiError, accept, fetch, fetch_range, field, read_answer, read_json, send};
+use super::{ApiError, accept, ask, fetch, fetch_range, field, read_answer, read_json};
 use crate::servers;
 
 const UPLOAD: &str = "api/files/upload";
@@ -37,7 +37,8 @@ pub enum Progress {
 pub async fn begin_upload(content: FileContent) -> Result<Progress, ApiError> {
     let (hash, size) = parts(content);
     let body = [("hash", hash.into()), ("size", (size as f64).into())];
-    read_progress(&send("POST", UPLOAD, &body).await?)
+    let server = servers::current();
+    next_step(ask(server.as_deref(), "POST", UPLOAD, &body).await?)
 }
 
 /// Schickt den Teil ab dem Byte `offset`.
@@ -68,6 +69,13 @@ pub async fn send_part(
             .await
             .map_err(unreachable)?
     };
+    next_step(answer)
+}
+
+/// Was der Server als Nächstes will. Mit 409 sagt er, dass ein Teil nicht passt oder dass
+/// er mit demselben Inhalt noch beschäftigt ist, etwa weil der Tab, der ihn schickte,
+/// gerade erst zugegangen ist. Beides ist gleich danach vorbei.
+fn next_step(answer: (u16, Option<JsValue>)) -> Result<Progress, ApiError> {
     if answer.0 == CONFLICT {
         return Ok(Progress::AskAgain);
     }

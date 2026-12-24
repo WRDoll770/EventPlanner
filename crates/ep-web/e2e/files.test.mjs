@@ -273,6 +273,24 @@ scenario("Zwei Tabs laden dieselbe Datei nicht doppelt hoch", async (tools) => {
   assert.ok((await download(rest, "Plan.pdf")).equals(plan));
 }, { serve: serveApp });
 
+scenario("Ist der Server mit derselben Datei noch beschäftigt, geht es von selbst weiter", async (tools) => {
+  const page = await start(tools);
+  await allSent(page);
+  // So antwortet der Server, wenn der Tab, der sie hochlud, gerade erst zugegangen ist.
+  let busy = 2;
+  await tools.context.route(/api\/files\/upload$/, async (route) => {
+    if (busy === 0) return route.continue();
+    busy -= 1;
+    await route.fulfill({ status: 409, json: { error: "Diese Datei wird gerade schon übertragen" } });
+  });
+  await pick(page, [file("Plan.txt", "Plan")]);
+  await entry(page, "Plan.txt").waitFor();
+  await allSent(page);
+  assert.equal(busy, 0);
+  assert.equal(await uploads(page).count(), 0);
+  assert.equal((await download(page, "Plan.txt")).toString(), "Plan");
+}, { serve: serveApp });
+
 scenario("Fehlt beim Hochladen inzwischen das Recht, bleibt die Datei mit dem Grund stehen", async (tools) => {
   const page = await start(tools);
   await createAccount(page, "Alex", ["read_projects", "read_files", "write_files", "download_files", "write_direct"]);
