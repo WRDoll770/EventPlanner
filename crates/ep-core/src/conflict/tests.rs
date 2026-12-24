@@ -929,6 +929,28 @@ fn own_decision_that_came_too_late_is_reported() {
     assert_eq!(shown.title(), (id(1), vec![]));
 }
 
+/// Eine Admin wählt „löschen“ und stellt wieder her, bevor sie ihre bestätigte
+/// Entscheidung kennt. Die Löschung bleibt, und es ist offen, was gilt.
+#[test]
+fn nobody_without_the_right_skips_an_ineffective_restore() {
+    for action in [Action::Restore, Action::Delete] {
+        let (mut server, devices) = offline(&[(ADMIN, title("a")), (OTHER_ADMIN, Action::Delete)]);
+        let mut admin = devices[1].clone();
+        let decision = admin.decide_one(&Answer::KeepMine);
+        assert_eq!(server.accept(&decision), Ok(()));
+        admin.write(3, 9, Action::Restore);
+        admin.send(&mut server);
+        assert_eq!(server.deletion().1, [id(3), id(2)]);
+
+        let mut user = Device::new(USER);
+        user.sync(&mut server);
+        user.write(4, 10, action);
+        user.sync(&mut server);
+        let open = server.deletion().1;
+        assert!(open.contains(&id(3)) && open.contains(&id(2)), "{open:?}");
+    }
+}
+
 #[test]
 fn state_lists_all_objects_and_unknown_ones_are_none() {
     let (server, _) = offline(&[(ADMIN, title("a")), (USER, title("b"))]);
