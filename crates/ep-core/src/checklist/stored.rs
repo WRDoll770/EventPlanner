@@ -4,8 +4,8 @@ use std::{collections::BTreeSet, error::Error, fmt};
 
 use super::{OpenPoint, PackingItem, PlannerPoint, ProjectFacts, Task};
 use crate::{
-    Action, ConflictView, Field, History, Id, Inventory, ObjectRef, ObjectState, PackingEntry,
-    Project, UpdateError, Value,
+    Action, ConflictView, Field, History, Id, Inventory, ObjectRef, ObjectState, Project,
+    UpdateError, Value,
 };
 
 // Diese Namen stehen in gespeicherten Änderungen und dürfen sich nicht ändern.
@@ -173,7 +173,7 @@ pub struct ProjectChecklist {
 
 impl ProjectChecklist {
     /// `inventory` und `planner_points` müssen aus demselben Verlauf stammen wie
-    /// `view`. `None`, wenn das Projekt unbekannt oder gelöscht ist.
+    /// `view`, `inventory` darf dazu Verborgenes kennen. `None`, wenn das Projekt unbekannt oder gelöscht ist.
     pub fn read(
         view: &ConflictView<'_>,
         inventory: &Inventory,
@@ -195,11 +195,7 @@ impl ProjectChecklist {
             .iter()
             .filter_map(|item| inventory.material(item.id))
             .collect();
-        let bookings: Vec<_> = inventory
-            .entries
-            .iter()
-            .map(PackingEntry::booking)
-            .collect();
+        let bookings: Vec<_> = inventory.all_bookings().collect();
         let packing_list: Vec<_> = inventory
             .of_project(project)
             .map(|entry| PackingItem {
@@ -295,7 +291,8 @@ fn set(name: &str, value: Value) -> Action {
 mod tests {
     use super::*;
     use crate::{
-        Change, Date, Decisions, ProjectDraft, StockDraft, StockItem, UnitDraft, WallTime,
+        Change, Date, Decisions, HiddenBooking, PackingEntry, ProjectDraft, StockDraft, StockItem,
+        UnitDraft, WallTime,
     };
 
     const PROJECT: Id = Id::from_u128(1);
@@ -440,6 +437,45 @@ mod tests {
         let entry = PackingEntry::find(&fixture.history, entry.object).unwrap();
         fixture.on(entry.object, entry.set_quantity(12));
         assert_eq!(fixture.overbooking(), None);
+    }
+
+    #[test]
+    fn hidden_projects_cause_the_same_points_and_can_be_confirmed() {
+        let mut fixture = Fixture::new();
+        fixture.plan(PROJECT, 4);
+        let need = |period, quantity| HiddenBooking {
+            material: LAMP,
+            period,
+            quantity,
+        };
+        let period = Inventory::from_history(&fixture.history).periods()[&PROJECT];
+        let read = |fixture: &Fixture, bookings: &[HiddenBooking]| {
+            let decisions = Decisions::default();
+            let view = ConflictView::new(&fixture.history, &decisions, &|_| true);
+            let inventory = Inventory::from_history(&fixture.history).with_hidden(bookings);
+            let mut checklist = ProjectChecklist::read(&view, &inventory, &[], PROJECT).unwrap();
+            checklist
+                .open
+                .retain(|one| !matches!(one.point, OpenPoint::PackingIncomplete { .. }));
+            (checklist.open, checklist.confirmed.len())
+        };
+        assert_eq!(read(&fixture, &[need(Some(period), 6)]), (vec![], 0));
+        let (open, _) = read(&fixture, &[need(None, 8)]);
+        assert!(matches!(
+            open[0].point,
+            OpenPoint::AvailabilityUncertain { .. }
+        ));
+
+        let bookings = [need(Some(period), 8)];
+        let (open, _) = read(&fixture, &bookings);
+        let OpenPoint::Overbooked { overbookings, .. } = &open[0].point else {
+            panic!("{open:?}");
+        };
+        assert_eq!(overbookings[0].missing(), 2);
+        fixture.confirm(open[0].confirmation.unwrap(), true);
+        assert_eq!(read(&fixture, &bookings), (vec![], 1));
+        // Braucht das andere Projekt mehr, ist der Punkt wieder offen.
+        assert_eq!(read(&fixture, &[need(Some(period), 9)]).0.len(), 1);
     }
 
     #[test]

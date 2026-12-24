@@ -234,7 +234,7 @@ impl PointRow {
                     .flat_map(|one| one.demand.keys().copied())
                     .filter(|other| *other != project)
                     .collect();
-                let names = project_names(projects, &others);
+                let names = project_names(projects, inventory, &others);
                 (
                     format!("{} ist überbucht", material_title(*material)),
                     if names.is_empty() {
@@ -250,7 +250,7 @@ impl PointRow {
                 material,
                 projects_without_period,
             } => {
-                let names = project_names(projects, projects_without_period);
+                let names = project_names(projects, inventory, projects_without_period);
                 (
                     format!("{} ist vielleicht überbucht", material_title(*material)),
                     format!("Auch gebraucht für {names}, dort fehlt die Dauer."),

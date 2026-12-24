@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use ep_core::{Area, Id, Inventory, Permission, Project, StockItem};
+use ep_core::{Area, Id, Inventory, Period, Permission, Project, StockItem};
 use leptos::prelude::*;
 
 use crate::{
@@ -134,23 +134,35 @@ pub fn place_text(item: &StockItem) -> String {
 }
 
 /// Ein Projekt, das ein Material braucht.
+#[derive(Debug, PartialEq, Eq)]
 pub struct Usage {
-    pub project: Project,
+    /// Fehlt, wenn die Person es nicht sehen darf.
+    pub project: Option<Id>,
+    pub name: String,
+    pub period: Option<Period>,
     pub quantity: u64,
 }
 
 impl Usage {
     fn text(&self) -> String {
-        let name = display_name(&self.project);
-        match self.project.period {
-            Some(period) => format!("{} × {name} ({})", self.quantity, format::period(period)),
-            None => format!("{} × {name} (Dauer fehlt)", self.quantity),
+        let Self { name, quantity, .. } = self;
+        match self.period {
+            Some(period) => format!("{quantity} × {name} ({})", format::period(period)),
+            None => format!("{quantity} × {name} (Dauer fehlt)"),
         }
     }
 }
 
-/// Alle Projekte mit diesem Material, das früheste zuerst.
+/// Alle Projekte mit diesem Material, das früheste zuerst. Danach stehen die, die
+/// die Person nicht sehen darf.
 pub fn usages(inventory: &Inventory, projects: &[Project], material: Id) -> Vec<Usage> {
+    let hidden = inventory.hidden_of_material(material).into_iter();
+    let hidden = hidden.map(|booking| Usage {
+        project: None,
+        name: "Anderes Projekt, das du nicht sehen darfst".to_owned(),
+        period: booking.period,
+        quantity: booking.quantity.into(),
+    });
     projects
         .iter()
         .filter_map(|project| {
@@ -160,10 +172,13 @@ pub fn usages(inventory: &Inventory, projects: &[Project], material: Id) -> Vec<
                 .peekable();
             entries.peek()?;
             Some(Usage {
-                project: project.clone(),
+                project: Some(project.id),
+                name: display_name(project),
+                period: project.period,
                 quantity: entries.map(|entry| u64::from(entry.quantity)).sum(),
             })
         })
+        .chain(hidden)
         .collect()
 }
 
@@ -179,15 +194,25 @@ pub fn overbooked_text(
         .iter()
         .flat_map(|one| one.demand.keys().copied())
         .collect();
-    let names = project_names(projects, &involved);
+    let names = project_names(projects, inventory, &involved);
     Some(format!("Überbucht: {missing} zu wenig für {names}"))
 }
 
-pub fn project_names(projects: &[Project], ids: &BTreeSet<Id>) -> String {
+/// Zählt Projekte auf. Verborgene stehen ohne Namen am Ende.
+pub fn project_names(projects: &[Project], inventory: &Inventory, ids: &BTreeSet<Id>) -> String {
+    let hidden = ids.iter().filter(|id| inventory.hidden(**id).is_some());
+    let hidden = match hidden.count() {
+        0 => None,
+        1 => Some("ein anderes Projekt, das du nicht sehen darfst".to_owned()),
+        count => Some(format!(
+            "{count} andere Projekte, die du nicht sehen darfst"
+        )),
+    };
     let names: Vec<String> = projects
         .iter()
         .filter(|project| ids.contains(&project.id))
         .map(display_name)
+        .chain(hidden)
         .collect();
     match names.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} und {last}", rest.join(", ")),
@@ -215,6 +240,8 @@ pub fn places(items: &[StockItem]) -> BTreeSet<String> {
 
 #[cfg(test)]
 mod tests {
+    use ep_core::HiddenBooking;
+
     use super::*;
 
     #[test]
@@ -243,10 +270,52 @@ mod tests {
         };
         let projects = [project(1, "A"), project(2, "B"), project(3, "C")];
         let names = |ids: &[u128]| {
-            project_names(&projects, &ids.iter().copied().map(Id::from_u128).collect())
+            let ids = ids.iter().copied().map(Id::from_u128).collect();
+            project_names(&projects, &Inventory::default(), &ids)
         };
         assert_eq!(names(&[]), "");
         assert_eq!(names(&[2]), "B");
         assert_eq!(names(&[3, 1, 2]), "A, B und C");
+    }
+
+    #[test]
+    fn hidden_projects_are_counted_but_not_named() {
+        let material = Id::from_u128(9);
+        let need = |quantity| HiddenBooking {
+            material,
+            period: None,
+            quantity,
+        };
+        let one = Inventory::default().with_hidden(&[need(8)]);
+        let two = Inventory::default().with_hidden(&[need(8), need(3)]);
+        let projects = [Project {
+            id: Id::from_u128(1),
+            name: "Gala".to_owned(),
+            location: String::new(),
+            period: None,
+            note: String::new(),
+        }];
+        let names = |inventory: &Inventory| {
+            let mut ids = inventory.without_period(material);
+            let hidden = project_names(&projects, inventory, &ids);
+            ids.insert(projects[0].id);
+            (hidden, project_names(&projects, inventory, &ids))
+        };
+        let text = "ein anderes Projekt, das du nicht sehen darfst";
+        assert_eq!(names(&one), (text.to_owned(), format!("Gala und {text}")));
+        assert_eq!(
+            names(&two).0,
+            "2 andere Projekte, die du nicht sehen darfst"
+        );
+
+        let usages = usages(&two, &projects, material);
+        let texts: Vec<_> = usages.iter().map(Usage::text).collect();
+        assert_eq!(
+            texts,
+            [
+                "3 × Anderes Projekt, das du nicht sehen darfst (Dauer fehlt)",
+                "8 × Anderes Projekt, das du nicht sehen darfst (Dauer fehlt)",
+            ]
+        );
     }
 }

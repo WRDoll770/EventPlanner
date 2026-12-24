@@ -33,7 +33,8 @@ pub use device_pass::{DeviceCard, PassError, PassRequest, SignedPass};
 pub use key::{BadSignature, PublicKey, SecretKey};
 pub use message::{
     ClientMessage, DataState, Fault, Hello, LastKnown, Proof, SUPPORTED_VERSIONS, ServerMessage,
-    Unreadable, Welcome, choose_version, limits,
+    Unreadable, Welcome, choose_version, hidden_bookings_from_json, hidden_bookings_to_json,
+    limits,
 };
 pub use receipt::{
     EntryDigest, Handshake, Receipt, RefusalReceipt, SignedEntry, Standing, Withheld,

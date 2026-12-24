@@ -890,6 +890,42 @@ async fn app_knows_who_is_blocked_or_deleted() {
 }
 
 #[tokio::test]
+async fn material_of_hidden_projects_reaches_the_interface() {
+    let folder = TempDir::new().unwrap();
+    let (server, kim) = server(&folder).await;
+    let [gala, entry, material] = [1, 2, 3].map(Id::from_u128);
+    let entry = ObjectRef {
+        project: gala,
+        object: entry,
+    };
+    let set = |field: &str, value| {
+        let field = Field::new(field);
+        (entry, Action::Set { field, value })
+    };
+    kim.write(&[
+        project(gala, "Gala"),
+        set("packing.material", Value::Id(material)),
+        set("packing.quantity", Value::Integer(8)),
+    ])
+    .await;
+
+    let mut alex = alex(&server).await;
+    allow(&kim, &alex, &["read_material"]).await;
+    let expected = format!(r#"[{{"material":"{material}","quantity":8}}]"#);
+    alex.until("das Material ist da", async |_| {
+        let answer = alex.backend.load(alex.account).await.unwrap();
+        answer.hidden_bookings == expected
+    })
+    .await;
+    // Auch nach einem Neustart ohne Server, und immer ohne den Namen.
+    drop(server);
+    alex = alex.restart().await;
+    let answer = alex.backend.load(alex.account).await.unwrap();
+    assert_eq!(answer.hidden_bookings, expected);
+    assert!(names(&read(&answer)).is_empty());
+}
+
+#[tokio::test]
 async fn sign_in_with_a_temporary_password_can_be_given_up() {
     let folder = TempDir::new().unwrap();
     let (server, kim) = server(&folder).await;

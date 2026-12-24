@@ -7,7 +7,7 @@ use ep_json::{
     Account, DecisionEntry, Entry, Snapshot, SyncState, decode, decode_decision, encode,
     encode_decision,
 };
-use ep_sync::SecretKey;
+use ep_sync::{SecretKey, hidden_bookings_from_json};
 use js_sys::Array;
 use serde::de::DeserializeOwned;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -30,6 +30,8 @@ pub(crate) const RESOLVES_IN: &str = "resolves_in";
 pub(crate) const NAMES: &str = "names";
 /// Wer gesperrt oder gelöscht ist.
 pub(crate) const ABSENT: &str = "absent";
+/// Was Projekte brauchen, die die Person nicht lesen darf.
+pub(crate) const HIDDEN_BOOKINGS: &str = "hidden_bookings";
 
 /// Die Datenbank dieses Browsers.
 #[derive(Clone, Debug)]
@@ -282,6 +284,11 @@ async fn read(transaction: &IdbTransaction) -> Result<Snapshot, StoreError> {
     };
     let mut snapshot = Snapshot::new(account, changes, decisions);
     snapshot.device = setting(transaction, DEVICE, |text| text.parse().ok()).await?;
+    snapshot.hidden_bookings = setting(transaction, HIDDEN_BOOKINGS, |text| {
+        hidden_bookings_from_json(text).ok()
+    })
+    .await?
+    .unwrap_or_default();
     Ok(snapshot)
 }
 

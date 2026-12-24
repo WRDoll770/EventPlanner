@@ -1063,6 +1063,37 @@ async fn pc_chosen_during_a_short_contact_takes_over() {
     kim.until_status(TempServerState::Hosting).await;
 }
 
+/// Während der PC einspringt, legt ein Admin einen anderen fest. Der Hauptserver fällt
+/// wieder aus, bevor er lange genug da war.
+#[tokio::test]
+async fn replaced_pc_stops_and_asks_the_new_one() {
+    // So lange bleibt er in diesem Test nie erreichbar.
+    let times = SwitchTimes {
+        back: Duration::from_secs(60 * 60),
+        ..TIMES
+    };
+    let mut team = Team::new(times).await;
+    let address = team.lose_server().await;
+    team.pc.until_status(TempServerState::Hosting).await;
+    team.return_server(&address).await;
+    team.pc.until_online().await;
+    choose_pc(&team.pc, "Alex").await;
+
+    // Beim nächsten Verbinden kommt der neue Ausweis sofort.
+    team.lose_server().await;
+    team.return_server(&address).await;
+    let key = team.alex.device_key().await;
+    for app in [&team.pc, &team.alex] {
+        app.until_pass(|pass| pass["temp_server"]["key"] == key)
+            .await;
+    }
+    team.lose_server().await;
+    team.alex.until_status(TempServerState::Hosting).await;
+    team.alex.accept(&team.pc).await;
+    team.alex.name_project(GALA, "Gala bei Alex").await;
+    team.pc.until_names(&["Gala bei Alex"]).await;
+}
+
 /// Der Hauptserver nimmt Verbindungen an, antwortet aber nicht. Die laufende Anfrage
 /// darf die geschlossene App nicht festhalten, sonst gäbe es den PC kurz doppelt.
 #[tokio::test]

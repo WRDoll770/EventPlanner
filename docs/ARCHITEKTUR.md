@@ -200,6 +200,16 @@ Entschieden am 22.12.2026:
 - **E18:** Nach dem Ablauf lässt sich ein abgebrochener Download nicht fortsetzen.
 - **E19:** Der Absender kann einen Tempshare verlängern, auch nach dem Ablauf, solange sein Gerät die Datei noch anbietet. Link und Passwort bleiben gleich. Ein beendeter Tempshare bleibt beendet.
 
+## Dateien ohne Verbindung hinzufügen
+
+- Dateien für ein Projekt und neue Fassungen lassen sich immer hinzufügen, solange die Person ein Konto hat. Sie liegen auf dem Gerät und gehen von selbst hoch, sobald die Verbindung steht. Das übersteht Neuladen und Neustart, auf der Website und in der Desktop-App. Siehe E20.
+- In den Verlauf kommt eine Datei erst, wenn ihr Inhalt beim Server ist. Vom Gerät verschwindet sie erst, wenn er auch den Eintrag bestätigt hat. Lehnt er ihn ab, etwa weil inzwischen das Recht fehlt, steht sie mit dem Grund wieder in der Liste, bis die Person sie noch einmal schickt oder verwirft.
+- Fragen bleiben ebenso stehen: Der Name ist schon vergeben, jemand anderes war mit einer neuen Fassung schneller, oder die Datei ist gelöscht.
+- Gibt es das Projekt auf dem Gerät nicht mehr, stehen wartende Dateien auf der Seite „Projekte“.
+- Alle Tabs teilen sich die wartenden Dateien, und nur einer lädt hoch. Ohne HTTPS kennt der Browser dafür keine Sperre. Dann laden vielleicht zwei Tabs denselben Inhalt, eingetragen wird er trotzdem nur einmal.
+- Reicht der Platz auf dem Gerät nicht, sagt die Seite das gleich und nimmt die Datei nicht an. Mit Verbindung geht sie ohne Kopie auf dem Gerät hoch, dafür muss die Seite offen bleiben. So ist es immer bei der GDTF-Ablage.
+- Ansehen und Herunterladen gehen weiter nur mit Verbindung.
+
 ## Chat
 
 - Eine Nachricht ist ein eigenes Objekt im Verlauf mit einem einzigen Feld. Darin stehen Ziel (Projekt oder Person), Angaben zu angehängten Dateien und Text zusammen, damit nie nur ein Teil ankommt. So nutzt der Chat denselben Abgleich wie alles andere, auch ohne Netz.
@@ -236,6 +246,11 @@ Entschieden am 22.12.2026:
   - **Rollen** gehören zu einem Projekt. Eine Änderung gilt sofort für alle, die sie haben. Löschen lässt sich eine Rolle erst, wenn niemand sie mehr hat.
   - Das alles steht nicht im Verlauf, sondern in eigenen Tabellen, und ändert sich nur mit Verbindung zu Server 1. Server 2 bekommt eine Kopie. Jede Anfrage ändert nur eine Angabe, damit niemand die Änderung von jemand anderem überschreibt.
   - Was noch wartet, prüft der Server mit den Rechten, die beim Abgleich in diesem Projekt gelten.
+- **Material aus verborgenen Projekten** zählt mit, damit niemand etwas für frei hält, das schon verplant ist (#484). Wer „Material lesen“ hat, bekommt deshalb auch aus Projekten ohne Leserecht, wie viel wovon in welchem Zeitraum eingeplant ist, und sonst nichts. Name, Location, Personen und Kennung des Projekts bleiben auf dem Server. Die Oberfläche schreibt „ein anderes Projekt, das du nicht sehen darfst“.
+  - Man erfährt dadurch, dass es an diesen Tagen ein weiteres Projekt gibt, was es braucht und wann sich das ändert. Gleiche Zeiträume bei mehreren Material-Einträgen lassen vermuten, dass sie zum selben Projekt gehören. Zusammengefasst sind sie nicht.
+  - Ohne „Material lesen“ schickt der Server nichts davon, und das Gerät löscht, was es hatte.
+  - Ohne Verbindung gilt der letzte bekannte Stand. Über den temporären Server kommt nichts Neues dazu.
+  - „Passt so“ bei einer Überbuchung gilt nur für Leute, die dieselben Projekte sehen. Wer eins davon nicht lesen darf, bekommt den Punkt noch einmal zur Bestätigung.
 - Die Regeln stehen in `permission.rs` in `ep-core`. Dass kein Recht zu lesen eins zu schreiben ersetzt und umgekehrt, ist dort mit Kani bewiesen. Für die Rechte je Projekt steht dort auch der Beweis, dass nur ein ausdrückliches Verbot ein allgemeines Recht wegnimmt, dass sie nie über das Projekt hinaus gelten, niemanden zum Admin machen und dass Owner nichts anderes vergeben können.
 
 ## GDTF-Ablage
@@ -288,8 +303,8 @@ Nicht jedes Projekt nutzt beide Planer. Fehlende Leistung und fehlende Stromkrei
 - **E5 (21.12.2026):** Gäste ohne Konto dürfen am temporären Server nur lesen und nur in freigegebenen Projekten.
 - **E6 (21.12.2026):** Der Hauptserver braucht eine eigene Domain, damit HTTPS funktioniert.
 - **E7 (21.12.2026):** Material wird als Stückzahl geführt. Einzelne Geräte bekommen nur wo nötig zusätzlich eine Seriennummer.
-- **E20 (24.12.2026):** Dateien im Projekt sollen auch ohne Verbindung nutzbar sein: hinzufügen (#478), in der Desktop-App offline behalten (#479) und in der Desktop-App ganz ohne Server (#480). Behalten darf nur, wer „Dateien herunterladen“ hat. Nach dem Entzug des Zugriffs bleibt eine Kopie lesbar, bis das Gerät wieder Verbindung hat. Gebaut ist davon noch nichts.
-- **E21 (24.12.2026):** Wer „Material lesen“ hat, soll sehen, dass Material für ein Projekt ohne Leserecht eingeplant ist, aber nur Material, Menge und Zeitraum (#484). Dadurch erfährt man, dass es an diesen Tagen ein weiteres Projekt gibt. Gebaut ist es noch nicht.
+- **E20 (24.12.2026):** Dateien im Projekt sollen auch ohne Verbindung nutzbar sein: hinzufügen (#478), in der Desktop-App offline behalten (#479) und in der Desktop-App ganz ohne Server (#480). Behalten darf nur, wer „Dateien herunterladen“ hat. Nach dem Entzug des Zugriffs bleibt eine Kopie lesbar, bis das Gerät wieder Verbindung hat. Gebaut ist bisher das [Hinzufügen](#dateien-ohne-verbindung-hinzufügen).
+- **E21 (24.12.2026):** Wer „Material lesen“ hat, sieht, dass Material für ein Projekt ohne Leserecht eingeplant ist, aber nur Material, Menge und Zeitraum (#484). Dadurch erfährt man, dass es an diesen Tagen ein weiteres Projekt gibt. Gebaut, siehe [Rechte](#rechte).
 
 ## Reihenfolge
 

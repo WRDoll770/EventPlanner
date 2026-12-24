@@ -18,6 +18,7 @@ mod edit;
 mod entry;
 mod gdtf;
 mod handover;
+mod hidden_booking;
 mod history;
 mod id;
 mod join;
@@ -65,6 +66,7 @@ pub use entry::{
 };
 pub use gdtf::{GdtfDetails, GdtfDetailsTooLong, GdtfFile, GdtfFixture, GdtfMode};
 pub use handover::hand_over;
+pub use hidden_booking::HiddenBooking;
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
 pub use join::{

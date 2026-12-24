@@ -1,7 +1,10 @@
 // Klicktests für Owner, Rollen und Rechte in einem einzelnen Projekt mit dem echten Server.
 import assert from "node:assert/strict";
 
-import { assertFitsPhone, button, createAccount, createProject, heading, nav, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import {
+  assertFitsPhone, button, createAccount, createProject, createStock, heading, nav, openProject, plan, scenario, serveApp, setUp,
+  signIn,
+} from "./browser.mjs";
 import { hall } from "./glb.mjs";
 
 const allSent = (page) => page.getByText("Alles ist auf dem Server").waitFor();
@@ -288,4 +291,56 @@ scenario("Älteres im Protokoll lädt auf Wunsch nach", async (tools) => {
   await logLines(kim).filter({ hasText: "Kim ist jetzt Owner" }).waitFor();
   assert.equal(await logLines(kim).count(), 101);
   assert.equal(await button(kim, "Ältere anzeigen").count(), 0);
+}, { serve: serveApp });
+
+scenario("Material aus einem verborgenen Projekt zählt mit, ohne dass man erfährt, wofür", async (tools) => {
+  const { kim, alex } = await start(tools, [["Alex", ["read_projects", "edit_projects", "read_material"]]]);
+  await createStock(kim, { title: "LED Spot", quantity: 10 });
+  await openProject(kim, "Hafenkonzert");
+  await plan(kim, "LED Spot", 8);
+  await openAccess(kim, "Hafenkonzert");
+  await kim.getByText("Einzelne Rechte von Alex").click();
+  await turn(row(kim, "Alex"), "Projekte lesen", false);
+  await projectLink(alex, "Hafenkonzert").waitFor({ state: "detached" });
+
+  // Beim Einplanen steht da, warum nur noch zwei frei sind.
+  await openProject(alex, "Stadtfest");
+  await button(alex, "Material einplanen").click();
+  const dialog = alex.getByRole("dialog");
+  await dialog.getByText("2 frei", { exact: true }).waitFor();
+  await dialog.getByText("8 für ein anderes Projekt eingeplant, das du nicht sehen darfst", { exact: true }).waitFor();
+  await dialog.getByLabel("LED Spot").fill("5");
+  await dialog.getByText("Damit 3 zu wenig, auch gebraucht für ein anderes Projekt, das du nicht sehen darfst").waitFor();
+  await assertFitsPhone(alex);
+  await button(alex, "Einplanen").click();
+  // Im Dialog steht fast derselbe Text. Gespeichert ist erst, wenn er zu ist.
+  await dialog.waitFor({ state: "detached" });
+  const shortage = alex.getByText("3 zu wenig, auch gebraucht für ein anderes Projekt, das du nicht sehen darfst");
+  await shortage.waitFor();
+  await assertFitsPhone(alex);
+  await allSent(alex);
+
+  // Ohne Server bleibt der letzte Stand.
+  await alex.evaluate(() => navigator.serviceWorker.ready);
+  await alex.context().setOffline(true);
+  await alex.reload();
+  await shortage.waitFor();
+  await nav(alex, "Material");
+  await alex.getByText(/^Überbucht: 3 zu wenig für /).waitFor();
+  await alex.getByRole("link", { name: /LED Spot/ }).click();
+  await alex.getByText("Anderes Projekt, das du nicht sehen darfst", { exact: true }).waitFor();
+  await assertFitsPhone(alex);
+  assert.equal(await alex.getByText("Hafenkonzert").count(), 0);
+  await alex.context().setOffline(false);
+
+  // Kim sieht dieselbe Zahl und den Namen, und mit dem Recht auch Alex.
+  await openProject(kim, "Stadtfest");
+  await kim.getByText("3 zu wenig, auch gebraucht für Hafenkonzert").waitFor();
+  await openAccess(kim, "Hafenkonzert");
+  await kim.getByText("Einzelne Rechte von Alex").click();
+  await turn(row(kim, "Alex"), "Projekte lesen", true);
+  await alex.getByRole("link", { name: /Hafenkonzert/ }).waitFor();
+  await alex.getByText("Anderes Projekt, das du nicht sehen darfst", { exact: true }).waitFor({ state: "detached" });
+  await openProject(alex, "Stadtfest");
+  await alex.getByText("3 zu wenig, auch gebraucht für Hafenkonzert").waitFor();
 }, { serve: serveApp });

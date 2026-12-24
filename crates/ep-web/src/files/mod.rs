@@ -18,6 +18,7 @@ use uploads::{Goal, Status, Upload};
 
 use crate::{
     api::files::{file_url, plugin_version_url},
+    browser::here,
     file_view::{ViewButton, can_be_shown},
     format::{count, file_size},
     labels::{person_name, time_text},
@@ -87,6 +88,12 @@ pub fn obstacle(connection: Connection, is_provisional: bool) -> Option<&'static
     }
 }
 
+/// Lassen sich gerade Dateien hinzufügen? Ohne Verbindung warten sie auf dem Gerät. Nur
+/// ganz ohne Server gibt es nichts, worauf sie warten könnten.
+fn can_add(session: Session) -> bool {
+    session.connection.get() != Connection::NoServer
+}
+
 /// Was beim Hoch- und Herunterladen gerade zu beachten ist. `obstacle` sagt, warum es
 /// gar nicht geht.
 pub fn transfer_hint(
@@ -132,7 +139,7 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
         };
         if list.length() > 0 {
             event.prevent_default();
-            if untrack(|| session.can_send(0) && may_write.get()) {
+            if untrack(|| can_add(session) && may_write.get()) {
                 add(to_vec(&list));
             }
         }
@@ -155,7 +162,7 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                     {move || view! { <Path project files=files.get() folder /> }}
                     <Show when=move || may_write.get()>
                         <Picker
-                            is_disabled=Signal::derive(move || !session.can_send(0))
+                            is_disabled=Signal::derive(move || !can_add(session))
                             on_files=add
                         />
                         <button
@@ -172,7 +179,15 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                 </div>
                 <RightsHint area=Area::Files project />
                 <DownloadHint project=Some(project) read=Permission::ReadFiles />
-                <p role="status" class="soft">{move || transfer_hint(session, obstacle)}</p>
+                <p role="status" class="soft">
+                    {move || transfer_hint(session, obstacle)}
+                    {move || {
+                        (may_write.get() && can_add(session) && !session.can_send(0))
+                            .then_some(
+                                " Neue Dateien kannst du schon hinzufügen. Sie warten auf diesem Gerät und gehen dann von selbst hoch.",
+                            )
+                    }}
+                </p>
                 <UploadList project=Some(project) files />
                 <Show
                     when=move || !is_empty.get()
@@ -422,7 +437,7 @@ fn FileRow(node: FileNode, content: Option<FileContent>) -> impl IntoView {
                         type="button"
                         class="button"
                         aria-label=version_name.clone()
-                        disabled=move || !session.can_send(0)
+                        disabled=move || !can_add(session)
                         on:click=move |_| choice.open(for_version.get_value())
                     >
                         "Neue Fassung"
@@ -696,20 +711,60 @@ pub fn UploadList(
     let state = app_state();
     let own = move || -> Vec<Upload> {
         let all = state.uploads.all.read();
-        let own = all.iter().filter(|upload| upload.project == project);
+        let own = all
+            .iter()
+            .filter(|upload| upload.project == project && !upload.is_entered());
         own.cloned().collect()
     };
+    view! { <Rows own=Signal::derive_local(own) files /> }
+}
+
+/// Wartende Dateien für Projekte, die es hier nicht mehr gibt. Ohne sie käme niemand
+/// mehr an diese Dateien.
+#[component]
+pub fn LostUploads() -> impl IntoView {
+    let state = app_state();
+    let own = move || -> Vec<Upload> {
+        if !state.data.with(|data| matches!(data, Data::Ready(_))) {
+            return Vec::new();
+        }
+        let (all, projects) = (state.uploads.all.read(), state.projects.read());
+        let is_lost = |upload: &&Upload| {
+            let id = upload.project;
+            !upload.is_entered()
+                && id.is_some_and(|id| projects.iter().all(|project| project.id != id))
+        };
+        all.iter().filter(is_lost).cloned().collect()
+    };
+    let no_files = Memo::new(|_| ProjectFiles::from_history(&History::default(), Id::from_u128(0)));
+    view! { <Rows own=Signal::derive_local(own) files=no_files /> }
+}
+
+#[component]
+fn Rows(own: Signal<Vec<Upload>, LocalStorage>, files: Memo<ProjectFiles>) -> impl IntoView {
+    let hint = move || {
+        let own = own.read();
+        if own.iter().all(Upload::is_saved) {
+            format!(
+                "Diese Dateien liegen {}, auch wenn du die Seite schließt. Hochgeladen wird, \
+                 solange sie offen ist und die Verbindung steht.",
+                here()
+            )
+        } else {
+            "Lass die Seite offen, bis alles hochgeladen ist. Bricht es ab, wähl dieselbe Datei \
+             einfach noch einmal aus. Dann geht es dort weiter, wo es aufgehört hat."
+                .to_owned()
+        }
+    };
     view! {
-        <Show when=move || !own().is_empty()>
+        <Show when=move || !own.read().is_empty()>
             <h3 id="uploads">"Hochladen"</h3>
             <ul class="uploads" aria-labelledby="uploads">
-                <For each=own key=|upload| upload.id let:upload>
+                <For each=move || own.get() key=|upload| upload.id let:upload>
                     <UploadRow upload files />
                 </For>
             </ul>
-            <p class="hint">
-                "Lass die Seite offen, bis alles hochgeladen ist. Bricht es ab, wähl dieselbe Datei einfach noch einmal aus. Dann geht es dort weiter, wo es aufgehört hat."
-            </p>
+            <p class="hint">{hint}</p>
         </Show>
     }
 }
@@ -726,7 +781,7 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
     let state = app_state();
     let session = use_session();
     let name = upload.name.as_str().to_owned();
-    let size = upload.size();
+    let size = upload.size;
     let id = upload.id;
     let status = RwSignal::from(upload.status.clone());
     let target = {
@@ -748,6 +803,7 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
     let text = {
         let name = name.clone();
         move || match status.get() {
+            Status::Saving => format!("Wird {} gespeichert …", here()),
             Status::NameTaken(_) => format!("Hier gibt es schon eine Datei „{name}“."),
             Status::Waiting if session.is_provisional.get() => {
                 "Geht weiter, sobald Server 1 zurück ist.".to_owned()
@@ -773,12 +829,18 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
             Status::AlreadyThere(title) => {
                 format!("Diese Datei gibt es schon in der Ablage, bei „{title}“.")
             }
+            Status::Entered(_) => "Hochgeladen".to_owned(),
         }
     };
     let is_problem = move || {
         !matches!(
             *status.read(),
-            Status::Waiting | Status::Running(_) | Status::Paused | Status::AlreadyThere(_)
+            Status::Saving
+                | Status::Waiting
+                | Status::Running(_)
+                | Status::Paused
+                | Status::AlreadyThere(_)
+                | Status::Entered(_)
         )
     };
     let progress = move || match *status.read() {
@@ -817,10 +879,12 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
                 Status::Gone => vec![answer("Als neue Datei", as_new(None))],
                 Status::Failed(_) => vec![answer("Noch einmal", goal.get_untracked())],
                 Status::Paused => vec![answer("Fortsetzen", goal.get_untracked())],
-                Status::Waiting
+                Status::Saving
+                | Status::Waiting
                 | Status::Running(_)
                 | Status::Invalid(_)
-                | Status::AlreadyThere(_) => Vec::new(),
+                | Status::AlreadyThere(_)
+                | Status::Entered(_) => Vec::new(),
             }
         }
     };
@@ -835,7 +899,7 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
                 .map(|Answer { label, goal }| {
                     let resume = move |_| {
                         let upload = upload.get_value();
-                        state.uploads.resume(state, session, &upload, goal.clone());
+                        state.uploads.resume(state, session, upload, goal.clone());
                     };
                     view! {
                         <button
@@ -883,7 +947,7 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
                         type="button"
                         class="button"
                         aria-label=pause_label.clone()
-                        on:click=move |_| state.uploads.pause(&upload.get_value())
+                        on:click=move |_| state.uploads.pause(state, upload.get_value())
                     >
                         "Anhalten"
                     </button>
@@ -892,7 +956,7 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
                     type="button"
                     class="button"
                     aria-label=remove_label
-                    on:click=move |_| state.uploads.remove(id)
+                    on:click=move |_| state.uploads.remove(state, id)
                 >
                     {remove}
                 </button>

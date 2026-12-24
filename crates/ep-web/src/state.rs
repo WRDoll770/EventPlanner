@@ -132,7 +132,7 @@ pub struct AppState {
     /// Wer diesen Browser benutzt, und die Namen der anderen.
     pub account: Memo<Account>,
     /// Objekte, die noch nicht endgültig auf dem Server liegen, Nachrichten mit
-    /// Dateien und 3D-Modelle, die noch hochladen.
+    /// Dateien, Dateien für Projekte und 3D-Modelle, die noch hochladen.
     pub waiting: Memo<usize>,
     /// Davon alle, die Server 2 schon vorläufig gespeichert hat.
     pub on_second: Memo<usize>,
@@ -156,7 +156,7 @@ impl AppState {
     pub fn start(session: Session) -> Self {
         let data = RwSignal::new(Data::Loading);
         let outgoing = Outgoing::new();
-        let model_uploads = ModelUploads::new();
+        let (uploads, model_uploads) = (Uploads::new(), ModelUploads::new());
         let state = Self {
             store: StoredValue::new_local(None),
             models: StoredValue::new_local(None),
@@ -170,7 +170,8 @@ impl AppState {
             }),
             inventory: Memo::new(move |_| {
                 data.with(|data| match data {
-                    Data::Ready(snapshot) => Inventory::from_history(&snapshot.current),
+                    Data::Ready(snapshot) => Inventory::from_history(&snapshot.current)
+                        .with_hidden(&snapshot.hidden_bookings),
                     _ => Inventory::default(),
                 })
             }),
@@ -191,7 +192,7 @@ impl AppState {
             }),
             chat: Chat::start(session, data),
             outgoing,
-            uploads: Uploads::new(),
+            uploads,
             model_uploads,
             conflicts: Memo::new(move |_| {
                 data.with(|data| match data {
@@ -246,7 +247,10 @@ impl AppState {
                     Data::Ready(snapshot) => snapshot.waiting.len(),
                     _ => 0,
                 });
-                entries + outgoing.messages.read().len() + model_uploads.waiting.read().len()
+                entries
+                    + outgoing.messages.read().len()
+                    + uploads.waiting()
+                    + model_uploads.waiting.read().len()
             }),
             on_second: Memo::new(move |_| {
                 session.on_second.with(|entries| {
@@ -267,8 +271,8 @@ impl AppState {
             notice_timeout: StoredValue::new(None),
             next_notice: StoredValue::new(None),
         };
-        if session.account().is_some() {
-            state.uploads.start(state, session);
+        if let Some(account) = session.account_id() {
+            state.uploads.start(state, session, account);
         }
         chat::notify_of_news(state);
         spawn_local(async move { state.protection.set(Protection::current().await) });

@@ -98,7 +98,7 @@ pub async fn answer(app: &AppHandle, answer: CloseAnswer) {
     }
 }
 
-/// Beendet die App, sobald die Oberfläche alles gespeichert hat. Modelle und
+/// Beendet die App, sobald die Oberfläche alles gespeichert hat. Modelle, Dateien und
 /// Nachrichten liegen im Speicher des Fensters, und der schreibt im Hintergrund.
 fn quit(app: &AppHandle) {
     let app = app.clone();

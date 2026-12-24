@@ -7,8 +7,8 @@ use std::{
 };
 
 use ep_core::{
-    Area, ChangeContent, ChatMessage, ConflictView, GdtfFile, Id, ObjectRef, Person, Plugin,
-    PluginImage, PluginVersion, ProjectAccesses, ProjectFiles,
+    Area, ChangeContent, ChatMessage, ConflictView, GdtfFile, HiddenBooking, Id, ObjectRef, Person,
+    Plugin, PluginImage, PluginVersion, Project, ProjectAccesses, ProjectFiles, StockItem,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -17,12 +17,13 @@ use crate::{
     accounts::read_id,
     encoding::{id_blob, read_change},
     file_shares::{add_shares, current_files},
+    hidden_bookings::{load_needs, projects_with_new_needs},
     project_access::load_accesses,
     sync::{from_sql, last_number, load_object, read_confirmed, to_sql},
 };
 
-/// Ein Stand aller Dateien mit ihren Freigaben, aller übrigen Objekte und der Rechte
-/// in einzelnen Projekten.
+/// Ein Stand aller Dateien mit ihren Freigaben, aller übrigen Objekte, der Rechte
+/// in einzelnen Projekten und des Materials, das sie brauchen.
 #[derive(Clone, Debug)]
 pub struct FileAccess {
     /// Bis zu dieser Bestätigung ist alles enthalten.
@@ -31,6 +32,8 @@ pub struct FileAccess {
     objects: Arc<Objects>,
     /// Was für welches Konto in einzelnen Projekten gilt.
     accesses: Arc<BTreeMap<Id, ProjectAccesses>>,
+    /// Welches Material jedes Projekt braucht.
+    needs: Arc<BTreeMap<Id, Vec<HiddenBooking>>>,
 }
 
 /// Alle Objekte mit einer Bestätigung. Auch Dateien stehen hier, für sie gelten
@@ -116,6 +119,31 @@ impl FileAccess {
         self.accesses.get(&person.account().id()).unwrap_or(&NONE)
     }
 
+    /// Was Projekte brauchen, die die Person nicht lesen darf, sortiert nach Inhalt.
+    /// Ohne „Material lesen“ erfährt sie davon nichts.
+    ///
+    /// Das gibt weiter, was [`Self::hidden_from`] verbirgt. Welches Projekt es ist,
+    /// darf deshalb auch die Reihenfolge nicht zeigen.
+    pub fn hidden_bookings(&self, person: Person) -> Vec<HiddenBooking> {
+        let reads = |person: Person, area: Area, object| person.check_reading(area, object).is_ok();
+        if !reads(person, Area::Material, StockItem::object(Id::from_u128(0))) {
+            return Vec::new();
+        }
+        let accesses = self.accesses_of(person);
+        let mut hidden: Vec<_> = self
+            .needs
+            .iter()
+            .filter(|(project, _)| {
+                let person = accesses.person(person, Some(**project));
+                !reads(person, Area::Projects, Project::object(**project))
+            })
+            .flat_map(|(_, needs)| needs)
+            .copied()
+            .collect();
+        hidden.sort_unstable();
+        hidden
+    }
+
     /// Nummern aller Bestätigungen, deren Inhalt die Person nicht erfahren darf.
     ///
     /// Ein Objekt ist immer ganz sichtbar oder gar nicht, auch mit allen früheren
@@ -178,11 +206,19 @@ impl Store {
             Some(known) if known.newest == newest => known.accesses.clone(),
             _ => Arc::new(load_accesses(&mut transaction, None).await?),
         };
+        let changed = projects_with_new_needs(&mut transaction, known.map_or(0, |one| one.newest));
+        let changed = changed.await?;
+        let mut needs = known.map_or_else(Arc::default, |known| known.needs.clone());
+        for project in changed {
+            let new = load_needs(&mut transaction, project).await?;
+            Arc::make_mut(&mut needs).insert(project, new);
+        }
         Ok(FileAccess {
             newest,
             files,
             objects,
             accesses,
+            needs,
         })
     }
 }

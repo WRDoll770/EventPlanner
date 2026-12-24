@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{DecisionEntry, Entry};
 use ep_core::{
-    Action, ChangeContent, Choice, ConflictView, Decision, Decisions, Denied, Field, History, Id,
-    ObjectRef, Permission, Refusal, Rejected, TimestampsExhausted, WallTime,
+    Action, ChangeContent, Choice, ConflictView, Decision, Decisions, Denied, Field, HiddenBooking,
+    History, Id, ObjectRef, Permission, Refusal, Rejected, TimestampsExhausted, WallTime,
 };
 use serde::{Deserialize, Serialize};
 
@@ -78,6 +78,9 @@ pub struct Snapshot {
     /// Eigene Änderungen, die der Hauptserver abgelehnt hat, mit dem Grund. Sie
     /// zählen nicht mehr zum Stand und bleiben, bis die Person sie löscht.
     pub refused: Vec<(ChangeContent, Refusal)>,
+    /// Was Projekte brauchen, die diese Person nicht lesen darf. Der letzte
+    /// bekannte Stand vom Hauptserver.
+    pub hidden_bookings: Vec<HiddenBooking>,
     /// Eigene Entscheidungen, die der Hauptserver abgelehnt hat.
     refused_decisions: Vec<(Decision, Refusal)>,
     /// Vom Hauptserver angenommen.

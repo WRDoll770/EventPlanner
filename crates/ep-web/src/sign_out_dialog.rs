@@ -42,10 +42,20 @@ pub fn SignOutDialog() -> impl IntoView {
         waiting => {
             let waiting = i64::try_from(waiting).unwrap_or(i64::MAX);
             let entries = count(waiting, "Eintrag ist", "Einträge sind");
+            let files = match state.uploads.waiting() {
+                0 => String::new(),
+                files => {
+                    let files = i64::try_from(files).unwrap_or(i64::MAX);
+                    let files = count(files, "Datei", "Dateien");
+                    format!(", darunter {files} für Projekte")
+                }
+            };
             Some(view! {
                 <p class="warning">
                     {entries}
-                    " noch nicht auf dem Server. Niemand sonst kann das sehen, und du selbst erst "
+                    " noch nicht auf dem Server"
+                    {files}
+                    ". Niemand sonst kann das sehen, und du selbst erst "
                     {if is_desktop_app() {
                         "wieder, wenn du dich auf diesem Rechner anmeldest."
                     } else {
@@ -62,10 +72,20 @@ pub fn SignOutDialog() -> impl IntoView {
             view! { <p class="warning">"Du teilst gerade Dateien. Beim Abmelden endet das."</p> }
         })
     };
+    let upload_warning = move || {
+        state.uploads.has_unsaved().then(|| {
+            view! {
+                <p class="warning">
+                    "Es werden noch Dateien hochgeladen. Beim Abmelden bricht das ab, und du musst sie neu auswählen."
+                </p>
+            }
+        })
+    };
     let has_waiting = move || only_here() > 0;
     view! {
         <DialogFrame title="Abmelden?" on_close=move |()| close()>
             {warning}
+            {upload_warning}
             {share_warning}
             <p role="alert" class="problem">{problem}</p>
             <div class="actions">

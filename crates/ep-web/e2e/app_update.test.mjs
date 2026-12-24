@@ -2,7 +2,7 @@
 // Update selbst prüft der Klicktest in crates/ep-app.
 import assert from "node:assert/strict";
 
-import { assertFitsPhone, button, createProject, openProject, scenario } from "./browser.mjs";
+import { assertFitsPhone, button, createProject, heading, nav, openProject, scenario } from "./browser.mjs";
 
 const UPDATE = { release: "0.1.0+1766448000", commit: "5d6e7f8" };
 
@@ -58,7 +58,7 @@ scenario("Ohne Update und im Browser fehlt der Hinweis", async ({ open, context,
   assert.equal(await hint(website).count(), 0);
 });
 
-scenario("Solange eine Datei hochlädt, ist „Update“ gesperrt", async ({ open, anotherBrowser }) => {
+scenario("Solange eine Datei hochlädt, die ein Neustart verlöre, ist „Update“ gesperrt", async ({ open, anotherBrowser }) => {
   const website = await open();
   await createProject(website, { name: "Sommerfest" });
   const entries = await website.evaluate(() => new Promise((resolve, reject) => {
@@ -73,10 +73,13 @@ scenario("Solange eine Datei hochlädt, ist „Update“ gesperrt", async ({ ope
   const app = await anotherBrowser();
   await app.context.addInitScript(({ entries, update }) => {
     const id = "0".repeat(31) + "7";
-    const known = { decisions: [], device: id, author: id, may_resolve: false, resolves_in: {}, names: {}, absent: {}, done: true };
+    const known = { decisions: [], device: id, author: id, may_resolve: false, resolves_in: {}, names: {}, absent: {}, hidden_bookings: "[]", done: true };
     const signed_in = {
       server: "https://planer.example.com", servers: [], is_provisional: false, on_second: [], id, name: "Kim",
-      is_admin: true, permissions: [], projects: {}, link: "online", problem: null, temp_server: { state: "unused", devices: [] },
+      is_admin: true, permissions: [], projects: {}, link: "online", problem: null, temp_server: {
+        state: "unused", devices: [], website: { addresses: [], browsers: [] }, bridge: "unused", browser_way: null,
+        carried: { shares: [], bytes: 0 }, file_limit: null, chats: [],
+      },
     };
     const answers = {
       overview: ({ seen }) => seen !== 1 && { version: 1, data: 0, place: { signed_in } },
@@ -96,15 +99,24 @@ scenario("Solange eine Datei hochlädt, ist „Update“ gesperrt", async ({ ope
   await update.waitFor();
   assert.ok(await update.isEnabled());
 
+  // Dateien fürs Projekt liegen auf dem Rechner. Nach dem Neustart geht es weiter.
   await openProject(page, "Sommerfest");
   await page.getByRole("link", { name: "Dateien", exact: true }).click();
   await page.locator('input[type=file][aria-label="Dateien hochladen"]')
     .setInputFiles({ name: "Plan.pdf", mimeType: "application/pdf", buffer: Buffer.from("Plan") });
-  await hint(page).getByText("Das geht, sobald unter „Dateien“ nichts mehr auf das Hochladen wartet.").waitFor();
+  const uploads = page.getByRole("list", { name: "Hochladen" }).getByRole("listitem");
+  await uploads.getByText("0 Bytes von").or(uploads.getByText("Wird vorbereitet")).waitFor();
+  assert.ok(await update.isEnabled());
+
+  await nav(page, "GDTF");
+  await heading(page, "GDTF").waitFor();
+  await page.locator('input[type=file][aria-label="Dateien hochladen"]')
+    .setInputFiles({ name: "Spot.gdtf", mimeType: "application/octet-stream", buffer: Buffer.from("x") });
+  await hint(page).getByText("Das geht, sobald unter „Dateien“ und „GDTF“ nichts mehr hochlädt, das nicht auf diesem Rechner gespeichert ist.").waitFor();
   assert.ok(await update.isDisabled());
   await assertFitsPhone(page);
 
-  await button(page, "Abbrechen: Plan.pdf").click();
+  await button(page, "Schließen: Spot.gdtf").click();
   await hint(page).getByText("Das geht, sobald").waitFor({ state: "detached" });
   await update.click();
   await page.getByRole("dialog", { name: "App aktualisieren" }).waitFor();
