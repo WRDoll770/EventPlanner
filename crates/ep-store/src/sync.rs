@@ -363,6 +363,29 @@ impl Store {
         Ok(objects)
     }
 
+    /// Alles, was dieses Gerät zu diesen Objekten kennt, auch Unbestätigtes. Abgelehntes
+    /// fehlt.
+    pub async fn history_of(&self, objects: &BTreeSet<ObjectRef>) -> Result<History, StoreError> {
+        let mut history = History::default();
+        let projects: BTreeSet<Id> = objects.iter().map(|object| object.project).collect();
+        for project in projects {
+            let rows = sqlx::query(
+                "SELECT * FROM changes
+                 WHERE project = ? AND number NOT IN (SELECT change FROM refused_changes)",
+            )
+            .bind(id_blob(project))
+            .fetch_all(&mut *self.pool.acquire().await?)
+            .await?;
+            for row in &rows {
+                let change = read_change(row)?;
+                if objects.contains(&change.content.object) {
+                    history.insert(change);
+                }
+            }
+        }
+        Ok(history)
+    }
+
     /// Übernimmt endgültige Bestätigungen des Hauptservers, alle oder keine.
     ///
     /// Die Unterschriften müssen vorher geprüft sein. Eigene Einträge verlassen

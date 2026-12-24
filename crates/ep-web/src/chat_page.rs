@@ -483,6 +483,23 @@ fn Message(message: ChatMessage, me: Id) -> impl IntoView {
         ChatTarget::Project(project) => Some(project),
         ChatTarget::Person(_) => None,
     };
+    let session = use_session();
+    let goes_to_temp_server = Memo::new(move |_| {
+        let chats = session
+            .temp_server
+            .with(|temp_server| temp_server.chats.clone());
+        project.is_some_and(|project| chats.contains(&project.to_string()))
+    });
+    let waiting_text = move || {
+        if !is_own {
+            "Der Hauptserver hat diese Nachricht noch nicht bestätigt."
+        } else if goes_to_temp_server.get() {
+            "Geht an die Geräte am temporären Server. Endgültig bestätigt sie erst der \
+             Hauptserver, sobald er erreichbar ist."
+        } else {
+            "Wird gesendet, sobald der Server erreichbar ist."
+        }
+    };
     let files: Vec<_> = (0..)
         .zip(message.attachments.clone())
         .map(|(number, attachment)| {
@@ -511,7 +528,7 @@ fn Message(message: ChatMessage, me: Id) -> impl IntoView {
             {files}
             {(!message.text.is_empty()).then(|| view! { <Markdown text=message.text /> })}
             <Show when=move || is_waiting.get()>
-                <p class="soft">"Wird gesendet, sobald der Server erreichbar ist."</p>
+                <p class="soft">{waiting_text}</p>
             </Show>
         </article>
     }

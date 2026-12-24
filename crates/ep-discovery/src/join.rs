@@ -25,6 +25,8 @@ pub struct Joined {
     pub stream: PcStream,
     /// Der PC reicht nur zum Hauptserver weiter, siehe [`crate::Host::as_gateway`].
     pub is_gateway: bool,
+    /// Auf diese Version haben sich beide geeinigt, siehe [`ep_sync::join::VERSIONS`].
+    pub version: u32,
 }
 
 /// Was das Gerät beim temporären Server will.
@@ -207,7 +209,11 @@ async fn greet(
                 version,
                 is_gateway,
             } if hello.versions.contains(&version) => {
-                return Ok(Joined { stream, is_gateway });
+                return Ok(Joined {
+                    stream,
+                    is_gateway,
+                    version,
+                });
             }
             Answer::Accepted { .. } => return Err(JoinFailed::Refused(Answer::Version)),
             refused => return Err(JoinFailed::Refused(refused)),

@@ -294,6 +294,45 @@ async fn only_unconfirmed_decisions_can_be_discarded() {
 }
 
 #[tokio::test]
+async fn history_of_objects_has_everything_but_refused_changes() {
+    let directory = TempDir::new().unwrap();
+    let (server, device) = (
+        open(&directory, "server.db").await,
+        open(&directory, "device.db").await,
+    );
+    let elsewhere = |id, project, object| ChangeContent {
+        object: ObjectRef {
+            project: Id::from_u128(project),
+            object: Id::from_u128(object),
+        },
+        ..change(id, id as u64)
+    };
+    let confirmations = confirmed(&server, &[Entry::Change(change(1, 1))]).await;
+    device.confirm(&confirmations).await.unwrap();
+    for content in [
+        change(2, 2),
+        change(3, 3),
+        elsewhere(4, 1, 9),
+        elsewhere(5, 9, 2),
+    ] {
+        write(&device, &content).await;
+    }
+    let refused = Entry::Change(change(3, 3));
+    device.refuse(&refused, Refusal::Outdated).await.unwrap();
+
+    let ids = async |objects: &[ObjectRef]| {
+        let objects = objects.iter().copied().collect();
+        let history = device.history_of(&objects).await.unwrap();
+        let ids = history.iter().map(|(change, _)| change.id.as_u128());
+        ids.collect::<BTreeSet<_>>()
+    };
+    assert_eq!(ids(&[CASE]).await, [1, 2].into());
+    let other = elsewhere(5, 9, 2).object;
+    assert_eq!(ids(&[CASE, other]).await, [1, 2, 5].into());
+    assert_eq!(ids(&[]).await, [].into());
+}
+
+#[tokio::test]
 async fn confirmation_outweighs_a_refusal() {
     let directory = TempDir::new().unwrap();
     let (server, device) = (

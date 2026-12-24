@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{ChatMessage, ChatState, ChatTarget, Id};
+use ep_core::{ChatMessage, ChatState, ChatTarget, Id, Permission};
 use ep_web_store::{OutgoingFile, local_time};
 use leptos::{ev, prelude::*, task::spawn_local};
 
@@ -53,7 +53,15 @@ impl Chat {
         let me = session.account_id();
         let messages = Memo::new(move |_| {
             data.with(|data| match data {
-                Data::Ready(snapshot) if me.is_some() => ChatMessage::all(&snapshot.current),
+                Data::Ready(snapshot) if me.is_some() => {
+                    let mut messages = ChatMessage::all(&snapshot.current);
+                    messages.retain(|one| {
+                        is_for_me(one, me, |project| {
+                            session.may_in(project, Permission::ReadChat)
+                        })
+                    });
+                    messages
+                }
                 _ => Vec::new(),
             })
         });
@@ -198,6 +206,13 @@ impl Chat {
     }
 }
 
+/// Am temporären Server speichert der PC auch Nachrichten, die seine Person nicht lesen
+/// darf, denn er gibt sie an andere weiter. Eigene bleiben zu sehen, bis der Hauptserver
+/// sie hat.
+fn is_for_me(message: &ChatMessage, me: Option<Id>, reads: impl Fn(Id) -> bool) -> bool {
+    Some(message.author) == me || message.project().is_none_or(reads)
+}
+
 fn merge_into(personal: RwSignal<ChatState>, other: &ChatState) {
     let mut state = personal.get_untracked();
     state.merge(other);
@@ -325,7 +340,29 @@ fn store(me: Id, state: &ChatState) {
 
 #[cfg(test)]
 mod tests {
+    use ep_core::{Timestamp, WallTime};
+
     use super::*;
+
+    #[test]
+    fn foreign_messages_need_the_right_to_read() {
+        let [me, other, open, closed] = [1, 2, 10, 11].map(Id::from_u128);
+        let shows = |author, target| {
+            let message = ChatMessage {
+                id: Id::from_u128(5),
+                target,
+                author,
+                sent: Timestamp::from_parts(WallTime::from_unix_millis(1), 0, author),
+                text: "Hallo".to_owned(),
+                attachments: Vec::new(),
+            };
+            is_for_me(&message, Some(me), |project| project == open)
+        };
+        assert!(shows(other, ChatTarget::Project(open)));
+        assert!(!shows(other, ChatTarget::Project(closed)));
+        assert!(shows(me, ChatTarget::Project(closed)));
+        assert!(shows(other, ChatTarget::Person(me)));
+    }
 
     #[test]
     fn excerpts_fit_in_one_line() {

@@ -471,6 +471,8 @@ impl Receiver<'_> {
         let mut known = *self.transit.known.borrow();
         let mut places = Vec::with_capacity(withheld.len());
         let mut entries = Vec::new();
+        // Was über den temporären Server kam, liegt hier noch unbestätigt.
+        let mut foreign = self.foreign_unconfirmed().await?;
         for withheld in withheld {
             withheld.verify(self.server)?;
             let number = withheld.place.number;
@@ -479,6 +481,8 @@ impl Receiver<'_> {
             }
             known = known.max(number);
             if let Some(entry) = transit.in_flight.remove(&withheld.entry) {
+                entries.push(entry);
+            } else if let Some(entry) = foreign.remove(&withheld.entry) {
                 entries.push(entry);
             } else if let Some(entry) = self.former().await?.remove(&withheld.entry) {
                 entries.push(entry);
@@ -493,6 +497,16 @@ impl Receiver<'_> {
         drop(transit);
         self.answered();
         Ok(())
+    }
+
+    async fn foreign_unconfirmed(&self) -> Result<HashMap<EntryDigest, Entry>, Problem> {
+        let own_device = self.runner.key.public().id();
+        let outbox = self.runner.store.outbox().await?.into_iter();
+        let foreign = outbox.filter(|change| change.content.timestamp.device() != own_device);
+        let entries = foreign.map(|change| Entry::Change(change.content));
+        Ok(entries
+            .map(|entry| (EntryDigest::of(&entry), entry))
+            .collect())
     }
 
     async fn former(&mut self) -> Result<&mut HashMap<EntryDigest, Entry>, Problem> {

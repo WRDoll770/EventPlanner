@@ -17,8 +17,13 @@ use std::{
 };
 
 use crate::{
-    AccountName, ChangeContent, Id, Permission, PermissionSet, Person, ProjectAccesses, PublicKey,
-    WallTime, chat::CHAT, gdtf::GDTF, plugin::PLUGINS, stock::STOCK, wiki::WIKI,
+    AccountName, Area, ChangeContent, ChatMessage, History, Id, Permission, PermissionSet, Person,
+    ProjectAccesses, PublicKey, WallTime,
+    chat::{CHAT, check_chat_change, project_of_chat_change},
+    gdtf::GDTF,
+    plugin::PLUGINS,
+    stock::STOCK,
+    wiki::WIKI,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,13 +54,42 @@ pub struct TempServerPc {
 }
 
 impl TempServerPc {
-    /// Gehört ein Objekt aus diesem Projekt in den Abgleich über den PC?
+    /// Stellt der PC dieses Projekt bereit?
     ///
-    /// Material, Wiki, Chat, GDTF-Ablage und Plugins haben keine Projekte. Im Chat
-    /// stehen auch Direktnachrichten, die der PC nicht sehen darf.
+    /// Material, Wiki, Chat, GDTF-Ablage und Plugins stehen unter eigenen Kennungen, die
+    /// keine Projekte sind.
     pub fn shares(&self, project: Id) -> bool {
         ![STOCK, WIKI, CHAT, GDTF, PLUGINS].contains(&project) && self.projects.contains(&project)
     }
+
+    /// Wozu diese Änderung gehört, wenn sie in den Abgleich über den PC darf.
+    ///
+    /// `messages` enthält alles, was zu Nachrichten bekannt ist, um die es geht. Zu
+    /// welchem Chat eine gelöschte gehörte, steht nur dort. Ist sie unbekannt, bleibt die
+    /// Änderung hier, denn es könnte eine Direktnachricht sein. Dateien erkennt der
+    /// Aufrufer.
+    pub fn place_of(&self, change: &ChangeContent, messages: &History) -> Option<LanPlace> {
+        let place = if ChatMessage::is_message(change.object) {
+            LanPlace {
+                project: project_of_chat_change(messages, change)?,
+                area: Area::ProjectChat,
+            }
+        } else {
+            LanPlace {
+                project: change.object.project,
+                area: Area::Projects,
+            }
+        };
+        self.shares(place.project).then_some(place)
+    }
+}
+
+/// Wozu eine Änderung am temporären Server gehört. Danach richten sich die Rechte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LanPlace {
+    pub project: Id,
+    /// [`Area::Projects`] oder [`Area::ProjectChat`].
+    pub area: Area,
 }
 
 impl DevicePass {
@@ -128,17 +162,33 @@ impl DevicePass {
     /// Darf der temporäre Server diese Änderung von dem Gerät mit diesem Ausweis
     /// vorläufig annehmen?
     ///
-    /// Vorher müssen Ausweis und Unterschrift geprüft sein. Ob die Änderung eine
-    /// Datei betrifft und zu einem bereitgestellten Projekt gehört, prüft der
-    /// Aufrufer. Endgültig entscheidet der Hauptserver mit [`crate::judge`].
-    pub fn check_change(&self, change: &ChangeContent) -> Result<(), ChangeRejected> {
+    /// Vorher müssen Ausweis und Unterschrift geprüft sein. `place` und `messages` wie
+    /// bei [`TempServerPc::place_of`]. Endgültig entscheidet der Hauptserver mit
+    /// [`crate::judge`].
+    pub fn check_change(
+        &self,
+        change: &ChangeContent,
+        place: Option<LanPlace>,
+        messages: &History,
+    ) -> Result<(), ChangeRejected> {
         if change.author != self.account {
-            Err(ChangeRejected::WrongAuthor)
-        } else if self.may_in(change.object.project, Permission::EditProjects) {
-            Ok(())
-        } else {
-            Err(ChangeRejected::MissingPermission)
+            return Err(ChangeRejected::WrongAuthor);
         }
+        let place = place.ok_or(ChangeRejected::NotShared)?;
+        if !self.may_in(place.project, place.area.write()) {
+            return Err(ChangeRejected::MissingPermission);
+        }
+        // Nach einem Abbruch kommt dieselbe Änderung noch einmal.
+        let is_known = || {
+            let mut known = messages.object_changes(change.object);
+            known.any(|known| known.id == change.id)
+        };
+        if place.area == Area::ProjectChat && !is_known() {
+            // Empfänger gibt es nur bei Direktnachrichten.
+            check_chat_change(messages, change, self.is_admin, false)
+                .map_err(|_| ChangeRejected::NotAllowed)?;
+        }
+        Ok(())
     }
 
     /// Darf die Person am temporären Server Dateien kurz teilen?
@@ -151,10 +201,10 @@ impl DevicePass {
         self.is_admin || permissions.contains(permission)
     }
 
-    /// Darf die Person dieses Projekt lesen? Sonst bekommt sie daraus nichts, auch
-    /// nicht das selbst Geschriebene.
-    pub fn reads_project(&self, project: Id) -> bool {
-        self.may_in(project, Permission::ReadProjects)
+    /// Darf die Person das lesen? Sonst bekommt sie daraus nichts, auch nicht das
+    /// selbst Geschriebene.
+    pub fn reads(&self, place: LanPlace) -> bool {
+        self.may_in(place.project, place.area.read())
     }
 
     /// Darf die Person alle bereitgestellten Projekte lesen?
@@ -196,7 +246,11 @@ fn later(time: WallTime, by: Duration) -> WallTime {
 pub enum ChangeRejected {
     /// Sie nennt eine andere Person als der Ausweis.
     WrongAuthor,
+    /// Sie gehört zu nichts, was der PC bereitstellt.
+    NotShared,
     MissingPermission,
+    /// Eine Nachricht lässt sich nicht ändern und eine fremde nicht löschen.
+    NotAllowed,
 }
 
 /// Warum sich Gerät und PC nicht vertrauen.
@@ -315,19 +369,142 @@ mod tests {
             seen_decisions: [].into(),
         };
         let mut pass = pass(START);
-        assert_eq!(pass.check_change(&change(7)), Ok(()));
+        let check = |pass: &DevicePass, author| {
+            let (change, messages) = (change(author), History::default());
+            let place = pass.temp_server.as_ref().unwrap();
+            pass.check_change(&change, place.place_of(&change, &messages), &messages)
+        };
+        assert_eq!(check(&pass, 7), Ok(()));
         let foreign = Err(ChangeRejected::WrongAuthor);
-        assert_eq!(pass.check_change(&change(8)), foreign);
+        assert_eq!(check(&pass, 8), foreign);
 
         pass.in_projects.clear();
         pass.permissions = [Permission::EditMaterial].into_iter().collect();
         let denied = Err(ChangeRejected::MissingPermission);
-        assert_eq!(pass.check_change(&change(7)), denied);
+        assert_eq!(check(&pass, 7), denied);
 
         // Admins dürfen alles, aber auch nur unter ihrem eigenen Namen.
         pass.is_admin = true;
-        assert_eq!(pass.check_change(&change(7)), Ok(()));
-        assert_eq!(pass.check_change(&change(8)), foreign);
+        assert_eq!(check(&pass, 7), Ok(()));
+        assert_eq!(check(&pass, 8), foreign);
+
+        pass.temp_server.as_mut().unwrap().projects.clear();
+        assert_eq!(check(&pass, 7), Err(ChangeRejected::NotShared));
+    }
+
+    /// Eine Änderung an der Nachricht mit der Kennung 50.
+    fn in_chat(id: u128, author: u128, action: crate::Action) -> ChangeContent {
+        ChangeContent {
+            timestamp: crate::Timestamp::from_parts(at(START + id as u64), 0, Id::from_u128(1)),
+            id: Id::from_u128(id),
+            author: Id::from_u128(author),
+            object: ChatMessage::object(Id::from_u128(50)),
+            action,
+            seen: [].into(),
+            seen_decisions: [].into(),
+        }
+    }
+
+    fn to(target: crate::ChatTarget) -> crate::Action {
+        ChatMessage::create(target, "Hallo", &[]).unwrap()
+    }
+
+    fn known(changes: &[ChangeContent]) -> History {
+        let mut history = History::default();
+        for content in changes.iter().cloned() {
+            history.insert(crate::Change {
+                content,
+                signature: None,
+            });
+        }
+        history
+    }
+
+    #[test]
+    fn only_messages_in_provided_projects_have_a_place() {
+        use crate::{Action, ChatTarget};
+        let project = Id::from_u128(10);
+        let pc = TempServerPc {
+            key: PC,
+            projects: [project, CHAT].into(),
+        };
+        let here = to(ChatTarget::Project(project));
+        let elsewhere = to(ChatTarget::Project(Id::from_u128(11)));
+        let in_no_project = to(ChatTarget::Project(CHAT));
+        let direct = to(ChatTarget::Person(Id::from_u128(8)));
+        let chat = Some(LanPlace {
+            project,
+            area: Area::ProjectChat,
+        });
+        for (action, expected) in [
+            (&here, chat),
+            (&elsewhere, None),
+            (&in_no_project, None),
+            (&direct, None),
+        ] {
+            let written = in_chat(1, 7, action.clone());
+            assert_eq!(pc.place_of(&written, &History::default()), expected);
+            // Bei einer Löschung entscheidet die Nachricht, die verschwindet.
+            let deleted = in_chat(2, 7, Action::Delete);
+            assert_eq!(pc.place_of(&deleted, &known(&[written])), expected);
+            assert_eq!(pc.place_of(&deleted, &History::default()), None);
+        }
+        // Wer das Ziel einer Nachricht umschreibt, bekommt sie so nicht heraus.
+        for [old, new] in [[&direct, &here], [&here, &direct], [&here, &elsewhere]] {
+            let known = known(&[in_chat(1, 7, old.clone())]);
+            assert_eq!(pc.place_of(&in_chat(2, 7, new.clone()), &known), None);
+        }
+    }
+
+    #[test]
+    fn chat_has_its_own_rights_and_rules() {
+        use crate::{Action, ChatTarget};
+        let project = Id::from_u128(10);
+        let place = |area| LanPlace { project, area };
+        let chat = place(Area::ProjectChat);
+        let mut pass = pass(START);
+        let mut allow = |permissions: &[Permission]| {
+            let set = permissions.iter().copied().collect();
+            pass.in_projects = [(project, set)].into();
+            pass.clone()
+        };
+        let message = in_chat(1, 7, to(ChatTarget::Project(project)));
+        let nothing = History::default();
+
+        let projects = allow(&[Permission::ReadProjects, Permission::EditProjects]);
+        assert!(projects.reads(place(Area::Projects)) && !projects.reads(chat));
+        let denied = Err(ChangeRejected::MissingPermission);
+        assert_eq!(
+            projects.check_change(&message, Some(chat), &nothing),
+            denied
+        );
+
+        let writer = allow(&[Permission::WriteChat]);
+        assert!(!writer.reads(chat));
+        assert_eq!(writer.check_change(&message, Some(chat), &nothing), Ok(()));
+        let reader = allow(&[Permission::ReadChat]);
+        assert!(reader.reads(chat) && !reader.reads(place(Area::Projects)));
+        assert_eq!(reader.check_change(&message, Some(chat), &nothing), denied);
+
+        // Noch einmal geschickt ist erlaubt, ändern nicht.
+        let own = known(std::slice::from_ref(&message));
+        assert_eq!(writer.check_change(&message, Some(chat), &own), Ok(()));
+        let again = in_chat(2, 7, message.action.clone());
+        let not_allowed = Err(ChangeRejected::NotAllowed);
+        assert_eq!(writer.check_change(&again, Some(chat), &own), not_allowed);
+
+        let foreign = known(&[in_chat(1, 8, message.action.clone())]);
+        let deleted = in_chat(2, 7, Action::Delete);
+        assert_eq!(writer.check_change(&deleted, Some(chat), &own), Ok(()));
+        assert_eq!(
+            writer.check_change(&deleted, Some(chat), &foreign),
+            not_allowed
+        );
+        let admin = DevicePass {
+            is_admin: true,
+            ..writer
+        };
+        assert_eq!(admin.check_change(&deleted, Some(chat), &foreign), Ok(()));
     }
 
     #[test]
@@ -356,8 +533,14 @@ mod tests {
         };
         let pass = issue(&[own, hidden, plain]);
         let change = |project| pass.may_in(project, Permission::EditProjects);
+        let reads = |pass: &DevicePass, project| {
+            pass.reads(LanPlace {
+                project,
+                area: Area::Projects,
+            })
+        };
         assert_eq!(
-            [own, hidden, plain].map(|one| pass.reads_project(one)),
+            [own, hidden, plain].map(|one| reads(&pass, one)),
             [true, false, false]
         );
         assert_eq!([own, hidden, plain].map(change), [true, false, true]);
@@ -369,7 +552,7 @@ mod tests {
         assert!(!pass.reads_projects());
         assert!(issue(&[own]).reads_projects());
         // Nicht bereitgestellt, also steht es auch nicht im Ausweis.
-        assert!(!pass.reads_project(elsewhere));
+        assert!(!reads(&pass, elsewhere));
         assert_eq!(issue(&[]).permissions, account.permissions());
     }
 

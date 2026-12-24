@@ -1,7 +1,7 @@
 //! Was dieses Gerät für andere zum Hauptserver weiterleitet und was die Person dazu
 //! entschieden hat.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ep_core::{Id, LARGEST_BRIDGED_FILE, OnlineConsent, OnlineRequest};
 use ep_json::{BridgeState, BrowserWay, CarriedShare, CarriedShares};
@@ -39,6 +39,8 @@ pub(super) struct Helping {
     pub(super) are_browsers_allowed: bool,
     /// Unter diesen Adressen holen sich Browser die Proxy-Datei.
     pub(super) browser_addresses: Vec<String>,
+    /// Projekte, deren Chat gerade über den temporären Server geht.
+    pub(super) chats: BTreeSet<Id>,
 }
 
 /// Wie nah dieses Gerät dem temporären Server ist.
