@@ -165,8 +165,8 @@ pub fn ReceiveForm() -> impl IntoView {
             // Kein `Field`: Der Knopf hieße sonst für Screenreader nur „Ordner“.
             <div class="field">
                 <b>"Ordner"</b>
-                <div class="receive-folder">
-                    <p>{move || receiving.folder()}</p>
+                <div class="receive-place">
+                    <p class="receive-folder">{move || receiving.folder()}</p>
                     <button type="button" class="button" on:click=on_folder disabled=is_waiting>
                         "Anderen Ordner wählen"
                     </button>

@@ -603,13 +603,13 @@ button.row:hover { background: var(--panel); }
 .field > b { font-weight: 550; font-size: 15px; }
 /* So breit wie das Formular darunter. */
 .receive-intro { max-width: 640px; }
-.receive-folder { display: flex; flex-wrap: wrap; gap: 10px; }
+.receive-place { display: flex; flex-wrap: wrap; gap: 10px; }
 /* Sieht nicht wie ein Eingabefeld aus, weil man hier nichts tippen kann. */
-.receive-folder > p { flex: 1 1 260px; min-height: 44px; padding: 10px 12px; border-radius: 8px; background: var(--panel); overflow-wrap: anywhere; }
+.receive-folder { flex: 1 1 260px; min-height: 44px; padding: 10px 12px; border-radius: 8px; background: var(--panel); overflow-wrap: anywhere; }
 @media (max-width: 600px) {
   .share { padding: 16px 14px; }
   .share-actions .button { flex: 1 1 140px; }
-  .receive-folder .button { flex: 1 1 100%; }
+  .receive-place .button { flex: 1 1 100%; }
 }
 
 /* Chat */
