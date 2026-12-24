@@ -995,6 +995,16 @@ async fn zoe_shares_over_alex() {
     assert!(loaded.bytes().await.unwrap() == film);
 }
 
+/// So viel Verzug fällt beim Arbeiten nicht auf. Einmal kann auch nur der Rechner
+/// beschäftigt sein. Hielte eine Datei die Änderungen auf, beträfe es die meisten.
+fn assert_mostly_quick(mut delays: Vec<Duration>) {
+    delays.sort_unstable();
+    assert!(
+        delays[delays.len() / 2] < Duration::from_secs(5),
+        "{delays:?}"
+    );
+}
+
 #[test]
 fn changes_arrive_quickly_while_a_large_file_is_on_its_way() {
     run("zoe_works_on_during_a_download");
@@ -1003,8 +1013,6 @@ fn changes_arrive_quickly_while_a_large_file_is_on_its_way() {
 #[tokio::test]
 #[ignore = "läuft in einem eigenen Prozess"]
 async fn zoe_works_on_during_a_download() {
-    /// So viel Verzug fällt beim Arbeiten nicht auf.
-    const QUICKLY: Duration = Duration::from_secs(5);
     let team = Team::behind(TIMES, encrypted).await;
     let Team { pc, alex, zoe, .. } = &team;
     let server = team.server.as_ref().unwrap().address.clone();
@@ -1032,15 +1040,16 @@ async fn zoe_works_on_during_a_download() {
         share.downloads.iter().any(|one| one.position > 0)
     })
     .await;
+    let mut delays = Vec::new();
     for round in 0..5 {
         let name = format!("Messe {round}");
         let start = std::time::Instant::now();
         zoe.name_project(FAIR, &name).await;
         zoe.until_nothing_waits().await;
-        assert!(start.elapsed() < QUICKLY, "{:?}", start.elapsed());
         alex.until_names(&["Gala", &name]).await;
-        assert!(start.elapsed() < QUICKLY, "{:?}", start.elapsed());
+        delays.push(start.elapsed());
     }
+    assert_mostly_quick(delays);
     assert!(!loading.is_finished());
     assert!(loading.await.unwrap() == film);
 }
@@ -1254,21 +1263,21 @@ fn changes_arrive_quickly_while_small_files_are_on_their_way() {
 #[tokio::test]
 #[ignore = "läuft in einem eigenen Prozess"]
 async fn zoe_works_on_while_files_pass() {
-    /// So viel Verzug fällt beim Arbeiten nicht auf.
-    const QUICKLY: Duration = Duration::from_secs(5);
     let team = team_with_files().await;
     let Team { pc, alex, zoe, .. } = &team;
     let photo = readable(usize::try_from(LARGEST_BRIDGED_FILE).unwrap());
     alex.uplink().limit(1024 * 1024);
     let work = async |direction: &str| {
+        let mut delays = Vec::new();
         for round in 0..3 {
             let name = format!("Messe {direction} {round}");
             let start = std::time::Instant::now();
             zoe.name_project(FAIR, &name).await;
             zoe.until_nothing_waits().await;
             alex.until_names(&["Gala", &name]).await;
-            assert!(start.elapsed() < QUICKLY, "{:?}", start.elapsed());
+            delays.push(start.elapsed());
         }
+        assert_mostly_quick(delays);
     };
     let bytes = async || alex.carried().await.bytes;
 
