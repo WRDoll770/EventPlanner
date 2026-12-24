@@ -200,6 +200,16 @@ Entschieden am 22.12.2026:
 - **E18:** Nach dem Ablauf lässt sich ein abgebrochener Download nicht fortsetzen.
 - **E19:** Der Absender kann einen Tempshare verlängern, auch nach dem Ablauf, solange sein Gerät die Datei noch anbietet. Link und Passwort bleiben gleich. Ein beendeter Tempshare bleibt beendet.
 
+## Dateien ohne Verbindung hinzufügen
+
+- Dateien für ein Projekt und neue Fassungen lassen sich immer hinzufügen, solange die Person ein Konto hat. Sie liegen auf dem Gerät und gehen von selbst hoch, sobald die Verbindung steht. Das übersteht Neuladen und Neustart, auf der Website und in der Desktop-App. Entschieden in #470.
+- In den Verlauf kommt eine Datei erst, wenn ihr Inhalt beim Server ist. Vom Gerät verschwindet sie erst, wenn er auch den Eintrag bestätigt hat. Lehnt er ihn ab, etwa weil inzwischen das Recht fehlt, steht sie mit dem Grund wieder in der Liste, bis die Person sie noch einmal schickt oder verwirft.
+- Fragen bleiben ebenso stehen: Der Name ist schon vergeben, jemand anderes war mit einer neuen Fassung schneller, oder die Datei ist gelöscht.
+- Gibt es das Projekt auf dem Gerät nicht mehr, stehen wartende Dateien auf der Seite „Projekte“.
+- Alle Tabs teilen sich die wartenden Dateien, und nur einer lädt hoch. Ohne HTTPS kennt der Browser dafür keine Sperre. Dann laden vielleicht zwei Tabs denselben Inhalt, eingetragen wird er trotzdem nur einmal.
+- Reicht der Platz auf dem Gerät nicht, sagt die Seite das gleich und nimmt die Datei nicht an. Mit Verbindung geht sie ohne Kopie auf dem Gerät hoch, dafür muss die Seite offen bleiben. So ist es immer bei der GDTF-Ablage.
+- Ansehen und Herunterladen gehen weiter nur mit Verbindung.
+
 ## Chat
 
 - Eine Nachricht ist ein eigenes Objekt im Verlauf mit einem einzigen Feld. Darin stehen Ziel (Projekt oder Person), Angaben zu angehängten Dateien und Text zusammen, damit nie nur ein Teil ankommt. So nutzt der Chat denselben Abgleich wie alles andere, auch ohne Netz.

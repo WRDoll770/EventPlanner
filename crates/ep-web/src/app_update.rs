@@ -39,13 +39,13 @@ pub fn AppUpdateHint() -> impl IntoView {
     move || {
         let update = update.get()?;
         let commit = update.commit.map(|commit| format!(" ({commit})"));
-        // Ausgewählte Dateien kennt nur diese Seite. Ein Neustart verlöre sie.
-        let is_uploading = move || state.uploads.all.with(|all| !all.is_empty());
+        // Manche Dateien kennt nur diese Seite. Ein Neustart verlöre sie.
+        let is_uploading = move || state.uploads.has_unsaved();
         Some(view! {
             <section class="update" aria-label="Update der App">
                 <p>"Neue Version" {commit} ". Beim Update startet die App neu."</p>
                 <Show when=is_uploading>
-                    <p>"Das geht, sobald unter „Dateien“ nichts mehr auf das Hochladen wartet."</p>
+                    <p>"Das geht, sobald unter „Dateien“ und „GDTF“ nichts mehr hochlädt, das nicht auf diesem Rechner gespeichert ist."</p>
                 </Show>
                 <button
                     class="button"

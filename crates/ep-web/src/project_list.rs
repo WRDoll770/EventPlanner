@@ -5,6 +5,7 @@ use crate::{
     browser::today,
     calendar::ExportButton,
     field_history::OpenHint,
+    files::LostUploads,
     format,
     hand_over::LocalProjectsHint,
     rights::{RightsHint, may},
@@ -42,6 +43,7 @@ pub fn ProjectList() -> impl IntoView {
         </div>
         <RightsHint area=Area::Projects />
         <LocalProjectsHint />
+        <LostUploads />
         <Show
             when=move || has_projects.get()
             fallback=move || {

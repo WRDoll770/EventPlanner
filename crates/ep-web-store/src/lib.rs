@@ -14,6 +14,7 @@ mod outgoing;
 mod saving;
 mod store;
 mod sync;
+mod uploads;
 
 pub use app::is_desktop_app;
 
@@ -32,3 +33,4 @@ pub use model::{Model, ModelStore, Placement, Sending, Start};
 pub use outgoing::{OutgoingFile, OutgoingMessage, OutgoingStore};
 pub use store::{WebStore, local_time, new_id, random_bytes};
 pub use sync::{Identity, SyncError};
+pub use uploads::{FileGoal, WaitingFile, WaitingFileStore, WaitingState};

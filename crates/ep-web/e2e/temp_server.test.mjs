@@ -367,7 +367,6 @@ scenario("Über ein anderes Gerät gehen kleine Dateien sofort, große warten au
   await openProject(page, "Sommerfest");
   await page.getByRole("link", { name: "Dateien", exact: true }).click();
   await page.getByText("Du bist offline. Ansehen, Hoch- und Herunterladen").waitFor();
-  assert.ok(await button(page, "Dateien hochladen").isDisabled());
 
   await change(page, { file_limit: 10_000_000 });
   await page.getByText("Dateien bis 10 MB gehen darüber, größere warten").waitFor();
