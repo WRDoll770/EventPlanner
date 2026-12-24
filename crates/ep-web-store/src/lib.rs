@@ -11,6 +11,7 @@ mod error;
 mod local;
 mod model;
 mod outgoing;
+mod saving;
 mod store;
 mod sync;
 

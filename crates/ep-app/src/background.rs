@@ -6,7 +6,10 @@
 //! Hinweis mehr und keinen Weg zurück.
 
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -23,6 +26,10 @@ const CHECK_EVERY: Duration = Duration::from_secs(5);
 /// So lange bleibt der Rechner nach dem letzten Download noch wach. Bricht das
 /// Netz kurz weg, schliefe er sonst sofort ein und niemand könnte fortsetzen.
 const LINGER: Duration = Duration::from_secs(90);
+/// Länger hält Speichern das Beenden nicht auf. Ein großes Modell braucht auf einem
+/// langsamen Laufwerk ein paar Sekunden.
+const LONGEST_SAVING: Duration = Duration::from_secs(10);
+const LONGEST_ANSWER: Duration = Duration::from_secs(2);
 
 /// Kennungen in den Menüs der App.
 const OPEN: &str = "open";
@@ -53,10 +60,11 @@ pub enum CloseAnswer {
 /// nach. Beim zweiten Mal läuft die App im Hintergrund weiter, damit das Fenster
 /// auch dann zugeht, wenn die Oberfläche nicht antwortet.
 pub fn close_requested(app: &AppHandle, api: &CloseRequestApi) {
+    api.prevent_close();
     let Some(did_ask) = ask_if_sharing(app) else {
+        quit(app);
         return;
     };
-    api.prevent_close();
     if did_ask && let Some(backend) = app.state::<Data>().opened() {
         backend.ask_to_close(false);
         hide(app);
@@ -67,7 +75,7 @@ pub fn close_requested(app: &AppHandle, api: &CloseRequestApi) {
 fn quit_requested(app: &AppHandle) {
     match ask_if_sharing(app) {
         Some(false) => show(app),
-        Some(true) | None => app.exit(0),
+        Some(true) | None => quit(app),
     }
 }
 
@@ -86,8 +94,38 @@ pub async fn answer(app: &AppHandle, answer: CloseAnswer) {
     match answer {
         CloseAnswer::KeepOpen => {}
         CloseAnswer::ShareInBackground => hide(app),
-        CloseAnswer::Quit => app.exit(0),
+        CloseAnswer::Quit => quit(app),
     }
+}
+
+/// Beendet die App, sobald die Oberfläche alles gespeichert hat. Modelle und
+/// Nachrichten liegen im Speicher des Fensters, und der schreibt im Hintergrund.
+fn quit(app: &AppHandle) {
+    let app = app.clone();
+    // Der Thread des Fensters muss weiterlaufen, sonst käme keine Antwort.
+    thread::spawn(move || {
+        if let Some(window) = app.get_webview_window(MAIN) {
+            let _ = window.hide();
+            let started = Instant::now();
+            while started.elapsed() < LONGEST_SAVING && is_saving(&window) {
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+        app.exit(0);
+    });
+}
+
+/// Fragt die Oberfläche, siehe `saving.rs` in `ep-web-store`. Antwortet sie nicht,
+/// gibt es auch nichts mehr zu retten.
+fn is_saving(window: &WebviewWindow) -> bool {
+    let (sender, answer) = mpsc::channel();
+    let asked = window.eval_with_callback("window.EP_SAVING > 0", move |answer| {
+        let _ = sender.send(answer);
+    });
+    asked.is_ok()
+        && answer
+            .recv_timeout(LONGEST_ANSWER)
+            .is_ok_and(|answer| answer == "true")
 }
 
 fn hide(app: &AppHandle) {

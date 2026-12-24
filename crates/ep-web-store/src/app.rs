@@ -22,6 +22,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::{
     StoreError,
+    saving::Saving,
     store::{decode_all, local_time},
 };
 
@@ -391,6 +392,7 @@ async fn save<E>(
     command: &str,
     mut plan: impl FnMut(&Snapshot) -> Result<Json, E>,
 ) -> Result<Result<Snapshot, E>, StoreError> {
+    let _saving = Saving::begin();
     let mut known = load(account).await?;
     loop {
         let request = match plan(&known) {
