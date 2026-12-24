@@ -10,16 +10,23 @@ use std::{
 use ep_core::FileContent;
 use ep_json::ServerAnswer;
 use ep_store::{FileStoreError, StoredFile};
+use ep_sync::client::Status;
 use serde::Deserialize;
-use tokio::{task::spawn_blocking, time::sleep};
+use tokio::{sync::watch, task::spawn_blocking, time::sleep};
 
-use super::Target;
-use crate::AppError;
+use crate::{AppError, server::Http};
 
 /// So groß ist ein Teil höchstens, wie auf der Website. nginx nimmt ohne eigene
 /// Einstellung nicht mehr an.
 const PART: u64 = 1024 * 1024;
 const ASK_AGAIN: Duration = Duration::from_secs(1);
+
+/// Der Hauptserver mit der Anmeldung dort.
+pub struct MainServer {
+    pub http: Http,
+    pub session: String,
+    pub status: watch::Receiver<Status>,
+}
 
 /// Warum es nicht weiterging.
 #[derive(Debug, PartialEq, Eq)]
@@ -66,13 +73,13 @@ struct Refusal {
 
 /// Bringt `stored` zum Server. `report` erfährt, wie viele Bytes schon da sind.
 pub async fn upload(
-    target: &Target,
+    server: &MainServer,
     content: FileContent,
     stored: Arc<StoredFile>,
     report: impl Fn(u64),
 ) -> Result<(), Problem> {
-    let Target { http, session, .. } = target;
-    let address = target.status.borrow().address.clone();
+    let MainServer { http, session, .. } = server;
+    let address = server.status.borrow().address.clone();
     let mut answer = http.begin_upload(&address, session, content).await?;
     loop {
         answer = match read(&answer)? {

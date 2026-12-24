@@ -212,10 +212,9 @@ async fn file_without_a_server_opens_after_a_restart() {
 }
 
 #[tokio::test]
-async fn files_are_only_stored_here_without_a_server() {
-    let folder = TempDir::new().unwrap();
-    let (_server, kim) = server(&folder).await;
-    let adding = kim.backend.add_file_part(content(b"a"), 0, b"a".to_vec());
+async fn files_are_only_stored_after_choosing_how_to_work() {
+    let app = App::with_times(quick()).await;
+    let adding = app.backend.add_file_part(content(b"a"), 0, b"a".to_vec());
     let refused = adding.await;
     assert!(
         matches!(refused, Err(AppError::InvalidRequest)),

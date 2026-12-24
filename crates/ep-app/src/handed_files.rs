@@ -5,7 +5,7 @@
 //! Bis er auch den Eintrag bestätigt, bleiben sie auf diesem Rechner. Lehnt er etwas ab,
 //! steht die Datei mit dem Grund in der Liste, bis die Person entscheidet.
 
-mod upload;
+pub mod upload;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -32,10 +32,8 @@ use tokio::{
     time::{Instant, sleep, sleep_until},
 };
 
-use self::upload::{Problem, upload};
-use crate::{
-    AppError, local_files::LocalFiles, saved::write_private, server::Http, workspace::Workspace,
-};
+use self::upload::{MainServer, Problem, upload};
+use crate::{AppError, local_files::LocalFiles, saved::write_private, workspace::Workspace};
 
 const LIST: &str = "uebernahme.json";
 /// Nach einem Fehler der Datenbank.
@@ -103,9 +101,7 @@ impl Waiting {
 /// Das Konto, in das die Dateien gehen.
 pub struct Target {
     pub workspace: Workspace,
-    pub http: Http,
-    pub session: String,
-    pub status: watch::Receiver<Status>,
+    pub server: MainServer,
     /// Im Speicher des Kontos hat sich etwas geändert.
     pub on_change: Box<dyn Fn() + Send + Sync>,
 }
@@ -296,7 +292,7 @@ impl Shared {
     }
 
     async fn run(&self, target: &Target) {
-        let mut status = target.status.clone();
+        let mut status = target.server.status.clone();
         let mut version = self.version.subscribe();
         let mut has_ended = false;
         let mut retry = Retry::default();
@@ -357,7 +353,7 @@ impl Shared {
 
     /// Wartet, bis das Hochladen dieser Datei keinen Sinn mehr hat.
     async fn is_stopped(&self, target: &Target, file: ObjectRef) {
-        let mut status = target.status.clone();
+        let mut status = target.server.status.clone();
         let mut version = self.version.subscribe();
         loop {
             let is_wanted = self
@@ -512,7 +508,7 @@ impl Shared {
             let stored = self.files.find(content).await?;
             let stored = stored.ok_or(AppError::HandedOver)?;
             let report = |bytes| self.show(file, HandedState::Sending(sent + bytes));
-            upload(target, content, Arc::new(stored), report).await?;
+            upload(&target.server, content, Arc::new(stored), report).await?;
             sent += content.size;
         }
         let Workspace { device, author, .. } = target.workspace;
@@ -562,11 +558,11 @@ fn contents_of(history: &History, changes: &BTreeSet<Id>) -> BTreeSet<FileConten
 
 /// Server 2 nimmt keine Dateien an, und über das Gerät einer anderen Person geht hier
 /// nichts von selbst, denn das kostet deren Datenvolumen.
-const fn may_upload(status: &Status) -> bool {
+pub const fn may_upload(status: &Status) -> bool {
     matches!(status.link, Link::Online) && !status.is_sync_only && !status.is_provisional
 }
 
-async fn wait_until(time: Option<Instant>) {
+pub async fn wait_until(time: Option<Instant>) {
     match time {
         Some(time) => sleep_until(time).await,
         None => pending().await,

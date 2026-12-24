@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -15,7 +16,7 @@ use ep_json::{
 use ep_store::Store;
 use ep_sync::hidden_bookings_to_json;
 
-use crate::{AppError, identity::new_id, viewer::Viewer};
+use crate::{AppError, identity::new_id, lan_files::LanFiles, viewer::Viewer};
 
 /// Eine Datenbank und wer darin schreibt.
 ///
@@ -25,6 +26,9 @@ pub struct Workspace {
     pub store: Store,
     pub device: Id,
     pub author: Id,
+    /// Weiß, welche Änderungen an Dateien am festgelegten PC nur für andere da sind. Ohne
+    /// Konto fehlt es.
+    pub lan_files: Option<Arc<LanFiles>>,
 }
 
 /// Was die App über die angemeldete Person weiß. Ohne Server ist es leer.
@@ -252,7 +256,7 @@ impl Workspace {
     async fn contents(&self, person: &Person) -> Result<Contents, AppError> {
         // In dieser Reihenfolge fehlt nichts, was der Server dazwischen ablehnt.
         let state = self.store.snapshot().await?;
-        let mut contents = Contents::accepted(&state, &self.viewer(person));
+        let mut contents = Contents::accepted(&state, &self.viewer(person, &state));
         for (entry, refusal) in self.store.refused().await? {
             let state = SyncState {
                 written_at: None,
@@ -286,11 +290,15 @@ impl Workspace {
     }
 
     fn snapshot(&self, state: &ep_store::Snapshot, person: &Person) -> Snapshot {
-        Contents::accepted(state, &self.viewer(person)).snapshot(self.author, person)
+        Contents::accepted(state, &self.viewer(person, state)).snapshot(self.author, person)
     }
 
-    fn viewer(&self, person: &Person) -> Viewer {
+    fn viewer(&self, person: &Person, state: &ep_store::Snapshot) -> Viewer {
+        let files = self.lan_files.as_ref();
         Viewer {
+            hidden: files
+                .map(|files| files.hidden_changes(state))
+                .unwrap_or_default(),
             account: Some(self.author),
             unreadable: person.unreadable.clone(),
         }
@@ -361,6 +369,11 @@ fn change_entry(
         // Bestätigungen führt `ep-store` selbst.
         receipt: None,
     }
+}
+
+/// So heißt der Speicher eines Kontos.
+pub fn account_database(account: Id) -> String {
+    format!("event-planner-{account}.db")
 }
 
 /// Legt den Ordner einer Datenbank an und öffnet sie.

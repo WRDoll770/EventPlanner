@@ -21,7 +21,6 @@ use ep_store::Store;
 use ep_sync::{
     Retry, SignedPass, Stock, StockReport, StockRequest,
     client::{Status, device_key, trusted_servers},
-    lan_transfer::Contents,
 };
 use tokio::{
     fs::File,
@@ -283,16 +282,15 @@ impl StockFolder {
     }
 }
 
-impl Contents for StockFolder {
-    type File = File;
-
-    async fn open(&self, id: Id) -> Option<(File, u64)> {
+/// Damit gibt der PC sie den Geräten, siehe [`ep_sync::lan_transfer::Contents`].
+impl StockFolder {
+    pub async fn open(&self, id: Id) -> Option<(File, u64)> {
         let file = File::open(self.whole(id)).await.ok()?;
         let length = file.metadata().await.ok()?.len();
         Some((file, length))
     }
 
-    fn suspect(&self, id: Id) {
+    pub fn suspect(&self, id: Id) {
         if self.whole(id).exists() {
             // Klappt es nicht, meldet es das nächste Gerät wieder.
             let _ = fs::write(self.damaged(id), "");

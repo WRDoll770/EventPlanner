@@ -38,12 +38,12 @@ use ep_sync::{
     client::{
         Link, OnlineWay, Status, TempServerShares, Way,
         direct::Direct,
-        lan::{BridgeTalk, Lan, LanStatus},
+        lan::{self, BridgeTalk, Lan, LanStatus},
         trusted_servers,
     },
     join::{
-        Answer, CHAT_VERSION, DIRECT_MESSAGES_VERSION, FILES_VERSION, MATERIAL_AND_WIKI_VERSION,
-        Purpose, TunnelId,
+        Answer, CHAT_VERSION, DIRECT_MESSAGES_VERSION, FILE_CHANGES_VERSION, FILES_VERSION,
+        MATERIAL_AND_WIKI_VERSION, Purpose, TunnelId,
     },
     lan::{BridgeOrder, BridgeReport, Wish, WishAnswer},
     lan_transfer::Shelf,
@@ -64,9 +64,10 @@ use crate::{
     AppError, LocalNetwork, WebFiles,
     bridge::{Cargo, ForFiles, FromPc, PcBridge, ToPc, ToShare},
     guest_shares::GuestShares,
-    lan_files::{LanFiles, PcDoor, Source},
+    lan_files::{LanFiles, Lists, PcDoor, Source},
     lan_stock::StockFolder,
     lan_website::{self, Room},
+    new_files::{NewFiles, PcContents},
     server::Http,
     traffic::Traffic,
     viewer::Viewer,
@@ -111,6 +112,8 @@ pub struct TempServerOverview {
     pub direct_messages: BTreeSet<Id>,
     /// Projekte, aus denen diese Person jetzt Dateien vom temporären Server bekommt.
     pub files: Vec<Id>,
+    /// Projekte, in denen jetzt auch neue und geänderte Dateien über ihn gehen.
+    pub new_files: Vec<Id>,
 }
 
 impl From<TempServerOverview> for ep_json::TempServer {
@@ -140,6 +143,7 @@ impl From<TempServerOverview> for ep_json::TempServer {
             has_material_and_wiki: overview.has_material_and_wiki,
             direct_messages: overview.direct_messages.iter().map(Id::to_string).collect(),
             files: overview.files.iter().map(Id::to_string).collect(),
+            new_files: overview.new_files.iter().map(Id::to_string).collect(),
         }
     }
 }
@@ -159,6 +163,7 @@ pub struct Setup {
     pub lan_files: Arc<LanFiles>,
     /// Hier liegen am festgelegten PC die Dateien für alle.
     pub stock: StockFolder,
+    pub new_files: Arc<NewFiles>,
     pub times: SwitchTimes,
     /// Bekommen Browser, solange dieser PC der temporäre Server ist.
     pub website: WebFiles,
@@ -215,6 +220,7 @@ impl TempServer {
             http: setup.http,
             lan_files: Arc::clone(&setup.lan_files),
             stock: setup.stock,
+            new_files: setup.new_files,
             helping: Arc::clone(&helping),
             traffic: Arc::clone(&traffic),
             pc_seen_at: AtomicU64::new(0),
@@ -269,6 +275,7 @@ impl TempServer {
             has_material_and_wiki: helping.has_material_and_wiki,
             direct_messages: helping.direct_messages,
             files: self.lan_files.projects(),
+            new_files: self.lan_files.changing_projects(),
         }
     }
 
@@ -471,6 +478,7 @@ struct Runner {
     http: Http,
     lan_files: Arc<LanFiles>,
     stock: StockFolder,
+    new_files: Arc<NewFiles>,
     helping: Arc<watch::Sender<Helping>>,
     traffic: Arc<Traffic>,
     /// Wann dieses Gerät den PC zuletzt gesehen hat, nach der eigenen Uhr. Die läuft
@@ -734,6 +742,7 @@ impl Runner {
             key: self.key.clone(),
             pc,
             direct: Some(direct),
+            files: Some(lan::LanFiles::Guest(self.lan_files.for_sync())),
         };
         let role = if pass.check_temp_server(own, now).is_ok() {
             let end = pass.valid_until.as_unix_millis();
@@ -772,7 +781,7 @@ impl Runner {
     /// erst, wenn niemand mehr lädt.
     async fn host(
         &self,
-        lan: Lan,
+        mut lan: Lan,
         servers: &[PublicKey],
         pass: &DevicePass,
         sharing: &mut JoinSet<()>,
@@ -790,12 +799,20 @@ impl Runner {
         let mut for_files = bridge.for_files();
         let mut wishes = Vec::new();
         let at_pc = AtPc { runner: self };
-        let here = Source::Here(self.stock.clone());
-        at_pc.set_shared(&lan, FILES_VERSION, here).await;
         let main_server = self.main_server.clone();
         let now = Arc::new(move || corrected_time(&main_server));
         let shelf = Shelf::new(servers.to_vec(), lan.pc.projects.clone(), now);
         let shelf = Arc::new(shelf);
+        let mut own_lists = self.lan_files.lists();
+        learn_own(&shelf, &mut own_lists, pass);
+        lan.files = Some(lan::LanFiles::Pc(Arc::clone(&shelf)));
+        let contents = Arc::new(PcContents {
+            stock: self.stock.clone(),
+            new: Arc::clone(&self.new_files),
+            lan: lan.clone(),
+        });
+        let here = Source::Here(Arc::clone(&contents));
+        at_pc.set_shared(&lan, FILE_CHANGES_VERSION, here).await;
         let (sender, mut guests) = mpsc::channel(8);
         let revision = Arc::new(watch::Sender::new(0));
         let mut changes = revision.subscribe();
@@ -843,10 +860,10 @@ impl Runner {
                         continue;
                     }
                     if guest.purpose == Purpose::Files {
-                        let (shelf, stock) = (Arc::clone(&shelf), self.stock.clone());
+                        let (shelf, contents) = (Arc::clone(&shelf), Arc::clone(&contents));
                         running.spawn(async move {
                             // Warum die Verbindung endet, ist egal. Das Gerät kommt wieder.
-                            let _ = shelf.serve(guest.stream, guest.pass.device, &stock).await;
+                            let _ = shelf.serve(guest.stream, &guest.pass, &*contents).await;
                         });
                         continue;
                     }
@@ -875,6 +892,7 @@ impl Runner {
                     wishes = new;
                 }
                 () = news(&mut changes) => (self.on_change)(true),
+                () = news(&mut own_lists) => learn_own(&shelf, &mut own_lists, pass),
                 Some(_) = running.join_next() => {}
                 Some(_) = sharing.join_next() => {}
                 never = &mut website, if may_let_browsers_in => match never {},
@@ -1151,13 +1169,16 @@ impl Runner {
         };
         self.forget_old_answer();
         let at_pc = AtPc { runner: self };
-        let pc = Source::Pc(Arc::new(PcDoor {
+        let pc = Arc::new(PcDoor {
             address,
             key: self.key.clone(),
             pass: door.pass.clone(),
             servers: door.servers.to_vec(),
-        }));
-        at_pc.set_shared(&lan, version, pc).await;
+            takes_changes: lan.files.is_some(),
+        });
+        let source = Source::Pc(Arc::clone(&pc));
+        at_pc.set_shared(&lan, version, source).await;
+        let mut giving = std::pin::pin!(self.lan_files.give_new(&pc, &lan.pc.projects));
         self.set(state);
         self.set_nearness(Nearness::Connected);
         let (reports, outgoing) = mpsc::channel(TALK_AHEAD);
@@ -1217,6 +1238,7 @@ impl Runner {
             }
             tokio::select! {
                 _ = &mut following => return,
+                never = &mut giving, if pc.takes_changes => match never {},
                 Ok(place) = reports.reserve(), if !unsent.is_empty() => {
                     if let Some(report) = unsent.next() {
                         place.send(report);
@@ -1370,12 +1392,22 @@ fn carry_or_refuse(
     });
 }
 
-/// Eine ältere App auf der anderen Seite bricht bei Umschlägen ab.
+/// Eine ältere App auf der anderen Seite bricht bei Nachrichten ab, die sie nicht kennt.
 fn for_version(mut lan: Lan, version: u32) -> Lan {
     if version < DIRECT_MESSAGES_VERSION {
         lan.direct = None;
     }
+    if version < FILE_CHANGES_VERSION {
+        lan.files = None;
+    }
     lan
+}
+
+/// Am PC: Auch dessen Person sieht am temporären Server nur, was in ihren Listen steht.
+fn learn_own(shelf: &Shelf, lists: &mut watch::Receiver<Lists>, pass: &DevicePass) {
+    for list in lists.borrow_and_update().values() {
+        shelf.learn(&list.access, pass.device);
+    }
 }
 
 /// Am PC: schreibt und bekommt die eigenen Direktnachrichten, bis er aufhört.

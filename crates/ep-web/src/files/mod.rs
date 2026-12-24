@@ -98,6 +98,10 @@ pub fn obstacle(connection: Connection, is_provisional: bool) -> Option<&'static
 /// Was gilt, solange Dateien vom temporären Server kommen.
 const FROM_PC: &str = "Der Hauptserver ist gerade nicht erreichbar. Ansehen und Herunterladen \
                        gehen trotzdem, die Dateien kommen vom temporären Server.";
+/// Ebenso, wenn auch neue und geänderte Dateien über ihn gehen.
+const OVER_PC: &str = "Der Hauptserver ist gerade nicht erreichbar. Hinzufügen, Ansehen und \
+                       Herunterladen gehen trotzdem über den temporären Server. Der Hauptserver \
+                       bekommt Neues von diesem Rechner, sobald er zurück ist.";
 
 /// Lassen sich gerade Dateien hinzufügen? Ohne Verbindung warten sie auf dem Gerät. Ganz
 /// ohne Server geht es nur in der Desktop-App, denn ein Browser kann sie nicht verlässlich
@@ -209,6 +213,8 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                     {move || {
                         if keeps_files {
                             Some("Deine Dateien liegen nur auf diesem Rechner.".to_owned())
+                        } else if session.sends_to_pc(project, 0) {
+                            Some(OVER_PC.to_owned())
                         } else if session.loads_from_pc(project) {
                             Some(FROM_PC.to_owned())
                         } else {
@@ -216,7 +222,8 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                         }
                     }}
                     {move || {
-                        (!keeps_files && may_write.get() && can_add(session) && !session.can_send(0))
+                        (!keeps_files && may_write.get() && can_add(session) && !session.can_send(0)
+                            && !session.sends_to_pc(project, 0))
                             .then_some(
                                 " Neue Dateien kannst du schon hinzufügen. Sie warten auf diesem Gerät und gehen dann von selbst hoch.",
                             )
@@ -373,11 +380,15 @@ pub fn can_be_opened(node: &FileNode) -> Memo<bool> {
     })
 }
 
-/// Kommt die geltende Fassung gerade vom temporären Server?
+/// Kommt die geltende Fassung gerade vom temporären Server? Neues hat er erst mit einer App,
+/// die auch das weitergibt.
 pub fn is_at_pc(file: ObjectRef) -> Memo<bool> {
     let session = use_session();
     let is_waiting = is_field_waiting(file, FileField::Content.of_file());
-    Memo::new(move |_| session.loads_from_pc(file.project) && !is_waiting.get())
+    Memo::new(move |_| {
+        session.loads_from_pc(file.project)
+            && (!is_waiting.get() || session.loads_new_from_pc(file.project))
+    })
 }
 
 /// Ebenso für eine Datei dieser Größe, deren Prüfsumme in diesem Feld steht.
@@ -809,8 +820,14 @@ pub fn LostUploads() -> impl IntoView {
 #[component]
 fn Rows(own: Signal<Vec<Upload>, LocalStorage>, files: Memo<ProjectFiles>) -> impl IntoView {
     let session = use_session();
+    // Nichts davon geht gerade zum Hauptserver.
+    let keeps_all = Memo::new(move |_| {
+        let own = own.read();
+        let mut own = own.iter();
+        session.keeps_files() || own.all(|upload| session.keeps_file(upload.project, upload.size))
+    });
     let title = move || {
-        if session.keeps_files() {
+        if keeps_all.get() {
             "Hinzufügen"
         } else {
             "Hochladen"
@@ -818,7 +835,7 @@ fn Rows(own: Signal<Vec<Upload>, LocalStorage>, files: Memo<ProjectFiles>) -> im
     };
     let hint = move || {
         let own = own.read();
-        if session.keeps_files() {
+        if keeps_all.get() {
             "Lass die App offen, bis alles auf diesem Rechner gespeichert ist.".to_owned()
         } else if own.iter().all(Upload::is_saved) {
             format!(
@@ -857,7 +874,8 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
     let state = app_state();
     let session = use_session();
     let name = upload.name.as_str().to_owned();
-    let size = upload.size;
+    let (project, size) = (upload.project, upload.size);
+    let is_kept = Memo::new(move |_| session.keeps_file(project, size));
     let id = upload.id;
     let status = RwSignal::from(upload.status.clone());
     let target = {
@@ -881,7 +899,7 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
         move || match status.get() {
             Status::Saving => format!("Wird {} gespeichert …", here()),
             Status::NameTaken(_) => format!("Hier gibt es schon eine Datei „{name}“."),
-            Status::Waiting if session.keeps_files() => "Wartet".to_owned(),
+            Status::Waiting if is_kept.get() => "Wartet".to_owned(),
             Status::Waiting if session.is_provisional.get() => {
                 "Geht weiter, sobald Server 1 zurück ist.".to_owned()
             }
@@ -896,7 +914,7 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
                 format!("{} von {}", file_size(sent), file_size(size))
             }
             Status::Paused => "Angehalten".to_owned(),
-            Status::Changed(_) if session.keeps_files() => {
+            Status::Changed(_) if is_kept.get() => {
                 "Inzwischen gibt es schon eine neuere Fassung.".to_owned()
             }
             Status::Changed(_) => {
@@ -904,7 +922,7 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
             }
             Status::Gone => "Die Datei wurde inzwischen gelöscht.".to_owned(),
             Status::Failed(reason) | Status::Invalid(reason) => {
-                format!("Nicht {}. {reason}", done_word(session))
+                format!("Nicht {}. {reason}", done_word(is_kept.get()))
             }
             Status::AlreadyThere(title) => {
                 format!("Diese Datei gibt es schon in der Ablage, bei „{title}“.")

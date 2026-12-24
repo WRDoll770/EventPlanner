@@ -56,7 +56,7 @@ impl LanFileChanges {
         let is = |wanted: FileField| {
             *field == wanted.of_file() || wanted.of_folder().is_some_and(|folder| *field == folder)
         };
-        if is(FileField::Name) && change.seen.is_empty() {
+        if creates_file(change) {
             changed.creators.insert(change.author);
         } else if is(FileField::Folder) {
             // Unlesbares zählt wie ganz oben. Dann sieht es nur, wer es geschrieben hat.
@@ -171,6 +171,36 @@ pub fn files_missing_content<'a>(
         })
         .map(|change| change.object)
         .collect()
+}
+
+/// Dateien und Ordner, die laut `unconfirmed` auf einem anderen Gerät als `device`
+/// entstanden sind und die der Hauptserver noch nicht kennt.
+///
+/// Was hier danach mit ihnen geschah, wartet auf sie. Käme eine Löschung vor der Datei an,
+/// wüsste der Hauptserver nicht, was sie löscht, und eine neue Fassung hielte er für eine
+/// neue Datei. Dann lehnte er womöglich die Datei selbst ab.
+pub fn files_created_elsewhere<'a>(
+    unconfirmed: impl IntoIterator<Item = &'a ChangeContent>,
+    device: Id,
+) -> BTreeSet<ObjectRef> {
+    let creations = unconfirmed
+        .into_iter()
+        .filter(|change| creates_file(change));
+    let (own, others): (Vec<_>, Vec<_>) =
+        creations.partition(|change| change.timestamp.device() == device);
+    let own: BTreeSet<_> = own.into_iter().map(|change| change.object).collect();
+    let others = others.into_iter().map(|change| change.object);
+    others.filter(|object| !own.contains(object)).collect()
+}
+
+/// Bekommt damit eine neue Datei oder ein neuer Ordner seinen Namen?
+fn creates_file(change: &ChangeContent) -> bool {
+    let Action::Set { field, .. } = &change.action else {
+        return false;
+    };
+    let name = FileField::Name;
+    let is_name = *field == name.of_file() || Some(field) == name.of_folder().as_ref();
+    is_name && change.seen.is_empty()
 }
 
 #[cfg(test)]

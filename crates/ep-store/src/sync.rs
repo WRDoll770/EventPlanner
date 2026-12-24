@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use ep_core::{
     Accepted, Area, Change, ChangeContent, ChatMessage, ChatTarget, Confirmation, ContentOrigin,
     Decision, Decisions, Entry, HiddenBooking, History, Id, Known, NotAccepted, ObjectRef, Place,
-    Project, ProjectAccess, Refusal, Signature, Term, Timestamp, files_missing_content,
-    is_file_change, plugin_contents, readmit,
+    Project, ProjectAccess, Refusal, Signature, Term, Timestamp, files_created_elsewhere,
+    files_missing_content, is_file_change, plugin_contents, readmit,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -309,35 +309,34 @@ impl Store {
 
     /// Der Postausgang einer Person in der Reihenfolge, in der die Einträge auf
     /// diesem Gerät entstanden sind. Was zu einer Datei gehört, deren Inhalt dem
-    /// Hauptserver noch fehlt, bleibt weg, siehe [`Store::add_new_content`].
+    /// Hauptserver noch fehlt, bleibt weg, siehe [`Store::add_new_content`]. Ebenso wartet
+    /// alles zu Dateien, die er erst noch vom Gerät einer anderen Person bekommt.
     pub async fn outgoing(&self, author: Id, device: Id) -> Result<Vec<Entry>, StoreError> {
         let mut transaction = self.pool.begin().await?;
         let changes = sqlx::query(
             "SELECT * FROM changes
-             WHERE confirmed = 0 AND author = ?
+             WHERE confirmed = 0
                  AND number NOT IN (SELECT change FROM refused_changes)
              ORDER BY number",
         )
-        .bind(id_blob(author))
         .fetch_all(&mut *transaction)
         .await?;
-        let mut entries = changes
+        let mut changes = changes
             .iter()
-            .map(|row| Ok(Entry::Change(read_change(row)?.content)))
+            .map(|row| Ok(read_change(row)?.content))
             .collect::<Result<Vec<_>, StoreError>>()?;
+        let mut waiting = files_created_elsewhere(&changes, device);
+        changes.retain(|change| change.author == author && change.timestamp.device() == device);
+        waiting.extend(files_missing_content(
+            &changes,
+            &load_new_contents(&mut transaction).await?,
+        ));
+        let mut entries: Vec<_> = changes.into_iter().map(Entry::Change).collect();
         let decisions = pending_decisions(&mut transaction).await?;
         let own = decisions.into_iter().filter(|d| d.author == author);
         entries.extend(own.map(Entry::Decision));
         entries.retain(|entry| entry.timestamp().device() == device);
-        let missing = load_new_contents(&mut transaction).await?;
-        if !missing.is_empty() {
-            let changes = entries.iter().filter_map(|entry| match entry {
-                Entry::Change(change) => Some(change),
-                Entry::Decision(_) => None,
-            });
-            let waiting = files_missing_content(changes, &missing);
-            entries.retain(|entry| !waiting.contains(&entry.object()));
-        }
+        entries.retain(|entry| !waiting.contains(&entry.object()));
         // Eine Entscheidung muss nach den Änderungen ankommen, zwischen denen
         // sie wählt, und vor allem, was auf ihr aufbaut.
         entries.sort_by_key(Entry::timestamp);

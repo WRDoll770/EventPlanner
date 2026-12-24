@@ -39,8 +39,13 @@ pub struct LocalFiles {
 
 impl LocalFiles {
     pub fn new(data: &Path) -> Self {
+        Self::in_folder(data.join(FOLDER))
+    }
+
+    /// Eine eigene Ablage in diesem Ordner.
+    pub fn in_folder(folder: PathBuf) -> Self {
         Self {
-            folder: data.join(FOLDER),
+            folder,
             store: Arc::default(),
         }
     }
@@ -137,6 +142,20 @@ pub struct Cleanup {
 }
 
 impl Cleanup {
+    /// Löscht sofort alles außer `needed`.
+    pub async fn keep_only(
+        self,
+        needed: impl IntoIterator<Item = FileContent>,
+    ) -> Result<(), AppError> {
+        let needed = needed.into_iter();
+        let needed = needed
+            .map(|content| ContentHash::from_bytes(content.hash))
+            .collect();
+        let work = move || self.handed.remove_unused(&needed, SystemTime::now() + KEEP);
+        spawn_blocking(work).await.map_err(io::Error::other)??;
+        Ok(())
+    }
+
     /// Löscht alles außer `needed`. Was in keiner Datei steht, also auch nicht in `known`,
     /// bleibt noch eine Weile.
     pub async fn finish(

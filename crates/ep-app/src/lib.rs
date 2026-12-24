@@ -25,6 +25,7 @@ mod lan_website;
 mod local_files;
 mod local_network;
 mod media;
+mod new_files;
 #[cfg(feature = "window")]
 mod notification;
 mod offline_files;

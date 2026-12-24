@@ -276,6 +276,69 @@ async fn files_wait_until_the_main_server_has_their_content() {
     assert_eq!(outgoing().await.len(), of_file.len() + 2);
 }
 
+/// Käme die Löschung zuerst an, hielte der Hauptserver die Kennung für vergeben und lehnte
+/// die Datei ab.
+#[tokio::test]
+async fn changes_wait_for_files_another_device_still_has_to_send() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory, "device.db").await;
+    let server = open(&directory, "server.db").await;
+    let (theirs, ours) = [77, 78]
+        .map(|object| FileNode::object(Id::from_u128(1), Id::from_u128(object)))
+        .into();
+    let create = |object: ObjectRef, first: u64| {
+        let content = FileContent {
+            hash: [7; 32],
+            size: 5,
+        };
+        let name = FileName::new("Plan.pdf").unwrap();
+        let actions = FileNode::create_file(&name, None, content);
+        let changes = (first..)
+            .zip(actions)
+            .map(move |(id, action)| ChangeContent {
+                object,
+                action,
+                ..change(u128::from(id), id)
+            });
+        changes.collect::<Vec<_>>()
+    };
+    let elsewhere = |content: ChangeContent| ChangeContent {
+        timestamp: Timestamp::from_parts(content.timestamp.time(), 0, Id::from_u128(0xb)),
+        author: ALEX,
+        ..content
+    };
+    let delete = |object, id: u64| ChangeContent {
+        object,
+        action: Action::Delete,
+        ..change(u128::from(id), id)
+    };
+    let their_file: Vec<_> = create(theirs, 10).into_iter().map(elsewhere).collect();
+    let mut foreign = their_file.clone();
+    foreign.push(elsewhere(delete(ours, 40)));
+    let foreign: Vec<_> = foreign
+        .into_iter()
+        .map(|content| Change {
+            content,
+            signature: Some(Signature::from_bytes([1])),
+        })
+        .collect();
+    store.save_foreign(&foreign, |_| [0; 32]).await.unwrap();
+    let own = create(ours, 20);
+    let deleted = delete(theirs, 30);
+    for content in own.iter().chain([&deleted]) {
+        write(&store, content).await;
+    }
+
+    // Auf das Eigene wartet nichts, auch wenn andere damit schon etwas getan haben.
+    let mut expected: Vec<_> = own.into_iter().map(Entry::Change).collect();
+    assert_eq!(store.outgoing(KIM, DEVICE).await.unwrap(), expected);
+    let their_file: Vec<_> = their_file.into_iter().map(Entry::Change).collect();
+    let answers = confirmed(&server, &their_file).await;
+    store.confirm(&answers).await.unwrap();
+    expected.push(Entry::Change(deleted));
+    assert_eq!(store.outgoing(KIM, DEVICE).await.unwrap(), expected);
+}
+
 #[tokio::test]
 async fn refused_entries_stay_visible_until_the_person_discards_them() {
     let directory = TempDir::new().unwrap();
