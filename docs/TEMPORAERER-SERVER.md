@@ -87,7 +87,7 @@ Das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn fe
 | GDTF-Ablage und Plugins | Sie bestehen aus Dateien. |
 | Entscheidungen zu Konflikten | Welche die erste war, weiß nur der Hauptserver. |
 
-Bis auf die Entscheidungen zu Konflikten soll das alles noch dazukommen, siehe E1 in [ARCHITEKTUR.md](ARCHITEKTUR.md#getroffene-entscheidungen).
+Dateien und Direktnachrichten sollen noch dazukommen, siehe E1 in [ARCHITEKTUR.md](ARCHITEKTUR.md#getroffene-entscheidungen).
 
 ### Chat der Projekte
 
