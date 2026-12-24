@@ -202,7 +202,7 @@ Entschieden am 22.12.2026:
 
 ## Dateien ohne Verbindung hinzufügen
 
-- Dateien für ein Projekt und neue Fassungen lassen sich immer hinzufügen, solange die Person ein Konto hat. Sie liegen auf dem Gerät und gehen von selbst hoch, sobald die Verbindung steht. Das übersteht Neuladen und Neustart, auf der Website und in der Desktop-App. Entschieden in #470.
+- Dateien für ein Projekt und neue Fassungen lassen sich immer hinzufügen, solange die Person ein Konto hat. Sie liegen auf dem Gerät und gehen von selbst hoch, sobald die Verbindung steht. Das übersteht Neuladen und Neustart, auf der Website und in der Desktop-App. Siehe E20.
 - In den Verlauf kommt eine Datei erst, wenn ihr Inhalt beim Server ist. Vom Gerät verschwindet sie erst, wenn er auch den Eintrag bestätigt hat. Lehnt er ihn ab, etwa weil inzwischen das Recht fehlt, steht sie mit dem Grund wieder in der Liste, bis die Person sie noch einmal schickt oder verwirft.
 - Fragen bleiben ebenso stehen: Der Name ist schon vergeben, jemand anderes war mit einer neuen Fassung schneller, oder die Datei ist gelöscht.
 - Gibt es das Projekt auf dem Gerät nicht mehr, stehen wartende Dateien auf der Seite „Projekte“.
@@ -291,13 +291,15 @@ Nicht jedes Projekt nutzt beide Planer. Fehlende Leistung und fehlende Stromkrei
 
 ## Getroffene Entscheidungen
 
-- **E1 (21.12.2026):** Am temporären Server können die Apps alles. Der Browser arbeitet dort nur bei bestehender Verbindung und speichert nichts offline.
+- **E1 (21.12.2026, genauer gefasst am 24.12.2026):** Am temporären Server können die Apps alles, nur Entscheidungen zu Konflikten bleiben beim Hauptserver. Gebaut sind bisher die Projektdaten und der Projekt-Chat ohne Dateien. Es folgen Material und Wiki (#477), Dateien im Projekt (#481), Dateien im Projekt-Chat (#482) und zuletzt Direktnachrichten, verschlüsselt, damit der PC sie nicht lesen kann (#483). Der Browser arbeitet dort nur bei bestehender Verbindung und speichert nichts offline.
 - **E2 (21.12.2026):** Der festgelegte PC übernimmt nach 30 Sekunden ohne Hauptserver von selbst.
 - **E3 (21.12.2026):** Ein Gerät bleibt ohne Hauptserver 14 Tage angemeldet.
 - **E4 (21.12.2026):** Widersprechen sich zwei Admins, werden alle Berechtigten gefragt. Die erste Entscheidung, die den Hauptserver erreicht, gilt.
 - **E5 (21.12.2026):** Gäste ohne Konto dürfen am temporären Server nur lesen und nur in freigegebenen Projekten.
 - **E6 (21.12.2026):** Der Hauptserver braucht eine eigene Domain, damit HTTPS funktioniert.
 - **E7 (21.12.2026):** Material wird als Stückzahl geführt. Einzelne Geräte bekommen nur wo nötig zusätzlich eine Seriennummer.
+- **E20 (24.12.2026):** Dateien im Projekt sollen auch ohne Verbindung nutzbar sein: hinzufügen (#478), in der Desktop-App offline behalten (#479) und in der Desktop-App ganz ohne Server (#480). Behalten darf nur, wer „Dateien herunterladen“ hat. Nach dem Entzug des Zugriffs bleibt eine Kopie lesbar, bis das Gerät wieder Verbindung hat. Gebaut ist bisher das [Hinzufügen](#dateien-ohne-verbindung-hinzufügen).
+- **E21 (24.12.2026):** Wer „Material lesen“ hat, soll sehen, dass Material für ein Projekt ohne Leserecht eingeplant ist, aber nur Material, Menge und Zeitraum (#484). Dadurch erfährt man, dass es an diesen Tagen ein weiteres Projekt gibt. Gebaut ist es noch nicht.
 
 ## Reihenfolge
 
