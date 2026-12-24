@@ -259,6 +259,137 @@ Karten gibt es erst mit einem Ausweis von einem aktuellen Hauptserver. Ältere A
 
 Das steht in `ep-app`, `temp_server/neighbours.rs`, der Beitritt in `ep-discovery`, `Host::as_neighbour` und `join_neighbour`, die Karte in `ep-sync`, `DeviceCard`.
 
+## Dateien im Projekt über den PC
+
+> **Konzept zu #481, noch nicht gebaut.** Bis dahin warten Dateien auf den Hauptserver.
+
+Der PC hält die Dateien der für ihn festgelegten Projekte schon vor einem Ausfall bereit. Fällt der Hauptserver aus, laden die anderen Desktop-Apps sie von ihm und geben neue an ihn weiter. Dabei gilt:
+
+- **Der PC speichert auch Dateien, die die Person an ihm nicht sehen darf.** Der Hauptserver schickt ihm deshalb alles verschlüsselt und ohne Schlüssel.
+- **Die Schlüssel haben nur Geräte, deren Person die Datei sehen darf.** Sie bekommen sie vorher vom Hauptserver.
+- **Der PC gibt eine Datei nur heraus**, wenn das Gerät mit einer Unterschrift des Hauptservers zeigt, dass es sie haben darf.
+
+### Vorher: Der PC holt die Dateien
+
+1. Der Hauptserver vergibt je Dateiinhalt eine zufällige Kennung und einen zufälligen Schlüssel. Beides bleibt gleich, solange der Inhalt in einem bereitgestellten Projekt gebraucht wird.
+2. Der festgelegte PC bekommt eine Liste mit Kennungen und Größen, sonst nichts: keine Namen, keine Ordner, keine Prüfsummen und keine Schlüssel. Nur dieser PC bekommt sie, und er beweist dafür seinen Geräteschlüssel wie beim [Ausweis](#ausweis).
+3. Er lädt, was ihm fehlt, die kleinsten Dateien zuerst. Nach einer Unterbrechung geht es an derselben Stelle weiter. Über das Internet einer anderen Person lädt er dafür nichts.
+4. Was nicht mehr auf der Liste steht, löscht er: gelöschte Dateien, frühere Fassungen und Projekte, die ein Admin abgewählt hat. Bereit liegt immer nur die geltende Fassung.
+
+Auch Dateien, die die Person am PC sehen darf, liegen dort so. Ihre App bekommt die Schlüssel dazu wie jedes andere Gerät. So gibt es nur einen Weg, und ein Entzug wirkt überall gleich.
+
+Mindestens 5 GB lässt der PC auf der Festplatte frei. Was nicht mehr passt, fehlt, und der Admin sieht es.
+
+### Vorher: Jedes Gerät bekommt seine Dateiliste
+
+Der Hauptserver stellt jeder Desktop-App für jedes bereitgestellte Projekt zwei Teile aus:
+
+| Teil | Inhalt | Wer sieht ihn? |
+| --- | --- | --- |
+| Zugriff, unterschrieben wie der Ausweis | Schlüssel des Geräts, Projekt, Ablauf nach 14 Tagen, ob die Person dort alle Dateien sieht, die Kennungen aller Dateien und Ordner, die sie sieht, jeweils mit der des Ordners darüber, und die Kennungen der Inhalte, die sie laden darf | das Gerät und der PC |
+| Schlüssel | zu jedem dieser Inhalte die Prüfsumme und der Schlüssel, dazu, ob er nur zum Ansehen gedacht ist | nur das Gerät |
+
+Was jemand sehen darf, entscheidet dabei dieselbe Regel wie beim [Abgleich](ABGLEICH.md#dateien-nur-für-leute-mit-zugriff). Fehlt „Dateien herunterladen“, stehen nur Inhalte darin, die der Event Planner selbst anzeigt, und die App bietet nur das Ansehen an. Das prüft der Hauptserver wie beim [Ansehen](server.md#dateien-hoch--und-herunterladen) vorher am Inhalt.
+
+Die App fragt zusammen mit dem Ausweis nach und nennt die Prüfsumme ihrer Listen. Eine neue bekommt sie nur, wenn sich etwas geändert hat oder ihre mindestens eine Stunde alt ist. Beim Abmelden löscht sie die Listen.
+
+**Lange Listen** gehen in mehreren Teilen an den PC, denn eine Nachricht im Abgleich ist höchstens 4 MiB groß. Jeder Teil ist einzeln unterschrieben und nennt Gerät, Projekt, Zeitpunkt der Ausstellung, seine Nummer und die Zahl aller Teile. Der PC benutzt die Liste erst, wenn alle Teile derselben Ausstellung da sind. Vorher gibt er aus dem Projekt keine Dateien heraus und sagt dem Gerät, was fehlt.
+
+### Ohne Hauptserver: Laden
+
+1. Name, Ordner und Größe kennt das Gerät schon aus dem Abgleich mit dem Hauptserver.
+2. Nach dem Beitritt zeigt es dem PC den ersten Teil seiner Listen. Der PC prüft Unterschrift, Ablauf, Schlüssel des Geräts und Projekt.
+3. Für Dateien öffnet es eine zweite Verbindung, damit große den Abgleich nicht aufhalten. Der PC liefert nur Inhalte, die in der gezeigten Liste stehen.
+4. Das Gerät entschlüsselt und prüft die Prüfsumme aus dem Verlauf. Stimmt sie nicht, verwirft es alles. Der PC kann also keine andere Datei unterschieben.
+
+Ansehen, Abspielen und Herunterladen gehen damit wie sonst. Für das Vergleichen zweier Fassungen fehlen die früheren, das wartet auf den Hauptserver.
+
+### Ohne Hauptserver: Neues und Änderungen
+
+Neue Dateien, neue Fassungen, Umbenennen, Verschieben und Löschen laufen im Abgleich mit. Der PC nimmt sie an, wenn das Gerät in diesem Projekt „Dateien schreiben“ hat und die Datei sowie der Ordner, in den sie soll, für das Gerät sichtbar sind. Ohne Ordner, also ganz oben im Projekt, genügt das Recht.
+
+Wer „Dateien schreiben“, aber nicht „Dateien lesen“ hat, kann über den PC nichts abgeben. Neue Dateien dieser Person warten auf den Hauptserver, und die App sagt es.
+
+Für Dateiänderungen gibt es eigene Nachrichten, damit der PC eine Dateiänderung nie für etwas anderes hält.
+
+**Wer bekommt sie?** Immer zuerst: „Dateien lesen“ in diesem Projekt. Dazu muss eins davon zutreffen:
+
+| Änderung | Wer sie bekommt |
+| --- | --- |
+| an einer vorhandenen Datei oder einem Ordner | wer sie laut Liste sieht |
+| neue Datei oder neuer Ordner in einem Ordner | wer diesen Ordner sieht, und der Verfasser |
+| neue Datei oder neuer Ordner ohne Ordner darüber | nur der Verfasser |
+| Verschieben in einen anderen Ordner | wer den Eintrag und auch den neuen Ordner sieht, und wer verschoben hat. Ganz nach oben verschoben: nur wer verschoben hat. |
+| jede | wer in diesem Projekt alle Dateien sieht |
+
+**Nach dem Verschieben** gilt die strengere Regel weiter, für den Eintrag und für alles, was darin liegt oder später hineinkommt, über alle Ebenen. Der PC geht dafür von der Datei aus nach oben, solange der Ordner darüber in der Liste des Geräts steht. Wurde einer davon während des Ausfalls verschoben, muss das Gerät auch dessen neuen Ordner sehen, und für diesen gilt dieselbe Prüfung. Steht der Ordner über einer Datei nicht in der Liste, ist sie dort selbst freigegeben. Dann ändert das Verschieben des Ordners nichts daran.
+
+Im Zweifel bekommt sie ein Gerät erst über den Hauptserver. Freigaben ändern geht weiter nur mit ihm.
+
+**Der Inhalt** einer neuen Datei geht zuerst an den PC, in Teilen und mit Prüfsumme wie beim Hauptserver. Erst wenn er vollständig ist, gibt der PC den Eintrag weiter. Laden darf ihn, wer den Eintrag bekommt und „Dateien herunterladen“ hat. Fehlt dieses Recht, prüft der PC Endung und Anfang des Inhalts mit derselben Regel wie der Hauptserver (`preview.rs` in `ep-core`). Was der Event Planner selbst anzeigt, gibt er zum Ansehen heraus. Alles andere bekommt die Person nicht, und die App sagt, welches Recht fehlt.
+
+**Der Hauptserver bekommt alles genau einmal**, und zwar vom Gerät des Verfassers. Bisher steht eine Datei erst im Verlauf, wenn der Hauptserver ihren Inhalt hat, und ohne Inhalt lehnt er den Eintrag endgültig ab. Deshalb:
+
+1. Das Gerät schreibt und unterschreibt den Eintrag schon für den PC. Dem Hauptserver schickt es ihn noch nicht.
+2. Ist der Hauptserver zurück, lädt es zuerst den Inhalt hoch und schickt dann genau diesen Eintrag mit derselben Kennung.
+3. Spätere Änderungen an derselben Datei warten so lange. Alles andere geht sofort.
+
+Lehnt der Hauptserver den Eintrag ab, verschwindet er [auf allen anderen Geräten](ABGLEICH.md#ablehnungen). Beim Verfasser bleiben Datei und Grund stehen.
+
+### Wie die Dateien auf dem PC geschützt sind
+
+| Was | Auf der Festplatte des PCs |
+| --- | --- |
+| Dateien vom Hauptserver | verschlüsselt. Den Schlüssel hat der PC nicht, außer die Person dort darf die Datei selbst sehen. |
+| Namen und Ordner, die sie nicht sehen darf | gar nicht. Zu sehen sind nur Zahl und Größe der Dateien und zufällige Kennungen. |
+| Was während eines Ausfalls dazukommt | **nicht verschlüsselt**, mit Namen und Inhalt. Die Oberfläche zeigt es der Person nicht, wenn sie es nicht sehen darf. |
+
+Das Letzte ist wie beim [Chat der Projekte](#chat-der-projekte): Ohne Hauptserver kann niemand einen Schlüssel an alle verteilen, die eine neue Datei sehen dürfen. Der PC löscht den Inhalt, sobald sein Hauptserver darüber entschieden hat, spätestens nach 14 Tagen, und die Einträge mit dem nächsten Abgleich.
+
+Unter macOS und Linux darf nur das eigene Benutzerkonto den Ordner lesen, unter Windows schützt ihn der Ordner des Benutzers. Ist der PC nicht mehr festgelegt, oder meldet sich sein Konto ab, löscht die App alles davon.
+
+**Das liest der Admin beim Festlegen**, mit den echten Zahlen und Namen:
+
+> Dieser PC speichert alle Dateien der gewählten Projekte, zurzeit 12,4 GB. Dateien, die Kim nicht sehen darf, sind verschlüsselt, und Kim kann sie nicht öffnen. Was ohne Hauptserver neu dazukommt, ist auf dem PC nicht verschlüsselt. Wähle deshalb einen PC, dessen Nutzer du vertraust.
+
+**Danach sieht er dort**, wie viele Dateien auf dem PC bereitliegen, wie viel Platz sie brauchen, wie viele noch fehlen und warum, zum Beispiel „3 Dateien passen nicht mehr auf die Festplatte“. Der PC meldet das dem Hauptserver, solange er ihn erreicht. Dabei steht, von wann die Angabe ist.
+
+### Was trotzdem möglich bleibt
+
+- **Entzug:** Verliert jemand den Zugriff, wirkt das auf einem Gerät ohne Hauptserver erst, wenn die Liste abläuft, also nach höchstens 14 Tagen. Wer eine ältere Liste zeigt, die noch gilt, bekommt, was darin steht. Beides ist wie beim Ausweis.
+- **Der PC erfährt**, wie viele Dateien jemand sieht und wann welches Gerät welche Kennung lädt.
+- **Wer PC und Gerät zugleich hat**, zum Beispiel weil jemand mit Zugriff seine Schlüssel weitergibt, kann die Datei öffnen. Diese Person könnte sie auch gleich selbst weitergeben.
+- **Doppelter Platz:** Behält die Person am PC eine Datei zusätzlich offline, liegt sie zweimal da.
+
+### Verschlüsselung der Dateien
+
+Verschlüsselt wird mit ChaCha20-Poly1305 in Stücken von 64 KiB nach dem Verfahren STREAM. Jedes Stück hat eine Nummer, das letzte ist gekennzeichnet. Vertauschte, fehlende oder veränderte Stücke fallen deshalb auf. Der Schlüssel gilt nur für einen Inhalt, darum kommt bei jeder Anfrage dasselbe heraus: Der Hauptserver braucht keine zweite Kopie, und eine Übertragung lässt sich an jeder Stelle fortsetzen. Zum Abspielen lässt sich auch mitten in der Datei beginnen.
+
+Dafür nehmen wir [`aead-stream`](https://crates.io/crates/aead-stream) 0.6.0 vom Juni 2026 aus RustCrypto, Lizenz MIT oder Apache 2.0. Es baut auf `chacha20poly1305` auf, das der Server schon benutzt.
+
+Server 2 bekommt Kennungen und Schlüssel mit und stellt Listen auch aus, während er einspringt.
+
+### Dateien und ältere Programme
+
+- Ein älterer Hauptserver stellt keine Listen aus. Dann warten Dateien wie bisher.
+- Alle neuen Nachrichten zwischen Gerät und PC gehen nur an Gegenüber, deren Version des Beitritts sie kennt. Alles andere gleicht mit älteren Apps weiter ab.
+
+### Aufteilung beim Bauen
+
+1. **Hauptserver:** Kennungen, Schlüssel, verschlüsselte Auslieferung und beide Listen
+2. **PC:** holt und löscht Dateien, dazu Hinweis und Anzeige für den Admin
+3. **Laden vom PC**
+4. **Neues und Änderungen** über den PC
+
+Jeder Teil bringt seine Tests mit. Neben denen aus #481 gehören dazu:
+
+- Ein Ordner wird während des Ausfalls verschoben. Wer ihn nur über den alten Platz sah, bekommt weder neue Fassungen noch neue Dateien daraus, auch nicht aus Unterordnern. Eine einzeln freigegebene Datei darin bekommt er weiter.
+- Eine neue Datei ohne Ordner bekommen nur der Verfasser und wer alle Dateien sieht.
+- Ohne „Dateien herunterladen“ gibt der PC eine neue Datei nur heraus, wenn der Event Planner sie anzeigt. Ein umbenanntes Archiv gibt er nicht heraus.
+- Fehlt ein Teil einer langen Liste oder stammt er aus einer anderen Ausstellung, gibt der PC nichts heraus.
+
+Nach dem dritten Teil sind Pläne vor Ort schon nutzbar.
+
 ## Mitlesen im Browser
 
 Wer keine Desktop-App hat, öffnet auf einem Handy oder Rechner im selben Netz die Adresse, die auf dem PC unter „Temporärer Server“ steht, auch als QR-Code. Browser haben keinen Ausweis, und ohne HTTPS kann jemand im Netz mitlesen. Darum gilt für sie:
