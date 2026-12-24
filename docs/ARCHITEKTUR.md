@@ -19,7 +19,7 @@
 | `ep-planner` | Speichert Pläne aus `planner-core` als Änderungen im Verlauf von `ep-core`, ohne Netz, Uhr oder Dateizugriff |
 | `ep-calendar` | Projekte als Kalendertermine im iCalendar-Format, ohne Netz, Uhr oder Dateizugriff |
 | `ep-compare` | Dateiart erkennen, Texte und ZIP-Archive vergleichen, ohne Netz, Uhr oder Dateizugriff |
-| `ep-gdtf` | GDTF-Dateien für die gemeinsame Ablage prüfen und auslesen, ohne Netz, Uhr oder Dateizugriff |
+| `ep-gdtf` | GDTF-Dateien für die gemeinsame Ablage und die Planer prüfen und auslesen, ohne Netz, Uhr oder Dateizugriff |
 | `ep-store` | Datenbank und Dateiablage |
 | `ep-sync` | Protokoll, Verbindungen, Weiterleitung über andere Geräte. Siehe [ABGLEICH.md](ABGLEICH.md) |
 | `ep-sync-model` | Modell des Abgleichs zum Prüfen, kein Teil der App. Siehe [ABGLEICH-MODELL.md](ABGLEICH-MODELL.md) |

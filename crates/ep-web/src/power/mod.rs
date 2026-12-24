@@ -5,7 +5,9 @@ mod feed_dialog;
 mod feeds;
 mod fixture_dialog;
 mod fixtures;
+mod gdtf_dialog;
 mod import_dialog;
+mod import_file;
 mod page;
 pub mod remove;
 pub mod save;
@@ -29,7 +31,10 @@ pub enum PowerDialog {
     EditType(FixtureType),
     Fixture(Fixture),
     Settings,
+    /// Geräte und DMX-Kabel aus einer MVR-Datei.
     Import,
+    /// Geräte aus einem Modus einer GDTF-Datei.
+    ImportGdtf,
 }
 
 #[component]
@@ -37,6 +42,7 @@ pub fn PowerDialogs(project: Id, dialog: PowerDialog) -> impl IntoView {
     use cable::CableDialog;
     use feed_dialog::FeedDialog;
     use fixture_dialog::FixtureDialog;
+    use gdtf_dialog::GdtfDialog;
     use import_dialog::ImportDialog;
     use settings_dialog::SettingsDialog;
     use type_dialog::TypeDialog;
@@ -52,6 +58,7 @@ pub fn PowerDialogs(project: Id, dialog: PowerDialog) -> impl IntoView {
         PowerDialog::Fixture(fixture) => view! { <FixtureDialog project fixture /> }.into_any(),
         PowerDialog::Settings => view! { <SettingsDialog project /> }.into_any(),
         PowerDialog::Import => view! { <ImportDialog project /> }.into_any(),
+        PowerDialog::ImportGdtf => view! { <GdtfDialog project /> }.into_any(),
     }
 }
 

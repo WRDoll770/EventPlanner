@@ -5,8 +5,9 @@ mod common;
 use common::{PROJECT, Store, id, object};
 use ep_core::{Action, Field, ObjectRef, Project, UpdateError, Value};
 use ep_planner::{
-    Merged, Record, checked_circuits, circuit_cable, circuit_label, create, field, find, load,
-    natural_key, new_fixtures, rebase, suggest, update, update_circuit_cable,
+    Merged, Record, add_from_gdtf, checked_circuits, circuit_cable, circuit_label, create, field,
+    find, known_type, load, natural_key, new_fixtures, rebase, suggest, update,
+    update_circuit_cable,
 };
 use planner_core::{
     import::Import,
@@ -609,4 +610,109 @@ proptest! {
         };
         survives(&settings);
     }
+}
+
+fn gdtf_kind(watts: Option<f64>, channels: &[u32]) -> FixtureType {
+    FixtureType {
+        id: "Beispiel|Strahler|Basic".to_owned(),
+        name: "Beispiel Strahler".to_owned(),
+        mode: "Basic".to_owned(),
+        watts,
+        channels: channels.to_vec(),
+        ..Default::default()
+    }
+}
+
+/// Legt Geräte an und liefert, wie viele Typen das Projekt danach hat.
+fn add_gdtf(store: &mut Store, kind: &FixtureType, start: u128, amount: u128) -> usize {
+    let ids = (1..=amount).map(|number| id(start + number));
+    let changes = add_from_gdtf(&store.history, PROJECT, kind, id(start), ids);
+    store.write(changes);
+    load(&store.history, PROJECT).types.len()
+}
+
+#[test]
+fn devices_from_gdtf_get_channels_and_power() {
+    let mut store = Store::default();
+    let new = FixtureType {
+        cos_phi: Some(0.95),
+        watts_source: "gdtf".to_owned(),
+        ..gdtf_kind(Some(450.0), &[16, 1])
+    };
+    assert_eq!(add_gdtf(&mut store, &new, 100, 3), 1);
+    let plan = load(&store.history, PROJECT);
+    let expected = FixtureType {
+        id: id(100).to_string(),
+        ..new
+    };
+    assert_eq!(plan.types, [expected]);
+    let names: Vec<_> = plan.fixtures.iter().map(|one| one.name.as_str()).collect();
+    let numbered = [1, 2, 3].map(|number| format!("Beispiel Strahler {number}"));
+    assert_eq!(names, numbered);
+    for fixture in &plan.fixtures {
+        assert_eq!(fixture.type_id, id(100).to_string());
+        assert_eq!(fixture.patch, [None, None]);
+    }
+}
+
+#[test]
+fn same_gdtf_file_again_adds_to_the_same_type_and_keeps_edits() {
+    let mut store = Store::default();
+    add_gdtf(&mut store, &gdtf_kind(Some(450.0), &[16]), 100, 1);
+    let before: FixtureType = find(&store.history, object(100)).unwrap();
+    let edited = FixtureType {
+        name: "Mein Strahler".to_owned(),
+        watts: Some(500.0),
+        ..before.clone()
+    };
+    let actions = update(&before, Some(&before), &edited).unwrap();
+    store.write(actions.into_iter().map(|action| (object(100), action)));
+
+    assert_eq!(
+        add_gdtf(&mut store, &gdtf_kind(Some(450.0), &[16]), 200, 2),
+        1
+    );
+    let plan = load(&store.history, PROJECT);
+    assert_eq!(plan.types, [edited]);
+    assert_eq!(plan.fixtures.len(), 3);
+    assert!(
+        plan.fixtures
+            .iter()
+            .any(|one| one.name == "Mein Strahler 2")
+    );
+}
+
+#[test]
+fn type_is_reused_only_when_nothing_from_the_file_gets_lost() {
+    // Derselbe Name aus einer MVR-Datei, ohne eigene Angabe zur Herkunft.
+    let mut store = Store::default();
+    store.add(10, &gdtf_kind(Some(450.0), &[16]));
+    let known = |store: &Store, kind: &FixtureType| {
+        known_type(&store.history, PROJECT, kind).map(|known| known.id)
+    };
+    let same = gdtf_kind(Some(300.0), &[16]);
+    assert_eq!(known(&store, &same), Some(id(10).to_string()));
+    // Andere Kanäle, etwa aus einer neuen Fassung, oder ein anderer Modus.
+    assert_eq!(known(&store, &gdtf_kind(Some(450.0), &[17])), None);
+    let other_mode = FixtureType {
+        id: "Beispiel|Strahler|Extended".to_owned(),
+        mode: "Extended".to_owned(),
+        ..same.clone()
+    };
+    assert_eq!(known(&store, &other_mode), None);
+    // Gelöschte Typen und andere Projekte zählen nicht.
+    assert_eq!(known_type(&store.history, id(2), &same), None);
+    store.write([(object(10), Action::Delete)]);
+    assert_eq!(known(&store, &same), None);
+
+    // Kennt nur die Datei die Leistung, entsteht ein neuer Typ mit ihr.
+    let mut store = Store::default();
+    store.add(10, &gdtf_kind(None, &[16]));
+    assert_eq!(
+        known(&store, &gdtf_kind(None, &[16])),
+        Some(id(10).to_string())
+    );
+    assert_eq!(add_gdtf(&mut store, &same, 100, 1), 2);
+    // Beim nächsten Mal gewinnt der Typ mit Leistung.
+    assert_eq!(known(&store, &same), Some(id(100).to_string()));
 }

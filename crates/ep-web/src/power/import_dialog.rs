@@ -1,50 +1,35 @@
 use ep_core::Id;
 use ep_planner::{Merged, merge};
 use ep_web_store::new_id;
-use js_sys::Uint8Array;
 use leptos::{ev, prelude::*, task::spawn_local};
 use planner_core::import::{Import, import_mvr};
-use wasm_bindgen_futures::JsFuture;
 
-use super::save::{Failure, not_saved, write};
+use super::{
+    import_file::ChosenFile,
+    save::{Failure, not_saved, write},
+};
 use crate::{dialog::DialogFrame, form::Field, format::count, state::app_state};
 
 const FILE: &str = "import-file";
 /// Größere Dateien passen im Browser nicht sicher in den Speicher.
-const MAX_MEGABYTES: f64 = 300.0;
+const MAX_MEGABYTES: u32 = 300;
 
 /// Liest eine MVR-Datei und übernimmt nach einem Blick darauf ihre Geräte.
 #[component]
 pub fn ImportDialog(project: Id) -> impl IntoView {
     let state = app_state();
-    let import = RwSignal::new(None::<Import>);
-    let file_error = RwSignal::new(None::<String>);
+    let chosen = ChosenFile::<Import>::default();
+    let ChosenFile {
+        content: import,
+        error: file_error,
+        busy,
+    } = chosen;
     let problem = RwSignal::new(None::<String>);
-    let busy = RwSignal::new(false);
     let close = move || state.dialog.set(None);
 
     let on_file = move |event: ev::Event| {
-        let input: web_sys::HtmlInputElement = event_target(&event);
-        import.set(None);
-        file_error.set(None);
         problem.set(None);
-        let Some(file) = input.files().and_then(|files| files.get(0)) else {
-            return;
-        };
-        busy.set(true);
-        spawn_local(async move {
-            let result = read(&file).await;
-            // Inzwischen kann eine andere Datei gewählt sein.
-            let chosen = input.files().and_then(|files| files.get(0));
-            if chosen.as_ref() != Some(&file) {
-                return;
-            }
-            busy.set(false);
-            match result {
-                Ok(found) => import.set(Some(found)),
-                Err(text) => file_error.set(Some(text)),
-            }
-        });
+        chosen.load(&event, MAX_MEGABYTES, read);
     };
 
     let on_submit = move |event: ev::SubmitEvent| {
@@ -92,6 +77,9 @@ pub fn ImportDialog(project: Id) -> impl IntoView {
                     "Die Leistung in Watt steht nicht in der Datei oder nur manchmal in den Geräteprofilen. "
                     "Tongeräte fehlen meist ganz."
                 </p>
+                <p class="soft">
+                    "Showfiles der grandMA3 lassen sich nicht lesen. Exportiere am Pult den Patch als MVR und lade diese Datei."
+                </p>
                 <p role="status">
                     {move || match import.read().as_ref() {
                         Some(import) => summary(import),
@@ -129,14 +117,8 @@ pub fn ImportDialog(project: Id) -> impl IntoView {
     }
 }
 
-async fn read(file: &web_sys::File) -> Result<Import, String> {
-    if file.size() > MAX_MEGABYTES * 1024.0 * 1024.0 {
-        return Err(format!("Die Datei ist größer als {MAX_MEGABYTES} MB."));
-    }
-    let buffer = JsFuture::from(file.array_buffer())
-        .await
-        .map_err(|_| "Die Datei ließ sich nicht öffnen.".to_owned())?;
-    let import = import_mvr(&Uint8Array::new(&buffer).to_vec())?;
+fn read(bytes: &[u8]) -> Result<Import, String> {
+    let import = import_mvr(bytes)?;
     if import.fixtures.is_empty() {
         return Err("In der Datei sind keine Geräte.".to_owned());
     }
