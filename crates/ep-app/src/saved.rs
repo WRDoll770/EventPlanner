@@ -152,7 +152,8 @@ mod tests {
 
     use super::*;
 
-    const PROJECTS: &str = r#"{"9":{"is_owner":true,"permissions":[]}}"#;
+    const PROJECTS: &str =
+        r#"{"00000000000000000000000000000009":{"is_owner":true,"permissions":[]}}"#;
 
     fn signed_in() -> Saved {
         Saved::Server {
