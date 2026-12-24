@@ -44,7 +44,8 @@ use tokio::{
 };
 
 use crate::{
-    AppError, LocalNetwork, lan_projects::lan_projects, saved::write_private, workspace::local_time,
+    AppError, LocalNetwork, lan_projects::lan_projects, saved::write_private, viewer::Viewer,
+    workspace::local_time,
 };
 
 /// Eine unvorhersehbare Zahl. Ohne Zufall vom System wäre nichts hier sicher.
@@ -546,6 +547,7 @@ pub async fn host(
     network: &Arc<dyn LocalNetwork>,
     store: &Store,
     pc: &TempServerPc,
+    viewer: Viewer,
     main_servers: &[String],
 ) -> Infallible {
     let _open = room.open();
@@ -573,7 +575,7 @@ pub async fn host(
         loop {
             saved.borrow_and_update();
             if let Ok(state) = store.snapshot().await {
-                let new = lan_projects(&state, pc, main_servers);
+                let new = lan_projects(&state, pc, &viewer, main_servers);
                 if room.guests().projects != new {
                     room.change(|guests| guests.projects = new);
                 }
