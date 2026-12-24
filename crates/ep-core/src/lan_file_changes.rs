@@ -27,7 +27,15 @@ struct Changed {
     creators: BTreeSet<Id>,
     /// Wer ihn in welchen Ordner gelegt hat. Ohne Ordner liegt er ganz oben.
     moves: BTreeSet<(Id, Option<Id>)>,
-    contents: BTreeSet<FileContent>,
+    /// Dazu, wer ihn eingetragen hat.
+    contents: BTreeMap<FileContent, BTreeSet<Author>>,
+}
+
+/// Wer eine Änderung an welchem Gerät gemacht hat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Author {
+    pub account: Id,
+    pub device: Id,
 }
 
 /// Die Person an einem Gerät und was sie laut Hauptserver sieht.
@@ -66,8 +74,13 @@ impl LanFileChanges {
                 _ => None,
             };
             changed.moves.insert((change.author, folder));
-        } else if is(FileField::Content) {
-            changed.contents.extend(FileContent::read(value));
+        } else if is(FileField::Content)
+            && let Some(content) = FileContent::read(value)
+        {
+            changed.contents.entry(content).or_default().insert(Author {
+                account: change.author,
+                device: change.timestamp.device(),
+            });
         }
     }
 
@@ -144,13 +157,43 @@ impl LanFileChanges {
     pub fn has_content(&self, object: ObjectRef, content: FileContent) -> bool {
         self.changed
             .get(&object)
-            .is_some_and(|changed| changed.contents.contains(&content))
+            .is_some_and(|changed| changed.contents.contains_key(&content))
+    }
+
+    /// Durfte jemand dem Eintrag diesen Inhalt geben? Sonst bekäme jeder, der eine
+    /// Prüfsumme kennt, mit einer eigenen neuen Datei Zugriff auf den Inhalt einer fremden.
+    ///
+    /// `brought` sind alle Konten, die den Inhalt selbst zum PC gebracht haben. Wer das
+    /// nicht hat, muss ihn in einer Datei desselben Projekts sehen, der ihn einer von ihnen
+    /// gegeben hat. Ob das Gerät von `author` einen Eintrag sieht, sagt `sees`.
+    pub fn may_use_content(
+        &self,
+        object: ObjectRef,
+        content: FileContent,
+        brought: &BTreeSet<Id>,
+        sees: impl Fn(Author, ObjectRef) -> bool,
+    ) -> bool {
+        let authors = |changed: &Changed| changed.contents.get(&content).cloned();
+        let has_brought = |author: &Author| brought.contains(&author.account);
+        let Some(users) = self.changed.get(&object).and_then(authors) else {
+            return false;
+        };
+        let sources = || {
+            let files = self.changed.iter();
+            files.filter(|(file, changed)| {
+                file.project == object.project
+                    && authors(changed).is_some_and(|authors| authors.iter().any(has_brought))
+            })
+        };
+        users
+            .iter()
+            .any(|user| has_brought(user) || sources().any(|(file, _)| sees(*user, *file)))
     }
 
     /// Alle Inhalte, die seit dem Ausfall dazukamen.
     pub fn contents(&self) -> impl Iterator<Item = (ObjectRef, FileContent)> {
         self.changed.iter().flat_map(|(object, changed)| {
-            let contents = changed.contents.iter();
+            let contents = changed.contents.keys();
             contents.map(|content| (*object, *content))
         })
     }
@@ -508,6 +551,42 @@ mod tests {
         assert!(!changes.has_content(new, content(2)));
         assert!(!changes.has_content(FileNode::object(PROJECT, PLAN), content(1)));
         assert_eq!(changes.contents().collect::<Vec<_>>(), [(new, content(1))]);
+    }
+
+    #[test]
+    fn knowing_a_hash_is_not_enough_to_use_a_content() {
+        let file = |object| FileNode::object(PROJECT, Id::from_u128(object));
+        let (original, copy) = (file(50), file(51));
+        let elsewhere = FileNode::object(Id::from_u128(9), copy.object);
+        let name = FileName::new("Kopie.pdf").unwrap();
+        let mut changes = LanFileChanges::default();
+        for (author, object) in [(KIM, original), (ALEX, copy), (ALEX, elsewhere)] {
+            for action in FileNode::create_file(&name, None, content(1)) {
+                changes.add(&ChangeContent {
+                    object,
+                    ..change(author, object.object, action, &[])
+                });
+            }
+        }
+        let may_use = |object, brought: &[Id], seen: &[ObjectRef]| {
+            let brought = brought.iter().copied().collect();
+            changes.may_use_content(object, content(1), &brought, |author, file| {
+                assert_eq!(author.account, ALEX);
+                seen.contains(&file)
+            })
+        };
+        assert!(may_use(original, &[KIM], &[]));
+        for object in [copy, elsewhere] {
+            assert!(may_use(object, &[KIM, ALEX], &[]));
+            assert!(!may_use(object, &[KIM], &[]));
+            // Die eigene Datei zu sehen hilft nicht.
+            assert!(!may_use(object, &[KIM], &[copy, elsewhere]));
+        }
+        assert!(may_use(copy, &[KIM], &[original]));
+        // In einem anderen Projekt gelten vielleicht andere Rechte.
+        assert!(!may_use(elsewhere, &[KIM], &[original]));
+        assert!(!may_use(copy, &[], &[original, copy]));
+        assert!(!changes.may_use_content(copy, content(2), &[ALEX].into(), |_, _| true));
     }
 
     fn id() -> impl Strategy<Value = Id> {

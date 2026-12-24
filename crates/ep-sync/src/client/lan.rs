@@ -16,9 +16,9 @@ use std::{
 };
 
 use ep_core::{
-    Attachment, Change, ChangeContent, ChangeRejected, ChatMessage, Confirmation, DevicePass,
-    Entry, FileContent, History, Id, LanFileChanges, LanPlace, LanViewer, ObjectRef, Place,
-    TempServerPc, WallTime, deleted_messages, is_file_change, objects_missing_content,
+    Attachment, Author, Change, ChangeContent, ChangeRejected, ChatMessage, Confirmation,
+    DevicePass, Entry, FileContent, History, Id, LanFileChanges, LanPlace, LanViewer, ObjectRef,
+    Place, TempServerPc, WallTime, deleted_messages, is_file_change, objects_missing_content,
 };
 use ep_store::{Foreign, Store, StoreError};
 use tokio::{
@@ -623,7 +623,33 @@ impl Lan {
         Ok(self.pc.shares(file.project)
             && pass.reads(LanPlace::Files(file.project))
             && known.file_changes.has_content(file, content)
-            && self.sees_file(pass, file, &known))
+            && self.sees_file(pass, file, &known)
+            && self.may_use_content(file, content, &known).await?)
+    }
+
+    /// Hat ihn jemand der Datei gegeben, der ihn selbst gebracht hat oder dort haben darf?
+    async fn may_use_content(
+        &self,
+        file: ObjectRef,
+        content: FileContent,
+        known: &Known,
+    ) -> Result<bool, StoreError> {
+        let Some(LanFiles::Pc(shelf)) = &self.files else {
+            return Ok(false);
+        };
+        let brought = self.store.brought_by(content).await?;
+        let changes = &known.file_changes;
+        let sees = |author: Author, file: ObjectRef| {
+            let access = shelf.list_of_id(author.device, file.project);
+            access.is_some_and(|access| {
+                let viewer = LanViewer {
+                    account: author.account,
+                    access: &access,
+                };
+                changes.sees(viewer, file, shelf.now())
+            })
+        };
+        Ok(changes.may_use_content(file, content, &brought, sees))
     }
 
     /// Die Datei an der Nachricht `message` mit diesem Inhalt und das Projekt dazu, wenn das
@@ -643,6 +669,11 @@ impl Lan {
             return Ok(None);
         };
         if !self.pc.shares(project) || !pass.reads(LanPlace::Chat(project)) {
+            return Ok(None);
+        }
+        // Wer nur die Prüfsumme kennt, bekäme sonst mit einer eigenen Nachricht den Inhalt.
+        let brought = self.store.brought_by(content).await?;
+        if !brought.contains(&message.author) {
             return Ok(None);
         }
         let mut attachments = message.attachments.into_iter();
