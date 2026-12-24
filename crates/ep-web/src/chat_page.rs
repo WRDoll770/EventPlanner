@@ -347,10 +347,14 @@ pub fn ChatView(chat: ChatTarget) -> impl IntoView {
             is_at_end.set_value(rest < NEAR_END);
         }
     };
-    // Nachrichten mit Dateien, die noch hochladen.
+    // Nachrichten mit Dateien, die noch hochladen. Gleich danach stehen sie schon im
+    // Verlauf und für einen Augenblick auch noch hier.
     let outgoing = Memo::new(move |_| {
         let all = state.outgoing.messages.read();
-        let here = all.iter().filter(|message| message.target == chat);
+        let sent = state.chat.messages.read();
+        let here = all.iter().filter(|message| {
+            message.target == chat && !sent.iter().any(|sent| sent.id == message.id)
+        });
         here.map(|message| message.id).collect::<Vec<_>>()
     });
     Effect::new(move |_| {
