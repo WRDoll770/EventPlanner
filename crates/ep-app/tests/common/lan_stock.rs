@@ -866,3 +866,98 @@ async fn a_message_waits_when_the_disk_of_the_pc_is_full() {
     max.until_online().await;
     assert_eq!(max.backend.attachment(message, 0).await.unwrap(), PICTURE);
 }
+
+/// Alex war der PC und darf Zoes neue Datei nicht sehen. Zoes Gerät ist noch weg, wenn der
+/// Hauptserver zurückkommt und Kims Rechner der PC wird. Alex sieht die Datei trotzdem nie.
+#[tokio::test]
+async fn former_pc_still_hides_what_it_took_for_others() {
+    let Hall {
+        server,
+        data,
+        kim,
+        alex,
+        plan: _,
+    } = Hall::new().await;
+    let body = json!({ "name": "Zoe", "password": PASSWORD });
+    kim.send("POST", "api/accounts", body).await;
+    let zoe = App::new(&server.address, &alex.cable, TIMES).await;
+    let zoe = zoe.sign_in("Zoe").await;
+    let rights = [&ALL_FILES[..], &["write_files"]].concat();
+    grant(&kim, &zoe, &rights).await;
+    let (alex, kim, zoe) = (
+        alex.restart().await,
+        kim.restart().await,
+        zoe.restart().await,
+    );
+    for app in [&kim, &zoe] {
+        app.until_list(2).await;
+    }
+    for app in [&kim, &zoe, &alex] {
+        app.until_online().await;
+        app.until_pass_names_a_pc().await;
+    }
+
+    let address = server.stop().await;
+    alex.until_status(TempServerState::Hosting).await;
+    alex.accept(&zoe).await;
+    zoe.until_takes_new_files().await;
+    zoe.add_new(30, "Geheimes Lied.mp3", b"ID3").await;
+    let has_secret = async |app: &App| {
+        let stored = app.store().await.load().await.unwrap();
+        format!("{stored:?}").contains("Geheimes Lied")
+    };
+    let waiting = async {
+        while !has_secret(&alex).await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, waiting).await.unwrap();
+    let assert_hidden = async |app: &App| {
+        let state = format!("{:?}", app.state().await.history);
+        assert!(!state.contains("Geheim"), "{state}");
+    };
+    assert_hidden(&alex).await;
+
+    let App {
+        backend,
+        account,
+        folder,
+        cable,
+        times,
+    } = zoe;
+    drop(backend);
+    let _server = TestServer::start(data.path(), Some(&address)).await;
+    alex.until_online().await;
+    kim.until_online().await;
+    let old_pc = alex.device_key().await;
+    choose_pc(&kim, "Kim").await;
+    let alex = alex.restart().await;
+    alex.until_pass(|pass| {
+        let pc = &pass["temp_server"];
+        pc.is_object() && pc["key"] != old_pc
+    })
+    .await;
+    // Nach dem zweiten Start kennt die App von Anfang an nur den neuen Ausweis.
+    let alex = alex.restart().await;
+    alex.until_online().await;
+    assert!(has_secret(&alex).await);
+    assert_hidden(&alex).await;
+    // Auch nach dem Abmelden bleibt der Eintrag gespeichert, und auch dann verborgen.
+    alex.send("DELETE", "api/session", Json::Null).await;
+    let alex = alex.sign_in("Alex").await;
+    alex.until_online().await;
+    assert_hidden(&alex).await;
+
+    // Verloren ist nichts: Zoes Gerät bringt die Datei selbst zum Hauptserver.
+    let zoe = App {
+        backend: open(&folder, &cable, times).await,
+        account,
+        folder,
+        cable,
+        times,
+    };
+    zoe.until_online().await;
+    zoe.until_nothing_waits().await;
+    assert_eq!(zoe.store().await.refused().await.unwrap(), []);
+    assert_hidden(&alex).await;
+}

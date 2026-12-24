@@ -491,7 +491,7 @@ Lehnt der Hauptserver den Eintrag ab, verschwindet er [auf allen anderen Geräte
 
 Das Letzte ist wie beim [Chat der Projekte](#chat-der-projekte): Ohne Hauptserver kann niemand einen Schlüssel an alle verteilen, die eine neue Datei sehen dürfen. Der PC löscht den Inhalt, sobald sein Hauptserver darüber entschieden hat, spätestens nach 14 Tagen, und die Einträge mit dem nächsten Abgleich. Lässt ein neuer Inhalt auf der Festplatte weniger Platz als die Reserve übrig, nimmt er ihn nicht an, und die Datei wartet auf den Hauptserver.
 
-Unter macOS und Linux darf nur das eigene Benutzerkonto den Ordner lesen, unter Windows schützt ihn der Ordner des Benutzers. Ist der PC nicht mehr festgelegt, oder meldet sich sein Konto ab, löscht die App alles davon.
+Unter macOS und Linux darf nur das eigene Benutzerkonto den Ordner lesen, unter Windows schützt ihn der Ordner des Benutzers. Ist der PC nicht mehr festgelegt, oder meldet sich sein Konto ab, löscht die App alle diese Dateien. Einträge, die der Hauptserver noch nicht kennt, etwa weil das Gerät des Verfassers noch fehlt, bleiben gespeichert. Die App zeigt sie ihrer Person auch dann nicht, wenn sie sie nicht sehen darf.
 
 **Das liest der Admin beim Festlegen**, mit den echten Zahlen und Namen:
 

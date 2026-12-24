@@ -276,6 +276,37 @@ async fn files_wait_until_the_main_server_has_their_content() {
     assert_eq!(outgoing().await.len(), of_file.len() + 2);
 }
 
+/// Sonst zeigte ein früherer PC Dateien, die seine Person nicht sehen darf.
+#[tokio::test]
+async fn pc_remembers_changes_of_others_until_none_is_left() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory, "device.db").await;
+    assert!(!store.has_collected().await.unwrap());
+    for _ in 0..2 {
+        store.start_collecting().await.unwrap();
+    }
+    let foreign = Change {
+        content: ChangeContent {
+            author: ALEX,
+            ..change(1, 1)
+        },
+        signature: None,
+    };
+    let saved = store.save_foreign(std::slice::from_ref(&foreign), |_| [0; 32]);
+    saved.await.unwrap();
+    write(&store, &change(2, 2)).await;
+    store.finish_collecting(KIM).await.unwrap();
+    store.close().await;
+
+    let store = open(&directory, "device.db").await;
+    assert!(store.has_collected().await.unwrap());
+    let removed = store.remove_refused_foreign(&foreign.content);
+    removed.await.unwrap();
+    // Eigenes darf die Person immer sehen.
+    store.finish_collecting(KIM).await.unwrap();
+    assert!(!store.has_collected().await.unwrap());
+}
+
 /// Käme die Löschung zuerst an, hielte der Hauptserver die Kennung für vergeben und lehnte
 /// die Datei ab.
 #[tokio::test]
