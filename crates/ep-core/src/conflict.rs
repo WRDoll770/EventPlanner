@@ -433,6 +433,13 @@ fn is_restore(change: &ChangeContent) -> bool {
     change.action == Action::Restore
 }
 
+/// Hat ein Wiederherstellen eine Löschung nicht aufgehoben, die die Person sah, muss
+/// sie das erfahren, auch bei der eigenen. Dass die Löschung noch gilt, prüft der
+/// Aufrufer.
+fn is_ineffective(restore: &ChangeContent, deletion: &ChangeContent) -> bool {
+    is_restore(restore) && is_delete(deletion) && restore.seen.contains(&deletion.id)
+}
+
 fn field_of(change: &ChangeContent) -> Option<&Field> {
     match &change.action {
         Action::Set { field, .. } => Some(field),
@@ -716,7 +723,10 @@ impl<'a> Resolver<'a> {
                             && field_of(a.change) == field_of(b.change)
                     }
                 };
-                is_open && needs_decision(a, b)
+                is_open
+                    && (needs_decision(a, b)
+                        || is_ineffective(a.change, b.change)
+                        || is_ineffective(b.change, a.change))
             });
         seen.iter()
             .map(|other| other.change)
@@ -766,11 +776,8 @@ impl<'a> Resolver<'a> {
         known: &BTreeMap<Id, BTreeSet<Id>>,
     ) -> bool {
         let scope = Scope::Deletion;
-        // Hat ein Wiederherstellen eine Löschung nicht aufgehoben, die die
-        // Person sah, muss sie das erfahren, auch bei der eigenen.
-        let is_ineffective = is_restore(change) && change.seen.contains(&deletion.id);
         self.opposes(change, deletion, known)
-            && (is_ineffective
+            && (is_ineffective(change, deletion)
                 || needs_decision(
                     &self.contender(deletion, &scope),
                     &self.contender(change, &scope),
