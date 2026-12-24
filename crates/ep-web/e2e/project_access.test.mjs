@@ -313,6 +313,8 @@ scenario("Material aus einem verborgenen Projekt zählt mit, ohne dass man erfä
   await dialog.getByText("Damit 3 zu wenig, auch gebraucht für ein anderes Projekt, das du nicht sehen darfst").waitFor();
   await assertFitsPhone(alex);
   await button(alex, "Einplanen").click();
+  // Im Dialog steht fast derselbe Text. Gespeichert ist erst, wenn er zu ist.
+  await dialog.waitFor({ state: "detached" });
   const shortage = alex.getByText("3 zu wenig, auch gebraucht für ein anderes Projekt, das du nicht sehen darfst");
   await shortage.waitFor();
   await assertFitsPhone(alex);
