@@ -341,14 +341,8 @@ mod tests {
                 .collect(),
         );
         let person = Person::from_local_login(account, &crate::InitialSetup::open());
-        let owner = ProjectAccess {
-            is_owner: true,
-            entry: None,
-        };
-        let nothing = ProjectAccess {
-            is_owner: false,
-            entry: Some(PermissionSet::EMPTY),
-        };
+        let owner = ProjectAccess::OWNER;
+        let nothing = ProjectAccess::exactly(PermissionSet::EMPTY);
         let accesses = [(own, owner), (hidden, nothing), (elsewhere, owner)]
             .into_iter()
             .collect();

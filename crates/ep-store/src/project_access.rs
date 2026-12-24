@@ -14,7 +14,7 @@ use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
     Store, StoreError,
-    accounts::{read_account, read_id},
+    accounts::read_id,
     encoding::{id_blob, permission_code},
     project_access_log::{State, Subject, log_change},
     user_management::read_permission,
@@ -236,8 +236,8 @@ impl Store {
         .await
     }
 
-    /// Gibt einer Person eine Rolle oder nur noch einzelne Rechte, siehe
-    /// [`ProjectEntry::with_role`]. Hat sie noch keinen Eintrag, entsteht einer.
+    /// Gibt einer Person eine Rolle oder nimmt sie ihr. Was für sie einzeln eingestellt
+    /// ist, bleibt.
     pub async fn change_member_role(
         &self,
         person: Person,
@@ -246,25 +246,19 @@ impl Store {
         role: Option<Id>,
         now: WallTime,
     ) -> Outcome {
-        self.change_entry(
-            person,
-            project,
-            account,
-            now,
-            async |connection, before, current| {
-                if let Some(role) = role
-                    && !has_role(connection, project, role).await?
-                {
-                    return Ok(Err(ProjectAccessError::UnknownRole));
-                }
-                Ok(Ok(before.with_role(role, current)))
-            },
-        )
+        self.change_entry(person, project, account, now, async |connection, before| {
+            if let Some(role) = role
+                && !has_role(connection, project, role).await?
+            {
+                return Ok(Err(ProjectAccessError::UnknownRole));
+            }
+            Ok(Ok(ProjectEntry { role, ..before }))
+        })
         .await
     }
 
-    /// Schaltet ein Recht für eine Person, siehe [`ProjectEntry::with_permission`]. Hat
-    /// sie noch keinen Eintrag, entsteht einer aus ihren allgemeinen Rechten.
+    /// Erlaubt oder verbietet einer Person ein Recht ausdrücklich. Mit `None` gilt
+    /// wieder, was sie allgemein und mit ihrer Rolle darf.
     pub async fn change_member_permission(
         &self,
         person: Person,
@@ -274,16 +268,19 @@ impl Store {
         enabled: Option<bool>,
         now: WallTime,
     ) -> Outcome {
-        self.change_entry(person, project, account, now, async |_, before, _| {
+        self.change_entry(person, project, account, now, async |_, before| {
             if !permission.is_for_projects() {
                 return Ok(Err(Denied::NotInProject(permission).into()));
             }
-            Ok(Ok(before.with_permission(permission, enabled)))
+            Ok(Ok(ProjectEntry {
+                exceptions: before.exceptions.with(permission, enabled),
+                ..before
+            }))
         })
         .await
     }
 
-    /// Löscht den Eintrag einer Person. Danach gelten wieder ihre allgemeinen Rechte.
+    /// Löscht den Eintrag einer Person. Danach gelten nur ihre allgemeinen Rechte.
     pub async fn remove_project_member(
         &self,
         person: Person,
@@ -293,12 +290,7 @@ impl Store {
     ) -> Outcome {
         let subject = Subject::Member(account);
         self.change_access(person, project, subject, now, async |connection| {
-            sqlx::query("DELETE FROM project_members WHERE project = ? AND account = ?")
-                .bind(id_blob(project))
-                .bind(id_blob(account))
-                .execute(connection)
-                .await?;
-            Ok(Ok(()))
+            delete_entry(connection, project, account).await.map(Ok)
         })
         .await
     }
@@ -324,19 +316,14 @@ impl Store {
             if enabled {
                 add_owner(connection, project, account).await?;
             } else {
-                sqlx::query("DELETE FROM project_owners WHERE project = ? AND account = ?")
-                    .bind(id_blob(project))
-                    .bind(id_blob(account))
-                    .execute(connection)
-                    .await?;
+                delete_owner(connection, project, account).await?;
             }
             Ok(Ok(()))
         })
         .await
     }
 
-    /// Ändert den Eintrag einer Person. `change` bekommt den Eintrag von vorher und
-    /// was die Person damit darf.
+    /// Ändert den Eintrag einer Person. `change` bekommt den Eintrag von vorher.
     async fn change_entry(
         &self,
         person: Person,
@@ -346,7 +333,6 @@ impl Store {
         change: impl AsyncFnOnce(
             &mut SqliteConnection,
             ProjectEntry,
-            PermissionSet,
         )
             -> Result<Result<ProjectEntry, ProjectAccessError>, StoreError>,
     ) -> Outcome {
@@ -357,14 +343,8 @@ impl Store {
             }
             let overview = load_overview(connection, project).await?;
             let member = overview.members.get(&account).copied().unwrap_or_default();
-            let (before, current) = match (member.entry, member.access.entry) {
-                (Some(entry), Some(current)) => (entry, current),
-                _ => {
-                    let general = read_account(connection, account).await?.permissions();
-                    (ProjectEntry::without_role(general), general)
-                }
-            };
-            Ok(match change(connection, before, current).await? {
+            let before = member.entry.unwrap_or_default();
+            Ok(match change(connection, before).await? {
                 Ok(after) => {
                     save_entry(connection, project, account, after).await?;
                     Ok(())
@@ -483,12 +463,29 @@ async fn has_role(
     .await?)
 }
 
+/// Die einzelnen Rechte dazu löscht die Datenbank mit.
+async fn delete_entry(
+    connection: &mut SqliteConnection,
+    project: Id,
+    account: Id,
+) -> Result<(), StoreError> {
+    sqlx::query("DELETE FROM project_members WHERE project = ? AND account = ?")
+        .bind(id_blob(project))
+        .bind(id_blob(account))
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
 async fn save_entry(
     connection: &mut SqliteConnection,
     project: Id,
     account: Id,
     entry: ProjectEntry,
 ) -> Result<(), StoreError> {
+    if entry.is_empty() {
+        return delete_entry(connection, project, account).await;
+    }
     sqlx::query(
         "INSERT INTO project_members (project, account, role) VALUES (?, ?, ?)
          ON CONFLICT DO UPDATE SET role = excluded.role",
@@ -551,17 +548,8 @@ pub(crate) async fn remove_everywhere(
     for row in &projects {
         let project = read_id(row, "project")?;
         let before = State::load(connection, project, subject).await?;
-        for delete in [
-            "DELETE FROM project_owners WHERE project = ? AND account = ?",
-            // Die einzelnen Rechte dazu löscht die Datenbank mit.
-            "DELETE FROM project_members WHERE project = ? AND account = ?",
-        ] {
-            sqlx::query(delete)
-                .bind(id_blob(project))
-                .bind(id_blob(account))
-                .execute(&mut *connection)
-                .await?;
-        }
+        delete_owner(connection, project, account).await?;
+        delete_entry(connection, project, account).await?;
         log_change(connection, author, project, subject, &before, now).await?;
     }
     Ok(())
@@ -582,6 +570,19 @@ async fn add_owner(
     .bind(id_blob(account))
     .execute(connection)
     .await?;
+    Ok(())
+}
+
+async fn delete_owner(
+    connection: &mut SqliteConnection,
+    project: Id,
+    account: Id,
+) -> Result<(), StoreError> {
+    sqlx::query("DELETE FROM project_owners WHERE project = ? AND account = ?")
+        .bind(id_blob(project))
+        .bind(id_blob(account))
+        .execute(connection)
+        .await?;
     Ok(())
 }
 
@@ -748,12 +749,10 @@ impl Rows {
                 let member = ProjectMember {
                     is_owner,
                     entry,
-                    access: ProjectAccess {
-                        is_owner,
-                        entry: entry.map(|entry: ProjectEntry| {
-                            let role = entry.role.map(|role| self.role(role));
-                            entry.exceptions.apply(role.unwrap_or_default())
-                        }),
+                    access: {
+                        let entry: ProjectEntry = entry.unwrap_or_default();
+                        let role = entry.role.map(|role| self.role(role));
+                        entry.access(is_owner, role.unwrap_or_default())
                     },
                 };
                 (key, member)

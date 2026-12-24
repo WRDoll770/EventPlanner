@@ -163,7 +163,7 @@ pub struct Known<'a> {
 }
 
 /// Was der Hauptserver über einen Inhalt weiß, den eine Person verwenden will.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ContentOrigin {
     /// Die Person hat ihn nicht hochgeladen, und nichts, was sie sehen könnte,
     /// verwendet ihn.
@@ -173,38 +173,17 @@ pub enum ContentOrigin {
     /// für sie freigegeben ist.
     Own,
     /// Er liegt schon in Projekten, aber keine Datei dort ist für sie freigegeben.
+    ///
+    /// Zu jedem Projekt steht hier, was dort für die Person gilt. Gilt in mehreren
+    /// dasselbe, genügt es einmal.
     InProjects {
         /// Projekte, in denen eine Datei ihn verwendet. Sie sieht ihn dort nur mit
         /// dem Recht auf alle Dateien.
-        files: Reach,
+        files: Vec<ProjectAccess>,
         /// Projekte, deren 3D-Modell er ist oder war. Das sehen alle, die das
         /// Projekt lesen dürfen.
-        models: Reach,
+        models: Vec<ProjectAccess>,
     },
-}
-
-/// Wo ein Inhalt liegt und welche Rechte dort zählen.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Reach {
-    /// Liegt er überhaupt in einem Projekt?
-    pub is_somewhere: bool,
-    /// Liegt er in einem Projekt, in dem die Person ihn sieht, weil sie dort Owner
-    /// ist oder ihr Eintrag das erlaubt?
-    pub is_visible_there: bool,
-    /// Liegt er in einem Projekt, in dem ihre allgemeinen Rechte gelten?
-    pub is_under_general_rights: bool,
-}
-
-impl Reach {
-    /// `sees` sagt, ob die allgemeinen Rechte der Person genügen.
-    fn includes(self, person: Person, sees: bool) -> bool {
-        let Self {
-            is_somewhere,
-            is_visible_there,
-            is_under_general_rights,
-        } = self;
-        is_somewhere && (person.is_admin() || is_visible_there || (is_under_general_rights && sees))
-    }
 }
 
 impl ContentOrigin {
@@ -213,14 +192,14 @@ impl ContentOrigin {
     /// schon liegt.
     ///
     /// Eine Datei, die sie nur wegen des Rechts auf alle Dateien sieht, zählt nicht.
-    pub fn is_open_to(self, person: Person) -> bool {
+    pub fn is_open_to(&self, person: Person) -> bool {
         match self {
             Self::Unknown => false,
             Self::Own => true,
-            Self::InProjects { models, .. } => {
-                let permissions = person.account().permissions();
-                models.includes(person, permissions.contains(Permission::ReadProjects))
-            }
+            Self::InProjects { models, .. } => models.iter().any(|access| {
+                let permissions = person.within(*access).account().permissions();
+                person.is_admin() || permissions.contains(Permission::ReadProjects)
+            }),
         }
     }
 
@@ -230,11 +209,11 @@ impl ContentOrigin {
     /// Sonst bekäme jeder, der eine Prüfsumme kennt, mit einer eigenen neuen
     /// Datei Zugriff auf den Inhalt einer fremden. Beide Gründe für ein Nein
     /// sehen von außen gleich aus.
-    pub fn allows(self, person: Person, file: Id) -> bool {
+    pub fn allows(&self, person: Person, file: Id) -> bool {
         let sees_file = match self {
-            Self::InProjects { files, .. } => {
-                files.includes(person, person.reads_file(file, false))
-            }
+            Self::InProjects { files, .. } => files
+                .iter()
+                .any(|access| person.within(*access).reads_file(file, false)),
             Self::Unknown | Self::Own => false,
         };
         sees_file || self.is_open_to(person)

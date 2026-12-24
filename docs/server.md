@@ -224,17 +224,18 @@ Die Seite „Zugriff“ in jedem Projekt nutzt diese Anfragen. Erlaubt sind sie 
 | `PUT /roles/<Rolle>` | `name` | benennt sie um |
 | `DELETE /roles/<Rolle>` | | löscht sie, wenn niemand sie hat |
 | `PUT /roles/<Rolle>/permission` | `permission`, `enabled` | schaltet ein Recht der Rolle |
-| `PUT /people/<Konto>/role` | `role`, auch `null` | gibt der Person eine Rolle. Mit `null` hat sie keine mehr, darf aber weiter dasselbe |
-| `PUT /people/<Konto>/permission` | `permission`, `enabled`, auch `null` | erlaubt oder verbietet ein einzelnes Recht. Mit `null` gilt wieder die Rolle |
-| `DELETE /people/<Konto>` | | löscht den Eintrag. Danach gelten die allgemeinen Rechte |
+| `PUT /people/<Konto>/role` | `role`, auch `null` | gibt der Person eine Rolle. Mit `null` hat sie keine mehr. Was einzeln eingestellt ist, bleibt |
+| `PUT /people/<Konto>/permission` | `permission`, `enabled`, auch `null` | erlaubt oder verbietet ein einzelnes Recht. Mit `null` gilt wieder, was sie allgemein und mit ihrer Rolle darf |
+| `DELETE /people/<Konto>` | | löscht den Eintrag. Danach gelten nur die allgemeinen Rechte |
 | `PUT /people/<Konto>/owner` | `enabled` | ernennt oder entfernt einen Owner, **nur Admins** |
 
 - **Diese Rechte gibt es je Projekt:** `read_projects`, `edit_projects`, `read_files`, `view_all_files`, `write_files`, `download_files`, `read_chat`, `write_chat` und `resolve_conflicts`. Alle anderen gelten für den ganzen Server, und nur Admins vergeben sie.
-- **Ein Eintrag ersetzt die allgemeinen Rechte** in diesem Projekt. Die erste Änderung an einer Person ohne Eintrag übernimmt, was sie bis dahin durfte. Nimmt ein Admin ihr später ein allgemeines Recht, bleibt der Eintrag.
+- **Allgemeine Rechte gelten auch in jedem Projekt.** Die Rolle (`role`) und einzeln erlaubte Rechte (`granted`) kommen dazu. Was dort ausdrücklich verboten ist (`revoked`), darf die Person in diesem Projekt nicht, egal woher sie es sonst hätte. Ändert ein Admin die allgemeinen Rechte (`general`), wirkt das sofort in allen Projekten.
+- **Beim Update auf diese Regel** darf jede Person danach genau dasselbe wie davor. Bis dahin ersetzte ein Eintrag die allgemeinen Rechte. Was jemand allgemein durfte, im Projekt aber nicht, steht deshalb nach dem Update dort als Verbot.
 - **Owner** wird, wer ein Projekt anlegt und „Projekte lesen“ hat. Projekte von vor diesem Update haben keinen, bis ein Admin jemanden ernennt. Am Zugriff der Konten ändert das Update nichts.
 - **Alles gilt sofort**, auch auf verbundenen Geräten. Wer ein Projekt nicht mehr lesen darf, verliert es beim nächsten Abgleich vom Gerät.
 - **Das Protokoll** nennt zu jeder Änderung an Ownern, Rollen und Einträgen, wer sie wann gemacht hat und was davor und danach galt. Auch das Anlegen eines Projekts und das Löschen eines Kontos stehen darin, wenn sich dadurch etwas am Zugriff ändert. Was der Server ablehnt oder was nichts bewirkt, steht nicht darin. Rollen und Personen behalten dort ihren Namen, auch wenn es sie nicht mehr gibt. Es beginnt mit dem Update, das es eingeführt hat.
-- `GET /log` liefert die neuesten 100 Einträge in `entries`. Ist `has_more` wahr, kommen ältere mit `?before=` und der kleinsten `number` der letzten Antwort. `account` ist `null`, wenn es um eine Rolle geht. `before` und `after` haben dann `name` und `permissions` und sind `null`, wenn es die Rolle da nicht gab. Bei einer Person haben sie `is_owner` und `entry`, bei `null` galten die allgemeinen Rechte. `changed_at` zählt Millisekunden seit 1970.
+- `GET /log` liefert die neuesten 100 Einträge in `entries`. Ist `has_more` wahr, kommen ältere mit `?before=` und der kleinsten `number` der letzten Antwort. `account` ist `null`, wenn es um eine Rolle geht. `before` und `after` haben dann `name` und `permissions` und sind `null`, wenn es die Rolle da nicht gab. Bei einer Person haben sie `is_owner` und `entry`, bei `null` galten nur die allgemeinen Rechte. Ist `replaced_general` wahr, stammt die Zeile von vor diesem Update, und der Eintrag ersetzte die allgemeinen Rechte. `changed_at` zählt Millisekunden seit 1970.
 
 ## Dateien hoch- und herunterladen
 
