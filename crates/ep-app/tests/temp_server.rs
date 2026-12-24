@@ -743,7 +743,8 @@ async fn direct_messages_pass_the_pc_only_sealed() {
         let files = std::fs::read_dir(app.folder.path()).unwrap();
         files
             .map(|file| file.unwrap().path())
-            .filter(|path| path.is_file())
+            // Darin steht nur, wo SQLite was findet, und Windows sperrt sie.
+            .filter(|path| path.is_file() && !path.to_string_lossy().ends_with("-shm"))
             .any(|path| {
                 let content = std::fs::read(path).unwrap();
                 content.windows(10).any(|part| part == b"Nachricht ")

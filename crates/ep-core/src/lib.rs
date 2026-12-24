@@ -26,6 +26,7 @@ mod lan_files;
 mod login_throttle;
 mod main_servers;
 mod material;
+mod offline_copy;
 mod packing;
 mod period;
 mod permission;
@@ -86,6 +87,7 @@ pub use material::{
     Availability, Booking, Material, Overbooking, Unit, UnknownProjectError, availability,
     overbookings,
 };
+pub use offline_copy::{CopyClaim, ServerContact, keeps_copy};
 pub use packing::{Inventory, PackingEntry, PackingField, Shortage};
 pub use period::{Day, Period, ReversedPeriodError};
 pub use permission::{

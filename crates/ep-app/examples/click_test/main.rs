@@ -2,7 +2,7 @@
 //!
 //! Er legt ohne Server ein Projekt an, schließt die App, startet sie neu und
 //! sucht das Projekt. Danach verbindet er sie mit einem Server auf diesem
-//! Rechner, übergibt das Projekt, sieht ein PDF an, spielt eine große Tonaufnahme ab,
+//! Rechner, übergibt das Projekt, sieht ein PDF an, auch ohne Server, spielt eine große Tonaufnahme ab,
 //! zeigt in der Dateiliste ein Bild aus einem Video, teilt eine Datei auch mit
 //! geschlossenem Fenster, empfängt sie selbst wieder,
 //! meldet sich ab und über einen nachgebauten Anmeldedienst wieder an. Den Browser
@@ -55,6 +55,8 @@ const CONTENT: &str = "Nur für den Klicktest erfunden.";
 /// Hier und bei [`CRASH`] geht es nach dem Skript in Rust weiter.
 const SHARE: &str = "teilen";
 const CRASH: &str = "nach einem Absturz weiterarbeiten";
+/// Dabei läuft der Server nicht.
+const OFFLINE: &str = "Datei ohne Server ansehen";
 const THUMBNAIL: &str = "Bild aus einem Video zeigen";
 /// Mehr darf die App für dieses Bild nicht laden, die Hälfte des Videos.
 const MOST_FOR_THUMBNAIL: u64 = 60 * 1024 * 1024;
@@ -71,6 +73,8 @@ const STEPS: &[(&str, &[&str])] = &[
     ("Dateien im Chat", &[include_str!("chat.js")]),
     ("3D-Modell vom Server", &[include_str!("model.js")]),
     ("Datei ansehen", &[include_str!("view_file.js")]),
+    ("Datei offline behalten", &[include_str!("keep_offline.js")]),
+    (OFFLINE, &[include_str!("view_offline.js")]),
     ("Ton in Teilen abspielen", &[include_str!("media.js")]),
     (THUMBNAIL, &[include_str!("thumbnail.js")]),
     (SHARE, &[include_str!("share.js")]),
@@ -114,34 +118,50 @@ fn run_all() -> ExitCode {
     let received = TempDir::new().expect("Ordner für Empfangenes");
     let runtime = Runtime::new().expect("Laufzeit");
     let issuer = runtime.block_on(start_provider());
-    let mut server = runtime.block_on(TestServer::start_with_provider(
-        folder.path(),
-        issuer.clone(),
-    ));
-    let code = server.code.clone();
+    let first = TestServer::start_with_provider(folder.path(), None, issuer.clone());
+    let mut server = Some(runtime.block_on(first));
+    let (address, code) = server
+        .as_ref()
+        .map(|server| (server.address.clone(), server.code.clone()))
+        .expect("Server");
     let file = folder.path().join("Lageplan.txt");
     fs::write(&file, CONTENT).expect("Datei zum Teilen");
     let names = STEPS.iter().map(|(name, _)| *name);
     for name in [CLEAR].into_iter().chain(names) {
         let packages = TempDir::new().expect("Ordner für Pakete");
-        if let Some((release, content)) = offered_update(name) {
+        let update = offered_update(name);
+        if let Some((release, content)) = update {
             offer(packages.path(), release, content);
-            server = runtime.block_on(async {
-                let address = server.stop().await;
-                let (folder, issuer) = (folder.path(), Some(issuer.clone()));
-                let packages = packages.path();
-                TestServer::start_with_app_updates(folder, Some(&address), issuer, packages).await
-            });
+        }
+        if (update.is_some() || name == OFFLINE)
+            && let Some(server) = server.take()
+        {
+            runtime.block_on(server.stop());
+        }
+        if name != OFFLINE && server.is_none() {
+            let (folder, address, issuer) = (folder.path(), Some(&*address), issuer.clone());
+            server = Some(runtime.block_on(async {
+                if update.is_some() {
+                    let (issuer, packages) = (Some(issuer), packages.path());
+                    TestServer::start_with_app_updates(folder, address, issuer, packages).await
+                } else {
+                    TestServer::start_with_provider(folder, address, issuer).await
+                }
+            }));
         }
         let current = if name == OLD_UPDATE {
             "0.1.0+21"
         } else {
             "0.1.0+10"
         };
-        let before = server.file_bytes.load(Ordering::Relaxed);
+        let file_bytes = || {
+            let server = server.as_ref();
+            server.map_or(0, |server| server.file_bytes.load(Ordering::Relaxed))
+        };
+        let before = file_bytes();
         let status = Command::new(&program)
             .arg(name)
-            .env(SERVER, &server.address)
+            .env(SERVER, &address)
             .env(CODE, &code)
             .env(RELEASE, current)
             .env(DOWNLOADS, downloads.path())
@@ -154,7 +174,7 @@ fn run_all() -> ExitCode {
             return ExitCode::FAILURE;
         }
         if name == THUMBNAIL {
-            let loaded = server.file_bytes.load(Ordering::Relaxed) - before;
+            let loaded = file_bytes() - before;
             println!("Für das Bild geladen: {loaded} Bytes");
             assert!(loaded > 0, "Das Bild kommt nicht vom Server");
             assert!(loaded <= MOST_FOR_THUMBNAIL, "{loaded} Bytes geladen");

@@ -9,7 +9,7 @@ use std::{
 
 use ep_app::media_piece;
 use ep_core::{FileContent, FileName, FileNode, LARGEST_BRIDGED_FILE, ObjectRef};
-use ep_json::{BridgeState, BrowserWay, CarriedShare, CarriedShares};
+use ep_json::{BridgeState, BrowserWay, CarriedShare, CarriedShares, OfflineState};
 use ep_sync::{
     client::splice,
     temp_share::{Link as ShareLink, Online, Share, ShareOverview, Status},
@@ -1241,6 +1241,8 @@ async fn zoe_wants_a_film() {
     zoe.uplink().connect(false);
     zoe.until_file_limit(Some(LARGEST_BRIDGED_FILE)).await;
 
+    // Von selbst lädt die App hier nichts, auch keine kleine Datei.
+    pc.backend.keep_offline(trailer_file, true).await.unwrap();
     for app in [pc, zoe] {
         let refused = app.backend.file_content(file, None).await;
         assert!(matches!(refused, Err(AppError::WaitsForInternet)));
@@ -1260,6 +1262,12 @@ async fn zoe_wants_a_film() {
     let opened = alex.uplink().opened();
     zoe.upload(small).await.unwrap();
     assert_eq!(alex.uplink().opened(), opened);
+    let kept = pc.backend.offline_files(0).await.unwrap().files;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        (kept[0].has_copy, &kept[0].state),
+        (false, &OfflineState::Waiting)
+    );
     zoe.uplink().connect(true);
     zoe.until_online().await;
     assert!(zoe.backend.file_content(file, None).await.unwrap() == film);
