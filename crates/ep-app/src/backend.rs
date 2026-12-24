@@ -1,6 +1,8 @@
+mod sign_in;
+mod watching;
+
 use std::{
     collections::BTreeSet,
-    io,
     ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError, Weak},
@@ -26,18 +28,16 @@ use ep_sync::{
 use tokio::{
     sync::{RwLock, oneshot, watch},
     task::JoinHandle,
-    time::{Interval, MissedTickBehavior, interval},
 };
 
+use self::watching::watch_sync;
 use crate::{
     AppError, LocalNetwork, Mdns, WebFiles,
-    browser_login::BrowserLogin,
     detour::CurrentWay,
     direct_share::DirectShare,
     download,
     identity::Identity,
     media::MediaFile,
-    pass,
     receive::Receiver,
     saved::{Login, Saved, SavedAccount},
     server::{Http, read_content},
@@ -51,15 +51,6 @@ const LARGEST_SHOWN: usize = Preview::Pdf.largest() as usize;
 /// So große Fassungen vergleicht die Oberfläche höchstens, das gilt für Archive. Größere
 /// fragt sie nicht an.
 const LARGEST_COMPARED: usize = 100 * 1024 * 1024;
-/// So oft fragt die App nach Rechten und Namen.
-const CHECK_EVERY: Duration = Duration::from_secs(30);
-/// Beim Verbinden fragt der Server bei Keycloak nach, ob sich Rollen geändert haben.
-/// Das Ergebnis holt die App kurz danach.
-const FIRST_CHECK: Duration = Duration::from_secs(3);
-/// So lange wartet die App auf die Anmeldung im Browser. Länger gilt der Versuch
-/// auch beim Server nicht.
-const BROWSER_LOGIN_LIMIT: Duration = Duration::from_secs(10 * 60);
-
 /// Alles, was die Oberfläche von der App braucht.
 ///
 /// Nur die App spricht mit dem Server. Die Oberfläche hat keinen Zugriff aufs
@@ -402,129 +393,6 @@ impl Backend {
             ) => Ok((address, login.session.clone())),
             _ => Err(AppError::NotSignedIn),
         }
-    }
-
-    /// Meldet über Keycloak oder Ähnliches an. `open` öffnet die Adresse im normalen
-    /// Browser des Systems.
-    ///
-    /// Wartet auf die Person und liefert `false`, wenn der Versuch abgebrochen oder
-    /// durch einen neueren ersetzt wurde.
-    pub async fn sign_in_with_browser(
-        &self,
-        open: impl FnOnce(&str) -> io::Result<()> + Send,
-    ) -> Result<bool, AppError> {
-        let addresses = self.signed_out_servers().await;
-        let addresses = addresses.ok_or(AppError::InvalidRequest)?;
-        let (keep_waiting, mut cancelled) = oneshot::channel();
-        self.replace_browser_login(Some(keep_waiting));
-        let starting = async {
-            // Den Einmalcode kennt nur der Server, der ihn ausgestellt hat.
-            let address = self.0.http.first_answering(&addresses).await;
-            let login = BrowserLogin::start(&address).await?;
-            Ok::<_, AppError>((address, login))
-        };
-        // Bis ein Server antwortet, kann es dauern. Nach einem Abbruch soll sich kein
-        // Browser mehr öffnen.
-        let (address, login) = tokio::select! {
-            biased;
-            _ = &mut cancelled => return Ok(false),
-            started = starting => started?,
-        };
-        open(login.url()).map_err(AppError::Browser)?;
-        let returned = tokio::select! {
-            returned = login.returned() => returned?,
-            _ = &mut cancelled => return Ok(false),
-            () = tokio::time::sleep(BROWSER_LOGIN_LIMIT) => return Err(AppError::BrowserTimeout),
-        };
-        let result = self
-            .redeem(&addresses, address, &returned.code, login.secret())
-            .await;
-        returned.show(matches!(result, Ok(true))).await;
-        result
-    }
-
-    /// Hört auf, auf den Browser zu warten. Wer sich dort noch anmeldet, bleibt in
-    /// der App abgemeldet.
-    pub fn cancel_browser_login(&self) {
-        self.replace_browser_login(None);
-    }
-
-    fn replace_browser_login(&self, new: Option<oneshot::Sender<()>>) {
-        let waiting = &self.0.browser_login;
-        *waiting.lock().unwrap_or_else(PoisonError::into_inner) = new;
-    }
-
-    /// Die Adressen des gewählten Servers, solange dort niemand angemeldet ist.
-    async fn signed_out_servers(&self) -> Option<Vec<String>> {
-        let current = self.0.current.read().await;
-        match &current.saved {
-            Saved::Server { login: None, .. } => Some(current.saved.addresses()),
-            _ => None,
-        }
-    }
-
-    /// Tauscht den Einmalcode gegen eine Sitzung und wechselt zu ihrem Konto.
-    async fn redeem(
-        &self,
-        expected: &[String],
-        address: String,
-        code: &str,
-        secret: &str,
-    ) -> Result<bool, AppError> {
-        // Während die Person im Browser war, kann sich hier etwas geändert haben.
-        if self.signed_out_servers().await.as_deref() != Some(expected) {
-            return Ok(false);
-        }
-        let body = serde_json::json!({ "code": code, "secret": secret });
-        let request = ServerRequest {
-            method: "POST".to_owned(),
-            path: "api/oidc/app-session".to_owned(),
-            body: Some(body.to_string()),
-        };
-        let reply = self.0.http.send(&address, None, request).await?;
-        let session = reply.session.ok_or(AppError::BrowserLoginFailed)?;
-        self.sign_in(address, session, None).await?;
-        Ok(true)
-    }
-
-    /// Wechselt zum Konto von `session`, sobald es kein temporäres Passwort mehr
-    /// hat. `address` ist die Adresse, bei der sich die Person angemeldet hat. Mit
-    /// `unfinished` nur, wenn diese Anmeldung noch offen ist.
-    async fn sign_in(
-        &self,
-        address: String,
-        session: String,
-        unfinished: Option<&str>,
-    ) -> Result<(), AppError> {
-        let account = self.0.http.account(&address, &session).await?;
-        let mut current = self.0.current.write().await;
-        if unfinished.is_some() && current.unfinished.as_deref() != unfinished {
-            return Ok(());
-        }
-        let Some(account) = account else {
-            if unfinished.is_none() {
-                let saved = current.signed_out();
-                self.0.replace(&mut current, saved, None)?;
-                current.unfinished = Some(session);
-            }
-            return Ok(());
-        };
-        let login = Login { session, account };
-        // Der alte Abgleich endet, bevor der neue dieselbe Datei öffnet. Klappt danach
-        // etwas nicht, ist die App richtig abgemeldet und nicht nur halb.
-        let saved = current.signed_out();
-        self.0.replace(&mut current, saved, None)?;
-        // Damit geht dann auch ein neuer Versuch.
-        current.unfinished = unfinished.map(str::to_owned);
-        let mut addresses = current.saved.addresses();
-        addresses.retain(|known| *known != address);
-        addresses.insert(0, address);
-        let online = self.0.go_online(addresses, &login, None).await?;
-        let mut saved = current.signed_out();
-        if let Saved::Server { login: new, .. } = &mut saved {
-            *new = Some(Box::new(login));
-        }
-        self.0.replace(&mut current, saved, Some(online))
     }
 
     /// `account` ist das Konto, mit dem die Oberfläche rechnet, bei allen
@@ -1080,91 +948,6 @@ impl Shared {
     }
 }
 
-/// Meldet der Oberfläche, was sich beim Abgleich tut, und hält Rechte, Namen und
-/// Ausweis aktuell.
-async fn watch_sync(
-    shared: Weak<Shared>,
-    workspace: Workspace,
-    mut status: watch::Receiver<Status>,
-    http: Http,
-    session: String,
-) {
-    let mut revision = 0;
-    let mut was_online = false;
-    let mut next_check = regular_checks();
-    loop {
-        let is_check = tokio::select! {
-            changed = status.changed() => match changed {
-                Ok(()) => false,
-                Err(_) => return,
-            },
-            _ = next_check.tick() => true,
-        };
-        let (is_connected, new_revision, is_online, address, servers) = {
-            let status = status.borrow_and_update();
-            let is_connected = matches!(status.link, client::Link::Online);
-            // Manchmal läuft über einen Umweg nur der Abgleich, keine andere Anfrage.
-            let is_online = is_connected && !status.is_sync_only;
-            (
-                is_connected,
-                status.revision,
-                is_online,
-                status.address.clone(),
-                status.servers.clone(),
-            )
-        };
-        if !is_check {
-            let Some(shared) = shared.upgrade() else {
-                return;
-            };
-            shared.announce(new_revision != revision);
-        }
-        revision = new_revision;
-        if is_connected
-            && let Some(shared) = shared.upgrade()
-            && let Some(online) = &shared.current.read().await.online
-        {
-            // Geteilt wird immer über den Server, mit dem auch der Abgleich arbeitet.
-            let _ = online.sharing.shares.use_server(&address);
-            if is_online && !was_online {
-                online.sharing.shares.wake();
-            }
-        }
-        if is_check || (is_online && !was_online) {
-            // Eine Anfrage kann lange dauern. Hielte sie `shared` fest, liefen Abgleich
-            // und temporärer Server nach dem Schließen weiter.
-            let account = http.account(&address, &session).await;
-            let Some(shared) = shared.upgrade() else {
-                return;
-            };
-            // Ohne Netz bleibt der letzte bekannte Stand.
-            if let Ok(Some(account)) = account {
-                shared.update_account(&session, account).await;
-            }
-            drop(shared);
-            // Klappt es nicht, gilt der bisherige Ausweis bis zu seinem Ablauf.
-            let Workspace { store, author, .. } = &workspace;
-            let _ = pass::refresh(&http, store, *author, &address, &session).await;
-        }
-        if is_online && !was_online {
-            let Some(shared) = shared.upgrade() else {
-                return;
-            };
-            shared.save_servers(&session, &servers).await;
-            next_check.reset_after(FIRST_CHECK);
-        }
-        was_online = is_online;
-    }
-}
-
-/// Holt Versäumtes nicht nach. Sonst fragte die App nach dem Ruhezustand den Server
-/// hundertfach ohne Pause.
-fn regular_checks() -> Interval {
-    let mut checks = interval(CHECK_EVERY);
-    checks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    checks
-}
-
 /// Kein Netz zu haben, ist kein Fehler und braucht keine Erklärung.
 fn describe(status: &Status) -> (Link, Option<String>) {
     match &status.link {
@@ -1199,19 +982,8 @@ fn with_scheme(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use tempfile::TempDir;
-    use tokio::time::{advance, timeout};
 
     use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn missed_checks_are_not_made_up_for() {
-        let mut checks = regular_checks();
-        checks.tick().await;
-        advance(100 * CHECK_EVERY).await;
-        checks.tick().await;
-        let next = timeout(CHECK_EVERY / 2, checks.tick()).await;
-        assert!(next.is_err());
-    }
 
     /// Mit Anmeldung bei einem Server, der nicht antwortet.
     async fn signed_in(folder: &TempDir) -> Backend {

@@ -80,7 +80,7 @@ scripts/test-app-update.sh
 
 ## Aufbau
 
-- `src/backend.rs` beantwortet alles, was die Oberfläche von der App braucht, und startet den Abgleich mit `ep-sync`.
+- `src/backend.rs` beantwortet alles, was die Oberfläche von der App braucht, und startet den Abgleich mit `ep-sync`. Das Anmelden steht in `src/backend/sign_in.rs`, was neben dem Abgleich läuft, in `src/backend/watching.rs`.
 - Das Senden beim Teilen steht in `crates/ep-sync/src/client/temp_share.rs`. `src/direct_share.rs` bietet dieselben Dateien im lokalen Netz selbst an, mit den Seiten aus `ep-share-relay`.
 - `src/entrance.rs` nimmt dabei auf einem Anschluss Browser und, verschlüsselt, andere Apps an.
 - `src/receive.rs` empfängt: `receive/source.rs` spricht mit dem Absender, `receive/loading.rs` lädt und prüft, `receive/copies.rs` löscht fällige Kopien, `receive/record.rs` ist die Liste auf der Festplatte.
@@ -92,7 +92,7 @@ scripts/test-app-update.sh
 - `src/media.rs` gibt Ton und Video in Teilen an den Player. `tauri.linux.conf.json` erlaubt der Oberfläche die Adresse dafür unter Linux.
 - `src/download.rs` speichert Dateien vom Server im Ordner für Downloads.
 - `src/guest_shares.rs` nimmt am temporären Server an, was andere Geräte teilen, und gibt es über denselben Zugang weiter, siehe [Dateien kurz teilen](../../docs/TEMPORAERER-SERVER.md#dateien-kurz-teilen).
-- `src/temp_server.rs` springt ohne Hauptserver ein oder sucht den PC, der das tut. `src/local_network.rs` ist die Suche dafür.
+- `src/temp_server.rs` springt ohne Hauptserver ein oder sucht den PC, der das tut. `src/local_network.rs` ist die Suche dafür. In `src/temp_server/` stehen die Liste der Geräte (`desk.rs`), die Wartezeiten beim Ausfall (`main_server.rs`) und das Weiterleiten für andere (`helping.rs`).
 - `src/temp_server/gateway.rs` reicht am festgelegten PC andere Geräte zum Hauptserver weiter, solange er selbst Internet hat. `src/detour.rs` legt auf dem Gerät auch alles außer dem Abgleich auf diesen Weg, siehe [Wenn der PC selbst Internet hat](../../docs/TEMPORAERER-SERVER.md#wenn-der-pc-selbst-internet-hat).
 - `src/bridge.rs` bringt Geräte ohne Internet über ein anderes zum Hauptserver, siehe [Temporärer Server](../../docs/TEMPORAERER-SERVER.md#über-ein-anderes-gerät-zum-hauptserver). `src/traffic.rs` lässt dabei den Abgleich vor geteilten Dateien durch und zählt deren Bytes.
 - `src/temp_server/browser_way.rs` macht dasselbe für Browser, siehe [Browser ohne Internet](../../docs/TEMPORAERER-SERVER.md#browser-ohne-internet).
