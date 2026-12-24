@@ -97,6 +97,17 @@ impl App {
         self.until("die Dateien sind im Konto", is_there).await;
     }
 
+    /// Aufgeräumt wird erst nach der letzten Meldung der App, darum sieht der Test selbst nach.
+    async fn until_cleaned(&self) {
+        let waiting = async {
+            while self.local_contents() > 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let result = tokio::time::timeout(PATIENCE, waiting).await;
+        assert!(result.is_ok(), "Zu lange gewartet: aufgeräumt");
+    }
+
     async fn leave_server(&mut self) {
         let answer = self.send("DELETE", "api/session", Json::Null).await;
         assert_eq!(answer.status, 204);
@@ -225,8 +236,7 @@ async fn handed_over_files_arrive_once_with_all_versions() {
     check_arrived(&kim, &folder).await;
     assert!(app.state().await.refused.is_empty());
     // Erst jetzt geht die Kopie auf dem Rechner weg.
-    app.until("aufgeräumt", async |_| app.local_contents() == 0)
-        .await;
+    app.until_cleaned().await;
 
     // Holt die Person das Projekt hier zurück, sagt die App, wo die Datei ist.
     app.leave_server().await;
@@ -306,8 +316,7 @@ async fn confirmed_file_is_done_even_if_the_person_may_no_longer_read_files() {
     kim.until_files(2).await;
     assert!(kim.read_file(SHOW, None).await.unwrap() == film());
     app.until_handed("alles übernommen", <[_]>::is_empty).await;
-    app.until("aufgeräumt", async |_| app.local_contents() == 0)
-        .await;
+    app.until_cleaned().await;
     let state = app.state().await;
     assert!(FileNode::find(&state.current, in_gala(SHOW)).is_none());
     assert!(state.waiting.is_empty() && state.refused.is_empty());
