@@ -1,7 +1,7 @@
 use std::{error::Error, fmt, io};
 
 use ep_core::{Denied, JoinError, LARGEST_BRIDGED_FILE, Permission, TimestampsExhausted};
-use ep_store::StoreError;
+use ep_store::{FileStoreError, StoreError};
 use ep_sync::client::{BadAddress, ShareError, StartError};
 
 use crate::receive::Problem;
@@ -14,6 +14,10 @@ pub enum AppError {
     /// Der Ordner für die Daten ist nicht benutzbar.
     Folder(io::Error),
     Store(StoreError),
+    /// Eine Datei ohne Server lässt sich nicht speichern oder lesen.
+    LocalFile(FileStoreError),
+    /// Der Inhalt ging mit dem Projekt in ein Konto und liegt nur noch dort.
+    HandedOver,
     /// Das System liefert keinen Zufall für neue Kennungen.
     Random(getrandom::Error),
     Clock(TimestampsExhausted),
@@ -66,6 +70,20 @@ impl fmt::Display for AppError {
                 write!(f, "Die Datenbank meldet einen Fehler: {error}")
             }
             Self::Store(error) => write!(f, "{error}."),
+            Self::LocalFile(FileStoreError::DiskFull(_)) => {
+                f.write_str("Auf diesem Rechner ist zu wenig Platz für diese Datei.")
+            }
+            Self::LocalFile(FileStoreError::Io(error)) => {
+                write!(
+                    f,
+                    "Der Ordner für deine Dateien lässt sich nicht benutzen: {error}"
+                )
+            }
+            Self::LocalFile(error) => write!(f, "{error}."),
+            Self::HandedOver => f.write_str(
+                "Diese Datei liegt nicht mehr auf diesem Rechner, sondern in dem Konto, in das \
+                 du das Projekt übernommen hast.",
+            ),
             Self::Random(error) => write!(f, "Das System liefert keinen Zufall: {error}"),
             Self::Clock(error) => write!(f, "{error}."),
             Self::InvalidRequest => {
@@ -129,6 +147,7 @@ impl Error for AppError {
         match self {
             Self::Folder(error) | Self::Browser(error) | Self::Download(error) => Some(error),
             Self::Store(error) => Some(error),
+            Self::LocalFile(error) => Some(error),
             Self::Random(error) => Some(error),
             Self::Clock(error) => Some(error),
             Self::Address(error) => Some(error),
@@ -137,6 +156,7 @@ impl Error for AppError {
             Self::Join(error) => Some(error),
             Self::Receive(problem) => Some(problem),
             Self::InvalidRequest
+            | Self::HandedOver
             | Self::OtherAccount
             | Self::ServerFailed
             | Self::NoPlanner
@@ -162,6 +182,12 @@ impl From<io::Error> for AppError {
 impl From<StoreError> for AppError {
     fn from(error: StoreError) -> Self {
         Self::Store(error)
+    }
+}
+
+impl From<FileStoreError> for AppError {
+    fn from(error: FileStoreError) -> Self {
+        Self::LocalFile(error)
     }
 }
 

@@ -1,9 +1,9 @@
 use std::{collections::BTreeSet, io, path::PathBuf, time::Duration};
 
-use ep_core::{Id, ObjectRef};
+use ep_core::{FileContent, Id, ObjectRef};
 use ep_json::{
-    Answer, DecideRequest, DeviceDecision, OfflineFiles, Overview, ReceiveAnswer, ReceiveRequest,
-    Received, ReceivedAction, ServerAnswer, ServerRequest, WriteRequest,
+    Answer, DecideRequest, DeviceDecision, HandedFiles, OfflineFiles, Overview, ReceiveAnswer,
+    ReceiveRequest, Received, ReceivedAction, ServerAnswer, ServerRequest, WriteRequest,
 };
 use ep_sync::temp_share::{ChosenFiles, Link, ShareOverview};
 use ep_version::Release;
@@ -344,6 +344,52 @@ async fn keep_offline(
         object: read_id(&entry)?,
     };
     text(backend.keep_offline(object, keep).await)
+}
+
+/// Nimmt ohne Server einen Teil einer Datei auf und liefert, wie viele Bytes danach da
+/// sind. Der Körper sind die Bytes, Inhalt und Stelle stehen daneben.
+#[tauri::command]
+async fn add_file_part(
+    app: AppHandle,
+    data: State<'_, Data>,
+    request: ipc::Request<'_>,
+) -> Reply<u64> {
+    let header = |name| request.headers().get(name)?.to_str().ok();
+    let content = header("content").and_then(|text| text.parse::<FileContent>().ok());
+    let offset = header("offset").and_then(|text| text.parse().ok());
+    let (Some(content), Some(offset), Some(part)) = (content, offset, read_bytes(request.body()))
+    else {
+        return text(Err(AppError::InvalidRequest));
+    };
+    let backend = data.backend(&app).await?;
+    text(backend.add_file_part(content, offset, part).await)
+}
+
+/// Wartet, bis sich bei den Dateien aus übernommenen Projekten etwas geändert hat.
+#[tauri::command]
+async fn handed_files(app: AppHandle, data: State<'_, Data>, seen: u64) -> Reply<HandedFiles> {
+    text(data.backend(&app).await?.handed_files(seen).await)
+}
+
+/// Lädt eine übernommene Datei noch einmal hoch oder übernimmt sie doch nicht.
+#[tauri::command]
+async fn decide_handed_file(
+    app: AppHandle,
+    data: State<'_, Data>,
+    project: String,
+    entry: String,
+    send: bool,
+) -> Reply<()> {
+    let backend = data.backend(&app).await?;
+    let file = ObjectRef {
+        project: read_id(&project)?,
+        object: read_id(&entry)?,
+    };
+    text(if send {
+        backend.send_handed_file(file).await
+    } else {
+        backend.keep_handed_file(file).await
+    })
 }
 
 /// Speichert eine Version eines Plugins, sonst wie [`save_attachment`]. Ohne `file`
@@ -727,6 +773,9 @@ pub fn app_with(system: System) -> Builder<Wry> {
             save_bytes,
             offline_files,
             keep_offline,
+            add_file_part,
+            handed_files,
+            decide_handed_file,
             save_plugin_version,
             plugin_image,
             sign_in_with_browser,

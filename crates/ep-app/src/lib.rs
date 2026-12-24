@@ -16,9 +16,11 @@ mod download;
 mod entrance;
 mod error;
 mod guest_shares;
+mod handed_files;
 mod identity;
 mod lan_projects;
 mod lan_website;
+mod local_files;
 mod local_network;
 mod media;
 #[cfg(feature = "window")]

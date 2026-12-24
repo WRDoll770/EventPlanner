@@ -42,7 +42,7 @@ pub fn SignOutDialog() -> impl IntoView {
         waiting => {
             let waiting = i64::try_from(waiting).unwrap_or(i64::MAX);
             let entries = count(waiting, "Eintrag ist", "Einträge sind");
-            let files = match state.uploads.waiting() {
+            let files = match state.uploads.waiting() + state.handed.waiting() {
                 0 => String::new(),
                 files => {
                     let files = i64::try_from(files).unwrap_or(i64::MAX);

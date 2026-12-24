@@ -2,16 +2,17 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use ep_core::{Action, Choice, Decision, Id, ObjectRef, Rejected};
+use ep_core::{Action, Choice, Decision, FileContent, Id, ObjectRef, Rejected};
 use ep_json::{
     Account, Answer, DecideRequest, DecisionEntry, Snapshot, SyncState, WriteRequest, decode,
     decode_decision, encode_decision,
 };
 pub use ep_json::{
     AvailableUpdate, BridgeState, BrowserWay, CarriedShare, CarriedShares, DeviceDecision,
-    LanWebsite, Link, LocalBrowser, LocalDevice, LocalDeviceState, OfflineFile, OfflineFiles,
-    OfflineState, Overview, Place, ReceiveAnswer, ReceiveRequest, Received, ReceivedAction,
-    ReceivedFile, ReceivedState, ServerAnswer, ServerRequest, TempServer, TempServerState,
+    HandedFile, HandedFiles, HandedState, LanWebsite, Link, LocalBrowser, LocalDevice,
+    LocalDeviceState, OfflineFile, OfflineFiles, OfflineState, Overview, Place, ReceiveAnswer,
+    ReceiveRequest, Received, ReceivedAction, ReceivedFile, ReceivedState, ServerAnswer,
+    ServerRequest, TempServer, TempServerState,
 };
 use ep_sync::{
     hidden_bookings_from_json,
@@ -175,6 +176,42 @@ pub async fn keep_offline(object: ObjectRef, keep: bool) -> Result<(), StoreErro
         "keep": keep,
     });
     call("keep_offline", arguments).await
+}
+
+/// Legt ohne Server den Teil einer Datei ab `offset` auf diesem Rechner ab und liefert,
+/// wie viele Bytes danach da sind. Dort geht es weiter.
+pub async fn add_file_part(
+    content: FileContent,
+    offset: u64,
+    part: &Uint8Array,
+) -> Result<u64, StoreError> {
+    // Der Körper der Anfrage sind die Bytes, darum steht der Rest daneben.
+    let headers = Object::new();
+    for (name, value) in [
+        ("content", content.to_string()),
+        ("offset", offset.to_string()),
+    ] {
+        Reflect::set(&headers, &name.into(), &value.into())?;
+    }
+    let options = Object::new();
+    Reflect::set(&options, &"headers".into(), &headers)?;
+    read(&invoke("add_file_part", part, &options).await?)
+}
+
+/// Wartet, bis sich bei den Dateien aus übernommenen Projekten seit der Nummer `seen`
+/// etwas geändert hat. Bei 0 kommt die Antwort sofort.
+pub async fn handed_files(seen: u64) -> Result<HandedFiles, StoreError> {
+    call("handed_files", json!({ "seen": seen })).await
+}
+
+/// Lädt eine übernommene Datei noch einmal hoch oder lässt sie nur auf diesem Rechner.
+pub async fn decide_handed_file(object: ObjectRef, send: bool) -> Result<(), StoreError> {
+    let arguments = json!({
+        "project": object.project.to_string(),
+        "entry": object.object.to_string(),
+        "send": send,
+    });
+    call("decide_handed_file", arguments).await
 }
 
 /// Speichert etwas, das die Oberfläche schon hat, im Ordner für Downloads und liefert

@@ -2,6 +2,7 @@
 
 mod access_dialog;
 mod entry_dialog;
+mod handed;
 mod offline;
 mod uploads;
 
@@ -14,10 +15,11 @@ use leptos::{ev, html, prelude::*, task::spawn_local};
 
 pub use access_dialog::AccessDialog;
 pub use entry_dialog::{EntryDialog, FolderDialog};
+pub use handed::{HandedList, HandedUploads};
 pub use offline::{KeepOfflineDialog, OLDER_VERSION, OfflineCopies, copy_in_use, is_older};
 use offline::{OfflineButton, OfflineSummary, OfflineText};
 pub use uploads::Uploads;
-use uploads::{Goal, Status, Upload};
+use uploads::{Goal, Status, Upload, done_word};
 
 use crate::{
     api::files::{file_url, plugin_version_url},
@@ -93,10 +95,11 @@ pub fn obstacle(connection: Connection, is_provisional: bool) -> Option<&'static
     }
 }
 
-/// Lassen sich gerade Dateien hinzufügen? Ohne Verbindung warten sie auf dem Gerät. Nur
-/// ganz ohne Server gibt es nichts, worauf sie warten könnten.
+/// Lassen sich gerade Dateien hinzufügen? Ohne Verbindung warten sie auf dem Gerät. Ganz
+/// ohne Server geht es nur in der Desktop-App, denn ein Browser kann sie nicht verlässlich
+/// behalten.
 fn can_add(session: Session) -> bool {
-    session.connection.get() != Connection::NoServer
+    session.connection.get() != Connection::NoServer || session.keeps_files()
 }
 
 /// Was beim Hoch- und Herunterladen gerade zu beachten ist. `obstacle` sagt, warum es
@@ -138,6 +141,19 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
             .uploads
             .add(state, session, &files, project, folder, chosen);
     };
+    // Das Konto und damit auch das wechselt nur durch Neuladen.
+    let keeps_files = untrack(|| session.keeps_files());
+    let (add_label, empty_text) = if keeps_files {
+        (
+            "Dateien hinzufügen",
+            "Füg Dateien hinzu oder leg einen Ordner an, zum Beispiel für Licht oder Ton.",
+        )
+    } else {
+        (
+            "Dateien hochladen",
+            "Lade Dateien hoch oder leg einen Ordner an, zum Beispiel für Licht oder Ton.",
+        )
+    };
     let on_drop = move |event: ev::DragEvent| {
         let Some(list) = event.data_transfer().and_then(|data| data.files()) else {
             return;
@@ -167,6 +183,7 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                     {move || view! { <Path project files=files.get() folder /> }}
                     <Show when=move || may_write.get()>
                         <Picker
+                            label=add_label
                             is_disabled=Signal::derive(move || !can_add(session))
                             on_files=add
                         />
@@ -185,9 +202,15 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                 <RightsHint area=Area::Files project />
                 <DownloadHint project=Some(project) read=Permission::ReadFiles />
                 <p role="status" class="soft">
-                    {move || transfer_hint(session, obstacle)}
                     {move || {
-                        (may_write.get() && can_add(session) && !session.can_send(0))
+                        if keeps_files {
+                            Some("Deine Dateien liegen nur auf diesem Rechner.".to_owned())
+                        } else {
+                            transfer_hint(session, obstacle)
+                        }
+                    }}
+                    {move || {
+                        (!keeps_files && may_write.get() && can_add(session) && !session.can_send(0))
                             .then_some(
                                 " Neue Dateien kannst du schon hinzufügen. Sie warten auf diesem Gerät und gehen dann von selbst hoch.",
                             )
@@ -195,6 +218,7 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                 </p>
                 <OfflineSummary project />
                 <UploadList project=Some(project) files />
+                <HandedList project=Some(project) />
                 <Show
                     when=move || !is_empty.get()
                     fallback=move || {
@@ -204,7 +228,7 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                                 <div class="empty">
                                     <h2>"Hier liegt noch nichts"</h2>
                                     <Show when=move || may_write.get()>
-                                        <p>"Lade Dateien hoch oder leg einen Ordner an, zum Beispiel für Licht oder Ton."</p>
+                                        <p>{empty_text}</p>
                                     </Show>
                                 </div>
                             </Show>
@@ -336,7 +360,8 @@ pub fn is_at_server(node: &FileNode) -> Memo<bool> {
 pub fn can_be_opened(node: &FileNode) -> Memo<bool> {
     let is_at_server = is_at_server(node);
     let copy = copy_in_use(node.object);
-    Memo::new(move |_| is_at_server.get() || copy.read().is_some())
+    let session = use_session();
+    Memo::new(move |_| session.keeps_files() || is_at_server.get() || copy.read().is_some())
 }
 
 /// Ebenso für eine Datei dieser Größe, deren Prüfsumme in diesem Feld steht.
@@ -767,9 +792,19 @@ pub fn LostUploads() -> impl IntoView {
 
 #[component]
 fn Rows(own: Signal<Vec<Upload>, LocalStorage>, files: Memo<ProjectFiles>) -> impl IntoView {
+    let session = use_session();
+    let title = move || {
+        if session.keeps_files() {
+            "Hinzufügen"
+        } else {
+            "Hochladen"
+        }
+    };
     let hint = move || {
         let own = own.read();
-        if own.iter().all(Upload::is_saved) {
+        if session.keeps_files() {
+            "Lass die App offen, bis alles auf diesem Rechner gespeichert ist.".to_owned()
+        } else if own.iter().all(Upload::is_saved) {
             format!(
                 "Diese Dateien liegen {}, auch wenn du die Seite schließt. Hochgeladen wird, \
                  solange sie offen ist und die Verbindung steht.",
@@ -783,7 +818,7 @@ fn Rows(own: Signal<Vec<Upload>, LocalStorage>, files: Memo<ProjectFiles>) -> im
     };
     view! {
         <Show when=move || !own.read().is_empty()>
-            <h3 id="uploads">"Hochladen"</h3>
+            <h3 id="uploads">{title}</h3>
             <ul class="uploads" aria-labelledby="uploads">
                 <For each=move || own.get() key=|upload| upload.id let:upload>
                     <UploadRow upload files />
@@ -830,6 +865,7 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
         move || match status.get() {
             Status::Saving => format!("Wird {} gespeichert …", here()),
             Status::NameTaken(_) => format!("Hier gibt es schon eine Datei „{name}“."),
+            Status::Waiting if session.keeps_files() => "Wartet".to_owned(),
             Status::Waiting if session.is_provisional.get() => {
                 "Geht weiter, sobald Server 1 zurück ist.".to_owned()
             }
@@ -844,12 +880,15 @@ fn UploadRow(upload: Upload, files: Memo<ProjectFiles>) -> impl IntoView {
                 format!("{} von {}", file_size(sent), file_size(size))
             }
             Status::Paused => "Angehalten".to_owned(),
+            Status::Changed(_) if session.keeps_files() => {
+                "Inzwischen gibt es schon eine neuere Fassung.".to_owned()
+            }
             Status::Changed(_) => {
                 "Inzwischen hat jemand anderes eine neue Fassung hochgeladen.".to_owned()
             }
             Status::Gone => "Die Datei wurde inzwischen gelöscht.".to_owned(),
             Status::Failed(reason) | Status::Invalid(reason) => {
-                format!("Nicht hochgeladen. {reason}")
+                format!("Nicht {}. {reason}", done_word(session))
             }
             Status::AlreadyThere(title) => {
                 format!("Diese Datei gibt es schon in der Ablage, bei „{title}“.")

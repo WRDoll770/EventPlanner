@@ -16,7 +16,7 @@ use crate::{
     deleted_meanwhile::DeletedMeanwhile,
     desktop,
     dmx::DmxDialog,
-    files::{FileDialog, OfflineCopies, Uploads},
+    files::{FileDialog, HandedUploads, OfflineCopies, Uploads},
     outgoing::{self, Outgoing},
     plugin_list::PluginEntry,
     power::PowerDialog,
@@ -116,6 +116,8 @@ pub struct AppState {
     pub uploads: Uploads,
     /// Dateien, die die Desktop-App für die Zeit ohne Verbindung behält.
     pub offline: OfflineCopies,
+    /// Dateien, die die Desktop-App mit einem Projekt ins Konto übernimmt.
+    pub handed: HandedUploads,
     /// 3D-Modelle, die noch für alle zum Server müssen.
     pub model_uploads: ModelUploads,
     /// Karten mit allem, worüber noch jemand entscheiden muss.
@@ -159,6 +161,7 @@ impl AppState {
         let data = RwSignal::new(Data::Loading);
         let outgoing = Outgoing::new();
         let (uploads, model_uploads) = (Uploads::new(), ModelUploads::new());
+        let handed = HandedUploads::new();
         let state = Self {
             store: StoredValue::new_local(None),
             models: StoredValue::new_local(None),
@@ -196,6 +199,7 @@ impl AppState {
             outgoing,
             uploads,
             offline: OfflineCopies::new(),
+            handed,
             model_uploads,
             conflicts: Memo::new(move |_| {
                 data.with(|data| match data {
@@ -253,6 +257,7 @@ impl AppState {
                 entries
                     + outgoing.messages.read().len()
                     + uploads.waiting()
+                    + handed.waiting()
                     + model_uploads.waiting.read().len()
             }),
             on_second: Memo::new(move |_| {
@@ -305,6 +310,7 @@ impl AppState {
                     } else {
                         desktop::watch(state, session);
                         state.offline.watch();
+                        state.handed.watch(state);
                         state.local_projects.set(desktop::local_projects().await);
                     }
                 }

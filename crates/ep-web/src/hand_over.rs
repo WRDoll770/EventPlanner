@@ -124,7 +124,7 @@ pub fn HandOverDialog() -> impl IntoView {
             <form novalidate on:submit=on_submit>
                 <p>
                     "Alle, die auf dem Server angemeldet sind, sehen sie danach. Das Material von "
-                    "ihren Packlisten kommt mit."
+                    "ihren Packlisten kommt mit, und ihre Dateien laden danach nach und nach hoch."
                 </p>
                 <ul class="rows">{rows}</ul>
                 <p class="hint">
