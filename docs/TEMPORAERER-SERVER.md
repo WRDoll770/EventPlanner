@@ -83,7 +83,7 @@ Das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn fe
 | Was | Warum |
 | --- | --- |
 | Dateien und Ordner | Der PC weiß nicht, wer sie sehen darf. |
-| Direktnachrichten | Sie gehen nur die beiden etwas an, nicht den PC. |
+| Direktnachrichten | Sie gehen nur die beiden etwas an, nicht den PC. Verschlüsselt sollen sie folgen, siehe [Konzept](#direktnachrichten-über-den-pc). |
 | GDTF-Ablage und Plugins | Sie bestehen aus Dateien. |
 | Entscheidungen zu Konflikten | Welche die erste war, weiß nur der Hauptserver. |
 
@@ -114,6 +114,130 @@ Was die App am PC verbirgt, steht in `ep-app`, `viewer.rs`.
 ### Protokoll
 
 Die Nachrichten zwischen den Geräten stehen in `ep-sync`, `lan.rs`, der Ablauf in `client/lan.rs`: `Lan::serve` für den PC, `Lan::follow` für das Gerät. Eine Nachricht ist höchstens 4 MiB groß. Beide Seiten melden sich alle 20 Sekunden, nach 50 Sekunden Stille gilt die Verbindung als tot.
+
+## Direktnachrichten über den PC
+
+> **Konzept zu #483, noch nicht gebaut.** Bis dahin warten Direktnachrichten auf den Hauptserver.
+
+Der PC soll Direktnachrichten weitergeben, ohne sie lesen zu können. Deshalb verschlüsselt sie das Gerät des Verfassers für jedes Gerät, das sie bekommen soll, einzeln. Der PC bekommt nur verschlossene **Umschläge** und die Angabe, an wen sie gehen.
+
+```
+Gerät von Alex ── Umschlag für Kims Laptop ──┐
+               ── Umschlag für Kims PC ──────┼── temporärer Server ── Kims Laptop, Kims PC, Alex' zweites Gerät
+               ── Umschlag für Alex' zweites ┘
+```
+
+### Schlüssel und Schlüsselliste
+
+Jede Desktop-App erzeugt neben ihrem Geräteschlüssel (Ed25519, nur zum Unterschreiben) ein eigenes Schlüsselpaar zum Verschlüsseln (X25519). Der geheime Teil verlässt das Gerät nie. Er liegt in derselben Datenbank wie der Geräteschlüssel und die Nachrichten selbst.
+
+**Anmelden:** Die App schickt den öffentlichen Teil mit `POST /api/message-keys` an den Hauptserver, unterschrieben mit ihrem Geräteschlüssel. Die Unterschrift nennt Hauptserver, Konto und den neuen Schlüssel. So kann niemand für ein fremdes Gerät einen Schlüssel eintragen. Der Server merkt sich dazu die Sitzung, aus der die Anfrage kam.
+
+**Verteilen:** Als Antwort bekommt die App die Schlüsselliste. Darin steht je Gerät das Konto und der Geräteschlüssel, bei Konten mit „Direktnachrichten lesen“ auch der Schlüssel zum Verschlüsseln, dazu, wann die Liste ausgestellt wurde und dass sie 14 Tage gilt. Der Hauptserver unterschreibt sie wie einen [Ausweis](#ausweis), aber mit eigenem Zweck. Die App fragt zusammen mit dem Ausweis nach, also beim Verbinden und danach alle 30 Sekunden. Sie nennt dabei die Prüfsumme ihrer Liste und bekommt nur dann eine neue, wenn sich etwas geändert hat oder ihre mindestens eine Stunde alt ist.
+
+| Frage | Regel |
+| --- | --- |
+| Wer steht darin? | Geräte, deren Sitzung noch gilt und deren Konto „Direktnachrichten lesen“ oder „Direktnachrichten schreiben“ hat. Wer nur schreiben darf, steht ohne Schlüssel zum Verschlüsseln darin. So lassen sich seine Nachrichten prüfen, aber niemand schickt ihm welche. |
+| Wer bekommt sie? | Desktop-Apps von Konten mit „Direktnachrichten lesen“ oder „Direktnachrichten schreiben“ |
+| Was verrät sie? | Wie viele Geräte mit Desktop-App jemand hat. Fehlt bei allen Geräten der Schlüssel zum Verschlüsseln, erkennt man, dass die Person keine Direktnachrichten lesen darf. Die Oberfläche zeigt beides nicht. Namen der Geräte stehen nicht darin. |
+
+**Der PC kann keinen Schlüssel unterschieben.** Die Liste kommt nur vom Hauptserver, nie vom temporären Server. Kommt sie über einen [Umweg](#wenn-der-pc-selbst-internet-hat), geht die Verschlüsselung vom Gerät bis zum Hauptserver durch, und jede App prüft zusätzlich dessen Unterschrift. Nennt der PC im lokalen Netz einen Schlüssel, übergeht ihn die App.
+
+**Server 2** bekommt die Schlüssel mit und verteilt Listen auch, während er einspringt. Neue Schlüssel nimmt er dann nicht an. Die App versucht es wieder, sobald Server 1 zurück ist.
+
+### Senden
+
+1. Die Nachricht steht wie immer sofort im eigenen Postausgang, unterschrieben mit dem Geräteschlüssel. Daran ändert sich nichts, auch der spätere Weg zum Hauptserver bleibt gleich.
+2. Die App sucht in ihrer Liste alle Geräte des Empfängers und alle anderen Geräte des Verfassers, die einen Schlüssel zum Verschlüsseln haben.
+3. Sie verschließt den ganzen unterschriebenen Eintrag für jedes dieser Geräte einzeln und schickt die Umschläge dem PC. Löschungen gehen genauso.
+4. Der PC speichert die Umschläge und antwortet mit `saved`. Endgültig ist das wie im übrigen Abgleich nicht.
+
+| Fehlt | Was geschieht |
+| --- | --- |
+| jeder Schlüssel des Empfängers, etwa weil die Person nur im Browser arbeitet oder „Direktnachrichten lesen“ nicht hat | Die Nachricht wartet auf den Hauptserver. An ihr steht: „Kommt erst über den Hauptserver an.“ Einen genaueren Grund nennt die App nicht, denn die Rechte anderer gehen niemanden etwas an. |
+| der Schlüssel eines von mehreren Geräten | Die anderen Geräte bekommen sie gleich, dieses über den Hauptserver. |
+| die ganze Liste, oder sie ist abgelaufen | wie in der ersten Zeile |
+
+Nachrichten mit Anhang warten ganz, wie im Chat der Projekte vor #482.
+
+### Empfangen
+
+Das Gerät öffnet den Umschlag und übernimmt den Eintrag nur, wenn alles davon stimmt:
+
+- Er lässt sich mit dem eigenen Schlüssel öffnen, und die Angaben außen am Umschlag sind unverändert.
+- Der Eintrag trägt die Unterschrift des Geräts, das außen als Absender steht, und dieses Gerät gehört laut eigener Liste zum Konto des Verfassers.
+- Er ist eine gültige Direktnachricht zwischen dem Verfasser und der Person an diesem Gerät. Auf den anderen Geräten des Verfassers muss der Empfänger zur Angabe außen passen.
+- Eine Löschung stammt vom Verfasser der Nachricht, und das Gerät kennt diese schon.
+
+Alles andere verwirft es, ohne es anzuzeigen. Verloren geht dadurch nichts, denn der Verfasser hat die Nachricht noch im Postausgang. Einen Umschlag mit einer Änderung, die es schon kennt, übergeht das Gerät. Ein zweites Mal eingespielt bewirkt er also nichts, auch nicht nach einer Löschung.
+
+Die Nachricht gilt als unbestätigt wie alles, was über den PC kommt. Lehnt der Hauptserver sie später ab, [verschwindet sie](ABGLEICH.md#ablehnungen). Weiter gibt das Gerät sie nie: Den Hauptserver erreicht sie nur vom Gerät des Verfassers und steht dort genau einmal.
+
+### Was der PC tut
+
+- **Rechte:** Er nimmt Umschläge nur von Geräten an, in deren Ausweis „Direktnachrichten schreiben“ steht, und gibt sie nur an Geräte mit „Direktnachrichten lesen“ heraus. Das gilt auch für die eigenen Geräte des Verfassers. Admins haben wie überall beide Rechte. Fremde Nachrichten können sie damit trotzdem nicht öffnen.
+- **Absender:** Gerät und Konto des Absenders trägt er selbst aus dem geprüften Ausweis ein, nicht nach Angabe des Geräts.
+- **Zustellen:** Kommt das Zielgerät erst später, wartet der Umschlag. Hat es den Empfang bestätigt, löscht der PC den Inhalt und merkt sich nur noch, dass dieser Umschlag schon da war. Spätestens nach 14 Tagen löscht er beides, auch nach einem Neustart.
+- **Grenzen:** Ein Umschlag ist höchstens 64 KiB groß. Je absendendem Gerät warten höchstens 10.000. Was darüber hinausgeht, wartet auf den Hauptserver.
+- **Datenbank und Protokoll:** Umschläge stehen in einer eigenen Tabelle, nicht im Verlauf. Ins Protokoll kommen weder Inhalt noch Beteiligte.
+- **Die Person am PC** kann selbst Direktnachrichten schreiben und bekommen. Ihre App ist dabei ein Gerät wie jedes andere und verschließt die Nachrichten ebenso, bevor der Teil für den temporären Server sie sieht.
+
+### Was der PC trotzdem erfährt
+
+- welches Konto wann welchem anderen etwas schickt und wie viele Geräte die beiden haben
+- wann ein Gerät es abgeholt hat
+- die zufällige Kennung der Änderung, an der er Wiederholungen erkennt
+- ungefähr, wie lang es ist. Die App füllt den Inhalt vor dem Verschlüsseln auf 512 Byte auf, größere auf die nächste Verdopplung. Eine Löschung sieht deshalb aus wie eine kurze Nachricht.
+
+Er kann Umschläge zurückhalten oder löschen. Dann kommen die Nachrichten erst über den Hauptserver an. Lesen, ändern, vertauschen oder erfinden kann er sie nicht.
+
+Auf dem Hauptserver ändert sich nichts: Wer ihn betreibt, kommt weiterhin an die gespeicherten Nachrichten. Er verteilt auch die Schlüssel, die Geräte vertrauen ihm also wie bisher.
+
+### Sperren und verlorene Geräte
+
+| Fall | Was gilt |
+| --- | --- |
+| Konto gesperrt oder gelöscht, abgemeldet, oder das Passwort wurde auf einem anderen Gerät geändert | Der Hauptserver löscht mit der Sitzung auch den Schlüssel. In der nächsten Liste fehlt das Gerät, und niemand verschließt mehr etwas dafür. |
+| Recht zum Lesen entzogen | In der nächsten Liste fehlt der Schlüssel zum Verschlüsseln, und im nächsten Ausweis des Geräts fehlt das Recht. Darf das Konto auch nicht mehr schreiben, fehlt das Gerät ganz. |
+| Die anderen haben seitdem keine Verbindung zum Hauptserver | Sie wissen davon nichts und benutzen ihre Liste, bis sie abläuft, also höchstens 14 Tage. Das ist dieselbe Grenze wie beim Ausweis. Der lokale Admin kann das Gerät am PC sperren, dann bekommt es keine Umschläge. |
+| Gerät verloren oder gestohlen | Wer es öffnen kann, liest die Nachrichten, die darauf gespeichert sind. Mit dem geheimen Schlüssel ließen sich zusätzlich Umschläge öffnen, die jemand am PC aufgehoben hat. Fremde Nachrichten sind nie dabei. |
+| App neu eingerichtet | Sie bekommt neue Schlüssel. Umschläge für die alten kann sie nicht öffnen und verwirft sie. Alles kommt über den Hauptserver. |
+
+Einen regelmäßigen Wechsel der Schlüssel gibt es nicht. Er schützte nur alte Umschläge nach dem Diebstahl eines Geräts, und genau diese Nachrichten stehen dort ohnehin im Klartext. Dafür könnten Geräte, die lange keine Verbindung hatten, nach jedem Wechsel nichts mehr zustellen.
+
+### Verfahren
+
+Verschlossen wird mit **HPKE** nach [RFC 9180](https://www.rfc-editor.org/rfc/rfc9180.html), dem Standard für genau diesen Zweck: eine Nachricht an einen öffentlichen Schlüssel, ohne dass der Empfänger verbunden ist. Wir benutzen nur den fertigen Aufruf für einzelne Nachrichten und setzen nichts selbst zusammen.
+
+| | |
+| --- | --- |
+| Verfahren | DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305, Modus „Base“ |
+| `info` | fester Text mit Zweck und Version |
+| `aad` | Kennung der Änderung, Gerät und Konto des Absenders, Konto des Empfängers, Gerät, für das der Umschlag ist |
+| Inhalt | der unterschriebene Eintrag, danach aufgefüllt |
+
+- **Wer der Absender ist**, beweist nicht HPKE, sondern die Unterschrift im Eintrag. Der Modus „Base“ genügt deshalb.
+- **Wiederholungen** erkennt HPKE nicht. Dafür gibt es die Kennung der Änderung, siehe [Empfangen](#empfangen).
+- **Jeder Umschlag enthält die ganze Nachricht.** Ein gemeinsamer Schlüssel für alle Geräte sparte Platz, wäre aber ein eigenes Verfahren. Nachrichten sind höchstens 4.000 Zeichen lang.
+- **Neuere Verfahren:** In Liste und Umschlag steht eine Nummer für das Verfahren. Kennt eine App sie nicht, behandelt sie den Schlüssel wie einen fehlenden. So lässt sich später eins ergänzen, das auch künftigen Quantencomputern standhält. Dafür gibt es bisher nur Entwürfe, darum ist es jetzt nicht dabei.
+
+**Bibliothek:** [`hpke`](https://crates.io/crates/hpke) 0.15.3 vom Dezember 2026, Lizenz MIT oder Apache 2.0, reines Rust. Sie steckt über `age` (Backups) schon in unserer `Cargo.lock`. Nötig sind nur `alloc`, `getrandom`, `x25519` und `chacha`. Eine bezahlte Prüfung gab es laut ihren Autoren nicht, Cloudflare hat Version 0.8 selbst geprüft und keine Sicherheitslücke gefunden. Beim Bau prüfen wir sie zusätzlich gegen die Testwerte aus RFC 9180.
+
+### Ältere Programme
+
+- **Hauptserver ohne `/api/message-keys`:** Es gibt keine Liste, Direktnachrichten warten wie bisher.
+- **Beitritt:** Umschläge und Empfangsbestätigungen sind neue Nachrichten im [Protokoll](#protokoll). Sie gehen nur an Gegenüber, deren Version des Beitritts sie kennt. Alles andere gleicht mit älteren Apps weiter ab.
+- **Ausweis und seine Anfrage** bleiben unverändert, denn ältere Server lehnen unbekannte Angaben in der Anfrage ab.
+
+### Was die Tests zeigen müssen
+
+- Drei Geräte ohne Hauptserver: Die Nachricht kommt beim Empfänger und auf dem zweiten Gerät des Verfassers an. Danach hat der Hauptserver sie genau einmal. Dasselbe mit einer Löschung.
+- Ein auffälliger Text steht nirgends in Datenbank und Protokoll des PCs und eines dritten Geräts.
+- Eine Nachricht von jemandem mit „Direktnachrichten schreiben“, aber ohne „Direktnachrichten lesen“ kommt an. Das eigene zweite Gerät bekommt sie nicht.
+- Veränderte, vertauschte, falsch adressierte und wiederholte Umschläge bewirken nichts. Ein vom PC genannter Schlüssel und eine Liste mit fremder Unterschrift oder nach Ablauf zählen nicht.
+- Fehlt ein Schlüssel oder ein Recht, wartet die Nachricht, und die App sagt es.
+- Nach Abmelden und Sperren fehlt das Gerät in der nächsten Liste.
+- Eine App mit älterer Version gleicht weiter ab.
 
 ## Einspringen und Zurückkehren
 
