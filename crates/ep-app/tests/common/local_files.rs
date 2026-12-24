@@ -104,6 +104,19 @@ impl App {
         self.account = None;
     }
 
+    /// Liegt dieser Inhalt ganz auf diesem Rechner?
+    fn has_local(&self, bytes: &[u8]) -> bool {
+        fn has(folder: &std::path::Path, bytes: &[u8]) -> bool {
+            let mut paths = fs::read_dir(folder).unwrap().map(|e| e.unwrap().path());
+            paths.any(|path| match path.is_dir() {
+                true => has(&path, bytes),
+                false => fs::read(path).unwrap() == bytes,
+            })
+        }
+        let store = self.folder.path().join("dateien-ohne-server");
+        has(&store.join("contents"), bytes)
+    }
+
     /// So viele Inhalte liegen ohne Server auf diesem Rechner.
     fn local_contents(&self) -> usize {
         contents(&self.folder.path().join("dateien-ohne-server"))
@@ -237,9 +250,18 @@ async fn interrupted_hand_over_goes_on_after_a_restart() {
         files.any(|file| file.name == "Show.webm" && file.state == HandedState::Waiting)
     })
     .await;
-    // Bis dahin bleibt alles auf dem Rechner, auch nach einem Neustart.
+    // Was der Server noch nicht bestätigt hat, bleibt auf dem Rechner, auch nach einem
+    // Neustart. Der kleine Plan kann schon vor dem Abbruch ganz fertig sein.
     let app = app.restart().await;
-    assert_eq!(app.local_contents(), 3);
+    let missing = app.backend.handed_files(0).await.unwrap().files;
+    let is_missing = |id| {
+        missing
+            .iter()
+            .any(|file| file.object() == Some(in_gala(id)))
+    };
+    assert!(app.has_local(&film()));
+    assert!(app.has_local(b"Neuer Plan") || !is_missing(PLAN));
+    assert!(app.local_contents() + contents(&folder.path().join("files")) >= 3);
     let kims = ProjectFiles::from_history(&kim.state().await.current, GALA);
     assert!(kims.nodes.values().all(|node| node.name != "Show.webm"));
 
