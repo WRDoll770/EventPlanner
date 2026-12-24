@@ -9,14 +9,20 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hex<T>(pub T);
 
-impl<T: AsRef<[u8]>> Serialize for Hex<T> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+impl<T: AsRef<[u8]>> Hex<T> {
+    pub fn to_text(&self) -> String {
         let bytes = self.0.as_ref();
         let mut text = String::with_capacity(bytes.len() * 2);
         for byte in bytes {
             write!(text, "{byte:02x}").expect("Schreiben in einen String gelingt immer");
         }
-        serializer.serialize_str(&text)
+        text
+    }
+}
+
+impl<T: AsRef<[u8]>> Serialize for Hex<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_text())
     }
 }
 

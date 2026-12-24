@@ -1,9 +1,9 @@
 //! Welcher PC ohne Hauptserver einspringt. Das dürfen nur Admins sehen und ändern.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ep_core::{Id, WallTime};
-use js_sys::Array;
+use js_sys::{Array, Object};
 use wasm_bindgen::{JsCast, JsValue};
 
 use super::{ApiError, field, read_list, send, text};
@@ -15,6 +15,9 @@ pub struct TempServerChoice {
     pub pcs: Vec<Pc>,
     /// `None`, solange kein PC festgelegt ist.
     pub chosen: Option<Chosen>,
+    /// So viele Bytes brauchen die Dateien jedes Projekts. `None` bei älteren Servern,
+    /// von denen der PC keine Dateien bekommt.
+    pub file_sizes: Option<BTreeMap<Id, u64>>,
 }
 
 /// Ein Rechner, auf dem sich die Desktop-App schon gemeldet hat.
@@ -33,6 +36,19 @@ pub struct Chosen {
     pub projects: BTreeSet<Id>,
     /// Sonst springt er nicht ein.
     pub is_signed_in: bool,
+    /// `None`, solange er noch nichts dazu gemeldet hat.
+    pub files: Option<PcFiles>,
+}
+
+/// Was der PC an Dateien bereithält.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PcFiles {
+    pub ready: u64,
+    pub ready_size: u64,
+    pub missing: u64,
+    pub missing_size: u64,
+    pub is_disk_full: bool,
+    pub reported_at: WallTime,
 }
 
 pub async fn load() -> Result<TempServerChoice, ApiError> {
@@ -44,6 +60,7 @@ pub async fn load() -> Result<TempServerChoice, ApiError> {
         chosen: chosen
             .map(|chosen| read_chosen(&chosen).ok_or(ApiError::Unreachable))
             .transpose()?,
+        file_sizes: field(&answer, "file_sizes").and_then(|sizes| read_sizes(&sizes)),
     })
 }
 
@@ -63,13 +80,10 @@ pub async fn remove() -> Result<(), ApiError> {
 }
 
 fn read_pc(pc: &JsValue) -> Option<Pc> {
-    // Zeiten sind ganze Millisekunden und passen genau in ein `f64`.
-    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let last_seen = field(pc, "last_seen")?.as_f64()? as u64;
     Some(Pc {
         id: text(pc, "id")?.parse().ok()?,
         name: text(pc, "name")?,
-        last_seen: WallTime::from_unix_millis(last_seen),
+        last_seen: WallTime::from_unix_millis(whole_number(pc, "last_seen")?),
     })
 }
 
@@ -80,5 +94,32 @@ fn read_chosen(chosen: &JsValue) -> Option<Chosen> {
         pc: text(chosen, "device")?.parse().ok()?,
         projects: projects.collect::<Option<_>>()?,
         is_signed_in: field(chosen, "is_signed_in")?.as_bool()?,
+        files: field(chosen, "files").and_then(|files| read_files(&files)),
     })
+}
+
+fn read_files(files: &JsValue) -> Option<PcFiles> {
+    Some(PcFiles {
+        ready: whole_number(files, "files")?,
+        ready_size: whole_number(files, "size")?,
+        missing: whole_number(files, "missing_files")?,
+        missing_size: whole_number(files, "missing_size")?,
+        is_disk_full: field(files, "is_disk_full")?.as_bool()?,
+        reported_at: WallTime::from_unix_millis(whole_number(files, "reported_at")?),
+    })
+}
+
+fn read_sizes(sizes: &JsValue) -> Option<BTreeMap<Id, u64>> {
+    let projects = Object::keys(sizes.dyn_ref::<Object>()?);
+    let sizes = projects.iter().map(|project| {
+        let project = project.as_string()?;
+        Some((project.parse().ok()?, whole_number(sizes, &project)?))
+    });
+    sizes.collect()
+}
+
+/// Zeiten in Millisekunden und Größen in Bytes passen genau in ein `f64`.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn whole_number(value: &JsValue, name: &str) -> Option<u64> {
+    Some(field(value, name)?.as_f64()? as u64)
 }

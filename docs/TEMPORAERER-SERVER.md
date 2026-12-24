@@ -385,7 +385,7 @@ Das steht in `ep-app`, `temp_server/neighbours.rs`, der Beitritt in `ep-discover
 
 ## Dateien im Projekt über den PC
 
-> **Zum Teil gebaut (#481).** Der Hauptserver stellt schon alles bereit, siehe [Aufteilung](#aufteilung-beim-bauen). PC und Geräte nutzen es noch nicht. Bis dahin warten Dateien auf den Hauptserver.
+> **Zum Teil gebaut (#481).** Der festgelegte PC holt die Dateien schon vom Hauptserver und hält sie bereit. Die anderen Geräte laden sie noch nicht von ihm, siehe [Aufteilung](#aufteilung-beim-bauen). Bis dahin warten Dateien auf den Hauptserver.
 
 Der PC hält die Dateien der für ihn festgelegten Projekte schon vor einem Ausfall bereit. Fällt der Hauptserver aus, laden die anderen Desktop-Apps sie von ihm und geben neue an ihn weiter. Dabei gilt:
 
@@ -397,7 +397,7 @@ Der PC hält die Dateien der für ihn festgelegten Projekte schon vor einem Ausf
 
 1. Der Hauptserver hat einen geheimen Zufallswert. Aus ihm und der Prüfsumme eines Inhalts berechnet er dessen Kennung und Schlüssel (BLAKE3 mit Schlüssel). Beides bleibt immer gleich. Ohne den Zufallswert lässt sich weder von der Kennung auf den Inhalt schließen noch umgekehrt.
 2. Der festgelegte PC fragt mit `POST /api/lan-files/contents` und bekommt eine Liste mit Kennungen und Größen, sonst nichts: keine Namen, keine Ordner, keine Prüfsummen und keine Schlüssel. Nur dieser PC bekommt sie, und er beweist dafür seinen Geräteschlüssel wie beim [Ausweis](#ausweis).
-3. Er lädt mit `GET /api/lan-files/content`, was ihm fehlt, die kleinsten Dateien zuerst. Nach einer Unterbrechung geht es an derselben Stelle weiter. Über das Internet einer anderen Person lädt er dafür nichts.
+3. Er lädt mit `GET /api/lan-files/content`, was ihm fehlt, die kleinsten Dateien zuerst. Nach einer Unterbrechung geht es an derselben Stelle weiter. Über das Internet einer anderen Person lädt er dafür nichts. Auf der Festplatte lässt er mindestens 5 GB frei. Reicht der Platz nicht, meldet er das und versucht es weiter.
 4. Was nicht mehr auf der Liste steht, löscht er: gelöschte Dateien, frühere Fassungen und Projekte, die ein Admin abgewählt hat. Bereit liegt immer nur die geltende Fassung.
 
 Auch Dateien, die die Person am PC sehen darf, liegen dort so. Ihre App bekommt die Schlüssel dazu wie jedes andere Gerät. So gibt es nur einen Weg, und ein Entzug wirkt überall gleich.
@@ -474,9 +474,9 @@ Unter macOS und Linux darf nur das eigene Benutzerkonto den Ordner lesen, unter 
 
 **Das liest der Admin beim Festlegen**, mit den echten Zahlen und Namen:
 
-> Dieser PC speichert alle Dateien der gewählten Projekte, zurzeit 12,4 GB. Dateien, die Kim nicht sehen darf, sind verschlüsselt, und Kim kann sie nicht öffnen. Was ohne Hauptserver neu dazukommt, ist auf dem PC nicht verschlüsselt. Wähle deshalb einen PC, dessen Nutzer du vertraust.
+> Der PC von Kim speichert alle Dateien der ausgewählten Projekte, zurzeit 12,4 GB. Dateien, die Kim nicht sehen darf, sind dort verschlüsselt und lassen sich nicht öffnen. Was ohne Hauptserver neu dazukommt, ist auf dem PC nicht verschlüsselt. Nimm deshalb einen PC, dessen Person du vertraust.
 
-**Danach sieht er dort**, wie viele Dateien auf dem PC bereitliegen, wie viel Platz sie brauchen, wie viele noch fehlen und warum, zum Beispiel „3 Dateien passen nicht mehr auf die Festplatte“. Der PC meldet das dem Hauptserver, solange er ihn erreicht. Dabei steht, von wann die Angabe ist.
+**Danach sieht er dort**, wie viele Dateien auf dem PC bereitliegen, wie viel Platz sie brauchen, wie viele noch fehlen und warum, zum Beispiel weil der Platz auf der Festplatte nicht reicht. Der PC meldet das dem Hauptserver, wenn er nach der Liste fragt, also etwa alle 30 Sekunden und sobald er mit dem Laden fertig ist. Dabei steht, von wann die Angabe ist.
 
 ### Was trotzdem möglich bleibt
 
@@ -493,7 +493,7 @@ Dafür nehmen wir [`aead-stream`](https://crates.io/crates/aead-stream) 0.6.0 vo
 
 Server 2 bekommt den geheimen Zufallswert mit und stellt Listen auch aus, während er einspringt. Er steckt auch im Backup. Gibt es noch keinen, legt ihn nur Server 1 an.
 
-Was jemand sieht, entscheidet `lan_files.rs` in `ep-core`. Die Nachrichten stehen in `lan_files.rs`, die Verschlüsselung in `lan_cipher.rs` in `ep-sync`.
+Was jemand sieht, entscheidet `lan_files.rs` in `ep-core`. Die Nachrichten stehen in `lan_files.rs`, die Verschlüsselung in `lan_cipher.rs` in `ep-sync`. Das Holen und Löschen auf dem PC steht in `lan_stock.rs` in `ep-app`.
 
 ### Dateien und ältere Programme
 
@@ -503,7 +503,7 @@ Was jemand sieht, entscheidet `lan_files.rs` in `ep-core`. Die Nachrichten stehe
 ### Aufteilung beim Bauen
 
 1. **Hauptserver** (gebaut): Kennungen, Schlüssel, verschlüsselte Auslieferung und beide Listen
-2. **PC:** holt und löscht Dateien, dazu Hinweis und Anzeige für den Admin
+2. **PC** (gebaut): holt und löscht Dateien, dazu Hinweis und Anzeige für den Admin
 3. **Laden vom PC**
 4. **Neues und Änderungen** über den PC
 

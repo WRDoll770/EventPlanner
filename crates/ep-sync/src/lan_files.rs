@@ -45,6 +45,18 @@ impl DeviceProof {
         device.verify(&proof_bytes(server, account), &self.signature)?;
         Ok(device)
     }
+
+    /// Wer es zu sein behauptet, siehe [`Self::verify`].
+    pub fn device(&self) -> Option<PublicKey> {
+        PublicKey::from_bytes(&self.device.0)
+    }
+
+    /// Dasselbe für eine Adresse, hinter dem Fragezeichen.
+    pub fn to_query(&self) -> String {
+        let device = self.device.to_text();
+        let signature = Hex::from(&self.signature).to_text();
+        format!("device={device}&signature={signature}")
+    }
 }
 
 fn proof_bytes(server: PublicKey, account: Id) -> Vec<u8> {
@@ -381,6 +393,21 @@ pub struct StockRequest {
     /// Der Stand seiner Liste, siehe [`Stock::revision`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known: Option<Revision>,
+    /// Was er schon hat. Fehlt, solange er die Liste noch nicht kennt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<StockReport>,
+}
+
+/// Was der PC bereithält und was ihm fehlt, für die Anzeige beim Admin.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StockReport {
+    pub files: u64,
+    pub size: u64,
+    pub missing_files: u64,
+    pub missing_size: u64,
+    /// Fehlt etwas, weil der Platz nicht reicht?
+    pub is_disk_full: bool,
 }
 
 /// Kennzeichnet eine Liste mit genau diesen Inhalten.

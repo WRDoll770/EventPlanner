@@ -180,6 +180,22 @@ scenario("Admin legt PC und Projekte fest und ändert es wieder", async ({ open,
   assert.equal(chosen.projects.length, 1);
   await assertFitsPhone(page);
 
+  // Ältere Server geben dem PC keine Dateien, dann steht dazu auch nichts da.
+  assert.equal(await page.getByText("Dateien").count(), 0);
+  const files = { files: 11, size: 12_400_000_000, missing_files: 1, missing_size: 3_200_000_000, is_disk_full: true, reported_at: 1766400000000 };
+  await page.evaluate((files) => {
+    const { chosen } = window.server;
+    window.server.file_sizes = { [chosen.projects[0]]: 15_600_000_000 };
+    chosen.files = files;
+  }, files);
+  await button(page, "Liste aktualisieren").click();
+  await page.getByText("11 von 12 Dateien sind dort bereit, 3,2 GB fehlen noch. Auf der Festplatte ist zu wenig Platz.").waitFor();
+  await page.getByText("Der PC von Kim speichert alle Dateien der ausgewählten Projekte, zurzeit 15,6 GB.").waitFor();
+  await page.getByRole("radio", { name: "PC von Alex" }).click();
+  await page.getByText("Dateien, die Alex nicht sehen darf, sind dort verschlüsselt").waitFor();
+  await page.getByRole("radio", { name: "PC von Kim (dieser PC)" }).click();
+  await assertFitsPhone(page);
+
   // Ein gelöschtes Projekt bleibt ausgewählt, und die Seite sagt das.
   await page.evaluate((other) => {
     window.server.chosen = { device: other, projects: [...window.server.chosen.projects, "9".repeat(32)], is_signed_in: false };

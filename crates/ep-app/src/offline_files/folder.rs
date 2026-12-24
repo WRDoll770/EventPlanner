@@ -49,13 +49,7 @@ pub struct Folder(PathBuf);
 impl Folder {
     /// Legt den Ordner für `account` in `data` an, falls es ihn nicht gibt.
     pub fn open(data: &Path, account: Id) -> io::Result<Self> {
-        let folder = data.join(format!("{PREFIX}{account}"));
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&folder)?;
-        Ok(Self(folder))
+        private_folder(data.join(format!("{PREFIX}{account}"))).map(Self)
     }
 
     /// Eine vollständige, geprüfte Kopie.
@@ -129,6 +123,16 @@ impl Folder {
             }
         }
     }
+}
+
+/// Legt den Ordner an, falls es ihn nicht gibt. Nur dieses Benutzerkonto darf hinein.
+pub fn private_folder(folder: PathBuf) -> io::Result<PathBuf> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&folder)?;
+    Ok(folder)
 }
 
 fn name(content: FileContent) -> String {

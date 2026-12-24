@@ -5,11 +5,10 @@ use std::{io, sync::PoisonError, time::Duration};
 use ep_json::ServerRequest;
 use tokio::sync::oneshot;
 
-use super::Backend;
+use super::{Backend, delete_files_except};
 use crate::{
     AppError,
     browser_login::BrowserLogin,
-    offline_files::delete_copies_except,
     saved::{Login, Saved},
 };
 
@@ -115,13 +114,13 @@ impl Backend {
         if unfinished.is_some() && current.unfinished.as_deref() != unfinished {
             return Ok(());
         }
-        current.stop_offline_files().await;
+        current.stop_loading().await;
         let Some(account) = account else {
             if unfinished.is_none() {
                 let saved = current.signed_out();
                 self.0.replace(&mut current, saved, None)?;
                 current.unfinished = Some(session);
-                delete_copies_except(&self.0.folder, None).await;
+                delete_files_except(&self.0.folder, None).await;
             }
             return Ok(());
         };
@@ -130,7 +129,7 @@ impl Backend {
         // etwas nicht, ist die App richtig abgemeldet und nicht nur halb.
         let saved = current.signed_out();
         self.0.replace(&mut current, saved, None)?;
-        delete_copies_except(&self.0.folder, login.account.id()).await;
+        delete_files_except(&self.0.folder, login.account.id()).await;
         // Damit geht dann auch ein neuer Versuch.
         current.unfinished = unfinished.map(str::to_owned);
         let mut addresses = current.saved.addresses();

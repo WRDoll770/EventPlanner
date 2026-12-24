@@ -37,7 +37,7 @@ pub use device_pass::{DeviceCard, PassError, PassRequest, SignedPass};
 pub use key::{BadSignature, PublicKey, SecretKey};
 pub use lan_files::{
     ContentKey, DeviceProof, FileListRequest, KnownFileList, LanAccessError, NewFileList,
-    ProjectFileList, Revision, SignedLanAccess, Stock, StockRequest, StockedContent,
+    ProjectFileList, Revision, SignedLanAccess, Stock, StockReport, StockRequest, StockedContent,
 };
 pub use message::{
     ClientMessage, DataState, Fault, Hello, LastKnown, Proof, SUPPORTED_VERSIONS, ServerMessage,

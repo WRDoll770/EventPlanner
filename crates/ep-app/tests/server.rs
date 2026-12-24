@@ -88,7 +88,7 @@ struct App {
 }
 
 async fn open(folder: &TempDir, times: SwitchTimes) -> Backend {
-    Backend::open_with(folder.path(), WebFiles::default(), Arc::new(Mdns), times)
+    Backend::open_with(folder.path(), WebFiles::default(), Arc::new(Mdns), times, 0)
         .await
         .unwrap()
 }

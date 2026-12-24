@@ -1068,7 +1068,7 @@ impl App {
     }
 
     /// Bringt eine Datei so wie die Oberfläche zum Hauptserver.
-    async fn upload(&self, bytes: &[u8]) -> Result<FileContent, AppError> {
+    pub(super) async fn upload(&self, bytes: &[u8]) -> Result<FileContent, AppError> {
         let (hash, size) = (blake3::hash(bytes), bytes.len());
         let request = ServerRequest {
             method: "POST".to_owned(),
@@ -1091,7 +1091,7 @@ impl App {
     }
 
     /// Trägt eine Datei ein, die schon beim Hauptserver ist.
-    async fn enter_file(&self, id: u128, name: &str, content: FileContent) -> ObjectRef {
+    pub(super) async fn enter_file(&self, id: u128, name: &str, content: FileContent) -> ObjectRef {
         let file = FileNode::object(GALA, Id::from_u128(id));
         let create = FileNode::create_file(&FileName::new(name).unwrap(), None, content);
         let actions: Vec<_> = create.into_iter().map(|action| (file, action)).collect();

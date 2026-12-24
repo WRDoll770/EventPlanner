@@ -33,10 +33,13 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-pub use self::folder::delete_copies_except;
 use self::{
     folder::{Folder, Saved},
-    loading::{Problem, load},
+    loading::load,
+};
+pub use self::{
+    folder::{delete_copies_except, private_folder},
+    loading::{Problem, fill},
 };
 use crate::{AppError, saved::SavedAccount, server::Http, workspace::Workspace};
 
@@ -309,7 +312,7 @@ async fn progress(loading: &mut Option<(ObjectRef, FileContent, Loading)>) -> Re
     }
 }
 
-async fn wait_until(time: Option<Instant>) {
+pub async fn wait_until(time: Option<Instant>) {
     match time {
         Some(time) => sleep_until(time).await,
         None => pending().await,
@@ -339,7 +342,7 @@ fn contact(status: &Status) -> ServerContact {
 
 /// Über das Gerät einer anderen Person lädt die App nichts von selbst, denn das kostet
 /// deren Datenvolumen.
-const fn may_load(status: &Status) -> bool {
+pub const fn may_load(status: &Status) -> bool {
     matches!(status.link, Link::Online) && !status.is_sync_only
 }
 

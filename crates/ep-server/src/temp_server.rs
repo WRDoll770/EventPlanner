@@ -1,7 +1,7 @@
 //! Ausweise für die Geräte und der PC, der ohne Hauptserver einspringt. Den
 //! Ablauf beschreibt `docs/TEMPORAERER-SERVER.md`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
     Json,
@@ -9,6 +9,7 @@ use axum::{
     http::{Method, StatusCode},
 };
 use ep_core::{Denied, DevicePass, Id};
+use ep_store::LanFilesReport;
 use ep_sync::{PassRequest, SignedPass};
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use tracing::info;
@@ -73,6 +74,9 @@ struct Overview {
     devices: Vec<ListedDevice>,
     /// Fehlt, solange keiner festgelegt ist.
     chosen: Option<Chosen>,
+    /// So viele Bytes brauchen die Dateien jedes Projekts auf dem PC. Fehlt eins, hat es
+    /// keine.
+    file_sizes: BTreeMap<String, u64>,
 }
 
 #[derive(Serialize)]
@@ -90,6 +94,33 @@ struct Chosen {
     projects: Vec<String>,
     /// Nur dann steht der PC in den Ausweisen.
     is_signed_in: bool,
+    /// Fehlt, solange der PC noch nichts gemeldet hat.
+    files: Option<Files>,
+}
+
+/// Was der PC an Dateien bereithält, wie er es zuletzt gemeldet hat.
+#[derive(Serialize)]
+struct Files {
+    files: u64,
+    size: u64,
+    missing_files: u64,
+    missing_size: u64,
+    is_disk_full: bool,
+    /// Millisekunden seit 1970, auf etwa eine Minute genau.
+    reported_at: u64,
+}
+
+impl From<LanFilesReport> for Files {
+    fn from(report: LanFilesReport) -> Self {
+        Self {
+            files: report.files,
+            size: report.size,
+            missing_files: report.missing_files,
+            missing_size: report.missing_size,
+            is_disk_full: report.is_disk_full,
+            reported_at: report.reported_at.as_unix_millis(),
+        }
+    }
 }
 
 async fn show(
@@ -99,7 +130,14 @@ async fn show(
     check_admin(&signed_in)?;
     let devices = state.store.apps().await?.into_iter();
     let chosen = state.store.temp_server(now()).await?;
+    let report = state.store.lan_files_report().await?;
+    let access = state.sync.file_access(&state.store).await?;
     Ok(Json(Overview {
+        file_sizes: access
+            .file_sizes()
+            .into_iter()
+            .map(|(project, size)| (project.to_string(), size))
+            .collect(),
         devices: devices
             .map(|app| ListedDevice {
                 id: app.id.to_string(),
@@ -112,6 +150,9 @@ async fn show(
             device: chosen.device.to_string(),
             projects: chosen.pc.projects.iter().map(Id::to_string).collect(),
             is_signed_in: chosen.is_signed_in,
+            files: report
+                .filter(|report| report.device == chosen.device)
+                .map(Files::from),
         }),
     }))
 }
