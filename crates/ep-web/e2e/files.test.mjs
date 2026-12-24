@@ -36,6 +36,10 @@ function offsetsOf(source) {
 const withoutRepeat = (offsets) => offsets.filter((offset, index) => index !== 3 || offset !== 2 * PART);
 
 async function setOffline(context, isOffline) {
+  if (isOffline) {
+    // Fällt das Netz mitten im Verbinden weg, wartet die Seite noch auf ihre Frist.
+    for (const page of context.pages()) await page.getByText("Verbunden", { exact: true }).waitFor();
+  }
   await context.setOffline(isOffline);
   for (const page of context.pages()) {
     await page.evaluate((name) => dispatchEvent(new Event(name)), isOffline ? "offline" : "online");
