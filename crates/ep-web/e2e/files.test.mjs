@@ -19,6 +19,33 @@ const openFolder = async (page, name) => {
   await place(page, name);
 };
 
+/** Sammelt, ab welchem Byte ein Tab oder alle Tabs eines Browsers Teile senden. */
+function offsetsOf(source) {
+  const offsets = [];
+  source.on("request", (request) => {
+    const offset = new URL(request.url()).searchParams.get("offset");
+    if (offset) offsets.push(Number(offset));
+  });
+  return offsets;
+}
+
+/**
+ * Der Teil, der beim Schließen der Seite unterwegs war, kommt vielleicht noch an. Fehlt er
+ * dem Server, geht er noch einmal weg, sonst nicht. Alles davor darf nie doppelt kommen.
+ */
+const withoutRepeat = (offsets) => offsets.filter((offset, index) => index !== 3 || offset !== 2 * PART);
+
+async function setOffline(context, isOffline) {
+  if (isOffline) {
+    // Fällt das Netz mitten im Verbinden weg, wartet die Seite noch auf ihre Frist.
+    for (const page of context.pages()) await page.getByText("Verbunden", { exact: true }).waitFor();
+  }
+  await context.setOffline(isOffline);
+  for (const page of context.pages()) {
+    await page.evaluate((name) => dispatchEvent(new Event(name)), isOffline ? "offline" : "online");
+  }
+}
+
 async function openFiles(page, project = "Stadtfest") {
   await openProject(page, project);
   await page.getByRole("navigation", { name: "Bereiche des Projekts" }).getByRole("link", { name: "Dateien" }).click();
@@ -55,37 +82,25 @@ scenario("Hochladen, abbrechen, nach dem Neuladen fortsetzen, herunterladen", as
   const page = await start(tools);
   const plan = Buffer.alloc(3 * PART + 17, "Bühnenplan ");
   // Nach zwei Teilen kommt nichts mehr an.
-  const offsets = [];
+  const offsets = offsetsOf(page);
   await page.route(/api\/files\/upload\?/, async (route) => {
-    offsets.push(Number(new URL(route.request().url()).searchParams.get("offset")));
-    if (offsets.length <= 2) await route.continue();
+    if (offsets.length !== 3) await route.continue();
   });
   await pick(page, [file("Plan.pdf", plan)]);
   await uploads(page).getByText("2,0 MB von 3,1 MB").waitFor();
   await page.getByRole("progressbar", { name: "Hochladen: Plan.pdf" }).waitFor();
   assert.equal(await entry(page, "Plan.pdf").count(), 0);
 
-  // Die Seite fragt nach, bevor sie mitten im Hochladen verschwindet.
+  // Die Datei liegt im Browser. Darum fragt die Seite nicht nach und macht von selbst weiter.
   const asked = [];
-  page.once("dialog", (question) => {
+  page.on("dialog", (question) => {
     asked.push(question.type());
     return question.accept();
   });
   await page.reload();
-  assert.deepEqual(asked, ["beforeunload"]);
-  await page.unrouteAll({ behavior: "ignoreErrors" });
-  await place(page, "Dateien");
-  await allSent(page);
-  assert.equal(await uploads(page).count(), 0);
-
-  const resumed = [];
-  page.on("request", (request) => {
-    const offset = new URL(request.url()).searchParams.get("offset");
-    if (offset) resumed.push(Number(offset));
-  });
-  await pick(page, [file("Plan.pdf", plan)]);
   await entry(page, "Plan.pdf").waitFor();
-  assert.deepEqual(resumed, [2 * PART, 3 * PART]);
+  assert.deepEqual(asked, []);
+  assert.deepEqual(withoutRepeat(offsets), [0, PART, 2 * PART, 3 * PART]);
   // Vorher kennt der Server die neue Datei noch nicht.
   await allSent(page);
   assert.ok((await download(page, "Plan.pdf")).equals(plan));
@@ -109,13 +124,268 @@ scenario("Anhalten, fortsetzen und ohne Verbindung weitermachen", async (tools) 
   await tools.server.halt();
   await uploads(page).getByText("Geht weiter, sobald die Verbindung zum Server steht.").waitFor({ timeout: 40_000 });
   await page.getByText(/^Du bist offline\./).waitFor();
-  assert.ok(await button(page, "Dateien hochladen").isDisabled());
   await createFolder(page, "Ton");
   isHeld = false;
   await tools.server.restart();
   await entry(page, "Licht.txt").waitFor({ timeout: 60_000 });
   assert.equal(await entry(page, "Falsch.txt").count(), 0);
   assert.ok((await download(page, "Licht.txt")).equals(plan));
+}, { serve: serveApp });
+
+const WAITS = "Geht weiter, sobald die Verbindung zum Server steht.";
+
+/** Lädt neu, bis die Seite auch ohne Netz startet. */
+async function prepareOffline(page) {
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.reload();
+  await place(page, "Dateien");
+  await allSent(page);
+}
+
+scenario("Ohne Verbindung hinzugefügt: übersteht das Neuladen und kommt genau einmal an", async (tools) => {
+  const page = await start(tools);
+  await pick(page, [file("Rider.txt", "alt")]);
+  await entry(page, "Rider.txt").waitFor();
+  await prepareOffline(page);
+  await setOffline(tools.context, true);
+  await page.getByText(/^Du bist offline\..*Neue Dateien kannst du schon hinzufügen\./).waitFor();
+
+  const plan = Buffer.alloc(2 * PART + 9, "Stromplan ");
+  assert.ok(await button(page, "Dateien hochladen").isEnabled());
+  await pick(page, [file("Plan.pdf", plan), file("Irrtum.txt", "x"), file("Rider.txt", "daneben")]);
+  await uploads(page).filter({ hasText: "Plan.pdf" }).getByText(WAITS).waitFor();
+  await uploads(page).getByText("Hier gibt es schon eine Datei „Rider.txt“.").waitFor();
+  await (await openVersionChoice(page, "Rider.txt")).setFiles(file("Rider neu.txt", "zweite"));
+  await uploads(page).getByText("Neue Fassung von „Rider.txt“").waitFor();
+  await button(page, "Abbrechen: Irrtum.txt").click();
+  await uploads(page).filter({ hasText: "Irrtum.txt" }).waitFor({ state: "detached" });
+  await page.getByText("Diese Dateien liegen in diesem Browser, auch wenn du die Seite schließt.").waitFor();
+
+  await page.reload();
+  await uploads(page).filter({ hasText: "Plan.pdf" }).getByText(WAITS).waitFor();
+  assert.equal(await uploads(page).count(), 3);
+  await page.getByText("3 Einträge warten auf den Server").waitFor();
+  await button(page, "Abmelden").click();
+  await dialog(page).getByText("3 Einträge sind noch nicht auf dem Server, darunter 3 Dateien für Projekte.").waitFor();
+  await dialog(page).getByRole("button", { name: "Abbrechen" }).click();
+
+  // Die Frage von vorhin steht nach dem Neuladen auch noch da.
+  await button(page, "Beide behalten: Rider.txt").click();
+  await uploads(page).getByText(WAITS).nth(2).waitFor();
+  await setOffline(tools.context, false);
+  await entry(page, "Plan.pdf").waitFor({ timeout: 40_000 });
+  await entry(page, "Rider.txt").nth(1).waitFor();
+  await allSent(page);
+  assert.equal(await uploads(page).count(), 0);
+  await page.reload();
+  await place(page, "Dateien");
+  await allSent(page);
+
+  const other = await (await tools.anotherBrowser()).open();
+  await signIn(other, "Kim");
+  await openFiles(other);
+  await entry(other, "Plan.pdf").waitFor();
+  assert.equal(await other.locator(".rows > li").count(), 3);
+  assert.equal(await entry(other, "Irrtum.txt").count(), 0);
+  await entry(other, "Rider.txt").filter({ hasText: "6 Bytes" }).waitFor();
+  await entry(other, "Rider.txt").filter({ hasText: "7 Bytes" }).waitFor();
+  assert.ok((await download(other, "Plan.pdf")).equals(plan));
+}, { serve: serveApp });
+
+scenario("Verworfen ist eine Datei erst, wenn sie auch vom Gerät gelöscht ist", async (tools) => {
+  const page = await start(tools);
+  await prepareOffline(page);
+  await setOffline(tools.context, true);
+  await page.getByText(/^Du bist offline\./).waitFor();
+  await pick(page, [file("Irrtum.txt", "x")]);
+  const row = uploads(page).filter({ hasText: "Irrtum.txt" });
+  await row.getByText(WAITS).waitFor();
+
+  // Solange dieser Zugriff offen ist, kann der Browser nichts löschen.
+  await page.evaluate(async () => {
+    const { name } = (await indexedDB.databases()).find((one) => one.name.startsWith("event-planner-uploads-"));
+    const database = await new Promise((resolve, reject) => {
+      const request = indexedDB.open(name);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const entries = database.transaction("entries", "readwrite").objectStore("entries");
+    window.isBlocked = true;
+    const block = () => {
+      if (window.isBlocked) entries.count().onsuccess = block;
+      else database.close();
+    };
+    block();
+  });
+  await button(page, "Abbrechen: Irrtum.txt").click();
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 300)));
+  assert.equal(await row.count(), 1, "steht noch da, solange sie auf dem Gerät liegt");
+  await page.evaluate(() => { window.isBlocked = false; });
+  await row.waitFor({ state: "detached" });
+
+  await page.reload();
+  await page.getByText(/^Du bist offline\./).waitFor();
+  await setOffline(tools.context, false);
+  await allSent(page);
+  assert.equal(await uploads(page).count(), 0);
+  assert.equal(await entry(page, "Irrtum.txt").count(), 0);
+}, { serve: serveApp });
+
+scenario("Zwei Tabs laden dieselbe Datei nicht doppelt hoch", async (tools) => {
+  const first = await start(tools);
+  await allSent(first);
+  const second = await tools.open();
+  await openFiles(second);
+  await allSent(second);
+  await setOffline(tools.context, true);
+  await second.getByText(/^Du bist offline\./).waitFor();
+  const plan = Buffer.alloc(3 * PART + 1, "Plan ");
+  await pick(first, [file("Plan.pdf", plan), file("Weg.txt", "x")]);
+  // Der andere Tab sieht sie und kann sie verwerfen.
+  await uploads(second).filter({ hasText: "Plan.pdf" }).getByText(WAITS).waitFor();
+  await button(second, "Abbrechen: Weg.txt").click();
+  await uploads(first).filter({ hasText: "Weg.txt" }).waitFor({ state: "detached" });
+
+  // Nach zwei Teilen hängt es, bis der Tab zugeht, der gerade hochlädt.
+  const senders = [];
+  const offsets = [];
+  let isHeld = true;
+  await tools.context.route(/api\/files\/upload\?/, async (route) => {
+    senders.push(route.request().frame().page());
+    offsets.push(Number(new URL(route.request().url()).searchParams.get("offset")));
+    if (offsets.length <= 2 || !isHeld) await route.continue();
+  });
+  await setOffline(tools.context, false);
+  const deadline = Date.now() + 40_000;
+  while (offsets.length < 3 && Date.now() < deadline) await first.waitForTimeout(50);
+  // Zeit genug, damit auch der andere Tab anfangen könnte.
+  await first.waitForTimeout(1500);
+  assert.deepEqual(offsets, [0, PART, 2 * PART]);
+  assert.equal(new Set(senders).size, 1);
+  isHeld = false;
+  const rest = senders[0] === first ? second : first;
+  await senders[0].close();
+  await entry(rest, "Plan.pdf").waitFor();
+  await allSent(rest);
+  assert.deepEqual(withoutRepeat(offsets), [0, PART, 2 * PART, 3 * PART]);
+  assert.equal(await rest.locator(".rows > li").count(), 1);
+  assert.equal(await uploads(rest).count(), 0);
+  assert.ok((await download(rest, "Plan.pdf")).equals(plan));
+}, { serve: serveApp });
+
+scenario("Fehlt beim Hochladen inzwischen das Recht, bleibt die Datei mit dem Grund stehen", async (tools) => {
+  const page = await start(tools);
+  await createAccount(page, "Alex", ["read_projects", "read_files", "write_files", "download_files", "write_direct"]);
+  await allSent(page);
+  const browser = await tools.anotherBrowser();
+  const alex = await browser.open();
+  await signIn(alex, "Alex");
+  await openFiles(alex);
+  await prepareOffline(alex);
+  await setOffline(browser.context, true);
+  await pick(alex, [file("Plan.txt", "Plan")]);
+  await uploads(alex).getByText(WAITS).waitFor();
+  await alex.getByRole("link", { name: "Überblick" }).click();
+  // Hochladen darf Alex noch, für Nachrichten. Erst den Eintrag lehnt der Server ab.
+  await grant(page, "Alex", "write_files", false);
+  await setOffline(browser.context, false);
+  await alex.getByText("„Plan.txt“ ist nicht hochgeladen. Im Projekt unter „Dateien“ steht, warum.").waitFor({ timeout: 40_000 });
+  await alex.getByRole("link", { name: "Dateien", exact: true }).click();
+  const reason = uploads(alex).getByText("Nicht hochgeladen. Dafür fehlt das Recht „Dateien schreiben“.");
+  await reason.waitFor();
+  assert.equal(await entry(alex, "Plan.txt").count(), 0);
+  // Der Grund steht nur einmal da.
+  assert.equal(await alex.getByRole("region", { name: "Abgelehnte Änderungen" }).count(), 0);
+  await alex.reload();
+  await reason.waitFor();
+  await alex.getByText("1 Eintrag wartet auf den Server").waitFor();
+
+  await grant(page, "Alex", "write_files");
+  await button(alex, "Noch einmal: Plan.txt").click();
+  await entry(alex, "Plan.txt").waitFor();
+  await allSent(alex);
+  await openFiles(page);
+  assert.equal((await download(page, "Plan.txt")).toString(), "Plan");
+  assert.equal(await entry(page, "Plan.txt").count(), 1);
+
+  // Die Seite erfährt beim Laden gleich, dass Alex wieder schreiben darf.
+  await alex.reload();
+  await button(alex, "Dateien hochladen").waitFor();
+  await allSent(alex);
+  // Ohne Zugriff auf das Projekt steht sie unter „Projekte“.
+  await setOffline(browser.context, true);
+  await pick(alex, [file("Nachtrag.txt", "neu")]);
+  await uploads(alex).getByText(WAITS).waitFor();
+  for (const right of ["read_projects", "write_files"]) await grant(page, "Alex", right, false);
+  await setOffline(browser.context, false);
+  await alex.getByText("Dieses Projekt gibt es hier nicht").waitFor({ timeout: 40_000 });
+  await nav(alex, "Projekte");
+  // Je nachdem, was die Seite zuerst erfährt, fehlt das Projekt oder das Recht.
+  await uploads(alex).getByText(/^Nicht hochgeladen\. D/).waitFor();
+  await button(alex, "Abbrechen: Nachtrag.txt").click();
+  await allSent(alex);
+}, { serve: serveApp });
+
+scenario("Reicht der Platz auf dem Gerät nicht, sagt die Seite das sofort", async (tools) => {
+  const page = await start(tools);
+  await allSent(page);
+  await page.evaluate(() => {
+    navigator.storage.estimate = async () => ({ quota: 1000, usage: 990 });
+  });
+  await setOffline(tools.context, true);
+  await page.getByText(/^Du bist offline\./).waitFor();
+  await pick(page, [file("Film.mov", "zu groß für zehn Bytes"), file("Kurz.txt", "passt")]);
+  await page.getByText("„Film.mov“ ist nicht hinzugefügt. Der Speicher für diese Seite ist voll.").waitFor();
+  await uploads(page).getByText(WAITS).waitFor();
+  assert.equal(await uploads(page).count(), 1);
+  await setOffline(tools.context, false);
+  await entry(page, "Kurz.txt").waitFor({ timeout: 40_000 });
+
+  // Mit Verbindung geht es ohne Kopie auf dem Gerät. Dann muss die Seite offen bleiben.
+  await page.route(/api\/files\/upload\?/, () => {});
+  await pick(page, [file("Film.mov", "zu groß für zehn Bytes")]);
+  await uploads(page).getByText("0 Bytes von").waitFor();
+  await page.getByText("Lass die Seite offen, bis alles hochgeladen ist.").waitFor();
+  await button(page, "Abmelden").click();
+  await dialog(page).getByText("Es werden noch Dateien hochgeladen. Beim Abmelden bricht das ab").waitFor();
+  await dialog(page).getByRole("button", { name: "Abbrechen" }).click();
+  const asked = page.waitForEvent("dialog");
+  const reloaded = page.reload();
+  assert.equal((await asked).type(), "beforeunload");
+  await (await asked).accept();
+  await reloaded;
+  await place(page, "Dateien");
+  assert.equal(await uploads(page).count(), 0);
+}, { serve: serveApp });
+
+scenario("Dateien warten auch, wenn der Browser nur reine Bytes speichert", async (tools) => {
+  const page = await start(tools);
+  await prepareOffline(page);
+  // So verhält sich WebKit in privaten Fenstern.
+  await page.evaluate(() => {
+    window.refused = 0;
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, ...key) {
+      const request = put.call(this, value, ...key);
+      if (value instanceof Blob) {
+        window.refused += 1;
+        this.transaction.abort();
+      }
+      return request;
+    };
+  });
+  await setOffline(tools.context, true);
+  const plan = Buffer.alloc(PART + 5, "Stromplan ");
+  await pick(page, [file("Plan.pdf", plan), file("Leer.txt", "")]);
+  await uploads(page).getByText(WAITS).nth(1).waitFor();
+  assert.equal(await page.evaluate(() => window.refused), 2);
+  await page.reload();
+  await uploads(page).getByText(WAITS).nth(1).waitFor();
+  await setOffline(tools.context, false);
+  await entry(page, "Plan.pdf").waitFor({ timeout: 40_000 });
+  await entry(page, "Leer.txt").waitFor();
+  await allSent(page);
+  assert.ok((await download(page, "Plan.pdf")).equals(plan));
 }, { serve: serveApp });
 
 scenario("Gleicher Name: neue Fassung oder beide behalten", async (tools) => {
@@ -466,6 +736,7 @@ scenario("Dateien passen aufs Handy", async (tools) => {
   await page.route(/api\/files\/upload\?/, () => {});
   await pick(page, [file("Bühnenplan_Hauptbühne_mit_allen_Maßen.pdf", "y")]);
   await uploads(page).getByText("0 Bytes von").waitFor();
+  await page.getByText("Diese Dateien liegen in diesem Browser").waitFor();
   await assertFitsPhone(page);
   await button(page, `Bearbeiten: ${LONG}`).click();
   await assertFitsPhone(page);

@@ -185,7 +185,7 @@ fn read(entry: &JsValue) -> Option<(f64, OutgoingMessage)> {
 }
 
 /// Der Inhalt einer Datei, ob als Datei oder als reine Bytes gespeichert.
-fn read_data(data: JsValue, kind: Option<String>) -> Option<Blob> {
+pub(crate) fn read_data(data: JsValue, kind: Option<String>) -> Option<Blob> {
     let bytes = match data.dyn_into::<Blob>() {
         Ok(file) => return Some(file),
         Err(other) => other.dyn_into::<ArrayBuffer>().ok()?,

@@ -139,7 +139,11 @@ scenario("Server 1 fällt aus, die Seite arbeitet mit Server 2 weiter und kehrt 
   await openArea(page, "Dateien");
   await download(page, "Rider.txt", second);
   await page.getByText("Hochladen geht erst wieder, wenn Server 1 zurück ist.").waitFor();
-  assert.ok(await button(page, "Dateien hochladen").isDisabled());
+  await upload.setInputFiles([file("Nachtrag 2.txt")]);
+  const waiting = page.getByRole("list", { name: "Hochladen" }).getByRole("listitem");
+  await waiting.getByText("Geht weiter, sobald Server 1 zurück ist.").waitFor();
+  await button(page, "Abbrechen: Nachtrag 2.txt").click();
+  await waiting.waitFor({ state: "detached" });
 
   // Wer Server 2 direkt öffnet, sieht denselben Stand und kann mitarbeiten.
   const other = await (await anotherBrowser()).context.newPage();
