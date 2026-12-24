@@ -266,7 +266,7 @@ Nach einem Abbruch, einem Neustart oder der Antwort `409` beginnt die App wieder
 | `422` | Der Teil oder die ganze Datei kam beschädigt an. Beim Teil genügt es, ihn noch einmal zu senden. |
 | `507` | Der Speicher ist voll. |
 
-**Wer darf einen Inhalt verwenden?** Wer ihn in den letzten sieben Tagen selbst hochgeladen hat oder schon in einer anderen Datei sehen darf. Dasselbe gilt für 3D-Modelle, die jemand einem Projekt gegeben hat. Die Prüfsumme allein genügt nicht. Liegt ein Inhalt schon auf dem Server, ohne dass die Person ihn sehen darf, erfährt sie das nicht und lädt ihn ganz normal hoch. Gespeichert wird er trotzdem nur einmal.
+**Wer darf einen Inhalt verwenden?** Wer ihn in den letzten sieben Tagen selbst hochgeladen hat, ihn in einer anderen Datei im selben Projekt sieht oder eine Datei in einem anderen Projekt herunterladen darf, die für ihn sichtbar ist. Für eine Nachricht oder ein 3D-Modell muss er die Datei immer herunterladen dürfen. Ein 3D-Modell, das jemand einem Projekt gegeben hat, darf verwenden, wer dieses Projekt sieht. Die Prüfsumme allein genügt nicht. Liegt ein Inhalt schon auf dem Server, ohne dass die Person ihn sehen darf, erfährt sie das nicht und lädt ihn ganz normal hoch. Gespeichert wird er trotzdem nur einmal.
 
 **Herunterladen:** Der Server prüft den Zugriff bei jeder Anfrage. Mit `Range` und `If-Range` geht ein abgebrochener Download weiter. Gibt es inzwischen eine neue Fassung, beginnt er von vorn. Endet der Zugriff während einer laufenden Übertragung, läuft diese noch zu Ende. Der Browser speichert die Datei immer und zeigt sie nie an, auch keine HTML- oder SVG-Datei. Ein Skript darin hätte sonst die Rechte der angemeldeten Person.
 

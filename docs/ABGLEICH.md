@@ -106,7 +106,7 @@ Vorläufige Bestätigungen und solche von einem anderen Server zählen nicht. Ha
 
 Endgültig abgelehnt wird ein Eintrag, wenn das Recht oder der Zugriff auf die Datei fehlt, der Inhalt einer Datei nicht hochgeladen ist, jemand anderes den Konflikt zuerst entschieden hat, der Konflikt so nicht mehr besteht, unter derselben Kennung etwas anderes gespeichert ist, eine Nachricht im Chat ungültig ist, jemand anderem gehört oder an ein gelöschtes Konto geht oder der Eintrag größer als 1 MiB ist.
 
-Den Inhalt einer Datei muss die App deshalb [hochladen](server.md#dateien-hoch--und-herunterladen), bevor sie die Datei oder ihre neue Fassung einträgt. Er darf auch aus einer anderen Datei stammen, die die Person sehen darf. Sonst käme jeder, der eine Prüfsumme kennt, mit einer eigenen neuen Datei an fremden Inhalt.
+Den Inhalt einer Datei muss die App deshalb [hochladen](server.md#dateien-hoch--und-herunterladen), bevor sie die Datei oder ihre neue Fassung einträgt. Er darf auch aus einer anderen Datei im selben Projekt stammen, die die Person sehen darf. Liegt die Datei in einem anderen Projekt, muss sie sie dort auch herunterladen dürfen. Sonst käme jeder, der eine Prüfsumme kennt, mit einer eigenen neuen Datei an fremden Inhalt.
 
 Ein abgelehnter Eintrag verlässt den Postausgang und zählt nicht mehr zum sichtbaren Stand, bleibt aber mit dem Grund auf dem Gerät. Die Ablehnung ist unterschrieben und nennt die Prüfsumme des Eintrags. Das Gerät nimmt sie nur an, wenn es genau diesen Eintrag gerade gesendet oder nach ihm gefragt hat.
 

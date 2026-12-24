@@ -11,8 +11,8 @@ use common::{ALEX, Device, KIM, PATIENCE, Server, eventually, gdtf, noise};
 use ep_core::{
     Action, Attachment, ChangeContent, ChatMessage, ChatTarget, ConflictView, Decisions, Entry,
     FileContent, FileName, FileNode, FileVersion, GdtfDetails, GdtfFile, GdtfFixture, Id,
-    ImageFormat, Permission, Plugin, PluginDraft, PluginFile, PluginImage, PluginVersion,
-    PluginVersionDraft, Project, ProjectField, ProjectFiles, ProjectModel, Refusal,
+    ImageFormat, ObjectRef, Permission, Plugin, PluginDraft, PluginFile, PluginImage,
+    PluginVersion, PluginVersionDraft, Project, ProjectField, ProjectFiles, ProjectModel, Refusal,
 };
 use ep_server::{Removed, clean_files};
 use ep_store::{ContentHash, FileLimits};
@@ -1105,6 +1105,61 @@ async fn reading_a_file_does_not_allow_downloading_it() {
     assert_eq!(alex.download(PLAN, "").await.status, 403);
     server.allow(&[Permission::DownloadFiles]).await;
     assert_eq!(alex.download(PLAN, "").await.status, 404);
+}
+
+#[tokio::test]
+async fn seen_file_cannot_be_saved_through_another_project() {
+    const OWN: Id = Id::from_u128(11);
+    const EDIT_ONLY: &[Permission] = &[
+        Permission::ReadProjects,
+        Permission::EditProjects,
+        Permission::ReadFiles,
+        Permission::WriteFiles,
+    ];
+    let server = Server::start(EDIT_ONLY).await;
+    let kim = Client::new(&server, KIM).await;
+    let alex = Client::new(&server, ALEX).await;
+    let (kims, alexs) = (device(&server, KIM).await, device(&server, ALEX).await);
+    let plan = kim.upload(b"Archiv").await;
+    add_file(&kims, PLAN, "Archiv.zip", plan).await;
+    share_plan(&server, true).await;
+    assert_eq!(alex.download(PLAN, "").await.status, 403);
+
+    // In einem eigenen Projekt ist Alex Owner und darf dort alles.
+    let project = ObjectRef {
+        project: OWN,
+        object: OWN,
+    };
+    alexs.write(project, "title", "Eigenes").await;
+    sent(&alexs).await;
+    let name = FileName::new("Archiv.zip").unwrap();
+    for action in FileNode::create_file(&name, None, plan) {
+        let file = ObjectRef {
+            project: OWN,
+            object: COPY,
+        };
+        alexs.change(file, action).await;
+    }
+    sent(&alexs).await;
+    assert_eq!(refusals(&alexs).await, [Refusal::ContentMissing]);
+    let request = format!("GET /api/files/content?project={OWN}&entry={COPY}");
+    assert_ne!(alex.send(&request, "", b"").await.status, 200);
+
+    // Auch der Weg über eine Direktnachricht ist zu.
+    server
+        .allow(&[EDIT_ONLY, &[Permission::WriteDirect]].concat())
+        .await;
+    let message = Id::from_u128(201);
+    say(&alexs, message, ChatTarget::Person(KIM), &[plan]).await;
+    assert_eq!(refusals(&alexs).await, [Refusal::ContentMissing; 2]);
+
+    // Beim Hochladen verrät der Server nicht, dass er den Inhalt schon hat.
+    assert_eq!(alex.begin(plan).await.json(), receiving(0));
+
+    // Im selben Projekt darf Alex die Datei weiter kopieren.
+    add_file(&alexs, COPY, "Kopie.zip", plan).await;
+    assert_eq!(refusals(&alexs).await.len(), 2);
+    assert_eq!(alex.download(COPY, "").await.status, 403);
 }
 
 const GDTF: &[Permission] = &[

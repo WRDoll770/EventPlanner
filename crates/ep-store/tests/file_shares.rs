@@ -2,9 +2,10 @@
 
 use ep_core::{
     Accepted, Account, AccountName, Action, ContentOrigin, Entry, Field, FileContent, FileName,
-    FileNode, GdtfDetails, GdtfFile, Id, ImageFormat, InitialSetup, Known, ObjectRef, Permission,
-    PermissionSet, Person, Place, Plugin, PluginDraft, PluginFile, PluginImage, PluginVersionDraft,
-    ProjectAccess, ProjectField, ProjectModel, Signature, Term, Value, WallTime,
+    FileNode, FilePlace, GdtfDetails, GdtfFile, Id, ImageFormat, InitialSetup, Known, ObjectRef,
+    Permission, PermissionSet, Person, Place, Plugin, PluginDraft, PluginFile, PluginImage,
+    PluginVersionDraft, ProjectAccess, ProjectField, ProjectModel, Signature, Term, Value,
+    WallTime,
 };
 use ep_store::{ContentHash, FileAccess, LocalLogin, OidcLogin, ShareError, Store, snapshot};
 use tempfile::TempDir;
@@ -310,17 +311,22 @@ async fn origin_of_content_follows_uploads_and_shares() {
     let directory = TempDir::new().unwrap();
     let store = with_files(&directory).await;
     let origin = async |account, content| store.content_origin(account, content).await.unwrap();
-    assert_eq!(origin(KIM, content(1)).await, ContentOrigin::Own);
-    let hidden = ContentOrigin::InProjects {
-        files: vec![ProjectAccess::GENERAL],
+    let in_project = |is_shared| ContentOrigin::InProjects {
+        files: vec![FilePlace {
+            project: PROJECT,
+            access: ProjectAccess::GENERAL,
+            is_shared,
+        }],
         models: Vec::new(),
     };
+    let hidden = in_project(false);
+    assert_eq!(origin(KIM, content(1)).await, in_project(true));
     assert_eq!(origin(ALEX, content(1)).await, hidden);
     assert_eq!(origin(ALEX, content(2)).await, ContentOrigin::Unknown);
 
     // Auch über einen Ordner, und danach wieder nicht mehr.
     share(&store, LIGHT, true).await;
-    assert_eq!(origin(ALEX, content(1)).await, ContentOrigin::Own);
+    assert_eq!(origin(ALEX, content(1)).await, in_project(true));
     share(&store, LIGHT, false).await;
     assert_eq!(origin(ALEX, content(1)).await, hidden);
 

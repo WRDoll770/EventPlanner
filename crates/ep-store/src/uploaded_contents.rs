@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 
 use ep_core::{
-    ChangeContent, ChatMessage, ContentOrigin, FileContent, GdtfFile, Id, ModelField, ObjectRef,
-    Plugin, Project, ProjectModel, WallTime, plugin_contents,
+    ChangeContent, ChatMessage, ContentOrigin, FileContent, FilePlace, GdtfFile, Id, ModelField,
+    ObjectRef, Plugin, Project, ProjectModel, WallTime, plugin_contents,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -273,13 +273,18 @@ pub(crate) async fn content_origin(
             project: read_id(row, "project")?,
             object: read_id(row, "object")?,
         };
-        if is_shared_with(connection, file, account).await? {
-            return Ok(ContentOrigin::Own);
+        let mut place = FilePlace {
+            project: file.project,
+            access: access_to(connection, file.project, account).await?,
+            is_shared: true,
+        };
+        // Mehr als eine freigegebene Datei je Projekt ändert nichts.
+        if in_files.contains(&place) {
+            continue;
         }
-        let access = access_to(connection, file.project, account).await?;
-        // Meistens gilt überall dasselbe.
-        if !in_files.contains(&access) {
-            in_files.push(access);
+        place.is_shared = is_shared_with(connection, file, account).await?;
+        if !in_files.contains(&place) {
+            in_files.push(place);
         }
     }
     let models = sqlx::query(
