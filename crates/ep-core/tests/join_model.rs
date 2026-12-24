@@ -22,6 +22,8 @@ struct State {
     issued: Vec<SessionToken>,
     /// Je Gerät das Token aus der letzten Annahme, solange sie gilt.
     approved: [Option<SessionToken>; 3],
+    /// Je Gerät, ob die letzte Annahme nur für diesen Ausfall war.
+    is_once: [bool; 3],
     /// So viele Token gab es beim letzten „Alle rauswerfen“.
     issued_before_kick: usize,
 }
@@ -30,10 +32,12 @@ struct State {
 enum Action {
     Request(usize),
     Accept(usize),
+    AcceptOnce(usize),
     Reject(usize),
     Block(usize),
     Unblock(usize),
     KickAll,
+    ForgetOnce,
 }
 
 impl State {
@@ -51,6 +55,7 @@ impl Model for JoinModel {
             registry: JoinRegistry::new(),
             issued: Vec::new(),
             approved: [None; 3],
+            is_once: [false; 3],
             issued_before_kick: 0,
         }]
     }
@@ -64,10 +69,10 @@ impl Model for JoinModel {
                 Action::Unblock(device),
             ]);
             if state.issued.len() < MAX_TOKENS {
-                actions.push(Action::Accept(device));
+                actions.extend([Action::Accept(device), Action::AcceptOnce(device)]);
             }
         }
-        actions.push(Action::KickAll);
+        actions.extend([Action::KickAll, Action::ForgetOnce]);
     }
 
     fn next_state(&self, last: &State, action: Action) -> Option<State> {
@@ -80,6 +85,13 @@ impl Model for JoinModel {
                 let token = state.registry.accept(DEVICES[device], 0).ok()?;
                 state.issued.push(token);
                 state.approved[device] = Some(token);
+                state.is_once[device] = false;
+            }
+            Action::AcceptOnce(device) => {
+                let token = state.registry.accept_once(DEVICES[device], 0).ok()?;
+                state.issued.push(token);
+                state.approved[device] = Some(token);
+                state.is_once[device] = true;
             }
             Action::Reject(device) => {
                 state.registry.reject(DEVICES[device]).ok()?;
@@ -96,6 +108,14 @@ impl Model for JoinModel {
                 state.registry.kick_all();
                 state.approved = [None; 3];
                 state.issued_before_kick = state.issued.len();
+            }
+            Action::ForgetOnce => {
+                state.registry.forget_once();
+                for (approved, is_once) in state.approved.iter_mut().zip(&mut state.is_once) {
+                    if std::mem::take(is_once) {
+                        *approved = None;
+                    }
+                }
             }
         }
         Some(state)

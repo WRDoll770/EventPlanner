@@ -4,13 +4,13 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use ep_core::{
-    Accepted, AccountName, Action, Change, ChangeContent, Choice, Confirmation, Decision,
-    DevicePass, Entry, Field, Id, ObjectRef, Permission, Place, Scope, TempServerPc, Term,
-    Timestamp, Value, WallTime,
+    Accepted, AccountName, Action, Change, ChangeContent, ChatMessage, ChatTarget, Choice,
+    Confirmation, Decision, DevicePass, Entry, Field, Id, ObjectRef, Permission, Place, Scope,
+    TempServerPc, Term, Timestamp, Value, WallTime,
 };
-use ep_store::{Delivery, MainServer, Store};
+use ep_store::{Delivery, MainServer, SignedPlace, Store, WithheldPlace};
 use ep_sync::{
-    PublicKey, Receipt, SecretKey, SignedEntry, Standing,
+    EntryDigest, PublicKey, Receipt, SecretKey, SignedEntry, Standing,
     client::{
         device_key,
         lan::{BridgeTalk, Lan, LanEnded, LanStatus},
@@ -59,6 +59,33 @@ fn change(device: &SecretKey, number: u128) -> ChangeContent {
     }
 }
 
+fn digest_of(change: &ChangeContent) -> [u8; 32] {
+    EntryDigest::of(&Entry::Change(change.clone())).to_bytes()
+}
+
+/// Die Nachricht, die die Änderung mit dieser Kennung anlegt.
+fn message_object(number: u128) -> ObjectRef {
+    ChatMessage::object(Id::from_u128(1_000 + number))
+}
+
+/// Alex schreibt auf diesem Gerät eine Nachricht.
+fn message(device: &SecretKey, number: u128, target: ChatTarget) -> ChangeContent {
+    ChangeContent {
+        object: message_object(number),
+        action: ChatMessage::create(target, "Hallo", &[]).unwrap(),
+        ..change(device, number)
+    }
+}
+
+/// Alex löscht die Nachricht aus der Änderung `message`.
+fn deletion(device: &SecretKey, number: u128, message: u128) -> ChangeContent {
+    ChangeContent {
+        object: message_object(message),
+        action: Action::Delete,
+        ..change(device, number)
+    }
+}
+
 fn sign(change: &ChangeContent, device: &SecretKey) -> SignedEntry {
     SignedEntry::new(Entry::Change(change.clone()), device)
 }
@@ -94,6 +121,18 @@ struct Side {
 }
 
 impl Side {
+    /// Als hätte der Hauptserver der Person am PC diesen Eintrag vorenthalten.
+    async fn withhold(&self, confirmation: &Confirmation) {
+        let place = WithheldPlace {
+            place: SignedPlace {
+                place: confirmation.place,
+                signature: confirmation.server_signature.clone(),
+            },
+            entry: EntryDigest::of(&confirmation.accepted.original()).to_bytes(),
+        };
+        self.lan.store.withhold(&[place], &[]).await.unwrap();
+    }
+
     async fn new() -> Self {
         let directory = TempDir::new().unwrap();
         let store = Store::open(directory.path().join("device.db"))
@@ -333,6 +372,52 @@ async fn pc_checks_who_confirmed_what_a_device_brings() {
     assert_eq!(side.lan.store.last_place().await.unwrap(), None);
 }
 
+/// Sonst läge beim PC wieder, was der Hauptserver ihm gerade vorenthalten hat.
+#[tokio::test]
+async fn pc_takes_no_confirmation_up_to_its_own_last_one() {
+    let side = Side::new().await;
+    let other = secret(6);
+    let signed = |number: u128| sign(&change(&other, number), &other);
+    let receipt = |number: u64| {
+        let signed = signed(number.into());
+        receipt(signed, number, Standing::Final, &main_server())
+    };
+    let first = receipt(1).confirmation;
+    side.withhold(&first).await;
+    let mut peer = side.serve();
+    assert_eq!(peer.next_from_pc().await, PcMessage::Known(1));
+    peer.send(&GuestMessage::Known(0).to_json()).await;
+    let receipts = vec![receipt(1), receipt(2)];
+    peer.send(&GuestMessage::Confirmed(receipts).to_json())
+        .await;
+    let expected = PcMessage::Changes(vec![signed(2)]);
+    assert_eq!(peer.next_from_pc().await, expected);
+    assert_eq!(side.stored().await, [Id::from_u128(2)]);
+}
+
+/// Ein Gast weiß nicht immer, dass der Hauptserver seine Änderung schon hat, und schickt
+/// sie dem PC nach einem Abbruch noch einmal. Käme sie dort wieder an, bliebe sie für
+/// immer liegen, denn der Hauptserver nennt sie kein zweites Mal.
+#[tokio::test]
+async fn pc_does_not_take_back_what_the_main_server_withheld() {
+    let side = Side::new().await;
+    let guest = guest_key();
+    let withheld = sign(&change(&guest, 1), &guest);
+    let new = sign(&change(&guest, 2), &guest);
+    let confirmed = receipt(withheld.clone(), 1, Standing::Final, &main_server());
+    side.withhold(&confirmed.confirmation).await;
+
+    let mut peer = side.serve();
+    assert_eq!(peer.next_from_pc().await, PcMessage::Known(1));
+    peer.send(&GuestMessage::Known(0).to_json()).await;
+    peer.push(vec![withheld, new]).await;
+    // Für den Gast ist beides gut aufgehoben.
+    let saved = |number| (Id::from_u128(number), Taken::Saved);
+    let answers = PcMessage::Answers(vec![saved(1), saved(2)]);
+    assert_eq!(peer.next_from_pc().await, answers);
+    assert_eq!(side.stored().await, [Id::from_u128(2)]);
+}
+
 #[tokio::test]
 async fn pc_sends_nothing_to_a_guest_who_may_not_read() {
     let side = Side::new().await;
@@ -352,6 +437,180 @@ async fn pc_sends_nothing_to_a_guest_who_may_not_read() {
         assert_eq!(peer.next_from_pc().await, answer);
     }
     assert_eq!(side.stored().await, [Id::from_u128(1), Id::from_u128(2)]);
+}
+
+const HERE: ChatTarget = ChatTarget::Project(PROJECT);
+const ELSEWHERE: ChatTarget = ChatTarget::Project(Id::from_u128(11));
+const DIRECT: ChatTarget = ChatTarget::Person(KIM);
+
+#[tokio::test]
+async fn pc_takes_only_messages_of_shared_projects_and_checks_them() {
+    let side = Side::new().await;
+    let guest = guest_key();
+    let of_kim = ChangeContent {
+        author: KIM,
+        ..message(&secret(5), 1, HERE)
+    };
+    let known = Change {
+        content: of_kim,
+        signature: None,
+    };
+    let store = &side.lan.store;
+    store.save(&[known], Delivery::Pending).await.unwrap();
+
+    let mut peer = side.serve_with(&[Permission::WriteChat]);
+    assert_eq!(peer.next_from_pc().await, PcMessage::Known(0));
+    peer.send(&GuestMessage::Known(0).to_json()).await;
+    let entries = [
+        message(&guest, 2, HERE),
+        // Dieselbe Nachricht noch einmal, mit anderem Inhalt.
+        ChangeContent {
+            object: message_object(2),
+            ..message(&guest, 3, HERE)
+        },
+        message(&guest, 4, ELSEWHERE),
+        message(&guest, 5, DIRECT),
+        // Die Nachricht steht in derselben Gruppe.
+        deletion(&guest, 6, 2),
+        deletion(&guest, 7, 1),
+        deletion(&guest, 8, 5),
+        change(&guest, 9),
+    ];
+    let entries: Vec<_> = entries.iter().map(|one| sign(one, &guest)).collect();
+    let expected = [
+        (2, Taken::Saved),
+        (3, Taken::NotAllowed),
+        (4, Taken::NotShared),
+        (5, Taken::NotShared),
+        (6, Taken::Saved),
+        (7, Taken::NotAllowed),
+        (8, Taken::NotShared),
+        (9, Taken::MissingPermission),
+    ];
+    let expected = expected.map(|(id, taken)| (Id::from_u128(id), taken));
+    // Nach einem Abbruch kommt alles noch einmal.
+    for _ in 0..2 {
+        peer.push(entries.clone()).await;
+        let answer = PcMessage::Answers(expected.to_vec());
+        assert_eq!(peer.next_from_pc().await, answer);
+    }
+    assert_eq!(side.stored().await, [1, 2, 6].map(Id::from_u128));
+}
+
+#[tokio::test]
+async fn pc_gives_messages_only_to_those_who_may_read_the_chat() {
+    let other = secret(6);
+    // Bestätigtes und Unbestätigtes, jeweils auch mit Direktnachrichten.
+    let confirmed = [
+        message(&other, 1, HERE),
+        message(&other, 2, DIRECT),
+        message(&other, 3, ELSEWHERE),
+        deletion(&other, 4, 1),
+        deletion(&other, 5, 2),
+        change(&other, 6),
+    ];
+    let pending = [
+        message(&other, 11, DIRECT),
+        message(&other, 12, HERE),
+        deletion(&other, 13, 11),
+        change(&other, 14),
+    ];
+    for (permission, expected) in [
+        (Permission::ReadChat, [vec![1, 4], vec![12]]),
+        (Permission::ReadProjects, [vec![6], vec![14]]),
+        (Permission::ReadDirect, [vec![], vec![]]),
+    ] {
+        let side = Side::new().await;
+        let store = &side.lan.store;
+        let receipts = (1..).zip(&confirmed).map(|(number, content)| {
+            receipt(
+                sign(content, &other),
+                number,
+                Standing::Final,
+                &main_server(),
+            )
+            .confirmation
+        });
+        store.confirm(&receipts.collect::<Vec<_>>()).await.unwrap();
+        let foreign = pending.iter().map(|content| {
+            let signed = sign(content, &other);
+            Change {
+                content: content.clone(),
+                signature: Some(signed.signature),
+            }
+        });
+        store
+            .save_foreign(&foreign.collect::<Vec<_>>(), digest_of)
+            .await
+            .unwrap();
+
+        let mut peer = side.serve_with(&[permission, Permission::EditProjects]);
+        assert_eq!(peer.next_from_pc().await, PcMessage::Known(6));
+        peer.send(&GuestMessage::Known(0).to_json()).await;
+        let all: Vec<_> = confirmed.iter().chain(&pending).collect();
+        for numbers in expected {
+            if numbers.is_empty() {
+                continue;
+            }
+            let wanted = numbers.iter().map(|number| {
+                let id = Id::from_u128(*number);
+                sign(all.iter().find(|one| one.id == id).unwrap(), &other)
+            });
+            let expected = PcMessage::Changes(wanted.collect());
+            assert_eq!(peer.next_from_pc().await, expected, "{permission:?}");
+        }
+        // Danach kommt nur noch die Antwort.
+        peer.push(vec![sign(&change(&guest_key(), 20), &guest_key())])
+            .await;
+        let answer = PcMessage::Answers(vec![(Id::from_u128(20), Taken::Saved)]);
+        assert_eq!(peer.next_from_pc().await, answer, "{permission:?}");
+    }
+}
+
+#[tokio::test]
+async fn direct_messages_and_other_projects_never_leave_the_device() {
+    let side = Side::new().await;
+    let (own, store) = (&side.lan.key, &side.lan.store);
+    let contents = [
+        message(own, 1, DIRECT),
+        message(own, 2, ELSEWHERE),
+        message(own, 3, HERE),
+        deletion(own, 4, 1),
+        deletion(own, 5, 2),
+        // Von welchem Chat, weiß dieses Gerät nicht.
+        deletion(own, 6, 99),
+        deletion(own, 7, 3),
+    ];
+    let changes = contents.map(|content| Change {
+        content: ChangeContent {
+            author: KIM,
+            ..content
+        },
+        signature: None,
+    });
+    store.save(&changes, Delivery::Pending).await.unwrap();
+    let (mut peer, _status) = side.follow();
+    assert_eq!(peer.next_from_guest().await, GuestMessage::Known(0));
+    peer.send(&PcMessage::Known(0).to_json()).await;
+    let shared = [&changes[2], &changes[6]].map(|change| sign(&change.content, own));
+    let sent = peer.next_from_guest().await;
+    assert_eq!(sent, GuestMessage::Own(shared.to_vec()));
+
+    // Auch von einem fremden PC nimmt es davon nichts an.
+    let other = secret(6);
+    let foreign = [
+        message(&other, 11, DIRECT),
+        message(&other, 12, ELSEWHERE),
+        message(&other, 13, HERE),
+        deletion(&other, 14, 11),
+        deletion(&other, 15, 13),
+    ];
+    let foreign = foreign.iter().map(|one| sign(one, &other)).collect();
+    let mut news = side.lan.store.saved();
+    peer.send(&PcMessage::Changes(foreign).to_json()).await;
+    timeout(PATIENCE, news.changed()).await.unwrap().unwrap();
+    let expected = [1, 2, 3, 4, 5, 6, 7, 13, 15].map(Id::from_u128);
+    assert_eq!(side.stored().await, expected);
 }
 
 #[tokio::test]

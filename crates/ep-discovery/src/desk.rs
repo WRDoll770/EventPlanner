@@ -45,6 +45,9 @@ pub struct JoiningDevice {
     pub account: Id,
     pub name: AccountName,
     pub state: JoinState,
+    /// Kommt das Gerät auch beim nächsten Ausfall ohne neue Anfrage herein? Nur wer
+    /// angenommen ist, kann gemerkt sein.
+    pub is_remembered: bool,
 }
 
 impl JoinDesk {
@@ -62,15 +65,21 @@ impl JoinDesk {
             account,
             name,
             state,
+            is_remembered,
         } in devices
         {
             let registry = &mut list.registry;
             // Bei einer frischen Liste scheitert keiner dieser Schritte.
             let restored = match state {
                 JoinState::Requested => registry.request(device).map(drop),
-                JoinState::Accepted => registry
-                    .request(device)
-                    .and_then(|_| registry.accept(device, new_secret()).map(drop)),
+                JoinState::Accepted => registry.request(device).and_then(|_| {
+                    let secret = new_secret();
+                    if is_remembered {
+                        registry.accept(device, secret).map(drop)
+                    } else {
+                        registry.accept_once(device, secret).map(drop)
+                    }
+                }),
                 JoinState::Rejected => registry
                     .request(device)
                     .and_then(|_| registry.reject(device)),
@@ -98,6 +107,7 @@ impl JoinDesk {
                     account: owner.account,
                     name: owner.name.clone(),
                     state: list.registry.state(*device)?,
+                    is_remembered: list.registry.is_remembered(*device),
                 })
             })
             .collect()
@@ -111,6 +121,18 @@ impl JoinDesk {
     pub fn accept(&self, device: Id) -> Result<(), JoinError> {
         self.change(|registry| registry.accept(device, new_secret()))?;
         Ok(())
+    }
+
+    /// Wie [`JoinDesk::accept`], aber nur bis [`JoinDesk::forget_once`].
+    pub fn accept_once(&self, device: Id) -> Result<(), JoinError> {
+        self.change(|registry| registry.accept_once(device, new_secret()))?;
+        Ok(())
+    }
+
+    /// Ein neuer Ausfall beginnt. Wer nur für den letzten angenommen war, muss neu
+    /// anfragen.
+    pub fn forget_once(&self) {
+        self.change(JoinRegistry::forget_once);
     }
 
     /// Lehnt eine Anfrage ab oder nimmt eine Annahme zurück.
@@ -246,12 +268,17 @@ mod tests {
             account: id(number + 10),
             name: AccountName::new("Alex").unwrap(),
             state,
+            is_remembered: state == JoinState::Accepted,
         };
         let devices = vec![
             known(1, JoinState::Requested),
             known(2, JoinState::Accepted),
             known(3, JoinState::Rejected),
             known(4, JoinState::Blocked),
+            JoiningDevice {
+                is_remembered: false,
+                ..known(5, JoinState::Accepted)
+            },
         ];
         let first = JoinDesk::restore(devices.clone());
         let second = JoinDesk::restore(first.devices());

@@ -144,10 +144,13 @@ pub enum PcMessage {
 pub enum Taken {
     /// Dauerhaft gespeichert. Die anderen bekommen sie.
     Saved,
-    /// Die Person darf laut Ausweis keine Projekte schreiben.
+    /// Laut Ausweis fehlt der Person dafür das Recht.
     MissingPermission,
-    /// Das Projekt gibt es hier nicht, oder es geht um eine Datei.
+    /// Das Projekt gibt es hier nicht, oder es geht um eine Datei oder eine
+    /// Direktnachricht.
     NotShared,
+    /// Im Chat lässt sich nur Neues schreiben oder etwas Eigenes löschen.
+    NotAllowed,
     /// Unter dieser Kennung ist schon etwas anderes gespeichert.
     DuplicateId,
     /// Von einer neueren Version.
@@ -323,6 +326,7 @@ mod tests {
                 answer_json("missing_permission"),
             ),
             (answer(Taken::NotShared), answer_json("not_shared")),
+            (answer(Taken::NotAllowed), answer_json("not_allowed")),
             (answer(Taken::DuplicateId), answer_json("duplicate_id")),
             (
                 PcMessage::Bridge(BridgeOrder::Through(Some("Alex".to_owned()))),

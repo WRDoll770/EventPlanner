@@ -81,6 +81,9 @@ pub fn DmxPage(project: Id) -> impl IntoView {
             <button class="button" on:click=move |_| open_shared(PowerDialog::Import)>
                 "MVR laden"
             </button>
+            <button class="button" on:click=move |_| open_shared(PowerDialog::ImportGdtf)>
+                "GDTF laden"
+            </button>
         </div>
         <Show
             when=move || has_nodes.get() || has_fixtures.get()
@@ -88,7 +91,7 @@ pub fn DmxPage(project: Id) -> impl IntoView {
                 view! {
                     <div class="empty">
                         <h2>"Noch nichts zu sehen"</h2>
-                        <p>"Lade eine MVR-Datei, oder leg Geräte und Nodes von Hand an."</p>
+                        <p>"Lade eine MVR- oder GDTF-Datei, oder leg Geräte und Nodes von Hand an."</p>
                     </div>
                 }
             }

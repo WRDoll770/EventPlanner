@@ -51,7 +51,7 @@ npm test
 ## Aufbau
 
 - `ep-core` prüft Eingaben und berechnet Projekte aus den Änderungen.
-- `planner-core` rechnet Strom und DMX, `ep-planner` macht daraus Änderungen für den Verlauf. Die Oberfläche dazu steht in `src/power` und `src/dmx`.
+- `planner-core` rechnet Strom und DMX, `ep-planner` macht daraus Änderungen für den Verlauf. Die Oberfläche dazu steht in `src/power` und `src/dmx`. Beide laden Geräte aus MVR-Dateien (`src/power/import_dialog.rs`) und aus einzelnen GDTF-Dateien (`src/power/gdtf_dialog.rs`). Vor dem Lesen prüft `ep-gdtf` die GDTF-Datei.
 - `src/dmx/view.rs` rechnet zwischen Bildpunkten und Metern um, `src/dmx/map.rs` zeichnet den Plan von oben als SVG. In 3D zeichnet ihn `model-viewer/src/plan.js`, verbunden über `src/dmx/space.rs`.
 - `ep-web-store` speichert die Änderungen im Browser. Es kennt Leptos nicht.
 - `src/access.rs` zeigt Einrichtung und Anmeldung, `src/session.rs` weiß, wer angemeldet und ob der Server erreichbar ist.

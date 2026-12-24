@@ -35,12 +35,12 @@ async function storedProjects(open, names) {
 
 /**
  * Öffnet die Seite so wie im Fenster der App. `change` ändert, was die App meldet:
- * `link`, `is_admin`, `permissions`, `state`, `devices`, `addresses`, `browsers`, `bridge`, `carried` und `file_limit`. `calls` sind die Aufrufe der Seite.
+ * `link`, `is_admin`, `permissions`, `state`, `devices`, `addresses`, `browsers`, `bridge`, `carried`, `file_limit` und `chats`. `calls` sind die Aufrufe der Seite.
  */
 async function openApp(anotherBrowser, { entries = [], ...start }) {
   const app = await anotherBrowser();
   await app.context.addInitScript(({ entries, start, KIM, PC }) => {
-    const now = { version: 1, link: "online", is_admin: false, permissions: ["read_projects"], state: "unused", devices: [], addresses: [], browsers: [], bridge: "unused", browser_way: null, carried: { shares: [], bytes: 0 }, file_limit: null, ...start };
+    const now = { version: 1, link: "online", is_admin: false, permissions: ["read_projects"], state: "unused", devices: [], addresses: [], browsers: [], bridge: "unused", browser_way: null, carried: { shares: [], bytes: 0 }, file_limit: null, chats: [], ...start };
     const calls = [];
     const sizes = [];
     const server = { devices: [], chosen: null };
@@ -50,12 +50,12 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
       waiting.forEach((go) => go());
       waiting = [];
     };
-    const decided = { accept: "accepted", reject: "rejected", block: "blocked", unblock: "rejected" };
+    const decided = { accept: "accepted", accept_once: "accepted_once", reject: "rejected", block: "blocked", unblock: "rejected" };
     const commands = {
       overview: async ({ seen }) => {
         if (seen === now.version) await new Promise((go) => waiting.push(go));
-        const { version, link, is_admin, state, devices, addresses, browsers, bridge, browser_way, carried, permissions, file_limit } = now;
-        const temp_server = { state, devices, website: { addresses, browsers }, bridge, browser_way, carried, file_limit };
+        const { version, link, is_admin, state, devices, addresses, browsers, bridge, browser_way, carried, permissions, file_limit, chats } = now;
+        const temp_server = { state, devices, website: { addresses, browsers }, bridge, browser_way, carried, file_limit, chats };
         const signed_in = { server: "https://planer.example.com", servers: [], is_provisional: false, on_second: [], id: KIM, name: "Kim", is_admin, permissions, projects: {}, link, problem: null, temp_server };
         return { version, data: 0, place: { signed_in } };
       },
@@ -78,8 +78,8 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
         change({ devices: now.devices.map((one) => (one.id === device ? { ...one, state: decided[decision] } : one)) });
         return null;
       },
-      decide_browser: async ({ browser, letIn }) => {
-        change({ browsers: now.browsers.map((one) => (one.id === browser ? { ...one, state: letIn ? "accepted" : "rejected" } : one)) });
+      decide_browser: async ({ browser, decision }) => {
+        change({ browsers: now.browsers.map((one) => (one.id === browser ? { ...one, state: decided[decision] } : one)) });
         return null;
       },
       kick_all_devices: async () => {
@@ -219,7 +219,7 @@ scenario("Am PC Geräte hereinlassen, sperren und rauswerfen, auch ohne Admin-Re
   await assertFitsPhone(page);
 
   await button(page, "Hereinlassen: Alex").click();
-  await row(page, "Alex").getByText("Darf herein").waitFor();
+  await row(page, "Alex").getByText("Darf herein, auch beim nächsten Mal").waitFor();
   // Der Tastaturfokus bleibt beim Gerät, auch wenn die Zeile nach unten wandert.
   await page.locator(".person:focus", { hasText: "Alex" }).waitFor();
   assert.deepEqual(await page.locator(".person h3").allTextContents(), ["Zoe", "Alex"]);
@@ -498,8 +498,13 @@ scenario("Am PC stehen Adresse und QR-Code, und Browser zeigen ihren Code", asyn
   // Ein neues Fenster wäre schon ein neuer Browser. Sperren hülfe nicht.
   assert.equal(await button(page, "Sperren: Handy von Zoe").count(), 0);
   await assertFitsPhone(page);
+  // Gemerkt wird, wenn die Person den Haken nicht wegnimmt.
+  const remember = row(page, "Handy von Zoe").getByRole("checkbox", { name: "Beim nächsten Mal ohne Anfrage hereinlassen: Handy von Zoe" });
+  assert.equal(await remember.isChecked(), true);
+  await remember.click();
   await button(page, "Hereinlassen: Handy von Zoe").click();
-  await row(page, "Handy von Zoe").getByText("Darf herein").waitFor();
+  await row(page, "Handy von Zoe").getByText("Darf dieses Mal herein").waitFor();
+  assert.equal(await remember.count(), 0);
   await button(page, "Rauswerfen: Handy von Zoe").click();
   await row(page, "Handy von Zoe").getByText("Abgelehnt").waitFor();
   await button(page, "Alle rauswerfen").click();
@@ -655,3 +660,42 @@ scenario("Der Browser sagt, wenn der PC weg oder der Hauptserver zurück ist", a
   await page.waitForTimeout(500);
   await heading(page, "Der temporäre Server ist beendet").waitFor();
 }, { serve: servePc, viewport: { width: 360, height: 740 } });
+
+scenario("Der Chat eines Projekts geht über den temporären Server, und die Texte sagen das", async ({ open, anotherBrowser }) => {
+  const stored = await storedProjects(open, ["Sommerfest"]);
+  const [first] = stored.map((text) => JSON.parse(text));
+  const message = (number, author, text) => JSON.stringify({
+    ...first,
+    id: `${"0".repeat(30)}a${number}`,
+    counter: first.counter + 100 + number,
+    author,
+    project: CHAT,
+    object: `${"0".repeat(30)}b${number}`,
+    seen: [],
+    confirmed: false,
+    action: { set: { field: "message", value: { text: `project ${first.project}\n${text}` } } },
+  });
+  const entries = [...stored, message(1, ALEX, "Wo ist die Leiter?"), message(2, KIM, "Hinter der Bühne.")];
+  const permissions = ["read_projects", "read_chat", "write_chat"];
+  const page = await openApp(anotherBrowser, { entries, permissions, link: "offline", state: "connected", chats: [first.project] });
+  await page.getByText("Was heißt das?").click();
+  await page.getByText("in ihrem Chat schreibst, sehen die anderen Geräte in diesem Netz sofort").waitFor();
+  await page.getByText("auch Dateien und Sprachnachrichten im Chat").waitFor();
+  await assertFitsPhone(page);
+  await openProject(page, "Sommerfest");
+  await page.getByRole("navigation", { name: "Bereiche des Projekts" }).getByRole("link", { name: /^Chat/ }).click();
+  const said = (text) => page.getByRole("article").filter({ hasText: text });
+  await said("Hinter der Bühne.").getByText("Geht an die Geräte am temporären Server.").waitFor();
+  await said("Wo ist die Leiter?").getByText("Der Hauptserver hat diese Nachricht noch nicht bestätigt.").waitFor();
+  await assertFitsPhone(page);
+
+  // Ein PC mit einer älteren App gibt den Chat nicht weiter.
+  await change(page, { chats: [] });
+  await said("Hinter der Bühne.").getByText("Wird gesendet, sobald der Server erreichbar ist.").waitFor();
+  await page.getByText("Andere Projekte, Dateien, Chat, Wiki").waitFor();
+
+  // Der PC speichert auch, was seine Person nicht lesen darf. Zeigen darf er es nicht.
+  await change(page, { state: "hosting", chats: [first.project], permissions: ["read_projects", "write_chat"] });
+  await said("Wo ist die Leiter?").waitFor({ state: "detached" });
+  await said("Hinter der Bühne.").waitFor();
+}, { viewport: { width: 360, height: 740 } });

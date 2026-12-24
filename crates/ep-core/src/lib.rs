@@ -57,7 +57,7 @@ pub use conflict::{
 };
 pub use date::Date;
 pub use deleted::{DeletedContent, DeletedObject};
-pub use device_pass::{ChangeRejected, DevicePass, PassRejected, TempServerPc};
+pub use device_pass::{ChangeRejected, DevicePass, LanPlace, PassRejected, TempServerPc};
 pub use edit::RestoreError;
 pub use entry::{
     Accepted, Confirmation, ContentOrigin, Entry, Known, NotAccepted, Place, Refusal, judge,
@@ -67,7 +67,9 @@ pub use gdtf::{GdtfDetails, GdtfDetailsTooLong, GdtfFile, GdtfFixture, GdtfMode}
 pub use handover::hand_over;
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
-pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};
+pub use join::{
+    BROWSER_REMEMBERED_FOR, JoinError, JoinRegistry, JoinState, SessionToken, is_browser_forgotten,
+};
 pub use login_throttle::{LoginThrottle, MustWait, Throttle};
 pub use main_servers::{
     CheckNumber, ConfirmationCheck, Connection, Contact, Handling, ListComparison, ListRejected,

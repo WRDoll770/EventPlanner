@@ -19,6 +19,9 @@ pub struct TempServer {
     /// [`BridgeState::Through`]. `None`, wenn keine darüber gehen.
     #[serde(default)]
     pub file_limit: Option<u64>,
+    /// Kennungen der Projekte, deren Chat gerade über den temporären Server geht.
+    #[serde(default)]
+    pub chats: Vec<String>,
 }
 
 /// Wie Browser ohne Internet den Hauptserver über diesen PC erreichen.
@@ -142,7 +145,10 @@ pub struct LocalDevice {
 #[serde(rename_all = "snake_case")]
 pub enum LocalDeviceState {
     Requested,
+    /// Darf herein, auch beim nächsten Ausfall ohne neue Anfrage.
     Accepted,
+    /// Darf nur bei diesem Ausfall herein.
+    AcceptedOnce,
     Rejected,
     Blocked,
 }
@@ -151,7 +157,10 @@ pub enum LocalDeviceState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceDecision {
+    /// Lässt es herein und merkt sich das für die nächsten Ausfälle.
     Accept,
+    /// Lässt es nur bei diesem Ausfall herein.
+    AcceptOnce,
     /// Lehnt eine Anfrage ab oder wirft ein angenommenes Gerät raus.
     Reject,
     Block,

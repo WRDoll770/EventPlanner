@@ -4,9 +4,9 @@
 use std::collections::{BTreeSet, HashSet};
 
 use ep_core::{
-    Accepted, Area, Change, ChatMessage, ChatTarget, Confirmation, ContentOrigin, Decision,
-    Decisions, Entry, History, Id, Known, NotAccepted, ObjectRef, Place, Project, ProjectAccess,
-    Refusal, Signature, Term, Timestamp, is_file_change, plugin_contents, readmit,
+    Accepted, Area, Change, ChangeContent, ChatMessage, ChatTarget, Confirmation, ContentOrigin,
+    Decision, Decisions, Entry, History, Id, Known, NotAccepted, ObjectRef, Place, Project,
+    ProjectAccess, Refusal, Signature, Term, Timestamp, is_file_change, plugin_contents, readmit,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -40,6 +40,14 @@ pub struct SignedPlace {
     pub signature: Signature,
 }
 
+/// Ein Platz, dessen Eintrag die Person nicht sehen darf.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithheldPlace {
+    pub place: SignedPlace,
+    /// Prüfsumme des Eintrags. Sie sagt nur etwas, wenn man ihn schon hat.
+    pub entry: [u8; 32],
+}
+
 /// Alles für die Sicht auf Projekte, gelesen in einem Zug.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
@@ -63,6 +71,8 @@ pub enum Foreign {
     Known,
     /// Nicht gespeichert, die Kennung gehört schon zu einer anderen Änderung.
     IdTaken,
+    /// Nicht gespeichert, der Hauptserver hat sie der Person hier schon vorenthalten.
+    Withheld,
 }
 
 /// Für den Hauptserver.
@@ -321,24 +331,31 @@ impl Store {
     /// Speichert Änderungen von einem anderen Gerät, die der Hauptserver noch nicht
     /// bestätigt hat. Ihre Unterschriften müssen vorher geprüft sein.
     ///
-    /// Das Ergebnis hat dieselbe Reihenfolge wie `changes`.
-    pub async fn save_foreign(&self, changes: &[Change]) -> Result<Vec<Foreign>, StoreError> {
+    /// Das Ergebnis hat dieselbe Reihenfolge wie `changes`. `digest` liefert dieselbe
+    /// Prüfsumme wie in [`WithheldPlace::entry`]. Der Vergleich gehört in diese
+    /// Transaktion, sonst käme [`Store::withhold`] vielleicht dazwischen.
+    pub async fn save_foreign(
+        &self,
+        changes: &[Change],
+        digest: impl Fn(&ChangeContent) -> [u8; 32],
+    ) -> Result<Vec<Foreign>, StoreError> {
+        let digests: Vec<_> = changes.iter().map(|one| digest(&one.content)).collect();
         let mut transaction = self.write().await?;
         let mut results = Vec::with_capacity(changes.len());
-        for change in changes {
-            results.push(
-                if find_change(&mut transaction, &change.content)
-                    .await?
-                    .is_some()
-                {
-                    Foreign::Known
-                } else if is_id_taken(&mut transaction, change.content.id).await? {
-                    Foreign::IdTaken
-                } else {
-                    insert_change(&mut transaction, change, false).await?;
-                    Foreign::New
-                },
-            );
+        for (change, digest) in changes.iter().zip(digests) {
+            results.push(if is_withheld(&mut transaction, digest).await? {
+                Foreign::Withheld
+            } else if find_change(&mut transaction, &change.content)
+                .await?
+                .is_some()
+            {
+                Foreign::Known
+            } else if is_id_taken(&mut transaction, change.content.id).await? {
+                Foreign::IdTaken
+            } else {
+                insert_change(&mut transaction, change, false).await?;
+                Foreign::New
+            });
         }
         // Sonst weckt auch eine Wiederholung alle, die auf Neues warten.
         if results.contains(&Foreign::New) {
@@ -361,6 +378,29 @@ impl Store {
             }
         }
         Ok(objects)
+    }
+
+    /// Alles, was dieses Gerät zu diesen Objekten kennt, auch Unbestätigtes. Abgelehntes
+    /// fehlt.
+    pub async fn history_of(&self, objects: &BTreeSet<ObjectRef>) -> Result<History, StoreError> {
+        let mut history = History::default();
+        let projects: BTreeSet<Id> = objects.iter().map(|object| object.project).collect();
+        for project in projects {
+            let rows = sqlx::query(
+                "SELECT * FROM changes
+                 WHERE project = ? AND number NOT IN (SELECT change FROM refused_changes)",
+            )
+            .bind(id_blob(project))
+            .fetch_all(&mut *self.pool.acquire().await?)
+            .await?;
+            for row in &rows {
+                let change = read_change(row)?;
+                if objects.contains(&change.content.object) {
+                    history.insert(change);
+                }
+            }
+        }
+        Ok(history)
     }
 
     /// Übernimmt endgültige Bestätigungen des Hauptservers, alle oder keine.
@@ -389,11 +429,12 @@ impl Store {
     /// etwa im Postausgang. Alles andere findet sich über den Platz.
     pub async fn withhold(
         &self,
-        places: &[SignedPlace],
+        places: &[WithheldPlace],
         entries: &[Entry],
     ) -> Result<(), StoreError> {
         let mut transaction = self.write().await?;
-        for SignedPlace { place, signature } in places {
+        for WithheldPlace { place, entry } in places {
+            let SignedPlace { place, signature } = place;
             let row = sqlx::query("SELECT change, decision FROM confirmations WHERE number = ?")
                 .bind(to_sql(place.number))
                 .fetch_optional(&mut *transaction)
@@ -408,13 +449,14 @@ impl Store {
             }
             sqlx::query(
                 "INSERT OR REPLACE INTO withheld_confirmations
-                     (number, promotions, revision, signature)
-                 VALUES (?, ?, ?, ?)",
+                     (number, promotions, revision, signature, entry)
+                 VALUES (?, ?, ?, ?, ?)",
             )
             .bind(to_sql(place.number))
             .bind(place.term.promotions)
             .bind(place.term.revision)
             .bind(signature.as_bytes())
+            .bind(entry.as_slice())
             .execute(&mut *transaction)
             .await?;
         }
@@ -949,6 +991,17 @@ async fn accept_one(
         add_creator(connection, project, entry.author(), written_at).await?;
     }
     Ok(Ok(confirmation))
+}
+
+async fn is_withheld(
+    connection: &mut SqliteConnection,
+    digest: [u8; 32],
+) -> Result<bool, StoreError> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM withheld_confirmations WHERE entry = ?)";
+    Ok(sqlx::query_scalar(sql)
+        .bind(digest.to_vec())
+        .fetch_one(connection)
+        .await?)
 }
 
 async fn is_id_taken(connection: &mut SqliteConnection, id: Id) -> Result<bool, StoreError> {

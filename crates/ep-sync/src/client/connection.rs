@@ -9,7 +9,7 @@ use std::{
 };
 
 use ep_core::{Change, ChangeContent, ClockOffset, Confirmation, Entry, Id, Refusal, WallTime};
-use ep_store::{Delivery, SignedPlace};
+use ep_store::{Delivery, SignedPlace, WithheldPlace};
 use futures_util::{
     SinkExt, StreamExt,
     stream::{SplitSink, SplitStream},
@@ -471,6 +471,8 @@ impl Receiver<'_> {
         let mut known = *self.transit.known.borrow();
         let mut places = Vec::with_capacity(withheld.len());
         let mut entries = Vec::new();
+        // Was über den temporären Server kam, liegt hier noch unbestätigt.
+        let mut foreign = self.foreign_unconfirmed().await?;
         for withheld in withheld {
             withheld.verify(self.server)?;
             let number = withheld.place.number;
@@ -480,19 +482,43 @@ impl Receiver<'_> {
             known = known.max(number);
             if let Some(entry) = transit.in_flight.remove(&withheld.entry) {
                 entries.push(entry);
+            } else if let Some(entry) = foreign.remove(&withheld.entry) {
+                entries.push(entry);
             } else if let Some(entry) = self.former().await?.remove(&withheld.entry) {
                 entries.push(entry);
             }
-            places.push(SignedPlace {
-                place: withheld.place,
-                signature: withheld.confirmation,
+            places.push(WithheldPlace {
+                place: SignedPlace {
+                    place: withheld.place,
+                    signature: withheld.confirmation,
+                },
+                entry: withheld.entry.to_bytes(),
             });
         }
-        self.runner.store.withhold(&places, &entries).await?;
+        let store = &self.runner.store;
+        store.withhold(&places, &entries).await?;
+        // Kam etwas davon gerade noch über das lokale Netz, muss auch das weg. Ab jetzt
+        // nimmt der Speicher es nicht mehr an.
+        let mut foreign = self.foreign_unconfirmed().await?;
+        let digests = places.iter().map(|one| EntryDigest::from_bytes(one.entry));
+        let late: Vec<_> = digests.filter_map(|one| foreign.remove(&one)).collect();
+        if !late.is_empty() {
+            store.withhold(&[], &late).await?;
+        }
         self.transit.known.send_replace(known);
         drop(transit);
         self.answered();
         Ok(())
+    }
+
+    async fn foreign_unconfirmed(&self) -> Result<HashMap<EntryDigest, Entry>, Problem> {
+        let own_device = self.runner.key.public().id();
+        let outbox = self.runner.store.outbox().await?.into_iter();
+        let foreign = outbox.filter(|change| change.content.timestamp.device() != own_device);
+        let entries = foreign.map(|change| Entry::Change(change.content));
+        Ok(entries
+            .map(|entry| (EntryDigest::of(&entry), entry))
+            .collect())
     }
 
     async fn former(&mut self) -> Result<&mut HashMap<EntryDigest, Entry>, Problem> {

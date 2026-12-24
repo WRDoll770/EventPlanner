@@ -17,8 +17,8 @@ use std::{
 use common::{TestServer, browse_through, start_provider_behind};
 use ep_app::{AppError, Backend, LocalNetwork, OwnNetwork, WebFile, WebFiles};
 use ep_core::{
-    Action, Field, Id, JoinState, Permission, PermissionSet, Person, Project, SwitchTimes, Value,
-    WallTime,
+    Action, ChatMessage, ChatTarget, Field, Id, JoinState, ObjectRef, Permission, PermissionSet,
+    Person, Project, SwitchTimes, Value, WallTime,
 };
 use ep_discovery::{Identity, KeyServer, SearchError};
 use ep_json::{
@@ -199,7 +199,10 @@ impl App {
             };
             (Project::object(project), action)
         });
-        let actions: Vec<_> = actions.collect();
+        self.write(actions.collect()).await;
+    }
+
+    async fn write(&self, actions: Vec<(ObjectRef, Action)>) {
         loop {
             let request = WriteRequest::new(&self.state().await, &actions);
             let answer = self.backend.write(self.account, request).await.unwrap();
@@ -207,6 +210,24 @@ impl App {
                 return;
             }
         }
+    }
+
+    async fn say(&self, id: u128, target: ChatTarget) {
+        let message = ChatMessage::create(target, &format!("Nachricht {id}"), &[]).unwrap();
+        let object = ChatMessage::object(Id::from_u128(id));
+        self.write(vec![(object, message)]).await;
+    }
+
+    async fn messages(&self) -> Vec<u128> {
+        let messages = ChatMessage::all(&self.state().await.current).into_iter();
+        messages.map(|message| message.id.as_u128()).collect()
+    }
+
+    async fn until_messages(&self, wanted: &[u128]) {
+        self.until(&format!("Nachrichten {wanted:?}"), async |_| {
+            self.messages().await == wanted
+        })
+        .await;
     }
 
     /// Wartet wie die Oberfläche auf Neues, bis `check` stimmt.
@@ -302,6 +323,17 @@ impl App {
     async fn until_pass_names_a_pc(&self) {
         self.until_pass(|pass| pass["temp_server"].is_object())
             .await;
+    }
+
+    /// Der Schlüssel dieses Geräts, wie er im Ausweis steht.
+    async fn device_key(&self) -> Json {
+        let key = Mutex::new(Json::Null);
+        self.until_pass(|pass| {
+            *key.lock().unwrap() = pass["device"].clone();
+            true
+        })
+        .await;
+        key.into_inner().unwrap()
     }
 
     async fn until_pass(&self, fits: impl Fn(&Json) -> bool) {
@@ -493,6 +525,135 @@ async fn team_works_on_through_the_pc_and_returns_to_the_main_server() {
     assert_eq!(count(&team.pc).await, 6);
     assert_eq!(count(&team.alex).await, 6);
     assert_eq!(count(&team.zoe).await, 6);
+}
+
+/// Der Chat der Gala geht über den PC. Alles andere im Chat bleibt auf dem Gerät.
+#[tokio::test]
+async fn project_chat_works_without_the_main_server() {
+    let mut team = Team::new(TIMES).await;
+    for guest in [&team.alex, &team.zoe] {
+        for permission in ["read_chat", "write_chat", "read_direct", "write_direct"] {
+            let body = json!({
+                "account": guest.account.unwrap().to_string(),
+                "permission": permission,
+                "enabled": true,
+            });
+            team.pc.send("PUT", "api/accounts/permission", body).await;
+        }
+    }
+    // Beim nächsten Verbinden kommt der neue Ausweis sofort.
+    team.alex = team.alex.restart().await;
+    team.zoe = team.zoe.restart().await;
+    for guest in [&team.alex, &team.zoe] {
+        guest
+            .until_pass(|pass| {
+                let here = pass["in_projects"][GALA.to_string()].as_array();
+                here.is_some_and(|codes| codes.contains(&json!("write_chat")))
+            })
+            .await;
+        guest.until_online().await;
+    }
+    let gala = ChatTarget::Project(GALA);
+    team.zoe.say(100, gala).await;
+    for app in [&team.pc, &team.alex, &team.zoe] {
+        app.until_messages(&[100]).await;
+    }
+
+    team.pc.until_status(TempServerState::Unused).await;
+    let address = team.lose_server().await;
+    team.pc.until_status(TempServerState::Hosting).await;
+    team.pc.accept(&team.alex).await;
+    team.pc.accept(&team.zoe).await;
+    for app in [&team.pc, &team.alex, &team.zoe] {
+        let overview = app.backend.temp_server().await.unwrap();
+        assert_eq!(overview.chats, [GALA].into());
+    }
+
+    let kim = team.pc.account.unwrap();
+    team.alex.say(101, ChatTarget::Person(kim)).await;
+    team.alex.say(102, ChatTarget::Project(FAIR)).await;
+    team.alex.say(103, gala).await;
+    team.alex.until_messages(&[100, 101, 102, 103]).await;
+    // Die späteste ist da, also wären es auch die anderen.
+    team.pc.until_messages(&[100, 103]).await;
+    team.zoe.until_messages(&[100, 103]).await;
+    team.pc.say(104, gala).await;
+    team.zoe.until_messages(&[100, 103, 104]).await;
+
+    // Auch was der Hauptserver schon kannte, lässt sich löschen.
+    let delete = |id| (ChatMessage::object(Id::from_u128(id)), Action::Delete);
+    team.zoe.write(vec![delete(100)]).await;
+    team.alex.write(vec![delete(101), delete(103)]).await;
+    team.pc.until_messages(&[104]).await;
+    team.zoe.until_messages(&[104]).await;
+    team.alex.until_messages(&[102, 104]).await;
+    team.alex.say(105, gala).await;
+    for app in [&team.pc, &team.zoe] {
+        app.until_messages(&[104, 105]).await;
+        let known = app.state().await.history;
+        for unknown in [101, 102].map(Id::from_u128) {
+            let object = ChatMessage::object(unknown);
+            assert_eq!(known.object_changes(object).count(), 0);
+        }
+    }
+
+    team.return_server(&address).await;
+    for app in [&team.pc, &team.alex, &team.zoe] {
+        app.until_nothing_waits().await;
+        app.until_messages(&[102, 104, 105]).await;
+        app.until_status(TempServerState::Unused).await;
+        let overview = app.backend.temp_server().await.unwrap();
+        assert_eq!(overview.chats, [].into());
+        // Jede Nachricht steht genau einmal da, gelöschte mit ihrer Löschung.
+        let known = app.state().await.history;
+        for (id, changes) in [(100, 2), (102, 1), (103, 2), (104, 1), (105, 1)] {
+            let object = ChatMessage::object(Id::from_u128(id));
+            assert_eq!(known.object_changes(object).count(), changes, "{id}");
+        }
+    }
+}
+
+/// Der PC gibt auch einen Chat weiter, den seine Person nicht lesen darf. Danach behält
+/// er nichts davon.
+#[tokio::test]
+async fn pc_keeps_no_messages_its_person_may_not_read() {
+    let mut team = Team::new(TIMES).await;
+    let body = json!({
+        "account": team.zoe.account.unwrap().to_string(),
+        "permission": "write_chat",
+        "enabled": true,
+    });
+    team.pc.send("PUT", "api/accounts/permission", body).await;
+    choose_pc(&team.pc, "Alex").await;
+    // Beim nächsten Verbinden kommt der neue Ausweis sofort.
+    team.alex = team.alex.restart().await;
+    team.alex
+        .until_pass(|pass| pass["temp_server"]["key"] == pass["device"])
+        .await;
+    let key = team.alex.device_key().await;
+    team.pc = team.pc.restart().await;
+    team.zoe = team.zoe.restart().await;
+    for guest in [&team.pc, &team.zoe] {
+        guest
+            .until_pass(|pass| pass["temp_server"]["key"] == key)
+            .await;
+        guest.until_online().await;
+    }
+
+    let address = team.lose_server().await;
+    team.alex.until_status(TempServerState::Hosting).await;
+    team.alex.accept(&team.pc).await;
+    team.alex.accept(&team.zoe).await;
+    team.zoe.say(100, ChatTarget::Project(GALA)).await;
+    team.pc.until_messages(&[100]).await;
+
+    team.return_server(&address).await;
+    for app in [&team.pc, &team.alex, &team.zoe] {
+        app.until_nothing_waits().await;
+        app.until_status(TempServerState::Unused).await;
+    }
+    team.pc.until_messages(&[100]).await;
+    assert_eq!(team.alex.messages().await, []);
 }
 
 /// Solange Server 2 einspringt, bleibt der PC still. Erst wenn beide fehlen, ist er dran.
@@ -840,11 +1001,69 @@ impl App {
 
     /// Entscheidet über den Browser, der diesen Code zeigt.
     async fn decide_browser(&self, code: &str, let_in: bool) {
+        self.answer_browser(
+            code,
+            if let_in {
+                DeviceDecision::AcceptOnce
+            } else {
+                DeviceDecision::Reject
+            },
+        )
+        .await;
+    }
+
+    async fn answer_browser(&self, code: &str, decision: DeviceDecision) {
         let browsers = self.website().await.browsers;
         let browser = browsers.iter().find(|browser| browser.code == code);
         let id = browser.unwrap().id.parse().unwrap();
-        self.backend.decide_browser(id, let_in).await.unwrap();
+        self.backend.decide_browser(id, decision).await.unwrap();
     }
+}
+
+/// Wer gemerkt ist, kommt beim nächsten Ausfall ohne neue Anfrage herein, auch wenn die
+/// App am PC dazwischen neu gestartet ist. Alle anderen fragen neu an.
+#[tokio::test]
+async fn next_outage_lets_only_remembered_guests_in_without_asking() {
+    let mut team = Team::new(TIMES).await;
+    let main_server = team.lose_server().await;
+    team.pc.until_status(TempServerState::Hosting).await;
+    team.pc.accept(&team.alex).await;
+    team.pc.until_requested(&team.zoe).await;
+    let zoe = team.pc.device_of(&team.zoe).await.unwrap().0;
+    let once = DeviceDecision::AcceptOnce;
+    team.pc.backend.decide_device(zoe, once).await.unwrap();
+    team.zoe.until_status(TempServerState::Connected).await;
+    let address = team.pc.website_address().await;
+    let mut tablet = Visitor::new(&address);
+    let code = tablet.ask("Tablet").await;
+    team.pc.answer_browser(&code, DeviceDecision::Accept).await;
+    tablet.until_shown("Gala").await;
+    let mut phone = Visitor::new(&address);
+    let code = phone.ask("Handy").await;
+    team.pc.answer_browser(&code, once).await;
+    phone.until_shown("Gala").await;
+
+    team.return_server(&main_server).await;
+    for app in [&team.pc, &team.alex, &team.zoe] {
+        app.until_status(TempServerState::Unused).await;
+        app.until_online().await;
+    }
+    team.pc = team.pc.restart().await;
+    team.pc.until_online().await;
+    team.lose_server().await;
+    team.pc.until_status(TempServerState::Hosting).await;
+
+    team.alex.until_status(TempServerState::Connected).await;
+    team.pc.until_requested(&team.zoe).await;
+    // Der Port kann ein anderer sein, das Cookie gilt trotzdem.
+    let address = team.pc.website_address().await;
+    tablet.address.clone_from(&address);
+    phone.address = address;
+    tablet.until_shown("Gala").await;
+    assert_eq!(phone.look(0).await.state, LanState::New);
+    let browsers = team.pc.website().await.browsers;
+    assert_eq!(browsers.len(), 1);
+    assert_eq!(browsers[0].name, "Tablet");
 }
 
 #[tokio::test]

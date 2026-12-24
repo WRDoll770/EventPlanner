@@ -8,8 +8,10 @@
 use std::{
     collections::BTreeMap,
     convert::Infallible,
+    fs,
     future::pending,
     net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -23,14 +25,17 @@ use axum::{
     routing::get,
     serve,
 };
-use ep_core::{Id, JoinError, JoinRegistry, JoinState, TempServerPc};
+use ep_core::{
+    BROWSER_REMEMBERED_FOR, Id, JoinError, JoinRegistry, JoinState, TempServerPc, WallTime,
+    is_browser_forgotten,
+};
 use ep_json::{
-    LAN_API, LAN_MARKER, LanAnswer, LanProjects, LanState, LanWebsite, LocalBrowser,
-    LocalDeviceState,
+    DeviceDecision, LAN_API, LAN_MARKER, LanAnswer, LanProjects, LanState, LanWebsite,
+    LocalBrowser, LocalDeviceState,
 };
 use ep_store::Store;
 use ep_web_policy::{Servers, content_security_policy};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::{
     net::TcpListener,
     sync::watch,
@@ -38,7 +43,9 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-use crate::{LocalNetwork, lan_projects::lan_projects};
+use crate::{
+    AppError, LocalNetwork, lan_projects::lan_projects, saved::write_private, workspace::local_time,
+};
 
 /// Eine unvorhersehbare Zahl. Ohne Zufall vom System wäre nichts hier sicher.
 fn random() -> u128 {
@@ -55,6 +62,8 @@ const COOKIE: &str = "temporary-server";
 const WAIT: Duration = Duration::from_secs(10);
 /// Wer sich so lange nicht meldet, hat die Seite geschlossen.
 const GONE_AFTER: Duration = Duration::from_secs(60);
+/// Öfter muss der letzte Besuch eines gemerkten Browsers nicht in der Datei stehen.
+const NOTE_VISIT_EVERY_MS: u64 = 60 * 60 * 1000;
 const CHECK_ADDRESSES: Duration = Duration::from_secs(10);
 /// Fasst viele Änderungen kurz hintereinander zusammen.
 const SETTLE: Duration = Duration::from_millis(200);
@@ -99,6 +108,40 @@ impl Default for WebFiles {
 pub struct Room {
     guests: Mutex<Guests>,
     version: watch::Sender<u64>,
+    file: Mutex<BrowserFile>,
+}
+
+/// Hier stehen die gemerkten Browser, damit sie einen Neustart überstehen.
+#[derive(Default)]
+struct BrowserFile {
+    /// `None` nur in Tests.
+    path: Option<PathBuf>,
+    /// Was zuletzt hineingeschrieben wurde.
+    text: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedBrowser {
+    id: String,
+    secret: String,
+    name: String,
+    code: String,
+    last_visit: u64,
+}
+
+impl SavedBrowser {
+    fn read(self) -> Option<(Id, Browser)> {
+        let browser = Browser {
+            secret: self.secret.parse::<Id>().ok()?.as_u128(),
+            name: self.name,
+            code: self.code,
+            // Zählt nur bei offenen Anfragen.
+            from: Ipv4Addr::UNSPECIFIED.into(),
+            last_seen: Instant::now(),
+            last_visit: WallTime::from_unix_millis(self.last_visit),
+        };
+        Some((self.id.parse().ok()?, browser))
+    }
 }
 
 #[derive(Default)]
@@ -118,6 +161,8 @@ struct Browser {
     code: String,
     from: IpAddr,
     last_seen: Instant,
+    /// Ungefähr, siehe [`NOTE_VISIT_EVERY_MS`]. Danach verfällt, was gemerkt ist.
+    last_visit: WallTime,
 }
 
 /// Warum ein Browser nicht anfragen kann.
@@ -149,16 +194,51 @@ impl Ticket {
         })
     }
 
-    fn to_cookie(self) -> HeaderValue {
+    /// Ist der Browser nicht gemerkt, endet das Cookie mit ihm.
+    fn to_cookie(self, is_remembered: bool) -> HeaderValue {
         let Self { id, secret } = self;
         let secret = Id::from_u128(secret);
-        // `Secure` geht ohne HTTPS nicht. Ohne Ablauf endet es mit dem Browser.
-        let text = format!("{COOKIE}={id}.{secret}; Path=/; HttpOnly; SameSite=Strict");
+        // `Secure` geht ohne HTTPS nicht.
+        let mut text = format!("{COOKIE}={id}.{secret}; Path=/; HttpOnly; SameSite=Strict");
+        if is_remembered {
+            let seconds = BROWSER_REMEMBERED_FOR.as_secs();
+            text.push_str(&format!("; Max-Age={seconds}"));
+        }
         text.parse().expect("nur Buchstaben, Ziffern und Zeichen")
     }
 }
 
 impl Guests {
+    /// Behält nur die gemerkten Browser. Alles andere gilt nur für einen Ausfall.
+    fn keep_remembered(&mut self, now: WallTime) {
+        let old = std::mem::take(self);
+        for (id, browser) in old.browsers {
+            if old.registry.is_remembered(id) && !is_browser_forgotten(browser.last_visit, now) {
+                self.remember(id, browser);
+            }
+        }
+    }
+
+    fn remember(&mut self, id: Id, browser: Browser) {
+        let registry = &mut self.registry;
+        let accepted = registry
+            .request(id)
+            .and_then(|_| registry.accept(id, random()));
+        // Bei einer Kennung, die hier noch nicht steht, scheitert das nie.
+        if accepted.is_ok() {
+            self.browsers.insert(id, browser);
+        }
+    }
+
+    /// Kommt der Browser mit diesem Cookie auch beim nächsten Ausfall herein?
+    fn is_remembered(&self, ticket: Ticket) -> bool {
+        self.registry.is_remembered(ticket.id)
+            && self
+                .browsers
+                .get(&ticket.id)
+                .is_some_and(|browser| browser.secret == ticket.secret)
+    }
+
     fn state(&self, ticket: Option<Ticket>) -> LanState {
         if !self.is_open {
             return LanState::Closed;
@@ -224,6 +304,7 @@ impl Guests {
             code: self.new_code(),
             from,
             last_seen: Instant::now(),
+            last_visit: local_time(),
         };
         // Eine neue Kennung ist nie gesperrt.
         let _ = self.registry.request(ticket.id);
@@ -270,6 +351,56 @@ impl Guests {
 }
 
 impl Room {
+    /// Fehlt die Datei oder ist sie unlesbar, müssen alle Browser neu anfragen.
+    pub fn load(path: PathBuf, now: WallTime) -> Self {
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        let saved: Vec<SavedBrowser> = serde_json::from_str(&text).unwrap_or_default();
+        let mut guests = Guests::default();
+        for (id, browser) in saved.into_iter().filter_map(SavedBrowser::read) {
+            guests.remember(id, browser);
+        }
+        guests.keep_remembered(now);
+        Self {
+            guests: Mutex::new(guests),
+            version: watch::Sender::default(),
+            file: Mutex::new(BrowserFile {
+                path: Some(path),
+                text,
+            }),
+        }
+    }
+
+    /// Schreibt die gemerkten Browser auf, wenn sich dort etwas geändert hat.
+    pub fn save(&self) -> Result<(), AppError> {
+        // Zuerst die Datei, sonst gewänne vielleicht der ältere Stand.
+        let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        let saved: Vec<_> = {
+            let guests = self.guests();
+            let browsers = guests.browsers.iter();
+            browsers
+                .filter(|(id, _)| guests.registry.is_remembered(**id))
+                .map(|(id, browser)| SavedBrowser {
+                    id: id.to_string(),
+                    secret: Id::from_u128(browser.secret).to_string(),
+                    name: browser.name.clone(),
+                    code: browser.code.clone(),
+                    last_visit: browser.last_visit.as_unix_millis(),
+                })
+                .collect()
+        };
+        let text = serde_json::to_string(&saved).expect("nur Texte und Zahlen, das geht immer");
+        let is_unused = saved.is_empty() && file.text.is_empty();
+        if let Some(path) = file
+            .path
+            .as_ref()
+            .filter(|_| !is_unused && text != file.text)
+        {
+            write_private(path, &text)?;
+            file.text = text;
+        }
+        Ok(())
+    }
+
     fn guests(&self) -> MutexGuard<'_, Guests> {
         self.guests.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -319,7 +450,10 @@ impl Room {
                         code: browser.code.clone(),
                         state: match guests.registry.state(*id)? {
                             JoinState::Requested => LocalDeviceState::Requested,
-                            JoinState::Accepted => LocalDeviceState::Accepted,
+                            JoinState::Accepted if guests.registry.is_remembered(*id) => {
+                                LocalDeviceState::Accepted
+                            }
+                            JoinState::Accepted => LocalDeviceState::AcceptedOnce,
                             JoinState::Rejected => LocalDeviceState::Rejected,
                             JoinState::Blocked => LocalDeviceState::Blocked,
                         },
@@ -329,12 +463,16 @@ impl Room {
         }
     }
 
-    pub fn decide(&self, browser: Id, let_in: bool) -> Result<(), JoinError> {
+    /// Sperren gibt es für Browser nicht, das zählt hier als Ablehnen.
+    pub fn decide(&self, browser: Id, decision: DeviceDecision) -> Result<(), JoinError> {
         self.try_change(|guests| {
-            let result = if let_in {
-                guests.registry.accept(browser, random()).map(drop)
-            } else {
-                guests.registry.reject(browser)
+            let registry = &mut guests.registry;
+            let result = match decision {
+                DeviceDecision::Accept => registry.accept(browser, random()).map(drop),
+                DeviceDecision::AcceptOnce => registry.accept_once(browser, random()).map(drop),
+                DeviceDecision::Reject | DeviceDecision::Block | DeviceDecision::Unblock => {
+                    registry.reject(browser)
+                }
             };
             (result.is_ok(), result)
         })
@@ -344,17 +482,35 @@ impl Room {
         self.change(|guests| guests.registry.kick_all());
     }
 
-    /// Beginnt leer. Wer beim vorigen Ausfall hereindurfte, fragt neu an.
+    /// Wer gemerkt ist, darf gleich herein. Alle anderen fragen neu an.
     fn open(&self) -> Open<'_> {
         // Zufällig, damit ein Browser nach einem Neustart der App nicht glaubt, er
         // kenne den Stand schon. JavaScript rechnet nur bis 2^53 genau.
         let start = u64::try_from(random() % (1 << 40)).unwrap_or(1);
-        *self.guests() = Guests {
-            is_open: true,
-            ..Guests::default()
-        };
+        {
+            let mut guests = self.guests();
+            guests.keep_remembered(local_time());
+            guests.is_open = true;
+        }
         self.version.send_replace(start);
         Open(self)
+    }
+
+    /// Merkt sich ab und zu, dass ein gemerkter Browser da war.
+    fn note_visit(&self, ticket: Ticket, now: WallTime) {
+        self.try_change(|guests| {
+            let counts = guests.is_open && guests.is_remembered(ticket);
+            let browser = guests.browsers.get_mut(&ticket.id).filter(|_| counts);
+            let is_new = browser.is_some_and(|browser| {
+                let last = browser.last_visit.as_unix_millis();
+                let is_old = now.as_unix_millis().abs_diff(last) >= NOTE_VISIT_EVERY_MS;
+                if is_old {
+                    browser.last_visit = now;
+                }
+                is_old
+            });
+            (is_new, ())
+        });
     }
 
     fn answer(&self, ticket: Option<Ticket>) -> LanAnswer {
@@ -378,7 +534,7 @@ struct Open<'a>(&'a Room);
 impl Drop for Open<'_> {
     fn drop(&mut self) {
         // Laufende Anfragen erfahren es sofort und enden damit.
-        self.0.change(|guests| *guests = Guests::default());
+        self.0.change(|guests| guests.keep_remembered(local_time()));
     }
 }
 
@@ -471,10 +627,20 @@ async fn show(
     State(Website { room, .. }): State<Website>,
     Query(Seen { seen }): Query<Seen>,
     headers: HeaderMap,
-) -> Json<LanAnswer> {
+) -> Response {
+    let ticket = Ticket::read(&headers);
+    if let Some(ticket) = ticket {
+        room.note_visit(ticket, local_time());
+    }
     let mut changes = room.changes();
     let _ = timeout(WAIT, changes.wait_for(|version| *version != seen)).await;
-    Json(room.answer(Ticket::read(&headers)))
+    let mut response = Json(room.answer(ticket)).into_response();
+    // Mit jedem Besuch hält das Cookie wieder die ganze Zeit.
+    if let Some(ticket) = ticket.filter(|ticket| room.guests().is_remembered(*ticket)) {
+        let headers = response.headers_mut();
+        headers.insert(header::SET_COOKIE, ticket.to_cookie(true));
+    }
+    response
 }
 
 #[derive(Deserialize)]
@@ -496,7 +662,8 @@ async fn ask(
         Ok(ticket) => {
             let mut response = Json(room.answer(Some(ticket))).into_response();
             let headers = response.headers_mut();
-            headers.insert(header::SET_COOKIE, ticket.to_cookie());
+            let is_remembered = room.guests().is_remembered(ticket);
+            headers.insert(header::SET_COOKIE, ticket.to_cookie(is_remembered));
             response
         }
         Err(reason) => {
@@ -615,7 +782,7 @@ mod tests {
         assert_eq!(room.overview().browsers.len(), 1);
         assert_eq!(room.overview().browsers[0].name, "Handy von Alex");
 
-        room.decide(ticket.id, true).unwrap();
+        room.decide(ticket.id, DeviceDecision::AcceptOnce).unwrap();
         let accepted = LanState::Accepted(LanProjects::default());
         assert_eq!(room.answer(Some(ticket)).state, accepted);
         let guessed = Ticket {
@@ -624,13 +791,16 @@ mod tests {
         };
         assert_eq!(room.answer(Some(guessed)).state, LanState::New);
 
-        room.decide(ticket.id, false).unwrap();
+        room.decide(ticket.id, DeviceDecision::Reject).unwrap();
         assert_eq!(room.answer(Some(ticket)).state, LanState::Rejected);
-        assert_eq!(room.decide(ticket.id, true), Err(JoinError::NoRequest));
+        assert_eq!(
+            room.decide(ticket.id, DeviceDecision::AcceptOnce),
+            Err(JoinError::NoRequest)
+        );
         let again = ask(&room, Some(ticket), "Handy").unwrap();
         assert_ne!(again, ticket);
         assert_eq!(room.overview().browsers.len(), 1);
-        room.decide(again.id, true).unwrap();
+        room.decide(again.id, DeviceDecision::AcceptOnce).unwrap();
         room.kick_all();
         assert_eq!(room.answer(Some(again)).state, LanState::New);
 
@@ -638,6 +808,80 @@ mod tests {
         assert_eq!(room.answer(Some(again)).state, LanState::Closed);
         let _open = room.open();
         assert_eq!(room.answer(Some(again)).state, LanState::New);
+    }
+
+    #[tokio::test]
+    async fn remembered_browser_comes_back_without_asking() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let path = folder.path().join("browser.json");
+        let load = |now| Room::load(path.clone(), now);
+        let now = local_time();
+        let accepted = LanState::Accepted(LanProjects::default());
+
+        let room = load(now);
+        let open = room.open();
+        let [kept, once, open_request, refused] =
+            ["1", "2", "3", "4"].map(|name| ask(&room, None, name).unwrap());
+        room.decide(kept.id, DeviceDecision::Accept).unwrap();
+        room.decide(once.id, DeviceDecision::AcceptOnce).unwrap();
+        room.decide(refused.id, DeviceDecision::Reject).unwrap();
+        for ticket in [kept, once] {
+            assert_eq!(room.answer(Some(ticket)).state, accepted);
+        }
+        drop(open);
+        // Zwischen zwei Ausfällen sieht niemand etwas, am PC steht er noch.
+        assert_eq!(room.answer(Some(kept)).state, LanState::Closed);
+        let browsers = room.overview().browsers;
+        assert_eq!(browsers.len(), 1);
+        assert_eq!(browsers[0].state, LocalDeviceState::Accepted);
+        room.save().unwrap();
+
+        // Im selben Lauf und nach einem Neustart.
+        for room in [room, load(now)] {
+            let _open = room.open();
+            assert_eq!(room.answer(Some(kept)).state, accepted);
+            for ticket in [once, open_request, refused] {
+                assert_eq!(room.answer(Some(ticket)).state, LanState::New);
+            }
+            let guessed = Ticket {
+                secret: kept.secret ^ 1,
+                ..kept
+            };
+            assert_eq!(room.answer(Some(guessed)).state, LanState::New);
+            assert!(!room.guests().is_remembered(guessed));
+        }
+
+        // Nach 14 Tagen ohne Besuch nicht mehr.
+        let later = |millis| WallTime::from_unix_millis(now.as_unix_millis() + millis);
+        let days = |days: u64| later(days * 24 * 60 * 60 * 1000);
+        assert_eq!(load(days(13)).overview().browsers.len(), 1);
+        assert_eq!(load(days(15)).overview().browsers, []);
+        // Jeder Besuch zählt von vorn.
+        let room = load(now);
+        let open = room.open();
+        room.note_visit(kept, days(10));
+        room.save().unwrap();
+        drop(open);
+        assert_eq!(load(days(15)).overview().browsers.len(), 1);
+
+        // Rauswerfen gilt auch für die nächsten Male.
+        let kick: [fn(&Room, Id); 2] = [
+            |room, id| room.decide(id, DeviceDecision::Reject).unwrap(),
+            |room, _| room.kick_all(),
+        ];
+        let text = fs::read_to_string(&path).unwrap();
+        for kick in kick {
+            fs::write(&path, &text).unwrap();
+            let room = load(days(10));
+            kick(&room, kept.id);
+            room.save().unwrap();
+            let room = load(days(10));
+            let _open = room.open();
+            assert_eq!(room.answer(Some(kept)).state, LanState::New);
+        }
+
+        fs::write(&path, "[{").unwrap();
+        assert_eq!(load(now).overview().browsers, []);
     }
 
     #[tokio::test(start_paused = true)]
@@ -648,7 +892,7 @@ mod tests {
             assert_eq!(ask(&room, None, name), Err(NotAsked::NoName), "{name}");
         }
         let first = ask(&room, None, "1").unwrap();
-        room.decide(first.id, true).unwrap();
+        room.decide(first.id, DeviceDecision::AcceptOnce).unwrap();
         for _ in 0..MAX_OPEN_EACH {
             ask(&room, None, "Handy").unwrap();
         }
@@ -670,13 +914,16 @@ mod tests {
         assert_eq!(ask(&room, None, ""), Err(NotAsked::NoName));
         assert_eq!(ask(&room, Some(ticket), "Handy"), Ok(ticket));
         let unknown = Id::from_u128(1);
-        assert_eq!(room.decide(unknown, true), Err(JoinError::NoRequest));
+        assert_eq!(
+            room.decide(unknown, DeviceDecision::AcceptOnce),
+            Err(JoinError::NoRequest)
+        );
         assert!(!changes.has_changed().unwrap());
 
         let second = ask(&room, None, "Tablet").unwrap();
         assert!(changes.has_changed().unwrap());
         changes.mark_unchanged();
-        room.decide(second.id, true).unwrap();
+        room.decide(second.id, DeviceDecision::AcceptOnce).unwrap();
         assert!(changes.has_changed().unwrap());
         changes.mark_unchanged();
 
@@ -716,10 +963,11 @@ mod tests {
         let room = Room::default();
         let _open = room.open();
         let accepted = ask(&room, None, "Tablet").unwrap();
-        room.decide(accepted.id, true).unwrap();
+        room.decide(accepted.id, DeviceDecision::AcceptOnce)
+            .unwrap();
         for _ in 0..2 * MAX_BROWSERS {
             let spam = ask(&room, None, "Spam").unwrap();
-            room.decide(spam.id, false).unwrap();
+            room.decide(spam.id, DeviceDecision::Reject).unwrap();
         }
         let waiting = ask(&room, None, "Handy").unwrap();
         assert!(is_waiting(&room, waiting));
@@ -736,7 +984,7 @@ mod tests {
         let _open = room.open();
         for _ in 0..MAX_BROWSERS {
             let ticket = ask(&room, None, "Handy").unwrap();
-            room.decide(ticket.id, true).unwrap();
+            room.decide(ticket.id, DeviceDecision::AcceptOnce).unwrap();
         }
         assert_eq!(ask(&room, None, "Handy"), Err(NotAsked::TooMany));
         assert_eq!(room.overview().browsers.len(), MAX_BROWSERS);
@@ -748,7 +996,10 @@ mod tests {
             id: Id::from_u128(7),
             secret: u128::MAX - 1,
         };
-        let cookie = ticket.to_cookie();
+        let cookie = ticket.to_cookie(false);
+        assert!(!cookie.to_str().unwrap().contains("Max-Age"));
+        let lasting = ticket.to_cookie(true);
+        assert!(lasting.to_str().unwrap().ends_with("; Max-Age=1209600"));
         let value = cookie.to_str().unwrap().split(';').next().unwrap();
         let read = |text: &str| {
             let mut headers = HeaderMap::new();

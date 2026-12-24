@@ -15,8 +15,8 @@ use std::{
 };
 
 use ep_core::{
-    Change, ChangeContent, ChangeRejected, DevicePass, Entry, Id, ObjectRef, TempServerPc,
-    is_file_change,
+    Change, ChangeContent, ChangeRejected, ChatMessage, Confirmation, DevicePass, Entry, History,
+    Id, LanPlace, ObjectRef, Place, TempServerPc, is_file_change,
 };
 use ep_store::{Foreign, Store, StoreError};
 use tokio::{
@@ -27,8 +27,8 @@ use tokio::{
 
 use super::connection::{SEND_TIMEOUT, SILENCE_TIMEOUT};
 use crate::{
-    BadSignature, KnownServers, PublicKey, Receipt, SecretKey, SignedEntry, Standing, Unreadable,
-    frame,
+    BadSignature, EntryDigest, KnownServers, PublicKey, Receipt, SecretKey, SignedEntry, Standing,
+    Unreadable, frame,
     lan::{BridgeOrder, BridgeReport, GuestMessage, PcMessage, Taken},
     limits,
 };
@@ -193,39 +193,45 @@ impl Lan {
         pass: &DevicePass,
         revision: &watch::Sender<u64>,
     ) -> Result<Vec<(Id, Taken)>, LanEnded> {
-        let files = self.store.file_objects().await?;
-        let mut answers = BTreeMap::new();
-        let mut accepted = Vec::new();
+        let mut changes = Vec::with_capacity(entries.len());
         for signed in entries {
             signed.verify(guest)?;
             if signed.json_size() > limits::ENTRY {
                 return Err(LanEnded::Protocol);
             }
-            let Some(change) = into_change(signed) else {
-                return Err(LanEnded::Protocol);
-            };
-            let content = &change.content;
-            if content.timestamp.device() != guest.id() {
+            let change = into_change(signed).ok_or(LanEnded::Protocol)?;
+            if change.content.timestamp.device() != guest.id() {
                 return Err(LanEnded::Protocol);
             }
-            match pass.check_change(content) {
-                Err(ChangeRejected::WrongAuthor) => return Err(LanEnded::Protocol),
-                Err(ChangeRejected::MissingPermission) => {
-                    answers.insert(content.id, Taken::MissingPermission);
-                }
-                Ok(()) if !self.is_shared(content, &files) => {
-                    answers.insert(content.id, Taken::NotShared);
-                }
-                Ok(()) => accepted.push(change),
-            }
+            changes.push(change);
         }
-        let results = self.store.save_foreign(&accepted).await?;
+        let mut known = self.known_about(changes.iter().map(|c| &c.content)).await?;
+        let mut answers = BTreeMap::new();
+        let mut accepted = Vec::new();
+        for change in changes {
+            let content = &change.content;
+            let place = self.place_of(content, &known);
+            let rejected = match pass.check_change(content, place, &known.messages) {
+                Ok(()) => {
+                    known.add(&change);
+                    accepted.push(change);
+                    continue;
+                }
+                Err(ChangeRejected::WrongAuthor) => return Err(LanEnded::Protocol),
+                Err(ChangeRejected::NotShared) => Taken::NotShared,
+                Err(ChangeRejected::MissingPermission) => Taken::MissingPermission,
+                Err(ChangeRejected::NotAllowed) => Taken::NotAllowed,
+            };
+            answers.insert(content.id, rejected);
+        }
+        let results = self.store.save_foreign(&accepted, digest_of).await?;
         if results.contains(&Foreign::New) {
             revision.send_modify(|revision| *revision += 1);
         }
         for (change, result) in accepted.iter().zip(results) {
             let answer = match result {
-                Foreign::New | Foreign::Known => Taken::Saved,
+                // Vorenthaltenes hat der Hauptserver schon.
+                Foreign::New | Foreign::Known | Foreign::Withheld => Taken::Saved,
                 Foreign::IdTaken => Taken::DuplicateId,
             };
             answers.insert(change.content.id, answer);
@@ -249,9 +255,14 @@ impl Lan {
             last: None,
             lists: self.store.server_lists().await?,
         };
+        // Bis zu dieser Nummer hat der PC alles, was seine Person sehen darf. Was dann noch
+        // fehlt, hat ihm der Hauptserver vorenthalten.
+        let last = self.store.last_place().await?;
+        let last = last.map_or(0, |last| last.place.number);
         let genuine = receipts.into_iter().filter(|receipt| {
-            let term = receipt.confirmation.place.term;
-            receipt.standing == Standing::Final
+            let Place { term, number } = receipt.confirmation.place;
+            number > last
+                && receipt.standing == Standing::Final
                 && connected
                     .is_some_and(|server| receipt.verify(known.signer(term, server)).is_ok())
         });
@@ -265,18 +276,19 @@ impl Lan {
     /// Speichert geprüfte Änderungen aus den bereitgestellten Projekten. Liefert, ob
     /// etwas Neues dabei war.
     async fn save_shared(&self, entries: Vec<SignedEntry>) -> Result<bool, LanEnded> {
-        let files = self.store.file_objects().await?;
         let own_device = self.key.public().id();
-        let changes: Vec<Change> = entries
-            .into_iter()
-            .filter_map(into_change)
-            .filter(|change| {
-                // Eigenes kennt dieses Gerät schon. Sonst käme es in den Postausgang.
-                change.content.timestamp.device() != own_device
-                    && self.is_shared(&change.content, &files)
-            })
-            .collect();
-        let results = self.store.save_foreign(&changes).await?;
+        let mut changes: Vec<Change> = entries.into_iter().filter_map(into_change).collect();
+        // Eigenes kennt dieses Gerät schon. Sonst käme es in den Postausgang.
+        changes.retain(|change| change.content.timestamp.device() != own_device);
+        let mut known = self.known_about(changes.iter().map(|c| &c.content)).await?;
+        changes.retain(|change| {
+            let is_shared = self.place_of(&change.content, &known).is_some();
+            if is_shared {
+                known.add(change);
+            }
+            is_shared
+        });
+        let results = self.store.save_foreign(&changes, digest_of).await?;
         Ok(results.contains(&Foreign::New))
     }
 
@@ -297,10 +309,10 @@ impl Lan {
         let mut ping = ping();
         loop {
             saved.borrow_and_update();
-            // Vom Gerät selbst stammt nur, was es schon hat. Aus Projekten, die die
-            // Person nicht lesen darf, bekommt es gar nichts.
-            let is_wanted = |change: &ChangeContent| {
-                change.timestamp.device() != guest && pass.reads_project(change.object.project)
+            // Vom Gerät selbst stammt nur, was es schon hat. Was die Person nicht lesen
+            // darf, bekommt es gar nicht.
+            let is_wanted = |change: &ChangeContent, place| {
+                change.timestamp.device() != guest && pass.reads(place)
             };
             while let Some(receipts) = news.confirmed(self, is_wanted).await? {
                 let entries: Vec<_> = receipts.into_iter().map(as_signed_entry).collect();
@@ -343,12 +355,12 @@ impl Lan {
         let mut ping = ping();
         loop {
             saved.borrow_and_update();
-            while let Some(receipts) = news.confirmed(self, |_| true).await? {
+            while let Some(receipts) = news.confirmed(self, |_, _| true).await? {
                 for batch in batches(receipts, Receipt::json_size) {
                     send(writer, &GuestMessage::Confirmed(batch).to_json()).await?;
                 }
             }
-            let is_own = |change: &ChangeContent| {
+            let is_own = |change: &ChangeContent, _| {
                 change.author == account && change.timestamp.device() == own_device
             };
             let own = news.unconfirmed(self, is_own).await?;
@@ -365,10 +377,42 @@ impl Lan {
         }
     }
 
-    fn is_shared(&self, change: &ChangeContent, files: &BTreeSet<ObjectRef>) -> bool {
-        self.pc.shares(change.object.project)
-            && !is_file_change(change)
-            && !files.contains(&change.object)
+    /// Lädt, was [`Self::place_of`] zu diesen Änderungen braucht.
+    async fn known_about(
+        &self,
+        changes: impl Iterator<Item = &ChangeContent>,
+    ) -> Result<Known, LanEnded> {
+        let objects = changes.map(|change| change.object);
+        let messages: BTreeSet<_> = objects
+            .filter(|one| ChatMessage::is_message(*one))
+            .collect();
+        Ok(Known {
+            files: self.store.file_objects().await?,
+            messages: self.store.history_of(&messages).await?,
+        })
+    }
+
+    /// `None`, wenn die Änderung nicht über den PC geht.
+    fn place_of(&self, change: &ChangeContent, known: &Known) -> Option<LanPlace> {
+        if is_file_change(change) || known.files.contains(&change.object) {
+            return None;
+        }
+        self.pc.place_of(change, &known.messages)
+    }
+}
+
+/// Was dieses Gerät schon über die Objekte weiß, um die es gerade geht.
+struct Known {
+    files: BTreeSet<ObjectRef>,
+    messages: History,
+}
+
+impl Known {
+    /// Eine Nachricht und ihre Löschung können in derselben Gruppe stehen.
+    fn add(&mut self, change: &Change) {
+        if ChatMessage::is_message(change.content.object) {
+            self.messages.insert(change.clone());
+        }
     }
 }
 
@@ -416,7 +460,7 @@ impl<'a> News<'a> {
     async fn confirmed(
         &mut self,
         lan: &Lan,
-        wanted: impl Fn(&ChangeContent) -> bool,
+        wanted: impl Fn(&ChangeContent, LanPlace) -> bool,
     ) -> Result<Option<Vec<Receipt>>, LanEnded> {
         let confirmations = self
             .store
@@ -426,12 +470,12 @@ impl<'a> News<'a> {
             return Ok(None);
         };
         self.number = last.place.number;
-        let files = self.store.file_objects().await?;
+        let changes = confirmations.iter().filter_map(as_change);
+        let known = lan.known_about(changes).await?;
         let receipts = confirmations.into_iter().filter_map(|confirmation| {
-            let Entry::Change(change) = &confirmation.accepted.entry else {
-                return None;
-            };
-            (wanted(change) && lan.is_shared(change, &files)).then_some(Receipt {
+            let change = as_change(&confirmation)?;
+            let place = lan.place_of(change, &known)?;
+            wanted(change, place).then_some(Receipt {
                 standing: Standing::Final,
                 confirmation,
             })
@@ -442,7 +486,7 @@ impl<'a> News<'a> {
     async fn unconfirmed(
         &mut self,
         lan: &Lan,
-        wanted: impl Fn(&ChangeContent) -> bool,
+        wanted: impl Fn(&ChangeContent, LanPlace) -> bool,
     ) -> Result<Vec<SignedEntry>, LanEnded> {
         let outbox = self.store.outbox().await?;
         if outbox
@@ -451,12 +495,13 @@ impl<'a> News<'a> {
         {
             return Ok(Vec::new());
         }
-        let files = self.store.file_objects().await?;
+        let known = lan.known_about(outbox.iter().map(|c| &c.content)).await?;
         let own_device = lan.key.public().id();
         let mut entries = Vec::new();
         for Change { content, signature } in outbox {
-            let is_new = !self.sent.contains(&content.id);
-            if !is_new || !wanted(&content) || !lan.is_shared(&content, &files) {
+            let place = lan.place_of(&content, &known);
+            let is_wanted = place.is_some_and(|place| wanted(&content, place));
+            if !is_wanted || self.sent.contains(&content.id) {
                 continue;
             }
             let (id, device) = (content.id, content.timestamp.device());
@@ -475,6 +520,18 @@ impl<'a> News<'a> {
         }
         Ok(entries)
     }
+}
+
+fn as_change(confirmation: &Confirmation) -> Option<&ChangeContent> {
+    match &confirmation.accepted.entry {
+        Entry::Change(change) => Some(change),
+        Entry::Decision(_) => None,
+    }
+}
+
+/// Dieselbe Prüfsumme, die der Hauptserver zu einem vorenthaltenen Eintrag nennt.
+pub(super) fn digest_of(change: &ChangeContent) -> [u8; 32] {
+    EntryDigest::of(&Entry::Change(change.clone())).to_bytes()
 }
 
 fn into_change(signed: SignedEntry) -> Option<Change> {

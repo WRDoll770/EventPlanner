@@ -13,6 +13,7 @@ mod main_server;
 mod neighbours;
 
 use std::{
+    collections::BTreeSet,
     convert::Infallible,
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
@@ -39,7 +40,7 @@ use ep_sync::{
         lan::{BridgeTalk, Lan, LanStatus},
         trusted_servers,
     },
-    join::{Answer, Purpose, TunnelId},
+    join::{Answer, CHAT_VERSION, Purpose, TunnelId},
     lan::{BridgeOrder, BridgeReport, Wish, WishAnswer},
 };
 use tokio::{
@@ -94,6 +95,8 @@ pub struct TempServerOverview {
     pub browser_way: Option<BrowserWay>,
     /// Bis zu dieser Größe gehen Dateien gerade über die Brücke.
     pub file_limit: Option<u64>,
+    /// Projekte, deren Chat gerade über den temporären Server geht.
+    pub chats: BTreeSet<Id>,
 }
 
 impl From<TempServerOverview> for ep_json::TempServer {
@@ -107,7 +110,8 @@ impl From<TempServerOverview> for ep_json::TempServer {
                     name: known.name.as_str().to_owned(),
                     state: match known.state {
                         JoinState::Requested => LocalDeviceState::Requested,
-                        JoinState::Accepted => LocalDeviceState::Accepted,
+                        JoinState::Accepted if known.is_remembered => LocalDeviceState::Accepted,
+                        JoinState::Accepted => LocalDeviceState::AcceptedOnce,
                         JoinState::Rejected => LocalDeviceState::Rejected,
                         JoinState::Blocked => LocalDeviceState::Blocked,
                     },
@@ -118,6 +122,7 @@ impl From<TempServerOverview> for ep_json::TempServer {
             carried: overview.carried,
             browser_way: overview.browser_way,
             file_limit: overview.file_limit,
+            chats: overview.chats.iter().map(Id::to_string).collect(),
         }
     }
 }
@@ -143,6 +148,8 @@ pub struct Setup {
     pub guest_shares: GuestShares,
     /// Hier merkt sich der PC die Entscheidungen des lokalen Admins.
     pub file: PathBuf,
+    /// Hier merkt er sich, welche Browser wiederkommen dürfen.
+    pub browsers_file: PathBuf,
     /// Hier steht, ob Browser den Hauptserver über diesen PC erreichen dürfen.
     pub browser_way_file: PathBuf,
     /// Meldet jede Änderung, mit `true` auch neue Daten im Speicher.
@@ -167,7 +174,7 @@ pub struct TempServer {
 impl TempServer {
     pub fn start(setup: Setup) -> Self {
         let desk = Arc::new(Desk::load(setup.file));
-        let room = Arc::new(Room::default());
+        let room = Arc::new(Room::load(setup.browsers_file, local_time()));
         let ask = Arc::new(Notify::new());
         let (sender, status) = watch::channel(TempServerState::default());
         let helping = Arc::new(watch::Sender::new(Helping {
@@ -234,6 +241,7 @@ impl TempServer {
             carried: helping.carried(),
             browser_way: helping.browser_way(),
             file_limit: helping.file_limit(&main_server),
+            chats: helping.chats,
         }
     }
 
@@ -241,6 +249,7 @@ impl TempServer {
         let list = &self.desk.list;
         match decision {
             DeviceDecision::Accept => list.accept(device)?,
+            DeviceDecision::AcceptOnce => list.accept_once(device)?,
             DeviceDecision::Reject => list.reject(device)?,
             DeviceDecision::Block => list.block(device),
             DeviceDecision::Unblock => list.unblock(device)?,
@@ -249,8 +258,9 @@ impl TempServer {
     }
 
     /// Lässt einen Browser herein, lehnt ihn ab oder wirft ihn raus.
-    pub fn decide_browser(&self, browser: Id, let_in: bool) -> Result<(), AppError> {
-        Ok(self.room.decide(browser, let_in)?)
+    pub fn decide_browser(&self, browser: Id, decision: DeviceDecision) -> Result<(), AppError> {
+        self.room.decide(browser, decision)?;
+        self.room.save()
     }
 
     /// Trennt alle und beendet alle Tempshares. Die der Geräte enden mit ihrer
@@ -259,7 +269,9 @@ impl TempServer {
         self.shares.end_all();
         self.room.kick_all();
         self.desk.list.kick_all();
-        self.desk.save()
+        // Scheitert das eine, soll das andere trotzdem gespeichert sein.
+        let browsers = self.room.save();
+        self.desk.save().and(browsers)
     }
 
     /// Dürfen andere Geräte über dieses zum Hauptserver?
@@ -355,6 +367,12 @@ impl AtPc<'_> {
         self.runner.detour.send_replace(way);
     }
 
+    /// Der Chat dieser Projekte geht ab jetzt über den temporären Server.
+    fn set_chats(&self, projects: BTreeSet<Id>) {
+        let helping = &self.runner.helping;
+        helping.send_modify(|helping| helping.chats = projects);
+    }
+
     /// Können gerade kleine Dateien über ein anderes Gerät gehen?
     fn set_small_files(&self, can_go: bool, way: impl FnOnce() -> Arc<dyn Way>) {
         self.runner.small_files.send_replace(can_go.then(way));
@@ -390,6 +408,7 @@ impl Drop for AtPc<'_> {
         self.runner.helping.send_modify(|helping| {
             helping.through = None;
             helping.takes_files = false;
+            helping.chats.clear();
             helping.set_wishes(Vec::new());
             helping.pc = Nearness::Unknown;
         });
@@ -505,6 +524,8 @@ impl Runner {
         let mut known = self.room.overview();
         loop {
             news(&mut changes).await;
+            // Wie in `keep_decisions`: Klappt es nicht, fragt ein Browser später neu.
+            let _ = self.room.save();
             let new = self.room.overview();
             if new != known {
                 known = new;
@@ -698,6 +719,7 @@ impl Runner {
             Ok(open) => open,
             Err(reason) => return reason,
         };
+        self.desk.list.forget_once();
         let own = self.key.public().id();
 
         let bridge = PcBridge::new();
@@ -706,6 +728,7 @@ impl Runner {
         let mut for_files = bridge.for_files();
         let mut wishes = Vec::new();
         let at_pc = AtPc { runner: self };
+        at_pc.set_chats(lan.pc.projects.clone());
         let (sender, mut guests) = mpsc::channel(8);
         let revision = Arc::new(watch::Sender::new(0));
         let mut changes = revision.subscribe();
@@ -1024,7 +1047,11 @@ impl Runner {
     /// Reicht der PC nur zum Hauptserver weiter, endet das auch, sobald dieses Gerät ihn
     /// wieder verlässlich selbst erreicht.
     async fn follow(&self, lan: &Lan, joined: Box<Joined>, door: &Door<'_>, address: SocketAddr) {
-        let Joined { stream, is_gateway } = *joined;
+        let Joined {
+            stream,
+            is_gateway,
+            version,
+        } = *joined;
         let to_pc = door.to_pc(self, address, is_gateway);
         let lan = if is_gateway {
             lan.clone().without_projects()
@@ -1033,6 +1060,10 @@ impl Runner {
         };
         self.forget_old_answer();
         let at_pc = AtPc { runner: self };
+        // Ein älterer PC gibt den Chat nicht weiter.
+        if version >= CHAT_VERSION {
+            at_pc.set_chats(lan.pc.projects.clone());
+        }
         self.set_nearness(Nearness::Connected);
         let (reports, outgoing) = mpsc::channel(TALK_AHEAD);
         // Beides läuft in derselben Aufgabe. Wartete sie hier auf Platz, ginge auch nichts

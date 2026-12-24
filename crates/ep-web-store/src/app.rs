@@ -223,9 +223,9 @@ pub async fn decide_device(device: &str, decision: DeviceDecision) -> Result<(),
     call("decide_device", arguments).await
 }
 
-/// Lässt einen Browser herein, oder lehnt ihn ab und wirft ihn raus.
-pub async fn decide_browser(browser: &str, let_in: bool) -> Result<(), StoreError> {
-    let arguments = json!({ "browser": browser, "letIn": let_in });
+/// Wie [`decide_device`] für einen Browser. Sperren lässt er sich nicht.
+pub async fn decide_browser(browser: &str, decision: DeviceDecision) -> Result<(), StoreError> {
+    let arguments = json!({ "browser": browser, "decision": decision });
     call("decide_browser", arguments).await
 }
 
