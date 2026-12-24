@@ -17,7 +17,7 @@ use std::{
 };
 
 use crate::{
-    AccountName, Area, ChangeContent, ChatMessage, History, Id, Permission, PermissionSet, Person,
+    AccountName, Area, ChangeContent, History, Id, Permission, PermissionSet, Person,
     ProjectAccesses, PublicKey, WallTime,
     chat::{CHAT, check_chat_change, project_of_chat_change},
     gdtf::GDTF,
@@ -64,32 +64,48 @@ impl TempServerPc {
 
     /// Wozu diese Änderung gehört, wenn sie in den Abgleich über den PC darf.
     ///
+    /// Material und Wiki gehören zu keinem Projekt und dürfen immer, außer der PC stellt
+    /// gar nichts bereit.
+    ///
     /// `messages` enthält alles, was zu Nachrichten bekannt ist, um die es geht. Zu
     /// welchem Chat eine gelöschte gehörte, steht nur dort. Ist sie unbekannt, bleibt die
     /// Änderung hier, denn es könnte eine Direktnachricht sein. Dateien erkennt der
     /// Aufrufer.
     pub fn place_of(&self, change: &ChangeContent, messages: &History) -> Option<LanPlace> {
-        let place = if ChatMessage::is_message(change.object) {
-            LanPlace {
-                project: project_of_chat_change(messages, change)?,
-                area: Area::ProjectChat,
+        let project = change.object.project;
+        let (place, is_shared) = match Area::of(change.object) {
+            Area::ProjectChat => {
+                let project = project_of_chat_change(messages, change)?;
+                (LanPlace::Chat(project), self.shares(project))
             }
-        } else {
-            LanPlace {
-                project: change.object.project,
-                area: Area::Projects,
-            }
+            Area::Material => (LanPlace::Material, !self.projects.is_empty()),
+            Area::Wiki => (LanPlace::Wiki, !self.projects.is_empty()),
+            _ => (LanPlace::Project(project), self.shares(project)),
         };
-        self.shares(place.project).then_some(place)
+        is_shared.then_some(place)
     }
 }
 
 /// Wozu eine Änderung am temporären Server gehört. Danach richten sich die Rechte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LanPlace {
-    pub project: Id,
-    /// [`Area::Projects`] oder [`Area::ProjectChat`].
-    pub area: Area,
+pub enum LanPlace {
+    Project(Id),
+    /// Der Chat dieses Projekts.
+    Chat(Id),
+    /// Auch einzelne Geräte mit Seriennummer.
+    Material,
+    Wiki,
+}
+
+impl LanPlace {
+    const fn area(self) -> Area {
+        match self {
+            Self::Project(_) => Area::Projects,
+            Self::Chat(_) => Area::ProjectChat,
+            Self::Material => Area::Material,
+            Self::Wiki => Area::Wiki,
+        }
+    }
 }
 
 impl DevicePass {
@@ -175,7 +191,7 @@ impl DevicePass {
             return Err(ChangeRejected::WrongAuthor);
         }
         let place = place.ok_or(ChangeRejected::NotShared)?;
-        if !self.may_in(place.project, place.area.write()) {
+        if !self.may_at(place, place.area().write()) {
             return Err(ChangeRejected::MissingPermission);
         }
         // Nach einem Abbruch kommt dieselbe Änderung noch einmal.
@@ -183,7 +199,7 @@ impl DevicePass {
             let mut known = messages.object_changes(change.object);
             known.any(|known| known.id == change.id)
         };
-        if place.area == Area::ProjectChat && !is_known() {
+        if matches!(place, LanPlace::Chat(_)) && !is_known() {
             // Empfänger gibt es nur bei Direktnachrichten.
             check_chat_change(messages, change, self.is_admin, false)
                 .map_err(|_| ChangeRejected::NotAllowed)?;
@@ -196,15 +212,19 @@ impl DevicePass {
         self.is_admin || self.permissions.contains(Permission::ShareTemporarily)
     }
 
-    fn may_in(&self, project: Id, permission: Permission) -> bool {
-        let permissions = self.in_projects.get(&project).unwrap_or(&self.permissions);
+    fn may_at(&self, place: LanPlace, permission: Permission) -> bool {
+        let in_project = match place {
+            LanPlace::Project(project) | LanPlace::Chat(project) => self.in_projects.get(&project),
+            LanPlace::Material | LanPlace::Wiki => None,
+        };
+        let permissions = in_project.unwrap_or(&self.permissions);
         self.is_admin || permissions.contains(permission)
     }
 
     /// Darf die Person das lesen? Sonst bekommt sie daraus nichts, auch nicht das
     /// selbst Geschriebene.
     pub fn reads(&self, place: LanPlace) -> bool {
-        self.may_in(place.project, place.area.read())
+        self.may_at(place, place.area().read())
     }
 
     /// Darf die Person alle bereitgestellten Projekte lesen?
@@ -282,7 +302,7 @@ impl Error for PassRejected {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Account, InitialSetup, Permission};
+    use crate::{Account, ChatMessage, InitialSetup, Permission};
 
     const LAPTOP: PublicKey = PublicKey([1; 32]);
     const PC: PublicKey = PublicKey([2; 32]);
@@ -432,10 +452,7 @@ mod tests {
         let elsewhere = to(ChatTarget::Project(Id::from_u128(11)));
         let in_no_project = to(ChatTarget::Project(CHAT));
         let direct = to(ChatTarget::Person(Id::from_u128(8)));
-        let chat = Some(LanPlace {
-            project,
-            area: Area::ProjectChat,
-        });
+        let chat = Some(LanPlace::Chat(project));
         for (action, expected) in [
             (&here, chat),
             (&elsewhere, None),
@@ -460,8 +477,7 @@ mod tests {
     fn chat_has_its_own_rights_and_rules() {
         use crate::{Action, ChatTarget};
         let project = Id::from_u128(10);
-        let place = |area| LanPlace { project, area };
-        let chat = place(Area::ProjectChat);
+        let (here, chat) = (LanPlace::Project(project), LanPlace::Chat(project));
         let mut pass = pass(START);
         let mut allow = |permissions: &[Permission]| {
             let set = permissions.iter().copied().collect();
@@ -472,7 +488,7 @@ mod tests {
         let nothing = History::default();
 
         let projects = allow(&[Permission::ReadProjects, Permission::EditProjects]);
-        assert!(projects.reads(place(Area::Projects)) && !projects.reads(chat));
+        assert!(projects.reads(here) && !projects.reads(chat));
         let denied = Err(ChangeRejected::MissingPermission);
         assert_eq!(
             projects.check_change(&message, Some(chat), &nothing),
@@ -483,7 +499,7 @@ mod tests {
         assert!(!writer.reads(chat));
         assert_eq!(writer.check_change(&message, Some(chat), &nothing), Ok(()));
         let reader = allow(&[Permission::ReadChat]);
-        assert!(reader.reads(chat) && !reader.reads(place(Area::Projects)));
+        assert!(reader.reads(chat) && !reader.reads(here));
         assert_eq!(reader.check_change(&message, Some(chat), &nothing), denied);
 
         // Noch einmal geschickt ist erlaubt, ändern nicht.
@@ -505,6 +521,75 @@ mod tests {
             ..writer
         };
         assert_eq!(admin.check_change(&deleted, Some(chat), &foreign), Ok(()));
+    }
+
+    /// Eine Änderung von Alex an einem Objekt unter dieser Kennung.
+    fn in_area(project: Id) -> ChangeContent {
+        ChangeContent {
+            object: crate::ObjectRef {
+                project,
+                object: Id::from_u128(50),
+            },
+            ..in_chat(1, 7, crate::Action::Delete)
+        }
+    }
+
+    #[test]
+    fn material_and_wiki_have_a_place_unless_nothing_is_provided() {
+        let mut pc = pass(START).temp_server.unwrap();
+        let place_of = |pc: &TempServerPc, project| {
+            let change = in_area(project);
+            pc.place_of(&change, &History::default())
+        };
+        assert_eq!(place_of(&pc, STOCK), Some(LanPlace::Material));
+        assert_eq!(place_of(&pc, WIKI), Some(LanPlace::Wiki));
+        for other in [GDTF, PLUGINS, Id::from_u128(11)] {
+            assert_eq!(place_of(&pc, other), None);
+        }
+        pc.projects.clear();
+        for project in [STOCK, WIKI] {
+            assert_eq!(place_of(&pc, project), None);
+        }
+    }
+
+    #[test]
+    fn material_and_wiki_follow_the_general_rights() {
+        let nothing = History::default();
+        let areas = [
+            (LanPlace::Material, STOCK, Area::Material),
+            (LanPlace::Wiki, WIKI, Area::Wiki),
+        ];
+        for (place, project, area) in areas {
+            let change = in_area(project);
+            let allow = |permissions: &[Permission]| DevicePass {
+                permissions: permissions.iter().copied().collect(),
+                // Was in einem Projekt gilt, zählt hier nicht.
+                in_projects: [(project, Permission::ALL.into_iter().collect())].into(),
+                ..pass(START)
+            };
+            let check = |pass: &DevicePass| pass.check_change(&change, Some(place), &nothing);
+            let denied = Err(ChangeRejected::MissingPermission);
+
+            let writer = allow(&[area.write()]);
+            assert!(!writer.reads(place));
+            assert_eq!(check(&writer), Ok(()));
+            let reader = allow(&[area.read()]);
+            assert!(reader.reads(place));
+            assert_eq!(check(&reader), denied);
+            let others = Permission::ALL.into_iter();
+            let others: Vec<_> = others
+                .filter(|one| ![area.read(), area.write()].contains(one))
+                .collect();
+            let other = allow(&others);
+            assert!(!other.reads(place));
+            assert_eq!(check(&other), denied);
+            let admin = DevicePass {
+                is_admin: true,
+                ..other
+            };
+            assert!(admin.reads(place));
+            assert_eq!(check(&admin), Ok(()));
+        }
     }
 
     #[test]
@@ -532,13 +617,8 @@ mod tests {
             DevicePass::issue(LAPTOP, person, &accesses, name, Some(pc), at(START))
         };
         let pass = issue(&[own, hidden, plain]);
-        let change = |project| pass.may_in(project, Permission::EditProjects);
-        let reads = |pass: &DevicePass, project| {
-            pass.reads(LanPlace {
-                project,
-                area: Area::Projects,
-            })
-        };
+        let change = |project| pass.may_at(LanPlace::Project(project), Permission::EditProjects);
+        let reads = |pass: &DevicePass, project| pass.reads(LanPlace::Project(project));
         assert_eq!(
             [own, hidden, plain].map(|one| reads(&pass, one)),
             [true, false, false]

@@ -5,7 +5,7 @@ use ep_json::{Absence, RightsByProject};
 use ep_sync::is_same_address;
 use serde::{Deserialize, Serialize};
 
-use crate::{AppError, workspace::Person};
+use crate::{AppError, viewer::unreadable, workspace::Person};
 
 const FILE: &str = "verbindung.json";
 
@@ -77,6 +77,7 @@ impl SavedAccount {
             resolves_in: self.projects.resolving(self.is_admin),
             names: self.names.clone(),
             absent: self.absent.clone(),
+            unreadable: unreadable(|permission| self.may(permission)),
         }
     }
 }

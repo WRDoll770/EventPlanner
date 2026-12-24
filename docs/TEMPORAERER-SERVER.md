@@ -74,20 +74,20 @@ PC und Geräte arbeiten dabei mit demselben Speicher wie beim Abgleich mit dem H
 2. Wer mehr kennt, schickt der anderen Seite, was ihr fehlt. Der PC prüft dabei die Unterschrift des Hauptservers.
 3. Das Gerät schickt die eigenen Änderungen aus seinem Postausgang, danach jede neue sofort.
 4. Der PC prüft Unterschrift, Gerät, Konto, Recht und Projekt. Er speichert die Änderung dauerhaft und antwortet erst danach mit `saved`.
-5. Der PC gibt alles an die anderen Geräte weiter, auch seine eigenen Änderungen. Aus einem Projekt, für das im Ausweis „Projekte lesen“ fehlt, bekommt ein Gerät nichts, darf aber mit „Projekte schreiben“ eigene Änderungen abgeben. Für den Chat eines Projekts gelten genauso „Projekt-Chat lesen“ und „Projekt-Chat schreiben“.
+5. Der PC gibt alles an die anderen Geräte weiter, auch seine eigenen Änderungen. Aus einem Projekt, für das im Ausweis „Projekte lesen“ fehlt, bekommt ein Gerät nichts, darf aber mit „Projekte schreiben“ eigene Änderungen abgeben. Für den Chat eines Projekts gelten genauso „Projekt-Chat lesen“ und „Projekt-Chat schreiben“, für [Material und Wiki](#material-und-wiki) deren eigene Rechte.
 
 **Nichts davon ist endgültig.** Eigene Änderungen bleiben auf jedem Gerät im Postausgang, auch nach `saved` und auch, wenn der PC sie ablehnt. Ist der Hauptserver zurück, schickt sie ihm jedes Gerät selbst, und er entscheidet. Fällt der PC aus, geht deshalb nichts verloren. Was von anderen kommt, gilt als unbestätigt, bis der Hauptserver es bestätigt. Lehnt er es ab, [verschwindet es](ABGLEICH.md#ablehnungen) auf allen Geräten außer dem des Verfassers.
 
-Nur das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn festgelegt hat, und Nachrichten in deren Chat. Anderes bleibt auf dem Gerät, bis der Hauptserver zurück ist:
+Das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn festgelegt hat, Nachrichten in deren Chat sowie Material und Wiki. Anderes bleibt auf dem Gerät, bis der Hauptserver zurück ist:
 
 | Was | Warum |
 | --- | --- |
 | Dateien und Ordner | Der PC weiß nicht, wer sie sehen darf. |
 | Direktnachrichten | Sie gehen nur die beiden etwas an, nicht den PC. |
-| Wiki und Material | Sie gehören zu keinem festgelegten Projekt. |
+| GDTF-Ablage und Plugins | Sie bestehen aus Dateien. |
 | Entscheidungen zu Konflikten | Welche die erste war, weiß nur der Hauptserver. |
 
-Bis auf die Entscheidungen zu Konflikten soll das alles noch dazukommen, siehe E1 in [ARCHITEKTUR.md](ARCHITEKTUR.md#getroffene-entscheidungen).
+Dateien und Direktnachrichten sollen noch dazukommen, siehe E1 in [ARCHITEKTUR.md](ARCHITEKTUR.md#getroffene-entscheidungen).
 
 ### Chat der Projekte
 
@@ -100,6 +100,16 @@ Direktnachrichten und Nachrichten aller Projekte stehen im Verlauf nebeneinander
 - **Ältere Apps** gleichen weiter ab, bekommen den Chat aber erst über den Hauptserver. Ob der PC ihn weitergibt, erkennt ein Gerät an Version 5 des Beitritts. Danach richten sich die Hinweise in der App.
 
 Was der PC annimmt, entscheiden `TempServerPc::place_of` und `DevicePass::check_change` in `ep-core`.
+
+### Material und Wiki
+
+Beide gehören zu keinem Projekt. Deshalb gehen sie immer über den PC, egal welche Projekte ein Admin für ihn festgelegt hat. Zum Material zählen auch einzelne Geräte mit Seriennummer.
+
+- **Rechte:** Der PC prüft „Material lesen“, „Material schreiben“, „Wiki lesen“ und „Wiki schreiben“ aus dem Ausweis. Sie gelten für den ganzen Server. Was in einzelnen Projekten eingestellt ist, zählt hier nicht.
+- **Darf die Person am PC den Bereich nicht lesen**, speichert ihr Gerät Neues trotzdem, um es weiterzugeben. Ihre App bekommt es nicht zu sehen, auch nicht als Namen auf der Packliste, und Browser am PC ebenso wenig. Ist der Hauptserver zurück, löscht das Gerät es.
+- **Ältere Apps** gleichen weiter ab, bekommen Material und Wiki aber erst über den Hauptserver. Ob der PC beides weitergibt, erkennt ein Gerät an Version 6 des Beitritts.
+
+Was die App am PC verbirgt, steht in `ep-app`, `viewer.rs`.
 
 ### Protokoll
 
@@ -256,7 +266,7 @@ Wer keine Desktop-App hat, öffnet auf einem Handy oder Rechner im selben Netz d
 - **Nur lesen.** Der PC nimmt von Browsern keine Änderungen an. Er hat dafür auch keine Adresse.
 - **Erst nach einer Entscheidung am PC.** Der Browser nennt einen Namen und zeigt einen vierstelligen Code. Am PC steht beides. Der Name ist selbst eingetippt, darum zählt der Vergleich des Codes.
 - **Nur, wenn die Person am PC in allen bereitgestellten Projekten „Projekte lesen“ darf.** Sonst liefert der PC keine Website aus. Sie sähe sonst im eigenen Browser, was sie nicht sehen darf.
-- **Nur die ausgewählten Projekte**, und davon nur, was die Seite zeigt: Name, Location, Dauer, Notiz, Aufgaben, Packliste und die geplanten Geräte mit Stromkreis und DMX-Adresse. Den Verlauf und alles andere behält der PC.
+- **Nur die ausgewählten Projekte**, und davon nur, was die Seite zeigt: Name, Location, Dauer, Notiz, Aufgaben, Packliste mit den Namen des Materials und die geplanten Geräte mit Stromkreis und DMX-Adresse. Den Verlauf und alles andere behält der PC.
 - **Kein Passwort.** Die Seite fragt nie danach und sagt, dass die Verbindung nicht verschlüsselt ist.
 - **Nichts wird gespeichert.** Bricht die Verbindung ab, verschwinden die Projekte, und die Seite sagt, warum. Kommt der PC zurück, geht es von selbst weiter.
 
