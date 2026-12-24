@@ -5,7 +5,7 @@ use ep_core::{Id, WallTime};
 use ep_json::ServerRequest;
 use ep_store::Store;
 use ep_sync::{
-    KeyRequest, PassRequest, PublicKey, SignedKeyList, SignedPass,
+    DeviceProof, KeyRequest, PassRequest, PublicKey, SignedKeyList, SignedPass,
     client::{device_key, envelope::opening_key, trusted_servers},
 };
 
@@ -51,6 +51,17 @@ pub async fn refresh(
             .await?;
     }
     Ok(())
+}
+
+/// Damit bekommt dieses Gerät beim Hauptserver, was es für Dateien am temporären Server
+/// braucht. `None`, bevor es einem Hauptserver vertraut.
+pub async fn device_proof(store: &Store, account: Id) -> Result<Option<DeviceProof>, AppError> {
+    let Some(server) = store.main_server().await? else {
+        return Ok(None);
+    };
+    let server = PublicKey::from_bytes(&server.public_key).ok_or(AppError::NoPlanner)?;
+    let device = device_key(store).await?;
+    Ok(Some(DeviceProof::new(&device, server, account)))
 }
 
 /// Trägt den eigenen Schlüssel für Direktnachrichten beim Hauptserver ein und speichert die

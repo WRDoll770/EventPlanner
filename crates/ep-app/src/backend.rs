@@ -39,7 +39,8 @@ use crate::{
     download,
     handed_files::{HandedFiles, Target},
     identity::Identity,
-    lan_stock::{self, DISK_RESERVE, LanStock},
+    lan_files::{LanFile, LanFiles, delete_lists_except},
+    lan_stock::{self, DISK_RESERVE, LanStock, StockFolder},
     local_files::LocalFiles,
     media::MediaFile,
     offline_files::{self, Copy, OfflineFiles},
@@ -114,6 +115,7 @@ struct Online {
     temp_server: TempServer,
     offline_files: OfflineFiles,
     lan_stock: LanStock,
+    lan_files: Arc<LanFiles>,
     handing: JoinHandle<()>,
     watching: JoinHandle<()>,
 }
@@ -356,6 +358,17 @@ impl Backend {
             }
             return tokio::fs::read(copy.path).await.map_err(AppError::Folder);
         }
+        if version.is_none()
+            && let Some((files, file)) = self.lan_file(file).await?
+        {
+            if file.content().size > LARGEST_COMPARED as u64 {
+                return Err(AppError::InvalidRequest);
+            }
+            let reading = files.open_whole(&file).await;
+            if let Some(reading) = self.unless_bridged(reading).await? {
+                return reading.read_all().await;
+            }
+        }
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
         let response = http.file(&address, &session, file, version, ContentPurpose::Show);
@@ -439,6 +452,47 @@ impl Backend {
         Ok(online.workspace.author)
     }
 
+    /// Die Datei am temporären Server, wenn sie gerade von dort kommen soll. Mit `None`
+    /// geht die Anfrage wie sonst an den Hauptserver.
+    pub(crate) async fn lan_file(
+        &self,
+        file: ObjectRef,
+    ) -> Result<Option<(Arc<LanFiles>, LanFile)>, AppError> {
+        let files = {
+            let current = self.0.current.read().await;
+            let Some(online) = &current.online else {
+                return Ok(None);
+            };
+            if offline_files::may_load(&online.sync.status().borrow()) {
+                return Ok(None);
+            }
+            Arc::clone(&online.lan_files)
+        };
+        let Some(found) = files.find(file).await else {
+            return Ok(None);
+        };
+        let found = self.unless_bridged(found).await?;
+        Ok(found.map(|found| (files, found)))
+    }
+
+    /// Klappt es am temporären Server nicht, kommen kleine Dateien vielleicht noch über
+    /// das Gerät einer anderen Person vom Hauptserver. Dann steht hier `None`.
+    pub(crate) async fn unless_bridged<T>(
+        &self,
+        result: Result<T, AppError>,
+    ) -> Result<Option<T>, AppError> {
+        let error = match result {
+            Ok(found) => return Ok(Some(found)),
+            Err(error) => error,
+        };
+        let current = self.0.current.read().await;
+        let is_bridged = current.online.as_ref().is_some_and(|online| {
+            let status = online.sync.status();
+            matches!(status.borrow().link, client::Link::Online)
+        });
+        if is_bridged { Ok(None) } else { Err(error) }
+    }
+
     /// Wartet, bis sich bei den behaltenen Dateien seit `seen` etwas geändert hat. Bei 0
     /// kommt die Antwort sofort.
     pub async fn offline_files(&self, seen: u64) -> Result<ep_json::OfflineFiles, AppError> {
@@ -481,6 +535,15 @@ impl Backend {
     ) -> Result<String, AppError> {
         if let Some(copy) = self.copy_here(file, version).await? {
             return download::save_copy(&copy.path, folder, name).await;
+        }
+        if version.is_none()
+            && let Some((files, file)) = self.lan_file(file).await?
+        {
+            file.check_download()?;
+            let reading = files.open_whole(&file).await;
+            if let Some(reading) = self.unless_bridged(reading).await? {
+                return download::save_reading(reading, folder, name).await;
+            }
         }
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
@@ -1031,6 +1094,8 @@ impl Shared {
         self.way.follow(bridge);
         let (small_files, bridge) = watch::channel(None);
         self.way.follow_for_files(bridge, sync.status());
+        let lan_files = LanFiles::load(&self.folder, store.clone(), author, sync.status());
+        let lan_files = Arc::new(lan_files);
         let shared = Arc::downgrade(self);
         let temp_server = TempServer::start(Setup {
             store: store.clone(),
@@ -1041,6 +1106,8 @@ impl Shared {
             detour,
             small_files,
             http: self.http.clone(),
+            lan_files: Arc::clone(&lan_files),
+            stock: StockFolder::of(&self.folder, author),
             times: self.times,
             website: self.website.clone(),
             shares: sharing.shares.at_temp_server(),
@@ -1065,6 +1132,7 @@ impl Shared {
             http: self.http.clone(),
             session: login.session.clone(),
             status: sync.status(),
+            lan_files: Arc::clone(&lan_files),
         };
         let offline_files = OfflineFiles::start(&self.folder, offline_files).await?;
         let lan_stock = LanStock::start(
@@ -1096,6 +1164,7 @@ impl Shared {
             sync.status(),
             self.http.clone(),
             login.session.clone(),
+            Arc::clone(&lan_files),
             lan_stock.check(),
         ));
         Ok(Online {
@@ -1105,6 +1174,7 @@ impl Shared {
             temp_server,
             offline_files,
             lan_stock,
+            lan_files,
             handing,
             watching,
         })
@@ -1183,6 +1253,7 @@ fn with_scheme(text: &str) -> String {
 async fn delete_files_except(folder: &Path, signed_in: Option<Id>) {
     offline_files::delete_copies_except(folder, signed_in).await;
     lan_stock::delete_stock_except(folder, signed_in).await;
+    delete_lists_except(folder, signed_in);
 }
 
 #[cfg(test)]

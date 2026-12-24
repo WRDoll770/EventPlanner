@@ -1,6 +1,6 @@
 # Temporärer Server
 
-> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Desktop-Apps teilen über ihn auch Dateien kurz (#192). Hat nur ein Gerät Internet, erreichen die anderen darüber den Hauptserver (#31). Ist es der festgelegte PC, geht alles über ihn, auch Dateien. Ist es ein anderes, gehen kurz geteilte Dateien darüber, wenn die Person dort zustimmt (#195). Fehlt der PC, hilft jede andere Desktop-App mit Internet beim Abgleich (#397). Browser erreichen den Hauptserver über den festgelegten PC, wenn das Gerät einmal dafür eingestellt ist (#399).
+> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Desktop-Apps teilen über ihn auch Dateien kurz (#192) und laden die Dateien der Projekte von ihm (#481). Hat nur ein Gerät Internet, erreichen die anderen darüber den Hauptserver (#31). Ist es der festgelegte PC, geht alles über ihn, auch Dateien. Ist es ein anderes, gehen kurz geteilte Dateien darüber, wenn die Person dort zustimmt (#195). Fehlt der PC, hilft jede andere Desktop-App mit Internet beim Abgleich (#397). Browser erreichen den Hauptserver über den festgelegten PC, wenn das Gerät einmal dafür eingestellt ist (#399).
 
 Ist kein Hauptserver erreichbar, auch nicht Server 2, übernimmt nach 30 Sekunden ein festgelegter PC im lokalen Netz (E2). Dann ist niemand da, der Konten und Rechte kennt. Deshalb verteilt der Hauptserver vorher Ausweise, mit denen sich Gerät und PC gegenseitig prüfen.
 
@@ -82,12 +82,12 @@ Das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn fe
 
 | Was | Warum |
 | --- | --- |
-| Dateien und Ordner | Der PC weiß nicht, wer sie sehen darf. |
+| Neue Dateien und Änderungen an Dateien und Ordnern | Noch nicht gebaut, siehe [Dateien im Projekt über den PC](#dateien-im-projekt-über-den-pc). Vorhandene lassen sich ansehen und herunterladen. |
 | Direktnachrichten mit Dateien oder an Personen, für die ein Gerät keinen Schlüssel kennt | Siehe [Direktnachrichten über den PC](#direktnachrichten-über-den-pc). |
 | GDTF-Ablage und Plugins | Sie bestehen aus Dateien. |
 | Entscheidungen zu Konflikten | Welche die erste war, weiß nur der Hauptserver. |
 
-Dateien sollen noch dazukommen, siehe E1 in [ARCHITEKTUR.md](ARCHITEKTUR.md#getroffene-entscheidungen).
+Auch das soll noch dazukommen, siehe E1 in [ARCHITEKTUR.md](ARCHITEKTUR.md#getroffene-entscheidungen).
 
 ### Chat der Projekte
 
@@ -386,7 +386,7 @@ Das steht in `ep-app`, `temp_server/neighbours.rs`, der Beitritt in `ep-discover
 
 ## Dateien im Projekt über den PC
 
-> **Zum Teil gebaut (#481).** Der festgelegte PC holt die Dateien schon vom Hauptserver und hält sie bereit. Die anderen Geräte laden sie noch nicht von ihm, siehe [Aufteilung](#aufteilung-beim-bauen). Bis dahin warten Dateien auf den Hauptserver.
+> **Zum Teil gebaut (#481).** Der festgelegte PC hält die Dateien bereit, und die anderen Desktop-Apps laden sie ohne Hauptserver von ihm. Neue Dateien und Änderungen warten noch auf den Hauptserver, siehe [Aufteilung](#aufteilung-beim-bauen).
 
 Der PC hält die Dateien der für ihn festgelegten Projekte schon vor einem Ausfall bereit. Fällt der Hauptserver aus, laden die anderen Desktop-Apps sie von ihm und geben neue an ihn weiter. Dabei gilt:
 
@@ -402,8 +402,6 @@ Der PC hält die Dateien der für ihn festgelegten Projekte schon vor einem Ausf
 4. Was nicht mehr auf der Liste steht, löscht er: gelöschte Dateien, frühere Fassungen und Projekte, die ein Admin abgewählt hat. Bereit liegt immer nur die geltende Fassung.
 
 Auch Dateien, die die Person am PC sehen darf, liegen dort so. Ihre App bekommt die Schlüssel dazu wie jedes andere Gerät. So gibt es nur einen Weg, und ein Entzug wirkt überall gleich.
-
-Mindestens 5 GB lässt der PC auf der Festplatte frei. Was nicht mehr passt, fehlt, und der Admin sieht es.
 
 ### Vorher: Jedes Gerät bekommt seine Dateiliste
 
@@ -423,9 +421,14 @@ Die App fragt zusammen mit dem Ausweis nach, mit `POST /api/lan-files/access`, u
 ### Ohne Hauptserver: Laden
 
 1. Name, Ordner und Größe kennt das Gerät schon aus dem Abgleich mit dem Hauptserver.
-2. Nach dem Beitritt zeigt es dem PC den ersten Teil seiner Listen. Der PC prüft Unterschrift, Ablauf, Schlüssel des Geräts und Projekt.
-3. Für Dateien öffnet es eine zweite Verbindung, damit große den Abgleich nicht aufhalten. Der PC liefert nur Inhalte, die in der gezeigten Liste stehen.
-4. Das Gerät entschlüsselt und prüft die Prüfsumme aus dem Verlauf. Stimmt sie nicht, verwirft es alles. Der PC kann also keine andere Datei unterschieben.
+2. Für Dateien öffnet es eine zweite Verbindung, damit große den Abgleich nicht aufhalten.
+3. Darauf fragt es nach einem Stück eines Inhalts. Kennt der PC die Liste des Geräts noch nicht, sagt er das, und das Gerät zeigt ihm den ersten Teil. Der PC prüft Unterschrift, Ablauf, Schlüssel des Geräts und Projekt. Zeigt ein Gerät später eine ältere Liste, gilt die neuere weiter.
+4. Der PC liefert nur Inhalte, die in der Liste stehen, und nur, was er vollständig hat. Einem Gerät, das er herausgeworfen hat, liefert er nichts.
+5. Das Gerät entschlüsselt jedes Stück. Bei einer ganzen Datei prüft es zuletzt die Prüfsumme aus dem Verlauf. Stimmt sie nicht, verwirft es alles. Der PC kann also keine andere Datei unterschieben. Beim Abspielen kommen nur einzelne Stücke an. Dort zeigt die Verschlüsselung, dass sie echt sind.
+
+**Beschädigtes auf dem PC** merkt er selbst nicht, denn ihm fehlt der Schlüssel. Das kann nach einem Stromausfall mitten im Laden vorkommen. Ein Gerät, das ein Stück nicht öffnen kann, meldet ihm den Inhalt, und der Admin sieht, dass eine Datei fehlt. Sobald der Hauptserver zurück ist, holt der PC sie neu. Bis dahin behält er die alte, denn das Gerät kann sich irren. Melden kann ein Gerät nur, was es auch laden darf.
+
+**Die Person am PC** öffnet Dateien mit ihrer eigenen Liste aus demselben verschlüsselten Ordner. Was sie nicht sehen darf, geht auch dort nicht auf. [Offline behaltene Dateien](ARCHITEKTUR.md#dateien-offline-behalten) holen die Apps ebenfalls vom PC, wenn eine neue Fassung fehlt.
 
 Ansehen, Abspielen und Herunterladen gehen damit wie sonst. Für das Vergleichen zweier Fassungen fehlen die früheren, das wartet auf den Hauptserver.
 
@@ -494,7 +497,7 @@ Dafür nehmen wir [`aead-stream`](https://crates.io/crates/aead-stream) 0.6.0 vo
 
 Server 2 bekommt den geheimen Zufallswert mit und stellt Listen auch aus, während er einspringt. Er steckt auch im Backup. Gibt es noch keinen, legt ihn nur Server 1 an.
 
-Was jemand sieht, entscheidet `lan_files.rs` in `ep-core`. Die Nachrichten stehen in `lan_files.rs`, die Verschlüsselung in `lan_cipher.rs` in `ep-sync`. Das Holen und Löschen auf dem PC steht in `lan_stock.rs` in `ep-app`.
+Was jemand sieht, entscheidet `lan_files.rs` in `ep-core`. Die Nachrichten stehen in `lan_files.rs`, die Verschlüsselung in `lan_cipher.rs` in `ep-sync`. Wie ein Gerät vom PC lädt und was der PC dabei prüft, steht in `lan_transfer.rs` in `ep-sync`. Das Holen und Löschen auf dem PC steht in `lan_stock.rs` in `ep-app`, die Listen und das Öffnen der Dateien auf jedem Gerät in `lan_files.rs`.
 
 ### Dateien und ältere Programme
 
@@ -505,7 +508,7 @@ Was jemand sieht, entscheidet `lan_files.rs` in `ep-core`. Die Nachrichten stehe
 
 1. **Hauptserver** (gebaut): Kennungen, Schlüssel, verschlüsselte Auslieferung und beide Listen
 2. **PC** (gebaut): holt und löscht Dateien, dazu Hinweis und Anzeige für den Admin
-3. **Laden vom PC**
+3. **Laden vom PC** (gebaut): ansehen, abspielen, herunterladen und offline behalten
 4. **Neues und Änderungen** über den PC
 
 Jeder Teil bringt seine Tests mit. Neben denen aus #481 gehören dazu:
@@ -515,7 +518,7 @@ Jeder Teil bringt seine Tests mit. Neben denen aus #481 gehören dazu:
 - Ohne „Dateien herunterladen“ gibt der PC eine neue Datei nur heraus, wenn der Event Planner sie anzeigt. Ein umbenanntes Archiv gibt er nicht heraus.
 - Fehlt ein Teil einer langen Liste oder stammt er aus einer anderen Ausstellung, gibt der PC nichts heraus.
 
-Nach dem dritten Teil sind Pläne vor Ort schon nutzbar.
+Seit dem dritten Teil sind Pläne vor Ort schon nutzbar.
 
 ## Mitlesen im Browser
 

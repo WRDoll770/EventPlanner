@@ -18,6 +18,7 @@ mod error;
 mod guest_shares;
 mod handed_files;
 mod identity;
+mod lan_files;
 mod lan_projects;
 mod lan_stock;
 mod lan_website;

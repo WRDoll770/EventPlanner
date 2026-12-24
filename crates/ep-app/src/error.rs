@@ -1,8 +1,12 @@
 use std::{error::Error, fmt, io};
 
 use ep_core::{Denied, JoinError, LARGEST_BRIDGED_FILE, Permission, TimestampsExhausted};
+use ep_discovery::JoinFailed;
 use ep_store::{FileStoreError, StoreError};
-use ep_sync::client::{BadAddress, ShareError, StartError};
+use ep_sync::{
+    client::{BadAddress, ShareError, StartError},
+    lan_transfer::LoadError,
+};
 
 use crate::receive::Problem;
 
@@ -56,6 +60,10 @@ pub enum AppError {
     RestartWhileSharing,
     /// Diese Entscheidung über ein Gerät am temporären Server geht gerade nicht.
     Join(JoinError),
+    /// Der temporäre Server gibt eine Datei nicht heraus.
+    Lan(LoadError),
+    /// Er ist für Dateien nicht zu erreichen.
+    TempServer(JoinFailed),
     Receive(Problem),
 }
 
@@ -119,6 +127,8 @@ impl fmt::Display for AppError {
             }
             Self::Share(error) => write!(f, "{error}."),
             Self::Join(error) => write!(f, "{error}."),
+            Self::Lan(error) => write!(f, "{error}."),
+            Self::TempServer(error) => write!(f, "{error}."),
             Self::Receive(problem) => problem.fmt(f),
             Self::Browser(error) => {
                 write!(f, "Die Anmeldung im Browser geht hier nicht: {error}")
@@ -154,6 +164,8 @@ impl Error for AppError {
             Self::Http(error) => Some(error),
             Self::Share(error) => Some(error),
             Self::Join(error) => Some(error),
+            Self::Lan(error) => Some(error),
+            Self::TempServer(error) => Some(error),
             Self::Receive(problem) => Some(problem),
             Self::InvalidRequest
             | Self::HandedOver
@@ -227,5 +239,11 @@ impl From<TimestampsExhausted> for AppError {
 impl From<JoinError> for AppError {
     fn from(error: JoinError) -> Self {
         Self::Join(error)
+    }
+}
+
+impl From<LoadError> for AppError {
+    fn from(error: LoadError) -> Self {
+        Self::Lan(error)
     }
 }

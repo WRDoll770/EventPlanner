@@ -35,12 +35,12 @@ async function storedProjects(open, names) {
 
 /**
  * Öffnet die Seite so wie im Fenster der App. `change` ändert, was die App meldet:
- * `link`, `is_admin`, `permissions`, `state`, `devices`, `addresses`, `browsers`, `bridge`, `carried`, `file_limit`, `chats`, `has_material_and_wiki` und `direct_messages`. `calls` sind die Aufrufe der Seite.
+ * `link`, `is_admin`, `permissions`, `state`, `devices`, `addresses`, `browsers`, `bridge`, `carried`, `file_limit`, `chats`, `has_material_and_wiki`, `direct_messages` und `files`. `calls` sind die Aufrufe der Seite.
  */
 async function openApp(anotherBrowser, { entries = [], ...start }) {
   const app = await anotherBrowser();
   await app.context.addInitScript(({ entries, start, KIM, PC }) => {
-    const now = { version: 1, link: "online", is_admin: false, permissions: ["read_projects"], state: "unused", devices: [], addresses: [], browsers: [], bridge: "unused", browser_way: null, carried: { shares: [], bytes: 0 }, file_limit: null, chats: [], has_material_and_wiki: false, direct_messages: [], ...start };
+    const now = { version: 1, link: "online", is_admin: false, permissions: ["read_projects"], state: "unused", devices: [], addresses: [], browsers: [], bridge: "unused", browser_way: null, carried: { shares: [], bytes: 0 }, file_limit: null, chats: [], has_material_and_wiki: false, direct_messages: [], files: [], ...start };
     const calls = [];
     const sizes = [];
     const server = { devices: [], chosen: null };
@@ -54,8 +54,8 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
     const commands = {
       overview: async ({ seen }) => {
         if (seen === now.version) await new Promise((go) => waiting.push(go));
-        const { version, link, is_admin, state, devices, addresses, browsers, bridge, browser_way, carried, permissions, file_limit, chats, has_material_and_wiki, direct_messages } = now;
-        const temp_server = { state, devices, website: { addresses, browsers }, bridge, browser_way, carried, file_limit, chats, has_material_and_wiki, direct_messages };
+        const { version, link, is_admin, state, devices, addresses, browsers, bridge, browser_way, carried, permissions, file_limit, chats, has_material_and_wiki, direct_messages, files } = now;
+        const temp_server = { state, devices, website: { addresses, browsers }, bridge, browser_way, carried, file_limit, chats, has_material_and_wiki, direct_messages, files };
         const signed_in = { server: "https://planer.example.com", servers: [], is_provisional: false, on_second: [], id: KIM, name: "Kim", is_admin, permissions, projects: {}, link, problem: null, temp_server };
         return { version, data: 0, place: { signed_in } };
       },
@@ -63,6 +63,7 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
       load_local: async () => ({ entries: [], decisions: [], device: PC, author: KIM, may_resolve: false, resolves_in: {}, names: {}, absent: {}, hidden_bookings: "[]", done: true }),
       // Beim Teilen tut sich hier nie etwas.
       shares: () => new Promise(() => {}),
+      received: () => new Promise(() => {}),
       request: async ({ request: { method, path, body } }) => {
         if (path === "api/files/upload") {
           sizes.push(JSON.parse(body).size);
@@ -108,6 +109,8 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
       // Nimmt jede Datei sofort ganz an.
       send_bytes: async () => ({ status: 200, body: JSON.stringify({ state: "complete" }) }),
       attachment: async () => new Uint8Array(window.picture).buffer,
+      file_content: async () => new Uint8Array(window.picture).buffer,
+      save_file: async ({ name }) => name,
       write: async () => ({ entries, decisions: [], device: PC, author: KIM, may_resolve: false, resolves_in: {}, names: {}, absent: {}, hidden_bookings: "[]", done: true }),
       ask_temp_server: async () => {
         change({ state: "waiting" });
@@ -725,4 +728,51 @@ scenario("Der Chat eines Projekts geht über den temporären Server, und die Tex
   await change(page, { state: "hosting", chats: [first.project], permissions: ["read_projects", "write_chat"] });
   await said("Wo ist die Leiter?").waitFor({ state: "detached" });
   await said("Hinter der Bühne.").waitFor();
+}, { viewport: { width: 360, height: 740 } });
+
+scenario("Dateien kommen ohne Hauptserver vom PC, und die Texte sagen das", async ({ open, anotherBrowser }) => {
+  const stored = await storedProjects(open, ["Sommerfest"]);
+  const [first] = stored.map((text) => JSON.parse(text));
+  const picture = [...photo.buffer];
+  // Der Plan ist bestätigt, das neue Foto kennt nur dieser Rechner.
+  const file = (number, name, confirmed) => [["file.name", name], ["file.content", `${`${number}`.repeat(64)} ${picture.length}`]]
+    .map(([field, text], place) => JSON.stringify({
+      ...first,
+      id: `${"0".repeat(29)}c${number}${place}`,
+      counter: first.counter + 100 + 10 * number + place,
+      object: `${"0".repeat(30)}d${number}`,
+      seen: [],
+      confirmed,
+      action: { set: { field, value: { text } } },
+    }));
+  const entries = [...stored, ...file(1, "Plan.png", true), ...file(2, "Neues Foto.png", false)];
+  const permissions = ["read_projects", "read_files", "view_all_files", "download_files"];
+  const page = await openApp(anotherBrowser, { entries, permissions, link: "offline", state: "connected" });
+  await page.evaluate((picture) => { window.picture = picture; }, picture);
+  await openProject(page, "Sommerfest");
+  await page.getByRole("navigation", { name: "Bereiche des Projekts" }).getByRole("link", { name: /^Dateien/ }).click();
+  await page.getByText("Du bist offline.").waitFor();
+  const view = (name) => button(page, `Ansehen: ${name}`);
+  assert.equal(await view("Plan.png").isDisabled(), true);
+
+  await change(page, { files: [first.project] });
+  await page.getByText("die Dateien kommen vom temporären Server").waitFor();
+  assert.equal(await view("Neues Foto.png").isDisabled(), true);
+  // Das kleine Bild lädt von selbst, denn der PC steht im selben Netz.
+  const row = page.getByRole("listitem").filter({ hasText: "Plan.png" });
+  await row.scrollIntoViewIfNeeded();
+  await row.locator(".thumbnail img").waitFor({ state: "attached" });
+  await view("Plan.png").click();
+  await page.getByRole("dialog").getByRole("img", { name: "Plan.png" }).waitFor();
+  await button(page.getByRole("dialog"), "Schließen").click();
+  await button(page, "Herunterladen: Plan.png").click();
+  await page.waitForFunction(() => window.calls.includes("save_file"));
+  await page.getByText("Was heißt das?").click();
+  await page.getByText("sie kommen von dem PC").waitFor();
+  await page.getByText("Neue Dateien, andere Projekte, GDTF-Ablage").waitFor();
+  await assertFitsPhone(page);
+
+  await change(page, { files: [] });
+  await page.getByText("Du bist offline.").waitFor();
+  assert.equal(await view("Plan.png").isDisabled(), true);
 }, { viewport: { width: 360, height: 740 } });

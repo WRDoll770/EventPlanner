@@ -139,7 +139,7 @@ fn files_within(files: &ProjectFiles, top: Id) -> Vec<&FileNode> {
 }
 
 /// Was die Zeile einer behaltenen Datei dazu sagt.
-fn file_text(file: &OfflineFile, is_online: bool) -> String {
+fn file_text(file: &OfflineFile, can_load: bool) -> String {
     let start = if file.has_copy {
         "Ältere Fassung offline verfügbar"
     } else {
@@ -152,7 +152,7 @@ fn file_text(file: &OfflineFile, is_online: bool) -> String {
             format!("{start}. Lädt {loaded} von {size}.")
         }
         OfflineState::Failed(reason) => format!("{start}. {reason}"),
-        OfflineState::Waiting if is_online => format!("{start}. Wartet."),
+        OfflineState::Waiting if can_load => format!("{start}. Wartet."),
         OfflineState::Waiting => {
             format!("{start}. Geht weiter, sobald die Verbindung zum Server steht.")
         }
@@ -193,11 +193,12 @@ pub fn OfflineText(node: FileNode, files: Memo<ProjectFiles>) -> impl IntoView {
     });
     let text = Memo::new(move |_| {
         if !is_folder {
-            let is_online = session.connection.get() == Connection::Online;
+            let can_load = session.connection.get() == Connection::Online
+                || session.loads_from_pc(object.project);
             return state
                 .offline
                 .file(object)
-                .map(|file| file_text(&file, is_online));
+                .map(|file| file_text(&file, can_load));
         }
         let files = files.read();
         let is_marked = |object| state.offline.is_marked(object);

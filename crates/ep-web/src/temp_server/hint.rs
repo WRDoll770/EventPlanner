@@ -93,6 +93,7 @@ fn Meaning() -> impl IntoView {
         Memo::new(move |_| session.temp_server.read().has_material_and_wiki);
     let has_direct_messages =
         Memo::new(move |_| !session.temp_server.read().direct_messages.is_empty());
+    let has_files = Memo::new(move |_| !session.temp_server.read().files.is_empty());
     let shared = move || {
         if has_material_and_wiki.get() {
             "Was du in den Projekten, im Material und im Wiki änderst und im Chat der Projekte \
@@ -114,8 +115,18 @@ fn Meaning() -> impl IntoView {
              ankommt. ",
         )
     };
+    let files = move || {
+        has_files.get().then_some(
+            "Dateien aus diesen Projekten kannst du ansehen und herunterladen, sie kommen von \
+             dem PC. ",
+        )
+    };
     let kept = move || {
-        if has_direct_messages.get() {
+        if has_files.get() {
+            "Neue Dateien, andere Projekte, GDTF-Ablage, Plugins und Entscheidungen zu Konflikten \
+             bleiben bis dahin auf diesem Rechner, auch Dateien und Sprachnachrichten im Chat \
+             und Direktnachrichten mit Dateien."
+        } else if has_direct_messages.get() {
             "Andere Projekte, Dateien, GDTF-Ablage, Plugins und Entscheidungen zu Konflikten \
              bleiben bis dahin auf diesem Rechner, auch Dateien und Sprachnachrichten im Chat \
              und Direktnachrichten mit Dateien."
@@ -136,7 +147,7 @@ fn Meaning() -> impl IntoView {
         <details class="warning">
             <summary>"Du arbeitest über den temporären Server. Was heißt das?"</summary>
             <p>
-                "Der Hauptserver ist gerade nicht erreichbar. " {shared} {direct}
+                "Der Hauptserver ist gerade nicht erreichbar. " {shared} {files} {direct}
                 "Endgültig bestätigt es erst der Hauptserver, sobald er zurück ist."
             </p>
             <p>{kept}</p>

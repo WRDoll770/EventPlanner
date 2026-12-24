@@ -19,6 +19,7 @@ use crate::{SignedPass, Unreadable, hex::IdText, message::to_json};
 /// - 6: Material und Wiki. Auch das übergehen ältere.
 /// - 7: verschlossene Direktnachrichten. Die Nachrichten dazu gehen nur an Gegenüber, die
 ///   sie kennen.
+/// - 8: Dateien der Projekte, siehe [`Purpose::Files`]
 pub const VERSIONS: &[u32] = &[
     1,
     2,
@@ -27,6 +28,7 @@ pub const VERSIONS: &[u32] = &[
     CHAT_VERSION,
     MATERIAL_AND_WIKI_VERSION,
     DIRECT_MESSAGES_VERSION,
+    FILES_VERSION,
 ];
 /// Ab dieser Version gibt der PC auch den Chat der Projekte weiter.
 pub const CHAT_VERSION: u32 = 5;
@@ -34,6 +36,8 @@ pub const CHAT_VERSION: u32 = 5;
 pub const MATERIAL_AND_WIKI_VERSION: u32 = 6;
 /// Ab dieser Version gibt der PC auch verschlossene Direktnachrichten weiter.
 pub const DIRECT_MESSAGES_VERSION: u32 = 7;
+/// Ab dieser Version gibt der PC auch die Dateien der Projekte heraus.
+pub const FILES_VERSION: u32 = 8;
 /// Ein älterer PC hielte eine Verbindung zum Teilen für einen Abgleich. Deshalb nennt
 /// das Gerät dafür nur diese Versionen.
 pub const SHARE_VERSIONS: &[u32] = &[
@@ -43,6 +47,7 @@ pub const SHARE_VERSIONS: &[u32] = &[
     CHAT_VERSION,
     MATERIAL_AND_WIKI_VERSION,
     DIRECT_MESSAGES_VERSION,
+    FILES_VERSION,
 ];
 
 /// So groß darf eine Nachricht höchstens sein. Der Ausweis nennt alle Projekte des
@@ -79,6 +84,9 @@ pub enum Purpose {
     Help,
     /// Danach folgt ein WebSocket mit den Nachrichten aus [`crate::temp_share`].
     TempShare,
+    /// Das Gerät lädt Dateien der Projekte, siehe `lan_transfer`. Erst ab
+    /// [`FILES_VERSION`].
+    Files,
     /// Das Gerät möchte über eine Brücke zu dem Hauptserver mit dieser Adresse.
     Reach(String),
     /// Ebenso, aber für Tempshares. Die Person an der Brücke hat zugestimmt, und der
@@ -202,6 +210,7 @@ mod tests {
         let server = "https://planer.example.com".to_owned();
         for (purpose, json) in [
             (Purpose::Help, r#""help""#),
+            (Purpose::Files, r#""files""#),
             (
                 Purpose::Reach(server.clone()),
                 r#"{"reach":"https://planer.example.com"}"#,

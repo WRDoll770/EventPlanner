@@ -2,6 +2,8 @@
 
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
+use axum::http::{HeaderMap, header::RANGE};
+use ep_app::media_piece;
 use ep_core::{FileNode, ObjectRef};
 
 use super::*;
@@ -12,7 +14,7 @@ const SECRET: &str = "Geheime Zeile";
 /// Gerät ist der PC.
 struct Hall {
     server: TestServer,
-    _data: TempDir,
+    data: TempDir,
     kim: App,
     alex: App,
     plan: ObjectRef,
@@ -20,6 +22,14 @@ struct Hall {
 
 fn text(length: usize) -> Vec<u8> {
     SECRET.bytes().cycle().take(length).collect()
+}
+
+/// Gleich lang wie [`text`], beginnt aber wie eine PDF-Datei. Sonst dürfte nur sehen, wer
+/// herunterladen darf.
+fn pdf() -> Vec<u8> {
+    let mut content = text(1_000);
+    content[..5].copy_from_slice(b"%PDF-");
+    content
 }
 
 impl Hall {
@@ -38,14 +48,14 @@ impl Hall {
         grant(&kim, &alex, &["read_projects"]).await;
 
         kim.name_project(GALA, "Gala").await;
-        let content = kim.upload(&text(1_000)).await.unwrap();
+        let content = kim.upload(&pdf()).await.unwrap();
         let plan = kim.enter_file(20, "Geheimer Plan.pdf", content).await;
         let content = kim.upload(&text(200_000)).await.unwrap();
         kim.enter_file(21, "Geheimer Film.mov", content).await;
         choose_pc(&kim, "Alex").await;
         Self {
             server,
-            _data: data,
+            data,
             kim,
             alex,
             plan,
@@ -214,4 +224,219 @@ async fn full_disk_is_reported_and_loading_goes_on_later() {
     let all = json!({ "files": 2, "missing_files": 0, "missing_size": 0, "is_disk_full": false });
     hall.until_shown(&all).await;
     assert_eq!(hall.alex.stock().len(), 2);
+}
+
+const ALL_FILES: [&str; 4] = [
+    "read_projects",
+    "read_files",
+    "view_all_files",
+    "download_files",
+];
+
+impl App {
+    /// Wartet auf eine Dateiliste mit so vielen Inhalten.
+    async fn until_list(&self, wanted: usize) {
+        let folder = format!("dateilisten-{}", self.account.unwrap());
+        let file = self.folder.path().join(folder).join(format!("{GALA}.json"));
+        let count = || {
+            let list: Json = serde_json::from_str(&fs::read_to_string(&file).ok()?).ok()?;
+            Some(list["keys"].as_array()?.len())
+        };
+        let waiting = async {
+            while count() != Some(wanted) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let result = tokio::time::timeout(PATIENCE, waiting).await;
+        assert!(result.is_ok(), "{:?} statt {wanted} Inhalte", count());
+    }
+
+    /// Projekte, deren Dateien laut Oberfläche gerade vom temporären Server kommen.
+    async fn shared_files(&self) -> Vec<String> {
+        let Place::SignedIn { temp_server, .. } = self.backend.overview(0).await.place else {
+            panic!("nicht angemeldet");
+        };
+        temp_server.files
+    }
+
+    async fn read(&self, file: ObjectRef) -> Result<Vec<u8>, AppError> {
+        self.backend.file_content(file, None).await
+    }
+
+    /// Fragt wie der Player nach einem Stück.
+    async fn play(&self, file: ObjectRef, range: &str) -> (u16, Vec<u8>) {
+        let ObjectRef { project, object } = file;
+        let address = format!("/api/files/content?project={project}&entry={object}");
+        let mut headers = HeaderMap::new();
+        headers.insert(RANGE, range.parse().unwrap());
+        let answer = media_piece(Some(&self.backend), &address, &headers).await;
+        (answer.status().as_u16(), answer.into_body())
+    }
+}
+
+/// Alex ist der PC und darf keine Dateien sehen. Kim und Zoe laden trotzdem alles von
+/// ihm, Max darf nur ansehen.
+#[tokio::test]
+async fn files_come_from_a_pc_that_cannot_read_them() {
+    let Hall {
+        server,
+        data,
+        kim,
+        alex,
+        plan,
+    } = Hall::new().await;
+    let song = [&b"ID3"[..], &text(200_000)].concat();
+    let content = kim.upload(&song).await.unwrap();
+    let track = kim.enter_file(22, "Geheimes Lied.mp3", content).await;
+    let content = kim.upload(b"Geheimes Archiv").await.unwrap();
+    let archive = kim.enter_file(23, "Geheimes Archiv.zip", content).await;
+    let mut guests = Vec::new();
+    for (name, rights) in [("Zoe", &ALL_FILES[..]), ("Max", &ALL_FILES[..3])] {
+        let body = json!({ "name": name, "password": PASSWORD });
+        kim.send("POST", "api/accounts", body).await;
+        let guest = App::new(&server.address, &alex.cable, TIMES).await;
+        let guest = guest.sign_in(name).await;
+        grant(&kim, &guest, rights).await;
+        guests.push(guest);
+    }
+    let max = guests.pop().unwrap().restart().await;
+    let zoe = guests.pop().unwrap().restart().await;
+    let (alex, kim) = (alex.restart().await, kim.restart().await);
+    alex.until_stock("alles", |stock| stock.len() == 4).await;
+    for app in [&kim, &zoe] {
+        app.until_list(4).await;
+    }
+    max.until_list(2).await;
+    for app in [&alex, &kim, &zoe, &max] {
+        app.until_online().await;
+        app.until_pass_names_a_pc().await;
+    }
+    for app in [&zoe, &max] {
+        let has_all = async |_: &Overview| {
+            let state = app.state().await.current;
+            [plan, track, archive].into_iter().all(|file| {
+                let node = FileNode::find(&state, file);
+                node.is_some_and(|node| !node.name.is_empty())
+            })
+        };
+        app.until("alle Dateien", has_all).await;
+    }
+    assert!(zoe.shared_files().await.is_empty());
+
+    let address = server.stop().await;
+    alex.until_status(TempServerState::Hosting).await;
+    for guest in [&kim, &zoe, &max] {
+        alex.accept(guest).await;
+        assert_eq!(guest.shared_files().await, [GALA.to_string()]);
+    }
+    for app in [&kim, &zoe, &max] {
+        assert_eq!(app.read(plan).await.unwrap(), pdf());
+        let (status, piece) = app.play(track, "bytes=65530-65545").await;
+        assert_eq!((status, &piece[..]), (206, &song[65_530..=65_545]));
+        assert_eq!(app.play(track, "bytes=200003-").await.0, 416);
+    }
+    let downloads = TempDir::new().unwrap();
+    let saving = zoe
+        .backend
+        .save_file(archive, None, downloads.path(), "Archiv.zip");
+    let saved = downloads.path().join(saving.await.unwrap());
+    assert_eq!(fs::read(saved).unwrap(), b"Geheimes Archiv");
+
+    // Ohne „Dateien herunterladen“ geht nur, was der Event Planner selbst zeigt.
+    let refused = max.read(archive).await;
+    assert!(matches!(refused, Err(AppError::Lan(_))), "{refused:?}");
+    let saving = max
+        .backend
+        .save_file(plan, None, downloads.path(), "Plan.pdf");
+    let refused = saving.await;
+    assert!(
+        matches!(refused, Err(AppError::MissingPermission(_))),
+        "{refused:?}"
+    );
+    assert!(alex.shared_files().await.is_empty());
+    alex.read(plan).await.unwrap_err();
+
+    // Was am PC beschädigt ist, kommt nicht als echte Datei an.
+    let good = alex.stock();
+    for name in good.keys() {
+        let file = alex.stock_folder().join(name);
+        let mut bytes = fs::read(&file).unwrap();
+        bytes[0] ^= 1;
+        fs::write(&file, bytes).unwrap();
+    }
+    zoe.read(plan).await.unwrap_err();
+    let saving = zoe
+        .backend
+        .save_file(archive, None, downloads.path(), "Kaputt.zip");
+    saving.await.unwrap_err();
+    assert_eq!(fs::read_dir(downloads.path()).unwrap().count(), 1);
+
+    // Wer rausfliegt, bekommt nichts mehr.
+    alex.backend.kick_all_devices().await.unwrap();
+    kim.read(plan).await.unwrap_err();
+
+    // Was Zoe beschädigt fand, holt der PC neu, sobald der Hauptserver wieder da ist.
+    let _server = TestServer::start(data.path(), Some(&address)).await;
+    let healed = |stock: &BTreeMap<String, Vec<u8>>| {
+        let good = good
+            .iter()
+            .filter(|(id, bytes)| stock.get(*id) == Some(*bytes));
+        good.count() == 2
+    };
+    alex.until_stock("Plan und Archiv neu", healed).await;
+
+    // Nach dem Abmelden bleibt keine Liste auf dem Gerät.
+    let lists = |app: &App| {
+        let folder = format!("dateilisten-{}", app.account.unwrap());
+        app.folder.path().join(folder)
+    };
+    assert!(lists(&zoe).exists());
+    zoe.send("DELETE", "api/session", Json::Null).await;
+    assert!(!lists(&zoe).exists());
+}
+
+/// Kim ist selbst der PC und öffnet ihre Dateien aus dem verschlüsselten Ordner. Alex
+/// behält den Plan und bekommt die Kopie auch ohne Hauptserver.
+#[tokio::test]
+async fn pc_opens_its_own_files_and_kept_copies_stay_current() {
+    let Hall {
+        server,
+        data: _data,
+        kim,
+        alex,
+        plan,
+    } = Hall::new().await;
+    choose_pc(&kim, "Kim").await;
+    grant(&kim, &alex, &ALL_FILES[1..]).await;
+    let kim = kim.restart().await;
+    kim.until_stock("beide", |stock| stock.len() == 2).await;
+    kim.until_list(2).await;
+    let alex = alex.restart().await;
+    alex.until_list(2).await;
+    alex.until_pass_names_a_pc().await;
+    let sees_plan = async |_: &Overview| {
+        FileNode::find(&alex.state().await.current, plan).is_some_and(|node| !node.name.is_empty())
+    };
+    alex.until("den Plan", sees_plan).await;
+    server.stop().await;
+    kim.until_status(TempServerState::Hosting).await;
+    assert_eq!(kim.shared_files().await, [GALA.to_string()]);
+    assert_eq!(kim.read(plan).await.unwrap(), pdf());
+
+    kim.accept(&alex).await;
+    alex.backend.keep_offline(plan, true).await.unwrap();
+    let waiting = async {
+        let mut seen = 0;
+        loop {
+            let overview = alex.backend.offline_files(seen).await.unwrap();
+            if overview.files.iter().any(|file| file.has_copy) {
+                return;
+            }
+            seen = overview.version;
+        }
+    };
+    tokio::time::timeout(PATIENCE, waiting).await.unwrap();
+    // Mit der Kopie geht es auch ganz ohne PC.
+    kim.backend.kick_all_devices().await.unwrap();
+    assert_eq!(alex.read(plan).await.unwrap(), pdf());
 }

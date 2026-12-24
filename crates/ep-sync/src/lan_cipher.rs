@@ -57,6 +57,12 @@ impl FileCipher {
         u32::try_from(number).map_or(self.pieces - 1, |number| number.min(self.pieces - 1))
     }
 
+    /// In welchem Stück diese Stelle der Datei liegt. Nach dem Ende ist es das letzte.
+    pub fn piece_of(&self, plain: u64) -> u32 {
+        let number = plain / PIECE;
+        u32::try_from(number).map_or(self.pieces - 1, |number| number.min(self.pieces - 1))
+    }
+
     /// Verschlüsselt das Stück an Ort und Stelle.
     pub fn seal(&self, number: u32, piece: &mut Vec<u8>) -> Result<(), BadPiece> {
         self.check(piece.len(), self.plain(number), number)?;

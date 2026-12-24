@@ -88,6 +88,11 @@ impl KnownFileList {
     pub const fn project(&self) -> Id {
         self.project.0
     }
+
+    /// Millisekunden seit 1970 nach der Uhr des Hauptservers.
+    pub const fn issued_at(&self) -> u64 {
+        self.issued_at
+    }
 }
 
 /// Was der Hauptserver zu einem Projekt antwortet. Fehlt eins, bekommt die Person daraus

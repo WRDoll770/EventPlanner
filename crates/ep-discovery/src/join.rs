@@ -5,7 +5,7 @@ use std::{error::Error, fmt, io, net::SocketAddr, time::Duration};
 use ep_core::{DevicePass, PassRejected, WallTime};
 use ep_sync::{
     DeviceCard, PassError, PublicKey, SecretKey, SignedPass, frame,
-    join::{Answer, Hello, MAX_MESSAGE, Purpose, SHARE_VERSIONS, VERSIONS},
+    join::{Answer, FILES_VERSION, Hello, MAX_MESSAGE, Purpose, SHARE_VERSIONS, VERSIONS},
 };
 use tokio::{net::TcpStream, time::timeout};
 use tokio_rustls::client::TlsStream;
@@ -89,6 +89,27 @@ pub async fn join_to_share(
         pass,
         ask: false,
         purpose: Purpose::TempShare,
+    };
+    let entered = enter(address, device, pass, main_servers, now, greeting, || {}).await;
+    entered.map(|joined| joined.stream)
+}
+
+/// Öffnet eine weitere Verbindung, über die das Gerät Dateien der Projekte lädt, siehe
+/// [`ep_sync::lan_transfer`].
+///
+/// Wie [`join_to_share`] geht das nur, solange das Gerät am PC angenommen ist.
+pub async fn join_for_files(
+    address: SocketAddr,
+    device: &SecretKey,
+    pass: &SignedPass,
+    main_servers: &[PublicKey],
+    now: WallTime,
+) -> Result<PcStream, JoinFailed> {
+    let greeting = |pass| Hello {
+        versions: vec![FILES_VERSION],
+        pass,
+        ask: false,
+        purpose: Purpose::Files,
     };
     let entered = enter(address, device, pass, main_servers, now, greeting, || {}).await;
     entered.map(|joined| joined.stream)

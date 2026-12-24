@@ -95,6 +95,10 @@ pub fn obstacle(connection: Connection, is_provisional: bool) -> Option<&'static
     }
 }
 
+/// Was gilt, solange Dateien vom temporären Server kommen.
+const FROM_PC: &str = "Der Hauptserver ist gerade nicht erreichbar. Ansehen und Herunterladen \
+                       gehen trotzdem, die Dateien kommen vom temporären Server.";
+
 /// Lassen sich gerade Dateien hinzufügen? Ohne Verbindung warten sie auf dem Gerät. Ganz
 /// ohne Server geht es nur in der Desktop-App, denn ein Browser kann sie nicht verlässlich
 /// behalten.
@@ -205,6 +209,8 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                     {move || {
                         if keeps_files {
                             Some("Deine Dateien liegen nur auf diesem Rechner.".to_owned())
+                        } else if session.loads_from_pc(project) {
+                            Some(FROM_PC.to_owned())
                         } else {
                             transfer_hint(session, obstacle)
                         }
@@ -355,13 +361,23 @@ pub fn is_at_server(node: &FileNode) -> Memo<bool> {
     is_content_at_server(node.object, FileField::Content.of_file(), size)
 }
 
-/// Lässt sich die Datei gerade öffnen, vom Server oder aus einer Kopie auf diesem
-/// Rechner?
+/// Lässt sich die Datei gerade öffnen, vom Server, vom temporären Server oder aus einer
+/// Kopie auf diesem Rechner?
 pub fn can_be_opened(node: &FileNode) -> Memo<bool> {
     let is_at_server = is_at_server(node);
+    let is_at_pc = is_at_pc(node.object);
     let copy = copy_in_use(node.object);
     let session = use_session();
-    Memo::new(move |_| session.keeps_files() || is_at_server.get() || copy.read().is_some())
+    Memo::new(move |_| {
+        session.keeps_files() || is_at_server.get() || is_at_pc.get() || copy.read().is_some()
+    })
+}
+
+/// Kommt die geltende Fassung gerade vom temporären Server?
+pub fn is_at_pc(file: ObjectRef) -> Memo<bool> {
+    let session = use_session();
+    let is_waiting = is_field_waiting(file, FileField::Content.of_file());
+    Memo::new(move |_| session.loads_from_pc(file.project) && !is_waiting.get())
 }
 
 /// Ebenso für eine Datei dieser Größe, deren Prüfsumme in diesem Feld steht.

@@ -35,6 +35,10 @@ const SILENCE: Duration = Duration::from_secs(60);
 /// Mehr nimmt die App nicht an. Listen von Personen sind viel
 /// kleiner, und größere Bilder zeigt der Chat nicht von selbst.
 const LARGEST_ANSWER: usize = 16 * 1024 * 1024;
+/// Listen für den temporären Server nennen jede Datei einzeln. Das reicht für über eine
+/// halbe Million.
+const LARGEST_LISTS: usize = 256 * 1024 * 1024;
+const LISTS: &str = "/api/lan-files/";
 /// Hier nimmt der Server Dateien an.
 const UPLOAD: &str = "/api/files/upload";
 /// So nennt der Server das Cookie der Sitzung.
@@ -159,6 +163,10 @@ impl Http {
             "DELETE" => Method::DELETE,
             _ => return Err(AppError::InvalidRequest),
         };
+        let limit = match url.path().starts_with(LISTS) {
+            true => LARGEST_LISTS,
+            false => LARGEST_ANSWER,
+        };
         let client = if url.path() == UPLOAD {
             let (client, is_limited) = self.client_for_files(&url);
             if is_limited {
@@ -172,7 +180,7 @@ impl Http {
         if let Some(body) = request.body {
             sending = sending.header(CONTENT_TYPE, "application/json").body(body);
         }
-        read(sending).await
+        read(sending, limit).await
     }
 
     /// Schickt einen Teil einer Datei.
@@ -193,7 +201,7 @@ impl Http {
             .header(CONTENT_TYPE, "application/octet-stream")
             .timeout(TRANSFER_TIMEOUT)
             .body(bytes);
-        Ok(read(sending).await?.answer)
+        Ok(read(sending, LARGEST_ANSWER).await?.answer)
     }
 
     /// Fragt, wo es beim Hochladen dieses Inhalts weitergeht.
@@ -720,7 +728,7 @@ fn with_session(
 }
 
 /// Sendet und liest die ganze Antwort.
-async fn read(request: RequestBuilder) -> Result<Reply, AppError> {
+async fn read(request: RequestBuilder, limit: usize) -> Result<Reply, AppError> {
     let response = request.send().await.map_err(AppError::Http)?;
     let status = response.status().as_u16();
     let session = session_cookie(response.headers());
@@ -728,7 +736,7 @@ async fn read(request: RequestBuilder) -> Result<Reply, AppError> {
         .headers()
         .get(CONTENT_TYPE)
         .is_some_and(|kind| kind.as_bytes().starts_with(b"application/json"));
-    let content = read_content(response, LARGEST_ANSWER).await?;
+    let content = read_content(response, limit).await?;
     let body = if is_json {
         Some(String::from_utf8(content).map_err(|_| AppError::NoPlanner)?)
     } else {

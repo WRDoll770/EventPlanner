@@ -23,6 +23,8 @@ pub mod lan;
 #[cfg(feature = "client")]
 pub mod lan_cipher;
 mod lan_files;
+#[cfg(feature = "client")]
+pub mod lan_transfer;
 mod message;
 mod message_keys;
 #[cfg(feature = "peer")]
