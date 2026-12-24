@@ -320,7 +320,7 @@ Nicht jedes Projekt nutzt beide Planer. Fehlende Leistung und fehlende Stromkrei
 
 ## Getroffene Entscheidungen
 
-- **E1 (21.12.2026, genauer gefasst am 24.12.2026):** Am temporären Server können die Apps alles, nur Entscheidungen zu Konflikten bleiben beim Hauptserver. Gebaut sind bisher die Projektdaten, der Projekt-Chat ohne Dateien, Material, Wiki und Direktnachrichten ohne Dateien, verschlüsselt, damit der PC sie nicht lesen kann. Dateien im Projekt laden die Apps schon vom PC. Es folgen neue Dateien (#481) und Dateien im Projekt-Chat (#482). Der Browser arbeitet dort nur bei bestehender Verbindung und speichert nichts offline.
+- **E1 (21.12.2026, genauer gefasst am 24.12.2026):** Am temporären Server können die Apps alles, nur Entscheidungen zu Konflikten bleiben beim Hauptserver. Gebaut sind bisher die Projektdaten, Dateien im Projekt, der Projekt-Chat ohne Dateien, Material, Wiki und Direktnachrichten ohne Dateien, verschlüsselt, damit der PC sie nicht lesen kann. Es folgen Dateien im Projekt-Chat (#482). Der Browser arbeitet dort nur bei bestehender Verbindung und speichert nichts offline.
 - **E2 (21.12.2026):** Der festgelegte PC übernimmt nach 30 Sekunden ohne Hauptserver von selbst.
 - **E3 (21.12.2026):** Ein Gerät bleibt ohne Hauptserver 14 Tage angemeldet.
 - **E4 (21.12.2026):** Widersprechen sich zwei Admins, werden alle Berechtigten gefragt. Die erste Entscheidung, die den Hauptserver erreicht, gilt.
