@@ -434,6 +434,8 @@ scenario("ohne 3D im Browser bleibt der Plan von oben nutzbar", async ({ open, c
   await page.getByText("Dieser Browser kann den Plan gerade nicht in 3D zeigen.").waitFor();
   assert.equal(await page.getByLabel("Von oben").isChecked(), true);
   const before = await nodePosition(page, "Links");
+  // Sonst liegt der Node vielleicht unter der festen Leiste am oberen Rand.
+  await mark(page, "Node Links").evaluate((node) => node.scrollIntoView({ block: "center" }));
   await drag(page, "Node Links", [60, 0]);
   await changed(() => nodePosition(page, "Links"), before);
 });

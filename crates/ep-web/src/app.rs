@@ -107,8 +107,6 @@ pub fn App() -> impl IntoView {
                 <BridgeHint />
                 <RefusedHint />
                 <DeletedMeanwhileHint />
-                <ProtectionHint />
-                <BackupHint />
                 {move || match shown.get() {
                     Shown::Loading => view! { <p class="empty">"Wird geladen …"</p> }.into_any(),
                     Shown::Failure(text) => view! { <Failure text /> }.into_any(),
@@ -167,6 +165,12 @@ pub fn App() -> impl IntoView {
                         Route::Unknown => view! { <UnknownPage /> }.into_any(),
                     },
                 }}
+                // Sie hängen von Antworten ab, die erst nach dem Laden kommen. Über der Seite
+                // schöben sie weg, worauf die Person gerade klickt.
+                <div class="late-hints" role="status">
+                    <ProtectionHint />
+                    <BackupHint />
+                </div>
             </main>
         </div>
         {move || state.dialog.get().map(|dialog| match dialog {
