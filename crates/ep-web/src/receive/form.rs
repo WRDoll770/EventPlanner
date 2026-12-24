@@ -162,28 +162,28 @@ pub fn ReceiveForm() -> impl IntoView {
                     />
                 </Field>
             </Show>
-            <div class="pair">
-                // Kein `Field`: Der Knopf hieße sonst für Screenreader nur „Ordner“.
-                <div class="field">
-                    <b>"Ordner"</b>
-                    <p class="receive-folder">{move || receiving.folder()}</p>
+            // Kein `Field`: Der Knopf hieße sonst für Screenreader nur „Ordner“.
+            <div class="field">
+                <b>"Ordner"</b>
+                <div class="receive-folder">
+                    <p>{move || receiving.folder()}</p>
                     <button type="button" class="button" on:click=on_folder disabled=is_waiting>
                         "Anderen Ordner wählen"
                     </button>
-                    <p class="problem" role="alert">{folder_error}</p>
                 </div>
-                <Field id=KEEP label="Wie lange behalten?" error=no_error>
-                    <select id=KEEP on:change=on_keep disabled=is_waiting>
-                        <option>{FOREVER}</option>
-                        {options}
-                    </select>
-                    <Show when=move || keep.get().is_some()>
-                        <p class="soft">
-                            "Danach löscht die App ihre Kopie. Was du selbst woandershin kopierst, bleibt."
-                        </p>
-                    </Show>
-                </Field>
+                <p class="problem" role="alert">{folder_error}</p>
             </div>
+            <Field id=KEEP label="Wie lange behalten?" error=no_error>
+                <select id=KEEP on:change=on_keep disabled=is_waiting>
+                    <option>{FOREVER}</option>
+                    {options}
+                </select>
+                <Show when=move || keep.get().is_some()>
+                    <p class="soft">
+                        "Danach löscht die App ihre Kopie. Was du selbst woandershin kopierst, bleibt."
+                    </p>
+                </Show>
+            </Field>
             {move || {
                 if asks_for_consent.get() {
                     view! {
