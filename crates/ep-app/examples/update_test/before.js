@@ -5,7 +5,8 @@ const create = async (name) => {
   fill("Von", "2027-01-14");
   fill("Bis", "2027-01-18");
   await click("Anlegen");
-  await shows(name);
+  // Der Name allein genügt nicht: „Nur auf diesem Rechner“ steht auch in der Seitenleiste.
+  await until(name, () => document.querySelector("h1")?.textContent === name);
 };
 
 // Dieses Projekt kennt der Server nie.

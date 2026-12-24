@@ -16,7 +16,7 @@ use crate::{
     join_page::JoinAsSecond,
     route::Route,
     session::{self, Account, Connection, Session, use_session},
-    state::app_state,
+    state::{AppState, app_state},
     theme::ThemeChoice,
 };
 
@@ -65,6 +65,10 @@ pub fn Access() -> impl IntoView {
     if step.get_untracked() == Step::Checking {
         check();
     }
+    // Den Zustand der App gibt es, solange die Seite offen ist. In der Desktop-App lässt
+    // sie sich verlassen, während noch etwas speichert oder lädt. Griffe das danach auf
+    // einen abgebauten Zustand zu, bräche die ganze Oberfläche ab.
+    let lasting = Owner::current().expect("jede Komponente hat einen Besitzer");
     provide_context(ChooseServer(Callback::new(move |()| {
         step.set(Step::Choose)
     })));
@@ -124,7 +128,12 @@ pub fn Access() -> impl IntoView {
         }
         Step::Open(account) => {
             typed.set(String::new());
-            provide_context(Session::start(account));
+            let (session, state) = lasting.with(|| {
+                let session = Session::start(account);
+                (session, AppState::start(session))
+            });
+            provide_context(session);
+            provide_context(state);
             view! { <App /> }.into_any()
         }
     }
@@ -213,7 +222,11 @@ fn Choose(step: RwSignal<Step>) -> impl IntoView {
             let result = desktop_app::connect(address.as_deref()).await;
             sending.set(false);
             match result {
-                Ok(()) => step.set(next_step().await),
+                Ok(()) => {
+                    // Was bisher offen war, gibt es dort nicht.
+                    go_to(Route::Projects);
+                    step.set(next_step().await);
+                }
                 Err(error) => {
                     problem.set(Some(error.to_string()));
                     focus(ADDRESS);
