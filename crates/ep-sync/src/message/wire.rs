@@ -3,9 +3,9 @@
 use std::collections::BTreeSet;
 
 use ep_core::{
-    Accepted, Action, ChangeContent, Choice, Confirmation, Decision, Entry, Field, Id, MainServer,
-    ObjectRef, Permission, Place, Refusal, Scope, ServerList, SignedServerList, Term, Timestamp,
-    Value, WallTime,
+    Accepted, Action, ChangeContent, Choice, Confirmation, Day, Decision, Entry, Field,
+    HiddenBooking, Id, MainServer, ObjectRef, Period, Permission, Place, Refusal,
+    ReversedPeriodError, Scope, ServerList, SignedServerList, Term, Timestamp, Value, WallTime,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
@@ -35,6 +35,8 @@ pub enum ClientMessage {
         withheld: Option<Vec<u64>>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         understands_lists: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        understands_hidden_bookings: bool,
     },
     Push {
         entries: Vec<SignedEntry>,
@@ -82,9 +84,70 @@ pub enum ServerMessage {
     Refused {
         refusals: Vec<RefusalReceipt>,
     },
+    HiddenBookings {
+        bookings: Vec<BookingText>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        has_more: bool,
+    },
     Fault {
         reason: Fault,
     },
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct BookingText {
+    material: IdText,
+    /// Erster und letzter Tag, in Tagen seit dem 1.1.1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    period: Option<PeriodText>,
+    quantity: u32,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(try_from = "(i32, i32)", into = "(i32, i32)")]
+struct PeriodText(Period);
+
+impl TryFrom<(i32, i32)> for PeriodText {
+    type Error = ReversedPeriodError;
+
+    fn try_from((first, last): (i32, i32)) -> Result<Self, Self::Error> {
+        let day = Day::from_days_since_1970;
+        Period::new(day(first), day(last)).map(Self)
+    }
+}
+
+impl From<PeriodText> for (i32, i32) {
+    fn from(PeriodText(period): PeriodText) -> Self {
+        let (first, last) = (period.first(), period.last());
+        (first.days_since_1970(), last.days_since_1970())
+    }
+}
+
+impl From<&HiddenBooking> for BookingText {
+    fn from(booking: &HiddenBooking) -> Self {
+        // Kommt eine Angabe dazu, darf sie nicht unbemerkt bei Leuten ankommen, die
+        // das Projekt nicht sehen dürfen.
+        let HiddenBooking {
+            material,
+            period,
+            quantity,
+        } = *booking;
+        Self {
+            material: IdText(material),
+            period: period.map(PeriodText),
+            quantity,
+        }
+    }
+}
+
+impl From<BookingText> for HiddenBooking {
+    fn from(text: BookingText) -> Self {
+        Self {
+            material: text.material.0,
+            period: text.period.map(|period| period.0),
+            quantity: text.quantity,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -657,6 +720,7 @@ impl From<&super::ClientMessage> for ClientMessage {
                 data_state: proof.data_state.map(IdText),
                 withheld: proof.withheld.clone(),
                 understands_lists: proof.understands_lists,
+                understands_hidden_bookings: proof.understands_hidden_bookings,
             },
             super::ClientMessage::Push(entries) => Self::Push {
                 entries: entries.iter().map(Into::into).collect(),
@@ -689,12 +753,14 @@ impl From<ClientMessage> for super::ClientMessage {
                 data_state,
                 withheld,
                 understands_lists,
+                understands_hidden_bookings,
             } => Self::Proof(super::Proof {
                 signature: signature.into(),
                 last: last.map(Into::into),
                 data_state: data_state.map(|id| id.0),
                 withheld,
                 understands_lists,
+                understands_hidden_bookings,
             }),
             ClientMessage::Push { entries } => {
                 Self::Push(entries.into_iter().map(Into::into).collect())
@@ -741,6 +807,10 @@ impl From<&super::ServerMessage> for ServerMessage {
             },
             super::ServerMessage::Refused(refusals) => Self::Refused {
                 refusals: refusals.iter().map(Into::into).collect(),
+            },
+            super::ServerMessage::HiddenBookings { bookings, has_more } => Self::HiddenBookings {
+                bookings: bookings.iter().map(Into::into).collect(),
+                has_more: *has_more,
             },
             super::ServerMessage::Fault(fault) => Self::Fault { reason: *fault },
         }
@@ -789,6 +859,10 @@ impl From<ServerMessage> for super::ServerMessage {
             ServerMessage::Refused { refusals } => {
                 Self::Refused(refusals.into_iter().map(Into::into).collect())
             }
+            ServerMessage::HiddenBookings { bookings, has_more } => Self::HiddenBookings {
+                bookings: bookings.into_iter().map(Into::into).collect(),
+                has_more,
+            },
             ServerMessage::Fault { reason } => Self::Fault(reason),
         }
     }

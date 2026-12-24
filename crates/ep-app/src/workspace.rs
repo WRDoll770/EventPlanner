@@ -5,13 +5,15 @@ use std::{
 };
 
 use ep_core::{
-    Action, Change, ChangeContent, Decision, Entry, Id, ObjectRef, Project, WallTime, hand_over,
+    Action, Change, ChangeContent, Decision, Entry, HiddenBooking, Id, ObjectRef, Project,
+    WallTime, hand_over,
 };
 use ep_json::{
     Absence, Account, Answer, DecideRequest, DecisionEntry, Entry as StoredEntry, Snapshot,
     SyncState, WriteRequest, encode, encode_decision,
 };
 use ep_store::Store;
+use ep_sync::hidden_bookings_to_json;
 
 use crate::{AppError, identity::new_id};
 
@@ -51,6 +53,7 @@ impl From<AppError> for NotWritten {
 struct Contents {
     changes: Vec<StoredEntry>,
     decisions: Vec<DecisionEntry>,
+    hidden_bookings: Vec<HiddenBooking>,
 }
 
 impl Workspace {
@@ -236,6 +239,7 @@ impl Workspace {
             resolves_in: person.resolves_in.clone(),
             names: person.names.clone(),
             absent: person.absent.clone(),
+            hidden_bookings: hidden_bookings_to_json(&contents.hidden_bookings),
         })
     }
 
@@ -305,7 +309,11 @@ impl Contents {
                 receipt: None,
             })
             .collect();
-        Self { changes, decisions }
+        Self {
+            changes,
+            decisions,
+            hidden_bookings: state.hidden_bookings.clone(),
+        }
     }
 
     fn snapshot(self, author: Id, person: &Person) -> Snapshot {
@@ -319,7 +327,9 @@ impl Contents {
                 .collect(),
             ..Account::default()
         };
-        Snapshot::new(account, self.changes, self.decisions)
+        let mut snapshot = Snapshot::new(account, self.changes, self.decisions);
+        snapshot.hidden_bookings = self.hidden_bookings;
+        snapshot
     }
 }
 

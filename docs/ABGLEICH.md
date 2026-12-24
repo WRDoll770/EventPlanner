@@ -40,6 +40,7 @@ Ein Eintrag ist eine Änderung oder eine Entscheidung zu einem Konflikt. Alles l
    - das Gerät `push` mit seinem Postausgang, in Gruppen und in der Reihenfolge, in der die Einträge entstanden sind
    - der Server `confirmed` mit allem, was nach der letzten bekannten Bestätigung kam, auch von anderen Geräten, und jedes Neue sofort
    - der Server `withheld` statt `confirmed` für alles, was die Person nicht sehen darf, siehe [Dateien](#dateien-nur-für-leute-mit-zugriff)
+   - der Server `hidden_bookings` mit dem Material aus Projekten, die die Person nicht lesen darf, siehe [unten](#material-aus-verborgenen-projekten)
    - der Server `refused` für Abgelehntes und `fault`, wenn er die Verbindung mit einem Grund beendet
 
 Der Server nummeriert alles Bestätigte ohne Lücke. Die Bestätigung eines eigenen Eintrags ist seine Stelle in dieser Reihe. Fehlt eine Nummer, trennt das Gerät und fragt neu.
@@ -65,6 +66,15 @@ Ein älteres Gerät nennt in `proof` keine Platzhalter. Muss der Server ihm etwa
 ## Bereiche nur für Leute mit Leserecht
 
 Genauso ist es mit Projekten, Material, Wiki, Projekt-Chat, Direktnachrichten, GDTF-Ablage und Plugins. Für ein Projekt, seine Dateien und seinen Chat gelten die Rechte in diesem Projekt. Fehlt der Person das Recht, einen Bereich zu lesen, bekommt ihr Gerät für alles darin nur Platzhalter, auch für die eigenen Einträge. Das Gerät löscht den eigenen Eintrag, sobald der Server ihn bestätigt hat. Schaltet ein Admin oder ein Owner des Projekts das Recht ein, kommt alles nach. Wird es ausgeschaltet, verschwindet alles von den Geräten.
+
+## Material aus verborgenen Projekten
+
+Wer „Material lesen“ hat, muss auch mitzählen können, was Projekte ohne Leserecht brauchen. Dafür schickt der Server `hidden_bookings`: eine Liste aus Material, Menge und Zeitraum, je Projekt und Material ein Eintrag, sortiert nach dem Inhalt. Aus welchem Projekt etwas kommt, steht nicht darin. Hat das Projekt keine Dauer, fehlt der Zeitraum.
+
+- Die Liste ist immer vollständig und ersetzt die vorige. Passt sie nicht in eine Nachricht, steht in allen außer der letzten `has_more`. Das Gerät speichert erst mit der letzten.
+- Sie kommt nach jedem Verbinden und immer dann, wenn sich etwas daran ändert, auch durch ein Recht. Fehlt „Material lesen“, ist sie leer.
+- Verschwindet ein Projekt für die Person, kommt die Liste vor den Platzhaltern. Kommt es dazu, kommt sie nach den Bestätigungen. Für einen Moment zählt Material dann höchstens doppelt, aber nie gar nicht.
+- Sie ist nicht einzeln unterschrieben, denn sie gilt nur für diese Verbindung und dieses Gerät und wird nie weitergegeben.
 
 ## Direktnachrichten
 
@@ -139,7 +149,7 @@ Bestätigte Änderungen löscht ein Gerät nur, wenn die Person eine Datei nicht
 
 Beide Seiten nennen alle Versionen, die sie sprechen, und nehmen die neueste gemeinsame. Jede neue Version muss auch die vorherige weiter unterstützen, damit Apps und Server nicht gleichzeitig aktualisiert werden müssen. Bisher gibt es nur Version 1.
 
-Unbekannte zusätzliche Angaben in einer Nachricht werden übergangen. Eine neue Art von Nachricht geht deshalb auch ohne neue Version, solange nur die sie bekommen, die sie mit so einer Angabe ankündigen: `return` geht nur an Server, die in `ready` einen Datenstand nennen, `ask_refused` nur an solche, die dort `remembers_refusals` nennen, `withheld` und die Ablehnungen wegen fehlenden Zugriffs oder Inhalts nur an Geräte, die in `proof` ihre Platzhalter nennen. Jede andere Änderung an den Nachrichten oder den unterschriebenen Bytes braucht eine neue Version. Ein Test hält die Form von Version 1 fest.
+Unbekannte zusätzliche Angaben in einer Nachricht werden übergangen. Eine neue Art von Nachricht geht deshalb auch ohne neue Version, solange nur die sie bekommen, die sie mit so einer Angabe ankündigen: `return` geht nur an Server, die in `ready` einen Datenstand nennen, `ask_refused` nur an solche, die dort `remembers_refusals` nennen, `withheld` und die Ablehnungen wegen fehlenden Zugriffs oder Inhalts nur an Geräte, die in `proof` ihre Platzhalter nennen, und `hidden_bookings` nur an Geräte, die dort `understands_hidden_bookings` nennen. Ältere Apps zählen Material aus verborgenen Projekten deshalb weiter nicht mit. Jede andere Änderung an den Nachrichten oder den unterschriebenen Bytes braucht eine neue Version. Ein Test hält die Form von Version 1 fest.
 
 ## Verbindung
 

@@ -3,9 +3,9 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use ep_core::{
-    Accepted, Action, Change, ChangeContent, Choice, Confirmation, Decision, Entry, Field, Id,
-    Known, NotAccepted, ObjectRef, Permission, Place, Refusal, Scope, Signature, Term, Timestamp,
-    Value, WallTime,
+    Accepted, Action, Change, ChangeContent, Choice, Confirmation, Day, Decision, Entry, Field,
+    HiddenBooking, Id, Known, NotAccepted, ObjectRef, Period, Permission, Place, Refusal, Scope,
+    Signature, Term, Timestamp, Value, WallTime,
 };
 use ep_store::{Delivery, MainServer, Store, StoreError};
 use tempfile::TempDir;
@@ -542,4 +542,34 @@ async fn writers_get_their_turn_in_order() {
     for (expected, writer) in (1..).zip(writers) {
         assert_eq!(writer.await.unwrap(), expected);
     }
+}
+
+#[tokio::test]
+async fn hidden_bookings_are_replaced_as_a_whole() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory, "device.db").await;
+    let day = Day::from_days_since_1970;
+    let need = |material, days: Option<(i32, i32)>, quantity| HiddenBooking {
+        material: Id::from_u128(material),
+        period: days.map(|(first, last)| Period::new(day(first), day(last)).unwrap()),
+        quantity,
+    };
+    // Zwei Projekte können genau dasselbe brauchen.
+    let twice = need(1, Some((-3, 20_000)), u32::MAX);
+    let first = [twice, twice, need(1, None, 2)];
+    assert!(!store.save_hidden_bookings(&[]).await.unwrap());
+    assert!(store.save_hidden_bookings(&first).await.unwrap());
+    let mut reversed = first;
+    reversed.reverse();
+    assert!(!store.save_hidden_bookings(&reversed).await.unwrap());
+    store.close().await;
+
+    let store = open(&directory, "device.db").await;
+    let known = async || store.snapshot().await.unwrap().hidden_bookings;
+    assert_eq!(known().await, [need(1, None, 2), twice, twice]);
+    let second = [need(2, Some((5, 5)), 1)];
+    assert!(store.save_hidden_bookings(&second).await.unwrap());
+    assert_eq!(known().await, second);
+    assert!(store.save_hidden_bookings(&[]).await.unwrap());
+    assert_eq!(known().await, []);
 }

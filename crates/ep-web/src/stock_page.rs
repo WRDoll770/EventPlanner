@@ -4,7 +4,6 @@ use leptos::prelude::*;
 use crate::{
     field_history::{FieldTools, has_history},
     format,
-    project_list::display_name,
     rights::{RightsHint, may},
     route::Route,
     state::{Deletion, Dialog, app_state},
@@ -72,10 +71,11 @@ fn Details(item: StockItem) -> impl IntoView {
                 .map(|text| view! { <p class="warning">{text}</p> })
         }}
         {move || {
-            let unknown = state.inventory.read().without_period(id);
+            let inventory = state.inventory.read();
+            let unknown = inventory.without_period(id);
             (!unknown.is_empty())
                 .then(|| {
-                    let names = project_names(&state.projects.read(), &unknown);
+                    let names = project_names(&state.projects.read(), &inventory, &unknown);
                     view! {
                         <p class="warning">
                             {format!("Nicht mitgerechnet, weil die Dauer fehlt: {names}")}
@@ -115,19 +115,20 @@ fn Details(item: StockItem) -> impl IntoView {
                 let rows = usages
                     .into_iter()
                     .map(|usage| {
-                        let period = usage
-                            .project
-                            .period
-                            .map_or("Dauer fehlt".to_owned(), format::period);
+                        let period = usage.period.map_or("Dauer fehlt".to_owned(), format::period);
+                        let link = usage.project.map(|id| Route::PackingList(id).to_string());
+                        let content = view! {
+                            <span class="amount">{usage.quantity}</span>
+                            <span class="row-text"><b>{usage.name}</b><span>{period}</span></span>
+                        };
                         view! {
                             <li>
-                                <a class="row" href=Route::PackingList(usage.project.id).to_string()>
-                                    <span class="amount">{usage.quantity}</span>
-                                    <span class="row-text">
-                                        <b>{display_name(&usage.project)}</b>
-                                        <span>{period}</span>
-                                    </span>
-                                </a>
+                                {match link {
+                                    Some(link) => {
+                                        view! { <a class="row" href=link>{content}</a> }.into_any()
+                                    }
+                                    None => view! { <div class="row">{content}</div> }.into_any(),
+                                }}
                             </li>
                         }
                     })

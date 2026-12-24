@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    Action, Availability, Booking, Field, History, Id, Material, ObjectRef, ObjectState,
-    Overbooking, Period, Project, RestoreError, StockDetails, StockItem, StockUnit, Value,
-    availability, overbookings, stock::read_quantity,
+    Action, Availability, Booking, Field, HiddenBooking, History, Id, Material, ObjectRef,
+    ObjectState, Overbooking, Period, Project, RestoreError, StockDetails, StockItem, StockUnit,
+    Value, availability, hidden_booking::with_stand_ins, overbookings, stock::read_quantity,
 };
 
 // Diese Namen stehen in gespeicherten Änderungen und dürfen sich nicht ändern.
@@ -164,7 +164,7 @@ impl PackingEntry {
         })
     }
 
-    pub(crate) fn booking(&self) -> Booking {
+    fn booking(&self) -> Booking {
         Booking {
             project: self.object.project,
             material: self.material,
@@ -199,6 +199,9 @@ pub struct Inventory {
     pub entries: Vec<PackingEntry>,
     /// Dauer der Projekte. Projekte ohne lesbare Dauer fehlen.
     periods: BTreeMap<Id, Period>,
+    /// Was Projekte brauchen, die diese Person nicht lesen darf. Die Kennungen
+    /// gibt es nur hier, sie sagen nichts über die Projekte.
+    hidden: BTreeMap<Id, HiddenBooking>,
 }
 
 /// Material, das einem Projekt an mindestens einem Tag fehlt.
@@ -206,7 +209,8 @@ pub struct Inventory {
 pub struct Shortage {
     /// Fehlende Stücke am schlimmsten Tag, über alle Projekte zusammen.
     pub missing: u64,
-    /// Andere Projekte, die an diesen Tagen dasselbe Material brauchen.
+    /// Andere Projekte, die an diesen Tagen dasselbe Material brauchen, auch
+    /// verborgene, siehe [`Inventory::hidden`].
     pub others: BTreeSet<Id>,
 }
 
@@ -225,7 +229,51 @@ impl Inventory {
                 .iter()
                 .filter_map(|project| Some((project.id, project.period?)))
                 .collect(),
+            hidden: BTreeMap::new(),
         }
+    }
+
+    /// Rechnet ab jetzt auch mit dem, was verborgene Projekte brauchen.
+    #[must_use]
+    pub fn with_hidden(mut self, bookings: &[HiddenBooking]) -> Self {
+        self.hidden = with_stand_ins(bookings);
+        let periods = self.hidden.iter();
+        self.periods
+            .extend(periods.filter_map(|(id, booking)| Some((*id, booking.period?))));
+        self
+    }
+
+    /// Was das Projekt braucht, wenn `id` in einem Ergebnis hier für eines steht,
+    /// das die Person nicht lesen darf. Sonst `None`.
+    pub fn hidden(&self, id: Id) -> Option<&HiddenBooking> {
+        self.hidden.get(&id)
+    }
+
+    /// Alles, was verborgene Projekte von einem Material brauchen, das früheste
+    /// zuerst.
+    pub fn hidden_of_material(&self, material: Id) -> Vec<HiddenBooking> {
+        let all = self.hidden.values().copied();
+        let mut found: Vec<_> = all.filter(|one| one.material == material).collect();
+        found.sort_unstable();
+        found
+    }
+
+    /// Was `project` braucht, so wie es Leute ohne Leserecht erfahren.
+    pub fn needs_of(&self, project: Id) -> Vec<HiddenBooking> {
+        let mut needs: BTreeMap<Id, u32> = BTreeMap::new();
+        for entry in self.of_project(project).filter(|entry| entry.quantity > 0) {
+            let sum = needs.entry(entry.material).or_default();
+            *sum = sum.saturating_add(entry.quantity);
+        }
+        let period = self.periods.get(&project).copied();
+        needs
+            .into_iter()
+            .map(|(material, quantity)| HiddenBooking {
+                material,
+                period,
+                quantity,
+            })
+            .collect()
     }
 
     pub(crate) const fn periods(&self) -> &BTreeMap<Id, Period> {
@@ -262,8 +310,9 @@ impl Inventory {
     /// Projekte, die das Material brauchen, deren Dauer aber fehlt. Sie können
     /// in keine Berechnung hier eingehen.
     pub fn without_period(&self, material: Id) -> BTreeSet<Id> {
-        self.of_material(material)
-            .map(|entry| entry.object.project)
+        self.all_bookings()
+            .filter(|booking| booking.material == material)
+            .map(|booking| booking.project)
             .filter(|project| !self.periods.contains_key(project))
             .collect()
     }
@@ -273,6 +322,20 @@ impl Inventory {
         let period = *self.periods.get(&project)?;
         let material = self.material(material)?;
         availability(&material, &self.bookings(), &self.periods, period).ok()
+    }
+
+    /// Andere Projekte, die das Material während des Projekts brauchen, auch
+    /// verborgene, siehe [`Self::hidden`].
+    pub fn others_during(&self, project: Id, material: Id) -> BTreeSet<Id> {
+        let Some(period) = self.periods.get(&project) else {
+            return BTreeSet::new();
+        };
+        self.bookings()
+            .into_iter()
+            .filter(|booking| booking.material == material && booking.quantity > 0)
+            .map(|booking| booking.project)
+            .filter(|other| *other != project && self.periods[other].overlaps(*period))
+            .collect()
     }
 
     /// Alle Überbuchungen eines Materials, nach Datum sortiert.
@@ -302,11 +365,19 @@ impl Inventory {
     /// Nur Buchungen, deren Dauer bekannt ist. Damit gibt es beim Rechnen
     /// keinen Fehler mehr.
     fn bookings(&self) -> Vec<Booking> {
-        self.entries
-            .iter()
-            .filter(|entry| self.periods.contains_key(&entry.object.project))
-            .map(PackingEntry::booking)
+        self.all_bookings()
+            .filter(|booking| self.periods.contains_key(&booking.project))
             .collect()
+    }
+
+    /// Auch die verborgenen und die ohne bekannte Dauer.
+    pub(crate) fn all_bookings(&self) -> impl Iterator<Item = Booking> {
+        let hidden = self.hidden.iter().map(|(id, booking)| Booking {
+            project: *id,
+            material: booking.material,
+            quantity: booking.quantity,
+        });
+        self.entries.iter().map(PackingEntry::booking).chain(hidden)
     }
 }
 
@@ -575,6 +646,115 @@ mod tests {
         assert_eq!(inventory.without_period(LAMP), BTreeSet::from([A]));
         assert_eq!(inventory.availability(A, LAMP), None);
         assert_eq!(inventory.availability(B, LAMP).unwrap().free(), 10);
+    }
+
+    /// Dasselbe ohne Leserecht für `project`.
+    fn without_reading(fixture: &Fixture, project: Id) -> Inventory {
+        let all = fixture.inventory();
+        let mut history = History::default();
+        for (change, _) in fixture.history.iter() {
+            if change.object.project != project {
+                history.insert(Change {
+                    content: change.clone(),
+                    signature: None,
+                });
+            }
+        }
+        Inventory::from_history(&history).with_hidden(&all.needs_of(project))
+    }
+
+    #[test]
+    fn hidden_projects_count_like_visible_ones() {
+        let mut fixture = fixture();
+        fixture.plan(A, 6);
+        let compare = |fixture: &Fixture| {
+            let (all, some) = (fixture.inventory(), without_reading(fixture, A));
+            assert_eq!(some.of_project(A).count(), 0);
+            assert_eq!(some.availability(B, LAMP), all.availability(B, LAMP));
+            let missing = |one: &Inventory| one.shortage(B, LAMP).map(|one| one.missing);
+            assert_eq!(missing(&some), missing(&all));
+            let days = |one: &Inventory| {
+                let all = one.overbookings(LAMP).into_iter();
+                all.map(|one| (one.period, one.missing()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(days(&some), days(&all));
+            assert_eq!(
+                some.without_period(LAMP).len(),
+                all.without_period(LAMP).len()
+            );
+            some
+        };
+        assert_eq!(compare(&fixture).availability(B, LAMP).unwrap().free(), 4);
+
+        fixture.plan(B, 7);
+        let inventory = compare(&fixture);
+        let shortage = inventory.shortage(B, LAMP).unwrap();
+        assert_eq!(shortage.missing, 3);
+        assert_eq!(shortage.others, inventory.others_during(B, LAMP));
+        let hidden: Vec<_> = shortage
+            .others
+            .iter()
+            .map(|id| inventory.hidden(*id))
+            .collect();
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(hidden[0].unwrap().quantity, 6);
+        // Die Kennung verrät das Projekt nicht.
+        assert!(!shortage.others.contains(&A));
+
+        let period = Action::Set {
+            field: Field::new("period"),
+            value: Value::Empty,
+        };
+        fixture.on(Project::object(A), vec![period]);
+        assert_eq!(compare(&fixture).without_period(LAMP).len(), 1);
+        fixture.on(Project::object(A), vec![Action::Delete]);
+        assert_eq!(compare(&fixture).hidden_of_material(LAMP), []);
+    }
+
+    #[test]
+    fn equal_needs_of_two_hidden_projects_count_twice() {
+        let fixture = fixture();
+        let need = HiddenBooking {
+            material: LAMP,
+            period: fixture.inventory().periods.get(&B).copied(),
+            quantity: 4,
+        };
+        let inventory = fixture.inventory().with_hidden(&[need, need]);
+        assert_eq!(inventory.hidden_of_material(LAMP), [need, need]);
+        assert_eq!(inventory.others_during(B, LAMP).len(), 2);
+        assert_eq!(inventory.availability(B, LAMP).unwrap().free(), 2);
+        // Dieselben Angaben ergeben überall dieselben Kennungen.
+        assert_eq!(inventory, fixture.inventory().with_hidden(&[need, need]));
+        // Was nicht mehr gemeldet wird, zählt auch nicht mehr.
+        assert_eq!(
+            fixture.inventory().with_hidden(&[]).availability(B, LAMP),
+            fixture.inventory().availability(B, LAMP)
+        );
+    }
+
+    #[test]
+    fn needs_join_all_entries_of_one_material() {
+        let mut fixture = fixture();
+        fixture.plan(A, 2);
+        // Zwei Geräte haben dasselbe eingeplant, ohne voneinander zu wissen.
+        let second = ObjectRef {
+            project: A,
+            object: Id::from_u128(77),
+        };
+        let actions = vec![
+            set(MATERIAL, Value::Id(LAMP)),
+            set(QUANTITY, Value::Integer(3)),
+        ];
+        fixture.on(second, actions);
+        let inventory = fixture.inventory();
+        let need = HiddenBooking {
+            material: LAMP,
+            period: inventory.periods.get(&A).copied(),
+            quantity: 5,
+        };
+        assert_eq!(inventory.needs_of(A), [need]);
+        assert_eq!(inventory.needs_of(B), []);
     }
 
     #[test]

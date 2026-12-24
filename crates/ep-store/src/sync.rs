@@ -5,8 +5,9 @@ use std::collections::{BTreeSet, HashSet};
 
 use ep_core::{
     Accepted, Area, Change, ChangeContent, ChatMessage, ChatTarget, Confirmation, ContentOrigin,
-    Decision, Decisions, Entry, History, Id, Known, NotAccepted, ObjectRef, Place, Project,
-    ProjectAccess, Refusal, Signature, Term, Timestamp, is_file_change, plugin_contents, readmit,
+    Decision, Decisions, Entry, HiddenBooking, History, Id, Known, NotAccepted, ObjectRef, Place,
+    Project, ProjectAccess, Refusal, Signature, Term, Timestamp, is_file_change, plugin_contents,
+    readmit,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -17,6 +18,7 @@ use crate::{
         read_decision, refusal_code, timestamp_blob,
     },
     file_access::{is_shared_with, share_with_author},
+    hidden_bookings::load_hidden_bookings,
     project_access::{access_to, add_creator},
     server_list::newest_term,
     store::{find_change, insert_change, load_history},
@@ -62,6 +64,9 @@ pub struct Snapshot {
     pub pending_decisions: Vec<Decision>,
     /// Änderungen, die der Hauptserver noch nicht bestätigt hat.
     pub unconfirmed: BTreeSet<Id>,
+    /// Was Projekte brauchen, die diese Person nicht lesen darf, siehe
+    /// [`Store::save_hidden_bookings`].
+    pub hidden_bookings: Vec<HiddenBooking>,
 }
 
 /// Was [`Store::save_foreign`] mit einer Änderung getan hat.
@@ -1213,6 +1218,7 @@ async fn load_snapshot(connection: &mut SqliteConnection) -> Result<Snapshot, St
         may_resolve,
         pending_decisions: pending_decisions(connection).await?,
         unconfirmed,
+        hidden_bookings: load_hidden_bookings(connection).await?,
     })
 }
 

@@ -18,6 +18,7 @@ mod file_error;
 mod file_links;
 mod file_shares;
 mod files;
+mod hidden_bookings;
 mod interim;
 mod local_address;
 mod oidc_settings;

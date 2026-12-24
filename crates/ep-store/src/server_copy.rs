@@ -68,6 +68,7 @@ const NOT_COPIED: &[&str] = &[
     "refused_changes",
     "refused_decisions",
     "withheld_confirmations",
+    "hidden_bookings",
     "main_server",
     // Server 2 steht meist in einem anderen Netz.
     "local_address",

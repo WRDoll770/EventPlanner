@@ -159,7 +159,7 @@ fn Row(object: ObjectRef, entries: Memo<Vec<PackingEntry>>, step: RwSignal<Step>
         let text = if shortage.others.is_empty() {
             format!("{missing} zu wenig im Lager")
         } else {
-            let names = project_names(&state.projects.read(), &shortage.others);
+            let names = project_names(&state.projects.read(), &inventory, &shortage.others);
             format!("{missing} zu wenig, auch gebraucht für {names}")
         };
         Some(view! { <span class="problem">{text}</span> })

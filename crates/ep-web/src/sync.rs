@@ -7,7 +7,9 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{Change, ClockOffset, Connection as Role, Entry, Id, Permission, Refusal};
+use ep_core::{
+    Change, ClockOffset, Connection as Role, Entry, HiddenBooking, Id, Permission, Refusal,
+};
 use ep_sync::{
     BadSignature, ClientMessage, DataState, Distrust, EntryDigest, Fault, Handshake, Hello,
     KnownServers, Proof, PublicKey, Receipt, RefusalReceipt, Retry, SUPPORTED_VERSIONS, SecretKey,
@@ -376,6 +378,7 @@ impl Runner {
                 data_state: identity.data_state,
                 withheld: Some(identity.withheld.iter().copied().collect()),
                 understands_lists: true,
+                understands_hidden_bookings: true,
             })
             .to_json(),
         );
@@ -419,6 +422,7 @@ impl Runner {
             asked: HashSet::new(),
             in_flight: HashMap::new(),
             provisional: HashSet::new(),
+            hidden_bookings: Vec::new(),
             has_news: !resumed,
             authors: BTreeSet::new(),
             catch_up: Some(CatchUp::default()),
@@ -448,6 +452,8 @@ struct LiveConnection {
     /// Vorläufig bestätigt. Das gilt nur bis zum nächsten Verbinden, weil ein
     /// einspringender Server seine Daten verlieren kann.
     provisional: HashSet<EntryDigest>,
+    /// Material in verborgenen Projekten, zu dem noch weitere Nachrichten folgen.
+    hidden_bookings: Vec<HiddenBooking>,
     /// Gibt es Gespeichertes, das die Seite noch nicht zeigt?
     has_news: bool,
     /// Von diesen Personen kam etwas an, seit die Seite zuletzt neu gezeichnet hat.
@@ -648,6 +654,13 @@ impl LiveConnection {
             ServerMessage::Confirmed(receipts) => self.confirmed(receipts, runner).await?,
             ServerMessage::Withheld(places) => self.withheld(places, runner).await?,
             ServerMessage::Refused(refusals) => self.refused(refusals, runner).await?,
+            ServerMessage::HiddenBookings { bookings, has_more } => {
+                self.hidden_bookings.extend(bookings);
+                if !has_more {
+                    let all = std::mem::take(&mut self.hidden_bookings);
+                    self.has_news |= runner.store.save_hidden_bookings(&all).await?;
+                }
+            }
             ServerMessage::Welcome(_) | ServerMessage::Ready { .. } => {
                 return Err(Problem::Protocol);
             }

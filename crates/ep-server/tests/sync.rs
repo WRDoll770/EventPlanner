@@ -10,7 +10,8 @@ use std::{
 use common::{ALEX, Device, KIM, Mode, PATIENCE, Proxy, Server, case, eventually, now, title};
 use ep_core::{
     Accepted, Action, Answer, Change, ChangeContent, Confirmation, Entry, Field, Id, MainServer,
-    Permission, Place, Refusal, ServerList, Signature, Term, Timestamp, Value, WallTime,
+    ObjectRef, Permission, Place, Project, Refusal, ServerList, Signature, Term, Timestamp, Value,
+    WallTime,
 };
 use ep_store::Snapshot;
 use ep_sync::{
@@ -471,6 +472,7 @@ struct Raw {
     >,
     key: SecretKey,
     understands_withheld: bool,
+    understands_hidden_bookings: bool,
 }
 
 impl Raw {
@@ -485,6 +487,7 @@ impl Raw {
             socket,
             key,
             understands_withheld: false,
+            understands_hidden_bookings: false,
         }
     }
 
@@ -542,6 +545,7 @@ impl Raw {
             data_state: None,
             withheld: self.understands_withheld.then(Vec::new),
             understands_lists: false,
+            understands_hidden_bookings: self.understands_hidden_bookings,
         }))
         .await;
         self.receive().await
@@ -714,6 +718,58 @@ async fn placeholder_says_nothing_about_the_file() {
             panic!("{message:?}");
         };
         places += withheld.len();
+    }
+}
+
+/// Von einem verborgenen Projekt kommen nur Material, Menge und Zeitraum an, und nur
+/// bei Geräten, die das verstehen.
+#[tokio::test]
+async fn hidden_project_reveals_only_the_material_it_needs() {
+    let server = Server::start(&[Permission::ReadMaterial]).await;
+    let mut kim = Device::new(&server, KIM).await;
+    kim.connect(&server.address()).await;
+    let project = Id::from_u128(0xabcdef);
+    let entry = ObjectRef {
+        project,
+        object: Id::from_u128(0xfedcba),
+    };
+    let material = Id::from_u128(0x123456);
+    kim.write(Project::object(project), "name", "Geheime Gala")
+        .await;
+    kim.write(Project::object(project), "location", "Geheime Halle")
+        .await;
+    for (field, value) in [
+        ("packing.material", Value::Id(material)),
+        ("packing.quantity", Value::Integer(8)),
+    ] {
+        let field = Field::new(field);
+        kim.change(entry, Action::Set { field, value }).await;
+    }
+    converge(&server, &[&kim]).await;
+
+    for understands_hidden_bookings in [true, false] {
+        let mut raw = Raw::open(&server, ALEX).await;
+        raw.understands_withheld = true;
+        raw.understands_hidden_bookings = understands_hidden_bookings;
+        let key = raw.key.clone();
+        assert!(is_ready(&raw.sign_in(vec![1], &key).await));
+        let mut places = 0;
+        while places < 4 {
+            let message = raw.receive().await;
+            let ServerMessage::Withheld(withheld) = message else {
+                panic!("{message:?}");
+            };
+            places += withheld.len();
+        }
+        if understands_hidden_bookings {
+            let expected = format!(
+                r#"{{"type":"hidden_bookings","bookings":[{{"material":"{material}","quantity":8}}]}}"#
+            );
+            assert_eq!(raw.receive().await.to_json(), expected);
+        }
+        // Danach kommt nichts mehr, bis sich etwas ändert.
+        let more = tokio::time::timeout(Duration::from_millis(300), raw.receive()).await;
+        assert!(more.is_err(), "{more:?}");
     }
 }
 

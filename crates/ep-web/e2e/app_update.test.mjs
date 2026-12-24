@@ -73,7 +73,7 @@ scenario("Solange eine Datei hochlädt, ist „Update“ gesperrt", async ({ ope
   const app = await anotherBrowser();
   await app.context.addInitScript(({ entries, update }) => {
     const id = "0".repeat(31) + "7";
-    const known = { decisions: [], device: id, author: id, may_resolve: false, resolves_in: {}, names: {}, absent: {}, done: true };
+    const known = { decisions: [], device: id, author: id, may_resolve: false, resolves_in: {}, names: {}, absent: {}, hidden_bookings: "[]", done: true };
     const signed_in = {
       server: "https://planer.example.com", servers: [], is_provisional: false, on_second: [], id, name: "Kim",
       is_admin: true, permissions: [], projects: {}, link: "online", problem: null, temp_server: { state: "unused", devices: [] },
