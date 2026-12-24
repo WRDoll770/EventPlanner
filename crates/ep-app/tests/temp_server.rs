@@ -279,9 +279,14 @@ impl App {
         .await;
     }
 
+    /// Die Reihenfolge zählt hier nicht. Fest steht sie nur zwischen einer Nachricht und
+    /// der Antwort darauf. Wer eine andere nicht kennt, kann eine frühere Zeit eintragen,
+    /// denn die Uhr geht um die Laufzeit der Antwort des Servers nach.
     async fn until_messages(&self, wanted: &[u128]) {
         self.until(&format!("Nachrichten {wanted:?}"), async |_| {
-            self.messages().await == wanted
+            let mut messages = self.messages().await;
+            messages.sort_unstable();
+            messages == wanted
         })
         .await;
     }
@@ -300,7 +305,11 @@ impl App {
         };
         let result = tokio::time::timeout(PATIENCE, waiting).await;
         let status = self.backend.temp_server().await;
-        assert!(result.is_ok(), "Zu lange gewartet: {what}, {status:?}");
+        let messages = self.messages().await;
+        assert!(
+            result.is_ok(),
+            "Zu lange gewartet: {what}, da ist {messages:?}, {status:?}"
+        );
     }
 
     async fn names(&self) -> Vec<String> {
@@ -743,6 +752,10 @@ async fn direct_messages_pass_the_pc_only_sealed() {
     team.pc.until_messages(&[100]).await;
     team.pc.say(102, ChatTarget::Person(zoe)).await;
     team.zoe.until_messages(&[100, 101, 102]).await;
+    let mut order = team.zoe.messages().await;
+    // Von der Nachricht an Alex weiß Kim nichts.
+    order.retain(|id| *id != 101);
+    assert_eq!(order, [100, 102], "Die Antwort steht nach der Nachricht");
     let delete = (ChatMessage::object(Id::from_u128(100)), Action::Delete);
     team.zoe.write(vec![delete]).await;
     team.pc.until_messages(&[102]).await;
