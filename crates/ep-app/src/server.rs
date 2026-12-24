@@ -2,12 +2,15 @@
 
 use std::{collections::BTreeMap, ops::Range, sync::Arc, time::Duration};
 
-use ep_core::{ContentPurpose, GdtfFile, Id, LARGEST_BRIDGED_FILE, ObjectRef};
+use ep_core::{ContentPurpose, FileContent, GdtfFile, Id, LARGEST_BRIDGED_FILE, ObjectRef};
 use ep_json::{Absence, RightsByProject, ServerAnswer, ServerRequest};
 use ep_store::ContentHash;
 use reqwest::{
     Client, ClientBuilder, Method, RequestBuilder, Response, StatusCode, Url,
-    header::{CONTENT_RANGE, CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, RANGE, SET_COOKIE},
+    header::{
+        CONTENT_RANGE, CONTENT_TYPE, COOKIE, ETAG, HeaderMap, HeaderValue, IF_RANGE, RANGE,
+        SET_COOKIE,
+    },
     redirect::Policy,
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -217,6 +220,43 @@ impl Http {
     ) -> Result<Response, AppError> {
         let path = file_path(file, version, purpose);
         self.content(server, session, &path).await
+    }
+
+    /// Beginnt, die geltende Fassung einer Datei ab dem Byte `start` zu laden, und
+    /// liefert auch, wo die Antwort wirklich beginnt. `None`, wenn beim Server inzwischen
+    /// ein anderer Inhalt als `content` gilt.
+    ///
+    /// Geht nie über das Gerät einer anderen Person.
+    pub async fn rest_of_file(
+        &self,
+        server: &str,
+        session: &str,
+        file: ObjectRef,
+        content: FileContent,
+        start: u64,
+    ) -> Result<Option<(u64, Response)>, AppError> {
+        let path = file_path(file, None, ContentPurpose::Save);
+        let url = api_url(server, &path).ok_or(AppError::InvalidRequest)?;
+        let expected = etag(content);
+        let mut request = with_session(self.client(&url).get(url), Some(session))?;
+        if start > 0 {
+            request = request
+                .header(RANGE, format!("bytes={start}-"))
+                .header(IF_RANGE, &expected);
+        }
+        let response = request
+            .timeout(DOWNLOAD_TIMEOUT)
+            .send()
+            .await
+            .map_err(AppError::Http)?;
+        let start = match response.status() {
+            StatusCode::OK => 0,
+            StatusCode::PARTIAL_CONTENT => start,
+            status => return Err(refusal(status)),
+        };
+        let found = response.headers().get(ETAG);
+        let is_same = found.is_some_and(|found| found == expected.as_str());
+        Ok(is_same.then_some((start, response)))
     }
 
     /// Lädt einen Teil eines 3D-Modells.
@@ -511,6 +551,11 @@ impl Http {
     ) -> Result<T, AppError> {
         parse(self.send(server, session, request).await?.answer)
     }
+}
+
+/// So kennzeichnet der Server diesen Inhalt.
+pub fn etag(content: FileContent) -> String {
+    format!("\"{}\"", ContentHash::from_bytes(content.hash))
 }
 
 /// Geht eine Datei dieser Größe über das Gerät einer anderen Person? Sagt niemand, wie

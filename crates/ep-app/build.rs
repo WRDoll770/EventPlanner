@@ -19,6 +19,8 @@ fn main() {
             "file_content",
             "save_file",
             "save_bytes",
+            "offline_files",
+            "keep_offline",
             "save_plugin_version",
             "plugin_image",
             "sign_in_with_browser",
