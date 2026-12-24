@@ -89,6 +89,8 @@ Ist Server 1 zurück, geht es von selbst weiter:
 2. Er prüft jeden Eintrag wie einen, der direkt vom Gerät kommt. Es gelten seine Rechte und die normalen Konfliktregeln. Was er ablehnt, erfährt die Person auf ihrem Gerät.
 3. Hat er alles und steht es auch in der Kopie auf Server 2, hält dieser kurz neue Anfragen an, überträgt den Rest und trennt die Geräte. Ab dann leitet er wieder weiter und löscht den Zwischenstand.
 
+Nach einem Neustart antwortet Server 1 erst, wenn er alles aus dem Zwischenstand hat. Wer inzwischen gesperrt ist, kommt deshalb auch dort nicht mehr herein. Dauert das länger als 10 Sekunden, antwortet er trotzdem, und der Rest kommt danach. War nur die Verbindung zwischen den Servern weg, lief Server 1 weiter. Dann gilt die Sperre dort, sobald sie ankommt.
+
 Das übersteht auch einen Neustart beider Server an jeder Stelle. Mehrmals Übertragenes ändert nichts.
 
 | Lage | Verhalten |
@@ -195,7 +197,7 @@ Server 1 baut die Verbindung zu `/api/peer` auf Server 2 auf. Alles läuft als J
 5. Server 1 vergleicht die Listen und schickt fehlende. Kennt Server 2 neuere, übernimmt Server 1 sie und mit ihnen seine neue Rolle. Bleibt er Server 1, schickt er alles, was Server 2 noch nicht hat.
 6. Fehlen Server 1 Dateien, auf die seine Einträge verweisen, fragt er Server 2 danach (`files_wanted`). Was es dort gibt, holt er Stück für Stück (`part_wanted`), auch frühere Fassungen.
 
-7. Hat Server 2 alles, schickt er seinen Zwischenstand in Gruppen (`interim`). Server 1 antwortet mit dem Stand, ab dem die Kopie sie enthält (`interim_stored`).
+7. Hat Server 2 alles, schickt er seinen Zwischenstand in Gruppen (`interim`). Server 1 antwortet mit dem Stand, ab dem die Kopie sie enthält (`interim_stored`). Ist alles zurückgegeben oder gibt es keinen Zwischenstand, meldet Server 2 das einmal (`interim_complete`).
 
 Nach einem Start oder Wechsel verbindet sich auch Server 2 einmal mit Server 1, nur um die Serverlisten abzugleichen.
 

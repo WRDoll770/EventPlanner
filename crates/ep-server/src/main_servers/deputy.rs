@@ -47,7 +47,7 @@ const DECISION_TIMEOUT: Duration = Duration::from_secs(15);
 /// So lange wartet ein Wechsel auf laufende Anfragen und auf die Kopie.
 const CHANGE_TIMEOUT: Duration = Duration::from_secs(10);
 /// So lange fragt ein neu gestarteter Server 1 zuerst Server 2, ob er inzwischen
-/// abgelöst ist.
+/// abgelöst ist und was in der Zwischenzeit dazukam.
 const FIRST_CONTACT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Was mit Anfragen geschieht.
@@ -120,6 +120,12 @@ impl Deputy {
         let sent = self.orders.send(order).await;
         sent.map_err(|_| ApiError::ServerChanging)?;
         answered.await.map_err(|_| ApiError::ServerChanging)?
+    }
+
+    /// Wartet, bis feststeht, ob dieser Server einspringt. Nach einem Neustart öffnet
+    /// er einen Zwischenstand erst wieder.
+    pub(super) async fn decided(&self) {
+        self.mode().await;
     }
 
     async fn mode(&self) -> Mode {
@@ -292,7 +298,8 @@ impl Worker {
             self.keep_interim(&interim).await?;
         } else if !self.has_led && list.is_some_and(|list| list.second().is_some()) {
             // Wer lange aus war, könnte inzwischen abgelöst sein und bestätigte
-            // sonst noch etwas.
+            // sonst noch etwas. Auch wen Server 2 gesperrt hat, muss er vor der
+            // ersten Antwort wissen.
             let contact = self.state.copier.first_contact();
             tokio::select! {
                 _ = timeout(FIRST_CONTACT_TIMEOUT, contact) => {}

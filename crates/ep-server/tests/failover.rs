@@ -580,6 +580,25 @@ async fn rejection_by_the_second_server_is_not_the_end() {
     assert_eq!(device.waiting().await.len(), 1);
 }
 
+/// Wen Server 2 beim Einspringen gesperrt hat, den lässt auch Server 1 nach seinem
+/// Neustart von der ersten Antwort an nicht mehr herein.
+#[tokio::test]
+async fn block_by_the_second_server_counts_from_the_first_answer_on() {
+    let mut pair = Pair::new().await;
+    let alex = pair.first.cookie(ALEX).await;
+    pair.same().await;
+    pair.first.stop().await;
+    pair.stands_in().await;
+    let block = json!({ "account": ALEX.to_string(), "blocked": true });
+    let path = "/api/accounts/blocked";
+    let (status, body) = pair.as_admin(&pair.second, "PUT", path, block).await;
+    assert_eq!(status, 204, "{body}");
+
+    pair.restart_first().await;
+    // Diese Anfrage wartet, bis Server 1 seine Rolle kennt.
+    assert!(!is_signed_in(&pair.first, &alex).await);
+}
+
 /// Eine Anfrage, wie sie ein Browser für die Website von `origin` schickt. Liefert
 /// die ganze Antwort.
 async fn from_website(

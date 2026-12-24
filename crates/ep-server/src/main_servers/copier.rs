@@ -96,8 +96,8 @@ pub struct Copier {
     returned: watch::Sender<()>,
     /// Ändert sich mit der eigenen Rolle oder der Serverliste.
     roles: watch::Sender<()>,
-    /// Hat der andere Hauptserver seit dem Start schon einmal geantwortet und seine
-    /// Serverliste genannt?
+    /// Hat der andere Hauptserver seit dem Start schon einmal seine Serverliste genannt
+    /// und alles zurückgegeben, was er beim Einspringen angenommen hat?
     contacted: watch::Sender<bool>,
     /// Soll Server 2 seine Serverliste noch einmal mit Server 1 abgleichen?
     must_announce: AtomicBool,
@@ -140,7 +140,8 @@ impl Copier {
         self.wake();
     }
 
-    /// Wartet, bis die Serverlisten beider Hauptserver einmal verglichen sind.
+    /// Wartet, bis die Serverlisten beider Hauptserver einmal verglichen sind und
+    /// dieser Server alles aus der Zeit seines Ausfalls hat.
     pub(super) async fn first_contact(&self) {
         // Scheitert nur, wenn es diesen Wert nicht mehr gibt.
         let _ = self
@@ -273,15 +274,14 @@ impl Copier {
         let Target { key, other, .. } = target;
         let mut greeted = greet(&other.address, key, Expected::Key(other.key)).await?;
         let exchanged = exchange_lists(&self.store, key, &mut greeted).await;
-        if matches!(exchanged, Ok(()) | Err(LinkError::Replaced)) {
-            self.contacted.send_replace(true);
-        }
         if matches!(exchanged, Err(LinkError::Replaced)) {
+            self.contacted.send_replace(true);
             self.roles_changed();
             return Ok(());
         }
         exchanged?;
         if target.is_announcement {
+            self.contacted.send_replace(true);
             return Ok(());
         }
         let problem = self.transfer(key, greeted).await;
@@ -625,6 +625,9 @@ impl Transfer<'_> {
             SecondMessage::Returned { receipts } => self.readmit(receipts).await?,
             SecondMessage::Interim { entries, accounts } => {
                 self.take_interim(&entries, accounts.as_ref()).await?;
+            }
+            SecondMessage::InterimComplete => {
+                self.copier.contacted.send_replace(true);
             }
             SecondMessage::RowsStored { revision } => {
                 status.send_modify(|status| status.rows = Some(revision));

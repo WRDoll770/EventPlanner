@@ -109,6 +109,9 @@ pub enum SecondMessage {
         #[serde(with = "interim_accounts")]
         accounts: Option<InterimAccounts>,
     },
+    /// Alles aus der Zeit vor dieser Verbindung ist zurückgegeben, auch Sperren.
+    /// Kommt einmal je Verbindung, ohne Zwischenstand sofort.
+    InterimComplete,
     /// Alles bis zu dieser Nummer ist dauerhaft gespeichert.
     Stored {
         number: u64,
