@@ -59,8 +59,8 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
         const signed_in = { server: "https://planer.example.com", servers: [], is_provisional: false, on_second: [], id: KIM, name: "Kim", is_admin, permissions, projects: {}, link, problem: null, temp_server };
         return { version, data: 0, place: { signed_in } };
       },
-      load: async () => ({ entries, decisions: [], device: PC, author: KIM, may_resolve: false, resolves_in: {}, names: {}, absent: {}, done: true }),
-      load_local: async () => ({ entries: [], decisions: [], device: PC, author: KIM, may_resolve: false, resolves_in: {}, names: {}, absent: {}, done: true }),
+      load: async () => ({ entries, decisions: [], device: PC, author: KIM, may_resolve: false, resolves_in: {}, names: {}, absent: {}, hidden_bookings: "[]", done: true }),
+      load_local: async () => ({ entries: [], decisions: [], device: PC, author: KIM, may_resolve: false, resolves_in: {}, names: {}, absent: {}, hidden_bookings: "[]", done: true }),
       // Beim Teilen tut sich hier nie etwas.
       shares: () => new Promise(() => {}),
       request: async ({ request: { method, path, body } }) => {
@@ -108,7 +108,7 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
       // Nimmt jede Datei sofort ganz an.
       send_bytes: async () => ({ status: 200, body: JSON.stringify({ state: "complete" }) }),
       attachment: async () => new Uint8Array(window.picture).buffer,
-      write: async () => ({ entries, decisions: [], device: PC, author: KIM, may_resolve: false, resolves_in: {}, names: {}, absent: {}, done: true }),
+      write: async () => ({ entries, decisions: [], device: PC, author: KIM, may_resolve: false, resolves_in: {}, names: {}, absent: {}, hidden_bookings: "[]", done: true }),
       ask_temp_server: async () => {
         change({ state: "waiting" });
         return null;

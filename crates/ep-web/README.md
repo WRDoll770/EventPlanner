@@ -91,6 +91,7 @@ Konflikte entstehen erst, wenn Änderungen anderer Personen in den Browser komme
 | `settings`, `may_resolve` | `true`, wenn die Person Konflikte entscheiden darf. Das steuert nur die Anzeige, endgültig prüft der Server. |
 | `settings`, `names` | Namen als JSON-Objekt, Kennung als Schlüssel |
 | `settings`, `absent` | wer gesperrt (`blocked`) oder gelöscht (`deleted`) ist, genauso aufgebaut |
+| `settings`, `hidden_bookings` | Material, Menge und Zeitraum aus Projekten, die die Person nicht lesen darf, als JSON wie in der Nachricht des Servers |
 | `changes` | je bestätigter Änderung `confirmed` und ob der Verfasser entscheiden durfte (`may_resolve`). In `receipt` steht die Bestätigung des Servers, damit er den Eintrag nach dem Einspielen eines Backups wieder aufnimmt. |
 | `decisions` | alle Entscheidungen, die der Server angenommen hat, mit `confirmed: true` und `receipt` |
 

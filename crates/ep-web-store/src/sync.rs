@@ -11,15 +11,16 @@ use std::{
 };
 
 use ep_core::{
-    Accepted, Change, Confirmation, Entry as SyncEntry, Id, Place, Refusal, Signature, Term,
+    Accepted, Change, Confirmation, Entry as SyncEntry, HiddenBooking, Id, Place, Refusal,
+    Signature, Term,
 };
 use ep_json::{
     Absence, DecisionEntry, Entry, ServerReceipt, SyncState, decode, decode_decision, encode,
     encode_decision,
 };
 use ep_sync::{
-    EntryDigest, KnownServers, LastKnown, PublicKey, SecretKey, Withheld, lists_from_json,
-    lists_to_json,
+    EntryDigest, KnownServers, LastKnown, PublicKey, SecretKey, Withheld, hidden_bookings_to_json,
+    lists_from_json, lists_to_json,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::JsValue;
@@ -29,8 +30,8 @@ use crate::{
     StoreError, WebStore,
     database::{self, CHANGES, DECISIONS, SETTINGS},
     store::{
-        ABSENT, AUTHOR, KEY, MAY_RESOLVE, NAMES, RESOLVES_IN, device_id, put_setting, read_rows,
-        setting,
+        ABSENT, AUTHOR, HIDDEN_BOOKINGS, KEY, MAY_RESOLVE, NAMES, RESOLVES_IN, device_id,
+        put_setting, read_rows, setting,
     },
 };
 
@@ -172,10 +173,26 @@ impl WebStore {
             (NAMES, people_text(names)),
             (ABSENT, people_text(absent)),
         ];
+        self.save_settings(&settings).await
+    }
+
+    /// Ersetzt alles, was dieser Browser über Material in verborgenen Projekten weiß.
+    /// Liefert, ob das neu war.
+    pub async fn save_hidden_bookings(
+        &self,
+        bookings: &[HiddenBooking],
+    ) -> Result<bool, StoreError> {
+        self.save_settings(&[(HIDDEN_BOOKINGS, hidden_bookings_to_json(bookings))])
+            .await
+    }
+
+    /// Speichert diese Angaben zusammen und sagt den anderen Tabs Bescheid, wenn
+    /// etwas davon neu war.
+    async fn save_settings(&self, settings: &[(&str, String)]) -> Result<bool, StoreError> {
         let has_changed = self
             .update(async |transaction| {
                 let mut has_changed = false;
-                for (name, value) in &settings {
+                for (name, value) in settings {
                     let stored = setting(transaction, name, |text| Some(text.to_owned())).await?;
                     if stored.as_ref() != Some(value) {
                         put_setting(transaction, name, value).await?;

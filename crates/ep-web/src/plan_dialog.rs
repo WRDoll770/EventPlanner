@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use ep_core::{Id, PackingEntry, Project, StockDetails, StockItem};
+use ep_core::{Id, Inventory, PackingEntry, Project, StockDetails, StockItem};
 use ep_web_store::new_id;
 use leptos::{ev, prelude::*, task::spawn_local};
 
@@ -184,6 +184,10 @@ fn PlanRow(project: Id, item: StockItem, amounts: RwSignal<BTreeMap<Id, String>>
             planned => format!("{free}, {planned} schon eingeplant"),
         }
     };
+    let hidden = move || {
+        let inventory = state.inventory.read();
+        hidden_text(&inventory, &inventory.others_during(project, id))
+    };
     let warning = move || {
         let wanted: u64 = amount().trim().parse().ok()?;
         let availability = availability.get()?;
@@ -192,21 +196,9 @@ fn PlanRow(project: Id, item: StockItem, amounts: RwSignal<BTreeMap<Id, String>>
         if wanted == 0 || missing == 0 {
             return None;
         }
-        let projects = state.projects.read();
-        let period = projects.iter().find(|one| one.id == project)?.period?;
         let inventory = state.inventory.read();
-        let others = projects
-            .iter()
-            .filter(|other| other.id != project)
-            .filter(|other| other.period.is_some_and(|other| other.overlaps(period)))
-            .map(|other| other.id)
-            .filter(|other| {
-                inventory
-                    .of_project(*other)
-                    .any(|entry| entry.material == id)
-            })
-            .collect();
-        let names = project_names(&projects, &others);
+        let others = inventory.others_during(project, id);
+        let names = project_names(&state.projects.read(), &inventory, &others);
         Some(if names.is_empty() {
             format!("Damit {missing} zu wenig")
         } else {
@@ -219,6 +211,7 @@ fn PlanRow(project: Id, item: StockItem, amounts: RwSignal<BTreeMap<Id, String>>
             <label class="row-text" for=input_id.clone()>
                 <b>{item.title.clone()}</b>
                 <span>{status}</span>
+                <span>{hidden}</span>
                 <span class="problem" role="status">{warning}</span>
             </label>
             <input
@@ -233,6 +226,24 @@ fn PlanRow(project: Id, item: StockItem, amounts: RwSignal<BTreeMap<Id, String>>
                 }
             />
         </li>
+    }
+}
+
+/// Erklärt, warum weniger frei ist, als die sichtbaren Projekte brauchen.
+fn hidden_text(inventory: &Inventory, others: &BTreeSet<Id>) -> Option<String> {
+    let hidden: Vec<u64> = others
+        .iter()
+        .filter_map(|id| Some(inventory.hidden(*id)?.quantity.into()))
+        .collect();
+    let quantity: u64 = hidden.iter().sum();
+    match hidden.len() {
+        0 => None,
+        1 => Some(format!(
+            "{quantity} für ein anderes Projekt eingeplant, das du nicht sehen darfst"
+        )),
+        count => Some(format!(
+            "{quantity} für {count} andere Projekte eingeplant, die du nicht sehen darfst"
+        )),
     }
 }
 

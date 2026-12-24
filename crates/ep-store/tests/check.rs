@@ -35,6 +35,7 @@ const NOT_CHECKED: &[&str] = &[
     "main_server",
     "device_pass",
     "app_devices",
+    "hidden_bookings",
     "withheld_confirmations",
     "push_settings",
     "push_subscriptions",

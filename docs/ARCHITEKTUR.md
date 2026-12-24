@@ -236,6 +236,11 @@ Entschieden am 22.12.2026:
   - **Rollen** gehören zu einem Projekt. Eine Änderung gilt sofort für alle, die sie haben. Löschen lässt sich eine Rolle erst, wenn niemand sie mehr hat.
   - Das alles steht nicht im Verlauf, sondern in eigenen Tabellen, und ändert sich nur mit Verbindung zu Server 1. Server 2 bekommt eine Kopie. Jede Anfrage ändert nur eine Angabe, damit niemand die Änderung von jemand anderem überschreibt.
   - Was noch wartet, prüft der Server mit den Rechten, die beim Abgleich in diesem Projekt gelten.
+- **Material aus verborgenen Projekten** zählt mit, damit niemand etwas für frei hält, das schon verplant ist (#484). Wer „Material lesen“ hat, bekommt deshalb auch aus Projekten ohne Leserecht, wie viel wovon in welchem Zeitraum eingeplant ist, und sonst nichts. Name, Location, Personen und Kennung des Projekts bleiben auf dem Server. Die Oberfläche schreibt „ein anderes Projekt, das du nicht sehen darfst“.
+  - Man erfährt dadurch, dass es an diesen Tagen ein weiteres Projekt gibt, was es braucht und wann sich das ändert. Gleiche Zeiträume bei mehreren Material-Einträgen lassen vermuten, dass sie zum selben Projekt gehören. Zusammengefasst sind sie nicht.
+  - Ohne „Material lesen“ schickt der Server nichts davon, und das Gerät löscht, was es hatte.
+  - Ohne Verbindung gilt der letzte bekannte Stand. Über den temporären Server kommt nichts Neues dazu.
+  - „Passt so“ bei einer Überbuchung gilt nur für Leute, die dieselben Projekte sehen. Wer eins davon nicht lesen darf, bekommt den Punkt noch einmal zur Bestätigung.
 - Die Regeln stehen in `permission.rs` in `ep-core`. Dass kein Recht zu lesen eins zu schreiben ersetzt und umgekehrt, ist dort mit Kani bewiesen. Für die Rechte je Projekt steht dort auch der Beweis, dass nur ein ausdrückliches Verbot ein allgemeines Recht wegnimmt, dass sie nie über das Projekt hinaus gelten, niemanden zum Admin machen und dass Owner nichts anderes vergeben können.
 
 ## GDTF-Ablage

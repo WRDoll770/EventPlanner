@@ -130,6 +130,9 @@ pub struct Answer {
     pub names: BTreeMap<String, String>,
     /// Wer gesperrt oder gelöscht ist, mit demselben Schlüssel.
     pub absent: BTreeMap<String, Absence>,
+    /// Material in verborgenen Projekten, geschrieben von
+    /// `ep_sync::hidden_bookings_to_json`.
+    pub hidden_bookings: String,
 }
 
 /// Unterscheidet Stände, in denen Verschiedenes gelten kann.
