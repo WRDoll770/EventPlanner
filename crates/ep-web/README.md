@@ -64,7 +64,7 @@ npm test
 - `src/receive/` zeigt in der Desktop-App, was sie gerade empfängt. Laden, Prüfen und Löschen macht `ep-app`.
 - `src/temp_server/` legt den PC fest, der ohne Hauptserver einspringt. In der Desktop-App lässt man dort Geräte und Browser herein und findet die Adresse für Browser. Was die App gerade tut, kommt über `src/desktop.rs`.
 - `src/lan_page.rs` ersetzt alles andere, wenn die Seite von einem temporären Server stammt. Browser lesen dort nur mit, und die Seite speichert nichts.
-- `src/backup_hint.rs` warnt Admins, wenn es keine guten Backups des Servers gibt.
+- `src/backup_hint.rs` warnt Admins, wenn es keine guten Backups des Servers gibt. Der Hinweis kommt erst nach dem Laden und steht darum unten im Bild (`late-hints`), damit er die Seite nicht verschiebt.
 - `src/version_page.rs` zeigt die eigene Version und die des Servers. `ep-version` kennt den Commit.
 - `src/state.rs` hält den gemeinsamen Zustand, die übrigen Dateien sind Seiten und Fenster.
 - `src/chat.rs` weiß, was im Chat neu und was stumm ist, `src/chat_sync.rs` gleicht das mit den anderen Geräten der Person ab, `src/push.rs` meldet den Browser für Benachrichtigungen bei geschlossener Website an, `src/chat_page.rs` zeigt ihn, `src/notification.rs` benachrichtigt über den Browser.
