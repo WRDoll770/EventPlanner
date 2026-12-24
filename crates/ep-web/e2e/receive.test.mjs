@@ -180,6 +180,20 @@ scenario("Vor dem Löschen einer veränderten Datei fragt die App auf jeder Seit
   assert.deepEqual(await calls(page), [{ id: "1", action: "keep" }]);
 });
 
+scenario("Das Formular steht in einer Flucht, der Knopf neben dem Ordner", async ({ anotherBrowser }) => {
+  const page = await openApp(anotherBrowser);
+  const box = (locator) => locator.boundingBox();
+  const link = await box(page.getByLabel("Link", { exact: true }));
+  const keep = await box(page.getByLabel("Wie lange behalten?"));
+  const folder = await box(page.getByText("/Musterordner", { exact: true }));
+  const choose = await box(button(page, "Anderen Ordner wählen"));
+  const near = (one, other) => assert.ok(Math.abs(one - other) <= 1, `${one} und ${other}`);
+  for (const field of [keep, folder]) near(field.x, link.x);
+  for (const field of [keep, choose]) near(field.x + field.width, link.x + link.width);
+  near(folder.y, choose.y);
+  near(folder.height, choose.height);
+});
+
 scenario("Im Browser gibt es die Seite nicht", async ({ open }) => {
   const page = await open("#/empfangen");
   await text(page, "Das geht nur in der Desktop-App.");
