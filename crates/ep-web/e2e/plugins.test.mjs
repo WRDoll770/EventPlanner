@@ -1,7 +1,7 @@
 // Klicktests für den Plugin-Share mit dem echten Server. Alle Plugins sind erfunden.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { assertFitsPhone, button, createAccount, grant, heading, nav, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { assertFitsPhone, button, createAccount, grant, heading, nav, scenario, serveApp, setUp, signIn, openHint } from "./browser.mjs";
 import { png } from "./media.mjs";
 
 const PHONE = { width: 390, height: 844 };
@@ -227,7 +227,7 @@ scenario("Jedes Recht einzeln, gleichzeitig ändern, löschen und wiederherstell
   await robin.getByRole("heading", { name: "Noch kein Plugin" }).waitFor();
   await allSent(robin);
   await context.setOffline(false);
-  const hint = alex.getByRole("region", { name: "Inzwischen gelöscht" });
+  const hint = await openHint(alex, "Inzwischen gelöscht");
   await hint.getByRole("listitem").filter({ hasText: "Farbkreis" }).getByText("Plugin", { exact: true }).waitFor();
   await button(hint, "Verstanden: Farbkreis").click();
   await hint.waitFor({ state: "detached" });

@@ -1,7 +1,7 @@
 // Klicktests für den Abgleich mit dem echten Server.
 import assert from "node:assert/strict";
 
-import { button, createAccount, createProject, createStock, grant, heading, nav, scenario, serveApp, setUp, signIn, signOut } from "./browser.mjs";
+import { button, createAccount, createProject, createStock, grant, heading, nav, scenario, serveApp, setUp, signIn, signOut, openHint } from "./browser.mjs";
 
 const allSent = (page) => page.getByText("Alles ist auf dem Server").waitFor();
 
@@ -105,10 +105,11 @@ scenario("Abgelehntes bleibt mit Grund stehen, bis man es löscht", async ({ ope
   await alex.getByRole("link", { name: /Stadtfest/ }).waitFor();
   await grant(page, "Alex", "edit_projects", false);
   await createProject(alex, { name: "Privatparty" });
-  const refused = alex.getByRole("region", { name: "Abgelehnte Änderungen" });
+  const refused = await openHint(alex, "Abgelehnte Änderungen");
   await refused.getByText("Dafür fehlt das Recht „Projekte schreiben“.").waitFor();
   await refused.getByText("Name: Privatparty").waitFor();
   await alex.reload();
+  await openHint(alex, "Abgelehnte Änderungen");
   await refused.getByText("Privatparty", { exact: true }).waitFor();
   await nav(alex, "Projekte");
   await alex.getByRole("link", { name: /Stadtfest/ }).waitFor();

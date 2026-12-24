@@ -274,6 +274,12 @@ export async function openVersionChoice(page, name) {
   const [choice] = await Promise.all([page.waitForEvent("filechooser"), button(page, `Neue Fassung: ${name}`).click()]);
   return choice;
 }
+/** Klappt die Liste eines Hinweises unten im Bild auf und liefert ihn. */
+export async function openHint(page, name) {
+  const hint = page.getByRole("region", { name });
+  await hint.locator("details:not([open]) > summary").click();
+  return hint;
+}
 export const heading = (page, name) => page.getByRole("heading", { level: 1, name, exact: true });
 
 export async function createProject(page, { name, location = "", first = "2027-01-14", last = "2027-01-18" }) {

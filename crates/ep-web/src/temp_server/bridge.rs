@@ -10,7 +10,7 @@ use crate::{
     state::app_state,
 };
 
-/// Steht über der Seite, solange dieses Gerät weiterleiten könnte, es tut oder selbst
+/// Steht unten im Bild, solange dieses Gerät weiterleiten könnte, es tut oder selbst
 /// über ein anderes arbeitet.
 #[component]
 pub fn BridgeHint() -> impl IntoView {

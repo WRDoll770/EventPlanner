@@ -105,17 +105,19 @@ pub fn RefusedHint() -> impl IntoView {
     view! {
         <Show when=move || !state.refused.read().is_empty()>
             <section class="refused" aria-label="Abgelehnte Änderungen">
-                <h2>"Der Server hat Änderungen abgelehnt"</h2>
-                <p>
-                    "Sie gelten nicht und andere sehen sie nicht. Hier bleiben sie stehen, bis du "
-                    "sie löschst."
-                </p>
-                <ul class="rows">{move || state.refused.get().into_iter().map(row).collect_view()}</ul>
-                <Show when=move || { state.refused.read().len() > 1 }>
-                    <button class="button danger" on:click=discard_all>
-                        "Alle löschen"
-                    </button>
-                </Show>
+                <details>
+                    <summary>"Der Server hat Änderungen abgelehnt"</summary>
+                    <p>
+                        "Sie gelten nicht und andere sehen sie nicht. Hier bleiben sie stehen, bis du "
+                        "sie löschst."
+                    </p>
+                    <ul class="rows">{move || state.refused.get().into_iter().map(row).collect_view()}</ul>
+                    <Show when=move || { state.refused.read().len() > 1 }>
+                        <button class="button danger" on:click=discard_all>
+                            "Alle löschen"
+                        </button>
+                    </Show>
+                </details>
             </section>
         </Show>
     }

@@ -1,7 +1,7 @@
 // Klicktests für die Nutzerverwaltung mit dem echten Server.
 import assert from "node:assert/strict";
 
-import { PASSWORD, assertFitsPhone, button, createAccount, createProject, heading, nav, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { PASSWORD, assertFitsPhone, button, createAccount, createProject, heading, nav, scenario, serveApp, setUp, signIn, openHint } from "./browser.mjs";
 
 const dialog = (page) => page.getByRole("dialog");
 const switchOf = (page, name, permission) =>
@@ -53,6 +53,7 @@ scenario("Konto anlegen und Rechte schalten, sie gelten sofort", async ({ open, 
   await toggle(page, "Alex", "Projekte schreiben");
   await nav(alex, "Projekte");
   await createProject(alex, { name: "Hafenkonzert" });
+  await openHint(alex, "Abgelehnte Änderungen");
   await alex.getByText("Dafür fehlt das Recht „Projekte schreiben“.").waitFor();
 
   await toggle(page, "Alex", "Material schreiben");

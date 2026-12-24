@@ -580,7 +580,7 @@ pub fn Locked(#[prop(into)] text: String) -> impl IntoView {
     }
 }
 
-/// Steht über der Seite, wenn beim Abgleich jemand etwas tun muss. Die Arbeit
+/// Steht unten im Bild, wenn beim Abgleich jemand etwas tun muss. Die Arbeit
 /// geht weiter, denn alles liegt auch in diesem Browser.
 #[component]
 pub fn ConnectionHint() -> impl IntoView {

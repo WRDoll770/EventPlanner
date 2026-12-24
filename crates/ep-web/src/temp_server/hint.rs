@@ -4,7 +4,7 @@ use leptos::{prelude::*, task::spawn_local};
 use super::{open_requests, place_text};
 use crate::{format::count, route::Route, session::use_session, state::app_state};
 
-/// Steht über der Seite, solange der temporäre Server im Spiel ist.
+/// Steht unten im Bild, solange der temporäre Server im Spiel ist.
 #[component]
 pub fn TempServerHint(#[prop(into)] route: Signal<Route>) -> impl IntoView {
     let session = use_session();

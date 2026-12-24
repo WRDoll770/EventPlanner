@@ -1,7 +1,7 @@
 // Klicktest für den Hinweis, dass etwas Geändertes inzwischen gelöscht ist. Welche
 // Fälle dazugehören, prüfen die Tests in `ep-core`.
 import assert from "node:assert/strict";
-import { assertFitsPhone, button, createAccount, createProject, grant, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { assertFitsPhone, button, createAccount, createProject, grant, nav, openProject, scenario, serveApp, setUp, signIn, openHint } from "./browser.mjs";
 
 const allSent = (page) => page.getByText("Alles ist auf dem Server").waitFor();
 const entry = (page, name) => page.locator("main .rows > li").filter({ has: page.getByText(name, { exact: true }) });
@@ -70,6 +70,7 @@ scenario("Wer offline etwas inzwischen Gelöschtes geändert hat, erfährt es au
   await devices[1].context.setOffline(false);
   await allSent(laptop);
   for (const page of [laptop, phone]) {
+    await openHint(page, "Inzwischen gelöscht");
     for (const name of names) await told(page, `${name} neu.txt`).getByText("Datei in Stadtfest").waitFor();
     await told(page, "Plan neu.txt").getByText(/^Gelöscht am .* von Alex$/).waitFor();
   }
@@ -98,6 +99,7 @@ scenario("Wer offline etwas inzwischen Gelöschtes geändert hat, erfährt es au
   for (const page of [laptop, phone]) await told(page, "Text neu.txt").waitFor({ state: "detached" });
 
   await phone.reload();
+  await openHint(phone, "Inzwischen gelöscht");
   await told(phone, "Plan neu.txt").waitFor();
   assert.equal(await hint(phone).getByRole("listitem").count(), 1);
   await button(phone, "Verstanden: Plan neu.txt").click();
@@ -148,6 +150,7 @@ scenario("Ohne Netz bestätigt: mehrere auf einmal, und nach dem Neuladen bleibt
   }
   await allSent(alex.page);
   await robin.context.setOffline(false);
+  await openHint(robin.page, "Inzwischen gelöscht");
   await told(robin.page, "Hafenkonzert").getByText("Projekt", { exact: true }).waitFor();
   await allSent(robin.page);
 

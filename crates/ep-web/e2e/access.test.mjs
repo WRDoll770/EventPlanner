@@ -120,6 +120,34 @@ scenario("Eine abgelaufene Anmeldung unterbricht die Arbeit nicht", async ({ ope
   assert.equal(await page.getByText("Du bist nicht mehr angemeldet.").count(), 0);
 }, { serve: serveApp });
 
+for (const [device, viewport] of [["Handy", { width: 360, height: 740 }], ["Computer", { width: 1280, height: 800 }]]) {
+  scenario(`Der Hinweis auf die abgelaufene Anmeldung verschiebt die Seite nicht: ${device}`, async ({ open, server, context }) => {
+    const page = await open();
+    await setUp(page, server);
+    await createProject(page, { name: "Stadtfest" });
+    await page.getByText("Alles ist auf dem Server").waitFor();
+    const title = heading(page, "Stadtfest");
+    // Auf dem Handy steht das Menü darüber, und dessen Höhe hängt vom Text zur Verbindung ab.
+    const place = async () => {
+      const top = await page.getByRole("main").evaluate((main) => main.getBoundingClientRect().top);
+      return Math.round((await title.boundingBox()).y - top);
+    };
+    const before = await place();
+    await context.clearCookies();
+    await server.halt();
+    await server.restart();
+    await page.evaluate(() => dispatchEvent(new Event("online")));
+    const hint = page.getByRole("alert").filter({ hasText: "Du bist nicht mehr angemeldet." });
+    await hint.waitFor();
+    assert.equal(await place(), before);
+    const { y, height } = await hint.boundingBox();
+    assert.ok(y >= 0 && y + height <= viewport.height, "Der Hinweis ist ohne Scrollen zu sehen");
+    await assertFitsPhone(page);
+    await button(page, "Neu anmelden").click();
+    await button(page, "Anmelden").waitFor();
+  }, { serve: serveApp, viewport });
+}
+
 scenario("Ohne Server und ohne Anmeldung erklärt die Seite, was fehlt", async ({ open, server }) => {
   const page = await open();
   await setUp(page, server);
