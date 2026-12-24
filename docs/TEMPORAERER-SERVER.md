@@ -136,6 +136,7 @@ Jede Desktop-App erzeugt neben ihrem Geräteschlüssel (Ed25519, nur zum Untersc
 | Frage | Regel |
 | --- | --- |
 | Wer steht darin? | Geräte, deren Sitzung noch gilt und deren Konto „Direktnachrichten lesen“ oder „Direktnachrichten schreiben“ hat. Wer nur schreiben darf, steht ohne Schlüssel zum Verschlüsseln darin. So lassen sich seine Nachrichten prüfen, aber niemand schickt ihm welche. |
+| Wie viele Geräte je Konto? | Höchstens 32, damit ein einzelnes Konto die Liste nicht für alle lang macht. Kommt ein weiteres dazu, fällt das am längsten nicht mehr gesehene heraus. Meldet es sich wieder, wird es neu eingetragen. Wann ein Gerät da war, merkt sich der Server auf etwa eine Stunde genau. Sind mehr als 32 gleichzeitig in Betrieb, kann es deshalb bis zu einer Stunde dauern, bis ein verdrängtes wieder in der Liste steht. Bis dahin laufen seine Direktnachrichten nur über den Hauptserver. |
 | Wer bekommt sie? | Desktop-Apps von Konten mit „Direktnachrichten lesen“ oder „Direktnachrichten schreiben“ |
 | Was verrät sie? | Wie viele Geräte mit Desktop-App jemand hat. Fehlt bei allen Geräten der Schlüssel zum Verschlüsseln, erkennt man, dass die Person keine Direktnachrichten lesen darf. Die Oberfläche zeigt beides nicht. Namen der Geräte stehen nicht darin. |
 
