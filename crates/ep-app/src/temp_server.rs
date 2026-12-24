@@ -24,7 +24,7 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{DevicePass, Id, JoinState, SwitchTimes, WallTime};
+use ep_core::{DevicePass, Id, JoinState, SwitchTimes, TempServerPc, WallTime};
 use ep_discovery::{
     Errand, Guest, Host, Identity, JoinFailed, Joined, JoiningDevice, PcStream, join, join_to_share,
 };
@@ -466,6 +466,7 @@ impl Runner {
                         ..
                     },
                 ))) => {
+                    let pc = lan.pc.clone();
                     let mut sharing = JoinSet::new();
                     let hosting = self.host(
                         lan,
@@ -479,6 +480,7 @@ impl Runner {
                     let (is_back, failure) = tokio::select! {
                         ended = hosting => (false, ended.ok()),
                         () = main.until_switch(true) => (true, None),
+                        () = self.until_reassigned(&pc) => (true, None),
                     };
                     if is_back {
                         finishing
@@ -494,6 +496,7 @@ impl Runner {
                     tokio::select! {
                         () = self.visit(&lan, &pass, &servers, &mut main, &joined) => {}
                         () = self.share(&lan, &pass, &servers, joined.subscribe(), &mut finishing) => {}
+                        () = self.until_reassigned(&lan.pc) => {}
                     }
                 }
                 // Ohne gültigen Ausweis bleibt nur das Arbeiten allein.
@@ -654,6 +657,25 @@ impl Runner {
             pass.account == self.account && pass.check_holder(own, now).is_ok()
         });
         Ok(pass.map(|pass| (servers, signed, pass)))
+    }
+
+    /// Wartet auf einen neuen Ausweis, in dem ein anderer PC steht, andere Projekte oder
+    /// gar kein temporärer Server mehr.
+    ///
+    /// Den kann ein Gerät bekommen, während es noch mit dem alten arbeitet. Fällt der
+    /// Hauptserver gleich wieder aus, gäbe es sonst zwei temporäre Server.
+    async fn until_reassigned(&self, pc: &TempServerPc) {
+        let mut saved = self.store.saved();
+        loop {
+            saved.borrow_and_update();
+            // Ein abgelaufener Ausweis sagt nichts über einen anderen PC.
+            if let Ok(Some((_, _, pass))) = self.valid_pass().await
+                && pass.temp_server.as_ref() != Some(pc)
+            {
+                return;
+            }
+            news(&mut saved).await;
+        }
     }
 
     async fn role(&self) -> Result<Option<(Vec<PublicKey>, Role)>, AppError> {
