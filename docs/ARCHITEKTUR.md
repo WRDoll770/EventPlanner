@@ -208,7 +208,19 @@ Entschieden am 22.12.2026:
 - Gibt es das Projekt auf dem Gerät nicht mehr, stehen wartende Dateien auf der Seite „Projekte“.
 - Alle Tabs teilen sich die wartenden Dateien, und nur einer lädt hoch. Ohne HTTPS kennt der Browser dafür keine Sperre. Dann laden vielleicht zwei Tabs denselben Inhalt, eingetragen wird er trotzdem nur einmal.
 - Reicht der Platz auf dem Gerät nicht, sagt die Seite das gleich und nimmt die Datei nicht an. Mit Verbindung geht sie ohne Kopie auf dem Gerät hoch, dafür muss die Seite offen bleiben. So ist es immer bei der GDTF-Ablage.
-- Ansehen und Herunterladen gehen weiter nur mit Verbindung.
+- Ansehen und Herunterladen gehen nur mit Verbindung. Ausgenommen ist, was die Desktop-App [offline behält](#dateien-offline-behalten).
+
+## Dateien offline behalten
+
+- In der Desktop-App lassen sich Dateien und Ordner eines Projekts offline behalten, siehe E20. Bei einem Ordner gilt das auch für alles, was später dazukommt. Auf der Website geht es nicht, weil der Browser seinen Speicher jederzeit leeren darf.
+- Solange die Verbindung steht, holt die App neue Fassungen von selbst, eine Datei nach der anderen. Über das [Gerät einer anderen Person](TEMPORAERER-SERVER.md#kleine-dateien-über-die-brücke) lädt sie dafür nichts.
+- Als vorhanden zählt eine Datei erst, wenn sie ganz da ist und ihre Prüfsumme stimmt. Nach einer Unterbrechung geht es an derselben Stelle weiter. Bis die neue Fassung da ist, bleibt die alte, und die Oberfläche nennt sie eine ältere Fassung.
+- Reicht der Platz nicht, steht das bei der Datei. Die App löscht den Anfang wieder und versucht es später noch einmal.
+- Mit Verbindung kommt alles vom Server, damit er jedes Mal die Rechte prüft. Nur ohne ihn öffnet die App die Kopie. Ändern lässt sie sich nicht.
+- Behalten darf nur, wer „Dateien herunterladen“ hat. Fehlt das Recht oder der Zugriff später oder ist die Datei gelöscht, löscht die App die Kopie beim nächsten Abgleich. Darauf weist sie hin, bevor man das Behalten einschaltet.
+- Beim Abmelden löscht die App alle Kopien, ebenso wenn der Server die Anmeldung nicht mehr annimmt, etwa bei einem gesperrten Konto. Die Auswahl merkt sie sich und lädt nach der nächsten Anmeldung neu.
+- Die Kopien liegen unverschlüsselt im Datenordner der App. Unter macOS und Linux darf nur das eigene Benutzerkonto sie lesen, unter Windows schützt sie der Ordner des Benutzers.
+- Was bleiben darf, entscheidet `keeps_copy` in `ep-core`.
 
 ## Chat
 
@@ -298,7 +310,7 @@ Nicht jedes Projekt nutzt beide Planer. Fehlende Leistung und fehlende Stromkrei
 - **E5 (21.12.2026):** Gäste ohne Konto dürfen am temporären Server nur lesen und nur in freigegebenen Projekten.
 - **E6 (21.12.2026):** Der Hauptserver braucht eine eigene Domain, damit HTTPS funktioniert.
 - **E7 (21.12.2026):** Material wird als Stückzahl geführt. Einzelne Geräte bekommen nur wo nötig zusätzlich eine Seriennummer.
-- **E20 (24.12.2026):** Dateien im Projekt sollen auch ohne Verbindung nutzbar sein: hinzufügen (#478), in der Desktop-App offline behalten (#479) und in der Desktop-App ganz ohne Server (#480). Behalten darf nur, wer „Dateien herunterladen“ hat. Nach dem Entzug des Zugriffs bleibt eine Kopie lesbar, bis das Gerät wieder Verbindung hat. Gebaut ist bisher das [Hinzufügen](#dateien-ohne-verbindung-hinzufügen).
+- **E20 (24.12.2026):** Dateien im Projekt sollen auch ohne Verbindung nutzbar sein: hinzufügen (#478), in der Desktop-App offline behalten (#479) und in der Desktop-App ganz ohne Server (#480). Behalten darf nur, wer „Dateien herunterladen“ hat. Nach dem Entzug des Zugriffs bleibt eine Kopie lesbar, bis das Gerät wieder Verbindung hat. Gebaut sind bisher das [Hinzufügen](#dateien-ohne-verbindung-hinzufügen) und das [Behalten](#dateien-offline-behalten).
 - **E21 (24.12.2026):** Wer „Material lesen“ hat, soll sehen, dass Material für ein Projekt ohne Leserecht eingeplant ist, aber nur Material, Menge und Zeitraum (#484). Dadurch erfährt man, dass es an diesen Tagen ein weiteres Projekt gibt. Gebaut ist es noch nicht.
 
 ## Reihenfolge

@@ -18,7 +18,7 @@ use crate::{
     field_history::HistoryDialog,
     file_conflict::FileConflictPage,
     file_view::FileView,
-    files::{AccessDialog, EntryDialog, FileDialog, FolderDialog},
+    files::{AccessDialog, EntryDialog, FileDialog, FolderDialog, KeepOfflineDialog},
     format::count,
     gdtf_page::GdtfPage,
     hand_over::HandOverDialog,
@@ -209,6 +209,9 @@ pub fn App() -> impl IntoView {
             }
             Dialog::Files(_, FileDialog::Access(node)) => {
                 view! { <AccessDialog node /> }.into_any()
+            }
+            Dialog::Files(_, FileDialog::KeepOffline(node)) => {
+                view! { <KeepOfflineDialog node /> }.into_any()
             }
             Dialog::Files(_, FileDialog::Edit(node)) => view! { <EntryDialog node /> }.into_any(),
             Dialog::Files(_, FileDialog::View(node)) => view! { <FileView node /> }.into_any(),

@@ -2,6 +2,7 @@
 
 mod access_dialog;
 mod entry_dialog;
+mod offline;
 mod uploads;
 
 use ep_core::{
@@ -13,6 +14,8 @@ use leptos::{ev, html, prelude::*, task::spawn_local};
 
 pub use access_dialog::AccessDialog;
 pub use entry_dialog::{EntryDialog, FolderDialog};
+pub use offline::{KeepOfflineDialog, OLDER_VERSION, OfflineCopies, copy_in_use, is_older};
+use offline::{OfflineButton, OfflineSummary, OfflineText};
 pub use uploads::Uploads;
 use uploads::{Goal, Status, Upload};
 
@@ -39,6 +42,8 @@ pub enum FileDialog {
     View(FileNode),
     /// Freigaben für Personen und Links nach außen.
     Access(FileNode),
+    /// Für die Zeit ohne Verbindung auf diesem Rechner behalten.
+    KeepOffline(FileNode),
 }
 
 /// Der Name zum Anzeigen. Er fehlt nur, solange erst ein Teil angekommen ist.
@@ -188,6 +193,7 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                             )
                     }}
                 </p>
+                <OfflineSummary project />
                 <UploadList project=Some(project) files />
                 <Show
                     when=move || !is_empty.get()
@@ -212,7 +218,7 @@ pub fn FilesPage(project: Id, folder: Option<Id>) -> impl IntoView {
                             {match node.kind {
                                 NodeKind::Folder => view! { <FolderRow node files /> }.into_any(),
                                 NodeKind::File(content) => {
-                                    view! { <FileRow node content /> }.into_any()
+                                    view! { <FileRow node content files /> }.into_any()
                                 }
                             }}
                         </For>
@@ -307,8 +313,10 @@ fn FolderRow(node: FileNode, files: Memo<ProjectFiles>) -> impl IntoView {
             <a class="row-text" href=route.to_string()>
                 <b>{name.clone()}</b>
                 <span>{details}</span>
+                <OfflineText node=node.clone() files />
             </a>
             <div class="row-actions">
+                <OfflineButton node=node.clone() name=name.clone() />
                 <AccessButton node=node.clone() name=name.clone() />
                 <EditButton node name />
             </div>
@@ -321,6 +329,14 @@ fn FolderRow(node: FileNode, files: Memo<ProjectFiles>) -> impl IntoView {
 pub fn is_at_server(node: &FileNode) -> Memo<bool> {
     let size = content_size(node);
     is_content_at_server(node.object, FileField::Content.of_file(), size)
+}
+
+/// Lässt sich die Datei gerade öffnen, vom Server oder aus einer Kopie auf diesem
+/// Rechner?
+pub fn can_be_opened(node: &FileNode) -> Memo<bool> {
+    let is_at_server = is_at_server(node);
+    let copy = copy_in_use(node.object);
+    Memo::new(move |_| is_at_server.get() || copy.read().is_some())
 }
 
 /// Ebenso für eine Datei dieser Größe, deren Prüfsumme in diesem Feld steht.
@@ -368,7 +384,11 @@ fn is_field_waiting(object: ObjectRef, field: Field) -> Memo<bool> {
 }
 
 #[component]
-fn FileRow(node: FileNode, content: Option<FileContent>) -> impl IntoView {
+fn FileRow(
+    node: FileNode,
+    content: Option<FileContent>,
+    files: Memo<ProjectFiles>,
+) -> impl IntoView {
     let state = app_state();
     let session = use_session();
     let object = node.object;
@@ -389,7 +409,7 @@ fn FileRow(node: FileNode, content: Option<FileContent>) -> impl IntoView {
             Some(format!("{time}, {person}"))
         })
     };
-    let is_ready = is_at_server(&node);
+    let is_ready = can_be_opened(&node);
     let bytes = content_size(&node);
     let can_be_shown = can_be_shown(&node);
     let (may_write, may_download) = (
@@ -407,12 +427,16 @@ fn FileRow(node: FileNode, content: Option<FileContent>) -> impl IntoView {
                 <b>{name.clone()}</b>
                 <span>{size}</span>
                 <span>{changed}</span>
+                <OfflineText node=node.clone() files />
                 {move || {
+                    if is_ready.get() {
+                        return None;
+                    }
                     if let Some(reason) = session.too_large(bytes) {
                         return Some(view! { <span>{reason}</span> }.into_any());
                     }
                     let what = match (can_be_shown, may_download.get()) {
-                        _ if !session.can_load(bytes) || is_ready.get() => return None,
+                        _ if !session.can_load(bytes) => return None,
                         (true, true) => "Ansehen und Herunterladen geht",
                         (true, false) => "Ansehen geht",
                         (false, true) => "Herunterladen geht",
@@ -432,6 +456,7 @@ fn FileRow(node: FileNode, content: Option<FileContent>) -> impl IntoView {
                     label=name.clone()
                     is_ready
                 />
+                <OfflineButton node=node.clone() name=name.clone() />
                 <Show when=move || may_write.get()>
                     <button
                         type="button"

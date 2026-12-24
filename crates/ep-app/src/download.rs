@@ -29,6 +29,16 @@ pub async fn save(mut response: Response, folder: &Path, name: &str) -> Result<S
     target.finish(result).await
 }
 
+/// Wie [`save`], für eine Datei, die schon auf diesem Rechner liegt.
+pub async fn save_copy(from: &Path, folder: &Path, name: &str) -> Result<String, AppError> {
+    let mut source = File::open(from).await.map_err(AppError::Download)?;
+    let mut target = Target::create(folder, name).await?;
+    let copying = tokio::io::copy(&mut source, &mut target.file).await;
+    target
+        .finish(copying.map(drop).map_err(AppError::Download))
+        .await
+}
+
 /// Wie [`save`], für einen Inhalt, der schon da ist.
 pub async fn save_bytes(content: &[u8], folder: &Path, name: &str) -> Result<String, AppError> {
     let mut target = Target::create(folder, name).await?;

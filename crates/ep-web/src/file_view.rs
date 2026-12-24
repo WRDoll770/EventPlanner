@@ -15,7 +15,10 @@ use crate::{
     attachment_view::MediaPlayer,
     browser::{ObjectUrl, blob},
     dialog::DialogFrame,
-    files::{Download, DownloadSource, FileDialog, is_at_server, shown_name},
+    files::{
+        Download, DownloadSource, FileDialog, OLDER_VERSION, can_be_opened, copy_in_use, is_older,
+        shown_name,
+    },
     pdf_viewer::{PdfViewer, needs_password},
     rights::may_in,
     state::{AppState, Dialog, app_state},
@@ -131,7 +134,12 @@ impl Source {
 pub fn FileView(node: FileNode) -> impl IntoView {
     let state = app_state();
     let file = node.object;
-    let is_ready = is_at_server(&node);
+    let is_ready = can_be_opened(&node);
+    let copy = copy_in_use(file);
+    let hint = move || {
+        copy.with(|copy| is_older(copy.as_ref()))
+            .then_some(OLDER_VERSION)
+    };
     let may_download = may_in(file.project, Permission::DownloadFiles);
     let name = shown_name(&node);
     let size = match node.kind {
@@ -141,7 +149,7 @@ pub fn FileView(node: FileNode) -> impl IntoView {
     let preview = preview(&node);
     let close = move |()| state.dialog.set(None);
     view! {
-        <ContentView source=Source::File(file) name=name.clone() preview size is_ready may_download on_close=close>
+        <ContentView source=Source::File(file) name=name.clone() preview size is_ready hint=Signal::derive(hint) may_download on_close=close>
             <Download source=DownloadSource::File(file, None) label=name.clone() name=name.clone() is_ready />
         </ContentView>
     }
@@ -155,9 +163,12 @@ pub fn ContentView(
     /// `None`, wenn der Event Planner so etwas nicht zeigt.
     preview: Option<Preview>,
     size: u64,
-    /// Lässt sich der Inhalt gerade vom Server holen?
+    /// Lässt sich der Inhalt gerade holen?
     #[prop(into)]
     is_ready: Signal<bool>,
+    /// Was über den Inhalt sonst noch zu wissen ist.
+    #[prop(optional)]
+    hint: Signal<Option<&'static str>>,
     /// Im Projekt der Datei oder Nachricht.
     may_download: Memo<bool>,
     #[prop(into)] on_close: Callback<()>,
@@ -247,6 +258,7 @@ pub fn ContentView(
                     <ZoomButtons zoom on_change=move |step| zoom.set(step) />
                 </Show>
             </div>
+            {move || hint.get().map(|hint| view! { <p class="soft">{hint}</p> })}
             {content}
             <Show when=move || !may_download.get()>
                 <p class="soft">

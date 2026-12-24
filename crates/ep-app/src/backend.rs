@@ -38,6 +38,7 @@ use crate::{
     download,
     identity::Identity,
     media::MediaFile,
+    offline_files::{self, OfflineFiles, delete_copies_except},
     receive::Receiver,
     saved::{Login, Saved, SavedAccount},
     server::{Http, read_content},
@@ -101,6 +102,7 @@ struct Online {
     sync: SyncClient,
     sharing: Arc<Sharing>,
     temp_server: TempServer,
+    offline_files: OfflineFiles,
     watching: JoinHandle<()>,
 }
 
@@ -170,6 +172,11 @@ impl Backend {
             network,
             receiver: Receiver::start(folder),
         });
+        let signed_in = match &saved {
+            Saved::Server { login, .. } => login.as_ref().and_then(|login| login.account.id()),
+            _ => None,
+        };
+        delete_copies_except(folder, signed_in).await;
         let online = match &saved {
             Saved::Server {
                 address,
@@ -241,8 +248,10 @@ impl Backend {
         let (address, reply) = self.0.http.send_to_any(&addresses, cookie, request).await?;
         if is_sign_out && reply.answer.status == 204 {
             let mut current = self.0.current.write().await;
+            current.stop_offline_files().await;
             let saved = current.signed_out();
             self.0.replace(&mut current, saved, None)?;
+            delete_copies_except(&self.0.folder, None).await;
         } else if let Some(session) = reply.session {
             self.sign_in(address, session, None).await?;
         } else if let Some(session) = unfinished
@@ -313,10 +322,44 @@ impl Backend {
         file: ObjectRef,
         version: Option<Id>,
     ) -> Result<Vec<u8>, AppError> {
+        if version.is_none()
+            && let Some(copy) = self.offline_copy(file).await
+        {
+            if copy.content.size > LARGEST_COMPARED as u64 {
+                return Err(AppError::InvalidRequest);
+            }
+            return tokio::fs::read(copy.path).await.map_err(AppError::Folder);
+        }
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
         let response = http.file(&address, &session, file, version, ContentPurpose::Show);
         read_content(response.await?, LARGEST_COMPARED).await
+    }
+
+    /// Siehe [`OfflineFiles::instead_of_server`].
+    pub(crate) async fn offline_copy(&self, file: ObjectRef) -> Option<offline_files::Copy> {
+        let current = self.0.current.read().await;
+        let online = current.online.as_ref()?;
+        online.offline_files.instead_of_server(file)
+    }
+
+    /// Wartet, bis sich bei den behaltenen Dateien seit `seen` etwas geändert hat. Bei 0
+    /// kommt die Antwort sofort.
+    pub async fn offline_files(&self, seen: u64) -> Result<ep_json::OfflineFiles, AppError> {
+        let watcher = {
+            let current = self.0.current.read().await;
+            let online = current.online.as_ref().ok_or(AppError::NotSignedIn)?;
+            online.offline_files.watch()
+        };
+        watcher.overview(seen).await.ok_or(AppError::NotSignedIn)
+    }
+
+    /// Behält eine Datei oder einen Ordner für die Zeit ohne Verbindung oder hört damit
+    /// auf. Dann ist auch die Kopie gleich weg.
+    pub async fn keep_offline(&self, object: ObjectRef, keep: bool) -> Result<(), AppError> {
+        let current = self.0.current.read().await;
+        let online = current.online.as_ref().ok_or(AppError::NotSignedIn)?;
+        online.offline_files.mark(object, keep)
     }
 
     /// Siehe [`Http::media_part`].
@@ -340,6 +383,11 @@ impl Backend {
         folder: &Path,
         name: &str,
     ) -> Result<String, AppError> {
+        if version.is_none()
+            && let Some(copy) = self.offline_copy(file).await
+        {
+            return download::save_copy(&copy.path, folder, name).await;
+        }
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
         let response = http.file(&address, &session, file, version, ContentPurpose::Save);
@@ -473,6 +521,8 @@ impl Backend {
             return Err(AppError::InvalidRequest);
         };
         online.workspace.store.forget_main_server().await?;
+        // Sonst arbeiteten gleich zwei im selben Ordner.
+        online.offline_files.stop().await;
         // Was gerade geteilt wird, hat mit dem Abgleich nichts zu tun.
         let sharing = Some(Arc::clone(&online.sharing));
         *online = self
@@ -742,6 +792,13 @@ impl Current {
         }
     }
 
+    /// Danach schreibt niemand mehr in den Ordner mit den behaltenen Dateien.
+    async fn stop_offline_files(&mut self) {
+        if let Some(online) = &mut self.online {
+            online.offline_files.stop().await;
+        }
+    }
+
     fn wake(&self) {
         if let Some(online) = &self.online {
             online.sync.wake();
@@ -902,6 +959,14 @@ impl Shared {
             device,
             author,
         };
+        let offline_files = offline_files::Setup {
+            workspace: workspace.clone(),
+            account: login.account.clone(),
+            http: self.http.clone(),
+            session: login.session.clone(),
+            status: sync.status(),
+        };
+        let offline_files = OfflineFiles::start(&self.folder, offline_files).await?;
         let watching = tokio::spawn(watch_sync(
             Arc::downgrade(self),
             workspace.clone(),
@@ -914,6 +979,7 @@ impl Shared {
             sync,
             sharing,
             temp_server,
+            offline_files,
             watching,
         })
     }
@@ -946,9 +1012,12 @@ impl Shared {
         if login.session != session || login.account.id != new.id || login.account == new {
             return;
         }
-        let SavedAccount { .. } = std::mem::replace(&mut login.account, new);
+        login.account = new.clone();
         // Klappt es nicht, fragt die App beim nächsten Start einfach neu.
         let _ = current.saved.save(&self.folder);
+        if let Some(online) = &current.online {
+            online.offline_files.use_account(new);
+        }
         self.announce(true);
     }
 }

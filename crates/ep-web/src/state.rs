@@ -16,7 +16,7 @@ use crate::{
     deleted_meanwhile::DeletedMeanwhile,
     desktop,
     dmx::DmxDialog,
-    files::{FileDialog, Uploads},
+    files::{FileDialog, OfflineCopies, Uploads},
     outgoing::{self, Outgoing},
     plugin_list::PluginEntry,
     power::PowerDialog,
@@ -114,6 +114,8 @@ pub struct AppState {
     pub outgoing: Outgoing,
     /// Dateien, die gerade in Projekte oder die GDTF-Ablage hochladen.
     pub uploads: Uploads,
+    /// Dateien, die die Desktop-App für die Zeit ohne Verbindung behält.
+    pub offline: OfflineCopies,
     /// 3D-Modelle, die noch für alle zum Server müssen.
     pub model_uploads: ModelUploads,
     /// Karten mit allem, worüber noch jemand entscheiden muss.
@@ -192,6 +194,7 @@ impl AppState {
             chat: Chat::start(session, data),
             outgoing,
             uploads,
+            offline: OfflineCopies::new(),
             model_uploads,
             conflicts: Memo::new(move |_| {
                 data.with(|data| match data {
@@ -300,6 +303,7 @@ impl AppState {
                         state.sync.set_value(Some(handle));
                     } else {
                         desktop::watch(state, session);
+                        state.offline.watch();
                         state.local_projects.set(desktop::local_projects().await);
                     }
                 }

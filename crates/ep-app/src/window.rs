@@ -2,8 +2,8 @@ use std::{collections::BTreeSet, io, path::PathBuf, time::Duration};
 
 use ep_core::{Id, ObjectRef};
 use ep_json::{
-    Answer, DecideRequest, DeviceDecision, Overview, ReceiveAnswer, ReceiveRequest, Received,
-    ReceivedAction, ServerAnswer, ServerRequest, WriteRequest,
+    Answer, DecideRequest, DeviceDecision, OfflineFiles, Overview, ReceiveAnswer, ReceiveRequest,
+    Received, ReceivedAction, ServerAnswer, ServerRequest, WriteRequest,
 };
 use ep_sync::temp_share::{ChosenFiles, Link, ShareOverview};
 use ep_version::Release;
@@ -321,6 +321,29 @@ async fn save_bytes(
     let folder = (system.downloads)(&app).map_err(|error| error.to_string())?;
     let backend = data.backend(&app).await?;
     text(backend.save_bytes(&bytes, &folder, &name).await)
+}
+
+/// Wartet, bis sich bei den Dateien für die Zeit ohne Verbindung etwas geändert hat.
+#[tauri::command]
+async fn offline_files(app: AppHandle, data: State<'_, Data>, seen: u64) -> Reply<OfflineFiles> {
+    text(data.backend(&app).await?.offline_files(seen).await)
+}
+
+/// Behält eine Datei oder einen Ordner für die Zeit ohne Verbindung oder hört damit auf.
+#[tauri::command]
+async fn keep_offline(
+    app: AppHandle,
+    data: State<'_, Data>,
+    project: String,
+    entry: String,
+    keep: bool,
+) -> Reply<()> {
+    let backend = data.backend(&app).await?;
+    let object = ObjectRef {
+        project: read_id(&project)?,
+        object: read_id(&entry)?,
+    };
+    text(backend.keep_offline(object, keep).await)
 }
 
 /// Speichert eine Version eines Plugins, sonst wie [`save_attachment`]. Ohne `file`
@@ -702,6 +725,8 @@ pub fn app_with(system: System) -> Builder<Wry> {
             file_content,
             save_file,
             save_bytes,
+            offline_files,
+            keep_offline,
             save_plugin_version,
             plugin_image,
             sign_in_with_browser,

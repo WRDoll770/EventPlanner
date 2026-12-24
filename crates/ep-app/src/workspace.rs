@@ -58,6 +58,11 @@ impl Workspace {
         self.answer(true, person).await
     }
 
+    /// Der Stand, so wie ihn die Oberfläche aus [`Self::load`] liest.
+    pub async fn current(&self, person: &Person) -> Result<Snapshot, AppError> {
+        Ok(self.contents().await?.snapshot(self.author, person))
+    }
+
     /// Speichert alles aus `request` oder nichts.
     ///
     /// Kannte die Oberfläche nicht den neuesten Stand, bekommt sie ihn und muss
@@ -109,7 +114,7 @@ impl Workspace {
         decision: &Decision,
         person: &Person,
     ) -> Result<(), AppError> {
-        let state = self.contents().await?.snapshot(self.author, person);
+        let state = self.current(person).await?;
         if state.rejected.iter().any(|(own, _)| own == decision) {
             self.store.discard_decision(decision).await?;
         }

@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
-use ep_core::{Id, Permission};
-use ep_json::{Absence, RightsByProject};
+use ep_core::{Id, Permission, PermissionSet};
+use ep_json::{Absence, RightsByProject, read_codes};
 use ep_sync::is_same_address;
 use serde::{Deserialize, Serialize};
 
@@ -69,6 +69,15 @@ impl SavedAccount {
 
     pub fn may(&self, permission: Permission) -> bool {
         self.is_admin || self.permissions.iter().any(|own| own == permission.code())
+    }
+
+    /// Was die Person in diesem Projekt darf.
+    pub fn permissions_in(&self, project: Id) -> PermissionSet {
+        if self.is_admin {
+            return Permission::ALL.into_iter().collect();
+        }
+        let general = read_codes(&self.permissions);
+        self.projects.accesses().get(project).permissions(general)
     }
 
     pub fn person(&self) -> Person {
@@ -240,7 +249,15 @@ mod tests {
         };
         assert!(login.account.may(Permission::EditProjects));
         assert!(!login.account.may(Permission::EditMaterial));
+        let may_download = |account: &SavedAccount, project| {
+            let permissions = account.permissions_in(Id::from_u128(project));
+            permissions.contains(Permission::DownloadFiles)
+        };
+        // Projekt 9 gehört der Person.
+        assert!(may_download(&login.account, 9));
+        assert!(!may_download(&login.account, 10));
         login.account.is_admin = true;
         assert!(login.account.may(Permission::EditMaterial));
+        assert!(may_download(&login.account, 10));
     }
 }

@@ -1,6 +1,8 @@
 //! Prüft die App mit einem echten Hauptserver, ohne Fenster.
 
 mod common;
+#[path = "common/offline_files.rs"]
+mod offline_files;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1146,7 +1148,7 @@ async fn remove_key(folder: &std::path::Path) {
 /// Ein Server, der nur die Anmeldung über einen Anbieter kennt, und eine App dazu.
 async fn server_with_provider(folder: &TempDir) -> (TestServer, App) {
     let issuer = start_provider().await;
-    let server = TestServer::start_with_provider(folder.path(), issuer).await;
+    let server = TestServer::start_with_provider(folder.path(), None, issuer).await;
     let app = App::new().await;
     app.backend.connect(Some(&server.address)).await.unwrap();
     (server, app)
