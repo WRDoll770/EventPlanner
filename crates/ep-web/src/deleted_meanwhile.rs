@@ -127,19 +127,21 @@ pub fn DeletedMeanwhileHint() -> impl IntoView {
     view! {
         <Show when=move || !state.deleted_meanwhile.read().is_empty()>
             <section class="deleted-meanwhile" aria-label="Inzwischen gelöscht">
-                <h2>"Du hast etwas geändert, das inzwischen gelöscht ist"</h2>
-                <p>
-                    "Beim Wiederherstellen gilt der neueste Stand, deine Änderung geht also nicht "
-                    "verloren. Das geht auch später noch unter „Gelöschtes“."
-                </p>
-                <ul class="rows">
-                    {move || state.deleted_meanwhile.get().into_iter().map(row).collect_view()}
-                </ul>
-                <Show when=move || { state.deleted_meanwhile.read().len() > 1 }>
-                    <button class="button" disabled=busy on:click=confirm_all>
-                        "Alles verstanden"
-                    </button>
-                </Show>
+                <details>
+                    <summary>"Du hast etwas geändert, das inzwischen gelöscht ist"</summary>
+                    <p>
+                        "Beim Wiederherstellen gilt der neueste Stand, deine Änderung geht also nicht "
+                        "verloren. Das geht auch später noch unter „Gelöschtes“."
+                    </p>
+                    <ul class="rows">
+                        {move || state.deleted_meanwhile.get().into_iter().map(row).collect_view()}
+                    </ul>
+                    <Show when=move || { state.deleted_meanwhile.read().len() > 1 }>
+                        <button class="button" disabled=busy on:click=confirm_all>
+                            "Alles verstanden"
+                        </button>
+                    </Show>
+                </details>
             </section>
         </Show>
     }

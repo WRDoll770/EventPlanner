@@ -1,7 +1,7 @@
 // Klicktests für den Chat mit dem echten Server.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { assertFitsPhone, button, createAccount, createProject, grant, heading, nav, openProject, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { assertFitsPhone, button, createAccount, createProject, grant, heading, nav, openProject, scenario, serveApp, setUp, signIn, openHint } from "./browser.mjs";
 import { clip, pdf, photo } from "./media.mjs";
 
 const allSent = (page) => page.getByText("Alles ist auf dem Server").waitFor();
@@ -229,7 +229,7 @@ scenario("Gesperrte und gelöschte Personen stehen nicht zur Auswahl, und nichts
   await changeAccount(kim.page, "Zoe", "delete");
   await alex.context.setOffline(false);
   await alex.page.evaluate(() => dispatchEvent(new Event("online")));
-  const refused = alex.page.getByRole("region", { name: "Abgelehnte Änderungen" });
+  const refused = await openHint(alex.page, "Abgelehnte Änderungen");
   await refused.getByText("Die Person hat kein Konto mehr und bekommt die Nachricht nicht.").waitFor();
   await refused.getByText("Tor 3 ist offen", { exact: true }).waitFor();
   await alex.page.getByText("Zoe hat kein Konto mehr und bekommt keine Nachrichten.").waitFor();
@@ -413,7 +413,7 @@ scenario("Ohne das Recht bleibt die Nachricht mit Grund stehen, HTML bleibt Text
   await grant(kim.page, "Alex", "write_chat", false);
   await input(alex.page).fill("geht nicht mehr");
   await button(alex.page, "Senden").click();
-  const refused = alex.page.getByRole("region", { name: "Abgelehnte Änderungen" });
+  const refused = await openHint(alex.page, "Abgelehnte Änderungen");
   await refused.getByText("Dafür fehlt das Recht „Projekt-Chat schreiben“.").waitFor();
   await refused.getByText("geht nicht mehr", { exact: true }).waitFor();
   assert.equal(await message(kim.page, "geht nicht mehr").count(), 0);

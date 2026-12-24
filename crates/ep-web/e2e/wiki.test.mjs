@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { assertFitsPhone, button, createAccount, grant, heading, scenario, serveApp, setUp, signIn } from "./browser.mjs";
+import { assertFitsPhone, button, createAccount, grant, heading, scenario, serveApp, setUp, signIn, openHint } from "./browser.mjs";
 
 const link = (page, name) => page.getByRole("main").getByRole("link", { name, exact: true });
 const dialog = (page) => page.getByRole("dialog");
@@ -272,7 +272,7 @@ scenario("Wiki offline ändern, wieder verbinden, und das Recht prüft der Serve
   await grant(page, "Alex", "edit_wiki", false);
   await edit(alex, { text: "nicht erlaubt" });
   await save(alex);
-  const refused = alex.getByRole("region", { name: "Abgelehnte Änderungen" });
+  const refused = await openHint(alex, "Abgelehnte Änderungen");
   await refused.getByText("Wiki-Seite. Dafür fehlt das Recht „Wiki schreiben“.").waitFor();
   await refused.getByText("Text: nicht erlaubt").waitFor();
   await alex.getByText("alt", { exact: true }).waitFor();

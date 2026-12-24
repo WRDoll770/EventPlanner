@@ -233,13 +233,16 @@ a.row:hover { background: var(--panel); }
 .warning, .alert { border: 1px solid var(--hot); border-radius: 10px; padding: 12px 16px; color: var(--hot); }
 details.warning { padding-block: 4px; }
 /* Bleibt unten im Bild, ohne die Seite zu verschieben. Ganz unten steht es unter dem Inhalt und verdeckt nichts. */
-.late-hints { position: sticky; bottom: 16px; display: grid; gap: 8px; max-height: 70dvh; overflow-y: auto; border-radius: 10px; }
-.late-hints:not(:has(details)) { display: none; }
-.late-hints > .warning { background: var(--bg); }
+.late-hints { position: sticky; bottom: 16px; max-height: 70dvh; overflow-y: auto; border-radius: 10px; }
+.late-hints :is(.warning, .alert, .refused, .deleted-meanwhile) { background: var(--bg); margin: 0; }
+.late-hints :is(.warning, .alert, .refused, .deleted-meanwhile):not(:first-child), .late-hints > :not(:first-child):has(.warning) { margin-top: 8px; }
 /* Mit der Tastatur Angesteuertes landet sonst dahinter. */
-:root:has(.late-hints > details) { scroll-padding-bottom: 140px; }
+:root:has(.late-hints details) { scroll-padding-bottom: 140px; }
+:root:has(.late-hints .alert) { scroll-padding-bottom: 40dvh; }
 /* Die Meldung steht über dem Hinweis. Am Ende der Seite verdeckt sie höchstens ihn, nie den Inhalt. */
-:root:has(.late-hints > details) .notice { bottom: 84px; }
+:root:has(.late-hints details) .notice { bottom: 84px; }
+/* Ist er höher, weicht sie an den oberen Rand aus. */
+:root:has(.late-hints :is(.alert, details[open], details ~ details, section + section)) .notice { bottom: auto; top: 20px; }
 .warning > :not(summary) { color: var(--ink); margin-bottom: 12px; }
 .warning > p:empty { margin: 0; }
 .warning > ul { padding-left: 20px; list-style: disc; }
@@ -499,13 +502,13 @@ button.row:hover { background: var(--panel); }
 }
 
 /* Abgelehnte Änderungen */
-.refused { border: 1px solid var(--hot); border-radius: 10px; padding: 12px 16px; margin-bottom: 20px; }
-.refused h2 { color: var(--hot); }
-.refused > .button { margin-top: 12px; }
+.refused { border: 1px solid var(--hot); border-radius: 10px; padding: 4px 16px; }
+.refused summary { color: var(--hot); }
+.refused details > .button { margin: 12px 0 8px; }
 
 /* Etwas, das die Person geändert hat, ist inzwischen gelöscht */
-.deleted-meanwhile { border: 1px solid var(--main); border-radius: 10px; padding: 12px 16px; margin-bottom: 20px; }
-.deleted-meanwhile > .button { margin-top: 12px; }
+.deleted-meanwhile { border: 1px solid var(--main); border-radius: 10px; padding: 4px 16px; }
+.deleted-meanwhile details > .button { margin: 12px 0 8px; }
 
 /* Gelöschtes: Auf dem Handy steht der Knopf unter dem Text. */
 @media (max-width: 600px) {

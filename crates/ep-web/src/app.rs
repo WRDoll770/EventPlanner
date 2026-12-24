@@ -96,17 +96,6 @@ pub fn App() -> impl IntoView {
         <div class="shell">
             <SideBar route />
             <main node_ref=main tabindex="-1">
-                {move || state.alert.get().map(|text| view! {
-                    <div class="alert" role="alert">
-                        <p>{text}</p>
-                        <button class="button" on:click=move |_| state.alert.set(None)>"Schließen"</button>
-                    </div>
-                })}
-                <ConnectionHint />
-                <TempServerHint route />
-                <BridgeHint />
-                <RefusedHint />
-                <DeletedMeanwhileHint />
                 {move || match shown.get() {
                     Shown::Loading => view! { <p class="empty">"Wird geladen …"</p> }.into_any(),
                     Shown::Failure(text) => view! { <Failure text /> }.into_any(),
@@ -165,11 +154,24 @@ pub fn App() -> impl IntoView {
                         Route::Unknown => view! { <UnknownPage /> }.into_any(),
                     },
                 }}
-                // Sie hängen von Antworten ab, die erst nach dem Laden kommen. Über der Seite
-                // schöben sie weg, worauf die Person gerade klickt.
-                <div class="late-hints" role="status">
-                    <ProtectionHint />
-                    <BackupHint />
+                // Sie kommen erst, wenn die Seite schon zu sehen ist. Über der Seite schöben sie
+                // weg, worauf die Person gerade klickt.
+                <div class="late-hints">
+                    {move || state.alert.get().map(|text| view! {
+                        <div class="alert" role="alert">
+                            <p>{text}</p>
+                            <button class="button" on:click=move |_| state.alert.set(None)>"Schließen"</button>
+                        </div>
+                    })}
+                    <ConnectionHint />
+                    <TempServerHint route />
+                    <BridgeHint />
+                    <RefusedHint />
+                    <DeletedMeanwhileHint />
+                    <div role="status">
+                        <ProtectionHint />
+                        <BackupHint />
+                    </div>
                 </div>
             </main>
         </div>
