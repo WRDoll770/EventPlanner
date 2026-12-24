@@ -100,7 +100,7 @@ scripts/test-app-update.sh
 - `src/saved.rs` merkt sich Server und Anmeldung.
 - `src/notification.rs` zeigt Benachrichtigungen des Betriebssystems und meldet, ob jemand sie anklickt. Unter Windows und macOS erscheinen sie nur in der installierten App unter ihrem Namen.
 - `src/app_update.rs` holt Updates vom Server, `src/window/update.rs` prüft und installiert sie.
-- `src/window.rs` öffnet das Fenster und verbindet es mit dem Speicher.
+- `src/window.rs` öffnet das Fenster und verbindet es mit dem Speicher. `src/window/crash.rs` lädt die Oberfläche unter Linux und macOS neu, wenn der Prozess abstürzt, der sie zeichnet.
 - `capabilities/main.json` legt fest, was die Oberfläche darf: laden, speichern, über die App mit dem gewählten Server arbeiten, dessen Anmeldung im Browser öffnen, ausgewählte Dateien teilen, geteilte Dateien in einen ausgewählten Ordner laden, Dateien vom Server bei den Downloads speichern, benachrichtigen und unterschriebene Updates vom Server installieren. Das Cookie der Anmeldung bekommt sie nie. Eine neue Funktion muss dort und in `build.rs` stehen.
 - Sprachnachrichten aufnehmen hängt vom System ab. `Info.plist` und `Entitlements.plist` erlauben es unter macOS, nachdem die Person gefragt wurde. Unter Linux fehlt es je nach WebKitGTK, dann sagt die App das.
 - `tauri.conf.json` verbietet der Oberfläche fremde Skripte und Zugriffe aufs Netz.
