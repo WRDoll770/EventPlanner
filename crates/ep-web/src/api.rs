@@ -258,6 +258,16 @@ async fn send_to(
     path: &str,
     body: &[(&str, JsValue)],
 ) -> Result<JsValue, ApiError> {
+    accept(ask(server, method, path, body).await?)
+}
+
+/// Wie [`send_to`], liefert aber Status und JSON, auch wenn der Server ablehnt.
+async fn ask(
+    server: Option<&str>,
+    method: &str,
+    path: &str,
+    body: &[(&str, JsValue)],
+) -> Result<(u16, Option<JsValue>), ApiError> {
     let unreachable = |_: JsValue| ApiError::Unreachable;
     let body = if body.is_empty() {
         None
@@ -268,16 +278,15 @@ async fn send_to(
         }
         Some(JSON::stringify(&object).map_err(unreachable)?)
     };
-    let answer = if is_desktop_app() {
-        ask_app(method, path, body.map(String::from)).await?
+    if is_desktop_app() {
+        ask_app(method, path, body.map(String::from)).await
     } else {
         let body = body.map(|text| ("application/json", text.into()));
         let response = fetch(server, method, path, body, TIMEOUT_MILLIS).await;
         read_json(&response.map_err(unreachable)?)
             .await
-            .map_err(unreachable)?
-    };
-    accept(answer)
+            .map_err(unreachable)
+    }
 }
 
 /// Das JSON einer Antwort, oder warum es keins gibt.
