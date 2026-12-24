@@ -188,6 +188,45 @@ scenario("Ohne Verbindung hinzugefügt: übersteht das Neuladen und kommt genau 
   assert.ok((await download(other, "Plan.pdf")).equals(plan));
 }, { serve: serveApp });
 
+scenario("Verworfen ist eine Datei erst, wenn sie auch vom Gerät gelöscht ist", async (tools) => {
+  const page = await start(tools);
+  await prepareOffline(page);
+  await setOffline(tools.context, true);
+  await page.getByText(/^Du bist offline\./).waitFor();
+  await pick(page, [file("Irrtum.txt", "x")]);
+  const row = uploads(page).filter({ hasText: "Irrtum.txt" });
+  await row.getByText(WAITS).waitFor();
+
+  // Solange dieser Zugriff offen ist, kann der Browser nichts löschen.
+  await page.evaluate(async () => {
+    const { name } = (await indexedDB.databases()).find((one) => one.name.startsWith("event-planner-uploads-"));
+    const database = await new Promise((resolve, reject) => {
+      const request = indexedDB.open(name);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const entries = database.transaction("entries", "readwrite").objectStore("entries");
+    window.isBlocked = true;
+    const block = () => {
+      if (window.isBlocked) entries.count().onsuccess = block;
+      else database.close();
+    };
+    block();
+  });
+  await button(page, "Abbrechen: Irrtum.txt").click();
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 300)));
+  assert.equal(await row.count(), 1, "steht noch da, solange sie auf dem Gerät liegt");
+  await page.evaluate(() => { window.isBlocked = false; });
+  await row.waitFor({ state: "detached" });
+
+  await page.reload();
+  await page.getByText(/^Du bist offline\./).waitFor();
+  await setOffline(tools.context, false);
+  await allSent(page);
+  assert.equal(await uploads(page).count(), 0);
+  assert.equal(await entry(page, "Irrtum.txt").count(), 0);
+}, { serve: serveApp });
+
 scenario("Zwei Tabs laden dieselbe Datei nicht doppelt hoch", async (tools) => {
   const first = await start(tools);
   await allSent(first);
