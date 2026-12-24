@@ -23,6 +23,7 @@ mod local_network;
 mod media;
 #[cfg(feature = "window")]
 mod notification;
+mod offline_files;
 mod pass;
 mod receive;
 mod saved;

@@ -81,12 +81,22 @@ pub fn SignOutDialog() -> impl IntoView {
             }
         })
     };
+    let offline_hint = move || {
+        state.offline.has_any().then(|| {
+            view! {
+                <p>
+                    "Deine Offline-Dateien löscht die App dabei von diesem Rechner. Meldest du dich hier wieder an, lädt sie sie neu."
+                </p>
+            }
+        })
+    };
     let has_waiting = move || only_here() > 0;
     view! {
         <DialogFrame title="Abmelden?" on_close=move |()| close()>
             {warning}
             {upload_warning}
             {share_warning}
+            {offline_hint}
             <p role="alert" class="problem">{problem}</p>
             <div class="actions">
                 <button type="button" class="button" on:click=move |_| close()>"Abbrechen"</button>

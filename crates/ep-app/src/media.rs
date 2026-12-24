@@ -29,13 +29,17 @@ use axum::{
     routing::get,
     serve,
 };
-use ep_core::{ByteRange, Id, ObjectRef};
+use ep_core::{ByteRange, FileContent, FileName, Id, ObjectRef, Preview};
 use futures_util::stream;
 use reqwest::Url;
 use sha2::{Digest, Sha256};
-use tokio::time::sleep;
+use tokio::{
+    fs::File,
+    io::{AsyncReadExt, AsyncSeekExt, SeekFrom},
+    time::sleep,
+};
 
-use crate::{AppError, Backend, browser_login::random_text};
+use crate::{AppError, Backend, browser_login::random_text, offline_files::Copy, server::etag};
 
 /// So viel holt die App auf einmal. Mehr liegt nie im Speicher.
 const PIECE: u64 = 1024 * 1024;
@@ -134,7 +138,16 @@ async fn load(
     start: u64,
     length: u64,
 ) -> Result<Piece, Failure> {
-    let last = start.saturating_add(length.clamp(1, PIECE) - 1);
+    let length = length.clamp(1, PIECE);
+    if let MediaFile::Project {
+        file,
+        version: None,
+    } = file
+        && let Some(copy) = backend.offline_copy(file).await
+    {
+        return read_copy(copy, start, length).await;
+    }
+    let last = start.saturating_add(length - 1);
     let response = backend.media_part(file, start, last).await?;
     if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
         return Err(Failure::OutOfRange);
@@ -164,6 +177,41 @@ async fn load(
         size,
         media_type,
         etag,
+    })
+}
+
+/// Dasselbe aus einer Kopie auf diesem Rechner. Der `ETag` ist der des Servers, damit
+/// der Player mittendrin zwischen beiden wechseln kann.
+async fn read_copy(copy: Copy, start: u64, length: u64) -> Result<Piece, Failure> {
+    let Copy {
+        path,
+        name,
+        content: FileContent { size, .. },
+    } = copy;
+    let preview = FileName::new(&name).ok().as_ref().and_then(Preview::of);
+    let Some(Preview::Audio(media_type) | Preview::Video(media_type)) = preview else {
+        return Err(AppError::NoAttachment.into());
+    };
+    if start >= size {
+        return Err(Failure::OutOfRange);
+    }
+    let reading = async {
+        let mut file = File::open(&path).await?;
+        file.seek(SeekFrom::Start(start)).await?;
+        let mut content = Vec::new();
+        file.take(length).read_to_end(&mut content).await?;
+        Ok::<_, io::Error>(content)
+    };
+    let content = reading.await.map_err(AppError::Folder)?;
+    if content.is_empty() {
+        return Err(AppError::NoAttachment.into());
+    }
+    let etag = HeaderValue::try_from(etag(copy.content)).expect("nur Ziffern und Buchstaben");
+    Ok(Piece {
+        content,
+        size,
+        media_type: HeaderValue::from_static(media_type),
+        etag: Some(etag),
     })
 }
 

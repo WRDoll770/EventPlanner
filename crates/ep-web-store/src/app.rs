@@ -9,9 +9,9 @@ use ep_json::{
 };
 pub use ep_json::{
     AvailableUpdate, BridgeState, BrowserWay, CarriedShare, CarriedShares, DeviceDecision,
-    LanWebsite, Link, LocalBrowser, LocalDevice, LocalDeviceState, Overview, Place, ReceiveAnswer,
-    ReceiveRequest, Received, ReceivedAction, ReceivedFile, ReceivedState, ServerAnswer,
-    ServerRequest, TempServer, TempServerState,
+    LanWebsite, Link, LocalBrowser, LocalDevice, LocalDeviceState, OfflineFile, OfflineFiles,
+    OfflineState, Overview, Place, ReceiveAnswer, ReceiveRequest, Received, ReceivedAction,
+    ReceivedFile, ReceivedState, ServerAnswer, ServerRequest, TempServer, TempServerState,
 };
 use ep_sync::{
     hidden_bookings_from_json,
@@ -159,6 +159,22 @@ pub async fn save_file(
         "name": name,
     });
     call("save_file", arguments).await
+}
+
+/// Wartet, bis sich bei den Dateien für die Zeit ohne Verbindung seit der Nummer `seen`
+/// etwas geändert hat. Bei 0 kommt die Antwort sofort.
+pub async fn offline_files(seen: u64) -> Result<OfflineFiles, StoreError> {
+    call("offline_files", json!({ "seen": seen })).await
+}
+
+/// Behält eine Datei oder einen Ordner für die Zeit ohne Verbindung oder hört damit auf.
+pub async fn keep_offline(object: ObjectRef, keep: bool) -> Result<(), StoreError> {
+    let arguments = json!({
+        "project": object.project.to_string(),
+        "entry": object.object.to_string(),
+        "keep": keep,
+    });
+    call("keep_offline", arguments).await
 }
 
 /// Speichert etwas, das die Oberfläche schon hat, im Ordner für Downloads und liefert

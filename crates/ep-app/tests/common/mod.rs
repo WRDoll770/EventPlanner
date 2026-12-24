@@ -48,8 +48,8 @@ impl TestServer {
     }
 
     /// Startet mit der Anmeldung über den Anbieter unter `issuer`.
-    pub async fn start_with_provider(folder: &Path, issuer: String) -> Self {
-        Self::launch(folder, None, Some(issuer), None, None).await
+    pub async fn start_with_provider(folder: &Path, address: Option<&str>, issuer: String) -> Self {
+        Self::launch(folder, address, Some(issuer), None, None).await
     }
 
     /// Wie [`Self::start_with_provider`], aber Browser erreichen den Server unter

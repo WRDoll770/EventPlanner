@@ -6,6 +6,7 @@
 mod connection;
 mod entry;
 mod lan_website;
+mod offline;
 mod received;
 mod rights;
 mod snapshot;
@@ -21,6 +22,7 @@ pub use lan_website::{
     LAN_API, LAN_MARKER, LanAnswer, LanFixture, LanPacking, LanProject, LanProjects, LanState,
     LanTask,
 };
+pub use offline::{OfflineFile, OfflineFiles, OfflineState};
 pub use received::{
     ReceiveAnswer, ReceiveRequest, Received, ReceivedAction, ReceivedFile, ReceivedState,
 };
