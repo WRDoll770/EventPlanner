@@ -29,7 +29,7 @@ async function openApp(anotherBrowser, server, link = "online") {
     };
     const temp_server = { state: "unused", devices: [], website: { addresses: [], browsers: [] }, bridge: "unused" };
     const signed_in = { server, servers: [], is_provisional: false, on_second: [], id: KIM, name: "Kim", is_admin: false, permissions: ["share_temporarily"], projects: {}, link, problem: null, temp_server };
-    const nothing = { entries: [], decisions: [], device: KIM, author: KIM, may_resolve: false, resolves_in: {}, names: {}, absent: {}, done: true };
+    const nothing = { entries: [], decisions: [], device: KIM, author: KIM, may_resolve: false, resolves_in: {}, names: {}, absent: {}, hidden_bookings: "[]", done: true };
     const commands = {
       overview: ({ seen }) => (seen === 1 ? new Promise(() => {}) : { version: 1, data: 0, place: { signed_in } }),
       load: () => nothing,

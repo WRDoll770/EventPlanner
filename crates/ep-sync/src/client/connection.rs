@@ -8,7 +8,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use ep_core::{Change, ChangeContent, ClockOffset, Confirmation, Entry, Id, Refusal, WallTime};
+use ep_core::{
+    Change, ChangeContent, ClockOffset, Confirmation, Entry, HiddenBooking, Id, Refusal, WallTime,
+};
 use ep_store::{Delivery, SignedPlace, WithheldPlace};
 use futures_util::{
     SinkExt, StreamExt,
@@ -151,6 +153,7 @@ impl<'a> Connection<'a> {
             data_state: runner.store.data_state().await?,
             withheld: Some(runner.store.withheld().await?),
             understands_lists: true,
+            understands_hidden_bookings: true,
         });
         send(&mut socket, &proof).await?;
         let ServerMessage::Ready {
@@ -223,6 +226,7 @@ impl<'a> Connection<'a> {
             server: self.server,
             servers: &self.servers,
             former: None,
+            hidden_bookings: Vec::new(),
         }
         .run(stream);
         let result = tokio::select! {
@@ -404,6 +408,8 @@ struct Receiver<'a> {
     /// Einträge aus der Zeit vor dem letzten Neubeginn. Das Gerät liest sie erst,
     /// wenn der Server etwas davon vorenthält.
     former: Option<HashMap<EntryDigest, Entry>>,
+    /// Angekommen, aber es folgen noch weitere.
+    hidden_bookings: Vec<HiddenBooking>,
 }
 
 impl Receiver<'_> {
@@ -413,6 +419,15 @@ impl Receiver<'_> {
                 ServerMessage::Confirmed(receipts) => self.confirmed(receipts).await?,
                 ServerMessage::Withheld(places) => self.withheld(places).await?,
                 ServerMessage::Refused(refusals) => self.refused(refusals).await?,
+                ServerMessage::HiddenBookings { bookings, has_more } => {
+                    self.hidden_bookings.extend(bookings);
+                    if !has_more {
+                        let all = std::mem::take(&mut self.hidden_bookings);
+                        if self.runner.store.save_hidden_bookings(&all).await? {
+                            self.runner.data_changed();
+                        }
+                    }
+                }
                 ServerMessage::Welcome(_) | ServerMessage::Ready { .. } => {
                     return Err(Problem::Protocol("Begrüßung zur falschen Zeit"));
                 }

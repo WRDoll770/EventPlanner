@@ -1,6 +1,6 @@
 use ep_core::{
-    Accepted, Action, ChangeContent, Choice, Confirmation, Decision, Entry, Field, MainServer,
-    ObjectRef, Permission, Scope, ServerList, Term, Timestamp, Value,
+    Accepted, Action, ChangeContent, Choice, Confirmation, Day, Decision, Entry, Field, MainServer,
+    ObjectRef, Period, Permission, Scope, ServerList, Term, Timestamp, Value,
 };
 use proptest::{collection::btree_set, prelude::*};
 
@@ -150,6 +150,7 @@ fn all_other_messages_survive_the_transfer() {
             data_state: last.as_ref().map(|_| Id::from_u128(9)),
             withheld: last.as_ref().map(|_| vec![2, 7]),
             understands_lists: last.is_some(),
+            understands_hidden_bookings: last.is_some(),
             last,
         }));
     }
@@ -188,6 +189,16 @@ fn all_other_messages_survive_the_transfer() {
         entry: EntryDigest([8; 32]),
         signature: Signature::from_bytes([2]),
     }]));
+    let day = Day::from_days_since_1970;
+    for (period, has_more) in [
+        (None, false),
+        (Period::new(day(-3), day(20_000)).ok(), true),
+    ] {
+        server_round_trip(&ServerMessage::HiddenBookings {
+            bookings: vec![booking(period)],
+            has_more,
+        });
+    }
     for fault in [Fault::Version, Fault::WrongSender] {
         server_round_trip(&ServerMessage::Fault(fault));
     }
@@ -243,6 +254,39 @@ fn format_of_version_1_does_not_change() {
     );
 }
 
+fn booking(period: Option<Period>) -> HiddenBooking {
+    HiddenBooking {
+        material: Id::from_u128(0xc),
+        period,
+        quantity: 8,
+    }
+}
+
+/// Mehr als Material, Menge und Zeitraum darf niemand erfahren, dem das Leserecht
+/// für das Projekt fehlt.
+#[test]
+fn hidden_bookings_say_nothing_else() {
+    let day = Day::from_days_since_1970;
+    let period = Period::new(day(5), day(7)).ok();
+    let message = ServerMessage::HiddenBookings {
+        bookings: vec![booking(period), booking(None)],
+        has_more: false,
+    };
+    let material = format!("{:0>32}", "c");
+    let bookings = format!(
+        r#"[{{"material":"{material}","period":[5,7],"quantity":8}},{{"material":"{material}","quantity":8}}]"#
+    );
+    let expected = format!(r#"{{"type":"hidden_bookings","bookings":{bookings}}}"#);
+    assert_eq!(message.to_json(), expected);
+
+    let texts = [booking(period), booking(None)];
+    assert_eq!(hidden_bookings_to_json(&texts), bookings);
+    assert_eq!(hidden_bookings_from_json(&bookings).unwrap(), texts);
+    // Ein Zeitraum, der vor seinem Anfang endet, ist unlesbar.
+    let reversed = bookings.replace("[5,7]", "[7,5]");
+    assert!(hidden_bookings_from_json(&reversed).is_err());
+}
+
 #[test]
 fn newest_common_version_is_chosen() {
     for (ours, theirs, expected) in [
@@ -278,6 +322,7 @@ fn unknown_details_are_ignored_but_wrong_ones_are_not() {
     };
     assert_eq!(read.withheld, None);
     assert!(!read.understands_lists);
+    assert!(!read.understands_hidden_bookings);
     assert_eq!(ClientMessage::Proof(read).to_json(), proof);
     let fault = ServerMessage::from_json(r#"{"type":"fault","reason":"aus der Zukunft"}"#);
     assert_eq!(fault.unwrap(), ServerMessage::Fault(Fault::Unknown));

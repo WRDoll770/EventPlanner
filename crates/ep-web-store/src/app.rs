@@ -13,7 +13,10 @@ pub use ep_json::{
     OfflineState, Overview, Place, ReceiveAnswer, ReceiveRequest, Received, ReceivedAction,
     ReceivedFile, ReceivedState, ServerAnswer, ServerRequest, TempServer, TempServerState,
 };
-use ep_sync::temp_share::{self, ChosenFiles, ShareOverview, millis};
+use ep_sync::{
+    hidden_bookings_from_json,
+    temp_share::{self, ChosenFiles, ShareOverview, millis},
+};
 use js_sys::{ArrayBuffer, Function, JSON, Object, Promise, Reflect, Uint8Array};
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
@@ -455,6 +458,8 @@ fn snapshot(answer: Answer) -> Result<Snapshot, StoreError> {
     };
     let mut snapshot = Snapshot::new(account, changes, decisions);
     snapshot.device = Some(id(&answer.device)?);
+    snapshot.hidden_bookings = hidden_bookings_from_json(&answer.hidden_bookings)
+        .map_err(|error| StoreError::App(error.to_string()))?;
     Ok(snapshot)
 }
 
