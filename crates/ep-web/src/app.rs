@@ -41,7 +41,7 @@ use crate::{
     route::Route,
     session::{Connection, Session, use_session},
     sign_out_dialog::SignOutDialog,
-    state::{AppState, Data, Dialog, app_state},
+    state::{Data, Dialog, app_state},
     stock_dialog::StockDialog,
     stock_list::StockList,
     stock_page::StockPage,
@@ -61,8 +61,7 @@ use crate::{
 
 #[component]
 pub fn App() -> impl IntoView {
-    let state = AppState::start(use_session());
-    provide_context(state);
+    let state = app_state();
     provide_context(Sharing::start(use_session()));
     provide_context(Receiving::start(state));
     let route = RwSignal::new(current_route());

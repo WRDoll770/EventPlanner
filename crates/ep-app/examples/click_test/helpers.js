@@ -1,9 +1,27 @@
+/** Bricht die Oberfläche ab, bleibt sie vielleicht stehen, ohne etwas zu sagen. */
+const crashes = [];
+window.addEventListener("error", ({ error, message }) => {
+  if (error instanceof WebAssembly.RuntimeError) crashes.push(message);
+});
+/** Felder und gesperrte Knöpfe, denn die stehen nicht im Text der Seite. */
+const controls = () => [...document.querySelectorAll("input, textarea, select, button:disabled")].map((e) => {
+  const name = e.labels?.[0]?.textContent || e.ariaLabel || e.title || e.textContent;
+  if (e.tagName === "BUTTON") return `${name.trim()}: gesperrt`;
+  const isSecret = e.type === "password" || /code|passwort/i.test(`${name} ${e.autocomplete}`);
+  const value = ["checkbox", "radio"].includes(e.type) ? e.checked : e.value;
+  return `${name.trim()}: ${isSecret ? (value ? "ausgefüllt" : "leer") : `„${value}“`}${e.disabled ? ", gesperrt" : ""}`;
+});
+const state = () => [
+  document.body.innerText,
+  "Bedienelemente:", ...controls(),
+  `Abstürze der Oberfläche: ${crashes.join(" | ") || "keine"}`,
+].join("\n");
 const until = async (what, find, millis = 15000) => {
   const end = Date.now() + millis;
   for (;;) {
     const found = await find();
     if (found) return found;
-    if (Date.now() > end) throw new Error(`„${what}“ kam nicht. Seite: ${document.body.innerText}`);
+    if (Date.now() > end) throw new Error(`„${what}“ kam nicht. Seite: ${state()}`);
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 };

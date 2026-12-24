@@ -38,7 +38,10 @@ pub fn run_script(
             if has_started {
                 let start = format!(
                     "window.result = 'läuft';
-                     (async () => {{ {constants}\n{HELPERS}\n{script} }})().then(
+                     (async () => {{
+                         {constants}\n{HELPERS}\n{script}
+                         check(`Die Oberfläche ist abgestürzt: ${{crashes}}`, crashes.length === 0);
+                     }})().then(
                          () => {{ window.result = 'fertig'; }},
                          (error) => {{ window.result = 'Fehler: ' + error; }});"
                 );
