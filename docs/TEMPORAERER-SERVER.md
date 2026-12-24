@@ -1,6 +1,6 @@
 # Temporärer Server
 
-> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Desktop-Apps teilen über ihn auch Dateien kurz (#192) und laden die Dateien der Projekte von ihm (#481). Hat nur ein Gerät Internet, erreichen die anderen darüber den Hauptserver (#31). Ist es der festgelegte PC, geht alles über ihn, auch Dateien. Ist es ein anderes, gehen kurz geteilte Dateien darüber, wenn die Person dort zustimmt (#195). Fehlt der PC, hilft jede andere Desktop-App mit Internet beim Abgleich (#397). Browser erreichen den Hauptserver über den festgelegten PC, wenn das Gerät einmal dafür eingestellt ist (#399).
+> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Desktop-Apps teilen über ihn auch Dateien kurz (#192) und laden, ergänzen und ändern über ihn die Dateien der Projekte (#481). Hat nur ein Gerät Internet, erreichen die anderen darüber den Hauptserver (#31). Ist es der festgelegte PC, geht alles über ihn, auch Dateien. Ist es ein anderes, gehen kurz geteilte Dateien darüber, wenn die Person dort zustimmt (#195). Fehlt der PC, hilft jede andere Desktop-App mit Internet beim Abgleich (#397). Browser erreichen den Hauptserver über den festgelegten PC, wenn das Gerät einmal dafür eingestellt ist (#399).
 
 Ist kein Hauptserver erreichbar, auch nicht Server 2, übernimmt nach 30 Sekunden ein festgelegter PC im lokalen Netz (E2). Dann ist niemand da, der Konten und Rechte kennt. Deshalb verteilt der Hauptserver vorher Ausweise, mit denen sich Gerät und PC gegenseitig prüfen.
 
@@ -78,11 +78,12 @@ PC und Geräte arbeiten dabei mit demselben Speicher wie beim Abgleich mit dem H
 
 **Nichts davon ist endgültig.** Eigene Änderungen bleiben auf jedem Gerät im Postausgang, auch nach `saved` und auch, wenn der PC sie ablehnt. Ist der Hauptserver zurück, schickt sie ihm jedes Gerät selbst, und er entscheidet. Fällt der PC aus, geht deshalb nichts verloren. Was von anderen kommt, gilt als unbestätigt, bis der Hauptserver es bestätigt. Lehnt er es ab, [verschwindet es](ABGLEICH.md#ablehnungen) auf allen Geräten außer dem des Verfassers.
 
-Das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn festgelegt hat, Nachrichten in deren Chat, Material und Wiki sowie [verschlüsselte Direktnachrichten](#direktnachrichten-über-den-pc). Anderes bleibt auf dem Gerät, bis der Hauptserver zurück ist:
+Das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn festgelegt hat, Nachrichten in deren Chat, [Dateien im Projekt](#dateien-im-projekt-über-den-pc), Material und Wiki sowie [verschlüsselte Direktnachrichten](#direktnachrichten-über-den-pc). Anderes bleibt auf dem Gerät, bis der Hauptserver zurück ist:
 
 | Was | Warum |
 | --- | --- |
-| Neue Dateien und Änderungen an Dateien und Ordnern | Noch nicht gebaut, siehe [Dateien im Projekt über den PC](#dateien-im-projekt-über-den-pc). Vorhandene lassen sich ansehen und herunterladen. |
+| Freigaben von Dateien | Sie stehen nicht im Verlauf, und ändern kann sie nur der Hauptserver. |
+| Dateien und Sprachnachrichten im Chat | Noch nicht gebaut (#482). |
 | Direktnachrichten mit Dateien oder an Personen, für die ein Gerät keinen Schlüssel kennt | Siehe [Direktnachrichten über den PC](#direktnachrichten-über-den-pc). |
 | GDTF-Ablage und Plugins | Sie bestehen aus Dateien. |
 | Entscheidungen zu Konflikten | Welche die erste war, weiß nur der Hauptserver. |
@@ -227,7 +228,7 @@ Verschlossen wird mit **HPKE** nach [RFC 9180](https://www.rfc-editor.org/rfc/rf
 ### Ältere Programme
 
 - **Hauptserver ohne `/api/message-keys`:** Es gibt keine Liste, Direktnachrichten warten wie bisher.
-- **Beitritt:** Umschläge und Empfangsbestätigungen sind neue Nachrichten im [Protokoll](#protokoll). Sie gehen nur an Gegenüber ab Version 7 des Beitritts. Alles andere gleicht mit älteren Apps weiter ab.
+- **Beitritt:** Umschläge und Empfangsbestätigungen sind neue Nachrichten im [Protokoll](#protokoll). Sie gehen nur an Gegenüber ab Version 7 des Beitritts. Alles andere gleicht mit älteren Apps weiter ab. Hat der PC noch eine ältere App, warten neue Dateien auf den Hauptserver, und die Oberfläche sagt es.
 - **Ausweis und seine Anfrage** bleiben unverändert, denn ältere Server lehnen unbekannte Angaben in der Anfrage ab.
 
 ### Was die Tests zeigen
@@ -386,7 +387,7 @@ Das steht in `ep-app`, `temp_server/neighbours.rs`, der Beitritt in `ep-discover
 
 ## Dateien im Projekt über den PC
 
-> **Zum Teil gebaut (#481).** Der festgelegte PC hält die Dateien bereit, und die anderen Desktop-Apps laden sie ohne Hauptserver von ihm. Neue Dateien und Änderungen warten noch auf den Hauptserver, siehe [Aufteilung](#aufteilung-beim-bauen).
+> **Gebaut (#481).** Der festgelegte PC hält die Dateien bereit, die anderen Desktop-Apps laden sie ohne Hauptserver von ihm, und auch Neues und Änderungen gehen über ihn.
 
 Der PC hält die Dateien der für ihn festgelegten Projekte schon vor einem Ausfall bereit. Fällt der Hauptserver aus, laden die anderen Desktop-Apps sie von ihm und geben neue an ihn weiter. Dabei gilt:
 
@@ -460,7 +461,9 @@ Im Zweifel bekommt sie ein Gerät erst über den Hauptserver. Freigaben ändern 
 
 1. Das Gerät schreibt und unterschreibt den Eintrag schon für den PC. Dem Hauptserver schickt es ihn noch nicht.
 2. Ist der Hauptserver zurück, lädt es zuerst den Inhalt hoch und schickt dann genau diesen Eintrag mit derselben Kennung.
-3. Spätere Änderungen an derselben Datei warten so lange. Alles andere geht sofort.
+3. Spätere Änderungen an derselben Datei warten so lange, auch die der anderen: Löscht jemand am PC eine neue Datei oder gibt ihr eine neue Fassung, schickt das eigene Gerät das erst, wenn der Hauptserver die Datei vom Verfasser hat. Käme die Löschung zuerst, wüsste er nicht, was sie löscht, und lehnte die Datei selbst ab. Alles andere geht sofort.
+
+Bis dahin liegt der Inhalt in der App des Verfassers. Dort übersteht er Neustart und Abmelden, und die Person öffnet die Datei von diesem Rechner. Weist der Hauptserver schon den Inhalt ab, etwa weil die Datei zu groß ist, schickt die App den Eintrag trotzdem. So erfahren alle von der Ablehnung.
 
 Lehnt der Hauptserver den Eintrag ab, verschwindet er [auf allen anderen Geräten](ABGLEICH.md#ablehnungen). Beim Verfasser bleiben Datei und Grund stehen.
 
@@ -472,9 +475,9 @@ Lehnt der Hauptserver den Eintrag ab, verschwindet er [auf allen anderen Geräte
 | Namen und Ordner, die sie nicht sehen darf | gar nicht. Zu sehen sind nur Zahl und Größe der Dateien und zufällige Kennungen. |
 | Was während eines Ausfalls dazukommt | **nicht verschlüsselt**, mit Namen und Inhalt. Die Oberfläche zeigt es der Person nicht, wenn sie es nicht sehen darf. |
 
-Das Letzte ist wie beim [Chat der Projekte](#chat-der-projekte): Ohne Hauptserver kann niemand einen Schlüssel an alle verteilen, die eine neue Datei sehen dürfen. Der PC löscht den Inhalt, sobald sein Hauptserver darüber entschieden hat, spätestens nach 14 Tagen, und die Einträge mit dem nächsten Abgleich.
+Das Letzte ist wie beim [Chat der Projekte](#chat-der-projekte): Ohne Hauptserver kann niemand einen Schlüssel an alle verteilen, die eine neue Datei sehen dürfen. Der PC löscht den Inhalt, sobald sein Hauptserver darüber entschieden hat, spätestens nach 14 Tagen, und die Einträge mit dem nächsten Abgleich. Lässt ein neuer Inhalt auf der Festplatte weniger Platz als die Reserve übrig, nimmt er ihn nicht an, und die Datei wartet auf den Hauptserver.
 
-Unter macOS und Linux darf nur das eigene Benutzerkonto den Ordner lesen, unter Windows schützt ihn der Ordner des Benutzers. Ist der PC nicht mehr festgelegt, oder meldet sich sein Konto ab, löscht die App alles davon.
+Unter macOS und Linux darf nur das eigene Benutzerkonto den Ordner lesen, unter Windows schützt ihn der Ordner des Benutzers. Ist der PC nicht mehr festgelegt, oder meldet sich sein Konto ab, löscht die App alle diese Dateien. Einträge, die der Hauptserver noch nicht kennt, etwa weil das Gerät des Verfassers noch fehlt, bleiben gespeichert. Die App zeigt sie ihrer Person auch dann nicht, wenn sie sie nicht sehen darf.
 
 **Das liest der Admin beim Festlegen**, mit den echten Zahlen und Namen:
 
@@ -499,6 +502,8 @@ Server 2 bekommt den geheimen Zufallswert mit und stellt Listen auch aus, währe
 
 Was jemand sieht, entscheidet `lan_files.rs` in `ep-core`. Die Nachrichten stehen in `lan_files.rs`, die Verschlüsselung in `lan_cipher.rs` in `ep-sync`. Wie ein Gerät vom PC lädt und was der PC dabei prüft, steht in `lan_transfer.rs` in `ep-sync`. Das Holen und Löschen auf dem PC steht in `lan_stock.rs` in `ep-app`, die Listen und das Öffnen der Dateien auf jedem Gerät in `lan_files.rs`.
 
+Wer eine neue oder geänderte Datei sieht, entscheidet `lan_file_changes.rs` in `ep-core`. `new_files.rs` in `ep-app` bewahrt neue Inhalte auf, bringt sie zum Hauptserver und gibt am PC die der anderen heraus.
+
 ### Dateien und ältere Programme
 
 - Ein älterer Hauptserver stellt keine Listen aus. Dann warten Dateien wie bisher.
@@ -509,7 +514,7 @@ Was jemand sieht, entscheidet `lan_files.rs` in `ep-core`. Die Nachrichten stehe
 1. **Hauptserver** (gebaut): Kennungen, Schlüssel, verschlüsselte Auslieferung und beide Listen
 2. **PC** (gebaut): holt und löscht Dateien, dazu Hinweis und Anzeige für den Admin
 3. **Laden vom PC** (gebaut): ansehen, abspielen, herunterladen und offline behalten
-4. **Neues und Änderungen** über den PC
+4. **Neues und Änderungen** über den PC (gebaut)
 
 Jeder Teil bringt seine Tests mit. Neben denen aus #481 gehören dazu:
 
@@ -518,7 +523,6 @@ Jeder Teil bringt seine Tests mit. Neben denen aus #481 gehören dazu:
 - Ohne „Dateien herunterladen“ gibt der PC eine neue Datei nur heraus, wenn der Event Planner sie anzeigt. Ein umbenanntes Archiv gibt er nicht heraus.
 - Fehlt ein Teil einer langen Liste oder stammt er aus einer anderen Ausstellung, gibt der PC nichts heraus.
 
-Seit dem dritten Teil sind Pläne vor Ort schon nutzbar.
 
 ## Mitlesen im Browser
 
@@ -615,6 +619,7 @@ Die Zustimmung merkt sich `OnlineConsent` in `ep-core`, und nur die Brücke selb
 - Stürzt der Hauptserver ab oder reißt das Kabel, merkt es ein Gerät manchmal erst nach 50 Sekunden Stille. Die 30 Sekunden beginnen danach.
 - Die Suche braucht ein Netz, das sie durchlässt. Gäste-WLAN, Firewall und die Rückfragen von macOS und Windows beschreibt der [Bericht zur Suche](versuche/netzsuche.md#wenn-die-suche-gesperrt-ist). Von Hand eingeben lässt sich eine Adresse noch nicht.
 - Die App muss auf dem PC laufen und angemeldet sein.
+- Eine neue Datei bringt nur das Gerät ihres Verfassers zum Hauptserver. Geht es vorher verloren, kommt sie dort nie an, und was andere an ihr geändert haben, wartet weiter. Herunterladen lässt sie sich, solange der PC sie hat.
 - Wer im lokalen Netz mitliest, sieht auch, was jemand über einen Link lädt. Zwischen Gerät und PC ist die Übertragung verschlüsselt, vom PC zu einem Browser nicht. Lädt der Empfänger mit der [Desktop-App](ARCHITEKTUR.md#tempshare), ist auch dieser Teil verschlüsselt.
 - Wer im lokalen Netz mitliest, sieht auch, was ein Browser sieht, und könnte mit dessen Cookie selbst lesen. Ändern kann er nichts. In einem fremden Netz lässt man besser niemanden im Browser herein.
 - Die Firewall des PCs muss Verbindungen auf den Ports 8480, 8481 und 8482 zulassen. Windows und macOS fragen beim ersten Mal danach.

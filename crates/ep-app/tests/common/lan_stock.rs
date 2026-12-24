@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use axum::http::{HeaderMap, header::RANGE};
 use ep_app::media_piece;
-use ep_core::{FileNode, ObjectRef};
+use ep_core::{Action, FileContent, FileName, FileNode, NodeKind, ObjectRef};
 
 use super::*;
 
@@ -439,4 +439,298 @@ async fn pc_opens_its_own_files_and_kept_copies_stay_current() {
     // Mit der Kopie geht es auch ganz ohne PC.
     kim.backend.kick_all_devices().await.unwrap();
     assert_eq!(alex.read(plan).await.unwrap(), pdf());
+}
+
+impl App {
+    /// Nimmt eine Datei ohne Hauptserver auf, so wie die Oberfläche.
+    async fn add_here(&self, bytes: &[u8]) -> FileContent {
+        let content = FileContent {
+            hash: *blake3::hash(bytes).as_bytes(),
+            size: bytes.len() as u64,
+        };
+        let added = self.backend.add_file_part(content, 0, bytes.to_vec()).await;
+        assert_eq!(added.unwrap(), content.size);
+        content
+    }
+
+    async fn add_new(&self, id: u128, name: &str, bytes: &[u8]) -> ObjectRef {
+        let content = self.add_here(bytes).await;
+        let file = FileNode::object(GALA, Id::from_u128(id));
+        let create = FileNode::create_file(&FileName::new(name).unwrap(), None, content);
+        self.create(file, create).await;
+        file
+    }
+
+    async fn replace(&self, file: ObjectRef, bytes: &[u8]) {
+        let content = self.add_here(bytes).await;
+        let node = FileNode::find(&self.state().await.current, file).unwrap();
+        let actions = node.replace_content(Some(&node), content).unwrap();
+        let actions = actions.into_iter().map(|action| (file, action));
+        self.write(actions.collect()).await;
+    }
+
+    async fn until_file(&self, file: ObjectRef, name: &str, bytes: &[u8]) {
+        let hash = *blake3::hash(bytes).as_bytes();
+        let is_here = async |_: &Overview| {
+            let node = FileNode::find(&self.state().await.current, file);
+            node.is_some_and(|node| {
+                let is_current =
+                    matches!(node.kind, NodeKind::File(Some(content)) if content.hash == hash);
+                node.name == name && is_current
+            })
+        };
+        self.until(name, is_here).await;
+    }
+
+    async fn until_gone(&self, file: ObjectRef) {
+        let is_gone =
+            async |_: &Overview| FileNode::find(&self.state().await.current, file).is_none();
+        self.until("gelöscht", is_gone).await;
+    }
+
+    /// Wartet, bis die Oberfläche neue Dateien anbietet.
+    async fn until_takes_new_files(&self) {
+        let takes = async |overview: &Overview| match &overview.place {
+            Place::SignedIn { temp_server, .. } => temp_server.new_files == [GALA.to_string()],
+            _ => false,
+        };
+        self.until("neue Dateien", takes).await;
+    }
+
+    fn new_files(&self) -> Vec<Vec<u8>> {
+        let folder = format!("neue-dateien-{}", self.account.unwrap());
+        let mut found = Vec::new();
+        let mut folders = vec![self.folder.path().join(folder).join("contents")];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+                if entry.path().is_dir() {
+                    folders.push(entry.path());
+                } else {
+                    found.extend(fs::read(entry.path()));
+                }
+            }
+        }
+        found
+    }
+}
+
+/// Zoe fügt hinzu, Kim ändert, Max darf nur ansehen, Eva und Alex am PC gar nichts sehen.
+/// Danach hat der Hauptserver alles, auch wenn Zoe die App dazwischen schließt.
+#[tokio::test]
+async fn new_files_pass_a_pc_whose_person_sees_nothing_of_them() {
+    let Hall {
+        server,
+        data,
+        kim,
+        alex,
+        plan,
+    } = Hall::new().await;
+    let may_write = [&ALL_FILES[..], &["write_files"]].concat();
+    let mut guests = Vec::new();
+    for (name, rights) in [
+        ("Zoe", &may_write[..]),
+        ("Max", &ALL_FILES[..3]),
+        ("Eva", &ALL_FILES[..1]),
+    ] {
+        let body = json!({ "name": name, "password": PASSWORD });
+        kim.send("POST", "api/accounts", body).await;
+        let guest = App::new(&server.address, &alex.cable, TIMES).await;
+        let guest = guest.sign_in(name).await;
+        grant(&kim, &guest, rights).await;
+        guests.push(guest);
+    }
+    let eva = guests.pop().unwrap().restart().await;
+    let max = guests.pop().unwrap().restart().await;
+    let zoe = guests.pop().unwrap().restart().await;
+    let (alex, kim) = (alex.restart().await, kim.restart().await);
+    alex.until_stock("alles", |stock| stock.len() == 2).await;
+    for (app, wanted) in [(&kim, 2), (&zoe, 2), (&max, 1)] {
+        app.until_list(wanted).await;
+    }
+    for app in [&kim, &zoe, &max, &eva, &alex] {
+        app.until_online().await;
+        app.until_pass_names_a_pc().await;
+    }
+    for app in [&zoe, &max] {
+        app.until_file(plan, "Geheimer Plan.pdf", &pdf()).await;
+    }
+
+    let address = server.stop().await;
+    alex.until_status(TempServerState::Hosting).await;
+    for guest in [&kim, &zoe, &max, &eva] {
+        alex.accept(guest).await;
+    }
+    zoe.until_takes_new_files().await;
+    let song = [&b"ID3"[..], &text(200_000)].concat();
+    let new = zoe.add_new(30, "Geheimes Lied neu.mp3", &song).await;
+    let zip = zoe
+        .add_new(31, "Geheime Pulte.zip", b"Geheime Zeile A")
+        .await;
+    let disguised = zoe
+        .add_new(32, "Geheimer Trick.pdf", b"Geheime Zeile B")
+        .await;
+    for app in [&kim, &max] {
+        app.until_file(new, "Geheimes Lied neu.mp3", &song).await;
+        app.until_file(zip, "Geheime Pulte.zip", b"Geheime Zeile A")
+            .await;
+        app.until_file(disguised, "Geheimer Trick.pdf", b"Geheime Zeile B")
+            .await;
+        assert_eq!(app.read(new).await.unwrap(), song);
+    }
+    assert_eq!(kim.read(zip).await.unwrap(), b"Geheime Zeile A");
+    let (status, piece) = max.play(new, "bytes=65530-65545").await;
+    assert_eq!((status, &piece[..]), (206, &song[65_530..=65_545]));
+    for file in [zip, disguised] {
+        let refused = max.read(file).await;
+        assert!(matches!(refused, Err(AppError::Lan(_))), "{refused:?}");
+    }
+    let downloads = TempDir::new().unwrap();
+    let saving = max
+        .backend
+        .save_file(new, None, downloads.path(), "Lied.mp3");
+    let refused = saving.await;
+    assert!(
+        matches!(refused, Err(AppError::MissingPermission(_))),
+        "{refused:?}"
+    );
+
+    let changed = [&pdf()[..], b"Zwei"].concat();
+    kim.replace(plan, &changed).await;
+    zoe.until_file(plan, "Geheimer Plan.pdf", &changed).await;
+    assert_eq!(zoe.read(plan).await.unwrap(), changed);
+    kim.write(vec![(disguised, Action::Delete)]).await;
+    zoe.until_gone(disguised).await;
+
+    // Was danach kommt, haben Eva und Alex schon. Trotzdem wissen sie von keiner Datei.
+    kim.name_project(GALA, "Gala 2").await;
+    for app in [&eva, &alex] {
+        app.until_names(&["Gala 2"]).await;
+        let state = format!("{:?}", app.state().await.history);
+        assert!(!state.contains("Geheim"), "{state}");
+        for file in [new, zip, disguised, plan] {
+            app.read(file).await.unwrap_err();
+        }
+        let state = app.state().await;
+        let mut objects = state.history.iter().map(|(change, _)| change.object);
+        assert!(!objects.any(|object| [new, zip, disguised].contains(&object)));
+    }
+    let eva_has = eva.store().await.load().await.unwrap();
+    assert!(!format!("{eva_has:?}").contains("Geheim"));
+    assert!(eva.new_files().is_empty());
+    assert_eq!(alex.new_files().len(), 4);
+
+    let zoe = zoe.restart().await;
+    let _server = TestServer::start(data.path(), Some(&address)).await;
+    for app in [&zoe, &kim] {
+        app.until_online().await;
+        app.until_nothing_waits().await;
+        assert_eq!(app.store().await.refused().await.unwrap(), []);
+    }
+    for app in [&zoe, &kim] {
+        app.until_file(plan, "Geheimer Plan.pdf", &changed).await;
+        assert_eq!(app.read(plan).await.unwrap(), changed);
+        assert_eq!(app.read(new).await.unwrap(), song);
+        assert_eq!(app.read(zip).await.unwrap(), b"Geheime Zeile A");
+    }
+    let is_clean = async {
+        while !(zoe.new_files().is_empty() && alex.new_files().is_empty()) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, is_clean).await.unwrap();
+}
+
+/// Alex war der PC und darf Zoes neue Datei nicht sehen. Zoes Gerät ist noch weg, wenn der
+/// Hauptserver zurückkommt und Kims Rechner der PC wird. Alex sieht die Datei trotzdem nie.
+#[tokio::test]
+async fn former_pc_still_hides_what_it_took_for_others() {
+    let Hall {
+        server,
+        data,
+        kim,
+        alex,
+        plan: _,
+    } = Hall::new().await;
+    let body = json!({ "name": "Zoe", "password": PASSWORD });
+    kim.send("POST", "api/accounts", body).await;
+    let zoe = App::new(&server.address, &alex.cable, TIMES).await;
+    let zoe = zoe.sign_in("Zoe").await;
+    let rights = [&ALL_FILES[..], &["write_files"]].concat();
+    grant(&kim, &zoe, &rights).await;
+    let (alex, kim, zoe) = (
+        alex.restart().await,
+        kim.restart().await,
+        zoe.restart().await,
+    );
+    for app in [&kim, &zoe] {
+        app.until_list(2).await;
+    }
+    for app in [&kim, &zoe, &alex] {
+        app.until_online().await;
+        app.until_pass_names_a_pc().await;
+    }
+
+    let address = server.stop().await;
+    alex.until_status(TempServerState::Hosting).await;
+    alex.accept(&zoe).await;
+    zoe.until_takes_new_files().await;
+    zoe.add_new(30, "Geheimes Lied.mp3", b"ID3").await;
+    let has_secret = async |app: &App| {
+        let stored = app.store().await.load().await.unwrap();
+        format!("{stored:?}").contains("Geheimes Lied")
+    };
+    let waiting = async {
+        while !has_secret(&alex).await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, waiting).await.unwrap();
+    let assert_hidden = async |app: &App| {
+        let state = format!("{:?}", app.state().await.history);
+        assert!(!state.contains("Geheim"), "{state}");
+    };
+    assert_hidden(&alex).await;
+
+    let App {
+        backend,
+        account,
+        folder,
+        cable,
+        times,
+    } = zoe;
+    drop(backend);
+    let _server = TestServer::start(data.path(), Some(&address)).await;
+    alex.until_online().await;
+    kim.until_online().await;
+    let old_pc = alex.device_key().await;
+    choose_pc(&kim, "Kim").await;
+    let alex = alex.restart().await;
+    alex.until_pass(|pass| {
+        let pc = &pass["temp_server"];
+        pc.is_object() && pc["key"] != old_pc
+    })
+    .await;
+    // Nach dem zweiten Start kennt die App von Anfang an nur den neuen Ausweis.
+    let alex = alex.restart().await;
+    alex.until_online().await;
+    assert!(has_secret(&alex).await);
+    assert_hidden(&alex).await;
+    // Auch nach dem Abmelden bleibt der Eintrag gespeichert, und auch dann verborgen.
+    alex.send("DELETE", "api/session", Json::Null).await;
+    let alex = alex.sign_in("Alex").await;
+    alex.until_online().await;
+    assert_hidden(&alex).await;
+
+    // Verloren ist nichts: Zoes Gerät bringt die Datei selbst zum Hauptserver.
+    let zoe = App {
+        backend: open(&folder, &cable, times).await,
+        account,
+        folder,
+        cable,
+        times,
+    };
+    zoe.until_online().await;
+    zoe.until_nothing_waits().await;
+    assert_eq!(zoe.store().await.refused().await.unwrap(), []);
+    assert_hidden(&alex).await;
 }

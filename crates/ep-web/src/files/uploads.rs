@@ -7,8 +7,10 @@
 //!
 //! Arbeitet die Desktop-App ganz ohne Server, legt sie Dateien fürs Projekt selbst ab. Dann
 //! ist nichts hochzuladen, und in der Liste steht nur, was gerade noch gespeichert wird.
+//! Ebenso ist es am temporären Server. Den Rest erledigt dort die App, siehe
+//! `docs/TEMPORAERER-SERVER.md`.
 //!
-//! In den Verlauf kommt eine Datei erst, wenn ihr Inhalt beim Server ist.
+//! In den Verlauf kommt eine Datei erst, wenn ihr Inhalt beim Server oder bei der App ist.
 
 use std::time::Duration;
 
@@ -150,6 +152,8 @@ pub struct Upload {
     content: ArcStoredValue<Option<FileContent>>,
     /// Was in einer geprüften GDTF-Datei steht.
     details: ArcStoredValue<Option<GdtfDetails>>,
+    /// Geht sie gerade an die App und nicht zum Server?
+    is_kept: ArcStoredValue<bool>,
 }
 
 impl Upload {
@@ -172,6 +176,7 @@ impl Upload {
             unsaved: ArcRwSignal::new(unsaved),
             content: ArcStoredValue::new(None),
             details: ArcStoredValue::new(None),
+            is_kept: ArcStoredValue::new(false),
         }
     }
 
@@ -185,9 +190,9 @@ impl Upload {
         matches!(*self.status.read(), Status::Entered(_))
     }
 
-    /// Kann sie gerade zum Server oder ohne Server in den Ordner der App?
+    /// Kann sie gerade zum Server oder in den Ordner der App?
     fn can_go(&self, session: Session) -> bool {
-        self.project.is_some() && session.keeps_files() || session.can_send(self.size)
+        session.keeps_file(self.project, self.size) || session.can_send(self.size)
     }
 
     fn is_running(&self) -> bool {
@@ -569,7 +574,14 @@ impl Uploads {
         session.can_send(0);
         let all = self.all.read_untracked();
         for upload in all.iter() {
-            if upload.is_running() && !upload.can_go(session) {
+            // Was schon an die App geht, darf fertig werden, auch wenn der Hauptserver
+            // gerade zurückkommt.
+            let can_go_on = if upload.is_kept.get_value() {
+                upload.can_go(session)
+            } else {
+                session.can_send(upload.size)
+            };
+            if upload.is_running() && !can_go_on {
                 upload.status.set(Status::Waiting);
                 self.interrupt(upload.id);
             }
@@ -681,14 +693,15 @@ impl Uploads {
                         }
                         _ => self.take_out(upload.id),
                     }
-                    let done = done_word(session);
+                    let done = done_word(upload.is_kept.get_value());
                     state.notify(format!("„{}“ ist {done}.", upload.name.as_str()));
                 }
                 Ok(Err(Problem::Stop(status))) => {
                     upload.content.set_value(None);
                     self.set_status(state, &upload, status).await;
                     if is_saved || untrack(|| session.keeps_files()) {
-                        let (name, done) = (upload.name.as_str(), done_word(session));
+                        let (name, done) =
+                            (upload.name.as_str(), done_word(upload.is_kept.get_value()));
                         tell_place(state, upload.project, name, done);
                     }
                 }
@@ -720,6 +733,9 @@ impl Uploads {
             return Err(Problem::Stop(missing_project()));
         }
         let status = &upload.status;
+        upload
+            .is_kept
+            .set_value(untrack(|| session.keeps_file(upload.project, upload.size)));
         status.set(Status::Running(None));
         let unsaved = upload.unsaved.get_untracked();
         let is_saved = unsaved.is_none();
@@ -739,7 +755,7 @@ impl Uploads {
             }
         };
         let report = |bytes| status.set(Status::Running(Some(bytes)));
-        if untrack(|| session.keeps_files()) {
+        if upload.is_kept.get_value() {
             store_here(&data, content, report).await?;
         } else {
             transfer::send(&data, content, report).await?;
@@ -831,7 +847,7 @@ fn missing_project() -> Status {
     Status::Failed(text.to_owned())
 }
 
-/// Legt den Inhalt ohne Server auf diesem Rechner ab.
+/// Legt den Inhalt ohne Hauptserver auf diesem Rechner ab.
 async fn store_here(
     data: &Blob,
     content: FileContent,
@@ -851,9 +867,9 @@ async fn store_here(
     }
 }
 
-/// Was mit einer fertigen Datei passiert ist.
-pub fn done_word(session: Session) -> &'static str {
-    if untrack(|| session.keeps_files()) {
+/// Was mit einer fertigen Datei passiert ist. `is_kept` heißt, dass die App sie hat.
+pub fn done_word(is_kept: bool) -> &'static str {
+    if is_kept {
         "hinzugefügt"
     } else {
         "hochgeladen"

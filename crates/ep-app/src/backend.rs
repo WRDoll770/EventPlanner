@@ -37,18 +37,19 @@ use crate::{
     detour::CurrentWay,
     direct_share::DirectShare,
     download,
-    handed_files::{HandedFiles, Target},
+    handed_files::{HandedFiles, Target, upload::MainServer},
     identity::Identity,
     lan_files::{LanFile, LanFiles, delete_lists_except},
     lan_stock::{self, DISK_RESERVE, LanStock, StockFolder},
     local_files::LocalFiles,
     media::MediaFile,
+    new_files::{self, NewFiles},
     offline_files::{self, Copy, OfflineFiles},
     receive::Receiver,
     saved::{Login, Saved, SavedAccount},
     server::{Http, read_content},
     temp_server::{Setup, TempServer, TempServerOverview},
-    workspace::{Person, Workspace, local_time, open_store},
+    workspace::{Person, Workspace, account_database, local_time, open_store},
 };
 
 const DATABASE: &str = "event-planner.db";
@@ -116,6 +117,8 @@ struct Online {
     offline_files: OfflineFiles,
     lan_stock: LanStock,
     lan_files: Arc<LanFiles>,
+    new_files: Arc<NewFiles>,
+    sending: JoinHandle<()>,
     handing: JoinHandle<()>,
     watching: JoinHandle<()>,
 }
@@ -131,6 +134,7 @@ impl Drop for Online {
     fn drop(&mut self) {
         self.watching.abort();
         self.handing.abort();
+        self.sending.abort();
     }
 }
 
@@ -138,6 +142,9 @@ impl Online {
     async fn stop_loading(&mut self) {
         self.offline_files.stop().await;
         self.lan_stock.stop().await;
+        self.sending.abort();
+        // Ein Fehler sagt nur, dass die Aufgabe abgebrochen wurde.
+        let _ = (&mut self.sending).await;
     }
 
     /// Die Uhrzeit für neue Einträge, möglichst nach der Uhr des Servers.
@@ -173,6 +180,7 @@ impl Backend {
             store,
             device,
             author,
+            lan_files: None,
         };
         let local_files = LocalFiles::new(folder);
         let handed_files = HandedFiles::new(folder, local.clone(), local_files.clone());
@@ -385,8 +393,13 @@ impl Backend {
         {
             let current = self.0.current.read().await;
             if let Some(online) = &current.online {
-                let copy = || online.offline_files.instead_of_server(file);
-                return Ok(version.is_none().then(copy).flatten());
+                if version.is_some() {
+                    return Ok(None);
+                }
+                if let Some(copy) = online.offline_files.instead_of_server(file) {
+                    return Ok(Some(copy));
+                }
+                return online.new_files.own_copy(file).await;
             }
             if current.saved != Saved::Local {
                 return Ok(None);
@@ -413,8 +426,9 @@ impl Backend {
         }))
     }
 
-    /// Nimmt ohne Server einen Teil einer Datei auf, siehe [`LocalFiles::add`]. In den
-    /// Verlauf trägt sie die Oberfläche danach selbst ein.
+    /// Nimmt ohne Hauptserver einen Teil einer Datei auf, siehe [`LocalFiles::add`]. In den
+    /// Verlauf trägt sie die Oberfläche danach selbst ein. Mit Konto bringt die App den
+    /// Inhalt später zum Hauptserver.
     pub async fn add_file_part(
         &self,
         content: FileContent,
@@ -423,6 +437,9 @@ impl Backend {
     ) -> Result<u64, AppError> {
         // Bis das geschrieben ist, soll niemand das Konto wechseln.
         let current = self.0.current.read().await;
+        if let Some(online) = &current.online {
+            return online.new_files.add_own(content, offset, part).await;
+        }
         if current.saved != Saved::Local {
             return Err(AppError::InvalidRequest);
         }
@@ -1063,7 +1080,7 @@ impl Shared {
         sharing: Option<Arc<Sharing>>,
     ) -> Result<Online, AppError> {
         let author = login.account.id().ok_or(AppError::NoPlanner)?;
-        let store = open_store(&self.folder, &format!("event-planner-{author}.db")).await?;
+        let store = open_store(&self.folder, &account_database(author)).await?;
         let key = device_key(&store).await?;
         let device = key.public().id();
         let first = addresses.first().ok_or(AppError::InvalidRequest)?;
@@ -1094,8 +1111,23 @@ impl Shared {
         self.way.follow(bridge);
         let (small_files, bridge) = watch::channel(None);
         self.way.follow_for_files(bridge, sync.status());
-        let lan_files = LanFiles::load(&self.folder, store.clone(), author, sync.status());
+        let new_files = NewFiles::new(
+            &self.folder,
+            store.clone(),
+            device,
+            author,
+            self.disk_reserve,
+        );
+        let new_files = Arc::new(new_files);
+        let lan_files = LanFiles::load(
+            &self.folder,
+            store.clone(),
+            author,
+            sync.status(),
+            Arc::clone(&new_files),
+        );
         let lan_files = Arc::new(lan_files);
+        lan_files.read_pass().await?;
         let shared = Arc::downgrade(self);
         let temp_server = TempServer::start(Setup {
             store: store.clone(),
@@ -1108,6 +1140,7 @@ impl Shared {
             http: self.http.clone(),
             lan_files: Arc::clone(&lan_files),
             stock: StockFolder::of(&self.folder, author),
+            new_files: Arc::clone(&new_files),
             times: self.times,
             website: self.website.clone(),
             shares: sharing.shares.at_temp_server(),
@@ -1125,6 +1158,7 @@ impl Shared {
             store,
             device,
             author,
+            lan_files: Some(Arc::clone(&lan_files)),
         };
         let offline_files = offline_files::Setup {
             workspace: workspace.clone(),
@@ -1146,12 +1180,17 @@ impl Shared {
                 disk_reserve: self.disk_reserve,
             },
         );
-        let shared = Arc::downgrade(self);
-        let handing = self.handed_files.start(Target {
-            workspace: workspace.clone(),
+        let main_server = || MainServer {
             http: self.http.clone(),
             session: login.session.clone(),
             status: sync.status(),
+        };
+        let files = Arc::clone(&lan_files);
+        let sending = Arc::clone(&new_files).start(main_server(), move || files.is_pc());
+        let shared = Arc::downgrade(self);
+        let handing = self.handed_files.start(Target {
+            workspace: workspace.clone(),
+            server: main_server(),
             on_change: Box::new(move || {
                 if let Some(shared) = shared.upgrade() {
                     shared.announce(true);
@@ -1175,6 +1214,8 @@ impl Shared {
             offline_files,
             lan_stock,
             lan_files,
+            new_files,
+            sending,
             handing,
             watching,
         })
@@ -1254,6 +1295,8 @@ async fn delete_files_except(folder: &Path, signed_in: Option<Id>) {
     offline_files::delete_copies_except(folder, signed_in).await;
     lan_stock::delete_stock_except(folder, signed_in).await;
     delete_lists_except(folder, signed_in);
+    // Eigenes wartet dort weiter auf den Hauptserver, auch nach dem Abmelden.
+    new_files::delete_foreign_except(folder, signed_in).await;
 }
 
 #[cfg(test)]

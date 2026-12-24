@@ -32,6 +32,10 @@ pub struct TempServer {
     /// Kennungen der Projekte, aus denen gerade Dateien vom temporären Server kommen.
     #[serde(default)]
     pub files: Vec<String>,
+    /// Projekte, in denen auch neue und geänderte Dateien gerade über den temporären Server
+    /// gehen. Ihre Inhalte nimmt die App mit `add_file_part`.
+    #[serde(default)]
+    pub new_files: Vec<String>,
 }
 
 /// Wie Browser ohne Internet den Hauptserver über diesen PC erreichen.

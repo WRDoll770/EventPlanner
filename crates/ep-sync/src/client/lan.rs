@@ -11,12 +11,14 @@ use std::{
     convert::Infallible,
     error::Error,
     fmt, io,
+    sync::Arc,
     time::Duration,
 };
 
 use ep_core::{
-    Change, ChangeContent, ChangeRejected, ChatMessage, Confirmation, DevicePass, Entry, History,
-    Id, LanPlace, ObjectRef, Place, TempServerPc, is_file_change,
+    Change, ChangeContent, ChangeRejected, ChatMessage, Confirmation, DevicePass, Entry,
+    FileContent, History, Id, LanFileChanges, LanPlace, LanViewer, ObjectRef, Place, TempServerPc,
+    WallTime, files_missing_content, is_file_change,
 };
 use ep_store::{Foreign, Store, StoreError};
 use tokio::{
@@ -30,17 +32,20 @@ use super::{
     direct::{Direct, Outgoing},
 };
 use crate::{
-    BadSignature, EntryDigest, KnownServers, PublicKey, Receipt, SecretKey, SignedEntry, Standing,
-    Unreadable, frame,
+    BadSignature, EntryDigest, KnownServers, NewFileList, PublicKey, Receipt, SecretKey,
+    SignedEntry, Standing, Unreadable, frame,
     lan::{
         BridgeOrder, BridgeReport, EnvelopeId, GuestMessage, PcMessage, Sealed, SealedPart, Taken,
     },
+    lan_transfer::Shelf,
     limits,
 };
 
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// So viele Bestätigungen liest eine Seite höchstens auf einmal.
 const LOAD_AT_ONCE: u32 = 100;
+/// Das reicht für einige Millionen Dateien in einem Projekt.
+const MAX_LIST_PARTS: usize = 256;
 
 /// Was beide Seiten für den Abgleich brauchen.
 #[derive(Clone, Debug)]
@@ -53,6 +58,25 @@ pub struct Lan {
     pub pc: TempServerPc,
     /// Fehlt, wenn die andere Seite keine Umschläge kennt.
     pub direct: Option<Direct>,
+    /// Fehlt, wenn die andere Seite keine Änderungen an Dateien kennt.
+    pub files: Option<LanFiles>,
+}
+
+/// Was der Abgleich für Änderungen an Dateien braucht.
+#[derive(Clone, Debug)]
+pub enum LanFiles {
+    /// Am PC. Hier stehen auch die Listen aller Geräte.
+    Pc(Arc<Shelf>),
+    Guest(GuestFiles),
+}
+
+/// Auf dem Gerät.
+#[derive(Clone, Debug)]
+pub struct GuestFiles {
+    /// Die eigenen Dateilisten. Der PC bekommt daraus nur die unterschriebenen Teile.
+    pub lists: watch::Receiver<BTreeMap<Id, Arc<NewFileList>>>,
+    /// Neue Inhalte, die der PC schon hat. Erst dann bekommt er die Einträge dazu.
+    pub given: watch::Receiver<BTreeSet<FileContent>>,
 }
 
 /// Was das Gerät über den PC weiß.
@@ -104,6 +128,7 @@ impl Lan {
     pub fn without_projects(mut self) -> Self {
         self.pc.projects.clear();
         self.direct = None;
+        self.files = None;
         self
     }
 
@@ -127,6 +152,7 @@ impl Lan {
         let (mut reader, mut writer) = split(Box::pin(stream));
         let receiving = async {
             let mut known = Some(known);
+            let mut list = Vec::new();
             loop {
                 match GuestMessage::from_json(&receive(&mut reader).await?)? {
                     GuestMessage::Known(number) => {
@@ -143,6 +169,18 @@ impl Lan {
                     GuestMessage::Sealed(messages) => {
                         let given = self.take_sealed(messages, pass).await?;
                         answers.send(given).await.map_err(|_| LanEnded::Lost)?;
+                    }
+                    GuestMessage::FileList { part, is_last } => {
+                        if list.len() >= MAX_LIST_PARTS {
+                            return Err(LanEnded::Protocol);
+                        }
+                        list.push(part);
+                        if is_last {
+                            let parts = std::mem::take(&mut list);
+                            if let Some(LanFiles::Pc(shelf)) = &self.files {
+                                shelf.learn(&parts, pass.device);
+                            }
+                        }
                     }
                     GuestMessage::Received(envelopes) => {
                         self.empty_envelopes(guest.id(), &envelopes).await?;
@@ -185,7 +223,7 @@ impl Lan {
                         let _ = known.send(number);
                     }
                     PcMessage::Changes(entries) => {
-                        if self.save_shared(entries).await? {
+                        if self.save_shared(entries, true).await? {
                             status.send_modify(|status| status.revision += 1);
                         }
                     }
@@ -231,12 +269,34 @@ impl Lan {
             changes.push(change);
         }
         let mut known = self.known_about(changes.iter().map(|c| &c.content)).await?;
+        if matches!(&self.files, Some(LanFiles::Pc(_))) {
+            let outbox = self.store.outbox().await?;
+            // Was eine neue Datei ausmacht, steht in mehreren Änderungen. Ob das Gerät sie
+            // sieht, zeigt sich erst an allen zusammen.
+            let writable = changes.iter().filter(|change| {
+                let place = self.place_of(&change.content, &known);
+                pass.check_change(&change.content, place, &known.messages)
+                    .is_ok()
+            });
+            let all = outbox.iter().chain(writable).map(|change| &change.content);
+            known.file_changes = self.file_changes(all, &known);
+        }
         let mut answers = BTreeMap::new();
         let mut accepted = Vec::new();
         for change in changes {
             let content = &change.content;
             let place = self.place_of(content, &known);
-            let rejected = match pass.check_change(content, place, &known.messages) {
+            let checked = pass.check_change(content, place, &known.messages);
+            let checked = checked.and_then(|()| match place {
+                Some(LanPlace::Files(project)) if !pass.writes_files(project) => {
+                    Err(ChangeRejected::MissingPermission)
+                }
+                Some(LanPlace::Files(_)) if !self.may_change_file(pass, content, &known) => {
+                    Err(ChangeRejected::NotShared)
+                }
+                _ => Ok(()),
+            });
+            let rejected = match checked {
                 Ok(()) => {
                     known.add(&change);
                     accepted.push(change);
@@ -292,7 +352,9 @@ impl Lan {
                     .is_some_and(|server| receipt.verify(known.signer(term, server)).is_ok())
         });
         let entries = genuine.map(as_signed_entry).collect();
-        if self.save_shared(entries).await? {
+        // Von Dateien weiß der PC nur, was die Person dort sehen darf. Das sagt ihm der
+        // Hauptserver selbst.
+        if self.save_shared(entries, false).await? {
             revision.send_modify(|revision| *revision += 1);
         }
         Ok(())
@@ -300,14 +362,22 @@ impl Lan {
 
     /// Speichert von den geprüften Änderungen alle, die über den PC gehen dürfen.
     /// Liefert, ob etwas Neues dabei war.
-    async fn save_shared(&self, entries: Vec<SignedEntry>) -> Result<bool, LanEnded> {
+    async fn save_shared(
+        &self,
+        entries: Vec<SignedEntry>,
+        with_files: bool,
+    ) -> Result<bool, LanEnded> {
         let own_device = self.key.public().id();
         let mut changes: Vec<Change> = entries.into_iter().filter_map(into_change).collect();
         // Eigenes kennt dieses Gerät schon. Sonst käme es in den Postausgang.
         changes.retain(|change| change.content.timestamp.device() != own_device);
         let mut known = self.known_about(changes.iter().map(|c| &c.content)).await?;
         changes.retain(|change| {
-            let is_shared = self.place_of(&change.content, &known).is_some();
+            let place = self.place_of(&change.content, &known);
+            let is_shared = match place {
+                Some(LanPlace::Files(_)) => with_files,
+                place => place.is_some(),
+            };
             if is_shared {
                 known.add(change);
             }
@@ -333,8 +403,15 @@ impl Lan {
         news.wait_for_peer().await?;
         let mut ping = ping();
         let mut last_envelope = 0;
+        let mut lists = match &self.files {
+            Some(LanFiles::Pc(shelf)) => Some(shelf.news()),
+            _ => None,
+        };
         loop {
             saved.borrow_and_update();
+            if let Some(lists) = &mut lists {
+                lists.borrow_and_update();
+            }
             while let Some(envelopes) = self.next_envelopes(guest, pass, &mut last_envelope).await?
             {
                 for batch in batches(envelopes, |one| one.content.len() * 2) {
@@ -343,8 +420,11 @@ impl Lan {
             }
             // Vom Gerät selbst stammt nur, was es schon hat. Was die Person nicht lesen
             // darf, bekommt es gar nicht.
-            let is_wanted = |change: &ChangeContent, place| {
-                change.timestamp.device() != guest && pass.reads(place)
+            let is_wanted = |change: &ChangeContent, place, known: &Known| {
+                change.timestamp.device() != guest
+                    && pass.reads(place)
+                    && (!matches!(place, LanPlace::Files(_))
+                        || self.sees_file(pass, change.object, known))
             };
             while let Some(receipts) = news.confirmed(self, is_wanted).await? {
                 let entries: Vec<_> = receipts.into_iter().map(as_signed_entry).collect();
@@ -352,12 +432,13 @@ impl Lan {
                     send(writer, &PcMessage::Changes(batch).to_json()).await?;
                 }
             }
-            let unconfirmed = news.unconfirmed(self, is_wanted).await?;
+            let unconfirmed = news.unconfirmed(self, is_wanted, None).await?;
             for batch in batches(unconfirmed, SignedEntry::json_size) {
                 send(writer, &PcMessage::Changes(batch).to_json()).await?;
             }
             tokio::select! {
                 changed = saved.changed() => changed.map_err(|_| LanEnded::Lost)?,
+                () = any_news(&mut lists) => {}
                 given = replies.answers.recv() => {
                     let given = given.ok_or(LanEnded::Lost)?;
                     send(writer, &PcMessage::Answers(given).to_json()).await?;
@@ -382,6 +463,11 @@ impl Lan {
         let own_device = self.key.public().id();
         let mut saved = self.store.saved();
         let mut news = News::start(&self.store, pc_known);
+        let mut files = match &self.files {
+            Some(LanFiles::Guest(files)) => Some(files.clone()),
+            _ => None,
+        };
+        let mut shown = BTreeMap::new();
         let number = news.own_number().await?;
         send(writer, &GuestMessage::Known(number).to_json()).await?;
         news.wait_for_peer().await?;
@@ -389,16 +475,25 @@ impl Lan {
         let mut outgoing = Outgoing::default();
         loop {
             saved.borrow_and_update();
-            while let Some(receipts) = news.confirmed(self, |_, _| true).await? {
+            if let Some(files) = &mut files {
+                show_lists(writer, files, &mut shown).await?;
+            }
+            while let Some(receipts) = news.confirmed(self, |_, _, _| true).await? {
                 for batch in batches(receipts, Receipt::json_size) {
                     send(writer, &GuestMessage::Confirmed(batch).to_json()).await?;
                 }
             }
-            let is_own = |change: &ChangeContent, _| {
+            let given = match &mut files {
+                Some(files) => files.given.borrow_and_update().clone(),
+                None => BTreeSet::new(),
+            };
+            let is_own = |change: &ChangeContent, _, _: &Known| {
                 change.author == account && change.timestamp.device() == own_device
             };
-            let own = news.unconfirmed(self, is_own).await?;
-            for batch in batches(own, SignedEntry::json_size) {
+            let own = by_object(news.unconfirmed(self, is_own, Some(&given)).await?);
+            let size = |entries: &Vec<_>| entries.iter().map(SignedEntry::json_size).sum();
+            for batch in batches(own, size) {
+                let batch = batch.into_iter().flatten().collect();
                 send(writer, &GuestMessage::Own(batch).to_json()).await?;
             }
             for batch in batches(self.seal_own(&mut outgoing).await?, sealed_size) {
@@ -406,6 +501,7 @@ impl Lan {
             }
             tokio::select! {
                 changed = saved.changed() => changed.map_err(|_| LanEnded::Lost)?,
+                () = news_about_files(&mut files) => {}
                 Some(envelopes) = received.recv() => {
                     if !envelopes.is_empty() {
                         send(writer, &GuestMessage::Received(envelopes).to_json()).await?;
@@ -431,22 +527,194 @@ impl Lan {
         Ok(Known {
             files: self.store.file_objects().await?,
             messages: self.store.history_of(&messages).await?,
+            file_changes: LanFileChanges::default(),
         })
     }
 
     /// `None`, wenn die Änderung nicht über den PC geht.
     fn place_of(&self, change: &ChangeContent, known: &Known) -> Option<LanPlace> {
-        if is_file_change(change) || known.files.contains(&change.object) {
-            return None;
+        if self.is_about_file(change, known) {
+            let project = change.object.project;
+            let is_shared = self.files.is_some() && self.pc.shares(project);
+            return is_shared.then_some(LanPlace::Files(project));
         }
         self.pc.place_of(change, &known.messages)
     }
+
+    /// Der PC kennt nicht jede Datei selbst. Eine Löschung verrät nicht, was sie löscht.
+    /// Hielte er sie für etwas anderes, bekäme sie auch, wer die Datei nicht sehen darf.
+    fn is_about_file(&self, change: &ChangeContent, known: &Known) -> bool {
+        is_file_change(change)
+            || known.files.contains_key(&change.object)
+            || matches!(&self.files, Some(LanFiles::Pc(shelf)) if shelf.is_file(change.object))
+    }
+
+    /// Fasst am PC zusammen, was seit dem Ausfall mit Dateien geschah.
+    fn file_changes<'a>(
+        &self,
+        unconfirmed: impl Iterator<Item = &'a ChangeContent>,
+        known: &Known,
+    ) -> LanFileChanges {
+        let mut all = LanFileChanges::default();
+        let Some(LanFiles::Pc(shelf)) = &self.files else {
+            return all;
+        };
+        for change in unconfirmed.filter(|change| self.is_about_file(change, known)) {
+            all.add(change);
+            let is_confirmed = known.files.get(&change.object) == Some(&true);
+            if is_confirmed || shelf.is_file(change.object) {
+                all.add_known(change.object);
+            }
+        }
+        all
+    }
+
+    /// Bekommt das Gerät mit diesem Ausweis Änderungen an der Datei? Nur am PC.
+    fn sees_file(&self, pass: &DevicePass, file: ObjectRef, known: &Known) -> bool {
+        self.with_list_of(pass, file.project, |viewer, now| {
+            known.file_changes.sees(viewer, file, now)
+        })
+    }
+
+    fn may_change_file(&self, pass: &DevicePass, change: &ChangeContent, known: &Known) -> bool {
+        self.with_list_of(pass, change.object.project, |viewer, now| {
+            known.file_changes.accepts(viewer, change, now)
+        })
+    }
+
+    fn with_list_of(
+        &self,
+        pass: &DevicePass,
+        project: Id,
+        check: impl FnOnce(LanViewer<'_>, WallTime) -> bool,
+    ) -> bool {
+        let Some(LanFiles::Pc(shelf)) = &self.files else {
+            return false;
+        };
+        let Some(access) = shelf.list_of(pass.device, project) else {
+            return false;
+        };
+        let viewer = LanViewer {
+            account: pass.account,
+            access: &access,
+        };
+        check(viewer, shelf.now())
+    }
+
+    /// Hat `file` seit dem Ausfall diesen Inhalt bekommen, und sieht ihn das Gerät mit
+    /// diesem Ausweis? Nur am PC. Ob es ihn auch herunterladen darf, prüft der Aufrufer.
+    pub async fn shows_new_content(
+        &self,
+        pass: &DevicePass,
+        file: ObjectRef,
+        content: FileContent,
+    ) -> Result<bool, StoreError> {
+        let outbox = self.store.outbox().await?;
+        let known = Known {
+            files: self.store.file_objects().await?,
+            ..Known::default()
+        };
+        let changes = outbox.iter().map(|change| &change.content);
+        let known = Known {
+            file_changes: self.file_changes(changes, &known),
+            ..known
+        };
+        Ok(self.pc.shares(file.project)
+            && pass.reads(LanPlace::Files(file.project))
+            && known.file_changes.has_content(file, content)
+            && self.sees_file(pass, file, &known))
+    }
+
+    /// Dateien aus `outbox`, deren neuen Inhalt der PC noch nicht hat. In `given` steht, was
+    /// er schon hat.
+    async fn files_to_wait_for(
+        &self,
+        outbox: &[Change],
+        given: &BTreeSet<FileContent>,
+    ) -> Result<BTreeSet<ObjectRef>, LanEnded> {
+        let new = self.store.new_contents().await?;
+        let missing: BTreeSet<_> = new.difference(given).copied().collect();
+        let changes = outbox.iter().map(|change| &change.content);
+        Ok(files_missing_content(changes, &missing))
+    }
+}
+
+/// Zeigt dem PC alle Dateilisten, die er von diesem Gerät noch nicht kennt.
+async fn show_lists(
+    writer: &mut (impl AsyncWrite + Unpin),
+    files: &mut GuestFiles,
+    shown: &mut BTreeMap<Id, u64>,
+) -> Result<(), LanEnded> {
+    let lists = files.lists.borrow_and_update().clone();
+    for (project, list) in lists {
+        let issued_at = list.known.issued_at();
+        if shown.insert(project, issued_at) == Some(issued_at) {
+            continue;
+        }
+        let last = list.access.len().saturating_sub(1);
+        for (number, part) in list.access.iter().enumerate() {
+            let message = GuestMessage::FileList {
+                part: part.clone(),
+                is_last: number == last,
+            };
+            send(writer, &message.to_json()).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Wartet auf eine neue Dateiliste. Gibt es keinen Absender mehr, kommt auch keine.
+async fn any_news(lists: &mut Option<watch::Receiver<()>>) {
+    let is_gone = match lists {
+        Some(lists) => lists.changed().await.is_err(),
+        None => true,
+    };
+    if is_gone {
+        std::future::pending().await
+    }
+}
+
+/// Wartet auf eine neue eigene Liste oder darauf, dass der PC einen neuen Inhalt hat.
+async fn news_about_files(files: &mut Option<GuestFiles>) {
+    let is_gone = match files {
+        Some(files) => tokio::select! {
+            changed = files.lists.changed() => changed.is_err(),
+            changed = files.given.changed() => changed.is_err(),
+        },
+        None => true,
+    };
+    if is_gone {
+        std::future::pending().await
+    }
+}
+
+/// Fasst zusammen, was zum selben Objekt gehört. Am PC kommt es dann zusammen an, denn ob
+/// ein Gerät eine neue Datei anlegen darf, zeigt sich erst an allen Änderungen dazu.
+fn by_object(entries: Vec<SignedEntry>) -> Vec<Vec<SignedEntry>> {
+    let mut places = BTreeMap::new();
+    let mut groups: Vec<Vec<_>> = Vec::new();
+    for entry in entries {
+        let place = *places.entry(entry.entry.object()).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[place].push(entry);
+    }
+    // Eine Gruppe allein soll keine Nachricht sprengen.
+    let groups = groups.into_iter();
+    groups
+        .flat_map(|group| batches(group, SignedEntry::json_size))
+        .collect()
 }
 
 /// Was dieses Gerät schon über die Objekte weiß, um die es gerade geht.
+#[derive(Default)]
 struct Known {
-    files: BTreeSet<ObjectRef>,
+    /// Alle Dateien und Ordner. Dabei steht, ob der Hauptserver sie schon kennt.
+    files: BTreeMap<ObjectRef, bool>,
     messages: History,
+    /// Nur am PC und nur für Unbestätigtes.
+    file_changes: LanFileChanges,
 }
 
 impl Known {
@@ -502,7 +770,7 @@ impl<'a> News<'a> {
     async fn confirmed(
         &mut self,
         lan: &Lan,
-        wanted: impl Fn(&ChangeContent, LanPlace) -> bool,
+        wanted: impl Fn(&ChangeContent, LanPlace, &Known) -> bool,
     ) -> Result<Option<Vec<Receipt>>, LanEnded> {
         let confirmations = self
             .store
@@ -517,7 +785,10 @@ impl<'a> News<'a> {
         let receipts = confirmations.into_iter().filter_map(|confirmation| {
             let change = as_change(&confirmation)?;
             let place = lan.place_of(change, &known)?;
-            wanted(change, place).then_some(Receipt {
+            // Bestätigte Änderungen an Dateien gibt nur der Hauptserver weiter. Wer sie jetzt
+            // sehen darf, weiß der PC nicht.
+            let is_wanted = !matches!(place, LanPlace::Files(_)) && wanted(change, place, &known);
+            is_wanted.then_some(Receipt {
                 standing: Standing::Final,
                 confirmation,
             })
@@ -525,10 +796,14 @@ impl<'a> News<'a> {
         Ok(Some(receipts.collect()))
     }
 
+    /// Alles Unbestätigte aus `wanted`, das auf dieser Verbindung noch nicht unterwegs war.
+    /// Auf dem Gerät steht in `given`, welche neuen Inhalte der PC schon hat. Dateien mit
+    /// anderen neuen Inhalten warten.
     async fn unconfirmed(
         &mut self,
         lan: &Lan,
-        wanted: impl Fn(&ChangeContent, LanPlace) -> bool,
+        wanted: impl Fn(&ChangeContent, LanPlace, &Known) -> bool,
+        given: Option<&BTreeSet<FileContent>>,
     ) -> Result<Vec<SignedEntry>, LanEnded> {
         let outbox = self.store.outbox().await?;
         if outbox
@@ -537,13 +812,23 @@ impl<'a> News<'a> {
         {
             return Ok(Vec::new());
         }
-        let known = lan.known_about(outbox.iter().map(|c| &c.content)).await?;
+        let changes = || outbox.iter().map(|change| &change.content);
+        let mut known = lan.known_about(changes()).await?;
+        // Das muss derselbe Stand sein. Sonst fehlte hier vielleicht ein Umzug, nach dem
+        // jemand eine Datei nicht mehr sehen darf.
+        known.file_changes = lan.file_changes(changes(), &known);
+        // Auch das muss derselbe Stand sein. Sonst ginge eine Datei, die gerade dazukam, vor
+        // ihrem Inhalt weg.
+        let waiting = match given {
+            Some(given) => lan.files_to_wait_for(&outbox, given).await?,
+            None => BTreeSet::new(),
+        };
         let own_device = lan.key.public().id();
         let mut entries = Vec::new();
         for Change { content, signature } in outbox {
             let place = lan.place_of(&content, &known);
-            let is_wanted = place.is_some_and(|place| wanted(&content, place));
-            if !is_wanted || self.sent.contains(&content.id) {
+            let is_wanted = place.is_some_and(|place| wanted(&content, place, &known));
+            if !is_wanted || waiting.contains(&content.object) || self.sent.contains(&content.id) {
                 continue;
             }
             let (id, device) = (content.id, content.timestamp.device());

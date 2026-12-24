@@ -5,26 +5,33 @@
 //! nicht, zeigt es sie ihm und fragt noch einmal. Danach kommen die Bytes ohne weitere
 //! Hülle, so verschlüsselt, wie sie auf dem PC liegen. Den Ablauf beschreibt
 //! `docs/TEMPORAERER-SERVER.md`.
+//!
+//! Neue Inhalte, die der Hauptserver noch nicht hat, bringt das Gerät selbst zum PC. Dort
+//! liegen sie offen, denn einen Schlüssel für alle könnte nur der Hauptserver verteilen.
+//! Wer sie bekommt, sagt [`Contents::open_new`].
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
     fmt, io,
     ops::{Range, RangeInclusive},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
-use ep_core::{Id, LanAccess, WallTime};
+use ep_core::{DevicePass, FileContent, Id, LanAccess, ObjectRef, WallTime};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt, AsyncWrite, AsyncWriteExt, SeekFrom},
+    sync::watch,
     time::timeout,
 };
 
 use crate::{
-    ContentKey, NewFileList, PublicKey, SignedLanAccess, frame, hex::IdText,
-    lan_cipher::FileCipher, message::to_json,
+    ContentKey, NewFileList, PublicKey, SignedLanAccess, frame,
+    hex::{Hex, IdText},
+    lan_cipher::FileCipher,
+    message::to_json,
 };
 
 /// Ein Teil einer Dateiliste bleibt weit darunter.
@@ -37,6 +44,8 @@ const PATIENCE: Duration = Duration::from_secs(30);
 /// So lange hält der PC eine Verbindung offen, auf der niemand etwas will.
 const IDLE: Duration = Duration::from_secs(60);
 const CHUNK: usize = 64 * 1024;
+/// So viel von einem neuen Inhalt speichert der PC auf einmal.
+const NEW_PART: u64 = 1024 * 1024;
 
 /// Was das Gerät schickt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,9 +69,27 @@ enum Question {
         issued_at: u64,
         content: IdText,
     },
+    /// Wie `Load`, für einen Inhalt, den der Hauptserver noch nicht hat. Gezählt wird im
+    /// offenen Inhalt.
+    LoadNew {
+        project: IdText,
+        issued_at: u64,
+        file: IdText,
+        hash: Hex<[u8; 32]>,
+        size: u64,
+        start: u64,
+        end: u64,
+    },
+    /// Das Gerät hat einen neuen Inhalt für dieses Projekt. Sagt der PC, was ihm fehlt,
+    /// folgen genau diese Bytes und darauf noch eine Antwort.
+    Offer {
+        project: IdText,
+        hash: Hex<[u8; 32]>,
+        size: u64,
+    },
 }
 
-/// Was der PC auf [`Question::Load`] und [`Question::Damaged`] antwortet.
+/// Was der PC auf alles außer [`Question::List`] antwortet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "answer", rename_all = "snake_case")]
 enum Reply {
@@ -73,23 +100,63 @@ enum Reply {
     NotAllowed,
     /// Der PC hat den Inhalt nicht oder noch nicht ganz.
     NotHere,
-    /// Er holt den Inhalt neu, sobald der Hauptserver wieder da ist.
+    /// Er holt den Inhalt neu, sobald der Hauptserver wieder da ist. Nach
+    /// [`Question::Offer`]: Der neue Inhalt ist ganz da und geprüft.
     Noted,
+    /// Ab hier fehlt der neue Inhalt noch.
+    Missing {
+        start: u64,
+    },
+    /// Die Festplatte des PCs ist zu voll.
+    NoSpace,
     /// Von einer neueren Version.
     #[serde(other)]
     Unknown,
 }
 
-/// Die verschlüsselten Inhalte auf dem PC.
+/// Die Inhalte auf dem PC.
 pub trait Contents {
     type File: AsyncRead + AsyncSeek + Unpin + Send;
 
-    /// Öffnet einen vollständigen Inhalt und nennt seine Länge.
+    /// Öffnet einen vollständigen verschlüsselten Inhalt und nennt seine Länge.
     fn open(&self, id: Id) -> impl Future<Output = Option<(Self::File, u64)>> + Send;
 
     /// Ein Gerät hält den Inhalt für beschädigt. Er bleibt, bis es ihn neu gibt, denn das
     /// Gerät kann sich irren.
     fn suspect(&self, id: Id);
+
+    /// Öffnet einen neuen Inhalt von `file` für das Gerät mit diesem Ausweis. Seine Liste
+    /// kennt der PC schon.
+    fn open_new(
+        &self,
+        pass: &DevicePass,
+        file: ObjectRef,
+        content: FileContent,
+    ) -> impl Future<Output = Result<Self::File, NoNewContent>> + Send;
+
+    /// Nimmt den Teil ab `start` auf und liefert, wie viele Bytes danach da sind. Sind es
+    /// alle, ist der Inhalt geprüft. Mit einem leeren Teil lässt sich nachfragen.
+    fn add_new(
+        &self,
+        content: FileContent,
+        start: u64,
+        part: Vec<u8>,
+    ) -> impl Future<Output = Result<u64, NotKept>> + Send;
+}
+
+/// Warum der PC einen neuen Inhalt nicht herausgibt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoNewContent {
+    NotAllowed,
+    NotHere,
+}
+
+/// Warum der PC einen neuen Inhalt nicht behält.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotKept {
+    NoSpace,
+    /// Die Prüfsumme passt nicht, oder das Speichern klappt nicht.
+    Failed,
 }
 
 /// Was der PC über die Geräte weiß, die Dateien von ihm laden.
@@ -101,6 +168,14 @@ pub struct Shelf {
     now: Arc<dyn Fn() -> WallTime + Send + Sync>,
     /// Die neueste Liste je Gerät und Projekt.
     lists: Mutex<Lists>,
+    /// Meldet jede neue Liste.
+    news: watch::Sender<()>,
+}
+
+impl fmt::Debug for Shelf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Shelf").finish_non_exhaustive()
+    }
 }
 
 /// Nach dem Schlüssel des Geräts und dem Projekt.
@@ -118,14 +193,16 @@ impl Shelf {
             projects,
             now,
             lists: Mutex::default(),
+            news: watch::Sender::default(),
         }
     }
 
-    /// Beantwortet Fragen, bis das Gerät geht. `device` hat es beim Beitritt bewiesen.
+    /// Beantwortet Fragen, bis das Gerät geht. `pass` hat es beim Beitritt gezeigt und
+    /// seinen Schlüssel bewiesen.
     pub async fn serve(
         &self,
         mut stream: impl AsyncRead + AsyncWrite + Unpin,
-        device: ep_core::PublicKey,
+        pass: &DevicePass,
         contents: &impl Contents,
     ) -> io::Result<()> {
         let mut parts = Vec::new();
@@ -134,71 +211,159 @@ impl Shelf {
             let question = timeout(IDLE, frame::read(&mut stream, MAX_MESSAGE)).await??;
             size += question.len();
             let question = serde_json::from_slice(&question).map_err(io::Error::other)?;
-            let (project, issued_at, content, place) = match question {
-                Question::List { .. } if size > MAX_LIST => return Err(too_much()),
-                Question::List { part } => {
-                    parts.push(part);
-                    continue;
+            if let Question::List { part } = question {
+                if size > MAX_LIST {
+                    return Err(too_much());
                 }
-                Question::Load {
-                    project,
-                    issued_at,
-                    content,
-                    start,
-                    end,
-                } => (project.0, issued_at, content.0, Some(start..end)),
-                Question::Damaged {
-                    project,
-                    issued_at,
-                    content,
-                } => (project.0, issued_at, content.0, None),
-            };
+                parts.push(part);
+                continue;
+            }
             size = 0;
             if !parts.is_empty() {
-                self.learn(&std::mem::take(&mut parts), device);
+                self.learn(&std::mem::take(&mut parts), pass.device);
             }
-            let mut found = None;
-            let reply = match self.access(device, project, issued_at) {
-                None => Reply::ListMissing,
-                Some(access) if !access.allows(device, content, (self.now)()) => Reply::NotAllowed,
-                Some(_) => match place {
-                    Some(place) => {
-                        let fits = |length| place.start <= place.end && place.end <= length;
-                        let file = contents.open(content).await;
-                        let file = file.filter(|(_, length)| fits(*length));
-                        found = file.map(|(file, _)| (file, place));
-                        found.as_ref().map_or(Reply::NotHere, |_| Reply::Found)
-                    }
-                    None => {
-                        contents.suspect(content);
-                        Reply::Noted
-                    }
-                },
-            };
-            let text = to_json(&reply);
-            timeout(PATIENCE, frame::write(&mut stream, &text, MAX_MESSAGE)).await??;
-            if let Some((mut file, place)) = found {
-                file.seek(SeekFrom::Start(place.start)).await?;
-                send(&mut stream, file.take(place.end - place.start)).await?;
+            if let Question::Offer {
+                project,
+                hash,
+                size,
+            } = question
+            {
+                let content = FileContent { hash: hash.0, size };
+                let is_wanted = self.projects.contains(&project.0) && pass.writes_files(project.0);
+                let reply = if is_wanted {
+                    receive_new(&mut stream, contents, content).await?
+                } else {
+                    Reply::NotAllowed
+                };
+                write(&mut stream, &reply).await?;
+                continue;
             }
+            match self.answer(question, pass, contents).await {
+                Ok((mut file, place)) => {
+                    write(&mut stream, &Reply::Found).await?;
+                    file.seek(SeekFrom::Start(place.start)).await?;
+                    send(&mut stream, file.take(place.end - place.start)).await?;
+                }
+                Err(reply) => write(&mut stream, &reply).await?,
+            }
+        }
+    }
+
+    /// Liefert die Datei und welche Bytes davon das Gerät will, sonst die Antwort.
+    async fn answer<C: Contents>(
+        &self,
+        question: Question,
+        pass: &DevicePass,
+        contents: &C,
+    ) -> Result<(C::File, Range<u64>), Reply> {
+        let access = |project: IdText, issued_at| {
+            let access = self.access(pass.device, project.0, issued_at);
+            access.ok_or(Reply::ListMissing)
+        };
+        let may_have = |access: Arc<LanAccess>, content| {
+            let is_allowed = access.allows(pass.device, content, (self.now)());
+            is_allowed.then_some(()).ok_or(Reply::NotAllowed)
+        };
+        let fits = |place: &Range<u64>, length| place.start <= place.end && place.end <= length;
+        match question {
+            Question::Load {
+                project,
+                issued_at,
+                content,
+                start,
+                end,
+            } => {
+                may_have(access(project, issued_at)?, content.0)?;
+                let place = start..end;
+                let file = contents.open(content.0).await;
+                let file = file.filter(|(_, length)| fits(&place, *length));
+                let (file, _) = file.ok_or(Reply::NotHere)?;
+                Ok((file, place))
+            }
+            Question::Damaged {
+                project,
+                issued_at,
+                content,
+            } => {
+                may_have(access(project, issued_at)?, content.0)?;
+                contents.suspect(content.0);
+                Err(Reply::Noted)
+            }
+            Question::LoadNew {
+                project,
+                issued_at,
+                file,
+                hash,
+                size,
+                start,
+                end,
+            } => {
+                access(project, issued_at)?;
+                let place = start..end;
+                if !fits(&place, size) {
+                    return Err(Reply::NotHere);
+                }
+                let object = ObjectRef {
+                    project: project.0,
+                    object: file.0,
+                };
+                let content = FileContent { hash: hash.0, size };
+                match contents.open_new(pass, object, content).await {
+                    Ok(file) => Ok((file, place)),
+                    Err(NoNewContent::NotAllowed) => Err(Reply::NotAllowed),
+                    Err(NoNewContent::NotHere) => Err(Reply::NotHere),
+                }
+            }
+            // Beides ist oben schon erledigt.
+            Question::List { .. } | Question::Offer { .. } => Err(Reply::Unknown),
         }
     }
 
     /// Merkt sich die Liste, wenn sie vollständig ist, von einem Hauptserver stammt und
     /// zu diesem Gerät gehört. Eine neuere ersetzt sie nie.
-    fn learn(&self, parts: &[SignedLanAccess], device: ep_core::PublicKey) {
+    pub fn learn(&self, parts: &[SignedLanAccess], device: ep_core::PublicKey) {
         let Ok(access) = SignedLanAccess::open_all(parts, &self.servers) else {
             return;
         };
         if access.device != device || !self.projects.contains(&access.project) {
             return;
         }
-        let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
         let place = (device.0, access.project);
         let is_newer = |known: &Arc<LanAccess>| known.issued_at < access.issued_at;
-        if lists.get(&place).is_none_or(is_newer) {
+        {
+            let mut lists = self.lists();
+            if !lists.get(&place).is_none_or(is_newer) {
+                return;
+            }
             lists.insert(place, Arc::new(access));
         }
+        self.news.send_replace(());
+    }
+
+    fn lists(&self) -> MutexGuard<'_, Lists> {
+        self.lists.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Meldet jede Liste, die der PC neu kennt.
+    pub fn news(&self) -> watch::Receiver<()> {
+        self.news.subscribe()
+    }
+
+    pub fn now(&self) -> WallTime {
+        (self.now)()
+    }
+
+    /// Die neueste Liste des Geräts. Ob sie noch gilt, prüft der Aufrufer.
+    pub fn list_of(&self, device: ep_core::PublicKey, project: Id) -> Option<Arc<LanAccess>> {
+        self.lists().get(&(device.0, project)).cloned()
+    }
+
+    /// Steht das in irgendeiner Liste? Dann kennt es der Hauptserver als Datei oder Ordner,
+    /// auch wenn die Person am PC es nicht sehen darf.
+    pub fn is_file(&self, object: ObjectRef) -> bool {
+        self.lists().iter().any(|((_, project), access)| {
+            *project == object.project && access.entries.contains_key(&object.object)
+        })
     }
 
     /// Die Liste des Geräts, wenn sie mindestens so neu ist wie seine eigene.
@@ -208,10 +373,48 @@ impl Shelf {
         project: Id,
         issued_at: u64,
     ) -> Option<Arc<LanAccess>> {
-        let lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
-        let known = lists.get(&(device.0, project))?;
-        (known.issued_at.as_unix_millis() >= issued_at).then(|| Arc::clone(known))
+        let known = self.list_of(device, project)?;
+        (known.issued_at.as_unix_millis() >= issued_at).then_some(known)
     }
+}
+
+/// Nimmt den Rest eines neuen Inhalts an, solange der PC ihn braucht.
+async fn receive_new(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    contents: &impl Contents,
+    content: FileContent,
+) -> io::Result<Reply> {
+    let refused = |reason| match reason {
+        NotKept::NoSpace => Reply::NoSpace,
+        NotKept::Failed => Reply::NotHere,
+    };
+    let mut start = match contents.add_new(content, 0, Vec::new()).await {
+        Ok(start) => start,
+        Err(reason) => return Ok(refused(reason)),
+    };
+    if start < content.size {
+        write(stream, &Reply::Missing { start }).await?;
+    }
+    while start < content.size {
+        let length = NEW_PART.min(content.size - start);
+        let mut part = vec![0; usize::try_from(length).map_err(io::Error::other)?];
+        // Die Frist gilt für jedes Stück, nicht für alles zusammen.
+        for piece in part.chunks_mut(CHUNK) {
+            timeout(PATIENCE, stream.read_exact(piece)).await??;
+        }
+        let end = start + length;
+        start = match contents.add_new(content, start, part).await {
+            Ok(received) if received == end => received,
+            // Zwei Geräte bringen denselben Inhalt. Eins davon kommt gleich wieder.
+            Ok(_) => return Err(io::Error::other("Inhalt kommt schon von woanders")),
+            // Der Rest der Bytes ist noch unterwegs. Danach verstünde niemand mehr etwas.
+            Err(_) if end < content.size => {
+                return Err(io::Error::other("Inhalt nicht gespeichert"));
+            }
+            Err(reason) => return Ok(refused(reason)),
+        };
+    }
+    Ok(Reply::Noted)
 }
 
 async fn send(
@@ -244,6 +447,8 @@ pub enum LoadError {
     NotHere,
     /// Es kam etwas anderes an, als der Hauptserver verschlüsselt hat.
     Damaged,
+    /// Auf dem PC ist kein Platz für einen neuen Inhalt.
+    NoSpace,
 }
 
 impl fmt::Display for LoadError {
@@ -258,6 +463,7 @@ impl fmt::Display for LoadError {
                 "Der temporäre Server hat diese Datei nicht. Sie wartet auf den Hauptserver"
             }
             Self::Damaged => "Die Datei kam vom temporären Server beschädigt an",
+            Self::NoSpace => "Auf dem temporären Server ist nicht genug Platz",
         })
     }
 }
@@ -300,6 +506,61 @@ pub async fn ask(
     }
 }
 
+/// Wie [`ask`], für einen Inhalt, den der Hauptserver noch nicht hat. Danach liefert
+/// `stream` genau die Bytes aus `range`.
+pub async fn ask_new(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    list: &NewFileList,
+    file: ObjectRef,
+    content: FileContent,
+    range: &Range<u64>,
+) -> Result<(), LoadError> {
+    let load = Question::LoadNew {
+        project: IdText(list.known.project()),
+        issued_at: list.known.issued_at(),
+        file: IdText(file.object),
+        hash: Hex(content.hash),
+        size: content.size,
+        start: range.start,
+        end: range.end,
+    };
+    match question(stream, list, &load).await? {
+        Reply::Found => Ok(()),
+        _ => Err(unexpected()),
+    }
+}
+
+/// Bringt dem PC einen neuen Inhalt für dieses Projekt. `open` liefert ihn ab der
+/// genannten Stelle. Danach hat ihn der PC ganz.
+pub async fn give<R: AsyncRead + Unpin>(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    project: Id,
+    content: FileContent,
+    open: impl AsyncFnOnce(u64) -> io::Result<R>,
+) -> Result<(), LoadError> {
+    let offer = Question::Offer {
+        project: IdText(project),
+        hash: Hex(content.hash),
+        size: content.size,
+    };
+    write(stream, &offer).await?;
+    let mut reply = read_reply(stream).await?;
+    if let Reply::Missing { start } = reply
+        && start < content.size
+    {
+        let rest = content.size - start;
+        send(stream, open(start).await?.take(rest)).await?;
+        reply = read_reply(stream).await?;
+    }
+    match reply {
+        Reply::Noted => Ok(()),
+        Reply::NotAllowed => Err(LoadError::NotAllowed),
+        Reply::NotHere => Err(LoadError::Damaged),
+        Reply::NoSpace => Err(LoadError::NoSpace),
+        _ => Err(unexpected()),
+    }
+}
+
 /// Sagt dem PC, dass sein Inhalt zu `key` beschädigt ist.
 pub async fn report_damage(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
@@ -326,9 +587,7 @@ async fn question(
     let mut has_shown = false;
     loop {
         write(stream, question).await?;
-        let reply = timeout(PATIENCE, frame::read(stream, MAX_MESSAGE)).await;
-        let reply = reply.map_err(io::Error::from)??;
-        match serde_json::from_slice(&reply).map_err(io::Error::other)? {
+        match read_reply(stream).await? {
             reply @ (Reply::Found | Reply::Noted) => return Ok(reply),
             Reply::ListMissing if !has_shown => {
                 has_shown = true;
@@ -338,22 +597,26 @@ async fn question(
             }
             Reply::ListMissing | Reply::NotAllowed => return Err(LoadError::NotAllowed),
             Reply::NotHere => return Err(LoadError::NotHere),
-            Reply::Unknown => return Err(unexpected()),
+            Reply::Missing { .. } | Reply::NoSpace | Reply::Unknown => {
+                return Err(unexpected());
+            }
         }
     }
+}
+
+async fn read_reply(stream: &mut (impl AsyncRead + Unpin)) -> Result<Reply, LoadError> {
+    let reply = timeout(PATIENCE, frame::read(stream, MAX_MESSAGE)).await;
+    let reply = reply.map_err(io::Error::from)??;
+    Ok(serde_json::from_slice(&reply).map_err(io::Error::other)?)
 }
 
 fn unexpected() -> LoadError {
     io::Error::other("unerwartete Antwort").into()
 }
 
-async fn write(
-    stream: &mut (impl AsyncWrite + Unpin),
-    question: &Question,
-) -> Result<(), LoadError> {
-    let text = to_json(question);
-    let writing = timeout(PATIENCE, frame::write(stream, &text, MAX_MESSAGE));
-    Ok(writing.await.map_err(io::Error::from)??)
+async fn write(stream: &mut (impl AsyncWrite + Unpin), message: &impl Serialize) -> io::Result<()> {
+    let text = to_json(message);
+    timeout(PATIENCE, frame::write(stream, &text, MAX_MESSAGE)).await?
 }
 
 /// Öffnet die Stücke, in denen `plain` liegt, und liefert genau `plain`.
@@ -428,7 +691,7 @@ fn pieces(cipher: &FileCipher, plain: &Range<u64>) -> RangeInclusive<u32> {
 mod tests {
     use std::io::Cursor;
 
-    use ep_core::FileContent;
+    use ep_core::{AccountName, Permission};
     use tokio::io::duplex;
 
     use super::*;
@@ -437,7 +700,10 @@ mod tests {
     const GALA: Id = Id::from_u128(10);
     const PLAN: Id = Id::from_u128(20);
     const ARCHIVE: Id = Id::from_u128(21);
+    const FOLDER: Id = Id::from_u128(22);
     const NOW: u64 = 1_000_000;
+    /// Größeres passt nicht auf den PC.
+    const ROOM: u64 = 3 * NEW_PART;
 
     fn secret(number: u8) -> SecretKey {
         SecretKey::from_bytes(&[number; 32])
@@ -494,6 +760,7 @@ mod tests {
     struct OnlyPlan {
         stored: Vec<u8>,
         suspected: Mutex<Vec<Id>>,
+        new: Mutex<BTreeMap<[u8; 32], Vec<u8>>>,
     }
 
     impl OnlyPlan {
@@ -501,7 +768,24 @@ mod tests {
             Self {
                 stored: stored.to_vec(),
                 suspected: Mutex::default(),
+                new: Mutex::default(),
             }
+        }
+    }
+
+    fn pass(device: u8) -> DevicePass {
+        DevicePass {
+            device: secret(device).public().into(),
+            account: Id::from_u128(7),
+            name: AccountName::new("Alex").unwrap(),
+            is_admin: false,
+            permissions: [Permission::ReadFiles, Permission::WriteFiles]
+                .into_iter()
+                .collect(),
+            in_projects: BTreeMap::new(),
+            issued_at: WallTime::from_unix_millis(NOW),
+            valid_until: WallTime::from_unix_millis(u64::MAX),
+            temp_server: None,
         }
     }
 
@@ -516,6 +800,41 @@ mod tests {
         fn suspect(&self, id: Id) {
             self.suspected.lock().unwrap().push(id);
         }
+
+        /// Die neue Datei gehört in [`FOLDER`], und der ist für alle da.
+        async fn open_new(
+            &self,
+            _: &DevicePass,
+            file: ObjectRef,
+            content: FileContent,
+        ) -> Result<Self::File, NoNewContent> {
+            if file.object != FOLDER {
+                return Err(NoNewContent::NotAllowed);
+            }
+            let new = self.new.lock().unwrap();
+            let bytes = new.get(&content.hash).ok_or(NoNewContent::NotHere)?;
+            Ok(Cursor::new(bytes.clone()))
+        }
+
+        async fn add_new(
+            &self,
+            content: FileContent,
+            start: u64,
+            part: Vec<u8>,
+        ) -> Result<u64, NotKept> {
+            if content.size > ROOM {
+                return Err(NotKept::NoSpace);
+            }
+            let mut new = self.new.lock().unwrap();
+            let bytes = new.entry(content.hash).or_default();
+            assert!(part.is_empty() || bytes.len() as u64 == start);
+            bytes.extend(part);
+            let is_whole = bytes.len() as u64 == content.size;
+            if is_whole && *blake3::hash(bytes).as_bytes() != content.hash {
+                return Err(NotKept::Failed);
+            }
+            Ok(bytes.len() as u64)
+        }
     }
 
     /// Lädt als Gerät `device` von einem PC, der nur den Plan hat.
@@ -529,7 +848,8 @@ mod tests {
     ) -> Result<Vec<u8>, LoadError> {
         let (mut guest, pc) = duplex(1024);
         let contents = OnlyPlan::new(stored);
-        let serving = shelf.serve(pc, secret(device).public().into(), &contents);
+        let pass = pass(device);
+        let serving = shelf.serve(pc, &pass, &contents);
         let loading = async {
             let mut loaded = Vec::new();
             // Zweimal auf derselben Verbindung.
@@ -617,7 +937,8 @@ mod tests {
         let shelf = shelf(NOW);
         let contents = OnlyPlan::new(b"");
         let (mut guest, pc) = duplex(1024);
-        let serving = shelf.serve(pc, secret(2).public().into(), &contents);
+        let pass = pass(2);
+        let serving = shelf.serve(pc, &pass, &contents);
         let reporting = async {
             let refused = report_damage(&mut guest, &list, &key(ARCHIVE, 5)).await;
             assert!(matches!(refused, Err(LoadError::NotAllowed)));
@@ -630,6 +951,96 @@ mod tests {
             () = reporting => {}
         }
         assert_eq!(*contents.suspected.lock().unwrap(), [PLAN]);
+    }
+
+    fn content_of(bytes: &[u8]) -> FileContent {
+        FileContent {
+            hash: *blake3::hash(bytes).as_bytes(),
+            size: bytes.len() as u64,
+        }
+    }
+
+    /// Bringt `bytes` als `content` zum PC und lädt danach einen Teil davon wieder.
+    async fn give_and_load(
+        pass: &DevicePass,
+        contents: &OnlyPlan,
+        project: Id,
+        content: FileContent,
+        bytes: &[u8],
+        file: Id,
+    ) -> Result<Vec<u8>, LoadError> {
+        let list = list(2, 1, GALA, NOW, &[]);
+        let shelf = shelf(NOW);
+        let (mut guest, pc) = duplex(1024);
+        let serving = shelf.serve(pc, pass, contents);
+        let using = async {
+            let rest = async |start: u64| Ok(Cursor::new(bytes[start as usize..].to_vec()));
+            give(&mut guest, project, content, rest).await?;
+            // Beim zweiten Mal braucht der PC nichts mehr.
+            let nothing = async |_| -> io::Result<Cursor<Vec<u8>>> { panic!("schon da") };
+            give(&mut guest, project, content, nothing).await?;
+            let file = ObjectRef {
+                project,
+                object: file,
+            };
+            let range = content.size / 2..content.size;
+            let mut part = vec![0; (range.end - range.start) as usize];
+            for _ in 0..2 {
+                ask_new(&mut guest, &list, file, content, &range).await?;
+                guest.read_exact(&mut part).await?;
+            }
+            Ok(part)
+        };
+        tokio::select! {
+            ended = serving => panic!("{ended:?}"),
+            result = using => result,
+        }
+    }
+
+    #[tokio::test]
+    async fn new_contents_reach_the_pc_and_others() {
+        for size in [0, 5, NEW_PART, 2 * NEW_PART + 9] {
+            let bytes = file(size);
+            let (content, contents) = (content_of(&bytes), OnlyPlan::new(b""));
+            // Beim ersten Versuch kam nur ein Teil an.
+            let first = bytes[..bytes.len() / 3].to_vec();
+            contents.new.lock().unwrap().insert(content.hash, first);
+            let loaded = give_and_load(&pass(2), &contents, GALA, content, &bytes, FOLDER).await;
+            assert!(loaded.unwrap() == bytes[bytes.len() / 2..], "{size}");
+        }
+    }
+
+    #[tokio::test]
+    async fn pc_refuses_what_it_may_not_or_cannot_keep() {
+        let bytes = file(9);
+        let content = content_of(&bytes);
+        let try_it = async |pass: DevicePass, project, content, file| {
+            let contents = OnlyPlan::new(b"");
+            give_and_load(&pass, &contents, project, content, &bytes, file).await
+        };
+        assert!(try_it(pass(2), GALA, content, FOLDER).await.is_ok());
+        let mut reader = pass(2);
+        reader.permissions = [Permission::ReadFiles].into_iter().collect();
+        for (pass, project, file) in [
+            (reader, GALA, FOLDER),
+            (pass(2), Id::from_u128(11), FOLDER),
+            (pass(2), GALA, PLAN),
+        ] {
+            let result = try_it(pass, project, content, file).await;
+            assert!(matches!(result, Err(LoadError::NotAllowed)), "{result:?}");
+        }
+        let wrong = FileContent {
+            hash: [1; 32],
+            ..content
+        };
+        let result = try_it(pass(2), GALA, wrong, FOLDER).await;
+        assert!(matches!(result, Err(LoadError::Damaged)), "{result:?}");
+        let large = FileContent {
+            size: ROOM + 1,
+            ..content
+        };
+        let result = try_it(pass(2), GALA, large, FOLDER).await;
+        assert!(matches!(result, Err(LoadError::NoSpace)), "{result:?}");
     }
 
     #[test]
@@ -657,7 +1068,35 @@ mod tests {
         };
         let json = r#"{"type":"list","part":{"content":"{}","signature":"ab"}}"#;
         assert_eq!(to_json(&Question::List { part }), json);
+        let zeros = "00".repeat(32);
+        let id = "0000000000000000000000000000000a";
+        let load = Question::LoadNew {
+            project: IdText(Id::from_u128(10)),
+            issued_at: 5,
+            file: IdText(Id::from_u128(10)),
+            hash: Hex([0; 32]),
+            size: 9,
+            start: 1,
+            end: 9,
+        };
+        let json = format!(
+            r#"{{"type":"load_new","project":"{id}","issued_at":5,"file":"{id}","hash":"{zeros}","size":9,"start":1,"end":9}}"#
+        );
+        assert_eq!(to_json(&load), json);
+        assert_eq!(serde_json::from_str::<Question>(&json).unwrap(), load);
+        let offer = Question::Offer {
+            project: IdText(Id::from_u128(10)),
+            hash: Hex([0; 32]),
+            size: 9,
+        };
+        let json = format!(r#"{{"type":"offer","project":"{id}","hash":"{zeros}","size":9}}"#);
+        assert_eq!(to_json(&offer), json);
         for (reply, json) in [
+            (
+                Reply::Missing { start: 5 },
+                r#"{"answer":"missing","start":5}"#,
+            ),
+            (Reply::NoSpace, r#"{"answer":"no_space"}"#),
             (Reply::Found, r#"{"answer":"found"}"#),
             (Reply::ListMissing, r#"{"answer":"list_missing"}"#),
             (Reply::NotAllowed, r#"{"answer":"not_allowed"}"#),

@@ -2,7 +2,8 @@
 //!
 //! Am temporären Server speichert der PC auch Material und Wiki für andere, wenn seine
 //! Person sie nicht lesen darf. Sobald der Hauptserver zurück ist, verschwindet das hier.
-//! Den Chat blendet die Oberfläche selbst aus.
+//! Ebenso ist es bei neuen und geänderten Dateien. Den Chat blendet die Oberfläche selbst
+//! aus.
 
 use std::{borrow::Cow, collections::BTreeSet};
 
@@ -15,6 +16,9 @@ pub struct Viewer {
     pub account: Option<Id>,
     /// [`Area::Material`] und [`Area::Wiki`], soweit sie das nicht lesen darf.
     pub unreadable: BTreeSet<Area>,
+    /// Einzelne Änderungen an Dateien, siehe
+    /// [`LanFiles::hidden_changes`](crate::lan_files::LanFiles::hidden_changes).
+    pub hidden: BTreeSet<Id>,
 }
 
 /// Welche der Bereiche aus [`Viewer::unreadable`] ohne diese Rechte unlesbar sind.
@@ -34,15 +38,17 @@ impl Viewer {
         Self {
             account: Some(pass.account),
             unreadable: unreadable.map(|(area, _)| area).collect(),
+            hidden: BTreeSet::new(),
         }
     }
 
     /// Eigenes bleibt zu sehen, bis der Hauptserver es hat. Was er bestätigt hat, durfte
     /// die Person sehen.
     pub fn sees(&self, change: &ChangeContent, state: &Snapshot) -> bool {
-        Some(change.author) == self.account
-            || !self.unreadable.contains(&Area::of(change.object))
-            || !state.unconfirmed.contains(&change.id)
+        !self.hidden.contains(&change.id)
+            && (Some(change.author) == self.account
+                || !self.unreadable.contains(&Area::of(change.object))
+                || !state.unconfirmed.contains(&change.id))
     }
 
     /// Der Verlauf ohne das Verborgene.
@@ -88,6 +94,7 @@ mod tests {
         let viewer = Viewer {
             account: Some(me),
             unreadable: unreadable(|permission| permission != Permission::ReadMaterial),
+            hidden: BTreeSet::new(),
         };
         let foreign = change(other, StockItem::object(id));
         assert!(!viewer.sees(&foreign, &pending));

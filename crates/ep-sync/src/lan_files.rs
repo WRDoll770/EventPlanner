@@ -225,6 +225,14 @@ impl NewFileList {
     }
 }
 
+impl NewFileList {
+    /// Was die Person auf diesem Gerät sieht. Die Liste kam vom Hauptserver, deshalb prüft
+    /// das hier keine Unterschrift. `None`, wenn sie beschädigt ist.
+    pub fn own_access(&self) -> Option<LanAccess> {
+        SignedLanAccess::join(&self.access, SignedLanAccess::read).ok()
+    }
+}
+
 /// Ändert sich mit allem, was das Gerät sehen oder laden darf.
 fn digest(access: &LanAccess, keys: &[ContentKey]) -> [u8; 32] {
     let entries: Vec<_> = access.entries.iter().map(entry_text).collect();
@@ -317,10 +325,17 @@ impl SignedLanAccess {
     ///
     /// Ob der Zugriff zu einem Gerät gehört und noch gilt, sagt [`LanAccess::allows`].
     pub fn open_all(parts: &[Self], servers: &[PublicKey]) -> Result<LanAccess, LanAccessError> {
+        Self::join(parts, |part| part.open(servers))
+    }
+
+    fn join(
+        parts: &[Self],
+        open: impl Fn(&Self) -> Result<PartText, LanAccessError>,
+    ) -> Result<LanAccess, LanAccessError> {
         let mut common: Option<Issue> = None;
         let mut found = BTreeMap::new();
         for part in parts {
-            let part = part.open(servers)?;
+            let part = open(part)?;
             if *common.get_or_insert_with(|| part.issue.clone()) != part.issue {
                 return Err(LanAccessError::Incomplete);
             }
@@ -359,6 +374,10 @@ impl SignedLanAccess {
         if !is_genuine {
             return Err(LanAccessError::Signature);
         }
+        self.read()
+    }
+
+    fn read(&self) -> Result<PartText, LanAccessError> {
         serde_json::from_str(&self.content).map_err(|_| LanAccessError::Unreadable)
     }
 }

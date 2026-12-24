@@ -138,6 +138,7 @@ mod tests {
             has_material_and_wiki: false,
             direct_messages: Vec::new(),
             files: Vec::new(),
+            new_files: Vec::new(),
         }
     }
 

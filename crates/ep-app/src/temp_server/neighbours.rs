@@ -157,6 +157,7 @@ impl Runner {
                 projects: BTreeSet::new(),
             },
             direct: None,
+            files: None,
         }
     }
 

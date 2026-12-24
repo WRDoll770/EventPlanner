@@ -8,7 +8,7 @@ use ep_core::Id;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Receipt, SignedEntry, Unreadable,
+    Receipt, SignedEntry, SignedLanAccess, Unreadable,
     hex::IdText,
     join::TunnelId,
     message::{to_json, wire},
@@ -30,6 +30,13 @@ pub enum GuestMessage {
     /// Eigene Direktnachrichten, verschlossen. Wie alles zu Umschlägen erst ab
     /// [`crate::join::DIRECT_MESSAGES_VERSION`].
     Sealed(Vec<Sealed>),
+    /// Ein Teil der eigenen Dateiliste für ein Projekt. Mit `is_last` ist sie vollständig.
+    /// Ohne sie bekommt das Gerät keine Änderungen an Dateien, und der PC nimmt keine von
+    /// ihm an. Erst ab [`crate::join::FILE_CHANGES_VERSION`].
+    FileList {
+        part: SignedLanAccess,
+        is_last: bool,
+    },
     /// Diese Umschläge sind angekommen.
     Received(Vec<EnvelopeId>),
     /// Lebenszeichen.
@@ -207,8 +214,9 @@ pub enum Taken {
     Saved,
     /// Laut Ausweis fehlt der Person dafür das Recht.
     MissingPermission,
-    /// Das Projekt gibt es hier nicht, es geht um eine Datei oder eine offene
-    /// Direktnachricht, oder es warten schon zu viele Umschläge.
+    /// Das Projekt gibt es hier nicht, es geht um eine offene Direktnachricht oder um eine
+    /// Datei, die das Gerät laut seiner Liste nicht sieht, oder es warten schon zu viele
+    /// Umschläge.
     NotShared,
     /// Im Chat lässt sich nur Neues schreiben oder etwas Eigenes löschen.
     NotAllowed,
@@ -222,12 +230,28 @@ pub enum Taken {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum GuestText {
-    Known { number: u64 },
-    Own { entries: Vec<wire::SignedEntry> },
-    Confirmed { receipts: Vec<wire::Receipt> },
-    Bridge { report: BridgeReport },
-    Sealed { messages: Vec<Sealed> },
-    Received { envelopes: Vec<EnvelopeId> },
+    Known {
+        number: u64,
+    },
+    Own {
+        entries: Vec<wire::SignedEntry>,
+    },
+    Confirmed {
+        receipts: Vec<wire::Receipt>,
+    },
+    Bridge {
+        report: BridgeReport,
+    },
+    Sealed {
+        messages: Vec<Sealed>,
+    },
+    FileList {
+        part: SignedLanAccess,
+        is_last: bool,
+    },
+    Received {
+        envelopes: Vec<EnvelopeId>,
+    },
     Ping,
 }
 
@@ -264,6 +288,10 @@ impl GuestMessage {
             Self::Sealed(messages) => GuestText::Sealed {
                 messages: messages.clone(),
             },
+            Self::FileList { part, is_last } => GuestText::FileList {
+                part: part.clone(),
+                is_last: *is_last,
+            },
             Self::Received(envelopes) => GuestText::Received {
                 envelopes: envelopes.clone(),
             },
@@ -280,6 +308,7 @@ impl GuestMessage {
             }
             GuestText::Bridge { report } => Self::Bridge(report),
             GuestText::Sealed { messages } => Self::Sealed(messages),
+            GuestText::FileList { part, is_last } => Self::FileList { part, is_last },
             GuestText::Received { envelopes } => Self::Received(envelopes),
             GuestText::Ping => Self::Ping,
         })
@@ -377,6 +406,17 @@ mod tests {
             (
                 GuestMessage::Bridge(BridgeReport::Answers(vec![allowed])),
                 format!(r#"{{"type":"bridge","report":{{"answers":[{allowed_json}]}}}}"#),
+            ),
+            (
+                GuestMessage::FileList {
+                    part: SignedLanAccess {
+                        content: "{}".to_owned(),
+                        signature: ep_core::Signature::from_bytes([0xab]),
+                    },
+                    is_last: true,
+                },
+                r#"{"type":"file_list","part":{"content":"{}","signature":"ab"},"is_last":true}"#
+                    .to_owned(),
             ),
             (GuestMessage::Ping, r#"{"type":"ping"}"#.to_owned()),
         ] {

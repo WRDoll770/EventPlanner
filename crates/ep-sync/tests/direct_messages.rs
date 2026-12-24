@@ -107,6 +107,7 @@ impl Side {
                 servers: vec![main_server().public()],
                 now: Arc::new(|| NOW),
             }),
+            files: None,
         };
         Self {
             lan,

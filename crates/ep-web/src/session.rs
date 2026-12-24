@@ -128,16 +128,36 @@ impl Session {
             || self.file_limit.get().is_some_and(|limit| size <= limit)
     }
 
-    /// Kommen Dateien dieses Projekts gerade vom temporären Server? Der hat nur, was
-    /// beim Hauptserver schon da war.
+    /// Kommen Dateien dieses Projekts gerade vom temporären Server?
     pub fn loads_from_pc(&self, project: Id) -> bool {
         self.temp_server
             .with(|temp_server| temp_server.files.contains(&project.to_string()))
     }
 
+    /// Hat er davon auch, was seit dem Ausfall dazukam?
+    pub fn loads_new_from_pc(&self, project: Id) -> bool {
+        self.temp_server
+            .with(|temp_server| temp_server.new_files.contains(&project.to_string()))
+    }
+
+    /// Geht eine Datei dieser Größe gerade über den temporären Server ins Projekt, weil der
+    /// Hauptserver sie nicht annimmt? Dafür muss die Person hier auch lesen dürfen.
+    pub fn sends_to_pc(&self, project: Id, size: u64) -> bool {
+        self.loads_new_from_pc(project)
+            && self.may_in(project, Permission::ReadFiles)
+            && self.may_in(project, Permission::WriteFiles)
+            && !self.can_send(size)
+    }
+
     /// Wie [`Self::can_upload`], für eine Datei dieser Größe.
     pub fn can_send(&self, size: u64) -> bool {
         self.can_load(size) && !self.is_provisional.get()
+    }
+
+    /// Legt die App eine Datei dieser Größe selbst ab, weil sie nicht zum Hauptserver kann?
+    /// Ohne `project` ist sie für die GDTF-Ablage, die es nur dort gibt.
+    pub fn keeps_file(&self, project: Option<Id>, size: u64) -> bool {
+        project.is_some_and(|project| self.keeps_files() || self.sends_to_pc(project, size))
     }
 
     /// Was für Dateien gilt, solange alles andere auf eigenes Internet wartet.
