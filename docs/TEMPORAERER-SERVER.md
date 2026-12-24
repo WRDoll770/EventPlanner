@@ -276,12 +276,14 @@ Der Hauptserver stellt jeder Desktop-App für jedes bereitgestellte Projekt zwei
 
 | Teil | Inhalt | Wer sieht ihn? |
 | --- | --- | --- |
-| Zugriff, unterschrieben wie der Ausweis | Schlüssel des Geräts, Projekt, Ablauf nach 14 Tagen, ob die Person dort alle Dateien sieht, die Kennungen aller Dateien und Ordner, die sie sieht, und die Kennungen der Inhalte, die sie laden darf | das Gerät und der PC |
+| Zugriff, unterschrieben wie der Ausweis | Schlüssel des Geräts, Projekt, Ablauf nach 14 Tagen, ob die Person dort alle Dateien sieht, die Kennungen aller Dateien und Ordner, die sie sieht, jeweils mit der des Ordners darüber, und die Kennungen der Inhalte, die sie laden darf | das Gerät und der PC |
 | Schlüssel | zu jedem dieser Inhalte die Prüfsumme und der Schlüssel, dazu, ob er nur zum Ansehen gedacht ist | nur das Gerät |
 
 Was jemand sehen darf, entscheidet dabei dieselbe Regel wie beim [Abgleich](ABGLEICH.md#dateien-nur-für-leute-mit-zugriff). Fehlt „Dateien herunterladen“, stehen nur Inhalte darin, die der Event Planner selbst anzeigt, und die App bietet nur das Ansehen an. Das prüft der Hauptserver wie beim [Ansehen](server.md#dateien-hoch--und-herunterladen) vorher am Inhalt.
 
 Die App fragt zusammen mit dem Ausweis nach und nennt die Prüfsumme ihrer Listen. Eine neue bekommt sie nur, wenn sich etwas geändert hat oder ihre mindestens eine Stunde alt ist. Beim Abmelden löscht sie die Listen.
+
+**Lange Listen** gehen in mehreren Teilen an den PC, denn eine Nachricht im Abgleich ist höchstens 4 MiB groß. Jeder Teil ist einzeln unterschrieben und nennt Gerät, Projekt, Zeitpunkt der Ausstellung, seine Nummer und die Zahl aller Teile. Der PC benutzt die Liste erst, wenn alle Teile derselben Ausstellung da sind. Vorher gibt er aus dem Projekt keine Dateien heraus und sagt dem Gerät, was fehlt.
 
 ### Ohne Hauptserver: Laden
 
@@ -294,20 +296,27 @@ Ansehen, Abspielen und Herunterladen gehen damit wie sonst. Für das Vergleichen
 
 ### Ohne Hauptserver: Neues und Änderungen
 
-Neue Dateien, neue Fassungen, Umbenennen, Verschieben und Löschen laufen im Abgleich mit. Der PC nimmt sie an, wenn das Gerät in diesem Projekt „Dateien schreiben“ hat und die Datei sowie der Ordner, in den sie soll, in seiner Liste stehen oder während des Ausfalls für es sichtbar dazukamen. Es gibt dafür eigene Nachrichten, damit der PC eine Dateiänderung nie für etwas anderes hält.
+Neue Dateien, neue Fassungen, Umbenennen, Verschieben und Löschen laufen im Abgleich mit. Der PC nimmt sie an, wenn das Gerät in diesem Projekt „Dateien schreiben“ hat und die Datei sowie der Ordner, in den sie soll, für das Gerät sichtbar sind. Ohne Ordner, also ganz oben im Projekt, genügt das Recht.
+
+Wer „Dateien schreiben“, aber nicht „Dateien lesen“ hat, kann über den PC nichts abgeben. Neue Dateien dieser Person warten auf den Hauptserver, und die App sagt es.
+
+Für Dateiänderungen gibt es eigene Nachrichten, damit der PC eine Dateiänderung nie für etwas anderes hält.
 
 **Wer bekommt sie?** Immer zuerst: „Dateien lesen“ in diesem Projekt. Dazu muss eins davon zutreffen:
 
 | Änderung | Wer sie bekommt |
 | --- | --- |
 | an einer vorhandenen Datei oder einem Ordner | wer sie laut Liste sieht |
-| neue Datei oder neuer Ordner | wer den Ordner sieht, in dem sie liegt, und der Verfasser |
-| Verschieben in einen anderen Ordner und alles danach | wer die Datei und auch den neuen Ordner sieht, und wer verschoben hat |
+| neue Datei oder neuer Ordner in einem Ordner | wer diesen Ordner sieht, und der Verfasser |
+| neue Datei oder neuer Ordner ohne Ordner darüber | nur der Verfasser |
+| Verschieben in einen anderen Ordner | wer den Eintrag und auch den neuen Ordner sieht, und wer verschoben hat. Ganz nach oben verschoben: nur wer verschoben hat. |
 | jede | wer in diesem Projekt alle Dateien sieht |
+
+**Nach dem Verschieben** gilt die strengere Regel weiter, für den Eintrag und für alles, was darin liegt oder später hineinkommt, über alle Ebenen. Der PC geht dafür von der Datei aus nach oben, solange der Ordner darüber in der Liste des Geräts steht. Wurde einer davon während des Ausfalls verschoben, muss das Gerät auch dessen neuen Ordner sehen, und für diesen gilt dieselbe Prüfung. Steht der Ordner über einer Datei nicht in der Liste, ist sie dort selbst freigegeben. Dann ändert das Verschieben des Ordners nichts daran.
 
 Im Zweifel bekommt sie ein Gerät erst über den Hauptserver. Freigaben ändern geht weiter nur mit ihm.
 
-**Der Inhalt** einer neuen Datei geht zuerst an den PC, in Teilen und mit Prüfsumme wie beim Hauptserver. Erst wenn er vollständig ist, gibt der PC den Eintrag weiter.
+**Der Inhalt** einer neuen Datei geht zuerst an den PC, in Teilen und mit Prüfsumme wie beim Hauptserver. Erst wenn er vollständig ist, gibt der PC den Eintrag weiter. Laden darf ihn, wer den Eintrag bekommt und „Dateien herunterladen“ hat. Fehlt dieses Recht, prüft der PC Endung und Anfang des Inhalts mit derselben Regel wie der Hauptserver (`preview.rs` in `ep-core`). Was der Event Planner selbst anzeigt, gibt er zum Ansehen heraus. Alles andere bekommt die Person nicht, und die App sagt, welches Recht fehlt.
 
 **Der Hauptserver bekommt alles genau einmal**, und zwar vom Gerät des Verfassers. Bisher steht eine Datei erst im Verlauf, wenn der Hauptserver ihren Inhalt hat, und ohne Inhalt lehnt er den Eintrag endgültig ab. Deshalb:
 
@@ -362,7 +371,14 @@ Server 2 bekommt Kennungen und Schlüssel mit und stellt Listen auch aus, währe
 3. **Laden vom PC**
 4. **Neues und Änderungen** über den PC
 
-Jeder Teil bringt seine Tests mit. Nach dem dritten sind Pläne vor Ort schon nutzbar.
+Jeder Teil bringt seine Tests mit. Neben denen aus #481 gehören dazu:
+
+- Ein Ordner wird während des Ausfalls verschoben. Wer ihn nur über den alten Platz sah, bekommt weder neue Fassungen noch neue Dateien daraus, auch nicht aus Unterordnern. Eine einzeln freigegebene Datei darin bekommt er weiter.
+- Eine neue Datei ohne Ordner bekommen nur der Verfasser und wer alle Dateien sieht.
+- Ohne „Dateien herunterladen“ gibt der PC eine neue Datei nur heraus, wenn der Event Planner sie anzeigt. Ein umbenanntes Archiv gibt er nicht heraus.
+- Fehlt ein Teil einer langen Liste oder stammt er aus einer anderen Ausstellung, gibt der PC nichts heraus.
+
+Nach dem dritten Teil sind Pläne vor Ort schon nutzbar.
 
 ## Mitlesen im Browser
 
