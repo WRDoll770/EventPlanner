@@ -16,8 +16,8 @@ use axum::{
     response::Response,
 };
 use ep_core::{
-    Accepted, Confirmation, Entry, Id, Known, NotAccepted, Person, Place, Refusal, Signature, Term,
-    judge,
+    Accepted, Confirmation, Entry, HiddenBooking, Id, Known, NotAccepted, Person, Place, Refusal,
+    Signature, Term, judge,
 };
 use ep_store::{FileAccess, Store, StoreError};
 use ep_sync::{
@@ -395,6 +395,7 @@ async fn shake_hands(
         sent,
         is_known,
         understands_withheld: proof.withheld.is_some(),
+        understands_hidden_bookings: proof.understands_hidden_bookings,
         withheld: proof
             .withheld
             .into_iter()
@@ -414,6 +415,8 @@ struct Device {
     /// Ältere Geräte verstehen [`Withheld`] und die Ablehnungen von Dateien
     /// nicht.
     understands_withheld: bool,
+    /// Ältere Geräte verstehen [`ServerMessage::HiddenBookings`] nicht.
+    understands_hidden_bookings: bool,
     /// Plätze, zu denen es nur [`Withheld`] hat.
     withheld: BTreeSet<u64>,
 }
@@ -676,6 +679,7 @@ impl Session<'_> {
             sent: self.device.sent,
             withheld: self.device.withheld.clone(),
             checked: None,
+            hidden_bookings: None,
             asked: HashSet::new(),
             last_refusal: self.state.store.last_refusal().await?,
         };
@@ -807,6 +811,12 @@ impl Session<'_> {
                 .symmetric_difference(&progress.withheld)
                 .copied()
                 .collect();
+            // Verschwindet ein Projekt, soll sein Material keinen Moment lang frei
+            // aussehen, auch wenn die Verbindung gleich danach abreißt.
+            if changed.iter().any(|number| hidden.contains(number)) {
+                self.send_hidden_bookings(sink, &access, person, progress)
+                    .await?;
+            }
             progress.withheld = hidden;
             self.send_places(sink, changed, &progress.withheld).await?;
             progress.checked = Some((access.clone(), person));
@@ -819,13 +829,48 @@ impl Session<'_> {
                 .await?;
             confirmations.retain(|confirmation| confirmation.place.number <= access.newest());
             let Some(last) = confirmations.last() else {
-                return Ok(());
+                break;
             };
             let sent = last.place.number;
             self.send_all_of(sink, confirmations, &progress.withheld)
                 .await?;
             progress.sent = sent;
         }
+        // Kommt ein Projekt dazu, zählt es so lieber kurz doppelt als gar nicht.
+        self.send_hidden_bookings(sink, &access, person, progress)
+            .await
+    }
+
+    /// Sagt dem Gerät, welches Material verborgene Projekte brauchen, wenn es das
+    /// auf dieser Verbindung noch nicht weiß.
+    async fn send_hidden_bookings(
+        &self,
+        sink: &mut SplitSink<WebSocket, Message>,
+        access: &FileAccess,
+        person: Person,
+        progress: &mut Progress,
+    ) -> Result<(), End> {
+        if !self.device.understands_hidden_bookings {
+            return Ok(());
+        }
+        let all = access.hidden_bookings(person);
+        if progress.hidden_bookings.as_ref() == Some(&all) {
+            return Ok(());
+        }
+        let mut rest = all.as_slice();
+        loop {
+            let (now, later) = rest.split_at(rest.len().min(limits::HIDDEN_BOOKINGS));
+            rest = later;
+            let message = ServerMessage::HiddenBookings {
+                bookings: now.to_vec(),
+                has_more: !later.is_empty(),
+            };
+            send(sink, &message).await?;
+            if later.is_empty() {
+                break;
+            }
+        }
+        progress.hidden_bookings = Some(all);
         Ok(())
     }
 
@@ -902,6 +947,8 @@ struct Progress {
     withheld: BTreeSet<u64>,
     /// Wofür `withheld` berechnet ist.
     checked: Option<(FileAccess, Person)>,
+    /// Was das Gerät über Material in verborgenen Projekten zuletzt bekam.
+    hidden_bookings: Option<Vec<HiddenBooking>>,
     /// Fremde Änderungen, nach denen es gefragt hat und über die der Server noch
     /// nichts weiß.
     asked: HashSet<EntryDigest>,

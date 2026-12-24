@@ -170,7 +170,8 @@ impl AppState {
             }),
             inventory: Memo::new(move |_| {
                 data.with(|data| match data {
-                    Data::Ready(snapshot) => Inventory::from_history(&snapshot.current),
+                    Data::Ready(snapshot) => Inventory::from_history(&snapshot.current)
+                        .with_hidden(&snapshot.hidden_bookings),
                     _ => Inventory::default(),
                 })
             }),

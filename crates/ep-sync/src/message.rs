@@ -8,7 +8,7 @@ pub(crate) mod wire;
 
 use std::{error::Error, fmt};
 
-use ep_core::{Id, Place, Refusal, Signature, SignedServerList, Term, WallTime};
+use ep_core::{HiddenBooking, Id, Place, Refusal, Signature, SignedServerList, Term, WallTime};
 use serde::{Deserialize, Serialize};
 
 use crate::{EntryDigest, PublicKey, Receipt, RefusalReceipt, SignedEntry, Standing, Withheld};
@@ -29,6 +29,9 @@ pub mod limits {
     pub const MESSAGE: usize = 4 * 1024 * 1024;
     /// So viele Fragen nach fremden Änderungen dürfen auf einer Verbindung offen sein.
     pub const ASKED: usize = 100_000;
+    /// So viele Angaben zu Material in verborgenen Projekten stehen in einer
+    /// Nachricht.
+    pub const HIDDEN_BOOKINGS: usize = 10_000;
 }
 
 /// Wählt die neueste Version, die beide verstehen.
@@ -80,6 +83,8 @@ pub struct Proof {
     /// prüfen, was ein anderer als der Server unterschrieben hat, mit dem es
     /// verbunden ist. Fehlt bei älteren Geräten.
     pub understands_lists: bool,
+    /// Versteht das Gerät [`ServerMessage::HiddenBookings`]? Fehlt bei älteren.
+    pub understands_hidden_bookings: bool,
 }
 
 /// Welchen Stand der Server hat.
@@ -149,6 +154,18 @@ pub enum ServerMessage {
     /// sehen darf. Nur an Geräte schicken, die in [`Proof`] `withheld` nennen.
     Withheld(Vec<Withheld>),
     Refused(Vec<RefusalReceipt>),
+    /// Welches Material Projekte brauchen, die die Person nicht lesen darf. Es
+    /// ersetzt alles, was das Gerät davon wusste. Nur an Geräte schicken, die in
+    /// [`Proof`] `understands_hidden_bookings` nennen.
+    ///
+    /// Unterschrieben ist es nicht, denn es gilt nur auf dieser Verbindung und
+    /// niemand reicht es weiter.
+    HiddenBookings {
+        /// Höchstens [`limits::HIDDEN_BOOKINGS`].
+        bookings: Vec<HiddenBooking>,
+        /// Folgen noch weitere? Erst mit der letzten Nachricht gilt alles zusammen.
+        has_more: bool,
+    },
     /// Letzte Nachricht vor dem Trennen. Sie ändert nie etwas am Postausgang.
     Fault(Fault),
 }
@@ -243,6 +260,18 @@ impl Receipt {
     pub fn json_size(&self) -> usize {
         to_json(&wire::Receipt::from(self)).len()
     }
+}
+
+/// Als Text, wie ihn Website und Desktop-App speichern und austauschen.
+pub fn hidden_bookings_to_json(bookings: &[HiddenBooking]) -> String {
+    let texts: Vec<_> = bookings.iter().map(wire::BookingText::from).collect();
+    to_json(&texts)
+}
+
+/// Umkehrung von [`hidden_bookings_to_json`].
+pub fn hidden_bookings_from_json(text: &str) -> Result<Vec<HiddenBooking>, Unreadable> {
+    let texts: Vec<wire::BookingText> = serde_json::from_str(text).map_err(Unreadable)?;
+    Ok(texts.into_iter().map(Into::into).collect())
 }
 
 pub(crate) fn to_json(value: &impl Serialize) -> String {
