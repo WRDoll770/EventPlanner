@@ -28,8 +28,8 @@ impl Store {
     /// Nicht gelesen werden Tabellen, die der Server nach dem Einspielen nicht
     /// braucht: Sitzungen, weil man sich neu anmelden kann, Schlüssel der
     /// Geräte, weil er sie nur sammelt, die Browser für den Push-Dienst,
-    /// weil man sie wieder einschalten kann, die Liste der Apps, weil sie sich wieder
-    /// melden, und was es nur auf Geräten gibt.
+    /// weil man sie wieder einschalten kann, die Liste der Apps und ihre Schlüssel für
+    /// Direktnachrichten, weil sie sich wieder melden, und was es nur auf Geräten gibt.
     pub async fn check_everything(&self) -> Result<(), StoreError> {
         self.check_file().await?;
         self.check_entries().await?;

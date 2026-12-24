@@ -91,6 +91,8 @@ fn Meaning() -> impl IntoView {
     let has_chat = Memo::new(move |_| !session.temp_server.read().chats.is_empty());
     let has_material_and_wiki =
         Memo::new(move |_| session.temp_server.read().has_material_and_wiki);
+    let has_direct_messages =
+        Memo::new(move |_| !session.temp_server.read().direct_messages.is_empty());
     let shared = move || {
         if has_material_and_wiki.get() {
             "Was du in den Projekten, im Material und im Wiki änderst und im Chat der Projekte \
@@ -105,8 +107,19 @@ fn Meaning() -> impl IntoView {
              anderen Geräte in diesem Netz sofort. "
         }
     };
+    let direct = move || {
+        has_direct_messages.get().then_some(
+            "Direktnachrichten kommen auch an und sind so verschlüsselt, dass der PC sie nicht \
+             lesen kann. Unter jeder Nachricht steht, wenn sie erst über den Hauptserver \
+             ankommt. ",
+        )
+    };
     let kept = move || {
-        if has_material_and_wiki.get() {
+        if has_direct_messages.get() {
+            "Andere Projekte, Dateien, GDTF-Ablage, Plugins und Entscheidungen zu Konflikten \
+             bleiben bis dahin auf diesem Rechner, auch Dateien und Sprachnachrichten im Chat \
+             und Direktnachrichten mit Dateien."
+        } else if has_material_and_wiki.get() {
             "Andere Projekte, Direktnachrichten, Dateien, GDTF-Ablage, Plugins und Entscheidungen \
              zu Konflikten bleiben bis dahin auf diesem Rechner, auch Dateien und \
              Sprachnachrichten im Chat."
@@ -123,7 +136,7 @@ fn Meaning() -> impl IntoView {
         <details class="warning">
             <summary>"Du arbeitest über den temporären Server. Was heißt das?"</summary>
             <p>
-                "Der Hauptserver ist gerade nicht erreichbar. " {shared}
+                "Der Hauptserver ist gerade nicht erreichbar. " {shared} {direct}
                 "Endgültig bestätigt es erst der Hauptserver, sobald er zurück ist."
             </p>
             <p>{kept}</p>

@@ -227,6 +227,16 @@ impl DevicePass {
         self.may_at(place, place.area().read())
     }
 
+    /// Nimmt der PC verschlossene Direktnachrichten von diesem Gerät an?
+    pub fn writes_direct_messages(&self) -> bool {
+        self.is_admin || self.permissions.contains(Permission::WriteDirect)
+    }
+
+    /// Bekommt dieses Gerät verschlossene Direktnachrichten?
+    pub fn reads_direct_messages(&self) -> bool {
+        self.is_admin || self.permissions.contains(Permission::ReadDirect)
+    }
+
     /// Darf die Person alle bereitgestellten Projekte lesen?
     pub fn reads_projects(&self) -> bool {
         self.is_admin || self.permissions.contains(Permission::ReadProjects)
@@ -342,6 +352,24 @@ mod tests {
         assert!(!pass.is_admin);
         assert!(pass.permissions.contains(Permission::EditProjects));
         assert!(!pass.permissions.contains(Permission::EditMaterial));
+    }
+
+    #[test]
+    fn reading_and_writing_direct_messages_are_separate() {
+        let mut pass = pass(START);
+        let rights =
+            |pass: &DevicePass| (pass.reads_direct_messages(), pass.writes_direct_messages());
+        assert_eq!(rights(&pass), (false, false));
+        pass.permissions = [Permission::ReadDirect].into_iter().collect();
+        assert_eq!(rights(&pass), (true, false));
+        pass.permissions = [Permission::WriteDirect].into_iter().collect();
+        assert_eq!(rights(&pass), (false, true));
+        pass.permissions = [Permission::ReadChat, Permission::WriteChat]
+            .into_iter()
+            .collect();
+        assert_eq!(rights(&pass), (false, false));
+        pass.is_admin = true;
+        assert_eq!(rights(&pass), (true, true));
     }
 
     #[test]

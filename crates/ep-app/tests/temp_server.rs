@@ -385,6 +385,26 @@ impl App {
         Store::open(self.folder.path().join(file)).await.unwrap()
     }
 
+    /// Wartet, bis die Schlüsselliste so viele Geräte nennt, die etwas öffnen können.
+    async fn until_reachable(&self, wanted: usize) {
+        let store = self.store().await;
+        let waiting = async {
+            loop {
+                if let Some((content, _)) = store.message_key_list().await.unwrap() {
+                    let list: Json = serde_json::from_str(&content).unwrap();
+                    let devices = list["devices"].as_array().unwrap().iter();
+                    if devices.filter(|one| one["sealing"].is_object()).count() == wanted {
+                        return;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let result = tokio::time::timeout(PATIENCE, waiting).await;
+        store.close().await;
+        assert!(result.is_ok(), "Die passende Schlüsselliste kommt nicht");
+    }
+
     async fn until_pass(&self, fits: impl Fn(&Json) -> bool) {
         let store = self.store().await;
         let waiting = async {
@@ -620,6 +640,11 @@ async fn project_chat_works_without_the_main_server() {
             .await;
         guest.until_online().await;
     }
+    team.pc = team.pc.restart().await;
+    team.pc.until_online().await;
+    for app in [&team.pc, &team.alex, &team.zoe] {
+        app.until_reachable(3).await;
+    }
     let gala = ChatTarget::Project(GALA);
     team.zoe.say(100, gala).await;
     for app in [&team.pc, &team.alex, &team.zoe] {
@@ -642,8 +667,9 @@ async fn project_chat_works_without_the_main_server() {
     team.alex.say(103, gala).await;
     team.alex.until_messages(&[100, 101, 102, 103]).await;
     // Die späteste ist da, also wären es auch die anderen.
-    team.pc.until_messages(&[100, 103]).await;
     team.zoe.until_messages(&[100, 103]).await;
+    // Auch an die Person am PC kommt eine Direktnachricht nur verschlossen an.
+    team.pc.until_messages(&[100, 101, 103]).await;
     team.pc.say(104, gala).await;
     team.zoe.until_messages(&[100, 103, 104]).await;
 
@@ -655,11 +681,11 @@ async fn project_chat_works_without_the_main_server() {
     team.zoe.until_messages(&[104]).await;
     team.alex.until_messages(&[102, 104]).await;
     team.alex.say(105, gala).await;
-    for app in [&team.pc, &team.zoe] {
+    for (app, unknown) in [(&team.pc, vec![102]), (&team.zoe, vec![101, 102])] {
         app.until_messages(&[104, 105]).await;
         let known = app.state().await.history;
-        for unknown in [101, 102].map(Id::from_u128) {
-            let object = ChatMessage::object(unknown);
+        for unknown in unknown {
+            let object = ChatMessage::object(Id::from_u128(unknown));
             assert_eq!(known.object_changes(object).count(), 0);
         }
     }
@@ -674,6 +700,68 @@ async fn project_chat_works_without_the_main_server() {
         // Jede Nachricht steht genau einmal da, gelöschte mit ihrer Löschung.
         let known = app.state().await.history;
         for (id, changes) in [(100, 2), (102, 1), (103, 2), (104, 1), (105, 1)] {
+            let object = ChatMessage::object(Id::from_u128(id));
+            assert_eq!(known.object_changes(object).count(), changes, "{id}");
+        }
+    }
+}
+
+/// Der PC gehört Alex, und Alex hat mit den Direktnachrichten nichts zu tun.
+#[tokio::test]
+async fn direct_messages_pass_the_pc_only_sealed() {
+    let team = Team::new(TIMES).await;
+    grant(&team.pc, &team.zoe, &["read_direct", "write_direct"]).await;
+    let mut team = team.with_pc_of_alex().await;
+    for app in [&team.pc, &team.zoe] {
+        app.until_reachable(2).await;
+    }
+    let kim = team.pc.account.unwrap();
+    let (alex, zoe) = (team.alex.account.unwrap(), team.zoe.account.unwrap());
+
+    let address = team.lose_server().await;
+    team.alex.until_status(TempServerState::Hosting).await;
+    // Kims Gerät ist noch nicht da. Bis dahin hebt der PC den Umschlag auf.
+    team.alex.accept(&team.zoe).await;
+    let overview = team.zoe.backend.temp_server().await.unwrap();
+    assert_eq!(overview.direct_messages, [kim, zoe].into());
+    team.zoe.say(100, ChatTarget::Person(kim)).await;
+    team.zoe.say(101, ChatTarget::Person(alex)).await;
+    team.alex.accept(&team.pc).await;
+    team.pc.until_messages(&[100]).await;
+    team.pc.say(102, ChatTarget::Person(zoe)).await;
+    team.zoe.until_messages(&[100, 101, 102]).await;
+    let delete = (ChatMessage::object(Id::from_u128(100)), Action::Delete);
+    team.zoe.write(vec![delete]).await;
+    team.pc.until_messages(&[102]).await;
+
+    let known = team.alex.state().await.history;
+    for id in [100, 101, 102] {
+        let object = ChatMessage::object(Id::from_u128(id));
+        assert_eq!(known.object_changes(object).count(), 0, "{id}");
+    }
+    let stores_text = |app: &App| {
+        let files = std::fs::read_dir(app.folder.path()).unwrap();
+        files
+            .map(|file| file.unwrap().path())
+            .filter(|path| path.is_file())
+            .any(|path| {
+                let content = std::fs::read(path).unwrap();
+                content.windows(10).any(|part| part == b"Nachricht ")
+            })
+    };
+    assert!(!stores_text(&team.alex));
+    assert!(stores_text(&team.zoe), "sonst prüft die Zeile davor nichts");
+
+    team.return_server(&address).await;
+    for app in [&team.pc, &team.alex, &team.zoe] {
+        app.until_nothing_waits().await;
+        app.until_status(TempServerState::Unused).await;
+    }
+    team.pc.until_messages(&[102]).await;
+    team.zoe.until_messages(&[101, 102]).await;
+    for app in [&team.pc, &team.zoe] {
+        let known = app.state().await.history;
+        for (id, changes) in [(100, 2), (102, 1)] {
             let object = ChatMessage::object(Id::from_u128(id));
             assert_eq!(known.object_changes(object).count(), changes, "{id}");
         }

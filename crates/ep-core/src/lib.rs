@@ -46,7 +46,8 @@ pub use bridge::{Bridges, LARGEST_BRIDGED_FILE, OnlineConsent, OnlineRequest};
 pub use change::{Action, Change, ChangeContent, Field, ObjectRef, Signature, Value};
 pub use chat::{
     Attachment, ChatError, ChatMessage, ChatState, ChatTarget, Mutes, ParseAttachmentError,
-    ParseChatStateError, ParseChatTargetError, ReadMarks,
+    ParseChatStateError, ParseChatTargetError, ReadMarks, accepts_direct_message,
+    direct_message_of,
 };
 pub use checklist::{
     Checklist, ChecklistField, ListedPoint, OpenPoint, PackingItem, Planner, PlannerPoint,

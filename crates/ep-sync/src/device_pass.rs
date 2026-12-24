@@ -93,7 +93,7 @@ fn card_bytes(device: &[u8; 32], valid_until: u64) -> Vec<u8> {
         .finish()
 }
 
-mod signature_text {
+pub(crate) mod signature_text {
     use ep_core::Signature;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 

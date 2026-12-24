@@ -325,6 +325,50 @@ pub(crate) fn is_direct_message(
         .is_some_and(|message| message.only_for().is_some())
 }
 
+/// Die Direktnachricht, die diese Änderung schreibt oder löscht. `None` bei allem
+/// anderen und immer, wenn es sich nicht sicher sagen lässt.
+///
+/// `history` enthält alles, was zu diesem Objekt bekannt ist.
+pub fn direct_message_of(history: &History, change: &ChangeContent) -> Option<ChatMessage> {
+    let new = ChatMessage::from_change(change);
+    let message = if change.action == Action::Delete {
+        ChatMessage::created(history, change.object)?
+    } else {
+        let new = new?;
+        // Unter derselben Kennung kann schon eine andere Nachricht stehen.
+        ChatMessage::created(history, change.object)
+            .is_none_or(|known| known == new)
+            .then_some(new)?
+    };
+    message.only_for().is_some().then_some(message)
+}
+
+/// Darf ein Gerät von `me` diese Direktnachricht oder Löschung übernehmen, die ohne
+/// Hauptserver ankam?
+///
+/// `author` ist das Konto, zu dem das Gerät des Verfassers nachweislich gehört, und `to`
+/// das Konto, an das sie laut Umschlag geht. `history` wie bei [`direct_message_of`].
+pub fn accepts_direct_message(
+    history: &History,
+    change: &ChangeContent,
+    me: Id,
+    author: Id,
+    to: Id,
+) -> bool {
+    let Some(message) = direct_message_of(history, change) else {
+        return false;
+    };
+    let is_known = || {
+        let mut known = history.object_changes(change.object);
+        known.any(|known| known.id == change.id)
+    };
+    change.author == author
+        && message.target == ChatTarget::Person(to)
+        && message.author == author
+        && [author, to].contains(&me)
+        && (is_known() || check_chat_change(history, change, false, false).is_ok())
+}
+
 /// Prüft eine Änderung im Chat. `history` enthält alles Bestätigte zu diesem
 /// Objekt. Das Recht zum Schreiben ist schon geprüft. `is_recipient_deleted` sagt,
 /// ob es das Konto nicht mehr gibt, an das eine Direktnachricht geht.

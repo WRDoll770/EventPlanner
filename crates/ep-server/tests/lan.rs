@@ -59,6 +59,7 @@ impl Pc {
             store: device.store.clone(),
             key,
             pc: pc.clone(),
+            direct: None,
         };
         let mut tasks = JoinSet::new();
         tasks.spawn(host.run(now, sender));
@@ -102,6 +103,7 @@ impl Pc {
             store: device.store.clone(),
             key: key.clone(),
             pc: self.pc.clone(),
+            direct: None,
         };
         let account = device.person;
         let status = watch::Sender::new(LanStatus::default());

@@ -25,6 +25,10 @@ pub struct TempServer {
     /// Gehen gerade auch Material und Wiki über den temporären Server?
     #[serde(default)]
     pub has_material_and_wiki: bool,
+    /// Kennungen der Konten, an die Direktnachrichten gerade über den temporären Server
+    /// gehen. An alle anderen warten sie auf den Hauptserver.
+    #[serde(default)]
+    pub direct_messages: Vec<String>,
 }
 
 /// Wie Browser ohne Internet den Hauptserver über diesen PC erreichen.

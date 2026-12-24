@@ -3,6 +3,8 @@
 mod address;
 mod connection;
 mod dial;
+pub mod direct;
+pub mod envelope;
 pub mod lan;
 mod servers;
 mod temp_share;

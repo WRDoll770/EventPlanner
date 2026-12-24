@@ -39,6 +39,10 @@ const NOT_CHECKED: &[&str] = &[
     "withheld_confirmations",
     "push_settings",
     "push_subscriptions",
+    "message_keys",
+    "message_key",
+    "message_key_list",
+    "envelopes",
 ];
 
 /// Tabelle, Schaden und ein Teil der erwarteten Meldung.

@@ -3,7 +3,10 @@
 use std::collections::BTreeSet;
 
 use ep_core::{Area, ChatMessage, ChatTarget, Id, Permission as Right};
-use ep_web_store::Absence;
+use ep_web_store::{
+    Absence,
+    app::{TempServer, TempServerState},
+};
 use leptos::{ev, html, prelude::*, task::spawn_local};
 
 use crate::{
@@ -459,6 +462,36 @@ fn absence_text(name: &str, absence: Absence) -> String {
     }
 }
 
+/// Kommt eine eigene Nachricht auch ohne Hauptserver an?
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LocalWay {
+    /// Über den temporären Server.
+    Goes,
+    /// Er ist da, gibt aber genau diese nicht weiter.
+    Waits,
+    /// Es gibt gerade keinen.
+    Absent,
+}
+
+fn local_way(temp_server: &TempServer, target: ChatTarget, has_files: bool) -> LocalWay {
+    let is_used = matches!(
+        temp_server.state,
+        TempServerState::Hosting | TempServerState::Connected
+    );
+    match target {
+        ChatTarget::Project(project) if temp_server.chats.contains(&project.to_string()) => {
+            LocalWay::Goes
+        }
+        ChatTarget::Person(person)
+            if !has_files && temp_server.direct_messages.contains(&person.to_string()) =>
+        {
+            LocalWay::Goes
+        }
+        ChatTarget::Person(_) if is_used => LocalWay::Waits,
+        _ => LocalWay::Absent,
+    }
+}
+
 #[component]
 fn Message(message: ChatMessage, me: Id) -> impl IntoView {
     let state = app_state();
@@ -479,25 +512,29 @@ fn Message(message: ChatMessage, me: Id) -> impl IntoView {
         };
         move || may_write.get() && message.may_delete(me, is_admin.get())
     };
-    let project = match message.target {
+    let (target, has_files) = (message.target, !message.attachments.is_empty());
+    let project = match target {
         ChatTarget::Project(project) => Some(project),
         ChatTarget::Person(_) => None,
     };
     let session = use_session();
-    let goes_to_temp_server = Memo::new(move |_| {
-        let chats = session
+    let local_way = Memo::new(move |_| {
+        session
             .temp_server
-            .with(|temp_server| temp_server.chats.clone());
-        project.is_some_and(|project| chats.contains(&project.to_string()))
+            .with(|temp_server| local_way(temp_server, target, has_files))
     });
     let waiting_text = move || {
         if !is_own {
             "Der Hauptserver hat diese Nachricht noch nicht bestätigt."
-        } else if goes_to_temp_server.get() {
-            "Geht an die Geräte am temporären Server. Endgültig bestätigt sie erst der \
-             Hauptserver, sobald er erreichbar ist."
         } else {
-            "Wird gesendet, sobald der Server erreichbar ist."
+            match local_way.get() {
+                LocalWay::Goes => {
+                    "Geht an die Geräte am temporären Server. Endgültig bestätigt sie erst der \
+                     Hauptserver, sobald er erreichbar ist."
+                }
+                LocalWay::Waits => "Kommt erst über den Hauptserver an.",
+                LocalWay::Absent => "Wird gesendet, sobald der Server erreichbar ist.",
+            }
         }
     };
     let files: Vec<_> = (0..)
@@ -597,4 +634,29 @@ fn Unsent(id: Id) -> impl IntoView {
             </div>
         </article>
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hint_says_what_the_temp_server_passes_on() {
+        let (gala, alex, zoe) = (Id::from_u128(1), Id::from_u128(2), Id::from_u128(3));
+        let mut server = TempServer {
+            state: TempServerState::Connected,
+            chats: vec![gala.to_string()],
+            direct_messages: vec![alex.to_string()],
+            ..TempServer::default()
+        };
+        let person = ChatTarget::Person;
+        assert_eq!(local_way(&server, person(alex), false), LocalWay::Goes);
+        assert_eq!(local_way(&server, person(alex), true), LocalWay::Waits);
+        assert_eq!(local_way(&server, person(zoe), false), LocalWay::Waits);
+        let project = ChatTarget::Project;
+        assert_eq!(local_way(&server, project(gala), false), LocalWay::Goes);
+        assert_eq!(local_way(&server, project(zoe), false), LocalWay::Absent);
+        server = TempServer::default();
+        assert_eq!(local_way(&server, person(alex), false), LocalWay::Absent);
+    }
 }

@@ -9,7 +9,7 @@ use tokio::{
 };
 
 use super::Shared;
-use crate::{pass, server::Http, workspace::Workspace};
+use crate::{pass, server::Http, temp_server::corrected_time, workspace::Workspace};
 
 /// So oft fragt die App nach Rechten und Namen.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
@@ -82,6 +82,10 @@ pub(super) async fn watch_sync(
             // Klappt es nicht, gilt der bisherige Ausweis bis zu seinem Ablauf.
             let Workspace { store, author, .. } = &workspace;
             let _ = pass::refresh(&http, store, *author, &address, &session).await;
+            let now = corrected_time(&status);
+            // Ebenso gilt die bisherige Schlüsselliste weiter.
+            let _ =
+                pass::refresh_message_keys(&http, store, *author, &address, &session, now).await;
         }
         if is_online && !was_online {
             let Some(shared) = shared.upgrade() else {
