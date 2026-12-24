@@ -54,7 +54,7 @@ fn matches(fixture: &GdtfFixture, query: &str) -> bool {
     words.all(|word| text.contains(&word))
 }
 
-fn mode_text(mode: &GdtfMode) -> String {
+pub fn mode_text(mode: &GdtfMode) -> String {
     let name = if mode.name.is_empty() {
         "Ohne Namen"
     } else {

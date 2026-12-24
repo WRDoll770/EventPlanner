@@ -83,6 +83,9 @@ pub fn PowerPage(project: Id) -> impl IntoView {
                 "Geräte anlegen"
             </button>
             <button class="button" on:click=move |_| open(PowerDialog::Import)>"MVR laden"</button>
+            <button class="button" on:click=move |_| open(PowerDialog::ImportGdtf)>
+                "GDTF laden"
+            </button>
         </div>
         <Issues issues />
         <div class="assumptions">
