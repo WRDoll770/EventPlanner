@@ -39,6 +39,7 @@ const NOT_CHECKED: &[&str] = &[
     "hidden_bookings",
     "new_contents",
     "collected_changes",
+    "brought_contents",
     "withheld_confirmations",
     "push_settings",
     "push_subscriptions",

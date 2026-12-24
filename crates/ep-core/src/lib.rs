@@ -77,7 +77,7 @@ pub use join::{
     BROWSER_REMEMBERED_FOR, JoinError, JoinRegistry, JoinState, SessionToken, is_browser_forgotten,
 };
 pub use lan_file_changes::{
-    LanFileChanges, LanViewer, contents_to_bring, created_elsewhere, deleted_messages,
+    Author, LanFileChanges, LanViewer, contents_to_bring, created_elsewhere, deleted_messages,
     objects_missing_content,
 };
 pub use lan_files::{LanAccess, VisibleFiles};

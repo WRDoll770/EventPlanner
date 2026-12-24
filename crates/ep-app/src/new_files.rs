@@ -93,28 +93,49 @@ impl NewFiles {
     ) -> Result<u64, AppError> {
         let received = self.files.add(content, start, part).await?;
         if received == content.size {
+            self.store.remember_brought(self.account, content).await?;
             self.store.add_new_content(content).await?;
         }
         Ok(received)
     }
 
+    /// Nimmt am PC einen Teil von `account` auf. Liegt der Inhalt schon von jemand anderem
+    /// hier, muss es ihn trotzdem ganz bringen. Die Prüfsumme allein kennt auch, wer ihn
+    /// nicht haben darf.
     async fn add_foreign(
         &self,
+        account: Id,
         content: FileContent,
         start: u64,
         part: Vec<u8>,
     ) -> Result<u64, NotKept> {
+        let has_brought = self.store.brought_by(content).await;
+        let has_brought = has_brought.map_err(|_| NotKept::Failed)?.contains(&account);
+        if has_brought
+            && self
+                .find(content)
+                .await
+                .map_err(|_| NotKept::Failed)?
+                .is_some()
+        {
+            return Ok(content.size);
+        }
         // Der Ordner entsteht erst mit der ersten Datei. Sein Nachbar liegt genauso.
         let free = self.folder.parent().map(fs4::available_space);
         let free = free.and_then(Result::ok).unwrap_or(0);
         if free.saturating_sub(content.size - start.min(content.size)) < self.disk_reserve {
             return Err(NotKept::NoSpace);
         }
-        let added = self.files.add(content, start, part).await;
-        added.map_err(|error| match error {
+        let added = self.files.add_from(account, content, start, part).await;
+        let received = added.map_err(|error| match error {
             AppError::LocalFile(FileStoreError::DiskFull(_)) => NotKept::NoSpace,
             _ => NotKept::Failed,
-        })
+        })?;
+        if received == content.size {
+            let remembered = self.store.remember_brought(account, content).await;
+            remembered.map_err(|_| NotKept::Failed)?;
+        }
+        Ok(received)
     }
 
     pub async fn find(&self, content: FileContent) -> Result<Option<StoredFile>, AppError> {
@@ -503,11 +524,12 @@ impl Contents for PcContents {
 
     async fn add_new(
         &self,
+        account: Id,
         content: FileContent,
         start: u64,
         part: Vec<u8>,
     ) -> Result<u64, NotKept> {
-        self.new.add_foreign(content, start, part).await
+        self.new.add_foreign(account, content, start, part).await
     }
 }
 
@@ -520,6 +542,7 @@ mod tests {
 
     const DEVICE: Id = Id::from_u128(1);
     const KIM: Id = Id::from_u128(7);
+    const ZOE: Id = Id::from_u128(8);
 
     fn content(bytes: &[u8]) -> FileContent {
         FileContent {
@@ -540,7 +563,9 @@ mod tests {
         let (own, foreign) = (content(b"Eigenes"), content(b"Fremdes"));
         let files = open(&data, 0).await;
         files.add_own(own, 0, b"Eigenes".to_vec()).await.unwrap();
-        let added = files.add_foreign(foreign, 0, b"Fremdes".to_vec()).await;
+        let added = files
+            .add_foreign(ZOE, foreign, 0, b"Fremdes".to_vec())
+            .await;
         assert_eq!(added, Ok(foreign.size));
         drop(files);
         delete_foreign_except(data.path(), Some(KIM)).await;
@@ -557,8 +582,40 @@ mod tests {
     async fn full_disk_takes_nothing_from_others() {
         let data = TempDir::new().unwrap();
         let files = open(&data, u64::MAX).await;
-        let added = files.add_foreign(content(b"Neu"), 0, b"Neu".to_vec()).await;
+        let added = files
+            .add_foreign(ZOE, content(b"Neu"), 0, b"Neu".to_vec())
+            .await;
         assert_eq!(added, Err(NotKept::NoSpace));
+    }
+
+    /// Die Prüfsumme kennt auch, wer den Inhalt nicht haben darf.
+    #[tokio::test]
+    async fn everyone_has_to_bring_the_whole_content() {
+        const MAX: Id = Id::from_u128(9);
+        let data = TempDir::new().unwrap();
+        let new = content(b"Neu");
+        let files = open(&data, 0).await;
+        let add = async |files: &NewFiles, account, start, part: &[u8]| {
+            files.add_foreign(account, new, start, part.to_vec()).await
+        };
+        assert_eq!(add(&files, ZOE, 0, b"Neu").await, Ok(3));
+        assert_eq!(add(&files, MAX, 0, b"").await, Ok(0));
+        assert_eq!(add(&files, MAX, 0, b"Neo").await, Err(NotKept::Failed));
+        let brought = async |files: &NewFiles| files.store.brought_by(new).await.unwrap();
+        assert_eq!(brought(&files).await, [ZOE].into());
+
+        // Nach einer Unterbrechung geht es weiter, nach einem Neustart von vorn.
+        assert_eq!(add(&files, MAX, 0, b"N").await, Ok(1));
+        assert_eq!(add(&files, MAX, 0, b"").await, Ok(1));
+        drop(files);
+        let files = open(&data, 0).await;
+        assert_eq!(add(&files, ZOE, 0, b"").await, Ok(3));
+        assert_eq!(add(&files, MAX, 0, b"").await, Ok(0));
+        assert_eq!(add(&files, MAX, 0, b"Neu").await, Ok(3));
+        assert_eq!(brought(&files).await, [ZOE, MAX].into());
+
+        files.add_own(new, 0, b"Neu".to_vec()).await.unwrap();
+        assert_eq!(brought(&files).await, [ZOE, MAX, KIM].into());
     }
 
     /// Ohne ihren Eintrag weiß niemand mehr, wohin eine Datei sollte.

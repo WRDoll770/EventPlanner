@@ -176,8 +176,12 @@ pub trait Contents {
 
     /// Nimmt den Teil ab `start` auf und liefert, wie viele Bytes danach da sind. Sind es
     /// alle, ist der Inhalt geprüft. Mit einem leeren Teil lässt sich nachfragen.
+    ///
+    /// Gezählt wird nur, was `account` selbst gebracht hat. Sonst verriete die Antwort, dass
+    /// der Inhalt schon da ist, und niemand müsste zeigen, dass er ihn wirklich hat.
     fn add_new(
         &self,
+        account: Id,
         content: FileContent,
         start: u64,
         part: Vec<u8>,
@@ -264,7 +268,7 @@ impl Shelf {
             }
             if let Some((place, content)) = question.offer() {
                 let reply = if self.takes(pass, place) {
-                    receive_new(&mut stream, contents, content).await?
+                    receive_new(&mut stream, contents, pass.account, content).await?
                 } else {
                     Reply::NotAllowed
                 };
@@ -412,6 +416,16 @@ impl Shelf {
         self.lists().get(&(device.0, project)).cloned()
     }
 
+    /// Wie [`Self::list_of`], mit der Kennung des Geräts.
+    pub fn list_of_id(&self, device: Id, project: Id) -> Option<Arc<LanAccess>> {
+        let lists = self.lists();
+        let mut lists = lists.iter();
+        let found = lists.find(|((key, listed), _)| {
+            *listed == project && PublicKey::from_bytes(key).is_some_and(|key| key.id() == device)
+        });
+        found.map(|(_, access)| Arc::clone(access))
+    }
+
     /// Steht das in irgendeiner Liste? Dann kennt es der Hauptserver als Datei oder Ordner,
     /// auch wenn die Person am PC es nicht sehen darf.
     pub fn is_file(&self, object: ObjectRef) -> bool {
@@ -436,13 +450,14 @@ impl Shelf {
 async fn receive_new(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
     contents: &impl Contents,
+    account: Id,
     content: FileContent,
 ) -> io::Result<Reply> {
     let refused = |reason| match reason {
         NotKept::NoSpace => Reply::NoSpace,
         NotKept::Failed => Reply::NotHere,
     };
-    let mut start = match contents.add_new(content, 0, Vec::new()).await {
+    let mut start = match contents.add_new(account, content, 0, Vec::new()).await {
         Ok(start) => start,
         Err(reason) => return Ok(refused(reason)),
     };
@@ -457,9 +472,9 @@ async fn receive_new(
             timeout(PATIENCE, stream.read_exact(piece)).await??;
         }
         let end = start + length;
-        start = match contents.add_new(content, start, part).await {
+        start = match contents.add_new(account, content, start, part).await {
             Ok(received) if received == end => received,
-            // Zwei Geräte bringen denselben Inhalt. Eins davon kommt gleich wieder.
+            // Zwei Geräte einer Person bringen denselben Inhalt. Eins davon kommt gleich wieder.
             Ok(_) => return Err(io::Error::other("Inhalt kommt schon von woanders")),
             // Der Rest der Bytes ist noch unterwegs. Danach verstünde niemand mehr etwas.
             Err(_) if end < content.size => {
@@ -907,6 +922,7 @@ mod tests {
 
         async fn add_new(
             &self,
+            _: Id,
             content: FileContent,
             start: u64,
             part: Vec<u8>,

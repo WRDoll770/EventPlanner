@@ -7,6 +7,7 @@ use sqlx::SqliteConnection;
 
 use crate::{
     Store, StoreError,
+    accounts::read_id,
     encoding::{StoredRow, id_blob},
     sync::{from_sql, to_sql},
 };
@@ -35,6 +36,36 @@ impl Store {
             .await?;
         transaction.commit().await?;
         Ok(())
+    }
+
+    /// Dieses Konto hat den Inhalt wirklich und darf ihn am temporären Server verwenden.
+    pub async fn remember_brought(
+        &self,
+        account: Id,
+        content: FileContent,
+    ) -> Result<(), StoreError> {
+        let mut transaction = self.write().await?;
+        sqlx::query(
+            "INSERT INTO brought_contents (account, hash, size) VALUES (?, ?, ?)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(id_blob(account))
+        .bind(content.hash.as_slice())
+        .bind(to_sql(content.size))
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Alle Konten, für die [`Store::remember_brought`] das festgehalten hat.
+    pub async fn brought_by(&self, content: FileContent) -> Result<BTreeSet<Id>, StoreError> {
+        let rows = sqlx::query("SELECT account FROM brought_contents WHERE hash = ? AND size = ?")
+            .bind(content.hash.as_slice())
+            .bind(to_sql(content.size))
+            .fetch_all(&mut *self.pool.acquire().await?)
+            .await?;
+        rows.iter().map(|row| read_id(row, "account")).collect()
     }
 
     /// Dieses Gerät nimmt gleich als temporärer Server auch an, was seine Person nicht sehen

@@ -87,12 +87,24 @@ impl LocalFiles {
         offset: u64,
         part: Vec<u8>,
     ) -> Result<u64, AppError> {
+        if self.find(content).await?.is_some() {
+            return Ok(content.size);
+        }
+        self.add_from(OWN, content, offset, part).await
+    }
+
+    /// Wie [`Self::add`], aber `sender` muss alles selbst bringen, auch wenn der Inhalt schon
+    /// hier liegt.
+    pub async fn add_from(
+        &self,
+        sender: Id,
+        content: FileContent,
+        offset: u64,
+        part: Vec<u8>,
+    ) -> Result<u64, AppError> {
         self.run(move |store| {
             let hash = ContentHash::from_bytes(content.hash);
-            if store.find(hash)?.is_some() {
-                return Ok(content.size);
-            }
-            let mut upload = store.upload(OWN, hash, content.size)?;
+            let mut upload = store.upload(sender, hash, content.size)?;
             if offset == upload.received()
                 && let Err(error) = upload.write_part(offset, &part, ContentHash::of(&part))
             {

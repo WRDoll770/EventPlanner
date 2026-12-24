@@ -106,7 +106,7 @@ Sie gehen denselben Weg wie [neue Dateien im Projekt](#ohne-hauptserver-neues-un
 
 1. Das Gerät bringt zuerst die Inhalte zum PC, in Teilen und mit Prüfsumme. Dafür braucht es in diesem Projekt „Projekt-Chat schreiben“. Bricht die Verbindung ab, geht es an derselben Stelle weiter.
 2. Erst wenn der PC alle Inhalte einer Nachricht hat, bekommt er sie und gibt sie weiter.
-3. Ein Gerät lädt einen Inhalt mit der Kennung der Nachricht. Der PC sieht in der Nachricht nach, ob er wirklich daran hängt, und im Ausweis, ob die Person den Chat dieses Projekts lesen darf. Eine Dateiliste braucht es dafür nicht. Ohne „Dateien herunterladen“ gibt er nur heraus, was der Event Planner selbst anzeigt, nach derselben Prüfung wie bei Dateien.
+3. Ein Gerät lädt einen Inhalt mit der Kennung der Nachricht. Der PC sieht in der Nachricht nach, ob er wirklich daran hängt, und im Ausweis, ob die Person den Chat dieses Projekts lesen darf. Außerdem muss, wer die Nachricht geschrieben hat, den Inhalt selbst zum PC gebracht haben. Eine Dateiliste braucht es dafür nicht. Ohne „Dateien herunterladen“ gibt er nur heraus, was der Event Planner selbst anzeigt, nach derselben Prüfung wie bei Dateien.
 4. Ist der Hauptserver zurück, bekommt er vom Gerät des Verfassers erst die Inhalte und dann genau diese Nachricht.
 
 - **Bis der Hauptserver geantwortet hat**, bleibt alles auch beim Verfasser. Lehnt er die Nachricht ab, steht sie mit dem Grund und ihren Dateien wieder im Chat, zum Verwerfen oder für einen neuen Versuch.
@@ -470,6 +470,8 @@ Für Dateiänderungen gibt es eigene Nachrichten, damit der PC eine Dateiänderu
 Im Zweifel bekommt sie ein Gerät erst über den Hauptserver. Freigaben ändern geht weiter nur mit ihm.
 
 **Der Inhalt** einer neuen Datei geht zuerst an den PC, in Teilen und mit Prüfsumme wie beim Hauptserver. Erst wenn er vollständig ist, gibt der PC den Eintrag weiter. Laden darf ihn, wer den Eintrag bekommt und „Dateien herunterladen“ hat. Fehlt dieses Recht, prüft der PC Endung und Anfang des Inhalts mit derselben Regel wie der Hauptserver (`preview.rs` in `ep-core`). Was der Event Planner selbst anzeigt, gibt er zum Ansehen heraus. Alles andere bekommt die Person nicht, und die App sagt, welches Recht fehlt.
+
+**Die Prüfsumme allein genügt nicht.** Sie steht im Eintrag, also kennt sie auch, wer die Datei nicht herunterladen darf. Der PC gibt einen neuen Inhalt deshalb nur heraus, wenn die Person, die ihn in die Datei oder Nachricht eingetragen hat, ihn selbst zum PC gebracht hat. Das merkt er sich je Konto, auch über einen Neustart. Bringen zwei Personen denselben Inhalt, müssen ihn beide ganz senden. Der PC sagt der zweiten nicht, dass er ihn schon hat. Eine Ausnahme gibt es bei Dateien, wie beim Hauptserver: Wer den Inhalt in einer anderen Datei desselben Projekts sieht, darf ihn dort noch einmal eintragen, etwa um bei einem Konflikt beide Fassungen zu behalten. Dafür braucht der PC die Dateiliste dieser Person. Nach seinem Neustart geht es erst wieder, wenn ihr Gerät verbunden ist.
 
 **Der Hauptserver bekommt alles genau einmal**, und zwar vom Gerät des Verfassers. Bisher steht eine Datei erst im Verlauf, wenn der Hauptserver ihren Inhalt hat, und ohne Inhalt lehnt er den Eintrag endgültig ab. Deshalb:
 

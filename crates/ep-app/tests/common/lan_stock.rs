@@ -961,3 +961,93 @@ async fn former_pc_still_hides_what_it_took_for_others() {
     assert_eq!(zoe.store().await.refused().await.unwrap(), []);
     assert_hidden(&alex).await;
 }
+
+/// Eva sieht Zoes neue Datei nicht, kennt aber ihre Prüfsumme. Damit allein bekommt sie den
+/// Inhalt nicht, auch nicht über eine eigene Datei oder Nachricht.
+#[tokio::test]
+async fn knowing_a_hash_does_not_open_a_new_file() {
+    let Hall {
+        server,
+        data: _data,
+        kim,
+        alex,
+        ..
+    } = Hall::new().await;
+    let base = ["read_projects", "read_files", "write_files"];
+    let rights = [&base[..], &["download_files", "read_chat", "write_chat"]].concat();
+    let mut guests = Vec::new();
+    for name in ["Zoe", "Eva"] {
+        let body = json!({ "name": name, "password": PASSWORD });
+        kim.send("POST", "api/accounts", body).await;
+        let guest = App::new(&server.address, &alex.cable, TIMES).await;
+        let guest = guest.sign_in(name).await;
+        grant(&kim, &guest, &rights).await;
+        guests.push(guest.restart().await);
+    }
+    let [zoe, eva] = guests.try_into().ok().unwrap();
+    let (alex, kim) = (alex.restart().await, kim.restart().await);
+    kim.until_list(2).await;
+    for app in [&zoe, &eva] {
+        app.until_list(0).await;
+    }
+    for app in [&kim, &zoe, &eva, &alex] {
+        app.until_online().await;
+        app.until_pass_names_a_pc().await;
+    }
+    server.stop().await;
+    alex.until_status(TempServerState::Hosting).await;
+    for guest in [&zoe, &eva, &kim] {
+        alex.accept(guest).await;
+        guest.until_takes_new_files().await;
+        guest.until_takes_chat_files().await;
+    }
+
+    let secret = b"Geheime Zeile";
+    let original = zoe.add_new(30, "Geheim.txt", secret).await;
+    kim.until_file(original, "Geheim.txt", secret).await;
+    assert_eq!(kim.read(original).await.unwrap(), secret);
+
+    // So macht es nur eine veränderte App: Sie trägt ein, was sie nicht hat.
+    let content = FileContent {
+        hash: *blake3::hash(secret).as_bytes(),
+        size: secret.len() as u64,
+    };
+    let name = FileName::new("Von Eva.txt").unwrap();
+    let file = FileNode::object(GALA, Id::from_u128(31));
+    eva.create(file, FileNode::create_file(&name, None, content))
+        .await;
+    let attachment = Attachment {
+        name,
+        content,
+        voice: None,
+    };
+    let message = Id::from_u128(40);
+    let send = ChatMessage::create(ChatTarget::Project(GALA), "", &[attachment]).unwrap();
+    eva.create(ChatMessage::object(message), vec![send]).await;
+    kim.until_file(file, "Von Eva.txt", secret).await;
+    kim.until_message(message).await;
+    for app in [&eva, &kim] {
+        let refused = app.read(file).await;
+        assert!(matches!(refused, Err(AppError::Lan(_))), "{refused:?}");
+        let refused = app.backend.attachment(message, 0).await;
+        assert!(matches!(refused, Err(AppError::Lan(_))), "{refused:?}");
+    }
+
+    // Hat sie dieselbe Datei wirklich, klappt beides, auch nach einem Neustart des PCs.
+    let own = eva.add_new(32, "Wirklich.txt", secret).await;
+    kim.until_file(own, "Wirklich.txt", secret).await;
+    let sent = eva.send_files(41, &[("Wirklich.txt", secret)]).await;
+    kim.until_message(sent).await;
+    let assert_open = async || {
+        for file in [original, own] {
+            assert_eq!(kim.read(file).await.unwrap(), secret);
+        }
+        assert_eq!(kim.backend.attachment(sent, 0).await.unwrap(), secret);
+    };
+    assert_open().await;
+    let alex = alex.restart().await;
+    alex.until_status(TempServerState::Hosting).await;
+    kim.until_status(TempServerState::Connected).await;
+    kim.until_takes_chat_files().await;
+    assert_open().await;
+}
