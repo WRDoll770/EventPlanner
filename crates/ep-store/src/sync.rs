@@ -1,13 +1,13 @@
 //! Was der Abgleich dauerhaft speichert: Bestätigungen, Entscheidungen,
 //! Ablehnungen und Schlüssel.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use ep_core::{
     Accepted, Area, Change, ChangeContent, ChatMessage, ChatTarget, Confirmation, ContentOrigin,
     Decision, Decisions, Entry, HiddenBooking, History, Id, Known, NotAccepted, ObjectRef, Place,
-    Project, ProjectAccess, Refusal, Signature, Term, Timestamp, is_file_change, plugin_contents,
-    readmit,
+    Project, ProjectAccess, Refusal, Signature, Term, Timestamp, files_missing_content,
+    is_file_change, plugin_contents, readmit,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -19,6 +19,7 @@ use crate::{
     },
     file_access::{is_shared_with, share_with_author},
     hidden_bookings::load_hidden_bookings,
+    new_contents::load_new_contents,
     project_access::{access_to, add_creator},
     server_list::newest_term,
     store::{find_change, insert_change, load_history},
@@ -307,7 +308,8 @@ impl Store {
     }
 
     /// Der Postausgang einer Person in der Reihenfolge, in der die Einträge auf
-    /// diesem Gerät entstanden sind.
+    /// diesem Gerät entstanden sind. Was zu einer Datei gehört, deren Inhalt dem
+    /// Hauptserver noch fehlt, bleibt weg, siehe [`Store::add_new_content`].
     pub async fn outgoing(&self, author: Id, device: Id) -> Result<Vec<Entry>, StoreError> {
         let mut transaction = self.pool.begin().await?;
         let changes = sqlx::query(
@@ -327,6 +329,15 @@ impl Store {
         let own = decisions.into_iter().filter(|d| d.author == author);
         entries.extend(own.map(Entry::Decision));
         entries.retain(|entry| entry.timestamp().device() == device);
+        let missing = load_new_contents(&mut transaction).await?;
+        if !missing.is_empty() {
+            let changes = entries.iter().filter_map(|entry| match entry {
+                Entry::Change(change) => Some(change),
+                Entry::Decision(_) => None,
+            });
+            let waiting = files_missing_content(changes, &missing);
+            entries.retain(|entry| !waiting.contains(&entry.object()));
+        }
         // Eine Entscheidung muss nach den Änderungen ankommen, zwischen denen
         // sie wählt, und vor allem, was auf ihr aufbaut.
         entries.sort_by_key(Entry::timestamp);
@@ -369,17 +380,19 @@ impl Store {
         Ok(results)
     }
 
-    /// Alle Dateien und Ordner, die dieses Gerät kennt, auch gelöschte.
-    pub async fn file_objects(&self) -> Result<BTreeSet<ObjectRef>, StoreError> {
+    /// Alle Dateien und Ordner, die dieses Gerät kennt, auch gelöschte. Dabei steht, ob der
+    /// Hauptserver sie schon kennt.
+    pub async fn file_objects(&self) -> Result<BTreeMap<ObjectRef, bool>, StoreError> {
         let rows =
             sqlx::query("SELECT * FROM changes WHERE field LIKE 'file.%' OR field LIKE 'folder.%'")
                 .fetch_all(&mut *self.pool.acquire().await?)
                 .await?;
-        let mut objects = BTreeSet::new();
+        let mut objects = BTreeMap::new();
         for row in &rows {
             let change = read_change(row)?.content;
             if is_file_change(&change) {
-                objects.insert(change.object);
+                let is_confirmed: bool = row.try_get("confirmed")?;
+                *objects.entry(change.object).or_default() |= is_confirmed;
             }
         }
         Ok(objects)

@@ -23,6 +23,7 @@ mod interim;
 mod lan_files;
 mod local_address;
 mod message_keys;
+mod new_contents;
 mod oidc_settings;
 mod pool;
 mod project_access;

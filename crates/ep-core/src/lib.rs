@@ -22,6 +22,7 @@ mod hidden_booking;
 mod history;
 mod id;
 mod join;
+mod lan_file_changes;
 mod lan_files;
 mod login_throttle;
 mod main_servers;
@@ -75,6 +76,7 @@ pub use id::{Id, ParseIdError};
 pub use join::{
     BROWSER_REMEMBERED_FOR, JoinError, JoinRegistry, JoinState, SessionToken, is_browser_forgotten,
 };
+pub use lan_file_changes::{LanFileChanges, LanViewer, files_missing_content};
 pub use lan_files::{LanAccess, VisibleFiles};
 pub use login_throttle::{LoginThrottle, MustWait, Throttle};
 pub use main_servers::{

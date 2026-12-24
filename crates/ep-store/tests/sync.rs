@@ -4,8 +4,8 @@ use std::{collections::BTreeSet, time::Duration};
 
 use ep_core::{
     Accepted, Action, Change, ChangeContent, Choice, Confirmation, Day, Decision, Entry, Field,
-    HiddenBooking, Id, Known, NotAccepted, ObjectRef, Period, Permission, Place, Refusal, Scope,
-    Signature, Term, Timestamp, Value, WallTime,
+    FileContent, FileName, FileNode, HiddenBooking, Id, Known, NotAccepted, ObjectRef, Period,
+    Permission, Place, Refusal, Scope, Signature, Term, Timestamp, Value, WallTime,
 };
 use ep_store::{Delivery, MainServer, Store, StoreError};
 use tempfile::TempDir;
@@ -225,6 +225,55 @@ async fn only_own_entries_of_the_signed_in_person_are_sent_in_order() {
         store.outgoing(ALEX, DEVICE).await.unwrap(),
         [Entry::Change(by_alex)]
     );
+}
+
+/// Eine neue Datei darf den Hauptserver erst nach ihrem Inhalt erreichen.
+#[tokio::test]
+async fn files_wait_until_the_main_server_has_their_content() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory, "device.db").await;
+    let content = FileContent {
+        hash: [7; 32],
+        size: 5,
+    };
+    let name = FileName::new("Plan.pdf").unwrap();
+    let file = FileNode::object(Id::from_u128(1), Id::from_u128(77));
+    let actions = FileNode::create_file(&name, None, content);
+    let mut of_file: Vec<_> = (10..)
+        .zip(actions)
+        .map(|(id, action)| ChangeContent {
+            object: file,
+            action,
+            ..change(id, id as u64)
+        })
+        .collect();
+    // Später noch gelöscht. Auch das wartet.
+    of_file.push(ChangeContent {
+        object: file,
+        action: Action::Delete,
+        ..change(20, 20)
+    });
+    let other = change(30, 30);
+    store.add_new_content(content).await.unwrap();
+    for content in of_file.iter().chain([&other]) {
+        write(&store, content).await;
+    }
+    let mut choice = decision(40, Scope::Deletion);
+    choice.choice.object = file;
+    store.save_decision(&choice).await.unwrap();
+    store.close().await;
+
+    let store = open(&directory, "device.db").await;
+    let outgoing = async || store.outgoing(KIM, DEVICE).await.unwrap();
+    assert_eq!(outgoing().await, [Entry::Change(other)]);
+    assert_eq!(store.outbox().await.unwrap().len(), of_file.len() + 1);
+    assert_eq!(store.file_objects().await.unwrap(), [(file, false)].into());
+
+    let mut saved = store.saved();
+    saved.borrow_and_update();
+    store.remove_new_content(content).await.unwrap();
+    assert!(saved.has_changed().unwrap());
+    assert_eq!(outgoing().await.len(), of_file.len() + 2);
 }
 
 #[tokio::test]

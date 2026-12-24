@@ -159,6 +159,7 @@ impl Side {
                 key,
                 pc,
                 direct: None,
+                files: None,
             },
             _directory: directory,
         }

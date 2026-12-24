@@ -90,6 +90,9 @@ impl TempServerPc {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LanPlace {
     Project(Id),
+    /// Dateien und Ordner dieses Projekts. Was davon jemand sieht, sagt
+    /// [`crate::LanFileChanges`].
+    Files(Id),
     /// Der Chat dieses Projekts.
     Chat(Id),
     /// Auch einzelne Geräte mit Seriennummer.
@@ -101,6 +104,7 @@ impl LanPlace {
     const fn area(self) -> Area {
         match self {
             Self::Project(_) => Area::Projects,
+            Self::Files(_) => Area::Files,
             Self::Chat(_) => Area::ProjectChat,
             Self::Material => Area::Material,
             Self::Wiki => Area::Wiki,
@@ -214,7 +218,9 @@ impl DevicePass {
 
     fn may_at(&self, place: LanPlace, permission: Permission) -> bool {
         let in_project = match place {
-            LanPlace::Project(project) | LanPlace::Chat(project) => self.in_projects.get(&project),
+            LanPlace::Project(project) | LanPlace::Files(project) | LanPlace::Chat(project) => {
+                self.in_projects.get(&project)
+            }
             LanPlace::Material | LanPlace::Wiki => None,
         };
         let permissions = in_project.unwrap_or(&self.permissions);
@@ -225,6 +231,18 @@ impl DevicePass {
     /// selbst Geschriebene.
     pub fn reads(&self, place: LanPlace) -> bool {
         self.may_at(place, place.area().read())
+    }
+
+    /// Darf die Person dort Dateien ändern und neue hinzufügen?
+    pub fn writes_files(&self, project: Id) -> bool {
+        // Ohne Leserecht hat das Gerät keine Liste, an der der PC etwas prüfen könnte.
+        let place = LanPlace::Files(project);
+        self.may_at(place, Permission::WriteFiles) && self.reads(place)
+    }
+
+    /// Darf die Person dort Dateien, die sie sieht, auch als Datei speichern?
+    pub fn downloads_files(&self, project: Id) -> bool {
+        self.may_at(LanPlace::Files(project), Permission::DownloadFiles)
     }
 
     /// Nimmt der PC verschlossene Direktnachrichten von diesem Gerät an?
